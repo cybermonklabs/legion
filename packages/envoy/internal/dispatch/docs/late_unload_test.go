@@ -1078,3 +1078,55 @@ func (r *reloadedRoom) requireNothingCounted(when string) {
 		r.t.Errorf("the document still counts %d loads %s, want none", len(slot.loads), when)
 	}
 }
+
+func TestAWriteReturnsWhereItsIssuesCloseTakesTheRoomBeforeItPublishes(t *testing.T) {
+	t.Parallel()
+	service, database := newRetiringRoomService(t, nil)
+	loads := watchRoomLoads(service)
+	artifactID := createDocument(t, database, "# First")
+	seedServiceText(t, service, artifactID, "before")
+	if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
+		t.Fatalf("load the document's room: %v", err)
+	}
+	publish := holdPublish(t, service, artifactID)
+	written := make(chan error, 1)
+	go func() {
+		_, err := joinedReplaceText(service, artifactID, "after", model.Actor{Kind: "user", ID: "alice"})
+		written <- err
+	}()
+	testwait.Receive(t, "the write to commit", publish.committed)
+	if service.srv.GetDoc(artifactID) == nil {
+		t.Fatal("the document has no room before its issue closes, so nothing here is tested")
+	}
+	closed := make(chan error, 1)
+	go func() {
+		_, err := database.Pool.Exec(context.Background(), `update issues set closed_at = now() where key = 'DOC-1'`)
+		if err == nil {
+			service.issueOpenChanged(context.Background(), "DOC-1")
+		}
+		closed <- err
+	}()
+	if err := testwait.Receive(t, "the close to return while the write has not published", closed); err != nil {
+		t.Fatalf("close the issue: %v", err)
+	}
+	if service.srv.GetDoc(artifactID) != nil {
+		t.Fatal("the close returned with the document's room still resident")
+	}
+	loadsBeforePublish := loads.count()
+	publish.release()
+	if err := testwait.Receive(t, "the write to return once its room is gone", written); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	if again := loads.count() - loadsBeforePublish; again != 0 {
+		t.Errorf("the write loaded its closed room %d times as it published, want 0", again)
+	}
+	if text := strings.TrimSpace(storedMarkdown(t, database, artifactID)); text != "after" {
+		t.Fatalf("the store holds %q once the write returned, want its text", text)
+	}
+	testwait.Until(t, "the document's persistence-suppression slots to empty once its write returned", func() (int, bool) {
+		service.suppressMu.Lock()
+		defer service.suppressMu.Unlock()
+		queued := len(service.suppressed[artifactID])
+		return queued, queued == 0
+	})
+}

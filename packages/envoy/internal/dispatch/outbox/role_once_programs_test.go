@@ -22,9 +22,9 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/cybermonklabs/legion/packages/envoy/cipheraddr"
+	"github.com/cybermonklabs/legion/packages/envoy/cipherclient"
 	"github.com/cybermonklabs/legion/packages/envoy/envoybus"
 	"github.com/cybermonklabs/legion/packages/envoy/envoybus/envoybustest"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/cipherclient"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cmdtest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/id"

@@ -35,8 +35,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			{Condition: apicode.ResultRetractedBefore, Code: apicode.ResultRetracted},
 			{Condition: apicode.RetractionByOther, Code: apicode.RetractionForbidden},
 			{Condition: apicode.RetractionReasonBlank, Code: apicode.RetractionInput},
-			{Condition: apicode.ProjectNotCovered, Code: apicode.ProjectScope},
+			core.ProjectNotCoveredRefusal,
 		},
-		RefusalForm: core.RefusalProblem,
 	}
 })

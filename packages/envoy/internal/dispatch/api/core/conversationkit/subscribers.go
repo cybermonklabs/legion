@@ -18,6 +18,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/apirefusal"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/envoy"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/platform/routing"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/webcaps"
 	"github.com/cybermonklabs/legion/packages/envoy/listenerwire"
 )
@@ -354,7 +355,7 @@ func (s *Server) UnsubscribeSession(
 					apirefusal.LogFields(err)...)...)
 		}
 	}
-	core.WriteJSON(w, http.StatusAccepted, UnsubscribeAnswer{})
+	routing.WriteJSON(w, http.StatusAccepted, UnsubscribeAnswer{})
 }
 
 func (s *Server) unlistUnlessReported(ctx context.Context, actor model.Actor, own core.Owner, requestID int64, sessionID string, topics []string) error {

@@ -127,6 +127,16 @@ func (s *Service) mostIndexWrites(part indexPart) int {
 	}
 }
 
+// mostIndexMoves is how many blocks a write gives another number before it leaves the index. An edit near the top of a
+// document whose numbers have no gaps gives every block another one. Such a row takes the edit less time than one that
+// it writes whole, so more of them fit into its second.
+func (s *Service) mostIndexMoves(part indexPart) int {
+	if part != indexUnlessMuchChanged {
+		return 0
+	}
+	return s.blockIndexBound * 5 / 2
+}
+
 // documentIndex is what the index of a version changes and states. left says that its blocks wait for
 // the pass.
 type documentIndex struct {
@@ -162,10 +172,10 @@ func (s *Service) indexDocument(ctx context.Context, tx pgx.Tx, artifactID strin
 	}
 	index, err := s.indexRenderedVersion(ctx, tx, renderedVersion{
 		artifactID: artifactID, number: version, at: versionAt,
-		markdown: markdown, blocks: rendered.offsets, tree: rendered.tree, settled: settled, mostWrites: s.mostIndexWrites(part),
+		markdown: markdown, blocks: rendered.offsets, tree: rendered.tree, settled: settled, mostWrites: s.mostIndexWrites(part), mostMoves: s.mostIndexMoves(part),
 	})
 	if errors.Is(err, refs.ErrTooManyBlockWrites) {
-		return leave(leftMuchChanged, "it changes more blocks and links than a write indexes in its own request")
+		return leave(leftMuchChanged, "it changes or moves more blocks and links than a write indexes in its own request")
 	}
 	return documentIndex{changes: index.changes, stated: index.stated}, err
 }
@@ -262,6 +272,7 @@ type renderedVersion struct {
 	// planned is versionBlocks' answer, for a caller that has read it in the same transaction.
 	planned    *refs.VersionBlocks
 	mostWrites int
+	mostMoves  int
 }
 
 // renderedIndex is what the index of a version changes and states, and the number of rows and links
@@ -288,7 +299,7 @@ func (s *Service) versionBlocks(ctx context.Context, tx pgx.Tx, version rendered
 		ArtifactID: artifactID, Record: record, Number: version.number, At: version.at,
 		Markdown: version.markdown, Blocks: blocks, Located: located, Pointers: pointers,
 		Origins: s.origins, Typed: facts, Beside: removalsOf(ctx, artifactID),
-		PublicationSeq: version.publicationSeq, Ages: version.ages, MostWrites: version.mostWrites,
+		PublicationSeq: version.publicationSeq, Ages: version.ages, MostWrites: version.mostWrites, MostMoves: version.mostMoves,
 	}, nil
 }
 

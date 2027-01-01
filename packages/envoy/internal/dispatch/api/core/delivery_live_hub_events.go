@@ -82,8 +82,8 @@ func (h *DeliveryHub) eventLogStart(ctx context.Context) (hubEventLog, error) {
 }
 
 func (h *DeliveryHub) readEvents(g *hubGeneration) {
-	if err := h.takeEvents(g); err != nil {
-		h.retryRead(g, "dispatch: delivery live hub could not read the event log; retrying", err, &g.inbox.heard.events)
+	if err := h.takeEvents(g); err != nil && g.ctx.Err() == nil && g.inbox.retryEvents(h.Clock) {
+		slog.Warn("dispatch: delivery live hub could not read the event log; retrying", "error", err)
 	}
 }
 
@@ -127,7 +127,7 @@ func (h *DeliveryHub) restartEvents(g *hubGeneration) {
 	newest, _ := g.log.taken.Newest()
 	slog.Warn("dispatch: the event log was reset; the delivery live hub forgot its horizon and reads every view again", "newest_taken", newest)
 	h.Server.Horizon().Reset()
-	if !h.untilRead(g, h.seedEvents) {
+	if !h.untilSeeded(g) {
 		return
 	}
 	now := h.Clock.Now()

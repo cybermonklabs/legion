@@ -102,6 +102,7 @@ func newControllerStart(t *testing.T, d *legiontest.ControllerDaemon, opts contr
 			"envoy_url: http://envoy.test:9020",
 			"envoy_token_file: envoy-token",
 			"nats_urls: [nats://a:4222, nats://b:4222]",
+			"native_nats_urls: [wss://a.example.com:443, wss://b.example.com:443]",
 			"nats_nkey_seed_file: ./nats-seed",
 			"dispatch_url: https://dispatch.test",
 			dispatchCredentialLine(opts.dispatchBroker),
@@ -475,6 +476,7 @@ func TestControllerStartLaunchesOhMyPiWithTheSharedControllerEnvironment(t *test
 		"LEGION_PROJECT":                  "demo",
 		"LEGION_STATE_DIR":                c.defaultDir,
 		"ENVOY_NATS_URL":                  "nats://a:4222,nats://b:4222",
+		"ENVOY_NATIVE_NATS_URL":           "wss://a.example.com:443,wss://b.example.com:443",
 		"ENVOY_URL":                       "http://envoy.test:9020",
 		"PATH":                            bin + ":/usr/bin:/bin",
 		"PI_SHELL_PREFIX":                 shellprefix.For(bin),
@@ -927,6 +929,22 @@ func TestControllerStartOmitsTheOptionalPointersTheFileDoesNotSet(t *testing.T) 
 	}
 	if env["LEGION_CONTROLLER"] != "1" {
 		t.Errorf("LEGION_CONTROLLER = %q, want 1", env["LEGION_CONTROLLER"])
+	}
+}
+
+//nolint:paralleltest // it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
+func TestControllerStartDropsAnInheritedNativeNATSListTheFileDoesNotName(t *testing.T) {
+	d := legiontest.NewControllerDaemon(t)
+	c := newControllerStart(t, d, controllerOptions{lines: []string{
+		"project: demo", "daemon_url: " + d.URL, "operator_token_file: ./operator-token",
+		"envoy_url: http://envoy.test:9020", "nats_urls: [nats://a:4222]",
+	}})
+	t.Setenv("ENVOY_NATIVE_NATS_URL", "wss://inherited.example.com:443")
+	if code, _, errb := c.run(); code != 0 {
+		t.Fatalf("legion controller start = %d, stderr %q", code, errb)
+	}
+	if value, set := c.env()["ENVOY_NATIVE_NATS_URL"]; set {
+		t.Errorf("the controller holds ENVOY_NATIVE_NATS_URL=%q of the shell that started it, and its file names no native_nats_urls", value)
 	}
 }
 

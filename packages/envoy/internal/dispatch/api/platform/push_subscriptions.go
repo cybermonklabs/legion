@@ -13,6 +13,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apicode"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/platform/routing"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/push/pushstore"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/peoplestore"
@@ -27,7 +28,7 @@ func (s *Server) getPush(w http.ResponseWriter, _ *http.Request) {
 	if s.Deps.PushPublicKey != "" {
 		key = &s.Deps.PushPublicKey
 	}
-	core.WriteJSON(w, http.StatusOK, pushPublicKeyAnswer{PublicKey: key})
+	routing.WriteJSON(w, http.StatusOK, pushPublicKeyAnswer{PublicKey: key})
 }
 
 type pushSubscriptionKeys struct {
@@ -126,7 +127,7 @@ func (s *Server) postPushSubscription(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	digest := sha256.Sum256([]byte(body.Endpoint))
-	core.WriteJSON(w, http.StatusOK, pushSubscriptionRegistration{ID: pushBase64.EncodeToString(digest[:])})
+	routing.WriteJSON(w, http.StatusOK, pushSubscriptionRegistration{ID: pushBase64.EncodeToString(digest[:])})
 }
 
 func (s *Server) currentBrowserSession(r *http.Request, login string, generation int64, found bool) bool {

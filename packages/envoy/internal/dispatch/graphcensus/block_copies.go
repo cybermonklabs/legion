@@ -71,7 +71,6 @@ type CopiesRun struct {
 	clock    clock.Clock
 	progress func(CopiesReport)
 	rows     int
-	between  func(context.Context) error
 }
 
 // NewCopiesRun is a run over conn that reports to progress after each batch.
@@ -159,11 +158,6 @@ func (r *CopiesRun) Delete(ctx context.Context) (CopiesReport, error) {
 func (r *CopiesRun) rest(ctx context.Context, report CopiesReport, pause time.Duration) error {
 	if r.progress != nil {
 		r.progress(report)
-	}
-	if r.between != nil {
-		if err := r.between(ctx); err != nil {
-			return err
-		}
 	}
 	return r.clock.Sleep(ctx, pause)
 }

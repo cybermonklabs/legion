@@ -9,6 +9,7 @@ import (
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/platform/routing"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 )
 
@@ -24,7 +25,7 @@ func (s *Server) loadAgentArtifact(ctx context.Context, q core.Queryer, r *http.
 	if err != nil {
 		return model.Artifact{}, err
 	}
-	reads, err := s.ReadsRow(ctx, core.ProjectPathSessionForAPI, r)
+	reads, err := s.ReadsRow(ctx, routing.ProjectPathSession, r)
 	if err != nil {
 		return model.Artifact{}, err
 	}

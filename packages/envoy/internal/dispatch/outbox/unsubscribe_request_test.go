@@ -61,7 +61,6 @@ func TestAnUnsubscribeRequestGoesOutAsTheRemovalToItsSessionWhoeverMadeIt(t *tes
 		Session: "reviewer", SessionProven: true, Scopes: []string{model.ScopePerson},
 	}}
 	issue := []string{
-		contracts.LegacyDispatchIssueSubject("T-1", "subscription.removed"),
 		contracts.DispatchIssueSubject("TT", "T-1", "subscription.removed"),
 	}
 	document := []string{"notifications.dispatch.document.TT.plan.subscription.removed"}

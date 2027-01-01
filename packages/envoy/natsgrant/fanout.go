@@ -32,7 +32,8 @@ func Fanout() Permissions {
 		bus.PrivateLegionWakeSubjects(),
 	)
 	for _, stream := range []string{bus.Stream, native.MailboxStream, fanout, liveness,
-		kvStream + bus.PrivateProjectsBucket, kvStream + topology.SessionRecordsBucket, kvStream + native.PresenceBucket} {
+		kvStream + bus.PrivateProjectsBucket, kvStream + topology.SessionRecordsBucket, kvStream + native.PresenceBucket,
+		kvStream + bus.LegionAgentBucket} {
 		publish = append(publish, jsAPI+"STREAM.INFO."+stream, jsAPI+"STREAM.MSG.GET."+stream)
 	}
 	for _, reader := range topology.FanoutReaders() {

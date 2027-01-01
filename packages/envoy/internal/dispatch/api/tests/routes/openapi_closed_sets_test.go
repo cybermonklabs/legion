@@ -36,6 +36,7 @@ var openAPIMembersOfOtherSets = map[string]string{
 	"AskThread.route_status":          "how far a route reaches",
 	"BlockPin.state":                  "how a pinned block stands now",
 	"BlockPinRead.state":              "how a pinned block stands now",
+	"BuildTestCase.status":            "a Bazel test case's status",
 	"CommentDelivery.state":           "a delivery attempt's state",
 	"CommentStateInput.state":         "the change that a write asks for, which its operation's oneOf lists",
 	"DeclineAskStateInput.state":      "the change that a write asks for, which its operation's oneOf lists",

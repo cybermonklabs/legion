@@ -437,41 +437,43 @@ func ranLines(t *testing.T, records *logtest.Recorder) (lines []map[string]slog.
 //nolint:paralleltest // logtest.SetDefault sets the process's default logger, which the file's line goes to
 func TestHeldSavesLogOneLineForEachFile(t *testing.T) {
 	const passed = 3 * heldLimit
+	records := &logtest.Recorder{}
+	logtest.SetDefault(t, records)
 	transactional := func(ctx context.Context, r heldRig, exec func(pgx.Tx) error) error {
 		return pgx.BeginFunc(ctx, r.runner, exec)
 	}
 	for _, c := range []struct {
 		name  string
+		file  string
 		limit time.Duration
 		waits string
-		run   func(context.Context, heldRig) error
+		run   func(ctx context.Context, r heldRig, name string) error
 		lines int
 	}{
-		{"an ordinary file, whose waits end in time", time.Minute, "insert into things (id) values (100)", func(ctx context.Context, r heldRig) error {
-			file := Migration{Version: 2, Name: heldFile, SQL: "lock table things in access share mode nowait; alter table things add column a int; select work(8)"}
+		{"an ordinary file, whose waits end in time", "0002_ordinary.up.sql", time.Minute, "insert into things (id) values (100)", func(ctx context.Context, r heldRig, name string) error {
+			file := Migration{Version: 2, Name: name, SQL: "lock table things in access share mode nowait; alter table things add column a int; select work(8)"}
 			return transactional(ctx, r, func(tx pgx.Tx) error { return r.locking.Exec(ctx, tx, file, nil) })
 		}, 1},
-		{"a baseline, which the limit leaves alone", heldLimit, "select pg_advisory_xact_lock(7)", func(ctx context.Context, r heldRig) error {
-			file := Migration{Version: 2, Name: heldFile, SQL: "select pg_advisory_xact_lock(7); select work(8)", Baseline: &Baseline{}}
+		{"a baseline, which the limit leaves alone", "0002_baseline.up.sql", heldLimit, "select pg_advisory_xact_lock(7)", func(ctx context.Context, r heldRig, name string) error {
+			file := Migration{Version: 2, Name: name, SQL: "select pg_advisory_xact_lock(7); select work(8)", Baseline: &Baseline{}}
 			return transactional(ctx, r, func(tx pgx.Tx) error { return r.locking.ExecBaseline(ctx, tx, file, nil) })
 		}, 1},
-		{"an index build beside running saves, which the limit leaves alone", heldLimit, "select pg_advisory_xact_lock(7)", func(ctx context.Context, r heldRig) error {
-			file := Migration{Version: 2, Name: heldFile, SQL: "create index concurrently if not exists others_key on others (holds_key(id))", NonTransactional: true}
+		{"an index build beside running saves, which the limit leaves alone", "0002_index_build.up.sql", heldLimit, "select pg_advisory_xact_lock(7)", func(ctx context.Context, r heldRig, name string) error {
+			file := Migration{Version: 2, Name: name, SQL: "create index concurrently if not exists others_key on others (holds_key(id))", NonTransactional: true}
 			return r.locking.ExecNonTransactional(ctx, r.runner, file, nil)
 		}, 1},
-		{"a file of a run without the limit", 0, "insert into things (id) values (100)", func(ctx context.Context, r heldRig) error {
-			file := Migration{Version: 2, Name: heldFile, SQL: "alter table things add column a int; select work(8)"}
+		{"a file of a run without the limit", "0002_no_limit.up.sql", 0, "insert into things (id) values (100)", func(ctx context.Context, r heldRig, name string) error {
+			file := Migration{Version: 2, Name: name, SQL: "alter table things add column a int; select work(8)"}
 			return transactional(ctx, r, func(tx pgx.Tx) error { return r.locking.Exec(ctx, tx, file, nil) })
 		}, 0},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			ctx := testwait.Context(t)
-			records := &logtest.Recorder{}
-			logtest.SetDefault(t, records)
 			r := newHeldRig(t, ctx)
 			r.onAdmin(t, ctx, "insert into others values (1)")
 			r.locking.HoldLimit = c.limit
-			applied := goUntilCleanup(t, ctx, func(ctx context.Context) error { return c.run(ctx, r) })
+			applied := goUntilCleanup(t, ctx, func(ctx context.Context) error { return c.run(ctx, r, c.file) })
 			r.awaitWorking(t, ctx)
 			waiter, saved := r.session(t, ctx, c.waits)
 			if err := r.endsOrOpensGateOnce(t, ctx, applied, waitedLongerThan, waiter, passed); err != nil {
@@ -480,13 +482,13 @@ func TestHeldSavesLogOneLineForEachFile(t *testing.T) {
 			if err := testwait.Receive(t, "the session that waited to end", saved); err != nil {
 				t.Errorf("the session that waited ended with %v, want none", err)
 			}
-			lines := ranLines(t, records)
+			lines := ranLines(t, linesOf(records, c.file))
 			if len(lines) != c.lines {
 				t.Fatalf("the file wrote the lines %v, want %d", lines, c.lines)
 			}
 			for _, line := range lines {
-				if line["migration"].String() != heldFile || line["longest_wait"].Duration() <= heldLimit || line["took"].Duration() < line["longest_wait"].Duration() {
-					t.Errorf("the file's line holds %v, want %s, the time it took, and a longest wait past %s within it", line, heldFile, heldLimit)
+				if line["longest_wait"].Duration() <= heldLimit || line["took"].Duration() < line["longest_wait"].Duration() {
+					t.Errorf("the file's line holds %v, want the time it took, and a longest wait past %s within it", line, heldLimit)
 				}
 			}
 		})

@@ -249,7 +249,8 @@ func (s *Store) putClaimRow(ctx context.Context, tx pgx.Tx, c supervise.Claim) (
 	holders, left := s.queuesRoleHolders(c), s.queuesLeftSessionRelease(c)
 	worker := s.queuesWorker(c)
 	failure := s.architectFailureAtLimit(c)
-	if !holders && !left && worker == nil && failure == nil && c.Locator != nil && c.ProcessEndedAt().IsZero() {
+	news := s.newsLookOf(c)
+	if !holders && !left && worker == nil && failure == nil && news == nil && c.Locator != nil && c.ProcessEndedAt().IsZero() {
 		over, err := save(ctx, tx, c)
 		return over, false, err
 	}
@@ -274,6 +275,11 @@ func (s *Store) putClaimRow(ctx context.Context, tx pgx.Tx, c supervise.Claim) (
 			if err := failure.queue(ctx, tx, c, true); err != nil {
 				return false, false, fmt.Errorf("queue the death notice of %s: %w", c.Token, err)
 			}
+		}
+	}
+	if news != nil && supervise.IsGone(stored.state) && !over {
+		if err := news(ctx, tx, c.Tree); err != nil {
+			return false, false, fmt.Errorf("put claim %s: queue the look at the news of tree %s, since the claim left %s: %w", c.Token, c.Tree, stored.state, err)
 		}
 	}
 	if holders && (roleHolder(c.State, c.Session) != roleHolder(stored.state, stored.session) || over != stored.over) {
@@ -1190,12 +1196,24 @@ func RecordClaimStartStop(ctx context.Context, tx pgx.Tx, token claim.Token, sto
 // claim write keeps the greater of the stored mark and its own (upsertClaim), so that a save from a snapshot older
 // than a stop does not lower it; a lift is this write of its own. It lowers only a stored mark no newer than mark,
 // the one the lift read: a stop recorded after it (RecordClaimStartStop, or a later stop's own mark) still holds.
+//
+// A start of news at or before the stop finished without acting, so a lift queues the look at the news again.
 func (s *Store) LiftClaimStop(ctx context.Context, token claim.Token, mark int64) error {
 	return Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `update claims set stopped_start_row = 0
-			where token = $1 and stopped_start_row <> 0 and stopped_start_row <= greatest($2::bigint, 0)`,
-			string(token), mark); err != nil {
+		var tree string
+		err := tx.QueryRow(ctx, `update claims set stopped_start_row = 0
+			where token = $1 and stopped_start_row <> 0 and stopped_start_row <= greatest($2::bigint, 0)
+			returning tree`, string(token), mark).Scan(&tree)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
 			return fmt.Errorf("lift stop mark %d of claim %s: %w", mark, token, err)
+		}
+		if queue := s.newsLooks.Load(); queue != nil && tree != "" {
+			if err := (*queue)(ctx, tx, tree); err != nil {
+				return fmt.Errorf("lift stop mark %d of claim %s: queue the look at the news of tree %s: %w", mark, token, tree, err)
+			}
 		}
 		return nil
 	})
@@ -1239,7 +1257,12 @@ func (s *Store) claimWhere(ctx context.Context, where string, arg any) (supervis
 }
 
 func (s *Store) PutDelivery(ctx context.Context, token claim.Token, d supervise.Delivery) error {
-	return s.TransactTask(ctx, token, d.Kept, func(ctx context.Context, tx pgx.Tx) error { return putDelivery(ctx, tx, token, d) })
+	return s.TransactTask(ctx, token, d.Kept, func(ctx context.Context, tx pgx.Tx) error {
+		if err := s.lookOnceTaken(ctx, tx, token, d); err != nil {
+			return err
+		}
+		return putDelivery(ctx, tx, token, d)
+	})
 }
 
 type storedTaskLaunch struct {
@@ -1392,6 +1415,9 @@ func (s *Store) PutClaimAndDeliveryResultTx(ctx context.Context, tx pgx.Tx, c su
 	if stale && replaysPauseStop(ctx, c) {
 		return over, false, nil
 	}
+	if err := s.lookOnceTaken(ctx, tx, c.Token, d); err != nil {
+		return over, false, err
+	}
 	if err := putDelivery(ctx, tx, c.Token, d); err != nil {
 		return false, false, err
 	}
@@ -1410,16 +1436,22 @@ func (s *Store) RetireDelivery(ctx context.Context, c supervise.Claim, deliveryI
 		}
 		var assignmentID, phaseName, planTask string
 		var assignmentRevision, issueGeneration, assignmentEntry int64
+		var untaken bool
 		err = tx.QueryRow(ctx,
 			`delete from pending_task_deliveries where claim_token=$1 and delivery_id=$2
-			 returning phase_assignment_id, phase_assignment_revision, generation, phase, plan_task, phase_assignment_entry`,
+			 returning phase_assignment_id, phase_assignment_revision, generation, phase, plan_task, phase_assignment_entry, confirmed_at is null`,
 			string(c.Token), deliveryID,
-		).Scan(&assignmentID, &assignmentRevision, &issueGeneration, &phaseName, &planTask, &assignmentEntry)
+		).Scan(&assignmentID, &assignmentRevision, &issueGeneration, &phaseName, &planTask, &assignmentEntry, &untaken)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return fencedRefusal(ctx, tx, c.Token, fmt.Sprintf("retire delivery %s on %s", deliveryID, c.Token))
 		}
 		if err != nil {
 			return fmt.Errorf("retire delivery %s on %s: %w", deliveryID, c.Token, err)
+		}
+		if news := s.newsLookOf(c); news != nil && untaken {
+			if err := news(ctx, tx, c.Tree); err != nil {
+				return fmt.Errorf("retire delivery %s on %s: queue the look at the news of tree %s: %w", deliveryID, c.Token, c.Tree, err)
+			}
 		}
 		if completion := c.CompletionWrite; completion.Revision != 0 &&
 			(assignmentID != deliveryID || uint64(completion.Revision) != uint64(assignmentRevision) ||

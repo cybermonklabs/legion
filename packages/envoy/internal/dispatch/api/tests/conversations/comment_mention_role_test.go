@@ -40,7 +40,7 @@ func TestAMentionWaitsBehindAnEarlierEventWhoseRouteMovedToItsSession(t *testing
 		}
 	}
 	route("session:s2")
-	view := &sessionView{issue: issue.Key, ownOnly: true}
+	view := &sessionView{}
 	state.Mu.Lock()
 	state.Landed = view.mentionLanded
 	state.Mu.Unlock()

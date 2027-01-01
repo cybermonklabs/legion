@@ -11,6 +11,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/agentstream"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apicode"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/platform/routing"
 )
 
 type publishFrameResponderInput struct {
@@ -46,7 +47,7 @@ func (s *Server) publishAgentStreamFrame(w http.ResponseWriter, r *http.Request)
 	case "replay":
 		call.As, call.Frame = as, string(frame)
 	case "history":
-		before := core.SoleValue(query["before"])
+		before := routing.SoleValue(query["before"])
 		if !agentstream.ValidHistoryCursor(before) {
 			writeInvalidHistoryCursor(w, r)
 			return

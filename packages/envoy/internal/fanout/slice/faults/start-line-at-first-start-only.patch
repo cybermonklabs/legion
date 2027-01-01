@@ -1,0 +1,14 @@
+diff --git a/packages/envoy/internal/fanout/slice/takeover.go b/packages/envoy/internal/fanout/slice/takeover.go
+--- a/packages/envoy/internal/fanout/slice/takeover.go
++++ b/packages/envoy/internal/fanout/slice/takeover.go
+@@ -109,7 +109,9 @@
+ 	if err := start.readAges(ctx, cfg, d); err != nil {
+ 		return Start{}, err
+ 	}
+-	slog.InfoContext(ctx, "fanout: a slice is taken and begins", "slice", cfg.Slice, "log_seq", start.Place.LogSeq, "log_last", start.logLast)
++	if !start.placed {
++		slog.InfoContext(ctx, "fanout: a slice is taken and begins", "slice", cfg.Slice, "log_seq", start.Place.LogSeq, "log_last", start.logLast)
++	}
+ 	return start, nil
+ }
+ 

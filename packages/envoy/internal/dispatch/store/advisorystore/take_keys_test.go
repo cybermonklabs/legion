@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package advisorystore
 
 import (
@@ -8,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/advisorystore/lockrecords"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/sqlstate"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 	"github.com/jackc/pgerrcode"
@@ -172,7 +175,7 @@ func recordLines(records []Record) []recordLine {
 func (r timerTest) records(dir string) []recordLine {
 	r.t.Helper()
 	stopRecording()
-	records, _, err := ReadRecords(dir)
+	records, _, err := lockrecords.Read[Record](dir)
 	must(r.t, err)
 	return recordLines(records)
 }

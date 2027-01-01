@@ -27,7 +27,9 @@ type scan struct {
 
 // Run looks at the records now and then every 20 seconds, until ctx ends. changed gets each session
 // whose record a look has read, and at each look those whose record permits the delete of the old
-// consumer. Run calls it outside of every lock, and the next record waits for it.
+// consumer. The first complete look, and the first one after a look that was not complete, also gives it each
+// session without a record of which Hear said meanwhile that another path serves it: until then nobody knew
+// whether a record says otherwise. Run calls it outside of every lock, and the next record waits for it.
 //
 // A look is complete where the leader has named the bucket's identity and a last number that is not below
 // an earlier one of the same bucket, and has returned each record that it lists. The leader's answer that
@@ -273,11 +275,12 @@ func (r *Records) forgetEarlierPasses() (sessionIDs []string) {
 	return sessionIDs
 }
 
-func (r *Records) settle(complete bool, err error) (deletes []string) {
+func (r *Records) settle(complete bool, err error) (changed []string) {
 	r.logScan(complete, err)
 	now := r.clock.Now()
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	knownAgain := complete && r.unlisted != NoRecord
 	r.unlisted, r.noBucket = Unread, noBucket(err)
 	switch {
 	case complete:
@@ -289,12 +292,14 @@ func (r *Records) settle(complete bool, err error) (deletes []string) {
 	for sessionID, held := range r.sessions {
 		switch {
 		case held.read.Delete:
-			deletes = append(deletes, sessionID)
+			changed = append(changed, sessionID)
 		case !held.record && now.Sub(held.heard) > elsewhereLimit:
 			delete(r.sessions, sessionID)
+		case knownAgain && !held.record && held.elsewhere:
+			changed = append(changed, sessionID)
 		}
 	}
-	return deletes
+	return changed
 }
 
 func (r *Records) logScan(complete bool, err error) {
@@ -314,9 +319,11 @@ func (r *Records) logScan(complete bool, err error) {
 }
 
 // Measurements are what the alarms about moves go by. Oldest is since when the oldest record that is open,
-// says unknown or cannot be read has been so, and zero where none is. WentBack is the time of the newest
-// change to the old side that this process has read, also after a later move of that session. Complete is
-// the time of the last complete look, and zero without one. NoBucket says that the last look heard that the
+// says unknown, cannot be read or still owes the end of the session's list on the new side has been so, and
+// zero where none is. WentBack is the time of the newest
+// change that took a move to the new side back, of those that this process has read, also after a later move of
+// that session. A session that an operator sends to the old side by a move of its own does not count. Complete
+// is the time of the last complete look, and zero without one. NoBucket says that the last look heard that the
 // hub has no bucket for the records.
 type Measurements struct {
 	Started, Complete, Oldest, WentBack time.Time

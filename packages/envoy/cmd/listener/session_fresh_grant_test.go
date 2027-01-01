@@ -11,6 +11,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/logging"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/refusal"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/store"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testnats"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/listenerwire"
@@ -46,7 +47,7 @@ func TestAFreshRegistrationRefusedTheSelectionReadAnswersNoGrant(t *testing.T) {
 		outcome, refusal, unlock := delivery.consumerFor(ctx, nil, listenerwire.SubscribeRequest{
 			SessionID: sessionID,
 			Delivery:  &listenerwire.SubscribeDelivery{Consumer: true},
-		}, []string{contracts.LegacyAgentSubject(sessionID)}, false, nil, sessionAsked{})
+		}, store.InterestPlan{Topics: []string{contracts.LegacyAgentSubject(sessionID)}}, nil, sessionAsked{})
 		unlock()
 		return refusal, outcome
 	}

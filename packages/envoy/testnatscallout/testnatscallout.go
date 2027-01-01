@@ -37,6 +37,19 @@ const (
 	googleAccountKind     identity.Kind = "google"
 )
 
+// What StartDeciding's decide takes and answers.
+type (
+	Deps     = natscallout.Deps
+	Service  = config.NATSService
+	Request  = natscallout.Request
+	Decision = natscallout.Decision
+)
+
+// Decide is the decision of the hub that Start makes.
+func Decide(ctx context.Context, deps Deps, services []Service, request Request) (Decision, error) {
+	return natscallout.Decide(ctx, deps, services, request)
+}
+
 type Hub struct {
 	url                  string
 	server               *testnats.Server

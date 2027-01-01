@@ -17,6 +17,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/platform/routing"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/refs"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/searchorigin"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
@@ -77,9 +78,9 @@ func searchRecordSeenWhereSQL(alias, viewerParam, ofItsMaker string) string {
 	and (coalesce((` + alias + `.filters->>'project_count')::int, 0) <= jsonb_array_length(` + kept + `) + case when ` + directKey + `
 		then (select count(*) from ` + keyProjects + ` as of_key (key) where not ` + kept + ` ? of_key.key) else 0 end or ` + everyProject + `)
 	and (not ` + directKey + ` or exists (
-		select from public.projects of_key where of_key.key in ` + keyProjects + ` and (` + seen("of_key.key") + `))
+		select from public.projects of_key where of_key.key = any(array` + keyProjects + `) and (` + seen("of_key.key") + `))
 		and not exists (
-			select from public.projects of_key where of_key.key in ` + keyProjects + ` and not (` + seen("of_key.key") + `)))
+			select from public.projects of_key where of_key.key = any(array` + keyProjects + `) and not (` + seen("of_key.key") + `)))
 	and (case
 		when ` + kind + ` = ` + store.QuoteLiteral(accesslog.KindSession) + ` then
 			case when ` + open + ` then ` + access.SessionClause(caller, viewerParam) + `
@@ -91,9 +92,9 @@ func searchRecordSeenWhereSQL(alias, viewerParam, ofItsMaker string) string {
 		else false end))`
 }
 
-var searchRecordsList = core.ListBoundsForAPI{Default: 100, Max: 500}
+var searchRecordsList = routing.ListBounds{Default: 100, Max: 500}
 
-var searchedAtPosition = core.PositionFieldForAPI{Field: "searched_at,id", Type: core.PositionTimeAndID}
+var searchedAtPosition = routing.PositionField{Field: "searched_at,id", Type: routing.PositionTimeAndID}
 
 const searchRecordsWindowMax = 24 * time.Hour
 
@@ -253,7 +254,7 @@ func (s *Server) listSearchRecords(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, core.NewPage(records, total, query.PageQuery))
+	routing.WriteJSON(w, http.StatusOK, core.NewPage(records, total, query.PageQuery))
 }
 
 func (s *Server) searchRecordsReach(r *http.Request, raw string, after searchedPosition, viewer model.Viewer) error {

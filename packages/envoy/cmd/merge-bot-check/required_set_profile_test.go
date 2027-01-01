@@ -428,6 +428,9 @@ func TestRequiredSetProfileArguments(t *testing.T) {
 		{"unwritten with no rollback start", []string{"--profile", "cutover-rollback-unwritten", "--before", before, "--before-taken", "2026-12-25T15:50:00Z"}, "--rollback-started must be an RFC 3339 time"},
 		{"a time that is not RFC 3339", []string{"--profile", "cutover", "--before", before, "--before-taken", "yesterday"}, "--before-taken must be an RFC 3339 time"},
 		{"workflow outside Actions directory", []string{"--profile", "cutover", "--before", before, "--workflow", "docs/verify.yml"}, "--workflow must name a .yml or .yaml file directly under .github/workflows/"},
+		// A bare filename is the shape a run line is most likely to carry, and it is refused:
+		// the flag takes the path, not the name under .github/workflows/.
+		{"workflow named without its directory", []string{"--profile", "cutover", "--before", before, "--workflow", "ci.yaml"}, "--workflow must name a .yml or .yaml file directly under .github/workflows/"},
 		{"a profile beside a recorded input", []string{"--from-file", record, "--profile", "cutover"}, "the record names its own"},
 		{"a record beside a recorded input", []string{"--from-file", record, "--before", before}, "the record names its own"},
 	} {

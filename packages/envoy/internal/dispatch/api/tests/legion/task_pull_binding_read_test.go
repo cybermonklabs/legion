@@ -484,7 +484,7 @@ func checkImportedMergeRepositoryProof(t *testing.T, proof string) {
 				where issue_key = $2 and task_id = 'build'`, placementRepository, rig.Issue.Key, repositoryID, originalID)
 			apitest.SeedExec(t, rig.Database, "let both bindings identify the same original pull",
 				`update workflow_task_pull_requests set original_pull_request_id = $2 where repo = $1 and number = 73`, repository, originalID)
-			offers, err := delivery.ListStalePullRequestHeads(t.Context(), rig.Database.Pool, 50)
+			offers, err := stalePullRequestHeads(t.Context(), rig.Database.Pool, 50)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -505,7 +505,7 @@ func checkImportedMergeRepositoryProof(t *testing.T, proof string) {
 				where repo = $1 and number = 73`, independentRepository, independentRepoID, independentPullID,
 				delivery.AttributionRuleVersion, branch, at)
 		}
-		offers, err := delivery.ListStalePullRequestHeads(t.Context(), rig.Database.Pool, 50)
+		offers, err := stalePullRequestHeads(t.Context(), rig.Database.Pool, 50)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -528,7 +528,7 @@ func checkImportedMergeRepositoryProof(t *testing.T, proof string) {
 				update pull_request_heads set verified_head_repository = repo, verified_repository_head_sha = head_sha,
 					verified_repository_event_at = event_at, verified_repository_pull_repository_id = null,
 					verified_repository_pull_request_id = null where repo = $1 and number = 73`, placementRepository)
-			offers, err = delivery.ListStalePullRequestHeads(t.Context(), rig.Database.Pool, 50)
+			offers, err = stalePullRequestHeads(t.Context(), rig.Database.Pool, 50)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -561,7 +561,7 @@ func checkImportedMergeRepositoryProof(t *testing.T, proof string) {
 			replacement.RepositoryID != repositoryID+1 || replacement.Head != apitest.HeadCommit {
 			t.Fatalf("fixture premise: an independently proved replacement occupies the original name: %+v, %v", replacement, err)
 		}
-		offers, err := delivery.ListStalePullRequestHeads(t.Context(), rig.Database.Pool, 50)
+		offers, err := stalePullRequestHeads(t.Context(), rig.Database.Pool, 50)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -577,7 +577,7 @@ func checkImportedMergeRepositoryProof(t *testing.T, proof string) {
 		apitest.SeedExec(t, rig.Database, "settle the replacement's ordinary attribution offer independently of repository proof", `
 			update pull_request_heads set checked_at = event_at, attribution_rule = $2
 			where repo = $1 and number = 73`, repository, delivery.AttributionRuleVersion)
-		offers, err = delivery.ListStalePullRequestHeads(t.Context(), rig.Database.Pool, 50)
+		offers, err = stalePullRequestHeads(t.Context(), rig.Database.Pool, 50)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1478,4 +1478,9 @@ func TestAPlanBindingRecordsTheIssueThatAnotherPullRequestLoses(t *testing.T) {
 			}
 		})
 	}
+}
+
+func stalePullRequestHeads(ctx context.Context, pool *store.Pool, limit int) ([]delivery.PullRequestHead, error) {
+	now := time.Now()
+	return delivery.StalePullRequestHeads(ctx, pool, limit, now, now.Add(-delivery.ReconcileInterval/2))
 }

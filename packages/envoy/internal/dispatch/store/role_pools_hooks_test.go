@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/roles"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/roles/rolestest"
 	"github.com/google/uuid"
 )
 
@@ -68,9 +69,9 @@ func TestATestBudgetHoldsEachPoolOfARoleSetToTheLesserSize(t *testing.T) {
 		sizes PoolSizes
 	}{
 		{roles.All, PoolSizes{}},
-		{roles.Of(roles.Rooms), PoolSizes{}},
-		{roles.Of(roles.Worker), PoolSizes{Shared: new(10), Leases: new(40)}},
-		{roles.Of(roles.API), PoolSizes{Rooms: new(1)}},
+		{rolestest.Of(roles.Rooms), PoolSizes{}},
+		{rolestest.Of(roles.Worker), PoolSizes{Shared: new(10), Leases: new(40)}},
+		{rolestest.Of(roles.API), PoolSizes{Rooms: new(1)}},
 	} {
 		t.Run(tc.set.String(), func(t *testing.T) {
 			full := tc.sizes.effective(tc.set)

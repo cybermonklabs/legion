@@ -93,9 +93,10 @@ func (r recordRig) upload(t *testing.T, name, content string) turnRequest {
 
 func (r recordRig) lens(t *testing.T, kind string, triggeredBy *string) issues.LensInvokedForTest {
 	t.Helper()
-	return recordMade[issues.LensInvokedForTest](t, r, r.post("/lenses", map[string]any{
-		"on": "dispatch://" + r.issue + "/spec", "kind": kind, "triggered_by": triggeredBy,
-	}))
+	return recordMade[issues.LensInvokedForTest](t, r, turnRequest{
+		name: "the " + kind + " lens", method: http.MethodPost, target: apitest.NodeRoutes{}.Lenses(r.issue),
+		body: map[string]any{"on": "dispatch://" + r.issue + "/spec", "kind": kind, "triggered_by": triggeredBy},
+	})
 }
 
 func (r recordRig) state(address, state string) turnRequest {

@@ -107,14 +107,6 @@ func TestEachCommittedDocumentChangeSendsItsSignals(t *testing.T) {
 			write: func(t *testing.T, artifactID string) { settleCurrentGeneration(t, service, artifactID) },
 		},
 		{
-			name: "a block-id backfill's stamp", seed: unidentified, changes: []roombus.Change{roombus.ChangeHead},
-			write: func(t *testing.T, artifactID string) {
-				if report := service.backfillBlockIDs(context.Background(), artifactID); report.Err != nil || report.Stamped == 0 {
-					t.Fatalf("the backfill answered %+v, want a stamp", report)
-				}
-			},
-		},
-		{
 			name: "a joined rebuild", seed: written, changes: []roombus.Change{roombus.ChangeHead},
 			write: func(t *testing.T, artifactID string) {
 				generation, head := docRoomStateRow(t, database, artifactID)

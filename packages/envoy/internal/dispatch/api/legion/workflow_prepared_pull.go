@@ -25,6 +25,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/delivery"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/githubapp"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/issues"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/platform/routing"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/refs"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/workflowstore"
 )
@@ -88,7 +89,7 @@ func (s *Server) checkPreparedPull(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, answer)
+	routing.WriteJSON(w, http.StatusOK, answer)
 }
 
 func (input preparedPullCheckInput) validate(members map[string]json.RawMessage) error {

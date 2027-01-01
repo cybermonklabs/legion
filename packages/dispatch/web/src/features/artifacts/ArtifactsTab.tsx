@@ -1,4 +1,5 @@
 import { graphNodeKey, issueReferenceSections } from "@legion/contracts/dispatch-api-graph";
+import { Sign } from "@legion/design/forms";
 import { Button } from "@legion/design/ui";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { memo, type ReactNode, useCallback, useId, useMemo, useRef, useState } from "react";
@@ -25,6 +26,7 @@ import { useReadPress } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
 import { ControlRow } from "../../components/list/ControlRow";
 import { QueryError } from "../../components/QueryError";
+import { useReadAgainFocus } from "../../components/read-again-focus";
 import { TruncatedText } from "../../components/TruncatedText";
 import { useCappedAddressParam, usePageAddress } from "../../lib/page-address";
 import { compareTimestamps } from "../../lib/timestamps";
@@ -69,48 +71,17 @@ import {
 import { formatArtifactBytes } from "./file-words";
 import { artifactVersionUrl } from "./version-address";
 
-function kindIcon(kind: Artifact["kind"]): ReactNode {
-  const common = {
-    "aria-hidden": true,
-    className: "size-5 shrink-0",
-    fill: "none",
-    viewBox: "0 0 24 24",
-  };
-  if (kind === "doc") {
-    return (
-      <svg {...common} stroke="currentColor">
-        <title>Document artifact</title>
-        <path
-          d="M7 3h7l3 3v15H7z"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          strokeWidth="1.75"
-        />
-        <path d="M14 3v4h4M10 12h4M10 16h4" strokeLinecap="round" strokeWidth="1.75" />
-      </svg>
-    );
-  }
-  if (kind === "image") {
-    return (
-      <svg {...common} stroke="currentColor">
-        <title>Image artifact</title>
-        <rect height="16" rx="2" width="18" x="3" y="4" strokeWidth="1.75" />
-        <circle cx="9" cy="10" r="1.25" strokeWidth="1.75" />
-        <path
-          d="m5 18 5-5 3 3 2-2 4 4"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          strokeWidth="1.75"
-        />
-      </svg>
-    );
-  }
+function ArtifactKindIcon({ kind }: { kind: Artifact["kind"] }): ReactNode {
+  const [sign, words] =
+    kind === "doc"
+      ? (["document", "Document artifact"] as const)
+      : kind === "image"
+        ? (["image", "Image artifact"] as const)
+        : (["file", "File artifact"] as const);
   return (
-    <svg {...common} stroke="currentColor">
-      <title>File artifact</title>
-      <path d="M7 3h7l3 3v15H7z" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.75" />
-      <path d="M14 3v4h4" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.75" />
-    </svg>
+    <span aria-hidden="true" className={`shrink-0 ${textSecondaryOnSurface}`} title={words}>
+      <Sign className="size-5" sign={sign} />
+    </span>
   );
 }
 
@@ -465,7 +436,7 @@ function ArtifactRow({
       data-testid={`artifact-${artifact.slug}`}
     >
       <div className="flex min-w-32 flex-1 items-center gap-3">
-        <span className={`shrink-0 ${textSecondaryOnSurface}`}>{kindIcon(artifact.kind)}</span>
+        <ArtifactKindIcon kind={artifact.kind} />
         {artifact.kind === "image" && latestVersion !== undefined ? (
           <img
             alt={`${artifact.name} version ${latestVersion.number}`}
@@ -560,6 +531,7 @@ export function ArtifactsTab({ isClosed }: { readonly isClosed: boolean }): Reac
     enabled: issueKey !== undefined,
   });
   const references = useQuery(issueReferenceCountsQuery(issueKey));
+  const focus = useReadAgainFocus({ holder: tab, readingAgain: references.isPending });
   const orderedArtifacts = useMemo(
     () =>
       [...(artifacts.data ?? [])].sort((left, right) => {
@@ -609,7 +581,7 @@ export function ArtifactsTab({ isClosed }: { readonly isClosed: boolean }): Reac
   ];
 
   return (
-    <div className="space-y-3 pt-3" ref={tab}>
+    <div {...focus} className="space-y-3 pt-3 outline-none" ref={tab} tabIndex={-1}>
       <ControlRow
         actions={actions}
         search={{
@@ -640,6 +612,7 @@ export function ArtifactsTab({ isClosed }: { readonly isClosed: boolean }): Reac
       )}
       {artifacts.isError ? (
         <QueryError
+          error={artifacts.error}
           message={ARTIFACTS_NOT_LOADED}
           onRetry={() => artifacts.refetch()}
           retrying={artifacts.isFetching}

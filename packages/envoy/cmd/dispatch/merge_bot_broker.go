@@ -37,9 +37,7 @@ func mergeBotModeProfiles(mode string) []string {
 
 const mergeBotProfilesSetting = "DISPATCH_MERGE_BOT_PROFILES"
 
-// mergeBotProfilePrefix is the shape of a prefix of profile names: capital letters, digits and
-// underscores, from a letter to a letter or digit, at most 64 long, as the broker's names are.
-var mergeBotProfilePrefix = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,62}[A-Z0-9]$`)
+var mergeBotProfilePrefix = regexp.MustCompile(`^[A-Z][A-Z0-9]*(_[A-Z0-9]+)*$`)
 
 func mergeBotProfiles(env settingValues, repos []string) (brokertokens.MergeBotProfiles, error) {
 	profiles, err := parseMergeBotProfiles(env.get(mergeBotProfilesSetting), repos, true)
@@ -56,11 +54,6 @@ func mergeBotProfilesWithoutRepos(env settingValues) error {
 	return nil
 }
 
-// parseMergeBotProfiles reads DISPATCH_MERGE_BOT_PROFILES, raw: comma-separated owner/name=<prefix>
-// entries, each repository trimmed and lowercased and named once, each prefix of the shape
-// mergeBotProfilePrefix holds. Where listed, each repository is one of repos, the merge window's;
-// otherwise each is a GitHub owner/name, so a refused repository list leaves the rest checked. A
-// blank raw names none.
 func parseMergeBotProfiles(raw string, repos []string, listed bool) (brokertokens.MergeBotProfiles, error) {
 	if strings.TrimSpace(raw) == "" {
 		return nil, nil
@@ -81,7 +74,7 @@ func parseMergeBotProfiles(raw string, repos []string, listed bool) (brokertoken
 		case named:
 			return nil, fmt.Errorf("entry %q: %s is named twice", entry, repo)
 		case !mergeBotProfilePrefix.MatchString(prefix):
-			return nil, fmt.Errorf("entry %q: the prefix %q is not 2 to 64 capital letters, digits and underscores from a letter to a letter or digit", entry, prefix)
+			return nil, fmt.Errorf("entry %q: the prefix %q is not capital letters and digits in words joined by single underscores, from a letter", entry, prefix)
 		}
 		profiles[repo] = prefix
 	}
@@ -209,8 +202,6 @@ func openMergeBotWriter(ctx context.Context, c clock.Clock, boot bootConfig, app
 	return mergeBotWriter{grants: broker, gitHub: gitHub}, nil
 }
 
-// mergeBotTokens grants each repository's staging pushes its own stage profile, by the names
-// profiles gives it (DISPATCH_MERGE_BOT_PROFILES).
 type mergeBotTokens struct {
 	writer   mergeBotWriter
 	profiles brokertokens.MergeBotProfiles

@@ -135,7 +135,7 @@ func (h *Routes) rewrite(w http.ResponseWriter, r *http.Request, at rewriteAddre
 	defer worker.Release()
 	requested, err := h.Asks.StartRun(r.Context(), run, person)
 	if requested.Found {
-		h.Kit.RunRewrite(r.Context(), worker, person, r.Method, at.route, requested, with)
+		h.Kit.RunRewrite(r.Context(), worker, person, r.Method, at.route, requested, with, err)
 	}
 	if errors.Is(err, asks.ErrNone) {
 		err = at.missing(id)

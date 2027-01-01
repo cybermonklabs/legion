@@ -13,6 +13,7 @@ import (
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/displaymodel"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/platform/routing"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/refs"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/texttrees"
 )
@@ -109,7 +110,7 @@ func (s *Server) getArchitectureTree(w http.ResponseWriter, r *http.Request) {
 		reader.Text(&notArchitectural[index].ReasonTree, row.Reason)
 	}
 	reader.Resolve()
-	core.WriteJSON(w, http.StatusOK, ArchitectureTreeRead{
+	routing.WriteJSON(w, http.StatusOK, ArchitectureTreeRead{
 		ArchitectureTree: tree,
 		NotArchitectural: notArchitectural,
 		RetiredLinks:     tree.RetiredLinks,

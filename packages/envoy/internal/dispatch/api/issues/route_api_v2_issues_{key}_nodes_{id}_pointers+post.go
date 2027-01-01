@@ -41,7 +41,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		},
 		IDs: &nodeIDRoute,
 		Refusals: []apicode.Refusal{
-			core.UndeclaredKeyRefusal, core.DocumentDeletedRefusal, documentkit.IssueMissingRefusal,
+			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, core.DocumentDeletedRefusal, documentkit.IssueMissingRefusal,
 			{Condition: apicode.PointerInputInvalid, Code: apicode.PointerInput},
 			nodeMissingRefusal, writtenNodeGoneRefusal, nodeBlockIndexOwedRefusal, pointerRuleRefusal,
 			{Condition: apicode.PointerAlreadyStands, Code: apicode.PointerAlreadyAsserted},

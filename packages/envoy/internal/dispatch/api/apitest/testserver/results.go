@@ -27,7 +27,18 @@ import (
 
 func RecordResult(t *testing.T, handler http.Handler, issue string, body map[string]any) *httptest.ResponseRecorder {
 	t.Helper()
-	role, _ := body["role"].(string)
+	role, named := body["role"].(string)
+	if !named {
+		role = "implementer"
+	}
+	delete(body, "role")
+	return RecordResultAsRole(t, handler, issue, role, body)
+}
+
+// RecordResultAsRole records body on issue as the session ses-<role>, after it gives that session
+// role. A role outside legionclaim.Roles records as the person alice. The body names no role.
+func RecordResultAsRole(t *testing.T, handler http.Handler, issue, role string, body map[string]any) *httptest.ResponseRecorder {
+	t.Helper()
 	if !slices.Contains(legionclaim.Roles, role) {
 		return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/results", body, "alice")
 	}

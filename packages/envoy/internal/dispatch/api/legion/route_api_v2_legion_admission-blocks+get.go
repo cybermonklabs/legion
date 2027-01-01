@@ -22,7 +22,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Shape:       core.RouteShape{Status: http.StatusOK, Response: legionAdmissionBlocksResponse{}},
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal,
-			{Condition: apicode.AdmissionBlocksScoped, Code: apicode.ProjectScope},
+			{Condition: apicode.ProjectNotCovered, Code: apicode.ProjectScope},
 		},
 		RefusalForm: core.RefusalProblem,
 	}

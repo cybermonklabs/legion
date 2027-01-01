@@ -129,6 +129,107 @@ func TestAnAgentsDeliveryRankHoldsItsProjectToTheGrantsOfItsOwnSnapshot(t *testi
 	apitest.RequireRefused(t, lost, http.StatusNotFound, "PROJECT_NOT_FOUND")
 }
 
+// A list of an issue's or of a document's questions holds it to the grants of the snapshot that the
+// list reads: a reader who loses the project between the sight gate's read of what it sees and that
+// snapshot gets no question, and the refusal that the gate gives to their next request.
+func TestAListOfQuestionsHoldsItsOwnerToTheGrantsOfItsOwnSnapshot(t *testing.T) {
+	t.Parallel()
+	for _, list := range []struct{ owners, query string }{
+		{"/api/v1/issues/", ""}, {"/api/v1/issues/", "?order=activity&limit=20"}, {"/api/v2/issues/", ""},
+		{"/api/v1/artifacts/", ""}, {"/api/v2/artifacts/", ""},
+	} {
+		t.Run(list.owners+list.query, func(t *testing.T) {
+			t.Parallel()
+			hook := &apitest.AfterTheViewerRead{}
+			rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Tracer: hook})
+			apitest.SeedSnapshotReader(t, rig.Database)
+			owner := rig.Issue(t, apitest.PrivateTestProject, "Asked for beside the revoke", nil)
+			if strings.HasSuffix(list.owners, "/artifacts/") {
+				written := rig.AsPerson(t, http.MethodPost, "/api/v1/projects/"+apitest.PrivateTestProject+"/artifacts",
+					map[string]any{"name": "design.md", "content": "# Design\n"})
+				apitest.RequireTaken(t, "a document of "+apitest.PrivateTestProject, written, http.StatusCreated)
+				owner = apitest.DecodeBody[struct {
+					Artifact model.Artifact `json:"artifact"`
+				}](t, written).Artifact.ID
+			}
+			asks := list.owners + owner + "/asks"
+			path := asks + list.query
+			hook.Act = func() {
+				apitest.TakeProjectFromTheReader(t, rig.Database, rig.Deps.Events, apitest.PrivateTestProject)
+				const question = "Which vault is asked about after the revoke?"
+				apitest.RequireTaken(t, "a question after the revoke", rig.AsPerson(t, http.MethodPost, asks, map[string]any{"question": question}), http.StatusCreated)
+			}
+			read := func() *httptest.ResponseRecorder {
+				return rig.Serve(apitest.WithPerson(apitest.BrokerRequest(t, http.MethodGet, path, nil, "", ""), apitest.SnapshotReader))
+			}
+			hook.Armed.Store(true)
+			answer := read()
+			if !hook.Ran.Load() {
+				t.Fatalf("%s read nothing of what its caller sees, so the grants did not change: %d %s", path, answer.Code, answer.Body)
+			}
+			if next := read(); next.Code != http.StatusNotFound || answer.Code != next.Code || answer.Body.String() != next.Body.String() {
+				t.Errorf("%s as %s, who lost %s before its snapshot: %d %s, want what the next read answers, 404: %d %s",
+					path, apitest.SnapshotReader, apitest.PrivateTestProject, answer.Code, answer.Body, next.Code, next.Body)
+			}
+			if control := rig.AsPerson(t, http.MethodGet, path, nil); control.Code != http.StatusOK || !strings.Contains(control.Body.String(), "Which vault") {
+				t.Fatalf("control: %s as %s, who reads %s: %d %s, want the question", path, apitest.BrokerTestPerson, apitest.PrivateTestProject, control.Code, control.Body)
+			}
+		})
+	}
+}
+
+// The questions of a document that belongs to an issue are on the issue, and the refusal that says so
+// names it. A reader who loses the project before the snapshot of the list gets the refusal of their
+// next request instead.
+func TestAListOfAnIssuesDocumentNamesNoIssueToAReaderWhoLostIt(t *testing.T) {
+	t.Parallel()
+	hook := &apitest.AfterTheViewerRead{}
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Tracer: hook})
+	apitest.SeedSnapshotReader(t, rig.Database)
+	issue := rig.Issue(t, apitest.PrivateTestProject, "Holds a document", nil)
+	written := rig.AsPerson(t, http.MethodPost, "/api/v1/issues/"+issue+"/artifacts", map[string]any{"name": "notes.md", "content": "# Notes\n"})
+	apitest.RequireTaken(t, "a document of "+issue, written, http.StatusCreated)
+	path := "/api/v1/artifacts/" + apitest.DecodeBody[struct {
+		Artifact model.Artifact `json:"artifact"`
+	}](t, written).Artifact.ID + "/asks"
+	hook.Act = func() { apitest.TakeProjectFromTheReader(t, rig.Database, rig.Deps.Events, apitest.PrivateTestProject) }
+	read := func() *httptest.ResponseRecorder {
+		return rig.Serve(apitest.WithPerson(apitest.BrokerRequest(t, http.MethodGet, path, nil, "", ""), apitest.SnapshotReader))
+	}
+	hook.Armed.Store(true)
+	answer := read()
+	if next := read(); !hook.Ran.Load() || next.Code != http.StatusNotFound || answer.Code != next.Code || answer.Body.String() != next.Body.String() {
+		t.Errorf("%s as %s, who lost %s before its snapshot (taken: %t): %d %s, want what the next read answers, 404: %d %s",
+			path, apitest.SnapshotReader, apitest.PrivateTestProject, hook.Ran.Load(), answer.Code, answer.Body, next.Code, next.Body)
+	}
+	apitest.RequireRefused(t, rig.AsPerson(t, http.MethodGet, path, nil), http.StatusBadRequest, "ARTIFACT_LINKED")
+}
+
+// A thread names the session that holds the role of its route by the access that the list was judged by.
+func TestAListOfQuestionsNamesTheHolderOfARouteByTheGrantsOfItsOwnSnapshot(t *testing.T) {
+	t.Parallel()
+	hook, roster := &apitest.AfterTheViewerRead{}, &apitest.FakeRoster{}
+	roster.Set("ses-private", "reviewer")
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Tracer: hook, EnvoyURL: testserver.RosterListenerURL(t, roster)})
+	apitest.SeedSnapshotReader(t, rig.Database)
+	issue := rig.Issue(t, apitest.BrokerTestProject, "Routed to a session of another project", nil)
+	askTheReader(t, rig, issue)
+	apitest.SeedExec(t, rig.Database, "a route to the role of a session of "+apitest.PrivateTestProject, `
+		insert into session_projects_filled default values on conflict do nothing;
+		insert into session_projects (session_id, project_key) values ('ses-private', '`+apitest.PrivateTestProject+`');
+		update issues set route = 'role:reviewer' where key = '`+issue+`'`)
+	path := "/api/v1/issues/" + issue + "/asks?thread=1"
+	if before := readAsTheReader(t, rig, path); !strings.Contains(before, "ses-private") {
+		t.Fatalf("control: %s as %s, who reads %s: %s, want the holder ses-private", path, apitest.SnapshotReader, apitest.PrivateTestProject, before)
+	}
+	hook.Act = func() { apitest.TakeProjectFromTheReader(t, rig.Database, rig.Deps.Events, apitest.PrivateTestProject) }
+	hook.Armed.Store(true)
+	if answer := readAsTheReader(t, rig, path); !hook.Ran.Load() || strings.Contains(answer, "ses-private") {
+		t.Errorf("%s as %s, who lost %s before its snapshot (taken: %t), names the holder ses-private: %s",
+			path, apitest.SnapshotReader, apitest.PrivateTestProject, hook.Ran.Load(), answer)
+	}
+}
+
 // A read of a project's controller holds the project to the grants of the snapshot it reads the
 // binding in: the reader loses the project between the sight gate's read of what it sees and that
 // snapshot, and the binding written after is not answered; the project answers as one that does

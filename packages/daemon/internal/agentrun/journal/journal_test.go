@@ -3,7 +3,6 @@ package journal
 import (
 	"errors"
 	"fmt"
-	"os"
 	"reflect"
 	"slices"
 	"strconv"
@@ -121,60 +120,6 @@ func (r *rig) wantSaved(when string, end End, want ...string) {
 	}
 }
 
-func TestAnOpenQuestionForATaskLastsUntilTheNextLaunch(t *testing.T) {
-	t.Parallel()
-	r := newRig(t)
-	wants := func(when string, want bool) {
-		t.Helper()
-		r.reopen()
-		if got := r.WantsTask(); got != want {
-			t.Errorf("%s: WantsTask = %t, want %t", when, got, want)
-		}
-	}
-	wants("in a new journal", false)
-	r.must(r.SetLaunch(launch(1)))
-	r.must(r.SetWantsTask())
-	wants("after a question without a may-start", true)
-	r.must(r.ClearLaunch())
-	r.must(r.NewRun("run-2"))
-	wants("in the next run", true)
-	r.must(r.SetLaunch(launch(1)))
-	wants("after a may-start", false)
-}
-
-func TestAQuestionThatTheDiskDidNotTakeIsSavedWithTheNextChange(t *testing.T) {
-	t.Parallel()
-	for name, tc := range map[string]struct {
-		next func(r *rig, turn string) error
-		want bool
-	}{
-		"the end of the turn": {func(r *rig, turn string) error {
-			_, err := r.EndTurn(turn, Ending{Reason: launcherwire.EndReasonCompleted}, nil)
-			return err
-		}, true},
-		"a new try":   {func(r *rig, _ string) error { return r.Save() }, true},
-		"a may-start": {func(r *rig, _ string) error { return r.SetLaunch(launch(2)) }, false},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			r := newRig(t)
-			r.must(r.SetLaunch(launch(1)))
-			turn := r.begin("")
-			create := r.disk.create
-			r.disk.create = func(*os.File) (*os.File, error) { return nil, errors.New("the disk is full") }
-			if err := r.SetWantsTask(); err == nil {
-				t.Fatal("the disk took the question, so this test shows nothing")
-			}
-			r.disk.create = create
-			r.must(tc.next(r, turn))
-			r.reopen()
-			if got := r.WantsTask(); got != tc.want {
-				t.Errorf("WantsTask = %t, want %t", got, tc.want)
-			}
-		})
-	}
-}
-
 func turnsOf(ends []End) []string {
 	var turns []string
 	for _, end := range ends {
@@ -187,7 +132,6 @@ func TestTheRecordsAreThereAfterAReopen(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
 	r.must(r.NewRun("run-1"))
-	r.must(r.SetLaunch(launch(3)))
 	begun, err := r.BeginTurn(KindWork, "message-1", "", 0, false)
 	r.must(err)
 	r.busy("message-2")
@@ -195,9 +139,6 @@ func TestTheRecordsAreThereAfterAReopen(t *testing.T) {
 
 	if got, known := r.Conversation(); !known || got != (Conversation{ID: "conversation-1", Directory: "/work"}) {
 		t.Errorf("Conversation = %+v, %v", got, known)
-	}
-	if got, has := r.Launch(); !has || got != launch(3) {
-		t.Errorf("Launch = %+v, %v", got, has)
 	}
 	want := Turn{ID: begun.ID, Conversation: "conversation-1", Run: "run-1", Started: start, Kind: KindWork,
 		Message: "message-1", Busy: []string{"message-2"}}
@@ -208,20 +149,17 @@ func TestTheRecordsAreThereAfterAReopen(t *testing.T) {
 	r.at = start.Add(time.Minute)
 	retryable := true
 	ending := Ending{Reason: launcherwire.EndReasonFailed, Model: "model-1", CostUSD: 0.25,
-		Error: TurnError{Code: "overloaded", Message: "try later", Retryable: &retryable, RetryAt: start.Add(time.Hour)}}
+		Error:    TurnError{Code: "overloaded", Message: "try later", Retryable: &retryable, RetryAt: start.Add(time.Hour)},
+		Launches: []Launch{launch(2), launch(3)}, Silent: new(launch(3))}
 	_, err = r.EndTurn(begun.ID, ending, []string{"report-1"})
 	r.must(err)
-	r.must(r.ClearLaunch())
 	r.reopen()
 
 	if _, open := r.OpenTurn(); open {
 		t.Error("the turn is open after its end")
 	}
-	if _, has := r.Launch(); has {
-		t.Error("the agent has a launch after ClearLaunch")
-	}
 	wantEnd := End{Turn: begun.ID, Number: 1, Conversation: "conversation-1", Run: "run-1", Ending: ending, At: r.at,
-		Launch: launch(3), Saved: []string{"report-1"}}
+		Saved: []string{"report-1"}}
 	if got, known := r.LastEnd(); !known || !reflect.DeepEqual(got, wantEnd) {
 		t.Errorf("LastEnd = %+v, %v, want %+v", got, known, wantEnd)
 	}
@@ -274,7 +212,8 @@ func TestTheCallerCannotChangeTheJournalThroughAnAnswer(t *testing.T) {
 		t.Errorf("the open turn has busy %q", got.Busy)
 	}
 	retryable := true
-	last, err := r.EndTurn(turn, Ending{Reason: launcherwire.EndReasonFailed, Error: TurnError{Retryable: &retryable}}, []string{"report-1"})
+	last, err := r.EndTurn(turn, Ending{Reason: launcherwire.EndReasonFailed, Error: TurnError{Retryable: &retryable},
+		Launches: []Launch{launch(1)}, Silent: new(launch(1))}, []string{"report-1"})
 	r.must(err)
 	r.reopen()
 	newest, known := r.LastEnd()
@@ -285,9 +224,10 @@ func TestTheCallerCannotChangeTheJournalThroughAnAnswer(t *testing.T) {
 	for _, end := range append(later, last, newest, r.Unconfirmed()[1]) {
 		end.Saved[0] = "changed"
 		*end.Error.Retryable = false
+		end.Launches[0], *end.Silent = launch(2), launch(2)
 	}
-	if end := r.Unconfirmed()[1]; !slices.Equal(end.Saved, []string{"report-1"}) || !*end.Error.Retryable {
-		t.Errorf("the end has saved %q and retryable %v", end.Saved, *end.Error.Retryable)
+	if end := r.Unconfirmed()[1]; !slices.Equal(end.Saved, []string{"report-1"}) || !*end.Error.Retryable || end.Launches[0] != launch(1) || *end.Silent != launch(1) {
+		t.Errorf("the end is %+v, with retryable %v and silent %+v", end, *end.Error.Retryable, *end.Silent)
 	}
 }
 
@@ -833,10 +773,7 @@ func TestATurnThatSavedAReportGetsNoNewTry(t *testing.T) {
 func TestAKeyIsInOneEndAlsoAfterTheJournalDroppedThatEnd(t *testing.T) {
 	t.Parallel()
 	drops := map[string]func(r *rig){
-		"a new run dropped it": func(r *rig) {
-			r.must(r.SetLaunch(launch(2)))
-			r.must(r.NewRun("run-2"))
-		},
+		"a new run dropped it": func(r *rig) { r.must(r.NewRun("run-2")) },
 		"the limit of confirmed ends dropped it": func(r *rig) {
 			r.must(r.change(func(s *state, _ time.Time) error {
 				for number := range confirmedEnds {
@@ -854,7 +791,6 @@ func TestAKeyIsInOneEndAlsoAfterTheJournalDroppedThatEnd(t *testing.T) {
 			t.Parallel()
 			r := newRig(t)
 			r.must(r.NewRun("run-1"))
-			r.must(r.SetLaunch(launch(1)))
 			first := r.end(r.begin(""), launcherwire.EndReasonCompleted, "a")
 			r.wantSaved("the first turn", first, "a")
 			second := r.end(r.begin(""), launcherwire.EndReasonCompleted, "a")
@@ -928,22 +864,20 @@ func TestTheFailedTriesAreCountedUntilATurnCompletes(t *testing.T) {
 	want("after a completed turn", Retry{})
 }
 
-func TestANewRunDropsTheConfirmedEndsOfOtherLaunches(t *testing.T) {
+func TestANewRunDropsEachConfirmedEndButTheNewest(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
 	r.must(r.NewRun("run-1"))
-	noLaunch := r.end(r.begin(""), launcherwire.EndReasonCompleted).Turn
-	r.must(r.SetLaunch(launch(1)))
+	first := r.end(r.begin(""), launcherwire.EndReasonCompleted).Turn
 	unconfirmed := r.end(r.begin(""), launcherwire.EndReasonCompleted).Turn
-	oldLaunch := r.end(r.begin(""), launcherwire.EndReasonCompleted).Turn
-	r.must(r.SetLaunch(launch(2)))
+	second := r.end(r.begin(""), launcherwire.EndReasonCompleted).Turn
 	kept := r.end(r.begin(""), launcherwire.EndReasonCompleted).Turn
-	for _, turn := range []string{noLaunch, oldLaunch, kept} {
+	for _, turn := range []string{first, second, kept} {
 		r.must(r.Confirm(turn))
 	}
 	open := r.begin("")
 	r.must(r.NewRun("run-1"))
-	if later, known := r.EndsAfter(noLaunch); !known || !slices.Equal(turnsOf(later), []string{unconfirmed, oldLaunch, kept}) {
+	if later, known := r.EndsAfter(first); !known || !slices.Equal(turnsOf(later), []string{unconfirmed, second, kept}) {
 		t.Errorf("after the same run again: EndsAfter = %q, %v", turnsOf(later), known)
 	}
 	r.must(r.NewRun("run-2"))
@@ -952,9 +886,9 @@ func TestANewRunDropsTheConfirmedEndsOfOtherLaunches(t *testing.T) {
 		t.Errorf("Unconfirmed = %q, want %q", got, unconfirmed)
 	}
 	if later, known := r.EndsAfter(kept); !known || len(later) != 0 {
-		t.Errorf("EndsAfter the end of the launch that the agent has = %q, %v", turnsOf(later), known)
+		t.Errorf("EndsAfter the newest end = %q, %v", turnsOf(later), known)
 	}
-	for name, turn := range map[string]string{"a dropped end": oldLaunch, "an end with a dropped one after it": unconfirmed} {
+	for name, turn := range map[string]string{"a dropped end": second, "an end with a dropped one after it": unconfirmed} {
 		if later, known := r.EndsAfter(turn); known {
 			t.Errorf("EndsAfter %s = %q, want a gap", name, turnsOf(later))
 		}
@@ -964,7 +898,6 @@ func TestANewRunDropsTheConfirmedEndsOfOtherLaunches(t *testing.T) {
 	}
 	r.end(open, launcherwire.EndReasonInterrupted)
 	r.must(r.Confirm(kept))
-	r.must(r.ClearLaunch())
 	r.must(r.Confirm(open))
 	r.must(r.NewRun("run-3"))
 	if last, known := r.LastEnd(); !known || last.Turn != open {

@@ -117,18 +117,10 @@ json_field() {
 
 compose_prompt() {
   local dir=$1 module=$2 issue=$3
-  local -a args
   mkdir -p "$dir"
   LEGION_GH_PATH=$gh_path PLAYWRIGHT_BASE_URL=http://127.0.0.1:1 E2E_AGENT_TOKEN=e2e-token \
     bun "$root/scripts/e2e/plan-pointer-drive.ts" compose "$dir" "$module" "$issue" ||
     fail "the implementer's pane did not compose from $module"
-  eval "args=( $(cat "$dir/arg.txt") )" ||
-    fail "the composed argument in $dir/arg.txt is no shell word list"
-  [ "${#args[@]}" -eq 2 ] ||
-    fail "the composed argument in $dir/arg.txt is ${#args[@]} shell word(s), not the two the composer answers with: --append-system-prompt and the prompt file"
-  [ "${args[0]}" = "--append-system-prompt" ] ||
-    fail "the composed argument starts with '${args[0]}', not --append-system-prompt"
-  cp -- "${args[1]}" "$dir/prompt.txt" || fail "the composed prompt file ${args[1]} could not be read"
   [ -s "$dir/prompt.txt" ] || fail "the prompt composed from $module is empty"
 }
 
@@ -150,7 +142,7 @@ require_loopback_dsn db_host LEGION_TEST_PG_DSN "$pg_dsn" "this run creates and 
   fail "no gh on PATH and no LEGION_GH_PATH: the pane composer is told the real gh"
 [ -x "$gh_path" ] || fail "the gh the composer is told, $gh_path, is not an executable file"
 [ -d "$head_module" ] || fail "the head arm's daemon module $head_module is missing"
-[ -f "$head_module/go.mod" ] || fail "$head_module holds no go.mod"
+[ -f "$root/go.mod" ] || fail "$root holds no go.mod"
 [ -n "$base_commit" ] ||
   fail "--base-commit is required: it names the commit the control's daemon module is taken from (the merge base with the default branch), and a default of trunk() would make the head arm its own control once this change is on trunk"
 base_sha=$(git -C "$root" rev-parse --verify "$base_commit^{commit}" 2>/dev/null) ||
@@ -158,7 +150,7 @@ base_sha=$(git -C "$root" rev-parse --verify "$base_commit^{commit}" 2>/dev/null
 [ -n "$(git -C "$root" ls-tree --name-only "$base_sha" packages/daemon)" ] ||
   fail "the base arm's daemon module is missing: $base_sha holds no packages/daemon"
 [ -n "$(git -C "$root" ls-tree --name-only "$base_sha" packages/envoy)" ] ||
-  fail "the base arm's daemon module cannot build: $base_sha holds no packages/envoy, which packages/daemon/go.mod replaces github.com/sjawhar/envoy with"
+  fail "the base arm's daemon module cannot build: $base_sha holds no packages/envoy, which packages/daemon imports"
 case "$runs" in
   '' | *[!0-9]* | 0*) fail "--runs takes a count from 1 up, not '$runs'" ;;
 esac

@@ -1453,8 +1453,16 @@ func TestAWorkflowRunIsFoldedIntoTheRecordOfEachPullRequestItLists(t *testing.T)
 			t.Errorf("folded %+v, want %+v", got, expected)
 		}
 	}
-	if len(publisher.published) != 0 {
-		t.Fatalf("published %+v with both CI copy paths off; want no envelopes", publisher.published)
+	var topics []string
+	for _, item := range publisher.published {
+		topics = append(topics, item.Topic)
+	}
+	wantTopics := []string{
+		"notifications.github.example-org.example-repo.pr_workflow.42.ci_yml.completed",
+		"notifications.github.example-org.example-repo.pr_workflow.43.ci_yml.completed",
+	}
+	if !slices.Equal(topics, wantTopics) {
+		t.Fatalf("published on %q with both CI copy paths off; want the run on each pull request's workflow subject, %q", topics, wantTopics)
 	}
 }
 
@@ -1471,11 +1479,15 @@ func TestAWorkflowRunIsStoredForDispatchWhateverItsFoldAnswers(t *testing.T) {
 		name       string
 		foldErr    error
 		wantStatus int
+		published  []string
 	}{
-		{"transient failure", errors.New("CI bucket unavailable"), http.StatusServiceUnavailable},
-		{"unread record", &bus.UnreadableSubjectError{Stream: "KV_" + bus.CIStateBucket, Subject: "unread-record"}, http.StatusServiceUnavailable},
-		{"size refusal not of the record's bound", bus.ErrTooLarge, http.StatusUnprocessableEntity},
-		{"permanent refusal", fmt.Errorf("%w: %w", contracts.ErrCIRecordBound, bus.ErrTooLarge), http.StatusOK},
+		{"transient failure", errors.New("CI bucket unavailable"), http.StatusServiceUnavailable, nil},
+		{"unread record", &bus.UnreadableSubjectError{Stream: "KV_" + bus.CIStateBucket, Subject: "unread-record"}, http.StatusServiceUnavailable, nil},
+		{"size refusal not of the record's bound", bus.ErrTooLarge, http.StatusUnprocessableEntity, nil},
+		{
+			"permanent refusal", fmt.Errorf("%w: %w", contracts.ErrCIRecordBound, bus.ErrTooLarge), http.StatusOK,
+			[]string{"notifications.github.example-org.example-repo.pr_workflow.42.ci_yml.completed"},
+		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			recorder, publisher, lane := &mockRecorder{eventErr: row.foldErr}, &mockPublisher{}, &recordingLane{}
@@ -1489,7 +1501,7 @@ func TestAWorkflowRunIsStoredForDispatchWhateverItsFoldAnswers(t *testing.T) {
 			for _, item := range publisher.published {
 				topics = append(topics, item.Topic)
 			}
-			want := []string{"envoy.ci.copies.example-org.example-repo.workflow_run.completed", "envoy.ci.receipts.example-org.example-repo.workflow_run.completed"}
+			want := append([]string{"envoy.ci.copies.example-org.example-repo.workflow_run.completed", "envoy.ci.receipts.example-org.example-repo.workflow_run.completed"}, row.published...)
 			if !slices.Equal(topics, want) || len(lane.published) != 1 {
 				t.Fatalf("CI copy-path topics = %q and %d legacy CI-lane messages; want %q and one", topics, len(lane.published), want)
 			}

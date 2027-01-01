@@ -171,16 +171,6 @@ func TestAnAnswerFromBeforeTheLossGivesNothingBack(t *testing.T) {
 				return answer.Status, body
 			}, refused: oauthwire.DelegationSubjectProjectUnseen}
 		},
-		"an actor's renewal": func(t *testing.T, d *holdDispatch) lateTrade {
-			f, key := pilotFixtureWith(t, d.configure, nil), newKey(t)
-			d.keepsIn(f.fixture)
-			binding := registerPilot(t, f, key, 1)
-			f.exchanged(t, exchangeForm(f.machineToken(t, signInMachine, machineAudience, true), oauthwire.SubjectTokenTypeGoogle, pilotSession), key)
-			return lateTrade{store: f.store, person: person, trade: func() (int, map[string]any) {
-				status, _, body := f.post(t, "/actor-bindings/"+binding.ID+"/renew", nil, key)
-				return status, body
-			}, refused: "invalid_request"}
-		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -280,7 +270,7 @@ func TestNoTokenAfterALossSaysThatItsPersonIsFull(t *testing.T) {
 			form.Set(oauthwire.FormMember, "true")
 			return memberWordTrade{fixture: b.fixture, dispatch: b.dispatch, trade: func() (int, map[string]any) { return b.exchange(t, form, b.key) }}
 		},
-		"a machine under an old pane name of the pilot": func(t *testing.T) memberWordTrade {
+		"a machine under an old pane name": func(t *testing.T) memberWordTrade {
 			b := newBoxUnder(t, adasMachine)
 			for _, old := range []string{
 				`insert into pane_session_registrars (session_name, machine) select session, principal from oauth_session_bindings where session = $1`,
@@ -290,12 +280,7 @@ func TestNoTokenAfterALossSaysThatItsPersonIsFull(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			pilot := pilotSettings()
-			pilot.Account, pilot.Subject = adasMachine.Account, "110"+adasMachine.Account
-			broker := b.restartedWith(t, func(c *oauth.Config) {
-				b.configure(c)
-				c.Exchange.ActorPilot = &pilot
-			}, adasMachine)
+			broker := b.restarted(t, adasMachine)
 			form := b.boxTrade(t, signInMachine, b.session)
 			form.Set(oauthwire.FormMember, "true")
 			return memberWordTrade{fixture: broker.fixture, dispatch: b.dispatch, trade: func() (int, map[string]any) { return broker.exchange(t, form, b.key) }}

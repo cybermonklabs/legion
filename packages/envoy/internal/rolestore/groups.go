@@ -35,6 +35,7 @@ type groupStore struct {
 	seen   *Seen
 	open   func(ctx context.Context) (*Bucket, error)
 	bucket atomic.Pointer[Bucket]
+	gone   atomic.Bool
 }
 
 type storedGroup struct {
@@ -192,17 +193,30 @@ func (s *groupStore) read(ctx context.Context, keys []string) groupsRead {
 		}
 	}()
 	bucket, err := s.opened(ctx)
+	heard := false
 	for _, key := range keys {
 		if err != nil {
 			break
 		}
 		read.records[key], err = s.record(ctx, bucket, key, finds)
+		if err == nil {
+			heard = true
+			s.gone.Store(false)
+		}
 		if read.records[key].found() {
 			finds()
 		}
 	}
 	if err == nil {
 		read.at, err = s.clock(ctx, bucket)
+	}
+	switch {
+	case err == nil || bucket == nil:
+	case bus.BucketMissing(err):
+		s.gone.Store(true)
+	case heard || !s.gone.Load() || !Silent(err):
+		s.gone.Store(false)
+		err = afterAnAnswer(err)
 	}
 	if errors.Is(err, ErrGroupsUnwritten) {
 		clear(read.records)

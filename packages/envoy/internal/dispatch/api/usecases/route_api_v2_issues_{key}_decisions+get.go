@@ -53,9 +53,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"index_owed names the documents whose block index is behind, as GET /api/v1/issues/{key}/decisions answers it. 404 ISSUE_NOT_FOUND.",
 		Handler:  (&Server{Server: s}).listIssueDecisionsV2,
 		Resource: "decisions", Kind: core.KindCollectionForAPI, Key: "{block_id}",
-		Query:       apiissues.IssueDecisionsV2Query{},
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: apiissues.IssueDecisionsV2{}},
-		Refusals:    core.DocumentRefusals(core.ListRefusals(documentkit.IssueMissingRefusal)...),
-		RefusalForm: core.RefusalProblem,
+		Query:    apiissues.IssueDecisionsV2Query{},
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: apiissues.IssueDecisionsV2{}},
+		Refusals: core.ListRefusals(documentkit.IssueMissingRefusal),
 	}
 })

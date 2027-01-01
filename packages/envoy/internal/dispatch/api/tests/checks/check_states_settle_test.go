@@ -557,10 +557,7 @@ func TestTheSettlersTimerIsSetToTheDueTimeOfTheEarliestMarkHeldForLater(t *testi
 		_, loop := startIdleHubbedLoop(t, rig)
 		after := apitest.LastEventID(t, rig.Database)
 		processBefore, dbBefore := time.Now(), testserver.DatabaseNow(t, rig.Database.Pool)
-		rig.Exec(t, `with unpublished as (
-			update check_states set event_seq = 0 where issue_key = $1 and check_block_id = 'k3'
-			returning issue_key
-		) select check_states_owe(issue_key) from unpublished`, rig.Issue)
+		rig.Owe(t, rig.Issue)
 		testwait.Until(t, "the loop's settle to leave a CI retry mark", func() ([]apitest.CheckStateMark, bool) {
 			marks := apitest.MarksHeld(t, rig.Database, rig.Issue)
 			return marks, len(marks) == 1 && marks[0].Failures == 1
@@ -572,13 +569,12 @@ func TestTheSettlersTimerIsSetToTheDueTimeOfTheEarliestMarkHeldForLater(t *testi
 		deadline(t, rig, loop, "the loop's timer after the settle that left its retry mark", marks[0].DueAt, processBefore, dbBefore)
 		apitest.WantEvents(t, "the loop's failed CI read", apitest.CheckStateEventsAfter(t, rig.Database, after))
 		var state string
-		var seq int64
 		err := rig.Database.Pool.QueryRow(t.Context(), `
-			select state, event_seq from check_states
+			select state from check_states
 			where issue_key = $1 and repo = $2 and head_sha = $3 and check_block_id = 'k3'
-		`, rig.Issue, apitest.CiJobRepository, apitest.EachHeadH1).Scan(&state, &seq)
-		if err != nil || state != "yes" || seq != 0 {
-			t.Fatalf("k3 at H1 after the failed read = %q at sequence %d (%v); want the unchanged unpublished pass", state, seq, err)
+		`, rig.Issue, apitest.CiJobRepository, apitest.EachHeadH1).Scan(&state)
+		if err != nil || state != "yes" {
+			t.Fatalf("k3 at H1 after the failed read = %q (%v); want the unchanged pass", state, err)
 		}
 	})
 	t.Run("a mark another process left", func(t *testing.T) {

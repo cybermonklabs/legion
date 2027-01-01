@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"slices"
+	"strings"
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/catchup/chains"
@@ -11,6 +12,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/catchup/forms"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/catchup/lists"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/catchup/mailrules"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
 )
 
@@ -36,7 +38,11 @@ type mailbox struct {
 	seen    []uint64
 	replay  *mailrules.ReplayStretch
 	nowhere []uint64
+	old     fromOld
 	expired int
+
+	move       moveRecord
+	moveJudged bool
 }
 
 type single struct {
@@ -82,7 +88,7 @@ func (b *mailbox) facts(now int64, store bus.StreamInfo) lossFacts {
 	}
 	return lossFacts{
 		Session: b.at.Session, MailboxID: b.at.Mailboxes.Name, Now: now, After: b.from.Seq, Index: b.index, Row: b.at.Row,
-		Store: store, MustAsk: b.numbers.MustAsk, Run: b.run, Read: read,
+		Store: store, MustAsk: b.numbers.MustAsk, Run: b.run, Read: read, Nowhere: b.old.nowhere(),
 	}
 }
 
@@ -122,6 +128,7 @@ func (b *mailbox) judge(v copies.Viewer, now int64, store bus.StreamInfo) {
 	if got := b.single[b.from.Seq]; !b.fromKnown && got.found == chains.Here {
 		b.from = b.behind(got.entry, b.from)
 	}
+	b.judgesMove(v, now)
 	for _, number := range mailrules.UnseenLosses(b.numbers, b.at.Session, v.Reader.Session) {
 		if number <= b.from.Seq {
 			since, open := mailrules.LostGapStart(now, nil)
@@ -228,17 +235,38 @@ func (b *mailbox) behind(entry copies.Entry, last mailrules.Position) mailrules.
 
 func (b *mailbox) loses(gap mailrules.Gap, fanout *mailrules.Position) {
 	gap.Kind, gap.Session, gap.MailboxID = native.SessionMailGapKindLost, b.at.Session, b.at.Mailboxes.Name
-	b.losses = append(b.losses, mailrules.MailboxLoss{Gap: gap, Previous: gap.LastLost - 1, LostThrough: gap.LastLost, Fanout: fanout})
+	b.losses = append(b.losses, mailrules.MailboxLoss{Gap: gap, Previous: max(gap.LastLost, 1) - 1, LostThrough: gap.LastLost, Fanout: fanout})
 }
 
 func (b *mailbox) handledElsewhere(entry copies.Entry) string {
-	return cmp.Or(mailrules.HandledElsewhere(b.numbers, entry.Seq, b.own, entry.IsInput()), native.SessionHandledElsewhereNo)
+	word := cmp.Or(mailrules.HandledElsewhere(b.numbers, entry.Seq, b.own, entry.IsInput()), native.SessionHandledElsewhereNo)
+	at := mailrules.LogPosition{LogID: entry.Header.LogID, LogSeq: entry.Header.LogSeq}
+	if word == native.SessionHandledElsewhereNo && b.own && at.NotAbove(b.numbers.FormerHandled) && cameByTopic(entry, b.at.Session) {
+		return native.SessionHandledElsewhereMaybe
+	}
+	return word
+}
+
+func cameByTopic(entry copies.Entry, session string) bool {
+	if entry.Body == nil || entry.Body.MentionDedupeKeys[session] != "" {
+		return false
+	}
+	first, known := entry.FirstSubject(entry.Body.OriginSubject)
+	return known && isOpenTopic(entry.Body.OriginSubject) && isOpenTopic(first)
+}
+
+func isOpenTopic(subject string) bool {
+	name := contracts.PublicForm(subject)
+	return !strings.HasPrefix(name, contracts.AgentTopicPrefix) && !mailrules.ClosedLane(name)
 }
 
 func (b *mailbox) written(m *mailCall, now int64, first uint64) (next mailrules.MailboxNumbers, changed, full bool) {
 	next = b.numbers
 	if told := m.toTell(next.Gaps); len(told) != len(next.Gaps) {
 		next.Gaps, changed = told, true
+	}
+	if b.moveJudged {
+		next.MoveLost, changed = 0, true
 	}
 	next.MustAsk = mailrules.StillToAsk(next.MustAsk, b.verdict.Settled, b.place().Seq, now)
 	noted := mailrules.NoteMailboxLoss(next, b.from, mailrules.MailboxLossFacts{
@@ -262,6 +290,12 @@ func (b *mailbox) written(m *mailCall, now int64, first uint64) (next mailrules.
 	}
 	if late := mailrules.StillLate(next.Late, b.nowhere, now); len(late) != len(next.Late) {
 		next.Late, changed = late, true
+	}
+	if came, gone := b.old.late(b.numbers.MayComeLate(!b.own, now)); len(came)+len(gone) != 0 {
+		asked := len(next.MustAsk)
+		next = mailrules.NoteLate(next, came, now)
+		next.MustAsk = mailrules.StillToAsk(next.MustAsk, gone, b.place().Seq, now)
+		changed = changed || len(next.MustAsk) != asked
 	}
 	return next, changed, false
 }

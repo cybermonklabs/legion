@@ -66,7 +66,7 @@ func (s *Server) ReadIssuePageByKeys(ctx context.Context, query string, argument
 	}
 	batch, issues := &pgx.Batch{}, []displaymodel.IssueSummary{}
 	if keys = beside(batch, keys); len(keys) > 0 {
-		queueIssuesByKey(batch, keys, moved, &issues)
+		queueIssuesByKey(ctx, batch, keys, moved, &issues)
 	}
 	if err := read.send(ctx, batch, true); err != nil {
 		return nil, err

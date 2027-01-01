@@ -26,6 +26,10 @@ export const ICONS = {
   ],
   "chevron-left": ["M9.75 4.5 6.25 8l3.5 3.5"],
   "chevron-right": ["M6.25 4.5 9.75 8l-3.5 3.5"],
+  calendar: [
+    "M3.5 3.5h9a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1v-8a1 1 0 0 1 1-1z",
+    "M2.5 6.75h11M5.25 2v2.75M10.75 2v2.75",
+  ],
   close: ["M4 4l8 8M12 4l-8 8"],
   menu: ["M2.5 4h11M2.5 8h11M2.5 12h11"],
   reply: ["M6.4 4 2.8 7.6 6.4 11.2M3.2 7.6h6a3.6 3.6 0 0 1 3.6 3.6V12.8"],
@@ -47,6 +51,8 @@ export const ICONS = {
     "M13 8A2 2 0 0 1 11 10 2 2 0 0 1 9 8 2 2 0 0 1 11 6 2 2 0 0 1 13 8z",
     "M9 12A2 2 0 0 1 7 14 2 2 0 0 1 5 12 2 2 0 0 1 7 10 2 2 0 0 1 9 12z",
   ],
+  "triangle-right": ["M5 4l6 4-6 4z"],
+  "triangle-down": ["M12 5 8 11 4 5z"],
   check: ["m3.25 8.5 3 3 6.5-7"],
   "check-box": [BOX, "m5.25 8.25 1.9 1.9 3.6-4.15"],
   grip: [
@@ -63,6 +69,17 @@ export const ICONS = {
   rows: [BOX, "M2.5 6.25h11M2.5 9.75h11"],
   "square-plus": [BOX, "M8 5.25v5.5M5.25 8h5.5"],
   shift: ["M8 2.75 13.25 8H10.5v5.25h-5V8H2.75z"],
+  inbox: ["m2.4 8.8 1.6-5.6h8l1.6 5.6v4H2.4z", "M2.4 8.8h3.2l.8 1.6h3.2l.8-1.6h3.2"],
+  agents: [
+    "M5.6 5.6a2.4 2.4 0 1 0 4.8 0a2.4 2.4 0 1 0-4.8 0",
+    "M3.2 13.6c.8-2.8 2.64-4 4.8-4s4 1.2 4.8 4",
+  ],
+  priorities: ["M4 13.6V2.4", "M4 3.2h8L10 6l2 2.8H4"],
+  project: ["M2.4 4.8h4l1.2 1.6h6v6.4H2.4z"],
+  settings: [
+    "M6 8a2 2 0 1 0 4 0a2 2 0 1 0-4 0",
+    "M8 2v1.6M8 12.4V14M2 8h1.6M12.4 8H14M3.76 3.76l1.12 1.12M11.12 11.12l1.12 1.12M3.76 12.24l1.12-1.12M11.12 4.88l1.12-1.12",
+  ],
 } as const satisfies Readonly<Record<string, readonly string[]>>;
 
 export type IconName = keyof typeof ICONS;
@@ -77,4 +94,6 @@ export const SOLID_ICONS: ReadonlySet<IconName> = new Set([
   "grip",
   "info",
   "sliders",
+  "triangle-down",
+  "triangle-right",
 ]);

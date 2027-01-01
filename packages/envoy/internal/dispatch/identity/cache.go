@@ -290,9 +290,9 @@ func (c *Cache) tokenAdmits(answer any) bool {
 
 // TakeTokenUse reports whether the process is to send the use of the personal token whose SHA-256
 // is hash, and records the take where it is: true where the process has taken none of the token's
-// use within TokenUseInterval on the cache's clock, and false otherwise. No drop (ForgetToken,
-// ForgetAll) clears a take, so lookups of one token that a drop keeps apart take its use once
-// between them. A nil cache answers true, and leaves the minute to the database.
+// use within TokenUseInterval on the cache's clock, and false otherwise. ForgetToken clears no
+// take, so lookups of one token that a drop keeps apart take its use once between them. A nil cache
+// answers true, and leaves the minute to the database.
 func (c *Cache) TakeTokenUse(hash [sha256.Size]byte) bool {
 	if c == nil {
 		return true
@@ -346,23 +346,6 @@ func (c *Cache) ForgetToken(id string) {
 	if hash, held := c.tokenHashes[id]; held {
 		c.remove(c.entries[cacheKey{kind: tokenEntry, hash: hash}])
 	}
-}
-
-// ForgetAll drops every entry. A browser suite's reset calls it on every process once it has
-// emptied the database (the document quiesce test hook): the reset deletes every person and session
-// and puts a login's session generation back to 0, which nothing outside a test does, so an entry
-// from before it would refuse each cookie the next row signs in with as older than its own
-// generation, and name people the reset removed. A read that began before the drop keeps nothing.
-func (c *Cache) ForgetAll() {
-	if c == nil {
-		return
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.drops++
-	c.order.Init()
-	clear(c.entries)
-	clear(c.tokenHashes)
 }
 
 func (c *Cache) join(ctx context.Context, key cacheKey, generation int64, read func(context.Context, Read) (any, error), admits func(any) bool) (any, error) {

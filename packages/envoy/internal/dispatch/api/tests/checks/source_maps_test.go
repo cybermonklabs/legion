@@ -16,10 +16,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cybermonklabs/legion/packages/envoy/cipheroauth"
+	"github.com/cybermonklabs/legion/packages/envoy/ciphertoken"
 	"github.com/cybermonklabs/legion/packages/envoy/clock"
 	"github.com/cybermonklabs/legion/packages/envoy/clock/clocktest"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/oauthwire"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/ciphertoken"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apicode"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
@@ -235,7 +235,7 @@ func TestEachLimitedCallerReadsASourceMapOnlyWhereAnAPIReadAdmitsIt(t *testing.T
 			status: http.StatusForbidden, code: "RESULTS_ONLY_TOKEN"},
 		{name: "the Legion publisher's token", request: proved("the-publishers-token", ofService(core.LegionPublisherService)),
 			status: http.StatusForbidden, code: "READ_ONLY_TOKEN"},
-		{name: "the Dispatch judge's token", request: proved("the-judges-token", ofService(oauthwire.DispatchJudge)),
+		{name: "the Dispatch judge's token", request: proved("the-judges-token", ofService(cipheroauth.DispatchJudge)),
 			status: http.StatusUnauthorized, code: "UNAUTHORIZED"},
 	} {
 		before := len(assets.KeysRead())

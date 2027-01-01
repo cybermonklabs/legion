@@ -3,6 +3,7 @@
 package delivery_test
 
 import (
+	"encoding/json"
 	"sync"
 	"testing"
 
@@ -88,30 +89,17 @@ func TestAMarkMadeBeforeAReadTakesItsPositionIsThatReadsToAnswer(t *testing.T) {
 
 			start := rig.Mark()
 			point := pause.At(hold.match)
-			apitest.LogRetitle(t, rig.Database, "The first change", "HUB-4")
+			patchHubIssue(t, rig.Handler, "HUB-4", map[string]any{"title": "The first change"})
 			rig.PassQuiet(t)
-			note := point.Wait(t, hold.name)
-			apitest.LogRetitle(t, rig.Database, "The second change", "HUB-5")
-			second := latestChange(t, rig.Database)
-			core.DeliveryHubCatchUpNowForTest(rig.Hub)
-			if changeSeq, _ := rig.Cursors(); changeSeq != second {
-				t.Fatalf("the hub's change cursor while the read is held = %d, want the second change's %d", changeSeq, second)
-			}
-			if core.DeliveryHubNoteWhatForTest(&note) == "recompute position" && core.DeliveryHubNoteThroughForTest(&note) >= second {
-				t.Fatalf("the read's position %d already holds the second change (%d): the window was not forced", core.DeliveryHubNoteThroughForTest(&note), second)
-			}
+			point.Wait(t, hold.name)
+			patchHubIssue(t, rig.Handler, "HUB-5", map[string]any{"title": "The second change"})
+			rig.WaitForEventCursor(t, apitest.EventHead(t, rig.Database), "the second change while the read is held")
 			point.proceed()
 
 			delta := conn.Delta(t, "b")
 			testserver.RequireBoardTitles(t, "the recompute's delta", delta.Set["columns"], map[string]string{"HUB-4": "The first change", "HUB-5": "The second change"})
 			landsOnBoard(t, rig, held, delta)
 			rig.SettlePastQuiet(t)
-			holdsSecond := func(note core.DeliveryHubNoteForTest) bool {
-				return core.DeliveryHubNoteWhatForTest(&note) == "recompute position" && core.DeliveryHubNoteThroughForTest(&note) >= second
-			}
-			if n := rig.Count(start, holdsSecond); core.DeliveryHubNoteWhatForTest(&note) == "recompute begin" && n != 1 {
-				t.Fatalf("reads whose position holds the second change = %d, want the held read's 1", n)
-			}
 			if n := rig.RecomputesSince(start); n != 1 {
 				t.Fatalf("recomputes for two changes the one read holds = %d, want 1", n)
 			}
@@ -130,69 +118,37 @@ func TestAChangeAfterAReadsPositionRecomputesTheViewAgain(t *testing.T) {
 
 	start := rig.Mark()
 	point := pause.At(testserver.NoteIs("recompute read"))
-	apitest.LogRetitle(t, rig.Database, "The first change", "HUB-4")
+	patchHubIssue(t, rig.Handler, "HUB-4", map[string]any{"title": "The first change"})
 	rig.PassQuiet(t)
-	note := point.Wait(t, "recompute read")
-	apitest.LogRetitle(t, rig.Database, "The second change", "HUB-5")
-	second := latestChange(t, rig.Database)
-	if core.DeliveryHubNoteThroughForTest(&note) >= second {
-		t.Fatalf("the read's position %d holds the second change (%d)", core.DeliveryHubNoteThroughForTest(&note), second)
-	}
-	core.DeliveryHubCatchUpNowForTest(rig.Hub)
+	point.Wait(t, "recompute read")
+	apitest.SeedLegionObservation(t, rig.Database, "HUB", "HUB-5", legion.FieldPhase, `"implementing"`, rig.Clock.Now())
+	apitest.NotifyChannel(t, rig.Database, legion.StateChannel, "HUB")
+	rig.WaitFor(t, start, "the hub to take the notice of the new phase while the read is held", func(note core.DeliveryHubNoteForTest) bool {
+		return testserver.NoteIs("notified")(note) && core.DeliveryHubNoteChannelForTest(&note) == legion.StateChannel
+	})
 	point.proceed()
 
+	requirePhase := func(what string, columns json.RawMessage, want string) {
+		t.Helper()
+		var board core.LegionBoardResponseForTest
+		if err := json.Unmarshal(columns, &board.Columns); err != nil {
+			t.Fatalf("%s: decode the board's columns %s: %v", what, columns, err)
+		}
+		if got := testserver.LegionCard(t, board, "HUB-5").Phase; got != want {
+			t.Fatalf("%s shows HUB-5 in %q, want %q", what, got, want)
+		}
+	}
 	first := conn.Delta(t, "b")
-	testserver.RequireBoardTitles(t, "the first recompute's delta", first.Set["columns"], map[string]string{"HUB-4": "The first change", "HUB-5": "The person's root"})
+	testserver.RequireBoardTitles(t, "the first recompute's delta", first.Set["columns"], map[string]string{"HUB-4": "The first change"})
+	requirePhase("the first recompute's delta", first.Set["columns"], legion.PhaseAwaitingPerson)
 	held = testserver.ApplyLiveDelta(t, core.LegionBoardViewForTest, held, first)
 	rig.PassQuiet(t)
 	again := conn.Delta(t, "b")
-	testserver.RequireBoardTitles(t, "the second recompute's delta", again.Set["columns"], map[string]string{"HUB-4": "The first change", "HUB-5": "The second change"})
+	requirePhase("the second recompute's delta", again.Set["columns"], legion.PhaseImplementing)
 	landsOnBoard(t, rig, held, again)
 	rig.SettlePastQuiet(t)
 	if n := rig.RecomputesSince(start); n != 2 {
-		t.Fatalf("recomputes for a change and one after its read = %d, want 2", n)
-	}
-}
-
-func TestAChangeLogResetDuringAReadKeepsTheViewDirty(t *testing.T) {
-	t.Parallel()
-	var pause *notePause
-	rig := testserver.NewStillHubRig(t, func(hub *core.DeliveryHubForTest) { pause = pauseNotes(hub) })
-	apitest.SeedLegionBoards(t, rig.Handler, rig.Database, rig.Clock.Now(), "HUB")
-	conn, snapshot := openBoard(t, rig)
-	held := snapshot.Body
-	rig.SettlePastQuiet(t)
-
-	start := rig.Mark()
-	position := pause.At(testserver.NoteIs("recompute position"))
-	apitest.LogRetitle(t, rig.Database, "The first change", "HUB-4")
-	rig.PassQuiet(t)
-	note := position.Wait(t, "recompute position")
-	truncateChanges(t, rig.Database)
-	core.DeliveryHubCatchUpNowForTest(rig.Hub)
-	if changeSeq, _ := rig.Cursors(); changeSeq != 0 {
-		t.Fatalf("the hub's change cursor after the reset = %d, want 0", changeSeq)
-	}
-	read := pause.At(testserver.NoteIs("recompute read"))
-	position.proceed()
-	read.Wait(t, "recompute read")
-	apitest.LogRetitle(t, rig.Database, "The second change", "HUB-5")
-	core.DeliveryHubCatchUpNowForTest(rig.Hub)
-	if changeSeq, _ := rig.Cursors(); changeSeq != 1 || changeSeq > core.DeliveryHubNoteThroughForTest(&note) {
-		t.Fatalf("the hub's change cursor after the change = %d, want 1, at or below the read's position %d", changeSeq, core.DeliveryHubNoteThroughForTest(&note))
-	}
-	read.proceed()
-
-	first := conn.Delta(t, "b")
-	testserver.RequireBoardTitles(t, "the first recompute's delta", first.Set["columns"], map[string]string{"HUB-4": "The first change", "HUB-5": "The person's root"})
-	held = testserver.ApplyLiveDelta(t, core.LegionBoardViewForTest, held, first)
-	rig.PassQuiet(t)
-	again := conn.Delta(t, "b")
-	testserver.RequireBoardTitles(t, "the delta of the recompute after the reset", again.Set["columns"], map[string]string{"HUB-4": "The first change", "HUB-5": "The second change"})
-	landsOnBoard(t, rig, held, again)
-	rig.SettlePastQuiet(t)
-	if n := rig.RecomputesSince(start); n != 2 {
-		t.Fatalf("recomputes across a reset during a read = %d, want 2", n)
+		t.Fatalf("recomputes for a change and a Legion notice after its read = %d, want 2", n)
 	}
 }
 
@@ -207,9 +163,9 @@ func TestAnIssueTitleChangeDuringTheReadThatFirstNamesItRecomputesAgain(t *testi
 	start := rig.Mark()
 	point := pause.At(testserver.NoteIs("recompute read"))
 	issue := apitest.SeedLegionIssue(t, rig.Database, "HUB", 20, "Ship widgets", "z", nil, "")
-	apitest.SeedLegionObservation(t, rig.Database, "HUB", issue, legion.FieldPhase, `"implementing"`, rig.Clock.Now())
-	apitest.LogRetitle(t, rig.Database, "Ship widgets", issue)
-	rig.PassQuiet(t)
+	now := rig.Clock.Now()
+	apitest.SeedLegionObservation(t, rig.Database, "HUB", issue, legion.FieldPhase, `"implementing"`, now)
+	passAnnouncedQuiet(t, rig, "HUB")
 	point.Wait(t, "recompute read")
 	patchHubIssue(t, rig.Handler, issue, map[string]any{"title": "Ship the widgets"})
 	rig.WaitForEventCursor(t, apitest.EventHead(t, rig.Database), "the retitle while the read is held")

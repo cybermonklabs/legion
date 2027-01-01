@@ -42,16 +42,11 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		(&Server{Server: s}).ListSessionAnswers(arg0, arg1)
 	},
 	Successor: core.SuccessorIs(http.MethodGet, "/agents/{session_id}/answers"),
-	Read: routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfAnswers, AtACut: "At a cut the window counts from the cut: since defaults to 72 hours before the cut, a since more than 7 days before the cut is 400 INVALID_QUERY, and a since after the cut answers no items. Each item has its words at the cut. " +
-		"A recipient that a write recorded at its commit counts where its event was written by the cut; any other recipient counts only where its event's published_at is at or before the cut, whenever it was recorded. " +
-		"A delivery that a post's own write committed counts where it was committed by the cut and had by the cut no receipt, or none but those of attempts that a Retry of the message in another mode replaced, whatever it ended in; a delivery the listener took counts where its receipt is at or before the cut, and a delivery that any other Retry or an older build opened counts only so; with command_outcomes=true, an accepted command whose attempt had failed by the cut with a recorded outcome or a recognized stopped receipt counts too. " +
-		"The answer carries no cursor, and an after read answers no change and the cursor it was given."},
+	Read: routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfAnswers, AtACut: sessionAnswersAtACut("since") +
+		" The answer carries no cursor, and an after read answers no change and the cursor it was given."},
 	Shape: core.RouteShape{
 		Status: http.StatusOK, Response: displaymodel.SessionAnswersResponse{}, Params: apiaccess.SessionAnswersQuery{},
 		Also: []routing.StatusBody{{Status: http.StatusOK, Body: displaymodel.SessionAnswersChanges{}}},
 	},
-	AbsentFields: []asof.AbsentField{
-		{Pointer: "/items/*/ask/question", Reason: asof.ReasonAskWording},
-		{Pointer: "/items/*/ask/question_tree", Reason: asof.ReasonAskWording},
-	},
+	AbsentFields: asof.SessionAnswersFields(),
 })

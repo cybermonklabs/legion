@@ -135,6 +135,10 @@ func (s *Server) agentRows(ctx context.Context, roster core.RouteRoster, session
 	if err != nil {
 		return nil, err
 	}
+	held, err := s.heldOfSessions(ctx, sessionIDs)
+	if err != nil {
+		return nil, err
+	}
 
 	rows := make([]core.AgentResponse, 0, len(sessions))
 	for _, session := range sessions {
@@ -143,18 +147,22 @@ func (s *Server) agentRows(ctx context.Context, roster core.RouteRoster, session
 			lastActivity = apiform.TimestampPtr(&createdAt)
 		}
 		session.Host = cmp.Or(session.Host, session.MachineID)
-		rows = append(rows, core.AgentResponse{
+		row := core.AgentResponse{
 			Session:      session,
 			OpenAsks:     openAsks[session.SessionID],
 			LastActivity: lastActivity,
-		})
+		}
+		if session.State == envoy.StateLive {
+			row.HeldMessages = held[session.SessionID]
+		}
+		rows = append(rows, row)
 	}
 	return rows, nil
 }
 
 func (s *Server) withoutHiddenRoles(ctx context.Context, sessions []envoy.Session) ([]envoy.Session, error) {
 	viewer, err := s.RequestViewer(ctx)
-	if err != nil || viewer.All || !viewer.AnyPrivate {
+	if err != nil || access.SeesEveryRow(viewer) {
 		return sessions, err
 	}
 	var projects []string
@@ -193,17 +201,18 @@ func (s *Server) withoutHiddenRoles(ctx context.Context, sessions []envoy.Sessio
 }
 
 type agentStateRow struct {
-	SessionID    string   `json:"session_id"`
-	Title        string   `json:"title"`
-	Dir          string   `json:"dir"`
-	MachineID    string   `json:"machine_id"`
-	Host         string   `json:"host"`
-	MachineLabel string   `json:"machine_label,omitempty"`
-	Roles        []string `json:"roles"`
-	Capabilities []string `json:"capabilities"`
-	State        string   `json:"state" enum:"live,unresponsive"`
-	FromRecord   bool     `json:"from_record,omitempty"`
-	LastSeen     *int64   `json:"last_seen"`
+	SessionID    string             `json:"session_id"`
+	Title        string             `json:"title"`
+	Dir          string             `json:"dir"`
+	MachineID    string             `json:"machine_id"`
+	Host         string             `json:"host"`
+	MachineLabel string             `json:"machine_label,omitempty"`
+	Roles        []string           `json:"roles"`
+	Capabilities []string           `json:"capabilities"`
+	State        string             `json:"state" enum:"live,unresponsive"`
+	FromRecord   bool               `json:"from_record,omitempty"`
+	LastSeen     *int64             `json:"last_seen"`
+	HeldMessages *core.HeldMessages `json:"held_messages,omitempty"`
 }
 
 func (s *Server) listAgentStates(w http.ResponseWriter, r *http.Request) {
@@ -265,5 +274,44 @@ func (s *Server) listAgentStates(w http.ResponseWriter, r *http.Request) {
 		rows = append(rows, row)
 	}
 	slices.SortFunc(rows, func(left, right agentStateRow) int { return strings.Compare(left.SessionID, right.SessionID) })
-	core.WriteJSON(w, http.StatusOK, core.PageOf(rows, query.PageQuery))
+	page := core.PageOf(rows, query.PageQuery)
+	listed := make([]string, len(page.Items))
+	for index, row := range page.Items {
+		listed[index] = row.SessionID
+	}
+	held, err := s.heldOfSessions(r.Context(), listed)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	for index, row := range page.Items {
+		if row.State == envoy.StateLive {
+			page.Items[index].HeldMessages = held[row.SessionID]
+		}
+	}
+	core.WriteJSON(w, http.StatusOK, page)
+}
+
+const sessionsHeldStatement = `
+	select id, held_count, held_reason from public.agent_sessions
+	where id = any($1::text[]) and held_count is not null`
+
+func (s *Server) heldOfSessions(ctx context.Context, ids []string) (map[string]*core.HeldMessages, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	read, err := s.Database().Query(ctx, sessionsHeldStatement, ids)
+	if err != nil {
+		return nil, fmt.Errorf("read what the listed sessions hold: %w", err)
+	}
+	byID := map[string]*core.HeldMessages{}
+	var id string
+	var held core.HeldMessages
+	if _, err := pgx.ForEachRow(read, []any{&id, &held.Count, &held.Reason}, func() error {
+		byID[id] = &core.HeldMessages{Count: held.Count, Reason: held.Reason}
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("read what the listed sessions hold: %w", err)
+	}
+	return byID, nil
 }

@@ -16,7 +16,6 @@
     "tools/pinned/nats-server-config-reloader"
   ],
   "module": "github.com/cybermonklabs/legion",
-  "replace": ["github.com/reearth/ygo=github.com/cybermonklabs/ygo@v1.55.1-legion.41"],
   "ignore": [
     "./packages/envoy-client/test/fixtures",
     "./packages/pi-legion/scripts/skill-scenarios",
@@ -100,6 +99,7 @@
     ".github/scripts/ci-selection-inputs.py",
     ".github/scripts/ci-steps/select-affected-targets.sh",
     ".github/scripts/ci_selector_guards_test.py",
+    ".github/scripts/ci_selector_names_test.py",
     ".github/scripts/release-build-agent-secrets.sh",
     ".github/scripts/release-build-envoy-infra.sh",
     ".github/scripts/release-build-legion.sh",
@@ -208,6 +208,7 @@
     "packages/envoy/internal/cipher/oauth/testdata/mutants/nats-loss-sign-in-needs-dispatch.patch",
     "packages/envoy/internal/cipher/oauth/testdata/mutants/nats-session-path-member-unread-is-full.patch",
     "packages/envoy/internal/cipher/projectaccess/testdata/mutants/nats-loss-dispatch-redirect-followed.patch",
+    "packages/envoy/internal/cipher/proxy/testdata/mutants/service-end-last-look-asks-the-kept-hold.patch",
     "packages/envoy/internal/cipher/sessionpath/testdata/mutants/nats-session-path-holder-by-its-capitals.patch",
     "packages/envoy/internal/cipher/sessionpath/testdata/mutants/nats-session-path-login-pool-lends-a-silent-connection-again.patch",
     "packages/envoy/internal/ciphertoken/testdata/mutants/nats-loss-introspection-redirect-followed.patch",
@@ -219,11 +220,13 @@
     "packages/envoy/internal/fanout/route/faults/one-tag.patch",
     "packages/envoy/internal/fanout/route/faults/removed-entry-number.patch",
     "packages/envoy/internal/fanout/route/faults/removed-time-not-entry.patch",
+    "packages/envoy/internal/fanout/slice/faults/named-entry-not-loaded.patch",
     "packages/envoy/internal/lastseqfault/testdata/plants/ledger.tsv",
     "packages/envoy/internal/lastseqfault/window/testdata/plants/ledger.tsv",
     "packages/envoy/internal/measurebounds/census/jsapi-exceptions.txt",
     "packages/envoy/internal/measurebounds/census/testdata/jsapi/exceptions.txt",
     "packages/envoy/loadtest/job/issue-list-run.sh",
+    "packages/envoy/loadtest/job/lint-counts.test.sh",
     "packages/envoy/loadtest/stack.sh",
     "packages/envoy/natsgrant/testdata/mutants/nats-barrier-session-consumers-bucket-dropped.patch",
     "packages/envoy/natsgrant/testdata/mutants/nats-catchup-old-mail-unprotected.patch",
@@ -285,6 +288,7 @@
     "scripts/e2e/lib/role-profile-controls.sh",
     "scripts/e2e/lib/source-scan.ts",
     "scripts/e2e/lib/tmux-deployment.sh",
+    "scripts/e2e/plan-pointer-drive.sh",
     "scripts/e2e/repository-cache-burst-job.sh",
     "scripts/e2e/results-many-heads.sh",
     "scripts/go-module-commit.sh",
@@ -294,6 +298,8 @@
     "scripts/old-import-paths.test.sh",
     "tests/models/README.md",
     "tools/inventory/evidence_test.py",
+    "tools/inventory/receipts/capture.py",
+    "tools/inventory/receipts/capture_test.py",
     "tools/moves/README.md"
   ],
   "patches": [
@@ -303,6 +309,6 @@
     "diffs/readers.diff",
     "diffs/documents.diff"
   ],
-  "patches_base": "c33e4fc18568cf44a23a36367217ec8fb73d406c",
+  "patches_base": "88dc3d3bdd699dbc58840c3d45bafd74e3b936d1",
   "bazel_format": true
 }

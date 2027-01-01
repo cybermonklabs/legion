@@ -265,7 +265,7 @@ func TestAQuestionThatFailsHoldsTheCopiesItWasAskedForAlone(t *testing.T) {
 		t.Errorf("the public project's comment reached %q, want its route", reached)
 	}
 
-	execAll(t, database, `update events set next_attempt_at = now() + interval '1 hour' where published_at is null`)
+	execAll(t, database, `update event_delivery_state set next_attempt_at = now() + interval '1 hour' where published_at is null`)
 	questions.fail = false
 	later := reply(second)
 	scan()
@@ -273,7 +273,7 @@ func TestAQuestionThatFailsHoldsTheCopiesItWasAskedForAlone(t *testing.T) {
 		t.Errorf("a later reply in another thread reached %q, want the session that waits for no earlier one alone", reached)
 	}
 
-	execAll(t, database, `delete from project_access where principal = 'outsider'`, `update events set next_attempt_at = now() where published_at is null`)
+	execAll(t, database, `delete from project_access where principal = 'outsider'`, `update event_delivery_state set next_attempt_at = now() where published_at is null`)
 	scan()
 	for _, event := range []model.Event{held, next} {
 		if reached := sessionsReached(publisher, event.ID); !slices.Equal(reached, []string{"of-a-member"}) {
@@ -342,7 +342,7 @@ func TestARecordedRecipientGetsItsCopyOnlyWhileItsPersonMaySeeTheProject(t *test
 					t.Errorf("the events reached %q though nothing says who may see them", reached)
 				}
 				questions.fail = false
-				execAll(t, database, `update events set next_attempt_at = now() where published_at is null`)
+				execAll(t, database, `update event_delivery_state set next_attempt_at = now() where published_at is null`)
 				scan()
 			}
 

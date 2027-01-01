@@ -9,6 +9,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/platform/apiform"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/platform/routing"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/specform"
 )
 
@@ -120,7 +121,7 @@ func (s *Server) writeSpecForm(w http.ResponseWriter, r *http.Request, artifact 
 	}
 	findings := held[:min(len(held), core.SpecFormFindingsHeld)]
 	refuses := document.InScope() && len(held) > 0
-	core.WriteJSON(w, http.StatusOK, specFormRead{
+	routing.WriteJSON(w, http.StatusOK, specFormRead{
 		ArtifactID:      artifact.ID,
 		Name:            artifact.Name,
 		Version:         version,

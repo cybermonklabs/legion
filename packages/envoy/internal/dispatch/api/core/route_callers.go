@@ -204,7 +204,7 @@ func CallerKindFactsOf(kind routing.CallerKind) CallerKindFacts {
 			Message: ReportDaemonRefusal, LateGate: (*Server).gateRunReport}
 	case routing.CallerNamedSession:
 		return CallerKindFacts{Name: "callerNamedSession", Auth: "bearer", code: apicode.SessionScope, BrowserLate: true, Path: "session_id",
-			Message: "only the session itself reads its unsubscribe requests and its check-ins and reports its unsubscribe requests", LateGate: (*Server).gateNamedSession}
+			Message: "only the session itself reads its unsubscribe requests and its check-ins, and reports its unsubscribe requests and the messages it holds", LateGate: (*Server).gateNamedSession}
 	case routing.CallerIssuePlan:
 		return CallerKindFacts{Name: "callerIssuePlan", Auth: "any", code: apicode.StepWriter, Path: "key", Record: true,
 			refuse: (*Server).refuseNotTheDaemon, Refuses: refusesAPerson, LateGate: (*Server).gateIssuePlan}
@@ -306,7 +306,7 @@ func refusesAPerson(_ *Server, _ *http.Request, actor model.Actor, _ bool) bool 
 }
 
 func CallerRuleRefusalCode(rule routing.Caller) apicode.Code {
-	if rule.Kind == routing.CallerBearer {
+	if rule.Kind == routing.CallerBearer || rule.Kind == routing.CallerNamedSession && !rule.Refusal.IsZero() {
 		return rule.Refusal
 	}
 	return CallerKindFactsOf(rule.Kind).code

@@ -41,8 +41,6 @@ func (h *horizonHooks) beforeOwnRunAwaitedForTest() {
 	}
 }
 
-func (b *Broker) SubscriberCount() int { return b.stream.SubscriberCount() }
-
 // ClockForTest has the relay wait on c. Call it before the first Subscribe, as each hook below that
 // replaces what the relay runs on.
 func (r *EventStreamRelay) ClockForTest(c clock.Clock) { r.clock = c }

@@ -9,7 +9,8 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/cybermonklabs/legion/packages/envoy/internal/ciphertoken"
+	"github.com/cybermonklabs/legion/packages/envoy/cipheroauth"
+	"github.com/cybermonklabs/legion/packages/envoy/ciphertoken"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/issues"
@@ -54,7 +55,7 @@ func NewLegionStatusRigOn(t *testing.T, serving TestServerOptions) *LegionStatus
 	}
 	bearer := rig.Bearer
 	personScoped := apitest.LiveNamedToken(caller.Jkt)
-	personScoped.ProjectScope, personScoped.Projects = ciphertoken.ProjectScopePerson, nil
+	personScoped.ProjectScope, personScoped.Projects = cipheroauth.ProjectScopePerson, nil
 	rig.Credentials = []apitest.LegionCredential{
 		{Name: apitest.LegionSharedToken, Send: bearer("agent-token", apitest.SessionActor())},
 		{Name: "the shared token naming the daemon's session", Send: bearer("agent-token", apitest.DaemonSessionOf(apitest.BrokerTestProject))},

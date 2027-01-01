@@ -246,6 +246,8 @@ func (rig reason802Rig) endPlanner(t *testing.T) {
 	release := uuid.NewString()
 	apitest.WantStatus(t, "release the planner's custody", rig.Call(t, http.MethodPost, "/tasks/"+rig.task+"/release/close", rig.Daemon,
 		map[string]any{"team_run": rig.loaded.team, "attempt": reason802Planner, "release_id": release}), http.StatusOK)
+	testserver.WantCloseRefused(t, rig.Close(t), apicode.CloseDeliveryMissing,
+		"Its tasks "+rig.task+" have no delivered pull request merge")
 	apitest.WantStatus(t, "end the planner", rig.Call(t, http.MethodPost, "/tasks/"+rig.task+"/release/open", rig.Daemon,
 		map[string]any{"team_run": rig.loaded.team, "release_id": release, "ended": []workflowstore.LaunchEnd{}}), http.StatusOK)
 }

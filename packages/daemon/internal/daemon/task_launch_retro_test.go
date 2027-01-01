@@ -31,6 +31,11 @@ import (
 
 func TestGeneratedRetroLaunchDeliversItsExactTaskToItsAuthenticatedWorker(t *testing.T) {
 	t.Parallel()
+	checkGeneratedRetroDelivery(t)
+}
+
+func checkGeneratedRetroDelivery(t *testing.T) {
+	t.Helper()
 	ctx := t.Context()
 	r := launchGeneratedRetro(t, nil)
 	spec := r.spec

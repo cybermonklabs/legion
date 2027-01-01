@@ -213,7 +213,7 @@ func judgeAgain(v copies.Viewer, again []*givenCopy) {
 
 func (g *givenCopy) passed(begun bool) {
 	switch {
-	case g.late != nil && g.found == chains.Nowhere:
+	case g.late != nil && (g.found == chains.Nowhere || g.found == chains.Unread):
 		g.box.nowhere = append(g.box.nowhere, g.seq)
 	case g.late != nil || begun:
 	case g.last:

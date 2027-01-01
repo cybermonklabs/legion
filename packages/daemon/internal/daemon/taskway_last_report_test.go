@@ -392,10 +392,6 @@ type roleDaemon struct {
 	open chan struct{}
 }
 
-func (d *roleDaemon) StartTask(context.Context) (agentrun.StartAnswer, error) {
-	return agentrun.StartAnswer{}, nil
-}
-
 func (d *roleDaemon) TurnEnded(context.Context, journal.End) error { return nil }
 
 func (d *roleDaemon) Opened(agentrun.Orders) {}

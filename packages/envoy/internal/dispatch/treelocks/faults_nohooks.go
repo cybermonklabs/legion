@@ -2,6 +2,12 @@
 
 package treelocks
 
-import "context"
+import (
+	"context"
 
-func sharedByFault(context.Context, string) bool { return false }
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/advisorystore"
+)
+
+func modeUnderFault(_ context.Context, _ string, mode advisorystore.Mode) advisorystore.Mode {
+	return mode
+}

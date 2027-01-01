@@ -11,6 +11,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/docs"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/docs/roombus"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/platform/routing"
 )
 
 func (s *Server) getRoomFaults(w http.ResponseWriter, r *http.Request) {
@@ -18,7 +19,7 @@ func (s *Server) getRoomFaults(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, hooks.RoomFaultState())
+	routing.WriteJSON(w, http.StatusOK, hooks.RoomFaultState())
 }
 
 func (s *Server) setRoomFaults(w http.ResponseWriter, r *http.Request) {

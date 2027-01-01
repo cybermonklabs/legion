@@ -275,7 +275,7 @@ func TestARequestCountsAPreSendBatchFailureOnce(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			database := openTestStoreWithPool(t, func(config *pgxpool.Config) {
 				config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0
-				config.ConnConfig.Tracer = withRequestTime(config.ConnConfig.Tracer)
+				config.ConnConfig.Tracer = withRequestTime(config.ConnConfig.Tracer, requestTimer{})
 			})
 			before := snapshotBackendPID(t, database.Pool)
 			logged := captureRequestLines(t)

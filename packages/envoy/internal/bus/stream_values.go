@@ -135,6 +135,8 @@ type StreamValue struct {
 // the leader goes on listing a message that it does not return. A server can give one request the answer
 // of another, so each read here refuses an answer that names another stream, or a subject outside the one
 // it asked for. A message with a broken header comes together with ErrBrokenHeader, as from NextValue.
+// Under the header of a deleted key it gives Marker and no Data. Any client can set that header, also on a
+// message of a stream that holds no keys.
 func LastValue(ctx context.Context, api JetStreamAPI, stream, subject, writer string) (StreamValue, error) {
 	stored, err := lastStored(ctx, api, stream, subject)
 	if LeaderReturnedNoMessage(err) {
@@ -163,7 +165,8 @@ func onSubject(asked string, stored StreamValue, err error) (StreamValue, error)
 
 // NextValue reads the first message at or after seq whose subject filter matches, from the leader of
 // stream. It answers ErrNoMessage where the leader returns none, which proves nothing: a value that the
-// server cannot read hides all behind it. A caller settles that by ListSubjects.
+// server cannot read hides all behind it. A caller settles that by ListSubjects. Like LastValue it gives no
+// Data under the header of a deleted key.
 func NextValue(ctx context.Context, api JetStreamAPI, stream, filter string, seq uint64) (StreamValue, error) {
 	stored, err := storedKey(ctx, api, stream, struct {
 		Seq     uint64 `json:"seq"`

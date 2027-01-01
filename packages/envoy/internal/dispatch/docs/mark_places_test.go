@@ -367,36 +367,6 @@ func TestASettlementThatWritesNoVersionLeavesTheQuote(t *testing.T) {
 	}
 }
 
-func TestTheAnchorBlockBackfillGivesNoBlockOfACopy(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct {
-		name, layout, block string
-		kind                placesKind
-	}{
-		{name: "both places", layout: placesBoth, kind: placesResolved},
-		{name: "both places, for an open comment", layout: placesBoth, kind: placesOpenComment},
-		{name: "the copy red alone", layout: placesRedOnly, kind: placesResolved, block: "a red"},
-		{name: "the copy red alone, for an open comment", layout: placesRedOnly, kind: placesOpenComment, block: "a red"},
-		{name: "its own words alone", layout: "separator:separator|own:the [blue]|tail:tail", kind: placesResolved, block: "the blue"},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			document := newPlacesDocument(t, row.kind, false)
-			document.settles(row.layout)
-			report, err := document.service.BackfillAnchorBlocks(context.Background())
-			if err != nil {
-				t.Fatalf("backfill the anchor blocks: %v", err)
-			}
-			if row.block == "" && (report.Comments != 0 || report.Skipped != 1) {
-				t.Errorf("the backfill reports %#v, want the one row skipped", report)
-			}
-			if got := document.reads(); got.block != row.block {
-				t.Errorf("the backfill leaves the comment on the block %q, want %q", got.block, row.block)
-			}
-		})
-	}
-}
-
 func TestAnUploadMarksTheCommentsOwnPlaceAmongSeveral(t *testing.T) {
 	t.Parallel()
 	const tail = "|tail:tail"

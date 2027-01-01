@@ -84,7 +84,7 @@ func TestRecordHeldOmitsARecordDeletedBeforeItsRetry(t *testing.T) {
 					deleteAt = 2
 				}
 				var deleteErr error
-				s.casHook = func(key string) {
+				s.testHooks.casHook = func(key string) {
 					if key != h.key() {
 						return
 					}

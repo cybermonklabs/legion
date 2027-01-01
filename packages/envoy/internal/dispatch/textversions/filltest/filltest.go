@@ -7,9 +7,9 @@ import (
 
 	"github.com/cybermonklabs/legion/packages/envoy/clock"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/events"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/retry"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/textversions"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/textversions/filltest/passloop"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/versions"
 )
 
@@ -46,17 +46,5 @@ func toHorizon(
 ) error {
 	wall := clock.Real()
 	fill := textversions.NewFiller(db.Pool, horizon, wall, rest, db.TextVersionsReachMargin, form)
-	backoff := retry.Backoff{Base: time.Second, Cap: 8 * time.Second}
-	for wait := backoff.Next(0); ; wait = backoff.Next(wait) {
-		safe, err := fill.Pass(ctx)
-		if err != nil {
-			return err
-		}
-		if !fill.HeldBelow(safe) {
-			return nil
-		}
-		if err := wall.Sleep(ctx, wait); err != nil {
-			return err
-		}
-	}
+	return passloop.ToHorizon(ctx, fill, wall)
 }

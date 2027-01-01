@@ -73,6 +73,8 @@ type Walker struct {
 	Old Old
 	// Took may be nil. It gets each entry that was read, also one for which the run then has no room, and several at once.
 	Took func(copies.Entry)
+	// Elsewhere may be nil. It hears each ErrElsewhere of Old, several at once too.
+	Elsewhere func()
 }
 
 func (w *Walker) took(entries ...copies.Entry) {

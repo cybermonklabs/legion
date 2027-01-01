@@ -568,8 +568,6 @@ replace github.com/gorilla/websocket => github.com/gorilla/websocket v1.5.4-0.20
 
 replace github.com/nats-io/nats-server/v2 => github.com/sjawhar/nats-server/v2 v2.0.0-20261221025907-9e6ca93e0c1f
 
-replace go.ate.dev/substrate => github.com/sjawhar/substrate v0.0.0-20261222091443-ef10c1dfc027
-
 // The fork of ygo keeps the upstream module path. Consume its published tag through a remote
 // versioned replacement. Releases are cut on cybermonklabs/ygo with knives as
 // release/v1.55.1/<date> on the v1.55.1 series, each tagged v1.55.1-legion.<n>, or
@@ -622,6 +620,8 @@ replace go.ate.dev/substrate => github.com/sjawhar/substrate v0.0.0-202612220914
 //   open document and a reader of its stored state hold each block in the same place
 //   (packages/envoy/internal/dispatch/docs/block_rest_page_test.go).
 replace github.com/reearth/ygo => github.com/cybermonklabs/ygo v1.55.1-legion.41
+
+replace go.ate.dev/substrate => github.com/sjawhar/substrate v0.0.0-20261222091443-ef10c1dfc027
 
 ignore (
 	./packages/envoy-client/test/fixtures

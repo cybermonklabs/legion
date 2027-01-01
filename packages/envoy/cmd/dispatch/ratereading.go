@@ -24,7 +24,7 @@ import (
 const rateReadingCaller = "rate_reading"
 
 func runRateReading(ctx context.Context, client *githubapp.Client, log *slog.Logger, beforeReset time.Duration, scopes *githubRateScopes) {
-	readRates(ctx, client, log, nil, beforeReset, scopes)
+	readRates(ctx, client, log, clock.Real(), beforeReset, scopes)
 }
 
 func readRates(ctx context.Context, client *githubapp.Client, log *slog.Logger, clk clock.Clock, beforeReset time.Duration, scopes *githubRateScopes) {
@@ -82,7 +82,7 @@ func (k knownReset) untried(now time.Time) (time.Time, bool) {
 
 func newRateReading(client *githubapp.Client, log *slog.Logger, process string, clk clock.Clock, beforeReset time.Duration) *rateReading {
 	return &rateReading{
-		client: client, log: log, process: process, clock: cmp.Or[clock.Clock](clk, clock.Real()),
+		client: client, log: log, process: process, clock: clk,
 		beforeReset:  beforeReset,
 		repositories: map[int64]repositoryName{}, installations: map[int64]readingHeld{},
 		suspended: map[int64]struct{}{},

@@ -99,7 +99,7 @@ func TestActiveAtOfAVisibleChildTakesNoTimeFromAHiddenIssue(t *testing.T) {
 		t.Fatalf("the hidden issue's new title moved the visible child from %s to %s, and is itself at %s; want the child left alone", childAt, moved, hiddenAt)
 	}
 	cut := apitest.CutAfterSettling(t, database, settle)
-	past := testserver.WithAsOf(t, "/api/v1/issues/"+top, cut)
+	pastForms := []string{testserver.WithAsOf(t, "/api/v1/issues/"+top, cut), testserver.WithAsOf(t, "/api/v2/issues/"+top+"?include=children", cut)}
 	bobThen, aliceThen := childRollup{ActiveAt: childAt, SubtreeTotal: 1}, childRollup{ActiveAt: hiddenAt, SubtreeTotal: 3}
 	for _, form := range forms {
 		require("after the hidden issue's new title", "bob", form, bobThen)
@@ -124,6 +124,8 @@ func TestActiveAtOfAVisibleChildTakesNoTimeFromAHiddenIssue(t *testing.T) {
 		require("after the visible issue below the hidden one is done", "alice", form, childRollup{ActiveAt: belowAt, SubtreeDone: 2, SubtreeTotal: 3})
 	}
 
-	require("at a time before both were done", "bob", past, bobThen)
-	require("at a time before both were done", "alice", past, aliceThen)
+	for _, past := range pastForms {
+		require("at a time before both were done", "bob", past, bobThen)
+		require("at a time before both were done", "alice", past, aliceThen)
+	}
 }

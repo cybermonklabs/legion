@@ -9,7 +9,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/cybermonklabs/legion/packages/envoy/clock"
 	"github.com/cybermonklabs/legion/packages/envoy/githubrate"
 	"github.com/cybermonklabs/legion/packages/envoy/githubrateevents"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core/checkkit"
@@ -156,11 +155,10 @@ func githubRatePublish(store githubRateStore, publications *metrics.Counter) git
 	}
 }
 
-func githubRatePass(store githubRateStore, ready githubrateevents.Ready, counter *githubrate.Counter, scopes *githubRateScopes,
-	identity githubrateevents.Identity, publications *metrics.Counter, clk clock.Clock, firstAfter time.Duration, stopBy func() time.Time, log *slog.Logger) *githubrateevents.Pass {
-	return githubrateevents.NewPass(githubrateevents.Config{
+func githubRateConfig(store githubRateStore, ready githubrateevents.Ready, counter *githubrate.Counter, scopes *githubRateScopes,
+	identity githubrateevents.Identity, publications *metrics.Counter, stopBy func() time.Time, log *slog.Logger) githubrateevents.Config {
+	return githubrateevents.Config{
 		Identity: identity, Counter: counter, Accumulator: counter.Accumulator(), Scopes: scopes.scopes,
-		Publish: githubRatePublish(store, publications), Ready: ready, Log: log, Clock: clk, StopBy: stopBy,
-		FirstAfter: firstAfter,
-	})
+		Publish: githubRatePublish(store, publications), Ready: ready, Log: log, StopBy: stopBy,
+	}
 }

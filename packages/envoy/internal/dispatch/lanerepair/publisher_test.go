@@ -580,7 +580,7 @@ func TestAKeyedAnswerIsStoredOnceDespiteAMessageUnderItsPredictableID(t *testing
 	}{
 		{"a repair", listing(1), repair, "repair:check_run:octo-org/octo-repo:1:1797651667500000000", false},
 		{"a backfill", listing(1), Fields{Reason: contracts.RepairColdStart, Need: "10"},
-			"backfill:check_run:octo-org/octo-repo:1:037c9214eef74cc3:1797651667500000000", false},
+			"backfill:check_run:octo-org/octo-repo:1/1:037c9214eef74cc3:1797651667500000000", false},
 		{"an answer past the hub's payload", oversized, repair, "repair:check_run:octo-org/octo-repo:2:1797651667500000000", true},
 	} {
 		t.Run(row.name, func(t *testing.T) {

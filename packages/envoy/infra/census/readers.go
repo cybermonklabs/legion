@@ -9,7 +9,6 @@ import (
 	"net/url"
 	"strings"
 
-	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
 	"github.com/cybermonklabs/legion/packages/envoy/natscensus"
 	"github.com/cybermonklabs/legion/packages/envoy/topology"
 )
@@ -89,7 +88,7 @@ func parseMonitoredServer(value string) (natscensus.MonitoredServer, bool) {
 }
 
 func storesAfterDeploy() []natscensus.Store {
-	stores := []natscensus.Store{{Name: bus.Stream, Subjects: bus.StreamCarriedSubjects(), OnlyWhereHeld: true}}
+	stores := []natscensus.Store{natscensus.NotificationStore()}
 	for _, store := range topology.Declared() {
 		stores = append(stores, natscensus.Store{Name: store.Name(), Subjects: store.Config().Subjects})
 	}

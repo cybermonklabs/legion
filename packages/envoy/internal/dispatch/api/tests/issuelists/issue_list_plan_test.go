@@ -34,7 +34,7 @@ func TestABlockResolvesItsIssuesAlone(t *testing.T) {
 	keys := fixture.keys[:limit]
 	most := limit
 	if err := api.ServerDepsForTest(fixture.server).Store.Pool.InSnapshot(t.Context(), func(tx pgx.Tx) error {
-		run, batch := issues.NewIssueRunForTest(keys), &pgx.Batch{}
+		run, batch := issues.NewIssueRunForTest(t.Context(), keys), &pgx.Batch{}
 		issues.IssueRunQueueForTest(&run, batch)
 		err := tx.SendBatch(t.Context(), batch).Close()
 		for _, part := range issues.IssueRunPartsForTest(&run) {
@@ -166,7 +166,7 @@ func TestAnAdvancesListingAtACutStepsIntoChildrenOncePerLevel(t *testing.T) {
 	handler, database, settle := issuestest.NewIssueAtCutServer(t)
 	const project, priority = "ACWK", "asof-walk-levels"
 	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{"key": project, "name": "A walk read at a cut"}, "alice")
-	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/priorities", map[string]any{"id": priority, "title": "Advanced by a tree"}, "alice")
+	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v2/priorities", map[string]any{"id": priority, "title": "Advanced by a tree"}, "alice")
 	root := apitest.AsOfIssue(t, handler, map[string]any{"project": project, "title": "Root", "advances": []string{priority}})
 	walked := 1
 	for child := range 3 {

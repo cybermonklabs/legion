@@ -20,8 +20,9 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/cybermonklabs/legion/packages/envoy/internal/ciphertoken"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/cybermonklabs/legion/packages/envoy/cipheroauth"
+	"github.com/cybermonklabs/legion/packages/envoy/ciphertoken"
+	"github.com/cybermonklabs/legion/packages/envoy/ciphertoken/ciphertokentest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
@@ -126,9 +127,9 @@ func TestIssuePolicyKeepsOwnerConnectedPreviousBuildWorking(t *testing.T) {
 	for _, person := range []string{listed, unlisted} {
 		migrateSQL(t, builds.database, `insert into people (email, member_kind) values ($1, 'full')`, person)
 		broker.Says("token-of-"+person, ciphertoken.Introspection{
-			Active: true, Person: person, Session: "ses_issuerlsproof", ProjectScope: ciphertoken.ProjectScopeNamed,
+			Active: true, Person: person, Session: "ses_issuerlsproof", ProjectScope: cipheroauth.ProjectScopeNamed,
 			Projects: []string{project}, Scope: "dispatch.write", ExpiresAt: time.Now().Add(time.Hour).Unix(),
-			ValidFor: new(int64(8)), ClientID: ciphertoken.ExchangeClientID, Thumbprint: caller.JKT(),
+			ValidFor: new(int64(8)), ClientID: cipheroauth.ExchangeClientID, Thumbprint: caller.JKT(),
 		})
 	}
 	migrateSQL(t, builds.database, `insert into project_access (project_key, principal_kind, principal, added_by)

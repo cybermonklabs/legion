@@ -231,7 +231,7 @@ func TestRecordRevisionsAndTheSettlersReadLeaveOutARecordPastItsMaxAge(t *testin
 	at := clocktest.WithNow(timers, fake.Now)
 	revisions := NewRecordRevisions(client, at)
 	rescan, rescanned := make(chan chan struct{}, 1), make(chan struct{}, 1)
-	revisions.attaching = func() {
+	revisions.testHooks.attaching = func() {
 		select {
 		case release := <-rescan:
 			rescanned <- struct{}{}
@@ -704,7 +704,7 @@ func (r *RecordRevisions) attach(read map[string]revisionAt, state bus.StreamSta
 func holdRescan(t *testing.T, revisions *RecordRevisions) (held <-chan struct{}, release chan<- struct{}) {
 	holding, releasing := make(chan struct{}), make(chan struct{})
 	scans := 0
-	revisions.attaching = func() {
+	revisions.testHooks.attaching = func() {
 		scans++
 		if scans != 2 {
 			return

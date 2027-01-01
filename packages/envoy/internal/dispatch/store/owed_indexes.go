@@ -734,7 +734,7 @@ func (s *Store) dropOwedLeftover(ctx context.Context, round owedRound, index Owe
 			slog.Info("dispatch: dropping the INVALID index of an owed build", "index", name, "table", table)
 			return nil
 		}}
-	err := round.drop.ExecIndexDrop(ctx, round.conn, drop, nil)
+	err := round.drop.ExecIndexDrop(ctx, round.conn, drop)
 	switch {
 	case err == nil:
 		slog.Info("dispatch: dropped the INVALID index of an owed build", "index", name, "table", table, "took", time.Since(started).Round(time.Millisecond))

@@ -10,6 +10,19 @@ import (
 )
 
 func Step(s State, e Event) (State, []Effect) {
+	if s.DispatchOwnsWorkflow && e.Kind != EventDelivered {
+		switch e.Kind {
+		case EventReport, EventSignOff, EventBackward, EventRetry:
+			st := &stepping{s: s}
+			if e.Kind == EventReport {
+				st.spend(e.Report)
+			}
+			return st.refuse(409, "TASK_WORKFLOW_OWNED_BY_DISPATCH",
+				"Dispatch owns the task workflow of "+s.Issue+". Use the task's current launch in Dispatch.")
+		default:
+			return s, nil
+		}
+	}
 	switch e.Kind {
 	case EventReport:
 		return report(s, e.At, e.Report)

@@ -149,7 +149,7 @@ func TestACommitsWriteRefusesItsBadValues(t *testing.T) {
 			} {
 				t.Run(row.name, func(t *testing.T) {
 					response := apitest.SessionRequest(t, handler, http.MethodPut, row.target, row.body)
-					apitest.ExpectRefusal(t, row.name, response, row.code.Status(), row.code.Name())
+					apitest.RequireRefused(t, response, row.code.Status(), row.code.Name())
 				})
 			}
 			if steps := apitest.StepsOf(t, handler, issue); len(steps) != 1 || steps[0].ID != retro || commitsOf(steps[0]) != "null null null" {
@@ -185,10 +185,14 @@ func TestTheCommitsRouteRefusesAnotherWriter(t *testing.T) {
 
 			for _, id := range []string{recorded, uuid.NewString()} {
 				person := apitest.DispatchRequest(t, handler, http.MethodPut, apitest.CommitSetPath(version, issue, id), apitest.WithFields(apitest.StepIdentity(nil), commits), "alice")
-				apitest.ExpectRefusal(t, "a person's commits of "+id, person, http.StatusForbidden, apicode.StepWriter.Name())
+				t.Run("a person's commits of "+id, func(t *testing.T) {
+					apitest.RequireRefused(t, person, http.StatusForbidden, apicode.StepWriter.Name())
+				})
 				for _, session := range []string{core.LegionDaemonSessionPrefixForTest + "OTHER", "ses_agent"} {
 					refused := apitest.PutCommits(t, handler, version, issue, id, apitest.WithFields(apitest.StepIdentity(map[string]any{"kind": "session", "id": session}), commits))
-					apitest.ExpectRefusal(t, "the commits of "+id+" as "+session, refused, http.StatusForbidden, apicode.StepWriter.Name())
+					t.Run("the commits of "+id+" as "+session, func(t *testing.T) {
+						apitest.RequireRefused(t, refused, http.StatusForbidden, apicode.StepWriter.Name())
+					})
 				}
 			}
 			if steps := apitest.StepsOf(t, handler, issue); len(steps) != 1 || steps[0].ID != recorded || steps[0].StartCommit != nil || steps[0].FixCheck != nil {

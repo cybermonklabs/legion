@@ -13,6 +13,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apicode"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/platform/routing"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/refs"
 )
 
@@ -61,7 +62,7 @@ func (s *Server) seedBlockCut(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		s.WriteHandlerError(w, r, err)
 	default:
-		core.WriteJSON(w, http.StatusOK, blockCutAnswer{BlockID: input.BlockID, TextSHA256: sum})
+		routing.WriteJSON(w, http.StatusOK, blockCutAnswer{BlockID: input.BlockID, TextSHA256: sum})
 	}
 }
 

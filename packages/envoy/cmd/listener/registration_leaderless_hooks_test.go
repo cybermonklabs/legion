@@ -20,6 +20,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/refusal"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/store"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testnats"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/listenerwire"
@@ -85,7 +86,7 @@ func TestARegistrationReadsItsConsumerAgainAfterALeaderlessAnswer(t *testing.T) 
 		if err := json.Unmarshal([]byte(consumerRegistration(sessionID, "epoch-1")), &registration); err != nil {
 			t.Fatalf("decode the registration: %v", err)
 		}
-		outcome, refused, unlock := rig.deps.consumers.consumerFor(ctx, nil, registration, []string{contracts.LegacyAgentSubject(sessionID)}, false, nil, sessionAsked{})
+		outcome, refused, unlock := rig.deps.consumers.consumerFor(ctx, nil, registration, store.InterestPlan{Topics: []string{contracts.LegacyAgentSubject(sessionID)}}, nil, sessionAsked{})
 		unlock()
 		if refused == nil || outcome.answer != nil {
 			t.Fatalf("the registration whose every read was answered 10008 = %+v, refusal %+v; want a refusal", outcome, refused)
@@ -204,7 +205,7 @@ func TestARegistrationWhoseCreateIsAnsweredLeaderlessCountsItAsMaybeWritten(t *t
 			}
 			answered := make(chan registered, 1)
 			go func() {
-				outcome, refusal, unlock := rig.deps.consumers.consumerFor(t.Context(), nil, registration, []string{contracts.LegacyAgentSubject(tc.sessionID)}, false, nil, sessionAsked{})
+				outcome, refusal, unlock := rig.deps.consumers.consumerFor(t.Context(), nil, registration, store.InterestPlan{Topics: []string{contracts.LegacyAgentSubject(tc.sessionID)}}, nil, sessionAsked{})
 				unlock()
 				answered <- registered{outcome, refusal}
 			}()

@@ -7,6 +7,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/platform/routing"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/refs"
 	"slices"
 )
@@ -41,7 +42,7 @@ func (s *Server) getProjectRepositories(w http.ResponseWriter, r *http.Request) 
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, projectRepositories{Project: key, Repositories: repositories})
+	routing.WriteJSON(w, http.StatusOK, projectRepositories{Project: key, Repositories: repositories})
 }
 
 func ListsServiceAccount(caller model.Actor, subjects []core.ServiceSubject) bool {

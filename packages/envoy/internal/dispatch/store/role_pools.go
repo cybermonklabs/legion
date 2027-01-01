@@ -13,10 +13,6 @@ import (
 var ErrPoolOutsideRoles = errors.New("pool is outside the process's roles")
 
 const (
-	// RelayListenerApplicationName names the listener that the event stream relay of the previous
-	// release holds. This build opens none. The pool table counts it all the same, since both releases
-	// share the database's connections during a rolling update.
-	RelayListenerApplicationName  = "dispatch-event-relay"
 	OutboxListenerApplicationName = "dispatch-outbox-listen"
 	ListenerApplicationPrefix     = "dispatch-listener "
 )
@@ -57,7 +53,6 @@ const (
 	hnswFreezeConnection
 	indexBuildsPool
 	hubListener
-	relayListener
 	outboxListener
 	poolKindCount
 )
@@ -82,7 +77,6 @@ var poolTable = [poolKindCount]PoolRow{
 	hnswFreezeConnection:      {Name: "HNSW freeze", Roles: roles.Set(roles.Worker), Default: HNSWFreezeConnections, Field: "hnswFreeze", applicationName: "dispatch-hnsw-freeze"},
 	indexBuildsPool:           {Name: "background index builds", Roles: roles.Set(roles.Worker), Default: IndexBuildConnections, Field: "indexBuilds", applicationName: "dispatch-background-builds"},
 	hubListener:               {Name: "listener: hub", Roles: roles.All, Default: 1, Field: "listen", applicationName: ListenerApplicationPrefix},
-	relayListener:             {Name: "listener: event relay", Roles: roles.Set(roles.API), Default: 1, Field: "listen", applicationName: RelayListenerApplicationName},
 	outboxListener:            {Name: "listener: outbox LISTEN", Roles: roles.Set(roles.Worker), Default: 1, Field: "listen", applicationName: OutboxListenerApplicationName},
 }
 
@@ -275,8 +269,6 @@ func listenerKind(name string) (poolKind, bool) {
 	switch {
 	case strings.HasPrefix(name, ListenerApplicationPrefix):
 		return hubListener, true
-	case name == RelayListenerApplicationName:
-		return relayListener, true
 	case name == OutboxListenerApplicationName:
 		return outboxListener, true
 	default:

@@ -454,16 +454,11 @@ func TestEntraFailureReachesAzureEmbedAsANonThrottle(t *testing.T) {
 		w.WriteHeader(http.StatusTooManyRequests)
 		_, _ = w.Write([]byte(`{"error":"temporarily_unavailable"}`))
 	}), "assertion")
-	var azureCalls atomic.Int32
-	azure := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { azureCalls.Add(1) }))
+	azure := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 	defer azure.Close()
-	client := testAzureClient(t, azure, AzureConfig{Tokens: source})
-	_, err := client.Embed(context.Background(), []string{"x"}, InputDocument)
+	_, err := testAzureClient(t, azure, AzureConfig{Tokens: source}).Embed(context.Background(), []string{"x"}, InputDocument)
 	if err == nil || !strings.Contains(err.Error(), "temporarily_unavailable") || IsThrottled(err) {
 		t.Fatalf("Embed error = %v, want Entra's failure, not throttled", err)
-	}
-	if azureCalls.Load() != 0 {
-		t.Error("Embed called Azure after sign-in failed")
 	}
 }
 

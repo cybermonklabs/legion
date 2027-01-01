@@ -340,14 +340,14 @@ func TestANewsStartForTheRolesOwnClaimDoesNotCountForAKeyedHolder(t *testing.T) 
 		}
 		return holder
 	}
-	if run := read().Run; record.NewsStartQueued(run) {
+	if run := read().Run; record.NewsStartWaits(run) {
 		t.Fatalf("the keyed holder %s counts the role's own news start as its own: %+v", keyed, run.Queued)
 	}
 
 	named := start
 	named.Claim = keyed
 	r.inTx(func(tx pgx.Tx) error { return queue(tx, named) })
-	if run := read().Run; !record.NewsStartQueued(run) || len(run.Queued) != 1 || run.Queued[0].Request != named {
+	if run := read().Run; !record.NewsStartWaits(run) || len(run.Queued) != 1 || run.Queued[0].Request != named {
 		t.Fatalf("the keyed holder %s sees queued rows %+v, want only its named news start", keyed, run.Queued)
 	}
 }

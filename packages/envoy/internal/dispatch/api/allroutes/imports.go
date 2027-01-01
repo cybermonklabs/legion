@@ -5,6 +5,7 @@ package allroutes
 import (
 	_ "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/access"
 	_ "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/asks"
+	_ "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/checkins"
 	_ "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/checks"
 	_ "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/conversations"
 	_ "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/delivery"

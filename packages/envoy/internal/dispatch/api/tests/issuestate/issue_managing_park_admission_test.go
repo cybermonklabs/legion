@@ -137,7 +137,7 @@ func TestManagingParentCannotParkAnUnadmittedChild(t *testing.T) {
 // is the child's status change.
 func TestTheManagingParentCancelsAChildWaitingInTodoAndKeepsItsAdmission(t *testing.T) {
 	t.Parallel()
-	rig := childStatusRig(t)
+	rig := testserver.ChildStatusRig(t)
 	apitest.EnablePlannedBlockerDelivery(t, rig.Database)
 	const formerArchitect = "ses-former-parent-architect"
 	former := rig.Issue(t, []string{"legion"}, "", "in_progress")

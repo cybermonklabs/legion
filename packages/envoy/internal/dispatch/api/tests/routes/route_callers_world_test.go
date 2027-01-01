@@ -22,8 +22,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/cybermonklabs/legion/packages/envoy/internal/ciphertoken"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/cybermonklabs/legion/packages/envoy/cipheroauth"
+	"github.com/cybermonklabs/legion/packages/envoy/ciphertoken"
+	"github.com/cybermonklabs/legion/packages/envoy/ciphertoken/ciphertokentest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/access"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/agentstream"
@@ -738,16 +739,16 @@ type callerTarget struct {
 
 func (w *callerWorld) sessionToken(session, scope string, projects []string) string {
 	return w.says(ciphertoken.Introspection{
-		Active: true, Session: session, Person: "alice", ProjectScope: ciphertoken.ProjectScopeNamed, Projects: projects,
-		Scope: scope, ExpiresAt: time.Now().Add(apitest.PastTheRun).Unix(), ClientID: ciphertoken.ExchangeClientID, Thumbprint: w.key.Jkt,
+		Active: true, Session: session, Person: "alice", ProjectScope: cipheroauth.ProjectScopeNamed, Projects: projects,
+		Scope: scope, ExpiresAt: time.Now().Add(apitest.PastTheRun).Unix(), ClientID: cipheroauth.ExchangeClientID, Thumbprint: w.key.Jkt,
 	})
 }
 
 func (w *callerWorld) personSessionToken(session, person string, projects []string, personPod bool) string {
 	return w.says(ciphertoken.Introspection{
-		Active: true, Session: session, Person: person, ProjectScope: ciphertoken.ProjectScopePerson, Projects: projects,
+		Active: true, Session: session, Person: person, ProjectScope: cipheroauth.ProjectScopePerson, Projects: projects,
 		Scope: "dispatch.write", PersonPod: personPod, ExpiresAt: time.Now().Add(apitest.PastTheRun).Unix(),
-		ClientID: ciphertoken.ExchangeClientID, Thumbprint: w.key.Jkt,
+		ClientID: cipheroauth.ExchangeClientID, Thumbprint: w.key.Jkt,
 	})
 }
 

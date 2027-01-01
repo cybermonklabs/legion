@@ -88,22 +88,22 @@ func TestEveryDocumentWriteRefusesACICheckThatBreaksARule(t *testing.T) {
 		t.Helper()
 		added := before + "\n" + apitest.CiCheckBlock("c2", markdown)
 		want := refusal("c2")
-		apitest.ExpectRefusal(t, "an issue whose spec holds it", apitest.CreateIssueRequest(t, handler, map[string]any{
+		apitest.RequireRefused(t, apitest.CreateIssueRequest(t, handler, map[string]any{
 			"project": "CIC", "title": "Refused", "spec": apitest.CiCheckBlock("c2", markdown),
 		}), http.StatusBadRequest, "INVALID_CI_CHECK", want)
-		apitest.ExpectRefusal(t, "a new document holding it", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
+		apitest.RequireRefused(t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
 			"name": "other.md", "content": apitest.CiCheckBlock("c2", markdown),
 		}, "alice"), http.StatusBadRequest, "INVALID_CI_CHECK", want)
-		apitest.ExpectRefusal(t, "a replacement adding it", apitest.UploadVerification(t, handler, issue.Key, added),
+		apitest.RequireRefused(t, apitest.UploadVerification(t, handler, issue.Key, added),
 			http.StatusBadRequest, "INVALID_CI_CHECK", want)
-		apitest.ExpectRefusal(t, "an inserted block", apitest.ApplyOp(t, handler, id, map[string]any{
+		apitest.RequireRefused(t, apitest.ApplyOp(t, handler, id, map[string]any{
 			"op": "insert", "after": "end", "markdown": apitest.CiCheckBlock("c2", markdown),
 		}), http.StatusBadRequest, "INVALID_CI_CHECK", want)
-		apitest.ExpectRefusal(t, "a retype setting its attributes", apitest.ApplyOp(t, handler, id, map[string]any{
+		apitest.RequireRefused(t, apitest.ApplyOp(t, handler, id, map[string]any{
 			"op": "retype", "block": "c1", "type": "check", "attributes": attributes,
 		}), http.StatusBadRequest, "INVALID_CI_CHECK", refusal("c1"))
 		broken.FailNextLoad(id)
-		apitest.ExpectRefusal(t, "a rebuild from markdown", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+id+"/rebuild",
+		apitest.RequireRefused(t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+id+"/rebuild",
 			map[string]any{"markdown": added}, "alice"), http.StatusBadRequest, "INVALID_CI_CHECK", want)
 		if after := testserver.DocumentMarkdown(t, handler, id); after != before {
 			t.Fatalf("verification.md after refused writes = %q, want %q unchanged", after, before)
@@ -149,23 +149,23 @@ func TestEveryDocumentWriteRefusesACICheckNamingCIOK(t *testing.T) {
 			added := before + "\n" + apitest.CiCheckBlock("c2", markdown)
 			refusal := func(block string) string { return "check " + block + ` (ci_check "` + ciOK + `"): ` + rule }
 			want := refusal("c2")
-			apitest.ExpectRefusal(t, "an issue whose spec holds it", apitest.CreateIssueRequest(t, handler, map[string]any{
+			apitest.RequireRefused(t, apitest.CreateIssueRequest(t, handler, map[string]any{
 				"project": "CIOK", "title": "Refused", "spec": apitest.CiCheckBlock("c2", markdown),
 			}), http.StatusBadRequest, "INVALID_CI_CHECK", want)
-			apitest.ExpectRefusal(t, "a new document holding it", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
+			apitest.RequireRefused(t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
 				"name": "other.md", "content": apitest.CiCheckBlock("c2", markdown),
 			}, "alice"), http.StatusBadRequest, "INVALID_CI_CHECK", want)
-			apitest.ExpectRefusal(t, "a replacement adding it", apitest.UploadVerification(t, handler, issue.Key, added),
+			apitest.RequireRefused(t, apitest.UploadVerification(t, handler, issue.Key, added),
 				http.StatusBadRequest, "INVALID_CI_CHECK", want)
-			apitest.ExpectRefusal(t, "an inserted block", apitest.ApplyOp(t, handler, id, map[string]any{
+			apitest.RequireRefused(t, apitest.ApplyOp(t, handler, id, map[string]any{
 				"op": "insert", "after": "end", "markdown": apitest.CiCheckBlock("c2", markdown),
 			}), http.StatusBadRequest, "INVALID_CI_CHECK", want)
-			apitest.ExpectRefusal(t, "a retype setting its attributes", apitest.ApplyOp(t, handler, id, map[string]any{
+			apitest.RequireRefused(t, apitest.ApplyOp(t, handler, id, map[string]any{
 				"op": "retype", "block": "c1", "type": "check",
 				"attributes": map[string]any{"negative_control": apitest.CiCheckNegativeControl, "ci_check": ciOK},
 			}), http.StatusBadRequest, "INVALID_CI_CHECK", refusal("c1"))
 			broken.FailNextLoad(id)
-			apitest.ExpectRefusal(t, "a rebuild from markdown", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+id+"/rebuild",
+			apitest.RequireRefused(t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+id+"/rebuild",
 				map[string]any{"markdown": added}, "alice"), http.StatusBadRequest, "INVALID_CI_CHECK", want)
 			if after := testserver.DocumentMarkdown(t, handler, id); after != before {
 				t.Fatalf("verification.md after refused writes = %q, want %q unchanged", after, before)
@@ -190,14 +190,14 @@ func TestACICheckOnACheckHoldingAResultIsRefused(t *testing.T) {
 	before := testserver.DocumentMarkdown(t, handler, id)
 	want := ciCheckRefusal("c1", ciCheckRecordedRule)
 
-	apitest.ExpectRefusal(t, "a replacement giving it a ci_check", apitest.UploadVerification(t, handler, issue.Key, apitest.CiCheckBlock("c1", apitest.CiCheckKept)),
+	apitest.RequireRefused(t, apitest.UploadVerification(t, handler, issue.Key, apitest.CiCheckBlock("c1", apitest.CiCheckKept)),
 		http.StatusBadRequest, "INVALID_CI_CHECK", want)
-	apitest.ExpectRefusal(t, "a retype giving it a ci_check", apitest.ApplyOp(t, handler, id, map[string]any{
+	apitest.RequireRefused(t, apitest.ApplyOp(t, handler, id, map[string]any{
 		"op": "retype", "block": "c1", "type": "check",
 		"attributes": map[string]any{"negative_control": apitest.CiCheckNegativeControl, "ci_check": apitest.CiCheckRun},
 	}), http.StatusBadRequest, "INVALID_CI_CHECK", want)
 	broken.FailNextLoad(id)
-	apitest.ExpectRefusal(t, "a rebuild giving it a ci_check", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+id+"/rebuild",
+	apitest.RequireRefused(t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+id+"/rebuild",
 		map[string]any{"markdown": apitest.CiCheckBlock("c1", apitest.CiCheckKept)}, "alice"), http.StatusBadRequest, "INVALID_CI_CHECK", want)
 	if after := testserver.DocumentMarkdown(t, handler, id); after != before {
 		t.Fatalf("verification.md after refused writes = %q, want %q unchanged", after, before)
@@ -215,7 +215,7 @@ func TestACICheckOnACheckHoldingAResultIsRefused(t *testing.T) {
 	if response := apitest.ApplyOp(t, handler, id, map[string]any{"op": "delete", "block": "c1"}); response.Code != http.StatusOK {
 		t.Fatalf("delete c1: status=%d body=%s, want 200", response.Code, response.Body.String())
 	}
-	apitest.ExpectRefusal(t, "a new block under the old id", apitest.ApplyOp(t, handler, id, map[string]any{
+	apitest.RequireRefused(t, apitest.ApplyOp(t, handler, id, map[string]any{
 		"op": "insert", "after": "end", "markdown": apitest.CiCheckBlock("c1", apitest.CiCheckKept),
 	}), http.StatusBadRequest, "INVALID_CI_CHECK", want)
 }
@@ -242,7 +242,7 @@ func TestAnEditBesideABrokenCICheckIsNotRefused(t *testing.T) {
 		t.Fatalf("a replacement carrying the broken check on: status=%d body=%s, want 201", response.Code, response.Body.String())
 	}
 
-	apitest.ExpectRefusal(t, "a retype changing the broken check's run", apitest.ApplyOp(t, handler, id, map[string]any{
+	apitest.RequireRefused(t, apitest.ApplyOp(t, handler, id, map[string]any{
 		"op": "retype", "block": "c1", "type": "check",
 		"attributes": map[string]any{"run": "go test ./internal/...", "negative_control": apitest.CiCheckNegativeControl, "ci_check": apitest.CiCheckRun},
 	}), http.StatusBadRequest, "INVALID_CI_CHECK", ciCheckRefusal("c1", ciCheckBreaks[0].rule))
@@ -411,22 +411,22 @@ func TestEveryDocumentWriteRefusesACIRepoThatBreaksARule(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			added := before + "\n" + apitest.CiCheckBlock("c2", test.markdown)
 			want := ciRepoRefusal("c2", test.repo, test.rule)
-			apitest.ExpectRefusal(t, "an issue whose spec holds it", apitest.CreateIssueRequest(t, handler, map[string]any{
+			apitest.RequireRefused(t, apitest.CreateIssueRequest(t, handler, map[string]any{
 				"project": "CIP", "title": "Refused", "spec": apitest.CiCheckBlock("c2", test.markdown),
 			}), http.StatusBadRequest, "INVALID_CI_CHECK", want)
-			apitest.ExpectRefusal(t, "a new document holding it", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
+			apitest.RequireRefused(t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
 				"name": "other.md", "content": apitest.CiCheckBlock("c2", test.markdown),
 			}, "alice"), http.StatusBadRequest, "INVALID_CI_CHECK", want)
-			apitest.ExpectRefusal(t, "a replacement adding it", apitest.UploadVerification(t, handler, issue.Key, added),
+			apitest.RequireRefused(t, apitest.UploadVerification(t, handler, issue.Key, added),
 				http.StatusBadRequest, "INVALID_CI_CHECK", want)
-			apitest.ExpectRefusal(t, "an inserted block", apitest.ApplyOp(t, handler, id, map[string]any{
+			apitest.RequireRefused(t, apitest.ApplyOp(t, handler, id, map[string]any{
 				"op": "insert", "after": "end", "markdown": apitest.CiCheckBlock("c2", test.markdown),
 			}), http.StatusBadRequest, "INVALID_CI_CHECK", want)
-			apitest.ExpectRefusal(t, "a retype setting its attributes", apitest.ApplyOp(t, handler, id, map[string]any{
+			apitest.RequireRefused(t, apitest.ApplyOp(t, handler, id, map[string]any{
 				"op": "retype", "block": "c1", "type": "check", "attributes": test.attributes,
 			}), http.StatusBadRequest, "INVALID_CI_CHECK", ciRepoRefusal("c1", test.repo, test.rule))
 			broken.FailNextLoad(id)
-			apitest.ExpectRefusal(t, "a rebuild from markdown", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+id+"/rebuild",
+			apitest.RequireRefused(t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+id+"/rebuild",
 				map[string]any{"markdown": added}, "alice"), http.StatusBadRequest, "INVALID_CI_CHECK", want)
 			if after := testserver.DocumentMarkdown(t, handler, id); after != before {
 				t.Fatalf("verification.md after refused writes = %q, want %q unchanged", after, before)
@@ -475,7 +475,7 @@ func TestThisBuildHoldsTheCIRepoRulesInADocumentThatHoldsOne(t *testing.T) {
 	}
 	requireCheckMember(t, servedCheckMembers(t, handler, issue.Key), "c2", "ci_repo", `"acme/widgets"`)
 	requireCheckMember(t, servedCheckMembers(t, handler, issue.Key), "c2", "ci_check", "")
-	apitest.ExpectRefusal(t, "a replacement making ci_repo no repository",
+	apitest.RequireRefused(t,
 		apitest.UploadVerification(t, handler, issue.Key, strings.Replace(held, ciRepoWidgets, `ci_repo="acme"`, 1)),
 		http.StatusBadRequest, "INVALID_CI_CHECK", ciRepoRefusal("c2", "acme", ciRepoRuleRepository))
 	if after := testserver.DocumentMarkdown(t, handler, id); after != held {

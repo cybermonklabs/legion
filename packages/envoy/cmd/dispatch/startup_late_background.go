@@ -4,14 +4,12 @@ import (
 	"cmp"
 	"log/slog"
 
-	"github.com/cybermonklabs/legion/packages/envoy/clock"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/access/lossnotes"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/asks"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/usecases"
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/conversations"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/cipher"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/delivery"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/goingrun"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/refs"
 )
@@ -30,7 +28,6 @@ func (state *startupState) startLateBackgroundLoops() {
 	runner.startJob(jobCheckStates, func() {
 		background.RunCheckStates(ctx, leases.jobs[jobCheckStates], checkStatesWake)
 	})
-	runner.startJob(jobDeliveryChangesAge, func() { delivery.RunWaitingAge(ctx, database.Pool, state.met, clock.Real()) })
 	maintenanceInterval := cmp.Or(boot.MaintenanceSweepInterval, usecases.MaintenanceSweepInterval)
 	maintenanceCtx := goingrun.WithRecordLogger(ctx, nil, processBuild())
 	runner.startJob(jobMaintenanceSweep, func() {

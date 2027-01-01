@@ -57,9 +57,15 @@ jobs:
           driver-opts: |
             provenance-add-gha=false
             image=docker.io/moby/buildkit@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
+      - name: Find the module file of the commit
+        id: module
+        run: |
+          file=go.mod
+          [[ -f $file ]] || file=packages/envoy/go.mod
+          echo "file=$file" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version-file: go.mod
+          go-version-file: ${{ steps.module.outputs.file }}
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false

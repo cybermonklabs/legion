@@ -38,7 +38,7 @@ func TestMultiKeyWorker(t *testing.T) {
 	t.Parallel()
 	dsn := os.Getenv("LEGION_ENGINE_TEST_DSN")
 	if dsn == "" {
-		t.Skip("worker is started by TestMultiKeyTasksKeepOneOrderAndNeverDeadlock")
+		t.Fatal("worker is started by TestMultiKeyTasksKeepOneOrderAndNeverDeadlock")
 	}
 	id, err := strconv.Atoi(os.Getenv("LEGION_ENGINE_TEST_ID"))
 	if err != nil {

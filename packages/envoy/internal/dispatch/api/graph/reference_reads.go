@@ -20,6 +20,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/apirefusal"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/duty"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/platform/apiform"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/platform/routing"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/text/logform"
 	"github.com/cybermonklabs/legion/packages/envoy/poolguard"
 )
@@ -158,7 +159,7 @@ func (s *Server) ListReferenceReads(w http.ResponseWriter, r *http.Request) {
 	if err := r.Context().Err(); err != nil {
 		accesslog.ClosedByClient(w, err)
 	}
-	core.WriteJSON(w, http.StatusOK, core.NewPage(answers, listed.Total, core.PageQuery{Limit: listed.Limit, Offset: listed.Offset}))
+	routing.WriteJSON(w, http.StatusOK, core.NewPage(answers, listed.Total, core.PageQuery{Limit: listed.Limit, Offset: listed.Offset}))
 }
 
 func (s *Server) ReferenceRead(ctx context.Context, w http.ResponseWriter, r *http.Request, read string) ReferenceRead {

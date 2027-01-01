@@ -40,6 +40,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/auth"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/githubreads"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/githubappjwt"
 )
 
@@ -254,9 +255,11 @@ func (c *ttlCache[K, V]) get(ctx context.Context, key K, calls int, fetch func(c
 			return zero, err
 		}
 		led := false
+		attempt := store.RoomAttemptFrom(ctx)
 		source := githubrate.WithCallerSource(ctx)
 		results := c.group.DoChan(fmt.Sprintf("%t:%v", restRequestPermit(ctx) != nil, key), func() (any, error) {
 			led = true
+			defer attempt.StartRead()()
 			if value, ok := c.fresh(key); ok {
 				return value, nil
 			}

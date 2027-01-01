@@ -11,6 +11,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/access"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apicode"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/platform/routing"
 )
 
 type designGateChangesQuery struct {
@@ -43,7 +44,7 @@ func (s *Server) getDesignGateChanges(w http.ResponseWriter, r *http.Request) {
 	for i := range changes {
 		changes[i].ChangedAt = changes[i].ChangedAt.UTC()
 	}
-	core.WriteJSON(w, http.StatusOK, designGateChangesV2{Changes: changes})
+	routing.WriteJSON(w, http.StatusOK, designGateChangesV2{Changes: changes})
 }
 
 func readVisibleDay[T any](s *core.Server, w http.ResponseWriter, r *http.Request, dayText, statement string) (rows []T, ok bool) {

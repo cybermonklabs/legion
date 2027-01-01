@@ -280,6 +280,9 @@ func TestAFileWhoseReadsFailWaitsAMinuteDoubledUpToADay(t *testing.T) {
 		wait         time.Duration
 	}{{0, time.Minute}, {1, 2 * time.Minute}, {2, 4 * time.Minute}, {10, 1024 * time.Minute}, {11, 24 * time.Hour}, {40, 24 * time.Hour}} {
 		if err := pgx.BeginFunc(t.Context(), store.Pool, func(tx pgx.Tx) error {
+			if _, err := tx.Exec(t.Context(), `set local time zone 'UTC'`); err != nil {
+				return err
+			}
 			if _, err := tx.Exec(t.Context(), `update file_text set failures = $2 where artifact_id = $1`, id, row.failedBefore); err != nil {
 				return err
 			}

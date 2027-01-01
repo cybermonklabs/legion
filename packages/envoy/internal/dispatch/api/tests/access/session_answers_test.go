@@ -1238,7 +1238,7 @@ func TestAnAskReplyIsTheSessionsOwnOnlyForItsAskerAndFollowers(t *testing.T) {
 	f.Follow(t, http.MethodPut, askID, askSessionC)
 	owners := []string{askSessionA, askSessionC}
 	topicOf := contracts.LegacyAgentSubject
-	issueTopic := contracts.LegacyDispatchIssueSubject(f.Issue, "comment.created")
+	issueTopic := contracts.DispatchIssueSubject("ANS", f.Issue, "comment.created")
 
 	first := f.Comment(t, map[string]any{"body": "Which pool size do you need?", "ask_id": askID}, "alice")
 	f.PublishOutbox(t)

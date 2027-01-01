@@ -6,7 +6,8 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/cybermonklabs/legion/packages/envoy/internal/ciphertoken"
+	"github.com/cybermonklabs/legion/packages/envoy/cipheroauth"
+	"github.com/cybermonklabs/legion/packages/envoy/ciphertoken"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest/testserver"
 )
@@ -19,7 +20,7 @@ func TestManagingParentCannotResumePersonStopFromTheSameSession(t *testing.T) {
 	credential := func(personPod bool) apitest.LegionCredential {
 		return rig.BrokerCredential(t, "the same session", func(answer *ciphertoken.Introspection) {
 			answer.Session = apitest.ChildStatusArchitect
-			answer.ProjectScope = ciphertoken.ProjectScopePerson
+			answer.ProjectScope = cipheroauth.ProjectScopePerson
 			answer.Projects = nil
 			answer.PersonPod = personPod
 		})

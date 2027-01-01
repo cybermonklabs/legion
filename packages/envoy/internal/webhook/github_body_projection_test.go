@@ -414,9 +414,9 @@ func ctxServeWithin(t *testing.T, event string, body []byte, own []string, maxPa
 // mention copies, carries each field ctx-memory reads of it (ctxReads), with the value GitHub sent.
 // That the body holds nothing more, the test checks with literal fields the delivery holds and no
 // reader needs (the sender, the repository's name and owner, an issue's labels and reactions, a
-// comment's reactions and node id), and of a sub_issues delivery that the body keeps the issue of
-// the delivery's repository alone, the one ctx reads, and not the other, which can be another
-// repository's.
+// comment's reactions and node id, and an edit's old title and body), and of a sub_issues delivery
+// that the body keeps the issue of the delivery's repository alone, the one ctx reads, and not the
+// other, which can be another repository's.
 func TestTheRouteProjectsTheFieldsCTXListedOfIssuesAndComments(t *testing.T) {
 	t.Parallel()
 	rows := ctxKindRows(t)
@@ -432,6 +432,9 @@ func TestTheRouteProjectsTheFieldsCTXListedOfIssuesAndComments(t *testing.T) {
 			body["sub_issue"].(map[string]any)["title"] = "A title of another repository"
 			body["sub_issue_repo"] = map[string]any{"full_name": "scrubbed-login-1/private-elsewhere", "id": json.Number("1000098")}
 		}), rows[4].reads, rows[4].own, rows[4].number, rows[4].object},
+		ctxKindRow{"an issue whose title and body were edited", "issues", ctxVariant(t, githubFixtureBody(t, "recorded/issues-edited.json"), func(body map[string]any) {
+			body["changes"] = map[string]any{"title": oldText("An old title"), "body": oldText("An old body")}
+		}), rows[0].reads, rows[0].own, rows[0].number, rows[0].object},
 	)
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
@@ -453,8 +456,8 @@ func TestTheRouteProjectsTheFieldsCTXListedOfIssuesAndComments(t *testing.T) {
 				absent = append(absent, "parent_issue", "parent_issue_id")
 			}
 			// Unread fields that only some deliveries hold: the sub-issue's repository, the
-			// installation's node id, and an issue's pull request url.
-			for _, path := range []string{"sub_issue_repo", "installation.node_id", side + ".pull_request.url"} {
+			// installation's node id, an issue's pull request url, and an edit's old texts.
+			for _, path := range []string{"sub_issue_repo", "installation.node_id", side + ".pull_request.url", "changes.title.from", "changes.body.from"} {
 				if _, ok := ctxPick(raw, path); ok {
 					absent = append(absent, path)
 				}
@@ -488,11 +491,89 @@ func TestTheRouteProjectsTheFieldsCTXListedOfIssuesAndComments(t *testing.T) {
 	}
 }
 
+// What ctx-memory v0.5.7 reads of an issue or a pull request to tell its old text from new
+// (sjawhar/ctx-memory#331): each envelope of an issue or sub-issue delivery, and a pull request's
+// body copy, carries the item's created_at as GitHub sent it, and an edited delivery's changes with
+// the name of each field ctx reads that the edit changed, the title or the body, as {}: no old text.
+// A pull request's edit of its base alone carries changes that name neither, which ctx reads as no
+// edit of the text. A delivery without changes carries none.
+func TestTheRouteCarriesWhenAnItemWasOpenedAndWhichTextAnEditChanged(t *testing.T) {
+	t.Parallel()
+	opened := githubFixtureBody(t, "recorded/issues-opened.json")
+	edited := githubFixtureBody(t, "recorded/issues-edited.json")
+	editedWith := func(changes map[string]any) []byte {
+		return ctxVariant(t, edited, func(body map[string]any) { body["changes"] = changes })
+	}
+	labeled := ctxVariant(t, opened, func(body map[string]any) {
+		body["action"] = "labeled"
+		body["label"] = map[string]any{"id": json.Number("1000010"), "name": "bug", "color": "d73a4a"}
+	})
+	for _, row := range []struct {
+		name, event string
+		body        []byte
+		own         []string // an issue's or sub-issue's own subjects; nil for a pull request, which ctx reads from its body copy
+		item        string   // the object whose created_at ctx reads
+		changes     string   // the changes ctx reads, as JSON; empty for none
+	}{
+		{"an issue opened", "issues", opened, []string{"issue.1"}, "issue", ""},
+		{"an issue labeled", "issues", labeled, []string{"issue.1"}, "issue", ""},
+		{"an issue edited, with the changes octokit recorded", "issues", edited, []string{"issue.1"}, "issue", `{}`},
+		{"an issue whose title alone was edited", "issues", editedWith(map[string]any{"title": oldText("An old title")}), []string{"issue.1"}, "issue", `{"title":{}}`},
+		{"an issue whose title and body were edited", "issues", editedWith(map[string]any{"title": oldText("An old title"), "body": oldText("An old body")}), []string{"issue.1"}, "issue", `{"title":{},"body":{}}`},
+		{"a sub-issue added, read for its parent", "sub_issues", subIssuesDelivery(t, "sub_issue_added"), []string{"issue.1.sub_issue"}, "parent_issue", ""},
+		{"a parent added, read for its sub-issue", "sub_issues", subIssuesDelivery(t, "parent_issue_added"), []string{"issue.2.sub_issue"}, "sub_issue", ""},
+		{"a pull request opened", "pull_request", githubFixtureBody(t, "recorded/pull_request-opened.json"), nil, "pull_request", ""},
+		{"a pull request whose title alone was edited", "pull_request", pullRequestEdited(t, map[string]any{"title": oldText("An old title")}), nil, "pull_request", `{"title":{}}`},
+		{"a pull request whose base alone was edited", "pull_request", pullRequestEdited(t, map[string]any{"base": map[string]any{"ref": oldText("An old base")}}), nil, "pull_request", `{}`},
+		{"a pull request whose body alone was edited", "pull_request", pullRequestEdited(t, map[string]any{"body": oldText("An old body")}), nil, "pull_request", `{"body":{}}`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			opening, _ := ctxPick(decodeNumbers(t, row.body), row.item+".created_at")
+			if text, _ := opening.(string); text == "" {
+				t.Fatalf("the delivery holds %s.created_at %v, want the time GitHub sent, so the check that the body carries it can fail", row.item, opening)
+			}
+			var read, all []contracts.Envelope
+			if row.own != nil {
+				read = ctxServe(t, row.event, row.body, row.own)
+				all = read
+			} else {
+				publisher := &mockPublisher{}
+				own, copied, _ := cutPublished(t, publisher, publisher, row.event, row.body)
+				read, all = []contracts.Envelope{copied}, append(slices.Clone(own), copied)
+			}
+			for _, item := range all {
+				if strings.Contains(item.GithubBody, "An old") {
+					t.Errorf("%s carries an old text of the edit: %s", item.Topic, item.GithubBody)
+				}
+			}
+			for _, item := range read {
+				if item.GithubBodyOmitted != nil || item.GithubBody == "" {
+					t.Fatalf("%s carries marker %+v and %d bytes of body, want the projection", item.Topic, item.GithubBodyOmitted, len(item.GithubBody))
+				}
+				projected := decodeNumbers(t, []byte(item.GithubBody))
+				if got, ok := ctxPick(projected, row.item+".created_at"); !ok || got != opening {
+					t.Errorf("%s carries %s.created_at %v (held: %v), want %v as GitHub sent it", item.Topic, row.item, got, ok, opening)
+				}
+				fields, _ := projected.(map[string]any)
+				changes, ok := fields["changes"]
+				switch {
+				case row.changes == "" && ok:
+					t.Errorf("%s carries changes %v, want none: the delivery holds none", item.Topic, changes)
+				case row.changes != "" && (!ok || !reflect.DeepEqual(changes, decodeNumbers(t, []byte(row.changes)))):
+					t.Errorf("%s carries changes %v (held: %v), want %s", item.Topic, changes, ok, row.changes)
+				}
+			}
+		})
+	}
+}
+
 // A delivery of one of those kinds that lacks a field ctx-memory requires goes as the
 // github_body_omitted marker on each of its envelopes, never as a body that ctx would take for
 // whole. The marker names the item's number and the comment's or issue's id, which ctx reads from
 // GitHub in place of the body. A field ctx reads where GitHub sends it, such as the repository's
-// id or the installation's, leaves the body whole when the delivery lacks it.
+// id or the installation's, leaves the body whole when the delivery lacks it, and so does an issue's
+// created_at, without which ctx reads the issue from GitHub itself (Omitted::partial).
 func TestABodyThatLacksAFieldCtxReadsGoesAsTheMarker(t *testing.T) {
 	t.Parallel()
 	rows := ctxKindRows(t)
@@ -507,6 +588,7 @@ func TestABodyThatLacksAFieldCtxReadsGoesAsTheMarker(t *testing.T) {
 		{"a comment without its html_url", "comment.html_url", rows[1], true},
 		{"an issue without its repository's id", "repository.id", rows[0], false},
 		{"a review comment without its installation", "installation.id", rows[3], false},
+		{"an issue without its created_at", "issue.created_at", rows[0], false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -546,20 +628,27 @@ const githubBodyMaxRunes = 65536
 // default max payload of 1 MiB less the 8 KiB the docs keep for its headers and a session relay's
 // frame (docs/site/src/content/docs/dispatch/envoy.md), with the body whole: the projection cuts no
 // body, and the payload caps its own copy of it. The mention's three envelopes carry the most
-// beside it. Control: on a hub with half that room, each envelope carries the marker in place of
-// the body, so the hub refuses none.
+// beside it. An edit of an issue whose old body was as long carries no old text (changes keeps the
+// names of the fields it changed), so its envelope is no larger. Control: on a hub with half that
+// room, each envelope carries the marker in place of the body, so the hub refuses none.
 func TestTheLongestBodyGitHubAllowsFitsTheHubOrGoesAsTheMarker(t *testing.T) {
 	t.Parallel()
 	rows := ctxKindRows(t)
+	edited := rows[0]
+	edited.name, edited.body = "an issue whose body was edited", ctxVariant(t, githubFixtureBody(t, "recorded/issues-edited.json"), func(body map[string]any) {
+		body["changes"] = map[string]any{"body": oldText("")}
+	})
 	for _, row := range []struct {
 		kind       ctxKindRow
 		path, lead string
+		old        bool // the edit's old body, changes.body.from, is as long
 	}{
-		{rows[0], "issue.body", ""},
-		{rows[1], "comment.body", ""},
-		{rows[2], "comment.body", "@legion "},
-		{rows[3], "comment.body", ""},
-		{rows[4], "parent_issue.body", ""},
+		{rows[0], "issue.body", "", false},
+		{rows[1], "comment.body", "", false},
+		{rows[2], "comment.body", "@legion ", false},
+		{rows[3], "comment.body", "", false},
+		{rows[4], "parent_issue.body", "", false},
+		{edited, "issue.body", "", true},
 	} {
 		t.Run(row.kind.name, func(t *testing.T) {
 			t.Parallel()
@@ -567,6 +656,9 @@ func TestTheLongestBodyGitHubAllowsFitsTheHubOrGoesAsTheMarker(t *testing.T) {
 			body := ctxVariant(t, row.kind.body, func(body map[string]any) {
 				parent, name, _ := strings.Cut(row.path, ".")
 				body[parent].(map[string]any)[name] = text
+				if row.old {
+					body["changes"].(map[string]any)["body"] = oldText(text)
+				}
 			})
 			if !bytes.Contains(body, []byte(`\u003c`)) {
 				t.Fatalf("the delivery holds its body's < unescaped, want GitHub's longest escape \\u003c")

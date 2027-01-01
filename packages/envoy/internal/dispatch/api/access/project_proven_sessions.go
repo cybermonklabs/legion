@@ -9,6 +9,7 @@ import (
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/platform/routing"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 )
 
@@ -51,7 +52,7 @@ func (s *Server) setProjectProvenSessions(w http.ResponseWriter, r *http.Request
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, project)
+	routing.WriteJSON(w, http.StatusOK, project)
 }
 
 func (s *Server) storeProjectProvenSessions(ctx context.Context, key string, actor model.Actor, on bool) error {

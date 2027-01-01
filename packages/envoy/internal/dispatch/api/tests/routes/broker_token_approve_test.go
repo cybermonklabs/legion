@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/wire"
+	"github.com/cybermonklabs/legion/packages/envoy/cipherwire"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core/requestkit"
 
@@ -52,11 +52,11 @@ func everyRowThatCreatesOrApprovesACredentialRefusesABoxSignInsApproveToken(t *t
 	}
 	kinds := []struct {
 		name, id, code string
-		record         wire.RecordResponse
+		record         cipherwire.RecordResponse
 	}{
-		{"machine login", strings.Repeat("a", 64), "ABCD-2345", wire.RecordResponse{Kind: "launcher_credential"}},
-		{"Dispatch sign-in", strings.Repeat("b", 64), "BCDF-2345", wire.RecordResponse{Kind: "launcher_credential", DispatchScopes: new([]string{"person"})}},
-		{wire.KindPersonSignInApprove, strings.Repeat("c", 64), "CDEF-2345", wire.RecordResponse{Kind: wire.KindPersonSignInApprove}},
+		{"machine login", strings.Repeat("a", 64), "ABCD-2345", cipherwire.RecordResponse{Kind: "launcher_credential"}},
+		{"Dispatch sign-in", strings.Repeat("b", 64), "BCDF-2345", cipherwire.RecordResponse{Kind: "launcher_credential", DispatchScopes: new([]string{"person"})}},
+		{cipherwire.KindPersonSignInApprove, strings.Repeat("c", 64), "CDEF-2345", cipherwire.RecordResponse{Kind: cipherwire.KindPersonSignInApprove}},
 	}
 	for _, route := range routes {
 		name := route.Method + " " + route.Pattern

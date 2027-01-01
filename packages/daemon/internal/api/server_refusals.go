@@ -25,6 +25,25 @@ func (s *server) stopRefusal(request string) string {
 	return request + " refused: the daemon is stopping; ask again once it is back"
 }
 
+// ProjectReleaseHeldSentence: a daemon left running does not wait for the next boot. The finish
+// asks the task roster to read every issue again, and that read starts the task of each claim the
+// release stopped whose task is owed, in this cluster, on the session it kept; the controller
+// keeper starts the controller again too. That start clears the claim's mark, so no boot starts the
+// claim a second time. A delivery to a claim the release stopped still waits for that claim's next
+// start.
+//
+// Pause can begin after the release has finished. The release's finish has already ended its hold
+// of the project's starts: each claim it stopped is stored queued over the session it kept, with
+// claims.release_stopped set, until the read of the task roster that the finish asks for starts it
+// again where its task is owed. A claim which that read has started keeps running under the pause,
+// and the pause holds the start of each claim still marked until Resume.
+//
+// Without role_service, a row of the daemon's own messages to a role that a project release holds
+// waits unrun until the release finishes and spends no attempt, and nothing ends it while the
+// release holds it. From then, a row for a role the release stopped waits for that role's next
+// start, which the finish's read of the task roster or the daemon's next boot gives, until its
+// session holds the role again; the hour cannot end it while that start is coming, and then runs
+// from that session's ready.
 const ProjectReleaseHeldSentence = "the project release holds every start until it finishes"
 
 const projectReleased = "PROJECT_RELEASED"

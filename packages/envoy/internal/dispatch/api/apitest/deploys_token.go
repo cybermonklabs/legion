@@ -5,7 +5,8 @@ package apitest
 import (
 	"time"
 
-	"github.com/cybermonklabs/legion/packages/envoy/internal/ciphertoken"
+	"github.com/cybermonklabs/legion/packages/envoy/cipheroauth"
+	"github.com/cybermonklabs/legion/packages/envoy/ciphertoken"
 )
 
 const (
@@ -19,10 +20,10 @@ func DeploysOnlyToken(jkt string) ciphertoken.Introspection {
 		ValidFor:     new(int64(8)),
 		Session:      DeploysTokenSession,
 		Service:      DeploysTokenService,
-		ProjectScope: ciphertoken.ProjectScopeDeploys,
-		Scope:        ciphertoken.ScopeDeploys,
+		ProjectScope: cipheroauth.ProjectScopeDeploys,
+		Scope:        cipheroauth.ScopeDeploys,
 		ExpiresAt:    time.Now().Add(time.Hour).Unix(),
-		ClientID:     ciphertoken.ExchangeClientID,
+		ClientID:     cipheroauth.ExchangeClientID,
 		Thumbprint:   jkt,
 	}
 }

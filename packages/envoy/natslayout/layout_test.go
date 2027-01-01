@@ -50,7 +50,6 @@ var containmentHolders = map[string]string{
 	"KV_envoy_refusals":           "STORE",
 	"ENVOY_MEASURE":               "STORE",
 	"KV_legion_tasks":             "STORE",
-	"KV_envoy_privacy_answer":     "STORE",
 	"ENVOY_CI_EVENTS":             "STORE",
 	"ENVOY_CI_COPIES":             "STORE",
 	"ENVOY_CI_RECEIPTS":           "STORE",
@@ -672,7 +671,7 @@ func TestEachCallOfFanoutsGrantCrosses(t *testing.T) {
 		var imported []string
 		for _, i := range mustAccount(t, l, "FANOUT").ServiceImports {
 			imported = append(imported, i.Subject)
-			for _, stream := range []string{"KV_envoy_fanout", "KV_envoy_fanout_liveness", "KV_envoy_presence", "KV_envoy_session_records", "KV_envoy_private_projects"} {
+			for _, stream := range []string{"KV_envoy_fanout", "KV_envoy_fanout_liveness", "KV_envoy_presence", "KV_envoy_session_records", "KV_envoy_private_projects", "KV_legion_agents"} {
 				if slices.Contains(strings.Split(i.Subject, "."), stream) {
 					require.Equal(t, containmentHolderAt(step, stream), i.From, i.Subject)
 				}

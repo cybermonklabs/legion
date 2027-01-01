@@ -16,8 +16,10 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/events"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/outbox"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest/hubtest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/workflowstore"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testcleanup"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testnats"
@@ -48,6 +50,7 @@ func RunTaskDependencyOutbox(t *testing.T, tour *RouteTour) *envoybustest.Client
 	testcleanup.Add(t, func() { envoybustest.Close(t, client) })
 	ctx, cancel := context.WithCancel(t.Context())
 	stopped := make(chan struct{})
+	wake := hubtest.Wakes(t, tour.Database, events.EventsChannel)[0]
 	go func() {
 		defer close(stopped)
 		outbox.New(outbox.Deps{
@@ -55,6 +58,7 @@ func RunTaskDependencyOutbox(t *testing.T, tour *RouteTour) *envoybustest.Client
 			Publisher:          client,
 			Broker:             api.ServerDepsForTest(tour.Served).Events,
 			Listen:             tour.Database.Pool.Listener,
+			Events:             wake,
 			RunRankOrders:      api.ServerRunRankOrdersFuncForTest(tour.Served),
 			TaskPlanDependents: workflowstore.DependentTaskPlanIssueKeysOfSources,
 		}).Run(ctx)

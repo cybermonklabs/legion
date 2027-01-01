@@ -6,6 +6,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/meaningwork"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
@@ -15,7 +16,8 @@ func TestMeaningVectorWorkSettledOwesEachPartitionAndGraphAServerWouldMake(t *te
 	ctx := testwait.Context(t)
 	settled := func(stage string, want bool) {
 		t.Helper()
-		got, err := db.MeaningVectorWorkSettled(ctx)
+		got, err := meaningwork.Settled(ctx, db.Pool,
+			MeaningPartitionOwedSQL, MeaningPartitionMustGoSQL, MeaningPartitionAwaitsGraphSQL)
 		if err != nil || got != want {
 			t.Fatalf("%s: settled = %t (%v), want %t", stage, got, err, want)
 		}

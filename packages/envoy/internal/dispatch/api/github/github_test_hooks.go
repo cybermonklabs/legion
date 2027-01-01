@@ -9,6 +9,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apicode"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
 	dispatchgithub "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/github"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/platform/routing"
 )
 
 type githubAgeInput struct {
@@ -98,9 +99,9 @@ func (s *Server) getGitHubAuthority(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if kind == "generation" {
-		core.WriteJSON(w, http.StatusOK, githubAuthorityAnswer{Generation: &authority.Generation})
+		routing.WriteJSON(w, http.StatusOK, githubAuthorityAnswer{Generation: &authority.Generation})
 		return
 	}
 	ms := authority.ValidatedAt.UnixMilli()
-	core.WriteJSON(w, http.StatusOK, githubAuthorityAnswer{ValidatedAtMS: &ms})
+	routing.WriteJSON(w, http.StatusOK, githubAuthorityAnswer{ValidatedAtMS: &ms})
 }

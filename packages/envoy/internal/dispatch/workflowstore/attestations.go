@@ -104,11 +104,6 @@ func (attestation Attestation) Record() model.AttestationRecord {
 	return record
 }
 
-// AttestationID keeps the escaped block identities before the optional pull request.
-func AttestationID(issue string, generation int64, task, attester string, place int, taskBlockID, attesterBlockID string, pull *StepPullRequest) string {
-	return attestationID(issue, generation, task, attester, place, taskBlockID, attesterBlockID, attestationPull(pull))
-}
-
 func attestationID(issue string, generation int64, task, attester string, place int, taskBlockID, attesterBlockID string, pull *StepPullRequest) string {
 	id := fmt.Sprintf("%s/%d/%s/%s/%d", issue, generation, task, attester, place)
 	if taskBlockID != "" || attesterBlockID != "" {
@@ -155,7 +150,7 @@ func PutAttestation(ctx context.Context, tx pgx.Tx, write AttestationWrite, acto
 	}); err != nil {
 		return Attestation{}, err
 	}
-	key := AttestationID(write.Issue, write.Generation, write.Task, write.Attester, write.Place, write.TaskBlockID, write.AttesterBlockID, nil)
+	key := attestationID(write.Issue, write.Generation, write.Task, write.Attester, write.Place, write.TaskBlockID, write.AttesterBlockID, nil)
 	read, err := readAttestations(ctx, tx, write.Issue, &id, &key)
 	if err != nil {
 		return Attestation{}, err

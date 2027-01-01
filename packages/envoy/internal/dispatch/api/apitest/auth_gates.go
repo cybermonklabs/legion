@@ -22,7 +22,7 @@ var namedByTheirCaller = []string{
 	"refs.taggedQueryer.Query", "refs.taggedQueryer.QueryRow", "conversationkit.HeldV2", "conversationkit.(*Server).RequireHeldV2", "conversationkit.(*Server).sendStage", "asks.NewReads", "asks.(*Reads).OverSnapshot", "asks.(*Reads).Send", "asks.FactsUnchecked", "requestkit.AskFacts", "core.ProjectNamedPeople", "goingrun.Read",
 	"identity.CookieIdentity.Principal", "graphstore.ScopeOf", "specresults.IsProjectsDefaultRepository", "issues.ProjectsNameRepository",
 	"issues.ProjectOf", "issues.LockedProjectOf",
-	"workflowstore.ReadRunLaunch", "legionkit.ReadIssueActorRole", "core.seenIssueKeysOf",
+	"workflowstore.ReadRunLaunch", "legionkit.ReadIssueActorRole", "core.seenIssueKeysOf", "searchkit.searchReads.send", "searchkit.searchReads.Query", "searchkit.searchReads.QueryRow", "core.(*Server).SendInOneTrip",
 	"github.(*Connections).Account", "github.(*Connections).AccessToken", "github.Authority",
 	"events.RepositoryProjects", "refs.readIssueDescendantRows", "refs.IssueDescendantRows", "mergebotstore.(*Store).StagingMembers",
 }

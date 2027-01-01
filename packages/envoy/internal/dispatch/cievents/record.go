@@ -209,6 +209,24 @@ func ReadCheckRunIdentity(ctx context.Context, q store.Queryer, repo string, id 
 	return name, headSHA, err
 }
 
+// SuiteEvents is the event that started each suite of the head's check runs that a workflow run is
+// stored for, by suite id. It names a suite that still runs too, which Suites leaves out.
+func (h Head) SuiteEvents(ctx context.Context, q store.Queryer) (map[int64]string, error) {
+	var ids []int64
+	for _, run := range h.Runs {
+		ids = append(ids, run.CheckSuiteID)
+	}
+	attempts, err := collect(ctx, q, suiteAttempts, (*attemptRow).scanTargets, ids)
+	if err != nil {
+		return nil, fmt.Errorf("cievents: read the events of %d suites: %w", len(ids), err)
+	}
+	events := map[int64]string{}
+	for _, attempt := range attempts {
+		events[attempt.CheckSuiteID] = attempt.Event
+	}
+	return events, nil
+}
+
 // HeadRef names a head by its repository, as owner/name, and its commit.
 type HeadRef struct{ Repo, SHA string }
 

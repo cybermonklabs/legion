@@ -10,7 +10,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/cybermonklabs/legion/packages/envoy/internal/ciphertoken"
+	"github.com/cybermonklabs/legion/packages/envoy/cipheroauth"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apicode"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest/testserver"
@@ -132,7 +132,7 @@ func TestAConsentedTokenActsWithTheScopesItsPersonApproved(t *testing.T) {
 	}
 
 	const notConsentable = "a-consented-token-claiming-legion-status"
-	rig.Broker.Says(notConsentable, apitest.ConsentedToken(caller.Jkt, model.ScopePerson+" "+ciphertoken.ScopeLegionStatus))
+	rig.Broker.Says(notConsentable, apitest.ConsentedToken(caller.Jkt, model.ScopePerson+" "+cipheroauth.ScopeLegionStatus))
 	for _, call := range []struct {
 		name, method, path string
 		body               any

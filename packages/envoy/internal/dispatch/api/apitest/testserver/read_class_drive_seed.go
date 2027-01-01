@@ -20,11 +20,10 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/cybermonklabs/legion/packages/envoy/checknames"
+	"github.com/cybermonklabs/legion/packages/envoy/cipheroauth"
+	"github.com/cybermonklabs/legion/packages/envoy/ciphertoken/ciphertokentest"
 	"github.com/cybermonklabs/legion/packages/envoy/clock/clocktest"
 	"github.com/cybermonklabs/legion/packages/envoy/dispatchwire/report"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/oauthwire"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/ciphertoken"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
@@ -184,7 +183,7 @@ func (w *DriveWorld) machineTokens(t *testing.T, expiry time.Time) apitest.Drive
 		t.Fatalf("the golden machine-login answer names %q with the cut %q, want %s and no cut", answer.Person, answer.AsOf, apitest.DrivePerson)
 	}
 	writer := answer
-	writer.ProjectScope, writer.Scope = ciphertoken.ProjectScopePerson, ""
+	writer.ProjectScope, writer.Scope = cipheroauth.ProjectScopePerson, ""
 	return apitest.DriveMachineTokens{
 		ReadOnly: "the-drive-read-only-token", Writer: "the-drive-writer-token",
 		ReadOnlyAnswer: answer, WriterAnswer: writer,
@@ -319,7 +318,7 @@ func (w *DriveWorld) SeedOutsideGrantRead(t *testing.T) {
 	project := core.LegionProjectOfForTest(grant.TeamIssue)
 	const readToken = "the-drive-outside-grant-read-only-token"
 	narrowed := LiveDaemonTokenOf(daemon.Broker.Jkt, project)
-	narrowed.ProjectScope, narrowed.Scope = oauthwire.ProjectScopeReadNamed, ciphertoken.ScopeRead
+	narrowed.ProjectScope, narrowed.Scope = cipheroauth.ProjectScopeReadNamed, cipheroauth.ScopeRead
 	w.Rig.Broker.Says(readToken, narrowed)
 	w.outsideGrant = grant
 	w.Values["outsideExecutor"] = project
@@ -602,6 +601,17 @@ func (w *DriveWorld) SeedWrites(t *testing.T) {
 		returning id::text
 	`, author)
 	w.Values["going"] = going
+	w.SeedAgentTask(t, apitest.DriveSession)
+	w.Values["taskSession"] = apitest.DriveSession
+}
+
+// SeedAgentTask gives a session a launch of a new issue's task, whose text it has not read.
+func (w *DriveWorld) SeedAgentTask(t *testing.T, session string) {
+	t.Helper()
+	issue := apitest.DecodeBody[apitest.TourIssue](t, w.As(t, "alice", http.MethodPost, "/api/v2/issues", map[string]any{
+		"project": apitest.DriveProject, "title": "A worker's task for " + session, "force": true,
+	}, http.StatusCreated))
+	SeedAgentTask(t, taskReportReadRig(t, w.Rig, issue.Key).RouteTour, issue, session)
 }
 
 func (w *DriveWorld) staleRoster(t *testing.T) {

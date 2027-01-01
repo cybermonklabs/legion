@@ -33,7 +33,8 @@ var meaningGraphSuffixesSQL = func() string {
 	return "array[" + strings.Join(quoted, ", ") + "]"
 }()
 
-var meaningVectorPartitionAwaitsGraph = `exists (select 1 from pg_inherits h
+// MeaningPartitionAwaitsGraphSQL is the condition under which a partition of meaning_vectors lacks one of its graphs.
+var MeaningPartitionAwaitsGraphSQL = `exists (select 1 from pg_inherits h
 		join pg_class c on c.oid = h.inhrelid join pg_namespace n on n.oid = c.relnamespace
 		join public.projects p on c.relname = public.meaning_vectors_partition_name(p.key)
 		cross join unnest(` + meaningGraphSuffixesSQL + `) s(suffix)
@@ -43,7 +44,7 @@ var meaningVectorPartitionAwaitsGraph = `exists (select 1 from pg_inherits h
 			  and ` + searchIndexReadable + `))`
 
 var meaningVectorIndexesPending = `select f.done and not f.paused,
-	` + meaningVectorPartitionAwaitsGraph + `,
+	` + MeaningPartitionAwaitsGraphSQL + `,
 	case when f.done and not f.paused then (select count(*) from public.meaning_vectors_default held
 		where not exists (select from public.projects p where p.key = held.project_key and ` + HiddenProjectSQL + `)) else 0 end
 	from public.meaning_vectors_fill f where f.singleton`
@@ -66,17 +67,6 @@ var meaningVectorGraphsSQL = `select c.relname::text, coalesce(p.key, ''), s.suf
 
 const meaningVectorPartitionTakesNoGraph = `exists (select from public.projects p
 	where public.meaning_vectors_partition_name(p.key) = $1 and (` + HiddenProjectSQL + ` or not ` + meaningVectorProjectHasPartition + `))`
-
-func (s *Store) MeaningVectorWorkSettled(ctx context.Context) (bool, error) {
-	var settled bool
-	if err := s.Pool.QueryRow(ctx, `select not exists (select 1 from public.projects p where `+meaningVectorPartitionOwed+`)
-		and not exists (select 1 from public.projects p where `+meaningVectorPartitionMustGo+`)
-		and (f.paused or (f.done and not `+meaningVectorPartitionAwaitsGraph+`))
-		from public.meaning_vectors_fill f where f.singleton`).Scan(&settled); err != nil {
-		return false, fmt.Errorf("read meaning vector work: %w", ProgressRowGone(ErrMeaningVectorsFillProgressGone, err))
-	}
-	return settled, nil
-}
 
 type MeaningGraphBuild struct {
 	Project   string

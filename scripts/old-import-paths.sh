@@ -36,6 +36,7 @@ moved() {
     -e 's#github\.com/sjawhar/\x01#github.com/sjawhar/envoy#g'
 }
 
+git diff --name-only --no-renames --diff-filter=d -z "$base" -- >"$work/files"
 left=0
 while IFS= read -r -d '' file; do
   [[ -f $file && ! -L $file ]] && grep -qF -e github.com/sjawhar/envoy -e github.com/sjawhar/legion/ -- "$file" || continue
@@ -43,17 +44,22 @@ while IFS= read -r -d '' file; do
   ! cmp -s -- "$file" "$work/new" || continue
   if git cat-file -e "$base:$file" 2>/dev/null; then
     git show "$base:$file" >"$work/base"
-    moved <"$work/base" | cmp -s -- "$work/base" - || continue
+    if ! moved <"$work/base" | cmp -s -- "$work/base" -; then
+      echo "$file: names an old path at the base too, so read it yourself" >&2
+      continue
+    fi
   fi
   if [[ -n $fix ]]; then
     formatted=
-    [[ $file != *.go || -n $(gofmt -l "$file") ]] || formatted=1
+    if [[ $file == *.go ]] && unformatted=$(gofmt -l -- "$file" 2>/dev/null); then
+      [[ -n $unformatted ]] || formatted=1
+    fi
     cat "$work/new" >"$file"
-    [[ -z $formatted ]] || gofmt -w "$file"
+    [[ -z $formatted ]] || gofmt -w -- "$file"
     echo "fixed $file"
   else
     left=1
     diff --unchanged-line-format= --new-line-format= --old-line-format="$file:%dn: %L" -- "$file" "$work/new" || true
   fi
-done < <(git diff --name-only --no-renames --diff-filter=d -z "$base" --)
+done <"$work/files"
 exit "$left"

@@ -21,6 +21,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/goingrun"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/httpanswer"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/platform/routing"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/searchorigin"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/text"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/texttrees"
@@ -179,7 +180,7 @@ func (s *Server) createGoingRun(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.GoingRunEvents.NotifyRunChanged(started.ID)
-		core.WriteJSON(w, http.StatusCreated, started)
+		routing.WriteJSON(w, http.StatusCreated, started)
 	}
 }
 
@@ -234,7 +235,7 @@ func (s *Server) writeGoingRun(w http.ResponseWriter, r *http.Request, id string
 		reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
 		reader.Text(&answer.WordsTree, answer.Words)
 		reader.Resolve()
-		core.WriteJSON(w, http.StatusOK, answer)
+		routing.WriteJSON(w, http.StatusOK, answer)
 	}
 }
 

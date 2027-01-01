@@ -12,8 +12,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/oauthwire"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/ciphertoken"
+	"github.com/cybermonklabs/legion/packages/envoy/cipheroauth"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest/testserver"
@@ -62,8 +61,8 @@ func TestTheReadCheckHookAnswersWhetherTheWriteRoutesReadCheckAdmitsTheCaller(t 
 	rig.Broker.Says(approveToken, approve)
 	delegated := apitest.PersonScopedTokenAnswer(rig.Caller.Jkt)
 	delegated.Person, delegated.Subject, delegated.Scope = apitest.UnlistedPerson, apitest.BrokerTestSession, ""
-	delegated.ProjectScope, delegated.Projects = ciphertoken.ProjectScopeDelegated, []string{apitest.PrivateTestProject}
-	delegated.Act = &oauthwire.Actor{Subject: ciphertoken.LegionDaemonSessionPrefix + apitest.PrivateTestProject}
+	delegated.ProjectScope, delegated.Projects = cipheroauth.ProjectScopeDelegated, []string{apitest.PrivateTestProject}
+	delegated.Act = &cipheroauth.Actor{Subject: cipheroauth.LegionDaemonSessionPrefix + apitest.PrivateTestProject}
 	rig.Broker.Says(delegatedToken, delegated)
 	presenting := func(token string) func(*testing.T, string) *http.Request {
 		return func(t *testing.T, path string) *http.Request {

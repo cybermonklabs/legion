@@ -16,8 +16,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/cybermonklabs/legion/packages/envoy/internal/ciphertoken"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/cybermonklabs/legion/packages/envoy/cipheroauth"
+	"github.com/cybermonklabs/legion/packages/envoy/ciphertoken/ciphertokentest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/delivery"
@@ -365,7 +365,7 @@ func (d projectDaemons) signs(t *testing.T, project, method, path string) http.H
 	t.Helper()
 	token := "daemon-of-" + project
 	answer := apitest.LiveNamedToken(d.caller.JKT())
-	answer.Session, answer.Scope, answer.Projects = core.LegionDaemonSessionPrefixForTest+project, ciphertoken.ScopeLegionStatus, []string{project}
+	answer.Session, answer.Scope, answer.Projects = core.LegionDaemonSessionPrefixForTest+project, cipheroauth.ScopeLegionStatus, []string{project}
 	d.broker.Says(token, answer)
 	signed := d.caller.Signed(t, method, daemonOrigin+path, token).Header
 	return http.Header{"Authorization": signed.Values("Authorization"), "Dpop": signed.Values("DPoP")}

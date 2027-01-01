@@ -1,7 +1,7 @@
 # Agent Substrate test fixture
 
 `atefake` runs the Agent Substrate Control service for tests of Legion's actor runtime and session owners.
-A test imports `github.com/sjawhar/legion/atefake` and drives the fake with the generated client; `legion-atefake` exposes the same server to local users.
+A test imports `github.com/cybermonklabs/legion/packages/atefake` and drives the fake with the generated client; `legion-atefake` exposes the same server to local users.
 Beyond the Go standard library, the fixture depends on the fork's generated `ateapi` stubs, gRPC, Protobuf, and the Kubernetes validation library and SPIFFE ID parser that the fork's request validation calls.
 It imports no daemon or Envoy code, and no production binary imports the fixture.
 

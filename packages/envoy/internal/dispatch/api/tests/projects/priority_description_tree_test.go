@@ -24,7 +24,7 @@ func TestAPriorityDescriptionNested4000DeepReadsBackAsATreeOfItsOwnText(t *testi
 	}
 
 	written := nested("*")
-	created := priorityTreesRequest(t, handler, http.MethodPost, "/api/v1/priorities",
+	created := priorityTreesRequest(t, handler, http.MethodPost, "/api/v2/priorities",
 		map[string]any{"id": "nested-deep", "title": "Nested deep", "description": written}, http.StatusCreated)
 	requireTextTree(t, "the create's answer", apitest.DecodeBody[displaymodel.Priority](t, created).DescriptionTree, written)
 	if _, held := testserver.StoredTreeOf(t, database, written); !held {

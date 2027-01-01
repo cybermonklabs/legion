@@ -50,10 +50,10 @@ func LoadMessageDeliveryAttempt(ctx context.Context, q core.Queryer, messageID s
 	return TimedMessageAttempt(ctx, q, read)
 }
 
-var hiddenAnswerSQL = `(reply_id is not null and ` + access.ViewerFlag(core.AttemptVisibility, "private") + ` and not exists (
+var hiddenAnswerSQL = `(reply_id is not null and not ` + access.EveryRowSeen(core.AttemptVisibility) + ` and not exists (
 			select 1 from messages answer where answer.id = reply_id and ` + access.MessageClause("answer", core.AttemptVisibility) + `))`
 
-var hiddenReasonSQL = `(error_author->>'kind' is not distinct from 'session' and ` + access.ViewerFlag(core.AttemptVisibility, "private") + `
+var hiddenReasonSQL = `(error_author->>'kind' is not distinct from 'session' and not ` + access.EveryRowSeen(core.AttemptVisibility) + `
 			and not ` + access.SessionClause(`error_author->>'id'`, core.AttemptVisibility) + ` and exists (
 			select 1 from messages failed where failed.id = message_id and failed.issue_key is null))`
 

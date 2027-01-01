@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -6,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -22,7 +25,7 @@ func matchRequestRules(t *testing.T, rendered map[string]bool) {
 		rendered[path] = true
 		matchContentMigration(t, path, migration.Up)
 	}
-	matchContentMigration(t, "migrations/20261229080405_search_records_policies.up.sql", RowSecuritySearchPoliciesSQL())
+	matchContentMigration(t, "migrations/20270101084000_search_records_policies.up.sql", RowSecuritySearchPoliciesSQL())
 	for file, render := range map[string]func() (string, error){
 		"20261229080307_check_result_supersession_keys.up":   RowSecuritySupersessionsSQL,
 		"20261229080307_check_result_supersession_keys.down": RowSecuritySupersessionsDownSQL,
@@ -103,7 +106,7 @@ func TestContentMigrationSkipsOnlyRetirableRelations(t *testing.T) {
 		if name == "retired_content" && err != nil {
 			t.Fatalf("retired partition prevents rollout: %v", err)
 		}
-		if name == "required_content" && !ReadSQLState(err).Is("42P01") {
+		if name == "required_content" && !ReadSQLState(err).Is(pgerrcode.UndefinedTable) {
 			t.Fatalf("missing required table = %v, want SQLSTATE 42P01", err)
 		}
 	}
@@ -132,7 +135,7 @@ func TestContentMigrationSkipsOnlyRetirableRelations(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := runScript(ctx, database, sql); !ReadSQLState(err).Is("42P01") {
+	if err := runScript(ctx, database, sql); !ReadSQLState(err).Is(pgerrcode.UndefinedTable) {
 		t.Fatalf("retired partition without its required parent = %v, want SQLSTATE 42P01", err)
 	}
 }

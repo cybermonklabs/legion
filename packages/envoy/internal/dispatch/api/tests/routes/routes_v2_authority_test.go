@@ -11,7 +11,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/cybermonklabs/legion/packages/envoy/internal/ciphertoken"
+	"github.com/cybermonklabs/legion/packages/envoy/cipheroauth"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
@@ -177,7 +177,7 @@ func TestV2DeclaredAuthority(t *testing.T) {
 		const scoped, unscoped = "a-broker-token-for-one-project", "a-broker-token-for-no-one-project"
 		tour.BrokerTokens.Says(scoped, apitest.LiveNamedToken(caller.Jkt))
 		person := apitest.LiveNamedToken(caller.Jkt)
-		person.ProjectScope, person.Projects = ciphertoken.ProjectScopePerson, nil
+		person.ProjectScope, person.Projects = cipheroauth.ProjectScopePerson, nil
 		tour.BrokerTokens.Says(unscoped, person)
 		for _, write := range []struct {
 			name    string

@@ -241,7 +241,7 @@ func decisionWrites() []decisionWrite {
 
 func assertDecisionBlockRefused(t *testing.T, request string, response *httptest.ResponseRecorder, want string) {
 	t.Helper()
-	refusal := apitest.DecodeBody[apitest.ApiErrorBody](t, response)
+	refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, response)
 	if response.Code != http.StatusBadRequest || refusal.Code != "DECISION_BLOCK_IN_BODY" || refusal.Error != want {
 		t.Fatalf("%s = %d %s %q, want 400 DECISION_BLOCK_IN_BODY %q",
 			request, response.Code, refusal.Code, refusal.Error, want)
@@ -443,7 +443,7 @@ func TestADocumentWriteStillTakesADecisionBlockTheBodyRoutesRefuse(t *testing.T)
 	html := slices.IndexFunc(decisionRefusedParse, func(row struct{ name, body string }) bool { return row.name == "a block of HTML" })
 	refused := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects/DOCASK/artifacts",
 		map[string]any{"name": "refused.md", "content": decisionRefusedParse[html].body}, "alice")
-	body := apitest.DecodeBody[apitest.ApiErrorBody](t, refused)
+	body := apitest.DecodeBody[apitest.RefusalAnswer](t, refused)
 	if refused.Code != http.StatusBadRequest || body.Code == "DECISION_BLOCK_IN_BODY" {
 		t.Fatalf("the document write answered %d %s %q, want the markdown's own refusal",
 			refused.Code, body.Code, body.Error)

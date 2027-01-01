@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import "github.com/cybermonklabs/legion/packages/envoy/internal/contracts"

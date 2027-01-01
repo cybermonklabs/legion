@@ -10,13 +10,14 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apicode"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/search/searchkit"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	least, fallback, most := searchRecordsList.Limits()
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/search-records", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI},
-		Sight: core.SightFilteredForAPI,
+		Method: http.MethodGet, Pattern: "/search-records", Caller: routing.Caller{Kind: routing.CallerSignedIn},
+		Sight: routing.SightFiltered,
 		Read:  core.ReadNoHistory,
 		Description: "The record of each search Dispatch handled whose searched_at is within from and to, RFC3339, from " +
 			"inclusive and to exclusive, each from GET /api/v1/search, GET /api/v1/search/results, GET " +
@@ -83,7 +84,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"which stays the whole time less bm25_read, words_read, second_connection and embed_wait. Add neither the parts nor the maxima to statement. " +
 			"A count within a page query is not timed separately. A keyword-only or built-in search has the same page step, " +
 			"and the same count step where it sent a count, but no rounds. A keyword fallback's own bm25_read, statement_count and statement_page are stored after the failed statement " +
-			"and before keyword_fallback; these can overlap that wait or a hedged meaning search, so do not sum them into total_us. " +
+			"and before keyword_fallback; these can overlap that wait, so do not sum them into total_us. " +
 			"A meaning search with a vector queue also holds statement_helpers, stored once its helper connections are given back: its " +
 			"helpers {asked, opened} are how many helper connections it asked the pool for and how many opened a transaction, and its us " +
 			"is the sum of the time those that opened were held, which can pass the search's own time. It is there when the search fails " +
@@ -146,7 +147,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			" The response is {items, total, limit, offset}. A read-only token with a cut gets 403 " +
 			contracts.DispatchAsOfTokenNotServed + ".",
 		Handler:  (&Server{Server: s}).listSearchRecords,
-		Resource: "search-records", Kind: core.KindLogForAPI, Key: "{id}", Position: searchedAtPosition,
+		Resource: "search-records", Kind: routing.KindLog, Key: "{id}", Position: searchedAtPosition,
 		TimeFields: []string{"searched_at"},
 		Query:      searchRecordsQuery{},
 		Shape:      core.RouteShape{Status: http.StatusOK, Response: core.Page[searchRecordRead]{}},

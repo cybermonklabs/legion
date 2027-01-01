@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/cybermonklabs/legion/packages/envoy/clock"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/roles"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/session"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/store"
@@ -177,6 +178,9 @@ func roleOwnSessionVerdict(ctx context.Context, registry *store.Registry, role s
 	}
 	if repairErr := registry.RoleClaimRepair().Err(); repairErr != nil {
 		return roleGrantGuarded, fmt.Errorf("role claim repair: %w", repairErr)
+	}
+	if registry.RoleClaimUnread(role) {
+		return roleGrantGuarded, fmt.Errorf("role claim view: role %s: %w", role, bus.ErrUnreadableSubject)
 	}
 	failure, failed, err := registry.RenewalFailedFor(ctx, role, claim.HolderSessionID, liveWindow)
 	switch {

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -45,6 +46,16 @@ func (r redirectTransport) RoundTrip(request *http.Request) (*http.Response, err
 
 func githubRequestsOfADelivery(t *testing.T, event string, body map[string]any, plant func()) ([]githubtest.Request, []string) {
 	t.Helper()
+	requests, published := githubRequestsAndEnvelopes(t, event, body, plant)
+	topics := make([]string, 0, len(published))
+	for _, item := range published {
+		topics = append(topics, item.Topic)
+	}
+	return requests, topics
+}
+
+func githubRequestsAndEnvelopes(t *testing.T, event string, body map[string]any, plant func(), opts ...GitHubOption) ([]githubtest.Request, []contracts.Envelope) {
+	t.Helper()
 	fake := githubtest.NewCounter(t, githubtest.Spec{Handle: func(w http.ResponseWriter, _ *http.Request) {
 		http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound)
 	}})
@@ -64,15 +75,15 @@ func githubRequestsOfADelivery(t *testing.T, event string, body map[string]any, 
 	if err != nil {
 		t.Fatal(err)
 	}
-	handler := GitHubHandler("s", "@legion", "", publisher, &mockRecorder{}, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
+	handler := GitHubHandler("s", "@legion", "", publisher, &mockRecorder{}, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), opts...)
 	postDelivery(t, handler, event, "d-requests", raw, nil)
-	var topics []string
+	var published []contracts.Envelope
 	for _, item := range publisher.published {
 		if strings.HasPrefix(item.Topic, "notifications.github.") {
-			topics = append(topics, item.Topic)
+			published = append(published, item)
 		}
 	}
-	return fake.Requests(), topics
+	return fake.Requests(), published
 }
 
 func requestsPastMain(mainRequests int, requests []githubtest.Request) error {
@@ -101,8 +112,14 @@ func workflowRunRequestCases(t *testing.T) []workflowRunRequestCase {
 		{name: "a dispatched run on a branch, requested", body: titled("workflow-run-other-branch-dispatch", "requested", "Test exact targets · 0123456789abcdef"), topics: 1},
 		{name: "a run on the default branch, with its copy", body: titled("workflow-run-default-branch-schedule", "completed", "e2e"), topics: 2},
 		{name: "a display title past its cap", body: titled("workflow-run-other-branch-dispatch", "completed", strings.Repeat("<", 4096)), topics: 1},
-		{name: "a run of a pull request, which the listener drops", body: githubFixture(t, "workflow-run-with-pr"), topics: 0},
+		{name: "a run of a pull request, on its pull request workflow subject", body: githubFixture(t, "workflow-run-with-pr"), topics: 1},
+		{name: "a run of two pull requests, on each one's subject", body: twoPullRequests(githubFixture(t, "workflow-run-with-pr")), topics: 2},
 	}
+}
+
+func twoPullRequests(body map[string]any) map[string]any {
+	body["workflow_run"].(map[string]any)["pull_requests"] = []any{map[string]any{"number": 42}, map[string]any{"number": 43}}
+	return body
 }
 
 //nolint:paralleltest // it replaces http.DefaultTransport, which every test of the process shares.
@@ -185,6 +202,65 @@ func TestAnInstallationGrantDeliveryPublishesOnceAndSendsNoGitHubRequest(t *test
 					}
 				})
 				if err := requestsPastMain(0, requests); err == nil {
+					t.Errorf("a delivery that sent %d GitHub requests passed the count", len(requests))
+				}
+			})
+		}
+	})
+}
+
+type bodyRequestCase struct {
+	name, event string
+	body        map[string]any
+}
+
+func bodyRequestCases(t *testing.T) []bodyRequestCase {
+	t.Helper()
+	decoded := func(raw []byte) map[string]any {
+		body, ok := decodeNumbers(t, raw).(map[string]any)
+		if !ok {
+			t.Fatalf("the body %s is no object", raw)
+		}
+		return body
+	}
+	title := map[string]any{"title": oldText("An old title")}
+	return []bodyRequestCase{
+		{"an issue opened", "issues", githubFixture(t, "recorded/issues-opened")},
+		{"an issue whose title was edited", "issues", decoded(ctxVariant(t, githubFixtureBody(t, "recorded/issues-edited.json"), func(body map[string]any) { body["changes"] = title }))},
+		{"a sub-issue added", "sub_issues", decoded(subIssuesDelivery(t, "sub_issue_added"))},
+		{"a pull request whose title was edited", "pull_request", decoded(pullRequestEdited(t, title))},
+	}
+}
+
+// An issue, sub-issue or pull request delivery whose envelopes carry its body projection sends no
+// GitHub request, on main as with an issue's created_at and an edit's changed fields, which the
+// listener takes from the webhook body alone. Control: a request planted in the route fails the
+// count.
+//
+//nolint:paralleltest // it replaces http.DefaultTransport, which every test of the process shares.
+func TestAProjectedIssueOrPullRequestBodySendsNoGitHubRequest(t *testing.T) {
+	const mainRequests = 0
+	for _, tc := range bodyRequestCases(t) {
+		t.Run(tc.name, func(t *testing.T) {
+			requests, published := githubRequestsAndEnvelopes(t, tc.event, tc.body, nil, WithBodies(true))
+			if !slices.ContainsFunc(published, func(item contracts.Envelope) bool { return item.GithubBody != "" }) {
+				t.Fatalf("published %d envelopes, none with a body projection", len(published))
+			}
+			if err := requestsPastMain(mainRequests, requests); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+	t.Run("a request planted in the route fails the count", func(t *testing.T) {
+		for _, tc := range bodyRequestCases(t) {
+			t.Run(tc.name, func(t *testing.T) {
+				requests, _ := githubRequestsAndEnvelopes(t, tc.event, tc.body, func() {
+					response, err := http.Get("https://api.github.com/repos/scrubbed-login-1/Hello-World/issues/1")
+					if err == nil {
+						_ = response.Body.Close()
+					}
+				}, WithBodies(true))
+				if err := requestsPastMain(mainRequests, requests); err == nil {
 					t.Errorf("a delivery that sent %d GitHub requests passed the count", len(requests))
 				}
 			})

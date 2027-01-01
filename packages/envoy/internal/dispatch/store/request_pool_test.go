@@ -16,9 +16,11 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest/aborttest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testpg/testdb"
 	"github.com/cybermonklabs/legion/packages/envoy/poolguard"
+
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/platform/ownerrule"
 )
 
-const probeRule OwnerRule = "a rule of this test"
+const probeRule ownerrule.Rule = "a rule of this test"
 const probeRows = `select coalesce(array_agg(id order by id), '{}') from rls_probe`
 
 func openRequestProbe(t *testing.T) (*Store, *Pool) {

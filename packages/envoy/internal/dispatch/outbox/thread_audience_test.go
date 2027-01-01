@@ -37,11 +37,13 @@ func TestAgentTopicEnvelopeOmitsStoredThreadAudience(t *testing.T) {
 }
 
 // TestAPublishedEventHoldsNothingThatDispatchStoresForItself: whatever shape a writer gives the payload, its message leaves out
-// the counts past the cap and keeps the marks of the cut, and the writer's own value stays whole.
+// the counts past the cap and keeps the marks of the cut. It names no strategic priority of an issue and still says that they
+// changed. The writer's own value stays whole.
 func TestAPublishedEventHoldsNothingThatDispatchStoresForItself(t *testing.T) {
 	t.Parallel()
 	const stored = `{"id":"a","references_changed_truncated":true,"references_changed_truncated_kinds":["issue"],` +
-		`"references_changed_truncated_projects":{"issue":{"COVE":101}}}`
+		`"references_changed_truncated_projects":{"issue":{"COVE":101}},` +
+		`"changed":["advances"],"advances":[{"id":"goal"}],"advances_revision":7}`
 	var mapped map[string]any
 	if err := json.Unmarshal([]byte(stored), &mapped); err != nil {
 		t.Fatal(err)
@@ -52,7 +54,7 @@ func TestAPublishedEventHoldsNothingThatDispatchStoresForItself(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		frame, err := envelope(model.Event{ID: 7, Type: "comment.created", IssueKey: &key, Project: "COVE", Payload: payload}, "", nil)
+		frame, err := envelope(model.Event{ID: 7, Type: "issue.updated", IssueKey: &key, Project: "COVE", Payload: payload}, "", nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -62,7 +64,7 @@ func TestAPublishedEventHoldsNothingThatDispatchStoresForItself(t *testing.T) {
 		if err := json.Unmarshal([]byte(frame.Payload), &carried); err != nil {
 			t.Fatal(err)
 		}
-		if got, want := slices.Sorted(maps.Keys(carried.Payload)), []string{"id", "references_changed_truncated", "references_changed_truncated_kinds"}; !slices.Equal(got, want) {
+		if got, want := slices.Sorted(maps.Keys(carried.Payload)), []string{"changed", "id", "references_changed_truncated", "references_changed_truncated_kinds"}; !slices.Equal(got, want) {
 			t.Errorf("%s is published with the members %q, want %q", shape, got, want)
 		}
 		if after, err := json.Marshal(payload); err != nil || !bytes.Equal(after, before) {

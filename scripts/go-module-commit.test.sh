@@ -42,73 +42,102 @@ run() {
 }
 pushed() { git -C "$repo.git" rev-parse refs/heads/go-module/a; }
 
-for module in "" nested/; do
-  echo "== the module at ${module:-the root}"
-  repo=$work/repo${module%/}
-  git init -q --bare "$repo.git"
-  git init -q --template= -b main "$repo"
-  git -C "$repo" remote add origin "$repo.git"
-  mkdir -p "$repo/${module}a" "$repo/${module}b/data" "$repo/${module}tool"
-  printf 'module example.org/m\n\ngo %s\n\ntool example.org/m/tool\n\nrequire example.org/d v1.1.0\n' \
-    "$release" >"$repo/${module}go.mod"
-  echo license >"$repo/LICENSE"
-  echo unrelated >"$repo/unrelated.txt"
-  printf 'package a\n\nimport "example.org/m/b"\n\nvar A = b.B\n' >"$repo/${module}a/a.go"
-  printf 'package a\n\nimport "testing"\n\nfunc TestA(t *testing.T) {}\n' >"$repo/${module}a/a_test.go"
-  printf 'package b\n\nimport (\n\t_ "embed"\n\n\t"example.org/d"\n)\n\n//go:embed data/text\nvar text string\n\nvar B = text + d.D\n' >"$repo/${module}b/b.go"
-  printf '//go:build windows\n\npackage b\n' >"$repo/${module}b/b_windows.go"
-  echo embedded >"$repo/${module}b/data/text"
-  printf 'package main\n\nfunc main() {}\n' >"$repo/${module}tool/main.go"
-  (cd "$repo/${module:-.}" && go mod tidy)
-  git -C "$repo" add --all
-  git -C "$repo" commit -q -m first
+repo=$work/repo
+git init -q --bare "$repo.git"
+git init -q --template= -b main "$repo"
+git -C "$repo" remote add origin "$repo.git"
+mkdir -p "$repo/a" "$repo/b/data" "$repo/tool"
+printf 'module example.org/m\n\ngo %s\n\ntool example.org/m/tool\n\nrequire example.org/d v1.1.0\n' \
+  "$release" >"$repo/go.mod"
+echo license >"$repo/LICENSE"
+echo unrelated >"$repo/unrelated.txt"
+printf 'package a\n\nimport "example.org/m/b"\n\nvar A = b.B\n' >"$repo/a/a.go"
+printf 'package a\n\nimport "testing"\n\nfunc TestA(t *testing.T) {}\n' >"$repo/a/a_test.go"
+printf 'package b\n\nimport (\n\t"embed"\n\n\t"example.org/d"\n)\n\n//go:embed data\nvar Files embed.FS\n\nvar B = d.D\n' >"$repo/b/b.go"
+printf '//go:build windows\n\npackage b\n' >"$repo/b/b_windows.go"
+printf '//go:build windows\n\npackage b\n\nimport "testing"\n\nfunc TestB(t *testing.T) {}\n' >"$repo/b/b_windows_test.go"
+touch "$repo/b/b.h" "$repo/b/b_windows.s"
+echo embedded >"$repo/b/data/text"
+echo embedded >"$repo/b/data/tëxt"
+printf 'package data\n' >"$repo/b/data/x_test.go"
+printf 'package main\n\nfunc main() {}\n' >"$repo/tool/main.go"
+(cd "$repo" && go mod tidy)
+git -C "$repo" add --all
+git -C "$repo" commit -q -m first
 
-  run make go-module/a "${module}a"
-  check "make writes the commit" "$(is "$code" 0)"
-  first=$(pushed)
-  check "it prints the commit's Go version" "$(contains "$output" "^version v0[.]0[.]0-[0-9]\{14\}-${first:0:12}$")"
-  held=$(git -C "$repo.git" ls-tree -r --name-only "$first" | sort)
-  wanted=$(printf '%s\n' LICENSE "${module}"{a/a.go,b/b.go,b/b_windows.go,b/data/text,go.mod,go.sum} | sort)
-  check "it holds what the package builds from on every platform, and nothing else" "$(is "$held" "$wanted")"
-  check "its go.mod names no tool" "$(is "$(git -C "$repo.git" show "$first:${module}go.mod" | grep -c '^tool' || true)" 0)"
+run make go-module/a "a"
+check "make writes the commit" "$(is "$code" 0)"
+first=$(pushed)
+check "it prints the commit's Go version" "$(contains "$output" "^version v0[.]0[.]0-[0-9]\{14\}-${first:0:12}$")"
+held=$(git -C "$repo.git" -c core.quotePath=false ls-tree -r --name-only "$first" | sort)
+wanted=$(printf '%s\n' LICENSE {a/a.go,b/b.go,b/b.h,b/b_windows.go,b/b_windows.s,b/data/text,b/data/tëxt,b/data/x_test.go,go.mod,go.sum} | sort)
+check "it holds what the package builds from on every platform, and nothing else" "$(is "$held" "$wanted")"
+check "its go.mod names no tool" "$(is "$(git -C "$repo.git" show "$first:go.mod" | grep -c '^tool' || true)" 0)"
 
-  git -C "$repo" fetch -q origin go-module/a
-  PATH=$work/lowering:$PATH run check "$first"
-  check "check refuses a go.mod with another version than the source selects" "$(is "$code" 1)"
-  check "and names the module" "$(contains "$output" "example.org/d v1[.]0[.]0")"
-  run check "$first"
-  check "check passes the commit that make wrote" "$(is "$code" 0)"
+git -C "$repo" fetch -q origin go-module/a
+PATH=$work/lowering:$PATH run check "$first"
+check "check refuses a go.mod with another version than the source selects" "$(is "$code" 1)"
+check "and names the module" "$(contains "$output" "example.org/d v1[.]0[.]0")"
+run check "$first"
+check "check passes the commit that make wrote" "$(is "$code" 0)"
 
-  echo '// second' >>"$repo/${module}b/b.go"
-  run make go-module/a "${module}a"
-  check "make refuses an uncommitted edit" "$(is "$code" 1)"
-  check "and pushes nothing" "$(is "$(pushed)" "$first")"
+echo '// second' >>"$repo/b/b.go"
+run make go-module/a "a"
+check "make refuses an uncommitted edit" "$(is "$code" 1)"
+check "and pushes nothing" "$(is "$(pushed)" "$first")"
+git -C "$repo" checkout -q b/b.go
 
-  git -C "$repo" commit -q --all -m second
-  run check "$first"
-  check "check refuses a checkout of another commit than the source" "$(is "$code" 1)"
+rm "$repo/b/b_windows.go"
+run make go-module/a a
+check "make refuses a checkout that lacks a file of its commit" "$(is "$code" 1)"
+check "and names it" "$(contains "$output" "b/b_windows.go")"
+git -C "$repo" checkout -q b/b_windows.go
 
-  run make go-module/a "${module}a"
-  second=$(pushed)
-  check "the next commit keeps the earlier one reachable" "$(is "$(git -C "$repo.git" rev-parse "$second^")" "$first")"
+printf 'package a\n\nconst generated = true\n' >"$repo/a/generated.go"
+run make go-module/a a
+check "make refuses a file that the commit does not hold" "$(is "$code" 1)"
+check "and names that one" "$(contains "$output" "a/generated.go")"
+rm "$repo/a/generated.go"
 
-  git -C "$repo" fetch -q origin go-module/a
-  altered=$(
-    export GIT_INDEX_FILE="$work/altered"
-    cd "$repo"
-    git read-tree "$second"
-    git update-index --cacheinfo "100644,$(echo altered | git hash-object -w --stdin),${module}a/a.go"
-    git log -1 --format=%B "$second" | git commit-tree "$(git write-tree)"
-  )
-  run check "$altered"
-  check "check refuses a commit with an altered file" "$(is "$code" 1)"
-  check "and names the file" "$(contains "$output" "${module}a/a.go")"
+git -C "$repo" push -q origin main:refs/heads/work
+run make work a
+check "make refuses a branch of other work" "$(is "$code" 1)"
+check "and leaves it" "$(is "$(git -C "$repo.git" rev-parse refs/heads/work)" "$(git -C "$repo" rev-parse main)")"
 
-  printf 'package a\n\nimport "example.org/absent"\n\nvar A = absent.A\n' >"$repo/${module}a/a.go"
-  git -C "$repo" commit -q --all -m broken
-  run make go-module/a "${module}a"
-  check "make refuses a package that does not build" "$(is "$code" 1)"
-  check "and leaves the branch where it was" "$(is "$(pushed)" "$second")"
-done
+echo '// second' >>"$repo/b/b.go"
+git -C "$repo" commit -q --all -m second
+run check "$first"
+check "check refuses a checkout of another commit than the source" "$(is "$code" 1)"
+
+run make go-module/a "a"
+second=$(pushed)
+check "the next commit keeps the earlier one reachable" "$(is "$(git -C "$repo.git" rev-parse "$second^")" "$first")"
+
+printf '//go:build windows\n\npackage b\n\nimport _ "embed"\n\n//go:embed windows.txt\nvar text string\n' >"$repo/b/b_windows.go"
+echo windows >"$repo/b/windows.txt"
+git -C "$repo" add --all
+git -C "$repo" commit -q -m windows
+run make go-module/a a
+check "make refuses a file that embeds on another platform" "$(is "$code" 1)"
+check "and names the file that does" "$(contains "$output" "b/b_windows.go embeds")"
+git -C "$repo" reset -q --hard HEAD^
+
+git -C "$repo" fetch -q origin go-module/a
+altered=$(
+  export GIT_INDEX_FILE="$work/altered"
+  cd "$repo"
+  git read-tree "$second"
+  git update-index --cacheinfo "100644,$(echo altered | git hash-object -w --stdin),a/a.go"
+  git log -1 --format=%B "$second" | git commit-tree "$(git write-tree)"
+)
+run check "$altered"
+check "check refuses a commit with an altered file" "$(is "$code" 1)"
+check "and names the file" "$(contains "$output" "a/a.go")"
+
+printf 'package a\n\nimport "example.org/absent"\n\nvar A = absent.A\n' >"$repo/a/a.go"
+git -C "$repo" commit -q --all -m broken
+run make go-module/a "a"
+check "make refuses a package that does not build" "$(is "$code" 1)"
+check "and leaves the branch where it was" "$(is "$(pushed)" "$second")"
 
 summary go-module-commit

@@ -33,6 +33,12 @@ type Store struct {
 	OnlyWhereHeld bool
 }
 
+// NotificationStore is the stream of the notifications with the subjects that this release gives it. Its
+// listeners make it, and no deploy does.
+func NotificationStore() Store {
+	return Store{Name: bus.Stream, Subjects: bus.StreamCarriedSubjects(), OnlyWhereHeld: true}
+}
+
 // StoredReader is a consumer that delivers to a subject that a store of its own account takes, so
 // the store stores each delivery as a new message. Server is the first server that reported the
 // consumer, Stream is the stream that it reads, and Store is the one that takes its deliver

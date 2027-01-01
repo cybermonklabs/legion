@@ -6,10 +6,10 @@ import (
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apicode"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
-
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/auth"
 	dispatchgithub "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/github"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/identity"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/platform/routing"
 )
 
 var browserPrincipalMissingRefusal = apicode.Refusal{Condition: apicode.BrowserPrincipalMissing, Code: apicode.BrowserSignInRequired}
@@ -74,7 +74,7 @@ func (s *Server) githubAccount(w http.ResponseWriter, r *http.Request, disconnec
 			status.GitHubUserID, status.GitHubLogin = &id, &connection.Login
 		}
 	}
-	core.WriteJSON(w, http.StatusOK, status)
+	routing.WriteJSON(w, http.StatusOK, status)
 }
 
 func (s *Server) BrowserPrincipal(r *http.Request, person string) (principal auth.Principal, verified, served bool, err error) {

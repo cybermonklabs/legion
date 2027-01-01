@@ -258,6 +258,9 @@ func before(at lists.State) *listentry.List {
 func (c *listCall) note(ctx context.Context, at lists.State, came stay, decision mailrules.ListDecision, behind []string) (lists.State, error) {
 	edit := func(record *stores.Session) error {
 		record.ContextID = c.caller.ContextID
+		if came.Gap || came.SetPlace {
+			record.MoveLost = came.moveLost
+		}
 		if came.SetPlace {
 			record.Place.Seq, record.Place.LogSeq, record.Place.LogID = came.Place.Seq, came.Place.LogSeq, ""
 			if came.Place.Seq != 0 && came.Place.LogID != at.Log.Name {

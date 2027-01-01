@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -29,9 +30,13 @@ type boundMergerFixture struct {
 	work, review, merger, binding string
 	workBinding                   string
 	mergerWorker                  testserver.TourCaller
+	checks                        []string
 	publish                       func(state, reason, conclusion string)
 	publishHead                   func(head, state, reason, conclusion string)
+	publishStates                 func(head string, states map[string]ciState)
 }
+
+type ciState struct{ state, reason, conclusion string }
 
 // newBoundMergerFixture launches a generated merger on the pull request of passing, reviewed work
 // whose required check "CI / Startup" passed at the merged head, as CheckDelivery's live witness
@@ -48,9 +53,9 @@ func newBoundMergerFixtureAt(t *testing.T, launchHead, base string) boundMergerF
 	return m
 }
 
-func takeUnconfirmedMergerAt(t *testing.T, launchHead, base string) boundMergerFixture {
+func takeUnconfirmedMergerAt(t *testing.T, launchHead, base string, tasks ...map[string]any) boundMergerFixture {
 	t.Helper()
-	m := reviewedWorkAt(t, launchHead, base)
+	m := reviewedWorkAt(t, launchHead, base, tasks...)
 	ready := generatedRoleSlots(m.Workflow(t), "work", "review")
 	at := slices.IndexFunc(ready, func(slot workflowstore.TaskSlot) bool { return slot.Role == "merger" && slot.Ready })
 	if at < 0 {
@@ -61,13 +66,18 @@ func takeUnconfirmedMergerAt(t *testing.T, launchHead, base string) boundMergerF
 	return m
 }
 
-func reviewedWorkAt(t *testing.T, launchHead, base string) boundMergerFixture {
+func reviewedWorkAt(t *testing.T, launchHead, base string, tasks ...map[string]any) boundMergerFixture {
 	t.Helper()
-	f := testserver.NewTaskSettlementFixture(t,
-		map[string]any{"id": "work", "role": "implementer", "merges": true},
-		map[string]any{"id": "review", "role": "reviewer", "attests": []string{"work"}})
+	return reviewedWorkOn(t, nil, launchHead, base, tasks...)
+}
+
+func reviewedWorkOn(t *testing.T, more []string, launchHead, base string, tasks ...map[string]any) boundMergerFixture {
+	t.Helper()
+	f := testserver.NewTaskSettlementFixture(t, append([]map[string]any{
+		{"id": "work", "role": "implementer", "merges": true},
+		{"id": "review", "role": "reviewer", "attests": []string{"work"}}}, tasks...)...)
 	testserver.SetDefaultRepository(t, f.Handler, core.LegionProjectOfForTest(f.Issue.Key), apitest.SettlementRepo)
-	m := checkedSettlement(t, f)
+	m := checkedSettlement(t, f, more...)
 	m.work = f.Take(t, "work", f.Team)
 	implementer := f.Worker(t, "session-return-implementer")
 	m.workBinding = f.ConfirmAt(t, m.work, implementer, apitest.TaskWorkflowHead)
@@ -92,26 +102,44 @@ func reviewedWorkAt(t *testing.T, launchHead, base string) boundMergerFixture {
 	return m
 }
 
-func checkedSettlement(t *testing.T, f testserver.TaskSettlementFixture) boundMergerFixture {
+func checkedSettlement(t *testing.T, f testserver.TaskSettlementFixture, more ...string) boundMergerFixture {
 	t.Helper()
 	apitest.SeedExec(t, f.Database, "record the fixture pull's applicability and attribution", `
 		update pull_request_heads set attribution_complete = true, head_ref = 'checked'
 		where repo = $1 and number = $2 and issue_key = $3`, apitest.SettlementRepo, apitest.SettlementPull, f.Issue.Key)
 	apitest.VerifyFixturePullRepository(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull)
-	verification := testserver.CreateIssueDocument(t, f.Handler, f.Issue.Key, "verification.md",
-		apitest.CheckStatesBlock("startup", apitest.CiCheckOrdinary+` ci_check="CI / Startup" branches="checked"`, "Check the startup banner."))
-	m := boundMergerFixture{TaskSettlementFixture: f}
+	blocks := apitest.CheckStatesBlock("startup", apitest.CiCheckOrdinary+` ci_check="CI / Startup" branches="checked"`, "Check the startup banner.")
+	for _, check := range more {
+		blocks += "\n" + apitest.CheckStatesBlock(check, apitest.CiCheckOrdinary+` ci_check="CI / `+check+`" branches="checked"`, "Check "+check+".")
+	}
+	verification := testserver.CreateIssueDocument(t, f.Handler, f.Issue.Key, "verification.md", blocks)
+	m := boundMergerFixture{TaskSettlementFixture: f, checks: append([]string{"startup"}, more...)}
 	m.publish = func(state, reason, conclusion string) {
 		m.publishHead(apitest.TaskWorkflowHead, state, reason, conclusion)
 	}
 	m.publishHead = func(head, state, reason, conclusion string) {
 		t.Helper()
+		states := make(map[string]ciState, len(m.checks))
+		for _, check := range m.checks {
+			states[check] = ciState{state, reason, conclusion}
+		}
+		m.publishStates(head, states)
+	}
+	m.publishStates = func(head string, states map[string]ciState) {
+		t.Helper()
+		var checks []string
+		var at []delivery.CheckStateAtForTest
+		for _, check := range m.checks {
+			if s, ok := states[check]; ok {
+				checks = append(checks, check)
+				at = append(at, *delivery.NewCheckStateAtForTest(delivery.CheckStateAtFieldsForTest{Check: check, Version: 1, State: s.state, Reason: s.reason, CiCase: s.conclusion}))
+			}
+		}
 		set := *delivery.NewHeadStatesForTest(delivery.HeadStatesFieldsForTest{
 			Repo: apitest.SettlementRepo, Head: head, VerificationVersion: 1,
-			PullRequests: []int{apitest.SettlementPull}, Checks: []string{"startup"},
-			States: []delivery.CheckStateAtForTest{*delivery.NewCheckStateAtForTest(delivery.CheckStateAtFieldsForTest{Check: "startup", Version: 1, State: state, Reason: reason, CiCase: conclusion})},
+			PullRequests: []int{apitest.SettlementPull}, Checks: checks, States: at,
 			PullChecks: []workflowstore.PullCheckScope{{
-				Repository: apitest.SettlementRepo, Number: apitest.SettlementPull, Branch: "checked", Checks: []string{"startup"},
+				Repository: apitest.SettlementRepo, Number: apitest.SettlementPull, Branch: "checked", Checks: checks,
 			}},
 		})
 		if _, err := delivery.CheckStatesSettlerPublishForTest(f.Settler, t.Context(), f.Issue.Key, nil, 0,
@@ -375,6 +403,83 @@ func TestARetiredMergerReleasesTheHeldCIFailure(t *testing.T) {
 			return a.Previous == m.work && a.ID != released.CIFailures[0].Fix
 		}) {
 		t.Fatalf("the late return changed the one fix: %+v", after.CIFailures)
+	}
+}
+
+func TestAnEndedRetrospectiveReleasesOnlyACurrentCIFailure(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, end string
+		passes    bool
+	}{
+		{name: "report with a standing failure", end: "report"},
+		{name: "retire with a standing failure", end: "retire"},
+		{name: "release with a standing failure", end: "release"},
+		{name: "report after a passing rerun", end: "report", passes: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			m := reviewedWorkAt(t, apitest.TaskWorkflowHead, "")
+			slots := generatedRoleSlots(m.Workflow(t), "work", "review")
+			at := slices.IndexFunc(slots, func(slot workflowstore.TaskSlot) bool {
+				return slot.Role == "retro" && slot.Ready
+			})
+			if at < 0 {
+				t.Fatalf("the reviewed work has no ready retrospective: %+v", slots)
+			}
+			retro := testserver.TakeGeneratedRolesTask(t, m.TaskSettlementFixture, slots[at])
+			worker := m.Worker(t, "session-retrospective")
+			binding := m.ConfirmAt(t, retro, worker, apitest.TaskWorkflowHead)
+			m.publish("no", "fail", "failure")
+			m.requireHeldFailure(t)
+			if slots := generatedRoleSlots(m.Workflow(t), "work", "review"); slices.ContainsFunc(slots, func(slot workflowstore.TaskSlot) bool {
+				return slot.Role == "merger" && (slot.Attempt != "" || slot.Ready)
+			}) {
+				t.Fatalf("the merger can hold the work while the check fails: %+v", slots)
+			}
+			if tc.passes {
+				m.publish("yes", "", "success")
+				if !slices.ContainsFunc(m.Workflow(t).Checks, func(set workflowstore.TaskCheckSet) bool {
+					return set.Current && set.Repository == apitest.SettlementRepo && set.Head == apitest.TaskWorkflowHead &&
+						slices.ContainsFunc(set.Checks, func(check workflowstore.TaskCheck) bool {
+							return check.ID == "startup" && check.State == "yes" && check.CI == "success" && check.Cursor > 0
+						})
+				}) {
+					t.Fatal("the rerun did not replace the current failure before the retrospective ended")
+				}
+			}
+			switch tc.end {
+			case "report":
+				m.ReportFor(t, retro, binding, worker, report.Facts{Summary: "Reviewed the workflow of the change."})
+				if attempt := apitest.TaskAttemptIn(t, m.Workflow(t), retro); attempt.Report == nil || attempt.Decision != report.TaskPass {
+					t.Fatalf("the retrospective did not record a pass: %+v", attempt)
+				}
+			case "retire":
+				apitest.WantStatus(t, "retire the retrospective launch without a report",
+					m.Call(t, http.MethodDelete, "/runs/"+retro+"/launches/1", m.Daemon, nil), http.StatusOK)
+				if attempt := apitest.TaskAttemptIn(t, m.Workflow(t), retro); attempt.Report != nil || !attempt.Launches[0].Retired {
+					t.Fatalf("the retrospective did not retire without a report: %+v", attempt)
+				}
+			case "release":
+				closed := m.closeTask(t, retro)
+				m.requireHeldFailure(t)
+				apitest.WantStatus(t, "open the retrospective task with its launch's end proof", m.Call(t, http.MethodPost,
+					"/tasks/"+url.PathEscape(closed.Task)+"/release/open", m.Daemon, report.TaskOpenInput{
+						TeamRun: m.Team, ReleaseID: closed.ReleaseID, Ended: []report.LaunchEnd{{Attempt: retro, Number: 1, BindingID: binding}},
+					}), http.StatusOK)
+			}
+			if tc.passes {
+				m.requireNoFix(t, "after the retrospective reported on a passing head")
+				return
+			}
+			m.requireOneFixStarted(t)
+			fix := apitest.TaskSlotIn(t, m.Workflow(t), "work").Attempt
+			m.publish("no", "fail", "failure")
+			m.requireOneFixStarted(t)
+			if current := apitest.TaskSlotIn(t, m.Workflow(t), "work").Attempt; current != fix {
+				t.Fatalf("the repeated failure replaced the fix %s with %s", fix, current)
+			}
+		})
 	}
 }
 

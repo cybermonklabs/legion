@@ -25,7 +25,7 @@ func TestTheMaintenancePassDeletesUnlistedRecipientsOnlyPastTheReplayWindow(t *t
 		if err := database.Pool.QueryRow(ctx, `
 			with written as (
 				insert into events (type, actor, payload, notify, created_at, seq)
-				values ('comment.created', '{"kind":"user","id":"alice"}', '{}', false, $1::timestamptz, 0)
+				values ('issue.updated', '{"kind":"session","id":"session-writer"}', '{}', false, $1::timestamptz, 0)
 				returning id
 			), delivered as (
 				insert into event_delivery_state (id, published_at) select id, $1::timestamptz + interval '1 second' from written
@@ -39,9 +39,9 @@ func TestTheMaintenancePassDeletesUnlistedRecipientsOnlyPastTheReplayWindow(t *t
 		}
 		if _, err := database.Pool.Exec(ctx, `
 			insert into event_recipients (event_id, addressee_kind, addressee, reason, place, person_words, at_commit, event_at)
-			values ($1, 'role', 'reviewer', 'route', 1, true, true, $2)
+			values ($1, 'session', 'session-reader', 'route', 1, false, true, $2)
 		`, id, createdAt); err != nil {
-			t.Fatalf("write the role's row of event %d: %v", id, err)
+			t.Fatalf("write the session's row of event %d: %v", id, err)
 		}
 		return id
 	}
@@ -69,9 +69,9 @@ func TestTheMaintenancePassDeletesUnlistedRecipientsOnlyPastTheReplayWindow(t *t
 		}
 		switch {
 		case event.kept && (marks != 1 || rows != 1):
-			t.Errorf("%s holds %d marks and %d rows; want its mark and its role's row kept, which a replay of its write reads", event.what, marks, rows)
+			t.Errorf("%s holds %d marks and %d rows; want its mark and its session's row kept, which a replay of its write reads", event.what, marks, rows)
 		case !event.kept && (marks != 0 || rows != 0):
-			t.Errorf("%s holds %d marks and %d rows; want its mark and its role's row deleted, which no reader lists any more", event.what, marks, rows)
+			t.Errorf("%s holds %d marks and %d rows; want its mark and its session's row deleted, which no reader lists any more", event.what, marks, rows)
 		}
 	}
 }

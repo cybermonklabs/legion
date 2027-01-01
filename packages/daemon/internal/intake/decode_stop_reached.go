@@ -15,7 +15,7 @@ import (
 //
 // The literal is spelled here because the daemon cannot import the producer's constant:
 // `contracts.DispatchIssueStopped` lives under `github.com/cybermonklabs/legion/packages/envoy/internal`, which Go's
-// internal rule closes to this module. `issueEventTypes` spells its types the same way, and the
+// internal rule closes to code outside `packages/envoy`. `issueEventTypes` spells its types the same way, and the
 // two are kept equal by the composed proof that drives a real Dispatch, not by the compiler.
 const StopReachedEventType = "issue.stopped"
 

@@ -14,7 +14,9 @@ import (
 
 	"github.com/cybermonklabs/legion/packages/daemon/internal/claim"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/dispatch"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/record"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/store"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/supervise"
 )
 
 func TestDefaultCheckLaunchUsesTheOpeningPullRequestsExactHead(t *testing.T) {
@@ -360,6 +362,157 @@ func checkPlannedLaunchUsesRenamedPull(t *testing.T, role, roleType string, atte
 	if calls := r.rt.CallsOf("Spawn"); len(calls) != 1 || calls[0].Spec.ReviewHead != head || calls[0].Spec.Repository.String() != renamed {
 		t.Fatalf("planned check start = %+v, want one launch on %s#41 at %s", calls, renamed, head)
 	}
+}
+
+func TestAFreshReviewProcessHoldsOnlyForAClosedPull(t *testing.T) {
+	t.Parallel()
+	const repo = "acme/widgets"
+	const oldHead = "afc27ea4919b09d87d4eded8c9fd40ff2636f666"
+	const newHead = "a3e5818e9fa4d820128340a09f6fee2ad93594d8"
+	for _, tc := range []struct {
+		name   string
+		state  string
+		boot   bool
+		next   bool
+		live   bool
+		moved  bool
+		reopen bool
+		starts int
+	}{
+		{name: "unfinished", state: "closed"},
+		{name: "after boot", state: "closed", boot: true},
+		{name: "next launch number", state: "closed", next: true},
+		{name: "already running", state: "closed", live: true, starts: 1},
+		{name: "old pull still open", state: "open", starts: 1},
+		{name: "old pull merged", state: "merged", starts: 1},
+		{name: "open pull moved to a new head", state: "open", moved: true, starts: 1},
+		{name: "closed pull reopens", state: "closed", reopen: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			st := taskCustodyTestStore(t)
+			r := newIssueRig(t)
+			r.sup.store, r.sup.deps.Store = st, st
+			r.sup.deps.Specs = custodyPlacementSpecs{}
+			take, err := st.ReserveTaskTake(ctx, custodyTestIssue, "review", 5)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := st.RecordTaskTake(ctx, take, custodyTestAttempt); err != nil {
+				t.Fatal(err)
+			}
+			token := mustClaimToken(t, custodyTestIssue, claim.RoleReviewer)
+			key := claim.TaskLaunch{Issue: custodyTestIssue, Task: "review", Attempt: custodyTestAttempt, Launch: 1}
+			saved, err := st.ReserveTaskLaunch(ctx, key, take.TeamRun, token)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.next {
+				if err := st.EndUnstartedTaskLaunch(ctx, saved); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.boot {
+				c := supervise.Claim{Token: token, Project: r.project, Tree: custodyTestIssue, Issue: custodyTestIssue,
+					Role: claim.RoleReviewer, State: supervise.StateQueued}
+				if err := st.AdmitTaskClaim(ctx, c); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := r.sup.restore(ctx, []supervise.Claim{c}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			placement := &report.Placement{Workspace: "issue", PlaceKey: custodyTestIssue,
+				Repository: repo, PullRequest: 41, Revision: oldHead}
+			client := &retainedReviewConfirmation{placement: placement}
+			w := &workflowRuntime{pool: st.Pool(), bootStore: st, records: record.NewStore(), dispatch: client, dispatchProject: "LEGION",
+				projectID: "legion", outbox: &outbox{supervisor: r.sup}}
+			check := dispatch.WorkflowTask{ID: "review", Role: "reviewer", Type: "review"}
+			repository := repo
+			snapshot := dispatch.WorkflowSnapshot{
+				Issue: custodyTestIssue, Project: "LEGION", Open: true, Repository: &repository,
+				Plan: &dispatch.WorkflowPlan{ID: "selected", Source: "owner", Tasks: []dispatch.WorkflowTask{check}},
+				PullRequests: []dispatch.WorkflowPull{
+					{Repository: repo, Number: 41, Head: oldHead, State: tc.state},
+					{Repository: repo, Number: 42, Head: newHead, State: "open"},
+				},
+				Attempts: []dispatch.WorkflowAttempt{{ID: custodyTestAttempt, TaskKey: "review", PlanID: "selected",
+					TeamRun: take.TeamRun, Definition: check, Current: true,
+					Launches: []dispatch.WorkflowLaunch{{Number: 1, Placement: placement, Retired: tc.next}}}},
+			}
+			slot := dispatch.WorkflowTaskSlot{Key: "review", Role: "reviewer", TeamRun: take.TeamRun,
+				Attempt: custodyTestAttempt, LaunchReady: true, ReadinessRevision: 6}
+			if tc.moved {
+				snapshot.PullRequests[0].Head = newHead
+			}
+			if tc.live {
+				snapshot.PullRequests[0].State = "open"
+				if err := w.launchSelectedTask(ctx, snapshot, slot); err != nil {
+					t.Fatal(err)
+				}
+				snapshot.PullRequests[0].State = "closed"
+			}
+			if err := w.launchSelectedTask(ctx, snapshot, slot); err != nil {
+				t.Fatal(err)
+			}
+			calls := r.rt.CallsOf("Spawn")
+			if len(calls) != tc.starts {
+				t.Fatalf("runtime started %d processes, want %d with the old pull %s", len(calls), tc.starts, tc.state)
+			}
+			if tc.starts == 1 && calls[0].Spec.ReviewHead != oldHead {
+				t.Fatalf("review head = %q, want %s", calls[0].Spec.ReviewHead, oldHead)
+			}
+			if tc.next {
+				latest, found, err := st.LatestTaskLaunch(ctx, custodyTestIssue, "review", custodyTestAttempt)
+				if err != nil || !found || latest.Launch != 2 {
+					t.Fatalf("latest launch = %+v, found %t, error %v, want launch 2", latest, found, err)
+				}
+			}
+			if tc.reopen {
+				if err := w.launchSelectedTask(ctx, snapshot, slot); err != nil {
+					t.Fatal(err)
+				}
+				if got := len(r.rt.CallsOf("Spawn")); got != 0 {
+					t.Fatalf("a second closed snapshot started %d processes, want none", got)
+				}
+			}
+			notices := noticesOfKind(t, st.Pool(), custodyTestIssue, "pr-closed-unmerged")
+			if tc.state == "closed" && !tc.live {
+				if len(notices) != 1 || notices[0].Role != claim.RoleArchitect || !strings.Contains(notices[0].Reason, repo+"#41") {
+					t.Fatalf("the closed pull produced notices %+v, want one for the architect naming %s#41", notices, repo)
+				}
+			} else if len(notices) != 0 {
+				t.Fatalf("the running or startable review produced closure notices %+v", notices)
+			}
+			if tc.reopen {
+				snapshot.PullRequests[0].State = "open"
+				if err := w.launchSelectedTask(ctx, snapshot, slot); err != nil {
+					t.Fatal(err)
+				}
+				if calls := r.rt.CallsOf("Spawn"); len(calls) != 1 || calls[0].Spec.ReviewHead != oldHead {
+					t.Fatalf("reopening the pull produced starts %+v, want one at %s", calls, oldHead)
+				}
+				if got := noticesOfKind(t, st.Pool(), custodyTestIssue, "pr-closed-unmerged"); len(got) != 1 {
+					t.Fatalf("reopening the pull left %d closure notices, want the original one", len(got))
+				}
+			}
+		})
+	}
+}
+
+type retainedReviewConfirmation struct {
+	taskConfirmationTestClient
+	dispatch.RunReports
+	placement *report.Placement
+}
+
+func (c *retainedReviewConfirmation) ConfirmTaskLaunch(context.Context, string, string, uint64, report.Binding) (report.Confirmation, error) {
+	return report.Confirmation{Placement: c.placement, ReportWriteRoute: "reports"}, nil
+}
+
+func (*retainedReviewConfirmation) EndTaskCheckoutMismatch(context.Context, claim.TaskLaunch, claim.TaskLaunchProof) (report.Retirement, error) {
+	return report.Retirement{}, nil
 }
 
 type openingPullConfirmationClient struct {

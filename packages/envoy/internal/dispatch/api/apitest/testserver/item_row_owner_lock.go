@@ -156,19 +156,6 @@ func (f ItemRowFixture) AskIsApproval(t *testing.T, askID string) bool {
 	return approval
 }
 
-func (f ItemRowFixture) AnchorBlockID(t *testing.T, commentID string) string {
-	t.Helper()
-	var blockID *string
-	if err := f.Database.Pool.QueryRow(context.Background(),
-		`select anchor->>'block_id' from comments where id = $1`, commentID).Scan(&blockID); err != nil {
-		t.Fatalf("read the comment's anchor block: %v", err)
-	}
-	if blockID == nil {
-		return ""
-	}
-	return *blockID
-}
-
 func (f ItemRowFixture) AskAnchorArtifactID(t *testing.T, askID string) string {
 	t.Helper()
 	var artifactID string

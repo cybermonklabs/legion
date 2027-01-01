@@ -18,7 +18,7 @@ const needsHooks = "this test needs the keyword fill's test hooks: run it with -
 var ErrSpecVectorsHeld = errors.New("a sweep that only -tags testhooks compiles")
 
 func SweepToEnd(context.Context, *store.Store) (SpecVectorSweep, error) {
-	return SpecVectorSweep{}, errors.New(needsHooks)
+	panic(needsHooks)
 }
 
 func setBeforeServing(t testing.TB, _ *Config, _ func()) {

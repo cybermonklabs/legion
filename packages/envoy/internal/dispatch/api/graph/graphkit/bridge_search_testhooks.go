@@ -33,8 +33,6 @@ const NearCopyNudgedForTest = NearCopyNudged
 
 const NearCopyPassedForTest = NearCopyPassed
 
-const NearCopyRecordTimeoutForTest = NearCopyRecordTimeout
-
 const NearCopyRefusedForTest = NearCopyRefused
 
 const NearCopyStageConnectForTest = NearCopyStageConnect

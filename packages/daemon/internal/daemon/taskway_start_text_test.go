@@ -697,7 +697,7 @@ func TestTheNewsOfManyApprovalsWaitsInOneMessage(t *testing.T) {
 	}
 }
 
-func TestAStoppedArchitectOfTypedWordsIsStartedByNewsAsBefore(t *testing.T) {
+func TestAStoppedArchitectOfTypedWordsIsNotStartedByNews(t *testing.T) {
 	t.Parallel()
 	r := newCommandArchitect(t)
 	r.sup.deps.TaskByCommand = func(supervise.Claim) bool { return false }
@@ -710,6 +710,10 @@ func TestAStoppedArchitectOfTypedWordsIsStartedByNewsAsBefore(t *testing.T) {
 	r.runAll(record.OutboxKindDesignChanges)
 	if starts, messages := r.rowsOf(record.OutboxKindSupervise), r.rowsOf(record.OutboxKindAgentMessage); len(starts) != 1 || len(messages) != 0 {
 		t.Fatalf("the news of an architect of typed words left the starts %v and the messages %v, want one start", starts, messages)
+	}
+	r.runAll(record.OutboxKindSupervise)
+	if c := r.architect().Claim(); c.State != supervise.StateQueued || !c.StopHolds() {
+		t.Fatalf("after that start ran the architect that a person stopped is %s and its stop holds=%t, want it queued and stopped", c.State, c.StopHolds())
 	}
 }
 

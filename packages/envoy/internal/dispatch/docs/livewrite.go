@@ -554,7 +554,7 @@ func (s *Service) coldDocument(ctx context.Context, write *liveWrite, edit *prel
 	}
 	fork, err := buildFork(write.clientID, loaded.Update)
 	if err != nil {
-		s.failRoom(write.artifactID, fmt.Errorf("decode live document: %w", err))
+		s.failRoomOf(store.RoomAttemptFrom(ctx), write.artifactID, fmt.Errorf("decode live document: %w", err))
 		return preloadedEdit{}, fmt.Errorf("%w: decode live document: %w", ErrDocumentUnloadable, err)
 	}
 	s.commitHooks.coldForkDecoded(write.artifactID)
@@ -564,7 +564,7 @@ func (s *Service) coldDocument(ctx context.Context, write *liveWrite, edit *prel
 func (s *Service) coldLoadFailed(ctx context.Context, room string, err error) error {
 	err = clientEndedLoad(ctx, err)
 	if blamesDocument(err) {
-		s.failRoom(room, err)
+		s.failRoomOf(store.RoomAttemptFrom(ctx), room, err)
 	}
 	return editLoadError(err)
 }

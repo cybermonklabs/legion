@@ -352,7 +352,7 @@ func serveSideBySideWorld(t *testing.T, database *store.Store, of sidebyside.Wor
 	holdSideBySideRooms(t, registered, of.Rooms)
 	armSideBySidePauses(t, handler, of.Armed)
 	world.handler, world.Served, world.database = handler, registered, served
-	testserver.RunRelayBesideUntil(registered, world.outbox, apitest.CleanupsOf(t))
+	testserver.RunRelayBesideUntil(t, registered, world.outbox, apitest.CleanupsOf(t))
 	for _, quiet := range testserver.QuietServersOn(served.Pool.Config().ConnConfig.Database) {
 		if quiet.Served == registered {
 			quiet.Relaying.Store(true)

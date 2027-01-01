@@ -11,8 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/oauthwire"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/ciphertoken"
+	"github.com/cybermonklabs/legion/packages/envoy/cipheroauth"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest/testserver"
 
@@ -159,8 +158,8 @@ func sightAgents(t *testing.T, f *testserver.SightFixture, login string) []sight
 		name = "an agent of " + login + " " + name
 		caller := testserver.NewBrokerCaller(t)
 		answer := apitest.LiveNamedToken(caller.Jkt)
-		answer.Session, answer.Person, answer.Scope = strings.ReplaceAll(name, " ", "-"), login, oauthwire.ScopePerson
-		answer.Projects, answer.ProjectScope = projects, ciphertoken.ProjectScopePerson
+		answer.Session, answer.Person, answer.Scope = strings.ReplaceAll(name, " ", "-"), login, cipheroauth.ScopePerson
+		answer.Projects, answer.ProjectScope = projects, cipheroauth.ProjectScopePerson
 		f.Rig.Broker.Says(name, answer)
 		readers = append(readers, sightReader{name, login, false, false, func(method, path string, body any) *httptest.ResponseRecorder {
 			response := httptest.NewRecorder()

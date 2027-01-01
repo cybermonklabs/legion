@@ -11,10 +11,12 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
+
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/platform/routing"
 )
 
-func ReadsDocumentByID(route core.ApiRoute, of core.ProjectPathForAPI) bool {
-	return of == core.ProjectPathArtifact && route.IDs != nil && route.IDs.Kind == "artifact"
+func ReadsDocumentByID(route core.ApiRoute, of routing.ProjectPath) bool {
+	return of == routing.ProjectPathArtifact && route.IDs != nil && route.IDs.Kind == "artifact"
 }
 
 func (s *Server) MissingDocumentAnswer(route core.ApiRoute) http.HandlerFunc {

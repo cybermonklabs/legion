@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -325,6 +326,10 @@ type attemptsEnvelope struct {
 	topic, source, role, urgency, summary, payload string
 }
 
+type attemptsRunCopy struct {
+	topic, runID, attempt string
+}
+
 func attemptsPublished(t *testing.T, natsURL string) []contracts.Envelope {
 	t.Helper()
 	conn := testnats.Connect(t, natsURL)
@@ -374,9 +379,18 @@ func TestResultsRulesRecordEachWorkflowRunAttempt(t *testing.T) {
 		server.listener.postGitHubWebhook(t, event, payload)
 		posted++
 	}
+	var wantCopies []attemptsRunCopy
+	postRunAs := func(t *testing.T, action string, run rulesWorkflowRun, payload map[string]any) {
+		t.Helper()
+		post(t, "workflow_run", payload)
+		wantCopies = append(wantCopies, attemptsRunCopy{
+			topic: contracts.GithubPullRequestWorkflowSubject(rulesOwner, rulesName, strconv.Itoa(folding), path.Base(run.Path), action),
+			runID: strconv.FormatInt(run.ID, 10), attempt: strconv.Itoa(run.RunAttempt),
+		})
+	}
 	postRun := func(t *testing.T, action string, run rulesWorkflowRun) {
 		t.Helper()
-		post(t, "workflow_run", rulesWorkflowRunWebhook(rulesRepo, foldHead, folding, action, run))
+		postRunAs(t, action, run, rulesWorkflowRunWebhook(rulesRepo, foldHead, folding, action, run))
 	}
 	firstStart, secondStart := attemptsAt("09:00:00"), attemptsAt("09:20:00")
 	rerun := attemptsWorkflowRun(folding, 1, attemptsCI, "pull_request", 1, firstStart)
@@ -416,7 +430,7 @@ func TestResultsRulesRecordEachWorkflowRunAttempt(t *testing.T) {
 		lint := attemptsWorkflowRun(folding, 3, attemptsLintFlow, "pull_request", 1, attemptsAt("09:10:00"))
 		unstarted := rulesWorkflowRunWebhook(rulesRepo, foldHead, folding, "requested", lint)
 		delete(unstarted["workflow_run"].(map[string]any), "run_started_at")
-		post(t, "workflow_run", unstarted)
+		postRunAs(t, "requested", lint, unstarted)
 		requireSuiteFacts(t, records, folding, foldHead, lint, cirecord.Attempt{Number: 1})
 		postRun(t, "in_progress", lint)
 		requireSuiteFacts(t, records, folding, foldHead, lint, cirecord.Attempt{Number: 1, StartedAt: lint.RunStartedAt})
@@ -468,6 +482,9 @@ func TestResultsRulesRecordEachWorkflowRunAttempt(t *testing.T) {
 		}
 		var got []attemptsEnvelope
 		for _, envelope := range published {
+			if contracts.IsGithubNamedOnlySubject(envelope.Topic) {
+				continue
+			}
 			got = append(got, attemptsEnvelope{
 				topic: envelope.Topic, source: envelope.Source, role: envelope.Role, urgency: envelope.Urgency,
 				summary: envelope.PayloadSummary, payload: envelope.Payload,
@@ -475,6 +492,26 @@ func TestResultsRulesRecordEachWorkflowRunAttempt(t *testing.T) {
 		}
 		if !slices.Equal(got, []attemptsEnvelope{want}) {
 			t.Errorf("for %d deliveries the listener published %+v, want only %+v", posted, got, want)
+		}
+	})
+
+	t.Run("each workflow_run delivery that lists the pull request is on a subject that only a topic naming it takes", func(t *testing.T) {
+		var got []attemptsRunCopy
+		for _, envelope := range attemptsPublished(t, server.natsURL) {
+			if !contracts.IsGithubNamedOnlySubject(envelope.Topic) {
+				continue
+			}
+			var run struct {
+				ID      string `json:"run_id"`
+				Attempt string `json:"run_attempt"`
+			}
+			if err := json.Unmarshal([]byte(envelope.Payload), &run); err != nil {
+				t.Fatalf("decode the payload of %s: %v: %s", envelope.Topic, err, envelope.Payload)
+			}
+			got = append(got, attemptsRunCopy{topic: envelope.Topic, runID: run.ID, attempt: run.Attempt})
+		}
+		if !slices.Equal(got, wantCopies) {
+			t.Errorf("for %d deliveries the listener published on named-only subjects %+v, want %+v", posted, got, wantCopies)
 		}
 	})
 

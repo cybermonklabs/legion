@@ -194,7 +194,7 @@ func TestASessionWhoseMentionFailsGetsItsOtherCopyAfterTheIntent(t *testing.T) {
 				lane := listener.lanes.of(session)
 				// subject is where every copy of the comment bound for the session lands, the mention's
 				// own among them; recorded is what the event's own publish says it reached
-				// (events.published_destinations), which names no subject the batch sent nothing to.
+				// (its published_destinations), which names no subject the batch sent nothing to.
 				subject := contracts.LegacyAgentSubject(session)
 				recorded, _ := publishedDestinations(t, rig.database, created)
 				if !row.refused {

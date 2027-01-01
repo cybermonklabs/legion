@@ -17,6 +17,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/asks"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/asof"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/platform/apiform"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/platform/routing"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/texttrees"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/usecases/asking"
 	"github.com/jackc/pgx/v5"
@@ -127,7 +128,7 @@ func (s *Server) listInbox(w http.ResponseWriter, r *http.Request) {
 	}
 	accesslog.NoteInboxGated(ctx, gated)
 	accesslog.NoteInboxQuoted(ctx, 0)
-	core.WriteJSON(w, http.StatusOK, asks)
+	routing.WriteJSON(w, http.StatusOK, asks)
 }
 
 func (s *Server) readInboxAsks(ctx context.Context, caller model.Actor, credential []byte, project string, assignee *string, unassigned, trees bool, reader *texttrees.Reader) ([]InboxAsk, error) {

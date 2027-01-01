@@ -68,7 +68,7 @@ type IssueResults struct {
 
 func ResultBody(check, verdict, commit string, fields map[string]any) map[string]any {
 	body := map[string]any{
-		"check": check, "role": "implementer", "verdict": verdict, "commit": commit,
+		"check": check, "verdict": verdict, "commit": commit,
 		"negative_control": "Broke what the check proves and the run failed.",
 	}
 	for name, value := range fields {

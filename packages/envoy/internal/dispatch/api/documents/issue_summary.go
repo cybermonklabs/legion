@@ -11,6 +11,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/platform/routing"
 )
 
 func (s *Server) getProjectDocumentSummary(w http.ResponseWriter, r *http.Request) {
@@ -54,7 +55,7 @@ func (s *Server) getProjectDocumentSummary(w http.ResponseWriter, r *http.Reques
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, summary)
+	routing.WriteJSON(w, http.StatusOK, summary)
 }
 
 type DocumentSummary struct {

@@ -86,9 +86,6 @@ func TestReadsOfALiveDocumentRunBesideItsPeers(t *testing.T) {
 			}
 			return nil
 		}},
-		{"block id backfill", func(ctx context.Context, service *Service, artifactID, _ string) error {
-			return allowing(service.backfillBlockIDs(ctx, artifactID).Err, errEditsOutranItemCount)
-		}},
 	}
 	service, artifactID, serverURL := newPeeredService(t, seeded)
 	service.markWait = 10 * time.Millisecond

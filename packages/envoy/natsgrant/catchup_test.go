@@ -2,6 +2,7 @@ package natsgrant_test
 
 import (
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -45,10 +46,11 @@ func TestTheReadServicesGrantsAreExactly(t *testing.T) {
 		PublishDeny: []string{"$KV.envoy_presence.hold.barrier", "$KV.envoy_session_records.hold.barrier"},
 	}, natsgrant.CatchupStore())
 	require.Equal(t, natsgrant.Permissions{
-		Publish: []string{"_INBOX_envoy.session.*.*.catchup.>", "$SYS.REQ.USER.INFO"},
+		Publish: []string{"_INBOX_envoy.session.*.*.catchup.>", "$SYS.REQ.USER.INFO", "envoy.catchup.v1.old_mail.service.*.*", "_INBOX_envoy._catchup_answer.>"},
 		Subscribe: []string{
 			"envoy.catchup.v1.heartbeat.session.*.*",
 			"envoy.catchup.v1.heartbeat.session.*.* envoy-catchup",
+			"envoy.catchup.v1.old_mail.service.*.*",
 			"envoy.catchup.v1.list.session.*.* envoy-catchup",
 			"envoy.catchup.v1.mail.session.*.* envoy-catchup",
 			"envoy.catchup.v1.receipt.session.*.* envoy-catchup",
@@ -75,6 +77,35 @@ func TestTheStorageLoginAloneMovesTheReaderOfOldMail(t *testing.T) {
 		}
 		slices.Sort(able)
 		require.Equal(t, []string{"CatchupStore()"}, able, "the grants that reach %s", call)
+	}
+}
+
+func TestTheAnsweringLoginAloneReachesTheQuestionsForOldMailAndTheirWords(t *testing.T) {
+	t.Parallel()
+	const question, word = "envoy.catchup.v1.old_mail.service.ses_a.context-a", "_INBOX_envoy._catchup_answer.a.b"
+	reaches := func(allows, denies []string, subject string) bool {
+		overlaps := func(entry string) bool { return natsgrant.SubjectsOverlap(strings.Fields(entry)[0], subject) }
+		return slices.ContainsFunc(allows, overlaps) && !slices.ContainsFunc(denies, overlaps)
+	}
+	grants := grantTable(t)
+	for _, subject := range []string{question, word} {
+		var publish, subscribe []string
+		for name, grant := range grants {
+			if reaches(grant.Publish, grant.PublishDeny, subject) {
+				publish = append(publish, name)
+			}
+			if reaches(grant.Subscribe, grant.SubscribeDeny, subject) {
+				subscribe = append(subscribe, name)
+			}
+		}
+		require.Equal(t, []string{"CatchupAnswer()"}, publish, "the grants that publish on %s", subject)
+		require.Equal(t, []string{"CatchupAnswer()"}, subscribe, "the grants that hear %s", subject)
+		for _, name := range []string{"Session(ses_a)", "CatchupStore()", "Operator(held)", "Operator(prepare)", "Operator(released)"} {
+			grant, listed := grants[name]
+			require.True(t, listed, "%s is searched", name)
+			require.False(t, reaches(grant.Publish, grant.PublishDeny, subject), "%s publishes on %s", name, subject)
+			require.False(t, reaches(grant.Subscribe, grant.SubscribeDeny, subject), "%s hears %s", name, subject)
+		}
 	}
 }
 

@@ -133,7 +133,9 @@ func QueueAuthored(b *store.WriteBatch, kind, id string, actor model.Actor, at t
 	if err != nil {
 		return err
 	}
-	b.Queue(fmt.Sprintf("write who wrote %s %s", kind, id), "with "+arms+"\nselect 1", params...)
+	store.QueueAsOwner(b, store.OwnerStatesDerivedGraph, func(b *store.WriteBatch) {
+		b.Queue(fmt.Sprintf("write who wrote %s %s", kind, id), "with "+arms+"\nselect 1", params...)
+	})
 	return nil
 }
 

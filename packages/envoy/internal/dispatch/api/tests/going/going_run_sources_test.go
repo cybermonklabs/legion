@@ -387,12 +387,7 @@ func TestARefreshedRowIsHeldToTheProjectsThatItShows(t *testing.T) {
 	w.requireAsMissing(t, w.member, "GET /plan", "a run whose refreshed row shows the private project", id, "GOING_RUN_NOT_FOUND", plan)
 
 	apitest.SeedExec(t, w.rig.Database, "the run is of an earlier shape and notes nothing", `update going_runs set shape = 1, copied_project_keys = '{}' where id = $1::uuid`, id)
-	shown := plan(id)
-	apitest.RequireTaken(t, "who left the private project reads the plan of that run", shown, http.StatusOK)
-	if rows := apitest.DecodeBody[goingplan.Plan](t, shown).Rows; len(rows) != 1 || !strings.Contains(string(rows[0].Before), `"parent":null`) ||
-		strings.Contains(shown.Body.String(), w.hiddenIssue) {
-		t.Errorf("the plan shows the hidden parent: %s", shown.Body)
-	}
+	w.requireAsMissing(t, w.member, "GET /plan", "a run of an earlier shape", id, "GOING_RUN_NOT_FOUND", plan)
 }
 
 func TestAnAnswerWhoseProjectsCannotBeNotedIsNotGiven(t *testing.T) {

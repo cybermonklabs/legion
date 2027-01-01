@@ -447,6 +447,40 @@ func TestAnAckFloorCountsOnlyForTheConsumerThatTheSessionsRecordNames(t *testing
 	}
 }
 
+func TestARestartCountsTheStartOfARecordOnlyWhereItCameAfterTheRestartsRead(t *testing.T) {
+	t.Parallel()
+	rig := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
+	const sessionID, recordStart = "ses_owed_since_the_read", uint64(3)
+	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+	created := rig.entry(t, sessionID).ConsumerCreatedAt
+	if created.IsZero() {
+		t.Fatalf("the record of %s names no consumer", sessionID)
+	}
+	for _, row := range []struct {
+		name         string
+		recorded     time.Time
+		writtenAfter time.Duration
+		want         uint64
+	}{
+		{"a record that names a consumer created a nanosecond later", created.Add(time.Nanosecond), -time.Hour, recordStart},
+		{"a record that names the consumer that was read", created, time.Hour, 0},
+		{"a record that names a consumer created a nanosecond earlier", created.Add(-time.Nanosecond), time.Hour, 0},
+		{"a record that names no consumer, written after the read", time.Time{}, time.Millisecond, recordStart},
+		{"a record that names no consumer, written before the read", time.Time{}, -time.Millisecond, 0},
+	} {
+		entry := rig.entry(t, sessionID)
+		entry.ConsumerStart, entry.ConsumerCreatedAt = recordStart, row.recorded
+		if err := rig.harness.sessions.Put(sessionID, entry); err != nil {
+			t.Fatalf("%s: write the record: %v", row.name, err)
+		}
+		written := time.UnixMilli(rig.entry(t, sessionID).UpdatedAt)
+		owed, err := rig.relays.owedSince(testwait.Context(t), sessionID, bus.ConsumerRead{Created: created, At: written.Add(-row.writtenAfter)})
+		if err != nil || owed != row.want {
+			t.Errorf("%s: the restart owes the session the start %d, %v; want %d", row.name, owed, err, row.want)
+		}
+	}
+}
+
 func (rig *sessionConsumerRig) settle(t *testing.T, sessionID string, count int) {
 	t.Helper()
 	name, _ := bus.SessionConsumerName(sessionID)
@@ -562,4 +596,76 @@ func awaitCachedTopics(t *testing.T, registry *store.Registry, sessionID string,
 		}
 		return true
 	})
+}
+
+func TestARegistrationKeepsTheStartThatAnotherListenerToldDuringIt(t *testing.T) {
+	t.Parallel()
+	const sessionID = "ses_told_meanwhile"
+	url := testnats.URL(t)
+	client := relayRigClient(t, url)
+	here := newSessionConsumerRigWithConnectionsAt(t, client, url, url, nil, nil, time.Now)
+	there := newSessionConsumerRigWithConnectionsAt(t, client, url, url, nil, nil, time.Now)
+	told := here.store(t, contracts.LegacyAgentSubject(sessionID+"_bystander"))
+	here.store(t, contracts.LegacyAgentSubject(sessionID))
+	here.deps.consumers.beforeRepairPlan = func() { awaitSessionConsumerStored(t, here.harness.client.Conn, sessionID) }
+	wrote := false
+	here.deps.consumers.afterRegisterFilter = func() {
+		if wrote {
+			return
+		}
+		wrote = true
+		entry := session.SessionEntry{MachineID: "another-listener", AdmissionToken: session.NewAdmissionToken("", ""), Delivery: session.DeliveryConsumer, ConsumerStart: told, Projects: []string{}}
+		entry.MarkConsumerUnconfirmed()
+		if err := there.harness.sessions.Put(sessionID, entry); err != nil {
+			t.Errorf("write the other listener's registration of %s: %v", sessionID, err)
+		}
+	}
+	answer := here.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+	if !wrote {
+		t.Fatalf("control: nothing was written during the registration of %s", sessionID)
+	}
+	if start := answer.Delivery.ConsumerStart; start != told {
+		t.Errorf("the registration of %s was told the start %d, want %d, as the other listener told it", sessionID, start, told)
+	}
+	if promised := here.entry(t, sessionID).PromisedStart(); promised != told {
+		t.Errorf("the record of %s promises the start %d, want %d", sessionID, promised, told)
+	}
+	if start := here.startSeq(t, sessionID); start != told {
+		t.Errorf("the consumer of %s starts at %d, want %d, the start that the other listener told the session", sessionID, start, told)
+	}
+}
+
+func TestARecordOfAnEarlierBuildStartsNoConsumerAtItsStart(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, sessionID string
+		earlier         func(*session.SessionEntry)
+		promises        bool
+	}{
+		{"control: this build wrote it", "ses_record_of_this_build", func(*session.SessionEntry) {}, true},
+		{"it holds no mark", "ses_record_with_no_mark", func(entry *session.SessionEntry) { entry.ConsumerUnconfirmed = "" }, false},
+		{"it carries the mark of the registration that it replaced", "ses_record_with_an_old_mark", func(entry *session.SessionEntry) { entry.AdmissionToken = session.NewAdmissionToken("", "") }, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newSessionConsumerRig(t)
+			old := rig.store(t, contracts.LegacyAgentSubject(row.sessionID))
+			confirmed := rig.store(t, contracts.LegacyAgentSubject(row.sessionID))
+			next := rig.store(t, contracts.LegacyAgentSubject(row.sessionID))
+			entry := session.SessionEntry{MachineID: "another-listener", AdmissionToken: session.NewAdmissionToken("", ""), Delivery: session.DeliveryConsumer, ConsumerStart: old, Projects: []string{}}
+			entry.MarkConsumerUnconfirmed()
+			row.earlier(&entry)
+			if err := rig.harness.sessions.Put(row.sessionID, entry); err != nil {
+				t.Fatalf("write the record of %s: %v", row.sessionID, err)
+			}
+			want := next
+			if row.promises {
+				want = old
+			}
+			rig.subscribe(t, consumerResumeRegistration(row.sessionID, "epoch-1", rig.streamID(t), confirmed))
+			if start := rig.startSeq(t, row.sessionID); start != want {
+				t.Errorf("the consumer of %s starts at %d, want %d", row.sessionID, start, want)
+			}
+		})
+	}
 }

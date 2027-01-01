@@ -103,6 +103,15 @@ func (w *Watcher) Following() bool {
 	return w.following
 }
 
+// Unread returns the keys whose records the stream's leader listed and could not read when the cache was
+// last read whole, without those that the watch delivered since. The cache can lack their rows, so a key's
+// absence there does not show that the bucket lacks it.
+func (w *Watcher) Unread() []string {
+	w.mu.RLock()
+	defer w.mu.RUnlock()
+	return w.unreadKeys.list()
+}
+
 // Progress reports the leader's sampled state and how far the watch got before returning.
 type Progress struct {
 	CaughtUp bool

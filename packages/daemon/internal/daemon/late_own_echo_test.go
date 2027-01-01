@@ -218,7 +218,7 @@ func (r *ownerMoveRig) closesDelivered() {
 			Head: merge.Head, Merge: merge.SHA, State: "merged", Base: merge.Base, Protected: true}}
 		snapshot.Checks = nil
 	})
-	w := workflowRuntime{pool: r.pool, engine: r.engine}
+	w := workflowRuntime{pool: r.pool, records: r.records, engine: r.engine}
 	if err := w.closeDelivered(r.t.Context(), snapshot); err != nil {
 		r.t.Fatalf("request the child's verified close: %v", err)
 	}

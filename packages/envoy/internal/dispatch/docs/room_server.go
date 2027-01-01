@@ -21,7 +21,6 @@ type roomServer struct {
 	*websocket.Server
 	closeGateSeams
 	beforeClose func(room string)
-	afterClose  func(room string)
 	afterUse    func()
 	gatesMu     sync.Mutex
 	gates       map[string]*closeGate
@@ -113,11 +112,7 @@ func (r *roomServer) closeHeld(room string, attempt func() error) error {
 	if r.beforeClose != nil {
 		r.beforeClose(room)
 	}
-	err := attempt()
-	if err == nil && r.afterClose != nil {
-		r.afterClose(room)
-	}
-	return err
+	return r.closeGateSeams.afterClose(room, attempt())
 }
 
 func (r *roomServer) closeInstance(ctx context.Context, room string, doc *crdt.Doc) (bool, error) {

@@ -155,6 +155,7 @@ func (s *Server) ServeLiveSocket(w http.ResponseWriter, r *http.Request) {
 	socket.Hooks = s.LiveSocketHooks
 	socket.Shut.AfterAgeStarts(aged)
 	socket.RelayClock, socket.RelayLatency = s.Clock(), s.AgentFrameRelayLatency
+	socket.Delivery = s.Deps.Events.Delivery()
 	if retired {
 		s.Log().Info("dispatch: live socket closed: its page's build is retired", "live_entry", live, "web_build", accesslog.ClipShown(build))
 		socket.CloseUnserved(contracts.LiveSocketBuildRetiredClose, liveSocketBuildRetiredReason)

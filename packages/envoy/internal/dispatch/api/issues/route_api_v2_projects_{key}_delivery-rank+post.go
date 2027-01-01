@@ -39,7 +39,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal, core.ProjectMissingRefusal, core.ValuePastBoundRefusal,
 			{Condition: apicode.DeliveryRankBodyInvalid, Code: apicode.InvalidBody},
-			{Condition: apicode.DeliveryRankOfAnotherProject, Code: apicode.ProjectScope},
+			{Condition: apicode.ProjectNotCovered, Code: apicode.ProjectScope},
 		},
 		RefusalForm: routing.RefusalProblem,
 	}

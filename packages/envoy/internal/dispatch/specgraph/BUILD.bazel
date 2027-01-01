@@ -7,7 +7,6 @@ go_library(
     srcs = [
         "approved.go",
         "changes.go",
-        "checkout.go",
         "checkstate.go",
         "citations.go",
         "codenames.go",

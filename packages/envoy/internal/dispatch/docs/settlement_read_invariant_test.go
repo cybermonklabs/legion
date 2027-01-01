@@ -27,7 +27,7 @@ func requireReadUnchangedWhenReused(t *testing.T, service *Service) *readInvaria
 		rendered: map[string]int{},
 	}
 	service.afterSettleTreeRead = func(room string, read *pmdoc.Node) {
-		encoded, err := read.JSON()
+		encoded, err := wholeTree(read)
 		invariant.mu.Lock()
 		defer invariant.mu.Unlock()
 		if err != nil {
@@ -50,7 +50,7 @@ func requireReadUnchangedWhenReused(t *testing.T, service *Service) *readInvaria
 			t.Errorf("a settlement of room %s reused the rendering of a tree it was never seen reading", room)
 			return
 		}
-		after, err := read.JSON()
+		after, err := wholeTree(read)
 		if err != nil {
 			t.Errorf("a settlement of room %s reused the rendering of the tree it read, which does not encode at its version: %v", room, err)
 			return

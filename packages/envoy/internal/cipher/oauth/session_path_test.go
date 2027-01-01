@@ -229,51 +229,6 @@ func TestAClientThatSendsNoPathFieldIsAnsweredAsWithoutTheQuestion(t *testing.T)
 	}
 }
 
-func TestAnActorsAnswerAndTokenCarryItsPathAtEachMint(t *testing.T) {
-	t.Parallel()
-	var question pathQuestion
-	f := pilotFixtureWith(t, question.configure, nil)
-	key := newKey(t)
-	binding := registerPilot(t, f, key, 1)
-	issue := func(t *testing.T) (int, map[string]any) {
-		return f.exchange(t, exchangeForm(f.machineToken(t, signInMachine, machineAudience, true), oauthwire.SubjectTokenTypeGoogle, pilotSession), key)
-	}
-	renew := func(t *testing.T) (int, map[string]any) {
-		status, _, body := f.post(t, "/actor-bindings/"+binding.ID+"/renew", nil, key)
-		return status, body
-	}
-	first, body := issue(t)
-	accessTokenOf(t, first, body)
-	for _, mint := range []struct {
-		name string
-		mint func(*testing.T) (int, map[string]any)
-	}{{"issuance", issue}, {"renewal", renew}} {
-		for _, row := range []struct {
-			name   string
-			told   sessionpath.Told
-			err    error
-			answer map[string]any
-			token  oauthwire.SessionPath
-		}{
-			{"legacy", sessionpath.Told{Path: sessionpath.Legacy, Place: new(int64(2))}, nil,
-				map[string]any{"envoy_path": "legacy", "envoy_path_place": 2.0}, oauthwire.SessionPath{Path: "legacy"}},
-			{"not_moved", sessionpath.Told{Path: sessionpath.Native, Problem: sessionpath.NotMoved}, nil,
-				map[string]any{"envoy_path": "native", "envoy_path_problem": "not_moved"}, oauthwire.SessionPath{Path: "native", Problem: "not_moved"}},
-			{"native", sessionpath.Told{Path: sessionpath.Native}, nil, map[string]any{"envoy_path": "native"}, oauthwire.SessionPath{Path: "native"}},
-			{"unread_table", sessionpath.Told{}, errPathUnread, map[string]any{"envoy_path_problem": "try_again"}, oauthwire.SessionPath{Problem: "try_again"}},
-		} {
-			t.Run(mint.name+"/"+row.name, func(t *testing.T) {
-				question.answers(row.told, row.err)
-				status, body := mint.mint(t)
-				token := accessTokenOf(t, status, body)
-				answersPath(t, body, row.answer)
-				f.carriesPath(t, token, row.token)
-				question.wasAsked(t, sessionpath.TokenRequest{Session: pilotSession, Holder: "person:" + person, Actor: true})
-			})
-		}
-	}
-}
-
 // TestARefusedTokenRequestAsksNoPath holds that a request which gets no token changes nothing of the
 // session that it names: the question stores what the session's program can run and who stands behind it.
 func TestARefusedTokenRequestAsksNoPath(t *testing.T) {
@@ -547,22 +502,6 @@ func TestEachSignInNamesTheRecordsBehindIt(t *testing.T) {
 			token := exchanged(t, f, machineForm(t, f, "fleet-1"), key)
 			return f, token, oauthwire.TokenRecords{Credential: credentialOf(t, f, key)}
 		}},
-		{"an actor", func(t *testing.T) (*signInFixture, string, oauthwire.TokenRecords) {
-			f := pilotFixture(t)
-			key := newKey(t)
-			registerPilot(t, f, key, 1)
-			token := exchanged(t, f, machineForm(t, f, pilotSession), key)
-			return f, token, oauthwire.TokenRecords{Binding: f.idOf(t, `select id::text from oauth_actor_bindings where session = $1`, pilotSession)}
-		}},
-		{"an actor that renewed its token", func(t *testing.T) (*signInFixture, string, oauthwire.TokenRecords) {
-			f := pilotFixture(t)
-			key := newKey(t)
-			registered := registerPilot(t, f, key, 1)
-			exchanged(t, f, machineForm(t, f, pilotSession), key)
-			status, _, body := f.post(t, "/actor-bindings/"+registered.ID+"/renew", nil, key)
-			return f, accessTokenOf(t, status, body), oauthwire.TokenRecords{
-				Binding: f.idOf(t, `select id::text from oauth_actor_bindings where session = $1`, pilotSession)}
-		}},
 		{"a GitHub workflow", func(t *testing.T) (*signInFixture, string, oauthwire.TokenRecords) {
 			f := newNarrowingFixture(t, func(*oauth.Config) {})
 			form := exchangeForm(f.workflowToken(t, "7", nil), oauthwire.SubjectTokenTypeGitHub, "ci-1")
@@ -715,12 +654,6 @@ func TestAnIntrospectionThatAsksIsAnsweredTheStoredPathAndTheHubsJudgement(t *te
 			g.Claims.Path, g.Claims.PathProblem, g.Claims.Programs = path, problem, programs
 		}
 	}
-	actor := func(path, problem string) func(*oauthstore.MintedGrant) {
-		return func(g *oauthstore.MintedGrant) {
-			told(path, problem)(g)
-			g.Claims.ActorUID, g.Claims.Owner, g.Claims.BindingGeneration = pilotUID, pilotOwner, 1
-		}
-	}
 	reads := func(g *oauthstore.MintedGrant) {
 		g.Scopes = []string{oauthwire.ScopeRead}
 		g.Claims.Person, g.Claims.Service, g.Claims.ProjectScope, g.Claims.Projects = "", readService, oauthwire.ProjectScopeNone, []string{}
@@ -745,8 +678,6 @@ func TestAnIntrospectionThatAsksIsAnsweredTheStoredPathAndTheHubsJudgement(t *te
 		{"too_old", told("native", "program_too_old", "legacy"), storedPaths{stands: sessionpath.Standing{Path: "native", Problem: "program_too_old"}},
 			sessionpath.Login{Holder: holder, Told: sessionpath.Told{Path: "native", Problem: "program_too_old"}, Programs: bothPaths[:1]},
 			answer{"native", "program_too_old", install, nil}},
-		{"an_actor_not_moved", actor("native", "not_moved"), storedPaths{stands: sessionpath.Standing{Path: "legacy", Place: new(int64(0)), Problem: "not_moved"}},
-			sessionpath.Login{Holder: holder, Told: sessionpath.Told{Path: "native", Problem: "not_moved"}, Actor: true}, answer{"legacy", "not_moved", "", new(int64(0))}},
 		{"unread_table", told("", "try_again", runs...), storedPaths{err: errPathUnread},
 			sessionpath.Login{Holder: holder, Told: sessionpath.Told{Problem: "try_again"}, Programs: bothPaths}, answer{"unknown", "try_again", "", nil}},
 		{"token_that_the_hub_takes_for_no_session", reads, storedPaths{stands: sessionpath.Standing{Path: "native", Problem: "program_too_old"}},
@@ -839,11 +770,6 @@ func TestAListenersWordJudgesATokenAsTheHubDoesButForItsBinding(t *testing.T) {
 			g.Claims.Path, g.Claims.PathProblem, g.Claims.Programs = path, problem, []string{"legacy", "native"}
 		}
 	}
-	actor := func(path string) func(*oauthstore.MintedGrant) {
-		return func(g *oauthstore.MintedGrant) {
-			g.Claims.Path, g.Claims.ActorUID, g.Claims.Owner, g.Claims.BindingGeneration = path, pilotUID, pilotOwner, 1
-		}
-	}
 	for _, row := range []struct {
 		name   string
 		suffix string
@@ -868,8 +794,6 @@ func TestAListenersWordJudgesATokenAsTheHubDoesButForItsBinding(t *testing.T) {
 		{name: "a-name-that-is-no-subject-token", suffix: ".box"},
 		{name: "told-native", token: told("native", "")},
 		{name: "told-to-try-again", token: told("", "try_again")},
-		{name: "an-actor-before-the-offer", closed: true, token: actor("legacy"), serves: true},
-		{name: "an-actor-told-native", token: actor("native")},
 		{name: "only-reads", reads: true, token: func(g *oauthstore.MintedGrant) {
 			g.Scopes = []string{oauthwire.ScopeRead}
 			g.Claims.Person, g.Claims.Service, g.Claims.ProjectScope, g.Claims.Projects = "", readService, oauthwire.ProjectScopeNone, []string{}

@@ -137,6 +137,10 @@ const agentModelsMark = "agent-models="
 const extensionsMark = "extensions=discovered"
 
 // VwsdRunnableMark appears on the OK line after the virtual workspace executable check passes.
+// A virtual workspace image must report `vwsd=runnable` between `omp-resume-in-cwd=<state>` and the
+// final `daemon-api-version=<N>` in that record. An older daemon can read a record with the extra
+// virtual workspace mark because the existing fields keep their order and the numeric contract
+// stays last.
 const VwsdRunnableMark = "vwsd=runnable"
 
 const (
@@ -170,6 +174,8 @@ const (
 	OmpFlagUnread OmpFlagState = "unread"
 )
 
+// OKLine: the worker escapes control characters in the Oh My Pi path so the path stays on that one
+// line.
 func OKLine(omp string, contract int, sessionStorage, agentModels, capabilities, modelFallback, ompVersion, sessionIDFlag, resumeInCWDFlag string, marks ...string) string {
 	if ompVersion = strings.Join(strings.Fields(ompVersion), "_"); ompVersion == "" {
 		ompVersion = OmpVersionUnread

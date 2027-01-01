@@ -159,6 +159,9 @@ func TestAShortPlayNeverPassesAndShowsNoLateCopy(t *testing.T) {
 	if !strings.HasPrefix(summary, "SHORT PLAY of 5s: NO TRIAL AND NO RUN.") || !strings.Contains(summary, "copies: 16 owed, 16 stored, 0 missing") {
 		t.Errorf("the summary does not open as a short play's, or lacks its copies:\n%s", summary)
 	}
+	if strings.Contains(summary, "the record lacks when") {
+		t.Errorf("the summary of a whole record says that times are missing:\n%s", summary)
+	}
 	if !strings.Contains(summary, "requests without an answer: 0 waits") {
 		t.Errorf("the summary does not say how often the replica waited for an answer:\n%s", summary)
 	}

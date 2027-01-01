@@ -174,7 +174,7 @@ func TestTheBrokerMovesOnlyAnAttestedLegacySession(t *testing.T) {
 		"BROKER_SERVICE_LOGINS=move-fixture=" + registrar,
 		"BROKER_POD_REGISTRARS=" + registrar + "=" + legacyAccount,
 		"BROKER_API_ACCOUNTS=dispatch=" + podPersonAPIAccount + "=central",
-		"BROKER_SESSION_MOVE_LEGACY_ACCOUNT=" + legacyAccount,
+		"BROKER_LEGACY_SESSION_MOVE_ACCOUNT=" + legacyAccount,
 	}, google.env()...)})
 	db := connectToBroker(t, databaseURL)
 	seed := func(t *testing.T, name, holder, expiry string) {

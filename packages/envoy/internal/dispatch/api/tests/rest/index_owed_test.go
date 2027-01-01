@@ -220,6 +220,29 @@ func TestTheDecisionsNameTheDocumentsWhoseQuestionsTheyCanLack(t *testing.T) {
 	}
 }
 
+func TestTheBranchOfARequirementNamesTheOwedDocumentThatHoldsItsCheckElsewhere(t *testing.T) {
+	t.Parallel()
+	handler, _, deps := testserver.NewTestServer(t, testserver.TestServerOptions{DeferBlockIndexBlocks: blockIndexBound})
+	issue := apitest.CreateInteractionIssue(t, handler, "COV", "Two places", apitest.TwoRequirements)
+	owner, address := "/api/v1/issues/"+issue.Key, "dispatch://"+issue.Key
+	apitest.UploadDocument(t, handler, owner, "notes.md", ":::requirement{#r9}\nThe notes ask for more.\n:::\n")
+	apitest.UploadDocument(t, handler, owner, "verification.md", apitest.CheckServing("k1", address+"/spec#b-r1 "+address+"/artifact/notes-md#b-r9"))
+	want := func(when string, check bool, documents ...string) {
+		t.Helper()
+		path := "/api/v2/issues/" + issue.Key + "/tree?branch=" + url.QueryEscape(issue.Key+"/spec#r1")
+		response := apitest.WantStatus(t, path, apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, "alice"), http.StatusOK)
+		held := strings.Contains(response.Body.String(), issue.Key+"/verification-md#k1")
+		if owed := apitest.DecodeBody[displaymodel.IssueTreeRead](t, response).IndexOwed; held != check || !slices.Equal(apitest.OwedSlugs(owed), documents) {
+			t.Errorf("%s, the branch of r1 holds the check: %t, and names %+v as behind; want %t and %v", when, held, owed, check, documents)
+		}
+	}
+	want("while the check serves two requirements", false)
+	apitest.UploadDocument(t, handler, owner, "notes.md", paragraphsOverTheBound())
+	want("with the deletion of the other one not indexed", false, "notes-md")
+	testserver.ReconcileBlockIndexPass(t, deps)
+	want("after the pass", true)
+}
+
 func TestATargetInADocumentWhoseIndexIsOwedIsNotGone(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{DeferBlockIndexBlocks: blockIndexBound})

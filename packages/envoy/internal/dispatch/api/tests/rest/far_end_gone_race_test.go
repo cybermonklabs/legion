@@ -31,7 +31,7 @@ func TestAFarEndTakenGoneWhileAWriteWaitsAnswersNotFound(t *testing.T) {
 	trigger := rig.Invoke(rig.Spec, "trade-off", "alice", nil)
 	lenses, _ := rig.Counts(graphstore.KindLens, graphstore.TupleTriggeredBy)
 	invoked := testserver.HoldGone(t, rig, "a lens triggered by "+trigger.Address, testserver.LensTarget(trigger), func() *httptest.ResponseRecorder {
-		return rig.Post("/lenses", map[string]any{"on": rig.Spec, "kind": "botec", "triggered_by": trigger.Address}, "alice")
+		return rig.PostLens(map[string]any{"on": rig.Spec, "kind": "botec", "triggered_by": trigger.Address}, "alice")
 	})
 	apitest.RequireRefusedNaming(t, "a lens triggered by "+trigger.Address+" as it is taken gone", invoked, http.StatusNotFound, "NOT_FOUND", trigger.Address)
 	requireNothingAt(graphstore.TupleTriggeredBy, graphstore.KindLens, trigger.ID)

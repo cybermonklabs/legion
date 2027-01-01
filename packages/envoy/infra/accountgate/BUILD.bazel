@@ -20,7 +20,6 @@ go_library(
         "//packages/envoy/infra/hubfile",
         "//packages/envoy/infra/internal/flagerr",
         "//packages/envoy/infra/internal/kubeclient",
-        "//packages/envoy/internal/bus",
         "//packages/envoy/natscensus",
         "//packages/envoy/natslayout",
         "//packages/envoy/natsproof",

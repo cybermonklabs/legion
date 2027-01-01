@@ -167,11 +167,11 @@ func WriteLinkSeed(t testing.TB, tx pgx.Tx, issues LinkSeedIssues) linkSeed {
 			values ($1::uuid, $2, 'comment/' || $1 || '#' || $2, $3, 'paragraph', 'sha', 'excerpt',
 			        now(), 1, now(), case when $3::int is null then now() end)
 		`, heldComment, b.id, b.position)
-		exec("cite the issue from comment block "+b.id, `
-			insert into comment_block_refs (comment_id, block_id, from_node, to_kind, to_id, kind)
-			values ($1::uuid, $2, 'comment/' || $1 || '#' || $2, 'issue', $3, 'mentions')
-		`, heldComment, b.id, issue)
 	}
+	exec("cite the issue from the comment's current block", `
+		insert into comment_block_refs (comment_id, block_id, from_node, to_kind, to_id, kind)
+		values ($1::uuid, 'b1', 'comment/' || $1 || '#b1', 'issue', $2, 'mentions')
+	`, heldComment, issue)
 	mention("comment", heldComment, "issue", issue)
 
 	privateComment := scan("create the private comment", `

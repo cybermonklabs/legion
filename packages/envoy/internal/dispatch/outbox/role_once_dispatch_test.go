@@ -167,7 +167,7 @@ func startDispatch(t *testing.T, d *onceDatabase, service bool) *onceDispatch {
 func (d *onceDispatch) pass(t *testing.T) {
 	t.Helper()
 	d.exec(t, `update delivery_intents set next_attempt_at = now() where state = 'pending' and next_attempt_at is not null`)
-	d.exec(t, `update events set next_attempt_at = now() where published_at is null and next_attempt_at is not null`)
+	d.exec(t, `update event_delivery_state set next_attempt_at = now() where published_at is null and next_attempt_at is not null`)
 	d.exec(t, `update outbox_role_copy_expiries set next_attempt_at = now() where settled_at is null and next_attempt_at is not null`)
 	d.outbox.scan(t.Context(), unfenced{})
 	d.outbox.passKeptExpiries(t.Context(), unfenced{})

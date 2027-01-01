@@ -26,6 +26,9 @@ func (r NodeRoutes) Under(issue, path string) string {
 
 func (r NodeRoutes) Constraints(issue string) string { return r.Under(issue, "/constraints") }
 
+// Lenses is at /api/v2 whichever Version is set, since /api/v1 has no route that invokes a lens.
+func (NodeRoutes) Lenses(issue string) string { return "/api/v2/issues/" + issue + "/lenses" }
+
 func (r NodeRoutes) Proposed(issue string) string {
 	if r.Version == "v1" {
 		return r.Under(issue, "/proposed")

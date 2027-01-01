@@ -1510,6 +1510,11 @@ func (s *Postgres) IssuesTheNativeImportOwns(ctx context.Context, tx pgx.Tx, pro
 	return owned, nil
 }
 
+func HasTaskWorkflowImport(ctx context.Context, tx pgx.Tx, store Store, project, key string) (bool, error) {
+	owned, err := store.IssuesTheNativeImportOwns(ctx, tx, project, []string{key})
+	return len(owned) != 0, err
+}
+
 var (
 	agentWaitersQuery           = builtSQL("select " + pods.AgentWaitersColumn("$1::text", "$2::bigint"))
 	issuesWithAgentWaitersQuery = builtSQL("select i.key from issues i where i.key = any($1::text[]) and json_array_length(" +

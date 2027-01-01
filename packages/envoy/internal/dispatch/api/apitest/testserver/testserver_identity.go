@@ -5,7 +5,7 @@ package testserver
 import (
 	"testing"
 
-	"github.com/cybermonklabs/legion/packages/envoy/internal/ciphertoken"
+	"github.com/cybermonklabs/legion/packages/envoy/ciphertoken"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/access"
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"

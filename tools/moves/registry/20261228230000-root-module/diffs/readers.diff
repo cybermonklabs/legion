@@ -12,7 +12,7 @@ index 07baa3ca6c0e99e96233e1d05c458e63f2f229dc..d952c536f3f88bce649f7a595ce91019
  bazel/tools/served-modules/** quality-class=config
  *.ts           quality-class=typescript
 diff --git a/go.mod b/go.mod
-index 21f2e9e2885d4c4666cb1cba16cbb7cd9356061a..da575383bef098ab464c2cb8411a3249683bc776 100644
+index 1e9fe58b45831380430c7860b4beef977c56cbf1..c58e06ae99d89cfbc954b354492b9a907ea222a8 100644
 --- a/go.mod
 +++ b/go.mod
 @@ -547,6 +547,9 @@ require (
@@ -35,8 +35,6 @@ index 21f2e9e2885d4c4666cb1cba16cbb7cd9356061a..da575383bef098ab464c2cb8411a3249
  replace github.com/gorilla/websocket => github.com/gorilla/websocket v1.5.4-0.20240701034025-d67f41855da4
  
  replace github.com/nats-io/nats-server/v2 => github.com/sjawhar/nats-server/v2 v2.0.0-20261221025907-9e6ca93e0c1f
- 
- replace go.ate.dev/substrate => github.com/sjawhar/substrate v0.0.0-20261222091443-ef10c1dfc027
  
 +// The fork of ygo keeps the upstream module path. Consume its published tag through a remote
 +// versioned replacement. Releases are cut on cybermonklabs/ygo with knives as
@@ -90,6 +88,8 @@ index 21f2e9e2885d4c4666cb1cba16cbb7cd9356061a..da575383bef098ab464c2cb8411a3249
 +//   open document and a reader of its stored state hold each block in the same place
 +//   (packages/envoy/internal/dispatch/docs/block_rest_page_test.go).
  replace github.com/reearth/ygo => github.com/cybermonklabs/ygo v1.55.1-legion.41
+ 
+ replace go.ate.dev/substrate => github.com/sjawhar/substrate v0.0.0-20261222091443-ef10c1dfc027
  
  ignore (
 -	./bazel/controltest/fixture/cmd/answer
@@ -180,7 +180,7 @@ index c41e4d46db196ebd0b299e1e99988b1abbd2dc4f..1b8fc589193b692998a8056411bb938b
  COPY packages/envoy packages/envoy
  WORKDIR /src/packages/daemon
 diff --git a/packages/daemon/docker/worker.Dockerfile b/packages/daemon/docker/worker.Dockerfile
-index d5613d9f26fa3430f6e5caac4ac6ba20f5f65a80..d295a6ca3690f7141f5c2bc2afd6d2a37cd8e40f 100644
+index 40c3ef52c19990954edb90e90b158777f16bd091..46c4e6d78485c7e99e5cbb4259034ac9de70a105 100644
 --- a/packages/daemon/docker/worker.Dockerfile
 +++ b/packages/daemon/docker/worker.Dockerfile
 @@ -302,7 +302,7 @@ RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/r
@@ -718,6 +718,25 @@ index cedc38dbc86c8b5405556e0bc7d4a0735e7f68ad..3fc4d208b4ffa85c25288b7120b9de99
  @@ -98,7 +99,7 @@
   
   func (v Viewer) closes(subject string) bool {
+diff --git a/packages/envoy/internal/cipher/proxy/testdata/mutants/service-end-last-look-asks-the-kept-hold.patch b/packages/envoy/internal/cipher/proxy/testdata/mutants/service-end-last-look-asks-the-kept-hold.patch
+index 59a1e1f7b67dc09996dd0aa46c932ed2f8569ffc..d51a82e438a2f1dfb4df71e088779e51f0138b5a 100644
+--- a/packages/envoy/internal/cipher/proxy/testdata/mutants/service-end-last-look-asks-the-kept-hold.patch
++++ b/packages/envoy/internal/cipher/proxy/testdata/mutants/service-end-last-look-asks-the-kept-hold.patch
+@@ -6,10 +6,10 @@
+ @@ -16,7 +16,6 @@
+  	"time"
+  
+- 	"github.com/sjawhar/envoy/clock"
+--	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
+- 	"github.com/sjawhar/envoy/internal/cipher/requests"
+- 	"github.com/sjawhar/envoy/internal/metrics"
++ 	"github.com/cybermonklabs/legion/packages/envoy/clock"
++-	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/projectaccess"
++ 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/requests"
++ 	"github.com/cybermonklabs/legion/packages/envoy/internal/metrics"
+  )
+ @@ -585,7 +584,7 @@
+  		}
 diff --git a/packages/envoy/internal/ciphertoken/testdata/mutants/nats-loss-introspection-redirect-followed.patch b/packages/envoy/internal/ciphertoken/testdata/mutants/nats-loss-introspection-redirect-followed.patch
 index bd873db36d880daaf3e54e61d49b8c3c22a54f35..14d1b5fd1d414f4540158296c78c542ee4ba78d8 100644
 --- a/packages/envoy/internal/ciphertoken/testdata/mutants/nats-loss-introspection-redirect-followed.patch
@@ -814,6 +833,25 @@ index cf5441148a0786e8eb891534f3e6f1ed2f9370ce..12181968a43380b3552a5629175d54fb
  #   - <name>.jsonl, for each package cases/<name>: `go test -json -trimpath` of the package. The
  #     packages whose names start with kill run under -timeout 1s, count2 runs under -count=2, and
  #     each other package under -count=1.
+diff --git a/packages/envoy/internal/fanout/slice/faults/named-entry-not-loaded.patch b/packages/envoy/internal/fanout/slice/faults/named-entry-not-loaded.patch
+index 61d81a554235afaf2c60c88f96bf3491e427a0ab..417a660b971c39000118eced638511ec2609a51a 100644
+--- a/packages/envoy/internal/fanout/slice/faults/named-entry-not-loaded.patch
++++ b/packages/envoy/internal/fanout/slice/faults/named-entry-not-loaded.patch
+@@ -5,10 +5,10 @@ diff --git a/packages/envoy/internal/fanout/slice/lists.go b/packages/envoy/inte
+  	"log/slog"
+  	"slices"
+  
+--	"github.com/sjawhar/envoy/internal/bus"
+- 	"github.com/sjawhar/envoy/internal/fanout/look"
+- 	"github.com/sjawhar/envoy/internal/fanout/route"
+- 	"github.com/sjawhar/envoy/listenerwire/native"
++-	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
++ 	"github.com/cybermonklabs/legion/packages/envoy/internal/fanout/look"
++ 	"github.com/cybermonklabs/legion/packages/envoy/internal/fanout/route"
++ 	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
+ @@ -67,16 +66,6 @@
+  			slog.ErrorContext(ctx, "fanout: neither the records nor the log hold the list entry that a row names",
+  				"slice", cfg.Slice, "session", session, "list", named.LogSeq, "write", named.WriteID, "stored_at", named.StoredAt)
 diff --git a/packages/envoy/internal/lastseqfault/testdata/plants/ledger.tsv b/packages/envoy/internal/lastseqfault/testdata/plants/ledger.tsv
 index 6aa820d9afb84e5e9efabc0f6bf3565306fb8b31..e7423e964fb29d58610f78b5a95aeb2d8ac936f6 100644
 --- a/packages/envoy/internal/lastseqfault/testdata/plants/ledger.tsv
@@ -849,9 +887,18 @@ index 229826d650e6b115219d72ab7b98d999f114abec..a52aaf60b25cb7861980fe0b895f3f56
  window 24: the shipped-fix window's first plant: go.mod names NATS's first fixed release, and General or the minimum ends its window	a planner that reads the fixed base before General or the minimum	TestThePlanOfAHead	General closes the window of NATS's first fixed release
  window 24: the shipped-fix window's first plant: go.mod names NATS's first fixed release, and General or the minimum ends its window	a planner that reads the fixed base before General or the minimum	TestThePlanOfAHead	the minimum closes the window of NATS's first fixed release
 diff --git a/packages/envoy/loadtest/job/issue-list-run.sh b/packages/envoy/loadtest/job/issue-list-run.sh
-index a16f843e82e6b29d81e11beee2fbefa95b089656..54695a22463144a2bf5e856bbbfb468422d48f20 100755
+index a16f843e82e6b29d81e11beee2fbefa95b089656..6033cfe0e578380e136e2d9df334966a1ca8e7a1 100755
 --- a/packages/envoy/loadtest/job/issue-list-run.sh
 +++ b/packages/envoy/loadtest/job/issue-list-run.sh
+@@ -329,7 +329,7 @@
+ #                 (tools/quality/internal/tools/golangci.go, GolangciVersion), installed as the
+ #                 adapter installs it, with the base's .golangci.yml, over ./internal/dispatch/... and
+ #                 ./cmd/dispatch/... of packages/envoy at the base (a worktree) and at the head, under
+-#                 the GOWORK and the build tags (golangciTags) the adapter gives the module, so that
++#                 the GOWORK and the build tags (golangciTrees) the adapter gives the tree, so that
+ #                 it reports what the quality report does; each count, by linter, and each head
+ #                 finding that the base has fewer of (by linter, file and text) are printed and
+ #                 written to the bucket, and so is each Go file there that these tags exclude. With
 @@ -950,10 +950,20 @@ fetch_commit() {
  }
  
@@ -873,6 +920,39 @@ index a16f843e82e6b29d81e11beee2fbefa95b089656..54695a22463144a2bf5e856bbbfb4684
 +  git -C "$src" archive "$base_commit" $paths | tar -x -C "$1" || fail "could not export packages/envoy at $base_commit"
  }
  
+ 
+@@ -1335,8 +1345,8 @@ run_lint_counts() {
+   fetch_commit "$base_commit"
+   pin=$(sed -nE 's/^const GolangciVersion = "(v[0-9]+\.[0-9]+\.[0-9]+)"$/\1/p' "$src/tools/quality/internal/tools/golangci.go")
+   [ -n "$pin" ] || fail "tools/quality/internal/tools/golangci.go names no GolangciVersion at $head_commit"
+-  lint_tags=$(sed -nE 's/^var golangciTags = .*"packages\/envoy": "([^"]+)".*/\1/p' "$src/tools/quality/internal/tools/golangci.go")
+-  [ -n "$lint_tags" ] || fail "tools/quality/internal/tools/golangci.go names no build tags for packages/envoy (golangciTags) at $head_commit"
++  lint_tags=$(sed -nE 's/^\t"packages\/envoy": +"([^"]+)",$/\1/p' "$src/tools/quality/internal/tools/golangci.go")
++  [ -n "$lint_tags" ] || fail "tools/quality/internal/tools/golangci.go names no build tags for packages/envoy (golangciTrees) at $head_commit"
+   lint_dir=$work/golangci-lint-$pin lint_bin=$lint_dir/golangci-lint lint_config=$work/golangci.base.yml
+   mkdir -p -- "$lint_dir"
+ 
+diff --git a/packages/envoy/loadtest/job/lint-counts.test.sh b/packages/envoy/loadtest/job/lint-counts.test.sh
+index 77417882ebc3fbe4a48da2c9e8c074ad0712c211..8cedf6eb481bbb6c5cc893b1dcbd3e4fef30208a 100755
+--- a/packages/envoy/loadtest/job/lint-counts.test.sh
++++ b/packages/envoy/loadtest/job/lint-counts.test.sh
+@@ -27,7 +27,7 @@ fixture() {
+   mkdir -p -- "$repo/packages/envoy/internal/dispatch" "$repo/packages/envoy/cmd/dispatch" "$repo/tools/quality/internal/tools"
+   cp -- "$root/.golangci.yml" "$repo/.golangci.yml"
+   cp -- "$root/tools/quality/internal/tools/golangci.go" "$repo/tools/quality/internal/tools/golangci.go"
+-  printf 'module fixture.invalid/envoy\n\ngo 1.27\n' >"$repo/packages/envoy/go.mod"
++  printf 'module fixture.invalid/envoy\n\ngo 1.27\n' >"$repo/go.mod"
+   printf 'package dispatch\n' >"$repo/packages/envoy/internal/dispatch/dispatch.go"
+   printf 'package dispatch\n' >"$repo/packages/envoy/cmd/dispatch/dispatch.go"
+   tagged_test internal/dispatch/hooks_test.go testhooks TestHooks parallel
+@@ -91,7 +91,7 @@ count twobuild
+ expect twobuild 0 'Not read at the head: 1 of 4 files (lint-unread-head.txt), by build line: 1: twobuild && testhooks.' 'Files of these two directories that this change touches and that were not read: cmd/dispatch/two_builds_test.go'
+ 
+ fixture no-tags
+-sed -i '/^var golangciTags/d' "$repo/tools/quality/internal/tools/golangci.go"
++sed -i '/^\t"packages\/envoy": /d' "$repo/tools/quality/internal/tools/golangci.go"
+ count no-tags
+ expect no-tags 4 'names no build tags for packages/envoy'
  
 diff --git a/packages/envoy/loadtest/stack.sh b/packages/envoy/loadtest/stack.sh
 index 19582723903ebd878b94452e4ac9c3149101d9cf..d5df8ffa5e54a5df8e0feffd322aaf41dded2597 100755
@@ -909,10 +989,10 @@ index 7ecaecf879ed1492fb1989827f44e2fbd56e7430..69ee0a1678e2a6dc0255d4858eb6f723
  	if ! k47_control_tree "$tree" "$1"; then
  		K47_CONTROL_WHY="the $1 edit left the text it takes out in the copy, so a broker built from it would be the stack's own"
 diff --git a/packages/envoy/scripts/airlock-mutants.sh b/packages/envoy/scripts/airlock-mutants.sh
-index 5178d17c35706d7a98ac991326acb8c207cd7fc9..8d9558b659141bbb5d7472fff2babf3af55dd950 100755
+index b1c00bbc7674b68259fb4375fb792cbffa2f32c3..1bfbe22edbc0345e295d968cd561d661d6f08bcb 100755
 --- a/packages/envoy/scripts/airlock-mutants.sh
 +++ b/packages/envoy/scripts/airlock-mutants.sh
-@@ -110,8 +110,8 @@ twice its baseline plus 30s, or AIRLOCK_MUTANT_RUN_TIMEOUT where that is longer,
+@@ -111,8 +111,8 @@ twice its baseline plus 30s, or AIRLOCK_MUTANT_RUN_TIMEOUT where that is longer,
  `DEADLINE: <package> <test> <seconds>s`, and the mutant is caught only when every named test
  fails. A named test that passes, skips or does not run there is a hole; one with no verdict, or a
  package or calloutd that does not build, leaves the mutant UNKNOWN. Once the patch is reversed,
@@ -923,7 +1003,7 @@ index 5178d17c35706d7a98ac991326acb8c207cd7fc9..8d9558b659141bbb5d7472fff2babf3a
  built with the tag natslive beside testhooks, and the latter read this checkout's
  packages/contracts; ./infra/core/'s tests get the calloutd built from their own tree, through cmdtest's
  ENVOY_TEST_BINARIES manifest. ./infra/gcp/'s tests are built with the tag natslive, and those that
-@@ -522,7 +522,8 @@ trap cleanup EXIT
+@@ -523,7 +523,8 @@ trap cleanup EXIT
  copy_envoy() {
  	local dest="$1" with_lake="$2" from="${3:-$ENVOY_DIR}"
  	mkdir -p "$dest/packages" "$dest/bazel/go"
@@ -933,7 +1013,7 @@ index 5178d17c35706d7a98ac991326acb8c207cd7fc9..8d9558b659141bbb5d7472fff2babf3a
  	if [[ "$with_lake" == true ]]; then
  		tar -C "$from" -cf - . | tar -C "$dest/packages" -xf - --one-top-level=envoy
  	else
-@@ -688,8 +689,6 @@ nats_build() {
+@@ -689,8 +690,6 @@ nats_build() {
  		tags=(-tags testhooks,natslive)
  	fi
  	if [[ "$package" == ./infra/* ]]; then
@@ -1364,10 +1444,10 @@ index 913f49da36004c0b19e30a2b3f0c54378678bef6..f412ef7dbd7f88416f5af1b422fbc0fb
  export function plantedEnvoyModule(
    files: Readonly<Record<string, readonly string[]>>,
 diff --git a/packages/pi-legion/scripts/skill-scenarios/dispatch-blocks.test.ts b/packages/pi-legion/scripts/skill-scenarios/dispatch-blocks.test.ts
-index 34b3e43345ee5d1ccaa265c8ff6c6e13cbeab590..620d50e5f78ae56415de63a79f97f12bd0e97d47 100644
+index 0887c2f3bf9bdc6ebfa3f1fbd8637f4befc81243..aa9534d1e864ec28016910cd4bb36d09302e6ce1 100644
 --- a/packages/pi-legion/scripts/skill-scenarios/dispatch-blocks.test.ts
 +++ b/packages/pi-legion/scripts/skill-scenarios/dispatch-blocks.test.ts
-@@ -43,7 +43,7 @@ import { PARSER_BUILD, rowWithLimit, VCS_COMMAND } from "./test-limit";
+@@ -45,7 +45,7 @@ import { PARSER_BUILD, rowWithLimit, VCS_COMMAND } from "./test-limit";
  
  const fresh = temporaryDirectories("skill-scenarios-dispatch-blocks");
  
@@ -1376,7 +1456,7 @@ index 34b3e43345ee5d1ccaa265c8ff6c6e13cbeab590..620d50e5f78ae56415de63a79f97f12b
  
  const built = repositoryParser();
  
-@@ -637,7 +637,7 @@ function layoutModule(...names: (keyof typeof LAYOUT_DECLARATIONS)[]): string {
+@@ -639,7 +639,7 @@ function layoutModule(...names: (keyof typeof LAYOUT_DECLARATIONS)[]): string {
      "internal/dispatch/docs/tree.go": [
        "package docs",
        "",
@@ -1488,10 +1568,10 @@ index f7b9de8d32aa3fa564828c849a0a6c84103b2126..697bc66f85bef8aa8bfaef18d2368826
   *  and behind `builtin` or `command`. Text inside quotes or a heredoc is not a command. It walks the scripts
   *  in the order the shell runs them, carrying what it knows each variable, each argument of the
 diff --git a/scripts/e2e/lib/tmux-deployment.sh b/scripts/e2e/lib/tmux-deployment.sh
-index 5af45792b7c30bc8617fce794e3a59d67608ea83..ab88cbe7b2001402248dc90c0e021ac9a2a88eaf 100644
+index b96c25d2232e7eb0e1749e3ed7ecb42628caef62..9c5cb6ef47c5561908d8223ec27c49cec8bbfa1a 100644
 --- a/scripts/e2e/lib/tmux-deployment.sh
 +++ b/scripts/e2e/lib/tmux-deployment.sh
-@@ -51,16 +51,16 @@ start_nats() {
+@@ -53,16 +53,16 @@ start_nats() {
    local nats_version
    claim_nats_host "$work" || fail "no loopback address could be claimed for NATS (above)"
    nats_version=$(GOWORK=off go -C "$root/packages/envoy" list -m -f '{{.Version}}' github.com/nats-io/nats-server/v2) ||
@@ -1512,8 +1592,30 @@ index 5af45792b7c30bc8617fce794e3a59d67608ea83..ab88cbe7b2001402248dc90c0e021ac9
  }
  
  stop_rig_services() {
+diff --git a/scripts/e2e/plan-pointer-drive.sh b/scripts/e2e/plan-pointer-drive.sh
+index dd777a5e1707617c1a5c96f82de35895ba7d519b..c43265c7de8850f1f4f1b92ee4dadf170e8d30ff 100755
+--- a/scripts/e2e/plan-pointer-drive.sh
++++ b/scripts/e2e/plan-pointer-drive.sh
+@@ -142,7 +142,7 @@ require_loopback_dsn db_host LEGION_TEST_PG_DSN "$pg_dsn" "this run creates and
+   fail "no gh on PATH and no LEGION_GH_PATH: the pane composer is told the real gh"
+ [ -x "$gh_path" ] || fail "the gh the composer is told, $gh_path, is not an executable file"
+ [ -d "$head_module" ] || fail "the head arm's daemon module $head_module is missing"
+-[ -f "$head_module/go.mod" ] || fail "$head_module holds no go.mod"
++[ -f "$root/go.mod" ] || fail "$root holds no go.mod"
+ [ -n "$base_commit" ] ||
+   fail "--base-commit is required: it names the commit the control's daemon module is taken from (the merge base with the default branch), and a default of trunk() would make the head arm its own control once this change is on trunk"
+ base_sha=$(git -C "$root" rev-parse --verify "$base_commit^{commit}" 2>/dev/null) ||
+@@ -150,7 +150,7 @@ base_sha=$(git -C "$root" rev-parse --verify "$base_commit^{commit}" 2>/dev/null
+ [ -n "$(git -C "$root" ls-tree --name-only "$base_sha" packages/daemon)" ] ||
+   fail "the base arm's daemon module is missing: $base_sha holds no packages/daemon"
+ [ -n "$(git -C "$root" ls-tree --name-only "$base_sha" packages/envoy)" ] ||
+-  fail "the base arm's daemon module cannot build: $base_sha holds no packages/envoy, which packages/daemon/go.mod replaces github.com/sjawhar/envoy with"
++  fail "the base arm's daemon module cannot build: $base_sha holds no packages/envoy, which packages/daemon imports"
+ case "$runs" in
+   '' | *[!0-9]* | 0*) fail "--runs takes a count from 1 up, not '$runs'" ;;
+ esac
 diff --git a/scripts/e2e/repository-cache-burst-job.sh b/scripts/e2e/repository-cache-burst-job.sh
-index a07322b65aa1818cd24f24129797f6c49e52aed1..9254a83706973b023a208f7ec9c400bdf6f961b9 100755
+index 1803a651f7c7e759ec4737a2eb5ffd656c3feeaf..e900b25fd1a3744ec7c85a5cda5c01e4671fcbee 100755
 --- a/scripts/e2e/repository-cache-burst-job.sh
 +++ b/scripts/e2e/repository-cache-burst-job.sh
 @@ -242,11 +242,11 @@ for f in "${double_files[@]}"; do
@@ -1569,10 +1671,10 @@ index a164a9f73a7f067ee0bd0c98bf74bb151c34779d..7fab38afd39d4dc1054f32a6b49341cf
  head_sha256=$(sha256sum "$head_bin" | cut -c1-64)
 diff --git a/scripts/go-module-commit.sh b/scripts/go-module-commit.sh
 new file mode 100755
-index 0000000000000000000000000000000000000000..f6a0218af5751e11e05b8854aed589876c49b404
+index 0000000000000000000000000000000000000000..17e0fb0d685b66018c5ee70fb4853e923b4459b9
 --- /dev/null
 +++ b/scripts/go-module-commit.sh
-@@ -0,0 +1,101 @@
+@@ -0,0 +1,106 @@
 +#!/usr/bin/env bash
 +# usage: scripts/go-module-commit.sh make <branch> <package directory>...
 +#        scripts/go-module-commit.sh check <commit>
@@ -1599,47 +1701,48 @@ index 0000000000000000000000000000000000000000..f6a0218af5751e11e05b8854aed58987
 +
 +# Go refuses to download a module above 500 MiB, which it counts over the module's whole tree.
 +packages_tree() {
-+  local directory module prefix patterns=() tools=()
++  local directory patterns=() tools=() listed
 +  for directory in "$@"; do
 +    [[ -d $directory ]] || refuse "no directory ${directory}"
++    patterns+=("./${directory}")
 +  done
++  listed=$(git status --porcelain --untracked-files=no)
++  [[ -z $listed ]] || refuse "the checkout differs from its commit: ${listed}"
 +  export GOWORK=off GIT_INDEX_FILE="$work/index"
-+  module=$(cd "$1" && go env GOMOD)
-+  module=${module%/go.mod}
-+  prefix=${module#"$root"}
-+  prefix=${prefix#/}
-+  prefix=${prefix:+$prefix/}
-+  for directory in "$@"; do
-+    [[ $directory == "$prefix"* ]] || refuse "${directory} is not in the module of $1"
-+    patterns+=("./${directory#"$prefix"}")
-+  done
 +
-+  (cd "$module" && go list -deps -f '{{if .Module}}{{if .Module.Main}}{{$directory := .Dir}}{{range .GoFiles}}{{$directory}}/{{.}}
-+{{end}}{{range .CgoFiles}}{{$directory}}/{{.}}
-+{{end}}{{range .IgnoredGoFiles}}{{$directory}}/{{.}}
-+{{end}}{{range .SFiles}}{{$directory}}/{{.}}
-+{{end}}{{range .EmbedFiles}}{{$directory}}/{{.}}
-+{{end}}{{end}}{{end}}' "${patterns[@]}") |
-+    awk -v root="$root/" 'NF && !/_test[.]go$/ { print substr($0, length(root) + 1) }' >"$work/files"
-+  printf '%s\n' "${prefix}go.mod" "${prefix}go.sum" LICENSE >>"$work/files"
-+  git ls-tree -r HEAD | awk -F'\t' 'NR == FNR { want[$0]; next } $2 in want' "$work/files" - |
-+    git update-index --index-info
-+  git diff --quiet || refuse "a file of the packages differs from the checked-out commit"
++  go list -deps -json=Dir,Module,GoFiles,CgoFiles,CFiles,CXXFiles,HFiles,SFiles,SysoFiles,EmbedFiles,IgnoredGoFiles,IgnoredOtherFiles \
++    "${patterns[@]}" >"$work/packages"
++  jq -r --arg root "$root/" '
++    select(.Module.Main) | (.Dir | ltrimstr($root)) as $directory |
++    ((.IgnoredGoFiles // []) | map(select(endswith("_test.go") | not)))[] | $directory + "/" + .' \
++    "$work/packages" >"$work/ignored"
++  # Go lists the files that a package embeds on this platform alone.
++  listed=$(xargs -r -d '\n' grep -l '^//go:embed ' -- /dev/null <"$work/ignored") || true
++  [[ -z $listed ]] || refuse "${listed//$'\n'/, } embeds files on another platform, which Go does not list here"
++  jq -r --arg root "$root/" '
++    select(.Module.Main) | (.Dir | ltrimstr($root)) as $directory |
++    ([.GoFiles, .CgoFiles, .CFiles, .CXXFiles, .HFiles, .SFiles, .SysoFiles, .EmbedFiles, .IgnoredOtherFiles] |
++      add // [])[] | $directory + "/" + .' "$work/packages" |
++    LC_ALL=C sort -u - "$work/ignored" <(printf '%s\n' go.mod go.sum LICENSE) >"$work/files"
++  git -c core.quotePath=false ls-tree -r HEAD |
++    awk -F'\t' 'NR == FNR { want[$0]; next } $2 in want' "$work/files" - | git update-index --index-info
++  git -c core.quotePath=false ls-files | LC_ALL=C sort >"$work/held"
++  listed=$(LC_ALL=C comm -23 "$work/files" "$work/held")
++  [[ -z $listed ]] || refuse "the packages build from ${listed//$'\n'/, }, which the checked-out commit does not hold"
 +
 +  mkdir "$work/tree"
 +  git checkout-index --all --prefix="$work/tree/"
-+  cd "$work/tree/$prefix"
++  cd "$work/tree"
 +  mapfile -t tools < <(go mod edit -json | jq -r '.Tool[]?.Path | "-droptool=" + .')
 +  ((${#tools[@]} == 0)) || go mod edit "${tools[@]}"
 +  go mod tidy
 +  go mod edit -json | jq -r '.Require[]? | .Path + " " + .Version' | sort >"$work/named"
-+  cd "$module"
-+  cut -d' ' -f1 "$work/named" | xargs -r go list -m -f '{{.Path}} {{.Version}}' | sort >"$work/selected"
 +  cd "$root"
++  cut -d' ' -f1 "$work/named" | xargs -r go list -m -f '{{.Path}} {{.Version}}' | sort >"$work/selected"
 +  if ! diff "$work/selected" "$work/named" >&2; then
 +    refuse "the packages' go.mod names another version (>) than the checked-out commit selects (<)"
 +  fi
-+  git --work-tree="$work/tree" add --all --force -- "${prefix}."
++  git --work-tree="$work/tree" add --all --force -- .
 +  git write-tree
 +}
 +
@@ -1650,7 +1753,11 @@ index 0000000000000000000000000000000000000000..f6a0218af5751e11e05b8854aed58987
 +  shift 2
 +  source=$(git rev-parse HEAD)
 +  parent=$(git ls-remote origin "refs/heads/$branch" | cut -f1)
-+  [[ -z $parent ]] || git fetch -q --no-tags origin "$branch"
++  if [[ -n $parent ]]; then
++    git fetch -q --no-tags origin "$branch"
++    [[ -n $(git log -1 --format='%(trailers:key=Source,valueonly)' "$parent") ]] ||
++      refuse "$branch of origin ends at ${parent}, which this script did not write"
++  fi
 +  tree=$(packages_tree "$@")
 +  commit=$(printf 'build: the Go packages of %s that another repository imports\n\nSource: %s\nPackages: %s\n' \
 +    "${source:0:12}" "$source" "$*" | git commit-tree "$tree" ${parent:+-p "$parent"})
@@ -1676,10 +1783,10 @@ index 0000000000000000000000000000000000000000..f6a0218af5751e11e05b8854aed58987
 +esac
 diff --git a/scripts/go-module-commit.test.sh b/scripts/go-module-commit.test.sh
 new file mode 100755
-index 0000000000000000000000000000000000000000..e139222e22fb32158edd770a150d1f06e3a7a544
+index 0000000000000000000000000000000000000000..040ead6c3c4c5de8ee49b447d18bb241444f28a2
 --- /dev/null
 +++ b/scripts/go-module-commit.test.sh
-@@ -0,0 +1,114 @@
+@@ -0,0 +1,143 @@
 +#!/usr/bin/env bash
 +set -euo pipefail
 +
@@ -1724,74 +1831,103 @@ index 0000000000000000000000000000000000000000..e139222e22fb32158edd770a150d1f06
 +}
 +pushed() { git -C "$repo.git" rev-parse refs/heads/go-module/a; }
 +
-+for module in "" nested/; do
-+  echo "== the module at ${module:-the root}"
-+  repo=$work/repo${module%/}
-+  git init -q --bare "$repo.git"
-+  git init -q --template= -b main "$repo"
-+  git -C "$repo" remote add origin "$repo.git"
-+  mkdir -p "$repo/${module}a" "$repo/${module}b/data" "$repo/${module}tool"
-+  printf 'module example.org/m\n\ngo %s\n\ntool example.org/m/tool\n\nrequire example.org/d v1.1.0\n' \
-+    "$release" >"$repo/${module}go.mod"
-+  echo license >"$repo/LICENSE"
-+  echo unrelated >"$repo/unrelated.txt"
-+  printf 'package a\n\nimport "example.org/m/b"\n\nvar A = b.B\n' >"$repo/${module}a/a.go"
-+  printf 'package a\n\nimport "testing"\n\nfunc TestA(t *testing.T) {}\n' >"$repo/${module}a/a_test.go"
-+  printf 'package b\n\nimport (\n\t_ "embed"\n\n\t"example.org/d"\n)\n\n//go:embed data/text\nvar text string\n\nvar B = text + d.D\n' >"$repo/${module}b/b.go"
-+  printf '//go:build windows\n\npackage b\n' >"$repo/${module}b/b_windows.go"
-+  echo embedded >"$repo/${module}b/data/text"
-+  printf 'package main\n\nfunc main() {}\n' >"$repo/${module}tool/main.go"
-+  (cd "$repo/${module:-.}" && go mod tidy)
-+  git -C "$repo" add --all
-+  git -C "$repo" commit -q -m first
++repo=$work/repo
++git init -q --bare "$repo.git"
++git init -q --template= -b main "$repo"
++git -C "$repo" remote add origin "$repo.git"
++mkdir -p "$repo/a" "$repo/b/data" "$repo/tool"
++printf 'module example.org/m\n\ngo %s\n\ntool example.org/m/tool\n\nrequire example.org/d v1.1.0\n' \
++  "$release" >"$repo/go.mod"
++echo license >"$repo/LICENSE"
++echo unrelated >"$repo/unrelated.txt"
++printf 'package a\n\nimport "example.org/m/b"\n\nvar A = b.B\n' >"$repo/a/a.go"
++printf 'package a\n\nimport "testing"\n\nfunc TestA(t *testing.T) {}\n' >"$repo/a/a_test.go"
++printf 'package b\n\nimport (\n\t"embed"\n\n\t"example.org/d"\n)\n\n//go:embed data\nvar Files embed.FS\n\nvar B = d.D\n' >"$repo/b/b.go"
++printf '//go:build windows\n\npackage b\n' >"$repo/b/b_windows.go"
++printf '//go:build windows\n\npackage b\n\nimport "testing"\n\nfunc TestB(t *testing.T) {}\n' >"$repo/b/b_windows_test.go"
++touch "$repo/b/b.h" "$repo/b/b_windows.s"
++echo embedded >"$repo/b/data/text"
++echo embedded >"$repo/b/data/tëxt"
++printf 'package data\n' >"$repo/b/data/x_test.go"
++printf 'package main\n\nfunc main() {}\n' >"$repo/tool/main.go"
++(cd "$repo" && go mod tidy)
++git -C "$repo" add --all
++git -C "$repo" commit -q -m first
 +
-+  run make go-module/a "${module}a"
-+  check "make writes the commit" "$(is "$code" 0)"
-+  first=$(pushed)
-+  check "it prints the commit's Go version" "$(contains "$output" "^version v0[.]0[.]0-[0-9]\{14\}-${first:0:12}$")"
-+  held=$(git -C "$repo.git" ls-tree -r --name-only "$first" | sort)
-+  wanted=$(printf '%s\n' LICENSE "${module}"{a/a.go,b/b.go,b/b_windows.go,b/data/text,go.mod,go.sum} | sort)
-+  check "it holds what the package builds from on every platform, and nothing else" "$(is "$held" "$wanted")"
-+  check "its go.mod names no tool" "$(is "$(git -C "$repo.git" show "$first:${module}go.mod" | grep -c '^tool' || true)" 0)"
++run make go-module/a "a"
++check "make writes the commit" "$(is "$code" 0)"
++first=$(pushed)
++check "it prints the commit's Go version" "$(contains "$output" "^version v0[.]0[.]0-[0-9]\{14\}-${first:0:12}$")"
++held=$(git -C "$repo.git" -c core.quotePath=false ls-tree -r --name-only "$first" | sort)
++wanted=$(printf '%s\n' LICENSE {a/a.go,b/b.go,b/b.h,b/b_windows.go,b/b_windows.s,b/data/text,b/data/tëxt,b/data/x_test.go,go.mod,go.sum} | sort)
++check "it holds what the package builds from on every platform, and nothing else" "$(is "$held" "$wanted")"
++check "its go.mod names no tool" "$(is "$(git -C "$repo.git" show "$first:go.mod" | grep -c '^tool' || true)" 0)"
 +
-+  git -C "$repo" fetch -q origin go-module/a
-+  PATH=$work/lowering:$PATH run check "$first"
-+  check "check refuses a go.mod with another version than the source selects" "$(is "$code" 1)"
-+  check "and names the module" "$(contains "$output" "example.org/d v1[.]0[.]0")"
-+  run check "$first"
-+  check "check passes the commit that make wrote" "$(is "$code" 0)"
++git -C "$repo" fetch -q origin go-module/a
++PATH=$work/lowering:$PATH run check "$first"
++check "check refuses a go.mod with another version than the source selects" "$(is "$code" 1)"
++check "and names the module" "$(contains "$output" "example.org/d v1[.]0[.]0")"
++run check "$first"
++check "check passes the commit that make wrote" "$(is "$code" 0)"
 +
-+  echo '// second' >>"$repo/${module}b/b.go"
-+  run make go-module/a "${module}a"
-+  check "make refuses an uncommitted edit" "$(is "$code" 1)"
-+  check "and pushes nothing" "$(is "$(pushed)" "$first")"
++echo '// second' >>"$repo/b/b.go"
++run make go-module/a "a"
++check "make refuses an uncommitted edit" "$(is "$code" 1)"
++check "and pushes nothing" "$(is "$(pushed)" "$first")"
++git -C "$repo" checkout -q b/b.go
 +
-+  git -C "$repo" commit -q --all -m second
-+  run check "$first"
-+  check "check refuses a checkout of another commit than the source" "$(is "$code" 1)"
++rm "$repo/b/b_windows.go"
++run make go-module/a a
++check "make refuses a checkout that lacks a file of its commit" "$(is "$code" 1)"
++check "and names it" "$(contains "$output" "b/b_windows.go")"
++git -C "$repo" checkout -q b/b_windows.go
 +
-+  run make go-module/a "${module}a"
-+  second=$(pushed)
-+  check "the next commit keeps the earlier one reachable" "$(is "$(git -C "$repo.git" rev-parse "$second^")" "$first")"
++printf 'package a\n\nconst generated = true\n' >"$repo/a/generated.go"
++run make go-module/a a
++check "make refuses a file that the commit does not hold" "$(is "$code" 1)"
++check "and names that one" "$(contains "$output" "a/generated.go")"
++rm "$repo/a/generated.go"
 +
-+  git -C "$repo" fetch -q origin go-module/a
-+  altered=$(
-+    export GIT_INDEX_FILE="$work/altered"
-+    cd "$repo"
-+    git read-tree "$second"
-+    git update-index --cacheinfo "100644,$(echo altered | git hash-object -w --stdin),${module}a/a.go"
-+    git log -1 --format=%B "$second" | git commit-tree "$(git write-tree)"
-+  )
-+  run check "$altered"
-+  check "check refuses a commit with an altered file" "$(is "$code" 1)"
-+  check "and names the file" "$(contains "$output" "${module}a/a.go")"
++git -C "$repo" push -q origin main:refs/heads/work
++run make work a
++check "make refuses a branch of other work" "$(is "$code" 1)"
++check "and leaves it" "$(is "$(git -C "$repo.git" rev-parse refs/heads/work)" "$(git -C "$repo" rev-parse main)")"
 +
-+  printf 'package a\n\nimport "example.org/absent"\n\nvar A = absent.A\n' >"$repo/${module}a/a.go"
-+  git -C "$repo" commit -q --all -m broken
-+  run make go-module/a "${module}a"
-+  check "make refuses a package that does not build" "$(is "$code" 1)"
-+  check "and leaves the branch where it was" "$(is "$(pushed)" "$second")"
-+done
++echo '// second' >>"$repo/b/b.go"
++git -C "$repo" commit -q --all -m second
++run check "$first"
++check "check refuses a checkout of another commit than the source" "$(is "$code" 1)"
++
++run make go-module/a "a"
++second=$(pushed)
++check "the next commit keeps the earlier one reachable" "$(is "$(git -C "$repo.git" rev-parse "$second^")" "$first")"
++
++printf '//go:build windows\n\npackage b\n\nimport _ "embed"\n\n//go:embed windows.txt\nvar text string\n' >"$repo/b/b_windows.go"
++echo windows >"$repo/b/windows.txt"
++git -C "$repo" add --all
++git -C "$repo" commit -q -m windows
++run make go-module/a a
++check "make refuses a file that embeds on another platform" "$(is "$code" 1)"
++check "and names the file that does" "$(contains "$output" "b/b_windows.go embeds")"
++git -C "$repo" reset -q --hard HEAD^
++
++git -C "$repo" fetch -q origin go-module/a
++altered=$(
++  export GIT_INDEX_FILE="$work/altered"
++  cd "$repo"
++  git read-tree "$second"
++  git update-index --cacheinfo "100644,$(echo altered | git hash-object -w --stdin),a/a.go"
++  git log -1 --format=%B "$second" | git commit-tree "$(git write-tree)"
++)
++run check "$altered"
++check "check refuses a commit with an altered file" "$(is "$code" 1)"
++check "and names the file" "$(contains "$output" "a/a.go")"
++
++printf 'package a\n\nimport "example.org/absent"\n\nvar A = absent.A\n' >"$repo/a/a.go"
++git -C "$repo" commit -q --all -m broken
++run make go-module/a "a"
++check "make refuses a package that does not build" "$(is "$code" 1)"
++check "and leaves the branch where it was" "$(is "$(pushed)" "$second")"
 +
 +summary go-module-commit
 diff --git a/scripts/go-third-party-notices.sh b/scripts/go-third-party-notices.sh
@@ -1809,10 +1945,10 @@ index d9e4fd323193f2ce8957ebe7063c65bbd99fea25..1889d7c11863e4b9323a5e4cde2a6768
    exit 1
 diff --git a/scripts/old-import-paths.sh b/scripts/old-import-paths.sh
 new file mode 100755
-index 0000000000000000000000000000000000000000..2b088cfb089d507900a07f9b7f6e4fdd06078604
+index 0000000000000000000000000000000000000000..9bcdc3154170e36f8e6b011b07400245a646539f
 --- /dev/null
 +++ b/scripts/old-import-paths.sh
-@@ -0,0 +1,59 @@
+@@ -0,0 +1,65 @@
 +#!/usr/bin/env bash
 +# usage: scripts/old-import-paths.sh [--fix] <base>
 +#   names each line that this checkout adds to <base> with a Go import path from before the root
@@ -1851,6 +1987,7 @@ index 0000000000000000000000000000000000000000..2b088cfb089d507900a07f9b7f6e4fdd
 +    -e 's#github\.com/sjawhar/\x01#github.com/sjawhar/envoy#g'
 +}
 +
++git diff --name-only --no-renames --diff-filter=d -z "$base" -- >"$work/files"
 +left=0
 +while IFS= read -r -d '' file; do
 +  [[ -f $file && ! -L $file ]] && grep -qF -e github.com/sjawhar/envoy -e github.com/sjawhar/legion/ -- "$file" || continue
@@ -1858,26 +1995,31 @@ index 0000000000000000000000000000000000000000..2b088cfb089d507900a07f9b7f6e4fdd
 +  ! cmp -s -- "$file" "$work/new" || continue
 +  if git cat-file -e "$base:$file" 2>/dev/null; then
 +    git show "$base:$file" >"$work/base"
-+    moved <"$work/base" | cmp -s -- "$work/base" - || continue
++    if ! moved <"$work/base" | cmp -s -- "$work/base" -; then
++      echo "$file: names an old path at the base too, so read it yourself" >&2
++      continue
++    fi
 +  fi
 +  if [[ -n $fix ]]; then
 +    formatted=
-+    [[ $file != *.go || -n $(gofmt -l "$file") ]] || formatted=1
++    if [[ $file == *.go ]] && unformatted=$(gofmt -l -- "$file" 2>/dev/null); then
++      [[ -n $unformatted ]] || formatted=1
++    fi
 +    cat "$work/new" >"$file"
-+    [[ -z $formatted ]] || gofmt -w "$file"
++    [[ -z $formatted ]] || gofmt -w -- "$file"
 +    echo "fixed $file"
 +  else
 +    left=1
 +    diff --unchanged-line-format= --new-line-format= --old-line-format="$file:%dn: %L" -- "$file" "$work/new" || true
 +  fi
-+done < <(git diff --name-only --no-renames --diff-filter=d -z "$base" --)
++done <"$work/files"
 +exit "$left"
 diff --git a/scripts/old-import-paths.test.sh b/scripts/old-import-paths.test.sh
 new file mode 100755
-index 0000000000000000000000000000000000000000..d5a2bf8de0dfa77aef690d48bdc711982da2eecf
+index 0000000000000000000000000000000000000000..f732ba8fd233c57f33103ee9c1d270c5a4d450c2
 --- /dev/null
 +++ b/scripts/old-import-paths.test.sh
-@@ -0,0 +1,49 @@
+@@ -0,0 +1,58 @@
 +#!/usr/bin/env bash
 +set -euo pipefail
 +
@@ -1903,12 +2045,16 @@ index 0000000000000000000000000000000000000000..d5a2bf8de0dfa77aef690d48bdc71198
 +
 +printf 'package a\n\nimport "%s/internal/bus"\n' "$new" >"$repo/a.go"
 +printf 'the module was %s\n' "$old" >"$repo/fixture.txt"
++mkdir "$work/failing"
++printf '#!/usr/bin/env bash\n[[ $1 != diff ]] || exit 3\nexec "%s" "$@"\n' "$(command -v git)" >"$work/failing/git"
++chmod +x "$work/failing/git"
 +git -C "$repo" add --all
 +git -C "$repo" commit -q -m base
 +
 +echo 'a second line' >>"$repo/fixture.txt"
 +printf 'package b\n\nimport (\n\t"%s/a"\n\n\t"%s/zeta"\n\t"%s/internal/bus"\n)\n\nconst module = "%s"\n' \
 +  "$new" "$new" "$old" github.com/sjawhar/legion/daemon >"$repo/b.go"
++printf 'package c\n\nimport "%s/internal/bus"\n' "$old" >"$repo/-c.go"
 +printf 'importpath = "github.com/sjawhar/legion/tools/x",\n' >"$repo/BUILD.bazel"
 +printf '%s\n' "https://$old/pull/1" "$old/infra/sdk/go/envoyinfra" "${old}x" >"$repo/kept.txt"
 +git -C "$repo" add --all
@@ -1916,15 +2062,20 @@ index 0000000000000000000000000000000000000000..d5a2bf8de0dfa77aef690d48bdc71198
 +run HEAD
 +check "a checkout with old paths is refused" "$(is "$code" 1)"
 +check "it names each line, and no other" "$(is "$output" "$(printf '%s\n' \
++  "-c.go:3: import \"$old/internal/bus\"" \
 +  'BUILD.bazel:1: importpath = "github.com/sjawhar/legion/tools/x",' \
-+  "b.go:7: 	\"$old/internal/bus\"" 'b.go:10: const module = "github.com/sjawhar/legion/daemon"')")"
++  "b.go:7: 	\"$old/internal/bus\"" 'b.go:10: const module = "github.com/sjawhar/legion/daemon"' \
++  'fixture.txt: names an old path at the base too, so read it yourself')")"
 +
 +run --fix HEAD
 +check "--fix passes" "$(is "$code" 0)"
 +check "it sorts the import that it changed" "$(is "$(cat "$repo/b.go")" "$(printf 'package b\n\nimport (\n\t"%s/a"\n\n\t"%s/internal/bus"\n\t"%s/zeta"\n)\n\nconst module = "github.com/cybermonklabs/legion/packages/daemon"' "$new" "$new" "$new")")"
++check "it takes a name that starts with a dash" "$(is "$(tail -n 1 -- "$repo/-c.go")" "import \"$new/internal/bus\"")"
 +check "it leaves a page, the generated SDK and a longer name" "$(is "$(cat "$repo/kept.txt")" "$(printf '%s\n' "https://$old/pull/1" "$old/infra/sdk/go/envoyinfra" "${old}x")")"
 +run HEAD
-+check "nothing is left after it" "$(is "$code:$output" 0:)"
++check "nothing is left after it" "$(is "$code:$output" "0:fixture.txt: names an old path at the base too, so read it yourself")"
++PATH=$work/failing:$PATH run HEAD
++check "a diff that fails is no pass" "$(is "$code" 3)"
 +
 +summary old-import-paths
 diff --git a/tools/inventory/evidence_test.py b/tools/inventory/evidence_test.py
@@ -1948,6 +2099,61 @@ index 1628712b080a0ffb05f992236b09654993fd85a5..9019b2be74e3fdb85849d4405ba10004
          self.assertEqual(client["configuration"], ["BROKER_TEST_RELEASED_CLIENT"])
  
      def test_missing_assignment_is_unknown(self):
+diff --git a/tools/inventory/receipts/capture.py b/tools/inventory/receipts/capture.py
+index 0271d10cf7642733d9745adfdff184cb1f1aceb1..b6a49f78245c8ecb15ca32df519a763effdece17 100644
+--- a/tools/inventory/receipts/capture.py
++++ b/tools/inventory/receipts/capture.py
+@@ -47,7 +47,7 @@ def write_run(output, invocation, source, tree, module, env):
+     assert selector
+     packages = checked(['go', 'list', '-mod=readonly', '-tags=testhooks',
+                         '-f', '{{.ImportPath}}', package], module, env).splitlines()
+-    assert len(packages) == 1 and packages[0].startswith('github.com/sjawhar/envoy/internal/dispatch/api/tests'), packages
++    assert len(packages) == 1 and packages[0].endswith(package.removeprefix('.')), packages
+     args = ['go', 'test', '-mod=readonly', '-p=1', '-parallel=1', '-tags=testhooks',
+             '-count=1', '-json', '-timeout=20m', '-run', selector, package]
+     process = subprocess.run(args, cwd=module, env=env, capture_output=True)
+diff --git a/tools/inventory/receipts/capture_test.py b/tools/inventory/receipts/capture_test.py
+index 7f87fd3b1f453ee24049d0b4dbcb1488bc2deeef..1015eb79faf9ef2f58c6ca7c2ae43ad6b49f27c1 100644
+--- a/tools/inventory/receipts/capture_test.py
++++ b/tools/inventory/receipts/capture_test.py
+@@ -12,7 +12,6 @@ import unittest
+ 
+ CAPTURE = Path(__file__).resolve().with_name('capture.py')
+ PACKAGE = 'internal/dispatch/api/tests'
+-IMPORT_PATH = 'github.com/sjawhar/envoy/' + PACKAGE
+ 
+ LOCAL_LAUNCH = '''
+ from pathlib import Path
+@@ -53,15 +52,20 @@ func TestWriteOverrides(t *testing.T) {
+ 
+ class CaptureTests(unittest.TestCase):
+     def test_each_invocation_uses_pinned_sources(self):
++        self.capture('go.mod', 'github.com/cybermonklabs/legion', 'github.com/cybermonklabs/legion/packages/envoy/' + PACKAGE)
++
++    def test_a_source_with_envoys_own_module_is_captured_too(self):
++        self.capture('packages/envoy/go.mod', 'github.com/sjawhar/envoy', 'github.com/sjawhar/envoy/' + PACKAGE)
++
++    def capture(self, go_mod, module_path, import_path):
+         with tempfile.TemporaryDirectory(prefix='receipt-fixture-') as tmp:
+             scratch = Path(tmp)
+             root = scratch / 'source'
+-            module = root / 'packages/envoy'
+-            package = module / PACKAGE
++            package = root / 'packages/envoy' / PACKAGE
+             package.mkdir(parents=True)
+             ignored = package / 'receipt_override_test.go'
+             (root / '.gitignore').write_text('/' + ignored.relative_to(root).as_posix() + '\n')
+-            (module / 'go.mod').write_text('module github.com/sjawhar/envoy\n\ngo 1.25.0\n')
++            (root / go_mod).write_text(f'module {module_path}\n\ngo 1.25.0\n')
+             (package / 'pinned_test.go').write_text(FIXTURE)
+ 
+             def git(*args):
+@@ -105,4 +109,4 @@ class CaptureTests(unittest.TestCase):
+                         events = [json.loads(line) for line in stdout.splitlines()]
+                         terminals = [event['Test'] for event in events if event['Action'] == 'pass' and 'Test' in event]
+                         self.assertEqual(terminals, [test])
+-                        self.assertEqual(receipt['selected_tests'], [{'package': IMPORT_PATH, 'test': test}])
++                        self.assertEqual(receipt['selected_tests'], [{'package': import_path, 'test': test}])
 diff --git a/tools/moves/internal/registryinputs/testdata/fold/map/go.sum b/tools/moves/internal/registryinputs/testdata/fold/map/go.sum
 new file mode 100644
 index 0000000000000000000000000000000000000000..daba6c6b5e6daa15c8aea0ced207c4d1d0181b56

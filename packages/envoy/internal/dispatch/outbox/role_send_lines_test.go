@@ -51,7 +51,7 @@ func TestARoleForwardWritesItsLineOnThePassThatSettlesItsRoute(t *testing.T) {
 		if topicLost {
 			event.sends = append(event.sends, &chainSend{
 				event: event,
-				dest:  destination{subject: "notifications.dispatch.issue.T-1.comment.created", label: "topic", id: "T-1"},
+				dest:  destination{subject: "notifications.dispatch.issue.TT.T-1.comment.created", label: "topic", id: "T-1"},
 				state: lost,
 			})
 		}
@@ -63,7 +63,7 @@ func TestARoleForwardWritesItsLineOnThePassThatSettlesItsRoute(t *testing.T) {
 		before.outcome = earlier
 		event.sends = append(event.sends, &chainSend{
 			event:  event,
-			dest:   destination{subject: "notifications.dispatch.issue.T-1.comment.created", label: "topic", id: "T-1"},
+			dest:   destination{subject: "notifications.dispatch.issue.TT.T-1.comment.created", label: "topic", id: "T-1"},
 			state:  held,
 			heldBy: before,
 		})

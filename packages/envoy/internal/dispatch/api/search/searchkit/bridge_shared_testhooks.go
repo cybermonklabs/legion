@@ -136,6 +136,8 @@ func SearchEngineConditionsForTest(v *searchEngine) string { return v.conditions
 
 func SearchEngineRankedForTest(v *searchEngine) string { return v.ranked }
 
+func SearchEngineLeftOutForTest(v *searchEngine) int { return v.leftOut }
+
 var SearchFusedSQLForTest = searchFusedSQL
 
 const SearchFusionKForTest = searchFusionK
@@ -173,7 +175,7 @@ const SearchMeaningSeenParamForTest = searchMeaningSeenParam
 var SearchParametersBm25CountForTest = SearchParameters.bm25Count
 
 func SearchParametersBm25ReadForTest(p SearchParameters, path searchBM25Path) (read string, names bool) {
-	parts := core.SearchWordsAlone
+	parts := SearchWordsAlone
 	if p.Engine != nil {
 		parts = p.Engine.parts()
 	}
@@ -215,6 +217,8 @@ type SearchParametersFieldsForTest struct {
 type SearchParametersForTest = SearchParameters
 
 func SearchParametersListsForTest(v *SearchParameters) *SearchKeywordLists { return &v.lists }
+
+func SearchParametersLiveMeanForTest(v *SearchParameters) *bool { return &v.liveMean }
 
 func SearchParametersWideRowsForTest(v *SearchParameters) *int { return &v.wideRows }
 
@@ -272,3 +276,5 @@ var ErrSearchOutOfTimeForTest = errSearchOutOfTime
 
 // What the tests of several subjects borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
+
+const SearchWordsMemoryForTest = SearchWordsMemory

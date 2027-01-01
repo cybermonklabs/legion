@@ -2308,9 +2308,11 @@ func (r *stepModelsLive) readSteps(issue *stepModelsIssue, before func()) {
 			issue.readErr = err
 			return false
 		}
-		issue.lines, issue.readErr = printed.lines, nil
-		if len(printed.lines) != want {
-			issue.readErr = fmt.Errorf("it holds %d records, want %d", len(printed.lines), want)
+		issue.lines, issue.readErr = slices.DeleteFunc(slices.Clone(printed.lines), func(line stepLine) bool {
+			return line.role == string(claim.RolePlanner)
+		}), nil
+		if len(issue.lines) != want {
+			issue.readErr = fmt.Errorf("it holds %d records of the plan's tasks, want %d", len(issue.lines), want)
 			return false
 		}
 		for _, line := range printed.lines {

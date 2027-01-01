@@ -178,7 +178,7 @@ func (h *Routes) open(w http.ResponseWriter, r *http.Request, owner Owner, input
 		return refused(err)
 	}
 	committed := h.Clock.Now()
-	h.Kit.Wrote(r.Context(), opened.Ask.ID, texttrees.AskWrittenTexts(nil, opened.Ask.Question, opened.Ask.Options), opened.Events...)
+	h.Kit.Wrote(r.Context(), opened.Ask.ID, texttrees.AskWrittenTexts(nil, opened.Ask.Question, opened.Ask.Options), opened.CommittedAt, opened.Events...)
 	return opened, offered(opened.Ask, committed), true
 }
 

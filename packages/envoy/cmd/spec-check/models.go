@@ -33,5 +33,5 @@ func modelRepoRoot(dir string) (string, error) {
 	if filepath.Base(dir) == "spec" && filepath.Base(parent) == ".dispatch" {
 		return filepath.Dir(parent), nil
 	}
-	return specgraph.CloneTop(dir)
+	return cloneTop(dir)
 }

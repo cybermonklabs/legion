@@ -74,6 +74,7 @@ func TestClusteredHubBucketProvisioningChecksOperatorModes(t *testing.T) {
 		}, []string{"streamsOperatorMade", "authCallout"}},
 		{"accounts at first-hold", accountsWithAListener(natslayout.StepFirstHold), []string{"accountLayout"}},
 		{"accounts at containment", accountsWithAListener(natslayout.StepContainment), []string{"accountLayout"}},
+		{"accounts at native", accountsWithAListener(natslayout.StepNative), []string{"accountLayout"}},
 		{"operator-made streams without a callout", func() *gcp.ClusteredNatsHubArgs {
 			args := clusteredArgs()
 			args.StreamsOperatorMade = pulumi.BoolRef(true)

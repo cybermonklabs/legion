@@ -69,7 +69,7 @@ func TestTheSettingPutsTheProgramOfTheNewWayInTheSpecOfAWorkerItNames(t *testing
 			if err != nil {
 				t.Fatal(err)
 			}
-			if commanded := strings.Contains(text, "run `dispatch start-task` before you act"); commanded != (tc.want != "") {
+			if commanded := strings.Contains(text, "run `dispatch task start` before you act"); commanded != (tc.want != "") {
 				t.Errorf("the start's role text tells it to get its task by command %t, want %t", commanded, tc.want != "")
 			}
 			if tc.want != "" && (strings.Contains(text, "mcp__legion__legion") || strings.Contains(text, "call `read_record` before you act")) {

@@ -47,10 +47,10 @@ index c8c179f56df6325d5854ad381e982131ed2d8342..50d65a390ae4588ea82e95c375da3aff
  		build.Dir = testcheckout.Dir(t)
  		if out, err := build.CombinedOutput(); err != nil {
 diff --git a/packages/daemon/cmd/migration-rollback-check/replay.go b/packages/daemon/cmd/migration-rollback-check/replay.go
-index 1a05a24b298854b7b64d237162c21fe3735e0356..28033752742ab8a5c7045f7d4c87313cb90ca36f 100644
+index 95b077be6262410c9fcf6095c1a26e589f2e31dd..338b4fc8d46f6afac55244ba487184fe53a2efad 100644
 --- a/packages/daemon/cmd/migration-rollback-check/replay.go
 +++ b/packages/daemon/cmd/migration-rollback-check/replay.go
-@@ -555,7 +555,7 @@ func rollbackReplayClone(t testing.TB) {
+@@ -636,7 +636,7 @@ func rollbackReplayClone(t testing.TB) {
  var replayCloneLine = "    " + replayCloneHook + ":" +
  	strconv.Itoa(strings.Count(replayCloneSource[:strings.Index(replayCloneSource, "t.Log(")], "\n")+1) + ": " + replayClone
  
@@ -59,7 +59,7 @@ index 1a05a24b298854b7b64d237162c21fe3735e0356..28033752742ab8a5c7045f7d4c87313c
  
  var replayPackages = []string{
  	replayModule + "internal/store",
-@@ -577,6 +577,7 @@ type replayPiece struct {
+@@ -658,6 +658,7 @@ type replayPiece struct {
  type replayCase struct {
  	name      string
  	pkg       string
@@ -67,7 +67,7 @@ index 1a05a24b298854b7b64d237162c21fe3735e0356..28033752742ab8a5c7045f7d4c87313c
  	result    string
  	elapsed   string
  	lines     []string
-@@ -712,7 +713,7 @@ func (test *replayCase) classify(line, kind string) {
+@@ -793,7 +794,7 @@ func (test *replayCase) classify(line, kind string) {
  		if line == "PASS" || line == "FAIL" {
  			return
  		}
@@ -76,7 +76,7 @@ index 1a05a24b298854b7b64d237162c21fe3735e0356..28033752742ab8a5c7045f7d4c87313c
  			return
  		}
  	case kind == "frame":
-@@ -980,6 +981,11 @@ func readReplayOutput(out io.Writer, stream io.Reader) (replaySuite, error) {
+@@ -1061,6 +1062,11 @@ func readReplayOutput(out io.Writer, stream io.Reader) (replaySuite, error) {
  			continue
  		}
  		fmt.Fprint(out, event.Output)
@@ -88,7 +88,7 @@ index 1a05a24b298854b7b64d237162c21fe3735e0356..28033752742ab8a5c7045f7d4c87313c
  		cases, key := suite.cases, event.Package+"/"+event.Test
  		if event.Test == "" {
  			cases, key = suite.packages, event.Package
-@@ -989,7 +995,7 @@ func readReplayOutput(out io.Writer, stream io.Reader) (replaySuite, error) {
+@@ -1070,7 +1076,7 @@ func readReplayOutput(out io.Writer, stream io.Reader) (replaySuite, error) {
  		}
  		test := cases[key]
  		if test == nil {
@@ -98,10 +98,10 @@ index 1a05a24b298854b7b64d237162c21fe3735e0356..28033752742ab8a5c7045f7d4c87313c
  		}
  		switch event.Action {
 diff --git a/packages/daemon/cmd/migration-rollback-check/rollback_test.go b/packages/daemon/cmd/migration-rollback-check/rollback_test.go
-index b7fb2f68834d27c17aaca0d98568e8df29d3ddb5..c730c02e1f252f8cf50c348050bf252d72866709 100644
+index 3e6b7bfb94f9b04169ea8e39f4a4a624f3ad0c74..2e66b9353de1d2464b09973f7315e081a2f0c3ed 100644
 --- a/packages/daemon/cmd/migration-rollback-check/rollback_test.go
 +++ b/packages/daemon/cmd/migration-rollback-check/rollback_test.go
-@@ -369,8 +369,8 @@ func TestIndexesRespectTemporaryTablesCreatedEarlierInTheMigration(t *testing.T)
+@@ -514,8 +514,8 @@ func TestAStaticRunLeavesIndexChecksToTheReplay(t *testing.T) {
  
  func TestComparePublishedReplayRuns(t *testing.T) {
  	t.Parallel()
@@ -112,7 +112,7 @@ index b7fb2f68834d27c17aaca0d98568e8df29d3ddb5..c730c02e1f252f8cf50c348050bf252d
  	pass := `{"Package":"` + store + `","Test":"TestOldWrite","Action":"pass"}` + "\n"
  	clone := `{"Package":"` + store + `","Test":"TestOldWrite","Action":"output","Output":"` + cloneMarker + `\n"}` + "\n"
  	writeFailure := `{"Package":"` + store + `","Test":"TestOldWrite","Action":"fail"}` + "\n"
-@@ -410,6 +410,7 @@ func TestComparePublishedReplayRuns(t *testing.T) {
+@@ -555,6 +555,7 @@ func TestComparePublishedReplayRuns(t *testing.T) {
  		return events.String()
  	}
  	const noStatement = "sqlcheck: no statement was sent under a tree scope, so this binary's tests checked none"
@@ -120,7 +120,7 @@ index b7fb2f68834d27c17aaca0d98568e8df29d3ddb5..c730c02e1f252f8cf50c348050bf252d
  	flaky := func(action string) string {
  		return `{"Package":"` + store + `","Test":"TestFlakyRead","Action":"` + action + `"}` + "\n"
  	}
-@@ -418,6 +419,11 @@ func TestComparePublishedReplayRuns(t *testing.T) {
+@@ -563,6 +564,11 @@ func TestComparePublishedReplayRuns(t *testing.T) {
  	}{
  		{"identical failure", base, good, "", "not covered: fails on the untouched v41.11.9 schema"},
  		{"identical failure with different trace counts", base + traceSummary("12"), good + traceSummary("16"), "", "not covered: fails on the untouched v41.11.9 schema"},
@@ -132,7 +132,7 @@ index b7fb2f68834d27c17aaca0d98568e8df29d3ddb5..c730c02e1f252f8cf50c348050bf252d
  		{"new failure", base, clone + writeFailure + recordClone + recordPass + failure + packages, store + "/TestOldWrite", ""},
  		{"a test that fails on the untouched schema and passes after the migrations", pass + recordPass + failure + flaky("fail") + failedStorePackages, good + flaky("pass"), "", ""},
  		{"a test that skips on the untouched schema and passes after the migrations", base + flaky("skip"), good + flaky("pass"), "", ""},
-@@ -488,8 +494,8 @@ func TestComparePublishedReplayRuns(t *testing.T) {
+@@ -633,8 +639,8 @@ func TestComparePublishedReplayRuns(t *testing.T) {
  
  func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
  	t.Parallel()
@@ -143,7 +143,7 @@ index b7fb2f68834d27c17aaca0d98568e8df29d3ddb5..c730c02e1f252f8cf50c348050bf252d
  	const test = "TestOutboxProjectReadsUseTheProjectIndex"
  	event := func(pkg, name, action, output string) string {
  		line, err := json.Marshal(map[string]string{"Package": pkg, "Test": name, "Action": action, "Output": output})
-@@ -704,7 +710,7 @@ func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
+@@ -849,7 +855,7 @@ func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
  			"\t\t"+test+" (10m0s)",
  			"",
  			"goroutine 77 ["+state+"]:",
@@ -152,7 +152,7 @@ index b7fb2f68834d27c17aaca0d98568e8df29d3ddb5..c730c02e1f252f8cf50c348050bf252d
  		) + result(test, "fail")
  	}
  	timeout := func(state string) string {
-@@ -715,7 +721,7 @@ func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
+@@ -860,7 +866,7 @@ func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
  			"\t\t" + test + " (10m0s)",
  			"",
  			"goroutine 77 [" + state + "]:",
@@ -161,7 +161,7 @@ index b7fb2f68834d27c17aaca0d98568e8df29d3ddb5..c730c02e1f252f8cf50c348050bf252d
  		}, "\n")
  	}
  	const parent = "TestEveryProjectReadOfTreeStateRefusesUnderATreeScope"
-@@ -1528,8 +1534,8 @@ func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
+@@ -1673,8 +1679,8 @@ func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
  // or ERROR record, an outbox notice at another level, or a last line without a newline. Each still refuses.
  func TestGapAFailureStillComparesLinesTheRuleDoesNotName(t *testing.T) {
  	t.Parallel()
@@ -296,10 +296,10 @@ index a5f3f58f4adaadb0a7813d0b4a869c57a7f00465..241910a410f30d4a6be9c5ab2eb28215
  	}
  	settings := make(map[string]string, len(info.Settings))
 diff --git a/packages/daemon/internal/dispatch/api_coverage_test.go b/packages/daemon/internal/dispatch/api_coverage_test.go
-index b0409646d030c141d4357d81cce319e345c79ac5..895a098978f108ee624084b4b4131b0b331e30b0 100644
+index 6df25aa8dece84b993d235143e25afbf00f5de55..543d0b515f23ed25c94a1a7953f5565fd143899d 100644
 --- a/packages/daemon/internal/dispatch/api_coverage_test.go
 +++ b/packages/daemon/internal/dispatch/api_coverage_test.go
-@@ -21,8 +21,8 @@ import (
+@@ -23,8 +23,8 @@ import (
  )
  
  const (
@@ -324,18 +324,20 @@ index 8ba8d6d22640190d9660a88e14350a53afaa8714..dd96f12f919e6c2f4a9a80aa1010b0a5
  		t.Fatalf("build the gh shim: %v\n%s", err, out)
  	}
 diff --git a/packages/daemon/internal/intake/decode_stop_reached.go b/packages/daemon/internal/intake/decode_stop_reached.go
-index 7303f19e64e93aaf3a3219420e73a823c5fbbab2..e8f9836324d7ac62fc7718849a407eb6b60181e6 100644
+index 7303f19e64e93aaf3a3219420e73a823c5fbbab2..503801c61f910c35b500925093ce9971607beb2a 100644
 --- a/packages/daemon/internal/intake/decode_stop_reached.go
 +++ b/packages/daemon/internal/intake/decode_stop_reached.go
-@@ -14,7 +14,7 @@ import (
+@@ -14,8 +14,8 @@ import (
  // reader, which is a ranking watch and must not decide whether a stop is delivered.
  //
  // The literal is spelled here because the daemon cannot import the producer's constant:
 -// `contracts.DispatchIssueStopped` lives under `github.com/sjawhar/envoy/internal`, which Go's
+-// internal rule closes to this module. `issueEventTypes` spells its types the same way, and the
 +// `contracts.DispatchIssueStopped` lives under `github.com/cybermonklabs/legion/packages/envoy/internal`, which Go's
- // internal rule closes to this module. `issueEventTypes` spells its types the same way, and the
++// internal rule closes to code outside `packages/envoy`. `issueEventTypes` spells its types the same way, and the
  // two are kept equal by the composed proof that drives a real Dispatch, not by the compiler.
  const StopReachedEventType = "issue.stopped"
+ 
 diff --git a/packages/daemon/internal/platform/pg/gatewalk/gatewalk_test.go b/packages/daemon/internal/platform/pg/gatewalk/gatewalk_test.go
 index c6581642e551a41cf53355e492835e49d04e5b00..e8a8193a3a42f66968f8aecfbf5fec91d452c9fe 100644
 --- a/packages/daemon/internal/platform/pg/gatewalk/gatewalk_test.go
@@ -660,10 +662,10 @@ index 6b1ce3a1279b296e91f2b6eb075e02d4da180f87..b5502a074150796bd75ed723150206b8
  }
  
 diff --git a/packages/envoy/cmd/dispatch/merge_bot_runtime_test.go b/packages/envoy/cmd/dispatch/merge_bot_runtime_test.go
-index 3cd86551a82a405515854908d4d6643197380edd..c2b053abf714695ad54bc3782e2dc6919e961216 100644
+index 4a82b1dbaae867fae312bc91a35318b178ef9062..8c113c67a21692f73db62c715837810596ea02ce 100644
 --- a/packages/envoy/cmd/dispatch/merge_bot_runtime_test.go
 +++ b/packages/envoy/cmd/dispatch/merge_bot_runtime_test.go
-@@ -149,9 +149,9 @@ var runtimeControls = map[string]runtimeControl{
+@@ -150,9 +150,9 @@ var runtimeControls = map[string]runtimeControl{
  	if state == RunRed {`},
  	}},
  	"green-group-for-agent-result": {"group-ci-and-results", "", "server", []runtimeMutation{
@@ -1019,10 +1021,10 @@ index c66c3ec81db737c37c7f6cd44a62c1dbd18e479e..1de3035def2d1430c6319a4834489800
  	dirs := make([]string, 0, len(roots))
  	for dir := range roots {
 diff --git a/packages/envoy/internal/cipher/proxy/field_cut_test.go b/packages/envoy/internal/cipher/proxy/field_cut_test.go
-index e205c709421c3822d9b789d67890d7c8957b970c..e4da905e1734a534707baf0af1817ecc31e3cc30 100644
+index 451f5c55f00b73478e24eda984409abd9c069be9..78b2b80e8aca45bf42865ba3cc3f95b1721ca70e 100644
 --- a/packages/envoy/internal/cipher/proxy/field_cut_test.go
 +++ b/packages/envoy/internal/cipher/proxy/field_cut_test.go
-@@ -277,7 +277,7 @@ func TestEveryLineOfTheAirlockCutsEachFieldTheCallerWrote(t *testing.T) {
+@@ -279,7 +279,7 @@ func TestEveryLineOfTheAirlockCutsEachFieldTheCallerWrote(t *testing.T) {
  				return response
  			}},
  		{name: "Go's HTTP server's error: a handler of the inner server that panics, whose stack the line keeps whole", message: netHTTPMessage, field: "error",
@@ -1071,10 +1073,10 @@ index 4442e9633aa045ff250faad3d8dfa9cb71163eb4..18b5d07f43ad81a309eb0995d1dea790
  	if overlay := os.Getenv("ENVOY_TEST_GO_OVERLAY"); overlay != "" {
  		args = append(args, "-overlay", overlay)
 diff --git a/packages/envoy/internal/contracts/generated.go b/packages/envoy/internal/contracts/generated.go
-index 3a88f66c824a96af51b86a622bdbae1774ff9697..a0a1580ce5683b49805c4adae9247a6b4520b46e 100644
+index bc6b45479abb961a24996f800708751fa0dcbf1f..680c74c4509caefb26e01d6735d52c3a8acfd356 100644
 --- a/packages/envoy/internal/contracts/generated.go
 +++ b/packages/envoy/internal/contracts/generated.go
-@@ -608,7 +608,7 @@ const DispatchWithheldEvent = "event.withheld"
+@@ -616,7 +616,7 @@ const DispatchWithheldEvent = "event.withheld"
  // which are cievidence's (Conclusion.Ended), so its table stays the one list of them.
  // CheckCICasesNotEnded are the cases where the job has not ended at the head, or its end could not
  // be read. Generated from CHECK_CI_CASES_ENDED and CHECK_CI_CASES_NOT_ENDED in packages/contracts,
@@ -1083,7 +1085,7 @@ index 3a88f66c824a96af51b86a622bdbae1774ff9697..a0a1580ce5683b49805c4adae9247a6b
  // a case is of.
  const CheckCICaseJobRecorded = "job_recorded"
  
-@@ -682,7 +682,7 @@ const GitHubSnippetValidityMSHeader = "X-Dispatch-Snippet-Validity-Ms"
+@@ -690,7 +690,7 @@ const GitHubSnippetValidityMSHeader = "X-Dispatch-Snippet-Validity-Ms"
  // counted as Unicode code points, the rating's reason holds. Generated from
  // LEGION_PLAN_RATING_LEAST, LEGION_PLAN_RATING_MOST and LEGION_PLAN_REASON_MAX in
  // packages/contracts, so Dispatch's record of the retro and the Legion daemon's completion route,
@@ -1092,7 +1094,7 @@ index 3a88f66c824a96af51b86a622bdbae1774ff9697..a0a1580ce5683b49805c4adae9247a6b
  // and the plugins' tools hold one scale.
  const PlanRatingLeast = 1
  const PlanRatingMost = 5
-@@ -703,7 +703,7 @@ const HandoffPhasePattern = "^[a-z][a-z0-9-]{0,31}$"
+@@ -711,7 +711,7 @@ const HandoffPhasePattern = "^[a-z][a-z0-9-]{0,31}$"
  // and the merge, which no plan names, at the place 0. The results of a run that ended. The codes of
  // the step write's refusals that no retry changes. Generated from STEP_KINDS, STEP_RESULTS and the
  // STEP_*_CODE constants in packages/contracts: Dispatch's store and route use them, and the Legion
@@ -1101,7 +1103,7 @@ index 3a88f66c824a96af51b86a622bdbae1774ff9697..a0a1580ce5683b49805c4adae9247a6b
  const (
  	StepKindStep       = "step"
  	StepKindRetro      = "retro"
-@@ -736,7 +736,7 @@ const (
+@@ -744,7 +744,7 @@ const (
  // whose plan is the plan of another issue (a writer that is not the daemon's session is refused
  // StepWriterCode). Generated from PLAN_INPUT_CODE and PLAN_OTHER_ISSUE_CODE in packages/contracts:
  // Dispatch's plan route answers them, and the Legion daemon reads them through
@@ -1110,7 +1112,7 @@ index 3a88f66c824a96af51b86a622bdbae1774ff9697..a0a1580ce5683b49805c4adae9247a6b
  const (
  	PlanInputCode      = "PLAN_INPUT"
  	PlanOtherIssueCode = "PLAN_OTHER_ISSUE"
-@@ -745,7 +745,7 @@ const (
+@@ -753,7 +753,7 @@ const (
  // StepAgentTextPattern is the form of the agent, the session and the model a step record names:
  // printable ASCII with no space, from 1 to 128 characters. Generated from STEP_AGENT_TEXT_PATTERN in
  // packages/contracts: Dispatch's step write refuses text outside it, and the Legion daemon, through
@@ -1119,7 +1121,7 @@ index 3a88f66c824a96af51b86a622bdbae1774ff9697..a0a1580ce5683b49805c4adae9247a6b
  const StepAgentTextPattern = "^[!-~]{1,128}$"
  
  // StepAgentTextRule says StepAgentTextPattern's rule in words, which Dispatch's refusal gives.
-@@ -754,7 +754,7 @@ const StepAgentTextRule = "printable ASCII with no space, from 1 to 128 characte
+@@ -762,7 +762,7 @@ const StepAgentTextRule = "printable ASCII with no space, from 1 to 128 characte
  
  // StepAnswersMax is the most models a step record's answers names, each with its count of calls.
  // Generated from STEP_ANSWERS_MAX in packages/contracts: Dispatch's step write refuses more, and the
@@ -1128,7 +1130,7 @@ index 3a88f66c824a96af51b86a622bdbae1774ff9697..a0a1580ce5683b49805c4adae9247a6b
  const StepAnswersMax = 16
  
  // StepTaskPattern is the form of the id of a task a step record names, which is also the id of a
-@@ -762,7 +762,7 @@ const StepAnswersMax = 16
+@@ -770,7 +770,7 @@ const StepAnswersMax = 16
  // a digit, at most StepTaskMax bytes. StepTaskRule says it in words, which the refusal of either
  // side gives. Generated from STEP_TASK_PATTERN, STEP_TASK_MAX and STEP_TASK_RULE_WORDS in
  // packages/contracts: Dispatch's step write and plan write refuse a task outside it, and the
@@ -1179,7 +1181,7 @@ index 804a1565c76f800feeac3dace8dac6894481ffca..c115733d8a55764a461bcaf948335e99
  
  func refusalFrames(stack string) []string {
 diff --git a/packages/envoy/internal/dispatch/cievents/repair_budget_test.go b/packages/envoy/internal/dispatch/cievents/repair_budget_test.go
-index d0c41fa0a26f093691aabe4519fc02efcb7984ac..48685b5e4e764c1aa965b5a4bb17c908100ddaee 100644
+index 8fe5f8b70c6c2c65970c775a2ceee14b00462365..78f199a371dfa9d8b41d120a87b5d8a8535d164e 100644
 --- a/packages/envoy/internal/dispatch/cievents/repair_budget_test.go
 +++ b/packages/envoy/internal/dispatch/cievents/repair_budget_test.go
 @@ -1,4 +1,4 @@
@@ -1254,7 +1256,7 @@ index e258e8d524fa5ed2ebffb3a5de5175b8941fbe80..7d799d60f5b8ec2ac7ee8586b7a32c9a
  
  type Row struct {
 diff --git a/packages/envoy/internal/dispatch/specform/counted_work_test.go b/packages/envoy/internal/dispatch/specform/counted_work_test.go
-index 530f9e79cf97f8f8288f0ae419e392884bdff025..0b436a08c32592a8a6c480f55318b852f4f4fe6f 100644
+index 543bc3b7c4dedd2eaf38bfb64dddebb6f4c2b020..0d7d6e521374565a82ade49828ebd32d13f529b4 100644
 --- a/packages/envoy/internal/dispatch/specform/counted_work_test.go
 +++ b/packages/envoy/internal/dispatch/specform/counted_work_test.go
 @@ -96,7 +96,7 @@ func countedPackages(t *testing.T) []string {
@@ -1267,7 +1269,7 @@ index 530f9e79cf97f8f8288f0ae419e392884bdff025..0b436a08c32592a8a6c480f55318b852
  	}
  	return packages
 diff --git a/packages/envoy/internal/dispatch/store/cmd/baseline/driver.go b/packages/envoy/internal/dispatch/store/cmd/baseline/driver.go
-index 66cf4d1f7338be9a0a7f530d53ebbb520a38af47..f9f47b6e2831cf2c864df589228c214e0e227d2b 100644
+index 80ce621bcb3398c4339636ab188ad0752369bb69..f5e8a04800a016458b16ffee55526d5105a39f4d 100644
 --- a/packages/envoy/internal/dispatch/store/cmd/baseline/driver.go
 +++ b/packages/envoy/internal/dispatch/store/cmd/baseline/driver.go
 @@ -32,6 +32,13 @@ var driverMain string
@@ -1303,7 +1305,7 @@ index 66cf4d1f7338be9a0a7f530d53ebbb520a38af47..f9f47b6e2831cf2c864df589228c214e
  	}
  	defer func() { _ = os.RemoveAll(src) }()
 diff --git a/packages/envoy/internal/dispatch/store/cmd/baseline/driver_fixture_test.go b/packages/envoy/internal/dispatch/store/cmd/baseline/driver_fixture_test.go
-index 0b31fa6dd464fc9658b1f684917c88ec106f7c2e..5b864d372075a5f1e28a6709d149963be4890f66 100644
+index 1e796efcc064e2fd6ef71cfc65fdfe880d13e156..1e91d17c211fba45a0a0abf2351aaa2e06b2b121 100644
 --- a/packages/envoy/internal/dispatch/store/cmd/baseline/driver_fixture_test.go
 +++ b/packages/envoy/internal/dispatch/store/cmd/baseline/driver_fixture_test.go
 @@ -27,6 +27,13 @@ func writeFixtureModuleNamed(repo string, firstText, exportEmbedded bool) error
@@ -1357,10 +1359,10 @@ index 2f287986d2e55f88b1feae1e0fa9341b067f2577..be8a09cd6093ec38f7d6828133bbbc97
  }
  
 diff --git a/packages/envoy/internal/dispatch/store/storetest/request_indexes_test.go b/packages/envoy/internal/dispatch/store/storetest/request_indexes_test.go
-index c0acd88b751c61be59cfa50446ea4ca347f84783..02ed7a88d9576079ef698242e17815d9d7dccf37 100644
+index e8832534c58f5205eed3f7ed6f24f6d5c953c0bb..157111fe98903cc0dff8e55d22d27cc7b2ea6e32 100644
 --- a/packages/envoy/internal/dispatch/store/storetest/request_indexes_test.go
 +++ b/packages/envoy/internal/dispatch/store/storetest/request_indexes_test.go
-@@ -1277,15 +1277,15 @@ func TestIsTestSenderClassifiesByFileAndTestPackage(t *testing.T) {
+@@ -1275,15 +1275,15 @@ func TestIsTestSenderClassifiesByFileAndTestPackage(t *testing.T) {
  		function, file string
  		want           bool
  	}{
@@ -2489,7 +2491,7 @@ index 4ebfec2ca00c727f63f8b74c226f458a24c50e75..cc0fb1f95988fd67a0f03d8e64eb01cf
  		name      string
  		f         fixture
 diff --git a/packages/envoy/internal/measurebounds/census/callers.go b/packages/envoy/internal/measurebounds/census/callers.go
-index cd21d6298495655787b0703d04726c404294151e..047001d6d0fc74f813b66f7780954d119d502bee 100644
+index 13a6f14a2426cc7936f0575a438836c2a45f2811..f8dd45d36b332da2d08e332c1b9918d0d5d6fb03 100644
 --- a/packages/envoy/internal/measurebounds/census/callers.go
 +++ b/packages/envoy/internal/measurebounds/census/callers.go
 @@ -9,7 +9,7 @@ import (
@@ -3156,7 +3158,7 @@ index 02811736635042348885b07e4705a76f557ec981..a41e7a0ae6ef3b207a20d0a32b24922b
  		t.Run(test.name, func(t *testing.T) {
  			if got := callerPackage(test.function, test.file); got != test.want {
 diff --git a/packages/envoy/staticcensus/staticcensus.go b/packages/envoy/staticcensus/staticcensus.go
-index 3b8dc4b999ce813aafb8c8867b5da51059198d8f..0c9bae7ea8194aaca7139d2c1496c967fa44393e 100644
+index e6b2838150e7670eeaaac3a916ebefb40b2e7d23..610494b4bd1bc25f237afdbef0cdea30d7761cc2 100644
 --- a/packages/envoy/staticcensus/staticcensus.go
 +++ b/packages/envoy/staticcensus/staticcensus.go
 @@ -2,8 +2,8 @@

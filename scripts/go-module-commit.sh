@@ -24,47 +24,48 @@ trap 'rm -rf -- "$work"' EXIT
 
 # Go refuses to download a module above 500 MiB, which it counts over the module's whole tree.
 packages_tree() {
-  local directory module prefix patterns=() tools=()
+  local directory patterns=() tools=() listed
   for directory in "$@"; do
     [[ -d $directory ]] || refuse "no directory ${directory}"
+    patterns+=("./${directory}")
   done
+  listed=$(git status --porcelain --untracked-files=no)
+  [[ -z $listed ]] || refuse "the checkout differs from its commit: ${listed}"
   export GOWORK=off GIT_INDEX_FILE="$work/index"
-  module=$(cd "$1" && go env GOMOD)
-  module=${module%/go.mod}
-  prefix=${module#"$root"}
-  prefix=${prefix#/}
-  prefix=${prefix:+$prefix/}
-  for directory in "$@"; do
-    [[ $directory == "$prefix"* ]] || refuse "${directory} is not in the module of $1"
-    patterns+=("./${directory#"$prefix"}")
-  done
 
-  (cd "$module" && go list -deps -f '{{if .Module}}{{if .Module.Main}}{{$directory := .Dir}}{{range .GoFiles}}{{$directory}}/{{.}}
-{{end}}{{range .CgoFiles}}{{$directory}}/{{.}}
-{{end}}{{range .IgnoredGoFiles}}{{$directory}}/{{.}}
-{{end}}{{range .SFiles}}{{$directory}}/{{.}}
-{{end}}{{range .EmbedFiles}}{{$directory}}/{{.}}
-{{end}}{{end}}{{end}}' "${patterns[@]}") |
-    awk -v root="$root/" 'NF && !/_test[.]go$/ { print substr($0, length(root) + 1) }' >"$work/files"
-  printf '%s\n' "${prefix}go.mod" "${prefix}go.sum" LICENSE >>"$work/files"
-  git ls-tree -r HEAD | awk -F'\t' 'NR == FNR { want[$0]; next } $2 in want' "$work/files" - |
-    git update-index --index-info
-  git diff --quiet || refuse "a file of the packages differs from the checked-out commit"
+  go list -deps -json=Dir,Module,GoFiles,CgoFiles,CFiles,CXXFiles,HFiles,SFiles,SysoFiles,EmbedFiles,IgnoredGoFiles,IgnoredOtherFiles \
+    "${patterns[@]}" >"$work/packages"
+  jq -r --arg root "$root/" '
+    select(.Module.Main) | (.Dir | ltrimstr($root)) as $directory |
+    ((.IgnoredGoFiles // []) | map(select(endswith("_test.go") | not)))[] | $directory + "/" + .' \
+    "$work/packages" >"$work/ignored"
+  # Go lists the files that a package embeds on this platform alone.
+  listed=$(xargs -r -d '\n' grep -l '^//go:embed ' -- /dev/null <"$work/ignored") || true
+  [[ -z $listed ]] || refuse "${listed//$'\n'/, } embeds files on another platform, which Go does not list here"
+  jq -r --arg root "$root/" '
+    select(.Module.Main) | (.Dir | ltrimstr($root)) as $directory |
+    ([.GoFiles, .CgoFiles, .CFiles, .CXXFiles, .HFiles, .SFiles, .SysoFiles, .EmbedFiles, .IgnoredOtherFiles] |
+      add // [])[] | $directory + "/" + .' "$work/packages" |
+    LC_ALL=C sort -u - "$work/ignored" <(printf '%s\n' go.mod go.sum LICENSE) >"$work/files"
+  git -c core.quotePath=false ls-tree -r HEAD |
+    awk -F'\t' 'NR == FNR { want[$0]; next } $2 in want' "$work/files" - | git update-index --index-info
+  git -c core.quotePath=false ls-files | LC_ALL=C sort >"$work/held"
+  listed=$(LC_ALL=C comm -23 "$work/files" "$work/held")
+  [[ -z $listed ]] || refuse "the packages build from ${listed//$'\n'/, }, which the checked-out commit does not hold"
 
   mkdir "$work/tree"
   git checkout-index --all --prefix="$work/tree/"
-  cd "$work/tree/$prefix"
+  cd "$work/tree"
   mapfile -t tools < <(go mod edit -json | jq -r '.Tool[]?.Path | "-droptool=" + .')
   ((${#tools[@]} == 0)) || go mod edit "${tools[@]}"
   go mod tidy
   go mod edit -json | jq -r '.Require[]? | .Path + " " + .Version' | sort >"$work/named"
-  cd "$module"
-  cut -d' ' -f1 "$work/named" | xargs -r go list -m -f '{{.Path}} {{.Version}}' | sort >"$work/selected"
   cd "$root"
+  cut -d' ' -f1 "$work/named" | xargs -r go list -m -f '{{.Path}} {{.Version}}' | sort >"$work/selected"
   if ! diff "$work/selected" "$work/named" >&2; then
     refuse "the packages' go.mod names another version (>) than the checked-out commit selects (<)"
   fi
-  git --work-tree="$work/tree" add --all --force -- "${prefix}."
+  git --work-tree="$work/tree" add --all --force -- .
   git write-tree
 }
 
@@ -75,7 +76,11 @@ make)
   shift 2
   source=$(git rev-parse HEAD)
   parent=$(git ls-remote origin "refs/heads/$branch" | cut -f1)
-  [[ -z $parent ]] || git fetch -q --no-tags origin "$branch"
+  if [[ -n $parent ]]; then
+    git fetch -q --no-tags origin "$branch"
+    [[ -n $(git log -1 --format='%(trailers:key=Source,valueonly)' "$parent") ]] ||
+      refuse "$branch of origin ends at ${parent}, which this script did not write"
+  fi
   tree=$(packages_tree "$@")
   commit=$(printf 'build: the Go packages of %s that another repository imports\n\nSource: %s\nPackages: %s\n' \
     "${source:0:12}" "$source" "$*" | git commit-tree "$tree" ${parent:+-p "$parent"})

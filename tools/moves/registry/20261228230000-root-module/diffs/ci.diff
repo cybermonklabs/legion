@@ -192,7 +192,7 @@ index 18965f616531a2cf87ca462ef5d407c4acb86e27..0f9dd3057e990cbfbd56da4898ec7f25
  gopath=$(GOTOOLCHAIN=local "$go" env GOPATH)
  [ "$resolved/bin/go" -ef "$go" ] || fail "$go env GOROOT is $resolved, whose bin/go is not $go"
 diff --git a/.github/ci-tools.yaml b/.github/ci-tools.yaml
-index c4f4b3c3ab07d573b5f293aa8ff3aabd381b1e31..9020c2cab439175174117435aa001035118a25b8 100644
+index c7a9abea6870ca09b95ccd8f01a2625cedcad9dc..8e5cb649a1780ac8de3a5c01ba230a67e03fc677 100644
 --- a/.github/ci-tools.yaml
 +++ b/.github/ci-tools.yaml
 @@ -649,7 +649,7 @@ tools:
@@ -205,10 +205,10 @@ index c4f4b3c3ab07d573b5f293aa8ff3aabd381b1e31..9020c2cab439175174117435aa001035
    # get.pulumi.com as well as GitHub.
    - name: pulumi-kubernetes
 diff --git a/.github/release-version-args.json b/.github/release-version-args.json
-index 0e36c3c44a17ded538637bbb1a08c0195086e8f3..41cab3c88baad17cb62451f904b30a5adc3a23bb 100644
+index 00f4dc9f1193115cbda07d595032b3f0bc467191..d2671a5fc4591aa98f3b349680a83effa8403108 100644
 --- a/.github/release-version-args.json
 +++ b/.github/release-version-args.json
-@@ -154,8 +154,6 @@
+@@ -191,8 +191,6 @@
        "packages/pi-shared/src/role-skills.json",
        "scripts/go-third-party-notices.sh",
        "scripts/assemble-third-party-notices.sh",
@@ -217,7 +217,7 @@ index 0e36c3c44a17ded538637bbb1a08c0195086e8f3..41cab3c88baad17cb62451f904b30a5a
        ".github/go-release-targets.json",
        ".codex-pin"
      ],
-@@ -258,16 +256,8 @@
+@@ -295,16 +293,8 @@
        "packages/envoy/tlsalert/",
        "packages/envoy/tlstimeout/",
        "packages/envoy/topology/",
@@ -236,7 +236,7 @@ index 0e36c3c44a17ded538637bbb1a08c0195086e8f3..41cab3c88baad17cb62451f904b30a5a
        "tools/moves/cmd/",
        "tools/moves/internal/",
        ":(exclude)tools/**/*_test.go",
-@@ -277,9 +267,7 @@
+@@ -314,9 +304,7 @@
        "scripts/go-third-party-notices.sh",
        "scripts/assemble-third-party-notices.sh",
        ".github/go-release-targets.json",
@@ -247,7 +247,7 @@ index 0e36c3c44a17ded538637bbb1a08c0195086e8f3..41cab3c88baad17cb62451f904b30a5a
      ]
    },
    "legion_envoy": {
-@@ -287,8 +275,6 @@
+@@ -324,8 +312,6 @@
      "patch_paths": [
        "scripts/third-party-notices.ts",
        "scripts/go-third-party-notices.sh",
@@ -256,7 +256,7 @@ index 0e36c3c44a17ded538637bbb1a08c0195086e8f3..41cab3c88baad17cb62451f904b30a5a
        "scripts/assemble-third-party-notices.sh",
        ".github/go-release-targets.json",
        ".github/agent-secrets-client-targets.json"
-@@ -296,11 +282,11 @@
+@@ -333,11 +319,11 @@
      "paths": [
        ":(exclude)packages/envoy/infra",
        "packages/envoy/",
@@ -271,7 +271,7 @@ index 0e36c3c44a17ded538637bbb1a08c0195086e8f3..41cab3c88baad17cb62451f904b30a5a
        ".github/go-release-targets.json",
        ".github/agent-secrets-client-targets.json"
 diff --git a/.github/scripts/ci-required.py b/.github/scripts/ci-required.py
-index 55955956e46368a249102cedb4cbab1b27ba6392..87dc90620495fb0328488f948a1b9cfbb863e444 100755
+index 7749a11a3b607716776cba5c72201ef04adffc6f..d91c07d4368a65422246a2f612d740d0c4e905d7 100755
 --- a/.github/scripts/ci-required.py
 +++ b/.github/scripts/ci-required.py
 @@ -31,7 +31,7 @@ VETS = {
@@ -306,7 +306,7 @@ index 55955956e46368a249102cedb4cbab1b27ba6392..87dc90620495fb0328488f948a1b9cfb
      *(':(glob)**/' + name for name in (
          '*MODULE.bazel', '*.bzl', 'gazelle*.patch', 'rules_go*.patch', 'default.pgo', 'go.mod', 'go.sum', '*.proto',
          '*.[chsSm]', '*.cc', '*.cpp', '*.cxx', '*.hh', '*.hpp', '*.hxx', '*.mm',
-@@ -120,12 +120,12 @@ DISPATCH_TEST_INPUTS = {
+@@ -122,12 +122,12 @@ DISPATCH_TEST_INPUTS = {
      'scripts/e2e/lib': {'harness_restart_test', 'hookless_reset_test'},
  }
  # Tests outside packages/dispatch that the graph also takes. legiond_test checks the modules that legiond links against
@@ -322,21 +322,42 @@ index 55955956e46368a249102cedb4cbab1b27ba6392..87dc90620495fb0328488f948a1b9cfb
  # Narrower rows for files that a repository rule reads, each of which otherwise selects every test of the graph. A key
  # is a package and a file of it, as changed_inputs gives it, and a value names the targets of the graph that take what
  # the rule reads from the file: a change of the file selects the tests that read one of them.
-@@ -183,7 +183,7 @@ MIGRATION = re.compile(DISPATCH + '/store/migrations/.+')
- MIGRATION_READERS = {ENVOY + '/cmd/dispatch': {'dispatch_previous_schema_test'}, CENSUS: {'source_guards_test'}}
- PATH_READERS = {API_DOCUMENT: API_DOCUMENT_READERS, MIGRATION: MIGRATION_READERS}
+@@ -165,6 +165,9 @@ AGENT_SESSION_LEAN = AGENT_SESSION + '/lean'
+ # it with the sha256 of its SQL, as store.Migrations gives it, without the lines that begin with --. The migrations
+ # package holds that SQL, and the store package changes the SQL of one and opens the store that the check reads, so a
+ # change to either runs the check before the merge.
++# The packages that held a go.mod of their own, and the root module's packages now: its files select their tests.
++ROOT_MODULE_PACKAGES = ('packages/atefake', 'packages/daemon', 'packages/daemon/stockgit', 'packages/envoy',
++                        'packages/envoy/alerts/check', 'packages/envoy/infra', 'scripts', 'tools')
+ STORE = 'packages/daemon/internal/store'
+ STORE_INPUTS = {STORE, STORE + '/migrations'}
+ STORE_CHECK = 'packages/daemon/cmd/legion-store-check'
+@@ -202,7 +205,7 @@ E2E_PROGRAM = re.compile(r'scripts/e2e/[^/]+\.ts')
+ E2E_PROGRAM_READERS = {'scripts/e2e/lib': TYPECHECK}
+ PATH_READERS = {API_DOCUMENT: API_DOCUMENT_READERS, MIGRATION: MIGRATION_READERS, E2E_PROGRAM: E2E_PROGRAM_READERS}
  # What the server's operations are declared in, and the versions of the modules that render them.
 -PATH_READERS[re.compile(ENVOY + r'/go\.mod|' + API + r'/.+(?<!_test)\.go')] = {
 +PATH_READERS[re.compile(r'go\.mod|' + API + r'/.+(?<!_test)\.go')] = {
      ENVOY + '/cmd/dispatch': API_DOCUMENT_READERS[ENVOY + '/cmd/dispatch']}
  REMOVED_ROUTE_READERS = {ENVOY + '/cmd/dispatch': {'dispatch_checkout_builds_test'}}
  MUTANTS = ':(glob)packages/envoy/**/testdata/mutants/*.patch'
-@@ -417,10 +417,10 @@ def changed_inputs(base, head, *, exclude_docs=False):
-                 script_tests.add('bun_test_semantic_line_breaks_guides')
+@@ -240,8 +243,7 @@ NAMED_LABELS = {f'//{package}:{name}' for package, names in (*RELATED_TESTS.item
+ ALWAYS_REQUIRED = {'//packages/envoy:edited_migrations', '//packages/envoy:squawk_migrations'}
+ BUILD_SERVICE_REQUIRED = {'//docs/site:typecheck', '//docs/site:build'}
+ GO_MOD_TIDY = '//bazel/go:check_go_mod_tidy'
+-GO_WORK_SUM = '//bazel/go:check_go_work_sum'
+-WORKSPACE_GUARDS = ('//bazel/go:check_go_modules_listed', '//bazel/go:check_go_pins', GO_WORK_SUM)
++MODULE_GUARDS = (GO_MOD_TIDY, '//bazel/go:check_go_nested_modules', '//bazel/go:check_go_pins')
+ 
+ KNOWN_FAILURES = {
+ }
+@@ -445,10 +447,11 @@ def changed_inputs(base, head, *, exclude_docs=False):
+             packages.add(SUBJECT_ORDER)
          if module := next((parent for parent in parents if parent in VETS), None):
              modules.add(module)
 -        if path in ('go.mod', 'go.sum') and root_module(paths):
 +        if path in ('go.mod', 'go.sum'):
++            packages.update(ROOT_MODULE_PACKAGES)
              modules.update(VETS)
              native.update(tree for tree in NATIVE_VETS if tree in paths and f'{tree}/go.mod' not in paths)
 -        if path == workspace_manifest(paths):
@@ -344,7 +365,7 @@ index 55955956e46368a249102cedb4cbab1b27ba6392..87dc90620495fb0328488f948a1b9cfb
              native.update(tree for tree, go in NATIVE_VETS.items() if go is None and f'{tree}/go.mod' in paths)
          tree = old_paths if status == 'D' else paths
          for parent in parents:
-@@ -447,16 +447,6 @@ def routes_removed(base, head):
+@@ -475,16 +478,6 @@ def routes_removed(base, head):
          not operations[old] <= operations[new] for old, new in edited)
  
  
@@ -361,7 +382,7 @@ index 55955956e46368a249102cedb4cbab1b27ba6392..87dc90620495fb0328488f948a1b9cfb
  def reads_dispatch_graph(changed, old_tree, dispatch_inputs):
      """Whether a required selection reads the comparison base's graph of the small tests of packages/dispatch: the
      change has an input of the graph and does not already select each package whose tests the graph serves."""
-@@ -560,9 +550,8 @@ def vet_status_pipe():
+@@ -601,9 +594,8 @@ def vet_status_pipe():
      return descriptor
  
  
@@ -373,7 +394,7 @@ index 55955956e46368a249102cedb4cbab1b27ba6392..87dc90620495fb0328488f948a1b9cfb
      for parent in PurePosixPath(path).parents[:-1]:
          tree = parent.as_posix()
          if (tree in VETS or tree in NATIVE_VETS or tree in ROOT_WITHOUT_VETS or parent.name == 'testdata'
-@@ -575,9 +564,9 @@ def is_go_file(path, mode):
+@@ -616,9 +608,9 @@ def is_go_file(path, mode):
      return path.endswith('.go') and mode not in ('040000', '160000')
  
  
@@ -386,7 +407,7 @@ index 55955956e46368a249102cedb4cbab1b27ba6392..87dc90620495fb0328488f948a1b9cfb
      if paths.get(manifest) not in ('100644', '100755'):
          sys.exit(f'Expected a regular tracked {manifest}, which names the Go of the native vets')
      text = Path(manifest).read_bytes().decode()  # Go ends a line at a newline alone
-@@ -591,19 +580,18 @@ def workspace_go(paths):
+@@ -632,19 +624,18 @@ def workspace_go(paths):
  def vet_native_modules(modules, paths, status_pipe):
      for module in sorted(modules):
          directory = Path(module)
@@ -412,7 +433,7 @@ index 55955956e46368a249102cedb4cbab1b27ba6392..87dc90620495fb0328488f948a1b9cfb
          for part in (*reversed(directory.parents), directory, manifest, manifest.with_name('go.sum')):
              if part.is_symlink():
                  sys.exit(f'Symlink in native vet path: {part}')
-@@ -612,7 +600,7 @@ def vet_native_modules(modules, paths, status_pipe):
+@@ -653,7 +644,7 @@ def vet_native_modules(modules, paths, status_pipe):
              continue
          if paths.get(str(manifest)) not in ('100644', '100755') or not manifest.is_file():
              sys.exit(f'Expected a regular tracked {manifest} for native vet')
@@ -421,46 +442,41 @@ index 55955956e46368a249102cedb4cbab1b27ba6392..87dc90620495fb0328488f948a1b9cfb
          env = dict(os.environ, GOWORK='off', GOENV='off', GOTOOLCHAIN=toolchain)
          for action in ('list', 'vet'):
              command = ['go', action, '-mod=readonly', './...']
-@@ -1313,15 +1301,6 @@ def check_kept(omitted, packages):
+@@ -736,7 +727,7 @@ def public_test(label):
+ 
+ 
+ # The selector asks for these tests, or looks for them in the graph, by this label alone.
+-EXACT_TESTS = {GAZELLE_TEST, CHANGELOG_TEST, NOTE_CHECK, GO_MOD_TIDY, *WORKSPACE_GUARDS, *GRAPH_TESTS,
++EXACT_TESTS = {GAZELLE_TEST, CHANGELOG_TEST, NOTE_CHECK, *MODULE_GUARDS, *GRAPH_TESTS,
+                *ALWAYS_REQUIRED, *BUILD_SERVICE_REQUIRED,
+                *(f'//{module}:{vet}' for module, vets in VETS.items() for vet in vets),
+                *(f'//{DISPATCH_WEB}:{name}' for names in DISPATCH_TEST_INPUTS.values() for name in names)}
+@@ -1357,10 +1348,9 @@ def check_kept(omitted, packages):
                   'request.')
  
  
--WORKSPACE_GUARDS = ('//bazel/go:check_go_modules_listed', '//bazel/go:check_go_pins', '//bazel/go:check_go_work_sum')
--
--
 -def workspace_changed(base, head):
--    return bool(git('diff', '--name-only', '--no-renames', '--ignore-submodules=none', '-z', base, head, '--',
++def module_files_changed(base, head):
+     return bool(git('diff', '--name-only', '--no-renames', '--ignore-submodules=none', '-z', base, head, '--',
 -                    'go.work', 'go.work.sum', ':(glob)**/go.mod', ':(glob)**/go.sum',
 -                    ':(glob)**/*Dockerfile'))
--
--
++                    ':(glob)**/go.mod', ':(glob)**/go.sum', ':(glob)**/*Dockerfile'))
+ 
+ 
  def macros_changed(base, head):
-     return bool(git('diff', '--name-only', '--no-renames', '--ignore-submodules=none', '-z', base, head, '--',
-                     ':(glob)**/*.bzl'))
-@@ -1395,6 +1374,9 @@ def mutants_changed(base, head, paths):
-     return not (changed.isdisjoint(files) and removed.isdisjoint(directories))
- 
- 
-+MODULE_GUARDS = ('//bazel/go:check_go_mod_tidy', '//bazel/go:check_go_nested_modules', '//bazel/go:check_go_pins')
-+
-+
- def select(base, head, mode='required'):
-     status_pipe = vet_status_pipe() if mode != 'medium' else None
-     (before, packages, modules, native, paths, old_tree, new_tree, entries, build_changed,
-@@ -1436,13 +1418,15 @@ def select(base, head, mode='required'):
+@@ -1479,13 +1469,14 @@ def select(base, head, mode='required'):
                         if label[2:].partition(':')[0] not in packages | whole}
          previous = base_tests(base, before | whole | (order & old_tree.keys()), compared, extra_tests,
                                triggered.keys())
 -    workspace_tests = ()
 +    module_tests = ()
      if mode != 'medium' and go_imports_changed(base, head):
--        workspace_tests = ('//bazel/go:check_go_mod_tidy' if root_module(paths) else '//bazel/go:check_go_work_sum',)
+-        workspace_tests = (GO_MOD_TIDY if root_module(paths) else GO_WORK_SUM,)
 -    if mode != 'medium' and workspace_changed(base, head):
--        workspace_tests = ('//bazel/go:check_go_mod_tidy',) if root_module(paths) else WORKSPACE_GUARDS
-+        module_tests = ('//bazel/go:check_go_mod_tidy',)
+-        workspace_tests = (GO_MOD_TIDY,) if root_module(paths) else WORKSPACE_GUARDS
++        module_tests = (GO_MOD_TIDY,)
 +    # A nested go.mod takes its tree out of the root module, so it can change what the root go.mod must name.
-+    if mode != 'medium' and git('diff', '--name-only', '--no-renames', '--ignore-submodules=none', '-z', base, head, '--',
-+           ':(glob)**/go.mod', ':(glob)**/go.sum', ':(glob)**/*Dockerfile'):
++    if mode != 'medium' and module_files_changed(base, head):
 +        module_tests = MODULE_GUARDS
      labels = query_labels(packages | whole | (order & new_tree.keys()), mode,
 -                          related=related | guarded | reached, extra_tests=extra_tests.union(workspace_tests))
@@ -527,7 +543,7 @@ index adbd33f1ef0a76094a36e14a40a417241ed84582..56a0e7416965d64dacd05f70cfcbf56c
          # A change to the files that name the rows selects every target by itself, so HEAD's do.
          names = ci_tools_step_rows(head)
 diff --git a/.github/scripts/ci-steps/select-affected-targets.sh b/.github/scripts/ci-steps/select-affected-targets.sh
-index 8279d256935d2dedc481ca5a89a7f052c778649a..e70326ca065e6f0c343ce5689650538eee54cfa8 100644
+index e99d05a49e2b784ea084d4eec0ffc07b73a23004..63f018a45826b769c53c6bcca70cdb8d762b54a3 100644
 --- a/.github/scripts/ci-steps/select-affected-targets.sh
 +++ b/.github/scripts/ci-steps/select-affected-targets.sh
 @@ -63,7 +63,7 @@ elif [[ -n "$shared" ]]; then
@@ -547,12 +563,12 @@ index 8279d256935d2dedc481ca5a89a7f052c778649a..e70326ca065e6f0c343ce5689650538e
 +    --partialGraphRebuildPattern go.mod,go.sum "$scratch/head.json"
    bazel-diff get-impacted-targets --startingHashes "$scratch/base.json" \
      --finalHashes "$scratch/head.json" --targetType Rule --output "$selected"
-   # Every test runs under .bazelrc's --run_under program, and no test's graph edge reaches
+   # A Go test with shards is the suite <test> beside <test>_shard_1. Each test in the suite affects it, and
 diff --git a/.github/scripts/ci_selector_guards_test.py b/.github/scripts/ci_selector_guards_test.py
-index b88871bf0366c9f080c10a5a32db4e69118532ba..9c2838fc8cbc0252cad4a5969f4c8f63b8565978 100644
+index b8d2ccb0eab474f840a58519dff7ad49519d7a49..dfe8c02f023d156990116ce3e64ce6951abb5fe9 100644
 --- a/.github/scripts/ci_selector_guards_test.py
 +++ b/.github/scripts/ci_selector_guards_test.py
-@@ -167,7 +167,7 @@ case "$*" in
+@@ -109,7 +109,7 @@ case "$*" in
                  pattern=${*#*'attr(size, "'}
                  pattern=${pattern%%'"'*}
                  if [ -n "${WORKSPACE_GUARD_SIZE:-}" ] && printf '%s\n' "$WORKSPACE_GUARD_SIZE" | grep -Eq "$pattern"; then
@@ -561,7 +577,7 @@ index b88871bf0366c9f080c10a5a32db4e69118532ba..9c2838fc8cbc0252cad4a5969f4c8f63
                          case "$*" in *"//bazel/go:$guard"*) printf '{"type":"RULE","rule":{"name":"//bazel/go:%s","ruleClass":"sh_test"}}\n' "$guard" ;; esac
                      done
                  fi
-@@ -444,13 +444,13 @@ class RequiredTest(RequiredFixture):
+@@ -386,13 +386,13 @@ class RequiredTest(RequiredFixture):
          self.write(path, source.replace('"bound"', '"example.com/bound"'))
          below = self.commit()
          self.git('checkout', '-q', '--detach', self.base)
@@ -577,7 +593,32 @@ index b88871bf0366c9f080c10a5a32db4e69118532ba..9c2838fc8cbc0252cad4a5969f4c8f63
              with self.subTest(check=check):
                  self.git('checkout', '-q', '--detach', head)
                  self.assertEqual(['//:gazelle_test', *check, '//packages/envoy/infra:go_vet_darwin',
-@@ -617,10 +617,10 @@ class RequiredTest(RequiredFixture):
+@@ -536,6 +536,24 @@ class RequiredTest(RequiredFixture):
+         self.comparison(rows)
+         self.assertEqual([check], self.select(head, rows).stdout.splitlines())
+ 
++    def test_a_change_of_the_root_modules_files_alone_selects_the_tests_of_each_package_that_was_a_module(self):
++        selector = runpy.run_path(str(SCRIPT))
++        packages = {*selector['ROOT_MODULE_PACKAGES']}
++        for package in packages:
++            self.write(package + '/BUILD.bazel')
++        self.base = self.commit()
++        for path, changed in (('README', {''}), ('go.sum', {'', *packages}), ('go.mod', {'', *packages})):
++            self.git('checkout', '-q', '--detach', self.base)
++            self.write(path)
++            head = self.commit()
++            with self.subTest(path=path), contextlib.chdir(self.root):
++                self.assertEqual(changed, selector['changed_inputs'](self.base, head)[1])
++        readers = {'//packages/envoy/checks/dead-code:deadcode_test', '//docs/site:broker_reference_test',
++                   '//docs/site:broker_refusals_test', '//packages/daemon/internal/dispatch:api_document_test'}
++        definitions = {label[2:].partition(':')[0]: '100644' for label in readers}
++        self.assertEqual(readers, selector['related_targets'](packages, definitions, set(), False))
++        self.assertTrue(selector['changes_envoy_module'](packages))
++
+     def test_a_change_of_dispatchs_document_or_of_the_daemon_selects_the_document_test(self):
+         related = runpy.run_path(str(SCRIPT))['related_targets']
+         client = 'packages/daemon/internal/dispatch'
+@@ -617,10 +635,10 @@ class RequiredTest(RequiredFixture):
          rendered = {'packages/envoy/cmd/dispatch': {'openapi_check', 'openapi_hooks_check'}}
          for path, expected in (
              (api + '/routes_release.go', True), (api + '/core/requestkit/body.go', True),
@@ -591,7 +632,7 @@ index b88871bf0366c9f080c10a5a32db4e69118532ba..9c2838fc8cbc0252cad4a5969f4c8f63
          ):
              with self.subTest(path=path):
                  self.assertEqual([rendered] * expected,
-@@ -1364,7 +1364,7 @@ class StoreCheckTest(RequiredFixture):
+@@ -894,7 +912,7 @@ class StoreCheckTest(RequiredFixture):
  class NativeVetTest(RequiredFixture):
      def setUp(self):
          super().setUp()
@@ -600,6 +641,28 @@ index b88871bf0366c9f080c10a5a32db4e69118532ba..9c2838fc8cbc0252cad4a5969f4c8f63
          self.base = self.commit()
  
      def test_a_directory_with_a_go_suffix_does_not_require_native_vet(self):
+diff --git a/.github/scripts/ci_selector_names_test.py b/.github/scripts/ci_selector_names_test.py
+index 741ef84849f33092e7d6f29a3881398e1a67c660..f038bdf5f1e000f05ad77b203b55c16232d731ed 100644
+--- a/.github/scripts/ci_selector_names_test.py
++++ b/.github/scripts/ci_selector_names_test.py
+@@ -88,7 +88,7 @@ class EveryChangeOfASplitTestsNames(unittest.TestCase):
+             'vet_status_pipe': None, 'census_inputs': None, 'census_wanted': False, 'routes_removed': False,
+             'mutants_changed': False, 'related_targets': {NAME} if named and not macro else set(), 'path_targets': set(),
+             'reads_dispatch_graph': False, 'macros_changed': macro, 'go_imports_changed': False,
+-            'workspace_changed': False, 'comparison_workspace': 'base', 'gazelle_changed': False,
++            'module_files_changed': False, 'comparison_workspace': 'base', 'gazelle_changed': False,
+             'vet_native_modules': None, 'build_service': False, 'quarantined': set(), 'check_kept': None,
+         }
+         tables = {'RELATED_TESTS': {'pkg': {'x_test'}}, 'NAMED_LABELS': {NAME}} if named else {}
+@@ -130,7 +130,7 @@ class EveryChangeOfASplitTestsNames(unittest.TestCase):
+ 
+     def test_a_test_that_the_selector_asks_for_by_one_name(self):
+         for label in (SELECTOR.GAZELLE_TEST, SELECTOR.CHANGELOG_TEST, SELECTOR.NOTE_CHECK, SELECTOR.LEGIOND_TEST,
+-                      SELECTOR.GO_MOD_TIDY, SELECTOR.GO_WORK_SUM, '//packages/envoy:go_vet_linux',
++                      *SELECTOR.MODULE_GUARDS, '//packages/envoy:go_vet_linux',
+                       '//packages/envoy:edited_migrations', '//docs/site:build',
+                       f'//{SELECTOR.DISPATCH_WEB}:route_budget_test'):
+             with self.subTest(label=label):
 diff --git a/.github/scripts/release-build-legion.sh b/.github/scripts/release-build-legion.sh
 index cebe3ed44801112d95722169346b2a0a693f59c8..c85352205aaff7aad46141766a7e31e69e5a3459 100755
 --- a/.github/scripts/release-build-legion.sh
@@ -819,10 +882,10 @@ index 0000000000000000000000000000000000000000..55b7e2494d2a0b3738f701f580c3e5da
 +
 +summary 'infra release paths'
 diff --git a/.github/scripts/release_workflows_test.py b/.github/scripts/release_workflows_test.py
-index 95f709a86e6af9937c6b18e42340a80605e36198..df294184151577d62231591a9fe0600fc159d769 100644
+index 06da7fa5486e43c2b11da77ae16e7a47dd35ef08..422876eef7a2bb8d46bc3070a4c673c9b1c6d45b 100644
 --- a/.github/scripts/release_workflows_test.py
 +++ b/.github/scripts/release_workflows_test.py
-@@ -623,7 +623,7 @@ case $program in
+@@ -637,7 +637,7 @@ case $program in
        exit
      fi
      if [[ $* == *TestIntakeImageInventory* ]]; then
@@ -831,7 +894,7 @@ index 95f709a86e6af9937c6b18e42340a80605e36198..df294184151577d62231591a9fe0600f
        [ -s "${*: -1}" ]
        event judge intake "$(<.fixture-revision)"
        [ "${FIXTURE_JUDGE_FAILURE:-}" != intake ]
-@@ -631,8 +631,6 @@ case $program in
+@@ -645,8 +645,6 @@ case $program in
      fi
      case " $* " in
        *' -deps '*) printf '%s/fixture-dependency/%s-%s\n' "$PWD" "$GOOS" "$GOARCH" ;;
@@ -840,7 +903,7 @@ index 95f709a86e6af9937c6b18e42340a80605e36198..df294184151577d62231591a9fe0600f
        *) exit 2 ;;
      esac ;;
    build.sh)
-@@ -700,8 +698,6 @@ class ReleaseFixtures:
+@@ -723,8 +721,6 @@ class ReleaseFixtures:
          for name in ("envoy-infra-targets.json", "go-release-targets.json", "release-version-args.json"):
              shutil.copy(SCRIPTS.parent / name, scripts.parent)
          (provider / "pins.json").write_text(json.dumps({"version": PROVIDER_VERSION}))
@@ -849,7 +912,7 @@ index 95f709a86e6af9937c6b18e42340a80605e36198..df294184151577d62231591a9fe0600f
          (self.seed / "repo/.omp-pin").write_text("omp@1.2.3\n")
          for path, package, family in (
              ("repo/packages/pi-envoy", "pi-envoy", "pi_envoy"),
-@@ -719,8 +715,8 @@ class ReleaseFixtures:
+@@ -747,8 +743,8 @@ class ReleaseFixtures:
          for path in (
              ".bazelversion", ".github/ci-tools.yaml", "bazel/images/postgres/BUILD.bazel", "packages/pi-envoy/source",
              "bazel/images/legion-dist/BUILD.bazel",
@@ -860,11 +923,37 @@ index 95f709a86e6af9937c6b18e42340a80605e36198..df294184151577d62231591a9fe0600f
              "packages/envoy/docker/Dockerfile", "packages/envoy/docker/merge-window.Dockerfile",
              "packages/envoy/docker/merge-proofs.Dockerfile",
              "packages/envoy/docker/intake-receiver.Dockerfile", "packages/envoy/docker/loadtest.Dockerfile",
+@@ -1255,7 +1251,7 @@ class WorkflowRun:
+             return True, {"stamp": "v1:fixture"}
+         elif "run" in step and (kind != "build" or re.search(
+             r"scripts/(release-(plan|build|smoke|resolve-version|check-daemon-rollback|rollback-target|\w+-\w+-(version|check-packed)|(pi-dispatch|cipher|dispatch-host)-manifest\.sh)|repo-paths|check-loadtest-image)"
+-            r"|aws-provider/(build\.sh|pins\.json)|worker\.oci\.tar|bazel/images/|LOADTEST_DOCKERFILE|TestIntakeImageInventory|cmd/dispatch-grant|\bgh\b", step["run"]
++            r"|aws-provider/(build\.sh|pins\.json)|worker\.oci\.tar|bazel/images/|LOADTEST_DOCKERFILE|TestIntakeImageInventory|cmd/dispatch-grant|file=go\.mod|\bgh\b", step["run"]
+         )) and key != "go":
+             values = {name: string(value) for name, value in (ctx["env"] | {
+                 name: rendered(value, ctx) for name, value in (step.get("env") or {}).items()
+@@ -2042,6 +2038,16 @@ def check_listener_smoke_source(workflows, work):
+                                      PATH=f"{commands}:{os.environ['PATH']}"))
+     assert result.stdout.splitlines() == [
+         selected, "test -stamp-of-the-selected-tree -tags smoke,testhooks -v -timeout 5m ./internal/smoke/"], result
++    [find] = [s for s in job["steps"] if s.get("id") == "module"]
++    [setup] = [s for s in job["steps"] if s.get("uses", "").startswith("actions/setup-go@")]
++    for name, module in (("root-module", "go.mod"), ("envoys-own-module", "packages/envoy/go.mod")):
++        source = work / name
++        (source / "packages/envoy").mkdir(parents=True)
++        (source / module).write_text("module fixture\n")
++        output = work / f"{name}.output"
++        subprocess.run(["bash", "-e", "-c", find["run"]], cwd=source, check=True, env=dict(os.environ, GITHUB_OUTPUT=str(output)))
++        outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
++        assert rendered(setup["with"]["go-version-file"], {"steps": {"module": {"outputs": outputs}}}) == module, outputs
+ 
+ 
+ class ReleaseWorkflowTestCase(unittest.TestCase):
 diff --git a/.github/workflows/ci.yaml b/.github/workflows/ci.yaml
-index baaea2d54ca9110b391d686a2920be3884faefda..68e85c2be05bcc12d002a2fe9390989dbb5a0345 100644
+index 9547912f078fb4376e74ee145f008036c8cd015b..d84313dea8f179ee3f986eccb5f6adecc02b231e 100644
 --- a/.github/workflows/ci.yaml
 +++ b/.github/workflows/ci.yaml
-@@ -411,7 +411,7 @@ jobs:
+@@ -457,7 +457,7 @@ jobs:
            fi
            [[ -x "$target_bazel" && -x "$binary" ]]
            printf 'BAZEL=%s\nLEGION_TARGET_BAZEL=%s\n' "$binary" "$target_bazel" >> "$GITHUB_ENV"
@@ -874,10 +963,10 @@ index baaea2d54ca9110b391d686a2920be3884faefda..68e85c2be05bcc12d002a2fe9390989d
            if [[ "$head_go" != "$target_go" ]]; then
              printf 'LEGION_BUILD_GO_VERSION=%s\n' "$head_go" >> "$GITHUB_ENV"
 diff --git a/.github/workflows/dispatch-grant-backfill.yaml b/.github/workflows/dispatch-grant-backfill.yaml
-index 54a2f6a5d8253948696effc3477d398c2f17c609..d4359ad15bdb0b1cdbfa26e7cf3df8bda8b9d7e4 100644
+index 7c8f5cfc3e9c9225b65efe3af4f4f4a27dc7fdad..45b8a3e0624b4377a3e7a8024e0ef9820e73be85 100644
 --- a/.github/workflows/dispatch-grant-backfill.yaml
 +++ b/.github/workflows/dispatch-grant-backfill.yaml
-@@ -141,7 +141,7 @@ jobs:
+@@ -153,7 +153,7 @@ jobs:
        - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
          if: steps.list.outputs.count != '0'
          with:
@@ -886,7 +975,7 @@ index 54a2f6a5d8253948696effc3477d398c2f17c609..d4359ad15bdb0b1cdbfa26e7cf3df8bd
            go-download-base-url: https://go.dev/dl
            token: ''
            # No module cache: each release's go.sum would save an entry of its own that nothing
-@@ -313,7 +313,7 @@ jobs:
+@@ -331,7 +331,7 @@ jobs:
        - uses: ./.github/actions/install-changie
        - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
          with:
@@ -896,7 +985,7 @@ index 54a2f6a5d8253948696effc3477d398c2f17c609..d4359ad15bdb0b1cdbfa26e7cf3df8bd
            token: ''
            cache: false
 diff --git a/.github/workflows/hub-file-restart-kind.yaml b/.github/workflows/hub-file-restart-kind.yaml
-index 8d4eb41989e64a17355514a2b3d3869b679ad622..cf315de4733f3e4a1555c34203ecd6f9e8e1bfbf 100644
+index 098df2c5a3105a3e47ff0957a2eca05404c53738..ae6fe5e2dfdac980719cdbd477d47218990cd526 100644
 --- a/.github/workflows/hub-file-restart-kind.yaml
 +++ b/.github/workflows/hub-file-restart-kind.yaml
 @@ -8,6 +8,7 @@ on:
@@ -916,10 +1005,10 @@ index 8d4eb41989e64a17355514a2b3d3869b679ad622..cf315de4733f3e4a1555c34203ecd6f9
        - packages/envoy/infra/internal/natschart/**
        - scripts/e2e/hub-file-restart-kind.sh
 diff --git a/.github/workflows/main-cache.yaml b/.github/workflows/main-cache.yaml
-index bc1806e04ba2b8f0648164b720679fcf91fcbe47..366f3bb6a1073570f9b08c51b060feb24c1f04e9 100644
+index 954f7c764b1979ac0f320f13fea763b631879fe5..9da1d68b565e0ea38751cf06dbe9b4e1fde46f0b 100644
 --- a/.github/workflows/main-cache.yaml
 +++ b/.github/workflows/main-cache.yaml
-@@ -282,7 +282,7 @@ jobs:
+@@ -279,7 +279,7 @@ jobs:
            fi
            [[ -x "$target_bazel" && -x "$binary" ]]
            printf 'BAZEL=%s\nLEGION_TARGET_BAZEL=%s\n' "$binary" "$target_bazel" >> "$GITHUB_ENV"
@@ -929,19 +1018,27 @@ index bc1806e04ba2b8f0648164b720679fcf91fcbe47..366f3bb6a1073570f9b08c51b060feb2
            if [[ "$head_go" != "$target_go" ]]; then
              printf 'LEGION_BUILD_GO_VERSION=%s\n' "$head_go" >> "$GITHUB_ENV"
 diff --git a/.github/workflows/release-envoy-image.yaml b/.github/workflows/release-envoy-image.yaml
-index 221065cae661c4a52e99fa536d60407b96624feb..62784a4210a4de1f4f6c002eefba8d866e1e0a24 100644
+index 221065cae661c4a52e99fa536d60407b96624feb..975d384da12b7b0b742f4a478820ea07f7ad2676 100644
 --- a/.github/workflows/release-envoy-image.yaml
 +++ b/.github/workflows/release-envoy-image.yaml
-@@ -59,7 +59,7 @@ jobs:
+@@ -57,9 +57,15 @@ jobs:
+           driver-opts: |
+             provenance-add-gha=false
              image=docker.io/moby/buildkit@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
++      - name: Find the module file of the commit
++        id: module
++        run: |
++          file=go.mod
++          [[ -f $file ]] || file=packages/envoy/go.mod
++          echo "file=$file" >> "$GITHUB_OUTPUT"
        - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
          with:
 -          go-version-file: packages/envoy/go.mod
-+          go-version-file: go.mod
++          go-version-file: ${{ steps.module.outputs.file }}
            go-download-base-url: https://go.dev/dl
            token: ''
            cache: false
-@@ -81,9 +81,11 @@ jobs:
+@@ -81,9 +87,11 @@ jobs:
            GOARCH: ${{ matrix.arch }}
          run: |
            mkdir -p out
@@ -954,7 +1051,7 @@ index 221065cae661c4a52e99fa536d60407b96624feb..62784a4210a4de1f4f6c002eefba8d86
            ../../scripts/go-third-party-notices.sh out/THIRD_PARTY_NOTICES ./cmd/listener
            tar czf "legion-envoy-$GOARCH.tar.gz" -C out envoy-listener THIRD_PARTY_NOTICES
          working-directory: packages/envoy
-@@ -102,7 +104,7 @@ jobs:
+@@ -102,7 +110,7 @@ jobs:
            CGO_ENABLED: "0"
          run: |
            mkdir -p out/merge-bot-check
@@ -964,28 +1061,19 @@ index 221065cae661c4a52e99fa536d60407b96624feb..62784a4210a4de1f4f6c002eefba8d86
            go version -m out/merge-bot-check/merge-bot-check | grep -F -- "buildversion.commit=$SHA" >/dev/null
            for command in failed-targets executed-inputs; do
 diff --git a/.github/workflows/release.yaml b/.github/workflows/release.yaml
-index 0654b496a5d297b8baf0d1bcf573ee993e80ff0d..cf0db86fcbe0de172687c042dded524feb2e2d82 100644
+index 94bd39374d9a084c9d6e107192093a2c8ad1d447..8f7afe6df886426c5a8bf557f69d315273360a23 100644
 --- a/.github/workflows/release.yaml
 +++ b/.github/workflows/release.yaml
-@@ -121,7 +121,7 @@ jobs:
-         run: .github/scripts/release-rollback-target.sh legion-v .rollback-source "$ROLLBACK_TARGET"
-       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+@@ -122,7 +122,7 @@ jobs:
+       - &daemon_go_setup
+         uses: &setup_go_action actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
          with:
 -          go-version-file: packages/daemon/go.mod
 +          go-version-file: go.mod
            go-download-base-url: https://go.dev/dl
            token: ''
            cache: false
-@@ -160,7 +160,7 @@ jobs:
-           persist-credentials: false
-       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-         with:
--          go-version-file: packages/daemon/go.mod
-+          go-version-file: go.mod
-           go-download-base-url: https://go.dev/dl
-           token: ''
-           cache: false
-@@ -847,13 +847,13 @@ jobs:
+@@ -945,13 +945,13 @@ jobs:
            sparse-checkout: |
              /.github/ci-tools.yaml
              /.github/scripts/ci-tools.sh
@@ -995,34 +1083,25 @@ index 0654b496a5d297b8baf0d1bcf573ee993e80ff0d..cf0db86fcbe0de172687c042dded524f
 +            /go.sum
              /packages/envoy/intake_inventory_test.go
              /packages/envoy/internal/testimage/
-       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+       - uses: *setup_go_action
          with:
 -          go-version-file: .release-workflow/packages/envoy/go.mod
 +          go-version-file: .release-workflow/go.mod
            go-download-base-url: https://go.dev/dl
            token: ''
            cache: false
-@@ -906,7 +906,7 @@ jobs:
+@@ -1001,7 +1001,7 @@ jobs:
            persist-credentials: false
-       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+       - uses: *setup_go_action
          with:
 -          go-version-file: packages/envoy/go.mod
 +          go-version-file: go.mod
            go-download-base-url: https://go.dev/dl
            token: ''
            cache: false
-@@ -960,7 +960,7 @@ jobs:
-           printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
-       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-         with:
--          go-version-file: packages/envoy/infra/go.mod
-+          go-version-file: go.mod
-           go-download-base-url: https://go.dev/dl
-           token: ''
-           cache: false
-@@ -994,7 +994,7 @@ jobs:
-           persist-credentials: false
-       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+@@ -1055,7 +1055,7 @@ jobs:
+       - &infra_go_setup
+         uses: *setup_go_action
          with:
 -          go-version-file: packages/envoy/infra/go.mod
 +          go-version-file: go.mod

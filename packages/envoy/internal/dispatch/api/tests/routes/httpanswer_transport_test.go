@@ -17,8 +17,10 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core/requestkit"
 
+	"github.com/cybermonklabs/legion/packages/envoy/dispatchwire"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/apirefusal"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/httpanswer"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/logtest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/metrics"
@@ -67,7 +69,7 @@ func TestHTTPAnswerRecoverySeesBufferedTransportCommitment(t *testing.T) {
 				}
 				body, err := io.ReadAll(response.Body)
 				_ = response.Body.Close()
-				if err != nil || response.StatusCode != 500 || string(body) != "{\"code\":\"INTERNAL\",\"error\":\"internal server error\"}\n" {
+				if err != nil || response.StatusCode != 500 || response.Header.Get("Content-Type") != apirefusal.ProblemContentType || string(body) != `{"type":"`+dispatchwire.ProblemTypeBase+`#internal","title":"Internal Server Error","status":500,"detail":"internal server error","code":"INTERNAL","error":"internal server error"}`+"\n" {
 					t.Fatalf("buffered panic = %d %q %v", response.StatusCode, body, err)
 				}
 				if response.Header.Get("Content-Encoding") != "" || response.Header.Get("ETag") != "" {

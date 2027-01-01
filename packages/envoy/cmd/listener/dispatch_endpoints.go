@@ -16,6 +16,7 @@ import (
 
 	"github.com/cybermonklabs/legion/packages/envoy/clock"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/logging"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/metrics"
 	"github.com/cybermonklabs/legion/packages/envoy/listenerwire"
@@ -45,9 +46,7 @@ const (
 	dispatchEndpointSecondsMetric  = "envoy_dispatch_endpoint_duration_seconds"
 )
 
-// dispatchEndpointsInFlight has room for two broadcasts beside the other requests. A broadcast asks for each of
-// its recipients at once (contracts.MaxBroadcastRecipients), and one answer that says busy fails all of it.
-const dispatchEndpointsInFlight = 256
+const dispatchEndpointsInFlight = 2*contracts.MaxBroadcastRecipients + 56
 
 const dispatchEndpointsRenewInterval = 5 * time.Second
 

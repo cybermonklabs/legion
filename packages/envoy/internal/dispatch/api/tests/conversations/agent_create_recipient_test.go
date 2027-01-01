@@ -94,7 +94,7 @@ func TestAgentCreateAskRejectsUnknownPersonWithoutWriting(t *testing.T) {
 	response := apitest.AgentRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
 		"question": "Who?", "asked_of": "unknown@example.com", "actor": apitest.SessionActor(),
 	}, "agent-token")
-	apitest.ExpectRefusal(t, "unknown recipient", response, http.StatusBadRequest, "ASSIGNEE_NOT_ALLOWED")
+	apitest.RequireRefused(t, response, http.StatusBadRequest, "ASSIGNEE_NOT_ALLOWED")
 	var count int
 	if err := database.Pool.QueryRow(context.Background(), `select count(*) from asks where issue_key=$1`, issue.Key).Scan(&count); err != nil || count != 0 {
 		t.Fatalf("asks after refusal: count=%d err=%v", count, err)
@@ -151,7 +151,7 @@ func TestUnassignedAndExplicitAssigneeAreRejected(t *testing.T) {
 	response := apitest.AgentRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
 		"project": "CORE", "title": "Conflicting assignment", "unassigned": true, "assignee": "bob", "actor": apitest.SessionActor(),
 	}, "agent-token")
-	apitest.ExpectRefusal(t, "unassigned with assignee", response, http.StatusBadRequest, "INVALID_ISSUE")
+	apitest.RequireRefused(t, response, http.StatusBadRequest, "INVALID_ISSUE")
 	var count int
 	if err := database.Pool.QueryRow(context.Background(), `select count(*) from issues where project_key='CORE'`).Scan(&count); err != nil || count != 0 {
 		t.Fatalf("issues after refusal: count=%d err=%v", count, err)
@@ -189,7 +189,7 @@ func TestUnassignedConflictIsRefusedForAnExistingExternalIssue(t *testing.T) {
 	key := apitest.DecodeBody[apitest.AssigneeIssue](t, first).Key
 	base["unassigned"], base["assignee"] = true, "bob@example.com"
 	conflict := apitest.AgentRequest(t, handler, http.MethodPost, "/api/v1/issues", base, "agent-token")
-	apitest.ExpectRefusal(t, "conflicting re-import", conflict, http.StatusBadRequest, "INVALID_ISSUE")
+	apitest.RequireRefused(t, conflict, http.StatusBadRequest, "INVALID_ISSUE")
 	base["assignee"] = nil
 	unchanged := apitest.AgentRequest(t, handler, http.MethodPost, "/api/v1/issues", base, "agent-token")
 	if unchanged.Code != http.StatusOK || apitest.DecodeBody[apitest.AssigneeIssue](t, unchanged).Key != key {
