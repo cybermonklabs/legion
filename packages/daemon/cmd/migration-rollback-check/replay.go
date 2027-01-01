@@ -213,14 +213,7 @@ func replayMigrations(out io.Writer, previous, release, candidate string, pendin
 	if err := errors.Join(err, checks.Close()); err != nil {
 		return fmt.Errorf("write index checks for rollback replay: %w", err)
 	}
-	previousTree := filepath.Join(base, "previous")
-	if err := os.Mkdir(previousTree, 0o700); err != nil {
-		return err
-	}
-	if err := extractTree(previous, previousTree); err != nil {
-		return err
-	}
-	overlay, err := prepareReplayOverlay(base, previousTree)
+	tree, overlay, err := prepareReplayPrevious(base, previous)
 	if err != nil {
 		return err
 	}
@@ -228,7 +221,6 @@ func replayMigrations(out io.Writer, previous, release, candidate string, pendin
 	if err != nil {
 		return err
 	}
-	tree := filepath.Join(previousTree, daemon)
 	build := []string{"test", "-c", "-o", base, "-overlay", overlay}
 	for _, pkg := range replayPackages {
 		build = append(build, "./"+strings.TrimPrefix(pkg, replayModule))
@@ -242,6 +234,27 @@ func replayMigrations(out io.Writer, previous, release, candidate string, pendin
 
 	// Some previous-release tests observe sessions across the shared PostgreSQL server.
 	return replaySchemas(out, release, tree, base, binary, migrationsDir, pending, added)
+}
+
+// prepareReplayPrevious prepares below base what the replay needs before it compiles the previous
+// release's tests: their tree, extracted from the commit previous; the overlay that the replay compiles
+// them with; and the change base of their store migrations. It returns the daemon directory of the tree
+// and the path of the overlay.
+func prepareReplayPrevious(base, previous string) (tree, overlay string, err error) {
+	previousTree := filepath.Join(base, "previous")
+	if err := os.Mkdir(previousTree, 0o700); err != nil {
+		return "", "", err
+	}
+	if err := extractTree(previous, previousTree); err != nil {
+		return "", "", err
+	}
+	if overlay, err = prepareReplayOverlay(base, previousTree); err != nil {
+		return "", "", err
+	}
+	if err := writeReplayMigrationBase(base, previous); err != nil {
+		return "", "", err
+	}
+	return filepath.Join(previousTree, daemon), overlay, nil
 }
 
 // replaySchemas runs the previous daemon's test binaries in buildDir on the untouched schema, then on
@@ -378,7 +391,8 @@ func runReplayPackage(out io.Writer, tree, buildDir, binary, migrationsDir, pkg 
 		"-test.v=test2json", "-test.paniconexit0", "-test.timeout="+timeout.String(), "-test.count=1", "-test.skip", pattern)
 	test.Dir = filepath.Join(tree, strings.TrimPrefix(pkg, replayModule))
 	test.Env = append(test.Environ(), "LEGION_ROLLBACK_APPLIER="+binary, "LEGION_ROLLBACK_MIGRATIONS="+migrationsDir,
-		"LEGION_ROLLBACK_EXPECTED="+strconv.Itoa(pending), replayDatabases+"="+databases.Name())
+		"LEGION_ROLLBACK_EXPECTED="+strconv.Itoa(pending), replayDatabases+"="+databases.Name(),
+		"RUNFILES_DIR="+filepath.Join(buildDir, replayRunfiles), "DAEMON_MIGRATION_BASE_STATE="+replayMigrationBase)
 	test.WaitDelay = waitDelay
 	var raw bytes.Buffer
 	test.Stdout, test.Stderr = &raw, &raw
@@ -464,6 +478,38 @@ func extractTree(ref, destination string, paths ...string) error {
 	extract.Stderr = os.Stderr
 	if err := extract.Run(); err != nil {
 		return fmt.Errorf("extract daemon source %s: %w", ref, err)
+	}
+	return nil
+}
+
+// replayRunfiles is the directory of the replay's build directory that stands for the runfiles that
+// Bazel gives the previous release's tests, and replayMigrationBase is the path in it of the state
+// file of the store migrations' change base, which the tests read through RUNFILES_DIR and
+// DAEMON_MIGRATION_BASE_STATE (migrationtest.LoadBase).
+const replayRunfiles = "runfiles"
+const replayMigrationBase = "daemon_migrations_base/state"
+
+// writeReplayMigrationBase writes below base the two files that migrationtest.LoadBase reads for the
+// previous release's tests, as the repository @daemon_migrations_base holds them for a Bazel test
+// (bazel/change_base.bzl): the state file, which says base, and files.tar beside it, which holds the
+// store migrations of the commit previous at their paths in the tree. previous is the commit that the
+// check was given as the previous release; for a release, it is a commit that main holds. The replay
+// builds the tests outside Bazel, which gives them no runfiles, so runReplayPackage points
+// RUNFILES_DIR at the runfiles directory below base and DAEMON_MIGRATION_BASE_STATE at the state file
+// in it. Without the two variables, LoadBase skips its test, and fails it where GITHUB_ACTIONS is
+// true; with the variables and without the files, it fails it.
+func writeReplayMigrationBase(base, previous string) error {
+	state := filepath.Join(base, replayRunfiles, filepath.FromSlash(replayMigrationBase))
+	if err := os.MkdirAll(filepath.Dir(state), 0o700); err != nil {
+		return err
+	}
+	if err := os.WriteFile(state, []byte("base\n"), 0o600); err != nil {
+		return err
+	}
+	archive := exec.Command("git", "archive", "--format=tar", "-o", filepath.Join(filepath.Dir(state), "files.tar"), previous, daemon+"/internal/store/migrations/")
+	archive.Stderr = os.Stderr
+	if err := archive.Run(); err != nil {
+		return fmt.Errorf("archive the store migrations of previous release %s as the change base of its tests: %w", previous, err)
 	}
 	return nil
 }
