@@ -531,12 +531,12 @@ func SyncTaskPlan(ctx context.Context, tx pgx.Tx, issue string, previous, select
 		from unnest($2::text[], $3::text[], $4::text[], $5::boolean[]) t(key, slug, defect, merges)
 		on conflict (issue_key, task_key) do update
 		set task_id = excluded.task_id, fixes_defect = excluded.fixes_defect, merges = excluded.merges,
-		    cancelled = false, cancel_reason = null,
+		    cancelled = false,
 		    attempt = case when slot.cancelled then null else slot.attempt end,
 		    result_attempt = case when slot.cancelled then null else slot.result_attempt end,
 		    closed_at = case when slot.cancelled then null else slot.closed_at end,
 		    release_id = case when slot.cancelled then null else slot.release_id end
-		where slot.cancelled or slot.cancel_reason is not null or slot.task_id <> excluded.task_id
+		where slot.cancelled or slot.task_id <> excluded.task_id
 			or slot.fixes_defect is distinct from excluded.fixes_defect or slot.merges is distinct from excluded.merges
 	`, issue, keys, slugs, defects, merges)
 	if err != nil {
@@ -679,10 +679,6 @@ func TaskReadinessChanged(ctx context.Context, tx pgx.Tx, plan *Plan, changed []
 			duty.role = generatedMerger
 			keys = append(keys, duty.key())
 			duty.role = generatedRetro
-			keys = append(keys, duty.key())
-		}
-		if affected[source.ID] {
-			duty.role = generatedProduction
 			keys = append(keys, duty.key())
 		}
 	}

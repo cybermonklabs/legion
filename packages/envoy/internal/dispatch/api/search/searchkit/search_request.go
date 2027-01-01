@@ -41,6 +41,7 @@ type SearchParameters struct {
 	WaitForMeaning bool        `json:"-" dispatch:"private"`
 	Trees          bool        `json:"-" dispatch:"private"`
 	VectorArms     bool        `json:"-" dispatch:"private"`
+	RerankAsked    bool        `json:"-" dispatch:"private"`
 	Display        bool        `json:"-" dispatch:"private"`
 	ownKeys        []string
 	stopWordsOnly  bool
@@ -49,6 +50,7 @@ type SearchParameters struct {
 	Versions       *store.TextVersions `json:"-" dispatch:"private"`
 	missingIndexes store.SearchIndexSet
 	builtin        bool
+	rerank         bool
 	lists          core.SearchKeywordLists
 	wideRows       int
 	Who            model.Actor  `json:"-" dispatch:"private"`
@@ -150,7 +152,7 @@ func ReadSearchQuery(q string) searchReading {
 		switch {
 		case strings.EqualFold(term, "or"):
 			dashes = 0
-		case !searchHasWordRune(term):
+		case !text.HasWordRune(term):
 			dashes += strings.Count(term, "-")
 		default:
 			word := strings.TrimLeft(term, "-")
@@ -176,7 +178,7 @@ func ReadSearchQuery(q string) searchReading {
 			body, rest, _ = strings.Cut(rest[end+1:], `"`)
 			if dashes%2 == 0 {
 				for _, piece := range strings.FieldsFunc(body, isBreak) {
-					if piece = strings.Trim(piece, "-"); searchHasWordRune(piece) {
+					if piece = strings.Trim(piece, "-"); text.HasWordRune(piece) {
 						reading.words = append(reading.words, piece)
 					}
 				}
@@ -185,10 +187,6 @@ func ReadSearchQuery(q string) searchReading {
 		}
 	}
 	return reading
-}
-
-func searchHasWordRune(value string) bool {
-	return strings.ContainsFunc(value, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) })
 }
 
 func (r searchReading) FirstTerm() string {
@@ -210,18 +208,8 @@ func searchKeyForms(q string) (keys []string, number int) {
 
 func searchKeysIn(words []string) []string {
 	var keys []string
-	continues := func(r rune) bool {
-		return unicode.IsLetter(r) || unicode.IsDigit(r) || unicode.IsMark(r) || unicode.Is(unicode.Pc, r)
-	}
 	for _, word := range words {
-		for _, at := range text.WrittenIssueKeysIn(word) {
-			before, _ := utf8.DecodeLastRuneInString(word[:at.Start])
-			rest := word[at.End:]
-			after, _ := utf8.DecodeRuneInString(rest)
-			version := len(rest) > 1 && rest[0] == '.' && rest[1] >= '0' && rest[1] <= '9'
-			if at.Start > 0 && continues(before) || rest != "" && continues(after) || version || at.Key == "" {
-				continue
-			}
+		for _, at := range searchKeyMatches(word) {
 			if slices.Contains(keys, at.Key) {
 				continue
 			}
@@ -231,6 +219,56 @@ func searchKeysIn(words []string) []string {
 		}
 	}
 	return keys
+}
+
+func searchKeyMatches(word string) []text.WrittenKeyAt {
+	var matches []text.WrittenKeyAt
+	continues := func(r rune) bool {
+		return unicode.IsLetter(r) || unicode.IsDigit(r) || unicode.IsMark(r) || unicode.Is(unicode.Pc, r)
+	}
+	for _, at := range text.WrittenIssueKeysIn(word) {
+		before, _ := utf8.DecodeLastRuneInString(word[:at.Start])
+		rest := word[at.End:]
+		after, _ := utf8.DecodeRuneInString(rest)
+		version := len(rest) > 1 && rest[0] == '.' && rest[1] >= '0' && rest[1] <= '9'
+		if at.Start > 0 && continues(before) || rest != "" && continues(after) || version || at.Key == "" {
+			continue
+		}
+		matches = append(matches, at)
+	}
+	return matches
+}
+
+func searchKeyProjectsAlone(q string) []string {
+	var projects []string
+	for _, word := range strings.Fields(q) {
+		last := 0
+		for _, at := range searchKeyMatches(word) {
+			if text.HasWordRune(word[last:at.Start]) {
+				return nil
+			}
+			if project := at.Key[:strings.LastIndex(at.Key, "-")]; !slices.Contains(projects, project) {
+				projects = append(projects, project)
+			}
+			last = at.End
+		}
+		if text.HasWordRune(word[last:]) {
+			return nil
+		}
+	}
+	return projects
+}
+
+func searchKeyCredential(ctx context.Context) []byte {
+	lazy, ok := ctx.Value(core.RequestViewerKey{}).(*core.LazyViewer)
+	if !ok {
+		return nil
+	}
+	credential, err := access.CredentialArgument(lazy.Caller)
+	if err != nil {
+		return nil
+	}
+	return credential
 }
 
 func searchOwnIssueKeys(ctx context.Context, q store.Queryer, text, scope string, viewer model.Viewer) ([]string, error) {

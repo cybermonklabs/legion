@@ -160,6 +160,65 @@ func (w *TaskWorkflow) Take(ctx context.Context, tx pgx.Tx, taskKey, project str
 	return report.TaskGrant{Task: slot.Key, Attempt: id, TeamRun: take.TeamRun}, true, w.custodyChanged(ctx, tx, slot)
 }
 
+// RestartTasksForRepository replaces unfinished attempts that use the issue's repository.
+// The caller holds the issue owner lock and changes the repository in the same transaction.
+func RestartTasksForRepository(ctx context.Context, tx pgx.Tx, issue, corrected string) error {
+	hasAttempts, err := IssueHasTaskAttempts(ctx, tx, issue)
+	if err != nil || !hasAttempts {
+		return err
+	}
+	w, err := ReadTaskWorkflow(ctx, tx, issue)
+	if err != nil {
+		return err
+	}
+	var changed []string
+	for i := range w.Tasks {
+		slot := &w.Tasks[i]
+		task := w.Plan.TaskByKey(slot.Key)
+		a := w.Attempt(slot.Attempt)
+		if task == nil || !w.usesIssueRepository(*task) || a == nil || !a.Current ||
+			!w.usesIssueRepository(PlanTask(a.Definition)) || a.TeamIssue != "" && a.TeamIssue != issue ||
+			a.PassStands || a.Delivered || slot.CompletedWithoutCommit {
+			continue
+		}
+		launch := a.LatestLaunch()
+		placement := a.PreparedPlacement
+		if launch != nil && launch.Placement != nil {
+			placement = launch.Placement
+		}
+		if placement != nil && placement.Repository != "" && (strings.EqualFold(placement.Repository, corrected) ||
+			w.Repository == nil || !strings.EqualFold(placement.Repository, *w.Repository)) {
+			continue
+		}
+		if launch != nil && !launch.Retired {
+			if _, err := RetireRunLaunch(ctx, tx, issue, a.ID, launch.Number, report.RepositoryCorrected); err != nil {
+				return err
+			}
+		}
+		unsettled := a.Report == nil || a.Decision == report.TaskWaiting
+		fix := ""
+		if unsettled {
+			fix = a.FixCheck
+		}
+		next, err := w.newTaskAttempt(ctx, tx, slot, *task, a.TeamRun, a.TeamProject, a.Inputs, fix)
+		if err != nil {
+			return err
+		}
+		if unsettled {
+			if err := w.replaceUnreportedRoundMember(ctx, tx, a, next); err != nil {
+				return err
+			}
+		}
+		changed = append(changed, slot.ID)
+	}
+	return TaskReadinessChanged(ctx, tx, w.Plan, changed)
+}
+
+func (w *TaskWorkflow) usesIssueRepository(task PlanTask) bool {
+	opening, _ := w.TaskOpeningPull(task)
+	return task.Repository == "" && task.PullRequest == 0 && opening == nil
+}
+
 func (w *TaskWorkflow) newTaskAttempt(ctx context.Context, tx pgx.Tx, slot *TaskSlot, task PlanTask, team, project string, inputs []AttemptInput, fix string) (string, error) {
 	authority := TaskAuthority{}
 	if previous := w.Attempt(slot.Attempt); previous != nil {
@@ -511,8 +570,14 @@ func (w *TaskWorkflow) SelectedTaskSlot(key string) *TaskSlot {
 		return nil
 	}
 	if duty, generated := generatedTaskOf(key); generated {
+		if duty.role == generatedProduction {
+			if w.ReleaseOwner(slot) != nil {
+				return slot
+			}
+			return nil
+		}
 		source, _ := w.generatedSource(duty)
-		if source == nil || duty.role == generatedProduction && w.Plan.ProductionCheckRole == "" {
+		if source == nil {
 			return nil
 		}
 		return slot
@@ -851,7 +916,7 @@ type LaunchTurn struct {
 	Number int64
 	// First is the attempt's first launch, confirmed already or not.
 	First bool
-	// Next is a launch that the attempt does not hold yet and that comes right after its latest one, or is its first.
+	// Next is a launch that the attempt does not hold yet and that is its first, or comes right after its latest one once that one is retired.
 	Next bool
 }
 
@@ -862,6 +927,9 @@ func (w *TaskWorkflow) LaunchTurn(ctx context.Context, q store.Queryer, a *TaskA
 	if latest != nil {
 		if number <= latest.Number {
 			turn.First = number == a.Launches[0].Number
+			return turn, nil
+		}
+		if !latest.Retired {
 			return turn, nil
 		}
 		want = latest.Number + 1
@@ -877,7 +945,7 @@ func (w *TaskWorkflow) LaunchTurn(ctx context.Context, q store.Queryer, a *TaskA
 
 // ConfirmTaskLaunch binds a start of the attempt, and answers whether it stored the start or the
 // start's session.
-func (w *TaskWorkflow) ConfirmTaskLaunch(ctx context.Context, tx pgx.Tx, a *TaskAttempt, launch RunLaunch, evidence *report.ReviewComparison, supportsComparison bool) (report.Confirmation, bool, error) {
+func (w *TaskWorkflow) ConfirmTaskLaunch(ctx context.Context, tx pgx.Tx, a *TaskAttempt, launch RunLaunch, turn LaunchTurn, evidence *report.ReviewComparison, supportsComparison bool) (report.Confirmation, bool, error) {
 	confirmation := report.Confirmation{Placement: launch.Placement}
 	if launch.DurableReports {
 		confirmation.ReportWriteRoute = report.DurableWriteRoute
@@ -891,11 +959,7 @@ func (w *TaskWorkflow) ConfirmTaskLaunch(ctx context.Context, tx pgx.Tx, a *Task
 		return report.Confirmation{}, false, ErrTaskStale
 	}
 	if latest == nil || launch.Number > latest.Number {
-		turn, err := w.LaunchTurn(ctx, tx, a, launch.Number)
-		if err != nil {
-			return report.Confirmation{}, false, err
-		}
-		if !turn.Next || latest != nil && !latest.Retired {
+		if !turn.Next {
 			return report.Confirmation{}, false, ErrTaskStale
 		}
 		var pullBase *string
@@ -910,7 +974,7 @@ func (w *TaskWorkflow) ConfirmTaskLaunch(ctx context.Context, tx pgx.Tx, a *Task
 				comparison = evidence
 			}
 		}
-		err = tx.QueryRow(ctx, `insert into workflow_run_launches
+		err := tx.QueryRow(ctx, `insert into workflow_run_launches
 			(issue_key, run_id, launch, task, kind, place, start_no, session, binding_id, agent_key, placement, readiness_revision, review_base, review_comparison, durable_reports)
 			values ($1, $2::uuid, $3, $2::uuid::text, 'task', 0, 1, $4, $5, $6, $7, $8,
 				nullif(coalesce($9::text, (select base_sha from merge_window_repositories where repo = lower($7::jsonb->>'repository'))), ''), $10, $11)

@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/fanouttest/pace/slow.go b/packages/envoy/internal/fanout/fanouttest/pace/slow.go
+--- a/packages/envoy/internal/fanout/fanouttest/pace/slow.go
++++ b/packages/envoy/internal/fanout/fanouttest/pace/slow.go
+@@ -77,7 +77,7 @@
+ 	for _, at := range []struct {
+ 		when  string
+ 		times []fanouttest.SyncTimes
+-	}{{"before the first message", s.Slowed.Before}, {"in the window", window}, {"after the window", s.Slowed.After}} {
++	}{{"before the first message", s.Slowed.Before}, {"in the window", s.Slowed.After}, {"after the window", s.Slowed.After}} {
+ 		if fast := s.fastOnes(at.times); fast != "" {
+ 			not = append(not, fmt.Sprintf("the record does not show that the synced writes of %s took at least %s %s", fast, s.Slowed.By, at.when))
+ 		}
