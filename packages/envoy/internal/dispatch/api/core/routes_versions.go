@@ -116,6 +116,7 @@ type RouteRow struct {
 	AccessAccountsReach     bool
 	PrivacyStoresReach      bool
 	FullMembersOnly         bool
+	OnRequestPool           bool
 	SessionPath             string
 	IDs                     *routing.IDRoute
 	Read                    routing.Read

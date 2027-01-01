@@ -1922,6 +1922,7 @@ The four share one module, which pins their dependency versions, and one image; 
   The events view and the two Legion views of a live socket read content on a server's request pool for a reader who does not see every row.
   What decides about a row, and what all views share, stays with the owner.
   The document socket reads all as the owner, because all sockets of a document share its text.
+  A route whose declaration sets `OnRequestPool` reads and writes there for each of its callers.
   Every other statement runs on the system pool as the tables' owner, whom no policy holds, and the server's own access checks decide what an answer shows.
   The two pools divide the shared pool between them (`store.divideShared`).
   Where the database has no role of requests that row security holds, a server starts without a request pool while row security is off and nobody is limited, and refuses to start in every other state (`openRequestStore`, `cmd/dispatch/startup_database.go`).
@@ -1931,6 +1932,16 @@ The four share one module, which pins their dependency versions, and one image; 
   Otherwise a build of step 1 gets the tables' owner, and one of step 2 gets `dispatch_open`, which has the rights of `dispatch_app` and from which no policy hides a row (`store/request_role_rights.go`).
   A project can turn private before the switch is on: until then the server's own access checks alone hide it, and they ask `public.dispatch_privacy_active`, which does not follow the switch.
   Every view in schema `public` sets `security_invoker = on`, and every owner-run function pins `search_path = pg_catalog, public, pg_temp` and revokes `EXECUTE` from `PUBLIC`.
+
+- A route moves to the request pool in its own declaration: it sets `OnRequestPool` beside its sight class (`internal/dispatch/platform/routing/policy.go`).
+  Its handler, and each shared function that the handler calls, asks `StoreOf` for the store of the request's context and so gets the request pool's (`internal/dispatch/api/core/request_store.go`).
+  The router has put the caller into that context: the viewer that the server's own checks judge the request by, and the one project that the caller's token writes to, which triggers store as `writer_project`.
+  Only the handler moves.
+  The layers in front of it, the one that keeps an `Idempotency-Key` among them, and the server's work for no single caller stay on the system pool (`Deps.System`).
+  No access check leaves the server when a route moves, because the policies hold a request only while row security is on or a person is limited, and a project can turn private before that.
+  Where a row that the caller may not see decides what the route does, the handler reads that row as the tables' owner, under an owner rule that each calling route declares (`store.AsOwnerIn`): under the policies a hidden row looks like a missing one.
+  A route whose sight class answers a limited member has moved, or sets `FullMembersOnly`, or has a line in `internal/dispatch/api/testdata/owner-pool-routes/`, and those lists only get shorter (`TestEachRouteRunsOnTheRequestPoolOrIsListed`).
+  Each route that moves brings a test that sends it beside a request pool with row security off and on, as `TestProjectLabelsAnswerTheSameInEachStateOfRowSecurity` does.
 
 - Each table of content has a policy for `dispatch_app` too, rendered from its class in `RowSecurityClasses` (`store/row_security_policies.go`), and every other database login keeps its access, as on `issues`.
   A read-only login is the exception while a project is private: it then reads the rows that quote other items as the evidence of a run only if it may dump the database (`goingEvidenceConditions`).

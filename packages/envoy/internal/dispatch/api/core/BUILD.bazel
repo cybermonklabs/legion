@@ -258,6 +258,7 @@ go_library(
         "request_key_received.go",
         "request_key_replay_access.go",
         "request_keys.go",
+        "request_store.go",
         "response_compression.go",
         "result_role_refusal.go",
         "results.go",
