@@ -652,7 +652,9 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
                     {triggerText}
                   </span>
                 )}
-                <span className={open ? "rotate-180" : undefined}><Icon name="chevron-down" /></span>
+                <span className={open ? "rotate-180" : undefined}>
+                  <Icon name="chevron-down" />
+                </span>
               </span>
             ) : single ? (
               <span
