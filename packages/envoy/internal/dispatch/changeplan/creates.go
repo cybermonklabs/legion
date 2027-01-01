@@ -1,7 +1,6 @@
 package changeplan
 
 import (
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"slices"
@@ -10,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 )
 
 func (p *planner) called(reference string) string {
@@ -39,10 +39,11 @@ func (p *planner) createValues() error {
 	if err != nil {
 		return err
 	}
-	named, err := p.labelsNamed()
+	named, err := p.labelChoices()
 	if err != nil {
 		return err
 	}
+	words := p.unnamedWords(named)
 	fresh := slices.DeleteFunc(named, func(word string) bool { return slices.Contains(labels, word) })
 	questions := map[string]agentloop.Question{}
 	for index := range p.created {
@@ -70,6 +71,9 @@ func (p *planner) createValues() error {
 		}
 		for _, word := range fresh {
 			questions["fresh:"+id+":"+word] = noul("Is `%s` itself the name of a label or tag that `request` asks to give the new issue `new_issues.%s`?", word, id)
+		}
+		if len(words) != 0 {
+			questions["word:"+id] = wordQuestion(words, "the new issue `new_issues."+id+"`")
 		}
 	}
 	if len(p.created) > 1 {
@@ -147,6 +151,9 @@ func (p *planner) createValues() error {
 			if found["fresh:"+id+":"+word].Noul > clearly {
 				carried = append(carried, word)
 			}
+		}
+		if word := wordLabelled(found["word:"+id]); word != "" && !slices.Contains(carried, word) {
+			carried = append(carried, word)
 		}
 		if len(carried) != 0 {
 			arguments["labels"] = carried
@@ -231,23 +238,7 @@ func (p *planner) dropKnown() error {
 		return "$" + strconv.Itoa(moved[index])
 	}
 	for at, change := range kept {
-		var arguments map[string]any
-		if err := json.Unmarshal(change.Arguments, &arguments); err != nil {
-			return err
-		}
-		if path, isText := arguments["path"].(string); isText {
-			segments := strings.Split(path, "/")
-			for index, segment := range segments {
-				segments[index] = referenced(segment, reference).(string)
-			}
-			arguments["path"] = strings.Join(segments, "/")
-		}
-		if body, isObject := arguments["body"].(map[string]any); isObject {
-			for name, value := range body {
-				body[name] = referenced(value, reference)
-			}
-		}
-		raw, err := json.Marshal(arguments)
+		raw, err := goingplan.RewriteRefs(change.Arguments, change.Needs, func(index int) (string, error) { return reference(index), nil })
 		if err != nil {
 			return err
 		}
@@ -261,23 +252,4 @@ func (p *planner) dropKnown() error {
 	}
 	p.changes = kept
 	return nil
-}
-
-func referenced(value any, reference func(int) string) any {
-	switch typed := value.(type) {
-	case string:
-		digits, prefixed := strings.CutPrefix(typed, "$")
-		index, err := strconv.Atoi(digits)
-		if !prefixed || err != nil || strings.Trim(digits, "0123456789") != "" {
-			return typed
-		}
-		return reference(index)
-	case []any:
-		moved := make([]any, len(typed))
-		for at, item := range typed {
-			moved[at] = referenced(item, reference)
-		}
-		return moved
-	}
-	return value
 }

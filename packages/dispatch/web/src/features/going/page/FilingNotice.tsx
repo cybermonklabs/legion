@@ -11,11 +11,14 @@ import {
   filedTitle,
   fileNewIssue,
   leftOut,
+  notFiledYetWords,
   unfiledReason,
 } from "../../search/new-issue";
 import { keepAtSide } from "../panel/panel-store";
 import { Spinner } from "../plan-card/plan-parts";
+import { undoneWords, undoStateOf } from "../plan-card/result-words";
 import { useRun } from "../plan-card/useRun";
+import { errorWords } from "../run-states";
 import { type Filing, forgetFiling, keepFiling, keptFiling, subscribeFiling } from "./filing-store";
 
 export const FILED_SHOWN_MS = 10_000;
@@ -52,12 +55,20 @@ function Notice({
   const waiting = run?.state === "waiting" && run.plan?.state === "waiting";
   const ended = live.ended && run !== undefined;
   const filed = ended && issue !== "" && !waiting;
-  const undone = live.local.undo !== undefined;
+  const plan = run?.plan ?? undefined;
+  const reversed =
+    plan === undefined || live.undo === undefined
+      ? undefined
+      : {
+          all: undoStateOf(plan.rows ?? [], plan, live.undo) === "all",
+          said: undoneWords(plan.rows ?? [], plan, live.undo),
+        };
+  const undone = reversed?.all === true;
   const forget = () => forgetFiling(filing.run);
-  useShownFor(filed, held, undone, forget);
+  useShownFor(filed, held, reversed?.said, forget);
   const reason = refused ?? unfiledReason(run);
   const said = waiting
-    ? "Nothing is filed yet: a plan waits for your approval."
+    ? notFiledYetWords((run.plan?.rows ?? []).length)
     : !ended
       ? ""
       : !filed
@@ -66,7 +77,16 @@ function Notice({
           : `Dispatch filed no issue: ${reason}`
         : undone
           ? `Filed ${issue} and closed it again.`
-          : filedWords(issue, filedTitle(run), leftOut(live.local.steps.map((step) => step.label)));
+          : [
+              filedWords(
+                issue,
+                filedTitle(run),
+                leftOut(live.local.steps.map((step) => step.label))
+              ),
+              ...(reversed === undefined
+                ? []
+                : [reversed.said.endsWith(".") ? reversed.said : `${reversed.said}.`]),
+            ].join(" ");
   useEffect(() => {
     if (said !== "") speak(said);
   }, [said, speak]);
@@ -125,10 +145,7 @@ function Notice({
               words: filing.words,
             }).then(
               (started) => keepFiling({ ...filing, run: started.id }),
-              (error: unknown) =>
-                setRefused(
-                  error instanceof Error && error.message !== "" ? error.message : undefined
-                )
+              (error: unknown) => setRefused(errorWords(error, "") || undefined)
             );
           }}
           variant="secondary-compact"
@@ -160,7 +177,7 @@ function Notice({
           Open
         </Button>
       )}
-      {undone || run?.undoable !== true ? null : (
+      {reversed !== undefined || run?.undoable !== true ? null : (
         <Button onClick={live.undoRun} variant="secondary-compact">
           Undo
         </Button>

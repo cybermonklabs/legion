@@ -113,3 +113,27 @@ func TestAMessageThatTheWordsSendToSeveralSessionsAsksWhichOne(t *testing.T) {
 		}
 	}
 }
+
+func TestTheOnlyCommentIsNotDeletedWhenTheWordsMeanAnother(t *testing.T) {
+	t.Parallel()
+	catalogue := realCatalogue(t)
+	operation, held := catalogue.Named("DELETE /api/v2/comments/{id}")
+	if !held {
+		t.Fatal("the catalogue holds no DELETE /api/v2/comments/{id}")
+	}
+	request := changeplan.Request{Words: "delete the comment about exports", Issue: "DEMO-1", Project: "DEMO", Path: "/issues/DEMO-1"}
+	reads := map[string]string{"/api/v2/issues/DEMO-1/comments": `{"items":[{"id":"c1","body":"Logins fail after the update","author":"dana@example.com"}],"total":1}`}
+	sure := changeplan.FilledForTest(t, catalogue, operation, request, reads, map[string]string{"path:id": "none"}, nil, "")
+	if len(sure) != 1 || strings.HasPrefix(sure[0], "DELETE") || !strings.Contains(sure[0], "?") {
+		t.Errorf("the words mean another comment than the only one: plan = %s, want a question and no row", sure)
+	}
+	unsure := changeplan.FilledUnsureForTest(t, catalogue, operation, request, reads, map[string]string{"path:id": "none"}, map[string]bool{"path:id": true})
+	if !slices.Equal(unsure, []string{"DELETE comments/c1"}) {
+		t.Errorf("the model is not sure: plan = %s, want the only comment, DELETE comments/c1", unsure)
+	}
+	request.Words = "delete the comment"
+	named := changeplan.FilledForTest(t, catalogue, operation, request, reads, map[string]string{"path:id": "c1"}, nil, "")
+	if !slices.Equal(named, []string{"DELETE comments/c1"}) {
+		t.Errorf("the words take the only comment: plan = %s, want DELETE comments/c1", named)
+	}
+}

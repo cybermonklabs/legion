@@ -46,6 +46,7 @@ let open: Mock<typeof window.open>;
 let search: Mock<typeof api.search>;
 let listProjects: Mock<typeof api.listProjects>;
 let getIssueSummary: Mock<typeof api.getIssueSummary>;
+let getApprovalMode: Mock<typeof api.getApprovalMode>;
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -74,10 +75,12 @@ beforeEach(() => {
       title: `Instrument ${key}`,
     } satisfies IssueReferenceSummary)
   );
+  getApprovalMode = spyOn(api, "getApprovalMode").mockResolvedValue({ mode: "ask" });
   recordRecent("alice", RECENT);
 });
 
 afterEach(() => {
+  getApprovalMode.mockRestore();
   open.mockRestore();
   search.mockRestore();
   listProjects.mockRestore();

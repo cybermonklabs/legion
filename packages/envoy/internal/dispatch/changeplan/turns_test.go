@@ -24,26 +24,6 @@ func TestNewTitlesOffersTheRestOfTheRequest(t *testing.T) {
 	}
 }
 
-func TestNamedTakesTheClearBestLabel(t *testing.T) {
-	t.Parallel()
-	found := func(q4, search float64) answers {
-		return answers{"add:q4": {Noul: q4}, "add:search": {Noul: search}}
-	}
-	for name, tc := range map[string]struct {
-		answers answers
-		want    []string
-	}{
-		"one is sure":     {found(0.9, 0.3), []string{"q4"}},
-		"one stands out":  {found(0.45, 0.2), []string{"q4"}},
-		"none stands out": {found(0.45, 0.4), nil},
-		"none is meant":   {found(0.1, 0), nil},
-	} {
-		if got := tc.answers.named("add:", []string{"q4", "search"}); !slices.Equal(got, tc.want) {
-			t.Errorf("%s: named = %q, want %q", name, got, tc.want)
-		}
-	}
-}
-
 func TestWholeJoinsOnlyTheTurnsThatChangedNothing(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {

@@ -218,6 +218,8 @@ func (p *planner) candidates(filter Filter, assignee string) (kept []Issue, all 
 	return kept, all, p.source.Note(p.ctx, fmt.Sprintf("Checked only the %d of %d issues in %s closest to your words, so others may fit too", len(kept), all, filter.Project))
 }
 
+const picksByLabel = "picks"
+
 func (p *planner) filter() (Filter, string, error) {
 	projects := p.projectOptions()
 	if len(projects) == 0 {
@@ -246,7 +248,11 @@ func (p *planner) filter() (Filter, string, error) {
 	for _, label := range labels {
 		if nearWord(p.said, label) {
 			near = append(near, label)
-			questions["label:"+label] = noul("Does `request` pick the issues to change by the label `%s` that they already carry? Answer no when it asks to add or remove that label, or only uses the word for a kind or subject of issue.", label)
+			questions["label:"+label] = choice(map[string]string{
+				picksByLabel: fmt.Sprintf("It picks the issues to change by it: the issues that carry the label `%s`, or issues it calls %s issues, of the kind or subject that the label marks.", label, label),
+				"changes":    fmt.Sprintf("It asks to add the label `%s` to issues or to take it off.", label),
+				"other":      "It uses the word in another sense: not to pick which issues change, nor to add or remove the label.",
+			}, "How does `request` use the word `%s`, which is also a label of the project?", label)
 		}
 	}
 	found, err := p.decide(map[string]any{}, questions)
@@ -270,7 +276,7 @@ func (p *planner) filter() (Filter, string, error) {
 		filter.Statuses = []string{status}
 	}
 	for _, label := range near {
-		if found["label:"+label].Noul > 0.9 {
+		if answer := found["label:"+label]; answer.Choice == picksByLabel && chosenLikelihood(answer) > 0.9 {
 			filter.Labels = append(filter.Labels, label)
 		}
 	}

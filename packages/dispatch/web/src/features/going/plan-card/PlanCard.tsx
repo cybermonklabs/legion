@@ -27,6 +27,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { flushSync } from "react-dom";
 import { usersQuery } from "../../../api/queries";
 import type { GoingBlockData } from "../../../api/types";
 import { StatusMark } from "../../../components/list/status";
@@ -55,6 +56,7 @@ import {
   textMutedOnSurfaceMuted,
   textSecondaryOnSurface,
 } from "../../../theme/shell-classes";
+import { IssueLabels } from "../../issue/IssueLabels";
 import { laneLabel, statusText } from "../../project/board-model";
 import { MarkdownBody } from "../../refs/MarkdownBody";
 import { issueKeyPattern } from "../../refs/page-routes";
@@ -62,11 +64,12 @@ import { PlainText } from "../../refs/plain-text";
 import { issueSummaryQuery } from "../../refs/reference-target";
 import { buildReferencePath } from "../../refs/routes";
 import { WHOLE_TEXT } from "../../refs/task-comments";
-import { AnswerBlock } from "../blocks/AnswerBlock";
+import { AnswerBlocks } from "../blocks/AnswerBlock";
 import { type ApprovalMode, MODE_LABELS } from "../RunControls";
+import { PLAN_MOVED_WORDS, RUN_STATE_WORDS } from "../run-states";
 import type { ValueEdits } from "./call-values";
 import { Sparkle } from "./DoRow";
-import { type Editor, rowEditors } from "./plan-edits";
+import { type Editor, listOf, rowEditors, rowProject } from "./plan-edits";
 import {
   CHIP,
   ChangeLine,
@@ -80,11 +83,12 @@ import {
   Spinner,
 } from "./plan-parts";
 import {
-  approveHeld,
+  approveRefusal,
   approveWords,
   inReview,
   isTicked,
   PLAN_TICK_ATTRIBUTE,
+  rowEdited,
   type Ticks,
 } from "./plan-review";
 import {
@@ -112,7 +116,6 @@ import {
   madeCounts,
   notMadeSentence,
   PRESSED_EARLY,
-  READING_AGAIN,
   type Reversal,
   resultWords,
   reversalOf,
@@ -197,8 +200,6 @@ export interface RunModel {
   readonly undoRun: () => void;
   readonly values: ValueEdits;
 }
-
-const PLAN_MOVED_WORDS = "The plan changed before your approval, and nothing was approved.";
 
 const PLAN_HIDDEN = "Something in this plan is hidden from you now, so Dispatch does not show it.";
 
@@ -485,6 +486,44 @@ function PersonField({
   return <PickField choices={choices} editor={editor} onEdit={onEdit} readOnly={readOnly} />;
 }
 
+const NO_LINKS: readonly [] = [];
+
+function LabelsField({
+  editor,
+  onEdit,
+  project,
+  readOnly,
+}: {
+  readonly editor: Editor;
+  readonly onEdit: (words: string) => void;
+  readonly project: string;
+  readonly readOnly: boolean;
+}): ReactNode {
+  const id = useId();
+  return (
+    <fieldset className="m-0 flex min-w-0 flex-col gap-1 border-0 p-0">
+      <legend className={`mb-1 p-0 text-xs font-medium ${textSecondaryOnSurface}`}>
+        {editor.label}
+      </legend>
+      <IssueLabels
+        disabled={readOnly}
+        externalLinks={NO_LINKS}
+        labels={listOf(editor.value)}
+        onSave={(labels) => {
+          onEdit(labels.join(", "));
+          return Promise.resolve();
+        }}
+        project={project}
+        saving={false}
+        variant="rail"
+      />
+      {editor.refusal === undefined ? null : (
+        <ErrorText id={`${id}-error`}>{editor.refusal}</ErrorText>
+      )}
+    </fieldset>
+  );
+}
+
 const CHOICE_WORDS: Readonly<Record<string, string>> = {
   explicit: "Named components",
   inherit: "Inherited",
@@ -494,13 +533,17 @@ const CHOICE_WORDS: Readonly<Record<string, string>> = {
 function EditorField({
   editor,
   onEdit,
+  project,
   readOnly,
 }: {
   readonly editor: Editor;
   readonly onEdit: (words: string) => void;
+  readonly project: string;
   readonly readOnly: boolean;
 }): ReactNode {
   switch (editor.kind) {
+    case "labels":
+      return <LabelsField editor={editor} onEdit={onEdit} project={project} readOnly={readOnly} />;
     case "status":
       return (
         <PickField
@@ -616,10 +659,12 @@ function EditToggle({
 function RowEditors({
   editing,
   model,
+  project,
   row,
 }: {
   readonly editing: RowEditing;
   readonly model: RunModel;
+  readonly project: string;
   readonly row: number;
 }): ReactNode {
   if (!editing.open || editing.editors.length === 0) return null;
@@ -630,6 +675,7 @@ function RowEditors({
           editor={editor}
           key={editor.field}
           onEdit={(words) => model.edit(row, editor.field, words)}
+          project={project}
           readOnly={model.busy === "approve"}
         />
       ))}
@@ -974,7 +1020,9 @@ function markOf(
       if (model.ended) return "not-done";
       return row.row === running ? "running" : "waiting";
     case "waiting":
-      return model.phase === "rejected" || model.plan?.state === "rejected"
+      return model.replaced === true ||
+        model.phase === "rejected" ||
+        model.plan?.state === "rejected"
         ? "rejected"
         : "waiting";
     default:
@@ -1076,6 +1124,11 @@ function PlanRowItem({
       {reviewing && view.needs.some((need) => !isTicked(model.ticks, need)) ? (
         <span className={`ml-2 ${QUIET_CHIP}`} data-plan-needs="">
           Needs the change above
+        </span>
+      ) : null}
+      {reviewing && rowEdited(row, model.edits, model.values) ? (
+        <span className={`ml-2 ${QUIET_CHIP}`} data-plan-edited="">
+          Edited
         </span>
       ) : null}
       {model.changed.has(row.row) ? (
@@ -1213,7 +1266,7 @@ function PlanRowItem({
           />
         )}
         {row.source === undefined ? null : <SourceMark source={row.source} />}
-        <RowEditors editing={editing} model={model} row={row.row} />
+        <RowEditors editing={editing} model={model} project={rowProject(row)} row={row.row} />
         {view.quote === undefined ? null : (
           <p
             className={`border-l-2 pl-2 text-xs leading-prose ${borderDefault} ${textMutedOnSurface}`}
@@ -1319,17 +1372,15 @@ function PlanFoot({
   switch (model.phase) {
     case "review": {
       const early = model.pressedEarly;
-      const refused =
-        busy && model.busy !== "approve"
-          ? "Dispatch is answering."
-          : (approveHeld(rows, model.ticks, model.edits, model.values) ??
-            (model.readable
-              ? undefined
-              : model.reading
-                ? READING_AGAIN
-                : early
-                  ? { id: earlyId, words: PRESSED_EARLY }
-                  : "Read the plan first."));
+      const refused = approveRefusal(rows, {
+        busy: model.busy,
+        early: early ? { id: earlyId, words: PRESSED_EARLY } : undefined,
+        edits: model.edits,
+        readable: model.readable,
+        reading: model.reading,
+        ticks: model.ticks,
+        values: model.values,
+      });
       body = (
         <>
           <Button
@@ -1478,6 +1529,18 @@ function appliedWords(made: number, asked: number): string {
   return made === asked ? `Applied ${made} ${noun}` : `Applied ${made} of ${asked} ${noun}`;
 }
 
+const EDITOR_CONTROLS =
+  "[data-plan-editors] :is(input, textarea, select, button, [tabindex='0']):not([aria-disabled='true'])";
+
+const LETTER = /^\p{L}$/u;
+
+function inPicker(target: EventTarget): boolean {
+  return (
+    target instanceof HTMLElement &&
+    target.closest('[aria-autocomplete], [role="listbox"]') !== null
+  );
+}
+
 export function PlanList({
   model,
   now = false,
@@ -1491,7 +1554,8 @@ export function PlanList({
   const rows = plan.rows ?? [];
   const running = runningRow(rows, model.phase === "landing" && !model.waitsForChanges);
   const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
-    if (inputMethodKey(event)) return;
+    if (inputMethodKey(event) || inPicker(event.target)) return;
+    const plain = !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey;
     const ticks = [
       ...event.currentTarget.querySelectorAll<HTMLElement>(`[${PLAN_TICK_ATTRIBUTE}]`),
     ];
@@ -1504,6 +1568,17 @@ export function PlanList({
       event.preventDefault();
       const next = ticks[(at + (event.key === "ArrowDown" ? 1 : -1) + ticks.length) % ticks.length];
       next?.focus();
+    } else if (at !== -1 && plain && LETTER.test(event.key)) {
+      const line = ticks[at]?.closest<HTMLElement>("[data-plan-row]");
+      const edit = line?.querySelector<HTMLElement>("[data-plan-edit]");
+      if (event.key.toLowerCase() !== "e" || line == null || edit == null) {
+        model.toBox();
+        return;
+      }
+      event.preventDefault();
+      if (event.repeat) return;
+      if (edit.getAttribute("aria-expanded") !== "true") flushSync(() => edit.click());
+      line.querySelector<HTMLElement>(EDITOR_CONTROLS)?.focus();
     } else if (
       event.key === "Enter" &&
       (at !== -1 ||
@@ -1511,7 +1586,6 @@ export function PlanList({
         (event.target instanceof HTMLElement && event.target.hasAttribute("data-plan-approve")))
     ) {
       event.preventDefault();
-      const plain = !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey;
       if (!plain || event.repeat) return;
       if (event.target instanceof HTMLInputElement) model.toBox();
       else model.enter();
@@ -1567,7 +1641,7 @@ export function PlanList({
   }
   return (
     <section
-      aria-label="Plan"
+      aria-label={replaced ? undefined : "Plan"}
       className={`rounded-md border ${borderDefault}`}
       data-plan-now={now ? `${plan.plan}:${plan.version}` : undefined}
       onKeyDown={onKeyDown}
@@ -1887,11 +1961,8 @@ function RunFoot({ model }: { readonly model: RunModel }): ReactNode {
   );
 }
 
-function RunBlocks({ blocks }: { readonly blocks: readonly GoingBlockData[] }): ReactNode {
-  return blocks.map((block, at) => (
-    // biome-ignore lint/suspicious/noArrayIndexKey: an answer's blocks carry no id and never reorder.
-    <AnswerBlock block={block} key={`${at}-${block.kind}`} />
-  ));
+function RunBlocks({ model }: { readonly model: RunModel }): ReactNode {
+  return <AnswerBlocks asOf={model.endedAt} blocks={model.blocks} />;
 }
 
 function SpokenStatus({ model }: { readonly model: RunModel }): ReactNode {
@@ -1962,7 +2033,7 @@ export function TurnView({
       <RequestHeading corrections={model.corrections} words={model.words} />
       {replaced ? <p className={`self-start ${QUIET_CHIP}`}>Replaced</p> : null}
       <Steps model={model} />
-      <RunBlocks blocks={model.blocks} />
+      <RunBlocks model={model} />
       {model.answer === undefined ? null : <RunWords model={model} words={model.answer} />}
       {said === undefined ? null : <RunWords model={model} words={said} />}
       {model.plan === undefined ? null : <PlanList model={model} plan={model.plan} />}
@@ -2135,10 +2206,10 @@ export function RunView({ children, model, onScroll, viewRef }: RunViewProps): R
           className={`min-w-0 rounded-md px-3 py-2 text-sm ${calloutDangerBg} ${textPrimaryOnSurface}`}
           data-plan-moved=""
         >
-          {PLAN_MOVED_WORDS}
+          {`${PLAN_MOVED_WORDS}.`}
         </p>
       ) : null}
-      <RunBlocks blocks={model.blocks} />
+      <RunBlocks model={model} />
       {model.answer === undefined ? null : <RunWords model={model} words={model.answer} />}
       {plan === undefined ||
       phase === "working" ||
@@ -2180,7 +2251,7 @@ export function RunView({ children, model, onScroll, viewRef }: RunViewProps): R
 const KEPT_SHOWN = 3;
 
 const KEPT_LEADS: Readonly<Record<Exclude<RunPhase, "result">, string>> = {
-  failure: "Stopped",
+  failure: RUN_STATE_WORDS.stopped,
   landing: "Making the changes",
   question: "A question for you",
   rejected: "Nothing changed",
@@ -2192,10 +2263,10 @@ function keptLead(run: ChangeRun | undefined): string | undefined {
   if (run === undefined) return undefined;
   const { ended, phase } = phaseOf(run);
   if (!ended) return undefined;
-  if (phase !== "result" && run.state === "failed") return "Failed";
+  if (phase !== "result" && run.state === "failed") return RUN_STATE_WORDS.failed;
   if (phase === "question" && run.line === "ask") return "Answered";
   if (phase !== "result") return KEPT_LEADS[phase];
-  return run.plan === undefined ? "Done" : resultWords(run.plan);
+  return run.plan === undefined ? RUN_STATE_WORDS.done : resultWords(run.plan);
 }
 
 export interface KeptLine {

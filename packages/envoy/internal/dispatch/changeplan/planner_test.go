@@ -87,7 +87,7 @@ func (s scripted) Decide(_ context.Context, _ json.RawMessage, questions map[str
 		var offered map[string]string
 		if question.Type == "choice" && decision.Choice == "" && json.Unmarshal(question.Criteria, &offered) == nil {
 			decision.Choice = slices.Sorted(maps.Keys(offered))[0]
-			for _, silent := range []string{unchanged, none, nobody, anyone, "open"} {
+			for _, silent := range []string{unchanged, unnamed, none, nobody, anyone, "open"} {
 				if _, held := offered[silent]; held {
 					decision.Choice = silent
 					break
@@ -563,19 +563,24 @@ func TestTypingUnblockTakesAWeakYes(t *testing.T) {
 
 func TestAWordIsALabelOnlyWhenTheProjectOrTheRequestSaysSo(t *testing.T) {
 	t.Parallel()
-	source := scripted{
-		issues:  map[string]Issue{"DEMO-1": {Key: "DEMO-1", Project: "DEMO", Title: "Emoji reactions"}},
-		labels:  []string{"bug"},
-		yes:     map[string]bool{"op:label_add": true, "add:DEMO-1:P1": true, "add:DEMO-1:bug": true},
-		choices: map[string]string{},
-	}
-	for words, want := range map[string][]string{
-		"make DEMO-1 P1":       {"I found nothing to change on DEMO-1. What should be different?"},
-		"DEMO-1 is a P1 bug":   {`PATCH DEMO-1 {"labels_add":["bug"]}`},
-		"label DEMO-1 with P1": {`PATCH DEMO-1 {"labels_add":["P1"]}`},
+	for words, tc := range map[string]struct {
+		choices map[string]string
+		want    []string
+	}{
+		"make DEMO-1 P1":         {map[string]string{}, []string{"Which label should I add to DEMO-1?"}},
+		"DEMO-1 is a P1 bug":     {map[string]string{"add:DEMO-1": "bug"}, []string{`PATCH DEMO-1 {"labels_add":["bug"]}`}},
+		"label DEMO-1 with “P1”": {map[string]string{"add:DEMO-1": "P1"}, []string{`PATCH DEMO-1 {"labels_add":["P1"]}`}},
+		"label DEMO-1 with P1":   {map[string]string{"word:DEMO-1": "with"}, []string{"Which label should I add to DEMO-1?"}},
 	} {
-		if got := planned(t, source, Request{Words: words}); !slices.Equal(got, want) {
-			t.Errorf("%q plans %s, want %s", words, got, want)
+		source := scripted{
+			issues:  map[string]Issue{"DEMO-1": {Key: "DEMO-1", Project: "DEMO", Title: "Emoji reactions"}},
+			labels:  []string{"bug"},
+			yes:     map[string]bool{"op:label_add": true},
+			choices: tc.choices,
+			unsure:  map[string]bool{"word:DEMO-1": true},
+		}
+		if got := planned(t, source, Request{Words: words}); !slices.Equal(got, tc.want) {
+			t.Errorf("%q plans %s, want %s", words, got, tc.want)
 		}
 	}
 }

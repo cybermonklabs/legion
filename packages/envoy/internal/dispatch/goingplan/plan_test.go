@@ -120,7 +120,7 @@ func TestBuildPlanRejectsInvalidDependencyOrArgument(t *testing.T) {
 		{"public read", "not a registered write", []agentwire.PlanChange{change("dispatch_search", `{"query":"term"}`)}},
 		{"a read", "a read is no change", []agentwire.PlanChange{change(agentwire.ToolDispatch, `{"method":"GET","path":"/api/v2/issues/DSP-1"}`)}},
 		{"forward need", "not an earlier change", []agentwire.PlanChange{retitle(1), newParent}},
-		{"missing need", "needs", []agentwire.PlanChange{newParent, issueCall(http.MethodPatch, "/api/v2/issues/DSP-2", `{"parent":"$0"}`)}},
+		{"missing need", "needs", []agentwire.PlanChange{newParent, issueCall(http.MethodPatch, "/api/v2/issues/$0", `{"title":"New"}`)}},
 		{"wrong producer", "creates nothing", []agentwire.PlanChange{retitle(), underNew}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -206,5 +206,24 @@ func TestBuildPlanRequiresOperationPermission(t *testing.T) {
 	}
 	if text, safe := RefusalText(err); text != "" || safe {
 		t.Fatalf("backend error yielded safe refusal text (%q, %v)", text, safe)
+	}
+}
+
+func TestANewIssueTitledLikeAReferenceIsPlannedAndFiledWithThatTitle(t *testing.T) {
+	t.Parallel()
+	titled := issueCall(http.MethodPost, "/api/v2/issues", `{"project":"DSP","title":"$5"}`)
+	plan, err := Build(t.Context(), goingrun.Run{ID: "run", Mode: "ask"}, agentwire.PlanProposal{Changes: []agentwire.PlanChange{newParent, titled}}, &planFixture{})
+	if err != nil || len(plan.Rows) != 2 {
+		t.Fatalf("a new issue titled $5 was refused: %v", err)
+	}
+	filed, err := ResolveCreates(plan.Rows[1], map[int]string{0: "DSP-9"})
+	if err != nil || !SameValue(filed.Arguments, titled.Arguments) {
+		t.Fatalf("the new issue titled $5 is filed as %s (%v), want its title as it stands", filed.Arguments, err)
+	}
+	world := newCallWorld(t)
+	said := callRow(t, 1, `{"method":"POST","path":"/api/v2/issues/DEMO-1/comments","body":{"body":"$0"}}`)
+	calls, err := Translate(t.Context(), world.lookups(), said)
+	if err != nil || len(calls) != 1 || !SameValue(calls[0].Body, json.RawMessage(`{"body":"$0"}`)) {
+		t.Errorf("a comment whose words are $0 sends %+v (%v), want its words as they stand", calls, err)
 	}
 }

@@ -79,6 +79,27 @@ test("words on a waiting plan stop it as replaced, and the plan stays above the 
   }
 });
 
+test("a replaced plan is no second region named Plan, and its rows read Not made, not Waiting", async () => {
+  const bar = openBar();
+  try {
+    await planSeen(bar);
+    await sendWords(bar, "make it P0 instead");
+    await showPlan(bar, changePlan(threeRows, { run: "run-2" }), "run-2");
+    expect(screen.getAllByRole("region", { name: /plan/iu })).toHaveLength(1);
+    const old = earlierTurn("run-1");
+    readsReplaced(old);
+    const marks = [...old.querySelectorAll("[data-plan-row]")].map((one) =>
+      one.getAttribute("data-plan-mark")
+    );
+    expect(marks.length).toBeGreaterThan(0);
+    expect(marks.filter((mark) => mark !== "rejected")).toEqual([]);
+    expect(old.textContent).toContain("Not made");
+    expect(old.textContent).not.toContain("Waiting");
+  } finally {
+    bar.restore();
+  }
+});
+
 test("a correction whose waiting plan the next correction replaces reads Replaced, with no words of a stop and no Try again", async () => {
   const bar = openBar();
   try {
