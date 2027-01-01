@@ -190,6 +190,7 @@ go_library(
         "token.go",
         "tree_work_testhooks.go",
         "typed_addresses.go",
+        "unit_reads.go",
         "update.go",
         "valid_document.go",
         "version_block_ids.go",
