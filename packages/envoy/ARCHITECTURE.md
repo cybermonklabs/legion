@@ -704,10 +704,11 @@ The four share one module, which pins their dependency versions, and one image; 
   A failed or rolled-back commit publishes no room signal.
 
 - A writer of events hands them to the broker once, all of them in one call, as soon as its transaction has committed (`Publish` or `Committed`), because the broker takes that moment as their commit time.
-  A writer with work to do between the two reads `CommitReturned` right after the commit and passes that time to `PublishAt`; a write through the documents' ledger has it as `Ledger.CommittedAt`.
+  A writer with work to do between the two, or with several calls to make, reads `CommitReturned` right after the commit and passes that one time to each `PublishAt`; a write through the documents' ledger has it as `Ledger.CommittedAt`.
   A later time makes their live deliveries look faster than they were, or leaves them untimed (`events.LiveDelivery`).
   Each process sends its events' commit times to every process on one Postgres channel until it is told to stop: a send that the database does not answer gives its connection back late, which the shutdown would read as an answer.
   It makes one last send once its requests have drained, before its pools close and by the exit deadline, since a drain still commits events.
+  A start that fails through `exitBoot` makes it too, before the process exits.
 
 - A schema-dependent document write step returns all of its decisions before it changes shared state.
   `docs.UnderWriteSchema` checks the schema after the step and runs the whole step again as often as an install overtakes it, discarding each overtaken result and its staged effects.
@@ -925,16 +926,23 @@ The four share one module, which pins their dependency versions, and one image; 
   Without it, the runtime does not know the container's limit, and lets the heap grow to twice what is live even past that.
   The shares of the caches and of the open documents follow the container's memory, or `GOMEMLIMIT` where it is set, and never this limit.
 
+- Stored display trees and version-text shortcuts carry the effective schema's content digest, never a process-local serial.
+  The key of a display tree is the text's sum qualified by that digest, so a process finds only the trees that its own schema made, also while two builds serve side by side.
+  The background passes over a document compare the digest of its stored version too: a version that another schema made, or that names none (an empty digest), is read back where its text differs from the document's.
+  An edit and the carry of an approval compare the texts alone.
+  The rows that a process keeps of a comment list hold display trees, so they are kept under the block schema that was served before the list was read.
+
 - A process's open documents are held to `DISPATCH_OPEN_DOCUMENTS_LIMIT` (`internal/dispatch/docs/roomlimit.go`).
   Without that setting, the limit is a quarter of the process's memory limit, or 1 GiB where it has none, because the Go heap grows to about twice what is live before a collection and the caches need room beside it.
   A document that does not fit closes others that nothing uses, the one used longest ago first and one that an agent's edit keeps open too.
   A load, a write and the end of a page count as uses, and a read of the open document does not.
   Where nothing unused is left, a page waits for a close that is under way, because that close gives its space back.
   If it still does not fit while another document loads, its page waits for that load too, because a loaded document is charged much less than one that is about to load.
-  Both waits together last at most 20 seconds (`loadWait`).
+  It looks again when the first of them ends, and waits at most 45 seconds in all (`loadWait`).
   If there is no space then, its page's socket closes with 4503 `DOC_BUSY`: a document page connects again by itself, and an Inbox pane that has not drawn its document shows the question without it.
+  Once the server stops, a page that waits gets its 503 at once and starts no load (`EndWaitsForSpace`), because the stop waits for it.
 
-- A document is charged before it loads, when only the size of its stored rows is known, because pages that connect together after a restart would all pass a check made later.
+- An open document is charged before it loads, when only the size of its stored rows is known, because pages that connect together after a restart would all pass a check made later.
   Until it is loaded, its price is 512 KiB and 96 bytes for each stored byte, more than the heap of each history that `TestTheChargeOfAnOpenDocumentCoversItsHeap` loads.
   Once it is loaded, it is charged for what it holds (`stateContent.charge`): a price for each piece, writer, nested type and key of its history, one for each byte of text, and still 96 bytes for each byte of the values in attributes and formats, which can take almost that much.
   A history of 13.6 MB that is mostly deleted text takes about 13 bytes of heap for each stored byte, so the price before a load alone would hold a server to a few such documents.
@@ -1109,8 +1117,7 @@ The four share one module, which pins their dependency versions, and one image; 
   A database rebuild must exclude `store.RetiredIndexes` and each `<partition>_hnsw`: rebuilding a retired index wastes the build and can deadlock with its concurrent drop, whose older snapshot the build waits for while the drop waits for the build's table lock.
   An index that no release reads, such as `<partition>_hnsw`, the one graph of every kind on a partition of `meaning_vectors`, can go in the release that stops building it.
 
-- The release path runs no marked build on a table larger than the store's bound, 64 MiB, except three builds that the step makes itself, the two whose indexes `20261124011837` and `20261124011838` drop and `pull_request_heads_one_row`, which the inserts of its own release name as their conflict target: the store's migration runner records every other such build as owed, unless the release retires its index, and a background job of the processes whose roles include `worker`, one at a time under an advisory key, builds it (`internal/dispatch/store/background-index-builds.md`).
-  The build of `pull_request_heads_one_row` fails with SQLSTATE `23505` where two rows share its key, and the release then stops, so an operator counts such keys and removes the extra rows before that release (`docs/site/src/content/docs/dispatch/running-dispatch.md`).
+- The release path runs no marked build on a table larger than the store's bound, 64 MiB: the store's migration runner records every such build as owed, unless the release retires its index, and a background job of the processes whose roles include `worker`, one at a time under an advisory key, builds it (`internal/dispatch/store/background-index-builds.md`).
   The runner cancels a background build or drop only where it blocks a relation lock that a migration waits for or is refused, or that the vacuum after a baseline needs, so a long build goes on across a release that does not need its table.
   Boot and migrate leave an INVALID search index to the background task, since dropping it can wait behind the transaction whose snapshot held its cancelled build.
   Cancellation requires the job's `application_name` and any key of its give-way list, the owed, search, meaning-vector, graph-build or retirement key, because a role or database default can give any session that name.
@@ -1122,11 +1129,11 @@ The four share one module, which pins their dependency versions, and one image; 
   `internal/dispatch/store/background-index-builds.md` says which keys each of them reads, and why.
   The search index build takes the meaning-vector build's key and the retirement's key rather than reading them, and holds them while it builds, because a process of the release before reads no key before its own meaning-vector build or drop.
   Every process's overdue check reads the store's declarations of each marked build and each search or meaning-vector first try (`index_build_declarations`) beside its own owed set.
-  A first-try row has version zero and goes once the catalog reads the index valid; a migration declaration stays until retirement.
+  A first-try row has version zero and goes once the catalog reads the index valid; a migration declaration stays until the index retires, or until a run of a set without the migration's file finds the index built.
   A meaning graph's first try is its first turn, and while graphs wait and none has had a turn, the check keeps one such row for their queue, so a long queue that moves is silent and one that stands still is not.
-  Readiness waits for every migration of the build to be recorded, and the runner records an owed build's migration before the job builds its index.
+  Readiness waits until the database records every migration of the build and every version that its baseline covers and it holds no file of, and the runner records an owed build's migration before the job builds its index.
 
-- An empty database gets, inside its newest baseline, the index of each marked build that the baseline covers and that no migration it covers drops, so the runner neither declares nor owes that build there; on a database that records versions the runner records such a baseline without running it, and a covered build stays declared and owed as the database holds it.
+- An empty database gets, inside its newest baseline, the index of each marked build that the baseline covers and that no migration it covers drops, so the runner neither declares nor owes that build there; on a database that records versions the runner records such a baseline without running it, and a covered build whose file the set holds stays declared and owed as the database holds it.
 
 - A migration runner reads its embedded set with `pgmigrate.LoadBuilt`, which does not parse a non-transactional migration's statement with libpg_query: compiling libpg_query's WebAssembly module costs about 1.7 s of CPU and 220 MiB of heap in a process, and about ten times that time under `-race`.
 
@@ -1522,10 +1529,11 @@ The four share one module, which pins their dependency versions, and one image; 
   Static OpenAPI declares false; the served document takes the setting before encoding and validator generation.
   The deployment enables it only after every serving replica handles invocations.
 
-- A write route that declares `HidesRow`, each one a change of a comment, a message, an ask, a check result or an issue's check-in, answers a row its caller may not read as it answers an id no row holds, and a token held to one project with that project's refusal.
+- A write route that declares `HidesRow`, each one a change of a comment, a message, an ask or a check result, answers a row its caller may not read as it answers an id no row holds, and a token held to one project with that project's refusal.
   The gates before the handler and the kept answer of an `Idempotency-Key` read that declaration.
   A repeat reads its caller's access again before it shows a kept answer, because the access the gates read can end before the key's answer is read.
   A route that declares none, such as a reply, a delivery or a follower, is not held to this rule.
+  The check-in parts of `PATCH /api/v2/issues/{key}` declare none and keep the rule themselves: in the write, and again before a kept answer, they answer an issue that the caller may not read as an issue that does not exist.
   The handler asks for itself whether its caller reads the row (`RequireCallerReads`), before any rule about what the row holds, because the gates let some callers past a row they may not read.
 
 - One address of `/api/v2` may answer for several kinds of a thing: its row states `Cases` in place of a handler, and each case is an entry, a whole row with the caller's rule, the sight, the limit of a body and the kept answers of that kind (`internal/dispatch/api/core/route_cases.go`).
@@ -1559,10 +1567,6 @@ The four share one module, which pins their dependency versions, and one image; 
   The route's file then moves from `internal/dispatch/routes/v2/going/` to `ended/` beside it, where each route that its line names must be served already, or from `testdata/v1-routes/` to `testdata/v1-ended/`, where it stays empty.
 
 - Expand a schema in one release and contract it in a later one, once no running build uses the old shape (see the [store's rolling release guidance](internal/dispatch/store/README.md#rolling-releases)).
-  `20261229070052_owner_lock_gate_contract` drops what the replaced `owner_lock` body uses, and a call that began before the replacement committed runs that body to its end.
-  So before that drop the runner waits for each transaction that is open in the database and can have begun by then, and after five minutes it refuses, with nothing dropped and no version recorded (`awaitOwnerLockGateDrain` in `internal/dispatch/store`).
-  It reads open transactions, not the registry of processes, since neither an absent row nor an old heartbeat proves that a call ended.
-  The migration's SQL refuses for itself unless the retirement is recorded and either its transaction carries the runner's drain or no other user transaction is open, since a runner can be older than the migrations it reads from a directory.
 
 - The first completed search-upkeep activation leaves a permanent database record (`search_upkeep_switched`), because clearing temporary activation state for a restored corpus cannot make the older embedding and coverage shape current again.
   The activation writes its record in the same transaction, and no reset removes it.
@@ -2781,22 +2785,27 @@ The four share one module, which pins their dependency versions, and one image; 
   Frozen producer fixtures are checked strictly for drift, while live decoding accepts additive members and unknown event kinds.
 
 - A check-in (`internal/dispatch/checkins`) makes its own prompt due to one agent session in one comment thread of an issue, once in each interval it names, after a person turns it on for that thread; nothing turns one on by itself.
-  An issue has at most one check-in that is not removed (`check_ins_one_per_issue`), and any reader of the issue reads it, and a person turns it on, changes it and removes it, at `/api/v2/issues/{key}/check-in`.
+  An issue has at most one check-in that is not removed (`check_ins_one_per_issue`).
+  The check-in is a part of its issue: any reader of the issue reads it with `GET /api/v2/issues/{key}?include=check_in`, and a person turns it on, changes it and removes it with the member `check_in` of `PATCH /api/v2/issues/{key}`.
+  That PATCH picks the write, and with it who may make it, by the body's top-level members, so `check_in` goes alone in the body, with `actor` at most.
   A move to another thread of the issue removes the old check-in and starts a new one in one write, so the old thread's reminders count for no silence in the new one.
   A thread whose first comment is deleted takes no answer, so it takes no check-in, and the delete of that comment removes the check-in of its thread in the same write.
   An older server deletes the comment and leaves the check-in, so after the next upgrade a thread deleted during a rollback keeps its check-in in the state it had, active or paused, until its owner removes it.
-  The session reads its check-ins (`GET /api/v2/agents/{session_id}/check-ins`) and records each due reminder (`POST /api/v2/issues/{key}/check-in/reminders` with its `check_in_id`), which starts the next interval.
-  The session must be able to read the issue to list its check-in or record its reminder.
-  The `pi-envoy` plugin uses these routes in the Oh My Pi terminal session that the check-in names.
+  The session reads its check-ins with the filter of the issue list (`GET /api/v2/issues?check_in=<session_id>&include=check_in`) or at `GET /api/v2/agents/{session_id}/check-ins`, and it records each due reminder (`POST /api/v2/issues/{key}/check-in/reminders` with its `check_in_id`).
+  The record starts the next interval.
+  The list shows only the issues that its caller may read, so any reader may use the filter, and the session must be able to read the issue to record its reminder.
+  The filter refuses `changed_after`: an issue whose check-in goes to another session leaves the filter, which such a list never says, and a reminder appends no event of the issue.
+  The `pi-envoy` plugin uses `GET /api/v2/agents/{session_id}/check-ins` and the reminder record in the Oh My Pi terminal session that the check-in names.
   Dispatch composes the whole text that the agent gets (`checkins.Message`) and gives it in the record's answer as `reminder.message`, for the session's client to give the agent unchanged, so a change of that text needs no client release.
-  Any reader of the issue can read the newest 200 reminders at `GET /api/v2/issues/{key}/check-in/reminders`, where each reminder's `text` holds the person's prompt.
+  Any reader of the issue can read the newest 200 reminders with `GET /api/v2/issues/{key}?include=check_in_reminders`, where each reminder's `text` holds the person's prompt.
   The record runs under the issue's lock and the check-in's row lock, so a second record at one due time reads the first one's interval and is early.
   A reminder writes no comment and no `user_threads` row, so the owner's thread keeps the unread state it had, also a thread that was already unread, and `check_in.reminded` reaches no subscriber.
   `check_in.reminded` is a record of the issue that no issue owns, as `step.recorded` is: its `issue_key` is null and `payload.issue` names the issue, whose project decides who reads it, so a reminder moves no unread mark and neither the issue's `last_seq` nor its update time.
   A takeover of the issue's claim from one session to another moves its check-in to the new session where the check-in names the session that lost the claim (`checkins.Reassign`), and a reopen starts a new interval for an active check-in only (`checkins.RestartOnReopen`), since a paused one starts its interval when it resumes.
   A change of a check-in (`check_in.changed`) is quiet: it passes no Notify gate and goes on no subject of the issue, so the issue's route, claimant and subscribers do not get it.
   The outbox sends it as a direct copy to the session that the check-in names and to the session that it named before, whoever made the change, and the session's plugin starts no turn for it.
-  Two clocks judge a check-in.
+
+- Two clocks judge a check-in.
   The check-in clock (`Server.CheckInClock`) decides due times, marks and the `now` an answer gives, and a testhooks build moves it by an offset (`checkins.OffsetClock`, `POST /api/v1/check-ins/_test/clock`).
   That offset lives in one Dispatch process, so a test stack that moves it runs one API process.
   The database's clock orders a reminder against the posts of the thread: a reminder's `inserted_at` and a comment's `created_at` both come from `clock_timestamp()`, so which posts answer a reminder never depends on the check-in clock.
@@ -3089,6 +3098,14 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The stream counts the messages of a lane but not where they lie, so a lane also gets a gap and a line for a message in the part that was handed over before, and for one damaged message elsewhere, unless its newest message can be read and lies before the part.
   A later walk that reads the part, under another leader or once this one reads it again, lists what lies there, and the lane's next drain hands it over ahead of newer messages.
   Where this one reads it again, the listener drops each walk that went past the part and the one that still runs, since that one can have gone over the part already while its end still lies before it.
+  The listener keeps the note of a part for one term of the leader alone.
+  Where an answer names another term, it drops the notes and every walk of the former term together, since a walk whose part nobody names any more would take a drain past the messages there with no gap and no line.
+  That answer can also be a late one of a former leader.
+  So the sweep's next walk then begins at the stream's start and notes the part again, also for a role whose only message lies there.
+  The sweep asks for this where its walk begins, under the lock under which the notes go.
+  For a drain reads from such a walk that every message before it which is still owed is named by a note of the same term, and a note goes only together with every walk that went past it.
+  A pass that is given up leaves the walk from the start to the next one, and a change of the leader brings one such walk and not two.
+  Each answer of a former leader costs one more walk, and the walks end with the answers.
   The sweep's next walk begins at the start of a gap while a message of it waits for a holder, since a walk that began inside a gap does not say what lies before it.
   `KeptRoleCursor.Standing` is the only answer to what a lane still owes, for the listener and for each program that takes over a lane or copies it.
 
@@ -3117,7 +3134,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - A kept message that NATS cannot load alone, and passes over, can stay undelivered: once it can be read again it is handed over only where no later message of its lane was.
   The listener's sweep compares the stream's count of each lane with what its walks have read since the stream's start, and writes an ERROR line and counts the message once two passes in a row miss it.
   A pass comes every five minutes, and after a first miss the next one comes at once, at most once between two regular ones.
-  Each listener does so for itself, and again after its restart, a change of the leader or the opening of a part that it had noted, since it keeps in memory what it told.
+  Each listener does so for itself, and again after its restart, a change of the leader, a late answer of a former leader or the opening of a part that it had noted, since it keeps in memory what it told.
+  Such a line alone does not show a second loss.
   It remembers over a change of the leader which messages it has read, since a sequence is the same on every server, and forgets then how far the former leader was read and what it lacked.
   It reads a message that a later walk no longer lists once more by its sequence, so one that has left the stream hides no loss, and one that the lane's cursor is done with is none, also where the damage shows only under the next leader.
   A message that waited when the listener last read it is missing though the cursor has passed it since, unless this listener handed it over, because a drain passes a damaged message with no word.
@@ -4964,8 +4982,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - A `-- replaces:` line accepts an earlier migration text but does not change the schema it made.
   An edited landed migration is safe only if every later release can read and write both resulting schemas; use a forward migration to reconcile them or reset every database that ran the earlier text.
 
-- A merged migration may leave its store only where the store's entry in `internal/pgmigrate/cmd/edited-migrations` names its version, file and checksum as withdrawn.
-  A database that ran it keeps what it made and starts on a build without the file, and only the `versions` command reports a version that no file of the build has.
+- A merged migration may leave its store only where the store's newest baseline covers it, or where the store's entry in `internal/pgmigrate/cmd/edited-migrations` names its version, file and checksum as withdrawn.
+  A database that lacks a covered migration whose file is gone is refused, and the refusal names the release to run first.
+  A database that ran a withdrawn one keeps what it made and starts on a build without the file, and only the `versions` command reports a version that no file of the build has.
   The version stays taken: that database refuses another file under it, so what comes back takes a new number, and the gap in the numbers stops no start.
 
 - With no layout step, the hub's render and Cipher's placement are the single-account ones: the render declares no account and carries no step tag, and every client but the hold census's user and the `connection-cut` login sits in the account `BROKER_NATS_ACCOUNT` names.
@@ -5429,7 +5448,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   So does the read of a token's path in a copy that serves no hub, which has no pool of the login's own.
   The deletes of the login's expired rows keep no plan, for the same reason.
 
-- These ends take the connections with them within 10 seconds, where a stack names its hub's servers (`BROKER_NATS_SERVER_NAMES`): a session's path that changes or gets a new link, a pod and an account that the operator ends, a token that ends with a loss of access, a token, a credential or a person's sign-in that is revoked, a machine login that a new one replaces included, and the tokens of the instances that a session's move left.
+- These ends take the connections with them within 10 seconds, where a stack names its hub's servers (`BROKER_NATS_SERVER_NAMES`, and `BROKER_NATIVE_NATS_SERVER_NAMES` for a second set): a session's path that changes or gets a new link, a pod and an account that the operator ends, a token that ends with a loss of access, a token, a credential or a person's sign-in that is revoked, a machine login that a new one replaces included, and the tokens of the instances that a session's move left.
   A connection on servers where no look asks ([Two sets of servers](infra/docs/nats-hub.md#two-sets-of-servers)) stays until its login ends, 15 minutes at most.
   A registration that is released leaves its connections until their logins end, unless a move of its session ends its tokens.
   The transaction that ends a record writes a row that names it (`internal/cipher/ends`), and each auth process looks every 2 seconds for open rows.
@@ -5444,6 +5463,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A path's row also names the session: a path can have had several links, and a move has ended it only once the connections by each of them are gone.
   Its age counts from the first look that finds it, which is after the commit, and never from its write: a transaction can commit long after it wrote, and a sign-in can be let in between the two.
   It is finished only once every named server has said that it holds none, and by no time, so a server that is silent is told of and never taken for an empty one.
+  Two sets of servers are asked at the same time in one look, so one that is away holds up no cut on the other, and a row is finished only where both have answered for it.
   While there are servers where no look asks, those answers finish nothing, and the row is finished 16 minutes after its find.
   Each end is a row of its own, also of a record whose last row is open, since a connection can begin between the two.
   No two processes share the work out: both look and both cut, so one that stops delays nothing.
@@ -5468,11 +5488,13 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A pod ends for ever, since Kubernetes goes on giving it new tokens, and a Google account up to a time; a Kubernetes account does not end, since its good pods would stay out with the bad one.
 
 - `internal/cipher/closer` finds the hub's connections of a record that has ended, by the labels that the auth service gave them, and has their servers end them.
+  Each set of servers has a closer of its own, since no server of one set passes a question on to the other.
   By the same lists it tells which servers hold a connection of a session, for a look that ends none: there each connection counts that signed in as the session, whatever its labels and its age, and a late answer counts as any other.
   It knows no cause and no database, so it can leave the broker with the login.
   It holds a connection of its own to each server that the stack names, since the servers share one address and a broken link between two of them would hide a connection from a question asked over one alone.
-  Over one connection it can already ask and cut at each server that the others reach, so its tries for the missing ones may grow rare.
-  Without any it tries again after 3 seconds at most, so that an ended connection is gone within 10 seconds of the hub's return.
+  Over one connection it can already ask and cut at each server that the connection's own server reaches, so its tries for the missing ones may grow rare.
+  Without any it makes one try and waits 2 seconds, so that an ended connection is gone within 10 seconds once the hub takes sign-ins again.
+  A hub that refuses it then gets few tries.
   A connection's age comes from its own server and is held against the time since the end was found, so no two clocks have to agree.
   An end is finished only when each named server has given its whole list, asked for at least 5 seconds after the find, and none of them holds a connection of the record; the 5 seconds have to stay longer than the hub's `auth_timeout`, within which a login judged before the end gets its labels.
 

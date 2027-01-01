@@ -87,8 +87,8 @@ func composedReaders(t *testing.T) {
 	if previousReader == "" {
 		t.Fatal("reader proof requires the previous daemon client's reader, built from the previous archive")
 	}
-	if os.Getenv(dispatchBetweenEnv) == "" {
-		t.Fatal("reader proof requires the Dispatch release that an older database runs before the current one")
+	if os.Getenv(coveredMigrationsDispatchEnv) == "" {
+		t.Fatal("reader proof requires the last Dispatch release that holds the covered migrations")
 	}
 	root := liveCLICheckout(t)
 	previousCLI := filepath.Join(previousRoot, "packages", "envoy-client", "bin", "dispatch.ts")
@@ -101,7 +101,7 @@ func composedReaders(t *testing.T) {
 	if !board.stop() {
 		t.Fatal("previous Dispatch did not stop before starting current Dispatch")
 	}
-	runReleaseBetween(t, board)
+	runCoveredRelease(t, board)
 	board.binary = testbuild.EnvoyBinary(t, "./cmd/dispatch")
 	board.dir = filepath.Join(root, "packages", "envoy")
 	board.webDist = filepath.Join(root, "packages", "dispatch", "web", "dist")

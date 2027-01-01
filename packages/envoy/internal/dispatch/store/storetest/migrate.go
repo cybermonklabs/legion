@@ -10,14 +10,20 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/sjawhar/envoy/internal/pgmigrate/pgmigratetest"
 )
 
-// MigrateThrough applies the embedded migrations up to version, and refuses a version that none of them carries.
+// MigrateThrough applies the newest baseline and the other embedded migrations up to version, and refuses a version that
+// none of them carries.
 func MigrateThrough(ctx context.Context, database *store.Store, version int) error {
 	if err := embedded(version); err != nil {
 		return err
 	}
-	_, err := database.MigrateLoaded(ctx, store.EmbeddedMigrations, pgmigrate.Through(version))
+	set, err := store.EmbeddedMigrations()
+	if err != nil {
+		return err
+	}
+	_, err = database.MigrateLoaded(ctx, store.EmbeddedMigrations, pgmigratetest.Through(set, version))
 	return err
 }
 

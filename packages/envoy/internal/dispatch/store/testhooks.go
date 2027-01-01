@@ -74,20 +74,10 @@ func (s *Store) SetLockingDeadlineForTest(d clock.Deadline) { s.locking.Deadline
 
 func (s *Store) SetClockForTest(c clock.Clock) { s.locking.Clock = c }
 
-// retiredWithTheirColumns are the retired indexes that the newest schema cannot hold, since it lacks their columns.
-var retiredWithTheirColumns = []string{"events_person_words_destinations", "events_person_words_published"}
-
-func (r retiredIndex) rebuild() string {
-	return "create index concurrently if not exists " + pgx.Identifier{r.name}.Sanitize() + " on " + r.qualifiedTable() + " " + r.build
-}
-
-// RetiredIndexRebuildsForTest builds again each retired index that the newest schema can hold.
 func RetiredIndexRebuildsForTest() []string {
-	var statements []string
-	for _, index := range retiredIndexes {
-		if !slices.Contains(retiredWithTheirColumns, index.name) {
-			statements = append(statements, index.rebuild())
-		}
+	statements := make([]string, len(retiredIndexes))
+	for i, index := range retiredIndexes {
+		statements[i] = "create index concurrently if not exists " + pgx.Identifier{index.name}.Sanitize() + " on " + index.qualifiedTable() + " " + index.build
 	}
 	return statements
 }

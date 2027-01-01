@@ -79,15 +79,29 @@ func (state *startupState) stopEarlyHTTP() {
 func (state *startupState) exitBoot() {
 	state.cancel()
 	state.stopEarlyHTTP()
-	if state.stopping.registration != nil {
-		deregisterAfterDrain(clock.Real(), state.stopping.registration)(time.Now().Add(deregisterTimeout))
-	}
+	state.endBootWrites(time.Now().Add(deregisterTimeout))
 	closeAccessLines(state.accessLines, accessDrainBound)
 	if state.boot.MigrateStep && state.signals.Err() != nil {
 		slog.Info("dispatch: stopped before opening application routes")
 		state.exit(0)
 	}
 	state.exit(1)
+}
+
+func (state *startupState) endBootWrites(by time.Time) {
+	sendLast := state.sendLastStamps
+	if sendLast == nil && state.broker != nil {
+		sendLast = lastStamps(state.ctx, clock.Real(), nil, state.broker.Delivery(), state.database.Pool)
+	}
+	deregisterBeside(func() {
+		if sendLast != nil {
+			sendLast(by)
+		}
+	}, func() {
+		if state.stopping.registration != nil {
+			deregisterAfterDrain(clock.Real(), state.stopping.registration)(by)
+		}
+	})
 }
 
 func (state *startupState) registerBeforeLoops() bool {
@@ -285,7 +299,7 @@ func (state *startupState) serve() {
 	registered.Store(registration)
 	refreshRegistrySchema(ctx, registration)
 	registerPoolMetrics(met, database.Pool, registration)
-	sendLastStamps := startCommitStamps(ctx, clock.Real(), runner, state.broker.Delivery(), database.Pool)
+	state.sendLastStamps = startCommitStamps(ctx, clock.Real(), runner, state.broker.Delivery(), database.Pool)
 	deregister := deregisterAfterDrain(clock.Real(), registration)
 	var exitDeadline time.Time
 	beginStop := func(by time.Time) {
@@ -293,7 +307,7 @@ func (state *startupState) serve() {
 		state.beginStop(by)
 	}
 	afterDrain := func() {
-		deregisterBeside(func() { sendLastStamps(exitDeadline) }, func() { deregister(exitDeadline) })
+		deregisterBeside(func() { state.sendLastStamps(exitDeadline) }, func() { deregister(exitDeadline) })
 	}
 	ciInstance.set(registration.ID)
 	state.embeddingStopped = state.startEmbeddingQueue()
@@ -364,7 +378,10 @@ func deregisterBeside(sendLast, deregister func()) {
 }
 
 func startCommitStamps(ctx context.Context, c clock.Clock, runner *jobRunner, delivery *events.LiveDelivery, pool *store.Pool) (sendLast func(by time.Time)) {
-	stopped := runner.startTrackedJob(jobCommitStamps, func() { delivery.Run(ctx, pool) })
+	return lastStamps(ctx, c, runner.startTrackedJob(jobCommitStamps, func() { delivery.Run(ctx, pool) }), delivery, pool)
+}
+
+func lastStamps(ctx context.Context, c clock.Clock, stopped <-chan struct{}, delivery *events.LiveDelivery, pool *store.Pool) func(by time.Time) {
 	return func(by time.Time) {
 		waitForJob(stopped)
 		sending, cancel := c.WithDeadline(context.WithoutCancel(ctx), by)

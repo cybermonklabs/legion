@@ -186,25 +186,17 @@ func TestIssueCreateClientsLive(t *testing.T) {
 	run := func(mode string) {
 		issueCreateClient(t, script, config.Private, &config, mode)
 	}
-	migration := func(want bool) {
-		if applied, err := issueCreateMigrationApplied(t, conn); err != nil || applied != want {
-			t.Fatal("client migration prerequisite: wrong producer/receiver migration state")
-		}
-	}
 	old := start(dispatchOptions{Binary: base, EarlierBuild: true}, "unset", "producer", "")
-	migration(false)
 	cookie := receiverSignIn(t, proxy.URL, issuer, &secrets)
 	config.Cookie = cookie.Name + "=" + cookie.Value
 	run("seed")
 	before := receiverTokenScopes(t, conn)
 	if len(before) != 5 {
-		t.Fatal("client producer must mint every old writing-token scope set through its API")
+		t.Fatal("client producer must mint every writing-token scope set without issue-create through its API")
 	}
 	receiverEvidence(t, evidence, "token-scopes-before.json", before)
 	receiverStop(t, old.Process)
-	migrateEventsOfTheBaseRelease(t, testwait.Context(t), database)
 	off := start(dispatchOptions{Binary: head}, "off", "receiver-off", "")
-	migration(true)
 	after := receiverTokenScopes(t, conn)
 	receiverEvidence(t, evidence, "token-scopes-after.json", after)
 	if !reflect.DeepEqual(before, after) {

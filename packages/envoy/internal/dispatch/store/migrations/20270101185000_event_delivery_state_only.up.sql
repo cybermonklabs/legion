@@ -36,7 +36,7 @@ begin
     if missing is not null then
         raise exception using errcode = 'object_not_in_prerequisite_state',
             message = format('event %s has no row in event_delivery_state: the copy of the old events has not ended', missing),
-            hint = 'Start the release before this one, and migrate again once event_delivery_rollout.seeded is true.';
+            hint = 'Run legion-envoy-v90.0.0 on this database, and migrate again once event_delivery_rollout.seeded is true.';
     end if;
 end
 $$;

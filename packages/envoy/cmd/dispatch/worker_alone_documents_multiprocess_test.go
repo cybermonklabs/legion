@@ -374,14 +374,14 @@ func (r *workerAloneRig) checkDisplayTrees() {
 		}},
 	} {
 		for _, text := range group.texts {
-			sum := pmdoc.TextSum(text)
+			sum := pmdoc.ServedSchema().DisplaySum(pmdoc.TextSum(text))
 			if !r.sqlBool(`select exists (select from text_trees where sum = $1 and mode = $2 and version = $3)`,
 				sum[:], int(group.mode), pmdoc.DisplayTreeVersion) {
 				r.t.Errorf("no display tree for %q in mode %d", text, group.mode)
 			}
 		}
 	}
-	document := pmdoc.TextSum("Display tree document.")
+	document := pmdoc.ServedSchema().DisplaySum(pmdoc.TextSum("Display tree document."))
 	if r.sqlBool(`select exists (select from text_trees where sum = $1 and version = $2)`, document[:], pmdoc.DisplayTreeVersion) {
 		r.t.Error("the fill stored a display tree of a document version")
 	}
