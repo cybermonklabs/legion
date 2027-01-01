@@ -648,9 +648,9 @@ func apiSubscriberRefusalRows(t *testing.T, rows apiRefusalRows, database *store
 	key := testserver.CreateTestIssue(t, subscribers, "TEST", "Remove a subscription")
 	subscription := "notifications.dispatch.issue." + key + ".>"
 	topic.Store(&subscription)
-	removal := apitest.NewDispatchRequest(t, http.MethodDelete, "/api/v1/issues/"+key+"/subscribers/planner", nil, "alice")
+	removal := apitest.NewDispatchRequest(t, http.MethodDelete, "/api/v2/issues/"+key+"/subscribers/planner", nil, "alice")
 	removal.Header.Set(contracts.DispatchWebBuildHeader, apitest.EarlierPageBuild)
-	rows.Record(t, "v1/unsubscribe-earlier-page", "EARLIER_PAGE_REFUSED", http.StatusConflict, serveRefusalRequest(subscribers, removal))
+	rows.Record(t, "v2/unsubscribe-earlier-page", "EARLIER_PAGE_REFUSED", http.StatusConflict, serveRefusalRequest(subscribers, removal))
 	rows.Record(t, "v1/agents-envoy-unavailable", "ENVOY_UNAVAILABLE", http.StatusServiceUnavailable,
 		apitest.DispatchRequest(t, testserver.AgentsHandlerWithStore(t, listener.URL, database), http.MethodGet, "/api/v1/agents", nil, "alice"))
 }

@@ -2664,10 +2664,10 @@ Each server reports the entry at `/varz`, as `metadata."envoy-file"`, and in its
 So a server that has not taken the file of now names another one.
 The entry changes with every change of the file.
 On a hub without a layout step it rolls no pod.
-A program that changes the text of the file writes the entry anew:
+A program that changes the text of the file writes the entry anew with `natslayout.WithFileEntry`:
 
-- On a hub without a layout step, with `natslayout.RenewFileEntry`, which keeps the name.
-- On a hub with one, with `natslayout.WithFileEntry` and the name that `hubfile.ConfigMapName` gives for the new text.
+- On a hub without a layout step, under the name of the ConfigMap that holds the file, which stays.
+- On a hub with one, under the name that `hubfile.ConfigMapName` gives for the new text.
   The ConfigMap's name holds the hash of the text there, and `infra/hubfile` refuses a new text under the old name.
 
 **Before the component writes the entry on a stack,** run a release that knows it everywhere the hub's file is read: `barrier-read`, `step-read` and the legacy-subjects gate.
@@ -2676,7 +2676,9 @@ An older release refuses a file with the entry.
 **To show that every server runs the accounts of the file,** a program calls `natsproof.Compare`, or `natsproof.Prove` to keep the result.
 `Prove` keeps it in the ConfigMap `envoy-deny-proofs`, under the key `layout`: the digest of the file's accounts.
 The key stands only while the last comparison passed.
-A refusal names each server, each account and the kind of what differs:
+Both also refuse a hub on which a store takes what a reader delivers, now or after the deploy, since the store then stores each message again without end.
+So the program gives them a look: the stores with the subjects that each takes after the deploy, and how to read each server's stores, such as `natscensus.ReadMonitoredStores`.
+A refusal names each server, each account and the kind of what differs, and each store with the number of its readers:
 
 - A server that names another file until the caller's time ends has not taken the file.
   Read its log for the refused reload.
@@ -2688,12 +2690,18 @@ A refusal names each server, each account and the kind of what differs:
   Run the comparison again.
 - "No second reading shows again" says that the caller's time ended while only one reading had shown a difference.
   Run the comparison again with more time.
+- "A store takes what a reader delivers" names each store and counts the readers, and names none of them, since a reader's name can hold that of a project.
+  `envoy-infra census readers` names them, and [Census readers](../README.md#census-readers) says what to do with each.
+  The error also says how many of them only the deploy's subjects take.
+- "Look for readers that a store takes" says why the last look at the stores does not count: a server was silent, not ready, or had started anew since it answered about its accounts.
+  A direct reader is known to one server alone, so a look without that server says nothing.
 - "The comparison takes no file with" names each form of the file that the comparison does not take.
   Another run does not help: change the file.
   It takes what the component renders, and mappings:
   - In an account: `exports`, `imports`, `users`, `mappings` and `jetstream: enabled`.
     `$SYS` may have `users` alone.
     The name of another account is `$G`, or has only the letters `A` to `Z` and `a` to `z`, digits, `_` and `-`.
+    NATS's own nats-server does not start with a file that declares `$G`, though the comparison takes it: see "The server's image" in [A file with accounts comes by a restart](#a-file-with-accounts-comes-by-a-restart).
   - In an export: one subject, and `accounts` with at least one name, each of an account in the file.
     An account exports a subject once as a service and once as a stream at the most.
     An export of a service may have a `response_type` of `singleton` or `stream`, and a `response_threshold`.
@@ -2737,6 +2745,7 @@ Each way has to pass servers that run the file, and to name each server that run
 
 `envoy-infra:index:AccountGate` fails an update in which a server of a clustered hub does not run the accounts of the hub's file.
 So a deploy that compares opens no store in a new account, and gives no store a new subject, before every server is shown to run that file.
+It fails that update too where a reader delivers to a subject that a store of its account takes, or will take once this deploy has made its stores.
 A hub with accounts shares neither its namespace nor the namespace of `compareJob` with another hub, also not with one without accounts, since the ConfigMap of the proof and the Job of the comparison have one name each.
 
 **The hub's own session listener does not run beside accounts.**
@@ -2756,7 +2765,7 @@ This refusal ends with the change that moves that stream to the new servers.
 |`fileConfigMapName`|The output `fileConfigMapName` of `gcp:ClusteredNatsHub`: the ConfigMap that this deploy gives the hub's servers.|
 |`rollPartition`|The partition at which a setting of the stack holds the StatefulSet's roll. Leave it out where none does.|
 |`compareJob`|Where and as whom the comparison runs: `namespace`, `serviceAccountName`, `image` with the `envoy-infra` of the plugin's release or a later one, pinned by digest, and `podLabels`.|
-|`storesJob`|The Job that makes the stores: `namespace`, `name` and `hash`. The hash changes with everything that this Job is told to make, and is not empty. Leave `storesJob` out where the stack has no such Job: then no Job is a reason to compare, and each other reason stays. In the deploy that names one again, the comparison runs.|
+|`storesJob`|The Job that makes the stores: `namespace`, `name`, `image` and `hash`. The image is the one that this Job runs, pinned by digest, and holds `/bin/sh` and the `envoy-infra` of the plugin's release or a later one. Its type calls `image` optional, since a state of an earlier release has none, but a preview refuses a `storesJob` without it. The hash changes with everything that this Job is told to make, and is not empty. Leave `storesJob` out where the stack has no such Job: then no Job is a reason to compare, and each other reason stays. In the deploy that names one again, the comparison runs.|
 
 **Place it between the hub and the stores.**
 It depends on the hub component, and the Job that makes the stores depends on it, as does whatever gives a store a new subject.
@@ -2809,6 +2818,22 @@ The Job finds them at the addresses of `serviceName` and among the peers that ea
 - Each server is of one start and on one file from its first answer to its last.
 
 - The status of the StatefulSet is of its last change, and counts no more pods than it declares servers.
+
+**It looks for a reader that delivers to a subject that a store of its account takes,** since that store then stores each message again without end.
+It takes the stores that are there, and their readers, from the servers.
+A server's answer counts only if `/healthz?js-meta-only=true` gives 200 before it and after it.
+Until a server has the newest list of the JetStream leader, its answer can lack a reader that it keeps in memory.
+It takes the stores to come from the image of `storesJob`: the container `stores` runs `envoy-infra topology list --json --webhook-intake` there before the comparison starts.
+So the list names the store of the webhook intake also on a hub that does not make it.
+So give `storesJob.image` the image that this deploy gives the Job, and not the one of before.
+That list names no account.
+So the look counts the subjects of a store in each account that has a store of that name, and in every account where none has one.
+A store that the deploy makes in another account while the old one still stands is not looked at in its new account.
+The notification stream is not in that list.
+In each account that has this stream, the look adds the subjects that the release of `compareJob.image` gives it.
+The list also leaves out stores such as the bucket `envoy_interests`, which the operator or a listener makes.
+The look counts such a store only in an account that has it already, so a deploy passes with a reader that delivers to one that is still to come.
+A change of `compareJob.image` alone starts no comparison, so give both images from one release.
 
 A server stays unseen that the StatefulSet does not count, that the Service leaves out and to which no declared server has a route.
 Only a list of the hub's pods would show it, and no account of the comparison has that right.
@@ -2873,8 +2898,19 @@ It serves no later file: the deploy that brings accounts again takes it away and
 |The ServiceAccount of `compareJob`, in the hub's namespace|`get` on the StatefulSet, on the Endpoints of `serviceName` and on the ConfigMaps of the volume that holds the hub's file. Name no ConfigMap in that right, since a name can change with the file.|
 |The pods of `compareJob`|A way to port 8222 of the hub's pods. `podLabels` gives them the labels that your network policy selects.|
 
-**When it fails,** its error names each server with what is wrong there, as [the comparison](#the-file-that-each-server-runs) does, and no subject and no client.
+**When it fails,** its error names each server with what is wrong there, and each store with the number of its readers, as [the comparison](#the-file-that-each-server-runs) does, and no subject and no client.
 Repair the server, and deploy again.
+For a reader, `envoy-infra census readers` of the release that you deploy names it, and [Census readers](../README.md#census-readers) says what to do.
+That command gives no result while JetStream still counts a server that has gone for good, though the comparison does not wait for such a server.
+So first take that server out of JetStream's group: `nats server cluster peer-remove <server>`.
+
+Two errors are about the list of the stores to come:
+
+- "Gave no list of them": the image of `storesJob` has no `envoy-infra`, or one that is older than `--webhook-intake`, or its `topology list` failed.
+  Run it in that image to see why: the deploy removes the comparison's Job, and the log with it.
+
+- "Gave a list without the subjects of each store": the `envoy-infra` in that image is older than the field `subjects` of that list.
+  Give the Job that makes the stores a later release.
 
 ### A file with accounts comes by a restart
 
