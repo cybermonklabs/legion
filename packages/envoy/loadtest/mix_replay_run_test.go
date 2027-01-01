@@ -296,7 +296,7 @@ func TestAReopenedSocketGetsTheEventsOfItsGap(t *testing.T) {
 		_, _, _ = conn.ReadMessage()
 	}))
 	defer srv.Close()
-	url, err := liveSocketURL(srv.URL)
+	url, err := liveSocketURL(srv.URL, liveSocketDevBuild)
 	if err != nil {
 		t.Fatal(err)
 	}
