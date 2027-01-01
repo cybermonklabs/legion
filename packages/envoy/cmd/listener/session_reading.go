@@ -207,10 +207,26 @@ func listedWithoutEntry(ctx context.Context, d *listenerDeps, records session.Kn
 	if err != nil {
 		return nil, err
 	}
+	selected := func(id string) bool {
+		return sessionSelected(query, session.ListEntry{SessionID: id, SessionEntry: session.SessionEntry{Title: shownRecords[id].Title}})
+	}
+	judged := func(id string) (listenerwire.StoppedSessionInfo, []string, error) {
+		info, err := recordedSession(hold, id, entries[id], shownRecords[id], "")
+		if err != nil {
+			return info, nil, err
+		}
+		roles, err := hold.roles(held[id])
+		return info, roles, err
+	}
 	probed = slices.DeleteFunc(probed, func(id string) bool {
-		title := shownRecords[id].Title
-		return query.Dir != "" || !strings.Contains(title, query.Title) ||
-			!sessionSelected(query, session.ListEntry{SessionID: id, SessionEntry: session.SessionEntry{Title: title}})
+		if query.Dir != "" || !strings.Contains(shownRecords[id].Title, query.Title) {
+			return true
+		}
+		if selected(id) {
+			return false
+		}
+		_, _, err := judged(id)
+		return err == nil
 	})
 	probeCtx, cancel := d.clk().WithTimeout(ctx, connectionProbeTimeout)
 	defer cancel()
@@ -233,13 +249,12 @@ func listedWithoutEntry(ctx context.Context, d *listenerDeps, records session.Kn
 		if verdict == sessionUnread {
 			return nil, &sessionUnreadError{sessionID: id, err: errs[i]}
 		}
-		info, err := recordedSession(hold, id, entries[id], shownRecords[id], "")
+		info, roles, err := judged(id)
 		if err != nil {
 			return nil, err
 		}
-		roles, err := hold.roles(held[id])
-		if err != nil {
-			return nil, err
+		if !selected(id) {
+			continue
 		}
 		rows = append(rows, listenerwire.SessionInfo{
 			SessionID:    id,
