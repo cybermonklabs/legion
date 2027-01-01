@@ -130,9 +130,16 @@ func flakyTestEvidence(ctx context.Context, tester *BuildTester, s Staging, push
 	if !ok || read.State != BuildFailed {
 		return nil, errors.New("the run that the second run follows has no accepted failure")
 	}
+	candidates := push.Named
+	if len(candidates) == 0 {
+		for _, job := range read.Failures.Jobs {
+			candidates = append(candidates, job.Failed...)
+		}
+		candidates = slices.Compact(slices.Sorted(slices.Values(candidates)))
+	}
 	parts := acceptedParts(first)
 	links := map[string]string{}
-	for _, label := range push.Named {
+	for _, label := range candidates {
 		if failedAgain[label] || slices.Contains(again.MissingTestOutputs, label) {
 			continue
 		}
@@ -285,7 +292,7 @@ func (b *Bot) writeFlakyTestBatch(ctx context.Context, store mainFailureRecords,
 		return err
 	}
 	flaky, err := flakyTestEvidence(ctx, b.BuildTester, Staging{Repo: repo, ID: batch.Run.Staging, SHA: batch.Commit},
-		StagingPush{N: batch.Run.Push, Named: batch.Named}, first, second)
+		StagingPush{N: batch.Run.Push, Named: batch.Named, NamedOf: batch.FirstRun}, first, second)
 	if err != nil {
 		return err
 	}

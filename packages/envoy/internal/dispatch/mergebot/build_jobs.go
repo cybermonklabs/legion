@@ -162,6 +162,7 @@ type buildJobRequest struct {
 	TargetsSHA256           string
 	Labels                  []string
 	Named                   []string
+	SecondRun               bool
 	NamedBase               *BuildRunRef
 }
 

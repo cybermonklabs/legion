@@ -87,7 +87,7 @@ func (l *landing) groupTargetEvidence(ctx context.Context, push int) (GroupTarge
 		return nil, err
 	}
 	at := slices.IndexFunc(l.s.Pushes, func(p StagingPush) bool { return p.N == push })
-	if at < 0 || l.s.Pushes[at].NamedOf == 0 {
+	if at < 0 || len(l.s.Pushes[at].Named) == 0 {
 		return evidence, nil
 	}
 	first, err := l.b.GroupTargets(ctx, l.s, l.s.Pushes[at].NamedOf)

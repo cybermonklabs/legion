@@ -592,7 +592,7 @@ To roll back to an earlier version:
 
 A failure that the base already has, where the bot leaves it out of the verdict as below, does not run again.
 When a second run follows, the bot journals only the comparison with the base until that run and reads no earlier unknown ends; it reads the members' changes only when a failed-target file marks an infrastructure failure of the build service (exit 32, 34, 36, 38 or 39) and lists the files its build ran, which can leave the run with no result.
-If the bot finds that journal entry again when no second run is due, for example after a restart and a member that is no longer ready, or on a pod with the setting off, it judges the first run against the same base runs, so a failure that the base already has stays out, and journals that cause after the entry, so the record worker and each later read use it.
+If the bot finds that journal entry again when no second run is due, for example on a pod with the setting off, it judges the first run against the same base runs, so a failure that the base already has stays out, and journals that cause after the entry, so the record worker and each later read use it.
 It reads those base runs again from the journal, not from `main`'s list of full runs.
 If they stay unreadable, are gone, or no longer give the failures that the entry left out, for 30 minutes after the result, the staging ends as stalled, and no member is judged.
 The bot checks those base runs, and the failures that they give, before it reads the members' changes, so such a staging stalls also while the members' changes cannot be read.
@@ -600,25 +600,29 @@ A cause that the journal already holds for the run, from any pod, stays the verd
 Once a second run of the push is recorded, no pod finalizes the entry: the next step follows the second run.
 A staging that holds a verdict records no further push intent.
 The result journals each test with missing output.
-If any of them is outside the targets that run again, after the base's failures are left out, the group runs again in full instead, also when no failed target is left to run again.
-A failed result that an earlier version recorded with only one missing output also runs again in full, because it does not list the other tests with missing output.
-So does a failed result with a failed Job that lists no failed or blocked target, for example one with an unreadable failed-target file, or one that an earlier version recorded without those lists: a second run of the listed targets alone could pass while that Job's failures stay untested.
-The second run is the staging's next push, with the reason `second_run`, the targets in `named` and the first run's push in `named_of`.
-Its plan Job's journal intent holds the targets, the commit and the base's full run on `main` that the first run's comparison read (`base`, absent when the bot read none) before the Job starts, and each Job of the run tests only those targets (`MB_TARGETS`), with `--nocache_test_results`, so that a cached pass of the first run cannot stand for the second run.
+If any of them is outside the targets that run again, after the base's failures are left out, the second run tests the full target list instead, also when no failed target is left to run again.
+A failed result that an earlier version recorded with only one missing output also gets a second run of the full list, because it does not list the other tests with missing output.
+So does a failed result with a failed Job that lists no failed or blocked target, as one that an earlier version recorded without those lists can be: a second run of the listed targets alone could pass while that Job's failures stay untested.
+The list goes in each Job's command, which Linux limits to 128 KiB, so a list of more than 64 KiB also gets a second run of the full list.
+A member that is not ready at the first run's end does not keep the others from the second run: it leaves at the second run's end, and the others take that run's result.
+The second run is the staging's next push, with the reason `second_run`, the targets in `named` and the first run's push in `named_of`; a second run of the full list has no `named`.
+Its plan Job's journal intent holds the targets, the commit and the base's full run on `main` that the first run's comparison read (`base`, absent when the bot read none) before the Job starts, and each Job of a named run tests only those targets (`MB_TARGETS`), with `--nocache_test_results`, so that a cached pass of the first run cannot stand for the second run.
+The comparison with the base's failures leaves that option out, as it leaves out the options that do not change a result.
+A second run of the full list tests every target, as a first run does.
 The plan must list exactly those targets.
 A push takes a result only from a plan Job whose intent names the push's targets and, for a second run, the staging commit; otherwise the run has no result, and the same targets run again.
 The bot judges each push by the first result that the journal records for it, also when another pod records a different result later.
-A flaky test is a test with a test attempt of status `FAILED` or `TIMEOUT` on the first run that passes on the second run.
+A flaky test is a test with a test attempt of status `FAILED` or `TIMEOUT` on the first run that passes on the second run; after a second run of the full list, each failed test of the first run that passes in it.
 The record worker writes each flaky test on the same document, with the second run, the staging commit, the link to the first run's evidence object and the owner of its fix read at the staging's base, in stage, drain and land mode.
 A test that failed to build in another configuration of the first run is flaky by the same rule.
 A target that Bazel blocked on the first run, a test with no such attempt, for example one that only failed to build, and a target that is not a test run again but are never flaky.
 A second run with no result, such as one where every target passes but a test's output is missing, or one whose journaled result has no recorded target reports, writes no flaky test; its repeat, which tests the same targets after the same first run, writes them.
 In a second run that fails, a test with missing output is not flaky, and another test of that run that passes with its output still is.
 A second run that an earlier version recorded with only one missing output, or whose failed result does not list its failed and blocked targets, writes no flaky test, because it does not say which tests passed.
-The bot judges the failures of the second run and of each later push by the rules below, and a result that the bot judges schedules no further named run.
+The bot judges the failures of the second run, a second run of the full list included, and of each later push by the rules below, and a result that the bot judges schedules no further second run.
 A second run with no result runs again with the same targets, and the first of those runs with a result decides the group.
-When the second run passes, the group merges; the landing proves each check from the second run where it ran that target, and from the first run otherwise.
-The second run's target reports cover only its targets, so the target reports of the whole commit leave out each named run; a full run of the same commit stays among them.
+When the second run passes, the group merges; the landing proves each check from a named second run where it ran that target, and from the first run otherwise, and from a second run of the full list alone.
+A named second run's target reports cover only its targets, so the target reports of the whole commit leave out each named run; a full run of the same commit, a second run of the full list included, stays among them.
 A failure of the build service itself in either run runs the same run again, as before.
 In a second run, a part that failed before any test attempt runs the second run again with the same targets, also when another part failed a test.
 

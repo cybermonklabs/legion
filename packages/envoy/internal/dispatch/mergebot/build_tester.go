@@ -124,9 +124,9 @@ func replayResult(events []BuildEvent) (BuildRead, bool) {
 }
 
 // ForeignBuildPlan says why a push's accepted result does not come from its own plan: a plan Job
-// whose intent names other targets than the push, or for a named push another commit than the
-// staging's, or a named push with no plan Job's intent. It is empty for a result of the push's own
-// plan.
+// whose intent names other targets than the push, or for a second run or its repeat (NamedOf)
+// another commit than the staging's, or such a push with no plan Job's intent. It is empty for a
+// result of the push's own plan.
 func ForeignBuildPlan(events []BuildEvent, s Staging, push StagingPush) string {
 	return foreignPlan(events, s, push, true)
 }
@@ -142,12 +142,12 @@ func foreignPlan(events []BuildEvent, s Staging, push StagingPush, result bool) 
 		if !slices.Equal(slices.Sorted(slices.Values(e.Named)), want) {
 			return fmt.Sprintf("plan Job %s was started for the named targets %q, and push %d names %q", e.Job, e.Named, push.N, push.Named)
 		}
-		if len(push.Named) > 0 && e.Commit != s.SHA {
+		if push.NamedOf > 0 && e.Commit != s.SHA {
 			return fmt.Sprintf("plan Job %s was started for commit %q, and the staging's commit is %s", e.Job, e.Commit, s.SHA)
 		}
 	}
-	if result && !found && len(push.Named) > 0 {
-		return fmt.Sprintf("push %d names %q, and no plan Job's intent names them", push.N, push.Named)
+	if result && !found && push.NamedOf > 0 {
+		return fmt.Sprintf("push %d runs push %d's failed tests once more, and no plan Job's intent names its targets and commit", push.N, push.NamedOf)
 	}
 	return ""
 }
@@ -211,8 +211,8 @@ func (t *BuildTester) Read(ctx context.Context, s Staging, push StagingPush, now
 	}
 	plan := run.plan()
 	if plan == nil {
-		job := preparedBuildJob{req: buildJobRequest{Role: BuildRolePlan, Arch: "amd64", Named: push.Named}}
-		if len(push.Named) > 0 {
+		job := preparedBuildJob{req: buildJobRequest{Role: BuildRolePlan, Arch: "amd64", Named: push.Named, SecondRun: push.NamedOf > 0}}
+		if job.req.SecondRun {
 			if job.req.NamedBase, err = t.namedRunBase(ctx, s, push); err != nil {
 				return BuildRead{}, err
 			}
@@ -354,7 +354,7 @@ func (t *BuildTester) Read(ctx context.Context, s Staging, push StagingPush, now
 		for i, part := range p.Parts {
 			job := &prepared[i]
 			job.req = buildJobRequest{Role: BuildRolePart, Part: part.Part, Arch: part.Arch, PlanJob: plan.name,
-				Ref: push.Ref, TargetsSHA256: p.TargetsSHA256, Labels: part.Targets, Named: push.Named}
+				Ref: push.Ref, TargetsSHA256: p.TargetsSHA256, Labels: part.Targets, Named: push.Named, SecondRun: push.NamedOf > 0}
 			if err := t.Settings.bindJobRequest(s, push.N, &job.req); err != nil {
 				return BuildRead{}, err
 			}
@@ -438,7 +438,7 @@ func (t *BuildTester) Read(ctx context.Context, s Staging, push StagingPush, now
 		}
 		reports = append(reports, outcome.reports...)
 	}
-	if setupFailures > 0 && (setupFailures == len(failures.Jobs) || len(push.Named) > 0) {
+	if setupFailures > 0 && (setupFailures == len(failures.Jobs) || push.NamedOf > 0) {
 		return BuildRead{State: BuildNoResult, Moved: moved, Evidence: recorded, Failures: failures,
 			Reason: fmt.Sprintf("part %d failed before any test attempt (%s): %s", firstSetupPart, firstSetupClass, firstSetupPhase)}, nil
 	}
@@ -505,7 +505,7 @@ func (t *BuildTester) namedRunBase(ctx context.Context, s Staging, push StagingP
 func (t *BuildTester) launch(ctx context.Context, s Staging, push int, job *preparedBuildJob, now time.Time) error {
 	req := &job.req
 	intent := BuildEvent{Kind: BuildJobIntent, Job: req.Name, Token: req.Token, Role: req.Role, Part: req.Part, Arch: req.Arch, At: now}
-	if len(req.Named) > 0 {
+	if req.SecondRun {
 		intent.Named, intent.Commit, intent.Base = req.Named, req.Commit, req.NamedBase
 	}
 	if err := t.append(ctx, s, push, intent); err != nil {
@@ -851,7 +851,7 @@ func (t *BuildTester) step(ctx context.Context, b *Bot, s Staging, push StagingP
 			return false, err
 		}
 		if result.Cause.Unknown == BuildCausePendingSecondRun {
-			if !secondRunDue(s, result) {
+			if !secondRunDue(result) {
 				return false, errPeerReadPending
 			}
 		} else {
@@ -900,7 +900,7 @@ func (t *BuildTester) buildFailureCause(ctx context.Context, reads CauseReads, s
 	placeholder := read.Cause != nil && read.Cause.Unknown == BuildCausePendingSecondRun
 	if read.Cause != nil {
 		r.Cause = *read.Cause
-		if !placeholder || secondRunDue(s, r) {
+		if !placeholder || secondRunDue(r) {
 			return *read.Cause, nil
 		}
 	}
@@ -959,7 +959,7 @@ func (t *BuildTester) buildFailureCause(ctx context.Context, reads CauseReads, s
 	r.Cause = causeOf()
 	cause := r.Cause
 	switch {
-	case secondRunDue(s, r):
+	case secondRunDue(r):
 		cause = Cause{Unknown: BuildCausePendingSecondRun, BaseRuns: r.Cause.BaseRuns, BaseBuilds: r.Cause.BaseBuilds, Omitted: r.Cause.Omitted}
 	case !changesRead:
 		if err := readChanges(); err != nil {

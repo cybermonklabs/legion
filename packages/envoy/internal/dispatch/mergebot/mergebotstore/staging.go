@@ -317,14 +317,16 @@ func (s *Store) IntendPush(ctx context.Context, repo string, id uuid.UUID, after
 		if push.Reason == mergebot.PushRetry || push.HasRetry {
 			return false, errors.New("the merge bot does not start keyed retries")
 		}
-		if (len(push.Named) == 0) != (push.NamedOf == 0) || push.NamedOf < 0 || push.NamedOf >= push.N ||
-			(push.Reason == mergebot.PushSecondRun && len(push.Named) == 0) {
-			return false, errors.New("a named-test run names its targets and an earlier push of the staging")
+		if push.NamedOf < 0 || push.NamedOf >= push.N || (len(push.Named) > 0 || push.Reason == mergebot.PushSecondRun) && push.NamedOf == 0 {
+			return false, errors.New("a second run and a named-test run name an earlier push of the staging")
 		}
 		var named []string
 		var namedOf *int
 		if len(push.Named) > 0 {
-			named, namedOf = push.Named, &push.NamedOf
+			named = push.Named
+		}
+		if push.NamedOf > 0 {
+			namedOf = &push.NamedOf
 		}
 		tag, err := tx.Exec(ctx, `insert into merge_bot_staging_pushes(repo,staging,n,ref,reason,named,named_of) values($1,$2,$3,$4,$5,$6,$7) on conflict do nothing`,
 			repo, id, push.N, push.Ref, push.Reason, named, namedOf)

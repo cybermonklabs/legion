@@ -84,7 +84,7 @@ const flakyTestFrom = `from merge_bot_staging_pushes p
 		order by r.id limit 1
 	) accepted on accepted.payload->>'Result' in ('passed','failed')`
 
-const flakyTestScope = `p.named is not null and p.named_of is not null and s.tester='build'`
+const flakyTestScope = `p.named_of is not null and s.tester='build'`
 
 // PendingMainFailureRecords lists the accepted runs whose failures, or whose flaky tests, main's
 // failure document still owes, after the journal row after.

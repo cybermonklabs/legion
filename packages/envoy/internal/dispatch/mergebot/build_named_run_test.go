@@ -244,23 +244,24 @@ func TestBuildReplaysFailedTargetsFromAnOlderResult(t *testing.T) {
 	}
 }
 
-// A named-test run takes only a result of its own plan: a plan Job that a release before named
-// runs started for the full list, or for another list or commit, or a result with no plan Job's
-// intent, gives the push no result, and the named run runs again with the same list.
+// A second run takes only a result of its own plan: a plan Job that a release before named runs
+// started for the full list, or for another list or commit, or a result with no plan Job's intent,
+// gives the push no result, and the second run runs again with the same list. A second run of the
+// full list refuses a plan Job that names no commit, as a release before second runs starts it.
 func TestBuildNamedRunTakesOnlyItsOwnPlan(t *testing.T) {
 	t.Parallel()
 	named := []string{"//a:a_test"}
 	second := namedSecondRun(named...)
-	runsAgain := func(t *testing.T, r *buildRig) {
+	runsAgain := func(t *testing.T, r *buildRig, second StagingPush) {
 		t.Helper()
 		r.push = second
 		b, stagings := r.bot()
 		stagings.pushes = []StagingPush{second}
 		r.stepBot(b)
 		if len(stagings.ended)+len(stagings.unknown) != 0 || len(stagings.pushes) != 2 || stagings.pushes[1].Reason != PushRunsAgain ||
-			!slices.Equal(stagings.pushes[1].Named, named) || stagings.pushes[1].NamedOf != second.NamedOf {
-			t.Fatalf("ends %v %v, pushes %+v; want the foreign plan refused and the named run of %v to run again",
-				stagings.ended, stagings.unknown, stagings.pushes, named)
+			!slices.Equal(stagings.pushes[1].Named, second.Named) || stagings.pushes[1].NamedOf != second.NamedOf {
+			t.Fatalf("ends %v %v, pushes %+v; want the foreign plan refused and the second run of %v to run again",
+				stagings.ended, stagings.unknown, stagings.pushes, second.Named)
 		}
 	}
 	fullPlanRig := func(t *testing.T) *buildRig {
@@ -280,14 +281,14 @@ func TestBuildNamedRunTakesOnlyItsOwnPlan(t *testing.T) {
 		if err := r.tester.recordBuildResult(t.Context(), r.s, second.N, read.forDecision(), r.now, false); err != nil {
 			t.Fatal(err)
 		}
-		runsAgain(t, r)
+		runsAgain(t, r, second)
 	})
 	t.Run("full_plan_running", func(t *testing.T) {
 		t.Parallel()
 		r := fullPlanRig(t)
 		r.read()
 		plan := r.jobsOf(BuildRolePlan)[0]
-		runsAgain(t, r)
+		runsAgain(t, r, second)
 		name := r.jobName(plan)
 		r.mgr.mu.Lock()
 		deleted := slices.ContainsFunc(r.mgr.deletes, func(d string) bool { return strings.HasPrefix(d, name+"/") })
@@ -309,33 +310,39 @@ func TestBuildNamedRunTakesOnlyItsOwnPlan(t *testing.T) {
 			t.Fatal("step: no error; want the failed cleanup read of the full plan Job")
 		}
 		r.now = r.now.Add(r.tester.Settings.EndGrace)
-		runsAgain(t, r)
+		runsAgain(t, r, second)
 	})
+	full := StagingPush{N: second.N, Ref: second.Ref, Reason: PushSecondRun, NamedOf: second.NamedOf}
 	for _, tc := range []struct {
 		name, commit, want string
+		push               StagingPush
+		intent             bool
 	}{
-		{name: "named_plan_of_another_commit", commit: strings.Repeat("e", 40), want: "was started for commit"},
-		{name: "result_without_a_plan_intent", want: "no plan Job's intent names them"},
+		{name: "named_plan_of_another_commit", commit: strings.Repeat("e", 40), want: "was started for commit", push: second, intent: true},
+		{name: "result_without_a_plan_intent", want: "no plan Job's intent names its targets and commit", push: second},
+		{name: "full_second_run_plan_of_an_earlier_release", want: "was started for commit", push: full, intent: true},
+		{name: "full_second_run_plan_of_another_commit", commit: strings.Repeat("e", 40), want: "was started for commit", push: full, intent: true},
+		{name: "full_second_run_result_without_a_plan_intent", want: "no plan Job's intent names its targets and commit", push: full},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			r := newBuildRig(t)
 			r.s.Pushes = []StagingPush{r.push}
 			var events []BuildEvent
-			if tc.commit != "" {
+			if tc.intent {
 				events = append(events, BuildEvent{Kind: BuildJobIntent, Job: "mbb-other-2-plan", Role: BuildRolePlan, Arch: "amd64", Token: "other",
-					Named: named, Commit: tc.commit})
+					Named: tc.push.Named, Commit: tc.commit})
 			}
 			events = append(events, BuildEvent{Kind: BuildResult, Result: "passed", Bound: true, TargetReportsDigest: "recorded-digest"})
 			for _, e := range events {
-				e.Repo, e.Staging, e.Push, e.At = r.s.Repo, r.s.ID, second.N, r.now
+				e.Repo, e.Staging, e.Push, e.At = r.s.Repo, r.s.ID, tc.push.N, r.now
 				if err := r.jr.AppendBuildEvent(t.Context(), e); err != nil {
 					t.Fatal(err)
 				}
 			}
-			r.push = second
+			r.push = tc.push
 			wantNoResult(t, r.read(), tc.want)
-			runsAgain(t, r)
+			runsAgain(t, r, tc.push)
 		})
 	}
 }

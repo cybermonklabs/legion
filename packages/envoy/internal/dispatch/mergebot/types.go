@@ -350,7 +350,8 @@ const (
 )
 
 // Reasons for a staging push. PushSecondRun is the second run of a failed run's failed tests at
-// the same staging commit (R5): a named-test run (StagingPush.Named) on the build service.
+// the same staging commit (R5) on the build service: a named-test run (StagingPush.Named), or a run
+// of the full list where a list cannot stand for it.
 const (
 	PushFirst         = "first"
 	PushOutsideCancel = "outside_cancel"
@@ -413,7 +414,8 @@ type StagingCooldown struct {
 
 // StagingPush is a persisted intent, written before the worker pushes its ref. Named holds the
 // targets of a named-test run, which tests only them at the staging commit; it is nil for a run of
-// the full list. NamedOf is the push whose failed tests a second run runs once more.
+// the full list. NamedOf is the push whose failed tests a second run runs once more, for a second
+// run of the full list too, and for each push that repeats a second run with no result.
 type StagingPush struct {
 	N            int
 	Ref          string
