@@ -39,7 +39,13 @@ const compareGraphQLTimePerMinute = 10 * time.Second
 
 const compareReceiptDue = 10 * time.Minute
 
-type compareLimits struct{ *ratelimit.Store }
+type compareLimitReads interface {
+	Wait(ctx context.Context, scope string) (wait time.Duration, recorded time.Time, err error)
+	SharedWait(ctx context.Context, scope string) (wait time.Duration, recorded time.Time, err error)
+	TakeGraphQLSlot(ctx context.Context, installation int64, bulk bool) (release func(), err error)
+}
+
+type compareLimits struct{ compareLimitReads }
 
 func (compareLimits) Record(_ context.Context, scope string, wait time.Duration, cause ratelimit.Cause) (ratelimit.Limit, error) {
 	return ratelimit.Limit{Scope: scope, Until: time.Now().Add(wait), Wait: wait, Cause: cause}, nil
@@ -176,7 +182,7 @@ func (r *ciCompareRun) run(ctx context.Context) int {
 	if err != nil {
 		fmt.Fprintf(r.err, "ci-backfill: read what the receipts say was lost: %v\n", err)
 	}
-	fmt.Fprintf(r.out, "ci-backfill: compared: %d heads read, %d heads equal, %d of them with a suite running now, %d heads different, %d heads GitHub did not answer, %d checks of runs started by hand not compared, %d GitHub calls\n",
+	fmt.Fprintf(r.out, "ci-backfill: compared: %d heads read, %d heads equal, %d of them with a suite running now, %d heads different, %d heads not read, %d checks of runs started by hand not compared, %d GitHub calls\n",
 		equal+different, equal, running, different, unread, byHand, r.calls())
 	if different > 0 || unread > 0 || lost || err != nil {
 		return 1
@@ -298,9 +304,11 @@ func (r *ciCompareRun) page(ctx context.Context, h compareHead, after string) he
 }
 
 func (r *ciCompareRun) furtherPages(ctx context.Context, h compareHead, read headResults) headResults {
+	asked := map[string]bool{}
 	for read.err == nil && read.next != "" {
+		asked[read.next] = true
 		page := r.page(ctx, h, read.next)
-		if page.err == nil && page.next == read.next {
+		if page.err == nil && asked[page.next] {
 			page.err = errors.New("GitHub answered the same page twice")
 		}
 		page.results, page.counted = append(read.results, page.results...), max(read.counted, page.counted)

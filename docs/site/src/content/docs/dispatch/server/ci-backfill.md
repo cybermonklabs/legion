@@ -58,7 +58,7 @@ Run it again.
 
 These do not prevent it, and the run names each commit:
 
-- GitHub answers 404 for the repository or the commit, or 422 with `No commit found for SHA` for the commit (`ci-backfill: GitHub answers not found: <owner/name> <sha>: …`); any other 422 is a read that failed;
+- GitHub answers 404 for the repository or the commit, or answers the first list of the commit with 422 and `No commit found for SHA: <sha>`, naming that commit (`ci-backfill: GitHub answers not found: <owner/name> <sha>: …`); any other 422 is a read that failed;
 
 - the head is still not whole after the read (`ci-backfill: head still not whole: <owner/name> <sha>`);
 
@@ -139,11 +139,12 @@ Once the CI intake has applied the answers, the command looks in the record whet
 At the end it prints its last line:
 
 ```
-ci-backfill: started <RFC 3339>, last call <RFC 3339 or none>, <l> heads listed, <n> heads read, <s> heads whole before read, <v> heads covered after the activation, <h> open heads still held, <m> objects published, <c> GitHub calls, <w> heads still not whole, <r> heads whose only gaps are suites running now, <k> heads GitHub holds no CI for, <u> status contexts the list did not reach, <p> heads whose status list stopped at 10 pages; window <window>; <owner>: limit <limit>; <owner>: limit <limit>
+ci-backfill: started <RFC 3339>, last call <RFC 3339 or none>, <l> heads listed, <n> heads read, <s> heads whole before read, <v> heads covered after the activation, <h> open heads still held, <m> objects published, <c> GitHub calls, <w> heads still not whole, <r> heads whose only gaps are suites running now, <k> heads GitHub holds no CI for, <f> heads GitHub answers not found for, <u> status contexts the list did not reach, <p> heads whose status list stopped at 10 pages; window <window>; <owner>: limit <limit>; <owner>: limit <limit>
 ```
 
 `<l>` counts the heads someone can still ask about (with `--statuses-only`, the open pull requests' current heads), and `<n>` those of them whose read the run began; `<s>` counts those that it skipped because they had come to read whole since the listing.
 A head whose only gaps are suites running now counts in `<r>` and not in `<w>`: CI that started after the run read the head is still running.
+`<k>` counts the heads for which GitHub lists no CI, and `<f>` those that the run named with `GitHub answers not found`, also where the record holds CI of one and it counts in `<w>`.
 The status list is read until every context the record holds at the head has been seen, or to its end where it holds none, and at most 10 pages: `<u>` counts the held contexts it did not reach, and `<p>` the heads whose list it stopped at 10 pages.
 
 After an activation of the CI lane, the record holds what it cannot prove was made after the activation.
@@ -182,6 +183,7 @@ So a rerun that the record lacks is a difference, also where it ended as the run
 A result that only one side has is a difference too.
 So is a result that the record does not know for certain: the line then names the gap, such as `unresolved` or `suite_short`, or `unread` for a head of which the record holds no check.
 A suite that is still running at GitHub too is no difference, also where it has no check run yet, such as that of a workflow that waits for an approval.
+A suite that GitHub alone holds is not named if it has no check run.
 
 GitHub's list (`statusCheckRollup`) leaves out every check of a workflow run that was started by hand (`workflow_dispatch`), and the record keeps them.
 So a check of such a run that only the record has is no difference.
@@ -222,10 +224,10 @@ Then it prints what the delivery receipts say was lost since the latest activati
 The last line counts the heads:
 
 ```
-ci-backfill: compared: <n> heads read, <e> heads equal, <r> of them with a suite running now, <d> heads different, <u> heads GitHub did not answer, <m> checks of runs started by hand not compared, <c> GitHub calls
+ci-backfill: compared: <n> heads read, <e> heads equal, <r> of them with a suite running now, <d> heads different, <u> heads not read, <m> checks of runs started by hand not compared, <c> GitHub calls
 ```
 
-A head that was not read is named, counts among the heads that GitHub did not answer, and never counts as equal.
+A head that was not read is named, counts in `<u>`, and never counts as equal.
 The command exits 1 if a head differs or was not read, or if it named a loss.
 
 Some differences are right and stay.

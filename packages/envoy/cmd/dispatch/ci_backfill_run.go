@@ -75,6 +75,7 @@ type ciBackfillRun struct {
 	notWhole      int
 	running       int
 	noCI          int
+	notFound      int
 
 	covered, wholeBefore, unreached, capped atomic.Int64
 	failed                                  atomic.Bool
@@ -101,6 +102,7 @@ type backfillRead struct {
 	head     backfillHead
 	answered int
 	failed   bool
+	notFound bool
 	covered  bool
 }
 
@@ -235,6 +237,9 @@ func (r *ciBackfillRun) settle(ctx context.Context) error {
 			r.failed.Store(true)
 			outcome = backfillNotWhole
 		}
+		if read.notFound {
+			r.notFound++
+		}
 		switch outcome {
 		case backfillNotWhole:
 			r.notWhole++
@@ -242,7 +247,9 @@ func (r *ciBackfillRun) settle(ctx context.Context) error {
 		case backfillRunning:
 			r.running++
 		case backfillNoCI:
-			r.noCI++
+			if !read.notFound {
+				r.noCI++
+			}
 		}
 	}
 	r.read += len(reads)
@@ -271,10 +278,16 @@ func (r *ciBackfillRun) sent(seq uint64, epoch int64) error {
 	return nil
 }
 
-func answeredNotFound(err error) bool {
-	status, answered := errors.AsType[*githubapp.StatusError](err)
-	return errors.Is(err, githubapp.ErrNoInstallation) || answered && (status.Status == http.StatusNotFound ||
-		status.Status == http.StatusUnprocessableEntity && strings.HasPrefix(status.Message(), "No commit found for SHA"))
+func answeredNotFound(err error, sha string, listed bool) bool {
+	if errors.Is(err, githubapp.ErrNoInstallation) {
+		return true
+	}
+	refusal, refused := errors.AsType[*githubapp.StatusError](err)
+	if !refused {
+		return false
+	}
+	named, noCommit := refusal.NoCommit()
+	return refusal.Status == http.StatusNotFound || noCommit && named == sha && !listed
 }
 
 func (r *ciBackfillRun) streamRoom(ctx context.Context, inst *backfillInstallation) error {
@@ -300,8 +313,10 @@ func (r *ciBackfillRun) readHead(ctx context.Context, inst *backfillInstallation
 	}
 	cold := activation > 0 && !r.statusesOnly
 	var components []string
+	listed := false
 	fail := func(what string, err error) backfillRead {
-		if answeredNotFound(err) {
+		if answeredNotFound(err, h.sha, listed) {
+			read.notFound = true
 			fmt.Fprintf(r.out, "ci-backfill: GitHub answers not found: %s %s: %s: %v\n", h.repo, h.sha, what, err)
 			return read
 		}
@@ -354,6 +369,7 @@ func (r *ciBackfillRun) readHead(ctx context.Context, inst *backfillInstallation
 		for _, list := range backfillLists {
 			err := r.github.ReadListPages(ctx, token, list.path(owner, name, h.sha), backfillPerPage, 0, githubapp.PollResponseLimit, ready,
 				func(page []byte) (bool, error) {
+					listed = true
 					objects, err := listedObjects(page, list.member)
 					if err != nil {
 						return false, err
@@ -378,6 +394,7 @@ func (r *ciBackfillRun) readHead(ctx context.Context, inst *backfillInstallation
 		want = nil
 	}
 	statuses, end, listErr := r.github.CommitStatusList(ctx, token, owner, name, h.sha, want, backfillStatusPages, func() { _ = ready() })
+	listed = listed || len(statuses) > 0
 	seen := map[string]bool{}
 	for i := range statuses {
 		held := statuses[i].GetContext()
@@ -582,10 +599,10 @@ func (r *ciBackfillRun) writeLastLine() {
 	}
 	fmt.Fprintf(r.out, "ci-backfill: started %s, last call %s, %d heads listed, %d heads read, %d heads whole before read, "+
 		"%d heads covered after the activation, %d open heads still held, %d objects published, %d GitHub calls, "+
-		"%d heads still not whole, %d heads whose only gaps are suites running now, %d heads GitHub holds no CI for, "+
+		"%d heads still not whole, %d heads whose only gaps are suites running now, %d heads GitHub holds no CI for, %d heads GitHub answers not found for, "+
 		"%d status contexts the list did not reach, %d heads whose status list stopped at %d pages; window %s",
 		r.started.Format(time.RFC3339), last, r.listed, r.read, r.wholeBefore.Load(), r.covered.Load(), r.stillHeld, r.published, r.calls(),
-		r.notWhole, r.running, r.noCI, r.unreached.Load(), r.capped.Load(), backfillStatusPages, r.pace.window)
+		r.notWhole, r.running, r.noCI, r.notFound, r.unreached.Load(), r.capped.Load(), backfillStatusPages, r.pace.window)
 	for _, owner := range slices.Sorted(maps.Keys(r.installations)) {
 		inst := r.installations[owner]
 		fmt.Fprintf(r.out, "; %s: limit %d", owner, inst.limit)

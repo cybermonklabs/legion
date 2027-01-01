@@ -215,6 +215,10 @@ func TestTheComparisonFailsOnlyWhereItNamesSomething(t *testing.T) {
 			"a second page that repeats the first one's last result", built, &fakeHead{runs: twoPages, movedPage: true}, atRest,
 			`head not read: acme/widgets #2 ` + built + `: GitHub's list is not whole: one of its 101 results is listed twice`,
 		},
+		{
+			"a second page that leads back to the first", built, &fakeHead{runs: twoPages, turnsBack: 1}, atRest,
+			`head not read: acme/widgets #2 ` + built + `: GitHub answered the same page twice`,
+		},
 		{"a suite that waits at GitHub with no check run", waiting, &fakeHead{suites: suite("waiting")}, atRest, ""},
 		{
 			"a suite that ended at GitHub with no check run", waiting, &fakeHead{suites: suite("completed")}, atRest,

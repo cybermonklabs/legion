@@ -387,7 +387,7 @@ func compareNotAvailable(body []byte) bool {
 //
 // The status alone does not make the proof. GitHub documents 422 on this path as "Validation
 // failed, or the endpoint has been spammed", so a throttled read carries the same status as a
-// commit that is not there; the message is what tells them apart (noCommitForSHA).
+// commit that is not there; the message is what tells them apart (StatusError.NoCommit).
 //
 // Every other answer is the error, which says that Dispatch cannot tell rather than that the
 // commit is missing: any other 422, the 403 and the 404 CheckRepositoryResponse makes
@@ -412,17 +412,13 @@ func (c *Client) HasCommit(ctx context.Context, token, owner, repo, sha string) 
 	if err != nil {
 		return false, err
 	}
-	if status == http.StatusUnprocessableEntity && noCommitForSHA(body) {
-		return false, nil
+	err = checkRepositoryStatus(status, body, owner+"/"+repo, target)
+	if refusal, refused := errors.AsType[*StatusError](err); refused {
+		if _, noCommit := refusal.NoCommit(); noCommit {
+			return false, nil
+		}
 	}
-	if err := checkRepositoryStatus(status, body, owner+"/"+repo, target); err != nil {
-		return false, err
-	}
-	return true, nil
-}
-
-func noCommitForSHA(body []byte) bool {
-	return strings.HasPrefix(responseMessage(body), "No commit found for SHA")
+	return err == nil, err
 }
 
 func responseMessage(body []byte) string {

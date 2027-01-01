@@ -93,7 +93,7 @@ func TestTheFullRunPermitsServingOnceTheOpenHeadsAreRead(t *testing.T) {
 	rig.startIntake()
 	rig.github.installation("acme", 7, 15000)
 	open, owed, newer, older, former, gone := backfillSHA(1), backfillSHA(2), backfillSHA(3), backfillSHA(4), backfillSHA(5), backfillSHA(6)
-	missing, refused := backfillSHA(7), backfillSHA(8)
+	missing, refused, misnamed, contradicted := backfillSHA(7), backfillSHA(8), backfillSHA(9), backfillSHA(10)
 	rig.exec(`insert into projects (key, name, default_assignee) values ('ACME', 'Acme', 'alice')`)
 	rig.exec(`insert into issues (key, project_key, number, title, created_by, rank)
 		values ('ACME-1', 'ACME', 1, 'Not done', '{"kind":"user","id":"alice"}', 'U')`)
@@ -149,18 +149,36 @@ func TestTheFullRunPermitsServingOnceTheOpenHeadsAreRead(t *testing.T) {
 			t.Errorf("the run did not write %q", want)
 		}
 	}
-	var served bytes.Buffer
-	if code := runCILane(t.Context(), []string{"serve", "--generation", "1"}, envGetter(rig.env), nil, &served, &served, ciLaneHooks{}, nil); code != 0 {
-		t.Errorf("ci-lane serve exited %d after the run, want 0:\n%s", code, served.String())
+	if line := lastLine(t, out); line.noCI != 4 || line.notFound != 2 {
+		t.Errorf("the last line counts %d heads with no CI and %d not found, want the 4 that GitHub holds without CI and the 2 that it does not find", line.noCI, line.notFound)
 	}
+	serve := func(run string, want int) {
+		t.Helper()
+		var said bytes.Buffer
+		if code := runCILane(t.Context(), []string{"serve", "--generation", "1"}, envGetter(rig.env), nil, &said, &said, ciLaneHooks{}, nil); code != want {
+			t.Errorf("ci-lane serve exited %d after the %s run, want %d:\n%s", code, run, want, said.String())
+		}
+	}
+	serve("first", 0)
 
+	rig.exec(`update ci_lane_controls set backfill_completed_at = null`)
+	rig.github.onRequest = nil
 	rig.openPR(7, refused)
 	rig.github.head(refused, &fakeHead{refusal: "Validation Failed"})
+	rig.openPR(8, misnamed)
+	rig.github.head(misnamed, &fakeHead{refusal: "No commit found for SHA: " + missing})
+	rig.openPR(9, contradicted)
+	rig.github.head(contradicted, &fakeHead{refusal: "No commit found for SHA: " + contradicted, refusedList: "check-suites"})
 	code, again := rig.run()
-	if code != 1 || strings.Contains(again, "ci-backfill: complete:") ||
-		!strings.Contains(again, "ci-backfill: not complete: 1 heads of open pull requests were not read") {
-		t.Errorf("with a head that GitHub refuses for another reason the run exited %d, want 1 and no full backfill:\n%s", code, again)
+	if code != 1 || !strings.Contains(again, "ci-backfill: not complete: 3 heads of open pull requests were not read") {
+		t.Errorf("with three heads that GitHub refuses the run exited %d, want 1 and each of the three not read:\n%s", code, again)
 	}
+	for _, sha := range []string{refused, misnamed, contradicted} {
+		if strings.Contains(again, "ci-backfill: GitHub answers not found: acme/widgets "+sha) {
+			t.Errorf("the run took the refusal of %s for the answer that GitHub holds no such commit", sha)
+		}
+	}
+	serve("second", 2)
 	if t.Failed() {
 		t.Logf("the backfill wrote:\n%s", out)
 	}
