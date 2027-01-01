@@ -555,3 +555,33 @@ func (p *statusPeer) readings(t *testing.T) []editReading {
 	}
 	return readings
 }
+
+func (p *statusPeer) sendSkipping(t *testing.T, marker string, skip bool) *keptEdit {
+	t.Helper()
+	fragment := p.doc.GetXmlFragment("prosemirror")
+	var changeErr error
+	update := docspeer.Transact(p.doc, func(txn *crdt.Transaction) {
+		tree, err := pmdoc.ReadInTransaction(txn, fragment)
+		if err != nil {
+			changeErr = err
+			return
+		}
+		tree.Children = append(tree.Children, &pmdoc.Node{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: marker}}})
+		changeErr = pmdoc.Update(txn, fragment, tree)
+	})
+	if changeErr != nil || update == nil {
+		t.Fatalf("append %s: %v", marker, changeErr)
+	}
+	edit := &keptEdit{marker: marker, update: update}
+	p.mu.Lock()
+	p.edits = append(p.edits, edit)
+	socket := p.socket
+	p.mu.Unlock()
+	if skip {
+		return edit
+	}
+	if _, err := p.write(socket, p.frame(roomMessageSync, ygsync.EncodeUpdate(update)), edit); err != nil {
+		t.Fatalf("send %s: %v", marker, err)
+	}
+	return edit
+}

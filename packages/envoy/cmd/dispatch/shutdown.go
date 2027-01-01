@@ -252,7 +252,7 @@ func shutdown(plan shutdownPlan, exitDeadline time.Time) {
 	progress, c := plan.progress, plan.progress.clock
 	progress.begin(requestsInFlight)
 	progress.reportPast(exitDeadline, plan.pool)
-	steps := append(slices.Clip(plan.background), plan.intakes.handToShutdown()...)
+	steps := slices.Concat(plan.background, []stopStep{{"parked document edits", plan.documents.WaitForParkedEdits}}, plan.intakes.handToShutdown())
 	drained := make(chan struct{})
 	go func() {
 		defer close(drained)
