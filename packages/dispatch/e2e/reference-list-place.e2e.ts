@@ -1,17 +1,25 @@
-/** @stack real the list's rows are the server's agents, and a document's line is a live document's */
+/** @stack real the lists' rows are the server's agents and issues and the commands that the live relay
+ *  carries, and a document's line is a live document's */
 import { setLiveSessions } from "./agents";
-import { createAsk, createIssue, createProject, requestApproval } from "./api";
+import {
+  createAsk,
+  createIssue,
+  createProject,
+  publishAgentStreamFrame,
+  requestApproval,
+} from "./api";
 import { pressMenuItem } from "./ask-card";
 import { setDefaultFont } from "./default-font";
 import { DOCUMENT_PAGES } from "./document-pages";
 import { openSpec, placeCaret } from "./editor";
 import { asSession } from "./inbox-threads";
+import { readPresses } from "./press-areas";
 import { hiddenParts, highlightedRow, openFresh, refPicker } from "./ref-picker";
 import { ANCHOR } from "./reference-surfaces";
 import { resetDatabase } from "./reset";
 import { searchable, searchPath } from "./search";
 import { expect, type Locator, type Page, test } from "./test";
-import { signIn } from "./users";
+import { asUser, signIn } from "./users";
 
 const crew = ["Ada", "Bea", "Cyd", "Dee", "Eve", "Fay", "Gus", "Hal"].map((title) => ({
   session_id: `crew-${title.toLowerCase()}`,
@@ -65,6 +73,19 @@ async function newIssueSpec(page: Page): Promise<Locator> {
   return page
     .getByRole("dialog", { name: "Create issue" })
     .getByRole("textbox", { name: "Spec (optional)" });
+}
+
+async function seedCommands(): Promise<void> {
+  const commands = ["compact", "model", "effort", "review", "usage", "help"].map((name) => ({
+    description: `Runs ${name} in the session`,
+    name,
+    source: "builtin",
+  }));
+  await publishAgentStreamFrame(
+    ada.session_id,
+    { frames: [{ commands, kind: "commands", seq: 1, v: 1 }], session_id: ada.session_id, v: 1 },
+    "replay"
+  );
 }
 
 const LONG_QUESTION = Array.from({ length: 40 }, (_, at) => `Reason ${at + 1}.`).join("\n\n");
@@ -203,6 +224,78 @@ test("an open list takes the room that a taller window gives, in an answer box a
   await page.setViewportSize({ height: 600, width: 1280 });
   await expect.poll(() => list.evaluate((node) => node.clientHeight)).toBeLessThan(opened);
   await expect(highlightedRow(list)).toBeInViewport({ ratio: 0.99 });
+});
+
+// SLOW(>=2s): a live view is opened on the session's replay, and its list twice, the second time with
+// large letters.
+test("the list of slash commands has rows 28 px high, stays whole over an agent's composer with large letters, and no row of it takes the focus from Shift+Tab", async ({
+  page,
+}) => {
+  await setLiveSessions(crew);
+  await seedCommands();
+  await page.setViewportSize({ height: 600, width: 1280 });
+  await page.goto(`/agents/${ada.session_id}/live`);
+  const field = page.getByTestId("agent-composer").locator("textarea");
+  const list = page.getByRole("listbox", { name: "Slash commands" });
+  await field.fill("/");
+  const mode = list.getByRole("option", { name: /^Send/ });
+  await expect(mode).toBeVisible();
+  expect.soft((await mode.boundingBox())?.height).toBe(28);
+
+  await field.fill("");
+  await setDefaultFont(page, 32);
+  await field.fill("/");
+  await expect(list.getByRole("option", { name: /^\/help/ })).toBeAttached();
+  await expect.poll(() => hiddenParts(list)).toEqual([]);
+  await field.press("ArrowUp");
+  await expect(lastRow(list)).toHaveAttribute("aria-selected", "true");
+  await expect(lastRow(list)).toBeInViewport({ ratio: 0.99 });
+
+  await field.press("Shift+Tab");
+  await expect(field).not.toBeFocused();
+  await expect(page.locator('[role="option"]:focus')).toHaveCount(0);
+});
+
+// SLOW(>=2s): three lists are opened over an agent's composer at each of four widths, and every press
+// of their rows is read.
+test("by touch each row of the lists over an agent's composer takes a 44 px press that reaches over no neighbour", async ({
+  browser,
+}) => {
+  const { issue } = await seedAsk();
+  await createIssue({ project: "CORE", title: "Room for a second list" });
+  await searchable("room", "issue", issue.key);
+  await seedCommands();
+  const context = await asUser(browser, "alice", { hasTouch: true });
+  try {
+    const page = await context.newPage();
+    for (const width of [390, 820, 1024, 1280]) {
+      await page.setViewportSize({ height: 900, width });
+      await page.goto(`/agents/${ada.session_id}/live`);
+      const field = page.getByTestId("agent-composer").locator("textarea");
+      for (const { last, text } of [
+        { last: /^\/help/, text: "/" },
+        { last: "Hal", text: "@" },
+        { last: /^Room for a second list/, text: "#room" },
+      ]) {
+        await field.fill(text);
+        const list = page.getByRole("listbox");
+        await expect(list.getByRole("option", { name: last })).toBeAttached();
+        const read = await readPresses(list.getByRole("option"));
+        expect(read.length).toBeGreaterThan(1);
+        for (const { faults, name, press } of read) {
+          const where = `"${name}" under ${text} at ${width} px`;
+          expect
+            .soft(Math.min(press.height, press.width), `the press of ${where}`)
+            .toBeGreaterThanOrEqual(44);
+          expect.soft(faults, `what the press of ${where} lies over`).toEqual([]);
+        }
+        await field.fill("");
+        await expect(list).toHaveCount(0);
+      }
+    }
+  } finally {
+    await context.close();
+  }
 });
 
 // SLOW(>=2s): the agents and a search are held back, and the list grows after the reader has scrolled.

@@ -203,7 +203,7 @@ test("a description longer than its row is shown whole, on more than one line @p
 
     const row = options.filter({ hasText: `/${SKILL}` });
     await expect(row).toHaveCount(1);
-    const description = row.locator(":scope > span").nth(1);
+    const description = row.getByText(LONG_DESCRIPTION, { exact: true });
     await expect(description).toHaveText(LONG_DESCRIPTION);
 
     const shown = await description.evaluate((span) => {
