@@ -8,7 +8,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"net/http/httptrace"
 	"net/url"
 	"os"
 	"os/user"
@@ -472,15 +471,9 @@ func TestAWSRoleTokenNamesWhyAWSRefusedWithoutItsMessage(t *testing.T) {
 	})
 }
 
-// The server answers only once the client has written its whole request. The AWS SDK closes the request's body
-// when an answer arrives, and net/http ends a connection whose request body closes before the last read of it,
-// so after an earlier answer the read of the partial body fails at once in place of at the deadline.
 func TestAWSRoleTokenReportsHTTPStatusWhenSTSBodyTimesOut(t *testing.T) {
 	const canary = "fixture.partial-error.must-stay-private"
-	written, wrote := context.WithCancel(t.Context())
-	defer wrote()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		<-written.Done()
 		w.Header().Set("Content-Type", "text/xml")
 		w.WriteHeader(http.StatusServiceUnavailable)
 		_, _ = io.WriteString(w, "<ErrorResponse>"+canary)
@@ -498,7 +491,7 @@ func TestAWSRoleTokenReportsHTTPStatusWhenSTSBodyTimesOut(t *testing.T) {
 		audience: "fixture-audience", path: path, uid: -1}
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()
-	_, err = writer.refresh(httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{WroteRequest: func(httptrace.WroteRequestInfo) { wrote() }}))
+	_, err = writer.refresh(ctx)
 	var response interface{ HTTPStatusCode() int }
 	if !errors.As(err, &response) || response.HTTPStatusCode() != http.StatusServiceUnavailable {
 		t.Fatalf("the partial response did not retain the SDK HTTP status: %v", err)

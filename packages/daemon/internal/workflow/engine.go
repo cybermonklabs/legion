@@ -176,6 +176,8 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 		return e.claimReady(ctx, tx, fact)
 	case intake.ClaimFailed:
 		return e.claimFailed(ctx, tx, fact)
+	case intake.ChildArchitectStopped:
+		return e.childArchitectStopped(ctx, tx, fact)
 	case intake.SessionLost:
 		return e.sessionLost(ctx, tx, fact)
 	case intake.SessionStoreFault:
@@ -235,8 +237,13 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 		return e.volumeNearFull(ctx, tx, fact)
 	case intake.OlderPluginTask:
 		return e.olderPluginTask(ctx, tx, fact)
-	default:
+	case intake.ChildAdoption, intake.ControllerTick, intake.DispatchClaim, intake.DispatchConsumerPosition, intake.DispatchReport,
+		intake.ForeignIssue, intake.HandoffComplete, intake.Handover, intake.KeptNotice, intake.LingerDeadline, intake.OwedPass,
+		intake.P0BoundChanged, intake.ProjectUpdated, intake.RankDecisionRead, intake.RankExpired, intake.RankOrder,
+		intake.SignalDeadline, intake.TaskConfirmed, intake.TreeLeave:
 		return intake.Result{}, nil
+	default:
+		return intake.Result{Unnamed: true}, nil
 	}
 }
 

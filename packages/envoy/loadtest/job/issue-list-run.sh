@@ -94,7 +94,7 @@
 #                 No grouping identifies the emitting process.
 #                 Then the claims phase, which no check judges: after the quiet gate again, 60
 #                 writes on an open unclaimed issue of the largest project as person-0, a claim
-#                 (POST /api/v1/issues/{key}/claim) and then its release (DELETE), one every 6 s,
+#                 (PUT /api/v2/issues/{key}/claim) and then its release (DELETE), one every 6 s,
 #                 production's busiest minute (claims_rate_source); it writes claims.json and
 #                 claims.md: the updates and heap-only updates of issues over the phase, read as the
 #                 kinds are, and the request lines' elapsed_ms of the claims and of the releases at
@@ -2833,21 +2833,21 @@ kind_write() {
   local dir=$1 kind=$2 i=$3 method=POST side=before path body status seconds
   case $kind in
     append)
-      path=/api/v1/issues/$kinds_append_key/comments
+      path=/api/v2/issues/$kinds_append_key/comments
       body=$(jq -n -c --arg b "kinds append $((i + 1)) of $kind_writes: $kinds_text" '{body: $b}')
       ;;
     create)
-      path=/api/v1/issues
+      path=/api/v2/issues
       body=$(jq -n -c --arg p "$kinds_project" --arg t "Kinds create $(printf 'kinds %s' "$i" | sha256sum | cut -c1-16 | tr 0-9a-f a-p)" \
         '{project: $p, title: $t}')
       ;;
     status)
-      method=PATCH path=/api/v1/issues/$kinds_status_key
+      method=PATCH path=/api/v2/issues/$kinds_status_key
       body=$(jq -n -c --arg s "${kinds_statuses[$(((i + 1) % 2))]}" '{status: $s}')
       ;;
     rank)
       ((i % 2)) || side=after
-      method=PATCH path=/api/v1/issues/$kinds_rank_key
+      method=PATCH path=/api/v2/issues/$kinds_rank_key
       body=$(jq -n -c --arg side "$side" --arg k "$kinds_rank_anchor" '{rank: {($side): $k}}')
       ;;
   esac
@@ -3088,13 +3088,13 @@ claims_pick() {
 }
 
 claim_write() {
-  local dir=$1 i=$2 method=POST what=claim status seconds
+  local dir=$1 i=$2 method=PUT what=claim status seconds
   if ((i % 2)); then
     method=DELETE what=release
   fi
   read -r status seconds < <(curl -sS --max-time 60 -X "$method" -H 'Accept: application/json' -H 'Content-Type: application/json' \
     -H "X-Dispatch-User: $kinds_person" -A "issue-list-run/claims-$what" --data-binary '{}' -o "$dir/body" \
-    -w '%{http_code} %{time_total}\n' "http://127.0.0.1:$dispatch_port/api/v1/issues/$claims_key/claim" </dev/null 2>>"$dir/curl.err" || true)
+    -w '%{http_code} %{time_total}\n' "http://127.0.0.1:$dispatch_port/api/v2/issues/$claims_key/claim" </dev/null 2>>"$dir/curl.err" || true)
   printf '%s\t%s\t%s\t%s\n' "$what" "$i" "${status:-000}" "${seconds:-0}" >>"$dir/writes.tsv"
   [[ ${status:-000} =~ ^2[0-9][0-9]$ ]] ||
     printf '%s write %s: %s %s\n' "$what" "$((i + 1))" "${status:-000}" "$(head -c 300 "$dir/body" 2>/dev/null | tr '\n' ' ')" >>"$dir/refused.txt"
@@ -3146,7 +3146,7 @@ claims_report() {
          both: ([$lines[].ms] | times)}}' >"$out/claims.json" ||
     fail "could not compute claims.json from the claims phase's readings (claims/)"
   jq -r '"# The claims phase, run \(.run), the \(.side)\n",
-    "Dispatch \(.dispatch_commit). \(.writes) writes on \(.issue) as \(.person), a claim (POST /api/v1/issues/{key}/claim) and then its release (DELETE), one every \(.rate.every_s) s (\(.rate.per_minute) a minute: \(.rate.source)), on the database the kinds phase left, after its quiet gate.\n",
+    "Dispatch \(.dispatch_commit). \(.writes) writes on \(.issue) as \(.person), a claim (PUT /api/v2/issues/{key}/claim) and then its release (DELETE), one every \(.rate.every_s) s (\(.rate.per_minute) a minute: \(.rate.source)), on the database the kinds phase left, after its quiet gate.\n",
     "| Writes | Answers | Updates of issues | Heap-only updates | Heap-only share | Events inserted |",
     "| --- | --- | --- | --- | --- | --- |",
     "| \(.writes) | \(.answers | tojson) | \(.issues_updates) | \(.issues_hot_updates) | \(if .heap_only_share == null then "-" else (.heap_only_share * 10000 | round / 100 | tostring) + "%" end) | \(.events_inserts) |\n",
@@ -3213,10 +3213,10 @@ heap_only_kinds() {
     --arg from "${kinds_statuses[0]}" --arg to "${kinds_statuses[1]}" --arg rank "$kinds_rank_key" --arg anchor "$kinds_rank_anchor" '
     {person: $person, writes: $writes, gate: {every_s: $every, span_s: $span, limit_s: $limit, unchanged: ["issues", "issue_last_event", "events"]}, quiet_s: $quiet, flush_s: $flush,
      walinspect: $walinspect, autovacuum_off: ($off | split(" ") | map(select(. != ""))),
-     kinds: {append: {request: "POST /api/v1/issues/\($append)/comments", issue: $append},
-             create: {request: "POST /api/v1/issues", project: $project},
-             status: {request: "PATCH /api/v1/issues/\($status)", issue: $status, statuses: [$from, $to]},
-             rank: {request: "PATCH /api/v1/issues/\($rank)", issue: $rank, after_and_before: $anchor}}}' >"$dir/meta.json"
+     kinds: {append: {request: "POST /api/v2/issues/\($append)/comments", issue: $append},
+             create: {request: "POST /api/v2/issues", project: $project},
+             status: {request: "PATCH /api/v2/issues/\($status)", issue: $status, statuses: [$from, $to]},
+             rank: {request: "PATCH /api/v2/issues/\($rank)", issue: $rank, after_and_before: $anchor}}}' >"$dir/meta.json"
   note "kinds: $kind_writes writes of each kind as $kinds_person: append on $kinds_append_key, create in $kinds_project, status of $kinds_status_key (${kinds_statuses[*]}), rank of $kinds_rank_key after and before $kinds_rank_anchor; $(if $kinds_walinspect; then echo "pg_walinspect reads each kind's records by resource manager and by relation"; else echo "no pg_walinspect, so autovacuum is off on ${autovacuum_off[*]}"; fi)"
   kinds_measure "$dir"
   heap_only_claims

@@ -1,5 +1,10 @@
 import { type ComponentPropsWithRef, type ReactNode, useId } from "react";
-import { buttonLook, isStandard, PLAIN_LOOK, type StandardButtonVariant } from "./button-look";
+import {
+  buttonLook,
+  hasSharedLook,
+  type SharedLook,
+  type StandardButtonVariant,
+} from "./button-look";
 import { CONTROL_TARGET } from "./control-size";
 import { Icon } from "./Icon";
 import type { IconName } from "./icons";
@@ -10,14 +15,16 @@ import { useTooltipsOn } from "./TooltipsOff";
 
 type LinkVariant = "link" | "link-danger";
 type OwnLookVariant = "secondary-compact" | "secondary-small" | LinkVariant;
-export type ButtonVariant = StandardButtonVariant | "plain" | OwnLookVariant | "inline";
+export type ButtonVariant = SharedLook | OwnLookVariant | "inline";
 export type TextVariant = "text" | "text-muted" | "text-inherit";
 export type TextCorner = "lg" | "full";
-export type IconButtonVariant = StandardButtonVariant | "secondary-small";
 
-const COMPACT_SECONDARY = `${CONTROL_TARGET} inline-flex min-h-11 shrink-0 items-center justify-center rounded-lg border px-3 py-1 text-xs font-medium whitespace-nowrap sm:min-h-7 sm:px-2 border-border-strong text-text-muted not-aria-disabled:hover:border-accent aria-disabled:not-data-palette:opacity-60 aria-disabled:data-palette:text-text-disabled`;
+const HELD =
+  "aria-disabled:not-data-palette:opacity-60 aria-disabled:data-palette:text-text-disabled";
 
-const SMALL_SECONDARY = `${CONTROL_TARGET} inline-flex min-h-6 items-center justify-center gap-1.5 rounded-[7px] border text-xs leading-5 font-medium md:min-h-0 md:py-px border-border bg-surface text-text-muted aria-disabled:opacity-50`;
+const COMPACT_SECONDARY = `${CONTROL_TARGET} inline-flex min-h-11 shrink-0 items-center justify-center rounded-lg border px-3 py-1 text-xs font-medium whitespace-nowrap sm:min-h-7 sm:px-2 border-border-strong text-text-muted not-aria-disabled:hover:border-accent ${HELD}`;
+
+const SMALL_SECONDARY = `${CONTROL_TARGET} inline-flex min-h-6 items-center justify-center gap-1.5 rounded-[7px] border text-xs leading-5 font-medium md:min-h-0 md:py-px border-border bg-surface text-text-muted ${HELD}`;
 
 const SMALL_FITS = "min-w-6 shrink-0 px-2.5 whitespace-nowrap md:min-w-0";
 
@@ -53,23 +60,20 @@ const CORNER: Readonly<Record<TextCorner, string>> = {
   full: "rounded-full any-pointer-coarse:before:rounded-full",
 };
 
-function isLink(
-  variant: StandardButtonVariant | "plain" | OwnLookVariant | TextVariant
-): variant is LinkVariant {
+function isLink(variant: SharedLook | OwnLookVariant | TextVariant): variant is LinkVariant {
   return variant === "link" || variant === "link-danger";
 }
 
 function pressLook(
-  variant: StandardButtonVariant | "plain" | OwnLookVariant | TextVariant,
+  variant: SharedLook | OwnLookVariant | TextVariant,
   square: boolean,
   fill: boolean,
   wrap: boolean | "over-a-note",
   size?: "compact"
 ): string {
-  if (variant === "plain" || isStandard(variant)) {
-    const look = variant === "plain" ? PLAIN_LOOK : buttonLook(variant, square, fill, size);
+  if (hasSharedLook(variant)) {
     const wraps = wrap === "over-a-note" ? WRAPS_OVER_A_NOTE : WRAPS;
-    return `${look}${wrap ? ` ${wraps}` : ""}`;
+    return `${buttonLook(variant, square, fill, size)}${wrap ? ` ${wraps}` : ""}`;
   }
   if (isLink(variant)) return `${TEXT_LINK} ${wrap ? LINK_WRAPS : LINK_FITS} ${LINK_TONE[variant]}`;
   if (variant === "secondary-small") {
@@ -98,21 +102,23 @@ type InlinePresentation =
   | { readonly presentation: "show-more"; readonly surface?: never }
   | { readonly presentation: "retry"; readonly surface: "app" | "page" };
 
+export type SquareLook =
+  | { readonly variant?: StandardButtonVariant | "secondary-small"; readonly fill?: never }
+  | { readonly variant?: StandardButtonVariant; readonly fill?: boolean | undefined };
+
 type PressButtonProps = Omit<PressProps, "type"> & { readonly children: ReactNode } & (
-    | {
+    | ({
         readonly square: true;
-        readonly variant?: IconButtonVariant;
-        readonly fill?: boolean;
         readonly size?: never;
         readonly presentation?: never;
         readonly surface?: never;
         readonly wrap?: never;
         readonly corner?: never;
         readonly type?: "button" | "submit";
-      }
+      } & SquareLook)
     | {
         readonly square: false;
-        readonly variant?: StandardButtonVariant | "plain" | OwnLookVariant;
+        readonly variant?: SharedLook | OwnLookVariant;
         readonly fill?: never;
         readonly size?: "compact";
         readonly presentation?: never;
