@@ -3,6 +3,8 @@
 package legion_test
 
 import (
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -18,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -421,21 +424,7 @@ func TestAnAgentsCloseWithNoMergedHeadAttributedIsNotHeldByAProductionTaskWhoseV
 	apitest.VerifyFixturePullRepository(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull)
 	passAfterMerge(t, f, "k1", merge)
 	task := productionTaskOf(t, f)
-	apitest.SeedExec(t, f.Database, "take the issue off the merged head", `update pull_request_heads set issue_key = null
-		where repo = $1 and number = $2`, apitest.SettlementRepo, apitest.SettlementPull)
-	var attributed int
-	if err := f.Database.Pool.QueryRow(t.Context(), `select count(*) from pull_request_heads where issue_key = $1`, f.Issue.Key).Scan(&attributed); err != nil || attributed != 0 {
-		t.Fatalf("setup: %d heads stay attributed to %s (%v), want none", attributed, f.Issue.Key, err)
-	}
-	stored, err := workflowstore.ReadTaskWorkflow(t.Context(), f.Database.Pool, f.Issue.Key)
-	if err != nil || stored.Plan == nil {
-		t.Fatalf("setup: read the stored workflow of %s: %v", f.Issue.Key, err)
-	}
-	input, held := stored.Slot("default/input"), stored.Slot(task.Key)
-	if input == nil || held == nil || held.Cancelled || stored.TaskCloseMerge(input) != merge {
-		t.Fatalf("setup: with no merged head attributed the workflow holds the input %+v and the production task %+v; want the input's "+
-			"delivered merge %s and the task not cancelled", input, held, merge)
-	}
+	detachMergedHead(t, f, task.Key, merge)
 	closed := apitest.SessionRequest(t, f.Handler, http.MethodPatch, "/api/v1/issues/"+f.Issue.Key, map[string]any{
 		"status": "done", "actor": map[string]any{"kind": "session", "id": "session-0123456789abcdef"},
 	})
@@ -448,6 +437,121 @@ func TestAnAgentsCloseWithNoMergedHeadAttributedIsNotHeldByAProductionTaskWhoseV
 	}
 	if status != "done" {
 		t.Errorf("after the agent's close %s is %q; want done", f.Issue.Key, status)
+	}
+}
+
+// TestAnAgentsCloseWithNoMergedHeadAttributedIsNotHeldByAProductionTaskWhoseCheckNowRunsBeforeTheMerge
+// holds the refusal with no merged head attributed to the timing of the Verification's checks, not
+// their number (INFRA-10393). The production task was generated for the after_merge check k1, and the
+// Verification's live text then makes k1 a before_merge check. The Verification still lists a check,
+// but no work after the merge (checkkit.ConfiguresPostMergeWork), so the unreported task has nothing
+// to run and an agent's status write to done closes the issue.
+func TestAnAgentsCloseWithNoMergedHeadAttributedIsNotHeldByAProductionTaskWhoseCheckNowRunsBeforeTheMerge(t *testing.T) {
+	t.Parallel()
+	merge := strings.Repeat("a", 40)
+	f := deliverProductionInput(t, ownCheckAfterMerge)
+	apitest.WriteKnownMergeOnBase(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull, apitest.TaskWorkflowHead, f.Issue.Key, "main", merge)
+	apitest.VerifyFixturePullRepository(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull)
+	passAfterMerge(t, f, "k1", merge)
+	task := productionTaskOf(t, f)
+	apitest.UploadDocument(t, f.Handler, "/api/v1/issues/"+f.Issue.Key, "verification.md", ownCheckBeforeMerge)
+	detachMergedHead(t, f, task.Key, merge)
+	closed := apitest.SessionRequest(t, f.Handler, http.MethodPatch, "/api/v1/issues/"+f.Issue.Key, map[string]any{
+		"status": "done", "actor": map[string]any{"kind": "session", "id": "session-0123456789abcdef"},
+	})
+	t.Logf("with no merged head attributed, the agent's write to done with the production task %s unreported and k1 now a "+
+		"before_merge check answered %d %s", task.Key, closed.Code, closed.Body)
+	apitest.RequireTaken(t, "an agent's close with no merged head attributed while the Verification lists only a before_merge check", closed, http.StatusOK)
+	var status string
+	if err := f.Database.Pool.QueryRow(t.Context(), `select status from issues where key = $1`, f.Issue.Key).Scan(&status); err != nil {
+		t.Fatalf("read %s's status: %v", f.Issue.Key, err)
+	}
+	if status != "done" {
+		t.Errorf("after the agent's close %s is %q; want done", f.Issue.Key, status)
+	}
+}
+
+// TestAnAgentsCloseWithNoMergedHeadAttributedIsRefusedBeforeAnyStepOnEveryRoute is the dry-run and
+// children tests above with no merged head attributed to the issue (INFRA-10393). Each route's dry run
+// of an agent's close to done answers the refusal that names the unreported production task, and a
+// person's dry run is taken. A real status change that also closes a child is refused before it
+// closes the child.
+func TestAnAgentsCloseWithNoMergedHeadAttributedIsRefusedBeforeAnyStepOnEveryRoute(t *testing.T) {
+	t.Parallel()
+	merge := strings.Repeat("a", 40)
+	f := deliverProductionInput(t, ownCheckAfterMerge)
+	apitest.WriteKnownMergeOnBase(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull, apitest.TaskWorkflowHead, f.Issue.Key, "main", merge)
+	apitest.VerifyFixturePullRepository(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull)
+	passAfterMerge(t, f, "k1", merge)
+	task := productionTaskOf(t, f).Key
+	detachMergedHead(t, f, task, merge)
+	for _, route := range []struct{ name, method, path, field string }{
+		{"POST status-change", http.MethodPost, apitest.LegionStatusChangePath(f.Issue.Key), "status"},
+		{"PUT state", http.MethodPut, apitest.IssueStatePath(f.Issue.Key), "state"},
+		{"PATCH v2", http.MethodPatch, "/api/v2/issues/" + f.Issue.Key, "status"},
+	} {
+		dry := apitest.SessionRequest(t, f.Handler, route.method, route.path, map[string]any{
+			route.field: "done", "dry_run": true, "actor": map[string]any{"kind": "session", "id": "session-0123456789abcdef"},
+		})
+		t.Logf("with no merged head attributed, %s: the agent's dry run answered %d %s", route.name, dry.Code, dry.Body)
+		apitest.CloseCheckRefusal(t, dry, http.StatusConflict, "ISSUE_CHECKS_NOT_PASSING", task, "report at the merge")
+		person := apitest.DispatchRequest(t, f.Handler, route.method, route.path, map[string]any{route.field: "done", "dry_run": true}, "alice")
+		apitest.RequireTaken(t, route.name+": a person's dry run of the close", person, http.StatusOK)
+	}
+	child := apitest.CreateChildIssue(t, f.Handler, core.LegionProjectOfForTest(f.Issue.Key), f.Issue.Key, "Part of the work.").Key
+	closed := apitest.SessionRequest(t, f.Handler, http.MethodPost, apitest.LegionStatusChangePath(f.Issue.Key), map[string]any{
+		"status": "done", "include_children": true, "actor": map[string]any{"kind": "session", "id": "session-0123456789abcdef"},
+	})
+	t.Logf("with no merged head attributed, the agent's close of %s with its child %s answered %d %s", f.Issue.Key, child, closed.Code, closed.Body)
+	apitest.CloseCheckRefusal(t, closed, http.StatusConflict, "ISSUE_CHECKS_NOT_PASSING", task, "report at the merge")
+	for _, key := range []string{child, f.Issue.Key} {
+		var status string
+		var isClosed bool
+		if err := f.Database.Pool.QueryRow(t.Context(), `select status, closed_at is not null from issues where key = $1`, key).Scan(&status, &isClosed); err != nil {
+			t.Fatalf("read %s's status: %v", key, err)
+		}
+		if isClosed || status == "done" {
+			t.Errorf("after the refused close %s is %q, closed %t; want it open", key, status, isClosed)
+		}
+	}
+}
+
+// TestAnAgentsCloseOfAnIssueWithNoTaskAttemptReadsNoWorkflow holds the refusal's workflow read to an
+// issue that holds a task attempt (INFRA-10393). A production check holds a close only through the
+// result attempt of the task it checks, so an issue with no task attempt holds none, and most agent
+// closes are of such issues with no merged head. This issue's parent chain passes the cap, so a read
+// of its repository fails (refs.ErrIssueRepoTooDeep), as the workflow read's does: an agent's status
+// write to done closes the issue only where the refusal reads no workflow.
+func TestAnAgentsCloseOfAnIssueWithNoTaskAttemptReadsNoWorkflow(t *testing.T) {
+	t.Parallel()
+	const first, ancestors = 1000, refs.IssueDepthCap + 1
+	rig := testserver.NewTaskWorkflowRig(t)
+	project := core.LegionProjectOfForTest(rig.Issue.Key)
+	apitest.SeedExec(t, rig.Database, "give the issue a parent chain past the cap", `
+		insert into issues (key, project_key, number, title, parent_key, created_by, rank)
+		select $1 || '-' || n, $1, n, 'Ancestor ' || n, case when n > $2 then $1 || '-' || (n - 1) end,
+			'{"kind":"user","id":"alice"}', lpad(n::text, 8, '0')
+		from generate_series($2::int, $2::int + $3::int - 1) n order by n`, project, first, ancestors)
+	apitest.SeedExec(t, rig.Database, "put the issue under the chain", `update issues set parent_key = $2 where key = $1`,
+		rig.Issue.Key, fmt.Sprintf("%s-%d", project, first+ancestors-1))
+	if _, err := refs.IssueRepository(t.Context(), rig.Database.Pool, rig.Issue.Key); !errors.Is(err, refs.ErrIssueRepoTooDeep) {
+		t.Fatalf("setup: the repository of %s with %d ancestors is read with %v, want %v", rig.Issue.Key, ancestors, err, refs.ErrIssueRepoTooDeep)
+	}
+	if held, err := workflowstore.IssueHasTaskAttempts(t.Context(), rig.Database.Pool, rig.Issue.Key); err != nil || held {
+		t.Fatalf("setup: %s holds a task attempt: %t (%v), want none", rig.Issue.Key, held, err)
+	}
+	closed := apitest.SessionRequest(t, rig.Handler, http.MethodPatch, "/api/v1/issues/"+rig.Issue.Key, map[string]any{
+		"status": "done", "actor": map[string]any{"kind": "session", "id": "session-0123456789abcdef"},
+	})
+	t.Logf("the agent's write to done of %s, which holds no task attempt and whose parent chain passes the cap, answered %d %s",
+		rig.Issue.Key, closed.Code, closed.Body)
+	apitest.RequireTaken(t, "an agent's close of an issue with no task attempt", closed, http.StatusOK)
+	var status string
+	if err := rig.Database.Pool.QueryRow(t.Context(), `select status from issues where key = $1`, rig.Issue.Key).Scan(&status); err != nil {
+		t.Fatalf("read %s's status: %v", rig.Issue.Key, err)
+	}
+	if status != "done" {
+		t.Errorf("after the agent's close %s is %q; want done", rig.Issue.Key, status)
 	}
 }
 
@@ -478,6 +582,29 @@ func deliverProductionInput(t *testing.T, verification string) testserver.TaskSe
 		apitest.UploadDocument(t, f.Handler, "/api/v1/issues/"+f.Issue.Key, "verification.md", verification)
 	}
 	return f
+}
+
+// detachMergedHead takes the issue off the delivered pull request's head row, as a head row can lose
+// its issue while the input task still reports the pull (delivery RecordObservedTaskPullHead). It
+// checks that no head stays attributed to the issue while the workflow keeps the input's delivered
+// merge and the production task check, not cancelled.
+func detachMergedHead(t *testing.T, f testserver.TaskSettlementFixture, check, merge string) {
+	t.Helper()
+	apitest.SeedExec(t, f.Database, "take the issue off the merged head", `update pull_request_heads set issue_key = null
+		where repo = $1 and number = $2`, apitest.SettlementRepo, apitest.SettlementPull)
+	var attributed int
+	if err := f.Database.Pool.QueryRow(t.Context(), `select count(*) from pull_request_heads where issue_key = $1`, f.Issue.Key).Scan(&attributed); err != nil || attributed != 0 {
+		t.Fatalf("setup: %d heads stay attributed to %s (%v), want none", attributed, f.Issue.Key, err)
+	}
+	stored, err := workflowstore.ReadTaskWorkflow(t.Context(), f.Database.Pool, f.Issue.Key)
+	if err != nil || stored.Plan == nil {
+		t.Fatalf("setup: read the stored workflow of %s: %v", f.Issue.Key, err)
+	}
+	input, held := stored.Slot("default/input"), stored.Slot(check)
+	if input == nil || held == nil || held.Cancelled || stored.TaskCloseMerge(input) != merge {
+		t.Fatalf("setup: with no merged head attributed the workflow holds the input %+v and the production task %+v; want the input's "+
+			"delivered merge %s and the task not cancelled", input, held, merge)
+	}
 }
 
 func productionTaskOf(t *testing.T, f testserver.TaskSettlementFixture) workflowstore.TaskSlot {
