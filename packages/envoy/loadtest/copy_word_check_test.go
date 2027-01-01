@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -117,7 +118,7 @@ func TestTheWordCheckNamesAnIndexThatLacksARow(t *testing.T) {
 	}
 }
 
-func TestTheScoreCheckWantsSixteenCleanLines(t *testing.T) {
+func TestTheScoreCheckWantsCleanLinesOfEachIndex(t *testing.T) {
 	t.Parallel()
 	db := openWordCheckFixture(t)
 	if err := runCopySearchFill(t.Context(), db, copyOptions{CopyID: "fixture"}, t.TempDir()); err != nil {
@@ -129,12 +130,20 @@ func TestTheScoreCheckWantsSixteenCleanLines(t *testing.T) {
 	if err := checkCopyWordScores(t.Context(), db.Pool, logger, copyWordScores); err != nil {
 		t.Errorf("whole indexes: %v\n%s", err, &said)
 	}
-	const line = `select 'all' as index_of, 'two words' as words, 5 as looked_at, -1.5 as last, 0 as missing, (g = 3)::integer as too_low from generate_series(1, `
-	if err := checkCopyWordScores(t.Context(), db.Pool, logger, line+"16) g"); err == nil || !strings.Contains(err.Error(), "line 3, the keyword index of all") {
+	lines := func(n, low int, looked string) string {
+		return fmt.Sprintf(`select (array['all', 'document', 'comment', 'issue'])[g %% 4 + 1], 'two words', %s, -1.5, 0, (g = %d)::integer from generate_series(1, %d) g`, looked, low, n)
+	}
+	if err := checkCopyWordScores(t.Context(), db.Pool, logger, lines(16, 0, "(g > 4)::integer")); err != nil {
+		t.Errorf("four lines that looked at no row, each of an index with other lines: %v", err)
+	}
+	if err := checkCopyWordScores(t.Context(), db.Pool, logger, lines(16, 3, "5")); err == nil || err.Error() != "line 3, the keyword index of issue: 0 missing and 1 too low of 5 rows" {
 		t.Errorf("a row that stands too low on line 3: %v", err)
 	}
-	if err := checkCopyWordScores(t.Context(), db.Pool, logger, line+"2) g"); err == nil || !strings.Contains(err.Error(), "printed 2 lines, not 16") {
-		t.Errorf("a check that printed 2 lines: %v", err)
+	if err := checkCopyWordScores(t.Context(), db.Pool, logger, lines(16, 0, "(g % 4)")); err == nil || err.Error() != "no line of the check looked at a row of the keyword index of all" {
+		t.Errorf("an index of which no line looked at a row: %v", err)
+	}
+	if err := checkCopyWordScores(t.Context(), db.Pool, logger, lines(4, 0, "5")); err == nil || err.Error() != "the check of the keyword indexes' scores printed 4 lines, not 16" {
+		t.Errorf("a check that printed 4 lines: %v", err)
 	}
 	if strings.Contains(said.String(), "two words") {
 		t.Errorf("the check logs its words:\n%s", &said)

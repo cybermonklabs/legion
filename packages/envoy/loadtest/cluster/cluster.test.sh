@@ -2726,6 +2726,7 @@ case $verb in
       "cat /work/logs/search-prepare-"*.log)
         echo 'search text before any load: every: 0.0100 replaced, 0.0200 unsent'
         ;;
+      "cat /work/logs/prepare-m1-fills.log") cat -- "$FAKE_DIR/graph-jobs/prepare-m1-fills.log" 2>/dev/null || echo 'fake runner log' ;;
       "cat /work/logs/"*) echo 'fake runner log' ;;
       "tail -n 40 -- /work/logs/"*.log) echo 'fake runner log tail' ;;
       "cat /work/seed.json") echo '{"projects": ["LGA"]}' ;;

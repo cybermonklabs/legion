@@ -6,7 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"strconv"
+	"maps"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -147,6 +148,8 @@ func checkCopyWordScores(ctx context.Context, pool *store.Pool, logger *log.Logg
 	}
 	defer func() { _ = conn.Close(context.WithoutCancel(ctx)) }()
 	var apart []error
+	// A copy may hold no row with both words of a pair, and such a line proves nothing.
+	proven := map[string]bool{"all": false, "document": false, "comment": false, "issue": false}
 	lines, began := 0, time.Now()
 	results := conn.PgConn().Exec(ctx, statements)
 	for results.NextResult() {
@@ -157,10 +160,16 @@ func checkCopyWordScores(ctx context.Context, pool *store.Pool, logger *log.Logg
 				return fmt.Errorf("line %d of the check of the keyword indexes' scores has %d values, not 6", lines, len(line))
 			}
 			index, looked, missing, low := string(line[0]), string(line[2]), string(line[4]), string(line[5])
-			logger.Printf("scores of the keyword index of %s, line %d of %d: %s rows, %s missing, %s too low, after %s",
-				index, lines, copyWordScoreLines, looked, missing, low, time.Since(began).Round(time.Second))
-			if n, err := strconv.Atoi(looked); err != nil || n == 0 || missing != "0" || low != "0" {
-				apart = append(apart, fmt.Errorf("line %d, the keyword index of %s: %s rows looked at, %s missing, %s too low", lines, index, looked, missing, low))
+			nothing := ""
+			if looked == "0" {
+				nothing = ", so this line proves nothing"
+			} else {
+				proven[index] = true
+			}
+			logger.Printf("scores of the keyword index of %s, line %d of %d: %s rows%s, %s missing, %s too low, after %s",
+				index, lines, copyWordScoreLines, looked, nothing, missing, low, time.Since(began).Round(time.Second))
+			if missing != "0" || low != "0" {
+				apart = append(apart, fmt.Errorf("line %d, the keyword index of %s: %s missing and %s too low of %s rows", lines, index, missing, low, looked))
 			}
 		}
 	}
@@ -169,6 +178,11 @@ func checkCopyWordScores(ctx context.Context, pool *store.Pool, logger *log.Logg
 	}
 	if lines != copyWordScoreLines {
 		apart = append(apart, fmt.Errorf("the check of the keyword indexes' scores printed %d lines, not %d", lines, copyWordScoreLines))
+	}
+	for _, index := range slices.Sorted(maps.Keys(proven)) {
+		if !proven[index] {
+			apart = append(apart, fmt.Errorf("no line of the check looked at a row of the keyword index of %s", index))
+		}
 	}
 	return errors.Join(apart...)
 }
