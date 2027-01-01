@@ -19,7 +19,8 @@ body: |-
   surviving run unresolved and says the result is incomplete before any count, also
   where that writer marked the list complete while it left out a run or a newer
   result.
-  A head whose only fault is such a list asks for no read. It settles again once a full
+  A head whose only fault is such a list asks for no read, unless its settlement was
+  refused for its size, since then nobody is told. It settles again once a full
   listing, read for another reason, restores the list, which keeps a run that the listing
   leaves out. Recovery keeps canonical hashes and unchanged legacy verification.
   A settlement reports one record of its commit, as before: where a commit is

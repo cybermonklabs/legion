@@ -389,8 +389,8 @@ in full. Past the bound the listener logs `checks settlement refused` and keeps 
 hash in the record as `refused_hash`. The record still takes every later delivery, and the listener
 tries the settlement again once what it reports changes: the head's current runs, suites or
 statuses, its list of runs becoming whole, or the merge window's result. While the record lacks a
-workflow run's start or attempt, the listener asks Dispatch to read the head, at the growing pauses
-of a held head.
+workflow run's start or attempt, or its list of runs is not whole, the listener asks Dispatch to read
+the head, at the growing pauses of a held head.
 
 Where the packed record would pass its bound, or the list takes more than 4 MiB unpacked and so is
 not packed, the record keeps none of the delivery's observation and is marked overflowed. Where the

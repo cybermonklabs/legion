@@ -76,7 +76,7 @@ func rowFrom(st State, read runsRead, revision uint64, verdictApp string) cached
 		stopped:          st.VerifyStopped != "" && st.VerifyStopped == hex.EncodeToString(snapshot[:]),
 		refused:          refused,
 		owesMembership:   !st.SettledEmitted && !st.Overflowed && len(gaps) > 0,
-		owesFacts:        refused && !st.Overflowed && (!st.HoldsEverySuite() || HeadRecord{state: st}.LacksAnAttempt(verdictApp)),
+		owesFacts:        refused && !st.Overflowed && (!st.holdsEveryRun() || !st.HoldsEverySuite() || HeadRecord{state: st}.LacksAnAttempt(verdictApp)),
 		owesResult:       st.Webhook && !st.Overflowed && lacksAResult(runs),
 		snapshot:         snapshot,
 	}
