@@ -111,13 +111,13 @@ func declaredStoredReads(t *testing.T) {
 	for index := range variants {
 		name := fmt.Sprintf("v%d", index)
 		d := &held[index]
-		apitest.UploadDocument(t, handler, owner, name+"-plain.md", "# Notes\n\nThe first text.\n")
-		d.plain = apitest.UploadDocument(t, handler, owner, name+"-plain.md", "# Notes\n\nThe second text.\n").Artifact
-		d.asked = apitest.UploadDocument(t, handler, owner, name+"-asked.md", declaredAskText).Artifact
-		apitest.UploadDocument(t, handler, project, name+"-project.md", "# Notes\n\nThe first text.\n")
-		d.inProject = apitest.UploadDocument(t, handler, project, name+"-project.md", "# Notes\n\nThe second text.\n").Artifact
+		apitest.UploadDocument(t, handler, "/api/v2/issues/"+issue.Key, name+"-plain.md", "# Notes\n\nThe first text.\n")
+		d.plain = apitest.UploadDocument(t, handler, "/api/v2/issues/"+issue.Key, name+"-plain.md", "# Notes\n\nThe second text.\n").Artifact
+		d.asked = apitest.UploadDocument(t, handler, "/api/v2/issues/"+issue.Key, name+"-asked.md", declaredAskText).Artifact
+		apitest.UploadDocument(t, handler, "/api/v2/projects/SVR", name+"-project.md", "# Notes\n\nThe first text.\n")
+		d.inProject = apitest.UploadDocument(t, handler, "/api/v2/projects/SVR", name+"-project.md", "# Notes\n\nThe second text.\n").Artifact
 		d.checks = apitest.DeclaredIssue(t, handler, "SVR", "The checks' spec.\n")
-		d.verification = apitest.UploadDocument(t, handler, "/api/v1/issues/"+d.checks.Key, "verification.md", "# Verification\n\nThe checks.\n").Artifact
+		d.verification = apitest.UploadDocument(t, handler, "/api/v2/issues/"+d.checks.Key, "verification.md", "# Verification\n\nThe checks.\n").Artifact
 	}
 	testserver.SettleServed(t, served)
 	for index, v := range variants {
@@ -307,13 +307,13 @@ func declaredOwedDecision(t *testing.T) {
 			sum := testserver.RequireEntry(t, testserver.ReadEntries(t, handler, issue.Key), "the decision of walk.md", node).TextSHA256
 			apitest.StoreDeclaredVersion(t, database, walk.Id, 3, v)
 			entry, listed := testserver.EntriesByNode(testserver.ReadEntries(t, handler, issue.Key))[node]
-			kept := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+walk.Id+"/blocks/d1/keep", map[string]any{"text_sha256": sum}, "alice")
+			kept := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v2/artifacts/"+walk.Id+"/decisions/d1/state", map[string]any{"state": "kept", "text_sha256": sum}, "alice")
 			if v.Newer {
 				if listed {
 					t.Errorf("GET /api/v1/issues/%s/decisions (decisionread's walker.changed) over %s lists the decision of walk.md %s, want it left out",
 						issue.Key, v.Name, apitest.AsJSON(t, entry))
 				}
-				apitest.ExpectRefusal(t, "POST /api/v1/artifacts/{id}/blocks/d1/keep (decisionread's walker.changed) over "+v.Name, kept, http.StatusNotFound, "TARGET_NOT_FOUND")
+				apitest.ExpectRefusal(t, "PUT /api/v2/artifacts/{id}/decisions/d1/state (decisionread's walker.changed) over "+v.Name, kept, http.StatusNotFound, "BLOCK_NOT_FOUND")
 				return
 			}
 			if !listed || !strings.Contains(entry.Text, declaredWalkedAfter) || entry.ChangedVersion != 2 {
@@ -321,7 +321,7 @@ func declaredOwedDecision(t *testing.T) {
 					issue.Key, v.Name, listed, entry.Text, entry.ChangedVersion, declaredWalkedAfter)
 			}
 			if kept.Code != http.StatusOK {
-				t.Errorf("POST /api/v1/artifacts/{id}/blocks/d1/keep (decisionread's walker.changed) over %s answers %d %s, want 200",
+				t.Errorf("PUT /api/v2/artifacts/{id}/decisions/d1/state (decisionread's walker.changed) over %s answers %d %s, want 200",
 					v.Name, kept.Code, apitest.AbbreviateAnswer(kept.Body.Bytes()))
 			}
 		})
@@ -532,7 +532,7 @@ func unloadableStoredText(t *testing.T, v apitest.DeclaredVariant) (http.Handler
 		return service
 	})
 	issue := apitest.CreateInteractionIssue(t, handler, "SVT", "Stored text over a history that does not load", "The spec.\n")
-	document := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "asked.md", "Intro.\n").Artifact
+	document := apitest.UploadDocument(t, handler, "/api/v2/issues/"+issue.Key, "asked.md", "Intro.\n").Artifact
 	apitest.WriteBrowserDocument(t, service, document.ID, declaredAskText)
 	if err := service.SettleIssueDocuments(context.Background(), issue.Key); err != nil {
 		t.Fatalf("settle the browser's edit: %v", err)

@@ -296,8 +296,8 @@ func TestAnEarlyAnswerDrainsTheBodyUpToTheRoutesLimit(t *testing.T) {
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Files: filestest.NewMemory()})
 	open := apitest.CreateArtifactIssue(t, handler)
 	closed := createClosedIssue(t, handler)
-	const uploadPattern = "/api/v1/issues/{key}/artifacts"
-	repeated := httptest.NewRequest(http.MethodPost, "/api/v1/issues/"+open.Key+"/artifacts", apitest.EndlessBody(core.KeyedBodyMaxForTest))
+	const uploadPattern = "/api/v2/issues/{key}/artifacts"
+	repeated := httptest.NewRequest(http.MethodPost, "/api/v2/issues/"+open.Key+"/artifacts", apitest.EndlessBody(core.KeyedBodyMaxForTest))
 	repeated.Header.Set("Content-Type", "multipart/form-data; boundary=x")
 	repeated.SetPathValue("key", open.Key)
 	apitest.HoldKeyInFlight(t, database, "alice", "held", repeated.URL.Path, testserver.RequestDigestOf(t, repeated, uploadPattern))
@@ -310,7 +310,7 @@ func TestAnEarlyAnswerDrainsTheBodyUpToTheRoutesLimit(t *testing.T) {
 		}
 		return with
 	}
-	toOpen := "/api/v1/issues/" + open.Key + "/artifacts"
+	toOpen := "/api/v2/issues/" + open.Key + "/artifacts"
 	toClosed := "/api/v2/issues/" + closed.Key + "/artifacts"
 	message := "/api/v1/issues/" + open.Key + "/messages"
 	otherLogin := map[string]string{"Content-Type": "application/json", contracts.DispatchLoginHeader: "bob"}
@@ -327,7 +327,7 @@ func TestAnEarlyAnswerDrainsTheBodyUpToTheRoutesLimit(t *testing.T) {
 	}{
 		{
 			name: "a repeat while its first upload runs, past the upload limit", target: toOpen, header: keyed("held", multipartBody),
-			size: core.KeyedBodyMaxForTest + 1<<20, status: http.StatusRequestEntityTooLarge, code: "CAP_EXCEEDED", wantRead: core.KeyedBodyMaxForTest + 1,
+			size: core.KeyedBodyMaxForTest + 1<<20, status: http.StatusRequestEntityTooLarge, code: "REQUEST_TOO_LARGE", wantRead: core.KeyedBodyMaxForTest + 1,
 		},
 		{
 			name: "a repeat while its first upload runs, inside the upload limit", target: toOpen, header: keyed("held", multipartBody),

@@ -24,21 +24,21 @@ import (
 var UploadOwners = []apitest.UploadOwner{
 	{
 		Name: "issue",
-		Path: func(issue model.Issue) string { return "/api/v1/issues/" + issue.Key + "/artifacts" },
+		Path: func(issue model.Issue) string { return "/api/v2/issues/" + issue.Key + "/artifacts" },
 		Hold: func(ctx context.Context, tx pgx.Tx, issue model.Issue) error {
 			return store.LockOwner(ctx, tx, store.IssueOwner(issue.Key))
 		},
 	},
 	{
 		Name: "project",
-		Path: func(model.Issue) string { return "/api/v1/projects/TEST/artifacts" },
+		Path: func(model.Issue) string { return "/api/v2/projects/TEST/artifacts" },
 		Hold: func(ctx context.Context, tx pgx.Tx, _ model.Issue) error {
 			return docs.LockProjectArtifacts(ctx, tx, "TEST")
 		},
 	},
 	{
 		Name: "agent conversation",
-		Path: func(model.Issue) string { return "/api/v1/agents/" + apitest.AgentSession + "/artifacts" },
+		Path: func(model.Issue) string { return "/api/v2/agents/" + apitest.AgentSession + "/artifacts" },
 		Hold: func(ctx context.Context, tx pgx.Tx, _ model.Issue) error {
 			return core.LockAgentArtifactsForTest(ctx, tx, apitest.AgentSession)
 		},

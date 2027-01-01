@@ -270,18 +270,18 @@ func TestEveryVersionRouteCarriesAStableIDOnEveryBlock(t *testing.T) {
 		}
 	}
 
-	const project = "/api/v1/projects/TEST"
 	for _, text := range []string{"# Notes\n\nOne.\n", "# Notes\n\nTwo.\n", "# Notes\n\nThree.\n"} {
-		apitest.UploadDocument(t, handler, project, "notes.md", text)
+		apitest.UploadDocument(t, handler, "/api/v2/projects/TEST", "notes.md", text)
 	}
+	projectNotes := "/api/v2/artifacts/" + apitest.ProjectDocumentID(t, handler, "TEST", "notes-md") + "/versions/2"
 	builds := pmdoc.DisplayTreeBuilds()
-	owned := requireStableVersionIDs(t, handler, "the project document's version 2", project+"/artifacts/notes-md/versions/2")
+	owned := requireStableVersionIDs(t, handler, "the project document's version 2", projectNotes)
 	if built := pmdoc.DisplayTreeBuilds() - builds; built != 1 {
 		t.Errorf("the first read of the project document's version 2 made %d display trees, want 1", built)
 	}
 	builds = pmdoc.DisplayTreeBuilds()
 	requireSameIDs(t, "the project document's version 2 read again", owned,
-		requireStableVersionIDs(t, handler, "the project document's version 2 again", project+"/artifacts/notes-md/versions/2"))
+		requireStableVersionIDs(t, handler, "the project document's version 2 again", projectNotes))
 	if built := pmdoc.DisplayTreeBuilds() - builds; built != 0 {
 		t.Errorf("reading the project document's version 2 again made %d display trees, want none", built)
 	}
@@ -292,7 +292,7 @@ func TestEveryVersionRouteCarriesAStableIDOnEveryBlock(t *testing.T) {
 		map[string]string{"name": "shot.png"}, "shot.png", "image/png", image, "alice"); upload.Code != http.StatusCreated {
 		t.Fatalf("upload the conversation's picture: status=%d body=%s", upload.Code, upload.Body.String())
 	}
-	file := apitest.TreesRequest(t, handler, "/api/v1/agents/"+agentVersionSession+"/artifacts/shot-png/versions/1", true)
+	file := apitest.TreesRequest(t, handler, "/api/v2/artifacts/"+apitest.ConversationFileID(t, handler, agentVersionSession, "shot-png")+"/versions/1", true)
 	if !bytes.Equal(file.Body.Bytes(), image) || strings.Contains(file.Header().Get("Content-Type"), "application/json") {
 		t.Errorf("the conversation's version answers %d bytes of %s, want the picture's own bytes",
 			file.Body.Len(), file.Header().Get("Content-Type"))

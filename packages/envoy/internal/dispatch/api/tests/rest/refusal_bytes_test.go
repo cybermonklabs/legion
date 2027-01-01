@@ -437,7 +437,8 @@ func apiSpecFormRefusalRows(t *testing.T, rows apiRefusalRows, database *store.S
 		id, apitest.IdPrefixAuthor)
 	fault := testserver.FormFaults[0]
 	apitest.SeedExec(t, form.Database, "a broken version of the spec", `insert into artifact_versions (artifact_id, number, markdown) values ($1, 1, $2)`, id, fault.Document(fault.Broken))
-	rows.Record(t, "v1/spec-form", "SPEC_FORM", 409, apitest.ReviewFormVersion(t, form.Handler, id, 1, "approved"))
+	rows.Record(t, "v1/spec-form", "SPEC_FORM", 409, apitest.DispatchRequest(t, form.Handler, http.MethodPost,
+		"/api/v1/artifacts/"+id+"/versions/1/reviews", map[string]any{"state": "approved"}, "alice"))
 }
 
 const (

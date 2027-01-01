@@ -166,7 +166,7 @@ func TestThePremortemConversionRefusesAnOwedSpecsCheck(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewOwedSpecRig(t)
 	capture := apitest.ReadPremortemCapture(t)
-	document := apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+rig.Issue, "graph-premortem.md", capture.Document.Markdown)
+	document := apitest.UploadDocument(t, rig.Handler, "/api/v2/issues/"+rig.Issue, "graph-premortem.md", capture.Document.Markdown)
 	convert := func(check string, dryRun bool) (documents.PremortemReport, error) {
 		entries := make([]documents.PremortemEntry, 0, 11)
 		for risk := range 11 {

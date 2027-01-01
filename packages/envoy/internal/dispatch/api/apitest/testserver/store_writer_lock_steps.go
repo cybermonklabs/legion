@@ -692,7 +692,7 @@ func (r *StoreWriterRig) ApprovalRetry() apitest.StoreWriter {
 			return apitest.StoreWriterRun{
 				Made: graphstore.SessionNode(session, actor, time.Now().UTC(), graphstore.NoEvent),
 				Write: func() error {
-					return apitest.StatusOrError(apitest.SessionRequest(t, r.call, http.MethodPost, "/api/v1/artifacts/"+r.spec+"/approval-requests",
+					return apitest.StatusOrError(apitest.SessionRequest(t, r.call, http.MethodPost, "/api/v2/artifacts/"+r.spec+"/approval-requests",
 						map[string]any{"actor": map[string]any{"kind": "session", "id": session}}), http.StatusOK)
 				},
 			}
@@ -715,7 +715,7 @@ func (r *StoreWriterRig) ApprovalFollowerRetry() apitest.StoreWriter {
 			session := r.fresh("lock-steps-follower-requester")
 			actor := model.Actor{Kind: "session", ID: session}
 			renew := func(handler http.Handler) error {
-				return apitest.StatusOrError(apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+r.spec+"/approval-requests",
+				return apitest.StatusOrError(apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+r.spec+"/approval-requests",
 					map[string]any{"actor": map[string]any{"kind": "session", "id": session}}), http.StatusOK)
 			}
 			if err := renew(r.Handler); err != nil {
@@ -744,7 +744,7 @@ func (r *StoreWriterRig) ApprovalHandBack() apitest.StoreWriter {
 		Ready: func(t *testing.T, ctx context.Context) apitest.StoreWriterRun {
 			session := r.usedSession(t, ctx, "lock-steps-requester")
 			apitest.Created(t, "write the version that moves the approval request to its agent", apitest.DispatchRequest(t, r.Handler, http.MethodPost,
-				"/api/v1/issues/"+r.Issue+"/artifacts", map[string]any{
+				"/api/v2/issues/"+r.Issue+"/artifacts", map[string]any{
 					"name": "spec.md", "content": "# Spec\n\nWhat the writers write, as " + session + " reads it.\n",
 					"precondition": apitest.UploadBase(t, r.Handler, r.spec),
 				}, "alice"))
@@ -752,7 +752,7 @@ func (r *StoreWriterRig) ApprovalHandBack() apitest.StoreWriter {
 			return apitest.StoreWriterRun{
 				Made: graphstore.SessionNode(session, actor, time.Now().UTC(), graphstore.NoEvent),
 				Write: func() error {
-					return apitest.StatusOrError(apitest.SessionRequest(t, r.call, http.MethodPost, "/api/v1/artifacts/"+r.spec+"/approval-requests",
+					return apitest.StatusOrError(apitest.SessionRequest(t, r.call, http.MethodPost, "/api/v2/artifacts/"+r.spec+"/approval-requests",
 						map[string]any{"actor": map[string]any{"kind": "session", "id": session}}), http.StatusCreated)
 				},
 			}
@@ -776,7 +776,7 @@ func (r *StoreWriterRig) DocumentUpload() apitest.StoreWriter {
 			return apitest.StoreWriterRun{
 				Made: r.heldBlockNode(graphstore.ArtifactRefKey(r.Issue, "", "", model.ArtifactSlug(name))),
 				Write: func() error {
-					return apitest.StatusOrError(apitest.DispatchRequest(t, r.call, http.MethodPost, "/api/v1/issues/"+r.Issue+"/artifacts", map[string]any{
+					return apitest.StatusOrError(apitest.DispatchRequest(t, r.call, http.MethodPost, "/api/v2/issues/"+r.Issue+"/artifacts", map[string]any{
 						"name": name, "content": "# " + name + "\n\n" + apitest.HeldBlockMarkdown("What the upload indexes."),
 					}, "alice"), http.StatusCreated)
 				},
@@ -806,7 +806,7 @@ func (r *StoreWriterRig) DocumentEdit() apitest.StoreWriter {
 		Ready: func(t *testing.T, ctx context.Context) apitest.StoreWriterRun {
 			paragraph := r.fresh("A paragraph the lock steps edit adds, number")
 			return apitest.StoreWriterRun{Write: func() error {
-				return apitest.StatusOrError(apitest.DispatchRequest(t, r.call, http.MethodPost, "/api/v1/artifacts/"+r.Document+"/edits", map[string]any{
+				return apitest.StatusOrError(apitest.DispatchRequest(t, r.call, http.MethodPost, "/api/v2/artifacts/"+r.Document+"/edits", map[string]any{
 					"ops": []map[string]any{{"op": "insert", "after": "end", "markdown": paragraph + "."}},
 				}, "alice"), http.StatusOK)
 			}}
@@ -1094,7 +1094,7 @@ func NewStoreWriterRigServing(t *testing.T, register RegisterServer) *StoreWrite
 	rig.ask = apitest.DecodeBody[model.Ask](t, apitest.Created(t, "open the ask the follows follow", apitest.DispatchRequest(t, handler, http.MethodPost,
 		"/api/v1/issues/"+rig.Issue+"/asks", map[string]any{"question": "Who follows the lock steps?"}, "alice"))).ID
 	apitest.Created(t, "request the approval of the spec the renewals renew", apitest.SessionRequest(t, handler, http.MethodPost,
-		"/api/v1/artifacts/"+rig.spec+"/approval-requests", map[string]any{"actor": apitest.SessionActor()}))
+		"/api/v2/artifacts/"+rig.spec+"/approval-requests", map[string]any{"actor": apitest.SessionActor()}))
 	return rig
 }
 

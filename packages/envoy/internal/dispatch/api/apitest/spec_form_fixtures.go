@@ -4,7 +4,6 @@ package apitest
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -41,7 +40,7 @@ func RequestFormApproval(t *testing.T, handler http.Handler, artifactID string, 
 	for key, value := range extra {
 		body[key] = value
 	}
-	return SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/approval-requests", body)
+	return SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+artifactID+"/approval-requests", body)
 }
 
 func ReviewFormDocument(t *testing.T, handler http.Handler, artifactID, state, reason string) *httptest.ResponseRecorder {
@@ -50,13 +49,13 @@ func ReviewFormDocument(t *testing.T, handler http.Handler, artifactID, state, r
 	if reason != "" {
 		body["reason"] = reason
 	}
-	return DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/reviews", body, "alice")
+	return DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+artifactID+"/reviews", body, "alice")
 }
 
 func ReviewFormVersion(t *testing.T, handler http.Handler, artifactID string, version int, state string) *httptest.ResponseRecorder {
 	t.Helper()
-	return DispatchRequest(t, handler, http.MethodPost, fmt.Sprintf("/api/v1/artifacts/%s/versions/%d/reviews", artifactID, version),
-		map[string]any{"state": state}, "alice")
+	return DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+artifactID+"/reviews",
+		map[string]any{"state": state, "version": version}, "alice")
 }
 
 func LastIssueSeq(t *testing.T, database *store.Store, issue string) int {

@@ -188,6 +188,9 @@ func TestALensOnAResultAndOnAnotherIssuesNodeIsAdmittedOrRefusedByItsRule(t *tes
 func TestEachV2LensRouteAnswersAsItsV1RouteForEveryAdmittedKind(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewReasoningRig(t)
+	lensesV1 := func(on string) *httptest.ResponseRecorder {
+		return apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v1/lenses?on="+url.QueryEscape(on), nil, "alice")
+	}
 	for _, row := range lensAdmissionRows(t, rig) {
 		t.Run(row.name, func(t *testing.T) {
 			body := map[string]any{"on": row.on, "kind": "trade-off", "verdict": "v1 verdict", "findings": []string{"v1 finding"}}
@@ -210,7 +213,7 @@ func TestEachV2LensRouteAnswersAsItsV1RouteForEveryAdmittedKind(t *testing.T) {
 				t.Errorf("v2 POST record differs from v1:\n  v1: %+v\n  v2: %+v", a, b)
 			}
 
-			v1Read := rig.LensesResponse(row.on, "alice")
+			v1Read := lensesV1(row.on)
 			v2Read := rig.LensesV2Response(url.Values{"on": {row.on}}, "alice")
 			if v1Read.Code != http.StatusOK || v2Read.Code != http.StatusOK {
 				t.Fatalf("GET lenses on %s: v1=%d %s; v2=%d %s", row.on, v1Read.Code, v1Read.Body.String(), v2Read.Code, v2Read.Body.String())
@@ -224,7 +227,7 @@ func TestEachV2LensRouteAnswersAsItsV1RouteForEveryAdmittedKind(t *testing.T) {
 		})
 	}
 
-	v1Refused := rig.LensesResponse("person/alice", "alice")
+	v1Refused := lensesV1("person/alice")
 	v2Refused := rig.LensesV2Response(url.Values{"on": {"person/alice"}}, "alice")
 	v1Code, v1Error := testserver.RefusalOf(t, v1Refused)
 	v2Code, v2Error := testserver.RefusalOf(t, v2Refused)

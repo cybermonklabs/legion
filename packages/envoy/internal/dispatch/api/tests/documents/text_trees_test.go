@@ -147,7 +147,7 @@ func TestDocumentWritesLeaveTheirDisplayTreeToTheFirstRead(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "DTREES", "Document display trees", apitest.UnshownText("# Spec\n\nThe **plan** is written here.\n"))
-	target := "/api/v1/artifacts/" + issue.PrimaryArtifactID + "/text"
+	target := "/api/v2/artifacts/" + issue.PrimaryArtifactID + "?include=text"
 	firstReadStores := func(t *testing.T, what, target, markdown string) {
 		t.Helper()
 		if _, held := testserver.StoredTreeIn(t, database, pmdoc.DisplayLatest, markdown); held {

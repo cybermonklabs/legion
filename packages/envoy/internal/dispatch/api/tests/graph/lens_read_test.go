@@ -566,8 +566,8 @@ func TestAPrivateProjectsLensesAnswerAsOnAMissingNode(t *testing.T) {
 	testserver.SeedMember(t, rig.Database, rig.Deps, "carol@example.com", "full", "RSN")
 	testserver.MakeProjectPrivate(t, rig.Database, rig.Deps, "RSN")
 
-	on := func(address, login string) *httptest.ResponseRecorder {
-		return rig.LensesV2Response(url.Values{"on": {address}}, login)
+	onV1 := func(address, login string) *httptest.ResponseRecorder {
+		return apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v1/lenses?on="+url.QueryEscape(address), nil, login)
 	}
 	chain := func(address, login string) *httptest.ResponseRecorder {
 		return rig.LensesV2Response(url.Values{"chain": {address}}, login)
@@ -577,8 +577,8 @@ func TestAPrivateProjectsLensesAnswerAsOnAMissingNode(t *testing.T) {
 		send            func(address, login string) *httptest.ResponseRecorder
 		hidden, missing string
 	}{
-		"v1 on the spec": {rig.LensesResponse, rig.Spec, "dispatch://NOPE-404/spec"},
-		"v2 on the spec": {on, rig.Spec, "dispatch://NOPE-404/spec"},
+		"v1 on the spec": {onV1, rig.Spec, "dispatch://NOPE-404/spec"},
+		"v2 on the spec": {rig.LensesResponse, rig.Spec, "dispatch://NOPE-404/spec"},
 		"v2 of a chain":  {chain, premortem.Address, noLens},
 	} {
 		member := read.send(read.hidden, "carol@example.com")

@@ -17,7 +17,7 @@ import (
 
 func (r ReasoningRig) LensesResponse(on, login string) *httptest.ResponseRecorder {
 	r.t.Helper()
-	return apitest.DispatchRequest(r.t, r.Handler, http.MethodGet, "/api/v1/lenses?on="+url.QueryEscape(on), nil, login)
+	return r.LensesV2Response(url.Values{"on": {on}}, login)
 }
 
 func (r ReasoningRig) Lenses(on, login string) graph.NodeLensesForTest {

@@ -20,16 +20,16 @@ func TestADocumentIDIsFoundByItsOwnerAndSlug(t *testing.T) {
 		return apitest.UploadDocument(t, handler, owner, name, "# "+owner+"\n").Artifact.ID
 	}
 	want := map[string]string{
-		"the first issue's notes":  upload("/api/v1/issues/"+first.Key, "notes.md"),
-		"the second issue's notes": upload("/api/v1/issues/"+second.Key, "notes.md"),
-		"the project's notes":      upload("/api/v1/projects/TEST", "notes.md"),
+		"the first issue's notes":  upload("/api/v2/issues/"+first.Key, "notes.md"),
+		"the second issue's notes": upload("/api/v2/issues/"+second.Key, "notes.md"),
+		"the project's notes":      upload("/api/v2/projects/TEST", "notes.md"),
 	}
 	removed := apitest.EmptyDocument(t, handler, first.Key, "Removed plan")
 	apitest.MarkDeleted(t, database, removed.ID, 1)
 	want["the removed plan"] = removed.ID
 	file := func(session string) string {
 		t.Helper()
-		response := apitest.MultipartRequest(t, handler, "/api/v1/agents/"+session+"/artifacts",
+		response := apitest.MultipartRequest(t, handler, "/api/v2/agents/"+session+"/artifacts",
 			map[string]string{"name": "shot.png"}, "shot.png", "image/png", apitest.PngBytes(session), "alice")
 		return apitest.DecodeBody[apitest.Uploaded](t, response).Artifact.ID
 	}

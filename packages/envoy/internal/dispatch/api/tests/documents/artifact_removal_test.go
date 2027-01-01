@@ -64,7 +64,7 @@ func TestTheTextReadsAnswerTheDocumentsCountOfDeletes(t *testing.T) {
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	issue := apitest.CreateInteractionIssue(t, handler, "COUNT", "A document deleted twice", "The spec.\n").Key
 	owner := "/api/v1/issues/" + issue
-	live := apitest.UploadDocument(t, handler, owner, "design.md", "# Design\n\nWritten in.\n").Artifact
+	live := apitest.UploadDocument(t, handler, "/api/v2/issues/"+issue, "design.md", "# Design\n\nWritten in.\n").Artifact
 	untouched := apitest.EmptyDocument(t, handler, issue, "Scratch notes")
 	read := func(route string) *httptest.ResponseRecorder {
 		t.Helper()
@@ -120,7 +120,7 @@ func TestTheTextReadsAnswerTheDocumentsCountOfDeletes(t *testing.T) {
 	if response := apitest.RemoveDocument(t, handler, live.ID); response.Code != http.StatusConflict {
 		t.Fatalf("remove the written document: status=%d body=%s, want 409", response.Code, response.Body.String())
 	}
-	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+live.ID+"/restores", nil, "alice"); response.Code != http.StatusConflict {
+	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+live.ID+"/restores", nil, "alice"); response.Code != http.StatusConflict {
 		t.Fatalf("restore the written document: status=%d body=%s, want 409", response.Code, response.Body.String())
 	}
 	requireCount(live, "0")
@@ -149,13 +149,17 @@ func TestADeletedDocumentsRefusalNamesWhoAndWhen(t *testing.T) {
 	}
 	document.DeletedAt, document.DeletedBy = &at, &model.Actor{Kind: "session", ID: "ses-other"}
 	response := httptest.NewRecorder()
-	api.ServerWriteHandlerErrorForTest((&api.ServerForTest{Server: &core.Server{}}), response, httptest.NewRequest(http.MethodGet, "/api/v2/artifacts/"+document.ID, nil),
-		core.ArtifactDeletedErrorForTest(document))
+	route := testserver.TableRoute(t, "GET /api/v2/artifacts/{id}")
+	mount := core.NewMountForTest(core.MountFieldsForTest{Version: core.ApiV2ForTest, Route: &route})
+	api.WithMountForTest(mount, func(w http.ResponseWriter, r *http.Request) {
+		api.ServerWriteHandlerErrorForTest((&api.ServerForTest{Server: &core.Server{}}), w, r, core.ArtifactDeletedErrorForTest(document))
+	})(response, httptest.NewRequest(http.MethodGet, "/api/v2/artifacts/"+document.ID, nil))
 	body := apitest.DecodeBody[struct {
 		Code      string      `json:"code"`
 		DeletedAt time.Time   `json:"deleted_at"`
 		DeletedBy model.Actor `json:"deleted_by"`
 		Error     string      `json:"error"`
+		Detail    string      `json:"detail"`
 	}](t, response)
 	if response.Code != http.StatusGone || body.Code != apicode.ArtifactDeleted.Name() || !body.DeletedAt.Equal(at) ||
 		body.DeletedBy.Kind != "session" || body.DeletedBy.ID != "ses-other" {
@@ -165,7 +169,7 @@ func TestADeletedDocumentsRefusalNamesWhoAndWhen(t *testing.T) {
 		t.Fatalf("the refusal's Cache-Control = %q, want no-store", got)
 	}
 	const want = "artifact design-md (design.md) was deleted by session ses-other at 2026-11-30T14:23:32Z; this Dispatch does not restore documents yet"
-	if body.Error != want {
-		t.Fatalf("the refusal's message is %q, want %q", body.Error, want)
+	if body.Error != want || body.Detail != want {
+		t.Fatalf("the refusal's message is %q and its detail %q, want %q", body.Error, body.Detail, want)
 	}
 }

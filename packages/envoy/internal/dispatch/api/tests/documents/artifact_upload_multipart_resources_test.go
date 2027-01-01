@@ -92,9 +92,9 @@ func TestArtifactMultipartEligibilityStopsAtOrdinaryMetadataBudget(t *testing.T)
 	if !errors.As(err, &refusal) {
 		t.Fatalf("metadata inspection error=%v, want an ordinary parser refusal", err)
 	}
-	code, status, _ := apirefusal.VersionPair(apirefusal.V1, refusal.Code)
-	if status != http.StatusRequestEntityTooLarge || code != "CAP_EXCEEDED" {
-		t.Errorf("metadata inspection=%d %s, want 413 CAP_EXCEEDED", status, code)
+	code, status, _ := apirefusal.VersionPair(apirefusal.V2, refusal.Code)
+	if status != http.StatusRequestEntityTooLarge || code != "REQUEST_TOO_LARGE" {
+		t.Errorf("metadata inspection=%d %s, want 413 REQUEST_TOO_LARGE", status, code)
 	}
 	if consumed := body.ReadField.Load(); consumed > 12<<20 {
 		t.Errorf("metadata inspection consumed %d bytes before refusal, want at most %d including the current header", consumed, 12<<20)

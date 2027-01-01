@@ -22,9 +22,9 @@ func BlockIDsByText(t *testing.T, handler http.Handler, artifactID string) map[s
 	t.Helper()
 	markdown := apitest.DecodeBody[struct {
 		Markdown string `json:"markdown"`
-	}](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+artifactID+"/text", nil, "alice")).Markdown
+	}](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+artifactID+"?include=text", nil, "alice")).Markdown
 	ids := map[string]string{}
-	for _, block := range apitest.DecodeBody[[]model.ArtifactBlock](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+artifactID+"/blocks", nil, "alice")) {
+	for _, block := range apitest.DocumentBlocks(t, handler, artifactID, "alice") {
 		ids[markdown[block.From:block.To]] = block.ID
 	}
 	return ids

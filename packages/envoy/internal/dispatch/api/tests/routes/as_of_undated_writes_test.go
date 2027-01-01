@@ -729,7 +729,9 @@ func (w *clearedAnchorWorld) ask(t *testing.T, quote string) model.Ask {
 
 func (w *clearedAnchorWorld) edit(t *testing.T, what string, ops ...map[string]any) {
 	t.Helper()
-	response := apitest.EditDocument(t, w.handler, w.spec, map[string]any{"ops": ops})
+	response := apitest.EditDocument(t, w.handler, w.spec, map[string]any{
+		"ops": ops, "precondition": apitest.UploadBase(t, w.handler, w.spec),
+	})
 	if response.Code != http.StatusOK {
 		t.Fatalf("%s: status=%d body=%s", what, response.Code, response.Body.String())
 	}

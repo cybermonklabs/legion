@@ -47,7 +47,7 @@ func TestAnEditThatRemovesTextItDoesNotQuoteNeedsAToken(t *testing.T) {
 	issue := apitest.CreateInteractionIssue(t, handler, "TOKENS", "Tokens of an edit", "Lead.").Key
 	documentFor := func(t *testing.T, name string) string {
 		t.Helper()
-		return apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue, strings.ReplaceAll(name, " ", "-")+".md", unquotedRemovalSpec).Artifact.ID
+		return apitest.UploadDocument(t, handler, "/api/v2/issues/"+issue, strings.ReplaceAll(name, " ", "-")+".md", unquotedRemovalSpec).Artifact.ID
 	}
 	edit := func(t *testing.T, version, document string, op map[string]any, rest map[string]any) *httptest.ResponseRecorder {
 		t.Helper()
@@ -297,10 +297,11 @@ func TestAnEditAnswersATokenOnlyToASenderOfTheDocumentsToken(t *testing.T) {
 		{"block tokens alone on an empty batch", v2, none, blocks, false},
 		{"no token on the old route", v1, insert, nothing, true},
 		{"no token on an empty batch on the old route", v1, none, nothing, true},
+		{"block tokens alone on an empty batch on the old route", v1, none, blocks, true},
 		{"block tokens alone on the old route", v1, rewrite, blocks, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			artifact := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue, strings.ReplaceAll(row.name, " ", "-")+".md", unquotedRemovalSpec).Artifact
+			artifact := apitest.UploadDocument(t, handler, "/api/v2/issues/"+issue, strings.ReplaceAll(row.name, " ", "-")+".md", unquotedRemovalSpec).Artifact
 			body := row.sent(t, artifact.ID)
 			body["ops"] = row.ops
 			path := strings.ReplaceAll(row.path, "{id}", artifact.ID)
@@ -352,7 +353,7 @@ func TestAnAnswerGivesNothingThatRemovesTextItsSenderDidNotRead(t *testing.T) {
 		}, guard: "Its only paragraph.", rewrites: "n1"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			document := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue, strings.ReplaceAll(row.name, " ", "-")+".md", unquotedRemovalSpec).Artifact.ID
+			document := apitest.UploadDocument(t, handler, "/api/v2/issues/"+issue, strings.ReplaceAll(row.name, " ", "-")+".md", unquotedRemovalSpec).Artifact.ID
 			block := testserver.ParagraphIDOf(t, handler, document, "A paragraph.")
 			sent := map[string]any{"ops": []map[string]any{row.op}}
 			if row.guard != "" {
@@ -436,7 +437,7 @@ func TestARefusalForWantOfATokenNamesTheTokenThatWorks(t *testing.T) {
 	issue := apitest.CreateInteractionIssue(t, handler, "KINDS", "A token for each kind of node", "Lead.").Key
 	upload := func(t *testing.T, name string) (string, *pmdoc.Node) {
 		t.Helper()
-		document := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue, name+".md", everyNodeSpec).Artifact.ID
+		document := apitest.UploadDocument(t, handler, "/api/v2/issues/"+issue, name+".md", everyNodeSpec).Artifact.ID
 		tree, err := docs.StoredTreeForTest(t.Context(), database, document)
 		if err != nil {
 			t.Fatalf("read the stored tree: %v", err)
