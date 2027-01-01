@@ -3,8 +3,10 @@
 package conversations_test
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -433,4 +435,171 @@ func requireSessionStatedUnder(t *testing.T, database *store.Store, session stri
 				session, attribute, causes, receipt)
 		}
 	}
+}
+
+var repliedPosts = []struct{ kind, table, id string }{
+	{"comment", "comment_deliveries", "comment_id"},
+	{"message", "message_deliveries", "message_id"},
+}
+
+// During a roll the relay of a release that writes no receipt with the reply can still hold the send that
+// the reply answers. It settles the intent once its send returns, and writes the receipt where the attempt
+// has a reply and still carries the claim that it took.
+func TestTheReceiptOfAReplyStaysTheOnlyOneWhenAnEarlierReleaseSettlesItsSend(t *testing.T) {
+	t.Parallel()
+	for _, post := range repliedPosts {
+		t.Run(post.kind, func(t *testing.T) {
+			t.Parallel()
+			var handler http.Handler
+			var database *store.Store
+			var settled atomic.Int32
+			listener := newAnsweringListener(t, func(postID, target string, attempt int) {
+				if code := replyTo(t, handler, post.kind, postID, target, attempt); code != http.StatusCreated {
+					t.Errorf("reply from inside the send: status=%d, want 201", code)
+				}
+				writesReceipt, err := settleAsAnEarlierRelease(t.Context(), database, post.table, post.id, postID)
+				if err != nil {
+					t.Errorf("settle the send as an earlier release does: %v", err)
+				}
+				if writesReceipt {
+					t.Errorf("the earlier release finds its claim on the answered attempt, so it writes a second receipt")
+				}
+				settled.Add(1)
+			})
+			handler, database = testserver.NewTargetedMessageHandlerOn(t, listener.URL, clocktest.Held())
+			id := postTo(t, handler, post.kind, "Answered before the send returned")
+			intents := testserver.AwaitIntentsSettled(t, database, id)
+			if settled.Load() != 1 || len(intents) != 1 || intents[0].State != model.IntentSent {
+				t.Fatalf("the earlier release settled %d sends and the intents read %+v, want one intent, sent", settled.Load(), intents)
+			}
+			if receipts := sentReceipts(t, database, post.kind, id); receipts != 1 {
+				t.Errorf("the answered attempt has %d receipts, want the reply's one", receipts)
+			}
+		})
+	}
+}
+
+func TestAReplyToADeliveredAttemptLeavesItsClaimAndItsReceipt(t *testing.T) {
+	t.Parallel()
+	for _, post := range repliedPosts {
+		t.Run(post.kind, func(t *testing.T) {
+			t.Parallel()
+			listener := newAnsweringListener(t, func(string, string, int) {})
+			handler, database := testserver.NewTargetedMessageHandlerOn(t, listener.URL, clocktest.Held())
+			id := postTo(t, handler, post.kind, "Answered after the send returned")
+			testserver.AwaitIntentsSettled(t, database, id)
+			if _, err := database.Pool.Exec(t.Context(),
+				`update `+post.table+` set claimed_at = timestamptz '2026-01-02 03:04:05Z' where `+post.id+` = $1 and state = 'sent'`, id,
+			); err != nil {
+				t.Fatalf("put a claim on the delivered attempt: %v", err)
+			}
+			if code := replyTo(t, handler, post.kind, id, "session:s1", 1); code != http.StatusCreated {
+				t.Fatalf("reply to the delivered attempt: status=%d, want 201", code)
+			}
+			var answered, kept bool
+			if err := database.Pool.QueryRow(t.Context(), `
+				select reply_id is not null, claimed_at is not distinct from timestamptz '2026-01-02 03:04:05Z'
+				from `+post.table+` where `+post.id+` = $1
+			`, id).Scan(&answered, &kept); err != nil {
+				t.Fatalf("read the answered attempt: %v", err)
+			}
+			if receipts := sentReceipts(t, database, post.kind, id); !answered || !kept || receipts != 1 {
+				t.Errorf("answered=%v, claim kept=%v, %d receipts; want the reply on the attempt, its claim as it was and the send's one receipt",
+					answered, kept, receipts)
+			}
+		})
+	}
+}
+
+func newAnsweringListener(t *testing.T, sent func(postID, target string, attempt int)) *httptest.Server {
+	t.Helper()
+	const sessions = `[{"session_id":"s1","title":"planner","capabilities":["steer"]}]`
+	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/registry/s1":
+			apitest.WriteSessionRecord(t, w, sessions, "s1")
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/sessions":
+			_, _ = w.Write([]byte(sessions))
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/interests/":
+			_, _ = w.Write([]byte(`[]`))
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
+			var request struct {
+				Payload string `json:"payload"`
+			}
+			var frame struct {
+				Event struct {
+					Payload struct {
+						ID string `json:"id"`
+					} `json:"payload"`
+				} `json:"event"`
+				Delivery struct {
+					Attempt   int    `json:"attempt"`
+					CommentID string `json:"comment_id"`
+					Target    string `json:"target"`
+				} `json:"delivery"`
+			}
+			if err := errors.Join(json.NewDecoder(r.Body).Decode(&request), json.Unmarshal([]byte(request.Payload), &frame)); err != nil {
+				t.Errorf("decode the send: %v", err)
+			}
+			sent(cmp.Or(frame.Delivery.CommentID, frame.Event.Payload.ID), frame.Delivery.Target, frame.Delivery.Attempt)
+			_, _ = w.Write([]byte(`{"event_id":"sent-envelope","recipient":"s1"}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(listener.Close)
+	return listener
+}
+
+func postTo(t *testing.T, handler http.Handler, kind, title string) string {
+	t.Helper()
+	issue := apitest.CreateInteractionIssue(t, handler, "TEST", title, "before")
+	if kind == "comment" {
+		return apitest.DecodeMentionedComment(t, apitest.PostMentionedComment(t, handler, issue.Key, map[string]any{
+			"body": "Answer this.", "mentions": []map[string]any{{"target": "session:s1"}},
+		})).ID
+	}
+	return apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{
+		"body": "Answer this.", "target": "session:s1", "delivery": "steer",
+	}, "alice").ID
+}
+
+func replyTo(t *testing.T, handler http.Handler, kind, postID, target string, attempt int) int {
+	t.Helper()
+	input := map[string]any{
+		"actor": map[string]any{"kind": "session", "id": "s1"}, "attempt": attempt, "body": "Answered.",
+	}
+	if kind == "comment" {
+		input["target"] = target
+	}
+	return apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/"+kind+"s/"+postID+"/replies", input).Code
+}
+
+// settleAsAnEarlierRelease ends the pending intent of postID with the statements of a relay that knows no
+// receipt written with the reply, and answers whether that relay writes one.
+func settleAsAnEarlierRelease(ctx context.Context, database *store.Store, table, id, postID string) (writesReceipt bool, err error) {
+	var intent, state string
+	if err := database.Pool.QueryRow(ctx, `
+		select i.id, d.state, d.reply_id is not null and d.claimed_at is not distinct from i.claimed_at
+		from delivery_intents i join `+table+` d on d.`+id+` = i.post_id and d.attempt = i.attempt
+		where i.post_id = $1 and i.state = 'pending' and i.claimed_at is not null
+	`, postID).Scan(&intent, &state, &writesReceipt); err != nil {
+		return false, fmt.Errorf("read the attempt that the send is of: %w", err)
+	}
+	_, err = database.Pool.Exec(ctx, `
+		update delivery_intents
+		set state = $2, last_error = null, settled_at = now(), next_attempt_at = null, receipt_event_id = null
+		where id = $1 and state = 'pending'
+	`, intent, state)
+	return writesReceipt, err
+}
+
+func sentReceipts(t *testing.T, database *store.Store, kind, postID string) (receipts int) {
+	t.Helper()
+	if err := database.Pool.QueryRow(t.Context(), `
+		select count(*) from events where type = $1 and payload ->> $2 = $3 and payload ->> 'state' = 'sent'
+	`, kind+".delivery", kind+"_id", postID).Scan(&receipts); err != nil {
+		t.Fatalf("read the receipts of %s %s: %v", kind, postID, err)
+	}
+	return receipts
 }

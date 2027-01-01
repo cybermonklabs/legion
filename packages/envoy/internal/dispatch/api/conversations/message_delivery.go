@@ -999,9 +999,10 @@ func (s *Server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 		events = append(events, answered)
 		if err := store.RunWrite(r.Context(), tx, func(b *store.WriteBatch) error {
 			b.Queue("", `
-				update message_deliveries set reply_id = $3, state = 'sent', error = null, session_id = $4
+				update message_deliveries set reply_id = $3, state = 'sent', error = null, session_id = $4,
+				    claimed_at = case when $5 then null else claimed_at end
 				where message_id = $1 and attempt = $2
-			`, message.ID, input.Attempt, reply.ID, session)
+			`, message.ID, input.Attempt, reply.ID, session, receipted)
 			if err := queueAnsweredDelivery(b, answeredDelivery{
 				session: session, was: attempt.State,
 			}, actor, answered.CreatedAt, answered.ID); err != nil {

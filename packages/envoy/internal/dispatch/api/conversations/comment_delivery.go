@@ -1142,10 +1142,12 @@ func (s *Server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	receipted := replyOwesReceipt(attempt.State, pinnedKept)
 	if _, err := tx.Exec(r.Context(), `
-		update comment_deliveries set reply_id = $4, state = 'sent', error = null, session_id = nullif($5, '')
+		update comment_deliveries set reply_id = $4, state = 'sent', error = null, session_id = nullif($5, ''),
+		    claimed_at = case when $6 then null else claimed_at end
 		where comment_id = $1 and target = $2 and attempt = $3
-	`, comment.ID, attempt.Target, input.Attempt, reply.ID, session); err != nil {
+	`, comment.ID, attempt.Target, input.Attempt, reply.ID, session, receipted); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
@@ -1202,7 +1204,7 @@ func (s *Server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		if err := queueAnsweredDelivery(b, answered, actor, event.CreatedAt, event.ID); err != nil {
 			return err
 		}
-		if !replyOwesReceipt(attempt.State, pinnedKept) {
+		if !receipted {
 			return nil
 		}
 		sent := attempt
