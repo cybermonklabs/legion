@@ -27,10 +27,11 @@ type Write struct {
 }
 
 // Record queues enrollment after the triggering write and before the event reads the
-// thread's participants. A new row takes its times from the stored item, so the item has to be written
-// first. A row that gives its person a part in the thread keeps its marks and version, which the
-// participation trigger moves. A row without a read_through takes the read_through, replied_at and last_reply_id of a
-// new row, and keeps the rest.
+// thread's participants. A new row states -infinity for its times, and a trigger puts those of the
+// stored item in their place, so the item has to be written first. A row that gives its person a
+// part in the thread keeps its marks and version, which the participation trigger moves. A row
+// without a read_through takes the read_through, replied_at and last_reply_id of a new row, and
+// keeps the rest.
 // result receives the eligible people in request order and the first unknown explicit target, if any.
 func Record(b *store.WriteBatch, write Write, people, explicit []string, result func([]string, *string) error) {
 	if len(people) == 0 {
@@ -93,9 +94,10 @@ var recordSQL = `with ` + mentionCandidatesSQL + `, project as (
 		where c.email is not null and c.login <> $3::text
 		  and ` + accessrule.PersonSeesProjectSQL("c.email", "c.member_kind", "p") + `
 	), enrolled as (
-		insert into user_threads (login, thread_id, kind, project_key, issue_key, artifact_id, last_reply_id)
+		insert into user_threads (login, thread_id, kind, project_key, issue_key, artifact_id,
+		                          read_through, replied_at, last_reply_id)
 		select login, $4::uuid, $5::text, project_key, $6::text,
-		       case when $6::text is null then $7::uuid end, $8::uuid
+		       case when $6::text is null then $7::uuid end, '-infinity', '-infinity', $8::uuid
 		from reached where not exists (select from unknown)
 		on conflict (login, thread_id) do update
 		  set read_through = excluded.read_through, replied_at = excluded.replied_at, last_reply_id = excluded.last_reply_id

@@ -3,6 +3,10 @@
 -- exceeds deadlock_timeout, 1 s by default, because only then does PostgreSQL cancel a routine autovacuum
 -- of the table that holds the lock back.
 --
+-- The trigger judges only a row whose read_through is a microsecond before its replied_at. The release before
+-- writes so the times that it took from the item, and this one writes -infinity for both, which that
+-- rule takes too. A row without a read_through is a snooze alone, and it stays without.
+--
 -- The function runs as its owner, who needs to read kind, id and made_at of graph_nodes, and id and
 -- answer of asks.
 create function public.user_threads_item_time() returns trigger
@@ -37,5 +41,5 @@ set local lock_timeout = '1500ms';
 
 create trigger user_threads_item_time before insert on public.user_threads
   for each row
-  when (new.read_through is null or new.read_through = new.replied_at - interval '1 microsecond')
+  when (new.read_through = new.replied_at - interval '1 microsecond')
   execute function public.user_threads_item_time();

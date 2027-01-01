@@ -658,6 +658,7 @@ func TestEveryContentRelationHasItsRequiredPolicy(t *testing.T) {
 		})
 	}
 	requireContentCatalogConsumers(t, database, required)
+	facts.LoadHandWrittenRows(t, database.Pool)
 	requireContentPolicyRows(t, database, required)
 }
 

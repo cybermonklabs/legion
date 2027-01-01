@@ -3,6 +3,8 @@ package store
 import (
 	"context"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 const beforeUserThreads = 94
@@ -330,6 +332,7 @@ func TestAReplyPassesOverARowWithoutAPart(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	store := openTestStore(t)
+	facts.LoadHandWrittenRows(t, store.Pool)
 	if _, err := store.Pool.Exec(ctx, `
 		alter table user_threads alter column read_through drop not null;
 		insert into projects (key, name, default_assignee) values ('CORE', 'Core', 'alice');

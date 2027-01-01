@@ -213,6 +213,19 @@ func TestARowWithAReadMarkOfItsOwnKeepsItsTimes(t *testing.T) {
 	}
 }
 
+// TestARowWithoutAReadMarkTakesNoTimes: a snooze alone gives its person no part in the thread.
+func TestARowWithoutAReadMarkTakesNoTimes(t *testing.T) {
+	t.Parallel()
+	s := newNamingServer(t)
+	comment := s.post(t, "comments", map[string]any{"body": "Nobody is named."})
+	storetest.LetThreadRowsLackAPart(t, s.db)
+	exec(t, s.db, `insert into user_threads (login, thread_id, kind, project_key, issue_key) values ($1, $2::uuid, 'comment', 'CORE', $3)`, bob, comment, s.issue)
+	var timed int
+	if err := s.db.Pool.QueryRow(t.Context(), `select num_nonnulls(read_through, replied_at) from user_threads where login = $1`, bob).Scan(&timed); err != nil || timed != 0 {
+		t.Errorf("a row stored without a read mark holds %d times (%v), want none", timed, err)
+	}
+}
+
 // TestANamedPersonsRowFindsAnItemThatARowRuleHides: the request role stores the row of a named person
 // also where a row rule shows it neither the item's node nor the question.
 func TestANamedPersonsRowFindsAnItemThatARowRuleHides(t *testing.T) {
@@ -279,8 +292,8 @@ func TestANamedPersonsRowWithoutItsItemIsRefused(t *testing.T) {
 	s := newNamingServer(t)
 	for _, kind := range []string{"ask", "comment", "message"} {
 		_, err := s.db.Pool.Exec(t.Context(), `
-			insert into user_threads (login, thread_id, kind, project_key, issue_key, last_reply_id)
-			select $1, id, $2, 'CORE', $3, id from gen_random_uuid() id`, bob, kind, s.issue)
+			insert into user_threads (login, thread_id, kind, project_key, issue_key, read_through, replied_at, last_reply_id)
+			select $1, id, $2, 'CORE', $3, '-infinity', '-infinity', id from gen_random_uuid() id`, bob, kind, s.issue)
 		var refused *pgconn.PgError
 		if !errors.As(err, &refused) || refused.Code != pgerrcode.ObjectNotInPrerequisiteState {
 			t.Errorf("a row of a %s that is not stored: %v, want SQLSTATE %s", kind, err, pgerrcode.ObjectNotInPrerequisiteState)
