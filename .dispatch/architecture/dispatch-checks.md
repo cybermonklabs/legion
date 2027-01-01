@@ -44,7 +44,6 @@ paths:
   - packages/envoy/internal/cistore/marks_test.go
   - packages/envoy/internal/dispatch/api/checks/deps_checks.go
   - packages/envoy/internal/dispatch/api/core/deps_checks.go
-  - packages/envoy/internal/dispatch/api/checks/server_results_state.go
   - packages/envoy/internal/dispatch/api/core/checkkit/server_results_state.go
   - packages/envoy/internal/dispatch/api/delivery/server_results_state.go
   - packages/envoy/internal/dispatch/api/core/server_results_nohooks.go
@@ -56,7 +55,6 @@ paths:
   - packages/envoy/cmd/dispatch/settings_checks_test.go
   - packages/envoy/internal/dispatch/api/apitest/testserver/module_checks.go
   - packages/envoy/internal/dispatch/api/testdata/issue_key_census/checks.txt
-  - packages/envoy/internal/dispatch/api/tests/sight/module_checks_test.go
   - packages/envoy/internal/dispatch/api/tests/documents/module_checks_test.go
   - packages/envoy/internal/dispatch/api/tests/issues/module_checks_test.go
   - packages/envoy/internal/dispatch/api/tests/legion/module_checks_test.go
