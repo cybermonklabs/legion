@@ -121,12 +121,21 @@ func missingSince(s Snapshot, v Evaluation, prior map[string]time.Time, now time
 			}
 		}
 	}
-	for _, fact := range lacked {
-		if since, known := prior[fact]; known {
-			missing[fact] = since
-		} else {
-			missing[fact] = now
+	owed := map[string]time.Time{}
+	for _, p := range s.PullRequests {
+		if p.ReadOwedSince != nil {
+			owed[p.owedReadFact()] = *p.ReadOwedSince
 		}
+	}
+	for _, fact := range lacked {
+		since, known := prior[fact]
+		if !known {
+			since = now
+		}
+		if at, ok := owed[fact]; ok && at.Before(since) {
+			since = at
+		}
+		missing[fact] = since
 	}
 	return missing
 }
@@ -180,6 +189,7 @@ func decisionsOf(s Snapshot, e Evaluation) []decision {
 	for _, p := range s.PullRequests {
 		heads[p.Number] = p
 	}
+	var bases map[string]string
 	var decisions []decision
 	for _, h := range e.Heads {
 		for _, v := range h.PullRequests {
@@ -187,8 +197,19 @@ func decisionsOf(s Snapshot, e Evaluation) []decision {
 			if !ok || v.Kind == MergeGroup {
 				continue
 			}
-			d := decision{number: v.Number, head: p.Head, verdict: journalFree, mergeable: p.Mergeable,
-				holders: []HeadRef{}, peerReadUntil: v.PeerReadUntil}
+			d := decision{number: v.Number, head: p.Head, verdict: journalFree, holders: []HeadRef{}, peerReadUntil: v.PeerReadUntil}
+			if s.Unread == "" {
+				base := s.BaseSHA
+				if p.BaseRef != s.DefaultBranch {
+					if bases == nil {
+						bases = BaseHeads(s)
+					}
+					base = bases[p.BaseRef]
+				}
+				if o := p.gitHubReadinessAt(base); o != nil {
+					d.mergeable = o.Conflict
+				}
+			}
 			kind := v.Kind
 			if v.judgedNotJudged {
 				kind = NotJudged
