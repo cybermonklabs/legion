@@ -5,6 +5,7 @@ root="${RUNNER_TEMP:?RUNNER_TEMP must name the temporary directory of the job}/l
 socket="$root/docker.sock"
 bridge=legiontest0
 bridge_address=10.210.0.1/16
+bridge_mac=02:42:0a:d2:00:01
 network_pool=10.211.0.0/16
 local_networks=10.210.0.0/15
 cgroup_name=legion-test-net
@@ -72,7 +73,7 @@ launch() {
     sudo -n ip link add "$bridge" type bridge
     sudo -n ip addr add "$bridge_address" dev "$bridge"
   fi
-  sudo -n ip link set "$bridge" up
+  sudo -n ip link set "$bridge" address "$bridge_mac" up
   script="set -euo pipefail
     $(declare -f wait_for)
     echo \$\$ > '$dir/dockerd/cgroup.procs'

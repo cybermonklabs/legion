@@ -20,6 +20,7 @@ A container may bind-mount a path of the runner, but to the test Docker the job 
 The resolver and loopback ports outside the local port range are closed to the test.
 The rules refuse a TCP connection attempt to a closed address with a reset, so the connect fails at once, and other traffic with ICMP port unreachable, which the kernel may rate-limit.
 `test-docker.sh start` inserts each rule at the head of its chain, so each reset rule, which the script lists after the ICMP rule it overrides, lands above that rule.
+The script gives the Docker bridge a fixed MAC address: a bridge without one takes the lowest address of its ports, so a container that starts or stops would change the gateway's address under a running container, whose packets to the gateway, which the rules must refuse, would then be lost until it resolves the address again.
 A test that starts a loopback server binds port 0.
 No container a test starts publishes a host port that Docker chooses ([A container a test starts publishes no host port that Docker chooses](a-container-a-test-starts-publishes-no-host-port-that-docker-chooses.md#a-container-a-test-starts-publishes-no-host-port-that-docker-chooses)):
 the test dials a container at its address on that Docker's networks, or runs its server on the runner's network on a port the kernel chose.
