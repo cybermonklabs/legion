@@ -102,7 +102,7 @@ func (r *Runtime) drainSuspend(ctx context.Context, records RecoveryRecords, own
 		}
 		return owner, rec, err
 	}
-	rec.Saved, rec.Version = actor.State == substrate.StateSuspended, actor.Version
+	rec.Saved, rec.Version = false, actor.Version
 	if err := r.writeRecovery(ctx, records, &owner, Sleep{Suspended: true}, rec); err != nil {
 		return owner, rec, err
 	}
