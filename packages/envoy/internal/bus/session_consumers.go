@@ -694,7 +694,7 @@ func (s *SessionConsumers) restartAtFloor(ctx context.Context, sessionID string,
 		return s.freshRestartAtFloor(ctx, sessionID, subjects, drops)
 	}
 	start, err := s.restartFixedAtFloor(ctx, sessionID, subjects, drops)
-	if errors.Is(err, errResumeRecordMoved) {
+	if errors.Is(err, errResumeRecordMoved) || errors.Is(err, jetstream.ErrConsumerExists) {
 		return s.restartFixedAtFloor(ctx, sessionID, subjects, drops)
 	}
 	return start, err
@@ -762,9 +762,9 @@ func (s *SessionConsumers) restartFixedAtFloor(ctx context.Context, sessionID st
 		}
 		s.reportNarrowed(sessionID, dropped)
 	case errors.Is(err, ErrSessionConsumerNotFound):
-		pending, ok := s.pendingStart(name)
+		pending, ok, openErr := s.pendingOrOpenStart(ctx, sessionID, name, stream.wait)
 		if !ok {
-			return SessionConsumerStart{}, err
+			return SessionConsumerStart{}, cmp.Or(openErr, err)
 		}
 		startSeq = pending
 	default:
@@ -880,11 +880,11 @@ type SessionConsumerDelete struct {
 // unrecorded. A delete whose record landed and whose own call then failed answers that recorded
 // floor with its error.
 //
-// Dropping the consumer's pending start (RestartAtFloor) goes before the delete, and that order
-// is what makes the delete final: a pending start left standing would have the next registration
-// or relay retry undo the delete, since both Ensure and the next restart create a consumer they
-// find missing at that pending start, whatever the caller asked for, and nothing would delete
-// that consumer again, the session's entry being gone already.
+// Dropping the consumer's pending start (RestartAtFloor), this listener's or the one a cut restart's
+// record names, goes before the delete, and that order is what makes the delete final: a pending
+// start left standing would have the next registration or relay restart undo the delete, since Ensure
+// creates a consumer it finds missing at this listener's start, and any restart at either, whatever
+// the caller asked for, and nothing would delete that consumer again, the session's entry being gone.
 func (s *SessionConsumers) Delete(ctx context.Context, sessionID string, listed *jetstream.ConsumerInfo) (SessionConsumerDelete, error) {
 	return s.deleteSession(ctx, sessionID, listed)
 }
@@ -946,9 +946,9 @@ func (s *SessionConsumers) deleteSession(ctx context.Context, sessionID string, 
 }
 
 func (s *SessionConsumers) recordDroppedStart(ctx context.Context, sessionID, name string) (uint64, error) {
-	pending, ok := s.pendingStart(name)
+	pending, ok, err := s.pendingOrOpenStart(ctx, sessionID, name, s.streamState)
 	if !ok {
-		return 0, nil
+		return 0, err
 	}
 	floor, err := s.recordDeregisteredFloor(ctx, sessionID, pending-1, s.handedOutOf(name), time.Time{}, s.isPendingPastEnd(name))
 	if err != nil {
