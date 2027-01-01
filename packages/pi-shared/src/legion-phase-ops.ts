@@ -159,6 +159,28 @@ const reportPullRequest = /* @__PURE__ */ lazySchema("reportPullRequest", () =>
   })
 );
 
+const PULL_REQUEST_FIELDS =
+  "The report's pull_request takes only repository (owner/name), number, repository_id, pull_id and merge_commit, with each GitHub ID a positive integer.";
+
+function pullRequestRefusal(issues: z.ZodError["issues"]): string {
+  const remove = new Set<string>();
+  const correct = new Set<string>();
+  for (const issue of issues) {
+    if (issue.code === "unrecognized_keys") for (const key of issue.keys) remove.add(key);
+    else correct.add(issue.path.slice(1).map(String).join(".") || "pull_request");
+  }
+  return [
+    PULL_REQUEST_FIELDS,
+    ...(remove.size === 0 ? [] : [`Remove ${joinedNames(remove)}.`]),
+    ...(correct.size === 0 ? [] : [`Correct ${joinedNames(correct)}.`]),
+  ].join(" ");
+}
+
+function joinedNames(names: ReadonlySet<string>): string {
+  const all = [...names];
+  return all.length < 2 ? all.join("") : `${all.slice(0, -1).join(", ")} and ${all.at(-1)}`;
+}
+
 const reportedMerge = /* @__PURE__ */ lazySchema("reportedMerge", () =>
   z.object({ head: z.string().regex(COMMIT_ID_PATTERN) })
 );
@@ -482,6 +504,7 @@ export function legionToolDescription(host: {
     "For implementation, push your working copy's `@-` to the task branch at `origin`. Set the report's `head` to that commit. " +
     "When the assignment calls for a pull request, use an open pull request at that head or your task's own pull request with a recorded merge at that head. " +
     "When you open a pull request for a bound task, include `pull_request` in the JSON `report`. Give its repository and number from GitHub. " +
+    "Put no `head` in `pull_request`: the report's own `head` names the commit. `task_report.pull_request` does not carry your pull request. " +
     "When the assignment calls only for a push, report the exact head and omit `pull_request`. Leave `task_report` as supplied by the assignment.\n" +
     "A merge into a join branch or another issue's branch does not qualify. " +
     "After GitHub deletes a merged branch, a bound task uses the pull request in its task identity. An earlier task uses Dispatch's verified merge for the pull request assigned to its imported launch. " +
@@ -890,11 +913,7 @@ async function completeTaskReport(
   const retro = role === "retro" && phase === "step";
   const body = JSON.parse(args.report ?? "{}");
   const pull = reportPullRequest.safeParse(body);
-  if (!pull.success) {
-    throw new Error(
-      "A result pull request requires a valid repository and number. Any supplied GitHub IDs must be positive integers."
-    );
-  }
+  if (!pull.success) throw new Error(pullRequestRefusal(pull.error.issues));
   const suppliedPull = pull.data.pull_request;
   const pullRequest =
     suppliedPull === undefined
