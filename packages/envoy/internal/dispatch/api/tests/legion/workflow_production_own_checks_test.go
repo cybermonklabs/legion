@@ -3,8 +3,9 @@
 package legion_test
 
 import (
-	"errors"
-	"fmt"
+	"bytes"
+	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -20,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -519,39 +519,41 @@ func TestAnAgentsCloseWithNoMergedHeadAttributedIsRefusedBeforeAnyStepOnEveryRou
 // TestAnAgentsCloseOfAnIssueWithNoTaskAttemptReadsNoWorkflow holds the refusal's workflow read to an
 // issue that holds a task attempt (INFRA-10393). A production check holds a close only through the
 // result attempt of the task it checks, so an issue with no task attempt holds none, and most agent
-// closes are of such issues with no merged head. This issue's parent chain passes the cap, so a read
-// of its repository fails (refs.ErrIssueRepoTooDeep), as the workflow read's does: an agent's status
-// write to done closes the issue only where the refusal reads no workflow.
+// closes are of such issues with no merged head. The agent's status write to done is taken, and it
+// sends no statement of the workflow's attempts read, the one statement that joins
+// workflow_task_failure_rounds. The counter must see some statement of the close, or the check could
+// not fail.
 func TestAnAgentsCloseOfAnIssueWithNoTaskAttemptReadsNoWorkflow(t *testing.T) {
 	t.Parallel()
-	const first, ancestors = 1000, refs.IssueDepthCap + 1
-	rig := testserver.NewTaskWorkflowRig(t)
-	project := core.LegionProjectOfForTest(rig.Issue.Key)
-	apitest.SeedExec(t, rig.Database, "give the issue a parent chain past the cap", `
-		insert into issues (key, project_key, number, title, parent_key, created_by, rank)
-		select $1 || '-' || n, $1, n, 'Ancestor ' || n, case when n > $2 then $1 || '-' || (n - 1) end,
-			'{"kind":"user","id":"alice"}', lpad(n::text, 8, '0')
-		from generate_series($2::int, $2::int + $3::int - 1) n order by n`, project, first, ancestors)
-	apitest.SeedExec(t, rig.Database, "put the issue under the chain", `update issues set parent_key = $2 where key = $1`,
-		rig.Issue.Key, fmt.Sprintf("%s-%d", project, first+ancestors-1))
-	if _, err := refs.IssueRepository(t.Context(), rig.Database.Pool, rig.Issue.Key); !errors.Is(err, refs.ErrIssueRepoTooDeep) {
-		t.Fatalf("setup: the repository of %s with %d ancestors is read with %v, want %v", rig.Issue.Key, ancestors, err, refs.ErrIssueRepoTooDeep)
+	counter := &testserver.RoundTrips{}
+	tour := testserver.NewRouteTourTracing(t, counter)
+	issue := tour.Issue(t)
+	if held, err := workflowstore.IssueHasTaskAttempts(t.Context(), tour.Database.Pool, issue.Key); err != nil || held {
+		t.Fatalf("setup: %s holds a task attempt: %t (%v), want none", issue.Key, held, err)
 	}
-	if held, err := workflowstore.IssueHasTaskAttempts(t.Context(), rig.Database.Pool, rig.Issue.Key); err != nil || held {
-		t.Fatalf("setup: %s holds a task attempt: %t (%v), want none", rig.Issue.Key, held, err)
+	body, err := json.Marshal(map[string]any{"status": "done", "actor": map[string]any{"kind": "session", "id": "session-0123456789abcdef"}})
+	if err != nil {
+		t.Fatalf("encode the close: %v", err)
 	}
-	closed := apitest.SessionRequest(t, rig.Handler, http.MethodPatch, "/api/v1/issues/"+rig.Issue.Key, map[string]any{
-		"status": "done", "actor": map[string]any{"kind": "session", "id": "session-0123456789abcdef"},
-	})
-	t.Logf("the agent's write to done of %s, which holds no task attempt and whose parent chain passes the cap, answered %d %s",
-		rig.Issue.Key, closed.Code, closed.Body)
+	counter.Take()
+	request := httptest.NewRequestWithContext(context.WithValue(t.Context(), apitest.CountedRead{}, true),
+		http.MethodPatch, "/api/v1/issues/"+issue.Key, bytes.NewReader(body))
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Authorization", "Bearer agent-token")
+	closed := httptest.NewRecorder()
+	tour.Handler.ServeHTTP(closed, request)
+	trips, batched := counter.TakeBatched()
+	statements := append(trips, batched...)
+	t.Logf("the agent's write to done of %s, which holds no task attempt, answered %d %s after %d statements",
+		issue.Key, closed.Code, closed.Body, len(statements))
 	apitest.RequireTaken(t, "an agent's close of an issue with no task attempt", closed, http.StatusOK)
-	var status string
-	if err := rig.Database.Pool.QueryRow(t.Context(), `select status from issues where key = $1`, rig.Issue.Key).Scan(&status); err != nil {
-		t.Fatalf("read %s's status: %v", rig.Issue.Key, err)
+	if len(statements) == 0 {
+		t.Fatalf("the counter saw no statement of the agent's close of %s, so it cannot see a workflow read", issue.Key)
 	}
-	if status != "done" {
-		t.Errorf("after the agent's close %s is %q; want done", rig.Issue.Key, status)
+	for _, statement := range statements {
+		if strings.Contains(statement, "workflow_task_failure_rounds") {
+			t.Errorf("the agent's close of %s, which holds no task attempt, read the workflow's task attempts:\n%s", issue.Key, statement)
+		}
 	}
 }
 
