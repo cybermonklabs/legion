@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { Dialog, DialogPopup, holdModal } from "@legion/design/ui";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { render, screen } from "@testing-library/react";
 import { type CSSProperties, type ReactNode, useRef } from "react";
 
 import { nextFrame } from "../../__tests__/frames";
@@ -12,6 +12,7 @@ import {
   DOCUMENT_SCROLL_ATTRIBUTE,
   type FootLayer,
   MARK_ATTRIBUTE,
+  OVER_STATUS_ATTRIBUTE,
   useFootInset,
 } from "../../hooks/useFootInset";
 
@@ -180,7 +181,7 @@ test("a dialog of the shared frame is told the height of the update notice and n
   try {
     screen.getByRole("dialog").getBoundingClientRect = () =>
       new DOMRect(500, 80, 400, window.innerHeight - 96);
-    fireEvent(window, new Event("resize"));
+    window.dispatchEvent(new Event("resize"));
     expect(dialogFoot()).toBe("");
     view.rerender(
       withFloats(
@@ -192,6 +193,27 @@ test("a dialog of the shared frame is told the height of the update notice and n
     );
     expect(dialogFoot()).toBe(`${FLOAT_HEIGHT + 2 * 16}px`);
   } finally {
+    view.unmount();
+  }
+});
+
+test("a dialog marked as standing in front of Pending changes is told the height of the update notice alone", () => {
+  const view = render(
+    <>
+      <div data-testid="dialog" {...{ [OVER_STATUS_ATTRIBUTE]: "" }} />
+      <Float />
+      <Float layer="status" />
+    </>
+  );
+  const dialog = screen.getByTestId("dialog");
+  dialog.getBoundingClientRect = () => new DOMRect(500, 80, 400, window.innerHeight - 96);
+  const close = holdModal(dialog);
+  try {
+    expect(document.documentElement.style.getPropertyValue(DIALOG_FOOT_PROPERTY)).toBe(
+      `${FLOAT_HEIGHT + 2 * 16}px`
+    );
+  } finally {
+    close();
     view.unmount();
   }
 });

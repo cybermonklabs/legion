@@ -1,16 +1,21 @@
 /** @stack real the floats are a write Dispatch refuses and the builds every live process serves,
  *  and each dialog opens from a question, an approval or a version that the server holds */
 import { openCardRecipients } from "./ask-card";
-import { openWithRefusedMoves, serveNextBuild, updateBanner } from "./foot-floats";
+import { listTrigger } from "./filters";
 import {
   type DialogSeed,
   declineDialogSeed,
   LAST_REVIEW,
+  newMessageDialogSeed,
+  RECIPIENT,
   requestChangesDialogSeed,
   reviewsDialogSeed,
+  SEARCH_WORDS,
+  searchDialogSeed,
   unsubscribeDialogSeed,
   versionDialogSeed,
 } from "./foot-dialogs.seeds";
+import { openWithRefusedMoves, serveNextBuild, updateBanner } from "./foot-floats";
 import { inboxPane } from "./inbox-pane";
 import { inboxAt } from "./inbox-pane-scroll";
 import { pendingWrites } from "./keyed-writes";
@@ -101,7 +106,7 @@ async function outOfReach(
   for (const [name, part] of Object.entries({ field, text })) {
     if (part === undefined) continue;
     const { line, seen } = await readPart(page, open, part, covers);
-    if (seen < line) {
+    if (!(seen >= line)) {
       problems.push(`the ${name} shows ${Math.round(seen)} px, and a line of it takes ${line}`);
     }
   }
@@ -326,6 +331,111 @@ test("the update banner and Pending changes leave the open Name this version dia
         words: [dialog.getByRole("heading"), refusal],
       };
       await expectDialogInReach(page, "version-dialog", size, open, ["the update banner"]);
+    }
+  } finally {
+    await context.close();
+  }
+});
+
+test("the update banner leaves the open New message dialog and the banner's Reload in reach on a phone, upright and sideways @foot", async ({
+  blockState,
+  browser,
+}) => {
+  const { moves, path } = await blockState(newMessageDialogSeed);
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await openWithRefusedMoves(page, moves, path);
+    await serveNextBuild(page);
+    await page.keyboard.press("n");
+    const dialog = page.getByRole("dialog", { name: "New message" });
+    await listTrigger(dialog, "Recipients").click();
+    const recipients = page.getByRole("listbox", { name: "Recipients options" });
+    await recipients.getByRole("option", { exact: true, name: RECIPIENT }).click();
+    await page.keyboard.press("Escape");
+    await expect(recipients).toHaveCount(0);
+    const field = dialog.getByRole("textbox", { name: "Comment" });
+    await field.fill("Name the owner of the mirror.\n".repeat(8));
+    const open: OpenDialog = {
+      buttons: [
+        dialog.getByRole("button", { exact: true, name: "Send" }),
+        dialog.getByRole("button", { name: "Cancel" }),
+      ],
+      dialog,
+      field,
+      words: [dialog.getByRole("heading", { name: "New message" })],
+    };
+    await showUpdateBanner(page);
+    for (const size of [PHONE, ...SIDEWAYS_SIZES]) {
+      await page.setViewportSize(size);
+      await expectDialogInReach(page, "new-message-dialog", size, open, ["the update banner"]);
+    }
+  } finally {
+    await context.close();
+  }
+});
+
+test("the update banner leaves Search and the banner's Reload in reach on a phone held sideways, and its field in place while the rest scrolls @foot", async ({
+  blockState,
+  browser,
+}) => {
+  const { moves, path } = await blockState(searchDialogSeed);
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await openWithRefusedMoves(page, moves, path);
+    await serveNextBuild(page);
+    await page.keyboard.press("Control+k");
+    const dialog = page.getByRole("dialog", { name: "Search" });
+    const field = dialog.getByRole("combobox", { name: "Search" });
+    await field.fill("zzqx");
+    const none = dialog.getByText('No results for "zzqx"');
+    await expect(none).toBeVisible();
+    const keys = dialog.getByTestId("search-keyboard-hints");
+    await showUpdateBanner(page);
+    const open: OpenDialog = { buttons: [], dialog, field, words: [none, keys] };
+    for (const size of SIDEWAYS_SIZES) {
+      await page.setViewportSize(size);
+      await expectDialogInReach(page, "search:none", size, open, ["the update banner"]);
+      await keys.scrollIntoViewIfNeeded();
+      await expect(field).toBeInViewport({ ratio: 1 });
+      await field.press("End");
+      await field.pressSequentially("z");
+      await expect(field).toBeInViewport({ ratio: 1 });
+      await field.fill("zzqx");
+      await expect(none).toBeVisible();
+    }
+  } finally {
+    await context.close();
+  }
+});
+
+test("the update banner leaves the last of many results of Search, its line of keys and the banner's Reload in reach on a phone and a desktop @foot", async ({
+  blockState,
+  browser,
+}) => {
+  const { moves, path } = await blockState(searchDialogSeed);
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await openWithRefusedMoves(page, moves, path);
+    await serveNextBuild(page);
+    await page.keyboard.press("Control+k");
+    const dialog = page.getByRole("dialog", { name: "Search" });
+    const field = dialog.getByRole("combobox", { name: "Search" });
+    await field.fill(SEARCH_WORDS);
+    const results = dialog.getByRole("option");
+    await expect.poll(() => results.count()).toBeGreaterThan(10);
+    await showUpdateBanner(page);
+    const open: OpenDialog = {
+      buttons: [],
+      dialog,
+      field,
+      words: [results.last(), dialog.getByTestId("search-keyboard-hints")],
+    };
+    for (const size of DIALOG_SIZES) {
+      await page.setViewportSize(size);
+      await expectDialogInReach(page, "search:many", size, open, ["the update banner"]);
     }
   } finally {
     await context.close();

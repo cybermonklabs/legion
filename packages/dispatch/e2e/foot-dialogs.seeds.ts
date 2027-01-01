@@ -66,7 +66,7 @@ export function reviewsDialogSeed(refusedMoves: number): DialogSeed {
       for (let round = 1; round <= REVIEW_ROUNDS; round += 1) {
         await reviewArtifact(
           issue.primary_artifact_id,
-          { reason: `Round ${round}: ${REVIEW_WORDS}`, state: "changes_requested", version: 1 },
+          { reason: `Round ${round}: ${REVIEW_WORDS}`, state: "changes_requested" },
           { login: "alice" }
         );
       }
@@ -86,6 +86,34 @@ export const versionDialogSeed: BlockSeed<{ readonly issue: string; readonly ref
       title: "The replay window",
     });
     return { issue: issue.key, refused: move.key };
+  },
+};
+
+const WATCHER = "01a04731-0c07-7000-8000-000000000601";
+export const RECIPIENT = "Mirror and replay window watcher";
+
+export const newMessageDialogSeed: DialogSeed = {
+  fakes: () => setLiveSessions([listedSession(WATCHER, RECIPIENT)]),
+  name: "foot-dialogs new message",
+  params: {},
+  run: async () => {
+    const move = await seedRefusedMove();
+    return { moves: [move.key], path: "/" };
+  },
+};
+
+export const SEARCH_WORDS = "replay window";
+const SEARCH_HITS = 16;
+
+export const searchDialogSeed: DialogSeed = {
+  name: "foot-dialogs search",
+  params: {},
+  run: async () => {
+    const moves = await seedRefusedMoves(3);
+    for (let index = 1; index <= SEARCH_HITS; index += 1) {
+      await createIssue({ project: "CORE", title: `The ${SEARCH_WORDS} of mirror ${index}` });
+    }
+    return { moves: moves.map(({ key }) => key), path: "/projects/CORE/issues" };
   },
 };
 

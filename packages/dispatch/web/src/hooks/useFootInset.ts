@@ -7,7 +7,7 @@ import { remPixels } from "../lib/rem-pixels";
 const FOOT_LAYERS = [
   { name: "page", over: "no dialog", room: true },
   { name: "banner", over: "every dialog", room: true },
-  { name: "status", over: "a dialog outside the shared frame", room: true },
+  { name: "status", over: "a dialog behind it", room: true },
   { name: "top", over: "no dialog", room: true },
   { name: "chord", over: "no dialog", room: false },
 ] as const;
@@ -62,6 +62,10 @@ export const CLEARANCE_PROPERTY = "--foot-clearance";
 export const DIALOG_FOOT_PROPERTY = "--dialog-foot";
 
 export const DIALOG_FOOT_ATTRIBUTE = "data-dialog-foot";
+
+export const OVER_STATUS_ATTRIBUTE = "data-over-status";
+
+const OVER_STATUS = `${MODAL_FRAME},[${OVER_STATUS_ATTRIBUTE}]`;
 
 export const FOOT_TOP_EVENT = "foot-top-change";
 
@@ -741,10 +745,10 @@ function footOverDialog(
 ): number {
   if (modal === null) return 0;
   const { left, right } = modal.getBoundingClientRect();
-  const inSharedFrame = modal.matches(MODAL_FRAME);
+  const overStatus = modal.matches(OVER_STATUS);
   let foot = 0;
   for (const float of placed) {
-    if (float.over === "no dialog" || (float.over !== "every dialog" && inSharedFrame)) continue;
+    if (float.over === "no dialog" || (float.over === "a dialog behind it" && overStatus)) continue;
     if (float.left < right && float.right > left) foot = Math.max(foot, float.band.hi + gap);
   }
   return foot;
