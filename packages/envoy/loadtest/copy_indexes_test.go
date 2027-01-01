@@ -341,6 +341,66 @@ func TestTheLineOfAStepNamesItAndItsSeconds(t *testing.T) {
 	}
 }
 
+// TestAWorkersCompactionIsNoChangeOfAKeywordIndex records the indexes of search_items while a worker has
+// set compaction on every keyword index but the first. The copy builds them all without the option,
+// prepare's query names each of them until a worker has set it, and that setting is no change of an
+// index, while another option's is.
+func TestAWorkersCompactionIsNoChangeOfAKeywordIndex(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	rows, err := database.Pool.Query(ctx, `select i.relname::text from pg_index x join pg_class i on i.oid = x.indexrelid
+		join pg_am a on a.oid = i.relam where x.indrelid = 'public.search_items'::regclass and a.amname = 'bm25' order by 1`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyword, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil || len(keyword) < 2 {
+		t.Fatalf("search_items holds the keyword indexes %v, %v; want at least two", keyword, err)
+	}
+	workerSetsCompaction := func(indexes []string) {
+		t.Helper()
+		for _, name := range indexes {
+			if _, err := database.Pool.Exec(ctx, `alter index public.`+quoteIdent(name)+` set (compaction = 'manual')`); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	query, err := os.ReadFile("cluster/readiness-keyword-option.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireReading := func(when, want string) {
+		t.Helper()
+		var reading string
+		if err := database.Pool.QueryRow(ctx, string(query)).Scan(&reading); err != nil || reading != want {
+			t.Errorf("%s prepare reads %q, %v; want %q", when, reading, err, want)
+		}
+	}
+
+	workerSetsCompaction(keyword[1:])
+	set := copySearchIndexSet(copyOptions{TupleIndexMemoryGiB: 1})
+	mp := multiplierWithIndexesDropped(t, ctx, database, "compaction", set)
+	if err := mp.buildIndexesLeft(ctx, newLogger("copy"), time.Time{}, set); err != nil {
+		t.Fatal(err)
+	}
+	requireReading("after the builds", "pending:compaction is not manual on "+strings.Join(keyword, ", "))
+	workerSetsCompaction(keyword)
+	requireReading("after the worker's round", "ready")
+	check := func() error {
+		return pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error { return mp.checkIndexesBuilt(ctx, tx, set) })
+	}
+	if err := check(); err != nil {
+		t.Errorf("the copy refuses the indexes on which a worker set compaction: %v", err)
+	}
+	if _, err := database.Pool.Exec(ctx, `alter index public.`+quoteIdent(keyword[0])+` set (k1 = 1.7)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := check(); err == nil || !strings.Contains(err.Error(), keyword[0]+" was ") {
+		t.Errorf("the copy's check of an index with another k1 ended with %v, want a refusal that names %s", err, keyword[0])
+	}
+}
+
 // TestACopyStoppedBetweenTwoTupleIndexBuildsBuildsOnlyTheOnesLeft stops a copy once the first of
 // graph_tuples' indexes is built and resumes it: that one keeps its oid and its file, and every
 // other is back with its definition.

@@ -1540,7 +1540,10 @@ go_test(
         "copy_texts_test.go",
         "testmain_test.go",
     ],
-    data = ["//packages/envoy/cmd/dispatch-seed"],
+    data = [
+        "cluster/readiness-keyword-option.sql",
+        "//packages/envoy/cmd/dispatch-seed",
+    ],
     embed = [":loadtest_lib"],
     env = {
         "ENVOY_TEST_BINARIES": json.encode([

@@ -165,3 +165,27 @@ FAKE_READY_STORED_WORDS='pending:4 rows of public.search_items have a long text 
 ! grep -q 'VACUUM' "$fake/pod-calls" && [ -z "$(kline '/work/loadgen copy -mark-ready ')" ] && [ ! -f "$fake/lock.json" ] || fail "prepare froze such a copy, marked it ready or did not run down"
 pass "a copy whose long texts lack stored words stops prepare before the freeze with their count"
 }
+
+part_prepare_keyword_option() {
+prepare_stop_setup "$tmp/root-prepare-keyword-option"
+printf 'source "%s"\nKEYWORD_OPTION_SECONDS=1\nmain "$@"\n' "$cluster" >"$tmp/cluster-short-wait.sh"
+set +e
+FAKE_SEARCH_WRITE_OUT=1 FAKE_READY_COMPACTION='pending:compaction is not manual on search_items_bm25' bash "$tmp/cluster-short-wait.sh" prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}" >"$tmp/out" 2>&1
+RC=$?
+set -e
+{ ((RC == 1)) && grep -qF 'keyword-option was not ready within 1 s: compaction is not manual on search_items_bm25' "$tmp/out"; } ||
+  fail "prepare took a copy whose worker has not set compaction on a keyword index, or does not name the index (exit $RC): $(cat "$tmp/out")"
+! grep -q 'VACUUM' "$fake/pod-calls" && [ -z "$(kline '/work/loadgen copy -mark-ready ')" ] && [ ! -f "$fake/lock.json" ] || fail "prepare froze such a copy, marked it ready or did not run down"
+pass "where the copy's server runs the job that sets compaction, a keyword index without it at the limit stops prepare before the freeze, with the index named"
+}
+
+part_prepare_keyword_option_none() {
+local run_dir
+prepare_stop_setup "$tmp/root-prepare-keyword-option-none"
+FAKE_READY_COMPACTION='pending:compaction is not manual on search_items_bm25' run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}"
+((RC == 0)) || fail "prepare waited for an option that no server of the copy sets (exit $RC): $(cat "$tmp/out")"
+run_dir=$(find "$LOADTEST_CLUSTER_ROOT" -mindepth 1 -maxdepth 1 -name 'lt-*' -type d)
+jq -e '.keyword_index_option | .servers > 0 and .servers_with_job == 0 and .waited_s == null and .lacking == "compaction is not manual on search_items_bm25"' "$run_dir/prepare.json" >/dev/null ||
+  fail "prepare.json does not say that no server sets the option and which index lacks it: $(jq -c .keyword_index_option "$run_dir/prepare.json")"
+pass "where no server of the copy runs that job, prepare waits for nothing and records so, with the indexes that lack the option"
+}
