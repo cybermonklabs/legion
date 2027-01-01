@@ -178,6 +178,9 @@ func (c *core) watchEnds(p native.FanoutPlace, at *route.Message, found lookedAt
 				c.ages = nil
 			}
 			c.signed = found.signs
+			if c.signed {
+				c.takeBack()
+			}
 			slog.WarnContext(c.ctx, "fanout: the notes of a loss sign changed", "slice", c.cfg.Slice, "stands", found.signs)
 		}
 		if !c.signed {
@@ -208,7 +211,10 @@ func (c *core) readToTheEnd(last uint64) {
 }
 
 func (c *core) noteLoss(sign native.FanoutSign) {
-	c.signed = true
+	if !c.signed {
+		c.signed = true
+		c.takeBack()
+	}
 	c.causes()
 	if !c.noting {
 		c.noting = true
