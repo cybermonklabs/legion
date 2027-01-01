@@ -18,7 +18,7 @@ import (
 func openWithAReader(t *testing.T) *Store {
 	t.Helper()
 	database := openTestStore(t)
-	if err := database.FillKeys(t.Context(), discardLog); err != nil {
+	if err := database.fillKeys(t.Context(), discardLog, RowSecurityClasses, rowSecurityKeyFills()); err != nil {
 		t.Fatal(err)
 	}
 	turnRowSecurityOnForTest(t, database)
