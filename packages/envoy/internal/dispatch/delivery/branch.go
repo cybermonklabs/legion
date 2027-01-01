@@ -484,6 +484,17 @@ func repositoryRead(ctx context.Context, client *githubapp.Client, repoFull stri
 
 var ErrTokenMint = errors.New("mint installation token")
 
+// RepositoryID is GitHub's id of the repository GitHub answers for repoFull now. It reads past the
+// metadata cache and keeps the answer nowhere, so a caller that only needs the id changes no later
+// read of the repository.
+func RepositoryID(ctx context.Context, client *githubapp.Client, repoFull string) (int64, error) {
+	answer, err := readRepository(ctx, client, repoFull)
+	if err != nil {
+		return 0, err
+	}
+	return answer.ID, nil
+}
+
 func readRepository(ctx context.Context, client *githubapp.Client, repoFull string) (githubapp.RepositoryAnswer, error) {
 	owner, repo, token, err := repositoryRead(ctx, client, repoFull)
 	if err != nil {

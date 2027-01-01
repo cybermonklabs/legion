@@ -1,9 +1,10 @@
 package issues
 
 import (
-	"cmp"
 	"context"
 	"fmt"
+	"log/slog"
+	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -46,28 +47,30 @@ func (s *Server) resolveResultCommit(ctx context.Context, check ResolvedCheck, c
 	return resolution, nil
 }
 
-// resultRepositoryID is GitHub's id of the repository the write of a result of check decided: the
-// repository named commitRepo, or checkRepo, the check's repository, where commitRepo is "". It is
-// learned for an after_merge or default_branch check only, whose read can cross a rename of the
+// resultRepositoryID is GitHub's id of checkRepo, the check's repository, where the write of a result
+// of check decided that repository: commitRepo, the repository the write decided, is "" or names it.
+// It is learned for an after_merge or default_branch check only, whose read can cross a rename of the
 // issue's repository (checkkit's branchCommitRepositoryOf): a name does not tell a renamed repository
-// from one that later took its old name, and the id does. GitHub is asked now whatever the metadata
-// cache holds, since a cached answer can be one from before a rename. It is 0 where GitHub did not
-// answer; the write is never refused for it.
+// from one that later took its old name, and the id does. A result of another repository is told by
+// its name, as main tells it, so its write learns no id. GitHub is asked now, past the metadata cache,
+// since a cached answer can be one from before a rename, and its answer is kept nowhere else, so the
+// write changes no later read. It is 0 where GitHub did not answer; the write is never refused for it.
 func (s *Server) resultRepositoryID(ctx context.Context, check ResolvedCheck, commitRepo string, checkRepo *string) int64 {
 	if check.Attributes.When != checkkit.CheckWhenAfterMerge && check.Attributes.When != checkkit.CheckWhenDefaultBranch {
 		return 0
 	}
-	name := cmp.Or(commitRepo, core.Deref(checkRepo))
+	name := core.Deref(checkRepo)
 	client := s.Deps.ResultsGitHubForAPI()
-	if name == "" || client == nil {
+	if name == "" || client == nil || (commitRepo != "" && !strings.EqualFold(commitRepo, name)) {
 		return 0
 	}
-	results := checkkit.Of(s.Server)
-	_, read, facts := s.Branches.FreshRepositoryFacts(ctx, client, results.BranchWrite(), nil, name, results.ResultsNow())
-	if read != delivery.RepositoryReadable {
+	id, err := delivery.RepositoryID(ctx, client, name)
+	if err != nil {
+		slog.Info("dispatch: GitHub did not give the id of a recorded result's repository",
+			append([]any{"repo", name, "check", check.BlockID, "operation", core.RouteName(ctx)}, apirefusal.LogFields(err)...)...)
 		return 0
 	}
-	return facts.ID
+	return id
 }
 
 func (s *Server) ResultCISubject(ctx context.Context, q core.Queryer, check ResolvedCheck, sha string) (checkkit.CheckStateSubject, error) {
