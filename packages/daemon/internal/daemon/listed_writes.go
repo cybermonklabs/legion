@@ -40,27 +40,33 @@ func (w *workflowRuntime) listedWriteLeftOut(key string, err error, reconcile, l
 	return true
 }
 
-func (w *workflowRuntime) listedWrite(ctx context.Context, recorded record.Issue, listed intake.DispatchIssue, decides bool) (*intake.StatusChange, error) {
+// listedWrite reads the newest status change of the listed issue's event log up to the listing's sequence, and what
+// that change's event showed of the issue besides the status.
+func (w *workflowRuntime) listedWrite(ctx context.Context, recorded record.Issue, listed intake.DispatchIssue, decides bool) (*intake.StatusChange, intake.StatusWrite, error) {
 	if !recorded.Behind(listed.Seq) {
-		return nil, nil
+		return nil, intake.StatusWrite{}, nil
 	}
 	if !record.InWorkflow(recorded) && !decides {
 		if listed.Status == recorded.Status {
-			return nil, nil
+			return nil, intake.StatusWrite{}, nil
 		}
 		if recorded.Phase != phase.Done || recorded.Status != record.DoneStatus {
 			open, err := w.outOfWorkflowSource(ctx, recorded)
 			if err != nil || !open {
-				return nil, err
+				return nil, intake.StatusWrite{}, err
 			}
 		}
 	}
 	events, err := w.dispatch.EventsAfter(ctx, recorded.Key, recorded.LastDispatchSeq)
 	if err != nil {
-		return nil, fmt.Errorf("read the event log of %s after %d from Dispatch for the write of the status its listing shows: %w",
+		return nil, intake.StatusWrite{}, fmt.Errorf("read the event log of %s after %d from Dispatch for the write of the status its listing shows: %w",
 			recorded.Key, recorded.LastDispatchSeq, err)
 	}
-	return intake.NewestStatusChange(events, listed.Seq)
+	change, err := intake.NewestStatusChange(events, listed.Seq)
+	if err != nil || change == nil {
+		return change, intake.StatusWrite{}, err
+	}
+	return change, intake.StatusWriteIn(events, change.Seq), nil
 }
 
 func (w *workflowRuntime) outOfWorkflowSource(ctx context.Context, recorded record.Issue) (bool, error) {

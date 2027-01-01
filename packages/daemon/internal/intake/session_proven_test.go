@@ -46,7 +46,7 @@ func TestASessionActorIsProvenOnlyWhereDispatchMarksItProven(t *testing.T) {
 
 // A boot listing reads an issue's status write from its event log. What that event gave the issue besides the status
 // is read as the event's own fact reads it, since the listing shows only the newest parent and links.
-func TestAStatusChangeReadsTheParentAndLinksOfItsOwnEvent(t *testing.T) {
+func TestAStatusWriteReadsTheParentAndLinksOfItsOwnEvent(t *testing.T) {
 	t.Parallel()
 	linked := []any{map[string]any{"url": "https://github.com/Acme/Widgets/pull/92"}, map[string]any{"url": "https://example.com/not-a-pull"}}
 	for _, tc := range []struct {
@@ -74,18 +74,27 @@ func TestAStatusChangeReadsTheParentAndLinksOfItsOwnEvent(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			change, err := StatusChangeOf(raw)
-			if err != nil || change.Write.Parent != tc.want.Parent || change.Write.ParentKnown != tc.want.ParentKnown ||
-				!slices.Equal(change.Write.Links, tc.want.Links) || change.Write.LinksKnown != tc.want.LinksKnown {
-				t.Fatalf("the status change's write = %+v, %v; want %+v", change.Write, err, tc.want)
+			other, err := json.Marshal(map[string]any{"id": 8, "issue_key": "LEGION-2", "seq": 8, "type": "issue.updated", "notify": true,
+				"actor": map[string]any{"kind": "user", "id": "a-person", "proven": true}, "created_at": "2026-12-31T20:01:00Z",
+				"payload": map[string]any{"key": "LEGION-2", "status": "done", "title": "LEGION-2", "parent": "LEGION-9", "external_links": []any{}, "changed": []string{"parent"}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			events := []json.RawMessage{raw, other}
+			write := StatusWriteIn(events, 7)
+			if write.Parent != tc.want.Parent || write.ParentKnown != tc.want.ParentKnown || !slices.Equal(write.Links, tc.want.Links) || write.LinksKnown != tc.want.LinksKnown {
+				t.Fatalf("the write of event 7 = %+v; want %+v", write, tc.want)
+			}
+			if missing := StatusWriteIn(events, 6); missing.ParentKnown || missing.LinksKnown {
+				t.Fatalf("the write of an event not among the events = %+v; want nothing known", missing)
 			}
 			if !tc.eventDecodes {
 				return
 			}
 			fact, _, err := DecodeDispatchEvent("LEGION", "LEGION-2", raw)
 			issue, ok := fact.(DispatchIssue)
-			if err != nil || !ok || issue.Parent != change.Write.Parent || !slices.Equal(issue.Links, change.Write.Links) || issue.LinksKnown != change.Write.LinksKnown {
-				t.Fatalf("the event's own fact = %#v, %v; want the parent and links of its status change %+v", fact, err, change.Write)
+			if err != nil || !ok || issue.Parent != write.Parent || !slices.Equal(issue.Links, write.Links) || issue.LinksKnown != write.LinksKnown {
+				t.Fatalf("the event's own fact = %#v, %v; want the parent and links of its status write %+v", fact, err, write)
 			}
 		})
 	}

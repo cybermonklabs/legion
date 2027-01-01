@@ -17,7 +17,6 @@ type StatusChange struct {
 	SessionProven bool
 	DaemonActor   bool
 	WriteID       string
-	Write         StatusWrite
 }
 
 func (c StatusChange) Person() string {
@@ -41,10 +40,8 @@ func StatusChangeOf(raw json.RawMessage) (StatusChange, error) {
 		return change, nil
 	}
 	var issue struct {
-		Changed       []string        `json:"changed"`
-		WriteID       string          `json:"write_id"`
-		Parent        json.RawMessage `json:"parent"`
-		ExternalLinks json.RawMessage `json:"external_links"`
+		Changed []string `json:"changed"`
+		WriteID string   `json:"write_id"`
 	}
 	if len(event.Payload) > 0 {
 		if err := json.Unmarshal(event.Payload, &issue); err != nil {
@@ -53,10 +50,32 @@ func StatusChangeOf(raw json.RawMessage) (StatusChange, error) {
 	}
 	change.WriteID = issue.WriteID
 	change.Changed = statusChanged(event.Type, issue.Changed)
-	change.Write.Parent, change.Write.ParentKnown = statusWriteParent(issue.Parent)
-	var unread []string
-	change.Write.Links, change.Write.LinksKnown = issueEventLinks(issue.ExternalLinks, &unread)
 	return change, nil
+}
+
+// StatusWriteIn reads what the event at seq among events showed of its issue besides the status: its parent and the
+// pull requests it linked. A boot listing shows the issue's newest parent and links, and the status change it reads
+// can be an earlier event. What the event does not show, or is not among events, stays unknown.
+func StatusWriteIn(events []json.RawMessage, seq int64) StatusWrite {
+	for _, raw := range events {
+		var event dispatchEvent
+		if err := json.Unmarshal(raw, &event); err != nil || event.Seq != seq {
+			continue
+		}
+		var issue struct {
+			Parent        json.RawMessage `json:"parent"`
+			ExternalLinks json.RawMessage `json:"external_links"`
+		}
+		if len(event.Payload) == 0 || json.Unmarshal(event.Payload, &issue) != nil {
+			return StatusWrite{}
+		}
+		var write StatusWrite
+		write.Parent, write.ParentKnown = statusWriteParent(issue.Parent)
+		var unread []string
+		write.Links, write.LinksKnown = issueEventLinks(issue.ExternalLinks, &unread)
+		return write
+	}
+	return StatusWrite{}
 }
 
 // statusWriteParent reads the parent a status write's event gave its issue: none where the payload names null, and
