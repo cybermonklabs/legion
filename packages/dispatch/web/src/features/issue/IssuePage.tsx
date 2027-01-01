@@ -87,7 +87,7 @@ function hasNothingToShow(read: Pick<UseQueryResult, "data" | "error" | "isError
   return read.isError && (read.data === undefined || isReadRefusal(read.error));
 }
 
-export function IssuePage(frame: IssuePageFrame): ReactNode {
+export function IssuePage({ opened, ...frame }: IssuePageFrame): ReactNode {
   const { hash, pathname, search } = useLocation();
   const threadsRuledOut = useThreadsRuledOut(search);
   const route = parseIssuePath(pathname, search);
@@ -105,7 +105,11 @@ export function IssuePage(frame: IssuePageFrame): ReactNode {
   }
   return (
     <FollowingReaderActsProvider>
-      <IssueDetail key={route.key} {...frame} route={route} />
+      <IssueDetail
+        key={route.key}
+        {...frame}
+        route={opened === undefined ? route : opened(route, { hash, search })}
+      />
     </FollowingReaderActsProvider>
   );
 }
@@ -167,6 +171,8 @@ const tabChords: readonly { keys: KeyBinding["keys"]; label: string; tab: IssueT
 ];
 
 const PANEL_CONTENT = "issue-panel-content";
+/** As far below the tabs as a view of the tree starts, for a panel whose content has no space above it. */
+const BELOW_THE_TABS = "pt-3";
 const PAGE_ERROR = "issue-page-error";
 
 function RoleDocumentPanel({
@@ -199,7 +205,7 @@ function RoleDocumentPanel({
   return (
     <KeptPanel
       aria-labelledby={`issue-${tab}-tab`}
-      className="space-y-6"
+      className={`space-y-6 ${children === null ? BELOW_THE_TABS : ""}`}
       id={`issue-${tab}-panel`}
       shown={active && !waits}
     >
@@ -290,7 +296,7 @@ function IssueDetail({
   inset,
   root,
   route,
-}: IssuePageFrame & { readonly route: IssueRoute }): ReactNode {
+}: Omit<IssuePageFrame, "opened"> & { readonly route: IssueRoute }): ReactNode {
   const {
     artifactFailure,
     artifactMissing,
@@ -553,6 +559,8 @@ function IssueDetail({
       </React.Suspense>
     ) : null;
 
+  const decisionsInTree = treeView("decisions");
+
   return framed(
     <>
       <TabRow
@@ -699,11 +707,11 @@ function IssueDetail({
       </RoleDocumentPanel>
       <KeptPanel
         aria-labelledby="issue-decisions-tab"
-        className="space-y-6"
+        className={`space-y-6 ${decisionsInTree === null ? BELOW_THE_TABS : ""}`}
         id="issue-decisions-panel"
         shown={activeTab === "decisions"}
       >
-        {treeView("decisions")}
+        {decisionsInTree}
         {activatedTabs.decisions && treeViews !== "wait" ? (
           <DecisionsPanel
             besideTree={treeViews !== "today"}
@@ -779,6 +787,7 @@ function IssueDetail({
       </ArtifactRoutePanel>
       <KeptPanel
         aria-labelledby="issue-activity-tab"
+        className={BELOW_THE_TABS}
         id="issue-activity-panel"
         shown={activeTab === "activity"}
       >
@@ -790,6 +799,7 @@ function IssueDetail({
       </KeptPanel>
       <KeptPanel
         aria-labelledby="issue-collaborators-tab"
+        className={BELOW_THE_TABS}
         id="issue-collaborators-panel"
         shown={activeTab === "collaborators"}
       >

@@ -270,6 +270,50 @@ async function seedDocument(): Promise<{ key: string; paragraph: string; path: s
   };
 }
 
+test("the bare address opens Dashboard under the new head and keeps its address, Back returns to it, and today's page opens the tree there", async ({
+  page,
+}) => {
+  const key = await seedTree("The bare address");
+  const tab = (name: string) =>
+    page.getByTestId("issue-tabs").getByRole("tab", { name, selected: true });
+  await page.setViewportSize({ height: 900, width: 1280 });
+  await page.goto(`/issues/${key}?conversation=tree&issue_page=new`);
+  await expect(page.getByRole("tabpanel", { name: "Dashboard" })).toBeVisible();
+  await expect(tab("Dashboard")).toBeVisible();
+  const bare = new RegExp(`/issues/${key}\\?conversation=tree&issue_page=new$`);
+  await expect(page).toHaveURL(bare);
+
+  await page.getByTestId("issue-tabs").getByRole("tab", { name: "Conversation" }).click();
+  await expect(row(page, LINES)).toHaveCount(1);
+  await page.goBack();
+  await expect(page.getByRole("tabpanel", { name: "Dashboard" })).toBeVisible();
+  await expect(page).toHaveURL(bare);
+
+  await page.goto(`/issues/${key}?conversation=tree`);
+  await expect(row(page, LINES)).toHaveCount(1);
+  await expect(tab("Conversation")).toBeVisible();
+});
+
+test("a panel whose content has no space above it starts below the tabs, and does not touch them", async ({
+  page,
+}) => {
+  const key = await seedTree("Space below the tabs");
+  await createIssueArtifact(key, { content: "# The checks\n", name: "verification.md" });
+  await page.setViewportSize({ height: 900, width: 1280 });
+  for (const [tab, first] of [
+    ["verification", page.getByRole("heading", { name: "The checks" })],
+    ["decisions", page.getByText("This issue has no decisions yet.")],
+    ["activity", page.getByRole("tabpanel").getByText("Today")],
+  ] as const) {
+    await page.goto(`/issues/${key}/${tab}?issue_page=new`);
+    await expect(first).toBeVisible();
+    const below = await page
+      .getByTestId("issue-tabs")
+      .evaluate((row) => row.getBoundingClientRect().bottom);
+    expect((await topOf(first)) - below, tab).toBeGreaterThanOrEqual(8);
+  }
+});
+
 test("at the trial address a document draws its plain text, its older version and the paragraph the address names, and Back returns to the list", async ({
   page,
 }) => {

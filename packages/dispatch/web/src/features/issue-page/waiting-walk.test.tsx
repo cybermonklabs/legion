@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
-import { QueryClient, useQuery } from "@tanstack/react-query";
+import { QueryClient } from "@tanstack/react-query";
 import { act, type RenderResult, render, screen, waitFor } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
@@ -16,7 +16,7 @@ import {
 } from "../../__tests__/proof-document";
 import { api } from "../../api/client";
 import { liveSocketFor } from "../../api/live-socket";
-import { issueQuery, myRepliesKey } from "../../api/queries";
+import { myRepliesKey } from "../../api/queries";
 import type {
   Comment,
   GraphReferences,
@@ -38,12 +38,10 @@ import { type WaitingItem, waitingItems } from "../dashboard/useWaitingItems";
 import { decisionBlockId } from "../decision-card/change-anchor";
 import { DocumentRuntime } from "../doc/runtime";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { parseIssuePath } from "../refs/page-routes";
+import { IssuePage } from "./IssuePage";
 import { presetPath } from "./issue-address";
+import "./NewIssueFrame";
 import { DASHBOARD_WORDS } from "./page-words";
-import { HeaderSlot } from "./slots/header";
-import { ProvidersSlot } from "./slots/providers";
-import { StageSlot } from "./slots/stage";
 import { AppProviders, stubReads } from "./slots/stage-fixtures";
 
 beforeAll(async () => {
@@ -136,6 +134,7 @@ const clients: QueryClient[] = [];
 
 beforeEach(() => {
   sockets = installFakeLiveSockets();
+  localStorage.setItem(`dispatch.issue.page:${READER}`, "outline");
 });
 
 afterEach(() => {
@@ -159,11 +158,19 @@ function serve(store: Store): void {
     spyOn(api, "listHandoffs").mockResolvedValue(handoffsBody as never),
     spyOn(api, "getMyState").mockResolvedValue({}),
     spyOn(api, "listProjects").mockResolvedValue([]),
+    spyOn(api, "listProjectArchitectureSources").mockResolvedValue([]),
+    spyOn(api, "getIssueSubscribers").mockResolvedValue([]),
+    spyOn(api, "getIssueEvents").mockResolvedValue([]),
+    spyOn(api, "listIssueAskThreads").mockResolvedValue([]),
+    spyOn(api, "listCommentThreads").mockResolvedValue({ threads: [] } as never),
     spyOn(api, "getArtifactText").mockResolvedValue({
       markdown: "The document",
       token: "sha256:document",
       version: null,
       unsettled: false,
+    }),
+    spyOn(api, "getAsk").mockImplementation(async () => {
+      throw new Error("no thread read here");
     }),
     spyOn(api, "getComment").mockImplementation(async () => {
       throw new Error("no thread read here");
@@ -204,21 +211,6 @@ function Where(): ReactNode {
   return <output data-entry={key} data-testid="where">{`${pathname}${search}`}</output>;
 }
 
-function Page(): ReactNode {
-  const { pathname, search } = useLocation();
-  const route = parseIssuePath(pathname, search);
-  const read = useQuery(issueQuery(route?.key));
-  if (route === undefined) throw new Error(`${pathname} names no route`);
-  if (read.data === undefined) return null;
-  return (
-    <ProvidersSlot issue={read.data} route={route}>
-      <HeaderSlot issue={read.data} route={route} />
-      <StageSlot issue={read.data} route={route} />
-      <Where />
-    </ProvidersSlot>
-  );
-}
-
 function drawPage(
   address: string,
   store: Store,
@@ -232,7 +224,8 @@ function drawPage(
     <MemoryRouter initialEntries={[address]}>
       <AppProviders client={client}>
         <DocumentRuntime.Provider value={fakeDocumentRuntime({ text: "The document" }).runtime}>
-          <Page />
+          <IssuePage />
+          <Where />
         </DocumentRuntime.Provider>
       </AppProviders>
     </MemoryRouter>

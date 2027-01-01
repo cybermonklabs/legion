@@ -1,6 +1,11 @@
 import { expect, test } from "bun:test";
 
-import { buildIssuePath, issueTabForRoute, parseIssuePath } from "../refs/page-routes";
+import {
+  buildIssuePath,
+  dashboardForBareIssue,
+  issueTabForRoute,
+  parseIssuePath,
+} from "../refs/page-routes";
 import {
   buildDispatchReference,
   parseDispatchReference,
@@ -23,6 +28,28 @@ test("the bare issue address still opens Spec", () => {
   expect(route).toEqual({ key: "ACME-1", kind: "issue" });
   if (route === undefined) throw new Error("the bare address names no route");
   expect(issueTabForRoute(route, undefined)).toBe("spec");
+});
+
+test("the new page opens the bare issue address on Dashboard, and an address that names a part where it always opened", () => {
+  const opened = (address: string) => {
+    const { hash, pathname, search } = new URL(address, "https://dispatch.test");
+    const route = parseIssuePath(pathname, search);
+    if (route === undefined) throw new Error(`${address} names no route`);
+    return dashboardForBareIssue(route, { hash, search }).kind;
+  };
+  for (const query of ["", "?issue_page=new", "?conversation=tree&issue_page=new", "?q="]) {
+    expect(opened(`/issues/ACME-1${query}`), query).toBe("dashboard");
+  }
+  for (const part of [
+    "?ask=a-1",
+    "?comment=c-1",
+    "?q=word",
+    "?conversation=tree&row=r-1",
+    "#b-1",
+  ]) {
+    expect(opened(`/issues/ACME-1${part}`), part).toBe("issue");
+  }
+  expect(opened("/issues/ACME-1/spec")).toBe("spec");
 });
 
 test("dispatch://<KEY>/dashboard and the tab's page read in text as no reference", () => {

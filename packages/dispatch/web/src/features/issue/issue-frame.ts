@@ -31,5 +31,10 @@ export interface IssuePageFrame {
   readonly TabRow: ComponentType<IssueTabRowProps>;
   readonly dashboard: DashboardPage;
   readonly inset: string;
+  /** What the page opens for an address, where that is not the route the address names. */
+  readonly opened?: (
+    route: IssueRoute,
+    address: { readonly hash: string; readonly search: string }
+  ) => IssueRoute;
   readonly root?: Readonly<Record<string, string>>;
 }

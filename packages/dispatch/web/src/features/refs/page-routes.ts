@@ -131,6 +131,19 @@ export function issueTabForRoute(
   return route.kind === "issue" || route.kind === "spec" ? "spec" : "conversation";
 }
 
+/** The new page opens an address that names no part of its issue on Dashboard. */
+export function dashboardForBareIssue(
+  route: IssueRoute,
+  { hash, search }: { readonly hash: string; readonly search: string }
+): IssueRoute {
+  const namesPart =
+    hash !== "" ||
+    itemFromSearch(search) !== undefined ||
+    (new URLSearchParams(search).get("q") ?? "") !== "" ||
+    treeRowOf(search) !== null;
+  return route.kind === "issue" && !namesPart ? { key: route.key, kind: "dashboard" } : route;
+}
+
 export function decodedSegment(value: string): string | undefined {
   try {
     const decoded = decodeURIComponent(value);
