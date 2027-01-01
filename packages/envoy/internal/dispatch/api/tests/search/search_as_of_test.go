@@ -912,13 +912,15 @@ func TestASeededCrossProjectAskAtACutIsFoundBySearchesOfEveryProjectAlone(t *tes
 		}
 		target := testserver.WithAsOf(t, "/api/v1/search/results?"+query.Encode(), cut)
 		requireSameAnswerOnTwoConnections(t, w.served, w.handler, sent, target, apitest.DispatchRequest(t, w.handler, http.MethodGet, target, nil, "alice"))
-		const arms = "from meaning_vectors "
-		if read := sent.Containing(mark, arms); read != 0 {
-			t.Errorf("%s at the cut sent %d statements that read %s, want none", search.name, read, arms)
+		arms := func() int {
+			return sent.Containing(mark, "from meaning_vectors ") + sent.Containing(mark, "from public.meaning_vectors ")
+		}
+		if read := arms(); read != 0 {
+			t.Errorf("%s at the cut sent %d statements that read meaning_vectors by themselves, want none", search.name, read)
 		}
 		mark = sent.Mark()
-		if w.searchNow(t, query); sent.Containing(mark, arms) == 0 {
-			t.Errorf("%s of the present sent no statement that reads %s, so the count above shows nothing", search.name, arms)
+		if w.searchNow(t, query); arms() == 0 {
+			t.Errorf("%s of the present sent no statement that reads meaning_vectors, so the count above shows nothing", search.name)
 		}
 		if shape := searchShapeOf(t, w.served, w.database, at.SearchID); strings.HasSuffix(shape, searchkit.SearchShapeVectorsForTest) {
 			t.Errorf("%s at the cut ran as %q, want no arm over meaning_vectors", search.name, shape)
