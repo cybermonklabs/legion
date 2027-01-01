@@ -12,6 +12,7 @@ interface Stretch {
 }
 
 const sentences = new Intl.Segmenter("en", { granularity: "sentence" });
+const ENDS_A_WORD = /\s$|[。．！？｡]\p{P}*$/u;
 
 export function suggestionSentences(doc: ProseMirrorNode): ReadonlyMap<string, MarkedSentence> {
   const stretches = new Map<string, Stretch>();
@@ -53,6 +54,7 @@ export function suggestionSentences(doc: ProseMirrorNode): ReadonlyMap<string, M
       passed += node.nodeSize;
     } else if (node.isLeaf && !node.isTextblock) {
       passed += 1;
+      if (node.type.name === "html") add(String(node.attrs.value).replace(/\s+/g, " "), true);
     }
     return true;
   });
@@ -80,11 +82,15 @@ function sentencesAround(text: string, from: number, to: number): { from: number
 
 function sentenceAt(text: string, at: number): { from: number; to: number } | undefined {
   const line = text.lastIndexOf("\n", at) + 1;
-  const end = text.indexOf("\n", at);
-  const found = sentences
-    .segment(text.slice(line, end < 0 ? undefined : end))
-    .containing(at - line);
-  if (found === undefined) return undefined;
-  const from = line + found.index;
-  return { from, to: from + found.segment.length };
+  const next = text.indexOf("\n", at);
+  const end = next < 0 ? text.length : next;
+  if (at < line || at >= end) return undefined;
+  let from = line;
+  for (const { index, segment } of sentences.segment(text.slice(line, end))) {
+    if (!ENDS_A_WORD.test(segment)) continue;
+    const to = line + index + segment.length;
+    if (at < to) return { from, to };
+    from = to;
+  }
+  return { from, to: end };
 }

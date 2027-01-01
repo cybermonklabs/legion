@@ -1,8 +1,8 @@
 // Package sentence finds the sentences of a document: where one ends, and which of them an accepted suggestion changed.
 //
 // A sentence stands in one line of one block: a hard break, a line of code and the end of a text block end it too. No
-// stop inside code ends one. Words without a letter, such as a number between two stops, are no sentence of their own
-// beside others: they belong to the next one, or at the end of the line to the last.
+// stop inside code or HTML ends one. Words without a letter, such as a number between two stops, are no sentence of
+// their own beside others: they belong to the next one, or at the end of the line to the last.
 package sentence
 
 import (
@@ -42,9 +42,8 @@ func offsets(doc *pmdoc.Node, place pmdoc.Range) (from, to int) {
 	var count func(node *pmdoc.Node)
 	count = func(node *pmdoc.Node) {
 		if shown, held := words(node); held {
-			before, _ := text.DisplayByte16(shown, place.From-position)
-			through, _ := text.DisplayByte16(shown, place.To-position)
-			from, to = from+before, to+through
+			from += bytesBefore(node, shown, place.From-position)
+			to += bytesBefore(node, shown, place.To-position)
 		}
 		if len(node.Children) == 0 {
 			position += pmdoc.Size(node)
@@ -62,12 +61,28 @@ func offsets(doc *pmdoc.Node, place pmdoc.Range) (from, to int) {
 	return from, to
 }
 
-func words(node *pmdoc.Node) (string, bool) {
+func bytesBefore(node *pmdoc.Node, shown string, at int) int {
+	switch {
+	case node.Type == "text":
+		offset, _ := text.DisplayByte16(shown, at)
+		return offset
+	case at > 0:
+		return len(shown)
+	}
+	return 0
+}
+
+func words(node *pmdoc.Node) (shown string, held bool) {
 	if node.Type == "text" {
 		return node.Text, true
 	}
-	hard, held := node.Attrs.Core.(pmdoc.HardbreakAttrs)
-	return " ", held && hard.IsInline.Value()
+	switch attrs := node.Attrs.Core.(type) {
+	case pmdoc.HTMLAttrs:
+		return attrs.Value.Value(), true
+	case pmdoc.HardbreakAttrs:
+		return " ", attrs.IsInline.Value()
+	}
+	return "", false
 }
 
 type span struct{ from, to int }
@@ -119,7 +134,7 @@ func read(doc *pmdoc.Node) reading {
 				add(part, true)
 			}
 		case held:
-			add(shown, pmdoc.HasMark(node, "inlineCode"))
+			add(shown, node.Type == "html" || pmdoc.HasMark(node, "inlineCode"))
 		case node.Type == "hardbreak" && opens == "":
 			opens = lineBreak
 		case len(node.Children) > 0:

@@ -188,3 +188,70 @@ test("a stop inside inline code ends no sentence", () => {
     ).s
   ).toMatchObject({ after: " merge.", before: "Run go test ./... before " });
 });
+
+test.each([
+  [
+    "See https://example.com/a.b?c=d for more hints early.",
+    "See https://example.com/a.b?c=d for more hints ",
+  ],
+  ["Bo reads. The test a != b fails early.", "The test a != b fails "],
+  ["Bo reads! Use the !important flag early.", "Use the !important flag "],
+  ["Is it open? Ana rests early.", "Ana rests "],
+  ['He asks "why?" Ana rests early.', "Ana rests "],
+  ["Bo reads.\u00a0Ana rests early.", "Ana rests "],
+  ["安娜休息。博在读书！Ana rests early.", "Ana rests "],
+  ["安娜说：「休息。」Ana rests early.", "Ana rests "],
+])("in %p the sentence starts where a word does", (text, before) => {
+  const [front = "", end] = text.split("early");
+  expect(
+    sentencesOf(paragraph(words(front), words("early", suggests("s")), words(end ?? ""))).s
+  ).toMatchObject({ after: ".", before });
+});
+
+test("a sentence ends after a word and not at a sign inside one", () => {
+  expect(
+    sentencesOf(
+      paragraph(
+        words("It closes "),
+        words("early", suggests("s")),
+        words(", see https://example.com/a?b=c&d=e for more. Cy writes.")
+      )
+    ).s
+  ).toMatchObject({ after: ", see https://example.com/a?b=c&d=e for more." });
+});
+
+const html = (value: string, ...marks: Mark[]) => schema.node("html", { value }, undefined, marks);
+
+test("words in angle brackets stand in the sentence and end none", () => {
+  expect(
+    sentencesOf(
+      paragraph(
+        words("Bo reads. Read the "),
+        html("<KEY>"),
+        words(" of the issue "),
+        words("early", suggests("s")),
+        words(" each "),
+        html('<a title="Why? Now.">'),
+        words(" day. Cy writes.")
+      )
+    ).s
+  ).toMatchObject({
+    after: ' each <a title="Why? Now."> day.',
+    before: "Read the <KEY> of the issue ",
+    marked: "early",
+  });
+});
+
+test("marked words with angle brackets between them have no sentence", () => {
+  expect(
+    sentencesOf(
+      paragraph(
+        words("Read "),
+        words("the ", suggests("s")),
+        html("<KEY>"),
+        words(" early", suggests("s")),
+        words(".")
+      )
+    )
+  ).toEqual({});
+});

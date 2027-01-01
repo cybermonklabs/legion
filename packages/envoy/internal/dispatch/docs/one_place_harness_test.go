@@ -17,7 +17,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-const onePlaceText = "Intro.\n\nA blue sky.\n\nOther.\n\nTail.\n"
+const (
+	onePlaceText             = "Intro.\n\nA blue sky.\n\nOther.\n\nTail.\n"
+	onePlaceWithoutSuggested = "Intro.Tail."
+)
 
 type onePlaceKind struct {
 	name, table string
@@ -288,8 +291,11 @@ func (d *onePlaceDocument) accept(actor model.Actor) error {
 			return fmt.Errorf("the accept answered the sentence %q, and the document holds no %q:\n%s", accepted.Sentence, line, text)
 		}
 	}
-	if !strings.Contains(accepted.Sentence, d.anchors[0].with) {
-		return fmt.Errorf("the accept of %q answered the sentence %q", d.anchors[0].with, accepted.Sentence)
+	if with := d.anchors[0].with; !strings.Contains(accepted.Sentence, with) {
+		return fmt.Errorf("the accept of %q answered the sentence %q", with, accepted.Sentence)
+	}
+	if accepted.Sentence == "" && text != onePlaceWithoutSuggested {
+		return fmt.Errorf("the accept of %s answered no sentence:\n%s", d.anchors[0].name, text)
 	}
 	return nil
 }

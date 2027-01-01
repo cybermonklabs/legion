@@ -94,6 +94,17 @@ func TestAfterGivesTheChangedSentence(t *testing.T) {
 		{"a picture in the sentence", "Bo reads. Ana ![a cat](https://example.com/cat.png)rests on Friday. Cy writes.", []string{"Friday"},
 			"Monday", "Ana rests on Monday."},
 		{"a number alone between two sentences", "Bo reads. 300. Ana rests.", []string{"300"}, "400", "400. Ana rests."},
+		{"a question mark inside an address", "Bo reads. See `https://example.com/a.b?c=d` and https://example.com/a?b=c early. Cy writes.",
+			[]string{"early"}, "late", "See https://example.com/a.b?c=d and https://example.com/a?b=c late."},
+		{"an exclamation mark inside a word", "Bo reads. The test a != b fails early. Cy writes.", []string{"early"}, "late",
+			"The test a != b fails late."},
+		{"words in angle brackets beside the change", "Bo reads. Read the <KEY> of the issue early each <b>day</b>. Cy writes.",
+			[]string{"early"}, "late", "Read the <KEY> of the issue late each <b>day</b>."},
+		{"words in angle brackets with a stop in them", `Bo reads. Read <a title="Why? Now."> early. Cy writes.`, []string{"early"}, "late",
+			`Read <a title="Why? Now."> late.`},
+		{"new words in angle brackets", "Bo reads. Write it in the early form. Cy writes.", []string{"early"}, `<late> & "x"`,
+			`Write it in the <late> & "x" form.`},
+		{"words in angle brackets that go", "Bo reads. Read the <KEY> early. Cy writes.", []string{"the", "early"}, "it", "Read it."},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
@@ -172,6 +183,7 @@ var (
 		"One goes. Two stays.\n\nThree runs. Four walks.\n\nFive sits.",
 		"# A plan\n\n- First part. Second part.\n- Third part\n\nLast words here.",
 		"Ana \U0001F600 rests. Gus **reads** a paper. Cy\\\nwrites here. Di sings.",
+		"Ana reads <KEY> now. Gus writes <b>less</b> today. <i>Di</i> sings.",
 		"| Day | Work |\n| --- | --- |\n| Early. Later. | Rest now. |\n| 300 | Go on. |\n",
 	}
 )
@@ -182,6 +194,8 @@ func written(node *pmdoc.Node) string {
 		return node.Text
 	case "hardbreak":
 		return "\n"
+	case "html":
+		return node.Attrs.Core.(pmdoc.HTMLAttrs).Value.Value()
 	}
 	var parts []string
 	for _, child := range node.Children {
