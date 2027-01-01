@@ -12,6 +12,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/clock/clocktest"
 )
 
 const buildWeekEnd = "2026-12-16T05:00:00Z"
@@ -83,7 +85,7 @@ func withBuildStaging(id, start string, ended any, verdict string, runs ...build
 			withBuildPushEvidence(m, commit, push)
 		}
 		m["stagings"] = append(buildStagings(m), map[string]any{"id": id, "tester": "build", "sha": commit, "started_at": buildMinutes(start, -0.5),
-			"ended_at": ended, "verdict": verdict, "pushes": pushes})
+			"ended_at": ended, "verdict": verdict, "pushes": pushes, "main_runs": []any{}})
 	}
 }
 
@@ -163,6 +165,35 @@ func withPlanJob(job, principal, at string) func(map[string]any) {
 	}
 }
 
+// withMainRun adds the build service's run of main after the staging's landing, as
+// advanceMainBuild launches it under Dispatch's principal, with its plan Job's create.
+func withMainRun(prefix, stem, at string) func(map[string]any) {
+	return func(m map[string]any) {
+		s := buildStagingOf(m, prefix)
+		runs, _ := s["main_runs"].([]any)
+		s["main_runs"] = append(runs, map[string]any{"commit": strings.Repeat("d", 40), "intended_at": at, "build": map[string]any{
+			"jobs": []any{
+				map[string]any{"name": stem + "-plan", "manager_uid": "uid-" + stem, "role": "plan", "part": float64(0), "end": "complete"},
+				map[string]any{"name": stem + "-p1", "role": "part", "part": float64(1), "end": "complete"},
+			},
+			"result": map[string]any{"outcome": "passed", "reason": "", "recorded_at": buildMinutes(at, 8)},
+		}})
+		withPlanJob(stem+"-plan", ownJobsDispatch, buildMinutes(at, 0.1))(m)
+	}
+}
+
+func mainRunJob(prefix, name string, edit func(map[string]any)) func(map[string]any) {
+	return func(m map[string]any) {
+		for _, run := range buildStagingOf(m, prefix)["main_runs"].([]any) {
+			for _, job := range run.(map[string]any)["build"].(map[string]any)["jobs"].([]any) {
+				if job := job.(map[string]any); job["name"] == name {
+					edit(job)
+				}
+			}
+		}
+	}
+}
+
 func renamedBuildJob(from, to string) func(map[string]any) {
 	return func(m map[string]any) {
 		for _, s := range buildStagings(m) {
@@ -231,6 +262,7 @@ func TestBuildTimeFromFile(t *testing.T) {
 		weeklyRef   = "checks/staged-build/b2000003-0000-4000-8000-000000000003/1"
 		weeklyPush  = "not as launch 1 of staging a1000003-0000-4000-8000-000000000003 pushed it: commit 00000000000000000000000000000000000003ec, between 2026-12-10T05:59:55Z and 2026-12-10T06:00:00Z"
 		weeklyPlan  = "zb-a1000003-1-q00031-plan"
+		weeklyMain  = "zb-a1000003-2-q00032"
 	)
 	earlyGitHubPush := editedActivity(1007, setField("timestamp", "2026-12-11T05:59:59Z"))
 	twoSlowRuns := allEdits(
@@ -244,6 +276,20 @@ func TestBuildTimeFromFile(t *testing.T) {
 		fault string
 	}{
 		{"pass", nil, 0, "launch 1 of staging a100000b-0000-4000-8000-00000000000b never pushed"},
+		// A read that began before the week's end may miss runs of its last minutes.
+		{"read-before-the-weeks-end", setField("read_at", "2026-12-16T04:59:59Z"), 3,
+			"the reading began at 2026-12-16T04:59:59Z, before the window's end 2026-12-16T05:00:00Z"},
+		{"read-time-not-recorded", setField("read_at", nil), 3, "the record holds no time at which its reading began"},
+		// advanceMainBuild's run of main is a launch of the journal, and no group run.
+		{"landed-groups-main-run", withMainRun(weekly, weeklyMain, "2026-12-10T06:12:00Z"), 0,
+			"the 90th percentile of the week's 10 group runs is 10m0s, at most 10 minutes"},
+		{"main-run-plan-job-of-another-uid", allEdits(withMainRun(weekly, weeklyMain, "2026-12-10T06:12:00Z"),
+			mainRunJob(weekly, weeklyMain+"-plan", setField("manager_uid", "uid-other"))), 1,
+			"creating plan Job " + weeklyMain + "-plan with Job UID uid-" + weeklyMain + ", and no launch in the journal sent it with that UID"},
+		{"main-run-job-named-outside-the-scheme", allEdits(withMainRun(weekly, weeklyMain, "2026-12-10T06:12:00Z"),
+			mainRunJob(weekly, weeklyMain+"-plan", setField("name", "remote-a1000003-plan"))), 3,
+			`the run of main at ` + strings.Repeat("d", 40) + ` of staging a1000003-0000-4000-8000-000000000003 names Job "remote-a1000003-plan", which is not named as the build service names its Jobs`},
+		{"main-runs-not-recorded", func(m map[string]any) { delete(buildStagingOf(m, weekly), "main_runs") }, 3, "main_runs"},
 		{"legacy-recording-without-manager-uids", func(m map[string]any) {
 			for _, s := range buildStagings(m) {
 				if s.(map[string]any)["tester"] != "build" {
@@ -468,27 +514,40 @@ func serveBuildTimeStagings(w http.ResponseWriter, fixture map[string]any, day s
 				"run": 0, "run_url": "", "retry": []any{}, "base_runs": []any{},
 			}
 			if launch, ok := p["build"].(map[string]any); ok {
-				jobs := []any{}
-				for _, item := range launch["jobs"].([]any) {
-					j := item.(map[string]any)
-					uid := j["manager_uid"]
-					if uid == nil {
-						uid = "uid-" + j["name"].(string)
-					}
-					jobs = append(jobs, map[string]any{
-						"name": j["name"], "role": j["role"], "part": j["part"], "end": j["end"], "run": j["name"],
-						"manager_uid": uid, "arch": "", "token": "run-token", "worker": "", "worker_uid": "", "lost_reason": "",
-						"pods": []any{}, "manifest_digest": "", "group_exit": "", "objects": []any{},
-					})
-				}
-				push["build"] = map[string]any{"jobs": jobs, "result": launch["result"]}
+				push["build"] = servedBuildRun(launch)
 			}
 			pushes = append(pushes, push)
 		}
 		row["pushes"] = pushes
+		if runs, ok := s["main_runs"].([]any); ok {
+			served := []any{}
+			for _, item := range runs {
+				run := item.(map[string]any)
+				served = append(served, map[string]any{"commit": run["commit"], "intended_at": run["intended_at"], "build": servedBuildRun(run["build"].(map[string]any))})
+			}
+			row["main_runs"] = served
+		}
 		stagings = append(stagings, row)
 	}
 	_ = json.NewEncoder(w).Encode(map[string]any{"stagings": stagings})
+}
+
+// servedBuildRun is a recorded launch as Dispatch's staging route serves it.
+func servedBuildRun(launch map[string]any) map[string]any {
+	jobs := []any{}
+	for _, item := range launch["jobs"].([]any) {
+		j := item.(map[string]any)
+		uid := j["manager_uid"]
+		if uid == nil {
+			uid = "uid-" + j["name"].(string)
+		}
+		jobs = append(jobs, map[string]any{
+			"name": j["name"], "role": j["role"], "part": j["part"], "end": j["end"], "run": j["name"],
+			"manager_uid": uid, "arch": "", "token": "run-token", "worker": "", "worker_uid": "", "lost_reason": "",
+			"pods": []any{}, "manifest_digest": "", "group_exit": "", "objects": []any{},
+		})
+	}
+	return map[string]any{"jobs": jobs, "result": launch["result"]}
 }
 
 func TestBuildTimeLiveReadsTheJournalActivityAndAuditLog(t *testing.T) {
@@ -526,6 +585,7 @@ func TestBuildTimeLiveReadsTheJournalActivityAndAuditLog(t *testing.T) {
 	t.Setenv("DISPATCH_URL", server.URL)
 	t.Setenv("DISPATCH_TOKEN", "")
 	truncatedCreate("plan_jobs", "zb-a1000003-1-q00031-plan", true)(fixture)
+	withMainRun("a1000003", "zb-a1000003-2-q00032", "2026-12-10T06:12:00Z")(fixture)
 	args := fakeGcloudWithUnlabeledCreate(t, fixture["plan_jobs"].([]any), ownJobsPerson, "2026-12-10T06:01:00Z")
 	record := filepath.Join(t.TempDir(), "build-time.json")
 	var stdout, stderr bytes.Buffer
@@ -566,6 +626,50 @@ func TestBuildTimeLiveReadsTheJournalActivityAndAuditLog(t *testing.T) {
 		if len(got) != len(fixture[key].([]any)) {
 			t.Errorf("recorded %d %s, want %d", len(got), key, len(fixture[key].([]any)))
 		}
+	}
+	if runs, _ := buildStagingOf(recorded, "a1000003")["main_runs"].([]any); len(runs) != 1 {
+		t.Errorf("recorded the main runs %v of staging a1000003, want its one run of main", runs)
+	}
+	if at, _ := recorded["read_at"].(string); at == "" {
+		t.Errorf("the record holds no read_at: %s", b)
+	}
+}
+
+// A live read of a window that has not ended is UNKNOWN, as a read on 1 January of the 60 days
+// from 9 December is.
+func TestBuildTimeLiveReadOfAnOpenWindowIsUnknown(t *testing.T) {
+	fixture := readFixture[map[string]any](t, "build-time", "week")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v2/merge-bot/staging":
+			serveBuildTimeStagings(w, fixture, r.URL.Query().Get("day"))
+		case "/repos/acme/widgets/activity":
+			activity := append(slices.Clone(fixture["activity"].([]any)),
+				map[string]any{"id": 3, "ref": "refs/heads/main", "timestamp": "2026-12-08T20:00:00Z", "activity_type": "push"})
+			_ = json.NewEncoder(w).Encode(activity)
+		default:
+			t.Errorf("unexpected read %s", r.URL)
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	t.Setenv("DISPATCH_URL", server.URL)
+	t.Setenv("DISPATCH_TOKEN", "")
+	fakeGcloud(t, gcloudLog(t, fixture["plan_jobs"].([]any)))
+	fake := clocktest.New(time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC))
+	fake.MoveAtEachArm(t)
+	previous := requestClock
+	requestClock = fake
+	defer func() { requestClock = previous }()
+	record := filepath.Join(t.TempDir(), "build-time.json")
+	var stdout, stderr bytes.Buffer
+	code := run(t.Context(), timeProbeArgs("--from", "2026-12-09T05:00:00Z", "--days", "60", "--github-api", server.URL, "--record", record), &stdout, &stderr)
+	const want = "UNKNOWN: the reading began at 2027-01-01T12:00:00Z, before the window's end 2027-02-07T05:00:00Z"
+	if text := stdout.String() + stderr.String(); code != 3 || !strings.Contains(text, want) || strings.Contains(text, "PASS") {
+		t.Fatalf("live exit = %d, want 3 naming %q: %s", code, want, text)
+	}
+	if code, text := replay(t, "build-time", record); code != 3 || !strings.Contains(text, want) {
+		t.Fatalf("replay exit = %d, want 3 naming %q: %s", code, want, text)
 	}
 }
 

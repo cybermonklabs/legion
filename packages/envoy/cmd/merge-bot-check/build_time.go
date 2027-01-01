@@ -95,6 +95,8 @@ type buildTimeRecord struct {
 	Stagings  []json.RawMessage `json:"stagings"`
 	Activity  []json.RawMessage `json:"activity"`
 	PlanJobs  []json.RawMessage `json:"plan_jobs"`
+	// ReadAt is when the collection began: a read before the window's end may miss its last runs.
+	ReadAt time.Time `json:"read_at"`
 }
 
 type timeStaging struct {
@@ -105,6 +107,9 @@ type timeStaging struct {
 	EndedAt   *time.Time `json:"ended_at"`
 	Verdict   string     `json:"verdict"`
 	Pushes    []timePush `json:"pushes"`
+	// MainRuns are advanceMainBuild's runs of main after the staging landed: launches of the
+	// journal under Dispatch's principal, and no group run.
+	MainRuns []timeMainRun `json:"main_runs"`
 }
 
 type timePush struct {
@@ -114,6 +119,12 @@ type timePush struct {
 	IntendedAt time.Time    `json:"intended_at"`
 	SentAt     *time.Time   `json:"sent_at"`
 	Build      *buildLaunch `json:"build,omitempty"`
+}
+
+type timeMainRun struct {
+	Commit     string      `json:"commit"`
+	IntendedAt time.Time   `json:"intended_at"`
+	Build      buildLaunch `json:"build"`
 }
 
 type buildLaunch struct {
@@ -130,6 +141,36 @@ type timeJob struct {
 	End        string  `json:"end" enum:"running|complete|lost"`
 }
 
+// namedByTheService says whether the launch's Job is one the build service names by its scheme:
+// named matches the scheme under the week's Job prefix, and prefix is that prefix. A create the
+// manager never answered names no Job; it is left out, and so is a Job named outside the scheme,
+// which leaves the record unread.
+func (job timeJob) namedByTheService(where string, named func(string) bool, prefix string, out *result) bool {
+	if job.Name == "" && job.ManagerUID != nil && *job.ManagerUID == "" && job.Run != "" {
+		return false
+	}
+	if !named(job.Name) || (job.Role == "plan") != planJobName.MatchString(job.Name) {
+		out.unread("%s names Job %q, which is not named as the build service names its Jobs, %s", where, job.Name, buildJobScheme(prefix))
+		return false
+	}
+	return true
+}
+
+// plan is the plan Job keyed as the audit log's create binds it: by name and manager UID, or by
+// name alone in a recording that names no manager UIDs.
+func (job timeJob) plan(where string, out *result) (dispatchBuildJob, bool) {
+	plan := dispatchBuildJob{Name: job.Name, Run: job.Name}
+	if job.ManagerUID != nil {
+		plan.ManagerUID = *job.ManagerUID
+		if plan.ManagerUID == "" {
+			out.unread("plan Job %s of %s has no confirmed manager UID", job.Name, where)
+			return plan, false
+		}
+		plan.Run += "/" + plan.ManagerUID
+	}
+	return plan, true
+}
+
 type timeResult struct {
 	Outcome    string     `json:"outcome"`
 	Reason     string     `json:"reason"`
@@ -142,19 +183,38 @@ func timeStagingOf(s buildStaging) timeStaging {
 	for _, p := range s.Pushes {
 		push := timePush{N: p.N, Ref: p.Ref, Reason: p.Reason, IntendedAt: p.IntendedAt, SentAt: p.SentAt}
 		if p.Build != nil {
-			push.Build = &buildLaunch{Jobs: make([]timeJob, 0, len(p.Build.Jobs))}
-			for _, job := range p.Build.Jobs {
-				uid := job.ManagerUID
-				push.Build.Jobs = append(push.Build.Jobs, timeJob{Name: job.Name, Run: job.Run, ManagerUID: &uid,
-					Role: job.Role, Part: job.Part, End: job.End})
-			}
-			if res := p.Build.Result; res != nil {
-				push.Build.Result = &timeResult{Outcome: res.Outcome, Reason: res.Reason, RecordedAt: res.RecordedAt}
-			}
+			launch := timeLaunchOf(*p.Build)
+			push.Build = &launch
 		}
 		out.Pushes = append(out.Pushes, push)
 	}
+	if s.MainRuns != nil {
+		out.MainRuns = make([]timeMainRun, 0, len(s.MainRuns))
+	}
+	for _, m := range s.MainRuns {
+		run := timeMainRun{Commit: m.Commit}
+		if m.IntendedAt != nil {
+			run.IntendedAt = *m.IntendedAt
+		}
+		if m.Build != nil {
+			run.Build = timeLaunchOf(*m.Build)
+		}
+		out.MainRuns = append(out.MainRuns, run)
+	}
 	return out
+}
+
+func timeLaunchOf(b buildService) buildLaunch {
+	launch := buildLaunch{Jobs: make([]timeJob, 0, len(b.Jobs))}
+	for _, job := range b.Jobs {
+		uid := job.ManagerUID
+		launch.Jobs = append(launch.Jobs, timeJob{Name: job.Name, Run: job.Run, ManagerUID: &uid,
+			Role: job.Role, Part: job.Part, End: job.End})
+	}
+	if res := b.Result; res != nil {
+		launch.Result = &timeResult{Outcome: res.Outcome, Reason: res.Reason, RecordedAt: res.RecordedAt}
+	}
+	return launch
 }
 
 func (r *buildTimeRecord) end() time.Time { return r.From.Add(time.Duration(r.Days) * 24 * time.Hour) }
@@ -188,6 +248,7 @@ func (p refPush) made(a repoActivity) bool {
 
 func collectBuildTime(ctx context.Context, c *apiClient, o options, r *buildTimeRecord) error {
 	from, _ := time.Parse(time.RFC3339, o.from)
+	r.ReadAt = c.clock.Now().UTC()
 	r.Repo, r.From, r.Days = o.repo, from.UTC(), o.days
 	r.Cluster, r.Project, r.Namespace, r.Principal, r.RefPrefix, r.JobPrefix = o.cluster, o.project, o.namespace, o.principal, o.refPrefix, o.jobPrefix
 	end := r.end()
@@ -275,6 +336,15 @@ func checkBuildTime(r *buildTimeRecord, _ options) result {
 		out.unread("the record names no week, repository, ref prefix or namespace: from %s, %d days, namespace %q", r.From.Format(time.RFC3339), r.Days, r.Namespace)
 		return out
 	}
+	// As writer, goal and verdict-time do: a window read before its end is not yet whole.
+	switch end := r.end(); {
+	case r.ReadAt.IsZero():
+		out.unread("the record holds no time at which its reading began, so it may have read the window before its end %s", end.Format(time.RFC3339))
+		return out
+	case r.ReadAt.Before(end):
+		out.unread("the reading began at %s, before the window's end %s", r.ReadAt.UTC().Format(time.RFC3339), end.Format(time.RFC3339))
+		return out
+	}
 	for _, read := range []struct {
 		missing bool
 		source  string
@@ -312,6 +382,11 @@ func checkBuildTime(r *buildTimeRecord, _ options) result {
 				names = append(names, job.Name)
 			}
 		}
+		for _, run := range s.MainRuns {
+			for _, job := range run.Build.Jobs {
+				names = append(names, job.Name)
+			}
+		}
 	}
 	prefix, ok := buildJobPrefix(r.JobPrefix, names, &out)
 	if !ok {
@@ -322,28 +397,30 @@ func checkBuildTime(r *buildTimeRecord, _ options) result {
 		for _, p := range s.Pushes {
 			at := p.pushedAt(githubAt)
 			for _, job := range p.Build.Jobs {
-				if job.Name == "" && job.ManagerUID != nil && *job.ManagerUID == "" && job.Run != "" {
+				if !job.namedByTheService(fmt.Sprintf("push %d of staging %s", p.N, s.ID), named, prefix, &out) ||
+					job.Role != "plan" || at.IsZero() || !at.Before(end) {
 					continue
 				}
-				if !named(job.Name) || (job.Role == "plan") != planJobName.MatchString(job.Name) {
-					out.unread("push %d of staging %s names Job %q, which is not named as the build service names its Jobs, %s", p.N, s.ID, job.Name, buildJobScheme(prefix))
+				plan, ok := job.plan("staging "+s.ID, &out)
+				if !ok {
 					continue
-				}
-				if job.Role != "plan" || at.IsZero() || !at.Before(end) {
-					continue
-				}
-				plan := dispatchBuildJob{Name: job.Name, Run: job.Name}
-				if job.ManagerUID != nil {
-					plan.ManagerUID = *job.ManagerUID
-					if plan.ManagerUID == "" {
-						out.unread("plan Job %s of staging %s has no confirmed manager UID", job.Name, s.ID)
-						continue
-					}
-					plan.Run += "/" + plan.ManagerUID
 				}
 				plans = append(plans, plan)
 				if within(at, r.From, end) {
 					inWeek, planned[s.ID] = append(inWeek, plan), true
+				}
+			}
+		}
+		// advanceMainBuild's runs of main are launches under Dispatch's principal, and no group
+		// run: their plan Jobs bind the audit log's creates and time nothing.
+		for _, run := range s.MainRuns {
+			where := fmt.Sprintf("the run of main at %s of staging %s", run.Commit, s.ID)
+			for _, job := range run.Build.Jobs {
+				if !job.namedByTheService(where, named, prefix, &out) || job.Role != "plan" {
+					continue
+				}
+				if plan, ok := job.plan(where, &out); ok {
+					plans = append(plans, plan)
 				}
 			}
 		}

@@ -585,7 +585,9 @@ func checkWindowRun(out *result, p windowPush, r windowRun, at windowJournalPush
 		switch {
 		case steps > 1:
 			out.unread("run %d's attempt-1 job %q repeats the configured %q step", id, ci.Name, buildStep)
-		case steps == 0 && (ci.Steps != nil || r.BazelBEP != nil):
+		// A job cancelled, or whose runner died, before the step started lists the other steps
+		// and not that one: such a run needs the step only when a verdict rests on it.
+		case steps == 0 && (r.BazelBEP != nil || ci.Steps != nil && (evidence || !windowLossShown(*ci, buildStep))):
 			out.unread("run %d's attempt-1 job %q does not record the configured %q step", id, ci.Name, buildStep)
 		}
 	}

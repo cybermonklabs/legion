@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -45,11 +47,6 @@ func openMessageRecipientStore(t *testing.T) (*Store, *Pool) {
 }
 
 const hiddenReaders = `"conversation:project:RECPRIV","conversation:session:recipient-hidden",`
-
-func requireRecipientMessage(t *testing.T, database *Store, id, want string) {
-	t.Helper()
-	requireRowSecurityFields(t, database.Pool.QueryRow(t.Context(), `select to_jsonb(t) from messages t where id = $1::uuid`, id), want)
-}
 
 func requireRecipientReads(t *testing.T, request *Pool, viewer Viewer, table, id string, want bool) {
 	t.Helper()

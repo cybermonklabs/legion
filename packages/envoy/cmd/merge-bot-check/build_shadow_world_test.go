@@ -670,13 +670,19 @@ func (w *shadowWorld) serve(t *testing.T) *shadowServed {
 		}
 	}
 	generation := int64(1000)
+	// Each complete plan Job stores the planner's plan.json, whose dropped targets the check reads
+	// (checkCoverage): the world's plans drop none.
+	plan := []byte(`{"targets_sha256":"` + strings.Repeat("0", 64) + `","dropped":[]}`)
 	serveJobs := func(jobs []buildJob, commit, base string) {
 		for i := range jobs {
-			part, ok := w.parts[jobs[i].Name]
-			if !ok {
+			var files map[string][]byte
+			if part, ok := w.parts[jobs[i].Name]; ok {
+				files = shadowObjects(t, part, commit, base)
+			} else if jobs[i].Role == "plan" && jobs[i].End == "complete" {
+				files = map[string][]byte{"plan.json": plan}
+			} else {
 				continue
 			}
-			files := shadowObjects(t, part, commit, base)
 			jobs[i].Objects = []buildObject{}
 			for _, name := range slices.Sorted(maps.Keys(files)) {
 				generation++

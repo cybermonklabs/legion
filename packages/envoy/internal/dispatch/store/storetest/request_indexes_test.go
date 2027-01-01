@@ -20,6 +20,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -377,7 +378,7 @@ func TestTheIndexCheckJudgesNoStatementOfTheOwner(t *testing.T) {
 	request := Request(t, Open(t))
 	controls := controlStatements(t)
 	ctx, sent := WithOwnRequestStatements(requestContext(t.Context()))
-	const rule store.OwnerRule = "a rule of this test"
+	const rule ownerrule.Rule = "a rule of this test"
 	tx, err := request.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)

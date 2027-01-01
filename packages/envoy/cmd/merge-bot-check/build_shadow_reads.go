@@ -302,7 +302,7 @@ func readFailedTargets(ctx context.Context, cmd commandRunner, root string, buil
 		if i < 0 {
 			continue
 		}
-		b, err := fetchJobObject(ctx, cmd, root, job, job.Objects[i])
+		b, err := fetchJobObject(ctx, cmd, root, "part "+job.Name, job, job.Objects[i])
 		if err != nil {
 			return read, err
 		}
@@ -360,7 +360,7 @@ func (c *apiClient) readShadowPush(ctx context.Context, cmd commandRunner, o opt
 }
 
 func readShadowParts(ctx context.Context, cmd commandRunner, o options, s shadowStaging, p buildPush, read *shadowPushRead) error {
-	if err := readBuildEvidence(ctx, cmd, o, s.StartedAt, p.Build, evidenceReads{exitAndBase: true, testXML: true, keepGoing: true}, read.Evidence); err != nil {
+	if err := readBuildEvidence(ctx, cmd, o, s.StartedAt, p.Build, evidenceReads{exitAndBase: true, testXML: true, keepGoing: true, plan: true}, read.Evidence); err != nil {
 		return err
 	}
 	var err error

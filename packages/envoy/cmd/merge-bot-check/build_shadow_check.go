@@ -399,7 +399,10 @@ func checkShadowPush(out *result, r *buildShadowRecord, s shadowStaging, p build
 		if len(p.Named) == 0 {
 			checkSizeFilters(out, what, attempted(g.Evidence.Parts))
 			if wholeBEPs(p.Build, g.Evidence.Parts) && j.queries.usable(out, s.SHA, g.Query, g.QueryRun, g.QueryError) {
-				checkCoverage(out, what, g.Query, attempted(g.Evidence.Parts))
+				var suites result
+				checkSuiteLabels(&suites, g.Query)
+				underRun(out, what, suites)
+				checkCoverage(out, what, g.Query, attempted(g.Evidence.Parts), g.Evidence.Plan)
 			}
 		}
 		j.checkCaches(out, what, g.Evidence.Parts)
@@ -430,7 +433,8 @@ func checkShadowPush(out *result, r *buildShadowRecord, s shadowStaging, p build
 	queried := j.queries.usable(out, s.SHA, g.Query, g.QueryRun, g.QueryError)
 	whole := !slices.ContainsFunc(g.Evidence.Parts, func(part buildPartRead) bool { return !bepWhole(part) })
 	if queried && whole && len(p.Named) == 0 {
-		checkCoverage(out, what, g.Query, attempted(g.Evidence.Parts))
+		checkSuiteLabels(&sub, g.Query)
+		checkCoverage(out, what, g.Query, attempted(g.Evidence.Parts), g.Evidence.Plan)
 	}
 	checkRunEnd(out, what, p.Build, g.Evidence.Parts)
 	j.checkCaches(out, what, g.Evidence.Parts)

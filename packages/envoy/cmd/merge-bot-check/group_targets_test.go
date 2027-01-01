@@ -1,6 +1,9 @@
 package main
 
-import "testing"
+import (
+	"slices"
+	"testing"
+)
 
 func TestGroupTargetsReplayRejectsEvidenceFiles(t *testing.T) {
 	t.Parallel()
@@ -17,6 +20,21 @@ func TestGroupTargetsFromFile(t *testing.T) {
 	several := severalLines{
 		"report-names-no-member": {3, "the report that names no member also leaves each of the two members without a report"},
 		"member-at-another-head": {2, "the report that names #102 at another head leaves #102 at its staging head without a report"},
+	}
+	// suiteNamesManualTest adds a test_suite that names the manual test //e:e_test. The planner asks
+	// for it (mergebot/build_command/common.sh), so it is a planned test that the bot reaches and
+	// reports (buildTargetBatch, mergebot/build_target_reports.go); the run tested it as //a:a_test.
+	suiteNamesManualTest := func(r map[string]any) {
+		recordAppend(r, map[string]any{"label": "//e:suite", "class": "test_suite", "tags": []any{}, "tests": []any{"//e:e_test"}}, "query")
+		recordAppend(r, map[string]any{"label": "//e:e_test", "class": "go_test", "tags": []any{"manual"}, "size": "medium"}, "query")
+		stackSet(r, 7, "query_run", "targets")
+		for _, path := range [][]any{{"group", "parts", 0, "bep", "tests"}, {"group", "parts", 0, "test_xml"}} {
+			stackSet(r, stackValue(r, append(path, "//a:a_test")...), append(slices.Clone(path), "//e:e_test")...)
+		}
+		recordAppend(r, "//e:e_test", "batches", 0, "selection", "reached")
+		e := recordCopy(r, report(0)...)
+		e["target"] = "//e:e_test"
+		recordAppend(r, e, "batches", 0, "reports")
 	}
 	for _, tc := range []struct {
 		name  string
@@ -60,7 +78,17 @@ func TestGroupTargetsFromFile(t *testing.T) {
 			"part mbb-01a2a77e-1-k3x9q2-p2's BEP and test.xml files were not read whole"},
 		{"reports-unread", func(r map[string]any) { stackSet(r, nil, "batches") }, 3, "the target reports at the staging commit"},
 		{"no-reports", func(r map[string]any) { stackSet(r, []any{}, "batches") }, 3, "Dispatch holds no target reports at the staging commit"},
-		{"no-query-list", func(r map[string]any) { stackSet(r, nil, "query") }, 3, "no list of the test targets of //... at the staging commit was given"},
+		{"no-query-list", func(r map[string]any) { stackSet(r, nil, "query") }, 3, "no list of //... at the staging commit was given (--query-file)"},
+		// A test that a suite names is a planned test, manual or not.
+		{"suite-names-a-manual-test-the-run-reports", suiteNamesManualTest, 0, "5 test targets of //..., 5 reports at " + sha("5a5a")},
+		{"suite-named-test-outside-the-reached-set", func(r map[string]any) {
+			suiteNamesManualTest(r)
+			stackDrop(r, 4, "batches", 0, "selection", "reached")
+		}, 1, "the selection report's reached set (4 targets) differs from the check's list of the test targets of //... (5 targets)"},
+		{"suite-names-a-label-outside-the-list", func(r map[string]any) {
+			recordAppend(r, map[string]any{"label": "//e:suite", "class": "test_suite", "tags": []any{}, "tests": []any{"//y:gone_test"}}, "query")
+			stackSet(r, 6, "query_run", "targets")
+		}, 3, "test suite //e:suite names //y:gone_test, which the list of //... does not hold"},
 		{"manual-test-without-report-passes", func(r map[string]any) {
 			recordAppend(r, map[string]any{"label": "//e:e_test", "class": "go_test", "tags": []any{"manual"}}, "query")
 			recordAppend(r, map[string]any{"label": "//a:lib_vet", "class": "nogo_test_findings", "tags": []any{"manual"}}, "query")

@@ -242,7 +242,10 @@
           "exit": 0
         }
       }
-    ]
+    ],
+    "plan": {
+      "dropped": []
+    }
   },
   "base_files": {
     "go.mod": "af1d4f292cfb12cf38252aac8094c68d1900a82468abcedf7fa7c36b1b11a1d8",
@@ -561,7 +564,10 @@
             "exit": 0
           }
         }
-      ]
+      ],
+      "plan": {
+        "dropped": []
+      }
     }
   ],
   "actions_runs": [],

@@ -341,17 +341,13 @@ func TestStagingReplayRejectsUnsupportedOrInvalidSelectors(t *testing.T) {
 }
 
 func firstStagingStep(name string) runStep {
-	return runStep{Name: name, Status: "completed", Conclusion: new("success"), Number: 1}
+	return runStep{Name: name, Status: "completed", Conclusion: new("success")}
 }
 
 // ranStagingSteps is the step list GitHub records for a job that ran one step of its own: the
 // runner's opening and closing steps around it.
 func ranStagingSteps(name string) []runStep {
-	steps := []runStep{firstStagingStep("Set up job"), firstStagingStep(name), firstStagingStep("Complete job")}
-	for i := range steps {
-		steps[i].Number = i + 1
-	}
-	return steps
+	return []runStep{firstStagingStep("Set up job"), firstStagingStep(name), firstStagingStep("Complete job")}
 }
 
 func TestStagingSplitCacheCoversEachLeg(t *testing.T) {

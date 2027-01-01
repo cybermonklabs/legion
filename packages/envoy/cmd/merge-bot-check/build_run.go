@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -290,6 +291,19 @@ type buildEvidence struct {
 	Build      *buildService      `json:"build,omitempty"`
 	Audit      []buildAuditCreate `json:"audit,omitzero" strict:"optional"`
 	Parts      []buildPartRead    `json:"parts,omitzero" strict:"optional"`
+	// Plan is what the run's plan Job left out of //..., read by build-run.
+	Plan *buildPlanRead `json:"plan,omitempty"`
+}
+
+// buildPlanRead is the part of a plan Job's plan.json that names each target of //... the planner
+// left out and why (mergebot/build_command/common.sh and plan.sh).
+type buildPlanRead struct {
+	Dropped []buildDropped `json:"dropped"`
+}
+
+type buildDropped struct {
+	Label  string `json:"label"`
+	Reason string `json:"reason" enum:"manual|incompatible|test_suite"`
 }
 
 type bepRead struct {
@@ -305,6 +319,12 @@ type bepRead struct {
 	Exit        *int               `json:"exit,omitempty"`
 	// Empty marks a bep.json of 0 bytes, which a part that ran no Bazel stores.
 	Empty bool `json:"empty,omitempty"`
+	// BaseMetadata says the stream names its base as --build_metadata=BASE_SHA alone. The planner
+	// (mergebot/build_command/common.sh) names it so where the repository has no
+	// bazel/stage-change-base.py, and then stages no base file.
+	BaseMetadata bool `json:"base_metadata,omitempty"`
+	// The forms in which the stream named its base.
+	baseAsMetadata, baseAsOption bool
 }
 
 type bepTest struct {
@@ -326,11 +346,82 @@ type queryTarget struct {
 	Label string   `json:"label"`
 	Class string   `json:"class"`
 	Tags  []string `json:"tags"`
+	// Size is a test's size, which a test_suite's tag filter matches as a tag.
+	Size string `json:"size,omitempty"`
+	// Tests are the labels that a test_suite's tests attribute names.
+	Tests []string `json:"tests,omitempty"`
 }
 
 func (t queryTarget) test() bool { return strings.HasSuffix(t.Class, "_test") }
 
 func (t queryTarget) manual() bool { return slices.Contains(t.Tags, "manual") }
+
+func (t queryTarget) suite() bool { return t.Class == "test_suite" }
+
+// suiteTests gives what bazel query's tests() gives for the test_suites that the planner's query
+// names (mergebot/build_command/common.sh): for each test_suite of //... that is not tagged
+// manual, the tests its tests attribute names, manual ones included, through nested suites,
+// with each suite's own tag filter applied (Bazel's TestsFunction). A suite that names no test
+// stands for its package's tests that are not tagged manual, which //... asks for already. Each
+// test maps to the first top suite that reaches it; a label the list of //... does not hold maps
+// to "", with the suite that names it in missing.
+func suiteTests(query []queryTarget) (tests map[string]string, missing map[string]string) {
+	byLabel := map[string]queryTarget{}
+	for _, t := range query {
+		byLabel[t.Label] = t
+	}
+	tests, missing = map[string]string{}, map[string]string{}
+	for _, top := range query {
+		if !top.suite() || top.manual() {
+			continue
+		}
+		visited := map[string]bool{}
+		var visit func(suite queryTarget)
+		visit = func(suite queryTarget) {
+			if visited[suite.Label] {
+				return
+			}
+			visited[suite.Label] = true
+			for _, label := range suite.Tests {
+				t, ok := byLabel[label]
+				switch {
+				case !ok:
+					if _, seen := missing[label]; !seen {
+						missing[label] = suite.Label
+					}
+				case t.suite():
+					visit(t)
+				case t.test() && suite.admits(t):
+					if _, seen := tests[label]; !seen {
+						tests[label] = top.Label
+					}
+				}
+			}
+		}
+		visit(top)
+	}
+	return tests, missing
+}
+
+// admits is a test_suite's tag filter: a test passes when it holds every positive tag and no
+// negative one, its size counting as a tag; the tag manual is no filter.
+func (t queryTarget) admits(test queryTarget) bool {
+	tags := append(slices.Clone(test.Tags), cmp.Or(test.Size, "medium"))
+	for _, tag := range t.Tags {
+		switch {
+		case tag == "manual":
+		case strings.HasPrefix(tag, "-"):
+			if slices.Contains(tags, tag[1:]) {
+				return false
+			}
+		default:
+			if !slices.Contains(tags, strings.TrimPrefix(tag, "+")) {
+				return false
+			}
+		}
+	}
+	return true
+}
 
 type queryRun struct {
 	Commit  string `json:"commit"`
@@ -424,7 +515,7 @@ func (c *apiClient) readBuildRun(ctx context.Context, repo string, id buildRunID
 }
 
 type evidenceReads struct {
-	audit, exitAndBase, testXML, keepGoing bool
+	audit, exitAndBase, testXML, keepGoing, plan bool
 }
 
 func readBuildEvidence(ctx context.Context, cmd commandRunner, o options, since time.Time, build *buildService, reads evidenceReads, e *buildEvidence) error {
@@ -456,6 +547,24 @@ func readBuildEvidence(ctx context.Context, cmd commandRunner, o options, since 
 			errs = append(errs, err)
 		}
 	}
+	plans := 0
+	for _, job := range build.Jobs {
+		if !reads.plan || job.Role != "plan" || job.End != "complete" {
+			continue
+		}
+		var err error
+		if plans++; plans > 1 {
+			err = fmt.Errorf("the run lists more than one complete plan Job, %s among them", job.Name)
+		} else {
+			e.Plan, err = readPlan(ctx, cmd, o.objects, job)
+		}
+		if err != nil && !reads.keepGoing {
+			return err
+		}
+		if err != nil {
+			errs = append(errs, err)
+		}
+	}
 	return errors.Join(errs...)
 }
 
@@ -468,33 +577,65 @@ func objectURL(root, job string, object buildObject) string {
 }
 
 // fetchJobObject reads an object at its generation and checks its size and digest. An object of 0
-// bytes is an object: a part that ran no Bazel stores a bep.json of 0 bytes.
-func fetchJobObject(ctx context.Context, cmd commandRunner, root string, job buildJob, o buildObject) ([]byte, error) {
+// bytes is an object: a part that ran no Bazel stores a bep.json of 0 bytes. who names the Job in
+// an error, as part <name> or plan <name>.
+func fetchJobObject(ctx context.Context, cmd commandRunner, root, who string, job buildJob, o buildObject) ([]byte, error) {
 	if o.Generation <= 0 || o.Size < 0 || len(o.SHA256) != sha256.Size*2 {
-		return nil, fmt.Errorf("part %s's object %s has no valid generation, size or digest", job.Name, o.Name)
+		return nil, fmt.Errorf("%s's object %s has no valid generation, size or digest", who, o.Name)
 	}
 	at := objectURL(root, job.Run, o)
 	b, err := cmd(ctx, "gcloud", "storage", "cat", at)
 	if err != nil {
-		return nil, fmt.Errorf("part %s's object %s at %s was not read: %w", job.Name, o.Name, at, err)
+		return nil, fmt.Errorf("%s's object %s at %s was not read: %w", who, o.Name, at, err)
 	}
 	sum := sha256.Sum256(b)
 	read := objectRead{Name: o.Name, Generation: o.Generation, Size: int64(len(b)), SHA256: hex.EncodeToString(sum[:]), Present: true}
 	if g := readObject("objects", o, read); len(g) != 0 {
-		return nil, buildReadError(g.from("part " + job.Name))
+		return nil, buildReadError(g.from(who))
 	}
 	return b, nil
 }
 
-func readPart(ctx context.Context, cmd commandRunner, root string, job buildJob, reads evidenceReads, read *buildPartRead) error {
+// jobObjects checks a Job's journal run key and object list, and gives a fetch of one of its
+// objects that checks the bytes against the journal's generation, size and digest.
+func jobObjects(ctx context.Context, cmd commandRunner, root, who string, job buildJob) (map[string]buildObject, func(buildObject) ([]byte, error), error) {
 	if job.Run == "" || strings.ContainsAny(job.Run, "/#*?[]\\") || job.Run == "." || job.Run == ".." {
-		return fmt.Errorf("part %s has no valid journal run key", job.Name)
+		return nil, nil, fmt.Errorf("%s has no valid journal run key", who)
 	}
 	objects, duplicates := uniqueBy("objects", job.Objects, func(o buildObject) string { return o.Name })
 	if len(duplicates) != 0 {
-		return buildReadError(duplicates.from("part " + job.Name))
+		return nil, nil, buildReadError(duplicates.from(who))
 	}
-	fetch := func(o buildObject) ([]byte, error) { return fetchJobObject(ctx, cmd, root, job, o) }
+	fetch := func(o buildObject) ([]byte, error) { return fetchJobObject(ctx, cmd, root, who, job, o) }
+	return objects, fetch, nil
+}
+
+func readPlan(ctx context.Context, cmd commandRunner, root string, job buildJob) (*buildPlanRead, error) {
+	who := "plan " + job.Name
+	objects, fetch, err := jobObjects(ctx, cmd, root, who, job)
+	if err != nil {
+		return nil, err
+	}
+	o, ok := objects["plan.json"]
+	if !ok {
+		return nil, fmt.Errorf("%s lists no object plan.json", who)
+	}
+	b, err := fetch(o)
+	if err != nil {
+		return nil, err
+	}
+	plan, g := decodeStrict[buildPlanRead](who+" plan.json", b, false)
+	if len(g) != 0 {
+		return nil, buildReadError(g)
+	}
+	return &plan, nil
+}
+
+func readPart(ctx context.Context, cmd commandRunner, root string, job buildJob, reads evidenceReads, read *buildPartRead) error {
+	objects, fetch, err := jobObjects(ctx, cmd, root, "part "+job.Name, job)
+	if err != nil {
+		return err
+	}
 	var bepBytes []byte
 	names := []string{runner.BazelBEPFile}
 	if reads.exitAndBase {
@@ -658,6 +799,7 @@ func readQueryFile(name string) ([]queryTarget, error) {
 				RuleClass string `json:"ruleClass"`
 				Attribute []struct {
 					Name            string   `json:"name"`
+					StringValue     string   `json:"stringValue"`
 					StringListValue []string `json:"stringListValue"`
 				} `json:"attribute"`
 			} `json:"rule"`
@@ -670,8 +812,15 @@ func readQueryFile(name string) ([]queryTarget, error) {
 		}
 		t := queryTarget{Label: strings.TrimPrefix(target.Rule.Name, "@@"), Class: target.Rule.RuleClass, Tags: []string{}}
 		for _, a := range target.Rule.Attribute {
-			if a.Name == "tags" {
+			switch a.Name {
+			case "tags":
 				t.Tags = append(t.Tags, a.StringListValue...)
+			case "size":
+				t.Size = a.StringValue
+			case "tests":
+				for _, label := range a.StringListValue {
+					t.Tests = append(t.Tests, strings.TrimPrefix(label, "@@"))
+				}
 			}
 		}
 		targets = append(targets, t)
@@ -741,7 +890,7 @@ func collectBuildRun(ctx context.Context, c *apiClient, o options, r *buildRunRe
 		return fmt.Errorf("push %d of staging %s carries no build-service run", id.N, id.Staging)
 	}
 	r.Group = &buildEvidence{}
-	if err := readBuildEvidence(ctx, cmd, o, r.Staging.StartedAt, r.Push.Build, evidenceReads{audit: true, exitAndBase: true}, r.Group); err != nil {
+	if err := readBuildEvidence(ctx, cmd, o, r.Staging.StartedAt, r.Push.Build, evidenceReads{audit: true, exitAndBase: true, plan: true}, r.Group); err != nil {
 		return err
 	}
 	if r.BaseFiles, err = hashBaseFiles(ctx, cmd, r.Staging.BaseSHA, r.Group.Parts); err != nil {
@@ -764,7 +913,7 @@ func collectBuildRun(ctx context.Context, c *apiClient, o options, r *buildRunRe
 			continue
 		}
 		e := buildEvidence{Commit: run.Commit, IntendedAt: run.IntendedAt, Build: run.Build}
-		err := readBuildEvidence(ctx, cmd, o, r.Staging.StartedAt, run.Build, evidenceReads{audit: true, exitAndBase: true}, &e)
+		err := readBuildEvidence(ctx, cmd, o, r.Staging.StartedAt, run.Build, evidenceReads{audit: true, exitAndBase: true, plan: true}, &e)
 		r.MainRuns = append(r.MainRuns, e)
 		if err != nil {
 			return err
@@ -847,7 +996,8 @@ func checkBuildRun(r *buildRunRecord, _ options) result {
 	listed := checkQueryList(&out, r.QueryRun, r.Query, r.Staging.SHA, "no list of //... at its commit was given (--query-file)")
 	if listed {
 		checkSizeFilters(&out, "the run", r.Group.Parts)
-		checkCoverage(&out, "the run", r.Query, r.Group.Parts)
+		checkSuiteLabels(&out, r.Query)
+		checkCoverage(&out, "the run", r.Query, r.Group.Parts, r.Group.Plan)
 	}
 	checkCachePair(&out, r.Cache)
 	checkRunEnd(&out, "the run", build, r.Group.Parts)
@@ -1005,7 +1155,8 @@ func checkTested(out *result, r *buildRunRecord) {
 				out.fail("part %s's BEP names base %q, not the staging's base %s", part.Job, part.BEP.Base, s.BaseSHA)
 			}
 		}
-		if len(part.BaseFiles) == 0 {
+		// A part whose BEP names the base as build metadata alone stages no base file (common.sh).
+		if len(part.BaseFiles) == 0 && !part.BEP.BaseMetadata {
 			out.unread("part %s records no staged base file", part.Job)
 			continue
 		}
@@ -1039,7 +1190,23 @@ func checkSizeFilters(out *result, what string, parts []buildPartRead) {
 	}
 }
 
-func checkCoverage(out *result, what string, query []queryTarget, parts []buildPartRead) {
+// checkSuiteLabels answers UNKNOWN for each label that a test_suite names and the list of //...
+// does not hold, since the check cannot say what the planner asks for there. It gives the tests
+// that test_suites name, each with the suite that names it.
+func checkSuiteLabels(out *result, query []queryTarget) map[string]string {
+	named, missing := suiteTests(query)
+	for _, label := range slices.Sorted(maps.Keys(missing)) {
+		out.unread("test suite %s names %s, which the list of //... does not hold", missing[label], label)
+	}
+	return named
+}
+
+// checkCoverage compares what the run built and tested with what the planner asks for
+// (mergebot/build_command/common.sh): each target of //... not tagged manual, less the
+// test_suite rules, with the tests that a test_suite names, manual ones included. A target
+// that is no test and that the run's plan dropped as incompatible fits no runner. A test that
+// the plan dropped so still fails: checkPlan (mergebot/build_result.go) refuses such a plan.
+func checkCoverage(out *result, what string, query []queryTarget, parts []buildPartRead, plan *buildPlanRead) {
 	if len(parts) == 0 {
 		out.unread("%s holds no part result", what)
 		return
@@ -1057,14 +1224,25 @@ func checkCoverage(out *result, what string, query []queryTarget, parts []buildP
 			tested[label] = tested[label] || test.Status != ""
 		}
 	}
-	for _, target := range query {
-		if target.manual() {
-			continue
+	incompatible := map[string]bool{}
+	if plan != nil {
+		for _, d := range plan.Dropped {
+			incompatible[d.Label] = incompatible[d.Label] || d.Reason == "incompatible"
 		}
+	}
+	named, _ := suiteTests(query)
+	for _, target := range query {
+		suite, byName := named[target.Label]
 		switch {
-		case target.test() && !tested[target.Label]:
+		case target.suite():
+		case target.test() && !tested[target.Label] && !target.manual():
 			out.fail("%s: no part tested %s, a test of //...", what, target.Label)
-		case !target.test() && !built[target.Label]:
+		case target.test() && !tested[target.Label] && byName:
+			out.fail("%s: no part tested %s, a test that test suite %s names", what, target.Label, suite)
+		case target.test() || target.manual() || built[target.Label] || incompatible[target.Label]:
+		case plan == nil:
+			out.unread("%s: no part built %s, a target of //..., and the plan's dropped targets were not read", what, target.Label)
+		default:
 			out.fail("%s: no part built %s, a target of //...", what, target.Label)
 		}
 	}
@@ -1225,7 +1403,7 @@ func checkMainRun(out *result, r *buildRunRecord, listed bool) {
 		out.unread("%s: its tree %q is not the staging's tree %s, so the list of //... is not its", what, r.Landed.Tree, r.Staging.Tree)
 	default:
 		checkSizeFilters(out, what, run.Parts)
-		checkCoverage(out, what, r.Query, run.Parts)
+		checkCoverage(out, what, r.Query, run.Parts, run.Plan)
 	}
 	checkRunEnd(out, what, run.Build, run.Parts)
 }
@@ -1318,10 +1496,12 @@ func (bep *bepRead) commandLine(line *runner.BazelCommandLine) error {
 					bep.SizeFilters = append(bep.SizeFilters, option.Value)
 				}
 			case "repo_env":
-				// The bot reads a run's comparison base from this option
-				// (mergebotgithub's ownCIBaseSHAOption); the check reads the same one.
+				// The bot reads a run's comparison base from this option and from the build
+				// metadata BASE_SHA (mergebot/build_result.go); the check reads the same two.
 				if base, ok := strings.CutPrefix(option.Value, "LEGION_BASE_SHA="); ok {
-					bep.Base = base
+					if err := bep.nameBase(base, false); err != nil {
+						return err
+					}
 				}
 			case "remote_cache":
 				endpoint, err := recordedCacheEndpoint(option.Value)
@@ -1355,6 +1535,21 @@ type bepAttemptEvent struct {
 
 var bepFailedStatuses = []string{"TIMEOUT", "REMOTE_FAILURE", "FLAKY", "FAILED"}
 
+// nameBase takes a base the stream names. As the bot's reader does, it takes build metadata only
+// when it names a base, and it refuses a stream that names two.
+func (bep *bepRead) nameBase(base string, metadata bool) error {
+	if metadata && base == "" {
+		return nil
+	}
+	if bep.Base != "" && bep.Base != base {
+		return fmt.Errorf("the BEP names two bases, %s and %s", bep.Base, base)
+	}
+	bep.Base = base
+	bep.baseAsMetadata = bep.baseAsMetadata || metadata
+	bep.baseAsOption = bep.baseAsOption || !metadata
+	return nil
+}
+
 func readBEP(r io.Reader) (bepRead, error) {
 	bep := bepRead{Options: map[string]string{}, Built: []string{}, Failed: map[string]string{}, Tests: map[string]bepTest{}}
 	built := map[string]bool{}
@@ -1369,6 +1564,9 @@ func readBEP(r io.Reader) (bepRead, error) {
 	run, err := runner.ScanBazelBEP[bepEvent](r, func(e *bepEvent) error {
 		if e.BuildMetadata != nil {
 			bep.Commit = e.BuildMetadata.Metadata["COMMIT_SHA"]
+			if err := bep.nameBase(e.BuildMetadata.Metadata["BASE_SHA"], true); err != nil {
+				return err
+			}
 		}
 		if err := bep.commandLine(e.CommandLine); err != nil {
 			return err
@@ -1430,6 +1628,7 @@ func readBEP(r io.Reader) (bepRead, error) {
 	if run.Complete {
 		bep.Exit = &run.ExitCode
 	}
+	bep.BaseMetadata = bep.baseAsMetadata && !bep.baseAsOption
 	return bep, nil
 }
 

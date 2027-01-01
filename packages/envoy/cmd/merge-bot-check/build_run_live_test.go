@@ -54,8 +54,14 @@ func bepLinesWith(t *testing.T, bep *bepRead, shape bepShape) []byte {
 		started["workspaceDirectory"] = shape.workspace
 	}
 	lines = append(lines, map[string]any{"id": map[string]any{"started": map[string]any{}}, "started": started})
-	add(fmt.Sprintf(`{"id":{"buildMetadata":{}},"buildMetadata":{"metadata":{"COMMIT_SHA":%q}}}`, bep.Commit))
-	options := []string{fmt.Sprintf(`{"optionName":"repo_env","optionValue":"LEGION_BASE_SHA=%s"}`, bep.Base)}
+	metadata := map[string]any{"COMMIT_SHA": bep.Commit}
+	var options []string
+	if bep.BaseMetadata {
+		metadata["BASE_SHA"] = bep.Base
+	} else {
+		options = append(options, fmt.Sprintf(`{"optionName":"repo_env","optionValue":"LEGION_BASE_SHA=%s"}`, bep.Base))
+	}
+	lines = append(lines, map[string]any{"id": map[string]any{"buildMetadata": map[string]any{}}, "buildMetadata": map[string]any{"metadata": metadata}})
 	for name, value := range bep.Options {
 		options = append(options, fmt.Sprintf(`{"optionName":%q,"optionValue":%q}`, name, value))
 	}
@@ -214,6 +220,27 @@ func (s *stubRunner) addParts(t *testing.T, build *buildService, parts []buildPa
 	}
 }
 
+// addPlan serves the plan.json of the run's plan Job, holding the plan's dropped targets.
+func (s *stubRunner) addPlan(t *testing.T, build *buildService, plan *buildPlanRead) {
+	t.Helper()
+	i := slices.IndexFunc(build.Jobs, func(j buildJob) bool { return j.Role == "plan" })
+	if i < 0 || plan == nil {
+		t.Fatalf("the run lists no plan Job or the fixture holds no plan")
+	}
+	job := build.Jobs[i]
+	b, err := json.Marshal(map[string]any{"targets_sha256": strings.Repeat("0", 64), "dropped": plan.Dropped})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, o := range job.Objects {
+		if o.Name == "plan.json" {
+			job.Objects[i].Size = int64(len(b))
+			job.Objects[i].SHA256 = fmt.Sprintf("%x", sha256.Sum256(b))
+			s.objects[objectURL(stubObjects, job.Run, o)] = b
+		}
+	}
+}
+
 func auditEntries(rows ...[]buildAuditCreate) []map[string]any {
 	entries := []map[string]any{}
 	for _, list := range rows {
@@ -236,9 +263,15 @@ func writeQueryFile(t *testing.T, dir string, query []queryTarget) string {
 	t.Helper()
 	var lines []string
 	for _, target := range query {
+		attributes := []any{map[string]any{"name": "tags", "type": "STRING_LIST", "stringListValue": target.Tags}}
+		if target.Size != "" {
+			attributes = append(attributes, map[string]any{"name": "size", "type": "STRING", "stringValue": target.Size})
+		}
+		if target.Tests != nil {
+			attributes = append(attributes, map[string]any{"name": "tests", "type": "LABEL_LIST", "stringListValue": target.Tests})
+		}
 		b, err := json.Marshal(map[string]any{"type": "RULE", "rule": map[string]any{
-			"name": target.Label, "ruleClass": target.Class,
-			"attribute": []any{map[string]any{"name": "tags", "type": "STRING_LIST", "stringListValue": target.Tags}},
+			"name": target.Label, "ruleClass": target.Class, "attribute": attributes,
 		}})
 		if err != nil {
 			t.Fatal(err)
@@ -306,6 +339,8 @@ func TestBuildRunCollectsLiveEvidence(t *testing.T) {
 	stub := &stubRunner{objects: map[string][]byte{}, audit: auditEntries(fixture.Group.Audit, fixture.MainRuns[0].Audit)}
 	stub.addParts(t, fixture.Push.Build, fixture.Group.Parts, staging.SHA, staging.BaseSHA)
 	stub.addParts(t, fixture.MainRuns[0].Build, fixture.MainRuns[0].Parts, fixture.Landed.Commit, staging.BaseSHA)
+	stub.addPlan(t, fixture.Push.Build, fixture.Group.Plan)
+	stub.addPlan(t, fixture.MainRuns[0].Build, fixture.MainRuns[0].Plan)
 	var branches []string
 	server := buildRunServer(t, staging, func(w http.ResponseWriter, r *http.Request) bool {
 		switch r.URL.Path {
@@ -382,6 +417,7 @@ func TestBuildRunLiveReadFailuresAreUnknown(t *testing.T) {
 		t.Run(failOn, func(t *testing.T) {
 			stub := &stubRunner{objects: map[string][]byte{}, audit: auditEntries(fixture.Group.Audit), failOn: failOn}
 			stub.addParts(t, fixture.Push.Build, fixture.Group.Parts, staging.SHA, staging.BaseSHA)
+			stub.addPlan(t, fixture.Push.Build, fixture.Group.Plan)
 			server := buildRunServer(t, staging, nil)
 			defer server.Close()
 			o := options{repo: "acme/widgets", refPrefix: "checks/staged-build/", buildRun: fixture.Run, principal: fixture.Principal, objects: stubObjects, namespace: "builds-ns", command: stub.run}
@@ -431,6 +467,7 @@ func TestBuildRunStalledCommandIsUnknown(t *testing.T) {
 		t.Run(stall, func(t *testing.T) {
 			stub := &stubRunner{objects: map[string][]byte{}, audit: auditEntries(fixture.Group.Audit), stall: stall}
 			stub.addParts(t, fixture.Push.Build, fixture.Group.Parts, staging.SHA, staging.BaseSHA)
+			stub.addPlan(t, fixture.Push.Build, fixture.Group.Plan)
 			server := buildRunServer(t, staging, nil)
 			defer server.Close()
 			o := options{repo: "acme/widgets", refPrefix: "checks/staged-build/", buildRun: fixture.Run, principal: fixture.Principal, objects: stubObjects, namespace: "builds-ns", command: stub.run}
@@ -463,6 +500,8 @@ func collectBuildRunLive(t *testing.T, edit func(*buildRunRecord, *buildStaging)
 	stub := &stubRunner{objects: map[string][]byte{}, audit: auditEntries(fixture.Group.Audit, fixture.MainRuns[0].Audit)}
 	stub.addParts(t, fixture.Push.Build, fixture.Group.Parts, staging.SHA, staging.BaseSHA)
 	stub.addParts(t, fixture.MainRuns[0].Build, fixture.MainRuns[0].Parts, fixture.Landed.Commit, staging.BaseSHA)
+	stub.addPlan(t, fixture.Push.Build, fixture.Group.Plan)
+	stub.addPlan(t, fixture.MainRuns[0].Build, fixture.MainRuns[0].Plan)
 	server := buildRunServer(t, staging, func(w http.ResponseWriter, r *http.Request) bool {
 		if answer != nil && answer(w, r) {
 			return true

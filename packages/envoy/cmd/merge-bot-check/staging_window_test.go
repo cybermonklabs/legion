@@ -65,6 +65,10 @@ func setSteps(r *windowRun, jobConclusion string, steps map[string]string) {
 	}
 }
 
+func dropStep(r *windowRun, name string) {
+	r.Jobs[0].Steps = slices.DeleteFunc(r.Jobs[0].Steps, func(step runStep) bool { return step.Name == name })
+}
+
 func addWindowPackageJobs(run *windowRun) {
 	run.Jobs = stagingPackageJobs(run.Jobs[0], run.Run.HeadSHA)
 	run.JobsTotal = new(len(run.Jobs))
@@ -163,6 +167,37 @@ func TestStagingWindowFromFile(t *testing.T) {
 		{"lost-run-runner-lost", func(t *testing.T, w *stagingWindowRecord) {
 			setSteps(windowRunOf(t, w, 9002), "failure", map[string]string{"Run actions/checkout": "success", "Run ./.github/actions/setup-bazel": "success", "Build and test": ""})
 		}, 0, "PASS: staging"},
+		// A job cancelled, or whose runner died, before "Build and test" started lists the other
+		// steps and not that one. A lost run and a last run that no verdict
+		// rests on show their loss; a run that a verdict rests on, a failed step and a passing run
+		// still need the step.
+		{"lost-run-cancelled-before-build-and-test", func(t *testing.T, w *stagingWindowRecord) {
+			r := windowRunOf(t, w, 9002)
+			setSteps(r, "cancelled", map[string]string{"Run actions/checkout": "success", "Run ./.github/actions/setup-bazel": "success"})
+			dropStep(r, "Build and test")
+		}, 0, "PASS: staging"},
+		{"lost-run-runner-lost-before-build-and-test", func(t *testing.T, w *stagingWindowRecord) {
+			r := windowRunOf(t, w, 9002)
+			setSteps(r, "failure", map[string]string{"Run actions/checkout": "success", "Run ./.github/actions/setup-bazel": "success"})
+			dropStep(r, "Build and test")
+		}, 0, "PASS: staging"},
+		{"last-run-cancelled-before-build-and-test-cancelled-three-times", func(t *testing.T, w *stagingWindowRecord) {
+			windowStagingOf(t, w, windowS2).Verdict = "cancelled_three_times"
+			r := windowRunOf(t, w, 9003)
+			setSteps(r, "cancelled", nil)
+			r.Run.Conclusion, r.BazelBEP = "cancelled", nil
+			dropStep(r, "Build and test")
+		}, 0, "cancelled_three_times 1"},
+		{"split-run-cancelled-before-build-and-test", func(t *testing.T, w *stagingWindowRecord) {
+			r := windowRunOf(t, w, 9003)
+			setSteps(r, "cancelled", nil)
+			r.Run.Conclusion, r.BazelBEP = "cancelled", nil
+			dropStep(r, "Build and test")
+		}, 3, `run 9003's attempt-1 job "ci" does not record the configured "Build and test" step`},
+		{"lost-run-failed-step-without-build-and-test", func(t *testing.T, w *stagingWindowRecord) { dropStep(windowRunOf(t, w, 9002), "Build and test") }, 3,
+			`run 9002's attempt-1 job "ci" does not record the configured "Build and test" step`},
+		{"passing-run-without-build-and-test", func(t *testing.T, w *stagingWindowRecord) { dropStep(windowRunOf(t, w, 9001), "Build and test") }, 3,
+			`run 9001's attempt-1 job "ci" does not record the configured "Build and test" step`},
 
 		{"no-push", func(_ *testing.T, w *stagingWindowRecord) {
 			w.Pushes, w.Journal = []windowPush{}, w.Journal[:1]
@@ -384,7 +419,8 @@ func TestStagingWindowReplaySelectors(t *testing.T) {
 	}
 }
 
-var severalFindings = []string{"restart-after-window-end", "two-ci-runs-at-one-push", "a-ref-prefix-that-matches-no-recorded-push", "package-jobs-missing-test"}
+var severalFindings = []string{"restart-after-window-end", "two-ci-runs-at-one-push", "a-ref-prefix-that-matches-no-recorded-push", "package-jobs-missing-test",
+	"split-run-cancelled-before-build-and-test", "lost-run-failed-step-without-build-and-test"}
 
 func TestStagingWindowArguments(t *testing.T) {
 	t.Parallel()

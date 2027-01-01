@@ -20,6 +20,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -133,7 +134,7 @@ func keptReviewFor(ctx context.Context, reader *PlanBackend, stored []byte, plan
 	for i := range plan.Rows {
 		row := &plan.Rows[i]
 		before, after := row.Before, row.After
-		if err := row.FilterRelationships(ctx, reader.VisibleIssues); err != nil {
+		if err := reader.withholdUnseen(ctx, &row.Observation); err != nil {
 			return nil, err
 		}
 		cut = cut || !bytes.Equal(before, row.Before) || !bytes.Equal(after, row.After)
@@ -216,7 +217,7 @@ func (s *Server) reviewGoingPlan(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 	default:
 		s.GoingRunEvents.NotifyRunChanged(id)
-		core.WriteJSON(w, http.StatusOK, plan)
+		routing.WriteJSON(w, http.StatusOK, plan)
 	}
 }
 

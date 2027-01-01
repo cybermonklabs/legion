@@ -232,12 +232,13 @@ func checkGroupTargets(r *groupTargetsRecord, _ options) result {
 		out.unread("Dispatch accepted no result of the run %s", r.Run)
 		return out
 	}
-	if !checkQueryList(&out, r.QueryRun, r.Query, r.Staging.SHA, "no list of the test targets of //... at the staging commit was given (--query-file)") {
+	if !checkQueryList(&out, r.QueryRun, r.Query, r.Staging.SHA, "no list of //... at the staging commit was given (--query-file)") {
 		return out
 	}
+	checkSuiteLabels(&out, r.Query)
 	tests := queryTests(r.Query)
 	if len(tests) == 0 {
-		out.unread("no list of the test targets of //... at the staging commit was given (--query-file)")
+		out.unread("no list of //... at the staging commit was given (--query-file)")
 		return out
 	}
 	if len(r.Group.Parts) == 0 {
@@ -324,11 +325,14 @@ func checkTargetBatches(out *result, run string, staging *buildStaging, tests []
 	}
 }
 
-// queryTests returns the test targets of a list of //... that are not tagged manual.
+// queryTests returns the test targets the planner asks for (mergebot/build_command/common.sh):
+// those of //... not tagged manual and those a test_suite names, manual ones included.
+// buildTargetBatch (mergebot/build_target_reports.go) reaches and reports each planned test.
 func queryTests(query []queryTarget) []queryTarget {
+	named, _ := suiteTests(query)
 	var tests []queryTarget
 	for _, target := range query {
-		if target.test() && !target.manual() {
+		if _, byName := named[target.Label]; target.test() && (!target.manual() || byName) {
 			tests = append(tests, target)
 		}
 	}

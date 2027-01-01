@@ -307,12 +307,50 @@ func TestBuildRunFromFile(t *testing.T) {
 		recordAppend(r, read, parts...)
 	}
 	unread := " was not read"
+	// listed adds rows to the independent query of //... and keeps its count.
+	listed := func(r map[string]any, rows ...map[string]any) {
+		for _, row := range rows {
+			recordAppend(r, row, "query")
+		}
+		stackSet(r, len(stackValue(r, "query").([]any)), "query_run", "targets")
+	}
+	suite := func(label string, tags []any, tests ...any) map[string]any {
+		return map[string]any{"label": label, "class": "test_suite", "tags": tags, "tests": tests}
+	}
+	manualTest := func(label string, tags ...any) map[string]any {
+		return map[string]any{"label": label, "class": "go_test", "tags": append([]any{"manual"}, tags...), "size": "medium"}
+	}
+	// testedByBoth records a passed test of label in part 2 of the run and of the run of main.
+	testedByBoth := func(r map[string]any, label string) {
+		for _, parts := range [][]any{{"group", "parts"}, {"main_runs", 0, "parts"}} {
+			stackSet(r, map[string]any{"status": "PASSED", "ran": true, "cached": false, "remote": false}, append(parts, 1, "bep", "tests", label)...)
+		}
+	}
+	// dropped records that a plan drops label for reason.
+	dropped := func(r map[string]any, label, reason string, plan ...any) {
+		recordAppend(r, map[string]any{"label": label, "reason": reason}, append(plan, "plan", "dropped")...)
+	}
+	groupPlan, mainPlan := []any{"group"}, []any{"main_runs", 0}
+	noBaseFiles := func(r map[string]any, metadata bool) {
+		stackSet(r, map[string]any{}, "base_files")
+		for part := range 2 {
+			stackSet(r, map[string]any{}, "group", "parts", part, "base_files")
+			if metadata {
+				stackSet(r, true, "group", "parts", part, "bep", "base_metadata")
+			}
+		}
+	}
 	several := severalLines{
-		"staged-base-bytes-differ":          {2, "both parts staged go.mod, so each differs from the base"},
-		"staged-file-absent-at-base":        {2, "both parts staged MODULE.bazel"},
-		"objects-unread":                    {2, "the tested arm and the coverage arm each name the unread BEP"},
-		"evidence-of-unlisted-job":          {2, "the renamed evidence names a stranger Job and leaves its own complete part Job with no evidence read"},
-		"main-run-evidence-of-unlisted-job": {2, "the renamed evidence names a stranger Job and leaves its own complete part Job with no evidence read"},
+		"staged-base-bytes-differ":                {2, "both parts staged go.mod, so each differs from the base"},
+		"staged-file-absent-at-base":              {2, "both parts staged MODULE.bazel"},
+		"objects-unread":                          {2, "the tested arm and the coverage arm each name the unread BEP"},
+		"evidence-of-unlisted-job":                {2, "the renamed evidence names a stranger Job and leaves its own complete part Job with no evidence read"},
+		"main-run-evidence-of-unlisted-job":       {2, "the renamed evidence names a stranger Job and leaves its own complete part Job with no evidence read"},
+		"suite-names-an-untested-manual-test":     {2, "the run and the run of main each leave it out"},
+		"nested-suite-names-an-untested-test":     {2, "the run and the run of main each leave it out"},
+		"incompatible-target-that-nobody-dropped": {2, "the run and the run of main each leave it out"},
+		"incompatible-test-dropped-by-both-plans": {2, "the run and the run of main each leave it out"},
+		"no-base-files-with-a-repo-env-base":      {2, "each part records no staged base file"},
 	}
 	for _, tc := range []struct {
 		name  string
@@ -321,6 +359,55 @@ func TestBuildRunFromFile(t *testing.T) {
 		fault string
 	}{
 		{"pass", nil, 0, "run 01a2a77e-4500-7000-8000-000000000001/1: staging commit"},
+		// The planner leaves out each test_suite rule and asks for the tests that it names, the
+		// manual ones included; it drops a target as incompatible in its plan.
+		{"test-suite-rule-left-out", func(r map[string]any) { listed(r, suite("//x:suite", []any{}, "//a:a_test")) }, 0, "PASS: build-run"},
+		{"suite-names-an-untested-manual-test", func(r map[string]any) {
+			listed(r, suite("//x:suite", []any{}, "//x:manual_test"), manualTest("//x:manual_test"))
+		}, 1, "the run: no part tested //x:manual_test, a test that test suite //x:suite names"},
+		{"suite-names-a-tested-manual-test", func(r map[string]any) {
+			listed(r, suite("//x:suite", []any{}, "//x:manual_test"), manualTest("//x:manual_test"))
+			testedByBoth(r, "//x:manual_test")
+		}, 0, "PASS: build-run"},
+		{"nested-suite-names-an-untested-test", func(r map[string]any) {
+			listed(r, suite("//x:outer", []any{}, "//x:inner"), suite("//x:inner", []any{"manual"}, "//x:manual_test"), manualTest("//x:manual_test"))
+		}, 1, "the run: no part tested //x:manual_test, a test that test suite //x:outer names"},
+		{"suite-tag-filter-leaves-out-a-test", func(r map[string]any) {
+			listed(r, suite("//x:suite", []any{"-flaky"}, "//x:manual_test"), manualTest("//x:manual_test", "flaky"))
+		}, 0, "PASS: build-run"},
+		{"suite-size-filter-leaves-out-a-test", func(r map[string]any) {
+			listed(r, suite("//x:suite", []any{"small"}, "//x:manual_test"), manualTest("//x:manual_test"))
+		}, 0, "PASS: build-run"},
+		{"incompatible-target-dropped-by-both-plans", func(r map[string]any) {
+			listed(r, map[string]any{"label": "//x:mac_only", "class": "go_library", "tags": []any{}})
+			dropped(r, "//x:mac_only", "incompatible", groupPlan...)
+			dropped(r, "//x:mac_only", "incompatible", mainPlan...)
+		}, 0, "PASS: build-run"},
+		{"incompatible-target-dropped-by-the-group-plan-alone", func(r map[string]any) {
+			listed(r, map[string]any{"label": "//x:mac_only", "class": "go_library", "tags": []any{}})
+			dropped(r, "//x:mac_only", "incompatible", groupPlan...)
+		}, 1, mainRun + ": no part built //x:mac_only, a target of //..."},
+		{"incompatible-target-that-nobody-dropped", func(r map[string]any) {
+			listed(r, map[string]any{"label": "//x:mac_only", "class": "go_library", "tags": []any{}})
+		}, 1, "the run: no part built //x:mac_only, a target of //..."},
+		// checkPlan (mergebot/build_result.go) refuses a plan that drops a test as incompatible.
+		{"incompatible-test-dropped-by-both-plans", func(r map[string]any) {
+			listed(r, map[string]any{"label": "//x:mac_only_test", "class": "go_test", "tags": []any{}})
+			dropped(r, "//x:mac_only_test", "incompatible", groupPlan...)
+			dropped(r, "//x:mac_only_test", "incompatible", mainPlan...)
+		}, 1, "the run: no part tested //x:mac_only_test, a test of //..."},
+		{"unbuilt-target-with-the-plan-unread", func(r map[string]any) {
+			recordDelete(r, "plan", "group")
+			stackSet(r, []any{"//a:a_test"}, "group", "parts", 0, "bep", "built")
+		}, 3, "the run: no part built //a:lib, a target of //..., and the plan's dropped targets were not read"},
+		// The planner's tests() would ask for a label that the list of //... does not hold, and the
+		// check cannot say what it is.
+		{"suite-names-a-label-outside-the-list", func(r map[string]any) { listed(r, suite("//x:suite", []any{}, "//y:gone_test")) }, 3,
+			"test suite //x:suite names //y:gone_test, which the list of //... does not hold"},
+		// Without bazel/stage-change-base.py the planner names the base as build metadata and stages
+		// no base file.
+		{"base-as-metadata-with-no-base-files", func(r map[string]any) { noBaseFiles(r, true) }, 0, "PASS: build-run"},
+		{"no-base-files-with-a-repo-env-base", func(r map[string]any) { noBaseFiles(r, false) }, 3, "records no staged base file"},
 		{"bep-names-other-commit", func(r map[string]any) { stackSet(r, other, "group", "parts", 0, "bep", "commit") }, 1,
 			`part mbb-01a2a77e-1-k3x9q2-p1's BEP names commit "` + other + `", not the staging commit`},
 		{"bep-names-other-base", func(r map[string]any) { stackSet(r, other, "group", "parts", 1, "bep", "base") }, 1,
@@ -460,5 +547,84 @@ func TestBuildRunFromFile(t *testing.T) {
 			checkResult(t, fixtureCase{tc.name, tc.code, tc.fault}, code, text)
 			checkVerdictLines(t, fixtureCase{tc.name, tc.code, tc.fault}, text, several)
 		})
+	}
+}
+
+// bepStream is a whole BEP stream that holds events between its start and its last message.
+func bepStream(events ...string) []byte {
+	lines := append([]string{`{"id":{"started":{}},"started":{"uuid":"invocation-1","command":"test"}}`}, events...)
+	lines = append(lines, `{"id":{"buildFinished":{}},"finished":{"exitCode":{"name":"SUCCESS"}}}`, `{"id":{"buildToolLogs":{}},"lastMessage":true}`)
+	return []byte(strings.Join(lines, "\n") + "\n")
+}
+
+// The planner names the base as --repo_env=LEGION_BASE_SHA where the repository has
+// bazel/stage-change-base.py, and as --build_metadata=BASE_SHA where it has not (common.sh); the
+// bot's reader (build_result.go) takes both and refuses a stream that names two bases.
+func TestReadBEPTakesTheBaseInEitherForm(t *testing.T) {
+	t.Parallel()
+	base, other := sha("b0b0"), sha("0f0f")
+	metadata := func(base string) string {
+		return `{"id":{"buildMetadata":{}},"buildMetadata":{"metadata":{"COMMIT_SHA":"` + sha("5a5a") + `","BASE_SHA":"` + base + `"}}}`
+	}
+	repoEnv := func(base string) string {
+		return `{"id":{"structuredCommandLine":{"commandLineLabel":"canonical"}},"structuredCommandLine":{"commandLineLabel":"canonical","sections":[{"sectionLabel":"command options","optionList":{"option":[{"optionName":"repo_env","optionValue":"LEGION_BASE_SHA=` + base + `"}]}}]}}`
+	}
+	for _, tc := range []struct {
+		name     string
+		events   []string
+		metadata bool
+		err      string
+	}{
+		{name: "repo-env", events: []string{repoEnv(base)}},
+		{name: "build-metadata", events: []string{metadata(base)}, metadata: true},
+		{name: "both-forms-agree", events: []string{metadata(base), repoEnv(base)}},
+		{name: "both-forms-disagree", events: []string{metadata(base), repoEnv(other)}, err: "the BEP names two bases"},
+		{name: "two-repo-env-bases", events: []string{repoEnv(base), repoEnv(other)}, err: "the BEP names two bases"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			bep, err := readBEP(bytes.NewReader(bepStream(tc.events...)))
+			if tc.err != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.err) {
+					t.Fatalf("read base %q with error %v, want the error %q", bep.Base, err, tc.err)
+				}
+				return
+			}
+			if err != nil || bep.Base != base {
+				t.Fatalf("read base %q with error %v, want %s", bep.Base, err, base)
+			}
+			b, err := json.Marshal(bep)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := bytes.Contains(b, []byte(`"base_metadata":true`)); got != tc.metadata {
+				t.Errorf("the recorded BEP %s says the base came as metadata alone: %t, want %t", b, got, tc.metadata)
+			}
+		})
+	}
+}
+
+// The independent query keeps what the planner's tests() reads of a suite: the labels it names
+// and, for the tag filter, each test's size.
+func TestReadQueryFileKeepsTheTestsOfASuite(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "query.json")
+	lines := `{"type":"RULE","rule":{"name":"//x:suite","ruleClass":"test_suite","attribute":[{"name":"tags","type":"STRING_LIST","stringListValue":["-flaky"]},{"name":"tests","type":"LABEL_LIST","stringListValue":["//x:a_test","@@//x:b_test"]}]}}
+{"type":"RULE","rule":{"name":"@@//x:a_test","ruleClass":"go_test","attribute":[{"name":"tags","type":"STRING_LIST","stringListValue":["manual"]},{"name":"size","type":"STRING","stringValue":"small"}]}}
+`
+	if err := os.WriteFile(path, []byte(lines), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	targets, err := readQueryFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := json.Marshal(targets)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const want = `[{"label":"//x:suite","class":"test_suite","tags":["-flaky"],"tests":["//x:a_test","//x:b_test"]},{"label":"//x:a_test","class":"go_test","tags":["manual"],"size":"small"}]`
+	if string(b) != want {
+		t.Errorf("read the query as %s, want %s", b, want)
 	}
 }
