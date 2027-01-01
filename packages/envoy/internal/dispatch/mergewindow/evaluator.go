@@ -777,6 +777,9 @@ func BaseHeads(s Snapshot) map[string]string {
 	return heads
 }
 
+// VerdictAskIndexedKey carries the cold verdict work recorder in the diagnostic.
+type VerdictAskIndexedKey struct{}
+
 func (e *Evaluator) ask(ctx context.Context, repo, token string, by time.Time, w *window, cost *passCost) (Answers, bool) {
 	s := w.s
 	if s.Unread != "" {
@@ -902,7 +905,10 @@ func (e *Evaluator) ask(ctx context.Context, repo, token string, by time.Time, w
 	if cost.failed == 0 {
 		memo.complete = groups
 	}
-	e.served(repo, s.BaseSHA, groups, answers, sent, sendStop || requestCut)
+	indexed := e.served(repo, s.BaseSHA, groups, answers, sent, sendStop || requestCut)
+	if sample, ok := ctx.Value(VerdictAskIndexedKey{}).(func(int, int, int)); ok && cost.failed == 0 {
+		sample(len(needed), len(sent), indexed)
+	}
 	return answers, cost.failed == 0
 }
 
@@ -1020,7 +1026,7 @@ func (e *Evaluator) servedFromMemo(repo string, sets []subjectQuestions) {
 	}
 }
 
-func (e *Evaluator) served(repo, base string, sets []subjectQuestions, answers Answers, sent []conflicts.Question, deadline bool) {
+func (e *Evaluator) served(repo, base string, sets []subjectQuestions, answers Answers, sent []conflicts.Question, deadline bool) int {
 	answeredAt := func(q conflicts.Question) bool {
 		a, ok := answers[ConflictKey{Base: base, Below: q.Below, Head: q.Head, Protected: q.Protected}]
 		return ok && !(a.Verdict == conflicts.VerdictError && strings.HasPrefix(a.Error, conflicts.LateAnswerPrefix))
@@ -1069,6 +1075,7 @@ func (e *Evaluator) served(repo, base string, sets []subjectQuestions, answers A
 	if cut {
 		st.budget, st.paced = max(got, 1), true
 	}
+	return len(wasSent)
 }
 func (e *Evaluator) published(ctx context.Context, lease *pgxpool.Conn, repo string, s Snapshot) ([]string, error) {
 	if s.QueueCap == 0 {
