@@ -12,7 +12,6 @@ const SPEC_DOCUMENT = artifact("artifact-spec", "spec", true);
 
 const PLAN_DOCUMENT = artifact("artifact-plan", PLAN_SLUG);
 
-/** The issue's read: its spec and its plan, the plan named as its plan document. */
 function theIssue(): IssueDetails {
   return {
     ...issueDetails(),

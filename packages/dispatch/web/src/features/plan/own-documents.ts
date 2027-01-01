@@ -1,8 +1,6 @@
 import type { Artifact, IssueDetails, IssueTimeline } from "../../api/types";
 import { buildDispatchReference, documentRoute } from "../refs/routes";
 
-// The timeline read lists the issue's own spec, plan and verification at the issue level of every
-// issue, so on the Plan tab they show no work of their own.
 export function isOwnDocument(issue: IssueDetails, document: Artifact): boolean {
   return (
     document.primary ||

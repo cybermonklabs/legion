@@ -211,8 +211,6 @@ function dayTicks(first: WallDate, to: number, days: number, clock: WallClock): 
   }
 }
 
-/** The smallest allowed step that fits: 1, 3, 6 or 12 hours, 1, 2, 3, 7 or 14 days, else 28
- *  days or the smallest whole multiple of 28 days that fits (`fourWeekAxis`). */
 export function axisOf(from: number, to: number, most: number, clock: WallClock): TimeAxis {
   const first = firstDayStart(from, clock);
   const steps = [

@@ -40,7 +40,6 @@ export function inStatusSince(child: TimelineChildIssue, now: number): number | 
   return statusSpans(child, now).find((span) => span.open && span.status === child.status)?.from;
 }
 
-/** 95% of the finished status times of INFRA-3570's children were shorter than 4.2 days. */
 export const STATUS_LIMIT = 4 * DAY;
 
 export function longInStatus(child: TimelineChildIssue, now: number): boolean {

@@ -252,8 +252,6 @@ function usePlanChart(issueKey: string, artifact: Artifact | undefined): PlanCha
   const timeline = useQuery(issueTimelineQuery(issueKey));
   const issue = client.getQueryData<IssueDetails>(heldIssueQuery(client, issueKey).queryKey);
   const own = useMemo(() => ownDocumentRefs(issue, artifact), [artifact, issue]);
-  // A failed read with no data is pending again while it is read anew. Were the chart to go then,
-  // its own read would mount again, read again and fail again, without end.
   const failed = timeline.data === undefined && (timeline.isError || timeline.errorUpdateCount > 0);
   const shown = timeline.data === undefined ? failed : showsWork(timeline.data, own);
   const [drawn, setDrawn] = useState(false);
@@ -267,7 +265,6 @@ function usePlanChart(issueKey: string, artifact: Artifact | undefined): PlanCha
 function ChartPlace({ children, held }: { children: ReactNode; held: boolean }): ReactNode {
   const place = useRef<HTMLDivElement>(null);
   const [reach, setReach] = useState<number>();
-  // 60vh alone leaves the text in the first screen when the place starts low in it.
   useLayoutEffect(() => {
     const box = place.current;
     if (held && box !== null) {
@@ -418,7 +415,6 @@ function Tasks({
   const disclosureNotice = awaitingTarget ? null : notice;
   const loadingRuns = query.data === undefined && !query.isError;
 
-  // The editor and the chart above the cards can gain their height after the runs arrive.
   const placement = (addressed: boolean) =>
     loadingRuns
       ? "loading"

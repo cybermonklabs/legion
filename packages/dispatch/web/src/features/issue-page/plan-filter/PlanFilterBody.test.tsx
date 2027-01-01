@@ -415,9 +415,6 @@ const MINUTE = 60_000;
 /** Every task of the three-task plans below holds a size of 30 minutes. */
 const HALF_HOURS = { t1: 30, t2: 30, t3: 30 } as const;
 
-// The Plan filter opens on the timeline, whose rows stand in the order of the steps under Tasks
-// and not in the read's order, and its one control switches to the ordered steps: one row per
-// task, each after every task it needs, labelled with the task's first line.
 test("the plan opens on the timeline in the order of its steps, and under Tasks its steps stand after every step they need", async () => {
   setViewport(1440);
   const whole = issue([
@@ -470,7 +467,6 @@ test("the plan opens on the timeline in the order of its steps, and under Tasks 
   }
 });
 
-// Under a words filter the timeline draws the view's tasks alone, and no task out of the plan.
 test("a words filter draws on the timeline the rows of the view's tasks alone", () => {
   setViewport(1440);
   const whole = issue([task("t1"), task("t3", { needs: ["t1"] }), task("t2", { needs: ["t3"] })]);
@@ -636,10 +632,6 @@ test("an address naming a step puts the focus on its row of the timeline", async
   }
 });
 
-// The shell draws one Suspense fallback while a route's code loads (`app.tsx`), which hides this
-// page instead of taking it away. A Back drawn before that code arrives draws the same chart
-// again, with the state it already held: the browser dropped the focus of the row while the page
-// was hidden, and the timeline lands the address's step again.
 test("the timeline drawn again after the shell's fallback lands the address's step again", async () => {
   setViewport(1440);
   const named = task("t2", { needs: ["t1"] });
@@ -1706,9 +1698,6 @@ test("a task with no words is named by its kind, never by its id", async () => {
   }
 });
 
-// Through the slot, what the view draws while each of its reads is out, refused or moved by a
-// refresh (check v-reads).
-
 /** Each fact a row's body draws under Steps (`NodeFacts`), as its label and its value. */
 function stepFactsOf(row: HTMLElement): [string, string][] {
   return [...row.querySelectorAll("[data-node-body] dt")].map((term) => [
@@ -1745,10 +1734,6 @@ function spyNames() {
   return spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
 }
 
-// Check v-reads: while the plan's blocks read is out, no row says "No estimate"; once it answers,
-// each task whose size is a number from 1 to 10,000 minutes, as the server answers it, shows its
-// estimate under Steps as `estimateWords` writes it, and the tasks with 0, with 10,001 and with
-// no size say "No estimate".
 test("while the plan's blocks read is out no row says No estimate, and once it answers each size reads as `estimateWords` writes it", async () => {
   setViewport(1440);
   const planAnswer = Promise.withResolvers<ArtifactBlock[]>();
@@ -1835,10 +1820,6 @@ function runningSteps(): IssueSteps {
   };
 }
 
-// Check v-reads, R6: the steps read refused before it first answered draws a failed line of its
-// own, "Could not load Legion's runs.", with a Retry, over the timeline; both documents' blocks
-// have answered, so it hides no row. Its Retry asks the steps read alone again, and once that read
-// answers the line leaves.
 test("a refused steps read draws its own line over the timeline, and its Retry asks the steps read alone again", async () => {
   setViewport(1440);
   const again = Promise.withResolvers<IssueSteps>();
@@ -2019,8 +2000,6 @@ test("a refused steps read draws its line after a refused plan read's line, each
   }
 });
 
-// An issue that runs the default plan, with no plan task, says so and draws the timeline's task
-// out of the plan under that line.
 test("an issue with no plan task draws the empty line, and under it the timeline's work out of the plan", async () => {
   setViewport(1440);
   const names = spyNames();
@@ -2051,8 +2030,6 @@ test("an issue with no plan task draws the empty line, and under it the timeline
   }
 });
 
-// The one task Legion made for an issue with no plan is in the plan, so the view draws its row
-// and no empty line.
 test("an issue whose one task Legion made is in the plan draws its row and no empty line", async () => {
   setViewport(1440);
   const names = spyNames();
@@ -2077,8 +2054,6 @@ test("an issue whose one task Legion made is in the plan draws its row and no em
   }
 });
 
-// While the timeline read is out the view cannot tell whether the issue has a task in the plan,
-// so it draws no empty line; once the read answers with none, the line is drawn.
 test("an issue with no plan task draws the empty line only once the timeline read answers with no task in the plan", async () => {
   setViewport(1440);
   const answer = Promise.withResolvers<IssueTimeline>();

@@ -1160,7 +1160,6 @@ test.each([
   await waitFor(() =>
     expect(client.getQueryState(issueTimelineQuery("CORE-1").queryKey)?.status).toBe("success")
   );
-  // The chart's own script has to have arrived before its absence says anything.
   await act(async () => {
     await import("../issue-page/timeline/Timeline");
   });
@@ -1368,7 +1367,6 @@ test("a failed timeline read of an issue with no open place shows Retry and stop
     return getIssueTimeline.mock.calls.length;
   };
   const first = await reads();
-  // The chart's own read mounts after the failure and reads once more.
   expect(first).toBeLessThanOrEqual(2);
   expect(await reads()).toBe(first);
   expect(timelinePlace()).toBeNull();

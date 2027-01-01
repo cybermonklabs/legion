@@ -218,8 +218,6 @@ test("the span of 30 hours with 4 ticks allowed", () => {
   expect(layout.axis.ticks.length).toBeLessThanOrEqual(4);
 });
 
-// R4: the 11 local midnights from 16 to 26 November take 6 ticks 2 days apart and 4 ticks 3
-// days apart; from now to the end of 2027-01-03, 7 days apart takes 6 ticks and 14 days 3.
 test("a span of 10 days has ticks 2 days apart with 6 allowed and 3 days apart with 4, and six weeks 14 days apart with 4", () => {
   const tenDays = (ticks: number) =>
     chartOf([], { ahead: 60, due: "2026-11-25", now: Date.parse("2026-11-16T08:00:00Z"), ticks });
