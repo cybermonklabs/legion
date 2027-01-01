@@ -42,6 +42,7 @@ import shlex
 import subprocess
 import sys
 import tarfile
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -600,6 +601,16 @@ def cmd_judge_build(a) -> None:
 
 
 def cmd_judge(a) -> None:
+    if not os.environ.get("DISPATCH_TOKEN"):
+        # merge-bot-check reads Dispatch over HTTP with DISPATCH_URL and DISPATCH_TOKEN; an agent session has
+        # no token of its own, so run this command again under `dispatch proxy`, which gives the session's
+        # credential, through dispatch-tcp.py's loopback port. judge-<name>.json keeps the judge's own exit.
+        sock = Path(tempfile.mkdtemp(prefix="rehearsal2-dispatch-")) / "s"
+        argv = ["dispatch", "proxy", "--socket", str(sock), "--", sys.executable, "-I", str(HERE / "dispatch-tcp.py"), "--",
+                sys.executable, "-I", str(Path(__file__).resolve())] + sys.argv[1:]
+        os.execvpe("dispatch", argv, dict(os.environ, DISPATCH_TOKEN_BROKER="1"))
+    if not os.environ.get("GH_TOKEN"):
+        die("GH_TOKEN is unset: the judge reads GitHub with it (GH_TOKEN=$(/opt/sami/bin/gh-app-token agent --owner cybermonklabs))")
     work = Path(a.work)
     args = [a.judge_bin, "build-shadow", "--repo", a.repo, "--group", full_sha(a.group, "--group")]
     if a.planted:
