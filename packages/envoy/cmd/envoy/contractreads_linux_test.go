@@ -295,10 +295,8 @@ func (c callEnv) expand(args []string) []string {
 // trace runs bin with args in the namespace, under strace, against the example rig.
 func (s *readsState) trace(bin string, env callEnv, args []string) traceRun {
 	t := s.t
-	rig := exampleRig(t)
-	if err := os.WriteFile(filepath.Join(env.work, "envoy.json"), []byte(`{"envoy":{"url":"`+rig.Env["ENVOY_URL"]+`"}}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	prepared := newExampleCall(t, env.work)
+	rig := prepared.rig
 	vars := env.vars(rig.Env)
 	runner := []string{}
 	sockets, err := os.MkdirTemp("", "reads-")
@@ -319,7 +317,7 @@ func (s *readsState) trace(bin string, env callEnv, args []string) traceRun {
 	defer cancel()
 	cmd := exec.CommandContext(ctx, s.netnsrun, append(runner, args...)...)
 	cmd.SysProcAttr = namespaceAttr()
-	cmd.Env, cmd.Dir, cmd.Stdin = vars, env.work, strings.NewReader("hello")
+	cmd.Env, cmd.Dir, cmd.Stdin = vars, env.work, strings.NewReader(prepared.stdin)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	run := traceRun{dirs: env.dirs}
@@ -371,15 +369,7 @@ func (s *readsState) trace(bin string, env callEnv, args []string) traceRun {
 	if execs == 0 {
 		run.unknown = fmt.Errorf("UNKNOWN: the trace holds no execve of %s", bin)
 	}
-	for _, request := range rig.Socket.Requests() {
-		run.reached = append(run.reached, "socket "+request.Method+" "+request.Path)
-	}
-	for _, request := range rig.Listener.Requests() {
-		run.reached = append(run.reached, "listener "+request.Method+" "+request.Path)
-	}
-	for _, session := range rig.Broker.Sessions() {
-		run.reached = append(run.reached, "broker trade for "+session)
-	}
+	run.reached = prepared.reached()
 	return run
 }
 

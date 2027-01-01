@@ -101,6 +101,34 @@ func exampleRig(t *testing.T) *envoyopstest.Rig {
 	return r
 }
 
+type exampleCall struct {
+	rig   *envoyopstest.Rig
+	stdin string
+}
+
+func newExampleCall(t *testing.T, work string) exampleCall {
+	t.Helper()
+	r := exampleRig(t)
+	if err := os.WriteFile(filepath.Join(work, "envoy.json"), []byte(`{"envoy":{"url":"`+r.Env["ENVOY_URL"]+`"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return exampleCall{rig: r, stdin: "hello"}
+}
+
+func (c exampleCall) reached() []string {
+	var reached []string
+	for _, request := range c.rig.Socket.Requests() {
+		reached = append(reached, "socket "+request.Method+" "+request.Path+" "+string(request.Body))
+	}
+	for _, request := range c.rig.Listener.Requests() {
+		reached = append(reached, "listener "+request.Method+" "+request.Path+" "+string(request.Body))
+	}
+	for _, session := range c.rig.Broker.Sessions() {
+		reached = append(reached, "broker trade for "+session)
+	}
+	return reached
+}
+
 type exampleRun struct {
 	call
 	reached []string
@@ -108,19 +136,16 @@ type exampleRun struct {
 
 func runExample(t *testing.T, args []string) exampleRun {
 	t.Helper()
-	r := exampleRig(t)
 	work, home := t.TempDir(), t.TempDir()
-	if err := os.WriteFile(filepath.Join(work, "envoy.json"), []byte(`{"envoy":{"url":"`+r.Env["ENVOY_URL"]+`"}}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	prepared := newExampleCall(t, work)
 	cmd := exec.Command(cmdtest.Build(t, "envoy", "testhooks"), args...)
 	cmd.Dir = work
 	cmd.Env = []string{"PATH=/usr/bin:/bin", "TMPDIR=" + t.TempDir(), "HOME=" + home, "XDG_CONFIG_HOME=" + filepath.Join(home, ".config"),
 		"ENVOY_TEST_ANCESTRY=omp", "ENVOY_TEST_SOCKET_TIMEOUT=2s"}
-	for name, value := range r.Env {
+	for name, value := range prepared.rig.Env {
 		cmd.Env = append(cmd.Env, name+"="+value)
 	}
-	cmd.Stdin = strings.NewReader("hello")
+	cmd.Stdin = strings.NewReader(prepared.stdin)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	err := cmd.Run()
@@ -132,15 +157,7 @@ func runExample(t *testing.T, args []string) exampleRun {
 	case err != nil:
 		t.Fatalf("run envoy: %v", err)
 	}
-	for _, request := range r.Socket.Requests() {
-		run.reached = append(run.reached, "socket "+request.Method+" "+request.Path+" "+string(request.Body))
-	}
-	for _, request := range r.Listener.Requests() {
-		run.reached = append(run.reached, "listener "+request.Method+" "+request.Path+" "+string(request.Body))
-	}
-	for _, session := range r.Broker.Sessions() {
-		run.reached = append(run.reached, "broker trade for "+session)
-	}
+	run.reached = prepared.reached()
 	return run
 }
 
