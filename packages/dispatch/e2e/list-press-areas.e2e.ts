@@ -154,7 +154,7 @@ async function expectClear(controls: Locator, count: number, where: string, cove
     read.map(({ name }) => name),
     `the controls read in ${where}`
   ).toHaveLength(count);
-  for (const { face, faults, free, name, press } of read) {
+  for (const { face, faults, free = { height: 0, width: 0 }, name, press } of read) {
     const size = `"${name}" is ${face.width}x${face.height} px in ${where}`;
     expect
       .soft(Math.min(press.height, press.width), `the press of ${size}`)

@@ -15,7 +15,7 @@ export async function expectClearPresses(controls: Locator, where: string): Prom
 export interface PressRead {
   readonly face: { readonly height: number; readonly width: number };
   readonly faults: readonly string[];
-  readonly free: { readonly height: number; readonly width: number };
+  readonly free?: { readonly height: number; readonly width: number };
   readonly name: string;
   readonly press: { readonly height: number; readonly width: number };
 }
@@ -29,7 +29,6 @@ export function readPresses(
     readonly least?: { readonly height: number; readonly width: number };
   } = {}
 ): Promise<PressRead[]> {
-  const reading = { cover: asked.cover, least: asked.least ?? TOUCH_PRESS };
   return controls.evaluateAll((all, { cover, least }) => {
     interface Area {
       readonly bottom: number;
@@ -99,9 +98,9 @@ export function readPresses(
       element.getClientRects().length > 0 &&
       getComputedStyle(element).visibility === "visible" &&
       element.closest('[hidden="until-found"]') === null;
-    const fits = ({ height, width }: PressRead["free"]) =>
-      Math.min(1, height / least.height, width / least.width);
-    const freeOf = (control: Element, area: Area) => {
+    const freeOf = (control: Element, area: Area, room: PressRead["press"]) => {
+      const fits = ({ height, width }: PressRead["press"]) =>
+        Math.min(1, height / room.height, width / room.width);
       const [left, top] = [Math.floor(area.left) - 1, Math.floor(area.top) - 1];
       const across = Math.ceil(area.right) + 1 - left;
       const above = Array.from({ length: across }, () => 0);
@@ -177,7 +176,7 @@ export function readPresses(
       return {
         face: { height: Math.round(face.height), width: Math.round(face.width) },
         faults: [...faults],
-        free: freeOf(control, area),
+        ...(least === undefined ? {} : { free: freeOf(control, area, least) }),
         name: nameOf(control),
         press: {
           height: Math.round(area.bottom - area.top),
@@ -185,5 +184,5 @@ export function readPresses(
         },
       };
     });
-  }, reading);
+  }, asked);
 }
