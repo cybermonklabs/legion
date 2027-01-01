@@ -2454,7 +2454,7 @@ A loss in the gap can also stand for later mail of the same access facts.
 So the gap stands for it only where the same write found it and knows the last message that it stands for, and where that message lies in the gap too (`ExpiryCandidate.Through`).
 A write knows that message only where the walk has passed all that has left the stream, and where the record names all mail behind the lost message.
 In every other case the session is told of that loss a second time, since a loss that nobody is told of is worse.
-That is so where the walk stands behind the front, where more than 16 messages wait behind the lost one, where an earlier write found the loss, where a relay showed a message that the walk had not passed yet, and where the loss takes in one whose last message is not known.
+That is so where the walk stands behind the front, where more than 16 messages wait behind the lost one, where an earlier write found the loss, where a relay showed a message of the same access facts that the walk had not passed yet, also once the session has answered that one, and where the loss takes in one whose last message is not known.
 Nor does such a gap stand for a loss that is known from the front alone, and the gap of a relay's own start stands for no loss there.
 A gap of the front that lies behind a later one, which the session was told of and has not confirmed, gets no notice: the later one covers it (`KnownExpiry.Notice`).
 A client compares keys for equality and never for order.
