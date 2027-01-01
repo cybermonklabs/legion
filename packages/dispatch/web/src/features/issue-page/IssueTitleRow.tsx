@@ -121,7 +121,7 @@ export function IssueTitleRow({
     setEditing(false);
   }, [drafts, editing, isClosed]);
 
-  const type = "text-xl leading-[26px] min-[761px]:text-[22px] min-[761px]:leading-[29px]";
+  const type = "text-xl";
   const box = `[grid-area:1/1] min-w-0 rounded-md border px-1 font-semibold tracking-[-0.012em] whitespace-pre-wrap [overflow-wrap:anywhere] ${type} ${pageInkText}`;
   const whole = editing || held;
 

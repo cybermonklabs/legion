@@ -519,10 +519,17 @@ func TestAReadOfAStoredDocumentStopsAtTheFirstStepAfterItsEnd(t *testing.T) {
 			}, nil,
 		},
 		{
-			"the source of a rebuild", []string{"the read of the row", "the end of the rows", "the merging of the guarded parts"},
+			"the source of a rebuild, with a guarded part and an update that cannot be read",
+			[]string{
+				"the read of row 1", "the read of row 2", "the end of the rows", "the merging of the guarded parts",
+				"the restoring of what they make", "the count of what still waits", "the reading of the text",
+			},
 			func(ctx context.Context) error {
-				cuts := &guardedCuts{parts: map[int64][]byte{2: guarded.update, 3: guarded.later}}
-				_, err := NewPgVersioned(nil).rebuildSourceFrom(ctx, "room", memoryUpdates([][]byte{guarded.base}), cuts)
+				cuts := &guardedCuts{parts: map[int64][]byte{2: guarded.update}}
+				source, err := NewPgVersioned(nil).rebuildSourceFrom(ctx, "room", memoryUpdates([][]byte{guarded.base, {0xff}}), cuts)
+				if err == nil && (source.Refused == nil || source.Doc != nil) {
+					return fmt.Errorf("the update that cannot be read was taken: %+v", source)
+				}
 				return err
 			}, nil,
 		},

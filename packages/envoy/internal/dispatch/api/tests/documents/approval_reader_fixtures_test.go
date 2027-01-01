@@ -253,7 +253,7 @@ func onlyEvent(t *testing.T, events []readerEvent, eventType, artifactID string,
 
 func approvalStateAndKind(t *testing.T, handler http.Handler, artifactID string) string {
 	t.Helper()
-	artifact := apitest.DecodeBody[model.Artifact](t, apitest.TreesRequest(t, handler, "/api/v1/artifacts/"+artifactID, false))
+	artifact := apitest.DecodeBody[model.Artifact](t, apitest.TreesRequest(t, handler, "/api/v2/artifacts/"+artifactID, false))
 	if artifact.Approval == nil {
 		t.Fatalf("GET /api/v1/artifacts/%s answers no approval", artifactID)
 	}

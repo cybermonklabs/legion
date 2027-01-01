@@ -1,0 +1,25 @@
+kind: Fixed
+body: |-
+  A generated production task of a separately merged task is ready, can be taken, and holds the
+  verified close, only while the issue's Verification configures work after the merge: the
+  version that verified close reads (the approved version, or the live text while no approval is
+  needed) lists an `after_merge` or `default_branch` check that names no `ci_check`.
+  Otherwise the workflow read leaves the task out, a new take is refused `RUN_REPORT_CONFLICT`,
+  Dispatch logs the reason, and the task holds no close, so no production task runs, or holds a
+  close, with no check to run. A check only in a draft that waits for approval does not count.
+  A new take reads the Verification once, under the issue's lock. An edit or a gate change that
+  lands during a take can grant one task whose check it removed, which holds no close, or refuse a
+  take whose check it added, which the next workflow read offers again. An exact retry of a take
+  still returns its grant.
+  A verified close compares its check inputs again once it holds its project's lock, so a change
+  to the project's gated steps that lands during the close is counted: the close is retried and
+  refused while a check that now counts is pending. A repeat of a request that was refused
+  `CLOSE_CHECK_PENDING` or `CLOSE_CHECK_FAILED` is judged again, because a gated steps change does
+  not change the issue's revision: when nothing blocks the close any more, the repeat closes the
+  issue, and otherwise it returns the first answer. When Dispatch cannot judge the repeat again,
+  for example while the Verification document cannot be read, the repeat returns the stored answer
+  and not the read's error. A repeat of any other answer, a close among them, still returns that
+  answer.
+time: 2026-12-31T01:43:33Z
+custom:
+  Issue: SAMI-1

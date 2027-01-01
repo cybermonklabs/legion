@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 func TestAnOldEventThatDispatchWroteReachesTheAgentOnce(t *testing.T) {
@@ -379,9 +380,15 @@ func (r *passRig) registersTaking(t *testing.T, modes ...string) {
 func (r *passRig) requireDeadLetters(t *testing.T, item contracts.Envelope, want int) {
 	t.Helper()
 	letters := 0
-	for _, letter := range r.copies(t, contracts.LegacyAgentSubject(item.SourceSession)) {
-		if letter.Source == "envoy" && letter.SourceEventID == item.EventID {
-			letters++
+	subjects := []string{contracts.LegacyAgentSubject(item.SourceSession)}
+	if lane, err := native.NoticeSubject(contracts.NoProject, item.SourceSession); err == nil {
+		subjects = append(subjects, lane)
+	}
+	for _, subject := range subjects {
+		for _, letter := range r.copies(t, subject) {
+			if letter.Source == "envoy" && letter.SourceEventID == item.EventID {
+				letters++
+			}
 		}
 	}
 	if letters != want {
@@ -838,7 +845,7 @@ func TestAMessageWhoseLateFrameHasADamagedCopyArrivesAsWithoutOne(t *testing.T) 
 			}
 			keepUnderCallersKey(t, client, passRole, first, bus.Keep{})
 			keepUnderCallersKey(t, client, passRole, later, bus.Keep{})
-			rig.drainsItsLane(t)
+			rig.requireDrained(t, *rig.deps.delivery)
 			requireInOrder(t, "the holder, beside the frame stored late,", rig.forwards(t, passHolder), first, later, first)
 		})
 	}
@@ -889,30 +896,33 @@ func (r *passRig) requireOneCopyAfter(t *testing.T, planted, frame uint64) bus.S
 
 func TestATakeoverWriterStoresPastACopyThatReachesNobody(t *testing.T) {
 	t.Parallel()
+	copies := copiesThatReachNobody(t)
+	refusedMark := copies[1]
+	refusedMark.name, refusedMark.mark = "a withdrawal mark whose source the check refuses", true
+	copies = append(copies, refusedMark)
 	for _, row := range []struct {
 		name  string
+		held  []copyThatReachesNobody
 		marks bool
 		write func(t *testing.T, delivery listenerDeliveryHandlerConfig, frame contracts.Envelope, late uint64, keep bus.Keep)
 	}{
-		{"the takeover copy", false, func(t *testing.T, delivery listenerDeliveryHandlerConfig, frame contracts.Envelope, late uint64, keep bus.Keep) {
+		{"the takeover copy", copies, false, func(t *testing.T, delivery listenerDeliveryHandlerConfig, frame contracts.Envelope, late uint64, keep bus.Keep) {
 			if _, err := keepTakenRoleFrame(testwait.Context(t), delivery, originCopyTakeover, passRole, frame, late, keep); err != nil {
 				t.Fatalf("copy the frame to the lane: %v", err)
 			}
 		}},
-		{"the relay's copy", false, func(t *testing.T, delivery listenerDeliveryHandlerConfig, frame contracts.Envelope, late uint64, keep bus.Keep) {
+		{"the relay's copy", copies[:1], false, func(t *testing.T, delivery listenerDeliveryHandlerConfig, frame contracts.Envelope, late uint64, keep bus.Keep) {
 			if _, err := relayCopyFrame(testwait.Context(t), delivery, passRole, frame, late, keep); err != nil {
 				t.Fatalf("copy the relayed frame to the lane: %v", err)
 			}
 		}},
-		{"the mark of a late forward", true, func(t *testing.T, delivery listenerDeliveryHandlerConfig, frame contracts.Envelope, late uint64, keep bus.Keep) {
+		{"the mark of a late forward", copies, true, func(t *testing.T, delivery listenerDeliveryHandlerConfig, frame contracts.Envelope, late uint64, keep bus.Keep) {
 			if withdrawn, err := withdrawLateForward(testwait.Context(t), delivery, passRole, passHolder, frame, late, keep); err != nil || !withdrawn {
 				t.Fatalf("withdraw the late forward: %t, %v; want it withdrawn", withdrawn, err)
 			}
 		}},
 	} {
-		refusedMark := copiesThatReachNobody(t)[1]
-		refusedMark.name, refusedMark.mark = "a withdrawal mark whose source the check refuses", true
-		for _, held := range append(copiesThatReachNobody(t), refusedMark) {
+		for _, held := range row.held {
 			t.Run(row.name+"/"+held.name, func(t *testing.T) {
 				t.Parallel()
 				rig := newPassRig(t, held.options...)
@@ -936,7 +946,7 @@ func TestATakeoverWriterStoresPastACopyThatReachesNobody(t *testing.T) {
 					}
 				}
 				rig.claimed(t, passHolder, passRole, "INFRA")
-				rig.drainsItsLane(t)
+				rig.requireDrained(t, *rig.deps.delivery)
 				want := []contracts.Envelope{item}
 				if !row.marks {
 					want = append(want, item)
@@ -944,6 +954,40 @@ func TestATakeoverWriterStoresPastACopyThatReachesNobody(t *testing.T) {
 				requireInOrder(t, "the holder, beside the late frame itself,", rig.forwards(t, passHolder), want...)
 			})
 		}
+	}
+}
+
+func TestATakeoverCopyAnsweredAsADuplicateWithNoSequenceIsNotTakenAsStored(t *testing.T) {
+	t.Parallel()
+	const role = "takeover-no-sequence"
+	cfg := newListenerDeliveryHarness(t).config
+	publishes := 0
+	cfg.keepPublish = func(context.Context, string, contracts.Envelope, string, bus.Keep) (bus.StoredAck, error) {
+		publishes++
+		return bus.StoredAck{Duplicate: true}, nil
+	}
+	frame := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "takeover-no-sequence")
+	if ack, err := keepTakenRoleFrame(testwait.Context(t), cfg, originCopyTakeover, role, frame, 1, bus.Keep{}); !errors.Is(err, bus.ErrDuplicateWithoutSequence) || publishes != 1 {
+		t.Fatalf("after %d publishes the takeover copy answered %+v, %v; want bus.ErrDuplicateWithoutSequence after one", publishes, ack, err)
+	}
+}
+
+func TestAKeepsUntilComesFromNoOtherSubjectsMessage(t *testing.T) {
+	t.Parallel()
+	const role = "keep-until-elsewhere"
+	harness := newListenerDeliveryHarness(t)
+	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "keep-until-elsewhere")
+	elsewhere, err := harness.client.PublishStoredAckKeptFor(testwait.Context(t), contracts.LegacyAgentSubject("ses_keep_until_elsewhere"), item, "keep-until-elsewhere", bus.Keep{For: 3 * time.Hour})
+	if err != nil {
+		t.Fatalf("store a message on a session's subject: %v", err)
+	}
+	publish := func(context.Context, string, contracts.Envelope, string, bus.Keep) (bus.StoredAck, error) {
+		return bus.StoredAck{Sequence: elsewhere.Sequence}, nil
+	}
+	first := time.Now().Add(listenerRoleKeepWindow).UnixMilli()
+	kept, err := storeKeptRoleCopy(testwait.Context(t), harness.config, role, item, keptRoleIdentity(role, item), publish, bus.Keep{})
+	if last := time.Now().Add(listenerRoleKeepWindow).UnixMilli(); err != nil || kept.until < first || kept.until > last {
+		t.Fatalf("the keep's until is %d, %v; want its own publish time plus the keep window, from %d to %d", kept.until, err, first, last)
 	}
 }
 

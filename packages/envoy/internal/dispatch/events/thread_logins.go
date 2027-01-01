@@ -35,12 +35,13 @@ func (l *Logins) SQL(first int) (string, []any) {
 	}
 	return fmt.Sprintf(`
 		select coalesce(array_agg(distinct login order by login), '{}')
-		from (select unnest((%s)) as login union all select unnest($%d::text[])) as named
+		from (select unnest((%s)) as login union all select user_threads_login(added) from unnest($%d::text[]) as added) as named
 	`, query, first+1), append(args, l.also)
 }
 
-func ThreadLoginsOf(threadID string) *Logins {
-	return &Logins{query: threadLoginsQuery, key: threadID}
+// ThreadLoginsOf are the people in a thread, with those of also.
+func ThreadLoginsOf(threadID string, also ...string) *Logins {
+	return &Logins{query: threadLoginsQuery, key: threadID, also: also}
 }
 
 // IssueLoginsOf are the people in the threads of the open asks of an issue. openAsks is a select,

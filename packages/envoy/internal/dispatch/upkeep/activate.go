@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -254,14 +255,10 @@ func (r *runner) reconcileLimit() int {
 
 func (r *runner) waitForHeld(ctx context.Context) error {
 	r.runBeforeHeldRetry()
-	timer := time.NewTimer(pollInterval)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
+	if clock.Real().Sleep(ctx, pollInterval) != nil {
 		return context.Cause(ctx)
-	case <-timer.C:
-		return nil
 	}
+	return nil
 }
 
 func (r *runner) reconcileBatch(ctx context.Context, read func(pgx.Tx) ([]item, error)) (page, left []item, err error) {
@@ -272,11 +269,11 @@ func (r *runner) reconcileBatch(ctx context.Context, read func(pgx.Tx) ([]item, 
 		if err := r.requireActivation(ctx, tx, false); err != nil {
 			return err
 		}
-		if err := lockReconcileIssues(ctx, tx); err != nil {
+		kept, err := HoldKeptTriggers(ctx, tx)
+		if err != nil || !kept {
 			return err
 		}
-		kept, err := KeptTriggers(ctx, tx)
-		if err != nil || !kept {
+		if err := lockReconcileIssues(ctx, tx); err != nil {
 			return err
 		}
 		page, err = read(tx)
@@ -468,6 +465,9 @@ func (r *runner) fillCounts(ctx context.Context) error {
 		return err
 	}
 	defer rollback(ctx, tx)
+	if err := HoldUpkeepSwitch(ctx, tx); err != nil {
+		return err
+	}
 	if _, err := tx.Exec(ctx, LockInputs); err != nil {
 		return err
 	}

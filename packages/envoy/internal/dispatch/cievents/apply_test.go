@@ -44,10 +44,7 @@ func envelopeRaw(t *testing.T, item contracts.Envelope, epoch int64, seq uint64)
 	if err != nil {
 		t.Fatalf("encode the envelope: %v", err)
 	}
-	return Raw{
-		Subject: item.Topic, Data: data, StreamEpoch: epoch, StreamSeq: seq, PublishedAt: published(seq),
-		CanHold: func() bool { return true }, Hold: func(string, string, func(HeldMessage)) {},
-	}
+	return Raw{Subject: item.Topic, Data: data, StreamEpoch: epoch, StreamSeq: seq, PublishedAt: published(seq)}
 }
 
 func applyCommitted(t *testing.T, pool *store.Pool, registry *Registry, raws ...Raw) []Result {
@@ -262,7 +259,7 @@ func TestAKindsFirstHandlerReplaysItsParkedMessagesOnceInStreamOrder(t *testing.
 		}
 	}
 	calls := &handlerCalls{}
-	replayer := NewReplayer(NewRegistry(recordingHandler("ci_fake", calls, nil)), nil)
+	replayer := NewReplayer(NewRegistry(recordingHandler("ci_fake", calls, nil)))
 	if due, err := replayer.Due(t.Context(), pool, time.Now()); err != nil || !due {
 		t.Fatalf("Due with five parked rows of a handled kind = %t, %v; want true", due, err)
 	}
@@ -273,9 +270,8 @@ func TestAKindsFirstHandlerReplaysItsParkedMessagesOnceInStreamOrder(t *testing.
 	var order []uint64
 	for _, msg := range calls.all() {
 		order = append(order, msg.StreamSeq)
-		if msg.CanHold() || msg.AfterCommit != nil || msg.Replayed {
-			t.Errorf("replayed row %d could be held (CanHold %t, AfterCommit set %t) or read as a replay message (%t)",
-				msg.StreamSeq, msg.CanHold(), msg.AfterCommit != nil, msg.Replayed)
+		if msg.Replayed {
+			t.Errorf("replayed row %d read as a replay message", msg.StreamSeq)
 		}
 	}
 	if !slices.Equal(order, []uint64{1, 2, 3, 4, 5}) {
@@ -305,7 +301,7 @@ func TestTwoHandlersOnOneKindEachApplyOnce(t *testing.T) {
 	again := deliveryRaw(t, fakeKind, applyEpoch, 2, "delivery-live", `{}`)
 	applyCommitted(t, pool, registry, again)
 	applyCommitted(t, pool, NewRegistry(), deliveryRaw(t, fakeKind, applyEpoch, 3, "delivery-parked", `{}`))
-	if _, err := NewReplayer(registry, nil).Batch(t.Context(), pool, time.Now()); err != nil {
+	if _, err := NewReplayer(registry).Batch(t.Context(), pool, time.Now()); err != nil {
 		t.Fatalf("replay: %v", err)
 	}
 	for name, calls := range map[string]*handlerCalls{"first": first, "second": second} {
@@ -330,9 +326,6 @@ func fakeRowsTable(t *testing.T, pool *store.Pool) {
 func orderingHandler(calls *handlerCalls) Handler {
 	return Handler{Kind: fakeKind, Effect: "ci_fake_ordered", Version: 1, Apply: func(ctx context.Context, tx pgx.Tx, msg Message) (Applied, error) {
 		calls.add(msg)
-		if !msg.CanHold() {
-			return Applied{}, NeedsMessage
-		}
 		var body struct {
 			Object string `json:"object"`
 		}
@@ -359,34 +352,22 @@ func readFakeRow(t *testing.T, pool *store.Pool, object string) (int64, uint64, 
 	return epoch, uint64(seq), at
 }
 
-// A parked row whose handler needs a hold is published again as a replay message, and that message,
-// applied live at a later sequence, writes the parked message's own pair and publish time: a delivery
-// of the same object at a sequence between the two is newer than it (D6, V9-2). Mutant: the replay
-// message stamped with its own pair (the later delivery reads as older and changes nothing; fails).
+// A replay message of a parked delivery, applied live at a later sequence, writes the parked
+// message's own pair and publish time: a delivery of the same object at a sequence between the two is
+// newer than it (D6, V9-2). Mutant: the replay message stamped with its own pair (the later delivery
+// reads as older and changes nothing; fails).
 func TestAReplayedDeliveryKeepsItsOriginalSequence(t *testing.T) {
 	t.Parallel()
 	pool := storetest.Open(t).Pool
 	fakeRowsTable(t, pool)
-	applyCommitted(t, pool, NewRegistry(), deliveryRaw(t, fakeKind, applyEpoch, 7, "delivery-7", `{"object":"run-1"}`))
-	var republished []contracts.Envelope
+	replay := contracts.GithubCIRepairEnvelope(contracts.RepairInput{
+		Kind: fakeKind, Repo: "octo-org/octo-repo", Reason: contracts.RepairReplay, Delivery: "delivery-7",
+		ReplayOf: &contracts.ReplayOf{PublishedAt: published(7), StreamEpoch: applyEpoch, StreamSeq: 7},
+		Body:     json.RawMessage(`{"object":"run-1"}`),
+	})
 	calls := &handlerCalls{}
 	registry := NewRegistry(orderingHandler(calls))
-	replayer := NewReplayer(registry, func(_ context.Context, item contracts.Envelope) error {
-		republished = append(republished, item)
-		return nil
-	})
-	outcome, err := replayer.Batch(t.Context(), pool, time.Now())
-	if err != nil || outcome.Republished != 1 || len(republished) != 1 {
-		t.Fatalf("the replay of a row whose handler needs a hold = %+v, %v with %d publishes; want one published again",
-			outcome, err, len(republished))
-	}
-	if id := fmt.Sprintf("replay:%s:%d:7", fakeKind, applyEpoch); republished[0].SourceEventID != id {
-		t.Errorf("the replay message's id = %q, want %q", republished[0].SourceEventID, id)
-	}
-	if _, ok := readParked(t, pool, applyEpoch, 7); ok {
-		t.Errorf("the row is still parked after its replay message was acknowledged")
-	}
-	results := applyCommitted(t, pool, registry, envelopeRaw(t, republished[0], applyEpoch, 9000))
+	results := applyCommitted(t, pool, registry, envelopeRaw(t, replay, applyEpoch, 9000))
 	if !results[0].Replay || results[0].Parked != "" {
 		t.Fatalf("the replay message applied live = %+v, want a replay applied", results[0])
 	}
@@ -416,7 +397,7 @@ func TestARowRetriedPast24AttemptsIsParkedPoisonWithItsLastError(t *testing.T) {
 	calls := &handlerCalls{}
 	replayer := NewReplayer(NewRegistry(recordingHandler("ci_fake", calls, func(Message) error {
 		return fmt.Errorf("%w: waiting for the attempt row", RetryLater)
-	})), nil)
+	})))
 	now := time.Now().Truncate(time.Microsecond)
 	waits := append([]time.Duration{
 		time.Minute, 2 * time.Minute, 4 * time.Minute, 8 * time.Minute, 16 * time.Minute, 32 * time.Minute,

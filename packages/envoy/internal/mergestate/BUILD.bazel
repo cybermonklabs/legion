@@ -10,6 +10,7 @@ go_library(
         "listener.go",
         "move.go",
         "push_index.go",
+        "push_note.go",
         "read_counts.go",
         "reader.go",
         "record.go",
@@ -98,6 +99,37 @@ SMALL_PARTS = {
         "TestTheLongestUnaskedComesFirst",
         "TestTwoProcessesWithoutGitHubKeepAsking",
     ],
+    "push_notes": [
+        "TestABasePushIsAnsweredWhileAListingOfTheBucketHangs",
+        "TestABasePushIsAnsweredWithoutAReaderOrAKeyListing",
+        "TestAPushDuringTheWorkOnAnEarlierOneOfItsBranchKeepsItsNote",
+        "TestAPushIsNotedAfterManyOtherWritersOfItsKey",
+        "TestAPushIsNotedOverAValueThatHoldsNoNotes",
+        "TestAPushMarksARecordThatAReplicaDoesNotHaveYet",
+        "TestAPushMarksARecordThatIsTooLargeOnlyInAReplicasOldCopy",
+        "TestAPushUsesTheIndexThroughOtherWritesDuringItsQuestions",
+        "TestAPushWhoseNoteHangsIsAnsweredAtItsDeadline",
+        "TestAPushWhoseNoteIsNotStoredIsAnsweredWithTheFailure",
+        "TestAPushWhoseProcessDiesAtAnyCallIsFinishedByAnotherListener",
+        "TestAPushWhoseProcessEndsWithoutItsReaderIsFinishedByAnotherListenersScan",
+        "TestARecordTooLargeToStoreIsNamedOnceForEachPushAndHoldsNothingUp",
+        "TestARepositoryWhoseWorkFailsLeavesTheOthersTheirs",
+        "TestAScanCopiesNoConflictThatANotedPushMayHaveCleared",
+        "TestAScanRenewsTheSubscribedBeforeItsWorkOnPushes",
+        "TestAScanWhosePushWorkFailsRenewsTheSubscribedAndSaysSo",
+        "TestAScanWhosePushWorkFailsStillCopiesAndPrunes",
+        "TestAnIndexThatEndsBetweenTwoBranchesOfOneBatchLosesNeither",
+        "TestEachListingOfTheRecordsPassesOverAPushNote",
+        "TestEachPushIsNotedUnderOneOfTheFixedKeys",
+        "TestFiftyPushesOneAfterAnotherListNoKeysOfTheIndex",
+        "TestPushesToTwoBranchesOfOneKeyKeepANoteEach",
+        "TestRunPushesTriesAFailedPushAgainAndListsOnceForThePushesThatWaited",
+        "TestRunPushesWorksOffTheLastPushesAtItsEnd",
+        "TestTheListenerKeepsTheLastPushOfEachBranchWhileItsWorkFails",
+        "TestTwoBranchesOfOneBatchAreMarkedThroughTheIndex",
+        "TestTwoListenersWorkOnOnePushWhileAPullRequestOpens",
+        "TestTwoPushesToOneBranchAreBothEndedInAnyOrder",
+    ],
 }
 
 go_test(
@@ -117,7 +149,9 @@ go_test(
         "namespace_review_test.go",
         "number_review_test.go",
         "paced_reader_test.go",
+        "push_note_test.go",
         "read_counts_test.go",
+        "renewal_scan_test.go",
         "replay_test.go",
         "resolver_test.go",
         "retention_review_test.go",
@@ -145,6 +179,8 @@ go_test(
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
+        "//packages/envoy/eventline",
+        "//packages/envoy/eventline/eventlinetest",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/contracts",
@@ -154,6 +190,7 @@ go_test(
         "//packages/envoy/internal/testwait",
         "//packages/envoy/internal/topology",
         "//packages/envoy/modelreplay",
+        "//packages/envoy/natscred",
         "//packages/envoy/topology",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
@@ -210,10 +247,59 @@ with_tools_test(
     ],
 )
 
-_GO_REPLAY = model_go_case_cap(
-    "formal_model_stall_notice_envoy_go_tests",
-    "//bazel/casecap/fragments:packages/envoy/internal/mergestate/formal_model_stall_notice_envoy_go_tests.tsv",
+_CHECKS = "tests/models/stall-notice-envoy/stall_notice_envoy_checks.qnt"
+
+_NAMESPACE = "tests/models/stall-notice-envoy/namespace_replay.qnt"
+
+_MODEL_RUNS = [
+    ("stall_notice_envoy_delivery_replay", _CHECKS, 1, 1, 27),
+    ("stall_notice_envoy_lifetime_replay", _CHECKS, 1, 1, 28),
+    ("stall_notice_envoy_compacted_confirmation_replay", _CHECKS, 1, 1, 23),
+    ("stall_notice_envoy_unread_expiry_replay", _CHECKS, 1, 1, 17),
+    ("stall_notice_envoy_conformance", _CHECKS, 4, 40, 80),
+    ("stall_notice_envoy_claim_clock_replay", _CHECKS, 1, 1, 6),
+    ("stall_notice_envoy_namespace_single", _NAMESPACE, 1, 1, 10),
+    ("stall_notice_envoy_namespace_ambiguous", _NAMESPACE, 1, 1, 10),
+]
+
+# keep
+genrule(
+    name = "model_traces",
+    testonly = True,
+    srcs = [
+        "//packages/envoy/modelreplay:model-traces.sh",
+        "//tests/models:stall_notice_envoy",
+    ],
+    outs = ["model-traces/%s.tar" % run[0] for run in _MODEL_RUNS],
+    cmd = " ".join([
+        "bash $(location //packages/envoy/modelreplay:model-traces.sh)",
+        "$(location //packages/envoy/modelreplay/quintrun/quinttrace)",
+        "$(location //bazel/tools:quint)",
+        "$(location //bazel/tools:quint_row)",
+        "$(location //bazel/tools:quint_evaluator)",
+        "$(location //bazel/tools:quint_evaluator_row)",
+        "$(location //bazel/tools:jq)",
+        "300",
+        "$(locations //tests/models:stall_notice_envoy)",
+        "--",
+    ] + [
+        "$(location model-traces/%s.tar) %s %s 0x51a7 %d %d %d" % (module, main, module, traces, samples, steps)
+        for module, main, traces, samples, steps in _MODEL_RUNS
+    ]),
+    tags = [
+        "block-network",
+    ],
+    tools = [
+        "//bazel/tools:jq",
+        "//bazel/tools:quint",
+        "//bazel/tools:quint_evaluator",
+        "//bazel/tools:quint_evaluator_row",
+        "//bazel/tools:quint_row",
+        "//packages/envoy/modelreplay/quintrun/quinttrace",
+    ],
 )
+
+_GO_REPLAY = model_go_case_cap("formal_model_stall_notice_envoy_go_tests", None)
 
 # keep
 with_tools_test(
@@ -229,22 +315,26 @@ with_tools_test(
     ],
     data = _GO_REPLAY.data + [
         ":mergestate_test_inner",
+        ":model_traces",
         "//bazel/go:test2json",
         "//tests/models:model_leg_catalog_reads",
         "//tests/models:stall_notice_envoy",
         "//tools/models/cmd/models",
     ],
     deadline = 300,
-    env = _GO_REPLAY.env | {"MODELS_GO_TEST_BINARY": json.encode({
-        "binary": "$(rlocationpath :mergestate_test_inner)",
-        "import_path": "github.com/sjawhar/envoy/internal/mergestate",
-        "model": "stall-notice-envoy",
-        "module": "packages/envoy",
-        "package": "./internal/mergestate",
-        "run": anchored(MODEL_TESTS),
-        "tags": ["testhooks"],
-        "test2json": "$(rlocationpath //bazel/go:test2json)",
-    })},
+    env = _GO_REPLAY.env | {
+        "LEGION_TEST_MODEL_TRACE_ARCHIVES": "$(rlocationpaths :model_traces)",
+        "MODELS_GO_TEST_BINARY": json.encode({
+            "binary": "$(rlocationpath :mergestate_test_inner)",
+            "import_path": "github.com/sjawhar/envoy/internal/mergestate",
+            "model": "stall-notice-envoy",
+            "module": "packages/envoy",
+            "package": "./internal/mergestate",
+            "run": anchored(MODEL_TESTS),
+            "tags": ["testhooks"],
+            "test2json": "$(rlocationpath //bazel/go:test2json)",
+        }),
+    },
     tags = [
         "block-network",
         "cpu:16",

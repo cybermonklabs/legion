@@ -21,12 +21,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -154,8 +156,9 @@ func TestEachTextReadNamesItsDocumentKeptAnswersAndValidators(t *testing.T) {
 // TestEachTextReadNamesItsDocumentVisibilityLiveFrameAndReservedSpec checks that changing the
 // visibility of reserved documents and changing it back, both between two reads and inside a kept
 // read, leaves no answer or 304 naming a document its reader may no longer see; that the live
-// feed's frame of a new comment names no document at all; and that on an issue whose spec is
-// reserved for its author, the decisions reads name that spec to its author and null to bob.
+// feed's frame of a new comment names no document at all; that on an issue whose spec is
+// reserved for its author, the decisions reads name that spec to its author and null to bob; and
+// that they link a decision to a reserved block for that block's author alone.
 func TestEachTextReadNamesItsDocumentVisibilityLiveFrameAndReservedSpec(t *testing.T) {
 	t.Parallel()
 	reads := scopedReadInventory()
@@ -192,6 +195,9 @@ func TestEachTextReadNamesItsDocumentVisibilityLiveFrameAndReservedSpec(t *testi
 	})
 	t.Run("the decisions reads name a spec reserved for its author to its author alone", func(t *testing.T) {
 		requireReservedSpecDecisions(t, rig, f, reads)
+	})
+	t.Run("the decisions reads link a reserved block for its author alone", func(t *testing.T) {
+		requireReservedLinkedBlock(t, rig, f, reads)
 	})
 }
 
@@ -232,7 +238,7 @@ func requireReservedShortIDCandidates(t *testing.T, rig *testserver.LiveSocketRi
 	t.Helper()
 	apitest.SeedExec(t, rig.Database, "a short-id reply to a comment on the reserved document",
 		`update comments set reply_to = $1::uuid where id = $2::uuid`, f.id("cD3"), f.id("pc2"))
-	apitest.SeedExec(t, rig.Database, "a short-id ask on the reserved document", `
+	facts.ExecItems(t, rig.Database.Pool, `
 		update asks candidate set anchor = source.anchor
 		from asks source where candidate.id = $1::uuid and source.id = $2::uuid
 	`, f.id("pa2"), f.id("aD3"))
@@ -448,6 +454,68 @@ func requireReservedSpecDecisions(t *testing.T, rig *testserver.LiveSocketRig, f
 			"items[]":          scopedNames("kq2", "kn1"),
 		},
 	})
+}
+
+func requireReservedLinkedBlock(t *testing.T, rig *testserver.LiveSocketRig, f *scopedReadFixture, reads []scopedRead) {
+	t.Helper()
+	const kept = "The kept rule."
+	key := testserver.CreateProjectIssue(t, rig.Handler, scopedReadProject, "A decision that a kept block shaped",
+		"# Spec\n\n:::requirement{#kr1}\n"+kept+"\n:::\n")
+	spec, specKey := scopedIssueSpec(t, rig.Database, key)
+	block := specKey + "#kr1"
+	open := apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+key, "open-decisions.md",
+		":::decision{#kd1 shaped=\"dispatch://"+key+"/spec#b-kr1\"}\nThe open decision.\n:::\n").Artifact.ID
+	testserver.AwaitSettled(t, rig.Database, spec, open)
+	apitest.SetScopedNodeVisibility(t, rig.Database, refs.BlockNodeKind, block, apitest.PrivateNodeAuthor(), graphstore.VisibilityAuthor)
+
+	issue := *f
+	issue.issue = key
+	places := map[string][]string{
+		"/api/v1/issues/{key}/decisions": {"entries[].shaped[].to", "decisions[].links[].to"},
+		"/api/v2/issues/{key}/decisions": {"entries[].shaped[].to", "items[].links[].to"},
+	}
+	judged := 0
+	for _, read := range reads {
+		for _, at := range read.texts {
+			if !slices.Contains(places[read.route], at.path) {
+				continue
+			}
+			judged++
+			for _, reader := range scopedReaders {
+				for _, trees := range []bool{false, true} {
+					t.Run(fmt.Sprintf("%s %s %s trees=%t", read.Name(), at.path, reader.login, trees), func(t *testing.T) {
+						response := scopedGet(t, rig.Handler, read.target(&issue), reader.login, trees, nil)
+						if response.Code != read.wantStatus() {
+							t.Fatalf("status=%d body=%s, want %d", response.Code, response.Body.String(), read.wantStatus())
+						}
+						body := scopedBody(t, response)
+						nodes := []any{decodeScopedAnswer(t, read.Name(), body)}
+						for step := range strings.SplitSeq(at.path, ".") {
+							nodes = scopedStep(nodes, step)
+						}
+						if reader.login != scopedReaders[0].login {
+							if len(nodes) != 0 || strings.Contains(string(body), kept) || strings.Contains(string(body), block) {
+								t.Fatalf("%s may not know the block, and the read links %v:\n%s", reader.login, nodes, body)
+							}
+							return
+						}
+						if len(nodes) != 1 {
+							t.Fatalf("the block's author is linked %d blocks, want the kept one:\n%s", len(nodes), body)
+						}
+						to, _ := nodes[0].(map[string]any)
+						text, _ := to["text"].(string)
+						_, tree := to["text_tree"]
+						if to["id"] != block || !strings.Contains(text, kept) || tree != trees {
+							t.Fatalf("the block's author is linked %v, want %s with its text, and its tree %t", to, block, trees)
+						}
+					})
+				}
+			}
+		}
+	}
+	if judged != 4 {
+		t.Fatalf("the inventory lists %d of the 4 places that link a decision's blocks", judged)
+	}
 }
 
 func requireReservedSpecThreads(t *testing.T, rig *testserver.LiveSocketRig, f *scopedReadFixture, reads []scopedRead) {
@@ -697,6 +765,8 @@ func requireEveryListedPlaceJudged(t *testing.T, rig *testserver.LiveSocketRig, 
 	const firstComment = "the row is its thread's first comment, and reply_to_block needs reply_to or ask_id"
 	const threadRoot = "the read answers its thread's first message, whichever message it is asked for"
 	const noThread = "the read answers an open ask without its thread"
+	const setOnPurpose = "only a document writes a link of a kind other than mentions, and only to a block of a document, so the row names a document"
+	const documentBlock = "a decision's shaped links go to blocks of documents alone, and each names its document in its own ref"
 	cannotHold := map[string]string{}
 	for reason, places := range map[string][]string{
 		firstMessage: {
@@ -725,6 +795,16 @@ func requireEveryListedPlaceJudged(t *testing.T, rig *testserver.LiveSocketRig, 
 			"GET /api/v2/issues/{key}/decisions open_questions[].thread.replies[]",
 			"GET /api/v2/issues/{key}/decisions open_questions[].thread.replies[].reply_block",
 		},
+		setOnPurpose: {
+			"GET /api/v2/issues/{key}/reference-summary linked_from.deliberate[].node",
+			"GET /api/v2/issues/{key}/reference-summary links.deliberate[].node",
+		},
+		documentBlock: {
+			"GET /api/v1/issues/{key}/decisions decisions[].links[].to",
+			"GET /api/v1/issues/{key}/decisions entries[].shaped[].to",
+			"GET /api/v2/issues/{key}/decisions entries[].shaped[].to",
+			"GET /api/v2/issues/{key}/decisions items[].links[].to",
+		},
 	} {
 		for _, place := range places {
 			cannotHold[place] = reason
@@ -742,7 +822,7 @@ func requireEveryListedPlaceJudged(t *testing.T, rig *testserver.LiveSocketRig, 
 
 	post("bob", issue+"/comments", map[string]any{"body": "On that question, per #q1.", "ask_id": f.id("aS"), "reply_to_block": "b1"}, http.StatusCreated)
 	post("bob", issue+"/comments", map[string]any{"body": "On that open question, per #q1.", "ask_id": f.id("bq1")}, http.StatusCreated)
-	post("bob", "/api/v1/artifacts/"+f.project+"/comments",
+	post("bob", "/api/v2/artifacts/"+f.project+"/comments",
 		map[string]any{"body": "On that question, per #p1.", "ask_id": f.id("aP"), "reply_to_block": "b1"}, http.StatusCreated)
 	post("alice", "/api/v1/issues/"+f.target+"/comments", map[string]any{"body": "See " + f.ref("cS") + "."}, http.StatusCreated)
 	conversation := func() []string {
@@ -1019,7 +1099,7 @@ func (s *scopedExpectations) requireOwnAnswers(t *testing.T, rig *testserver.Liv
 	if gzipped {
 		header.Set("Accept-Encoding", "gzip")
 	}
-	(*api.ServerListAnswersForTest(rig.Served)), (*api.ServerCommentListsForTest(rig.Served)) = api.NewListAnswerCacheForTest(api.ListAnswerCacheBytesForTest), conversations.NewCommentListCacheForTest(conversations.CommentListCacheBytesForTest)
+	(*api.ServerListAnswersForTest(rig.Served)), (*api.ServerCommentListsForTest(rig.Served)) = requestkit.NewListAnswerCacheForTest(requestkit.ListAnswerCacheBytesForTest), conversations.NewCommentListCacheForTest(conversations.CommentListCacheBytesForTest)
 	warmed := s.requireAnswer(t, rig, read, first, header)
 	s.requireAnswer(t, rig, read, first, header)
 	s.requireAnswer(t, rig, read, second, header)
@@ -1055,7 +1135,7 @@ func (s *scopedExpectations) setScopedReserved(t *testing.T, reserved bool) {
 func (s *scopedExpectations) requireTransitions(t *testing.T, rig *testserver.LiveSocketRig, read scopedRead) {
 	t.Helper()
 	alice, bob := scopedReaders[0], scopedReaders[1]
-	(*api.ServerListAnswersForTest(rig.Served)), (*api.ServerCommentListsForTest(rig.Served)) = api.NewListAnswerCacheForTest(api.ListAnswerCacheBytesForTest), conversations.NewCommentListCacheForTest(conversations.CommentListCacheBytesForTest)
+	(*api.ServerListAnswersForTest(rig.Served)), (*api.ServerCommentListsForTest(rig.Served)) = requestkit.NewListAnswerCacheForTest(requestkit.ListAnswerCacheBytesForTest), conversations.NewCommentListCacheForTest(conversations.CommentListCacheBytesForTest)
 	defer s.setScopedReserved(t, true)
 	reservedAnswer := s.requireAnswer(t, rig, read, bob, nil)
 	s.requireAnswer(t, rig, read, alice, nil)
@@ -1100,7 +1180,7 @@ func (s *scopedExpectations) requireChangeInsideARead(t *testing.T, handler http
 		return named
 	}
 	defer s.setScopedReserved(t, true)
-	(*api.ServerListAnswersForTest(served)), (*api.ServerCommentListsForTest(served)) = api.NewListAnswerCacheForTest(api.ListAnswerCacheBytesForTest), conversations.NewCommentListCacheForTest(conversations.CommentListCacheBytesForTest)
+	(*api.ServerListAnswersForTest(served)), (*api.ServerCommentListsForTest(served)) = requestkit.NewListAnswerCacheForTest(requestkit.ListAnswerCacheBytesForTest), conversations.NewCommentListCacheForTest(conversations.CommentListCacheBytesForTest)
 	first := scopedGet(t, handler, target, bob.login, false, nil)
 	if first.Code != http.StatusOK {
 		t.Fatalf("bob's read while the documents are reserved: status=%d body=%s", first.Code, first.Body.String())
@@ -1108,7 +1188,7 @@ func (s *scopedExpectations) requireChangeInsideARead(t *testing.T, handler http
 	firstBody := scopedBody(t, first)
 	s.requireAll(t, read, bob, firstBody)
 
-	(*api.ServerListAnswersForTest(served)), (*api.ServerCommentListsForTest(served)) = api.NewListAnswerCacheForTest(api.ListAnswerCacheBytesForTest), conversations.NewCommentListCacheForTest(conversations.CommentListCacheBytesForTest)
+	(*api.ServerListAnswersForTest(served)), (*api.ServerCommentListsForTest(served)) = requestkit.NewListAnswerCacheForTest(requestkit.ListAnswerCacheBytesForTest), conversations.NewCommentListCacheForTest(conversations.CommentListCacheBytesForTest)
 	gate := newScopedReadGate()
 	defer gate.Open()
 	request := apitest.NewDispatchRequest(t, http.MethodGet, target, nil, bob.login)

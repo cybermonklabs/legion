@@ -175,10 +175,6 @@ func runIdentitySteps(ctx context.Context, deps Deps, identity string) (identity
 }
 
 func coverPass(ctx context.Context, deps Deps) (identityRun, error) {
-	ready, err := deps.batchReady(ctx)
-	if err != nil || !ready {
-		return identityRun{}, err
-	}
 	identity := deps.Embedder.Identity()
 	settled, blankHeld, err := coverDeadBlank(ctx, deps)
 	if err != nil {
@@ -225,10 +221,6 @@ func coverPass(ctx context.Context, deps Deps) (identityRun, error) {
 }
 
 func recheckCoverage(ctx context.Context, deps Deps) (identityRun, error) {
-	ready, err := deps.batchReady(ctx)
-	if err != nil || !ready {
-		return identityRun{}, err
-	}
 	identity := deps.Embedder.Identity()
 	steps, err := runIdentitySteps(ctx, deps, identity)
 	if err != nil {
@@ -452,8 +444,6 @@ const markClasses = `mark_classes as (` + numericMarkClasses + `
 
 var coverageStatementTimeout = 10 * time.Second
 
-const coverageRollbackTimeout = 2 * time.Second
-
 var ErrCoverageTimedOut = errors.New("the coverage statement ran past its statement_timeout")
 
 func CoverageStatementTimeout() string {
@@ -490,13 +480,12 @@ func readCoverage(ctx context.Context, database *store.Store, identity string, c
 	if err != nil {
 		return model.SearchCoverage{}, fmt.Errorf("search coverage: %w", err)
 	}
-	defer func() {
-		rollback, cancel := context.WithTimeout(context.WithoutCancel(ctx), coverageRollbackTimeout)
-		defer cancel()
-		_ = tx.Rollback(rollback)
-	}()
+	defer store.RollbackDetached(ctx, tx)
 	if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(coverageStatementTimeout)); err != nil {
 		return model.SearchCoverage{}, fmt.Errorf("search coverage: bound the statement: %w", err)
+	}
+	if err := upkeep.HoldUpkeepSwitch(ctx, tx); err != nil {
+		return model.SearchCoverage{}, coverageFailed(ctx, err)
 	}
 	gate, err := upkeep.ReadGateInTx(ctx, tx)
 	if err != nil {

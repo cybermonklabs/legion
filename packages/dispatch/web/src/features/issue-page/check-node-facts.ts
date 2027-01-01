@@ -23,7 +23,7 @@ export function checkFacts(check: CheckBlock): NodeFact[] {
     facts.push({ draw: "text", name: "branches", value: check.branches.join(", ") });
   }
   const reason = check.compared_nothing;
-  if (reason === "no_pull_request_on_branches") {
+  if (reason === "no_pull_request_on_branches" || reason === "no_github_reader") {
     facts.push({ draw: "word", name: "compared_nothing", value: STATE_LINES[reason] });
   }
   if (check.ci !== undefined) {

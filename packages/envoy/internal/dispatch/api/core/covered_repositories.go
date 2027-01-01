@@ -15,5 +15,5 @@ func provesServiceAlone(caller model.Actor) bool {
 	if caller.Credential.ServiceAccount {
 		return true
 	}
-	return caller.Credential.ProjectScope == cipheroauth.ProjectScopeNamed && len(caller.Credential.Projects) == 0
+	return caller.Credential.ProjectScope == cipheroauth.ProjectScopeNamed && !TieOf(caller).Tied()
 }

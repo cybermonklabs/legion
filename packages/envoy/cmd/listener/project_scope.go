@@ -17,9 +17,11 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/ratelimit"
+	"github.com/sjawhar/envoy/internal/refusal"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/serverwait"
 	"github.com/sjawhar/envoy/internal/session"
@@ -48,10 +50,6 @@ func EdgeAdmits(edgeProjects []string, caller ciphertoken.Caller) error {
 }
 
 const (
-	edgeTokenNotAdmitted         = "token_not_admitted"
-	edgeTopicNotInProject        = "topic_not_in_project"
-	edgeRepositoryNotInProject   = "repository_not_in_project"
-	edgeRepositoriesUnknown      = listenerwire.CodeRepositoriesUnknown
 	edgeTopicNotPublished        = "topic_not_published"
 	edgeRoleNotInProject         = "role_not_in_project"
 	edgeSessionNotInProject      = "session_not_in_project"
@@ -81,7 +79,7 @@ func (e *edgeRefusal) write(w http.ResponseWriter) {
 	writeJSON(w, e.status, e.body)
 }
 
-func (e *edgeRefusal) writeRegistration(w http.ResponseWriter, r *http.Request, refusals *registrationRefusals, cause registrationRefusal) {
+func (e *edgeRefusal) writeRegistration(w http.ResponseWriter, r *http.Request, refusals *registrationRefusals, cause refusal.Cause) {
 	refusals.count(r, cause)
 	e.write(w)
 }
@@ -366,12 +364,16 @@ func (h *edgeTopicHold) releasedRoleWarning(role string) string {
 const edgeReleaseFailedPrefix = "envoy: a role claim of a project the session's token does not list could not be released and stands, so the session is not registered here"
 
 func writeEdgeReleaseRefusal(ctx context.Context, w http.ResponseWriter, r *http.Request, refusals *registrationRefusals, err error) {
+	if errors.Is(err, errPrivateProjectsUnknown) {
+		privateProjectsUnknownRefusal().writeRegistration(w, r, refusals, refusal.PrivateProjectsUnknown)
+		return
+	}
 	if !storeAnswered(ctx, err) {
-		refusals.writeBusUnavailable(w, r, refusedEdgeBusUnavailable, err)
+		refusals.writeBusUnavailable(w, r, refusal.EdgeBusUnavailable, err)
 		return
 	}
 	w.Header().Set("Retry-After", "1")
-	refusals.writeJSON(w, r, refusedEdgeReleaseFailed, http.StatusServiceUnavailable,
+	refusals.writeJSON(w, r, refusal.EdgeReleaseFailed, http.StatusServiceUnavailable,
 		listenerwire.APIError{Code: listenerwire.CodeEdgeReleaseFailed, Error: fmt.Sprintf("%s: %s", edgeReleaseFailedPrefix, err)})
 }
 
@@ -422,7 +424,7 @@ func (h *edgeTopicHold) refusedRoles(ctx context.Context, registry *store.Regist
 		return nil, nil
 	}
 	if unnamed, err := h.private.unnamed(); err != nil || len(unnamed) == 0 {
-		return nil, nil
+		return nil, err
 	}
 	return registry.RefusedRoleClaims(ctx, h.sessionID, h.roleRule())
 }
@@ -469,25 +471,25 @@ func edgeTopicRule(sessionID string, projects []string, topic string) (reason, o
 		if ownTaskSubagentTopic(sessionID, projects, topic) {
 			return "", "", ""
 		}
-		return edgeTopicNotInProject, "", ""
+		return refusal.TopicNotInProject.String(), "", ""
 	case ownAgentSubject(sessionID, projects, topic):
 		return "", "", ""
 	case strings.HasPrefix(topic, contracts.GithubTopicPrefix):
-		if owner, name, single := githubSubjectRepository(topic); single {
+		if owner, name, single := copyrules.GithubSubjectRepository(topic); single {
 			return "", owner, name
 		}
-		return edgeRepositoryNotInProject, "", ""
+		return refusal.RepositoryNotInProject.String(), "", ""
 	case strings.HasPrefix(topic, contracts.AgentTopicPrefix), strings.HasPrefix(topic, listenerLanePrefix):
-		return edgeTopicNotInProject, "", ""
+		return refusal.TopicNotInProject.String(), "", ""
 	}
 	if lane, isRole := strings.CutPrefix(topic, contracts.RoleTopicPrefix); isRole && !strings.ContainsAny(lane, "*>") {
 		if _, ok := roleNameOfProjects(lane, projects); !ok {
-			return edgeTopicNotInProject, "", ""
+			return refusal.TopicNotInProject.String(), "", ""
 		}
 		return "", "", ""
 	}
 	if project, _, ok := contracts.SubjectProject(topic); !ok || !slices.Contains(projects, project) {
-		return edgeTopicNotInProject, "", ""
+		return refusal.TopicNotInProject.String(), "", ""
 	}
 	return "", "", ""
 }
@@ -516,19 +518,19 @@ func (h *edgeTopicHold) refused(ctx context.Context, topics []string) ([]string,
 		}
 		for _, topic := range github {
 			if !repositoryAmong(answered, topic.owner, topic.name) {
-				reasons[topic.topic] = edgeRepositoryNotInProject
+				reasons[topic.topic] = refusal.RepositoryNotInProject.String()
 			}
 		}
 	}
 	var refused []string
-	reason := edgeRepositoryNotInProject
+	reason := refusal.RepositoryNotInProject.String()
 	for _, topic := range topics {
 		if reasons[topic] == "" || slices.Contains(refused, topic) {
 			continue
 		}
 		refused = append(refused, topic)
-		if reasons[topic] == edgeTopicNotInProject {
-			reason = edgeTopicNotInProject
+		if reasons[topic] == refusal.TopicNotInProject.String() {
+			reason = refusal.TopicNotInProject.String()
 		}
 	}
 	return refused, reason, nil
@@ -593,17 +595,17 @@ func (h *edgeTopicHold) answerRepositoryOutage(w http.ResponseWriter, r *http.Re
 	if h.private != nil {
 		h.logger.Warn("listener could not read which projects are private, which the registration needs; the registration is refused 503",
 			slog.String("session_id", h.sessionID), slog.Any("projects", h.projects), slog.String("error", err.Error()))
-		privateProjectsUnknownRefusal().writeRegistration(w, r, refusals, refusedPrivateProjectsUnknown)
+		privateProjectsUnknownRefusal().writeRegistration(w, r, refusals, refusal.PrivateProjectsUnknown)
 		return
 	}
 	h.logger.Warn("edge listener could not read the repositories of the session's projects; the registration is refused 503",
 		slog.String("session_id", h.sessionID), slog.Any("projects", h.projects), slog.String("error", err.Error()))
-	refusal := refuseEdge(http.StatusServiceUnavailable, edgeRepositoriesUnknown,
+	answer := refuseEdge(http.StatusServiceUnavailable, refusal.RepositoriesUnknown.String(),
 		fmt.Sprintf("the repositories of %s's issues could not be read, so no GitHub topic is followed now; register again shortly", strings.Join(h.projects, ", ")))
 	if wait, named := serverwait.WaitIn(err); named {
-		refusal.retryAfter = ratelimit.RetryAfterSeconds(wait)
+		answer.retryAfter = ratelimit.RetryAfterSeconds(wait)
 	}
-	refusal.writeRegistration(w, r, refusals, refusedRepositoriesUnknown)
+	answer.writeRegistration(w, r, refusals, refusal.RepositoriesUnknown)
 }
 
 func holdOutage(err error) bool {
@@ -879,7 +881,7 @@ func (d *listenerDeps) githubTopicsLeaving(sessionID string, entry session.Sessi
 		if !strings.HasPrefix(topic, contracts.GithubTopicPrefix) {
 			continue
 		}
-		if owner, name, single := githubSubjectRepository(topic); !single || !repositoryAmong(repositories, owner, name) {
+		if owner, name, single := copyrules.GithubSubjectRepository(topic); !single || !repositoryAmong(repositories, owner, name) {
 			leaving = append(leaving, topic)
 		}
 	}
@@ -892,32 +894,32 @@ func (d *listenerDeps) githubTopicsLeaving(sessionID string, entry session.Sessi
 func (d *listenerDeps) removeGithubTopics(ctx context.Context, sessionID string, leaving []string, logger *logging.Logger) ([]string, error) {
 	removeCtx, cancel := context.WithTimeout(ctx, listenerSendRequestBudget)
 	defer cancel()
-	sent := sentSeries(d.checkCounters.RecordWrites, "term", "edge_prune")
-	removal, err := d.registry.RemoveTopics(removeCtx, sessionID, leaving, sent)
+	mutation := &interestMutation{sent: sentSeries(d.checkCounters.RecordWrites, "term", "edge_prune")}
+	removal, err := d.registry.RemoveTopics(removeCtx, sessionID, leaving, mutation)
 	if err != nil {
-		return nil, err
+		return nil, completeInterestRemoval(removeCtx, d, sessionID, store.InterestRemoval{}, err, mutation, logger)
 	}
 	defer removal.End()
-	left, err := d.keepGithubTopicsAllowedSince(removeCtx, sessionID, removal, sent)
-	recordFollowedTopics(removeCtx, d, sessionID, sent, logger)
+	left, restored, err := d.keepGithubTopicsAllowedSince(removeCtx, sessionID, removal, mutation)
+	recordFollowedTopics(removeCtx, d, sessionID, mutation.sent, removalStands(removal, restored), logger, restored...)
 	d.consumers.refollow(ctx, d, sessionID)
 	return left, err
 }
 
-func (d *listenerDeps) keepGithubTopicsAllowedSince(ctx context.Context, sessionID string, removal *store.TopicRemoval, sent bus.Sent) (left []string, err error) {
+func (d *listenerDeps) keepGithubTopicsAllowedSince(ctx context.Context, sessionID string, removal *store.TopicRemoval, sent bus.Sent) (left, restored []string, err error) {
 	entry, found, err := d.sessions.ReadEntry(ctx, sessionID)
 	if err == nil && !found {
-		return removal.Taken, nil
+		return removal.Taken, nil, nil
 	}
 	if err == nil {
 		left, _ = d.githubTopicsLeaving(sessionID, entry, removal.Taken)
 	}
-	allowed := slices.DeleteFunc(slices.Clone(removal.Taken), func(topic string) bool { return slices.Contains(left, topic) })
+	allowed := topicsBeside(removal.Taken, left)
 	if len(allowed) == 0 {
-		return left, err
+		return left, nil, err
 	}
-	_, restoreErr := removal.Restore(ctx, allowed, sent)
-	return left, errors.Join(err, restoreErr)
+	restored, restoreErr := removal.Restore(ctx, allowed, sent)
+	return left, restored, errors.Join(err, restoreErr)
 }
 
 func (e *edgeRepositories) notePruneList(err error) bool {

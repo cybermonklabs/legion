@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -176,6 +177,7 @@ func announcements(t *testing.T, database *store.Store, project string) func(wha
 	if _, err := listener.Exec(t.Context(), "listen "+StateChannel); err != nil {
 		t.Fatalf("listen on %s: %v", StateChannel, err)
 	}
+	var last int64
 	return func(what string) {
 		t.Helper()
 		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
@@ -184,8 +186,13 @@ func announcements(t *testing.T, database *store.Store, project string) func(wha
 		if err != nil {
 			t.Fatalf("%s: no announcement on %s within 10s (%v): an open board would never hear it", what, StateChannel, err)
 		}
-		if notification.Payload != project {
-			t.Errorf("%s: announced %q, want the project %s", what, notification.Payload, project)
+		number, err := strconv.ParseInt(notification.Payload, 10, 64)
+		if err != nil || number <= last {
+			t.Errorf("%s: announced %q, want the number of a new row, above %d", what, notification.Payload, last)
+		}
+		last = number
+		if projects, every, err := ProjectsOfSignals(ctx, database.Pool, []string{notification.Payload}); err != nil || every || !slices.Equal(projects, []string{project}) {
+			t.Errorf("%s: the announced number %q stands for %v, every project %t (%v), want the project %s alone", what, notification.Payload, projects, every, err, project)
 		}
 	}
 }
@@ -793,6 +800,46 @@ func TestPruneReadsDropsTheReadsPastTheirRetention(t *testing.T) {
 
 	if pruned, err := PruneReads(t.Context(), database.Pool); err != nil || pruned != 0 {
 		t.Errorf("a second prune deleted %d (err %v), want none", pruned, err)
+	}
+}
+
+// TestPruneReadsKeepsTheNewestReadOfEachReader ages a whole read and batches about different projects. What a newer read already
+// tells everyone who sees them goes. The rest stays: the whole read, since no newer read is seen by all, and each batch that is the
+// newest for whoever sees its projects alone.
+func TestPruneReadsKeepsTheNewestReadOfEachReader(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	seedProject(t, database, "LINUX")
+	var kept []time.Time
+	for index, read := range []struct {
+		kind     string
+		projects []string
+		stays    bool
+	}{
+		{kind: readKindEvents, projects: []string{"LINUX"}},
+		{kind: readKindRead},
+		{kind: readKindRead, stays: true},
+		{kind: readKindEvents, projects: []string{"LINUX"}},
+		{kind: readKindEvents, projects: []string{"INFRA", "LINUX"}},
+		{kind: readKindEvents, projects: nil},
+		{kind: readKindEvents, projects: []string{"LINUX"}, stays: true},
+		{kind: readKindEvents, projects: []string{"INFRA", "LINUX", "VAULT"}},
+		{kind: readKindEvents, projects: []string{"INFRA", "VAULT"}, stays: true},
+	} {
+		at := time.Now().UTC().Add(-ReadRetention - time.Duration(20-index)*time.Hour).Truncate(time.Microsecond)
+		if _, err := database.Pool.Exec(t.Context(), insertRead, "LINUX", at, true, nil, 512, read.kind, nil, read.projects, StateChannel); err != nil {
+			t.Fatalf("record read %d: %v", index, err)
+		}
+		if read.stays {
+			kept = append(kept, at)
+		}
+	}
+	if _, err := PruneReads(t.Context(), database.Pool); err != nil {
+		t.Fatal(err)
+	}
+	rows := readRecords(t, database, "LINUX")
+	if !slices.EqualFunc(rows, kept, func(row readRecord, at time.Time) bool { return row.readAt.Equal(at) }) {
+		t.Errorf("the prune left %v, want the reads at %v", rows, kept)
 	}
 }
 

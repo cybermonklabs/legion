@@ -140,8 +140,8 @@ async function seed(): Promise<Seeded> {
   };
 }
 
-async function railNumber(page: Page): Promise<number | undefined> {
-  const name = (await sidebarInbox(page).textContent()) ?? "";
+async function railNumber(page: Page, includeHidden = false): Promise<number | undefined> {
+  const name = (await sidebarInbox(page, includeHidden).textContent()) ?? "";
   const digits = name.replace(/\D/g, "");
   return digits === "" ? undefined : Number(digits);
 }
@@ -234,7 +234,7 @@ test("the drawer opened on an issue page reads the list once and draws its numbe
       expect.not.stringMatching(/shape=counts/),
     ]);
     expect(sent.filter((path) => REPLACED.some((replaced) => replaced.test(path)))).toEqual([]);
-    expect(await railNumber(page)).toBe(answer.counts.needs_you);
+    expect(await railNumber(page, true)).toBe(answer.counts.needs_you);
   } finally {
     await context.close();
   }

@@ -1,13 +1,10 @@
 package core
 
 import (
-	"context"
 	"fmt"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+
 	"github.com/sjawhar/envoy/internal/dispatch/platform/threadpage"
 )
 
@@ -16,28 +13,6 @@ var ThreadPosition = PositionFieldForAPI{Field: threadpage.PositionField, Type: 
 
 // ThreadList bounds a page of a log of an issue's threads.
 var ThreadList = ListBoundsForAPI{Default: contracts.DefaultThreadPageLimit, Max: contracts.MaxThreadPageLimit}
-
-// ThreadLogRefusals are what a log of an issue's threads refuses, and more.
-func ThreadLogRefusals(more ...apicode.Refusal) []apicode.Refusal {
-	return ListRefusals(append([]apicode.Refusal{
-		PositionRefusal, IssueMissingRefusal, {Condition: apicode.ThreadAuthorEmpty, Code: apicode.InvalidQuery},
-	}, more...)...)
-}
-
-// SeenIssueV2 reads again, in the snapshot of tx, what the caller of a request may see, and refuses
-// the issue that its path names where it is not there or the caller may not see it. The context that
-// it returns holds what they may see, for the reads that follow in tx.
-func SeenIssueV2(ctx context.Context, tx pgx.Tx, path PathValues) (context.Context, error) {
-	ctx, viewer, err := SnapshotViewerOf(ctx, tx)
-	if err != nil {
-		return ctx, err
-	}
-	found, sees, err := ReadCallerRow(ctx, tx, ProjectPathIssueForAPI, path, viewer)
-	if err == nil && !(found && sees) {
-		err = IssueNotFoundV2(path.PathValue("key"))
-	}
-	return ctx, err
-}
 
 // ThreadLogText describes a log of an issue's threads. entries says what a thread and an item of the
 // log are, filters what its query takes beside the page, the positions and the author, and limit how

@@ -1,29 +1,33 @@
-import { afterEach, expect, mock, test } from "bun:test";
+import { expect, test } from "bun:test";
 import { newDpopKey } from "@legion/cipher-client/dpop";
-import * as contracts from "@legion/contracts";
 import type { CanonicalScope } from "@legion/contracts/envoy-native";
-import * as native from "@legion/contracts/envoy-native";
 import envelope from "../../../contracts/fixtures/envoy-native/envelope.json";
 import heartbeat from "../../../contracts/fixtures/envoy-native/heartbeat.json";
 import roleCalls from "../../../contracts/fixtures/envoy-native/role-calls.json";
 import leaseRead from "../../../contracts/fixtures/envoy-native/role-lease-read.json";
 import rolePush from "../../../contracts/fixtures/envoy-native/role-push.json";
 import roleService from "../../../contracts/fixtures/envoy-native/role-service.json";
+import {
+  formsIn,
+  MUTANT,
+  playSwaps,
+  REAL,
+  reader,
+  type Swap,
+  writer,
+} from "../../test/native/codec-swaps";
 import { REVIEWER, rightsTo, SESSION } from "../../test/native/hub-bench";
 import { MemoryHub } from "../../test/native/memory-nats";
 import { HUB_PRESENCE } from "../../test/native/role-link-cases";
 import { Timeline } from "../../test/native/role-mail-runs/timeline";
 import { brokerSignIn } from "../native/broker-sign-in";
+import { MailLink } from "../native/mail-link";
 import { readRoleCopy } from "../native/read-copy";
 import type { RoleRequest } from "../native/role";
-import { RoleLink } from "../native/role-link";
 import type { NatsToken } from "../nats-credential";
 
-const REAL = { ...native };
-const REAL_ENVELOPE = { ...contracts };
 const RIGHTS = rightsTo("ACME");
 const CONTEXT = REAL.tokenAnswerContextId(RIGHTS, SESSION);
-const MUTANT = "a mutant's text";
 const HOLD = { ...REVIEWER, holder_epoch: 7n };
 const key = await newDpopKey();
 
@@ -42,7 +46,7 @@ function linked() {
   const clock = new Timeline(1_800_000_000_000, 20);
   const hub = new MemoryHub(clock);
   const pushes: unknown[] = [];
-  const link = new RoleLink({
+  const link = new MailLink({
     connection: hub.connect(),
     rights: RIGHTS,
     session: SESSION,
@@ -114,30 +118,6 @@ async function signsIn(): Promise<CanonicalScope | undefined> {
   })();
   return rights;
 }
-
-interface Swap {
-  readonly form: string;
-  readonly codec: string;
-  readonly mutant: (...args: never[]) => unknown;
-  readonly path: () => unknown;
-  readonly shows: unknown;
-}
-
-const writer = (form: string, codec: keyof typeof REAL, path: () => unknown): Swap => ({
-  form,
-  codec,
-  mutant: () => MUTANT,
-  path,
-  shows: MUTANT,
-});
-
-const reader = (
-  form: string,
-  codec: string,
-  value: unknown,
-  path: () => unknown,
-  shows = value
-): Swap => ({ form, codec, mutant: () => value, path, shows });
 
 const NO_LEASE = '{"protocol":1,"result":"no_lease"}';
 const DONE = '{"protocol":1,"result":"done"}';
@@ -249,33 +229,13 @@ const OF_OTHERS = new Set([
   "envelope refused_ids",
 ]);
 
-function put(codec?: string, mutant?: Swap["mutant"]): void {
-  const swapped = codec === undefined ? {} : { [codec]: mutant };
-  const isEnvelope = codec === "decodeEnvelope";
-  mock.module("@legion/contracts", () => ({ ...REAL_ENVELOPE, ...(isEnvelope && swapped) }));
-  mock.module("@legion/contracts/envoy-native", () => ({ ...REAL, ...(!isEnvelope && swapped) }));
-}
-
-afterEach(() => put());
-
 test("each form that a session writes or reads in role mail has a mutant below", () => {
   const files = { "role-calls": roleCalls, "role-lease-read": leaseRead, "role-push": rolePush };
-  const sections = Object.entries({ ...files, heartbeat, envelope }).flatMap(([file, forms]) =>
-    Object.entries(forms).flatMap(([name, rows]) =>
-      typeof rows === "string" ? [] : [`${file} ${name}`]
-    )
-  );
-  const ours = sections.filter((form) => !OF_OTHERS.has(form));
+  const ours = formsIn({ ...files, heartbeat, envelope }).filter((form) => !OF_OTHERS.has(form));
   expect(roleService.accepted.some(({ codec }) => codec === "authority")).toBe(true);
   expect(new Set(SWAPS.map(({ form }) => form))).toEqual(
     new Set([...ours, "role-service authority"])
   );
 });
 
-for (const [index, { form, codec, mutant, path, shows }] of SWAPS.entries()) {
-  test(`${form}: a mutant of ${codec} shows in what the library does (${index + 1})`, async () => {
-    expect(await path()).not.toEqual(shows);
-    put(codec, mutant);
-    expect(await path()).toEqual(shows);
-  });
-}
+playSwaps(SWAPS);

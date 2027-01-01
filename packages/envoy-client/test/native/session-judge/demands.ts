@@ -73,7 +73,7 @@ export function demandFaults(facts: Facts, seen: Seen): readonly string[] {
     !isOut("receipt") &&
     !isReset(facts)
   )
-    faults.push(...receiptDemands(facts, now), ...gapDemands(facts));
+    faults.push(...receiptDemands(facts, now), ...gapDemands(facts, now));
   if (facts.pageThrough === undefined && !paused("receipt") && !isOut("receipt") && !isOut("mail"))
     faults.push(...fullDemands(facts));
   faults.push(...overtakenDemands(facts, seen));

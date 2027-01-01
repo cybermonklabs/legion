@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package mergewindow_test
 
 import (
@@ -222,9 +224,10 @@ func stSnapshot(c stCase) (mergewindow.Snapshot, [2]stRole, []edge) {
 	return s, roles, edges
 }
 
-func stBuild(c stCase) (mergewindow.Snapshot, mergewindow.Answers, [2]stRealized) {
+func stBuild(c stCase) (mergewindow.PassWindow, mergewindow.Snapshot, mergewindow.Answers, [2]stRealized) {
 	s, roles, edges := stSnapshot(c)
-	a := answer(s, edges...)
+	w := mergewindow.NewPassWindow(s)
+	a := answerOf(s.BaseSHA, w.Needed(), edges...)
 	var realized [2]stRealized
 	// The heads each role reads, named once: its lower layer's ("" for none) and its peer's.
 	var lowers, peers [2]string
@@ -264,7 +267,7 @@ func stBuild(c stCase) (mergewindow.Snapshot, mergewindow.Answers, [2]stRealized
 		}
 		a[key] = given
 	}
-	return s, a, realized
+	return w, s, a, realized
 }
 
 var stKindNames = map[mergewindow.VerdictKind]string{
@@ -337,15 +340,21 @@ func stCloneAnswers(a mergewindow.Answers) mergewindow.Answers {
 	return clone
 }
 
+// stCheck evaluates combination c published and judged, each on inputs of its own, so nothing one
+// evaluation does to its snapshot or answers reaches the other. The judged inputs are the snapshot
+// built again and a copy of the answers taken before either evaluation, not answers asked of
+// Needed a second time; the snapshot built again must be the one Needed was asked of.
 func stCheck(c stCase) stOutcome {
-	s, a, realized := stBuild(c)
-	// Each evaluation reads inputs of its own, so neither can see what the other changed: the
-	// snapshot is built again, and the answers, which take a Needed of the snapshot, are copied.
-	judgedSnapshot, _, _ := stSnapshot(c)
-	judgedAnswers := stCloneAnswers(a)
-	published := mergewindow.Evaluate(s, a)
-	judged := mergewindow.EvaluateJudged(judgedSnapshot, judgedAnswers)
+	w, s, a, realized := stBuild(c)
+	js, _, _ := stSnapshot(c)
+	ja := stCloneAnswers(a)
 	o := stOutcome{key: c.key(), realized: realized, v1: "absent", v4: "absent"}
+	if !reflect.DeepEqual(s, js) {
+		o.violations = append(o.violations, "the snapshot built again for the judged evaluation is not the one the window asked its questions of")
+		return o
+	}
+	published := w.Evaluate(a)
+	judged := mergewindow.EvaluateJudged(js, ja)
 	if !reflect.DeepEqual(published.Admissions, judged.Admissions) {
 		o.admissions = fmt.Sprintf("published %s, judged %s", stAdmissions(published.Admissions), stAdmissions(judged.Admissions))
 		for _, p := range published.Admissions {

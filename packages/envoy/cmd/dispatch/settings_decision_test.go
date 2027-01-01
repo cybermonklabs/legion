@@ -19,3 +19,11 @@ var _ = declareSettingReaderCases(map[string]func(*testing.T){
 		}
 	},
 })
+
+func decisionEnvironment(overrides map[string]string) map[string]string {
+	return withOverrides(map[string]string{
+		"DISPATCH_DECISION_MODEL":            "jev-latest",
+		"DISPATCH_DECISION_MODEL_ENDPOINT":   "https://decide.example",
+		"DISPATCH_DECISION_MODEL_TOKEN_FILE": "/var/run/secrets/decision/token",
+	}, overrides)
+}

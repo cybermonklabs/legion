@@ -1,0 +1,9 @@
+kind: Fixed
+body: >-
+  Two more repeats under an `Idempotency-Key` give their kept answer only while their caller sees what it is about. A
+  repeated `POST /api/v2/going-runs` answers `404 GOING_RUN_NOT_FOUND`, as a read of the run does, once its caller no
+  longer sees the project or the issue that the run was started in. A repeated dry run of a result or of a carry answers
+  `ANSWER_NOT_KEPT` to a caller who does not see every project, because its line can tell of a check of a hidden parent.
+  While every project is public, each repeat answers as before, except to a limited member, who never sees every project:
+  their repeated dry run answers `ANSWER_NOT_KEPT` from now on.
+time: 2026-12-31T15:00:00Z

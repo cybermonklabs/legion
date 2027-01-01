@@ -62,10 +62,10 @@ func TestOnlyAListenerThatHoldsTheConsumerCallsCreatesClickHousesDurable(t *test
 	}
 }
 
-// TestAStartLeavesPrivateRecordsOutOfClickHousesDurable: the stream takes a private record and then a
-// public one, and the durable gets the public one alone, whether the listener's start made the
-// durable or found the one of an earlier build.
-func TestAStartLeavesPrivateRecordsOutOfClickHousesDurable(t *testing.T) {
+// TestAStartLeavesPrivateSubjectsOutOfClickHousesDurable: the stream takes a private record, a
+// private project's wake and then a public record, and the durable gets the public one alone, whether
+// the listener's start made the durable or found the one of an earlier build.
+func TestAStartLeavesPrivateSubjectsOutOfClickHousesDurable(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name  string
@@ -96,7 +96,7 @@ func TestAStartLeavesPrivateRecordsOutOfClickHousesDurable(t *testing.T) {
 				t.Fatalf("the start asked for the durable: %t, and read no grant: %t", asked, unread)
 			}
 			const public = "notifications.dispatch.record.PUB.PUB-1.plan.recorded"
-			for _, subject := range []string{"private.PRIV.notifications.dispatch.record.PRIV.PRIV-1.plan.recorded", public} {
+			for _, subject := range []string{"private.PRIV.notifications.dispatch.record.PRIV.PRIV-1.plan.recorded", "private.PRIV.notifications.legion.wake", public} {
 				if _, err := js.Publish(subject, []byte("{}")); err != nil {
 					t.Fatalf("store %s: %v", subject, err)
 				}

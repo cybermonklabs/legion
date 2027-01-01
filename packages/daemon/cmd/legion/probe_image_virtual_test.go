@@ -1,18 +1,22 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
+	"github.com/sjawhar/legion/daemon/internal/clicmd"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
@@ -124,6 +128,112 @@ func TestTheImageProbeHoldsAVirtualPodsOhMyPiToSessionID(t *testing.T) {
 	} {
 		if err := virtualSessionRefusal(mark); (err != nil) != refused || refused && !strings.Contains(err.Error(), "omp-session-id="+mark) {
 			t.Errorf("virtualSessionRefusal(%q) = %v, want refused %t, naming the mark", mark, err, refused)
+		}
+	}
+}
+
+func TestProbeImageRequiresVwsdForVirtualWorkspaces(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		virtual  bool
+		mode     os.FileMode
+		script   string
+		budget   string
+		wantCode int
+		want     string
+	}{
+		{name: "absent", virtual: true, wantCode: 1, want: "no such file or directory"},
+		{name: "directory", virtual: true, mode: os.ModeDir | 0o755, wantCode: 1, want: "is not a regular file"},
+		{name: "non-executable", virtual: true, mode: 0o644, script: "exit 0", wantCode: 1, want: "is not executable"},
+		{name: "fails to run", virtual: true, mode: 0o755, script: "exit 23", wantCode: 1, want: "exit status 23"},
+		{name: "times out without a budget", virtual: true, mode: 0o755, script: "exec sleep 7", wantCode: 1, want: "context deadline exceeded"},
+		{name: "runs out of budget", virtual: true, mode: 0o755, script: "exec sleep 30", budget: "8s", wantCode: bootprobe.NoVerdictExit, want: "context deadline exceeded"},
+		{name: "runs slowly within budget", virtual: true, mode: 0o755, script: "exec sleep 6", budget: "20s"},
+		{name: "runs", virtual: true, mode: 0o755, script: "[ \"$*\" = 'git-credential --token-file=unused erase' ]"},
+		{name: "absent without flag"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(bootprobe.ImageProbeRunVariable, bootprobe.ImageProbeRunBoot)
+			img := inImage(t, thisBinarysContract, imageOmp(t))
+			img.install(t, "jj", "#!/bin/sh\nprintf '%s\\n' '--working-copy <WORKING_COPY>'\n")
+			img.install(t, "git", "#!/bin/sh\nexit 97\n")
+
+			path := filepath.Join(t.TempDir(), "vwsd")
+			switch {
+			case tc.mode.IsDir():
+				if err := os.Mkdir(path, tc.mode.Perm()); err != nil {
+					t.Fatal(err)
+				}
+			case tc.mode != 0:
+				if err := os.WriteFile(path, []byte("#!/bin/sh\n"+tc.script+"\n"), tc.mode); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			args := img.flags()
+			if tc.virtual {
+				args = append(args, "--virtual-workspace")
+			}
+			if tc.budget != "" {
+				args = append(args, "--probe-budget", tc.budget)
+			}
+			var stdout, stderr bytes.Buffer
+			cmd := newProbeImageCommand(&stdout, &stderr, path)
+			cmd.SilenceErrors, cmd.SilenceUsage = true, true
+			code := clicmd.Execute(t.Context(), cmd, args)
+			if code != tc.wantCode {
+				t.Fatalf("probe-image = %d, stdout %q, stderr %q, want exit %d", code, stdout.String(), stderr.String(), tc.wantCode)
+			}
+			if tc.wantCode == 0 {
+				if !strings.Contains(stdout.String(), "probe-image: OK") {
+					t.Fatalf("probe-image stdout %q, want a success line", stdout.String())
+				}
+				if marked := strings.Contains(stdout.String(), " vwsd=runnable daemon-api-version="); marked != tc.virtual {
+					t.Fatalf("probe-image stdout %q, want vwsd=runnable on the success line: %t", stdout.String(), tc.virtual)
+				}
+				return
+			}
+			if strings.Contains(stdout.String(), "probe-image: OK") || strings.Contains(stdout.String(), "vwsd=runnable") {
+				t.Fatalf("probe-image stdout %q, emitted success evidence for a failed check", stdout.String())
+			}
+			diagnostic := stderr.String()
+			if tc.wantCode == bootprobe.NoVerdictExit {
+				var ok bool
+				diagnostic, ok = bootprobe.NoVerdict(diagnostic)
+				if !ok {
+					t.Fatalf("probe-image stderr %q, want a no-verdict line", stderr.String())
+				}
+			}
+			if !strings.Contains(diagnostic, "--virtual-workspace:") || !strings.Contains(diagnostic, path) || !strings.Contains(diagnostic, tc.want) {
+				t.Fatalf("probe-image stderr %q, want a virtual-workspace diagnostic naming %s and %q", stderr.String(), path, tc.want)
+			}
+		})
+	}
+}
+
+func TestVwsdProbeNamesThePermissionsThatPreventExec(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	interpreter := filepath.Join(dir, "interpreter")
+	if err := os.WriteFile(interpreter, []byte("#!/bin/sh\nexit 0\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "vwsd")
+	if err := os.WriteFile(path, []byte("#!"+interpreter+"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	err := checkVwsd(t.Context(), path)
+	if !errors.Is(err, syscall.EACCES) {
+		t.Fatalf("checkVwsd = %v, want permission denied at exec", err)
+	}
+	for _, want := range []string{
+		path,
+		fmt.Sprintf("is not executable by the probe user (uid %d", os.Geteuid()),
+		"mode 0755",
+		fmt.Sprintf("owner %d:", os.Geteuid()),
+	} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("checkVwsd = %v, want permission diagnostic containing %q", err, want)
 		}
 	}
 }

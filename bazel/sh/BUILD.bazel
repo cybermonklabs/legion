@@ -8,6 +8,7 @@ exports_files(
         "harness.sh",
         "load-function.sh",
         "python-unittest.sh",
+        "sign-in-watch.sh",
         "test-lib.sh",
     ],
     visibility = ["//visibility:public"],

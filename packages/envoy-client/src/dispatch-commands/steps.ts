@@ -85,7 +85,7 @@ function variantLines(records: readonly StepRecord[]): string[] {
 export async function stepsCommand(context: CommandContext): Promise<DispatchToolResult> {
   const { client, issue } = context;
   const read = await client.listSteps(issue());
-  const tasks = (read.tasks ?? []).map((task) => ({ ...task, steps: task.steps ?? [] }));
+  const tasks = read.tasks.map((task) => ({ ...task, steps: task.steps ?? [] }));
   const records = tasks.flatMap((task) => task.steps);
   const lines = tasks.flatMap((task) => {
     const runs = task.steps.map(stepLine);

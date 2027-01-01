@@ -37,6 +37,7 @@ const (
 	actionTakeover
 	actionWrite
 	actionExpire
+	actionOutlived
 	actionSendDelayed
 	actionLateSend
 )
@@ -82,6 +83,8 @@ func (a modelAction) String() string {
 		return "other mail"
 	case actionExpire:
 		return "72 hours pass and older log entries expire"
+	case actionOutlived:
+		return "72 hours pass and each log entry of the session expires"
 	case actionSendDelayed:
 		return fmt.Sprintf("the writing on condition %d stays under way", a.number)
 	case actionLateSend:

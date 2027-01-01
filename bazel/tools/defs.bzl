@@ -226,7 +226,6 @@ TOOLS = {
             "//bazel/postgres:postgres16",
         ],
     ),
-    "prepush_strace": struct(files = {"LEGION_PREPUSH_STRACE": "//bazel/tools:prepush_strace"}),
     "pulumi": struct(path = ["//bazel/tools:pulumi"]),
     "pyyaml": struct(
         dirs = {"PYTHONPATH": "//bazel/tools:pyyaml_row"},

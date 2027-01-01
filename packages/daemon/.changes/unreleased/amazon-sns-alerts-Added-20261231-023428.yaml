@@ -1,0 +1,5 @@
+kind: Added
+body: The Legion daemon can publish alerts to a standard Amazon SNS topic selected by `LEGION_ALERT_SNS_TOPIC_ARN`.
+time: 2026-12-31T02:34:28Z
+custom:
+  Issue: INFRA-7056

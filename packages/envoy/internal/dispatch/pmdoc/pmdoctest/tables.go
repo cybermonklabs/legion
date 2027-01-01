@@ -251,3 +251,101 @@ func copied(node *pmdoc.Node) *pmdoc.Node {
 	}
 	return &out
 }
+
+// EditedTables is two tables before and after an edit of both. Pairs is how many of them a
+// settlement may read by their changed rows (pmdoc.TablePairs), and Settled the alignment to which
+// it takes the cell of each body row.
+type EditedTables struct {
+	Name          string
+	Before, After [2]*pmdoc.Node
+	Settled       []string
+	Pairs         int
+}
+
+// TablesWithUnclearCellIDs is edits of tables in which an id does not name one cell: two cells share
+// it, or a cell has none. Each call makes new nodes, so a test can change them.
+func TablesWithUnclearCellIDs() []EditedTables {
+	return []EditedTables{
+		{
+			"a cell id in two tables",
+			[2]*pmdoc.Node{
+				namedTable("first", namedCell("shared", "one", "center"), namedCell("a", "two", "left")),
+				namedTable("second", namedCell("shared", "three", "left"), namedCell("b", "four", "left")),
+			},
+			[2]*pmdoc.Node{
+				namedTable("first", namedCell("shared", "one", "center"), namedCell("a", "two changed", "left")),
+				namedTable("second", namedCell("shared", "three", "left"), namedCell("b", "four changed", "left")),
+			},
+			[]string{"left", "left", "left", "left"},
+			0,
+		},
+		{
+			"a cell id in two tables, one of which loses it",
+			[2]*pmdoc.Node{
+				namedTable("first", namedCell("shared", "one", "center"), namedCell("a", "two", "left")),
+				namedTable("second", namedCell("shared", "three", "left"), namedCell("b", "four", "left")),
+			},
+			[2]*pmdoc.Node{
+				namedTable("first", namedCell("shared", "one", "center"), namedCell("a", "two changed", "left")),
+				namedTable("second", namedCell("b", "four", "left")),
+			},
+			[]string{"left", "left", "left"},
+			0,
+		},
+		{
+			"a cell without an id",
+			[2]*pmdoc.Node{
+				namedTable("first", namedCell("", "one", "center"), namedCell("a", "two", "left")),
+				namedTable("second", namedCell("b", "three", "left"), namedCell("c", "four", "left")),
+			},
+			[2]*pmdoc.Node{
+				namedTable("first", namedCell("", "one", "center"), namedCell("a", "two changed", "left")),
+				namedTable("second", namedCell("b", "three", "left"), namedCell("c", "four changed", "left")),
+			},
+			[]string{"left", "left", "left", "left"},
+			1,
+		},
+		{
+			"a cell id that the edit repeats",
+			[2]*pmdoc.Node{
+				namedTable("first", namedCell("shared", "one", "center"), namedCell("a", "two", "left")),
+				namedTable("second", namedCell("b", "three", "left"), namedCell("c", "four", "left")),
+			},
+			[2]*pmdoc.Node{
+				namedTable("first", namedCell("shared", "one", "center"), namedCell("a", "two changed", "left")),
+				namedTable("second", namedCell("b", "three", "left"), namedCell("shared", "one", "center")),
+			},
+			[]string{"center", "left", "left", "center"},
+			0,
+		},
+	}
+}
+
+func namedTable(id string, cells ...*pmdoc.Node) *pmdoc.Node {
+	named := func(kind, part string, children ...*pmdoc.Node) *pmdoc.Node {
+		return &pmdoc.Node{Type: kind, Attrs: pmdoc.Attrs{BlockID: pmdoc.Some(id + part)}, Children: children}
+	}
+	header := namedCell(id+"-heading", "State", "left")
+	header.Type = "table_header"
+	table := named("table", "", named("table_header_row", "-header", header))
+	for index, cell := range cells {
+		table.Children = append(table.Children, named("table_row", fmt.Sprintf("-row-%d", index+1), cell))
+	}
+	return table
+}
+
+func namedCell(id, text, alignment string) *pmdoc.Node {
+	cell := &pmdoc.Node{
+		Type: "table_cell",
+		Attrs: pmdoc.Attrs{Core: pmdoc.TableCellAttrs{
+			Alignment: pmdoc.Some(alignment), Colspan: pmdoc.Some(1.0), Colwidth: pmdoc.Null[[]float64](), Rowspan: pmdoc.Some(1.0),
+		}},
+		Children: []*pmdoc.Node{{
+			Type: "paragraph", Attrs: pmdoc.Attrs{BlockID: pmdoc.Some("text " + text)}, Children: []*pmdoc.Node{{Type: "text", Text: text}},
+		}},
+	}
+	if id != "" {
+		cell.Attrs.BlockID = pmdoc.Some(id)
+	}
+	return cell
+}

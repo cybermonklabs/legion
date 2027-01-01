@@ -7,6 +7,7 @@ import (
 	"io"
 	"io/fs"
 	"maps"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -102,11 +103,12 @@ func cutBaseline(ctx context.Context, log io.Writer, in cutInputs) (string, erro
 	if err != nil {
 		return "", err
 	}
-	dumped, err := guardStatements(source, in.cut, in.dumped)
-	if err != nil {
+	if _, err := guardStatements(source, in.cut, in.dumped); err != nil {
 		return "", err
 	}
-	if err := refuseUnknownKinds(source, in.cut, slices.Concat(making, guarded, judging, dumped), roles); err != nil {
+	declared := slices.Concat(in.guards, in.dumped)
+	revokes, err := decidedRevokes(source, in.cut, declared, roles)
+	if err != nil {
 		return "", err
 	}
 	prefixDir := filepath.Join(scratch, "prefix")
@@ -202,11 +204,10 @@ func cutBaseline(ctx context.Context, log io.Writer, in cutInputs) (string, erro
 	text.WriteString(objects)
 	text.WriteString(data)
 	text.WriteString(laterObjects)
-	for _, statement := range guarded {
+	for _, statement := range slices.Concat(guarded, revokes) {
 		text.WriteString(statement + ";\n")
 	}
-	text.WriteString(rights)
-	text.WriteString(laterRights)
+	text.WriteString(joinedRights(rights + laterRights))
 	for _, statement := range judging {
 		text.WriteString(statement + ";\n")
 	}
@@ -278,7 +279,7 @@ func replay(ctx context.Context, databaseURL string, files fs.FS) error {
 		return fmt.Errorf("open a store on a replay's database: %w", err)
 	}
 	defer opened.Pool.Close()
-	if err := opened.MigrateSet(ctx, files); err != nil {
+	if err := migrateSet(ctx, opened, files, nil); err != nil {
 		return fmt.Errorf("replay the files through the cut: %w", err)
 	}
 	return nil
@@ -630,4 +631,17 @@ func refuseHeldObjects(ctx context.Context, databaseURL string) error {
 		return fmt.Errorf("a replay's database holds what no file it replays made, which its dump would carry into the baseline: %s", strings.Join(held, ", "))
 	}
 	return nil
+}
+
+// migrateSet applies files with opened's runner. applied holds, by version, the text that a database
+// recorded where it is not the text of files.
+func migrateSet(ctx context.Context, opened *store.Store, files fs.FS, applied map[int]string) error {
+	_, err := opened.MigrateLoaded(ctx, func() ([]pgmigrate.Migration, error) {
+		set, err := pgmigrate.LoadBuilt(files, "migrations")
+		if err != nil {
+			return nil, err
+		}
+		return set, pgmigrate.RecordEarlierTexts(set, pgmigrate.EarlierTexts{Versions: applied})
+	}, pgmigrate.Through(math.MaxInt))
+	return err
 }

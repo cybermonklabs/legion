@@ -86,7 +86,7 @@ func TestAProjectReleaseSaysTheNextBootStartsAClaimOnlyWhereTheBootDoes(t *testi
 		second bool
 		starts bool
 	}{{issue: root, starts: true}, {issue: retro, starts: true}, {issue: closed}, {issue: queued}, {issue: member}, {issue: orphan},
-		{issue: looked, starts: true}, {issue: looked, second: true}, {issue: parked}, {issue: halted}} {
+		{issue: looked}, {issue: looked, second: true}, {issue: parked}, {issue: halted}} {
 		issue := stopped.issue
 		token, session, what := mustClaimToken(t, issue.Key, claim.RoleImplementer), "ses_implementer_"+issue.Key, issue.Title
 		if stopped.second {
@@ -349,7 +349,7 @@ func TestTheBootStartsAReleaseStoppedClaimPastAQueuedStartItsStopFences(t *testi
 	}); err != nil {
 		t.Fatalf("queue the start the stop fences and the start that ran after the stop: %v", err)
 	}
-	machine, _, err := createPinnedForTest(t, r.sup, r.ctx, supervise.Claim{Token: token, Project: "legion", Tree: closed.Tree, TreeEpoch: 1,
+	machine, _, err := createPinnedForTest(t, r.sup, r.ctx, supervise.Claim{Token: token, Project: "legion", Tree: closed.Tree,
 		Issue: closed.Key, Role: claim.RoleImplementer, Generation: 1, State: supervise.StateQueued, ProjectReleaseStopped: true,
 		Session: retroAgentSession, SessionFile: sessionFileOf(retroAgentSession), StoppedStartRow: fenced, LastStartRow: ran})
 	if err != nil {
@@ -399,15 +399,16 @@ func TestTheBootStartsAReleaseStoppedClaimPastAQueuedStartItsStopFences(t *testi
 	}
 }
 
-func TestTheNextBootStartsTheCheckerAProjectReleaseStoppedOnAnOpenLookOnlyWhereTheLookCanRun(t *testing.T) {
+// The next boot starts no checker a project release stopped on an open look: the daemon starts no
+// production look, and the boot closes the check as not run.
+func TestTheNextBootStartsNoCheckerAProjectReleaseStoppedOnAnOpenLookAndClosesItsCheck(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name                    string
 		parked, stops, noLookID bool
-		starts                  bool
 	}{
-		{name: "a closed issue's open look", starts: true},
-		{name: "an open look an older daemon opened with no look id", noLookID: true, starts: true},
+		{name: "a closed issue's open look"},
+		{name: "an open look an older daemon opened with no look id", noLookID: true},
 		{name: "a look of an issue parked in verification", parked: true},
 		{name: "a look of a stopped issue", stops: true},
 	} {
@@ -428,7 +429,7 @@ func TestTheNextBootStartsTheCheckerAProjectReleaseStoppedOnAnOpenLookOnlyWhereT
 				check.LookID, check.LookIDLook, check.LookIDOpenedAt = "", 0, time.Time{}
 			}
 			putProductionCheck(t, r.pool, r.records, check)
-			machine, token := releaseStoppedClaimOf(r, closed, claim.RoleImplementer)
+			_, token := releaseStoppedClaimOf(r, closed, claim.RoleImplementer)
 
 			engine := workflow.New(r.records, workflow.Config{Project: "LEGION", Repositories: testRepositories,
 				Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour}, quietLogger(), workflowtest.Core)
@@ -439,54 +440,25 @@ func TestTheNextBootStartsTheCheckerAProjectReleaseStoppedOnAnOpenLookOnlyWhereT
 			if err != nil {
 				t.Fatalf("list the issue's rows: %v", err)
 			}
+			for _, row := range rows {
+				decoded, err := record.DecodeOutboxPayload(row)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if request, ok := decoded.(record.SuperviseRequest); ok && request.Op == "start" {
+					t.Fatalf("the boot queued %+v, want no start: the daemon starts no production look", rows)
+				}
+			}
 			leaves, err := r.runner.bootLeaves(r.ctx, []store.ProjectReleaseClaim{{Token: token, Tree: closed.Tree, Issue: closed.Key,
 				Role: claim.RoleImplementer, Session: retroAgentSession, State: supervise.StateWorking}})
 			if err != nil {
 				t.Fatalf("read which claims the next boot leaves: %v", err)
 			}
-			if leaves[token] == tc.starts {
-				t.Fatalf("the release says the next boot leaves the implementer stopped: %t, want %t", leaves[token], !tc.starts)
+			if !leaves[token] {
+				t.Fatalf("the release says the next boot starts the implementer, want it left stopped: the boot starts no look")
 			}
-			if !tc.starts {
-				if len(rows) != 0 {
-					t.Fatalf("the boot queued %+v, want nothing: the outbox drops a checker start of this issue", rows)
-				}
-				return
-			}
-			if len(rows) != 1 {
-				t.Fatalf("the boot queued %+v, want the one start of the look's implementer", rows)
-			}
-			decoded, err := record.DecodeOutboxPayload(rows[0])
-			if err != nil {
-				t.Fatal(err)
-			}
-			start, ok := decoded.(record.SuperviseRequest)
-			if !ok || start.Op != "start" || start.Role != claim.RoleImplementer || start.CheckLook != check.Looks ||
-				!start.CheckOpenedAt.Equal(check.OpenedAt) || !start.RuleResume || start.RetroRun != 0 {
-				t.Fatalf("the boot's start = %+v, want the implementer's start of look %d of the check opened at %s, marked ruleResume",
-					decoded, check.Looks, check.OpenedAt)
-			}
-			stored := readProductionCheck(t, r.pool, r.records, closed.Key)
-			switch {
-			case !tc.noLookID && (start.LookID != checkLookID || start.Task != "" || start.LookReissue):
-				t.Fatalf("the boot's start = %+v, want the look's id %s and no new task", start, checkLookID)
-			case tc.noLookID && (start.LookID == "" || stored.CurrentLookID() != start.LookID || !start.LookReissue ||
-				!strings.Contains(start.Task, intake.LookIDLine(start.LookID))):
-				t.Fatalf("the boot's start = %+v with the check's look id %q, want a new look id the check holds, carried by a new task marked lookReissue",
-					start, stored.CurrentLookID())
-			}
-
-			if err := r.runner.execute(r.ctx, rows[0]); err != nil {
-				t.Fatalf("the boot's start of the look's implementer = %v, want it started", err)
-			}
-			machine.Wait()
-			got := machine.Claim()
-			if got.State == supervise.StateQueued || got.LastStartRow != rows[0].ID {
-				t.Fatalf("the implementer after the boot's start = %s (release mark %t) with last start %d, want it started by row %d",
-					got.State, got.ProjectReleaseStopped, got.LastStartRow, rows[0].ID)
-			}
-			if tc.noLookID && (got.Pending == nil || got.Pending.LookID != start.LookID) {
-				t.Fatalf("the implementer's task after the boot's start = %+v, want the new task of look id %s", got.Pending, start.LookID)
+			if stored := readProductionCheck(t, r.pool, r.records, closed.Key); stored.Open() || stored.Outcome != record.CheckNotRun {
+				t.Fatalf("the check after the boot = %+v, want it closed as not run", stored)
 			}
 		})
 	}
@@ -568,7 +540,7 @@ func TestTheBootsStartOfAReleaseStoppedRootArchitectMarksNoMessage(t *testing.T)
 func releaseStoppedClaimOf(r *retroOutboxRig, issue record.Issue, role claim.Role) (*supervise.Machine, claim.Token) {
 	r.t.Helper()
 	token := mustClaimToken(r.t, issue.Key, role)
-	machine, _, err := createPinnedForTest(r.t, r.sup, r.ctx, supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, TreeEpoch: 1,
+	machine, _, err := createPinnedForTest(r.t, r.sup, r.ctx, supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree,
 		Issue: issue.Key, Role: role, Generation: 1, State: supervise.StateQueued, ProjectReleaseStopped: true,
 		Session: retroAgentSession, SessionFile: sessionFileOf(retroAgentSession)})
 	if err != nil {

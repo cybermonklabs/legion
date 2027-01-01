@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -99,10 +100,10 @@ func TestAnUploadsLookupsReadOnlyTheirOwnersArtifacts(t *testing.T) {
 			}
 			defer tx.Rollback(ctx)
 			upload := &explaintest.RecordedTx{Tx: tx}
-			if _, err := core.LookupArtifactByNameOrSlug(ctx, upload, owner.target, "note-3.md"); err != nil {
+			if _, err := documentkit.LookupArtifactByNameOrSlug(ctx, upload, owner.target, "note-3.md"); err != nil {
 				t.Fatalf("look up an artifact of the owner by its name: %v", err)
 			}
-			if slug, err := core.ServerNextArtifactSlugForTest(&core.Server{}, ctx, upload, owner.target, "new.md"); err != nil || slug != "new-md" {
+			if slug, err := documentkit.ServerNextArtifactSlugForTest(&core.Server{}, ctx, upload, owner.target, "new.md"); err != nil || slug != "new-md" {
 				t.Fatalf("the slug of a new artifact = %q, %v; want new-md", slug, err)
 			}
 			if len(upload.Sent) != 2 {
@@ -160,8 +161,9 @@ func TestAProjectsUnlinkedListReadsOnlyItsOwnArtifacts(t *testing.T) {
 
 			var statements []explaintest.Statement
 			for _, sent := range rig.Trace.Of(target) {
-				if strings.Contains(sent.SQL, "where project_key = $1 and not is_primary") {
-					statements = append(statements, explaintest.Statement{SQL: sent.SQL, Args: sent.Args})
+				query, declared := apitest.SplitCursorDeclare(sent.SQL)
+				if declared && strings.Contains(query, "where project_key = $1 and not is_primary") {
+					statements = append(statements, explaintest.Statement{SQL: query, Args: sent.Args})
 				}
 			}
 			if len(statements) != 1 {
@@ -269,7 +271,7 @@ func TestAnUploadsLookupsAnswerForTheirOwnerAlone(t *testing.T) {
 		apitest.SeedExec(t, database, "that issue's artifact", `
 			insert into artifacts (issue_key, project_key, slug, name, kind, created_by)
 			values ('TEST', 'TEST', 'glossary-md', 'glossary.md', 'file', '{"kind":"user","id":"alice"}')`)
-		next, err := core.ServerNextArtifactSlugForTest(&core.Server{}, t.Context(), database.Pool, core.ArtifactTarget{Project: "TEST"}, "glossary.md")
+		next, err := documentkit.ServerNextArtifactSlugForTest(&core.Server{}, t.Context(), database.Pool, core.ArtifactTarget{Project: "TEST"}, "glossary.md")
 		if err != nil || next != "glossary-md-2" {
 			t.Errorf("the slug of a new artifact beside TEST/glossary-md = %q, %v; want glossary-md-2", next, err)
 		}
@@ -283,12 +285,12 @@ func requireUploadAnswer(t *testing.T, database *store.Store, owner uploadOwner,
 	if want.found != "" {
 		refKey, wantErr = owner.key+"/"+want.found, nil
 	}
-	found, err := core.LookupArtifactByNameOrSlug(ctx, database.Pool, owner.target, reference)
+	found, err := documentkit.LookupArtifactByNameOrSlug(ctx, database.Pool, owner.target, reference)
 	if found.RefKey != refKey || (found.DeletedAt != nil) != want.deleted || !errors.Is(err, wantErr) {
 		t.Errorf("the lookup of %q = %q (deleted at %v), %v; want %q (deleted: %t), %v",
 			reference, found.RefKey, found.DeletedAt, err, refKey, want.deleted, wantErr)
 	}
-	next, err := core.ServerNextArtifactSlugForTest(&core.Server{}, ctx, database.Pool, owner.target, reference)
+	next, err := documentkit.ServerNextArtifactSlugForTest(&core.Server{}, ctx, database.Pool, owner.target, reference)
 	if err != nil || next != want.next {
 		t.Errorf("the slug of a new artifact %q = %q, %v; want %q", reference, next, err, want.next)
 	}

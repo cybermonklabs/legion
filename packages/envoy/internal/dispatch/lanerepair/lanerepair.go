@@ -1,14 +1,13 @@
 // Package lanerepair reads a repository's named CI objects from GitHub and publishes each answer
 // on notifications.github.<owner>.<repo>.ci.repair. Dispatch's CI intake applies each answer.
-// A read and its publish are two calls (Publisher.ReadInEpoch and Publisher.PublishRead), so a
-// caller sees the answers before the last message goes out. The package keeps no store, queue or
-// timer: a caller names each object and decides when to read it.
+// A read and its publish are two calls (Publisher.Read or Publisher.ReadInEpoch, then
+// Publisher.PublishRead), so a caller sees the answers before the last message goes out. The package
+// keeps no store, queue or timer: a caller names each object and decides when to read it.
 //
 // Only publisher.go touches the hub; this file holds the read's types and its readers.
 package lanerepair
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -38,13 +37,6 @@ type Object struct {
 	Name                string
 }
 
-func (o Object) answerKind() string {
-	if o.Kind == SuiteRuns {
-		return "check_suite"
-	}
-	return o.Kind
-}
-
 // Answer is one answer of a read: its kind and id, GitHub's HTTP status, whether GitHub's body was
 // past what the hub or the client takes (TooLarge), and GitHub's body, nil where GitHub answered
 // none or the read failed.
@@ -65,8 +57,14 @@ type Answer struct {
 // which publishes nothing.
 type Reader func(ctx context.Context, client *githubapp.Client, token string, o Object) ([]Answer, error)
 
-// Read is one read of an object: the object, the copy stream's last sequence when the read began
-// and the stream's epoch (bus.StreamEpoch: microseconds), the read's time, and its answers.
+// GroupReader reads objects, which the installation of token holds, from GitHub in one request, through
+// client. It answers the answers of each object in the order of objects, none for one of which GitHub's
+// answer holds nothing. An error is a request that answered none of them.
+type GroupReader func(ctx context.Context, client *githubapp.Client, token string, objects []Object) ([][]Answer, error)
+
+// Read is one read of an object: the object, a stream's last sequence when the read began and that
+// stream's epoch (bus.StreamEpoch: microseconds), the read's time, and its answers. The stream is
+// CopyStream, except in the cover of a lane start: there it is the notification stream.
 type Read struct {
 	Object        Object
 	Boundary      uint64
@@ -126,71 +124,16 @@ func AnswerOf(kind string, id int64, body []byte, status int, err error) (Answer
 	return answer, nil
 }
 
-func withoutOutputText(body json.RawMessage) (json.RawMessage, error) {
-	return withoutMember(body, func(key string, value json.RawMessage) (json.RawMessage, bool, error) {
-		if key != "output" || bytes.Equal(bytes.TrimSpace(value), []byte("null")) {
-			return value, true, nil
-		}
-		output, err := withoutMember(value, func(key string, value json.RawMessage) (json.RawMessage, bool, error) {
-			return value, key != "text", nil
-		})
-		return output, true, err
-	})
-}
-
-func withoutMember(object json.RawMessage, keep func(key string, value json.RawMessage) (json.RawMessage, bool, error)) (json.RawMessage, error) {
-	decoder := json.NewDecoder(bytes.NewReader(object))
-	if token, err := decoder.Token(); err != nil || token != json.Delim('{') {
-		return nil, fmt.Errorf("lanerepair: the answer is no JSON object (%v)", err)
-	}
-	var out bytes.Buffer
-	out.WriteByte('{')
-	for decoder.More() {
-		token, err := decoder.Token()
-		if err != nil {
-			return nil, fmt.Errorf("lanerepair: read the answer: %w", err)
-		}
-		key, _ := token.(string)
-		var value json.RawMessage
-		if err := decoder.Decode(&value); err != nil {
-			return nil, fmt.Errorf("lanerepair: read the answer's %q: %w", key, err)
-		}
-		value, kept, err := keep(key, value)
-		if err != nil {
-			return nil, err
-		}
-		if !kept {
-			continue
-		}
-		if out.Len() > 1 {
-			out.WriteByte(',')
-		}
-		name, _ := json.Marshal(key)
-		out.Write(name)
-		out.WriteByte(':')
-		out.Write(value)
-	}
-	if _, err := decoder.Token(); err != nil {
-		return nil, fmt.Errorf("lanerepair: read the answer's end: %w", err)
-	}
-	out.WriteByte('}')
-	return out.Bytes(), nil
-}
-
 func (r Read) inputs(f Fields, traceID string) []contracts.RepairInput {
 	inputs := make([]contracts.RepairInput, len(r.Answers))
 	for i, answer := range r.Answers {
-		kind := answer.Kind
-		if kind == "" {
-			kind = r.Object.answerKind()
-		}
 		reason := f.Reason
 		if answer.Status != http.StatusOK {
 			reason = contracts.RepairReadFailed
 		}
 		last := r.Object.Kind == SuiteRuns && i == len(r.Answers)-1
 		inputs[i] = contracts.RepairInput{
-			Kind: kind, Repo: r.Object.Repo, ObjectID: answer.ID, ObjectName: r.Object.Name,
+			Kind: answer.Kind, Repo: r.Object.Repo, ObjectID: answer.ID, ObjectName: r.Object.Name,
 			Attempt: r.Object.Attempt, Need: f.Need, HeadSHA: r.Object.HeadSHA, Reason: reason,
 			Boundary: r.Boundary, BoundaryEpoch: r.BoundaryEpoch, ReadAt: r.ReadAt,
 			Status: answer.Status, Phase: contracts.RepairPhaseObject, TooLarge: answer.TooLarge,

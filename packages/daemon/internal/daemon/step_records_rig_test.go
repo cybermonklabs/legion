@@ -140,12 +140,20 @@ type createdIssue struct {
 
 func (r *stepRecordsRig) approvedIssue(title string) (createdIssue, string) {
 	r.t.Helper()
+	return r.approvedIssueIn(title, "")
+}
+
+func (r *stepRecordsRig) approvedIssueIn(title, parent string) (createdIssue, string) {
+	r.t.Helper()
 	var created struct {
 		createdIssue
 		PrimaryArtifactID string `json:"primary_artifact_id"`
 	}
-	r.person(http.MethodPost, "/api/v1/issues", map[string]string{"project": r.cfg.Project, "title": title,
-		"spec": "The issue's change, as its owner states it.\n"}, http.StatusCreated, &created)
+	body := map[string]string{"project": r.cfg.Project, "title": title, "spec": "The issue's change, as its owner states it.\n"}
+	if parent != "" {
+		body["parent"] = parent
+	}
+	r.person(http.MethodPost, "/api/v1/issues", body, http.StatusCreated, &created)
 	if created.PrimaryArtifactID == "" {
 		r.t.Fatalf("Dispatch created %s with no primary document", created.Key)
 	}
@@ -985,6 +993,8 @@ type stepClaimant struct {
 	overflowed     bool
 	read           uint64
 	holdReads      atomic.Bool
+	holdNextRead   atomic.Pointer[chan shimwire.ModelTotalsResult]
+	totalsRequests atomic.Uint64
 	harnessExits   atomic.Bool
 	finalSent      bool
 	hold           atomic.Bool
@@ -1129,6 +1139,11 @@ func (c *stepClaimant) serve(sh *shim, d *daemon) {
 				return
 			}
 		case shimwire.ModelTotals:
+			c.totalsRequests.Add(1)
+			if held := c.holdNextRead.Swap(nil); held != nil {
+				*held <- c.readTotals(f.ID)
+				continue
+			}
 			if c.harnessExits.Load() {
 				reply(shimwire.ModelTotalsResult{ID: f.ID, Error: shimwire.ModelTotalsExited})
 				c.mu.Lock()
@@ -1184,7 +1199,13 @@ func (c *stepClaimant) serve(sh *shim, d *daemon) {
 			}
 			c.mu.Unlock()
 			if begin {
-				go c.beginAtArrival(f)
+				sh.serving.Add(1)
+				go func() {
+					defer sh.serving.Done()
+					if !sh.ending() {
+						c.beginAtArrival(f)
+					}
+				}()
 			}
 			select {
 			case c.prompts <- f:

@@ -31,6 +31,8 @@ import (
 )
 
 type rig struct {
+	keepsLogin bool // As in a tmux pane, where the login lasts longer than a run.
+
 	t        *testing.T
 	dir      string
 	agent    *agentruntest.Agent
@@ -82,7 +84,6 @@ func newRig(t *testing.T) *rig {
 	return r
 }
 
-// socketPath gives a path that is short enough for a socket, with no symlink in it.
 func socketPath(t *testing.T) string {
 	t.Helper()
 	dir, err := filepath.EvalSymlinks(testtmp.Dir(t, "agent.sock"))
@@ -122,6 +123,9 @@ func (r *rig) launch() {
 	r.runs++
 	r.settings.Run = "g" + strconv.Itoa(r.runs)
 	r.settings.Conversation = r.opened
+	if !r.keepsLogin {
+		r.settings.LoginMade = time.Now().Truncate(time.Millisecond)
+	}
 	ctx, stop := context.WithCancel(context.Background())
 	r.stop, r.listener, r.ended = stop, &pipes{open: make(chan net.Conn), closed: make(chan struct{}), watch: r.watch}, make(chan error, 1)
 	r.clients = &pipes{open: make(chan net.Conn), closed: make(chan struct{})}
@@ -133,7 +137,9 @@ func (r *rig) launch() {
 			return time.Now()
 		}
 	}
-	go func() { ended <- agentrun.RunOn(ctx, settings, program, r.host, r.daemon, listener, clients, now) }()
+	go func() {
+		ended <- agentrun.RunOn(ctx, settings, program, r.host, r.daemon, r.daemon, listener, clients, now)
+	}()
 	synctest.Wait()
 	if state := r.daemon.last(); state.Conversation != "" {
 		r.opened = state.Conversation
@@ -319,14 +325,14 @@ func (r *rig) save(request launcherwire.SavedRequest) string {
 func report() launcherwire.SavedReport {
 	return launcherwire.SavedReport{
 		Method: "PUT", Path: "/api/v2/issues/LEG-7/runs/a1/reports", Body: "{}", Issue: "LEG-7", Attempt: "a1",
-		Launch: 1, BindingID: "b1", Session: "s1", SavedAt: time.Now().UTC().Truncate(time.Second),
+		Launch: 1, BindingID: "b1", Session: "s1", SavedAt: time.Now().UTC().Truncate(time.Millisecond),
 	}
 }
 
 func wait() launcherwire.SavedWait {
 	return launcherwire.SavedWait{
 		Body: `{"waiting_on":"CI","wake_at":"2000-01-01T01:00:00Z","own_job":false}`, Issue: "LEG-7", Attempt: "a1",
-		Launch: 1, BindingID: "b1", Session: "s1", SavedAt: time.Now().UTC().Truncate(time.Second),
+		Launch: 1, BindingID: "b1", Session: "s1", SavedAt: time.Now().UTC().Truncate(time.Millisecond),
 	}
 }
 
@@ -625,24 +631,24 @@ type daemon struct {
 	asked        int
 	down         bool
 	noWaits      bool
-	noReport     bool
+	away         error
 	untaken      bool
 	receipt      string
 	refusal      string
 	answer       agentrun.StartAnswer
-	unsent       string
 	onEnd        func()
 	onReport     func()
 	onChange     func(agentrun.State)
-	answerReport func(json.RawMessage) (int, string, error)
+	answerReport func(launcherwire.SavedReport) (int, string, error)
 	takes        agentrun.Orders
 
 	sendTakes, askTakes time.Duration
 }
 
-var errDown = errors.New("the daemon is down")
-
-const notReadable = `{"code":"SAVED_REPORT_NOT_READABLE","error":"nobody can read it"}`
+var (
+	errDown = errors.New("the daemon is down")
+	errAway = errors.New("Dispatch is away")
+)
 
 const receipt = "{\"id\": \"r1\", \"status\": \"historical\"}\n"
 
@@ -653,7 +659,11 @@ func (d *daemon) set(change func(*daemon)) {
 }
 
 func (d *daemon) dispatchAway(away bool) {
-	d.set(func(d *daemon) { d.noReport = away })
+	d.set(func(d *daemon) {
+		if d.away = nil; away {
+			d.away = errAway
+		}
+	})
 }
 
 func (d *daemon) last() agentrun.State {
@@ -725,9 +735,15 @@ func (d *daemon) TurnEnded(_ context.Context, end journal.End) error {
 	return nil
 }
 
-func (d *daemon) SendReport(ctx context.Context, report json.RawMessage) (int, string, error) {
+func (d *daemon) sent() int {
 	d.mu.Lock()
-	d.reports = append(d.reports, string(report))
+	defer d.mu.Unlock()
+	return len(d.reports)
+}
+
+func (d *daemon) Send(ctx context.Context, key string, report launcherwire.SavedReport) (int, string, error) {
+	d.mu.Lock()
+	d.reports = append(d.reports, key)
 	takes := d.sendTakes
 	d.mu.Unlock()
 	if err := after(ctx, takes); err != nil {
@@ -738,14 +754,11 @@ func (d *daemon) SendReport(ctx context.Context, report json.RawMessage) (int, s
 	if d.onReport != nil {
 		d.onReport()
 	}
-	if d.down || d.noReport || d.unsent != "" && strings.Contains(string(report), d.unsent) {
-		return 0, "", errDown
+	if d.away != nil {
+		return 0, "", d.away
 	}
 	if d.answerReport != nil {
 		return d.answerReport(report)
-	}
-	if _, err := launcherwire.DecodeSavedRequest(report); err != nil {
-		return 400, notReadable, nil
 	}
 	if d.refusal != "" {
 		return 409, d.refusal, nil

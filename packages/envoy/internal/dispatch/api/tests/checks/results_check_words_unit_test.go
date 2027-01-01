@@ -9,7 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
@@ -26,7 +26,7 @@ func TestCheckBlockIgnoresOnlyTheBranchesAttribute(t *testing.T) {
 		{"malformed block", `:::check{#k1 run="env branches='before' go test ./..."` + "\nRun with branches=before.\n:::", false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			if got := core.EqualCheckWordsForTest(before, row.after); got != row.equal {
+			if got := checkkit.EqualCheckWordsForTest(before, row.after); got != row.equal {
 				t.Errorf("equalCheckWords = %t, want %t", got, row.equal)
 			}
 		})
@@ -39,13 +39,13 @@ func TestAHistoricalCheckTextReadErrorDoesNotBecomeAComparison(t *testing.T) {
 	result := &displaymodel.CheckResult{CheckVersion: 1, CheckSHA256: "digest-1"}
 	readFailure := errors.New("historical check text read failed")
 	q := &checkWordsQueryer{historicalError: readFailure}
-	var memo core.CheckWordsMemoForTest
-	moved, err := core.CheckWordsMemoCheckWordsMovedForTest(&memo, t.Context(), q, check, result)
+	var memo checkkit.CheckWordsMemoForTest
+	moved, err := checkkit.CheckWordsMemoCheckWordsMovedForTest(&memo, t.Context(), q, check, result)
 	if !errors.Is(err, readFailure) {
 		t.Fatalf("moved %t, error %v; want the historical read error", moved, err)
 	}
 	q.historicalError = nil
-	moved, err = core.CheckWordsMemoCheckWordsMovedForTest(&memo, t.Context(), q, check, result)
+	moved, err = checkkit.CheckWordsMemoCheckWordsMovedForTest(&memo, t.Context(), q, check, result)
 	if err != nil || moved {
 		t.Fatalf("after retry: moved %t, error %v; want false and no error", moved, err)
 	}

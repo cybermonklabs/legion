@@ -72,7 +72,7 @@ func AsOfSessionWrite(t *testing.T, handler http.Handler, method, target string,
 func AsOfIssue(t *testing.T, handler http.Handler, body map[string]any) model.Issue {
 	t.Helper()
 	body["force"] = true
-	return DecodeBody[model.Issue](t, AsOfWrite(t, handler, http.MethodPost, "/api/v1/issues", body, "alice"))
+	return DecodeBody[model.Issue](t, AsOfWrite(t, handler, http.MethodPost, "/api/v2/issues", body, "alice"))
 }
 
 func AsOfUpload(t *testing.T, handler http.Handler, owner, name, content string) model.Artifact {
@@ -177,7 +177,7 @@ func DatabaseClock(t *testing.T, database *store.Store) time.Time {
 	return DatabaseCut(t, database).Time()
 }
 
-func AwaitDatabasePast(t *testing.T, database *store.Store, at time.Time) {
+func AwaitDatabasePast(t testing.TB, database *store.Store, at time.Time) {
 	t.Helper()
 	testwait.Until(t, "the database's clock to pass "+at.Format(time.RFC3339Nano)+" (the clock it read)", func() (time.Time, bool) {
 		var clock time.Time

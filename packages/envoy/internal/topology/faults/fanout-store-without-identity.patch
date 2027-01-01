@@ -1,0 +1,14 @@
+diff --git a/packages/envoy/topology/topology.go b/packages/envoy/topology/topology.go
+--- a/packages/envoy/topology/topology.go
++++ b/packages/envoy/topology/topology.go
+@@ -407,8 +407,8 @@
+ func (s Store) CarriesStreamID() bool {
+ 	switch s.Name() {
+ 	case "KV_" + PrivateProjectsBucket,
+-		"KV_" + SessionRecordsBucket,
+-		"KV_" + native.FanoutBucket:
++		"KV_" + SessionRecordsBucket,
++		native.FanoutBucket:
+ 		return true
+ 	}
+ 	return false
