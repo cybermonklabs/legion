@@ -1,6 +1,14 @@
-load("//bazel/go:defs.bzl", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_test", "go_test_part")
 
 go_test(
     name = "base_test",
     srcs = glob(["*_test.go"]),
+)
+
+go_test_part(
+    name = "alone_probe_test",
+    of = "base_test",
+    args = ["-test.run", anchored(["TestMergeProbeAlone"])],
+    services = ["postgres"],
+    tags = ["exclusive-if-local"],
 )
