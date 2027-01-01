@@ -65,7 +65,7 @@ export function HeaderPath({
   const { drawn, folded } = foldAncestors(ancestors, open);
   return (
     <div
-      className={`flex min-w-0 flex-nowrap items-center gap-x-1.5 text-xs font-medium ${pageQuietText}`}
+      className={`flex min-w-0 flex-nowrap items-center gap-x-1 text-xs font-medium ${pageQuietText}`}
       data-testid="issue-path"
     >
       <span className="shrink-0 max-[761px]:hidden" {...authorText}>
@@ -76,7 +76,7 @@ export function HeaderPath({
       </span>
       {drawn.map((ancestor, index) => (
         <span
-          className={`flex items-center gap-x-1.5 ${index === drawn.length - 1 ? "min-w-0" : "shrink-0"}`}
+          className={`flex items-center gap-x-1 ${index === drawn.length - 1 ? "min-w-0" : "shrink-0"}`}
           key={ancestor.key}
         >
           <AncestorLink ancestor={ancestor} parent={index === drawn.length - 1} />

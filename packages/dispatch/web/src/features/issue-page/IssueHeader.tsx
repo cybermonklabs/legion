@@ -167,17 +167,6 @@ export function IssueHeader({
       >
         <IssueIdentityRow
           actions={actions}
-          acts={
-            <HeaderActs
-              closing={closing}
-              held={updateIssue.isPending}
-              isClosed={isClosed}
-              onClose={() => writes.requestStatus("done")}
-              onPin={writes.togglePin}
-              pinned={state.pinned}
-              pinning={writes.pin.isPending}
-            />
-          }
           ancestors={ancestors}
           issueKey={issue.key}
           note={
@@ -190,7 +179,17 @@ export function IssueHeader({
           project={issue.project}
           title={drafts.title}
           titleGone={titleGone}
-        />
+        >
+          <HeaderActs
+            closing={closing}
+            held={updateIssue.isPending}
+            isClosed={isClosed}
+            onClose={() => writes.requestStatus("done")}
+            onPin={writes.togglePin}
+            pinned={state.pinned}
+            pinning={writes.pin.isPending}
+          />
+        </IssueIdentityRow>
       </div>
       <div className="flex min-w-0 flex-col px-3 min-[761px]:px-6" data-issue-head-body="">
         {followingOpen ? (
@@ -248,10 +247,11 @@ export function IssueHeader({
         documentArtifact={documentArtifact}
         isClosed={isClosed}
         issue={issue}
-        lead={stateLine(narrow ? "pull" : "all")}
         onOpenLabels={onOpenLabels}
         writes={writes}
-      />
+      >
+        {stateLine(narrow ? "pull" : "all")}
+      </IssuePropertiesRow>
       <div className="flex min-w-0 flex-col gap-1 px-3 pb-2 empty:hidden min-[761px]:px-6">
         {writes.statusSaving ? (
           <span className={`block text-xs ${pageMutedText}`} role="status" {...pageChrome}>

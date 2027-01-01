@@ -4503,7 +4503,6 @@ test("a pending collaborators reveal from an unmounted page cannot reopen the ne
       <>
         <IssueIdentityRow
           actions={[]}
-          acts={null}
           ancestors={[]}
           issueKey={KEY}
           note={null}

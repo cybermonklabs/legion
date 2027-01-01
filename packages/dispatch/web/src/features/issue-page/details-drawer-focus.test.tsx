@@ -23,7 +23,6 @@ function Controls(): ReactNode {
     <>
       <IssueIdentityRow
         actions={[]}
-        acts={null}
         ancestors={[]}
         issueKey={issue.key}
         note={null}
