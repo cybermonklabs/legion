@@ -75,7 +75,10 @@ describe("the broker's refusals as it writes them", () => {
       prints: boolean;
     }[] = JSON.parse(
       readFileSync(
-        join(import.meta.dir, "../../../envoy/internal/redact/testdata/fixed-session-refusals.json"),
+        join(
+          import.meta.dir,
+          "../../../envoy/internal/redact/testdata/fixed-session-refusals.json"
+        ),
         "utf8"
       )
     );
