@@ -171,7 +171,7 @@ func PutAttestation(ctx context.Context, tx pgx.Tx, write AttestationWrite, acto
 		return Attestation{}, err
 	}
 	key := AttestationID(write.Issue, write.Generation, write.Task, write.Attester, write.Place, write.TaskBlockID, write.AttesterBlockID, nil)
-	read, err := readAttestations(ctx, tx, write.Issue, &id, &key)
+	read, err := readAttestations(ctx, tx, write.Issue, &id, &key, nil)
 	if err != nil {
 		return Attestation{}, err
 	}
@@ -208,7 +208,22 @@ func differingAttestationFact(stated []attribute, held map[string]json.RawMessag
 // IssueAttestations reads the plan and evidence in one snapshot. The latest plan of each
 // generation selects the current block IDs, so stale task incarnations cannot revoke evidence.
 func IssueAttestations(ctx context.Context, q store.Queryer, issueKey string) ([]Attestation, error) {
-	return readAttestations(ctx, q, issueKey, nil, nil)
+	return readAttestations(ctx, q, issueKey, nil, nil, nil)
+}
+
+// IssueAttestationsWithCurrentPulls keeps saved attestations readable while deriving
+// the current task plan's named evidence from Dispatch's original reports.
+func IssueAttestationsWithCurrentPulls(ctx context.Context, q store.Queryer, issue string) ([]Attestation, error) {
+	current, err := currentTaskPullAttestations(ctx, q, issue)
+	if err != nil {
+		return nil, err
+	}
+	return readAttestations(ctx, q, issue, nil, nil, current)
+}
+
+func (a Attestation) sameFact(b Attestation) bool {
+	return a.Step == b.Step && a.Attempt == b.Attempt && a.Entry == b.Entry &&
+		a.SourceHead == b.SourceHead && a.ReadHead == b.ReadHead && a.Verdict == b.Verdict && a.Report == b.Report
 }
 
 // AttestationRecords uses the caller's native Step numbers after revocations
@@ -255,7 +270,7 @@ func AttestationRecords(ctx context.Context, q store.Queryer, issue string, atte
 	return records, nil
 }
 
-func readAttestations(ctx context.Context, q store.Queryer, issue string, only, key *string) ([]Attestation, error) {
+func readAttestations(ctx context.Context, q store.Queryer, issue string, only, key *string, current map[string]Attestation) ([]Attestation, error) {
 	rows, err := q.Query(ctx, `
 		with latest_plans as (
 			select distinct on (p.attributes->>'`+AttributeGeneration+`')
@@ -299,7 +314,7 @@ func readAttestations(ctx context.Context, q store.Queryer, issue string, only, 
 		return nil, fmt.Errorf("read the attestations of %s: %w", issue, err)
 	}
 	defer rows.Close()
-	var attestations []Attestation
+	attestations := make(map[string]Attestation)
 	runs := make(map[attestationRunKey]attestationRun)
 	for rows.Next() {
 		var kind, id string
@@ -314,7 +329,7 @@ func readAttestations(ctx context.Context, q store.Queryer, issue string, only, 
 			return nil, err
 		}
 		if kind != KindAttestationRun && (only == nil || id == *only) {
-			attestations = append(attestations, attestation)
+			attestations[id] = attestation
 		}
 		run := attestationRunKey{attestation.key(), attestation.source(), attestation.Attempt, attestation.Entry}
 		if runs[run].seq < seq {
@@ -324,20 +339,31 @@ func readAttestations(ctx context.Context, q store.Queryer, issue string, only, 
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("read the attestations of %s: %w", issue, err)
 	}
-	revocations := attestationRevocations(runs)
-	for i := range attestations {
-		attestation := &attestations[i]
-		if revoked, ok := revokedBy(*attestation, revocations[attestation.key()]); ok {
-			revoked.ID, revoked.PullRequest = attestation.ID, attestation.PullRequest
-			*attestation = revoked
+	for id, attestation := range current {
+		if kept, ok := attestations[id]; ok && kept.sameFact(attestation) {
+			attestation = kept
 		}
+		attestations[id] = attestation
+		run := attestationRunKey{attestation.key(), attestation.source(), attestation.Attempt, attestation.Entry}
+		runs[run] = attestationRun{fact: attestation}
 	}
-	slices.SortFunc(attestations, func(left, right Attestation) int {
-		return cmp.Or(cmp.Compare(left.Generation, right.Generation), strings.Compare(left.Task, right.Task),
-			strings.Compare(left.Attester, right.Attester), cmp.Compare(left.Place, right.Place),
-			compareAttestationSource(left.source(), right.source()))
-	})
-	return attestations, nil
+	revocations := attestationRevocations(runs)
+	var answer []Attestation
+	for _, attestation := range attestations {
+		if revoked, ok := revokedBy(attestation, revocations[attestation.key()]); ok {
+			revoked.ID, revoked.PullRequest = attestation.ID, attestation.PullRequest
+			attestation = revoked
+		}
+		answer = append(answer, attestation)
+	}
+	slices.SortFunc(answer, compareAttestations)
+	return answer, nil
+}
+
+func compareAttestations(left, right Attestation) int {
+	return cmp.Or(cmp.Compare(left.Generation, right.Generation), strings.Compare(left.Task, right.Task),
+		strings.Compare(left.Attester, right.Attester), cmp.Compare(left.Place, right.Place),
+		compareAttestationSource(left.source(), right.source()))
 }
 
 type attestationKey struct {

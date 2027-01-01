@@ -2,11 +2,14 @@ package workflowstore
 
 import (
 	"context"
+	"fmt"
+	"reflect"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -49,6 +52,71 @@ func TestANamedAttestationOrdersWritesByAttemptThenEntry(t *testing.T) {
 		got := putAttestation(t, pool, write, minute(i+1))
 		if got.Verdict != row.want || got.ID != first.ID {
 			t.Errorf("attempt %d entry %d: got %s at %s, want %s at %s", row.attempt, row.entry, got.Verdict, got.ID, row.want, first.ID)
+		}
+	}
+}
+
+func TestCurrentAndSavedPullAttestationsShareTheRevocationOrder(t *testing.T) {
+	pool := storetest.Open(t).Pool
+	for _, derivedFails := range []bool{false, true} {
+		for _, derivedFirst := range []bool{false, true} {
+			for _, want := range []struct {
+				name           string
+				attempt, entry int64
+				revokes        bool
+			}{
+				{"older attempt", 1, 99, false},
+				{"older entry", 2, 4, false},
+				{"equal", 2, 5, true},
+				{"newer entry", 2, 6, true},
+				{"newer attempt", 3, 0, true},
+			} {
+				t.Run(fmt.Sprintf("derived failure %t/derived first %t/%s", derivedFails, derivedFirst, want.name), func(t *testing.T) {
+					pass := namedAttestationWrite("acme/widgets", 12)
+					pass.Issue = "LEG-" + uuid.NewString()
+					pass.Attempt, pass.Entry, pass.Verdict = 2, 5, VerdictPass
+					fail := namedAttestationWrite("acme/widgets", 13)
+					fail.Issue, fail.Attempt, fail.Entry = pass.Issue, want.attempt, want.entry
+					fail.ReadHead = commitOf("d")
+					before, after := attestationOf(pass, minute(0)), attestationOf(fail, minute(1))
+					legacy, derived := fail, before
+					if derivedFails {
+						legacy, derived = pass, after
+					}
+					derived.Writer = model.Actor{Kind: "system", ID: "dispatch-task-workflow"}
+					if derivedFirst {
+						if got, err := readAttestations(t.Context(), pool, pass.Issue, nil, nil, map[string]Attestation{derived.ID: derived}); err != nil ||
+							!reflect.DeepEqual(got, []Attestation{derived}) {
+							t.Fatalf("read with the derived fact alone = %+v, %v", got, err)
+						}
+					}
+					storedAt := before.WrittenAt
+					if !derivedFails {
+						storedAt = after.WrittenAt
+					}
+					written := putAttestation(t, pool, legacy, storedAt)
+					if !derivedFirst && !reflect.DeepEqual(issueAttestations(t, pool, pass.Issue), []Attestation{written}) {
+						t.Fatal("the stored fact did not stand before the other source arrived")
+					}
+					if derivedFails {
+						before, after = written, derived
+					} else {
+						before, after = derived, written
+					}
+					if want.revokes {
+						id, pull := before.ID, before.PullRequest
+						before = after
+						before.ID, before.PullRequest = id, pull
+					}
+					rows, err := readAttestations(t.Context(), pool, pass.Issue, nil, nil, map[string]Attestation{derived.ID: derived})
+					if err != nil || !reflect.DeepEqual(rows, []Attestation{before, after}) {
+						t.Fatalf("combined read = %+v, %v; want %+v", rows, err, []Attestation{before, after})
+					}
+					if kept := issueAttestations(t, pool, pass.Issue); !reflect.DeepEqual(kept, []Attestation{written}) {
+						t.Fatalf("the derived fact changed saved rows: %+v", kept)
+					}
+				})
+			}
 		}
 	}
 }

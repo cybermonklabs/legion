@@ -697,24 +697,36 @@ func TestTheSourceDaemonCanPublishAPrivateOutsideReview(t *testing.T) {
 			t.Errorf("a caller outside the source daemon received publication instructions: %+v", got)
 		}
 	}
+	list := func(caller testserver.TourCaller) []model.AttestationRecord {
+		t.Helper()
+		return apitest.DecodeBody[model.IssueAttestations](t, apitest.WantStatus(t, "read the signed daemon's published review",
+			source.Call(t, http.MethodGet, "/attestations", caller, nil), http.StatusOK)).Attestations
+	}
+	current := list(foreign)
+	if len(current) != 1 || current[0].Generation != 2 || current[0].TaskBlockID != "b-source-work" ||
+		current[0].AttesterBlockID != "b-source-review" || current[0].Step != grant.Attempt || current[0].Attempt != 0 ||
+		current[0].Entry != review.CheckSerial || current[0].Verdict != "pass" ||
+		current[0].ReadHead != confirmation.Placement.Revision || current[0].Report == nil || *current[0].Report != receipt.HandoffID ||
+		current[0].Writer.Kind != "system" || current[0].Writer.ID != "dispatch-task-workflow" || current[0].WrittenAt.IsZero() {
+		t.Fatalf("the signed read lost the current attestation before any named write: %+v", current)
+	}
 	path := fmt.Sprintf("/pull-request-attestations/2/renamed/review/1/%s/%d", apitest.SettlementRepo, apitest.SettlementPull)
 	write := map[string]any{
-		"step": grant.Attempt, "entry": 0, "attempt": 1, "verdict": "pass",
+		"step": grant.Attempt, "entry": review.CheckSerial, "attempt": 1, "verdict": "pass",
 		"source_head": apitest.TaskWorkflowHead, "read_head": apitest.TaskWorkflowHead,
 		"task_block_id": "b-source-work", "attester_block_id": "b-source-review",
+		"report": receipt.HandoffID,
 	}
 	reply := apitest.DecodeBody[model.AttestationRecord](t, apitest.WantStatus(t, "publish the private review with a saved pre-correction attempt number",
 		source.Call(t, http.MethodPut, path, source.Daemon, write), http.StatusOK))
 	if reply.Step != grant.Attempt || reply.Attempt != 0 || reply.Verdict != "pass" {
 		t.Errorf("the write reply lost the verdict or exposed a private attempt ordinal: %+v", reply)
 	}
-	list := func(caller testserver.TourCaller) []model.AttestationRecord {
-		t.Helper()
-		return apitest.DecodeBody[model.IssueAttestations](t, apitest.WantStatus(t, "read the signed daemon's published review",
-			source.Call(t, http.MethodGet, "/attestations", caller, nil), http.StatusOK)).Attestations
-	}
 	if rows := list(foreign); len(rows) != 1 || rows[0].Step != grant.Attempt || rows[0].Attempt != 0 || rows[0].Verdict != "pass" {
 		t.Errorf("the public read lost the verdict or exposed a private attempt ordinal: %+v", rows)
+	}
+	if rows := list(foreign); len(rows) != 1 || rows[0].Writer.ID != reply.Writer.ID || !rows[0].WrittenAt.Equal(reply.WrittenAt) {
+		t.Errorf("the identical decision did not keep the retained named write's provenance: reply %+v, list %+v", reply, rows)
 	}
 	executing := apitest.DecodeBody[workflowstore.TaskWorkflow](t, read(taker.Daemon))
 	visible := apitest.TaskAttemptIn(t, executing, grant.Attempt)
@@ -751,6 +763,35 @@ func TestTheSourceDaemonCanPublishAPrivateOutsideReview(t *testing.T) {
 	if rows := list(source.Daemon); len(rows) != 1 || rows[0].Step != grant.Attempt || rows[0].Attempt != 0 {
 		t.Errorf("replaying the saved request changed the single committed verdict: %+v", rows)
 	}
+	write["entry"] = review.CheckSerial + 1
+	write["verdict"] = "read"
+	retained := apitest.DecodeBody[model.AttestationRecord](t, apitest.WantStatus(t, "retain a different legacy read verdict",
+		source.Call(t, http.MethodPut, path, source.Daemon, write), http.StatusOK))
+	if retained.Verdict != "read" || retained.Entry != review.CheckSerial+1 {
+		t.Fatalf("the legacy writer changed the recorded read: %+v", retained)
+	}
+	if rows := list(foreign); len(rows) != 1 || rows[0].Entry != current[0].Entry || rows[0].Verdict != current[0].Verdict ||
+		rows[0].Writer.ID != current[0].Writer.ID || !rows[0].WrittenAt.Equal(current[0].WrittenAt) {
+		t.Errorf("a different saved verdict displaced the current decision: %+v", rows)
+	}
+
+	unnamed := "/attestations/2/renamed/review/1"
+	write["entry"] = review.CheckSerial + 2
+	write["read_head"] = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	readWrite := apitest.DecodeBody[model.AttestationRecord](t, apitest.WantStatus(t, "write a newer unnamed read",
+		source.Call(t, http.MethodPut, unnamed, source.Daemon, write), http.StatusOK))
+	if rows := list(foreign); len(rows) != 2 || rows[1].PullRequest == nil || *rows[1].PullRequest != apitest.SettlementPull ||
+		rows[1].Verdict != "read" || rows[1].ReadHead != readWrite.ReadHead ||
+		rows[1].Entry != readWrite.Entry || !rows[1].WrittenAt.Equal(readWrite.WrittenAt) {
+		t.Errorf("the newer saved read did not revoke the derived pass under its named pull: %+v", rows)
+	}
+	write["verdict"] = "pass"
+	apitest.WantStatus(t, "correct the same unnamed read", source.Call(t, http.MethodPut, unnamed, source.Daemon, write), http.StatusOK)
+	if rows := list(foreign); len(rows) != 2 || rows[1].Verdict != "pass" ||
+		rows[1].ReadHead != current[0].ReadHead || rows[1].Entry != current[0].Entry {
+		t.Errorf("the correction did not lift the revocation of the derived pass: %+v", rows)
+	}
+
 	claimed := "/workflow?session=" + core.LegionDaemonSessionPrefix + core.LegionProjectOfForTest(source.Issue.Key)
 	acting := apitest.WantStatus(t, "a person claiming the daemon session still reads the public issue",
 		source.Call(t, http.MethodGet, claimed, testserver.TourPerson("alice"), nil), http.StatusOK)

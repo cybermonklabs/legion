@@ -2,12 +2,16 @@ package workflowstore
 
 import (
 	"cmp"
+	"context"
 	"slices"
+	"time"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// PullAttestations projects settled decisions as durable daemon writes.
+// PullAttestations projects the settled decisions on the original attested inputs.
 // Each attempt uses task order. AttestationRecords computes visible Step numbers for readers.
 func (w *TaskWorkflow) PullAttestations() []report.TaskPullAttestation {
 	if w.Plan == nil || w.Plan.Generation < 1 {
@@ -32,13 +36,17 @@ func (w *TaskWorkflow) PullAttestations() []report.TaskPullAttestation {
 		}
 		receipt, place := check.Report, launch.Placement
 		if place.Repository == "" || place.PullRequest < 1 || place.Revision == "" ||
-			(receipt.Commit != "" && receipt.Commit != place.Revision) {
+			(receipt.Commit != "" && receipt.Commit != place.Revision) ||
+			(check.TestedCommit != "" && check.TestedCommit != place.Revision) {
 			continue
 		}
-		failed := defects[receipt.ID]
-		if check.Decision == report.TaskFail {
-			if targets, ok := TaskFailureTargets(w, check, receipt.FailedTasks); ok {
-				failed = unionTaskIDs(slices.Clone(failed), targets)
+		failed := w.byAttempt[check.ID].failedAttempts
+		if failed == nil {
+			failed = defects[receipt.ID]
+			if check.Decision == report.TaskFail {
+				if targets, ok := TaskFailureTargets(w, check, receipt.FailedTasks); ok {
+					failed = unionTaskIDs(slices.Clone(failed), targets)
+				}
 			}
 		}
 		for _, input := range check.Inputs {
@@ -73,6 +81,75 @@ func (w *TaskWorkflow) PullAttestations() []report.TaskPullAttestation {
 		}
 	}
 	return decisions
+}
+
+func currentTaskPullAttestations(ctx context.Context, q store.Queryer, issue string) (map[string]Attestation, error) {
+	w, err := ReadTaskWorkflow(ctx, q, issue)
+	if err != nil || !w.Plan.TaskForm() {
+		return nil, err
+	}
+	decisions := w.PullAttestations()
+	decisions = slices.DeleteFunc(decisions, func(decision report.TaskPullAttestation) bool {
+		check := w.Attempt(decision.Step)
+		task := w.Plan.TaskByKey(check.TaskKey)
+		pull := w.Pull(decision.Repository, decision.PullRequest)
+		if check.PlanID != w.Plan.ID || w.TaskResultAttempt(w.Slot(check.TaskKey)) != check ||
+			pull == nil || pull.Head != decision.ReadHead || pull.State != "open" && pull.State != "merged" ||
+			!w.localInputsMatchPlan(check, *task) ||
+			task.PullRequest > 0 && (task.PullRequest != pull.Number || !w.taskBindsRepository(*task, pull.Repository)) {
+			return true
+		}
+		place := w.acceptedReportLaunch(check).Placement
+		facts := w.pullFacts(pull)
+		return (place.RepositoryID != 0 && place.RepositoryID != facts.repositoryID) ||
+			(place.PullID != 0 && place.PullID != facts.pullRequestID)
+	})
+	if len(decisions) == 0 {
+		return nil, nil
+	}
+	receipts := make([]string, 0, len(decisions))
+	for _, decision := range decisions {
+		receipts = append(receipts, decision.Receipt)
+	}
+	rows, err := q.Query(ctx, `
+		select r.id::text, r.received_at from workflow_task_attempts target
+		join workflow_run_reports r on r.issue_key = target.issue_key and r.run_id = target.id
+		where target.issue_key = $1 and r.id::text = any($2::text[])`+nativeAttestationAttempt, issue, receipts)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	received := make(map[string]time.Time, len(receipts))
+	for rows.Next() {
+		var receipt string
+		var at time.Time
+		if err := rows.Scan(&receipt, &at); err != nil {
+			return nil, err
+		}
+		received[receipt] = at
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	current := make(map[string]Attestation, len(received))
+	for _, decision := range decisions {
+		at, native := received[decision.Receipt]
+		if !native {
+			continue
+		}
+		generation := int64(decision.Generation)
+		pull := attestationPull(&StepPullRequest{Repo: decision.Repository, Number: decision.PullRequest})
+		id := attestationID(issue, generation, decision.Task, decision.Attester, 1, decision.TaskBlockID, decision.AttesterBlockID, pull)
+		current[id] = Attestation{
+			ID: id, Issue: issue, Project: w.Project, Generation: generation,
+			Task: decision.Task, Attester: decision.Attester, Place: 1,
+			TaskBlockID: decision.TaskBlockID, AttesterBlockID: decision.AttesterBlockID, PullRequest: pull,
+			Step: decision.Step, Entry: decision.CheckSerial, Attempt: int64(decision.Attempt),
+			SourceHead: decision.SourceHead, ReadHead: decision.ReadHead, Verdict: string(decision.Verdict), Report: decision.Handoff,
+			Writer: model.Actor{Kind: "system", ID: "dispatch-task-workflow"}, WrittenAt: at,
+		}
+	}
+	return current, nil
 }
 
 func attestingLaunch(check *TaskAttempt, launch *AttemptLaunch) bool {

@@ -39,6 +39,7 @@ type (
 type taskAttemptState struct {
 	index                 int
 	decision              report.TaskDecision
+	failedAttempts        []string
 	round                 string
 	protectedTestEvidence *protectedTestEvidence
 	// The GitHub IDs the attempt's accepted report recorded, and whether Dispatch checked them
@@ -924,7 +925,7 @@ func (w *TaskWorkflow) readEvidence(ctx context.Context, q store.Queryer) error 
 		       coalesce(h.body, ''), r.return_to, r.failed_tasks, r.result_pull_request, r.rating, r.rating_reason,
 		       coalesce(h.id::text, ''),
 		       coalesce(h.version, 0), r.state, r.reason, coalesce(r.notice, ''), coalesce(r.check_serial, 0), coalesce(r.task_decision, ''),
-		       coalesce(r.tested_commit, ''), r.checks_not_passed, r.protected_test_evidence,
+		       coalesce(r.tested_commit, ''), r.checks_not_passed, r.protected_test_evidence, r.decision_failed_attempts::text[],
 		       coalesce(r.pull_repository_id, 0), coalesce(r.pull_request_id, 0), r.pull_identity_checked
 		from workflow_run_reports r join workflow_run_launches l using (issue_key, run_id, launch)
 		left join handoffs h on h.id = r.handoff_id
@@ -933,13 +934,13 @@ func (w *TaskWorkflow) readEvidence(ctx context.Context, q store.Queryer) error 
 		var launch, serial int64
 		var decision report.TaskDecision
 		var tested string
-		var notPassed []string
+		var notPassed, failedAttempts []string
 		var protectedTest *protectedTestEvidence
 		var repositoryID, pullID int64
 		var identityChecked bool
 		if err := row.Scan(&r.ID, &r.Run, &launch, &r.Session, &r.Summary, &r.Verdict, &r.Commit, &r.Body, &r.ReturnTo,
 			&r.FailedTasks, &r.PullRequest, &r.Rating, &r.RatingReason, &r.HandoffID, &r.HandoffVersion, &r.Status, &r.Reason, &r.Notice,
-			&serial, &decision, &tested, &notPassed, &protectedTest, &repositoryID, &pullID, &identityChecked); err != nil {
+			&serial, &decision, &tested, &notPassed, &protectedTest, &failedAttempts, &repositoryID, &pullID, &identityChecked); err != nil {
 			return err
 		}
 		r.Launch = uint64(launch)
@@ -948,6 +949,7 @@ func (w *TaskWorkflow) readEvidence(ctx context.Context, q store.Queryer) error 
 			a.TestedCommit, a.ChecksNotPassed = tested, notPassed
 			state := w.byAttempt[a.ID]
 			state.decision, state.protectedTestEvidence = decision, protectedTest
+			state.failedAttempts = failedAttempts
 			state.pullRepositoryID, state.pullRequestID = repositoryID, pullID
 			state.identityChecked = identityChecked
 			w.byAttempt[a.ID] = state

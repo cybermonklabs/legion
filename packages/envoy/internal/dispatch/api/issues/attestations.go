@@ -172,13 +172,18 @@ func attestationReadContext(r *http.Request, tx pgx.Tx, key string) (context.Con
 
 func (s *Server) listIssueAttestations(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("key")
+	tie, err := s.CallerProject(r)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
 	var answer model.IssueAttestations
-	err := s.InReadSnapshot(r.Context(), func(tx pgx.Tx) error {
+	err = s.InReadSnapshot(r.Context(), func(tx pgx.Tx) error {
 		ctx, err := attestationReadContext(r, tx, key)
 		if err != nil {
 			return err
 		}
-		attestations, err := workflowstore.IssueAttestations(ctx, tx, key)
+		attestations, err := workflowstore.IssueAttestationsWithCurrentPulls(core.TaskDependencyContext(ctx, tie), tx, key)
 		if err != nil {
 			return err
 		}

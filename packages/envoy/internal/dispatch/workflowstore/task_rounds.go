@@ -183,11 +183,15 @@ func (w *TaskWorkflow) RecordTaskDecision(ctx context.Context, tx pgx.Tx, a *Tas
 		decision = report.TaskPass
 	}
 	if _, err := tx.Exec(ctx, `update workflow_run_reports set task_decision = $2, check_serial = nullif($3, 0),
-		tested_commit = coalesce(nullif($4, ''), tested_commit), checks_not_passed = $5 where id = $1`,
-		r.ID, decision, serial, tested.Head, tested.NotPassed); err != nil {
+		tested_commit = coalesce(nullif($4, ''), tested_commit), checks_not_passed = $5,
+		decision_failed_attempts = $6::text[]::uuid[] where id = $1`,
+		r.ID, decision, serial, tested.Head, tested.NotPassed, failed); err != nil {
 		return err
 	}
 	a.Report, a.Decision, a.CheckSerial, a.ChecksNotPassed = &r, decision, serial, tested.NotPassed
+	state := w.byAttempt[a.ID]
+	state.failedAttempts = failed
+	w.byAttempt[a.ID] = state
 	if tested.Head != "" {
 		a.TestedCommit = tested.Head
 	}

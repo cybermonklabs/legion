@@ -3,6 +3,7 @@
 package legion_test
 
 import (
+	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -23,6 +24,131 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
+
+func TestSignedAttestationsDeriveFromTheSettledBoundReport(t *testing.T) {
+	t.Run("report before checks", func(t *testing.T) { checkSignedDerivedAttestation(t, false) })
+	t.Run("checks before report", func(t *testing.T) { checkSignedDerivedAttestation(t, true) })
+}
+
+func checkSignedDerivedAttestation(t *testing.T, checksFirst bool) {
+	t.Helper()
+	f := testserver.NewTaskSettlementFixture(t)
+	changePlan := f.SelectSettlementAttestationPlan(t,
+		map[string]any{"id": "build", "role": "implementer", "merges": false},
+		map[string]any{"id": "test", "role": "tester", "attests": []string{"build"}})
+	const head = apitest.TaskWorkflowHead
+	const other = apitest.SettlementPull + 1
+	apitest.WriteHead(t, f.Database, apitest.SettlementRepo, other, head, "open", f.Issue.Key)
+	apitest.VerifyFixturePullRepository(t, f.Database, apitest.SettlementRepo, other)
+	take := func(name string) string {
+		t.Helper()
+		slot := apitest.TaskSlotIn(t, f.Workflow(t), name)
+		result := apitest.DecodeBody[apitest.TaskTakeResult](t, apitest.WantStatus(t, "take "+name+" by its selected block",
+			takeTaskApprovalFixture(t, f.TaskWorkflowRig, name, slot.Key, f.Team), http.StatusOK))
+		if result.Attempt == "" || result.TeamRun != f.Team {
+			t.Fatalf("the selected task %s did not grant its attempt: %+v", name, result)
+		}
+		return result.Attempt
+	}
+	work := take("build")
+	producer := f.Worker(t, "session-attested-producer")
+	original := f.ReportFor(t, work, f.ConfirmAt(t, work, producer, head), producer, report.Facts{
+		Summary: "Produced the work", Commit: head, Body: "{}",
+	})
+	check := take("test")
+	worker := f.Worker(t, "session-bound-tester")
+	binding := f.ConfirmAt(t, check, worker, head)
+	waiting := *apiMoveDelivery.NewCheckStateAtForTest(apiMoveDelivery.CheckStateAtFieldsForTest{
+		Check: "proof", State: "no", Reason: "no_result", Version: 1,
+	})
+	passing := *apiMoveDelivery.NewCheckStateAtForTest(apiMoveDelivery.CheckStateAtFieldsForTest{
+		Check: "proof", State: "yes", Version: 1,
+	})
+	f.PublishAt(t, head, nil, waiting)
+	if checksFirst {
+		f.PublishAt(t, head, nil, passing)
+		if got := apitest.ListedAttestations(t, f.Handler, "/api/v2", f.Issue.Key); len(got) != 0 {
+			t.Fatalf("checks without an accepted report gave an attestation: %+v", got)
+		}
+	}
+	facts := report.Facts{Summary: "Tested the assigned pull", Commit: head, Verdict: "pass", Body: "{}"}
+	receipt := f.ReportFor(t, check, binding, worker, facts)
+	if !checksFirst {
+		if pending := apitest.TaskAttemptIn(t, f.Workflow(t), check); pending.Decision != report.TaskWaiting || pending.PassStands {
+			t.Fatalf("the tester's report has not received its check result: %+v", pending)
+		}
+		if got := apitest.ListedAttestations(t, f.Handler, "/api/v2", f.Issue.Key); len(got) != 0 {
+			t.Fatalf("unsettled report gave an attestation: %+v", got)
+		}
+		f.PublishAt(t, head, nil, passing)
+	}
+	f.RequireStoredDecision(t, receipt.ID, "pass")
+	view := f.Workflow(t)
+	review := apitest.TaskAttemptIn(t, view, check)
+	author := apitest.TaskAttemptIn(t, view, work)
+	if !review.PassStands || review.CheckSerial <= 1 || review.Report == nil || review.Report.ID != receipt.ID ||
+		author.Report == nil || author.Report.ID != original.ID || author.Definition.BlockID == "" ||
+		!slices.Contains(review.Inputs, workflowstore.AttemptInput{Attempt: work, Attests: true}) {
+		t.Fatalf("workflow did not settle the original bound review and producer: %+v", review)
+	}
+	assertAttestation := func(prefix string) {
+		t.Helper()
+		got := apitest.ListedAttestations(t, f.Handler, prefix, f.Issue.Key)
+		if len(got) != 1 {
+			t.Fatalf("%s returned %d attestations from a settled report with no daemon PUT, want one: %+v", prefix, len(got), got)
+		}
+		a := got[0]
+		if a.Issue != f.Issue.Key || a.Generation != 1 || a.Task != "build" || a.Attester != "test" ||
+			a.TaskBlockID != author.Definition.BlockID || a.AttesterBlockID != review.Definition.BlockID || a.Step != check ||
+			a.Attempt != 1 || a.Entry != review.CheckSerial || a.Repo == nil || *a.Repo != apitest.SettlementRepo ||
+			a.PullRequest == nil || *a.PullRequest != apitest.SettlementPull || a.SourceHead != original.Commit ||
+			a.ReadHead != head || a.Verdict != "pass" || a.Report == nil || *a.Report != receipt.HandoffID {
+			t.Errorf("%s attestation %+v does not match the independently read review and producer", prefix, a)
+		}
+	}
+	assertAttestation("/api/v1")
+	assertAttestation("/api/v2")
+	path := fmt.Sprintf("/pull-request-attestations/1/build/test/1/%s/%d", apitest.SettlementRepo, apitest.SettlementPull)
+	write := map[string]any{
+		"step": check, "entry": review.CheckSerial, "attempt": 1, "verdict": "pass",
+		"task_block_id": author.Definition.BlockID, "attester_block_id": review.Definition.BlockID,
+		"source_head": head, "read_head": head, "report": receipt.HandoffID,
+	}
+	for _, caller := range []testserver.TourCaller{worker, testserver.TourPerson("alice")} {
+		refused := apitest.WantStatus(t, "refuse a direct native attestation from the worker or person",
+			f.Call(t, http.MethodPut, path, caller, write), http.StatusForbidden)
+		apitest.WantCode(t, refused, "STEP_WRITER")
+	}
+	var persisted int
+	err := f.Database.Pool.QueryRow(t.Context(), `select count(*) from workflow_nodes
+		where kind in ('attestation', 'pull_request_attestation', 'attestation_run') and attributes->>'issue' = $1`,
+		f.Issue.Key).Scan(&persisted)
+	if err != nil || persisted != 0 {
+		t.Fatalf("new native evidence had %d stored attestation rows, want none: %v", persisted, err)
+	}
+	if repeat := f.ReportFor(t, check, binding, worker, facts); repeat.ID != receipt.ID {
+		t.Fatalf("replay replaced report %s with %s", receipt.ID, repeat.ID)
+	}
+	assertAttestation("/api/v2")
+	apitest.SeedExec(t, f.Database, "make the applicable checks older than the recorded decision", `
+		update check_state_serials set serial = $2 where issue_key = $1`, f.Issue.Key, review.CheckSerial-1)
+	if got := apitest.ListedAttestations(t, f.Handler, "/api/v2", f.Issue.Key); len(got) != 0 {
+		t.Errorf("an older check serial gave a standing attestation: %+v", got)
+	}
+	apitest.SeedExec(t, f.Database, "restore the recorded decision's check serial", `
+		update check_state_serials set serial = $2 where issue_key = $1`, f.Issue.Key, review.CheckSerial)
+	assertAttestation("/api/v2")
+	apitest.WriteHead(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull, apitest.LifecycleNextHead, "open", f.Issue.Key)
+	if got := apitest.ListedAttestations(t, f.Handler, "/api/v2", f.Issue.Key); len(got) != 0 {
+		t.Errorf("the previous decision attested a different head: %+v", got)
+	}
+	apitest.WriteHead(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull, head, "open", f.Issue.Key)
+	changePlan()
+	f.PublishAt(t, head, nil, passing)
+	if got := apitest.ListedAttestations(t, f.Handler, "/api/v2", f.Issue.Key); len(got) != 0 {
+		t.Errorf("the previously attested input is no longer in the selected plan's attestation: %+v", got)
+	}
+}
 
 func TestCustomTesterWaitsForTheCheckAtItsBoundRevisionNotCI(t *testing.T) {
 	f := testserver.NewTaskSettlementFixture(t, map[string]any{"id": "test", "role": "probe", "type": "testing"},
@@ -629,6 +755,12 @@ func TestTaskTesterFailureReturnsTheInputWhosePullHoldsTheFailedCheck(t *testing
 // them, and the report needs no failed_tasks. Control: trace a failure only to a pull request of
 // exactly one input, and the report is refused for want of failed_tasks.
 func TestTaskTesterFailureOnASharedPullFailsEachInputOnIt(t *testing.T) {
+	t.Run("checks before report", func(t *testing.T) { checkTaskTesterFailureOnASharedPull(t, true) })
+	t.Run("report before checks", func(t *testing.T) { checkTaskTesterFailureOnASharedPull(t, false) })
+}
+
+func checkTaskTesterFailureOnASharedPull(t *testing.T, checksFirst bool) {
+	t.Helper()
 	f := testserver.NewTaskSettlementFixture(t)
 	f.SetPlan(t,
 		map[string]any{"id": "left", "role": "implementer", "merges": false},
@@ -645,11 +777,86 @@ func TestTaskTesterFailureOnASharedPullFailsEachInputOnIt(t *testing.T) {
 	attempt := f.Take(t, "test", f.Team)
 	tester := f.Worker(t, "session-tester")
 	binding := f.ConfirmAt(t, attempt, tester, apitest.TaskWorkflowHead)
-	f.PublishAt(t, apitest.TaskWorkflowHead, nil, *apiMoveDelivery.NewCheckStateAtForTest(apiMoveDelivery.CheckStateAtFieldsForTest{
-		Check: "proof", State: "no", Reason: "fail", Version: 1}))
-	receipt := f.ReportFor(t, attempt, binding, tester, report.Facts{Summary: "Ran the shared pull request", Commit: apitest.TaskWorkflowHead, Body: "{}"})
+	const head, pull = apitest.TaskWorkflowHead, apitest.SettlementPull
+	failure := *apiMoveDelivery.NewCheckStateAtForTest(apiMoveDelivery.CheckStateAtFieldsForTest{
+		Check: "proof", State: "no", Reason: "fail", Version: 1})
+	if checksFirst {
+		f.PublishAt(t, head, nil, failure)
+	} else {
+		f.PublishAt(t, head, nil, *apiMoveDelivery.NewCheckStateAtForTest(apiMoveDelivery.CheckStateAtFieldsForTest{
+			Check: "proof", State: "no", Reason: "no_result", Version: 1}))
+	}
+	receipt := f.ReportFor(t, attempt, binding, tester, report.Facts{Summary: "Ran the shared pull request", Commit: head, Body: "{}"})
+	if !checksFirst {
+		f.RequireStoredDecision(t, receipt.ID, "waiting")
+		if rows := apitest.ListedAttestations(t, f.Handler, "/api/v2", f.Issue.Key); len(rows) != 0 {
+			t.Fatalf("an unsettled report attested to a pull: %+v", rows)
+		}
+		f.PublishAt(t, head, nil, failure)
+	}
 	f.RequireStoredDecision(t, receipt.ID, "fail")
 	requireInputsReturned(t, f, inputs)
+	settled := apitest.TaskAttemptIn(t, f.Workflow(t), attempt)
+	assertFailedInputs := func(rows int) {
+		t.Helper()
+		attestations := apitest.ListedAttestations(t, f.Handler, "/api/v2", f.Issue.Key)
+		if len(attestations) != rows {
+			t.Fatalf("the signed list has %d records, want %d: %+v", len(attestations), rows, attestations)
+		}
+		for i, index := range []int{0, len(attestations) - 1} {
+			task, record := []string{"left", "right"}[i], attestations[index]
+			if record.Task != task || record.Attester != "test" || record.Step != attempt || record.Entry != settled.CheckSerial ||
+				record.PullRequest == nil || *record.PullRequest != pull || record.ReadHead != head || record.SourceHead != head ||
+				record.Verdict != "fail" || record.Report == nil || *record.Report != receipt.HandoffID {
+				t.Errorf("the failed input %s lost its original decision: %+v", task, record)
+			}
+		}
+		if rows == 3 {
+			other := attestations[1]
+			if other.PullRequest == nil || *other.PullRequest != pull+1 || other.Step != attempt ||
+				other.Verdict != "fail" || other.ReadHead != head || other.Entry != settled.CheckSerial {
+				t.Errorf("the derived failure did not revoke the other named pass: %+v", other)
+			}
+		}
+	}
+	assertFailedInputs(2)
+	other := fmt.Sprintf("/pull-request-attestations/1/left/test/1/%s/%d", apitest.SettlementRepo, pull+1)
+	apitest.WantStatus(t, "save an equal-entry legacy pass for the other pull", f.Call(t, http.MethodPut, other, f.Daemon,
+		map[string]any{"step": attempt, "entry": settled.CheckSerial, "attempt": 1, "verdict": "pass",
+			"source_head": head, "read_head": apitest.LifecycleNextHead, "report": receipt.HandoffID}), http.StatusOK)
+	assertFailedInputs(3)
+	f.PublishAt(t, head, nil, *apiMoveDelivery.NewCheckStateAtForTest(apiMoveDelivery.CheckStateAtFieldsForTest{
+		Check: "proof", State: "yes", Version: 1}))
+	f.RequireStoredDecision(t, receipt.ID, "fail")
+	assertFailedInputs(3)
+}
+
+func TestAReusedPullHeadDoesNotTakeAFailureFromAnotherRevision(t *testing.T) {
+	f := testserver.NewTaskSettlementFixture(t,
+		map[string]any{"id": "build", "role": "implementer", "merges": false},
+		map[string]any{"id": "test", "role": "tester", "attests": []string{"build"}})
+	const original, checked = apitest.TaskWorkflowHead, apitest.LifecycleNextHead
+	work := f.Take(t, "build", f.Team)
+	producer := f.Worker(t, "session-produced-original")
+	f.ReportFor(t, work, f.ConfirmAt(t, work, producer, original), producer,
+		report.Facts{Summary: "Produced the work", Commit: original, Body: "{}"})
+	attempt := f.Take(t, "test", f.Team)
+	tester := f.Worker(t, "session-launched-at-original")
+	binding := f.ConfirmAt(t, attempt, tester, original)
+	apitest.WriteHead(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull, checked, "open", f.Issue.Key)
+	apitest.VerifyFixturePullRepository(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull)
+	f.PublishAt(t, checked, nil, *apiMoveDelivery.NewCheckStateAtForTest(apiMoveDelivery.CheckStateAtFieldsForTest{
+		Check: "proof", State: "no", Reason: "fail", Version: 1}))
+	receipt := f.ReportFor(t, attempt, binding, tester, report.Facts{Summary: "Ran checks after the pull moved", Body: "{}"})
+	f.RequireStoredDecision(t, receipt.ID, "fail")
+	observed := apitest.TaskAttemptIn(t, f.Workflow(t), attempt)
+	if observed.TestedCommit != checked || observed.LatestLaunch().Placement.Revision != original {
+		t.Fatalf("the fixture did not settle the report against a different head: %+v", observed)
+	}
+	apitest.WriteHead(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull, original, "open", f.Issue.Key)
+	if got := apitest.ListedAttestations(t, f.Handler, "/api/v2", f.Issue.Key); len(got) != 0 {
+		t.Errorf("restoring the launch head turned the report on a different revision into an attestation: %+v", got)
+	}
 }
 
 // R24: when the checks of a test of several inputs cannot show which input a failure belongs to,
