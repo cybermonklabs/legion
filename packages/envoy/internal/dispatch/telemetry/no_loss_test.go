@@ -600,6 +600,19 @@ func requireOwnerKeyed(t *testing.T, store *telemetrytest.Store, servers []strin
 	}
 }
 
+func stopAfterPeerDrain(t *testing.T, store *telemetrytest.Store, down, peer string) {
+	t.Helper()
+	const sockets = "SELECT (SELECT count() FROM system.replicated_fetches), (SELECT sum(value) FROM system.metrics WHERE metric = 'HTTPConnectionsTotal')"
+	before := store.QueryOn(t, peer, telemetrytest.Admin, sockets)
+	began := time.Now()
+	resume := store.PauseFetches(t, peer)
+	defer resume()
+	store.DropConnections(t, down)
+	after := store.QueryOn(t, peer, telemetrytest.Admin, sockets)
+	t.Logf("peer drain before SIGTERM to %s: %s fetches and cached HTTP connections before %q, after %q; drain took %s", down, peer, before, after, time.Since(began).Round(time.Millisecond))
+	store.StopServer(t, down)
+}
+
 func TestNoLoss(t *testing.T) {
 	store := twoReplicaStore(t, liveMigration, storeDDLWait)
 	servers := store.Servers()
@@ -662,7 +675,7 @@ func TestNoLoss(t *testing.T) {
 	batch := newBatch("k-no-loss one replica down", oneDownBatch)
 	down = insertingServer(t, store, servers)
 	up = other(servers, down)
-	store.StopServer(t, down)
+	stopAfterPeerDrain(t, store, down, up)
 	began := time.Now()
 	deadline := began.Add(oneDownBound)
 	batch.publishAll(t, store)
@@ -814,9 +827,8 @@ func TestNoLossControls(t *testing.T) {
 	}
 	store.SettleBy(t, drop.deadline)
 	before = readDurable(t, store)
-	for _, server := range servers {
-		store.StopServer(t, server)
-	}
+	stopAfterPeerDrain(t, store, servers[0], servers[1])
+	store.StopServer(t, servers[1])
 	dropped.publishAll(t, store)
 	store.SettleBy(t, drop.deadline)
 	after = readDurable(t, store)
