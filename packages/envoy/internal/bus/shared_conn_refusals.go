@@ -226,7 +226,9 @@ func AskDefinitely(ctx context.Context, nc *nats.Conn, msg *nats.Msg) (*nats.Msg
 // CreateDefinitely is AskDefinitely for msg, a JetStream consumer create with the action "create" under
 // any API prefix. A server before 2.10 reads no action, so a second copy of the create could update the
 // consumer: on a connection to such a server CreateDefinitely sends nothing, and its error matches
-// ErrNoDefiniteAnswer.
+// ErrNoDefiniteAnswer. In a cluster the metadata leader acts on the create, and CreateDefinitely reads
+// only the version of the server nc reaches, so the second copy is safe only where each server of the
+// cluster runs 2.10 or later.
 func CreateDefinitely(ctx context.Context, nc *nats.Conn, msg *nats.Msg) (*nats.Msg, error) {
 	if version := nc.ConnectedServerVersion(); !natsServerMinVersion(version, 2, 10, 0) {
 		return nil, fmt.Errorf("%w: %w, and the server is %q", errNoDefiniteAnswer, errCreateActionUnread, version)
