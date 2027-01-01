@@ -86,7 +86,7 @@ func StoppedPods(ctx context.Context, tx pgx.Tx, project string) ([]string, erro
 }
 
 // LetPodTriesGoOn ends the stop of issue, and says whether the project has a stop of it. For more than one issue,
-// use a transaction for each: only a transaction behind the project's barrier may start more than one count over.
+// use a transaction for each: only a transaction that holds the lock of admission may start more than one count over.
 func LetPodTriesGoOn(ctx context.Context, tx pgx.Tx, project, issue string) (bool, error) {
 	stopped, err := StoppedPods(ctx, tx, project)
 	if err != nil || !slices.Contains(stopped, issue) {
