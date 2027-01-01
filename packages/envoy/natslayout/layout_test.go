@@ -51,7 +51,6 @@ var containmentHolders = map[string]string{
 	"ENVOY_MEASURE":               "STORE",
 	"KV_legion_tasks":             "STORE",
 	"KV_envoy_privacy_answer":     "STORE",
-	"KV_envoy_waiting_items":      "STORE",
 	"ENVOY_CI_EVENTS":             "STORE",
 	"ENVOY_CI_COPIES":             "STORE",
 	"ENVOY_CI_RECEIPTS":           "STORE",
@@ -654,10 +653,10 @@ func TestTopologyInputsRefusesAnEmptyLocal(t *testing.T) {
 	require.ErrorContains(t, err, rows.Services[0].Subject)
 }
 
-// Fan-out's readers are exactly the consumers the topology rows declare on the presence and
-// position buckets, each named by its stream and durable; a consumer of any other store is none,
-// and with no consumer rows there is no reader and fan-out's account imports no consumer call.
-// Production's table declares none.
+// Fan-out's readers are exactly the consumers the topology rows declare on the presence bucket,
+// each named by its stream and durable; a consumer of any other store is none, and with no consumer
+// rows there is no reader and fan-out's account imports no consumer call. Production's table
+// declares none.
 func TestTopologyInputsReadsProvisionedFanoutReaders(t *testing.T) {
 	t.Parallel()
 	consumer := func(durable string) topology.Consumer {
@@ -665,7 +664,6 @@ func TestTopologyInputsReadsProvisionedFanoutReaders(t *testing.T) {
 	}
 	stores := []topology.Store{
 		{Bucket: &nats.KeyValueConfig{Bucket: "envoy_presence"}, Consumers: []topology.Consumer{consumer("fanout-presence-0"), consumer("fanout-presence-1")}},
-		{Bucket: &nats.KeyValueConfig{Bucket: "envoy_session_positions"}, Consumers: []topology.Consumer{consumer("fanout-positions-0")}},
 		{Stream: &nats.StreamConfig{Name: "ENVOY_CI_EVENTS"}, Consumers: []topology.Consumer{consumer("clickhouse-ci")}},
 		{Bucket: &nats.KeyValueConfig{Bucket: "envoy_interests"}, Consumers: []topology.Consumer{consumer("unrelated")}},
 	}
@@ -673,7 +671,7 @@ func TestTopologyInputsReadsProvisionedFanoutReaders(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, fixtureReaders, in.FanoutReaders)
 
-	none, err := topologyInputs(stores[2:], topology.ContextSourceRows{}, nil)
+	none, err := topologyInputs(stores[1:], topology.ContextSourceRows{}, nil)
 	require.NoError(t, err)
 	require.Empty(t, none.FanoutReaders)
 
@@ -781,8 +779,8 @@ func TestTopologyInputsRefusesARepeatedSubjectOrAMalformedAlias(t *testing.T) {
 }
 
 // Declared refuses, at each step, a context-source stream row with no subject, a fan-out reader of
-// a stream that is neither the presence nor the position bucket's, and a reader whose durable is no
-// one subject token, when a caller hands them to it directly rather than through topologyInputs.
+// a stream other than the presence bucket's, and a reader whose durable is no one subject token,
+// when a caller hands them to it directly rather than through topologyInputs.
 func TestDeclaredRefusesAMalformedStreamOrReaderItIsHanded(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -880,18 +878,6 @@ func TestEachStepDeclaresItsMoves(t *testing.T) {
 	}
 	require.Equal(t, 1, handledMoves, "the handled bucket moves once at containment")
 	require.ElementsMatch(t, contained, existing)
-}
-
-func TestHolderAtNamesTheAccountOfEachDeclaredStream(t *testing.T) {
-	t.Parallel()
-	for stream, account := range containmentHolders {
-		require.Equal(t, "$G", HolderAt(StepNone, stream), "%s with no layout", stream)
-		require.Equal(t, "JETSTREAM", HolderAt(StepFirstHold, stream), "%s at the first hold", stream)
-		require.Equal(t, account, HolderAt(StepContainment, stream), "%s at the containment cut", stream)
-	}
-	for _, step := range []Step{StepNone, StepFirstHold, StepContainment} {
-		require.Empty(t, HolderAt(step, "KV_undeclared"), "an undeclared stream at step %q", step)
-	}
 }
 
 // The stores a step moves out of the global account are every store at the first hold, each once
@@ -1641,7 +1627,6 @@ func TestDeclaredRefusesACatchupStorageRowThatDoesNotNameItsTarget(t *testing.T)
 		{"retired-durable", CatchupStorageCall{Call: "$JS.API.CONSUMER.MSG.NEXT.ENVOY_CATCHUP_REQUESTS.envoy-catchup", Target: "envoy-catchup", Response: topology.ResponseStream}, nil, []string{"$JS.API.CONSUMER.MSG.NEXT.ENVOY_CATCHUP_REQUESTS.envoy-catchup", "envoy-catchup"}},
 		{"retired-requests", CatchupStorageCall{Call: "$JS.API.STREAM.INFO.ENVOY_CATCHUP_REQUESTS", Target: "ENVOY_CATCHUP_REQUESTS", Response: single}, nil, []string{"$JS.API.STREAM.INFO.ENVOY_CATCHUP_REQUESTS", "ENVOY_CATCHUP_REQUESTS"}},
 		{"retired-budget", CatchupStorageCall{Call: "$JS.API.STREAM.INFO.KV_envoy_sender_budget", Target: "KV_envoy_sender_budget", Response: single}, nil, []string{"$JS.API.STREAM.INFO.KV_envoy_sender_budget", "KV_envoy_sender_budget"}},
-		{"retired-positions", CatchupStorageCall{Call: "$JS.API.STREAM.INFO.KV_envoy_session_positions", Target: "KV_envoy_session_positions", Response: single}, nil, []string{"$JS.API.STREAM.INFO.KV_envoy_session_positions", "KV_envoy_session_positions"}},
 		{"wildcard-stream-token", CatchupStorageCall{Call: "$JS.API.STREAM.INFO.*", Target: "ENVOY_MAILBOXES", Response: single}, nil, []string{"$JS.API.STREAM.INFO.*", "ENVOY_MAILBOXES"}},
 		{"wildcard-verb", CatchupStorageCall{Call: "$JS.API.STREAM.*.ENVOY_MAILBOXES", Target: "ENVOY_MAILBOXES", Response: single}, nil, []string{"$JS.API.STREAM.*.ENVOY_MAILBOXES", "ENVOY_MAILBOXES"}},
 		{"account-info", CatchupStorageCall{Call: "$JS.API.INFO", Target: "ENVOY_NOTIFICATIONS", Response: single}, nil, []string{"$JS.API.INFO", "ENVOY_NOTIFICATIONS"}},
