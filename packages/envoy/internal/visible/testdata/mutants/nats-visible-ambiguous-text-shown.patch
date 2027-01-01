@@ -5,7 +5,7 @@
 # must fail: TestJudge/direct-message-to-another-session-list-unread
 --- a/packages/envoy/internal/visible/visible.go
 +++ b/packages/envoy/internal/visible/visible.go
-@@ -294,9 +294,6 @@
+@@ -449,9 +449,6 @@
  	for _, project := range named {
  		worst = max(worst, r.sees(project, private))
  	}

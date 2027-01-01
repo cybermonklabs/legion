@@ -7,7 +7,7 @@
 # must fail: TestThePrivateFrameVerdict
 --- a/packages/envoy/internal/visible/visible.go
 +++ b/packages/envoy/internal/visible/visible.go
-@@ -420,7 +420,7 @@
+@@ -426,7 +426,7 @@
  		Sees:              func(project string) bool { return reader.seesMentioned(project, private).now(&waits) },
  		SeesResult:        func(project string) bool { return reader.seesResult(project, event.owner, private).now(&waits) },
  		SeesUnplaced:      func() bool { return reader.daemon || reader.seesUnplaced(private).now(&waits) },

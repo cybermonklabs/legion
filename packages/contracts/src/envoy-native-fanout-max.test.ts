@@ -23,7 +23,9 @@ const entry = {
   log_id: store,
   records_id: store,
 };
-const sign = { store, bucket: store, seq, stored_at: ns };
+const sign = { store, bucket: store, seq, stored_at: seq };
+const look = { look_sum: "f".repeat(16), look_seq: seq, look_at: seq };
+const lookText = `,"look_sum":"${look.look_sum}","look_seq":"${seq}","look_at":"${seq}"`;
 const keyPrefix = `$KV.${f.FANOUT_BUCKET}.`;
 
 const bytes = (text: string) => new TextEncoder().encode(text).length;
@@ -60,6 +62,8 @@ for (const [name, text, max] of [
         log_id: store,
         log_seq: seq,
         log_at: ns,
+        ...look,
+        look_at: ns,
         began: { log_id: store, log_seq: seq },
         mailbox_id: store,
         mailbox_seq: seq,
@@ -94,19 +98,25 @@ for (const [name, text, max] of [
           counts: Array(f.FANOUT_NEW_SESSION_NAMES).fill({ count: seq, last_seq: seq }),
           log_first: seq,
         },
+        owes_since: Number.MAX_SAFE_INTEGER,
       }),
     f.FANOUT_BEHIND_MAX_BYTES,
   ],
+  ["place sign", () => f.encodeFanoutSign({ ...sign, ...look }), f.FANOUT_SIGN_MAX_BYTES],
   [
     "copy or log sign",
     () => f.encodeFanoutSign({ ...sign, publication_digest: digest }),
-    f.FANOUT_SIGN_MAX_BYTES,
+    f.FANOUT_SIGN_MAX_BYTES - (bytes(lookText) - bytes(`,"publication_digest":"${digest}"`)),
   ],
   [
     "row-entry sign",
     () => f.encodeFanoutSign({ ...sign, write_id: id }),
-    f.FANOUT_SIGN_MAX_BYTES -
-      (bytes(`"publication_digest":"${digest}"`) - bytes(`"write_id":"${id}"`)),
+    f.FANOUT_SIGN_MAX_BYTES - (bytes(lookText) - bytes(`,"write_id":"${id}"`)),
+  ],
+  [
+    "sign of a time alone",
+    () => f.encodeFanoutSign(sign),
+    f.FANOUT_SIGN_MAX_BYTES - bytes(lookText),
   ],
   [
     "loss",
@@ -155,11 +165,13 @@ for (const [name, text, max] of [
   });
 }
 
-test("the largest signs of both forms read back unchanged", () => {
+test("the largest signs of all forms read back unchanged", () => {
   for (const value of [
+    { ...sign, ...look },
     { ...sign, publication_digest: digest },
     { ...sign, write_id: id },
-  ] as const)
+    sign,
+  ])
     expect(f.decodeFanoutSign(f.encodeFanoutSign(value))).toEqual(value);
 });
 
@@ -191,10 +203,11 @@ test("the largest copy and gap header blocks reach their bounds", () => {
     kind: "project_removed",
     log_time: ns,
     change: seq,
+    first_subject: "s".repeat(SUBJECT_MAX_BYTES),
   } as const;
   expect(headerBlockBytes(c.copyHeaderLines(largest))).toBe(c.COPY_HEADER_BLOCK_MAX_BYTES);
   expect(c.parseCopyHeader(c.copyHeaderLines(largest))).toEqual(largest);
-  const { log_seq: _, list_seq: __, log_time: ___, ...gap } = largest;
+  const { log_seq: _, list_seq: __, log_time: ___, first_subject: ____, ...gap } = largest;
   expect(headerBlockBytes(c.copyHeaderLines({ ...gap, kind: "gap" }))).toBe(
     c.FANOUT_GAP_HEADER_MAX_BYTES
   );
