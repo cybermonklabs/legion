@@ -18,8 +18,10 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -59,7 +61,7 @@ func newOlderRead(t *testing.T, slug, olderText string, control bool) olderRead 
 		if err != nil {
 			t.Fatalf("load the document again: %v", err)
 		}
-		rendered, err := foldLoaded(document, again)
+		rendered, err := foldLoaded(document, again, pmdoc.ServedSchema())
 		if err != nil || rendered.read == nil {
 			t.Fatalf("the captured load renders as %+v (%v)", rendered.read, err)
 		}
@@ -259,7 +261,7 @@ func (c olderRead) assertIndexesVersion2(t *testing.T) {
 		t.Fatalf("read version 2's writer: %v", err)
 	}
 	mentions := refs.NewReader(ctx, c.database.Pool, record.Writer, "artifact", c.document, c.writer.origins)
-	cut := refs.MentionExcerpts(c.markdown, c.blocks, mentions.Mentions(c.markdown), c.writer.origins)[olderReadCORE2]
+	cut := refs.MentionExcerpts(c.markdown, blockOffsetsOf(c.blocks), mentions.Mentions(c.markdown), c.writer.origins)[olderReadCORE2]
 	if cut.Text == "" || !strings.Contains(cut.Text, newerReadWords) {
 		t.Fatalf("version 2 cuts %+v for the mention of CORE-2, want its paragraph", cut)
 	}
@@ -408,13 +410,6 @@ func windowAfterARead(t *testing.T, olderText string, control bool) {
 			t.Errorf("window %s holds version 1's text %q", id, text)
 		}
 	}
-}
-
-func derefOrNil[T any](v *T) any {
-	if v == nil {
-		return nil
-	}
-	return *v
 }
 
 // If this test fails because it is brittle, delete it.
@@ -671,7 +666,7 @@ func windowEachRetiredState(t *testing.T, database *store.Store, service *Servic
 		name   string
 		answer readAnswer
 		ready  func(document string)
-		is     func(markdown string, blocks []model.ArtifactBlock, hasState bool, err error, stored string) bool
+		is     func(markdown string, blocks []pmdoc.BlockOffset, hasState bool, err error, stored string) bool
 	}{
 		{name: "newer content", ready: func(document string) {
 			t.Helper()
@@ -681,22 +676,22 @@ func windowEachRetiredState(t *testing.T, database *store.Store, service *Servic
 			if err := service.Evict(ctx, document); err != nil {
 				t.Fatalf("store %s's element this build does not know: %v", document, err)
 			}
-		}, is: func(_ string, _ []model.ArtifactBlock, _ bool, err error, _ string) bool {
+		}, is: func(_ string, _ []pmdoc.BlockOffset, _ bool, err error, _ string) bool {
 			return errors.Is(err, ErrDocNewerContent)
 		}},
-		{name: "the latest version's text", is: func(markdown string, _ []model.ArtifactBlock, hasState bool, err error, stored string) bool {
+		{name: "the latest version's text", is: func(markdown string, _ []pmdoc.BlockOffset, hasState bool, err error, stored string) bool {
 			return err == nil && hasState && markdown == stored
 		}},
-		{name: "another text", answer: readAnswer{from: b.id}, is: func(markdown string, _ []model.ArtifactBlock, hasState bool, err error, stored string) bool {
+		{name: "another text", answer: readAnswer{from: b.id}, is: func(markdown string, _ []pmdoc.BlockOffset, hasState bool, err error, stored string) bool {
 			return err == nil && hasState && markdown != "" && markdown != stored
 		}},
-		{name: "an empty rendering of stored state", answer: readAnswer{from: c.id}, is: func(markdown string, blocks []model.ArtifactBlock, hasState bool, err error, _ string) bool {
+		{name: "an empty rendering of stored state", answer: readAnswer{from: c.id}, is: func(markdown string, blocks []pmdoc.BlockOffset, hasState bool, err error, _ string) bool {
 			return err == nil && hasState && markdown == "" && len(blocks) == 0
 		}},
-		{name: "no stored state", answer: readAnswer{noState: true}, is: func(_ string, _ []model.ArtifactBlock, hasState bool, err error, _ string) bool {
+		{name: "no stored state", answer: readAnswer{noState: true}, is: func(_ string, _ []pmdoc.BlockOffset, hasState bool, err error, _ string) bool {
 			return err == nil && !hasState
 		}},
-		{name: "a history that does not decode", answer: readAnswer{err: undecodable}, is: func(_ string, _ []model.ArtifactBlock, _ bool, err error, _ string) bool {
+		{name: "a history that does not decode", answer: readAnswer{err: undecodable}, is: func(_ string, _ []pmdoc.BlockOffset, _ bool, err error, _ string) bool {
 			return errors.Is(err, ErrDocumentUnloadable)
 		}},
 		{name: "a tree outside the schema", ready: func(document string) {
@@ -707,10 +702,10 @@ func windowEachRetiredState(t *testing.T, database *store.Store, service *Servic
 			if err := OutsideSchemaCorruptionsForTest[0].Corrupt(ctx, database, document); err != nil {
 				t.Fatalf("store %s outside the schema: %v", document, err)
 			}
-		}, is: func(_ string, _ []model.ArtifactBlock, _ bool, err error, _ string) bool {
+		}, is: func(_ string, _ []pmdoc.BlockOffset, _ bool, err error, _ string) bool {
 			return errors.Is(err, ErrDocOutsideSchema)
 		}},
-		{name: "any other error", answer: readAnswer{err: storeFailure}, is: func(_ string, _ []model.ArtifactBlock, _ bool, err error, _ string) bool {
+		{name: "any other error", answer: readAnswer{err: storeFailure}, is: func(_ string, _ []pmdoc.BlockOffset, _ bool, err error, _ string) bool {
 			return errors.Is(err, storeFailure) && !errors.Is(err, ErrDocumentUnloadable) && !errors.Is(err, ErrDocOutsideSchema) && !errors.Is(err, ErrDocNewerContent)
 		}},
 	}
@@ -747,7 +742,7 @@ func windowEachRetiredState(t *testing.T, database *store.Store, service *Servic
 				`, d.id).Scan(&stored); err != nil {
 					t.Fatalf("read %s's latest version: %v", d.name, err)
 				}
-				markdown, blocks, hasState, err := reader.textWithBlocksAndState(ctx, d.id)
+				markdown, blocks, hasState, err := reader.indexedRead(ctx, d.id)
 				if !outcome.is(markdown, blocks, hasState, err, stored) {
 					t.Fatalf("a read of %s answers %q with %d blocks and stored state %t (%v), want %s: this case proves nothing of that read",
 						d.name, markdown, len(blocks), hasState, err, outcome.name)
@@ -1015,7 +1010,7 @@ func retireAsItStands(t *testing.T, database *store.Store, document, name string
 		t.Fatalf("begin the retirement of %s: %v", name, err)
 	}
 	defer tx.Rollback(ctx)
-	if _, err := RetireDocument(ctx, tx, document, model.Actor{Kind: "user", ID: "alice"}, "The test retires it."); err != nil {
+	if _, err := RetireDocument(ctx, tx, events.NewBroker(), document, model.Actor{Kind: "user", ID: "alice"}, "The test retires it."); err != nil {
 		t.Fatalf("retire %s: %v", name, err)
 	}
 	if err := tx.Commit(ctx); err != nil {

@@ -1,7 +1,7 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 
 import { createIssue, createProject, patchIssue } from "./api";
-import { expectDesignAudits } from "./design-audits";
+import { type AuditOptions, expectDesignAudits } from "./design-audits";
 import { filterPicker } from "./filters";
 import { withIssuePage } from "./issue-page-option";
 
@@ -29,13 +29,14 @@ async function panelOf(trigger: Locator): Promise<string> {
   return panel;
 }
 
-async function openStatusFilter(page: Page, project: string): Promise<string> {
-  await page.goto(`/projects/${project}/issues`);
-  await expect(page.getByRole("table", { name: "Project issues table" })).toBeVisible();
-  const trigger = filterPicker(page, "Status");
-  await trigger.click();
-  await expect(page.getByRole("option", { name: /^Todo/ })).toBeVisible();
-  return panelOf(trigger);
+async function scrollsOf(page: Page, panel: string): Promise<number[]> {
+  return page
+    .locator(panel)
+    .evaluate((element) =>
+      [element, ...element.querySelectorAll("*")]
+        .filter((box) => box.scrollHeight > box.clientHeight + 1)
+        .map((box) => box.scrollTop)
+    );
 }
 
 async function openLabelPicker(page: Page, issue: string): Promise<string> {
@@ -53,32 +54,50 @@ export type PopoverScene = {
   readonly project: string;
 };
 
+async function listPopovers(
+  page: Page,
+  project: string,
+  where: string,
+  controlBar: AuditOptions
+): Promise<void> {
+  await page.goto(`/projects/${project}/issues`);
+  await expect(page.getByRole("table", { name: "Project issues table" })).toBeVisible();
+  await expectDesignAudits(
+    page,
+    '[data-control="control-row"]',
+    "the Issues list's control bar",
+    controlBar
+  );
+  const trigger = filterPicker(page, "Status");
+  await trigger.click();
+  await expect(page.getByRole("option", { name: /^Todo/ })).toBeVisible();
+  const status = await panelOf(trigger);
+  const opened = await scrollsOf(page, status);
+  await expectDesignAudits(page, status, "the Issues list's Status filter");
+  await expect(
+    trigger,
+    `${where}: the Status filter stays open through its audits`
+  ).toHaveAttribute("aria-expanded", "true");
+  expect(
+    await scrollsOf(page, status),
+    `${where}: the Status filter's audits leave it scrolled as it opened`
+  ).toEqual(opened);
+  await expectFootClean(page, status, where);
+}
+
 async function auditsWithMouse(page: Page, scene: PopoverScene): Promise<void> {
   for (const width of [1440, 1024] as const) {
     await page.setViewportSize({ height: 900, width });
-    const status = await openStatusFilter(page, scene.project);
-    await expectDesignAudits(page, status, "the Issues list's Status filter");
+    await listPopovers(page, scene.project, `${width} px`, { nothingToRead: ["icons"] });
     const labels = await openLabelPicker(page, scene.issue);
     await expectDesignAudits(page, labels, "the issue page's label picker");
-    await page.goto(`/projects/${scene.project}/issues`);
-    await expect(page.getByRole("table", { name: "Project issues table" })).toBeVisible();
-    await expectDesignAudits(
-      page,
-      '[data-control="control-row"]',
-      "the Issues list's control bar",
-      { nothingToRead: ["icons"] }
-    );
   }
 }
 
 async function auditsWithFinger(page: Page, scene: PopoverScene): Promise<void> {
-  const status = await openStatusFilter(page, scene.project);
-  await expectDesignAudits(page, status, "the Issues list's Status filter");
+  await listPopovers(page, scene.project, "390 px", {});
   const labels = await openLabelPicker(page, scene.issue);
   await expectDesignAudits(page, labels, "the issue page's label picker");
-  await page.goto(`/projects/${scene.project}/issues`);
-  await expect(page.getByRole("table", { name: "Project issues table" })).toBeVisible();
-  await expectDesignAudits(page, '[data-control="control-row"]', "the Issues list's control bar");
 }
 
 async function footOf(page: Page, panel: string) {
@@ -109,30 +128,33 @@ async function footOf(page: Page, panel: string) {
   });
 }
 
-async function openFilterWithClear(page: Page, name: "Labels" | "Status"): Promise<string> {
-  const trigger = filterPicker(page, name);
-  await trigger.click();
-  const panel = await panelOf(trigger);
+async function withClear(page: Page, panel: string): Promise<string> {
   const clear = page.locator(panel).getByRole("button", { name: /^Clear/ });
   if (!(await clear.isVisible())) await page.locator(panel).getByRole("option").first().click();
   await expect(clear).toBeVisible();
   return panel;
 }
 
-async function expectFootClean(page: Page, project: string, where: string): Promise<void> {
-  await page.goto(`/projects/${project}/issues`);
-  await expect(page.getByRole("table", { name: "Project issues table" })).toBeVisible();
-  const status = await footOf(page, await openFilterWithClear(page, "Status"));
-  expect(status, `${where}: the Status filter scrolls and draws its Clear row`).toMatchObject({
+async function openFilterWithClear(page: Page, name: "Labels" | "Status"): Promise<string> {
+  const trigger = filterPicker(page, name);
+  await trigger.click();
+  return withClear(page, await panelOf(trigger));
+}
+
+async function expectFootClean(page: Page, status: string, where: string): Promise<void> {
+  const statusFoot = await footOf(page, await withClear(page, status));
+  expect(statusFoot, `${where}: the Status filter scrolls and draws its Clear row`).toMatchObject({
     found: true,
     scrolls: true,
   });
-  expect.soft(status, `${where}: nothing is drawn under the Status filter's Clear row`).toEqual({
-    found: true,
-    hit: null,
-    scrolls: true,
-    under: [],
-  });
+  expect
+    .soft(statusFoot, `${where}: nothing is drawn under the Status filter's Clear row`)
+    .toEqual({
+      found: true,
+      hit: null,
+      scrolls: true,
+      under: [],
+    });
   await page.keyboard.press("Escape");
   const labels = await footOf(page, await openFilterWithClear(page, "Labels"));
   expect.soft(labels, `${where}: nothing is drawn under the Labels filter's Clear row`).toEqual({
@@ -141,13 +163,6 @@ async function expectFootClean(page: Page, project: string, where: string): Prom
     scrolls: false,
     under: [],
   });
-}
-
-async function footsWithMouse(page: Page, scene: PopoverScene): Promise<void> {
-  for (const width of [1440, 1024] as const) {
-    await page.setViewportSize({ height: 900, width });
-    await expectFootClean(page, scene.project, `${width} px`);
-  }
 }
 
 interface PressAboveClear {
@@ -183,9 +198,7 @@ async function pressesAboveClear(page: Page, panel: string): Promise<PressAboveC
   });
 }
 
-async function footsWithFinger(page: Page, scene: PopoverScene): Promise<void> {
-  await expectFootClean(page, scene.project, "390 px");
-  await page.keyboard.press("Escape");
+async function pressesWithFinger(page: Page, scene: PopoverScene): Promise<void> {
   await page.goto(`/projects/${scene.project}/issues`);
   await expect(page.getByRole("table", { name: "Project issues table" })).toBeVisible();
   const labels = await openFilterWithClear(page, "Labels");
@@ -285,10 +298,9 @@ export async function expectLongChoiceWraps(
 
 export async function popoverWithMouse(page: Page, scene: PopoverScene): Promise<void> {
   await auditsWithMouse(page, scene);
-  await footsWithMouse(page, scene);
 }
 
 export async function popoverWithFinger(page: Page, scene: PopoverScene): Promise<void> {
   await auditsWithFinger(page, scene);
-  await footsWithFinger(page, scene);
+  await pressesWithFinger(page, scene);
 }

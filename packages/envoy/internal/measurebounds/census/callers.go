@@ -34,6 +34,7 @@ var requestHelpers = []helper{
 	{pkg: busPackage, name: "RequestConfirmedOnConn", label: "RequestConfirmedOnConn"},
 	{pkg: busPackage, name: "RequestConfirmedMsgOnConn", label: "RequestConfirmedMsgOnConn"},
 	{pkg: busPackage, recv: "Rooms", name: "Request", label: "Rooms.Request"},
+	{pkg: busPackage, recv: "LeaderAsks", name: "Request", label: "LeaderAsks.Request"},
 	{pkg: busPackage, recv: "KeyValue", name: "Get", label: "KeyValue.Get", place: true},
 	{pkg: busPackage, recv: "KeyValue", name: "GetRevision", label: "KeyValue.GetRevision", place: true},
 	{pkg: busPackage, recv: "KeyValue", name: "Put", label: "KeyValue.Put", place: true},
@@ -68,7 +69,7 @@ var wrapperTypes = []struct{ pkg, recv string }{
 }
 
 var leftAlone = []struct{ pkg, function, reason string }{
-	{"internal/bus", "bind", "the durable bind's Subscribe, one of R3's five: it answers at its bound, not at the drop"},
+	{"internal/bus", "deliveryAddress", "the durable bind's lookup, one of R3's five: it answers at its bound, not at the drop"},
 	{"internal/bus", "purgeLegacyRoleMessages", streamEnsure},
 	{"internal/bus", "migrateLegacyConsumerFilters", streamEnsure},
 	{"internal/bus", "ensureStreamWithConfig", streamEnsure},
@@ -302,14 +303,18 @@ func (c *census) declaredHelpers(path string, pkg *types.Package, found map[*hel
 }
 
 func helperOf(fn *types.Func) *helper {
+	return helperAmong(requestHelpers, fn)
+}
+
+func helperAmong(helpers []helper, fn *types.Func) *helper {
 	fn = fn.Origin()
 	if fn.Pkg() == nil {
 		return nil
 	}
 	recv, _ := receiverOf(fn)
 	key := keyOf(fn.Pkg().Path(), recv, fn.Name())
-	for i := range requestHelpers {
-		if h := &requestHelpers[i]; h.pkg == fn.Pkg().Path() && h.recv == recv && h.name == fn.Name() || h.stands == key {
+	for i := range helpers {
+		if h := &helpers[i]; h.pkg == fn.Pkg().Path() && h.recv == recv && h.name == fn.Name() || h.stands == key {
 			return h
 		}
 	}

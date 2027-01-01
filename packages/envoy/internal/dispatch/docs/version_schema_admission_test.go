@@ -470,7 +470,7 @@ func declaredRollbackSettlement(t *testing.T, v backgroundVariant) {
 	named := latestVersionNumber(t, issue.service, decisions)
 	request := openStoredApprovalAsk(t, issue.database, decisions, named)
 	if err := pgx.BeginFunc(ctx, issue.database.Pool, func(tx pgx.Tx) error {
-		_, err := RetireDocument(ctx, tx, decisions, DecisionStepActor, "The test retires it.")
+		_, err := RetireDocument(ctx, tx, events.NewBroker(), decisions, DecisionStepActor, "The test retires it.")
 		return err
 	}); err != nil {
 		t.Fatalf("retire the decisions document: %v", err)
@@ -568,7 +568,7 @@ func declaredExcerptRecord(t *testing.T, v backgroundVariant) {
 	database, service := blockIndexService(t)
 	document, live := declaredRespelledDocument(t, database, service, "excerpt-respelled", v)
 	before := excerptFreshnessOf(t, database, document)
-	outcome, err := service.recordReconciledExcerpts(context.Background(), refs.ExcerptDrift{FromID: document, Version: 1}, nil, &live)
+	outcome, err := service.recordReconciledExcerpts(context.Background(), refs.ExcerptDrift{FromID: document, Version: 1}, nil, &live, pmdoc.ServedSchema())
 	if err != nil {
 		t.Fatalf("the excerpt record over %s: %v", v.name, err)
 	}

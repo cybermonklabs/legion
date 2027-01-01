@@ -1,0 +1,14 @@
+# nats-people-address-answers-for-dispatch: the address of a person answers where Dispatch was asked and gave no answer.
+# package: ./internal/cipher/projectaccess/
+# must fail: TestMembersGoByTheAddressOnlyWithoutDispatch/dispatch-does-not-answer-about-a-colleague
+--- a/packages/envoy/internal/cipher/projectaccess/member.go
++++ b/packages/envoy/internal/cipher/projectaccess/member.go
+@@ -48,7 +48,7 @@
+ 		}
+ 		kind, err := access.MemberKind(ctx, person)
+ 		if err != nil {
+-			return rights.MemberUnknown, err
++			return ClassifyMember(MemberNone, person, workspace)
+ 		}
+ 		return ClassifyMember(kind, person, workspace)
+ 	}

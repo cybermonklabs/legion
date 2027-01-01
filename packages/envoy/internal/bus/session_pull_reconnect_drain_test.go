@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package bus
 
 import (
@@ -28,7 +30,7 @@ func TestAReleaseWhoseConnectionReconnectsDuringDrainReportsTheReconnectAndRetur
 		default:
 		}
 	})
-	pull := pullSession(t, consumers, session)
+	pull := pullSession(t, consumers, session, PullRequeued(4))
 	stored := make([]uint64, 0, 4)
 	for i := range 2 {
 		stored = append(stored, publishStored(t, owner, agent, fmt.Sprint(i)))

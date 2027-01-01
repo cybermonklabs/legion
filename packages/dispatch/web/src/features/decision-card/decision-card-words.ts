@@ -25,6 +25,7 @@ export const DECISION_LINK_WORDS = Object.freeze({
 export const DECISION_ACT_WORDS = Object.freeze({
   cancel: "Cancel",
   change: "Change",
+  change_blank: "Write your change first.",
   change_to: "Change to",
   keep: "Keep",
   keeping: "Keeping…",

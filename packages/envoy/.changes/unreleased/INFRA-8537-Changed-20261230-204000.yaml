@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  `PUT /v1/nats-hold/cutover` takes the family `session` alone and answers 400 `bad_request` to
+  `dispatch` and `daemon/<project key>`: Dispatch and the Legion daemon use fixed consumer names, so
+  no hold converts theirs.
+time: 2026-12-30T20:40:00Z
+custom:
+    Issue: INFRA-8537

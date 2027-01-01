@@ -28,13 +28,16 @@ func PersonSeesProjectSQLIn(schema, personExpr, memberExpr, projectAlias string)
 		or (%[3]s.visibility = 'public' and %[2]s = 'full'))`, personExpr, memberExpr, projectAlias, schema)
 }
 
-const SessionOwnerLock = "dispatch-session-owner"
-
+// RecordReachedProjects records each project of keys as one that the sessions tied to people reached
+// (session_reached_projects), for each of these people who no longer sees it. Each session tied to a
+// limited member gets the pair, since the rules for one do not read agent_sessions. A full member's
+// credential reaches a private project only when its list names it, so a session tied to one gets the
+// pair only where its agent_sessions row names the project.
 func RecordReachedProjects(ctx context.Context, tx pgx.Tx, keys, people []string) error {
 	if len(keys) == 0 || len(people) == 0 {
 		return nil
 	}
-	if err := store.ExecLockWait(ctx, tx, lockSessionOwnersSQL(`from unnest($1::text[]) as tied (login)`), people); err != nil {
+	if err := store.ExecLockWait(ctx, tx, store.SessionOwnersLock, people); err != nil {
 		return fmt.Errorf("lock the sessions of the people who lost a project: %w", err)
 	}
 	lost := lostProjectSQL(`
@@ -49,13 +52,10 @@ func lostProjectSQL(join, who, projectAlias string) string {
 	return `from session_owners tied` + join + `
 		left join people tied_person on tied_person.email = tied.login
 		where ` + who + `
-			and not coalesce(` + PersonSeesProjectSQLIn("", "tied.login", "coalesce(tied_person.member_kind, 'full')", projectAlias) + `, false)`
-}
-
-func lockSessionOwnersSQL(people string) string {
-	return `select count(pg_advisory_xact_lock(hashtext('` + SessionOwnerLock + `'), hashtext(lost.login)))
-	from (select distinct tied.login ` + people + `
-		order by tied.login offset 0) as lost`
+			and not coalesce(` + PersonSeesProjectSQLIn("", "tied.login", "coalesce(tied_person.member_kind, 'full')", projectAlias) + `, false)
+			and (coalesce(tied_person.member_kind, 'full') <> 'full' or exists (
+				select 1 from agent_sessions used
+				where used.id = tied.session_id and ` + projectAlias + `.key = any(used.target_project_keys || used.project_key)))`
 }
 
 func insertReachedSQL(key, lost string) string {

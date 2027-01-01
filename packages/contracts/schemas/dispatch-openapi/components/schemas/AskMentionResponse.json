@@ -152,6 +152,10 @@
     "state": {
       "type": "string"
     },
+    "under": {
+      "description": "The canonical dispatch:// address of the node of the issue's conversation tree the ask was written under; absent when the write named no under.",
+      "type": "string"
+    },
     "urgency": {
       "type": "string"
     },

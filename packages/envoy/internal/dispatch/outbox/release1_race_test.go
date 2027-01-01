@@ -226,7 +226,7 @@ func laterHoldATake(ctx context.Context, t *testing.T, run *laterRaceRun) (map[s
 	ended := make(chan laterQueuedBehind, 1)
 	go func() {
 		var queued laterQueuedBehind
-		holder := int64(take.Conn().PgConn().PID())
+		holder := int64(store.BackendPID(take))
 		if err := testwait.InHelper("laterHoldATake", "the relay's locked read to queue behind the take, or the relay pass "+
 			"to end", func() bool {
 			seen, err := queued.read(ctx, t, db, take, holder, run.relayReads)
@@ -672,7 +672,11 @@ func TestAnAttemptTheLaterReleaseTakesDuringABatchFailsNoEvent(t *testing.T) {
 	})
 	deps.Intents = func(ctx context.Context, intent model.DeliveryIntent, turn *model.SendTurn, fence model.Fence) (model.IntentOutcome, error) {
 		take()
-		return relay(ctx, intent, turn, fence)
+		outcome, err := relay(ctx, intent, turn, fence)
+		if intent.ID == intents[0].ID && (err != nil || !outcome.LeftToLaterRelease || !outcome.Unsent || outcome.Settled || outcome.Retry) {
+			t.Errorf("the relay of the attempt the later release took answered %+v, %v, want it left pending without a send or retry", outcome, err)
+		}
+		return outcome, err
 	}
 	outbox := holding(t, deps)
 	scan := func() {

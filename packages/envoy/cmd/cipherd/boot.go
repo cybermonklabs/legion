@@ -138,6 +138,7 @@ type brokerStop struct {
 	Draining        func(bool)
 	Shutdown        func(ctx context.Context) error
 	WaitDetached    func(ctx context.Context) error
+	WaitKept        func(ctx context.Context) error
 	ShutdownAirlock func(ctx context.Context) error
 	ShutdownEdge    func(ctx context.Context) error
 	ShutdownMetrics func(ctx context.Context) error
@@ -180,6 +181,9 @@ func stop(ctx context.Context, s brokerStop) {
 	}
 	if err := <-metricsDrained; err != nil {
 		s.Log.Warn("broker: metrics shutdown", "error", err)
+	}
+	if err := s.WaitKept(shutdownCtx); err != nil {
+		s.Log.Warn("broker: an answer of Dispatch's about a person was still being stored when the shutdown's budget ran out", "error", err)
 	}
 	s.EndServing()
 	s.CloseStore()

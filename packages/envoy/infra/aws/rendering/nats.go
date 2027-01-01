@@ -10,23 +10,35 @@ import (
 
 const (
 	NatsClientPort  = 4222
-	natsClusterPort = 6222
 	natsMonitorPort = 8222
 )
 
 const tailnetLocalAddrPort = "127.0.0.1:41234"
 
 type NatsContainers struct {
-	NatsImage        string
-	Launch           Launch
-	TailscaleImage   string
-	TailnetHostname  string
-	TailnetTags      []string
-	TailnetEphemeral bool
-	TailnetSecretArn string
-	LogGroup         string
-	Region           string
-	EcsExec          bool
+	NatsImage              string
+	Launch                 Launch
+	TailscaleImage         string
+	TailnetHostname        string
+	TailnetTags            []string
+	TailnetEphemeral       bool
+	TailnetSecretArn       string
+	LogGroup               string
+	Region                 string
+	EcsExec                bool
+	GoMemoryLimit          string
+	RoutePasswordSecretArn string
+	Websocket              bool
+}
+
+func natsHealthCheck(command string) core.Object {
+	return core.Object{
+		{Key: "command", Value: []string{"CMD-SHELL", command}},
+		{Key: "interval", Value: 30},
+		{Key: "timeout", Value: 5},
+		{Key: "retries", Value: 10},
+		{Key: "startPeriod", Value: 300},
+	}
 }
 
 func NatsContainerDefinitions(c NatsContainers) string {
@@ -35,20 +47,34 @@ func NatsContainerDefinitions(c NatsContainers) string {
 		{Key: "image", Value: c.NatsImage},
 		{Key: "essential", Value: true},
 	}
-	nats = append(nats, c.Launch.fields...)
 	nats = append(nats,
-		core.Field{Key: "portMappings", Value: []core.Object{
-			portMapping(NatsClientPort), portMapping(natsClusterPort), portMapping(natsMonitorPort),
-		}},
+		core.Field{Key: "entryPoint", Value: []string{"/bin/sh", "-c"}},
+		core.Field{Key: "command", Value: []string{c.Launch.Script}},
+	)
+	ports := []core.Object{portMapping(NatsClientPort)}
+	if c.RoutePasswordSecretArn != "" {
+		ports = append(ports, portMapping(NatsRoutePort))
+		nats = append(nats, core.Field{Key: "secrets", Value: []core.Object{secret(routePasswordEnv, c.RoutePasswordSecretArn)}})
+	}
+	if c.Websocket {
+		ports = append(ports, portMapping(NatsWebsocketPort))
+	}
+	if c.GoMemoryLimit != "" {
+		nats = append(nats, core.Field{Key: "environment", Value: []core.Object{environment("GOMEMLIMIT", c.GoMemoryLimit)}})
+	}
+	nats = append(nats,
+		core.Field{Key: "portMappings", Value: ports},
+		core.Field{Key: "stopTimeout", Value: 120},
 		core.Field{Key: "mountPoints", Value: []core.Object{mountPoint("nats-data", "/data")}},
-		core.Field{Key: "healthCheck", Value: healthCheck(
-			fmt.Sprintf("wget -qO- http://%s:%d/healthz || exit 1", c.Launch.monitorHost(), natsMonitorPort), 30)},
+		core.Field{Key: "healthCheck", Value: natsHealthCheck(c.Launch.healthCommand)},
 		core.Field{Key: "logConfiguration", Value: logConfiguration(c.LogGroup, c.Region, "nats")},
 	)
 	nats = append(nats, EcsExecLabels(c.EcsExec)...)
 
 	script := strings.Join([]string{
 		"set -eu;",
+		"exec 9<>/var/lib/tailscale/.envoy-tailnet-writer.lock;",
+		"/bin/busybox flock -x 9;",
 		"mkdir -p /tmp/ts;",
 		fmt.Sprintf(`echo '{"TCP":{"%d":{"TCPForward":"127.0.0.1:%d"}}}' > /tmp/ts/serve.json;`, NatsClientPort, NatsClientPort),
 		`export TS_AUTHKEY="${TS_OAUTH_SECRET}?ephemeral=` + strconv.FormatBool(c.TailnetEphemeral) + `&preauthorized=true";`,
@@ -80,30 +106,25 @@ func NatsContainerDefinitions(c NatsContainers) string {
 }
 
 type Launch struct {
-	fields            []core.Field
-	monitorOnLoopback bool
-}
-
-func (l Launch) monitorHost() string {
-	if l.monitorOnLoopback {
-		return core.PrivateMonitorHost
-	}
-	return "localhost"
+	Script             string
+	ServerName         string
+	healthCommand      string
+	authorization      *core.Authorization
+	configPath         string
+	header, serverArgs []string
 }
 
 func NatsLaunch(authorization *core.Authorization, header, serverArgs []string, configPath string) (Launch, error) {
-	if authorization == nil {
-		return Launch{fields: []core.Field{{Key: "command", Value: append([]string{"nats-server"}, serverArgs...)}}}, nil
-	}
-	script, err := authorization.StartScript(header, serverArgs, configPath)
+	script, err := authorization.AWSStartScript(header, serverArgs, configPath)
 	if err != nil {
 		return Launch{}, err
 	}
 	return Launch{
-		fields: []core.Field{
-			{Key: "entryPoint", Value: []string{"/bin/sh", "-c"}},
-			{Key: "command", Value: []string{script}},
-		},
-		monitorOnLoopback: authorization.PrivateProjects,
+		Script:        script,
+		healthCommand: memberHealthCommand(false),
+		authorization: authorization,
+		configPath:    configPath,
+		header:        header,
+		serverArgs:    serverArgs,
 	}, nil
 }

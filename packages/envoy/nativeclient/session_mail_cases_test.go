@@ -3,6 +3,7 @@ package nativeclient_test
 import (
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -65,6 +66,37 @@ func TestSessionMail_LV2_ALostCopyComesBeforeTheNextOne(t *testing.T) {
 		after(2 * time.Second)
 		r.host.got("one", "two")
 		r.svc.placeIs(2)
+	})
+}
+
+func TestSessionMail_RD5_ACopyThatAPageBringsTooLateIsInTheLog(t *testing.T) {
+	t.Parallel()
+	playsMail(t, "on two pages", func(t *testing.T, r *mailRig) {
+		r.signedIn(topicOne)
+		r.svc.stores("private words")
+		after(time.Second)
+		r.svc.placeIs(1)
+		r.svc.treats(func(q mailRequest, _ int) *mailTreatment {
+			if q.Verb != native.SessionCallVerbMail {
+				return nil
+			}
+			page := r.svc.page(q.mail)
+			late := r.svc.parcels[0].copy
+			late.HandledElsewhere = "no"
+			page.Copies = append([]native.SessionMailCopy{late}, page.Copies...)
+			answer := must(native.EncodeSessionMailAnswer(native.SessionCallAnswer[native.SessionMailPage]{RequestID: q.id, Result: page}))
+			return &mailTreatment{answer: func(mailRequest) []byte { return answer }}
+		})
+		r.svc.with(func() { r.svc.liveDead = true })
+		for _, text := range []string{"two", "three"} {
+			r.svc.stores(text)
+			after(90 * time.Second)
+		}
+		r.host.got("private words", "two", "three")
+		lines := slices.DeleteFunc(r.logs.lines("WARN"), func(line string) bool { return !strings.Contains(line, "at or below the number") })
+		if len(lines) != 1 || !strings.Contains(lines[0], messageID(1)) || strings.Contains(lines[0], "private words") {
+			t.Errorf("the log says %q, want one line that names the message 1 without its text", lines)
+		}
 	})
 }
 
@@ -393,4 +425,92 @@ func TestSessionMail_AStartNeedsAHostAndATime(t *testing.T) {
 		}
 		s.Close()
 	})
+}
+
+func TestSessionMail_MV2_WhatCameWithoutAWordIsKnownAfterARestart(t *testing.T) {
+	t.Parallel()
+	for name, run := range map[string]struct {
+		forgets bool
+		want    []nativeclient.TopicNotice
+	}{
+		"the host has stored it":           {false, []nativeclient.TopicNotice{{Topic: topicTwo, Reason: "move"}}},
+		"the host's record lacks the word": {true, nil},
+	} {
+		playsMail(t, name, func(t *testing.T, r *mailRig) {
+			r.hasList(topicOne)
+			saved := r.host.disk.List
+			r.hasList(topicOne, topicTwo)
+			r.svc.with(func() { r.svc.list.CameBy = 7 })
+			r.host.disk.List = saved
+			r.svc.treats(func(q mailRequest, n int) *mailTreatment {
+				return &mailTreatment{loseRequest: q.Verb == native.SessionCallVerbList && n > 1}
+			})
+			r.start()
+			after(time.Second)
+			disk, news := r.host.stored()
+			if len(news) != 1 || len(news[0].TakenOn) != 0 || !slices.Equal(disk.List.Topics, []string{topicOne, topicTwo}) ||
+				!slices.Equal(disk.List.Untold, []string{topicTwo}) {
+				t.Fatalf("the host has stored %+v in %d writes, want both topics, and the second as one that nobody has told", disk.List, len(news))
+			}
+			r.Session.Close()
+			if run.forgets {
+				disk.List.Untold = nil
+			}
+			r.svc.treats(nil)
+			r.svc.with(func() { r.svc.added = []string{topicOne, topicTwo} })
+			r.start()
+			after(time.Second)
+			disk, news = r.host.stored()
+			var told []nativeclient.TopicNotice
+			for _, n := range news[1:] {
+				told = append(told, n.TakenOn...)
+			}
+			if !slices.Equal(told, run.want) || len(disk.List.Untold) != 0 || !slices.Equal(disk.List.Topics, []string{topicOne, topicTwo}) {
+				t.Errorf("after the restart the host hears of %+v and has stored %+v, want %+v told once and no topic untold", told, disk.List, run.want)
+			}
+		})
+	}
+}
+
+func TestSessionMail_LV9_ADamagedLiveCopyEachSecondForTenMinutes(t *testing.T) {
+	t.Parallel()
+	for name, answers := range map[string]time.Duration{"the service answers at once": 0, "the service needs one and a half seconds": 1500 * time.Millisecond} {
+		playsMail(t, name, func(t *testing.T, r *mailRig) {
+			r.signedIn(topicOne)
+			r.svc.treats(func(q mailRequest, _ int) *mailTreatment {
+				if q.Verb == native.SessionCallVerbMail {
+					return &mailTreatment{delay: answers}
+				}
+				return nil
+			})
+			r.svc.with(func() { r.svc.liveDead = true })
+			place := func() (seq uint64) {
+				r.svc.with(func() { seq = r.svc.place.Seq })
+				return seq
+			}
+			reads, behind, waits := len(r.svc.sent(native.SessionCallVerbMail)), uint64(0), 0
+			for n := range 600 {
+				seq := r.svc.stores(fmt.Sprint("m", n+1))
+				is := r.svc.state()
+				header, raw := r.svc.liveText(is.parcels[len(is.parcels)-1].copy, is.conn.rights)
+				delete(header, native.HeaderMessageID)
+				is.conn.brings(header, raw)
+				after(time.Second)
+				behind, waits = max(behind, seq-place()), max(waits, n+1-len(r.host.texts()))
+			}
+			after(10 * time.Second)
+			went := len(r.svc.sent(native.SessionCallVerbMail)) - reads
+			t.Logf("the receipts are at most %d behind, at most %d messages wait, %d reads go, the host has %d, the place is %d", behind, waits, went, len(r.host.texts()), place())
+			if most := uint64(1 + 6*answers/time.Second); behind > most || waits > 1 {
+				t.Errorf("the receipts are %d behind and %d messages wait, want %d and one at most", behind, waits, most)
+			}
+			if went > 700 {
+				t.Errorf("%d reads go for 600 messages, want about one for each at most", went)
+			}
+			if n := len(r.host.texts()); n != 600 {
+				t.Errorf("the host has %d messages, want each of the 600 once", n)
+			}
+			r.svc.placeIs(600)
+		})
+	}
 }

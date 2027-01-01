@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  `GET /api/v2/projects/{key}/exclusion-roster` lists every member of a group that the project's access list names, a restricted member too, where it left out each member who is not a full one.
+  Its configured service reads the roster of a private project as before. Every other caller is refused as for an unknown project where it does not see the project, and with 403 `SERVICE_CALLER_REQUIRED` where it does.
+time: 2026-12-31T03:10:00Z
+custom:
+  Issue: INFRA-10020

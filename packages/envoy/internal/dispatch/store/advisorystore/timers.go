@@ -2,6 +2,7 @@ package advisorystore
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -34,7 +35,7 @@ type lockMetrics struct {
 var activeMetrics atomic.Pointer[lockMetrics]
 
 // Instrument registers the lock timers and the count of cancelled takes. Call it with the server's
-// registry before opening its store so that startup takes (including migrations) are timed too.
+// registry before opening its store so that startup takes are timed too.
 func Instrument(m *metrics.Registry) {
 	activeMetrics.Store(&lockMetrics{
 		wait:      m.NewHistogram(waitMetric, "Time to take a Dispatch advisory lock.", buckets),
@@ -60,6 +61,7 @@ type attempt struct {
 	done                     bool
 	granted                  bool
 	refused                  bool
+	rankGrants               []string
 	ownerGrant               string
 	ownerGrants              map[string]struct{}
 	site                     string
@@ -108,7 +110,7 @@ func (a *attempt) cancel(state *connection) {
 }
 
 func (a *attempt) rows(rows pgx.Rows) pgx.Rows {
-	if a.sent != nil || (!a.traced && a.metrics != nil) || (a.traced && a.take.statement.Mode == Tried) {
+	if a.sent != nil || a.take.firstRefused || (!a.traced && a.metrics != nil) || (a.traced && a.take.statement.Mode == Tried) {
 		return &takeRows{Rows: rows, a: a}
 	}
 	return rows
@@ -235,7 +237,7 @@ func (a *attempt) hasGrant(key string) bool {
 		return true
 	}
 	if a.take.firstRefused {
-		return !a.refused
+		return !a.refused || slices.Contains(a.rankGrants, key)
 	}
 	if !a.take.owners {
 		return a.granted
@@ -580,7 +582,7 @@ func (tracer) TraceBatchQuery(ctx context.Context, conn *pgx.Conn, data pgx.Trac
 		q := s.batch.QueuedQueries[s.batchIndex]
 		s.batchIndex++
 		if p, _ := ctx.Value(batchKey{}).(*sentPart); p != nil {
-			if a := p.takes[q]; a != nil {
+			if a := p.openTake(q.SQL); a != nil {
 				a.finish(ctx, conn, s, time.Now(), data.Err, true)
 			}
 		}

@@ -50,7 +50,7 @@ func holderClaimsReadEachClaimsOwnStart(t *testing.T) {
 	second := secondAgentClaimToken(t, claim.RoleImplementer)
 	for _, token := range []claim.Token{own, second} {
 		if _, err := st.PutClaim(ctx, supervise.Claim{Token: token, Project: "legion", Tree: rootIssue, Issue: rootIssue,
-			Role: claim.RoleImplementer, TreeEpoch: 1, Generation: 1, State: supervise.StateIdle}); err != nil {
+			Role: claim.RoleImplementer, Generation: 1, State: supervise.StateIdle}); err != nil {
 			t.Fatalf("seed claim %s: %v", token, err)
 		}
 	}
@@ -152,7 +152,7 @@ func pauseStopsReachSecondClaim(t *testing.T) {
 			put := func(token claim.Token, state supervise.ClaimState) {
 				t.Helper()
 				if _, err := st.PutClaim(ctx, supervise.Claim{Token: token, Project: "legion", Tree: rootIssue, Issue: rootIssue,
-					Role: claim.RoleImplementer, TreeEpoch: 1, Generation: 1, State: state}); err != nil {
+					Role: claim.RoleImplementer, Generation: 1, State: state}); err != nil {
 					t.Fatalf("seed the %s claim %s: %v", state, token, err)
 				}
 			}
@@ -208,7 +208,7 @@ func issueStopFencesWaitsForSecondClaim(t *testing.T) {
 		state supervise.ClaimState
 	}{{own, supervise.StateQueued}, {second, supervise.StateWorking}} {
 		if _, err := st.PutClaim(ctx, supervise.Claim{Token: c.token, Project: "legion", Tree: rootIssue, Issue: rootIssue,
-			Role: claim.RoleImplementer, TreeEpoch: 1, Generation: 1, State: c.state}); err != nil {
+			Role: claim.RoleImplementer, Generation: 1, State: c.state}); err != nil {
 			t.Fatalf("seed the %s claim %s: %v", c.state, c.token, err)
 		}
 	}

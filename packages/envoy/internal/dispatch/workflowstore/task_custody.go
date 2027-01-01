@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var (
@@ -21,6 +22,7 @@ var (
 	ErrTaskExecutionConflict  = errors.New("the launch already holds a different execution observation")
 	ErrTaskScopeInput         = errors.New("scope evidence requires a stopped generation or a launch that never started")
 	ErrTaskScopeConflict      = errors.New("the launch already holds different scope evidence")
+	ErrTaskIssueClosed        = errors.New("the issue is closed, so its closed task stays closed")
 )
 
 // PlanningTaskKey identifies the issue's plan independently of its selected version.
@@ -197,7 +199,9 @@ func (w *TaskWorkflow) insertTaskAttempt(ctx context.Context, tx pgx.Tx, slot *T
 	var id string
 	if err := tx.QueryRow(ctx, `insert into workflow_task_attempts
 		(issue_key, task_key, task_id, team_run, team_project, plan_id, plan_version, task, previous_attempt, fix_check, failure_round)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, nullif($9::text, '')::uuid, nullif($10, ''),
+		values ($1, $2, $3, $4, $5, $6, $7,
+			$8::jsonb || jsonb_build_object('team_seq', (select last_seq from issues where key = coalesce(nullif($8::jsonb->>'team_issue', ''), $1) and closed_at is null)),
+			nullif($9::text, '')::uuid, nullif($10, ''),
 			case when $11 then (
 				select id from workflow_task_failure_rounds
 				where issue_key = $1 and nullif($9::text, '')::uuid = any(failed) and finished_at is not null and merged_into is null
@@ -317,7 +321,7 @@ func (w *TaskWorkflow) launchAllowed(a *TaskAttempt, retainedOutside bool) bool 
 		return false
 	}
 	if w.HeldRetro(a) || retainedOutside && IsGeneratedRetro(a) {
-		return true
+		return w.retroMayLaunch(a)
 	}
 	if !w.Open && !retainedOutside {
 		return false
@@ -326,7 +330,7 @@ func (w *TaskWorkflow) launchAllowed(a *TaskAttempt, retainedOutside bool) bool 
 		return w.Plan == nil || a.LatestLaunch() != nil
 	}
 	slot, task := w.MatchTask(a.TaskKey)
-	if task == nil || task.TaskKey() != a.TaskKey || w.nextChangeHeld && w.FixesDefect(slot) != "" {
+	if task == nil || task.TaskKey() != a.TaskKey || w.heldForNextChange(slot) {
 		return false
 	}
 	dependencies, ready := w.DependencyInputs(*task)
@@ -391,7 +395,18 @@ func (w *TaskWorkflow) readyForTaskInputs(slot *TaskSlot, inputs []AttemptInput)
 		_, selected := w.MatchTask(slot.Key)
 		return selected != nil && selected.Testing() && !selected.ProducesWork()
 	}
-	return !a.Delivered && a.Decision != report.TaskWaiting
+	// Run again on the same inputs, the test would read the same closed pull requests and wait for ever.
+	if a.Decision == report.TaskStale && sameAttemptInputs(inputs, a.Inputs) && w.testReadsClosedPulls(a) {
+		return false
+	}
+	// A waiting decision settles only while its inputs stand (SettleReviewChecks), or as an
+	// unreleased member of an open failure round, which waits for it (FinishFailureRounds). Past
+	// both it can never settle, so it no longer holds the slot. A changed check also releases it to
+	// run again.
+	member := slices.ContainsFunc(w.FailureRounds, func(round TaskFailureRound) bool {
+		return slices.Contains(round.Members, a.ID) && !slices.Contains(round.Released, a.ID)
+	})
+	return !a.Delivered && (a.Decision != report.TaskWaiting || w.changedCheckAwaitsRun(a) || !w.InputsCurrent(a) && !member)
 }
 
 func sameAttemptInputs(expected, saved []AttemptInput) bool {
@@ -567,6 +582,11 @@ func (w *TaskWorkflow) OpenTask(ctx context.Context, tx pgx.Tx, slot *TaskSlot, 
 	if slot.ClosedAt == nil {
 		return result, false, nil
 	}
+	held := w.Attempt(slot.Attempt)
+	outsideOnCancelledIssue := w.cancelledClose && held != nil && held.TeamIssue != "" && held.TeamIssue != w.Issue
+	if !w.Open && !outsideOnCancelledIssue {
+		return result, false, ErrTaskIssueClosed
+	}
 	retired := w.retiredOutsideLaunchesWithoutEnd(slot)
 	if !personAttested && len(retired) != 0 {
 		return result, false, fmt.Errorf("%w: a retired outside launch needs an exact recorded end", ErrTaskStale)
@@ -612,9 +632,11 @@ func (w *TaskWorkflow) OpenTask(ctx context.Context, tx pgx.Tx, slot *TaskSlot, 
 		return result, false, err
 	}
 	kept := w.byTaskKey[slot.Key].resultAttempt
-	// The releasing team's view of dependencies cannot erase an accepted result.
-	if a := w.Attempt(slot.Attempt); slot.Key != PlanningTaskKey && a != nil && (w.byAttempt[a.ID].decision == report.TaskPass || a.Delivered) {
-		kept = a.ID
+	// The releasing team's view of dependencies cannot erase an accepted result, nor a passing review
+	// that waits only for its checks: SettleReviewChecks decides that exact receipt.
+	if slot.Key != PlanningTaskKey && held != nil &&
+		(w.byAttempt[held.ID].decision == report.TaskPass || held.Delivered || w.reviewAwaitsChecks(held)) {
+		kept = held.ID
 	}
 	if _, err := tx.Exec(ctx, `update workflow_task_slots set closed_at = null, attempt = null, result_attempt = nullif($3::text, '')::uuid
 		where issue_key = $1 and task_key = $2`, w.Issue, slot.Key, kept); err != nil {
@@ -823,7 +845,40 @@ func (w *TaskWorkflow) ReviewComparisonSubject(a *TaskAttempt, placement *report
 	return subject
 }
 
-func (w *TaskWorkflow) ConfirmTaskLaunch(ctx context.Context, tx pgx.Tx, a *TaskAttempt, launch RunLaunch, evidence *report.ReviewComparison, supportsComparison bool) (report.Confirmation, error) {
+// LaunchTurn is where a launch number stands among the launches of a task attempt. A seal consumes its
+// number, so a launch after sealed numbers stands where the first of them would have stood.
+type LaunchTurn struct {
+	Number int64
+	// First is the attempt's first launch, confirmed already or not.
+	First bool
+	// Next is a launch that the attempt does not hold yet and that is its first, or comes right after its latest one once that one is retired.
+	Next bool
+}
+
+// LaunchTurn reads where a launch number stands among the launches and the sealed numbers of an attempt.
+func (w *TaskWorkflow) LaunchTurn(ctx context.Context, q store.Queryer, a *TaskAttempt, number int64) (LaunchTurn, error) {
+	turn := LaunchTurn{Number: number}
+	latest, want := a.LatestLaunch(), int64(1)
+	if latest != nil {
+		if number <= latest.Number {
+			turn.First = number == a.Launches[0].Number
+			return turn, nil
+		}
+		if !latest.Retired {
+			return turn, nil
+		}
+		want = latest.Number + 1
+	}
+	err := q.QueryRow(ctx, `select count(*) = $4::bigint - $3::bigint
+			and not coalesce(bool_or(launch = $4), false)
+		from workflow_run_launch_seals
+		where issue_key = $1 and run_id = $2 and launch between $3 and $4`,
+		w.Issue, a.ID, want, number).Scan(&turn.Next)
+	turn.First = turn.Next && latest == nil
+	return turn, err
+}
+
+func (w *TaskWorkflow) ConfirmTaskLaunch(ctx context.Context, tx pgx.Tx, a *TaskAttempt, launch RunLaunch, turn LaunchTurn, evidence *report.ReviewComparison, supportsComparison bool) (report.Confirmation, error) {
 	confirmation := report.Confirmation{Placement: launch.Placement}
 	if launch.DurableReports {
 		confirmation.ReportWriteRoute = report.DurableWriteRoute
@@ -837,27 +892,7 @@ func (w *TaskWorkflow) ConfirmTaskLaunch(ctx context.Context, tx pgx.Tx, a *Task
 		return report.Confirmation{}, ErrTaskStale
 	}
 	if latest == nil || launch.Number > latest.Number {
-		want := int64(1)
-		if latest != nil {
-			want = latest.Number + 1
-			if !latest.Retired {
-				return report.Confirmation{}, ErrTaskStale
-			}
-		}
-		if launch.Number < want {
-			return report.Confirmation{}, ErrTaskStale
-		}
-		// A seal consumes its exact number. Every number before the requested one must be accounted for.
-		var available bool
-		err := tx.QueryRow(ctx, `select count(*) = $4::bigint - $3::bigint
-				and not coalesce(bool_or(launch = $4), false)
-			from workflow_run_launch_seals
-			where issue_key = $1 and run_id = $2 and launch between $3 and $4`,
-			w.Issue, a.ID, want, launch.Number).Scan(&available)
-		if err != nil {
-			return report.Confirmation{}, err
-		}
-		if !available {
+		if !turn.Next {
 			return report.Confirmation{}, ErrTaskStale
 		}
 		var pullBase *string
@@ -872,7 +907,7 @@ func (w *TaskWorkflow) ConfirmTaskLaunch(ctx context.Context, tx pgx.Tx, a *Task
 				comparison = evidence
 			}
 		}
-		err = tx.QueryRow(ctx, `insert into workflow_run_launches
+		err := tx.QueryRow(ctx, `insert into workflow_run_launches
 			(issue_key, run_id, launch, task, kind, place, start_no, session, binding_id, agent_key, placement, readiness_revision, review_base, review_comparison, durable_reports)
 			values ($1, $2::uuid, $3, $2::uuid::text, 'task', 0, 1, $4, $5, $6, $7, $8,
 				nullif(coalesce($9::text, (select base_sha from merge_window_repositories where repo = lower($7::jsonb->>'repository'))), ''), $10, $11)

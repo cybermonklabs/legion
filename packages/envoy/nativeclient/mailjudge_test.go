@@ -181,7 +181,7 @@ func TestMailJudge_NF5_TooLargeIsAnOrdinaryMessage(t *testing.T) {
 	}
 }
 
-func TestMailJudge_NF6_UnsupportedModesAreRefusedWithoutHostCalls(t *testing.T) {
+func TestMailJudge_NF6_TheLibraryRefusesAnUnsupportedModeOnlyIfItComesLive(t *testing.T) {
 	for _, live := range []bool{false, true} {
 		t.Run(fmt.Sprint(live), func(t *testing.T) {
 			for _, payload := range []string{`{"delivery":{"mode":"btw"}}`, `{"delivery":{"mode":5}}`, `{"delivery":null}`, `{"delivery":{}}`, `{"delivery":{"mode":null}}`, `{"delivery":{"mode":"bogus"}}`, `{"delivery":{"mode":"steer","Mode":"btw"}}`, `{"delivery":{"mode":"steer"},"Delivery":{}}`} {
@@ -198,7 +198,13 @@ func TestMailJudge_NF6_UnsupportedModesAreRefusedWithoutHostCalls(t *testing.T) 
 					p.Copies = []native.SessionMailCopy{c, judgeCopy(2)}
 					w.page(p)
 				}
-				if len(w.refusals) != 1 || w.refusals[0].Reason.Kind != native.RefuseKindHostRefused || slices.Contains(w.heard, "copy 1") {
+				if !live {
+					if len(w.refusals) != 0 {
+						t.Fatal(payload, w.refusals)
+					}
+					w.says(1, boxNever)
+				}
+				if len(w.refusals) != 1 || w.refusals[0].Reason.Kind != native.RefuseKindHostRefused || slices.Contains(w.heard, "copy 1") == live {
 					t.Fatal(payload, w.refusals, w.heard)
 				}
 			}
@@ -320,7 +326,13 @@ func TestMailJudge_NF6_TwoRefusalsThenAMessageWithoutAMode(t *testing.T) {
 				p.Copies = []native.SessionMailCopy{one, two, three}
 				w.page(p)
 			}
-			if strings.Join(w.heard, "; ") != "copy 3" || len(w.refusals) != 2 {
+			want := "copy 3"
+			if !live {
+				want = "copy 1; copy 2; copy 3"
+				w.says(1, boxNever)
+				w.says(2, boxNever)
+			}
+			if strings.Join(w.heard, "; ") != want || len(w.refusals) != 2 {
 				t.Fatal(w.heard, w.refusals)
 			}
 			w.says(3, boxHandled)
@@ -344,6 +356,7 @@ func TestMailJudge_NF6_OnlyDirectMailChecksTheHostsModes(t *testing.T) {
 	}{
 		{"topic", "notifications.github.acme.repo.issue.created", false},
 		{"team topic", "notifications.team.builds", false},
+		{"event of a private project", "private.ACME.notifications.github.acme.repo.issue.created", false},
 		{"legacy direct", "notifications.agent.ses_a", true},
 		{"project direct", "notifications.agent.ACME.ses_a", true},
 		{"direct without a project", "notifications.agent._.ses_a", true},
@@ -369,12 +382,14 @@ func TestMailJudge_NF6_OnlyDirectMailChecksTheHostsModes(t *testing.T) {
 						p.Copies = []native.SessionMailCopy{c}
 						w.page(p)
 					}
-					if run.direct {
+					if run.direct && live {
 						if len(w.heard) != 0 || len(w.refusals) != 1 || w.refusals[0].Reason.Kind != native.RefuseKindHostRefused {
 							t.Fatalf("host heard %q, refusals %+v", w.heard, w.refusals)
 						}
 					} else if !slices.Equal(w.heard, []string{"copy 1"}) || len(w.refusals) != 0 {
 						t.Fatalf("host heard %q, refusals %+v", w.heard, w.refusals)
+					} else if got := w.b.items[0].copy.OriginSubject; got != run.subject {
+						t.Fatalf("the host is given the subject %q, want %q", got, run.subject)
 					}
 				})
 			}
@@ -411,11 +426,10 @@ func TestInbox_LV9_AnUnknownLiveKindIsToldBeforeRefusal(t *testing.T) {
 func TestMailJudge_NF6_ANonModeCapabilityDoesNotMakeADeliveryMode(t *testing.T) {
 	w := newInboxCase(t, 16)
 	w.b.limits.judge = mailJudge(me, []string{"role-mail", "steer"})
-	p := pageOf(2)
 	c := judgeCopy(1)
 	c.Body = judgeWithPayload(`{"delivery":{"mode":"role-mail"}}`)
-	p.Copies = []native.SessionMailCopy{c, judgeCopy(2)}
-	w.page(p)
+	w.page(pageOf(0))
+	w.judges(c, judgeCopy(2))
 	w.hears("copy 2")
 	if len(w.refusals) != 1 || w.refusals[0].Seq != 1 || w.refusals[0].Reason.Kind != native.RefuseKindHostRefused {
 		t.Fatalf("the refusals are %+v, want copy 1 refused as host_refused because role-mail is no delivery mode", w.refusals)
@@ -486,5 +500,14 @@ func TestMailJudge_NF1_NoFormatIsRoundedOrCutOnTheWire(t *testing.T) {
 		if got := wireFormat(format); got != want {
 			t.Errorf("the format %g goes out as %d, want %d", format, got, want)
 		}
+	}
+}
+
+func TestMailJudge_NF1_AFractionIsNoNewerFormat(t *testing.T) {
+	t.Parallel()
+	c := judgeCopy(1)
+	c.Body = `{"format":1.5}`
+	if f := mailJudge(me, nil)(c); f == nil || f.reason.Kind != native.RefuseKindUnreadable || f.silent {
+		t.Fatalf("the format 1.5 is judged %+v, want %s", f, native.RefuseKindUnreadable)
 	}
 }

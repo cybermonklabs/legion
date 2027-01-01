@@ -19,6 +19,12 @@ export const MAX_COMMENT_MENTIONS = 10;
 
 export const SEARCH_QUERY_MAX = 1000;
 
+export const PRIORITY_SCHEDULING =
+  "Board rank orders admission, the merge window and the next issue. Numeric priority does not. " +
+  "These P0 effects remain until a later change retires them: P0 starts bypass ordinary start limits, subject to a separate P0 cap, " +
+  "and P0 work uses the high model-gateway class. " +
+  "A holder's resolved priority decides which cap counts it and which gateway class it gets. ";
+
 type SearchKindParameter = NonNullable<
   NonNullable<paths["/api/v1/search/results"]["get"]["parameters"]["query"]>["kind"]
 >[number];
@@ -47,6 +53,10 @@ export function isIssueStatus(value: string): value is IssueStatus {
 export type IssueStatus = (typeof ISSUE_STATUSES)[number];
 
 export const PROJECT_KEY_PATTERN = /^[A-Z][A-Z0-9]{1,9}$/;
+
+export const ISSUE_NUMBER_SHAPE = "[1-9][0-9]*";
+
+export const PROJECT_NUMBER_SHAPE = `${PROJECT_KEY_PATTERN.source.slice(1, -1)}-[0-9]+`;
 
 export const PATH_KEEPS_BYTES =
   "--path <file> in the CLI, under a name with a non-Markdown extension. If the name has no extension, use a path that does not end in .md or .markdown. A .md or .markdown name always imports as Markdown. Ignore trailing numeric extensions: rows.jsonl.1 uses .jsonl and Plan v1.2 has no extension";
@@ -81,7 +91,7 @@ export const ARTIFACT_STORED_TEXT_RULE =
   "The command checks how Dispatch stores inline Markdown, including --content-file. Markdown from --path skips the spelling check. " +
   "Use line feeds, not carriage returns. Dispatch adds a missing final line feed. " +
   `${ARTIFACT_ATTRIBUTE_SPELLING_RULE} ` +
-  "The command refuses other spelling changes and shows the first difference. " +
+  "The command refuses other spelling changes and lists each line that differs. " +
   "Resend the displayed text only if it is complete. If it is cut, correct the original and resend the full text. " +
   `To preserve the original bytes, upload with ${PATH_KEEPS_BYTES}.`;
 
@@ -147,6 +157,20 @@ export const STEP_TASK_PATTERN = new RegExp(`^[a-z0-9][a-z0-9-]{0,${STEP_TASK_MA
 
 export const STEP_TASK_RULE_WORDS = `lowercase letters, digits and hyphens, starting with a letter or a digit, at most ${STEP_TASK_MAX} bytes`;
 
-export const COMMIT_ID_PATTERN = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+export const COMMIT_ID_SHA1 = "sha1";
+export const COMMIT_ID_SHA256 = "sha256";
 
-export const COMMIT_ID_RULE_WORDS = "40 lowercase hex characters, or 64 for a SHA-256 repository";
+export const COMMIT_ID_FORMATS = [
+  { name: COMMIT_ID_SHA1, hexLength: 40 },
+  { name: COMMIT_ID_SHA256, hexLength: 64 },
+] as const;
+
+export const COMMIT_ID_PATTERN = new RegExp(
+  `^(?:${COMMIT_ID_FORMATS.map(({ hexLength }) => `[0-9a-f]{${hexLength}}`).join("|")})$`
+);
+
+export const COMMIT_ID_RULE_WORDS = COMMIT_ID_FORMATS.map(({ name, hexLength }, index) =>
+  index === 0
+    ? `${hexLength} lowercase hex characters`
+    : `${hexLength} for a ${name.replace(/^sha/, "SHA-")} repository`
+).join(", or ");

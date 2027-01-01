@@ -93,17 +93,28 @@ src_name=pulumi-resource-aws-v$version-source
 ldflags_proj="-X $module/pkg/version.Version=$version -X $tf_module/version.ProviderVersion=$version"
 ldflags="$ldflags_proj -X $tf_module/version.ProviderVersion=v$version -s -w"
 
+governing_go_mod() {
+  local dir=$here
+  until [ -f "$dir/go.mod" ]; do
+    [ "$dir" != "$root" ] || die "no go.mod in packages/envoy/infra/aws-provider or a folder above it in this checkout"
+    dir=$(dirname "$dir")
+  done
+  printf '%s\n' "$dir/go.mod"
+}
+
 sdk_version() {
-  local found
-  found=$(awk -v m="$sdk_module" '$1 == m { print $2 }' "$root/packages/envoy/infra/go.mod")
+  local go_mod found
+  go_mod=$(governing_go_mod)
+  found=$(awk -v m="$sdk_module" '$1 == m { print $2 }' "$go_mod")
   [[ $found =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] ||
-    die "packages/envoy/infra/go.mod requires $sdk_module at '$found', not at one vX.Y.Z"
+    die "${go_mod#"$root/"} requires $sdk_module at '$found', not at one vX.Y.Z"
   printf '%s\n' "$found"
 }
 
 identity_text() {
-  local file
-  printf '%s %s\n' "$sdk_module" "$(sdk_version)"
+  local sdk file
+  sdk=$(sdk_version)
+  printf '%s %s\n' "$sdk_module" "$sdk"
   for file in $build_inputs "$patch_file"; do
     printf 'packages/envoy/infra/aws-provider/%s %s\n' "$file" "$(sha256 "$here/$file")"
   done
@@ -687,8 +698,9 @@ case $command in
   record) record_cmd "$@" ;;
   identity)
     [ $# -eq 0 ] || usage
+    inputs_identity=$(identity)
     echo "version=$version"
-    echo "identity=$(identity)"
+    echo "identity=$inputs_identity"
     ;;
   *) usage ;;
 esac

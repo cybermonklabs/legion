@@ -15,6 +15,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -642,7 +643,7 @@ func TestTheListenerReadyReportStaysOnTheSharedSubjectAcrossARestart(t *testing.
 		ctx, stop := context.WithCancel(t.Context())
 		logs := &lockedBuffer{}
 		began := time.Now()
-		startListenerReadyReports(ctx, client, logging.NewWithWriter("test", logs), time.Hour)
+		startListenerReadyReports(ctx, newWakeReporter(newTestReportKeeper(t, clock.Real()), client), logging.NewWithWriter("test", logs), time.Hour)
 		testwait.Until(t, fmt.Sprintf("start %d's listener_ready report to complete", start), func() (string, bool) {
 			shown := logs.String()
 			return shown, len(linesIn(shown, "legion wake report published", nil)) == 1 || readyReportFoundStored(shown, began)
@@ -689,7 +690,7 @@ func TestHostWakeAcknowledgesTheOriginalUnderAProjectPublishDeny(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			ctx := testwait.Context(t)
-			client := deniedGrantClient(t, "notifications.legion.*.wake", "private.*.notifications.legion.*.wake")
+			client := deniedGrantClient(t, "notifications.legion.*.wake", bus.PrivateLegionWakeSubjects())
 			const target = "ses_host_wake_target"
 			const durable = "host-wake-proof"
 			subject := contracts.LegacyAgentSubject(target)
@@ -833,7 +834,7 @@ func TestAListenerStartedWithTheHostRoleAcknowledgesAnAgentWakeUnderAProjectPubl
 			t.Parallel()
 			ctx := testwait.Context(t)
 			seed, public := testnats.User(t)
-			uri := testnats.StartNkeyDenied(t, public, "notifications.legion.*.wake", "private.*.notifications.legion.*.wake")
+			uri := testnats.StartNkeyDenied(t, public, "notifications.legion.*.wake", bus.PrivateLegionWakeSubjects())
 			reader := setupPublishTestClientOn(t, uri)
 			agents, err := legionagents.Open(ctx, reader.Conn, legionagents.WithReplicas(1))
 			if err != nil {

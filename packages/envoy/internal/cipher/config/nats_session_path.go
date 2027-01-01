@@ -2,13 +2,12 @@ package config
 
 import (
 	"fmt"
-	"slices"
 	"strings"
 	"unicode"
 
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
-	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 // The settings of the sessions' mail paths (NATSSessionPaths).
@@ -31,11 +30,6 @@ type NATSSessionPaths struct {
 	Install string
 }
 
-func sessionPathsSet(getenv func(string) string) bool {
-	return slices.ContainsFunc([]string{NATSSessionProfilesVariable, NATSNativeSessionsVariable, NATSNewSessionPathVariable, NATSNativeInstallVariable},
-		func(name string) bool { return strings.TrimSpace(getenv(name)) != "" })
-}
-
 func loadNATSSessionPaths(getenv func(string) string) (NATSSessionPaths, error) {
 	var paths NATSSessionPaths
 	switch profiles := strings.TrimSpace(getenv(NATSSessionProfilesVariable)); profiles {
@@ -48,8 +42,8 @@ func loadNATSSessionPaths(getenv func(string) string) (NATSSessionPaths, error) 
 		return NATSSessionPaths{}, fmt.Errorf("%s must be legacy, legacy,native or restore, got %q", NATSSessionProfilesVariable, profiles)
 	}
 	for _, session := range strings.Fields(getenv(NATSNativeSessionsVariable)) {
-		if !natsgrant.SessionToken(session) || !exchange.ValidStoredSession(session) {
-			return NATSSessionPaths{}, fmt.Errorf("%s must be session ids parted by spaces, got %q", NATSNativeSessionsVariable, session)
+		if !native.ValidNativeSessionID(session) || !exchange.ValidStoredSession(session) {
+			return NATSSessionPaths{}, fmt.Errorf("%s must be session ids of letters, digits, \"-\", \"_\", \"=\" and \"/\", parted by spaces, got %q", NATSNativeSessionsVariable, session)
 		}
 		paths.Rules.OfferedTo = append(paths.Rules.OfferedTo, session)
 	}

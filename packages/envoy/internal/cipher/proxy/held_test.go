@@ -105,6 +105,7 @@ func (h *heldStand) Answer(w http.ResponseWriter, request *http.Request, seen pr
 // the words the gate gives a hold of ada.
 type heldRig struct {
 	*rig
+	access    *projectaccess.Client
 	dispatch  *projectaccesstest.Server
 	store     *store.Store
 	clock     *testClock
@@ -123,7 +124,7 @@ func newHeldRig(t *testing.T, registry *metrics.Registry, answers *metrics.Count
 	return newHeldRigWith(t, registry, answers, false)
 }
 
-// newHeldRigWith is newHeldRig with the gate's RequireDeadline set as requireDeadline says, as
+// newHeldRigWith is newHeldRig with the client's RequireDeadline set as requireDeadline says, as
 // BROKER_HOLD_REQUIRES_DEADLINE sets it on an IAP deployment's broker. Such a broker serves a
 // person only on an answer with a deadline, so the stand-in then answers ada not held until a day
 // after the rig's clock starts, and bob until two days after, as an IAP deployment's Dispatch
@@ -147,10 +148,11 @@ func newHeldRigWith(t *testing.T, registry *metrics.Registry, answers *metrics.C
 		h.heldWords = adaDirectoryHeld
 	}
 	h.account = &standInAccount{bearer: h.dispatch.Token}
-	client := projectaccess.New(h.dispatch.URL, h.account, nil)
-	client.UseClock(h.clock.read)
-	client.Keep(h.store, slog.New(slog.DiscardHandler), nil)
-	gate := hold.New(hold.Config{Access: client, Log: slog.New(slog.DiscardHandler), Now: h.clock.read, RequireDeadline: requireDeadline})
+	h.access = projectaccess.New(h.dispatch.URL, h.account, nil)
+	h.access.UseClock(h.clock.read)
+	h.access.RequireDeadline = requireDeadline
+	h.access.Keep(h.store, slog.New(slog.DiscardHandler), nil)
+	gate := hold.New(hold.Config{Access: h.access, Log: slog.New(slog.DiscardHandler), Now: h.clock.read})
 	h.rig = newRig(t, Options{Hold: gate, Watch: watchFast, Answers: answers}, func(c net.Conn) net.Conn {
 		h.accepts.Add(1)
 		return c
@@ -563,7 +565,11 @@ func TestHeldAirlockCarriedCallUnderADeadline(t *testing.T) {
 // stand-in answers nothing, and the connection read of each grant fails as the requests package's
 // project check fails while it cannot ask Dispatch (requests.ErrProjectAccessUnavailable), which
 // refuses no grant and leaves a carried call to the reads after it.
-func (h *heldRig) dispatchDown() {
+func (h *heldRig) dispatchDown(t *testing.T) {
+	t.Helper()
+	if err := h.access.AwaitKept(testwait.Context(t)); err != nil {
+		t.Fatal(err)
+	}
 	h.dispatch.SetDown(true)
 	unavailable := fmt.Errorf("airlock connection: the project check: %w", requests.ErrProjectAccessUnavailable)
 	h.grants.refuseConnection(workerPlaceholder, unavailable)
@@ -596,8 +602,8 @@ func TestHeldAirlockCarriedCallWhileDispatchIsDown(t *testing.T) {
 		ada := h.openSide(t, "ada", workerPlaceholder, workerValue, testGrantID)
 		bob := h.openSide(t, "bob", bobPlaceholder, bobValue, bobGrantID)
 
-		h.dispatchDown()
-		if err := h.store.KeepPersonAnswer(context.Background(), heldPerson, projectaccess.MemberFull, new(true), time.Now(), nil); err != nil {
+		h.dispatchDown(t)
+		if err := h.store.KeepPersonAnswer(context.Background(), heldPerson, projectaccess.MemberFull, new(true), time.Now(), nil, 0); err != nil {
 			t.Fatalf("keep a held answer of %s: %v", heldPerson, err)
 		}
 		h.passThirtySeconds()
@@ -612,7 +618,7 @@ func TestHeldAirlockCarriedCallWhileDispatchIsDown(t *testing.T) {
 		ada := h.openSide(t, "ada", workerPlaceholder, workerValue, testGrantID)
 		bob := h.openSide(t, "bob", bobPlaceholder, bobValue, bobGrantID)
 
-		h.dispatchDown()
+		h.dispatchDown(t)
 		h.clock.set(h.clock.read().Add(24*time.Hour + time.Second))
 		h.cutWithin(t, ada, http.StatusServiceUnavailable, adaLapsed, "while Dispatch is down, once her deadline passed")
 

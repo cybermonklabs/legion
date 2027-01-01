@@ -179,23 +179,59 @@ func (p *refusalProof) setUp() {
 	p.note("recorded %s#87 for the conflict notice assigned to %s", liveRepo, p.merger)
 
 	mergerTopic := notify.RoleTopicPrefix + string(p.merger)
-	large := []struct {
-		payload record.OutboxPayload
-		topic   string
-		padded  int
-	}{
-		{record.Notice{Kind: "phase-finished", Role: claim.RoleMerger, Phase: phase.Merging, Reason: pad},
+	p.rows = p.rows[:0]
+	p.queue(
+		largeMessage{record.Notice{Kind: "phase-finished", Role: claim.RoleMerger, Phase: phase.Merging, Reason: pad},
 			notify.RoleTopicPrefix + string(p.architect), len(pad)},
-		{record.ControllerNotice{Kind: "held", Role: claim.RoleMerger, Phase: phase.Merging, Reason: pad},
+		largeMessage{record.ControllerNotice{Kind: "held", Role: claim.RoleMerger, Phase: phase.Merging, Reason: pad},
 			notify.RoleTopicPrefix + string(p.controller), len(pad)},
-		{record.HookPrompt{Hook: "back-to-implementing", Role: claim.RoleMerger, From: phase.Reviewing, To: phase.Implementing,
+		largeMessage{record.HookPrompt{Hook: "back-to-implementing", Role: claim.RoleMerger, From: phase.Reviewing, To: phase.Implementing,
 			Count: 1, Counts: map[string]int{phase.Pair(phase.Reviewing, phase.Implementing): 1}, Prompt: pad}, mergerTopic, len(pad)},
-		{record.PhaseEnded{Role: claim.RoleMerger, From: phase.Merging, To: phase.AwaitingChildren, Reason: pad}, mergerTopic, len(pad)},
-		{record.CapPrompt{Role: claim.RoleMerger, Claim: p.merger, Body: pad}, mergerTopic, len(pad)},
-		{record.RoleMessage{Role: string(p.merger), Body: record.ConflictNotice(&conflicting), Conflict: &record.ConflictDelivery{
+		largeMessage{record.CapPrompt{Role: claim.RoleMerger, Claim: p.merger, Body: pad}, mergerTopic, len(pad)},
+		largeMessage{record.RoleMessage{Role: string(p.merger), Body: record.ConflictNotice(&conflicting), Conflict: &record.ConflictDelivery{
 			Generation: 1, Phase: phase.Merging, Repo: liveRepo, Number: 87, Head: conflict}}, mergerTopic, len(conflict)},
-		{record.UpdateAsk{Role: claim.RoleMerger, Claim: p.merger, Round: round, Pod: pod, Text: pad}, mergerTopic, len(pad)},
+		largeMessage{record.UpdateAsk{Role: claim.RoleMerger, Claim: p.merger, Round: round, Pod: pod, Text: pad}, mergerTopic, len(pad)},
+	)
+	if missing := p.unpublished(); len(missing) > 0 {
+		p.keepPublishes()
+		p.fails("publish", "no publish of %d of the %d rows for the issue in merging reached the front within %s: %s",
+			len(missing), len(p.rows), refusedWithin, strings.Join(missing, "; "))
 	}
+	ended := record.PhaseEnded{Role: claim.RoleMerger, From: phase.Testing, To: phase.AwaitingChildren, Reason: pad}
+	p.waitsOnAnOpenChild(ended)
+	p.queue(largeMessage{ended, mergerTopic, len(pad)})
+}
+
+type largeMessage struct {
+	payload record.OutboxPayload
+	topic   string
+	padded  int
+}
+
+func (p *refusalProof) waitsOnAnOpenChild(ended record.PhaseEnded) {
+	child, now := p.cfg.Project+"-2", time.Now()
+	p.board.place(child, "backlog", p.key, false)
+	if err := store.Transact(context.Background(), p.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		if err := p.records.PutDispatchIssue(ctx, tx, record.DispatchReading{Key: child, Project: p.cfg.Project, Seq: 1,
+			Status: record.Carry("backlog"), Parent: record.Carry(p.key), Blockers: record.Carry[[]string](nil)}); err != nil {
+			return err
+		}
+		issue, err := p.records.Issue(ctx, tx, p.key)
+		if err != nil {
+			return err
+		}
+		issue.SetChildrenWait(&record.ChildrenWait{Start: ended.From, Task: "Test " + p.key + ".",
+			Reason: "its Dispatch child " + child + " is open", Since: now, Children: []string{child}})
+		_, err = seedIssueAt(ctx, tx, p.records, *issue, ended.To)
+		return err
+	}); err != nil {
+		p.fails("children-wait", "record that %s waits on its open child %s: %v", p.key, child, err)
+	}
+	p.note("%s waits on its open child %s, which its phase-ended message tells its %s", p.key, child, ended.Role)
+}
+
+func (p *refusalProof) queue(large ...largeMessage) {
+	ctx := context.Background()
 	rows := make([]record.OutboxRow, 0, len(large))
 	for _, each := range large {
 		row, err := record.NewOutboxRow(p.key, each.payload, time.Now())
@@ -221,7 +257,6 @@ func (p *refusalProof) setUp() {
 	}); err != nil {
 		p.fails("enqueue", "put the %d rows of %s on the outbox: %v", len(rows), p.key, err)
 	}
-	p.rows = p.rows[:0]
 	for at, row := range rows {
 		key := record.OutboxPublishKey(ids[at], created[at])
 		if ask, ok := large[at].payload.(record.UpdateAsk); ok {
@@ -232,25 +267,23 @@ func (p *refusalProof) setUp() {
 	}
 }
 
+func (p *refusalProof) unpublished() []string {
+	waiting := func(row refusedRow) bool { return len(p.publishes.of(row.key)) == 0 }
+	testwait.Holds(refusedWithin, time.Second, func() bool { return !slices.ContainsFunc(p.rows, waiting) })
+	var missing []string
+	for _, row := range p.rows {
+		if waiting(row) {
+			missing = append(missing, p.rowState(row))
+		}
+	}
+	return missing
+}
+
 func (p *refusalProof) refusedOnce() {
 	if len(p.rows) != refusedRowCount {
 		p.fails("publish", "the proof put %d large rows on the outbox, want %d", len(p.rows), refusedRowCount)
 	}
-	testwait.Holds(refusedWithin, time.Second, func() bool {
-		for _, row := range p.rows {
-			if len(p.publishes.of(row.key)) == 0 {
-				return false
-			}
-		}
-		return true
-	})
-	var missing []string
-	for _, row := range p.rows {
-		if len(p.publishes.of(row.key)) == 0 {
-			missing = append(missing, p.rowState(row))
-		}
-	}
-	if len(missing) > 0 {
+	if missing := p.unpublished(); len(missing) > 0 {
 		p.keepPublishes()
 		p.fails("publish", "no publish of %d of the %d rows reached the front within %s: %s", len(missing), len(p.rows), refusedWithin, strings.Join(missing, "; "))
 	}

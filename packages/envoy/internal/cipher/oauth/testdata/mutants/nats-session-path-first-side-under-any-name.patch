@@ -1,0 +1,15 @@
+# nats-session-path-first-side-under-any-name: a listener's word counts for a session whose name no NATS subject can hold.
+# package: ./internal/cipher/oauth/
+# must fail: TestAListenersWordJudgesATokenAsTheHubDoesButForItsBinding/a-name-that-is-no-subject-token/bound-to-nobody/on-none
+# must fail: TestAListenersWordJudgesATokenAsTheHubDoesButForItsBinding/a-name-that-is-no-subject-token/bound-to-the-listener-alone/on-none
+--- a/packages/envoy/internal/ciphertoken/hub.go
++++ b/packages/envoy/internal/ciphertoken/hub.go
+@@ -23,7 +23,7 @@
+ 	switch {
+ 	case answer.ExpiresAt <= 0:
+ 		return ErrNoExpiry
+-	case !native.ValidSubjectToken(answer.Session):
++	case !native.ValidSubjectToken(answer.Session) && answer.Held:
+ 		return ErrSessionName
+ 	case answer.Held:
+ 		return ErrPersonHeld

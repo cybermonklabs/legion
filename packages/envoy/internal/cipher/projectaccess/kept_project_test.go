@@ -275,16 +275,36 @@ func TestAProjectAnswerNoWriteKeptStandsOverTheKeptOne(t *testing.T) {
 	r.hidden(t, "PRIV", keptAda, "while Dispatch is down after an answer no write kept")
 }
 
+func TestANoSuchProjectNoWriteKeptEndsTheKeptYesAndShowsNothingNew(t *testing.T) {
+	st := storetest.Open(t)
+	dispatch := projectaccesstest.NewServer(t, keptProjects(), keptKinds())
+	r := keepingClientOf(dispatch, st)
+	r.readAll(t, map[string][]string{keptAda: {"PRIV", "SHA"}, keptBob: {"PRIV"}})
+	refuseProjectKeeps(t, st)
+	dispatch.SetAnswer(http.StatusNotFound, `{"code":"PROJECT_NOT_FOUND","error":"no such project"}`)
+	r.clock.advance(projectaccess.CacheTTL)
+	for _, project := range []string{"PRIV", "SHA"} {
+		if got, err := r.client.Access(t.Context(), project, keptAda); !errors.Is(err, projectaccess.ErrProjectNotFound) {
+			t.Fatalf("Access(%s, ada) once Dispatch holds no such project = %+v, %v; want no such project", project, got, err)
+		}
+	}
+	dispatch.SetDown(true)
+	r.clock.advance(projectaccess.CacheTTL)
+	r.hidden(t, "PRIV", keptAda, "while Dispatch is down, kept visible before the no such project no write kept")
+	r.hidden(t, "PRIV", keptBob, "while Dispatch is down, kept hidden before the no such project no write kept")
+	r.noProject(t, "SHA", keptAda, "while Dispatch is down, kept as no project before the same answer no write kept")
+}
+
 var acmeRow = projectaccesstest.Row{Visibility: "private", Owner: keptDave, Listed: []string{keptAda}}
 
 func TestAKeptNoSuchProjectIsNotServedBesideALaterAnswerThatItExists(t *testing.T) {
 	st := storetest.Open(t)
 	t0 := time.Date(2026, 11, 22, 1, 0, 0, 0, time.UTC)
 	t2 := t0.Add(time.Hour)
-	if err := st.KeepProjectStanding(t.Context(), "", "NEWP", store.ProjectStanding{AskedAt: t0}); err != nil {
+	if err := st.KeepProjectStanding(t.Context(), "", "NEWP", store.ProjectStanding{AskedAt: t0}, nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.KeepProjectStanding(t.Context(), keptAda, "NEWP", store.ProjectStanding{Visibility: "private", Visible: true, AskedAt: t2}); err != nil {
+	if err := st.KeepProjectStanding(t.Context(), keptAda, "NEWP", store.ProjectStanding{Visibility: "private", Visible: true, AskedAt: t2}, nil); err != nil {
 		t.Fatal(err)
 	}
 	down := projectaccesstest.NewServer(t, nil, nil)
@@ -299,7 +319,7 @@ func TestAKeptNoSuchProjectIsNotServedBesideALaterAnswerThatItExists(t *testing.
 
 func TestARefusalIsNotAnsweredFromTheKeptProjectAnswer(t *testing.T) {
 	st := storetest.Open(t)
-	if err := st.KeepProjectStanding(t.Context(), keptAda, "PUB", store.ProjectStanding{Visibility: "public", Visible: true, AskedAt: time.Date(2026, 11, 22, 1, 0, 0, 0, time.UTC)}); err != nil {
+	if err := st.KeepProjectStanding(t.Context(), keptAda, "PUB", store.ProjectStanding{Visibility: "public", Visible: true, AskedAt: time.Date(2026, 11, 22, 1, 0, 0, 0, time.UTC)}, nil); err != nil {
 		t.Fatal(err)
 	}
 	for _, refusal := range []struct {
@@ -361,10 +381,10 @@ func TestAKeptPublicIsNotServedBesideALaterAnswerThatItIsPrivate(t *testing.T) {
 			st := storetest.Open(t)
 			t1 := time.Date(2026, 11, 22, 1, 0, 0, 0, time.UTC)
 			t2 := t1.Add(time.Hour)
-			if err := st.KeepProjectStanding(t.Context(), keptBob, "PUBP", store.ProjectStanding{Visibility: "public", Visible: true, AskedAt: t1}); err != nil {
+			if err := st.KeepProjectStanding(t.Context(), keptBob, "PUBP", store.ProjectStanding{Visibility: "public", Visible: true, AskedAt: t1}, nil); err != nil {
 				t.Fatal(err)
 			}
-			if err := st.KeepProjectStanding(t.Context(), later.person, "PUBP", store.ProjectStanding{Visibility: "private", Visible: later.visible, AskedAt: t2}); err != nil {
+			if err := st.KeepProjectStanding(t.Context(), later.person, "PUBP", store.ProjectStanding{Visibility: "private", Visible: later.visible, AskedAt: t2}, nil); err != nil {
 				t.Fatal(err)
 			}
 			down := projectaccesstest.NewServer(t, nil, nil)

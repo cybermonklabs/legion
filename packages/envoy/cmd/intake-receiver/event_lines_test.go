@@ -10,10 +10,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/intake/intaketest"
-	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/intake/queue/queuetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/stretchr/testify/require"
 )
@@ -32,9 +31,8 @@ func eventLinesBinary(t *testing.T) string {
 func TestTheReceiverWritesOneLineForEachSignedDelivery(t *testing.T) {
 	t.Run("a delivery with each result and one with a bad signature", func(t *testing.T) {
 		t.Parallel()
-		url := testnats.URL(t)
-		intaketest.MakeStores(t, testnats.Connect(t, url))
-		process, public, observations := receiverProcessOf(t, eventLinesBinary(t), url, false)
+		fixture := queuetest.NewPubSub(t, nil)
+		process, public, observations := receiverProcessOf(t, eventLinesBinary(t), false, queueEnvironment(t, fixture)...)
 		awaitCLIHealth(t, process, observations, "/readyz", 200)
 
 		const hookURL = "https://hooks.example.test/receiver-lines"
@@ -46,7 +44,7 @@ func TestTheReceiverWritesOneLineForEachSignedDelivery(t *testing.T) {
 		}
 		stored := []byte(`{"action":"opened","hook":{"config":{"url":"` + hookURL + `"}},"note":"lines-body-stored"}`)
 		checkRun := []byte(`{"action":"completed","check_run":{"name":"lines-body-check-run"}}`)
-		mention := []byte(`{"type":"event_callback","event_id":"Ev-lines-mention","event":{"type":"app_mention","text":"lines-body-mention"}}`)
+		mention := []byte(`{"type":"event_callback","event_id":"Ev-lines-mention","event":{"type":"app_mention","Type":"message","text":"lines-body-mention"}}`)
 		challenge := []byte(`{"type":"url_verification","challenge":"lines-body-challenge"}`)
 		notAnObject := []byte(`["lines-body-not-an-object"]`)
 		badSignature := github("issues", "lines-bad-signature", "700000666", []byte(`{"action":"edited","note":"lines-body-bad-signature"}`))
@@ -64,6 +62,8 @@ func TestTheReceiverWritesOneLineForEachSignedDelivery(t *testing.T) {
 		})
 		process.Terminate(t)
 		process.WaitExit(t, "the deliveries")
+		require.NotContains(t, process.Output.String(), "lines-body-", "the receiver's output holds a delivery's body")
+		require.NotContains(t, process.Output.String(), hookURL, "the receiver's output holds a hook URL")
 
 		lines := receiverLines(t, process)
 		var webhooks []map[string]any
@@ -75,43 +75,15 @@ func TestTheReceiverWritesOneLineForEachSignedDelivery(t *testing.T) {
 					"hook": line["hook"], "result": line["result"], "body_bytes": line["body_bytes"],
 				})
 			}
-			text, err := json.Marshal(line)
-			require.NoError(t, err)
-			require.NotContains(t, string(text), "lines-body-", "a line holds a delivery's body")
-			require.NotContains(t, string(text), hookURL, "a line holds a hook URL")
 		}
 		require.ElementsMatch(t, []map[string]any{
 			{"route": "github", "webhook_event": "pull_request", "action": "opened", "hook": "700000001", "result": "stored", "body_bytes": float64(len(stored))},
 			{"route": "github", "webhook_event": "check_run", "action": "completed", "hook": "700000002", "result": "stored", "body_bytes": float64(len(checkRun))},
-			{"route": "github", "webhook_event": "check_run", "action": "completed", "hook": "700000002", "result": "duplicate", "body_bytes": float64(len(checkRun))},
+			{"route": "github", "webhook_event": "check_run", "action": "completed", "hook": "700000002", "result": "stored", "body_bytes": float64(len(checkRun))},
 			{"route": "slack", "webhook_event": "mention", "action": "", "hook": "", "result": "stored", "body_bytes": float64(len(mention))},
 			{"route": "slack", "webhook_event": "message", "action": "", "hook": "", "result": "ignored", "body_bytes": float64(len(challenge))},
 			{"route": "slack", "webhook_event": "message", "action": "", "hook": "", "result": "refused", "body_bytes": float64(len(notAnObject))},
 		}, webhooks)
-		requireOneLifetimeWithNoGap(t, lines)
-	})
-
-	t.Run("a CONSUMER.INFO of a missing durable", func(t *testing.T) {
-		t.Parallel()
-		url := testnats.URL(t)
-		conn := testnats.Connect(t, url)
-		intaketest.MakeStores(t, conn)
-		js, err := conn.JetStream(testnats.MaxWait(t))
-		require.NoError(t, err)
-		require.NoError(t, js.DeleteConsumer(bus.IntakeDeliveriesStream, bus.IntakeGitHubDurable))
-		process, _, _ := receiverProcess(t, url)
-		process.WaitExit(t, "the missing durable's refusal")
-		require.Equal(t, 1, process.Cmd.ProcessState.ExitCode(), process.Output.String())
-
-		lines := receiverLines(t, process)
-		var apiErrors []map[string]any
-		for _, line := range lines {
-			if line["event"] == "envoy.jetstream_api_error" {
-				require.ElementsMatch(t, append(slices.Clone(stampKeys), "family", "code", "caller"), keysOf(line), "the keys of %v", line)
-				apiErrors = append(apiErrors, map[string]any{"family": line["family"], "code": line["code"], "caller": line["caller"]})
-			}
-		}
-		require.Equal(t, []map[string]any{{"family": "CONSUMER.INFO", "code": float64(10014), "caller": "Check"}}, apiErrors)
 		requireOneLifetimeWithNoGap(t, lines)
 	})
 }

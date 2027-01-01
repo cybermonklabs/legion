@@ -7,6 +7,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
@@ -54,6 +55,7 @@ func newBrokerRigWith(t *testing.T, options ...bus.ConnectOption) *brokerRig {
 	if err != nil {
 		t.Fatalf("open the interest and role registry: %v", err)
 	}
+	t.Cleanup(registry.StopWatch)
 	if err := registry.WaitForCacheReady(ctx); err != nil {
 		t.Fatalf("warm the interest and role claim caches: %v", err)
 	}
@@ -61,6 +63,7 @@ func newBrokerRigWith(t *testing.T, options ...bus.ConnectOption) *brokerRig {
 	if err != nil {
 		t.Fatalf("open the session registry: %v", err)
 	}
+	t.Cleanup(sessions.StopWatch)
 	if err := sessions.WaitForCacheReady(ctx); err != nil {
 		t.Fatalf("warm the session cache: %v", err)
 	}
@@ -77,19 +80,7 @@ func newBrokerRigWith(t *testing.T, options ...bus.ConnectOption) *brokerRig {
 	}))
 	holdDeliveryBounds(deps.delivery)
 
-	broker := ciphertokentest.NewStubBroker(t)
-	accountFile := filepath.Join(t.TempDir(), "account-token")
-	if err := os.WriteFile(accountFile, []byte("listener-account-token\n"), 0o600); err != nil {
-		t.Fatalf("write the listener's own account token: %v", err)
-	}
-	tokens := newBrokerTokens(listenerBrokerConfig{
-		BrokerURL:        broker.Server.URL,
-		AccountTokenFile: accountFile,
-		Origin:           listenerBrokerOrigin,
-	})
-	if err := tokens.open(t.Context(), client.Conn, 1, withSpentProofRequestWait(untilGiveUp(t))); err != nil {
-		t.Fatalf("open the spent-proof bucket: %v", err)
-	}
+	tokens, broker := stubBrokerTokens(t, client)
 
 	logs := &logtest.Buffer{}
 	logger := logging.NewWithWriter("test-machine", logs)
@@ -107,6 +98,24 @@ func newBrokerRigWith(t *testing.T, options ...bus.ConnectOption) *brokerRig {
 	}
 }
 
+func stubBrokerTokens(t *testing.T, client *bus.Client) (*brokerTokens, *ciphertokentest.StubBroker) {
+	t.Helper()
+	broker := ciphertokentest.NewStubBroker(t)
+	accountFile := filepath.Join(t.TempDir(), "account-token")
+	if err := os.WriteFile(accountFile, []byte("listener-account-token\n"), 0o600); err != nil {
+		t.Fatalf("write the listener's own account token: %v", err)
+	}
+	tokens := newBrokerTokens(listenerBrokerConfig{
+		BrokerURL:        broker.Server.URL,
+		AccountTokenFile: accountFile,
+		Origin:           listenerBrokerOrigin,
+	})
+	if err := tokens.open(t.Context(), client.Conn, 1, withSpentProofRequestWait(untilGiveUp(t))); err != nil {
+		t.Fatalf("open the spent-proof bucket: %v", err)
+	}
+	return tokens, broker
+}
+
 func (r *brokerRig) register(t *testing.T, sessionID string) {
 	t.Helper()
 	if err := r.deps.sessions.Put(sessionID, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true}); err != nil {
@@ -121,9 +130,7 @@ func (r *brokerRig) send(t *testing.T, token, path, body string) *httptest.Respo
 
 func (r *brokerRig) call(t *testing.T, handler http.Handler, method, token, path, body string) *httptest.ResponseRecorder {
 	t.Helper()
-	recorder := httptest.NewRecorder()
-	handler.ServeHTTP(recorder, brokerTokenRequest(t, r.caller, method, path, token, body))
-	return recorder
+	return answeredByTheGiveUp(t, handler, brokerTokenRequest(t, r.caller, method, path, token, body))
 }
 
 func TestBrokerTokenBindsEveryWriteRouteToTheSessionItNames(t *testing.T) {
@@ -355,6 +362,101 @@ func TestNoBrokerTokenWritesTheLegionAgentRegistry(t *testing.T) {
 	}
 }
 
+func TestTheLegionKeyPolicyDecidesWhoWritesTheRegistryWithoutABrokerToken(t *testing.T) {
+	t.Parallel()
+	for _, policy := range []legionKeyPolicy{legionKeyObserve, legionKeyEnforce} {
+		t.Run(string(policy), func(t *testing.T) {
+			t.Parallel()
+			rig := newBrokerRig(t)
+			rig.deps.legionKeyPolicy = policy
+			const (
+				daemonToken  = "access-token-of-the-writing-daemon"
+				otherToken   = "access-token-of-another-projects-daemon"
+				agentToken   = "access-token-of-a-writing-agent"
+				agentRefusal = "a secrets-broker access token may not write the Legion agent registry"
+			)
+			rig.broker.Says(daemonToken, daemonAnswer("INFRA", "ada@example.com", rig.caller.JKT()))
+			rig.broker.Says(otherToken, daemonAnswer("SYNTH", "ada@example.com", rig.caller.JKT()))
+			rig.broker.Says(agentToken, sessionAnswer("ses_policy_agent", "ada@example.com", rig.caller.JKT()))
+			under := func(token string) func(path, body string) *httptest.ResponseRecorder {
+				return func(path, body string) *httptest.ResponseRecorder {
+					return rig.call(t, rig.handler, http.MethodPut, token, path, body)
+				}
+			}
+			plain := func(handler http.Handler, bearer string) func(path, body string) *httptest.ResponseRecorder {
+				return func(path, body string) *httptest.ResponseRecorder {
+					request := httptest.NewRequest(http.MethodPut, path, strings.NewReader(body))
+					request.Host = "127.0.0.1:9020"
+					request.Header.Set("Content-Type", "application/json")
+					if bearer != "" {
+						request.Header.Set("Authorization", "Bearer "+bearer)
+					}
+					answer := httptest.NewRecorder()
+					handler.ServeHTTP(answer, request)
+					return answer
+				}
+			}
+			agents, enforced := rig.deps.legionAgents.store(), ""
+			if policy == legionKeyEnforce {
+				enforced = legionRegistryRefusal
+			}
+			for i, caller := range []struct {
+				name    string
+				put     func(path, body string) *httptest.ResponseRecorder
+				refusal string
+			}{
+				{"the shared key", plain(rig.daemon, listenerTestToken), enforced},
+				{"no credential", plain(rig.open, ""), enforced},
+				{"no credential beside broker tokens", plain(rig.handler, ""), enforced},
+				{"an agent's own broker token", under(agentToken), agentRefusal},
+				{"the daemon's own broker token", under(daemonToken), ""},
+			} {
+				refused := caller.refusal != ""
+				single, batched := fmt.Sprintf("ses_policy_single_%d", i), fmt.Sprintf("ses_policy_batch_%d", i)
+				at := fmt.Sprintf("2026-10-26T04:0%d:00Z", i)
+				for _, write := range []struct{ path, body string }{
+					{"/v1/legion/agents/sessions/" + single, legionEntry(single, "INFRA-204", "implementer", "2026-10-26T03:00:00Z")},
+					{"/v1/legion/agents", `{"entries":[` + legionEntry(batched, "INFRA-204", "tester", "2026-10-26T03:00:00Z") + `]}`},
+					{"/v1/legion/projects/infra", fmt.Sprintf(`{"answering":true,"updated_at":%q}`, at)},
+				} {
+					answer := caller.put(write.path, write.body)
+					if refused && (answer.Code != http.StatusForbidden || !strings.Contains(answer.Body.String(), caller.refusal)) {
+						t.Errorf("PUT %s under %s: status = %d, body = %s; want 403 with %q", write.path, caller.name, answer.Code, answer.Body.String(), caller.refusal)
+					}
+					if !refused && answer.Code != http.StatusOK {
+						t.Errorf("PUT %s under %s: status = %d, body = %s; want 200", write.path, caller.name, answer.Code, answer.Body.String())
+					}
+				}
+				for _, session := range []string{single, batched} {
+					_, err := agents.Entry(testwait.Context(t), session)
+					if refused && !errors.Is(err, legionagents.ErrNotFound) {
+						t.Errorf("after the refused writes under %s the entry of %s reads %v, want none", caller.name, session, err)
+					}
+					if !refused && err != nil {
+						t.Errorf("after the writes under %s the entry of %s reads %v, want it stored", caller.name, session, err)
+					}
+				}
+				record, found, err := agents.Project(testwait.Context(t), "infra")
+				if wrote := found && record.UpdatedAt == at; err != nil || wrote == refused {
+					t.Errorf("after the writes under %s the project infra's record is %+v (%v), want it written: %t", caller.name, record, err, !refused)
+				}
+			}
+			const taken = "ses_policy_taken"
+			path, ours := "/v1/legion/agents/sessions/"+taken, legionEntry(taken, "INFRA-204", "implementer", "2026-10-26T03:00:00Z")
+			if answer := under(daemonToken)(path, ours); answer.Code != http.StatusOK {
+				t.Fatalf("PUT %s under INFRA's daemon: status = %d, body = %s; want 200", path, answer.Code, answer.Body.String())
+			}
+			theirs := strings.NewReplacer(`"infra"`, `"synth"`, "INFRA", "SYNTH", "legion-infra-infra", "legion-synth-synth").Replace(ours)
+			if answer := under(otherToken)(path, theirs); answer.Code != http.StatusConflict {
+				t.Errorf("PUT %s under SYNTH's daemon: status = %d, body = %s; want 409", path, answer.Code, answer.Body.String())
+			}
+			if entry, err := agents.Entry(testwait.Context(t), taken); err != nil || entry.Issue != "INFRA-204" || entry.LegionProject != "infra" {
+				t.Errorf("after SYNTH's daemon wrote it the entry of %s is %+v (%v), want INFRA's unchanged", taken, entry, err)
+			}
+		})
+	}
+}
+
 func TestADaemonsBrokerTokenWritesTheRegistryOfItsOwnProjectAlone(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerRig(t)
@@ -402,6 +504,82 @@ func TestADaemonsBrokerTokenWritesTheRegistryOfItsOwnProjectAlone(t *testing.T) 
 	}
 	if _, found, err := agents.Project(testwait.Context(t), "acme"); err != nil || found {
 		t.Errorf("another project's record is found %t (%v), want none", found, err)
+	}
+}
+
+func TestTrustedProxyRegistryWritesRequireBrokerToken(t *testing.T) {
+	t.Parallel()
+	rig := newBrokerRig(t)
+	const (
+		token   = "access-token-of-the-proxied-infra-daemon"
+		proxy   = "10.129.0.7:40001"
+		single  = "ses_proxy_single"
+		batched = "ses_proxy_batch"
+	)
+	rig.broker.Says(token, daemonAnswer("INFRA", "ada@example.com", rig.caller.JKT()))
+	handler := apiAuth(listenerAPIAuth{
+		brokers:        listenerBrokerTokens(t, rig.broker),
+		trustedProxies: []netip.Prefix{trustedProxyRange},
+		logger:         logging.NewWithWriter("test-machine", rig.logs),
+	}, rig.routes)
+	agents := rig.deps.legionAgents.store()
+	for _, write := range []struct {
+		name, path, body, session string
+	}{
+		{"single entry", "/v1/legion/agents/sessions/" + single,
+			legionEntry(single, "INFRA-204", "implementer", "2026-10-26T03:00:00Z"), single},
+		{"batch", "/v1/legion/agents",
+			`{"entries":[` + legionEntry(batched, "INFRA-204", "tester", "2026-10-26T03:00:00Z") + `]}`, batched},
+		{"project", "/v1/legion/projects/infra", `{"answering":true,"updated_at":"2026-10-26T04:00:00Z"}`, ""},
+	} {
+		t.Run(write.name, func(t *testing.T) {
+			request := httptest.NewRequest(http.MethodPut, write.path, strings.NewReader(write.body))
+			request.Host = "127.0.0.1:9020"
+			request.RemoteAddr = proxy
+			request.Header.Set("Content-Type", "application/json")
+			request.Header.Set("X-Forwarded-For", forwardedFor("203.0.113.9"))
+			refused := httptest.NewRecorder()
+			handler.ServeHTTP(refused, request)
+			if refused.Code != http.StatusUnauthorized {
+				t.Fatalf("no credential through the proxy: status = %d, body = %s; want 401", refused.Code, refused.Body.String())
+			}
+			if write.session != "" {
+				if _, err := agents.Entry(testwait.Context(t), write.session); !errors.Is(err, legionagents.ErrNotFound) {
+					t.Fatalf("entry after refusal = %v, want no entry", err)
+				}
+			} else if _, found, err := agents.Project(testwait.Context(t), "infra"); err != nil || found {
+				t.Fatalf("project after refusal: found %t, error %v; want no record", found, err)
+			}
+
+			request = brokerTokenRequest(t, rig.caller, http.MethodPut, write.path, token, write.body)
+			request.RemoteAddr = proxy
+			request.Header.Set("X-Forwarded-For", forwardedFor("203.0.113.9"))
+			admitted := httptest.NewRecorder()
+			handler.ServeHTTP(admitted, request)
+			if admitted.Code != http.StatusOK {
+				t.Fatalf("daemon token through the proxy: status = %d, body = %s; want 200", admitted.Code, admitted.Body.String())
+			}
+			if write.session != "" {
+				if _, err := agents.Entry(testwait.Context(t), write.session); err != nil {
+					t.Fatalf("entry after daemon write = %v, want it stored", err)
+				}
+			} else if record, found, err := agents.Project(testwait.Context(t), "infra"); err != nil || !found || !record.Answering {
+				t.Fatalf("project after daemon write = %+v, found %t, error %v; want answering record", record, found, err)
+			}
+		})
+	}
+	request := httptest.NewRequest(http.MethodPut, "/v1/legion/projects/infra",
+		strings.NewReader(`{"answering":false,"updated_at":"2026-10-26T05:00:00Z"}`))
+	request.Host = "127.0.0.1:9020"
+	request.RemoteAddr = "192.0.2.10:40002"
+	request.Header.Set("Content-Type", "application/json")
+	direct := httptest.NewRecorder()
+	handler.ServeHTTP(direct, request)
+	if direct.Code != http.StatusOK {
+		t.Fatalf("no credential outside the proxy: status = %d, body = %s; want 200", direct.Code, direct.Body.String())
+	}
+	if record, found, err := agents.Project(testwait.Context(t), "infra"); err != nil || !found || record.Answering {
+		t.Fatalf("project after direct write = %+v, found %t, error %v; want answering false", record, found, err)
 	}
 }
 

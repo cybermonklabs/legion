@@ -1,6 +1,7 @@
 package nativeclient_test
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -51,8 +53,9 @@ type parcel struct {
 }
 
 type readService struct {
-	t     testing.TB
-	roles *service
+	t       testing.TB
+	roles   *service
+	session string
 
 	mu        sync.Mutex
 	log       string
@@ -75,6 +78,7 @@ type readService struct {
 	path      string
 	names     bool
 	answerGap *native.SessionMailPageGap
+	added     []string
 	presence  map[string]bool
 	requests  []mailRequest
 	treat     func(q mailRequest, n int) *mailTreatment
@@ -82,10 +86,11 @@ type readService struct {
 }
 
 func newReadService(t testing.TB, roles *service) *readService {
-	return &readService{t: t, roles: roles, log: "l1", store: "m1", lists: 100, refused: map[string]string{}, later: map[string]time.Duration{}, pageMost: 100, presence: map[string]bool{}}
+	return &readService{t: t, roles: roles, session: mySession, log: "l1", store: "m1", lists: 100, refused: map[string]string{}, later: map[string]time.Duration{}, pageMost: 100, presence: map[string]bool{}}
 }
 
 type mailConnection struct {
+	at time.Time
 	*connection
 	s      *readService
 	rights nativeclient.Rights
@@ -103,7 +108,7 @@ func (s *readService) dial(ctx context.Context, rights nativeclient.Rights, even
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.conn = &mailConnection{connection: c.(*connection), s: s, rights: rights, events: events, number: s.roles.conns}
+	s.conn = &mailConnection{at: time.Now(), connection: c.(*connection), s: s, rights: rights, events: events, number: s.roles.conns}
 	return s.conn, nil
 }
 
@@ -118,7 +123,7 @@ func (c *mailConnection) Send(subject string, header nats.Header, body []byte, i
 	}
 	s, p := c.s, &pending{c: c.connection, answer: make(chan []byte, 1)}
 	verb := strings.Split(subject, ".")[3]
-	if want, err := native.SessionServiceSubject(verb, mySession, c.rights.Context); err != nil || subject != want {
+	if want, err := native.SessionServiceSubject(verb, s.session, c.rights.Context); err != nil || subject != want {
 		s.t.Errorf("a %s goes out on %s, want %s (%v)", verb, subject, want, err)
 	}
 	q := s.read(verb, body)
@@ -164,7 +169,7 @@ func (s *readService) read(verb string, body []byte) mailRequest {
 	var err error
 	switch verb {
 	case native.HeartbeatVerb:
-		q.beat, err = native.DecodeHeartbeatRequest(body, mySession)
+		q.beat, err = native.DecodeHeartbeatRequest(body, s.session)
 		q.id = q.beat.RequestID
 		if q.beat.MailFault != "" {
 			err = errors.New(q.beat.MailFault)
@@ -252,13 +257,16 @@ func beatAnswer(q mailRequest, mail native.HeartbeatMail) []byte {
 }
 
 func (s *readService) serve(q mailRequest, rights nativeclient.Rights) []byte {
+	if named := cmp.Or(q.mail.MailboxID, q.receipt.MailboxID, q.refuse.MailboxID); named != "" && named != s.store {
+		return names(q, s.store)
+	}
 	switch q.Verb {
 	case native.SessionCallVerbList:
 		return must(native.EncodeSessionListAnswer(native.SessionCallAnswer[native.SessionListResult]{RequestID: q.id, Result: s.states(q.list, rights)}))
 	case native.SessionCallVerbMail:
 		return must(native.EncodeSessionMailAnswer(native.SessionCallAnswer[native.SessionMailPage]{RequestID: q.id, Result: s.page(q.mail)}))
 	case native.SessionCallVerbReceipt:
-		if at, named := q.receipt.Places[mySession]; named && at.Seq > s.place.Seq {
+		if at, named := q.receipt.Places[s.session]; named && at.Seq > s.place.Seq {
 			s.place = at
 		}
 		if q.receipt.Handled != nil {
@@ -268,7 +276,7 @@ func (s *readService) serve(q mailRequest, rights nativeclient.Rights) []byte {
 			return slices.Contains(q.receipt.Gaps, native.SessionGapID{Session: g.Session, GapID: g.GapID})
 		})
 		return must(native.EncodeSessionReceiptAnswer(native.SessionCallAnswer[native.SessionPlaces]{RequestID: q.id, Result: &native.SessionPlaces{
-			MailboxID: s.store, LogID: s.log, Places: map[string]native.SessionPlace{mySession: s.at(s.place)},
+			MailboxID: s.store, LogID: s.log, Places: map[string]native.SessionPlace{s.session: s.at(s.place)},
 		}}))
 	case native.SessionCallVerbRefuse:
 		for _, p := range s.parcels {
@@ -285,7 +293,7 @@ func (s *readService) serve(q mailRequest, rights nativeclient.Rights) []byte {
 		return tryAgain(s.unknown)(q)
 	}
 	mail := native.HeartbeatMail{
-		State: native.HeartbeatMailStateKnown, MailboxID: s.store, LogID: s.log, ListRead: s.list != nil, Newest: map[string]uint64{mySession: s.seq},
+		State: native.HeartbeatMailStateKnown, MailboxID: s.store, LogID: s.log, ListRead: s.list != nil, Newest: map[string]uint64{s.session: s.seq},
 		TakenOff: map[string][]string{}, Gaps: len(s.gaps) > 0, ReplacesWanted: s.names,
 	}
 	if s.list != nil {
@@ -343,8 +351,8 @@ func (s *readService) states(r native.SessionListRequest, rights nativeclient.Ri
 	next.SessionListBase = native.SessionListBase{LogID: s.log, ListSeq: s.lists, Write: fmt.Sprintf("%032x", s.lists)}
 	if r.Start {
 		next.ListID = fmt.Sprint("sign-in-", s.lists)
-		result.PathChangeSaved, result.Gap = s.path, s.answerGap
-		s.names = false
+		result.PathChangeSaved, result.Gap, result.Added = s.path, s.answerGap, s.added
+		s.names, s.added = false, nil
 	}
 	s.list, s.under, s.lastWrite = &next, rights.Context, next.Write
 	l := next
@@ -354,7 +362,7 @@ func (s *readService) states(r native.SessionListRequest, rights nativeclient.Ri
 
 func (s *readService) page(r native.SessionMailRequest) *native.SessionMailPage {
 	p := &native.SessionMailPage{MailboxID: s.store, LogID: s.log, Gaps: slices.Clone(s.gaps)}
-	after, named := r.After[mySession]
+	after, named := r.After[s.session]
 	through := native.SessionPlace{Seq: after, LogID: s.log, LogSeq: 10 * after}
 	if !named {
 		through, p.HostHandled = s.at(s.place), s.handled
@@ -384,25 +392,32 @@ func (s *readService) page(r native.SessionMailRequest) *native.SessionMailPage 
 	if !p.More && r.Reach > newest {
 		p.RetryAfterMs = 1000
 	}
-	p.Through = map[string]native.SessionPlace{mySession: through}
+	p.Through = map[string]native.SessionPlace{s.session: through}
 	return p
 }
 
 func messageID(seq uint64) string { return fmt.Sprintf("%064x", 0xabc000+seq) }
 
-func (s *readService) stores(text string, with ...func(*native.SessionMailCopy)) uint64 {
-	s.mu.Lock()
-	before := s.seq
-	s.seq++
-	c := native.SessionMailCopy{
-		Session: mySession, Seq: s.seq, Before: before, LogID: s.log, LogSeq: 10 * s.seq, ListSeq: s.lists, MessageID: messageID(s.seq),
-		Kind: native.SessionMailCopyKindMessage, FirstAt: uint64(time.Now().UnixMilli()), PublicationDigest: copyName(s.seq), Publisher: "agent",
+func (s *readService) writes(text string, seq uint64) native.SessionMailCopy {
+	return native.SessionMailCopy{
+		Session: s.session, Seq: seq, Before: s.seq, LogID: s.log, LogSeq: 10 * seq, ListSeq: s.lists, MessageID: messageID(seq),
+		Kind: native.SessionMailCopyKindMessage, FirstAt: uint64(time.Now().UnixMilli()), PublicationDigest: copyName(seq), Publisher: "agent",
 		MentionDedupeKeys: map[string]string{}, OriginSubject: "notifications.acme.one", OriginProject: "ACME", Body: body(text),
 	}
+}
+
+func (s *readService) keeps(c native.SessionMailCopy) {
+	s.seq = c.Seq
+	s.parcels = append(s.parcels, &parcel{copy: c})
+}
+
+func (s *readService) stores(text string, with ...func(*native.SessionMailCopy)) uint64 {
+	s.mu.Lock()
+	c := s.writes(text, s.seq+1)
 	for _, change := range with {
 		change(&c)
 	}
-	s.parcels = append(s.parcels, &parcel{copy: c})
+	s.keeps(c)
 	conn, isDead := s.conn, s.liveDead
 	s.mu.Unlock()
 	if !isDead && conn != nil {
@@ -419,7 +434,7 @@ func (s *readService) liveText(c native.SessionMailCopy, rights nativeclient.Rig
 	}
 	header := nats.Header(headers.Map())
 	header.Set(native.HeaderNatsStream, native.MailboxStream)
-	header.Set(native.HeaderNatsSubject, native.SessionMailboxPrefix+mySession+"."+rights.Context)
+	header.Set(native.HeaderNatsSubject, native.SessionMailboxPrefix+s.session+"."+rights.Context)
 	header.Set(native.HeaderNatsSequence, native.FormatSequence(c.Seq))
 	header.Set(native.HeaderNatsLastSequence, "0")
 	return header, raw
@@ -486,6 +501,15 @@ func (s *readService) last(verb string) mailRequest {
 		s.t.Fatalf("no %s went out", verb)
 	}
 	return all[len(all)-1]
+}
+
+func (s *readService) nth(verb string, n int) mailRequest {
+	s.t.Helper()
+	all := s.sent(verb)
+	if len(all) < n {
+		s.t.Fatalf("%d calls of %s went out, want %d or more", len(all), verb, n)
+	}
+	return all[n-1]
 }
 
 func (s *readService) placeIs(seq uint64) {
@@ -649,6 +673,15 @@ func (h *mailHost) writes(news nativeclient.SessionNews) {
 	for _, n := range news.TakenOff {
 		h.follows = slices.DeleteFunc(h.follows, func(t string) bool { return t == n.Topic })
 	}
+	for _, n := range news.TakenOn {
+		if !slices.Contains(h.follows, n.Topic) {
+			h.follows = append(h.follows, n.Topic)
+		}
+		for i := range h.disk.Changes {
+			c := &h.disk.Changes[i]
+			c.WasFollowed = c.WasFollowed && (c.Topic != n.Topic || c.Ends)
+		}
+	}
 	if news.FollowsGone {
 		h.follows = nil
 		if h.disk.List != nil {
@@ -740,6 +773,7 @@ type mailRig struct {
 	config nativeclient.Config
 	starts int
 	ids    int
+	stands atomic.Int64
 	mu     sync.Mutex
 	crash  chan struct{}
 }
@@ -818,9 +852,13 @@ func (r *mailRig) hasList(topics ...string) {
 		}
 		r.svc.list, r.svc.lastWrite, r.svc.under = &l, l.Write, r.config.Rights.Context
 	})
+	r.savesTheList()
+}
+
+func (r *mailRig) savesTheList() {
 	l := r.svc.state().list
-	r.host.disk.List = &nativeclient.SavedList{At: nativeclient.ListAt{LogID: l.LogID, ListSeq: l.ListSeq, Write: l.Write}, Topics: topics}
-	r.host.follows = slices.Clone(topics)
+	r.host.disk.List = &nativeclient.SavedList{At: nativeclient.ListAt{LogID: l.LogID, ListSeq: l.ListSeq, Write: l.Write}, Topics: l.Topics}
+	r.host.follows = slices.Clone(l.Topics)
 }
 
 func (r *mailRig) signedIn(topics ...string) {
@@ -856,7 +894,7 @@ func (r *mailRig) breaks() { r.svc.roles.lose(nil) }
 
 func (r *mailRig) mailbox() nativeclient.MailboxStatus {
 	r.t.Helper()
-	s, known := r.MailStatus().Mailboxes[mySession]
+	s, known := r.MailStatus().Mailboxes[r.config.Session]
 	if !known {
 		r.t.Fatal("the session knows nothing of its own mailbox")
 	}

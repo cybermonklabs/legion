@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  A merger with a pull request can launch again after its daemon ended its launch at a handoff
+  or a restart, also when the pull request's head moved since that launch, as after the merger
+  merged main. Dispatch kept the ended launch's place at the old head, so it refused the next
+  launch at the present head with `409 RUN_REPORT_CONFLICT`, and the daemon only tried again at
+  its next read. The launch right after the ended one now takes the pull request's present head,
+  and Dispatch still confirms it only on the delivery's own open pull request at that head. A
+  merger without a pull request keeps its first launch's place, as before.
+time: 2026-12-31T03:53:56Z
+custom:
+  Issue: INFRA-4843

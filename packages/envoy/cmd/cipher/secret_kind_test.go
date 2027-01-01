@@ -138,6 +138,8 @@ func TestSecretTypeAndMaxGrantThroughEveryType(t *testing.T) {
 			case policy.TypeAnthropicFederation:
 				args = append(args, "--requesters", "ada@example.com", "--max-grant", "30m", "--tier", policy.TierHuman)
 				wantTier = policy.TierHuman
+			case policy.TypeTailscaleFederation:
+				wantTier = policy.TierHuman
 			case policy.TypeSlackLogin:
 				args = append(args, "--tier", policy.TierAgent)
 			case policy.TypeUserData:

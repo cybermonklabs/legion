@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
@@ -15,15 +16,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/taskbranch"
 )
 
-func (q *taskIssueQueue) noticeVerificationBranchEntries(ctx context.Context, snapshot dispatch.WorkflowSnapshot, hint intake.IssueHint) error {
-	tasks := nonmergingIssueBranches(snapshot)
-	if len(tasks) == 0 {
+func (q *taskIssueQueue) noticeVerificationBranchEntries(ctx context.Context, snapshot dispatch.WorkflowSnapshot, hint intake.IssueHint, readEvent taskIssueEventRead) error {
+	if len(nonmergingIssueBranches(snapshot, nil)) == 0 {
 		return nil
 	}
 	w := q.work
-	fact, err := intake.ReadTaskIssueFact(ctx, w.dispatch.IssueEvent, hint)
+	fact, err := intake.ReadTaskIssueFact(ctx, readEvent, hint)
 	if err != nil {
 		return err
 	}
@@ -50,6 +51,11 @@ func (q *taskIssueQueue) noticeVerificationBranchEntries(ctx context.Context, sn
 	}
 	var queued bool
 	err = store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+		recorded, err := store.TaskLaunchBranchesIn(ctx, tx, snapshot.Issue)
+		if err != nil {
+			return err
+		}
+		tasks := nonmergingIssueBranches(snapshot, recorded)
 		var reasons []string
 		for _, block := range blocks {
 			if block.Type != record.CheckBlockType {
@@ -100,10 +106,10 @@ type verificationTaskBranch struct {
 	id, repository, branch string
 }
 
-func nonmergingIssueBranches(snapshot dispatch.WorkflowSnapshot) []verificationTaskBranch {
+func nonmergingIssueBranches(snapshot dispatch.WorkflowSnapshot, recorded []taskbranch.Launch) []verificationTaskBranch {
 	var branches []verificationTaskBranch
 	for _, task := range snapshot.Plan.Tasks {
-		if !verificationBranchProducer(task) || task.PullRequest != 0 || task.Workspace != nil && *task.Workspace != "issue" {
+		if !verificationBranchProducer(task) || task.PullRequest != 0 {
 			continue
 		}
 		index := slices.IndexFunc(snapshot.Tasks, func(slot dispatch.WorkflowTaskSlot) bool {
@@ -120,21 +126,23 @@ func nonmergingIssueBranches(snapshot dispatch.WorkflowSnapshot) []verificationT
 		if repository == "" && snapshot.Repository != nil {
 			repository = *snapshot.Repository
 		}
-		if attempt, found := taskAttemptOf(snapshot, slot.Attempt); found {
-			if attempt.TaskKey != slot.Key || attempt.TeamIssue != "" && attempt.TeamIssue != snapshot.Issue {
+		attempt := dispatch.WorkflowAttempt{Task: task.ID, TaskKey: slot.Key, PlanID: snapshot.Plan.ID, Definition: task}
+		var placement report.Placement
+		if found, ok := taskAttemptOf(snapshot, slot.Attempt); ok {
+			if found.TaskKey != slot.Key || found.TeamIssue != "" && found.TeamIssue != snapshot.Issue {
 				continue
 			}
-			if len(attempt.Launches) != 0 {
-				placement := attempt.Launches[len(attempt.Launches)-1].Placement
-				if placement != nil {
-					if placement.Workspace != "issue" || placement.PlaceKey != snapshot.Issue || placement.PullRequest != 0 {
-						continue
-					}
-					repository = cmp.Or(placement.Repository, repository)
-				}
+			attempt = found
+			if n := len(found.Launches); n != 0 && found.Launches[n-1].Placement != nil {
+				placement = *found.Launches[n-1].Placement
+				repository = cmp.Or(placement.Repository, repository)
 			}
 		}
-		branches = append(branches, verificationTaskBranch{id: task.ID, repository: repository, branch: claim.IssueBranch(snapshot.Issue)})
+		chosen := taskbranch.Choose(snapshot, attempt, placement, recorded)
+		if chosen.Pull != nil {
+			continue
+		}
+		branches = append(branches, verificationTaskBranch{id: task.ID, repository: repository, branch: chosen.Branch})
 	}
 	return branches
 }

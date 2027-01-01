@@ -11,9 +11,14 @@ import { invalidateGitHubSnippets } from "../features/refs/github-snippets";
 
 import { markCorrectedPost } from "./corrected-post";
 import { requireEventReload } from "./event-compatibility";
-import { askThreadsIssue, eventRefreshTargets, unknownEventTargets } from "./event-refresh";
+import {
+  accessSensitiveReads,
+  askThreadsIssue,
+  eventRefreshTargets,
+  unknownEventTargets,
+} from "./event-refresh";
 import { liveSocketFor } from "./live-socket";
-import { inboxQuery } from "./queries";
+import { inboxKey } from "./queries";
 import { countHeldRefreshes, TEST_HOOKS } from "./query-activity";
 import { DispatchQueryClient, hearLiveEvent } from "./query-client";
 import {
@@ -22,9 +27,8 @@ import {
   refreshQueries,
   trackQueryFetches,
 } from "./query-refresh";
+import { backgroundRead, readingAs } from "./read-purpose";
 import type { AuthenticatedUser, DispatchEvent } from "./types";
-
-const inboxQueryKey = inboxQuery().queryKey;
 
 export interface EventPages {
   pageParams: unknown[];
@@ -75,7 +79,7 @@ export function markAskThreadsSeededByAnInFlightInbox(
   targets: readonly RefreshTarget[],
   issue: string | null
 ): void {
-  if (queryClient.getQueryState(inboxQueryKey)?.fetchStatus !== "fetching") {
+  if (queryClient.isFetching({ queryKey: inboxKey }) === 0) {
     return;
   }
   for (const { queryKey } of targets) {
@@ -95,7 +99,7 @@ export function markAskThreadsSeededByAnInFlightInbox(
 function dedupeRefreshTargets(targets: readonly RefreshTarget[]): RefreshTarget[] {
   const seen = new Set<string>();
   return targets.filter((target) => {
-    if (target.when !== undefined) {
+    if (target.when !== undefined || target.matchesKey !== undefined) {
       return true;
     }
     const key = `${target.exact === true} ${JSON.stringify(target.queryKey)}`;
@@ -119,10 +123,12 @@ export function useEventFeed({
   const queryClient = useQueryClient();
 
   useEffect(() => {
+    const live = liveSocketFor(queryClient);
     const signedIn = queryClient.getQueryData<AuthenticatedUser>(["whoami"]);
     let cursor = signedIn === undefined ? null : eventPosition(signedIn.event_head);
     let flush: number | undefined;
     let pendingAll = false;
+    let accessChanged = false;
     let lastWholeCacheRefresh = Number.NEGATIVE_INFINITY;
     let wholeCacheTrailing: number | undefined;
     let pending: RefreshTarget[] = [];
@@ -143,6 +149,8 @@ export function useEventFeed({
         const targets = pendingAll ? undefined : dedupeRefreshTargets(pending);
         pendingAll = false;
         pending = [];
+        if (targets === undefined || accessChanged) live.resubscribeHidden();
+        accessChanged = false;
         refreshQueries(queryClient, targets);
       }, BATCH_WINDOW_MS);
     };
@@ -164,14 +172,22 @@ export function useEventFeed({
     };
 
     const queueRefresh = (targets: readonly RefreshTarget[]) => {
+      // A discard does not wait for the batch, so no answer read before an access change stays
+      // on screen for the batch window.
+      const immediate = targets.filter(({ discardData }) => discardData === true);
+      if (immediate.length > 0) {
+        refreshQueries(queryClient, immediate);
+      }
       if (!pendingAll) {
-        pending.push(...targets);
+        pending.push(...targets.filter(({ discardData }) => discardData !== true));
       }
       scheduleFlush();
     };
 
-    const stop = liveSocketFor(queryClient).subscribeEvents({
+    const stop = live.subscribeEvents({
       since: () => (cursor === null ? null : cursor.toString()),
+      // The events missed in a gap may include a loss of access.
+      onGap: () => refreshQueries(queryClient, accessSensitiveReads),
       onStart: (since, afterGap, replayComplete) => {
         const resumed = cursor !== null;
         if (cursor === null || !replayComplete) {
@@ -180,7 +196,19 @@ export function useEventFeed({
         const missedReplay = !replayComplete && (resumed || afterGap);
         if (!replayComplete) invalidateGitHubSnippets();
         if (missedReplay) {
+          refreshQueries(queryClient, accessSensitiveReads);
           refreshEverything();
+        } else if (afterGap) {
+          // `onGap` dropped these answers and read them again while Dispatch may have been out of
+          // reach. A read with no answer since then is sent again. A read that has one is not.
+          refreshQueries(
+            queryClient,
+            accessSensitiveReads.map((target) => ({
+              ...target,
+              matchesKey: (key) =>
+                target.matchesKey?.(key) !== false && queryClient.getQueryData(key) === undefined,
+            }))
+          );
         }
         if (!afterGap && !missedReplay) return;
         reaskHeldCredentialList(queryClient);
@@ -202,6 +230,9 @@ export function useEventFeed({
           invalidateGitHubSnippets(
             event.payload.every_repository ? undefined : event.payload.repository_ids
           );
+        }
+        if (event.type === "project.access_changed" || event.type === "access_group.changed") {
+          accessChanged = true;
         }
         const viewer = queryClient.getQueryData<AuthenticatedUser>(["whoami"])?.login;
         let targets: RefreshTarget[];
@@ -225,7 +256,7 @@ export function useEventFeed({
           ) {
             queryClient.recordAskAnswer(["asks", event.issue_key], event.payload.id);
           }
-          markCorrectedPost(queryClient, event, viewer);
+          readingAs(backgroundRead(), () => markCorrectedPost(queryClient, event, viewer));
           markAskThreadsSeededByAnInFlightInbox(queryClient, targets, askThreadsIssue(event));
         } catch (error) {
           console.error("event feed: an event this page could not apply", raw, error);
@@ -234,7 +265,12 @@ export function useEventFeed({
       },
     });
     const stopFocus = focusManager.subscribe((focused) => {
-      if (focused) refreshOnFocus(queryClient, inboxQueryKey, INBOX_FOCUS_WAIT_MS);
+      if (!focused) return;
+      for (const query of queryClient.getQueryCache().findAll({ type: "active" })) {
+        if (query.meta?.inboxListHalf === true) {
+          refreshOnFocus(queryClient, query.queryKey, INBOX_FOCUS_WAIT_MS);
+        }
+      }
     });
 
     return () => {

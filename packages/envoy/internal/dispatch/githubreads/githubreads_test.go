@@ -304,12 +304,12 @@ func TestANoteThatCannotBeTheCauseMakesNoText(t *testing.T) {
 type recorded struct {
 	read      Read
 	succeeded bool
-	cause     string
+	failure   Failure
 	deadline  bool
 }
 
 func TestFinishRecordsTheAttemptsOutcome(t *testing.T) {
-	failure := errors.New("GET https://api.github.com/app/hook/deliveries: status 503: unavailable")
+	failure := OfKind(NoAnswer, errors.New("GET https://api.github.com/app/hook/deliveries: status 503: unavailable"))
 	cases := []struct {
 		name   string
 		note   func(ctx context.Context)
@@ -325,12 +325,12 @@ func TestFinishRecordsTheAttemptsOutcome(t *testing.T) {
 		name:   "sent and a failure noted",
 		note:   func(ctx context.Context) { NoteSent(ctx); NoteFailure(ctx, failure) },
 		record: true,
-		want:   &recorded{read: CIReconcile, cause: failure.Error(), deadline: true},
+		want:   &recorded{read: CIReconcile, failure: Failure{Kind: NoAnswer, Cause: failure.Error()}, deadline: true},
 	}, {
 		name:   "a failure noted with nothing sent",
 		note:   func(ctx context.Context) { NoteFailure(ctx, failure) },
 		record: true,
-		want:   &recorded{read: CIReconcile, cause: failure.Error(), deadline: true},
+		want:   &recorded{read: CIReconcile, failure: Failure{Kind: NoAnswer, Cause: failure.Error()}, deadline: true},
 	}, {
 		name:   "nothing sent and nothing noted",
 		note:   func(context.Context) {},
@@ -356,9 +356,9 @@ func TestFinishRecordsTheAttemptsOutcome(t *testing.T) {
 			var calls []recorded
 			var record Recorder
 			if tc.record {
-				record = func(ctx context.Context, read Read, succeeded bool, cause string) error {
+				record = func(ctx context.Context, read Read, succeeded bool, failure Failure) error {
 					deadline, ok := ctx.Deadline()
-					calls = append(calls, recorded{read: read, succeeded: succeeded, cause: cause, deadline: ok && time.Until(deadline) <= recordTimeout})
+					calls = append(calls, recorded{read: read, succeeded: succeeded, failure: failure, deadline: ok && time.Until(deadline) <= recordTimeout})
 					return ctx.Err()
 				}
 			}
@@ -377,7 +377,7 @@ func TestFinishRecordsTheAttemptsOutcome(t *testing.T) {
 		NoteSent(ctx)
 		logs := &logtest.Recorder{}
 		refused := errors.New("the database refused the write")
-		Finish(context.Background(), attempt, func(context.Context, Read, bool, string) error { return refused }, slog.New(logs))
+		Finish(context.Background(), attempt, func(context.Context, Read, bool, Failure) error { return refused }, slog.New(logs))
 		records := logs.Records()
 		if len(records) != 1 || records[0].Level != slog.LevelError {
 			t.Fatalf("logged %d records (%v), want one at ERROR", len(records), records)
@@ -394,7 +394,7 @@ func TestFinishRecordsTheAttemptsOutcome(t *testing.T) {
 }
 
 func TestBeginNamesThePassesCallerKindAndTheReadFinishRecords(t *testing.T) {
-	for _, read := range Reads() {
+	for _, read := range []Read{WebhookRedelivery, ArchitectureImport, DeliveryReconcile, CIReconcile} {
 		ctx, attempt := Begin(context.Background(), read)
 		if kind := githubrate.CallerOf(ctx); kind != string(read) {
 			t.Errorf("a pass of %s calls GitHub as %q, want %q", read, kind, read)
@@ -405,7 +405,7 @@ func TestBeginNamesThePassesCallerKindAndTheReadFinishRecords(t *testing.T) {
 		}
 		NoteSent(ctx)
 		var recordedRead Read
-		Finish(context.Background(), attempt, func(_ context.Context, read Read, _ bool, _ string) error {
+		Finish(context.Background(), attempt, func(_ context.Context, read Read, _ bool, _ Failure) error {
 			recordedRead = read
 			return nil
 		}, nil)

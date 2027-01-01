@@ -1,6 +1,6 @@
 kind: Changed
 body: |-
-  `envoy-dispatch migrate` no longer ends on a `DISPATCH_` setting its build does not know: it names the setting, by its name alone, in a `WARN` line (`dispatch: migrate goes on past a setting this build does not know`) and goes on, so a deployment can set a name before the release that reads it. A removed or invalid setting, and every other problem `config check` names, still ends `migrate` before it opens the database, and `envoy-dispatch config check` still exits nonzero on an unknown setting.
+  `envoy-dispatch migrate` no longer ends on a `DISPATCH_` setting its build does not know: it names the setting, by its name alone, in a `WARNING` line (`dispatch: migrate goes on past a setting this build does not know`) and goes on, so a deployment can set a name before the release that reads it. A removed or invalid setting, and every other problem `config check` names, still ends `migrate` before it opens the database, and `envoy-dispatch config check` still exits nonzero on an unknown setting.
 time: 2026-12-27T17:28:35Z
 custom:
   Issue: INFRA-7368

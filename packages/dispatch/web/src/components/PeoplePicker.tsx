@@ -3,11 +3,10 @@ import { type ReactNode, useContext, useEffect } from "react";
 
 import { usersQuery } from "../api/queries";
 import { ReferenceReadsHeld } from "../features/refs/reference-reads-held";
+import { foldPerson } from "../lib/fold-person";
 import { MultiSelect, type MultiSelectProps } from "./MultiSelect";
 
 const ADDRESS = /^[^\s@,]+@[^\s@,]+\.[^\s@,.]+$/;
-
-const foldPerson = (value: string) => value.replace(/[A-Z]/g, (letter) => letter.toLowerCase());
 
 export interface TypedPerson {
   readonly accepts: "address" | "text";

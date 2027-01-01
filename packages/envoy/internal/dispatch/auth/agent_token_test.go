@@ -14,6 +14,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/credentialform/credentialformtest"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
@@ -148,6 +149,7 @@ func TestAPreviousTokenIsLoggedOncePerCallerEveryTenMinutes(t *testing.T) {
 		authenticate := func(path, forwardedFor, userAgent, token string) {
 			t.Helper()
 			request := httptest.NewRequest(http.MethodGet, path, nil)
+			request.Pattern = "GET /api/v1/projects/{key}/artifacts/{slug}"
 			request.RemoteAddr = "192.0.2.4:51000"
 			if forwardedFor != "" {
 				request.Header.Set("X-Forwarded-For", forwardedFor)
@@ -169,14 +171,14 @@ func TestAPreviousTokenIsLoggedOncePerCallerEveryTenMinutes(t *testing.T) {
 		authenticate("/api/v1/whoami", "198.51.100.9, 203.0.113.7", "agent/1", "new-token")
 		lineCount(0, "the first value")
 
-		authenticate("/api/v1/whoami", "198.51.100.9, 203.0.113.7", "agent/1", "old-token")
+		authenticate("/api/v1/projects/ACME/artifacts/quillwort-plan", "198.51.100.9, 203.0.113.7", "agent/1", "old-token")
 		line := lineCount(1, "the second value")[0]
 		for key, want := range map[string]any{
 			"level":      "WARN",
 			"entry":      float64(2),
 			"address":    "203.0.113.7",
 			"user_agent": "agent/1",
-			"path":       "/api/v1/whoami",
+			"path":       "/api/v1/projects/ACME/artifacts/{slug}",
 		} {
 			if line[key] != want {
 				t.Errorf("log line %s = %v, want %v (line %v)", key, line[key], want, line)
@@ -243,7 +245,7 @@ func TestThePreviousTokenLogIsBounded(t *testing.T) {
 		}
 	}
 
-	authenticate(strings.Repeat("u", 1000), "/"+strings.Repeat("p", 1000))
+	authenticate(strings.Repeat("u", 1000), "/"+strings.Repeat("7", 1000))
 	line := logged()[0]
 	if userAgent, path := line["user_agent"].(string), line["path"].(string); len(userAgent) != callerFieldBytes || len(path) != callerFieldBytes {
 		t.Errorf("logged a %d-byte user agent and a %d-byte path, want each cut to %d", len(userAgent), len(path), callerFieldBytes)
@@ -257,6 +259,26 @@ func TestThePreviousTokenLogIsBounded(t *testing.T) {
 	authenticate("one-past-the-bound", "/api/v1/whoami")
 	if remembered, lines := len(tokens.callers.logged), len(logged())-before; remembered != callerLogBound || lines != 2 {
 		t.Errorf("past the bound: %d callers remembered and %d lines for two requests of one caller, want %d and 2", remembered, lines, callerLogBound)
+	}
+}
+
+func TestTheLineOfAPreviousTokenHoldsNoPartOfACredential(t *testing.T) {
+	logged := warnings(t)
+	tokens := sharedTokens(t, "new-token old-token")
+	planted := credentialformtest.Planteds(t)[0].Text
+	acrossTheCut := strings.Repeat("a", callerFieldBytes-20) + " " + planted
+	request := httptest.NewRequest(http.MethodGet, "/", nil)
+	request.URL.Path = "/" + acrossTheCut
+	request.Header.Set("X-Forwarded-For", acrossTheCut)
+	request.Header.Set("User-Agent", acrossTheCut)
+	if !MatchesSharedAgentToken(request, "old-token", tokens) {
+		t.Fatal("old-token was refused")
+	}
+	line := logged()[0]
+	for _, field := range []string{"address", "user_agent", "path"} {
+		if text, _ := line[field].(string); text == "" || strings.Contains(text, planted[:4]) {
+			t.Errorf("the line's %s is %q, want a text with no part of the credential", field, text)
+		}
 	}
 }
 

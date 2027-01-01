@@ -85,7 +85,9 @@ type LiveUnsubscribe struct {
 
 // DeliveryLiveSnapshot is a subscription's first answer: exactly the matching GET route's body
 // for the resolved window, the change position it reflects, when that change was recorded (nil
-// while the log is empty), and the revision of every key the body holds.
+// while the log is empty), and the revision of every key the body holds. The log holds the changes of
+// every project, so to a reader who does not see each of them, Seq is "0" and ChangedAt is nil, here
+// and in a delta.
 type DeliveryLiveSnapshot struct {
 	Type      string           `json:"type"`
 	Sub       string           `json:"sub"`
@@ -147,19 +149,6 @@ type LiveEnded struct {
 	Type   string `json:"type"`
 	Sub    string `json:"sub"`
 	Reason string `json:"reason"`
-}
-
-// LiveError refuses a frame or a subscription, by the code the matching GET route would answer
-// (INVALID_QUERY, DELIVERY_NOT_CONFIGURED, the board's INVALID_PROJECT, PROJECT_NOT_FOUND and
-// LEGION_NOT_CONFIGURED, and one issue's NOT_FOUND), the socket's own (INVALID_FRAME,
-// TOO_MANY_SUBSCRIPTIONS) or an agent view's (OAUTH_SCOPE_REQUIRED, SESSION_ID_INPUT,
-// STREAM_UNAVAILABLE). Sub names the subscription it refuses, and is empty for a frame Dispatch
-// could not read a sub from.
-type LiveError struct {
-	Type    string `json:"type"`
-	Sub     string `json:"sub,omitempty"`
-	Code    string `json:"code"`
-	Message string `json:"message"`
 }
 
 // LiveHeartbeat goes out beside the socket's control ping, which the browser does not expose to

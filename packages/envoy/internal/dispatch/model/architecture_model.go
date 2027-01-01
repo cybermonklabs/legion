@@ -111,7 +111,7 @@ type ArchitectureTreeDependency struct {
 type ArchitectureTreeIssue struct {
 	Key              string         `json:"key"`
 	Title            string         `json:"title"`
-	Status           string         `json:"status"`
+	Status           string         `json:"status" closedset:"issue_status"`
 	Priority         *int           `json:"priority"`
 	ResolvedPriority *int           `json:"resolved_priority"`
 	PriorityFrom     *string        `json:"priority_from"`
@@ -126,7 +126,7 @@ type ArchitectureTreeIssue struct {
 type ArchitectureTreeIssueRef struct {
 	Key    string `json:"key"`
 	Title  string `json:"title"`
-	Status string `json:"status"`
+	Status string `json:"status" closedset:"issue_status"`
 }
 
 // ArchitectureTreeNone is an issue declared not architectural, with the reason
@@ -134,7 +134,7 @@ type ArchitectureTreeIssueRef struct {
 type ArchitectureTreeNone struct {
 	Key           string  `json:"key"`
 	Title         string  `json:"title"`
-	Status        string  `json:"status"`
+	Status        string  `json:"status" closedset:"issue_status"`
 	Reason        string  `json:"reason"`
 	InheritedFrom *string `json:"inherited_from"`
 }
@@ -144,6 +144,6 @@ type ArchitectureTreeNone struct {
 type ArchitectureTreeRetired struct {
 	Key    string   `json:"key"`
 	Title  string   `json:"title"`
-	Status string   `json:"status"`
+	Status string   `json:"status" closedset:"issue_status"`
 	IDs    []string `json:"ids"`
 }

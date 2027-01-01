@@ -24,7 +24,7 @@ var ErrProjectReleaseRunsNoPod = errors.New(ProjectReleaseRunsNoPod)
 const projectReleaseNoPod = "PROJECT_RELEASE_NO_POD"
 
 const ProjectReleaseRunsNoWorkflow = "this daemon cannot release its project: it runs no workflow (legion.yaml names no dispatch_url), " +
-	"so it has no outbox to ask a pod's roles to push their work through and no boot step that starts the claims a release stops; nothing changed"
+	"so it has no boot step that starts the claims a release stops; nothing changed"
 
 var ErrProjectReleaseRunsNoWorkflow = errors.New(ProjectReleaseRunsNoWorkflow)
 
@@ -33,8 +33,6 @@ const projectReleaseNoWorkflow = "PROJECT_RELEASE_NO_WORKFLOW"
 type ProjectRelease interface {
 	Start(ctx context.Context, bound time.Duration, dryRun bool) (view ProjectReleaseResponse, started bool, err error)
 	Read(ctx context.Context) (ProjectReleaseResponse, bool, error)
-	AskRound() string
-	Answer(ctx context.Context, token claim.Token, session string, generation uint64, head string) error
 }
 
 type ProjectReleaseRequest struct {
@@ -214,7 +212,7 @@ func releasePausedFailure(refused *store.ProjectPausedError) PauseFailure {
 	view := pauseViewOf(refused.Pause)
 	return PauseFailure{
 		Failure: Failure{Code: projectPaused, Error: "project release refused: the project is paused (" + describePause(refused.Pause) +
-			"). A release reads a pod in which no role runs only through its launcher, which does not count every commit its roles did not push, and deletes it with no role asked to push, so it does not run while the project is paused; nothing was recorded, stopped or deleted. Resume the project first (legion project resume), then run the release again"},
+			"). A release does not run while the project is paused; nothing was recorded, stopped or deleted. Resume the project first (legion project resume), then run the release again"},
 		Pause: &view,
 	}
 }

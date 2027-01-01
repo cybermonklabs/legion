@@ -3,8 +3,10 @@ package nativeclient_test
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -41,7 +43,7 @@ func (r *mailRig) judge(topics []string, texts ...string) {
 func (r *mailRig) works() {
 	r.host.answersWith(func(g *mailItem) *nativeclient.Answer {
 		if g.Text == "two" {
-			return new(nativeclient.Never("the host has no use for it"))
+			return &nativeclient.Never
 		}
 		return &nativeclient.Handled
 	})
@@ -224,7 +226,7 @@ func TestSessionMail_TheHost(t *testing.T) {
 		r.host.answersWith(func(g *mailItem) *nativeclient.Answer {
 			numbers[g.answer(nativeclient.Handled)] = true
 			numbers[g.answer(nativeclient.NotNow)] = true
-			return new(nativeclient.Never("too late"))
+			return &nativeclient.Never
 		})
 		r.signedIn(topicOne)
 		r.svc.stores("one")
@@ -405,7 +407,20 @@ func TestSessionMail_NewRights(t *testing.T) {
 			t.Errorf("the host has %d messages, want no one more by the old connection", n)
 		}
 	})
-	for name, answer := range map[string]nativeclient.Rights{"the same rights": rights("full"), "other rights": rights("other"), "other rights and back": rights("full")} {
+	for name, run := range map[string]struct {
+		back  func(r *mailRig, back func())
+		lists []string
+	}{
+		"the same rights": {nil, []string{"full []", "full [" + topicTwo + "]"}},
+		"other rights":    {func(*mailRig, func()) {}, []string{"other []", "other [" + topicTwo + "]"}},
+		"other rights and back before a connection stands": {func(_ *mailRig, back func()) { back() }, []string{"full []", "full [" + topicTwo + "]"}},
+		"other rights and back while they are stated": {func(_ *mailRig, back func()) {
+			time.AfterFunc(lag/2, back)
+		}, []string{"other []", "full []", "full []", "full [" + topicTwo + "]"}},
+		"other rights and back while the wish is out": {func(_ *mailRig, back func()) {
+			time.AfterFunc(3*lag, back)
+		}, []string{"other []", "other [" + topicTwo + "]", "full []", "full []", "full [" + topicTwo + "]"}},
+	} {
 		playsMail(t, "another program's list, then "+name, func(t *testing.T, r *mailRig) {
 			r.host.renews = nil
 			r.signedIn(topicOne)
@@ -426,22 +441,31 @@ func TestSessionMail_NewRights(t *testing.T) {
 			r.svc.stores("one")
 			after(time.Second)
 			r.host.got("one")
-			lists := len(r.svc.sent(native.SessionCallVerbList))
-			answer.Projects = []string{"ACME"}
-			if name == "other rights and back" {
-				r.SetRights(rights("other"))
+			before := len(r.svc.sent(native.SessionCallVerbList))
+			r.host.renews = r.signsInAnew
+			states := func(name string) {
+				given := rights(name)
+				given.Projects = []string{"ACME"}
+				r.SetRights(given)
 			}
-			r.SetRights(answer)
+			r.svc.roles.with(func() {
+				if run.back == nil {
+					states("full")
+					return
+				}
+				states("other")
+				run.back(r, func() { states("full") })
+			})
 			after(time.Minute)
-			var added [][]string
-			for _, q := range r.svc.sent(native.SessionCallVerbList)[lists:] {
-				added = append(added, q.list.Add)
-				if q.list.Start || q.Authority != answer.Authority {
+			var lists []string
+			for _, q := range r.svc.sent(native.SessionCallVerbList)[before:] {
+				lists = append(lists, fmt.Sprint(q.Authority, " ", q.list.Add))
+				if q.list.Start {
 					t.Errorf("with the new rights %+v goes, want them stated and no sign-in", q)
 				}
 			}
-			if len(added) != 2 || len(added[0]) != 0 || !slices.Equal(added[1], []string{topicTwo}) {
-				t.Errorf("the lists add %q, want the rights alone and then the wish", added)
+			if !slices.Equal(lists, run.lists) {
+				t.Errorf("the lists are %q, want %q: the rights alone and then the wish", lists, run.lists)
 			}
 			r.judge([]string{topicOne, topicTwo}, "one")
 		})
@@ -573,7 +597,12 @@ func TestSessionMail_ACopyThatCannotBeRead(t *testing.T) {
 			})
 			r.svc.stores("good")
 			after(2 * time.Minute)
-			r.host.got("unreadable "+messageID(1), "unreadable "+messageID(2), "for another agent", "good")
+			got, refused, lines := []string{"for another agent", "good"}, map[uint64]string{1: native.RefuseKindNewerFormat, 2: native.RefuseKindUnreadable, 4: native.RefuseKindHostRefused}, 1
+			if !isLive {
+				got, lines = []string{"for another agent", "aside", "good"}, 0
+				delete(refused, 4)
+			}
+			r.host.got(append([]string{"unreadable " + messageID(1), "unreadable " + messageID(2)}, got...)...)
 			if u := r.host.nth(1).Item.Mail.Unreadable; !u.NewerFormat || u.Format != 3 {
 				t.Errorf("the host hears %+v of the first, want a newer format, 3", u)
 			}
@@ -584,13 +613,159 @@ func TestSessionMail_ACopyThatCannotBeRead(t *testing.T) {
 			for _, q := range r.svc.sent(native.SessionCallVerbRefuse) {
 				reasons[q.refuse.Seq] = q.refuse.Reason.Kind
 			}
-			if fmt.Sprint(reasons) != fmt.Sprint(map[uint64]string{1: native.RefuseKindNewerFormat, 2: native.RefuseKindUnreadable, 4: native.RefuseKindHostRefused}) {
-				t.Errorf("the refusals are %v", reasons)
+			if !maps.Equal(reasons, refused) {
+				t.Errorf("the refusals are %v, want %v", reasons, refused)
 			}
-			if lines := slices.DeleteFunc(r.logs.lines("WARN"), func(line string) bool { return !strings.Contains(line, messageID(4)) }); len(lines) != 1 {
-				t.Errorf("the log has %q of the message that the host does not hear of, want one line", lines)
+			if has := slices.DeleteFunc(r.logs.lines("WARN"), func(line string) bool { return !strings.Contains(line, messageID(4)) }); len(has) != lines {
+				t.Errorf("the log has %q of the message in a mode that the host does not take, want %d lines", has, lines)
 			}
 			r.svc.placeIs(5)
+		})
+	}
+}
+
+func TestSessionMail_R15_TheWordsOfARefusal(t *testing.T) {
+	t.Parallel()
+	for name, run := range map[string]struct {
+		answer nativeclient.Answer
+		want   native.DeadLetterReason
+	}{
+		"a message": {nativeclient.Never, native.DeadLetterReason{Kind: native.RefuseKindHostRefused}},
+		"an instruction that the host may not run": {
+			nativeclient.NeverRun(native.AgentInputRefusal{Case: native.AgentInputRefusalOtherSession}),
+			native.DeadLetterReason{Kind: native.AgentInputRefused, Case: native.AgentInputRefusalOtherSession},
+		},
+	} {
+		playsMail(t, name, func(t *testing.T, r *mailRig) {
+			r.host.answersWith(func(*mailItem) *nativeclient.Answer { return &run.answer })
+			r.signedIn(topicOne)
+			r.svc.stores("one")
+			after(time.Second)
+			refusals := r.svc.sent(native.SessionCallVerbRefuse)
+			if len(refusals) != 1 || refusals[0].refuse.Reason != (native.SessionRefuseReason{DeadLetterReason: run.want}) {
+				t.Errorf("the refusals are %+v, want one for %+v", refusals, run.want)
+			}
+			r.svc.placeIs(1)
+		})
+	}
+}
+
+func inMode(mode string) func(*native.SessionMailCopy) {
+	return func(c *native.SessionMailCopy) {
+		c.OriginSubject = "notifications.agent." + mySession
+		c.Body = strings.Replace(c.Body, "{", `{"payload":"{\"delivery\":{\"mode\":\"`+mode+`\"}}",`, 1)
+	}
+}
+
+func TestSessionMail_NF6_TheHostTakesNoMoreOfAModeWhileAMessageWaits(t *testing.T) {
+	t.Parallel()
+	for name, run := range map[string]struct {
+		others          int
+		othersSay       *nativeclient.Answer
+		before, onceOff int
+	}{
+		"it was put off":                        {before: 1},
+		"one is put off, so a page brings it":   {others: 1, othersSay: &nativeclient.NotNow, onceOff: 1},
+		"sixteen are open, so a page brings it": {others: 16, onceOff: 1},
+	} {
+		playsMail(t, name, func(t *testing.T, r *mailRig) {
+			var isOff atomic.Bool
+			present := r.config.Presence
+			r.config.Presence = func() native.Presence {
+				p := present()
+				if isOff.Load() {
+					p.Capabilities = nil
+				}
+				return p
+			}
+			gets := func(from int) (times, onlyTheRecord int) {
+				r.host.mu.Lock()
+				defer r.host.mu.Unlock()
+				for _, g := range r.host.items[from:] {
+					if g.Text != "now" {
+						continue
+					}
+					times++
+					if g.Item.RecordOnly {
+						onlyTheRecord++
+					}
+				}
+				return times, onlyTheRecord
+			}
+			never := nativeclient.Never
+			r.host.answersWith(func(g *mailItem) *nativeclient.Answer {
+				if g.Text != "now" {
+					return run.othersSay
+				}
+				if g.Item.RecordOnly {
+					return &never
+				}
+				return &nativeclient.NotNow
+			})
+			r.signedIn(topicOne)
+			for i := range run.others {
+				r.svc.stores(fmt.Sprint("other ", i))
+			}
+			seq := r.svc.stores("now", inMode("steer"))
+			after(3 * time.Second)
+			if times, _ := gets(0); times != run.before {
+				t.Fatalf("the host gets the message %d times at first, want %d", times, run.before)
+			}
+			isOff.Store(true)
+			after(2 * time.Minute)
+			open := len(r.host.texts())
+			r.host.answersWith(func(g *mailItem) *nativeclient.Answer {
+				if g.Text != "now" {
+					return &nativeclient.Handled
+				}
+				return &never
+			})
+			for i := range open {
+				r.host.nth(i + 1).answer(nativeclient.Handled)
+			}
+			after(time.Minute)
+			times, _ := gets(open)
+			if _, onlyTheRecord := gets(0); times != run.onceOff || onlyTheRecord != run.onceOff {
+				t.Errorf("the host gets the message %d times once it takes the mode no more, %d times for its record alone, want %d of both", times, onlyTheRecord, run.onceOff)
+			}
+			refusals := r.svc.sent(native.SessionCallVerbRefuse)
+			if len(refusals) != 1 || refusals[0].refuse.Seq != seq || refusals[0].refuse.Reason.Kind != native.RefuseKindHostRefused {
+				t.Errorf("the refusals are %+v, want one of message %d, whose mode the host takes no more", refusals, seq)
+			}
+			r.svc.placeIs(seq)
+		})
+	}
+}
+
+func TestSessionMail_NF6_AModeThatTheHostDoesNotTakeOnAPage(t *testing.T) {
+	t.Parallel()
+	for name, says := range map[string]nativeclient.Answer{"the host has it in its record": nativeclient.Handled, "the host does not know it": nativeclient.Never} {
+		playsMail(t, name, func(t *testing.T, r *mailRig) {
+			asked, recordOnly := 0, map[string]bool{}
+			r.host.answersWith(func(g *mailItem) *nativeclient.Answer {
+				recordOnly[g.Text] = g.Item.RecordOnly
+				if g.Text == "now" {
+					return &nativeclient.Handled
+				}
+				asked++
+				return &says
+			})
+			r.hasList(topicOne)
+			r.svc.stores("aside", inMode("btw"))
+			r.svc.stores("now", inMode("steer"))
+			r.start()
+			after(time.Minute)
+			if asked != 1 {
+				t.Errorf("the host is asked %d times, want once: a program before this one can have handled the message", asked)
+			}
+			if want := map[string]bool{"aside": true, "now": false}; !maps.Equal(recordOnly, want) {
+				t.Errorf("the record alone answers %v, want %v", recordOnly, want)
+			}
+			refusals := r.svc.sent(native.SessionCallVerbRefuse)
+			if isHandled := says == nativeclient.Handled; isHandled != (len(refusals) == 0) || !isHandled && refusals[0].refuse.Reason.Kind != native.RefuseKindHostRefused {
+				t.Errorf("the refusals are %+v, and the host says %+v", refusals, says)
+			}
+			r.svc.placeIs(2)
 		})
 	}
 }
@@ -598,12 +773,6 @@ func TestSessionMail_ACopyThatCannotBeRead(t *testing.T) {
 func TestSessionMail_NF6_AModeThatTheHostDoesNotTake(t *testing.T) {
 	t.Parallel()
 	playsMail(t, "beside one that it takes", func(t *testing.T, r *mailRig) {
-		inMode := func(mode string) func(*native.SessionMailCopy) {
-			return func(c *native.SessionMailCopy) {
-				c.OriginSubject = "notifications.agent." + mySession
-				c.Body = strings.Replace(c.Body, "{", `{"payload":"{\"delivery\":{\"mode\":\"`+mode+`\"}}",`, 1)
-			}
-		}
 		r.signedIn(topicOne)
 		r.svc.stores("aside", inMode("btw"))
 		r.svc.stores("now", inMode("steer"))

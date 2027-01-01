@@ -1,0 +1,78 @@
+import type { Control } from "./controls";
+
+/** @internal Libraries that go wrong where two copies of the service name different mailboxes, or where a pause goes beyond the end. */
+export const DIFFERING_CONTROLS: readonly Control[] = [
+  {
+    name: "183 a page that names the mailbox of a pause begins its count anew",
+    edits: [
+      [
+        "session-answers.ts",
+        '  if (read.mailbox_id === page.mailbox_id) hearHere(turn, { kind: "mail", store: page.mailbox_id });\n',
+        '  for (const kind of ["mail", "receipt", "refuse"] as const)\n    hearHere(turn, { kind, store: page.mailbox_id });\n',
+      ],
+    ],
+    expects: /^calls: a call that has heard of another mailbox goes again before its pause/,
+  },
+  {
+    name: "184 a page that names another mailbox than that of a pause ends it",
+    edits: [
+      [
+        "session-answers.ts",
+        '  if (read.mailbox_id === page.mailbox_id) hearHere(turn, { kind: "mail", store: page.mailbox_id });\n',
+        '  if (read.mailbox_id === page.mailbox_id) hearHere(turn, { kind: "mail", store: page.mailbox_id });\n  update(turn, {\n    elsewhere: turn.state.elsewhere.filter(({ store }) => store === page.mailbox_id),\n  });\n',
+      ],
+    ],
+    expects: /^calls: a call that has heard of another mailbox goes again before its pause/,
+  },
+  {
+    name: "185 the read for a dropped copy names no reach",
+    edits: [
+      [
+        "mailbox.ts",
+        "(isAway ? highest : higher(seq, highest))",
+        "(isAway || seq > 0n ? highest : higher(seq, highest))",
+      ],
+    ],
+    expects: /^calls: the read for a dropped copy does not name its number as reach/,
+  },
+  {
+    name: "186 no word of another mailbox ends the wait of a page",
+    edits: [
+      [
+        "mailbox.ts",
+        "wait.store === store || pages < wait.page",
+        "wait.store === store || pages >= 0",
+      ],
+    ],
+    expects: /^calls: no read (asks at once which mailbox|of another mailbox goes at once)/,
+  },
+  {
+    name: "187 the end waits for a receipt whose pause goes beyond the bound",
+    edits: [
+      ["session-calls.ts", "opensAt(pace) <= sendAt;", "opensAt(pace) <= sendAt || sendAt > 0;"],
+    ],
+    expects: /^end: the end of the list waits for something else/,
+  },
+  {
+    name: "188 the end waits for a call whose pause after another mailbox goes beyond the bound",
+    edits: [
+      [
+        "session-calls.ts",
+        'store: mailbox.store ?? "" }) > sendAt;',
+        'store: mailbox.store ?? "" }) > sendAt && sendAt < 0;',
+      ],
+    ],
+    expects: /^end: the end of the list waits for something else/,
+  },
+  {
+    name: "189 the answer of another mailbox to an older try is not heard",
+    edits: [
+      [
+        "session-answers.ts",
+        "  if (mailbox_id === undefined || mailbox_id === naming?.store) return;",
+        "  if (mailbox_id === undefined || mailbox_id === naming?.store || turn.now > 0) return;",
+      ],
+    ],
+    expects: /^calls: no read (asks at once which mailbox|of another mailbox goes at once)/,
+  },
+];

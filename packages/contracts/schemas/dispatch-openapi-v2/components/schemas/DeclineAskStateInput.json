@@ -10,6 +10,18 @@
         }
       ]
     },
+    "expected_edited_at": {
+      "anyOf": [
+        {
+          "description": "an RFC3339 timestamp",
+          "format": "date-time",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "reason": {
       "type": [
         "null",

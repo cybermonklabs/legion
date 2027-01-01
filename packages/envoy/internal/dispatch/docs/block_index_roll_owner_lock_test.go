@@ -9,11 +9,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestATickLocksNoOwnerOfACommentThatNamesANode(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
+	facts.LetRowsDiffer(t, database.Pool)
 	ctx := context.Background()
 
 	appendIssueEvent(t, database)
@@ -53,32 +56,28 @@ func TestATickLocksNoOwnerOfACommentThatNamesANode(t *testing.T) {
 		_, _, err := service.readEventsAfterCursor(ctx, &tick)
 		answered <- answer{tick, err}
 	}()
-	deadline := time.Now().Add(time.Minute)
-	for {
-		select {
-		case got := <-answered:
-			if got.err != nil {
-				t.Fatalf("the tick's read of the events after its build's cursor: %v", got.err)
-			}
-			if got.tick.Events == 0 || got.tick.Comments != 0 {
-				t.Errorf("the tick read %d event(s) and gave %d comment(s) their nodes, want the comment's event read and no comment written: its row names its node already",
-					got.tick.Events, got.tick.Comments)
-			}
-			return
-		default:
+	testwait.Eventually(t, "the tick's read of the events after its build's cursor to answer or to wait on an owner lock", func() bool {
+		if len(answered) > 0 {
+			return true
 		}
-		if waiting, _ := storetest.OwnerLockWaiters(t, database); waiting > 0 {
-			if err := holder.Rollback(ctx); err != nil {
-				t.Fatalf("release issue CORE-1's owner lock: %v", err)
-			}
-			got := <-answered
-			t.Fatalf("the tick waited on an owner lock while this test held issue CORE-1's, whose one comment the events after the cursor name already names its node (once released it read %d event(s), gave %d comment(s) their nodes, error %v): it locks the owner of a comment it has nothing to write",
-				got.tick.Events, got.tick.Comments, got.err)
+		waiting, _ := storetest.OwnerLockWaiters(t, database)
+		return waiting > 0
+	})
+	if len(answered) == 0 {
+		if err := holder.Rollback(ctx); err != nil {
+			t.Fatalf("release issue CORE-1's owner lock: %v", err)
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the tick's read of the events after its build's cursor neither answered nor waited on an owner lock within a minute")
-		}
-		time.Sleep(5 * time.Millisecond)
+		got := <-answered
+		t.Fatalf("the tick waited on an owner lock while this test held issue CORE-1's, whose one comment the events after the cursor name already names its node (once released it read %d event(s), gave %d comment(s) their nodes, error %v): it locks the owner of a comment it has nothing to write",
+			got.tick.Events, got.tick.Comments, got.err)
+	}
+	got := <-answered
+	if got.err != nil {
+		t.Fatalf("the tick's read of the events after its build's cursor: %v", got.err)
+	}
+	if got.tick.Events == 0 || got.tick.Comments != 0 {
+		t.Errorf("the tick read %d event(s) and gave %d comment(s) their nodes, want the comment's event read and no comment written: its row names its node already",
+			got.tick.Events, got.tick.Comments)
 	}
 }
 

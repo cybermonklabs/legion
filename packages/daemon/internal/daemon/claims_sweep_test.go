@@ -65,6 +65,10 @@ func TestAClaimRetriedDuringTheSweepIsRefreshedInThatSweep(t *testing.T) {
 		t.Fatalf("register: %v", err)
 	}
 	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
+	if err := machine.Handle(ctx, supervise.RequestDeliver{Claim: token, Task: "the next task"}); err != nil {
+		t.Fatalf("deliver the task the claim owes: %v", err)
+	}
+	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 
 	live := slices.DeleteFunc(slices.Clone(claims), func(c supervise.Claim) bool { return c.Token == token })
 	s.refreshStalePlugins(ctx, live, "sweep")

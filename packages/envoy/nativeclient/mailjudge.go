@@ -1,10 +1,8 @@
 package nativeclient
 
 import (
-	"encoding/json"
 	"errors"
 	"math"
-	"slices"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -16,6 +14,7 @@ type mailFault struct {
 	reason native.SessionRefuseReason
 	format float64
 	silent bool
+	isMode bool
 }
 
 func wireFormat(format float64) uint64 {
@@ -54,36 +53,10 @@ func mailJudge(session string, capabilities []string) func(native.SessionMailCop
 		}
 		_, _, dispatch := native.ParseDispatchAgentSubject(c.OriginSubject)
 		if (strings.HasPrefix(c.OriginSubject, contracts.AgentTopicPrefix) || dispatch) && !mailModeAllowed(envelope.Payload, capabilities) {
-			return refuse(native.RefuseKindHostRefused, true)
+			fault := refuse(native.RefuseKindHostRefused, true)
+			fault.isMode = true
+			return fault
 		}
 		return nil
 	}
-}
-
-func mailModeAllowed(payload string, capabilities []string) bool {
-	var top map[string]json.RawMessage
-	if json.Unmarshal([]byte(payload), &top) != nil {
-		return true
-	}
-	raw, has := top["delivery"]
-	if !has {
-		return true
-	}
-	unambiguous := func(fields map[string]json.RawMessage, exact string) bool {
-		for key := range fields {
-			if key != exact && strings.EqualFold(key, exact) {
-				return false
-			}
-		}
-		return true
-	}
-	var delivery map[string]json.RawMessage
-	if !unambiguous(top, "delivery") || json.Unmarshal(raw, &delivery) != nil {
-		return false
-	}
-	var mode string
-	if !unambiguous(delivery, "mode") || json.Unmarshal(delivery["mode"], &mode) != nil {
-		return false
-	}
-	return (mode == "aside" || mode == "btw" || mode == "steer") && slices.Contains(capabilities, mode)
 }

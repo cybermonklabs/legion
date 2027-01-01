@@ -10,7 +10,7 @@ import { MemoryRouter } from "react-router-dom";
 import { pressArms } from "../../__tests__/armed-press";
 import { realClock, settle } from "../../__tests__/fake-clock";
 import { graphNode } from "../../__tests__/graph-fixture";
-import { heldNotDisabled, pressHeld } from "../../__tests__/held-press";
+import { heldNotDisabled, pressHeld, tabComesBackTo } from "../../__tests__/held-press";
 import { answerAskDeclines } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
@@ -21,7 +21,7 @@ import type { Ask, AskRead, DispatchEvent, InboxRow } from "../../api/types";
 import { DeclineControl } from "../ask-body/DeclineControl";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
-import { stoppedWriteNote } from "../writes/keyed-write";
+import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { AskCard } from "./AskCard";
 import { issueAsk } from "./inbox-fixture";
 
@@ -411,6 +411,7 @@ test("a note past the bound sends by neither the button nor Ctrl+Enter", async (
     expect(decline).toHaveAccessibleDescription(reason);
     await user.click(decline);
     expect(decline).toHaveFocus();
+    expect(await tabComesBackTo(user, decline)).toBe(false);
     await user.click(field);
     await user.keyboard("{Control>}{Enter}{/Control}");
     await user.keyboard("{Meta>}{Enter}{/Meta}");
@@ -418,6 +419,7 @@ test("a note past the bound sends by neither the button nor Ctrl+Enter", async (
     // `sent` before it.
     fireEvent.change(field, { target: { value: "short" } });
     expect(within(dialog).getByText(`${DISPATCH_EVENT_BODY_MAX - 5} characters left`)).toBeTruthy();
+    expect(await tabComesBackTo(user, decline)).toBe(true);
     await user.click(field);
     await user.keyboard("{Control>}{Enter}{/Control}");
 
@@ -767,9 +769,10 @@ test("a decline the reader stopped says it may have been made, not that it faile
     const dialog = card.getByRole("dialog", { name: "Decline to answer" });
     await user.click(within(dialog).getByRole("button", { name: "Decline to answer" }));
     await stopTheLateWrite(queryClient);
-    expect(within(dialog).getByRole("alert").textContent).toBe(
+    expect(within(dialog).getByRole("alert").querySelector("p")?.textContent).toBe(
       stoppedWriteNote("your decline", "made", {
-        anew: "Pressing Decline to answer again sends a new decline.",
+        method: "POST",
+        stopped: new SendStoppedError(),
       })
     );
   } finally {

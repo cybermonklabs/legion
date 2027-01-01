@@ -6,13 +6,13 @@ import {
   isSessionId,
   SESSION_ID_PATTERN,
 } from "@legion/contracts/dispatch-text-rules";
-import { ASK_URGENCIES } from "@legion/contracts/dispatch-tools-constants";
+import { ASK_URGENCIES, ISSUE_STATUSES } from "@legion/contracts/dispatch-tools-constants";
 import type { DOMOutputSpec } from "@legion/proof-editor/display";
 
 import type { ArtifactOwner } from "../../api/client";
 import { dispatchOrigins } from "../../api/origins";
 import type { Artifact, InboxThreadType } from "../../api/types";
-import { addressPath } from "../../lib/page-address";
+import { addressPath, addressWithParam } from "../../lib/page-address";
 import { agentsAddress } from "../agents/agent-search";
 import { artifactSlugPattern } from "./artifact-slug";
 import { blockFragment, itemOfBlock, parseBlockReference, withBlock } from "./block-reference";
@@ -49,6 +49,7 @@ export type AgentArtifactRoute = {
   version?: number;
 };
 export type ComponentRoute = { kind: "component"; project: string; id: string };
+export type TreeNodeRoute = { kind: "requirement" | "check"; id: string };
 export type PartyRoute =
   | { kind: "agent-session"; session: string }
   | { kind: "role"; role: string }
@@ -58,8 +59,12 @@ export type DispatchReferenceRoute =
   | ProjectDocumentRoute
   | AgentArtifactRoute
   | ComponentRoute
+  | TreeNodeRoute
   | PartyRoute;
-export type PagedReferenceRoute = Exclude<DispatchReferenceRoute, { kind: "person" }>;
+export type PagedReferenceRoute = Exclude<
+  DispatchReferenceRoute,
+  { kind: "person" | "requirement" | "check" }
+>;
 export const INBOX_DIMENSIONS = ["priority", "urgency", "type", "project", "assignee"] as const;
 export type InboxDimension = (typeof INBOX_DIMENSIONS)[number];
 
@@ -117,6 +122,46 @@ const componentReferencePattern = /^component\/([a-z0-9](?:[a-z0-9-]*[a-z0-9])?)
 const personLoginOnlyPattern = /^[a-z0-9._%+'-]+@[a-z0-9-]+(\.[a-z0-9-]+)+$/;
 const machinePathPattern = /^\/machines\/([^/]+)$/;
 
+const issueQueryPrefix = "dispatch://issues?";
+
+export interface IssueListQuery {
+  readonly projects: readonly string[];
+  readonly statuses: readonly string[];
+  readonly labels: readonly string[];
+  readonly priorities: readonly string[];
+}
+
+export function parseIssueListReference(source: string): IssueListQuery | undefined {
+  if (
+    !source.startsWith(issueQueryPrefix) ||
+    source.includes("#") ||
+    /\p{White_Space}/u.test(source) ||
+    hasControlCharacter(source)
+  ) {
+    return undefined;
+  }
+  const projects = new Set<string>();
+  const statuses = new Set<string>();
+  const labels = new Set<string>();
+  const priorities = new Set<string>();
+  for (const [name, value] of new URLSearchParams(source.slice(issueQueryPrefix.length - 1))) {
+    if (value === "" || hasControlCharacter(value)) return undefined;
+    if (name === "project" && projectKeyOnlyPattern.test(value)) projects.add(value);
+    else if (name === "status" && (ISSUE_STATUSES as readonly string[]).includes(value)) {
+      statuses.add(value);
+    } else if (name === "label" && /\P{White_Space}/u.test(value)) labels.add(value);
+    else if (name === "priority" && /^(?:P[0-3]|none)$/.test(value)) priorities.add(value);
+    else return undefined;
+  }
+  if (projects.size + statuses.size + labels.size + priorities.size === 0) return undefined;
+  return {
+    projects: [...projects].sort(),
+    statuses: [...statuses].sort(),
+    labels: [...labels].sort(),
+    priorities: [...priorities].sort(),
+  };
+}
+
 export const CONVERSATION_REFERENCE_SEGMENT = "log";
 
 export function issueOfRoute(route: DispatchReferenceRoute): string | undefined {
@@ -136,7 +181,7 @@ export function isProjectRoute(
   );
 }
 
-function agentArtifactRoute(
+export function agentArtifactRoute(
   session: string,
   slug: string,
   versionValue: string | null | undefined
@@ -180,6 +225,8 @@ function parseIssueReference(key: string, target: string | undefined): IssueRout
   };
 }
 
+const treeNodeIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
+
 export function parseDispatchReference(value: string): DispatchReferenceRoute | undefined {
   const route = parseNodeReference(value);
   return route !== undefined && routeInBound(route) ? route : undefined;
@@ -216,6 +263,11 @@ export function parseNodeReference(value: string): DispatchReferenceRoute | unde
     }
     return target !== undefined && isSessionId(target)
       ? { kind: "agent-session", session: target }
+      : undefined;
+  }
+  if (key === "requirement" || key === "check") {
+    return target !== undefined && treeNodeIdPattern.test(target)
+      ? { id: target, kind: key }
       : undefined;
   }
   if (key === "role") {
@@ -352,6 +404,9 @@ function pageRoutes(
 
 export function buildDispatchReference(route: DispatchReferenceRoute): string {
   switch (route.kind) {
+    case "requirement":
+    case "check":
+      return `dispatch://${route.kind}/${route.id}`;
     case "agent-artifact":
       return `dispatch://agent/${route.session}/artifact/${encodeURIComponent(route.slug)}${
         route.version === undefined ? "" : `@v${route.version}`
@@ -524,13 +579,15 @@ export function itemRoute(
 
 export function documentItemPath(
   artifact: Pick<Artifact, "issue_key" | "kind" | "primary" | "project" | "session_id" | "slug">,
-  item: DocumentItem & { blockID?: string }
+  item: DocumentItem & { blockID?: string },
+  version?: number
 ): string {
-  const route = documentRoute(artifact);
+  const path = buildReferencePath(documentRoute(artifact, version));
   if (item.blockID !== undefined) {
-    return `${buildReferencePath(route)}${blockFragment(item.blockID)}`;
+    return `${path}${blockFragment(item.blockID)}`;
   }
-  return addressPath(buildReferencePath(route), new URLSearchParams({ [item.kind]: item.id }));
+  const [pathname = "", search = ""] = path.split("?");
+  return addressWithParam({ hash: "", pathname, search }, item.kind, item.id);
 }
 
 export function issueArtifactItemPath(
@@ -545,6 +602,9 @@ export function issueArtifactItemPath(
 
 export function shortForm(route: DispatchReferenceRoute): string {
   switch (route.kind) {
+    case "requirement":
+    case "check":
+      return `${route.kind}/${route.id}`;
     case "agent-artifact":
       return `agent/${shortSessionId(route.session)}/${route.slug}`;
     case "agent-session":
@@ -609,11 +669,28 @@ export function appHref(path: string): string | undefined {
 
 const SAME_SITE_PROBE_ORIGIN = "https://same-site.invalid";
 
+export function isTreeNodeRoute(route: DispatchReferenceRoute | undefined): route is TreeNodeRoute {
+  return route?.kind === "requirement" || route?.kind === "check";
+}
+
+export function namedWithoutPage(route: DispatchReferenceRoute): boolean {
+  return route.kind === "person" || isTreeNodeRoute(route);
+}
+
+export function pagedRoute(route: DispatchReferenceRoute): PagedReferenceRoute | undefined {
+  return opensPage(route) ? route : undefined;
+}
+
+function opensPage(route: DispatchReferenceRoute): route is PagedReferenceRoute {
+  return !namedWithoutPage(route);
+}
+
 export function referenceHref(
   route: DispatchReferenceRoute,
   specSlug?: string
 ): string | undefined {
-  return route.kind === "person" ? undefined : appHref(buildReferencePath(route, specSlug));
+  const paged = pagedRoute(route);
+  return paged === undefined ? undefined : appHref(buildReferencePath(paged, specSlug));
 }
 
 export function buildReferencePath(route: PagedReferenceRoute, specSlug?: string): string {

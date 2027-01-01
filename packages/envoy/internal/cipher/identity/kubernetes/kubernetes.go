@@ -307,7 +307,7 @@ func New(c Config) (*Provider, error) {
 			return nil, fmt.Errorf("exchange: %s: an account entry lists the same account, and one account mints one kind of token", where)
 		}
 		p.reads[entry.Account] = entry
-		p.listings = append(p.listings, exchange.Listing{Where: where, Principal: Principal(entry.Account), Session: entry.Session, Service: entry.Service, Issuers: entry.Issuers})
+		p.listings = append(p.listings, exchange.Listing{Where: where, Principal: Principal(entry.Account), Session: exchange.FixedSessions(entry.Session), Service: entry.Service, Issuers: entry.Issuers})
 	}
 	return p, nil
 }

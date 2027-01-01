@@ -4,10 +4,13 @@ import (
 	"log/slog"
 	"maps"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
+
+const refusalOf = native.SessionCallVerbRefuse + " "
 
 type mailWatch struct {
 	silent  map[string]time.Time
@@ -15,6 +18,7 @@ type mailWatch struct {
 	opened  map[string]time.Time
 	unfit   map[string]bool
 	topics  map[string]bool
+	reached map[string]uint64
 
 	noRights        bool
 	still           bool
@@ -24,7 +28,7 @@ type mailWatch struct {
 }
 
 func newMailWatch() mailWatch {
-	return mailWatch{silent: map[string]time.Time{}, delayed: map[string]time.Time{}, opened: map[string]time.Time{}, unfit: map[string]bool{}, topics: map[string]bool{}}
+	return mailWatch{silent: map[string]time.Time{}, delayed: map[string]time.Time{}, opened: map[string]time.Time{}, unfit: map[string]bool{}, topics: map[string]bool{}, reached: map[string]uint64{}}
 }
 
 func (w *mailWatch) waits(what string, now time.Time) {
@@ -67,36 +71,43 @@ func (m *ownMail) given(rights bool) {
 
 func (m *ownMail) watch(now time.Time) {
 	w, b := &m.watched, m.core.box
+	w.reached[b.store] = max(w.reached[b.store], b.number.Seq)
 	w.next = time.Time{}
 	if m.ending || w.noRights {
 		return
 	}
-	if b.reading != readingStands || !m.core.list.mail().reads || b.read.number != 0 {
+	isMoreKnown := b.reach > b.number.Seq || b.gapHeard
+	if b.reading != readingStands || !m.core.list.mail().reads || b.read.number != 0 || isMoreKnown && now.Before(b.until) {
 		w.waits(native.SessionCallVerbMail, now)
-	} else if !b.isMore() {
+	} else if !isMoreKnown && !b.more && !b.readWanted && !b.otherStore {
 		w.moves(native.SessionCallVerbMail)
 	}
-	if _, owes := b.confirms(); !owes {
-		w.moves(native.SessionCallVerbReceipt)
-	} else if b.receipt.number != 0 {
+	switch _, owes := b.confirms(); {
+	case owes && b.receipt.number != 0:
 		w.waits(native.SessionCallVerbReceipt, now)
+	case !owes && b.reading == readingStands:
+		w.moves(native.SessionCallVerbReceipt)
 	}
-	if len(b.refusals) == 0 {
-		w.moves(native.SessionCallVerbRefuse)
-	}
-	for _, r := range b.refusals {
-		if r.number != 0 {
-			w.waits(native.SessionCallVerbRefuse, now)
+	for id, r := range b.refusals {
+		switch isAwaited := b.numberOf(id) != 0; {
+		case isAwaited && r.number != 0:
+			w.waits(refusalOf+id, now)
+		case !isAwaited && b.reading == readingStands:
+			w.moves(refusalOf + id)
 		}
 	}
+	maps.DeleteFunc(w.silent, func(what string, _ time.Time) bool {
+		id, isRefusal := strings.CutPrefix(what, refusalOf)
+		return isRefusal && b.refusals[id] == nil
+	})
 	if b.reading == readingStands && !b.isMore() {
 		maps.DeleteFunc(w.delayed, func(key string, _ time.Time) bool {
 			return !slices.ContainsFunc(b.items, func(i *boxItem) bool { return i.key == key })
 		})
 	}
 
-	verb, since := oldest(w.silent)
-	why, level := m.waitsFor(verb, now)
+	what, since := oldest(w.silent)
+	why, level := m.waitsFor(what, now)
 	if _, at := oldest(w.delayed); !at.IsZero() && (since.IsZero() || at.Before(since)) {
 		since, why, level = at, "the host", slog.LevelInfo
 	}
@@ -136,8 +147,9 @@ func (m *ownMail) isOver(since, now time.Time) bool {
 	return false
 }
 
-func (m *ownMail) waitsFor(verb string, now time.Time) (string, slog.Level) {
+func (m *ownMail) waitsFor(what string, now time.Time) (string, slog.Level) {
 	b, call := m.core.box, m.core.box.read
+	verb, refused, _ := strings.Cut(what, " ")
 	switch verb {
 	case native.SessionCallVerbMail:
 		switch {
@@ -147,9 +159,13 @@ func (m *ownMail) waitsFor(verb string, now time.Time) (string, slog.Level) {
 			return "new rights", slog.LevelError
 		case !m.core.list.mail().reads:
 			verb, call = native.SessionCallVerbList, m.core.list.call
+		case b.until.After(call.until):
+			call.until = b.until
 		}
 	case native.SessionCallVerbReceipt:
 		call = b.receipt
+	case native.SessionCallVerbRefuse:
+		call = b.refusals[refused].boxCall
 	case native.HeartbeatVerb:
 		return "a heartbeat that says how the mail stands", slog.LevelWarn
 	}
@@ -222,8 +238,8 @@ func (m *ownMail) publish() {
 		},
 		reads: b.readsGone, dropped: m.dropped,
 	}
-	for _, c := range b.copies {
-		if c.Seq > b.stands.Seq && b.isDone(c.id) {
+	for id, k := range b.known {
+		if k.end != endNone && b.numberOf(id) > b.stands.Seq {
 			r.box.HandledAbove++
 		}
 	}

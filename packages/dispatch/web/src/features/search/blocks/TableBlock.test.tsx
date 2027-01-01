@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
@@ -63,6 +63,8 @@ test("a table of issues by priority shows each priority as Dispatch writes it", 
     <PriorityEditor
       issueKey="DEMO-1"
       write={{
+        discard: undefined,
+        error: undefined,
         failed: false,
         pending: false,
         retry: undefined,
@@ -111,6 +113,8 @@ test("a table row that inherits its priority shows it with the issue it comes fr
       <PriorityEditor
         issueKey="DEMO-1"
         write={{
+          discard: undefined,
+          error: undefined,
           failed: false,
           pending: false,
           retry: undefined,
@@ -225,5 +229,25 @@ test("Show all calls the conversation's own opener where one is given, and a who
   renderWithQueries(<TableBlock block={issues} whole />);
   expect(cellWords()).toHaveLength(10);
   expect(screen.queryByTestId("going-block-show-all")).toBeNull();
+  await chipsRead(10);
+});
+
+test("an issue's focused link keeps its focus when that issue's status changes", async () => {
+  const view = renderWithQueries(<TableBlock block={issues} whole />);
+  const first = screen.getAllByTestId("going-block-item")[0] as HTMLElement;
+  act(() => first.focus());
+
+  view.rerender(
+    <TableBlock
+      block={{
+        ...issues,
+        rows: issues.rows.map((row) => (row.key === "DEMO-1" ? { ...row, status: "done" } : row)),
+      }}
+      whole
+    />
+  );
+
+  expect(cellWords()[0]).toEqual([expect.any(String), "Done"]);
+  expect(screen.getAllByTestId("going-block-item")[0]).toHaveFocus();
   await chipsRead(10);
 });

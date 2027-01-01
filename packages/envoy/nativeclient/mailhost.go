@@ -47,14 +47,19 @@ func (m *ownMail) nextForHost() func() {
 	c := m.toHost[0]
 	m.toHost = m.toHost[1:]
 	if c.give != nil && (m.stopping || c.change != m.change) {
-		return func() { m.post(func() { m.core.box.gave(c.give.key, c.give.given, true, m.now()) }) }
+		return func() {
+			m.post(func() {
+				delete(m.watched.opened, c.give.key)
+				m.core.box.gave(c.give.key, c.give.given, true, m.now())
+			})
+		}
 	}
 	return c.do
 }
 
 func (m *ownMail) gives(g boxGive, now time.Time) {
 	i := m.core.box.items[slices.IndexFunc(m.core.box.items, func(i *boxItem) bool { return i.key == g.key })]
-	item, isMail := Item{Mail: itemOf(i), PutOffs: m.taken}, i.gap == nil && i.fault == nil
+	item, isMail := Item{Mail: itemOf(i), RecordOnly: i.recordOnly, PutOffs: m.taken}, i.gap == nil && i.fault == nil
 	m.watched.opens(g.key, now)
 	m.tellHost(hostCall{give: &g, change: m.signed, do: func() { m.givesItem(g, item, isMail) }})
 }
@@ -64,7 +69,7 @@ func itemOf(i *boxItem) *SessionItem {
 	case i.gap != nil:
 		return &SessionItem{Gap: &SessionGap{Gap: *i.gap, FollowsSlept: i.slept}}
 	case i.fault != nil:
-		return &SessionItem{Unreadable: &UnreadableMessage{
+		return &SessionItem{Unreadable: &UnreadableSessionMessage{
 			MessageID: i.key, NewerFormat: i.fault.reason.Kind == native.RefuseKindNewerFormat, Format: i.fault.format,
 		}}
 	}
@@ -89,8 +94,11 @@ func (m *ownMail) givesItem(g boxGive, item Item, isMail bool) {
 		m.wake()
 		return m.putOffs
 	}
-	err := m.host.Give(m.s.ctx, item, func(a Answer) uint64 {
-		return answers(a, func(isPutOff bool) { m.isAnswered(g, a, isPutOff) })
+	var err error
+	m.s.callsHost("Give", func() {
+		err = m.host.Give(m.s.ctx, item, func(a Answer) uint64 {
+			return answers(a, func(isPutOff bool) { m.isAnswered(g, a, isPutOff) })
+		})
 	})
 	failed := false
 	if err != nil {
@@ -116,7 +124,7 @@ func (m *ownMail) isAnswered(g boxGive, a Answer, isPutOff bool) {
 	if !isPutOff {
 		m.watched.ends(g.key)
 	}
-	m.core.said(g.key, g.given, word, native.SessionRefuseReason{DeadLetterReason: native.DeadLetterReason{Kind: native.RefuseKindHostRefused}}, now)
+	m.core.said(g.key, g.given, word, native.SessionRefuseReason{DeadLetterReason: a.reason}, now)
 }
 
 func (m *ownMail) saves(n *mailSave) {
@@ -153,11 +161,12 @@ func (m *ownMail) newsOf(n *mailSave) SessionNews {
 		FollowsGone: n.gone, ListWasAsked: n.listWasAsked, ListAskIsOver: n.listAskIsOver, ProjectRecord: n.projectRecord,
 		TakenOff: noticesOf(n.takenOff), TakenOn: noticesOf(n.takenOn),
 	}
+	newest := newestAnswers(n.answered)
 	for _, a := range n.answered {
 		if id := m.ids[a.number]; id != "" {
 			news.Answered = append(news.Answered, id)
 		}
-		if no := a.refused; no != nil && !slices.ContainsFunc(news.Refused, func(r TopicRefusal) bool { return r.Topic == no.Topic }) {
+		if no := a.refused; no != nil && newest[a.topic] == a {
 			news.Refused = append(news.Refused, TopicRefusal{Topic: no.Topic, Reason: no.Reason, Instead: no.Instead})
 		}
 	}
@@ -169,7 +178,7 @@ func (m *ownMail) newsOf(n *mailSave) SessionNews {
 		news.PathChangeSaved = l.path
 		news.List = &SavedList{
 			At:     ListAt{LogID: l.at.LogID, ListSeq: l.at.ListSeq, Write: l.at.Write, CameBy: l.cameBy},
-			Topics: slices.Clone(l.topics), LeavesOut: maps.Clone(l.leaves), TakenOff: maps.Clone(l.takenOff),
+			Topics: slices.Clone(l.topics), LeavesOut: maps.Clone(l.leaves), TakenOff: maps.Clone(l.takenOff), Untold: slices.Clone(l.untold),
 		}
 	}
 	if n.gap != nil {

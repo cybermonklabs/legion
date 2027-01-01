@@ -11,6 +11,12 @@ import (
 
 const legionTokenAlphabet = "abcdefghijklmnopqrstuvwxyz0123456789"
 
+// The subjects of an operator's two calls to the catch-up service.
+const (
+	CatchupOperatorReportSubject    = CatchupPrefix + "report.operator"
+	CatchupOperatorGiveAgainSubject = CatchupPrefix + "give_again.operator"
+)
+
 func ValidSubjectToken(token string) bool {
 	return token != "" && utf8.ValidString(token) && !strings.ContainsFunc(token, func(r rune) bool {
 		return r == '.' || r == '*' || r == '>' || unicode.IsSpace(r) || unicode.IsControl(r)
@@ -25,10 +31,6 @@ func ValidRole(role string) bool {
 
 func ValidNativeSessionID(sid string) bool {
 	return len(sid) <= NativeSessionIDMaxBytes && sessionIDPattern.MatchString(sid)
-}
-
-func ValidLegacySessionID(sid string) bool {
-	return len(sid) <= LegacySessionIDMaxBytes && sessionIDPattern.MatchString(sid)
 }
 
 func checkNativeSessionID(sid string) error {
@@ -75,6 +77,15 @@ func SessionMailboxSubject(sid, ctx string) (string, error) {
 	return underContext(SessionMailboxPrefix, sid, ctx)
 }
 
+func parseSessionMailbox(subject string) (sid, ctx string, ok bool) {
+	rest, found := strings.CutPrefix(subject, SessionMailboxPrefix)
+	if !found {
+		return "", "", false
+	}
+	sid, ctx, found = strings.Cut(rest, ".")
+	return sid, ctx, found && ValidNativeSessionID(sid) && ValidContextID(ctx)
+}
+
 func underRole(prefix, project, role string) (string, error) {
 	if project != noProject && !projectKeyPattern.MatchString(project) {
 		return "", fmt.Errorf("native: %q is not a project key", project)
@@ -84,6 +95,10 @@ func underRole(prefix, project, role string) (string, error) {
 	}
 	return bounded(prefix + project + "." + role)
 }
+
+// RoleMailboxStream is the stream that holds the unread messages of every role, and MailboxStream
+// those of every session.
+const RoleMailboxStream = "ENVOY_ROLE_MAILBOXES"
 
 func RoleMailboxSubject(project, role string) (string, error) {
 	return underRole(RoleMailboxPrefix, project, role)
@@ -152,7 +167,8 @@ func RoleCallSubject(verb, sid, ctx string) (string, error) {
 	return underContext(RoleServicePrefix+verb+".session.", sid, ctx)
 }
 
-// RoleHoldersSubject is the subject on which Dispatch, signed in as identity, reads every held role.
+// RoleHoldersSubject is the subject on which Dispatch, signed in as identity, reads the held roles that
+// the service serves.
 func RoleHoldersSubject(identity string) (string, error) {
 	if !ValidSubjectToken(identity) {
 		return "", fmt.Errorf("native: identity %q is not one subject token", identity)
@@ -194,6 +210,23 @@ func ParseRoleChainSubject(subject string) (caller, identity string, ok bool) {
 		return "", "", false
 	}
 	return caller, identity, true
+}
+
+// DispatchEndpoints is every endpoint that the listener serves for Dispatch.
+func DispatchEndpoints() []string { return slices.Clone(dispatchEndpoints) }
+
+// DispatchEndpointPrefix is the request subject of one of DispatchEndpoints up to the identity.
+func DispatchEndpointPrefix(endpoint string) string { return dispatchEndpointPrefixes[endpoint] }
+
+func DispatchEndpointSubject(endpoint, identity string) (string, error) {
+	prefix, known := dispatchEndpointPrefixes[endpoint]
+	if !known {
+		return "", fmt.Errorf("native: %q is not an endpoint for Dispatch", endpoint)
+	}
+	if len(identity) > DispatchIdentityMaxBytes || !ValidSubjectToken(identity) {
+		return "", fmt.Errorf("native: identity %q is not one subject token of at most %d bytes", identity, DispatchIdentityMaxBytes)
+	}
+	return prefix + identity, nil
 }
 
 func SessionReplyPrefix(sid, ctx string) (string, error) {
@@ -242,29 +275,6 @@ func TransferKeySubject(sid string) (string, error) {
 func PresenceKeySubject(sid, clientInstanceID string) (string, error) {
 	key, err := PresenceKey(sid, clientInstanceID)
 	return keySubject(PresenceBucket, key, err)
-}
-
-func LegacyPositionKeySubject(sid string) (string, error) {
-	key, err := LegacyPositionKey(sid)
-	return keySubject(PositionsBucket, key, err)
-}
-
-func NativePositionKeySubject(sid, ctx string) (string, error) {
-	key, err := NativePositionKey(sid, ctx)
-	return keySubject(PositionsBucket, key, err)
-}
-
-func NativePositionDirectGetSubject(sid, ctx string) (string, error) {
-	subject, err := NativePositionKeySubject(sid, ctx)
-	if err != nil {
-		return "", err
-	}
-	return jetStreamDirectGetPrefix + kvStreamPrefix + PositionsBucket + "." + subject, nil
-}
-
-func PredecessorProgressKeySubject(sid, ctx, predecessor string) (string, error) {
-	key, err := PredecessorProgressKey(sid, ctx, predecessor)
-	return keySubject(PositionsBucket, key, err)
 }
 
 func legionToken(token string) (string, error) {
@@ -323,18 +333,18 @@ func ParseBrokerWakeSubject(subject string) (sid string, ok bool) {
 	return sid, true
 }
 
-func underProjectSession(prefix, project, sid string) (string, error) {
+func checkProjectSession(project, sid string) error {
 	if project != noProject && !projectKeyPattern.MatchString(project) {
-		return "", fmt.Errorf("native: %q is not a project key", project)
+		return fmt.Errorf("native: %q is not a project key", project)
 	}
-	if err := checkNativeSessionID(sid); err != nil {
-		return "", err
-	}
-	return prefix + project + "." + sid, nil
+	return checkNativeSessionID(sid)
 }
 
 func NoticeSubject(project, sid string) (string, error) {
-	return underProjectSession(NoticePrefix, project, sid)
+	if err := checkProjectSession(project, sid); err != nil {
+		return "", err
+	}
+	return NoticePrefix + project + "." + sid, nil
 }
 
 func ParseNoticeSubject(subject string) (project, sid string, ok bool) {
@@ -351,7 +361,10 @@ func ParseNoticeSubject(subject string) (project, sid string, ok bool) {
 
 // DispatchAgentSubject is Dispatch's copy for session sid under project.
 func DispatchAgentSubject(project, sid string) (string, error) {
-	return underProjectSession(DispatchAgentPrefix, project, sid)
+	if err := checkProjectSession(project, sid); err != nil {
+		return "", err
+	}
+	return dispatchAgentSubject(project, sid), nil
 }
 
 func ParseDispatchAgentSubject(subject string) (project, sid string, ok bool) {

@@ -1,7 +1,8 @@
 import { afterEach, beforeAll, beforeEach, expect, jest, type Mock, spyOn } from "bun:test";
 import { turn as realTurn } from "@legion/test-fixtures/fake-clock";
 import { QueryClient } from "@tanstack/react-query";
-import { act, cleanup, screen, waitFor, within } from "@testing-library/react";
+// biome-ignore lint/style/noRestrictedImports: a pasted file has no form in user-event
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { useLocation } from "react-router-dom";
@@ -9,12 +10,14 @@ import { correction, EDITED_AT, expectReadKept } from "../../__tests__/correctio
 import { jump, realClock } from "../../__tests__/fake-clock";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
+import { untilUploadRefused, uploadLostThenRefused } from "../../__tests__/refused-before-key";
 import { answerRegistry, seedChunk } from "../../__tests__/registry-states";
 import { issueCollaborators, plannerAgent } from "../../__tests__/search-fixture";
 import { shownText } from "../../__tests__/shown-text";
+import { stopTheLateWrite, untilAttempted } from "../../__tests__/stop-late-write";
 import { test } from "../../__tests__/unmounting-test";
 import { userOnFakeClock } from "../../__tests__/user";
-import { ApiError, api, commentBodyRequest } from "../../api/client";
+import { ApiError, api, commentBodyRequest, NetworkError } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
 import type {
   Actor,
@@ -555,6 +558,7 @@ for (const target of GONE_TARGETS) {
       const gone = { gone: goneDrafts(), kept: keptLines() };
       await user.click(within(composerBox()).getByRole("button", { name: press }));
       await waitFor(() => expect(goneDrafts()).toEqual([]));
+      expect(writeField()).toHaveFocus();
       const stored = unsentDraftsOf(page.client).readAway(
         composerNameOf(["issue-composer", KEY]),
         reply,
@@ -2180,3 +2184,50 @@ function plannerThread(): MessageRead {
 }
 
 const JUST_NOW = "just now";
+
+test("a file pasted in the box that lost its answer and was then refused says that it may be stored, also after its Retry is stopped", async () => {
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
+  const path = `/api/v1/issues/${KEY}/artifacts`;
+  const uploadArtifact = uploadLostThenRefused(path);
+  const { client } = renderPage();
+  const alert = () => within(composerBox()).getByRole("alert");
+
+  try {
+    fireEvent.paste(writeField(), { clipboardData: { files: [new File(["b"], "chart.png")] } });
+    await untilUploadRefused(uploadArtifact);
+    expect(alert().textContent).toStartWith(
+      `${COMPOSER_ANSWER_WORDS.upload.stopped.doubted} Dispatch's last answer: "This attempt was forbidden".`
+    );
+
+    uploadArtifact.mockRejectedValue(new NetworkError(path, new TypeError("Failed to fetch")));
+    await user.click(within(alert()).getByRole("button"));
+    await untilAttempted(uploadArtifact, 3);
+    await stopTheLateWrite(client);
+    expect(alert().textContent).toStartWith(COMPOSER_ANSWER_WORDS.upload.stopped.doubted);
+  } finally {
+    uploadArtifact.mockRestore();
+    realClock();
+  }
+});
+
+test.each([
+  { current: undefined, was: "deleted" },
+  { current: { document: "sha256:live", version: 2 }, was: "changed" },
+])(
+  "a file pasted in the box over a document that was $was meanwhile says how to upload it",
+  async ({ current, was }) => {
+    const { gone, refused } = COMPOSER_ANSWER_WORDS.upload;
+    const moved = { code: "PRECONDITION_FAILED", current, error: "the document moved" };
+    const uploadArtifact = spyOn(api, "uploadArtifact").mockRejectedValue(new ApiError(409, moved));
+    renderPage();
+
+    try {
+      fireEvent.paste(writeField(), { clipboardData: { files: [new File(["b"], "chart.png")] } });
+      const alert = await within(composerBox()).findByRole("alert");
+      expect(alert.textContent).toStartWith(was === "deleted" ? gone : refused.PRECONDITION_FAILED);
+    } finally {
+      uploadArtifact.mockRestore();
+    }
+  }
+);

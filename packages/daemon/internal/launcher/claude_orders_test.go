@@ -25,7 +25,7 @@ const (
 	keeperOrderStates    = 20_000
 	keeperOrderStatesEnv = "LEGION_TEST_KEEPER_ORDER_STATES"
 	keeperOrderWorkers   = 4
-	keeperOrderFiles     = 3
+	keeperOrderFiles     = 4
 )
 
 type keeperOrderRow struct {
@@ -36,6 +36,7 @@ type keeperOrderRow struct {
 	older, records, pair    bool
 	retimed, shortens       bool
 	returns                 bool
+	sources, sourceControl  bool
 }
 
 type keeperOrderFile struct {
@@ -60,9 +61,12 @@ type keeperOrderState struct {
 	saved [keeperOrderFiles]keeperOrderSaved
 	owner string
 
-	runs, claims, stale bool
-	kept                [keeperOrderFiles]keeperOrderKept
-	rewritten           uint64
+	runs, claims, stale  bool
+	kept                 [keeperOrderFiles]keeperOrderKept
+	rewritten            uint64
+	sourcesPending       bool
+	declared, sourceCuts uint8
+	lostSourceAnswer     bool
 
 	half                     bool
 	disk, shown              []keeperOrderFile
@@ -95,7 +99,7 @@ type keeperOrderRig struct {
 func newKeeperOrderRig(t *testing.T, row keeperOrderRow, dsn, dsnFile string, worker int) *keeperOrderRig {
 	t.Helper()
 	ctx := context.Background()
-	r := &keeperOrderRig{t: t, row: row, dsnFile: dsnFile, dir: filepath.Join(t.TempDir(), "claude"), claim: "walk-" + strconv.Itoa(worker)}
+	r := &keeperOrderRig{t: t, row: row, dsnFile: dsnFile, dir: filepath.Join(realTempDir(t), "claude"), claim: "walk-" + strconv.Itoa(worker)}
 	var err error
 	if r.db, err = pgx.Connect(ctx, dsn); err != nil {
 		t.Fatal(err)
@@ -184,6 +188,7 @@ func (r *keeperOrderRig) put(s *keeperOrderState) {
 		r.own(s.starts)
 	}
 	r.k.conn, r.k.reopened, r.k.stale, r.k.rewrites = r.conn, r.conn.Reopened(), s.stale, s.rewritten
+	r.k.sourcesPending = s.sourcesPending
 	for i, f := range r.k.files() {
 		path := f.path
 		*f = s.kept[i].keptFile
@@ -235,6 +240,7 @@ func (r *keeperOrderRig) get(s *keeperOrderState) {
 	}
 	r.conn = r.k.conn
 	s.claims, s.stale, s.rewritten = r.k.fence != nil, r.k.stale, r.k.rewrites
+	s.sourcesPending = r.k.sourcesPending
 	for i, f := range r.k.files() {
 		s.kept[i].keptFile, s.kept[i].bound = *f, f.path != ""
 	}
@@ -258,13 +264,20 @@ func (s *keeperOrderState) key(main int) string {
 		if s.runs {
 			fmt.Fprintf(&text, "%t%t%t%t%t%t%t %d %d %v %d %t ", kept.bound, kept.sameFile, kept.marker, kept.extends, kept.recheck, kept.changed, kept.stopped,
 				kept.saved, kept.source, kept.spans, len(kept.pending), kept.size == int64(len(f.content)) && kept.mtime.Equal(f.written))
+			if i == 3 {
+				fmt.Fprintf(&text, "%q%q ", kept.seen, kept.tail)
+				for _, pending := range kept.pending {
+					fmt.Fprintf(&text, "%d%d%x ", pending.state.saved, pending.from, pending.sum)
+				}
+			}
 		}
 	}
 	for _, version := range s.shown {
 		fmt.Fprintf(&text, "%q ", version.content)
 	}
-	fmt.Fprintf(&text, "%s %t%t%t %t%q%q %d %d %d %d", s.owner, s.runs, s.claims, s.stale, s.half, s.answered, s.removed, s.lines, s.rewrites, s.starts, s.older)
+	fmt.Fprintf(&text, "%s %t%t%t%t %t%q%q %d %d %d %d", s.owner, s.runs, s.claims, s.stale, s.sourcesPending, s.half, s.answered, s.removed, s.lines, s.rewrites, s.starts, s.older)
 	fmt.Fprintf(&text, " %q", s.passed)
+	fmt.Fprintf(&text, " %d%d%t", s.declared, s.sourceCuts, s.lostSourceAnswer)
 	return text.String()
 }
 
@@ -289,6 +302,11 @@ func (r *keeperOrderRig) wrong(s *keeperOrderState) string {
 	main := r.main()
 	held := keeperOrderLines(s.files[main].content)
 	slices.Sort(held)
+	if r.row.sources {
+		if fault := keeperOrderSourceFault(s.saved[0].content, s.saved[3].content); fault != "" {
+			return fault
+		}
+	}
 	switch {
 	case keeperOrderLacks(s.files[main].content, s.answered):
 		return "a line that was answered as saved is not in the file"
@@ -377,6 +395,48 @@ func (r *keeperOrderRig) tick(s *keeperOrderState) time.Time {
 func (r *keeperOrderRig) runSteps(s *keeperOrderState, step func(string, func(r *keeperOrderRig, s *keeperOrderState) string)) {
 	file := s.files[r.main()].content
 	line := fmt.Sprintf("{\"n\":%d}\n", s.lines+1)
+	if r.row.sources {
+		line = fmt.Sprintf("{\"n\":%d,\"source\":\"source-%d\"}\n", s.lines+1, s.lines+1)
+		if s.declared <= s.lines && s.lines < r.row.lines {
+			step("the plugin declares the next source before its words", func(r *keeperOrderRig, s *keeperOrderState) string {
+				s.declared = s.lines + 1
+				r.writeTo(3, keeperOrderSourceLine(s.declared), os.O_APPEND, r.tick(s))
+				return ""
+			})
+		}
+		if s.declared > 0 && s.sourceCuts == 0 {
+			endings := []string{"", "{\"session\":"}
+			if strings.Contains(s.saved[3].content, keeperOrderSourceLine(2)) {
+				endings = append(endings, keeperOrderSourceLine(1))
+			}
+			for _, ending := range endings {
+				step("the source list is cut to "+strconv.Quote(ending), func(r *keeperOrderRig, s *keeperOrderState) string {
+					s.sourceCuts++
+					r.writeTo(3, ending, os.O_TRUNC, r.tick(s))
+					return ""
+				})
+			}
+		}
+		if !s.lostSourceAnswer && s.declared > 0 {
+			step("a whole source-list save commits but its answer is lost", func(r *keeperOrderRig, s *keeperOrderState) string {
+				s.lostSourceAnswer = true
+				oldAppend, oldReplace := r.k.appendRow, r.k.replaceRow
+				lost := func(write rowWrite) rowWrite {
+					return func(ctx context.Context, conn *ompsessions.Conn, path string, saved int64, content []byte, at time.Time) error {
+						err := write(ctx, conn, path, saved, content, at)
+						if path == r.paths[3] && err == nil {
+							return io.ErrUnexpectedEOF
+						}
+						return err
+					}
+				}
+				r.k.appendRow, r.k.replaceRow = lost(oldAppend), lost(oldReplace)
+				r.k.save(context.Background())
+				r.k.appendRow, r.k.replaceRow = oldAppend, oldReplace
+				return ""
+			})
+		}
+	}
 	appends := func(text string, half bool, lines uint8) func(r *keeperOrderRig, s *keeperOrderState) string {
 		return func(r *keeperOrderRig, s *keeperOrderState) string {
 			s.half, s.lines = half, s.lines+lines
@@ -387,7 +447,7 @@ func (r *keeperOrderRig) runSteps(s *keeperOrderState, step func(string, func(r 
 	switch {
 	case s.half:
 		step("Claude Code writes the rest of that line", appends(fmt.Sprintf(":%d}\n", s.lines), false, 0))
-	case s.lines < r.row.lines:
+	case s.lines < r.row.lines && (!r.row.sources || s.declared > s.lines):
 		step("Claude Code writes line "+strconv.Itoa(int(s.lines)+1), appends(line, false, 1))
 		if r.row.halves {
 			step("Claude Code writes half of line "+strconv.Itoa(int(s.lines)+1), appends("{\"n\"", true, 1))
@@ -431,6 +491,9 @@ func (r *keeperOrderRig) runSteps(s *keeperOrderState, step func(string, func(r 
 		}
 	}
 	step("the periodic save runs", func(r *keeperOrderRig, _ *keeperOrderState) string {
+		if r.row.sourceControl {
+			r.k.sources.stopped = true
+		}
 		r.k.save(context.Background())
 		return ""
 	})
@@ -512,13 +575,20 @@ func (r *keeperOrderRig) start(s *keeperOrderState, file keeperOrderFile, disk [
 	if err != nil {
 		return "the start fails: " + err.Error()
 	}
+	if r.row.sources {
+		s.declared = keeperOrderDeclaredSources(r.contents()[3])
+	}
 	at := r.tick(s)
 	for i, content := range r.contents() {
 		if content != before[i] {
 			r.must(os.Chtimes(r.paths[i], at, at))
 		}
 	}
-	held := keeperOrderLines(r.contents()[r.main()])
+	content := r.contents()[r.main()]
+	if !r.row.records && content != "" && !strings.HasSuffix(content, "\n") {
+		return "the start leaves half a line at the end of the file"
+	}
+	held := keeperOrderLines(content)
 	s.passed = nil
 	for _, version := range s.disk {
 		for _, line := range keeperOrderLines(version.content) {
@@ -608,6 +678,13 @@ func (row keeperOrderRow) begin(r *keeperOrderRig) keeperOrderState {
 	var s keeperOrderState
 	r.put(&s)
 	first := "{\"n\":1}\n"
+	if row.sources {
+		first = "{\"n\":1,\"source\":\"source-1\"}\n"
+		source := keeperOrderSourceLine(1)
+		s.declared = 1
+		s.files[3] = keeperOrderFile{content: source, there: true, written: keeperOrderBegan}
+		s.saved[3] = keeperOrderSaved{content: source, there: true, length: int64(len(source)), mtime: keeperOrderBegan.UnixMilli()}
+	}
 	if !row.fresh || row.records {
 		s.lines = 1
 		s.files[0] = keeperOrderFile{content: first, there: true, written: keeperOrderBegan}
@@ -637,6 +714,9 @@ func (row keeperOrderRow) begin(r *keeperOrderRig) keeperOrderState {
 		r.own(0)
 	}
 	r.must(r.k.open(context.Background(), r.conn))
+	if row.sources {
+		s.declared = keeperOrderDeclaredSources(r.contents()[3])
+	}
 	for _, path := range r.paths {
 		if err := os.Chtimes(path, keeperOrderBegan, keeperOrderBegan); err != nil && !errors.Is(err, os.ErrNotExist) {
 			panic(err)
@@ -721,6 +801,8 @@ var keeperOrderRows = []keeperOrderRow{
 	{name: "an older launcher beside the new one", lines: 2, starts: 1, older: true},
 	{name: "a record of handled messages that was not saved", lines: 2, starts: 2, unsaved: true, records: true},
 	{name: "a conversation and the record of its messages", lines: 2, starts: 1, pair: true},
+	{name: "a first source list through cut lost answer and takeover", lines: 1, starts: 1, fresh: true, sources: true},
+	{name: "a whole source list through a transcript rewrite without takeover", lines: 2, rewrites: 1, sources: true},
 }
 
 var wideKeeperOrderRows = []keeperOrderRow{
@@ -732,6 +814,8 @@ var wideKeeperOrderRows = []keeperOrderRow{
 	{name: "an older launcher beside the new one, and a rewrite", lines: 4, rewrites: 1, starts: 2, older: true},
 	{name: "a longer record of handled messages", lines: 3, starts: 3, halves: true, records: true},
 	{name: "a rewritten conversation and the record of its messages", lines: 4, rewrites: 1, starts: 2, pair: true},
+	{name: "a whole source list through append cut lost answer and takeover", lines: 2, starts: 1, sources: true},
+	{name: "a whole source list through a transcript rewrite", lines: 2, rewrites: 1, starts: 1, sources: true},
 }
 
 func TestNoOrderOfEventsLosesASavedLine(t *testing.T) {

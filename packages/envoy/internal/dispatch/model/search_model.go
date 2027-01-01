@@ -7,7 +7,7 @@ type SearchOwner struct {
 	Kind       string `json:"kind" enum:"issue,document"`
 	Key        string `json:"key,omitempty"`
 	Title      string `json:"title,omitempty"`
-	Status     string `json:"status,omitempty"`
+	Status     string `json:"status,omitempty" closedset:"issue_status"`
 	Project    string `json:"project,omitempty"`
 	Slug       string `json:"slug,omitempty"`
 	ArtifactID string `json:"artifact_id,omitempty"`
@@ -24,7 +24,7 @@ type SearchArtifact struct {
 type SearchIssue struct {
 	Key    string `json:"key"`
 	Title  string `json:"title"`
-	Status string `json:"status"`
+	Status string `json:"status" closedset:"issue_status"`
 }
 
 // SearchQueryReading is how GET /api/v1/search and GET /api/v2/search-results read the words they
@@ -38,8 +38,8 @@ type SearchIssue struct {
 // no item the search keeps meets, drops those conditions and reads the query's words as plain
 // words, ranked as a query of those words ranks them, where any item holds one (api.readBM25). Its
 // keyword hits each hold one of the words, and its meaning hits are held to no word. It is false
-// for every other answer: one whose words no item holds either, one whose second read ran out of
-// its bound, and a search at a past time's, which runs no such read.
+// for every other answer: one whose words no item holds either, and a search at a past time's,
+// which runs no such read.
 type SearchQueryReading struct {
 	Operators []string `json:"operators"`
 	Broadened bool     `json:"broadened"`

@@ -5,6 +5,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strconv"
 	"sync"
@@ -24,6 +25,7 @@ const (
 	runEdgePlaces = relayEdgeInFlight
 	runPlaces     = bus.SessionConsumerMaxAckPending
 	runPull       = time.Second
+	runCycles     = 8
 )
 
 var errRunNotSaved = errors.New("the store did not take the write")
@@ -46,20 +48,18 @@ type runHost struct {
 	mu      sync.Mutex
 	frames  map[uint64]relayedFrame
 	done    map[uint64]bool
+	gone    uint64
 	heard   []lossKey
 	confirm *lossKey
 }
 
-// listenerRun is one listener after the other on a stream of three copies whose messages expire after maxAge, which
-// stands for 72 hours.
 type listenerRun struct {
 	t       *testing.T
 	url     string
-	maxAge  time.Duration
 	places  int
+	leader  natsgo.JetStreamContext
 	rig     *expiryRig
 	host    *runHost
-	later   time.Duration
 	starts  int
 	stopped bool
 	hold    atomic.Pointer[runHold]
@@ -67,21 +67,25 @@ type listenerRun struct {
 	failed  atomic.Int32
 }
 
-func newListenerRun(t *testing.T, maxAge time.Duration, places int) *listenerRun {
+func newListenerRun(t *testing.T, places int) *listenerRun {
 	t.Helper()
-	r := &listenerRun{t: t, url: testnats.StartCluster(t, 3).URLs()[0], maxAge: maxAge, places: places}
-	r.listen(bus.ConnectOwningStream)
-	js := r.rig.harness.client.JS()
-	info := testnats.AwaitSettledStream(t, js, bus.Stream)
+	cluster := testnats.StartCluster(t, 3)
+	r := &listenerRun{t: t, url: timedURL(t, cluster.URLs()[0]), places: places}
+	r.listen()
+	info := testnats.AwaitSettledStream(t, r.rig.harness.client.JS(), bus.Stream)
 	if copies := testnats.Copies(info.Cluster); copies != 3 {
 		t.Fatalf("UNKNOWN: %d servers hold a copy of the stream, want 3", copies)
 	}
-	info.Config.MaxAge, info.Config.Duplicates = maxAge, maxAge
-	testnats.UpdateStream(t, js, info.Config)
+	r.leader = cluster.MemberJetStream(t, cluster.Member(info.Cluster.Leader))
 	r.cycle()
-	r.rig.join(t, expirySession)
+	r.rig.joinAs(t, expirySession, expiryReturn{confirms: true})
 	r.host = &runHost{frames: map[uint64]relayedFrame{}, done: map[uint64]bool{}}
-	r.host.standIn = startSessionStandIn(t, r.url, expirySession, r.host.take)
+	r.host.standIn = startSessionStandIn(t, r.url, expirySession, func(frame relayedFrame) []string {
+		for _, word := range r.host.take(frame) {
+			_ = frame.msg.Respond([]byte(word))
+		}
+		return nil
+	})
 	go func() {
 		for {
 			select {
@@ -94,9 +98,9 @@ func newListenerRun(t *testing.T, maxAge time.Duration, places int) *listenerRun
 	return r
 }
 
-func (r *listenerRun) listen(connect func(urls []string, options ...bus.ConnectOption) (*bus.Client, error)) {
+func (r *listenerRun) listen() {
 	r.t.Helper()
-	client, err := connect([]string{r.url}, bus.WithReplicas(3), answeredRequests(r.t), bus.WithKeepInterval(backgroundReadsHeld))
+	client, err := bus.ConnectOwningStream([]string{r.url}, bus.WithReplicas(3), answeredRequests(r.t), bus.WithKeepInterval(backgroundReadsHeld))
 	if err != nil {
 		r.t.Fatalf("connect the listener: %v", err)
 	}
@@ -119,7 +123,7 @@ func (r *listenerRun) listen(connect func(urls []string, options ...bus.ConnectO
 	r.rig = unwalkedExpiryRigOn(r.t, relayRigOver(r.t, consumers, r.url, relayPauseFirst, relayPauseMax, nil),
 		session.WithKnownSessionReplicas(3), session.WithKnownSessionBucketWrap(probe.wrap))
 	r.rig.sessionID = expirySession
-	r.rig.setClock(time.Now().Add(r.later))
+	r.rig.relays.receiptWait = math.MaxInt64
 	r.stopped = false
 	r.t.Cleanup(r.releasePulls)
 	rig := r.rig
@@ -140,37 +144,27 @@ func (r *listenerRun) stop() {
 	r.stopped = true
 }
 
-// startAgain starts the next listener. It does not own the stream: an owner sets its messages' 72 hours again.
 func (r *listenerRun) startAgain() {
 	r.t.Helper()
 	r.host.mu.Lock()
 	r.host.frames = map[uint64]relayedFrame{}
 	r.host.mu.Unlock()
-	r.listen(bus.Connect)
+	r.listen()
 	r.attach()
 }
 
-// fill gives the session all that it is handed at once, through last, and then keeps the relay from asking for more. The
-// message at oldest has to be stored still: once it expires, its place goes to a message that waits at the server.
-func (r *listenerRun) fill(oldest, last uint64) {
+// fill gives the session all that it is handed at once, through last, and then keeps the relay from asking for more.
+func (r *listenerRun) fill(last uint64) {
 	r.t.Helper()
 	r.attach()
-	testwait.Eventually(r.t, fmt.Sprintf("the message at %d to reach the session, or the one at %d to expire", last, oldest), func() bool {
+	testwait.Until(r.t, fmt.Sprintf("the message at %d to reach the session", last), func() (handed, done bool) {
 		r.cycle()
-		return r.host.handed(last) || r.front() > oldest
+		handed = r.host.handed(last)
+		return handed, handed
 	})
 	hold := &runHold{held: make(chan struct{}), release: make(chan struct{})}
 	r.hold.Store(hold)
 	testwait.Receive(r.t, "the relay to have no request for more mail at the server", hold.held)
-	r.inTime(oldest, "when the relay asked for no more mail")
-}
-
-// inTime skips a try whose setup came too late for its case: the message at sequence had to be stored still.
-func (r *listenerRun) inTime(sequence uint64, when string) {
-	r.t.Helper()
-	if front := r.front(); front > sequence {
-		r.t.Skipf("the setup came too late: the stream begins at %d, and the message at %d had to be stored still %s", front, sequence, when)
-	}
 }
 
 func (r *listenerRun) releasePulls() {
@@ -208,51 +202,68 @@ func (r *listenerRun) store(count int) runMail {
 	if stored.last-stored.first != uint64(count-1) {
 		r.t.Fatalf("UNKNOWN: %d messages have the sequences %d to %d, want them in a row", count, stored.first, stored.last)
 	}
-	stored.at = time.Now()
+	stored.at = r.rig.now()
 	return stored
 }
 
-func (r *listenerRun) awaitAge(mail runMail, age time.Duration) {
+func (r *listenerRun) age(mail runMail, old time.Duration) {
 	r.t.Helper()
-	testwait.Until(r.t, fmt.Sprintf("the messages through %d to be %s old", mail.last, age), func() (time.Duration, bool) {
-		old := time.Since(mail.at)
-		return old, old >= age
-	})
+	if !r.stopped {
+		r.cycle()
+	}
+	r.rig.awaitAnswersJudged(r.t)
+	r.rig.setClock(mail.at.Add(old))
 }
 
-// awaitExpired waits until the message at sequence has left the stream. A listener that runs goes on with its cycles
-// meanwhile, as it does each minute: a minute of the 72 hours is a few milliseconds here, so at each look.
-func (r *listenerRun) awaitExpired(sequence uint64) {
+// expire ends mail by moving the time past its life and deleting it from the front of the stream. A stream that ends it
+// by its real age would race with the test's setup on a full machine. TestAMessageDeletedAtTheFrontReadsAsAnExpiredOne
+// shows that the listener reads the same either way.
+func (r *listenerRun) expire(mail runMail) {
 	r.t.Helper()
-	testwait.Until(r.t, fmt.Sprintf("the message at %d to expire", sequence), func() (uint64, bool) {
-		if !r.stopped {
+	r.age(mail, agedMailLife)
+	first := r.front()
+	apart := (mail.last-first)/runCycles + 1
+	for sequence := first; sequence <= mail.last; sequence++ {
+		if !r.stopped && (sequence-first)%apart == 0 {
 			r.cycle()
 		}
-		first := r.front()
-		return first, first > sequence
-	})
+		err := testnats.AwaitReply(r.t, fmt.Sprintf("the delete of the message at %d", sequence), func(wait time.Duration) error {
+			return r.leader.DeleteMsg(bus.Stream, sequence, natsgo.MaxWait(wait))
+		})
+		if err != nil && r.front() <= sequence {
+			r.t.Fatalf("take the expired message at %d off the stream: %v", sequence, err)
+		}
+	}
+	r.host.mu.Lock()
+	defer r.host.mu.Unlock()
+	r.host.gone = mail.last
 }
 
-func (r *listenerRun) front() uint64 {
+func (r *listenerRun) front() (first uint64) {
 	r.t.Helper()
-	info, err := r.rig.harness.client.JS().StreamInfo(bus.Stream, testnats.MaxWait(r.t))
-	if err != nil {
+	if err := testnats.AwaitReply(r.t, "the read of the stream", func(wait time.Duration) error {
+		info, err := r.leader.StreamInfo(bus.Stream, natsgo.MaxWait(wait))
+		if err == nil {
+			first = info.State.FirstSeq
+		}
+		return err
+	}); err != nil {
 		r.t.Fatalf("read the stream: %v", err)
 	}
-	return info.State.FirstSeq
+	return first
 }
 
 func (r *listenerRun) cycle() {
 	r.t.Helper()
 	testwait.Until(r.t, "a cycle of the listener to end without an error", func() (error, bool) {
-		err := r.rig.walkAt(testwait.Context(r.t), time.Now().Add(r.later))
+		err := r.rig.walkAt(testwait.Context(r.t), r.rig.now())
 		return err, err == nil
 	})
 }
 
 func (r *listenerRun) passOver(mail runMail) {
 	r.t.Helper()
-	r.awaitAge(mail, r.maxAge/3*2)
+	r.age(mail, agedMailLife/3*2)
 	testwait.Until(r.t, fmt.Sprintf("the listener's walk to pass the messages through %d", mail.last), func() (uint64, bool) {
 		r.cycle()
 		through := r.rig.readPlace(r.t).Through
@@ -294,14 +305,23 @@ func (h *runHost) handed(sequence uint64) bool {
 	return handed
 }
 
+func (h *runHost) waiting() (count int) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for sequence := range h.frames {
+		if sequence > h.gone && !h.done[sequence] {
+			count++
+		}
+	}
+	return count
+}
+
 func (r *listenerRun) awaitHanded(sequence uint64) {
 	r.t.Helper()
-	testwait.Eventually(r.t, fmt.Sprintf("the message at %d to reach the session or to expire", sequence), func() bool {
-		return r.host.handed(sequence) || r.front() > sequence
+	testwait.Until(r.t, fmt.Sprintf("the message at %d to reach the session", sequence), func() (handed, done bool) {
+		handed = r.host.handed(sequence)
+		return handed, handed
 	})
-	if !r.host.handed(sequence) {
-		r.inTime(sequence, "until it reached the session")
-	}
 }
 
 func (r *listenerRun) requireNeverHanded(sequence uint64) {
@@ -333,16 +353,9 @@ func (r *listenerRun) reply(first, last uint64) {
 func (r *listenerRun) answer(first, last uint64) {
 	r.t.Helper()
 	r.reply(first, last)
-	streamID := r.rig.streamID(r.t)
-	testwait.Until(r.t, fmt.Sprintf("the listener to have the answers to the messages from %d through %d", first, last), func() (uint64, bool) {
-		answered := r.rig.relays.answeredExpiry(expirySession, streamID)
-		floor := r.rig.sessionConsumer(r.t, expirySession).AckFloor.Stream
-		for sequence := first; sequence <= last; sequence++ {
-			if sequence > floor && !answered(sequence) {
-				return sequence, false
-			}
-		}
-		return last, true
+	testwait.Until(r.t, fmt.Sprintf("the server to have the answers to the messages from %d through %d", first, last), func() (string, bool) {
+		waiting, pending := r.host.waiting(), r.rig.sessionConsumer(r.t, expirySession).NumAckPending
+		return fmt.Sprintf("it waits for %d, and the session owes %d", pending, waiting), pending == waiting && waiting == r.host.waiting()
 	})
 }
 
@@ -423,42 +436,20 @@ func (r *listenerRun) leave() {
 	r.starts++
 }
 
-// runCap is the time in which one test begins another try. A test may take a minute with all its tries.
-const runCap = 55 * time.Second
-
-// untilReached runs a case whose setup races with the end of its messages. A try that was too slow for its case is
-// skipped, since it says nothing of the listener, and the next one begins if a whole try, which takes so long, still fits.
-func untilReached(t *testing.T, takes time.Duration, try func(t *testing.T)) {
-	t.Helper()
-	for began, tries := time.Now(), 1; ; tries++ {
-		reached := true
-		t.Run(fmt.Sprintf("try %d", tries), func(t *testing.T) {
-			defer func() { reached = !t.Skipped() }()
-			try(t)
-		})
-		if reached {
-			return
-		}
-		if time.Since(began)+takes > runCap {
-			t.Fatalf("UNKNOWN: neither red nor green: the setup came too late in each try (%d), so the case was never reached", tries)
-		}
-	}
-}
-
 func TestASessionThatReadsItsOldMailSlowlyHearsOfNoLossAt16(t *testing.T) {
 	t.Parallel()
-	untilReached(t, 36*time.Second, func(t *testing.T) { requireSlowReaderHears(t, runEdgePlaces, 1) })
+	requireSlowReaderHears(t, runEdgePlaces, 1)
 }
 
 func TestASessionThatReadsItsOldMailSlowlyHearsOfNoLossAt1024(t *testing.T) {
 	t.Parallel()
-	untilReached(t, 36*time.Second, func(t *testing.T) { requireSlowReaderHears(t, runPlaces, 0) })
+	requireSlowReaderHears(t, runPlaces, 0)
 }
 
 func requireSlowReaderHears(t *testing.T, places, most int) {
 	t.Helper()
 	const half, step = 50, 10
-	r := newListenerRun(t, 24*time.Second, places)
+	r := newListenerRun(t, places)
 	slowly := func(mail runMail) {
 		for first := mail.first; first <= mail.last; first += step {
 			r.awaitHanded(first + step - 1)
@@ -468,17 +459,15 @@ func requireSlowReaderHears(t *testing.T, places, most int) {
 		}
 	}
 	first := r.store(half)
-	r.awaitAge(first, 8*time.Second)
+	r.age(first, 24*time.Hour)
 	second := r.store(half)
 	r.passOver(first)
 	r.attach()
 	slowly(first)
-	r.inTime(first.first, "when the session had answered it")
-	r.awaitExpired(first.last)
+	r.expire(first)
 	r.passOver(second)
 	slowly(second)
-	r.inTime(second.first, "when the session had answered it")
-	r.awaitExpired(second.last)
+	r.expire(second)
 	r.cycle()
 	r.register()
 	r.readOneMore()
@@ -493,51 +482,51 @@ func requireSlowReaderHears(t *testing.T, places, most int) {
 
 func TestAPossibleLossIsToldAtTheFirstRegistrationAfterAnHourAcrossTwoRestartsAt16(t *testing.T) {
 	t.Parallel()
-	untilReached(t, 30*time.Second, func(t *testing.T) { requirePossibleLossToldAfterItsHour(t, runEdgePlaces) })
+	requirePossibleLossToldAfterItsHour(t, runEdgePlaces)
 }
 
 func TestAPossibleLossIsToldAtTheFirstRegistrationAfterAnHourAcrossTwoRestartsAt1024(t *testing.T) {
 	t.Parallel()
-	untilReached(t, 30*time.Second, func(t *testing.T) { requirePossibleLossToldAfterItsHour(t, runPlaces) })
+	requirePossibleLossToldAfterItsHour(t, runPlaces)
 }
 
 func requirePossibleLossToldAfterItsHour(t *testing.T, places int) {
 	t.Helper()
 	const unread = 20
-	r := newListenerRun(t, 24*time.Second, places)
+	r := newListenerRun(t, places)
 	first := r.store(places + 1)
 	waits := first.last
-	r.awaitAge(first, 8*time.Second)
+	r.age(first, 23*time.Hour)
 	second := r.store(unread)
 	r.passOver(first)
-	r.fill(first.first, waits-1)
+	r.fill(waits - 1)
 	r.answer(first.first, waits-1)
 	r.cycle()
-	r.inTime(first.first, "when the session had answered it")
 	r.passOver(second)
-	r.awaitExpired(waits)
+	r.expire(first)
 	r.requireNeverHanded(waits)
+	gone := r.rig.now()
 	r.cycle()
 	r.register()
 	r.requireHeard("right after the possible loss was found", 0)
-	for _, r.later = range []time.Duration{20 * time.Minute, 40 * time.Minute} {
+	found := r.rig.now()
+	for _, later := range []time.Duration{20 * time.Minute, 40 * time.Minute} {
 		r.stop()
+		r.rig.setClock(gone.Add(later))
 		r.startAgain()
 		r.awaitHanded(second.first + uint64(min(places, unread)) - 1)
 		r.cycle()
 		r.register()
-		r.requireHeard(fmt.Sprintf("%s after the possible loss was found, with the listener started again", r.later), 0)
+		r.requireHeard(fmt.Sprintf("%s after the possible loss was found, with the listener started again", later), 0)
 	}
-	r.later = 59 * time.Minute
+	r.rig.setClock(gone.Add(59 * time.Minute))
 	r.cycle()
 	r.register()
 	r.requireHeard("59 minutes after the possible loss was found", 0)
-	r.later = 61 * time.Minute
-	r.rig.setClock(time.Now().Add(r.later))
+	r.rig.setClock(found.Add(61 * time.Minute))
 	if !r.register() {
 		t.Fatal("the first registration after the hour tells nothing of the possible loss")
 	}
-	r.inTime(second.first, "when the hour was over")
 	r.requireNames("at the first registration after the hour", first.first, waits)
 	r.register()
 	r.cycle()
@@ -547,49 +536,48 @@ func requirePossibleLossToldAfterItsHour(t *testing.T, places int) {
 
 type runBehind struct {
 	*listenerRun
-	handed, next, waits, last uint64
+	older, younger      runMail
+	handed, next, waits uint64
 }
 
 // newRunBehind gives a session more mail than it is handed at once. The message at handed expires first, and it has
 // reached the session. The one at waits expires later, by between, and it never does. The one at next is the next that
 // the session answers.
-func newRunBehind(t *testing.T, maxAge, between time.Duration, places int) runBehind {
+func newRunBehind(t *testing.T, between time.Duration, places int) runBehind {
 	t.Helper()
-	r := newListenerRun(t, maxAge, places)
-	first := r.store(places - 1)
-	r.awaitAge(first, between)
-	second := r.store(5)
-	r.awaitAge(first, maxAge/3*2)
-	r.fill(first.first, second.first)
-	r.answer(first.first+1, first.last)
-	r.passOver(first)
-	r.inTime(first.first, "when the listener's walk had passed it")
-	r.passOver(second)
-	r.inTime(second.first, "when the listener's walk had passed it")
+	r := newListenerRun(t, places)
+	older := r.store(places - 1)
+	r.age(older, between)
+	younger := r.store(5)
+	r.age(older, agedMailLife/3*2)
+	r.fill(younger.first)
+	r.answer(older.first+1, older.last)
+	r.passOver(older)
+	r.passOver(younger)
 	r.requireHeard("before a message expired", 0)
-	return runBehind{listenerRun: r, handed: first.first, next: second.first, waits: second.first + 1, last: second.last}
+	return runBehind{listenerRun: r, older: older, younger: younger, handed: older.first, next: younger.first, waits: younger.first + 1}
 }
 
 func TestALossOfHandedOutMailAndOneOfWaitingMailAreEachToldAt16(t *testing.T) {
 	t.Parallel()
-	untilReached(t, 35*time.Second, func(t *testing.T) { requireHandedAndWaitingLossTold(t, runEdgePlaces) })
+	requireHandedAndWaitingLossTold(t, runEdgePlaces)
 }
 
 func TestALossOfHandedOutMailAndOneOfWaitingMailAreEachToldAt1024(t *testing.T) {
 	t.Parallel()
-	untilReached(t, 35*time.Second, func(t *testing.T) { requireHandedAndWaitingLossTold(t, runPlaces) })
+	requireHandedAndWaitingLossTold(t, runPlaces)
 }
 
 func requireHandedAndWaitingLossTold(t *testing.T, places int) {
 	t.Helper()
-	r := newRunBehind(t, 24*time.Second, 7*time.Second, places)
-	r.awaitExpired(r.next - 1)
+	r := newRunBehind(t, 21*time.Hour, places)
+	r.expire(r.older)
 	r.cycle()
 	r.hear("after the message that was handed out expired", 1)
 	r.requireNames("after the message that was handed out expired", r.handed, r.handed)
 	r.register()
 	r.answer(r.next, r.next)
-	r.awaitExpired(r.last)
+	r.expire(r.younger)
 	r.requireNeverHanded(r.waits)
 	r.cycle()
 	r.releasePulls()
@@ -601,18 +589,19 @@ func requireHandedAndWaitingLossTold(t *testing.T, places int) {
 
 func TestASessionThatStoppedBeforeItWasToldHearsOfItsLossesAtItsReturnAt16(t *testing.T) {
 	t.Parallel()
-	untilReached(t, 17*time.Second, func(t *testing.T) { requireLossesToldAtTheReturn(t, runEdgePlaces) })
+	requireLossesToldAtTheReturn(t, runEdgePlaces)
 }
 
 func TestASessionThatStoppedBeforeItWasToldHearsOfItsLossesAtItsReturnAt1024(t *testing.T) {
 	t.Parallel()
-	untilReached(t, 17*time.Second, func(t *testing.T) { requireLossesToldAtTheReturn(t, runPlaces) })
+	requireLossesToldAtTheReturn(t, runPlaces)
 }
 
 func requireLossesToldAtTheReturn(t *testing.T, places int) {
 	t.Helper()
-	r := newRunBehind(t, 12*time.Second, time.Second, places)
-	r.awaitExpired(r.last)
+	r := newRunBehind(t, 6*time.Hour, places)
+	r.expire(r.older)
+	r.expire(r.younger)
 	r.requireNeverHanded(r.waits)
 	r.cycle()
 	r.requireHeard("before the session stops", 0)
@@ -622,131 +611,116 @@ func requireLossesToldAtTheReturn(t *testing.T, places int) {
 	r.requireNoMore("after the notice", 1)
 }
 
-// newQuietRun tells a session of a loss. The session then takes nothing for three hours, in which 20 messages expire.
+// newQuietRun tells a session of a loss. The session then takes nothing for five hours, in which 20 messages expire.
 // The message at next is still stored.
 func newQuietRun(t *testing.T) (r *listenerRun, next uint64) {
 	t.Helper()
-	const maxAge = 12 * time.Second
-	r = newListenerRun(t, maxAge, runPlaces)
+	r = newListenerRun(t, runPlaces)
 	lost := r.store(1)
-	r.awaitAge(lost, 500*time.Millisecond)
+	r.age(lost, 3*time.Hour)
 	hours := make([]runMail, 0, 3)
 	for _, count := range []int{7, 7, 6} {
 		mail := r.store(count)
-		r.awaitAge(mail, maxAge/72)
+		r.age(mail, time.Hour)
 		hours = append(hours, mail)
 	}
-	r.awaitAge(lost, 4*time.Second)
+	r.age(lost, 24*time.Hour)
 	waiting := r.store(1)
 	r.passOver(lost)
 	r.attach()
 	r.awaitHanded(waiting.last)
 	r.passOver(hours[2])
-	r.awaitExpired(lost.last)
+	r.expire(lost)
 	r.cycle()
 	r.hear("after the first loss", 1)
 	r.requireNames("after the first loss", lost.first, lost.last)
-	r.inTime(hours[1].first, "when the session heard the first notice")
 	for i, mail := range hours {
-		r.awaitExpired(mail.last)
+		r.expire(mail)
 		r.cycle()
 		r.register()
-		r.requireHeard(fmt.Sprintf("hour %d after the notice, with nothing taken", i+1), 1)
+		r.requireHeard(fmt.Sprintf("%d hours after the notice, with nothing taken", i+3), 1)
 	}
 	return r, waiting.first
 }
 
 func TestLossesWhileASessionTakesNothingAreToldTogetherAfterItsNextMessage(t *testing.T) {
 	t.Parallel()
-	untilReached(t, 17*time.Second, func(t *testing.T) {
-		r, next := newQuietRun(t)
-		r.answer(next, next)
-		r.cycle()
-		r.hear("after the session took a message", 2)
-		r.requireNoMore("after the second notice", 2)
-	})
+	r, next := newQuietRun(t)
+	r.answer(next, next)
+	r.cycle()
+	r.hear("after the session took a message", 2)
+	r.requireNoMore("after the second notice", 2)
 }
 
 func TestLossesWhileASessionTakesNothingAreToldTogetherAtItsReturn(t *testing.T) {
 	t.Parallel()
-	untilReached(t, 17*time.Second, func(t *testing.T) {
-		r, _ := newQuietRun(t)
-		r.leave()
-		r.hear("at the session's return", 2)
-		r.requireNoMore("after the second notice", 2)
-	})
+	r, _ := newQuietRun(t)
+	r.leave()
+	r.hear("at the session's return", 2)
+	r.requireNoMore("after the second notice", 2)
 }
 
 func TestALossOfAHandedOutMessageIsToldByTheNextListener(t *testing.T) {
 	t.Parallel()
-	untilReached(t, 16*time.Second, func(t *testing.T) {
-		r := newListenerRun(t, 12*time.Second, runPlaces)
-		lost := r.store(1)
-		r.passOver(lost)
-		r.attach()
-		r.awaitHanded(lost.first)
-		r.stop()
-		r.awaitExpired(lost.last)
-		r.startAgain()
-		r.readOneMore()
-		r.hear("after the next listener started", 1)
-		r.requireNames("after the next listener started", lost.first, lost.last)
-		r.requireNoMore("after the notice", 1)
-	})
+	r := newListenerRun(t, runPlaces)
+	lost := r.store(1)
+	r.passOver(lost)
+	r.attach()
+	r.awaitHanded(lost.first)
+	r.stop()
+	r.expire(lost)
+	r.startAgain()
+	r.readOneMore()
+	r.hear("after the next listener started", 1)
+	r.requireNames("after the next listener started", lost.first, lost.last)
+	r.requireNoMore("after the notice", 1)
 }
 
 func TestALossAfterANoticeWhoseEndWasNotSavedIsTold(t *testing.T) {
 	t.Parallel()
-	untilReached(t, 28*time.Second, func(t *testing.T) {
-		r := newListenerRun(t, 18*time.Second, runPlaces)
-		first := r.store(1)
-		r.awaitAge(first, 5*time.Second)
-		next := r.store(1)
-		r.awaitAge(next, time.Second)
-		lost := r.store(1)
-		r.passOver(first)
-		r.attach()
-		r.awaitHanded(lost.last)
-		r.awaitExpired(first.last)
-		r.passOver(lost)
-		r.hear("after the first loss", 1)
-		r.register()
-		r.failing.Store(true)
-		r.reply(next.first, next.last)
-		testwait.Eventually(t, "the save of the session's next answer to fail", func() bool { return r.failed.Load() > 0 })
-		r.stop()
-		r.failing.Store(false)
-		r.startAgain()
-		r.awaitHanded(lost.last)
-		r.inTime(next.first, "when the next listener had started")
-		r.awaitExpired(lost.last)
-		r.cycle()
-		r.readOneMore()
-		r.hear("after the session took its next message", 2)
-		r.requireNames("after the session took its next message", lost.first, lost.last)
-		r.requireNoMore("after the second notice", 2)
-	})
+	r := newListenerRun(t, runPlaces)
+	first := r.store(1)
+	r.age(first, 20*time.Hour)
+	next := r.store(1)
+	r.age(next, 4*time.Hour)
+	lost := r.store(1)
+	r.passOver(first)
+	r.attach()
+	r.awaitHanded(lost.last)
+	r.expire(first)
+	r.passOver(lost)
+	r.hear("after the first loss", 1)
+	r.register()
+	r.failing.Store(true)
+	r.reply(next.first, next.last)
+	testwait.Eventually(t, "the save of the session's next answer to fail", func() bool { return r.failed.Load() > 0 })
+	r.stop()
+	r.failing.Store(false)
+	r.startAgain()
+	r.awaitHanded(lost.last)
+	r.expire(next)
+	r.expire(lost)
+	r.cycle()
+	r.readOneMore()
+	r.hear("after the session took its next message", 2)
+	r.requireNames("after the session took its next message", lost.first, lost.last)
+	r.requireNoMore("after the second notice", 2)
 }
 
 func TestMailReadShortlyBeforeItExpiresIsNoLoss(t *testing.T) {
 	t.Parallel()
-	untilReached(t, 28*time.Second, func(t *testing.T) {
-		const maxAge = 24 * time.Second
-		r := newListenerRun(t, maxAge, runPlaces)
-		r.leave()
-		mail := r.store(5)
-		r.passOver(mail)
-		r.attach()
-		r.register()
-		r.awaitHanded(mail.last)
-		r.answer(mail.first, mail.last)
-		r.cycle()
-		if left := maxAge - time.Since(mail.at); left <= session.ExpiryFrontMargin {
-			t.Skipf("the setup came too late: the messages had %s left when the session had answered them, want more than %s", left, session.ExpiryFrontMargin)
-		}
-		r.awaitExpired(mail.last)
-		r.cycle()
-		r.register()
-		r.requireNoMore("after the messages that the session read expired", 0)
-	})
+	r := newListenerRun(t, runPlaces)
+	r.leave()
+	mail := r.store(5)
+	r.passOver(mail)
+	r.age(mail, agedMailLife-session.ExpiryFrontMargin-10*time.Minute)
+	r.attach()
+	r.register()
+	r.awaitHanded(mail.last)
+	r.answer(mail.first, mail.last)
+	r.cycle()
+	r.expire(mail)
+	r.cycle()
+	r.register()
+	r.requireNoMore("after the messages that the session read expired", 0)
 }

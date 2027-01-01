@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 const actorPilotSetting = "BROKER_ACTOR_PILOT"
@@ -39,7 +40,10 @@ func loadConfigWithPilot(getenv func(string) string, bindings func() (ServiceBin
 			return Config{}, fmt.Errorf("%s requires valid subject, actor UID, owner and session identifiers", setting)
 		}
 	}
-	if err := exchange.CheckGrant(setting, pilot.Person, pilot.Project, exchange.JobProjects{}, pilot.Session, false); err != nil {
+	if !native.ValidContextOwner(pilot.Owner) {
+		return Config{}, fmt.Errorf("%s requires an owner of 1 to %d lower-case letters, digits and -, since the hub refuses each login of an actor on the path native under another one", setting, native.ContextOwnerMaxBytes)
+	}
+	if err := exchange.CheckGrant(setting, pilot.Person, pilot.Project, exchange.JobProjects{}, exchange.FixedSessions(pilot.Session), false); err != nil {
 		return Config{}, err
 	}
 	if _, listed := c.ServicesByAccount[pilot.Account]; listed {

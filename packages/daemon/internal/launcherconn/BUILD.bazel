@@ -1,0 +1,41 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "launcherconn",
+    srcs = [
+        "agentorders.go",
+        "agentruns.go",
+        "agents.go",
+        "launchers.go",
+    ],
+    importpath = "github.com/sjawhar/legion/daemon/internal/launcherconn",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = [
+        "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/runtime",
+        "//packages/daemon/internal/shimwire",
+    ],
+)
+
+go_test(
+    name = "launcherconn_test",
+    size = "small",
+    timeout = "short",
+    srcs = [
+        "agentorders_test.go",
+        "agentrecord_test.go",
+        "agentruns_test.go",
+        "agents_test.go",
+        "launchers_test.go",
+        "staterefusal_test.go",
+    ],
+    embed = [":launcherconn"],
+    tags = ["x86_64"],
+    deps = [
+        "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/runtime",
+        "//packages/daemon/internal/shimwire",
+        "//packages/daemon/internal/testlog",
+        "//packages/daemon/internal/testwait",
+    ],
+)

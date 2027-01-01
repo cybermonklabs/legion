@@ -1,0 +1,16 @@
+# nats-catchup-noted-time-goes-back: a presence whose write ends after that of a later one sets the noted time back to its own.
+# package: ./internal/catchup/
+# must fail: TestARecordThatNeedsHeartbeatsRestsOnAPresenceStoredInTheLast55Seconds/one_54_s_ago_and_one_56_s_ago_that_ends_last
+--- a/packages/envoy/internal/catchup/heartbeat.go
++++ b/packages/envoy/internal/catchup/heartbeat.go
+@@ -121,9 +121,7 @@
+ 	}
+ 	s.mu.Lock()
+ 	defer s.mu.Unlock()
+-	if elapsed(s.presenceStoredAt, asked) > 0 {
+-		s.presenceStoredAt = asked
+-	}
++	s.presenceStoredAt = asked
+ 	return nil
+ }
+ 

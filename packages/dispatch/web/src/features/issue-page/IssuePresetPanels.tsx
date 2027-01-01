@@ -1,4 +1,4 @@
-import { type ReactNode, useCallback, useState } from "react";
+import { type ComponentProps, type ReactNode, useCallback, useState } from "react";
 import { useNavigate } from "react-router-dom";
 
 import type { Artifact, IssueDetails } from "../../api/types";
@@ -10,7 +10,7 @@ import type { OnEditing, RowEditorHandlers } from "./useNodeEditing";
 
 export function useOutlineEditing(issue: IssueDetails): {
   readonly onEditing: OnEditing;
-  readonly panels: ReactNode;
+  readonly panels: ComponentProps<typeof IssuePresetPanels>;
 } {
   const navigate = useNavigate();
   const toolbarSink = useToolbarSink();
@@ -28,25 +28,22 @@ export function useOutlineEditing(issue: IssueDetails): {
       : issue.artifacts?.find((artifact) => artifact.id === editing.artifactId);
   return {
     onEditing,
-    panels: (
-      <IssuePresetPanels
-        editedDocument={edited}
-        handlers={editing?.handlers}
-        isClosed={issue.closed_at !== null}
-        issueKey={issue.key}
-        onToolbarSink={toolbarSink}
-        onVersionChange={(artifact, version) =>
-          navigate(
-            buildIssuePath({
-              key: issue.key,
-              kind: "artifact",
-              slug: artifact.slug,
-              ...(version === null ? {} : { version }),
-            })
-          )
-        }
-      />
-    ),
+    panels: {
+      editedDocument: edited,
+      handlers: editing?.handlers,
+      isClosed: issue.closed_at !== null,
+      issueKey: issue.key,
+      onToolbarSink: toolbarSink,
+      onVersionChange: (artifact, version) =>
+        navigate(
+          buildIssuePath({
+            key: issue.key,
+            kind: "artifact",
+            slug: artifact.slug,
+            ...(version === null ? {} : { version }),
+          })
+        ),
+    },
   };
 }
 

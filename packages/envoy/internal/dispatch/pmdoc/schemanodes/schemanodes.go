@@ -53,8 +53,8 @@ type AttributeAttributes struct {
 
 func (AttributeAttributes) HasSupertag(name string) bool { return name == KindAttribute }
 
-func Read(ctx context.Context, db Beginner) (pmdoc.BlockSchema, error) {
-	tx, err := db.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+func Read(ctx context.Context, db store.Snapshots) (pmdoc.BlockSchema, error) {
+	tx, err := db.Snapshot(ctx)
 	if err != nil {
 		return pmdoc.BlockSchema{}, fmt.Errorf("begin the block schema read: %w", err)
 	}
@@ -92,20 +92,12 @@ func schemaReadOptions(version int) []graphstore.AttributeReadOption {
 	return nil
 }
 
-type Beginner interface {
-	BeginTx(context.Context, pgx.TxOptions) (pgx.Tx, error)
-}
-
-var afterAttributeNodesRead func()
-
 func read(ctx context.Context, q store.Queryer, version int, options []graphstore.AttributeReadOption) (pmdoc.BlockSchema, error) {
 	attributes, err := readAttributeNodes(ctx, q, options)
 	if err != nil {
 		return pmdoc.BlockSchema{}, err
 	}
-	if afterAttributeNodesRead != nil {
-		afterAttributeNodesRead()
-	}
+	afterAttributeNodesReadForTest()
 	supertags, err := graphstore.NodesOfKind[SupertagAttributes](ctx, q, KindSupertag, options...)
 	if err != nil {
 		return pmdoc.BlockSchema{}, err

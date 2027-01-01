@@ -98,13 +98,13 @@ func TestAHolderWhoseLaunchTheRuntimeRefusesIsWorkingWhileItsStartWaitsToRetry(t
 		var w window
 		err := pool.QueryRow(context.Background(), `select o.id, o.attempts, o.created_at
 			from claims c join outbox o on o.id = c.last_start_row
-			where c.issue = $1 and c.role = 'architect' and c.state = 'failed' and o.lease_token = ''`, key).
+			where c.issue = $1 and c.role = 'architect' and c.state = 'launching' and c.launch_failures > 0 and o.lease_token = ''`, key).
 			Scan(&w.row, &w.attempts, &w.queued)
 		return w, err == nil
 	}
 	var state api.State
 	var start window
-	testwait.Eventually(t, key+"'s architect failed, with its start row waiting in the outbox to retry", func() bool {
+	testwait.Eventually(t, key+"'s architect refused, with its start row waiting in the outbox to retry", func() bool {
 		before, ok := waiting()
 		if !ok {
 			return false
@@ -114,7 +114,7 @@ func TestAHolderWhoseLaunchTheRuntimeRefusesIsWorkingWhileItsStartWaitsToRetry(t
 		start = before
 		return ok && after == before
 	})
-	r.note("%s's architect stands failed; its start row %d (queued %s, %d attempts) waits in the outbox to retry",
+	r.note("%s's architect stands refused; its start row %d (queued %s, %d attempts) waits in the outbox to retry",
 		key, start.row, start.queued.UTC().Format(time.RFC3339Nano), start.attempts)
 	slot := state.Issues[key].Slot
 	if slot == nil {

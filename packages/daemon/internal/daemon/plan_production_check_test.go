@@ -109,9 +109,9 @@ func (r *ownerStepsRig) reportLook(c *stepClaimant, opened time.Time, lookID str
 	testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "the report to end "+r.key+"'s production check", func() bool {
 		return !readProductionCheck(t, r.st.Pool(), r.records, r.key).Open()
 	})
-	testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "the read after the check's close to close "+r.key, func() bool {
-		return string(r.d.state().Issues[r.key].Phase) == string(phase.Done)
-	})
+	testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "the read after the check's close to close "+r.key, r.d.stateMeets(func(s api.State) bool {
+		return string(s.Issues[r.key].Phase) == string(phase.Done)
+	}))
 }
 
 const productionOutboxSweep = 100 * time.Millisecond
@@ -242,7 +242,7 @@ func (g *productionEventGate) proxy(t *testing.T, r *ownerStepsRig, watched *wat
 	proxy := httputil.NewSingleHostReverseProxy(target)
 	eventRead := func(request *http.Request) bool {
 		key, ok := watched.load()
-		return ok && request.Method == http.MethodGet && request.URL.Path == "/api/v1/issues/"+key+"/events" &&
+		return ok && request.Method == http.MethodGet && request.URL.Path == "/api/v2/issues/"+key+"/events" &&
 			request.URL.Query().Get("ids") != ""
 	}
 	director := proxy.Director
@@ -262,11 +262,13 @@ func (g *productionEventGate) proxy(t *testing.T, r *ownerStepsRig, watched *wat
 			return err
 		}
 		response.Body = io.NopCloser(bytes.NewReader(body))
-		var events []doneByChecksEvent
-		if err := json.Unmarshal(body, &events); err != nil {
+		var page struct {
+			Items []doneByChecksEvent `json:"items"`
+		}
+		if err := json.Unmarshal(body, &page); err != nil {
 			return err
 		}
-		for _, event := range events {
+		for _, event := range page.Items {
 			if g.blocks(event) {
 				return fmt.Errorf("the proof defers read-back of stored Dispatch event %d", event.ID)
 			}

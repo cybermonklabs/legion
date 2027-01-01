@@ -10,7 +10,7 @@ import (
 
 // The window gives way past GitHubReadBound before any rule that holds a head is read, the queue
 // cap's among them: with the queue at its cap, a ready pull request that waited for a place gets
-// the give-way success in the read gap, and no head waits for the cap there, whether the queue's
+// action_required in the read gap, and no head waits for the cap there, whether the queue's
 // own read is fresh or not. The queued pull requests stay queued. When the reads come back, every
 // head is judged again: the ready pull request waits for the cap while the queue is at it, takes
 // the one free place a larger cap leaves, and no queued entry leaves.
@@ -37,10 +37,7 @@ func TestWindowGivesWayUnderAQueueCap(t *testing.T) {
 	}
 	requireGaveWay := func(t *testing.T, verdicts []mergewindow.HeadVerdict) {
 		t.Helper()
-		head, v := verdictOf(t, verdicts, 10)
-		if head.Conclusion != "success" || head.Title != gaveWayPrefix+why || v.Kind != mergewindow.GivesWay {
-			t.Fatalf("#10 = kind %d, head %s %q; want the give-way success %q", v.Kind, head.Conclusion, head.Title, gaveWayPrefix+why)
-		}
+		requireGiveWayVerdict(t, verdicts, 10, why)
 		for _, h := range verdicts {
 			for _, v := range h.PullRequests {
 				if v.Kind == mergewindow.WaitsForCap || v.Kind == mergewindow.WaitsForLayer {

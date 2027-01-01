@@ -183,7 +183,8 @@ type shim struct {
 	terminating bool
 	childExited chan struct{}
 	thumbprint  string
-	renewing    bool
+	enrollment  string
+	endRenewal  context.CancelFunc
 
 	renewers sync.WaitGroup
 
@@ -630,6 +631,10 @@ func (s *shim) harnessFrame(frame shimwire.Frame, lines [][]byte, raw []byte, si
 				s.terminate("session evidence write failed")
 				return
 			}
+		}
+		if f.Continues() {
+			s.log.Print("[worker-shim] the agent goes on after this agent_end, so it ends no turn")
+			return
 		}
 	case shimwire.Response:
 		if strings.HasPrefix(f.ID, ownPrefix) {

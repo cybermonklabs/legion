@@ -554,7 +554,7 @@ func (c SessionMailCopy) content(o *markObject) []byte {
 func (r *recordReader) sessionPage() SessionMailPage {
 	p := SessionMailPage{LogID: r.storeID("log_id")}
 	p.Through = r.sessionPlaces("through", p.LogID)
-	r.atMost(SessionMailPageMaxMailboxes, "mailboxes", len(p.Through))
+	r.atMost(SessionMaxMailboxes, "mailboxes", len(p.Through))
 	if r.has("more_mailboxes") {
 		p.MoreMailboxes = r.integerWithin("more_mailboxes", 1, JSONSequenceMax)
 	}
