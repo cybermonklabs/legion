@@ -13,7 +13,7 @@ import { Dialog, DialogPopup } from "@legion/design/ui";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { type ReactNode, useRef, useState } from "react";
+import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 import { Link, MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 
 import { disarm } from "../../__tests__/armed-press";
@@ -195,11 +195,15 @@ let browserBack = () => {};
 let browserForward = () => {};
 
 function Shell({ login }: { login: string }): ReactNode {
-  shellDraws += 1;
+  useLayoutEffect(() => {
+    shellDraws += 1;
+  });
   const workspace = useAgentWorkspace(login, false);
   const navigate = useNavigate();
-  browserBack = () => navigate(-1);
-  browserForward = () => navigate(1);
+  useLayoutEffect(() => {
+    browserBack = () => navigate(-1);
+    browserForward = () => navigate(1);
+  }, [navigate]);
   const { pathname, search } = useLocation();
   return (
     <AgentWorkspaceNavigation.Provider value={workspace.navigation}>
