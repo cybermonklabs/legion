@@ -96,7 +96,8 @@ var goSteps = []string{"GoCompilePkg", "GoCompilePkgExternal", "GoLink", "GoTest
 // named are the arguments of Go's steps whose value is the name of a file, of a package or of a test: the source says the same. Every other
 // argument says how the step works.
 var named = []string{"-src", "-arc", "-embedsrc", "-embedroot", "-embedlookupdir", "-importpath", "-importmap", "-p", "-o", "-x", "-out", "-output", "-main", "-import", "-pkgname",
-	"-recompile_internal_deps", "-facts", "-linkobj", "-lo", "-nogo", "-testfilter"}
+	"-recompile_internal_deps", "-facts", "-linkobj", "-lo", "-nogo", "-testfilter", "-imports", "-package_metadata", "-main_package_path", "-main_imports",
+	"-main_module_metadata"}
 
 // Bazel numbers the rules of one kind, so a rule that somebody adds gives those after it another number.
 var counted = regexp.MustCompile(`\+_repo_rules\d*\+`)
