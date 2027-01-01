@@ -11,6 +11,11 @@ A row of the Dispatch browser suite (`packages/dispatch/e2e`) follows these rule
 - A helper whose next step depends on what the page shows reads it with `settledState`
   (`e2e/settled.ts`), never with a one-instant read such as `isVisible()` or `count()`.
 
+- A row that judges how far something moves from one frame to the next calls `startFrameClock(page)` (`e2e/frame-clock.ts`) before it reads frames, and waits with `waitFrames`.
+  The clock moves each CSS transition on by one frame of 60 Hz for each frame that the page draws.
+  On a slow machine an ease then takes longer, but its steps keep their size, and a jump still shows whole.
+  The clock leaves timers, requests, CSS animations and `element.animate` on real time.
+
 - An assertion fails with the change reverted, and what decides its scope, such as the seeding
   or a selector, is asserted too and seen failing once: a selector that cannot fail is no guard.
 
