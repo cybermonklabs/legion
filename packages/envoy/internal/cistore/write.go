@@ -96,11 +96,11 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 			}
 			return st, nil
 		}
-		st, err := s.storedState(key, entry, rev, stored)
+		st, before, err := s.storedState(key, entry, rev, stored)
 		if err != nil {
 			return err
 		}
-		before, overflowed := s.evidenceOf(st), st.Overflowed
+		overflowed := st.Overflowed
 		if !b.apply(&st, true, rev != 0) {
 			return nil
 		}
@@ -139,6 +139,7 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 				return err
 			}
 		}
+		kept := s.written.keep(key, buf, written, s.verdictApp)
 		s.beforeSwap(key)
 		sent := ctx.Err() == nil
 		var revision uint64
@@ -153,11 +154,7 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 		switch {
 		case err == nil:
 			s.openGap(key, s.clock.Now().Sub(began))
-			if written != nil {
-				s.written.wrote(key, revision, buf, *written, s.verdictApp)
-			} else {
-				s.written.forget(key)
-			}
+			s.written.landed(key, kept, revision)
 			b.written = true
 			bounded.warn(s.logger, identity)
 			return bounded.refused
@@ -177,19 +174,26 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 }
 
 // storedState is the record the write read, entry at revision rev, as stored decodes it. Where the
-// store's own last write of key put entry (writtenRecords), it is the state that write encoded.
-func (s *Store) storedState(key string, entry nats.KeyValueEntry, rev uint64, stored func() (State, error)) (State, error) {
-	if rev == 0 {
-		return stored()
+// store's own last write of key put entry (writtenRecords), it is the state that write encoded. The
+// evidence is that state's.
+func (s *Store) storedState(key string, entry nats.KeyValueEntry, rev uint64, stored func() (State, error)) (State, recordEvidence, error) {
+	if rev != 0 {
+		if st, evidence, held := s.written.take(key, rev, entry.Value()); held {
+			if checkWritten != nil {
+				checkWritten(key, st, func() (any, error) { return stored() })
+				checkWritten(key, evidence, func() (any, error) {
+					decoded, err := stored()
+					return s.evidenceOf(decoded), err
+				})
+			}
+			return st, evidence, nil
+		}
 	}
-	st, held := s.written.take(key, rev, entry.Value())
-	if !held {
-		return stored()
+	st, err := stored()
+	if err != nil {
+		return State{}, recordEvidence{}, err
 	}
-	if checkWritten != nil {
-		checkWritten(key, st, func() (any, error) { return stored() })
-	}
-	return st, nil
+	return st, s.evidenceOf(st), nil
 }
 
 func (s *Store) reconnected(ctx context.Context, deadline time.Time, lost error) bool {
@@ -229,11 +233,14 @@ type recordEvidence struct {
 }
 
 func (s *Store) evidenceOf(st State) recordEvidence {
-	view := projectRuns(st)
-	snapshot := st.snapshotOf(view)
+	return s.evidenceFrom(st, readRuns(st, s.verdictApp))
+}
+
+func (s *Store) evidenceFrom(st State, read runsRead) recordEvidence {
+	view := read.view
 	evidence := recordEvidence{
-		generation: st.Generation, hash: hex.EncodeToString(snapshot[:]),
-		proven: len(membershipGaps(st, observedRuns(st, view.runs), s.verdictApp)) == 0, window: s.mergeWindowResult(view.runs),
+		generation: st.Generation, hash: hex.EncodeToString(read.snapshot[:]),
+		proven: len(read.gaps) == 0, window: s.mergeWindowResult(view.runs),
 	}
 	if st.holdsEveryRun() {
 		evidence.replaced = s.unmerged(st, view.superseded)
@@ -281,13 +288,21 @@ func (s *Store) replacementsMoved(st State, before, after []checkRunID) bool {
 	return len(missing(after, before)) > 0 || len(s.unmerged(st, missing(before, after))) > 0
 }
 
-func (s *Store) sealChanged(key string, st *State, existing bool, before recordEvidence) ([]byte, *State, error) {
-	moved := s.rearmChangedReport(st, before)
-	return sealRecord(key, st, existing && moved, before.generation)
+func (s *Store) sealChanged(key string, st *State, existing bool, before recordEvidence) ([]byte, *sealedState, error) {
+	moved, read, after := s.rearmChangedReport(st, before)
+	buf, sealed, err := sealRecord(key, st, existing && moved, before.generation)
+	if err != nil || sealed == nil {
+		return buf, nil, err
+	}
+	after.generation = sealed.Generation
+	return buf, &sealedState{State: *sealed, evidence: after, read: read}, nil
 }
 
-func (s *Store) rearmChangedReport(st *State, before recordEvidence) (moved bool) {
-	after := s.evidenceOf(*st)
+// rearmChangedReport also answers what it read of st and the evidence. Both still hold for the state it
+// leaves, except for the evidence's generation: it changes only fields that neither reads.
+func (s *Store) rearmChangedReport(st *State, before recordEvidence) (moved bool, read runsRead, after recordEvidence) {
+	read = readRuns(*st, s.verdictApp)
+	after = s.evidenceFrom(*st, read)
 	moved = after.hash != before.hash
 	if after.window != before.window {
 		st.RefusedHash = ""
@@ -297,7 +312,7 @@ func (s *Store) rearmChangedReport(st *State, before recordEvidence) (moved bool
 		}
 	}
 	if !moved && after.proven == before.proven && after.observed == before.observed && !s.replacementsMoved(*st, before.replaced, after.replaced) {
-		return false
+		return false, read, after
 	}
 	st.RefusedHash = ""
 	rearm(st)
@@ -305,7 +320,7 @@ func (s *Store) rearmChangedReport(st *State, before recordEvidence) (moved bool
 		st.unverify()
 	}
 	st.LastEventAt = s.clock.Now().UnixMilli()
-	return moved
+	return moved, read, after
 }
 
 type evidenceRefusal struct {
@@ -316,7 +331,7 @@ type evidenceRefusal struct {
 
 type boundWrite struct {
 	buf              []byte
-	state            *State // the state buf encodes, where the path that sealed buf reports it
+	state            *sealedState // the state buf encodes, where the path that sealed buf reports it
 	refused          error
 	evidenceRefusals []evidenceRefusal
 	refusedStatuses  []string

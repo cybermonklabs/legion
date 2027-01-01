@@ -3,6 +3,7 @@
 package cistore
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -1182,4 +1183,36 @@ func TestAStoreLeavesOtherWritersATurnAfterAWonWrite(t *testing.T) {
 		}
 		r.wantChecks("check-0", "from-the-second-store", "seed")
 	})
+}
+
+func TestTheRowOfAWriteIsKeptBeforeTheWriteIsSent(t *testing.T) {
+	t.Parallel()
+	conn, cleanup := connectNATS(t)
+	defer cleanup()
+	s, _ := wrapStore(t, conn, 0)
+	h := failureHead
+	sending, kept := "", 0
+	s.casHook = func(key string) {
+		s.written.mu.Lock()
+		record := s.written.keys[key]
+		s.written.mu.Unlock()
+		if record == nil || !bytes.Contains(record.buf, []byte(sending)) {
+			return
+		}
+		if row, held := s.written.rowOf(key, 77, record.buf); held && row.Revision == 77 && row.SHA == h.sha {
+			kept++
+		}
+		if _, _, held := s.written.take(key, 77, record.buf); held {
+			t.Error("a write that is not answered yet gives its state to another write")
+		}
+	}
+	for i := range 3 {
+		sending = fmt.Sprintf("check-%d", i)
+		if err := record(s, h.check(sending, uint64(500+i), "completed", "success", "2026-09-24T01:00:00Z")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if kept != 3 {
+		t.Fatalf("%d of 3 writes had kept their row when they were sent, so the store's copy decodes the others", kept)
+	}
 }

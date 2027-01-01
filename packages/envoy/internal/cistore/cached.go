@@ -35,11 +35,26 @@ type cachedRecord struct {
 	snapshot         [sha256.Size]byte
 }
 
-func cachedOf(st State, revision uint64, verdictApp string) cachedRecord {
+// runsRead is what a record's row and its evidence both read of its runs.
+type runsRead struct {
+	view     runView
+	runs     []projectedRun
+	gaps     []suiteGap
+	snapshot [sha256.Size]byte
+}
+
+func readRuns(st State, verdictApp string) runsRead {
 	view := projectRuns(st)
-	snapshot := st.snapshotOf(view)
 	runs := observedRuns(st, view.runs)
-	gaps := membershipGaps(st, runs, verdictApp)
+	return runsRead{view: view, runs: runs, gaps: membershipGaps(st, runs, verdictApp), snapshot: st.snapshotOf(view)}
+}
+
+func cachedOf(st State, revision uint64, verdictApp string) cachedRecord {
+	return rowFrom(st, readRuns(st, verdictApp), revision, verdictApp)
+}
+
+func rowFrom(st State, read runsRead, revision uint64, verdictApp string) cachedRecord {
+	runs, gaps, snapshot := read.runs, read.gaps, read.snapshot
 	ready := readyWithRuns(st, runs)
 	refused := st.RefusedHash != "" && st.RefusedHash == hex.EncodeToString(snapshot[:])
 	return cachedRecord{
