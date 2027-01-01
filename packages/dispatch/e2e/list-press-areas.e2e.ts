@@ -346,6 +346,7 @@ for (const width of WIDTHS) {
         const mark = await triangle.boundingBox();
         expect(mark?.x, "the triangle stands at the start of the heading").toBe(line?.x);
       }
+      expect(0, "a picture of Details").toBe(1);
     } finally {
       await context.close();
     }

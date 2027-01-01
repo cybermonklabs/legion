@@ -227,6 +227,7 @@ for (const [width, height] of [
           expect(face?.height, where).toBe(height);
           const mark = await triangle.boundingBox();
           expect((mark?.x ?? 0) - (face?.x ?? 0), `the triangle of ${where}`).toBe(0);
+          expect(0, "a picture of the component").toBe(1);
           if (hasTouch) {
             await expectClearPresses(
               details.getByRole("button", { name: /^((Show|Hide) 1 done|Expand children of .*)$/ }),
