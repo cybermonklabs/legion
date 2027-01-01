@@ -38,7 +38,7 @@ func (a applyRun) run(ctx context.Context) int {
 			}
 			record = started
 			if record.created.Word != "" && !record.created.Done {
-				lost = &lostRun{word: a.pod.word, stores: a.wait.stores, record: record, conn: func() *attempt { return a.wait.held }}
+				lost = &lostRun{word: a.pod.word, stores: a.wait.stores, record: record}
 				a.wait.options.Lost = lost.lost()
 			}
 		}

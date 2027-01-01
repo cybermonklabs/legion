@@ -102,8 +102,8 @@ func applyMakesTheMailboxStreamAtItsStartingLimit(t *testing.T, h *hub) {
 	row := rowNamed(t, topology.MailboxStream)
 	var asked withholding
 	changes, err := reconcile.Apply(testwait.Context(t), h.api, []topology.Store{row}, reconcile.Options{Hold: true, MakeMissing: true, Withheld: asked.why})
-	if err != nil || !slices.Equal(changes, []reconcile.Change{{Stream: topology.MailboxStream}}) {
-		t.Fatalf("apply returned %v (%v), want ENVOY_MAILBOXES made", changes, err)
+	if err != nil || !slices.Equal(changes, []reconcile.Change{{Stream: topology.MailboxStream}, {Stream: topology.MailboxStream, Consumer: topology.CatchupOldMailDurable}}) {
+		t.Fatalf("apply returned %v (%v), want ENVOY_MAILBOXES and its reader made", changes, err)
 	}
 	if captures := []string{"notifications.envoy.mailbox.session.>"}; len(asked.asked) != 1 || !slices.Equal(asked.asked[0], captures) {
 		t.Fatalf("Withheld was asked about %v, want ENVOY_MAILBOXES' captures %v once", asked.asked, captures)

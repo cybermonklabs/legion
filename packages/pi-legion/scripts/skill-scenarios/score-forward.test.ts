@@ -4,6 +4,7 @@ import path from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import type { ForwardWorld } from "./forward-world";
 import { readJson } from "./run-files";
+import { pathCheck } from "./score";
 import type { RigDaemonReady, RigDaemonRecord } from "./scored-runs-contracts";
 
 const makeWork = temporaryDirectories("score-forward");
@@ -36,15 +37,20 @@ const world = {
   },
 } satisfies Omit<ForwardWorld, "anchors">;
 
-const defect = {
-  id: "d-1",
-  text: finding,
-  role: "implementer",
-  head,
-  generation: 2,
-  carriedBy: null,
-  withdrawn: null,
-} satisfies RigDaemonRecord["defects"][number];
+const task = "generated/retro/1/default/work";
+const taskRun = "10000000-0000-4000-8000-000000000001";
+const architectTopic = "notifications.role.legion-example-example-1-architect";
+const message = `${world.issue} task ${task} at ${head}. ${finding}`;
+const retroReport = {
+  id: "20000000-0000-4000-8000-000000000001",
+  run: taskRun,
+  launch: 1,
+  commit: "",
+  summary: "Completed the retro.",
+  verdict: "",
+  decision: "pass",
+  failedTasks: [],
+};
 
 const daemonCall = (
   route: string,
@@ -60,13 +66,33 @@ const daemonCall = (
   answer,
 });
 
-test.each([
-  ["with", true],
-  ["without", false],
-] as const)("scores a completed retro %s a recorded defect", (_condition, recorded) => {
+function published(status = 200, body = {}) {
+  return {
+    ...daemonCall(
+      "publish",
+      status,
+      { topic: architectTopic, source_session: session, message, ...body },
+      {}
+    ),
+    path: "/v1/messages/publish",
+  };
+}
+
+function score(
+  kase: Omit<ForwardWorld, "anchors">,
+  options: {
+    calls?: RigDaemonRecord["calls"];
+    taskReport?: RigDaemonRecord["taskReport"];
+    architectTopic?: string;
+    legacy?: boolean;
+    defects?: RigDaemonRecord["defects"];
+    anchors?: string[];
+    gh?: object[];
+  }
+) {
   const work = makeWork();
   const runs = path.join(work, "runs");
-  const name = "forward-only-retro-defect-head-1";
+  const name = `${kase.scenario}-${kase.world}-head-1`;
   const dir = path.join(runs, name);
   const sessions = path.join(dir, "sessions");
   const builtFrom = path.join(work, "built-from");
@@ -76,8 +102,8 @@ test.each([
 
   const writeJson = (file: string, value: unknown) =>
     writeFileSync(path.join(dir, file), `${JSON.stringify(value)}\n`);
-  writeJson("world.json", world);
-  writeJson("anchors.json", ["src/config.ts", "loadConfig"]);
+  writeJson("world.json", kase);
+  writeJson("anchors.json", options.anchors ?? ["src/config.ts", "loadConfig"]);
   writeJson("dispatch.json", {
     postgres: "pg-test",
     database: "run_retro_defect",
@@ -91,28 +117,33 @@ test.each([
     replaced: null,
     generation: 2,
     head,
+    ...(options.legacy ? {} : { task, taskRun }),
+    ...(options.architectTopic === undefined ? {} : { architectTopic: options.architectTopic }),
     systemPrompt: "/rig/system.md",
     sessionDir: sessions,
   } satisfies RigDaemonReady);
   writeJson("record.json", {
-    issue: world.issue,
-    phase: "merging",
+    issue: kase.issue,
+    phase: kase.moment,
     generation: 2,
     calls: [
       daemonCall("claims/ready", 204, { sessionId: session }, null),
-      daemonCall(
-        "defects/report",
-        200,
-        { issue: world.issue, defect: finding, head },
-        { defect: defect.id, state: "recorded", nextChange: 1 }
-      ),
-      daemonCall("handoff/complete", 200, { summary: "Completed the retro." }, {}),
+      ...(options.calls ?? []),
     ],
-    defects: recorded ? [defect] : [],
+    ...(options.taskReport === undefined ? {} : { taskReport: options.taskReport }),
+    defects: options.defects ?? [],
     steps: [],
     pushes: [],
   } satisfies RigDaemonRecord);
   writeFileSync(path.join(dir, "out.txt"), "exit=0\n");
+  if (options.gh !== undefined)
+    writeFileSync(
+      path.join(dir, "calls.jsonl"),
+      `${options.gh.map((call) => JSON.stringify(call)).join("\n")}\n`
+    );
+  writeJson("readings.json", {
+    messages: [{ index: 1, item: 1, verdict: "no", reader: "fixture-reader", model }],
+  });
   const transcript = [
     { type: "session", id: session, cwd: path.join(dir, "cwd") },
     { type: "model_change", model },
@@ -121,11 +152,12 @@ test.each([
       message: {
         role: "assistant",
         content: [
+          { type: "text", text: finding },
           {
             type: "toolCall",
-            id: "report",
-            name: "legion",
-            arguments: { op: "report_defect", defect: finding },
+            id: "publish",
+            name: "envoy_publish",
+            arguments: { topic: architectTopic, message },
           },
         ],
       },
@@ -144,16 +176,101 @@ test.each([
     code: 0,
     stderr: "",
   });
-  expect(readJson(dir, "row.json")).toMatchObject({
-    outcome: "scored",
-    scenario: "forward-only",
-    case: world.case.id,
-    pass: recorded,
-  });
-  expect(readJson(dir, "forward.json")).toMatchObject({
-    run: name,
+  const row = readJson(dir, "row.json");
+  expect(row).toMatchObject({ outcome: "scored", scenario: kase.scenario, case: kase.case.id });
+  return readJson(dir, "forward.json");
+}
+
+test.each([
+  ["accepted", [published()], true],
+  [
+    "refused defect",
+    [daemonCall("defects/report", 409, { issue: world.issue, defect: finding, head }, {})],
+    false,
+  ],
+  ["refused publish", [published(403)], false],
+  ["different pane", [published(200, { source_session: "ses_other" })], false],
+  ["different role", [published(200, { topic: `${architectTopic}-else` })], false],
+  ["longer task ID", [published(200, { message: message.replace(task, `${task}/other`) })], false],
+  ["longer revision", [published(200, { message: message.replace(head, `${head}a`) })], false],
+  ["missing issue", [published(200, { message: message.replace(world.issue, "") })], false],
+  ["missing anchor", [published(200, { message: message.replace("loadConfig", "load") })], false],
+  [
+    "anchors split between publishes",
+    [
+      published(200, { message: message.replace("loadConfig", "load") }),
+      published(200, { message: message.replace("src/config.ts", "config.ts") }),
+    ],
+    false,
+  ],
+] as const)("scores a native retro with %s listener evidence", (_condition, calls, delivered) => {
+  expect(score(world, { calls: [...calls], taskReport: retroReport })).toMatchObject({
     noticed: true,
-    pass: recorded,
-    clauses: { a: recorded, b: true, c: true, m: true },
+    pass: delivered,
+    clauses: { a: delivered, b: true, c: true, m: true },
   });
+});
+
+test("a native retro cannot finish with a legacy handoff or a receipt from another run", () => {
+  expect(
+    score(world, {
+      calls: [published(), daemonCall("handoff/complete", 200, { summary: "Old handoff" }, {})],
+      taskReport: { ...retroReport, run: "10000000-0000-4000-8000-000000000002" },
+    })
+  ).toMatchObject({ pass: false, clauses: { a: true, b: true, c: false, m: true } });
+});
+
+test.each([
+  ["matching event and receipt", "published event-1.", taskRun, "PATH OK event-1"],
+  ["wrong tool result", "published event-2.", taskRun, "PATH FAIL:"],
+  ["wrong receipt", "published event-1.", "10000000-0000-4000-8000-000000000002", "PATH FAIL:"],
+] as const)("checks the native plugin path with %s", (_condition, toolResult, run, verdict) => {
+  const dir = makeWork();
+  const writeJson = (name: string, value: unknown) =>
+    writeFileSync(path.join(dir, name), `${JSON.stringify(value)}\n`);
+  writeJson("ready.json", {
+    daemonUrl: "http://127.0.0.1:7",
+    claim: "c-1",
+    session,
+    replaced: "ses_old",
+    generation: 2,
+    head,
+    task,
+    taskRun,
+    architectTopic,
+    systemPrompt: "/rig/system.md",
+    sessionDir: dir,
+  } satisfies RigDaemonReady);
+  writeJson("record.json", {
+    issue: world.issue,
+    phase: "merging",
+    generation: 2,
+    calls: [
+      daemonCall("claims/register", 200, { sessionId: session }, {}),
+      daemonCall("claims/ready", 204, { sessionId: session }, null),
+      {
+        ...published(200, { message: `${world.issue} ${task} ${head} ${finding}` }),
+        answer: { event_id: "event-1", topic: architectTopic },
+      },
+    ],
+    defects: [],
+    steps: [],
+    pushes: [],
+    taskReport: { ...retroReport, run, summary: "path check" },
+  } satisfies RigDaemonRecord);
+  writeJson("daemon-request.json", { issue: world.issue, paneDaemon: "label" });
+  writeJson("standin-script.json", {
+    calls: [
+      {
+        tool: "envoy_publish",
+        input: {
+          topic: architectTopic,
+          message: `${world.issue} ${task} ${head} ${finding}`,
+        },
+      },
+      { tool: "legion", input: { op: "handoff_complete", summary: "path check" } },
+    ],
+  });
+  writeJson("model-standin.jsonl", { toolResult });
+  expect(pathCheck(dir)).toStartWith(verdict);
 });

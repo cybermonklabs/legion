@@ -113,9 +113,8 @@ const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-f
       bucket name, a stream by its stream name, a reader by its durable name. apply names each in
       the record before it makes it, and makes each once for one value of the variable: a run after
       one that broke off makes the rest, and once nothing is missing the value makes nothing more. A
-      run without such a value forgets it. It writes "restricted" into envoy_privacy_answer that it
-      made again, where Dispatch has written no answer yet. A name that the table does not declare
-      exits 2, unless the record shows the value as done.
+      run without such a value forgets it. A name that the table does not declare exits 2, unless the
+      record shows the value as done.
     ENVOY_TOPOLOGY_REPORT, <namespace>/<name>, names the ConfigMap apply records its run in,
       through the pod's Kubernetes API access. Unset, apply writes no record.
     ENVOY_TOPOLOGY_STAND_UP is unset or 1, and changes nothing in this release.
@@ -353,7 +352,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, around su
 			return 1
 		}
 		if unknown := pod.word.undeclared(stores); len(unknown) > 0 && !made.Done {
-			return usage(fmt.Sprintf("%s is %q: the table declares no store or reader %q; want a bucket, a stream that holds none, or a reader's durable name, such as envoy_privacy_answer", bus.CopiedBucketRepairEnvVar, pod.word.text, unknown))
+			return usage(fmt.Sprintf("%s is %q: the table declares no store or reader %q; want a bucket, a stream that holds none, or a reader's durable name, such as envoy_fanout", bus.CopiedBucketRepairEnvVar, pod.word.text, unknown))
 		}
 		if !made.Done {
 			lost = &reconcile.Lost{Covers: (&lostRun{word: pod.word, stores: stores}).covers}

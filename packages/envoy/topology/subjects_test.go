@@ -42,7 +42,6 @@ func TestEachStoreTakesItsR2SubjectCount(t *testing.T) {
 		"KV_" + topology.ListenerStateBucket:     {"0", "byte limit ÷ the mean size", true},
 		"KV_" + topology.LastSeenBucket:          {"319567", "byte limit ÷ the mean size", false},
 		"KV_" + topology.PrivateProjectsBucket:   {"417528", "byte limit ÷ the mean size", false},
-		"KV_" + topology.PrivacyAnswerBucket:     {"2", "answer and session_use_floor", false},
 		"KV_" + topology.CIEvidenceBucket:        {"15099203", "byte limit ÷ the mean size", false},
 		"KV_" + topology.MergeStateBucket:        {"75060", "at ten times", false},
 		"KV_" + topology.SessionRecordsBucket:    {"176005", "44,000 records of each", false},

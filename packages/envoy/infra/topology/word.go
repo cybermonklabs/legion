@@ -7,9 +7,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/nats-io/nats.go"
-
-	"github.com/sjawhar/envoy/internal/bus"
 	reconcile "github.com/sjawhar/envoy/internal/topology"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -86,11 +83,10 @@ type lostRun struct {
 	word   createWord
 	stores []topology.Store
 	record *runRecord
-	conn   func() *attempt
 }
 
 func (l *lostRun) lost() *reconcile.Lost {
-	return &reconcile.Lost{Covers: l.covers, Making: l.making, Stands: l.stands}
+	return &reconcile.Lost{Covers: l.covers, Making: l.making}
 }
 
 func (l *lostRun) name(stream string) string {
@@ -112,50 +108,6 @@ func (l *lostRun) making(ctx context.Context, stream, consumer string) error {
 	}
 	if err := l.record.note(ctx, name); err != nil {
 		return fmt.Errorf("%s is not made, since the record could not name it first: %w", name, err)
-	}
-	return nil
-}
-
-// stands writes the privacy answer into a store that a run of the word has made: a listener reads an empty
-// one as open, and what was private before the loss may still be. An answer of Dispatch's stays.
-func (l *lostRun) stands(ctx context.Context, stream string) error {
-	if l.name(stream) != bus.PrivacyAnswerBucket || !slices.Contains(l.record.created.Made, bus.PrivacyAnswerBucket) {
-		return nil
-	}
-	if err := writeRestricted(ctx, l.conn(), stream); err != nil {
-		return fmt.Errorf("write %s into %s, made again after a loss: %w", bus.PrivacyAnswerRestricted, stream, err)
-	}
-	return nil
-}
-
-func writeRestricted(ctx context.Context, conn *attempt, stream string) error {
-	ctx, cancel := context.WithTimeout(ctx, bus.RequestTimeout)
-	defer cancel()
-	subject := "$KV." + bus.PrivacyAnswerBucket + "." + bus.PrivacyAnswerKey
-	answer, err := conn.RequestMsgWithContext(ctx, &nats.Msg{
-		Subject: subject,
-		Header:  nats.Header{nats.ExpectedLastSubjSeqHdr: {"0"}},
-		Data:    []byte(bus.PrivacyAnswerRestricted),
-	})
-	if err != nil {
-		return err
-	}
-	var stored struct {
-		Stream string         `json:"stream"`
-		Error  *nats.APIError `json:"error"`
-	}
-	if err := json.Unmarshal(answer.Data, &stored); err != nil {
-		return fmt.Errorf("decode the answer: %w", err)
-	}
-	switch {
-	case stored.Error != nil:
-		refusal := bus.ExpectedEmptyRefusal(stream, subject, stored.Error)
-		if bus.IsCASConflict(refusal) {
-			return nil
-		}
-		return refusal
-	case stored.Stream != stream:
-		return fmt.Errorf("the server answered %q", answer.Data)
 	}
 	return nil
 }

@@ -269,7 +269,6 @@ func TestEveryBucketRowNamesItsWriterRuleTTLsAndLimit(t *testing.T) {
 		topology.ListenerStateBucket:     {20 * time.Minute, 64 * mib, false},
 		topology.LastSeenBucket:          {4*time.Hour + 15*time.Minute, 64 * mib, false},
 		topology.PrivateProjectsBucket:   {0, 64 * mib, false},
-		topology.PrivacyAnswerBucket:     {0, 64 * mib, false},
 		topology.WebhookHandledBucket:    {72 * time.Hour, 25_600 * mib, false},
 		topology.FanoutStateBucket:       {0, 16_563 * mib, true},
 		topology.FanoutLivenessBucket:    {7 * time.Second, 64 * mib, false},

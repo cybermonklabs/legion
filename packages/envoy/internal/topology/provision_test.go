@@ -141,7 +141,7 @@ func applyGivesEachStoreTheReadServiceReadsAStreamIDThatStays(t *testing.T, h *h
 		made := row.Config()
 		made.Metadata = nil
 		h.cluster.CreateStream(t, made)
-		h.settle(t, []topology.Store{row})
+		h.cluster.AwaitStream(t, name, strings.TrimSuffix(made.Subjects[0], ">")+"settled")
 		identity := func() string {
 			t.Helper()
 			h.applied(t, []topology.Store{row})

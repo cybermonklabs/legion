@@ -18,7 +18,6 @@ go_library(
         "retired.go",
         "role_mail.go",
         "role_service_stores.go",
-        "rows_infra-10021.go",
         "rows_infra-3663.go",
         "rows_infra-557.go",
         "rows_infra-7051.go",

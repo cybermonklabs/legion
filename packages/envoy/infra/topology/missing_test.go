@@ -12,7 +12,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	command "github.com/sjawhar/envoy/infra/topology"
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -20,8 +19,6 @@ import (
 const (
 	interestsStream = "KV_" + topology.InterestBucket
 	rolesStream     = "KV_" + topology.RoleClaimBucket
-	answerStream    = "KV_" + bus.PrivacyAnswerBucket
-	answerSubject   = "$KV." + bus.PrivacyAnswerBucket + "." + bus.PrivacyAnswerKey
 )
 
 // applyUnder runs apply under the hold with repair as ENVOY_COPIED_BUCKET_REPAIR, unset where it is empty.
@@ -44,17 +41,6 @@ func (h *commandHub) requireStream(t *testing.T, name string, want bool) {
 	require.Equal(t, want, there, "whether the hub holds %s", name)
 }
 
-// privacyAnswer is the answer the bucket's leader holds, empty where it holds none.
-func (h *commandHub) privacyAnswer(t *testing.T) string {
-	t.Helper()
-	held, err := h.admin.GetLastMsg(answerStream, answerSubject, nats.Context(testwait.Context(t)))
-	if err != nil {
-		require.ErrorIs(t, err, nats.ErrMsgNotFound)
-		return ""
-	}
-	return string(held.Data)
-}
-
 func createdRecord(t *testing.T, held createdStores) *command.FakeRecord {
 	t.Helper()
 	text, err := json.Marshal(held)
@@ -66,19 +52,18 @@ func createdRecord(t *testing.T, held createdStores) *command.FakeRecord {
 // as missing, and a run without a word drops the list. The break it catches is a word left in a
 // deployment that makes a later loss again, empty, with nobody told.
 func aWordMakesWhatItNamesOnce(t *testing.T, h *commandHub) {
-	const word = "create:" + bus.PrivacyAnswerBucket + "," + topology.InterestBucket
-	h.without(t, interestsStream, answerStream)
+	const word = "create:" + topology.RoleClaimBucket + "," + topology.InterestBucket
+	h.without(t, interestsStream, rolesStream)
 	record := &command.FakeRecord{}
 	code, stdout, stderr := h.applyUnder(t, word, record)
 	require.Equal(t, 0, code, stderr)
 	require.Contains(t, lines(stdout), "made stream "+interestsStream)
-	require.Contains(t, lines(stdout), "made stream "+answerStream)
+	require.Contains(t, lines(stdout), "made stream "+rolesStream)
 	made := readRecordOf(t, record).created
 	require.NotNil(t, made)
 	require.Equal(t, word, made.Word)
-	require.ElementsMatch(t, []string{bus.PrivacyAnswerBucket, topology.InterestBucket}, made.Made)
+	require.ElementsMatch(t, []string{topology.RoleClaimBucket, topology.InterestBucket}, made.Made)
 	require.True(t, made.Done)
-	require.Equal(t, bus.PrivacyAnswerRestricted, h.privacyAnswer(t))
 
 	h.delete(t, interestsStream)
 	code, _, stderr = h.applyUnder(t, word, record)
@@ -116,37 +101,6 @@ func aWordGoesOnAfterAnInterruptedRun(t *testing.T, h *commandHub) {
 	h.requireStream(t, rolesStream, true)
 	require.Equal(t, &createdStores{Word: word, Made: []string{topology.InterestBucket, topology.RoleClaimBucket}, Done: true},
 		readRecordOf(t, record).created)
-}
-
-// The privacy answer that a word's run made again and left empty becomes restricted, and one that
-// Dispatch has written since stays. A first creation writes none.
-func aRestoredPrivacyAnswerStartsRestricted(t *testing.T, h *commandHub) {
-	const word = "create:" + bus.PrivacyAnswerBucket
-	for _, row := range []struct{ name, held, want string }{
-		{"an answer of Dispatch's", bus.PrivacyAnswerOpen, bus.PrivacyAnswerOpen},
-		{"an empty store", "", bus.PrivacyAnswerRestricted},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			h.without(t, answerStream)
-			h.makeReserved(t, rowOf(t, answerStream))
-			if row.held != "" {
-				_, err := h.admin.Publish(answerSubject, []byte(row.held), nats.Context(testwait.Context(t)))
-				require.NoError(t, err)
-			}
-			code, _, stderr := h.applyUnder(t, word, createdRecord(t, createdStores{Word: word, Made: []string{bus.PrivacyAnswerBucket}}))
-			require.Equal(t, 0, code, stderr)
-			require.Equal(t, row.want, h.privacyAnswer(t))
-		})
-	}
-	for _, repair := range []string{"", "create"} {
-		t.Run("a first creation under "+repair, func(t *testing.T) {
-			h.without(t, answerStream)
-			code, _, stderr := h.applyUnder(t, repair, &command.FakeRecord{})
-			require.Equal(t, 0, code, stderr)
-			h.requireStream(t, answerStream, true)
-			require.Empty(t, h.privacyAnswer(t))
-		})
-	}
 }
 
 // A word names a reader by its durable name. It makes the reader on a stream that stands, and never the
@@ -259,7 +213,6 @@ func TestTopologyApplyMakesWhatItMayOnOneHub(t *testing.T) {
 	}{
 		{"a word makes what it names once", aWordMakesWhatItNamesOnce},
 		{"a word goes on after an interrupted run", aWordGoesOnAfterAnInterruptedRun},
-		{"a restored privacy answer starts restricted", aRestoredPrivacyAnswerStartsRestricted},
 		{"a word names a reader", aWordNamesAReader},
 		{"a word makes a reserved stream", aWordMakesAReservedStream},
 		{"a done word may name a row of another release", aDoneWordMayNameARowOfAnotherRelease},

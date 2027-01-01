@@ -543,7 +543,7 @@ func TestOSSVFindConsumersSubscribesOnlyItsOwnInbox(t *testing.T) {
 
 func topologyPublish(t *testing.T) []string {
 	t.Helper()
-	publish := []string{"$JS.API.INFO", "$KV.envoy_privacy_answer.answer"}
+	publish := []string{"$JS.API.INFO"}
 	for _, store := range topology.Declared() {
 		var stream string
 		switch {
@@ -568,7 +568,7 @@ func topologyPublish(t *testing.T) []string {
 			)
 		}
 	}
-	return publish
+	return append(publish, "$JS.API.STREAM.INFO.KV_envoy_privacy_answer")
 }
 
 func fanoutLogReaderCalls() []string {
@@ -593,9 +593,8 @@ func fanoutLogReaderCalls() []string {
 // a stream the table does not hold, with a
 // stream's delete or purge, with the info or create of another consumer of the CI events stream or
 // of the notification stream, with a consumer's delete or pull, with a read of a stored message (a
-// direct get, a stream message get), with any notification subject, with a stored key but the privacy
-// answer's, or with a system request. Its one subscribe is its
-// own inbox prefix, TopologyInbox, under the reply root, and it has no deny list. The control is a
+// direct get, a stream message get), with any notification subject, with any stored key, or with a
+// system request. Its one subscribe is its own inbox prefix, TopologyInbox, under the reply root, and it has no deny list. The control is a
 // grant of the whole JetStream API, which collides with each of those JetStream calls.
 // If this test fails because it is brittle, delete it.
 func TestTheTopologyGrantChangesOnlyTheDeclaredStreams(t *testing.T) {
@@ -623,6 +622,8 @@ func TestTheTopologyGrantChangesOnlyTheDeclaredStreams(t *testing.T) {
 	}
 	require.Equal(t, append(clickHouse, fanoutLogReaderCalls()...), notificationConsumers, "Topology()'s calls on the notification stream's consumers")
 	forbidden := []string{
+		"$JS.API.STREAM.CREATE.KV_envoy_privacy_answer",
+		"$JS.API.STREAM.UPDATE.KV_envoy_privacy_answer",
 		"$JS.API.STREAM.INFO.ENVOY_UNDECLARED",
 		"$JS.API.STREAM.CREATE.ENVOY_UNDECLARED",
 		"$JS.API.STREAM.UPDATE.ENVOY_UNDECLARED",
@@ -641,9 +642,7 @@ func TestTheTopologyGrantChangesOnlyTheDeclaredStreams(t *testing.T) {
 		"$JS.API.DIRECT.GET.>",
 		"$JS.API.STREAM.MSG.GET.*",
 		"notifications.>",
-		"$KV.envoy_privacy_answer.hold.barrier",
-		"$KV.envoy_interests.>",
-		"$KV.envoy_private_projects.>",
+		"$KV.>",
 		"$SYS.>",
 	}
 	require.Empty(t, collisions(grant, forbidden), "Topology() publishes a subject past the declared stores")
@@ -749,7 +748,7 @@ func TestADottedEdgeMachineIDIsOneTokenInEachEdgeName(t *testing.T) {
 	require.Equal(t, "_INBOX_envoy_edge_"+spelled, natsgrant.EdgeInboxPrefix(id))
 	require.Equal(t, "notifications.envoy.relayreply."+spelled, natsgrant.EdgeRelayReplyPrefix(id))
 	grant := edge(t, id, "PRIV")
-	require.Equal(t, []string{"_INBOX_envoy_edge_" + spelled + ".>", "notifications.envoy.deliver.*", "notifications.envoy.relayreply." + spelled + ".>", "_INBOX_envoy._session_access_edge." + spelled + ".>"}, grant.Subscribe)
+	require.Equal(t, []string{"_INBOX_envoy_edge_" + spelled + ".>", "notifications.envoy.deliver.*", "notifications.envoy.relayreply." + spelled + ".>"}, grant.Subscribe)
 	require.Contains(t, grant.Publish, "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS."+bus.ListenerDurable(id))
 	require.Equal(t, "listener-"+spelled, bus.ListenerDurable(id))
 	for _, plain := range []string{"m", "example-hub", "edge_a-1", "EDGE"} {

@@ -788,11 +788,6 @@ envoy_store_full_refusals_total{store="KV_envoy_presence",method="delete"}
 envoy_store_full_refusals_total{store="KV_envoy_presence",method="purge"}
 envoy_store_full_refusals_total{store="KV_envoy_presence",method="put"}
 envoy_store_full_refusals_total{store="KV_envoy_presence",method="update"}
-envoy_store_full_refusals_total{store="KV_envoy_privacy_answer",method="create"}
-envoy_store_full_refusals_total{store="KV_envoy_privacy_answer",method="delete"}
-envoy_store_full_refusals_total{store="KV_envoy_privacy_answer",method="purge"}
-envoy_store_full_refusals_total{store="KV_envoy_privacy_answer",method="put"}
-envoy_store_full_refusals_total{store="KV_envoy_privacy_answer",method="update"}
 envoy_store_full_refusals_total{store="KV_envoy_private_projects",method="create"}
 envoy_store_full_refusals_total{store="KV_envoy_private_projects",method="delete"}
 envoy_store_full_refusals_total{store="KV_envoy_private_projects",method="purge"}
@@ -912,11 +907,6 @@ envoy_store_full_refusals{store="KV_envoy_presence",method="delete"}
 envoy_store_full_refusals{store="KV_envoy_presence",method="purge"}
 envoy_store_full_refusals{store="KV_envoy_presence",method="put"}
 envoy_store_full_refusals{store="KV_envoy_presence",method="update"}
-envoy_store_full_refusals{store="KV_envoy_privacy_answer",method="create"}
-envoy_store_full_refusals{store="KV_envoy_privacy_answer",method="delete"}
-envoy_store_full_refusals{store="KV_envoy_privacy_answer",method="purge"}
-envoy_store_full_refusals{store="KV_envoy_privacy_answer",method="put"}
-envoy_store_full_refusals{store="KV_envoy_privacy_answer",method="update"}
 envoy_store_full_refusals{store="KV_envoy_private_projects",method="create"}
 envoy_store_full_refusals{store="KV_envoy_private_projects",method="delete"}
 envoy_store_full_refusals{store="KV_envoy_private_projects",method="purge"}

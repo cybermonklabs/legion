@@ -406,7 +406,7 @@ func TestClusteredNatsHubMemoryTakesTheMeasuredCostOfAnID(t *testing.T) {
 			subjects += count
 		}
 	}
-	require.EqualValues(t, 21_906_493, subjects, "the subject counts of every declared store but envoy_webhook_handled")
+	require.EqualValues(t, 21_906_491, subjects, "the subject counts of every declared store but envoy_webhook_handled")
 	require.EqualValues(t, 15_099_203, counts["KV_"+topology.CIEvidenceBucket], "envoy_ci_evidence: its byte limit ÷ its mean message size")
 	require.EqualValues(t, 12_120, counts[topology.CIEventsStream], "ENVOY_CI_EVENTS: the census model's count its row states")
 	require.EqualValues(t, 255_686, counts["KV_"+topology.FanoutStateBucket], "envoy_fanout: one for each key its terms count")

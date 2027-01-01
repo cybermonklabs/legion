@@ -1,7 +1,7 @@
 kind: Changed
 body: |-
   **Before you deploy,** check each `gcp:ClusteredNatsHub` that sets `streamMaxBytes` or `maxFileStoreGb`.
-  The topology table now needs 42.42 GiB of memory and 3,331.63 GiB of file store on each server. So the
+  The topology table now needs 42.42 GiB of memory and 3,331.57 GiB of file store on each server. So the
   hub refuses a `natsMemory` of `42Gi` or less and a `maxFileStoreGb` below 3332. The defaults are `43Gi`
   and, with `streamMaxBytes`, 3332 with a `diskSizeGb` of 3703. GKE Autopilot runs `43Gi` with a `natsCpu`
   of at least `6545m`.

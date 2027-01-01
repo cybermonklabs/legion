@@ -188,9 +188,9 @@ func TestApplyMakesAMissingCopiedBucketOrReservedStreamOnlyWhereItMay(t *testing
 }
 
 // Where a person restores the hub's stores before a run makes one again, Apply makes no missing store that
-// stands in $G, and names each. It makes only what somebody has called lost for good, calls Making before
-// each create, and Stands for each of those streams once it stands, before its consumers. A consumer that
-// a standing stream lacks and a store that no hub has held are made as ever.
+// stands in $G, and names each. It makes only what somebody has called lost for good, and calls Making
+// before each create. A consumer that a standing stream lacks and a store that no hub has held are made
+// as ever.
 func TestApplyMakesAgainOnlyWhatIsCalledLost(t *testing.T) {
 	t.Parallel()
 	standing := func(store topology.Store) topology.Store {
@@ -201,7 +201,7 @@ func TestApplyMakesAgainOnlyWhatIsCalledLost(t *testing.T) {
 	read.Consumers = []topology.Consumer{{Config: nats.ConsumerConfig{Durable: "reader", AckPolicy: nats.AckExplicitPolicy, AckWait: 30 * time.Second}}}
 	reserved.HeldSubjects, reserved.Stream.Subjects = nil, []string{"reserved.main.>"}
 	broken := errors.New("the record is gone")
-	const madeLost, stoodLost, madeReserved, stoodReserved = "make stream KV_lost", "stands stream KV_lost", "make stream RESERVED", "stands stream RESERVED"
+	const madeLost, madeReserved, madeFirst = "make stream KV_lost", "make stream RESERVED", "make consumer first on stream RESERVED"
 	for _, tc := range []struct {
 		name    string
 		called  []string
@@ -212,29 +212,27 @@ func TestApplyMakesAgainOnlyWhatIsCalledLost(t *testing.T) {
 	}{
 		{name: "nothing is called lost", made: []changeKey{{"READ", "reader", ""}, {"FRESH", "", ""}}, missing: []string{"KV_lost", "ALIKE", "RESERVED"}},
 		{name: "a bucket and the reserved stream", called: []string{"KV_lost", "RESERVED"},
-			calls: []string{madeLost, stoodLost, madeReserved, stoodReserved, "make consumer first on stream RESERVED", "make consumer second on stream RESERVED"},
+			calls: []string{madeLost, madeReserved, madeFirst, "make consumer second on stream RESERVED"},
 			made:  []changeKey{{"READ", "reader", ""}, {"KV_lost", "", ""}, {"RESERVED", "", ""}, {"RESERVED", "first", ""}, {"RESERVED", "second", ""}, {"FRESH", "", ""}}, missing: []string{"ALIKE"}},
-		{name: "a stream that stands", called: []string{"READ"}, calls: []string{"stands stream READ", "make consumer reader on stream READ"},
+		{name: "a stream that stands", called: []string{"READ"}, calls: []string{"make consumer reader on stream READ"},
 			made: []changeKey{{"READ", "reader", ""}, {"FRESH", "", ""}}, missing: []string{"KV_lost", "ALIKE", "RESERVED"}},
-		{name: "Making fails", called: []string{"KV_lost", "RESERVED"}, fails: madeReserved, calls: []string{madeLost, stoodLost, madeReserved},
+		{name: "Making fails", called: []string{"KV_lost", "RESERVED"}, fails: madeReserved, calls: []string{madeLost, madeReserved},
 			made: []changeKey{{"READ", "reader", ""}, {"KV_lost", "", ""}}, missing: []string{"ALIKE"}},
-		{name: "Stands fails", called: []string{"KV_lost", "RESERVED"}, fails: stoodLost, calls: []string{madeLost, stoodLost},
-			made: []changeKey{{"READ", "reader", ""}, {"KV_lost", "", ""}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			s := startServer(t, 1<<30)
 			s.make(t, read.Config())
 			var calls []string
-			call := func(word, stream, consumer string) error {
-				line := word + " " + describe(stream, consumer)
+			making := func(_ context.Context, stream, consumer string) error {
+				line := "make " + describe(stream, consumer)
 				calls = append(calls, line)
 				_, there := s.streamConfig(t, stream)
 				if consumer != "" {
 					_, there = s.consumerConfig(t, stream, consumer)
 				}
-				if there != (word == "stands") {
-					t.Errorf("at the call %q the hub holds it: %t", line, there)
+				if there {
+					t.Errorf("at the call %q the hub holds it already", line)
 				}
 				if line == tc.fails {
 					return broken
@@ -243,8 +241,7 @@ func TestApplyMakesAgainOnlyWhatIsCalledLost(t *testing.T) {
 			}
 			changes, err := reconcile.Apply(testwait.Context(t), s.api, []topology.Store{read, lost, alike, reserved, fresh}, reconcile.Options{Restoring: true, Lost: &reconcile.Lost{
 				Covers: func(stream, _ string) bool { return slices.Contains(tc.called, stream) },
-				Making: func(_ context.Context, stream, consumer string) error { return call("make", stream, consumer) },
-				Stands: func(_ context.Context, stream string) error { return call("stands", stream, "") },
+				Making: making,
 			}})
 			got := findingsOf(err)
 			if keys := changeKeys(changes); !slices.Equal(keys, tc.made) {
@@ -261,7 +258,7 @@ func TestApplyMakesAgainOnlyWhatIsCalledLost(t *testing.T) {
 					t.Errorf("apply made %s, which it named missing", name)
 				}
 			}
-			if _, there := s.streamConfig(t, "RESERVED"); there != slices.Contains(calls, stoodReserved) {
+			if _, there := s.streamConfig(t, "RESERVED"); there != slices.Contains(calls, madeFirst) {
 				t.Errorf("after the calls %q the hub holds RESERVED: %t", calls, there)
 			}
 		})

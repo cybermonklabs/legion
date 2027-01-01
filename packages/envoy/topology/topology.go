@@ -42,8 +42,6 @@ const (
 	ListenerStateBucket = "envoy_listener"
 	// PrivateProjectsBucket holds the private-project keys written by Dispatch.
 	PrivateProjectsBucket = "envoy_private_projects"
-	// PrivacyAnswerBucket holds Dispatch's deployment-wide privacy answer.
-	PrivacyAnswerBucket = "envoy_privacy_answer"
 	// MeasureStream is the measurement job's stream, on subjects of its own that no grant
 	// publishes on.
 	MeasureStream = "ENVOY_MEASURE"
@@ -348,7 +346,6 @@ func DeclaredFor(inputs Inputs) []Store {
 		intake[:],
 		rowsINFRA557(inputs),
 		rowsINFRA9386(),
-		rowsINFRA10021(),
 		rowsINFRA8376(),
 		rowsINFRA8494(),
 		[]Store{SessionRecords()},

@@ -152,7 +152,7 @@ func TestClusteredNatsHubResolverRefusesInvalidInputs(t *testing.T) {
 		{"diskSizeGb at the store streamMaxBytes needs", func(a *A) { limit(a).DiskSizeGb = pulumi.IntRef(tableStoreGiB) }, "diskSizeGb",
 			[]string{fmt.Sprintf("diskSizeGb %[1]d must be above maxFileStoreGb %[1]d, its default for streamMaxBytes 44023414784", tableStoreGiB)}},
 		{"natsMemory 32Gi below F", func(a *A) { limit(a).NatsCpu, a.NatsMemory = str(sizedCPU), str("32Gi") }, "natsMemory",
-			[]string{`natsMemory "32Gi" is below the 42.42 GiB that ENVOY_NOTIFICATIONS at its declared limit of 109947387904 B and the rest of the topology table need`, "52872518 messages", "261.57 B each", "320.11 B for each of the 21906493 subjects",
+			[]string{`natsMemory "32Gi" is below the 42.42 GiB that ENVOY_NOTIFICATIONS at its declared limit of 109947387904 B and the rest of the topology table need`, "52872518 messages", "261.57 B each", "320.11 B for each of the 21906491 subjects",
 				"runs with GOMEMLIMIT at 70% of natsMemory less 2271 MiB", "leave it unset for 43Gi"}},
 		{"streamMaxBytes above ENVOY_NOTIFICATIONS' declared limit, whose floor no Autopilot pod holds", func(a *A) {
 			a.StreamMaxBytes, a.NatsCpu = pulumi.IntRef(520_000_000_000), str("18")

@@ -2,8 +2,7 @@ kind: Changed
 body: |-
   Update the auth service before the topology Job, and give a hub the new grants before its
   listeners run this release. The new calls are:
-  - for the topology service, each declared store's create and the key `answer` of
-    `envoy_privacy_answer`;
+  - for the topology service, each declared store's create;
   - for the listener, host and Dispatch users, `$JS.API.STREAM.MSG.GET.KV_envoy_listener`. The get
     names no key, so a host's user can read each machine's lease record;
   - for the listener, listener host, webhook listener and edge users,
@@ -14,7 +13,7 @@ body: |-
 
   **The topology table** now declares Envoy's streams and buckets, each with its owner, writer,
   backup mark and the source of its byte limit. The role service's five stores have no row yet.
-  `envoy_privacy_answer` and `envoy_session_records` are not backed up.
+  `envoy_session_records` is not backed up.
   Every limit but one leaves half of itself free at ten times today's load: the 64 GiB of
   `envoy_session_records` hold its largest expected stock, 37.5 GiB, once.
   `ENVOY_NOTIFICATIONS` takes 104,854 MiB, `ENVOY_CI_EVENTS`
@@ -41,7 +40,7 @@ body: |-
     the run exits 1. `ENVOY_COPIED_BUCKET_REPAIR` says what may be made: `create` for a hub whose stores
     may start empty, `restore` for one whose stores a person restores first, and `create:<name>` or
     `create:all` for stores that nobody can bring back. A `create:` value works once and needs
-    `ENVOY_TOPOLOGY_REPORT`. A privacy answer lost and made again starts as `restricted`.
+    `ENVOY_TOPOLOGY_REPORT`.
   - A first limit is set only where the messages fill at most 70% of it. A smaller limit, a first age,
     and what a newer release set are named as owed and left alone.
   - A subject that only named writers may publish is left out of its stream, and named, until a release
@@ -58,7 +57,7 @@ body: |-
   The listener reads `ENVOY_COPIED_BUCKET_REPAIR` too and names that repair in its log and on `/healthz`.
   Any value but `create` and `restore` stops its start.
 
-  **`gcp:ClusteredNatsHub`** sizes its file store from the table: 3,331.63 GiB on each server with
+  **`gcp:ClusteredNatsHub`** sizes its file store from the table: 3,331.57 GiB on each server with
   `streamMaxBytes`. An explicit `maxFileStoreGb` below the need is refused. With `streamMaxBytes` or
   `maxFileStoreGb`, `natsMemory` must hold the message ids and the subject index, with
   `ENVOY_NOTIFICATIONS` at the larger of `streamMaxBytes` and its own limit, which makes its default

@@ -142,9 +142,6 @@ type Lost struct {
 	Covers func(stream, consumer string) bool
 	// Making is called before the create of each one. Its error ends Apply, with that one not made.
 	Making func(ctx context.Context, stream, consumer string) error
-	// Stands is called for each of the streams that the hub holds, or once Apply has made it, before its
-	// consumers. Its error ends Apply.
-	Stands func(ctx context.Context, stream string) error
 }
 
 func (l *Lost) covers(stream, consumer string) bool { return l != nil && l.Covers(stream, consumer) }
@@ -154,13 +151,6 @@ func (l *Lost) making(ctx context.Context, stream, consumer string) error {
 		return nil
 	}
 	return l.Making(ctx, stream, consumer)
-}
-
-func (l *Lost) stands(ctx context.Context, stream string) error {
-	if !l.covers(stream, "") {
-		return nil
-	}
-	return l.Stands(ctx, stream)
 }
 
 func (o Options) lowers(store topology.Store, stored storedState) bool {
@@ -458,9 +448,6 @@ func applyStore(ctx context.Context, conn Requester, store topology.Store, optio
 		}
 		return makeStore(ctx, conn, store, subjects, options, lowered)
 	}
-	if err := options.Lost.stands(ctx, name); err != nil {
-		return nil, nil, err
-	}
 	return applyHeld(ctx, conn, store, held, options, lowered)
 }
 
@@ -563,9 +550,6 @@ func makeStore(ctx context.Context, conn Requester, store topology.Store, subjec
 		}
 		held, _, code, err := heldAfterCreate(ctx, conn, streamInfoSubject(name), errCodeStreamNotFound, named(name, ""), err)
 		eventline.APIErrorCode("makeStore", "STREAM.INFO", code)
-		if err == nil {
-			err = options.Lost.stands(ctx, name)
-		}
 		if err != nil {
 			return nil, nil, err
 		}
@@ -574,9 +558,6 @@ func makeStore(ctx context.Context, conn Requester, store topology.Store, subjec
 	changes := []Change{created}
 	_, owed := subjectsToward(store, subjects, options.Withheld)
 	made, err := confirmStream(ctx, conn, store, options, comparison[nats.StreamConfig]{owed: owed})
-	if err == nil {
-		err = options.Lost.stands(ctx, name)
-	}
 	if err != nil {
 		return changes, nil, err
 	}
