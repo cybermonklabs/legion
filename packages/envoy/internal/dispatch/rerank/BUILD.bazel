@@ -1,17 +1,18 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
+# gazelle:build_tags testhooks
+
 go_library(
     name = "rerank",
     srcs = [
         "azure.go",
         "rerank.go",
+        "reverse_testhooks.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/rerank",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
-        "//packages/envoy/internal/dispatch/embed",
-        "//packages/envoy/internal/redact",
-        "//packages/envoy/internal/redirects",
+        "//packages/envoy/internal/dispatch/azurefoundry",
     ],
 )
 
@@ -24,9 +25,5 @@ go_test(
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/rerank/rerank_test.tsv",
     embed = [":rerank"],
-    deps = [
-        "//packages/envoy/internal/dispatch/embed",
-        "//packages/envoy/internal/testport",
-        "//packages/envoy/internal/testwait",
-    ],
+    deps = ["//packages/envoy/internal/dispatch/azurefoundry"],
 )

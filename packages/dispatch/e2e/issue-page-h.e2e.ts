@@ -2330,9 +2330,7 @@ test("the Legion block reads nothing while Details is shut", async ({ browser })
     const socketRoundTrip = await routeSocketRoundTrips(page);
     const legionReads: string[] = [];
     page.on("request", (request) => {
-      const { pathname, searchParams } = new URL(request.url());
-      const included = searchParams.getAll("include").flatMap((names) => names.split(","));
-      if (pathname === `/api/v2/issues/${one}` && included.includes("legion")) {
+      if (new URL(request.url()).pathname === `/api/v1/issues/${one}/legion`) {
         legionReads.push(request.url());
       }
     });

@@ -102,7 +102,7 @@ func (rig *originRig) as(t *testing.T, session, method, path string, body map[st
 func (rig *originRig) write(t *testing.T) {
 	t.Helper()
 	rig.issue = rig.Issue(t, apitest.BrokerTestProject, "Rebuild the quay", nil)
-	apitest.RequireTaken(t, "make a priority", rig.as(t, agentOnceInPrivate, http.MethodPost, "/api/v2/priorities",
+	apitest.RequireTaken(t, "make a priority", rig.as(t, agentOnceInPrivate, http.MethodPost, "/api/v1/priorities",
 		map[string]any{"id": "mend-the-harbour", "title": "Mend the harbour"}), http.StatusCreated)
 	parked := rig.Issue(t, apitest.BrokerTestProject, "Dredge the basin", map[string]any{"advances": []string{"mend-the-harbour"}})
 	apitest.RequireTaken(t, "park an issue", rig.as(t, agentOnceInPrivate, http.MethodPatch, "/api/v1/issues/"+parked, map[string]any{"status": "backlog"}), http.StatusOK)
@@ -239,6 +239,13 @@ func withoutOriginsOf(value any, hidden []string) any {
 		if value["kind"] == "session" && slices.Contains(hidden, id) {
 			delete(value, "origin")
 			delete(value, "project")
+		}
+		if act, acts := value["act"].(map[string]any); acts {
+			if session, _ := act["session"].(string); slices.Contains(hidden, session) {
+				delete(act, "token_id")
+				delete(act, "token_name")
+				delete(act, "scopes")
+			}
 		}
 		if value["kind"] == "session" && slices.Contains(hidden, collaborator) {
 			delete(value, "title")
@@ -568,8 +575,7 @@ func TestTheWorkflowAndTheStatusEventNameOneActor(t *testing.T) {
 
 	rig.MakePrivate(t)
 	for _, before := range public {
-		delete(before.event, "origin")
-		delete(before.event, "project")
+		withoutOriginsOf(before.event, []string{agentNamingPrivate, agentOnceInPrivate})
 		if got := rig.statusActors(t, before.child); !reflect.DeepEqual(got, before) {
 			t.Errorf("the daemon of the open project reads that %v set the status of %s, and in the event %v, want %v and %v",
 				got.workflow, before.child, got.event, before.workflow, before.event)

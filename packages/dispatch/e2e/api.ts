@@ -452,14 +452,8 @@ export function getIssueDecisions(key: string, options: ApiOptions = {}) {
   return get("/api/v1/issues/{key}/decisions", { params: { key } }, options);
 }
 
-export async function getIssueLegion(key: string, options: ApiOptions = {}) {
-  const { legion } = await get(
-    "/api/v2/issues/{key}",
-    { params: { key }, query: { exclude: ["artifacts"], include: ["legion"] } },
-    options
-  );
-  if (legion === undefined) throw new Error(`${key}'s read carries no Legion state`);
-  return legion;
+export function getIssueLegion(key: string, options: ApiOptions = {}) {
+  return get("/api/v1/issues/{key}/legion", { params: { key } }, options);
 }
 
 export function getIssueEvents(
@@ -500,8 +494,8 @@ export function recordCheckResult(
   return post("/api/v1/issues/{key}/results", { body: input, params: { key: issue } }, options);
 }
 
-export function recordDeploy(input: Body<"/api/v1/deploys", "post">, options: ApiOptions = {}) {
-  return post("/api/v1/deploys", { body: input }, options);
+export function recordDeploy(input: Body<"/api/v2/deploys", "post">, options: ApiOptions = {}) {
+  return post("/api/v2/deploys", { body: input }, options);
 }
 
 export function retractCheckResult(

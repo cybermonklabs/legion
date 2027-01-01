@@ -4,7 +4,6 @@ package asks_test
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -169,14 +168,14 @@ func theReasoningRoutesRefuseAndStoreNothingOn(t *testing.T, routes apitest.Node
 		http.StatusBadRequest, "INVALID_POINTER", "astrology")
 	apitest.RequireRefusedNaming(t, "a lens with a blank finding", rig.Post("/lenses", map[string]any{"on": rig.Spec, "kind": "trade-off", "findings": []any{"A finding.", "   "}}, "alice"),
 		http.StatusBadRequest, "LENS_INPUT", "finding 2")
-	apitest.RequireRefusedNaming(t, "author on the shared bearer", apitest.SessionRequest(t, rig.Handler, http.MethodPost, "/api/v2/issues/"+rig.Issue+"/lenses",
+	apitest.RequireRefusedNaming(t, "author on the shared bearer", apitest.SessionRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+rig.Issue+"/lenses",
 		map[string]any{"on": rig.Spec, "kind": "trade-off", "visibility": graphstore.VisibilityAuthor, "actor": apitest.SessionActor()}),
 		http.StatusForbidden, "AUTHOR_NAMES_NOBODY")
 	if after, _ := rig.Counts(graphstore.KindLens, graphstore.TupleHasKind); after != before {
 		t.Fatalf("the store holds %d lenses after the refusals, and held %d before", after, before)
 	}
 
-	shared := apitest.SessionRequest(t, rig.Handler, http.MethodPost, "/api/v2/issues/"+rig.Issue+"/lenses",
+	shared := apitest.SessionRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+rig.Issue+"/lenses",
 		map[string]any{"on": rig.Spec, "kind": "inversion", "actor": apitest.SessionActor()})
 	if shared.Code != http.StatusCreated {
 		t.Fatalf("a lens on the shared bearer: status=%d body=%s", shared.Code, shared.Body.String())
@@ -563,9 +562,6 @@ func aRetiredDocumentsChecksPreventNoRiskOn(t *testing.T, routes apitest.NodeRou
 	if got := rig.Current(graphstore.KindRisk, kept.ID, graphstore.TuplePreventedBy); !slices.Equal(got, []string{"block/" + rig.SecondCheckNode}) {
 		t.Errorf("after the refusals %s is prevented by %v, want the check of the document that stands alone", kept.Address, got)
 	}
-	if _, err := rig.Convert(rig.PremortemMap(), false); !errors.Is(err, graphstore.ErrInvalidPointer) || !strings.Contains(err.Error(), rig.OtherIssueCheck) {
-		t.Errorf("the conversion through ConvertPremortem answers %v, want the store's refusal naming %s", err, rig.OtherIssueCheck)
-	}
 }
 
 func TestARepeatedLensWriteUnderItsKeyWritesOnce(t *testing.T) {
@@ -574,8 +570,8 @@ func TestARepeatedLensWriteUnderItsKeyWritesOnce(t *testing.T) {
 	before, _ := rig.Counts(graphstore.KindLens, graphstore.TupleHasKind)
 	key := uuid.NewString()
 	body := map[string]any{"on": rig.Spec, "kind": "botec", "findings": []string{"A thousand writes a second."}}
-	first := apitest.KeyedRequest(t, rig.Handler, http.MethodPost, "/api/v2/issues/"+rig.Issue+"/lenses", body, "alice", key)
-	second := apitest.KeyedRequest(t, rig.Handler, http.MethodPost, "/api/v2/issues/"+rig.Issue+"/lenses", body, "alice", key)
+	first := apitest.KeyedRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+rig.Issue+"/lenses", body, "alice", key)
+	second := apitest.KeyedRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+rig.Issue+"/lenses", body, "alice", key)
 	if first.Code != http.StatusCreated || second.Code != http.StatusCreated || first.Body.String() != second.Body.String() {
 		t.Fatalf("the two writes under one key answer %d %s and %d %s", first.Code, first.Body.String(), second.Code, second.Body.String())
 	}

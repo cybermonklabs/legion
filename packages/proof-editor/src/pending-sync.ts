@@ -1236,6 +1236,7 @@ export function startPendingSync({
             await keepInMemory(artifactId, keptRows, deleteCount, writer);
           }
           if (
+            recoveryParks.length > 0 ||
             unstored.some(
               (entry, index) => entry.stored === false && !tainted[stored.length + index]
             )
