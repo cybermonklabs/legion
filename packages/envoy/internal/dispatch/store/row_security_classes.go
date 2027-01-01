@@ -26,9 +26,6 @@ const (
 	// RowSecurityServer is a relation the server keeps for its own work, whose rows name or quote rows
 	// of any project. The read-only login reads none of it.
 	RowSecurityServer RowSecurityClass = "server"
-	// RowSecurityBeside is a relation whose row says something only about a row of another relation, which Beside names. It
-	// holds no keys: a request reads the row exactly where it reads that other row, whose policy decides.
-	RowSecurityBeside RowSecurityClass = "beside"
 	// RowSecurityNone is a relation none of whose rows names or quotes a project's row.
 	RowSecurityNone RowSecurityClass = "none"
 	// RowSecurityOpen is a relation that nobody has judged yet. It gets no policy.
@@ -52,7 +49,7 @@ const (
 // Second says the row takes the parent's second project in place of its project.
 //
 // Copy says this edge records the protection of copied words. Insert and replacement triggers
-// stamp the source's key, and the backfill reads it for an unfilled row. CopyKeys never refreshes
+// stamp the source's key, and the backfill reads it for an unfilled row. copyKeys never refreshes
 // it when the source's key changes.
 //
 // Required is the SQL condition under which the row names a parent. A row whose parent nobody stores takes the
@@ -67,12 +64,12 @@ const (
 // An edge of Changes is joined the other way round: the changed row is t, and the row that takes its keys is p. There Late
 // says that p can be written before t, and LateWhen is a condition on t.
 //
-// Lookup follows from On, and lets an index find the rows that a changed parent names. The propagation and CopyKeys add
+// Lookup follows from On, and lets an index find the rows that a changed parent names. The propagation and copyKeys add
 // it, and no stamp does.
 //
 // Value is the SQL text over row t by which the row finds its parent, where nothing else joins the two and another
 // transaction can be storing the parent. The stamp takes a shared lock on it before it looks, and the insert of the
-// parent takes the lock alone (ValueLockTriggerSQL), so the later of the two sees the row of the other.
+// parent takes the lock alone, so the later of the two sees the row of the other.
 //
 // Awaited is the SQL condition over row t under which it copies one row of Table. While that row is missing, the words
 // of its pull requests count as not read, so the edge is Late too.
@@ -112,6 +109,19 @@ type RowSecurityParent struct {
 // project, a wrong true flag passes key equality and completeness; writer_origin still differs
 // after a viewerless restamp. These checks do not prove which source supplied the original placement.
 //
+// WriterWhen is the SQL condition over row t under which the writer places the row and Owner owns it. Every other row has a
+// parent. The two kinds of row have a stamp each (stampsByWriterSQL).
+//
+// WriterFactsFrom names the table whose row of the same id, where one is stored, says who wrote this one: Dispatch makes
+// the row from that one, and then no credential of the writer is at hand.
+//
+// Answered is the row whose persons a row of no project has beside its own, while that row has no project either: whoever
+// asked reads the answer.
+//
+// ErrorAuthorFrom names the table whose attempt of the same post says who wrote an error that has no author here.
+//
+// KeysOfParent says that a row names one row and nothing else, so its stamp copies every key of that row.
+//
 // Targets are the rows that can give a link its second project, asked as Parents are. A link that
 // names no project's row holds the empty string there.
 //
@@ -131,6 +141,9 @@ type RowSecurityParent struct {
 //
 // NobodyWhen adds NobodyTarget in the same way. It is for a row that holds words of an item that is not found: they can
 // be from a message between other people. Once the item is there, the marker is a wrong key.
+//
+// ClosedUnplaced says that a row which nobody can place takes the NobodyTarget, where a row of another table stays without
+// second projects: one that copies a closed row, and one of a run that noted no sources.
 //
 // EveryProjectStops says why a table that takes targets from this one need not hold a '*' of it above a source that is
 // not filled. Such a table then keeps the stamp that it has without the marker.
@@ -154,9 +167,6 @@ type RowSecurityParent struct {
 //
 // EveryProjectReader lets a full member who sees every project read a row with EveryProjectTarget where the member's viewer
 // does not hold that mark. The servers of the release that made the content stages send none.
-//
-// Beside is the row that a row of a RowSecurityBeside relation is about, and KeylessReason says why the relation stores
-// no keys, as others about that row do.
 //
 // Holds says what a row of the server's own work names or quotes.
 //
@@ -256,9 +266,13 @@ type RowSecurityParent struct {
 // several of them in one: the two have at most one row in common, one of them keeps the other from running beside it, or
 // a deadlock between them is accepted, and the reason says what its loser gets.
 //
+// GeneratorMarks is what only the generator of the migrations reads, so a build with no tag holds nothing in it.
+//
 // LockOrder is the table's place in the order in which one write takes the rows of several tables. The tables without
 // one come after the rest, by name.
 type RowSecurityTable struct {
+	GeneratorMarks
+
 	Class                           RowSecurityClass
 	Key                             string
 	OwnerKey                        string
@@ -266,6 +280,11 @@ type RowSecurityTable struct {
 	Parents                         []RowSecurityParent
 	Owner                           string
 	Writer                          bool
+	WriterWhen                      string
+	WriterFactsFrom                 string
+	Answered                        RowSecurityParent
+	ErrorAuthorFrom                 string
+	KeysOfParent                    bool
 	Targets                         []RowSecurityParent
 	Placed                          string
 	HomeOnly                        string
@@ -273,6 +292,7 @@ type RowSecurityTable struct {
 	EachTarget                      bool
 	EveryProjectWhen                string
 	NobodyWhen                      string
+	ClosedUnplaced                  bool
 	EveryProjectStops               string
 	SourceRule                      bool
 	SourceRuleWhen, WordsUnreadWhen string
@@ -280,8 +300,6 @@ type RowSecurityTable struct {
 	SourceRuleFor                   string
 	Repository                      string
 	EveryProjectReader              bool
-	Beside                          RowSecurityParent
-	KeylessReason                   string
 	Holds                           string
 	Requests                        bool
 	ClosedLater                     string
@@ -300,9 +318,7 @@ type RowSecurityTable struct {
 	CopyChanges                     []string
 	Surface                         string
 	Activated                       bool
-	ParentGuard                     bool
 	sessionTuplesBefore             bool
-	stampedLater                    bool
 	FixedKeys                       string
 	StoredAgain                     bool
 	LeavesUnfilled                  bool
@@ -311,9 +327,7 @@ type RowSecurityTable struct {
 	JudgedTriggers                  map[string]string
 	GenericPlanStamp                bool
 	PlainStamp                      bool
-	onePlan                         bool
 	reachesUnseen                   bool
-	primaryKeyRead                  bool
 	OneArtifactSearch               bool
 	PlainWhen                       string
 	GenericPlanPropagation          bool
@@ -394,10 +408,6 @@ func (t RowSecurityTable) edges() []RowSecurityParent {
 	return slices.Concat(t.Parents, t.Targets)
 }
 
-func (t RowSecurityTable) sourceRuled() bool {
-	return t.SourceRule && t.SourceRuleFor == "" && t.Class != RowSecurityServer
-}
-
 // RowSecurityList is the class of each relation, by its name.
 type RowSecurityList map[string]RowSecurityTable
 
@@ -433,23 +443,6 @@ func (l RowSecurityList) holdsOwner(name string, from *ownerPath) bool {
 	return table.Owner != "" || slices.ContainsFunc(table.Parents, func(parent RowSecurityParent) bool {
 		return l.holdsOwner(parent.Table, &path)
 	})
-}
-
-// OwnedBySession says whether a row of the table can belong to a session, which its owner then names as session:<id>: by
-// the table's own rule, or because the row takes its owner from a row that can. A row that only names such a row as a
-// second item takes its persons, never its owner. It reads tables and no conditions, so it can also name a table that takes
-// only rows with a project from such a one, and it misses none.
-func (l RowSecurityList) OwnedBySession(name string) bool {
-	seen := map[string]bool{}
-	var owned func(string) bool
-	owned = func(name string) bool {
-		if seen[name] || !l.HoldsOwner(name) {
-			return false
-		}
-		seen[name] = true
-		return strings.Contains(l[name].Owner, "'session:'") || slices.ContainsFunc(l[name].Parents, func(parent RowSecurityParent) bool { return owned(parent.Table) })
-	}
-	return owned(name)
 }
 
 // KeyColumns are the columns that hold what a row of the table belongs to, by its class: its
@@ -503,8 +496,6 @@ func numberNamed(column, text string) string {
 func lateRowOf(table, on string) RowSecurityParent {
 	return RowSecurityParent{Table: table, On: on, Late: true}
 }
-
-var claimedIssue = RowSecurityParent{Table: "issues", On: "p.key = t.body_issue_key", Late: true, Lookup: "t.body_issue_key <> ''"}
 
 func requiredRowOf(table, on, required string) RowSecurityParent {
 	return RowSecurityParent{Table: table, On: on, Required: required}
@@ -655,31 +646,6 @@ func itemLinked(kind, id string) from {
 
 func withSecondProjects(edges from) from { return slices.Concat(edges, secondProjectsOf(edges)) }
 
-// PersonLinkKinds are the relations that name a person without asking for that person as the link's owner. Each says who
-// wrote, answered, decided, kept or removed the item that it starts at, or whose agent that is, and whoever reads the item
-// or the agent reads this there. A relation that is not in the list asks for the person.
-var PersonLinkKinds = []string{"alias_of", "answered_by", "authored_by", "decided_by", "kept_by", "removed_by"}
-
-// PersonLinkSQL is true of a link of the relation kind to an end of toKind where PersonLinkKinds lets it name the person there.
-func PersonLinkSQL(kind, toKind string) string {
-	return fmt.Sprintf("%s = 'person' and %s in (%s)", toKind, kind, QuoteLiterals(PersonLinkKinds))
-}
-
-func personLinked() from {
-	return nodesWhen("not ("+PersonLinkSQL("t.kind", "t.to_kind")+")", itemLinked("to_kind", "to_id"))
-}
-
-func relationLinked() from { return nodesWhen("t.to_kind <> 'value'", personLinked()) }
-
-func nodesWhen(condition string, edges from) from {
-	for index := range edges {
-		if edges[index].Table == "graph_nodes" {
-			edges[index].On = condition + " and " + edges[index].On
-		}
-	}
-	return edges
-}
-
 func itemNamedAfter(kind, id string, late lateItems) from {
 	node := rowOf("graph_nodes", fmt.Sprintf("p.kind = case t.%[1]s when 'lens_block' then 'block' else t.%[1]s end and p.id = t.%[2]s", kind, id))
 	node.Late, node.LateWhen = late.nodes != "", late.nodes
@@ -764,7 +730,7 @@ var unknownSource = fmt.Sprintf("(t.from_kind not in (%s) or t.from_kind = 'sess
 func quotedList(values []string) string { return "'" + strings.Join(values, "', '") + "'" }
 
 // RowSecurityClasses is the class of every table, partition and view of the database, and where
-// each table's rows take their project from. FillKeys and CopyKeys are made from it.
+// each table's rows take their project from. FillKeys and copyKeys are made from it.
 // TestEveryTableIsClassedForRowSecurity compares it with the catalog of a migrated database, so a
 // migration that makes a relation adds its entry here.
 //
@@ -974,7 +940,7 @@ var RowSecurityClasses = RowSecurityList{
 	"merge_window_stack_lending":       {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{rowOf("issues", `p.key in (t.lower_issue, t.lender_issue)`)}, EachTarget: true, Unkeyed: true},
 	"message_block_refs":               {Class: RowSecurityLink, Parents: from{messageOf("message_id")}, Targets: append(itemLinked("to_kind", "to_id"), secondProjectOf(messageOf("message_id"))), EachTarget: true, Unkeyed: true, LockOrder: 9500, GenericPlanStamp: true, PlainStamp: true},
 	"message_deliveries":               {Class: RowSecurityLink, Parents: from{copiedRowOf(messageOf("message_id"))}, Targets: from{copiedRowOf(secondProjectOf(messageOf("message_id")))}, EachTarget: true, KeyOrder: []string{"message_id", "attempt"}, LockOrder: 2000},
-	"messages":                         {Class: RowSecurityLink, NarrowInsert: true, Unfound: heldByForeignKey + ", and the insert of a question for a rewrite needs its ask", Parents: from{issueOf("issue_key")}, Owner: actorOwner("author"), Writer: true, WriterActor: "t.author", Recipient: "t.target", Targets: copiedRowsOf(from{rowOf("messages", `(t.replies_to_quote is not null or t.replies_to_block is not null) and p.id = t.in_reply_to`), secondProjectOf(rowOf("messages", `(t.replies_to_quote is not null or t.replies_to_block is not null) and p.id = t.in_reply_to`)), rewrittenAsk}), EachTarget: true, Changes: from{{Table: "broadcasts", On: `p.id = t.broadcast_id`, Late: true, LateWhen: "t.broadcast_id is not null"}}, KeyOrder: []string{"created_at", "id"}, KeyOrderReason: "a reply is written after the message it answers, so an earlier message is taken before the replies that take its keys", LockOrder: 900},
+	"messages":                         {Class: RowSecurityLink, NarrowInsert: true, Unfound: heldByForeignKey + ", and the insert of a question for a rewrite needs its ask", Parents: from{issueOf("issue_key")}, Owner: actorOwner("author"), Writer: true, WriterActor: "t.author", Recipient: "t.target", Answered: rowOf("messages", "p.id = t.in_reply_to"), Targets: copiedRowsOf(from{rowOf("messages", `(t.replies_to_quote is not null or t.replies_to_block is not null) and p.id = t.in_reply_to`), secondProjectOf(rowOf("messages", `(t.replies_to_quote is not null or t.replies_to_block is not null) and p.id = t.in_reply_to`)), rewrittenAsk}), EachTarget: true, Changes: from{{Table: "broadcasts", On: `p.id = t.broadcast_id`, Late: true, LateWhen: "t.broadcast_id is not null"}}, KeyOrder: []string{"created_at", "id"}, KeyOrderReason: "a reply is written after the message it answers, so an earlier message is taken before the replies that take its keys", LockOrder: 900},
 	"priority_tuples":                  {Class: RowSecurityLink, EveryProjectWhen: priorityTupleIsLink + " and " + priorityTupleLostSource, NobodyWhen: "not (" + priorityTupleIsLink + ") and " + priorityTupleLostSource, Parents: from{rowOf("issues", `t.from_kind = 'issue' and p.key = t.from_id`), rowOf("priority_nodes", `p.kind = t.from_kind and p.id = t.from_id`)}, Owner: deploymentOwned, Targets: from{rowOf("issues", `t.to_kind = 'issue' and p.key = t.to_id`), rowOf("priority_nodes", `p.kind = t.to_kind and p.id = t.to_id`)}, EachTarget: true, Unkeyed: true, GenericPlanStamp: true, PlainStamp: true},
 	"pull_request_event_window_checks": {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{pullRequestOf("number")}, Unkeyed: true},
 	"pull_request_former_heads":        {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{pullRequestOf("number")}, Unkeyed: true},
@@ -1065,7 +1031,7 @@ var RowSecurityClasses = RowSecurityList{
 	"merge_group_cancel_events":            {Class: RowSecurityServer, Holds: "a repository, a branch and a commit"},
 	"merge_group_cancel_runs":              {Class: RowSecurityServer, Holds: "a repository, a branch and a CI run"},
 	"merge_window_base_force_pushes":       {Class: RowSecurityServer, Holds: "a repository and a branch", Requests: true},
-	"merge_window_base_moves_owed":         {Class: RowSecurityServer, Holds: "a repository and a branch"},
+	"merge_window_base_moves_owed":         {Class: RowSecurityServer, Holds: "a repository and a branch", Requests: true},
 	"merge_window_decision_inputs":         {Class: RowSecurityServer, Holds: "a repository"},
 	"merge_window_decisions":               {Class: RowSecurityServer, Holds: "a repository and a pull request"},
 	"merge_window_dispatch_changes":        {Class: RowSecurityServer, Holds: "an issue, a repository and a pull request", Requests: true},
@@ -1104,7 +1070,7 @@ var RowSecurityClasses = RowSecurityList{
 	"request_invocations":                  {Class: RowSecurityServer, Holds: "the id that a person's client gave a command, and a digest of its input", Requests: true},
 	"request_key_steps":                    {Class: RowSecurityServer, Holds: "the rows that a keyed request wrote", Requests: true, KeyOrder: []string{"login", "idempotency_key", "id"}, LockOrder: 1700},
 	"request_keys":                         {Class: RowSecurityServer, Holds: "a request's path, and its answer's bytes", Requests: true},
-	"route_roster_session_projects":        {Class: RowSecurityServer, Holds: "the projects of each session, until the table is dropped", Requests: true},
+	"route_roster_session_projects":        {Class: RowSecurityServer, Holds: "the projects that the listener named for each session: nothing reads them, and the next release drops the table"},
 	"row_security_switch":                  {Class: RowSecurityServer, Holds: "whether requests run under the row policies", Requests: true, Surface: "content", Activated: true},
 	"search_coverage_counts":               {Class: RowSecurityServer, Holds: "totals over every project", Requests: true},
 	"search_coverage_deltas":               {Class: RowSecurityServer, Holds: "changes to the totals over every project", Requests: true},
@@ -1119,6 +1085,7 @@ var RowSecurityClasses = RowSecurityList{
 	"search_upkeep_marks":                  {Class: RowSecurityServer, Holds: "a changed issue and its title", Requests: true},
 	"search_upkeep_state":                  {Class: RowSecurityServer, Holds: "the item that a fill reached", Requests: true},
 	"search_upkeep_window_ages":            {Class: RowSecurityServer, Holds: "a text that has a vector", Requests: true},
+	"search_item_lengths":                  {Class: RowSecurityServer, Holds: "how many items of a kind there are in every project, and how many words they have", Requests: true},
 	"search_items":                         {Class: RowSecurityServer, Key: "subject_project", Source: true, Parents: searchItemParents(), Targets: secondProjectsOf(searchItemParents()), EachTarget: true, Holds: "the names and the text of every project's items", Requests: true, FillRowLimit: 5 * time.Second},
 	"search_items_bm25_terms":              {Class: RowSecurityServer, Holds: "the words of a search_items row", Requests: true},
 	"search_items_bm25_terms_fill":         {Class: RowSecurityServer, Holds: "the item that a fill reached"},
@@ -1132,8 +1099,8 @@ var RowSecurityClasses = RowSecurityList{
 	"server_process_session_recording":     {Class: RowSecurityServer, Holds: "a server process, and whether it records who uses a session"},
 	"session_history_complete":             {Class: RowSecurityServer, Holds: "from when the record of every session's use is complete", Surface: "content", Activated: true},
 	"session_moves":                        {Class: RowSecurityServer, Holds: "a session, its person and its Sandbox"},
-	"session_projects":                     {Class: RowSecurityServer, Holds: "a session and a project it wrote in, until the table is dropped", Requests: true},
-	"session_reached_projects":             {Class: RowSecurityServer, Holds: "a session and a project it read, until the table is dropped", Requests: true},
+	"session_projects":                     {Class: RowSecurityServer, Holds: "a session and a project it wrote in"},
+	"session_reached_projects":             {Class: RowSecurityServer, Holds: "a session and a project it read"},
 	"session_tuple_marks":                  {Class: RowSecurityServer, Holds: "the session whose tuple keys need a walk, and the committed index cursor", Requests: false, Owes: true, KeyOrder: []string{"session_id"}, LockOrder: 150},
 	"task_progress_owed":                   {Class: RowSecurityServer, Holds: "an issue whose progress a worker owes a count", Requests: true},
 	"task_run_starts_fill_unreadable":      {Class: RowSecurityServer, Holds: "a document version whose text or tasks an earlier release's fill of task run starts could not read, with the class of the error", Surface: "content"},

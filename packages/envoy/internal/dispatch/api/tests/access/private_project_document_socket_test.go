@@ -5,6 +5,7 @@ package access_test
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -24,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -34,6 +36,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -85,6 +88,66 @@ func TestADocumentSocketProjectReadLogsADatabaseErrorUnlessItsClientLeft(t *test
 			}
 		})
 	}
+}
+
+// TestTheCheckOfAnOpenDocumentCarriesItsRuleInItsStatement checks on a pool that no row policy holds. So the one statement of a
+// check must read what its reader may see now, and judge the document by it.
+func TestTheCheckOfAnOpenDocumentCarriesItsRuleInItsStatement(t *testing.T) {
+	t.Parallel()
+	const newcomer = "newcomer@example.com"
+	rig := testserver.NewPrivateDocumentRig(t, testserver.TestServerOptions{DocumentSocket: true})
+	testserver.SeedMember(t, rig.Database, rig.Deps, newcomer, "full", "")
+	statements := &apitest.PoolStatements{}
+	server := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{Store: storetest.TracedStore(t, rig.Database, statements)}})
+	admitted := func(login, room string) *http.Request {
+		t.Helper()
+		request := httptest.NewRequest(http.MethodGet, "/ws/doc/"+room, nil)
+		request.SetPathValue("room", room)
+		ctx, err := documents.WithDocumentSocketCallerForTest(request.Context(), docs.PersonCaller(login), model.BrowserActor(login))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return request.WithContext(ctx)
+	}
+	check := func(what string, socket *http.Request, reads bool) {
+		t.Helper()
+		from := statements.Count()
+		err := api.ServerDocumentSocketStillReadsRoomForTest(server, socket)
+		if sent := statements.Since(from); len(sent) != 1 {
+			t.Errorf("the check of %s sent %d statements, want one that holds the whole rule: %+v", what, len(sent), sent)
+		}
+		if reads {
+			if err != nil {
+				t.Errorf("the check of %s: %v, want the document still read", what, err)
+			}
+			return
+		}
+		if refused, ok := errors.AsType[*apicode.Refused](err); !ok || refused.Code != apicode.ArtifactNotFound {
+			t.Errorf("the check of %s: %v, want %s", what, err, apicode.ArtifactNotFound.Name())
+		}
+	}
+	listed := admitted(apitest.ListedPerson, rig.Private.Document)
+	unlisted := admitted(newcomer, rig.Private.Document)
+	public := admitted(apitest.UnlistedPerson, rig.Public.Document)
+	check("the listed person's private document", listed, true)
+	check("the unlisted person's private document", unlisted, false)
+	check("a full member's public document", public, true)
+
+	by := model.Actor{Kind: "user", ID: apitest.BrokerTestPerson}
+	apitest.AccessWrite(t, rig.Database, "exchange the two persons on the private project's list", func(tx pgx.Tx) error {
+		if _, _, err := access.RemovePrincipal(t.Context(), tx, rig.Deps.Events, apitest.PrivateTestProject, access.PrincipalPerson, apitest.ListedPerson, by); err != nil {
+			return err
+		}
+		_, _, err := access.AddPrincipal(t.Context(), tx, rig.Deps.Events, apitest.PrivateTestProject, access.PrincipalPerson, newcomer, by)
+		return err
+	})
+	apitest.AccessWrite(t, rig.Database, "make the public project private", func(tx pgx.Tx) error {
+		_, _, err := access.SetVisibility(t.Context(), tx, rig.Deps.Events, apitest.BrokerTestProject, model.ProjectPrivate, by)
+		return err
+	})
+	check("the private document of a person taken off its project's list", listed, false)
+	check("the private document of a person put on its project's list", unlisted, true)
+	check("a full member's document after its project became private", public, false)
 }
 
 func testDocumentSocketProjectLoss(t *testing.T, write bool) {

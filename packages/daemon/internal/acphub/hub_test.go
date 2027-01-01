@@ -1315,7 +1315,7 @@ func TestTheWordsOnTheConnection(t *testing.T) {
 		gets(`{"jsonrpc":"2.0","id":2,"result":{"from":1,"to":2,"updates":[
 			{"sessionId":"ses-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"old"}},"_meta":{"L/line":1}},
 			{"sessionId":"ses-1","update":{"sessionUpdate":"_turn_started","turn":"9c41","messageId":"m-81"},"_meta":{"L/line":2,"L/at":946684800000}}]}}`)
-		asks(`{"jsonrpc":"2.0","id":3,"method":"_session/steering","params":{"sessionId":"ses-1","prompt":[{"type":"text","text":"Use main."}],"_meta":{"L/deliveryId":"m-82"}}}`)
+		asks(`{"jsonrpc":"2.0","id":3,"method":"_session/steering","params":{"sessionId":"ses-1","prompt":[{"type":"text","text":"Use main."}],"_meta":{"L/deliveryId":"m-82","L/key":"agent.ses-1.note"}}}`)
 		gets(`{"jsonrpc":"2.0","id":3,"result":{"outcome":"injected"}}`)
 		asks(`{"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"ses-1","_meta":{"L/turn":"9c41"}}}`)
 		synctest.Wait()
@@ -1566,6 +1566,9 @@ func TestTheAnswersBeforeTheSessionIsOpenWaitForIt(t *testing.T) {
 		var offered legionacp.ExtensionSet
 		if err := hello.AgentCapabilities.Meta.Get(legionacp.KeyExtensions, &offered); err != nil || !slices.Contains(offered.Methods, legionacp.MethodSessionHistory) {
 			t.Fatalf("initialize lists the methods %q (%v), want %s among them", offered.Methods, err, legionacp.MethodSessionHistory)
+		}
+		if want := []string{legionacp.KeyDeliveryID, legionacp.KeyMessageKey}; !slices.Equal(offered.Prompt, want) {
+			t.Fatalf("initialize lists %q for a message, want %q", offered.Prompt, want)
 		}
 		var waited joined
 		if err := json.Unmarshal(early.answer(joins).Result, &waited); err != nil {

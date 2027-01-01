@@ -1,5 +1,6 @@
 import { spyOn } from "bun:test";
 import { plainTimers } from "../src/session-timers";
+import { rowCheck } from "./row-scope";
 
 interface HeldPlainTimer {
   readonly run: () => void;
@@ -35,7 +36,12 @@ export function holdPlainTimers(): void {
       if (held.routed !== undefined) plainIntervalRoute?.clearTimer(held.routed as never);
     }),
     spyOn(plainTimers, "setTimeout").mockImplementation((run, delayMs) => {
-      if (heldPlainTimeouts === undefined) return setTimeout(run, delayMs);
+      if (heldPlainTimeouts === undefined) {
+        const ownRow = rowCheck();
+        return setTimeout(() => {
+          if (ownRow()) run();
+        }, delayMs);
+      }
       const held: HeldPlainTimer = { run, delayMs, stopped: false };
       heldPlainTimeouts.push(held);
       return held as unknown as Timer;
