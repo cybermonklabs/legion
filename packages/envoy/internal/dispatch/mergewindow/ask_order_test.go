@@ -413,12 +413,16 @@ func TestAReplayedVerdictStillNamesAHigherQueuedEntryWithNoHead(t *testing.T) {
 		p.Head, p.FactsHead, p.ChecksHead = "", "", ""
 	}
 	alone := window(pull(1, issueAt("ACME", 3)), pull(2, issueAt("ACME", 1), noHead))
-	if _, v := verdictOf(t, mergewindow.Evaluate(alone, answer(alone)).Heads, 1); v.Kind != mergewindow.NotJudged || !slices.Equal(v.Named, []int{2}) {
+	asked := func(v mergewindow.PullRequestVerdict) []int {
+		numbers := slices.Sorted(maps.Values(v.Asked))
+		return slices.Compact(numbers)
+	}
+	if _, v := verdictOf(t, mergewindow.Evaluate(alone, answer(alone)).Heads, 1); v.Kind != mergewindow.NotJudged || !slices.Equal(asked(v), []int{2}) {
 		t.Fatalf("#1 below #2 alone: %+v, want not judged naming #2", v)
 	}
 	s := window(pull(1, issueAt("ACME", 3)), pull(2, issueAt("ACME", 1), noHead), pull(3, issueAt("ACME", 2), unreadChecks))
 	_, v := verdictOf(t, mergewindow.Evaluate(s, answer(s, edge{headOf(1), headOf(3)})).Heads, 1)
-	if v.Kind != mergewindow.NotJudged || !slices.Contains(v.Named, 2) || !slices.Contains(v.Named, 3) {
+	if v.Kind != mergewindow.NotJudged || !slices.Equal(asked(v), []int{2, 3}) {
 		t.Fatalf("#1 below #2 and #3: %+v, want not judged naming #2 and #3", v)
 	}
 }
