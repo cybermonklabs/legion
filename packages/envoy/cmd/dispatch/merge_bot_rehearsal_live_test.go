@@ -272,6 +272,28 @@ func runtimeLiveFor(t *testing.T) *runtimeLive {
 	}
 }
 
+// runtimeLiveBound bounds a wait on GitHub's progress in the live mode, where the stand-in's
+// answer comes in seconds. On the spike one member took about 35 s from the window's check to its
+// merge (run 20270101T044405Z-a012b044ae03-3eae), so three members take about 2 minutes, after
+// the pull requests' own ci. go test's timeout and the token's hour still bound the run.
+const runtimeLiveBound = 10 * time.Minute
+
+// onGitHub reports whether the scenario runs on GitHub itself: live, and not the dry run, whose
+// stand-ins answer as fast as the harness's.
+func (h *mergeBotRuntime) onGitHub() bool {
+	return h.live != nil && !h.live.dry
+}
+
+// bound is how long a wait on the landing's progress may take: standIn on the stand-in and in the
+// dry run, at least runtimeLiveBound on GitHub. The controls that fail by the end of such a wait
+// keep their stand-in bound.
+func (h *mergeBotRuntime) bound(standIn time.Duration) time.Duration {
+	if h.onGitHub() {
+		return max(standIn, runtimeLiveBound)
+	}
+	return standIn
+}
+
 type runtimeLiveOpened struct {
 	Number int    `json:"number"`
 	Branch string `json:"branch"`

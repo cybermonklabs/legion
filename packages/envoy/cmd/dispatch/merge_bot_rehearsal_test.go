@@ -90,7 +90,7 @@ func TestMergeBotRehearsal1aGroupLandsWhole(t *testing.T) {
 	}
 	h := startMergeBotRuntime(t, "land", scenario)
 	staging := h.acceptBuildPassForLanding()
-	landed, state := h.rehearsalLandingEnd(staging, 2*time.Minute)
+	landed, state := h.rehearsalLandingEnd(staging, h.bound(2*time.Minute))
 	h.assert("group-lands-whole", "rehearsal-1a", []string{"rehearsal-1a-skip-merge"}, state.whole(h, staging, landed), map[string]any{"landed": landed, "landing": state})
 	h.rehearsalCheckMerges(staging, landed)
 }
@@ -116,7 +116,7 @@ func rehearsalRestart(t *testing.T, at string) {
 	first := h.process
 	kill.arm(first)
 	staging := h.acceptBuildPassForLanding()
-	_, killed := testwait.Within[struct{}](kill.killed, 2*time.Minute)
+	_, killed := testwait.Within[struct{}](kill.killed, h.bound(2*time.Minute))
 	merged, killedAt := kill.facts()
 	want := 1
 	if at == "request-lost" {
@@ -126,7 +126,7 @@ func rehearsalRestart(t *testing.T, at string) {
 		map[string]any{"killed": killed, "merged_at_kill": merged, "want": want, "members": len(staging.Members)})
 	h.startServer()
 	h.assert("a-new-process-serves", "rehearsal-restart", nil, h.process != first && len(h.processes) == 2, len(h.processes))
-	landed, state := h.rehearsalLandingEnd(staging, 2*time.Minute)
+	landed, state := h.rehearsalLandingEnd(staging, h.bound(2*time.Minute))
 	h.assert("group-lands-whole-after-the-restart", "rehearsal-restart", []string{"rehearsal-1e-no-confirm-after-restart", "rehearsal-1e-no-failure-post"},
 		state.whole(h, staging, landed), map[string]any{"landed": landed, "landing": state})
 	h.rehearsalCheckMerges(staging, landed)

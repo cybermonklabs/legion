@@ -612,7 +612,8 @@ func (h *mergeBotRuntime) seedInactiveIntents() {
 func (h *mergeBotRuntime) acceptBuildPassForLanding() mergebot.Staging {
 	h.t.Helper()
 	var s mergebot.Staging
-	testwait.Eventually(h.t, "the build-service staging to send its push", func() bool {
+	const what = "the build-service staging to send its push"
+	sent := func() bool {
 		for _, row := range h.stagings() {
 			if row.Tester == mergebot.TesterBuild && row.SHA != "" && len(row.Pushes) == 1 && !row.Pushes[0].SentAt.IsZero() {
 				s = row
@@ -620,7 +621,21 @@ func (h *mergeBotRuntime) acceptBuildPassForLanding() mergebot.Staging {
 			}
 		}
 		return false
-	})
+	}
+	if h.onGitHub() {
+		// On GitHub the staging waits for the pull requests' own ci and the window's reads of GitHub.
+		limit := h.bound(time.Minute)
+		until := time.Now().Add(limit)
+		testwait.Until(h.t, what, func() (withOutput[string], bool) {
+			found := sent()
+			if !found && time.Now().After(until) {
+				h.t.Fatalf("%s: not within %s on GitHub: stagings %+v", what, limit, h.stagings())
+			}
+			return readWith(fmt.Sprintf("stagings %+v", h.stagings()), h.process.Output), found
+		})
+	} else {
+		testwait.Eventually(h.t, what, sent)
+	}
 	if s.Repo != runtimeRepo || s.StartedMode != mergebot.ModeLand || !s.EndedAt.IsZero() || s.Pushes[0].Run != 0 {
 		h.t.Fatalf("want an in-flight build-service staging in land mode: %+v", s)
 	}
