@@ -1,0 +1,199 @@
+name: Tester of 19718 (scratch, INFRA-10310)
+# A scratch test of cybermonklabs/legion #19718 at 77c87d9c (round 8): the plan job of daemon-rollback.yaml (its checkout,
+# setup-go and plan command) on synthetic and real main commits, with the pull request's script and with planted
+# faults, and a cost sample. Only the scratch branch runs it; the branch is deleted after the run.
+on:
+  push:
+    branches: [scratch/infra-10310-t19718]
+
+permissions:
+  contents: read
+
+jobs:
+  cases:
+    name: cases ${{ matrix.variant }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [pr, F1, F2, F3, F4, F5, F6, F7, F8, F9, F10, F11, F12, F13, F14, F15, F16, F17, F18, F19, F20, F22, F23, F24, G1, G2, G3, G4, G5, G6, G7, G8]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.work
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+      - name: Plan each case
+        env:
+          VARIANT: ${{ matrix.variant }}
+        run: python3 -I .github/scripts/t19718/harness.py cases "$VARIANT" "$RUNNER_TEMP/cases-$VARIANT.jsonl"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: cases-${{ matrix.variant }}
+          path: ${{ runner.temp }}/cases-${{ matrix.variant }}.jsonl
+          retention-days: 14
+
+  sample:
+    name: sample ${{ matrix.shard }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.work
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+      - name: Plan each sampled commit
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: python3 -I .github/scripts/t19718/harness.py sample "$SHARD" 6 "$RUNNER_TEMP/sample-$SHARD.jsonl"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: sample-${{ matrix.shard }}
+          path: ${{ runner.temp }}/sample-${{ matrix.shard }}.jsonl
+          retention-days: 14
+
+
+  unit:
+    # The unit tests of the pull request's script and of each fault, as Bazel runs them (bazel/sh/python-unittest.sh:
+    # python3 -B -m unittest -v from .github/scripts, one module per target), with go from setup-go. For the head also
+    # the 12 parts of the closure tests through python-unittest.sh itself.
+    name: unit ${{ matrix.variant }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [H, F1, F2, F3, F4, F5, F6, F7, F8, F9, F10, F11, F12, F13, F14, F15, F16, F17, F18, F19, F20, F22, F23, F24, G1, G2, G3, G4, G5, G6, G7, G8]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: |
+            .github
+            bazel/sh
+            go.work
+            packages/daemon/cmd/migration-rollback-check
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.work
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+      - name: The unit tests of the variant
+        env:
+          VARIANT: ${{ matrix.variant }}
+        run: |
+          set +e -uo pipefail
+          out="$RUNNER_TEMP/unit-$VARIANT"
+          mkdir -p "$out"
+          if [ "$VARIANT" != H ]; then cp ".github/scripts/t19718/mutants/$VARIANT.py" .github/scripts/ci-daemon-rollback.py; fi
+          sha256sum .github/scripts/ci-daemon-rollback.py | tee "$out/sha256.txt"
+          go version; python3 -c "import sys, yaml; print(sys.version.split()[0], 'yaml', yaml.__version__)"
+          for module in ci_daemon_rollback_test ci_daemon_rollback_closure_test; do
+            started=$(date +%s)
+            (cd .github/scripts && timeout 1500 python3 -B -m unittest -v "$module") > "$out/$module.log" 2>&1
+            echo "$module exit $? after $(( $(date +%s) - started )) s" | tee -a "$out/exit.txt"
+            tail -4 "$out/$module.log"
+          done
+          if [ "$VARIANT" = H ]; then
+            for n in $(seq 1 12); do
+              src="$RUNNER_TEMP/src-$n" tmp="$RUNNER_TEMP/tmp-$n"
+              mkdir -p "$src" "$tmp"
+              ln -s "$GITHUB_WORKSPACE" "$src/_main"
+              TEST_SRCDIR="$src" TEST_TMPDIR="$tmp" timeout 600 bash bazel/sh/python-unittest.sh --part "$n/12" .github/scripts ci_daemon_rollback_closure_test > "$out/part-$n.log" 2>&1
+              echo "part $n exit $?" | tee -a "$out/exit.txt"
+              rm -rf "$tmp"
+            done
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: unit-${{ matrix.variant }}
+          path: ${{ runner.temp }}/unit-${{ matrix.variant }}
+          retention-days: 14
+
+  parity:
+    # The real replayPackagesFrom (Go, replay.go) and the real replay_roots (the script) on one corpus of lists;
+    # and the checker's list test with the head's replay.go and with three planted faults in it.
+    name: parity ${{ matrix.variant }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [H, GO1, GO2, GO3]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.work
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+      - name: Parity and the checker's list test
+        env:
+          VARIANT: ${{ matrix.variant }}
+        run: |
+          set +e -uo pipefail
+          out="$RUNNER_TEMP/parity-$VARIANT"
+          mkdir -p "$out"
+          checker=packages/daemon/cmd/migration-rollback-check
+          python3 - "$checker/replay.go" "$VARIANT" <<'PY'
+          import sys
+          path, variant = sys.argv[1], sys.argv[2]
+          text = open(path).read()
+          loop = '\tfor _, line := range strings.Split(list, "\\n") {\n'
+          skip = '\t\tif line == "" || strings.HasPrefix(line, "#") {\n'
+          empty = '\tif len(packages) == 0 {\n\t\tpanic("replay-packages.txt names no package")\n\t}\n'
+          faults = {"GO1": (skip, '\t\tline = strings.TrimSpace(line)\n' + skip),
+                    "GO2": (empty, ''),
+                    "GO3": (loop, '\tfor _, line := range strings.Split(strings.TrimPrefix(list, "\\ufeff"), "\\n") {\n')}
+          if variant in faults:
+              old, new = faults[variant]
+              assert text.count(old) == 1, (variant, text.count(old))
+              open(path, "w").write(text.replace(old, new))
+          print(variant, "replay.go planted" if variant in faults else "replay.go as the head has it")
+          PY
+          git diff --stat
+          sha256sum "$checker/replay.go" | tee "$out/replay.go.sha256"
+          (cd packages/daemon && go test -count=1 -run '^TestReplayPackagesComeFromTheListThePlanReads$' -v ./cmd/migration-rollback-check) > "$out/listtest.log" 2>&1
+          echo "list test exit $?" | tee -a "$out/exit.txt"
+          tail -30 "$out/listtest.log"
+          if [ "$VARIANT" = H ]; then
+            cp .github/scripts/t19718/parity/zz_parity_test.go "$checker/"
+            (cd packages/daemon && PARITY_IN="$GITHUB_WORKSPACE/.github/scripts/t19718/parity/corpus.json" PARITY_OUT="$out/go.json" go test -count=1 -run '^TestZZParity$' -v ./cmd/migration-rollback-check) > "$out/parity-go.log" 2>&1
+            echo "parity go exit $?" | tee -a "$out/exit.txt"
+            tail -5 "$out/parity-go.log"
+            python3 -I .github/scripts/t19718/parity/parity.py .github/scripts/ci-daemon-rollback.py .github/scripts/t19718/parity/corpus.json "$out/go.json" "$out/parity.json" 2>&1 | tee "$out/parity-py.log"
+            echo "parity py exit ${PIPESTATUS[0]}" | tee -a "$out/exit.txt"
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: parity-${{ matrix.variant }}
+          path: ${{ runner.temp }}/parity-${{ matrix.variant }}
+          retention-days: 14

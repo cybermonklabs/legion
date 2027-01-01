@@ -1,0 +1,191 @@
+name: Tester of 19718, ci layout (scratch, INFRA-10310)
+# A scratch test of cybermonklabs/legion #19718 at 77c87d9c (round 8; each base and merge carries 77c87d9c's script and checker directory): plan() as ci.yaml's wait step runs it, from the merge
+# checkout at .worktrees/source (depth 1, then unshallowed with blob:none as ci-merge.py's fetch does), with the
+# base's copy of the script from the base checkout at the workspace root, GOTOOLCHAIN=local and an empty module
+# cache. Only the scratch branch runs it; the branch is deleted after the run.
+on:
+  push:
+    branches: [scratch/infra-10310-t19718]
+
+permissions:
+  contents: read
+
+jobs:
+  wait-plan:
+    name: wait plan ${{ matrix.case }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - case: C1_testonly_dep
+            base: 46a6ffbef0eecf0fcf9cd2c3960fe0b10fcaf41b
+            merge: bd7de76880e328bedb6b896a4b415e19b3302264
+          - case: C2_dep_test_import
+            base: 0f707867d5e99a4df63402bde860e0701773b032
+            merge: 8e0c818c0284acbbdc991aefa495e7ba9b895ae2
+          - case: C2d_dep_test_helper
+            base: e376ceb2a6d6c42deb4d2ae8c08df30d96897393
+            merge: 9384fb1fc0bb5736fafee308e74374bb3901a674
+          - case: C3_deleted_from_base_closure
+            base: 0782da759dbba01063ec9fc87a96e4c8abd7f9b9
+            merge: 2d9962324b552813cf80e99627ba6134d8a63c24
+          - case: C9a_pg_test_file
+            base: fe9ce6fe7ddafbf74a689b27454291c37bb18143
+            merge: c94ad9ed5baa77b009c7642328d31bdc9d3c90f4
+          - case: C9b_store_build_bazel
+            base: 60e07f6b8978481136b275a5fbbb58e555049adb
+            merge: 30474aa24975813aeac40dafeac5b766696ff551
+          - case: C13a_contracts_dedupe_keys_named
+            base: f8baac07fdc9d120fcc30c72672e85388db90dd4
+            merge: 1d59f5cd32e18c2556c4e8921a096b1592763c1e
+          - case: C13d_envoy_text_testdata_unnamed
+            base: 7062745d23a5fe0bf1dabad9c2850d9abf842b89
+            merge: f93427445c1e7c4f258083466db1cf6f056eb6b6
+          - case: C15a_glob_names_a_directory
+            base: fcdf9aa90ab19e22a055975b75292288c6d1602b
+            merge: 095b622b0b87d7d2bf5fb4e1edf3f3b7f836cec4
+          - case: C16a_class_pattern_match
+            base: 2160d61dfe1f6e22d78a6993fb38db163cf15731
+            merge: 6140cd3c477617a32da89e448594656db6439278
+          - case: C17_class_with_slash
+            base: 5f858352fbe4d2a49a7f52a9cb6a9ac19fbaa66a
+            merge: 3b5892a140ad87c990a53dd7f42c13527a458059
+          - case: C19_comments_at_a_dot
+            base: bd6713682d14e27eeeb71273bf1c2a9e027b270d
+            merge: fde76d4fdd2770682330cd981931a24e575a80d4
+          - case: C20b_checker_local_daemon_at_base
+            base: 87cce5a301e318b5a95f8756aed41c7f26bb546d
+            merge: 5139759738fe94d5a8329b6f4721b61725b0324c
+          - case: C21_large_diff_outside
+            base: 68d9e16dd1e2b1648b4f63b1118e1a29fe793385
+            merge: 2735efb0d847e10e4d61e2ca0bc2058963811528
+          - case: C22n_refused_escape_nontest_at_base
+            base: 7d2acb5afaa01839834517f31334c7b081817b18
+            merge: ba02a5e06f27b9a1a565ea7a91c3c343a582de1e
+          - case: L2_no_list_docs
+            base: 84162aadfb2e922801be616664f4fbf961753521
+            merge: 7e6ea8a718b02e49f753c1bb63048bc54c183adb
+          - case: L6_pg_listed_pg_test
+            base: 2c71092e23b89db74f1ba8ba35034ce96df671b4
+            merge: 5517b6f80ac8cb6d7e83517886e4ccba62eeedb9
+          - case: L7_record_only_store_test
+            base: 1f8f7608926fa29c9891dacb86db395affe9a8f0
+            merge: f3fe163d6ef7013c5a50fd687e10f6e939b9d8c5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ matrix.base }}
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Reserve the merge checkout directory
+        run: mkdir .worktrees
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ matrix.merge }}
+          path: .worktrees/source
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Fetch the history as ci-merge.py's fetch does
+        working-directory: .worktrees/source
+        env:
+          MERGE: ${{ matrix.merge }}
+        run: |
+          set -euo pipefail
+          git -c protocol.version=2 fetch --quiet --no-tags --unshallow --filter=blob:none origin "$MERGE"
+          git config --get remote.origin.promisor || echo "no promisor remote"
+          git rev-parse "$MERGE^1"
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.work
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+      - name: plan() as the wait runs it
+        working-directory: .worktrees/source
+        env:
+          GOTOOLCHAIN: local
+          BASE: ${{ matrix.base }}
+          MERGE: ${{ matrix.merge }}
+        run: |
+          set -euo pipefail
+          go version; go env GOMODCACHE; df -h / | tail -1
+          python3 -I - "$GITHUB_WORKSPACE/.github/scripts/ci-daemon-rollback.py" "$BASE" "$MERGE" <<'PY'
+          import hashlib, importlib.util, json, sys, time
+          spec = importlib.util.spec_from_file_location("rollback", sys.argv[1])
+          rollback = importlib.util.module_from_spec(spec)
+          spec.loader.exec_module(rollback)
+          print("script sha256", hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())
+          started = time.monotonic()
+          result = rollback.plan(sys.argv[2], sys.argv[3])
+          print(json.dumps(dict(result=result, seconds=round(time.monotonic() - started, 2))))
+          PY
+          df -h / | tail -1
+
+  wait:
+    # run_wait() as ci.yaml's wait step runs it, against a real pull request's Daemon rollback run: #21531 at
+    # 1f60c8e0, whose run 53194562269 succeeded and skipped the template replay. W1 makes the closure unknown.
+    name: wait ${{ matrix.case }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - case: W1_unknown_closure_run_skipped
+            mode: proxy_off
+          - case: W2_closure_changes_run_skipped
+            mode: normal
+          - case: W3_unknown_closure_another_merge
+            mode: proxy_off_other_sha
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: 46a6ffbef0eecf0fcf9cd2c3960fe0b10fcaf41b
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Reserve the merge checkout directory
+        run: mkdir .worktrees
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: bd7de76880e328bedb6b896a4b415e19b3302264
+          path: .worktrees/source
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Fetch the history as ci-merge.py's fetch does
+        working-directory: .worktrees/source
+        run: git -c protocol.version=2 fetch --quiet --no-tags --unshallow --filter=blob:none origin bd7de76880e328bedb6b896a4b415e19b3302264
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.work
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+      - name: run_wait as ci's wait step runs it
+        working-directory: .worktrees/source
+        env:
+          GOTOOLCHAIN: local
+          GH_TOKEN: ${{ github.token }}
+          LEGION_BASE_SHA: 46a6ffbef0eecf0fcf9cd2c3960fe0b10fcaf41b
+          TESTED_SHA: bd7de76880e328bedb6b896a4b415e19b3302264
+          PR_HEAD: 1f60c8e0a3bcd0f1f1dd79d95cb8c99b62b512f9
+          PR_NUMBER: '21531'
+          MODE: ${{ matrix.mode }}
+        run: |
+          if [[ "$MODE" == proxy_off* ]]; then
+            GOMODCACHE=$(mktemp -d); export GOPROXY=off GOSUMDB=off GOMODCACHE
+          fi
+          # ci's GITHUB_SHA is the event's merge commit: the tested merge on a first attempt (W1, W2), another
+          # merge on a re-run after the base moved (W3).
+          if [[ "$MODE" == proxy_off_other_sha ]]; then export GITHUB_SHA=46a6ffbef0eecf0fcf9cd2c3960fe0b10fcaf41b; else export GITHUB_SHA="$TESTED_SHA"; fi
+          echo "GITHUB_SHA=$GITHUB_SHA TESTED_SHA=$TESTED_SHA"
+          sha256sum "$GITHUB_WORKSPACE/.github/scripts/ci-daemon-rollback.py"
+          started=$(date +%s)
+          set +e
+          python3 -I -u "$GITHUB_WORKSPACE/.github/scripts/ci-daemon-rollback.py" wait
+          code=$?
+          echo "TESTER19718 wait exit $code after $(( $(date +%s) - started )) s"
