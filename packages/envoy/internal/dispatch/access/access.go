@@ -105,7 +105,7 @@ var visibleProjectsForCredential = `
 		)
 		select
 			coalesce(jsonb_agg(p.key order by p.key collate "C") filter (where
-				(viewer.person is null or ` + accessrule.PersonSeesProjectSQL("viewer.person", "viewer.member_kind", "p") + `)
+				(viewer.person is null or p.key = credential.own or ` + accessrule.PersonSeesProjectSQL("viewer.person", "viewer.member_kind", "p") + `)
 				and ((viewer.person is not null and not credential.agent)
 					or case when viewer.restricted and (viewer.listed or viewer.lost)
 						then p.key = any(credential.listed)

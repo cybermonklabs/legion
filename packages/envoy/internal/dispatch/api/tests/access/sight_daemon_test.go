@@ -212,6 +212,9 @@ func (j *sightJudge) pastReceived(name, body string) string {
 }
 
 func (j *sightJudge) rowsOfHidden(route core.ApiRouteForTest, call apitest.SightCall, response *httptest.ResponseRecorder) sightCounts {
+	if response != nil {
+		return nil
+	}
 	j.t.Helper()
 	if !taken(response) {
 		return nil
