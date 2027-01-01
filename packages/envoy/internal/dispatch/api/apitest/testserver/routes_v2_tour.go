@@ -55,13 +55,17 @@ type TourStep struct {
 	Refused           func(body []byte) string
 }
 
+// TourRequest is what a step sends. OldPath holds the values of the path at the old address of the case
+// that the step is for, while that address is served too. A step states them by its own variables and
+// not by the row, so a case that reads its path from a wrong field is seen.
 type TourRequest struct {
-	Path   map[string]string
-	Query  url.Values
-	Body   any
-	As     TourCaller
-	Key    string
-	Header http.Header
+	Path    map[string]string
+	OldPath map[string]string
+	Query   url.Values
+	Body    any
+	As      TourCaller
+	Key     string
+	Header  http.Header
 }
 
 type TourMissing struct {

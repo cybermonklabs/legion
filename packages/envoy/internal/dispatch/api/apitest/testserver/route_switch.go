@@ -120,6 +120,19 @@ func AnsweringRows(table []core.ApiRouteForTest) []core.ApiRouteForTest {
 	return rows
 }
 
+// RowsAtEachAddress are core.RoutesAndEntries and each entry that they leave out because another row
+// stands for its name, as the one at its old address does. Such an entry goes by its CalledName. They
+// are for a walk that sends a write to each address that serves it.
+func RowsAtEachAddress(table []core.ApiRouteForTest) []core.ApiRouteForTest {
+	var rows []core.ApiRouteForTest
+	for answering := range core.AnsweringWithRows(table) {
+		row := answering.Named()
+		row.OtherForm = answering.Row != &answering.Route.RouteRow
+		rows = append(rows, row)
+	}
+	return rows
+}
+
 // RunningInstead is route with handler in place of its own, and of that of each entry of its cases.
 func RunningInstead(route core.ApiRouteForTest, handler http.HandlerFunc) core.ApiRouteForTest {
 	route.Handler = handler

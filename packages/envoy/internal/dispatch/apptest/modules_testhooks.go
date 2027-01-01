@@ -120,6 +120,13 @@ func VisitsOfEntries(t *testing.T, hooks bool, inClass func(core.ApiRouteForTest
 	return visitsOf(t, hooks, core.RoutesAndEntries, inClass)
 }
 
+// VisitsOfEachAddress is VisitsOf for a walk over testserver.RowsAtEachAddress: an entry beside its old
+// address is a visit of its own.
+func VisitsOfEachAddress(t *testing.T, hooks bool, inClass func(core.ApiRouteForTest) bool) *Visits {
+	t.Helper()
+	return visitsOf(t, hooks, testserver.RowsAtEachAddress, inClass)
+}
+
 func visitsOf(t *testing.T, hooks bool, judged func([]core.ApiRouteForTest) []core.ApiRouteForTest, inClass func(core.ApiRouteForTest) bool) *Visits {
 	t.Helper()
 	walk := &Visits{reached: map[string]bool{}}

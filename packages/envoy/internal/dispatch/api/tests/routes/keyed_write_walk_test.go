@@ -3,6 +3,7 @@
 package routes_test
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"crypto/sha256"
@@ -14,6 +15,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -66,7 +68,16 @@ func productKeyedTable(t *testing.T) keyedTable {
 }
 
 func (table keyedTable) routes(inClass func(core.ApiRouteForTest) bool) []core.ApiRouteForTest {
-	return slices.DeleteFunc(core.RoutesAndEntries(table.served), func(route core.ApiRouteForTest) bool { return !inClass(route) })
+	return slices.DeleteFunc(testserver.RowsAtEachAddress(table.served), func(route core.ApiRouteForTest) bool { return !inClass(route) })
+}
+
+func (table keyedTable) oldAddressOf(mount callerfixture.CallerMount) *core.ApiRouteForTest {
+	for at := range table.served {
+		if old := &table.served[at]; mount.At != nil && !old.HasCases() && old.Method == mount.Route.Method && old.Pattern == mount.Route.Pattern {
+			return old
+		}
+	}
+	return nil
 }
 
 func (table keyedTable) mountOf(t *testing.T, route core.ApiRouteForTest) callerfixture.CallerMount {
@@ -381,7 +392,7 @@ func TestEveryKeyedWriteLandsOnceThroughARetry48(t *testing.T) {
 
 func TestEachKeyedWriteIsDealtToOneNumberedTest(t *testing.T) {
 	t.Parallel()
-	visits := apptest.VisitsOfEntries(t, false, keyedWrite)
+	visits := apptest.VisitsOfEachAddress(t, false, keyedWrite)
 	walkedBy := map[string][]string{}
 	for at, part := range dealtKeyedWrites(t, productKeyedTable(t)) {
 		if want := fmt.Sprintf("TestEveryKeyedWriteLandsOnceThroughARetry%d", at+1); part.test != want {
@@ -411,12 +422,12 @@ func TestEveryKeyedComputationLeavesTheRowsAsTheyWere(t *testing.T) {
 	t.Parallel()
 	table := productKeyedTable(t)
 	routes := table.routes(keyedComputation)
-	visits := apptest.VisitsOfEntries(t, false, keyedComputation)
+	visits := apptest.VisitsOfEachAddress(t, false, keyedComputation)
 	servers := &keyedServers{}
 	inputs := table.inputs(t, routes, servers)
 	for _, route := range routes {
 		t.Run(apptest.RouteName(route), func(t *testing.T) {
-			held := false
+			held, repeated := false, false
 			for _, input := range inputs[apptest.RouteName(route)] {
 				call := input.make(t, servers)
 				if !call.chosen {
@@ -435,10 +446,17 @@ func TestEveryKeyedComputationLeavesTheRowsAsTheyWere(t *testing.T) {
 				for _, problem := range call.refusedProblems(t, sent, before, call.State(t), "search_term_totals", "search_term_stats") {
 					t.Errorf("%s, sent once under a key, %s", input.name, problem)
 				}
-				held = true
+				again, err := call.repeatedAtOldAddress(t, input, t.Errorf)
+				if err != nil {
+					t.Fatal(err)
+				}
+				held, repeated = true, repeated || again
 			}
 			if !held {
 				t.Fatal(noKeyedInput(route))
+			}
+			if err := noRepeatAtOldAddress(route, inputs[apptest.RouteName(route)], repeated); err != nil {
+				t.Fatal(err)
 			}
 		})
 	}
@@ -482,7 +500,7 @@ func walkDealtKeyedWrites(t *testing.T) {
 	for _, route := range routes {
 		share[apptest.RouteName(route)] = true
 	}
-	visits := apptest.VisitsOfEntries(t, false, func(route core.ApiRouteForTest) bool { return share[apptest.RouteName(route)] })
+	visits := apptest.VisitsOfEachAddress(t, false, func(route core.ApiRouteForTest) bool { return share[apptest.RouteName(route)] })
 	plain, twin, failing := &keyedServers{}, &keyedServers{}, &keyedServers{}
 	inputs := table.inputs(t, routes, plain, twin, failing)
 	for _, route := range routes {
@@ -510,6 +528,9 @@ func walkDealtKeyedWrites(t *testing.T) {
 				if !refused {
 					t.Fatal(noKeyedInput(route))
 				}
+				if err := noRepeatAtOldAddress(route, sent, false); err != nil {
+					t.Fatal(err)
+				}
 				visits.Add(route)
 				return
 			}
@@ -524,7 +545,7 @@ func walkDealtKeyedWrites(t *testing.T) {
 func holdToOneLanding(t *testing.T, route core.ApiRouteForTest, inputs []keyedInput, plain, twin, failing *keyedServers, report func(format string, args ...any)) ([]string, error) {
 	t.Helper()
 	var sent []string
-	landed := false
+	landed, repeated := false, false
 	for _, input := range inputs {
 		one, same, retried := input.make(t, plain), input.make(t, twin), input.make(t, failing)
 		chosen, err := chosenByAll(input.name, one, same, retried)
@@ -558,8 +579,12 @@ func holdToOneLanding(t *testing.T, route core.ApiRouteForTest, inputs []keyedIn
 		if reached != one.lookedUp {
 			continue
 		}
+		again, err := retried.repeatedAtOldAddress(t, input, report)
+		if err != nil {
+			return nil, err
+		}
 		sent = append(sent, input.name)
-		landed = landed || !once.Empty()
+		landed, repeated = landed || !once.Empty(), repeated || again
 	}
 	if len(sent) == 0 {
 		return nil, noKeyedInput(route)
@@ -568,7 +593,81 @@ func holdToOneLanding(t *testing.T, route core.ApiRouteForTest, inputs []keyedIn
 		return nil, fmt.Errorf("no request of %s changes a row or asks the secrets broker or GitHub for a change, so its first try has no commit to fail",
 			apptest.RouteName(route))
 	}
-	return sent, nil
+	return sent, noRepeatAtOldAddress(route, inputs, repeated)
+}
+
+func noRepeatAtOldAddress(route core.ApiRouteForTest, inputs []keyedInput, repeated bool) error {
+	if repeated || len(inputs) == 0 || inputs[0].old == nil {
+		return nil
+	}
+	if keyedRestore(route) {
+		return fmt.Errorf("%s is served at its old address %s too, and the walk holds a restore to its refusal and repeats it nowhere: give the walk a repeat of that refusal there",
+			apptest.RouteName(route), apptest.RouteName(*inputs[0].old))
+	}
+	return fmt.Errorf("no step of the tour sends %s, and its old address %s is served too: give it a step that states its OldPath, since any other request is built from the row and repeats a fault of the row",
+		apptest.RouteName(route), apptest.RouteName(*inputs[0].old))
+}
+
+func (call keyedCall) repeatedAtOldAddress(t *testing.T, input keyedInput, report func(format string, args ...any)) (bool, error) {
+	t.Helper()
+	switch {
+	case call.atOld == nil || input.old == nil && call.oldPath == nil:
+		return false, nil
+	case input.old == nil:
+		return false, fmt.Errorf("%s states an OldPath, and no old address of its case is served: take it out", input.name)
+	case call.oldPath == nil:
+		return false, fmt.Errorf("%s states no OldPath, and the old address %s of its case is served too", input.name, apptest.RouteName(*input.old))
+	}
+	kept := call.tour.Serve(call.request(t))
+	before, sent := call.stateBefore(t), call.atOld(t, *input.old)
+	answer := call.tour.Serve(sent)
+	if !apitest.Replayed(answer) || answer.Code != kept.Code || !bytes.Equal(answer.Body.Bytes(), kept.Body.Bytes()) {
+		report("%s, sent again under its key to its old address %s, answered %d %s (replayed %t), want the answer that its own address keeps: %d %s",
+			input.name, sent.URL.Path, answer.Code, apitest.CutBody(answer.Body.String()), apitest.Replayed(answer), kept.Code, apitest.CutBody(kept.Body.String()))
+	}
+	for _, problem := range call.refusedProblems(t, sent, before, call.State(t)) {
+		report("%s, sent again under its key to its old address %s, %s", input.name, sent.URL.Path, problem)
+	}
+	return true, nil
+}
+
+func atOldAddress(t *testing.T, at *callerfixture.MountedCase, request testserver.TourRequest) testserver.TourRequest {
+	t.Helper()
+	parameters, err := core.V2QuerySchemaFor(reflect.TypeOf(at.Entry.Route.Query))
+	if err != nil {
+		t.Fatalf("read the query of %s: %v", at.Name(), err)
+	}
+	members := map[string]struct{}{}
+	if body := at.Entry.Route.Body; body.Type != nil {
+		maps.Copy(members, core.MembersDeclaredBy(reflect.TypeOf(body.Type)))
+	}
+	for _, arm := range at.Entry.Route.Body.Arms {
+		maps.Copy(members, core.MembersDeclaredBy(arm))
+	}
+	query, left := maps.Clone(request.Query), []string{}
+	for _, field := range slices.AppendSeq(append(slices.Clone(at.Route.By.Fields), "dry_run"), maps.Values(at.Entry.Path)) {
+		if _, declared := parameters.Field(field); !declared {
+			delete(query, field)
+		}
+		if _, declared := members[field]; !declared {
+			left = append(left, field)
+		}
+	}
+	request.Path, request.Query = request.OldPath, query
+	switch request.Body.(type) {
+	case nil, apitest.TourUpload, io.Reader:
+		return request
+	}
+	encoded, err := json.Marshal(request.Body)
+	if err != nil {
+		t.Fatalf("encode the body of a step for %s: %v", at.Name(), err)
+	}
+	sent, err := core.BodyMembers(encoded)
+	if err != nil {
+		t.Fatalf("read the body of a step for %s: %v", at.Name(), err)
+	}
+	request.Body = json.RawMessage(core.WithoutMembers(encoded, sent, left))
+	return request
 }
 
 func chosenByAll(name string, calls ...keyedCall) (bool, error) {
@@ -856,6 +955,7 @@ func (servers *keyedServers) readsOf(database *store.Store) *keyedReads {
 
 type keyedInput struct {
 	name string
+	old  *core.ApiRouteForTest
 	open func(t *testing.T, servers *keyedServers)
 	make func(t *testing.T, servers *keyedServers) keyedCall
 }
@@ -871,6 +971,8 @@ type keyedCall struct {
 	log      *keyedRewriteLog
 	chosen   bool
 	lookedUp string
+	oldPath  map[string]string
+	atOld    func(t *testing.T, old core.ApiRouteForTest) *http.Request
 }
 
 func (table keyedTable) inputs(t *testing.T, routes []core.ApiRouteForTest, sides ...*keyedServers) map[string][]keyedInput {
@@ -903,9 +1005,10 @@ func (table keyedTable) inputs(t *testing.T, routes []core.ApiRouteForTest, side
 		for _, step := range sent {
 			inputs[name] = append(inputs[name], keyedTourInput(mount, step))
 		}
-		for _, input := range inputs[name] {
+		for at := range inputs[name] {
+			inputs[name][at].old = table.oldAddressOf(mount)
 			for _, servers := range sides {
-				input.open(t, servers)
+				inputs[name][at].open(t, servers)
 			}
 		}
 	}
@@ -964,6 +1067,10 @@ func keyedTourInput(mount callerfixture.CallerMount, step testserver.TourStep) k
 				log:     log,
 				request: func(t *testing.T) *http.Request { return tour.Request(t, route, request, key) },
 				chosen:  chosen, lookedUp: lookedUpCase(mount),
+				oldPath: request.OldPath,
+				atOld: func(t *testing.T, old core.ApiRouteForTest) *http.Request {
+					return tour.Request(t, old, atOldAddress(t, mount.At, request), key)
+				},
 			}
 		},
 	}
