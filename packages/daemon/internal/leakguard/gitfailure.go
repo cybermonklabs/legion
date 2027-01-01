@@ -6,8 +6,9 @@ import (
 	"fmt"
 	"io"
 	"regexp"
-	"slices"
 	"strings"
+
+	"github.com/sjawhar/envoy/commitid"
 
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/redact"
@@ -67,9 +68,15 @@ func gitSaid(stderr string) string {
 	return fmt.Sprintf("(%d bytes left out) …%s", cut, said)
 }
 
-var untranslated = []string{"LC_ALL=C"}
-
-var promisorLacked = regexp.MustCompile(`(?m)^fatal: could not fetch ([0-9a-f]{40}(?:[0-9a-f]{24})?) from promisor remote$`)
+var promisorLacked = func() *regexp.Regexp {
+	var forms []string
+	for _, format := range []string{commitid.SHA1, commitid.SHA256} {
+		if width, ok := commitid.HexLength(format); ok {
+			forms = append(forms, fmt.Sprintf("[0-9a-f]{%d}", width))
+		}
+	}
+	return regexp.MustCompile(`(?m)^fatal: could not fetch (` + strings.Join(forms, "|") + `) from promisor remote$`)
+}()
 
 func diedLacking(stderr string) (id string, ok bool) {
 	lines := promisorLacked.FindAllStringSubmatch(stderr, 2)
@@ -77,37 +84,4 @@ func diedLacking(stderr string) (id string, ok bool) {
 		return "", false
 	}
 	return lines[0][1], true
-}
-
-func (g *Guard) batchCheck(ctx context.Context, dir string, env []string, format string, lines []string) (string, error) {
-	env = slices.Concat(env, untranslated)
-	var answers strings.Builder
-	for len(lines) > 0 {
-		var stderr strings.Builder
-		status, out, err := g.run(ctx, child{
-			argv:   gitArgv("cat-file", "--batch-check="+format),
-			dir:    dir,
-			env:    env,
-			stdin:  strings.NewReader(strings.Join(lines, "\n") + "\n"),
-			stderr: &stderr,
-		})
-		if err != nil {
-			return "", procgroup.Said(err, gitSaid(stderr.String()))
-		}
-		answers.WriteString(out)
-		if status == 0 {
-			break
-		}
-		answered := strings.Count(out, "\n")
-		if status != 128 || answered >= len(lines) || out != "" && !strings.HasSuffix(out, "\n") {
-			return "", gitExited("git cat-file", status, stderr.String())
-		}
-		id, _, _ := strings.Cut(lines[answered], " ")
-		if lacked, ok := diedLacking(stderr.String()); !ok || lacked != id {
-			return "", gitExited("git cat-file", status, stderr.String())
-		}
-		answers.WriteString(id + " missing\n")
-		lines = lines[answered+1:]
-	}
-	return answers.String(), nil
 }

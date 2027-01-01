@@ -273,6 +273,12 @@ func TestTheAssignmentsOfAProjectLeaveEveryOtherProjectsOut(t *testing.T) {
 		if !reflect.DeepEqual(got, want) {
 			t.Fatalf("the assignments of AAA are %v, want %v: another project's rows are no entry of this read", got, want)
 		}
+
+		named, err := records.AssignmentsOfIssues(ctx, tx, "AAA", []string{"AAA-1", "BBB-1"})
+		must(t, err)
+		if !reflect.DeepEqual(named, map[string][]Assignment{"AAA-1": read["AAA-1"]}) {
+			t.Fatalf("the assignments of AAA-1 and BBB-1 in AAA are %v, want only those of AAA-1", named)
+		}
 	})
 }
 

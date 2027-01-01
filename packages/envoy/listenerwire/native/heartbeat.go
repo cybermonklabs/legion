@@ -73,7 +73,7 @@ type HeartbeatAnswer struct {
 // this one rests on. A record has both, or neither where it rests on none. Since counts only if the server
 // stored this record at most 90 seconds after Previous, and not before it: otherwise there was a break
 // between the two, and the record counts from its own stored time, also where a replica wrote it late on a
-// record from before the break.
+// record from before the break. The listeners of a stack write one of their own at ListenersKey.
 type ReadServiceRecord struct {
 	Since    time.Time
 	Previous time.Time
@@ -110,8 +110,8 @@ func (r *recordReader) heartbeatMailRequest() *HeartbeatMailRequest {
 		mail.AtHost = mailboxesOf(r, "at_host", func(members *recordReader, session string) uint64 {
 			return members.integerWithin(session, 1, JSONSequenceMax)
 		})
-		if len(mail.AtHost) > HeartbeatMailMaxMailboxes {
-			r.fail("at_host names more than %d mailboxes", HeartbeatMailMaxMailboxes)
+		if len(mail.AtHost) > SessionMaxMailboxes {
+			r.fail("at_host names more than %d mailboxes", SessionMaxMailboxes)
 		}
 	}
 	return mail

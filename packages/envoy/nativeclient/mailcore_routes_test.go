@@ -58,6 +58,85 @@ func TestMailCore_LO3_ALiveCopyOfAnotherLogStartsASignIn(t *testing.T) {
 	w.hasGiven(nameOf(41))
 }
 
+func TestMailCore_LO3_ALogThatWasLeftCountsAgainOnceAnAnswerNamesIt(t *testing.T) {
+	t.Parallel()
+	for name, run := range map[string]struct {
+		names     func(w *coreCase, page func(seq uint64, log string))
+		signsIn   bool
+		isPresent bool
+	}{
+		"the page names the present log": {func(_ *coreCase, page func(uint64, string)) { page(42, logTwo) }, false, false},
+		"the page names the left log":    {func(_ *coreCase, page func(uint64, string)) { page(42, logOne) }, true, false},
+		"a heartbeat names the present log": {func(w *coreCase, _ func(uint64, string)) {
+			w.beat(native.SessionListBase{LogID: logTwo, ListSeq: 80, Write: callID(80)}, w.now, true, false)
+		}, false, false},
+		"a heartbeat names the left log": {func(w *coreCase, _ func(uint64, string)) {
+			w.beat(listAt(101), w.now, true, false)
+		}, true, false},
+		"a list is answered while the page is on its way": {func(w *coreCase, page func(uint64, string)) {
+			w.follows(topicB)
+			r := coreList(native.SessionListStatusStored, 81)
+			r.List.LogID, r.List.Topics = logTwo, []string{topicA, topicB}
+			w.answer(r)
+			page(42, logOne)
+		}, false, false},
+		"the page names the left log, and no copy of it has come": {func(_ *coreCase, page func(uint64, string)) { page(43, logOne) }, false, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w := signedCoreAt(t, 40)
+			page := func(seq uint64, log string) {
+				p := pageOf(seq, seq)
+				p.LogID, p.Copies[0].LogID, p.Through[me] = log, log, spot{Seq: seq, LogID: log, LogSeq: 100 * seq}
+				w.page(p)
+			}
+			comes := func(seq uint64, log string) {
+				l, whole := coreLive(seq, listNumber{log, 100})
+				w.c.live(l, whole, w.now)
+				w.pump()
+			}
+			comes(41, logTwo)
+			r := coreList(native.SessionListStatusStored, 80)
+			r.List.LogID = logTwo
+			w.answer(r)
+			page(41, logTwo)
+			lists, reads := len(w.lists), len(w.reads)
+			if run.isPresent {
+				comes(43, logTwo)
+			} else {
+				comes(42, logOne)
+			}
+			if len(w.lists) != lists || len(w.reads) != reads+1 {
+				t.Fatalf("after the copy %+v and %+v go, want one read alone", w.lists[lists:], w.reads[reads:])
+			}
+			run.names(w, page)
+			signIns := 0
+			for _, q := range w.lists[lists:] {
+				if q.Start && q.Base == nil {
+					signIns++
+				}
+			}
+			if want := map[bool]int{true: 1}[run.signsIn]; signIns != want {
+				t.Fatalf("%d sign-ins without a base go among %+v, want %d", signIns, w.lists[lists:], want)
+			}
+			if !run.signsIn {
+				return
+			}
+			w.answer(coreList(native.SessionListStatusStored, 105))
+			page(42, logOne)
+			w.handles(nameOf(41))
+			w.handles(nameOf(42))
+			reads = len(w.reads)
+			l, whole := coreLive(43, listNumber{logOne, 105})
+			w.c.live(l, whole, w.now)
+			w.pump()
+			if len(w.reads) != reads || !slices.ContainsFunc(w.given, func(i boxItem) bool { return i.key == nameOf(43) }) {
+				t.Fatalf("after the sign-in %+v goes for the next live copy and the host has %+v, want the copy without a read", w.reads[reads:], w.given)
+			}
+		})
+	}
+}
+
 func TestMailCore_LO3_WhatSaysNothingOfTheLogStartsNoSignIn(t *testing.T) {
 	t.Parallel()
 	for _, run := range []struct {
@@ -72,7 +151,7 @@ func TestMailCore_LO3_WhatSaysNothingOfTheLogStartsNoSignIn(t *testing.T) {
 		{"a bad list number", 41, func(_ *coreCase, l *liveCopy, _ *native.SessionMailCopy) { l.list.seq = 0 }, true},
 		{"a bad kind", 41, func(_ *coreCase, _ *liveCopy, whole *native.SessionMailCopy) { whole.Kind = "" }, true},
 		{"another mailbox", 41, func(_ *coreCase, l *liveCopy, _ *native.SessionMailCopy) { l.store = storeTwo }, true},
-		{"a copy that a page has passed", 40, func(*coreCase, *liveCopy, *native.SessionMailCopy) {}, false},
+		{"a copy that a page has passed", 40, func(*coreCase, *liveCopy, *native.SessionMailCopy) {}, true},
 		{"a closed connection", 41, func(w *coreCase, _ *liveCopy, _ *native.SessionMailCopy) { w.c.disconnect() }, false},
 	} {
 		t.Run(run.name, func(t *testing.T) {
@@ -199,4 +278,106 @@ func TestMailCore_RD3_AFullRecordPageIsNoFirstPage(t *testing.T) {
 	}
 	w.handles(gapKey(gap.GapID))
 	w.isReadToTheEnd()
+}
+
+func TestMailCore_RI1_RightsThatChangeThereAndBack(t *testing.T) {
+	t.Parallel()
+	t.Run("a list has gone out under the narrower rights", func(t *testing.T) {
+		t.Parallel()
+		w := signedCore(t)
+		lists := len(w.lists)
+		w.reconnects("narrower")
+		if len(w.lists) != lists+1 {
+			t.Fatalf("%d lists go under the narrower rights, want one", len(w.lists)-lists)
+		}
+		w.reconnects("ours")
+		if len(w.lists) != lists+2 || w.read != nil {
+			t.Fatalf("%d lists go and the read %+v is out, want one more list before any read", len(w.lists)-lists, w.read)
+		}
+	})
+	t.Run("no connection has stood under the narrower rights", func(t *testing.T) {
+		t.Parallel()
+		w := signedCore(t)
+		lists := len(w.lists)
+		w.reconnects("ours")
+		if len(w.lists) != lists || w.read == nil {
+			t.Fatalf("%d lists go and the read %+v is out, want a read alone", len(w.lists)-lists, w.read)
+		}
+	})
+	t.Run("a sign-in was owed before", func(t *testing.T) {
+		t.Parallel()
+		w := newCoreCase(t, coreSaved(90))
+		for _, context := range []string{"narrower", "ours"} {
+			w.reconnects(context)
+			if w.list == nil || !w.list.Start || w.read != nil {
+				t.Fatalf("under %q goes the list %+v and the read %+v, want the sign-in alone", context, w.list, w.read)
+			}
+		}
+	})
+}
+
+func TestMailCore_FO24_NoConnectionEndsAPauseAfterChanged(t *testing.T) {
+	t.Parallel()
+	for name, run := range map[string]struct {
+		changes          int
+		context          string
+		isRenewed, waits bool
+	}{
+		"the token for the first changed, the same rights":    {1, "ours", true, false},
+		"the token for the first changed, other rights":       {1, "narrow", true, false},
+		"the token for a later changed, the same rights":      {3, "ours", true, true},
+		"the token for a later changed, other rights":         {3, "narrow", true, true},
+		"the host has new rights, and no token was asked for": {0, "narrow", true, false},
+		"the connection breaks, and no token was asked for":   {0, "ours", false, false},
+		"the connection breaks while the token is on its way": {3, "ours", false, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w := signedCore(t)
+			at := listAt(120)
+			w.c.beats(followBeat{list: listNumber{at.LogID, at.ListSeq}, write: at.Write, answers: w.c.list.answers, sent: w.now}, boxBeat{at: w.now, store: storeOne, newest: 1}, w.now)
+			w.pump()
+			theirs := func(seq uint64) native.SessionListResult {
+				a := coreList(native.SessionListStatusChanged, seq)
+				a.ContextID = fmt.Sprint("theirs ", seq)
+				return a
+			}
+			for seq := uint64(120); seq < 120+uint64(run.changes); seq++ {
+				for w.list == nil {
+					if w.c.list.tokenAsked {
+						w.c.list.renewed("ours", w.now)
+					} else {
+						w.now = w.c.wake(w.now)
+					}
+					w.pump()
+				}
+				w.answer(theirs(seq))
+				if w.save != nil {
+					w.persist()
+				}
+			}
+			if w.c.list.tokenAsked != (run.changes > 0) {
+				t.Fatalf("a token is asked for %t after %d changed", w.c.list.tokenAsked, run.changes)
+			}
+			w.list = nil
+			w.c.disconnect()
+			w.c.connect(run.context, []string{"P", "Q"}, run.isRenewed, w.now)
+			w.pump()
+			if waits := w.list == nil; waits != run.waits {
+				t.Fatalf("on the new connection %+v goes, want the list to wait %t", w.list, run.waits)
+			}
+		})
+	}
+}
+
+func TestMailCore_RI1_ATokenThatNobodyAskedForBringsNoList(t *testing.T) {
+	t.Parallel()
+	w := signedCore(t)
+	w.list = nil
+	w.c.disconnect()
+	w.c.connect("ours", []string{"P", "Q"}, true, w.now)
+	w.pump()
+	if w.list != nil {
+		t.Fatalf("under the same rights %+v goes for a token that nobody asked for", w.list)
+	}
 }

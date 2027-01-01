@@ -1,4 +1,4 @@
-# --requests 8.77, the rows' rates summed: README.md, "The INFRA-7548 mix".
+# --requests 8.77, the rows' rates summed: README.md, "Run a step".
 
 0.2 v1-page-50 token GET /api/v1/issues?limit=50 identity whole
 0.2 v1-page-250 person:person-7 GET /api/v1/issues?limit=250 identity whole

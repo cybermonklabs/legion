@@ -1,7 +1,7 @@
-import { Button } from "@legion/design/ui";
+import { Button, CLEARANCE_FOR_28 } from "@legion/design/ui";
 import { type ReactNode, useState } from "react";
 
-import { armHeldClick } from "../../components/held-press";
+import { armHeldClick, refusedFor } from "../../components/held-press";
 import { MultiSelect } from "../../components/MultiSelect";
 import { successText } from "../../theme/classes";
 import { dangerText, inputClasses } from "../../theme/shell-classes";
@@ -47,7 +47,9 @@ export function SpecToolbar({
     ])
   );
   return (
-    <div className="flex w-full min-w-0 flex-wrap items-center gap-2 md:ml-auto md:w-auto xl:any-pointer-coarse:gap-y-4 xl:any-pointer-coarse:py-2">
+    <div
+      className={`flex w-full min-w-0 flex-wrap items-center gap-2 md:ml-auto md:w-auto ${CLEARANCE_FOR_28}`}
+    >
       {}
       <MultiSelect
         afterOptions={afterOptions}
@@ -81,7 +83,7 @@ export function SpecToolbar({
           toolbar.requestNamedVersion();
         }}
         pending={toolbar.isNamingVersion}
-        refused={nameRefusal}
+        {...refusedFor(nameRefusal)}
         variant="ghost"
       >
         {toolbar.isNamingVersion ? "Naming…" : "Name"}

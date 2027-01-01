@@ -114,7 +114,7 @@ func dispatchListenerProcess(name string, noConsumerGrant bool) process {
 	p := process{
 		name: name, binary: listenerBinary,
 		kind: "dispatch", machineID: "dispatch-listener", account: "system:serviceaccount:dispatch:dispatch-listener",
-		serving: "/v1/sessions", ready: readiness{"/healthz", 6 * time.Second},
+		serving: "/readyz", ready: readiness{"/healthz", 6 * time.Second},
 		settings: map[string]string{
 			bus.StreamsOperatorMadeEnvVar: "1",
 			"ENVOY_MACHINE_ID":            "dispatch-listener",
@@ -129,6 +129,7 @@ func dispatchListenerProcess(name string, noConsumerGrant bool) process {
 		makes:    "KV_envoy_dpop_proofs",
 	}
 	if noConsumerGrant {
+		p.kind = "dispatch-listener"
 		p.settings[bus.NoSessionConsumerGrantEnvVar] = "true"
 		p.floor = 7
 		p.success, p.refused = []string{registryOpened, settingLine}, nil
@@ -157,7 +158,6 @@ func dispatchProcess(name, roles string) process {
 
 var testPeriods = map[string]string{
 	"DISPATCH_TEST_CI_RECONCILE_AT_START": "1",
-	"DISPATCH_TEST_HOOKS":                 "1",
 	"DISPATCH_TEST_RECONCILE_AT_START":    "1",
 	"DISPATCH_TEST_REDELIVERY_INTERVAL":   "2s",
 }
@@ -171,7 +171,7 @@ func workerProcess() process {
 	p.success = []string{"dispatch: the private-projects bucket holds the private projects", "webhook redelivery sweep"}
 	p.refused = []string{"webhook redelivery sweep failed"}
 	p.durables = append(
-		onNotifications(consumernames.DispatchDeliveryDurable, consumernames.DispatchJobDurable, bus.DispatchLegionStateDurable, cievidence.NotificationsDurable),
+		onNotifications(consumernames.DispatchDeliveryDurable, bus.DispatchLegionStateDurable, cievidence.NotificationsDurable),
 		durable{topology.CICopiesStream, cievidence.CopiesDurable},
 		durable{topology.CIReceiptsStream, cievidence.ReceiptsDurable},
 	)

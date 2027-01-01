@@ -410,6 +410,9 @@ func TestCreateRefusesAnInvalidSessionID(t *testing.T) {
 		"zero-width space":       "sess\u200bwith-zwsp",
 		"wildcard":               "sess-*",
 		"person-pod prefix":      "pod/sess",
+		"dot":                    "sess.with-dot",
+		"takeover":               "takeover",
+		"task subagent address":  "subagent~YQ~worker",
 	} {
 		t.Run(name, func(t *testing.T) {
 			if _, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "need it", "DEEL_API_KEY"), sessionID); !errors.Is(err, ErrSessionIDInvalid) {
@@ -423,8 +426,8 @@ func TestCreateRefusesAnInvalidSessionID(t *testing.T) {
 }
 
 // A cancel and a revoke must match IDs stored under the old rule, even if a new request could
-// not write them. The earlier rule allowed wildcard and format characters, the pod/ prefix,
-// and printable IDs longer than 200 bytes where the rune count stayed within the cap.
+// not write them. The earlier rule allowed wildcard and format characters, the pod/ prefix, a
+// '.', and printable IDs longer than 200 bytes where the rune count stayed within the cap.
 // A different caller's session must still be refused.
 func TestACancelAndARevokeStillMatchALegacySavedSessionID(t *testing.T) {
 	t.Parallel()
@@ -437,7 +440,7 @@ func TestACancelAndARevokeStillMatchALegacySavedSessionID(t *testing.T) {
 		}
 	}
 	other := "another-session"
-	for _, legacy := range []string{"legacy*", "pod/legacy", strings.Repeat("é", 110), "legacy\u200b"} {
+	for _, legacy := range []string{"legacy*", "pod/legacy", strings.Repeat("é", 110), "legacy\u200b", "legacy.dotted"} {
 		t.Run(legacy, func(t *testing.T) {
 			pending, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "need it", "DEEL_API_KEY"), "")
 			if err != nil || pending.State != "pending" {

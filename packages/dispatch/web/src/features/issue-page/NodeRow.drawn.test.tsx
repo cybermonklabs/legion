@@ -14,6 +14,7 @@ import { MemoryRouter, useLocation, useNavigationType } from "react-router-dom";
 import { stubFailedCopy } from "../../__tests__/clipboard";
 import { displayTree } from "../../__tests__/display-trees";
 import { graphNodeFields } from "../../__tests__/graph-fixture";
+import { enterPresses, ONCE } from "../../__tests__/held-enter";
 import { installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { answerStatesRequests, seedChunk } from "../../__tests__/registry-states";
 import { api } from "../../api/client";
@@ -1797,6 +1798,26 @@ test("a chip names its target by its first words and never by an address", async
   }
 });
 
+test("a needs chip of a default task, which no page draws, draws the reference as written", () => {
+  const needed: NodeChip = {
+    answered: false,
+    gone: false,
+    label: "needs",
+    ref: "dispatch://CORE-1/tasks/default/change",
+  };
+  const view = renderRow(
+    node({ chips: [needed], id: "plan#b-t1", text: "Draw the panel.", type: "plan_task" }),
+    { body: false, published: publishedChips([needed]) }
+  );
+  try {
+    const chip = view.container.querySelector("[data-node-chip]");
+    expect(chip?.textContent).toBe("needs dispatch://CORE-1/tasks/default/change");
+    expect(chip?.querySelector("a")).toBeNull();
+  } finally {
+    view.unmount();
+  }
+});
+
 test("a chip of an ambiguous short reference draws the reference as written, not as deleted", () => {
   const ambiguous: NodeChip = {
     ambiguous: true,
@@ -2621,15 +2642,16 @@ test("an option's press keeps the focus, and only a waiting question's are in th
     ).toBe(false);
     await user.pointer({ keys: "[/MouseLeft]" });
     expect(picked).toEqual(["1024 px"]);
-    expect(option.className).toContain("text-page-waiting-text");
+    expect(enterPresses(option), "Enter held on an option").toEqual(ONCE);
+    expect(option.parentElement?.className).toContain("text-page-waiting-text");
   } finally {
     view.unmount();
   }
   const other = drawOptions(false);
   try {
     const option = other.container.querySelector<HTMLElement>('[data-pick-option="1024 px"]');
-    expect(option?.className).toContain("text-page-quiet");
-    expect(option?.className).not.toContain("text-page-waiting-text");
+    expect(option?.parentElement?.className).toContain("text-page-quiet");
+    expect(option?.parentElement?.className).not.toContain("text-page-waiting-text");
   } finally {
     other.unmount();
   }
@@ -3131,6 +3153,53 @@ test("a press on Keep open or Let close leaves the focus where it is", async () 
     } finally {
       view.unmount();
     }
+  }
+});
+
+test("Keep open is the shared text button in the page's palette, and a held Enter presses it once", async () => {
+  const user = userEvent.setup();
+  const pressed: boolean[] = [];
+  const view = render(<KeepOpen onPin={() => pressed.push(true)} pinned={false} tabStops={true} />);
+  try {
+    const control = view.getByRole("button", { name: CONTROL_LABELS.keep_open });
+    expect(control.hasAttribute("data-design-focus")).toBe(true);
+    expect(control.getAttribute("data-palette")).toBe("page");
+    expect(control.textContent, "the row's keys read these words").toBe(CONTROL_LABELS.keep_open);
+    await user.tab();
+    expect(control).toHaveFocus();
+    await user.keyboard("{Enter>3/}");
+    expect(pressed, "a held Enter pinned the row and let it go again").toEqual([true]);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a row's Copy reference is the shared text button in the page's palette, and a press leaves the focus on the row", async () => {
+  const user = userEvent.setup();
+  const view = renderRow(
+    node({
+      author: { id: "bob", kind: "user" },
+      id: "comment-1",
+      reference: "dispatch://CORE-1/comment/comment-1",
+      type: "comment",
+    }),
+    { focused: true }
+  );
+  try {
+    const copy = view.getByRole("button", { name: CONTROL_LABELS.copy_reference });
+    expect(copy.hasAttribute("data-design-focus")).toBe(true);
+    expect(copy.getAttribute("data-palette")).toBe("page");
+    expect(copy.hasAttribute("data-row-copy")).toBe(true);
+    expect(copy.tabIndex, "a row's act is a Tab stop where the page's keys reach it").toBe(-1);
+    const row = view.container.querySelector<HTMLElement>("[data-node-row]");
+    act(() => row?.focus());
+    expect(document.activeElement).toBe(row);
+    await user.pointer({ keys: "[MouseLeft>]", target: copy });
+    expect(document.activeElement, "a press on Copy reference took the focus").toBe(row);
+    await user.pointer({ keys: "[/MouseLeft]", target: copy });
+    expect(await view.findByText(ANSWER_LINES.copied)).toBeInTheDocument();
+  } finally {
+    view.unmount();
   }
 });
 

@@ -663,7 +663,11 @@ func (c *apiClient) goalBazelEvidence(ctx context.Context, repo string, run work
 	job := mergebot.CICheck
 	mainCache := run.Path == mainCacheWorkflowPath
 	if mainCache {
-		job = "main-cache"
+		part, ok := strings.CutPrefix(name, runner.BazelBEPArtifact+"-")
+		if !ok || part == "" {
+			return nil, fmt.Errorf("artifact %s names no main-cache part", name)
+		}
+		job = "main-cache-" + part
 	}
 	err = c.artifactArchive(ctx, repo, *found, func(archive *zip.Reader) error {
 		var latest workflowRun
@@ -797,11 +801,11 @@ func (c *apiClient) evidence(ctx context.Context, repo string, run int64, stagin
 				if err != nil {
 					return e, fmt.Errorf("evidence run %d job %s: %w", run, j.Name, err)
 				}
-				var file mergebot.FailedTargetsFile
-				if err := json.Unmarshal(b, &file); err != nil {
+				evidence := mergebot.DecodeFailedTargets(b)
+				if evidence.DecodeError != nil || evidence.File == nil {
 					return e, fmt.Errorf("evidence run %d: invalid failed-target file", run)
 				}
-				e.FailedTargets[strconv.FormatInt(j.ID, 10)] = &file
+				e.FailedTargets[strconv.FormatInt(j.ID, 10)] = evidence.File
 			}
 		}
 	}

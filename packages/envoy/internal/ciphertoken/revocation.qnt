@@ -7,8 +7,8 @@
 // revocation of the token and the grant may commit. README.md says what the model leaves out and
 // how revocation_model_test.go replays it against the actual verifier.
 module revocationRules {
-  // MAX_VALID is oauthwire.MaxValidFor in seconds: the longest a live answer holds.
-  pure val MAX_VALID = 8
+  pure val MAX_VALID = 6
+  pure val MAX_ACCEPTED_VALID = 8
   // MAX_FLIGHT is the longest an answer takes on its way, in whole seconds: under the 5-second
   // window ciphertoken gives one introspection (introspectTimeout).
   pure val MAX_FLIGHT = 4
@@ -105,13 +105,14 @@ module revocationRules {
     sentClock: clock,
     sentAt: at,
     active: live,
-    validFor: if (live) MAX_VALID else 0,
+    validFor: if (live) (if (at % 2 == 0) MAX_ACCEPTED_VALID else MAX_VALID) else 0,
     arrivesAt: at + delay
   }
 
-  // deadlineOf is the clock reading an arriving answer holds until under rule r.
+  pure def usable(f: Flight): int = if (f.validFor < MAX_VALID) f.validFor else MAX_VALID
+
   pure def deadlineOf(r: str, f: Flight, clock: int): int =
-    if (r == FROM_ANSWER) clock + f.validFor else f.sentClock + f.validFor
+    if (r == FROM_ANSWER) clock + usable(f) else f.sentClock + usable(f)
 
   // verifierSecond is one second of a ciphertoken.Verifier holder. It makes one request a second.
   // A request waits on the introspection it started, and is decided when the answer arrives: it is
@@ -182,15 +183,8 @@ module revocationRules {
   // second gives every holder the same answers as one at the last send before it, and the bound
   // counted from that earlier second is the stricter. The reconciler may stop in any second, for
   // good.
-  action step = {
-    nondet dispatchAdvance = advances(now, holders.get(DISPATCH).clock).oneOf()
-    nondet listenerAdvance = advances(now, holders.get(LISTENER).clock).oneOf()
-    nondet renewerAdvance = advances(now, holders.get(RENEWER).clock).oneOf()
-    nondet dispatchDelay = FLIGHTS.oneOf()
-    nondet listenerDelay = FLIGHTS.oneOf()
-    nondet renewerDelay = FLIGHTS.oneOf()
-    nondet commits = Set(true, false).oneOf()
-    nondet stops = Set(true, false).oneOf()
+  action stepWith(dispatchAdvance: int, listenerAdvance: int, renewerAdvance: int,
+    dispatchDelay: int, listenerDelay: int, renewerDelay: int, commits: bool, stops: bool): bool = {
     val at = now + 1
     val revoked = revokedAt >= 0
     val live = not(revoked)
@@ -201,6 +195,12 @@ module revocationRules {
     val b = renewerSecond(holders.get(RENEWER), rule, at, renewerAdvance, renewerDelay, live, sweeping)
     val commitNow = live and commits and (d.sent or l.sent or b.sent)
     all {
+      advances(now, holders.get(DISPATCH).clock).contains(dispatchAdvance),
+      advances(now, holders.get(LISTENER).clock).contains(listenerAdvance),
+      advances(now, holders.get(RENEWER).clock).contains(renewerAdvance),
+      FLIGHTS.contains(dispatchDelay),
+      FLIGHTS.contains(listenerDelay),
+      FLIGHTS.contains(renewerDelay),
       now' = at,
       holders' = Map(DISPATCH -> d, LISTENER -> l, RENEWER -> b),
       airlockAccepted' = grantLive,
@@ -209,6 +209,26 @@ module revocationRules {
       reconcilerRunning' = running,
       rule' = rule,
     }
+  }
+
+  action randomStep = {
+    nondet dispatchAdvance = advances(now, holders.get(DISPATCH).clock).oneOf()
+    nondet listenerAdvance = advances(now, holders.get(LISTENER).clock).oneOf()
+    nondet renewerAdvance = advances(now, holders.get(RENEWER).clock).oneOf()
+    nondet dispatchDelay = FLIGHTS.oneOf()
+    nondet listenerDelay = FLIGHTS.oneOf()
+    nondet renewerDelay = FLIGHTS.oneOf()
+    nondet commits = Set(true, false).oneOf()
+    nondet stops = Set(true, false).oneOf()
+    stepWith(dispatchAdvance, listenerAdvance, renewerAdvance,
+      dispatchDelay, listenerDelay, renewerDelay, commits, stops)
+  }
+
+  action extremeStep = {
+    val at = now + 1
+    val clock = if (at <= 5) at + 1 else if (at == 6) 6 else at - 1
+    stepWith(clock - holders.get(DISPATCH).clock, clock - holders.get(LISTENER).clock,
+      clock - holders.get(RENEWER).clock, 4, 4, 4, at == 1, true)
   }
 
   // afterCommit is whether this second comes after the revocation's commit.
@@ -232,19 +252,26 @@ module revocation {
   import revocationRules.*
 
   action init = initWith(FROM_SEND)
+  action step = randomStep
 
   invariant bounded = withinBound
 }
 
-// countFromAnswer is the mutant whose holders count an answer's validity from its arrival.
-// TestAModelCountingFromTheAnswerBreaksTheBound requires one of its traces to break the bound.
-// bounded is a value here, not a declared invariant: quint run stops at the first violation of
-// a declared one, and the witness this module exists to give is that violation, which the Go
-// test finds in the exported traces.
+// Both extreme-skew modules use the same legal choices with opposite deadline rules.
+module sendFromExtremeSkew {
+  import revocationRules.*
+
+  action init = initWith(FROM_SEND)
+  action step = extremeStep
+
+  invariant bounded = withinBound
+}
+
 module countFromAnswer {
   import revocationRules.*
 
   action init = initWith(FROM_ANSWER)
+  action step = extremeStep
 
   val bounded = withinBound
 }

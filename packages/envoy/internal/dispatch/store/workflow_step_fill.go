@@ -9,8 +9,8 @@ import (
 
 // FillWorkflowStepOrder indexes runs stored before the workflow step triggers were installed.
 // The cursor commits with each batch so another migrate or boot can resume it. The triggers
-// cover writes on either side of the cursor. The fill locks the batch's nodes before updating
-// the issue counts, in the same order as a writer that holds a node while it waits for its count.
+// cover writes on either side of the cursor. Holding each batch's node locks until commit
+// serializes the fill with concurrent writes to the same runs.
 func (s *Store) FillWorkflowStepOrder(ctx context.Context) error {
 	locking := s.locking.ForRun()
 	for {

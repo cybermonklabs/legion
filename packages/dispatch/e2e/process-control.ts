@@ -1,10 +1,11 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { jsonLogFields } from "../scripts/dispatch-log-line";
+import { logFields } from "../scripts/dispatch-log-line";
 import { harnessPort, stackValue } from "./harness-ports";
 import { type DispatchProcess, harnessProcessCount } from "./harness-processes";
 import { sql } from "./psql";
+import { sqlLiteral } from "./seed";
 
 export const controlPortVariable = "DISPATCH_E2E_CONTROL_PORT";
 
@@ -72,20 +73,34 @@ export async function killProcess(target: DispatchProcess): Promise<void> {
   await postControl(`/kill/${target}`);
 }
 
+export async function deleteProcessRegistration(instance: string): Promise<void> {
+  await sql(`with removed as (
+      delete from server_processes where instance = ${sqlLiteral(instance)}::uuid
+      returning instance
+    ), ranks as (
+      delete from server_process_rank_lock_order r using removed where r.instance = removed.instance
+    ), keywords as (
+      delete from server_process_keyword_spec_vectors k using removed where k.instance = removed.instance
+    ), upkeep as (
+      delete from server_process_search_upkeep s using removed where s.instance = removed.instance
+    ), recording as (
+      delete from server_process_session_recording r using removed where r.instance = removed.instance
+    ), forms as (
+      delete from server_process_version_forms f using removed where f.instance = removed.instance
+    ), barriers as (
+      delete from server_process_mergeable_barriers b using removed where b.instance = removed.instance
+    )
+    delete from server_process_excerpts_owed_by_document e using removed where e.instance = removed.instance`);
+}
+
 export async function deregisterKilledProcess(target: DispatchProcess): Promise<void> {
-  const instance = registeredInstance(target);
-  await sql(
-    `with gone as (delete from server_processes where instance = '${instance}' returning instance),
-      keywords as (delete from server_process_keyword_spec_vectors k using gone where k.instance = gone.instance),
-      excerpts as (delete from server_process_excerpts_owed_by_document e using gone where e.instance = gone.instance)
-    select count(*) from gone`
-  );
+  await deleteProcessRegistration(registeredInstance(target));
 }
 
 function registeredInstance(target: DispatchProcess): string {
   const instance = processLogLines(target)
     .flatMap((line) => {
-      const fields = processLogFields(line);
+      const fields = logFields(line);
       return fields?.message === "dispatch: registered this server process" &&
         typeof fields.instance === "string" &&
         /^[0-9a-f-]{36}$/u.test(fields.instance)
@@ -136,10 +151,12 @@ export function processLogLines(
   }
 }
 
-export function processLogFields(line: string): Readonly<Record<string, unknown>> | undefined {
-  return jsonLogFields(line);
-}
-
 export async function restoreProcesses(): Promise<void> {
   await postControl("/restore");
+}
+
+// For the last case on a stack (DISPATCH_E2E_TERMINAL_CASE=1): restores the stack as
+// restoreProcesses does but leaves `stopped` stopped if the case stopped it, and ends the stack.
+export async function restoreAfterTerminalCase(stopped: DispatchProcess): Promise<void> {
+  await postControl(`/restore-terminal/${stopped}`);
 }

@@ -7,7 +7,7 @@ import (
 )
 
 //nolint:paralleltest // it runs every statement under the 200 ms role default storetest.RequireLockWaitsPastTheRolesDefault sets, a wall-clock bound parallel tests' load could push past.
-func TestTheRestoreCursorLockWaitsPastTheRolesDefault(t *testing.T) {
+func TestTheKeywordFillLocksWaitPastTheRolesDefault(t *testing.T) {
 	database := storetest.Open(t)
 	if _, err := database.Pool.Exec(t.Context(), createCursorQuery, nil, RulesVersion); err != nil {
 		t.Fatalf("create the fill cursor: %v", err)

@@ -114,6 +114,17 @@ test("a Dispatch reference drawn as a chip posts as the reference", () => {
   ).toEqual(["As dispatch://PANE-5/spec says"]);
 });
 
+test("a Dispatch reference that opens no page keeps the words the reader selected", () => {
+  const html =
+    '<p>As <a role="link" data-dispatch-ref="dispatch://requirement/1f4a7c2e"><span>each [first] reader waits</span></a>.</p>';
+  expect(markdownOf(html)).toEqual([
+    "As [each \\[first\\] reader waits](dispatch://requirement/1f4a7c2e).",
+  ]);
+  expect(markdownOf(html, (root) => between(root, "reader", "waits"))).toEqual([
+    "[reader waits](dispatch://requirement/1f4a7c2e)",
+  ]);
+});
+
 test("a picture keeps its description and its address", () => {
   expect(
     markdownOf('<p><img alt="The [first] chart" src="https://example.com/c.png"></p>')
@@ -123,6 +134,13 @@ test("a picture keeps its description and its address", () => {
       '<p><a data-dispatch-href="dispatch://PANE/artifact/chart-png" href="/x"><img alt="chart" src="blob:1"></a></p>'
     )
   ).toEqual(["![chart](dispatch://PANE/artifact/chart-png)"]);
+  for (const drawn of ['<img alt="chart" src="blob:1">', "chart"]) {
+    expect(
+      markdownOf(
+        `<p><a data-dispatch-picture="dispatch://PANE/artifact/chart-png@v1" data-picture-caption="chart" href="/issues/PANE/artifacts/chart-png?v=1">${drawn}</a></p>`
+      )
+    ).toEqual(["![chart](dispatch://PANE/artifact/chart-png@v1)"]);
+  }
 });
 
 test("each list item is a block with its own mark, numbered by its place in the list", () => {

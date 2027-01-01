@@ -1,9 +1,12 @@
 package storetest
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -21,6 +24,15 @@ func LetSitIdle(ctx context.Context, tx pgx.Tx) error {
 		return fmt.Errorf("let the held transaction sit idle: %w", err)
 	}
 	return nil
+}
+
+// HoldUpkeepSlot takes in tx the search upkeep slot of owner's items of kind, as a write of one of them does, and holds
+// it until tx ends.
+func HoldUpkeepSlot(t testing.TB, tx pgx.Tx, kind, owner string) {
+	t.Helper()
+	if _, err := tx.Exec(context.Background(), `select public.search_upkeep_touch_slots(array[public.search_upkeep_slot($1, $2)])`, kind, owner); err != nil {
+		t.Fatalf("take the search upkeep slot of %s %s: %v", kind, owner, err)
+	}
 }
 
 var storesSitIdle bool
@@ -48,7 +60,25 @@ type AdvisoryHold struct {
 	First, Last time.Time
 	Samples     int
 	Query       string
+	parts       map[HoldPart]time.Duration
 }
+
+// HoldPart is a statement that the holder ran, or, where Between is true, the time that it spent outside the
+// database after that statement.
+type HoldPart struct {
+	Statement string
+	Between   bool
+}
+
+// LargestParts are the parts that took most of the hold, the longest first, to the precision of one sample.
+func (h AdvisoryHold) LargestParts(most int) []HoldPart {
+	parts := slices.SortedFunc(maps.Keys(h.parts), func(a, b HoldPart) int {
+		return cmp.Or(cmp.Compare(h.parts[b], h.parts[a]), cmp.Compare(a.Statement, b.Statement))
+	})
+	return parts[:min(most, len(parts))]
+}
+
+func (h AdvisoryHold) Took(part HoldPart) time.Duration { return h.parts[part] }
 
 func (h AdvisoryHold) Held() time.Duration { return h.Last.Sub(h.First) }
 
@@ -60,6 +90,13 @@ const sampleEvery = time.Millisecond
 
 func SampleAdvisoryHolds(t testing.TB, pool *store.Pool, key1, key2 int32) (stop func() []AdvisoryHold) {
 	t.Helper()
+	return SampleAdvisoryHoldsEvery(t, pool, sampleEvery, key1, key2)
+}
+
+// SampleAdvisoryHoldsEvery is SampleAdvisoryHolds for a test that times its holds: each read of pg_locks takes every
+// partition of the lock table, so a short interval slows the holder.
+func SampleAdvisoryHoldsEvery(t testing.TB, pool *store.Pool, every time.Duration, key1, key2 int32) (stop func() []AdvisoryHold) {
+	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	conn, err := pgx.ConnectConfig(ctx, pool.Config().ConnConfig.Copy())
 	if err != nil {
@@ -67,7 +104,7 @@ func SampleAdvisoryHolds(t testing.TB, pool *store.Pool, key1, key2 int32) (stop
 		t.Fatalf("connect the lock sampler: %v", err)
 	}
 	query := fmt.Sprintf(`
-		select l.pid, a.xact_start, coalesce(a.query, '')
+		select l.pid, a.xact_start, coalesce(a.query, ''), coalesce(a.state like 'idle%%', false)
 		from pg_locks l join pg_stat_activity a on a.pid = l.pid
 		where l.locktype = 'advisory' and l.classid = %d and l.objid = %d and l.objsubid = 2 and l.granted
 		  and l.database = (select oid from pg_database where datname = current_database())
@@ -83,24 +120,29 @@ func SampleAdvisoryHolds(t testing.TB, pool *store.Pool, key1, key2 int32) (stop
 	go func() {
 		defer close(done)
 		index := map[holder]int{}
-		ticker := time.NewTicker(sampleEvery)
+		var last HoldPart
+		ticker := time.NewTicker(every)
 		defer ticker.Stop()
 		for {
 			var pid uint32
 			var start time.Time
-			var statement string
-			err := conn.QueryRow(ctx, query).Scan(&pid, &start, &statement)
+			var part HoldPart
+			err := conn.QueryRow(ctx, query).Scan(&pid, &start, &part.Statement, &part.Between)
 			at := time.Now()
 			switch {
 			case err == nil:
 				key := holder{pid: pid, start: start}
 				if i, seen := index[key]; seen {
-					holds[i].Last, holds[i].Query = at, statement
+					holds[i].parts[last] += at.Sub(holds[i].Last)
+					holds[i].Last, holds[i].Query = at, part.Statement
 					holds[i].Samples++
 				} else {
 					index[key] = len(holds)
-					holds = append(holds, AdvisoryHold{PID: pid, XactStart: start, First: at, Last: at, Samples: 1, Query: statement})
+					holds = append(holds, AdvisoryHold{
+						PID: pid, XactStart: start, First: at, Last: at, Samples: 1, Query: part.Statement, parts: map[HoldPart]time.Duration{},
+					})
 				}
+				last = part
 			case errors.Is(err, pgx.ErrNoRows):
 			case ctx.Err() != nil:
 				return

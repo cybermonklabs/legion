@@ -115,7 +115,7 @@ const issueDocumentColumns = `a.id::text, a.ref_key, a.issue_key, coalesce(a.pro
 // kept for one release: decisions-step
 type restoredBlock struct {
 	work     graphcensus.RestoreWork
-	row      model.Ask
+	row      asks.Ask
 	rowless  bool
 	joins    bool
 	id       string
@@ -187,7 +187,7 @@ type issueRestore struct {
 	at                time.Time
 	spec              issueDocument
 	decisions         *issueDocument
-	rows              map[string]model.Ask
+	rows              map[string]asks.Ask
 	answered          map[string]bool
 	specBlocks        map[string]bool
 	documents         map[string]issueDocument
@@ -341,7 +341,7 @@ func (s *Service) restoreIssueDecisions(ctx context.Context, tx pgx.Tx, issue st
 		return result, err
 	}
 	if r.convert && r.decisions != nil && r.sectionsLeft == 0 && !r.decisionsHoldAsks {
-		retirement, err := retireDocument(ctx, tx, r.decisions.id, DecisionStepActor,
+		retirement, err := retireDocument(ctx, tx, r.service.events, r.decisions.id, DecisionStepActor,
 			"The decisions step converted every section of the issue's decisions document into the spec's decisions and readings, and moved every ask block it held into the spec.", prior)
 		if err != nil {
 			return result, err
@@ -364,7 +364,7 @@ func (s *Service) restoreIssueDecisions(ctx context.Context, tx pgx.Tx, issue st
 // kept for one release: decisions-step
 func (r *issueRestore) readState(ctx context.Context, settleDecisions bool) error {
 	rows, err := r.tx.Query(ctx, `
-		select `+AskColumns+` from asks a
+		select `+asks.Columns+` from asks a
 		where a.issue_key = $1 and a.kind = 'question'
 		order by a.id
 		for no key update
@@ -372,9 +372,9 @@ func (r *issueRestore) readState(ctx context.Context, settleDecisions bool) erro
 	if err != nil {
 		return fmt.Errorf("read the asks of %s: %w", r.issue, err)
 	}
-	r.rows = map[string]model.Ask{}
+	r.rows = map[string]asks.Ask{}
 	for rows.Next() {
-		ask, err := ScanAsk(rows)
+		ask, err := asks.Scan(rows)
 		if err != nil {
 			rows.Close()
 			return fmt.Errorf("read an ask of %s: %w", r.issue, err)
@@ -542,7 +542,7 @@ func (r *issueRestore) writeVersion(ctx context.Context, document issueDocument,
 	var written VersionResult
 	var err error
 	if settles {
-		written, err = r.service.SettleVersion(ctx, document.id, DecisionStepActor)
+		written, err = r.service.snapshotVersion(ctx, document.id, DecisionStepActor, true, decisionStepCases{wholeIndex: true})
 	} else {
 		written, err = r.service.snapshotVersion(ctx, document.id, DecisionStepActor, false, r.stepCasesFor(document.id))
 	}
@@ -556,10 +556,8 @@ func (r *issueRestore) writeVersion(ctx context.Context, document issueDocument,
 		return graphstore.NoEvent, nil
 	}
 	*number = written.Version.Number
-	event, err := r.service.events.Append(ctx, r.tx, model.Event{
-		IssueKey: new(r.issue), Type: "artifact.version", Actor: DecisionStepActor,
-		Payload: ArtifactVersionEventPayload(document.id, document.name, written.Version, nil, written.Changes),
-	})
+	event, err := r.service.events.Append(ctx, r.tx, model.ArtifactVersion.New(model.Event{IssueKey: new(r.issue)}, DecisionStepActor,
+		ArtifactVersionEventPayload(document.id, document.name, written.Version, nil, written.Changes)))
 	if err != nil {
 		return graphstore.NoEvent, fmt.Errorf("append the version event of %s: %w", document.address, err)
 	}
@@ -575,19 +573,13 @@ func (r *issueRestore) writeVersion(ctx context.Context, document issueDocument,
 
 // kept for one release: decisions-step
 func (r *issueRestore) indexHeldVersion(ctx context.Context, document issueDocument, written VersionResult) error {
-	var owed bool
-	if err := r.tx.QueryRow(ctx, `
-		select exists (select 1 from document_block_versions b
-		               where b.artifact_id = $1 and (`+owedBlockIndexCondition+`))
-	`, document.id, r.service.markingRule).Scan(&owed); err != nil {
-		return fmt.Errorf("read whether %s owes its block index: %w", document.address, err)
-	}
-	if !owed {
-		return nil
+	owed, err := r.service.owesBlockIndex(ctx, r.tx, document.id)
+	if err != nil || !owed {
+		return err
 	}
 	held := written.held
 	published, err := r.service.indexStoredVersion(ctx, r.tx, artifactOwner{IssueKey: &r.issue}, document.id,
-		written.Version.Number, written.Version.CreatedAt, held.markdown, offsetBlocks(held.offsets), held.tree)
+		written.Version.Number, written.Version.CreatedAt, held.markdown, held.offsets, held.tree)
 	if err != nil {
 		return fmt.Errorf("index version %d of %s: %w", written.Version.Number, document.address, err)
 	}

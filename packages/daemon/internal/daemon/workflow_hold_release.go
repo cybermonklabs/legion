@@ -16,7 +16,8 @@ const (
 )
 
 type positionReader interface {
-	DispatchPosition(ctx context.Context, target int64) (intake.DispatchConsumerPosition, error)
+	DispatchTarget(ctx context.Context) (intake.RecoveryBarrier, error)
+	DispatchPosition(ctx context.Context, barrier intake.RecoveryBarrier) (intake.DispatchConsumerPosition, error)
 }
 
 func (w *workflowRuntime) pollHoldRelease(ctx context.Context) {
@@ -38,7 +39,6 @@ func (w *workflowRuntime) pollHoldReleaseWith(ctx context.Context, reader positi
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	var last intake.DispatchConsumerPosition
-	var lastHold uint64
 	haveLast := false
 	var heldSince, warnedAt time.Time
 	wasHeld := false
@@ -63,7 +63,7 @@ func (w *workflowRuntime) pollHoldReleaseWith(ctx context.Context, reader positi
 		if heldSince.IsZero() {
 			heldSince = time.Now()
 		}
-		hold, target := w.admission.HoldTarget()
+		hold, target := w.admission.HoldBarrier()
 		position, err := reader.DispatchPosition(ctx, target)
 		if err != nil {
 			w.log.Error("read Dispatch consumer position for a held release", "error", err)
@@ -74,21 +74,34 @@ func (w *workflowRuntime) pollHoldReleaseWith(ctx context.Context, reader positi
 			w.log.Warn("admission: a hold has not released", "waiting", waiting.Round(time.Second),
 				"target", target, "ack_floor", position.AckFloorStream, "covered_through", position.CoveredThrough)
 		}
+		if !target.ReadThrough(position.Source) {
+			w.retargetHold(ctx, reader, hold, target)
+			continue
+		}
 		if !position.Reached(target) {
 			continue
 		}
-		if position.CoveredThrough > position.AckFloorStream {
-			position.HoldVersion = hold
-		}
-		if haveLast && position == last && hold == lastHold {
+		position.HoldVersion = hold
+		if haveLast && position == last {
 			continue
 		}
-		eventID := fmt.Sprintf("dispatch-position:%s:%s:%d:%d:%d:%d:%t", w.dispatchProject, w.bootID, hold, target, position.AckFloorStream, position.CoveredThrough, position.Idle)
+		eventID := fmt.Sprintf("dispatch-position:%s:%s:%d:%s:%d:%d:%t", w.dispatchProject, w.bootID, hold, target, position.AckFloorStream, position.CoveredThrough, position.Idle)
 		if _, err := intake.ApplyFact(ctx, w.pool, "dispatch", eventID, position, w.handlers...); err != nil {
 			w.log.Warn("apply Dispatch consumer position failed", "error", err)
 			continue
 		}
-		last, lastHold, haveLast = position, hold, true
+		last, haveLast = position, true
+	}
+}
+
+func (w *workflowRuntime) retargetHold(ctx context.Context, reader positionReader, hold uint64, target intake.RecoveryBarrier) {
+	next, err := reader.DispatchTarget(ctx)
+	if err != nil {
+		w.log.Warn("admission: a hold has no Dispatch target of the consumer that runs, and none can be read yet", "target", target, "error", err)
+		return
+	}
+	if w.admission.Retarget(hold, target, next) {
+		w.log.Info("admission: a hold waits for a new Dispatch target, since its own is not of the consumer that runs", "target", target, "next", next)
 	}
 }
 

@@ -3,16 +3,18 @@ package delivery
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
 
+	wireevents "github.com/sjawhar/envoy/dispatchwire/events"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/github/githubtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/model/payloadcases"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
@@ -29,26 +31,17 @@ func authorityTestEnvelope(t *testing.T, delivery, action string) *contracts.Env
 	return &items[0]
 }
 
-func seedAuthorityGeneration(t *testing.T, ctx context.Context, pool *store.Pool) {
+func authorityApplicationState(t *testing.T, ctx context.Context, pool *store.Pool) (generation int64, effects, notices int) {
 	t.Helper()
-	if _, err := pool.Exec(ctx, `insert into github_repository_generations (repository,repository_id) values ('acme/widgets',3130)`); err != nil {
+	if err := pool.QueryRow(ctx, `select (select count(*) from applied_deliveries where effect = 'github_authority'),
+		(select count(*) from events where type = $1)`, wireevents.GitHubRepositoryInvalidatedEvent).Scan(&effects, &notices); err != nil {
 		t.Fatal(err)
 	}
-}
-
-func authorityApplicationState(t *testing.T, ctx context.Context, pool *store.Pool) (generation, effects, notices int) {
-	t.Helper()
-	if err := pool.QueryRow(ctx, `select generation,
-		(select count(*) from applied_deliveries where effect = 'github_authority'),
-		(select count(*) from events where type = $1)
-		from github_repository_generations where repository = 'acme/widgets'`, model.GitHubRepositoryInvalidatedEvent).Scan(&generation, &effects, &notices); err != nil {
-		t.Fatal(err)
-	}
-	return
+	return githubtest.Generation(t, pool, "acme/widgets"), effects, notices
 }
 
 type invalidatedEvent struct {
-	payload model.GitHubRepositoryInvalidatedEventPayload
+	payload wireevents.GitHubRepositoryInvalidatedEventPayload
 	actor   model.Actor
 	notify  bool
 	seq     int
@@ -57,7 +50,7 @@ type invalidatedEvent struct {
 func invalidatedEvents(t *testing.T, ctx context.Context, pool *store.Pool) []invalidatedEvent {
 	t.Helper()
 	rows, err := pool.Query(ctx, `select payload, actor, notify, seq from events where type = $1 order by id`,
-		model.GitHubRepositoryInvalidatedEvent)
+		wireevents.GitHubRepositoryInvalidatedEvent)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,7 +87,7 @@ func requireInvalidatedEvent(t *testing.T, what string, event invalidatedEvent, 
 
 func invalidatedCounted(t *testing.T, registry *metrics.Registry) int64 {
 	t.Helper()
-	prefix := events.CommittedMetric + `{type="` + model.GitHubRepositoryInvalidatedEvent + `"} `
+	prefix := events.CommittedMetric + `{type="` + wireevents.GitHubRepositoryInvalidatedEvent + `"} `
 	for line := range strings.SplitSeq(string(registry.Text(events.CommittedMetric)), "\n") {
 		if value, found := strings.CutPrefix(line, prefix); found {
 			counted, err := strconv.ParseInt(value, 10, 64)
@@ -110,7 +103,7 @@ func invalidatedCounted(t *testing.T, registry *metrics.Registry) int64 {
 func TestGitHubAuthorityEventDuplicateAndLateEventsOnlyInvalidate(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
-	seedAuthorityGeneration(t, ctx, pool)
+	githubtest.SeedGeneration(t, pool, "acme/widgets", 3130)
 	broker, registry := events.NewBroker(), metrics.New()
 	broker.Count(registry)
 	in := &Intake{pool: pool, events: broker, attributor: NewAttributor(), heldDurable: heldDurable{tuning: tuningFor(t)}}
@@ -124,7 +117,7 @@ func TestGitHubAuthorityEventDuplicateAndLateEventsOnlyInvalidate(t *testing.T) 
 			t.Fatalf("after delivery %d: generation=%d effects=%d browser events=%d, want 1, 1 and 1", index, generation, effects, notices)
 		}
 		if counted := invalidatedCounted(t, registry); counted != 1 {
-			t.Fatalf("after delivery %d the broker counted %d committed %s, want the 1 the first delivery committed", index, counted, model.GitHubRepositoryInvalidatedEvent)
+			t.Fatalf("after delivery %d the broker counted %d committed %s, want the 1 the first delivery committed", index, counted, wireevents.GitHubRepositoryInvalidatedEvent)
 		}
 	}
 	if _, err := pool.Exec(ctx, `
@@ -133,16 +126,16 @@ func TestGitHubAuthorityEventDuplicateAndLateEventsOnlyInvalidate(t *testing.T) 
 			raise exception 'the test refuses this event at its commit';
 		end $$;
 		create constraint trigger refuse_invalidation after insert on events
-			deferrable initially deferred for each row when (new.type = '`+model.GitHubRepositoryInvalidatedEvent+`')
+			deferrable initially deferred for each row when (new.type = '`+wireevents.GitHubRepositoryInvalidatedEvent+`')
 			execute function refuse_invalidation();
 	`); err != nil {
 		t.Fatalf("install the commit's refusal: %v", err)
 	}
-	if _, err := in.route(ctx, nil, authorityTestEnvelope(t, "refused", "privatized")); !errors.Is(err, errGitHubAuthorityNotApplied) {
-		t.Fatalf("a delivery whose commit is refused routed %v, want %v", err, errGitHubAuthorityNotApplied)
+	if _, failures := in.route(ctx, nil, authorityTestEnvelope(t, "refused", "privatized")); len(failures) != 1 || failures[0].part != partAuthority {
+		t.Fatalf("a delivery whose commit is refused routed the failures %v, want one of the authority", failures)
 	}
 	if counted := invalidatedCounted(t, registry); counted != 1 {
-		t.Fatalf("a delivery whose commit was refused left the broker counting %d committed %s, want the 1 committed before it", counted, model.GitHubRepositoryInvalidatedEvent)
+		t.Fatalf("a delivery whose commit was refused left the broker counting %d committed %s, want the 1 committed before it", counted, wireevents.GitHubRepositoryInvalidatedEvent)
 	}
 	if _, err := pool.Exec(ctx, `drop trigger refuse_invalidation on events; drop function refuse_invalidation()`); err != nil {
 		t.Fatalf("remove the commit's refusal: %v", err)
@@ -154,26 +147,25 @@ func TestGitHubAuthorityEventDuplicateAndLateEventsOnlyInvalidate(t *testing.T) 
 		t.Fatalf("late event: generation=%d effects=%d browser events=%d, want 2, 2 and 2", generation, effects, notices)
 	}
 	if counted := invalidatedCounted(t, registry); counted != 2 {
-		t.Fatalf("after the late event the broker counted %d committed %s, want 2", counted, model.GitHubRepositoryInvalidatedEvent)
+		t.Fatalf("after the late event the broker counted %d committed %s, want 2", counted, wireevents.GitHubRepositoryInvalidatedEvent)
 	}
-	var grants int
-	if err := pool.QueryRow(ctx, `select (select count(*) from github_repository_visibility) +
-		(select count(*) from github_reader_proofs)`).Scan(&grants); err != nil || grants != 0 {
-		t.Fatalf("event created %d grant records: %v", grants, err)
+	if grants := githubtest.CountGrants(t, pool); grants != 0 {
+		t.Fatalf("event created %d grant records", grants)
 	}
 	for index, event := range invalidatedEvents(t, ctx, pool) {
 		requireInvalidatedEvent(t, fmt.Sprintf("browser event %d", index), event, false, "3130")
 	}
+	payloadcases.RequireNewest(t, pool, "../model/testdata/event_payloads/github_repository.invalidated-writer.json", map[string]any{
+		"repository_ids": []string{"3130"},
+	})
 }
 
 // If this test fails because it is brittle, delete it.
 func TestGitHubAuthorityEventFailedWriteIsRetriedWithoutAcknowledgement(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
-	seedAuthorityGeneration(t, ctx, pool)
-	if _, err := pool.Exec(ctx, `alter table github_repository_generations rename to github_generations_away`); err != nil {
-		t.Fatal(err)
-	}
+	githubtest.SeedGeneration(t, pool, "acme/widgets", 3130)
+	restoreGenerations := githubtest.HideGenerations(t, pool)
 	logs := captureIntakeLogs(t)
 	capHeadWriteDeliveriesAt(t, 2)
 	redeliverHeadWritesSoon(t)
@@ -195,17 +187,21 @@ func TestGitHubAuthorityEventFailedWriteIsRetriedWithoutAcknowledgement(t *testi
 		if record["delivery_guid"] != envelope.SourceEventID {
 			continue
 		}
-		switch record["msg"] {
-		case "dispatch delivery: a GitHub authority event was not applied; handing the envelope back":
-			if delivery, _ := record["delivery"].(float64); record["level"] != "WARN" || delivery != float64(warned+1) || record["subject"] != envelope.Topic || record["error"] == nil {
-				t.Errorf("hand-back through the cap = %v, want WARN at delivery %d with subject %s and the error", record, warned+1, envelope.Topic)
-			}
-			warned++
-		case "dispatch delivery: a GitHub authority event was not applied past the head-write delivery cap; handing the envelope back, still holding an in-flight slot":
-			if deliveries, _ := record["deliveries"].(float64); record["level"] != "ERROR" || deliveries <= 2 || record["subject"] != envelope.Topic || record["error"] == nil {
-				t.Errorf("hand-back past the cap = %v, want ERROR after delivery 2 with subject %s and the error", record, envelope.Topic)
-			}
+		if record["msg"] != eventHandedBackLine {
+			continue
+		}
+		level := "WARN"
+		if delivery, _ := record["delivery"].(float64); delivery > 2 {
+			level = "ERROR"
 			failed++
+		} else {
+			warned++
+			if delivery != float64(warned) {
+				t.Errorf("hand-back through the cap = %v, want delivery %d", record, warned)
+			}
+		}
+		if record["level"] != level || record["subject"] != envelope.Topic || record["error"] == nil {
+			t.Errorf("hand-back = %v, want %s with subject %s and the error", record, level, envelope.Topic)
 		}
 	}
 	if warned != 2 || failed == 0 {
@@ -219,9 +215,7 @@ func TestGitHubAuthorityEventFailedWriteIsRetriedWithoutAcknowledgement(t *testi
 	if err := pool.QueryRow(ctx, `select count(*) from applied_deliveries where delivery_id = 'retry'`).Scan(&effects); err != nil || effects != 0 {
 		t.Fatalf("rolled-back delivery left %d effects: %v", effects, err)
 	}
-	if _, err := pool.Exec(ctx, `alter table github_generations_away rename to github_repository_generations`); err != nil {
-		t.Fatal(err)
-	}
+	restoreGenerations()
 	awaitAcknowledged(t, client)
 	if generation, effects, notices := authorityApplicationState(t, ctx, pool); generation != 1 || effects != 1 || notices != 1 {
 		t.Fatalf("retried application: generation=%d effects=%d browser events=%d, want 1, 1 and 1", generation, effects, notices)
@@ -231,7 +225,7 @@ func TestGitHubAuthorityEventFailedWriteIsRetriedWithoutAcknowledgement(t *testi
 func TestGitHubAuthorityEventInstallationsNameTheirRepositoriesToPages(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
-	seedAuthorityGeneration(t, ctx, pool)
+	githubtest.SeedGeneration(t, pool, "acme/widgets", 3130)
 	in := &Intake{pool: pool, events: events.NewBroker(), attributor: NewAttributor(), heldDurable: heldDurable{tuning: tuningFor(t)}}
 	installation := map[string]any{"id": float64(2), "account": map[string]any{"login": "acme"}}
 	var past []any
@@ -288,5 +282,8 @@ func TestGitHubAuthorityEventInstallationsNameTheirRepositoriesToPages(t *testin
 			t.Fatalf("%s appended %+v, want one browser event", row.name, logged)
 		}
 		requireInvalidatedEvent(t, row.name, logged[0], row.every, row.ids...)
+		if row.every {
+			payloadcases.RequireNewest(t, pool, "../model/testdata/event_payloads/github_repository.invalidated-writer-every-repository.json", nil)
+		}
 	}
 }

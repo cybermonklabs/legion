@@ -13,6 +13,7 @@ export interface CodexChildOptions {
   readonly home: string
   readonly hold: () => () => void
   readonly event: (event: CodexTranscriptEvent) => void
+  readonly found?: (path: string) => void
   readonly warn: (text: string) => void
   readonly pollMs?: number
   readonly lookMs?: number
@@ -41,6 +42,7 @@ export function followCodexChild(id: string, options: CodexChildOptions): ChildF
     try {
       const path = await childRollout(options.home, id)
       if (stopped || path === undefined) return
+      options.found?.(path)
       follower = followTranscript(
         path,
         (line) => {

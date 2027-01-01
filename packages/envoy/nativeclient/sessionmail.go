@@ -8,51 +8,57 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// SessionMailHost is a Host that takes the session's own mail too. A session with a Config.Mail needs one.
+// SessionMailHost is a Host that takes the session's own mail too. A session with a Config.Mail needs one. The
+// package's documentation says what the host stores, and when.
 //
 // Give and Tell are those of Host. An item of the session's own mail has the zero Role and stands in Item.Mail.
 // Handled says that the host's record of it is durable: of a message, of the notice that a message cannot be
 // read, or of a gap with all that the host has to tell of it. NotNow puts it off, and so does an error. Never
 // refuses a message for good, and counts as NotNow for a gap and for a message that cannot be read.
 //
+// Save has the host store news in one durable write: all of it or nothing. stored(nil) says that the write is
+// durable. With an error nothing is stored, and the same news comes again after five seconds. One Save is out at a
+// time.
+//
+// WholeList asks for every topic that the host's agent follows. The host first stores each of them as a change
+// without an answer, in the order in which it names them, and then answers with these changes. That write stores
+// nothing else, and above all not ListWasAsked. known is false where the host has no record of its topics. An
+// error is no answer: the session asks again after five seconds.
+//
 // Each method returns at once. The host answers later, or before the call returns, from any goroutine. The
 // first answer to a call counts, and a later one changes nothing. ctx ends with the session.
 type SessionMailHost interface {
 	Host
-
-	// Save has the host store news in one durable write: all of it or nothing. stored(nil) says that the write
-	// is durable. With an error nothing is stored, and the same news comes again after five seconds. One Save is
-	// out at a time.
 	Save(ctx context.Context, news SessionNews, stored func(error))
-
-	// WholeList asks for every topic that the host's agent follows. The host first stores each of them as a
-	// change without an answer, in the order in which it names them, and then answers with these changes. That
-	// write stores nothing else, and above all not ListWasAsked. known is false where the host has no record of
-	// its topics. An error is no answer: the session asks again after five seconds.
 	WholeList(ctx context.Context, answer func(changes []TopicChange, known bool, err error))
 }
 
 // SessionMail is what a host gives a session of its own mail at the start, each value as the host stored it last.
+//
+// Changes are the changes that never had an answer, in the order in which the host stored them. List is the List of
+// the last Save that had one, unchanged. It is nil under an id that has none.
+//
+// ListConfirmedAt is the newest SessionMailStatus.ListConfirmedAt that the host has stored. A host without one
+// gives the time at which it found its record lost, or else the time at which this session first connected on this
+// path. It is never zero, and it is durable before the session starts.
+//
+// PathChangeSaved is the newest SessionNews.PathChangeSaved. ListWasAsked is true from a stored
+// SessionNews.ListWasAsked until a stored ListAskIsOver.
+//
+// ProjectRecord is the newest SessionNews.ProjectRecord. ProjectRecordLost says that there was one and the host has
+// it no more. Both are empty where there never was one.
+//
+// IsNew says that the session's id starts for the first time: with an empty conversation, and with no list that the
+// service has stored for it.
 type SessionMail struct {
-	// Changes are the changes that never had an answer, in the order in which the host stored them.
-	Changes []TopicChange
-	// List is the List of the last Save that had one, unchanged. It is nil under an id that has none.
-	List *SavedList
-	// ListConfirmedAt is the newest SessionMailStatus.ListConfirmedAt that the host has stored. A host without
-	// one gives the time at which it found its record lost, or else the time at which this session first
-	// connected on this path. It is never zero, and it is durable before the session starts.
-	ListConfirmedAt time.Time
-	// PathChangeSaved is the newest SessionNews.PathChangeSaved.
-	PathChangeSaved string
-	// ListWasAsked is true from a stored SessionNews.ListWasAsked until a stored ListAskIsOver.
-	ListWasAsked bool
-	// ProjectRecord is the newest SessionNews.ProjectRecord. ProjectRecordLost says that there was one and the
-	// host has it no more; both are empty where there never was one.
+	Changes           []TopicChange
+	List              *SavedList
+	ListConfirmedAt   time.Time
+	PathChangeSaved   string
+	ListWasAsked      bool
 	ProjectRecord     string
 	ProjectRecordLost bool
-	// IsNew says that the session's id starts for the first time: with an empty conversation, and with no list
-	// that the service has stored for it.
-	IsNew bool
+	IsNew             bool
 }
 
 // TopicChange is one wish of the agent: to follow Topic, or with Ends to follow it no more. The host makes ID and
@@ -82,51 +88,56 @@ type ListAt struct {
 
 // SavedList is a list of the service as the session took it in. The host stores it whole in place of the one
 // before, and tells of nothing in it: what the agent has to hear stands in the other fields of SessionNews.
+//
+// LeavesOut names, for a topic, the kinds of message that following it does not bring. TakenOff names every topic
+// that the service still reports as ended, with its reason. Untold names the topics of this list that the agent has
+// not heard of.
 type SavedList struct {
-	At     ListAt
-	Topics []string
-	// LeavesOut names, for a topic, the kinds of message that following it does not bring.
+	At        ListAt
+	Topics    []string
 	LeavesOut map[string][]string
-	// TakenOff names every topic that the service still reports as ended, with its reason.
-	TakenOff map[string]string
+	TakenOff  map[string]string
+	Untold    []string
 }
 
 // SessionNews is what the host stores in one write. A zero field is no news and changes nothing.
+//
+// Answered are the ids of changes that have their answer, or that a removal in TakenOff ends. The host strikes
+// these, and the follows that TakenOff ends without naming them here. List takes the place of the stored one.
+//
+// Changes are changes that the session has made itself. The host stores each as one of its own without an answer,
+// under the id that it has here, before all others that have none. Refused are the follows that the service refuses.
+//
+// TakenOff are topics that ended without a word of this host's agent, and TakenOn are topics that the session
+// follows without a new one. The List of the same news lacks a topic of TakenOff already. The package's documentation
+// says which follows the write strikes with it.
+//
+// FollowsGone says that nobody has a list of this session any more, so it follows nothing. The same write takes every
+// topic out of the saved list, with all that stands there of it, and keeps the list's At. Without a saved list it
+// writes none. Waiting changes stay.
+//
+// Gap is a gap that came with the answer to a list. The host tells of it for each Save that has one, also if it has
+// heard of the same gap before.
+//
+// ListWasAsked says that the service has no list of this session, and ListAskIsOver that this is over. The host keeps
+// the mark between the two, and sets or ends it on no other occasion.
+//
+// PathChangeSaved and ProjectRecord each take the place of the one before. The host reads nothing in them. Missing are
+// the times in which mail can be missing. The host tells of each once.
 type SessionNews struct {
-	// Answered are the ids of changes that have their answer, or that a removal in TakenOff ends. The host strikes
-	// these, and the follows that TakenOff ends without naming them here.
-	Answered []string
-	// List takes the place of the stored one.
-	List *SavedList
-	// Changes are changes that the session has made itself. The host stores each as one of its own without an
-	// answer, under the id that it has here, before all others that have none.
-	Changes []TopicChange
-	// Refused are the follows that the service refuses.
-	Refused []TopicRefusal
-	// TakenOff are topics that ended without a word of this host's agent. Where the reason is not
-	// "changed_elsewhere", the same write strikes every waiting follow of the topic with WasFollowed, also one that
-	// the host has not handed on yet. Its other follows and its ends stay. The List of the same news
-	// lacks the topic already. From then on WholeList leaves the topic out, unless a follow of it without WasFollowed
-	// waits, and a new follow of it has no WasFollowed.
-	TakenOff []TopicNotice
-	// TakenOn are topics that the session follows without a new word of this host's agent.
-	TakenOn []TopicNotice
-	// FollowsGone says that nobody has a list of this session any more, so it follows nothing. The same write
-	// takes every topic out of the saved list, with what each leaves out, and keeps the list's At. Without a
-	// saved list it writes none. Waiting changes stay.
-	FollowsGone bool
-	// Gap is a gap that came with the answer to a list. The host tells of it for each Save that has one, also
-	// if it has heard of the same gap before.
-	Gap *SessionGap
-	// ListWasAsked says that the service has no list of this session, and ListAskIsOver that this is over. The
-	// host keeps the mark between the two, and sets or ends it on no other occasion.
-	ListWasAsked  bool
-	ListAskIsOver bool
-	// PathChangeSaved and ProjectRecord each take the place of the one before. The host reads nothing in them.
+	Answered        []string
+	List            *SavedList
+	Changes         []TopicChange
+	Refused         []TopicRefusal
+	TakenOff        []TopicNotice
+	TakenOn         []TopicNotice
+	FollowsGone     bool
+	Gap             *SessionGap
+	ListWasAsked    bool
+	ListAskIsOver   bool
 	PathChangeSaved string
 	ProjectRecord   string
-	// Missing are the times in which mail can be missing. The host tells of each once.
-	Missing []MissingMail
+	Missing         []MissingMail
 }
 
 // TopicRefusal is a follow that the service refuses, with its reason and the topic to follow instead, if it names one.
@@ -154,7 +165,7 @@ type MissingMail struct {
 // SessionItem is an item of the session's own mail: exactly one of the three is set.
 type SessionItem struct {
 	Message    *SessionMessage
-	Unreadable *UnreadableMessage
+	Unreadable *UnreadableSessionMessage
 	Gap        *SessionGap
 }
 
@@ -164,9 +175,9 @@ type SessionMessage struct {
 	Envelope listenerwire.Envelope
 }
 
-// UnreadableMessage is a copy that this release cannot read. NewerFormat says that a later one can, and Format is
+// UnreadableSessionMessage is a copy that this release cannot read. NewerFormat says that a later one can, and Format is
 // the number that the text names, 0 if it names none.
-type UnreadableMessage struct {
+type UnreadableSessionMessage struct {
 	MessageID   string
 	NewerFormat bool
 	Format      float64
@@ -185,14 +196,15 @@ type SessionGap struct {
 // ListConfirmedAt is the last one whose answer names the stored list as the one that copies go by, and no gap.
 // NothingMissingAt is the last such one that also showed, for a mailbox, nothing that the host does not have. The
 // host stores ListConfirmedAt with each write of what it has handled.
+//
+// Mailboxes says for each mailbox that is read how its mail stands and how it arrives. DroppedLive is how many live
+// texts were passed over because nobody could tell what they are, or because they belong to another session's
+// mailbox.
 type SessionMailStatus struct {
 	ListConfirmedAt  time.Time
 	NothingMissingAt map[string]time.Time
-	// Mailboxes says for each mailbox that is read how its mail stands and how it arrives.
-	Mailboxes map[string]MailboxStatus
-	// DroppedLive is how many live texts were passed over because nobody could tell what they are, or because they
-	// belong to another session's mailbox.
-	DroppedLive uint64
+	Mailboxes        map[string]MailboxStatus
+	DroppedLive      uint64
 }
 
 // MailboxStatus is how the mail of one mailbox stands. Number is the place up to which the session has read, Reach

@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -20,7 +21,7 @@ type keptEditorSweep struct {
 	service    *Service
 	artifactID string
 	alice      model.Actor
-	decision   model.Ask
+	decision   asks.Ask
 	approval   string
 	edited     int
 }
@@ -28,7 +29,6 @@ type keptEditorSweep struct {
 func sweepAfterAClosedEdit(t *testing.T, requestBeforeClose bool) keptEditorSweep {
 	t.Helper()
 	service, artifactID := newTestService(t)
-	serveTwoBuilds(t, service.store)
 	service.settle = stagedAhead
 	ctx := context.Background()
 	seedServiceText(t, service, artifactID, keptEditorSpec)
@@ -72,11 +72,11 @@ func sweepAfterAClosedEdit(t *testing.T, requestBeforeClose bool) keptEditorSwee
 		if err := store.LockOwner(ctx, tx, store.IssueOwner("DOC-1")); err != nil {
 			return fmt.Errorf("lock the issue: %w", err)
 		}
-		if _, err := service.WriteIssueAskStates(ctx, "DOC-1", []model.Ask{withdrawnAsk(f.decision, closer)}, closer, true); err != nil {
+		if err := service.WriteIssueAskStates(ctx, "DOC-1", []asks.Ask{withdrawnAsk(f.decision, closer)}, closer, true); err != nil {
 			return err
 		}
 		for _, id := range withdrawn {
-			if _, err := WriteAskResolution(ctx, tx, model.Ask{ID: id}, model.AskResolutionWithdrawn, "Withdrawn by the close of DOC-1.", closer, nil); err != nil {
+			if _, err := settleAsk(ctx, tx, service.events, artifactID, id, asks.NowWithdrawn(asks.Resolution(model.AskResolutionWithdrawn, "Withdrawn by the close of DOC-1.", closer, time.Now()))); err != nil {
 				return err
 			}
 		}
@@ -114,17 +114,17 @@ func (f keptEditorSweep) reopen(t *testing.T) {
 		if _, err := tx.Exec(ctx, `update issues set closed_at = null where key = 'DOC-1'`); err != nil {
 			return fmt.Errorf("clear the issue's closed_at: %w", err)
 		}
-		if _, err := tx.Exec(ctx, `update asks set state = 'open', answer = null, resolution = null where id = any($1::uuid[])`, restored); err != nil {
+		if _, err := tx.Exec(ctx, `select by_hand.settle(id, 'open') from asks where id = any($1::uuid[])`, restored); err != nil {
 			return fmt.Errorf("restore the withdrawn asks: %w", err)
 		}
-		if _, err := f.service.WriteIssueAskStates(ctx, "DOC-1", []model.Ask{f.decision}, reopener, false); err != nil {
-			return err
-		}
-		if err := f.service.MarkReopenOwedAskDocuments(ctx, "DOC-1"); err != nil {
+		if err := f.service.WriteIssueAskStates(ctx, "DOC-1", []asks.Ask{f.decision}, reopener, false); err != nil {
 			return err
 		}
 		versions, err := f.service.ClosedIssueVersions(ctx, "DOC-1")
 		if err != nil {
+			return err
+		}
+		if err := f.service.MarkReopenOwedAskDocuments(ctx, "DOC-1", nil); err != nil {
 			return err
 		}
 		return f.service.FollowClosedIssueVersions(ctx, "DOC-1", versions)
@@ -141,7 +141,7 @@ func (f keptEditorSweep) settledAfterTheReopen(t *testing.T, swept int) []append
 	t.Helper()
 	lastEvent := f.settleOwed(t, "the settlement after the reopen")
 	reopened, markdown, authors := latestDocumentVersion(t, f.service.store, f.artifactID)
-	const open = `#kept-editor-decision urgency="med" multiple="false" state="open"`
+	const open = `#kept-editor-decision urgency="med" multiple="false"}`
 	if reopened != swept+1 || !strings.Contains(markdown, open) || !strings.Contains(markdown, keptEditorReword) {
 		t.Fatalf("the settlement after the reopen left version %d reading:\n%s\nwant version %d holding the decision open (%s) asking %q",
 			reopened, markdown, swept+1, open, keptEditorReword)

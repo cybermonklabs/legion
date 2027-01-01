@@ -846,14 +846,14 @@ func resolveStage3(file fileConfig, configDir string, cfg *Config) error {
 	if file.Linger != nil {
 		cfg.Linger = *file.Linger
 	}
-	if file.ProductionCheckBound != nil {
-		cfg.ProductionCheckBound = *file.ProductionCheckBound
-	}
 	if file.PodUpdateGrace != nil {
 		cfg.PodUpdateGrace = *file.PodUpdateGrace
 	}
 	if file.GoalCheckInterval != nil {
 		cfg.GoalCheckInterval = *file.GoalCheckInterval
+	}
+	if file.StalledTreeNotice != nil {
+		cfg.StalledTreeNotice = *file.StalledTreeNotice
 	}
 	if file.PodUpdateMaxOpenRounds != nil {
 		cfg.PodUpdateMaxOpenRounds = file.PodUpdateMaxOpenRounds

@@ -1,0 +1,14 @@
+# nats-proof-refuses-one-import-under-two-names: an account that imports one subject under two names is refused.
+# package: ./natsproof/
+# must fail: TestLiveAccountsOfAFileOfATakenFormAreCompared/one_import_under_two_names
+--- a/packages/envoy/natsproof/forms.go
++++ b/packages/envoy/natsproof/forms.go
+@@ -150,7 +150,7 @@
+ 		}
+ 		if to, set := row["to"]; set {
+ 			const what = "a to of another form"
+-			imported.to = o.text(where, what, to, plainForm)
++			o.text(where, what, to, plainForm)
+ 			o.text(where, what, imported.subject, plainForm)
+ 		}
+ 		if seen[imported] {

@@ -73,13 +73,12 @@ var settingsForbiddenKeys = []string{
 }
 
 var settingsPathKeys = map[string]string{
-	"settings.hooks[].prompt_file":     "the file a hook's words are read from, the deployment's own prose for its agents, carried as a path exactly as `instructions` is",
-	"settings.private_name_rules_file": "the deployment's private-name rule file, carried as a path alone and never its rules, exactly as `instructions` is",
+	"settings.hooks[].prompt_file": "the file a hook's words are read from, the deployment's own prose for its agents, carried as a path exactly as `instructions` is",
 }
 
 func TestSettingsOfAKubernetesConfigurationNamesEveryKeyAndNoSecret(t *testing.T) {
 	t.Parallel()
-	settings := SettingsOf(apifixture.LoadSettings(t, settingsFixtureFile+"role_types: [security]\nmodels: [checker-model]\n"))
+	settings := SettingsOf(apifixture.LoadSettings(t, apifixture.SettingsFile+"role_types: [security]\nmodels: [checker-model]\n"))
 	encoded, err := json.Marshal(settings)
 	if err != nil {
 		t.Fatalf("marshal: %v", err)
@@ -87,7 +86,7 @@ func TestSettingsOfAKubernetesConfigurationNamesEveryKeyAndNoSecret(t *testing.T
 
 	wantTop := []string{
 		"project", "port", "bind", "advertise_host", "state_dir", "runtime", "admission_cap", "admission_p0_bound", "daemon_url",
-		"worker_stream_port", "omp_launch_prefix", "provider_keys", "instructions", "plan_guidance", "private_name_rules_file",
+		"worker_stream_port", "omp_launch_prefix", "provider_keys", "instructions", "plan_guidance",
 		"worker_boot_timeout_seconds", "worker_rpc_timeout_seconds", "worker_stop_timeout_seconds",
 		"tree_stop_timeout_seconds", "slow_command_timeout_seconds", "probe_interval_seconds",
 		"controller_wake_interval_seconds", "worker_boot_registration_deadline_intervals",
@@ -137,8 +136,8 @@ func TestSettingsOfAKubernetesConfigurationNamesEveryKeyAndNoSecret(t *testing.T
 	}
 
 	for _, planted := range settingsFixturePlanted {
-		if !strings.Contains(settingsFixtureFile, planted) {
-			t.Errorf("settingsFixturePlanted names %q, which settingsFixtureFile does not plant", planted)
+		if !strings.Contains(apifixture.SettingsFile, planted) {
+			t.Errorf("settingsFixturePlanted names %q, which SettingsFile does not plant", planted)
 		}
 		if bytes.Contains(encoded, []byte(planted)) {
 			t.Errorf("settings carry %q: %s", planted, encoded)
@@ -161,7 +160,7 @@ func TestSettingsOfAKubernetesConfigurationNamesEveryKeyAndNoSecret(t *testing.T
 	}
 	for path := range settingsPathKeys {
 		if !exercised[path] {
-			t.Errorf("the fixture carries no %s, so the exemption for it is never read: set the key in settingsFixtureFile or drop the exemption", path)
+			t.Errorf("the fixture carries no %s, so the exemption for it is never read: set the key in SettingsFile or drop the exemption", path)
 		}
 	}
 
@@ -187,8 +186,8 @@ func TestSettingsOfAKubernetesConfigurationNamesEveryKeyAndNoSecret(t *testing.T
 	if got, want := settings.Projects["WIDGETS"].DefaultSteps, []string{"implementer", "reviewer"}; !slices.Equal(got, want) {
 		t.Errorf("projects.WIDGETS.default_steps = %q, want the file's %q", got, want)
 	}
-	if settings.ProductionCheckHours != 240 {
-		t.Errorf("production_check_hours = %v, want the file's 240", settings.ProductionCheckHours)
+	if settings.ProductionCheckHours != 336 {
+		t.Errorf("production_check_hours = %v, want the default 336: legion.yaml sets it for nothing", settings.ProductionCheckHours)
 	}
 	if want := map[string]string{"tester": "omp"}; !maps.Equal(settings.WorkerBackends, want) {
 		t.Errorf("worker_backends = %q, want %q", settings.WorkerBackends, want)
@@ -206,8 +205,8 @@ func TestSettingsOfAKubernetesConfigurationNamesEveryKeyAndNoSecret(t *testing.T
 	if settings.LingerHours != 1.5 || settings.WorkerStopTimeoutSeconds != 30 || settings.Controller != config.ControllerLaunchDaemon {
 		t.Errorf("linger_hours %v, worker_stop_timeout_seconds %d, controller %q; want 1.5, 30, daemon", settings.LingerHours, settings.WorkerStopTimeoutSeconds, settings.Controller)
 	}
-	if settings.ConsumerNames != consumernames.ModeFresh {
-		t.Errorf("consumer_names = %q, want the file's fresh", settings.ConsumerNames)
+	if settings.ConsumerNames != consumernames.ModeFixed {
+		t.Errorf("consumer_names = %q, want fixed", settings.ConsumerNames)
 	}
 	controller := settings.Runtime.Kubernetes.Resources.Controller
 	if controller.CPU != "2" || controller.CPURequest != "1" || controller.MemoryRequest != "4Gi" || controller.EphemeralStorage != "10Gi" {
@@ -270,6 +269,15 @@ func TestSettingsOfTheSandboxShowsEachMember(t *testing.T) {
 				`"storage_class":"gp3","keep_volume":true}}`,
 		},
 		{
+			name:  "a microVM project with a kept volume limit of 0",
+			block: "    sandbox:\n      type: microvm\n      microvm: {compute_class: example-microvm, keep_volume: true, keep_volume_limit: 0}\n",
+			want: SandboxSettings{Type: "microvm", CanaryIssues: []string{}, MicroVM: &MicroVMSettings{
+				ComputeClass: "example-microvm", RuntimeClass: "microvm", DefaultMemory: 256, StorageClass: "gp3", KeepVolume: true, KeepVolumeLimit: new(0),
+			}},
+			wire: `{"type":"microvm","canary_issues":[],"microvm":{"compute_class":"example-microvm","runtime_class":"microvm","default_memory":256,` +
+				`"storage_class":"gp3","keep_volume":true,"keep_volume_limit":0}}`,
+		},
+		{
 			name:  "an inert microvm block",
 			block: "    sandbox:\n      microvm:" + metadata,
 			want: SandboxSettings{Type: "gvisor", CanaryIssues: []string{}, MicroVM: &MicroVMSettings{
@@ -280,7 +288,7 @@ func TestSettingsOfTheSandboxShowsEachMember(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			settings := SettingsOf(apifixture.LoadSettings(t, settingsFixtureFile+tc.block))
+			settings := SettingsOf(apifixture.LoadSettings(t, apifixture.SettingsFile+tc.block))
 			if got := settings.Runtime.Kubernetes.Sandbox; !reflect.DeepEqual(got, tc.want) {
 				t.Errorf("runtime.kubernetes.sandbox = %+v, want %+v", got, tc.want)
 			}
@@ -378,7 +386,7 @@ func TestSettingsOfAMinimalConfigurationResolvesTheDefaults(t *testing.T) {
 		t.Errorf("settings carry the DSN: %s", encoded)
 	}
 
-	set := SettingsOf(apifixture.LoadSettings(t, minimalSettingsFile+"worker_boot_timeout_seconds: 90\n"))
+	set := SettingsOf(apifixture.LoadSettings(t, apifixture.MinimalSettingsFile+"worker_boot_timeout_seconds: 90\n"))
 	if set.WorkerBootTimeoutSeconds != 90 {
 		t.Errorf("worker_boot_timeout_seconds = %d, want the file's 90", set.WorkerBootTimeoutSeconds)
 	}
@@ -409,7 +417,7 @@ func TestSettingsOfServesTheListedModels(t *testing.T) {
 	for _, tc := range []struct{ name, file, want string }{
 		{name: "the key", file: "models: [m-one]\n", want: `["m-one"]`},
 	} {
-		encoded, err := json.Marshal(SettingsOf(apifixture.LoadSettings(t, minimalSettingsFile+tc.file)))
+		encoded, err := json.Marshal(SettingsOf(apifixture.LoadSettings(t, apifixture.MinimalSettingsFile+tc.file)))
 		if err != nil {
 			t.Fatalf("marshal: %v", err)
 		}
@@ -466,7 +474,7 @@ func TestSettingsListATokenShapedProviderVariableByItsEntry(t *testing.T) {
 func TestSettingsNameATokenShapedModelByItsEntry(t *testing.T) {
 	t.Parallel()
 	pasted := []string{"sk-ant" + "-api03-" + "Fq7Zm2Xw9Rt4Pvn8Ys3Lgj5Kb6Hc1Nd0", "ghp" + "_" + "Qm4Vt8Lz2Wc6Rk0Jh5Nx3Bd7Gp9Fs1Yu2Ae4Ti"}
-	settings := SettingsOf(apifixture.LoadSettings(t, minimalSettingsFile+"models: ["+pasted[0]+", "+pasted[1]+", critic-model]\n"))
+	settings := SettingsOf(apifixture.LoadSettings(t, apifixture.MinimalSettingsFile+"models: ["+pasted[0]+", "+pasted[1]+", critic-model]\n"))
 	if want := []string{"models entry 1", "models entry 2", "critic-model"}; !slices.Equal(settings.Models, want) {
 		t.Errorf("settings.models = %q, want %q", settings.Models, want)
 	}
@@ -480,26 +488,6 @@ func TestSettingsNameATokenShapedModelByItsEntry(t *testing.T) {
 				t.Fatalf("the settings hold %q of a model pasted from a token: %s", token[i:i+8], encoded)
 			}
 		}
-	}
-}
-
-func TestSettingsOfNamesThePrivateNameRuleFileByItsPathAlone(t *testing.T) {
-	t.Parallel()
-	const path = "/etc/legion/private-names.toml"
-	encoded, err := json.Marshal(SettingsOf(apifixture.LoadSettings(t, minimalSettingsFile+"private_name_rules_file: "+path+"\n")))
-	if err != nil {
-		t.Fatalf("marshal: %v", err)
-	}
-	if got, want := string(keysOf(t, encoded)["private_name_rules_file"]), `"`+path+`"`; got != want {
-		t.Errorf("private_name_rules_file = %s, want %s", got, want)
-	}
-
-	none, err := json.Marshal(SettingsOf(minimalSettingsConfig(t)))
-	if err != nil {
-		t.Fatalf("marshal: %v", err)
-	}
-	if raw, present := keysOf(t, none)["private_name_rules_file"]; present {
-		t.Errorf("private_name_rules_file = %s for a file that names none, want absent", raw)
 	}
 }
 
@@ -527,12 +515,11 @@ func TestSettingsOfLeavesOutTheTLSFiles(t *testing.T) {
 		})
 	}
 }
-
 func TestSettingsOfLeavesOutTheCommitIssueTrailerRepositories(t *testing.T) {
 	t.Parallel()
 	const stamped = "acme/stamped"
-	body := strings.Replace(settingsFixtureFile, "  WIDGETS:\n", "  WIDGETS:\n    commit_issue_trailer_repos: ["+stamped+"]\n", 1)
-	if body == settingsFixtureFile {
+	body := strings.Replace(apifixture.SettingsFile, "  WIDGETS:\n", "  WIDGETS:\n    commit_issue_trailer_repos: ["+stamped+"]\n", 1)
+	if body == apifixture.SettingsFile {
 		t.Fatal("the fixture's WIDGETS project was not given the key")
 	}
 	cfg := apifixture.LoadSettings(t, body)
@@ -574,8 +561,8 @@ func TestSettingsOfNamesAProjectsExperiments(t *testing.T) {
           - {name: deep}
           - {name: shallow}
 `
-	body := strings.Replace(settingsFixtureFile, "  WIDGETS:\n", "  WIDGETS:\n"+declared, 1)
-	if body == settingsFixtureFile {
+	body := strings.Replace(apifixture.SettingsFile, "  WIDGETS:\n", "  WIDGETS:\n"+declared, 1)
+	if body == apifixture.SettingsFile {
 		t.Fatal("the fixture's WIDGETS project was not given the key")
 	}
 	settings := SettingsOf(apifixture.LoadSettings(t, body))
@@ -625,8 +612,8 @@ func TestTheSettingsCarryThePlanOfAVariant(t *testing.T) {
           - {name: a, plan: owner}
           - {name: b, plan: default}
 `
-	body := strings.Replace(settingsFixtureFile, "  WIDGETS:\n", "  WIDGETS:\n"+declared, 1)
-	if body == settingsFixtureFile {
+	body := strings.Replace(apifixture.SettingsFile, "  WIDGETS:\n", "  WIDGETS:\n"+declared, 1)
+	if body == apifixture.SettingsFile {
 		t.Fatal("the fixture's WIDGETS project was not given the key")
 	}
 	settings := SettingsOf(apifixture.LoadSettings(t, body))
@@ -708,7 +695,7 @@ func TestSettingsOfTheHooksNamesEachHookAndNoWords(t *testing.T) {
 
 	const promptFile = "/etc/legion/hooks/back-to-implementing.md"
 	const inline = "Read the reviewer's thread before you write anything."
-	named := SettingsOf(apifixture.LoadSettings(t, minimalSettingsFile+`hooks:
+	named := SettingsOf(apifixture.LoadSettings(t, apifixture.MinimalSettingsFile+`hooks:
   - name: back-to-implementing
     on: work_back
     moves: [reviewing-implementing, testing-implementing]
@@ -836,8 +823,8 @@ func TestSettingsOfNamesTheExchangeAudienceOnlyWhereItIsSet(t *testing.T) {
 
 func TestPGDiskTheSettingsNameTheTestDatabasesDiskOnlyWhereItIsSet(t *testing.T) {
 	t.Parallel()
-	base := strings.Replace(settingsFixtureFile, "    test_postgres: true\n    test_postgres_disk: 8Gi\n", "", 1)
-	if base == settingsFixtureFile {
+	base := strings.Replace(apifixture.SettingsFile, "    test_postgres: true\n    test_postgres_disk: 8Gi\n", "", 1)
+	if base == apifixture.SettingsFile {
 		t.Fatal("the maximal settings fixture no longer sets the test database and its disk")
 	}
 	for name, tc := range map[string]struct{ block, want string }{

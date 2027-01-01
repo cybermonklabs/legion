@@ -30,6 +30,7 @@ import {
   retractCheckResult,
 } from "./api";
 import { recordClipboard } from "./clipboard";
+import { setDefaultFont } from "./default-font";
 import { tabWalk } from "./focus";
 import { nextFrames } from "./frames";
 import { seedWholeIssue, type WholeIssueSeed } from "./issue-layout-seed";
@@ -198,10 +199,10 @@ test("the Verification filter is readable @phone", async ({ browser }) => {
       if (width > 760) {
         expect(
           [frame.body.top, frame.body.bottom],
-          `the body's top and bottom margins are not 22 and 120 px at ${width} px`
-        ).toEqual([22, 120]);
+          `the body's top and bottom margins are not 24 and 32 px at ${width} px`
+        ).toEqual([24, 32]);
       } else {
-        expect(frame.body.top, `the body's top margin is not 10 px at ${width} px`).toBe(10);
+        expect(frame.body.top, `the body's top margin is not 8 px at ${width} px`).toBe(8);
         expect(
           Math.abs(frame.body.width - (frame.body.parent - 20)),
           `the body is ${frame.body.width} px wide in a column of ${frame.body.parent} px at ${width} px`
@@ -450,8 +451,8 @@ test("the Verification filter is readable @phone", async ({ browser }) => {
       await expect(pressed, `no one chip is pressed at ${width} px`).toHaveCount(1);
       await expect(
         pressed,
-        `the pressed chip draws no outline once the colours are forced at ${width} px`
-      ).not.toHaveCSS("outline-style", "none");
+        `the pressed chip has no thicker edge once the colours are forced at ${width} px`
+      ).toHaveCSS("border-top-width", "3px");
       await page.emulateMedia({ forcedColors: "none" });
     }
 
@@ -516,6 +517,33 @@ test("the Verification filter says an issue holds no checks, in its own column",
   });
 });
 
+// SLOW(>=2s): the whole issue seeded, a second result recorded, and one load of the view.
+test("with the browser's font at 32 px the line that opens a check's earlier results wraps inside its column", async ({
+  browser,
+}) => {
+  await phase(browser, seedWholeIssue, async (page, seeded) => {
+    await recordPass(seeded, "1 passed, a second time");
+    const { slug } = await getArtifact(seeded.verificationArtifactId);
+    await page.setViewportSize({ height: DESKTOP.height, width: 800 });
+    await openPreset(page, seeded.key, "verification");
+    const earlier = verificationCheck(page, blockNodeId(slug, seeded.checks.passed)).locator(
+      "[data-verification-earlier]"
+    );
+    await expect(earlier).toHaveText(`1 ${VERIFICATION_WORDS.earlier_one}`);
+    await setDefaultFont(page, 32);
+    expect(await boxesPastTheirCard(page), "an element reaches past its card").toEqual([]);
+    expect(
+      await verificationBody(page).evaluate((body) => {
+        const column = body.parentElement ?? body;
+        return column.scrollWidth - column.clientWidth;
+      }),
+      "the view scrolls sideways"
+    ).toBe(0);
+    await earlier.click();
+    await expect(earlier).toHaveAttribute("aria-expanded", "true");
+  });
+});
+
 // SLOW(>=2s): an issue, its child and their two documents seeded and waited for in the coverage
 test("the Verification view draws a check's links, its agent's role and a child's checks @phone", async ({
   browser,
@@ -561,10 +589,10 @@ test("the Verification view draws a check's links, its agent's role and a child'
       ).toBeGreaterThan(20);
       const cutHeight = (await words.boundingBox())?.height ?? Number.NaN;
       expect(cutHeight, `statement A is not cut at six lines at ${width} px`).toBeGreaterThan(
-        5 * 24
+        5 * 22
       );
       expect(cutHeight, `statement A is not cut at six lines at ${width} px`).toBeLessThanOrEqual(
-        6 * 24 + 1
+        6 * 22 + 1
       );
       const link = statementA.locator(`[data-verification-check-words] a[href="${RUNBOOK}"]`);
       const walk = tabWalk(page, 20);

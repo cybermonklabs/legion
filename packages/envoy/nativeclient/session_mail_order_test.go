@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -263,7 +264,7 @@ func TestSessionMail_GP2_TheHostRefusesAGap(t *testing.T) {
 		r.svc.with(func() { r.svc.gaps = []native.SessionMailPageGap{gap} })
 		r.start()
 		after(time.Second)
-		if n := r.host.nth(1).answer(nativeclient.Never("no use for it")); n != 1 {
+		if n := r.host.nth(1).answer(nativeclient.Never); n != 1 {
 			t.Errorf("the host is given the number %d, want 1: a gap can only be put off", n)
 		}
 		r.host.answersWith(handlesMail)
@@ -271,6 +272,174 @@ func TestSessionMail_GP2_TheHostRefusesAGap(t *testing.T) {
 		r.host.got("gap "+gap.GapID, "gap "+gap.GapID)
 		if n := r.host.nth(2).Item.PutOffs; n != 1 {
 			t.Errorf("the gap comes again with the number %d, want 1", n)
+		}
+	})
+}
+
+func TestSessionMail_FO34_AMessageOnATopicInLaterIsNotLostUnheard(t *testing.T) {
+	t.Parallel()
+	for _, follow := range []string{"the library made the follow", "the host named the topic without a mark", "the host named the topic with the mark"} {
+		for _, starts := range []string{"no start in between", "a start", "a start, and one before the next whole list", "a start, and one behind the next whole list"} {
+			playsMail(t, follow+", "+starts, func(t *testing.T, r *mailRig) {
+				r.hasList(topicOne, topicTwo)
+				if follow != "the library made the follow" {
+					r.host.disk.List, r.host.disk.Changes = nil, []nativeclient.TopicChange{{ID: "own", Topic: topicTwo, WasFollowed: follow == "the host named the topic with the mark"}}
+				}
+				r.svc.with(func() {
+					r.svc.list, r.svc.lastWrite = nil, ""
+					r.svc.later[topicTwo] = 5 * time.Minute
+				})
+				again := func() {
+					r.Session.Close()
+					r.start()
+				}
+				r.start()
+				after(5 * time.Second)
+				if starts != "no start in between" {
+					again()
+					after(5 * time.Second)
+				}
+				gap := native.SessionMailPageGap{GapID: fmt.Sprintf("%032x", 7), Kind: native.SessionMailGapKindLost, Session: mySession, MailboxID: "m1", Since: 1}
+				r.svc.with(func() { r.svc.list, r.svc.lastWrite = nil, "" })
+				startsBehindIt := strings.HasSuffix(starts, "behind the next whole list")
+				r.svc.treats(func(q mailRequest, _ int) *mailTreatment {
+					if q.Verb == native.SessionCallVerbList && q.list.Whole {
+						if slices.Contains(q.list.Add, topicTwo) {
+							r.svc.gaps = []native.SessionMailPageGap{gap}
+						}
+						if startsBehindIt {
+							startsBehindIt = false
+							r.crash <- struct{}{}
+						}
+					}
+					return nil
+				})
+				if strings.HasSuffix(starts, "before the next whole list") {
+					again()
+				}
+				r.passes(2 * time.Minute)
+				r.host.got("gap " + gap.GapID)
+				r.svc.with(func() { delete(r.svc.later, topicTwo) })
+				r.passes(6 * time.Minute)
+				r.host.got("gap " + gap.GapID)
+				r.svc.follows(topicOne, topicTwo)
+				if disk, _ := r.host.stored(); len(disk.Changes) != 0 || disk.List == nil || !slices.Equal(disk.List.Topics, []string{topicOne, topicTwo}) {
+					t.Errorf("the host keeps the list %+v and the changes %+v, want both topics and no change", disk.List, disk.Changes)
+				}
+			})
+		}
+	}
+}
+
+func TestSessionMail_FO17_ATopicWhoseTimeInLaterIsOverStaysInTheWholeList(t *testing.T) {
+	t.Parallel()
+	playsMail(t, "its own follow hears that the list is lost once more", func(t *testing.T, r *mailRig) {
+		r.hasList(topicOne, topicTwo)
+		r.svc.with(func() {
+			r.svc.list, r.svc.lastWrite = nil, ""
+			r.svc.later[topicTwo] = time.Minute
+		})
+		r.start()
+		after(46 * time.Second)
+		gap := native.SessionMailPageGap{GapID: fmt.Sprintf("%032x", 7), Kind: native.SessionMailGapKindLost, Session: mySession, MailboxID: "m1", Since: 1}
+		var goes []string
+		r.svc.treats(func(q mailRequest, _ int) *mailTreatment {
+			if q.Verb == native.SessionCallVerbList {
+				if goes = append(goes, fmt.Sprintf("whole %t %q", q.list.Whole, q.list.Add)); q.list.Whole && slices.Contains(q.list.Add, topicTwo) {
+					r.svc.gaps = []native.SessionMailPageGap{gap}
+				}
+			}
+			return nil
+		})
+		r.svc.with(func() {
+			r.svc.list, r.svc.lastWrite = nil, ""
+			delete(r.svc.later, topicTwo)
+		})
+		after(40 * time.Second)
+		r.svc.with(func() {
+			if want := []string{fmt.Sprintf("whole false %q", []string{topicTwo}), fmt.Sprintf("whole true %q", []string{topicOne, topicTwo})}; !slices.Equal(goes, want) {
+				t.Errorf("after the second loss the lists %q go, want %q", goes, want)
+			}
+		})
+		after(time.Minute)
+		r.judge([]string{topicOne, topicTwo}, "gap "+gap.GapID)
+	})
+}
+
+func TestSessionMail_FO12_ARemovalBeforeTheFirstListOfARecordWithoutAPlaceStopsNothing(t *testing.T) {
+	t.Parallel()
+	playsMail(t, "a heartbeat names it, and the first list has no answer yet", func(t *testing.T, r *mailRig) {
+		r.hasList(topicOne, topicTwo)
+		r.host.disk.List = &nativeclient.SavedList{Topics: []string{topicOne, topicTwo}}
+		r.svc.with(func() {
+			l := *r.svc.list
+			l.Topics, l.TakenOff = []string{topicOne}, map[string][]string{closedProject: {topicTwo}}
+			r.svc.list = &l
+		})
+		r.svc.treats(func(q mailRequest, _ int) *mailTreatment {
+			return &mailTreatment{loseAnswer: q.Verb == native.SessionCallVerbList}
+		})
+		r.start()
+		after(5 * time.Second)
+		if lists, beats := len(r.svc.sent(native.SessionCallVerbList)), len(r.svc.sent(native.HeartbeatVerb)); lists == 0 || beats == 0 {
+			t.Fatalf("%d lists and %d heartbeats have gone, want both", lists, beats)
+		}
+		if _, news := r.host.stored(); len(news) != 0 {
+			t.Fatalf("the host has stored %+v before the first list", news)
+		}
+		r.svc.treats(nil)
+		r.svc.stores("after the first list")
+		after(time.Minute)
+		r.host.got("after the first list")
+		if disk, _ := r.host.stored(); disk.List == nil || disk.List.At.ListSeq == 0 || !slices.Equal(disk.List.Topics, []string{topicOne}) {
+			t.Errorf("the host keeps the list %+v, want the service's with its place and only the first topic", disk.List)
+		}
+	})
+}
+
+func TestSessionMail_FO12_AFailingSaveOfARemovalHoldsTheListAndIsHeardOf(t *testing.T) {
+	t.Parallel()
+	playsMail(t, "for three minutes, while the list is lost", func(t *testing.T, r *mailRig) {
+		r.hasList(topicOne, topicTwo)
+		r.start()
+		after(2 * time.Second)
+		until := time.Now().Add(3 * time.Minute)
+		r.host.mu.Lock()
+		r.host.saves = func(int) (time.Duration, error) {
+			if time.Now().Before(until) {
+				return 0, errors.New("the disk is full")
+			}
+			return 0, nil
+		}
+		r.host.mu.Unlock()
+		r.svc.with(func() {
+			r.svc.lists++
+			l := *r.svc.list
+			l.ListSeq, l.Write = r.svc.lists, fmt.Sprintf("%032x", r.svc.lists)
+			l.Topics, l.TakenOff = []string{topicOne}, map[string][]string{"private_project": {topicTwo}}
+			r.svc.list, r.svc.lastWrite = &l, l.Write
+		})
+		r.wishes(topicThree, false)
+		after(time.Second)
+		r.svc.with(func() { r.svc.list, r.svc.lastWrite, r.svc.liveDead = nil, "", true })
+		r.wishes(topicThree, true)
+		after(time.Second)
+		lost := time.Now()
+		r.svc.stores("waits")
+		after(until.Sub(time.Now()) - time.Second)
+		if still := r.host.hears(nativeclient.WordMailStill); len(still) != 1 || still[0].Since.After(lost) || still[0].At.Before(still[0].Since.Add(2*time.Minute)) || still[0].At.After(lost.Add(2*time.Minute+5*time.Second)) {
+			t.Fatalf("while the save fails the host hears %+v, want once, after two minutes, that the mail stands still since %s", still, lost)
+		}
+		r.host.got()
+		after(6 * time.Second)
+		r.host.got("waits")
+		all := r.svc.sent(native.SessionCallVerbList)
+		at := slices.IndexFunc(all, func(q mailRequest) bool { return q.list.Whole })
+		if at < 0 || slices.Contains(all[at].list.Add, topicTwo) || all[at].At.Before(until) || all[at].At.After(until.Add(5*time.Second)) {
+			t.Fatalf("of the lists %+v none is whole, without the second topic and within 5 seconds of the save", all)
+		}
+		if still := r.host.hears(nativeclient.WordMailStill); len(still) != 1 {
+			t.Fatalf("in the end the host has heard %+v, want one word", still)
 		}
 	})
 }

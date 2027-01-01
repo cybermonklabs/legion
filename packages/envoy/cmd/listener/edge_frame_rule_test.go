@@ -238,9 +238,7 @@ func relayTopics(t *testing.T, sub *natsgo.Subscription) []string {
 
 func requireWithheld(t *testing.T, rig *scopeRig, want int64) {
 	t.Helper()
-	if got := rig.withheld(t, "project_not_held"); got != want {
-		t.Fatalf(`envoy_edge_github_withheld_total{reason="project_not_held"} = %d, want %d`, got, want)
-	}
+	rig.awaitWithheld(t, "project_not_held", want, "the frames of another project")
 }
 
 //nolint:paralleltest // it holds quiet windows: no further frame reaches the socket within 1 s (noScopeFrame), and the relay's own publishes are read until 200 ms pass with none (relayTopics).
@@ -325,6 +323,29 @@ func TestAnEdgeRelaysOnlyItsTokensProjects(t *testing.T) {
 		requireWithheld(t, rig, 5)
 		if published := relayTopics(t, relay); !slices.Equal(published, []string{own}) {
 			t.Fatalf("the relay published frames of %v on the relay subject, want only the message to the session on %s", published, own)
+		}
+	})
+
+	t.Run("a direct message of no project whose text is left out", func(t *testing.T) {
+		rig := newScopeRig(t)
+		client, _ := registerScopeSession(t, rig, payloadSession)
+		own := contracts.LegacyAgentSubject(payloadSession)
+		for name, frame := range map[string]string{
+			"a message": "a person's message in the session's own conversation",
+			"a post":    "a direct post: " + firstDirectPost,
+		} {
+			small := fixedIDs(formsEnvelope(t, dispatchFrame(t, frame+textLeftOut)), "edge-scope-"+id.New())
+			if _, err := rig.harness.client.JS().Publish(own, marshalListenerEnvelope(t, small)); err != nil {
+				t.Fatalf("store %s: %v", name, err)
+			}
+			after := storeScopeEvent(t, rig, own, "")
+			frames := takeScopeFrames(t, client, 1, testwait.UntilGiveUp(t))
+			if frames[0].item.EventID != small.EventID {
+				t.Fatalf("%s: the socket's next frame is %s, want %s: the small copy, stored before %s, never reached it", name, frames[0].item.EventID, small.EventID, after.EventID)
+			}
+			if frames = takeScopeFrames(t, client, 1, testwait.UntilGiveUp(t)); frames[0].item.EventID != after.EventID {
+				t.Fatalf("%s: the frame after the small copy is %s, want %s", name, frames[0].item.EventID, after.EventID)
+			}
 		}
 	})
 
@@ -615,12 +636,8 @@ func TestAnEdgeSessionExplicitlyFollowingCIReceivesCopiesAndMarkersOfItsReposito
 			t.Fatalf("edge delivered %s (%s), want %s (%s)", got.EventID, got.Topic, want.EventID, want.Topic)
 		}
 	}
-	if got := rig.withheld(t, "not_in_project"); got != 3 {
-		t.Errorf("withheld on repository scope = %d, want the other repository's copy and receipt, and the unnamed receipt", got)
-	}
-	if got := rig.withheld(t, withheldAmbiguousKey); got != 1 {
-		t.Errorf("withheld on ambiguous repository key = %d, want one", got)
-	}
+	rig.awaitWithheld(t, "not_in_project", 3, "the other repository's copy and receipt, and the unnamed receipt")
+	rig.awaitWithheld(t, withheldAmbiguousKey, 1, "the copy with an ambiguous repository key")
 }
 
 func TestARelaySocketWithNoFreshAnswerHoldsAGitHubEventForItsSession(t *testing.T) {

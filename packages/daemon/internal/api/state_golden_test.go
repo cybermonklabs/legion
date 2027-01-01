@@ -33,19 +33,16 @@ import (
 
 var updateGolden = flag.Bool("update", false, "rewrite the golden fixtures this package pins")
 
-const (
-	settingsFixtureFile = apifixture.SettingsFile
-	minimalSettingsFile = apifixture.MinimalSettingsFile
-)
+const minimalSettingsFile = apifixture.MinimalSettingsFile
 
 func settingsFixtureConfig(t *testing.T) config.Config {
 	t.Helper()
-	return apifixture.LoadSettings(t, settingsFixtureFile)
+	return apifixture.LoadSettings(t, apifixture.SettingsFile)
 }
 
 func minimalSettingsConfig(t *testing.T) config.Config {
 	t.Helper()
-	return apifixture.LoadSettings(t, minimalSettingsFile)
+	return apifixture.LoadSettings(t, apifixture.MinimalSettingsFile)
 }
 
 func populatedState(t *testing.T) State {
@@ -298,7 +295,10 @@ func golden(t *testing.T, name string, value any) {
 
 func stateGolden(t *testing.T, name string, value any) {
 	t.Helper()
-	testgolden.Check(t, apifixture.Path(name), value, *updateGolden, apifixture.StateFixturesRewrite)
+	path := apifixture.Path(name)
+	encoded := testgolden.Encode(t, path, value)
+	testgolden.Capture(t, "daemon-api/"+name, encoded)
+	testgolden.CheckText(t, path, encoded, *updateGolden, apifixture.StateFixturesRewrite)
 }
 
 func TestRegisterResponseGolden(t *testing.T) {
@@ -585,7 +585,6 @@ func TestTask310RouteGoldens(t *testing.T) {
 		State:             string(ClaimFailedToStart),
 		PhaseNotRestarted: "legion-legion-legion-209-tester stays failed, and the start of its phase testing waits for an admission slot of LEGION-209, which holds none; `read_state` (`legion claims list`) shows its state",
 	})
-	golden(t, "gate-register.json", GateRegisterResponse{})
 	golden(t, "phase-backward.json", PhaseBackwardResponse{})
 	golden(t, "signoff.json", SignOffResponse{})
 	golden(t, "root-close.json", EmptyResponse{})

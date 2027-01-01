@@ -1,14 +1,7 @@
 import { JSON_SEQUENCE_MAX } from "./envoy-native-frames";
 import { oneForm, RecordReader, requestId } from "./envoy-native-record-reader";
 import { isNativeSessionId } from "./envoy-native-subjects";
-import {
-  compareBytes,
-  isRandomId,
-  number,
-  objectText,
-  quoted,
-  textBytes,
-} from "./envoy-native-text";
+import { compareUtf8, isRandomId, number, objectText, quoted } from "./envoy-native-text";
 
 export const SESSION_CALL_REFUSALS = [
   "unavailable",
@@ -17,13 +10,16 @@ export const SESSION_CALL_REFUSALS = [
   "no_list",
   "list_too_large",
 ] as const;
+/** The most mailboxes that a session reads at once: its own and those of 64 replaced sessions. */
+export const SESSION_MAX_MAILBOXES = 65;
 /** The most bytes of a `mailbox_id` or a `log_id`, which is a text without a meaning for its reader. */
 export const SESSION_STORE_ID_MAX_BYTES = 97;
 export const SESSION_STORE_ID_PATTERN = new RegExp(
   `^[A-Za-z0-9._-]{1,${SESSION_STORE_ID_MAX_BYTES}}$`
 );
-/** A refusal's code and a copy's kind, also those of a later release. */
-export const SESSION_WORD_PATTERN = /^[a-z0-9_-]{1,64}$/;
+export const SESSION_WORD_MAX_BYTES = 64;
+/** A refusal's code, a copy's kind and a gap's reason, also those of a later release. */
+export const SESSION_WORD_PATTERN = new RegExp(`^[a-z0-9_-]{1,${SESSION_WORD_MAX_BYTES}}$`);
 
 /**
  * Why a call has no result. `unavailable` has `retry_after_ms`, and `gaps_full` only where the record has
@@ -69,7 +65,7 @@ export interface SessionMailPageGap {
 }
 
 const STORE_ID = `1 to ${SESSION_STORE_ID_MAX_BYTES} letters, digits, dots, hyphens and underscores`;
-const WORD = "one lowercase word of at most 64 bytes";
+const WORD = `one lowercase word of at most ${SESSION_WORD_MAX_BYTES} bytes`;
 
 export const list = (texts: readonly string[]): string => `[${texts.join(",")}]`;
 
@@ -84,9 +80,8 @@ export function present<T>(
 }
 
 export function mapText<T>(map: ReadonlyMap<string, T>, text: (value: T) => string): string {
-  const names = [...map].map(([name, value]) => ({ name, value, bytes: textBytes(name) }));
-  names.sort((a, b) => compareBytes(a.bytes, b.bytes));
-  return objectText(names.map(({ name, value }) => [name, text(value)]));
+  const entries = [...map].sort(([a], [b]) => compareUtf8(a, b));
+  return objectText(entries.map(([name, value]) => [name, text(value)]));
 }
 
 export function count(reader: RecordReader, key: string, least = 1): bigint {
@@ -105,7 +100,7 @@ export function isWord(value: unknown): value is string {
   return typeof value === "string" && SESSION_WORD_PATTERN.test(value);
 }
 
-export function storeId(reader: RecordReader, key: "mailbox_id" | "log_id" | "list_id"): string {
+export function storeId(reader: RecordReader, key: string): string {
   return reader.matching(key, (value) => SESSION_STORE_ID_PATTERN.test(value), STORE_ID);
 }
 

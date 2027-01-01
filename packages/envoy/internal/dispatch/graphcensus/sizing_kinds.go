@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -81,8 +82,8 @@ const movedParents = "block_parent_moved"
 //   - a delivery to a comment's mention, one delivered_to (outbox.deliveredGraph), and the same
 //     one tuple for each session or role the bus reached with a comment event
 //     (outbox.deliveredGraph) and for each fallback copy an older build's outbox published;
-//   - a version's blocks as refs.IndexBlocks states them: a block it inserts afresh, its node, its
-//     three base attributes (its project being its document's), its in_document and its part_of;
+//   - a version's blocks as refs.PlanBlocks states them: a block it inserts afresh, its node, its
+//     state (its document states its visibility and its project), its in_document and its part_of;
 //     a block it restores, its state and its in_document, with at most the retraction and the
 //     assertion of a parent the restore moved; a block it drops, its state gone; a block whose
 //     parent moved, the retraction of the old parent and the assertion of the new; and a block
@@ -120,9 +121,10 @@ const movedParents = "block_parent_moved"
 //     #b-r-constraint-risk), every one of them assumed.
 //
 // Every node of an issue, a document, an ask, a message, a comment and a block states its project
-// or its parties beside its visibility and state, written by the create that makes it: each of
-// those kinds' terms counts that tuple, and none has a second term for its node, which its own
-// term counts already.
+// or its parties beside its visibility and state, written by the create that makes it, but for a
+// block, which leaves out the project and the visibility that its document states: each of those
+// kinds' terms counts that tuple, and none has a second term for its node, which its own term counts
+// already. The parties of a block of a session's document are in no term.
 func storeKinds() []StoreKind {
 	return []StoreKind{{
 		Name: "comment", MovedBy: movedHere, Nodes: 1, Tuples: 3,
@@ -153,11 +155,15 @@ func storeKinds() []StoreKind {
 		Name: "bus_delivery", MovedBy: movedHere, Tuples: 1,
 		Driver: "events.published_destinations of the comment events written in the window, each a session's or a role's" +
 			" topic as the outbox reads one: a delivered_to for each destination the bus reached",
-		count: `(select count(*) from events e cross join lateral unnest(e.published_destinations) reached (topic)
+		count: `(select count(*) from events e cross join lateral (
+			select distinct coalesce('` + graphstore.KindSession + `/' || ` + subjectnames.AgentSessionSQL("reached.topic") + `,
+			                         '` + graphstore.KindRole + `/' || ` + subjectnames.RoleClaimSQL("reached.topic") + `)
+			from unnest(e.published_destinations) reached (topic)
+			where ` + reachesANode("reached.topic") + `
+			) destinations
 			where e.type like 'comment.%' and e.created_at > ` + sizingWindow + `
 			  and jsonb_typeof(e.payload->'id') = 'string' and e.payload->>'id' <> ''
-			  and octet_length(e.payload->>'id') <= ` + addressBound + `
-			  and ` + reachesANode("reached.topic") + `)`,
+			  and octet_length(e.payload->>'id') <= ` + addressBound + `)`,
 	}, {
 		Name: "fallback_delivery", MovedBy: movedHere, Tuples: 1,
 		Driver: "comment_fallback_copies.settled_at of the copies an older build's outbox published in the window, each to a session's" +
@@ -165,9 +171,9 @@ func storeKinds() []StoreKind {
 		count: `(select count(*) from comment_fallback_copies f
 			where f.published and f.settled_at > ` + sizingWindow + ` and ` + reachesANode("f.destination") + `)`,
 	}, {
-		Name: "block", MovedBy: movedHere, Nodes: 1, Tuples: 5,
-		Driver: "document_block_history of the versions written in the window, a block's first row: its node, its visibility," +
-			" state and project, its in_document and its part_of",
+		Name: "block", MovedBy: movedHere, Nodes: 1, Tuples: 3,
+		Driver: "document_block_history of the versions written in the window, a block's first row: its node, its state," +
+			" its in_document and its part_of, without the parties that a block of a session's document also states",
 		count: `(select count(*) from sized_texts where written and earlier is null)`,
 	}, {
 		Name: "block_restored", MovedBy: movedHere, Tuples: 4,
@@ -398,10 +404,10 @@ func storeKinds() []StoreKind {
 		Driver: "ask.edited events in the window: at most the ask's question and options values",
 		count:  `(select count(*) from sized_ask_events where type = 'ask.edited')`,
 	}, {
-		Name: "answer", MovedBy: movedWithAsks, Tuples: 6,
+		Name: "answer", MovedBy: movedWithAsks, Tuples: 7,
 		Driver: "ask.answered events in the window: the answer text, the options it selects, its author, as answered_by" +
-			" and as the decided_by that makes the answered ask a person's decision, and its time, and the ask's" +
-			" answer_state",
+			" and as the decided_by that makes the answered ask a person's decision, and its time, the ask's" +
+			" answer_state, and at most the answer_act that says who acted for the author or the retraction that ends one",
 		count: `(select count(*) from sized_ask_events where type = 'ask.answered')`,
 	}, {
 		Name: "ask_resolved", MovedBy: movedWithAsks, Tuples: 3,
@@ -443,7 +449,7 @@ func storeKinds() []StoreKind {
 		count: `(select count(*) from sized_texts t
 			where not t.written
 			  and exists (select 1 from asks k where k.block_artifact_id = t.artifact_id and k.block_id = t.block_id
-			              and k.state = 'answered'))`,
+			              and ` + askrows.RowAnsweredOf("k") + `))`,
 	}, {
 		Name: "block_move", MovedBy: movedWithAsks, Tuples: 1, Assumed: 1 * sizingWindowDays,
 		Driver: "assumed at one a day, since the one writer of a moved_to out of a block is the decisions step's" +
@@ -512,7 +518,7 @@ func storeKinds() []StoreKind {
 			" retirement by artifact_removed",
 	}, {
 		// Counted off api's newFinding and writeReasoningNodes, a finding written with its lens
-		// (invokeLens) or on its own (addLensFinding): the visibility, state and project, the part_of
+		// (invokeLens) or on its own (addLensFindingFrom): the visibility, state and project, the part_of
 		// and the text value, and graphstore.AuthorFacts' authored_by and aliases, which a finding
 		// written with its lens shares with that write.
 		Name: "lens_finding", MovedBy: movedWithLenses, Nodes: 1, Tuples: 8, Assumed: 10 * sizingWindowDays,
@@ -530,7 +536,7 @@ func storeKinds() []StoreKind {
 			" words, its constrained_by, and its source's constraint node with that node's visibility, state, source" +
 			" and reference",
 	}, {
-		// Counted off api's writeConstraint and writeReasoningNodes: the visibility, state and project,
+		// Counted off api's writeConstraintFrom and writeReasoningNodes: the visibility, state and project,
 		// the part_of its issue, one value of each field the body names (constraintAttributes), and
 		// graphstore.AuthorFacts' authored_by and aliases; and the constrained_by the requirement's
 		// pointer write appends (POST .../nodes/{id}/pointers).
@@ -540,7 +546,7 @@ func storeKinds() []StoreKind {
 			" reference or a measurement, its value and where it was taken, its authored_by, at most two aliases of" +
 			" its author, and the constrained_by of the requirement it forced",
 	}, {
-		// Counted off api's writeRisk and writeReasoningNodes, which the pre-mortem conversion
+		// Counted off api's writeRiskFrom and writeReasoningNodes, which the pre-mortem conversion
 		// (api.ConvertPremortem) writes its risks through too: the visibility, state and project, the
 		// part_of its lens, the heading, early_warning and prevention values the route requires, and
 		// graphstore.AuthorFacts' authored_by and aliases, with one prevented_by.
