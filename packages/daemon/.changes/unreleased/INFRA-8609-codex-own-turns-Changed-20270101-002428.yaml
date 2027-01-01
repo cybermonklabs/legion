@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  When a job of Codex ends after its turn, the agent gets a turn with the result only if the model does not have it yet.
+  After a person's stop, no turn starts when a job ends. The result stands before the person's next message.
+  A command or a subagent that a subagent left running is a job of the agent, so the agent gets its result.
+time: 2027-01-01T00:24:29Z
+custom:
+    Issue: INFRA-8609
