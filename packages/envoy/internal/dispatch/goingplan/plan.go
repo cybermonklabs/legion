@@ -60,7 +60,9 @@ type Observation struct {
 // key of the issue a done row filed, Reason says in words why a row failed or was skipped,
 // Unchanged says a done row's write found its change already made and changed nothing, and Retry
 // says a failed row's refusal may pass when the person asks for the change again; only a read of
-// the plan fills them, from what the rows' landings recorded. A row that Carry carried from the
+// the plan fills them, from what the rows' landings recorded. Delivery is the state of the latest
+// delivery attempt of the message a done row sent (pending, sent, queued or failed), read from the
+// message's deliveries on each read of the plan. A row that Carry carried from the
 // plan of the run its run continues says what became of it there: OutcomeUnknown that its call was
 // sent there with no outcome kept, so the change may have been made, and ChangedSinceApproval that
 // its item no longer holds what its person approved there.
@@ -75,6 +77,7 @@ type Row struct {
 	Reason               string                `json:"reason,omitempty"`
 	Unchanged            bool                  `json:"unchanged,omitempty"`
 	Retry                bool                  `json:"retry,omitempty"`
+	Delivery             string                `json:"delivery_state,omitempty" enum:"pending,sent,queued,failed"`
 	OutcomeUnknown       bool                  `json:"outcome_unknown,omitempty"`
 	ChangedSinceApproval bool                  `json:"changed_since_approval,omitempty"`
 	Review               *RowReview            `json:"review,omitempty"`

@@ -65,7 +65,7 @@ function blockerKeys(words: string): string | undefined {
 }
 
 function labelWords(words: string): string | undefined {
-  const labels = listOf(words);
+  const labels = labelsOf(words);
   if (labels.length > MAX_ISSUE_LABELS) return `A row takes at most ${MAX_ISSUE_LABELS} labels.`;
   return labels.some((label) => label.length > ISSUE_LABEL_MAX)
     ? `A label has at most ${ISSUE_LABEL_MAX} characters.`
@@ -178,12 +178,28 @@ export function valuesOf(value: unknown): Values {
     : {};
 }
 
-export function listOf(words: string): readonly string[] {
+function itemsOf(words: string, between: RegExp): readonly string[] {
   const items = words
-    .split(/[,\n]/u)
+    .split(between)
     .map((item) => item.trim())
     .filter((item) => item !== "");
   return [...new Set(items)];
+}
+
+export function listOf(words: string): readonly string[] {
+  return itemsOf(words, /[,\n]/u);
+}
+
+export function labelsOf(words: string): readonly string[] {
+  return itemsOf(words, /\n/u);
+}
+
+export function labelWordsOf(labels: readonly string[]): string {
+  return labels.join("\n");
+}
+
+function listedOf(kind: EditorKind, words: string): readonly string[] {
+  return kind === "labels" ? labelsOf(words) : listOf(words);
 }
 
 function strings(value: unknown): readonly string[] | undefined {
@@ -237,7 +253,7 @@ function cleared(row: PlanRow, field: string): { readonly value: unknown } | und
 function parse(row: PlanRow, field: string, shape: Shape, words: string): Parsed {
   const trimmed = words.trim();
   const listed = shape.kind === "list" || shape.kind === "labels";
-  if (trimmed === "" || (listed && listOf(trimmed).length === 0)) {
+  if (trimmed === "" || (listed && listedOf(shape.kind, trimmed).length === 0)) {
     const empty = cleared(row, field);
     if (empty !== undefined) return empty;
     const needs = field === "title" && row.class === "create_plain" ? NEW_ISSUE_NEEDS : undefined;
@@ -256,7 +272,7 @@ function parse(row: PlanRow, field: string, shape: Shape, words: string): Parsed
         : { refusal: EMPTY_WORDS.priority ?? "" };
     case "labels":
     case "list":
-      return { value: listOf(trimmed) };
+      return { value: listedOf(shape.kind, trimmed) };
     default:
       return { value: trimmed };
   }
@@ -296,7 +312,8 @@ function opened(row: PlanRow): readonly Opened[] {
       return components === undefined ? [] : [{ components, field, shape, shown: "" }];
     }
     if (bound(value)) return [];
-    const shown = wordsOf(value);
+    const labels = shape.kind === "labels" ? strings(value) : undefined;
+    const shown = labels === undefined ? wordsOf(value) : labelWordsOf(labels);
     return shown === undefined ? [] : [{ field, shape, shown }];
   });
 }

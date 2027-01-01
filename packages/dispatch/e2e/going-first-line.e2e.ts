@@ -5,7 +5,7 @@ import { deciderRequests, setDecisions } from "./fake-decider-helpers";
 import { modelRequests } from "./fake-model-helpers";
 import { bar, box, needsStandIns, openBar } from "./going-plan-helpers";
 import { searchable } from "./search";
-import { expect, type Page, test } from "./test";
+import { expect, type Locator, type Page, test } from "./test";
 
 const LINES = "/api/v2/going-lines";
 
@@ -161,6 +161,53 @@ test("the hits show while the server names the line, and the line follows when i
       "search-option-ask"
     );
   }
+});
+
+function panel(page: Page): Locator {
+  return page.getByTestId("going-side-panel");
+}
+
+async function enterBeforeTheLine(page: Page, words: string): Promise<void> {
+  await openBar(page);
+  await box(page).fill(words);
+  await expect(lead(page), `the row on top for “${words}” before the server names it`).toHaveId(
+    "search-option-ask"
+  );
+  await expect(
+    lead(page).locator("[data-line-deciding]"),
+    "the dot on Ask while the line is not named"
+  ).toHaveCount(1);
+  await page.keyboard.press("Enter");
+  await expect(bar(page), "the bar after Enter on Ask").toBeHidden();
+}
+
+test("words entered before the server names the line go as an Ask that the run settles: a change ends in a plan, and a question in an answer", async ({
+  page,
+}) => {
+  needsStandIns();
+  await createProject({ key: "CORE", name: "Core" });
+  const hull = await createIssue({ project: "CORE", title: "Hull plating survey" });
+  const capability = (await (await page.request.get("/api/v1/going/capability")).json()) as {
+    readonly can_answer?: boolean;
+  };
+  test.skip(capability.can_answer !== true, "the Ask row needs a server that answers questions");
+  await page.goto("/projects/CORE/issues");
+  await expect(page.getByRole("link", { name: /Hull plating survey/u })).toBeVisible();
+  await page.route(`**${LINES}`, () => undefined);
+
+  await setDecisions({ picks: {}, yes: ["op:priority"] });
+  await enterBeforeTheLine(page, `set ${hull.key} to P1`);
+  await expect(
+    panel(page).getByRole("region", { name: "Plan" }),
+    "the plan of the change, which the run read itself"
+  ).toBeVisible();
+  await panel(page).getByRole("button", { name: "Close the panel" }).click();
+
+  await setDecisions({ picks: {}, yes: ["asks"] });
+  await enterBeforeTheLine(page, "who owns the hull survey");
+  const run = panel(page).getByTestId("plan-run");
+  await expect(run.locator("[data-plan-answer]"), "the answer to the question").toBeVisible();
+  await expect(run.getByRole("region", { name: "Plan" }), "no plan for a question").toHaveCount(0);
 });
 
 const PAUSE_AND_LINE_MS = 1_500;

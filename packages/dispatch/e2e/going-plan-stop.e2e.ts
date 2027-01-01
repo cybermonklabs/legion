@@ -113,6 +113,10 @@ test("Continue after a stop whose calls failed sends that stop again first, then
   const carryOn = card.locator("[data-plan-end]").getByRole("button", { name: "Continue" });
 
   await box(page).fill(`set ${mooring} to P1`);
+  await expect(
+    bar(page).getByRole("option").first(),
+    "the Do row, once the server names the line"
+  ).toHaveId("search-option-do");
   await page.keyboard.press("Enter");
   await stop.click();
   await expect(

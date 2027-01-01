@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
 
@@ -145,7 +146,7 @@ func TestTheDocumentTheWordsNameIsFoundAmongTheDocumentsOfTheirIssue(t *testing.
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			source := hearing(documented(tc.entries...), "")
-			outcome, got := plannedListed(t, source, Request{Words: specWords, Issue: tc.page, Project: "DEMO"})
+			outcome, got := plannedListed(t, source, Request{Words: specWords, Page: going.Page{Issue: tc.page, Project: "DEMO"}})
 			if want := []string{specAtEnd}; !slices.Equal(got, want) {
 				t.Fatalf("plan = %s, want %s", got, want)
 			}
@@ -163,7 +164,7 @@ func TestADocumentTheWordsDoNotSettleIsAskedForByTheDocumentsOfItsIssue(t *testi
 	t.Parallel()
 	source := hearing(documented(specEntry, planEntry), "")
 	words := "add this sentence at the end of the document: “" + columnSentence + "”"
-	_, got := plannedListed(t, source, Request{Words: words, Issue: "DEMO-7", Project: "DEMO"})
+	_, got := plannedListed(t, source, Request{Words: words, Page: going.Page{Issue: "DEMO-7", Project: "DEMO"}})
 	if want := []string{"Which document of DEMO-7: the spec or the plan?"}; !slices.Equal(got, want) {
 		t.Fatalf("plan = %s, want %s", got, want)
 	}
@@ -178,7 +179,7 @@ func TestADocumentTheWordsDoNotSettleIsAskedForByTheDocumentsOfItsIssue(t *testi
 	}
 
 	answered := hearing(documented(specEntry, planEntry), "")
-	request := Request{Words: "the spec", Issue: "DEMO-7", Project: "DEMO",
+	request := Request{Words: "the spec", Page: going.Page{Issue: "DEMO-7", Project: "DEMO"},
 		Earlier: []Turn{{Words: words, Reply: "Which document of DEMO-7: the spec or the plan?"}}}
 	if _, got := plannedListed(t, answered, request); !slices.Equal(got, []string{specAtEnd}) {
 		t.Fatalf("after the answer, plan = %s, want %s", got, specAtEnd)
@@ -188,7 +189,7 @@ func TestADocumentTheWordsDoNotSettleIsAskedForByTheDocumentsOfItsIssue(t *testi
 func TestAnIssueWithNoDocumentIsSaidSo(t *testing.T) {
 	t.Parallel()
 	source := hearing(documented(), "")
-	_, got := plannedListed(t, source, Request{Words: specWords, Issue: "DEMO-7", Project: "DEMO"})
+	_, got := plannedListed(t, source, Request{Words: specWords, Page: going.Page{Issue: "DEMO-7", Project: "DEMO"}})
 	if want := []string{"I found no document of DEMO-7. Which document do you mean?"}; !slices.Equal(got, want) {
 		t.Fatalf("plan = %s, want %s", got, want)
 	}
@@ -205,7 +206,7 @@ func TestACommentAndAnAskAreFoundAmongThoseOfTheirIssue(t *testing.T) {
 		reads:   map[string]string{"/api/v2/issues/DEMO-1/comments": comments},
 		notes:   &[]string{},
 	}, `{"body":"Ship it on Monday"}`)
-	_, got := plannedListed(t, source, Request{Words: "change the comment that says ship it to ship it on Monday", Issue: "DEMO-1", Project: "DEMO"})
+	_, got := plannedListed(t, source, Request{Words: "change the comment that says ship it to ship it on Monday", Page: going.Page{Issue: "DEMO-1", Project: "DEMO"}})
 	if want := []string{`PUT comments/c-2/body {"body":"Ship it on Monday"}`}; !slices.Equal(got, want) {
 		t.Fatalf("plan = %s, want %s", got, want)
 	}
@@ -218,7 +219,7 @@ func TestACommentAndAnAskAreFoundAmongThoseOfTheirIssue(t *testing.T) {
 		reads:   map[string]string{"/api/v2/issues/DEMO-1/asks": asks},
 		notes:   &[]string{},
 	}, "")
-	if _, got := plannedListed(t, resolve, Request{Words: "resolve the ask about the login provider on DEMO-1", Project: "DEMO"}); !slices.Equal(got, []string{`PUT asks/q-2/state {"state":"resolved"}`}) {
+	if _, got := plannedListed(t, resolve, Request{Words: "resolve the ask about the login provider on DEMO-1", Page: going.Page{Project: "DEMO"}}); !slices.Equal(got, []string{`PUT asks/q-2/state {"state":"resolved"}`}) {
 		t.Fatalf("plan = %s, want the ask the judgment chose", got)
 	}
 	unsure := hearing(scripted{
@@ -228,7 +229,7 @@ func TestACommentAndAnAskAreFoundAmongThoseOfTheirIssue(t *testing.T) {
 		reads:   map[string]string{"/api/v2/issues/DEMO-1/asks": asks},
 		notes:   &[]string{},
 	}, "")
-	if _, got := plannedListed(t, unsure, Request{Words: "resolve the ask on DEMO-1", Project: "DEMO"}); !slices.Equal(got, []string{"Which ask of DEMO-1: “Ship on Tuesday?” or “Which login provider?”"}) {
+	if _, got := plannedListed(t, unsure, Request{Words: "resolve the ask on DEMO-1", Page: going.Page{Project: "DEMO"}}); !slices.Equal(got, []string{"Which ask of DEMO-1: “Ship on Tuesday?” or “Which login provider?”"}) {
 		t.Fatalf("plan = %s, want a question that names the two asks", got)
 	}
 }
@@ -264,7 +265,7 @@ func TestAnAgentSessionTheWordsNameIsFoundAmongTheSessionsThoughItsPathHasNoList
 		"make the agent that writes docs follow the ask about the login provider on DEMO-1": "PUT asks/q-2/followers/s-8",
 	} {
 		source := following(map[string]string{"route": follow, "path:id": "q-2", "path:session_id": "s-8"})
-		outcome, err := PlanChosen(t.Context(), source, Request{Words: words, Project: "DEMO"}, catalogue)
+		outcome, err := PlanChosen(t.Context(), source, Request{Words: words, Page: going.Page{Project: "DEMO"}}, catalogue)
 		if err != nil || outcome.Proposal == nil {
 			t.Fatalf("%q: plan = %+v (%v), want the follow", words, outcome, err)
 		}
@@ -288,7 +289,7 @@ func TestAnAgentSessionTheWordsNameIsFoundAmongTheSessionsThoughItsPathHasNoList
 		}
 	}
 	unsure := following(map[string]string{"route": follow, "path:id": "q-2"})
-	outcome, err := PlanChosen(t.Context(), unsure, Request{Words: "make an agent follow the ask about the login provider on DEMO-1", Project: "DEMO"}, catalogue)
+	outcome, err := PlanChosen(t.Context(), unsure, Request{Words: "make an agent follow the ask about the login provider on DEMO-1", Page: going.Page{Project: "DEMO"}}, catalogue)
 	if want := "Which agent session: “Login worker” or “Docs writer”?"; err != nil || outcome.Question != want {
 		t.Errorf("plan = %+v (%v), want the question %q", outcome, err, want)
 	}

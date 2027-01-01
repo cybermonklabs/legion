@@ -3,7 +3,6 @@ import { isIdPrefix } from "@legion/contracts/dispatch-text-rules";
 import { PROJECT_KEY_PATTERN } from "@legion/contracts/dispatch-tools-constants";
 import { partialMatchKey, type QueryClient } from "@tanstack/react-query";
 
-import { RUN_READS } from "../features/going/plan-card/run-reads";
 import { askProject } from "../features/inbox/list-row";
 import { routeItem } from "../features/refs/block-reference";
 import { knownSessionQuery } from "../features/refs/known-sessions";
@@ -1381,14 +1380,11 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
   if (event.type === "project.access_changed") {
     const project = payloadString(event, "project") ?? event.project;
     return project === undefined
-      ? [{ queryKey: [RUN_READS] }]
-      : [
-          { queryKey: [RUN_READS] },
-          { exact: true, queryKey: projectAccessQuery(project).queryKey },
-        ];
+      ? []
+      : [{ exact: true, queryKey: projectAccessQuery(project).queryKey }];
   }
   if (event.type === "access_group.changed") {
-    return [{ queryKey: [RUN_READS] }];
+    return [];
   }
   if (event.type === "github_repository.invalidated") {
     return [];
