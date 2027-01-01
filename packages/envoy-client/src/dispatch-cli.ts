@@ -405,7 +405,10 @@ export async function runDispatchCli(
   }
   if (parsed.kind === "retired") {
     const session = callSession(ledgerHost() === undefined, ledgerHost(), env);
-    const id = "problem" in session ? undefined : session.sessionId;
+    if ("problem" in session) {
+      return refuse(retiredCommandRefusal(parsed.command, undefined, session.problem), USAGE);
+    }
+    const id = session.sessionId;
     const named = id === undefined || goTrimSpace(id) === "" ? undefined : id;
     return refuse(retiredCommandRefusal(parsed.command, named), USAGE);
   }

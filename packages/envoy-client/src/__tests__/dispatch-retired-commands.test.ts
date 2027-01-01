@@ -156,6 +156,72 @@ describe("a command that went", () => {
     }
   });
 
+  const beforeCall = (output: string): string =>
+    output.slice(0, output.indexOf("With your own values"));
+  const TOKEN =
+    /with a token .* first set (\w+) to the id of your session and run `dispatch (\S+)` again/;
+  const REFUSED_TOO =
+    /`dispatch api` is refused here too: (.+) Set that right first, and run `dispatch (\S+)` again/;
+
+  test.each(names)(
+    "%s with no host and no session tells a token's write to name one, and its command then does",
+    async (name) => {
+      const named = (await dispatch([name], { DISPATCH_SESSION_ID: SESSION })).output;
+      const isWrite = callIn(named).body !== undefined;
+      const unnamed: Record<string, string>[] = [{}, { DISPATCH_SESSION_ID: "  " }];
+      for (const env of unnamed) {
+        const before = beforeCall((await dispatch([name], env)).output);
+        const [, variable, command] = TOKEN.exec(before) ?? [];
+        expect(before).not.toMatch(REFUSED_TOO);
+        expect<string | undefined>(command, before).toBe(isWrite ? name : undefined);
+        if (variable === undefined) continue;
+        expect((await dispatch([name], { ...env, [variable]: SESSION })).output).toBe(named);
+      }
+      expect(beforeCall(named)).not.toMatch(TOKEN);
+      expect(beforeCall(named)).not.toMatch(REFUSED_TOO);
+    }
+  );
+
+  test.each(names)(
+    "%s in a host that names no session says why its call is refused there too",
+    async (name) => {
+      const named = (await dispatch([name], AGENT)).output;
+      const hosts: { env: Record<string, string>; repair: Record<string, string> }[] = [
+        { env: { DISPATCH_HOST: "omp" }, repair: { DISPATCH_SESSION_ID: SESSION } },
+        {
+          env: { DISPATCH_HOST: "omp", DISPATCH_SESSION_ID: "  " },
+          repair: { DISPATCH_SESSION_ID: SESSION },
+        },
+        {
+          env: { DISPATCH_HOST: "omp", DISPATCH_SESSION_ID: "bad/id" },
+          repair: { DISPATCH_SESSION_ID: SESSION },
+        },
+        { env: { DISPATCH_HOST: "claude" }, repair: { CLAUDE_CODE_SESSION_ID: SESSION } },
+        { env: { DISPATCH_HOST: "claude" }, repair: { ENVOY_SESSION_ID: SESSION } },
+        { env: { DISPATCH_HOST: "codex" }, repair: { CODEX_THREAD_ID: SESSION } },
+        { env: { DISPATCH_HOST: "emacs" }, repair: AGENT },
+      ];
+      for (const { env, repair } of hosts) {
+        const { output } = await dispatch([name], env);
+        const before = beforeCall(output);
+        const [, problem, command] = REFUSED_TOO.exec(before) ?? [];
+        const call = await dispatch(
+          shellWords(output.slice(output.indexOf("dispatch api --"))).slice(1),
+          env
+        );
+        expect({ env, command, code: call.code, sent: call.sent }).toEqual({
+          env,
+          command: name,
+          code: 2,
+          sent: [],
+        });
+        expect(call.output).toContain(problem?.replace(/\.$/, "") ?? "no problem");
+        expect(before).not.toMatch(TOKEN);
+        expect((await dispatch([name], { ...env, ...repair })).output).toBe(named);
+      }
+    }
+  );
+
   test("no list of commands offers one, and no write route names one", async () => {
     const help = commandsHelp(hostlessTools);
     const unknown = (await dispatch(["no-such-command"], AGENT)).output;

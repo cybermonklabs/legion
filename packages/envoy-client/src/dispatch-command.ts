@@ -939,13 +939,28 @@ export function commandLine(tool: string, args: Record<string, unknown>): string
   return words.join(" ");
 }
 
+function sessionFirst(
+  command: RetiredCommand,
+  session: string | undefined,
+  problem: string | undefined
+): string {
+  const again = `run \`dispatch ${command.name}\` again`;
+  if (problem !== undefined) {
+    const sentence = problem.replace(/^dispatch: /, "").replace(/\.?$/, ".");
+    return `\`dispatch api\` is refused here too: ${sentence} Set that right first, and ${again}. `;
+  }
+  if (session !== undefined || command.method === undefined) return "";
+  return `If you call with a token and not with your own sign-in, first set DISPATCH_SESSION_ID to the id of your session and ${again}: the call then names that session. `;
+}
+
 export function retiredCommandRefusal(
   command: RetiredCommand,
-  session: string | undefined
+  session: string | undefined,
+  problem?: string
 ): string {
   const call = commandLine("dispatch_api", retiredCommandCall(command, session));
   const rule = command.rule === undefined ? "" : `${command.rule} `;
-  return `dispatch ${command.name} was not called: this command is gone. ${rule}With your own values in it, this call does the job: ${call}`;
+  return `dispatch ${command.name} was not called: this command is gone. ${rule}${sessionFirst(command, session, problem)}With your own values in it, this call does the job: ${call}`;
 }
 
 export function commandFlagTable(tool: string): readonly CommandFlagRow[] {
