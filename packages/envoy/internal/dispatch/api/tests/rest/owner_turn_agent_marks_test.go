@@ -232,7 +232,7 @@ func TestInboxAndAccessWritersThatWaitForABusyOwnerHoldNoConnection(t *testing.T
 			busy := turnIssue(t, process.handler, "TEST", "Busy", "alpha\n").Key
 			session := model.Actor{Kind: "session", ID: "ses_b1c2d3e4f5a6"}
 			testserver.SeedUnsubscribeEvent(t, process.store, core.IssueOwnerForTest(busy), "subscription.remove_requested", session,
-				map[string]any{"session_id": session.ID, "topics": []string{"dispatch.issue." + busy}}, time.Time{})
+				model.SubscriptionRemovedEventPayload{SessionID: session.ID, By: session, Topics: []string{"dispatch.issue." + busy}}, time.Time{})
 			return turnScene{
 				holds: turnComment(busy, "the comment that holds the issue"),
 				wait: turnRequests(turnWriters, func(i int) turnRequest {
@@ -247,7 +247,7 @@ func TestInboxAndAccessWritersThatWaitForABusyOwnerHoldNoConnection(t *testing.T
 			busy := turnIssue(t, process.handler, "TEST", "Busy", "alpha\n").Key
 			session := model.Actor{Kind: "session", ID: "ses_b1c2d3e4f5a6"}
 			request := testserver.SeedUnsubscribeEvent(t, process.store, core.IssueOwnerForTest(busy), "subscription.remove_requested", session,
-				map[string]any{"session_id": session.ID, "topics": []string{"dispatch.issue." + busy}}, time.Time{})
+				model.SubscriptionRemovedEventPayload{SessionID: session.ID, By: session, Topics: []string{"dispatch.issue." + busy}}, time.Time{})
 			path := "/api/v2/agents/" + session.ID + "/unsubscribe-requests/" + events.EnvelopeEventID(request.ID) + "/report"
 			return turnScene{
 				holds: turnComment(busy, "the comment that holds the issue"),

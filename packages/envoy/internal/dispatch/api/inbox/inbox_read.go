@@ -308,7 +308,7 @@ func (s *Server) markInboxReadUnder(
 // PUT /api/v1/me/threads/{id}/read takes steps 1, 2 and 4 for its one thread, step 1 exclusively
 // (lockThreadRead, replies.go). A PATCH of /api/v2/me/marks that names items and a PATCH of
 // /api/v2/me/marks/{kind}/{id} take steps 0 to 4 once for all the marks the request names
-// (writeMarksIn and lockMarkThreads, mark_writes.go): step 0 exclusively (core.MarksAlone), step 1
+// (writeMarksIn and lockMarkTargets, mark_writes.go): step 0 exclusively (core.MarksAlone), step 1
 // exclusively where the request moves a thread's read mark, and step 2 with the projects of the
 // issues and the asks it marks as well.
 //
@@ -655,8 +655,7 @@ func lockInboxReadOwners(
 }
 
 func lockInboxProjects(ctx context.Context, tx pgx.Tx, projects []string) error {
-	slices.Sort(projects)
-	projects = slices.Compact(projects)
+	projects = slices.Compact(slices.Sorted(slices.Values(projects)))
 	owners := make([]store.Owner, 0, len(projects))
 	for _, project := range projects {
 		owners = append(owners, store.ProjectOwner(project))
