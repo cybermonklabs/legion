@@ -1126,22 +1126,6 @@ type AgentStreamTurn = {
   };
 };
 
-function isBeingStopped({ stop }: AgentStreamTurn): boolean {
-  return stop !== undefined && stop.failure === undefined;
-}
-
-function abortFailure(error: unknown): string {
-  const reason = `Oh My Pi's abort failed: ${messageFor(error)}`;
-  let end = 0;
-  let chars = 0;
-  for (const char of reason) {
-    if (chars === AGENT_STREAM_LIMITS.stopReasonChars) break;
-    end += char.length;
-    chars += 1;
-  }
-  return reason.slice(0, end);
-}
-
 interface EnvoyExtensionState {
   shuttingDown: boolean;
   connection: SessionInbound | undefined;
@@ -7753,7 +7737,7 @@ function installAgentStream(
       );
       return;
     }
-    const abortCalled = isBeingStopped(turn);
+    const abortCalled = turn.stop !== undefined;
     turn.stop ??= {
       replies: [],
       withdrawn: () => NOTHING_WITHDRAWN,
@@ -7787,7 +7771,15 @@ function installAgentStream(
       clearTimeout(stop.timer);
       stop.timer = undefined;
       stop.replies.length = 0;
-      stop.failure = abortFailure(error);
+      const reason = `Oh My Pi's abort failed: ${messageFor(error)}`;
+      let end = 0;
+      let chars = 0;
+      for (const char of reason) {
+        if (chars === AGENT_STREAM_LIMITS.stopReasonChars) break;
+        end += char.length;
+        chars += 1;
+      }
+      stop.failure = reason.slice(0, end);
       answerAgentStreamInterrupt(
         session,
         reply,
@@ -7802,20 +7794,12 @@ function installAgentStream(
       const pending = abort.call(context);
       unwritten.unreadStopped(session);
       runningShellCommands.get(session)?.stopStart();
-      void pending
-        ?.catch((error: unknown) => {
-          stop.failure = abortFailure(error);
-          logger.warn("envoy: Oh My Pi's abort rejected", {
-            error: messageFor(error),
-            sessionID: session,
-          });
-        })
-        .then(() => {
-          const now = vars.agentStreamTurn;
-          if (now !== turn && now?.stop !== undefined) return;
-          const hasEnded = now === turn && isBeingStopped(turn);
-          if (hasEnded || context?.isIdle?.() === true) settleAgentStreamTurn();
+      void pending?.catch((error: unknown) => {
+        logger.warn("envoy: Oh My Pi's abort rejected", {
+          error: messageFor(error),
+          sessionID: session,
         });
+      });
     };
     const native = nativeOf(vars);
     if (native !== undefined) {
@@ -11934,11 +11918,12 @@ function installRunHooks(
   pi.on("agent_start", async (_event, context) => {
     const session = eventSessionID(context);
     const turn = vars.agentStreamTurn;
+    const isStopped = turn?.stop !== undefined && turn.stop.failure === undefined;
     if (
       !vars.shuttingDown &&
       vars.sessionID !== "" &&
       session !== "" &&
-      (turn?.session !== session || isBeingStopped(turn))
+      (turn?.session !== session || isStopped)
     ) {
       settleAgentStreamTurn();
       vars.agentStreamTurn = { id: crypto.randomUUID(), session };
