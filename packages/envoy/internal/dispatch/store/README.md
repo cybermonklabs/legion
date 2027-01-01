@@ -989,15 +989,20 @@ Three parts of the database keep such a column, and all three call the first:
   It first takes a lock on the item's id, and reads the row and the graph in the next statements.
   Each transaction that changes one side runs the guard after its change and keeps that lock until it ends, so the second of two such transactions sees what the first left.
   The lock is on the id, because neither the row nor the node can stand for it: one that is not committed yet is invisible to another transaction, and a lock on one that another transaction replaces meanwhile holds nothing.
-  The guard locks neither of them, so it waits for another guard alone.
+  The guard locks neither of them. It then locks `for key share` the row of each document that the item's facts name, so it waits for another guard and for a transaction that changes the id or the address of such a document or removes it, and for nothing else.
+  Each write of the server that changes a fact of a comment or a question which exists holds the lock of its issue or document before (`store/ownerlock.go`: `LockOwners` takes several in one order, and `OwnerLock` proves it to the write).
+  So two transactions that write one item follow each other before the first guard runs.
+  A new writer has to do the same, or two transactions with several items can wait for each other.
   It refuses a transaction that is not `READ COMMITTED`, because under a fixed snapshot the next statement does not see what another transaction committed.
   On the two tables of the graph the condition stands in the trigger's `when`, because every save writes them, and PostgreSQL calls and queues nothing where it is false.
 
 `graph_nodes` and `graph_tuples` refuse `TRUNCATE`, because it runs no trigger for a row, so the guard would not see what it takes away.
 
-No guard stands on `artifacts.ref_key`, by which the derivation of a comment or a question finds a document.
-The server changes no stored address.
-A person who changes the slug, the issue or the project of a document by hand changes the derived document of its comments and questions too, and no check refuses that statement.
+Two guards stand on `artifacts`, because the derivation finds the document of a comment or a question by its address, `artifacts.ref_key`.
+They refuse a changed `id` or `ref_key` and a removal where a comment or a question then names another document than its facts do.
+They look at each item whose facts name the old or the new address, and an update of any other column starts neither.
+So a person who moves or removes a document by hand changes the facts of its comments and questions in the same transaction.
+Each such transaction takes the locks of all these items without the lock of their owner, so run one at a time.
 
 To add such a column, in two migrations:
 

@@ -9,7 +9,8 @@
 --
 -- The file repairs nothing. It stops and lists each row that differs from the graph, and never a value,
 -- because the address of a document is a path. What it compares as the guards do:
--- - For a question in a block that quotes nothing, the quoted document is not compared.
+-- - For a question in a block that quotes nothing, the graph's quoted document is none where it is the
+--   block's own.
 -- What the guards do not compare:
 -- - The server marks a row whose node is in the graph with node_kind, so a row without it is listed too.
 -- - The time of an answer and of a resolution is compared as text, because a timestamptz keeps
@@ -48,7 +49,8 @@ begin
     cross join lateral (
       select case when pg_input_is_valid(a.anchor ->> 'artifact_id', 'uuid') then (a.anchor ->> 'artifact_id')::uuid::text
           else a.anchor ->> 'artifact_id' end as held,
-        case when a.anchor ->> 'artifact_id' is not null or a.block_artifact_id is null then copies.anchor_artifact_id::text end as stated
+        case when a.anchor ->> 'artifact_id' is not null or copies.anchor_artifact_id is distinct from a.block_artifact_id
+          then copies.anchor_artifact_id::text end as stated
     ) quoted
     where (a.author, a.created_at, a.state, a.artifact_id, a.block_artifact_id, quoted.held)
       is distinct from (copies.author, copies.created_at, copies.state, copies.artifact_id, copies.block_artifact_id, quoted.stated)

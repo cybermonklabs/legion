@@ -117,6 +117,16 @@ func TestOneSourceFactsStopTheMigrationAtAFactThatTheReleaseBeforeWrites(t *test
 	follower := func(size int) string {
 		return `insert into ask_followers (ask_id, session_id) values ('` + factsAsk + `', repeat('s', ` + strconv.Itoa(size) + `))`
 	}
+	misspelled := func(count int, ids ...string) string {
+		return fmt.Sprintf("nodes in another spelling than their rows: %d, the first by kind and id: %s", count, strings.Join(ids, ", "))
+	}
+	const manyNodes = "82000000-0000-4000-8000-00000000000"
+	capital := strings.ToUpper("8000000a-0000-4000-8000-000000000001")
+	plain := strings.ReplaceAll(factsNewAsk, "-", "")
+	var firstNodes []string
+	for n := 1; n <= 20; n++ {
+		firstNodes = append(firstNodes, fmt.Sprintf("comment {%s%02d}", manyNodes[:len(manyNodes)-1], n))
+	}
 	address := func(size int) string {
 		return `update artifacts set slug = repeat('a', ` + strconv.Itoa(size-len("BAR-1/")) + `) where id = '` + factsDocument + `'`
 	}
@@ -134,6 +144,15 @@ func TestOneSourceFactsStopTheMigrationAtAFactThatTheReleaseBeforeWrites(t *test
 		{"a copy of the messages that has ended", copyOfMessages("true"), ``},
 		{"a copy of the messages that has not ended", copyOfMessages("false"), notCopied},
 		{"a copy of the messages that has not begun", copyOfMessages("true") + `; delete from moved_posts_copy`, notCopied},
+		{"a node of each kind in another spelling", itemNodeSQL("message", capital) + itemNodeSQL("comment", capital) + itemNodeSQL("ask", plain),
+			misspelled(3, "ask "+plain, "comment "+capital, "message "+capital)},
+		{"more nodes in another spelling than the message names", `insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
+			select 'comment', '{` + manyNodes[:len(manyNodes)-1] + `' || lpad(n::text, 2, '0') || '}', 'comment', 'project', 'live', now(), '{}', 0 from generate_series(21, 1, -1) n`,
+			misspelled(21, firstNodes...)},
+		{"a node of a comment under a word, and one of another kind in capital letters", itemNodeSQL("comment", "word") + itemNodeSQL("issue", capital), ``},
+		{"follows of questions under words", linkSQL("ask", "word", "followed_by", "session", "s1") + linkSQL("ask", "word", "followed_by", "session", "s2") + linkSQL("ask", "another", "followed_by", "session", "s1"),
+			`followed questions whose id is no uuid: 2, the first by id: another, word`},
+		{"a mention under a word", linkSQL("ask", "word", "mentions", "session", "s1"), ``},
 		{"two comments without a node", `delete from graph_nodes where kind = 'comment' and id in ('` + factsComment + `', '` + factsDirectPost + `')`,
 			withoutNode(2, factsComment, factsDirectPost)},
 		{"more comments without a node than the message names", `insert into comments (id, artifact_id, body, author, created_at)
@@ -336,8 +355,8 @@ func TestOneSourceFactsNameAPostAsItsRowDoes(t *testing.T) {
 		linkSQL("message", message, "mentions", "message", strings.ToUpper(message)),
 	}
 	execFixture(t, t.Context(), database, "write the posts as an older server spells them",
-		itemNodeSQL("comment", capital)+statedDocumentSQL("comment", stored(capital), "owned_by")+commentRowSQL(stored(capital), authorAndTimeGiven)+
-			itemNodeSQL("ask", plain)+statedDocumentSQL("ask", stored(plain), "anchored_to")+
+		itemNodeSQL("comment", stored(capital))+statedDocumentSQL("comment", stored(capital), "owned_by")+commentRowSQL(stored(capital), authorAndTimeGiven)+
+			itemNodeSQL("ask", stored(plain))+statedDocumentSQL("ask", stored(plain), "anchored_to")+
 			`insert into asks (id, issue_key, question, block_id, block_artifact_id, author, created_at) values ('`+stored(plain)+`', 'BAR-1', 'q', 'q9', '`+factsDocument+`', `+authorAndTimeGiven+`);`+
 			strings.Join(links, "")+strings.Join(mentions, ""))
 	linksOf := func(where string) string {
@@ -368,14 +387,6 @@ func TestOneSourceFactsNameAPostAsItsRowDoes(t *testing.T) {
 	}, "\n")
 	if got := linksOf(named); got != want {
 		t.Errorf("the links of the posts are\n%s\nwant\n%s", got, want)
-	}
-	var nodes string
-	if err := database.Pool.QueryRow(t.Context(), `select string_agg(id, ' ' order by id) from graph_nodes where kind in ('ask', 'comment') and lower(replace(id, '-', '')) in ($1, $2)`,
-		strings.ReplaceAll(stored(capital), "-", ""), plain).Scan(&nodes); err != nil {
-		t.Fatal(err)
-	}
-	if want := stored(capital) + " " + stored(plain); nodes != want {
-		t.Errorf("the nodes of the posts are %s, want %s", nodes, want)
 	}
 }
 
@@ -440,7 +451,14 @@ func TestOneSourceFactsStopTheMigrationAtAnItemThatDiffers(t *testing.T) {
 			`question ` + factsQuotingBlockAsk + ` differs from the graph: anchor`},
 		{"a quoted document that is no id, where the graph states none", `update asks` + otherDocument("elsewhere") + ` where id = '` + factsQuotingBlockAsk + `'; ` +
 			documentFactSQL("ask", factsQuotingBlockAsk, "anchored_to", "BAR-1/a", false), `question ` + factsQuotingBlockAsk + ` differs from the graph: anchor`},
-		{"another quoted document of a question in a block that quotes nothing", documentFactSQL("ask", factsBlockAsk, "anchored_to", "BAR-1/b", true), ``},
+		{"no quoted document of a question in a block", documentFactSQL("ask", factsBlockAsk, "anchored_to", "BAR-1/a", false), ``},
+		{"another quoted document of a question in a block that quotes nothing", documentFactSQL("ask", factsBlockAsk, "anchored_to", "BAR-1/a", false) +
+			documentFactSQL("ask", factsBlockAsk, "anchored_to", "BAR-1/b", true), `question ` + factsBlockAsk + ` differs from the graph: anchor`},
+		{"two quoted documents of a question in a block that quotes nothing", documentFactSQL("ask", factsBlockAsk, "anchored_to", "BAR-1/b", true),
+			`question ` + factsBlockAsk + ` differs from the graph: anchor`},
+		{"a missing quoted document of a question in a block that quotes nothing", documentFactSQL("ask", factsBlockAsk, "anchored_to", "BAR-1/a", false) +
+			documentFactSQL("ask", factsBlockAsk, "anchored_to", "BAR-1/gone", true), `question ` + factsBlockAsk + ` differs from the graph: anchor`},
+		{"a follow of no question", linkSQL("ask", "word", "followed_by", "session", "reader"), ``},
 		{"a question that is not marked", `update asks set node_kind = null, node_address = null` + ask, `question ` + factsAsk + ` has no node_kind`},
 		{"another person who answered", answer(`|| '{"user":"bob@example.com"}'`), otherwise + `user`},
 		{"a login with a letter that the database lowers and the server does not", answer(`|| '{"user":"\u00c9LODIE@Example.com"}'`) +

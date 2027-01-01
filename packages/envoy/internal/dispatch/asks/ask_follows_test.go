@@ -323,3 +323,39 @@ func TestOneSourceFactsAskFollowsReadTheirQuestionOrTheirSessionAlone(t *testing
 		requireFollowsReadByKey(t, "the control", control)
 	})
 }
+
+func TestOneSourceFactsAskFollowsPassOverAFactOfNoQuestion(t *testing.T) {
+	ctx := context.Background()
+	database := storetest.Open(t)
+	seedIssues(t, database)
+	ask := seedAsk(t, database, question("Who follows?"))
+	if _, err := database.Pool.Exec(ctx, `
+		insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+		values ('ask', 'word', 'followed_by', 'session', $1, now(), '{}', 0)`, worker.ID); err != nil {
+		t.Fatal(err)
+	}
+	for _, read := range []struct {
+		name, from string
+		arguments  []any
+	}{
+		{"by the question", `ask_follows where ask_id = $1`, []any{ask}},
+		{"by the session", `ask_follows where session_id = $1`, []any{worker.ID}},
+		{"as a whole", `ask_follows`, nil},
+		{"beside the table", `ask_followers full join ask_follows using (ask_id, session_id)`, nil},
+	} {
+		for _, path := range []string{"enable_nestloop", "enable_hashjoin", "enable_seqscan"} {
+			tx, err := database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var asks string
+			if _, err = tx.Exec(ctx, `set local `+path+` = off`); err == nil {
+				err = tx.QueryRow(ctx, `select coalesce(string_agg(ask_id::text, ' '), '') from `+read.from, read.arguments...).Scan(&asks)
+			}
+			_ = tx.Rollback(ctx)
+			if err != nil || asks != ask {
+				t.Errorf("a read %s without %s lists %q, %v, want %q alone", read.name, path, asks, err, ask)
+			}
+		}
+	}
+}
