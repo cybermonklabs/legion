@@ -1,0 +1,15 @@
+# nats-native-create-left-out: the job that makes the stores cannot make one of them.
+# package: ./natslayout/
+# must fail: TestTheJobReachesEachNewStoreThatHasARow
+--- a/packages/envoy/natslayout/native.go
++++ b/packages/envoy/natslayout/native.go
+@@ -223,6 +223,9 @@
+ 	takesInfo := false
+ 	for _, entry := range publish {
+ 		stream := calledStream(entry)
++		if strings.HasPrefix(entry, jsAPI+"STREAM.CREATE.") {
++			continue
++		}
+ 		switch {
+ 		case entry == jsInfo:
+ 			takesInfo = true

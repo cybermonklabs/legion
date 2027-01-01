@@ -206,6 +206,8 @@ func (a Authorization) calloutParts() (block, tail, timeout string) {
 	tail = calloutPingLines
 	account := ""
 	switch {
+	case a.Layout == natslayout.StepNative:
+		tail += stepTagLines(a.Layout, a.PrivateProjects)
 	case a.Layout != natslayout.StepNone:
 		account = natslayout.ClientsAccount
 		tail += stepTagLines(a.Layout, a.PrivateProjects)
