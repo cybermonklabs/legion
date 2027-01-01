@@ -390,6 +390,57 @@ test("a refusal that no message can carry ends the wait, answers a repeat, and i
   expect(session.sent).toHaveLength(11);
 });
 
+const MERGE_NOT_RECORDED = "Dispatch has not recorded the assigned pull request's merge yet";
+
+function keptDecisions(session: ReturnType<typeof reporting>) {
+  const kept = new Map<string, () => Response>();
+  let recorded = false;
+  session.answers(() => {
+    const key = session.sent.at(-1)?.key ?? "";
+    const decided = kept.get(key);
+    if (decided !== undefined) return decided();
+    if (recorded) return Response.json(session.receipt);
+    const notRecorded = () =>
+      Response.json({ code: "RUN_REPORT_CONFLICT", error: MERGE_NOT_RECORDED }, { status: 409 });
+    kept.set(key, notRecorded);
+    return notRecorded();
+  });
+  return {
+    record() {
+      recorded = true;
+    },
+  };
+}
+
+test("a report that Dispatch refused while its call waited asks again under a new key when it is sent again", async () => {
+  const session = reporting("ses_refused_then_recorded");
+  const dispatch = keptDecisions(session);
+  await expect(session.report()).rejects.toThrow(MERGE_NOT_RECORDED);
+  dispatch.record();
+
+  expect(await session.report()).toEqual(session.receipt);
+  expect(session.sent).toHaveLength(2);
+  expect(session.sent[1]?.body).toBe(session.sent[0]?.body);
+  expect(session.sent[1]?.key).not.toBe(session.sent[0]?.key);
+});
+
+test("a refusal told after the call answered leaves a repeat of the same report to ask again under a new key", async () => {
+  const session = reporting("ses_told_then_recorded");
+  expect(await session.report()).toMatchObject({ status: "pending" });
+  await session.holding();
+  const waited = session.sent.length;
+  const dispatch = keptDecisions(session);
+  session.wake();
+  await until("the refusal to be told", () => session.rows("refused_reports") === 1);
+  expect(session.told).toEqual([expect.stringContaining(MERGE_NOT_RECORDED)]);
+  dispatch.record();
+
+  expect(await session.report()).toEqual(session.receipt);
+  expect(session.sent).toHaveLength(waited + 2);
+  expect(session.sent.at(-1)?.body).toBe(session.sent[0]?.body);
+  expect(session.sent.at(-1)?.key).not.toBe(session.sent[0]?.key);
+});
+
 test("a restart sends a saved report through the same sender: the call answers at once and a refusal reaches the agent", async () => {
   const session = reporting("ses_restarted", 0);
   session.answers(() => {
