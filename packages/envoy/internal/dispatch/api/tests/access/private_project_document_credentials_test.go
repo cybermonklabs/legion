@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -174,59 +175,169 @@ func throughChain(t *testing.T, served *api.ServerForTest, reads *projectReads, 
 	return answer, ran, reads.Take()
 }
 
-func TestATokenNamingAPrivateProjectWritesByItsListWhereNoDocumentIDIsNamed(t *testing.T) {
+func TestATokenWritesNothingIntoAPrivateProjectItsPersonDoesNotSee(t *testing.T) {
 	t.Parallel()
 	reads := &projectReads{}
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Tracer: reads})
 	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.UnlistedPerson, "full", "")
-	hidden := apitest.ProjectFixture{Key: apitest.PrivateTestProject, Issue: rig.Issue(t, apitest.PrivateTestProject, "Written by no token of the unlisted person",
+	const title = "Written by no token of the unlisted person"
+	hidden := apitest.ProjectFixture{Key: apitest.PrivateTestProject, Issue: rig.Issue(t, apitest.PrivateTestProject, title,
 		map[string]any{"spec": "# Spec\n\nA passage."})}
 	hidden.Ask = testserver.SeededID(t, rig.BrokerTokenRig, "ask", "/api/v1/issues/"+hidden.Issue+"/asks", map[string]any{"question": "Which way?"})
 	hidden.Comment = testserver.SeededID(t, rig.BrokerTokenRig, "comment", "/api/v1/issues/"+hidden.Issue+"/comments", map[string]any{"body": "A remark."})
 	hidden = testserver.SeedCheckResult(t, rig.BrokerTokenRig, hidden)
 	unlisted := rig.NamingTokenOf(apitest.UnlistedPerson)
-	posted := rig.Send(t, unlisted, http.MethodPost, "/api/v1/issues/"+hidden.Issue+"/messages", map[string]any{"body": "Posted while the project is public."})
+	message := map[string]any{"body": "Posted while the project is public."}
+	keyed := func(token, method, path string, body any, key string) *httptest.ResponseRecorder {
+		request := rig.Caller.Presenting(t, method, path, token, body)
+		request.Header.Set(contracts.IdempotencyKeyHeader, key)
+		return rig.Serve(request)
+	}
+	const saved = "posted-while-public"
+	messages := "/api/v1/issues/" + hidden.Issue + "/messages"
+	posted := keyed(unlisted, http.MethodPost, messages, message, saved)
 	apitest.RequireTaken(t, "the token's message on the issue while its project is public", posted, http.StatusCreated)
 	hidden.Message = apitest.DecodeBody[struct {
 		ID string `json:"id"`
 	}](t, posted).ID
+	open := rig.Issue(t, apitest.BrokerTestProject, "In a public project", nil)
+	linked := rig.Issue(t, apitest.BrokerTestProject, "Beside the private project", map[string]any{"blocked_by": []string{hidden.Issue}})
+	child := rig.Issue(t, apitest.PrivateTestProject, title+", below a public issue", map[string]any{"parent": linked})
+	apitest.SeedExec(t, rig.Database, "the private issue heads the public one and gives it its priority",
+		`update issues set parent_key = $2, priority = null where key = $1`, linked, hidden.Issue)
+	apitest.SeedExec(t, rig.Database, "the private issue's own priority", `update issues set priority = 1 where key = $1`, hidden.Issue)
 	rig.MakePrivate(t)
-	project := "/projects/" + apitest.PrivateTestProject
+	for _, write := range []struct {
+		method, path string
+		body         map[string]any
+	}{
+		{http.MethodPatch, "/api/v1/issues/" + linked, map[string]any{"title": "Retitled beside the private project"}},
+		{http.MethodPatch, "/api/v2/issues/" + linked, map[string]any{"title": "Retitled again beside the private project"}},
+		{http.MethodPatch, "/api/v1/issues/" + linked, map[string]any{"labels": []string{"beside"}}},
+		{http.MethodPost, "/api/v1/issues/" + linked + "/status-change", map[string]any{"status": "todo"}},
+		{http.MethodPost, "/api/v1/issues/" + linked + "/claim", map[string]any{}},
+	} {
+		answer := rig.Send(t, unlisted, write.method, write.path, write.body)
+		if answer.Code != http.StatusOK {
+			t.Errorf("%s %s by the unlisted person's token: %d %s, want 200", write.method, write.path, answer.Code, strings.TrimSpace(answer.Body.String()))
+		}
+		for _, word := range []string{hidden.Issue, child, title} {
+			if strings.Contains(answer.Body.String(), word) {
+				t.Errorf("%s %s by the unlisted person's token names %q of the private project: %s", write.method, write.path, word, strings.TrimSpace(answer.Body.String()))
+			}
+		}
+	}
+	written := rig.Written(t, hidden.Issue, open)
+	refused := func(name string, answer *httptest.ResponseRecorder, status int, code apicode.Code) {
+		t.Helper()
+		if got, _ := testserver.RefusalOf(t, answer); answer.Code != status || got != code.V1Name() {
+			t.Errorf("%s by the unlisted person's token naming the private project: %d %s, want %d %s",
+				name, answer.Code, strings.TrimSpace(answer.Body.String()), status, code.V1Name())
+		}
+		for _, word := range []string{title, "A passage", "A remark", "Which way?", "Posted while"} {
+			if strings.Contains(answer.Body.String(), word) {
+				t.Errorf("%s: the refusal holds %q of the private project: %s", name, word, strings.TrimSpace(answer.Body.String()))
+			}
+		}
+	}
+	issue, project := "/api/v1/issues/"+hidden.Issue, "/projects/"+apitest.PrivateTestProject
+	result := apitest.ResultBody("k1", "pass", apitest.HeadCommit, nil)
+	const nobodysIssue, nobodysID = apitest.PrivateTestProject + "-9999", "6c1d2e3f-4a5b-4c6d-8e7f-9a0b1c2d3e4f"
+	nobodys := strings.NewReplacer(hidden.Issue, nobodysIssue, "/projects/"+apitest.PrivateTestProject+"/", "/projects/NOBODY/",
+		hidden.Message, nobodysID, hidden.Ask, nobodysID, hidden.Comment, nobodysID, hidden.Result, nobodysID)
 	for _, write := range []struct {
 		route, path string
 		body        any
-		status      int
-		held        bool
 	}{
-		{"PATCH /api/v1/issues/{key}", "/api/v1/issues/" + hidden.Issue, map[string]any{"title": "Retitled by a token whose person does not read it"}, http.StatusOK, false},
-		{"POST /api/v1/issues/{key}/messages", "/api/v1/issues/" + hidden.Issue + "/messages", map[string]any{"body": "Posted by a token whose person does not read it."},
-			http.StatusCreated, false},
-		{"PATCH /api/v1/messages/{id}", "/api/v1/messages/" + hidden.Message, map[string]any{"body": "Edited by a token whose person does not read it."},
-			http.StatusForbidden, true},
-		{"POST /api/v1/asks/{id}/resolve", "/api/v1/asks/" + hidden.Ask + "/resolve", map[string]any{"kind": "resolved", "reason": "Answered elsewhere."},
-			http.StatusForbidden, true},
-		{"POST /api/v1/comments/{id}/resolve", "/api/v1/comments/" + hidden.Comment + "/resolve", map[string]any{}, http.StatusForbidden, true},
-		{"POST /api/v1/results/{id}/retract", "/api/v1/results/" + hidden.Result + "/retract", map[string]any{"reason": "The run was against the wrong commit."},
-			http.StatusForbidden, true},
-		{"POST /api/v2/projects/{key}/delivery-rank", "/api/v2" + project + "/delivery-rank", map[string]any{"returned": []string{}, "starting": []string{hidden.Issue}},
-			http.StatusOK, false},
-		{"POST /api/v2/projects/{key}/related-searches", "/api/v2" + project + "/related-searches", map[string]any{"title": "A passage"},
-			http.StatusNotFound, false},
-		{"PUT /api/v1/projects/{key}/gated-steps", "/api/v1" + project + "/gated-steps", map[string]any{"steps": []string{"spec"}}, http.StatusOK, false},
+		{"PATCH /api/v1/issues/{key}", issue, map[string]any{"title": "Retitled by a token whose person does not read it"}},
+		{"POST /api/v1/issues/{key}/status-change", issue + "/status-change", map[string]any{"status": "in_progress"}},
+		{"POST /api/v1/issues/{key}/messages", messages, map[string]any{"body": "Posted by a token whose person does not read it."}},
+		{"POST /api/v1/issues/{key}/comments", issue + "/comments", map[string]any{"body": "Noted by a token whose person does not read it."}},
+		{"POST /api/v1/issues/{key}/results", issue + "/results", result},
+		{"POST /api/v1/issues/{key}/results/dry-run", issue + "/results/dry-run", result},
+		{"PATCH /api/v1/messages/{id}", "/api/v1/messages/" + hidden.Message, map[string]any{"body": "Edited by a token whose person does not read it."}},
+		{"POST /api/v1/asks/{id}/resolve", "/api/v1/asks/" + hidden.Ask + "/resolve", map[string]any{"kind": "resolved", "reason": "Answered elsewhere."}},
+		{"POST /api/v1/comments/{id}/resolve", "/api/v1/comments/" + hidden.Comment + "/resolve", map[string]any{}},
+		{"POST /api/v1/results/{id}/retract", "/api/v1/results/" + hidden.Result + "/retract", map[string]any{"reason": "The run was against the wrong commit."}},
+		{"POST /api/v2/projects/{key}/delivery-rank", "/api/v2" + project + "/delivery-rank", map[string]any{"returned": []string{}, "starting": []string{hidden.Issue}}},
+		{"POST /api/v2/projects/{key}/related-searches", "/api/v2" + project + "/related-searches", map[string]any{"title": "A passage"}},
+		{"PUT /api/v1/projects/{key}/gated-steps", "/api/v1" + project + "/gated-steps", map[string]any{"steps": []string{"spec"}}},
+		{"DELETE /api/v2/issues/{key}/subscribers/{session_id}", "/api/v2/issues/" + hidden.Issue + "/subscribers/session-other", map[string]any{"actor": map[string]string{"kind": "session", "id": "session-other"}}},
 	} {
 		method, _, _ := strings.Cut(write.route, " ")
-		if write.held {
-			chained, ran, _ := throughChain(t, rig.Served, reads, write.route, rig.Caller.Presenting(t, method, write.path, unlisted, write.body))
-			if code, _ := testserver.RefusalOf(t, chained); chained.Code != http.StatusForbidden || code != apicode.ProjectScope.V1Name() || ran != 0 {
-				t.Errorf("%s %s by the unlisted person's token naming the private project: its chain answered %d %s and ran the handler %d times, want 403 %s and no handler",
-					method, write.path, chained.Code, strings.TrimSpace(chained.Body.String()), ran, apicode.ProjectScope.V1Name())
+		chained, ran, _ := throughChain(t, rig.Served, reads, write.route, rig.Caller.Presenting(t, method, write.path, unlisted, write.body))
+		if ran != 0 {
+			t.Errorf("%s: its chain ran the handler %d times, want none", write.route, ran)
+		}
+		if chained.Code != http.StatusForbidden {
+			t.Errorf("%s through its chain: %d %s, want 403", write.route, chained.Code, strings.TrimSpace(chained.Body.String()))
+		}
+		sendTo := func(path string) func() *httptest.ResponseRecorder {
+			return func() *httptest.ResponseRecorder { return rig.Send(t, unlisted, method, path, write.body) }
+		}
+		t.Run(write.route, func(t *testing.T) {
+			rig.RefusedAsMissing(t, []string{hidden.Issue, open}, http.StatusForbidden, apicode.ProjectScope.V1Name(), hidden.Issue, nobodysIssue,
+				sendTo(write.path), sendTo(nobodys.Replace(write.path)))
+		})
+	}
+	refused("a repeat of the message it posted while the project was public", keyed(unlisted, http.MethodPost, messages, message, saved),
+		http.StatusForbidden, apicode.ProjectScope)
+	refused("a new issue", rig.Send(t, unlisted, http.MethodPost, "/api/v1/issues",
+		map[string]any{"project": apitest.PrivateTestProject, "title": "Filed by a token whose person does not read it", "force": true}),
+		http.StatusNotFound, apicode.NotFound)
+	ask := func(project string) *httptest.ResponseRecorder {
+		return rig.Send(t, unlisted, http.MethodPost, "/api/v2/going-requests", map[string]any{"words": "What is open?", "project": project})
+	}
+	if got, want := ask(apitest.PrivateTestProject), ask("NOBODY"); got.Code != http.StatusNotFound || got.Code != want.Code ||
+		strings.ReplaceAll(got.Body.String(), apitest.PrivateTestProject, "NOBODY") != want.Body.String() {
+		t.Errorf("a question about the hidden project: %d %s, want the 404 of a project nobody has: %d %s",
+			got.Code, strings.TrimSpace(got.Body.String()), want.Code, strings.TrimSpace(want.Body.String()))
+	}
+	for name, link := range map[string]map[string]any{"parent": {"parent": hidden.Issue}, "blocker": {"blocked_by": []string{hidden.Issue}}} {
+		missing := map[string]any{}
+		for field := range link {
+			missing[field] = "PRIV-9999"
+			if field == "blocked_by" {
+				missing[field] = []string{"PRIV-9999"}
 			}
 		}
-		if taken := rig.Send(t, unlisted, method, write.path, write.body); taken.Code != write.status {
-			t.Errorf("%s %s by the unlisted person's token naming the private project: %d %s, want %d",
-				method, write.path, taken.Code, strings.TrimSpace(taken.Body.String()), write.status)
+		path := "/api/v1/issues/" + open
+		got, want := rig.Send(t, unlisted, http.MethodPatch, path, link), rig.Send(t, unlisted, http.MethodPatch, path, missing)
+		if got.Code < http.StatusBadRequest || got.Code != want.Code ||
+			strings.ReplaceAll(got.Body.String(), hidden.Issue, "PRIV-9999") != want.Body.String() {
+			t.Errorf("the hidden issue as the %s of a public one: %d %s, want the refusal of a missing issue: %d %s",
+				name, got.Code, strings.TrimSpace(got.Body.String()), want.Code, strings.TrimSpace(want.Body.String()))
 		}
 	}
+	if now := rig.Written(t, hidden.Issue, open); now != written {
+		t.Errorf("the refused writes changed what is stored:\n%s\nwant\n%s", now, written)
+	}
+	taken := rig.Send(t, apitest.NamingToken, http.MethodPatch, issue, map[string]any{"title": "Retitled by a member's token"})
+	apitest.RequireTaken(t, "the same write by the token of a person who sees the project", taken, http.StatusOK)
+}
+
+func TestAParentApprovalConfirmsNoHiddenParentToAnUnlistedPersonsToken(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
+	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.UnlistedPerson, "full", "")
+	parent := rig.Issue(t, apitest.PrivateTestProject, "A parent in the private project", nil)
+	child := rig.Issue(t, apitest.BrokerTestProject, "A child in a public project", map[string]any{"parent": parent, "spec": "# Spec\n\nA passage."})
+	apitest.SeedExec(t, rig.Database, "the token's session is the parent's architect", `
+		insert into issue_role_session_holders (issue_key, role, session, claim, daemon_proven)
+		values ($1, 'architect', $2, $3, true)`, parent, apitest.BrokerTestSession, testserver.ClaimTokenOf(parent, "architect"))
+	unlisted := rig.NamingTokenOf(apitest.UnlistedPerson)
+	approve := func(what, token string, status int, code apicode.Code) {
+		t.Helper()
+		answer := rig.Send(t, token, http.MethodPost, "/api/v2/issues/"+child+"/parent-approvals",
+			map[string]any{"spec_version": 1, "divides": map[string]string{"block": "dispatch://" + parent + "/spec#b-block"}})
+		if got, _ := testserver.RefusalOf(t, answer); answer.Code != status || got != code.Name() {
+			t.Errorf("%s: %d %s, want %d %s", what, answer.Code, strings.TrimSpace(answer.Body.String()), status, code.Name())
+		}
+	}
+	approve("the unlisted person's token while the parent is public", unlisted, http.StatusConflict, apicode.ParentApprovalNeedsPerson)
+	rig.MakePrivate(t)
+	approve("the unlisted person's token while the parent is private", unlisted, http.StatusForbidden, apicode.ParentApproverRequired)
+	approve("a member's token while the parent is private", apitest.NamingToken, http.StatusConflict, apicode.ParentApprovalNeedsPerson)
 }
 
 func TestAResultsTokenOfAPrivateProjectWritesItsResultsByItsList(t *testing.T) {
@@ -239,6 +350,28 @@ func TestAResultsTokenOfAPrivateProjectWritesItsResultsByItsList(t *testing.T) {
 	})
 	token := rig.Token(nil)
 	apitest.Stored201(t, rig.Post(t, apitest.SpecResultsProject, token, apitest.PassOf(apitest.ProbeCheck)))
+}
+
+func TestAPrivateProjectsDaemonWritesByItsListForAPersonWhoDoesNotSeeIt(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewPrivateDocumentRig(t, testserver.TestServerOptions{})
+	const daemon = "the private project's daemon's token, acting for the unlisted person"
+	answer := testserver.LiveDaemonTokenOf(rig.Caller.Jkt, apitest.PrivateTestProject)
+	answer.Person = apitest.UnlistedPerson
+	rig.Broker.Says(daemon, answer)
+	for _, write := range []struct {
+		name, method, path string
+		body               map[string]any
+		status             int
+	}{
+		{"an issue's title", http.MethodPatch, "/api/v1/issues/" + rig.Private.Issue, map[string]any{"title": "Retitled by the daemon"}, http.StatusOK},
+		{"a question about the project", http.MethodPost, "/api/v2/going-requests", map[string]any{"words": "What is open?", "project": apitest.PrivateTestProject}, http.StatusCreated},
+		{"a comment on a document by its id", http.MethodPost, "/api/v1/artifacts/" + rig.Private.Document + "/comments", map[string]any{"body": "A note by the daemon."}, http.StatusForbidden},
+	} {
+		if sent := rig.Send(t, daemon, write.method, write.path, write.body); sent.Code != write.status {
+			t.Errorf("%s by the daemon's token: %d %s, want %d", write.name, sent.Code, strings.TrimSpace(sent.Body.String()), write.status)
+		}
+	}
 }
 
 func TestAJobsTokenNamingAPrivateProjectWritesItsDocumentByIDAndItsIssue(t *testing.T) {

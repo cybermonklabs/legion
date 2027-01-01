@@ -130,7 +130,7 @@ func TestAHiddenAskWhoseIDPostgresDoesNotReadAnswersAsAMissingOne(t *testing.T) 
 			continue
 		}
 		want := http.StatusNotFound
-		if route.IDs != nil && route.IDs.NoNotFound || access.HoldsSegmentsForTest(route.Pattern, "/me/threads/{id}") {
+		if access.HoldsSegmentsForTest(route.Pattern, "/me/threads/{id}") {
 			want = http.StatusNoContent
 		}
 		kinds := []string{""}

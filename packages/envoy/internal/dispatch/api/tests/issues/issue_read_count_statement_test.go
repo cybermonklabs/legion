@@ -36,7 +36,7 @@ func TestIssueReadAnswerUnchangedInEveryForm(t *testing.T) {
 	create := func(fields map[string]any) string {
 		t.Helper()
 		fields["project"] = "SEED"
-		return apitest.CreateAdvancingIssue(t, handler, fields, "alice").Key
+		return apitest.CreateIssue(t, handler, fields, "alice").Key
 	}
 	issue := create(map[string]any{"title": "Counted by every arm of its backlinks"})
 	create(map[string]any{"title": "Child of the counted issue", "parent": issue})
@@ -124,7 +124,7 @@ func TestIssueReadMatchesPreChangeCountForSeveralIssuesAndViewers(t *testing.T) 
 	apitest.SeedPeople(t, database, "carol")
 	create := func(title string) string {
 		t.Helper()
-		return apitest.CreateAdvancingIssue(t, handler, map[string]any{"project": "PARITY", "title": title}, "alice").Key
+		return apitest.CreateIssue(t, handler, map[string]any{"project": "PARITY", "title": title}, "alice").Key
 	}
 	type viewer struct {
 		name, login string

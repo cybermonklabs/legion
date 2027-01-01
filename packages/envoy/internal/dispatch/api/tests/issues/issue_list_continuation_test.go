@@ -2089,6 +2089,11 @@ func TestTheIssueListContinuationRefusesInTheSpecsOrder(t *testing.T) {
 		token  continuation.Token
 		total  int
 	}
+	// unchanged is the fingerprint the last refusal ended on, in the subtest unchangedIn. The next
+	// refusal of that subtest starts from it, so the stretch from one refusal to the next must write
+	// nothing too, and a refusal takes one fingerprint where it took two. Each step that writes, or
+	// sends a request that may write, sets it to nil, and the next refusal then takes a fingerprint of
+	// its own first.
 	var unchanged map[string]string
 	var unchangedIn string
 	firstPage := func(t *testing.T, login, path, query string) continued {
@@ -2158,6 +2163,7 @@ func TestTheIssueListContinuationRefusesInTheSpecsOrder(t *testing.T) {
 	})
 
 	t.Run("row 4: changed_after with continuation=false reads its cursor page", func(t *testing.T) {
+		unchanged = nil
 		read := apitest.UnderTheSharedWait(t, "a changed_after read beside continuation=false", handler)
 		for _, route := range routes {
 			before := continuationTablesDigest(t, database)
@@ -2342,6 +2348,7 @@ func TestTheIssueListContinuationRefusesInTheSpecsOrder(t *testing.T) {
 				{"one key too many", strings.Join(named, "&"), apicode.InvalidQuery},
 			} {
 				first := apitest.DispatchRequest(t, handler, http.MethodGet, route.path+"?"+filter.query, nil, member)
+				unchanged = nil
 				if code := apitest.ResponseCode(t, first); first.Code != http.StatusBadRequest || code != filter.code.Name() {
 					t.Errorf("control: %s on %s without a token answers %d %s, want 400 %s", filter.label, route.name, first.Code, code, filter.code.Name())
 				}
@@ -2353,6 +2360,7 @@ func TestTheIssueListContinuationRefusesInTheSpecsOrder(t *testing.T) {
 	})
 
 	t.Run("row 17: continuation=true beside a page_token reads as the same page without it", func(t *testing.T) {
+		unchanged = nil
 		for _, route := range routes {
 			list := lists[route.path]
 			before := continuationTablesDigest(t, database)
@@ -2414,6 +2422,7 @@ func TestTheIssueListContinuationRefusesInTheSpecsOrder(t *testing.T) {
 		if err != nil || tag.RowsAffected() != 1 {
 			t.Fatalf("take %s off %s's access list: %v (%d rows)", member, corpus.PrivateProject, err, tag.RowsAffected())
 		}
+		unchanged = nil
 		lost, lostTarget = token, thirdTarget
 		refused(t, 15, "the page the reader reads next", member, thirdTarget, http.StatusGone, apicode.PageTokenExpired)
 		refused(t, 15, fmt.Sprintf("a page at place %d that holds none of %s's issues", elsewhere, corpus.PrivateProject), member,
@@ -2425,6 +2434,7 @@ func TestTheIssueListContinuationRefusesInTheSpecsOrder(t *testing.T) {
 	}
 
 	t.Run("row 16: after a 410 a new first page keeps a new continuation", func(t *testing.T) {
+		unchanged = nil
 		for _, route := range routes {
 			gone, goneTarget := lost, lostTarget
 			if route.path != issuesPath {
@@ -2477,7 +2487,7 @@ func TestAContinuationBelongsToItsKeyOwner(t *testing.T) {
 	}
 	first := "/api/v2/projects/" + corpus.LargestProject + "/issues?limit=10&continuation=true"
 	person, other := issuelistseed.Login(1), issuelistseed.Login(2)
-	minted := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/me/agent-tokens", map[string]string{"name": "continuation reader"}, person)
+	minted := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v2/me/agent-tokens", map[string]string{"name": "continuation reader"}, person)
 	if minted.Code != http.StatusCreated {
 		t.Fatalf("mint %s's personal token: status=%d body=%s", person, minted.Code, minted.Body.String())
 	}
@@ -2557,7 +2567,7 @@ func TestAContinuedFirstPageCommitsOnlyItsContinuationAsynchronously(t *testing.
 	}
 	first := "/api/v2/projects/" + corpus.LargestProject + "/issues?limit=10&continuation=true"
 	person := issuelistseed.Login(1)
-	minted := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/me/agent-tokens", map[string]string{"name": "continuation reader"}, person)
+	minted := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v2/me/agent-tokens", map[string]string{"name": "continuation reader"}, person)
 	if minted.Code != http.StatusCreated {
 		t.Fatalf("mint %s's personal token: status=%d body=%s", person, minted.Code, minted.Body.String())
 	}
@@ -2565,7 +2575,7 @@ func TestAContinuedFirstPageCommitsOnlyItsContinuationAsynchronously(t *testing.
 	reader := testserver.NewBrokerCaller(t)
 	const readerToken = "a-reader-token-reading-a-continued-list-asynchronously"
 	rig.Broker.Says(readerToken, apitest.ReadOnlyToken(reader.Jkt))
-	if known := rig.Serve(reader.Presenting(t, http.MethodGet, "/api/v1/whoami", readerToken, nil)); known.Code != http.StatusOK {
+	if known := rig.Serve(reader.Presenting(t, http.MethodGet, "/api/v2/me", readerToken, nil)); known.Code != http.StatusOK {
 		t.Fatalf("record the session's first use, a transaction of its own: status=%d body=%s", known.Code, known.Body.String())
 	}
 	texts := apitest.BuiltV2IssueListTexts(rig.Served)

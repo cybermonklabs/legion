@@ -13,12 +13,12 @@ import {
 } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { readErrorCode } from "./error-text";
-import { sleep, TRADE_ATTEMPT_MS } from "./token-client";
+import { sleep } from "./token-client";
 import { LockHeldError } from "./token-errors";
 
-export const DEVICE_LOGIN_STALE_LOCK_MS = TRADE_ATTEMPT_MS / 2;
+export const DEVICE_LOGIN_STALE_LOCK_MS = 15_000;
 
-export const LOCK_HEARTBEAT_MS = DEVICE_LOGIN_STALE_LOCK_MS / 3;
+export const LOCK_HEARTBEAT_MS = 5_000;
 
 export const DEVICE_LOGIN_MOST_BYTES = 64 * 1024;
 

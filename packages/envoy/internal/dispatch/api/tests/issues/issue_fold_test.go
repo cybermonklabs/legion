@@ -297,7 +297,7 @@ func TestAFoldKeepsTheCloseVisibleWhenTheReceivingProjectIsHidden(t *testing.T) 
 	child := rig.Issue(t, nil, parent, "testing")
 	owner := rig.ProvenSession(t, apitest.ChildStatusArchitect)
 	const project = "FOLD"
-	apitest.RequireTaken(t, "create a visible receiving project", rig.AsPerson(t, http.MethodPost, "/api/v1/projects",
+	apitest.RequireTaken(t, "create a visible receiving project", rig.AsPerson(t, http.MethodPost, "/api/v2/projects",
 		map[string]any{"key": project, "name": "Receiving work"}), http.StatusCreated)
 	created := rig.AsPerson(t, http.MethodPost, "/api/v1/issues",
 		map[string]any{"project": project, "title": "Receiving work"})
@@ -371,7 +371,7 @@ func TestAFoldAnswersAHiddenTargetLikeAnAbsentOne(t *testing.T) {
 	parent := newFoldParentAtTesting(t, rig, apitest.ChildStatusArchitect)
 	child := rig.Issue(t, nil, parent, "testing")
 	const project = "FOLD"
-	apitest.RequireTaken(t, "create the receiving project", rig.AsPerson(t, http.MethodPost, "/api/v1/projects",
+	apitest.RequireTaken(t, "create the receiving project", rig.AsPerson(t, http.MethodPost, "/api/v2/projects",
 		map[string]any{"key": project, "name": "Receiving work"}), http.StatusCreated)
 	hidden := rig.IssueIn(t, project, "", "")
 	descendant := rig.IssueIn(t, project, child, "in_progress")

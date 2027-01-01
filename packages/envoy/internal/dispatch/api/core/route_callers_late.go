@@ -138,19 +138,22 @@ func (s *Server) gateNamedSession(route ApiRoute, next http.HandlerFunc) http.Ha
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		acting := caller
+		acting := addressed
 		switch {
 		case CredentialProvesSession(caller):
+			acting = caller.ID
 		case reads:
-			acting.ID = cmp.Or(RequestSession(r), addressed)
+			acting = cmp.Or(RequestSession(r), addressed)
 		default:
 			supplied, ok := s.bodyActor(w, r, limit, optional)
 			if !ok {
 				return
 			}
-			acting, _, err = s.ResolveBearerSession(r, caller, supplied)
+			if supplied != nil && supplied.Kind == "session" && strings.TrimSpace(supplied.ID) != "" {
+				acting = supplied.ID
+			}
 		}
-		if err == nil && acting.ID != addressed {
+		if acting != addressed {
 			s.RefuseCaller(w, r, rule)
 			return
 		}
@@ -260,7 +263,7 @@ func (s *Server) gateProjectDaemon(route ApiRoute, next http.HandlerFunc) http.H
 			}
 		}
 		switch covers := writer.CallerProject; {
-		case covers != "" && covers != key:
+		case !covers.Allows(key):
 			s.WriteHandlerError(w, r, OutsideProjectScopeError(covers))
 			return
 		case !provenDaemon:
@@ -343,7 +346,7 @@ const (
 // daemon of the project that executes the task work the request names (OutsideTeam). Every other
 // caller, including a proven session that is no daemon, stays refused before anything is read.
 func (s *Server) executesOutsideTask(r *http.Request, route ApiRoute, writer IssueWriter) (bool, error) {
-	ctx, issue, project := r.Context(), r.PathValue("key"), writer.CallerProject
+	ctx, issue, project := r.Context(), r.PathValue("key"), writer.CallerProject.Key()
 	if project == "" || !writer.ProvesProjectDaemon(project) || access.HidesIssue(ctx, issue) {
 		return false, nil
 	}

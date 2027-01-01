@@ -31,23 +31,11 @@ var ErrDeviceLoginReplaced = internal.ErrDeviceLoginReplaced
 // IsFinalRefusal reports whether a trade failed in a way no retry cures.
 func IsFinalRefusal(err error) bool { return internal.IsFinalRefusal(err) }
 
-// BrokerRoute reads only the environment and reports which route it selects: nil where it
-// selects a broker trade or the token-file identity, an error wrapping ErrNoBrokerRoute where it
-// names none, and another error where the selected identity lacks a setting it requires.
-// Address errors are reported at credential construction or first use.
-func BrokerRoute(getenv func(string) string) error { return internal.BrokerRoute(getenv) }
-
 // NewSessionCredential validates the config. The first request reads the environment and
 // obtains a credential for that origin.
 func NewSessionCredential(cfg SessionCredentialConfig) (*SessionCredential, error) {
 	return internal.NewSessionCredential(cfg)
 }
-
-// DispatchTokenFileVar names the Dispatch broker token file.
-const DispatchTokenFileVar = internal.DispatchTokenFileVar
-
-// DispatchDPoPKeyFileVar names the key file for the Dispatch broker token.
-const DispatchDPoPKeyFileVar = internal.DispatchDPoPKeyFileVar
 
 // TokenFiles names the Dispatch broker token and key files and the URL whose origin can receive
 // requests made with them. ProofOrigin can name the public origin to use in proofs sent to the
@@ -61,7 +49,8 @@ func DispatchTokenFiles(getenv func(string) string) (TokenFiles, bool, error) {
 }
 
 // NewTokenFilesTransport reads the token and key files on each request to the configured origin.
-// It uses http.DefaultTransport when base is nil.
-func NewTokenFilesTransport(files TokenFiles, base http.RoundTripper) http.RoundTripper {
+// It refuses files that DispatchTokenFiles would not return. It uses http.DefaultTransport when
+// base is nil.
+func NewTokenFilesTransport(files TokenFiles, base http.RoundTripper) (http.RoundTripper, error) {
 	return internal.NewTokenFilesTransport(files, base)
 }

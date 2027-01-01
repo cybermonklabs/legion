@@ -1550,6 +1550,7 @@ func turnEnded(m *Machine, ctx context.Context, _ Event) error {
 	m.claim.LastTurnEnd = m.deps.Clock.Now()
 	m.claim.Budgets.Deaths = 0
 	m.claim.SessionRun.Ends, m.claim.SessionRun.Endings, m.claim.SessionRun.TurnFinished = 0, nil, true
+	m.endUnreported = true
 	if m.compacting != nil {
 		m.log.Info("supervise: a turn ended while this claim's session is being compacted; the claim stays working until the compaction ends")
 		m.compacting.inTurn, m.compacting.back = false, StateIdle
@@ -1566,9 +1567,6 @@ func turnEnded(m *Machine, ctx context.Context, _ Event) error {
 	}
 	if m.resultPending() {
 		return nil
-	}
-	if p := m.claim.Pending; p != nil && p.TaskLaunch != nil || m.agentRun() {
-		m.report(m.current(), StateIdle)
 	}
 	return m.afterTurn(ctx)
 }
@@ -1747,7 +1745,9 @@ func promptResulted(m *Machine, ctx context.Context, ev Event) error {
 		}
 	}
 	var unsaved error
-	if p := m.claim.Pending; !p.Ran {
+	p := m.claim.Pending
+	repeated := p.Ran
+	if !repeated {
 		p.Ran = true
 		if unsaved = m.markDeliveryRan(ctx); unsaved != nil && m.refusal != nil {
 			return unsaved
@@ -1758,6 +1758,9 @@ func promptResulted(m *Machine, ctx context.Context, ev Event) error {
 	case m.claim.State == StateWorking:
 		err = m.sendPending(ctx)
 	default:
+		if !repeated {
+			m.endUnreported = true
+		}
 		if err = m.settle(ctx); err == nil {
 			err = m.afterTurn(ctx)
 		}
@@ -2081,7 +2084,11 @@ func reregister(m *Machine, ctx context.Context, ev Event) error {
 }
 
 func (m *Machine) prepareRegistration(ctx context.Context, r RequestRegister) (func(context.Context) error, error) {
-	if err := checkSessionNames(r.Session, r.SessionFile, m.paneDataDirs()); err != nil {
+	panes := m.paneDataDirs()
+	if r.SessionFile == "" && m.agentRun() {
+		panes = nil // Its launcher opens the conversation, so the agent names no file.
+	}
+	if err := checkSessionNames(r.Session, r.SessionFile, panes); err != nil {
 		return nil, err
 	}
 	var activate func(context.Context) error
@@ -2422,6 +2429,12 @@ func updateRoundOf(id string) (string, bool) {
 		return "", false
 	}
 	return rest[:cut], true
+}
+
+// UpdateAsk reports whether this delivery is the ask of an older daemon for an update round.
+func (d Delivery) UpdateAsk() bool {
+	_, asks := updateRoundOf(d.ID)
+	return asks
 }
 
 func (m *Machine) dropUpdateTask(ctx context.Context) error {

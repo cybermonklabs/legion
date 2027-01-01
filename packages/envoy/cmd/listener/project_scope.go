@@ -366,6 +366,10 @@ func (h *edgeTopicHold) releasedRoleWarning(role string) string {
 const edgeReleaseFailedPrefix = "envoy: a role claim of a project the session's token does not list could not be released and stands, so the session is not registered here"
 
 func writeEdgeReleaseRefusal(ctx context.Context, w http.ResponseWriter, r *http.Request, refusals *registrationRefusals, err error) {
+	if errors.Is(err, errPrivateProjectsUnknown) {
+		privateProjectsUnknownRefusal().writeRegistration(w, r, refusals, refusedPrivateProjectsUnknown)
+		return
+	}
 	if !storeAnswered(ctx, err) {
 		refusals.writeBusUnavailable(w, r, refusedEdgeBusUnavailable, err)
 		return
@@ -422,7 +426,7 @@ func (h *edgeTopicHold) refusedRoles(ctx context.Context, registry *store.Regist
 		return nil, nil
 	}
 	if unnamed, err := h.private.unnamed(); err != nil || len(unnamed) == 0 {
-		return nil, nil
+		return nil, err
 	}
 	return registry.RefusedRoleClaims(ctx, h.sessionID, h.roleRule())
 }

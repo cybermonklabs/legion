@@ -21,7 +21,7 @@ import (
 func TestSessionClientRequiresAConfiguredBrokerRoute(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
-	said := map[string]map[string]string{}
+	said := map[string]string{}
 	for _, row := range []struct {
 		name          string
 		env           map[string]string
@@ -29,61 +29,44 @@ func TestSessionClientRequiresAConfiguredBrokerRoute(t *testing.T) {
 		names, absent []string
 		group         string
 		notConfigured bool
-		selected      bool
 	}{
-		{"no broker", map[string]string{IdentityVar: "kubernetes"}, "", []string{BrokerURLVar}, []string{IdentityVar}, "no broker", true, false},
-		{"no identity", map[string]string{BrokerURLVar: "https://broker.example"}, "", []string{IdentityVar}, []string{"broker.example"}, "no identity", true, false},
-		{"wrong scheme", map[string]string{BrokerURLVar: "file:///broker", IdentityVar: "kubernetes", MachineTokenFileVar: "/unused"}, BrokerURLVar + " ", []string{"http", "https"}, []string{"file:", "127.0.0.1"}, "scheme", false, true},
-		{"device login with the wrong scheme", map[string]string{BrokerURLVar: "file:///broker", IdentityVar: IdentityDeviceLogin, DeviceLoginFileVar: "/must-not-be-opened"}, BrokerURLVar + " ", []string{"http", "https"}, []string{"file:", "127.0.0.1"}, "scheme", false, true},
-		{"device login over http off this machine", map[string]string{BrokerURLVar: "http://broker.example", IdentityVar: IdentityDeviceLogin, DeviceLoginFileVar: "/must-not-be-opened"}, BrokerURLVar + " ", []string{"https", "127.0.0.1", "::1", "localhost"}, []string{"broker.example"}, "off loopback", false, true},
-		{"token file without its files", map[string]string{IdentityVar: IdentityTokenFile}, TokenFileVar + " ", []string{IdentityVar + "=" + IdentityTokenFile}, nil, "required", false, true},
-		{"incomplete identity", map[string]string{BrokerURLVar: "https://broker.example", IdentityVar: "pane"}, "AGENT_SECRETS_PANE_REGISTRAR ", []string{IdentityVar + "=pane"}, nil, "required", false, false},
+		{"no broker", map[string]string{IdentityVar: "kubernetes"}, "", []string{BrokerURLVar}, []string{IdentityVar}, "no broker", true},
+		{"no identity", map[string]string{BrokerURLVar: "https://broker.example"}, "", []string{IdentityVar}, []string{"broker.example"}, "no identity", true},
+		{"wrong scheme", map[string]string{BrokerURLVar: "file:///broker", IdentityVar: "kubernetes", MachineTokenFileVar: "/unused"}, BrokerURLVar + " ", []string{"http", "https"}, []string{"file:", "127.0.0.1"}, "scheme", false},
+		{"device login with the wrong scheme", map[string]string{BrokerURLVar: "file:///broker", IdentityVar: IdentityDeviceLogin, DeviceLoginFileVar: "/must-not-be-opened"}, BrokerURLVar + " ", []string{"http", "https"}, []string{"file:", "127.0.0.1"}, "scheme", false},
+		{"device login over http off this machine", map[string]string{BrokerURLVar: "http://broker.example", IdentityVar: IdentityDeviceLogin, DeviceLoginFileVar: "/must-not-be-opened"}, BrokerURLVar + " ", []string{"https", "127.0.0.1", "::1", "localhost"}, []string{"broker.example"}, "off loopback", false},
+		{"token file without its files", map[string]string{IdentityVar: IdentityTokenFile}, TokenFileVar + " ", []string{IdentityVar + "=" + IdentityTokenFile}, nil, "required", false},
+		{"incomplete identity", map[string]string{BrokerURLVar: "https://broker.example", IdentityVar: "pane"}, "AGENT_SECRETS_PANE_REGISTRAR ", []string{IdentityVar + "=pane"}, nil, "required", false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			getenv := getenvOf(row.env)
-			for where, err := range map[string]error{"BrokerRoute": BrokerRoute(getenv), "NewSessionClient": sessionClientSetupError(ctx, getenv)} {
-				if where == "BrokerRoute" && row.selected {
-					if err != nil {
-						t.Errorf("BrokerRoute: %v, want nil: the environment selects this route, and NewSessionClient alone refuses it", err)
-					}
-					continue
-				}
-				if err == nil || errors.Is(err, ErrNoBrokerRoute) != row.notConfigured || strings.ContainsAny(err.Error(), "\r\n") {
-					t.Errorf("%s: %v, want a one-line refusal, and missing route=%t", where, err, row.notConfigured)
-					continue
-				}
-				text := err.Error()
-				if row.notConfigured {
-					text = strings.TrimPrefix(text, ErrNoBrokerRoute.Error()+": ")
-				}
-				if !strings.HasPrefix(text, row.prefix) {
-					t.Errorf("%s: %q, want it to begin with %q", where, err, row.prefix)
-				}
-				for _, name := range row.names {
-					if !strings.Contains(text, name) {
-						t.Errorf("%s: %q, want it to name %q", where, err, name)
-					}
-				}
-				for _, value := range row.absent {
-					if strings.Contains(text, value) {
-						t.Errorf("%s: %q names %q", where, err, value)
-					}
-				}
-				if said[where] == nil {
-					said[where] = map[string]string{}
-				}
-				for group, before := range said[where] {
-					if group != row.group && before == err.Error() {
-						t.Errorf("%s: %q, both for %s and for %s; want one refusal per gap", where, err, row.group, group)
-					}
-				}
-				said[where][row.group] = err.Error()
+			err := sessionClientSetupError(ctx, getenvOf(row.env))
+			if err == nil || errors.Is(err, ErrNoBrokerRoute) != row.notConfigured || strings.ContainsAny(err.Error(), "\r\n") {
+				t.Fatalf("NewSessionClient: %v, want a one-line refusal, and missing route=%t", err, row.notConfigured)
 			}
+			text := err.Error()
+			if row.notConfigured {
+				text = strings.TrimPrefix(text, ErrNoBrokerRoute.Error()+": ")
+			}
+			if !strings.HasPrefix(text, row.prefix) {
+				t.Errorf("NewSessionClient: %q, want it to begin with %q", err, row.prefix)
+			}
+			for _, name := range row.names {
+				if !strings.Contains(text, name) {
+					t.Errorf("NewSessionClient: %q, want it to name %q", err, name)
+				}
+			}
+			for _, value := range row.absent {
+				if strings.Contains(text, value) {
+					t.Errorf("NewSessionClient: %q names %q", err, value)
+				}
+			}
+			for group, before := range said {
+				if group != row.group && before == err.Error() {
+					t.Errorf("NewSessionClient: %q, both for %s and for %s; want one refusal per gap", err, row.group, group)
+				}
+			}
+			said[row.group] = err.Error()
 		})
-	}
-	getenv := getenvOf(map[string]string{BrokerURLVar: "https://broker.example", IdentityVar: "kubernetes", MachineTokenFileVar: "/must-not-be-opened"})
-	if err := BrokerRoute(getenv); err != nil {
-		t.Fatalf("BrokerRoute with a syntactically configured machine: %v", err)
 	}
 }
 

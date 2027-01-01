@@ -108,7 +108,7 @@ func SetViewer(ctx context.Context, tx pgx.Tx, viewer Viewer) error {
 	if err != nil {
 		return err
 	}
-	return installViewer(ctx, tx, &viewerSettings{PreparedViewer: prepared, form: asOwnerForTest})
+	return installViewer(ctx, tx, &viewerSettings{PreparedViewer: prepared, form: keepingRole})
 }
 
 func installViewer(ctx context.Context, tx pgx.Tx, settings *viewerSettings) error {
@@ -138,13 +138,13 @@ type settingsForm int
 const (
 	asRequestRole settingsForm = iota
 	asOwner
-	asOwnerForTest
+	keepingRole
 )
 
 var settingsSQL = [...]string{
-	asRequestRole:  `select ` + viewerSettingsSQL + `, ` + requestRoleSQL,
-	asOwner:        `select set_config('role', 'none', true), ` + viewerSettingsSQL,
-	asOwnerForTest: `select ` + viewerSettingsSQL,
+	asRequestRole: `select ` + viewerSettingsSQL + `, ` + requestRoleSQL,
+	asOwner:       `select set_config('role', 'none', true), ` + viewerSettingsSQL,
+	keepingRole:   `select ` + viewerSettingsSQL,
 }
 
 type viewerSettings struct {

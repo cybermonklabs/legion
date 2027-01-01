@@ -293,7 +293,7 @@ func TestAMessageALockConflictEndsPastItsFifthDeliveryIsHandedBackUntilItApplies
 			r := newCIRig(t, cievents.NewRegistry(handler), ciRigOptions{})
 			r.rowsTable()
 			naks := make(chan *natsgo.Msg, 1024)
-			sub, err := r.admin.ChanSubscribe("$JS.EVENT.ADVISORY.CONSUMER.MSG_NAKED."+testnatsstream.NotificationsStream+"."+ciRigDurable, naks)
+			sub, err := r.admin.ChanSubscribe("$JS.EVENT.ADVISORY.CONSUMER.MSG_NAKED."+ciRigStream+"."+ciRigDurable, naks)
 			if err != nil {
 				t.Fatalf("subscribe to the durable's hand-back advisories: %v", err)
 			}
@@ -308,7 +308,7 @@ func TestAMessageALockConflictEndsPastItsFifthDeliveryIsHandedBackUntilItApplies
 			case <-testwait.Context(t).Done():
 				t.Fatalf("the message SQLSTATE %s ended %d times never reached an apply after them", code, conflicts)
 			}
-			if _, err := r.js.GetMsg(testnatsstream.NotificationsStream, 7); err != nil {
+			if _, err := r.js.GetMsg(ciRigStream, 7); err != nil {
 				t.Errorf("while its first successful apply waits before its commit, the broker holds no message 7 (%v), want it unacknowledged", err)
 			}
 			if info := r.consumer(); info.AckFloor.Stream >= 7 {
@@ -460,7 +460,7 @@ func TestAMessageALockConflictEndsEveryTimeIsParkedForTheReplayerOnceItIsAnHourO
 		if info := r.consumer(); info.AckFloor.Stream >= 7 {
 			t.Fatalf("%s, the durable's ack floor is %d, want below 7: message 7 is still unacknowledged", step.name, info.AckFloor.Stream)
 		}
-		if _, err := r.js.GetMsg(testnatsstream.NotificationsStream, 7); err != nil {
+		if _, err := r.js.GetMsg(ciRigStream, 7); err != nil {
 			t.Fatalf("%s, the broker holds no message 7 (%v), want it unacknowledged", step.name, err)
 		}
 	}
@@ -545,10 +545,11 @@ func suiteRepair(readAt time.Time) contracts.Envelope {
 func TestAParkedRepairIsStoredUnderItsPayloadsKind(t *testing.T) {
 	t.Parallel()
 	r := newCIRig(t, cievents.NewRegistry(), ciRigOptions{})
+	stop := r.startRepairLane()
 	seq := r.publish(suiteRepair(time.Now().UTC()))
-	_, stop := r.start()
-	r.awaitAckFloor(seq)
-	parked, ok := r.parked(r.streamEpoch(), seq)
+	r.awaitRepairFloor(seq)
+	epoch := r.epochOf(testnatsstream.NotificationsStream)
+	parked, ok := r.parked(epoch, seq)
 	if !ok || parked.kind != "check_suite" || parked.reason != cievents.ParkedNoHandler {
 		t.Fatalf("the check_suite repair is parked as %+v (held %t), want no_handler under check_suite", parked, ok)
 	}
@@ -564,7 +565,7 @@ func TestAParkedRepairIsStoredUnderItsPayloadsKind(t *testing.T) {
 		t.Errorf("the replayed row reached the handler as %+v, want the check_suite repair answer of suite 7", msg)
 	}
 	testwait.Until(t, "the replayed row to be deleted", func() (bool, bool) {
-		_, held := r.parked(r.streamEpoch(), seq)
+		_, held := r.parked(epoch, seq)
 		return held, !held
 	})
 }
@@ -642,18 +643,19 @@ func (r *ciRig) readRun(id int64) storedRun {
 func TestARepeatedRepairAnswerIsAppliedOnce(t *testing.T) {
 	t.Parallel()
 	r := newCIRig(t, cievents.Default(), ciRigOptions{duplicates: time.Second})
-	first := r.publishDelivery(contracts.GithubCheckRun, "delivery-run", checkRunBody(901, "success"))
-	answer := runRepair(901, "success", time.Now().UTC(), r.streamEpoch(), first)
-	r.publish(answer)
-	newer := r.publishDelivery(contracts.GithubCheckRun, "delivery-run-newer", checkRunBody(901, "failure"))
 	r.start()
-	r.awaitAckFloor(newer)
+	r.startRepairLane()
+	first := r.publishDelivery(contracts.GithubCheckRun, "delivery-run", checkRunBody(901, "success"))
+	r.awaitAckFloor(first)
+	answer := runRepair(901, "success", time.Now().UTC(), r.streamEpoch(), first)
+	r.awaitRepairFloor(r.publish(answer))
+	r.awaitAckFloor(r.publishDelivery(contracts.GithubCheckRun, "delivery-run-newer", checkRunBody(901, "failure")))
 	before := r.readRun(901)
 	if !before.unresolved || before.unresolvedAt == nil {
 		t.Fatalf("after a differing delivery newer than the answer the run is unresolved %t at %v, want unresolved", before.unresolved, before.unresolvedAt)
 	}
 	second := r.republish(answer)
-	r.awaitAckFloor(second)
+	r.awaitRepairFloor(second)
 	if after := r.readRun(901); after.unresolvedAt == nil || !after.unresolvedAt.Equal(*before.unresolvedAt) ||
 		after.streamSeq != before.streamSeq || after.delivery != before.delivery {
 		t.Errorf("the answer's copy beyond the duplicate window moved the run from %+v to %+v; want it unchanged", before, after)
@@ -663,15 +665,15 @@ func TestARepeatedRepairAnswerIsAppliedOnce(t *testing.T) {
 func TestAnEqualRepairAnswerStillRecordsItsRead(t *testing.T) {
 	t.Parallel()
 	r := newCIRig(t, cievents.Default(), ciRigOptions{})
-	r.publishDelivery(contracts.GithubCheckRun, "delivery-run", checkRunBody(902, "success"))
+	r.start()
+	r.startRepairLane()
+	r.awaitAckFloor(r.publishDelivery(contracts.GithubCheckRun, "delivery-run", checkRunBody(902, "success")))
 	firstRead := time.Now().UTC().Truncate(time.Microsecond)
 	secondRead := firstRead.Add(time.Minute)
-	r.publish(runRepair(902, "success", firstRead, r.streamEpoch(), 1))
-	r.start()
-	r.awaitApplied(2)
+	r.awaitRepairFloor(r.publish(runRepair(902, "success", firstRead, r.streamEpoch(), 1)))
 	before := r.readRun(902)
 	last := r.publish(runRepair(902, "success", secondRead, r.streamEpoch(), 2))
-	r.awaitAckFloor(last)
+	r.awaitRepairFloor(last)
 	after := r.readRun(902)
 	if after.readAt == nil || !after.readAt.Equal(secondRead) || after.readStatus == nil || *after.readStatus != 200 {
 		t.Errorf("after the second equal answer the run reads read_at %v, read_status %v; want %s and 200", after.readAt, after.readStatus, secondRead)
@@ -759,8 +761,8 @@ func TestABindThatCannotBindTheDurableMarksNothing(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("store octo-org/octo-repo#43 at %s: %v", head, err)
 	}
-	if err := r.js.DeleteStream(testnatsstream.NotificationsStream); err != nil {
-		t.Fatalf("delete %s, so no bind can read it: %v", testnatsstream.NotificationsStream, err)
+	if err := r.js.DeleteStream(ciRigStream); err != nil {
+		t.Fatalf("delete %s, so no bind can read it: %v", ciRigStream, err)
 	}
 	if _, err := r.pool.Exec(ctx, `delete from check_states_owed`); err != nil {
 		t.Fatalf("clear the marks the head's own write made: %v", err)

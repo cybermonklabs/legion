@@ -61,7 +61,7 @@ func credential(target, session string) (http.RoundTripper, error) {
 		return nil, err
 	}
 	if set {
-		return cipherclient.NewTokenFilesTransport(files, nil), nil
+		return cipherclient.NewTokenFilesTransport(files, nil)
 	}
 	parsed, err := url.Parse(target)
 	if err != nil {

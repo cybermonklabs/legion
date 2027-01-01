@@ -82,9 +82,10 @@ func TestAKeystrokeWaitingOnASlowClosesDocumentLockIsStored(t *testing.T) {
 	const margin = 50 * time.Millisecond
 	wrapper := &peerInsertDocs{}
 	settles, otherClock := clocktest.New(time.Now()), clocktest.New(time.Now())
+	rooms := docstest.NewSignalWire()
 	var documentService *docs.Service
 	handler, database := testserver.NewInteractionHandler(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, Identity: apitest.HeaderIdentity(database), Clock: settles})
+		documentService = docs.New(docs.Deps{Store: database, Identity: apitest.HeaderIdentity(database), Clock: settles, Rooms: rooms})
 		testcleanup.Add(t, func() { _ = docstest.Shutdown(t, testwait.Context(t), documentService) })
 		wrapper.API = documentService
 		return wrapper
@@ -121,9 +122,10 @@ func TestAKeystrokeWaitingOnASlowClosesDocumentLockIsStored(t *testing.T) {
 	if before := storetest.StatementTimeoutIn(t, appends, "on the browser append pool before the close"); before != storetest.LockWaitRoleDefault {
 		t.Fatalf("the browser append pool starts at statement_timeout %s, want the session's default %s", before, storetest.LockWaitRoleDefault)
 	}
-	other := docs.New(docs.Deps{Store: second, Identity: apitest.HeaderIdentity(second), Settle: apitest.PastTheRun, CloseMargin: margin, Clock: otherClock})
+	other := docs.New(docs.Deps{Store: second, Identity: apitest.HeaderIdentity(second), Settle: apitest.PastTheRun, CloseMargin: margin, Clock: otherClock, Rooms: rooms})
 	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, ctx, other) })
 	apitest.RunDocumentRoomSync(t, second, other)
+	rooms.AwaitReceiver(t, other.ProcessID())
 	peer := apitest.ConnectBrowserPeer(t, other, issue.PrimaryArtifactID)
 	var appendPID uint32
 	wrapper.insert = func() {

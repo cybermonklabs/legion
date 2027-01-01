@@ -47,12 +47,8 @@ TestRoleClaimSurvivesLostAnswers	unrun	no script or Bazel target selects it; go 
 TestScriptedStandinIdentifiesOnlyIssuedSystemContexts	bazel	//packages/daemon/internal/daemon:daemon_step_models_chain_test
 TestScriptedStandinRetainsEachIssuedSubagentContext	bazel	//packages/daemon/internal/daemon:daemon_step_models_chain_test
 TestStage4aSandboxRuntimeLive	unrun	no script or Bazel target selects it: go test -tags e2e ./internal/runtime/sandbox -run in packages/daemon runs it by hand
-TestStaleTaskReleaseLeavesTheReplacementProcessAlive	unrun	no script or Bazel target selects it; go test -tags e2e ./internal/daemon -run in packages/daemon runs it by hand
+TestStaleTaskReleaseLeavesTheReplacementProcessAlive	bazel	//packages/daemon/internal/daemon:stale_task_release_live_test
 TestStepModelsLive	bazel	//packages/daemon/internal/daemon:daemon_step_models_chain_test
-TestStepModelsStandinIdentifiesOnlyItsSystemContext	bazel	//packages/daemon/internal/daemon:daemon_step_models_chain_test
-TestStepModelsStandinKeepsClaudePromptIdentity	bazel	//packages/daemon/internal/daemon:daemon_step_models_chain_test
-TestStepModelsStandinKeepsSideAndPhaseGates	bazel	//packages/daemon/internal/daemon:daemon_step_models_chain_test
-TestStepModelsStandinProgressesFromMainThroughChildAndBack	bazel	//packages/daemon/internal/daemon:daemon_step_models_chain_test
 TestStepRecordsReadLive	bazel	//packages/daemon/internal/daemon:step_records_read_live_test
 TestStepRecordsWriterLive	bazel	//packages/daemon/internal/daemon:step_records_writer_live_test
 TestTheDaemonWritesAsItselfOnlyInItsProject	bazel	//scripts:dispatch_broker_daemon_test

@@ -20,7 +20,6 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"syscall"
 	"unicode"
 	"unicode/utf8"
 
@@ -69,9 +68,9 @@ func externalAccountFor(audience string) (Source, string, error) {
 	if file == "" {
 		return nil, credentialsFileVar + " is unset", nil
 	}
-	data, err := os.ReadFile(file)
+	data, err := readDispatchFile(file)
 	if err != nil {
-		return nil, "", fmt.Errorf("read the credentials file %s names: %w", credentialsFileVar, redact.File(err))
+		return nil, "", fmt.Errorf("read the credentials file %s names: %w", credentialsFileVar, credentialFileError(err))
 	}
 	var head struct {
 		Type          string `json:"type"`
@@ -172,6 +171,9 @@ func (e *ExternalAccountIdentity) Token(ctx context.Context) (string, string, er
 		if reason := certificateFailure(*fields.certificate()); reason != "" {
 			return "", "", e.mintFailure(certified, reason)
 		}
+	}
+	if reason := subjectFileFailure(fields); reason != "" {
+		return "", "", e.mintFailure(certified, reason)
 	}
 	creds, err := credentials.NewCredentialsFromJSON(credentials.ExternalAccount, credential, options)
 	if err != nil {
@@ -323,13 +325,25 @@ var libraryAnswer = regexp.MustCompile(`(?s)\Acredentials: status code ([0-9]{3}
 const defaultTokenURL = "https://sts.googleapis.com/v1/token"
 
 func credentialFileFailure(fields credentialFields) string {
-	if file := fields.file(); file != "" {
-		if err := opens(file); err != nil {
-			return "read the subject token file its credential_source names: " + redact.File(err).Error()
-		}
+	if reason := subjectFileFailure(fields); reason != "" {
+		return reason
 	}
 	if certificate := fields.certificate(); certificate != nil {
 		return certificateFailure(*certificate)
+	}
+	return ""
+}
+
+func subjectFileFailure(fields credentialFields) string {
+	if file := fields.file(); file != "" {
+		if _, err := readDispatchFile(file); err != nil {
+			return "read the subject token file its credential_source names: " + credentialFileError(err).Error()
+		}
+	}
+	if source := fields.Source; source != nil && source.Executable != nil && source.Executable.OutputFile != "" {
+		if _, err := readDispatchFile(source.Executable.OutputFile); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return "read the output file its credential_source's executable names: " + credentialFileError(err).Error()
+		}
 	}
 	return ""
 }
@@ -424,8 +438,8 @@ func certificateFailure(source certificateSource) string {
 	var chain []byte
 	if source.TrustChain != "" {
 		var err error
-		if chain, err = os.ReadFile(source.TrustChain); err != nil {
-			return "read the trust chain its credential_source names: " + redact.File(err).Error()
+		if chain, err = readDispatchFile(source.TrustChain); err != nil {
+			return "read the trust chain its credential_source names: " + credentialFileError(err).Error()
 		}
 	}
 	if source.Config != "" && source.UseDefault {
@@ -441,9 +455,9 @@ func certificateFailure(source certificateSource) string {
 	if config == "" {
 		return ""
 	}
-	data, err := os.ReadFile(config)
+	data, err := readDispatchFile(config)
 	if err != nil {
-		return "read " + what + ": " + redact.File(err).Error()
+		return "read " + what + ": " + credentialFileError(err).Error()
 	}
 	if repeated, err := repeatsKey(data, certificateConfigType); err != nil {
 		return what + " is not JSON"
@@ -458,13 +472,13 @@ func certificateFailure(source certificateSource) string {
 	if workload == nil || workload.CertPath == "" || workload.KeyPath == "" {
 		return what + " holds no workload certificate and private key"
 	}
-	cert, err := os.ReadFile(workload.CertPath)
+	cert, err := readDispatchFile(workload.CertPath)
 	if err != nil {
-		return "read the certificate its certificate configuration names: " + redact.File(err).Error()
+		return "read the certificate its certificate configuration names: " + credentialFileError(err).Error()
 	}
-	key, err := os.ReadFile(workload.KeyPath)
+	key, err := readDispatchFile(workload.KeyPath)
 	if err != nil {
-		return "read the private key its certificate configuration names: " + redact.File(err).Error()
+		return "read the private key its certificate configuration names: " + credentialFileError(err).Error()
 	}
 	leaf := pemCertificate(cert)
 	if leaf == nil {
@@ -517,22 +531,6 @@ func trustChainFailure(chain []byte, leaf *x509.Certificate) string {
 		read++
 	}
 	return ""
-}
-
-func opens(path string) error {
-	f, err := os.Open(path)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	info, err := f.Stat()
-	if err != nil {
-		return err
-	}
-	if info.IsDir() {
-		return &fs.PathError{Op: "read", Path: path, Err: syscall.EISDIR}
-	}
-	return nil
 }
 
 func repeatsKey(data []byte, schema reflect.Type) (bool, error) {

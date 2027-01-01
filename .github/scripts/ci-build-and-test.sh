@@ -166,9 +166,13 @@ ci_bazel_run() {
   fi
   if [[ -n $expired ]]; then ci_bazel_expired=1; fi
   case $status in 3[2346789] | 45) ci_bazel_outside=1 ;; esac
-  if [[ -n $expired && $command != test ]]; then
+  if [[ -n $expired ]]; then
     judged='with no tests judged'
-    if [[ -e "$state/test.exit" ]]; then judged='after the tests had ended'; fi
+    if [[ $command == test ]] && (( remaining > 0 )); then
+      judged='while the tests ran'
+    elif [[ -e "$state/test.exit" ]]; then
+      judged='after the tests had ended'
+    fi
     printf '::error::Bazel build budget expired %s (budget: %s s, elapsed: %s s).\n' \
       "$judged" "$((ci_bazel_deadline - ci_bazel_started))" "$((SECONDS - ci_bazel_started))" >&2 || :
   fi

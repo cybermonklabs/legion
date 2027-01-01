@@ -96,6 +96,13 @@ func (c *Claude) Skills() (host, directory string) {
 	return "claude", filepath.Join(c.settings.ConfigDir, "skills")
 }
 
+// Capabilities declare nothing beyond ACP's defaults.
+func (c *Claude) Capabilities() acp.ClientCapabilities { return acp.ClientCapabilities{} }
+
+// Background gives no job. When Claude Code opens the conversation again, it tells the agent itself which of
+// its background jobs did not end.
+func (c *Claude) Background() []agentrun.Job { return nil }
+
 // Command starts the adapter, which starts Claude Code when the conversation opens.
 func (c *Claude) Command() agentrun.Command {
 	env := slices.DeleteFunc(slices.Clone(c.settings.Environment), func(entry string) bool {
@@ -173,7 +180,7 @@ func (c *Claude) meta() map[string]any {
 		options["settings"] = json.RawMessage(c.route.Inline)
 	}
 	return map[string]any{
-		"systemPrompt": map[string]any{"append": c.roleText},
+		"systemPrompt": map[string]any{"append": c.roleText, "snapshot": false},
 		"claudeCode": map[string]any{
 			"options": options,
 			"emitRawSDKMessages": []map[string]any{

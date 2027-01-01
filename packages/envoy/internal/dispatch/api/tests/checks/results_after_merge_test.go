@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const (
@@ -226,6 +227,113 @@ func TestAnAfterMergeCheckCannotRuleOutAMergeWithoutTheLinkedDefaultBranch(t *te
 	apitest.WriteKnownMergeOnBase(t, database, linked, 9, afterMergeH1, "", "slice/one", apitest.AfterMergeM)
 
 	apitest.ComparedNothing(t, apitest.ReadResults(t, handler, issue), "k5", model.ReasonRepositoryUnreadable, model.PassStandsUnknown)
+}
+
+// With no GitHub reader, a merge stored for a linked repository cannot be placed on that
+// repository's default branch, so the after_merge check compares with nothing because Dispatch
+// holds no reader, and so does the default_branch check of the issue's own repository.
+func TestAnAfterMergeCheckOfALinkedMergeComparesNothingWithNoGitHubReader(t *testing.T) {
+	t.Parallel()
+	const own, linked = "acme/widgets", "acme/tools"
+	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	if deps.ResultsGitHubForAPI() != nil {
+		t.Fatalf("the fixture holds a GitHub reader, want the deployment that holds none")
+	}
+	issue := testserver.IssueInRepository(t, handler, "REL", own, "Linked work with no GitHub reader").Key
+	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue, "verification.md", apitest.AfterMergeChecks)
+	apitest.LinkPullRequests(t, handler, issue, "https://github.com/"+linked+"/pull/9")
+	apitest.WriteKnownMergeOnBase(t, database, linked, 9, afterMergeH1, "", "slice/one", apitest.AfterMergeM)
+
+	read := apitest.ReadResults(t, handler, issue)
+	for _, check := range []string{"k5", "k6"} {
+		apitest.ComparedNothing(t, read, check, model.ReasonNoGitHubReader, model.PassStandsUnknown)
+	}
+}
+
+// An after_merge check scoped with ci_repo to a linked repository is decided by that repository
+// alone, so where Dispatch cannot read it, a result recorded against it is unknown for the reason
+// that repository gave and names it in commit_stands.repo, on the v1 results read and the v2 checks
+// read alike: no_github_reader where Dispatch holds no GitHub reader, and repository_unreadable
+// where GitHub refuses the reader that repository.
+func TestAScopedLinkedAfterMergeResultNamesTheRepositoryItCouldNotRead(t *testing.T) {
+	t.Parallel()
+	const own, linked = "acme/widgets", "acme/tools"
+	for _, row := range []struct {
+		name, project, reason string
+		serve                 func(t *testing.T) (http.Handler, *store.Store)
+	}{
+		{"no GitHub reader", "RELSN", model.ReasonNoGitHubReader, func(t *testing.T) (http.Handler, *store.Store) {
+			handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
+			if deps.ResultsGitHubForAPI() != nil {
+				t.Fatalf("the fixture holds a GitHub reader, want the deployment that holds none")
+			}
+			return handler, database
+		}},
+		{"a reader GitHub refuses the linked repository", "RELSR", model.ReasonRepositoryUnreadable, func(t *testing.T) (http.Handler, *store.Store) {
+			return testserver.LinkedRepositoriesGitHub(t, &apitest.LinkedGitHub{
+				Hidden: []string{linked}, Held: map[string][]string{own: {apitest.AfterMergeM}},
+			})
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			handler, database := row.serve(t)
+			issue := testserver.IssueInRepository(t, handler, row.project, own, "Work scoped to a linked repository").Key
+			apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue, "verification.md",
+				apitest.CiCheckBlock("s5", apitest.CiCheckOrdinary+` when="after_merge" ci_repo="`+linked+`"`))
+			pass := testserver.RecordAfterMerge(t, handler, issue, "s5", "tester", "pass", apitest.AfterMergeM)
+			apitest.SeedExec(t, database, "store the pass as one of the linked repository",
+				`update check_results set commit_repo = $2 where id = $1::uuid`, pass, linked)
+			apitest.LinkPullRequests(t, handler, issue, "https://github.com/"+linked+"/pull/9")
+			apitest.WriteKnownMergeOnBase(t, database, linked, 9, afterMergeH1, "", "main", apitest.AfterMergeM)
+			for _, read := range []struct {
+				route   string
+				results apitest.IssueResults
+			}{
+				{"GET /api/v1/issues/{key}/results", apitest.ReadResults(t, handler, issue)},
+				{"GET /api/v2/issues/{key}/checks", testserver.ReadChecksV2(t, handler, issue)},
+			} {
+				apitest.ComparedNothing(t, read.results, "s5", row.reason, model.PassStandsUnknown)
+				stands := apitest.StandsAt(t, read.results, "s5", pass, read.route+": the linked repository's pass", model.CommitUnknown, false)
+				if stands.Reason != row.reason || stands.Repo != linked {
+					t.Errorf("%s: the linked repository's pass stands %+v, want unknown for %s in %s", read.route, stands, row.reason, linked)
+				}
+			}
+		})
+	}
+}
+
+// A before_merge check scoped with ci_repo to a linked repository that holds no head of the issue
+// takes its reason from the issue's own repository, so its result does not say that Dispatch could
+// not read the linked one, on the v1 results read and the v2 checks read alike.
+func TestAScopedLinkedBeforeMergeResultDoesNotBlameTheRepositoryDispatchReads(t *testing.T) {
+	t.Parallel()
+	const own, linked = "acme/widgets", "acme/tools"
+	handler, database := testserver.LinkedRepositoriesGitHub(t, &apitest.LinkedGitHub{
+		Uninstalled: []string{own}, Held: map[string][]string{linked: {apitest.HeadCommit}},
+		Pulls: map[string]string{linked + "#7": "open"},
+	})
+	issue := testserver.IssueInRepository(t, handler, "RELSB", own, "Work scoped to a repository Dispatch reads").Key
+	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue, "verification.md",
+		apitest.CiCheckBlock("s6", apitest.CiCheckOrdinary+` when="before_merge" ci_repo="`+linked+`"`))
+	apitest.LinkPullRequests(t, handler, issue, "https://github.com/"+linked+"/pull/7")
+	recorded := testserver.RecordStored(t, handler, issue, "s6", apitest.HeadCommit)
+	if repo := apitest.StoredCommitRepo(t, database, recorded); repo == nil || *repo != linked {
+		t.Fatalf("the result at a commit only %s holds stored commit_repo %v, want %s", linked, repo, linked)
+	}
+	for _, read := range []struct {
+		route   string
+		results apitest.IssueResults
+	}{
+		{"GET /api/v1/issues/{key}/results", apitest.ReadResults(t, handler, issue)},
+		{"GET /api/v2/issues/{key}/checks", testserver.ReadChecksV2(t, handler, issue)},
+	} {
+		apitest.ComparedNothing(t, read.results, "s6", model.ReasonRepositoryUnreadable, model.PassStandsUnknown)
+		stands := apitest.StandsAt(t, read.results, "s6", recorded.ID, read.route+": the linked repository's pass", model.CommitUnknown, false)
+		if stands.Reason != model.ReasonRepositoryUnreadable || stands.Repo != "" {
+			t.Errorf("%s: the pass stands %+v, want unknown for %s with no repository, since Dispatch reads %s", read.route, stands, model.ReasonRepositoryUnreadable, linked)
+		}
+	}
 }
 
 // TestAnAfterMergeResultCountsOnlyAtACommitThatHoldsTheMerge: v-after-merge, cases 1, 2 and 3. An

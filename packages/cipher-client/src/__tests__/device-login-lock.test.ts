@@ -805,3 +805,58 @@ test("a lock over 64 KiB is taken over as stale without being read whole", async
   expect(longest).toBeLessThanOrEqual(64 * 1024);
   expect(await readdir(dirname(path))).toEqual([]);
 });
+
+const WAITER = `
+(async () => {
+  const { withDeviceLoginLock } = await import(process.env.LOGIN_LOCK_MODULE);
+  const { TRADE_ATTEMPT_MS } = await import(process.env.TRADE_ATTEMPT_MODULE);
+  try {
+    await withDeviceLoginLock(process.env.LOGIN_PATH, async () => process.stdout.write("took the lock\\n"), {
+      signal: AbortSignal.timeout(TRADE_ATTEMPT_MS),
+    });
+  } catch (error) {
+    process.stdout.write(error.name + "\\n");
+  }
+})();
+`;
+
+test("a waiter with a short trade budget leaves a heartbeating holder's lock alone", async () => {
+  const path = loginPath();
+  const release = Promise.withResolvers<void>();
+  const holding = Promise.withResolvers<void>();
+  let stillHeld = false;
+  const holder = withDeviceLoginLock(path, async (held) => {
+    holding.resolve();
+    await release.promise;
+    stillHeld = await held();
+  });
+  await holding.promise;
+  const waiter = Bun.spawn([process.execPath, "-e", WAITER], {
+    env: {
+      ...process.env,
+      AGENT_SECRETS_TRADE_ATTEMPT_MS: "2000",
+      LOGIN_PATH: path,
+      LOGIN_LOCK_MODULE: join(import.meta.dir, "..", "device-login.ts"),
+      TRADE_ATTEMPT_MODULE: join(import.meta.dir, "..", "token-client.ts"),
+    },
+    stdout: "pipe",
+    stderr: "inherit",
+  });
+  let watchdogFired = false;
+  const watchdog = setTimeout(() => {
+    watchdogFired = true;
+    waiter.kill();
+  }, 10_000);
+  let said = "";
+  try {
+    said = await new Response(waiter.stdout).text();
+    await waiter.exited;
+  } finally {
+    clearTimeout(watchdog);
+    release.resolve();
+    await holder;
+  }
+  expect(watchdogFired).toBe(false);
+  expect(said.trim()).toBe("LockHeldError");
+  expect(stillHeld).toBe(true);
+}, 20_000);

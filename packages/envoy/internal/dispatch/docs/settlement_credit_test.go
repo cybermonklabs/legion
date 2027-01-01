@@ -17,9 +17,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
-
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -411,21 +409,6 @@ func TestABrowserEditQueuedBehindAnOpenVersionIsNotCreditedAgainAfterAReopen(t *
 	if authors := latestVersionAuthors(t, service, artifactID); !reflect.DeepEqual(authors, []model.Actor{delta}) {
 		t.Fatalf("the reopened document's next version credits %+v, want %+v alone", authors, delta)
 	}
-}
-
-type dialedBrowser struct {
-	peer *docspeer.Peer
-	err  error
-}
-
-func connectBrowserAsync(serverURL, artifactID, login string) chan dialedBrowser {
-	dialed := make(chan dialedBrowser, 1)
-	go func() {
-		peer, err := docspeer.DialContext(context.Background(), socketURL(serverURL, artifactID),
-			http.Header{"X-Dispatch-User": []string{login}}, artifactID, crdt.New())
-		dialed <- dialedBrowser{peer: peer, err: err}
-	}()
-	return dialed
 }
 
 func connectBrowser(t *testing.T, serverURL, artifactID, login string) *docstest.Peer {
@@ -1094,16 +1077,16 @@ func reopenTestIssue(t *testing.T, service *Service) {
 		if _, err := tx.Exec(ctx, `update issues set closed_at = null where key = 'DOC-1'`); err != nil {
 			return fmt.Errorf("clear the issue's closed_at: %w", err)
 		}
-		if err := service.MarkReopenOwedAskDocuments(ctx, "DOC-1", nil); err != nil {
-			return err
-		}
 		versions, err := service.ClosedIssueVersions(ctx, "DOC-1")
 		if err != nil {
 			return err
 		}
+		if err := service.MarkReopenOwedAskDocuments(ctx, "DOC-1", nil); err != nil {
+			return err
+		}
 		return service.FollowClosedIssueVersions(ctx, "DOC-1", versions)
 	}); err != nil {
-		t.Fatalf("reopen the issue, mark owed its documents whose ask blocks wait for the reopen and follow its closed versions: %v", err)
+		t.Fatalf("reopen the issue, follow its closed versions and mark owed its documents whose ask blocks wait for the reopen: %v", err)
 	}
 	service.issueOpenChanged(context.Background(), "DOC-1")
 }

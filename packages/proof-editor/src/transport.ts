@@ -11,7 +11,7 @@ import {
 } from "@legion/contracts/dispatch-api-limits";
 import { createEncoder, toUint8Array, writeVarString, writeVarUint } from "lib0/encoding";
 import type { Awareness } from "y-protocols/awareness";
-import { Doc } from "yjs";
+import type { Doc } from "yjs";
 
 import { showUnsavedInput } from "./editing-session";
 import { openPendingEdits } from "./pending-edits";
@@ -25,6 +25,7 @@ import {
   startPendingSync,
   unsavedEntriesOfRows,
 } from "./pending-sync";
+import { createProofDoc } from "./proof-doc";
 import type { UnloadRow } from "./unload-fallback";
 
 export function showKeptInputNotSaved(rows: readonly UnloadRow[], login: string | undefined): void {
@@ -154,7 +155,7 @@ export function createDocumentConnection({
   callbacks,
 }: DocumentConnectionOptions): DocumentConnection {
   let sync: PendingSync | undefined;
-  const doc = new Doc({ gcFilter: () => sync?.mayCollect() ?? true });
+  const doc = createProofDoc({ gcFilter: () => sync?.mayCollect() ?? true });
   let destroyed = false;
   let announced = false;
   let provider: HocuspocusProvider;

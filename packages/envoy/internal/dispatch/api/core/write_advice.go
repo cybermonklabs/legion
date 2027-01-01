@@ -393,26 +393,18 @@ func supersededApprovalGates(ctx context.Context, q store.Queryer, artifactID st
 		return nil, fmt.Errorf("read the design gates this document records: %w", err)
 	}
 	defer rows.Close()
+	seen := IssueKeySeen(ctx)
 	var gates []displaymodel.SupersededApprovalGate
 	for rows.Next() {
 		var gate displaymodel.SupersededApprovalGate
 		if err := rows.Scan(&gate.Issue, &gate.Step); err != nil {
 			return nil, err
 		}
-		gates = append(gates, gate)
+		if seen(gate.Issue) {
+			gates = append(gates, gate)
+		}
 	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	issues := make([]string, len(gates))
-	for at, gate := range gates {
-		issues[at] = gate.Issue
-	}
-	seen, err := SeenIssueKeys(ctx, q, issues)
-	if err != nil {
-		return nil, err
-	}
-	return slices.DeleteFunc(gates, func(gate displaymodel.SupersededApprovalGate) bool { return !slices.Contains(seen, gate.Issue) }), nil
+	return gates, rows.Err()
 }
 
 func newestReviewAsApproval(ctx context.Context, q store.Queryer, artifactID string, version int) (*displaymodel.SupersededApproval, error) {

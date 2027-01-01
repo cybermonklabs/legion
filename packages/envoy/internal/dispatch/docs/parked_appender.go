@@ -92,7 +92,7 @@ func (s *Service) storeParkedEntry(room string, entry parkedBytes) {
 	started := time.Now()
 	if err == nil {
 		ctx := withRoomCursor(context.Background(), &entry.instance.cursor)
-		ctx = context.WithValue(ctx, parkedWriteAdmissionKey{}, entry.admission)
+		ctx = context.WithValue(ctx, parkedEntryKey{}, entry)
 		if entry.guarded {
 			version, cut, err = s.persistence.AppendGuardedUpdate(ctx, room, entry.update)
 		} else {

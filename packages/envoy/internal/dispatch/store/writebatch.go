@@ -194,7 +194,7 @@ func (b *WriteBatch) Send(ctx context.Context, tx pgx.Tx) error {
 			batch := pgx.Batch{QueuedQueries: queued[start:end]}
 			if err := tx.SendBatch(ctx, &batch).Close(); err != nil {
 				if len(switches) > 0 {
-					rollbackBounded(ctx, tx)
+					RollbackDetached(ctx, tx)
 				}
 				return err
 			}
@@ -204,7 +204,7 @@ func (b *WriteBatch) Send(ctx context.Context, tx pgx.Tx) error {
 		}
 		if buildErr != nil {
 			if leftAsOwner(switches, end) {
-				rollbackBounded(ctx, tx)
+				RollbackDetached(ctx, tx)
 			}
 			return buildErr
 		}
