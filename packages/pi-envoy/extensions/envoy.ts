@@ -172,6 +172,7 @@ import { type RecordsOutage, recordsOutage } from "@legion/envoy-client/host/rec
 import {
   createRemovals,
   createTopicTurns,
+  latestFollowTime,
   type OwnRemoval,
   type RemovalHost,
   type RemovalRequest,
@@ -9950,7 +9951,9 @@ function installSubagentRelays(
         const repeated = [...target.topics]
           .filter(([topic]) => already.includes(topic))
           .map(([, follow]) => ({ follow, before: follow.askedAt }));
-        for (const { follow, before } of repeated) follow.askedAt = Math.max(before, askedAt);
+        for (const { follow, before } of repeated) {
+          follow.askedAt = latestFollowTime(before, askedAt, since);
+        }
         for (const topic of added) target.topics.set(topic, { since, askedAt, isAsked: false });
         const newlyAsked = [...target.topics].filter(
           ([topic, { isAsked }]) => names.has(topic) && !isAsked

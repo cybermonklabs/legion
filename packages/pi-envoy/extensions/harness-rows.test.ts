@@ -2711,6 +2711,38 @@ describe("a topic that a session and its task subagent both follow", () => {
     }
   });
 
+  test("a person's removal ends a topic that the subagent followed again before it, though the clock was set back before that follow", async () => {
+    const sessionID = "ses_rows_subagent_clock_back";
+    const topic = "notifications.dispatch.issue.INFRA-95";
+    const listener = createListenerModel();
+    const processes = useSimProcesses(listener, entry, { seed: 181 });
+    const { scheduler } = processes;
+    const { process, parent, child, did } = await bootedPair(processes, sessionID);
+    const follow = () => child.tool("envoy_subscribe", { topics: [topic] });
+    try {
+      await did(parent, "start", () => parent.handle("session_start"));
+      await did(child, "child-start", () => child.handle("session_start"));
+      await did(child, "follow", follow);
+      await scheduler.lag(process, -60_000);
+      await did(child, "follow-again", follow);
+      await scheduler.advance(5_000);
+      await scheduler.inject("p1:removal", () =>
+        dispatchRemoval(parent, "rows-subagent-clock-back", 9, process.now(), [topic])
+      );
+      await takeEveryFrame(scheduler, parent);
+      await scheduler.settle();
+      expect({
+        told: child.fixture.deliveries.filter((delivery) =>
+          JSON.stringify(delivery).includes(`ended your subscription to ${topic}`)
+        ).length,
+        row: registered(listener, sessionID, topic),
+      }).toEqual({ told: 1, row: false });
+    } finally {
+      await scheduler.settled("the child's shutdown", child.shutdown());
+      await scheduler.settled("the parent's shutdown", parent.shutdown());
+    }
+  });
+
   test.each(["is stopped", "runs", "is on its way to the listener"] as const)(
     "a person's request ends a subagent's follow, unless a newer one is carried out: one that waits then, which %s",
     async (end) => {
