@@ -1,4 +1,4 @@
-import type { NodeStateInput, PointerInput } from "../dispatch-api.generated";
+import type { PointerInput } from "../dispatch-api.generated";
 import {
   MARKDOWN_DOCUMENT_MAX_BYTES,
   MAX_ISSUE_COMPONENTS,
@@ -12,7 +12,6 @@ import {
   DISPATCH_BLOCK_UNITS,
   ISSUE_COMPONENTS_MODES,
   MAX_COMMENT_MENTIONS,
-  NODE_VISIBILITIES,
   PATH_KEEPS_BYTES,
   PRIORITY_SCHEDULING,
   PROJECT_KEY_PATTERN,
@@ -1388,30 +1387,11 @@ const RELATED_CHECK_RESULT =
   "If its search by meaning runs out of time, the dispatch command runs the check once more, for up to five seconds and writing nothing, and shows that list if it was searched by meaning. " +
   "The result lists matches, says none were found, or explains why the check could not run and suggests a dispatch search. Use dispatch related to check without writing.";
 
-const BLOCK_INDEX_OWED_READ_RULE =
+const BLOCK_INDEX_OWED_RULE =
   "Dispatch first checks document access and whether the command permits references from that issue or project. " +
   "If the newest version still needs indexing, a block reference without @vN can return BLOCK_INDEX_OWED, naming the document and version. " +
   "A visible decision or reading resolves if its state is not gone. Every other block ID returns BLOCK_INDEX_OWED, including hidden and unknown IDs. " +
   "Wait for Retry-After and start a new call. Unsaved edits can keep the index behind";
-
-const BLOCK_INDEX_OWED_RULE = `${BLOCK_INDEX_OWED_READ_RULE}. The refusal is not kept, so a write retried under the same Idempotency-Key runs again, as one under a new key does`;
-
-const NODE_UNDER_ISSUE =
-  "the dispatch:// address of a node of the issue you may see: the issue itself " +
-  "(dispatch://KEY-1), a document (dispatch://KEY-1/spec) or one of its blocks " +
-  "(dispatch://KEY-1/spec#b-<id>), an ask, a comment or a message or one of their blocks, or a " +
-  "lens (dispatch://lens/<uuid>), a finding (dispatch://lens/<uuid>#b-<id>), a risk " +
-  "(dispatch://risk/<uuid>) or a constraint (dispatch://constraint/<uuid>) of the issue; any " +
-  "other node is 404 NOT_FOUND, but a block of a visible document of the issue whose block " +
-  "index is owed is 409 BLOCK_INDEX_OWED";
-
-const LENS_KIND_RULE =
-  "kind is the id of a lens_kind of the catalogue, such as pre-mortem, trade-off, inversion or " +
-  "botec (GET /api/v2/lens-kinds lists every kind); an id the catalogue " +
-  "does not hold is refused with 400 INVALID_POINTER";
-
-const REASONING_WRITE_RULE =
-  "The write adds no event and sends no notification. Readers see the change when they read the node. A refusal stores nothing.";
 
 export const POINTER_KINDS = [
   "has_kind",
@@ -1419,28 +1399,6 @@ export const POINTER_KINDS = [
   "constrained_by",
   "prevented_by",
 ] as const satisfies readonly PointerInput["kind"][];
-
-export const POINTER_ACTIONS = [
-  "append",
-  "retract",
-  "retarget",
-] as const satisfies readonly PointerInput["action"][];
-
-export const WRITABLE_NODE_STATES = [
-  "proposed",
-  "overtaken",
-  "live",
-  "gone",
-] as const satisfies readonly NodeStateInput["state"][];
-
-function reasoningVisibility<E extends SchemaNode<E>>(z: SchemaApi<E>, what: string): E {
-  return z
-    .enum(NODE_VISIBILITIES)
-    .describe(
-      `Who ${what} for: project or author. Left out, it is the visibility of the node it is written under or on, and project where there is none; project under or on a node reserved for its author is refused with 400 VISIBILITY_WIDER_THAN_PARENT, naming both nodes. author keeps it to you alone and is refused with 403 AUTHOR_NAMES_NOBODY under the deployment's shared agent token, which proves no author.`
-    )
-    .optional();
-}
 
 const CONVERSATION_SOURCES =
   "an ask a person answered (dispatch://KEY/ask/<id>), a comment or message a person wrote, " +
@@ -1550,9 +1508,6 @@ function firstCheckArguments<E extends SchemaNode<E>>(z: SchemaApi<E>): Record<s
   );
 }
 
-const POINTER_FROM_RULE =
-  "from goes with action retarget, and a retarget names it: the far end the node's pointer is at now.";
-
 function configProblem(value: unknown): string | undefined {
   const input = value as {
     action?: unknown;
@@ -1652,7 +1607,6 @@ export {
   artifactProblem,
   askValidation,
   asOfArgument,
-  BLOCK_INDEX_OWED_READ_RULE,
   BLOCK_INDEX_OWED_RULE,
   BOARD_NEIGHBOUR_REFUSAL,
   BODY_BLOCK_RULE,
@@ -1685,22 +1639,18 @@ export {
   ISSUE_UPDATE_RULE,
   imagesArgument,
   issueUpdateProblem,
-  LENS_KIND_RULE,
   lazyToolSpecs,
   MESSAGE_ARGUMENT,
   mergeBotDayProblem,
   messageValidation,
-  NODE_UNDER_ISSUE,
   OWNER_REFERENCE,
   PLAN_TASK_WRITE_RULES,
-  POINTER_FROM_RULE,
   PRIORITY_SCHEDULING,
   preconditionArgument,
   projectKeyValidation,
   READ_MENTIONS_PAGE_LIMIT,
   READ_REFERENCE_DIRECTIONS,
   READ_VIEWS,
-  REASONING_WRITE_RULE,
   RELATED_CHECK_RESULT,
   RELEASE_ASK_OPTIONS,
   RESULT_CARRY_REASON,
@@ -1708,7 +1658,6 @@ export {
   RESULT_SHAPE_RULE,
   RESULTS_OWNER_RULE,
   readValidation,
-  reasoningVisibility,
   resultProblem,
   resultsProblem,
   reviewValidation,

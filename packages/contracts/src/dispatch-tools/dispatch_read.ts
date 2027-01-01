@@ -1,7 +1,7 @@
 import { DEFAULT_ISSUE_READ_EVENTS, POST_HISTORY_PAGE_LIMIT } from "../dispatch-api-constants";
 import {
   asOfArgument,
-  BLOCK_INDEX_OWED_READ_RULE,
+  BLOCK_INDEX_OWED_RULE,
   type DispatchToolSpec,
   ISSUE_REFERENCE,
   READ_MENTIONS_PAGE_LIMIT,
@@ -31,7 +31,7 @@ export function dispatch_read() {
       "A live comment or message block gives its text and last changed revision when available. " +
       "A pinned read adds the earlier text and says whether the block is unchanged, changed or removed. A removed block has no current details. " +
       "With --as-of, a document block gives its text at that time without a pin comparison. A comment or message block gives its whole post at that time. " +
-      `${BLOCK_INDEX_OWED_READ_RULE}. In this read, the decision or reading must also exist in the newest version. Otherwise the read returns BLOCK_INDEX_OWED. ` +
+      `${BLOCK_INDEX_OWED_RULE}. In this read, the decision or reading must also exist in the newest version. Otherwise the read returns BLOCK_INDEX_OWED. ` +
       "Position gives the quote's block path when available. A removed block may have no position. " +
       "In a table, it shows the row and preceding cell text, omitting blanks and plain numbers. Row 0 is the header. Without a heading, the column number starts at 0. " +
       "If Position is unavailable, retry shortly on DOC_SERVICE_UNAVAILABLE. Wait one minute on DOC_NEWER_CONTENT and retry. " +

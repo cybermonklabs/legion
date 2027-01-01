@@ -1,10 +1,7 @@
 kind: Fixed
 body: >-
-  The `BLOCK_INDEX_OWED` rule of the `dispatch` graph-write tools (`lens`, `finding`, `risk`,
-  `pointer`, `state`, `settle` and `premortem-convert`) no longer says that a write retried under the
-  same Idempotency-Key returns the same refusal: Dispatch does not keep that refusal, so the retry
-  runs again, as one under a new key does. The read tools `read` and `lenses`, which take no key, no
-  longer state a retry rule for writes.
+  The `BLOCK_INDEX_OWED` rule of the `dispatch` tool `read`, which takes no Idempotency-Key, no
+  longer says that a write retried under the same key returns the same refusal.
 time: 2026-12-31T18:00:00Z
 custom:
   Issue: INFRA-7303
