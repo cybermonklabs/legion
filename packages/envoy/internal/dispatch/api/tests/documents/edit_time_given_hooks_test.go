@@ -465,11 +465,10 @@ func TestEditsOfAGivenDocument(t *testing.T) {
 										fmt.Printf("GIVEN-ONE history=%s run=%d edit=%d at=%d took=%.1fms arguments=%d logged=%d sql=%s\n", history, run, number, at, float64(took.Microseconds())/1000, arguments, logged, sql[:min(170, len(sql))])
 									}
 								}
-								store.OneByOne.Store(&report)
+								_ = report
 							}
 							timed := rig.edit(t, document, edit)
 							if oneByOne {
-								store.OneByOne.Store(nil)
 								var version, size int64
 								if err := rig.database.Pool.QueryRow(context.Background(), `select version, octet_length(update) from doc_updates where artifact_id = $1 order by version desc limit 1`, document.id).Scan(&version, &size); err != nil {
 									t.Fatalf("read the edit's update: %v", err)

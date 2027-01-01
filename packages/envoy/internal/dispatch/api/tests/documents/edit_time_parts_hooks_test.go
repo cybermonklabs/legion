@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -363,6 +364,14 @@ func fillTheWordIndex(t *testing.T, rig *editRig, document editedDocument, rows 
 	fmt.Printf("PARTS-INDEX documents=%d index=%q table-with-it=%q filled-in=%.0fs\n", rows, index, table, time.Since(began).Seconds())
 }
 
+func rendered(t *testing.T, rig *editRig, document editedDocument) (markdown string) {
+	t.Helper()
+	if err := rig.database.Pool.QueryRow(context.Background(), `select markdown from artifact_versions where artifact_id = $1 order by number desc limit 1`, document.id).Scan(&markdown); err != nil {
+		t.Fatalf("read the newest version: %v", err)
+	}
+	return markdown
+}
+
 func shortened(t *testing.T, markdown string, wanted int) string {
 	t.Helper()
 	tree, err := pmdoc.Parse(markdown)
@@ -395,6 +404,124 @@ func withoutTypedBlocks(markdown string) string {
 	return strings.Join(kept, "\n")
 }
 
+func nestedStatements(t *testing.T, rig *editRig, shape string, statement partsStatement, rounds int) {
+	t.Helper()
+	ctx := context.Background()
+	tx, err := rig.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	config := store.ConnForTest(tx).Config()
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var notices []string
+	config.Tracer = nil
+	config.OnNotice = func(_ *pgconn.PgConn, notice *pgconn.Notice) { notices = append(notices, notice.Message) }
+	conn, err := pgx.ConnectConfig(ctx, config)
+	if err != nil {
+		t.Fatalf("connect for the nested statements: %v", err)
+	}
+	defer conn.Close(ctx)
+	for _, sql := range []string{
+		"load 'auto_explain'", "set statement_timeout = 0", "set auto_explain.log_level = 'notice'", "set client_min_messages = 'notice'", "set auto_explain.log_analyze = on", "set auto_explain.log_timing = on",
+		"set auto_explain.log_triggers = on", "set auto_explain.log_nested_statements = on", "set auto_explain.log_format = 'json'", "set auto_explain.log_parameter_max_length = 0", "set auto_explain.log_min_duration = 0",
+	} {
+		if _, err := conn.Exec(ctx, sql); err != nil {
+			fmt.Printf("PARTS-REFUSED shape=%s what=nested sql=%q error=%q\n", shape, sql, oneLine(err.Error(), 300))
+			return
+		}
+	}
+	type seen struct {
+		took []time.Duration
+		sums []time.Duration
+	}
+	statements, triggers := map[string]*seen{}, map[string]*seen{}
+	for round := range rounds + 1 {
+		if _, err := conn.Exec(ctx, "begin"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := conn.Exec(ctx, "set constraints all immediate"); err != nil {
+			t.Fatal(err)
+		}
+		notices = nil
+		if _, err := conn.Exec(ctx, statement.sql, statement.args...); err != nil {
+			t.Fatalf("store the version again: %v", err)
+		}
+		heard := notices
+		if _, err := conn.Exec(ctx, "rollback"); err != nil {
+			t.Fatal(err)
+		}
+		if round == 0 {
+			continue
+		}
+		own, off := map[string]time.Duration{}, map[string]time.Duration{}
+		for _, notice := range heard {
+			head, body, found := strings.Cut(notice, "plan:")
+			var milliseconds float64
+			if _, err := fmt.Sscanf(strings.TrimSpace(head), "duration: %f ms", &milliseconds); !found || err != nil {
+				continue
+			}
+			took := time.Duration(milliseconds * float64(time.Millisecond))
+			var plan struct {
+				Query string `json:"Query Text"`
+				partsPlan
+			}
+			if err := json.Unmarshal([]byte(body), &plan); err != nil {
+				continue
+			}
+			key := oneLine(plan.Query, 220)
+			if statements[key] == nil {
+				statements[key] = &seen{}
+			}
+			statements[key].took = append(statements[key].took, took)
+			own[key] += took
+			for _, trigger := range plan.Triggers {
+				name := trigger.Relation + "." + trigger.Trigger + trigger.Constraint
+				off[name] += time.Duration(trigger.Time * float64(time.Millisecond))
+			}
+		}
+		for key, sum := range own {
+			statements[key].sums = append(statements[key].sums, sum)
+		}
+		for name, sum := range off {
+			if triggers[name] == nil {
+				triggers[name] = &seen{}
+			}
+			triggers[name].sums = append(triggers[name].sums, sum)
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(triggers)) {
+		fmt.Printf("PARTS-NESTED-TRIGGER shape=%s rounds=%d took=%.2f trigger=%q\n", shape, len(triggers[name].sums), medianMS(triggers[name].sums), name)
+	}
+	for _, key := range slices.Sorted(maps.Keys(statements)) {
+		fmt.Printf("PARTS-NESTED shape=%s calls=%.1f took=%.2f sql=%q\n", shape, float64(len(statements[key].took))/float64(len(statements[key].sums)), medianMS(statements[key].sums), key)
+	}
+}
+
+func textFunctions(t *testing.T, rig *editRig, shape, markdown string, rounds int) {
+	t.Helper()
+	ctx := context.Background()
+	for _, sql := range []string{
+		"select octet_length($1::text)", "select length(search_document_text($1))", "select length(search_vector('', search_document_text($1)))", "select length(to_tsvector('english', $1))",
+		"select length(search_vector('', $1))", "select sha256(convert_to($1, 'UTF8'))",
+	} {
+		var times []time.Duration
+		for range rounds + 1 {
+			began := time.Now()
+			var answer any
+			if err := rig.database.Pool.QueryRow(ctx, sql, markdown).Scan(&answer); err != nil {
+				fmt.Printf("PARTS-REFUSED shape=%s what=function sql=%q error=%q\n", shape, sql, oneLine(err.Error(), 300))
+				break
+			}
+			times = append(times, time.Since(began))
+		}
+		if len(times) > 1 {
+			fmt.Printf("PARTS-FUNCTION shape=%s took=%.2f sql=%q\n", shape, medianMS(times[1:]), sql)
+		}
+	}
+}
+
 //nolint:paralleltest // it times the work of the whole process.
 func TestThePartsOfStoringAVersion(t *testing.T) {
 	file := os.Getenv(givenFileEnv)
@@ -412,12 +539,13 @@ func TestThePartsOfStoringAVersion(t *testing.T) {
 		name, spec, history, text string
 		filled                    int
 	}{
-		{"spec-100KB/short", issue, "", small, 30_000},
-		{"spec-100KB/grown", issue, "grown", small, 0},
-		{"document-100KB/short", "", "", small, 0},
-		{"spec-920KB/short", issue, "", string(text), 30_000},
-		{"spec-920KB/grown", issue, "grown", string(text), 0},
-		{"document-920KB/short", "", "", plain, 0},
+		{"spec-100KB", issue, "", small, 0},
+		{"spec-400KB", issue, "", shortened(t, plain, 400_000), 0},
+		{"spec-920KB", issue, "", plain, 0},
+		{"document-100KB", "", "", small, 0},
+		{"document-400KB", "", "", shortened(t, plain, 400_000), 0},
+		{"document-920KB", "", "", plain, 0},
+		{"typed-spec-920KB", issue, "", string(text), 0},
 	} {
 		t.Run(shape.name, func(t *testing.T) {
 			t.Setenv(givenSpecEnv, shape.spec)
@@ -486,33 +614,14 @@ func TestThePartsOfStoringAVersion(t *testing.T) {
 				{"without a trigger", noTriggers},
 				{"the text alone", bare},
 				{"the text alone, not compressed", slices.Concat(bare, []string{"alter table artifact_versions alter column markdown set storage external"})},
-				{"the text alone, compressed with lz4", slices.Concat(bare, []string{"alter table artifact_versions alter column markdown set compression lz4"})},
-				{"all, text compressed with lz4", []string{"alter table artifact_versions alter column markdown set compression lz4"}},
-				{"all, text and vectors compressed with lz4", []string{"alter table artifact_versions alter column markdown set compression lz4", "alter table artifact_versions alter column search set compression lz4", "alter table document_search alter column search set compression lz4"}},
 			})
 			timeVariants(t, rig, shape.name, "version", insert, variants, rounds)
 
-			searchOff := []string{}
-			searchParts, searchTriggersOff, _ := partsVariants(t, rig, "document_search")
-			searchVariants := slices.Concat([]partsVariant{{name: "all", sql: searchOff}}, searchParts, []partsVariant{{"without a trigger", searchTriggersOff["document_search"]}})
+			fmt.Printf("PARTS-INSERT shape=%s sql=%q\n", shape.name, oneLine(insert.sql, 1500))
+			nestedStatements(t, rig, shape.name, insert, rounds)
+			textFunctions(t, rig, shape.name, rendered(t, rig, given), rounds)
+
 			searchWrite := partsStatement{sql: documentSearchWrite, args: []any{given.id}}
-			timeVariants(t, rig, shape.name, "document_search", searchWrite, searchVariants, rounds)
-
-			updateParts, updateTriggersOff, _ := partsVariants(t, rig, "doc_updates")
-			_ = updateTriggersOff
-			moved := update
-			moved.args = slices.Clone(update.args)
-			for index, arg := range moved.args {
-				if versions, ok := arg.([]int64); ok {
-					later := slices.Clone(versions)
-					for at := range later {
-						later[at] += 1000
-					}
-					moved.args[index] = later
-				}
-			}
-			timeVariants(t, rig, shape.name, "append", moved, slices.Concat([]partsVariant{{name: "all"}}, updateParts), rounds)
-
 			if shape.filled > 0 {
 				fillTheWordIndex(t, rig, given, shape.filled)
 				few := []partsVariant{{name: "all"}, {"without index document_search_vector", []string{"drop index document_search_vector"}}}
