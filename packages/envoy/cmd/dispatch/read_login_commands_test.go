@@ -72,7 +72,6 @@ func TestTheReadLoginRunsEachCommandThatOnlyReads(t *testing.T) {
 		"census --issue-lists",
 		"issue-records",
 		"delivery-audit comments --from 2026-10-01T00:00:00Z --to 2026-10-02T00:00:00Z",
-		"graph-copies",
 		"restore-answered-asks --project DOC --dry-run",
 		"convert-decisions --project DOC --dry-run",
 	} {

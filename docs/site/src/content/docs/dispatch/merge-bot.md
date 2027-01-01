@@ -194,8 +194,9 @@ merge queue holds it. A member of a group in flight on the default branch holds 
 request outside its stack at any rank, unless it is a draft. A member last read as a draft whose
 state is not read now (its last state read failed, or a read it owes is past
 `mergewindow.GitHubReadBound`) may be no draft, so a pull request that it conflicts with is Not
-judged, at any rank, and the bot reads that member's state as a fact not read, not as a draft: a
-staging or landing with that member waits for the state as for any fact not read. A place in
+judged, at any rank, and the bot reads that member's state as a fact not read, not as a draft: at
+a staging's conclusion the member leaves `not_ready` with the fact `fact_not_read: state`, not
+`draft`, and a landing with it waits for the state as for any fact not read. A place in
 GitHub's merge queue holds nobody by itself. The check's summary names other conflicts with pull
 requests of higher rank as
 information only, after the pull request's line, as far as the conflict worker has answered and
@@ -640,7 +641,8 @@ regardless of unit count, without splitting it or assigning failure blame.
 Each member read not ready leaves with a `not_ready` departure naming the staging's run and the
 fact that held it. The departure does not exclude the member from another group once it is ready.
 A member the window holds, or that its tree made a draft again, leaves the same way. A member last
-read as a draft whose state the last read left unread waits for that read, as for any fact not read.
+read as a draft whose state is not read now leaves the same way too, with the fact
+`fact_not_read: state`, not `draft`.
 
 For any departure, including an unknown or stalled ending, the bot uses the evaluated issue
 claim only if it is known at the staged head. Otherwise it keeps the claim recorded at staging.
@@ -708,6 +710,11 @@ not discarded merely because its deadline passed. [stagingStallReason](https://g
 uses **30 database-time minutes** for the initial build/first-send budget from staging start,
 each later push's send budget from its own intent time, and a concluded-run verdict budget from
 its first persisted completion observation. Completed jobs alone do not start the last budget.
+A staging tested on GitHub also has 30 minutes from its send until its run is found.
+A staging tested on the build service has no limit while every pass of its tester fails, such as
+where the bot has no build tester or the manager gives no answer: it stays in flight, and the bot
+tests nothing else in that repository. So leave `DISPATCH_MERGE_BOT_NEW_STAGING_TESTER` unset or
+`github`.
 
 The stalled writer compares the evaluated [StagingProgress](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging_progress.go):
 SHA, push number, run, send time, completion time, and the number of the push's stored lost works
