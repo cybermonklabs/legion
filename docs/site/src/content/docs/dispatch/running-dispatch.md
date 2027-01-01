@@ -1694,7 +1694,7 @@ Both search fills, the keyword fill and the BM25 counts fill, run only in proces
 The `search counts` job runs the search word counts' walk and the BM25 counts fill, on one lease caller, each under a lease of its own: `search-word-counts-fill` and `search-items-fill`.
 The keyword fill and the BM25 counts fill pause while at least `DISPATCH_TEXT_FILL_PAUSE_BACKENDS` other clients of the whole database are in a transaction, or while that number cannot be read.
 Where their logs show a pause most of the time and no failed read of that number, the setting is too low for the ordinary load of your database: its description says how to choose the number.
-A running build of the meaning graphs and a running step of the search index compaction do not count.
+A running build of the meaning graphs, a running step of the search index compaction and a running write-out of a keyword index do not count.
 The walk does not pause, and it goes first: while the fill works or pauses, the job looks about once a minute for a project whose counts are owed, and where it finds one the fill stops until the walk is done.
 The job table in `packages/envoy/cmd/dispatch/roles.go` says which roles start each job, and configuration can still leave a job idle: a merge window job with no repository named, or a GitHub job with no App key.
 At boot, `dispatch: roles` logs the selected roles, the setting of each configurable pool (its `DISPATCH_POOL_SIZE_*` value, or its default), the two parts of the shared pool (`shared_requests` and `shared_system`), the total `connections`, the declared `lease_callers` and the `process` ID; in a process whose roles include `worker`, the shared setting it logs includes the background index builds' six, so a setting of 16 there is a shared pool of 10.
@@ -1749,9 +1749,11 @@ The shared listener hub always uses `dispatch-listener <process id>`, and the HN
 Each of these names then ends with a space and the `process` ID that `dispatch: roles` logs, so `right(application_name, 36)` in `pg_stat_activity` names the process of a session.
 A shared pool with no configured name shows the ID alone.
 PostgreSQL keeps 63 bytes of a name, so only the last 26 bytes before the space remain: `X/dispatch-github-graphql-targeted` shows as `ch-github-graphql-targeted <process id>`.
-Three kinds of maintenance work show a name of their own without the ID while they run, because other processes compare it:
+Four kinds of maintenance work show a name of their own without the ID while they run, because other processes compare it:
 
 - a step of the search index compaction: `dispatch-search-index-compaction`
+
+- the write-out of a keyword index: `dispatch-search-index-write-out`
 
 - a session that builds indexes: `dispatch-index-build`, or `dispatch-search-bm25-build` for a `bm25` build
 
@@ -1933,9 +1935,9 @@ files and configuration that its servers will use:
    It waits for every prerequisite before it builds the application.
    To check the database prerequisites without starting a server, run
    `envoy-dispatch migrate wait` with the same image and configuration. It reads the
-   prerequisites without running them, waits two seconds after each read, exits 0 once they are complete, and
-   exits nonzero listing what is still missing on timeout (30 minutes by default; set `--timeout`
-   to change it). It does not wait for server registration.
+   prerequisites without running them, and again two seconds after each read that finds one missing. It
+   exits 0 once they are complete, and exits nonzero listing what is still missing on timeout
+   (30 minutes by default; set `--timeout` to change it). It does not wait for server registration.
    When `ENVOY_MESSAGE_ID_KEY_FILE` is configured, mount that file for `migrate wait` too: its configuration check refuses an unreadable or malformed key even with NATS disabled.
 
 On a database that already holds rows, the [key fill](/legion/dispatch/server/backfills/#filling-the-keys-of-stored-rows) that follows these migrations starts paused, and an operator starts it.

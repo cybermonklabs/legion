@@ -115,7 +115,7 @@ The four share one module, which pins their dependency versions, and one image; 
   A verified settlement keeps the name-level hash as well, the one form an earlier reader of the record checks, so the run-level hash beside it adds no deployment order of its own.
 
 - The read service (`cmd/catchup`, `internal/catchup`) takes the heartbeats of the sessions of the native path, which store nothing themselves, and writes each process's presence.
-  It also takes the calls by which a session says what it follows (`list`), gets the mail that it lacks (`mail`), says up to where it has handled all (`receipt`) and turns down a copy that its host can never take (`refuse`).
+  It also takes the calls by which a session says what it follows (`list`), gets the mail that it lacks (`mail`), says up to where it has handled all (`receipt`), turns down a copy that its host can never take (`refuse`) and looks at stored messages that it need not follow (`read`).
   It tells a heartbeat that carries a `mail` part how the session's list and its newest copy stand.
   For the operator it says how a session's mail stands (`report`), gives handled mail once more (`give_again`) and repairs a place that lies above every copy (`set_place`).
   For the tool that moves a session back to the old path it ends the session's list (`move_end`), and counts what of its mail stays on the new one.
@@ -181,18 +181,35 @@ The four share one module, which pins their dependency versions, and one image; 
   `internal/catchup/backlog` (none of the others) decides which old copies to read next, and what a session hears of them.
   `internal/catchup/oldmail` (`backlog`, `chains`, `copies`, `lists`, `stores`) brings those copies from the servers.
   `internal/catchup/duties` (`lists`, `stores`) does what one replica at a time does for all sessions.
-  `internal/catchup/calls` (`lists`, `topics`, `chains`, `copies`, `forms`, `stores`, `mailrules`, `listentry`) answers what a session, an operator or the move tool asks, and knows no subject of a call, no login and no metric.
-  A page of mail, a report and a refusal take the list of private projects after they have read the last copy, so a project that became private while they read is hidden.
-  An end by a move takes it again after each part of a mailbox that it has read, and counts that part by it.
+  `internal/catchup/search` (`stores`) looks through the log for the stored messages of a topic, page by page, and never says that it has looked further than it has.
+  `internal/catchup/calls` (`lists`, `topics`, `chains`, `copies`, `forms`, `search`, `stores`, `mailrules`, `listentry`) answers what a session, an operator or the move tool asks, and knows no subject of a call, no login and no metric.
   The duties get two of its steps as functions, since both judge replaced sessions: the one through an open look, and the one through the names of a renewed list.
   `internal/catchup/stores` (`listentry`, `jsonobject`) reads and writes the stores of the session mail.
   `internal/catchup/listentry` (`jsonobject`) holds the form of a list's entry in the log, which fan-out reads too.
   `internal/catchup/jsonobject` (none of the others) reads and writes a JSON object, and keeps the fields that this build does not know.
   `internal/catchup` (all of them) holds what `calls` does not know: the logins, the subscriptions, the places and the metrics.
 
+- In `internal/catchup/calls`, a page of mail, a page of stored messages, a report and a refusal take the list of private projects after they have read the last copy or text, so a project that became private while they read is hidden.
+  An end by a move takes it again after each part of a mailbox that it has read, and counts that part by it.
+
 - An operator's report goes through the page that the session would get now, so whatever ends that page is a reason in the report.
   It writes nothing, and a fact that could not be read is absent and named in `unread`, never 0.
   Only a page of mail is handed on to the replica that reads old mail: a report from another one names `old_copy` in `unread`, and a repair waits there, until the same call reaches that replica.
+
+- The readers of `internal/catchup/search` have twelve fixed names (`topology.CatchupTopicDurables`), so the server itself keeps all replicas together to twelve searches, and no login needs a right on readers of any other name.
+  A server can give a new reader the state of an earlier one of its name, so a reader whose own count is not 0 when it is made is deleted before its first pull, and the page takes the next name.
+
+- `internal/cicopy` reads CI references for the read service and the listener's session relay, also where they are from before the repository got its present name.
+  The read service checks the event through `Reference.Event`; the relay checks the event itself.
+
+- A page of stored messages is judged message by message, never by the topic that was asked for, so a wildcard brings nothing from the lanes of another session, a role or Envoy.
+  Where a message has another first name, both names count, and a session that this one replaced is another one here.
+  One that a listener handed over without its first name goes only to a session that may see every project, and its source is not checked, as in fan-out.
+  The subject under which the log holds a message is judged first (`visible.JudgeSubject`), before its text is read, since texts are the costly part, and then the text, as in a page of mail.
+  Only messages that the page gives or names count toward `limit`; a hidden or forged message takes no place.
+  The first page keeps only the number and subject of passed messages for its comparison with the leader's count, never their hidden texts.
+  What the subject alone withholds stays withheld whatever the text says.
+  A message whose right cannot be read now ends the page before it, and a page that could not move for that is no answer.
 
 - A session's list counts from its place among the messages, so it stands in the log, and `envoy_session_records` holds a copy that every call reads instead.
   A list is written in three steps: into the copy as one that is being written, into the log on the condition of the entry that stands there, and into the copy as the newest.
@@ -321,9 +338,10 @@ The four share one module, which pins their dependency versions, and one image; 
   | --- | --- | --- |
   | `envoy_presence` | `$JS.API.STREAM.INFO.KV_envoy_presence` and `$JS.API.STREAM.MSG.GET.KV_envoy_presence`, each by its exact name, and the service's own record by a direct get | The presences and the service's own record |
   | `envoy_session_records` | Its state, and single values at the leader | Its keys: a session's copy of its list (`list.<session>`), its record (`session.<session>`) and the names that it replaced (`replaced.<session>`), an open request for its mail (`look.<session>`), and those of the duties (`duty.<name>`, `compare.lists`) |
-  | The log, `ENVOY_NOTIFICATIONS` | Its state, and single messages at the leader | `notifications.envoy.list.*`, `notifications.envoy.deadletter.*.*` and `notifications.envoy.notice.>` |
+  | The log, `ENVOY_NOTIFICATIONS` | Its state, single messages at the leader, and through the twelve consumers `catchup-topic-1` to `catchup-topic-12` the messages of a topic | `notifications.envoy.list.*`, `notifications.envoy.deadletter.*.*` and `notifications.envoy.notice.>`. Of those twelve consumers the making, the pull and the deletion |
   | The mailboxes, `ENVOY_MAILBOXES` | Its state, single messages at the leader, and through the one consumer `catchup-old-mail` old messages in a row | No message. Of that consumer the start and the server that leads it, never its making or its end: the topology step makes it (`topology.CatchupOldMail`) |
   | `envoy_fanout`, `envoy_private_projects`, `envoy_transfers` | The state of each, and single values at the leader | Nothing |
+  | The CI events, `ENVOY_CI_COPIES` | Single messages at the leader | Nothing |
 
 - The webhook intake receiver (`cmd/intake-receiver`, `internal/intake/`) checks GitHub and Slack webhook signatures.
   It answers after the cloud queue confirms storage.
@@ -794,7 +812,7 @@ The four share one module, which pins their dependency versions, and one image; 
 
 - `internal/dispatch/asks` alone writes an ask, but for its access column, `project_key`, and hands every other package what it reads of one.
   A write takes the proof that its caller holds the lock of the ask's owner (`store.OwnerLock`), and refuses the ask of any other owner, so no write forgets the lock.
-  `asks.SettleAtOnce`, through which a seed of a test database writes, takes no such proof.
+  Only the seed of a test database and tests write one beside it, through `askstest.SettleAtOnce`, which takes no such proof.
   The row security triggers and the key fill write that column, as they write the access columns of a search item (the item on the search word counts, below).
   A write leaves its result with the transaction (`asks.Unsent`), and the next write of the same ask starts from it and not from the table.
   Who follows an ask, and whom it waits on, are read from the tables.
@@ -1941,7 +1959,7 @@ The four share one module, which pins their dependency versions, and one image; 
   It learns that limit from its first connection, so a publish waits for the connection before it measures the copy.
 
 - `envoy.Direct` (`internal/dispatch/envoy`) is the `envoy.Directory` that reads sessions and ends follows through `envoybus.DispatchSessions`, where `envoy.Client` reads the listener's routes.
-  No Dispatch process builds one yet.
+  No Dispatch process builds one yet, so only a build with the tag `testhooks` has it.
   `TestBothDirectoriesGiveTheSameAnswers` asks a real listener both ways, and its two tables hold each call whose answers differ.
   Besides, `Session` and `SessionsByID` leave out the roles, and `SessionIncludingStopped` leaves out the roles, the directory and where the session runs.
   No caller acts on one of these differences.
@@ -4036,7 +4054,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Where none of the entry's projects is among them, no copy goes to the agent: a mention of it and a message to it fail with a reason, and the recipients of the write leave it out.
   Where one is, the copy goes out, and the listener judges it by the login that the agent has then.
   A copy of an event for a role is judged when it is handed over to the role's holder, so the answer says that the copy is kept and gives no session.
-  A mention of a role and a message to it ask the same of the holder that Dispatch finds as of a session that is named directly (`judgedHolder`, `internal/dispatch/api/conversations/comment_delivery.go`).
+  A mention of a role and a message to it ask the same of the holder that Dispatch finds as of a session that is named directly (`judgedHolder`, `internal/dispatch/api/conversations/resolved_delivery.go`).
   The role's copy says the same whoever holds the role, so the holder's own words are no exception there.
   Where a login of the holder named one of the projects, the attempt names the holder and its state as for a full member.
   Where none did, the attempt names nobody: it reads as kept for the role, or it fails as for a role that no session holds.
@@ -4418,7 +4436,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   It imports no NATS and nothing of fan-out, and judges no reader: its caller says which text the reader may see.
 
 - A lane naming one role compares by its full canonical claim key, so genuine aliases share one claim without joining roles of different projects.
-  Outside tests, the listener, `bus`, `internal/visible`, `internal/copyform` and fan-out's `route` and `logread` import `internal/copyrules`.
+  Outside tests, the listener, `bus`, `internal/visible`, `internal/copyform`, `internal/cicopy`, the read service's `copies` and `calls` and fan-out's `route` and `logread` import `internal/copyrules`.
   Every listener path that delivers a stored frame, wakes a session for it, records its loss or takes a role from it reads it through `copyrules.ReadStoredFrame` first.
   The session reaper (`internal/session/reaper.go`) counts a gone session's stored messages without that door, because its count says what the stream held.
   A reader that delivers nothing may decode a stored message without the door, by its exact keys (`roleframe.DecodeEnvelope`).
@@ -4493,7 +4511,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   It imports the standard library alone, so a server links no cobra.
   It also holds what a program with commands shares with a server: the parse state and the settings accessor that refuses a read before parsing ends in a `testhooks` build, the logger constructor over the program's own handler, and the build identity.
 
-- `listenerwire/native` holds the wire contracts of native delivery (subjects, the context id, records, digests, frames, the role lease read, the calls of a role holder, the push that tells it of mail, the calls of session mail, the reference of a CI event and the read of its text, the role service's send, its hand-over to a listener, its question to one who holds a role, and its chain request and answer) and imports the standard library alone.
+- `listenerwire/native` holds the wire contracts of native delivery (subjects, the context id, records, digests, frames, the role lease read, the calls of a role holder, the push that tells it of mail, the calls of session mail, the reference of a CI event, the read of its text and of stored messages, the role service's send, its hand-over to a listener, its question to one who holds a role, and its chain request and answer) and imports the standard library alone.
   Fan-out's copy headers and bodies, gap entries and checkpoint values are generated from `packages/contracts`, with shared vectors that both languages read.
   `presence` writes presence records by a publish to the key's subject on a NATS connection and a read of its acknowledgement (`internal/kvpublish`), so a native session's account, which has no JetStream, writes through the same call.
   `internal/kvpublish` takes an acknowledgement only if it names the stream of the write and, for a write at a stated revision, a number above that revision.
@@ -4774,6 +4792,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - The answer to its token's request alone says on which path a session of `nativeclient` is, and in Go the host's own `Dial` makes that request.
   So `ErrOldPath` from it ends the session's connections.
   `ErrPathUnknown` stands for an answer that names no path and says why: the session asks again after 5, 10, 20 and from then on 30 seconds, each up to a quarter longer.
+  `ListHeldError` stands for a session that is not let in beside an older connection of its own under another list of projects, as after its program started again with one project more: the session asks again after the same pauses, and tells the host once what kind of thing differs, and no project's name.
   After any other error it asks again with the shorter pauses of a lost connection.
   A connection that stands goes on in each of these cases, since the service serves it until it ends.
   A session that has left the path is not used again: what its agent changes on the old side would stand beside the changes that this session still holds, and the next start gives only what still waits.
@@ -4956,7 +4975,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Two layers still choose by the path: the access log, for the query keys that its line records and the answers that name their line to a browser, and the slow-write test hook, for the write that a test armed.
 
 - A transaction that `store.Pool` begins (`Begin`, `BeginTx`) records whether it wrote, and it hands out no connection.
-  A call of its `Conn` or `LargeObjects` compiles, passes `go vet` and panics when it runs, so search a change for one, and use `store.BackendPID`, `store.TxStatus` or `store.ConnClosed`.
+  A call of its `Conn` or `LargeObjects` compiles, passes `go vet` and panics when it runs, so search a change for one, and use `store.TxStatus` or `store.ConnClosed`.
   A request's write transaction has no entry point but this type.
   Outside the store, only background work and a document room's append of a browser's updates write on a raw connection.
   The mark of a request's `Idempotency-Key` commits only with a transaction whose record holds a write.
@@ -5263,7 +5282,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - Each session of a Dispatch server process ends its `application_name` with the process's identity, a random UUID (`store.WithIdentity`), and the events outbox's hold names its holder by it.
   A take-over cannot find a session that hides the identity (a name set by hand, a connection opened outside `store.Pool`), so name one through `Pool.SessionName`.
-  Some maintenance sessions keep an exact name for other processes to compare: a step of the search index compaction, an index build's session and the meaning vector prewarm pass's reading transactions (in `internal/dispatch/store`: `search_index_compaction.go`, `index_builds.go`, `background_give_way.go` and `maintenance_identity.go`).
+  Some maintenance sessions keep an exact name for other processes to compare: a step of the search index compaction, the write-out of a keyword index, an index build's session and the meaning vector prewarm pass's reading transactions (in `internal/dispatch/store`: `search_index_compaction.go`, `index_builds.go`, `background_give_way.go` and `maintenance_identity.go`).
   If such a process freezes inside a transaction, only the session's idle limit of 15 seconds ends it.
   None of them locks a row that the outbox needs, so the first batch does not wait for them.
 

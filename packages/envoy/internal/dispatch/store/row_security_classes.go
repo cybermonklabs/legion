@@ -49,7 +49,7 @@ const (
 // Second says the row takes the parent's second project in place of its project.
 //
 // Copy says this edge records the protection of copied words. Insert and replacement triggers
-// stamp the source's key, and the backfill reads it for an unfilled row. copyKeys never refreshes
+// stamp the source's key, and the backfill reads it for an unfilled row. The propagation never refreshes
 // it when the source's key changes.
 //
 // Required is the SQL condition under which the row names a parent. A row whose parent nobody stores takes the
@@ -64,8 +64,8 @@ const (
 // An edge of Changes is joined the other way round: the changed row is t, and the row that takes its keys is p. There Late
 // says that p can be written before t, and LateWhen is a condition on t.
 //
-// Lookup follows from On, and lets an index find the rows that a changed parent names. The propagation and copyKeys add
-// it, and no stamp does.
+// Lookup follows from On, and lets an index find the rows that a changed parent names. The propagation adds it, and no
+// stamp does.
 //
 // Value is the SQL text over row t by which the row finds its parent, where nothing else joins the two and another
 // transaction can be storing the parent. The stamp takes a shared lock on it before it looks, and the insert of the
@@ -730,7 +730,7 @@ var unknownSource = fmt.Sprintf("(t.from_kind not in (%s) or t.from_kind = 'sess
 func quotedList(values []string) string { return "'" + strings.Join(values, "', '") + "'" }
 
 // RowSecurityClasses is the class of every table, partition and view of the database, and where
-// each table's rows take their project from. FillKeys and copyKeys are made from it.
+// each table's rows take their project from. FillKeys and the triggers are made from it.
 // TestEveryTableIsClassedForRowSecurity compares it with the catalog of a migrated database, so a
 // migration that makes a relation adds its entry here.
 //

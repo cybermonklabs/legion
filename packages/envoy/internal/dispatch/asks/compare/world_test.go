@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/asks/askstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/writequeue"
@@ -179,7 +180,7 @@ func (w *world) settle(ask string, change asks.Change) {
 	w.Helper()
 	tx := w.begin()
 	change.Who, change.At = model.Actor{Kind: "user", ID: dana}, noon
-	if _, err := asks.SettleAtOnce(context.Background(), tx, ask, change); err != nil {
+	if _, err := askstest.SettleAtOnce(context.Background(), tx, ask, change); err != nil {
 		w.Fatal(err)
 	}
 	w.commit(tx)
