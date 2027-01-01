@@ -68,6 +68,7 @@ const COMMANDS = new Set(dispatchToolSpecs.map((spec) => commandName(spec.name))
 
 const COMMENTS = "/api/v2/issues/DSP-1/comments";
 const COMMENTS_V1 = "/api/v1/issues/DSP-1/comments";
+const SOURCE_MAP = "/assets/index-DLtac49P.js.map";
 const BLOB_PATH = "/api/v1/artifacts/a-1/versions/1";
 const DEAD_FIRST = "/api/v1/dead-first";
 const BLOB_BYTES = 1024 * 1024 + 7;
@@ -1240,6 +1241,7 @@ test("sends each target under the path of the Dispatch URL to that server, an @ 
     rawGet("/api/v1/issues?project=DSP&q=a%2Fb"),
     rawGet("/api/@evil.example/v1?next=//evil.example/x&at=user@evil.example"),
     rawGet("/metrics"),
+    rawGet(SOURCE_MAP),
     keyedComment(COMMENTS),
     keyedComment(COMMENTS_V1),
   ];
@@ -1250,6 +1252,7 @@ test("sends each target under the path of the Dispatch URL to that server, an @ 
     ["GET", "/dispatch/api/v1/issues", "?project=DSP&q=a%2Fb"],
     ["GET", "/dispatch/api/@evil.example/v1", "?next=//evil.example/x&at=user@evil.example"],
     ["GET", "/dispatch/metrics", ""],
+    ["GET", `/dispatch${SOURCE_MAP}`, ""],
     ["POST", `/dispatch${COMMENTS}`, ""],
     ["POST", `/dispatch${COMMENTS_V1}`, ""],
   ]);
@@ -2146,6 +2149,29 @@ function refusedRequests(): readonly RefusedRequest[] {
     { what: "GET /healthz", send: sent("GET", "/healthz"), names: "api" },
     { what: "GET /", send: sent("GET", "/"), names: "api" },
     { what: "GET /apix", send: sent("GET", "/apix"), names: "api" },
+    ...[
+      "/assets/index-DLtac49P.js",
+      "/assets/index-DLtac49P.css.map",
+      "/assets/index-DLtac49P.map",
+      "/assets/index-DLtac49P.js.map/",
+      "/assets/index-DLtac49P.js.map.gz",
+      "/assets/.js.map",
+      "/assets/x/index-DLtac49P.js.map",
+      "/assets//index-DLtac49P.js.map",
+      "/assets/x%2Findex-DLtac49P.js.map",
+      "/assets/x%2findex-DLtac49P.js.map",
+      "/assets/..%2Findex-DLtac49P.js.map",
+      "/assets/../index-DLtac49P.js.map",
+      "/assets/../assets/index-DLtac49P.js.map",
+      "/assets/%2e%2e/assets/index-DLtac49P.js.map",
+      "/source-maps/index-DLtac49P.js.map",
+      "/x/assets/index-DLtac49P.js.map",
+    ].map((path) => ({ what: `GET ${path}`, send: written(rawGet(path)), names: "api" })),
+    ...["POST", "PUT", "PATCH", "DELETE"].map((method) => ({
+      what: `${method} ${SOURCE_MAP} with an Idempotency-Key`,
+      send: sent(method, SOURCE_MAP, keyed(), body),
+    })),
+    { what: `HEAD ${SOURCE_MAP}`, send: sent("HEAD", SOURCE_MAP), bodiless: true },
     { what: "HEAD /api/v1/issues", send: sent("HEAD", "/api/v1/issues"), bodiless: true },
     {
       what: "PUT /api/v1/issues/DSP-1",
@@ -2277,6 +2303,7 @@ test("refuses each other method and path with 405 PROXY_METHOD_REFUSED, names th
     expect({ what, code }).toEqual({ what, code: "PROXY_METHOD_REFUSED" });
     expect(error, what).toContain("/api/");
     expect(error, what).toContain("/metrics");
+    expect(error, what).toContain("/assets/<name>.js.map");
     if (says !== undefined) expect(error, what).toContain(says);
     expect({ what, error, commands: namedCommands(error) }).toEqual({
       what,
