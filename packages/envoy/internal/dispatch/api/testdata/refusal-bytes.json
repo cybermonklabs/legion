@@ -91,20 +91,6 @@
     },
     "body": "{\"code\":\"NO_IDENTITY\",\"error\":\"unauthorized\"}\n"
   },
-  "v1/broadcast-envoy-unavailable": {
-    "status": 503,
-    "content_type": "application/json",
-    "headers": {
-      "Link": [
-        "\u003c/api/v2/broadcasts\u003e; rel=\"successor-version\""
-      ]
-    },
-    "body": "{\"code\":\"ENVOY_UNAVAILABLE\",\"error\":\"the Envoy listener did not answer for every session the broadcast names, so nothing was sent; send it again\"}\n",
-    "message_change": {
-      "kind": "fixed message in place of upstream error text",
-      "pull_request": 16247
-    }
-  },
   "v1/broker-code-shape": {
     "status": 409,
     "content_type": "application/json",
@@ -1386,6 +1372,16 @@
     "content_type": "application/problem+json",
     "headers": {},
     "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#artifact_deleted\",\"title\":\"Gone\",\"status\":410,\"detail\":\"artifact edit-fixture-md (edit-fixture.md) was deleted by user alice at 2026-01-01T00:00:00Z; this Dispatch does not restore documents yet\",\"code\":\"ARTIFACT_DELETED\",\"deleted_at\":\"2026-01-01T00:00:00Z\",\"deleted_by\":{\"kind\":\"user\",\"id\":\"alice\"},\"error\":\"artifact edit-fixture-md (edit-fixture.md) was deleted by user alice at 2026-01-01T00:00:00Z; this Dispatch does not restore documents yet\"}\n"
+  },
+  "v2/broadcast-envoy-unavailable": {
+    "status": 503,
+    "content_type": "application/problem+json",
+    "headers": {},
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#envoy_unavailable\",\"title\":\"Service Unavailable\",\"status\":503,\"detail\":\"the Envoy listener did not answer for every session the broadcast names, so nothing was sent; send it again\",\"code\":\"ENVOY_UNAVAILABLE\",\"error\":\"the Envoy listener did not answer for every session the broadcast names, so nothing was sent; send it again\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 16247
+    }
   },
   "v2/broker-declared": {
     "status": 403,
