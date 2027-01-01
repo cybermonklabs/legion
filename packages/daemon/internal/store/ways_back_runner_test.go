@@ -925,8 +925,8 @@ func TestTheRunnerSaysTheOutcomeIsUnknownWhereTheCommitsReplyIsLost(t *testing.T
 	if result.Code != waysback.ExitOutcomeUnknown || !errors.Is(result.Err, pg.ErrCommitOutcomeUnknown) {
 		t.Fatalf("the runner exited %d with %v, want %d and %v: exit 1 says that no write committed", result.Code, result.Err, waysback.ExitOutcomeUnknown, pg.ErrCommitOutcomeUnknown)
 	}
-	if !outcomeCommand.MatchString(out) || strings.Contains(out, "--plan") || strings.Contains(out, "changed nothing") {
-		t.Errorf("the output does not name the transaction to read with legiond ways-back --outcome, or says --plan reads the outcome, or says the run changed nothing")
+	if _, named := lostRecordXID(out); !named || strings.Contains(out, "--plan") || strings.Contains(out, "changed nothing") {
+		t.Errorf("the output holds no line that agent-infra's staging gate reads as lost_record, naming the transaction to read with legiond ways-back --outcome, or says --plan reads the outcome, or says the run changed nothing:\n%s", out)
 	}
 	if slices.Contains(rowsAsText(t, st, `select version::text from schema_version`), "20261230032324") {
 		t.Fatal("the store holds 20261230032324: the test's premise, a commit that landed, does not hold")

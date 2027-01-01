@@ -1058,9 +1058,33 @@ func TestTheRunnerSaysTheCommitRefusedOnlyWhereTheServerAnsweredItsCommit(t *tes
 	}
 }
 
-// outcomeCommand is the command the runner names after a commit whose outcome the store could not
-// say.
-var outcomeCommand = regexp.MustCompile(`legiond ways-back --outcome ([0-9]+)`)
+// lostRecord is the line that agent-infra's staging gate reads in the output of a run that exits 4,
+// to find the transaction to read with legiond ways-back --outcome: lost_record in
+// .github/scripts/staging-ways-back-gate.sh:578 of theorem-labs/agent-infra#27158, at
+// cbb75e1c971bfedb32da8003052eb645b695756a, which reads
+//
+//	lost_record="^the reply to the commit was lost, and the store could not say whether transaction ([0-9]+) committed: the store holds all of the run's writes or none of them\\. Before anything else runs on the store, run legiond ways-back --outcome ([0-9]+) with the same --config: it exits 0 where the run committed, 1 where it did not, and 4 while the store still cannot say\$"
+//
+// The gate matches it against each line of the output (record_xid). A run whose output holds no such
+// line leaves the gate without the transaction, so a change to the words of that line changes the
+// contract with the gate: change both sides together.
+var lostRecord = regexp.MustCompile(`^the reply to the commit was lost, and the store could not say whether transaction ([0-9]+) committed: the store holds all of the run's writes or none of them\. Before anything else runs on the store, run legiond ways-back --outcome ([0-9]+) with the same --config: it exits 0 where the run committed, 1 where it did not, and 4 while the store still cannot say$`)
+
+// lostRecordXID returns the transaction that the runner's output names on the gate's lost_record line,
+// as the gate's record_xid reads it: each such line names one transaction, twice.
+func lostRecordXID(out string) (xid string, named bool) {
+	for line := range strings.SplitSeq(out, "\n") {
+		m := lostRecord.FindStringSubmatch(line)
+		if m == nil {
+			continue
+		}
+		if m[1] != m[2] || (xid != "" && xid != m[1]) {
+			return "", false
+		}
+		xid = m[1]
+	}
+	return xid, xid != ""
+}
 
 // TestTheRunnersOutcomeSaysWhetherAProcedureOnlyRunCommitted loses the reply to the commit of a run
 // where only a procedure runs, so that a plan prints the same before and after it, and the store
@@ -1108,9 +1132,9 @@ func TestTheRunnersOutcomeSaysWhetherAProcedureOnlyRunCommitted(t *testing.T) {
 			if result.Code != waysback.ExitOutcomeUnknown {
 				t.Fatalf("the runner exited %d, want 4: the test's premise, a commit whose outcome the store could not say, does not hold", result.Code)
 			}
-			command := outcomeCommand.FindStringSubmatch(out)
-			if command == nil {
-				t.Fatal("the runner exited 4 and named no transaction to read with legiond ways-back --outcome")
+			xid, named := lostRecordXID(out)
+			if !named {
+				t.Fatalf("the runner exited 4 and printed no line that agent-infra's staging gate reads as lost_record, naming one transaction to read with legiond ways-back --outcome:\n%s", out)
 			}
 			if strings.Contains(out, "--plan") {
 				t.Errorf("the output says that --plan reads the outcome, which a plan cannot tell after a run where only a procedure runs")
@@ -1119,16 +1143,16 @@ func TestTheRunnersOutcomeSaysWhetherAProcedureOnlyRunCommitted(t *testing.T) {
 			testwait.Until(t, "the run's session to end", func() (bool, bool) {
 				return true, len(rowsAsText(t, st, `select pid::text from pg_stat_activity where application_name = 'legion ways-back' and datname = current_database()`)) == 0
 			})
-			outcome, said := runTheRunner(t, st, waysback.Options{DSN: direct, Outcome: command[1]})
+			outcome, said := runTheRunner(t, st, waysback.Options{DSN: direct, Outcome: xid})
 			marks := rowsAsText(t, st, `select note from runner_outcome_mark`)
 			if tc.committed {
 				if outcome.Code != waysback.ExitDone || !strings.Contains(said, "committed") || !slices.Equal(marks, []string{"LEGION"}) {
-					t.Fatalf("the outcome of transaction %s exited %d and the store holds the marks %q, want 0, the word committed and the procedure's mark of LEGION", command[1], outcome.Code, marks)
+					t.Fatalf("the outcome of transaction %s exited %d and the store holds the marks %q, want 0, the word committed and the procedure's mark of LEGION", xid, outcome.Code, marks)
 				}
 				return
 			}
 			if outcome.Code != waysback.ExitError || !strings.Contains(said, "did not commit") || len(marks) > 0 {
-				t.Fatalf("the outcome of transaction %s exited %d and the store holds the marks %q, want 1, the words did not commit and no mark", command[1], outcome.Code, marks)
+				t.Fatalf("the outcome of transaction %s exited %d and the store holds the marks %q, want 1, the words did not commit and no mark", xid, outcome.Code, marks)
 			}
 		})
 	}

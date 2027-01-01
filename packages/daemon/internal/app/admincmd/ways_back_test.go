@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -39,6 +40,30 @@ func TestWaysBackRefusesAUsageItCannotRun(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestWaysBackHelpListsOutcomeAsTheStagingGateReadsIt pins the line of legiond ways-back --help that
+// agent-infra's staging gate reads to learn whether a runner's exit 1 says that no write of the run
+// committed: runner_contract in .github/scripts/staging-ways-back-gate.sh:571 of
+// theorem-labs/agent-infra#27158, at cbb75e1c971bfedb32da8003052eb645b695756a, runs --help, keeps
+// stdout alone, and tests each line with
+//
+//	grep -Eq '^[[:space:]]+--outcome[[:space:]]'
+//
+// To the gate, a runner whose help lists no such line comes from before these exit codes.
+func TestWaysBackHelpListsOutcomeAsTheStagingGateReadsIt(t *testing.T) {
+	t.Parallel()
+	code, out, stderr := legionRun(t, "ways-back", "--help")
+	if code != 0 {
+		t.Fatalf("exit %d, stderr %q; want 0", code, stderr)
+	}
+	gate := regexp.MustCompile(`^[[:space:]]+--outcome[[:space:]]`)
+	for line := range strings.SplitSeq(out, "\n") {
+		if gate.MatchString(line) {
+			return
+		}
+	}
+	t.Fatalf("legiond ways-back --help prints no line on stdout that agent-infra's staging gate reads as --outcome:\n%s", out)
 }
 
 func TestWaysBackRefusesAManifestItCannotRead(t *testing.T) {
