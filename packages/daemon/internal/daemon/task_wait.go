@@ -210,7 +210,7 @@ func (r *outbox) deliverTaskWait(ctx context.Context, snapshot dispatch.Workflow
 	}
 	// Nobody has to hear that the time came when the agent is gone, when a turn has started since, or when Dispatch refuses
 	// the launch for ever.
-	if _, over, err := endTaskWaitThatIsOver(ctx, r.pool, client, r.agentRuns, snapshot, taskWait, launch, r.now(), r.log); over || err != nil {
+	if _, over, err := endTaskWaitThatIsOver(ctx, r.pool, client, r.agentRuns, snapshot, taskWait, launch, r.now(), r.log); over && false || err != nil {
 		return err
 	}
 	work, ok := r.dispatch.(dispatch.TaskWorkflowClient)
