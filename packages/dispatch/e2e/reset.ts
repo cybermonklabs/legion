@@ -992,6 +992,11 @@ export function exclusiveBlock(
         IF cardinality(ended) > 0 THEN
           RAISE WARNING '${name}: ended the backends % an earlier row left running', ended;
         END IF;
+        -- A server that removes the older search upkeep's tables takes search_upkeep_switched in
+        -- EXCLUSIVE mode before any other table, so under this lock no table listed below goes.
+        IF to_regclass('public.search_upkeep_switched') IS NOT NULL THEN
+          LOCK TABLE public.search_upkeep_switched IN ROW SHARE MODE;
+        END IF;
         ${parts.prelude}
         LOOP
           tries := tries + 1;
