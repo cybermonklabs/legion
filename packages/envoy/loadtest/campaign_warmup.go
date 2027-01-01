@@ -180,11 +180,33 @@ type campaignWarmupLook struct {
 	EndedBy   string
 }
 
+// campaignStartSlack is the wait for room in the cluster that the life of a run's instance is reckoned
+// with, beside its planned clone. The life counts from the Job's creation, so a longer wait takes the
+// margin of the run's later steps.
+const campaignStartSlack = 45 * time.Minute
+
+func (c *campaign) saySlowStart(j *campaignJob, started time.Time) error {
+	if started.IsZero() {
+		started = c.now()
+	}
+	clone, used := time.Duration(c.st.Config.Clone), started.Sub(j.CreatedAt)
+	if j.SlowStart || used <= clone+campaignStartSlack {
+		return nil
+	}
+	j.SlowStart = true
+	c.say("SLOW START: the run %s (%s) used %s of its instance's life before its warm-up, over the %s planned for its clone and the %s of waiting for room that its life is reckoned with: its margin shrinks, and the instance is deleted at %s",
+		j.Name, j.what(), used.Round(time.Minute), clone, campaignStartSlack, argAfterFlag(j.Args, "--delete-after"))
+	return c.save()
+}
+
 func (c *campaign) followWarmup(ctx context.Context, j *campaignJob) (unrecorded bool, err error) {
 	if j.Warmup != nil && j.Warmup.EndedAt != nil {
 		return false, nil
 	}
 	look, err := c.kube.Warmup(ctx, j.Name)
+	if err == nil && (look.StartedAt.IsZero() || look.Step == campaignMeasuredStep) {
+		err = c.saySlowStart(j, look.StartedAt)
+	}
 	if err != nil || look.StartedAt.IsZero() {
 		return false, err
 	}
