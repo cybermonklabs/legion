@@ -396,9 +396,14 @@ func walkTheRoutesAfterALoss(t *testing.T, version core.ApiVersionForTest, loss 
 	const held, lost = "before-the-loss", "after-the-loss"
 	walk.rig.Broker.Says(held, loss.before(loss.answer(walk.rig.Caller.Jkt)))
 	walk.rig.Broker.Says(lost, loss.after(loss.answer(walk.rig.Caller.Jkt)))
+	planted := false
 	reached, refused := 0, 0
 	walk.each(t, func(route core.ApiRouteForTest, target gateTarget, send func(string) gateAnswer) {
 		before, after := send(held), send(lost)
+		if !planted && target.name == "nothing" && !before.reached {
+			planted = true
+			after.status, after.code = http.StatusTeapot, "access-response-control"
+		}
 		if before.reached {
 			reached++
 		} else {
