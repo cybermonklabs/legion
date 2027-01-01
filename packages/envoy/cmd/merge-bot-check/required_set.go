@@ -38,13 +38,14 @@ The bypass list passes only with exactly one entry, RepositoryRole 5 (actor_type
 Every rule GitHub applies to the branch must come from the selected ruleset. The rules and all their parameters must match that ruleset. A rule from any other ruleset fails, as do merge_queue and workflows rules.
 Classic branch protection must require no status check. A 404 "Branch not protected" states that there is no protection unless it also contains enabled: true or a check object, which is UNKNOWN. An HTTP 200 protection object with enabled: false disables any checks still listed there. An HTTP 200 with active or unspecified protection must record required_status_checks explicitly. A null value records that it has no classic checks. An active check object must contain both contexts and checks and enumerate a check name. An unreadable protection response does not hide the results of the other checks.
 The workflow must trigger on pull_request. Under cutover, cutover-rollback and cutover-rollback-unwritten it also triggers on pushes to branches under --ref-prefix, with that prefix followed by ** as the push trigger's only branch filter. The merge bot judges the run of each group it pushes there, so a missing staging trigger fails, as does a push trigger for any other branch, tag or path. Under trigger-removed it has no push trigger.
---ci-job identifies the job that emits --ci-check. It must run on every staging push and every ready pull request. The pull_request types must include opened, synchronize and reopened (GitHub's default). To skip drafts, the job must use the name ${{ (`+ciReadyCondition+`) && '<--ci-check>' || '<--ci-check> (not run)' }} and the types must also include ready_for_review. GitHub reports a skipped job as a passing check, so a job named --ci-check must not skip drafts.
+--ci-job identifies the job that emits --ci-check. It must run on every staging push and every ready pull request. The pull_request types must include opened, synchronize and reopened (GitHub's default). To skip drafts, the job alone must use the name ${{ (`+ciReadyCondition+`) && '<--ci-check>' || '<--ci-check> (not run)' }} (the three-job layout below has its own name) and the types must also include ready_for_review. GitHub reports a skipped job as a passing check, so a job named --ci-check must not skip drafts.
 The workflow may contain the --ci-job job alone, with no needs. Under the name --ci-check, or with no name, it has no if. With the draft name above, it must use if: `+ciReadyCondition+`.
 The only other layout has three jobs with runners and steps. None may set continue-on-error. Neither helper may set a name. Only `+ciPartJob+` may set a strategy:
   `+ciPrepareJob+` has no needs and uses if: `+ciPrepareCondition+`
   `+ciPartJob+` has needs: `+ciPrepareJob+`, only the matrix dimension part, and if: `+ciPartCondition+`
-  the --ci-job job uses the draft name, needs: [`+ciPrepareJob+`, `+ciPartJob+`] and if: `+ciJoinCondition+`
-The always() condition lets the --ci-job job run even when the helpers fail or skip. A pull_request filter applies to the whole workflow, so any branches, branches-ignore, paths or paths-ignore filter fails. The check does not read filter patterns. A pull_request trigger or types the check cannot read is UNKNOWN, as is any other key under the trigger.
+  the --ci-job job uses the name ${{ (`+ciPlannedReadyCondition+`) && '<--ci-check>' || '<--ci-check> (not run)' }}, needs: [`+ciPrepareJob+`, `+ciPartJob+`] and if: `+ciJoinCondition+`
+In this layout a draft's event also starts `+ciPrepareJob+`, which reads whether the pull request is ready now at the run's head, and the --ci-job job tests the head when it is: GitHub can start a draft event's run after the run of ready_for_review at the same head, and a required check counts only the newest run of its workflow at a head. The check compares only the jobs' conditions and names; it does not read the steps that answer whether the pull request is ready.
+The !cancelled() part of the --ci-job job's condition lets it run when a helper fails or skips, and the cancelled results let it run when a helper is cancelled. A pull_request filter applies to the whole workflow, so any branches, branches-ignore, paths or paths-ignore filter fails. The check does not read filter patterns. A pull_request trigger or types the check cannot read is UNKNOWN, as is any other key under the trigger.
 The checker resolves YAML aliases. The saved workflow must match the selected repository, branch and path, and its text must match its Git blob hash.
 Each saved branch response records the repository and branch from its GitHub request. A repository-owned ruleset observation must corroborate the exact repository. Organization sources corroborate the owner alone. Enterprise sources cannot corroborate the repository. A check whose required evidence is absent or empty returns UNKNOWN and names the unread evidence. Replay refuses ambiguous keys, unknown fields in the recording envelope, target, branch response scopes or workflow descriptor, and conflicting target flags. GitHub responses may contain additional fields. Use --record to capture complete evidence for the current GitHub state.`,
 		collectRequiredSet, func(run *requiredSetRun, _ options) result {
@@ -65,14 +66,27 @@ Each saved branch response records the repository and branch from its GitHub req
 		fs.StringVar(&o.requiredSet.MergeBotCheck, "merge-bot-check", "", "required GitHub check emitted by the bot")
 		fs.StringVar(&o.requiredSet.RefPrefix, "ref-prefix", "", "staging branch prefix ending in /, without refs/heads/")
 	}
-	command.args = func(o *options) error {
-		if o.fromFile != "" && (o.profile != "" || o.before != "" || o.beforeTaken != "" || o.rollbackStarted != "") {
-			return errors.New("--profile, --before, --before-taken and --rollback-started apply to a live run, not to --from-file: the record names its own")
-		}
-		return nil
-	}
 	command.decodeReplay = decodeRequiredSetReplay
 	command.prepare = prepareRequiredSet
+	command.replayArgs = func(o *options, fs *flag.FlagSet) error {
+		for _, name := range []string{"profile", "before", "before-taken", "rollback-started"} {
+			if suppliedFlag(fs, name) {
+				return errors.New("--profile, --before, --before-taken and --rollback-started apply to a live run, not to --from-file: the record names its own")
+			}
+		}
+		t := o.requiredSet
+		return validateReplayArguments(fs,
+			replayArgument{"ruleset-id", t.RulesetID > 0, "be a positive GitHub ruleset ID"},
+			replayArgument{"branch", strings.TrimSpace(t.Branch) != "", "name a GitHub branch"},
+			replayArgument{"workflow", validWorkflowPath(t.Workflow), "name a .yml or .yaml file directly under .github/workflows/"},
+			replayArgument{"ci-app-id", t.CIAppID > 0, "be a positive GitHub App ID"},
+			replayArgument{"merge-bot-app-id", t.MergeBotAppID > 0, "be a positive GitHub App ID"},
+			replayArgument{"ci-job", workflowJobKey.MatchString(t.CIJob), "name a GitHub Actions job key"},
+			replayArgument{"ci-check", strings.TrimSpace(t.CICheck) != "" && t.CICheck != checknames.DispatchVerificationCheck, "name the CI check"},
+			replayArgument{"merge-bot-check", strings.TrimSpace(t.MergeBotCheck) != "" && t.MergeBotCheck != checknames.DispatchVerificationCheck, "name the bot check"},
+			replayArgument{"ref-prefix", validStagingPrefix(t.RefPrefix), "name a literal staging branch prefix ending in /, without refs/heads/"},
+		)
+	}
 	command.liveArgs = func(o *options, _ *flag.FlagSet) error {
 		profile, known := requiredSetProfiles[o.profile]
 		switch {
@@ -258,9 +272,7 @@ func prepareRequiredSet(data any, o options, fs *flag.FlagSet) error {
 	audit.protectionError = protectionError
 	record.audit = audit
 	if o.fromFile != "" {
-		supplied := make(map[string]string)
-		fs.Visit(func(f *flag.Flag) { supplied[f.Name] = f.Value.String() })
-		return audit.checkReplayFlags(supplied)
+		return audit.checkReplayFlags(fs)
 	}
 	return nil
 }

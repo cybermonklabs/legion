@@ -821,8 +821,11 @@ func Extensions(p routing.Policy, facts RouteFacts) map[string]any {
 	if alternative := requestkit.CallerRuleAlternative(p.Caller); alternative != routing.NoScopeRule {
 		extensions["x-oauth-alternative"] = alternative.String()
 	}
-	if facts.Problem {
+	switch {
+	case facts.Problem:
 		maps.Copy(extensions, v2Extensions(p, facts))
+	case facts.V2 && facts.Method != http.MethodGet:
+		extensions["x-refusal-codes"] = map[string]any{apicode.WriteConflict.Name(): CodeStatus(apicode.WriteConflict)}
 	}
 	if facts.V2 {
 		switch {
@@ -967,7 +970,7 @@ func operationCodes(p routing.Policy, facts RouteFacts) []apicode.Code {
 	tooLarge := p.BodyLimit.Code
 	if facts.Method != http.MethodGet {
 		// or not the caller's, with the one answer a run's stream gives (WithinGoingRun).
-		codes = append(codes, apicode.LoginChanged, apicode.GoingRequestNotFound)
+		codes = append(codes, apicode.LoginChanged, apicode.GoingRequestNotFound, apicode.WriteConflict)
 		if !p.CallerIntrospection {
 			codes = append(codes, apicode.SignInRequired)
 		}

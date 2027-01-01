@@ -1,5 +1,7 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
+# gazelle:build_tags testhooks
+
 go_library(
     name = "envoybus",
     srcs = [
@@ -11,6 +13,7 @@ go_library(
         "requests.go",
         "role_send_ids.go",
         "rooms.go",
+        "rooms_hooks.go",
         "sessions.go",
     ],
     importpath = "github.com/sjawhar/envoy/envoybus",
