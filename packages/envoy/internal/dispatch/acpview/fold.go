@@ -20,9 +20,6 @@ const (
 	stoppedOutput  = "Stopped before it ended."
 	compacting     = "The earlier conversation is being shortened."
 	eventPrefix    = "e:"
-	personPrefix   = "person:"
-	agentPrefix    = "agent:"
-	legionWriter   = "legion"
 	reasoningPart  = "reasoning"
 	textPart       = "text"
 	cannotStopText = "Dispatch cannot stop this agent yet."
@@ -43,6 +40,7 @@ type fold struct {
 	writing   *row
 	replies   map[string]*row
 	events    map[string]*row
+	sent      map[string]*row
 	calls     map[string]*call
 	done      []*call
 	callEnded bool
@@ -80,7 +78,8 @@ type row struct {
 	user       bool
 	message    string
 	deliveryID string
-	sender     string
+	author     *shownAuthor
+	state      *sendState
 	model      string
 }
 
@@ -135,7 +134,7 @@ type subagent struct {
 func newFold(log logID, session string, from int64, whole bool) *fold {
 	f := &fold{
 		log: log, session: session, from: from, whole: whole, began: from,
-		replies: map[string]*row{}, events: map[string]*row{}, calls: map[string]*call{}, state: map[string]stateFrame{}, names: map[string]string{},
+		replies: map[string]*row{}, events: map[string]*row{}, sent: map[string]*row{}, calls: map[string]*call{}, state: map[string]stateFrame{}, names: map[string]string{},
 	}
 	f.turn(0, "")
 	f.plan(line{}, nil)
@@ -266,40 +265,66 @@ func (f *fold) userMessage(l line) {
 	u := l.update
 	r := f.writing
 	if r == nil || u.MessageID == "" || r.message != u.MessageID {
-		f.closeReply(l)
-		writer := u.Meta.ActingFor
-		prefix := "u:"
-		if writer == legionWriter {
-			prefix = eventPrefix
+		id := u.Meta.DeliveryID
+		if u.Meta.ActingFor != "" {
+			id = cmp.Or(id, u.MessageID)
 		}
-		r = f.newRow(l, prefix)
-		r.user, r.message = true, u.MessageID
-		switch {
-		case writer == legionWriter:
-			r.add(textPart, "", "Legion:")
-		case strings.HasPrefix(writer, agentPrefix):
-			r.sender = strings.TrimPrefix(writer, agentPrefix)
-			r.add(textPart, "", "Envoy message from "+r.sender+":")
-		case strings.HasPrefix(writer, personPrefix):
-			r.deliveryID = cmp.Or(u.Meta.DeliveryID, u.MessageID)
-		}
+		r = f.sentRow(l, id)
+		r.message = u.MessageID
 		f.writing = r
 	}
 	r.touch(l)
 	r.addContent(l, textPart)
 }
 
+func (f *fold) sentRow(l line, id string) *row {
+	f.closeReply(l)
+	r := f.newRow(l, "u:")
+	r.user = true
+	r.deliveryID, _, _ = strings.Cut(id, "@")
+	if f.session == f.log.root {
+		r.author = authorOf(l.update.Meta.ActingFor)
+	}
+	if id != "" {
+		f.sent[id] = r
+	}
+	return r
+}
+
+func authorOf(writer string) *shownAuthor {
+	kind, id, _ := strings.Cut(writer, ":")
+	switch {
+	case writer == legionacp.ActorLegion:
+		return &shownAuthor{"system", "Legion"}
+	case kind == "person" && id != "":
+		return &shownAuthor{"user", id}
+	case kind == "agent" && id != "":
+		return &shownAuthor{"session", id}
+	}
+	return &shownAuthor{"system", "Unknown writer"}
+}
+
 func (f *fold) messageState(l line) {
 	u := l.update
-	if string(u.State) != `"refused"` {
+	var name string
+	if json.Unmarshal(u.State, &name) != nil {
 		return
 	}
-	why := map[string]string{"plan_mode": "this agent has no plan mode"}[u.Reason]
-	r := f.event(l, "refused:"+u.MessageID, "Not sent, "+cmp.Or(why, u.Reason)+":", cmp.Or(wordsOf(u.Prompt), "(no text)"))
-	r.id = eventPrefix + u.MessageID
-	if strings.HasPrefix(u.Meta.ActingFor, personPrefix) {
-		r.deliveryID = u.MessageID
+	r := f.sent[u.MessageID]
+	if r == nil && name == "refused" {
+		r = f.sentRow(l, u.MessageID)
+		r.id = "u:" + u.MessageID
+		r.add(textPart, "", cmp.Or(wordsOf(u.Prompt), "(no text)"))
 	}
+	if r == nil {
+		return
+	}
+	r.state = nil
+	if name != "saved" {
+		reason := map[string]string{"plan_mode": "This agent has no plan mode.", "program_died": "The agent's program ended three times while it had this message. The conversation does not have it."}[u.Reason]
+		r.state = &sendState{l.at, name, capText(cmp.Or(reason, u.Reason), contracts.AgentStreamStopReasonChars)}
+	}
+	r.touch(l)
 }
 
 func (f *fold) event(l line, key, heading, body string) *row {
@@ -716,6 +741,7 @@ func (f *fold) forget(rows int) {
 	}
 	shown := func(number int64) bool { return number >= f.keptFrom && (f.before == 0 || number < f.before) }
 	f.rows = slices.DeleteFunc(f.rows, func(r *row) bool { return !shown(r.first) })
+	maps.DeleteFunc(f.sent, func(_ string, r *row) bool { return !shown(r.first) })
 	maps.DeleteFunc(f.replies, func(_ string, r *row) bool { return !f.goesOn(r) })
 	for _, r := range f.events {
 		if !shown(r.first) {

@@ -201,6 +201,12 @@ type Dispatch interface {
 // Asks says whether the program tells, with Signal.Asked, when it asks the model. Each turn of a program that cannot
 // tell counts as asking the model from its start.
 //
+// Keeps says whether the program keeps a message that it took during a turn, when the turn ends before the
+// model read it, and gives it to the model with the next prompt. The runner does not give it such a message again
+// while the program lives, and starts no command of the program while it keeps one. Unless a stop holds the message, the
+// runner sends that prompt itself, with none of the message's words. When the program ends before the conversation shows
+// the message, the runner gives it to the next program, with its words.
+//
 // Update and Extension read one message of the program. Ending says how a turn ended: with the
 // program's answer to the prompt, or with the error of the prompt. For a turn that the program
 // started itself, both are zero. The runner calls it once for each Signal.Result, in the same order,
@@ -241,6 +247,7 @@ type Program interface {
 	Withholds() map[string]string
 	Takes(block acp.ContentBlock) bool
 	Asks() bool
+	Keeps() bool
 	Update(update acpclient.Update) Signal
 	Nested(update acpclient.Update) bool
 	Call(update acpclient.Update) ToolCall
@@ -251,6 +258,19 @@ type Program interface {
 	Shows(conversation string, sent []string) (Shown, error)
 	Size(blocks []acp.ContentBlock) int
 	Place(conversation string, sought Sought) (Place, error)
+}
+
+// Settler is a Program that can answer a prompt before it has written the turn into its conversation.
+// Settle returns once the program has written what it did before the call. The runner calls it after
+// each answer to a prompt, outside its locks and before Ending, and calls Ending also when Settle fails.
+type Settler interface {
+	Settle(ctx context.Context) error
+}
+
+// Compacter is a Program that shows a compaction only in its conversation, and sends no update of it.
+// Compacted says whether the turn of the last Ending compacted the conversation.
+type Compacter interface {
+	Compacted() bool
 }
 
 // ToolCall is what one update tells of a tool call. A zero field says nothing, and what an earlier update
