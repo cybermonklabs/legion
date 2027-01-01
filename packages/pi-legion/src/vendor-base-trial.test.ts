@@ -3,13 +3,16 @@ import { createHash } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
-import { rootSessionOf, TrialPromptLineage } from "./arm-prompt-exposure";
+import { rootSessionOf, TrialPromptLineage, tookPartInVendorBase } from "./arm-prompt-exposure";
 import {
+  ANOTHER_ASSIGNEE,
   assignArm,
   createVendorBaseTrial,
   parseTrialConfig,
   type TrialDependencies,
+  type TrialExposure,
   type TrialModel,
+  type TrialStatus,
   type VendorBaseModule,
 } from "./vendor-base-trial";
 
@@ -109,16 +112,18 @@ describe("createVendorBaseTrial", () => {
       issueKey,
     });
     expect(result.blocks).toEqual(["VENDOR", "context"]);
-    expect(result.exposure).toEqual({
+    const exposure: TrialExposure = {
       experiment: "vendor-base-test",
       arm: "vendor",
       issueKey,
       status: "applied",
       version: "v-test",
-    });
+    };
+    expect(result.exposure).toEqual(exposure);
     const payload: Record<string, unknown> = { a: 1 };
     expect(await trial().payload({ payload, model, subagent: true, issueKey })).toEqual({
       payload: { a: 1, replaced: true },
+      exposure,
     });
   });
 
@@ -138,7 +143,7 @@ describe("createVendorBaseTrial", () => {
     });
     const result = await throwing.payload({ payload: { a: 1 }, model, subagent: false, issueKey });
     expect(result.payload).toBeUndefined();
-    expect(result.failure).toMatchObject({
+    expect(result.exposure).toMatchObject({
       status: "failed",
       issueKey,
       detail: "request: Error: row matches twice",
@@ -174,68 +179,133 @@ describe("createVendorBaseTrial", () => {
     expect(reads).toBe(3);
   });
 
-  test("in the control arm nothing changes and the exposure says control", async () => {
+  test("in the control arm a request goes out as it is", async () => {
     const issueKey = keyIn("current");
-    const result = await trial().blocks({ blocks: ["base"], model, subagent: false, issueKey });
-    expect(result.blocks).toBeUndefined();
-    expect(result.exposure.status).toBe("control");
     expect(await trial().payload({ payload: { a: 1 }, model, subagent: false, issueKey })).toEqual(
       {}
     );
   });
 
-  test("another person's issue, an issue-less session and a time outside the window are left out", async () => {
-    const issueKey = keyIn("vendor");
-    expect(
-      (
-        await trial("other@example.com").blocks({
-          blocks: ["base"],
-          model,
-          subagent: false,
-          issueKey,
-        })
-      ).exposure.status
-    ).toBe("excluded");
-    expect(
-      (await trial().blocks({ blocks: ["base"], model, subagent: false })).exposure.status
-    ).toBe("excluded");
-    const late = trial("person@example.com", Date.parse("2026-03-01T00:00:00Z"));
-    expect(
-      (await late.blocks({ blocks: ["base"], model, subagent: false, issueKey })).exposure.status
-    ).toBe("inactive");
-  });
-
   const failing = () => Promise.reject(new Error("not readable now"));
   const broken = join(dir, "broken.json");
-  test.each<[string, boolean, Partial<TrialDependencies>, string | undefined]>([
-    ["an assignee it cannot read", true, { assigneeOf: failing }, keyIn("vendor")],
-    ["a trial file that is gone", true, { configPath: join(dir, "gone.json") }, keyIn("vendor")],
-    ["a trial file half written", true, { configPath: broken }, keyIn("vendor")],
-    ["a module that does not load", true, { importModule: failing }, keyIn("vendor")],
-    ["a session whose issue is not known", true, {}, undefined],
-    ["another person's issue", false, { assigneeOf: async () => "x@example.com" }, keyIn("vendor")],
-    ["an issue with no assignee", false, { assigneeOf: async () => undefined }, keyIn("vendor")],
-    ["the control arm", false, {}, keyIn("current")],
-    ["an ended trial", false, { now: () => Date.parse("2026-03-01T00:00:00Z") }, keyIn("vendor")],
-    [
-      "a model without a vendor base",
-      false,
-      { importModule: async () => ({ ...vendor, vendorBase: () => undefined }) },
-      keyIn("vendor"),
-    ],
-  ])("gives no blocks for %s, undecided: %p", async (_name, undecided, deps, issueKey) => {
-    writeFileSync(broken, "{");
-    const result = await createVendorBaseTrial({
+  const issue = keyIn("vendor");
+  const seat = { experiment: declared.experiment, arm: "vendor", issueKey: issue };
+  const row = (live: object) => ({
+    type: "custom",
+    customType: "experiments",
+    data: { v: 1, live: { transform: "vendor-base", ...live } },
+  });
+  const undecidedRows = [
+    row({ ...seat, arm: null, status: "excluded", detail: "assignee unknown: Error: down" }),
+    row({ experiment: null, arm: null, issueKey: issue, status: "failed", detail: "unreadable" }),
+    row({ ...seat, issueKey: null, arm: null, status: "excluded", detail: "no issue key" }),
+  ];
+
+  test("in an outage the record of one session decides for every run of its issue, without a read at each", async () => {
+    let now = Date.parse("2026-01-15T00:00:00Z");
+    let reads = 0;
+    const told: (string | undefined)[] = [];
+    const outage = createVendorBaseTrial({
+      assignees: new Map(),
+      configPath,
+      now: () => now,
+      assigneeOf: () => {
+        reads += 1;
+        return failing();
+      },
+      onAssigned: (_key, assignee) => told.push(assignee),
+      importModule: async () => vendor,
+    });
+    const run = { blocks: ["base"], model, issueKey: issue };
+    const entries = [row({ ...seat, status: "applied" })];
+    const root = { ...run, subagent: false, tookPart: () => tookPartInVendorBase(entries, seat) };
+    expect((await outage.blocks(root)).blocks).toEqual(["VENDOR"]);
+    expect((await outage.blocks({ ...run, subagent: true })).blocks).toEqual(["VENDOR"]);
+    for (let request = 0; request < 5; request += 1)
+      await outage.payload({ payload: {}, model, subagent: true, issueKey: issue });
+    expect({ reads, told }).toEqual({ reads: 1, told: [declared.assignee] });
+    now += 11 * 60_000;
+    expect((await outage.blocks({ ...run, subagent: true })).blocks).toEqual(["VENDOR"]);
+    expect(reads).toBe(2);
+  });
+
+  test("the assignee that Dispatch names wins over the record", async () => {
+    const told: (string | undefined)[] = [];
+    const moved = createVendorBaseTrial({
       assignees: new Map(),
       configPath,
       now: () => Date.parse("2026-01-15T00:00:00Z"),
-      assigneeOf: async () => "person@example.com",
+      assigneeOf: async () => "other@example.com",
+      onAssigned: (_key, assignee) => told.push(assignee),
       importModule: async () => vendor,
-      ...deps,
-    }).blocks({ blocks: ["base"], model, subagent: false, issueKey });
+    });
+    const input = { blocks: ["base"], model, subagent: false, issueKey: issue };
+    const result = await moved.blocks({ ...input, tookPart: () => true });
+    expect(result).toMatchObject({ undecided: false, exposure: { detail: ANOTHER_ASSIGNEE } });
     expect(result.blocks).toBeUndefined();
-    expect(result.undecided).toBe(undecided);
+    expect(told.at(-1)).toBe("other@example.com");
   });
+
+  test.each([
+    ["no record", [], false],
+    ["an applied turn", [row({ ...seat, status: "applied" })], true],
+    ["a module that failed", [row({ ...seat, status: "failed" })], true],
+    ["runs that could not tell, after it", [row(seat), ...undecidedRows], true],
+    [
+      "another assignee, after it",
+      [row(seat), row({ ...seat, arm: null, detail: ANOTHER_ASSIGNEE })],
+      false,
+    ],
+    ["the other arm", [row({ ...seat, arm: "current" })], false],
+    ["another trial", [row({ ...seat, experiment: "another-trial" })], false],
+    ["another issue", [row({ ...seat, issueKey: "EXAMPLE-0" })], false],
+    ["an instruction trial", [row({ ...seat, transform: "instructions" })], false],
+  ] as const)("a session with %s took part: %p", (_name, entries, tookPart) => {
+    expect(tookPartInVendorBase(entries, seat)).toBe(tookPart);
+  });
+
+  const at = (time: string) => ({ now: () => Date.parse(time) });
+  const ownedBy = (assignee: string | undefined) => ({ assigneeOf: async () => assignee });
+  const noBase = { importModule: async () => ({ ...vendor, vendorBase: () => undefined }) };
+  const drawn = keyIn("vendor");
+  test.each<[string, TrialStatus, boolean, Partial<TrialDependencies>, string | undefined]>([
+    ["an assignee it cannot read", "excluded", true, { assigneeOf: failing }, drawn],
+    ["a trial file that is gone", "inactive", false, { configPath: join(dir, "gone.json") }, drawn],
+    ["a trial file it cannot read", "failed", true, { configPath: dir }, drawn],
+    ["a trial file half written", "failed", true, { configPath: broken }, drawn],
+    ["a module that does not load", "failed", true, { importModule: failing }, drawn],
+    ["a session whose issue is not known", "excluded", true, {}, undefined],
+    ["another person's issue", "excluded", false, ownedBy("other@example.com"), drawn],
+    ["an issue with no assignee", "excluded", false, ownedBy(undefined), drawn],
+    ["the control arm", "control", false, {}, keyIn("current")],
+    [
+      "the control arm with an assignee it cannot read",
+      "excluded",
+      false,
+      { assigneeOf: failing },
+      keyIn("current"),
+    ],
+    ["an ended trial", "inactive", false, at("2026-03-01T00:00:00Z"), drawn],
+    ["a model without a vendor base", "not_applicable", false, noBase, drawn],
+  ])(
+    "gives no blocks for %s: %s, undecided %p",
+    async (_name, status, undecided, deps, issueKey) => {
+      writeFileSync(broken, "{");
+      const result = await createVendorBaseTrial({
+        assignees: new Map(),
+        configPath,
+        now: () => Date.parse("2026-01-15T00:00:00Z"),
+        assigneeOf: async () => "person@example.com",
+        importModule: async () => vendor,
+        ...deps,
+      }).blocks({ blocks: ["base"], model, subagent: false, issueKey });
+      expect({
+        blocks: result.blocks,
+        status: result.exposure.status,
+        undecided: result.undecided,
+      }).toEqual({ blocks: undefined, status, undecided });
+    }
+  );
 
   test("without a trial file the trial is off", () => {
     expect(
