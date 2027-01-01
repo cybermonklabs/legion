@@ -47,6 +47,9 @@ func (w *workflowRuntime) endTaskLaunch(ctx context.Context, launch store.SavedT
 	}
 	if !unserved || dispatch.ReportConflict(err) {
 		retirement, err = client.RetireReportLaunch(ctx, launch.Issue, launch.Attempt, launch.Launch)
+		if unserved {
+			err = nil
+		}
 	}
 	if dispatch.ReportMissing(err) {
 		retirement, err = client.SealReportLaunch(ctx, launch.Issue, launch.Attempt, launch.Launch)
