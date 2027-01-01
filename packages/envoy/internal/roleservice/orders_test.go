@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
+	"maps"
 	"math/rand/v2"
 	"slices"
 	"strings"
@@ -75,6 +76,27 @@ func firstProblem(t *testing.T, plant planted, part, parts uint64) (seed uint64,
 	})
 	return seed, problem, order
 }
+
+// The bucket of the leases is lost while acts are under way, and it is there again at once. One wrong order is
+// accepted: an act read the lease before the loss and writes after it, so the epoch can be below one that was answered
+// before. An operator who waits 30 seconds before they make the bucket again excludes that too, since no act lasts longer.
+func TestTheLeasesAreLostUnderWay(t *testing.T) {
+	const parts = 10
+	var seen lossUnderWay
+	seed, problem, order := firstProblem(t, func(r *orders, stores roleservice.Stores) roleservice.Stores {
+		r.underWay = &seen
+		return stores
+	}, 1, parts)
+	if seed != 0 {
+		t.Fatalf("seed %d: %s\n%s", seed, problem, strings.Join(order[max(0, len(order)-60):], "\n"))
+	}
+	t.Logf("%d of %d seeds lose the leases, and %d get a lower epoch by an act from before the loss", seen.losses.Load(), orderSeeds/parts, seen.lower.Load())
+	if seen.lower.Load() == 0 {
+		t.Error("no seed has the order that is accepted, so none shows what comes after it")
+	}
+}
+
+type lossUnderWay struct{ losses, lower atomic.Int64 }
 
 func TestASeedGivesTheSameOrderAgain(t *testing.T) {
 	for seed := range uint64(100) {
@@ -290,6 +312,7 @@ type act struct {
 	what    string
 	client  *client
 	receipt *native.RoleReceiptRequest
+	readAt  int
 	ended   func()
 	over    atomic.Bool
 }
@@ -349,6 +372,10 @@ type orders struct {
 	messages []*message
 	newest   int
 	lost     string
+	lostAt   int
+	underWay *lossUnderWay
+	wrote    map[uint64]int
+	late     map[uint64]int
 	holder   string
 }
 
@@ -379,7 +406,7 @@ func playSeed(t *testing.T, seed uint64, plant planted) (problem string, order [
 }
 
 func newOrders(seed uint64, plant planted, sleep func(time.Duration)) *orders {
-	r := &orders{sleep: sleep, rng: rand.New(rand.NewPCG(seed, 7348)), world: storetest.NewWorldOn(time.Now), pushed: map[string]bool{}}
+	r := &orders{sleep: sleep, rng: rand.New(rand.NewPCG(seed, 7348)), world: storetest.NewWorldOn(time.Now), pushed: map[string]bool{}, wrote: map[uint64]int{}, late: map[uint64]int{}}
 	r.ctx, r.end = context.WithCancel(context.Background())
 	for i := range r.engines {
 		stores := storetest.Around(r.world.Stores(), r.hold)
@@ -425,7 +452,7 @@ func (r *orders) hold(ctx context.Context, call storetest.Call, do func() error)
 	r.mu.Unlock()
 	select {
 	case <-h.goes:
-		return do()
+		return r.noting(h.act, call, do)
 	case <-ctx.Done():
 		r.mu.Lock()
 		defer r.mu.Unlock()
@@ -435,6 +462,54 @@ func (r *orders) hold(ctx context.Context, call storetest.Call, do func() error)
 		}
 		return ctx.Err()
 	}
+}
+
+// noting keeps, for each epoch, when a lease with it was written last, and when an act wrote it that had read the lease
+// before the leases were lost.
+func (r *orders) noting(by *act, call storetest.Call, do func() error) error {
+	if call.Name == "Leases.Read" {
+		by.readAt = r.step
+	}
+	if call.Name != "Leases.Write" {
+		return do()
+	}
+	before, _ := r.lease()
+	err := do()
+	revision, epoch := r.lease()
+	if revision == before {
+		return err
+	}
+	r.wrote[epoch] = r.step
+	if by.readAt < r.lostAt && r.lostAt < r.step {
+		r.late[epoch] = r.step
+		if slices.Max(slices.Collect(maps.Keys(r.wrote))) > epoch {
+			r.underWay.lower.Add(1)
+		}
+	}
+	return err
+}
+
+func (r *orders) lease() (revision, epoch uint64) {
+	record, err := r.world.Leases.Read(context.Background(), orderRole.Key())
+	if err != nil || !record.Found {
+		return record.Revision, 0
+	}
+	lease, err := rolelease.DecodeLease(orderRole, record.Value)
+	if err != nil {
+		r.fail("the lease cannot be read: %v", err)
+	}
+	return record.Revision, lease.Epoch
+}
+
+// replaced says whether newer replaced epoch, and no act from before a loss of the leases wrote epoch after it.
+func (r *orders) replaced(epoch, newer uint64) bool {
+	return newer > epoch && r.wrote[newer] > r.late[epoch]
+}
+
+func (r *orders) waitsFor(call string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.ContainsFunc(r.waiting, func(h *held) bool { return h.call.Name == call })
 }
 
 func (r *orders) note(format string, args ...any) {
@@ -514,7 +589,9 @@ func (r *orders) beat() {
 func (r *orders) play() {
 	for range 40 + r.rng.IntN(160) {
 		r.step++
-		if n := r.rng.IntN(100); n < 70 && r.goOn() {
+		if n := r.rng.IntN(100); r.underWay != nil && r.lost == "" && n%4 == 0 && r.waitsFor("Leases.Write") {
+			r.lose()
+		} else if n < 70 && r.goOn() {
 		} else if n < 92 {
 			r.startOne()
 		} else if n < 98 {
@@ -601,7 +678,7 @@ func (r *orders) claim(a *client, mode string) {
 				return
 			}
 			for _, earlier := range r.epochs {
-				if earlier.at < started && (got.HolderEpoch < earlier.epoch || got.HolderEpoch == earlier.epoch && earlier.session != a.by.Session) {
+				if earlier.at < started && (r.replaced(got.HolderEpoch, earlier.epoch) || got.HolderEpoch == earlier.epoch && earlier.session != a.by.Session) {
 					r.fail("%s got epoch %d after %s had %d", a.by.Session, got.HolderEpoch, earlier.session, earlier.epoch)
 				}
 			}
@@ -619,7 +696,7 @@ func (r *orders) claim(a *client, mode string) {
 
 func (r *orders) judge(a *client, what, result, good string, epoch uint64, started int) {
 	r.note("%s hears %s for its %s", a.by.Session, result, what)
-	if result == good && slices.ContainsFunc(r.epochs, func(newer answeredEpoch) bool { return newer.epoch > epoch && newer.at < started }) {
+	if result == good && slices.ContainsFunc(r.epochs, func(newer answeredEpoch) bool { return newer.at < started && r.replaced(epoch, newer.epoch) }) {
 		r.fail("%s has a %s under epoch %d after a newer one was answered", a.by.Session, what, epoch)
 	}
 	switch result {
@@ -803,10 +880,16 @@ func (r *orders) lose() {
 	}
 	stores := []string{"the leases", "the links", "the outcomes", "the mail", "the presences"}
 	r.lost = stores[r.rng.IntN(len(stores))]
+	if r.underWay != nil {
+		r.lost, r.lostAt = stores[0], r.step
+		r.underWay.losses.Add(1)
+	}
 	r.note("%s are lost", r.lost)
 	switch r.lost {
 	case "the leases":
-		r.waitForOldActs()
+		if r.underWay == nil {
+			r.waitForOldActs()
+		}
 		r.world.Leases.Lose()
 		r.serve(roleservice.Group{Side: roleservice.SideService, LeasesLostAt: r.world.Now()})
 	case "the links":
