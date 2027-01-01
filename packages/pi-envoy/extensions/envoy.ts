@@ -486,7 +486,7 @@ import {
   type WorkerDirectReplyLink,
 } from "../src/envoy-session";
 import { FollowSaves } from "../src/follow-saves";
-import { cardIdentity, type HandledOutcome } from "../src/host-records";
+import { cardIdentity, type HandledOutcome, isCardTag, newCardTag } from "../src/host-records";
 import { INBOUND_RESTORED_LINES, INBOUND_UNAVAILABLE_LINES } from "../src/inbound-outage-lines";
 import {
   type ControllerWord,
@@ -1149,6 +1149,22 @@ type AgentStreamTurn = {
     failure?: string;
   };
 };
+
+function isBeingStopped({ stop }: AgentStreamTurn): boolean {
+  return stop !== undefined && stop.failure === undefined;
+}
+
+function abortFailure(error: unknown): string {
+  const reason = `Oh My Pi's abort failed: ${messageFor(error)}`;
+  let end = 0;
+  let chars = 0;
+  for (const char of reason) {
+    if (chars === AGENT_STREAM_LIMITS.stopReasonChars) break;
+    end += char.length;
+    chars += 1;
+  }
+  return reason.slice(0, end);
+}
 
 interface EnvoyExtensionState {
   shuttingDown: boolean;
@@ -2618,10 +2634,17 @@ function installUnwrittenFrames(
       if (records === undefined) throw new Error("the records of its session are closed");
       return records.written(identity);
     },
-    withdraw: (tag, forStop) =>
-      vars.activeSessionContext
-        ?.withdrawQueued?.([tag], { forInterrupt: forStop })
-        .withdrawn.some((queued) => queued.tag === tag) === true,
+    takesCardsBack: () => takesCardsBack(vars),
+    cardTag: () => (takesCardsBack(vars) ? newCardTag() : undefined),
+    withdraw: (tag, forStop) => {
+      const asked = vars.activeSessionContext?.withdrawQueued?.([tag], { forInterrupt: forStop });
+      if (asked?.taken.includes(tag) === true) return "taken";
+      return asked?.withdrawn.some((queued) => queued.tag === tag) === true ? "given-back" : "gone";
+    },
+    linesUnder: (tag) =>
+      (vars.activeSessionContext?.sessionManager.getEntries() ?? []).filter(
+        (entry) => storedTag(entry) === tag
+      ),
     tellStopped: ({ identity, delivery, sessionID: stopped, isCard }, withdrawn) =>
       tellStoppedTurn({
         postDispatchReply,
@@ -2645,7 +2668,7 @@ function installUnwrittenFrames(
       });
     },
     handBackFailed: (identity, error) => {
-      logger.warn("envoy: a card waiting for a settled host could not be handed", {
+      logger.warn("envoy: a waiting message could not be taken back or handed again", {
         eventID: identity.eventId,
         error: messageFor(error),
       });
@@ -3089,10 +3112,11 @@ function installPersonTurns(
     sendUserInput: NonNullable<PiApi["sendUserInput"]>,
     session: string,
     turn: AcceptedUserTurn,
-    { content, pictures }: PreparedContent,
+    prepared: PreparedContent,
     isWithdrawn: () => boolean
   ): Promise<TypedInputEnd | undefined> => {
     const { messageId, body, mode } = turn;
+    const { content, pictures } = prepared;
     const images =
       typeof content === "string"
         ? []
@@ -3115,8 +3139,12 @@ function installPersonTurns(
     const handled = "handled" in result ? result.handled : undefined;
     const isSubmitted = handled === "prompt" || handled === "skill";
     if (isSubmitted) {
+      const typeAgain = async (): Promise<void> => {
+        const end = await typeInput(sendUserInput, session, turn, prepared, isWithdrawn);
+        if (end?.isSubmitted === false && end.reply !== undefined) throw new Error(end.reply.body);
+      };
       typedPictures.inputPassed(messageId);
-      unwritten.turnSubmitted(messageId);
+      unwritten.turnSubmitted(messageId, handled === "skill" ? typeAgain : undefined);
       logger.info("envoy: typed input submitted", { messageID: messageId, sessionID: session });
     } else {
       dropInjectedUserTurn(noted, messageId);
@@ -4667,7 +4695,8 @@ function* handPersonTurn(
   }
   owner.heldInputs.delete(claim);
   if (input !== undefined) input.state = "handed";
-  const isRepeat = mayBeRepeat && commandKind(turn.body) === undefined;
+  const isCommand = commandKind(turn.body) !== undefined;
+  const isRepeat = mayBeRepeat && !isCommand;
   const said = isRepeat ? `${turn.body}\n${MAY_BE_A_REPEAT}` : turn.body;
   const content = isRepeat ? withRepeatNote(delivery.content) : delivery.content;
   if (sendUserInput === undefined) {
@@ -4709,6 +4738,7 @@ function* handPersonTurn(
       via: "typed",
       delivery: accepted.delivery,
       mayBeRepeat,
+      isCommand,
     });
     runTypedInput(
       owner,
@@ -7928,7 +7958,7 @@ function installAgentStream(
       );
       return;
     }
-    const abortCalled = turn.stop !== undefined;
+    const abortCalled = isBeingStopped(turn);
     turn.stop ??= {
       replies: [],
       withdrawn: () => NOTHING_WITHDRAWN,
@@ -7962,15 +7992,7 @@ function installAgentStream(
       clearTimeout(stop.timer);
       stop.timer = undefined;
       stop.replies.length = 0;
-      const reason = `Oh My Pi's abort failed: ${messageFor(error)}`;
-      let end = 0;
-      let chars = 0;
-      for (const char of reason) {
-        if (chars === AGENT_STREAM_LIMITS.stopReasonChars) break;
-        end += char.length;
-        chars += 1;
-      }
-      stop.failure = reason.slice(0, end);
+      stop.failure = abortFailure(error);
       answerAgentStreamInterrupt(
         session,
         reply,
@@ -7985,12 +8007,20 @@ function installAgentStream(
       const pending = abort.call(context);
       unwritten.unreadStopped(session);
       runningShellCommands.get(session)?.stopStart();
-      void pending?.catch((error: unknown) => {
-        logger.warn("envoy: Oh My Pi's abort rejected", {
-          error: messageFor(error),
-          sessionID: session,
+      void pending
+        ?.catch((error: unknown) => {
+          stop.failure = abortFailure(error);
+          logger.warn("envoy: Oh My Pi's abort rejected", {
+            error: messageFor(error),
+            sessionID: session,
+          });
+        })
+        .then(() => {
+          const now = vars.agentStreamTurn;
+          if (now !== turn && now?.stop !== undefined) return;
+          const hasEnded = now === turn && isBeingStopped(turn);
+          if (hasEnded || context?.isIdle?.() === true) settleAgentStreamTurn();
         });
-      });
     };
     const native = nativeOf(vars);
     if (native !== undefined) {
@@ -8334,7 +8364,8 @@ function installAgentStream(
       () => context.sessionManager.getBranch?.() ?? []
     );
     if (mayMatchDispatch) settleWritten(host, unwritten.written(message));
-    if (storedTag(message) !== undefined) {
+    const tag = storedTag(message);
+    if (tag !== undefined && !isCardTag(tag)) {
       void recordsFor({ vars, session: host })
         ?.confirmLateRows()
         .catch(() => undefined);
@@ -12181,12 +12212,11 @@ function installRunHooks(
   pi.on("agent_start", async (_event, context) => {
     const session = eventSessionID(context);
     const turn = vars.agentStreamTurn;
-    const isStopped = turn?.stop !== undefined && turn.stop.failure === undefined;
     if (
       !vars.shuttingDown &&
       vars.sessionID !== "" &&
       session !== "" &&
-      (turn?.session !== session || isStopped)
+      (turn?.session !== session || isBeingStopped(turn))
     ) {
       settleAgentStreamTurn();
       vars.agentStreamTurn = { id: crypto.randomUUID(), session };
