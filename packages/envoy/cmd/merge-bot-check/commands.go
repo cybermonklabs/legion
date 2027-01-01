@@ -6,7 +6,6 @@ import (
 	"flag"
 	"fmt"
 	"os"
-	"path"
 	"reflect"
 	"regexp"
 	"strings"
@@ -25,13 +24,10 @@ type options struct {
 	githubTokenCommand                                                   string
 	googleTokenCommand, loggingAPI, monitoringAPI, logProject            string
 	logCluster, logNamespace, logContainer, logApp                       string
-	jobMinutesFile                                                       string
 	mainRef                                                              string
 	sourceManifest                                                       string
 	profile                                                              string
 	before                                                               string
-	beforeTaken                                                          string
-	rollbackStarted                                                      string
 	actions                                                              *stagingConfig
 	buildStep, mainRecordWorkflow                                        string
 	mainCacheWorkflow, mainCacheJob                                      string
@@ -47,6 +43,9 @@ type options struct {
 	cacheFirst, cacheSecond, cacheTarget                                 string
 	cluster, project, namespace, principal                               string
 	foreignJob, ownJob, ownJobToCancel                                   string
+	session                                                              string
+	recordIssue, recordArtifact                                          string
+	queryDir                                                             string
 	live                                                                 bool
 	command                                                              commandRunner
 }
@@ -72,12 +71,6 @@ func replayRepo(recorded string, o options) error {
 		return nil
 	}
 	return fmt.Errorf("--repo=%q differs from recorded %q", o.repo, recorded)
-}
-
-func validWorkflowPath(file string) bool {
-	extension := path.Ext(file)
-	return path.Clean(file) == file && path.Dir(file) == ".github/workflows" &&
-		(extension == ".yml" || extension == ".yaml")
 }
 
 func actionsConfigFlag(fs *flag.FlagSet, o *options) {
@@ -166,4 +159,5 @@ var subcommands = []subcommand{
 	groupTargetsCommand(),
 	ownJobsCommand(),
 	buildTimeCommand(),
+	buildShadowCommand(),
 }
