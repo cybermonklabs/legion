@@ -60,7 +60,7 @@ export function demandFaults(facts: Facts, seen: Seen): readonly string[] {
     facts.waitingList === undefined &&
     !paused("list") &&
     !open.some(({ request }) => request.verb === "list") &&
-    !holdsSignIn(latest)
+    !(seen.isSaving && holdsSignIn(latest))
   )
     faults.push("follows: an owed sign-in waits for an unrelated save");
   const isOut = (verb: string) => open.some(({ request }) => request.verb === verb);
@@ -83,8 +83,8 @@ export function demandFaults(facts: Facts, seen: Seen): readonly string[] {
       facts.waitingList !== undefined ||
       facts.slept.isLost ||
       isReset(facts);
-    const isSaving = latest !== undefined && holdsSignIn(latest);
-    if (!isHeld && !isSaving && !paused("list") && !isOut("list"))
+    const isSaved = latest === undefined || !(seen.isSaving && holdsSignIn(latest));
+    if (!isHeld && isSaved && !paused("list") && !isOut("list"))
       faults.push("follows: a sign-in that is owed does not go at once");
     return faults;
   }

@@ -364,6 +364,25 @@ There is no per-process startup cutoff. After an `UNKNOWN` the readiness repair
 asks GitHub again 5 seconds later. An observation on another head or target
 branch cannot authorize work. A complete
 sweep can be of any age. Events keep each pull request’s facts current.
+A sweep of one repository may run for 6m30s and 0.5 s more for each open pull
+request Dispatch holds of it. Where pull requests open or close while the sweep
+lists them again to confirm its full read, it lists them again, up to three
+times, and keeps the full read; a list that fails is tried again in the same
+way. It then reads on its own each pull request that any list names at another
+head or target branch, and each one only the full read names where the count
+still moves. Where a confirming list names a pull request that the full read did
+not answer at that head, and Dispatch holds no open record of it, the sweep
+records it. Each sweep that ends its full read renews the repository's
+completion: also where GitHub leaves a pull request out of its answer, where
+the count still moves, or where the sweep reaches its bound after its full
+read. Each open pull request whose
+facts are older than the sweep and that the sweep did not answer then has its
+facts made unread and its draft flag unknown, and the sweep wakes the readiness
+repair, which reads both again. Where a confirming list sees the count hold,
+only the pull requests GitHub left out are made unread. The log line
+`dispatch: merge window readiness census` names whether the sweep renewed the
+completion (`renewed`) and how many pull requests it made unread
+(`made_unread`).
 
 ## Exact groups and staging refs
 
@@ -1083,6 +1102,11 @@ merged for more than 30 days. A pull request reopened after that evidence expire
 first-readiness history.
 `pull_request_window_facts.github_readiness` stores the observed head, target base and readiness;
 the ordinary mergeability fields remain for rollback.
+`pull_request_window_facts` also stores when the pull request got its first approving or change-requesting review (`first_review_at`),
+from the first such review a webhook reports while Dispatch knows of no review of that pull request;
+a later report of an earlier review moves that time back.
+It also stores whether Dispatch has seen such a review at all (`review_seen`), from a webhook or from a reconcile read that shows GitHub's decision approved or changes requested, or a single opinion.
+So Dispatch can know that a review happened without knowing when the first one was: where a reconcile read shows a review before any webhook does, `first_review_at` stays empty, and a later webhook does not fill it.
 
 Staging records preserve ordered members, builds, pushes, cancellations, retries and verdicts.
 `merge_bot_stagings.departure_issues` records the issues selected for departure notices.
