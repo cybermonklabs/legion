@@ -139,7 +139,13 @@ func TestMergeBotLandsAGroupWhoseGitHubRunFailedForNoMember(t *testing.T) {
 			g.stagingChecks = map[string][]mergewindow.CheckRun{"sha": runs}
 			g.stagingStatuses = map[string][]mergewindow.CommitStatus{"sha": statuses}
 			r.landSteps(t, g, 6)
-			requireDepartures(t, r, mergebot.StagingLands)
+			// The run's verdict lets the group merge; a landing that fails at the staging commit's
+			// checks ends the staging stalled.
+			verdict := mergebot.StagingLands
+			if row.failed != "" {
+				verdict = mergebot.StagingStalled
+			}
+			requireDepartures(t, r, verdict)
 			s := r.first(t)
 			if s.Tester != mergebot.TesterGitHub || s.StartedMode != mergebot.ModeLand || s.EndedMode != mergebot.ModeLand {
 				t.Fatalf("staging = %+v; want a GitHub staging that started and ended in land mode", s)

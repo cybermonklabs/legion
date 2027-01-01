@@ -10,15 +10,17 @@ import (
 )
 
 // A landing whose proof fails tests its group once: the same heads wait the cooldown of a stalled
-// staging, longer after each such end, and a new head waits for nothing.
+// staging, longer after each such end, and a new head waits for nothing. A group whose run failed
+// only for a failure that no member can have caused lands (spec R5), so its landing's proof fails
+// only where the CI gate check did not end there: here, it was cancelled.
 func TestALandingWithoutItsProofPausesItsGroup(t *testing.T) {
 	missing := func() ([]mergewindow.CheckRun, []mergewindow.CommitStatus) {
 		runs, statuses := passedStagingCommit()
 		return slices.DeleteFunc(runs, func(run mergewindow.CheckRun) bool { return run.Name == "pr-title" }), statuses
 	}
-	onMain := func() ([]mergewindow.CheckRun, []mergewindow.CommitStatus) {
+	cancelled := func() ([]mergewindow.CheckRun, []mergewindow.CommitStatus) {
 		runs, statuses := passedStagingCommit()
-		runs[0].Conclusion, runs[0].Failed = "failure", true
+		runs[0].Conclusion, runs[0].Failed = "cancelled", true
 		return runs, statuses
 	}
 	for _, row := range []struct {
@@ -28,7 +30,7 @@ func TestALandingWithoutItsProofPausesItsGroup(t *testing.T) {
 		checks func() ([]mergewindow.CheckRun, []mergewindow.CommitStatus)
 	}{
 		{name: "a_required_check_that_never_comes", checks: missing},
-		{name: "a_failure_no_member_caused", red: true, checks: onMain},
+		{name: "a_failure_no_member_caused_whose_gate_check_was_cancelled", red: true, checks: cancelled},
 		{name: "a_rollback_that_a_later_step_ends", late: true, checks: missing},
 	} {
 		t.Run(row.name, func(t *testing.T) {
