@@ -298,10 +298,12 @@ func searchAsOfMeaningArms(cut string, scope meaningProjectScope, seen int, kind
 		searchAsOfPostWindows("message_block", cut, scope,
 			searchAsOfVisibleItem("message", windowItemUUID+"::text", seen), `
                 select jsonb_build_object('issue_key', m.issue_key, 'created_at', m.created_at)
-                from public.messages m
-                join `+searchAsOfVersionThen("message", "m", cut)+` on v.body = m.body, q
+                from public.messages m, q
                where m.id = `+windowItemUUID+` and m.deleted_at is null and m.created_at <= `+cut+`
-                 `+project(searchAsOfIssueProject("m.issue_key"))+" and "+searchAsOfReadable("v.project_key")+searchAuthorFilter("m.author")+searchAsOfPostFilters("messages", "m", cut),
+                 and (case when coalesce(m.edited_at, m.created_at) <= `+cut+`
+                           then exists (select from public.search_text_versions n where n.kind = 'message' and n.id = m.id::text and n.started_at <= `+cut+`)
+                           else (select v.body = m.body from `+searchAsOfVersionThen("message", "m", cut)+`) end)
+                 `+project(searchAsOfIssueProject("m.issue_key"))+" and "+searchAsOfReadable("(select v.project_key from "+searchAsOfVersionThen("message", "m", cut)+")")+searchAuthorFilter("m.author")+searchAsOfPostFilters("messages", "m", cut),
 			searchAsOfEntryIssueAtCut(cut), searchWindowLimit)) + `,
 ` + searchMeaningMessageProjection
 	return joinMeaningSearchArms(kinds|searchMeaningUnindexedKinds, [...]string{issue, "", "", ask, message})
