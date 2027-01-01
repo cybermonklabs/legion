@@ -531,6 +531,11 @@ DELIVERY_INTENTS_CASES = [
     "order-burst-killed",
     "rolled-back",
     "killed-before-the-commit",
+    "mention-role-service",
+    "mention-role-moved-service",
+    "role-held",
+    "role-unheld",
+    "controller-feed",
 ]
 
 # keep
@@ -779,6 +784,20 @@ bun_test(
     data = [
         "same-code.ts",
         "//packages/test-fixtures:srcs",
+    ],
+    directory = "",
+    script = None,
+)
+
+bun_test(
+    name = "bun_test_single_node_github_route",
+    size = "small",
+    srcs = ["e2e/single-node-github-route.test.ts"],
+    bun_args = ["scripts/e2e/single-node-github-route.test.ts"],
+    data = [
+        "e2e/single-node-acceptance.sh",
+        "//packages/test-fixtures:srcs",
+        "//scripts/e2e/lib:all_files",
     ],
     directory = "",
     script = None,

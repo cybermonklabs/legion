@@ -43,6 +43,7 @@ type route struct {
 	due         float64
 	value       string
 	seedIDs     *routeSeedIDs
+	laterPages  []laterPage
 }
 
 type requestReader string
@@ -129,7 +130,7 @@ func pollsSourceOf(name string) *pollsSource {
 }
 
 var routePlaceholders = func() []string {
-	names := []string{"key", "project", "artifact_id", "key_ref", "event_head",
+	names := []string{"key", "project", "artifact_id", "key_ref", eventHeadHole, laterPageHole,
 		"part_artifact_id", "part_slug", "review_page_artifact_id", "review_index_artifact_id",
 		"search_term", "status_term"}
 	for _, p := range pollsPlaceholders {
@@ -141,7 +142,12 @@ var routePlaceholders = func() []string {
 	return append(names, issueListPlaceholders...)
 }()
 
-const eventHeadHole = "event_head"
+const (
+	eventHeadHole = "event_head"
+	laterPageHole = "later_page"
+)
+
+var laterPageQuery = fmt.Sprintf("limit=%d&offset={%s}", listPageRows, laterPageHole)
 
 var loopPlaceholders = map[string]loopNeed{
 	"artifact_id":              loopNeedPart,
@@ -246,6 +252,9 @@ func parseRouteMix(source, text string) (routeMix, error) {
 			return fail("%s<n> marks a row that names %s", readersMarker, wholeWord)
 		case readers > 0:
 			form.perSecond = slowReaderBytes
+		}
+		if slices.Contains(holes, laterPageHole) && (!strings.Contains(f[4], laterPageQuery) || !slices.Contains(holes, "key") && !slices.Contains(holes, "key_ref")) {
+			return fail("{%s} is a page after the first of an issue's list: its row names {key} or {key_ref}, and pages by %s", laterPageHole, laterPageQuery)
 		}
 		conditional := f[3] == conditionalMethod
 		if conditional && form != nil {
@@ -431,10 +440,26 @@ func checkRouteMixPolls(m routeMix, ps *pollsSeed) error {
 	return nil
 }
 
+const firstPageOffset = "0"
+
+func (r route) readsLaterPages() bool { return slices.Contains(r.holes, laterPageHole) }
+
+func (r route) laterPage(is seedIssue, rng *rand.Rand) (seedIssue, string) {
+	if len(r.laterPages) == 0 {
+		return is, firstPageOffset
+	}
+	page := r.laterPages[0]
+	if rng != nil {
+		page = r.laterPages[rng.IntN(len(r.laterPages))]
+	}
+	return page.issue, strconv.Itoa(page.offset)
+}
+
 func (r route) render(is seedIssue, project string, rng *rand.Rand, eventHead string) string {
 	if len(r.holes) == 0 {
 		return r.Template
 	}
+	is, offset := r.laterPage(is, rng)
 	var drawn [drawnRouteSeedIDs]string
 	var b strings.Builder
 	b.Grow(len(r.Template) + 64)
@@ -451,6 +476,8 @@ func (r route) render(is seedIssue, project string, rng *rand.Rand, eventHead st
 			b.WriteString(url.QueryEscape("dispatch://" + is.Key))
 		case eventHeadHole:
 			b.WriteString(eventHead)
+		case laterPageHole:
+			b.WriteString(offset)
 		default:
 			if index, ok := routeSeedPlaceholderIndex[hole]; ok {
 				b.WriteString(r.seedIDs.render(index, rng, &drawn))
@@ -469,6 +496,7 @@ func (r route) call(ctx context.Context, a *api, path string, id who, userAgent 
 }
 
 func (r route) renderPolls(is seedIssue, project string, ps *pollsSeed, rng *rand.Rand, eventHead string) string {
+	is, offset := r.laterPage(is, rng)
 	var b strings.Builder
 	b.Grow(len(r.Template) + 64)
 	for i, lit := range r.lits {
@@ -488,6 +516,8 @@ func (r route) renderPolls(is seedIssue, project string, ps *pollsSeed, rng *ran
 			b.WriteString(url.QueryEscape("dispatch://" + is.Key))
 		case eventHeadHole:
 			b.WriteString(eventHead)
+		case laterPageHole:
+			b.WriteString(offset)
 		default:
 			if pollsSourceOf(name) == nil {
 				r.writeIssueList(&b, name)
@@ -538,6 +568,8 @@ func (r route) renderLoop(ls *loopSeed, at int, rng *rand.Rand, eventHead string
 			b.WriteString(status)
 		case eventHeadHole:
 			b.WriteString(eventHead)
+		case laterPageHole:
+			b.WriteString(firstPageOffset)
 		default:
 			r.writeIssueList(&b, r.holes[i])
 		}

@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	_ "embed"
@@ -37,8 +36,6 @@ const (
 	refTimeout       = 5 * time.Minute
 	refProdRows      = 3187
 	refShapeBand     = 0.25
-	refDistinctLow   = 0.03
-	refDistinctHigh  = 0.12
 	refProgressEvery = 1000
 )
 
@@ -245,7 +242,7 @@ func writeRefTargets(ctx context.Context, a *api, p refPlan) (int, error) {
 					}
 					body["precondition"] = map[string]any{"document": token}
 				}
-				res := a.callRetryKeyed(gctx, "POST", "/api/v1/issues/"+t.issue+"/artifacts", who{}, body, refTargetKey(t.n, v+1))
+				res := a.callRetryKeyed(gctx, "POST", "/api/v2/issues/"+t.issue+"/artifacts", who{}, body, refTargetKey(t.n, v+1))
 				landed := res.landed()
 				if !landed && (res.err != nil || res.status != http.StatusCreated) {
 					return fmt.Errorf("write %s version %d on %s: %d %s %v, want 201", name, v+1, t.issue, res.status, trunc(res.body), res.err)
@@ -279,29 +276,20 @@ func writeRefTargets(ctx context.Context, a *api, p refPlan) (int, error) {
 }
 
 func refDocumentToken(ctx context.Context, a *api, artifactID string) (string, error) {
-	res := a.callRetry(ctx, "GET", "/api/v1/artifacts/"+artifactID+"/text", who{}, nil)
-	if res.err != nil || res.status != http.StatusOK {
-		return "", fmt.Errorf("read %s before its next version: %d %s %v, want 200", artifactID, res.status, trunc(res.body), res.err)
-	}
-	var doc struct {
-		Token string `json:"token"`
-	}
-	if err := json.Unmarshal(res.body, &doc); err != nil || doc.Token == "" {
-		return "", fmt.Errorf("read %s before its next version: no document token in %s (%v)", artifactID, trunc(res.body), err)
+	doc, err := readDocumentText(a.callRetry(ctx, "GET", documentTextPath(artifactID), who{}, nil))
+	if err != nil {
+		return "", fmt.Errorf("read %s before its next version: %w", artifactID, err)
 	}
 	return doc.Token, nil
 }
 
 func refReadBack(ctx context.Context, a *api, issue, name string) (string, error) {
-	res := a.callRetry(ctx, "GET", "/api/v1/issues/"+issue+"/artifacts", who{}, nil)
-	if !res.ok() {
-		return "", fmt.Errorf("read back %s on %s: %d %s %v, want 200", name, issue, res.status, trunc(res.body), res.err)
-	}
-	var rows []struct {
+	type document struct {
 		ID   string `json:"id"`
 		Name string `json:"name"`
 	}
-	if err := json.Unmarshal(res.body, &rows); err != nil {
+	rows, err := readList[document](ctx, a, "/api/v2/issues/"+issue+"/artifacts", who{})
+	if err != nil {
 		return "", fmt.Errorf("read back %s on %s: %w", name, issue, err)
 	}
 	for _, row := range rows {
@@ -309,7 +297,7 @@ func refReadBack(ctx context.Context, a *api, issue, name string) (string, error
 			return row.ID, nil
 		}
 	}
-	return "", fmt.Errorf("read back %s on %s: the landed write made no document of that name in %s", name, issue, trunc(res.body))
+	return "", fmt.Errorf("read back %s on %s: the landed write made no document of that name in %+v", name, issue, rows)
 }
 
 func writeRefSources(ctx context.Context, a *api, p refPlan) (issues, cites int, err error) {
@@ -330,7 +318,7 @@ func writeRefSources(ctx context.Context, a *api, p refPlan) (issues, cites int,
 				fmt.Fprintf(&b, "- dispatch://%s/artifact/%s%d-md\n", p.targets[n].issue, refTargetPrefix, n)
 			}
 			body := map[string]any{"name": refSourceName, "content": b.String(), "actor": refWriter(0)}
-			res := a.callRetryKeyed(gctx, "POST", "/api/v1/issues/"+key+"/artifacts", who{}, body, refSourceKey(key))
+			res := a.callRetryKeyed(gctx, "POST", "/api/v2/issues/"+key+"/artifacts", who{}, body, refSourceKey(key))
 			if !res.landed() && (res.err != nil || res.status != http.StatusCreated) {
 				return fmt.Errorf("write %s on %s: %d %s %v, want 201", refSourceName, key, res.status, trunc(res.body), res.err)
 			}
@@ -344,14 +332,14 @@ func writeRefSources(ctx context.Context, a *api, p refPlan) (issues, cites int,
 	return issues, cites, nil
 }
 
-type refsAnswer struct {
-	Members []struct {
-		Artifact struct {
-			Versions []struct {
-				Authors json.RawMessage `json:"authors"`
-			} `json:"versions"`
-		} `json:"artifact"`
-	} `json:"members"`
+type refMemberRow struct {
+	Artifact *struct {
+		VersionCount int `json:"version_count"`
+	} `json:"artifact"`
+}
+
+func refListPath(issue, relation string) string {
+	return "/api/v2/issues/" + issue + "/references?relation=" + relation
 }
 
 func runRefsShape(args []string) error {
@@ -373,59 +361,40 @@ func runRefsShape(args []string) error {
 }
 
 func refsShape(ctx context.Context, a *api, sf seedFile) error {
-	var members, rows, bodyBytes []float64
-	distinct, sumRows, sumAuthorBytes := 0.0, 0.0, 0.0
+	var members, versions []float64
 	for _, is := range sf.Issues {
 		if is.Project != "LGA" {
 			continue
 		}
-		res := a.callRetry(ctx, "GET", "/api/v1/issues/"+is.Key+"/references", who{}, nil)
-		if !res.ok() {
-			return fmt.Errorf("references of %s: %d %s %v", is.Key, res.status, trunc(res.body), res.err)
-		}
-		var answer refsAnswer
-		if err := json.Unmarshal(res.body, &answer); err != nil {
+		rows, err := readList[refMemberRow](ctx, a, refListPath(is.Key, "members"), who{})
+		if err != nil {
 			return fmt.Errorf("references of %s: %w", is.Key, err)
 		}
-		seen := map[string]bool{}
-		r, ab := 0, 0
-		for _, m := range answer.Members {
-			for _, v := range m.Artifact.Versions {
-				var compact bytes.Buffer
-				_ = json.Compact(&compact, v.Authors)
-				seen[compact.String()] = true
-				ab += compact.Len()
-				r++
+		n := 0
+		for _, row := range rows {
+			if row.Artifact == nil || row.Artifact.VersionCount < 1 {
+				return fmt.Errorf("references of %s: a member with no document and its versions", is.Key)
 			}
+			n += row.Artifact.VersionCount
 		}
-		members = append(members, float64(len(answer.Members)))
-		rows = append(rows, float64(r))
-		bodyBytes = append(bodyBytes, float64(len(res.body)))
-		distinct += float64(len(seen))
-		sumRows += float64(r)
-		sumAuthorBytes += float64(ab)
+		members = append(members, float64(len(rows)))
+		versions = append(versions, float64(n))
 	}
-	if len(rows) == 0 {
+	if len(versions) == 0 {
 		return errors.New("the seed holds no LGA issue")
 	}
-	meanRows := refMean(rows)
-	share := distinct / sumRows
-	perRow := sumAuthorBytes / sumRows
-	fmt.Printf("issues %d (LGA), empty %d\n", len(rows), refCountZero(members))
+	fmt.Printf("issues %d (LGA), empty %d\n", len(versions), refCountZero(members))
 	fmt.Printf("%-16s %10s %10s %10s %12s\n", "per issue", "p50", "p90", "max", "mean")
 	for _, s := range []struct {
 		name string
 		v    []float64
-	}{{"members", members}, {"version rows", rows}, {"response bytes", bodyBytes}} {
+	}{{"members", members}, {"their versions", versions}} {
 		st := mkStat(s.v)
 		fmt.Printf("%-16s %10.0f %10.0f %10.0f %12.1f\n", s.name, st.P50, st.P90, st.Max, refMean(s.v))
 	}
-	fmt.Printf("distinct author lists / version rows: %.4f (sum over issues of distinct per issue / rows)\n", share)
-	fmt.Printf("author bytes per row: %.1f\n", perRow)
-	ok := refWithin(meanRows, refProdRows, refShapeBand) && share >= refDistinctLow && share <= refDistinctHigh && refWithin(perRow, refAuthorBytes, refShapeBand)
-	fmt.Printf("shape check: mean rows %.0f vs %d (±%.0f%%), distinct share %.4f in [%.2f,%.2f], author bytes/row %.1f vs %d (±%.0f%%): %s\n",
-		meanRows, refProdRows, refShapeBand*100, share, refDistinctLow, refDistinctHigh, perRow, refAuthorBytes, refShapeBand*100,
-		map[bool]string{true: "PASS", false: "FAIL"}[ok])
+	mean := refMean(versions)
+	ok := refWithin(mean, refProdRows, refShapeBand)
+	fmt.Printf("shape check: mean versions %.0f vs %d (±%.0f%%): %s\n", mean, refProdRows, refShapeBand*100, map[bool]string{true: "PASS", false: "FAIL"}[ok])
 	if !ok {
 		return errors.New("the references answers do not have production's shape")
 	}
@@ -436,7 +405,7 @@ func runRefsFetch(args []string) error {
 	fs := newCommandFlagSet("refs-fetch", flag.ExitOnError)
 	var f refsFlags
 	f.register(fs)
-	out := fs.String("out", "", "output TSV: key, status, ETag, body sha256, bytes (required)")
+	out := fs.String("out", "", "output TSV: key, relation, offset, status, ETag, body sha256, bytes (required)")
 	if err := parseArgs(fs, args); err != nil {
 		return err
 	}
@@ -444,7 +413,7 @@ func runRefsFetch(args []string) error {
 		return fmt.Errorf("unexpected argument %q", fs.Arg(0))
 	}
 	if *out == "" {
-		return errors.New("-out is required: the TSV of every issue's references answer")
+		return errors.New("-out is required: the TSV of every issue's references answers")
 	}
 	ctx := context.Background()
 	a, sf, err := f.resolveRefs(ctx)
@@ -461,26 +430,43 @@ func refsFetch(ctx context.Context, a *api, sf seedFile, out string) error {
 	}
 	sort.Strings(keys)
 	var tsv strings.Builder
-	nonEmpty, notOK, total := 0, 0, 0
+	answers, nonEmpty, notOK, total := 0, 0, 0, 0
 	for _, key := range keys {
-		res := a.call(ctx, "GET", "/api/v1/issues/"+key+"/references", who{}, nil)
-		if res.err != nil {
-			return fmt.Errorf("references of %s: %w", key, res.err)
-		}
-		sum := sha256.Sum256(res.body)
-		fmt.Fprintf(&tsv, "%s\t%d\t%s\t%s\t%d\n", key, res.status, res.etag, hex.EncodeToString(sum[:]), len(res.body))
-		total += len(res.body)
-		switch {
-		case res.status != http.StatusOK:
-			notOK++
-		case !bytes.HasPrefix(res.body, []byte(`{"members":[]`)):
-			nonEmpty++
+		for _, relation := range []string{"members", "links", "linked_from"} {
+			pages := listPages(func(held int) (page listPage[json.RawMessage], err error) {
+				res := a.call(ctx, "GET", fmt.Sprintf("%s&limit=%d&offset=%d", refListPath(key, relation), listPageRows, held), who{}, nil)
+				if res.err != nil {
+					return page, res.err
+				}
+				sum := sha256.Sum256(res.body)
+				fmt.Fprintf(&tsv, "%s\t%s\t%d\t%d\t%s\t%s\t%d\n", key, relation, held, res.status, res.etag, hex.EncodeToString(sum[:]), len(res.body))
+				answers++
+				total += len(res.body)
+				if res.status != http.StatusOK {
+					return page, &listRefusal{res}
+				}
+				return decodeList[json.RawMessage](res.body)
+			})
+			listed := 0
+			for rows, err := range pages {
+				if refused := (*listRefusal)(nil); errors.As(err, &refused) {
+					notOK++
+					break
+				}
+				if err != nil {
+					return fmt.Errorf("the %s of %s: %w", relation, key, err)
+				}
+				listed += len(rows)
+			}
+			if relation == "members" && listed > 0 {
+				nonEmpty++
+			}
 		}
 	}
 	if err := os.WriteFile(out, []byte(tsv.String()), 0o644); err != nil {
 		return err
 	}
-	fmt.Printf("fetched %d issues, %d with members, %d not 200, %d bytes in all -> %s\n", len(keys), nonEmpty, notOK, total, out)
+	fmt.Printf("fetched %d issues, %d with members, in %d answers, %d not 200, %d bytes in all -> %s\n", len(keys), nonEmpty, answers, notOK, total, out)
 	return nil
 }
 
