@@ -1,6 +1,7 @@
 package natsgrant_test
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -15,8 +16,16 @@ import (
 
 func TestTheReadServicesGrantsAreExactly(t *testing.T) {
 	t.Parallel()
+	var readers []string
+	for topic := 1; topic <= 12; topic++ {
+		readers = append(readers,
+			fmt.Sprintf("$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.catchup-topic-%d", topic),
+			fmt.Sprintf("$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.catchup-topic-%d", topic),
+			fmt.Sprintf("$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.catchup-topic-%d", topic),
+		)
+	}
 	require.Equal(t, natsgrant.Permissions{
-		Publish: []string{
+		Publish: append([]string{
 			"$JS.API.CONSUMER.INFO.ENVOY_MAILBOXES.catchup-old-mail",
 			"$JS.API.CONSUMER.RESET.ENVOY_MAILBOXES.catchup-old-mail",
 			"$JS.API.CONSUMER.MSG.NEXT.ENVOY_MAILBOXES.catchup-old-mail",
@@ -41,7 +50,8 @@ func TestTheReadServicesGrantsAreExactly(t *testing.T) {
 			"$JS.API.STREAM.MSG.GET.KV_envoy_transfers",
 			"$JS.API.STREAM.INFO.KV_envoy_presence",
 			"$JS.API.STREAM.MSG.GET.KV_envoy_presence",
-		},
+			"$JS.API.STREAM.MSG.GET.ENVOY_CI_COPIES",
+		}, readers...),
 		Subscribe:   []string{"_INBOX_envoy._catchup_store.>"},
 		PublishDeny: []string{"$KV.envoy_presence.hold.barrier", "$KV.envoy_session_records.hold.barrier"},
 	}, natsgrant.CatchupStore())

@@ -633,7 +633,7 @@ func TestAReadWaitsForThePublishOfAWriteAndNotForItsCheck(t *testing.T) {
 
 func TestASettlementEndsWithItsCallerWhileACatchUpHoldsItsRoom(t *testing.T) {
 	t.Parallel()
-	const limit = 5 * time.Second
+	const limit = 3 * time.Second
 	lagging := newLaggingRoom(t)
 	ctx, cancel := lagging.clock.WithTimeout(context.Background(), limit)
 	defer cancel()

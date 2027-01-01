@@ -925,21 +925,76 @@ test("a fallback binding takes the press only where no other binding of its scop
   expect(ran).toEqual(["back", "close"]);
 });
 
-test("a fallback in an inner scope takes a letter that begins an outer scope's chord, with no conflict; in its own scope it still conflicts", () => {
-  const { keymap, press } = harness();
+function rowKeys() {
+  const harnessed = harness();
   const inbox = binding("go-inbox", "g i");
-  const letters = binding("letters", ["g", "i"], { fallback: true });
-  keymap.register("global", [inbox.definition]);
-  expect(() => keymap.register("tree", [letters.definition])).not.toThrow();
-  keymap.pushScope("tree");
+  const spec = binding("tab-spec", "t s");
+  const note = binding("page-note", "n");
+  const letters = binding("letters", ["g", "i", "n", "q", "r", "s", "t"], { fallback: true });
+  const open = binding("open-row", "r");
+  const next = binding("next-row", "j");
+  harnessed.keymap.register("global", [inbox.definition]);
+  harnessed.keymap.register("issue", [spec.definition, note.definition]);
+  harnessed.keymap.register("tree", [letters.definition, open.definition, next.definition]);
+  harnessed.keymap.pushScope("issue");
+  harnessed.keymap.pushScope("tree");
+  return { ...harnessed, inbox, letters, next, note, open, spec };
+}
+
+test("a fallback of an inner scope leaves a letter that begins an outer scope's chord to that chord, with no conflict; in its own scope it still conflicts", () => {
+  const { inbox, keymap, letters, press, spec } = rowKeys();
+  expect(press("t")).toBe(true);
+  expect(keymap.pending()).toBe("t");
+  expect(press("s")).toBe(true);
   expect(press("g")).toBe(true);
+  expect(keymap.pending()).toBe("g");
   expect(press("i")).toBe(true);
-  expect(letters.fired()).toBe(2);
-  expect(inbox.fired()).toBe(0);
+  expect([spec.fired(), inbox.fired(), letters.fired()]).toEqual([1, 1, 0]);
   expect(keymap.pending()).toBe("");
   expect(() =>
     keymap.register("global", [binding("global-letters", "g", { fallback: true }).definition])
   ).toThrow(/prefix/);
+});
+
+test("an exact binding of an inner scope still takes its key, over a binding of the same key outside", () => {
+  const { keymap, open, press } = rowKeys();
+  const outer = binding("page-open", "r");
+  keymap.register("issue", [outer.definition]);
+  expect(press("r")).toBe(true);
+  expect([open.fired(), outer.fired()]).toEqual([1, 0]);
+});
+
+test("a letter that no chord begins stays with the inner fallback, and a single-key binding outside does not take it", () => {
+  const { letters, note, press } = rowKeys();
+  expect(press("q")).toBe(true);
+  expect(press("n")).toBe(true);
+  expect([letters.fired(), note.fired()]).toEqual([2, 0]);
+});
+
+test("after a begun chord, a key that completes nothing is read afresh on its own: the inner fallback takes a letter, the inner scope's own key runs", () => {
+  const { keymap, letters, next, note, press, spec } = rowKeys();
+  press("t");
+  expect(press("q")).toBe(true);
+  press("t");
+  expect(press("n")).toBe(true);
+  expect([letters.fired(), note.fired(), spec.fired()]).toEqual([2, 0, 0]);
+  press("t");
+  expect(press("j")).toBe(true);
+  expect(next.fired()).toBe(1);
+  expect(keymap.pending()).toBe("");
+});
+
+test("in a text field a letter stays a letter: neither the inner fallback nor an outer chord takes it", () => {
+  const { keymap, letters, press, spec } = rowKeys();
+  const field = document.body.appendChild(document.createElement("textarea"));
+  try {
+    expect(press("t", { target: field })).toBe(false);
+    expect(press("s", { target: field })).toBe(false);
+    expect([letters.fired(), spec.fired()]).toEqual([0, 0]);
+    expect(keymap.pending()).toBe("");
+  } finally {
+    field.remove();
+  }
 });
 
 test("describe() leaves out a binding marked help: false", () => {

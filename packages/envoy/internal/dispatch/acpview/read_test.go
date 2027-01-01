@@ -89,7 +89,7 @@ func TestALongTurnIsReadFromItsStart(t *testing.T) {
 		t.Fatal("the page does not say that an earlier turn is there")
 	}
 	earlier, before := page(t, source, *replay.Earlier)
-	newScreen(t).apply(earlier).want("user (message d1)\n  text: Before.")
+	newScreen(t).apply(earlier).want("user (message d1) (user ana@example.com)\n  text: Before.")
 	if before != "" {
 		t.Errorf("before the first turn the page names the place %q", before)
 	}
@@ -962,7 +962,7 @@ func TestWhatIsNoRowStaysSmall(t *testing.T) {
 			fmt.Sprintf(`{"sessionUpdate":"_message_state","messageId":"r%d","state":"refused","reason":"plan_mode","prompt":[{"type":"text","text":%q}]}`, i, strings.Repeat("z", 8000)))
 		if i%100 == 99 {
 			viewer.waitFor("the refusals", shown, func() bool {
-				return strings.Contains(shown.text(), fmt.Sprintf("(message r%d)", i)) || shown.rows[fmt.Sprintf("e:r%d", i)].Seq != 0
+				return strings.Contains(shown.text(), fmt.Sprintf("(message r%d)", i)) || shown.rows[fmt.Sprintf("u:r%d", i)].Seq != 0
 			})
 		}
 	}

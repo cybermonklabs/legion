@@ -399,6 +399,7 @@ export function createKeymap(options: KeymapOptions = {}): Keymap {
     const stack: KeymapScope[] = scopes.includes(DIALOG_SCOPE)
       ? [DIALOG_SCOPE]
       : ["global", ...scopes];
+    let held: Registration | undefined;
     for (let depth = stack.length - 1; depth >= 0; depth -= 1) {
       const scope = stack[depth];
       let exact: Registration | undefined;
@@ -425,12 +426,15 @@ export function createKeymap(options: KeymapOptions = {}): Keymap {
           }
         }
       }
-      const chosen = exact ?? fallback;
-      if (chosen !== undefined || partial) {
-        return { exact: chosen, partial };
+      if (held === undefined && (exact !== undefined || partial)) {
+        return { exact: exact ?? fallback, partial };
       }
+      if (held !== undefined && partial) {
+        return { exact, partial };
+      }
+      held ??= fallback;
     }
-    return { exact: undefined, partial: false };
+    return { exact: held, partial: false };
   };
 
   const readThePress = (
