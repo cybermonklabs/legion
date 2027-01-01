@@ -32,12 +32,22 @@ type callerCase struct {
 	id, path, text string
 	class          caseClass
 	line           int
-	problem        string
-	limit          string
+	// problem is the start of the problem that the check must give, or all of it where exact is set.
+	problem string
+	exact   bool
+	limit   string
 }
 
 func find(id, path, text string, line int, problem string) callerCase {
 	return callerCase{id: id, path: path, text: text, class: mustFind, line: line, problem: problem}
+}
+
+// findExact is a case that the check must find with exactly problem, a text checked against the
+// program's own refusal of the same words: the new forms it names, or its words where it names none.
+func findExact(id, path, text string, line int, problem string) callerCase {
+	c := find(id, path, text, line, problem)
+	c.exact = true
+	return c
 }
 
 func pass(id, path, text string) callerCase {
@@ -56,9 +66,9 @@ const (
 )
 
 var callerCases = []callerCase{
-	find("r1-P1", "skills/plant/SKILL.md", "# Plant P1\n\nList the sessions with `envoy ps --json`.\n", 3, "envoy ps is retired: use envoy session list --json"),
-	find("r1-P2", "scripts/plant/spawn.ts", "import { spawn } from \"node:child_process\"\n// Plant P2\nspawn(\"envoy\", [\"notify\", \"--message-file\", \"-\", topic])\n", 3, "envoy notify is split: use envoy topic publish TOPIC --message-file - or envoy session send SESSION --message-file -"),
-	find("r1-P3", "scripts/plant/array.sh", "#!/usr/bin/env bash\n# Plant P3\ncmd=(\"envoy\" \"broadcast\" \"--all-machines\")\n\"${cmd[@]}\"\n", 3, "envoy broadcast is retired: use envoy session broadcast --all-machines"),
+	findExact("r1-P1", "skills/plant/SKILL.md", "# Plant P1\n\nList the sessions with `envoy ps --json`.\n", 3, "envoy ps is retired: use envoy session list --json"),
+	findExact("r1-P2", "scripts/plant/spawn.ts", "import { spawn } from \"node:child_process\"\n// Plant P2\nspawn(\"envoy\", [\"notify\", \"--message-file\", \"-\", topic])\n", 3, "envoy notify is split: use envoy topic publish TOPIC --message-file - or envoy session send SESSION --message-file -"),
+	findExact("r1-P3", "scripts/plant/array.sh", "#!/usr/bin/env bash\n# Plant P3\ncmd=(\"envoy\" \"broadcast\" \"--all-machines\")\n\"${cmd[@]}\"\n", 3, "envoy broadcast is retired: use envoy session broadcast --all-machines"),
 	find("r1-P4", "scripts/plant/quoted.sh", "#!/usr/bin/env bash\n# Plant P4\n\"envoy\" config-path\n", 3, "envoy config-path "),
 	find("r1-P5a", "scripts/plant/job.yaml", "# Plant P5\ncommand:\n  - envoy\n  - role\n  - --json\n  - ops-lead\n", 3, "envoy role "),
 	find("r1-P5b", "scripts/plant/job.yaml", "args: [envoy, config-check, /etc/envoy.json]\n", 1, "envoy config-check "),
@@ -67,10 +77,10 @@ var callerCases = []callerCase{
 	limited(byFileType, "r1-P7-txt", "scripts/plant/exec.txt", "// Plant P7\ncmd := exec.Command(\"envoy\", \"seed-check\", path)\n"),
 	find("r1-P8", "docs/plant.md", "Plant P8: run `envoy whoami --json` to see the session.\n", 1, noWhoami),
 	find("r1-Q1", "scripts/plant2/prettier.ts", "// Plant Q1\nconst child = Bun.spawn([\n  \"envoy\",\n  \"ps\",\n  \"--json\",\n])\n", 3, envoyPs),
-	find("r1-Q2", "scripts/plant2/black.py", "# Plant Q2\nimport subprocess\nsubprocess.run(\n    [\n        \"envoy\",\n        \"send\",\n        \"--message-file\",\n        \"-\",\n        recipient,\n    ],\n)\n", 5, "envoy send is split: use envoy topic publish TOPIC --message-file - or envoy session send SESSION --message-file -"),
-	find("r1-Q3", "scripts/plant2/host.ts", "// Plant Q3\nawait host.run(\"envoy\", [\"role\", \"--json\", \"ops-lead\"])\n", 2, "envoy role is retired: use envoy role view ROLE --json"),
-	find("r1-Q4", "scripts/plant2/control.sh", "#!/bin/sh\n# Plant Q4\nenvoy notify topic hi\n", 3, "envoy notify is split: use envoy topic publish TOPIC --message TEXT or envoy session send SESSION --message TEXT"),
-	find("r1-Q5", "scripts/plant2/multiline.go", "// Plant Q5\ncmd := exec.CommandContext(ctx,\n\t\"envoy\",\n\t\"broadcast\",\n)\n", 3, "envoy broadcast is retired: use envoy session broadcast"),
+	findExact("r1-Q2", "scripts/plant2/black.py", "# Plant Q2\nimport subprocess\nsubprocess.run(\n    [\n        \"envoy\",\n        \"send\",\n        \"--message-file\",\n        \"-\",\n        recipient,\n    ],\n)\n", 5, "envoy send is split: use envoy topic publish TOPIC --message-file - or envoy session send SESSION --message-file -"),
+	findExact("r1-Q3", "scripts/plant2/host.ts", "// Plant Q3\nawait host.run(\"envoy\", [\"role\", \"--json\", \"ops-lead\"])\n", 2, "envoy role is retired: use envoy role view ROLE --json"),
+	findExact("r1-Q4", "scripts/plant2/control.sh", "#!/bin/sh\n# Plant Q4\nenvoy notify topic hi\n", 3, "envoy notify is split: use envoy topic publish TOPIC --message TEXT or envoy session send SESSION --message TEXT"),
+	findExact("r1-Q5", "scripts/plant2/multiline.go", "// Plant Q5\ncmd := exec.CommandContext(ctx,\n\t\"envoy\",\n\t\"broadcast\",\n)\n", 3, "envoy broadcast is retired: use envoy session broadcast"),
 	limited(byFileType, "r1-Q5-txt", "scripts/plant2/multiline-go.txt", "// Plant Q5\ncmd := exec.CommandContext(ctx,\n\t\"envoy\",\n\t\"broadcast\",\n)\n"),
 
 	find("r2-A01", "docs/a.md", "Run `~/.local/bin/envoy ps --json`.\n", 1, envoyPs),
@@ -156,7 +166,7 @@ var callerCases = []callerCase{
 	find("d2-S01", "scripts/a.sh", "#!/bin/sh\nkubectl exec -n envoy listener-0 -- envoy ps --json\n", 2, envoyPs),
 	find("d2-S02", "scripts/a.sh", "#!/bin/sh\nsudo -E envoy notify ops \"deploy done\"\n", 2, "envoy notify "),
 	limited(byVariable, "d2-S03+d3-R6c", "scripts/a.sh", "#!/bin/sh\n\"${ENVOY:-envoy}\" ps --json\n"),
-	find("d2-S04", "scripts/a.sh", "#!/bin/sh\nprintf '%s\\0' \"$@\" | xargs -0 envoy send ops\n", 2, "envoy send is split: use envoy topic publish TOPIC --message TEXT or envoy session send SESSION --message TEXT"),
+	findExact("d2-S04", "scripts/a.sh", "#!/bin/sh\nprintf '%s\\0' \"$@\" | xargs -0 envoy send ops\n", 2, "envoy send is split: use envoy topic publish TOPIC --message TEXT or envoy session send SESSION --message TEXT"),
 	find("d2-S05", "scripts/a.sh", "#!/bin/sh\nenvoy session list --dir . --bogus\n", 2, "envoy session list has no flag --bogus"),
 	find("d2-S06", "scripts/a.sh", "#!/bin/sh\nENVOY_URL=http://127.0.0.1:9020 envoy whoami\n", 2, noWhoami),
 	find("d2-S07", "scripts/a.sh", "#!/bin/sh\ntimeout --signal=KILL 5s envoy whoami\n", 2, noWhoami),
@@ -323,7 +333,7 @@ var callerCases = []callerCase{
 	find("d3-R1m", "cmd/a/main.go", "exec.Command(\"sudo\", \"-E\", \"envoy\", \"role\", \"--json\", role)\n", 1, "envoy role "),
 	find("d3-R1n", "scripts/a.py", "subprocess.run(['envoy', 'role', '--json', role], check=True)\n", 1, "envoy role "),
 	find("d3-R1o", "deploy/a.yaml", "command: [\"envoy\", \"role\"]\nargs: [\"--json\", \"ops-lead\"]\n", 1, "envoy role "),
-	find("d3-R1p", "docs/a.md", "Run `envoy role --json`.\n", 1, "envoy role is retired: use envoy role view"),
+	findExact("d3-R1p", "docs/a.md", "Run `envoy role --json`.\n", 1, "envoy role is retired: use envoy role view"),
 	find("d3-R2a", "docs/a.md", "Run `envoy session list && envoy ps`.\n", 1, envoyPs),
 	find("d3-R2d", "docs/a.md", "```sh\nenvoy session list && envoy ps\n```\n", 2, envoyPs),
 	find("d3-R2e", "docs/a.md", "Run `./bin/envoy session list && envoy ps`.\n", 1, envoyPs),
@@ -593,9 +603,9 @@ var callerCases = []callerCase{
 	pass("c-ts-list", "src/example.ts", "[\"envoy\", \"topic\", \"publish\", topic, \"--message-file\", \"-\"]"),
 	pass("c-spans", "docs/example.md", "`envoy session list --limit=10 --local`, `envoy topic unfollow --all` and `envoy help --json`"),
 	find("c-spans-all-machines", "docs/example.md", "`envoy session list --limit=10 --all-machines`, `envoy topic unfollow --all` and `envoy help --json`", 1, "envoy session list has no flag --all-machines"),
-	find("c-suggest-session-file", "docs/example.md", "Run `envoy send --message-file body.txt 11111111-1111-1111-1111-111111111111`.\n", 1, "envoy send is split: use envoy session send SESSION --message-file PATH or envoy topic publish TOPIC --message-file PATH"),
-	find("c-suggest-source", "docs/example.md", "Run `envoy send --source envoy ops hi`.\n", 1, "envoy send is split: use envoy topic publish TOPIC --message TEXT or envoy session send SESSION --message TEXT"),
-	find("c-suggest-ps-flags", "docs/example.md", "Run `envoy ps --local --sub-agents`.\n", 1, "envoy ps is retired: use envoy session list --local --subagents"),
+	findExact("c-suggest-session-file", "docs/example.md", "Run `envoy send --message-file body.txt 11111111-1111-1111-1111-111111111111`.\n", 1, "envoy send is split: use envoy session send SESSION --message-file PATH or envoy topic publish TOPIC --message-file PATH"),
+	findExact("c-suggest-source", "docs/example.md", "Run `envoy send --source envoy ops hi`.\n", 1, "envoy send is split: use envoy topic publish TOPIC --message TEXT or envoy session send SESSION --message TEXT"),
+	findExact("c-suggest-ps-flags", "docs/example.md", "Run `envoy ps --local --sub-agents`.\n", 1, "envoy ps is retired: use envoy session list --local --subagents"),
 	pass("c-help", "scripts/example.sh", "envoy --version; envoy -h; envoy help session send"),
 	pass("c-prose-logs", "docs/example.md", "The envoy nats keeper restored the stream; the envoy listener answered; an Envoy session sends."),
 	pass("c-not-commands", "scripts/example.sh", "cd packages/envoy && go -C packages/envoy test ./cmd/envoy/; ENVOY_URL=http://envoy:9020; envoy.json; envoy_send; claude-envoy-send"),
@@ -630,16 +640,16 @@ var callerCases = []callerCase{
 	pass("c-yaml-values", "deploy/a.yaml", "values: [-i, envoy, get, --output=json]\n"),
 	pass("c-json-in-string", "src/a.ts", "const data = \"[\\\"-i\\\", \\\"envoy\\\", \\\"get\\\", \\\"--output=json\\\"]\""),
 	limited(byVariable, "c-which-unknown", "scripts/a.py", "subprocess.run([shutil.which(\"envoy\"), \"unknown\", \"--flag\"])"),
-	find("c-bare-role-shell", "scripts/a.sh", "#!/bin/sh\nenvoy role\n", 2, "envoy role is refused: envoy role names no ROLE. Use envoy role view ROLE to look up a role, or envoy role --help for the role commands."),
+	findExact("c-bare-role-shell", "scripts/a.sh", "#!/bin/sh\nenvoy role\n", 2, "envoy role is refused: envoy role names no ROLE. Use envoy role view ROLE to look up a role, or envoy role --help for the role commands."),
 	limited(byMention, "c-bare-role-fence", "docs/a.md", "```sh\nenvoy role\n```\n"),
 	pass("c-python-name-current", "scripts/example.py", "ENVOY = \"envoy\"\nsubprocess.run([ENVOY, \"session\", \"list\", \"--json\"])\n"),
 }
 
 // TestTheFormCheckReadsEveryProbeInItsClass reads each text that an earlier round planted or
 // probed, and the cases the check held before, and holds each to its class under decision 70: a
-// text the check must find, at its line and with its problem; a text that must pass; and a stated
-// limit, which passes and which the pull request body names. Each new form that the check names
-// for a found text goes back through the check.
+// text the check must find, at its line and with its problem (all of it for findExact); a text
+// that must pass; and a stated limit, which passes and which the pull request body names. Each new
+// form that the check names for a found text goes back through the check.
 func TestTheFormCheckReadsEveryProbeInItsClass(t *testing.T) {
 	check := newFormCheck(migration)
 	counts := map[caseClass]int{}
@@ -658,7 +668,7 @@ func TestTheFormCheckReadsEveryProbeInItsClass(t *testing.T) {
 				}
 				return
 			}
-			if len(found.forms) != 1 || found.forms[0].line != c.line || !strings.HasPrefix(found.forms[0].problem, c.problem) {
+			if len(found.forms) != 1 || found.forms[0].line != c.line || !strings.HasPrefix(found.forms[0].problem, c.problem) || c.exact && found.forms[0].problem != c.problem {
 				t.Fatalf("the check found %+v in %q, want one form at line %d: %s", found.forms, c.text, c.line, c.problem)
 			}
 			for _, replacement := range found.forms[0].replacements {
