@@ -45,3 +45,31 @@ func TestARowThatItsRouteRefusedNotesEachProject(t *testing.T) {
 		}
 	}
 }
+
+// A run notes the same projects of an answer as the project key expression finds in the whole
+// answer, where keys stand beside each other, in longer runs of capitals and digits, and in prose.
+func TestANotedAnswerNamesTheProjectsTheKeyExpressionFinds(t *testing.T) {
+	t.Parallel()
+	for _, text := range []string{
+		"",
+		"A",
+		"AB",
+		"see INFRA-12 and BET-3, then GO9",
+		"ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789",
+		"9AB A1 aBC Ab x",
+		"INFRA-1INFRA-2_OPS.DOCS:A\nZZ",
+		`{"key":"OPS-1","title":"The NEW plan","project":"OPS","blocks":["QA-7"]}`,
+	} {
+		want := map[string]bool{}
+		for _, key := range projectKeyInText.FindAll([]byte(text), -1) {
+			want[string(key)] = true
+		}
+		got := map[string]bool{}
+		for _, key := range projectsNamedIn([]byte(text)) {
+			got[key] = true
+		}
+		if fmt.Sprint(got) != fmt.Sprint(want) {
+			t.Errorf("projectsNamedIn(%q) = %v, want the expression's %v", text, got, want)
+		}
+	}
+}
