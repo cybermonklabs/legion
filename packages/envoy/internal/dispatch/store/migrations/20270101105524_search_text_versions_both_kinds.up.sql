@@ -14,13 +14,15 @@
 -- search_text_versions_end_kept keeps the stored end then. It is right for every writer, because an end never moves later:
 -- versions are added, or deleted all at once, so the earliest start among the later ones only falls.
 --
--- Rows of both kinds that are stored before this migration keep their ends until the next insert for their id. Only a
--- release that writes comments for former messages makes such rows.
+-- 20270101113000 writes the ends of the rows of both kinds that are stored before this migration.
 --
 -- The lock keeps every insert out until the commit, because one that runs while search_text_versions_beside is replaced
 -- would fail. Reads go on. An image rollback needs no statement: the release before writes the same columns.
 lock table public.search_text_versions in share row exclusive mode;
 
+-- Called only by the trigger function that is replaced below. It is made again with two more results, which create or
+-- replace refuses.
+-- squawk-ignore ban-drop-function
 drop function public.search_text_versions_beside(text, text, integer, timestamptz);
 
 -- search_text_versions_beside answers, for a version to insert, whether it is stored already, its end, and the kind, the
