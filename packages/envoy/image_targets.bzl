@@ -87,6 +87,7 @@ def _listener_and_dispatch_proof_images():
         "//packages/envoy/cmd/envoy-admin": "envoy-admin",
         _DISPATCH: "envoy-dispatch",
         "//packages/envoy/cmd/event-jobs": "event-jobs",
+        "//packages/envoy/cmd/fanout": "envoy-fanout",
         "//packages/envoy/cmd/role-service": "envoy-role-service",
         _LISTENER: "envoy-listener",
     }
