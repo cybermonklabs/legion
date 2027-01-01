@@ -506,6 +506,7 @@ func (w *turnWriter) takeKnown(ctx context.Context, tx *turnTx, known []turnWant
 }
 
 func (w *turnWriter) standAt(ctx context.Context, tx *turnTx, wants []turnWant) error {
+	w.queue.noteStandsAt(w.turn, wants)
 	busy, err := w.standFor(ctx, tx.Tx, wants)
 	if err == nil {
 		return nil
@@ -791,8 +792,9 @@ func (t *turnTx) lockRow(ctx context.Context, tx pgx.Tx, sql string, args, dest 
 	return t.tryRows(func() error { return tx.QueryRow(ctx, sql+onlyTried, args...).Scan(dest...) })
 }
 
-const ownersTryLockShared = `select listed.lock_key from pg_catalog.unnest($2::text[]) as listed(lock_key)
-	where pg_catalog.pg_try_advisory_xact_lock_shared($1, pg_catalog.hashtext(listed.lock_key))`
+const ownersBusyShared = `select listed.lock_key from pg_catalog.unnest($2::text[]) as listed(lock_key)
+	where not pg_catalog.pg_try_advisory_xact_lock_shared($1, pg_catalog.hashtext(listed.lock_key))
+	order by pg_catalog.hashtext(listed.lock_key)`
 
 type turnTx struct {
 	pgx.Tx
@@ -934,19 +936,17 @@ func (t *turnTx) tryAndRead(ctx context.Context, q pgx.Tx, locks []turnLock, mod
 	}
 	results := q.SendBatch(ctx, batch)
 	rows, err := results.Query()
-	var held []string
+	var answered []string
 	if err == nil {
-		held, err = pgx.CollectRows(rows, pgx.RowTo[string])
+		answered, err = pgx.CollectRows(rows, pgx.RowTo[string])
 	}
 	if err != nil {
 		_ = results.Close()
 		return fmt.Errorf("try %s: %w", locks[0].name(), err)
 	}
-	if missing := slices.DeleteFunc(slices.Clone(locks), func(lock turnLock) bool {
-		return slices.Contains(held, lock.tryAnswer())
-	}); len(missing) > 0 {
-		t.busy, t.elsewhere = true, missing[0]
-		t.writer.queue.noteFound(t.writer.turn, missing...)
+	if busy := foundBusy(locks, mode, answered); len(busy) > 0 {
+		t.busy, t.elsewhere = true, busy[0]
+		t.writer.queue.noteFound(t.writer.turn, busy...)
 		_ = results.Close()
 		return errTurnBusy
 	}
@@ -965,14 +965,27 @@ func (l turnLock) tryAnswer() string {
 }
 
 func turnTryStatement(locks []turnLock, mode turnMode) (string, []any) {
-	if !locks[0].ofOwner() {
-		try := strings.Replace(advisoryFunction(mode), "pg_", "pg_try_", 1)
-		return "select listed.arg || chr(10) || listed.second from " + listedAdvisories +
-			" where " + try + "(" + locks[0].advisory.inSpace(locks[0].advisory.ofListed()) + ")", advisoryArgs(locks)
+	if advisory := locks[0].advisory; !locks[0].ofOwner() {
+		names := "select listed.arg || chr(10) || listed.second from " + listedAdvisories + " where "
+		if mode == turnShared {
+			return names + "not pg_try_advisory_xact_lock_shared(" + advisory.inSpace(advisory.ofListed()) + ") order by " + advisory.ofListed(), advisoryArgs(locks)
+		}
+		return names + "pg_try_advisory_xact_lock(" + advisory.inSpace(advisory.ofListed()) + ")", advisoryArgs(locks)
 	}
 	_, args := turnStatement(locks, mode)
 	if mode == turnShared {
-		return ownersTryLockShared, args
+		return ownersBusyShared, args
 	}
 	return ownersTryLock, args
+}
+
+func foundBusy(locks []turnLock, mode turnMode, answered []string) []turnLock {
+	if mode != turnShared {
+		return slices.DeleteFunc(slices.Clone(locks), func(lock turnLock) bool { return slices.Contains(answered, lock.tryAnswer()) })
+	}
+	busy := make([]turnLock, len(answered))
+	for index, name := range answered {
+		busy[index] = locks[slices.IndexFunc(locks, func(lock turnLock) bool { return lock.tryAnswer() == name })]
+	}
+	return busy
 }
