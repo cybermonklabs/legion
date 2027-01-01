@@ -1086,7 +1086,7 @@ role_forwards_at_least() { [ "$(role_forwards "$1")" -ge "$2" ]; }
 
 outbox_event() {
   psql_env pg_dsn -X -At -q -v ON_ERROR_STOP=1 -c "\\connect \"$database\"" -c \
-    "select $3 from events where issue_key = '$1' and type = 'comment.created'
+    "select $3 from event_delivery where issue_key = '$1' and type = 'comment.created'
        and actor ->> 'kind' = 'user' and payload::text like '%$2%'"
 }
 

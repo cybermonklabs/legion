@@ -595,7 +595,7 @@ func (r *deliveryRoll) events(t *testing.T, currentAlone, currentStops time.Time
 	found, err := r.database.Pool.Query(testwait.Context(t), `
 		select id, type, coalesce(actor ->> 'kind' = 'user', false), coalesce(payload ->> 'id', ''), published_at is not null,
 			coalesce(published_at < $2, false), coalesce(published_at between $2 and $3, false), `+rollAboutAComment+`, published_destinations
-		from events where issue_key = any($1) and (payload ->> 'pending') is distinct from 'true' order by id`,
+		from event_delivery where issue_key = any($1) and (payload ->> 'pending') is distinct from 'true' order by id`,
 		r.load.issues(), currentAlone, currentStops)
 	if err != nil {
 		t.Fatalf("read the load's events: %v", err)

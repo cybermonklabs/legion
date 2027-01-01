@@ -28,11 +28,13 @@ func (r deletionRow) String() string {
 func TestTheDeletionPassKeepsEveryRowThatAReaderNeeds(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
-		name string
-		owed bool
+		name      string
+		owed      bool
+		stateOnly bool
 	}{
-		{"with its index", false},
-		{"with its index owed", true},
+		{"with its index", false, false},
+		{"with its index owed", true, false},
+		{"once the events' own delivery columns are no longer written", false, true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
@@ -41,12 +43,17 @@ func TestTheDeletionPassKeepsEveryRowThatAReaderNeeds(t *testing.T) {
 			if test.owed {
 				execFixture(t, t.Context(), store, "drop the deletion's index", `drop index if exists event_recipients_deletable`)
 			}
-			requireTheDeletionPassKeepsWhatReadersNeed(t, store)
+			published := "events"
+			if test.stateOnly {
+				published = "event_delivery_state"
+				execFixture(t, t.Context(), store, "end the writes of the events' own delivery columns", `update event_delivery_rollout set legacy_writes = false where seeded`)
+			}
+			requireTheDeletionPassKeepsWhatReadersNeed(t, store, published)
 		})
 	}
 }
 
-func requireTheDeletionPassKeepsWhatReadersNeed(t *testing.T, store *Store) {
+func requireTheDeletionPassKeepsWhatReadersNeed(t *testing.T, store *Store, published string) {
 	t.Helper()
 	ctx := t.Context()
 	var now time.Time
@@ -79,7 +86,10 @@ func requireTheDeletionPassKeepsWhatReadersNeed(t *testing.T, store *Store) {
 		{personsComment, "comment.created", recipientsPerson, `{"id": "` + uuid.NewString() + `"}`, old, true},
 		{agentsEdited, "comment.edited", recipientsAgent, `{"id": "` + uuid.NewString() + `"}`, old, true},
 	} {
-		id := appendRecipientsEvent(t, store, event.kind, event.actor, event.payload, event.createdAt, event.published)
+		id := appendRecipientsEvent(t, store, event.kind, event.actor, event.payload, event.createdAt, false)
+		if event.published {
+			execFixture(t, ctx, store, "publish "+event.name, `update `+published+` set published_at = $2 where id = $1`, id, event.createdAt)
+		}
 		ids[id], events[event.name] = event.name, id
 	}
 	written := []deletionRow{
@@ -131,7 +141,7 @@ func requireTheDeletionPassKeepsWhatReadersNeed(t *testing.T, store *Store) {
 	statements := 0
 	deleted, err := DeleteUnlistedRecipients(ctx, store.Pool, before, func() bool {
 		if statements++; statements == 2 {
-			if _, err := store.Pool.Exec(ctx, `update events set published_at = now() where id = $1`, events[publishing]); err != nil {
+			if _, err := store.Pool.Exec(ctx, `update `+published+` set published_at = now() where id = $1`, events[publishing]); err != nil {
 				t.Errorf("publish an event between the pass's two statements: %v", err)
 			}
 		}
@@ -238,6 +248,9 @@ func TestTheDeletionPassReadsNoRowThatStays(t *testing.T) {
 		read := rowsRead(t, plan)
 		if rows := read["event_recipients"]; rows != 0 {
 			t.Errorf("beside 80,000 rows that stay the deletion read %.0f rows of event_recipients, want none:\n%s", rows, plan)
+		}
+		if rows := read["event_delivery_state"]; rows != 0 {
+			t.Errorf("beside 20,000 events of comments the deletion read %.0f rows of event_delivery_state, want none:\n%s", rows, plan)
 		}
 		if rows := read["events"]; rows != fewer["events"] {
 			t.Errorf("beside 20,000 events of comments the deletion read %.0f rows of events, want the %.0f it read beside 5,000:\n%s", rows, fewer["events"], plan)
