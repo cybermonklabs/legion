@@ -71,7 +71,7 @@ func TestCampaignRefusesBeforeItsFirstCreate(t *testing.T) {
 		}, "not within the 24 hours before"},
 		{"a warm-up under 30 minutes", func(c *testCampaign) { c.start[slices.Index(c.start, "-warmup")+1] = "29m" }, "-warmup"},
 		{"no value of the version pass", func(c *testCampaign) { c.start = dropFlags(c.start, "-version-pass") }, "-version-pass is required"},
-		{"a version pass neither on nor off", func(c *testCampaign) { c.start = append(c.start, "-version-pass", "yes") }, "-version-pass \"yes\""},
+		{"a version pass that is on", func(c *testCampaign) { c.start = append(c.start, "-version-pass", "on") }, "-version-pass \"on\": every copy runs with DISPATCH_VERSION_PASS=off"},
 		{"no session read rate", func(c *testCampaign) { c.start = append(c.start, "-prewarm-session-mibps", "0") }, "-prewarm-session-mibps"},
 		{"no scope bytes for every run", func(c *testCampaign) { c.start[slices.Index(c.start, "-scope-bytes")+1] = "prod-32=3.6e12" }, "-scope-bytes"},
 		{"no neighbour tier with a shape alone", func(c *testCampaign) { c.start[slices.Index(c.start, "-neighbour-tier")+1] = "" }, "-neighbour-tier"},
