@@ -419,7 +419,7 @@ func TestTheCutTakesOnlyTheKindsOfStatementThatFilesHold(t *testing.T) {
 func TestEachDeclaredStatementStandsInItsFileAndTheCutNeedsIt(t *testing.T) {
 	t.Parallel()
 	const databaseGuard = "20261130131125_pull_request_texts.up.sql"
-	judgesOfRights := []string{"20261229060001_check_scope_trigger_owners.up.sql", "20261230112931_search_upkeep_function_owners.up.sql"}
+	judgesOfRights := []string{"20261229060001_check_scope_trigger_owners.up.sql", "20261230085001_delivery_trigger_owners.up.sql", "20261230112931_search_upkeep_function_owners.up.sql"}
 	files := append([]string{
 		databaseGuard,
 		"20261224031500_role_statement_timeout.up.sql",
@@ -428,6 +428,8 @@ func TestEachDeclaredStatementStandsInItsFileAndTheCutNeedsIt(t *testing.T) {
 		"20261228210345_dispatch_reader_task_workflow_columns.up.sql",
 		"20261229080210_content_row_security_functions.up.sql",
 		"20261229080223_retained_document_revisions.up.sql",
+		"20261229080400_open_role.up.sql",
+		"20261229080403_role_for_build_step_two.up.sql",
 		"20261230101500_dispatch_reader_replay_key_copies.up.sql",
 		"20261230125920_one_process_maintenance.up.sql",
 	}, judgesOfRights...)

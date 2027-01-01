@@ -44,15 +44,18 @@
 // guards declares the statements that a cut repeats in its baseline (guardStatements). pg_dump
 // writes each row policy, and each GRANT and REVOKE on an object in the database that a clean server
 // shows, with the exceptions below; the baseline repeats from the files what no dump holds, such as
-// the statements that make the roles dispatch_reader, dispatch_app and dispatch_row_limited where
-// the server has none, the one that lets the server's role act as dispatch_app, those that revoke
-// rights from these roles, the one of 20261224031500_role_statement_timeout that gives the server's
-// role its statement_timeout in the database, the one of 20261230125920_one_process_maintenance that
-// gives the database its max_parallel_maintenance_workers (from the first cut that covers that
-// file), and those of 20261130131125_pull_request_texts that refuse a database whose encoding is not
-// UTF8 or whose collation folds ASCII letters in another way than C. An entry with afterRights runs
-// after the dumped rights; of the others, one that names a role runs before the baseline's first
-// object, and one that names none after the baseline's objects and before those rights.
+// the statements that make the roles dispatch_reader, dispatch_app, dispatch_open and
+// dispatch_row_limited where the server has none, those that let the server's role act as
+// dispatch_app and dispatch_open, those that revoke rights from these roles, the one of
+// 20261229080403_role_for_build_step_two that gives a right to dispatch_dump_reader where an
+// administrator made that role, the one of 20261224031500_role_statement_timeout that gives the
+// server's role its statement_timeout in the database, the one of
+// 20261230125920_one_process_maintenance that gives the database its
+// max_parallel_maintenance_workers, and those of 20261130131125_pull_request_texts that refuse a
+// database whose encoding is not UTF8 or whose collation folds ASCII letters in another way than C.
+// An entry with afterRights runs after the dumped rights; of the others, one that names a role runs
+// before the baseline's first object, and one that names none after the baseline's objects and
+// before those rights.
 //
 // So the two that revoke the rights of dispatch_reader on the tables and sequences of schema
 // public run after every object and before the dumped rights, because a default right that names
@@ -65,14 +68,15 @@
 // before the baseline's first object, so the only tables of Dispatch that they reach are
 // schema_migrations and index_build_declarations, whose rights the baseline's dump does not hold:
 // the cut leaves those two tables out of it, because the runner makes them. The default rights
-// that this file gives dispatch_app are repeated too, after every object, because an object made
-// after them would take rights that the files do not give it; the cut takes them out of the dump:
-// pg_dump writes them FOR ROLE the role that the cut runs as, which another server can lack.
+// that this file gives dispatch_app, and 20261229080400_open_role gives dispatch_open, are repeated
+// too, after every object, because an object made after them would take rights that the files do not
+// give it; the cut takes them out of the dump: pg_dump writes them FOR ROLE the role that the cut
+// runs as, which another server can lack.
 //
-// The blocks of 20261229060001_check_scope_trigger_owners and
-// 20261230112931_search_upkeep_function_owners refuse a server where another role holds EXECUTE on a
-// trigger function of schema public, or PUBLIC holds it on one of the block's own functions. They
-// stand last in the baseline that the cut writes, after the dumped rights: before them these
+// The blocks of 20261229060001_check_scope_trigger_owners, 20261230085001_delivery_trigger_owners
+// and 20261230112931_search_upkeep_function_owners refuse a server where another role holds EXECUTE
+// on a trigger function of schema public, or PUBLIC holds it on one of the block's own functions.
+// They stand last in the baseline that the cut writes, after the dumped rights: before them these
 // functions are still open to PUBLIC. So they judge the end state: where a later covered file opens
 // one of their functions, or gives a role any trigger function of schema public, the baseline
 // refuses every empty database, and the proof fails.
@@ -81,8 +85,10 @@
 // forms. One is a block whose work the dump holds whole, where a repeat would do harm: the block of
 // 20261228210345_dispatch_reader_task_workflow_columns could give back a right that a later covered
 // file takes. One is a function or a procedure whose text holds a REVOKE, where no migration calls
-// it, or where a new migration on main makes the same REVOKE outside of it and the cut comes after a
-// deploy of that migration. One is a REVOKE on an object that is gone under its old name in the end.
+// it, or where a new migration on main makes the same REVOKE outside of it and the cut comes after
+// a deploy of that migration. The runner itself calls dispatch_equal_request_roles of
+// 20261229080400_open_role after each run, so the function does the same work in a database that
+// the baseline built. One is a REVOKE on an object that is gone under its old name in the end.
 //
 // refuseUnknownKinds refuses each statement of a covered file that no baseline is known to carry.
 // A clean server shows nothing of a statement that acts on what a server or a deployment had

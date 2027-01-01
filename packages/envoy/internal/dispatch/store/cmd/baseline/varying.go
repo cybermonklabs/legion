@@ -306,6 +306,16 @@ var guards = []guard{
 	},
 	{file: "20261229060001_check_scope_trigger_owners.up.sql", statements: []string{"do $bindings$"}, afterRights: true},
 	{file: "20261229080210_content_row_security_functions.up.sql", statements: []string{"do $reader$"}},
+	{file: "20261229080400_open_role.up.sql", statements: []string{"do $$"}, role: "dispatch_open"},
+	{
+		file: "20261229080400_open_role.up.sql",
+		statements: []string{
+			"alter default privileges in schema public grant select, insert, update, delete on tables",
+			"alter default privileges in schema public grant usage, select, update on sequences",
+		},
+	},
+	{file: "20261229080403_role_for_build_step_two.up.sql", statements: []string{"do $$"}},
+	{file: "20261230085001_delivery_trigger_owners.up.sql", statements: []string{"do $bindings$"}, afterRights: true},
 	{file: "20261230101500_dispatch_reader_replay_key_copies.up.sql", statements: []string{"do $$"}},
 	{file: "20261230112931_search_upkeep_function_owners.up.sql", statements: []string{"do $bindings$"}, afterRights: true},
 	{file: "20261230125920_one_process_maintenance.up.sql", statements: []string{"do $$"}},
@@ -314,6 +324,7 @@ var guards = []guard{
 var dumpedBlocks = []guard{
 	{file: "20261228210345_dispatch_reader_task_workflow_columns.up.sql", statements: []string{"do $$"}},
 	{file: "20261229080223_retained_document_revisions.up.sql", statements: []string{"do $legacy$"}},
+	{file: "20261229080400_open_role.up.sql", statements: []string{"create function public.dispatch_equal_request_roles()"}},
 }
 
 type declarations struct {
