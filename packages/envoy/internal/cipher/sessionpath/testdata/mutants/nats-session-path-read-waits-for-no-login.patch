@@ -1,0 +1,14 @@
+# nats-session-path-read-waits-for-no-login: GET judges the age of a path beside a login that renews it, and tells the path as none.
+# package: ./internal/cipher/sessionpath/
+# must fail: TestAReadWaitsForALoginThatRenewsThePath
+--- a/packages/envoy/internal/cipher/sessionpath/change.go
++++ b/packages/envoy/internal/cipher/sessionpath/change.go
+@@ -448,7 +448,7 @@
+ func (s Store) readHeld(ctx context.Context, session string) (State, error) {
+ 	var state State
+ 	err := s.in(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead}, func(tx pgx.Tx) (bool, error) {
+-		if _, err := tx.Exec(ctx, `select 1 from `+s.table("session_paths")+` where session = $1 for share`, session); err != nil {
++		if _, err := tx.Exec(ctx, `select 1 from `+s.table("session_paths")+` where session = $1`, session); err != nil {
+ 			return false, fmt.Errorf("sessionpath: hold the session for the read: %w", err)
+ 		}
+ 		row, found, err := s.storedPath(ctx, tx, session, "")

@@ -3,41 +3,46 @@ package api
 import (
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 )
 
-type searchDeps struct {
-	// SearchHedgeAfter is how long a search of the present lets its meaning statement run alone
-	// before it starts its keyword statement beside it, on a second connection, under what is left
-	// of searchStatementBound (cmd/dispatch: DISPATCH_SEARCH_HEDGE_AFTER; runHedgedMeaningSearch).
-	// Zero, which every deployment that has not set it runs, is no hedge: a meaning statement that
-	// runs out is followed by one keyword read of searchTimeoutFallbackBudget, the fallback after
-	// the bound. A search at a cut keeps its own split whatever it is (searchBoundsAtACut).
-	SearchHedgeAfter  time.Duration
-	SearchAddedIssues bool
-	// SearchItemsWorkerRuns says a worker process runs the search items worker (cmd/dispatch,
-	// RunSearchItemsWorker, woken by each commit that queued a row), this process or another of
-	// the same database, so a write reaches search_items within about a second of its commit.
-	// Where it is false, as for every server a test builds, a search of the present drains
-	// search_items_queue before it reads (drainSearchItemsBeforeSearch), so it reads every write
-	// committed before it.
-	SearchItemsWorkerRuns bool
-}
-
-func newSearchDeps(input SearchDepsInput) searchDeps {
-	return searchDeps{
-		SearchHedgeAfter:      input.SearchHedgeAfter,
-		SearchAddedIssues:     input.SearchAddedIssues,
-		SearchItemsWorkerRuns: input.SearchItemsWorkerRuns,
+func newSearchDeps(input SearchDepsInput) core.SearchDeps {
+	return core.SearchDeps{
+		HedgeEmbedder:           input.HedgeEmbedder,
+		EmbedKeepWarmInterval:   input.EmbedKeepWarmInterval,
+		EmbedKeepWarmIdentity:   input.EmbedKeepWarmIdentity,
+		MeaningVectorArms:       input.MeaningVectorArms,
+		MeaningSlots:            input.MeaningSlots,
+		SearchHedgeAfter:        input.SearchHedgeAfter,
+		SearchAddedIssues:       input.SearchAddedIssues,
+		SearchOneKeywordList:    input.SearchOneKeywordList,
+		SearchOneListRestricted: input.SearchOneListRestricted,
+		SearchItemsWorkerRuns:   input.SearchItemsWorkerRuns,
 	}
 }
 
 type SearchDepsInput struct {
 	// Embedder embeds a search request's query for meaning search; nil turns it off.
 	Embedder embed.Embedder
+	// HedgeEmbedder is where a query embedding's second call goes; nil sends it to Embedder. See
+	// Deps.HedgeEmbedder.
+	HedgeEmbedder embed.Embedder
+	// EmbedKeepWarmInterval and EmbedKeepWarmIdentity are the keep-warm's interval
+	// (DISPATCH_EMBED_KEEP_WARM_INTERVAL) and the identity of the deployment it calls, both zero
+	// where it does not run. See Deps.EmbedKeepWarmInterval.
+	EmbedKeepWarmInterval time.Duration
+	EmbedKeepWarmIdentity string
+	MeaningVectorArms     bool
+	MeaningSlots          int
 	// SearchHedgeAfter is DISPATCH_SEARCH_HEDGE_AFTER. See Deps.SearchHedgeAfter.
 	SearchHedgeAfter  time.Duration
 	SearchAddedIssues bool
+	// SearchOneKeywordList is DISPATCH_SEARCH_KEYWORD_LIST=one. See Deps.SearchOneKeywordList.
+	SearchOneKeywordList bool
+	// SearchOneListRestricted is DISPATCH_SEARCH_KEYWORD_LIST_RESTRICTED=one. See
+	// Deps.SearchOneListRestricted.
+	SearchOneListRestricted bool
 	// SearchItemsWorkerRuns says a worker process of the same database runs RunSearchItemsWorker. See Deps.SearchItemsWorkerRuns.
 	SearchItemsWorkerRuns bool
 }

@@ -3332,6 +3332,7 @@ func TestAClaudePodsAgentCommandIsClaudeCodeUnderTheBridge(t *testing.T) {
 				"--replay-user-messages",
 				"--thinking-display", "summarized",
 				"--permission-mode", "bypassPermissions",
+				"--system-prompt-snapshot", "off",
 				"--strict-mcp-config", "--mcp-config", generationDir(spec.Generation) + "/claude-mcp.json",
 				"--plugin-dir", recorder.root,
 			}
@@ -3380,6 +3381,7 @@ func TestOnlyAClaudeWorkerIsToldClaudeCodesOwnVariables(t *testing.T) {
 		"CLAUDE_CONFIG_DIR":                    {want: scratchRoot + "/state/" + string(spec.Role) + "/claude", owned: true},
 		"CLAUDE_CODE_DISABLE_CRON":             {want: "1", owned: true},
 		"CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": {want: "", owned: false},
+		"XDG_RUNTIME_DIR":                      {want: "/var/run/legion/state/claude-run", owned: true},
 	} {
 		if claude[name] != expect.want {
 			t.Errorf("a Claude worker is told %s=%q, want %q", name, claude[name], expect.want)

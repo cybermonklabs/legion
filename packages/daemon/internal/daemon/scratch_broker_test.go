@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
+	"github.com/sjawhar/legion/daemon/internal/testbuild"
 )
 
 func rigSandboxOptions(cfg config.Config, k config.Kubernetes, project string, lookup func(string) (string, bool), log *slog.Logger) (sandbox.Options, error) {
@@ -76,7 +77,10 @@ var (
 
 func sharedScratchBroker() *scratchBroker {
 	testBrokerOnce.Do(func() {
-		dir, err := os.MkdirTemp("", "scratch-broker-")
+		dir, err := testbuild.Dir()
+		if err == nil {
+			dir, err = os.MkdirTemp(dir, "scratch-broker-")
+		}
 		if err != nil {
 			panic(err)
 		}
@@ -324,8 +328,8 @@ func (b *scratchBroker) answersWhoami(next http.Handler) http.Handler {
 func (b *scratchBroker) servesBrokerDaemon(w http.ResponseWriter, r *http.Request) bool {
 	answer, minted := b.presented(r)
 	switch {
-	case minted && r.Method == http.MethodGet && r.URL.Path == "/api/v1/whoami":
-		caller := map[string]any{"kind": "agent", "owner": answer.Person, "session": answer.Session, "service": nil, "scopes": []string{}, "project": nil}
+	case minted && r.Method == http.MethodGet && r.URL.Path == "/api/v2/me":
+		caller := map[string]any{"kind": "agent", "person": answer.Person, "session": answer.Session, "service": nil, "scopes": []string{}, "project": nil}
 		if len(answer.Projects) == 1 {
 			caller["project"] = answer.Projects[0]
 		}
@@ -333,7 +337,7 @@ func (b *scratchBroker) servesBrokerDaemon(w http.ResponseWriter, r *http.Reques
 		_ = json.NewEncoder(w).Encode(caller)
 		return true
 	case minted && r.Method == http.MethodGet && len(answer.Projects) == 1 &&
-		r.URL.Path == "/api/v1/projects/"+answer.Projects[0]+"/legion/daemon":
+		r.URL.Path == "/api/v2/projects/"+answer.Projects[0]+"/legion/daemon":
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte("null"))
 		return true

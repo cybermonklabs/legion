@@ -24,9 +24,10 @@ import (
 	gws "github.com/gorilla/websocket"
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/ciphertest"
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/ciphertoken"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
@@ -143,6 +144,18 @@ func openLiveOn(t *testing.T, process *dispatchProcess, header http.Header) *rev
 	return socket
 }
 
+func specBy(t *testing.T, process *dispatchProcess, person http.Header) string {
+	t.Helper()
+	var issue struct {
+		PrimaryArtifactID string `json:"primary_artifact_id"`
+	}
+	created := revokeCall(t, process, http.MethodPost, "/api/v1/issues", `{"project":"EXAMPLE","title":"Their spec","spec":"Their spec.","force":true}`, person, http.StatusCreated)
+	if err := json.Unmarshal(created, &issue); err != nil || issue.PrimaryArtifactID == "" {
+		t.Fatalf("create the person's spec: %v", err)
+	}
+	return issue.PrimaryArtifactID
+}
+
 func openDocumentOn(t *testing.T, process *dispatchProcess, artifactID string, header http.Header) *revokeSocket {
 	t.Helper()
 	dialed := header.Clone()
@@ -179,6 +192,7 @@ func firstRefusal(t *testing.T, process *dispatchProcess, header func() http.Hea
 
 type revokeRow struct {
 	name    string
+	began   time.Time
 	revoked time.Time
 	sockets map[string]*revokeSocket
 	refused time.Time
@@ -189,7 +203,7 @@ type revokeRow struct {
 
 func revokeAtTheBroker(t *testing.T, rig *ciphertest.Rig, token string) time.Time {
 	t.Helper()
-	form := url.Values{"token": {token}, "token_type_hint": {"access_token"}, "client_id": {oauthwire.ExchangeClientID}}
+	form := url.Values{"token": {token}, "token_type_hint": {"access_token"}, "client_id": {cipheroauth.ExchangeClientID}}
 	request, err := http.NewRequest(http.MethodPost, rig.URL+"/v1/oauth/revoke", strings.NewReader(form.Encode()))
 	if err != nil {
 		t.Fatal(err)
@@ -227,6 +241,7 @@ func TestARevokedCredentialClosesItsSocketsOnTheOtherProcessWithinTenSeconds(t *
 		"DISPATCH_SERVER_URL":                       revokeOrigin,
 		"DISPATCH_AGENT_SECRETS_URL":                rig.URL,
 		"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": accountToken,
+		"DISPATCH_TEST_BROKER_TOKEN_GIVE_UP":        clock.DeadlineAt(testwait.GiveUpAt(t)).String(),
 	}
 	if check := os.Getenv("DISPATCH_REVOKE_TEST_CHECK"); check != "" {
 		t.Logf("DISPATCH_REVOKE_TEST_CHECK=%s: both processes check their sockets every %s (DISPATCH_TEST_CREDENTIAL_CHECK), so the rows' sockets outlive 10 seconds", check, check)
@@ -278,9 +293,15 @@ func TestARevokedCredentialClosesItsSocketsOnTheOtherProcessWithinTenSeconds(t *
 	check := func(t *testing.T, row *revokeRow, openBound bool) {
 		t.Helper()
 		record(row)
+		if row.began.IsZero() {
+			t.Errorf("%s: the ending action has no lower bound", row.name)
+		}
 		for what, socket := range row.sockets {
 			if openBound && row.revoked.Sub(socket.opened) > revokeOpenBound {
 				t.Errorf("%s: the revocation was answered %s after the %s opened, want within %s", row.name, row.revoked.Sub(socket.opened), what, revokeOpenBound)
+			}
+			if socket.at.Before(row.began) {
+				t.Errorf("%s: the %s on B closed %s before its ending lower bound, want at or after %s (%v)", row.name, what, row.began.Sub(socket.at), row.began.Format(time.RFC3339Nano), socket.err)
 			}
 			if took := socket.at.Sub(row.revoked); took > row.bound {
 				t.Errorf("%s: the %s on B closed %s after the revocation, want within %s (%v)", row.name, what, took, row.bound, socket.err)
@@ -310,15 +331,10 @@ func TestARevokedCredentialClosesItsSocketsOnTheOtherProcessWithinTenSeconds(t *
 	t.Run("a sign-out through A", func(t *testing.T) {
 		t.Parallel()
 		person := signInOn(t, a, "signed.out@d.example")
-		var spec struct {
-			PrimaryArtifactID string `json:"primary_artifact_id"`
-		}
-		if err := json.Unmarshal(revokeCall(t, a, http.MethodPost, "/api/v1/issues", `{"project":"EXAMPLE","title":"Their spec","spec":"Their spec.","force":true}`, person, http.StatusCreated), &spec); err != nil || spec.PrimaryArtifactID == "" {
-			t.Fatalf("create the person's spec: %v", err)
-		}
 		row := &revokeRow{name: "a sign-out", bound: revokeBound, sockets: map[string]*revokeSocket{}}
-		row.sockets["document socket"] = openDocumentOn(t, b, spec.PrimaryArtifactID, person)
+		row.sockets["document socket"] = openDocumentOn(t, b, specBy(t, a, person), person)
 		row.sockets["live socket"] = openLiveOn(t, b, person)
+		row.began = time.Now()
 		revokeCall(t, a, http.MethodPost, "/auth/logout", "", person, http.StatusOK)
 		row.revoked = time.Now()
 		row.refused, row.code = firstRefusal(t, b, func() http.Header { return person })
@@ -330,6 +346,7 @@ func TestARevokedCredentialClosesItsSocketsOnTheOtherProcessWithinTenSeconds(t *
 		const login = "membership.ended@d.example"
 		person := signInOn(t, a, login)
 		row := &revokeRow{name: "a sign-in Membership ends", bound: revokeBound, sockets: map[string]*revokeSocket{}}
+		row.sockets["document socket"] = openDocumentOn(t, b, specBy(t, a, person), person)
 		row.sockets["live socket"] = openLiveOn(t, b, person)
 		people := peoplestore.NewPgPeopleStore(pair.database.Pool, auth.SingleSigningKey("credential-revoke"), nil)
 		if err := people.SignIn(context.Background(), login, "refresh-token", ""); err != nil {
@@ -339,6 +356,7 @@ func TestARevokedCredentialClosesItsSocketsOnTheOtherProcessWithinTenSeconds(t *
 		if err != nil {
 			t.Fatalf("read the sign-in as Membership does: %v", err)
 		}
+		row.began = time.Now()
 		if ended, err := people.EndJudged(context.Background(), login, judged); err != nil || !ended {
 			t.Fatalf("end the sign-in as Membership does: ended %t, %v; want true", ended, err)
 		}
@@ -358,6 +376,7 @@ func TestARevokedCredentialClosesItsSocketsOnTheOtherProcessWithinTenSeconds(t *
 		bearer := http.Header{"Authorization": {"Bearer " + minted.Token}}
 		row := &revokeRow{name: "a personal token's revoke", bound: revokeBound, sockets: map[string]*revokeSocket{}}
 		row.sockets["live socket"] = openLiveOn(t, b, bearer)
+		row.began = time.Now()
 		revokeCall(t, a, http.MethodDelete, "/api/v1/me/agent-tokens/"+minted.ID, "", person, http.StatusNoContent)
 		row.revoked = time.Now()
 		row.refused, row.code = firstRefusal(t, b, func() http.Header { return bearer })
@@ -376,7 +395,7 @@ func TestARevokedCredentialClosesItsSocketsOnTheOtherProcessWithinTenSeconds(t *
 			t.Fatalf("mint the token: %v", err)
 		}
 		bearer := http.Header{"Authorization": {"Bearer " + minted.Token}}
-		row := &revokeRow{name: "a personal token's expiry", bound: revokeBound, sockets: map[string]*revokeSocket{}}
+		row := &revokeRow{name: "a personal token's expiry", began: expiry, bound: revokeBound, sockets: map[string]*revokeSocket{}}
 		row.sockets["live socket"] = openLiveOn(t, b, bearer)
 		testwait.Until(t, "the database's clock to pass the token's expiry "+expiry.Format(time.RFC3339Nano), func() (time.Time, bool) {
 			now := expiryDatabaseNow(t, pair.database)
@@ -405,6 +424,7 @@ func TestARevokedCredentialClosesItsSocketsOnTheOtherProcessWithinTenSeconds(t *
 		}
 		row.hold = hold
 		row.bound = row.hold + time.Second
+		row.began = time.Now()
 		row.revoked = revokeAtTheBroker(t, rig, token)
 		row.refused, row.code = firstRefusal(t, b, func() http.Header { return brokerHeaders(t, key, token, http.MethodGet, "/api/v1/whoami") })
 		await(t, row)

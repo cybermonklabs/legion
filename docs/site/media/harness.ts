@@ -1,6 +1,7 @@
 import { existsSync, readFileSync, writeFileSync, writeSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 
+import { keepTodaysConversation } from "@legion/dispatch-e2e/conversation-option";
 import type { Harness as E2eHarness, HarnessProcess } from "@legion/dispatch-e2e/harness-start";
 import { sessionIds } from "@legion/dispatch-e2e/session-ids";
 import type { SeededWorkspace } from "@legion/dispatch-e2e/workspace";
@@ -266,6 +267,7 @@ export async function newViewerContext(
   await context.addCookies([
     { name: sessionCookieName, url: baseURL, value: cookie.slice(sessionCookieName.length + 1) },
   ]);
+  await keepTodaysConversation(context, VIEWER);
   return context;
 }
 

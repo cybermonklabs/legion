@@ -18,18 +18,11 @@ func ReadForRendering(frag *crdt.YXmlFragment) (*Node, error) {
 	return readDocument(frag, readLiveText, false)
 }
 
-func ReadBlockForRendering(e *crdt.YXmlElement) (*Node, error) {
-	if e == nil {
-		return nil, fmt.Errorf("%w: ReadBlockForRendering wants an element, got nil", ErrSchema)
-	}
-	return readElement(e, readLiveText, 1, false)
-}
-
 func ReadBlockForRenderingInView(view *crdt.ApplyView, element *crdt.YXmlElement) (*Node, error) {
 	if element == nil {
 		return nil, fmt.Errorf("%w: ReadBlockForRenderingInView wants an element, got nil", ErrSchema)
 	}
-	return readElement(element, viewTextReader(view), 1, false)
+	return readElement(element, viewTextReader(view), 1, false, &inexactNodes{})
 }
 
 func ReadInView(view *crdt.ApplyView, frag *crdt.YXmlFragment) (*Node, error) {
@@ -37,7 +30,7 @@ func ReadInView(view *crdt.ApplyView, frag *crdt.YXmlFragment) (*Node, error) {
 }
 
 func ReadOwnedInView(view *crdt.ApplyView, frag *crdt.YXmlFragment) (*Node, error) {
-	return readDocumentTree(frag, viewTextReader(view), true)
+	return readDocumentTree(frag, viewTextReader(view), true, &inexactNodes{})
 }
 
 func viewTextReader(view *crdt.ApplyView) textReader {
@@ -46,8 +39,24 @@ func viewTextReader(view *crdt.ApplyView) textReader {
 	}
 }
 
+type inexactNodes struct {
+	comparesAttrs bool
+
+	found int
+	nodes map[*Node]bool
+}
+
 func ReadUnshared(frag *crdt.YXmlFragment) (ValidDocument, error) {
-	return readValidatedDocument(frag, readUnsharedText, true)
+	inexact := &inexactNodes{comparesAttrs: true}
+	readText := func(text *crdt.YXmlText, copyAttrs bool) ([]*Node, error) {
+		return readUnsharedText(text, copyAttrs, inexact)
+	}
+	valid, err := readValidatedDocument(frag, readText, true, inexact)
+	if err != nil {
+		return ValidDocument{}, err
+	}
+	valid.inexact = inexact
+	return valid, nil
 }
 
 func ReadInTransaction(txn *crdt.Transaction, frag *crdt.YXmlFragment) (*Node, error) {
@@ -72,20 +81,20 @@ func readTextInTransaction(text *crdt.YXmlText, copyAttrs bool) ([]*Node, error)
 }
 
 func readDocument(frag *crdt.YXmlFragment, readText textReader, copyAttrs bool) (*Node, error) {
-	doc, err := readValidatedDocument(frag, readText, copyAttrs)
+	doc, err := readValidatedDocument(frag, readText, copyAttrs, &inexactNodes{})
 	return doc.Node(), err
 }
 
-func readValidatedDocument(frag *crdt.YXmlFragment, readText textReader, copyAttrs bool) (ValidDocument, error) {
-	doc, err := readDocumentTree(frag, readText, copyAttrs)
+func readValidatedDocument(frag *crdt.YXmlFragment, readText textReader, copyAttrs bool, inexact *inexactNodes) (ValidDocument, error) {
+	doc, err := readDocumentTree(frag, readText, copyAttrs, inexact)
 	if err != nil {
 		return ValidDocument{}, err
 	}
 	return ValidateReadDocument(doc)
 }
 
-func readDocumentTree(frag *crdt.YXmlFragment, readText textReader, copyAttrs bool) (*Node, error) {
-	children, err := readChildren(frag, readText, 1, copyAttrs)
+func readDocumentTree(frag *crdt.YXmlFragment, readText textReader, copyAttrs bool, inexact *inexactNodes) (*Node, error) {
+	children, err := readChildren(frag, readText, 1, copyAttrs, inexact)
 	if err != nil {
 		return nil, err
 	}
@@ -96,26 +105,33 @@ func ValidateReadDocument(doc *Node) (ValidDocument, error) {
 	if doc == nil || doc.Type != "doc" {
 		return ValidDocument{}, wantsDocument("ValidateReadDocument")
 	}
+	schema := active.Load()
 	if err := doc.Validate(); err != nil {
 		return ValidDocument{}, unknownBeside(doc, err)
 	}
-	return ValidDocument{doc: doc}, nil
+	return ValidDocument{doc: doc, schema: schema}, nil
 }
 
-func readChildren(frag *crdt.YXmlFragment, readText textReader, depth int, copyAttrs bool) ([]*Node, error) {
+func readChildren(frag *crdt.YXmlFragment, readText textReader, depth int, copyAttrs bool, inexact *inexactNodes) ([]*Node, error) {
 	var out []*Node
 	for _, child := range frag.Children() {
 		switch c := child.(type) {
 		case *crdt.YXmlElement:
-			n, err := readElement(c, readText, depth, copyAttrs)
+			n, err := readElement(c, readText, depth, copyAttrs, inexact)
 			if err != nil {
 				return nil, err
+			}
+			if n.Type == "text" {
+				inexact.found++
 			}
 			out = append(out, n)
 		case *crdt.YXmlText:
 			nodes, err := readText(c, copyAttrs)
 			if err != nil {
 				return nil, err
+			}
+			if len(nodes) == 0 || len(out) > 0 && out[len(out)-1].Type == "text" {
+				inexact.found++
 			}
 			out = append(out, nodes...)
 		default:
@@ -125,19 +141,30 @@ func readChildren(frag *crdt.YXmlFragment, readText textReader, depth int, copyA
 	return out, nil
 }
 
-func readElement(e *crdt.YXmlElement, readText textReader, depth int, copyAttrs bool) (*Node, error) {
+func readElement(e *crdt.YXmlElement, readText textReader, depth int, copyAttrs bool, inexact *inexactNodes) (*Node, error) {
 	if err := treeDepthError(depth); err != nil {
 		return nil, err
 	}
 	n := &Node{Type: e.NodeName, Attrs: decodeNodeAttrs(e.NodeName, e.GetAttributeValues(), true, copyAttrs)}
-	if typ, typed := typedBlock(e.NodeName); typed {
-		n.Attrs.Block = withWrittenDefaults(typ, n.Attrs.Block)
+	foundBefore := inexact.found
+	served := active.Load()
+	if typ, typed := served.types[e.NodeName]; typed {
+		n.Attrs.Block = served.withWrittenDefaults(typ, n.Attrs.Block)
+		if inexact.comparesAttrs && !equalYElementAttrs(e.GetAttributeValues(), n) {
+			inexact.found++
+		}
 	}
-	children, err := readChildren(&e.YXmlFragment, readText, depth+1, copyAttrs)
+	children, err := readChildren(&e.YXmlFragment, readText, depth+1, copyAttrs, inexact)
 	if err != nil {
 		return nil, err
 	}
 	n.Children = children
+	if inexact.found > foundBefore {
+		if inexact.nodes == nil {
+			inexact.nodes = make(map[*Node]bool)
+		}
+		inexact.nodes[n] = true
+	}
 	return n, nil
 }
 
@@ -174,7 +201,7 @@ func deltaTextNode(insert any, attributes crdt.Attributes, copyAttrs bool) (*Nod
 	return n, nil
 }
 
-func readUnsharedText(text *crdt.YXmlText, copyAttrs bool) ([]*Node, error) {
+func readUnsharedText(text *crdt.YXmlText, copyAttrs bool, inexact *inexactNodes) ([]*Node, error) {
 	var out []*Node
 	current := make(crdt.Attributes)
 	var run strings.Builder
@@ -221,6 +248,7 @@ func readUnsharedText(text *crdt.YXmlText, copyAttrs bool) ([]*Node, error) {
 				return nil, err
 			}
 			out = append(out, n)
+			inexact.found++
 		case *crdt.ContentFormat:
 			if content.Val == nil {
 				delete(current, content.Key)
@@ -228,6 +256,8 @@ func readUnsharedText(text *crdt.YXmlText, copyAttrs bool) ([]*Node, error) {
 				current[content.Key] = content.Val
 			}
 			attrsDirty = true
+		default:
+			inexact.found++
 		}
 	}
 	if err := flush(); err != nil {

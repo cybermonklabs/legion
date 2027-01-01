@@ -10,6 +10,7 @@ import { armHeldClick, heldPress } from "../../components/held-press";
 import { MultiSelect } from "../../components/MultiSelect";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { useFootInset } from "../../hooks/useFootInset";
+import { overPageBoxLimit } from "../../theme/classes";
 import {
   borderDefault,
   card,
@@ -37,11 +38,11 @@ const COMPACT_RECIPIENTS_SHOWN = 1;
 export function BroadcastComposer({
   agents,
   body,
+  children: issuePicker,
   chosenOpen: pageChosenOpen,
   delivery,
   fieldRef,
   held = false,
-  issuePicker,
   mode,
   onBody,
   onDelivery,
@@ -52,11 +53,11 @@ export function BroadcastComposer({
 }: {
   agents: readonly Agent[];
   body: string;
+  children?: ReactNode;
   chosenOpen?: boolean;
   delivery: MessageDeliveryMode;
   fieldRef?: Ref<MentionFieldHandle | null>;
   held?: boolean;
-  issuePicker?: ReactNode;
   mode:
     | {
         kind: "broadcast";
@@ -173,7 +174,7 @@ export function BroadcastComposer({
   return (
     <section
       aria-label={isBroadcast ? "Broadcast" : "Issue comment"}
-      className={`max-h-[50vh] overflow-y-auto rounded-xl border p-3 narrow-or-short:sticky narrow-or-short:bottom-0 narrow-or-short:z-10 narrow-or-short:mt-3 narrow-or-short:grid narrow-or-short:grid-cols-[auto_minmax(0,1fr)_auto] narrow-or-short:items-center narrow-or-short:gap-2 short:grid-cols-[auto_minmax(0,1fr)_auto_auto] ${card} ${borderDefault}`}
+      className={`max-h-[50vh] overflow-y-auto rounded-lg border p-3 narrow-or-short:sticky narrow-or-short:bottom-0 narrow-or-short:z-(--layer-page-bar) narrow-or-short:mt-3 narrow-or-short:grid narrow-or-short:grid-cols-[auto_minmax(0,1fr)_auto] narrow-or-short:items-center narrow-or-short:gap-2 short:grid-cols-[auto_minmax(0,1fr)_auto_auto] ${card} ${borderDefault}`}
       ref={sectionRef}
     >
       <h2
@@ -200,7 +201,12 @@ export function BroadcastComposer({
           return (
             <AgentName
               className="flex min-w-0 max-w-full items-center"
-              control={(name) => (
+              key={sessionID}
+              kind="control"
+              sessionId={sessionID}
+              storedTitle={agent?.title}
+            >
+              {(name) => (
                 <Chip
                   {...heldPress(held, () => onDeselect(sessionID))}
                   removable={{
@@ -216,11 +222,7 @@ export function BroadcastComposer({
                   {noteText}
                 </Chip>
               )}
-              key={sessionID}
-              kind="control"
-              sessionId={sessionID}
-              storedTitle={agent?.title}
-            />
+            </AgentName>
           );
         })}
       </CappedGroup>
@@ -252,7 +254,7 @@ export function BroadcastComposer({
       {}
       <MentionField
         body={body}
-        className="text-sm narrow-or-short:mt-0 narrow-or-short:max-h-32 narrow-or-short:min-h-16! narrow-or-short:field-sizing-content short:max-h-16"
+        className={`${overPageBoxLimit} narrow-or-short:mt-0 narrow-or-short:[--growing-limit:8rem] narrow-or-short:[--growing-start-lines:1] narrow-or-short:[--growing-start:4rem]! short:[--growing-limit:4rem]`}
         fieldRef={fieldRef}
         held={held}
         issueKey={isBroadcast ? undefined : mode.issueKey}
@@ -266,7 +268,7 @@ export function BroadcastComposer({
             ? "One message, sent to each selected agent"
             : "One comment, mentioning each selected agent"
         }
-        rows={3}
+        start="noteThreeByTouch"
         writing={dispatchWritingBox("broadcast", isBroadcast ? "broadcast" : "comment")}
       />
       {notice}

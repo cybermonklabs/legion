@@ -56,7 +56,7 @@ func TestARoomFailsAndRecoversWhenItsLogHoldsAnUnobservedCommit(t *testing.T) {
 	delivered := make(chan struct{})
 	rendering.deliver.Lock()
 	classify := rendering.classify
-	rendering.classify = func(logged crdt.LoggedUpdate, seq uint64, changed bool, asks map[string]struct{}) (bool, bool, bool) {
+	rendering.classify = func(logged crdt.LoggedUpdate, seq uint64, changed bool, asks readAsks) (bool, bool, bool) {
 		if !bytes.Contains(logged.Update, []byte(unobservedText)) || !marked.CompareAndSwap(false, true) {
 			return classify(logged, seq, changed, asks)
 		}
@@ -160,7 +160,7 @@ func TestAStrandedUpdateOfAnInstanceThatLoggedAnUnobservedCommitIsNotStored(t *t
 	failed := service.room(artifactID)
 	browser := &browserOrigin{}
 	logged := crdt.LoggedUpdate{Update: unobserved, Origin: browser, Unobserved: true}
-	if settles, changed, local := service.classifyDrained(artifactID, instance, logged, 1, true, nil); settles || changed || local {
+	if settles, changed, local := service.classifyDrained(artifactID, instance, logged, 1, true, readAsks{}); settles || changed || local {
 		t.Fatalf("the unobserved commit was classified settles=%t changed=%t local=%t, want no settlement, content change or edit of this process owed", settles, changed, local)
 	}
 	if failed.failure() == nil {
@@ -255,7 +255,7 @@ func TestAVersionWhoseReadFirstDrainsAnUnobservedCommitHoldsTheStoresText(t *tes
 	var draining, marked atomic.Bool
 	rendering.deliver.Lock()
 	classify := rendering.classify
-	rendering.classify = func(logged crdt.LoggedUpdate, seq uint64, changed bool, asks map[string]struct{}) (bool, bool, bool) {
+	rendering.classify = func(logged crdt.LoggedUpdate, seq uint64, changed bool, asks readAsks) (bool, bool, bool) {
 		if draining.Load() && bytes.Contains(logged.Update, []byte(unobservedText)) && marked.CompareAndSwap(false, true) {
 			logged.Unobserved = true
 		}

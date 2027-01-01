@@ -1541,6 +1541,51 @@ test("rows named as leaving that grow before they go move the rows after them, w
   }
 });
 
+test("a row named as leaving grows above its focused control without scrolling its box", () => {
+  const sizes = installResizeObserver();
+  heights = { r3: 400 };
+  let leaving = true;
+  const going = (id: string) => leaving && id === "r3";
+  const view = render(<List leaving={going} rows={ids(40)} scroller={scrollerRef} />);
+  try {
+    const scroller = scrollerRef.current;
+    if (scroller === null) throw new Error("scroller missing");
+    Object.defineProperty(scroller, "clientHeight", { configurable: true, value: VIEWPORT_HEIGHT });
+    Object.defineProperty(scroller, "scrollHeight", {
+      configurable: true,
+      get: () => listTop + listHeight(),
+    });
+    scroller.scrollTop = 100;
+    const control = controlOf("r3");
+    control.focus();
+    expect(viewportTop("r3")).toBe(100);
+    expect(controlTop("r3")).toBe(480);
+
+    heights = { r3: 422 };
+    sizes.resize();
+    expect(scroller.scrollTop).toBe(100);
+    expect(viewportTop("r3")).toBe(100);
+    expect(controlTop("r3")).toBe(502);
+    expect(control).toHaveFocus();
+
+    heights = { r2: 100, r3: 422 };
+    sizes.resize();
+    expect(scroller.scrollTop).toBe(150);
+    expect(viewportTop("r3")).toBe(100);
+    expect(controlTop("r3")).toBe(502);
+
+    leaving = false;
+    view.rerender(<List leaving={going} rows={ids(40)} scroller={scrollerRef} />);
+    sizes.resize();
+    expect(scroller.scrollTop).toBe(150);
+    expect(viewportTop("r3")).toBe(100);
+    expect(controlTop("r3")).toBe(502);
+  } finally {
+    view.unmount();
+    sizes.restore();
+  }
+});
+
 function AnchorsAnyway({ by }: { by: number }): null {
   useLayoutEffect(() => {
     setScrollY(window.scrollY + by);
@@ -2237,6 +2282,7 @@ function NarrowedByControlRow(): ReactNode {
     <>
       <ControlRow
         chips={narrowed ? [{ label: "Type: question", remove: () => setNarrowed(false) }] : []}
+        search={{ label: "Search", onChange: () => undefined, value: "" }}
         trigger={{
           children: () => null,
           count: narrowed ? 1 : 0,

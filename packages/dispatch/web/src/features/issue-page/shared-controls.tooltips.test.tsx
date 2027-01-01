@@ -8,7 +8,14 @@ import { graphNode } from "../../__tests__/graph-fixture";
 import { artifact as specDocument } from "../../__tests__/proof-document";
 import { statesOf } from "../../__tests__/registry-states";
 import { ApiError, api } from "../../api/client";
-import type { Actor, Artifact, ArtifactReview, Ask, Priorities, Subscriber } from "../../api/types";
+import type {
+  Actor,
+  Artifact,
+  ArtifactReview,
+  Ask,
+  PrioritiesV2,
+  Subscriber,
+} from "../../api/types";
 import { Chip } from "../../components/Chip";
 import { CopyButton } from "../../components/CopyButton";
 import { Timestamp } from "../../components/list/age";
@@ -268,6 +275,7 @@ function answerDefaults(stalledSeen?: number): void {
     }
     throw new Error(`no GitHub answer for ${path}`);
   });
+  stubs.getProjectLabels.mockResolvedValue({ labels: [] });
   const stalled = listed(STALLED_SESSION, "Reviewer", "unresponsive");
   const registry = [
     listed(LIVE_SESSION, "Implementer"),
@@ -588,7 +596,7 @@ const MOUNTS: readonly Mount[] = [
     outside: documentEditor,
     settle: async (view) => {
       await within(view.container).findByRole("button", {
-        name: "Rebuild from the latest version",
+        name: "Rebuild this document",
       });
     },
   },
@@ -632,7 +640,9 @@ const MOUNTS: readonly Mount[] = [
     name: "AskHandOnPicker, the assignee first and the person asked now ticked",
     node: () => {
       stubs.listUsers.mockResolvedValue([{ login: ASKED_OF }, { login: ASSIGNEE }]);
-      return <HandOnPickerOpen assignee={ASSIGNEE} waitingOn={ASKED_OF} />;
+      return (
+        <HandOnPickerOpen ask={openAsk({ waiting_on_person: ASKED_OF })} assignee={ASSIGNEE} />
+      );
     },
   },
   {
@@ -727,11 +737,9 @@ const MOUNTS: readonly Mount[] = [
         <AgentName actor={{ id: LIVE_SESSION, kind: "session" }} />
         <AgentName actor={{ id: STALLED_SESSION, kind: "session" }} inline />
         <AgentName sessionId={GONE_SESSION} storedTitle="Old planner" />
-        <AgentName
-          actor={{ id: LIVE_SESSION, kind: "session" }}
-          control={(name) => <button type="button">{name}</button>}
-          kind="control"
-        />
+        <AgentName actor={{ id: LIVE_SESSION, kind: "session" }} kind="control">
+          {(name) => <button type="button">{name}</button>}
+        </AgentName>
         <AgentName actor={{ id: "alice", kind: "user" }} />
         <AgentUnresponsiveNote lastSeen={Date.now() - 10 * 60_000} state="unresponsive" />
       </>
@@ -1087,11 +1095,9 @@ const agentsAtHeartbeat: Mount = {
       <AgentName actor={{ id: STALLED_SESSION, kind: "session" }} inline />
       <AgentName sessionId={GONE_SESSION} storedTitle="Old planner" />
       <AgentName sessionId={GONE_SESSION} storedTitle={undefined} />
-      <AgentName
-        actor={{ id: LIVE_SESSION, kind: "session" }}
-        control={(name) => <button type="button">{name}</button>}
-        kind="control"
-      />
+      <AgentName actor={{ id: LIVE_SESSION, kind: "session" }} kind="control">
+        {(name) => <button type="button">{name}</button>}
+      </AgentName>
       <AgentUnresponsiveNote lastSeen={Date.parse(HEARD_AT)} state="unresponsive" />
     </>
   ),
@@ -1198,7 +1204,7 @@ const priorityLineAtCap: Mount = {
 const priorityLineLoading: Mount = {
   name: "IssuePriorityLine, adding while its priorities are still read",
   node: () => {
-    stubs.listPriorities.mockReturnValue(new Promise<Priorities>(() => undefined));
+    stubs.listPriorities.mockReturnValue(new Promise<PrioritiesV2>(() => undefined));
     return (
       <IssuePriorityLine
         disabled={false}
@@ -2076,11 +2082,20 @@ test("inside NoTooltips a session nothing names reads as An agent, never by its 
     ["inline, id", () => <AgentName inline sessionId={nameless} storedTitle={undefined} />],
     ["static, actor", () => <AgentName actor={actor} kind="static" />],
     ["static, id", () => <AgentName kind="static" sessionId={nameless} storedTitle={undefined} />],
-    ["control, actor", () => <AgentName actor={actor} control={control} kind="control" />],
+    [
+      "control, actor",
+      () => (
+        <AgentName actor={actor} kind="control">
+          {control}
+        </AgentName>
+      ),
+    ],
     [
       "control, id",
       () => (
-        <AgentName control={control} kind="control" sessionId={nameless} storedTitle={undefined} />
+        <AgentName kind="control" sessionId={nameless} storedTitle={undefined}>
+          {control}
+        </AgentName>
       ),
     ],
   ];

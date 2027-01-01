@@ -39,8 +39,8 @@ func releasedNumberedImplementerRig(t *testing.T) (*rig, string) {
 	if _, err := r.st.RegisterConversation(r.ctx, conv); err != nil {
 		t.Fatal(err)
 	}
-	r.ask = map[string]any{"ask": map[string]any{"id": askID, "issue_key": "LEGION-9",
-		"author": map[string]any{"kind": "session", "id": numberedImplementerSession}}, "replies": []any{}}
+	r.ask = map[string]any{"id": askID, "issue_key": "LEGION-9",
+		"author": map[string]any{"kind": "session", "id": numberedImplementerSession}, "thread": map[string]any{"replies": []any{}}}
 	r.rec.onWake = func() string { return describe(r.dispatch.posts()) }
 	r.gate.set(r.gate.released, numberedImplementerSession, true)
 	return r, path
@@ -548,8 +548,8 @@ func TestIdleReleasedFollowerIsToldAFollowedAsksAnswerAndReplyAsOnAnAskItFollows
 		map[string]any{"id": "c-41", "issue_key": "LEGION-9", "body": "Why A?", "ask_id": followed}))
 
 	r, _ := releasedRig(t)
-	r.ask = map[string]any{"ask": map[string]any{"id": followed, "issue_key": "LEGION-9", "author": map[string]any{"kind": "session", "id": "ses_reviewer"}},
-		"replies": []any{}}
+	r.ask = map[string]any{"id": followed, "issue_key": "LEGION-9", "author": map[string]any{"kind": "session", "id": "ses_reviewer"},
+		"thread": map[string]any{"replies": []any{}}}
 	r.receive(answer)
 	r.receive(reply)
 	r.drain()

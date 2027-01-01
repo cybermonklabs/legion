@@ -12,7 +12,7 @@ metadata:
 ## 1. Find the existing record
 
 1. **Search first.**
-   Run `dispatch search` and read relevant matches, their parent issues, current status and recent events.
+   Run `dispatch search --query '<issue key, or words for the subject>'` and read relevant matches, their parent issues, current status and recent events.
    Open an issue with `dispatch read --issue KEY`.
    If Dispatch cannot complete your search, treat the result as unknown.
    Continue without a result. Do not retry or reword the failed search before continuing.
@@ -52,7 +52,8 @@ For comments to your role, match `mentions[].target` to `role:<name>`.
    To edit the plan, run `dispatch doc-edit` with `--artifact plan-md`.
    For architectural work, use `--components-json` on `dispatch issue` or `dispatch issue-update` to attach the affected components.
    Attach the root issue to its components before splitting the work.
-   Write `depends_on` on one line, each edge with its kind, as in `{api: build, bus: runtime}` or `{}`.
+   Under `depends_on:`, write each edge on a line of its own with its kind, as in `  api: build`, sorted by target.
+   With no edge, write `depends_on: {}`.
    An edge is `build` where the note's code imports or may import the target's code.
    An edge is `runtime` where the component reaches the target only as it runs: events, HTTP calls, a deploy, a wire contract.
    An edge of both kinds is `build`.

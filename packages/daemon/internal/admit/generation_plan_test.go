@@ -214,7 +214,7 @@ func readmitPathsRoot(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 	t.Helper()
 	confirmNeverMerged(t, pool, pathsRoot)
 	apply(t, pool, admission, "root-todo", intake.DispatchIssue{Key: pathsRoot, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
-		Status: "todo", Title: "root", Rank: "A", HandedOver: handed}, admission.engine)
+		Status: "todo", StatusChanged: true, Title: "root", Rank: "A", HandedOver: handed}, admission.engine)
 	if got := issue(t, pool, pathsRoot); got.Generation != 2 || got.Phase != phase.Admitted || got.LingerUntil != nil {
 		t.Fatalf("re-admitted %s = %#v, want generation 2 at admitted with no linger: the fixture must re-admit the root", pathsRoot, got)
 	}
@@ -241,8 +241,7 @@ func orphanOfLingeringTree(t *testing.T, pool *pgxpool.Pool, shape func(*record.
 			}
 		}
 	})
-	return intake.DispatchIssue{Key: pathsChild, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo", Title: pathsChild,
-		Parent: pathsRoot, Rank: "B", HandedOver: true, DaemonActor: true}
+	return handOverEvent(pathsChild, pathsRoot, 2)
 }
 
 func assertCarriedOrphan(t *testing.T, pool *pgxpool.Pool, want phase.Phase, hold *record.Hold) {

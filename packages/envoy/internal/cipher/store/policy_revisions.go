@@ -126,6 +126,9 @@ func (s *Store) CommitPolicyRevision(ctx context.Context, candidate policyrev.Ca
 					return err
 				}
 			}
+			if err := writeOneLiveTokenTags(ctx, tx, candidate.OneLiveTokenTags, head.Revision); err != nil {
+				return err
+			}
 			if _, err := tx.Exec(ctx, `update policy_head set revision=$1 where singleton`, head.Revision); err != nil {
 				return err
 			}
@@ -268,6 +271,24 @@ func activationWaiting(ctx context.Context, q PolicyQueryer, candidate policyrev
 				and r.seen_at + r.live_for >= clock_timestamp())`,
 		candidate.ProfileGeneration, candidate.ProfileFileDigest, candidate.ConfigurationDigest, candidate.SnapshotDigest).Scan(&waiting)
 	return waiting, err
+}
+
+// writeOneLiveTokenTags records revision against each stored secret whose one-live-token tag
+// differs from the one recorded, a secret that has never carried the tag recording nothing
+// (the table's migration states the rows). tags holds the secrets revision lists, so one it does
+// not list keeps its row. The caller holds the policy head for update.
+func writeOneLiveTokenTags(ctx context.Context, tx pgx.Tx, tags map[string]*string, revision int64) error {
+	secrets := slices.Sorted(maps.Keys(tags))
+	values := make([]*string, len(secrets))
+	for i, secret := range secrets {
+		values[i] = tags[secret]
+	}
+	_, err := tx.Exec(ctx, `insert into one_live_token_tags (secret, tag, revision)
+		select v.secret, v.tag, $3 from unnest($1::text[], $2::text[]) as v(secret, tag)
+		where v.tag is not null or exists (select from one_live_token_tags t where t.secret = v.secret)
+		on conflict (secret) do update set tag = excluded.tag, revision = excluded.revision
+		where one_live_token_tags.tag is distinct from excluded.tag`, secrets, values, revision)
+	return err
 }
 
 type policyFieldChange struct {

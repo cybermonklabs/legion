@@ -57,7 +57,10 @@ func endStatements(ctx context.Context) {
 	}
 }
 
-func (requestTimer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
+func (requestTimer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if data.SQL == ClearArguments {
+		return startTimed(ctx, 0)
+	}
 	return startTimed(ctx, 1)
 }
 
@@ -68,7 +71,8 @@ func (requestTimer) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQ
 func (requestTimer) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
 	statements := 0
 	if data.Batch != nil {
-		statements = data.Batch.Len()
+		queued, _ := CallersStatements(data.Batch)
+		statements = len(queued)
 	}
 	return startTimed(ctx, statements)
 }

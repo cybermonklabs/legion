@@ -44,7 +44,7 @@ const minimumRecomputes = 50
 
 type driveOptions struct {
 	arm, url, tokenFile, database, project string
-	probeDir, bun, serverLog, pgLog, out   string
+	probeDir, bun, serverLog, out          string
 	facts                                  bool
 	rate                                   float64
 	duration, grace, waitTimeout           time.Duration
@@ -84,14 +84,13 @@ func drive(args []string) error {
 	flags.StringVar(&o.arm, "arm", "", "the arm's name, main or head (required)")
 	flags.StringVar(&o.url, "url", "", "the server's base URL (required)")
 	flags.StringVar(&o.tokenFile, "token-file", "", "a file holding the server's agent token (DISPATCH_AGENT_TOKEN) (required)")
-	flags.StringVar(&o.database, "database", "", "the server's database, as a superuser (required)")
+	flags.StringVar(&o.database, "database", "", "the server's database (required)")
 	flags.StringVar(&o.project, "project", legionbench.Project, "the project whose legion view is driven")
 	flags.StringVar(&o.probeDir, "probe-dir", "", "this head's packages/dispatch, which holds e2e/delivery-live-probe.ts (required)")
 	flags.StringVar(&o.bun, "bun", "bun", "the bun that runs the probe")
 	flags.StringVar(&o.serverLog, "server-log", "", "the server's stderr, which holds its recompute lines (required)")
-	flags.StringVar(&o.pgLog, "pg-log", "", "Postgres's jsonlog file, which the facts read is taken from (required with -facts)")
 	flags.StringVar(&o.out, "out", "", "the directory the arm's records go to (required)")
-	flags.BoolVar(&o.facts, "facts", false, "the server runs the Legion facts consumer: wait for its whole read, and judge the facts changes, the body and the facts read")
+	flags.BoolVar(&o.facts, "facts", false, "the server runs the Legion facts consumer: wait for its whole read, and judge the facts changes and the body")
 	flags.Float64Var(&o.rate, "rate", 0.26, "issue events a second")
 	flags.DurationVar(&o.duration, "duration", 10*time.Minute, "how long the events are appended for")
 	flags.DurationVar(&o.grace, "grace", 5*time.Second, "how long after the last event the probe keeps listening")
@@ -105,9 +104,6 @@ func drive(args []string) error {
 		if value == "" {
 			return fmt.Errorf("-%s is required", name)
 		}
-	}
-	if o.facts && o.pgLog == "" {
-		return errors.New("-facts needs -pg-log, the statement log the facts read is taken from")
 	}
 	if o.rate <= 0 || o.duration <= 0 {
 		return errors.New("-rate and -duration are above zero")
@@ -236,22 +232,6 @@ func drive(args []string) error {
 		r.fail("the board's body is %d bytes compressed, above the %d byte first-payload bound", sum.BodyGzipBytes, firstPayloadBound)
 	}
 
-	if o.facts {
-		reads, err := captureFactsReads(ctx, pool, o.pgLog, func() error {
-			_, err := readBoard(ctx, o, token)
-			return err
-		})
-		if err != nil {
-			r.fail("facts_read: %v", err)
-		} else {
-			encoded, _ := json.MarshalIndent(reads, "", "  ")
-			if err := os.WriteFile(filepath.Join(o.out, "facts-read.json"), encoded, 0o644); err != nil {
-				return err
-			}
-			r.result("facts_read captured open_params=%d open_sql_bytes=%d closed_params=%d closed_sql_bytes=%d",
-				len(reads.Open.Params), len(reads.Open.SQL), len(reads.Closed.Params), len(reads.Closed.SQL))
-		}
-	}
 	encoded, err := json.MarshalIndent(sum, "", "  ")
 	if err != nil {
 		return err

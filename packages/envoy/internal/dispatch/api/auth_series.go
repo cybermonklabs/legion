@@ -3,12 +3,10 @@ package api
 import (
 	"context"
 	"net/http"
-	"strings"
-	"sync"
-	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/auth"
-	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
@@ -16,146 +14,39 @@ const authSecondsMetric = "envoy_dispatch_auth_duration_seconds"
 
 var authSecondsBuckets = []float64{0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1}
 
-type authCredential string
-
-const (
-	authCookie        authCredential = "cookie"
-	authIAP           authCredential = "iap"
-	authHeader        authCredential = "header"
-	authPersonalToken authCredential = "personal_token"
-	authBrokerToken   authCredential = "broker_token"
-	authSharedToken   authCredential = "shared_token"
-	authServiceToken  authCredential = "service_token"
-	authNone          authCredential = "none"
-)
-
 func registerAuthSeconds(registry *metrics.Registry) *metrics.Histogram {
 	if registry == nil {
 		return nil
 	}
 	return registry.NewHistogram(authSecondsMetric,
-		"Time each request, and each socket upgrade, spent resolving its credential and in the limited-token and scope gates, summed over every place it did so and never counting its handler's work between them, by the credential it presented: cookie, iap, header, personal_token, broker_token, shared_token, service_token or none.",
+		"Time each request, and each socket upgrade, spent resolving its credential and deciding what its caller sees and what its credential covers. Work done side by side counts once, for the time it took together. Left out: the handler's other work, rules on who may make one change to a record, waits on GitHub including the database statements of both refresh and authority recheck (the snippet route's refresh and recheck waits in envoy_dispatch_github_snippet_wait_seconds), reads and writes inside an agent's run, an open socket's later checks, a stream's polls, and access conditions inside a statement that reads content, with the grants it resolves itself, as in GET /api/v1/inbox, GET /api/v1/asks/open, GET /api/v2/asks without source and POST /api/v2/me/push-subscriptions. Not always counted, once the credential is resolved: a gate's read of only whether its target exists, its decoding of the body, and its checks in memory. By the credential it presented: cookie, iap, header, personal_token, broker_token, shared_token, service_token or none.",
 		authSecondsBuckets)
 }
 
-type authTime struct {
-	seconds    *metrics.Histogram
-	mu         sync.Mutex
-	open       int
-	opened     time.Time
-	spent      time.Duration
-	credential authCredential
-	observed   bool
-}
-
-type authTimeKey struct{}
-
-func authTimeOf(ctx context.Context) *authTime {
-	timed, _ := ctx.Value(authTimeKey{}).(*authTime)
-	return timed
-}
-
-func (t *authTime) start() {
-	if t == nil {
-		return
-	}
-	t.mu.Lock()
-	if t.open == 0 {
-		t.opened = time.Now()
-	}
-	t.open++
-	t.mu.Unlock()
-}
-
-func (t *authTime) stop() {
-	if t == nil {
-		return
-	}
-	t.mu.Lock()
-	if t.open--; t.open == 0 {
-		t.spent += time.Since(t.opened)
-	}
-	t.mu.Unlock()
-}
-
-func (t *authTime) name(presented credentialKind, signIn identity.Identity, r *http.Request) {
-	if t == nil {
-		return
-	}
-	t.mu.Lock()
-	if t.credential == "" {
-		t.credential = authCredentialOf(presented, signIn, r)
-	}
-	t.mu.Unlock()
-}
-
-func (t *authTime) observe() {
-	if t == nil {
-		return
-	}
-	t.mu.Lock()
-	if t.observed || t.credential == "" {
-		t.mu.Unlock()
-		return
-	}
-	t.observed = true
-	spent, credential := t.spent, t.credential
-	t.mu.Unlock()
-	t.seconds.Observe(spent.Seconds(), [2]string{"credential", string(credential)})
-}
-
 func (s *server) timeAuth(next http.HandlerFunc) http.HandlerFunc {
-	if s.authSeconds == nil {
+	if s.AuthSeconds == nil {
 		return next
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
-		timed := &authTime{seconds: s.authSeconds}
-		defer timed.observe()
-		next(w, r.WithContext(context.WithValue(r.Context(), authTimeKey{}, timed)))
+		if _, carried := r.Context().Value(core.AuthTimeKey{}).(*core.AuthTime); carried {
+			next(w, r)
+			return
+		}
+		timed := &core.AuthTime{Seconds: s.AuthSeconds}
+		defer timed.Observe()
+		ctx := access.WithSpan(context.WithValue(r.Context(), core.AuthTimeKey{}, timed),
+			func(ctx context.Context) func() { return core.AuthTimeOf(ctx).Span() })
+		ctx, end := context.WithCancel(ctx)
+		defer end()
+		next(w, r.WithContext(ctx))
+		end()
+		timed.Join()
 	}
 }
 
-func authCredentialOf(presented credentialKind, signIn identity.Identity, r *http.Request) authCredential {
-	switch presented {
-	case credentialSignIn:
-		return signInCredential(signIn, r)
-	case credentialBrokerToken:
-		return authBrokerToken
-	case credentialNoBearer:
-		return authNone
-	case credentialSharedToken:
-		return authSharedToken
-	case credentialServiceToken:
-		return authServiceToken
-	case credentialPersonalToken:
-		return authPersonalToken
-	}
-	return ""
-}
-
-func signInCredential(signIn identity.Identity, r *http.Request) authCredential {
-	switch signIn.(type) {
-	case nil, identity.NoBrowserIdentity:
-		return authNone
-	case identity.IAPIdentity:
-		return presentedAs(identity.HasIAPAssertion(r), authIAP)
-	case identity.HeaderIdentity:
-		return presentedAs(strings.TrimSpace(r.Header.Get(identity.UserHeader)) != "", authHeader)
-	}
-	return presentedAs(auth.HasSessionCookie(r), authCookie)
-}
-
-func presentedAs(presented bool, credential authCredential) authCredential {
-	if !presented {
-		return authNone
-	}
-	return credential
-}
-
-func TimeSignIn(signIn identity.Identity, r *http.Request) (string, error) {
-	timed := authTimeOf(r.Context())
-	timed.start()
-	defer timed.stop()
-	timed.name(credentialSignIn, signIn, r)
-	return signIn.Login(r)
+// NameCredential names the credential r presents to a server of deps on r's timer, with the time it
+// took to read its kind, so that a refusal of its kind, before anything resolves it, is observed.
+func NameCredential(deps *core.Deps, r *http.Request) {
+	presented, _ := core.PresentedCredential(deps, r)
+	core.AuthTimeOf(r.Context()).Name(presented, deps.Identity, r)
 }

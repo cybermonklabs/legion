@@ -16,10 +16,17 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
+// SearchNameWords is the one normalization of the name field: the words of text in lower case,
+// with each `-`, `_`, `.` and `/` read as a space, each run of white space read as one space, and
+// no space at either end. Every stored name goes through it (SearchNameOfIssue,
+// SearchNameOfDocument), and so must a query's typed name, so that `Infra_Controller` and
+// `infra-controller` are the one name `infra controller`. PostgreSQL's parser reads
+// "dispatch/legion" or "main.go" as one token, so a name left whole there would match none of its
+// words.
 func SearchNameWords(text string) string {
 	words := strings.FieldsFunc(strings.ToLower(text), func(r rune) bool {
 		switch r {
-		case '-', '_', '.':
+		case '-', '_', '.', '/':
 			return true
 		}
 		return unicode.IsSpace(r)
@@ -72,15 +79,53 @@ func documentNameExtension(name string) (stem, extension string) {
 	return name[:dot], strings.ToLower(candidate)
 }
 
+// SearchDocumentNameWords reads a search's words as SearchNameOfDocument stores a document's name,
+// for the ending that nearly every document has: each word, between white space and quotes and
+// without the punctuation at its end, loses an ending `.md` or `.markdown`. Every other ending
+// stays, so `go.mod` and `package.json` keep their meaning.
+func SearchDocumentNameWords(text string) string {
+	words := strings.FieldsFunc(text, func(r rune) bool { return r == '"' || unicode.IsSpace(r) })
+	for i, word := range words {
+		word = strings.TrimRightFunc(word, func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) })
+		for _, ending := range []string{".md", ".markdown"} {
+			cut := len(word) - len(ending)
+			if cut > 0 && strings.EqualFold(word[cut:], ending) && SearchNameWords(word[:cut]) != "" {
+				words[i] = word[:cut]
+			}
+		}
+	}
+	return SearchNameWords(strings.Join(words, " "))
+}
+
+func searchDocumentText(body string) string {
+	return "search_text(a.name) || ' ' || search_text(a.slug) || E'\\n' || " + body
+}
+
+// SearchDocumentHeadIn is the SQL expression that cuts the head, a document's name and slug, out of
+// the text that searchDocumentText wrote. text and nodeID are the expressions of the row's columns.
+// The `search` column holds the words of the body alone, so the words of the head are counted apart.
+// A name can hold line breaks, so the head ends at a line break behind the slug and not at the first
+// one. The answer is null where the text has none or more than one of those, since it then does not
+// tell where the head ends.
+//
+// Without the two `offset 0`, PostgreSQL writes the slug and the parts out at each place that names
+// them, and works them out again there.
+func SearchDocumentHeadIn(text, nodeID string) string {
+	return `(select case when cardinality(cut.parts) = 2 then cut.parts[1] || ' ' || cut.slug end
+	          from (select string_to_array(` + text + `, ' ' || named.slug || E'\n') as parts, named.slug
+	                  from (select search_text(split_part(` + nodeID + `, '/', -1)) as slug offset 0) named offset 0) cut)`
+}
+
 type searchItemSource struct {
 	// selected is the select list and the from clause, with no where.
-	// filter is the predicate every row of the kind meets, "" where the joins alone decide.
+	// filter is the predicate every row of the source meets, "" where the joins alone decide.
 	// key is the source's primary key, which the worker reads by, and keyType the type its values
 	// compare as: text for an issue's key, uuid for the others.
 	kind         string
 	selected     string
 	filter       string
 	key, keyType string
+	fileText     bool
 	// nameParts makes the name from the two parts the statement answers; nil is the empty name
 	// of a comment, an ask and a message.
 	nameParts func(first, second string) string
@@ -97,7 +142,7 @@ func newSearchItemSources(form versions.Form) []searchItemSource {
 		       i.key, i.title,
 		       search_text(i.key) || ' ' || search_text(i.title) || E'\n' ||
 		         search_document_text(coalesce(issue_embedding_spec(i.key), '')),
-		       coalesce(i.search, ''::tsvector)::text
+		       issue_search_vector(i.key, i.title, issue_embedding_spec(i.key))::text
 		  from issues i`,
 			key: "i.key", keyType: "text",
 			nameParts: SearchNameOfIssue,
@@ -107,8 +152,8 @@ func newSearchItemSources(form versions.Form) []searchItemSource {
 			selected: `
 		select a.id::text, a.project_key, a.issue_key, a.created_by::text, d.created_at, 'artifact', a.ref_key,
 		       a.name, a.slug,
-		       search_text(a.name) || ' ' || search_text(a.slug) || E'\n' || search_document_text(coalesce(` + form.TextOf("v") + `, '')),
-		       coalesce(d.search, ''::tsvector)::text
+		       ` + searchDocumentText("search_document_text(coalesce("+form.TextOf("v")+", ''))") + `,
+		       search_vector('', search_document_text(coalesce(` + form.TextOf("v") + `, '')))::text
 		  from artifacts a
 		  join projects p on p.key = a.project_key
 		  join document_search d on d.artifact_id = a.id
@@ -118,13 +163,32 @@ func newSearchItemSources(form versions.Form) []searchItemSource {
 			nameParts: SearchNameOfDocument,
 		},
 		{
+			kind: "document",
+			selected: `
+		select a.id::text, a.project_key, a.issue_key, a.created_by::text, v.created_at, 'artifact', a.ref_key,
+		       a.name, a.slug,
+		       ` + searchDocumentText("t.text") + `,
+		       search_vector('', t.text)::text
+		  from artifacts a
+		  join projects p on p.key = a.project_key
+		  join file_text f on f.artifact_id = a.id and f.state = 'text'
+		  join artifact_versions v on v.artifact_id = a.id and v.number = f.number
+		  -- A left join, since Postgres copies a cross join's expression into both columns that
+		  -- read it and so converts the text twice.
+		  left join lateral (select search_document_text(f.text) as text) t on true`,
+			filter: `a.kind = 'file'`,
+			key:    "a.id", keyType: "uuid",
+			fileText:  true,
+			nameParts: SearchNameOfDocument,
+		},
+		{
 			kind: "comment",
 			selected: `
 		select c.id::text, coalesce(i.project_key, a.project_key), c.issue_key, c.author::text,
 		       coalesce(c.edited_at, c.created_at), 'comment', c.id::text,
 		       '', '',
 		       search_text(c.body),
-		       coalesce(c.search, ''::tsvector)::text
+		       search_vector('', search_text(c.body))::text
 		  from comments c
 		  left join issues i on i.key = c.issue_key
 		  left join artifacts a on a.id = c.artifact_id`,
@@ -137,7 +201,7 @@ func newSearchItemSources(form versions.Form) []searchItemSource {
 		       coalesce(k.edited_at, k.created_at), 'ask', k.id::text,
 		       '', '',
 		       search_text(k.question || ' ' || ask_search_suffix(k.options, k.answer)),
-		       coalesce(k.search, ''::tsvector)::text
+		       search_vector('', search_text(k.question || ' ' || ask_search_suffix(k.options, k.answer)))::text
 		  from asks k
 		  left join issues i on i.key = k.issue_key
 		  left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)`,
@@ -150,7 +214,7 @@ func newSearchItemSources(form versions.Form) []searchItemSource {
 		       coalesce(m.edited_at, m.created_at), 'message', m.id::text,
 		       '', '',
 		       search_text(m.body),
-		       coalesce(m.search, ''::tsvector)::text
+		       search_vector('', search_text(m.body))::text
 		  from messages m
 		  join issues i on i.key = m.issue_key`,
 			key: "m.id", keyType: "uuid",
@@ -267,6 +331,10 @@ func upsertSearchItems(ctx context.Context, tx pgx.Tx, items []searchItem) (int6
 
 const lockSearchItemsQuery = `select pg_advisory_xact_lock(hashtext('dispatch-search-items'), 0)`
 
+// SearchItemKey is an item as search_items keys it and as a row of search_items_queue names it:
+// its kind and its id.
+type SearchItemKey struct{ Kind, ID string }
+
 func lockSearchItems(ctx context.Context, tx pgx.Tx) error {
 	if err := ExecLockWait(ctx, tx, lockSearchItemsQuery); err != nil {
 		return fmt.Errorf("take the search items lock: %w", err)
@@ -313,16 +381,16 @@ type bm25CountsFillBatchResult struct {
 
 // ErrBM25CountsFillGone is the BM25 counts fill's sentinel: the fill's progress row gone, or a
 // table or function a statement uses missing, on the three statements that pass through
-// progressRowGone, and the fill then stops for good (api's progressRowGone). They are the read of
+// ProgressRowGone, and the fill then stops for good (api's progressRowGone). They are the read of
 // done (BM25CountsFillDone), the reopen (ReopenStaleBM25CountsFill), which calls
 // search_items_bm25_fingerprint and search_items_bm25_config and reads search_items_bm25_terms,
 // and the read of the batch's cursor in search_items_bm25_terms_fill (fillBM25CountsBatch), all from
 // migration 20261218160046. The batch's scan and write also call search_items_bm25_min_bytes and
 // search_items_bm25_terms_of, and the fingerprint again, and their errors do not pass through it: a
 // missing search_items_bm25_min_bytes or search_items_bm25_terms_of, or a function dropped after
-// the reopen, fails the batch, which the fill logs and tries again after its retry, five minutes
-// (api's bm25CountsFillRetry). A fingerprint already missing at the reopen fails the reopen, which
-// stops the fill.
+// the reopen, fails the batch, which the fill logs and tries again at its next look, about a
+// minute later (api.RunSearchCounts). A fingerprint already missing at the reopen fails the reopen,
+// which stops the fill.
 var ErrBM25CountsFillGone = errors.New("the BM25 counts fill cannot read its progress row, or a table or function it uses is missing")
 
 const (
@@ -336,9 +404,19 @@ const (
 func (s *Store) BM25CountsFillDone(ctx context.Context) (bool, error) {
 	var done bool
 	if err := s.Pool.QueryRow(ctx, `select done from search_items_bm25_terms_fill`).Scan(&done); err != nil {
-		return false, fmt.Errorf("read BM25 count fill progress: %w", progressRowGone(ErrBM25CountsFillGone, err))
+		return false, fmt.Errorf("read BM25 count fill progress: %w", ProgressRowGone(ErrBM25CountsFillGone, err))
 	}
 	return done, nil
+}
+
+// KeywordListReady reads whether the one keyword list has what it reads: the finished fill of the
+// BM25 counts, and search_items_unwritten, which no boot makes again once its down file has run.
+func (s *Store) KeywordListReady(ctx context.Context) (bool, error) {
+	var ready bool
+	if err := s.Pool.QueryRow(ctx, `select done and to_regclass('public.search_items_unwritten') is not null from search_items_bm25_terms_fill`).Scan(&ready); err != nil {
+		return false, fmt.Errorf("read whether the one keyword list has its tables: %w", err)
+	}
+	return ready, nil
 }
 
 const reopenStaleBM25CountsFillQuery = `
@@ -352,9 +430,10 @@ const reopenStaleBM25CountsFillQuery = `
 
 // ReopenStaleBM25CountsFill reopens a finished fill when the stored counts were computed under
 // another fingerprint: a server major version, a pg_textsearch version, a collation version or a
-// text-search configuration that changed since they were written. The boot calls it before it
-// reads whether the fill is done (api.RunBM25CountsFill), so a fingerprint change repairs itself
-// on the next boot rather than waiting for an operator to reset the record. The ordinary fill
+// text-search configuration that changed since they were written. The boot of a process that runs the
+// BM25 counts fill calls it before it reads whether the fill is done (api.RunSearchCounts), so a
+// fingerprint change repairs itself on the next such boot rather than waiting for an operator to reset
+// the record. The ordinary fill
 // then rewrites each long row whose stamp differs (fillBM25CountsBatch); force stays as it was. A
 // fill still running is left as it is: rows before its cursor that a fingerprint change made stale
 // keep the old stamp until the first boot after the fill finishes, and the read scores them from
@@ -363,7 +442,7 @@ const reopenStaleBM25CountsFillQuery = `
 func (s *Store) ReopenStaleBM25CountsFill(ctx context.Context) (bool, error) {
 	tag, err := s.Pool.Exec(ctx, reopenStaleBM25CountsFillQuery)
 	if err != nil {
-		return false, fmt.Errorf("reopen the BM25 count fill for counts of another fingerprint: %w", progressRowGone(ErrBM25CountsFillGone, err))
+		return false, fmt.Errorf("reopen the BM25 count fill for counts of another fingerprint: %w", ProgressRowGone(ErrBM25CountsFillGone, err))
 	}
 	if tag.RowsAffected() == 0 {
 		return false, nil
@@ -375,9 +454,8 @@ func (s *Store) ReopenStaleBM25CountsFill(ctx context.Context) (bool, error) {
 // FillBM25CountsWhen writes the counts of every long search item that has none or whose stamp
 // differs from the current fingerprint (every long one when the record says force), and deletes
 // those of every item at or below the threshold, in keyset batches that share the worker's lock
-// and commit the cursor with their writes. It calls pause before each batch, which waits while the
-// serving process is busy; an error from pause ends the pass. A pass already finished costs one
-// read of the record and writes no line.
+// and commit the cursor with their writes. It calls pause before each batch; an error from pause
+// ends the pass. A pass already finished costs one read of the record and writes no line.
 func (s *Store) FillBM25CountsWhen(ctx context.Context, pause func(context.Context) error) (int64, error) {
 	done, err := s.BM25CountsFillDone(ctx)
 	if err != nil {
@@ -487,7 +565,7 @@ func (s *Store) fillBM25CountsBatch(ctx context.Context, limit int) (bm25CountsF
 	var kind, id string
 	var done, force bool
 	if err := tx.QueryRow(ctx, `select kind, id, done, force from search_items_bm25_terms_fill for update`).Scan(&kind, &id, &done, &force); err != nil {
-		return bm25CountsFillBatchResult{}, fmt.Errorf("read BM25 fill cursor: %w", progressRowGone(ErrBM25CountsFillGone, err))
+		return bm25CountsFillBatchResult{}, fmt.Errorf("read BM25 fill cursor: %w", ProgressRowGone(ErrBM25CountsFillGone, err))
 	}
 	if done {
 		return bm25CountsFillBatchResult{finished: true, held: s.clk().Now().Sub(locked)}, nil

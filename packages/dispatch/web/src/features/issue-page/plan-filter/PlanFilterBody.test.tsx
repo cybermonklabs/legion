@@ -387,7 +387,7 @@ function focusedRow(): string | null {
 }
 
 async function showSteps(view: RenderResult): Promise<void> {
-  await userEvent.click(view.getByRole("button", { name: PLAN_WORDS.steps }));
+  await userEvent.click(view.getByRole("button", { name: "Tasks" }));
 }
 
 const MINUTE = 60_000;
@@ -443,9 +443,7 @@ test("the plan opens on the chart: one bar per step, each after every step it ne
     expect(view.getByRole("button", { name: PLAN_WORDS.chart }).getAttribute("aria-pressed")).toBe(
       "true"
     );
-    expect(view.getByRole("button", { name: PLAN_WORDS.steps }).getAttribute("aria-pressed")).toBe(
-      "false"
-    );
+    expect(view.getByRole("button", { name: "Tasks" }).getAttribute("aria-pressed")).toBe("false");
     expect(rowIds(view.container)).toEqual([D("t1"), D("t3"), D("t2")]);
     // One planned bar per step, 30 minutes long, each starting where the step it needs ends:
     // the first, which needs nothing and has no Legion task, at now. Its row says its estimate.
@@ -867,11 +865,9 @@ test("the control switches to the ordered steps, which are the outline's own row
   try {
     await waitFor(() => expect(focusedRow()).toBe(D("t1")));
     await showSteps(view);
-    expect(document.activeElement).toBe(view.getByRole("button", { name: PLAN_WORDS.steps }));
+    expect(document.activeElement).toBe(view.getByRole("button", { name: "Tasks" }));
     expect(view.container.querySelectorAll("[data-plan-chart]")).toHaveLength(0);
-    expect(view.getByRole("button", { name: PLAN_WORDS.steps }).getAttribute("aria-pressed")).toBe(
-      "true"
-    );
+    expect(view.getByRole("button", { name: "Tasks" }).getAttribute("aria-pressed")).toBe("true");
     expect(rowIds(view.container)).toEqual([D("t1"), D("t3"), D("t2")]);
     const step = rowOf(view, "t3");
     expect(step.textContent).toContain("Task t1");
@@ -1123,7 +1119,7 @@ test("the body drawn again over the same tasks keeps Steps pressed and the focus
   const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
   const view = renderSlot(slotClient(), issueRead());
   try {
-    const steps = () => view.getByRole("button", { name: PLAN_WORDS.steps });
+    const steps = () => view.getByRole("button", { name: "Tasks" });
     const card = () => rowOf(view, "t2").querySelector("[data-node-card]")?.className;
     await showSteps(view);
     act(() => rowOf(view, "t2").focus());
@@ -1940,11 +1936,14 @@ test("a need the tree has not named draws no empty need and no '· needs' with n
 // slot, what it draws while each of its reads is out, refused or moved by a refresh (check
 // v-reads).
 
-// R4: the chart allows one tick for each 48 px of its axis column, and never more than 12: no tick
-// on a column too narrow for one label, one tick below 96 px and two from 96 px, four on the
-// column a 1024 px window draws beside the Contents pane, and 12 from 576 px up.
-test("`axisTicksFor` allows 0 ticks at 47 px, 1 at 95 px, 2 at 96 px, 4 at 228 px, 12 at 624 px and 12 at 700 px", () => {
-  expect([47, 95, 96, 228, 624, 700].map(axisTicksFor)).toEqual([0, 1, 2, 4, 12, 12]);
+// R4: the chart allows one tick for each 3 rem of its axis column, 48 px in a font of 16 px, and
+// never more than 12: no tick on a column too narrow for one label, one tick below 96 px and two
+// from 96 px, four on the column a 1024 px window draws beside the Contents pane, and 12 from
+// 576 px up.
+test("`axisTicksFor` allows 0 ticks at 47 px, 1 at 95 px, 2 at 96 px, 4 at 228 px, 12 at 624 px and 12 at 700 px, and one for each 96 px in a font of 32 px", () => {
+  const widths = [47, 95, 96, 228, 624, 700];
+  expect(widths.map((width) => axisTicksFor(width, 16))).toEqual([0, 1, 2, 4, 12, 12]);
+  expect(widths.map((width) => axisTicksFor(width, 32))).toEqual([0, 0, 1, 2, 6, 7]);
 });
 
 /** Draws `GanttChart` alone over `rows`, laid out at `now` with `due` and 12 ticks in the reader's
@@ -1966,13 +1965,12 @@ function renderChart(
       onEnterRow={() => {}}
       onFocusRow={() => {}}
       onLand={() => {}}
-      renderCycle={() => null}
-      renderFacts={() => null}
-      renderLabel={(row) => row.label}
       reveal={undefined}
       rowMarks={(key) => ({ "data-node-id": key, "data-node-row": "" })}
       timeZone={timeZone}
-    />
+    >
+      {(part) => (part.kind === "label" ? part.row.label : null)}
+    </GanttChart>
   );
 }
 

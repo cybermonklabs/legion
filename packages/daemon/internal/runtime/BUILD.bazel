@@ -1,9 +1,16 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
+exports_files(
+    ["codex.go"],
+    visibility = ["//packages/claude-envoy:__pkg__"],
+)
+
 go_library(
     name = "runtime",
     srcs = [
+        "agentorders.go",
         "backend.go",
+        "caller.go",
         "codex.go",
         "conn.go",
         "drift.go",

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -11,6 +12,8 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+	"github.com/sjawhar/envoy/eventline"
+	"github.com/sjawhar/envoy/eventline/eventlinetest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/kvwatch"
@@ -41,38 +44,6 @@ func endedLines(records []map[string]any, name string) int {
 		}
 	}
 	return count
-}
-
-func TestEndsWaitTakesAResultSentAsItsContextEnded(t *testing.T) {
-	t.Parallel()
-	ended, cancel := context.WithCancel(context.Background())
-	cancel()
-	for attempt := range 1000 {
-		before := make(chan error, 1)
-		before <- nil
-		if _, taken := kvwatch.TakeWithinAfter(ended, before, nil); !taken {
-			t.Fatalf("attempt %d: a result sent before the wait was not taken once its context had ended", attempt)
-		}
-		at := make(chan error, 1)
-		if _, taken := kvwatch.TakeWithinAfter(ended, at, func() { at <- nil }); !taken {
-			t.Fatalf("attempt %d: a result sent as the wait read its context as ended was not taken", attempt)
-		}
-	}
-	if _, taken := kvwatch.TakeWithinAfter(ended, make(chan error, 1), nil); taken {
-		t.Fatal("a wait whose context ended with no result said it had one")
-	}
-	closed := make(chan struct{})
-	close(closed)
-	if _, taken := kvwatch.TakeWithinAfter(ended, closed, nil); !taken {
-		t.Fatal("a wait for a channel closed before its context ended said the channel was open")
-	}
-	live, stop := context.WithCancel(context.Background())
-	defer stop()
-	sent := make(chan error, 1)
-	sent <- errors.New("the stop's own error")
-	if err, taken := kvwatch.TakeWithinAfter(live, sent, nil); !taken || err == nil || err.Error() != "the stop's own error" {
-		t.Fatalf("a wait under a live context read %v, %t; want the stop's own error", err, taken)
-	}
 }
 
 func testConsumers(t *testing.T, ctx context.Context, kv bus.KeyValue) []string {
@@ -219,6 +190,39 @@ func TestADeleteConsumerAnsweredErrDisconnectedDuringEndIsAWarning(t *testing.T)
 	}
 }
 
+// A watcher's stop deletes its consumer with a CONSUMER.DELETE (nats.go's Stop), so an answer of
+// that delete that carries a server's error code, such as that of a consumer the server removed
+// already, writes that answer's line where the stop returns it (subscription.stop).
+//
+//nolint:paralleltest // eventlinetest.Install replaces the process's Log.
+func TestAStopsDeleteAnsweredWithACodeWritesItsLine(t *testing.T) {
+	uri := testnats.URL(t)
+	_, kv := bucket(t, uri)
+	held := failingStopKV{heldWatchKV: holdWatch(kv), stopErr: natsgo.ErrConsumerNotFound}
+	logger, _ := jsonLogger(t)
+	lines := eventlinetest.Install(t, eventline.Listener, "replica-a", time.Hour)
+	w := kvwatch.New("test cache", held.handle(), newSeen(), kvwatch.WithLogger(logger))
+	w.Start()
+	armedWatch(t, held.heldWatchKV, "the watch to arm its watcher")
+	close(held.release)
+	eventually(t, "the first read to follow", w.Following)
+	w.End(context.Background())
+	if got, want := deleteLines(t, lines, "subscription.stop"), []float64{10014}; !slices.Equal(got, want) {
+		t.Fatalf("End's stop of the watcher wrote CONSUMER.DELETE lines with the codes %v, want %v", got, want)
+	}
+}
+
+func deleteLines(t *testing.T, lines *eventlinetest.Lines, caller string) []float64 {
+	t.Helper()
+	var codes []float64
+	for _, line := range lines.Entries(t) {
+		if line["event"] == "envoy.jetstream_api_error" && line["family"] == "CONSUMER.DELETE" && line["caller"] == caller {
+			codes = append(codes, line["code"].(float64))
+		}
+	}
+	return codes
+}
+
 func endsWaiting(ids []uint64) int {
 	traces := goroutinetest.Traces()
 	n := 0
@@ -300,7 +304,7 @@ func TestEndIsBoundedByItsContext(t *testing.T) {
 	defer close(held.release)
 	logger, records := jsonLogger(t)
 	w := kvwatch.New("test cache", bus.NewKeyValue(kv.Legacy(), held, kv.Streams()), newSeen(),
-		kvwatch.WithLogger(logger), kvwatch.WithAfterFunc((&pending{}).afterFunc()), kvwatch.WithStreamProbeInterval(0))
+		kvwatch.WithLogger(logger), kvwatch.WithAfterFunc((&pending{}).afterFunc()), kvwatchtest.WithoutStreamProbe())
 	t.Cleanup(w.Stop)
 	w.Start()
 	if err := w.WaitReady(testwait.Context(t)); err != nil {

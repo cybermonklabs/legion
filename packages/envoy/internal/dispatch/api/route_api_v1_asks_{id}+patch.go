@@ -5,14 +5,17 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-var routePatchV1AsksId = declareRoute(routeDecl{
+var routePatchV1AsksId = core.DeclareRoute(core.RouteDecl{
 	Method:  http.MethodPatch,
 	Pattern: "/api/v1/asks/{id}",
-	Caller:  callerRule{Kind: callerSignedIn},
-	Sight:   sightPath,
+	Caller:  core.CallerRule{Kind: core.CallerSignedInForAPI},
+	Sight:   core.SightPathForAPI,
 	Description: "Reword an open ask (its author, or a credential holding the person scope); a block ask's `:::ask` block is rewritten with it. A block ask whose block is in a retired document, which takes no new text, is 409 DOCUMENT_RETIRED and writes nothing; in an issue's decisions document once it is retired it is 409 DECISIONS_ARE_NODES instead: a decision is a `decision` block in the spec." +
 		" Edit question, options, multiple or urgency on an open ask. A credential with the person scope can " +
 		"edit another author’s open question, but not an approval ask. Dispatch records the person and any " +
@@ -34,15 +37,13 @@ var routePatchV1AsksId = declareRoute(routeDecl{
 		". It counts each line feed " + countAsFrequency(pmdoc.PlainTextLineFeedWeight()) + ". Text above the weighted " +
 		"element limit returns 413 CAP_EXCEEDED. A block edit returns 413 CAP_EXCEEDED if it makes the stored " +
 		fmt.Sprintf("Markdown larger than before and larger than %d MiB, or heavier than before and heavier than %s ",
-			pmdoc.MaxDocumentBytes>>20, routeDescriptionNumbers.Sprintf("%d", pmdoc.MaxDocumentElements)) +
+			pmdoc.MaxDocumentBytes>>20, core.RouteDescriptionNumbers.Sprintf("%d", pmdoc.MaxDocumentElements)) +
 		"weighted elements. The ask text stays unchanged.",
-	Handler:       (*server).editAsk,
-	Successor:     successorIs(http.MethodPatch, "/asks/{id}"),
-	WriteClass:    scopeProject,
+	Handler:       askRoute((*askroutes.Routes).Edit),
+	Successor:     core.SuccessorIs(http.MethodPatch, "/asks/{id}"),
+	WriteClass:    core.ScopeProjectForAPI,
 	WritesContent: true,
-	ID:            &idRoute{Kind: "ask", NotFound: apicode.NotFound},
-	HidesRow:      missingRowV1,
-	Shape:         routeShape{Status: http.StatusOK, Response: shapedAsk{}, Request: editAskInput{}},
-
-	DecisionBlockExempt: askEditExemption,
+	ID:            &core.IdRoute{Kind: "ask", NotFound: apicode.NotFound},
+	HidesRow:      core.MissingRowV1,
+	Shape:         core.RouteShape{Status: http.StatusOK, Response: displaymodel.ShapedAsk{}, Request: askroutes.EditAskInput{}},
 })

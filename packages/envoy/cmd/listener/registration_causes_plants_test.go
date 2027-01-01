@@ -54,14 +54,15 @@ var causeRows = map[registrationCause]causeRow{
 	causeFormerHolderUnnarrowed:    {"FormerHolderUnnarrowed", plantFormerHolderUnnarrowed},
 	causeLeftOutTopic:              {"LeftOutTopic", plantLeftOutTopic},
 	causeInterestRowHeld:           {"InterestRowHeld", plantInterestRowHeld},
+	causeTrustEnded:                {"TrustEnded", plantTrustEnded},
+	causeRemovalUnanswered:         {"RemovalUnanswered", plantRemovalUnanswered},
 }
 
 const (
-	causeRelayPausedNoConsumer = "session relay paused: the session has no consumer; its next registration creates one"
-	causeFilterUnjudged        = "session consumer filter written and left unjudged"
-	causeFormerUnnarrowed      = "listener role takeover left the former holder's consumer filter unnarrowed"
-	causeRecordStands          = "listener known-session record not written; the record that stands names this registration's principal"
-	causeRepairReadFailed      = "listener could not read the record of a session whose consumer it is repairing"
+	causeFilterUnjudged   = "session consumer filter written and left unjudged"
+	causeFormerUnnarrowed = "listener role takeover left the former holder's consumer filter unnarrowed"
+	causeRecordStands     = "listener known-session record not written; the record that stands names this registration's principal"
+	causeRepairReadFailed = "listener could not read the record of a session whose consumer it is repairing"
 )
 
 const causeControllerRole = "legion-causes-controller"
@@ -228,14 +229,10 @@ func plantNothingKept(t *testing.T) {
 		causeWant{path: causeFull, status: http.StatusConflict, reason: string(refusedNotRequested)})
 	c.fullThenUnchanged(t, s, "a refused registration, which kept nothing")
 
-	from := c.wire.syncRig(t, c.a.sessionConsumerRig)
-	next := newCauseRig(t, c.url, false, causeRigConfig{})
-	c.a.relays.setOwned(false)
-	c.wire.syncRig(t, c.a.sessionConsumerRig)
-	next.relays.setOwned(true)
-	c.wire.awaitPull(t, s.consumer, from)
-	c.a = next
-	c.fullThenUnchanged(t, s, "a restart of the listener")
+	c.handOver(t, s, newCauseRig(t, c.url, false, causeRigConfig{}))
+	c.register(t, s, "the first registration after a restart of the listener, which finds the consumer there", wantFullPath)
+	c.fullThenUnchanged(t, s, "the first registration after a restart of the listener")
+	c.register(t, s, "the second heartbeat on the unchanged path after a restart of the listener", wantUnchangedPath)
 }
 
 func plantEntryWrittenByAnother(t *testing.T) {
@@ -244,7 +241,7 @@ func plantEntryWrittenByAnother(t *testing.T) {
 	c.keep(t, s)
 	ctx := testwait.Context(t)
 
-	if err := c.a.harness.sessions.RenewWithin(ctx, s.id, func(session.SessionEntry) bool { return true }, nil); err != nil {
+	if _, err := c.a.harness.sessions.RenewWithin(ctx, s.id, func(session.SessionEntry) bool { return true }, nil); err != nil {
 		t.Fatalf("renew the entry of %s: %v", s.id, err)
 	}
 	c.fullThenUnchanged(t, s, "an edge renewal of the entry on this listener")
@@ -273,6 +270,24 @@ func plantInterestRowMoved(t *testing.T) {
 	c.awaitCachedRow(t, s, "the unsubscribe", without)
 	c.wire.syncConsumer(t, b.deps.consumers.consumers)
 	c.fullThenUnchanged(t, s, "an unsubscribe on a second listener")
+}
+
+func plantRemovalUnanswered(t *testing.T) {
+	const left, kept = "notifications.team.removal-left", "notifications.team.removal-kept"
+	s := newCauseSession(t, "removal_unanswered", left, kept)
+	url := testnats.URL(t)
+	rows := testnats.StartUnansweredRelayOn(t, url, testnats.KVSubject(bus.InterestBucket, s.id))
+	c := newCauseCaseOn(t, url, causeRigConfig{interestURL: rows.URL()})
+	c.keep(t, s)
+	land := c.holdRemoval(t, rows, s, left)
+
+	c.register(t, s, "the heartbeat that follows the topic again", wantFullPath)
+	land()
+	followed := c.requireRowHolds(t, s, left, "after the late removal")
+	c.register(t, s, "the heartbeat after that registration", wantUnchangedPath)
+	if revision := c.requireRowHolds(t, s, left, "after the second heartbeat"); revision != followed {
+		t.Errorf("the second heartbeat moved the row of %s from revision %d to %d, want no write", s.id, followed, revision)
+	}
 }
 
 func plantInterestRowHeld(t *testing.T) {
@@ -316,6 +331,23 @@ func plantInterestRowHeld(t *testing.T) {
 	hold(b, "a second listener")
 	c.fullThenUnchanged(t, s, "a rebuild held over a missing interest row on a second listener")
 	requireRowStored("a second listener")
+}
+
+func plantTrustEnded(t *testing.T) {
+	c := newCauseCase(t, causeRigConfig{})
+	moment := c.trustClock()
+	s := newCauseSession(t, "trust", "notifications.team.causes")
+	c.keep(t, s)
+	trusted := registrationTrustedFor(s.id)
+	if trusted <= 10*time.Minute || trusted > 15*time.Minute {
+		t.Errorf("a kept registration of %s is trusted for %s, want more than 10 minutes and at most 15", s.id, trusted)
+	}
+	for _, registration := range []string{"the first kept registration", "the full registration after it"} {
+		moment.Advance(trusted - time.Nanosecond)
+		c.register(t, s, "the last heartbeat that trusts "+registration, wantUnchangedPath)
+		moment.Advance(time.Nanosecond)
+		c.fullThenUnchanged(t, s, "the end of the trust in "+registration)
+	}
 }
 
 func plantKnownRecordNotStored(t *testing.T) {

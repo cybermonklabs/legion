@@ -2474,6 +2474,12 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
+        why: "kind_sandbox_deadline in lib/kind-sandbox.sh runs the command its callers give after the limit, under timeout. The words that read as a shell are arguments of docker: sh in kind_sandbox_create's probe of the Docker host's /dev and in kind_sandbox_install_gvisor's docker exec, and /bin/bash in first-message-pod-kind.sh's driver docker run. Each runs fixed program text inside a container, not on this host. The driver takes its database DSN through --env-file, a file only its user reads, not through its arguments.",
+        refused: [
+          'scripts/e2e/lib/kind-sandbox.sh:24: ""$@"": a command word whose value may name a shell, eval, trap, mapfile or xargs, whose text this reader does not read',
+        ],
+      },
+      {
         why: "The shared review's run takes a label and a command. Its callers in proof.sh's observe run git, python3 and cat on the fixture's own files.",
         refused: [
           'scripts/e2e/testdata/shared-review/proof.sh:26: ""$@"": a command word whose value may name a shell, eval, trap, mapfile or xargs, whose text this reader does not read',
@@ -2490,6 +2496,12 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
             (line) =>
               `scripts/e2e/daemon-go-job.sh:${line}: . "$1": a source in text another shell runs, whose file this reader cannot name`
           ),
+        ],
+      },
+      {
+        why: "hub-file-restart-kind.sh's fetch_pinned names the checkout's .github/scripts/ci-tools.sh under $root as argument 0, which the scan reads. Its other arguments are the name of a row of .github/ci-tools.yaml and the file that the download goes to.",
+        refused: [
+          'scripts/e2e/hub-file-restart-kind.sh:34: . "$0": a source in text another shell runs, whose file this reader cannot name',
         ],
       },
       {
@@ -2905,6 +2917,15 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
+        why: "there in agent-stop.sh runs one of three texts of the script itself where the agents run: the list of an issue's processes, tail and date. Its arguments are the issue key and the path of a file. None is a secret-named setting.",
+        refused: [67, 68].map(
+          (line) =>
+            "scripts/e2e/agent-stop.sh:" +
+            line +
+            ': sh "$1": a command string that is not literal text, which this reader does not read'
+        ),
+      },
+      {
         why: "kept is a nameref to head_dirs or base_dirs in plan-pointer-drive.sh's summary loop, the run's kept directories.",
         refused: [
           'scripts/e2e/plan-pointer-drive.sh:554: "${kept[@]}": an array whose words come at run time, from $kept',
@@ -2939,7 +2960,6 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
           'scripts/e2e/daemon-go-job.sh:30: "$@" 2>&1 1>&3 3>&-: its name may be `source`: the arguments here are not known',
           "scripts/e2e/lib/pinned-toolchain.sh:20: . .github/scripts/ci-tools.sh: a relative path reads the working directory",
           'scripts/e2e/lib/rig.sh:265: "$@" </dev/null >>"$evidence/logs/$name.log" 2>&1 &: its name may be `source`: a command substitution this scan does not run',
-          'scripts/e2e/lib/rig.sh:83: . "$root/packages/envoy/scripts/lib/exec-env.sh": $root is not known here: kill_frozen calls itself, which this scan does not follow',
           'scripts/e2e/lib/host-tools.sh:40: "$program" which "${candidate##*/}" 2>/dev/null: its name may be `source`: a command substitution this scan does not run',
           'scripts/e2e/lib/tmux-proof.sh:501: "$@": its name may be `source`: the arguments here are not known',
           'scripts/e2e/plan-pointer-drive.sh:288: eval "args=( $(cat "$dir/arg.txt") )": eval runs text this scan does not parse, which may source a library',
@@ -2947,6 +2967,31 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
       );
     }
   );
+
+  test("an exiting branch cannot change the library the continuing branch sources", () => {
+    inTree(
+      [
+        {
+          path: "scripts/e2e/relay-branch.sh",
+          text: `${bindRoot}
+if check_scenario; then
+  root="$root/absent-checkout"
+  exit 0
+fi
+. "$root/packages/fixture/relay-settings.sh"`,
+        },
+        { path: "packages/fixture/relay-settings.sh", text: "relay_setting() { :; }" },
+      ],
+      (tree) => {
+        const result = scanSources(tree, [join(tree, "scripts/e2e/relay-branch.sh")]);
+        expect(result.refused).toEqual([]);
+        expect(result.read.map((file) => relative(tree, file))).toEqual([
+          "scripts/e2e/relay-branch.sh",
+          "packages/fixture/relay-settings.sh",
+        ]);
+      }
+    );
+  });
 
   // The first direction: a library sourced by a path the scan resolves is read, so a start that
   // leaks inside it is named.

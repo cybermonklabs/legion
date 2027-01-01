@@ -48,6 +48,27 @@ func boundInterest(key string, value []byte) (Interest, error) {
 	return item, nil
 }
 
+// ReadInterestRow reads a session's whole row from the leader of kv's stream, for a reader that keeps no
+// Registry and so opens no watch. It answers nats.ErrKeyNotFound for a session without a row, and
+// ErrInterestUnbound or a decoding error for what is no row of the session.
+func ReadInterestRow(ctx context.Context, kv bus.KeyValue, sessionID string) (Interest, error) {
+	head, err := kv.ReadFromLeader(ctx, sessionID)
+	if err != nil {
+		return Interest{}, err
+	}
+	switch head.Kind {
+	case bus.LeaderAbsent, bus.LeaderMarker:
+		return Interest{}, nats.ErrKeyNotFound
+	case bus.LeaderServerWritten:
+		return Interest{}, fmt.Errorf("%w: stored under %s, it is a message the server wrote", ErrInterestUnbound, sessionID)
+	}
+	whole, _, _, err := kvchunk.Read(ctx, kv, sessionID, head.Value, head.Revision)
+	if err != nil {
+		return Interest{}, err
+	}
+	return boundInterest(sessionID, whole)
+}
+
 func (r *Registry) Get(ctx context.Context, sessionID string) (Interest, error) {
 	item, _, err := r.getWithRevision(ctx, sessionID, readCache)
 	return item, err
@@ -86,6 +107,7 @@ const (
 	readCache interestRead = iota
 	readBucket
 	readLeader
+	readCompensation
 )
 
 func (r *Registry) getWithRevision(ctx context.Context, sessionID string, read interestRead) (Interest, uint64, error) {
@@ -115,10 +137,14 @@ func (r *Registry) readInterest(ctx context.Context, sessionID string, read inte
 			return item, revision, nil
 		}
 	}
+	readKV := r.interestReadKV.Load()
 	kv, epoch := r.watcher.Handle()
+	if readKV != nil {
+		kv = *readKV
+	}
 	var value []byte
 	var revision uint64
-	if read == readLeader {
+	if read == readLeader || read == readCompensation {
 		leader, answered, err := bus.BoundedOn(ctx, kv, func() (bus.LeaderEntry, error) { return kv.ReadFromLeader(ctx, sessionID) })
 		switch {
 		case !answered:
@@ -159,18 +185,70 @@ func (r *Registry) readInterest(ctx context.Context, sessionID string, read inte
 		}
 		value, revision = stored.Entry.Value(), stored.Entry.Revision()
 	}
+	if read == readCompensation {
+		kv = bus.NewKeyValue(compensationInterestReads{KeyValue: kv.Legacy(), base: kv, key: sessionID}, kv.WatchHandle(), kv.Streams())
+	}
 	fresh, revision, err := r.decodeEntry(ctx, kv, sessionID, value, revision)
 	if err != nil {
+		var unproved *compensationInterestHeadError
+		if errors.As(err, &unproved) {
+			return storedRow{}, unproved.revision, r.malformedRecordAs("registry read an interest record the server wrote", sessionID, unproved.revision,
+				fmt.Errorf("%w: stored under %s, it is a message the server wrote", ErrInterestUnbound, sessionID))
+		}
 		if !errors.Is(err, ErrMalformedInterest) {
 			return storedRow{}, 0, err
 		}
 		return fresh, revision, err
 	}
-	r.mu.Lock()
-	r.cache.Put(r.watcher, epoch, sessionID, fresh, revision)
-	r.mu.Unlock()
+	if readKV == nil {
+		r.mu.Lock()
+		r.cache.Put(r.watcher, epoch, sessionID, fresh, revision)
+		r.mu.Unlock()
+	}
 	return fresh, revision, nil
 }
+
+type compensationInterestReads struct {
+	nats.KeyValue
+	base bus.KeyValue
+	key  string
+}
+
+func (kv compensationInterestReads) NewestFromLeader(ctx context.Context, key string) (nats.KeyValueEntry, error) {
+	if key != kv.key {
+		return kv.base.NewestFromLeader(ctx, key)
+	}
+	head, err := kv.base.ReadFromLeader(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+	switch head.Kind {
+	case bus.LeaderAbsent, bus.LeaderMarker:
+		return nil, nats.ErrKeyNotFound
+	case bus.LeaderServerWritten:
+		return nil, &compensationInterestHeadError{revision: head.Revision}
+	}
+	return compensationInterestEntry{head: head, bucket: kv.Bucket(), key: key}, nil
+}
+
+type compensationInterestHeadError struct{ revision uint64 }
+
+func (e *compensationInterestHeadError) Error() string {
+	return "the replacement interest head is a message the server wrote"
+}
+
+type compensationInterestEntry struct {
+	head        bus.LeaderEntry
+	bucket, key string
+}
+
+func (e compensationInterestEntry) Bucket() string             { return e.bucket }
+func (e compensationInterestEntry) Key() string                { return e.key }
+func (e compensationInterestEntry) Value() []byte              { return e.head.Value }
+func (e compensationInterestEntry) Revision() uint64           { return e.head.Revision }
+func (e compensationInterestEntry) Created() time.Time         { return time.Time{} }
+func (e compensationInterestEntry) Delta() uint64              { return 0 }
+func (e compensationInterestEntry) Operation() nats.KeyValueOp { return nats.KeyValuePut }
 
 func latestStored(ctx context.Context, kv bus.KeyValue, sessionID string) (bus.LatestEntry, error) {
 	read, err := kv.GetLatest(sessionID)

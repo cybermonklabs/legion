@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import path from "node:path";
+import { isMainThread } from "node:worker_threads";
 import { daemonContract } from "@legion/contracts/daemon-contract";
 import { activeDispatchSettings } from "@legion/envoy-client/dispatch-config";
 import { DispatchClient } from "@legion/envoy-client/dispatch-http";
@@ -27,7 +28,10 @@ import {
   LEGION_PLUGIN_LOADED_KEY,
   readEnvoyPluginInterface,
 } from "@legion/pi-shared/interface";
-import { replayPendingTaskReports } from "@legion/pi-shared/legion-phase-ops";
+import {
+  replayPendingTaskReports,
+  taskReportWaitPublisher,
+} from "@legion/pi-shared/legion-phase-ops";
 import {
   createPhaseReminder,
   type EnvoyPublish,
@@ -101,8 +105,8 @@ import {
   createStallTeller,
   readStallProcesses,
   STALL_NOTICE_SWEEP_MS,
-  stallCallLimits,
   type StallNoticeObserver,
+  stallCallLimits,
   stallProcessTree,
 } from "../src/stall-evidence";
 import { createLegionTool } from "../src/tools";
@@ -246,6 +250,12 @@ export default function legionExtension(pi: PiApi): void {
       });
     return noticePublisher;
   };
+  const publishWait = taskReportWaitPublisher(
+    (sessionID) => claimSession.capability(sessionID),
+    process.env.LEGION_PROJECT,
+    publisher,
+    (input, signal) => roleDaemon().owed(input, { signal })
+  );
   const phaseReminder = createPhaseReminder({
     sendReminder: ompReminderSender(pi),
     turnPending: () =>
@@ -359,6 +369,12 @@ export default function legionExtension(pi: PiApi): void {
     carried: () => phaseReminder.turnCarried(),
   });
 
+  const tellAgent = (content: string): void | Promise<void> =>
+    pi.sendMessage(
+      { customType: "legion-task-report", content, display: true },
+      { deliverAs: "steer", triggerTurn: true }
+    );
+
   const claimSession = createClaimSession({
     daemon: roleDaemon,
     persistedTranscript,
@@ -370,6 +386,8 @@ export default function legionExtension(pi: PiApi): void {
         session: sessionID,
         dispatch: () => sessionDispatchClient(sessionID),
         signal,
+        tellAgent,
+        publishWait,
         warn: (message) => logger.warn(message),
       });
     },
@@ -472,6 +490,11 @@ export default function legionExtension(pi: PiApi): void {
   let trialRootID: string | undefined;
   let trialHost: { sessionID: string; lineage: TrialPromptLineage } | undefined;
   let pendingChildTrial: { sessionID: string; records: readonly unknown[] } | undefined;
+  const childTrialLookups = new Set<{
+    readonly sessionID: string;
+    readonly cancel: AbortController;
+    requested: boolean;
+  }>();
   let priorPreparedChildSession: string | undefined;
 
   const attachTrialHost = (context: SessionContext): void => {
@@ -484,6 +507,33 @@ export default function legionExtension(pi: PiApi): void {
     const lineage = trialLineageFor(roster);
     lineage.attach(sessionID);
     trialHost = { sessionID, lineage };
+  };
+
+  const journalTrialRecords = (context: SessionContext, records: readonly unknown[]): void => {
+    const entries = context.sessionManager.getBranch?.() ?? [];
+    for (const record of records) {
+      if (!hasTrialJournalEntry(entries, record)) pi.appendEntry("experiments", record);
+    }
+  };
+
+  const unverifiedChildTrial = (rootSessionId: string | undefined): readonly unknown[] => [
+    {
+      v: 1,
+      live: {
+        issueKey: null,
+        ancestry: "unverified",
+        ...(rootSessionId ? { rootSessionId } : {}),
+      },
+    },
+  ];
+
+  const closeChildTrialLookups = (sessionID?: string): void => {
+    for (const lookup of childTrialLookups) {
+      if (sessionID === undefined || lookup.sessionID !== sessionID || !lookup.requested) {
+        lookup.cancel.abort();
+        childTrialLookups.delete(lookup);
+      }
+    }
   };
 
   pi.on("session_start", async (_event, context) => {
@@ -601,6 +651,7 @@ export default function legionExtension(pi: PiApi): void {
   pi.on("before_agent_start", async (event, context) => {
     pendingChildTrial = undefined;
     const sessionID = context.sessionManager.getSessionId();
+    closeChildTrialLookups(sessionID);
     const base = event.systemPrompt;
     const marker = "Live instruction trial claim is active.";
     const ordinary = () =>
@@ -625,22 +676,36 @@ export default function legionExtension(pi: PiApi): void {
     const roster = hostAgentRegistry?.global();
     if (!roster) return ordinary();
     const lineage = trialLineageFor(roster);
-    const answer = await lineage.resolveChild(sessionID);
+    const lookup = { sessionID, cancel: new AbortController(), requested: false };
+    childTrialLookups.add(lookup);
+    const answer = await lineage.resolveChild(sessionID, 1_000, {
+      signal: lookup.cancel.signal,
+      onReply: (reply) => {
+        childTrialLookups.delete(lookup);
+        if (reply.kind === "no-trial" || context.sessionManager.getSessionId() !== sessionID) {
+          return;
+        }
+        const records = unverifiedChildTrial(reply.rootSessionID ?? lineage.soleRootSessionID());
+        if (!lookup.requested) {
+          pendingChildTrial = { sessionID, records };
+          return;
+        }
+        try {
+          journalTrialRecords(context, records);
+        } catch (error) {
+          logger.warn("legion: could not journal a Task child's late trial answer", {
+            error: messageFor(error),
+          });
+        }
+      },
+    });
+    if (answer || isMainThread || lookup.cancel.signal.aborted) childTrialLookups.delete(lookup);
     if (!answer || answer.kind === "no-trial") return ordinary();
     if (answer.kind === "unverified") {
       const rootSessionId = answer.rootSessionID ?? lineage.soleRootSessionID();
       pendingChildTrial = {
         sessionID,
-        records: [
-          {
-            v: 1,
-            live: {
-              issueKey: null,
-              ancestry: "unverified",
-              ...(rootSessionId ? { rootSessionId } : {}),
-            },
-          },
-        ],
+        records: unverifiedChildTrial(rootSessionId),
       };
       return ordinary();
     }
@@ -772,6 +837,8 @@ export default function legionExtension(pi: PiApi): void {
     if (!subagentEvent(context)) stallNotice?.turnEnded();
     trialHost?.lineage.forget(trialHost.sessionID);
     trialHost = undefined;
+    closeChildTrialLookups();
+    pendingChildTrial = undefined;
     claimSession.stop();
     controllerSession.stop();
     clearStartupTurn(context.sessionManager.getSessionId());
@@ -797,6 +864,8 @@ export default function legionExtension(pi: PiApi): void {
   });
 
   const afterSessionChange = async (context: SessionContext): Promise<void> => {
+    closeChildTrialLookups();
+    pendingChildTrial = undefined;
     if (await checkSubagentSession(context)) return;
     stallNotice?.turnEnded();
     if (trialRootID !== undefined && trialRootID !== context.sessionManager.getSessionId()) {
@@ -884,11 +953,11 @@ export default function legionExtension(pi: PiApi): void {
   pi.on("before_provider_request", async (_event, context) => {
     const sessionID = context.sessionManager.getSessionId();
     turnOutcomes.requestSent(sessionID);
+    for (const lookup of childTrialLookups) {
+      if (lookup.sessionID === sessionID) lookup.requested = true;
+    }
     if (pendingChildTrial?.sessionID === sessionID) {
-      const entries = context.sessionManager.getBranch?.() ?? [];
-      for (const record of pendingChildTrial.records) {
-        if (!hasTrialJournalEntry(entries, record)) pi.appendEntry("experiments", record);
-      }
+      journalTrialRecords(context, pendingChildTrial.records);
     }
     return undefined;
   });
@@ -983,6 +1052,8 @@ export default function legionExtension(pi: PiApi): void {
         handoffReport: paneHandoffReport(process.env),
         branchHead: (step) => findPushedBranchHead({ env: process.env, step }),
         dispatch: sessionDispatchClient,
+        tellAgent,
+        publishWait,
       })
     );
   };

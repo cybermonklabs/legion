@@ -2,6 +2,9 @@ package admit
 
 import (
 	"context"
+	"encoding/json"
+	"net/http"
+	"reflect"
 	"slices"
 	"testing"
 	"time"
@@ -9,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
+	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -16,6 +20,167 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
+
+func TestTheStateNamesTheBlockersDispatchShowsAndAdmitsByItsAnswerAlone(t *testing.T) {
+	t.Parallel()
+	const named, hidden, free, blocker = "LEGION-900", "LEGION-901", "LEGION-902", "OTHER-7"
+	keys := []string{named, hidden, free}
+	pool := migratedPool(t)
+	summaries := make([]dispatch.IssueSummary, len(keys))
+	for i, key := range keys {
+		seedWaiting(t, pool, key, string(rune('A'+i)))
+		current := issue(t, pool, key)
+		current.LastDispatchSeq = 3
+		putIssue(t, pool, current)
+		summaries[i] = dispatch.IssueSummary{Key: key, Status: "todo", LastSeq: 3, BlockedBy: []string{blocker}}
+	}
+	seedNoRankRoute(t, pool)
+	admission := quiet(t, 2)
+	type answer struct {
+		revision   int64
+		eligible   bool
+		positional bool
+		shown      []string
+	}
+	var answers map[string]answer
+	var refusal error
+	admission.UseTaskAdmission(func(_ context.Context, key string) (dispatch.WorkflowSnapshot, error) {
+		read := answers[key]
+		snapshot := dispatch.WorkflowSnapshot{Issue: key, Project: testProject, Revision: read.revision, Status: "todo", Open: true, Labeled: true,
+			Admission: dispatch.WorkflowAdmission{Eligible: read.eligible, BlockedBy: read.shown}}
+		if read.positional {
+			snapshot.Plan = &dispatch.WorkflowPlan{Tasks: []dispatch.WorkflowTask{{ID: "implement"}}}
+		}
+		return snapshot, refusal
+	}, func(string) {})
+	waitsOnBlocker := func(key string) []record.BlockedIssue {
+		return []record.BlockedIssue{{Issue: key, BlockedBy: []string{blocker}}}
+	}
+	for _, pass := range []struct {
+		name    string
+		answers map[string]answer
+		refusal error
+		slots   []string
+		waiting []string
+		blocked []record.BlockedIssue
+	}{
+		{
+			name:    "one blocker is shown and one is hidden",
+			answers: map[string]answer{named: {revision: 3, shown: []string{blocker}}, hidden: {revision: 3}, free: {revision: 3, eligible: true}},
+			slots:   []string{free},
+			waiting: []string{named, hidden},
+			blocked: waitsOnBlocker(named),
+		},
+		{
+			name:    "Dispatch does not answer",
+			refusal: &dispatch.Error{Status: http.StatusServiceUnavailable},
+			slots:   []string{free},
+			waiting: []string{named, hidden},
+			blocked: waitsOnBlocker(named),
+		},
+		{
+			name:    "an older answer that admits arrives after the current refusal",
+			answers: map[string]answer{named: {revision: 2, eligible: true}, hidden: {revision: 2, eligible: true, shown: []string{blocker}}, free: {revision: 2, eligible: true}},
+			slots:   []string{free},
+			waiting: []string{named, hidden},
+			blocked: waitsOnBlocker(named),
+		},
+		{
+			name:    "the shown blocker finished and a hidden one did not",
+			answers: map[string]answer{named: {revision: 3}, hidden: {revision: 3}, free: {revision: 3, eligible: true}},
+			slots:   []string{free},
+			waiting: []string{named, hidden},
+		},
+		{
+			name:    "a newer positional plan hands its issue to the daemon's own copy and an older one does not",
+			answers: map[string]answer{named: {revision: 4, positional: true}, hidden: {revision: 2, positional: true}, free: {revision: 3, eligible: true}},
+			slots:   []string{free},
+			waiting: []string{named, hidden},
+			blocked: waitsOnBlocker(named),
+		},
+		{
+			name:    "Dispatch admits an issue beside a blocker it shows",
+			answers: map[string]answer{named: {revision: 4, eligible: true, shown: []string{blocker}}, hidden: {revision: 4}, free: {revision: 4, eligible: true}},
+			slots:   []string{free, named},
+			waiting: []string{hidden},
+		},
+		{
+			name:    "a Dispatch with no workflow route leaves the daemon's own copy to decide",
+			refusal: &dispatch.Error{Status: http.StatusNotFound, Code: "NO_ROUTE"},
+			slots:   []string{free, named},
+			waiting: []string{hidden},
+			blocked: waitsOnBlocker(hidden),
+		},
+	} {
+		answers, refusal = pass.answers, pass.refusal
+		ctx := admission.ReadTaskAdmission(t.Context(), keys)
+		ctx = blockers.WithNativeAdmission(ctx, admission.UsesTypedAdmission)
+		if err := store.TransactAdmission(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+			if err := blockers.Reconcile(ctx, tx, record.NewStore(), testProject, summaries); err != nil {
+				return err
+			}
+			_, err := admission.Recover(ctx, tx, nil, intake.NoBarrier(), intake.DispatchConsumerPosition{})
+			return err
+		}); err != nil {
+			t.Fatalf("%s: %v", pass.name, err)
+		}
+		if got := slottedKeys(t, pool); !slices.Equal(got, pass.slots) {
+			t.Fatalf("%s: slots are held by %v, want %v", pass.name, got, pass.slots)
+		}
+		encoded, err := json.Marshal(servedBlock(t, pool, admission))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var served record.AdmissionBlock
+		if err := json.Unmarshal(encoded, &served); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(served.Waiting, pass.waiting) {
+			t.Fatalf("%s: the state's waiting line is %v, want %v", pass.name, served.Waiting, pass.waiting)
+		}
+		for reader, got := range map[string][]record.BlockedIssue{"the state": served.Blocked, "the controller's notice": blockedNow(t, pool, admission)} {
+			if len(got)+len(pass.blocked) != 0 && !reflect.DeepEqual(got, pass.blocked) {
+				t.Fatalf("%s: %s names %+v as blocked, want %+v", pass.name, reader, got, pass.blocked)
+			}
+		}
+	}
+}
+
+func TestACommittedOrderStartsTheIssueDispatchAdmitsBesideABlockerItShows(t *testing.T) {
+	t.Parallel()
+	const admitted, rival = "LEGION-900", "LEGION-901"
+	pool := migratedPool(t)
+	seedWaiting(t, pool, admitted, "B")
+	seedWaiting(t, pool, rival, "A")
+	inTx(t, pool, func(tx pgx.Tx) {
+		if err := record.NewStore().PutRankState(t.Context(), tx, testProject, record.RankState{Decision: &record.RankDecision{
+			Project: testProject, Setting: record.BoardRankAlone, Committed: &record.CommittedOrder{Keys: []string{admitted, rival}},
+		}}); err != nil {
+			t.Fatal(err)
+		}
+	})
+	admission := quiet(t, 1)
+	admission.UseTaskAdmission(func(_ context.Context, key string) (dispatch.WorkflowSnapshot, error) {
+		snapshot := dispatch.WorkflowSnapshot{Issue: key, Project: testProject, Revision: 1, Status: "todo", Open: true, Labeled: true,
+			Admission: dispatch.WorkflowAdmission{Eligible: true}}
+		if key == admitted {
+			snapshot.Admission.BlockedBy = []string{"OTHER-7"}
+		}
+		return snapshot, nil
+	}, func(string) {})
+
+	ctx := admission.ReadTaskAdmission(t.Context(), []string{admitted, rival})
+	if err := store.TransactAdmission(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := admission.Recover(ctx, tx, nil, intake.NoBarrier(), intake.DispatchConsumerPosition{})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if got, want := slottedKeys(t, pool), []string{admitted}; !slices.Equal(got, want) {
+		t.Fatalf("slots are held by %v, want %v: Dispatch orders it first and admits it", got, want)
+	}
+}
 
 func TestTaskAdmissionOfFirstPhaseDoesNotAdvancePositionalWork(t *testing.T) {
 	t.Parallel()
@@ -283,6 +448,103 @@ func TestPendingAdmissionWaitsForTheRankedIssueAndReleasesARefusedCheckout(t *te
 			}
 			pass(checked)
 			assertSlots(t, pool, []record.Slot{rows[0].Slot})
+		})
+	}
+}
+
+// TestAP0IssueTakesItsSlotOutsideTheCapOnlyThroughTheGrant holds a P0 todo issue to the same prerequisites as any
+// other: the cap is full, so the P0 issue may start outside it, but it first reserves a slot and asks Dispatch for
+// its grant, and takes the slot and its architect only on Dispatch's grant. A refusal, a missing label or a blocked
+// issue gives it neither, and the issue holding the cap keeps its slot throughout.
+func TestAP0IssueTakesItsSlotOutsideTheCapOnlyThroughTheGrant(t *testing.T) {
+	t.Parallel()
+	const holder, urgent = "LEGION-1", "LEGION-9"
+	for _, tc := range []struct {
+		name                       string
+		unlabelled, blocked, grant bool
+	}{
+		{name: "Dispatch grants the P0 issue", grant: true},
+		{name: "Dispatch refuses the P0 issue's grant"},
+		{name: "the P0 issue has no Legion label", unlabelled: true, grant: true},
+		{name: "Dispatch blocks the P0 issue", blocked: true, grant: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			p0Holder(t, pool, holder, "A", record.P1)
+			p0Queued(t, pool, urgent, "B", record.P0, func(issue *record.Issue) {
+				issue.LastDispatchSeq, issue.HandedOver = 1, !tc.unlabelled
+			})
+			seedNoRankRoute(t, pool)
+			admission := quiet(t, 1)
+			granted := false
+			admission.UseTaskAdmission(func(_ context.Context, key string) (dispatch.WorkflowSnapshot, error) {
+				view := dispatch.WorkflowSnapshot{Issue: key, Project: testProject, Revision: 1, Open: true, Labeled: true,
+					Status: "in_progress", Admission: dispatch.WorkflowAdmission{Eligible: true}}
+				if key == urgent {
+					view.Status, view.Labeled = "todo", !tc.unlabelled
+					if tc.blocked {
+						view.Admission = dispatch.WorkflowAdmission{BlockedBy: []string{"LEGION-2"}}
+					}
+					if granted {
+						view.Revision, view.Status = 2, "in_progress"
+					}
+				}
+				return view, nil
+			}, func(string) {})
+			var asked []record.SlotReservation
+			admission.UseTaskGrantFence(func(_ context.Context, reservation record.SlotReservation) (int64, error) {
+				asked = append(asked, reservation)
+				if !tc.grant {
+					return 0, nil
+				}
+				granted = true
+				return 2, nil
+			})
+			pass := func(ctx context.Context) {
+				t.Helper()
+				if err := store.TransactAdmission(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+					_, err := admission.Apply(ctx, tx, intake.ControllerTick{})
+					return err
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			read := admission.ReadTaskAdmission(t.Context(), []string{holder, urgent})
+			pass(read)
+			reserved, err := store.ReadOnly(t.Context(), pool, "read the P0 reservation", record.NewStore().SlotReservations)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if holdsSlot(t, pool, urgent) || architectStarts(t, pool, urgent) != 0 {
+				t.Fatal("the P0 issue took a slot or an architect before Dispatch's grant")
+			}
+			wantReserved := !tc.unlabelled && !tc.blocked
+			if wantReserved != (len(reserved) == 1) || len(reserved) > 1 || wantReserved &&
+				(reserved[0].Issue != urgent || !reserved[0].MoveToActive || reserved[0].Revision != 1) {
+				t.Fatalf("reservations = %+v, want one that moves %s to in_progress at revision 1 = %t", reserved, urgent, wantReserved)
+			}
+			checked, err := admission.ReadTaskGrantChecks(read, reserved)
+			if err != nil {
+				t.Fatal(err)
+			}
+			pass(checked)
+			if wantReserved != (len(asked) == 1) || len(asked) > 1 {
+				t.Fatalf("Dispatch was asked for the grants %+v, want one = %t", asked, wantReserved)
+			}
+			wantSlot := wantReserved && tc.grant
+			if got := holdsSlot(t, pool, urgent); got != wantSlot {
+				t.Fatalf("the P0 issue holds a slot = %t, want %t", got, wantSlot)
+			}
+			if starts, want := architectStarts(t, pool, urgent), map[bool]int{true: 1}[wantSlot]; starts != want {
+				t.Fatalf("the P0 issue has %d architect starts, want %d", starts, want)
+			}
+			if !holdsSlot(t, pool, holder) {
+				t.Fatal("the issue holding the cap lost its slot to the P0 issue")
+			}
+			if rows, err := store.ReadOnly(t.Context(), pool, "read reservations after the grant", record.NewStore().SlotReservations); err != nil || len(rows) != 0 {
+				t.Fatalf("reservations after Dispatch answered = %+v (%v), want none", rows, err)
+			}
 		})
 	}
 }

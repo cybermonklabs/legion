@@ -449,7 +449,7 @@ func (r *doneByChecksRig) controllerRequest(issue string) int {
 	if err != nil {
 		t.Fatalf("authenticate the test's controller publisher: %v", err)
 	}
-	daemon := daemonDispatchClient(cfg, transport, "", quietLogger())
+	daemon := daemonDispatchClient(cfg, transport, "")
 	binding, err := daemon.PutProjectController(t.Context(), r.cfg.Project, dispatch.ProjectControllerPublication{
 		StatusSession: &session, Revision: 1,
 	})
@@ -526,7 +526,7 @@ func changeStarted(r *doneByChecksRig, issue string, sent int) {
 	t := r.t
 	t.Helper()
 	planner := r.worker(claim.RolePlanner)
-	if task := r.taskOf(planner); strings.Contains(task.Message, "legion working-copy --branch ") {
+	if task := r.taskOf(planner); strings.Contains(task.Message, "working-copy --branch ") {
 		t.Fatalf("the first task of %s offers branch preparation: %q", planner.token, task.Message)
 	}
 	after, _ := r.standIn.requestsSince(sent)

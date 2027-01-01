@@ -16,6 +16,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -58,7 +59,8 @@ func Check(ctx context.Context, conn Requester, stores []topology.Store) ([]Diff
 	var differences []Difference
 	for _, store := range stores {
 		name := store.Name()
-		held, found, err := readConfig(ctx, conn, streamInfoSubject(name), errCodeStreamNotFound)
+		held, found, code, err := readConfig(ctx, conn, streamInfoSubject(name), errCodeStreamNotFound)
+		eventline.APIErrorCode("Check", "STREAM.INFO", code)
 		if err != nil {
 			return differences, fmt.Errorf("read %s: %w", named(name, ""), err)
 		}
@@ -76,7 +78,8 @@ func Check(ctx context.Context, conn Requester, stores []topology.Store) ([]Diff
 		differences = append(differences, stream.differences(name, "")...)
 		for _, consumer := range store.Consumers {
 			durable := consumer.Config.Durable
-			held, found, err := readConfig(ctx, conn, consumerInfoSubject(name, durable), errCodeConsumerNotFound)
+			held, found, code, err := readConfig(ctx, conn, consumerInfoSubject(name, durable), errCodeConsumerNotFound)
+			eventline.APIErrorCode("Check", "CONSUMER.INFO", code)
 			if err != nil {
 				return differences, fmt.Errorf("read %s: %w", named(name, durable), err)
 			}
@@ -112,29 +115,40 @@ func (c comparison[C]) differences(stream, consumer string) []Difference {
 	return differences
 }
 
-func compareStream(store topology.Store, held rawConfig) (comparison[nats.StreamConfig], error) {
-	declared := store.Config()
-	deployed, err := legacyConfig[nats.StreamConfig](held)
+func compareStream(store topology.Store, held heldConfig) (comparison[nats.StreamConfig], error) {
+	deployed, err := legacyConfig[nats.StreamConfig](held.Config)
 	if err != nil {
 		return comparison[nats.StreamConfig]{}, err
 	}
-	keys, err := keyDifferences(streamRules, held, declared.Metadata)
+	if store.CarriesStreamID() {
+		if err := bus.AnsweredByLeader(held.Cluster, deployed.Replicas); err != nil {
+			return comparison[nats.StreamConfig]{}, err
+		}
+	}
+	declared := declaredFor(store, deployed)
+	keys, err := keyDifferences(streamRules, held.Config, declared.Metadata)
 	if err != nil {
 		return comparison[nats.StreamConfig]{}, err
 	}
-	return comparison[nats.StreamConfig]{held: held, deployed: deployed, fields: streamFields(declared, deployed), keys: keys}, nil
+	fields := streamFields(declared, deployed)
+	for i := range fields {
+		if store.CarriesStreamID() && fields[i].name == metadataPrefix+bus.StreamIDMetadataKey {
+			fields[i].declared = "a fresh identity"
+		}
+	}
+	return comparison[nats.StreamConfig]{held: held.Config, deployed: deployed, fields: fields, keys: keys}, nil
 }
 
-func compareConsumer(consumer topology.Consumer, held rawConfig, streamReplicas int) (comparison[nats.ConsumerConfig], error) {
-	deployed, err := legacyConfig[nats.ConsumerConfig](held)
+func compareConsumer(consumer topology.Consumer, held heldConfig, streamReplicas int) (comparison[nats.ConsumerConfig], error) {
+	deployed, err := legacyConfig[nats.ConsumerConfig](held.Config)
 	if err != nil {
 		return comparison[nats.ConsumerConfig]{}, err
 	}
-	keys, err := keyDifferences(consumerRules, held, consumer.Config.Metadata)
+	keys, err := keyDifferences(consumerRules, held.Config, consumer.Config.Metadata)
 	if err != nil {
 		return comparison[nats.ConsumerConfig]{}, err
 	}
-	return comparison[nats.ConsumerConfig]{held: held, deployed: deployed, fields: consumerFields(consumer.Config, deployed, streamReplicas), keys: keys}, nil
+	return comparison[nats.ConsumerConfig]{held: held.Config, deployed: deployed, fields: consumerFields(consumer.Config, deployed, streamReplicas), keys: keys}, nil
 }
 
 type field[C any] struct {
@@ -226,6 +240,9 @@ func streamFields(declared, deployed nats.StreamConfig) fields[nats.StreamConfig
 	}
 	if declared.DenyPurge != deployed.DenyPurge {
 		f.add("deny_purge", declared.DenyPurge, deployed.DenyPurge, refusedIf(deployed.DenyPurge, purgeAllowed), func(c *nats.StreamConfig) { c.DenyPurge = declared.DenyPurge })
+	}
+	if declared.DiscardNewPerSubject != deployed.DiscardNewPerSubject {
+		f.add("discard_new_per_subject", declared.DiscardNewPerSubject, deployed.DiscardNewPerSubject, "", func(c *nats.StreamConfig) { c.DiscardNewPerSubject = declared.DiscardNewPerSubject })
 	}
 	if declared.AllowDirect != deployed.AllowDirect {
 		f.add("allow_direct", declared.AllowDirect, deployed.AllowDirect, "", func(c *nats.StreamConfig) { c.AllowDirect = declared.AllowDirect })
@@ -467,7 +484,7 @@ var streamRules = map[string]Rule{
 	"republish":                 declaredKey,
 	"allow_direct":              declaredKey,
 	"mirror_direct":             declaredKey,
-	"discard_new_per_subject":   serverDefault(""),
+	"discard_new_per_subject":   declaredKey,
 	"sealed":                    serverDefault(`false`).refusedOff("stream configuration update can not unseal a sealed stream"),
 	"deny_delete":               declaredKey,
 	"deny_purge":                declaredKey,

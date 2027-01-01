@@ -11,7 +11,13 @@ import {
   seedAgents,
   setSessionSendDelay,
 } from "./agents";
-import { listComments, publishAgentStreamFrame, slowWrites } from "./api";
+import {
+  dashboardOrigin,
+  listBroadcasts,
+  listComments,
+  publishAgentStreamFrame,
+  slowWrites,
+} from "./api";
 import {
   dropFirstAnswer,
   keptWrites,
@@ -25,7 +31,7 @@ import { expect, type Page, test } from "./test";
 import { asUser } from "./users";
 
 const messages = `/api/v1/agents/${plannerSession.session_id}/messages`;
-const broadcasts = "/api/v1/broadcasts";
+const broadcasts = "/api/v2/broadcasts";
 
 async function send(page: Page, body: string): Promise<void> {
   const field = agentRow(page, plannerSession.session_id).getByRole("textbox", { name: "Comment" });
@@ -79,9 +85,11 @@ test("a send whose answer is lost is tried again under its key, and delivered on
     });
     expect(second).toEqual(first);
     expect((await answer.json()).body).toBe("Exactly once, please");
-    expect(await getSentMessages()).toMatchObject([
-      { message: "Exactly once, please", target_session: plannerSession.session_id },
-    ]);
+    await expect
+      .poll(getSentMessages)
+      .toMatchObject([
+        { message: "Exactly once, please", target_session: plannerSession.session_id },
+      ]);
     const row = agentRow(page, plannerSession.session_id);
     await expect(row.getByRole("textbox", { name: "Comment" })).toHaveValue("");
     await expect(row.getByText(/^Couldn't send/)).toHaveCount(0);
@@ -267,6 +275,73 @@ test("a broadcast held through a reload is resumed under its key, and each agent
     await alice.close();
   }
 });
+
+for (const { arrived, name } of [
+  { arrived: false, name: "that never arrived is posted once" },
+  { arrived: true, name: "whose answer was lost is posted no second time" },
+]) {
+  test(`a broadcast that a build before /api/v2 saved and ${name} after a reload`, async ({
+    browser,
+  }) => {
+    await seedAgents();
+    const alice = await asUser(browser, "alice");
+    try {
+      const page = await alice.newPage();
+      const posted = postedBroadcasts(page);
+      const answers = watchAnswers(page, "POST", broadcasts);
+      page.on("dialog", (dialog) => void dialog.accept());
+      await page.route(`**${broadcasts}`, (route) =>
+        route.request().method() === "POST" ? route.abort("failed") : route.fallback()
+      );
+      await openAgents(page);
+      await broadcast(page, "Saved by an earlier build");
+      await expect.poll(() => posted.length).toBeGreaterThan(0);
+      const [first] = posted;
+      if (first?.key === undefined) throw new Error("the page sent the broadcast without a key");
+      if (arrived) {
+        const taken = await alice.request.post("/api/v1/broadcasts", {
+          data: first.input,
+          headers: { "Idempotency-Key": first.key, Origin: dashboardOrigin },
+        });
+        expect(taken.status()).toBe(201);
+      }
+
+      await page.addInitScript(() => {
+        for (const [entry, json] of Object.entries(window.sessionStorage)) {
+          if (!entry.startsWith("dispatch.write:")) continue;
+          const kept = JSON.parse(json);
+          kept.request.path = "/api/v1/broadcasts";
+          window.sessionStorage.setItem(entry, JSON.stringify(kept));
+        }
+      });
+      await page.unroute(`**${broadcasts}`);
+      await page.reload();
+
+      const sends = page.getByRole("region", { name: "Sends" });
+      await expect(
+        arrived
+          ? sends.getByText(
+              /it may have been delivered\. With a Retry, it can be delivered twice\./
+            )
+          : sends.getByRole("link", { name: "Sent to 2 agents" })
+      ).toBeVisible();
+      await expect(sends.getByText("Saved by an earlier build")).toBeVisible();
+      await expect
+        .poll(() => answers.map(({ code, key, status }) => ({ code, key, status })))
+        .toEqual([
+          arrived
+            ? { code: "KEY_REUSED", key: first.key, status: 422 }
+            : { code: undefined, key: first.key, status: 201 },
+        ]);
+      expect(await listBroadcasts()).toHaveLength(1);
+      await expect
+        .poll(async () => (await getSentMessages()).map((entry) => entry.target_session).sort())
+        .toEqual([plannerSession.session_id, reviewerSession.session_id].sort());
+    } finally {
+      await alice.close();
+    }
+  });
+}
 
 test("two live-view sends pressed during an outage go out in press order, each once, with Send pressable throughout @webkit @firefox", async ({
   browser,

@@ -92,23 +92,25 @@ func (p DirectSendPublication) valid() bool {
 	return consumerNameToken(p.StreamID) && p.Sequence != 0 && consumerNameToken(p.EventID) && FirstHandlingEpoch(p.Epoch)
 }
 
-// PublishEnrolledDirectSend preserves the Send's existing deduplication. The headers locate the
-// origin and advertise the receiving epoch; neither is proof of authenticated ingress.
-func (c *Client) PublishEnrolledDirectSend(ctx context.Context, item contracts.Envelope, send listenerwire.DirectSend, epoch string) (StoredAck, error) {
+// PublishEnrolledDirectSend stores item on subject under msgID, which preserves the Send's existing
+// deduplication. The headers locate the origin and advertise the receiving epoch; neither is proof
+// of authenticated ingress. It refuses a copy that leaves less than native.OriginHeaderRoomBytes free
+// with those headers.
+func (c *Client) PublishEnrolledDirectSend(ctx context.Context, subject string, item contracts.Envelope, msgID string, send listenerwire.DirectSend, epoch string) (StoredAck, error) {
 	header := nats.Header{}
 	header.Set(FirstHandlingHeader, epoch)
 	header.Set(directSendAttemptHeader, strconv.Itoa(send.Attempt))
 	header.Set(directSendMessageHeader, send.MessageID)
 	header.Set(directSendEventHeader, item.EventID)
-	return c.publishAckOnAs(ctx, item, true, header, KeyedMsgID(item, item.Topic))
+	if err := c.sessionCopyTooLarge(item, msgID, header); err != nil {
+		return StoredAck{}, err
+	}
+	return c.publishAckOnAs(ctx, subject, item, true, header, msgID)
 }
 
 func DirectSendOnFrame(sessionID, streamID string, msg SessionMessage) (DirectSendAttempt, DirectSendPublication) {
-	if msg.Subject != contracts.LegacyAgentSubject(sessionID) {
-		form, ok := contracts.PerSessionFormOf(msg.Subject)
-		if !ok || form.Kind != contracts.PerSessionFormDispatch || form.Session != sessionID {
-			return DirectSendAttempt{}, DirectSendPublication{}
-		}
+	if msg.Subject != contracts.LegacyAgentSubject(sessionID) && !contracts.DispatchFormFor(msg.Subject, sessionID) {
+		return DirectSendAttempt{}, DirectSendPublication{}
 	}
 	epoch := msg.Header.Get(FirstHandlingHeader)
 	if !FirstHandlingEpoch(epoch) {
@@ -162,7 +164,7 @@ func writeDirectSendRecord[T comparable](ctx context.Context, c *Client, subject
 	}
 	writeCtx, cancel := clock.WithShownTimeout(c.ownClock(), ctx, 250*time.Millisecond)
 	header := expectLastSubjectSequence(0)
-	header.Set(nats.MsgIdHdr, subject)
+	header.Set(nats.MsgIdHdr, string(c.storageID("direct-record", subject)))
 	ack, err := c.publishStoredRaw(writeCtx, subject, data, header)
 	cancel()
 	if err == nil && !ack.Duplicate {
@@ -184,13 +186,13 @@ func writeDirectSendRecord[T comparable](ctx context.Context, c *Client, subject
 func readDirectSendRecord[T any](ctx context.Context, read func(context.Context, string) (StoredMessage, error), subject string) (T, bool, error) {
 	var value T
 	stored, err := read(ctx, subject)
-	if errors.Is(err, nats.ErrMsgNotFound) {
+	if LeaderReturnedNoMessage(err) {
 		return value, false, nil
 	}
 	if err != nil {
 		return value, false, err
 	}
-	if stored.Subject != subject || stored.MsgID != subject || stored.serverWritten || stored.Sequence == 0 || json.Unmarshal(stored.Data, &value) != nil {
+	if stored.Subject != subject || (stored.MsgID != subject && !KeyedMessageID(stored.MsgID)) || stored.serverWritten || stored.Sequence == 0 || json.Unmarshal(stored.Data, &value) != nil {
 		return value, false, fmt.Errorf("invalid direct Send record")
 	}
 	return value, true, nil

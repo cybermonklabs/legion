@@ -117,6 +117,7 @@ func (s *Service) reportWhileRunning() {
 }
 
 func (s *Service) report(final bool) {
+	s.reportLogin()
 	if counts, first, ok := s.answer.dropped.take(final); ok {
 		s.answer.logAt(slog.LevelWarn, "natscallout: dropped authorization requests unanswered; the hub refuses each client at its authorization timeout",
 			append(countFields(counts, first), "waiting_bound", s.settings.maxWaiting, "refusing_bound", s.settings.maxRefusing)...)
@@ -133,8 +134,14 @@ func (s *Service) report(final bool) {
 	for _, refused := range s.answer.sessions.take() {
 		s.answer.logAt(slog.LevelWarn, "natscallout: refused a session for its mail path", "session", refused.id, "reason", refused.label)
 	}
+	if counts, first, ok := s.answer.shortTokens.take(final); ok {
+		s.answer.logAt(slog.LevelWarn, "natscallout: admitted a service token with less than two minutes left; check that its source renews it", countFields(counts, first)...)
+	}
 	if counts, first, ok := s.answer.failures.take(final); ok {
 		s.answer.logAt(slog.LevelWarn, "natscallout: answers that could not be sent", countFields(counts, first)...)
+	}
+	if counts, first, ok := s.answer.unread.take(final); ok {
+		s.answer.logAt(slog.LevelWarn, "natscallout: admitted sessions that cannot send to a role, because the authority in the broker's answer cannot be read", countFields(counts, first)...)
 	}
 }
 

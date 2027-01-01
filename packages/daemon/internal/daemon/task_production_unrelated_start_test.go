@@ -39,6 +39,8 @@ func TestNativeReconcileStartsUnrelatedWorkWhileProductionIsPending(t *testing.T
 	team := productionTake.TeamRun
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		switch req.Method + " " + req.URL.Path {
+		case "GET /api/v2/openapi":
+			writeOutsideTaskTestJSON(t, w, json.RawMessage(`{"paths":{"/api/v2/issues/{key}/runs/{run}/reports":{"put":{}}}}`))
 		case "POST " + path + "/tasks/" + unrelated + "/take":
 			var take dispatch.TaskTake
 			if err := json.NewDecoder(req.Body).Decode(&take); err != nil || take.TeamRun != team ||
@@ -56,7 +58,7 @@ func TestNativeReconcileStartsUnrelatedWorkWhileProductionIsPending(t *testing.T
 				w.WriteHeader(http.StatusBadRequest)
 				return
 			}
-			writeOutsideTaskTestJSON(t, w, report.Confirmation{Placement: &report.Placement{
+			writeOutsideTaskTestJSON(t, w, report.Confirmation{ReportWriteRoute: report.DurableWriteRoute, Placement: &report.Placement{
 				Workspace: "issue", PlaceKey: custodyTestIssue,
 			}})
 		default:

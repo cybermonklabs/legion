@@ -7,12 +7,15 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/config"
+	"github.com/sjawhar/envoy/internal/cipher/ends"
 	"github.com/sjawhar/envoy/internal/cipher/natscallout"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
+	"github.com/sjawhar/envoy/internal/cipher/sessionlist"
 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
 	"github.com/sjawhar/envoy/natsgrant"
 )
@@ -58,13 +61,26 @@ func refuseSessionPathSettings(paths config.NATSSessionPaths, granted bool) erro
 
 type sessionPaths struct {
 	store   sessionpath.Store
+	lists   sessionlist.Store
 	rules   sessionpath.Rules
 	text    string
 	metrics *natscallout.Metrics
 }
 
-func newSessionPaths(pool *pgxpool.Pool, schema string, settings config.NATSSessionPaths, metrics *natscallout.Metrics) sessionPaths {
-	return sessionPaths{store: sessionpath.Store{Pool: pool, Schema: schema}, rules: settings.Rules, text: settings.Install, metrics: metrics}
+func preparesASignIn(schema string) func(context.Context, *pgx.Conn) error {
+	return func(ctx context.Context, conn *pgx.Conn) error {
+		if err := (sessionpath.Store{Schema: schema}).PrepareAdmit(ctx, conn); err != nil {
+			return err
+		}
+		return sessionlist.Store{Schema: schema}.PrepareHold(ctx, conn)
+	}
+}
+
+func newSessionPaths(pool *pgxpool.Pool, schema string, settings config.NATSSessionPaths, looks bool, metrics *natscallout.Metrics) sessionPaths {
+	return sessionPaths{
+		store: sessionpath.Store{Pool: pool, Schema: schema}, lists: sessionlist.Store{Pool: pool, Schema: schema, Looks: looks},
+		rules: settings.Rules, text: settings.Install, metrics: metrics,
+	}
 }
 
 func (p sessionPaths) reading(ctx context.Context) func(error) {
@@ -86,17 +102,38 @@ func (p sessionPaths) inTokens() oauth.PathSettings {
 			reading(err)
 			return told, err
 		},
-		Stored: func(ctx context.Context, l sessionpath.Login) (sessionpath.Standing, error) {
-			if p.rules.Offer == sessionpath.Restoring {
-				return p.store.Stored(ctx, p.rules, l)
-			}
-			reading := p.reading(ctx)
-			standing, err := p.store.Stored(ctx, p.rules, l)
-			reading(err)
-			return standing, err
-		},
-		Install: p.text,
+		Stored:      p.standing(p.store.Stored),
+		Serves:      p.standing(p.store.Serves),
+		Hub:         config.NATSAuthReader(),
+		ListDiffers: p.listDiffers,
+		Install:     p.text,
 	}
+}
+
+func (p sessionPaths) standing(ask func(context.Context, sessionpath.Rules, sessionpath.Login) (sessionpath.Standing, error)) func(context.Context, sessionpath.Login) (sessionpath.Standing, error) {
+	return func(ctx context.Context, l sessionpath.Login) (sessionpath.Standing, error) {
+		if p.rules.Offer == sessionpath.Restoring {
+			return ask(ctx, p.rules, l)
+		}
+		reading := p.reading(ctx)
+		standing, err := ask(ctx, p.rules, l)
+		reading(err)
+		return standing, err
+	}
+}
+
+func (p sessionPaths) holdList(ctx context.Context, session string, list sessionlist.List, lasts time.Duration) (string, []string, error) {
+	ended := p.metrics.Reading(ctx, natscallout.ReadProjectList)
+	id, differs, err := p.lists.Hold(ctx, session, list, lasts)
+	ended(natscallout.ReadOK, err)
+	return id, differs, err
+}
+
+func (p sessionPaths) listDiffers(ctx context.Context, session string, list sessionlist.List) ([]string, error) {
+	ended := p.metrics.Reading(ctx, natscallout.ReadProjectList)
+	differs, err := p.lists.Differs(ctx, session, list)
+	ended(natscallout.ReadOK, err)
+	return differs, err
 }
 
 func (p sessionPaths) routes(cfg config.Config, tokens natscallout.PlatformTokens) api.SessionPaths {
@@ -129,18 +166,18 @@ func (p sessionPaths) log() {
 func (p sessionPaths) sweep(ctx context.Context, every time.Duration) {
 	ticker := time.NewTicker(every)
 	defer ticker.Stop()
-	failing := false
+	cuts, failing := ends.Store{Pool: p.store.Pool, Schema: p.store.Schema}, false
 	for {
 		sweeping, cancel := context.WithTimeout(ctx, time.Minute)
-		err := p.store.Sweep(sweeping)
+		err := errors.Join(p.store.Sweep(sweeping), p.lists.Sweep(sweeping), cuts.Sweep(sweeping))
 		cancel()
 		switch {
 		case ctx.Err() != nil:
 			return
 		case err != nil && !failing:
-			slog.Warn("broker: delete the mail paths that count as none", "error", err)
+			slog.Warn("broker: delete the mail paths and the lists of projects that count as none, and the ends of paths whose connections were cut a day ago", "error", err)
 		case err == nil && failing:
-			slog.Info("broker: the mail paths that count as none are deleted again")
+			slog.Info("broker: the mail paths, the lists of projects and the ends of paths that count no more are deleted again")
 		}
 		failing = err != nil
 		select {

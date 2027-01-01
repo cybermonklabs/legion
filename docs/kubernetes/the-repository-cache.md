@@ -199,9 +199,11 @@ If the entire pass times out, the daemon logs the pass error instead.
 The boot census refuses a Sandbox labelled `legion.dev/cache` that is not one this runtime builds (no repository annotation, or another container or claim template), by name.
 
 **The bucket.**
-`runtime.kubernetes.repository_cache.bucket` and `runtime.kubernetes.repository_cache.service_account` keep each cache's packs in a Cloud Storage bucket, from which an issue pod's `workspace-init provision` downloads them into its new clone's `.git`, so a burst of new issue pods reads the bucket rather than the cache pod.
+`runtime.kubernetes.repository_cache.bucket` and `runtime.kubernetes.repository_cache.service_account` let the cache store packs in a bucket.
+An issue pod's `workspace-init provision` downloads those packs into the new clone's `.git`, leaving the cache pod free to serve other requests.
 Both are optional, and they are set together: both absent is off, and the loader refuses one without the other.
-`bucket` names the Cloud Storage bucket, and `service_account` names the Kubernetes ServiceAccount that the cache pods alone run as.
+Set `bucket` to a Google Cloud Storage bucket name or to `s3://<bucket>` for Amazon S3.
+The Kubernetes ServiceAccount in `service_account` belongs to the cache pods.
 With both set, every cache pod runs as `service_account`, and its `cache` container alone is told the bucket, as `LEGION_REPOSITORY_CACHE_BUCKET` (`repocache.BucketEnv`).
 Its argv, its Secret and its mounts are what they are without the bucket, and it mounts no ServiceAccount token: on GKE its Google identity is the Google service account that `service_account` is bound to through Workload Identity (below), whose email and tokens the node's metadata server gives the pod.
 No issue pod and no controller pod runs as that account or is told the bucket.
@@ -222,13 +224,22 @@ Until then, and when an upload fails, `/packs` answers the set before, whose ref
 A refresh whose snapshot lists exactly the listed set's refs and objects keeps that set, so an answer being signed from it meanwhile is still served.
 A pack in the clone without its index, or an index without its pack, which a killed git can leave and git reads nothing of, is left out of the set and not uploaded, logged once by the process, while the rest of the snapshot is listed; no object of its name is deleted from the bucket while the clone holds it.
 Each publication is bounded by the shorter of `refresh_minutes` and 30 minutes, and a failure, a bucket the cache cannot open included, is logged as `publish the packs to bucket <bucket> failed; …` and tried again at the next refresh, while `/tar` and `/healthz` answer as they do with no bucket.
-An object of the repository's prefix that neither the clone nor the listed set holds is deleted, matching the generation the cache listed, no sooner than 30 minutes after the switch that first left it out, twice an address's life, so a download already under way keeps its object; a restarted cache counts those 30 minutes from its own first switch, never from an object's creation, and a delete that fails is tried again at the next refresh.
+The cache leaves an object in place for at least 30 minutes after the first switch that leaves it outside both the clone and the listed set.
+A restarted cache starts that clock again at its first switch.
+At retirement, Google Cloud Storage deletes by generation.
+Amazon S3 deletes by version ID after checking that the current object still matches the listing.
+The cache leaves unversioned S3 objects in place.
+It retries failed deletions on the next refresh.
 The cache deletes nothing outside its prefix, nor a name under it that is no pack or index, and a cache the daemon retires deletes nothing in the bucket, whose retention the deployment sets.
 Each publication lists the bucket once, before its uploads, and uploads again each object that the listed set already names, that the set it leaves listed keeps, and that the list does not hold, whether it switches to a new set or keeps the one listed: a lifecycle rule or another writer deleted that object, and the cache logs `bucket <bucket> no longer held <object>, which the listed set names: uploaded it again`.
 A list that fails is logged and tried again at the next refresh; that publication still switches to a new snapshot, but uploads nothing again and retires nothing.
 One bucket serves the caches of one project's daemon alone: an object's name (`workspace.PackPrefix`) has no part for the project, so two daemons that cache one repository in one bucket delete each other's packs, each 30 minutes after it first finds them outside its own clone and set.
 A lifecycle rule of the bucket must not reach an object a set still lists: until a later publication puts the object back (one whose list of the bucket succeeds, or the first of a restarted cache), every provision of that repository fails its download of it and falls back to `/tar`.
-`/packs` answers 503 while the cache is not ready with its clone narrowed, until the first set is listed, from a narrowing that repacks the clone or a fresh fill until the sync after it lists the narrowed packs, and when an address cannot be signed; each answer signs a fresh address for every object, through IAM Credentials' `signBlob` as the cache's own account, a V4 `GET` of that object alone good for 15 minutes, and an answer whose cache went unready or whose set was switched while it signed is 503 too.
+`/packs` answers 503 while the cache is not ready with its clone narrowed, until the first set is listed, from a narrowing that repacks the clone or a fresh fill until the sync after it lists the narrowed packs, and when an address cannot be signed.
+Each answer signs a fresh `GET` for each object using the cache identity.
+The requested lifetime is 15 minutes.
+On Amazon S3, the signing credentials can expire sooner.
+An answer whose cache went unready or whose set was switched while it signed is 503 too.
 An answer makes that last check and writes itself under one lock, which the cache's going unready, a narrowing's or a fresh fill's drop of the set and a switch each take, so a narrowing waits for an answer that passed the check to be written, or for its write to fail at its deadline (below), and no answer is written after a change it did not see.
 The answer's write has a deadline of its own, 30 seconds (`packsWriteBound`), which bounds how long the answer holds that lock whatever its reader does: a reader that stops reading, or takes the answer slower than the deadline allows, has its write fail and its connection closed there, so it holds up a narrowing, which waits at that lock holding the lock `/tar`'s snapshots take, no longer than that.
 That reader loses its answer, and a provision then fills its clone from `/tar`.
@@ -242,14 +253,22 @@ That Google service account needs, on the bucket, `storage.objects.list`, `stora
 A ServiceAccount bound to no Google service account holds only the pool's federated principal, which has no email address, and GKE's metadata server then names the pool itself as the pod's account ([The pod-local metadata endpoint](the-pod-local-metadata-endpoint.md#the-pod-local-metadata-endpoint) records what it answers).
 The cache signs as the account the metadata server names (`openBucketAt`, `repocache/bucket.go`), so IAM Credentials refuses every `signBlob` it asks, even where the bucket's own grants reach that principal: `/packs` answers 503 for good, every provision fills its clone from `/tar` (`unavailable manifest: …`), and the cache's one sign of it is the failure it logs, the signing's at each answer (`sign the packs' addresses for <address>: …`), or, where the principal holds no grant on the bucket either, the publication's at each refresh (`publish the packs to bucket <bucket> failed; …`).
 
+On Amazon EKS, associate the cache's ServiceAccount with a role scoped to the S3 bucket and its repository pack prefixes.
+Keep the bucket in the Pod Identity region.
+Enable S3 Versioning if the cache should retire unused packs, and allow `s3:DeleteObjectVersion` on the pack prefixes.
+See [Running Legion on Amazon](https://cybermonklabs.github.io/legion/legion/running-legion-on-amazon/#serve-repository-cache-packs-from-amazon-s3).
+
 An issue pod's `workspace-init provision` asks `/packs` once the cache is ready and `defaultBranchOnly`, presenting the cache's token, and reads the answer within one minute.
 It holds the whole answer to check before it asks for any object:
-the bucket is a bucket's name;
+the bucket is a Cloud Storage bucket name or `s3://<bucket>`;
 it lists at least one ref and at least one object, as every whole set does, so a provision never takes an empty answer and then brings the whole history from GitHub as its delta;
 each ref is a file a clone takes from a cache (`HEAD`, `packed-refs`, `refs/…`), outside `objects/pack/`, named once and no other ref's directory;
 each object is a pack or an index of the pod's own repository, `<owner>/<repo>/objects/pack/pack-<id>.pack` or `.idx`, named once, each pack with its index and each index with its pack, with a size and a SHA-256 of 64 lower-case hex digits;
-and each address is a `GET` of that object in that bucket at `https://storage.googleapis.com`, or, only while the cache's own address is a loopback one, as in a test or the burst Job beside a double of Cloud Storage, at a loopback `http://` address.
-It downloads each object from its address with a client of its own, which presents no bearer token and no Google credential, uses no proxy and follows no redirect: four at once, the packs first and the largest first, so a large pack never waits behind small indexes until its address expires.
+and each address is a `GET` for that object in that bucket at `https://storage.googleapis.com` or at a regional S3 endpoint.
+When the cache itself is at a loopback address, the reader also accepts loopback `http://` addresses for test fixtures.
+The download client carries only the signed address.
+It uses no proxy and follows no redirect.
+It downloads four objects at a time, with packs before indexes and larger objects first.
 It checks each object's size and SHA-256 as the bytes reach the disk, stops a download at its first byte past the size, and ends one that falls below the low-speed bound of the cache's own stream (1 MiB in 5 minutes).
 It then writes each ref's bytes into the clone's `.git` and checks the result as it does a tar that carried every index: each pack and its index against the checksums git wrote into them, and every object the refs reach.
 It indexes no pack: each index comes from the bucket, held to the SHA-256 the cache sent.
@@ -314,7 +333,7 @@ Kubernetes reports the bytes available on each claim through the kubelet's `kube
 The kube-prometheus alert on that metric is `KubePersistentVolumeFillingUp` ([its runbook](https://runbooks.prometheus-operator.dev/runbooks/kubernetes/kubepersistentvolumefillingup/)).
 These standard signals see the cache's claim as they see any other claim.
 Legion's own signal is the `repository-cache-room` row of [The deployment's capability report](the-deployments-capability-report.md#the-deployments-capability-report).
-While the row is open, the controller's `tick` notice names it in `openCapabilities`, and the project's controller names it in the day's report.
+While the row is open, the daemon's log and `legion state` name it.
 `legion state` shows the room in that row alone: a cache under `repositories` carries no room field.
 
 The remedy is to grow the cache's claim in place ([Expanding Persistent Volumes Claims](https://kubernetes.io/docs/concepts/storage/persistent-volumes/#expanding-persistent-volumes-claims)).

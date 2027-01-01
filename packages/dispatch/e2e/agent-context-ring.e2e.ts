@@ -4,6 +4,7 @@ import { type FakeSession, setLiveSessions } from "./agents";
 import { dropAgentStreamViewers, publishAgentStreamFrame } from "./api";
 import { modKey } from "./keyboard-palette";
 import { frontLiveView } from "./live-views";
+import { besideTouchTest, onHover, pressedOf44 } from "./mouse-beside-touch";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -13,6 +14,7 @@ const SILENT_ID = "01a0e812-0003-7000-8000-000000000003";
 const PHONE_ID = "01a0e812-0003-7000-8000-000000000004";
 const CLEARED_ID = "01a0e812-0003-7000-8000-000000000005";
 const UNDER_BAR_ID = "01a0e812-0003-7000-8000-000000000006";
+const TOUCH_ID = "01a0e812-0003-7000-8000-000000000007";
 
 function session(sessionID: string, title: string, dir = "/workspaces/context"): FakeSession {
   return {
@@ -28,6 +30,27 @@ function session(sessionID: string, title: string, dir = "/workspaces/context"):
 
 function contextFrame(seq: number, tokens: number, contextWindow: number): Record<string, unknown> {
   return { contextWindow, kind: "context", seq, tokens, v: 1 };
+}
+
+function settingsFrame(seq: number): Record<string, unknown> {
+  return {
+    kind: "settings",
+    model: "opus",
+    models: ["opus"],
+    reported: true,
+    seq,
+    thinking: { level: "high", levels: ["high"] },
+    v: 1,
+  };
+}
+
+function commandsFrame(seq: number): Record<string, unknown> {
+  return {
+    commands: ["model", "effort"].map((name) => ({ description: name, name, source: "builtin" })),
+    kind: "commands",
+    seq,
+    v: 1,
+  };
 }
 
 function clearedFrame(seq: number): Record<string, unknown> {
@@ -103,7 +126,7 @@ test("the context ring draws the session's share, and its panel the tokens and t
     expect(drawn.right).toBeLessThanOrEqual(box.right);
 
     await ring.click();
-    const panel = frontLiveView(page).getByTestId("agent-context-popover");
+    const panel = page.getByTestId("agent-context-popover");
     await expect(panel).toContainText("68,000 of 200,000 tokens");
     await expect(panel).toContainText("34%");
 
@@ -111,11 +134,60 @@ test("the context ring draws the session's share, and its panel the tokens and t
     await expect(ring).toContainText("60%");
     await expect(panel).toContainText("120,000 of 200,000 tokens");
     await expect(panel).toContainText("60%");
+    const under = await ring.boundingBox();
+    const over = await panel.boundingBox();
+    expect(
+      (under?.y ?? 0) - ((over?.y ?? 0) + (over?.height ?? 0)),
+      "the gap over the ring"
+    ).toBeCloseTo(8, 0);
+    expect((over?.x ?? 0) + (over?.width ?? 0), "the panel's right edge").toBeCloseTo(
+      (under?.x ?? 0) + (under?.width ?? 0),
+      0
+    );
+    await ring.click();
+    await expect(panel, "a press on the ring left its panel open").toHaveCount(0);
     expect(page.url()).toContain(livePath(RING_ID));
   } finally {
     await context.close();
   }
 });
+
+// SLOW(>=2s): a live view opened on the session's replay
+besideTouchTest(
+  "beside a touch screen the ring at the foot of the pane takes a press over 44 px of height, and a mouse on it gets its fill and its tokens",
+  async ({ baseURL, besideTouch }) => {
+    await setLiveSessions([session(TOUCH_ID, "Touch")]);
+    await publishAgentStreamFrame(
+      TOUCH_ID,
+      replayOf(TOUCH_ID, [
+        settingsFrame(1),
+        commandsFrame(2),
+        turnFrame(3),
+        contextFrame(4, 68_000, 200_000),
+      ]),
+      "replay"
+    );
+    const context = await asUser(besideTouch, "alice", {
+      baseURL,
+      viewport: { height: 900, width: 1920 },
+    });
+    const page = await context.newPage();
+    try {
+      await page.goto(livePath(TOUCH_ID));
+      await expect(contextRing(page)).toContainText("34%");
+      await expect(frontLiveView(page).getByTestId("agent-thinking-picker")).toBeVisible();
+      await expect(frontLiveView(page).getByTestId("agent-settings-notice")).toHaveCount(0);
+      const ring = contextRing(page);
+      expect({ ...(await onHover(ring)), pressed: await pressedOf44(ring) }).toEqual({
+        fills: true,
+        pressed: 44,
+        title: "68,000 of 200,000 tokens",
+      });
+    } finally {
+      await context.close();
+    }
+  }
+);
 
 // SLOW(>=2s): two live views, each opened on its own session's replay and then waited on for a
 test("a window of zero and a session that published no context frame draw no ring", async ({

@@ -28,6 +28,14 @@ It carries:
   Neither is linked into the OMP profile: a plugin both installed and named by `--extension` loads twice, and the image probe refuses an image whose Envoy plugin does.
   A human debugging inside a pod with a bare `omp` has the CodeGraph tool and the repository's extensions but no Legion or Envoy tools unless it passes `--extension /opt/legion/pi-envoy --extension /opt/legion/pi-legion`;
 
+- no Oh My Pi rule as a file.
+  Legion's GitHub API budget rule, `packages/daemon/internal/runtime/omprules/rules/github-api-budget.md`, is compiled into the daemon (`legiond`) by design, and the daemon writes it at each launch of an Oh My Pi role, as the start file `omp-rules/rules/github-api-budget.md` under the generation's private directory (`launcherCommand`, `packages/daemon/internal/runtime/sandbox/launcher.go`).
+  The pod names that `omp-rules` directory as a third `--extension`, after the Envoy and Legion plugins, and Oh My Pi loads each rule in its `rules/`.
+  The launcher refuses a start whose files hold the rule while its command names no such extension of its generation, or whose command names an `omp-rules` extension, of any generation, while its files hold no rule, and the error names the rule and the extension; it writes no file of that generation and starts no process (`CheckLaunchRules`, `packages/daemon/internal/launcher/launchrules.go`).
+  A start with neither, as every Claude Code and Codex start is, passes unchanged.
+  A launcher whose hello does not say `nestedFiles` gets neither the file nor the extension, so a pod of an older image starts as before.
+  Claude Code and Codex roles read no Oh My Pi rule;
+
 - `@sjawhar/pi-dispatch`, packed from that commit's `plugins/pi-dispatch` with the `bun pm pack` step `release.yaml`'s `pi_dispatch_build` job runs, at the version the commit holds, unpacked at `/opt/legion/pi-dispatch`:
   the `dispatch` command (`bin/dispatch`), which the image build runs ([The image is probed before it publishes](the-image-is-probed-before-it-publishes.md#the-image-is-probed-before-it-publishes)), and the Dispatch skills.
   No pod names it as an extension;
@@ -277,6 +285,10 @@ It carries:
   The image carries the libraries and not the browser, which `bun run e2e:install` downloads.
   The Worker Image workflow's build launches that Playwright's WebKit once ([The image is probed before it publishes](the-image-is-probed-before-it-publishes.md#the-image-is-probed-before-it-publishes)).
   A Playwright bump fails this check if its WebKit needs a library the image lacks.
+
+- Liberation Sans, Liberation Serif and Liberation Mono from Debian trixie's `fonts-liberation`, the only fonts fontconfig finds in the image, and fontconfig rules at `/etc/fonts/local.conf` (`packages/daemon/docker/fonts/local.conf`) that give `sans-serif` and `system-ui` Liberation Sans, `serif` Liberation Serif and `monospace` Liberation Mono:
+  without them, fontconfig would give Liberation Mono to `sans-serif`, `serif` and `system-ui`, and Chrome would draw CSS `system-ui` in Liberation Mono, as it would a stack such as `Inter, ui-sans-serif, system-ui, sans-serif` where no Inter is installed; with them, Chrome draws both in Liberation Sans.
+  The build fails if `fc-match` exits non-zero or names another font for any of the four (`packages/daemon/docker/fonts/check.sh`).
 
 - a generic toolchain for the repositories the workers work, specific to none of them:
   `uv` and `uvx`; `node`, `npm`, `npx` and `corepack` from Node 24 LTS, with `pnpm`, `pnpx`, `yarn` and `yarnpkg` linked to corepack's shims (the links `corepack enable` would write, which uid 1000 cannot);

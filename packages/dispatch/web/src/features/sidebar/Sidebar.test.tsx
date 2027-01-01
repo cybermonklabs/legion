@@ -6,6 +6,7 @@ import type { ReactNode } from "react";
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 
 import { afterFrameAndTasks } from "../../__tests__/frames";
+import { prioritiesAnswer } from "../../__tests__/priorities-answer";
 import { statesOf } from "../../__tests__/registry-states";
 import { answerAgentStates } from "../../__tests__/send-answers";
 import { api } from "../../api/client";
@@ -66,7 +67,7 @@ function Rail(): ReactNode {
   const workspace = useAgentWorkspace("alice", false);
   return (
     <AgentWorkspaceNavigation.Provider value={workspace.navigation}>
-      <Sidebar user={{ event_head: "0", kind: "user", login: "alice" }} />
+      <Sidebar user={{ kind: "user", login: "alice" }} />
       <Probe />
     </AgentWorkspaceNavigation.Provider>
   );
@@ -84,12 +85,9 @@ function renderRail({
   spies.push(
     spyOn(api, "whoAmI").mockResolvedValue({ event_head: "0", kind: "user", login: "alice" }),
     spyOn(api, "getCredentialPending").mockResolvedValue(null),
-    spyOn(api, "listPriorities").mockResolvedValue({
-      empty: "No priority is live now, so the list is empty.",
-      priorities: [],
-      priority_work_parked: { by_priority: {}, count: 0, issues: [] },
-      work_under_no_priority: { by_project: {}, count: 0, issues: [] },
-    }),
+    spyOn(api, "listPriorities").mockResolvedValue(
+      prioritiesAnswer([], { empty: "No priority is live now, so the list is empty." })
+    ),
     spyOn(api, "listIssues").mockResolvedValue([]),
     spyOn(api, "listProjects").mockResolvedValue([]),
     spyOn(api, "listAgentStates").mockImplementation(statesOf(listed)),
@@ -190,18 +188,14 @@ test("the Agents heading folds its rows and still opens the Agents page", async 
   renderRail({ agentState: pins });
 
   await waitFor(() => expect(rowTexts()).toHaveLength(3));
-  expect(screen.getByRole("link", { name: "Agents New replies 2" }).getAttribute("href")).toBe(
-    "/agents"
-  );
+  expect(screen.getByRole("link", { name: "Agents" }).getAttribute("href")).toBe("/agents");
   const fold = screen.getByRole("button", { name: "Hide pinned agents" });
   expect(fold.getAttribute("aria-expanded")).toBe("true");
   expect(fold.getAttribute("aria-controls")).toBe("rail-pinned-agents");
 
   await user.click(fold);
   expect(document.getElementById("rail-pinned-agents")).toBeNull();
-  expect(screen.getByRole("link", { name: "Agents New replies 2" }).getAttribute("href")).toBe(
-    "/agents"
-  );
+  expect(screen.getByRole("link", { name: "Agents" }).getAttribute("href")).toBe("/agents");
 
   await user.click(screen.getByRole("button", { name: "Show pinned agents" }));
   expect(rowTexts()).toHaveLength(3);

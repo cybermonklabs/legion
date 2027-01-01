@@ -633,7 +633,7 @@ func capReadings(t *testing.T, pool *pgxpool.Pool, admission *Admission, candida
 	return lets
 }
 
-func TestTheFourReadersOfTheCapCountTheSameHolders(t *testing.T) {
+func TestTheThreeReadersOfTheCapCountTheSameHolders(t *testing.T) {
 	t.Parallel()
 	const holder, candidate = "LEGION-1", "LEGION-9"
 	for _, tc := range []struct {
@@ -671,10 +671,6 @@ func TestTheFourReadersOfTheCapCountTheSameHolders(t *testing.T) {
 				t.Fatalf("record.HoldersOf counts %+v, want the one holder counted as P0 = %t", held, tc.p0)
 			}
 			room := held.Capped < admission.cap
-
-			if got := slotFreeNow(t, pool, admission); got != room {
-				t.Errorf("slotFree = %t, want %t: record.HoldersOf counts %+v under a cap of 1", got, room, held)
-			}
 			p0Queued(t, pool, candidate, "C", record.P2, nil)
 			if lets := capReadings(t, pool, admission, candidate); lets != room {
 				t.Errorf("capLets for %s = %t, want %t: record.HoldersOf counts %+v", candidate, lets, room, held)
@@ -754,7 +750,7 @@ func TestAMissingResolvedPriorityReplacesAKnownOne(t *testing.T) {
 			})
 			t.Run("a held summary", func(t *testing.T) {
 				admission := New(record.NewStore(), nil, 1, testProject, nil)
-				admission.holdDeferred(map[string]intake.DispatchIssue{"LEGION-9": {Key: "LEGION-9", Status: "todo", Seq: 5, Resolved: resolvedFrom(record.P0)}}, 10)
+				admission.holdDeferred(map[string]intake.DispatchIssue{"LEGION-9": {Key: "LEGION-9", Status: "todo", Seq: 5, Resolved: resolvedFrom(record.P0)}}, intake.BarrierAt(heldSource, 10))
 				admission.refreshHeldSummary(intake.DispatchIssue{Key: "LEGION-9", Status: "todo", Seq: 7, Resolved: tc.sent})
 				if got := stillHeld(admission)["LEGION-9"].Resolved; got != tc.sent {
 					t.Fatalf("the held summary after a newer event holds %s, want %s", resolvedName(got), resolvedName(tc.sent))

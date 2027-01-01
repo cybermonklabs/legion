@@ -1,18 +1,25 @@
+load("@bazel_skylib//rules:build_test.bzl", "build_test")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test", "go_test_part")
 
 # gazelle:build_tags gcpautomation
+# gazelle:build_tags hubkind
 # gazelle:build_tags natslive
 # gazelle:exclude clusteredhub_config_automation_test.go
+# gazelle:exclude clusteredhub_file_automation_test.go
+# gazelle:exclude clusteredhub_file_kind_test.go
 
 go_library(
     name = "gcp",
     srcs = [
+        "bucket_provisioning.go",
         "cloudconfig.go",
         "clusteredhub.go",
         "clusteredhub_autopilot.go",
+        "clusteredhub_file.go",
         "clusteredhub_kube.go",
         "clusteredhub_listener.go",
         "clusteredhub_listener_settings.go",
+        "clusteredhub_proofs.go",
         "clusteredhub_route.go",
         "clusteredhub_tailnet.go",
         "dispatch.go",
@@ -26,6 +33,8 @@ go_library(
         "dispatch_listener.go",
         "dispatch_merge_window.go",
         "dispatch_roles.go",
+        "dispatch_secret_names.go",
+        "dispatch_web_search.go",
         "eventstore.go",
         "eventstore_backup.go",
         "eventstore_keeper.go",
@@ -42,24 +51,32 @@ go_library(
     importpath = "github.com/sjawhar/envoy/infra/gcp",
     visibility = ["//visibility:public"],
     deps = [
+        "//packages/envoy/clock",
+        "//packages/envoy/infra/accountgate",
         "//packages/envoy/infra/core",
         "//packages/envoy/infra/eventstore",
+        "//packages/envoy/infra/hubfile",
+        "//packages/envoy/infra/internal/kubeclient",
         "//packages/envoy/infra/internal/natschart",
         "//packages/envoy/infra/internal/providers",
         "//packages/envoy/infra/nats",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cipher/netaddr",
+        "//packages/envoy/internal/cipher/oauthwire",
+        "//packages/envoy/internal/cipher/policy",
+        "//packages/envoy/internal/cipher/record",
         "//packages/envoy/internal/cipherclient",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/legion/statetoken",
         "//packages/envoy/internal/dispatch/mergewindow/conflicts",
         "//packages/envoy/internal/dispatch/roles",
         "//packages/envoy/internal/oidc",
-        "//packages/envoy/internal/principal",
         "//packages/envoy/internal/weborigin",
         "//packages/envoy/natsgrant",
         "//packages/envoy/natslayout",
+        "//packages/envoy/natsproof",
         "//packages/envoy/natsurl",
+        "//packages/envoy/natsversion",
         "@com_github_pulumi_pulumi_gcp_sdk_v10//go/gcp/compute",
         "@com_github_pulumi_pulumi_gcp_sdk_v10//go/gcp/container",
         "@com_github_pulumi_pulumi_gcp_sdk_v10//go/gcp/organizations",
@@ -89,6 +106,11 @@ go_library(
         "@com_github_pulumi_pulumi_sdk_v3//go/pulumi/internals",
         "@com_github_pulumi_pulumi_tailscale_sdk//go/tailscale",
         "@in_gopkg_yaml_v3//:yaml_v3",
+        "@io_k8s_api//apps/v1:apps",
+        "@io_k8s_api//core/v1:core",
+        "@io_k8s_apimachinery//pkg/api/errors",
+        "@io_k8s_apimachinery//pkg/apis/meta/v1:meta",
+        "@org_golang_x_net//http/httpguts",
         "@org_golang_x_net//idna",
     ],
 )
@@ -98,24 +120,27 @@ go_test(
     size = "small",  # keep
     srcs = [
         "cloudconfig_test.go",
+        "clusteredhub_buckets_test.go",
         "clusteredhub_callout_live_test.go",
         "clusteredhub_closed_limit_live_test.go",
         "clusteredhub_config_test.go",
         "clusteredhub_construct_test.go",
         "clusteredhub_exporter_live_test.go",
+        "clusteredhub_file_test.go",
         "clusteredhub_held_render_test.go",
         "clusteredhub_kube_test.go",
         "clusteredhub_layout_test.go",
         "clusteredhub_listener_live_test.go",
         "clusteredhub_listener_livez_live_test.go",
         "clusteredhub_listener_livez_test.go",
-        "clusteredhub_listener_startup_test.go",
         "clusteredhub_listener_test.go",
         "clusteredhub_listener_token_test.go",
         "clusteredhub_live_test.go",
+        "clusteredhub_login_level_test.go",
         "clusteredhub_name_dns1035_test.go",
         "clusteredhub_own_listener_test.go",
         "clusteredhub_ping_live_test.go",
+        "clusteredhub_proofs_test.go",
         "clusteredhub_refusals_test.go",
         "clusteredhub_relabel_test.go",
         "clusteredhub_route_live_test.go",
@@ -133,6 +158,7 @@ go_test(
         "dispatch_admission_test.go",
         "dispatch_broker_test.go",
         "dispatch_cluster_only_test.go",
+        "dispatch_config_check_test.go",
         "dispatch_connection_budget_test.go",
         "dispatch_connections_test.go",
         "dispatch_construct_test.go",
@@ -146,6 +172,7 @@ go_test(
         "dispatch_existing_network_test.go",
         "dispatch_frontdoor_test.go",
         "dispatch_issue_create_scope_test.go",
+        "dispatch_meaning_graph_build_test.go",
         "dispatch_merge_bot_runner_test.go",
         "dispatch_merge_bot_sizes_test.go",
         "dispatch_merge_group_cancel_test.go",
@@ -158,8 +185,10 @@ go_test(
         "dispatch_public_origin_test.go",
         "dispatch_rbac_security_group_test.go",
         "dispatch_regional_network_test.go",
+        "dispatch_role_delivery_test.go",
         "dispatch_roles_test.go",
         "dispatch_sandbox_test.go",
+        "dispatch_secret_names_test.go",
         "dispatch_seed_uid_test.go",
         "dispatch_served_origins_test.go",
         "dispatch_service_identity_test.go",
@@ -169,6 +198,7 @@ go_test(
         "dispatch_signin_workspace_domains_test.go",
         "dispatch_test.go",
         "dispatch_trusted_proxy_ranges_test.go",
+        "dispatch_web_search_test.go",
         "early_family_test.go",
         "eventstore_backup_test.go",
         "eventstore_test.go",
@@ -183,28 +213,53 @@ go_test(
         "natshub_protected_test.go",
         "natshub_refusals_test.go",
         "natshub_test.go",
+        "private_projects_daemon_test.go",
         "private_projects_test.go",
         "production_render_test.go",
         "secret_key_test.go",
         "seed_mount_test.go",
         "sender_limit_test.go",
         "shell_test.go",
+        "source_check_test.go",
         "tailnet_joined_test.go",
         "tailnet_service_test.go",
         "user_kind_test.go",
     ],
     check = "//packages/envoy/infra/scripts:component_inputs_check",  # keep
     data = glob(["testdata/**"]) + [
+        "//packages/envoy/cmd/dispatch",  # keep
         "//packages/envoy/cmd/dispatch:testdata/signin-domain-vectors.json",  # keep
         "//packages/envoy/infra:docs/gcp-dispatch-inputs.md",  # keep
+        "//packages/envoy/infra/cmd/envoy-infra",  # keep
     ],
     deadline = 60,  # keep
     embed = [":gcp"],
+    env = {"ENVOY_TEST_BINARIES": json.encode([
+        {
+            "binaries": [{
+                "flags": [],
+                "path": "$(rlocationpath //packages/envoy/cmd/dispatch)",
+            }],
+            "command": "envoy-dispatch",
+        },
+        {
+            "binaries": [{
+                "flags": [],
+                "path": "$(rlocationpath //packages/envoy/infra/cmd/envoy-infra)",
+            }],
+            "command": "envoy-infra",
+        },
+    ])},  # keep
     shards = 4,  # keep
     tags = ["resources:memory:1300"],  # keep
     deps = [
+        "//packages/envoy/infra/accountgate",
+        "//packages/envoy/infra/buckets",
         "//packages/envoy/infra/core",
         "//packages/envoy/infra/eventstore",
+        "//packages/envoy/infra/hubfile",
+        "//packages/envoy/infra/internal/accountgatetest",
+        "//packages/envoy/infra/internal/kubeclient",
         "//packages/envoy/infra/internal/natschart",
         "//packages/envoy/infra/internal/pulumitest",
         "//packages/envoy/infra/nats",
@@ -218,6 +273,7 @@ go_test(
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/legion/statetoken",
         "//packages/envoy/internal/dispatch/mergewindow/conflicts/conflictstest",
         "//packages/envoy/internal/dispatch/roles",
         "//packages/envoy/internal/dispatch/store",
@@ -227,6 +283,9 @@ go_test(
         "//packages/envoy/internal/testwait",
         "//packages/envoy/natsgrant",
         "//packages/envoy/natslayout",
+        "//packages/envoy/natslevel",
+        "//packages/envoy/natsproof",
+        "//packages/envoy/natsversion",
         "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
         "//packages/envoy/testgo",
@@ -254,8 +313,12 @@ go_test(
         "@com_github_stretchr_testify//assert",
         "@com_github_stretchr_testify//require",
         "@in_gopkg_yaml_v3//:yaml_v3",
+        "@io_k8s_api//apps/v1:apps",
+        "@io_k8s_api//core/v1:core",
+        "@io_k8s_apimachinery//pkg/apis/meta/v1:meta",
         "@org_golang_google_protobuf//encoding/protojson",
         "@org_golang_google_protobuf//proto",
+        "@org_golang_google_protobuf//types/known/emptypb",
         "@org_golang_google_protobuf//types/known/structpb",
         "@org_golang_x_net//http2",
     ],
@@ -387,16 +450,54 @@ exports_files(
     ],
 )
 
+_GCPAUTOMATION_SRCS = [
+    "clusteredhub_config_automation_test.go",
+    "clusteredhub_file_automation_test.go",
+    "export_test.go",
+    "shell_test.go",
+]
+
+_GCPAUTOMATION_DEPS = [
+    "//packages/envoy/clock",
+    "//packages/envoy/infra/accountgate",
+    "//packages/envoy/infra/core",
+    "//packages/envoy/infra/hubfile",
+    "//packages/envoy/infra/internal/natschart",
+    "//packages/envoy/infra/nats",
+    "//packages/envoy/internal/testwait",
+    "//packages/envoy/natslayout",
+    "//packages/envoy/natsproof",
+    "//packages/envoy/natsversion",
+    "@com_github_pulumi_pulumi_kubernetes_sdk_v4//go/kubernetes",
+    "@com_github_pulumi_pulumi_kubernetes_sdk_v4//go/kubernetes/core/v1:core",
+    "@com_github_pulumi_pulumi_sdk_v3//go/auto",
+    "@com_github_pulumi_pulumi_sdk_v3//go/auto/optpreview",
+    "@com_github_pulumi_pulumi_sdk_v3//go/auto/optrefresh",
+    "@com_github_pulumi_pulumi_sdk_v3//go/auto/optup",
+    "@com_github_pulumi_pulumi_sdk_v3//go/common/tokens",
+    "@com_github_pulumi_pulumi_sdk_v3//go/common/workspace",
+    "@com_github_pulumi_pulumi_sdk_v3//go/pulumi",
+    "@com_github_stretchr_testify//require",
+    "@in_gopkg_yaml_v3//:yaml_v3",
+    "@io_k8s_api//apps/v1:apps",
+    "@io_k8s_client_go//kubernetes/scheme",
+]
+
+_GCPAUTOMATION_PARTS = {
+    "gcp_gcpautomation_closed_limit_test": "TestFinalHelmConfigMapRefusesUnsafeClosedLimitBeforeAPI",
+    "gcp_gcpautomation_cut_off_deploy_test": "TestAccountGateCompareAfterADeployThatWasCutOff",
+}
+
 # keep
 go_tagged_test(
     name = "gcp_gcpautomation_test",
     size = "small",
-    srcs = [
-        "clusteredhub_config_automation_test.go",
-        "export_test.go",
-        "shell_test.go",
-    ],
+    srcs = _GCPAUTOMATION_SRCS,
     of = "gcp_test",
+    args = [
+        "-test.skip",
+        anchored(_GCPAUTOMATION_PARTS.values()),
+    ],
     data = ["@pulumi_kubernetes_linux_amd64//:plugin"],
     deadline = 60,
     env = {
@@ -406,23 +507,50 @@ go_tagged_test(
         "PULUMI_IGNORE_AMBIENT_PLUGINS": "true",
     },
     tag = "gcpautomation",
-    tags = ["x86_64"],
-    tools = ["pulumi"],
-    deps = [
-        "//packages/envoy/infra/core",
-        "//packages/envoy/infra/internal/natschart",
-        "//packages/envoy/infra/nats",
-        "//packages/envoy/internal/testwait",
-        "@com_github_pulumi_pulumi_kubernetes_sdk_v4//go/kubernetes",
-        "@com_github_pulumi_pulumi_kubernetes_sdk_v4//go/kubernetes/core/v1:core",
-        "@com_github_pulumi_pulumi_sdk_v3//go/auto",
-        "@com_github_pulumi_pulumi_sdk_v3//go/auto/optdestroy",
-        "@com_github_pulumi_pulumi_sdk_v3//go/auto/optpreview",
-        "@com_github_pulumi_pulumi_sdk_v3//go/auto/optup",
-        "@com_github_pulumi_pulumi_sdk_v3//go/common/tokens",
-        "@com_github_pulumi_pulumi_sdk_v3//go/common/workspace",
-        "@com_github_pulumi_pulumi_sdk_v3//go/pulumi",
-        "@com_github_stretchr_testify//require",
-        "@in_gopkg_yaml_v3//:yaml_v3",
+    tags = [
+        "cpu:4",
+        "x86_64",
     ],
+    tools = ["pulumi"],
+    deps = _GCPAUTOMATION_DEPS,
+)
+
+# keep
+[
+    go_test_part(
+        name = name,
+        of = "gcp_gcpautomation_test",
+        args = [
+            "-test.run",
+            anchored([test]),
+        ],
+        tools = ["pulumi"],
+    )
+    for name, test in _GCPAUTOMATION_PARTS.items()
+]
+
+# keep
+go_tagged_test(
+    name = "gcp_hubkind_test",
+    size = "small",
+    srcs = _GCPAUTOMATION_SRCS + ["clusteredhub_file_kind_test.go"],
+    of = "gcp_test",
+    data = [],
+    env = {},
+    gotags = ["gcpautomation"],
+    tag = "hubkind",
+    tags = ["manual"],
+    deps = _GCPAUTOMATION_DEPS + [
+        "//packages/envoy/infra/internal/kubeclient",
+        "@io_k8s_api//core/v1:core",
+        "@io_k8s_apimachinery//pkg/apis/meta/v1:meta",
+        "@io_k8s_client_go//kubernetes",
+    ],
+)
+
+# keep
+build_test(
+    name = "gcp_hubkind_build_test",
+    size = "small",
+    targets = [":gcp_hubkind_test"],
 )

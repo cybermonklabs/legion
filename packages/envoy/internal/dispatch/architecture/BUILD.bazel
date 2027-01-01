@@ -1,5 +1,7 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
+# gazelle:build_tags testhooks
+
 # keep
 ALONE = ["TestSyncDeadlineIsRecordedOnTheRow"]
 
@@ -10,7 +12,9 @@ go_library(
         "doc.go",
         "flight.go",
         "importer.go",
+        "nohooks.go",
         "push.go",
+        "testhooks.go",
         "ticker.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/architecture",
@@ -19,6 +23,7 @@ go_library(
         "//packages/envoy/clock",
         "//packages/envoy/githubrate",
         "//packages/envoy/internal/dispatch/accesslog",
+        "//packages/envoy/internal/dispatch/apirefusal",
         "//packages/envoy/internal/dispatch/architecture/notes",
         "//packages/envoy/internal/dispatch/cichecks",
         "//packages/envoy/internal/dispatch/duty",
@@ -42,6 +47,7 @@ go_test(
     srcs = [
         "ci_checks_map_test.go",
         "importer_content_failure_test.go",
+        "importer_hooks_test.go",
         "importer_line_endings_test.go",
         "importer_record_test.go",
         "importer_refusers_test.go",
@@ -58,6 +64,7 @@ go_test(
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/architecture/architecture_test.tsv",
     data = glob(["testdata/**"]) + [
+        "//packages/envoy/internal/dispatch/model:event_payload_recordings",  # keep
         "//packages/envoy/scripts:fixtures/github/push.json",  # keep
     ],
     embed = [":architecture"],
@@ -78,8 +85,10 @@ go_test(
         "//packages/envoy/internal/dispatch/githubapp/ratelimit",
         "//packages/envoy/internal/dispatch/githubreads",
         "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/model/payloadcases",
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/sqlstate/sqlstatetest",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/texttrees",
         "//packages/envoy/internal/githubtest",

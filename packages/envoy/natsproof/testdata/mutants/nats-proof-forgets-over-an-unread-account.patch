@@ -1,0 +1,15 @@
+# nats-proof-forgets-over-an-unread-account: an account that a reading cannot read takes away what the reading before it showed of the account.
+# package: ./natsproof/
+# must fail: TestLiveAccountsDifferWhereTwoReadingsShowTheSame/around_an_unknown_field_of_the_account
+# must fail: TestLiveAccountsStandAfterEverySequenceOfReadings
+--- a/packages/envoy/natsproof/readings.go
++++ b/packages/envoy/natsproof/readings.go
+@@ -53,7 +53,7 @@
+ 		}
+ 		looked := map[place]sight{}
+ 		for at, before := range seen {
+-			if r.unread[at.accountOn] {
++			if false {
+ 				looked[at] = before
+ 			}
+ 		}

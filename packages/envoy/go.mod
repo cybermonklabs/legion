@@ -1,6 +1,6 @@
 module github.com/sjawhar/envoy
 
-go 1.27.3
+go 1.27.5
 
 require (
 	authelia.com/provider/oauth2 v0.3.3
@@ -30,6 +30,7 @@ require (
 	github.com/go-jose/go-jose/v4 v4.1.6
 	github.com/go-logr/logr v1.4.4
 	github.com/go-logr/stdr v1.2.2
+	github.com/google/go-containerregistry v0.22.1
 	github.com/google/go-github/v93 v93.0.0
 	github.com/google/pprof v0.0.0-20261026192309-dbd0ed30aa88
 	github.com/google/uuid v1.6.0
@@ -67,6 +68,7 @@ require (
 	go.uber.org/goleak v1.3.0
 	golang.org/x/crypto v0.61.0
 	golang.org/x/exp v0.0.0-20261113113407-e3970619a1a4
+	golang.org/x/mod v0.44.0
 	golang.org/x/net v0.65.0
 	golang.org/x/oauth2 v0.38.0
 	golang.org/x/sync v0.25.0
@@ -74,7 +76,6 @@ require (
 	golang.org/x/term v0.49.0
 	golang.org/x/text v0.45.0
 	golang.org/x/time v0.16.0
-	golang.org/x/tools v0.54.0
 	google.golang.org/api v0.312.0
 	google.golang.org/grpc v1.85.0
 	google.golang.org/protobuf v1.36.12
@@ -116,7 +117,9 @@ require (
 	github.com/cpuguy83/dockercfg v0.3.2 // indirect
 	github.com/dgraph-io/ristretto v0.2.0 // indirect
 	github.com/distribution/reference v0.6.0 // indirect
-	github.com/docker/go-connections v0.6.0 // indirect
+	github.com/docker/cli v29.7.2+incompatible // indirect
+	github.com/docker/docker-credential-helpers v0.9.3 // indirect
+	github.com/docker/go-connections v0.7.0 // indirect
 	github.com/docker/go-units v0.5.0 // indirect
 	github.com/dustin/go-humanize v1.0.1 // indirect
 	github.com/dylibso/observe-sdk/go v0.0.0-20240828172851-9145d8ad07e1 // indirect
@@ -189,8 +192,8 @@ require (
 	go.opentelemetry.io/otel/trace v1.47.0 // indirect
 	go.opentelemetry.io/proto/otlp v1.11.1 // indirect
 	go.uber.org/atomic v1.12.0 // indirect
-	go.yaml.in/yaml/v3 v3.0.5 // indirect
-	golang.org/x/mod v0.44.0 // indirect
+	go.yaml.in/yaml/v3 v3.0.6 // indirect
+	golang.org/x/tools v0.54.0 // indirect
 	google.golang.org/genproto v0.0.0-20261110000943-09e21b237f2c // indirect
 	google.golang.org/genproto/googleapis/api v0.0.0-20261110000943-09e21b237f2c // indirect
 	google.golang.org/genproto/googleapis/rpc v0.0.0-20261110000943-09e21b237f2c // indirect
@@ -199,9 +202,9 @@ require (
 
 // The fork of ygo keeps the upstream module path. Consume its published tag through a remote
 // versioned replacement. Releases are cut on cybermonklabs/ygo with knives as
-// release/v1.55.1/<date> on the v1.55.1 series, each tagged v1.55.1-legion.<n>, and never on a
-// personal account. RELEASE_NOTES.md in the tagged fork lists the current members and describes
-// their features.
+// release/v1.55.1/<date> on the v1.55.1 series, each tagged v1.55.1-legion.<n>, or
+// v1.55.1-legion.<n>.<m> for a repair of that release alone, and never on a personal account.
+// RELEASE_NOTES.md in the tagged fork lists the current members and describes their features.
 //
 // This fork requires github.com/gorilla/websocket v1.5.4-0.20240701034025-d67f41855da4 (the fix
 // for GO-2026-6278), so the replacement below holds it even though require selects a later version.
@@ -211,10 +214,12 @@ require (
 // Runtime constraints relied on by Dispatch:
 // - A commit never waits on a room's persistence worker while that worker runs; an update that
 //   cannot pass at once queues for a feeder, and a wait on that queue covers only earlier work.
-// - A room answers a SyncStep1 in Update frames of about 64 KiB and then a SyncStep2
-//   (stateFrameBytes), which the document sockets' bounds weigh
+// - A room answers the SyncStep1 of a page that holds nothing in Update frames of about 64 KiB
+//   and then a SyncStep2 (stateFrameBytes), which the document sockets' bounds weigh
 //   (internal/dispatch/docs/write_queue.go) and the test peer passes frame by frame (docstest's
-//   Peer.Answers, from which AnswerDoc builds the state).
+//   Peer.Answers, from which AnswerDoc builds the state). It answers a page that holds a state
+//   with one SyncStep2 of any length: the page's editor reads the document after each frame, and
+//   deletes a list item, a table row or a quote whose content the next frame carries.
 // - After ygo writes a close frame for a cancel cause, it waits up to 5 s for the WebSocket
 //   closing handshake before closing the connection (closeHandshakeTimeout). When a queued-frame
 //   write fails while input is still accepted, ygo stops writing and keeps reading for at most
@@ -240,11 +245,17 @@ require (
 //   holds a commit whose observer events could not be built, marked LoggedUpdate.Unobserved: no
 //   OnUpdate runs for it, so the room's drain queues no store for it and fails the room
 //   (internal/dispatch/docs/websocket.go, classifyDrained).
+// - What a cut leaves of a text or an array holds about twice its own size at most, and a map holds
+//   room only for its own entries. So the limit on open documents counts a document's items and
+//   stored rows, and no deleted text (internal/dispatch/docs/roomlimit.go).
+// - The rest of a struct that a document holds in part takes the parent of the part it holds, so an
+//   open document and a reader of its stored state hold each block in the same place
+//   (internal/dispatch/docs/block_rest_page_test.go).
 //
 // packages/daemon/go.mod, packages/envoy/infra/go.mod and tools/go.mod hold this replace for their
 // builds with no workspace; moving the fork's version changes all four lines: Go refuses a
 // workspace whose modules disagree on a replace.
-replace github.com/reearth/ygo => github.com/cybermonklabs/ygo v1.55.1-legion.33
+replace github.com/reearth/ygo => github.com/cybermonklabs/ygo v1.55.1-legion.37.1
 
 // The ygo fork's websocket version holds whatever another module of the root go.work requires (the
 // daemon's k8s.io/client-go requires a later one). The root go.work holds it for every build in the

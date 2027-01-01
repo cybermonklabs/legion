@@ -415,8 +415,8 @@ func newHandoffReportRig(t *testing.T, bound bool, model rigModel) *handoffRepor
 	}
 	r := startRig(t, rigOptions{script: handoffReportScript, model: model, dispatch: true})
 	const title = "The worker can finish while Legion is stopped"
-	dispatchCall(t, r.scratch.base, http.MethodPost, "/api/v1/projects", map[string]string{"key": r.cfg.Project, "name": title}, nil)
-	dispatchCall(t, r.scratch.base, http.MethodPut, "/api/v1/projects/"+r.cfg.Project+"/default-repository", map[string]string{"repo": liveRepo}, nil)
+	dispatchCall(t, r.scratch.base, http.MethodPost, "/api/v2/projects", map[string]string{"key": r.cfg.Project, "name": title}, nil)
+	dispatchCall(t, r.scratch.base, http.MethodPatch, "/api/v2/projects/"+r.cfg.Project, map[string]string{"default_repository": liveRepo}, nil)
 	key := firstMessageIssue(t, r, title, false)
 	dispatchCall(t, r.scratch.base, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"status": "in_progress", "labels": []string{"legion"}}, nil)
 	completion := &lateCompletionLive{liveAgentProof: r.liveAgentProof, key: key, title: title, number: 123, home: r.home, profile: r.profile,
@@ -667,10 +667,11 @@ func returnedReportWords(t *testing.T, turn string) string {
 	return ""
 }
 
-func handoffTaskReport(t *testing.T, call *paneCall) *handoffReportIdentity {
+func taskReportIdentity(t *testing.T, task string) (*handoffReportIdentity, string) {
 	t.Helper()
 	var binding *handoffReportIdentity
-	for line := range strings.SplitSeq(call.task, "\n") {
+	var carried string
+	for line := range strings.SplitSeq(task, "\n") {
 		if text, ok := strings.CutPrefix(strings.TrimSpace(line), handoffReportMarker); ok {
 			if binding != nil {
 				t.Fatal("one task contained multiple report identities")
@@ -679,9 +680,17 @@ func handoffTaskReport(t *testing.T, call *paneCall) *handoffReportIdentity {
 			if err := json.Unmarshal([]byte(text), &got); err != nil || got.Run == "" || got.Launch <= 0 || got.BindingID == "" || got.Phase == "" {
 				t.Fatalf("the delivered task did not carry a complete report identity: %v", err)
 			}
-			binding = &got
-			call.input["task_report"] = json.RawMessage(text)
+			binding, carried = &got, text
 		}
+	}
+	return binding, carried
+}
+
+func handoffTaskReport(t *testing.T, call *paneCall) *handoffReportIdentity {
+	t.Helper()
+	binding, carried := taskReportIdentity(t, call.task)
+	if binding != nil {
+		call.input["task_report"] = json.RawMessage(carried)
 	}
 	return binding
 }

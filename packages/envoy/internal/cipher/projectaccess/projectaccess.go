@@ -77,7 +77,7 @@ var (
 	errStillAsking       = errors.New("projectaccess: dispatch has not answered a call already in flight")
 )
 
-var outageCodes = []string{"DATABASE_UNAVAILABLE", "OIDC_ISSUER_UNAVAILABLE"}
+var outageCodes = []string{"DATABASE_UNAVAILABLE", "DATABASE_BUSY", "OIDC_ISSUER_UNAVAILABLE"}
 
 const internalCode = "INTERNAL"
 
@@ -121,6 +121,15 @@ func (e *MemberKindUncheckable) Error() string {
 func (e *MemberKindUncheckable) Unwrap() error { return e.Err }
 
 func (e *MemberKindUncheckable) CallerEnded() bool { return errors.Is(e.Err, context.Canceled) }
+
+// UnreadKindError says in fixed words why a person's member kind could not be read. The text of Err, an
+// error of Client.MemberKind or ClassifyMember, can hold the person's address, so a log line or an answer
+// that must not name the person takes this error in its place.
+type UnreadKindError struct{ Err error }
+
+func (e *UnreadKindError) Error() string { return uncheckableReason(e.Err) }
+
+func (e *UnreadKindError) Unwrap() error { return e.Err }
 
 func uncheckableReason(err error) string {
 	switch {
@@ -206,6 +215,9 @@ type Client struct {
 	Commit string
 
 	FailureTTL time.Duration
+
+	// RequireDeadline is whether an answer that a person is not held counts only where it names a deadline.
+	RequireDeadline bool
 
 	read dispatchread.Reader
 	now  func() time.Time
@@ -422,7 +434,7 @@ func VisibleAsOf(ctx context.Context, a Access, person string, projects []string
 	pending := projects
 	for pass := 0; len(pending) > 0; pass++ {
 		if pass == maxRecheckPasses {
-			return time.Time{}, fmt.Errorf("projectaccess: the answers for %s aged past %s while %d projects were checked", person, CacheTTL, len(projects))
+			return time.Time{}, fmt.Errorf("projectaccess: the answers aged past %s while %d projects were checked", CacheTTL, len(projects))
 		}
 		for _, project := range pending {
 			answer, err := a.Access(ctx, project, person)

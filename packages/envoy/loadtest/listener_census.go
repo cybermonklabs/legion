@@ -10,8 +10,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/sjawhar/envoy/listenerclient"
 	"github.com/sjawhar/envoy/listenerwire"
-	"github.com/sjawhar/envoy/loadtest/listenerclient"
 	"github.com/sjawhar/envoy/roleresolution"
 )
 
@@ -59,11 +59,11 @@ func listenerCensus(sessions []listenerwire.SessionInfo, interests []listenerwir
 }
 
 func readListenerCensus(ctx context.Context, client *listenerclient.Client) (listenerCensusSample, error) {
-	sessions, err := client.SessionList(ctx)
+	sessions, err := client.Sessions(ctx, listenerclient.SessionsQuery{Unresponsive: true})
 	if err != nil {
 		return listenerCensusSample{}, err
 	}
-	interests, err := client.InterestList(ctx)
+	interests, err := client.Interests(ctx, "")
 	if err != nil {
 		return listenerCensusSample{}, err
 	}
@@ -141,8 +141,16 @@ func (s *listenerCensusSeries) report() listenerCensusReport {
 	return report
 }
 
+const listenerCensusHelp = `Reads the sessions, then the interests, right away, and again -every after each read began. The JSON
+holds the first read's UTC date (date), the number of reads (reads), and in ranges the minimum and
+maximum of each count: the live and unresponsive sessions, the interest rows of listed, ended and
+stopped sessions, and the topics of all rows. An ended row is one whose session is not listed and
+that is not marked stopped. ends_per_minute is the number of rows that were ended in a read and not
+in the read before it, divided by the minutes from the first read to the last, and 0 for one read.
+The JSON holds no session id, machine id or topic name.`
+
 func runListenerCensus(args []string) (err error) {
-	fs := flag.NewFlagSet("listener-census", flag.ExitOnError)
+	fs := newCommandFlagSet("listener-census", flag.ExitOnError)
 	listener := fs.String("listener", "", "listener base URL (required)")
 	tokenFile := fs.String("token-file", "", "file holding the listener bearer (required)")
 	reads := fs.Int("reads", 12, "number of times to read both lists")
@@ -167,11 +175,9 @@ func runListenerCensus(args []string) (err error) {
 		return err
 	}
 	defer func() { err = redactToken(err, token) }()
-	client := &listenerclient.Client{
-		URL: strings.TrimRight(*listener, "/"), Token: token,
-		HTTP: noRedirectClient(10 * time.Second),
-	}
-	defer client.HTTP.CloseIdleConnections()
+	sender := noRedirectClient(10 * time.Second)
+	defer sender.CloseIdleConnections()
+	client := newListenerClient(strings.TrimRight(*listener, "/"), token, sender)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	var series listenerCensusSeries

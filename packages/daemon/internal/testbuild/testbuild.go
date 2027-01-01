@@ -114,8 +114,15 @@ func buildEnvoy(command string) (string, error) {
 	binary := filepath.Join(dir, path.Base(command))
 	started := time.Now()
 	args := []string{"build", "-C", module, "-o", binary}
-	if command == dispatchCommand {
+	switch command {
+	case dispatchCommand:
 		args = append(args, "-tags", dispatchTestTag)
+	case "./internal/testnats/cmd/natsd", "./internal/testnats/cmd/fixturebuckets":
+		stamp, err := NATSServerStamp(module)
+		if err != nil {
+			return "", fmt.Errorf("build %s: %w", command, err)
+		}
+		args = append(args, stamp...)
 	}
 	build := exec.Command("go", append(args, command)...)
 	if _, err := testgo.Output(build); err != nil {
@@ -123,6 +130,24 @@ func buildEnvoy(command string) (string, error) {
 	}
 	fmt.Fprintf(os.Stderr, "testbuild: built %s in %s\n", command, time.Since(started).Round(time.Millisecond))
 	return binary, nil
+}
+
+// NATSServerStamp returns the go flags of the stamp rule in the Envoy module at module. A tree from
+// before the rule, which LEGION_E2E_REPO_ROOT may name, holds no helper and takes no flags.
+func NATSServerStamp(module string) ([]string, error) {
+	helper := filepath.Join(module, "scripts", "nats-server-stamp.sh")
+	if _, err := os.Stat(helper); errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	out, err := exec.Command("bash", helper).Output()
+	if err != nil {
+		var exit *exec.ExitError
+		if errors.As(err, &exit) {
+			return nil, fmt.Errorf("%s: %w: %s", helper, err, strings.TrimSpace(string(exit.Stderr)))
+		}
+		return nil, fmt.Errorf("%s: %w", helper, err)
+	}
+	return strings.Split(strings.TrimSpace(string(out)), "\n"), nil
 }
 
 func prebuiltBinary(prebuilt, command string) (string, error) {
@@ -170,8 +195,12 @@ func bazelBinary(command string, getenv func(string) string) (string, bool, erro
 		variable = "LEGION_TEST_BUILD_DISPATCH"
 	case "./cmd/listener":
 		variable = "LEGION_TEST_BUILD_LISTENER"
+	case "./cmd/role-service":
+		variable = "LEGION_TEST_BUILD_ROLE_SERVICE"
 	case "./cmd/dev-oidc-issuer":
 		variable = "LEGION_TEST_BUILD_OIDC_ISSUER"
+	case "./cmd/merge-window":
+		variable = "LEGION_TEST_BUILD_MERGE_WINDOW"
 	case "./internal/testnats/cmd/natsd":
 		variable = "LEGION_TEST_BUILD_NATSD"
 	case "./internal/testnats/cmd/fixturebuckets":
@@ -260,8 +289,18 @@ func envoyCheckout(dir string) bool {
 
 func ProvisionFixtureBuckets(t testing.TB, natsURL string, flags ...string) {
 	t.Helper()
-	binary := EnvoyBinary(t, "./internal/testnats/cmd/fixturebuckets")
-	if output, err := exec.Command(binary, append([]string{"-url", natsURL}, flags...)...).CombinedOutput(); err != nil {
-		t.Fatalf("fixturebuckets could not provision %s with the buckets a listener copies: %v\n%s", natsURL, err, output)
+	ProvisionFixtureBucketsAs(t, natsURL, "", flags...)
+}
+
+// ProvisionFixtureBucketsAs provisions them on a server that takes no login but one of its users': seedFile names the
+// file of that user's seed.
+func ProvisionFixtureBucketsAs(t testing.TB, natsURL, seedFile string, flags ...string) {
+	t.Helper()
+	command := exec.Command(EnvoyBinary(t, "./internal/testnats/cmd/fixturebuckets"), append([]string{"-url", natsURL}, flags...)...)
+	if seedFile != "" {
+		command.Env = append(os.Environ(), "FIXTUREBUCKETS_NKEY_SEED_FILE="+seedFile)
+	}
+	if output, err := command.CombinedOutput(); err != nil {
+		t.Fatalf("fixturebuckets could not provision %s with the operator-managed buckets: %v\n%s", natsURL, err, output)
 	}
 }

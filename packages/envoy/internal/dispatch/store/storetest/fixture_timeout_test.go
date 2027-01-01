@@ -2,13 +2,14 @@ package storetest
 
 import (
 	"context"
-	"errors"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // A statement a product path sends on the store's pool past the role's default statement_timeout
@@ -27,9 +28,8 @@ func TestAFixtureWritePassesTheRolesDefaultAndAProductStatementDoesNot(t *testin
 	const pastTheDefault = `select pg_sleep(0.5)`
 
 	_, err := slow.Pool.Exec(ctx, pastTheDefault)
-	var pgErr *pgconn.PgError
-	if !errors.As(err, &pgErr) || pgErr.Code != "57014" {
-		t.Fatalf("a product statement past the role's %s default answered %v, want SQLSTATE 57014", LockWaitRoleDefault, err)
+	if !store.ReadSQLState(err).Is(pgerrcode.QueryCanceled) {
+		t.Fatalf("a product statement past the role's %s default answered %v, want SQLSTATE %s", LockWaitRoleDefault, err, pgerrcode.QueryCanceled)
 	}
 
 	start := time.Now()
@@ -44,7 +44,7 @@ func TestAFixtureWritePassesTheRolesDefaultAndAProductStatementDoesNot(t *testin
 	}
 
 	_, err = slow.Pool.Exec(ctx, pastTheDefault)
-	if !errors.As(err, &pgErr) || pgErr.Code != "57014" {
-		t.Fatalf("after the fixture's transaction a product statement past the default answered %v, want SQLSTATE 57014: the lifted bound leaked onto a pooled connection", err)
+	if !store.ReadSQLState(err).Is(pgerrcode.QueryCanceled) {
+		t.Fatalf("after the fixture's transaction a product statement past the default answered %v, want SQLSTATE %s: the lifted bound leaked onto a pooled connection", err, pgerrcode.QueryCanceled)
 	}
 }

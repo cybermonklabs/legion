@@ -1,0 +1,14 @@
+# nats-closer-unnamed-server-ignored: a server that is not named holds no row open.
+# package: ./internal/cipher/closer/
+# must fail: TestAServerThatTheSettingDoesNotNameHoldsARowOpen
+--- a/packages/envoy/internal/cipher/closer/look.go
++++ b/packages/envoy/internal/cipher/closer/look.go
+@@ -399,7 +399,7 @@
+ 		switch {
+ 		case len(report.Silent) > 0:
+ 			report.States[i] = ServerSilent
+-		case len(report.Unnamed) > 0:
++		case false && len(report.Unnamed) > 0:
+ 			report.States[i] = ServerUnnamed
+ 		case l.stays[i]:
+ 			report.States[i] = ConnectionStays

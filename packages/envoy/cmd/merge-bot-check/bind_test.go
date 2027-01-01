@@ -37,7 +37,7 @@ func auditCreateRow(t *testing.T, name, uid, principal string, labelled bool) js
 // a Job that has no create of its own.
 func TestReadAuditCreatesTakesOnlyTheLabelBoundCreates(t *testing.T) {
 	t.Parallel()
-	rows := []json.RawMessage{auditCreateRow(t, "mbb-aaaa-1-k9x0qa-p1-m4z1w", "uid-p1", "build-manager@theorem-agent-infra.iam.gserviceaccount.com", true)}
+	rows := []json.RawMessage{auditCreateRow(t, "mbb-aaaa-1-k9x0qa-p1-m4z1w", "uid-p1", "build-manager@example-project.iam.gserviceaccount.com", true)}
 	for i := range 37 {
 		rows = append(rows, auditCreateRow(t, fmt.Sprintf("other-%d", i), "", fmt.Sprintf("principal-%d@example.invalid", i%4), false))
 	}

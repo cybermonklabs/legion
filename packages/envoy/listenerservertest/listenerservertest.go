@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -43,6 +44,7 @@ import (
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/internal/webhook"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -70,7 +72,13 @@ func Run(run func() int) int { return cmdtest.Run(run) }
 type Option func(*settings)
 
 type settings struct {
-	keysStatus int
+	keysStatus    int
+	natsURL       string
+	webhookSecret string
+	ciLane        bool
+	brokerURL     string
+	messageIDKey  string
+	flags         []string
 }
 
 // WithKeysFailing has the issuer answer every read of its key set with status from before the
@@ -80,10 +88,55 @@ func WithKeysFailing(status int) Option {
 	return func(s *settings) { s.keysStatus = status }
 }
 
+// WithNATSURL runs the listener on the NATS server at url, which the test started, in place of one
+// of its own.
+func WithNATSURL(url string) Option {
+	return func(s *settings) { s.natsURL = url }
+}
+
+// WithGitHubWebhook has the listener take GitHub's deliveries at POST /webhook/github, each signed
+// with secret.
+func WithGitHubWebhook(secret string) Option {
+	return func(s *settings) { s.webhookSecret = secret }
+}
+
+// WithCILane has the listener store each workflow_job and workflow_run delivery on the stream of CI
+// events.
+func WithCILane() Option {
+	return func(s *settings) { s.ciLane = true }
+}
+
+// WithBroker has the listener take the access tokens the token broker at url answers for, each with
+// a DPoP proof that names the listener by Server.URL.
+func WithBroker(url string) Option {
+	return func(s *settings) { s.brokerURL = url }
+}
+
+// WithMessageIDKeyFile has the listener store messages under ids of the message id key in the file at
+// path.
+func WithMessageIDKeyFile(path string) Option {
+	return func(s *settings) { s.messageIDKey = path }
+}
+
+// WithLongWaits runs a build of the listener that waits for hours, not seconds, for NATS to confirm or
+// answer: a slow server then delays a test that checks none of those waits, and does not fail it. A
+// Bazel test names //packages/envoy/cmd/listener:listener_test_alone under these flags.
+func WithLongWaits() Option {
+	return func(s *settings) {
+		s.flags = []string{"-ldflags", "-X main.publishAckWaitBuild=1h0m0s -X main.consumerAckWaitBuild=2h0m0s" +
+			" -X main.storeRequestWaitBuild=2h0m0s -X main.sendRequestBudgetBuild=2h0m0s"}
+	}
+}
+
 // Server is one listener process the test started, with the NATS server and the issuer it runs
 // on.
 type Server struct {
-	URL     string
+	URL string
+	// StartedAt is when the listener's process was started, and ReadyAt when /healthz first
+	// answered 200.
+	StartedAt time.Time
+	ReadyAt   time.Time
+
 	natsURL string
 	issuer  *oidctest.Issuer
 	key     *oidctest.Key
@@ -92,10 +145,10 @@ type Server struct {
 	http    *http.Client
 }
 
-// Start starts the listener on a NATS server of its own, provisioned with the stream and the
-// buckets a listener copies, behind its shared token (SharedToken) and a projected-token verifier
-// over an issuer of its own that lists Dispatch's account (DispatchPrincipal) alone, and returns
-// once the listener answers /healthz healthy. The listener stops when the test ends.
+// Start provisions the operator-managed buckets on a NATS server of its own (or WithNATSURL's),
+// then starts the listener with its shared token (SharedToken) and a projected-token verifier over
+// an issuer that lists Dispatch's account (DispatchPrincipal) alone. It returns once the listener
+// answers /healthz healthy. The listener stops when the test ends.
 func Start(t *testing.T, options ...Option) *Server {
 	t.Helper()
 	var set settings
@@ -107,10 +160,14 @@ func Start(t *testing.T, options ...Option) *Server {
 	if set.keysStatus != 0 {
 		issuer.FailKeys(set.keysStatus)
 	}
-	_, natsURL := testnats.Start(t)
+	natsURL := set.natsURL
+	if natsURL == "" {
+		_, natsURL = testnats.Start(t)
+	}
 	bustest.ProvisionURL(t, natsURL, 1)
-	binary := cmdtest.BuildCommand(t, cmdtest.Command{Name: command, Dir: listenerDir(t)})
+	binary := cmdtest.BuildCommand(t, cmdtest.Command{Name: command, Dir: listenerDir(t), Flags: set.flags})
 	held := cmdtest.HoldPort(t)
+	origin := "http://127.0.0.1:" + strconv.Itoa(held.Port)
 	cmd := exec.Command(binary)
 	cmd.Env = []string{
 		"PORT=" + strconv.Itoa(held.Port),
@@ -123,20 +180,49 @@ func Start(t *testing.T, options ...Option) *Server {
 		"ENVOY_OIDC_ACCOUNTS=" + DispatchPrincipal,
 		"ENVOY_DISPATCH_PRINCIPAL=" + DispatchPrincipal,
 	}
+	if set.webhookSecret != "" {
+		cmd.Env = append(cmd.Env, "ENVOY_WEBHOOKS=github", "ENVOY_GITHUB_WEBHOOK_SECRET="+set.webhookSecret, "ENVOY_REVIEWER_APP_ID=1")
+	}
+	if set.ciLane {
+		cmd.Env = append(cmd.Env, webhook.CILaneEnvVar+"=on")
+	}
+	if set.messageIDKey != "" {
+		cmd.Env = append(cmd.Env, bus.MessageIDKeyFileEnvVar+"="+set.messageIDKey)
+	}
+	if set.brokerURL != "" {
+		account := filepath.Join(t.TempDir(), "listener-account-token")
+		if err := os.WriteFile(account, []byte("listener-account-token\n"), 0o600); err != nil {
+			t.Fatalf("write the listener's own account token: %v", err)
+		}
+		cmd.Env = append(cmd.Env, "ENVOY_AGENT_SECRETS_URL="+set.brokerURL, "ENVOY_AGENT_SECRETS_ACCOUNT_TOKEN_FILE="+account, "ENVOY_PUBLIC_URL="+origin)
+	}
 	held.Pass(cmd, "ENVOY_LISTEN_FD")
 	transport := &http.Transport{}
 	t.Cleanup(transport.CloseIdleConnections)
 	s := &Server{
-		URL:     "http://127.0.0.1:" + strconv.Itoa(held.Port),
-		natsURL: natsURL,
-		issuer:  issuer,
-		key:     key,
-		client:  bustest.Client(t, natsURL),
-		process: cmdtest.Start(t, "the listener", cmd),
-		http:    &http.Client{Transport: transport},
+		URL:       origin,
+		natsURL:   natsURL,
+		issuer:    issuer,
+		key:       key,
+		client:    bustest.Client(t, natsURL),
+		StartedAt: time.Now(),
+		process:   cmdtest.Start(t, "the listener", cmd),
+		http:      &http.Client{Transport: transport},
 	}
 	s.awaitHealthy(t)
 	return s
+}
+
+// Output is what the listener has written to its standard output and error so far.
+func (s *Server) Output() string { return s.process.Output.String() }
+
+// Stop stops the listener with SIGTERM, as a deploy does, and returns once its process has exited.
+// Every Start gives its listener the same machine id, and while one runs, another on its NATS server
+// stands by and never answers healthy: a test stops the first before it starts the next.
+func (s *Server) Stop(t testing.TB) {
+	t.Helper()
+	s.process.Terminate(t)
+	s.process.WaitExit(t, "SIGTERM")
 }
 
 func listenerDir(t *testing.T) string {
@@ -161,6 +247,9 @@ func (s *Server) awaitHealthy(t *testing.T) {
 		if err != nil {
 			return err.Error(), false
 		}
+		if status == http.StatusOK && s.ReadyAt.IsZero() {
+			s.ReadyAt = time.Now()
+		}
 		var health struct {
 			Status string `json:"status"`
 		}
@@ -168,6 +257,10 @@ func (s *Server) awaitHealthy(t *testing.T) {
 		return fmt.Sprintf("status %d %q; output:\n%s", status, health.Status, s.process.Output.String()), health.Status == "healthy"
 	})
 }
+
+// NATSURL is the URL of the NATS server the listener runs on, which admits a client that presents
+// no credential.
+func (s *Server) NATSURL() string { return s.natsURL }
 
 // Publisher publishes to the stream of the NATS server the listener runs on, on a connection of
 // its own, as Dispatch's bus client does.
@@ -189,15 +282,6 @@ func (s *Server) Token(t testing.TB, subject string) string {
 	return s.issuer.Mint(t, s.key, s.issuer.Claims(subject, audience))
 }
 
-// TokenUntil is Token expiring at exp, as a projected token the kubelet rewrote later is: two
-// tokens minted for one subject in one second differ only by their exp.
-func (s *Server) TokenUntil(t testing.TB, subject string, exp time.Time) string {
-	t.Helper()
-	claims := s.issuer.Claims(subject, audience)
-	claims["exp"] = exp.Unix()
-	return s.issuer.Mint(t, s.key, claims)
-}
-
 // AccountTokenFile is a file of its own holding Dispatch's token (Token of DispatchPrincipal), as
 // the kubelet projects Dispatch's service-account token, which a client presents as Dispatch's
 // identity.
@@ -210,7 +294,15 @@ func (s *Server) AccountTokenFile(t testing.TB) string {
 	return path
 }
 
+func presentSharedToken(request *http.Request) {
+	request.Header.Set("Authorization", "Bearer "+SharedToken)
+}
+
 func (s *Server) call(ctx context.Context, method, path string, body any) (int, []byte, error) {
+	return s.callAs(ctx, presentSharedToken, method, path, body)
+}
+
+func (s *Server) callAs(ctx context.Context, present func(*http.Request), method, path string, body any) (int, []byte, error) {
 	var reader io.Reader
 	if body != nil {
 		encoded, err := json.Marshal(body)
@@ -223,7 +315,7 @@ func (s *Server) call(ctx context.Context, method, path string, body any) (int, 
 	if err != nil {
 		return 0, nil, fmt.Errorf("build %s %s: %w", method, path, err)
 	}
-	request.Header.Set("Authorization", "Bearer "+SharedToken)
+	present(request)
 	request.Header.Set("Content-Type", "application/json")
 	response, err := s.http.Do(request)
 	if err != nil {
@@ -243,8 +335,15 @@ func (s *Server) call(ctx context.Context, method, path string, body any) (int, 
 // registration of an id that ran before, the same session coming back, is one too.
 func (s *Server) Register(t *testing.T, sessionID, title string, capabilities ...string) *Session {
 	t.Helper()
+	return s.RegisterAs(t, presentSharedToken, sessionID, title, capabilities...)
+}
+
+// RegisterAs is Register under the session's own credential, which present puts on the request in
+// place of the shared token.
+func (s *Server) RegisterAs(t *testing.T, present func(*http.Request), sessionID, title string, capabilities ...string) *Session {
+	t.Helper()
 	session := s.standIn(t, sessionID)
-	status, answer, err := s.call(testwait.Context(t), http.MethodPost, "/v1/interests/subscribe", map[string]any{
+	status, answer, err := s.callAs(testwait.Context(t), present, http.MethodPost, "/v1/interests/subscribe", map[string]any{
 		"session_id": sessionID, "self_subscribed": true, "topics": []string{}, "title": title,
 		"dir": "/test/" + sessionID, "capabilities": capabilities,
 		"delivery": map[string]any{"consumer": true, "epoch": "listenerservertest-" + id.New()},
@@ -290,8 +389,8 @@ func (s *Server) ReleaseRole(role string) error {
 	return claims.Delete(role)
 }
 
-// EndSession removes sessionID's registration from the session bucket, as its plugin does when
-// the agent stops: nothing is left for the listener to read.
+// EndSession removes sessionID's registration from the session bucket and waits until
+// the listener's registry lookup no longer finds it among live or unresponsive sessions.
 func (s *Server) EndSession(t testing.TB, sessionID string) {
 	t.Helper()
 	sessions, err := s.client.JS().KeyValue(bus.SessionBucket)
@@ -301,6 +400,15 @@ func (s *Server) EndSession(t testing.TB, sessionID string) {
 	if err := sessions.Delete(sessionID); err != nil {
 		t.Fatalf("end %s: %v", sessionID, err)
 	}
+	path := "/v1/registry/" + url.PathEscape(sessionID) + "?include=" + string(session.Unresponsive)
+	reading := testwait.ReadingContext(t)
+	testwait.Until(t, fmt.Sprintf("the listener to forget session %.16s", sessionID), func() (string, bool) {
+		status, answer, err := s.call(reading, http.MethodGet, path, nil)
+		if err != nil {
+			return err.Error(), false
+		}
+		return fmt.Sprintf("status %d %.300s", status, answer), status == http.StatusNotFound
+	})
 }
 
 // Crash stops stand as a process that died does: its relay subscription goes with its connection,
@@ -388,11 +496,11 @@ func (s *Server) StoreSession(t testing.TB, sessionID, title string) {
 	if _, err := s.client.JS().Publish("$KV."+bus.SessionBucket+"."+sessionID, entry, natsgo.Context(testwait.Context(t))); err != nil {
 		t.Fatalf("store the %d-byte session %.16s by a direct bucket write: %v", len(sessionID), sessionID, err)
 	}
-	ctx := testwait.Context(t)
+	reading := testwait.ReadingContext(t)
 	testwait.Until(t, fmt.Sprintf("the listener's GET /v1/sessions to list the %d-byte session %.16s", len(sessionID), sessionID), func() (string, bool) {
-		status, answer, err := s.call(ctx, http.MethodGet, "/v1/sessions", nil)
+		status, answer, err := s.call(reading, http.MethodGet, "/v1/sessions", nil)
 		if err != nil {
-			t.Fatal(err)
+			return err.Error(), false
 		}
 		var rows []listenerwire.SessionInfo
 		if status != http.StatusOK || json.Unmarshal(answer, &rows) != nil {

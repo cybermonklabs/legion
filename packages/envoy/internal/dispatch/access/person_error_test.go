@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package access
 
 import (
@@ -130,7 +132,6 @@ func TestNoAccessErrorNamesAPerson(t *testing.T) {
 			return err
 		}},
 		{"ReadGroup", func(tx pgx.Tx) error { _, err := ReadGroup(ctx, tx, "crew"); return err }},
-		{"ListGroups", func(tx pgx.Tx) error { _, err := ListGroups(ctx, tx, "", model.MaxGroupsPerOwner); return err }},
 		{"LockForAccessWrite", func(tx pgx.Tx) error { _, err := LockForAccessWrite(ctx, tx, "PRIV", "crew", ""); return err }},
 		{"SetOwner", func(tx pgx.Tx) error { _, _, err := SetOwner(ctx, tx, broker, "PRIV", hiddenEmail, by); return err }},
 		{"SetVisibility", func(tx pgx.Tx) error {
@@ -167,7 +168,6 @@ func TestNoAccessErrorNamesAPerson(t *testing.T) {
 			_, _, err := SharedSlackChannel(ctx, tx, "PRIV", []string{"C0SHARED001"})
 			return err
 		}},
-		{"PrivateProjects", func(tx pgx.Tx) error { _, err := PrivateProjects(ctx, tx); return err }},
 		{"AddPrincipal of the person", func(tx pgx.Tx) error {
 			_, _, err := AddPrincipal(ctx, tx, broker, "PRIV", PrincipalPerson, hiddenEmail, by)
 			return err
@@ -189,15 +189,10 @@ func TestNoAccessErrorNamesAPerson(t *testing.T) {
 			return err
 		}},
 		{"DeleteGroup", func(tx pgx.Tx) error { _, err := DeleteGroup(ctx, tx, broker, "crew", by); return err }},
-		// The person's machine-login approval lock, the record of a revocation of their machine
-		// logins and an approval's hold of their lock, which a removal and an approve reach and
-		// whose errors the handler's error line writes.
+		// The person's machine-login approval lock and the record of a revocation of their machine
+		// logins, which a removal reaches and whose errors the handler's error line writes.
 		{"store.LockMachineLoginApprovals", func(tx pgx.Tx) error { return store.LockMachineLoginApprovals(ctx, tx, hiddenEmail) }},
 		{"store.RecordMachineLoginRevocation", func(tx pgx.Tx) error { return store.RecordMachineLoginRevocation(ctx, tx, hiddenEmail) }},
-		{"store.HoldMachineLoginApprovals", func(tx pgx.Tx) error {
-			_, err := store.HoldMachineLoginApprovals(ctx, tx, hiddenEmail)
-			return err
-		}},
 		{"ListMembers", func(tx pgx.Tx) error { _, _, err := ListMembers(ctx, tx, 10, 0); return err }},
 		// A change of the person's kind to restricted, which reads every project they see as a full
 		// member, holds their row and records what they lost, and back to full.

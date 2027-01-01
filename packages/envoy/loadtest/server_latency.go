@@ -9,21 +9,20 @@ import (
 	"io"
 	"maps"
 	"os"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/sjawhar/envoy/dispatchlog"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 )
 
 const (
 	latencyP95LimitMs = 300
 	latencyP99LimitMs = 1000
 	slowRequestMs     = 1000
-)
-
-const (
-	requestLineMarker     = `msg="dispatch: request"`
-	jsonRequestLineMarker = `"message":"dispatch: request"`
 )
 
 const unmatchedRoute = "unmatched"
@@ -42,54 +41,15 @@ type requestLine struct {
 	dbWaitMs  int64
 	hasDBWait bool
 	agent     string
+	path      string
 }
 
 func isRequestLine(line string) bool {
-	if isJSONLine(line) {
-		return strings.Contains(line, jsonRequestLineMarker)
+	if !dispatchlog.HasRawMessage(line, accesslog.Message) {
+		return false
 	}
-	for rest := line; ; {
-		i := strings.Index(rest, requestLineMarker)
-		if i < 0 {
-			return false
-		}
-		end := i + len(requestLineMarker)
-		if (i == 0 || rest[i-1] == ' ') && (end == len(rest) || rest[end] == ' ') {
-			return true
-		}
-		rest = rest[end:]
-	}
-}
-
-func eachField(line string, fn func(key, value string, quoted bool) error) error {
-	rest := strings.TrimSpace(line)
-	for rest != "" {
-		eq := strings.IndexByte(rest, '=')
-		if sp := strings.IndexByte(rest, ' '); eq <= 0 || (sp >= 0 && sp < eq) {
-			return fmt.Errorf("%q is no key=value field", clipField(rest))
-		}
-		key, value := rest[:eq], rest[eq+1:]
-		var raw string
-		quoted := strings.HasPrefix(value, `"`)
-		if quoted {
-			q, err := strconv.QuotedPrefix(value)
-			if err != nil {
-				return fmt.Errorf("field %s has an unterminated quoted value", key)
-			}
-			raw = q
-		} else {
-			raw, _, _ = strings.Cut(value, " ")
-		}
-		rest = value[len(raw):]
-		if rest != "" && rest[0] != ' ' {
-			return fmt.Errorf("field %s runs into the next one", key)
-		}
-		if err := fn(key, raw, quoted); err != nil {
-			return err
-		}
-		rest = strings.TrimLeft(rest, " ")
-	}
-	return nil
+	fields, err := lineFields(line, accesslog.Message)
+	return err != nil || fields["msg"] == accesslog.Message
 }
 
 func clipField(s string) string {
@@ -106,43 +66,37 @@ type requestLineField struct {
 
 var requestLineFields = [...]requestLineField{{key: "time"}, {key: "method"}, {key: "route"}, {key: "status"},
 	{key: "elapsed_ms"}, {key: "db_ms"}, {key: "aborted", optional: true},
-	{key: "db_wait_ms", optional: true}, {key: "user_agent", optional: true}}
+	{key: "db_wait_ms", optional: true}, {key: "user_agent", optional: true}, {key: "path", optional: true}}
 
-func eachRequestLineField(line string, fn func(key, value string, quoted bool) error) error {
-	if !isJSONLine(line) {
-		return eachField(line, fn)
+var writtenTime = regexp.MustCompile(`(?:time=|"time":")\d{4}-`)
+
+func damagedLineTime(line string) time.Time {
+	if len(writtenTime.FindAllString(line, 2)) > 1 {
+		return time.Time{}
 	}
-	fields, err := jsonFields(line)
-	if err != nil {
-		return err
-	}
-	for _, field := range requestLineFields {
-		if value, ok := fields[field.key]; ok {
-			if err := fn(field.key, value, false); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
+	value, _ := dispatchlog.RawField(line, "time")
+	at, _ := time.Parse(time.RFC3339Nano, value)
+	return at
 }
 
 func parseRequestLine(line string) (requestLine, error) {
 	var r requestLine
-	var have uint16
-	err := eachRequestLineField(line, func(key, value string, quoted bool) error {
-		field := slices.IndexFunc(requestLineFields[:], func(f requestLineField) bool { return f.key == key })
-		if field < 0 {
-			return nil
-		}
-		if quoted {
-			unquoted, err := strconv.Unquote(value)
-			if err != nil {
-				return fmt.Errorf("field %s: %w", key, err)
+	fields, err := lineFields(line, accesslog.Message)
+	if err != nil {
+		r.at = damagedLineTime(line)
+		return r, err
+	}
+	var missing []string
+	for _, field := range requestLineFields {
+		value, ok := fields[field.key]
+		if !ok {
+			if !field.optional {
+				missing = append(missing, field.key)
 			}
-			value = unquoted
+			continue
 		}
 		var err error
-		switch key {
+		switch field.key {
 		case "time":
 			r.at, err = time.Parse(time.RFC3339Nano, value)
 		case "method":
@@ -162,23 +116,11 @@ func parseRequestLine(line string) (requestLine, error) {
 			r.hasDBWait = err == nil
 		case "user_agent":
 			r.agent = value
+		case "path":
+			r.path = value
 		}
 		if err != nil {
-			if key == "time" {
-				r.at = time.Time{}
-			}
-			return fmt.Errorf("%s=%q does not parse", key, clipField(value))
-		}
-		have |= 1 << field
-		return nil
-	})
-	if err != nil {
-		return r, err
-	}
-	var missing []string
-	for field, f := range requestLineFields {
-		if !f.optional && have&(1<<field) == 0 {
-			missing = append(missing, f.key)
+			return r, fmt.Errorf("%s=%q does not parse", field.key, clipField(value))
 		}
 	}
 	if len(missing) > 0 {
@@ -715,12 +657,32 @@ func (row *latencyRow) cells(withSchedule bool) []string {
 	return append(out, n(row.sched.scheduled), n(row.sched.dropped), n(row.sched.sent), n(row.sched.answered), n(ok), n(notModified))
 }
 
+const serverLatencyHelp = `Each judged route passes at p95 <= 300 ms, p99 <= 1,000 ms and at most one error in 1,000 requests.
+An error is a 5xx or an answer cut short, and with --window a 429 too. Under the table one line gives
+how many requests waited 100 ms or more for a pooled connection (db_wait_ms), and the longest wait.
+A judged route with no request line in the window fails. A malformed request line that --from and
+--to do not exclude fails the run, even when --window would exclude it.
+
+--scheduled holds each listed route that is judged to the generator's schedule as well. It passes only
+with at least one scheduled request, 200s for at least 95% of its scheduled requests, no 304 (the run
+sends no If-None-Match) and at least as many request lines as requests sent. That last check only
+counts: a second line of one request can hide the missing line of another. With --window each sent
+request is matched to its own line by sequence number. A mix line that matches no listed route, or
+more than one, fails the run. A step set aside takes no verdict.
+
+--window takes the step's whole dispatch.log, also the lines written after the window closed. It
+judges no request that Dispatch matched to no route, and ends the report with the JSON data block that
+read-limits-verdict reads. A second line of one request, or matched lines of two steps, stops it with
+no report; a sent request with no line leaves the report but no verdict. The first matched line gives
+the step, so a log that is wholly another step's is not refused here: read-limits-verdict refuses it
+against summary.json.`
+
 func runServerLatency(args []string) error {
 	return serverLatency(args, os.Stdout, os.Stderr)
 }
 
 func serverLatency(args []string, stdout, stderr io.Writer) error {
-	fs := flag.NewFlagSet("server-latency", flag.ContinueOnError)
+	fs := newCommandFlagSet("server-latency", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	logPath := fs.String("log", "", "the step's dispatch.log (required)")
 	fromText := fs.String("from", "", "the window's start, RFC 3339: meta.json's window_start (required without --window)")
@@ -730,7 +692,7 @@ func serverLatency(args []string, stdout, stderr io.Writer) error {
 	scheduledPath := fs.String("scheduled", "", "the step's summary.json: each listed route's schedule, summed over the mix lines whose path matches it, and set_aside (needs --routes)")
 	mode := fs.String("subscribers", "judged", "judge the issue and artifact subscriber routes or report them only (judged|reported)")
 	outPath := fs.String("out", "", "write the report to this file rather than to stdout")
-	if err := fs.Parse(args); err != nil {
+	if err := parseCommandFlags(fs, args); err != nil {
 		return err
 	}
 	if fs.NArg() > 0 {

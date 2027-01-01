@@ -148,7 +148,7 @@ func (s *roleSends) end(send roleSend, verdictRead bool) (alone bool) {
 // A request already let out that meets a reconnect can go out before the new connection's probe, and
 // without an answer it then ends with ErrRequestLostWithConnection or ctx's error.
 // A server that signs clients in through a callout fixes their rights at the sign-in, so only a new
-// connection can end a refusal, and the requester opens one every roleRepliesReopenEvery.
+// connection can end a refusal, and the requester opens one every refusedRepliesReopenEvery.
 //
 // The server's refusal of a publish names its subject and no request, and it comes before the answer
 // to a flush after that publish. So a send is on its way until such a flush is answered, its own or a
@@ -173,8 +173,8 @@ type RoleServiceRequester struct {
 }
 
 const (
-	roleRepliesReopenEvery = 30 * time.Second
-	roleWriteDeadline      = 5 * time.Second
+	refusedRepliesReopenEvery = 30 * time.Second
+	roleWriteDeadline         = 5 * time.Second
 )
 
 // ConnectRoleServiceRequester refuses every subject but the two endpoints and every reply prefix
@@ -315,7 +315,6 @@ func (r *RoleServiceRequester) probeEachConnection(ctx context.Context, conn *na
 }
 
 func (r *RoleServiceRequester) probeReplies(ctx context.Context, watch connWatch) (refusal error, settled bool) {
-	var unowned *Client
 	conn, probe := watch.conn, r.inboxPrefix+".probe"
 	probing, stopWatching := watch.bound(ctx)
 	defer stopWatching()
@@ -325,7 +324,7 @@ func (r *RoleServiceRequester) probeReplies(ctx context.Context, watch connWatch
 		if err != nil {
 			return nil, false
 		}
-		err = unowned.flushWithin(probing, conn, flushWait)
+		err = flushWithin(probing, clock.Real(), conn, flushWait)
 		after := conn.LastError()
 		_ = subscription.Unsubscribe()
 		if err != nil {
@@ -334,7 +333,7 @@ func (r *RoleServiceRequester) probeReplies(ctx context.Context, watch connWatch
 		if errors.Is(after, nats.ErrMaxSubscriptionsExceeded) {
 			return after, true
 		}
-		if sameError(after, before) {
+		if SameError(after, before) {
 			return nil, true
 		}
 		if refused, ok := readSubscriptionRefusal(after); ok && refused.subject == probe {
@@ -346,7 +345,7 @@ func (r *RoleServiceRequester) probeReplies(ctx context.Context, watch connWatch
 func (r *RoleServiceRequester) awaitNextConnection(ctx context.Context, watch connWatch, state ReplyState) {
 	var reopen <-chan time.Time
 	if state == RepliesRefused {
-		timer := r.clock.NewTimer(roleRepliesReopenEvery)
+		timer := r.clock.NewTimer(refusedRepliesReopenEvery)
 		defer timer.Stop()
 		reopen = timer.C()
 	}

@@ -1,0 +1,3 @@
+v1 v2 REWRITE_INSTRUCTIONS_TOO_LONG 400, v1 REWRITE_INSTRUCTIONS_TOO_LONG 400	400	application/json	{}	{"code":"REWRITE_INSTRUCTIONS_TOO_LONG","error":"m"}
+v2 problem v2 REWRITE_INSTRUCTIONS_TOO_LONG 400, v1 REWRITE_INSTRUCTIONS_TOO_LONG 400	400	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#rewrite_instructions_too_long","title":"Bad Request","status":400,"detail":"m","code":"REWRITE_INSTRUCTIONS_TOO_LONG","error":"m"}
+v2 v2 REWRITE_INSTRUCTIONS_TOO_LONG 400, v1 REWRITE_INSTRUCTIONS_TOO_LONG 400	400	application/json	{}	{"code":"REWRITE_INSTRUCTIONS_TOO_LONG","error":"m"}

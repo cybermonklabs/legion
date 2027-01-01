@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -251,7 +252,23 @@ func TestPeerReadDoesNotReplacePublishedVerdict(t *testing.T) {
 				t.Fatalf("initial verdict: %+v, present %t", before, ok)
 			}
 
+			var readRefusal atomic.Bool
 			if name == "subject_refused" {
+				_, initial := r.last(t)
+				if initial.Bot == nil || !initial.Bot.Takes[1].Take {
+					t.Fatal("the merge bot did not initially accept the subject")
+				}
+				bot := r.h.Evaluator.Bot.(mergebot.View).Bot
+				readResults := bot.Results
+				bot.Results = func(ctx context.Context, issue, head, repo, base string, number int) (mergebot.IssueResults, error) {
+					results, err := readResults(ctx, issue, head, repo, base, number)
+					if issue == "ACME-1" && head == subject && number == 1 && err == nil &&
+						results.Read && results.AcceptanceRequired && !results.AcceptancePassed {
+						readRefusal.Store(true)
+					}
+					return results, err
+				}
+				r.h.Evaluator.FactWait = -1
 				r.results.reject("ACME-1")
 			}
 			next := r.h.Commit(peer, "peer now edits the subject's file", map[string]string{"s.txt": "peer\n"})
@@ -276,7 +293,7 @@ func TestPeerReadDoesNotReplacePublishedVerdict(t *testing.T) {
 					t.Errorf("the check flipped before the bound: %+v", kept)
 				}
 				if name == "worker_crosses_bound" {
-					r.h.Clock.Advance(mergewindow.GitHubReadBound - time.Second)
+					r.h.Clock.Advance(15*time.Minute - time.Second)
 					r.h.Exec(`update merge_window_repositories set read_at = $1`, r.h.Clock.Now())
 					newBase := r.h.Commit(r.base, "unrelated base change", map[string]string{"base.txt": "base\n"})
 					load := r.h.Evaluator.Load
@@ -294,12 +311,12 @@ func TestPeerReadDoesNotReplacePublishedVerdict(t *testing.T) {
 					t.Cleanup(server.Close)
 					r.h.Evaluator.Worker = conflicts.NewClient(server.URL, server.Client())
 				} else {
-					r.h.Clock.Advance(mergewindow.GitHubReadBound)
+					r.h.Clock.Advance(15 * time.Minute)
 					r.h.Exec(`update merge_window_repositories set read_at = $1`, r.h.Clock.Now())
 				}
 				r.pass(false)
 			}
-			e, _ := r.last(t)
+			e, snapshot := r.last(t)
 			if slices.ContainsFunc(e.Admissions, func(a mergewindow.Admission) bool {
 				return a.Number == 1 && a.Kind == mergewindow.Free
 			}) {
@@ -315,15 +332,38 @@ func TestPeerReadDoesNotReplacePublishedVerdict(t *testing.T) {
 				if after.Conclusion != "failure" {
 					t.Fatalf("confirmed hold did not replace success: %+v", after)
 				}
-			case "expired", "worker_crosses_bound", "subject_refused":
-				if after.Conclusion != "failure" || !strings.HasPrefix(after.Title, "Not judged:") {
+			case "expired", "worker_crosses_bound":
+				if after.Conclusion != "action_required" || !strings.HasPrefix(after.Title, "Not judged:") {
 					t.Fatalf("expired peer read did not replace success: %+v", after)
 				}
-				if name == "subject_refused" {
-					v, _ := r.verdict(t, 1)
-					if !v.PeerReadUntil.IsZero() {
-						t.Fatalf("a confirmed subject refusal got a peer deadline: %+v", v)
-					}
+			case "subject_refused":
+				if !readRefusal.Load() {
+					t.Fatal("Dispatch did not read the subject's missing acceptance")
+				}
+				if snapshot.Bot == nil {
+					t.Fatal("the merge bot's facts were not read")
+				}
+				take, ok := snapshot.Bot.Takes[1]
+				if !ok || take.Take || take.Unread != "" || take.ResultsUnread {
+					t.Fatalf("the subject did not get a read refusal: %+v, present %t", take, ok)
+				}
+				v, ok := r.verdict(t, 1)
+				if !ok || v.Kind != mergewindow.NotJudged || !slices.Equal(v.Unread, []string{mergewindow.PendingMergeability(2)}) {
+					t.Fatalf("want the subject judged only on the peer's missing mergeability: %+v, present %t", v, ok)
+				}
+				if !v.PeerReadUntil.IsZero() {
+					t.Errorf("a confirmed subject refusal got a peer deadline: %s", v.PeerReadUntil)
+				}
+				var deadline *time.Time
+				err := r.h.Store.Pool.QueryRow(t.Context(), `select peer_read_until from merge_window_decisions
+					where repo = $1 and number = 1 and head = $2 and verdict = 'unread'`,
+					mergewindowtest.Repo, subject).Scan(&deadline)
+				if err != nil || deadline != nil {
+					t.Errorf("want a recorded refusal decision without a peer deadline: deadline=%v err=%v", deadline, err)
+				}
+				if before.Name != "merge-window" || after.Name != "merge-window" ||
+					after.ID == before.ID || after.Conclusion != "action_required" || !strings.HasPrefix(after.Title, "Not judged:") {
+					t.Fatalf("a confirmed subject refusal did not replace success: before %+v; after %+v", before, after)
 				}
 			default:
 				if after.Conclusion != before.Conclusion || after.Title != before.Title || after.Summary != before.Summary {
@@ -334,7 +374,7 @@ func TestPeerReadDoesNotReplacePublishedVerdict(t *testing.T) {
 					err := r.h.Store.Pool.QueryRow(t.Context(), `select peer_read_until from merge_window_events
 						where repo = $1 and number = 1 and head = $2 and kind = 'peer_read_decision' and verdict = 'unread' and changed`,
 						mergewindowtest.Repo, subject).Scan(&got)
-					if err != nil || !got.Equal(r.h.Clock.Now().Add(mergewindow.GitHubReadBound)) {
+					if err != nil || !got.Equal(r.h.Clock.Now().Add(15*time.Minute)) {
 						t.Fatalf("peer push did not journal the affected head's deadline: deadline=%v err=%v", got, err)
 					}
 				}
@@ -780,12 +820,8 @@ func TestMergeWindowVerdictForEveryPullRequestWhenOnlyABotFactChanges(t *testing
 		t.Parallel()
 		r, holder := holderAndHeld(t)
 		judged := r.judgements()
-		if err := delivery.RecordWindowEvents(t.Context(), r.h.Store.Pool, nil, []string{mergewindowtest.Repo}, map[string]string{
-			"kind": "pr", "action": "synchronize", "repo": mergewindowtest.Repo, "number": "1", "head_sha": holder,
-			"updated_at": r.h.Clock.Now().Format(time.RFC3339Nano),
-		}, nil, ""); err != nil {
-			t.Fatalf("journal the push of #1's judged head: %v", err)
-		}
+		r.h.Exec(`insert into merge_window_events (repo, number, head, kind, source, source_id, event_at, recorded_at)
+			values ($1, 1, $2, 'push', 'github', $2, $3, clock_timestamp())`, mergewindowtest.Repo, holder, r.h.Clock.Now())
 		r.pass(false)
 		if got := r.judgements(); got != judged {
 			t.Errorf("a pass after a journal row of a judged input judged the repository (%d judgements, %d before); want none", got, judged)

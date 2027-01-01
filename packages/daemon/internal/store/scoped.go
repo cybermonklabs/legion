@@ -39,6 +39,17 @@ func TransactAdmission(ctx context.Context, pool TxPool, write func(context.Cont
 	})
 }
 
+// TransactKept runs write in one transaction that takes the exclusive tree lock and then the lock of admission before its
+// first row. It is for a write of rows that both a fact and a pass of admission write. A fact and a project-wide pass hold
+// the first of the two, a pass of admission the second alone, and each can lock these rows, and the claims, of several trees
+// in an order that no other write could follow.
+func TransactKept(ctx context.Context, pool TxPool, what string, write func(context.Context, pgx.Tx) error) error {
+	return TransactScoped(ctx, pool, what, treelock.WithAdmission(), write)
+}
+
+// TransactScoped runs write in one transaction under the locks of scope. It runs write again where treelock.Next says so, so
+// write sets anew all that it leaves outside the transaction. A write that joins its caller's transaction runs again only with
+// that transaction.
 func TransactScoped(ctx context.Context, pool TxPool, what string, scope treelock.Scope, write func(context.Context, pgx.Tx) error) error {
 	return transactScoped(ctx, pool, what, scope, pgx.ReadWrite, write)
 }
@@ -67,7 +78,7 @@ func transactScoped(ctx context.Context, pool TxPool, what string, scope treeloc
 		if !retry {
 			return err
 		}
-		treelock.NoteFallback(what, reason)
+		treelock.NoteFallback(what, reason, err)
 		scope = next
 	}
 }
@@ -92,6 +103,11 @@ func scopedWrite(what string, scope treelock.Scope, write func(context.Context, 
 		}
 		if err := treelock.Take(ctx, tx, scope); err != nil {
 			return fmt.Errorf("%s: %w", what, err)
+		}
+		if scope.Admission {
+			if err := LockAdmission(ctx, tx); err != nil {
+				return fmt.Errorf("%s: lock admission: %w", what, err)
+			}
 		}
 		return write(ctx, tx)
 	}

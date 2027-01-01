@@ -408,7 +408,7 @@ func putNode(ctx context.Context, tx pgx.Tx, write nodeWrite) (writtenNode, []st
 		}
 	}
 
-	setting := map[string]any{}
+	setting := map[string]json.RawMessage{}
 	texts := map[string]string{}
 	var set []string
 	var tuples []tuple
@@ -465,8 +465,22 @@ func sameMaker(madeBy []byte, actor model.Actor) (bool, error) {
 // value tuple holds.
 type attribute struct {
 	name  string
-	value any
+	value json.RawMessage
 	text  string
+}
+
+func textAttribute(name, text string) attribute {
+	value, _ := json.Marshal(text)
+	return attribute{name, value, text}
+}
+
+func numberAttribute(name string, number int64) attribute {
+	text := strconv.FormatInt(number, 10)
+	return attribute{name, json.RawMessage(text), text}
+}
+
+func encodedAttribute(name string, encoded []byte) attribute {
+	return attribute{name, encoded, string(encoded)}
 }
 
 // attributes checks every field the write states against its form and answers the write's id in
@@ -484,16 +498,16 @@ func (write StepWrite) attributes() (string, []attribute, error) {
 	if strings.TrimSpace(write.Issue) == "" {
 		return "", nil, refusal(ErrStepInput, "issue is required: the key of the issue step %s is part of", id)
 	}
-	stated := []attribute{{AttributeIssue, write.Issue, write.Issue}}
+	stated := []attribute{textAttribute(AttributeIssue, write.Issue)}
 	text := func(name string, value *string) string {
 		if value == nil || *value == "" {
 			return ""
 		}
-		stated = append(stated, attribute{name, *value, *value})
+		stated = append(stated, textAttribute(name, *value))
 		return *value
 	}
 	number := func(name string, value int64) {
-		stated = append(stated, attribute{name, value, strconv.FormatInt(value, 10)})
+		stated = append(stated, numberAttribute(name, value))
 	}
 	moment := func(name string, value *time.Time) error {
 		if value == nil {
@@ -504,7 +518,7 @@ func (write StepWrite) attributes() (string, []attribute, error) {
 			return refusal(ErrStepInput, "%s cannot be represented in UTC: its year must be between 0 and 9999", name)
 		}
 		formatted := utc.Format(time.RFC3339Nano)
-		stated = append(stated, attribute{name, formatted, formatted})
+		stated = append(stated, textAttribute(name, formatted))
 		return nil
 	}
 
@@ -599,7 +613,7 @@ func (write StepWrite) attributes() (string, []attribute, error) {
 			return "", nil, refusal(ErrStepInput, "report %q is not a uuid: it is the id of the handoff the ending role's completion named", *write.Report)
 		}
 		canonical := report.String()
-		stated = append(stated, attribute{AttributeReport, canonical, canonical})
+		stated = append(stated, textAttribute(AttributeReport, canonical))
 	}
 	for _, field := range []struct {
 		name  string
@@ -667,7 +681,7 @@ func answersAttribute(answers []StepAnswer) (attribute, error) {
 	if err != nil {
 		return attribute{}, fmt.Errorf("encode the answers: %w", err)
 	}
-	return attribute{AttributeAnswers, json.RawMessage(text), string(text)}, nil
+	return encodedAttribute(AttributeAnswers, text), nil
 }
 
 // rating checks the rating a write states with its reason, the rating the agent that did a retro
@@ -693,8 +707,8 @@ func (write StepWrite) rating(id, kind string) ([]attribute, error) {
 		return nil, err
 	}
 	return []attribute{
-		{AttributeRating, int64(rating), strconv.Itoa(rating)},
-		{AttributeRatingReason, reason, reason},
+		numberAttribute(AttributeRating, int64(rating)),
+		textAttribute(AttributeRatingReason, reason),
 	}, nil
 }
 
@@ -716,8 +730,8 @@ func (write StepWrite) experiment() ([]attribute, error) {
 		return nil, refusal(ErrStepInput, "variant %q must match %s", variant, nameForm)
 	}
 	return []attribute{
-		{AttributeExperiment, experiment, experiment},
-		{AttributeVariant, variant, variant},
+		textAttribute(AttributeExperiment, experiment),
+		textAttribute(AttributeVariant, variant),
 	}, nil
 }
 
@@ -742,8 +756,8 @@ func (pull *StepPullRequest) attributes() []attribute {
 		return nil
 	}
 	return []attribute{
-		{AttributeRepo, pull.Repo, pull.Repo},
-		{AttributePullRequest, int64(pull.Number), strconv.Itoa(pull.Number)},
+		textAttribute(AttributeRepo, pull.Repo),
+		numberAttribute(AttributePullRequest, int64(pull.Number)),
 	}
 }
 

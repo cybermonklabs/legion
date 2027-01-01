@@ -460,19 +460,6 @@ func heldProjects(ctx context.Context, q store.Queryer, kind string, ids []strin
 	return held, nil
 }
 
-// statedOf is how many base attributes the node write states for nodes it makes: visibility and
-// state for each, and its project or its parties.
-func statedOf(nodes []graphstore.Node) int64 {
-	var stated int64
-	for _, node := range nodes {
-		stated += 2
-		if node.Project != "" || len(node.Parties) > 0 {
-			stated++
-		}
-	}
-	return stated
-}
-
 // objectRow keeps the row's identity separate from its reusable graph address.
 type objectRow struct {
 	graphstore.Node
@@ -877,7 +864,7 @@ func backfillScopes(ctx context.Context, database *store.Store) ([]KindBackfill,
 }
 
 // writeScopeBatch fills one batch's scopes in one transaction. A block node is written under the
-// revision fence (refs.IndexBlocks), so the fill of a block's node takes the fence of each
+// revision fence (refs.PlanBlocks), so the fill of a block's node takes the fence of each
 // document it fills first, as every other writer of a block's node does (lockBlockDocuments); a
 // comment's node is written under no fence, and its fill takes the node rows alone.
 func writeScopeBatch(ctx context.Context, database *store.Store, kind string, scopes []graphstore.Scope) (int64, error) {

@@ -65,6 +65,14 @@ type stepRecordsRig struct {
 	clock            supervise.Clock
 	environ          []string
 	tune             func(*overrides)
+	waitBound        time.Duration
+}
+
+func (r *stepRecordsRig) stepWait() time.Duration {
+	if r.waitBound == 0 {
+		return stepRecordsWait
+	}
+	return testwait.Bounded(r.t, r.waitBound, testwait.Margin())
 }
 
 type taskConfirmations struct {
@@ -532,10 +540,10 @@ func (r *stepRecordsRig) signOff(issue string) phase.Phase {
 		t.Fatalf("the architect's sign-off of %s = %d %s, want 200", issue, status, body)
 	}
 	var into phase.Phase
-	testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, issue+" to leave accepting at its sign-off", func() bool {
-		into = r.d.state().Issues[issue].Phase
+	testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, issue+" to leave accepting at its sign-off", r.d.stateMeets(func(s api.State) bool {
+		into = s.Issues[issue].Phase
 		return into != "" && into != phase.Accepting
-	})
+	}))
 	return into
 }
 
@@ -547,11 +555,11 @@ func (r *stepRecordsRig) waitPhase(want phase.Phase) {
 func (r *stepRecordsRig) waitPhaseOf(issue string, want ...phase.Phase) {
 	r.t.Helper()
 	var last string
-	if !testwait.Holds(stepRecordsWait, 100*time.Millisecond, func() bool {
-		got, ok := r.d.state().Issues[issue]
+	if !testwait.Holds(stepRecordsWait, 100*time.Millisecond, r.d.stateMeets(func(s api.State) bool {
+		got, ok := s.Issues[issue]
 		last = string(got.Phase)
 		return ok && slices.Contains(want, got.Phase)
-	}) {
+	})) {
 		r.t.Fatalf("%s stands in %q, want %v", issue, last, want)
 	}
 }
@@ -669,25 +677,6 @@ func (r *stepRecordsRig) report(session, word string) string {
 
 func handoffReport(issue, session, word string) string {
 	return fmt.Sprintf(`{"schemaVersion": 1, "phase": %q, "issue": %q, "summary": "written by %s"}`, word, issue, session)
-}
-
-func (r *stepRecordsRig) writeHandoffBodyOf(issue, session, word, body string) (string, int) {
-	t := r.t
-	t.Helper()
-	status, answer := r.agent(http.MethodPost, "/api/v1/issues/"+issue+"/handoffs/"+word, map[string]any{
-		"actor": map[string]string{"kind": "session", "id": session}, "body": body,
-	})
-	if status != http.StatusCreated {
-		t.Fatalf("write the %s handoff of %s as %s = %d %s, want 201", word, issue, session, status, answer)
-	}
-	var written struct {
-		ID      string `json:"id"`
-		Version int    `json:"version"`
-	}
-	if err := json.Unmarshal(answer, &written); err != nil || written.ID == "" {
-		t.Fatalf("decode the written handoff %s: %v", answer, err)
-	}
-	return written.ID, written.Version
 }
 
 func (r *stepRecordsRig) send(request *http.Request) (int, []byte) {
@@ -1195,7 +1184,13 @@ func (c *stepClaimant) serve(sh *shim, d *daemon) {
 			}
 			c.mu.Unlock()
 			if begin {
-				go c.beginAtArrival(f)
+				sh.serving.Add(1)
+				go func() {
+					defer sh.serving.Done()
+					if !sh.ending() {
+						c.beginAtArrival(f)
+					}
+				}()
 			}
 			select {
 			case c.prompts <- f:
@@ -1376,12 +1371,13 @@ func (c *stepClaimant) awaitTurn(prompt shimwire.Prompt, before int) {
 	c.waitState(supervise.StateWorking)
 	var applied int
 	var err error
-	if !testwait.Holds(stepRecordsWait, 20*time.Millisecond, func() bool {
+	bound := c.r.stepWait()
+	if !testwait.Holds(bound, 20*time.Millisecond, func() bool {
 		applied, err = c.r.confirmations.read(c.token, prompt.DeliveryID)
 		return applied > before || c.tookTaskLaunch(prompt.DeliveryID)
 	}) {
 		c.r.t.Fatalf("the daemon applied no fact and stored no task launch confirmation that %s took delivery %s within %s of the turn's start",
-			c.token, prompt.DeliveryID, stepRecordsWait)
+			c.token, prompt.DeliveryID, bound)
 	}
 	if err != nil {
 		c.r.t.Fatalf("the fact that %s took delivery %s failed: %v", c.token, prompt.DeliveryID, err)
@@ -1475,11 +1471,12 @@ func (c *stepClaimant) waitState(state supervise.ClaimState) {
 	c.r.t.Helper()
 	var served api.OperatorClaim
 	var stored supervise.ClaimState
-	if !testwait.Holds(stepRecordsWait, 20*time.Millisecond, func() bool {
+	bound := c.r.stepWait()
+	if !testwait.Holds(bound, 20*time.Millisecond, func() bool {
 		served, stored = c.r.d.claim(c.token), storedClaimState(c.r.t, c.r.st.Pool(), c.token)
 		return claimHeldIn(served, state, func() supervise.ClaimState { return stored })
 	}) {
-		c.r.t.Fatalf("%s is served %s (inTurn %t), and %s in the store, want %s in both", c.token, served.State, served.InTurn, stored, state)
+		c.r.t.Fatalf("%s is served %s (inTurn %t), and %s in the store, want %s in both within %s", c.token, served.State, served.InTurn, stored, state, bound)
 	}
 }
 
