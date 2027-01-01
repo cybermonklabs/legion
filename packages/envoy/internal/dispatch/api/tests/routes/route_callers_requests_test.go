@@ -59,17 +59,8 @@ func callerRequests(t *testing.T, mounts []callerMount) map[string]callerRequest
 		}
 		requests[name] = request
 	}
-	byName, withCases := map[string]callerMount{}, map[string]bool{}
-	for _, mount := range mounts {
-		byName[mount.Name()] = mount
-		if mount.at != nil {
-			withCases[mount.at.route.Method+" "+mount.at.route.Pattern] = true
-		}
-	}
 	for name, drive := range testserver.ReadRowDrives {
-		if !withCases[name] {
-			add(name, callerGET(drive))
-		}
+		add(name, callerGET(drive))
 	}
 	for name, drive := range apitest.GetWriteDrives {
 		add(name, callerGET(drive))
@@ -174,7 +165,7 @@ func callerRequests(t *testing.T, mounts []callerMount) map[string]callerRequest
 		written[name] = nil
 	}
 	for name, step := range callerTourWrites(testserver.TourSteps()) {
-		if _, ok := written[name]; !ok && !withCases[name] {
+		if _, ok := written[name]; !ok {
 			add(name, callerTourWrite(step, name))
 		}
 	}
@@ -273,14 +264,6 @@ func callerRequests(t *testing.T, mounts []callerMount) map[string]callerRequest
 					return built
 				}
 			}
-		}
-	}
-	for _, mount := range mounts {
-		if _, ok := requests[mount.Name()]; ok || mount.at == nil {
-			continue
-		}
-		if request, ok := callerCaseRequest(requests, byName, mount); ok {
-			requests[mount.Name()] = request
 		}
 	}
 	mounted := map[string]bool{}
@@ -402,7 +385,7 @@ func callerTaskWrite(_ *testing.T, w *callerWorld, mount callerMount) func(*test
 
 func callerReleaseProof(t *testing.T, mount callerMount, kind capturedCaller, send callerSend) callerSend {
 	t.Helper()
-	if mount.method+" "+mount.pattern != "POST /api/v2/issues/{key}/tasks/{task}/release/open" {
+	if mount.Name() != "POST /api/v2/issues/{key}/tasks/{task}/release/open" {
 		return send
 	}
 	switch kind.id {
