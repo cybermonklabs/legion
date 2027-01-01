@@ -1432,6 +1432,13 @@ func requireNoOwableIndexStands(t *testing.T, database *Store, template string) 
 	}
 }
 
+func retainedDocumentTemplatePhase(t *testing.T, version int, phase string, started time.Time) {
+	t.Helper()
+	if version == 20261229080024 {
+		t.Logf("retained-document-template case=%q phase=%s ns=%d", t.Name(), phase, time.Since(started).Nanoseconds())
+	}
+}
+
 // openMigratedTestStore returns a store on a database of the test's own, dropped when the test
 // ends, carrying exactly the shipped migrations numbered up to version: what an empty database
 // and migrateThrough(t, store, version) would give it, as a clone of a template rather than by
@@ -1439,9 +1446,13 @@ func requireNoOwableIndexStands(t *testing.T, database *Store, template string) 
 func openMigratedTestStore(t *testing.T, version int) *Store {
 	t.Helper()
 	admin := adminDatabaseURL(t)
+	templateStarted := time.Now()
 	template := migratedTemplates.template(t, admin, version)
+	retainedDocumentTemplatePhase(t, version, "get-template", templateStarted)
+	cloneStarted := time.Now()
 	store := openTemplateCopy(t, admin, template)
 	requireNoOwableIndexStands(t, store, template)
+	retainedDocumentTemplatePhase(t, version, "clone-and-open", cloneStarted)
 	return store
 }
 
@@ -1502,7 +1513,9 @@ func (l *templateLadder) template(t *testing.T, admin url.URL, version int) stri
 	l.mu.Lock()
 	if rung, ok := l.rungs[version]; ok {
 		l.mu.Unlock()
+		waitStarted := time.Now()
 		testwait.Receive(t, fmt.Sprintf("the build of the template migrated through version %d", version), rung.built)
+		retainedDocumentTemplatePhase(t, version, "wait-for-rung", waitStarted)
 		if rung.failed {
 			t.Fatalf("the build of the template migrated through version %d failed in the test that started it", version)
 		}
@@ -1517,9 +1530,11 @@ func (l *templateLadder) template(t *testing.T, admin url.URL, version int) stri
 		}
 	}
 	l.mu.Unlock()
+	buildStarted := time.Now()
 	if err := l.build(t, admin, rung, base, baseline != 0); err != nil {
 		t.Fatal(err)
 	}
+	retainedDocumentTemplatePhase(t, version, "build-rung", buildStarted)
 	return name
 }
 
@@ -1541,13 +1556,19 @@ func (l *templateLadder) build(t *testing.T, admin url.URL, rung, base *template
 	from := 0
 	statement := "create database " + rung.name + " strategy file_copy"
 	if base != nil {
+		waitStarted := time.Now()
 		testwait.Receive(t, fmt.Sprintf("the build of the template migrated through version %d, which the build through version %d starts from", base.version, rung.version), base.built)
+		retainedDocumentTemplatePhase(t, rung.version, "wait-for-base", waitStarted)
 		if base.failed {
 			return fmt.Errorf("build the template migrated through version %d: the build through version %d, which it starts from, failed", rung.version, base.version)
 		}
 		from = base.version
 		statement = "create database " + rung.name + " template " + base.name + " strategy file_copy"
 	}
+	if rung.version == 20261229080024 {
+		t.Logf("retained-document-rung case=%q version=%d from=%d baseline=%t", t.Name(), rung.version, from, base == nil && useBaseline)
+	}
+	createStarted := time.Now()
 	if err := execOnAdmin(context.Background(), admin, statement); err != nil {
 		return fmt.Errorf("%s: %w", statement, err)
 	}
@@ -1557,6 +1578,8 @@ func (l *templateLadder) build(t *testing.T, admin url.URL, rung, base *template
 	if err := execOnAdmin(context.Background(), admin, testdb.WithoutJIT(rung.name)); err != nil {
 		return fmt.Errorf("%s: %w", testdb.WithoutJIT(rung.name), err)
 	}
+	retainedDocumentTemplatePhase(t, rung.version, "create-template", createStarted)
+	openStarted := time.Now()
 	ctx := context.Background()
 	database, err := Open(ctx, databaseOn(admin, rung.name))
 	if err != nil {
@@ -1568,6 +1591,8 @@ func (l *templateLadder) build(t *testing.T, admin url.URL, rung, base *template
 	if l.opened != nil {
 		l.opened(t, database)
 	}
+	retainedDocumentTemplatePhase(t, rung.version, "open-template", openStarted)
+	replayStarted := time.Now()
 	if l.migrateHead != nil && rung.version == latestVersion {
 		if err := l.migrateHead(migrationCtx, database); err != nil {
 			return err
@@ -1596,6 +1621,8 @@ func (l *templateLadder) build(t *testing.T, admin url.URL, rung, base *template
 			return err
 		}
 	}
+	retainedDocumentTemplatePhase(t, rung.version, "replay-template", replayStarted)
+	sealStarted := time.Now()
 	if l.atEach != nil {
 		l.atEach(t, database)
 	}
@@ -1606,6 +1633,7 @@ func (l *templateLadder) build(t *testing.T, admin url.URL, rung, base *template
 	if err := execOnAdmin(context.Background(), admin, disallow); err != nil {
 		return fmt.Errorf("%s: %w", disallow, err)
 	}
+	retainedDocumentTemplatePhase(t, rung.version, "seal-template", sealStarted)
 	published = true
 	return nil
 }

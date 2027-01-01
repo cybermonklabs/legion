@@ -9,6 +9,7 @@ import (
 	"os"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
@@ -323,7 +324,10 @@ func TestTheRevisionsOfADocumentRemovedBeforeTheReleaseGetAHome(t *testing.T) {
 	t.Parallel()
 	const release = 20261229080024
 	const document = "a1000000-0000-4000-8000-000000000006"
+	started := time.Now()
 	database := openMigratedTestStore(t, release)
+	t.Logf("retained-document phase=historical-fixture ns=%d", time.Since(started).Nanoseconds())
+	started = time.Now()
 	seedContentProjects(t, database)
 	contentExec(t, database, `insert into artifacts (id, issue_key, project_key, slug, name, kind, created_by)
 		values ($1, 'KEYCASE-1', 'SEEDA', 'removed-document', 'Removed document', 'doc', '{"kind":"user","id":"carol"}')`, document)
@@ -335,13 +339,22 @@ func TestTheRevisionsOfADocumentRemovedBeforeTheReleaseGetAHome(t *testing.T) {
 		select 'KEYCASE-1', 100 + place, 'artifact.removed', '{"kind":"user","id":"carol"}', payload, false
 		from unnest(array[jsonb_build_object('artifact', jsonb_build_object('id', $1::text)), '{"artifact":{"id":"no document"}}', '{}'])
 			with ordinality removed(payload, place)`, document)
+	t.Logf("retained-document phase=seed-before-release ns=%d", time.Since(started).Nanoseconds())
 
+	started = time.Now()
 	migrateAbove(t, database, release, latestVersion)
+	t.Logf("retained-document phase=migrate-after-release ns=%d", time.Since(started).Nanoseconds())
+	started = time.Now()
 	contentWant(t, database, `select string_agg(artifact_id::text, ' ') from question_document_removals`, document)
+	t.Logf("retained-document phase=check-removed-id ns=%d", time.Since(started).Nanoseconds())
+	started = time.Now()
 	if err := database.fillKeys(t.Context(), discardLog, RowSecurityClasses, rowSecurityKeyFills()); err != nil {
 		t.Fatal(err)
 	}
+	t.Logf("retained-document phase=fill-keys ns=%d", time.Since(started).Nanoseconds())
+	started = time.Now()
 	retainedRevisionKeys(t, database, document, "", "deployment")
+	t.Logf("retained-document phase=check-keys ns=%d", time.Since(started).Nanoseconds())
 }
 
 // TestTheKeyFillFinishesEveryDocumentRevision: a revision outlives its document. So an old row can name a document that is
