@@ -30,6 +30,7 @@ import { WINDOW_OVERSCAN } from "./list/overscan";
 import {
   type PagingEvent,
   type PagingShown,
+  pagingHeld,
   pagingShown,
   pagingStart,
   pagingStep,
@@ -250,6 +251,7 @@ export function useRowWindow({
     const before = paging.current;
     const stepped = pagingStep(before, event);
     paging.current = stepped.state;
+    if (!continues && pagingHeld(stepped.state)) latest.current?.hurry();
     const { id, request } = stepped;
     if (request !== undefined && id !== undefined) {
       const read = latest.current?.load;

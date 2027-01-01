@@ -306,8 +306,6 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 		return LockGitHubSnippetCache()
 	case &MergeBotStagingStart:
 		return LockMergeBotStagingStart(in["repo"])
-	case &CIMergedHead:
-		return LockCIMergedHead(in["repo"], in["sha"])
 	case &SessionMoves:
 		return LockSessionMoves(in["session"])
 	case &CILaneControls:

@@ -162,7 +162,7 @@ func TestAWriteGoesBeforeAStepWhoseRowIsBusy(t *testing.T) {
 	step := process.startStep(turnBackground(t), BackgroundStep{
 		Name: "deployed-event", Work: noWork,
 		Opening: func(ctx context.Context, tx pgx.Tx, _ int) error {
-			if err := ReadLockedRows(ctx, tx, func(pgx.CollectableRow) error { return nil }, `select id from step_rows for share`); err != nil {
+			if _, err := LockRows(ctx, tx, `select id from step_rows for share`); err != nil {
 				return err
 			}
 			return LockOwner(ctx, tx, issues[0])

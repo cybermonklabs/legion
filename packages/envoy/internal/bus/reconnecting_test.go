@@ -333,7 +333,7 @@ func TestARequestThatMayHaveGoneOutIsNamedAsLostAndNotAsUnsentWhileNatsReconnect
 	if got := namedOn(testwait.Context(t), conn, cancelled); got != error(cancelled) {
 		t.Errorf("control: namedOn(%v) = %v on a connected client, want the error as it is", cancelled, got)
 	}
-	late := confirmFlushed(testwait.Context(t), client.ownFlushClock(), conn, subject, connState{}, time.Now().Add(-time.Second))
+	late := client.confirmFlushed(testwait.Context(t), client.ownFlushClock(), conn, subject, connState{}, time.Now().Add(-time.Second))
 	reconnecting := conn.StatusChanged(nats.RECONNECTING)
 	hold.Cut()
 	testwait.Receive(t, "the client's RECONNECTING once the hold cut its connection", reconnecting)

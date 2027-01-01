@@ -176,7 +176,7 @@ func (w *turnWatch) waits(q any, sql string) {
 
 func (w *turnWatch) rows(tx pgx.Tx, sql string) {
 	if opened, _ := w.openedOn(tx); opened != nil && opened.opening && waitsForRows(sql) {
-		w.fault(tx, "waits in its opening for a row's lock, which store.ReadLockedRows only tries: "+strings.Join(strings.Fields(sql), " "))
+		w.fault(tx, "waits in its opening for a row's lock, which store.LockRows only tries: "+strings.Join(strings.Fields(sql), " "))
 	}
 }
 

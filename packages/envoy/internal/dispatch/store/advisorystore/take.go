@@ -480,11 +480,6 @@ func LockMergeBotStagingStart(repo string) Take {
 	return take(&MergeBotStagingStart, Exclusive, Transaction, repo, repo)
 }
 
-// LockCIMergedHead takes the lock of the CI runs kept of repo's merged head at sha.
-func LockCIMergedHead(repo, sha string) Take {
-	return take(&CIMergedHead, Exclusive, Transaction, strings.ToLower(repo)+":"+sha, repo, sha)
-}
-
 // LockSessionMoves takes the lock of the moves of session, a session id.
 func LockSessionMoves(session string) Take {
 	return take(&SessionMoves, Exclusive, Transaction, session, session)

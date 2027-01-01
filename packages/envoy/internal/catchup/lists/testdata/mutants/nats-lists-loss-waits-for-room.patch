@@ -1,0 +1,14 @@
+# nats-lists-loss-waits-for-room: a loss that a call notes waits until a full record has room.
+# package: ./internal/catchup/lists/
+# must fail: TestALossAlwaysFindsRoomAndAnotherGapNeedsIt
+--- a/packages/envoy/internal/catchup/lists/record.go
++++ b/packages/envoy/internal/catchup/lists/record.go
+@@ -101,7 +101,7 @@
+ 		}
+ 		next, joined := *gap, newID()
+ 		next.ID = newID()
+-		if next.Kind == "lost" {
++		if next.Kind == "lost" && len(numbers.Gaps) < 32 {
+ 			numbers.Gaps = mailrules.AddListBaseGap(numbers.Gaps, next, joined)
+ 		} else if added := mailrules.AddGap(numbers.Gaps, next, joined); added.Write {
+ 			numbers.Gaps = added.Gaps

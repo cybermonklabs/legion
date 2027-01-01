@@ -798,6 +798,10 @@ func TestAWriterThatNeedsABusyRowHoldsNothingBetweenItsTries(t *testing.T) {
 	t.Parallel()
 	const row = `select id from turn_rows where id = 1 for update`
 	for way, lock := range map[string]func(ctx context.Context, tx pgx.Tx) (int64, error){
+		"locked alone": func(ctx context.Context, tx pgx.Tx) (int64, error) {
+			tag, err := LockRows(ctx, tx, row)
+			return tag.RowsAffected(), err
+		},
 		"locked and read": func(ctx context.Context, tx pgx.Tx) (read int64, err error) {
 			err = ReadLockedRows(ctx, tx, func(pgx.CollectableRow) error {
 				read++
@@ -831,7 +835,7 @@ func TestAWriterThatNeedsABusyRowHoldsNothingBetweenItsTries(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { _ = other.Rollback(context.Background()) })
-			if _, err := other.Exec(t.Context(), row); err != nil {
+			if _, err := LockRows(t.Context(), other, row); err != nil {
 				t.Fatalf("lock the row in the other process: %v", err)
 			}
 			var tries, locked atomic.Int64

@@ -14,8 +14,8 @@ import (
 // EveryTopic is what a program may follow.
 const EveryTopic = "notifications.>"
 
-// Rights is what the rights let a session get, in the form of the list rules. No rights say whom the session works
-// for, so each session counts as one of a limited member.
+// Rights is what the rights let a session get, in the form of the list rules. Each session counts as one of a limited
+// member there, whatever its rights say of the member.
 func Rights(session string, scope native.CanonicalScope) mailrules.ListRights {
 	reader := visible.ReaderOf(session, scope, visible.LimitedMember)
 	if !reader.ScopeOpensMail {
