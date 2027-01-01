@@ -279,12 +279,21 @@ func TestStagingConclusionWaitsForTheGitWorkerOnlyWhileItsAnswerCanChangeTheVerd
 				}
 			case "issue_refuses":
 				pr.GitConflict = nil
-				if !pr.Rank.HasIssue {
-					t.Fatalf("setup: #1 claims no issue: %+v", pr.Rank)
+				publishOpenGate(t, r, "REFUSE-1")
+				pr.Rank.HasIssue, pr.Rank.IssueKey = true, "REFUSE-1"
+				asked := 0
+				r.b.Results = func(_ context.Context, issue, _, _, _ string, number int) (mergebot.IssueResults, error) {
+					if issue != "REFUSE-1" || number != 1 {
+						t.Errorf("the conclusion asked for %s on #%d, want REFUSE-1 on #1", issue, number)
+					}
+					asked++
+					return acceptedIssueResults("before_merge"), nil
 				}
-				r.b.Results = func(context.Context, string, string, string, string, int) (mergebot.IssueResults, error) {
-					return mergebot.IssueResults{Read: true, AcceptanceRequired: true}, nil
-				}
+				defer func() {
+					if asked == 0 {
+						t.Errorf("setup: the conclusion never read #1's issue")
+					}
+				}()
 			case "stalls":
 				pr.GitConflict = nil
 			}
