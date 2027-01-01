@@ -108,7 +108,10 @@ WAIT_SECONDS = 84 * 60
 # applies the migrations and which release-check-daemon-rollback.sh builds with `go build`, not Bazel.
 # `go list -deps` closes the set, in each of the base's and the merge's trees, so a file that the merge
 # deletes from the base's closure counts. When the set cannot be computed, plan selects the template
-# replay.
+# replay. The closure holds the files go reads to build, and the .gitattributes files that git archive
+# reads to write the tree. A file that a replayed test opens only when it runs counts only when it is in
+# the directory of a closure package, as a testdata file is: the fixtures under packages/contracts, which
+# record tests read, do not.
 TESTPG = "packages/daemon/internal/testpg/"
 REPLAY_SOURCE = CHECKER + "replay.go"
 # The declarations of the checker that name what the replay builds, as gofmt writes them. Any other form
@@ -137,6 +140,9 @@ GO_LIST_FIELDS = "ImportPath,Dir,Standard,Module,Match,Deps,Incomplete,Error,Dep
 CLOSURE_SECONDS = 300
 # The names of the files that state a module's or a workspace's dependencies.
 GO_MODULE_FILES = ("go.mod", "go.sum", "go.work", "go.work.sum")
+# git archive, which writes both the replay's tree and plan's, applies each directory's attributes, such
+# as export-ignore, to that directory and the directories below it.
+GIT_ATTRIBUTES = ".gitattributes"
 JSON_SPACE = re.compile(r"\s*")
 
 
@@ -400,12 +406,16 @@ def replay_closure(tree, deadline):
 
 
 def holds(path, packages, modules, directories, files, tested):
-    """Whether a closure holds path: a file it embeds or builds with, or a file go reads in the
-    directory of one of its packages (package_directory). go reads no Bazel file, and no test file of a
-    package whose tests the replay does not build."""
+    """Whether a closure holds path: a file it embeds or builds with; a .gitattributes in the directory of
+    one of its packages or above it; or a file go reads in the directory of one of its packages
+    (package_directory). go reads no Bazel file, and no test file of a package whose tests the replay
+    does not build."""
     if path in files:
         return True
     name = posixpath.basename(path)
+    if name == GIT_ATTRIBUTES:
+        above = posixpath.dirname(path)
+        return any(not above or place == above or place.startswith(above + "/") for place in directories)
     if name in ("BUILD.bazel", "BUILD") or name.endswith(".bzl"):
         return False
     directory = package_directory(path, packages, modules, directories)
@@ -435,11 +445,11 @@ def replayed_changes(base, merge, paths):
 
 def closure_changes(base, merge, paths):
     """Return the paths that the base's or the merge's closure holds (holds). When no changed path is in
-    a package, or is a go.mod, go.sum, go.work or go.work.sum, no closure can hold one, and none is
-    computed."""
+    a package, or is a go.mod, go.sum, go.work, go.work.sum or .gitattributes, no closure can hold one,
+    and none is computed."""
     listings = {commit: go_directories(commit) for commit in (base, merge)}
-    if not any(posixpath.basename(path) in GO_MODULE_FILES or package_directory(path, *listings[commit]) is not None
-               for path in paths for commit in listings):
+    if not any(posixpath.basename(path) in (*GO_MODULE_FILES, GIT_ATTRIBUTES)
+               or package_directory(path, *listings[commit]) is not None for path in paths for commit in listings):
         return []
     selected, deadline = [], time.monotonic() + CLOSURE_SECONDS
     with tempfile.TemporaryDirectory() as scratch:
