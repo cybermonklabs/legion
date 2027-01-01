@@ -233,11 +233,12 @@ class Notes:
         self._has_others = False
 
     def are_silent(self, root: str) -> bool:
-        """Whether nothing was noted beside that this directory is one, nothing was lost, and nobody
-        knows of another process that can still note something: where the kernel does not say it
-        (`_knows_mapped`), `read` hears no more of one either. False also where they can't be read,
-        and the next call of `read` says why. A host that goes to its project before each stage
-        leaves that note, and no stage could begin where the directory is not there."""
+        """Whether nothing was noted beside that this directory is one and which files the host itself
+        writes, nothing was lost, and nobody knows of another process that can still note something:
+        where the kernel does not say it (`_knows_mapped`), `read` hears no more of one either.
+        False also where they can't be read, and the next call of `read` says why. A host that goes
+        to its project before each stage leaves that note, and no stage could begin where the
+        directory is not there."""
         if self._at or self._has_others or _is_shared(self.path):
             return False
         try:
@@ -254,7 +255,10 @@ class Notes:
         # Not 0 where a writer has taken the next place and did not say so yet
         if len(data) != used - first + 4 or any(data[used - first :]):
             return False
-        return all(note == ["y", root] for _, *note in _records(data, used - first))
+        return all(
+            kind == "c" or [kind, text] == ["y", root]
+            for _, kind, text in _records(data, used - first)
+        )
 
     def read(self) -> tuple[list[tuple[str, str]], int]:
         """As the function `read`, what came since the last call. From now on each process notes

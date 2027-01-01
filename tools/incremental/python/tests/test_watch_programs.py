@@ -33,7 +33,7 @@ WORKER = """
 import json, os, sys, incremental_watch as watch
 from incremental_watch import _library
 
-root, scratch, stages, before, library = os.getcwd(), sys.argv[1], json.loads(sys.argv[2]), *sys.argv[3:]
+root, scratch, stages, before, library, looks_of = os.getcwd(), sys.argv[1], json.loads(sys.argv[2]), *sys.argv[3:]
 raw, read = [], _library.Notes.read
 def kept(notes):
     found = read(notes)
@@ -51,7 +51,7 @@ for stage in stages:
         exec(compile(stage, "<the stage>", "exec"), {})
     finally:
         watch.pause()
-    records.append(watch.finish_stage())
+    records.append(watch.finish_stage(looks_of=json.loads(looks_of)))
 print()
 print(json.dumps([records, raw]))
 """
@@ -81,6 +81,7 @@ def do(
     *stages: str,
     before: str = "",
     inside: Sequence[str] = (),
+    looks_of: Sequence[str] = (),
     **variables: str,
 ) -> tuple[list[watch.Record], list[list[str]]]:
     given = {k: v for k, v in os.environ.items() if k not in {"LD_PRELOAD", "PYTHONPATH"}}
@@ -97,6 +98,7 @@ def do(
             texts,
             textwrap.dedent(before),
             library,
+            json.dumps(looks_of),
         ],
         cwd=root,
         env=given,
@@ -132,6 +134,19 @@ def test_a_file_that_a_program_could_not_read_as_nothing_is_there_is_said(stages
     (record,) = stages(CAT.format(", ".join(map(repr, [*names, "words.txt"]))))
     assert record["files"] == [*names, "words.txt"]
     assert record["got"] == dict.fromkeys(names)
+
+
+@pytest.mark.parametrize("look", ["test -e new/own.txt", "cat new/own.txt"])
+@pytest.mark.parametrize("looks_first", [True, False])
+def test_what_a_program_did_not_find_counts_where_the_stage_made_it_and_took_it_away(
+    look: str, looks_first: bool, stages: Stages
+) -> None:
+    """In the next run it is not there again, unless somebody else puts it there."""
+    looks = f"subprocess.run({look.split()}, capture_output=True)\n"
+    makes = "os.mkdir('new'); open('new/own.txt', 'w').close(); shutil.rmtree('new')\n"
+    both = looks + makes if looks_first else makes + looks
+    (record,) = stages("import os, shutil, subprocess\n" + both)
+    assert record["links"] == ["new/own.txt"]
 
 
 LOOKS = {
@@ -1127,6 +1142,19 @@ def test_what_runs_first_in_a_forked_process_does_not_hide_that_python_knows_of_
     assert (of_project(one), one["unheard"]) == (["words.txt"], [])
 
 
+@pytest.mark.parametrize("does", ["open('words.txt')", "os.fork() or open('words.txt')"])
+def test_what_a_host_does_first_in_a_forked_process_does_not_hide_that_python_knows_of_it(
+    root: pathlib.Path, library: str, does: str
+) -> None:
+    """A host can have its own handlers for a fork, which run before the one of `install`."""
+    first = root.parent / "first"
+    first.mkdir()
+    does_first = "import os, sys; os.register_at_fork(after_in_child=lambda: sys.audit('host'))\n"
+    (first / "sitecustomize.py").write_text(does_first)
+    ((one,), _) = do(root, library, FORKS.format(does), PYTHONPATH=f"{first}:{CRATE}")
+    assert (of_project(one), one["unheard"]) == (["words.txt"], [])
+
+
 def test_c_code_that_a_forked_process_loads_is_heard(reader: str, stages: Stages) -> None:
     (one,) = stages(FORKS.format(f"ctypes.CDLL({reader!r}).read_it(b'words.txt')"))
     assert (of_project(one), one["unheard"]) == (["words.txt"], [])
@@ -1230,6 +1258,68 @@ def test_each_stage_has_its_own_record(stages: Stages) -> None:
     assert one["files"] == ["words.txt"]
     assert two["files"] == two["links"] == two["searched"] == []
     assert three["files"] == ["notes/one.txt"]
+
+
+FILES = {
+    "level.sh": "echo $LEVEL",
+    "reads.sh": ". ./level.sh",
+    "starts.sh": "sh level.sh",
+    "level.py": "import os; os.environ.get('LEVEL')",
+    "tool.py": "import level",
+    "word.sh": "trap 'echo LEVEL' TERM",
+    "lib/site-packages/level.sh": "echo $LEVEL",
+}
+SH, PY = "import subprocess, sys; subprocess.run(['sh', {}]{})", "import subprocess, sys; {}"
+
+
+@pytest.mark.parametrize(
+    ("stage", "is_named"),
+    [
+        (SH.format("'reads.sh'", ""), True),
+        (SH.format("'starts.sh'", ""), True),
+        (PY.format("subprocess.run([sys.executable, '-m', 'tool'])"), True),
+        (SH.format("'word.sh'", ""), False),
+        (SH.format("'-c', '. lib/site-packages/level.sh'", ""), False),
+        (SH.format("'reads.sh'", ", env={'PATH': '/bin', 'LEVEL': '2'}"), False),
+        ("import os; os.environ['LEVEL'] = '2'; os.system('. ./level.sh')", False),
+        ("import os; os.environ['LEVEL'] = '2'; os.system('echo $LEVEL')", False),
+        (SH.format("'reads.sh'", ", env={'LEVEL': '2'}") + "; import os; os.system('true')", True),
+    ],
+)
+def test_a_variable_counts_that_a_file_of_the_project_asks_for(
+    stage: str, is_named: bool, root: pathlib.Path, stages: Stages
+) -> None:
+    """Of a started program, that file is known, and not what the program took."""
+    for name, text in FILES.items():
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_text(text + "\n")
+    (record,) = stages(stage, LEVEL="1")
+    assert record["named"] == ["LEVEL"] * is_named
+
+
+@pytest.mark.parametrize(
+    ("place", "start", "is_of_project"),
+    [
+        ("", "subprocess.run(['./made'])", True),
+        ("lib/site-packages", "subprocess.run(['lib/site-packages/made'])", False),
+        ("..", "subprocess.run(['../made'])", False),
+        ("", "subprocess.run(['./made'], env={'LEVEL': '2'})", False),
+        ("", "ctypes.CDLL('./made').level()", True),
+        ("", "subprocess.run([sys.executable, '-c', CALLS])", True),
+    ],
+)
+def test_a_variable_counts_that_compiled_code_of_the_project_asks_for(
+    place: str, start: str, is_of_project: bool, root: pathlib.Path, stages: Stages
+) -> None:
+    """Who asked is known by where the code lies that called the C library."""
+    (root / place).mkdir(parents=True, exist_ok=True)
+    flags = ["-shared", "-fPIC"] if "level()" in start or "CALLS" in start else []
+    text = "#include <stdlib.h>\nint level(void) { return getenv(\"LEVEL\") != 0; }\n"
+    compiled(root / place, text + "int main(void) { return !level(); }\n", *flags)
+    calls = "import ctypes; ctypes.CDLL('./made').level()"
+    (record,) = stages(f"import ctypes, subprocess, sys; CALLS = {calls!r}; {start}", LEVEL="1")
+    assert record["of_project"] == ["LEVEL"] * is_of_project
+    assert "LEVEL" in record["variables"]
 
 
 def test_programs_that_take_a_variable_by_themselves_are_named(stages: Stages) -> None:
@@ -1706,7 +1796,7 @@ def test_a_look_that_a_list_answers_is_forgotten_and_the_record_stays_the_same(
         records, _ = do(root, library, text, text, before=textwrap.dedent(counts) + more)
         found.append(cast("list[dict[str, Any]]", records))
     # The words for what another stage in the same process used name fewer of these.
-    times = {"looks", "began", "ended", "as_of", "missed", "earlier_missed"}
+    times = {"looks", "began", "ended", "as_of", "missed", "earlier_missed", "earlier_unseen"}
     for short, whole in zip(*found, strict=True):
         assert {k: v for k, v in short.items() if k not in times and v != whole[k]} == {}
     assert len(found[1][0]["looks"]) >= 150

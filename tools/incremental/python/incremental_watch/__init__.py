@@ -18,8 +18,9 @@ run.
 Its limits, each with the smallest example. What a stage takes in one of these ways can change, and
 the stage is kept. `missed` or `unheard` in its record, or `explain`, names each of the first kind:
 
-- a variable that a started program takes and that neither its command nor its script names:
-  `python -m tool`, where `tool.py` has `os.environ["LEVEL"]`;
+- a variable that a started program takes, where neither its command nor a file of the project that
+  it read asks for it by its name: `os.environ["LE" + "VEL"]` in a script. One that no letter of its
+  name is a capital in counts only where it was set then: `echo $level`;
 - what an earlier stage of the same process read and left in C code, or in a library that got it
   after it was read: `random.seed(open("seed.txt").read())`, then `random.random()` in a later one;
 - where the end of a file was at which it only writes: `open("log.txt", "a").tell()`;
@@ -60,6 +61,15 @@ Nothing names these:
   `connection.connect("service.sock")`;
 - what only one of its own changes needs, without which the stage would fail: the directory of what
   it makes or removes, `os.remove("logs/old.txt")`, and that no other thing is in the same place;
+- what somebody else writes into a file of the stage's own before the stage reads that back by the
+  same name: `open("own.txt", "w").write("1")`, then `echo 2 > own.txt` from outside, then
+  `open("own.txt").read()`. Another file that they put in its place counts, and so does this one
+  where the stage reads it by way of a link;
+- that a directory on the way is another one than at the time, where a started program only listed
+  names there or asked for one, and then a name was added beside that: `ls tables/names`, then
+  `mv other tables` and `touch tables/new` from outside;
+- that something was there as a started program asked only for that, where others made it just before
+  and removed it after, and the stage changed another name in the same directory: `test -e ready`;
 - that two names are one file, where they were before the stage: it writes `one` and reads that
   again, and a stage beside it writes `other`, after `ln one other` before the run;
 - whether a file or directory is there that it then makes, or writes from nothing, itself, and what
@@ -105,6 +115,9 @@ Nothing names these:
   `asked_by_libraries` has it only where the project, or a library that the project called, did.
   Not tried: a pickled object of a library that itself reads and keeps a file while it is unpickled;
 - a variable that C code takes without the C library's `getenv`: `environ[0]`;
+- that the project asked for a variable, where a compiled program outside of it did, `../made`, or a
+  library of the project whose function ends in `return getenv("LEVEL")` and was called by an
+  installed one. The variable is in `variables`, and not in `of_project`;
 - another place in front of the one where a program, a library or a started Python's module was found:
   `PATH`, `LD_LIBRARY_PATH` or `PYTHONPATH` with one more directory. What was found there is
   compared, and each of these where the stage's own Python code asks for it;
@@ -113,8 +126,9 @@ Nothing names these:
 - the line of a class: `Table.__firstlineno__`;
 - what a thread does when its stage is over.
 
-One thing counts that the stage does not use: the name that it gives to `open` beside an `opener`,
-as a path from the working directory, whatever the opener takes it for.
+Two things count that the stage does not use: the name that it gives to `open` beside an `opener`,
+as a path from the working directory, whatever the opener takes it for; and a variable that a script
+asks for in a line that did not run, `if false; then echo $LEVEL; fi`, or that another script gave it.
 """
 
 from __future__ import annotations
