@@ -570,6 +570,7 @@ func scopeDatabaseAmong(t *testing.T, unrelated int) *Store {
 	}
 	config := database.Pool.Config().ConnConfig
 	config.RuntimeParams[searchWriteStampsSetting] = "off"
+	config.RuntimeParams["plan_cache_mode"] = "force_generic_plan"
 	seed, err := pgx.ConnectConfig(t.Context(), config)
 	if err != nil {
 		t.Fatalf("connect to seed unrelated comments: %v", err)
