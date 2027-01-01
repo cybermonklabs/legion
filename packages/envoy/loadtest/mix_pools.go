@@ -357,7 +357,7 @@ func loadMixPools(ctx context.Context, pgURL string, s *mixSetup) (mixPools, err
 	}
 	if slices.ContainsFunc(s.entries, func(e *mixEntry) bool { return e.Method+" "+e.Route == "POST /api/v1/deploys" }) {
 		if err := loadMixDeploys(ctx, conn, &p, s); err != nil {
-			return p, fmt.Errorf("mix pools: deployed programs with live checks: %w", err)
+			return p, fmt.Errorf("mix pools: deployed programs: %w", err)
 		}
 	}
 	if err := loadMixReadItems(ctx, conn, &p, s); err != nil {
@@ -635,29 +635,8 @@ func loadMixDocs(ctx context.Context, conn *pgx.Conn, p *mixPools, s *mixSetup, 
 
 func loadMixDeploys(ctx context.Context, conn *pgx.Conn, p *mixPools, s *mixSetup) error {
 	_, from, to := s.heldDay()
-	rows, err := conn.Query(ctx, `with recursive subjects as (
-		select distinct candidate.issue_key as key from public.check_results r
-		cross join lateral (values (r.issue_key), (r.check_issue_key)) candidate(issue_key)
-		join public.issues i on i.key = candidate.issue_key and i.closed_at is null
-		where r.check_subject in ('production', 'graph')
-			and not exists (select 1 from public.check_result_retractions x where x.result_id = r.id)
-	), `+refs.IssueRepoTerms+`,
-	live as (
-		select distinct lower(`+refs.IssueRepoResolved+`) as repo, r.check_program as program
-		from public.issues i `+refs.IssueRepoJoin+`
-		join public.check_results r on i.key in (r.issue_key, r.check_issue_key)
-		where i.key in (select key from subjects) and i.closed_at is null
-			and r.check_subject in ('production', 'graph')
-			and not exists (select 1 from public.check_result_retractions x where x.result_id = r.id)
-			and not `+refs.IssueRepoTooDeep+` and `+refs.IssueRepoResolved+` is not null
-	), candidates as (
-		select repo, program from live where program <> ''
-		union
-		select l.repo, d.program from live l join public.deploys d on lower(d.repo) = l.repo where l.program = ''
-	)
-	select c.repo, c.program, (select count(*)::double precision from public.deploys d
-		where lower(d.repo) = c.repo and d.program = c.program and d.deployed_at >= $1 and d.deployed_at < $2)
-	from candidates c where c.program ~ '^[a-z0-9-]{1,64}$' order by c.repo, c.program`, from, to)
+	rows, err := conn.Query(ctx, `select lower(repo), program, count(*) filter (where deployed_at >= $1 and deployed_at < $2)::double precision
+		from public.deploys where program ~ '^[a-z0-9-]{1,64}$' group by 1, 2 order by 1, 2`, from, to)
 	if err != nil {
 		return err
 	}

@@ -843,7 +843,7 @@ func (s *mixSetup) gap(e *mixEntry) string {
 			why = append(why, fmt.Sprintf("its file takes the size of an upload of %s, and the copy holds no file version made from %s to %s (%s)",
 				mixUploadsWords[of], from.Format(time.RFC3339), to.Format(time.RFC3339), s.uploadsWhy(of)))
 		case mount == "POST /api/v1/deploys" && len(s.pools.deployPairs) == 0:
-			why = append(why, "its body names a repository and program with a live production or graph check, and the copy holds none")
+			why = append(why, "its body names a repository and program that was deployed, and the copy holds no deploy")
 		}
 	}
 	if e.Kind == kindWrite {
