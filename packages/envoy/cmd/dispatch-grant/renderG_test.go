@@ -27,6 +27,8 @@ import (
 	"github.com/sjawhar/envoy/natslayout"
 )
 
+// grants.json is natsgrant.Grants with Builders' own fixture input, each grant as built; builders.json is
+// natsgrant.Builders, each grant with the family denies FamilyDeny adds (no protected-consumer deny).
 // renderGExtra holds the documents that only some commits can write (renderg_staged_test.go adds
 // dispatch-grant-staged.json where natsgrant.DispatchStaged exists).
 var renderGExtra = map[string]func() ([]byte, error){}
@@ -143,7 +145,28 @@ func renderGFiles() (map[string][]byte, error) {
 			documents[renderGKinds[index-1]] = *result.Document
 		}
 	}
+	grants, err := natsgrant.Grants("ses_fixture", []string{"fixture"}, []string{"FIXTURE"}, []string{"fixture"}, "system:serviceaccount:fixture:daemon")
+	if err != nil {
+		return nil, err
+	}
+	grantDocuments := map[string]grantDocument{}
+	for label, grant := range grants {
+		grantDocuments[label] = renderGIssued(grant)
+	}
+	builderDocuments := map[string]grantDocument{}
+	for _, builder := range natsgrant.Builders() {
+		name := builder.Name
+		for index := 2; ; index++ {
+			if _, taken := builderDocuments[name]; !taken {
+				break
+			}
+			name = fmt.Sprintf("%s#%d", builder.Name, index)
+		}
+		builderDocuments[name] = renderGIssued(builder.Grant)
+	}
 	values := map[string]any{
+		"grants.json":              grantDocuments,
+		"builders.json":            builderDocuments,
 		"listener-grant.json":      documents,
 		"entries.json":             entries,
 		"family-rows.json":         natsgrant.RenderFamilyRows(),
