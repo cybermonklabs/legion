@@ -486,12 +486,12 @@ def replay_closure(tree, deadline):
 
 
 def holds(path, packages, modules, closure):
-    """Whether closure holds path: a file it embeds or builds with; a path its Go files name, or a file in
-    such a directory; a file go reads in the directory of one of its packages (package_directory); or a
-    .gitattributes that git archive applies to such a file, which is one in a directory at or above a closure
-    package's directory, an embedded file's or a named path, or one that belongs to a closure package, as
-    in its testdata (Reviewer19718's fix). go reads no Bazel file, and no test file of a package whose tests
-    the replay does not build."""
+    """Whether closure holds path: a file it embeds or builds with; a path its Go files name, or a file below
+    one; a file in or below the directory of a replayed package (package_directory); a file in or below the
+    directory of another closure package, but for its test files and its testdata, which by go's convention
+    only its tests read, and the replay runs none of them; or a .gitattributes that git archive applies to
+    such a file, or to a file in a directory at or below it that holds a closure package, an embedded file
+    or a named path (Reviewer19718's fix). go reads no Bazel file."""
     if path in closure.files:
         return True
     above = path
@@ -500,15 +500,19 @@ def holds(path, packages, modules, closure):
             return True
         above = posixpath.dirname(above)
     name = posixpath.basename(path)
-    if name == GIT_ATTRIBUTES:
-        above = posixpath.dirname(path)
-        places = closure.directories | closure.reads | {posixpath.dirname(file) for file in closure.files}
-        return (any(not above or place == above or place.startswith(above + "/") for place in places)
-                or package_directory(path, packages, modules, closure.directories) in closure.directories)
     if name in ("BUILD.bazel", "BUILD") or name.endswith(".bzl"):
         return False
     directory = package_directory(path, packages, modules, closure.directories)
-    return directory in closure.directories and (not name.endswith("_test.go") or directory in closure.tested)
+    if directory in closure.tested:
+        return True
+    if name == GIT_ATTRIBUTES:
+        above = posixpath.dirname(path)
+        places = closure.directories | closure.reads | {posixpath.dirname(file) for file in closure.files}
+        if any(not above or place == above or place.startswith(above + "/") for place in places):
+            return True
+    if directory not in closure.directories or name.endswith("_test.go"):
+        return False
+    return "testdata" not in posixpath.dirname(path)[len(directory):].split("/")
 
 
 def read_text(path):
