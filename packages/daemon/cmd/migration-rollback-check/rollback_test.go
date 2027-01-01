@@ -2250,14 +2250,16 @@ func goSubtestNames(t *testing.T, raw ...string) []string {
 // <table>.<column>, a column that the candidate migrations add, when no subtest of that name ran on the
 // untouched schema: the previous daemon cannot know that column, and its subtest has nothing to be
 // compared with. The replay says so in its output. It matches the name go test gives the subtest, in
-// which white space is _ and each other non-printing rune is its Go escape. It still refuses a failure
-// on a column both schemas have, a subtest with no untouched result that names no column the candidate
-// adds or only resembles one, a failure on a column that the candidate adds but the untouched schema
-// already has, and a column whose subtest go test names as a subtest that ran on the untouched schema,
-// or as that name followed by #. It runs each subtest whose name is a left-out name followed by a
-// number, whether go test or t.Run gave it that number, and the subtest for a column whose name holds /,
-// which no skip pattern matches. Each expected subtest name comes from go test. It runs no old catalog
-// assertion.
+// which white space is _ and each other non-printing rune is its Go escape. go test also leaves out
+// every subtest below a left-out one, also one that t.Run names <table>.<column>/<more>, so the replay
+// leaves a column's subtest in the run when an untouched subtest ran below one of that name, and says
+// that the subtests below a left-out one are left out too. It still refuses a failure on a column both
+// schemas have, a subtest with no untouched result that names no column the candidate adds or only
+// resembles one, a failure on a column that the candidate adds but the untouched schema already has,
+// and a column whose subtest go test names as a subtest that ran on the untouched schema, or as that
+// name followed by #. It runs each subtest whose name is a left-out name followed by a number, whether
+// go test or t.Run gave it that number, and the subtest for a column whose name holds /, which no skip
+// pattern matches. Each expected subtest name comes from go test. It runs no old catalog assertion.
 func TestAnOldSubtestNamedForAColumnTheCandidateAddsDoesNotRun(t *testing.T) {
 	t.Parallel()
 	module := t.TempDir()
@@ -2334,6 +2336,12 @@ func TestAnOldSubtestNamedForAColumnTheCandidateAddsDoesNotRun(t *testing.T) {
 		{name: "a column the candidate adds whose name holds a slash",
 			untouched: fields("claims.deaths"), migrated: []string{"claims.deaths", "claims.a/b"}, added: []string{"claims.a/b"},
 			wantUnknown: []int{1}},
+		{name: "a column the candidate adds below whose name a subtest ran on the untouched schema",
+			untouched: []string{"claims.deaths", "claims.new_field/behavior"}, migrated: []string{"claims.deaths", "claims.new_field/behavior"},
+			added: []string{"claims.new_field"}},
+		{name: "a subtest below a column the candidate adds that runs on the candidate-migrated schema alone",
+			untouched: fields("claims.deaths"), migrated: []string{"claims.deaths", "claims.new_field", "claims.new_field/behavior"},
+			added: []string{"claims.new_field"}, wantNotRun: []string{"claims.new_field"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -2398,7 +2406,7 @@ func TestAnOldSubtestNamedForAColumnTheCandidateAddsDoesNotRun(t *testing.T) {
 				if len(columns) > 1 {
 					noun = "columns"
 				}
-				want := "Left out on the candidate-migrated schema: any subtest named " + name + " one level below a test. go test gives that name to a subtest named for the " + noun + " " + strings.Join(columns, " and ") + ", which the candidate migrations add, and no subtest of that name ran on the untouched v49.0.0 schema\n"
+				want := "Left out on the candidate-migrated schema: any subtest named " + name + " one level below a test, with every subtest below it. go test gives that name to a subtest named for the " + noun + " " + strings.Join(columns, " and ") + ", which the candidate migrations add, and no subtest of that name, nor any subtest below one, ran on the untouched v49.0.0 schema\n"
 				if !strings.Contains(out.String(), want) {
 					t.Errorf("output does not say %q:\n%s", want, out.String())
 				}
@@ -2417,7 +2425,8 @@ func TestAnOldSubtestNamedForAColumnTheCandidateAddsDoesNotRun(t *testing.T) {
 // returns with the names go test gives subtests named for the same columns. go test replaces each
 // white-space rune with _ and each other rune that strconv.IsPrint refuses with its Go escape; U+180E
 // and U+200B are not white space. A column stays in the run when an untouched subtest has its name, or
-// the part of its name before one of its # characters, and when its name holds /.
+// the part of its name before one of its # characters, when its name holds /, and when an untouched
+// subtest ran below one of its name, or of the part of its name before one of its # characters.
 func TestNewColumnSubtestsGivesEachColumnTheSubtestNameGoTestGives(t *testing.T) {
 	t.Parallel()
 	columns := []string{"claims.launch failures", "claims.bell\ax", "claims.é日本", "claims.bad\xffbyte"}
@@ -2442,6 +2451,14 @@ func TestNewColumnSubtestsGivesEachColumnTheSubtestNameGoTestGives(t *testing.T)
 	added := append([]string{"claims.seen", "claims.lit#07#01", "claims.lit", "claims.a/b", "claims.new", "claims.seenx", "claims.seen_01"}, seen[1:]...)
 	if got := newColumnSubtests(baseline, added); !slices.Equal(got, want) {
 		t.Errorf("newColumnSubtests(%q) = %q after the untouched run had TestOld/%s and TestOld/claims.lit#07, want %q", added, got, seen[0], want)
+	}
+
+	below := newReplaySuite()
+	deep := goSubtestNames(t, "claims.below/behavior")[0]
+	below.cases["below"] = &replayCase{name: "TestOld/" + deep}
+	want = goSubtestNames(t, "claims.new")
+	if got := newColumnSubtests(below, []string{"claims.below", "claims.below#01", "claims.new"}); !slices.Equal(got, want) {
+		t.Errorf("newColumnSubtests = %q after the untouched run had TestOld/%s, want %q", got, deep, want)
 	}
 }
 
