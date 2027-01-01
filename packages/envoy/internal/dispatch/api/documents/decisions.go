@@ -5,6 +5,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -37,7 +39,7 @@ func (s *Server) keepDecision(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) keepDecisionFrom(w http.ResponseWriter, r *http.Request, actor model.Actor, input keepDecisionInput) {
-	document, err := s.LoadArtifactForRequest(r.Context(), s.Deps.Store.Pool, r)
+	document, err := documentkit.Of(s.Server).LoadArtifactForRequest(r.Context(), s.Deps.Store.Pool, r)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -46,7 +48,7 @@ func (s *Server) keepDecisionFrom(w http.ResponseWriter, r *http.Request, actor 
 		core.SuccessorValue(r, "key", *document.IssueKey)
 	}
 	blockID := r.PathValue("block_id")
-	decision, onNode, err := s.KeptDecision(r.Context(), actor, document, blockID)
+	decision, onNode, err := issuekit.Of(s.Server).KeptDecision(r.Context(), actor, document, blockID)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -56,7 +58,7 @@ func (s *Server) keepDecisionFrom(w http.ResponseWriter, r *http.Request, actor 
 			"the decision changed since it was read; read it again and keep what it says now")
 		return
 	}
-	keep, err := s.WriteDecisionKeep(r.Context(), actor, document, decision, onNode)
+	keep, err := issuekit.Of(s.Server).WriteDecisionKeep(r.Context(), actor, document, decision, onNode)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

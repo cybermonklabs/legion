@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -103,7 +104,7 @@ func TestASweepAnInstallOvertakesTakesAStoredAskStateOutOnce(t *testing.T) {
 		t.Helper()
 		const updates = `select count(*) from doc_updates where artifact_id = $1`
 		before := apitest.CountRows(t, database, updates, issue.PrimaryArtifactID)
-		if err := api.ServerAskUsesForTest(served).SweepClosed(t.Context(), asking.ClosedIssue{Key: issue.Key, Hold: core.HoldClosedIssueForTest(issue.Key)}, model.Actor{Kind: "user", ID: "alice"}); err != nil {
+		if err := api.ServerAskUsesForTest(served).SweepClosed(t.Context(), asking.ClosedIssue{Key: issue.Key, Hold: issuekit.HoldClosedIssueForTest(issue.Key)}, model.Actor{Kind: "user", ID: "alice"}); err != nil {
 			t.Fatalf("the sweep: %v", err)
 		}
 		return apitest.CountRows(t, database, updates, issue.PrimaryArtifactID) - before

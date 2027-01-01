@@ -113,7 +113,7 @@ func WithBeforeRequestWriteCommit(ctx context.Context, step BeforeCommit) contex
 // none. A transaction takes its steps only where its record holds a write (Write, Copy) that no
 // rollback to a savepoint undid: one that read, locked or kept a request's own books commits with
 // none. A keyed write marks its Idempotency-Key committed this way, in the transaction of the write
-// itself (api/request_keys.go).
+// itself (api/core/requestkit/request_keys.go).
 //
 // A step already on ctx stays: it runs first, then step, and the first error ends the commit, so
 // a layer that installs its step inside another's keeps both. A transaction already failed when

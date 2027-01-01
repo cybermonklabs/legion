@@ -1,7 +1,7 @@
-internal/dispatch/api/core.(*Server).readCloseChecksUnderSchema
+internal/dispatch/api/issues/issuekit.(*Server).readCloseChecksUnderSchema
 internal/dispatch/api/core.(*Server).writeSessionUseBounded
 internal/dispatch/api/core.(*Server).writeSessionUseBriefly
-internal/dispatch/api/core.markCISupersession
+internal/dispatch/api/core/checkkit.markCISupersession
 internal/dispatch/api/delivery.(*checkStatesSettler).askWholeReads
 internal/dispatch/api/delivery.(*checkStatesSettler).dropRefused
 internal/dispatch/api/delivery.(*checkStatesSettler).recordCIExpiry

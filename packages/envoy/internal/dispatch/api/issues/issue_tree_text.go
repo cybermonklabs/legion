@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/issuetree"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -116,15 +117,15 @@ func (s *IssueTreeTextSource) blockTree(ctx context.Context, node *displaymodel.
 	if err != nil {
 		return nil, false, err
 	}
-	left := core.PlacementWorkMax
-	placement := core.ContainerPlacements(outermost, []refs.DocumentBlock{block}, []string{node.Text}, &left)[0]
+	left := graphkit.PlacementWorkMax
+	placement := graphkit.ContainerPlacements(outermost, []refs.DocumentBlock{block}, []string{node.Text}, &left)[0]
 	var source core.BlockTreeSource
 	if placement.Ambiguous || placement.Unplaced || strings.Contains(node.Text, "[^") {
 		stored, err := s.indexedDocument(ctx, node.Document.ArtifactID)
 		if err != nil {
 			return nil, false, err
 		}
-		called, placed, err := core.DocumentFootnoteContext(ctx, stored, map[int]core.DrawnText{
+		called, placed, err := graphkit.DocumentFootnoteContext(ctx, stored, map[int]graphkit.DrawnText{
 			0: {Block: block, Text: node.Text, Ambiguous: placement.Ambiguous, Unplaced: placement.Unplaced},
 		}, true)
 		if err != nil {
