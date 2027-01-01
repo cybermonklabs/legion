@@ -1,5 +1,6 @@
 /** @stack real */
 
+import { mkdirSync, writeFileSync } from "node:fs";
 import type { Ask, AskOption, AskRewriteAnswer } from "../web/src/api/types";
 import { createIssue, getArtifactText, latestVersion, resolveAsk } from "./api";
 import {
@@ -544,6 +545,14 @@ interface Expected {
 const UNMEASURABLE_GAP_MS = 50;
 
 function expectMeasured(samples: readonly Pick<Sample, "t">[], last: number): void {
+  const dump = process.env.RW_DUMP;
+  if (dump !== undefined && !/check|rows catch|reported, not passed|first words are sampled/.test(test.info().title)) {
+    mkdirSync(dump, { recursive: true });
+    const info = test.info();
+    const name = `${info.line}-${info.title.replace(/[^a-z0-9]+/gi, "-").slice(0, 110)}-r${info.repeatEachIndex}`;
+    writeFileSync(`${dump}/${name}.json`, JSON.stringify({ last, samples, title: info.title }));
+    return;
+  }
   const gaps = samples
     .slice(1, last + 1)
     .map((sample, index) => ({
