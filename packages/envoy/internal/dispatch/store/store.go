@@ -387,6 +387,25 @@ func declaredParams(databaseURL string) (map[string]string, error) {
 	return config.RuntimeParams, nil
 }
 
+// Migrate applies every pending migration of the store's set.
+//
+// ensureReadRole makes dispatch_reader, where the role is absent, on a database that records
+// 20261224052013, before the runner applies a later migration, so a database restored into a
+// server without the role migrates; a login that may not make roles stops there, before any
+// migration. The runner does not make the role on a database that has not run 20261224052013:
+// that migration makes the role when it runs, and so does a baseline that covers it.
+//
+// If a run commits its baseline but fails or stops before finishing the subsequent vacuums,
+// rerunning migration does not repeat them because the versions are already recorded. With
+// statement_timeout at 0, run VACUUM (INDEX_CLEANUP ON) <table> for each table that an UPDATE of
+// the newest baseline rewrites and whose vacuum did not finish: the run stops at its first failure
+// and names only that table; pruning alone cannot free dead items, and a plain VACUUM can skip
+// index cleanup while they sit on fewer than 2% of the table's pages. PostgreSQL sets no page
+// all-visible while it holds a dead item, so until that vacuum the table's index-only scans also
+// read the heap. The runner's vacuum also leaves dead rows, without an error, while a snapshot that
+// reaches back before the baseline's commit is open in the database, such as one of an automatic
+// ANALYZE: at most the rows that the newest baseline rewrites. No answer changes by it, and a later
+// autovacuum or the VACUUM above removes them.
 func (s *Store) Migrate(ctx context.Context) error {
 	_, err := s.MigrateLoaded(ctx, s.migrationSet, pgmigrate.Through(math.MaxInt))
 	return err
