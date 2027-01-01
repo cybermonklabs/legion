@@ -844,14 +844,15 @@ func classifyStatement(node *pgquery.Node, existing, atRunTime, temporary map[st
 	return result, err, shadow
 }
 
-// givesRunTimeName refuses a statement that gives a relation or type in public a name of atRunTime,
-// the names that the previous daemon's Go source gives at run time (runtimeNames), in any form that
+// givesRunTimeName refuses a statement that gives a relation or type in public a name of atRunTime, the
+// names that the previous daemon's Go source gives at run time (runtimeNames), in any form that
 // publicNames reads from the statement alone: a CREATE of a relation or type in public or with no
-// schema, such as a table or an index, or a RENAME TO or SET SCHEMA public. On a database where that
-// daemon has not run yet, such as a fresh one, the name is free, so the statement succeeds, and the
-// daemon then cannot create what it names there, such as an index of claims, and runs without it. An
-// index on one of temporary, the temporary tables that the migration has created before it, is in
-// pg_temp.
+// schema, such as a table or an index, the index of a named PRIMARY KEY, UNIQUE or EXCLUDE constraint
+// or the sequence that SEQUENCE NAME names in a CREATE TABLE or an ALTER TABLE, or a RENAME TO, RENAME
+// CONSTRAINT or SET SCHEMA public. On a database where that daemon has not run yet, such as a fresh
+// one, the name is free, so the statement succeeds, and the daemon then cannot create what it names
+// there, such as an index of claims, and runs without it. An index on one of temporary, the temporary
+// tables that the migration has created before it, is in pg_temp.
 func givesRunTimeName(node *pgquery.Node, atRunTime, temporary map[string]bool) error {
 	given := map[string]bool{}
 	publicNames(node, given, map[[2]string]string{}, maps.Clone(temporary))
@@ -1059,17 +1060,22 @@ func previousNames(files map[string]string) (map[string]bool, error) {
 }
 
 // publicNames applies one statement of a previous migration to names, the relations and types in
-// public; to indexes, the table of each index that a CREATE INDEX made, by the schema and the name of
-// the index; and to temporary, the relations and types that the migration made in pg_temp. It adds
-// each name that the statement creates, or renames or moves a relation or type to, with no schema or
-// in public, and removes each that it drops, renames or moves away. A name with no schema that
-// temporary holds is the one in pg_temp, which PostgreSQL searches first, so a DROP, rename or move of
-// it, or an index on it, leaves public as it is. An index goes with its table, as in PostgreSQL: a DROP
-// of the table removes it, a rename of the table keeps it, and a SET SCHEMA of the table moves it. An
-// index of a name that its schema has already fails, or with IF NOT EXISTS does nothing, so it changes
-// nothing here; names does not tell a type from a relation, so a type's name in public counts too,
-// although an index can take it. A DROP ... CASCADE removes nothing else that depends on what it
-// drops, such as a view.
+// public; to indexes, the table of each index that a CREATE INDEX or a named PRIMARY KEY, UNIQUE or
+// EXCLUDE constraint made, and of each sequence that an identity column named with SEQUENCE NAME, by
+// the schema and the name of the index or the sequence; and to temporary, the relations and types that
+// the migration made in pg_temp. It adds each name that the statement creates, or renames or moves a
+// relation or type to, with no schema or in public, and removes each that it drops, renames or moves
+// away. A name with no schema that temporary holds is the one in pg_temp, which PostgreSQL searches
+// first, so a DROP, rename or move of it, or an index on it, leaves public as it is. Such an index or
+// sequence goes with its table, as in PostgreSQL: a DROP of the table removes it, a rename of the table
+// keeps it, and a SET SCHEMA of the table moves it. A DROP CONSTRAINT drops the index of the
+// constraint, and a RENAME CONSTRAINT renames it; the new name of a RENAME CONSTRAINT of a constraint
+// with no index here counts too, since a constraint that a statement made elsewhere can have an index.
+// An index or a sequence of a name that its schema has already fails, or with IF NOT EXISTS does
+// nothing, so it changes nothing here; names does not tell a type from a relation, so a type's name in
+// public counts too, although an index can take it. A DROP ... CASCADE removes nothing else that
+// depends on what it drops, such as a view, and an ALTER TABLE that drops a column or an identity keeps
+// the index or the sequence of the column.
 func publicNames(stmt *pgquery.Node, names map[string]bool, indexes map[[2]string]string, temporary map[string]bool) {
 	// made is the schema where the statement creates what it names in schema: public where it names
 	// none, and pg_temp for a temporary relation or in a temporary schema.
@@ -1150,6 +1156,27 @@ func publicNames(stmt *pgquery.Node, names map[string]bool, indexes map[[2]strin
 			remove(schema, index[1])
 		}
 	}
+	// own records the index or sequence schema.name, which goes with its table, table, and adds its name,
+	// unless its schema has that name already, where the statement fails or, with IF NOT EXISTS, does
+	// nothing.
+	own := func(schema, name, table string) {
+		_, indexed := indexes[[2]string{schema, name}]
+		taken := indexed || schema == "public" && names[name] || schema == "pg_temp" && temporary[name]
+		if name != "" && !taken {
+			indexes[[2]string{schema, name}] = table
+			add(schema, name)
+		}
+	}
+	// owned records what a CREATE TABLE or an ALTER TABLE creates with its table rel (createdRelations):
+	// the index of each named PRIMARY KEY, UNIQUE or EXCLUDE constraint, and the sequence that an
+	// identity column names with SEQUENCE NAME.
+	owned := func(rel *pgquery.RangeVar) {
+		for _, created := range createdRelations(stmt, temporary) {
+			if created.name != rel.GetRelname() || created.schema != rel.GetSchemaname() {
+				own(made(created.schema, created.temporary), created.name, rel.GetRelname())
+			}
+		}
+	}
 	relation := func(rel *pgquery.RangeVar) {
 		add(made(rel.GetSchemaname(), rel.GetRelpersistence() == "t"), rel.GetRelname())
 	}
@@ -1163,6 +1190,7 @@ func publicNames(stmt *pgquery.Node, names map[string]bool, indexes map[[2]strin
 	switch typed := stmt.GetNode().(type) {
 	case *pgquery.Node_CreateStmt:
 		relation(typed.CreateStmt.GetRelation())
+		owned(typed.CreateStmt.GetRelation())
 	case *pgquery.Node_CreateForeignTableStmt:
 		relation(typed.CreateForeignTableStmt.GetBaseStmt().GetRelation())
 	case *pgquery.Node_CreateTableAsStmt:
@@ -1172,14 +1200,18 @@ func publicNames(stmt *pgquery.Node, names map[string]bool, indexes map[[2]strin
 	case *pgquery.Node_CreateSeqStmt:
 		relation(typed.CreateSeqStmt.GetSequence())
 	case *pgquery.Node_IndexStmt:
-		table, index := typed.IndexStmt.GetRelation(), typed.IndexStmt.GetIdxname()
+		table := typed.IndexStmt.GetRelation()
+		own(found(table.GetSchemaname(), table.GetRelname()), typed.IndexStmt.GetIdxname(), table.GetRelname())
+	case *pgquery.Node_AlterTableStmt:
+		table := typed.AlterTableStmt.GetRelation()
 		schema := found(table.GetSchemaname(), table.GetRelname())
-		_, indexed := indexes[[2]string{schema, index}]
-		taken := indexed || schema == "public" && names[index] || schema == "pg_temp" && temporary[index]
-		if index != "" && !taken {
-			indexes[[2]string{schema, index}] = table.GetRelname()
-			add(schema, index)
+		for _, command := range typed.AlterTableStmt.GetCmds() {
+			cmd := command.GetAlterTableCmd()
+			if cmd.GetSubtype() == pgquery.AlterTableType_AT_DropConstraint && indexes[[2]string{schema, cmd.GetName()}] == table.GetRelname() {
+				drop(schema, cmd.GetName())
+			}
 		}
+		owned(table)
 	case *pgquery.Node_CompositeTypeStmt:
 		relation(typed.CompositeTypeStmt.GetTypevar())
 	case *pgquery.Node_CreateEnumStmt:
@@ -1198,6 +1230,14 @@ func publicNames(stmt *pgquery.Node, names map[string]bool, indexes map[[2]strin
 		case relations[rename.GetRenameType()]:
 			schema := found(rename.GetRelation().GetSchemaname(), rename.GetRelation().GetRelname())
 			relocate(schema, rename.GetRelation().GetRelname(), schema, rename.GetNewname())
+		case rename.GetRenameType() == pgquery.ObjectType_OBJECT_TABCONSTRAINT:
+			table := rename.GetRelation()
+			schema := found(table.GetSchemaname(), table.GetRelname())
+			if indexes[[2]string{schema, rename.GetSubname()}] == table.GetRelname() {
+				relocate(schema, rename.GetSubname(), schema, rename.GetNewname())
+			} else {
+				add(schema, rename.GetNewname())
+			}
 		case types[rename.GetRenameType()]:
 			schema, name := split(rename.GetObject().GetList().GetItems())
 			schema = found(schema, name)
