@@ -139,8 +139,12 @@ func (r *Runtime) relaunch(ctx context.Context, _ *runtime.Locator, spec runtime
 	if err := r.serveLeakCheck(starting, spec.Claim, owner.UID, session); err != nil {
 		return fail("serve the shared public leak check", err)
 	}
+	gh, err := r.launchGitHub(starting, kind, key, owner, slot, spec, session)
+	if err != nil {
+		return fail("write its slot's gh files", err)
+	}
 	in := r.start
-	in.Spec, in.Project, in.StopGrace, in.ActorUID = spec, r.projectToken, r.stopGrace, owner.UID
+	in.Spec, in.Project, in.StopGrace, in.ActorUID, in.GitHubOwner = spec, r.projectToken, r.stopGrace, owner.UID, gh.owner
 	in.Workspace, err = r.workspaceOf(kind, spec)
 	if err != nil {
 		return fail("name its workspace", err)
@@ -160,6 +164,12 @@ func (r *Runtime) relaunch(ctx context.Context, _ *runtime.Locator, spec runtime
 	frame, err := actorstart.Frame(in)
 	if err != nil {
 		return fail("compose its start", err)
+	}
+	if gh.owner != "" && session.CredentialWait {
+		frame.GitHubCredential, err = gh.credential(starting, r.now())
+		if err != nil {
+			return fail("compose its start's wait for its gh files", err)
+		}
 	}
 	loc = r.locatorFor(spec.Claim, spec.Role, owner, spec.Generation)
 	if spec.PrepareTaskPodStart != nil {
@@ -362,7 +372,7 @@ func (r *Runtime) ensureRunning(ctx context.Context, owner Owner) (*launcherconn
 func (r *Runtime) adoption(ctx context.Context, owner Owner, spec runtime.SpawnSpec) (shimwire.LauncherAdopt, error) {
 	roles := map[string]shimwire.LauncherAdoptRole{}
 	for _, slot := range r.slots(owner.Kind) {
-		roles[string(slot)] = shimwire.LauncherAdoptRole{}
+		roles[string(slot)] = shimwire.LauncherAdoptRole{GH: r.adoptedGitHub(owner, slot)}
 	}
 	frame := shimwire.LauncherAdopt{Issue: owner.Key, Workspace: rolestart.TreeRoot, Roles: roles, Actor: true,
 		CipherTokenURL: r.actors.TokenRoutes.Cipher}

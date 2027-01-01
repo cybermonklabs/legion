@@ -84,6 +84,7 @@ type Options struct {
 	ProvisionBound time.Duration
 	Tokens         ProvisionTokens
 	LeakCheck      LeakCheckReader
+	GitHub         GitHubCredentials
 	Log            *slog.Logger
 	Now            func() time.Time
 }
@@ -118,6 +119,7 @@ type Runtime struct {
 	provisionBound time.Duration
 	tokens         ProvisionTokens
 	leakCheck      LeakCheckReader
+	github         GitHubCredentials
 	adoptionWait   time.Duration
 	log            *slog.Logger
 	now            func() time.Time
@@ -131,6 +133,7 @@ type Runtime struct {
 	watch    map[claim.Token]runtime.Locator
 	repos    map[string]ghrepo.Repository
 	sessions map[claim.Token]launchedSession
+	gitHub   map[gitHubSlot]slotGitHub
 	orphans  map[claim.Token]time.Time // when ReconcileOrphans first saw each unknown claim's generation run
 	known    map[string]Owner          // live owner records this runtime read, by key, for the reads with no context
 	loaded   bool                      // whether known holds every live record, read at the daemon's start
@@ -174,9 +177,11 @@ func New(opts Options) (*Runtime, error) {
 		substrate: opts.Substrate, owners: opts.Owners, verifier: opts.Verifier, actors: opts.Actors, rules: rules,
 		start: opts.Start, stopGrace: opts.StopGrace,
 		issueRoles: slices.Clone(opts.IssueRoles), mergedHeads: opts.MergedHeads, ownJobWaits: opts.OwnJobWaits, alerts: opts.Alerts,
-		probeInterval: opts.ProbeInterval, provisionBound: opts.ProvisionBound, tokens: opts.Tokens, leakCheck: opts.LeakCheck, rescue: opts.Rescue, log: opts.Log, now: opts.Now,
+		probeInterval: opts.ProbeInterval, provisionBound: opts.ProvisionBound, tokens: opts.Tokens, leakCheck: opts.LeakCheck, github: opts.GitHub,
+		rescue: opts.Rescue, log: opts.Log, now: opts.Now,
 		links: launcherconn.NewLinks(), adoptionWait: adoptionWait,
 		watch: map[claim.Token]runtime.Locator{}, repos: map[string]ghrepo.Repository{}, sessions: map[claim.Token]launchedSession{},
+		gitHub:  map[gitHubSlot]slotGitHub{},
 		orphans: map[claim.Token]time.Time{}, known: map[string]Owner{},
 	}
 	if len(r.issueRoles) == 0 {
@@ -445,6 +450,9 @@ func (r *Runtime) Observe(ctx context.Context) (<-chan runtime.Observation, erro
 	r.observer = o
 	r.mu.Unlock()
 
+	if r.github != nil {
+		go r.refreshGitHubEvery(ctx)
+	}
 	out := make(chan runtime.Observation)
 	go func() {
 		defer close(out)

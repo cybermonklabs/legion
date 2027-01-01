@@ -12,7 +12,9 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/actortoken"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/actors"
@@ -104,7 +106,7 @@ func prepareActors(cfg config.Config, o overrides, reads actorReads, log *slog.L
 	}
 	p.actorOperators = reads.operators
 	factory := &actorFactory{cfg: cfg, reads: reads, project: p.project, log: log, ownJob: p.ownJobPods, serving: p.repositories.serving,
-		githubAPI: o.githubAPI}
+		githubAPI: o.githubAPI, served: p.repositories.servesRepository, installed: p.installed, left: p.left, launchReads: p.launchReads}
 	p.setAgentRuns = func(runs *taskwayRuns) {
 		factory.agentRuns = nil
 		if runs != nil {
@@ -117,19 +119,37 @@ func prepareActors(cfg config.Config, o overrides, reads actorReads, log *slog.L
 
 // actorFactory builds the actor runtime when the supervision opens.
 type actorFactory struct {
-	cfg       config.Config
-	reads     actorReads
-	project   string // the daemon's project token, which MergedHeads reads the project by
-	log       *slog.Logger
-	agentRuns *taskwayRuns
-	ownJob    *ownJobPods // the daemon's one read of own-job waits, which holds an actor from a suspend
-	serving   func(ghrepo.Repository) ghrepo.Repository
-	tokens    actors.ProvisionTokens
-	githubAPI string
-	leakCheck actors.LeakCheckReader
+	cfg         config.Config
+	reads       actorReads
+	project     string // the daemon's project token, which MergedHeads reads the project by
+	log         *slog.Logger
+	agentRuns   *taskwayRuns
+	ownJob      *ownJobPods // the daemon's one read of own-job waits, which holds an actor from a suspend
+	serving     func(ghrepo.Repository) ghrepo.Repository
+	tokens      actors.ProvisionTokens
+	githubAPI   string
+	leakCheck   actors.LeakCheckReader
+	served      func(ghrepo.Repository) bool
+	installed   *appauth.Installed
+	left        *appauth.LeftOut
+	launchReads *appauth.LaunchReads
+	github      actors.GitHubCredentials
 }
 
-func (f *actorFactory) build(ctx context.Context, listener *stream.Listener, _ string, apps appauth.Source, _ appauth.RoleApps,
+type actorGitHub struct {
+	bundles    func() *appauth.Bundles
+	controller runtime.ControllerCredential
+}
+
+func (g actorGitHub) Role(ctx context.Context, issue string, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
+	return g.bundles().Bundle(ctx, issue, role, repo)
+}
+
+func (g actorGitHub) Controller(ctx context.Context, defaultOwner string) (ghconfig.Bundle, error) {
+	return g.controller(ctx, defaultOwner)
+}
+
+func (f *actorFactory) build(ctx context.Context, listener *stream.Listener, _ string, apps appauth.Source, roleApps appauth.RoleApps,
 	_ func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, _ func() []ghrepo.Repository,
 	_ func() bool) (runtime.Runtime, error) {
 	client, conn, err := substrate.DialControl(ctx, f.reads.block.APIAddress, f.reads.block.APIAudience)
@@ -143,6 +163,11 @@ func (f *actorFactory) build(ctx context.Context, listener *stream.Listener, _ s
 	if apps != nil {
 		f.tokens = newImplementTokens(apps, f.serving)
 		f.leakCheck = leakCheckSource(apps, f.githubAPI, f.cfg.LeakCheck)
+		renames := f.cfg.RepositoryRenames
+		f.github = actorGitHub{
+			bundles:    appauth.GitHubBundles(apps, f.served, renames, f.installed, f.left, roleApps, f.log),
+			controller: f.launchReads.ControllerCredential(apps, f.served, renames, f.installed, f.left, f.log),
+		}
 	}
 	alerts, err := alertRouteFromEnvironment(ctx, f.log, f.cfg.Project)
 	if err != nil {
@@ -180,6 +205,7 @@ func (f *actorFactory) options(client substrate.Client, st *store.Store, alerts 
 		Log:           f.log,
 		Tokens:        f.tokens,
 		LeakCheck:     f.leakCheck,
+		GitHub:        f.github,
 	}
 	if f.agentRuns != nil {
 		opts.AgentRuns = f.agentRuns

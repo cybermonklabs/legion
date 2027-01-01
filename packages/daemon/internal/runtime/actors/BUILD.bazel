@@ -7,6 +7,7 @@ go_library(
     name = "actors",
     srcs = [
         "cleanup.go",
+        "github.go",
         "names.go",
         "optional.go",
         "owners.go",
@@ -27,6 +28,7 @@ go_library(
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/claudelaunch",
         "//packages/daemon/internal/config",
+        "//packages/daemon/internal/ghconfig",
         "//packages/daemon/internal/ghrepo",
         "//packages/daemon/internal/launcher",
         "//packages/daemon/internal/launcherconn",
@@ -39,6 +41,7 @@ go_library(
         "//packages/daemon/internal/stream",
         "//packages/daemon/internal/wait",
         "//packages/daemon/internal/workspace",
+        "//packages/envoy/githubrate",
         "@com_github_google_uuid//:uuid",
     ],
 )
@@ -67,6 +70,7 @@ go_test(
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/claudelaunch",
         "//packages/daemon/internal/config",
+        "//packages/daemon/internal/ghconfig",
         "//packages/daemon/internal/ghrepo",
         "//packages/daemon/internal/launcher",
         "//packages/daemon/internal/leakguard",

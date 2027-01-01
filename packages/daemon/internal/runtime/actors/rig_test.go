@@ -419,7 +419,7 @@ func (g *rig) role(actor substrate.Actor, token, issue string, slot claim.Agent)
 	leakCheckTag := g.leakCheckTag
 	g.mu.Unlock()
 	conn, refusal := g.hello(shimwire.LauncherHello{Token: token, Sandbox: actor.Name, PodUID: actor.UID, Role: string(slot),
-		LauncherID: "role-" + string(slot) + "-" + actor.UID, ActivationUID: g.activation, LeakCheckTag: leakCheckTag})
+		LauncherID: "role-" + string(slot) + "-" + actor.UID, ActivationUID: g.activation, LeakCheckTag: leakCheckTag, CredentialWait: true})
 	if refusal != "" {
 		g.t.Errorf("the role hello of %s in %s was refused: %s", slot, actor.Name, refusal)
 		return
@@ -448,6 +448,8 @@ func (g *rig) role(actor substrate.Actor, token, issue string, slot claim.Agent)
 				}
 			case shimwire.LauncherLeakCheck:
 				_ = writer.WriteFrame(shimwire.LauncherLeakCheckResult{ID: frame.ID, Index: frame.Index, OK: true, Installed: frame.Index == frame.Count-1})
+			case shimwire.LauncherRefreshGitHub:
+				_ = writer.WriteFrame(shimwire.LauncherRefreshGitHubResult{ID: frame.ID, OK: true})
 			case shimwire.WorkspaceWork:
 				workspace.ID, workspace.OK, workspace.AllHeads = frame.ID, true, true
 				if workspace.Head == "" {
@@ -511,6 +513,20 @@ func (g *rig) launcherStart(token claim.Token, generation uint64) (shimwire.Laun
 		}
 	}
 	return shimwire.LauncherStart{}, false
+}
+
+func (g *rig) gitHubSent(token claim.Token) (refreshes []shimwire.LauncherRefreshGitHub, startedAfter bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for _, frame := range g.commands[token] {
+		switch frame := frame.(type) {
+		case shimwire.LauncherRefreshGitHub:
+			refreshes = append(refreshes, frame)
+		case shimwire.LauncherStart:
+			startedAfter = len(refreshes) != 0
+		}
+	}
+	return refreshes, startedAfter
 }
 
 // spec is a spawn spec of the issue's role at generation.

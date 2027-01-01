@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
@@ -554,6 +555,105 @@ func TestAnActorsRoleLauncherIsServedTheLeakCheckBeforeItsStart(t *testing.T) {
 	}
 	if _, started := other.launcherStart(refused.Claim, 1); started {
 		t.Fatal("the role started although its launcher was refused the leak check")
+	}
+}
+
+type fakeGitHub struct {
+	mu    sync.Mutex
+	round int
+}
+
+func (f *fakeGitHub) bundle(name string) ghconfig.Bundle {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	token := fmt.Sprintf("ghs_%s_%d", name, f.round)
+	return ghconfig.Bundle{Default: "sjawhar", Dirs: map[string]ghconfig.Rendered{"sjawhar": ghconfig.Render(token, "legion-"+name, time.Time{})}}
+}
+
+func (f *fakeGitHub) Role(_ context.Context, _ string, role claim.Role, _ ghrepo.Repository) (ghconfig.Bundle, error) {
+	return f.bundle(string(role)), nil
+}
+
+func (f *fakeGitHub) Controller(context.Context, string) (ghconfig.Bundle, error) {
+	return f.bundle(string(claim.RoleController)), nil
+}
+
+// The review's M6 GitHub credentials, ported from the Agent Sandbox runtime: before a role starts,
+// its launcher writes the gh files minted from the role's App, the start names that owner's gh
+// directory and waits for its hosts file to hold that token, and the actor's next adoption carries
+// the files each slot last got. The control writes no gh files before the start and adopts none.
+func TestAnActorsRoleIsGivenItsRolesGitHubFilesBeforeItsStart(t *testing.T) {
+	t.Parallel()
+	gh := &fakeGitHub{}
+	g := newRig(t, func(o *Options) { o.GitHub = gh })
+	spec := g.spec(testIssue, claim.RoleTester, 1)
+	if _, err := g.r.Spawn(g.ctx, spec); err != nil {
+		t.Fatalf("a start with the role's App credentials: %v", err)
+	}
+	hostsFile, hosts := "sjawhar/"+ghconfig.HostsFile, ghconfig.Hosts("ghs_tester_0")
+	refreshes, startedAfter := g.gitHubSent(spec.Claim)
+	if len(refreshes) != 1 || refreshes[0].GH[hostsFile] != hosts || !startedAfter {
+		t.Errorf("the role launcher was sent %d gh file writes (%v), the start after them %t; want the tester App's %s, then the start",
+			len(refreshes), refreshes, startedAfter, hostsFile)
+	}
+	start, ok := g.launcherStart(spec.Claim, 1)
+	if !ok {
+		t.Fatal("the role was sent no start")
+	}
+	if dir := "GH_CONFIG_DIR=" + launcher.FixedRoot + "/" + launcher.RoleGHDir + "/sjawhar"; !slices.Contains(start.Env, dir) {
+		t.Errorf("the start's environment %v holds no %s", start.Env, dir)
+	}
+	if wait := start.GitHubCredential; wait == nil || wait.HostsFile != hostsFile ||
+		wait.TokenDigest != shimwire.GitHubTokenDigest("ghs_tester_0") || wait.WaitMs <= 0 {
+		t.Errorf("the start waits for %+v, want %s to hold the tester App's token within the start's bound", wait, hostsFile)
+	}
+
+	other := g.spec(testIssue, claim.RoleImplementer, 1)
+	if _, err := g.r.Spawn(g.ctx, other); err != nil {
+		t.Fatalf("a second role's start on the same actor: %v", err)
+	}
+	uid := g.owner(testIssue).UID
+	g.mu.Lock()
+	adoptions := slices.Clone(g.adoptions[uid])
+	g.mu.Unlock()
+	if len(adoptions) == 0 {
+		t.Fatal("the actor was sent no adoption")
+	}
+	last := adoptions[len(adoptions)-1]
+	if got := last.Roles[string(claim.RoleTester)].GH[hostsFile]; got != hosts {
+		t.Errorf("the adoption after the tester's start gives its slot %s = %q, want the tester App's hosts file", hostsFile, got)
+	}
+	if got := last.Roles[string(claim.RoleReviewer)].GH; len(got) != 0 {
+		t.Errorf("the adoption gives the reviewer slot, which never started, gh files %v", got)
+	}
+}
+
+// The review's M6 GitHub credential refresh, ported from the Agent Sandbox runtime: a role that
+// runs a child is sent fresh gh files minted from its App, at the owner its start named. The
+// control sends a running role no refresh.
+func TestAnActorsRunningRoleIsSentFreshGitHubFiles(t *testing.T) {
+	t.Parallel()
+	gh := &fakeGitHub{}
+	g := newRig(t, func(o *Options) { o.GitHub = gh })
+	spec := g.spec(testIssue, claim.RoleTester, 1)
+	if _, err := g.r.Spawn(g.ctx, spec); err != nil {
+		t.Fatalf("a start with the role's App credentials: %v", err)
+	}
+	gh.mu.Lock()
+	gh.round = 1
+	gh.mu.Unlock()
+	hostsFile, fresh := "sjawhar/"+ghconfig.HostsFile, ghconfig.Hosts("ghs_tester_1")
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		g.r.refreshGitHub(g.ctx)
+		refreshes, _ := g.gitHubSent(spec.Claim)
+		if n := len(refreshes); n >= 2 && refreshes[n-1].GH[hostsFile] == fresh {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the running role was sent %d gh file writes in 10s, want a refresh whose %s holds the tester App's fresh token", len(refreshes), hostsFile)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
 
