@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -8,13 +9,18 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
+	"net"
 	"net/http"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -53,6 +59,7 @@ type admittedParkRig struct {
 	holds  map[string][]admittedParkHold
 	teams  map[string]admittedParkTeam
 	active []string
+	takes  *admittedParkTakes
 }
 
 type admittedParkTree struct {
@@ -416,11 +423,19 @@ func newAdmittedParkRigWith(t *testing.T, options admittedParkOptions, names ...
 		BeforeBoot: func(r *idleWakeRig) {
 			wrap(r)
 			env := append([]string{"ENVOY_URL=" + r.listener.url}, createsStaged...)
+			if len(options.outsiders) > 0 {
+				p.takes = newAdmittedParkTakes(t)
+				env = append(env, "DISPATCH_PROOF_ORIGINS="+p.takes.url)
+			}
 			if options.dispatchEnv != nil {
 				env = append(env, options.dispatchEnv(r.cfg.Project)...)
 			}
 			p.board = startScratchDispatchOn(t, scratchDispatchOptions{natsURL: r.natsURL, env: env})
 			p.onBoard(t, r, "Admitted park")
+			if p.takes != nil {
+				p.takes.aim(t, p.board.base)
+				r.cfg.DispatchURL = p.takes.url
+			}
 			if options.afterProject != nil {
 				options.afterProject(t, p.board, r.cfg.Project)
 			}
@@ -464,6 +479,9 @@ func newAdmittedParkRigWith(t *testing.T, options admittedParkOptions, names ...
 			BeforeBoot: func(r *idleWakeRig) {
 				wrap(r)
 				p.onBoard(t, r, "Admitted park, other project")
+				if p.takes != nil {
+					r.cfg.DispatchURL = p.takes.url
+				}
 				n := 0
 				for i := range p.trees {
 					if !slices.Contains(options.grandchildren, p.trees[i].name) {
@@ -684,8 +702,10 @@ func (p *admittedParkRig) release(t *testing.T, tree admittedParkTree) {
 	} else {
 		plan = p.uploadPlan(t, tree.root, markdown+admittedParkHeldTask(claim.RoleTester))
 		p.unseen(t, func() {
-			p.registerPlanAt(t, p.idleWakeRig, tree.root, architect, grant, plan)
-			p.takeHeld(t, tree, tree.root, claim.RoleTester)
+			p.takes.holdFor(t, tree.root, func() {
+				p.registerPlanAt(t, p.idleWakeRig, tree.root, architect, grant, plan)
+				p.takeHeld(t, tree, tree.root, claim.RoleTester)
+			})
 		})
 	}
 	var snapshot dispatch.WorkflowSnapshot
@@ -739,6 +759,118 @@ func (p *admittedParkRig) unseen(t *testing.T, do func()) {
 	do()
 	p.transform(t, nil)
 	p.deliver(t, p.heldSince(t, since))
+}
+
+// admittedParkTakes carries the calls of a rig with an outside team to the scratch Dispatch: its
+// daemons' calls and the rig's own proven writes, so that Dispatch takes the proofs they sign for
+// this address (DISPATCH_PROOF_ORIGINS names it alone). While the rig gives an issue's task held to
+// the outside team (holdFor), it refuses the issue's own team's take of held with the 409 that
+// Dispatch gives a team whose task another team took; the daemon reads that as a custody refusal
+// (taskCustodyRefusal, task_launch.go). unseen holds Dispatch's messages, but the daemon also reads
+// the issue on its own: a retry after a failed launch, a message delivered before the hold. Such a
+// read can take held for the issue's own team before takeHeld asks for it, and the outside take is
+// then refused: TASK_TAKE_REFUSED, "task held is not ready for this team". Which team holds held is
+// the premise of each test, not what it proves.
+type admittedParkTakes struct {
+	url string
+
+	mu      sync.Mutex
+	target  *url.URL
+	held    map[string]bool
+	refused map[string]int
+}
+
+func newAdmittedParkTakes(t *testing.T) *admittedParkTakes {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen for the rig's calls to Dispatch: %v", err)
+	}
+	g := &admittedParkTakes{url: "http://" + listener.Addr().String(), held: map[string]bool{}, refused: map[string]int{}}
+	proxy := &httputil.ReverseProxy{FlushInterval: -1, Rewrite: func(r *httputil.ProxyRequest) {
+		g.mu.Lock()
+		target := g.target
+		g.mu.Unlock()
+		r.SetURL(target)
+		r.Out.Host = r.In.Host
+	}}
+	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		g.mu.Lock()
+		aimed := g.target != nil
+		g.mu.Unlock()
+		if !aimed {
+			http.Error(w, "the rig's proxy to Dispatch has no Dispatch yet", http.StatusBadGateway)
+			return
+		}
+		if issue, refused := g.ownTakeOfHeld(req); refused {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusConflict)
+			_ = json.NewEncoder(w).Encode(map[string]string{"code": "TASK_TAKE_REFUSED",
+				"error": "the admitted-tree rig keeps task held of " + issue + " for the outside team"})
+			return
+		}
+		proxy.ServeHTTP(w, req)
+	})}
+	go func() { _ = server.Serve(listener) }()
+	t.Cleanup(func() { _ = server.Close() })
+	return g
+}
+
+func (g *admittedParkTakes) aim(t *testing.T, base string) {
+	t.Helper()
+	target, err := url.Parse(base)
+	if err != nil {
+		t.Fatalf("parse the scratch Dispatch address %s: %v", base, err)
+	}
+	g.mu.Lock()
+	g.target = target
+	g.mu.Unlock()
+}
+
+// ownTakeOfHeld refuses a take of task held, by the issue's own team (no team_issue), of an issue
+// the rig holds held of.
+func (g *admittedParkTakes) ownTakeOfHeld(req *http.Request) (string, bool) {
+	parts := strings.Split(req.URL.EscapedPath(), "/")
+	if req.Method != http.MethodPost || len(parts) != 8 || parts[1] != "api" || parts[3] != "issues" || parts[5] != "tasks" || parts[7] != "take" {
+		return "", false
+	}
+	issue, issueErr := url.PathUnescape(parts[4])
+	task, taskErr := url.PathUnescape(parts[6])
+	g.mu.Lock()
+	held := g.held[issue]
+	g.mu.Unlock()
+	if issueErr != nil || taskErr != nil || !held || task != "held" && !strings.Contains(task, "#held@") {
+		return "", false
+	}
+	body, err := io.ReadAll(req.Body)
+	req.Body = io.NopCloser(bytes.NewReader(body))
+	var take struct {
+		TeamIssue string `json:"team_issue"`
+	}
+	if err != nil || json.Unmarshal(body, &take) != nil || take.TeamIssue != "" {
+		return "", false
+	}
+	g.mu.Lock()
+	g.refused[issue]++
+	g.mu.Unlock()
+	return issue, true
+}
+
+// holdFor keeps issue's task held from its own team while do registers the plan that holds it and the
+// outside team takes it.
+func (g *admittedParkTakes) holdFor(t *testing.T, issue string, do func()) {
+	t.Helper()
+	g.mu.Lock()
+	g.held[issue], g.refused[issue] = true, 0
+	g.mu.Unlock()
+	defer func() {
+		g.mu.Lock()
+		delete(g.held, issue)
+		refused := g.refused[issue]
+		g.mu.Unlock()
+		t.Logf("while the outside team took %s's task held, the rig refused %d takes of it by %s's own team", issue, refused, issue)
+	}()
+	do()
 }
 
 func (p *admittedParkRig) outsideTeam(t *testing.T, tree admittedParkTree) {
@@ -800,8 +932,10 @@ func (p *admittedParkRig) holdOutside(t *testing.T, tree admittedParkTree) {
 	plan := p.uploadPlan(t, tree.child, admittedParkHeldTask(claim.RoleReviewer))
 	p.quiet(t)
 	p.unseen(t, func() {
-		p.registerPlanAt(t, p.idleWakeRig, tree.child, architect, p.currentGrant(t, tree.child, tree.root), plan)
-		p.takeHeld(t, tree, tree.child, claim.RoleReviewer)
+		p.takes.holdFor(t, tree.child, func() {
+			p.registerPlanAt(t, p.idleWakeRig, tree.child, architect, p.currentGrant(t, tree.child, tree.root), plan)
+			p.takeHeld(t, tree, tree.child, claim.RoleReviewer)
+		})
 	})
 	holds := p.holds[tree.name]
 	var launched []admittedParkLaunch
@@ -1381,7 +1515,11 @@ func (p *admittedParkRig) provenWrite(t *testing.T, session, method, path string
 	}
 	token := sharedScratchBroker().mint(session, p.cfg.Project, false, keyThumbprint(t, key))
 	client := &http.Client{Timeout: 10 * time.Second, Transport: cipherclient.NewDPoPTransport(key, http.DefaultTransport)}
-	return dispatchAnswerWithClient(t, client, p.board.base, method, path, body, func(request *http.Request) {
+	base := p.board.base
+	if p.takes != nil {
+		base = p.takes.url
+	}
+	return dispatchAnswerWithClient(t, client, base, method, path, body, func(request *http.Request) {
 		request.Header.Set("Authorization", "DPoP "+token)
 	})
 }
