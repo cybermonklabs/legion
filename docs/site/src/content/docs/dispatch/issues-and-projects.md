@@ -493,7 +493,8 @@ stop working at once.
 - **Artifacts** lists the issue's documents and files, with a count. Pick a file, or drop one on the
   tab, add an optional summary, and choose **Upload**. Uploading a file with the same name adds a
   new version. **References** and **Referenced by** show their totals when closed. Open either list
-  to see its first page, then choose **Show more references** for the next page.
+  to see its first 50 rows: the links that somebody set on purpose, then the mentions, newest first.
+  **Show more references** shows the next 50.
 - **Activity** is the issue's whole history, one line each, newest first: every comment, ask and
   message as it was posted, and everything else that happened to the issue — status moves,
   claims, document versions, uploads, subscriptions, changes to child issues. It has **Load

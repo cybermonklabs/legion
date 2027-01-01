@@ -101,7 +101,7 @@ const originalApi = {
   getInbox: api.getInbox,
   getCredentialPending: api.getCredentialPending,
   getIssue: api.getIssue,
-  getIssueReferences: api.getIssueReferences,
+  getIssueReferenceSummary: api.getIssueReferenceSummary,
   getIssueSubscribers: api.getIssueSubscribers,
   getMyAgentState: api.getMyAgentState,
   getMyInbox: api.getMyInbox,
@@ -844,7 +844,7 @@ test("Shift+S that shows the sidebar and narrows the Artifacts bar under a focus
     return new DOMRect(0, 0, screen.queryByTestId("sidebar-rail") === null ? 600 : 800, 44);
   });
   api.listArtifacts = async () => [];
-  api.getIssueReferences = () => Promise.reject(new ApiError(503, { error: "unavailable" }));
+  api.getIssueReferenceSummary = () => Promise.reject(new ApiError(503, { error: "unavailable" }));
   try {
     const queryClient = renderShellAt(1280, 0, 0, [], "/issues/CORE-1/artifacts");
     const bar = await waitFor(() => controlBar("the Artifacts tab"));

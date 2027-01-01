@@ -1,23 +1,24 @@
-import { graphNodeKey, issueReferenceSections } from "@legion/contracts/dispatch-api-graph";
+import { graphNodeKey } from "@legion/contracts/dispatch-api-graph";
+import type {
+  ReferenceDirectionV2,
+  ReferenceSummaryRowV2,
+  ReferenceSummaryV2,
+} from "@legion/contracts/dispatch-api-v2";
 import { Button } from "@legion/design/ui";
-import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
+import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import { memo, type ReactNode, useCallback, useId, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { apiErrorMessage } from "../../api/client";
 import { issueArtifactsQuery } from "../../api/queries";
 import {
-  issueReferenceCountsQuery,
-  issueReferencesPageQuery,
-  type ReferenceCountsRead,
+  FIRST_MENTIONS,
+  issueMentionsQuery,
+  issueReferenceSummaryQuery,
+  REFERENCE_ROWS,
   type ReferenceDirection,
-  type ReferenceDisclosureItem,
 } from "../../api/reference-reads";
-import type {
-  Artifact,
-  ArtifactWithTrees,
-  IssueReferencesAnswer,
-  ReferenceLink,
-} from "../../api/types";
+import type { Artifact, ArtifactWithTrees } from "../../api/types";
+import { ListMoved, WALKS } from "../../api/whole-list";
 import type { BarActionProps, BarActionRefusal } from "../../components/BarAction";
 import { textGlyph } from "../../components/bar-look";
 import { barActionOrMoreIn } from "../../components/control-names";
@@ -41,11 +42,10 @@ import { ApprovalChip } from "../doc/ApprovalChip";
 import { AgentName } from "../refs/AgentName";
 import { CopyRefButton } from "../refs/CopyRefButton";
 import { DeletedBody, EditedMark } from "../refs/PostMarks";
-import { buildIssuePath, buildProjectPath, parseIssuePath } from "../refs/page-routes";
+import { buildIssuePath, parseIssuePath } from "../refs/page-routes";
 import { PlainText } from "../refs/plain-text";
 import { type PostDeletion, postDeletion } from "../refs/post-marks";
 import {
-  buildReferencePath,
   documentRoute,
   isAgentArtifact,
   parseNodeReference,
@@ -114,23 +114,6 @@ function kindIcon(kind: Artifact["kind"]): ReactNode {
   );
 }
 
-function artifactPath(artifact: Artifact): string {
-  if (isAgentArtifact(artifact)) {
-    return buildReferencePath(documentRoute(artifact));
-  }
-  return artifact.issue_key === null
-    ? buildProjectPath({
-        kind: "document",
-        project: artifact.project,
-        slug: artifact.slug,
-      })
-    : buildIssuePath({
-        key: artifact.issue_key,
-        kind: "artifact",
-        slug: artifact.slug,
-      });
-}
-
 function ArtifactOwner({
   artifact,
 }: {
@@ -154,14 +137,12 @@ function ReferencesDisclosure({
   children: ReactNode;
   count: number;
   label: "References" | "Referenced by";
-  onOpenChange?: (open: boolean) => void;
+  onOpenChange: (open: boolean) => void;
 }): ReactNode {
   return (
     <details
       className={`rounded-lg border p-3 ${borderDefault}`}
-      onToggle={
-        onOpenChange === undefined ? undefined : (event) => onOpenChange(event.currentTarget.open)
-      }
+      onToggle={(event) => onOpenChange(event.currentTarget.open)}
     >
       <summary
         className={`min-h-11 cursor-pointer text-sm font-semibold ${textSecondaryOnSurface}`}
@@ -173,7 +154,7 @@ function ReferencesDisclosure({
   );
 }
 
-function nameSource(node: ReferenceLink["node"]): TextSource | undefined {
+function nameSource(node: ReferenceSummaryRowV2["node"]): TextSource | undefined {
   return node.kind === "comment" || node.kind === "ask" || node.kind === "message"
     ? textSourceOf(
         node.kind,
@@ -215,13 +196,11 @@ function NodeName({
 }
 
 function ReferenceLinkRow({
-  alsoReferences,
   near,
   row,
 }: {
-  alsoReferences: boolean;
   near: "via" | "to";
-  row: ReferenceLink;
+  row: ReferenceSummaryRowV2;
 }): ReactNode {
   const { node } = row;
   const route = node.ref === undefined ? undefined : parseNodeReference(node.ref);
@@ -264,175 +243,121 @@ function ReferenceLinkRow({
           </>
         ) : null}
         {node.kind} · {near} {row.via.kind}
-        {alsoReferences ? " · also references this issue" : null}
+        {row.also_references === true ? " · also references this issue" : null}
       </p>
     </li>
   );
 }
 
-function MemberReferences({
-  references,
-}: {
-  references: Pick<IssueReferencesAnswer, "members" | "truncated">;
-}): ReactNode {
-  const members = references.members ?? [];
-  if (members.length === 0) {
-    return null;
-  }
-  return (
-    <ReferencesDisclosure count={members.length} label="References">
-      <section aria-label="References" className="mt-3 space-y-2">
-        <ul className="space-y-2">
-          {members.map(({ artifact, depth, via }) => (
-            <li className={`rounded-lg border p-3 text-sm ${borderDefault}`} key={artifact.id}>
-              <Link
-                className={`font-medium underline ${linkText} ${linkHoverText}`}
-                to={artifactPath(artifact)}
-              >
-                {artifact.name}
-              </Link>
-              <p className={textMutedOnSurface}>
-                <ArtifactOwner artifact={artifact} /> · via {via.kind} · depth {depth}
-              </p>
-            </li>
-          ))}
-        </ul>
-        {references.truncated ? (
-          <p className={`text-sm ${textMutedOnSurface}`}>more references beyond 8 hops</p>
-        ) : null}
-      </section>
-    </ReferencesDisclosure>
-  );
-}
-
 const References = memo(function References({
   issueKey,
-  references,
+  summary,
 }: {
   issueKey: string;
-  references: IssueReferencesAnswer | ReferenceCountsRead;
+  summary: ReferenceSummaryV2;
 }): ReactNode {
-  if ("references_count" in references) {
-    if (references.references_count === 0 && references.referenced_by_count === 0) return null;
-    return (
-      <div className="space-y-3" key={issueKey}>
-        {references.references_count > 0 ? (
-          <PagedReferenceDisclosure
-            count={references.references_count}
-            direction="out"
-            issueKey={issueKey}
-          />
-        ) : null}
-        {references.referenced_by_count > 0 ? (
-          <PagedReferenceDisclosure
-            count={references.referenced_by_count}
-            direction="in"
-            issueKey={issueKey}
-          />
-        ) : null}
-      </div>
-    );
-  }
-  if (references.links === undefined) {
-    return <MemberReferences references={references} />;
-  }
-  const sections = issueReferenceSections(references);
-  if (sections.references.length === 0 && sections.referencedBy.length === 0) {
-    return null;
-  }
-
-  return (
-    <div className="space-y-3">
-      {sections.references.length === 0 ? null : (
-        <ReferencesDisclosure count={sections.references.length} label="References">
-          <section aria-label="References" className="mt-3">
-            <ul className="space-y-2">
-              {sections.references.map(({ alsoReferences, row }) => (
-                <ReferenceLinkRow
-                  alsoReferences={alsoReferences}
-                  key={graphNodeKey(row.node)}
-                  near="via"
-                  row={row}
-                />
-              ))}
-            </ul>
-          </section>
-        </ReferencesDisclosure>
-      )}
-      {sections.referencedBy.length === 0 ? null : (
-        <ReferencesDisclosure count={sections.referencedBy.length} label="Referenced by">
-          <section aria-label="Referenced by" className="mt-3">
-            <ul className="space-y-2">
-              {sections.referencedBy.map((row) => (
-                <ReferenceLinkRow
-                  alsoReferences={false}
-                  key={graphNodeKey(row.node)}
-                  near="to"
-                  row={row}
-                />
-              ))}
-            </ul>
-          </section>
-        </ReferencesDisclosure>
-      )}
+  const lists = (
+    [
+      ["out", summary.links],
+      ["in", summary.linked_from],
+    ] as const
+  ).filter(([, held]) => referenceCount(held) > 0);
+  return lists.length === 0 ? null : (
+    <div className="space-y-3" key={issueKey}>
+      {lists.map(([direction, held]) => (
+        <ReferenceList direction={direction} held={held} issueKey={issueKey} key={direction} />
+      ))}
     </div>
   );
 });
 
-function PagedReferenceDisclosure({
-  count,
+function referenceCount({ deliberate, mentions }: ReferenceDirectionV2): number {
+  return (deliberate?.length ?? 0) + mentions.total;
+}
+
+function ReferenceList({
   direction,
+  held,
   issueKey,
 }: {
-  readonly count: number;
   readonly direction: ReferenceDirection;
+  readonly held: ReferenceDirectionV2;
   readonly issueKey: string;
 }): ReactNode {
+  const client = useQueryClient();
   const [open, setOpen] = useState(false);
-  const page = useInfiniteQuery({
-    ...issueReferencesPageQuery(issueKey, direction),
-    enabled: open,
+  const [limit, setLimit] = useState(REFERENCE_ROWS);
+  const query = issueMentionsQuery(issueKey, direction);
+  const mentions = useInfiniteQuery({
+    ...query,
+    enabled: ({ state }) => open && state.data !== undefined,
   });
-  const morePress = useReadPress(page.isFetching, () => page.fetchNextPage());
-  const label = direction === "out" ? "References" : "Referenced by";
+  const pages = mentions.data?.pages;
   const rows = useMemo(() => {
-    const byKey = new Map<string, ReferenceDisclosureItem>();
-    for (const answer of page.data?.pages ?? []) {
-      for (const row of answer.items ?? []) byKey.set(graphNodeKey(row.row.node), row);
+    const byKey = new Map<string, ReferenceSummaryRowV2>();
+    for (const row of [
+      ...(held.deliberate ?? []),
+      ...(pages ?? [held.mentions]).flatMap((page) => page.items ?? []),
+    ]) {
+      byKey.set(graphNodeKey(row.node), row);
     }
     return [...byKey.values()];
-  }, [page.data]);
+  }, [held, pages]);
+  const count = referenceCount({
+    deliberate: held.deliberate,
+    mentions: pages?.at(-1) ?? held.mentions,
+  });
+  const hasLater =
+    pages === undefined
+      ? (held.mentions.items?.length ?? 0) < held.mentions.total
+      : mentions.hasNextPage;
+  const readNext = async () => {
+    if (pages === undefined) {
+      client.setQueryData(query.queryKey, {
+        pageParams: [FIRST_MENTIONS],
+        pages: [held.mentions],
+      });
+    }
+    let answer = await mentions.fetchNextPage();
+    for (let walk = 1; walk < WALKS && answer.error instanceof ListMoved; walk += 1) {
+      await mentions.refetch();
+      answer = await mentions.fetchNextPage();
+    }
+  };
+  const more = useReadPress(mentions.isFetching, async () => {
+    const wanted = limit + REFERENCE_ROWS;
+    setLimit(wanted);
+    if (hasLater && wanted > rows.length) await readNext();
+  });
+  const label = direction === "out" ? "References" : "Referenced by";
   return (
     <ReferencesDisclosure count={count} label={label} onOpenChange={setOpen}>
       {open ? (
         <section aria-label={label} className="mt-3 space-y-2">
-          {rows.length > 0 ? (
-            <ul className="space-y-2">
-              {rows.map(({ row, also_references }) => (
-                <ReferenceLinkRow
-                  alsoReferences={also_references}
-                  key={graphNodeKey(row.node)}
-                  near={direction === "out" ? "via" : "to"}
-                  row={row}
-                />
-              ))}
-            </ul>
-          ) : page.isPending ? (
-            <p className={textMutedOnSurface} role="status">
-              Loading references…
-            </p>
-          ) : null}
-          {page.isError ? (
+          <ul className="space-y-2">
+            {rows.slice(0, limit).map((row) => (
+              <ReferenceLinkRow
+                key={graphNodeKey(row.node)}
+                near={direction === "out" ? "via" : "to"}
+                row={row}
+              />
+            ))}
+          </ul>
+          {mentions.isError && rows.length <= limit ? (
             <QueryError
-              error={page.error}
-              message={`References unavailable: ${apiErrorMessage(page.error, "the read failed")}`}
-              onRetry={() => (page.isFetchNextPageError ? page.fetchNextPage() : page.refetch())}
-              retrying={page.isFetching}
+              error={mentions.error}
+              message={`Only ${rows.length} of ${count} references are shown: ${
+                mentions.error instanceof ListMoved
+                  ? "the list changed while it was read"
+                  : apiErrorMessage(mentions.error, "the read failed")
+              }`}
+              onRetry={mentions.isFetchNextPageError ? readNext : mentions.refetch}
+              retrying={mentions.isFetching}
             />
-          ) : page.hasNextPage ? (
+          ) : hasLater || rows.length > limit ? (
             <Button
-              onClick={morePress.onClick}
-              pending={page.isFetching}
+              onClick={more.onClick}
+              pending={mentions.isFetching}
               type="button"
               variant="ghost"
             >
@@ -559,7 +484,7 @@ export function ArtifactsTab({ isClosed }: { readonly isClosed: boolean }): Reac
     ...issueArtifactsQuery(issueKey),
     enabled: issueKey !== undefined,
   });
-  const references = useQuery(issueReferenceCountsQuery(issueKey));
+  const references = useQuery(issueReferenceSummaryQuery(issueKey));
   const orderedArtifacts = useMemo(
     () =>
       [...(artifacts.data ?? [])].sort((left, right) => {
@@ -636,7 +561,7 @@ export function ArtifactsTab({ isClosed }: { readonly isClosed: boolean }): Reac
           retrying={references.isFetching}
         />
       ) : references.data === undefined ? null : (
-        <References issueKey={issueKey} references={references.data} />
+        <References issueKey={issueKey} summary={references.data} />
       )}
       {artifacts.isError ? (
         <QueryError

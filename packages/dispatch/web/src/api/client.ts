@@ -97,7 +97,6 @@ import type {
   IDCandidate,
   IssueAskRow,
   IssueAskThreadRow,
-  IssueReferencesAnswer,
   IssueSummaryPage,
   MessageRead,
   NewIssueSettings,
@@ -108,12 +107,7 @@ import type {
   TargetCandidate,
   UserIssueState,
 } from "./types";
-
-type IssueReferenceRoute = "/api/v1/issues/{key}/references";
-export type IssueReferenceShape = Omit<Query<IssueReferenceRoute, "get">, "versions">;
-export type IssueReferencePresentation =
-  | IssueReferencesAnswer
-  | Json200<Op<IssueReferenceRoute, "get">>;
+import { ListMoved } from "./whole-list";
 
 export type FetchImplementation = (
   input: RequestInfo | URL,
@@ -530,7 +524,8 @@ export function isRetryableQueryError(error: unknown): boolean {
     !isSearchTimeout(error) &&
     !isMapTooLarge(error) &&
     !isFinalGitHubProxyError(error) &&
-    !isAgentHistoryNoAnswer(error)
+    !isAgentHistoryNoAnswer(error) &&
+    !(error instanceof ListMoved)
   );
 }
 
@@ -2327,11 +2322,16 @@ export class DispatchApiClient {
     await this.send(unsubscribeArtifactRequest(id, sessionId), bounds);
   }
 
-  getIssueReferences(
+  getIssueReferenceSummary(key: string) {
+    return this.read("/api/v2/issues/{key}/reference-summary", { key });
+  }
+
+  getIssueMentions(
     key: string,
-    shape?: IssueReferenceShape
-  ): Promise<IssueReferencePresentation> {
-    return this.read("/api/v1/issues/{key}/references", { key }, { ...shape, versions: "latest" });
+    relation: "mentions_in" | "mentions_out",
+    page: { readonly limit: number; readonly offset: number }
+  ) {
+    return this.read("/api/v2/issues/{key}/references", { key }, { relation: [relation], ...page });
   }
 
   getIssueCollaborators(key: string) {

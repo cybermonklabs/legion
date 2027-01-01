@@ -11,7 +11,7 @@ import {
   useLocation,
   useNavigate,
 } from "react-router-dom";
-
+import { referenceSummary } from "../../../__tests__/reference-summaries";
 import { ApiError, api } from "../../../api/client";
 import type { IssueDetails } from "../../../api/types";
 import { KEY } from "../../decision-card/decision-fixture";
@@ -277,7 +277,7 @@ export function stubReads({ results = true } = {}): { mockRestore(): void }[] {
           }),
         ]
       : []),
-    spyOn(api, "getIssueReferences").mockResolvedValue({ members: [], truncated: false }),
+    spyOn(api, "getIssueReferenceSummary").mockResolvedValue(referenceSummary()),
     spyOn(api, "listIssueAsks").mockResolvedValue([]),
     spyOn(api, "listComments").mockResolvedValue([]),
     spyOn(api, "listIssueMessages").mockResolvedValue([]),

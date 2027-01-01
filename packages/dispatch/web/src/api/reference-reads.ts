@@ -1,77 +1,61 @@
-import { issueReferenceSections } from "@legion/contracts/dispatch-api-graph";
+import { graphNodeKey } from "@legion/contracts/dispatch-api-graph";
+import type { ReferenceDirectionV2 } from "@legion/contracts/dispatch-api-v2";
 import { infiniteQueryOptions, queryOptions, skipToken } from "@tanstack/react-query";
 
-import { ApiError, api, type IssueReferencePresentation, type IssueReferenceShape } from "./client";
+import { api } from "./client";
+import { ListMoved } from "./whole-list";
 
 export type ReferenceDirection = "out" | "in";
+export type MentionsPage = ReferenceDirectionV2["mentions"];
 
-const PAGE_SIZE = 50;
+export const REFERENCE_ROWS = 50;
 
-async function readReferenceShape(issueKey: string, shape: IssueReferenceShape) {
-  try {
-    return await api.getIssueReferences(issueKey, shape);
-  } catch (error) {
-    if (
-      !(error instanceof ApiError) ||
-      error.status !== 400 ||
-      error.code !== "INVALID_QUERY" ||
-      !/\b(?:unknown|unexpected|unsupported)\b[^\n]*\b(?:counts|direction|limit|offset)\b/iu.test(
-        error.message
-      )
-    ) {
-      throw error;
-    }
-    return api.getIssueReferences(issueKey);
-  }
+interface MentionsPlace {
+  readonly offset: number;
+  readonly after?: { readonly key: string; readonly total: number };
 }
 
-export const issueReferenceCountsQuery = (issueKey: string | undefined) =>
+export const FIRST_MENTIONS: MentionsPlace = { offset: 0 };
+
+export const issueReferenceSummaryQuery = (issueKey: string | undefined) =>
   queryOptions({
     queryKey: ["issue", issueKey, "references"],
-    queryFn:
-      issueKey === undefined
-        ? skipToken
-        : async () => {
-            const answer = await readReferenceShape(issueKey, { counts: "only" });
-            if ("items" in answer) throw new Error("Expected reference counts, not a page.");
-            return answer;
-          },
+    queryFn: issueKey === undefined ? skipToken : () => api.getIssueReferenceSummary(issueKey),
   });
 
-export type ReferenceCountsRead = Extract<IssueReferencePresentation, { references_count: number }>;
-export type ReferenceDisclosureItem = NonNullable<ReferenceDisclosurePage["items"]>[number];
-export type ReferenceDisclosurePage = Extract<IssueReferencePresentation, { items: unknown }>;
-
-export const issueReferencesPageQuery = (issueKey: string, direction: ReferenceDirection) =>
+/** The first page is the summary's own; each later one shares one row with the page before it. */
+export const issueMentionsQuery = (issueKey: string, direction: ReferenceDirection) =>
   infiniteQueryOptions({
     queryKey: ["issue", issueKey, "references", direction],
-    initialPageParam: 0,
-    queryFn: async ({ pageParam }): Promise<ReferenceDisclosurePage> => {
-      const answer = await readReferenceShape(issueKey, {
-        direction,
-        limit: PAGE_SIZE,
-        offset: pageParam,
-      });
-      if ("items" in answer) return answer;
-      if ("references_count" in answer) throw new Error("Expected reference rows, not counts.");
-      const sections = issueReferenceSections(answer);
-      const rows =
-        direction === "out"
-          ? sections.references.map(({ row, alsoReferences }) => ({
-              row,
-              also_references: alsoReferences,
-            }))
-          : sections.referencedBy.map((row) => ({ row, also_references: false }));
-      return {
-        items: rows.slice(pageParam),
-        total: rows.length,
-        offset: pageParam,
-        limit: PAGE_SIZE,
-      };
+    initialPageParam: FIRST_MENTIONS,
+    queryFn: async ({ client, pageParam: { after, offset } }): Promise<MentionsPage> => {
+      if (after === undefined) {
+        const summary = await client.fetchQuery({
+          ...issueReferenceSummaryQuery(issueKey),
+          staleTime: 0,
+        });
+        return (direction === "out" ? summary.links : summary.linked_from).mentions;
+      }
+      const page = await api.getIssueMentions(
+        issueKey,
+        direction === "out" ? "mentions_out" : "mentions_in",
+        { limit: REFERENCE_ROWS + 1, offset }
+      );
+      const shared = page.items?.[0];
+      if (
+        page.total !== after.total ||
+        shared === undefined ||
+        graphNodeKey(shared.node) !== after.key
+      ) {
+        throw new ListMoved();
+      }
+      return page;
     },
-    getNextPageParam: (last) => {
-      const length = last.items?.length ?? 0;
-      const next = last.offset + length;
-      return length > 0 && next < last.total ? next : undefined;
+    getNextPageParam: ({ items, offset, total }): MentionsPlace | undefined => {
+      const last = items?.at(-1);
+      const read = offset + (items?.length ?? 0);
+      return last === undefined || read >= total
+        ? undefined
+        : { after: { key: graphNodeKey(last.node), total }, offset: read - 1 };
     },
   });

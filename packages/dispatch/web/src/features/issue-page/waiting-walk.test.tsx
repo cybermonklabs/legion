@@ -14,6 +14,7 @@ import {
   artifactRecordHandler,
   decisionsAndReadMarkHandlers,
 } from "../../__tests__/proof-document";
+import { referenceSummary } from "../../__tests__/reference-summaries";
 import { api } from "../../api/client";
 import { liveSocketFor } from "../../api/live-socket";
 import { issueQuery, myRepliesKey } from "../../api/queries";
@@ -24,7 +25,6 @@ import type {
   IssueCoverage,
   IssueDecisions,
   IssueDetails,
-  IssueReferences,
   MyRepliesResponse,
 } from "../../api/types";
 import asksOpenBody from "../dashboard/fixtures/asks-open.json";
@@ -175,14 +175,7 @@ function serve(store: Store): void {
   answerRequests(
     artifactRecordHandler((id) => store.issue.artifacts?.find((each) => each.id === id)),
     http.get("/api/v1/artifacts/:id/blocks", () => Response.json([])),
-    http.get("/api/v1/issues/:key/references", () =>
-      Response.json({
-        linked_from: [],
-        links: [],
-        members: [],
-        truncated: false,
-      } satisfies IssueReferences)
-    ),
+    http.get("/api/v2/issues/:key/reference-summary", () => Response.json(referenceSummary())),
     http.get("/api/v1/references", ({ request }) =>
       Response.json({
         edges: [],

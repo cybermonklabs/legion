@@ -1,12 +1,13 @@
 import { expect, test } from "bun:test";
 import { QueryClient, type QueryKey } from "@tanstack/react-query";
+import { graphNode } from "../__tests__/graph-fixture";
+import { referenceSummary } from "../__tests__/reference-summaries";
 import {
   blockQuery,
   questionReferences,
   questionsQuery,
   referencesQuery,
 } from "../features/refs/reference-target";
-
 import { ApiError } from "./client";
 import { eventRefreshTargets } from "./event-refresh";
 import { ownQuery, refreshQueries } from "./query-refresh";
@@ -400,7 +401,7 @@ test("a project document's delete and restore refresh its subscribers and leave 
 });
 
 test("an issue document's delete and restore refresh the issue's references, and a delete leaves another issue's alone", () => {
-  const references = { linked_from: [], links: [], members: [], truncated: false };
+  const references = referenceSummary();
   const reads = [
     [["issue", "CORE-1", "references"], references],
     [["issue", "CORE-2", "references"], references],
@@ -464,37 +465,37 @@ test("a document's delete and restore refresh another node's Referenced by read 
   }
 });
 
-test("a document's delete and restore refresh another issue's references read that holds it, and a delete leaves one that does not alone", () => {
-  const via = { kind: "mentions" };
+test("a document's delete and restore refresh another issue's references read that holds it or lists mentions it does not hold, and a delete leaves the rest alone", () => {
   const row = (id: string) => ({
     kinds: ["mentions"],
     name: id,
-    node: { id, kind: "artifact" },
-    via,
+    node: graphNode({ id, kind: "artifact" }),
+    via: { id: "comment-1", kind: "comment" },
   });
   const links = ["issue", "CORE-2", "references"];
   const linkedFrom = ["issue", "CORE-3", "references"];
-  const members = ["issue", "CORE-4", "references"];
+  const deliberate = ["issue", "CORE-4", "references"];
+  const cut = ["issue", "CORE-5", "references"];
   const other = ["issue", "CORE-9", "references"];
   const reads = [
-    [links, { linked_from: [], links: [row("artifact-3")], members: [], truncated: false }],
-    [linkedFrom, { linked_from: [row("artifact-3")], links: [], members: [], truncated: false }],
-    [members, { members: [{ artifact: { id: "artifact-3" }, depth: 1, via }], truncated: false }],
+    [links, referenceSummary({ links: { mentions: [row("artifact-3")] } })],
+    [linkedFrom, referenceSummary({ linkedFrom: { mentions: [row("artifact-3")] } })],
+    [deliberate, referenceSummary({ links: { deliberate: [row("artifact-3")] } })],
+    [cut, referenceSummary({ linkedFrom: { mentions: [row("artifact-4")], total: 51 } })],
     [
       other,
-      {
-        linked_from: [row("artifact-4")],
-        links: [row("artifact-5")],
-        members: [{ artifact: { id: "artifact-4" }, depth: 1, via }],
-        truncated: false,
-      },
+      referenceSummary({
+        linkedFrom: { mentions: [row("artifact-4")] },
+        links: { deliberate: [row("artifact-4")], mentions: [row("artifact-5")] },
+      }),
     ],
   ] as const;
   for (const issueKey of ["CORE-1", null] as const) {
     expect(staleAfter(wayBackEvent("artifact.removed", issueKey), reads)).toEqual([
       JSON.stringify(links),
       JSON.stringify(linkedFrom),
-      JSON.stringify(members),
+      JSON.stringify(deliberate),
+      JSON.stringify(cut),
     ]);
     expect(staleAfter(wayBackEvent("artifact.restored", issueKey), reads)).toEqual(
       reads.map(([queryKey]) => JSON.stringify(queryKey))
@@ -502,40 +503,14 @@ test("a document's delete and restore refresh another issue's references read th
   }
 });
 
-test("a remote document removal refreshes closed reference counts and opened pages", () => {
-  const counts = ["issue", "CORE-2", "references"];
+test("a remote document removal refreshes the opened pages of an issue's references", () => {
   const page = ["issue", "CORE-2", "references", "out"];
   const summary = ["issue", "CORE-2", "summary"];
   const reads = [
-    [counts, { referenced_by_count: 0, references_count: 1, truncated: false }],
-    [
-      page,
-      {
-        pageParams: [0],
-        pages: [
-          {
-            items: [
-              {
-                also_references: false,
-                row: {
-                  kinds: ["mentions"],
-                  name: "Launch notes",
-                  node: { id: "artifact-3", kind: "artifact" },
-                  via: { id: "comment-1", kind: "comment" },
-                },
-              },
-            ],
-            limit: 50,
-            offset: 0,
-            total: 1,
-          },
-        ],
-      },
-    ],
+    [page, { pageParams: [50], pages: [{ items: [], limit: 50, offset: 50, total: 50 }] }],
     [summary, {}],
   ] as const;
   expect(staleAfter(wayBackEvent("artifact.removed", "CORE-1"), reads)).toEqual([
-    JSON.stringify(counts),
     JSON.stringify(page),
   ]);
 });

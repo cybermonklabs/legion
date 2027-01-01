@@ -6,11 +6,11 @@ import type {
   ArtifactVersionText,
   GraphReferences,
   IssueCoverage,
-  IssueReferences,
 } from "../api/types";
 import { type GraphNode, graphNode } from "./graph-fixture";
 import { answerRequests } from "./network";
 import { artifactRecordHandler, decisionsAndReadMarkHandlers } from "./proof-document";
+import { referenceSummary } from "./reference-summaries";
 
 export function answerIssuePageReads(
   recordOf: (id: string) => Artifact | undefined,
@@ -28,14 +28,7 @@ export function answerIssuePageReads(
       } satisfies IssueCoverage)
     ),
     http.get("/api/v1/issues/:key/artifacts", () => Response.json([])),
-    http.get("/api/v1/issues/:key/references", () =>
-      Response.json({
-        linked_from: [],
-        links: [],
-        members: [],
-        truncated: false,
-      } satisfies IssueReferences)
-    ),
+    http.get("/api/v2/issues/:key/reference-summary", () => Response.json(referenceSummary())),
     http.get("/api/v1/references", ({ request }) => {
       const to = new URL(request.url).searchParams.get("to") ?? "";
       return Response.json({

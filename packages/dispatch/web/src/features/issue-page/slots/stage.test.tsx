@@ -177,7 +177,7 @@ test("the stage takes the first thing a view says for each following of an addre
       "getArtifactBlocks",
       "getIssueCoverage",
       "getIssueDecisions",
-      "getIssueReferences",
+      "getIssueReferenceSummary",
       "getIssueResults",
       "getReferenceTargets",
       "listComments",

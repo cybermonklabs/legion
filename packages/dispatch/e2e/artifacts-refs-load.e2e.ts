@@ -9,7 +9,9 @@ const OUTGOING = 60;
 const INCOMING = 4_702;
 
 // SLOW(>=2s): seeds a production-sized incoming list and measures through the quiet window.
-test("Artifacts reads reference counts before opening either disclosure", async ({ page }) => {
+test("Artifacts reads one summary of the references, which answers 304 unchanged, and pages of mentions on request", async ({
+  page,
+}) => {
   test.setTimeout(120_000);
   await createProject({ key: "REF", name: "Reference paging" });
   const issue = await createIssue({
@@ -80,18 +82,20 @@ test("Artifacts reads reference counts before opening either disclosure", async 
   measuring = false;
   const answers = await Promise.all(responses);
   const json = answers.reduce((total, answer) => total + answer.bytes, 0);
-  const refs = answers.filter(({ path }) =>
-    path.startsWith(`/api/v1/issues/${issue.key}/references?`)
-  );
+  const refs = answers.filter(({ path }) => /^\/api\/v\d+\/issues\/[^/]+\/reference/u.test(path));
   const singleComments = answers.filter(({ path }) =>
     /^\/api\/v1\/comments\/[^/?]+(?:\?|$)/u.test(path)
   );
   console.log(
     `page-reads view=Artifacts trigger=press total=${json + socketBytes} json=${json} socket=${socketBytes} reads=${answers.length} references=${JSON.stringify(refs)} single_comments=${singleComments.length}`
   );
-  expect(refs.map(({ path }) => new URLSearchParams(path.split("?")[1]).get("counts"))).toEqual([
-    "only",
-  ]);
+  const summary = `/api/v2/issues/${issue.key}/reference-summary`;
+  expect(refs.map(({ path }) => path)).toEqual([summary]);
+  const first = await page.request.get(summary);
+  const again = await page.request.get(summary, {
+    headers: { "If-None-Match": first.headers().etag ?? "" },
+  });
+  expect(again.status()).toBe(304);
   expect(singleComments).toEqual([]);
   expect(json + socketBytes).toBeLessThanOrEqual(2_000_000);
 
@@ -102,8 +106,14 @@ test("Artifacts reads reference counts before opening either disclosure", async 
   await expect(referenceRows).toHaveCount(50);
   await panel.getByRole("button", { name: "Show more references", exact: true }).click();
   await expect(referenceRows).toHaveCount(OUTGOING);
-  await incoming.click();
   await expect(
-    panel.getByRole("region", { name: "Referenced by", exact: true }).getByRole("listitem")
-  ).toHaveCount(50);
+    panel.getByRole("button", { name: "Show more references", exact: true })
+  ).toHaveCount(0);
+  await incoming.click();
+  const incomingRows = panel
+    .getByRole("region", { name: "Referenced by", exact: true })
+    .getByRole("listitem");
+  await expect(incomingRows).toHaveCount(50);
+  await panel.getByRole("button", { name: "Show more references", exact: true }).click();
+  await expect(incomingRows).toHaveCount(100);
 });

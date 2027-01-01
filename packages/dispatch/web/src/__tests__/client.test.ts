@@ -1787,7 +1787,8 @@ test("API client reaches project artifact and owner-scoped document endpoints", 
   await api.listArtifactComments("artifact-1");
   await api.createArtifactComment("artifact-1", { body: "Looks good" }, keyed("write-2"));
   await api.getArtifactBlocks("artifact-1");
-  await api.getIssueReferences("CORE-1");
+  await api.getIssueReferenceSummary("CORE-1");
+  await api.getIssueMentions("CORE-1", "mentions_in", { limit: 50, offset: 50 });
 
   expect(stub.requests.map(({ init, path }) => [init?.method ?? "GET", path])).toEqual([
     ["GET", "/api/v2/projects/CORE/artifacts?issue=none&limit=200&offset=0"],
@@ -1802,7 +1803,8 @@ test("API client reaches project artifact and owner-scoped document endpoints", 
     ["GET", "/api/v1/artifacts/artifact-1/comments"],
     ["POST", "/api/v1/artifacts/artifact-1/comments"],
     ["GET", "/api/v1/artifacts/artifact-1/blocks"],
-    ["GET", "/api/v1/issues/CORE-1/references?versions=latest"],
+    ["GET", "/api/v2/issues/CORE-1/reference-summary"],
+    ["GET", "/api/v2/issues/CORE-1/references?relation=mentions_in&limit=50&offset=50"],
   ]);
   expect(JSON.parse(stub.requests[3]?.body as string)).toEqual({
     content: "# Design notes\n",
@@ -1983,7 +1985,7 @@ test(
       featureOff.getCredentialGrants().catch((error: unknown) => error),
       documentSchema.getArtifactText("artifact-1").catch((error: unknown) => error),
       serverError.whoAmI().catch((error: unknown) => error),
-      referencesTimeout.getIssueReferences("CORE-1").catch((error: unknown) => error),
+      referencesTimeout.getIssueReferenceSummary("CORE-1").catch((error: unknown) => error),
       searchTimeout.search("astrolabe").catch((error: unknown) => error),
     ]);
 

@@ -29,6 +29,7 @@ import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { listOf, panelOf, pickNamed, rows, textBoxes } from "../../__tests__/list-picks";
 import { answerRequests } from "../../__tests__/network";
 import { createQueryClient } from "../../__tests__/proof-document";
+import { referenceSummary } from "../../__tests__/reference-summaries";
 import { statesOf } from "../../__tests__/registry-states";
 import { coverageRow, drawRequirement } from "../../__tests__/requirement-blocks";
 import { answerIssuePatches, answerVersionReviews } from "../../__tests__/send-answers";
@@ -3337,12 +3338,9 @@ test("an upload stopped while Dispatch refuses every read keeps the page, the fi
   const user = userOnFakeClock();
   const restore = stubIssuePage(issue);
   const listArtifacts = spyOn(api, "listArtifacts").mockResolvedValue([]);
-  const getIssueReferences = spyOn(api, "getIssueReferences").mockResolvedValue({
-    linked_from: [],
-    links: [],
-    members: [],
-    truncated: false,
-  });
+  const getIssueReferenceSummary = spyOn(api, "getIssueReferenceSummary").mockResolvedValue(
+    referenceSummary()
+  );
   const uploadArtifact = spyOn(api, "uploadArtifact").mockRejectedValue(
     new NetworkError("/api/v1/issues/CORE-1/artifacts", new TypeError("Failed to fetch"))
   );
@@ -3367,7 +3365,7 @@ test("an upload stopped while Dispatch refuses every read keeps the page, the fi
     api.getIssue = async () => Promise.reject(down);
     api.getMyState = async () => Promise.reject(down);
     listArtifacts.mockRejectedValue(down);
-    getIssueReferences.mockRejectedValue(down);
+    getIssueReferenceSummary.mockRejectedValue(down);
     await stopTheLateWrite(queryClient);
 
     expect(screen.getByText("data.bin")).toBeInTheDocument();
@@ -3389,7 +3387,7 @@ test("an upload stopped while Dispatch refuses every read keeps the page, the fi
     view.unmount();
     writesOf(queryClient).clear();
     uploadArtifact.mockRestore();
-    getIssueReferences.mockRestore();
+    getIssueReferenceSummary.mockRestore();
     listArtifacts.mockRestore();
     restore();
     realClock();

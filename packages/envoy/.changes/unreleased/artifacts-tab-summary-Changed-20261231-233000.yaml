@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  Dispatch's Artifacts tab lists the links that somebody set on purpose first, by kind, and after them the mentions, the newest first. Both lists open with their first 50 rows in hand. When a list changes while a person reads on in it, no row that still exists is left out, and none is shown twice.
+time: 2026-12-31T23:30:00.000000000Z
+custom:
+    Issue: INFRA-10465

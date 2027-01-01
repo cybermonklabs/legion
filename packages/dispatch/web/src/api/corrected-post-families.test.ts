@@ -1,5 +1,6 @@
 import { expect, spyOn, test } from "bun:test";
 import { ID_AMBIGUOUS } from "@legion/contracts";
+import type { ReferenceSummaryRowV2, ReferenceSummaryV2 } from "@legion/contracts/dispatch-api-v2";
 import {
   type FetchStatus,
   QueryClient,
@@ -23,6 +24,7 @@ import {
 } from "../__tests__/correction-feed";
 import { graphNode } from "../__tests__/graph-fixture";
 import { messageCorrectionFields } from "../__tests__/message-fixture";
+import { referenceSummary } from "../__tests__/reference-summaries";
 import { sentRequest } from "../__tests__/stop-late-write";
 import { heldSends } from "../features/conversation/held-sends";
 import { saveCommentEdit } from "../features/conversation/send-request";
@@ -39,10 +41,8 @@ import type {
   DispatchEvent,
   GraphReferences,
   IDCandidate,
-  IssueReferences,
   MessageRead,
   MessageWithTrees,
-  ReferenceLink,
 } from "./types";
 
 const POST = "5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b";
@@ -228,7 +228,7 @@ const ACCEPTED_DELETE = correction("comment", POST, false, {
   },
 });
 
-const referenceRow = (issue: string, node: ReferenceLink["node"], name = OLD_WORDS) => ({
+const referenceRow = (issue: string, node: ReferenceSummaryRowV2["node"], name = OLD_WORDS) => ({
   kinds: ["mentions"],
   name,
   ...(name === OLD_WORDS ? { name_tree: WORDS_TREE } : {}),
@@ -236,65 +236,60 @@ const referenceRow = (issue: string, node: ReferenceLink["node"], name = OLD_WOR
   via: { id: issue, kind: "issue" },
 });
 
-const commentReferences = (): IssueReferences => ({
-  linked_from: [
-    referenceRow(
-      "CORE-1",
-      graphNode({
-        id: POST,
-        issue_key: "OPS-1",
-        kind: "comment",
-        project: "OPS",
-        ref: `dispatch://OPS-1/comment/${POST}`,
-      })
-    ),
-    referenceRow(
-      "CORE-1",
-      graphNode({
-        id: OTHER,
-        issue_key: "OPS-1",
-        kind: "comment",
-        project: "OPS",
-        ref: `dispatch://OPS-1/comment/${OTHER}`,
-      }),
-      "Agreed."
-    ),
-  ],
-  links: [],
-  members: [],
-  truncated: false,
-});
+const commentMentions = () => [
+  referenceRow(
+    "CORE-1",
+    graphNode({
+      id: POST,
+      issue_key: "OPS-1",
+      kind: "comment",
+      project: "OPS",
+      ref: `dispatch://OPS-1/comment/${POST}`,
+    })
+  ),
+  referenceRow(
+    "CORE-1",
+    graphNode({
+      id: OTHER,
+      issue_key: "OPS-1",
+      kind: "comment",
+      project: "OPS",
+      ref: `dispatch://OPS-1/comment/${OTHER}`,
+    }),
+    "Agreed."
+  ),
+];
 
-const messageBlockReferences = (): IssueReferences => ({
-  linked_from: [],
-  links: [
-    referenceRow(
-      "CORE-2",
-      graphNode({
-        block_id: "b1",
-        id: `message/${POST}#b1`,
-        issue_key: "OPS-1",
-        kind: "block",
-        parent: { id: POST, kind: "message", ref: `dispatch://OPS-1/message/${POST}` },
-        project: "OPS",
-        ref: `dispatch://OPS-1/message/${POST}#b-b1`,
-      })
-    ),
-    referenceRow(
-      "CORE-2",
-      graphNode({
-        id: OTHER,
-        issue_key: "OPS-1",
-        kind: "message",
-        project: "OPS",
-        ref: `dispatch://OPS-1/message/${OTHER}`,
-      }),
-      "Agreed."
-    ),
-  ],
-  members: [],
-  truncated: false,
-});
+const commentReferences = () => referenceSummary({ linkedFrom: { mentions: commentMentions() } });
+
+const messageBlockMentions = () => [
+  referenceRow(
+    "CORE-2",
+    graphNode({
+      block_id: "b1",
+      id: `message/${POST}#b1`,
+      issue_key: "OPS-1",
+      kind: "block",
+      parent: { id: POST, kind: "message", ref: `dispatch://OPS-1/message/${POST}` },
+      project: "OPS",
+      ref: `dispatch://OPS-1/message/${POST}#b-b1`,
+    })
+  ),
+  referenceRow(
+    "CORE-2",
+    graphNode({
+      id: OTHER,
+      issue_key: "OPS-1",
+      kind: "message",
+      project: "OPS",
+      ref: `dispatch://OPS-1/message/${OTHER}`,
+    }),
+    "Agreed."
+  ),
+];
+
+const messageBlockReferences = () =>
+  referenceSummary({ links: { deliberate: messageBlockMentions() } });
 
 const ROWS: readonly WriteRow[] = [
   {
@@ -639,14 +634,24 @@ const ROWS: readonly WriteRow[] = [
   },
   {
     answer: commentReferences(),
-    copies: (answer) => [marksAt(answer, "linked_from", 0, "node")],
+    copies: (answer) => [marksAt(answer, "linked_from", "mentions", "items", 0, "node")],
     family: "issue",
     key: ["issue", "CORE-1", "references"],
     kind: "comment",
   },
   {
+    answer: {
+      pageParams: [50],
+      pages: [{ items: commentMentions(), limit: 50, offset: 50, total: 52 }],
+    },
+    copies: (answer) => [marksAt(answer, "pages", 0, "items", 0, "node")],
+    family: "issue",
+    key: ["issue", "CORE-1", "references", "in"],
+    kind: "comment",
+  },
+  {
     answer: messageBlockReferences(),
-    copies: (answer) => [marksAt(answer, "links", 0, "node")],
+    copies: (answer) => [marksAt(answer, "links", "deliberate", 0, "node")],
     family: "issue",
     key: ["issue", "CORE-2", "references"],
     kind: "message",
@@ -708,13 +713,13 @@ test("a delete empties the name of an issue's references row whose node is the p
     {
       key: ["issue", "CORE-1", "references"],
       kind: "comment",
-      list: "linked_from",
+      list: (summary: ReferenceSummaryV2) => summary.linked_from.mentions.items,
       read: commentReferences,
     },
     {
       key: ["issue", "CORE-2", "references"],
       kind: "message",
-      list: "links",
+      list: (summary: ReferenceSummaryV2) => summary.links.deliberate,
       read: messageBlockReferences,
     },
   ] as const;
@@ -722,13 +727,14 @@ test("a delete empties the name of an issue's references row whose node is the p
     const client = new QueryClient();
     client.setQueryData(key, read());
     markCorrectedPost(client, POST_DELETES[kind]);
-    const rows = client.getQueryData<IssueReferences>(key)?.[list];
+    const summary = client.getQueryData<ReferenceSummaryV2>(key);
+    const rows = summary === undefined ? undefined : list(summary);
     const post = rows?.[0];
     expect(
       { deleted_at: post?.node.deleted_at, deleted_by: post?.node.deleted_by, name: post?.name },
       kind
     ).toEqual({ ...DELETION, name: "" });
-    expect(rows?.[1], kind).toEqual(read()[list]?.[1]);
+    expect(rows?.[1], kind).toEqual(list(read())?.[1]);
   }
 });
 
@@ -951,7 +957,7 @@ test("an issue's references read whose refetch fails after a linking comment's d
     commentReferences(),
     deleted,
     (cached) => {
-      const row = cached?.linked_from?.[0];
+      const row = cached?.linked_from.mentions.items?.[0];
       return {
         deleted_at: row?.node.deleted_at,
         deleted_by: row?.node.deleted_by,

@@ -1,3 +1,4 @@
+import type { ReferenceSummaryV2 } from "@legion/contracts/dispatch-api-v2";
 import { ISSUE_KEY_PATTERN } from "@legion/contracts/dispatch-block-ref";
 import { isIdPrefix } from "@legion/contracts/dispatch-text-rules";
 import { PROJECT_KEY_PATTERN } from "@legion/contracts/dispatch-tools-constants";
@@ -43,7 +44,6 @@ import type {
   InboxRow,
   IssueDetails,
   IssueReferenceSummary,
-  IssueReferencesAnswer,
   IssueSummary,
   MessageRead,
   MyRepliesResponse,
@@ -547,18 +547,16 @@ function readsHoldingDocument(id: string): RefreshTarget[] {
         if (query.queryKey[2] !== "references") {
           return false;
         }
-        if (
-          query.queryKey[3] === "out" ||
-          query.queryKey[3] === "in" ||
-          field(data, "references_count") !== undefined
-        ) {
+        if (query.queryKey[3] !== undefined) {
           return true;
         }
-        const answer = data as IssueReferencesAnswer | undefined;
+        const summary = data as ReferenceSummaryV2 | undefined;
         return (
-          (answer?.members ?? []).some((member) => member.artifact.id === id) ||
-          [...(answer?.links ?? []), ...(answer?.linked_from ?? [])].some((row) =>
-            isDocument(row.node)
+          summary !== undefined &&
+          [summary.links, summary.linked_from].some(
+            ({ deliberate, mentions }) =>
+              mentions.total > (mentions.items?.length ?? 0) ||
+              [...(deliberate ?? []), ...(mentions.items ?? [])].some((row) => isDocument(row.node))
           )
         );
       },

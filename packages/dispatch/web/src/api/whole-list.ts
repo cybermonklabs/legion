@@ -1,6 +1,10 @@
 const PAGES_IN_FLIGHT = 4;
 export const WALKS = 3;
 
+/** A page did not begin with the last row of the page before it, so a row between them may be
+ *  missing: only a read from the first page mends that, never a second read of this page. */
+export class ListMoved extends Error {}
+
 export interface PageRequest {
   readonly limit: number;
   readonly offset: number;

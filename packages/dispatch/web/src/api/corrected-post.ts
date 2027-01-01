@@ -4,7 +4,12 @@ import type {
   CommentThreadPage,
   MessageThreadPage,
 } from "@legion/contracts";
-import type { ReferencedByRowsV2 } from "@legion/contracts/dispatch-api-v2";
+import type {
+  ReferenceDirectionV2,
+  ReferencedByRowsV2,
+  ReferenceSummaryRowV2,
+  ReferenceSummaryV2,
+} from "@legion/contracts/dispatch-api-v2";
 import {
   type InfiniteData,
   type Mutation,
@@ -17,11 +22,11 @@ import {
 
 import { type PostDeletion, postDeletion } from "../features/refs/post-marks";
 import { compareTimestamps, isTimestamp } from "../lib/timestamps";
-
 import { ApiError, ambiguousItems } from "./client";
 import { correctedPostAddresses, rowsOf } from "./event-refresh";
 import type { ReferenceTargetsAnswer } from "./queries";
 import { replaceQueryData } from "./query-client";
+import type { MentionsPage } from "./reference-reads";
 import type {
   Actor,
   Artifact,
@@ -36,7 +41,6 @@ import type {
   GraphReferences,
   IDCandidate,
   IssueDetails,
-  IssueReferencesAnswer,
   MessageEventPayload,
   MessageRead,
   MessageWithTrees,
@@ -46,7 +50,6 @@ import type {
   MyReplyRow,
   PageOfPersonNode,
   PersonNode,
-  ReferenceLink,
   ReferenceTarget,
   ReplyBlockWithTrees,
   SearchResult,
@@ -114,9 +117,12 @@ const CORRECTED_POST_FAMILIES: Readonly<Record<string, FamilyWrite>> = {
         ? undefined
         : renamedVersionInIssue(answer as IssueDetails, post);
     }
-    return queryKey[2] === "references"
-      ? markedIssueReferences(answer as IssueReferencesAnswer, post)
-      : undefined;
+    if (queryKey[2] !== "references") {
+      return undefined;
+    }
+    return isPages<MentionsPage>(answer)
+      ? markedPages(answer, (page) => markedMentions(page, post))
+      : markedReferenceSummary(answer as ReferenceSummaryV2, post);
   },
   "issue-message": ofKind("message", (answer, post) =>
     markedMessageRead(answer as MessageRead, post)
@@ -994,19 +1000,40 @@ function markedEdge(edge: GraphEdge, post: CorrectedPost): GraphEdge | undefined
   return { ...kept, node };
 }
 
-function markedIssueReferences(
-  answer: IssueReferencesAnswer,
+function markedReferenceSummary(
+  summary: ReferenceSummaryV2,
   post: CorrectedPost
-): IssueReferencesAnswer | undefined {
-  const mark = (row: ReferenceLink) => markedReferenceLink(row, post);
-  const links = markEach(answer.links, mark);
-  const linkedFrom = markEach(answer.linked_from, mark);
+): ReferenceSummaryV2 | undefined {
+  const links = markedReferenceDirection(summary.links, post);
+  const linkedFrom = markedReferenceDirection(summary.linked_from, post);
   return links === undefined && linkedFrom === undefined
     ? undefined
-    : { ...answer, links: links ?? answer.links, linked_from: linkedFrom ?? answer.linked_from };
+    : { links: links ?? summary.links, linked_from: linkedFrom ?? summary.linked_from };
 }
 
-function markedReferenceLink(row: ReferenceLink, post: CorrectedPost): ReferenceLink | undefined {
+function markedReferenceDirection(
+  direction: ReferenceDirectionV2,
+  post: CorrectedPost
+): ReferenceDirectionV2 | undefined {
+  const deliberate = markEach(direction.deliberate, (row) => markedReferenceRow(row, post));
+  const mentions = markedMentions(direction.mentions, post);
+  return deliberate === undefined && mentions === undefined
+    ? undefined
+    : {
+        deliberate: deliberate ?? direction.deliberate,
+        mentions: mentions ?? direction.mentions,
+      };
+}
+
+function markedMentions(page: MentionsPage, post: CorrectedPost): MentionsPage | undefined {
+  const items = markEach(page.items, (row) => markedReferenceRow(row, post));
+  return items === undefined ? undefined : { ...page, items };
+}
+
+function markedReferenceRow(
+  row: ReferenceSummaryRowV2,
+  post: CorrectedPost
+): ReferenceSummaryRowV2 | undefined {
   const node = markedGraphNode(row.node as GraphReferences["node"], post);
   if (node === undefined) {
     return undefined;
