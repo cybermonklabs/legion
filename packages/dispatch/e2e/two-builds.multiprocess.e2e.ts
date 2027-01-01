@@ -418,7 +418,7 @@ interface Visit {
   readonly press?: (page: Page) => Locator;
   readonly asks?: string;
   readonly after?: (page: Page) => Promise<void>;
-  readonly leaves?: (page: Page) => Promise<void>;
+  readonly leaves?: (page: Page, reads: VisitReads) => Promise<void>;
   readonly outline?: true;
   readonly addsNoAsset?: true;
 }
@@ -1048,9 +1048,9 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
         }
       },
       asks: askedInBar,
-      leaves: async (page) => {
+      leaves: async (page, { ended }) => {
         const search = searchBar(page);
-        if (await search.isVisible()) {
+        if (ended.length === 0 || (await search.isVisible())) {
           await search.getByRole("combobox", { name: "Search" }).press("Escape");
         }
         await expect(search).toBeHidden();
@@ -1139,7 +1139,7 @@ async function openVisit(
       await expect(page.locator("#root")).not.toBeEmpty();
       await unlessEnded(opened, () => visit.after?.(page));
       problems.push(...(await refusedBeside(page, opened)));
-      await visit.leaves?.(page);
+      await visit.leaves?.(page, opened);
       await last?.();
     }
   } catch (error) {

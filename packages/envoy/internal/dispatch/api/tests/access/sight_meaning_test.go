@@ -125,8 +125,8 @@ func (w *sightWalk) meaning(writer sightCaller) {
 	for _, write := range []sightWrite{
 		{step: "texts near the hidden ones by meaning", pattern: "/api/v1/projects/{key}/related", path: "/api/v1" + seen + "/related", body: near},
 		{step: "texts near the hidden ones by meaning, with the other projects", pattern: "/api/v2/projects/{key}/related-searches", path: "/api/v2" + seen + "/related-searches?include=other_projects", body: near},
-		{step: "texts near the hidden ones by meaning, in the hidden project", pattern: "/api/v1/projects/{key}/related", path: "/api/v1" + hidden + "/related", body: near, sent: []string{apitest.SightHidden}},
-		{step: "texts near the hidden ones by meaning, in the hidden project", pattern: "/api/v2/projects/{key}/related-searches", path: "/api/v2" + hidden + "/related-searches", body: near, sent: []string{apitest.SightHidden}},
+		{step: "texts near the hidden ones by meaning, in the hidden project", pattern: "/api/v1/projects/{key}/related", path: "/api/v1" + hidden + "/related", body: near, sent: []string{apitest.SightHidden}, pair: true},
+		{step: "texts near the hidden ones by meaning, in the hidden project", pattern: "/api/v2/projects/{key}/related-searches", path: "/api/v2" + hidden + "/related-searches", body: near, sent: []string{apitest.SightHidden}, pair: true},
 		{step: "a question near the hidden ones by meaning", pattern: "/api/v1/issues/{key}/asks", path: "/api/v1" + visible + "/asks", body: question},
 		{step: "a question near the hidden ones by meaning", pattern: "/api/v2/issues/{key}/asks", path: "/api/v2" + visible + "/asks", body: question},
 		{step: "a new issue near the hidden ones by meaning", pattern: "/api/v1/issues", path: "/api/v1/issues", body: issue},
