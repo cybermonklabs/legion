@@ -49,7 +49,8 @@ type Agent struct {
 // Run is the key of this run of the program, and differs from that of each other run. The same key
 // again, after the launcher ended, goes on with the same run. Conversation is the conversation that
 // the run goes on with, as Daemon.Changed told it. When it is empty, the runner opens a new one,
-// whatever the journal has.
+// whatever the journal has. NewWorkspace is when the workspace was made, if that was after the last line
+// of Conversation, and is zero otherwise. The runner says it to the agent once, before its next prompt.
 //
 // Directory is the directory that the agent works in. Environment is the whole environment of the one
 // command that the runner itself starts: SkillInstaller, the path of activate-role, which installs the
@@ -70,6 +71,7 @@ type Settings struct {
 	Agent          Agent
 	Run            string
 	Conversation   string
+	NewWorkspace   time.Time
 	Directory      string
 	Environment    []string
 	SkillInstaller string
@@ -294,8 +296,12 @@ type Job struct {
 	Quiet  bool
 }
 
-// StoppedNote begins what the model gets, before the next prompt, about the jobs that a stop ended.
-const StoppedNote = "The stop ended your background "
+// Each of these begins what the model gets before its next prompt: about a job that a stop ended, and about a
+// workspace that was made anew.
+const (
+	StoppedNote      = "The stop ended your background "
+	NewWorkspaceNote = "Your workspace was made anew at "
+)
 
 // Shown is a message of the runner that a conversation shows. ID is the one under which the runner sent it, and
 // Message the one that the program gives it when it sends the conversation again. A program can write several

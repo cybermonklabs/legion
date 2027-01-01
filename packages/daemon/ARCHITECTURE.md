@@ -123,6 +123,7 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   When the launcher died before it found such a message or such an end in the conversation, the next one looks for it at its start.
   Before the launcher says that a message is saved, it syncs the program's conversation file, once for all messages that came into it since the last time (`rows.Disk`).
   When it cannot find the row, or cannot sync it, it says so only for a message whose own turn ended well, for a command that the program lists, once its own turn ended, and for its own note on a job that a stop ended, once a turn that had the note ended well.
+  The journal also keeps what an agent still has to hear of a workspace that was made anew, until the conversation shows it, because the program writes lines of its own before the first prompt, and a later start then cannot see that the workspace is the newer one.
 
 - No program writes a command, such as `/compact`, into the conversation in the words of the message (Claude Code writes a row of its own form under the ID), and a program runs it only as a prompt.
   So it does not go into a turn that runs, and it is saved when its own turn ended, unless the program died in that turn.
