@@ -678,7 +678,8 @@ export function IssueMarginPanel({
               page
               pages={referencePages}
               reference={issueReference}
-              {...referencesRetry}
+              retried={referencesRetry.retriedRef}
+              retryRef={referencesRetry.retryRef}
               toggle={{ id: referencesPanelId }}
             />
           ) : null}
