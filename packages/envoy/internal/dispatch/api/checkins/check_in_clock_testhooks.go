@@ -13,11 +13,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
-func ClockOf(base clock.Clock) checkins.Clock {
+func ClockOf(base clock.Clock) core.CheckInClockHook {
 	if base == nil {
 		base = clock.Real()
 	}
-	return checkins.NewOffsetClock(base)
+	return core.CheckInClockHook{CheckInClock: checkins.NewOffsetClock(base)}
 }
 
 type checkInClockInput struct {

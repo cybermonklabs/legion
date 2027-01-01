@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -73,7 +74,7 @@ func TestEachStoreAGrantNamesIsAStoreOfTheLayout(t *testing.T) {
 			}
 		}
 	}
-	require.Equal(t, map[string][]string{"Topology()": {infoOfTheRemovedPrivacyAnswer}}, outside, "the rights on a store that no layout holds")
+	require.Equal(t, map[string][]string{"Topology()": append([]string{infoOfTheRemovedPrivacyAnswer}, leftoverCalls()...)}, outside, "the rights on a store that no layout holds")
 }
 
 // The records of moves are read at their stream's leader by the six listener sets, Dispatch's
@@ -234,7 +235,7 @@ func TestTheMeasurementGrantReadsASessionsRecordAndNothingElseOfTheBucket(t *tes
 			server := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: streamNamesServerGrant(tc.grant)})
 			adminConn := testnats.Connect(t, server.AdminURL)
 			t.Cleanup(adminConn.Close)
-			adminStore, err := consumernames.CreateSessionBucket(ctx, adminConn, bus.ConnRequester{Conn: adminConn}, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone})
+			adminStore, err := consumernames.CreateSessionBucket(ctx, adminConn, bustest.ConnRequester{Conn: adminConn}, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone})
 			require.NoError(t, err)
 			_, err = adminStore.Write(ctx, "ses-measured", consumernames.Record{Current: "session~N", Start: 7}, 0)
 			require.NoError(t, err)
@@ -242,7 +243,7 @@ func TestTheMeasurementGrantReadsASessionsRecordAndNothingElseOfTheBucket(t *tes
 			conn, err := testnats.ConnectSeed(t, server.URL(), seed, natsgo.CustomInboxPrefix("_INBOX_envoy_measure"))
 			require.NoError(t, err)
 			t.Cleanup(conn.Close)
-			route := bus.ConnRequester{Conn: conn}
+			route := bustest.ConnRequester{Conn: conn}
 			record, _, err := consumernames.NewKVStore(route).Read(ctx, "ses-measured")
 			if !tc.reads {
 				require.ErrorIs(t, err, bus.ErrPublishDenied, "the grant without the leader read")
@@ -574,7 +575,12 @@ func topologyPublish(t *testing.T) []string {
 		}
 	}
 	publish = append(publish, "$JS.API.STREAM.INFO.KV_envoy_privacy_answer")
-	return append(publish, topologyLogCalls()...)
+	publish = append(publish, topologyLogCalls()...)
+	return append(publish, leftoverCalls()...)
+}
+
+func leftoverCalls() []string {
+	return []string{"$JS.API.STREAM.INFO.ENVOY_CI_REVISIONS", "$JS.API.STREAM.DELETE.ENVOY_CI_REVISIONS", "$JS.API.CONSUMER.INFO.ENVOY_CI_REVISIONS.dispatch-ci-revisions"}
 }
 
 func topologyLogCalls() []string {
@@ -589,7 +595,7 @@ func topologyLogCalls() []string {
 }
 
 // If this test fails because it is brittle, delete it.
-func TestTheTopologyGrantChangesOnlyTheDeclaredStreamsAndTheLog(t *testing.T) {
+func TestTheTopologyGrantChangesOnlyTheDeclaredStreamsAndTheLogAndDeletesOnlyTheLeftover(t *testing.T) {
 	grant := natsgrant.Topology()
 	require.Equal(t, "_INBOX_envoy._topology", natsgrant.TopologyInbox)
 	require.Equal(t, topologyPublish(t), grant.Publish, "Topology() publish")
@@ -633,7 +639,8 @@ func TestTheTopologyGrantChangesOnlyTheDeclaredStreamsAndTheLog(t *testing.T) {
 		"$JS.API.STREAM.MSG.GET.*",
 		"notifications.>",
 	}
-	require.Empty(t, collisions(grant, forbidden), "Topology() publishes a subject past the declared stores")
+	require.Equal(t, []string{"$JS.API.STREAM.DELETE.ENVOY_CI_REVISIONS collides with $JS.API.STREAM.DELETE.*"}, collisions(grant, forbidden),
+		"Topology() publishes a subject past the declared stores and the leftover")
 	requireTheWholeJetStreamAPICollides(t, forbidden)
 }
 
@@ -1250,6 +1257,12 @@ func operatorReleased() []string {
 		publish = append(publish, "$JS.API.STREAM.INFO.KV_"+b)
 	}
 	return append(publish,
+		"$JS.API.STREAM.LEADER.STEPDOWN.ENVOY_NOTIFICATIONS",
+		"$JS.API.STREAM.LEADER.STEPDOWN.ENVOY_MAILBOXES",
+		"$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS",
+		"$JS.API.STREAM.MSG.GET.ENVOY_MAILBOXES",
+		"$JS.API.DIRECT.GET.KV_envoy_fanout.$KV.envoy_fanout.sign.*",
+		"$KV.envoy_fanout.sign.*",
 		"envoy.catchup.v1.report.operator",
 		"envoy.catchup.v1.give_again.operator",
 		"envoy.catchup.v1.set_place.operator",
@@ -1324,7 +1337,6 @@ func operatorHeld() []string {
 		"notifications.envoy.mailbox.hold.barrier",
 		"notifications.envoy.mailbox.role.hold.barrier",
 		"notifications.envoy.agentinput.cut",
-		"$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS",
 		"$KV.envoy_role_leases.accounts.moved",
 	)
 }
@@ -1347,7 +1359,8 @@ func TestOperatorIsExactly(t *testing.T) {
 		}
 		require.Equal(t, natsgrant.Permissions{Publish: want, Subscribe: inbox}, got, "Operator(%s)", phase)
 	}
-	require.Equal(t, natsgrant.Permissions{Publish: operatorPrepare(), Subscribe: inbox}, natsgrant.HeldClientsOperator())
+	heldClients := slices.DeleteFunc(operatorPrepare(), func(call string) bool { return call == "$KV.envoy_fanout.sign.*" })
+	require.Equal(t, natsgrant.Permissions{Publish: heldClients, Subscribe: inbox}, natsgrant.HeldClientsOperator())
 	require.Equal(t, natsgrant.Permissions{
 		Publish:   []string{"_ENVOY_HOLD_PROBE.none"},
 		Subscribe: []string{"_ENVOY_HOLD_PROBE.none"},

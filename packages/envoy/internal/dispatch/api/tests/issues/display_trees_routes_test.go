@@ -329,8 +329,8 @@ var plainTextFields = []plainTextField{
 	{deliverymodel.DeliverySettings{}, "LastError", plainProgramWords},
 	{goingplan.Row{}, "Reason", plainProgramWords},
 	{legion.HeldIssue{}, "Reason", plainProgramWords},
-	{apicheckins.CheckInViewForTest{}, "Prompt", plainUndrawn},
-	{apicheckins.CheckInReminderViewForTest{}, "Text", plainUndrawn},
+	{issues.CheckInView{}, "Prompt", plainUndrawn},
+	{issues.CheckInReminderView{}, "Text", plainUndrawn},
 	{apicheckins.SessionCheckInViewForTest{}, "Prompt", plainUndrawn},
 }
 
@@ -473,7 +473,11 @@ func walkAnswerObjects(row reflect.Type, walked map[reflect.Type]bool, visit fun
 	}
 	flatten(row)
 	visit(row, members, holders)
-	for _, member := range members {
+	for name, member := range members {
+		if raw, named := api.RawFieldGoTypeForTest(holders[name], name); named {
+			walkAnswerObjects(raw, walked, visit)
+			continue
+		}
 		walkAnswerObjects(member.Type, walked, visit)
 	}
 }
@@ -600,11 +604,6 @@ var storedTextReads = map[string]storedTextRead{
 		also: []string{"/api/v1/references?to=$runRef"},
 		why:  "a run target answers the run's whole words at node.text",
 	},
-	"GET /api/v1/projects/{key}/related": {
-		target: "/api/v1/projects/$project/related?title=The+ledger+and+the+rows+of+its+page" +
-			"&text=Which+ledger+posts+each+row%2C+and+which+ledger+does+the+page+draw+its+rows+from%3F",
-		why: "the drive reads the related check of a project with no work at all, which offers no item",
-	},
 	"GET /api/v1/comments/{id}": {also: []string{"/api/v1/comments/$blockReply", "/api/v1/comments/$pieceReply", "/api/v1/comments/$suggestion"},
 		why: "the drive names a thread root, which answers no reply_block and suggests no replacement"},
 	"GET /api/v1/issues/{key}/messages/{id}": {also: []string{"/api/v1/issues/$issue/messages/$blockReplyMessage"},
@@ -687,7 +686,7 @@ func TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeader(t *test
 		}
 		targets, atTheCut := fill(append([]string{read.target}, read.also...)), fill(read.atTheCut)
 		t.Run(name, func(t *testing.T) {
-			reads += world.DriveStoredText(t, route, targets, atTheCut, read.body, paths, documents[route.Version], cut)
+			reads += world.DriveStoredText(t, route, targets, atTheCut, read.body, paths, documents.of(t, route.Pattern), cut)
 		})
 	}
 	t.Logf("walked %d routes that answer stored text, in %d readings", routes, reads)

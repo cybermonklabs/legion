@@ -140,8 +140,8 @@ func TestASearchByMeaningRecordsThePartsOfItsStatement(t *testing.T) {
 
 	t.Run("each on its own", func(t *testing.T) {
 		var walks, exacts, candidates int
-		w.served.MeaningArmsInline = true
-		w.served.BeforeMeaningItem = func(_ context.Context, seen core.MeaningItemSeenForTest) []string {
+		w.served.Hooks.MeaningArmsInline = true
+		w.served.Hooks.BeforeMeaningItem = func(_ context.Context, seen core.MeaningItemSeenForTest) []string {
 			switch core.MeaningItemSeenKindForTest(&seen) {
 			case searchkit.MeaningWalkItemForTest:
 				walks++
@@ -231,7 +231,7 @@ func TestASearchRecordsHowLongItsHelperHeldItsConnection(t *testing.T) {
 		leaves        bool
 	}{
 		{"a search that answers", core.SearchOutcomeOK, false},
-		{"a search whose client leaves", searchkit.SearchOutcomeCanceled, true},
+		{"a search whose client leaves", core.SearchOutcomeCanceled, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -245,7 +245,7 @@ func TestASearchRecordsHowLongItsHelperHeldItsConnection(t *testing.T) {
 			request, leave := context.WithCancel(t.Context())
 			defer leave()
 			var once sync.Once
-			w.served.BeforeMeaningItem = func(_ context.Context, seen core.MeaningItemSeenForTest) []string {
+			w.served.Hooks.BeforeMeaningItem = func(_ context.Context, seen core.MeaningItemSeenForTest) []string {
 				if core.MeaningItemSeenRoleForTest(&seen) != searchkit.MeaningConn0ForTest {
 					once.Do(func() {
 						ahead.move(held)
@@ -256,7 +256,7 @@ func TestASearchRecordsHowLongItsHelperHeldItsConnection(t *testing.T) {
 				}
 				return nil
 			}
-			w.served.MeaningConn0OffShared = true
+			w.served.Hooks.MeaningConn0OffShared = true
 			w.warmPool(t)
 			apitest.ServeSearch(w.handler, apitest.SearchAs(armsTarget("/api/v1/search", url.Values{"q": {searchAtCutQuery}}), "alice", client).WithContext(request))
 			step := helpersStepOf(t, w, client)
