@@ -144,7 +144,7 @@ func TestAReadWhoseClientLeavesWritesNoWarning(t *testing.T) {
 				apitest.CreateTestProject(t, rig.handler, "TEST")
 				issue := apitest.TitleIssue(t, rig.handler, "An issue that a priority cites").Key
 				comment := apitest.CreateThreadComment(t, rig.handler, issue, map[string]any{"body": "The order."}, "alice").ID
-				if created := apitest.DispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/priorities",
+				if created := apitest.DispatchRequest(t, rig.handler, http.MethodPost, "/api/v2/priorities",
 					map[string]any{"id": "cites", "title": "Cites", "description": "See dispatch://" + issue + "/comment/" + comment + "."}, "alice"); created.Code != http.StatusCreated {
 					t.Fatalf("create the priority: status=%d body=%s", created.Code, created.Body)
 				}

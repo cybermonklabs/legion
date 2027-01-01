@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/meaningwork"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/toolspec"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -74,7 +75,8 @@ func graphs(t testing.TB, database *store.Store) {
 		if err != nil {
 			t.Fatalf("build the meaning vector graphs: %v", err)
 		}
-		settled, err := database.MeaningVectorWorkSettled(ctx)
+		settled, err := meaningwork.Settled(ctx, database.Pool,
+			store.MeaningPartitionOwedSQL, store.MeaningPartitionMustGoSQL, store.MeaningPartitionAwaitsGraphSQL)
 		if err != nil {
 			t.Fatalf("read whether a meaning vector graph is owed: %v", err)
 		}
