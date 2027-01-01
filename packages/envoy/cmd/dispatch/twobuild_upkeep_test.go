@@ -218,7 +218,9 @@ func standingUpkeepMarks(t *testing.T, db *store.Store) []string {
 func waitForNoUpkeepMarks(t *testing.T, db *store.Store) {
 	t.Helper()
 	upkeepWaitFor(t, db, "the worker to drain its marks", `select not exists(select from search_upkeep_marks where source=any($1))`, upkeep.OwnSources)
-	requireNoUpkeepMarks(t, db)
+	for range 400 {
+		requireNoUpkeepMarks(t, db)
+	}
 }
 
 const noOwnerOwedWindows = `not exists (select from document_block_versions where version is null or windows_owed_at is not null)
