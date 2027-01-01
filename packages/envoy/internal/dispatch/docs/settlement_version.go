@@ -20,16 +20,16 @@ import (
 
 func (st *settlement) commitVersion(ctx context.Context) settleOutcome {
 	s, room, state, tx, ledger := st.service, st.room, st.state, st.tx, st.ledger
-	markdown, offsets, err := st.markdown, st.offsets, st.renderErr
+	markdown, offsets, layout, err := st.markdown, st.offsets, st.layout, st.renderErr
 	reused := st.versioned == st.read && !st.reconciliation.changedTree()
 	s.serviceSeams.runBeforeSettleVersionRender(room, st.read, reused)
 	if !reused {
-		markdown, offsets, err = renderTreeWithOffsets(st.versioned)
+		markdown, offsets, layout, err = renderTreeWithLayout(st.versioned)
 	}
 	var staged stagedVersion
 	if err == nil {
 		staged, err = s.stageVersion(ctx, room, renderedTree{
-			tree: st.versioned, markdown: markdown, offsets: offsets, schema: ledger.schemaOf(room),
+			tree: st.versioned, markdown: markdown, offsets: offsets, layout: layout, schema: ledger.schemaOf(room),
 			again: func() (renderedTree, error) { return st.versionAgain(ctx) },
 		}, nil)
 	}
@@ -88,6 +88,9 @@ func (st *settlement) commitVersion(ctx context.Context) settleOutcome {
 	if !st.issueClosed {
 		s.sweepUnrecordedMarks(room, st.versioned)
 	}
+	if !st.gone && readsAfterwards(st.parent) && !s.shuttingDown(room) {
+		st.storeReading()
+	}
 	return settleOutcome{}
 }
 
@@ -95,8 +98,42 @@ func (st *settlement) versionAgain(ctx context.Context) (renderedTree, error) {
 	if err := st.readVersion(ctx, true); err != nil {
 		return renderedTree{}, err
 	}
-	markdown, offsets, err := renderTreeWithOffsets(st.versioned)
-	return renderedTree{tree: st.versioned, markdown: markdown, offsets: offsets, schema: st.ledger.schemaOf(st.room)}, err
+	markdown, offsets, layout, err := renderTreeWithLayout(st.versioned)
+	return renderedTree{tree: st.versioned, markdown: markdown, offsets: offsets, layout: layout, schema: st.ledger.schemaOf(st.room)}, err
+}
+
+type readsAfterwardsKey struct{}
+
+func readingAfterwards(ctx context.Context) context.Context {
+	return context.WithValue(ctx, readsAfterwardsKey{}, true)
+}
+
+func readsAfterwards(ctx context.Context) bool {
+	return ctx.Value(readsAfterwardsKey{}) != nil
+}
+
+func (st *settlement) storeReading() {
+	s, rendered := st.service, st.staged.rendered
+	var stands bool
+	if err := s.store.Pool.QueryRow(st.parent, readingStandsStatement, st.room, st.generationRead, st.snapshotCursor).Scan(&stands); err != nil {
+		s.log().Warn("dispatch: a settlement cannot tell whether the document's reading is stored, so the document's next edit may read the whole text", "room", st.room, "error", err)
+		return
+	}
+	if stands {
+		return
+	}
+	reading := pmdoc.ReadWhole(rendered.tree, rendered.markdown)
+	if rendering := s.renderingOf(st.doc); rendering != nil && reading.Known() {
+		rendering.settle(settledReading{seq: st.versionedAt, reading: reading})
+	}
+	record, known := rendered.layout.WithReading(reading).ReadingRecord(rendered.markdown)
+	if !known {
+		return
+	}
+	if _, err := s.store.Pool.Exec(st.parent, storeLateReadingStatement, st.room, st.snapshotCursor, record.TextSHA256, record.SchemaDigest,
+		record.RendererVersion, record.Elements, record.Nodes, record.Cells, st.generationRead); err != nil {
+		s.log().Warn("dispatch: the reading of a settled version is not stored, so the document's next edit reads the whole text", "room", st.room, "error", err)
+	}
 }
 
 func (st *settlement) queueVersion(ctx context.Context) (bool, error) {
