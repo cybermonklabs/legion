@@ -3749,6 +3749,10 @@ create subscription probe_sub connection 'host=/nonexistent dbname=nonexistent' 
 create temporary table probe_temp (a integer);
 `
 
+// absentOID is an OID that no object has: PostgreSQL hands out OIDs from 16384 up, and would have to hand
+// out more than four billion to reach it.
+const absentOID = "4294967295"
+
 // TestTheRecordProofNamesEachChangeOutsideTheObjectsTheDatabaseMade runs the record proof on a database
 // with gapFixture, once for each probe migration. Each probe changes what an earlier proof did not read.
 // The independent tester's probe of 79089f80 found the first 14: an object in information_schema or
@@ -3761,7 +3765,14 @@ create temporary table probe_temp (a integer);
 // security label on a subscription of the database; and a shared dependency of the database or of one
 // of its subscriptions. The others are of the same kinds: a comment on such a subscription in
 // pg_shdescription, the privileges of a temporary schema, and a row of pg_sequence,
-// pg_partitioned_table or pg_attribute that belongs to no object, which only its count shows.
+// pg_partitioned_table or pg_attribute that belongs to no object, which only its count shows. Its probe
+// of f6d426cd found rows of shared catalogs whose database or subscription does not exist: a shared
+// dependency of such a subscription or database, a comment on such a subscription, and a setting of and
+// a security label on such a database. The others are of the same kind: a subscription of a database
+// that does not exist, with a comment on it; a shared dependency of a tablespace on a role that does not
+// exist; and a role membership, a privilege on a parameter, and an owner of the database or of a
+// tablespace, where the role does not exist. The proof counts such rows of each shared catalog, and
+// names the count. It named before a dependency of no object, in pg_depend, which it reads whole.
 // PostgreSQL 18 writes pg_init_privs only at initdb, in an extension's script and in a binary upgrade;
 // SECURITY LABEL needs a label provider, which the test server loads none of; and only PostgreSQL
 // writes the rest; so those probes write the catalog row, as a superuser's migration can. The proof
@@ -3793,9 +3804,14 @@ func TestTheRecordProofNamesEachChangeOutsideTheObjectsTheDatabaseMade(t *testin
 	databaseDependency := verb("select count(*)::text from pg_shdepend where dbid = 0 and classid = 'pg_database'::regclass and objid = (select oid from pg_database where datname = current_database()) and refobjid = " + me)
 	subscriptionDependency := verb("select count(*)::text from pg_shdepend where dbid = 0 and classid = 'pg_subscription'::regclass and objid = (select oid from pg_subscription where subname = 'probe_sub') and refobjid = " + me)
 	tempSchema := queryText(t, dsn, "select format('%I', min(nspname)) from pg_namespace where nspname ~ '^pg_temp_' and nspowner = 10 and nspacl is null")
+	if got := queryText(t, dsn, "select count(*)::text from (select oid from pg_database union all select oid from pg_subscription union all select oid from pg_roles union all select oid from pg_tablespace union all select oid from pg_class) o where o.oid = "+absentOID); got != "0" {
+		t.Fatalf("objects with OID %s = %s, want 0: the probes of objects that do not exist use that OID", absentOID, got)
+	}
 	count := func(name, rows string) string {
 		return queryText(t, dsn, "select format('  changed count "+name+" from %s to %s', n, n + 1) from (select count(*) from "+rows+") c(n)")
 	}
+	orphan := func(name string) string { return "  changed count " + name + " from 0 to 1" }
+	orphanSubscription := `insert into pg_catalog.pg_subscription select (jsonb_populate_record(s, '{"oid": ` + absentOID + `, "subdbid": ` + absentOID + `}')).* from pg_catalog.pg_subscription s where s.subname = 'probe_sub';` + "\n"
 	const state = `select row((select count(*) from pg_roles where rolname = 'probe_gap_role'),
   (select count(*) from pg_proc where proname = 'probe_gap'), (select count(*) from pg_class where relname = 'probe_gap'),
   (select count(*) from pg_trigger where tgname = 'probe_gap'),
@@ -3816,6 +3832,11 @@ func TestTheRecordProofNamesEachChangeOutsideTheObjectsTheDatabaseMade(t *testin
   (select count(*) from pg_shdescription), (select count(*) from pg_shdepend where dbid = 0),
   (select string_agg(coalesce(nspacl::text, '-'), ',' order by nspname) from pg_namespace where nspname ~ '^pg_temp_'),
   (select count(*) from pg_sequence), (select count(*) from pg_partitioned_table), (select count(*) from pg_attribute where attnum < 0),
+  (select count(*) from pg_depend where objid = ` + absentOID + `),
+  (select count(*) from pg_shdepend where ` + absentOID + ` in (dbid, objid, refobjid)), (select count(*) from pg_db_role_setting where setdatabase = ` + absentOID + `),
+  (select count(*) from pg_subscription where oid = ` + absentOID + `), (select count(*) from pg_auth_members where oid = ` + absentOID + `),
+  (select datdba from pg_database where datname = current_database()), (select count(*) from pg_parameter_acl where oid = ` + absentOID + `),
+  (select count(*) from pg_tablespace where oid = ` + absentOID + `),
   (select count(*) from probe))::text`
 	original := queryText(t, dsn, state)
 	ctx := context.Background()
@@ -3879,6 +3900,31 @@ func TestTheRecordProofNamesEachChangeOutsideTheObjectsTheDatabaseMade(t *testin
 			count("pg_partitioned_table", "pg_partitioned_table")},
 		{"a system column of no relation", `insert into pg_catalog.pg_attribute select (jsonb_populate_record(a, '{"attrelid": 1}')).* from pg_catalog.pg_attribute a where a.attrelid = 'probe'::regclass and a.attnum = -1;` + "\n",
 			count("pg_attribute system", "pg_attribute where attnum < 0")},
+		{"a dependency of no object, which the proof reads in pg_depend", "insert into pg_catalog.pg_depend values ('pg_class'::regclass, " + absentOID + ", 0, 'pg_class'::regclass, 'public.probe'::regclass, 0, 'n');\n",
+			"  added dependency 1259/" + absentOID + "/0 depends on table public.probe"},
+		{"a shared dependency of a subscription that does not exist", "insert into pg_catalog.pg_shdepend values (0, 'pg_subscription'::regclass, " + absentOID + ", 0, 'pg_authid'::regclass, " + me + ", 'o');\n",
+			orphan("pg_shdepend of no database or shared object")},
+		{"a comment in pg_shdescription on a subscription that does not exist", "insert into pg_catalog.pg_shdescription values (" + absentOID + ", 'pg_subscription'::regclass, 'probe');\n",
+			orphan("pg_shdescription of no shared object")},
+		{"a shared dependency of a database that does not exist", "insert into pg_catalog.pg_shdepend values (" + absentOID + ", 'pg_class'::regclass, 'public.probe'::regclass, 0, 'pg_authid'::regclass, " + me + ", 'o');\n",
+			orphan("pg_shdepend of no database or shared object")},
+		{"a setting of a database that does not exist", "insert into pg_catalog.pg_db_role_setting values (" + absentOID + ", 0, '{work_mem=8MB}');\n",
+			orphan("pg_db_role_setting of no database or role")},
+		{"a security label on a database that does not exist", "insert into pg_catalog.pg_shseclabel values (" + absentOID + ", 'pg_database'::regclass, 'probe_provider', 'probe');\n",
+			orphan("pg_shseclabel of no shared object")},
+		{"a subscription of a database that does not exist", orphanSubscription, orphan("pg_subscription of no database or role")},
+		{"a comment on a subscription of a database that does not exist", orphanSubscription + "insert into pg_catalog.pg_shdescription values (" + absentOID + ", 'pg_subscription'::regclass, 'probe');\n",
+			orphan("pg_shdescription of no shared object")},
+		{"a shared dependency of a tablespace on a role that does not exist", "insert into pg_catalog.pg_shdepend select 0, 'pg_tablespace'::regclass, t.oid, 0, 'pg_authid'::regclass, " + absentOID + ", 'a' from pg_catalog.pg_tablespace t where t.spcname = 'pg_default';\n",
+			orphan("pg_shdepend of no database or shared object")},
+		{"a role membership of a role that does not exist", "insert into pg_catalog.pg_auth_members values (" + absentOID + ", " + absentOID + ", " + me + ", " + me + ", false, true, true);\n",
+			orphan("pg_auth_members of no role")},
+		{"an owner of the database that does not exist", "update pg_catalog.pg_database set datdba = " + absentOID + " where datname = current_database();\n",
+			orphan("pg_database of no role or tablespace")},
+		{"a privilege on a parameter of a role that does not exist", "insert into pg_catalog.pg_parameter_acl values (" + absentOID + ", 'probe.gap', array[pg_catalog.makeaclitem(" + absentOID + ", " + me + ", 'SET', false)]);\n",
+			orphan("pg_parameter_acl of no role")},
+		{"an owner of a tablespace that does not exist", `insert into pg_catalog.pg_tablespace select (jsonb_populate_record(t, '{"oid": ` + absentOID + `, "spcname": "probe_gap", "spcowner": ` + absentOID + `}')).* from pg_catalog.pg_tablespace t where t.spcname = 'pg_default';` + "\n",
+			orphan("pg_tablespace of no role")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			proof := recordProof{Version: 20990101000000, Migration: filepath.Base(recordedProbe), FileSHA256: fileSum(tc.sql), Previous: unnamedRelease}
@@ -4038,6 +4084,69 @@ var catalogExclusions = map[string]string{
 	"pg_subscription_rel":   "replication state: the apply worker writes the sync state and position of each table of a subscription",
 }
 
+// sharedOrphans says how the record proof takes the rows of a shared catalog that refer to an object
+// that does not exist, which only a direct write of the catalog makes: count names the proof's count of
+// such rows, and checks says which references the count checks; or, where count is empty, none says
+// why the catalog needs no such count.
+type sharedOrphans struct{ count, checks, none string }
+
+// sharedObject is what the counts of sharedCatalogOrphans take as a shared object that exists.
+const sharedObject = "a role, role membership, database, parameter privilege or tablespace, or a subscription of a database, that exists"
+
+// sharedCatalogOrphans names each shared catalog, whose rows belong to the whole server, and how the
+// record proof takes its rows that refer to an object that does not exist. The reads and counts that
+// catalogReads lists leave out the rows of other databases, which the replay's other tests change, and
+// a row can name a database or subscription that does not exist; these counts take it.
+// TestTheRecordProofReadsEachCatalogTableOrSaysWhyNot requires each shared catalog on the test server to
+// be here, with a count that the proof's query makes, or with a reason that it needs none.
+var sharedCatalogOrphans = map[string]sharedOrphans{
+	"pg_auth_members":       {"pg_auth_members of no role", "the role, the member and the grantor", ""},
+	"pg_authid":             {"", "", "a role refers to no other object"},
+	"pg_database":           {"pg_database of no role or tablespace", "the owner, the tablespace, and the grantor and each grantee other than PUBLIC of each privilege", ""},
+	"pg_db_role_setting":    {"pg_db_role_setting of no database or role", "the database, unless 0 (every database), and the role, unless 0 (every role)", ""},
+	"pg_parameter_acl":      {"pg_parameter_acl of no role", "the grantor and each grantee other than PUBLIC of each privilege", ""},
+	"pg_replication_origin": {"", "", "a replication origin refers to no other object"},
+	"pg_shdepend":           {"pg_shdepend of no database or shared object", "the database (dbid), unless 0; where dbid is 0, the object, as " + sharedObject + "; and the object it depends on, as such a shared object", ""},
+	"pg_shdescription":      {"pg_shdescription of no shared object", "the object, as " + sharedObject, ""},
+	"pg_shseclabel":         {"pg_shseclabel of no shared object", "the object, as " + sharedObject, ""},
+	"pg_subscription":       {"pg_subscription of no database or role", "the database and the owner", ""},
+	"pg_tablespace":         {"pg_tablespace of no role", "the owner, and the grantor and each grantee other than PUBLIC of each privilege", ""},
+}
+
+// sharedOrphanProblems names each catalog of shared, the shared catalogs on the server, that orphans
+// gives neither a count nor a reason, or both; whose count is named for another table, says not which
+// references it checks, or is not among query's counts; and each catalog that orphans lists but shared
+// lacks.
+func sharedOrphanProblems(orphans map[string]sharedOrphans, shared []string, query string) []string {
+	counts := ""
+	if i := strings.Index(query, "select 'count'"); i >= 0 {
+		counts = query[i:]
+	}
+	var problems []string
+	for _, catalog := range shared {
+		orphan := orphans[catalog]
+		switch {
+		case orphan.count == "" && orphan.none == "":
+			problems = append(problems, "pg_catalog."+catalog+" is a shared catalog, but the record proof counts none of its rows that refer to an object that does not exist, and the test gives no reason that it need not")
+		case orphan.count != "" && orphan.none != "":
+			problems = append(problems, "pg_catalog."+catalog+" has a count of its rows that refer to an object that does not exist ("+orphan.count+") and a reason that it needs none ("+orphan.none+")")
+		case orphan.count != "" && !strings.HasPrefix(orphan.count, catalog+" "):
+			problems = append(problems, "pg_catalog."+catalog+"'s count of its rows that refer to an object that does not exist, "+orphan.count+", is named for another table")
+		case orphan.count != "" && orphan.checks == "":
+			problems = append(problems, "pg_catalog."+catalog+"'s count of its rows that refer to an object that does not exist, "+orphan.count+", says not which references it checks")
+		case orphan.count != "" && !strings.Contains(counts, "select 'count', '"+orphan.count+"', "):
+			problems = append(problems, "pg_catalog."+catalog+"'s count of its rows that refer to an object that does not exist, "+orphan.count+", is not among the record proof's counts")
+		}
+	}
+	for listed := range orphans {
+		if !slices.Contains(shared, listed) {
+			problems = append(problems, "pg_catalog."+listed+" is listed as a shared catalog, but it is not one on this server")
+		}
+	}
+	slices.Sort(problems)
+	return problems
+}
+
 // catalogCoverageProblems names each table of tables, the tables of pg_catalog, that is in neither or
 // both of reads, catalogReads in the test, and catalogExclusions; that reads lists but query names in
 // no FROM or JOIN before its first count, or counts under no name that starts with the table's; or
@@ -4083,7 +4192,17 @@ type catalogQuerier interface {
 
 func pgCatalogTables(ctx context.Context, t *testing.T, db catalogQuerier) []string {
 	t.Helper()
-	rows, err := db.Query(ctx, "select relname from pg_catalog.pg_class where relnamespace = 'pg_catalog'::pg_catalog.regnamespace and relkind = 'r' order by relname")
+	return catalogTables(ctx, t, db, "relnamespace = 'pg_catalog'::pg_catalog.regnamespace", "pg_catalog's tables")
+}
+
+func sharedCatalogs(ctx context.Context, t *testing.T, db catalogQuerier) []string {
+	t.Helper()
+	return catalogTables(ctx, t, db, "relisshared", "the shared catalogs")
+}
+
+func catalogTables(ctx context.Context, t *testing.T, db catalogQuerier, where, what string) []string {
+	t.Helper()
+	rows, err := db.Query(ctx, "select relname from pg_catalog.pg_class where "+where+" and relkind = 'r' order by relname")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -4092,7 +4211,7 @@ func pgCatalogTables(ctx context.Context, t *testing.T, db catalogQuerier) []str
 		t.Fatal(err)
 	}
 	if len(tables) == 0 {
-		t.Fatal("the listing of pg_catalog's tables read no table")
+		t.Fatal("the listing of " + what + " read no table")
 	}
 	return tables
 }
@@ -4103,7 +4222,11 @@ func pgCatalogTables(ctx context.Context, t *testing.T, db catalogQuerier) []str
 // count it, and a read of not every row to say which rows it leaves out. Four controls show that the
 // check fails: a table made in pg_catalog in a transaction that rolls back, as a later PostgreSQL could
 // add one, a query that no longer names pg_ts_config_map, a query that no longer counts pg_attrdef, and
-// a read of pg_attrdef, which is not every row, that says not which rows it leaves out.
+// a read of pg_attrdef, which is not every row, that says not which rows it leaves out. It also lists
+// each shared catalog on the test server (relisshared) and requires each to be in sharedCatalogOrphans,
+// with a count that the query makes of its rows that refer to an object that does not exist, or with a
+// reason that it needs none. Two controls show that this check fails: the list without pg_shdepend, and
+// a query that no longer makes the count of pg_shseclabel.
 func TestTheRecordProofReadsEachCatalogTableOrSaysWhyNot(t *testing.T) {
 	t.Parallel()
 	dsn := testdb.PlainDatabase(t, "rollback_check_catalogs")
@@ -4161,18 +4284,50 @@ func TestTheRecordProofReadsEachCatalogTableOrSaysWhyNot(t *testing.T) {
 			t.Errorf("problems = %q, want %q", got, want)
 		}
 	})
+	t.Run("each shared catalog counts its rows that refer to an object that does not exist or says why it need not", func(t *testing.T) {
+		shared := sharedCatalogs(ctx, t, conn)
+		if problems := sharedOrphanProblems(sharedCatalogOrphans, shared, catalogSchema); len(problems) > 0 {
+			t.Errorf("the record proof's counts of the rows of the %d shared catalogs that refer to an object that does not exist:\n%s", len(shared), strings.Join(problems, "\n"))
+		}
+		t.Run("a shared catalog that the list leaves out", func(t *testing.T) {
+			orphans := maps.Clone(sharedCatalogOrphans)
+			delete(orphans, "pg_shdepend")
+			got := sharedOrphanProblems(orphans, shared, catalogSchema)
+			want := []string{"pg_catalog.pg_shdepend is a shared catalog, but the record proof counts none of its rows that refer to an object that does not exist, and the test gives no reason that it need not"}
+			if !slices.Equal(got, want) {
+				t.Errorf("problems = %q, want %q", got, want)
+			}
+		})
+		t.Run("a count that the query no longer makes", func(t *testing.T) {
+			name := sharedCatalogOrphans["pg_shseclabel"].count
+			got := sharedOrphanProblems(sharedCatalogOrphans, shared, strings.ReplaceAll(catalogSchema, "select 'count', '"+name+"'", "select 'count', '"+name+" elsewhere'"))
+			want := []string{"pg_catalog.pg_shseclabel's count of its rows that refer to an object that does not exist, " + name + ", is not among the record proof's counts"}
+			if !slices.Equal(got, want) {
+				t.Errorf("problems = %q, want %q", got, want)
+			}
+		})
+	})
 }
 
 // TestTheRecordProofReadsNoStateThatOtherSessionsChangeBetweenItsReads runs the record proof with a
 // migration that changes nothing. Through the test seam, after the proof's first read, another session
-// makes a database with a setting of its own, writes rows to the fixture's table and vacuums and
-// analyzes it, as the replay's other tests and autovacuum do on the same server while a template is
-// proved. The proof passes: it reads no other database, no setting of another database and no
-// statistic. The test checks that the other session did change the table's statistics and that the
-// other database and its setting stand.
+// makes a database with a setting and a comment of its own, drops a database that has a setting and a
+// comment, writes rows to the fixture's table and vacuums and analyzes it, as the replay's other tests
+// and autovacuum do on the same server while a template is proved. The proof passes: it reads no other
+// database, no setting or comment of another database and no statistic, and DROP DATABASE drops the
+// database's settings and comments with it, so no count of rows that refer to an object that does not
+// exist changes. The test checks that the other session did change the table's statistics, that the new
+// database and its setting and comment stand, and that the dropped database is gone.
 func TestTheRecordProofReadsNoStateThatOtherSessionsChangeBetweenItsReads(t *testing.T) {
 	dsn := testdb.PlainDatabase(t, "rollback_check_busy")
 	execAll(t, dsn, fenceFixture, "insert into probe select 'LEGION-' || g from generate_series(1, 100) g", "analyze probe")
+	server := testdb.ServerDSN(t)
+	gone, err := testdb.RandomName("rollback_check_gone")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { execAll(t, server, "drop database if exists "+gone+" with (force)") })
+	execAll(t, server, "create database "+gone, "alter database "+gone+" set work_mem = '8MB'", "comment on database "+gone+" is 'probe'")
 	const statistics = "select row(reltuples, relpages)::text from pg_class where oid = 'probe'::regclass"
 	var before, after, other string
 	reads := 0
@@ -4183,8 +4338,9 @@ func TestTheRecordProofReadsNoStateThatOtherSessionsChangeBetweenItsReads(t *tes
 		if reads++; reads == 1 {
 			before = queryText(t, dsn, statistics)
 			other = queryText(t, testdb.PlainDatabase(t, "rollback_check_other"), "select format('%I', current_database())")
-			execAll(t, dsn, "alter database "+other+" set work_mem = '8MB'",
+			execAll(t, dsn, "alter database "+other+" set work_mem = '8MB'", "comment on database "+other+" is 'probe'",
 				"insert into probe select 'LEGION-' || g from generate_series(101, 5000) g", "vacuum analyze probe")
+			execAll(t, server, "drop database "+gone+" with (force)")
 			after = queryText(t, dsn, statistics)
 		}
 		return objects, err
@@ -4201,8 +4357,11 @@ func TestTheRecordProofReadsNoStateThatOtherSessionsChangeBetweenItsReads(t *tes
 	if reads != 2 || before == after {
 		t.Fatalf("the proof read %d times and the table's statistics went from %s to %s, want 2 reads and changed statistics: the case's own premise", reads, before, after)
 	}
-	if got := queryText(t, dsn, "select count(*)::text from pg_db_role_setting s join pg_database d on d.oid = s.setdatabase where format('%I', d.datname) = '"+strings.ReplaceAll(other, "'", "''")+"'"); got != "1" {
-		t.Fatalf("settings of the other database %s = %s, want 1: the case's own premise", other, got)
+	quoted := "'" + strings.ReplaceAll(other, "'", "''") + "'"
+	if got := queryText(t, dsn, "select row((select count(*) from pg_db_role_setting s join pg_database d on d.oid = s.setdatabase where format('%I', d.datname) = "+quoted+
+		"), (select count(*) from pg_shdescription c join pg_database d on c.classoid = 'pg_database'::regclass and d.oid = c.objoid where format('%I', d.datname) = "+quoted+
+		"), (select count(*) from pg_database where datname = '"+gone+"'))::text"); got != "(1,1,0)" {
+		t.Fatalf("the settings and comments of the other database %s, and the databases named %s, = %s, want (1,1,0): the case's own premise", other, gone, got)
 	}
 	want := "record 20990101000000: its migration changed nothing in the schema of previous release " + unnamedRelease + " ("
 	if err != nil || !strings.HasPrefix(out.String(), want) {
