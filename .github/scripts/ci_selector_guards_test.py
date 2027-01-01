@@ -209,7 +209,7 @@ exit "${STATUS:-0}"
         self.results(rows, tags, path=workspace / 'results')
         return workspace
 
-    def results(self, rows, tags=None, *, path='results'):
+    def results(self, rows, tags=None, *, path='results', members=None):
         entries = []
         for line in rows.splitlines():
             kind, _, label = line.rpartition(' ')
@@ -217,12 +217,14 @@ exit "${STATUS:-0}"
                 entry = {'type': 'SOURCE_FILE', 'sourceFile': {'name': label}}
             else:
                 attrs = [{'name': 'tags', 'stringListValue': (tags or {}).get(label, [])}]
+                if members and label in members:
+                    attrs.append({'name': 'tests', 'stringListValue': members[label]})
                 entry = {'type': 'RULE', 'rule': {'name': label, 'ruleClass': kind.removesuffix(' rule'), 'attribute': attrs}}
             entries.append(json.dumps(entry))
         self.write(path, '\n'.join(entries))
 
-    def select(self, head, rows='', *, fails=False, tags=None, mode=(), pass_fds=()):
-        self.results(rows, tags)
+    def select(self, head, rows='', *, fails=False, tags=None, mode=(), pass_fds=(), members=None):
+        self.results(rows, tags, members=members)
         script = Path(self.env.get('GITHUB_WORKSPACE', SCRIPT.parents[2])) / '.github/scripts/ci-required.py'
         result = subprocess.run([sys.executable, '-I', script, self.base, head, *mode], env=self.env,
                                 cwd=self.root, capture_output=True, text=True, pass_fds=pass_fds)
@@ -235,6 +237,29 @@ exit "${STATUS:-0}"
 
 
 class RequiredTest(RequiredFixture):
+    def test_related_go_tests_select_each_numbered_member_through_their_old_name(self):
+        grant, core, gcp = 'packages/envoy/natsgrant', 'packages/envoy/infra/core', 'packages/envoy/infra/gcp'
+        for package in (grant, core, gcp):
+            self.write(package + '/BUILD.bazel')
+        self.write(grant + '/fixture')
+        self.base = self.commit()
+        self.write(grant + '/fixture', 'changed')
+        head = self.commit()
+        family = f'//{gcp}:gcp_test'
+        core_test = f'//{core}:core_test'
+        numbered = [f'{family}_shard_{index}' for index in range(1, 5)]
+        sources = [f'source file //{package}:BUILD.bazel' for package in (grant, core, gcp)]
+        common = sources + [f'sh_test rule {label}' for label in [core_test, *numbered[1:]]]
+        self.comparison('\n'.join([*common, f'sh_test rule {family}']))
+        rows = '\n'.join([*common, f'sh_test rule {numbered[0]}', f'test_suite rule {family}'])
+        tags = {family: ['manual'], **{label: ['go-case-cap'] for label in numbered}}
+        result = self.select(head, rows, tags=tags, members={family: numbered})
+        self.assertEqual([core_test, *numbered, '//packages/envoy:go_vet_darwin',
+                          '//packages/envoy:go_vet_linux'], result.stdout.splitlines())
+        self.results(f'source file //{gcp}:BUILD.bazel\ntest_suite rule {family}', tags, path='present')
+        result = self.select(head, rows, fails=True, tags=tags, members={family: numbered[1:]})
+        self.assertIn(f'Required test is no longer small and nonmanual: {family}', result.stderr)
+
     def test_a_live_test_or_its_selection_selects_the_proof_selection_check(self):
         inputs = runpy.run_path(str(SCRIPT))['changed_inputs']
         cases = (

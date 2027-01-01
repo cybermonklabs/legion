@@ -113,6 +113,17 @@ def test_rule(
     )
 
 
+def shard_suite(*members):
+    return json.dumps({"type": "RULE", "rule": {
+        "name": A,
+        "ruleClass": "test_suite",
+        "attribute": [
+            {"name": "tags", "stringListValue": ["manual"]},
+            {"name": "tests", "stringListValue": list(members)},
+        ],
+    }})
+
+
 def commit_base(root, files):
     for path, text in files.items():
         (root / path).parent.mkdir(parents=True, exist_ok=True)
@@ -274,9 +285,31 @@ class CaseGraphTests(unittest.TestCase):
                     else:
                         self.assertEqual(errors, [])
 
+    def test_an_explicit_suite_owns_its_numbered_go_shards_case_caps(self):
+        first, second, unrelated = A + "_shard_1", A + "_shard_2", A + "_shard_3"
+        fragment = "//bazel/casecap/fragments:a/test.tsv"
+        reference = f"$(rlocationpath {fragment})"
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            file = root / "bazel/casecap/fragments/a/test.tsv"
+            file.parent.mkdir(parents=True)
+            file.write_text(f"{OLD}\t122\n")
+            graph = RuleGraph([
+                shard_suite(first, second),
+                test_rule(first, cap=reference, fragment=fragment, tags=["go-case-cap"]),
+                test_rule(second, cap=reference, fragment=fragment, tags=["go-case-cap"]),
+                test_rule(unrelated, cap="default", tags=["go-case-cap"]),
+            ])
+            errors = []
+            defaults = declarations(
+                graph, {first: 122, second: 122, unrelated: 60}, rows(row()), root, errors,
+            )
+            self.assertEqual(errors, [])
+            self.assertEqual(defaults, {A: 60, unrelated: 60})
+
     def test_stale_rows_take_the_union_of_a_tests_shards(self):
-        shard = A + "_shard_2"
-        runs = {A: [], shard: ["TestOld"]}
+        first, shard = A + "_shard_1", A + "_shard_2"
+        runs = {A: [], first: [], shard: ["TestOld"]}
 
         def census(argv, *, input, **kwargs):
             return "".join(
@@ -285,22 +318,28 @@ class CaseGraphTests(unittest.TestCase):
             )
 
         gone = f'{A} go ["TestGone"]: stale row: remove it'
-        for name, owners, changed, want in (
-            ("union", {shard: A}, {shard}, [gone]),
-            ("one shard alone", {}, {A}, [gone, f"{A} go {OLD}: stale row: remove it"]),
+        for name, rules, owners, changed, want in (
+            ("union", [test_rule(A), test_rule(shard)], {shard: A}, {shard}, [gone]),
+            ("suite", [shard_suite(first, shard), test_rule(first), test_rule(shard)],
+             {first: A, shard: A}, {shard}, [gone]),
+            ("one shard alone", [test_rule(A), test_rule(shard)], {}, {A},
+             [gone, f"{A} go {OLD}: stale row: remove it"]),
         ):
             with (
                 self.subTest(name=name),
                 mock.patch.object(
                     stale,
                     "go_census_request",
-                    lambda graph, root, label: {"Label": label, "Files": ["a/a_test.go"]},
+                    lambda graph, root, label: (
+                        {"Label": label, "Files": ["a/a_test.go"]}
+                        if graph.rules[label].kind != "test_suite" else None
+                    ),
                 ),
                 mock.patch.object(stale.subprocess, "check_output", census),
             ):
                 errors, warnings = [], []
                 stale.check_go(
-                    RuleGraph([test_rule(A), test_rule(shard)]),
+                    RuleGraph(rules),
                     Path("."),
                     rows(row(), row(case='["TestGone"]')),
                     {},

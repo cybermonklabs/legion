@@ -106,15 +106,15 @@ def check_go(graph, root, rows, changes, additional, owners, problems, warnings,
     requests = []
     files = {}
     for owner in sorted(selected & graph.rules.keys()):
+        actions = sorted(shards[owner])
+        if graph.rules[owner].kind != "test_suite":
+            actions.insert(0, owner)
         try:
-            found = [
-                go_census_request(graph, root, label)
-                for label in (owner, *sorted(shards[owner]))
-            ]
+            found = [go_census_request(graph, root, label) for label in actions]
         except ValueError as error:
             problems.append(str(error))
             continue
-        if all(found):
+        if found and all(found):
             files[owner] = [file for req in found for file in req["Files"]]
             requests.extend(
                 (owner, request)

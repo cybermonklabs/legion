@@ -653,7 +653,7 @@ def route_tests(commit, definitions):
     return {entry['rule']['name'] for _, entry in rows}
 
 
-def query_labels(packages, mode, *, cwd=None, related=(), extra_tests=()):
+def query_labels(packages, mode, *, cwd=None, related=(), extra_tests=(), first_shards=None):
     changed = packages
     packages = packages | {label[2:].partition(':')[0] for label in related}
     patterns = [f'//{package}:*' for package in sorted(packages)]
@@ -666,10 +666,14 @@ def query_labels(packages, mode, *, cwd=None, related=(), extra_tests=()):
     else:
         sizes = {'required': '^small$', 'larger': '^(medium|large|enormous)$', 'medium': '^medium$'}[mode]
         rules = f'attr(size, "{sizes}", kind(".*_test rule$", $pool))'
+    if mode == 'required':
+        rules += ' union kind("^test_suite rule$", $pool)'
     query = f'let pool = {pool} in {rules} ' + r'union filter(":BUILD(\.bazel)?$", $pool)'
     query_flags = ['--lockfile_mode=error'] if mode == 'medium' else []
+    attrs = 'tags,tests' if mode == 'required' else 'tags'
     loaded, labels, skipped = set(), set(), {}
-    for row, entry in query_rows(query, cwd=cwd, attrs='tags', flags=query_flags):
+    suites, small_go = {}, set()
+    for row, entry in query_rows(query, cwd=cwd, attrs=attrs, flags=query_flags):
         rule = entry.get('rule')
         label = (rule or entry['sourceFile'])['name']
         package, _, target = label.removeprefix('//').partition(':')
@@ -684,9 +688,17 @@ def query_labels(packages, mode, *, cwd=None, related=(), extra_tests=()):
         elif entry['type'] == 'RULE' and mode == 'test rules':
             if rule['ruleClass'].endswith('_test'):
                 labels.add(label)
+        elif entry['type'] == 'RULE' and rule['ruleClass'] == 'test_suite' and mode == 'required':
+            attributes = {attr['name']: attr.get('stringListValue', []) for attr in rule.get('attribute', [])}
+            members = attributes.get('tests', [])
+            numbered = {f'{label}_shard_{index}' for index in range(1, len(members) + 1)}
+            if attributes.get('tags') == ['manual'] and len(members) >= 2 and set(members) == numbered:
+                suites[label] = numbered
         elif entry['type'] == 'RULE' and rule['ruleClass'].endswith('_test'):
             tags = {tag for attr in rule.get('attribute', []) if attr['name'] == 'tags'
                     for tag in attr.get('stringListValue', [])}
+            if mode == 'required' and 'go-case-cap' in tags and 'manual' not in tags:
+                small_go.add(label)
             if (package in changed or label in related or extra) and 'manual' not in tags:
                 blocked = tags & {'requires-userns', 'requires-docker'} if mode == 'medium' else set()
                 if blocked:
@@ -697,6 +709,13 @@ def query_labels(packages, mode, *, cwd=None, related=(), extra_tests=()):
             sys.exit(f'Unexpected Bazel target: {row!r}')
     if packages != loaded:
         sys.exit(f'Bazel did not enumerate packages: {sorted(packages - loaded)}')
+    for family, members in suites.items():
+        if members <= small_go:
+            first = f'{family}_shard_1'
+            if family in related:
+                labels.add(first)
+            if first_shards is not None:
+                first_shards[family] = first
     for label, tags in sorted(skipped.items()):
         print(f'Not run in train pod: {label} ({tags})', file=sys.stderr)
     return labels
@@ -1175,17 +1194,22 @@ def select(base, head, mode='required'):
     workspace_tests = ()
     if mode != 'medium' and workspace_changed(base, head):
         workspace_tests = ('//bazel/go:check_go_mod_tidy',) if root_module(paths) else WORKSPACE_GUARDS
+    first_shards = {}
     labels = query_labels(packages | whole | (order & new_tree.keys()), mode,
-                          related=related | guarded | reached, extra_tests=extra_tests.union(workspace_tests))
+                          related=related | guarded | reached, extra_tests=extra_tests.union(workspace_tests),
+                          first_shards=first_shards)
     for package in sorted(packages):
         print(f'Changed package: //{package}', file=sys.stderr)
     if mode == 'required':
         refuse_missing_extra_tests(extra_tests - labels)
-        check_demotions(previous - labels, new_tree.keys(), triggered.keys())
-        unlisted = related - labels - DEMOTION_EXCEPTIONS
+        renamed = {label for label, first in first_shards.items()
+                   if first in labels and f'{label}_shard_2' in previous}
+        check_demotions(previous - labels - renamed, new_tree.keys(), triggered.keys())
+        unlisted = {label for label in related - DEMOTION_EXCEPTIONS
+                    if first_shards.get(label, label) not in labels}
         if unlisted:
             sys.exit(f'Bazel lists no small nonmanual test at {", ".join(sorted(unlisted))}')
-        labels.difference_update(guarded)
+        labels.difference_update(first_shards.get(label, label) for label in guarded)
         if removed:
             labels.update(route_tests(head, new_tree))
         vet_native_modules(native, paths, status_pipe)

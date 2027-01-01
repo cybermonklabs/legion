@@ -247,11 +247,14 @@ def case_owners(graph):
     capped = {
         label for label in graph.tests() if "go-case-cap" in graph.values(label, "tags")
     }
-    return {
+    owners = {
         label: match[1]
         for label in capped
         if (match := re.fullmatch(r"(.+)_shard_[0-9]+", label)) and match[1] in capped
     }
+    for label, members in graph.go_shard_suites().items():
+        owners.update(dict.fromkeys(members, label))
+    return owners
 
 
 def env_of(graph, label):
@@ -356,7 +359,7 @@ def declarations(graph, ceilings, head, root, problems, warnings=None):
     matched, exceeded = set(), set()
     fragments = set()
     defaults = {}
-    all_tests = set(graph.tests())
+    all_tests = set(graph.tests()) | set(owners.values())
     for label, ceiling in ceilings.items():
         # The wrapper inventory checks that every ci-inner has an owner, including
         # source-only fixtures held through a filegroup rather than direct public data.

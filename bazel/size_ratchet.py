@@ -1023,6 +1023,13 @@ def check(graph, scratch, *, check_cases=None, base_rules: Path | None = None):
             label: min(caps[budget.timeout], budget.deadline or caps[budget.timeout])
             for label, budget in budgets.items()
         }
+        base_tests = None
+        if earlier is not None:
+            base_tests = set(earlier.budgets)
+            base_tests.update(
+                label for label, (first, *_) in previous_graph.go_shard_suites().items()
+                if first in earlier.budgets
+            )
         check_cases(
             graph,
             Path("."),
@@ -1031,7 +1038,7 @@ def check(graph, scratch, *, check_cases=None, base_rules: Path | None = None):
             files,
             case_problems,
             case_warnings,
-            base_tests=earlier.budgets.keys() if earlier is not None else None,
+            base_tests=base_tests,
         )
     return CheckResult(
         base if files is not None else None,

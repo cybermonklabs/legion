@@ -902,6 +902,33 @@ class Limits(unittest.TestCase):
         self.assertEqual(len(problems), 1)
         self.assertIn("//pkg:b_test: a new test above 60 s", problems[0])
 
+    def test_an_explicit_suite_keeps_the_first_go_shards_budget(self):
+        label = "//pkg:go_test"
+        first, second = f"{label}_shard_1", f"{label}_shard_2"
+        suite = json.dumps({"type": "RULE", "rule": {
+            "name": label,
+            "ruleClass": "test_suite",
+            "attribute": [
+                {"name": "tags", "stringListValue": ["manual"]},
+                {"name": "tests", "stringListValue": [first, second]},
+            ],
+        }})
+        base_tags = ("go-case-cap", "deadline:120")
+        second_rule = rule(second, "medium", "moderate", tags=base_tags)
+        base = [rule(label, "medium", "moderate", tags=base_tags), second_rule]
+        first_rule = rule(first, "medium", "moderate", tags=base_tags)
+        self.assertEqual(self.check([suite, first_rule, second_rule], base), [])
+        self.assertEqual(
+            self.check([first_rule, second_rule], base),
+            [f"{first}: a new test above 60 s (medium, moderate, 310 s): make it "
+             f'size = "small" with timeout "short", or move a test\'s limit in {ROWS_FILE}'],
+        )
+        raised = rule(first, "medium", "moderate", tags=("go-case-cap", "deadline:121"))
+        self.assertEqual(
+            self.check([suite, raised, second_rule], base),
+            [f"{label}: its limit rose from 120 s to 121 s (deadline: tag)"],
+        )
+
     def test_an_added_row_is_refused(self):
         rows = LISTED + "//pkg:go_test\tTestOther\t75\tslow\n"
         problems = self.check([rule("//pkg:go_test", "small")], [rule("//pkg:go_test", "small")],
