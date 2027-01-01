@@ -89,7 +89,6 @@ func TestSessionBroadcastRefusals(t *testing.T) {
 	}
 }
 
-// fixtureSessions are count lower-case UUIDs, in order.
 func fixtureSessions(count int) []string {
 	ids := make([]string, count)
 	for i := range ids {
@@ -98,7 +97,6 @@ func fixtureSessions(count int) []string {
 	return ids
 }
 
-// sentTargets are the target sessions of the listener's sends, in order.
 func sentTargets(t *testing.T, r *envoyopstest.Rig) []string {
 	t.Helper()
 	var targets []string

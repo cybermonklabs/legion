@@ -122,12 +122,11 @@ type serviceSeams struct {
 	afterSettleReconcile        func(room string)
 	afterSettleItemsCounted     func()
 	afterSettleVersionRead      func(room string)
-	afterBlockIndexWrite        func(artifactID string) error
 	afterExcerptRead            func(artifactID string)
 	afterExcerptLock            func(artifactID string)
 	beforeIndexCheck            func(owner string)
 	afterLiveChange             func()
-	afterAskedRead              func(artifactID string)
+	afterDocumentRead           func(artifactID string)
 	beforeSettleCommit          func(room string)
 	afterSettleStamp            func(room string)
 	afterSettleCommitFailed     func(room string)
@@ -162,6 +161,7 @@ type serviceSeams struct {
 	afterRetireReserved         func(room string)
 	afterRetireLeft             func(room string)
 	awaitingRetirement          func(room string)
+	awaitingLoads               func(room string)
 	bootstrapping               func(room string, state []byte)
 	inServiceTransaction        func(txn *crdt.Transaction)
 	pageCheckJudged             func(crdt.InsertedItem)
@@ -241,7 +241,9 @@ func (h *serviceSeams) runAfterLiveChange() {
 	}
 }
 
-func (h *serviceSeams) runAfterAskedRead(artifactID string) { runHook(h.afterAskedRead, artifactID) }
+func (h *serviceSeams) runAfterDocumentRead(artifactID string) {
+	runHook(h.afterDocumentRead, artifactID)
+}
 
 func (h *serviceSeams) runBeforeSettleCommit(room string) { runHook(h.beforeSettleCommit, room) }
 
@@ -313,6 +315,8 @@ func (h *serviceSeams) runAfterRetireLeft(room string) { runHook(h.afterRetireLe
 
 func (h *serviceSeams) runAwaitingRetirement(room string) { runHook(h.awaitingRetirement, room) }
 
+func (h *serviceSeams) runAwaitingLoads(room string) { runHook(h.awaitingLoads, room) }
+
 func (h *serviceSeams) runInServiceTransaction(txn *crdt.Transaction) {
 	runHook(h.inServiceTransaction, txn)
 }
@@ -379,13 +383,6 @@ func (h *serviceSeams) runAfterSettleVersionRead(room string, repaired bool) {
 	if repaired {
 		runHook(h.afterSettleVersionRead, room)
 	}
-}
-
-func (h *serviceSeams) runAfterBlockIndexWrite(artifactID string, err error) error {
-	if err != nil || h.afterBlockIndexWrite == nil {
-		return err
-	}
-	return h.afterBlockIndexWrite(artifactID)
 }
 
 func (h *serviceSeams) runAfterSettleCommitFailed(room string, err error) {

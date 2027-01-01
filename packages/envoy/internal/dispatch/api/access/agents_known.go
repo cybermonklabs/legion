@@ -16,7 +16,7 @@ type knownSessions struct {
 	Sessions []KnownSession `json:"sessions"`
 }
 
-func (s *Server) seenKnownSessionsOf(ctx context.Context, asked []string) ([]KnownSession, error) {
+func (s *Server) seenKnownSessionsOf(ctx context.Context, w http.ResponseWriter, asked []string) ([]KnownSession, error) {
 	known, err := s.KnownSessionsOf(ctx, asked)
 	if err != nil || len(known) == 0 {
 		return known, err
@@ -25,7 +25,7 @@ func (s *Server) seenKnownSessionsOf(ctx context.Context, asked []string) ([]Kno
 	for index, session := range known {
 		ids[index] = session.SessionID
 	}
-	visibility, err := s.AgentRosterVisibility(ctx, ids, false)
+	visibility, err := s.AgentRosterVisibility(ctx, w, ids, false)
 	if err != nil {
 		return nil, err
 	}
@@ -33,7 +33,7 @@ func (s *Server) seenKnownSessionsOf(ctx context.Context, asked []string) ([]Kno
 }
 
 func (s *Server) listKnownSessions(w http.ResponseWriter, r *http.Request) {
-	sessions, err := s.seenKnownSessionsOf(r.Context(), r.URL.Query()["id"])
+	sessions, err := s.seenKnownSessionsOf(r.Context(), w, r.URL.Query()["id"])
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -48,7 +48,7 @@ type knownSessionsV2Query struct {
 
 func (s *Server) listKnownSessionsV2(w http.ResponseWriter, r *http.Request) {
 	query := core.V2Query[knownSessionsV2Query](r)
-	sessions, err := s.seenKnownSessionsOf(r.Context(), query.ID)
+	sessions, err := s.seenKnownSessionsOf(r.Context(), w, query.ID)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

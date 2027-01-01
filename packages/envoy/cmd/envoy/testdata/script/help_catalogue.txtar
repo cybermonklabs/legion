@@ -1,56 +1,39 @@
-# help --json lists mcp serve, slack-poster serve and slack message send, and help --json and the
-# help of each leaf print the same bytes with no credential, with each of two credentials and
-# offline. None of these calls reaches the listener or Slack, or runs agent-secrets.
+# c-contract-output part (2) for envoy: help and help --json print the same bytes, so the same
+# commands, under no credential, under two credentials (ENVOY_TOKEN one and two) and offline
+# (ENVOY_URL names an address where nothing listens, and with no ENVOY_URL at all). No run makes a
+# request. The schema, contract_digest and build checks are TestCatalogueSchemaDigestAndBuild.
+env ENVOY_TEST_ANCESTRY=timer
 fake-start listener ENVOY_URL
-fake-start slack SLACK_POST_API_URL loopback
-env SLACK_POST_SECRET_NAME=ACME_SLACK_BOT_TOKEN
 
-exec $CLI_BINARY help --json
-! stderr .
-stdout '"path":\["mcp","serve"\],"kind":"protocol"'
-stdout '"path":\["slack-poster","serve"\],"kind":"protocol"'
-stdout '"path":\["slack","message","send"\],"kind":"composite"'
-cp stdout catalogue.json
-exec $CLI_BINARY help mcp serve
-cp stdout mcp.txt
-exec $CLI_BINARY help slack-poster serve
-cp stdout poster.txt
-exec $CLI_BINARY help slack message send
-cp stdout send.txt
+envoy-exit 0 help
+cp stdout help.txt
+envoy-exit 0 help --json
+cp stdout help.json
+stdout '^\{"schema":"legion-cli-catalogue/v1","program":"envoy","commands":\[\{'
 
-env ENVOY_TOKEN=credential-a
-exec $CLI_BINARY help --json
-cmp stdout catalogue.json
-exec $CLI_BINARY help mcp serve
-cmp stdout mcp.txt
-exec $CLI_BINARY help slack-poster serve
-cmp stdout poster.txt
-exec $CLI_BINARY help slack message send
-cmp stdout send.txt
+env ENVOY_TOKEN=token-one
+envoy-exit 0 help
+cmp stdout help.txt
+envoy-exit 0 help --json
+cmp stdout help.json
 
-env ENVOY_TOKEN=credential-b
-exec $CLI_BINARY help --json
-cmp stdout catalogue.json
-exec $CLI_BINARY help mcp serve
-cmp stdout mcp.txt
-exec $CLI_BINARY help slack-poster serve
-cmp stdout poster.txt
-exec $CLI_BINARY help slack message send
-cmp stdout send.txt
+env ENVOY_TOKEN=token-two
+envoy-exit 0 help
+cmp stdout help.txt
+envoy-exit 0 help --json
+cmp stdout help.json
 
 fake-idle listener
-fake-idle slack
-! exists $FAKE_ARGS
 
 env ENVOY_TOKEN=
-env ENVOY_URL=http://127.0.0.1:9
-env SLACK_POST_API_URL=http://127.0.0.1:9
-exec $CLI_BINARY help --json
-cmp stdout catalogue.json
-exec $CLI_BINARY help mcp serve
-cmp stdout mcp.txt
-exec $CLI_BINARY help slack-poster serve
-cmp stdout poster.txt
-exec $CLI_BINARY help slack message send
-cmp stdout send.txt
-! exists $FAKE_ARGS
+env ENVOY_URL=http://127.0.0.1:1
+envoy-exit 0 help
+cmp stdout help.txt
+envoy-exit 0 help --json
+cmp stdout help.json
+
+env ENVOY_URL=
+envoy-exit 0 help
+cmp stdout help.txt
+envoy-exit 0 help --json
+cmp stdout help.json

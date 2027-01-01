@@ -9,7 +9,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
@@ -26,21 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
-
-func presentPageParams(parameters searchkit.SearchParametersForTest, meaning bool) searchkit.SearchBM25ParamsForTest {
-	window := searchkit.SearchSinceForTest
-	if (*searchkit.SearchParametersUntilForTest(&parameters)) != nil {
-		window = searchkit.SearchUntilForTest
-	}
-	base, seen := 9, searchkit.SearchSeenParamForTest
-	if meaning {
-		base, seen = 12, searchkit.SearchMeaningSeenParamForTest
-	}
-	if window == searchkit.SearchUntilForTest {
-		seen++
-	}
-	return searchkit.SearchBM25ParamsForForTest(base, seen, window)
-}
 
 func presentPageStatement(parameters searchkit.SearchParametersForTest, meaning bool) string {
 	statements := searchkit.SearchParametersStatementsForTest(parameters)
@@ -76,157 +60,6 @@ func presentPageArguments(ctx context.Context, parameters searchkit.SearchParame
 	return searchkit.SearchQueryArgumentsForTest(ctx, parameters)
 }
 
-func inStatementCount(t testing.TB, page string, parameters searchkit.SearchParametersForTest, meaning bool) string {
-	t.Helper()
-	p := presentPageParams(parameters, meaning)
-	bound := "counted as (select " + searchkit.SearchParamForTest(searchkit.SearchBM25ParamsCountForTest(&p)) + "::bigint as matched)"
-	if (*searchkit.SearchParametersMissingIndexesForTest(&parameters)).Has(searchkit.SearchBM25CountIndexForTest) {
-		if strings.Contains(page, bound) {
-			t.Fatalf("the page statement read around the count's missing index binds a count it cannot have:\n%s", page)
-		}
-		return page
-	}
-	if strings.Count(page, bound) != 1 {
-		t.Fatalf("the page statement binds no one count (%s):\n%s", bound, page)
-	}
-	counted := "counted as (select (" + searchkit.SearchBM25CountSQLForTest(searchkit.SearchParametersProjectScopeForTest(parameters), searchkit.SearchKindsCandidateKindsForTest((*searchkit.SearchParametersKindsForTest(&parameters))), p) + ") as matched, " +
-		searchkit.SearchParamForTest(searchkit.SearchBM25ParamsCountForTest(&p)) + "::bigint as bound)"
-	return strings.Replace(page, bound, counted, 1)
-}
-
-func presentCountedRead(t testing.TB, ctx context.Context, database *store.Store, parameters searchkit.SearchParametersForTest) searchkit.SearchBM25ReadForTest {
-	t.Helper()
-	apitest.DrainSearchItems(t, ctx, database)
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the bm25 read's transaction: %v", err)
-	}
-	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	read, err := testserver.ReadBM25ForTest(ctx, tx, parameters, searchkit.SearchStatementBound)
-	if err != nil {
-		t.Fatalf("run the bm25 read for %q: %v", (*searchkit.SearchParametersTextForTest(&parameters)), err)
-	}
-	if read, err = searchkit.CountBM25ForTest(ctx, tx, parameters, read); err != nil {
-		t.Fatalf("run the capped count for %q: %v", (*searchkit.SearchParametersTextForTest(&parameters)), err)
-	}
-	return read
-}
-
-const countCrowd = searchkit.SearchTotalCapForTest + 5
-
-func newCountWorld(t *testing.T) *store.Store {
-	t.Helper()
-	database := newLabelWorld(t)
-	ctx := context.Background()
-	var written pgconn.CommandTag
-	err := storetest.WithoutStatementTimeout(ctx, database.Pool, func(tx pgx.Tx) error {
-		var err error
-		written, err = tx.Exec(ctx, `
-			insert into issues (key, project_key, number, title, status, created_by, rank, created_at, updated_at)
-			select 'OTHER-' || n, 'OTHER', n, 'Orrery bulk ' || n, 'todo', jsonb_build_object('kind', 'user', 'id', 'alice'),
-			       lpad(n::text, 20, '0'), now(), now()
-			  from generate_series(1001, 1000 + $1::int) n`, countCrowd)
-		return err
-	})
-	if err != nil {
-		t.Fatalf("write OTHER's crowd: %v", err)
-	}
-	if written.RowsAffected() != countCrowd {
-		t.Fatalf("wrote %d of OTHER's crowd, want %d", written.RowsAffected(), countCrowd)
-	}
-	apitest.DrainThenAnalyze(t, ctx, database, "analyze search_items")
-	return database
-}
-
-// A search of the present runs its capped count as a statement of its own (countBM25) and binds
-// its answer to the page statement, which answers the same rows, total, reach and cap as the page
-// statement with the count inside it (inStatementCount): for a search of one project, of a capped
-// one, of several projects, capped or not, of every project, capped, of conditions alone and
-// narrowed by an author and a date window with its end, keyword and meaning, and in the count's
-// form over the fused hits while its GIN index is missing, where no count statement runs. The
-// control binds a count one more than the count statement's and must see the page statement's
-// answer change.
-// If this test fails because it is brittle, delete it.
-func TestTheCountStatementAnswersTheTotalsTheInStatementCountDid(t *testing.T) {
-	t.Parallel()
-	database := newCountWorld(t)
-	ctx := context.Background()
-	since, until := time.Now().Add(-24*time.Hour), time.Now().Add(24*time.Hour)
-	narrowed := func(p *searchkit.SearchParametersForTest) {
-		(*searchkit.SearchParametersAuthorForTest(p)), (*searchkit.SearchParametersSinceForTest(p)), (*searchkit.SearchParametersUntilForTest(p)) = "alice", &since, &until
-	}
-	rows := []struct {
-		name     string
-		text     string
-		project  string
-		projects []string
-		narrow   func(*searchkit.SearchParametersForTest)
-		meaning  bool
-		capped   bool
-	}{
-		{"one project", "orrery", "SCOPE", nil, nil, false, false},
-		{"another project, capped", "orrery", "OTHER", nil, nil, false, true},
-		{"several projects", "orrery", "", []string{"SCOPE", "THIRD"}, nil, false, false},
-		{"several projects, capped", "orrery", "", []string{"OTHER", "THIRD"}, nil, false, true},
-		{"every project, capped", "orrery", "", nil, nil, false, true},
-		{"conditions alone, one project", "-ferryboat", "SCOPE", nil, nil, false, false},
-		{"narrowed by author and a window with its end, one project", "orrery", "SCOPE", nil, narrowed, false, false},
-		{"narrowed by author and a window with its end, several projects", "orrery", "", []string{"OTHER", "THIRD"}, narrowed, false, true},
-		{"meaning, one project", "orrery", "SCOPE", nil, nil, true, false},
-		{"meaning, several projects", "orrery", "", []string{"SCOPE", "THIRD"}, nil, true, false},
-		{"meaning, every project, capped", "orrery", "", nil, nil, true, true},
-		{"meaning, narrowed, one project", "orrery", "SCOPE", nil, narrowed, true, false},
-	}
-	for _, form := range countForms(t) {
-		for _, row := range rows {
-			t.Run(form.name+", "+row.name, func(t *testing.T) {
-				parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: row.text, Project: row.project, Projects: row.projects, Limit: searchkit.SearchDefaultLimitForTest,
-					Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer, MissingIndexes: form.missing})
-				if row.narrow != nil {
-					row.narrow(&parameters)
-				}
-				read := presentCountedRead(t, ctx, database, parameters)
-				if counts := form.missing == 0; counts != ((*searchkit.SearchBM25ReadMatchedForTest(&read)) != nil) {
-					t.Fatalf("countBM25 counted in a statement of its own: %t, want %t", (*searchkit.SearchBM25ReadMatchedForTest(&read)) != nil, counts)
-				}
-				page := presentPageStatement(parameters, row.meaning)
-				arguments := searchkit.SearchBM25StatementArgumentsForTest(presentPageArguments(ctx, parameters, row.meaning), read, true)
-				got := apitest.ReadStatementAnswer(t, ctx, database, page, arguments, nil)
-				want := apitest.ReadStatementAnswer(t, ctx, database, inStatementCount(t, page, parameters, row.meaning), arguments, nil)
-				if want.Total == 0 {
-					t.Fatalf("the page statement with its count inside counts nothing for %q: the fixture tests no row", row.text)
-				}
-				if row.capped && form.missing == 0 && want.Total < searchkit.SearchTotalCapForTest {
-					t.Fatalf("the page statement with its count inside answers total %d, want the cap of %d: the fixture reaches no cap",
-						want.Total, searchkit.SearchTotalCapForTest)
-				}
-				if !slices.Equal(got.Rows, want.Rows) {
-					t.Errorf("with the count statement's answer the page answers total %d, reach %d, %v; with its count inside total %d, reach %d, %v",
-						got.Total, got.Reachable, got.Rows, want.Total, want.Reachable, want.Rows)
-				}
-			})
-		}
-	}
-	t.Run("control: a count one more than the count statement's", func(t *testing.T) {
-		parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: "orrery", Project: "SCOPE", Limit: searchkit.SearchDefaultLimitForTest,
-			Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer})
-		read := presentCountedRead(t, ctx, database, parameters)
-		if (*searchkit.SearchBM25ReadMatchedForTest(&read)) == nil {
-			t.Fatal("countBM25 ran no count statement, which the control needs")
-		}
-		wrong := *(*searchkit.SearchBM25ReadMatchedForTest(&read)) + 1
-		(*searchkit.SearchBM25ReadMatchedForTest(&read)) = &wrong
-		page := presentPageStatement(parameters, false)
-		got := apitest.ReadStatementAnswer(t, ctx, database, page, searchkit.SearchBM25StatementArgumentsForTest(presentPageArguments(ctx, parameters, false), read, true), nil)
-		want := apitest.ReadStatementAnswer(t, ctx, database, inStatementCount(t, page, parameters, false),
-			searchkit.SearchBM25StatementArgumentsForTest(presentPageArguments(ctx, parameters, false), read, true), nil)
-		if slices.Equal(got.Rows, want.Rows) || got.Total != want.Total+1 {
-			t.Errorf("with a count one more the page answers total %d, with its count inside %d: want one more, and the comparison to see it",
-				got.Total, want.Total)
-		}
-	})
-}
-
 type pageStatementWrite struct {
 	mu    sync.Mutex
 	page  string
@@ -245,20 +78,26 @@ func (h *pageStatementWrite) armed() bool {
 	return h.write != nil
 }
 
+type pageStatementWriteKey struct{}
+
 func (h *pageStatementWrite) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	h.mu.Lock()
-	var write func()
-	if h.write != nil && data.SQL == h.page {
-		write, h.write = h.write, nil
+	defer h.mu.Unlock()
+	return context.WithValue(ctx, pageStatementWriteKey{}, h.write != nil && data.SQL == h.page)
+}
+
+func (h *pageStatementWrite) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryEndData) {
+	if page, _ := ctx.Value(pageStatementWriteKey{}).(bool); !page {
+		return
 	}
+	h.mu.Lock()
+	write := h.write
+	h.write = nil
 	h.mu.Unlock()
 	if write != nil {
 		write()
 	}
-	return ctx
 }
-
-func (h *pageStatementWrite) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
 func searchResultIDs(response displaymodel.SearchResponse) []string {
 	ids := make([]string, len(response.Results))
@@ -268,16 +107,16 @@ func searchResultIDs(response displaymodel.SearchResponse) []string {
 	return ids
 }
 
-// A search of the present reads its capped count and its page statement in one snapshot: its
+// A search of the present reads its page statement and its capped count in one snapshot: its
 // transaction is REPEATABLE READ (beginSearchScan), so a write committed in another connection
-// between the count statement and the page statement changes neither the total nor the page, which
-// both answer the snapshot's search, the one answered before the write. The write hides one of
-// SCOPE's comments, a hit of the search, as the page statement starts (pageStatementWrite). The
-// same steps the runner takes (readBM25, countBM25, the page statement) run once more in a
-// transaction of the test's own under REPEATABLE READ, which must agree, and under READ COMMITTED,
-// the control, where the page statement sees the write and the count did not: the total counts the
-// hidden comment and the page and its reach do not hold it. Each run hides another comment, and a
-// search after it no longer finds that comment, so each write committed.
+// after the page statement and before the count changes neither the page nor the total, which both
+// answer the snapshot's search, the one answered before the write. The write hides one of SCOPE's
+// comments, a hit of the search, as the page statement ends (pageStatementWrite). The steps
+// readBM25, the page statement and countBM25, in this order, run once more in a transaction of the
+// test's own under REPEATABLE READ, which must agree, and under READ COMMITTED, the control, where
+// the count sees the write and the page did not: the page and its reach hold the hidden comment and
+// the total does not count it. Each run hides another comment, and a search after it no longer finds
+// that comment, so each write committed.
 func TestAWriteBetweenTheCountAndThePageChangesNeither(t *testing.T) {
 	t.Parallel()
 	hook := &pageStatementWrite{}
@@ -294,14 +133,14 @@ func TestAWriteBetweenTheCountAndThePageChangesNeither(t *testing.T) {
 	runner := testserver.DirectServer(deps)
 	parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: "orrery", Project: "SCOPE", Limit: searchkit.SearchDefaultLimitForTest,
 		Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer})
-	page := presentPageStatement(parameters, false)
+	page := searchkit.SearchStatementsKeywordForTest(searchkit.SearchParametersStatementsForTest(parameters))
 	search := func(t *testing.T) displaymodel.SearchResponse {
 		t.Helper()
 		response, err := api.ServerRunKeywordSearchForTest(runner, core.WithHeldViewerForTest(ctx, apitest.EveryProjectViewer), parameters, searchkit.SearchStatementBoundForTest)
 		if err != nil {
 			t.Fatalf("run the search: %v", err)
 		}
-		return response
+		return response.SearchResponse
 	}
 	steps := func(level pgx.TxIsoLevel) func(*testing.T) displaymodel.SearchResponse {
 		return func(t *testing.T) displaymodel.SearchResponse {
@@ -318,10 +157,9 @@ func TestAWriteBetweenTheCountAndThePageChangesNeither(t *testing.T) {
 			if err != nil {
 				t.Fatalf("run the bm25 read: %v", err)
 			}
-			if read, err = searchkit.CountBM25ForTest(ctx, tx, parameters, read); err != nil {
-				t.Fatalf("run the capped count: %v", err)
-			}
-			rows, err := tx.Query(ctx, page, searchkit.SearchBM25StatementArgumentsForTest(searchkit.SearchQueryArgumentsForTest(ctx, parameters), read, true)...)
+			uncounted := read
+			*searchkit.SearchBM25ReadMatchedForTest(&uncounted) = new(int64)
+			rows, err := tx.Query(ctx, page, searchkit.SearchBM25StatementArgumentsForTest(searchkit.SearchQueryArgumentsForTest(ctx, parameters), uncounted, true)...)
 			if err != nil {
 				t.Fatalf("run the page statement: %v", err)
 			}
@@ -329,6 +167,10 @@ func TestAWriteBetweenTheCountAndThePageChangesNeither(t *testing.T) {
 			if err != nil {
 				t.Fatalf("read the page statement: %v", err)
 			}
+			if read, err = searchkit.CountBM25ForTest(ctx, tx, parameters, read); err != nil {
+				t.Fatalf("run the capped count: %v", err)
+			}
+			response.Total += int(**searchkit.SearchBM25ReadMatchedForTest(&read))
 			return response
 		}
 	}
@@ -354,7 +196,7 @@ func TestAWriteBetweenTheCountAndThePageChangesNeither(t *testing.T) {
 			})
 			got := run.search(t)
 			if hook.armed() {
-				t.Fatal("the page statement never started, so the write never ran")
+				t.Fatal("the page statement never ended, so the write never ran")
 			}
 			if written != nil {
 				t.Fatalf("hide %s: %v", hidden, written)
@@ -365,12 +207,12 @@ func TestAWriteBetweenTheCountAndThePageChangesNeither(t *testing.T) {
 			same := got.Total == snapshot.Total && got.Reachable == snapshot.Reachable &&
 				slices.Equal(searchResultIDs(got), searchResultIDs(snapshot))
 			if run.agrees && !same {
-				t.Errorf("with %s hidden between the count and the page the search answers total %d, reach %d, %v; want the snapshot's total %d, reach %d, %v",
+				t.Errorf("with %s hidden as the page statement ends the search answers total %d, reach %d, %v; want the snapshot's total %d, reach %d, %v",
 					hidden, got.Total, got.Reachable, searchResultIDs(got), snapshot.Total, snapshot.Reachable, searchResultIDs(snapshot))
 			}
-			if !run.agrees && (got.Total != snapshot.Total || got.Reachable != snapshot.Reachable-1 || slices.Contains(searchResultIDs(got), hidden)) {
-				t.Errorf("under READ COMMITTED the search answers total %d, reach %d, %v; want the count's total %d beside a page and reach of %d without %s",
-					got.Total, got.Reachable, searchResultIDs(got), snapshot.Total, snapshot.Reachable-1, hidden)
+			if !run.agrees && (got.Total != snapshot.Total-1 || got.Reachable != snapshot.Reachable || !slices.Contains(searchResultIDs(got), hidden)) {
+				t.Errorf("under READ COMMITTED the search answers total %d, reach %d, %v; want the count's total %d beside a page and reach of %d with %s",
+					got.Total, got.Reachable, searchResultIDs(got), snapshot.Total-1, snapshot.Reachable, hidden)
 			}
 		})
 	}
@@ -445,3 +287,47 @@ func TestASearchOfThePresentReadsOneReadOnlySnapshot(t *testing.T) {
 		})
 	}
 }
+
+func presentCountedRead(t testing.TB, ctx context.Context, database *store.Store, parameters searchkit.SearchParametersForTest) searchkit.SearchBM25ReadForTest {
+	t.Helper()
+	apitest.DrainSearchItems(t, ctx, database)
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the bm25 read's transaction: %v", err)
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	read, err := testserver.ReadBM25ForTest(ctx, tx, parameters, searchkit.SearchStatementBound)
+	if err != nil {
+		t.Fatalf("run the bm25 read for %q: %v", (*searchkit.SearchParametersTextForTest(&parameters)), err)
+	}
+	if read, err = searchkit.CountBM25ForTest(ctx, tx, parameters, read); err != nil {
+		t.Fatalf("run the capped count for %q: %v", (*searchkit.SearchParametersTextForTest(&parameters)), err)
+	}
+	return read
+}
+
+func newCountWorld(t *testing.T) *store.Store {
+	t.Helper()
+	database := newLabelWorld(t)
+	ctx := context.Background()
+	var written pgconn.CommandTag
+	err := storetest.WithoutStatementTimeout(ctx, database.Pool, func(tx pgx.Tx) error {
+		var err error
+		written, err = tx.Exec(ctx, `
+			insert into issues (key, project_key, number, title, status, created_by, rank, created_at, updated_at)
+			select 'OTHER-' || n, 'OTHER', n, 'Orrery bulk ' || n, 'todo', jsonb_build_object('kind', 'user', 'id', 'alice'),
+			       lpad(n::text, 20, '0'), now(), now()
+			  from generate_series(1001, 1000 + $1::int) n`, countCrowd)
+		return err
+	})
+	if err != nil {
+		t.Fatalf("write OTHER's crowd: %v", err)
+	}
+	if written.RowsAffected() != countCrowd {
+		t.Fatalf("wrote %d of OTHER's crowd, want %d", written.RowsAffected(), countCrowd)
+	}
+	apitest.DrainThenAnalyze(t, ctx, database, "analyze search_items")
+	return database
+}
+
+const countCrowd = searchkit.SearchTotalCapForTest + 5

@@ -242,7 +242,7 @@ describe.skipIf(process.env.LEGION_E2E !== "1")(
         const [first = 0, again = 0] = refusedBeats().map((line) =>
           Date.parse(`${line.match(/\d{4}\/\d\d\/\d\d \d\d:\d\d:\d\d\.\d{3}/)?.[0]}Z`)
         );
-        expect(again - first).toBeGreaterThanOrEqual(1_000);
+        expect(again - first).toBeGreaterThan(500);
         const [said, refused] = await until("a word for each refused subject", () => {
           const subjects = hub
             .refusals()

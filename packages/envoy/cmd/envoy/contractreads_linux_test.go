@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"debug/elf"
 	"encoding/json"
@@ -50,7 +51,6 @@ func TestContractReads(t *testing.T) {
 	testscript.RunT(scriptT{t}, p)
 }
 
-// scriptT gives each script's *testing.T to its commands: the fake servers of a call need it.
 type scriptT struct{ *testing.T }
 
 func (s scriptT) Run(name string, f func(testscript.T)) {
@@ -61,8 +61,6 @@ func (scriptT) Verbose() bool { return testing.Verbose() }
 
 type readsKey struct{}
 
-// traceModes gives the go build flags of each build mode. cmdtest looks a prebuilt binary up by
-// these flags in Bazel, where pure = "on" and pure = "off" make the two modes.
 var traceModes = map[string][]string{
 	"static":  {"-tags", "testhooks,netgo,osusergo"},
 	"dynamic": {"-tags", "testhooks", "-ldflags=-linkmode=external"},
@@ -71,7 +69,6 @@ var traceModes = map[string][]string{
 const (
 	parseMarker = "/dev/null/clikit-parsed"
 	capNetAdmin = 12
-	// unknownFlag is the unknown flag of each refused call.
 	unknownFlag = "--no-such-flag-of-contract-reads"
 )
 
@@ -91,7 +88,6 @@ type readsState struct {
 
 func state(ts *testscript.TestScript) *readsState { return ts.Value(readsKey{}).(*readsState) }
 
-// report ends a command: a problem fails it, and with ! no problem fails it.
 func report(ts *testscript.TestScript, neg bool, problems []string) {
 	for _, problem := range problems {
 		fmt.Fprintln(ts.Stderr(), problem)
@@ -120,8 +116,6 @@ func (s *readsState) emptymain(mode string) string {
 	return cmdtest.BuildCommand(s.t, modeCommand(cmdtest.Command{Name: "emptymain", Target: "./testdata/emptymain"}, mode))
 }
 
-// modeCommand gives c the flags of mode. Outside Bazel, a dynamic build also sets CGO_ENABLED=1, so
-// that a go without a C compiler fails the build instead of making a static binary.
 func modeCommand(c cmdtest.Command, mode string) cmdtest.Command {
 	c.Flags = slices.Clone(traceModes[mode])
 	if _, declared := os.LookupEnv("ENVOY_TEST_BINARIES"); !declared && mode == "dynamic" {
@@ -130,8 +124,6 @@ func modeCommand(c cmdtest.Command, mode string) cmdtest.Command {
 	return c
 }
 
-// readsTracer finds strace (LEGION_PREPUSH_STRACE, else PATH) and checks that a network namespace
-// with no route runs here. Either one missing is UNKNOWN.
 func readsTracer(ts *testscript.TestScript, neg bool, args []string) {
 	if neg || len(args) != 0 {
 		ts.Fatalf("usage: tracer")
@@ -158,8 +150,6 @@ func readsTracer(ts *testscript.TestScript, neg bool, args []string) {
 	fmt.Fprintf(ts.Stdout(), "tracer: %s; %s", strace, out)
 }
 
-// namespaceAttr starts a process in a new user and network namespace. It maps the test's own user
-// and group, and passes CAP_NET_ADMIN so that netnsrun can bring the loopback interface up.
 func namespaceAttr() *syscall.SysProcAttr {
 	return &syscall.SysProcAttr{
 		Cloneflags:                 syscall.CLONE_NEWUSER | syscall.CLONE_NEWNET,
@@ -185,8 +175,6 @@ func interpreter(path string) (string, error) {
 	return "", nil
 }
 
-// interpreterProblems compares the ELF interpreters of envoy in mode and of the baseline built in
-// baselineMode. A static build has none; a dynamic build has one.
 func (s *readsState) interpreterProblems(mode, baselineMode string) (string, []string) {
 	envoy, err := interpreter(s.envoy(mode))
 	if err != nil {
@@ -206,7 +194,6 @@ func (s *readsState) interpreterProblems(mode, baselineMode string) (string, []s
 	return envoy, problems
 }
 
-// readsInterp: interp MODE [BASELINE_MODE].
 func readsInterp(ts *testscript.TestScript, neg bool, args []string) {
 	if len(args) < 1 || len(args) > 2 {
 		ts.Fatalf("usage: interp MODE [BASELINE_MODE]")
@@ -226,20 +213,20 @@ type traced struct{ call, subject string }
 func (c traced) String() string { return c.call + " " + c.subject }
 
 type traceRun struct {
-	exit           int
-	stdout, stderr string
-	before, after  []traced
-	marked         bool
-	reached        []string
-	dirs           map[string]string
-	unknown        error
+	exit                    int
+	stdout, stderr          string
+	before, after           []traced
+	marked                  bool
+	execs                   int
+	reached                 []string
+	filesBefore, filesAfter []string
+	unknown                 error
 }
 
-// callEnv holds the directories of one call: HOME, each XDG_* directory, TMPDIR and the working
-// directory, each new and empty except the example's ./envoy.json.
 type callEnv struct {
-	dirs map[string]string
-	work string
+	dirs  map[string]string
+	work  string
+	noRig bool
 }
 
 var watched = []string{"HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_RUNTIME_DIR"}
@@ -267,7 +254,35 @@ func mapValues(m map[string]string) []string {
 	return values
 }
 
-// expand replaces {HOME}, {XDG_CONFIG_HOME} and the other placeholders with the call's directories.
+func (c callEnv) vars(rig map[string]string) []string {
+	vars := []string{"PATH=/usr/bin:/bin", "ENVOY_TEST_ANCESTRY=omp", "ENVOY_TEST_SOCKET_TIMEOUT=2s", "GLIBC_TUNABLES=glibc.malloc.arena_max=8"}
+	for name, value := range rig {
+		if name != "HOME" && !c.noRig {
+			vars = append(vars, name+"="+value)
+		}
+	}
+	for name, dir := range c.dirs {
+		vars = append(vars, name+"="+dir)
+	}
+	return vars
+}
+
+func (c callEnv) files() []string {
+	var paths []string
+	for _, name := range watched {
+		_ = filepath.WalkDir(c.dirs[name], func(path string, _ os.DirEntry, err error) error {
+			switch {
+			case err != nil:
+				paths = append(paths, path+": "+err.Error())
+			case path != c.dirs[name]:
+				paths = append(paths, path)
+			}
+			return nil
+		})
+	}
+	return paths
+}
+
 func (c callEnv) expand(args []string) []string {
 	out := make([]string, len(args))
 	for i, arg := range args {
@@ -279,23 +294,11 @@ func (c callEnv) expand(args []string) []string {
 	return out
 }
 
-// trace runs bin with args in the namespace, under strace, against the example rig.
 func (s *readsState) trace(bin string, env callEnv, args []string) traceRun {
 	t := s.t
-	rig := exampleRig(t)
-	slack := slackExampleFixture(t, rig)
-	if err := os.WriteFile(filepath.Join(env.work, "envoy.json"), []byte(`{"envoy":{"url":"`+rig.Env["ENVOY_URL"]+`"}}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	vars := []string{"PATH=/usr/bin:/bin", "ENVOY_TEST_ANCESTRY=omp", "ENVOY_TEST_SOCKET_TIMEOUT=2s"}
-	for name, value := range rig.Env {
-		if name != "HOME" {
-			vars = append(vars, name+"="+value)
-		}
-	}
-	for name, dir := range env.dirs {
-		vars = append(vars, name+"="+dir)
-	}
+	prepared := newExampleCall(t, env.work, !env.noRig)
+	rig := prepared.rig
+	vars := env.vars(rig.Env)
 	runner := []string{}
 	sockets, err := os.MkdirTemp("", "reads-")
 	if err != nil {
@@ -315,10 +318,10 @@ func (s *readsState) trace(bin string, env callEnv, args []string) traceRun {
 	defer cancel()
 	cmd := exec.CommandContext(ctx, s.netnsrun, append(runner, args...)...)
 	cmd.SysProcAttr = namespaceAttr()
-	cmd.Env, cmd.Dir, cmd.Stdin = vars, env.work, strings.NewReader(slack.stdin(args))
+	cmd.Env, cmd.Dir, cmd.Stdin = vars, env.work, strings.NewReader(prepared.stdin)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	run := traceRun{dirs: env.dirs}
+	var run traceRun
 	err = cmd.Run()
 	run.stdout, run.stderr = stdout.String(), stderr.String()
 	var exited *exec.ExitError
@@ -338,8 +341,16 @@ func (s *readsState) trace(bin string, env callEnv, args []string) traceRun {
 		run.unknown = fmt.Errorf("UNKNOWN: strace wrote no trace (%v): %s", err, run.stderr)
 		return run
 	}
-	execs := 0
-	for line := range strings.Lines(string(data)) {
+	parseTrace(&run, string(data), bin)
+	if run.execs == 0 {
+		run.unknown = fmt.Errorf("UNKNOWN: the trace holds no execve of %s", bin)
+	}
+	run.reached = prepared.reached()
+	return run
+}
+
+func parseTrace(run *traceRun, data, bin string) {
+	for line := range strings.Lines(data) {
 		match := traceLine.FindStringSubmatch(strings.TrimSpace(line))
 		if match == nil {
 			continue
@@ -350,7 +361,7 @@ func (s *readsState) trace(bin string, env callEnv, args []string) traceRun {
 		}
 		if match[1] == "execve" {
 			if subject == bin {
-				execs++
+				run.execs++
 			}
 			continue
 		}
@@ -364,24 +375,8 @@ func (s *readsState) trace(bin string, env callEnv, args []string) traceRun {
 			run.before = append(run.before, call)
 		}
 	}
-	if execs == 0 {
-		run.unknown = fmt.Errorf("UNKNOWN: the trace holds no execve of %s", bin)
-	}
-	for _, request := range rig.Socket.Requests() {
-		run.reached = append(run.reached, "socket "+request.Method+" "+request.Path)
-	}
-	for _, request := range rig.Listener.Requests() {
-		run.reached = append(run.reached, "listener "+request.Method+" "+request.Path)
-	}
-	for _, session := range rig.Broker.Sessions() {
-		run.reached = append(run.reached, "broker trade for "+session)
-	}
-	run.reached = append(run.reached, slack.reached(t)...)
-	return run
 }
 
-// forward serves a Unix socket in dir and joins each of its connections to the TCP address target,
-// where a fake server of the rig listens outside the namespace.
 func forward(t *testing.T, dir, target string) string {
 	path := filepath.Join(dir, fmt.Sprintf("%d.sock", len(mustReadDir(t, dir))))
 	listener, err := net.Listen("unix", path)
@@ -418,7 +413,6 @@ func mustReadDir(t *testing.T, dir string) []os.DirEntry {
 	return entries
 }
 
-// baseline traces the empty main of mode once, the same way as envoy, and keeps its calls.
 func (s *readsState) baseline(mode string) (map[string]bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -445,55 +439,100 @@ func (s *readsState) baseline(mode string) (map[string]bool, error) {
 	return calls, nil
 }
 
-// threadReads are reads that the C library of a dynamic build makes when a new thread first calls
-// malloc (glibc sizes its arenas from the online CPUs). Whether a call makes them depends on thread
-// timing, not on envoy's code, so the empty main cannot be relied on to make them. judge allows them
-// in a dynamic build alone and names each one it allowed.
-var threadReads = map[string]bool{"openat /sys/devices/system/cpu/online": true}
-
-func beyond(calls []traced, baseline map[string]bool, mode string) (extra, allowed []string) {
+func beyond(calls []traced, baseline map[string]bool) []string {
+	var extra []string
 	for _, call := range calls {
-		switch {
-		case baseline[call.String()]:
-		case mode == "dynamic" && threadReads[call.String()]:
-			allowed = append(allowed, call.String())
-		default:
+		if !baseline[call.String()] {
 			extra = append(extra, call.String())
 		}
 	}
-	return extra, allowed
+	return extra
 }
 
-// judge runs one call of kind help, ordinary or refused and gives its problems:
-//   - each call: no panic line, and nothing beyond the baseline before the marker;
-//   - help: exit 0, the marker, no request to a fake server, HOME and each XDG_* directory empty;
-//   - ordinary: exit 0 and the marker; after the marker it may read what its command reads;
-//   - refused: exit 2, nothing beyond the baseline in the whole trace, no request, the
-//     directories empty.
+type callCase struct {
+	mode, kind, program string
+	args                []string
+	dryRun, noRig       bool
+	held                []byte
+}
+
 func (s *readsState) judge(mode, kind string, args []string, dryRun bool) (string, []string) {
-	baseline, err := s.baseline(mode)
+	summary, _, problems := s.judgeCase(callCase{mode: mode, kind: kind, args: args, dryRun: dryRun})
+	return summary, problems
+}
+
+func (s *readsState) judgeCase(c callCase) (string, string, []string) {
+	program := cmp.Or(c.program, "envoy")
+	baseline, err := s.baseline(c.mode)
 	if err != nil {
-		return "", []string{err.Error()}
+		return "", "", []string{err.Error()}
 	}
 	env := newCallEnv(s.t)
-	args = env.expand(args)
-	run := s.trace(s.envoy(mode), env, args)
-	name := fmt.Sprintf("%s envoy %s", mode, strings.Join(args, " "))
-	if run.unknown != nil {
-		return name, []string{name + ": " + run.unknown.Error()}
+	env.noRig = c.noRig
+	rights := filepath.Join(env.dirs["XDG_STATE_HOME"], program, "rights.json")
+	if c.held != nil {
+		if err := os.MkdirAll(filepath.Dir(rights), 0o700); err != nil {
+			s.t.Fatal(err)
+		}
+		if err := os.WriteFile(rights, c.held, 0o600); err != nil {
+			s.t.Fatal(err)
+		}
 	}
+	filesBefore := env.files()
+	args := env.expand(c.args)
+	run := s.trace(s.program(program, c.mode), env, args)
+	run.filesBefore, run.filesAfter = filesBefore, env.files()
+	name := fmt.Sprintf("%s %s %s", c.mode, program, strings.Join(args, " "))
+	if run.unknown != nil {
+		return name, run.stdout, []string{name + ": " + run.unknown.Error()}
+	}
+	mayTry := ""
+	if program != "envoy" {
+		mayTry = rights
+	}
+	summary := fmt.Sprintf("%s: exit %d, marker %t, %d calls before it, %d after, reached %d", name, run.exit, run.marked, len(run.before), len(run.after), len(run.reached))
+	return summary, run.stdout, verdict(name, c.kind, c.dryRun, run, baseline, mayTry)
+}
+
+func (s *readsState) program(name, mode string) string {
+	if name == "envoy" {
+		return s.envoy(mode)
+	}
+	return cmdtest.BuildCommand(s.t, modeCommand(cmdtest.Command{Name: name, Target: "./testdata/" + name}, mode))
+}
+
+func verdict(name, kind string, dryRun bool, run traceRun, baseline map[string]bool, mayTry string) []string {
 	var problems []string
 	add := func(format string, a ...any) { problems = append(problems, name+": "+fmt.Sprintf(format, a...)) }
 	if line := panicLine.FindString(run.stderr); line != "" {
 		add("%s", line)
 	}
-	extra, allowed := beyond(run.before, baseline, mode)
+	extra := beyond(run.before, baseline)
 	if len(extra) != 0 {
 		add("before the marker, beyond the baseline: %s", strings.Join(extra, "; "))
 	}
 	wantExit := map[string]int{"help": 0, "ordinary": 0, "refused": 2}[kind]
 	if run.exit != wantExit {
 		add("exit %d, want %d; stderr %q", run.exit, wantExit, run.stderr)
+	}
+	if kind == "help" {
+		var extra []string
+		tried := false
+		for _, call := range run.after {
+			switch {
+			case baseline[call.String()]:
+			case mayTry != "" && call.subject == mayTry:
+				tried = true
+			default:
+				extra = append(extra, call.String())
+			}
+		}
+		if len(extra) != 0 {
+			add("after the marker, beyond the baseline: %s", strings.Join(extra, "; "))
+		}
+		if mayTry != "" && !tried {
+			add("after the marker, no open or try of %s", mayTry)
+		}
 	}
 	switch kind {
 	case "help", "ordinary":
@@ -504,8 +543,7 @@ func (s *readsState) judge(mode, kind string, args []string, dryRun bool) (strin
 		if run.marked {
 			add("a refused call stats %s", parseMarker)
 		}
-		extra, allowedAfter := beyond(run.after, baseline, mode)
-		allowed = append(allowed, allowedAfter...)
+		extra := beyond(run.after, baseline)
 		if len(extra) != 0 {
 			add("beyond the baseline: %s", strings.Join(extra, "; "))
 		}
@@ -515,21 +553,12 @@ func (s *readsState) judge(mode, kind string, args []string, dryRun bool) (strin
 			add("reached %s", strings.Join(run.reached, "; "))
 		}
 	}
-	if kind != "ordinary" {
-		for _, name := range watched {
-			if entries, err := os.ReadDir(run.dirs[name]); err != nil || len(entries) != 0 {
-				add("%s holds %d entries (%v)", name, len(entries), err)
-			}
-		}
+	if kind != "ordinary" && !slices.Equal(run.filesBefore, run.filesAfter) {
+		add("paths under HOME and the XDG_* directories were %q before the call and %q after it", run.filesBefore, run.filesAfter)
 	}
-	summary := fmt.Sprintf("%s: exit %d, marker %t, %d calls before it, %d after, reached %d", name, run.exit, run.marked, len(run.before), len(run.after), len(run.reached))
-	if len(allowed) != 0 {
-		summary += fmt.Sprintf("; allowed the C library's %s", strings.Join(allowed, "; "))
-	}
-	return summary, problems
+	return problems
 }
 
-// readsCall: call MODE KIND ARGS... runs one call and judges it as KIND.
 func readsCall(ts *testscript.TestScript, neg bool, args []string) {
 	if len(args) < 2 || !slices.Contains([]string{"help", "ordinary", "refused"}, args[1]) {
 		ts.Fatalf("usage: call MODE help|ordinary|refused ARGS...")
@@ -540,8 +569,6 @@ func readsCall(ts *testscript.TestScript, neg bool, args []string) {
 	report(ts, neg, problems)
 }
 
-// readsLeaves: leaves MODE [CATALOGUE] runs three calls for each leaf of the catalogue: envoy
-// help --json of the binary, or the file CATALOGUE.
 func readsLeaves(ts *testscript.TestScript, neg bool, args []string) {
 	if len(args) < 1 || len(args) > 2 {
 		ts.Fatalf("usage: leaves MODE [CATALOGUE]")
@@ -618,4 +645,57 @@ func readsLeaves(ts *testscript.TestScript, neg bool, args []string) {
 	}
 	fmt.Fprintf(ts.Stdout(), "%s: %d leaves of %d commands, %d calls\n", mode, len(leaves), len(doc.Commands), len(jobs))
 	report(ts, neg, problems)
+}
+
+func TestEachTracedCallSetsTheMallocArenaLimit(t *testing.T) {
+	vars := newCallEnv(t).vars(map[string]string{"ENVOY_URL": "http://127.0.0.1:9"})
+	if !slices.Contains(vars, "GLIBC_TUNABLES=glibc.malloc.arena_max=8") {
+		t.Fatalf("a traced call's environment has no fixed malloc arena limit: %q", vars)
+	}
+}
+
+func TestAReadOfTheOnlineCPUsIsBeyondTheBaseline(t *testing.T) {
+	online := traced{"openat", "/sys/devices/system/cpu/online"}
+	if extra := beyond([]traced{online}, map[string]bool{}); !slices.Equal(extra, []string{online.String()}) {
+		t.Errorf("%s beyond an empty baseline gives %q, want it named", online, extra)
+	}
+}
+
+// TestAHelpCallThatOpensOrTriesAPathAfterTheMarkerFails is the control of c-contract-reads part (3)
+// for help: a successful open and an open that fails with ENOENT, each after the marker and beyond
+// the baseline, each fail an envoy help call; a program with held rights may try its one file and
+// no other; an ordinary call may read after the marker.
+func TestAHelpCallThatOpensOrTriesAPathAfterTheMarkerFails(t *testing.T) {
+	const rights, other = "/s/XDG_STATE_HOME/envoy/rights.json", "/s/XDG_STATE_HOME/envoy/held.json"
+	var run traceRun
+	parseTrace(&run, strings.Join([]string{
+		`101 execve("/bin/envoy", ["envoy", "help"], 0x0 /* 3 vars */) = 0`,
+		`101 openat(AT_FDCWD, "/sys/kernel/mm/transparent_hugepage/hpage_pmd_size", O_RDONLY) = 3`,
+		`102 newfstatat(AT_FDCWD, "` + parseMarker + `", 0xc000012345, 0) = -1 ENOTDIR (Not a directory)`,
+		`102 openat(AT_FDCWD, "` + rights + `", O_RDONLY|O_CLOEXEC) = -1 ENOENT (No such file or directory)`,
+		`103 openat(AT_FDCWD, "` + other + `", O_RDONLY|O_CLOEXEC <unfinished ...>`,
+		`103 <... openat resumed>) = 3`,
+	}, "\n"), "/bin/envoy")
+	baseline := map[string]bool{"openat /sys/kernel/mm/transparent_hugepage/hpage_pmd_size": true}
+	if !run.marked || run.execs != 1 || len(run.before) != 1 || len(run.after) != 2 {
+		t.Fatalf("parsed %d execs, marker %t, before %v, after %v; want 1, true, one call and two", run.execs, run.marked, run.before, run.after)
+	}
+	problems := strings.Join(verdict("static envoy help", "help", false, run, baseline, ""), "\n")
+	for _, path := range []string{rights, other} {
+		if !strings.Contains(problems, "after the marker, beyond the baseline") || !strings.Contains(problems, path) {
+			t.Errorf("an envoy help call that opens or tries %s after the marker passes: problems %q", path, problems)
+		}
+	}
+	problems = strings.Join(verdict("static rightsprog help", "help", false, run, baseline, rights), "\n")
+	if strings.Contains(problems, rights) || !strings.Contains(problems, other) {
+		t.Errorf("a help that may try %s: problems %q, want only %s named", rights, problems, other)
+	}
+	var none traceRun
+	parseTrace(&none, strings.Join([]string{`101 execve("/bin/rightsprog", ["rightsprog", "help"], 0x0 /* 3 vars */) = 0`, `102 newfstatat(AT_FDCWD, "` + parseMarker + `", 0xc000012345, 0) = -1 ENOTDIR (Not a directory)`}, "\n"), "/bin/rightsprog")
+	if problems := verdict("static rightsprog help", "help", false, none, baseline, rights); len(problems) != 1 || !strings.Contains(problems[0], "no open or try of "+rights) {
+		t.Errorf("a help with held rights that never opens its file: problems %q, want one naming %s", problems, rights)
+	}
+	if problems := verdict("static envoy topic list", "ordinary", false, run, baseline, ""); len(problems) != 0 {
+		t.Errorf("an ordinary call that reads after the marker: problems %q, want none", problems)
+	}
 }

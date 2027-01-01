@@ -33,7 +33,9 @@ type Request struct {
 	// PublicationID is the id by which Envoy drops a repeat: the envelope's DedupeKey, or an id of
 	// its own for a copy that is kept again under the same key.
 	PublicationID string
-	// Projects is every project that the message names, as the function Projects lists them.
+	// Projects is the item's own project and that of the second issue that it tells of, as the function
+	// Projects lists them. The private projects that protect the item are in the envelope's payload
+	// (contracts.ProtectedProjectsField).
 	Projects []string
 	// ConnectedOnly asks for a running session. Without one Envoy stores nothing and answers
 	// SessionStopped.

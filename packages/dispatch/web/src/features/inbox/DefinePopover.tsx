@@ -1,15 +1,15 @@
-import { PaletteScope } from "@legion/design/ui";
 import { rangeBoxOutsideFolds } from "@legion/proof-editor/fold-anchor";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
 import { api } from "../../api/client";
+import { sameRead } from "../../api/read-purpose";
 import type { Definition } from "../../api/types";
 import { floatLayer } from "../../components/float-layer";
 import { boxInSight } from "../../components/focus-place";
 import { PanelCard } from "../../components/PanelCard";
-import { useTooltips } from "../../components/tooltips";
+import { PagePalette, useTooltips } from "../../components/tooltips";
 import { type ModelAidPress, useModelAidMark } from "../../lib/model-aid-mark";
 import { occurrenceKeys } from "../../lib/occurrence-keys";
 import { pageHairBg, pageHairBorder } from "../../theme/classes";
@@ -112,8 +112,9 @@ type Answered =
 
 async function citedText(route: DispatchReferenceRoute) {
   if (route.kind === "spec") {
+    const same = sameRead();
     const issue = await api.getIssue(route.key, { referenced_by_count: "none" });
-    return api.getArtifactTextWithBlocks(issue.primary_artifact_id);
+    return same(() => api.getArtifactTextWithBlocks(issue.primary_artifact_id));
   }
   if (route.kind === "artifact" && "key" in route) {
     return api.getIssueArtifactTextWithBlocks(route.key, route.slug);
@@ -416,5 +417,5 @@ export function DefinePopover({
       )}
     </PanelCard>
   );
-  return <PaletteScope name={tooltips ? null : "page"}>{popup}</PaletteScope>;
+  return <PagePalette>{popup}</PagePalette>;
 }

@@ -21,7 +21,7 @@ func runTopicPublish(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	in := envoyops.PublishInput{Topic: args[0], Message: envoyops.Message{Text: text, IdempotencyKey: key}}
+	in := envoyops.PublishInput{Topic: args[0], Message: messageFields(cmd, text, key)}
 	if cmd.Flags().Changed("keep") {
 		keep, _ := cmd.Flags().GetBool("keep")
 		in.Keep = &keep

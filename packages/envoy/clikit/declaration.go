@@ -1,6 +1,7 @@
 package clikit
 
 import (
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -64,13 +65,16 @@ type Example struct {
 	Reason  string `json:"reason,omitempty"`
 }
 
-// Marks describes a command's writes, idempotence, entry point, AskGate and onward behavior.
+// Marks describes a command's writes, idempotence, entry point, AskGate class and going entry.
+// An empty AskGate is written as never, since no command is gated (decision d-askgate). Going is
+// the command's exclusion from the going catalogue or its relations there, as JSON, and is left
+// out of a command that has neither.
 type Marks struct {
-	Writes     bool   `json:"writes"`
-	Idempotent bool   `json:"idempotent"`
-	EntryPoint bool   `json:"entry_point"`
-	AskGate    string `json:"askgate"`
-	Going      bool   `json:"going"`
+	Writes     bool            `json:"writes"`
+	Idempotent bool            `json:"idempotent"`
+	EntryPoint bool            `json:"entry_point"`
+	AskGate    string          `json:"askgate"`
+	Going      json.RawMessage `json:"going,omitempty"`
 }
 
 // Declaration adds help and contract details to the flags and path already registered on a Cobra command.
@@ -86,15 +90,13 @@ type Declaration struct {
 	Errors       string
 	ExitCodes    []Exit
 	Authority    string
+	Right        Right
 	Examples     []Example
 	Marks        Marks
 	OutputSchema map[string]any
 	Operation    string
 	Steps        []WriteStep
 	Checks       []ClientCheck
-	// RefusedFlags names flags of another command that this one lacks: each key is a flag name and
-	// its value the path, without the program name, of the command that takes it. A call that gives
-	// one exits 2 before any request and names that command.
 	RefusedFlags map[string]string
 }
 
@@ -122,9 +124,11 @@ type MigrationRow struct {
 	Note  string         `json:"note,omitempty"`
 }
 
-// WriteStep declares one operation in a compound command.
+// WriteStep declares one operation in a compound command. Role is main for the command's own act
+// and support for a step that serves it.
 type WriteStep struct {
 	Name          string `json:"name"`
+	Role          string `json:"role"`
 	Condition     string `json:"condition,omitempty"`
 	BuiltFromRead bool   `json:"built_from_read"`
 }
@@ -167,6 +171,9 @@ func (d Declaration) validate(cmd *cobra.Command) error {
 	case Resource, List, Composite, Stream, Interactive, Check, Bytes, Execution, Protocol, EntryPoint:
 	default:
 		return fmt.Errorf("%s: command kind %q is missing or unrecognized", cmd.CommandPath(), d.Kind)
+	}
+	if d.Right == "" {
+		return fmt.Errorf("%s: declares no right; declare the right it needs, or NoRight", cmd.CommandPath())
 	}
 	for _, section := range []struct{ name, text string }{
 		{"summary", cmd.Short}, {"usage", cmd.Use}, {"description", d.Description}, {"input", d.Input},

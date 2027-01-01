@@ -15,8 +15,6 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// demo builds a small program: `item list` with an enum flag, a shorthand, output fields and a
-// program exit code, `item view ITEM`, and `item create` with a required flag.
 func demo() *clikit.Program {
 	root := &cobra.Command{Use: "demo", Short: "Demonstrate the compatibility diff"}
 	program := &clikit.Program{Root: root, Version: "1.0.0", Environment: "None.", OutputHelp: "Text, or JSON with --json."}

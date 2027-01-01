@@ -65,6 +65,8 @@ type WindowReconcile struct {
 	rulesMu             sync.Mutex
 	rulesCache          map[string]windowRulesRead
 	approvalCheck       mergewindow.ApprovalCheck
+	readinessWaitMu     sync.Mutex
+	readinessWaitWarned map[string]time.Time
 	selection           string
 	mergeableReadSince  time.Time
 	mergeableLiveWindow time.Duration
@@ -199,6 +201,7 @@ type windowPassCost struct {
 type windowUnreadCause struct {
 	message string
 	fields  []any
+	err     error
 }
 
 func (c *windowPassCost) leftUnread(repo string, number int, cause string, facts ...string) {
@@ -207,7 +210,7 @@ func (c *windowPassCost) leftUnread(repo string, number int, cause string, facts
 
 func (c *windowPassCost) leftUnreadError(repo string, number int, cause string, err error, fact string) {
 	fields := append(apirefusal.LogFields(err), "cause", cause)
-	c.keepUnread(repo, number, windowUnreadCause{message: cause, fields: fields}, fact)
+	c.keepUnread(repo, number, windowUnreadCause{message: cause, fields: fields, err: err}, fact)
 }
 
 func init() {
@@ -432,7 +435,7 @@ func (r *WindowReconcile) Refresh(ctx context.Context) error {
 	if r == nil || len(r.repos) == 0 {
 		return nil
 	}
-	outer := githubapp.WithInstallationReadRetry(githubrate.WithCaller(ctx, mergewindow.GitHubCaller), pageRetry(r.clock))
+	outer := githubapp.WithInstallationReadRetry(githubrate.WithCaller(store.WithBackgroundPass(ctx), mergewindow.GitHubCaller), pageRetry(r.clock))
 	ctx, cancel := r.clock.WithTimeout(outer, windowPassTimeout)
 	defer cancel()
 	var errs []error
@@ -1064,7 +1067,7 @@ const windowReviewPageInfo = `pageInfo{hasNextPage endCursor}`
 
 const windowReviewNodes = windowReviewPageInfo + ` nodes{databaseId state submittedAt author{login} commit{oid}}`
 
-const windowPullSelection = `number state updatedAt headRefOid headRefName baseRefName isCrossRepository isDraft lastEditedAt mergeable reviewDecision stack{number baseRefName} labels(first:100){pageInfo{hasNextPage} nodes{name}} latestOpinionatedReviews(` + windowReviewArgs + `){` + windowReviewNodes + `}`
+const windowPullSelection = `number ` + windowReadinessPullIDs + ` state updatedAt headRefOid headRefName baseRefName isCrossRepository isDraft lastEditedAt mergeable reviewDecision stack{number baseRefName} labels(first:100){pageInfo{hasNextPage} nodes{name}} latestOpinionatedReviews(` + windowReviewArgs + `){` + windowReviewNodes + `}`
 
 const windowApprovalCheckPage = 2
 
@@ -1267,6 +1270,7 @@ type windowDirectRepository struct {
 	Pulls         map[string]*windowGitHubPull
 	refusals      map[string]string
 	failures      map[string]error
+	stackFailures map[string]error
 }
 
 // UnmarshalJSON reads the repository's nameWithOwner and every other field as an aliased pull
@@ -1707,9 +1711,9 @@ func (r *WindowReconcile) nextWindowReviewPage(ctx context.Context, repo windowR
 	if _, err := r.query(ctx, repo, `query($owner:String!,$name:String!,$number:Int!,$cursor:String!){repository(owner:$owner,name:$name){pullRequest(number:$number){`+identity+`latestOpinionatedReviews(`+windowReviewArgs+`,after:$cursor){`+nodes+`}}}rateLimit{cost}}`,
 		windowReviewPageVariables{Owner: repo.owner, Name: repo.name, Number: number, Cursor: cursor}, &data, cost); err != nil {
 		if ctx.Err() != nil {
-			return nil, fmt.Errorf("read reviews of #%d: %w", number, err)
+			return nil, windowReadFailure{fmt.Errorf("read reviews of #%d: %w", number, err)}
 		}
-		return nil, err
+		return nil, windowReadFailure{err}
 	}
 	if data.Repository == nil {
 		return nil, nil
@@ -1860,6 +1864,13 @@ func (r *WindowReconcile) writePull(ctx context.Context, repo windowRepo, p wind
 		repo.full, p.Number, p.Head, p.Draft, p.UpdatedAt, keepStack, p.BaseRef, number, trunk, p.Cross, add, clear, refreshQueue, open,
 		answered, r.approvalCheck.Name, checkID, checkApp, checkConclusion, checkCompleted, checkRead, started, causes, decision, p.Labels.names()); err != nil {
 		return false, err
+	}
+	if p.Cross != nil {
+		repositoryID, pullID := p.readinessPullIDs()
+		if err := recordWindowRepositoryObservation(ctx, tx, repo.full, p.Number, p.Head,
+			pullIdentity{repositoryID: repositoryID, pullID: pullID}, p.UpdatedAt, started, *p.Cross); err != nil {
+			return false, err
+		}
 	}
 	if err := writeWindowMergeableRead(ctx, tx, repo.full, p.Number, p.Head, p.BaseRef, p.Mergeable, started); err != nil {
 		return false, err
@@ -2391,6 +2402,9 @@ func acceptWindowErrors(dest any, errs []windowGraphQLError) error {
 			case data.Repository.failures[alias] != nil:
 				continue
 			case pull != nil && (refused == "stack" || refused == "approvalCheck"):
+				if refused == "stack" && e.Type != "NOT_FOUND" {
+					data.Repository.refuseStack(alias, windowGraphQLRefusal(e))
+				}
 			case len(e.Path) == 2 && pull == nil:
 				var failure error
 				if e.Type != "NOT_FOUND" {
@@ -2429,4 +2443,11 @@ func (d *windowDirectRepository) refuse(alias, answer string, failure error) {
 		}
 		d.failures[alias] = failure
 	}
+}
+
+func (d *windowDirectRepository) refuseStack(alias string, failure error) {
+	if d.stackFailures == nil {
+		d.stackFailures = map[string]error{}
+	}
+	d.stackFailures[alias] = failure
 }

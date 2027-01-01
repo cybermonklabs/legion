@@ -970,7 +970,7 @@ func pageBlockerTerms(issueKeyIn, targetColumns string) string {
 	), page_targets as materialized (
 		select t.key, t.status, t.parent_key,
 		       t_delivery.integrations, t_delivery.qualified, t_delivery.owed, t_delivery.close_disposition` + targetColumns + `
-		from issues t` + store.IssueBlockerDecisionJoin("t") + `
+		from issues t` + store.IssueBlockerDecisionJoin("t", "array(select target_key from page_links)") + `
 		where t.key = any(array(select target_key from page_links))
 	)`
 }
@@ -1849,7 +1849,7 @@ func (s *Server) writeChangedAfterPageV2(w http.ResponseWriter, r *http.Request,
 
 func (s *Server) answerChangedAfterIssueListV2(w http.ResponseWriter, r *http.Request, read v2IssueListRead, cursor int64) {
 	ctx := r.Context()
-	horizon, err := s.SinceHorizon(ctx, changedAfterSinceWait)
+	horizon, _, err := s.SinceHorizon(ctx, changedAfterSinceWait)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

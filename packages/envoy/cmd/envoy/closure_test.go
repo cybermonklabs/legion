@@ -20,7 +20,6 @@ const (
 	cobraPath  = "github.com/spf13/cobra"
 )
 
-// serverPackages may be imported by a server, which links no cobra.
 var serverPackages = []string{
 	"github.com/sjawhar/envoy/clikit/problem",
 	"github.com/sjawhar/envoy/envoyops",
@@ -190,8 +189,6 @@ func TestEnvoyLinksOnlyTheListedModules(t *testing.T) {
 	}
 }
 
-// newPackages are the package paths that the envoy command's change adds. R29 wants each named in
-// the paths of its component's front matter under .dispatch/architecture.
 var newPackages = []string{
 	"packages/envoy/cmd/envoy",
 	"packages/envoy/clikit",

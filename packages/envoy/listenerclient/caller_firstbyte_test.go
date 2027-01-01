@@ -13,8 +13,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// failingConn passes the first allowed bytes of its writes to the connection and then fails every
-// write.
 type failingConn struct {
 	net.Conn
 	allowed int
@@ -36,9 +34,6 @@ func (c *failingConn) Write(b []byte) (int, error) {
 	return n, nil
 }
 
-// firstConnectionWrites is a transport whose first connection opens and then lets only allowed
-// bytes of the request out; each later connection works. It counts the dials and the connections
-// that opened.
 func firstConnectionWrites(t *testing.T, allowed int) (transport *http.Transport, dials, opened *atomic.Int32) {
 	t.Helper()
 	dials, opened = new(atomic.Int32), new(atomic.Int32)

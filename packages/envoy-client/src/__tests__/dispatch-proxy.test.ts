@@ -18,7 +18,7 @@ import { settled, timeLeft, until } from "@legion/test-fixtures/wait";
 import { spendsEachProof } from "../../test/spent-proofs";
 import { bearerCredential } from "../bearer";
 import { cliRefusals, runDispatchCli } from "../dispatch-cli";
-import { commandName } from "../dispatch-command";
+import { commandName, retiredCommand } from "../dispatch-command";
 import { DispatchClient } from "../dispatch-http";
 import { brokerStandIns } from "./broker-stand-ins";
 import { CALLS, type ClientMethod, clientMethodNames } from "./dispatch-client-calls";
@@ -68,6 +68,7 @@ const COMMANDS = new Set(dispatchToolSpecs.map((spec) => commandName(spec.name))
 
 const COMMENTS = "/api/v2/issues/DSP-1/comments";
 const COMMENTS_V1 = "/api/v1/issues/DSP-1/comments";
+const SOURCE_MAP = "/assets/index-DLtac49P.js.map";
 const BLOB_PATH = "/api/v1/artifacts/a-1/versions/1";
 const DEAD_FIRST = "/api/v1/dead-first";
 const BLOB_BYTES = 1024 * 1024 + 7;
@@ -1240,6 +1241,7 @@ test("sends each target under the path of the Dispatch URL to that server, an @ 
     rawGet("/api/v1/issues?project=DSP&q=a%2Fb"),
     rawGet("/api/@evil.example/v1?next=//evil.example/x&at=user@evil.example"),
     rawGet("/metrics"),
+    rawGet(SOURCE_MAP),
     keyedComment(COMMENTS),
     keyedComment(COMMENTS_V1),
   ];
@@ -1250,6 +1252,7 @@ test("sends each target under the path of the Dispatch URL to that server, an @ 
     ["GET", "/dispatch/api/v1/issues", "?project=DSP&q=a%2Fb"],
     ["GET", "/dispatch/api/@evil.example/v1", "?next=//evil.example/x&at=user@evil.example"],
     ["GET", "/dispatch/metrics", ""],
+    ["GET", `/dispatch${SOURCE_MAP}`, ""],
     ["POST", `/dispatch${COMMENTS}`, ""],
     ["POST", `/dispatch${COMMENTS_V1}`, ""],
   ]);
@@ -2146,6 +2149,29 @@ function refusedRequests(): readonly RefusedRequest[] {
     { what: "GET /healthz", send: sent("GET", "/healthz"), names: "api" },
     { what: "GET /", send: sent("GET", "/"), names: "api" },
     { what: "GET /apix", send: sent("GET", "/apix"), names: "api" },
+    ...[
+      "/assets/index-DLtac49P.js",
+      "/assets/index-DLtac49P.css.map",
+      "/assets/index-DLtac49P.map",
+      "/assets/index-DLtac49P.js.map/",
+      "/assets/index-DLtac49P.js.map.gz",
+      "/assets/.js.map",
+      "/assets/x/index-DLtac49P.js.map",
+      "/assets//index-DLtac49P.js.map",
+      "/assets/x%2Findex-DLtac49P.js.map",
+      "/assets/x%2findex-DLtac49P.js.map",
+      "/assets/..%2Findex-DLtac49P.js.map",
+      "/assets/../index-DLtac49P.js.map",
+      "/assets/../assets/index-DLtac49P.js.map",
+      "/assets/%2e%2e/assets/index-DLtac49P.js.map",
+      "/source-maps/index-DLtac49P.js.map",
+      "/x/assets/index-DLtac49P.js.map",
+    ].map((path) => ({ what: `GET ${path}`, send: written(rawGet(path)), names: "api" })),
+    ...["POST", "PUT", "PATCH", "DELETE"].map((method) => ({
+      what: `${method} ${SOURCE_MAP} with an Idempotency-Key`,
+      send: sent(method, SOURCE_MAP, keyed(), body),
+    })),
+    { what: `HEAD ${SOURCE_MAP}`, send: sent("HEAD", SOURCE_MAP), bodiless: true },
     { what: "HEAD /api/v1/issues", send: sent("HEAD", "/api/v1/issues"), bodiless: true },
     {
       what: "PUT /api/v1/issues/DSP-1",
@@ -2155,6 +2181,11 @@ function refusedRequests(): readonly RefusedRequest[] {
     {
       what: "PATCH /api/v1/issues/DSP-1",
       send: sent("PATCH", "/api/v1/issues/DSP-1", json, JSON.stringify({ title: "Renamed" })),
+      names: "issue-update",
+    },
+    {
+      what: "PATCH /api/v2/issues/DSP-1",
+      send: sent("PATCH", "/api/v2/issues/DSP-1", json, JSON.stringify({ title: "Renamed" })),
       names: "issue-update",
     },
     {
@@ -2277,6 +2308,7 @@ test("refuses each other method and path with 405 PROXY_METHOD_REFUSED, names th
     expect({ what, code }).toEqual({ what, code: "PROXY_METHOD_REFUSED" });
     expect(error, what).toContain("/api/");
     expect(error, what).toContain("/metrics");
+    expect(error, what).toContain("/assets/<name>.js.map");
     if (says !== undefined) expect(error, what).toContain(says);
     expect({ what, error, commands: namedCommands(error) }).toEqual({
       what,
@@ -2335,6 +2367,7 @@ async function clientWrites(): Promise<ClientWrite[]> {
 const COMMAND_OF: Partial<Record<ClientMethod, string | readonly string[]>> = {
   issue: "issue",
   updateIssue: "issue-update",
+  closeIssue: "issue-update",
   changeIssueStatus: "issue-update",
   dryRunStatusChange: "issue-update",
   claimIssue: "claim",
@@ -2384,15 +2417,7 @@ const COMMAND_OF: Partial<Record<ClientMethod, string | readonly string[]>> = {
   recordSpecCheckResult: "result",
   recordDeploy: "deploy",
   writeHandoff: "handoff-write",
-  invokeLens: "lens",
-  addLensFinding: "finding",
-  writeRisk: "risk",
-  writeConstraint: "constraint",
   applyConversationNodes: ["requirement", "check"],
-  writePointer: "pointer",
-  writeNodeState: "state",
-  settleNode: "settle",
-  convertPremortem: "premortem-convert",
   createProject: "project",
   related: "related",
   deliveryRankAcross: "delivery-rank",
@@ -2458,6 +2483,44 @@ test("the refusal of a write at an old address of a dispatch command sends the r
   const { code, error } = refusalOf(answer);
   expect({ status: answer.status, code }).toEqual({ status: 405, code: "PROXY_METHOD_REFUSED" });
   expect(error).toContain("If a dispatch command does it (dispatch --help lists them), use that");
+  expect(dispatch.received).toEqual([]);
+  await finish(run);
+});
+
+test("the refusal of a write whose own command went sends the reader to dispatch api and names no such command", async () => {
+  const broker = standInBroker({ kind: "token", seconds: 3600 });
+  const dispatch = standInDispatch();
+  const run = await startedProxy(podProxyEnvironment(broker.url, dispatch.url));
+  const nodes = "/issues/DSP-1/nodes/lens%2F1";
+  const writes: readonly (readonly [string, string])[] = [
+    ...["/api/v1", "/api/v2"].flatMap((version) => [
+      ["POST", `${version}/issues/DSP-1/lenses`] as const,
+      ["POST", `${version}/issues/DSP-1/risks`] as const,
+      ["POST", `${version}/issues/DSP-1/constraints`] as const,
+      ["POST", `${version}${nodes}/findings`] as const,
+      ["POST", `${version}${nodes}/pointers`] as const,
+    ]),
+    ["POST", `/api/v1${nodes}/state`],
+    ["POST", `/api/v1${nodes}/settle`],
+    ["PUT", `/api/v2${nodes}/state`],
+    ["POST", "/api/v1/issues/DSP-1/artifacts/premortem-md/premortem-convert"],
+  ];
+
+  for (const [method, target] of writes) {
+    const answer = await viaSocket(run.socket, target, { method });
+    const { code, error } = refusalOf(answer);
+    const named = [...error.matchAll(/\bdispatch ([a-z][a-z-]*)/g)].map((match) => match[1] ?? "");
+    expect({ target, status: answer.status, code }).toEqual({
+      target,
+      status: 405,
+      code: "PROXY_METHOD_REFUSED",
+    });
+    expect(error, target).toContain(`dispatch api --method ${method} `);
+    expect({ target, gone: named.filter((name) => retiredCommand(name) !== undefined) }).toEqual({
+      target,
+      gone: [],
+    });
+  }
   expect(dispatch.received).toEqual([]);
   await finish(run);
 });

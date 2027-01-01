@@ -10,7 +10,7 @@ func addMCPServe(program *clikit.Program, root *cobra.Command) {
 	cmd := &cobra.Command{Use: "serve", Short: "Serve the Envoy tools over MCP on stdin and stdout.", RunE: runMCPServe}
 	parent.AddCommand(cmd)
 	program.Declare(cmd, clikit.Declaration{
-		Kind: clikit.Protocol, Source: "local",
+		Kind: clikit.Protocol, Source: "local", Right: clikit.NoRight,
 		Description: "Serve the Envoy tools over the Model Context Protocol to one client on stdin and stdout, for a program without a shell. Tools use the same settings, session and credential rules as the command. With ENVOY_AGENT_SOCKET, tools act for the session the socket names and keep that session for the server's lifetime. Without it, the server starts no receiver: tools that need the local registration (topic follow, unfollow and list, the inbox and role claim) refuse, envoy_whoami gives the session that the environment names, and the others call the listener. Agents with a shell use the envoy commands instead.",
 		Input:       "MCP JSON-RPC messages on stdin, one per line, from one client. The server stops when stdin ends.",
 		Output:      "MCP JSON-RPC messages on stdout. Logs and a startup failure go to stderr.",

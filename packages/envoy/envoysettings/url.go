@@ -13,8 +13,6 @@ var defaultPorts = map[string]int{"http": 80, "https": 443}
 var domainProfile = idna.New(idna.MapForLookup(), idna.BidiRule(), idna.Transitional(false), idna.CheckHyphens(false),
 	idna.CheckJoiners(true), idna.StrictDomainName(false), idna.VerifyDNSLength(false))
 
-// httpOrigin reads input as the WHATWG URL parser does with no base URL, and gives the origin of
-// an http or https URL; ok is false for anything else.
 func httpOrigin(input string) (origin string, ok bool) {
 	input = strings.TrimFunc(input, func(r rune) bool { return r <= ' ' })
 	input = strings.Map(func(r rune) rune {

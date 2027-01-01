@@ -9,12 +9,13 @@ func addSessionSend(program *clikit.Program, parent *cobra.Command) {
 	cmd := &cobra.Command{Use: "send SESSION", Short: "Send a direct message to one session.", RunE: runSessionSend}
 	clikit.AddOutputFlags(cmd)
 	messageFlags(cmd)
+	messageFieldFlags(cmd)
 	cmd.Flags().String("idempotency-key", "", "Key to use for this message; defaults to a generated UUID")
 	cmd.Args = messageArgs
 	cmd.ValidArgsFunction = sessionCompletion()
 	parent.AddCommand(cmd)
 	program.Declare(cmd, clikit.Declaration{
-		Kind: clikit.Resource, Source: "local",
+		Kind: clikit.Resource, Source: "local", Right: clikit.NoRight,
 		Description: "Send one message to SESSION as source agent and use the reply address when it exists. Delivery is asynchronous. This does not publish to a topic. Use topic publish for subscribers.",
 		Input:       "Use --message-file PATH to read the body, or --message-file - to read stdin once. Use --message TEXT only outside an agent session. Inline bodies can be expanded by the shell before Envoy sees them.",
 		Output:      "The listener’s direct-send response. JSON preserves successful response bytes.",
@@ -25,6 +26,6 @@ func addSessionSend(program *clikit.Program, parent *cobra.Command) {
 		Arguments:   []clikit.Argument{{Name: "SESSION", Binding: "session", Required: true, Selector: "", Description: "SESSION identifies the item."}},
 		Marks:       clikit.Marks{Writes: true, Idempotent: true},
 		ExitCodes:   []clikit.Exit{{Code: outcomeUnknown, Meaning: "The write may have landed. Rerun with --idempotency-key and the original key and inputs."}},
-		Flags:       messageFlagDetails(),
+		Flags:       sendFlagDetails(),
 	})
 }

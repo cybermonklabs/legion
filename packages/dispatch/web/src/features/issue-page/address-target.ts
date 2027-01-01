@@ -20,7 +20,8 @@ import {
   useItemLanding,
 } from "../issue/useItemLanding";
 import { buildIssuePath, type IssueRoute, parseIssuePath } from "../refs/page-routes";
-import { askQuery, commentQuery, messageQuery, referenceNodeQuery } from "../refs/reference-target";
+import { referenceNodeQuery } from "../refs/reference-queries";
+import { askQuery, commentQuery, messageQuery } from "../refs/reference-target";
 import { prefixReference } from "../refs/text-references";
 import { type AddressTarget, historyItem, type IssueAddress, pathToTarget } from "./issue-address";
 import type { TreeNode } from "./issue-tree";

@@ -47,6 +47,7 @@ type rig struct {
 
 type service struct {
 	*Keeper
+	conn  *nats.Conn
 	store *stores.Store
 	heard *heard
 }
@@ -124,7 +125,7 @@ func (r *rig) replica(url string) service {
 	conn, err := testnats.AwaitConnectSeed(r.t, url, "", nats.UserInfo("store", "store"), nats.CustomInboxPrefix(natsgrant.CatchupStoreInbox), nats.ReconnectBufSize(-1))
 	require.NoError(r.t, err)
 	r.t.Cleanup(conn.Close)
-	store, err := stores.New(conn, stores.NewPlaces(), stores.List, new(bus.LeaderAsks))
+	store, err := stores.New(stores.Conns{Log: conn, Native: conn}, stores.NewPlaces(), stores.SignIn, new(bus.LeaderAsks))
 	require.NoError(r.t, err)
 	h := new(heard)
 	return service{store: store, heard: h, Keeper: NewKeeper(Settings{
@@ -132,7 +133,7 @@ func (r *rig) replica(url string) service {
 		Found:  func(c Case, _ string) { h.mu.Lock(); h.cases = append(h.cases, c); h.mu.Unlock() },
 		Done:   func(d Did) { h.mu.Lock(); h.did = append(h.did, d); h.mu.Unlock() },
 		Wanted: func(string) { h.mu.Lock(); h.wanted++; h.mu.Unlock() },
-	})}
+	}), conn: conn}
 }
 
 func (r *rig) losing(subject string, pass int) service {

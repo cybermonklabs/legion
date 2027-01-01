@@ -24,7 +24,8 @@ const HoldReleasedChannel = "dispatch_duty_holds"
 // Holds is the slice of a connection pool a hold needs, named here so this package depends on no
 // store: *pgxpool.Pool and *store.Pool both satisfy it. Every statement a hold sends is one
 // statement in a transaction of its own, so a hold needs neither a connection of its own nor an
-// explicit transaction.
+// explicit transaction. Where QueryRow gets no connection, its error has to satisfy
+// pgconn.SafeToRetry, or TryHold takes the statement for one that was sent and lapses a row that is not there.
 type Holds interface {
 	Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error)
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
@@ -248,7 +249,8 @@ func TryHold(ctx context.Context, db Holds, name string, holder uuid.UUID, opts 
 	opts.Clock = orReal(opts.Clock)
 	sent := opts.Clock.Now()
 	write := newWriteID()
-	answering, done := untilAnswered(ctx)
+	// The database answers in real time, whatever opts.Clock reads.
+	answering, _, done := clock.Outlast(clock.Real(), ctx, takeAnswerBound)
 	defer done()
 	var previous *uuid.UUID
 	var expiresAt *time.Time
@@ -294,24 +296,6 @@ func TryHold(ctx context.Context, db Holds, name string, holder uuid.UUID, opts 
 // takeAnswerBound is how long a take waits for its answer once its caller's context has ended, and how
 // long the statement that lapses the row of a take without an answer may run.
 const takeAnswerBound = time.Second
-
-// untilAnswered is ctx, ended takeAnswerBound later than ctx is, with its deadline that much later and
-// with its cause.
-func untilAnswered(ctx context.Context) (context.Context, context.CancelFunc) {
-	answering, cancel := context.WithCancelCause(context.WithoutCancel(ctx))
-	stop := context.AfterFunc(ctx, func() {
-		time.AfterFunc(takeAnswerBound, func() { cancel(context.Cause(ctx)) })
-	})
-	endDeadline := func() {}
-	if deadline, bounded := ctx.Deadline(); bounded {
-		answering, endDeadline = context.WithDeadline(answering, deadline.Add(takeAnswerBound))
-	}
-	return answering, func() {
-		stop()
-		endDeadline()
-		cancel(nil)
-	}
-}
 
 // wroteNothing reports a take that left no row to lapse: the database refused it, or it was never sent.
 func wroteNothing(err error) bool {

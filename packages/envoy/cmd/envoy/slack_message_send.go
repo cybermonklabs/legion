@@ -15,17 +15,18 @@ func addSlackMessageSend(program *clikit.Program, parent *cobra.Command) {
 	cmd.Args = slackArgs
 	parent.AddCommand(cmd)
 	program.Declare(cmd, clikit.Declaration{
-		Kind: clikit.Composite, Source: "local",
-		Description: "Post to the named Slack channel. Give --thread-ts to reply to a message there. This does not publish to an Envoy topic. Use topic publish for Envoy subscriptions.",
-		Input:       "Use --message-file PATH to read the body, or --message-file - to read stdin once. Use --message TEXT only outside an agent session. Inline bodies can be expanded by the shell before Envoy sees them.",
-		Output:      "The channel and timestamp of the posted Slack message.",
-		Fields:      []string{"channel", "ts", "thread_ts"},
-		Errors:      "The credential was unavailable or Slack refused the post, or transport failed.",
-		Authority:   "Uses the broker secret named by SLACK_POST_SECRET_NAME with permission to post to the channel.",
-		Examples:    []clikit.Example{{Command: "envoy slack message send --channel C01234567 --message-file -", Class: "fake"}},
-		Marks:       clikit.Marks{Writes: true, Idempotent: false},
-		ExitCodes:   []clikit.Exit{{Code: outcomeUnknown, Meaning: "The message may have been posted: Slack or the poster gave no answer that says it was not. Posting it again may post it twice."}},
-		Flags:       messageFlagDetails(),
+		Kind: clikit.Composite, Source: "local", Right: clikit.NoRight,
+		Description:  "Post to the named Slack channel. Give --thread-ts to reply to a message there. This does not publish to an Envoy topic. Use topic publish for Envoy subscriptions.",
+		Input:        "Use --message-file PATH to read the body, or --message-file - to read stdin once. Use --message TEXT only outside an agent session. Inline bodies can be expanded by the shell before Envoy sees them.",
+		Output:       "The channel and timestamp of the posted Slack message.",
+		Fields:       []string{"channel", "ts", "thread_ts"},
+		OutputSchema: object([]string{"channel", "ts"}, map[string]any{"channel": text(), "ts": text(), "thread_ts": text()}),
+		Errors:       "The credential was unavailable or Slack refused the post, or transport failed.",
+		Authority:    "Uses the broker secret named by SLACK_POST_SECRET_NAME with permission to post to the channel.",
+		Examples:     []clikit.Example{{Command: "envoy slack message send --channel C01234567 --message-file -", Class: "fake"}},
+		Marks:        clikit.Marks{Writes: true, Idempotent: false},
+		ExitCodes:    []clikit.Exit{{Code: outcomeUnknown, Meaning: "The message may have been posted: Slack or the poster gave no answer that says it was not. Posting it again may post it twice."}},
+		Flags:        messageFlagDetails(),
 	})
 }
 

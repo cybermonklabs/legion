@@ -1,4 +1,5 @@
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
+import { CLEARANCE_FOR_28 } from "@legion/design/ui";
 import { type MutationKey, useQuery } from "@tanstack/react-query";
 import {
   type ComponentProps,
@@ -21,11 +22,10 @@ import { DeclineIcon, dsGhostControl } from "../../components/design-controls";
 import { ARM_ON_PRESS } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
-import { UrgencyWord } from "../../components/list/urgency";
 import { askUrgency } from "../../components/list/urgency-words";
 import { QueryError } from "../../components/QueryError";
 import { RefusableButton, refusableLook } from "../../components/RefusableButton";
-import { Dot, KindBullet } from "../../components/RowMarks";
+import { KindBullet } from "../../components/RowMarks";
 import { useTooltips } from "../../components/tooltips";
 import { TIMING_ACTION } from "../../lib/timing-contract";
 import { usePressCapture } from "../../lib/usePressCapture";
@@ -34,7 +34,6 @@ import {
   inlineWarningText,
   lineBoxFlush,
   pageKindBullet,
-  pageKindTag,
   pageStateText,
   primaryButtonDisabled,
   textPrimaryOnSurface,
@@ -64,7 +63,7 @@ import {
   UnsentBox,
 } from "../inbox/AskThread";
 import { useAnswerDraft } from "../inbox/answer-drafts";
-import { clarificationFailure } from "../inbox/answer-failure";
+import { clarificationFailure, keptAnswerNote } from "../inbox/answer-failure";
 import { focusAnswerField, focusChangeForm } from "../inbox/answer-place";
 import type { OwnedAsk } from "../inbox/ask-name";
 import { originalOption } from "../inbox/ask-rewrite";
@@ -85,7 +84,7 @@ import { useMediaQuery } from "../shell/useDialog";
 import type { DwellRef } from "../shell/useDwell";
 import type { QuoteRef } from "../threads/quote-reply";
 import { KeptWriteNotice } from "../writes/KeptWriteNotice";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { retryCanHelp } from "../writes/keyed-write";
 import { LateStatus } from "../writes/LateStatus";
 import { keptNote } from "../writes/useKeyedWrite";
 import { AskAnchorHeader } from "./AskAnchorLink";
@@ -93,7 +92,7 @@ import { AskApprovalLink } from "./AskApprovalLink";
 import { AskAsker } from "./AskAsker";
 import { AskBlockLink } from "./AskBlockLink";
 import { AskCompletionCard, type AskFrame, OrphanedAnchorNotice } from "./AskCompletionCard";
-import { AskHeader } from "./AskHeader";
+import { CardAskHeader } from "./AskHeader";
 import { AskChoiceRow } from "./AskOptionRow";
 import { AskTurnLine } from "./AskTurnLine";
 import { AskAgent, AskAvatar, BYLINE_NAME } from "./ask-agent";
@@ -104,14 +103,14 @@ import {
   ASK_LINE_WORDS,
   ASK_MENU_WORDS,
 } from "./ask-body-words";
-import { type AskPalette, type AskTextRenderer, ownPart, type TextMarks } from "./ask-text";
+import type { AskPalette, AskTextRenderer, TextMarks } from "./ask-text";
 import { BlockQuestionSlot, useBlockQuestionPlacement } from "./block-question";
 import { EarlierApproval } from "./EarlierApproval";
 import { HeldFoot, ReplySent, useReplySent } from "./held-foot";
 import { useQuestionHeading } from "./question-heading";
 import { BlockInstructionsSlot, RewriteInstructionsBox } from "./RewriteInstructionsBox";
 import { type AnswerQuote, useAnswerQuote } from "./useAnswerQuote";
-import { useAskCardMenu } from "./useAskCardMenu";
+import { AskMenuButton, AskMenuOverlays, useAskCardMenu } from "./useAskCardMenu";
 import { useAskCardScope } from "./useAskCardScope";
 import { useAskRewrite } from "./useAskRewrite";
 import { useGrowingBox } from "./useGrowingBox";
@@ -134,6 +133,7 @@ export interface ApprovalFootPress {
   readonly onRefusedPress: () => void;
   readonly refusal: string | null;
   readonly refusalShownBy: string | undefined;
+  readonly versionHeld: boolean;
 }
 
 const OUTLINE_FIELD = `min-w-0 text-page-ink ${lineBoxFlush} forced-colors:outline-1 forced-colors:outline-solid forced-colors:has-[textarea:focus-visible]:outline-none`;
@@ -274,7 +274,6 @@ export interface AskBodyProps {
   documents?: ReactNode;
   // biome-ignore lint/plugin/free-element-prop: Approve and Request changes, which the Inbox draws and the card holds at its foot
   approvalFoot?: (foot: ApprovalFootPress) => ReactNode;
-  approvalHold?: string | null;
   holdsFoot?: boolean;
   framed?: boolean;
 
@@ -304,7 +303,6 @@ export function AskBody({
   documentPanel,
   documents,
   approvalFoot,
-  approvalHold = null,
   holdsFoot = false,
 
   documentLink,
@@ -329,6 +327,7 @@ export function AskBody({
     answerOut,
     answerPlaceholder,
     answerRefusal,
+    approveRefusal,
     answers,
     askChanged,
     askedBack,
@@ -351,7 +350,6 @@ export function AskBody({
     onFormAttached,
     otherSelected,
     questionBackOut,
-    questionBackRefusal,
     questionLabel,
     reasonFieldShownBefore,
     reasonRequired: changesPicked,
@@ -371,12 +369,14 @@ export function AskBody({
     toggleOther,
     submitGuard,
     threadQuery,
+    unsentAfterAnswer,
     unsentAnswer,
     upload,
+    versionHeldNow,
+    versionHold,
     words,
   } = form;
   const reasonRequired = changesPicked && approvalAwaits;
-  const versionHold = approvalFoot === undefined ? null : approvalHold;
   const heldPressLine = heldPressWords(useHeldPress(displayedAsk.id), {
     changes: reasonRequired,
     documents: approvalDocuments(displayedAsk.approval),
@@ -400,6 +400,7 @@ export function AskBody({
     if (mutation.kept !== undefined || !mutation.keptPending) retriedNote.current = undefined;
   });
   const keptAnswer = mutation.kept ?? (mutation.keptPending ? retriedNote.current : undefined);
+  const retryAnswer = keptAnswer?.retry;
   const source = askTextSource(displayedAsk);
   const askOwner = ask.document ?? owner;
   const uploadOwner = askUploadOwner(displayedAsk, askOwner);
@@ -466,7 +467,6 @@ export function AskBody({
   const turnHolder = askTurnHolder(displayedAsk, (threadQuery.data?.replies ?? []).at(-1));
   const viewer = useQuery(whoAmIQuery()).data?.login;
   const [root, setRoot] = useState<HTMLDivElement | null>(null);
-  const [askerOpen, setAskerOpen] = useState(false);
   const rewriting = useAskRewrite({
     ask: displayedAsk,
     inBlock,
@@ -718,7 +718,9 @@ export function AskBody({
         {replySent ? (
           <ReplySent className={tooltips ? textSecondaryOnSurface : pageMutedText} />
         ) : null}
-        <div className="ml-auto flex flex-wrap items-center gap-2 @max-[30rem]/ask-foot:gap-1 @max-[30rem]/ask-foot:[&_button]:px-2">
+        <div
+          className={`ml-auto flex flex-wrap items-center gap-2 @max-[30rem]/ask-foot:gap-1 @max-[30rem]/ask-foot:[&_button]:px-2 ${CLEARANCE_FOR_28}`}
+        >
           {approvalFoot !== undefined && reasonRequired ? (
             <>
               {/* biome-ignore lint/plugin/native-control: Cancel takes the card's secondary look (refusableLook card-secondary) beside Send request for changes; the design Button takes no className, so it cannot draw this look unchanged */}
@@ -747,14 +749,14 @@ export function AskBody({
                 held={refusing}
                 look="card"
                 onRefusedPress={refusedPress.answer}
-                refusal={versionHold ?? answerRefusal}
+                refusal={answerRefusal}
                 refusalShownBy={reasonId.answer}
                 type="submit"
                 wordsMark={marks?.pageChrome}
               >
                 {ASK_APPROVAL_WORDS.send_changes}
               </RefusableButton>
-              {menu.splitButton({ look: "card", menuOnly: true })}
+              <AskMenuButton look="card" menu={menu} menuOnly />
             </>
           ) : approvalFoot !== undefined ? (
             <>
@@ -776,13 +778,14 @@ export function AskBody({
               >
                 {ASK_APPROVAL_WORDS.reply}
               </RefusableButton>
-              {menu.splitButton({ look: "card", menuOnly: true })}
+              <AskMenuButton look="card" menu={menu} menuOnly />
               {approvalFoot({
                 held: questionBackOut || uploading,
                 note: words.read,
                 onRefusedPress: refusedPress.approve,
-                refusal: versionHold ?? questionBackRefusal,
+                refusal: approveRefusal,
                 refusalShownBy: reasonId.approve,
+                versionHeld: versionHeldNow,
               })}
               {changesOption === undefined ? null : (
                 <RefusableButton
@@ -802,21 +805,23 @@ export function AskBody({
               )}
             </>
           ) : (
-            menu.splitButton({
-              look: "card",
-              onRefusedPress: menu.asksBack ? refusedPress.askBack : refusedPress.answer,
-              reasonId: menu.asksBack ? reasonId.askBack : reasonId.answer,
-            })
+            <AskMenuButton
+              look="card"
+              menu={menu}
+              onRefusedPress={menu.asksBack ? refusedPress.askBack : refusedPress.answer}
+              reasonId={menu.asksBack ? reasonId.askBack : reasonId.answer}
+            />
           )}
         </div>
       </div>
     ) : (
       <div className="flex gap-2">
-        {menu.splitButton({
-          onRefusedPress: menu.asksBack ? refusedPress.askBack : refusedPress.answer,
-          reasonId: menu.asksBack ? reasonId.askBack : reasonId.answer,
-          size: outline ? "small" : "regular",
-        })}
+        <AskMenuButton
+          menu={menu}
+          onRefusedPress={menu.asksBack ? refusedPress.askBack : refusedPress.answer}
+          reasonId={menu.asksBack ? reasonId.askBack : reasonId.answer}
+          size={outline ? "small" : "regular"}
+        />
       </div>
     );
   };
@@ -849,12 +854,9 @@ export function AskBody({
               : changing
                 ? { answer: answerRefusal, anyway: null, approve: null, askBack: null }
                 : {
-                    answer: menu.asksBack ? null : (versionHold ?? answerRefusal),
+                    answer: menu.asksBack ? null : answerRefusal,
                     anyway: null,
-                    approve:
-                      approvalFoot === undefined || reasonRequired
-                        ? null
-                        : (versionHold ?? questionBackRefusal),
+                    approve: approvalFoot === undefined || reasonRequired ? null : approveRefusal,
                     askBack: clarificationRefusal,
                   }
           }
@@ -937,7 +939,6 @@ export function AskBody({
             artifactSlug={artifactSlug}
             ask={completed}
             documentLink={documentLink}
-            documentPanel={documentPanel}
             edits={edits}
             frame={frame}
             framed={framed}
@@ -947,43 +948,27 @@ export function AskBody({
             palette={palette}
             quoteRef={quote?.record}
             renderText={renderText}
-          />
+          >
+            {documentPanel === undefined ? null : <div className="mt-4">{documentPanel}</div>}
+          </AskCompletionCard>
         )}
         {unsentAnswer === "" ? null : (
           <UnsentBox
             className="mt-3"
             testId="ask-unsent-answer"
             text={unsentAnswer}
-            why={ASK_CARD_WORDS.unsent_answer}
+            why={
+              unsentAfterAnswer ? ASK_CARD_WORDS.unsent_after_answer : ASK_CARD_WORDS.unsent_answer
+            }
           />
         )}
         {answerFailure !== null ? (
-          <QueryError
-            message={
-              mutation.error instanceof SendStoppedError
-                ? stoppedWriteNote(
-                    ASK_FORM_WORDS.stopped.answer,
-                    ASK_FORM_WORDS.stopped.answer_done,
-                    {
-                      anew: ASK_FORM_WORDS.stopped.closed,
-                      stopped: mutation.error,
-                    }
-                  )
-                : answerFailure.message
-            }
-          />
+          <QueryError message={answerFailure.message} />
         ) : mutation.kept === undefined ? null : (
           <KeptWriteNotice
             alert={mutation.kept.alert}
             className="mt-3"
-            message={stoppedWriteNote(
-              ASK_FORM_WORDS.stopped.answer,
-              ASK_FORM_WORDS.stopped.answer_done,
-              {
-                anew: ASK_FORM_WORDS.stopped.closed,
-                stopped: mutation.kept.refusal,
-              }
-            )}
+            message={keptAnswerNote(mutation.kept, true)}
             onDiscard={mutation.kept.discard}
           />
         )}
@@ -998,29 +983,6 @@ export function AskBody({
     );
   }
 
-  const dot = ownPart(marks, <Dot />);
-  const lead = inBlock ? null : (
-    <>
-      {isApproval && kindWords ? (
-        <>
-          <span className="shrink-0 font-semibold" {...marks?.pageChrome}>
-            {ASK_APPROVAL_WORDS.requested}
-          </span>
-          {dot}
-        </>
-      ) : null}
-      {!drawsUrgencyWord ? null : (
-        <>
-          <UrgencyWord urgency={urgency} {...marks?.pageChrome} />
-          {dot}
-        </>
-      )}
-      <span className={`shrink-0 font-semibold ${pageKindTag.question}`} {...marks?.pageChrome}>
-        {ASK_LINE_WORDS.kind}
-      </span>
-    </>
-  );
-  const badge = isApproval ? null : <RewriteBadge {...rewriting.badge} />;
   const options =
     (displayedAsk.options ?? []).length === 0 ? null : (
       <fieldset
@@ -1100,8 +1062,6 @@ export function AskBody({
         } else if (menu.asksBack) {
           event.preventDefault();
           sendClarification();
-        } else if (versionHold !== null) {
-          event.preventDefault();
         } else {
           submit(event, press);
         }
@@ -1131,16 +1091,15 @@ export function AskBody({
       ) : keptAnswer === undefined ? null : (
         <KeptWriteNotice
           alert={keptAnswer.alert}
-          message={keptNote(
-            keptAnswer,
-            ASK_FORM_WORDS.stopped.answer,
-            ASK_FORM_WORDS.stopped.answer_done
-          )}
+          message={keptAnswerNote(keptAnswer)}
           onDiscard={keptAnswer.discard}
-          onRetry={() => {
-            retriedNote.current = keptAnswer;
-            keptAnswer.retry();
-          }}
+          onRetry={
+            retryAnswer &&
+            (() => {
+              retriedNote.current = keptAnswer;
+              retryAnswer();
+            })
+          }
           retrying={mutation.kept === undefined}
         />
       )}
@@ -1149,7 +1108,11 @@ export function AskBody({
       ) : (
         <QueryError
           message={clarificationFailure(clarification)}
-          onRetry={() => submitGuard.retryLast("ask back", clarification)}
+          onRetry={
+            retryCanHelp(clarification.error)
+              ? () => submitGuard.retryLast("ask back", clarification)
+              : undefined
+          }
           retrying={questionBackOut}
         />
       )}
@@ -1261,29 +1224,27 @@ export function AskBody({
           {question}
         </>
       ) : (
-        <AskHeader
+        <CardAskHeader
+          Asker={AskAsker}
           agentNames={agentNames}
           ask={displayedAsk}
-          badge={badge}
-          control={(name) => (
-            <AskAsker
-              ask={displayedAsk}
-              onOpenChange={setAskerOpen}
-              open={askerOpen}
-              thread={threadQuery.data}
-            >
-              {name}
-            </AskAsker>
-          )}
-          leading={lead}
+          lead={
+            inBlock
+              ? undefined
+              : {
+                  approval: isApproval && kindWords,
+                  urgency: drawsUrgencyWord ? urgency : undefined,
+                }
+          }
           marks={marks}
           owner={askOwner}
-          place="card"
+          rewrite={isApproval ? undefined : rewriting.badge}
+          thread={threadQuery.data}
         >
           {ruleLine}
           {boxSlot === null ? instructionsBox : null}
           {question}
-        </AskHeader>
+        </CardAskHeader>
       )}
       {boxSlot === null || instructionsBox === null ? null : createPortal(instructionsBox, boxSlot)}
       {isApproval && documentLink ? (
@@ -1341,7 +1302,7 @@ export function AskBody({
         : answerFirst && !inFoot
           ? [heldForm, threadBlock]
           : [threadBlock, inFoot ? turnRegion : null, heldForm]}
-      {menu.overlays}
+      <AskMenuOverlays {...menu.overlays} />
     </>
   );
 

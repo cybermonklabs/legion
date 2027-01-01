@@ -1,0 +1,18 @@
+# On a terminal, a NO_COLOR that is set and empty changes nothing, and one that is set and not
+# empty leaves no color escape in the help or the refusal of mcp serve, slack-poster serve or
+# slack message send. script(1) gives each call a terminal on both streams.
+[!exec:script] skip 'script(1) is not on PATH, so no call here runs on a terminal: UNKNOWN'
+
+exec script -qec '"$CLI_BINARY" slack message send --help; "$CLI_BINARY" mcp serve --help; "$CLI_BINARY" slack-poster serve --help; "$CLI_BINARY" mcp serve --clitest-unknown-flag; true' /dev/null
+stdout 'Usage:\r\n  envoy slack message send'
+stdout 'envoy mcp serve was not called: 1 problem\r\n'
+cp stdout unset.txt
+
+env NO_COLOR=
+exec script -qec '"$CLI_BINARY" slack message send --help; "$CLI_BINARY" mcp serve --help; "$CLI_BINARY" slack-poster serve --help; "$CLI_BINARY" mcp serve --clitest-unknown-flag; true' /dev/null
+cmp stdout unset.txt
+
+env NO_COLOR=1
+exec script -qec '"$CLI_BINARY" slack message send --help; "$CLI_BINARY" mcp serve --help; "$CLI_BINARY" slack-poster serve --help; "$CLI_BINARY" mcp serve --clitest-unknown-flag; true' /dev/null
+stdout 'Usage:\r\n  envoy slack message send'
+! stdout '\x1b'

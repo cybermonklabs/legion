@@ -2,19 +2,19 @@ package main
 
 import (
 	"encoding/json"
+	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/sjawhar/envoy/clikit"
+	"github.com/sjawhar/envoy/envoyops"
 	"github.com/spf13/cobra"
 )
 
 const outcomeUnknown = 75
 
-// thisMachineHelp says where both commands read this machine's name (spec v58 line 2031).
 const thisMachineHelp = "ENVOY_MACHINE_ID, else HOSTNAME, else the host name"
 
-// listFilterFlags are the filter flags of session list (spec v58, Design "Lists and the
-// listener's pages"): every machine unless --machine or --local selects one.
 func listFilterFlags(cmd *cobra.Command) {
 	cmd.Flags().String("machine", "", "Select sessions on this machine ID; otherwise list every machine")
 	cmd.Flags().Bool("local", false, "Select sessions on this machine: "+thisMachineHelp)
@@ -24,8 +24,6 @@ func listFilterFlags(cmd *cobra.Command) {
 	cmd.Flags().Bool("subagents", false, "Include subagent sessions")
 }
 
-// broadcastFilterFlags are the filter flags of session broadcast: this machine unless --machine
-// or --all-machines selects others. Subagent sessions are always left out.
 func broadcastFilterFlags(cmd *cobra.Command) {
 	cmd.Flags().String("machine", "", "Select sessions on this machine ID; otherwise this machine")
 	cmd.Flags().Bool("local", false, "Select sessions on this machine, the default: "+thisMachineHelp)
@@ -45,6 +43,60 @@ func messageFlagDetails() map[string]clikit.FlagDetails {
 		"message":      {FileForm: "--message-file PATH|-"},
 		"message-file": {FileForm: "PATH or - for stdin"},
 	}
+}
+
+func sendFlagDetails() map[string]clikit.FlagDetails {
+	details := messageFlagDetails()
+	details["urgency"] = clikit.FlagDetails{Values: urgencies}
+	details["expects-reply"] = clikit.FlagDetails{Values: replyExpectations}
+	return details
+}
+
+var (
+	urgencies         = []string{"low", "med", "high", "blocking"}
+	replyExpectations = []string{"false", "optional", "required"}
+)
+
+func messageFieldFlags(cmd *cobra.Command) {
+	cmd.Flags().String("in-reply-to", "", "ID of the message this one answers")
+	cmd.Flags().String("supersedes", "", "ID of an earlier message this one replaces")
+	cmd.Flags().String("urgency", "", "How urgent the message is")
+	cmd.Flags().String("expects-reply", "", "Whether the sender expects a reply")
+	cmd.Flags().Int64("expires-at", 0, "When the message expires, in milliseconds since 1970 (UTC)")
+}
+
+func messageFieldProblems(cmd *cobra.Command) []string {
+	var problems []string
+	if urgency, _ := cmd.Flags().GetString("urgency"); cmd.Flags().Changed("urgency") && !slices.Contains(urgencies, urgency) {
+		problems = append(problems, "--urgency must be one of "+strings.Join(urgencies, ", ")+".")
+	}
+	if reply, _ := cmd.Flags().GetString("expects-reply"); cmd.Flags().Changed("expects-reply") && !slices.Contains(replyExpectations, reply) {
+		problems = append(problems, "--expects-reply must be one of "+strings.Join(replyExpectations, ", ")+".")
+	}
+	return problems
+}
+
+func messageFields(cmd *cobra.Command, text, key string) envoyops.Message {
+	m := envoyops.Message{Text: text, IdempotencyKey: key}
+	flagText := func(name string) *string {
+		if !cmd.Flags().Changed(name) {
+			return nil
+		}
+		value, _ := cmd.Flags().GetString(name)
+		return &value
+	}
+	m.InReplyTo, m.Supersedes, m.Urgency = flagText("in-reply-to"), flagText("supersedes"), flagText("urgency")
+	if reply := flagText("expects-reply"); reply != nil {
+		m.ExpectsReply = json.RawMessage(strconv.Quote(*reply))
+		if *reply == "false" {
+			m.ExpectsReply = json.RawMessage("false")
+		}
+	}
+	if cmd.Flags().Changed("expires-at") {
+		at, _ := cmd.Flags().GetInt64("expires-at")
+		m.ExpiresAt = &at
+	}
+	return m
 }
 
 func configFlag(cmd *cobra.Command) {
@@ -95,7 +147,7 @@ func bodyProblems(cmd *cobra.Command, required bool) []string {
 }
 
 func messageArgs(cmd *cobra.Command, _ []string) error {
-	problems := bodyProblems(cmd, true)
+	problems := append(bodyProblems(cmd, true), messageFieldProblems(cmd)...)
 	if cmd.Flags().Changed("payload-json") {
 		payload, _ := cmd.Flags().GetString("payload-json")
 		if !json.Valid([]byte(payload)) {

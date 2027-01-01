@@ -175,6 +175,39 @@ func TestADocumentReadAtACutIsTheVersionThen(t *testing.T) {
 	}
 }
 
+// The index keeps the marker that a list had when its words last changed, and the version at the cut has the other one.
+func TestAListWhoseMarkerChangedGivesItsIDAtACut(t *testing.T) {
+	t.Parallel()
+	handler, database := testserver.NewTestHandlerWithStore(t)
+	issue := apitest.CreateInteractionIssue(t, handler, "ASDL", "Lists read at a cut", "# Spec\n\nThe spec.\n")
+	notes := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "notes.md", "Intro.\n\n- One.\n- Two.\n\n* Three.\n").Artifact
+	testserver.EditIssueDocument(t, handler, issue.Key, notes.Slug, []map[string]any{{"op": "insert", "after": "Intro.", "markdown": "- Added."}})
+	text := "/api/v1/artifacts/" + notes.ID + "/text?blocks=true"
+	idsOf := func(what string, answer apitest.AsOfAnswer) map[string]string {
+		t.Helper()
+		var read documentkit.ArtifactTextForTest
+		if err := json.Unmarshal(answer.Body, &read); err != nil || answer.Status != http.StatusOK || read.Blocks == nil {
+			t.Fatalf("%s: status=%d, %v: %s", what, answer.Status, err, apitest.AbbreviateAnswer(answer.Body))
+		}
+		ids := map[string]string{}
+		for _, block := range *read.Blocks {
+			ids[read.Markdown[block.From:block.To]] = block.ID
+		}
+		return ids
+	}
+	present := idsOf("the present text", apitest.DocumentRead(t, handler, text))
+	for _, list := range []string{"- Added.", "* One.\n* Two.", "- Three."} {
+		if present[list] == "" {
+			t.Fatalf("the present text has the blocks %v, want a list %q", present, list)
+		}
+	}
+	cut := apitest.DatabaseCut(t, database)
+	apitest.AwaitDatabasePast(t, database, cut.Time())
+	if then := idsOf("the text at the cut", apitest.DocumentRead(t, handler, testserver.WithAsOf(t, text, cut))); !maps.Equal(then, present) {
+		t.Errorf("the blocks at the cut have the ids %v, want %v", then, present)
+	}
+}
+
 func TestAVersionThatNamesNoTypeIsRefusedAtACut(t *testing.T) {
 	t.Parallel()
 	for _, variant := range []struct {
@@ -456,9 +489,10 @@ func TestACopiedAskAtACutNamesItsSource(t *testing.T) {
 	}
 }
 
-// TestAMovedAskBlockStandsAtACutWhereItStoodThen: the decisions step moves an ask's block to another
-// document of its issue and leaves no event. The text at a cut before the move shows the ask in the
-// document that its newest event names, and in a copy of that document.
+// TestAMovedAskBlockStandsAtACutWhereItStoodThen: an ask's block can stand in another document of
+// its issue than the one its newest event names, with no event of the move. The text at a
+// cut before the move shows the ask in the document that its newest event names, and in a copy of
+// that document.
 func TestAMovedAskBlockStandsAtACutWhereItStoodThen(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{TestHooks: true, Clock: clock.Real(), Settle: 20 * time.Millisecond})

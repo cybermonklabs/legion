@@ -10,7 +10,7 @@ func addSlackPosterServe(program *clikit.Program, root *cobra.Command) {
 	cmd := &cobra.Command{Use: "serve", Short: "Post one Slack message as the poster child of slack_post.", RunE: runSlackPosterServe}
 	parent.AddCommand(cmd)
 	program.Declare(cmd, clikit.Declaration{
-		Kind: clikit.Protocol, Source: "local",
+		Kind: clikit.Protocol, Source: "local", Right: clikit.NoRight,
 		Description: "The poster child that agent-secrets runs for slack message send and slack_post, with the bot token in SLACK_POST_BOT_TOKEN. " +
 			"It reads conversations.info to refuse a direct message, then posts with chat.postMessage. Run it only through agent-secrets.",
 		Input:     `One JSON object on stdin: {"api","channel","thread_ts","text"}.`,

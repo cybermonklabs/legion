@@ -17,8 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 )
 
-// stateDirs are the directories c-auth-state part (6) watches during a call: HOME, the temporary
-// directory, each XDG_* directory and the working directory.
 var stateDirs = []string{"HOME", "TMPDIR", "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_RUNTIME_DIR", "work"}
 
 // TestTradedCredentialStateStaysInItsDirectories is c-auth-state part (6). The leaves that must
@@ -97,8 +95,6 @@ type expectedTrader struct {
 	Sources []string `json:"sources"`
 }
 
-// expectedTraders reads the spec's list of leaves that trade a broker credential, and prints how
-// many it read. An empty list is UNKNOWN and fails.
 func expectedTraders(t *testing.T, file string) []expectedTrader {
 	t.Helper()
 	leaves, err := readTraders(file)
@@ -157,8 +153,6 @@ type stateRun struct {
 	trades        []string
 }
 
-// runWithStateDirs runs envoy args as runExample does, against the example rig, with each watched
-// directory new and empty. Without runtime, XDG_RUNTIME_DIR is unset.
 func runWithStateDirs(t *testing.T, bin string, args []string, runtime bool) (stateRun, map[string]string) {
 	t.Helper()
 	r := exampleRig(t)
@@ -205,7 +199,6 @@ func runWithStateDirs(t *testing.T, bin string, args []string, runtime bool) (st
 	return run, dirs
 }
 
-// stateProblems walks each watched directory after a call.
 func stateProblems(dirs map[string]string, runtime bool, token string) (problems, files []string) {
 	for _, name := range stateDirs {
 		err := filepath.WalkDir(dirs[name], func(path string, entry fs.DirEntry, err error) error {
@@ -254,8 +247,6 @@ type catalogueCommand struct {
 	Examples []example `json:"examples"`
 }
 
-// ordinaryCall gives the leaf's first example of class fake or dry-run, without its envoy word. A
-// leaf with none (cobra's help and completion commands) runs its bare path, and the note says so.
 func ordinaryCall(leaf catalogueCommand) (args []string, dryRun bool, note string) {
 	for _, e := range leaf.Examples {
 		if e.Class != "fake" && e.Class != "dry-run" {

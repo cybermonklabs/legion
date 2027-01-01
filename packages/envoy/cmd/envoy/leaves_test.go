@@ -10,7 +10,6 @@ import (
 	"net/http/httptest"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -63,13 +62,12 @@ func namesTheCommand(agent, version, path string) bool {
 }
 
 func TestEnvoyContractScripts(t *testing.T) {
-	files, err := filepath.Glob(filepath.Join("testdata", "script", "*.txtar"))
+	files, err := filepath.Glob(filepath.Join("testdata", "leaves", "*.txtar"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	files = slices.DeleteFunc(files, func(file string) bool { return filepath.Base(file) == "help_reads.txtar" })
 	if len(files) == 0 {
-		t.Fatal("testdata/script holds no script of the leaves: UNKNOWN")
+		t.Fatal("testdata/leaves holds no script of the leaves: UNKNOWN")
 	}
 	for _, tags := range [][]string{nil, {"testhooks"}} {
 		t.Run("tags="+strings.Join(tags, ","), func(t *testing.T) {

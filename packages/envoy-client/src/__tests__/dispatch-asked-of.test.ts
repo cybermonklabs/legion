@@ -17,7 +17,7 @@ describe("dispatch issue-update sets who the issue's asks wait on", () => {
 
     expect(set.stderr).toBe("");
     expect(set.code).toBe(0);
-    expect(calls()).toEqual(["GET /api/v1/issues/DSP-1", "PATCH /api/v1/issues/DSP-1"]);
+    expect(calls()).toEqual(["GET /api/v1/issues/DSP-1", "PATCH /api/v2/issues/DSP-1"]);
     expect(sentAssignee()).toBe(ASSIGNEE);
     expect(set.stdout).toContain(`assignee -> ${ASSIGNEE}`);
 
@@ -26,7 +26,7 @@ describe("dispatch issue-update sets who the issue's asks wait on", () => {
 
     expect(cleared.stderr).toBe("");
     expect(cleared.code).toBe(0);
-    expect(calls()).toEqual(["GET /api/v1/issues/DSP-1", "PATCH /api/v1/issues/DSP-1"]);
+    expect(calls()).toEqual(["GET /api/v1/issues/DSP-1", "PATCH /api/v2/issues/DSP-1"]);
     expect(sentAssignee()).toBeNull();
     expect(cleared.stdout).toContain("assignee cleared");
   });

@@ -171,7 +171,7 @@ func TestReadyzNamesAMiddleMigrationBelowTheHighest(t *testing.T) {
 func TestReadyzNamesAnIncompletePassOrAbsentAssets(t *testing.T) {
 	t.Parallel()
 	for _, pass := range []string{"version-counts-fill", "person-answers-fill", "workflow-step-order-fill",
-		"workflow-task-attempt-keys-fill", "decisions-phase-1", "dashboard-assets"} {
+		"workflow-task-attempt-keys-fill", "dashboard-assets"} {
 		t.Run(pass, func(t *testing.T) {
 			db := storetest.Open(t)
 			env := stepEnvironment(t, db)
@@ -872,7 +872,7 @@ func TestReadyzAnswersWhileEveryPooledConnectionIsHeld(t *testing.T) {
 		defer connection.Release()
 	}
 
-	server := httptest.NewServer(dispatchHandler(http.NewServeMux(), metrics.New(), database, nil, clock.Deadline{}, natsHealth{}, nil, nil, "", nil, nil, issuers{}, nil))
+	server := httptest.NewServer(dispatchHandler(http.NewServeMux(), metrics.New(), database, nil, clock.Deadline{}, natsHealth{}, nil, nil, "", nil, issuers{}, nil))
 	defer server.Close()
 	requireReadyz(t, server.URL, time.Second)
 }
@@ -942,7 +942,7 @@ func TestAProbeWhoseClientLeavesKeepsThePrerequisiteReadsConnection(t *testing.T
 func TestReadyzRecoversOnTheNextProbeWhileTheTimedOutConnectionIsHeld(t *testing.T) {
 	gate := storetest.NewStatementGate()
 	database, link := storetest.LinkedStore(t, storetest.Open(t), gate)
-	server := httptest.NewServer(dispatchHandler(http.NewServeMux(), metrics.New(), database, nil, clock.Deadline{}, natsHealth{}, nil, nil, "", nil, nil, issuers{}, nil))
+	server := httptest.NewServer(dispatchHandler(http.NewServeMux(), metrics.New(), database, nil, clock.Deadline{}, natsHealth{}, nil, nil, "", nil, issuers{}, nil))
 	defer server.Close()
 	requireReadyz(t, server.URL, time.Second)
 

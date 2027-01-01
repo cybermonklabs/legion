@@ -20,11 +20,6 @@
       "bun": "./conversation-option.ts",
       "default": "./conversation-option.ts"
     },
-    "./delivery-seed": {
-      "types": "./delivery-seed.ts",
-      "bun": "./delivery-seed.ts",
-      "default": "./delivery-seed.ts"
-    },
     "./fake-broker-helpers": {
       "types": "./fake-broker-helpers.ts",
       "bun": "./fake-broker-helpers.ts",

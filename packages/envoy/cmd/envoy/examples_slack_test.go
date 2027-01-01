@@ -1,8 +1,6 @@
 package main
 
 import (
-	"fmt"
-	"slices"
 	"strings"
 	"testing"
 
@@ -11,6 +9,7 @@ import (
 )
 
 type slackExample struct {
+	t      *testing.T
 	slack  *slackposttest.Slack
 	broker *slackposttest.Broker
 }
@@ -21,6 +20,7 @@ func slackExampleFixture(t *testing.T, r *envoyopstest.Rig) slackExample {
 		return slackposttest.Fixed(slackposttest.JSON(value))
 	}
 	f := slackExample{
+		t: t,
 		slack: slackposttest.NewSlack(t,
 			answer(map[string]any{"ok": true, "channel": "C01234567", "ts": "1700000000.000200"}),
 			answer(map[string]any{"ok": true, "channel": map[string]any{"id": "C01234567", "is_channel": true, "is_im": false, "is_mpim": false}})),
@@ -34,20 +34,16 @@ func slackExampleFixture(t *testing.T, r *envoyopstest.Rig) slackExample {
 	return f
 }
 
-func (f slackExample) stdin(args []string) string {
-	switch {
-	case slices.Equal(args, []string{"mcp", "serve"}):
-		return `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"envoy-example","version":"1"}}}` + "\n"
-	case slices.Equal(args, []string{"slack-poster", "serve"}):
-		return fmt.Sprintf(`{"api":%q,"channel":"C01234567","text":"hello"}`, f.slack.URL)
-	}
-	return "hello"
+func (f slackExample) stdin() string {
+	apiWithoutALink := strings.ReplaceAll(f.slack.URL, "/", `\/`)
+	return `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"envoy-example","version":"1"}},` +
+		`"api":"` + apiWithoutALink + `","channel":"C01234567","text":"hello"}` + "\n"
 }
 
-func (f slackExample) reached(t *testing.T) []string {
-	t.Helper()
+func (f slackExample) reached() []string {
+	f.t.Helper()
 	var reached []string
-	for _, call := range f.broker.Calls(t) {
+	for _, call := range f.broker.Calls(f.t) {
 		reached = append(reached, "agent-secrets "+strings.Join(call, " "))
 	}
 	for _, read := range f.slack.Reads() {

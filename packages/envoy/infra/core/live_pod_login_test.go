@@ -104,10 +104,24 @@ func startPodHub(t *testing.T) *podHub {
 
 	_, err := reconcile.Apply(rigContext(t), h.admins[0].Conn, topology.Declared())
 	require.NoError(t, err)
+	h.keepMarks(t)
 	require.NoError(t, bustest.ProvisionOn(t, h.admins[0].Conn, 3))
 	_, err = consumernames.CreateSessionBucket(rigContext(t), h.admins[0].Conn, bus.ConnRequester{Conn: h.admins[0].Conn}, 3, consumernames.StoreState{Boundary: 1})
 	require.NoError(t, err)
 	return h
+}
+
+// keepMarks takes the age off fan-out's liveness store. Its 7 seconds would end the administrator's marks while the
+// login sends its requests, and stored would read that as the login's change.
+func (h *podHub) keepMarks(t *testing.T) {
+	t.Helper()
+	stream, err := h.js.Stream(rigContext(t), kvStream(topology.FanoutLivenessBucket))
+	require.NoError(t, err)
+	settings := stream.CachedInfo().Config
+	require.NotZero(t, settings.MaxAge)
+	settings.MaxAge = 0
+	_, err = h.js.UpdateStream(rigContext(t), settings)
+	require.NoError(t, err)
 }
 
 func (h *podHub) startListener(t *testing.T) *listenertest.Listener {

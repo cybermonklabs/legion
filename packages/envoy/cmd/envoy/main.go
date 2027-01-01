@@ -1,9 +1,7 @@
 package main
 
 import (
-	"context"
 	"errors"
-	"os"
 	"runtime/debug"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -12,8 +10,6 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 )
-
-func main() { os.Exit(newProgram(migration).Run(context.Background(), os.Args[1:])) }
 
 func newProgram(table []clikit.MigrationRow) *clikit.Program {
 	plantRead("constructor")
@@ -48,7 +44,10 @@ func newProgram(table []clikit.MigrationRow) *clikit.Program {
 	addSlackPosterServe(program, root)
 
 	program.Before = func(args []string) (*cobra.Command, error) {
-		return nil, refuseOldForm(root, table, args)
+		if err := refuseOldForm(root, table, args); err != nil {
+			return nil, err
+		}
+		return nil, refuseSourceEnvoy(args)
 	}
 	program.GroupError = groupRefusal(root, table)
 	program.Prepare()
@@ -56,7 +55,7 @@ func newProgram(table []clikit.MigrationRow) *clikit.Program {
 	root.SetFlagErrorFunc(func(cmd *cobra.Command, err error) error {
 		var unknown *pflag.NotExistError
 		if errors.As(err, &unknown) && unknown.GetSpecifiedName() == "source" && unknown.GetSpecifiedShortnames() == "" {
-			return clikit.Usage(sourceRefusal)
+			return clikit.Usage("Unknown flag --source. Envoy sends every message as source agent.")
 		}
 		return flagError(cmd, err)
 	})

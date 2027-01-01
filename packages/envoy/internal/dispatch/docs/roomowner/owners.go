@@ -197,9 +197,11 @@ func (o *Owners) Take(ctx context.Context, q store.Queryer, claim Claim) (Held, 
 // TakeAgain takes the document of a claim that Take refused with ErrFenced, once this process is no
 // longer giving the document up. The row must stand as judged, or show only a move of this process:
 // it took the free document, or it gave the document up. After any other change, and where the
-// give-up is still under way after giveUpLimit, TakeAgain answers ErrFenced. Another process can have the document open even so, since a process opens a document
-// before it takes it. Its append is refused once the history is replaced, and the caller first makes
-// sure that this process still hears the others.
+// give-up is still under way after giveUpLimit, TakeAgain answers ErrFenced. The caller first makes
+// sure that this process still hears the others, and asks again afterwards whether one of them has
+// the document open. One can have it open even so, since a process opens a document before it takes
+// it. Once the history is replaced, the store takes an edit of that page only where the edit fits the
+// new history, and the page is closed.
 func (o *Owners) TakeAgain(ctx context.Context, q store.Queryer, claim Claim) (Held, error) {
 	judged := claim.standing
 	began := clock.Real().Now()

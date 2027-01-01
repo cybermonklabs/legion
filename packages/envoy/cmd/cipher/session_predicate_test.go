@@ -304,7 +304,6 @@ func TestASocketFailureNamesNoSessionAndGoesOn(t *testing.T) {
 		{"no_session", answering(agentsockettest.FirstBindingStarts()[0]), commands},
 		{refusals[0].Name, answering(refusals[0].Answer), commands},
 		{refusals[1].Name, answering(refusals[1].Answer), commands},
-		// One command: the client waits out its 10 s bound for a socket that does not answer.
 		{"a socket path where nothing listens", agentsockettest.RefusedPath(t), commands[:1]},
 	} {
 		env := []string{"ENVOY_AGENT_SOCKET=" + c.socket, "OMP_SESSION_ID=" + sessionA, "DISPATCH_SESSION_ID=" + sessionB}

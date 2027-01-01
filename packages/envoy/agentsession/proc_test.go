@@ -36,8 +36,6 @@ func (f fakeProc) Readlink(name string) (string, error) {
 	return "", &fs.PathError{Op: "readlink", Path: name, Err: fs.ErrPermission}
 }
 
-// newProc is a /proc whose self has the given status (none when empty) and the parent chain[0],
-// each process of chain the parent of the one before it and the last one with no parent.
 func newProc(status string, chain []agentsession.Process) fakeProc {
 	f := fakeProc{files: map[string]string{}, links: map[string]string{}}
 	if status != "" {

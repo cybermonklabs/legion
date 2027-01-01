@@ -4,12 +4,14 @@ fake-start slack API loopback
 fake-route slack GET /conversations.info channel-info.json
 fake-route slack POST /chat.postMessage posted.json
 
+# leaf: slack-poster serve output,whole
 env SLACK_POST_BOT_TOKEN=xoxb-granted
 env SLACK_POST_SECRET_NAME=ACME_SLACK_BOT_TOKEN
 exec sh -c 'printf ''{"api":" http:%s","channel":"C00000000","thread_ts":"1700000000.000100","text":"hi"}'' "${API#http://}" > request.json'
 stdin request.json
 exits 0 $CLI_BINARY slack-poster serve
 cmp stdout want-posted.txt
+fake-fed slack stdout
 ! stderr .
 fake-expect slack expect.json
 

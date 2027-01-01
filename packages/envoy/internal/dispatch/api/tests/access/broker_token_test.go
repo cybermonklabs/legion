@@ -27,14 +27,13 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
-	apiMoveAccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
+	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/accessrule"
 	"github.com/sjawhar/envoy/internal/dispatch/store/dpopreplay"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/ratelimit"
@@ -997,8 +996,12 @@ func TestDispatchKeepsABrokerAnswerTenMinutesAtMost(t *testing.T) {
 		t.Fatalf("whoami while the broker holds the token live: status=%d body=%s", who.Code, who.Body.String())
 	}
 	socket := caller.Presenting(t, http.MethodGet, "/ws/live", token, nil)
+	socket = socket.WithContext(context.WithValue(socket.Context(), core.BrokerSocketKeptKeyForTest{}, &core.BrokerSocketKeptForTest{}))
 	if _, _, err := api.ServerOptionalActorForTest(served, socket); err != nil {
 		t.Fatalf("the socket's upgrade while the broker holds the token live: %v", err)
+	}
+	if err := api.ServerCallerStillResolvesForTest(served, socket); err != nil {
+		t.Fatalf("the open socket's caller while the broker holds the token live: %v", err)
 	}
 
 	rig.Broker.Says(token, ciphertoken.Introspection{Active: false})
@@ -1876,11 +1879,11 @@ func TestNoMintHoldsLegionStatus(t *testing.T) {
 	}
 	t.Run("a row written straight into the table", func(t *testing.T) {
 		for _, scopes := range [][]string{{model.ScopeLegionStatus}, {model.ScopePerson, model.ScopeLegionStatus}} {
-			plaintext, hash := apiMoveAccess.NewAgentTokenForTest()
+			plaintext, hash := apiaccess.NewAgentTokenForTest()
 			_, err := rig.Database.Pool.Exec(context.Background(), `
 				insert into agent_tokens (owner, name, token_hash, prefix, scopes)
 				values ($1, $2, $3, $4, $5)
-			`, apitest.BrokerTestPerson, "straight", hash[:], plaintext[len("dsp_"):len("dsp_")+apiMoveAccess.AgentTokenPrefixLengthForTest], scopes)
+			`, apitest.BrokerTestPerson, "straight", hash[:], plaintext[len("dsp_"):len("dsp_")+apiaccess.AgentTokenPrefixLengthForTest], scopes)
 			state := store.ReadSQLState(err)
 			if !state.Is(pgerrcode.CheckViolation) || state.PgError().ConstraintName != "agent_tokens_scopes_check" {
 				t.Errorf("an insert of a token holding %q: %v, want SQLSTATE %s naming agent_tokens_scopes_check", scopes, err, pgerrcode.CheckViolation)
@@ -2022,7 +2025,7 @@ func TestABrokerTokenIsHeldToItsAnswersDeadlineAcrossTheSessionsTie(t *testing.T
 					if err := hold.QueryRow(t.Context(), `select pg_backend_pid()`).Scan(&holder); err != nil {
 						t.Fatalf("read the holding backend: %v", err)
 					}
-					if err := accessrule.RecordReachedProjects(t.Context(), hold, []string{apitest.BrokerTestProject}, []string{apitest.BrokerTestPerson}); err != nil {
+					if err := store.ExecLockWait(t.Context(), hold, store.SessionOwnersLock, []string{apitest.BrokerTestPerson}); err != nil {
 						t.Fatalf("take the person's session-owner lock: %v", err)
 					}
 
