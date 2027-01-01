@@ -305,6 +305,20 @@ function TimelineChart({
     const format = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", timeZone });
     return (at: number) => format.format(at);
   }, [timeZone]);
+  const dayParts = useMemo(() => {
+    const format = new Intl.DateTimeFormat("en-GB", {
+      day: "numeric",
+      month: "short",
+      timeZone,
+      year: "numeric",
+    });
+    return (at: number) => {
+      const parts = format.formatToParts(at);
+      const part = (type: Intl.DateTimeFormatPartTypes) =>
+        parts.find((one) => one.type === type)?.value ?? "";
+      return { day: part("day"), month: part("month"), year: part("year") };
+    };
+  }, [timeZone]);
   const hours = useMemo(
     () =>
       new Intl.DateTimeFormat("en-GB", {
@@ -343,9 +357,13 @@ function TimelineChart({
   }, [all, only, order]);
   const outputs = only === undefined ? read.outputs : [];
   const due = read.due_date === null ? undefined : dayEnd(read.due_date, clock);
+  const finish = useMemo(
+    () => (closed === undefined ? finishOf(all, planned, due, now, ratio) : undefined),
+    [all, closed, due, now, planned, ratio]
+  );
   const late = useMemo(
-    () => (closed === undefined ? lateChain(all, planned, due, now) : new Set<string>()),
-    [all, closed, due, now, planned]
+    () => (finish?.lateness === "late" ? lateChain(all, planned, due, now) : new Set<string>()),
+    [all, due, finish, now, planned]
   );
   const span = timeWindow(
     [...tasks.filter((task) => !isChild(task)).flatMap(taskTimes), ...outputs.flatMap(outputTimes)],
@@ -363,7 +381,6 @@ function TimelineChart({
     clock
   );
   const reach = SINCE_SPANS[since];
-  const finish = closed === undefined ? finishOf(all, planned, due) : undefined;
   const most = mostAtOnce(all, now);
   const freed = useMemo(() => freedBy(all, planned, now), [all, now, planned]);
   const historyFailed = ratio === null && read.signs_incomplete === true;
@@ -373,10 +390,7 @@ function TimelineChart({
     cut: reach === undefined ? undefined : now - reach,
     day,
     due,
-    finish:
-      finish === undefined
-        ? undefined
-        : { at: finish.at, late: finish.late !== undefined && finish.late > 0 },
+    finish: finish === undefined ? undefined : { at: finish.at, late: finish.lateness === "late" },
     freed,
     historyFailed,
     late,
@@ -387,6 +401,11 @@ function TimelineChart({
     room,
     when: (at) => `${day(at)} ${hours.format(at)}`,
   };
+  const between =
+    finish === undefined || day(finish.early) === day(finish.last)
+      ? undefined
+      : TIMELINE_WORDS.finish_between(dayParts(finish.early), dayParts(finish.last));
+  const dueDay = due === undefined ? "" : day(due - 1);
   const finishDetail = [
     ...(ratio === null
       ? [historyFailed ? TIMELINE_WORDS.finish_history_failed : TIMELINE_WORDS.finish_no_history]
@@ -396,6 +415,7 @@ function TimelineChart({
             ratio.median,
             TIMELINE_WORDS.finish_range(ratio.tasks, ratio.q25, ratio.q75)
           ),
+          ...(between === undefined ? [] : [TIMELINE_WORDS.finish_range_dates]),
         ]),
     TIMELINE_WORDS.finish_at_once(most),
   ].join(" ");
@@ -618,15 +638,16 @@ function TimelineChart({
                 type="button"
               >
                 {TIMELINE_WORDS.finish(day(finish.at))}
-                {finish.late === undefined ? null : ", "}
-                {finish.late === undefined ? null : finish.late === 0 ? (
-                  TIMELINE_WORDS.finish_in_time
-                ) : (
-                  <span className="text-page-failed">
-                    {TIMELINE_WORDS.finish_late(finish.late)}
-                  </span>
-                )}
-                .
+                {between === undefined ? null : ` ${between}`}.
+                {finish.lateness === "may_be_late"
+                  ? ` ${TIMELINE_WORDS.finish_may_be_late(dueDay)}`
+                  : null}
+                {finish.lateness === "late" ? (
+                  <>
+                    {" "}
+                    <span className="text-page-failed">{TIMELINE_WORDS.finish_late(dueDay)}</span>
+                  </>
+                ) : null}
               </button>
               {finish.unestimated === 0
                 ? null

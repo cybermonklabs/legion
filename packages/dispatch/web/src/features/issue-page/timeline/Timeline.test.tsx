@@ -26,7 +26,7 @@ import { KeymapProvider } from "../../shell/KeymapProvider";
 import { appKeymap, useKeymapScope } from "../../shell/keymap";
 import { PLAN_WORDS } from "../page-words";
 import { Timeline, type TimelineProps } from "./Timeline";
-import { childHref, DOCUMENT_LOOK, MERGED_LOOK } from "./TimelineRows";
+import { childHref, DOCUMENT_LOOK, LATE_LOOK, MERGED_LOOK } from "./TimelineRows";
 import {
   childTask,
   hoursFromNow,
@@ -1260,7 +1260,7 @@ test("a task's name is the first sentence of its line as plain words, in its row
   }
 });
 
-test("one line under the switches says when the issue is expected to finish, late or in time against its due date, and how many tasks have no estimate", () => {
+test("one line under the switches says when the issue is expected to finish, with no history one date that is late once past the due date, and how many tasks have no estimate", () => {
   const tasks = [
     timelineTask("a", { estimate_minutes: 30 * 60 }),
     timelineTask("b", { estimate_minutes: 24 * 60, needs: ["a"] }),
@@ -1292,18 +1292,107 @@ test("one line under the switches says when the issue is expected to finish, lat
     }
   };
   const dueDay = (at: number) => new Date(at).toLocaleDateString("en-CA");
+  const before = day(end - 2 * 24 * HOUR);
   expect(lineOf(timelineRead(tasks, { due_date: dueDay(end - 2 * 24 * HOUR) }))).toEqual({
-    late: TIMELINE_WORDS.finish_late(2),
+    late: TIMELINE_WORDS.finish_late(before),
     place: [true, true],
-    words: `${TIMELINE_WORDS.finish(day(end))}, ${TIMELINE_WORDS.finish_late(2)}. ${TIMELINE_WORDS.finish_unestimated(1)}`,
+    words: `${TIMELINE_WORDS.finish(day(end))}. ${TIMELINE_WORDS.finish_late(before)} ${TIMELINE_WORDS.finish_unestimated(1)}`,
   });
-  expect(lineOf(timelineRead(tasks, { due_date: dueDay(end) })).words).toBe(
-    `${TIMELINE_WORDS.finish(day(end))}, ${TIMELINE_WORDS.finish_in_time}. ${TIMELINE_WORDS.finish_unestimated(1)}`
-  );
+  expect(lineOf(timelineRead(tasks, { due_date: dueDay(end) }))).toMatchObject({
+    late: null,
+    words: `${TIMELINE_WORDS.finish(day(end))}. ${TIMELINE_WORDS.finish_unestimated(1)}`,
+  });
   expect(lineOf(timelineRead(tasks.slice(0, 2))).words).toBe(`${TIMELINE_WORDS.finish(day(end))}.`);
   expect(lineOf(timelineRead([tasks[2] ?? timelineTask("c")])).words).toBeNull();
   expect(lineOf(timelineRead(tasks, { closed_at: hoursFromNow(0) })).words).toBeNull();
   expect(TIMELINE_WORDS.finish_unestimated(2)).toBe("2 tasks have no estimate.");
+});
+
+test("with history the finish gives the range its quartiles make, may be late in the normal colours while the due date falls inside it, and is late and red only once the early end is past it", () => {
+  const ratio = { median: 1, project: "CORE", q25: 0.5, q75: 2, tasks: 18 };
+  const dueDay = (at: number) => new Date(at).toLocaleDateString("en-CA");
+  const working = (estimate: number) =>
+    timelineTask("a", {
+      estimate_minutes: estimate * 60,
+      runs: [timelineRun("implement", -1, null)],
+    });
+  const seen = (extra: Partial<IssueTimeline>, estimate = 30) =>
+    withHeadWidth(1000, () => {
+      const view = renderTimeline(
+        timelineRead([working(estimate)], { estimate_ratio: ratio, ...extra })
+      );
+      try {
+        const line = view.container.querySelector("[data-timeline-finish]");
+        const lines = [...view.container.querySelectorAll("[data-timeline-finish-line]")];
+        return {
+          bars: view.container.querySelectorAll(`.${LATE_LOOK.split(" ")[0]}`).length > 0,
+          detail:
+            view.container.querySelector("[data-timeline-finish-detail]")?.textContent ?? null,
+          key: view.container.querySelector("[data-timeline-key]")?.textContent ?? "",
+          label: view.container.querySelector("[data-timeline-finish-label]")?.textContent ?? null,
+          red: [
+            line?.querySelector(".text-page-failed")?.textContent ?? null,
+            lines.length > 0 && lines.every((one) => one.classList.contains("border-page-failed")),
+            view.container
+              .querySelector("[data-timeline-finish-label]")
+              ?.classList.contains("text-page-failed") ?? null,
+            rowOf(view, "a").querySelector("[data-timeline-facts] .text-page-failed") !== null,
+          ],
+          words: line?.textContent ?? null,
+        };
+      } finally {
+        view.unmount();
+      }
+    });
+  const early = TIMELINE_NOW + 14 * HOUR;
+  const middle = TIMELINE_NOW + 29 * HOUR;
+  const last = TIMELINE_NOW + 59 * HOUR;
+  expect([day(early), day(middle), day(last)]).toEqual(["25 Nov", "26 Nov", "27 Nov"]);
+  const about = `${TIMELINE_WORDS.finish(day(middle))} (25 to 27 Nov).`;
+  const calm = [null, false, false, false];
+  expect(seen({})).toMatchObject({
+    bars: false,
+    detail: `${TIMELINE_WORDS.expected_history("CORE", 1, TIMELINE_WORDS.finish_range(18, 0.5, 2))} ${TIMELINE_WORDS.finish_range_dates} ${TIMELINE_WORDS.finish_at_once(1)}`,
+    label: TIMELINE_WORDS.finish_edge(day(middle)),
+    red: calm,
+    words: about,
+  });
+  const inside = seen({ due_date: dueDay(middle) });
+  expect(inside).toMatchObject({
+    bars: false,
+    red: calm,
+    words: `${about} ${TIMELINE_WORDS.finish_may_be_late("26 Nov")}`,
+  });
+  expect(inside.key).not.toContain(TIMELINE_WORDS.makes_late_key);
+  expect(seen({ due_date: dueDay(early) })).toMatchObject({
+    red: calm,
+    words: `${about} ${TIMELINE_WORDS.finish_may_be_late("25 Nov")}`,
+  });
+  expect(seen({ due_date: dueDay(last) })).toMatchObject({ red: calm, words: about });
+  const past = seen({ due_date: dueDay(early - 24 * HOUR) });
+  expect(past).toMatchObject({
+    bars: true,
+    red: [TIMELINE_WORDS.finish_late("24 Nov"), true, true, true],
+    words: `${about} ${TIMELINE_WORDS.finish_late("24 Nov")}`,
+  });
+  expect(past.key).toContain(TIMELINE_WORDS.makes_late_key);
+  const short = seen({ due_date: dueDay(TIMELINE_NOW - 24 * HOUR) }, 2);
+  expect(short.words).toBe(
+    `${TIMELINE_WORDS.finish(day(TIMELINE_NOW + HOUR))}. ${TIMELINE_WORDS.finish_late("23 Nov")}`
+  );
+  expect(short.detail).not.toContain(TIMELINE_WORDS.finish_range_dates);
+  expect(
+    TIMELINE_WORDS.finish_between(
+      { day: "28", month: "Dec", year: "2026" },
+      { day: "5", month: "Jan", year: "2027" }
+    )
+  ).toBe("(28 Dec to 5 Jan)");
+  expect(
+    TIMELINE_WORDS.finish_between(
+      { day: "5", month: "Jan", year: "2027" },
+      { day: "5", month: "Jan", year: "2028" }
+    )
+  ).toBe("(5 Jan to 5 Jan)");
 });
 
 test("arrows drawn on Dispatch's clock settle in one drawing while the clock runs between renders", () => {
@@ -1483,7 +1572,7 @@ test("the finish line opens, by pointer or by keyboard, where its hours come fro
     after: ["true", false],
     before: ["false", true, true],
     words:
-      "CORE tasks take 3.3 times as long as the agents estimate (40 finished tasks; half of them took 2 to 5 times). At most 2 tasks at once, as so far.",
+      "CORE tasks take 3.3 times as long as the agents estimate (40 finished tasks; half of them took 2 to 5 times). The dates in brackets use this range. At most 2 tasks at once, as so far.",
   });
   expect(await detailOf(timelineRead([timelineTask("a")]), true)).toEqual({
     after: ["true", false],

@@ -6,6 +6,7 @@ import {
   changedAfter,
   DAY,
   expectedMinutes,
+  finishOf,
   firstZoom,
   foldRuns,
   forecasts,
@@ -17,6 +18,7 @@ import {
   instant,
   isDone,
   lateChain,
+  latenessOf,
   MINUTE,
   mostAtOnce,
   needArrows,
@@ -984,4 +986,42 @@ test("more than five tasks of one child issue fold into one with its issue, five
     "+CHILD-4/c0:6:done",
   ]);
   expect(taskCounts(tasks)).toEqual({ done: 0, notStarted: 6, underWay: 1 });
+});
+
+test("the finish runs the same forecast with the quartile ratios, with the same tasks at once, for its early and late ends", () => {
+  const ratio = { median: 1, project: "CORE", q25: 0.5, q75: 2, tasks: 18 };
+  const tasks = [
+    timelineTask("a", { estimate_minutes: 10 * 60 }),
+    timelineTask("b", { estimate_minutes: 10 * 60 }),
+    timelineTask("c", { estimate_minutes: null }),
+  ];
+  const finish = (with_: typeof ratio | null, due?: number) =>
+    finishOf(tasks, forecasts(tasks, NOW, with_), due, NOW, with_);
+  expect(finish(ratio)).toEqual({
+    at: at(20),
+    early: at(10),
+    last: at(40),
+    lateness: undefined,
+    unestimated: 1,
+  });
+  expect(finish(ratio, at(30))?.lateness).toBe("may_be_late");
+  expect(finish(ratio, at(9))?.lateness).toBe("late");
+  expect(finish(ratio, at(40))?.lateness).toBe("in_time");
+  expect(finish(null, at(19))).toMatchObject({
+    at: at(20),
+    early: at(20),
+    last: at(20),
+    lateness: "late",
+  });
+  expect(finish(null, at(20))?.lateness).toBe("in_time");
+  expect(finishOf([], new Map(), undefined, NOW, ratio)).toBeUndefined();
+});
+
+test("an issue is late only when the early end is past the due date, may be late when the due date falls inside the range, and in time when the late end is not past it", () => {
+  expect(latenessOf(at(10), at(40), undefined)).toBeUndefined();
+  expect(latenessOf(at(10), at(40), at(10))).toBe("may_be_late");
+  expect(latenessOf(at(10), at(40), at(10) - 1)).toBe("late");
+  expect(latenessOf(at(10), at(40), at(40))).toBe("in_time");
+  expect(latenessOf(at(10), at(10), at(10))).toBe("in_time");
+  expect(latenessOf(at(10), at(10), at(10) - 1)).toBe("late");
 });

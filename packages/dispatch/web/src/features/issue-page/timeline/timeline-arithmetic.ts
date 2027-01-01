@@ -545,25 +545,53 @@ export function waitsFor(
   return waits;
 }
 
+export type Lateness = "in_time" | "may_be_late" | "late";
+
 export interface Finish {
   readonly at: number;
-  readonly late: number | undefined;
+  readonly early: number;
+  readonly last: number;
+  readonly lateness: Lateness | undefined;
   readonly unestimated: number;
+}
+
+function lastEnd(
+  tasks: readonly TimelineTask[],
+  planned: ReadonlyMap<string, Span>
+): number | undefined {
+  const ends = tasks.flatMap((task) => (isDone(task) ? [] : (planned.get(task.key)?.to ?? [])));
+  return ends.length === 0 ? undefined : Math.max(...ends);
+}
+
+export function latenessOf(
+  early: number,
+  last: number,
+  due: number | undefined
+): Lateness | undefined {
+  if (due === undefined) return undefined;
+  if (early > due) return "late";
+  return last > due ? "may_be_late" : "in_time";
 }
 
 export function finishOf(
   tasks: readonly TimelineTask[],
   planned: ReadonlyMap<string, Span>,
-  due: number | undefined
+  due: number | undefined,
+  now: number,
+  ratio?: TimelineEstimateRatio | null
 ): Finish | undefined {
-  const ends = tasks.flatMap((task) => (isDone(task) ? [] : (planned.get(task.key)?.to ?? [])));
-  if (ends.length === 0) return undefined;
-  const at = Math.max(...ends);
+  const at = lastEnd(tasks, planned);
+  if (at === undefined) return undefined;
+  const endWith = (times: number) =>
+    ratio === null || ratio === undefined
+      ? at
+      : (lastEnd(tasks, forecasts(tasks, now, { ...ratio, median: times })) ?? at);
+  const early = Math.min(at, endWith(ratio?.q25 ?? 1));
+  const last = Math.max(at, endWith(ratio?.q75 ?? 1));
   const unestimated = tasks.filter(
     (task) => !isChild(task) && task.in_plan && !isDone(task) && task.estimate_minutes === null
   ).length;
-  const late = due === undefined ? undefined : Math.max(0, Math.ceil((at - due) / DAY));
-  return { at, late, unestimated };
+  return { at, early, last, lateness: latenessOf(early, last, due), unestimated };
 }
 
 export function lateChain(

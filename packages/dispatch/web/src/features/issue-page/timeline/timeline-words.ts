@@ -1,6 +1,12 @@
 import type { TimelineRole } from "../../../api/types";
 import type { Since, TaskState, Zoom } from "./timeline-arithmetic";
 
+export interface DayParts {
+  readonly day: string;
+  readonly month: string;
+  readonly year: string;
+}
+
 const TITLE_LENGTH = 40;
 
 function inSentence(name: string): string {
@@ -48,11 +54,16 @@ export const TIMELINE_WORDS = {
   finish: (day: string) => `Expected to finish about ${day}`,
   finish_at_once: (most: number) =>
     `At most ${most} ${most === 1 ? "task" : "tasks"} at once, as so far.`,
+  finish_between: (early: DayParts, last: DayParts) =>
+    early.month === last.month && early.year === last.year
+      ? `(${early.day} to ${last.day} ${last.month})`
+      : `(${early.day} ${early.month} to ${last.day} ${last.month})`,
   finish_edge: (day: string) => `Finish ${day}`,
-  finish_in_time: "in time",
-  finish_late: (days: number) => `${days} day${days === 1 ? "" : "s"} late`,
+  finish_late: (due: string) => `Late: due ${due}.`,
+  finish_may_be_late: (due: string) => `It may be late: due ${due}.`,
   finish_no_history: "Hours as the agents wrote them, no history yet.",
   finish_history_failed: "Hours as the agents wrote them; the history could not be read.",
+  finish_range_dates: "The dates in brackets use this range.",
   finish_range: (tasks: number, low: number, high: number) =>
     `(${tasks} finished ${tasks === 1 ? "task" : "tasks"}; half of them took ${Math.round(low * 10) / 10} to ${Math.round(high * 10) / 10} times)`,
   finish_unestimated: (count: number) =>
