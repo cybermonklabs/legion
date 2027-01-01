@@ -185,3 +185,36 @@ func TestMergeBotLandsOnTheNewMain(t *testing.T) {
 		}
 	})
 }
+
+// TestMergeBotStagesNothingFromAGroupJudgedBeforeALandingMerge: a group that the merge window judged
+// while a landing was in flight can hold a member that the landing merged after that judgment, on
+// the main under that merge. Once the landing ends, the bot stages nothing from such a group (spec
+// R6: no group is tested again because main moved), and it stages a group judged on the main it
+// finds.
+func TestMergeBotStagesNothingFromAGroupJudgedBeforeALandingMerge(t *testing.T) {
+	t.Parallel()
+	r, g := newLandingRig(t)
+	pushes := sentPushes(r)
+	landUntilLanded(t, r, g, 8)
+	requireLanded(t, r, g, "merge #1 head-1", "merge #2 head-2", "merge #3 head-3", "merge #4 head-4")
+	actions, err := r.s.Merges(t.Context(), stagingRepo, r.first(t).ID)
+	if err != nil || len(actions) != 4 || actions[3].Main == "" || actions[3].Main == g.main {
+		t.Fatalf("journal = %+v, %v; want #4's merge on the main its last judgment saw", actions, err)
+	}
+	judged := actions[3].Main
+	r.group.Members, r.group.BaseSHA = []mergebot.Member{{Number: 4, Head: "head-4"}}, judged
+	r.recordGroup(t)
+	r.step(t)
+	r.step(t)
+	if all := r.all(t); len(all) != 1 || sentPushes(r) != pushes {
+		t.Fatalf("from a group judged on %s, under #4's merge, the bot started %d stagings and pushes %d -> %d; want none",
+			judged, len(all)-1, pushes, sentPushes(r))
+	}
+	r.group.Members, r.group.BaseSHA = []mergebot.Member{{Number: 5, Head: "head-5"}}, g.main
+	r.recordGroup(t)
+	r.step(t)
+	all := r.all(t)
+	if len(all) != 2 || !slices.ContainsFunc(all, func(s mergebot.Staging) bool { return s.BaseSHA == g.main }) {
+		t.Fatalf("control: from a group judged on %s, the main it finds, the bot started %d stagings, want 1: %+v", g.main, len(all)-1, all)
+	}
+}
