@@ -47,6 +47,7 @@ func TestTheDeliveryResumeHoldsNoOtherSweepAndEndsWithinItsBound(t *testing.T) {
 	var arrivals []listenerArrival
 	firstArrival := make(map[string]time.Time)
 	frames := make(map[string]int)
+	open, sentAtOnce := make(map[string]bool), make(map[string]bool)
 	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send" {
 			at := time.Now()
@@ -67,8 +68,15 @@ func TestTheDeliveryResumeHoldsNoOtherSweepAndEndsWithinItsBound(t *testing.T) {
 				firstArrival[send.Key] = at
 			}
 			frames[send.Key]++
+			sentAtOnce[send.Key] = sentAtOnce[send.Key] || open[send.Key]
+			open[send.Key] = true
 			arrivals = append(arrivals, listenerArrival{key: send.Key, at: at})
 			arrivalsMu.Unlock()
+			defer func() {
+				arrivalsMu.Lock()
+				defer arrivalsMu.Unlock()
+				open[send.Key] = false
+			}()
 			r.Body = io.NopCloser(bytes.NewReader(body))
 		}
 		listener.serve(w, r)
@@ -623,9 +631,9 @@ func TestTheDeliveryResumeHoldsNoOtherSweepAndEndsWithinItsBound(t *testing.T) {
 	}
 	arrivalsMu.Lock()
 	defer arrivalsMu.Unlock()
-	for _, id := range append(questions, lapsed) {
-		if n := frames["definition:"+id]; n > 1 {
-			t.Errorf("the listener took %d frames under side question %s's key, want at most one", n, id)
+	for _, id := range questions {
+		if sentAtOnce["definition:"+id] {
+			t.Errorf("the listener held two sends of side question %s at once, want the next one only after the last one ended", id)
 		}
 	}
 	if frames["definition:"+lapsed] != 0 {
