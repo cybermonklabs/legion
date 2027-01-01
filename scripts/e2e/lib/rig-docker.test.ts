@@ -279,6 +279,7 @@ isolate_prerequisites() {
   require_proof_human() { :; }
   note_github_route() { :; }
   gh() { [[ "$1 $2" == "repo view" ]]; }
+  gh_bounded() { [[ "$1 $2" == "repo view" ]]; }
   git() { case $* in *' rev-parse '*) printf '%s\\n' fixture-commit;; esac; }
   make_omp_home() { mkdir -p "$1/.omp"; }
   resolve_claude_code() { claude_bin=/usr/bin/true; }
