@@ -50,7 +50,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Shape: core.RouteShape{Status: http.StatusCreated, Response: approvalReviewCorrectionResponse{},
 			Refusals: []core.RouteAnswer{
 				{Status: http.StatusConflict, Body: core.SpecFormError{}},
-				{Status: http.StatusTooManyRequests},
+				{Status: http.StatusTooManyRequests, Body: core.ErrorBody{}},
 			}},
 		Refusals: core.DocumentRefusals(core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, core.AskMissingRefusal, core.IssueClosedRefusal, core.DocumentDeletedRefusal,
 			core.ActingSessionMismatchRefusal, core.ValuePastBoundRefusal, core.ReasonMissingRefusal, documentkit.SpecFormBrokenRefusal,
