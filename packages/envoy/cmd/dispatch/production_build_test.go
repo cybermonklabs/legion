@@ -6,7 +6,6 @@ import (
 	"errors"
 	"io"
 	"os"
-	"os/exec"
 	"regexp"
 	"slices"
 	"strings"
@@ -24,11 +23,8 @@ func runProductionBuild(t *testing.T, env map[string]string, args ...string) (in
 	command.Path = cmdtest.Build(t, "envoy-dispatch")
 	var out, errOut bytes.Buffer
 	command.Stdout, command.Stderr = &out, &errOut
-	var exit *exec.ExitError
-	if err := command.Run(); err != nil && !errors.As(err, &exit) {
-		t.Fatalf("run the production build with %q: %v", args, err)
-	}
-	return command.ProcessState.ExitCode(), out.String(), errOut.String()
+	err := command.Run()
+	return exitCode(t, command, err, out.String()+errOut.String()), out.String(), errOut.String()
 }
 
 func TestTheProductionServerRefusesToStartWithATestSetting(t *testing.T) {

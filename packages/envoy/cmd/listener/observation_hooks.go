@@ -19,7 +19,7 @@ func refuseProductionObservation(lookup func(string) (string, bool), _ *logging.
 	if relayLifecycleBuild != "" {
 		return fmt.Errorf("main.relayLifecycleBuild requires the listener's observation build")
 	}
-	for _, setting := range []string{observationAddrSetting, observationHoldSetting, observationClockStartSetting} {
+	for _, setting := range []string{observationAddrSetting, observationHoldSetting, observationClockStartSetting, observationKeptWalksSetting} {
 		if _, set := lookup(setting); set {
 			return fmt.Errorf("%s is a setting of the listener's observation build (the build tag envoy_observation_test), which only tests build; this build refuses it, so unset it", setting)
 		}
@@ -68,6 +68,8 @@ var observeStopAll = func(relayCancelReason) {}
 var observeGainStart = func(int) {}
 
 var presenceClock = func() clock.Clock { return clock.Real() }
+
+var keptWalksClock = func() clock.Clock { return clock.Real() }
 
 var relayTokenNow = func() func() time.Time { return nil }
 

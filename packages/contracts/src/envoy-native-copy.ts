@@ -19,6 +19,7 @@ import {
 
 export const COPY_TEXT_MAX_BYTES = 1_000_000;
 export const COPY_MENTION_KEYS_MAX_BYTES = 16_384;
+export const COPY_PROTECTED_PROJECTS_MAX = 1_024;
 export const COPY_PUBLISHERS = [
   "agent",
   "dispatch",
@@ -44,6 +45,8 @@ export const FANOUT_GAP_REASONS = [
   "copy_missing",
 ] as const;
 export type FanoutGapReason = (typeof FANOUT_GAP_REASONS)[number];
+
+export const FIRST_SUBJECT_UNKNOWN = "unknown";
 
 interface HeaderField extends FormField {
   readonly header: string;
@@ -123,6 +126,15 @@ export const COPY_HEADER_FIELDS = [
     zero: "calls v58 lines 99, 401",
     doc: "The change by which the session came to this path when fan-out wrote the entry.",
   },
+  {
+    name: "first_subject",
+    go: "FirstSubject",
+    header: "Envoy-First-Subject",
+    kind: "subject",
+    optional: true,
+    absentWith: ["kind", SESSION_LIVE_GAP],
+    doc: "The subject under which the copy's message was first stored, where its subject in the log is another one. It is the word unknown where fan-out finds that the message was handed over but not from which subject.",
+  },
 ] as const satisfies readonly HeaderField[];
 
 const HEADER_FORMS = { CopyHeader: COPY_HEADER_FIELDS } as const satisfies Forms;
@@ -131,13 +143,19 @@ type SourceField = Extract<
   (typeof COPY_HEADER_FIELDS)[number],
   { readonly absentWith: readonly unknown[] }
 >["name"];
+type OptionalField = Extract<
+  (typeof COPY_HEADER_FIELDS)[number],
+  { readonly optional: true }
+>["name"];
+type MessageHeader = Required<Omit<HeaderFields, OptionalField>> &
+  Pick<HeaderFields, OptionalField>;
 
 export type CopyHeader =
-  | Required<HeaderFields>
+  | MessageHeader
   | (Omit<HeaderFields, SourceField | "kind"> & { readonly kind: typeof SESSION_LIVE_GAP });
 
 export type WrittenCopyHeader =
-  | (Required<HeaderFields> & { readonly kind: Exclude<CopyKind, typeof SESSION_LIVE_GAP> })
+  | (MessageHeader & { readonly kind: Exclude<CopyKind, typeof SESSION_LIVE_GAP> })
   | (Omit<HeaderFields, SourceField | "kind"> & {
       readonly kind: typeof SESSION_LIVE_GAP;
     } & { readonly [F in SourceField]?: never });
@@ -229,6 +247,13 @@ export const COPY_WIRE_FORMS = {
       go: "OriginProject",
       kind: "project",
       doc: "The message's project, empty for one of none.",
+    },
+    {
+      name: "protected_projects",
+      go: "ProtectedProjects",
+      kind: "projects",
+      max: COPY_PROTECTED_PROJECTS_MAX,
+      doc: "The private projects, and those being prepared, that protect the message's item: sorted by their bytes, each once, and empty where none does. They stand here because the body is without them. Whoever gets the text must see each of them, and no session is shown the list.",
     },
     {
       name: "body",

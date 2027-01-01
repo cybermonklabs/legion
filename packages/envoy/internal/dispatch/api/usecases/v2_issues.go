@@ -20,11 +20,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 func (s *Server) getIssueV2(w http.ResponseWriter, r *http.Request) {
+	if !core.DeclareReadBoundAtCut(w, r, apiissues.IssueReadAtCutReadBound) {
+		httpanswer.DeclareReadBound(w, apiissues.IssueReadReadBound)
+	}
 	key := r.PathValue("key")
 	query := core.V2Query[apiissues.IssueReadV2Query](r)
 	var shape core.ReadShape
@@ -132,7 +136,9 @@ func (s *Server) openIssueAsksV2(ctx context.Context, r *http.Request, key, inDo
 	if inDocument != "" {
 		open = asks.OpenInDocument(key, inDocument)
 	}
-	return apiasks.Of(s.Server).AskRoutes().RowsV2(ctx, s.RequestReader(r), open, texttrees.Wanted(r))
+	rows, undecoded, err := apiasks.Of(s.Server).AskRoutes().RowsV2(ctx, s.RequestReader(r), open, texttrees.Wanted(r))
+	apiissues.Of(s.Server).WarnOfUndecodedQuestions(key, undecoded)
+	return rows, err
 }
 
 func (s *Server) listIssueDecisionsV2(w http.ResponseWriter, r *http.Request) {
@@ -142,6 +148,11 @@ func (s *Server) listIssueDecisionsV2(w http.ResponseWriter, r *http.Request) {
 	}
 	query := core.V2Query[apiissues.IssueDecisionsV2Query](r)
 	spec, specFound, err := (&apiissues.Server{Server: s.Server}).IssueSpecDocument(r.Context(), key)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	owed, err := (&apiissues.Server{Server: s.Server}).DecisionsIndexOwed(r.Context(), s.RequestReader(r), key)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -162,7 +173,7 @@ func (s *Server) listIssueDecisionsV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	reader.Resolve()
-	answer := apiissues.IssueDecisionsV2{Page: core.PageOf(decisions, query.PageQuery), Document: document}
+	answer := apiissues.IssueDecisionsV2{Page: core.PageOf(decisions, query.PageQuery), Document: document, IndexOwed: owed}
 	if slices.Contains(query.Include, "entries") {
 		answer.Entries = &entries
 	}

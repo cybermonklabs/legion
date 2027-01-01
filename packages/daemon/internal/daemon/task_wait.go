@@ -90,7 +90,10 @@ func (w *workflowRuntime) reconcileTaskWaitAdmission(ctx context.Context, snapsh
 		return nil
 	}
 	return store.TransactAdmission(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return w.admission.ReconcileTaskWait(ctx, tx, admit.TaskWaitFacts{Issue: snapshot.Issue, WaitingOn: reason, Runnable: runnable})
+		return w.admission.ReconcileTaskWait(ctx, tx, admit.TaskWaitFacts{
+			Issue: snapshot.Issue, WaitingOn: reason,
+			Runnable: runnable, ReleasedForWait: releasedForWait,
+		})
 	})
 }
 
@@ -143,7 +146,7 @@ func (r *outbox) deliverTaskWait(ctx context.Context, row record.OutboxRow, snap
 	if ended || taskWaitScopeEnded(snapshot, taskWait) {
 		// Nobody is there to hear that the time came, or Dispatch refuses the launch for ever. The end of the wait lets the
 		// next launch start.
-		_, err := client.EndTaskWait(ctx, row.Issue, taskWait.ID, launch.TaskWaitProof())
+		_, err := client.EndTaskWait(ctx, row.Issue, taskWait.ID, report.TaskWaitEnd{TaskWaitProof: launch.TaskWaitProof(), EndReason: report.WaitEndDeadline})
 		return err
 	}
 	work, ok := r.dispatch.(dispatch.TaskWorkflowClient)
@@ -177,7 +180,7 @@ func (r *outbox) deliverTaskWait(ctx context.Context, row record.OutboxRow, snap
 		Text: text, IdempotencyKey: record.OutboxPublishKey(row.ID, row.CreatedAt), LiveOnly: true}); err != nil {
 		return err
 	}
-	_, err = client.EndTaskWait(ctx, row.Issue, taskWait.ID, launch.TaskWaitProof())
+	_, err = client.EndTaskWait(ctx, row.Issue, taskWait.ID, report.TaskWaitEnd{TaskWaitProof: launch.TaskWaitProof(), EndReason: report.WaitEndDeadline})
 	return err
 }
 

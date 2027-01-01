@@ -83,6 +83,27 @@ describe("a role that the host has given up, after the 12 minutes of looks", () 
     }
   }
 
+  for (const mode of ["release", "hand_back"] as const) {
+    test(`K24, seventh run: each connection lasts 80 seconds, and a role that the host gave up by ${mode} is given up again within seven minutes`, async () => {
+      const bench = await held();
+      const before = holdOf(bench);
+      if (before === undefined) throw new Error("the role is not held");
+      const connections = async (count: number) => {
+        for (let nth = 0; nth < count; nth += 1) {
+          await bench.run(80);
+          bench.program.loseConnection();
+        }
+      };
+      void bench.program.mail.release(REVIEWER, mode);
+      await connections(56);
+      bench.forgetAsked().service.role("reviewer").restore(before);
+      await connections(5);
+      expect(isOurs(bench)).toBe(false);
+      expect(bench.asked("claim", "release")).toEqual([`release reviewer ${mode} ${before.epoch}`]);
+      expect(bench.hears()).toEqual([]);
+    });
+  }
+
   test("K24, 4: a look crosses the release and says nobody late, the lease goes back just after it, and the role is given up within seven minutes", async () => {
     const bench = await held();
     const before = holdOf(bench);

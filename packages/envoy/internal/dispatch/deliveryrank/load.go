@@ -286,7 +286,7 @@ func readClosure(ctx context.Context, tx pgx.Tx, candidates []string, readable R
 		), unmet_candidates(key) as (
 			select unnest(issue_unmet_blockers((select jsonb_object_agg(t.key, `+
 		store.IssueBlockerFact("t", "t_delivery", "null::text")+`)
-				from issues t`+store.IssueBlockerDecisionJoin("t")+` where t.key = any($3))))
+				from issues t`+store.IssueBlockerDecisionJoin("t", "$3")+` where t.key = any($3))))
 		), closure(key) as (
 			select issue_key from unfinished_links where target_key in (select key from unmet_candidates)
 			union
@@ -323,7 +323,8 @@ var rankInputs = `
 		select l.issue_key, issue_unmet_blockers(jsonb_object_agg(l.target_key, ` +
 	store.IssueBlockerFact("t", "t_delivery", "l.issue_key") + `)) as unmet
 		from subjects s join issue_links l on l.issue_key = s.key and l.kind = 'blocked_by'
-		join issues t on t.key = l.target_key` + store.IssueBlockerDecisionJoin("t") + `
+		join issues t on t.key = l.target_key` + store.IssueBlockerDecisionJoin("t", `array(select asked.target_key from issue_links asked
+			where asked.kind = 'blocked_by' and asked.issue_key in (select key from subjects))`) + `
 		group by l.issue_key
 	),
 	prerequisites as (
@@ -332,7 +333,7 @@ var rankInputs = `
 	)
 	select s.key, s.project_key, s.private, s.project_seq, s.project_revision, s.rank, s.created_at,
 	       s.last_seq, s.revision, coalesce(prerequisites.keys, '{}'),
-	       s.status = 'todo', s.status <> 'todo' and s.status <> all(` + unorderedStatusesSQL + `),
+	       s.status <> 'todo' and s.status <> all(` + unorderedStatusesSQL + `),
 	       coalesce(cardinality(blockers.unmet), 0) = 0
 	from subjects s
 	left join blockers on blockers.issue_key = s.key
@@ -352,7 +353,7 @@ func (data *Loaded) readInputs(ctx context.Context, tx pgx.Tx, keys []string, re
 		var prerequisites []string
 		if err := rows.Scan(&input.base.Issue, &input.base.Project, &input.base.Private, &projectSeq, &projectRevision,
 			&input.base.Board, &input.base.CreatedAt, &issueSeq, &issueRevision, &prerequisites,
-			&input.standing.Todo, &input.standing.Active, &input.standing.Eligible); err != nil {
+			&input.standing.Active, &input.standing.Eligible); err != nil {
 			return nil, readFailure(ctx, "scan delivery rank inputs", err)
 		}
 		inputs[input.base.Issue] = &input

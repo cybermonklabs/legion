@@ -2,6 +2,9 @@ package daemon
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +17,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/sjawhar/envoy/cipherclient"
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/launcherwire"
 
 	"github.com/sjawhar/legion/daemon/internal/agentrun"
@@ -101,6 +106,69 @@ func TestAWorkersSavedReportReplayedAfterRestartsIsRecordedInDispatchOnce(t *tes
 		t.Fatalf("Dispatch answered the same report again with %d %s, want 200 and the first receipt %s", again.Status, again.Body, first.receipt.ID)
 	}
 	r.recordedOnce(issue, launch.Attempt, first.receipt.ID, "after the same report came again")
+}
+
+func TestAnImplementerReportsToDispatchWhileTheDaemonIsDown(t *testing.T) {
+	r := newKeepsRig(t, "Implementation report during daemon outage")
+	issue := r.issue("Test the work reported during the outage")
+	r.plan(issue,
+		dispatch.WorkflowTask{ID: "build", Role: "implementer", Type: "implementation", Agent: "implementer", Merges: new(false)},
+		dispatch.WorkflowTask{ID: "verify", Role: "tester", Type: "testing", Agent: "tester", Needs: []string{"build"}, Attests: []string{"build"}, Merges: new(false)},
+	)
+	r.boot()
+	r.status(issue, "todo")
+	r.answerArchitect(issue)
+	worker := r.startTask(issue, "build")
+	launch := worker.launch
+	facts := report.Facts{Summary: "Implemented the task.", Commit: keepsHead, Body: `{"note":"The change is ready to test."}`}
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token := sharedScratchBroker().mint(worker.session, r.cfg.Project, false, keyThumbprint(t, key))
+	client := &http.Client{Timeout: 5 * time.Second, Transport: cipherclient.NewDPoPTransport(key, http.DefaultTransport)}
+	path := "/api/v2/issues/" + issue + "/runs/" + launch.Attempt + "/reports"
+	submission := report.Submission{Launch: launch.Launch, BindingID: launch.BindingID, Facts: facts}
+	submit := func(write report.Submission) (int, []byte) {
+		t.Helper()
+		return dispatchAnswerWithClient(t, client, r.board.base, http.MethodPut, path, write, func(request *http.Request) {
+			request.Header.Set("Authorization", "DPoP "+token)
+			request.Header.Set("Idempotency-Key", uuid.NewString())
+		})
+	}
+
+	var accepted report.Receipt
+	r.restart(func() {
+		if response, err := client.Get(r.d.base + "/healthz"); err == nil {
+			response.Body.Close()
+			t.Fatalf("the stopped daemon answered healthz: %s", response.Status)
+		}
+		wrong := submission
+		wrong.BindingID = uuid.NewString()
+		if status, body := submit(wrong); status != http.StatusConflict {
+			t.Fatalf("the wrong binding returned %d %s, want a conflict", status, body)
+		}
+		if source := keepsAttempt(t, r.client, issue, launch.Attempt); source.Report != nil {
+			t.Fatalf("the wrong binding left a report on the implementation: %+v", source.Report)
+		}
+		status, body := submit(submission)
+		if err := json.Unmarshal(body, &accepted); status != http.StatusOK || err != nil ||
+			accepted.Status != report.Accepted || accepted.ID == "" || accepted.HandoffID == "" ||
+			!accepted.ForLaunch(issue, launch.Attempt, launch.Launch, worker.session) || !accepted.Facts.SameAs(facts) {
+			t.Fatalf("report while daemon is down = %d %s (%v), want acceptance for launch %+v", status, body, err, launch.TaskLaunch)
+		}
+		r.recordedOnce(issue, launch.Attempt, accepted.ID, "while the daemon was stopped")
+		if next := typedPlanSlot(t, readTypedPlan(t, r.client, issue), "verify"); !next.Ready || next.Attempt != "" {
+			t.Fatalf("the stopped daemon left the successor %+v, want ready and unstarted", next)
+		}
+	})
+
+	tester := r.startTask(issue, "verify")
+	successor := keepsAttempt(t, r.client, issue, tester.launch.Attempt)
+	if len(successor.Inputs) != 1 || successor.Inputs[0].Attempt != launch.Attempt || !successor.Inputs[0].Attests {
+		t.Fatalf("the tester took inputs %+v, want the implementation attempt %s", successor.Inputs, launch.Attempt)
+	}
+	r.recordedOnce(issue, launch.Attempt, accepted.ID, "after the tester started")
 }
 
 // recordedOnce asserts that Dispatch holds the receipt as the attempt's report and one accepted
@@ -242,7 +310,7 @@ func (l *keepsLauncher) start() (stop func()) {
 	return stopped
 }
 
-func (l *keepsLauncher) Send(ctx context.Context, key string, saved launcherwire.SavedReport) (int, string, error) {
+func (l *keepsLauncher) Send(ctx context.Context, key string, saved launcherwire.SavedRequest) (int, string, error) {
 	l.tries.Add(1)
 	if l.away.Load() {
 		return 0, "", errors.New("Dispatch does not answer")

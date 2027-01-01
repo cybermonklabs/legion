@@ -530,6 +530,10 @@ func TestAnAskWriteReadsItsQuestionsOnce(t *testing.T) {
 		named = append(named, Target{Kind: "issue", ID: key})
 	}
 	ask := insertAsk(t, tx.Tx, "ACME-1", "Does #q1 still hold?", options...)
+	insertResolverIssue(t, tx.Tx, "ACME-7", 7)
+	said := "As ACME-7 says"
+	ask.Answer = &model.AskAnswer{User: "bob", Text: &said, At: time.Date(2026, 10, 30, 11, 0, 0, 0, time.UTC)}
+	named = append(named, Target{Kind: "issue", ID: "ACME-7"})
 
 	tx.queries = nil
 	reader := NewReader(ctx, tx, ask.Author, "ask", ask.ID, testOrigins)
@@ -550,7 +554,7 @@ func TestAnAskWriteReadsItsQuestionsOnce(t *testing.T) {
 		t.Fatalf("plan the ask's parts: %v", err)
 	}
 	if got := tx.reads("select key from issues where key = any"); got != 1 {
-		t.Errorf("the write read the issues that its options name %d times; want once", got)
+		t.Errorf("the plan of the ask's parts read the issues that its options and its answer name %d times; want once", got)
 	}
 	if _, err := CountedChanges(ctx, tx, indexing.Moved()); err != nil {
 		t.Fatalf("count what the ask's parts moved: %v", err)
