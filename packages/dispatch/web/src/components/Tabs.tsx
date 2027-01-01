@@ -21,7 +21,6 @@ export function Tabs<Id extends string>({
   compact = false,
   idPrefix,
   onBeforeTabChange,
-  onOpenTabPress,
   onSelect,
   oneLine = false,
   subject = "",
@@ -33,7 +32,6 @@ export function Tabs<Id extends string>({
   compact?: boolean;
   idPrefix: string;
   onBeforeTabChange?: (current: Id) => void;
-  onOpenTabPress?: (tab: Id) => void;
   onSelect: (tab: Id) => void;
   oneLine?: boolean;
   /** What the tabs are of, such as an issue's key: a count that goes keeps its room as long as
@@ -62,13 +60,12 @@ export function Tabs<Id extends string>({
             aria-label={tab.count === undefined ? undefined : `${tab.label} ${tab.count}`}
             id={tabButtonId(idPrefix, tab.id)}
             key={tab.id}
-            // A press on the selected tab selects nothing, so the design's Tab tells onSelect
-            // nothing; the page hears it through onOpenTabPress and decides what it means.
+            // A press on the selected tab changes nothing: the design's Tab selects nothing then,
+            // and the page is told nothing either. The row is a row of tabs.
             onClick={(event) => {
               const told = pointerCapturedScroll.current && event.detail !== 0;
               pointerCapturedScroll.current = false;
-              if (tab.id === activeTab) onOpenTabPress?.(tab.id);
-              else if (!told) onBeforeTabChange?.(activeTab);
+              if (tab.id !== activeTab && !told) onBeforeTabChange?.(activeTab);
             }}
             onPointerDown={() => {
               if (tab.id === activeTab) return;
