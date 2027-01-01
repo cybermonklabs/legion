@@ -3,11 +3,14 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -159,6 +162,24 @@ func TestGithubStackConfiguredReplay(t *testing.T) {
 		{name: "partial merge history", edit: func(r map[string]any) {
 			stackDrop(r, 1, "group", "merge_commits")
 		}, code: 3, diagnostic: "merge commit is unread"},
+		{name: "requested other CI App", flags: []string{"--ci-app-id", "987658"}, code: 3, diagnostic: "--ci-app-id 987658 does not match the record's 987657"},
+		{name: "requested other window App", flags: []string{"--window-app-id", "987655"}, code: 3, diagnostic: "--window-app-id 987655 does not match the record's 987656"},
+		{name: "requested other window check", flags: []string{"--window-check", "merge-window"}, code: 3, diagnostic: "--window-check merge-window does not match the record's window gate"},
+		{name: "explicitly zero CI App ID", flags: []string{"--ci-app-id=0"}, code: 2, diagnostic: "--ci-app-id"},
+		{name: "explicitly zero window App ID", flags: []string{"--window-app-id=0"}, code: 2, diagnostic: "--window-app-id"},
+		{name: "explicitly empty window check", flags: []string{"--window-check="}, code: 2, diagnostic: "--window-check"},
+		{name: "a target with no CI App", edit: func(r map[string]any) {
+			delete(r["target"].(map[string]any), "ci_app_id")
+		}, code: 3, diagnostic: "--ci-app-id must be a positive GitHub App ID"},
+		{name: "a target with no CI App, named by its flag", edit: func(r map[string]any) {
+			delete(r["target"].(map[string]any), "ci_app_id")
+		}, flags: []string{"--ci-app-id", "987657"}, code: 0, diagnostic: "example-bot[bot]"},
+		{name: "a target with no window App", edit: func(r map[string]any) {
+			delete(r["target"].(map[string]any), "window_app_id")
+		}, code: 3, diagnostic: "--window-app-id must be a positive GitHub App ID"},
+		{name: "a target with no window check, named by its flag", edit: func(r map[string]any) {
+			delete(r["target"].(map[string]any), "window_check")
+		}, flags: []string{"--window-check", "window gate"}, code: 0, diagnostic: "example-bot[bot]"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			raw, err := os.ReadFile(filepath.Join("testdata", "github-stack", "pass.json"))
@@ -170,14 +191,17 @@ func TestGithubStackConfiguredReplay(t *testing.T) {
 				"legion-implementer", "example-bot",
 				`"merge-bot"`, `"stack gate"`,
 				`\"merge-bot\"`, `\"stack gate\"`,
+				`"merge-window"`, `"window gate"`,
 				"5341240", "987654",
+				"5341305", "987656",
+				"15368", "987657",
 				`"ref": "main"`, `"ref": "trunk"`,
 			).Replace(string(raw))
 			var record map[string]any
 			if err := json.Unmarshal([]byte(renamed), &record); err != nil {
 				t.Fatal(err)
 			}
-			record["target"] = map[string]any{"app_id": 987654, "check_name": "stack gate", "main_ref": "trunk", "production_repo": "example-org/production"}
+			record["target"] = map[string]any{"app_id": 987654, "check_name": "stack gate", "ci_app_id": 987657, "window_app_id": 987656, "window_check": "window gate", "main_ref": "trunk", "production_repo": "example-org/production"}
 			if tc.edit != nil {
 				tc.edit(record)
 			}
@@ -688,5 +712,57 @@ func TestGithubStackRefusesBadFlags(t *testing.T) {
 				t.Fatalf("exit=%d, want 2 naming %q: %s%s", code, tc.want, &stdout, &stderr)
 			}
 		})
+	}
+}
+
+// A live run names the App of each check main requires beside the bot's own: ci's App and the
+// window's App, and the window's check by a name of its own. A target without them is refused
+// before the run reads anything.
+func TestGithubStackLiveRefusesAnIncompleteTarget(t *testing.T) {
+	t.Parallel()
+	var requests atomic.Int64
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		http.NotFound(w, r)
+	}))
+	defer server.Close()
+	target := func(flags ...string) []string {
+		return append([]string{"--merge-bot-app-id", "5341240", "--main-ref", "main", "--production-repo", "cybermonklabs/legion"}, flags...)
+	}
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{target("--merge-bot-check", "merge-bot", "--window-app-id", "5341305"), "--ci-app-id must be a positive GitHub App ID"},
+		{target("--merge-bot-check", "merge-bot", "--ci-app-id", "-1", "--window-app-id", "5341305"), "--ci-app-id must be a positive GitHub App ID"},
+		{target("--merge-bot-check", "merge-bot", "--ci-app-id", "15368"), "--window-app-id must be a positive GitHub App ID"},
+		{target("--merge-bot-check", "merge-bot", "--ci-app-id", "15368", "--window-app-id", "5341305", "--window-check", ""), "--window-check must name the window's check"},
+		{target("--merge-bot-check", "merge-bot", "--ci-app-id", "15368", "--window-app-id", "5341305", "--window-check", "merge-bot"), "--window-check names merge-bot, the check --merge-bot-check names, not the window's"},
+		{target("--merge-bot-check", "merge-bot", "--ci-app-id", "15368", "--window-app-id", "5341305", "--window-check", "ci"), "--window-check names ci, not the window's check"},
+		{target("--merge-bot-check", "ci", "--ci-app-id", "15368", "--window-app-id", "5341305"), "--merge-bot-check names ci, not the bot's check"},
+	} {
+		var stdout, stderr bytes.Buffer
+		code := run(t.Context(), append([]string{"github-stack", "--repo", "acme/spike", "--github-api", server.URL}, tc.args...), &stdout, &stderr)
+		if code != 2 || !strings.Contains(stderr.String(), tc.want) {
+			t.Errorf("args %v: exit %d, want 2 naming %q: %s%s", tc.args, code, tc.want, &stdout, &stderr)
+		}
+	}
+	if n := requests.Load(); n != 0 {
+		t.Errorf("the refused runs sent %d requests", n)
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+func TestGithubStackHelpNamesTheCheckFlags(t *testing.T) {
+	t.Parallel()
+	var stdout, stderr bytes.Buffer
+	if code := run(t.Context(), []string{"github-stack", "--help"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("help exit = %d: %s%s", code, &stdout, &stderr)
+	}
+	help := stdout.String() + stderr.String()
+	for _, want := range []string{"-ci-app-id int", "-window-app-id int", "-window-check string", `(default "merge-window")`, "-merge-bot-app-id int", "-merge-bot-check string"} {
+		if !strings.Contains(help, want) {
+			t.Errorf("github-stack help does not name %q:\n%s", want, help)
+		}
 	}
 }
