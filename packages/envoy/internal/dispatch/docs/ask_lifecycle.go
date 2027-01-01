@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"time"
 
@@ -16,28 +17,53 @@ import (
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 var errSettleJoined = errors.New("docs: an issue's documents settle outside every transaction")
 
-const issueDocumentIDs = `select a.id::text from artifacts a where a.issue_key = $1 and a.kind = 'doc' and not exists (select 1 from artifact_deletions d where d.artifact_id = a.id and d.deleted_at is not null) and not exists (select 1 from artifact_retirements r where r.artifact_id = a.id) order by a.id`
+const (
+	liveIssueDocuments = `from artifacts a where a.issue_key = $1 and a.kind = 'doc' and not exists (select 1 from artifact_deletions d where d.artifact_id = a.id and d.deleted_at is not null)`
+	notRetired         = ` and not exists (select 1 from artifact_retirements r where r.artifact_id = a.id)`
+	owesSettlement     = `exists (select from doc_settlements_pending p where p.artifact_id = a.id)`
+	namedOrOwing       = ` and (a.id = any($2::uuid[]) or ` + owesSettlement + `)`
 
-const issueDocumentRooms = `select a.id::text from artifacts a where a.issue_key = $1 and a.kind = 'doc' and not exists (select 1 from artifact_deletions d where d.artifact_id = a.id and d.deleted_at is not null) order by a.id`
+	issueDocumentIDs    = `select a.id::text ` + liveIssueDocuments + notRetired + ` order by a.id`
+	issueDocumentRooms  = `select a.id::text ` + liveIssueDocuments + ` order by a.id`
+	owingIssueDocuments = `select a.id::text ` + liveIssueDocuments + notRetired + namedOrOwing + ` order by a.id`
+	owingIssueRooms     = `select a.id::text ` + liveIssueDocuments + namedOrOwing + ` order by a.id`
+)
+
+var issueDocumentsToShow = `select a.id::text ` + liveIssueDocuments + notRetired + `
+		and (a.id = any($2::uuid[])
+			or (select 1 from doc_settlements_pending p where p.artifact_id = a.id) is not null
+			or (select 1 from document_blocks b
+				where b.artifact_id = a.id and (b.block_id in (select unnest($3::text[]))) is true limit 1) is not null
+			or ` + refs.BlockIndexOwedSQL("a", newestDocumentVersion("v.number")) + `
+			or (select 1 from document_blocks b where b.artifact_id = a.id limit 1) is null
+				and coalesce(` + newestDocumentVersion(versions.DocumentSizeOf("v")) + `, 1) > 0)
+		order by a.id`
+
+func newestDocumentVersion(column string) string {
+	return `(select ` + column + ` from artifact_versions v
+		where v.artifact_id = a.id and ` + versions.IsDocument("v") + ` order by v.number desc limit 1)`
+}
 
 // ClaimIssueDocuments claims each document that WriteIssueAskStates can change, in the opening of the
 // write (store.ClaimDocument).
 func ClaimIssueDocuments(ctx context.Context, tx pgx.Tx, issueKey string) error {
-	documents, err := documentsOfIssue(ctx, tx, issueKey)
+	documents, err := listDocuments(ctx, tx, issueDocumentIDs, issueKey)
 	if err != nil {
 		return err
 	}
 	return store.ClaimDocument(tx, store.IssueOwner(issueKey), documents...)
 }
 
-func documentsOfIssue(ctx context.Context, tx pgx.Tx, issueKey string) ([]string, error) {
-	rows, err := tx.Query(ctx, issueDocumentIDs, issueKey)
+func listDocuments(ctx context.Context, q store.Queryer, sql string, args ...any) ([]string, error) {
+	rows, err := q.Query(ctx, sql, args...)
 	if err != nil {
 		return nil, fmt.Errorf("list the issue's documents: %w", err)
 	}
@@ -59,19 +85,84 @@ func isLifecycleWrite(ctx context.Context) bool {
 	return lifecycle
 }
 
-func (s *Service) WriteIssueAskStates(ctx context.Context, issueKey string, asks []asks.Ask, actor model.Actor, stripUnindexed bool) error {
+// LateStates is what a repair of a closed issue also writes into the documents that it opens anyway:
+// the questions that ended before it, and the blocks that have no question, which lose their stored
+// state.
+type LateStates struct{ Ended []asks.Ask }
+
+// CopyWrite says when a document that only copies an issue's questions gets the states of a write.
+type CopyWrite int
+
+const (
+	// CopiesNow writes the states into every document that can show one of the questions.
+	CopiesNow CopyWrite = iota
+	// CopiesAtSettlement writes them into the documents that ask the questions, and into those that
+	// the same transaction changed or settled. Each other document owes its settlement instead.
+	CopiesAtSettlement
+)
+
+func documentsToShow(ctx context.Context, tx pgx.Tx, issueKey string, shown []asks.Ask) ([]string, error) {
+	var blocks []string
+	for _, ask := range shown {
+		if ask.BlockID == nil {
+			continue
+		}
+		if len(*ask.BlockID) > text.MaxBlockIDBytes {
+			return listDocuments(ctx, tx, issueDocumentIDs, issueKey)
+		}
+		blocks = append(blocks, *ask.BlockID)
+	}
+	return listDocuments(ctx, tx, issueDocumentsToShow, issueKey, queueFor(ctx, tx).changedDocuments(), blocks)
+}
+
+func oweCopiesTheirSettlement(ctx context.Context, tx pgx.Tx, documents []string, shown []asks.Ask) (opened []string, err error) {
+	ledger := ledgerFrom(ctx)
+	asking := make(map[string]struct{}, len(shown))
+	for _, ask := range shown {
+		if ask.BlockID != nil && ask.BlockArtifactID != nil {
+			asking[*ask.BlockArtifactID] = struct{}{}
+		}
+	}
+	var owing []string
+	for _, document := range documents {
+		_, asks := asking[document]
+		if _, changed := ledger.live[document]; asks || changed {
+			opened = append(opened, document)
+		} else {
+			owing = append(owing, document)
+		}
+	}
+	if len(owing) == 0 {
+		return opened, nil
+	}
+	if err := markSettlementPending(ctx, tx, owing, nil, false, true, nil, false); err != nil {
+		return nil, err
+	}
+	ledger.owedSettlements = append(ledger.owedSettlements, owing...)
+	return opened, nil
+}
+
+func (s *Service) WriteIssueAskStates(ctx context.Context, issueKey string, shown []asks.Ask, actor model.Actor, late *LateStates, copies CopyWrite) error {
 	tx, joined := txFromContext(ctx)
 	if !joined {
 		return errUnjoined
 	}
-	if len(asks) == 0 && !stripUnindexed {
+	if late == nil && !slices.ContainsFunc(shown, func(ask asks.Ask) bool { return ask.BlockID != nil }) {
 		return nil
 	}
-	// kept for one release: stored-ask-state
-	given := asksByID(asks)
-	documents, err := documentsOfIssue(ctx, tx, issueKey)
+	documents, err := documentsToShow(ctx, tx, issueKey, shown)
 	if err != nil {
 		return err
+	}
+	if copies == CopiesAtSettlement {
+		if documents, err = oweCopiesTheirSettlement(ctx, tx, documents, shown); err != nil {
+			return err
+		}
+	}
+	// kept for one release: stored-ask-state
+	given := asksByID(shown)
+	if late != nil {
+		maps.Copy(given, asksByID(late.Ended))
 	}
 	ctx = withLifecycleWrite(withOwnerVerified(ctx))
 	owner := artifactOwner{IssueKey: &issueKey}
@@ -83,7 +174,7 @@ func (s *Service) WriteIssueAskStates(ctx context.Context, issueKey string, asks
 		if retired {
 			continue
 		}
-		if err := s.writeDocumentAskStates(ctx, tx, document, owner, given, actor, stripUnindexed); err != nil {
+		if err := s.writeDocumentAskStates(ctx, tx, document, owner, given, actor, late != nil); err != nil {
 			return fmt.Errorf("write the ask states of document %s: %w", document, err)
 		}
 	}
@@ -206,12 +297,19 @@ func FollowedDocuments(documents []model.AskApprovalDocument, versions []ClosedI
 	return followed
 }
 
-func (s *Service) ClosedIssueVersions(ctx context.Context, issueKey string) ([]ClosedIssueVersion, error) {
+// ClosedIssueVersions returns the latest version of each document of issueKey that a reopen can move
+// an approval or an approval request to. The caller passes in restored the documents that the
+// requests it opens again name, since the store does not hold those requests as open yet.
+func (s *Service) ClosedIssueVersions(ctx context.Context, issueKey string, restored []model.AskApprovalDocument) ([]ClosedIssueVersion, error) {
 	tx, joined := txFromContext(ctx)
 	if !joined {
 		return nil, errUnjoined
 	}
-	rows, err := tx.Query(ctx, issueDocumentEditSources, issueKey)
+	named := queueFor(ctx, tx).versionedDocuments()
+	for _, document := range restored {
+		named = append(named, document.ArtifactID)
+	}
+	rows, err := tx.Query(ctx, versionsAReopenFollows, issueKey, named)
 	if err != nil {
 		return nil, fmt.Errorf("list the issue's documents: %w", err)
 	}
@@ -273,17 +371,34 @@ func (s *Service) FollowClosedIssueVersions(ctx context.Context, issueKey string
 	return writeExec(ctx, tx, "delete the closed edit sources of the issue's settled documents", dropSettledClosedEditSources, issueKey)
 }
 
+const followedDocuments = `
+		select a.id, latest.number, case when review.state = 'approved' then review.version end as approved
+		from artifacts a
+		cross join lateral (select max(v.number) as number from artifact_versions v where v.artifact_id = a.id) latest
+		left join lateral (
+			select state, version from artifact_reviews
+			where artifact_id = a.id and ` + CurrentReviewAuthoritySQL + `
+			order by ` + ReviewOrder + `
+			limit 1
+		) review on true
+		where a.issue_key = $1 and a.kind = 'doc'
+			and not exists (select from artifact_deletions d where d.artifact_id = a.id and d.deleted_at is not null)
+			and (review.state = 'approved' and review.version < latest.number or a.id::text = any($2::text[]))`
+
+var versionsAReopenFollows = `
+	with moved as (
+		select id from (` + followedDocuments + `) followed
+		union
+		select a.id ` + liveIssueDocuments + ` and a.id::text in (` + asks.DocumentsOfOpenRequests + `)
+	)
+	select moved.id::text, kept.last_actor
+	from moved left join doc_closed_edit_sources kept on kept.artifact_id = moved.id
+	order by moved.id`
+
 type closedEditSource struct {
 	artifactID string
 	lastActor  []byte
 }
-
-const issueDocumentEditSources = `
-	select a.id::text, kept.last_actor
-	from artifacts a left join doc_closed_edit_sources kept on kept.artifact_id = a.id
-	where a.issue_key = $1 and a.kind = 'doc'
-		and not exists (select from artifact_deletions d where d.artifact_id = a.id and d.deleted_at is not null)
-	order by a.id`
 
 const dropSettledClosedEditSources = `
 	delete from doc_closed_edit_sources kept
@@ -393,13 +508,13 @@ func (s *Service) SettleIssueDocuments(ctx context.Context, issueKey string) err
 	if ledgerFrom(ctx).inTransaction() {
 		return errSettleJoined
 	}
-	rooms, err := s.documentRooms(ctx, "the issue's documents", issueDocumentRooms, issueKey)
+	rooms, err := listDocuments(ctx, s.store.Pool, issueDocumentRooms, issueKey)
 	if err != nil {
 		return err
 	}
 	deadline := s.clock.Now().Add(s.issueSettleBudget)
 	var failures []error
-	for _, room := range rooms {
+	for room := s.nextOwingRoom(ctx, issueKey, rooms, ""); room != ""; room = s.nextOwingRoom(ctx, issueKey, rooms, room) {
 		var err error
 		for attempt := 1; attempt <= issueSettleAttempts && (attempt == 1 || s.clock.Now().Before(deadline)); attempt++ {
 			if attempt > 1 && (ctx.Err() != nil || s.stopping.Load()) {
@@ -416,6 +531,22 @@ func (s *Service) SettleIssueDocuments(ctx context.Context, issueKey string) err
 		}
 	}
 	return errors.Join(failures...)
+}
+
+func (s *Service) nextOwingRoom(ctx context.Context, issueKey string, rooms []string, last string) string {
+	owing, err := listDocuments(ctx, s.store.Pool, owingIssueRooms, issueKey, s.appendingRooms(rooms))
+	if err != nil {
+		s.log().Warn("dispatch: find the next document of an issue that owes work", "issue", issueKey, "after", last, "error", LoggedError(err))
+		owing = rooms
+	}
+	if next := slices.IndexFunc(owing, func(room string) bool { return room > last && slices.Contains(rooms, room) }); next >= 0 {
+		return owing[next]
+	}
+	return ""
+}
+
+func (s *Service) appendingRooms(rooms []string) []string {
+	return slices.DeleteFunc(slices.Clone(rooms), func(room string) bool { return !s.hasDurableAppend(room) })
 }
 
 func (s *Service) settleOwedNow(ctx context.Context, room string, deadline time.Time) error {

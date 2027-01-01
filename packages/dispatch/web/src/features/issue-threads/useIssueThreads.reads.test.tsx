@@ -3255,7 +3255,8 @@ test("beside the list, the Inbox's keys walk the threads, enter the open one and
   const page = await drawKeyedThreads(1_440);
   try {
     const { user } = page;
-    await user.keyboard("j");
+    await waitFor(() => expect(page.opened()).toEqual(openThread("c-5")));
+    await user.keyboard("jk");
     expect(page.opened()).toEqual(openThread("c-5"));
     expect(page.focused()).toBe("reply:c-5");
     await user.keyboard("jj");
@@ -3388,7 +3389,8 @@ test("Escape from the search box goes to the first row left when the search hide
   const page = await drawKeyedThreads(1_440);
   try {
     const { user } = page;
-    await user.keyboard("j");
+    await waitFor(() => expect(page.opened()).toEqual(openThread("c-5")));
+    await user.keyboard("jk");
     expect(page.opened()).toEqual(openThread("c-5"));
     await user.keyboard("f");
     const search = screen.getByRole("searchbox", { name: "Search threads" });
@@ -3413,7 +3415,7 @@ test("a reply box drawn before its thread's read takes the letters typed at once
     const { user } = page;
     const row = await rowDrawn("reply:c-4");
     act(() => row.focus());
-    await user.keyboard("r");
+    await user.keyboard("{Enter}r");
     expect(page.opened()).toEqual(openThread("c-4"));
     const box = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Reply" });
     expect(document.activeElement).toBe(box);
@@ -3521,7 +3523,8 @@ test("Escape from a question's answer box goes to its row beside the list, and t
   const page = await drawKeyedThreads(1_440, { asks: [othersAsk("ask-1", 6)] });
   try {
     await rowDrawn("ask-1");
-    await page.user.keyboard("j{Enter}");
+    await waitFor(() => expect(page.opened()).toEqual(openThread("ask-1")));
+    await page.user.keyboard("jk{Enter}");
     const box = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Your answer" });
     expect(document.activeElement).toBe(box);
     await page.user.keyboard("jk{Escape}");
@@ -3563,7 +3566,7 @@ test("a thread's read that lands after the reader left its reply box for the sea
   try {
     const row = await rowDrawn("reply:c-4");
     act(() => row.focus());
-    await page.user.keyboard("r");
+    await page.user.keyboard("or");
     act(() => screen.getByRole("searchbox", { name: "Search threads" }).focus());
     act(() => row.focus());
     page.readThread("c-4");
@@ -3579,9 +3582,9 @@ test.each([
   { layout: "beside the list", width: 1_440 },
   { layout: "in the single-item layout", width: 700 },
 ])(
-  "y on a question's row opens it and copies that question's address, $layout",
+  "y on a question's row copies that question's address and shows it, $layout",
   async ({ width }) => {
-    const page = await drawKeyedThreads(width, { asks: [othersAsk("ask-1", 2)] });
+    const page = await drawKeyedThreads(width, { asks: [othersAsk("ask-1", 6)] });
     try {
       const row = await rowDrawn("ask-1");
       act(() => row.focus());
@@ -3604,8 +3607,11 @@ test.each([
     try {
       const row = await rowDrawn("ask-1");
       act(() => row.focus());
+      if (width >= 1_000) await waitFor(() => expect(page.opened()).toEqual(openThread("ask-1")));
       await page.user.keyboard("7");
-      expect(page.opened(), "a digit past the last option").toEqual(openThread());
+      expect(page.opened(), "a digit past the last option").toEqual(
+        width < 1_000 ? openThread() : openThread("ask-1")
+      );
       await page.user.keyboard("2");
       expect(page.opened()).toEqual(openThread("ask-1"));
       const second = () => screen.getByRole<HTMLInputElement>("radio", { name: /Keep them/ });
@@ -3707,7 +3713,8 @@ test("once the open thread has left the list, j and k go on from the place where
   const page = await drawKeyedThreads(1_440);
   try {
     const { user } = page;
-    await user.keyboard("jj");
+    await waitFor(() => expect(page.opened()).toEqual(openThread("c-5")));
+    await user.keyboard("j");
     expect(page.opened()).toEqual(openThread("c-4"));
     await user.keyboard("fFiller");
     await waitFor(() => expect(document.querySelector('[data-inbox-row="reply:c-4"]')).toBeNull());
@@ -3724,7 +3731,8 @@ test("with the focus in the list, the open question's own keys act on it", async
   const page = await drawKeyedThreads(1_440, { asks: [othersAsk("ask-1", 6)] });
   try {
     await rowDrawn("ask-1");
-    await page.user.keyboard("j");
+    await waitFor(() => expect(page.opened()).toEqual(openThread("ask-1")));
+    await page.user.keyboard("jk");
     expect(page.focused()).toBe("ask-1");
     expect(screen.queryByRole("dialog")).toBeNull();
     await page.user.keyboard("n");
@@ -3755,7 +3763,8 @@ test("o opens the focused thread, a question without its caret, and leaves the o
 test("beside the list, o opens another thread that holds the focus", async () => {
   const page = await drawKeyedThreads(1_440);
   try {
-    await page.user.keyboard("j");
+    await waitFor(() => expect(page.opened()).toEqual(openThread("c-5")));
+    await page.user.keyboard("jk");
     expect(page.opened()).toEqual(openThread("c-5"));
     const other = await rowDrawn("reply:c-3");
     act(() => other.focus());
@@ -3789,7 +3798,9 @@ for (const width of [1_440, 700]) {
         try {
           const thread = await rowDrawn("reply:c-4");
           act(() => thread.focus());
-          await page.user.keyboard("r{Control>}a{/Control}{Backspace}");
+          await page.user.keyboard(
+            `${width < 1_000 ? "" : "{Enter}"}r{Control>}a{/Control}{Backspace}`
+          );
           await page.user.keyboard(`${row.text}${row.keys}`);
           const focused = document.activeElement;
           return {
@@ -3809,4 +3820,73 @@ for (const width of [1_440, 700]) {
       expect(out).toEqual(await after(false));
     });
   }
+}
+
+for (const lost of ["read again", "not read again"] as const) {
+  test(`under Agents beside the list, the handoff the tab shows first stays shown and named in the address while a lost connection takes it out of the list, and after it is ${lost}`, async () => {
+    const again = Promise.withResolvers<HandoffSummary[]>();
+    const newest = handoff("handoff-59", "2026-11-26T12:59:00Z");
+    const real = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientWidth");
+    Object.defineProperty(HTMLElement.prototype, "clientWidth", {
+      configurable: true,
+      get(this: HTMLElement) {
+        return this.hasAttribute("data-issue-threads") ? 1_440 : (real?.get?.call(this) ?? 0);
+      },
+    });
+    const reads = spyOn(api, "listHandoffs");
+    try {
+      const read: Handoff = { ...newest, body: "{}", field_trees: {} };
+      const notFound = () => HttpResponse.json({ error: "not found" }, { status: 404 });
+      answerRequests(
+        http.get("/api/v1/handoffs/:id", () => HttpResponse.json(read)),
+        http.get("/api/v1/asks/:id", notFound),
+        http.get("/api/v1/comments/:id", notFound),
+        http.get("/api/v1/issues/:key/messages/:id", notFound)
+      );
+      const client = seededClient({ handoffs: [newest] });
+      client.setQueryData(handoffQuery(newest.id).queryKey, read);
+      client.setQueryData(issueQuery(ISSUE.key).queryKey, {
+        closed_at: null,
+        key: ISSUE.key,
+        title: ISSUE.title,
+      } as unknown as IssueDetails);
+      render(
+        <MemoryRouter initialEntries={[`/issues/${ISSUE.key}/threads?threads=1&section=agents`]}>
+          <QueryClientProvider client={client}>
+            <KeymapProvider>
+              <KeyedThreads editLabels={() => undefined} setPriority={() => undefined} />
+            </KeymapProvider>
+          </QueryClientProvider>
+        </MemoryRouter>
+      );
+      const address = () => screen.getByTestId("address").textContent;
+      const named = `/issues/${ISSUE.key}/threads/${newest.id}`;
+      const handoffShown = () =>
+        document.querySelector(`[data-issue-threads-handoff="${newest.id}"]`) !== null;
+      await waitFor(() => expect(address()).toBe(named));
+      await waitFor(() => expect(handoffShown()).toBe(true));
+
+      reads.mockImplementation(() => again.promise);
+      act(() => refreshQueries(client, accessSensitiveReads));
+      await waitFor(() =>
+        expect(document.querySelector(`[data-inbox-row="handoff:${newest.id}"]`)).toBeNull()
+      );
+      await waitFor(() => expect(reads).toHaveBeenCalled(), { timeout: 3_000 });
+      expect(address(), "while the handoffs are read again").toBe(named);
+      expect(handoffShown(), "while the handoffs are read again").toBe(true);
+
+      if (lost === "read again") await act(async () => again.resolve([newest]));
+      else await act(async () => again.reject(absent()));
+      await waitFor(() =>
+        expect(screen.queryByText("Couldn't load some of this issue's threads.") !== null).toBe(
+          lost === "not read again"
+        )
+      );
+      expect(address(), `after the handoffs are ${lost}`).toBe(named);
+      expect(handoffShown(), `after the handoffs are ${lost}`).toBe(true);
+    } finally {
+      reads.mockRestore();
+      if (real !== undefined) Object.defineProperty(HTMLElement.prototype, "clientWidth", real);
+    }
+  });
 }
