@@ -309,6 +309,37 @@ func TestARecordAtACutIsTheOneWrittenForTheQuestionOfTheCut(t *testing.T) {
 	}
 }
 
+// An edit that clears a reference the wording cites keeps the question byte for byte and writes a new
+// record. A read at a cut before that edit gets no record of the edit: the record written after the cut
+// is not the cut's, though the question is the same.
+func TestARecordAtACutBeforeAnEditThatKeptTheQuestionIsNotTheEdits(t *testing.T) {
+	t.Parallel()
+	rig := newPictureRig(t, "A record at a cut before an edit that kept the question")
+	target := "dispatch://" + rig.otherIssue(t, "The cited issue")
+	cited := "See " + target + "."
+	askID := rig.askOn(t, rig.key, map[string]any{"question": cited, "ref": target})
+	requireQuestion(t, "the new ask", rig, askID, cited)
+	before := apitest.DatabaseCut(t, rig.database)
+	apitest.AwaitDatabasePast(t, rig.database, before.Time())
+	apitest.RequireTaken(t, "clear the reference", rig.edit(t, askID, map[string]any{"ref": ""}), http.StatusOK)
+	requireQuestion(t, "after the clear", rig, askID, cited)
+	if row := attachedRecordOf(t, rig.database, askID); !row.found || row.ref != "" {
+		t.Fatalf("the clear recorded %+v, want no reference attached", row)
+	}
+
+	var question string
+	var ref *string
+	if err := rig.database.Pool.QueryRow(asof.WithCut(t.Context(), before), `select question, attached_ref from asks where id = $1`, askID).Scan(&question, &ref); err != nil {
+		t.Fatalf("read ask %s at a cut before the clear: %v", askID, err)
+	}
+	if question != cited {
+		t.Fatalf("at a cut before the clear the ask's question is %q, want %q", question, cited)
+	}
+	if ref != nil && *ref != target {
+		t.Errorf("at a cut before the clear the ask's record attaches %q, the record that the clear wrote after the cut; want %s or no record", *ref, target)
+	}
+}
+
 func questionSHA256(question string) string {
 	sum := sha256.Sum256([]byte(question))
 	return hex.EncodeToString(sum[:])
