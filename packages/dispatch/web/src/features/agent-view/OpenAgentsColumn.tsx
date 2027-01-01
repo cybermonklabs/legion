@@ -73,7 +73,7 @@ export function WorkspaceEmptyLine({
     <p
       className={
         inColumn
-          ? `rounded px-1 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset ${focusVisibleRing}`
+          ? `rounded-md px-1 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset ${focusVisibleRing}`
           : "text-sm"
       }
       ref={ref}
@@ -102,7 +102,7 @@ function OpenAgentDragOverlay(): ReactNode {
     <DragOverlay dropAnimation={null} zIndex={60}>
       {typeof sessionId === "string" ? (
         <div
-          className={`pointer-events-none max-w-60 rounded border p-2 text-sm shadow-lg ${railBorder} ${railBg} ${railText}`}
+          className={`pointer-events-none max-w-60 rounded-md border p-2 text-sm shadow-lg ${railBorder} ${railBg} ${railText}`}
           data-testid="open-agent-drag-overlay"
         >
           <AgentName kind="static" sessionId={sessionId} storedTitle={undefined} />
@@ -148,7 +148,7 @@ function OpenAgentRow({
   return (
     <li
       aria-current={active ? "true" : undefined}
-      className={`flex min-w-0 flex-col rounded px-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset ${focusVisibleRing} ${active ? railActiveBg : ""} ${isDragging ? "opacity-50" : ""}`}
+      className={`flex min-w-0 flex-col rounded-md px-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset ${focusVisibleRing} ${active ? railActiveBg : ""} ${isDragging ? "opacity-50" : ""}`}
       {...{ [OPEN_AGENT_ATTRIBUTE]: sessionId }}
       data-pane-assignment={pane}
       data-testid="open-agent-row"
@@ -181,7 +181,7 @@ function OpenAgentRow({
           </span>
           {unread > 0 ? (
             <span
-              className={`shrink-0 rounded-full px-1.5 text-xs ${railBadgeBg} ${railBadgeText}`}
+              className={`inline-flex min-h-5 min-w-5 shrink-0 items-center justify-center rounded-full px-1 text-xs ${railBadgeBg} ${railBadgeText}`}
               title={unreadRepliesLabel(unread)}
             >
               {unread}
@@ -464,7 +464,7 @@ export function OpenAgentsColumn({
     body = (
       <aside
         aria-label="Collapsed open agents"
-        className={`fixed inset-y-0 right-0 z-10 hidden w-14 justify-center border-l p-2 xl:flex ${railBorder} ${railBg} ${railText}`}
+        className={`fixed inset-y-0 right-0 hidden w-14 justify-center border-l p-2 xl:flex ${railBorder} ${railBg} ${railText}`}
         data-testid="open-agents-rail"
       >
         <button
@@ -550,7 +550,7 @@ export function OpenAgentsColumn({
         style={{ width, maxWidth: split ? splitColumnMaxWidth : undefined }}
       >
         <WorkspaceSeparator
-          className="absolute top-0 -left-1 z-10 h-full w-2"
+          className="absolute top-0 -left-1 h-full w-2"
           controls={OPEN_AGENTS_ID}
           id="open-agents-resizer"
           label="Resize open agents"

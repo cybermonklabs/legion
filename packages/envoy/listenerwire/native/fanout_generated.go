@@ -9,6 +9,9 @@ import (
 	"strconv"
 )
 
+// FanoutBucket holds fan-out's stored values. Generated from FANOUT_BUCKET.
+const FanoutBucket = "envoy_fanout"
+
 // The numbers of fan-out's slices and the bounds of its values' parts.
 const (
 	FanoutSlices          = 8
@@ -27,7 +30,6 @@ const (
 	FanoutOwnerSubjectMaxBytes  = 24
 	FanoutSignSubjectMaxBytes   = 23
 	FanoutLossSubjectMaxBytes   = 31
-	FanoutMailSubjectMaxBytes   = 1992
 )
 
 // The most bytes of an encoding of each of fan-out's stored values.

@@ -465,6 +465,13 @@ func TestConversationViewListsTheExchangeInPreOrder(t *testing.T) {
 		answered.At.IsZero() || len(answered.TextTree) == 0 {
 		t.Fatalf("ask1's answer = %+v, want alice's choice of Object storage with its words and text_tree", answered)
 	}
+	if len(answered.SelectedTrees) != 1 || len(answered.SelectedTrees[0]) == 0 {
+		t.Errorf("ask1's answer has selected_trees %s, want the tree of its one label", answered.SelectedTrees)
+	}
+	constraint := byName["k1"]
+	if got, want := slices.Sorted(maps.Keys(constraint.AttributeTrees)), []string{"reference", "standard"}; !slices.Equal(got, want) {
+		t.Errorf("k1 has attribute_trees for %v, want %v: the prose of its attributes %v", got, want, constraint.Attributes)
+	}
 	if byName["ask2"].Answer != nil {
 		t.Errorf("the open ask carries an answer %+v", byName["ask2"].Answer)
 	}
@@ -524,8 +531,9 @@ func TestConversationViewListsTheExchangeInPreOrder(t *testing.T) {
 		t.Fatalf("after a write r1 reads revision %q and text %q, want a new revision and the new text", moved.Revision, moved.Text)
 	}
 	for _, node := range again.Nodes {
-		if len(node.TextTree) != 0 || (node.Answer != nil && len(node.Answer.TextTree) != 0) {
-			t.Fatalf("%s/%s carries a text_tree without Dispatch-Trees: 1", node.Kind, node.ID)
+		if len(node.TextTree) != 0 || node.AttributeTrees != nil ||
+			(node.Answer != nil && (len(node.Answer.TextTree) != 0 || node.Answer.SelectedTrees != nil)) {
+			t.Fatalf("%s/%s carries a tree without Dispatch-Trees: 1", node.Kind, node.ID)
 		}
 	}
 
@@ -624,7 +632,7 @@ func TestConversationPagesReadEveryNodeOnceWhilePostsArrive(t *testing.T) {
 		t.Fatalf("decode the first page's cursor %s: %v", raw, err)
 	}
 	stale.Node.ID = uuid.NewString()
-	refused := c.request(*issues.TreeCursorEncodeForTest(stale), asReader("alice", false))
+	refused := c.request(*issues.TreeCursorEncodeForTest(stale, nil), asReader("alice", false))
 	if refused.Code != http.StatusBadRequest || !strings.Contains(refused.Body.String(), "read the first page again") {
 		t.Fatalf("a cursor after a node the issue does not hold: status=%d body=%s, want 400", refused.Code, refused.Body.String())
 	}
@@ -1094,7 +1102,7 @@ func TestConversationRefusesACursorOnAPostTheReaderMayNotSeeAsOnOneThatIsNot(t *
 		node := *cursor.Node
 		node.Kind, node.ID = graphstore.KindComment, id
 		cursor.Node = &node
-		return c.request(*issues.TreeCursorEncodeForTest(cursor), asReader(login, false))
+		return c.request(*issues.TreeCursorEncodeForTest(cursor, nil), asReader(login, false))
 	}
 	if own := after("alice", private, true); own.Code != http.StatusOK {
 		t.Fatalf("alice, who wrote the note, pages on after it: status=%d body=%s, want 200", own.Code, own.Body.String())
