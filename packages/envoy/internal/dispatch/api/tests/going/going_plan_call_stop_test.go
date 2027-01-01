@@ -140,6 +140,52 @@ func TestAContinueOfAContinueWhileACallIsStillWritingDoesNotWriteItsChangeAgain(
 	requireCarriedCallLanded(t, c, words, third, carried)
 }
 
+func TestAContinuePastARefusalWhoseCauseWentAwayWritesItsChange(t *testing.T) {
+	t.Parallel()
+	const words = "Give the new opening time."
+	w := testserver.NewCommandWitness(t)
+	f := testserver.SeedCommandDocument(t, w)
+	path, client := w.Propose(t, commandCallWords, apitest.CommandCall(t, http.MethodPost, "/api/v2/issues/"+f.Issue+"/comments", map[string]any{
+		"body":       words,
+		"anchor":     map[string]string{"artifact": f.Artifact, "quote": "North gate opens at eight."},
+		"suggestion": map[string]string{"replace_with": "North gate opens at nine."},
+	}))
+	apitest.RequireCommandStatus(t, "approve the suggestion", w.Review(t, path, w.ReadPlan(t, path), apitest.CommandTick{Row: 0, Tick: true}), http.StatusOK)
+	id := apitest.RunIDOf(path)
+	run, step := apitest.ClaimCommandRows(t, client, id, []int{0})
+	c := testserver.CommandCallRun{W: w, Issue: f.Issue, Id: id, Path: path, Client: client, Run: run, Step: step}
+	status := func(doing, status string) {
+		apitest.RequireCommandStatus(t, doing, apitest.DispatchRequest(t, w.Alice, http.MethodPatch, "/api/v2/issues/"+f.Issue,
+			map[string]any{"status": status}, ""), http.StatusOK)
+	}
+	canonical, calls := testserver.GoingWritesOf(w.Server).Handler(), new(atomic.Int32)
+	closing := http.NewServeMux()
+	closing.HandleFunc("/", func(rw http.ResponseWriter, r *http.Request) {
+		first := calls.Add(1) == 1
+		if first {
+			status("close the issue under the suggestion", "done")
+		}
+		canonical.ServeHTTP(rw, r)
+		if first {
+			w.Stop(t, path)
+		}
+	})
+	testserver.GoingWritesOf(w.Server).Put(closing)
+	row := run.Rows[0]
+	answer, err := client.Call(t.Context(), agentwire.CallRequest{Run: run.ID, LeaseToken: run.LeaseToken,
+		Step: step, Call: 1, Kind: agentwire.KindRoute, Row: &row.PlanRow, Tool: row.Tool, Arguments: row.Arguments})
+	t.Logf("the call refused while the run stopped answered %d %s, error %v", answer.Status, answer.Body, err)
+	if made := c.Comments(t, words); made != 0 {
+		t.Fatalf("control: the route wrote %d suggestions on the closed issue, want its refusal", made)
+	}
+	status("open the issue again", "todo")
+	next, carried := continueCommandRun(t, w, id)
+	approveAndCarryOut(t, w, next, carried)
+	if plan := w.ReadPlan(t, next); plan.Rows[0].State != "done" || c.Comments(t, words) != 1 {
+		t.Fatalf("the Continue's row reads %s (%q) with %d suggestions made, want it done with the one suggestion", plan.Rows[0].State, plan.Rows[0].Reason, c.Comments(t, words))
+	}
+}
+
 func TestAStopDuringACallsWriteKeepsWhatTheWriteMadeAndItsUndo(t *testing.T) {
 	t.Parallel()
 	for _, when := range []string{"before_the_write", "after_the_write"} {
