@@ -45,7 +45,6 @@ const contextOf = (rights: CanonicalScope) => tokenAnswerContextId(rights, SESSI
 
 const AUTHORIZATION = `authorization { users: [
 ${userOf("service", services.role_service)}
-${userOf("storage", services.role_storage)}
 ${userOf("read-service", services.catchup_answer)}
 ${userOf(contextOf(FIRST), grants, { session: SESSION, context: contextOf(FIRST) })}
 ${userOf(contextOf(LATER), grants, { session: SESSION, context: contextOf(LATER) })}
@@ -84,7 +83,6 @@ describe.skipIf(process.env.LEGION_E2E !== "1")("role mail over three NATS serve
   test("R1, P3, A3: the native session grant permits claim, push, pages, receipts, server loss, new rights and release", async () => {
     const service = new StandInRoleService({
       calls: await dial(1, "service"),
-      pushes: await dial(2, "storage"),
       heartbeats: await dial(2, "read-service"),
     });
     stopPushing = service.pushAgainEvery(PUSH_AGAIN_MS);
@@ -177,7 +175,6 @@ describe.skipIf(process.env.LEGION_E2E !== "1")("role mail over three NATS serve
   test("rule 9: from the report of a real break on, nothing of the lost page is given", async () => {
     const service = new StandInRoleService({
       calls: await dial(1, "service"),
-      pushes: await dial(2, "storage"),
       heartbeats: await dial(2, "read-service"),
     });
     const stored = Array.from({ length: HOST_CALLS_MAX + 4 }, (_, i) => `m${i + 1}`);

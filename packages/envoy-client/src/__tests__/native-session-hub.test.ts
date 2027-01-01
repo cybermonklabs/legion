@@ -263,7 +263,6 @@ describe.skipIf(process.env.LEGION_E2E !== "1")(
     test("role mail and session mail share one connection, and neither disturbs the other", async () => {
       const roles = new StandInRoleService({
         calls: await hub.dial(1, "roles"),
-        pushes: await hub.dial(2, "role-storage"),
         heartbeats: withoutPublish(await hub.dial(2, "reads")),
       });
       const mail = hub.session();

@@ -43,7 +43,6 @@ ${userOf("operator", EVERYTHING)}
 ${userOf("reads", SERVICE_GRANTS.reads)}
 ${userOf("fanout", SERVICE_GRANTS.fanout)}
 ${userOf("roles", services.role_service)}
-${userOf("role-storage", services.role_storage)}
 ${[FIRST, LATER]
   .map(contextOf)
   .map((context) => userOf(context, grants, { session: SESSION, context }))
