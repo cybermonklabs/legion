@@ -686,6 +686,8 @@ type migrationReadByHand struct {
 var migrationsReadByHand = map[string]migrationReadByHand{
 	"20261230134816_delivery_freshness_error_text.down.sql": {"daa0dbd41f8c520e3b9e5183c256734920733da3a4e4f1c76786a39b07dbc6b2", 1},
 	"20261230134816_delivery_freshness_error_text.up.sql":   {"079a78b33f7a18ecc487371c3a029d916da28edcb154aaaca128f1b1eb85781a", 1},
+	"20270101053000_meaning_vectors_item_vector.down.sql":   {"59f47be893d4afc1387827b7a0225df7aa9d3a9dbc525ae39dac762bbdeb036e", 1},
+	"20270101053000_meaning_vectors_item_vector.up.sql":     {"ce5fe5f49e6d392eec06cc0dac6d521df9f01919705239361de865d6acbf4e44", 1},
 }
 
 func unresolvedDynamicSQL(name, sql string, report sqlProjectionReport) []string {
@@ -1295,7 +1297,9 @@ func TestSQLProjectionGuardAccountsForDynamicOperands(t *testing.T) {
 
 // TestSQLProjectionGuardTakesAMigrationReadByHandInItsExactTextAlone: both files of the delivery freshness run the
 // definition that delivery_settings_changed() has in the catalog, with a body that stands in the file, and that body
-// writes no projected table. The guard can't read the catalog, so it holds each file to the text that was read.
+// writes no projected table. Both files of the item vector alter each table that the catalog names
+// meaning_vectors_p_ and a project's key, and no tuple projects such a table. The guard can't read the catalog, so it
+// holds each file to the text that was read.
 func TestSQLProjectionGuardTakesAMigrationReadByHandInItsExactTextAlone(t *testing.T) {
 	t.Parallel()
 	for name, byHand := range migrationsReadByHand {
@@ -1306,10 +1310,7 @@ func TestSQLProjectionGuardTakesAMigrationReadByHandInItsExactTextAlone(t *testi
 				t.Fatal(err)
 			}
 			read := string(body)
-			changed := strings.Replace(read, "  return null;", "  delete from comments;\n  return null;", 1)
-			if changed == read {
-				t.Fatal("the control puts no other text into the block")
-			}
+			changed := read + "delete from comments;\n"
 			for _, text := range []struct {
 				sql        string
 				unresolved int

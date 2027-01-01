@@ -200,17 +200,10 @@ func (s *Server) reopenCommentAs(w http.ResponseWriter, r *http.Request, actor m
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if err := core.QueueExec(ledger, `
-		update comments
-		set resolved = false, resolved_by = null, resolved_at = null
-		where id = $1
-	`, comment.ID); err != nil {
+	if err := conversationkit.QueueReopen(ledger, &comment); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	comment.Resolved = false
-	comment.ResolvedBy = nil
-	comment.ResolvedAt = nil
 	if err := s.projectThreadMark(documentCtx, tx, ledger, comment, actor); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

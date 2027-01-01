@@ -280,12 +280,13 @@ type IssueTreeAnswer struct {
 // IssueTreeResolution is the close of an ask that no answer ended: the kind of close its writer
 // chose (resolved, retracted or declined), the reason they gave, who wrote it and when. An ask
 // carries it in place of an answer, and an ask that is neither answered nor closed carries
-// neither.
+// neither. Under `Dispatch-Trees: 1`, ReasonTree holds the reason's display tree.
 type IssueTreeResolution struct {
-	Kind   string      `json:"kind"`
-	Reason string      `json:"reason"`
-	By     model.Actor `json:"by"`
-	At     time.Time   `json:"at"`
+	Kind       string      `json:"kind"`
+	Reason     string      `json:"reason"`
+	ReasonTree DisplayTree `json:"reason_tree,omitempty"`
+	By         model.Actor `json:"by"`
+	At         time.Time   `json:"at"`
 }
 
 // IssueTreeParent is the node a node of a tree read stands under, named so a page can draw it in
