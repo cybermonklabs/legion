@@ -17,6 +17,7 @@ import {
   evidenceList,
   LINKED_PRINCIPLE_READS_FILE,
   linkedPrincipleCatalog,
+  linkedPrincipleEvidence,
 } from "./judge-reader-tools.ts";
 import { RequiredReadFailed } from "./judge-runtime.ts";
 
@@ -30,6 +31,8 @@ interface ReaderOptions {
   readDispatch?: typeof dispatchGet;
   jobSession?: string;
   mainRevision?: string | null;
+  architectureRepository?: string;
+  architectureCutoff?: string;
   qualification?: DecisionQualification;
 }
 
@@ -76,6 +79,14 @@ export async function decisionContext(
   await mkdir(directory, { recursive: true, mode: 0o700 });
   const caseCut = decisionEvidenceCut(work);
   const cut = options.asOf ?? caseCut;
+  const dispatchItem = work.kind === "approvals" || work.kind === "questions" ? work : undefined;
+  const repository = !dispatchItem && "repository" in work ? work.repository : undefined;
+  const architecture = repository ? field(facts, "architecture") : undefined;
+  if (architecture !== undefined) {
+    await writeFile(join(directory, "architecture.json"), JSON.stringify(architecture), {
+      mode: 0o600,
+    });
+  }
   const request =
     work.kind === "questions"
       ? await questionLookup(work, caseCut, options.readDispatch)
@@ -85,13 +96,13 @@ export async function decisionContext(
             question: facts.subject,
             project: work.project,
             item: work.item,
-            repository: "repository" in work ? work.repository : undefined,
+            repository,
           };
   const required = new Set<string>();
   if (work.issue) required.add(`/api/v1/issues/${work.issue}`);
-  if ("id" in work) {
-    required.add(`/api/v1/asks/${work.id}`);
-    for (const document of work.documents)
+  if (dispatchItem) {
+    required.add(`/api/v1/asks/${dispatchItem.id}`);
+    for (const document of dispatchItem.documents)
       required.add(`/api/v1/artifacts/${document.artifact_id}`);
   }
   if ("artifact" in request && request.artifact)
@@ -107,9 +118,10 @@ export async function decisionContext(
     });
   }
   const instructionPath = options.jobSession ? join(options.directory, "instructions.json") : "";
-  const linkedPrinciples = instructionPath
-    ? linkedPrincipleCatalog(await Bun.file(instructionPath).json())
-    : [];
+  const instructions: unknown = instructionPath
+    ? await Bun.file(instructionPath).json()
+    : undefined;
+  const linkedPrinciples = linkedPrincipleCatalog(instructions);
   const reader = judgeModel({
     ...options,
     directory,
@@ -123,8 +135,11 @@ export async function decisionContext(
           "repository" in work && typeof work.revision === "string"
             ? work.revision
             : (options.mainRevision ?? ""),
+        OWNER_PROXY_READER_REPOSITORY: architecture === undefined ? undefined : repository,
+        OWNER_PROXY_READER_ARCHITECTURE_REPO: options.architectureRepository,
+        OWNER_PROXY_READER_ARCHITECTURE_CUT: options.architectureCutoff,
         OWNER_PROXY_READER_OWNER: owner,
-        OWNER_PROXY_READER_ASK: "id" in work ? work.id : "",
+        OWNER_PROXY_READER_ASK: dispatchItem?.id ?? "",
         OWNER_PROXY_READER_JOB_SESSION: options.jobSession ?? "",
         OWNER_PROXY_READER_REQUIRED: JSON.stringify([...required]),
         OWNER_PROXY_READER_INSTRUCTIONS: instructionPath,
@@ -135,6 +150,10 @@ export async function decisionContext(
     .prompt(
       JSON.stringify({
         ...request,
+        ...(Array.isArray(architecture) && {
+          repository,
+          architecture_paths: architecture.map((document) => stringField(document, "path")),
+        }),
         ...(linkedPrinciples.length ? { linked_principles: linkedPrinciples } : {}),
       })
     )
@@ -155,14 +174,10 @@ export async function decisionContext(
     !(await Bun.file(join(directory, LINKED_PRINCIPLE_READS_FILE)).exists())
   )
     throw new Error("The decision reader omitted the required linked principles read");
-  const draftRefs = new Set(
-    linkedPrinciples.flatMap(({ source, ref, approval }) =>
-      approval === "draft" ? [source.split("@")[0], ref] : []
-    )
-  );
+  const eligibleLinkedEvidence = linkedPrincipleEvidence(instructions);
   const records = evidenceList(reply).filter(
     (record) =>
-      !draftRefs.has(record.link.split(/[@#]/)[0]) &&
+      eligibleLinkedEvidence(record) &&
       (!qualification || qualifiedDecisionEvidence(record, qualification, cut))
   );
   const skills = (await readFile(join(directory, "skills.jsonl"), "utf8"))

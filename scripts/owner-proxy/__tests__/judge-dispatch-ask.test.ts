@@ -343,7 +343,8 @@ test.each([
           options: [{ label: "A", description: "The asker recommends A instead." }, { label: "B" }],
         },
       };
-    if (path === `/api/v1/issues/${issue}`) return { title: "Build selection", status: "active" };
+    if (path === `/api/v1/issues/${issue}`)
+      return { key: issue, title: "Build selection", status: "active" };
     if (path === `/api/v1/issues/${issue}/comments`) return [];
     throw new Error(`Unexpected read ${path}`);
   };
@@ -394,18 +395,40 @@ test("the parent packet reuses a previously bound ask and still checks its ident
     documents: [],
   };
   const read = async (path: string) => {
-    if (path === `/api/v1/issues/${issue}`) return { title: "Build selection" };
+    if (path === `/api/v1/issues/${issue}`)
+      return { key: issue, title: "Build selection", resolved_repo: "fixture/repo" };
     if (path === `/api/v1/issues/${issue}/comments`) return [];
     throw new Error(`The parent already read ${path}`);
   };
   const saved = { ...ask, issue_key: issue, question: "Sensitive wording" };
   const facts = await dispatchFacts(item, "owner", { read, ask: saved });
   expect(facts.evidence).toEqual([
-    { link: `dispatch://${issue}`, text: '{"title":"Build selection"}' },
+    {
+      link: `dispatch://${issue}`,
+      text: '{"title":"Build selection","resolved_repo":"fixture/repo"}',
+    },
   ]);
   expect(facts.cannotRead).toBeUndefined();
   const wrong = await dispatchFacts(item, "owner", { read, ask: { ...saved, id: artifact } });
   expect(wrong.cannotRead).toContain(`other than the requested item at ${askPath}`);
+});
+
+test.each([
+  { name: "a different key", key: `${project}-13` },
+  { name: "no key", key: undefined },
+])("issue facts with $name cannot supply a guidance repository", async ({ key }) => {
+  const issuePath = `/api/v1/issues/${issue}`;
+  const read = async (path: string) => {
+    if (path === askPath) return { ask: { ...ask, issue_key: issue } };
+    if (path === issuePath)
+      return { key, title: "Unbound issue facts", resolved_repo: "unrelated/repo" };
+    if (path === `${issuePath}/comments`) return [];
+    throw new Error(`Unexpected read ${path}`);
+  };
+  const item = await describeDispatchItem(`dispatch://${issue}/ask/${askId}`, read);
+  const facts = await dispatchFacts(item, "owner", read);
+  expect(facts.evidence).toEqual([]);
+  expect(facts.cannotRead).toContain(issuePath);
 });
 
 test.each([
@@ -451,7 +474,8 @@ test.each([
             asked_of_at: askedOfAt,
           },
         };
-      if (path === `/api/v1/issues/${issue}`) return { title: "Build selection", status: "active" };
+      if (path === `/api/v1/issues/${issue}`)
+        return { key: issue, title: "Build selection", status: "active" };
       if (path === `/api/v1/issues/${issue}/comments`)
         return comments.filter(
           (comment) => cut === undefined || Date.parse(comment.created_at) <= Date.parse(cut)
@@ -528,7 +552,8 @@ test.each([
             asked_of_at: askedOfAt,
           },
         };
-      if (path === `/api/v1/issues/${issue}`) return { title: "Build selection", status: "active" };
+      if (path === `/api/v1/issues/${issue}`)
+        return { key: issue, title: "Build selection", status: "active" };
       if (path === `/api/v1/issues/${issue}/comments`) {
         commentsCut = cut;
         return comments

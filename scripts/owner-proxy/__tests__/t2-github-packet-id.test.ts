@@ -66,6 +66,10 @@ test("a GitHub review packet with an id keeps GitHub guidance and fact fields", 
         state: "open",
         merged: false,
       },
+      [`${api}/git/ref/heads/release/stable`]: {
+        ref: "refs/heads/release/stable",
+        object: { type: "commit", sha: base },
+      },
       [`${api}/commits?${query}`]: [{ sha: base }],
       [`${api}/git/commits/${base}`]: {
         sha: base,

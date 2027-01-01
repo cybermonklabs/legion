@@ -146,7 +146,9 @@ export async function runSampleWake(
     });
     const outcome = await dispatch.open(request, requestKey);
     if (outcome?.status === "refused") {
-      const reason = nonEmpty(outcome.reason) ? outcome.reason : "The shared post budget refused";
+      const reason = nonEmpty(outcome.reason)
+        ? outcome.reason
+        : "Dispatch refused before sending the sample ask";
       await journal.append({ type: "refused", wakeId, identity, key: requestKey, attempt, reason });
       result.pending.push(identity);
       return;

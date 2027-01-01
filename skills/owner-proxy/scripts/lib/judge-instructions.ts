@@ -20,8 +20,13 @@ const artifactId = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const documentRef =
   /^dispatch:\/\/([A-Z][A-Z0-9]*)(-\d+)?(?:\/(?:artifact\/([^/@?#]+)|spec))?(?:@v([1-9]\d*))?$/;
 const linkedSpec =
-  /(?:^|[\s(<])(dispatch:\/\/(?:[A-Z][A-Z0-9]*(?:-\d+)?\/artifact\/[a-zA-Z0-9._-]+|[A-Z][A-Z0-9]*-\d+\/spec))(?:@v[1-9]\d*)?(?:#[a-zA-Z0-9_-]+)?(?=$|[\s)>])/g;
+  /(?:^|[\s(<])(dispatch:\/\/(?:[A-Z][A-Z0-9]*(?:-\d+)?\/artifact\/[a-zA-Z0-9._-]+|[A-Z][A-Z0-9]*-\d+\/spec)(?:@v[1-9]\d*)?)(?:#[a-zA-Z0-9_-]+)?(?=$|[\s)>])/g;
 
+const projectArtifactRef = /^dispatch:\/\/([A-Z][A-Z0-9]*)\/artifact\/([a-zA-Z0-9._-]+)$/;
+
+function linkedSpecRefs(text: string) {
+  return [...new Set(Array.from(text.matchAll(linkedSpec), ([, ref]) => ref))];
+}
 type TrackGuidanceRead = <T>(read: string, run: () => Promise<T>) => Promise<T>;
 
 export class JudgeInstructionsChanged extends Error {}
@@ -81,6 +86,64 @@ async function documentPrinciples(source: string, cut?: string, track?: TrackGui
       return invalid(path);
     return { source, artifact, version, text };
   });
+}
+
+export async function principlesApprovalReason(
+  config: ProxyConfig,
+  work: JudgeWork,
+  artifacts: readonly string[],
+  cut?: string
+) {
+  if (!artifacts.length) return undefined;
+  const documents = new Set(
+    [config.principles, ...Object.values(config.projects).map(({ principles }) => principles)]
+      .map((principles) => principles?.document)
+      .filter((source): source is string => source !== undefined)
+  );
+  const track: TrackGuidanceRead = (name, run) => withJudgeRead(config, work, name, run);
+  const hold = (source: string) =>
+    `Approval of ${source} stays with the owner under changes-these-skills.`;
+  const linkedProjects = new Set<string>();
+  for (const source of documents) {
+    const document = await documentPrinciples(source, cut, track);
+    if (artifacts.includes(document.artifact)) return hold(source);
+    for (const ref of linkedSpecRefs(document.text)) {
+      const [, project, key] = projectArtifactRef.exec(ref) ?? [];
+      if (project && key)
+        linkedProjects.add(
+          `dispatch://${project}/artifact/${artifactId.test(key) ? key.toLowerCase() : key}`
+        );
+    }
+  }
+  if (!linkedProjects.size) return undefined;
+  for (const artifact of artifacts) {
+    if (!artifactId.test(artifact))
+      throw new UnreadableDispatchFact("The approval request has an unreadable artifact ID");
+    const path = `/api/v1/artifacts/${artifact}`;
+    const match = await track(`principles approval source ${path}`, async () => {
+      const answer = await dispatchGet(path, cut);
+      const project = stringField(answer, "project");
+      const issue = field(answer, "issue_key");
+      const kind = stringField(answer, "kind");
+      if (
+        stringField(answer, "id") !== artifact ||
+        !project ||
+        (issue !== null && typeof issue !== "string") ||
+        !kind
+      )
+        throw new UnreadableDispatchFact(
+          `Dispatch returned no matching approval document at ${path}`
+        );
+      if (issue !== null || kind !== "doc") return undefined;
+      const prefix = `dispatch://${project}/artifact/`;
+      const names = [artifact, stringField(answer, "slug"), stringField(answer, "name")];
+      return names.some((name) => linkedProjects.has(prefix + name))
+        ? `${prefix}${artifact}`
+        : undefined;
+    });
+    if (match) return hold(match);
+  }
+  return undefined;
 }
 
 async function principleText(
@@ -181,10 +244,7 @@ export async function readJudgeInstructions(
     documents.length === 0 && override
       ? await principleText(override, config, asOf, track)
       : undefined;
-  const linkedRefs =
-    principles && "artifact" in principles
-      ? [...new Set(Array.from(principles.text.matchAll(linkedSpec), ([, ref]) => ref))]
-      : [];
+  const linkedRefs = principles && "artifact" in principles ? linkedSpecRefs(principles.text) : [];
   const linked =
     linkedRefs.length &&
     principles &&

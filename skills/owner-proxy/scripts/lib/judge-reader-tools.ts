@@ -12,6 +12,7 @@ import { type DecisionQualification, filterDecisionRead } from "./decision-read-
 import { dispatchGet } from "./dispatch-ask.ts";
 import { asObject, field, stringField } from "./json.ts";
 import { githubRepositoryFromOrigin } from "./judge-architecture.ts";
+import { readGitHubArchitecture } from "./judge-architecture-github.ts";
 import { gitObject } from "./judge-architecture-source.ts";
 import {
   JudgeReadHttpAnswer,
@@ -93,7 +94,7 @@ function linkedPrinciples(instructions: unknown) {
     const ref = stringField(row, "ref");
     const artifact = stringField(row, "artifact");
     const version = field(row, "version");
-    const markdown = stringField(row, "markdown");
+    const markdown = field(row, "markdown");
     const approval = field(row, "approval") ?? "approved";
     const approved_at = field(row, "approved_at");
     const readableApproval =
@@ -108,7 +109,8 @@ function linkedPrinciples(instructions: unknown) {
       typeof version !== "number" ||
       !Number.isSafeInteger(version) ||
       version < 1 ||
-      !markdown.trim() ||
+      typeof markdown !== "string" ||
+      (approval === "approved" && !markdown.trim()) ||
       !readableApproval
     )
       throw new Error("The judge's linked principle is unreadable");
@@ -122,6 +124,29 @@ export function linkedPrincipleCatalog(instructions: unknown) {
     ref,
     approval,
   }));
+}
+
+export function linkedPrincipleEvidence(instructions: unknown) {
+  const artifacts = new Map<string, string>();
+  const approved = new Map<string, ApprovedSpec>();
+  const linked = linkedPrinciples(instructions);
+  for (const { source, ref, artifact, version, markdown, approval } of linked) {
+    artifacts.set(source.split("@")[0], artifact);
+    artifacts.set(ref.split("@")[0], artifact);
+    if (approval === "approved") approved.set(artifact, { number: version, markdown });
+  }
+  return ({ link, quotes }: DecisionEvidence) => {
+    const source = link.split("#")[0];
+    const ref = source.split("@")[0];
+    const artifact = artifacts.get(ref);
+    if (artifact === undefined) return true;
+    const spec = approved.get(artifact);
+    return (
+      spec !== undefined &&
+      source === `${ref}@v${spec.number}` &&
+      quotes.every((quote) => spec.markdown.includes(quote))
+    );
+  };
 }
 
 function readApprovedSpecContent(
@@ -148,7 +173,8 @@ function readApprovedSpecContent(
       typeof number !== "number" ||
       !Number.isSafeInteger(number) ||
       number < 1 ||
-      typeof markdown !== "string"
+      typeof markdown !== "string" ||
+      !markdown.trim()
     )
       throw new Error("The judge's approved Spec version is unreadable");
     reads.set(artifact, { number, markdown });
@@ -218,6 +244,9 @@ export default function readerTools(host: ReaderHost): void {
   const cut = process.env.OWNER_PROXY_READER_CUT ?? "";
   const checkout = process.env.OWNER_PROXY_READER_CHECKOUT;
   const pinnedRevision = process.env.OWNER_PROXY_READER_REVISION || undefined;
+  const packetRepository = process.env.OWNER_PROXY_READER_REPOSITORY;
+  const architectureRepository = process.env.OWNER_PROXY_READER_ARCHITECTURE_REPO;
+  const architectureCutoff = process.env.OWNER_PROXY_READER_ARCHITECTURE_CUT;
   const owner = process.env.OWNER_PROXY_READER_OWNER;
   const askId = process.env.OWNER_PROXY_READER_ASK;
   const jobSession = process.env.OWNER_PROXY_READER_JOB_SESSION;
@@ -270,8 +299,8 @@ export default function readerTools(host: ReaderHost): void {
     }
   }
 
-  async function trackedRead(path: string, isRequired: boolean): Promise<unknown> {
-    if (!jobSession) return readAnswer(path, isRequired);
+  async function tracked<T>(read: string, run: () => Promise<T>): Promise<T> {
+    if (!jobSession) return run();
     savedJob ??= loadJudgeJob(jobSession)
       .then((job) => ({ job, config: loadActiveJudgeConfig(job) }))
       .catch((error: unknown) => {
@@ -280,9 +309,11 @@ export default function readerTools(host: ReaderHost): void {
         });
       });
     const { job, config } = await savedJob;
-    return withJudgeRead(config, job.work, DECISION_READ_PHASE + decisionReadHistoryKey(path), () =>
-      readAnswer(path, isRequired)
-    );
+    return withJudgeRead(config, job.work, DECISION_READ_PHASE + read, run);
+  }
+
+  function trackedRead(path: string, isRequired: boolean) {
+    return tracked(decisionReadHistoryKey(path), () => readAnswer(path, isRequired));
   }
 
   async function readDispatch(path: string): Promise<unknown> {
@@ -429,12 +460,64 @@ export default function readerTools(host: ReaderHost): void {
     "Read a root or component ARCHITECTURE.md as dated precedent. Supply the issue's resolved owner/repository and a checkout-relative path.",
     ["repository", "path"],
     async ({ repository, path }) => {
-      if (
-        !repository ||
-        !path ||
-        !/^(?:[a-zA-Z\d_-][a-zA-Z\d._-]*\/)*ARCHITECTURE\.md$/.test(path)
-      ) {
+      if (!repository || !path) throw new Error("Name a checkout-relative ARCHITECTURE.md path");
+      const packet = Bun.file(join(directory, "architecture.json"));
+      if (packetRepository || (await packet.exists())) {
+        const segments = path.split("/");
+        if (
+          segments.at(-1) !== "ARCHITECTURE.md" ||
+          segments.some((part) => !part || part === "." || part === ".." || part.includes("\0"))
+        )
+          throw new Error("Name a checkout-relative ARCHITECTURE.md path");
+        const documents: unknown = await packet.json();
+        if (!Array.isArray(documents)) throw new Error("The architecture packet is unreadable");
+        const requested = repository.toLowerCase();
+        const bound = documents.filter(
+          (document) => stringField(document, "repository").toLowerCase() === requested
+        );
+        if (packetRepository ? packetRepository.toLowerCase() !== requested : !bound.length)
+          throw new Error("The requested repository is not bound to this judgement");
+        const document = bound.find((value) => field(value, "path") === path);
+        if (!document) return { path, missing: true };
+        const revision = stringField(document, "revision");
+        const date = stringField(document, "date");
+        const link = stringField(document, "link");
+        const source = stringField(document, "repository");
+        const text = field(document, "text");
+        const encoded = segments.map(encodeURIComponent).join("/");
+        if (
+          !gitObject.test(revision) ||
+          (pinnedRevision !== undefined && revision !== pinnedRevision) ||
+          !Number.isFinite(Date.parse(date)) ||
+          link !== `https://github.com/${source}/blob/${revision}/${encoded}` ||
+          typeof text !== "string"
+        )
+          throw new Error("The architecture packet does not bind to the judged revision");
+        return { repository: source, path, revision, date, text, link };
+      }
+      if (!/^(?:[a-zA-Z\d_-][a-zA-Z\d._-]*\/)*ARCHITECTURE\.md$/.test(path))
         throw new Error("Name a checkout-relative ARCHITECTURE.md path");
+      if (architectureRepository && repository.toLowerCase() !== architectureRepository)
+        throw new Error("The requested repository does not match the item");
+      if (!pinnedRevision && architectureRepository && architectureCutoff) {
+        try {
+          const files = await tracked(`GitHub architecture in ${architectureRepository}`, () =>
+            readGitHubArchitecture(architectureRepository, architectureCutoff)
+          );
+          return files.find((file) => file.path === path) ?? { path, missing: true };
+        } catch (error) {
+          const failure =
+            error instanceof UnreadableJudgeFact ||
+            error instanceof PersistentJudgeReadFailure ||
+            error instanceof RequiredReadFailed
+              ? error
+              : new RequiredReadFailed(
+                  error instanceof Error ? error.message : "The GitHub architecture read failed",
+                  { cause: error }
+                );
+          if (jobSession) recordDecisionReadFailure(judgeDirectory(jobSession), failure);
+          throw failure;
+        }
       }
       if (!pinnedRevision || !gitObject.test(pinnedRevision))
         throw new Error("The item's architecture revision is unreadable");

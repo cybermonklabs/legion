@@ -1,5 +1,5 @@
-import { describe, expect, test } from "bun:test";
-import { mkdtemp, readdir, readFile, writeFile } from "node:fs/promises";
+import { afterAll, describe, expect, test } from "bun:test";
+import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -18,8 +18,18 @@ const approval = { kind: "approval", approval: { documents: [{ artifactId: "arti
 const tokenAnswer = "credential\nThe change list asks for a deploy token to be minted.";
 const otherModel = "anthropic/claude-fable-5-2";
 
-function scratch(): Promise<string> {
-  return mkdtemp(join(tmpdir(), "never-decide-"));
+const scratchDirectories: string[] = [];
+
+afterAll(async () => {
+  await Promise.all(
+    scratchDirectories.map((directory) => rm(directory, { recursive: true, force: true }))
+  );
+});
+
+async function scratch(): Promise<string> {
+  const directory = await mkdtemp(join(tmpdir(), "never-decide-"));
+  scratchDirectories.push(directory);
+  return directory;
 }
 
 function waitingRoot(overrides: Partial<IssueFacts> = {}): IssueFacts {

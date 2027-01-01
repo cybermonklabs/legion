@@ -10,6 +10,7 @@ import {
 } from "./instruction-seal.ts";
 import { field, isStrings, stringField } from "./json.ts";
 import {
+  type DecisionMainRevision,
   instructionDecisionRead,
   latestDecisionRead,
   resolveVerdictCitations,
@@ -18,6 +19,7 @@ import {
 } from "./judge-citation-reads.ts";
 import { DECISION_READ_FAILURE_FILE } from "./judge-context.ts";
 import {
+  type JudgeQualifier,
   prepareJudgeInputs,
   readJudgeArgument,
   readJudgeFacts,
@@ -70,7 +72,7 @@ function unreadableJudgement(error: unknown): Extract<JudgeVerdict, { verdict: "
   return { verdict: "cannot_judge", cannot_judge_reason: error.message, evidence: [] };
 }
 
-async function runJudge(job: JudgeJob) {
+export async function runJudge(job: JudgeJob, qualify?: JudgeQualifier) {
   const { session, work } = job;
   const readActiveConfig = () => loadActiveJudgeConfig(job);
   const config = readActiveConfig();
@@ -143,7 +145,7 @@ async function runJudge(job: JudgeJob) {
       mayPrompt || (first?.instructions_revision !== undefined && firstVerdict === "hold");
     const inputs = work.packetDir
       ? await (needsInstructions
-          ? prepareJudgeInputs(directory, job, config, records)
+          ? prepareJudgeInputs(directory, job, config, records, qualify)
           : readJudgeFacts(job))
       : undefined;
     const savedMissing = first?.missing_approved_specs;
@@ -185,11 +187,29 @@ async function runJudge(job: JudgeJob) {
     let firstDecision = latestDecisionRead(initialReads);
     let revisedDecision: ReturnType<typeof latestDecisionRead>;
     let revisedVerdict: JudgeVerdict | undefined;
-    const useModel = mayPrompt && inputs && !inputs.facts.cannotRead;
-    const mainRevision =
-      useModel && (work.kind === "approvals" || work.kind === "questions")
-        ? await sealDecisionMainRevision(directory, job.checkout, replayCut ?? job.started, !first)
-        : undefined;
+    let unreadableFact = inputs?.facts.cannotRead;
+    let mainRevision: DecisionMainRevision | undefined;
+    if (
+      mayPrompt &&
+      inputs &&
+      !unreadableFact &&
+      (work.kind === "approvals" || work.kind === "questions")
+    ) {
+      try {
+        mainRevision = await sealDecisionMainRevision(
+          directory,
+          job.checkout,
+          replayCut ?? job.started,
+          !first,
+          config,
+          work,
+          "scope" in inputs ? inputs.scope?.repository : undefined
+        );
+      } catch (error) {
+        unreadableFact = unreadableJudgement(error).cannot_judge_reason;
+      }
+    }
+    const useModel = mayPrompt && inputs && !unreadableFact;
     const decisionFailurePath = join(directory, DECISION_READ_FAILURE_FILE);
     if (useModel) await rm(decisionFailurePath, { force: true });
     requireTime();
@@ -226,7 +246,7 @@ async function runJudge(job: JudgeJob) {
             unreadableFact,
           });
         if (useModel) await setDecisionReadTime(directory, replayCut, mainRevision);
-        const { verdict, reads } = await read(inputs?.facts.cannotRead)
+        const { verdict, reads } = await read(unreadableFact)
           .finally(checkDecisionRead)
           .catch((error: unknown) => {
             if (!(error instanceof LateStageUnavailable)) throw error;
@@ -246,7 +266,7 @@ async function runJudge(job: JudgeJob) {
       },
       initialReads: () => initialReads,
       resume: fixed,
-      unreadableFact: inputs?.facts.cannotRead,
+      unreadableFact,
       persistBefore: async (verdict, hash, at) => {
         if (stopIsCurrent(await current()))
           throw new LedgerConflictError("The proxy stopped before the first verdict");

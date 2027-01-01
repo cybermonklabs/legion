@@ -24,6 +24,7 @@ import {
   writeLedgerLocation,
 } from "../../../skills/owner-proxy/scripts/lib/lifecycle-location.ts";
 import { readCauseHistory } from "../../../skills/owner-proxy/scripts/lib/report-cause-history.ts";
+import { runWake } from "../../../skills/owner-proxy/scripts/lib/wake-engine.ts";
 import { attestDispatchFixture } from "./fixtures/dispatch-attestation.ts";
 import { ledgerSwitchSpec } from "./fixtures/ledger-switch-spec.ts";
 
@@ -916,29 +917,60 @@ for await (const line of createInterface({ input: process.stdin })) {
     expect(
       (await rig.source.readDays()).filter(({ judge_session }) => judge_session === judge)
     ).toEqual([claim]);
-    expect(
-      (await rig.target.readDays()).filter(({ judge_session }) => judge_session === judge)
-    ).toMatchObject([
-      { id: claim.id, type: "verdict_before" },
-      {
-        type: "verdict",
-        ...(principles === "current"
-          ? {
-              ...revised,
-              act_text: `${revised.act_text}\n\nWritten by the owner's proxy, an agent that acts for the owner.`,
-              new_fact_link: work.item,
-            }
-          : {
-              verdict: "cannot_judge",
-              cannot_judge_reason: "The instructions changed after the first judgement",
-              evidence: [],
-            }),
-        mode: principles === "current" ? "decide" : "shadow",
-        verdict_before: first,
-        verdict_before_hash: hash,
-        instructions_revision: instructionsRevision,
-      },
-    ]);
+    const records = await rig.target.readDays();
+    const saved = records.filter(({ judge_session }) => judge_session === judge);
+    if (principles === "current") {
+      expect(saved).toMatchObject([
+        { id: claim.id, type: "verdict_before" },
+        {
+          type: "verdict",
+          ...revised,
+          act_text: `${revised.act_text}\n\nWritten by the owner's proxy, an agent that acts for the owner.`,
+          new_fact_link: work.item,
+          mode: "decide",
+          verdict_before: first,
+          verdict_before_hash: hash,
+          instructions_revision: instructionsRevision,
+        },
+      ]);
+    } else {
+      expect(saved).toMatchObject([
+        { id: claim.id, type: "verdict_before" },
+        {
+          type: "retry",
+          state: "retry",
+          reason: "The instructions changed after the first judgement",
+          verdict_before: first,
+          verdict_before_hash: hash,
+        },
+      ]);
+
+      const noWaitingItems = async () => ({
+        ok: true as const,
+        count: 0,
+        items: [],
+        emptyConfirmed: true as const,
+      });
+      const next = await runWake({
+        now: new Date(),
+        records,
+        alwaysAsk: [],
+        sources: [
+          {
+            kind: "questions",
+            mode: () => "decide",
+            waiting: noWaitingItems,
+            full: noWaitingItems,
+          },
+        ],
+        append: (fields) => rig.target.append(newEntry({ ...fields, session, actor: session })),
+        report: async () => ({ ownerDelivered: false, pending: [], errors: [] }),
+      });
+      expect(next.work).toMatchObject([
+        { item: work.item, entry_id: saved[1]?.id, revision: work.revision, reason: "resume" },
+      ]);
+      expect(next.reports).toEqual([]);
+    }
     expect(await Bun.file(join(directory, "omp.jsonl")).exists()).toBe(principles === "current");
     expect(await Bun.file(join(directory, "fact-verification", "omp.jsonl")).exists()).toBe(
       principles === "current"

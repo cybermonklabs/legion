@@ -309,10 +309,13 @@ describe("one owner-proxy wake", () => {
       githubDelivery: delivery,
       source: {
         kind: "code_owner_reviews",
-        readGitHubEvent: async (event) => {
-          calls.push(event);
-          return item;
-        },
+        namedRead: (event) => ({
+          item: item.item,
+          read: async () => {
+            calls.push(event);
+            return { item };
+          },
+        }),
       },
     });
     const result = await run.execute();
@@ -455,7 +458,7 @@ describe("one owner-proxy wake", () => {
         records: [...fakeRecords, entry],
         source: {
           kind: "code_owner_reviews",
-          readGitHubEvent: async () => null,
+          namedRead: () => ({ item: entry.item, read: async () => ({ item: null }) }),
           allowsWork: async (item, project) => {
             checked.push([item, project]);
             return allowed;
@@ -497,7 +500,7 @@ describe("one owner-proxy wake", () => {
       ],
       source: {
         kind: "code_owner_reviews",
-        readGitHubEvent: async () => item,
+        namedRead: () => ({ item: item.item, read: async () => ({ item }) }),
         allowsWork: async (_, project) => project === item.project,
       },
       githubDelivery: { repository: "example/service", number: 1, at, action: "review_requested" },
@@ -962,4 +965,406 @@ describe("one owner-proxy wake", () => {
         .map(({ item, verdict }) => [item, verdict])
     ).toEqual([[first.item, "hold"]]);
   });
+});
+
+describe("source contract", () => {
+  const delivery = { repository: "example/source", number: 7, at, action: "review_requested" };
+  const review = { ...first, item: "https://github.com/example/source/pull/7", revision: "r7" };
+  const nextAt = "2026-12-29T10:01:00.000Z";
+
+  test("keeps readable siblings and resumes a partial waiting read", async () => {
+    const scans: unknown[] = [];
+    const run = fixture({
+      source: {
+        waiting: async (continuation) => {
+          scans.push(continuation);
+          return scans.length === 1
+            ? {
+                ok: true,
+                count: 1,
+                items: [first],
+                partial: {
+                  unread: ["north"],
+                  failures: ["north was unavailable"],
+                  continuation: { page: 2 },
+                },
+              }
+            : { ok: true, count: 1, items: [second] };
+        },
+      },
+    });
+    const partial = await run.execute();
+    expect(partial.work.map(({ item }) => item)).toEqual([first.item]);
+    expect(partial.sources.questions.partial).toEqual({
+      unread: ["north"],
+      failures: ["north was unavailable"],
+      continuation: { page: 2 },
+    });
+    expect(partial.reports.some(({ message }) => message.includes("north was unavailable"))).toBe(
+      true
+    );
+    expect((await run.execute(nextAt)).work.map(({ item }) => item)).toContain(second.item);
+    expect(scans).toEqual([undefined, { page: 2 }]);
+  });
+
+  test("resumes an incomplete full scan even after a recent full scan", async () => {
+    const scans: unknown[] = [];
+    const run = fixture({
+      records: [
+        ...fakeRecords,
+        {
+          type: "wake",
+          kind: "proxy",
+          id: "partial-full",
+          at,
+          full: false,
+          sources: {
+            questions: {
+              ok: true,
+              count: 0,
+              reconcile: {
+                ok: true,
+                count: 0,
+                partial: { unread: ["north"], continuation: 2 },
+              },
+            },
+          },
+        },
+      ],
+      source: {
+        full: async (continuation) => {
+          scans.push(continuation);
+          return { ok: true, count: 1, items: [second] };
+        },
+      },
+    });
+    expect((await run.execute(nextAt)).work.map(({ item }) => item)).toEqual([second.item]);
+    expect(scans).toEqual([2]);
+    expect(run.records.at(-1)?.full_sources).toEqual(["questions"]);
+  });
+
+  test("uses the same waiting read for a full scan and marks only complete results full", async () => {
+    let waiting = 0;
+    const run = fixture({
+      records: fakeRecords.slice(0, 2),
+      source: {
+        fullFromWaiting: true,
+        waiting: async () =>
+          ++waiting === 1
+            ? { ok: true, count: 0, items: [], partial: { unread: ["north"] } }
+            : { ok: true, count: 0, items: [], emptyConfirmed: true },
+        full: async () => {
+          throw new Error("The shared full scan started another read");
+        },
+      },
+    });
+    await run.execute();
+    expect(run.records.at(-1)?.full_sources).toEqual([]);
+    await run.execute(nextAt);
+    expect(run.records.at(-1)?.full_sources).toEqual(["questions"]);
+    expect(waiting).toBe(2);
+  });
+
+  test("passes named history separately from a periodic scan token", async () => {
+    const received: unknown[] = [];
+    const run = fixture({
+      records: [
+        ...fakeRecords,
+        {
+          type: "wake",
+          kind: "proxy",
+          id: "scan",
+          at,
+          sources: { code_owner_reviews: { ok: true, count: 1 } },
+        },
+        {
+          type: "wake",
+          kind: "proxy",
+          id: "absorbed-named",
+          at,
+          source_named_history: { kind: "code_owner_reviews", item: second.item, continuation: 4 },
+        },
+        {
+          type: "wake",
+          kind: "proxy",
+          id: "partial-scan",
+          at,
+          sources: {
+            code_owner_reviews: {
+              ok: true,
+              count: 0,
+              partial: { unread: ["north"], continuation: "scan-page" },
+            },
+          },
+        },
+        {
+          type: "wake",
+          kind: "proxy",
+          id: "new-named",
+          at,
+          source_named_history: {
+            kind: "code_owner_reviews",
+            item: review.item,
+            revision: review.revision,
+            continuation: { page: 2 },
+          },
+        },
+      ],
+      source: {
+        kind: "code_owner_reviews",
+        waiting: async (scan, _observe, named) => {
+          received.push([scan, named]);
+          return { ok: true, count: 1, items: [review] };
+        },
+      },
+    });
+    await run.execute(nextAt);
+    expect(received[0]).toEqual(["scan-page", { [review.item]: { page: 2 } }]);
+    expect(run.records.find(({ type }) => type === "found")).toMatchObject({
+      item: review.item,
+      found_by: "event",
+    });
+    expect(run.notices).not.toContain("missed_event");
+  });
+
+  test("restores a named continuation and promotes the same revision to its known arrival", async () => {
+    const received: unknown[] = [];
+    const sourceItem = review.item.replace("/example/source/", "/Example/Source/");
+    const run = fixture({
+      githubDelivery: delivery,
+      source: {
+        kind: "code_owner_reviews",
+        namedRead: () => ({
+          item: review.item,
+          matchesItem: (item) => item.toLowerCase() === review.item,
+          projectScope: "example/source",
+          read: async (continuation) => {
+            received.push(continuation);
+            return received.length === 1
+              ? {
+                  item: {
+                    ...review,
+                    item: sourceItem,
+                    arrived: null,
+                    observed_at: at,
+                    observation_source: "event",
+                  },
+                  projectAmbiguity: ["SAMPLE", "SECOND"],
+                  continuation: { page: 2 },
+                }
+              : { item: { ...review, item: sourceItem } };
+          },
+        }),
+      },
+    });
+    await run.execute();
+    expect(run.records.at(-1)).toMatchObject({
+      project_ambiguities: { "example/source": ["SAMPLE", "SECOND"] },
+      source_named_history: { item: review.item, revision: "r7", continuation: { page: 2 } },
+    });
+    await run.execute(nextAt);
+    expect(received).toEqual([undefined, { page: 2 }]);
+    expect(run.records.filter(({ type }) => type === "found")).toMatchObject([
+      { item: sourceItem, arrived: null, reason: "new", found_by: "event" },
+      { item: sourceItem, arrived: waited, reason: "new", found_by: "event" },
+    ]);
+    expect(run.records.at(-1)?.source_named_history).toMatchObject({ continuation: null });
+  });
+
+  test("keeps an exact failed read open until receipt and only reopens it after exact recovery", async () => {
+    let phase: "failed" | "other succeeded" | "recovered" = "failed";
+    const sent: string[] = [];
+    const request = "GET /items?page=2";
+    const run = fixture({
+      source: {
+        waiting: async (_continuation, observe) => {
+          if (phase === "failed") {
+            observe?.({ request, item: first.item, error: "page is unavailable" });
+            observe?.({ request, item: first.item });
+          } else {
+            observe?.({ request, item: phase === "recovered" ? first.item : second.item });
+          }
+          return { ok: true, count: 0, items: [], emptyConfirmed: true };
+        },
+      },
+      sendReport: async ({ type, key }) => {
+        if (type === "source_unreadable" && key) sent.push(key);
+        return {
+          ownerDelivered: sent.length > 1,
+          ownerReceipt: sent.length > 1 ? `receipt-${sent.length}` : undefined,
+          pending: [],
+          errors: [],
+        };
+      },
+    });
+    await run.execute();
+    expect(sent).toHaveLength(1);
+    expect(run.records.at(-1)?.source_read_recoveries).toBeUndefined();
+    await run.execute(nextAt);
+    expect(sent).toEqual([sent[0], sent[0]]);
+    phase = "other succeeded";
+    await run.execute();
+    phase = "failed";
+    await run.execute(nextAt);
+    expect(sent).toHaveLength(2);
+    phase = "recovered";
+    await run.execute();
+    expect(run.records.at(-1)?.source_read_recoveries).toHaveLength(1);
+    phase = "failed";
+    await run.execute(nextAt);
+    expect(sent).toHaveLength(3);
+    expect(sent[2]).not.toBe(sent[0]);
+  });
+
+  test("retries the saved source notice when a failed read changes its error", async () => {
+    const sent: { key?: string; at: string; message: string; retry: boolean }[] = [];
+    let error = "HTTP 503";
+    const run = fixture({
+      githubDelivery: delivery,
+      source: {
+        kind: "code_owner_reviews",
+        namedRead: () => ({
+          item: review.item,
+          read: async () => ({ item: null, failure: error }),
+        }),
+      },
+      sendReport: async ({ key, at, message }, previous) => {
+        sent.push({ key, at, message, retry: previous !== undefined });
+        return {
+          ownerDelivered: previous !== undefined,
+          ownerReceipt: previous && "receipt",
+          deliveryKey: key,
+          pending: previous ? [] : ["owner"],
+          errors: previous ? [] : ["No confirmed receipt"],
+        };
+      },
+    });
+    await run.execute();
+    error = "Unreadable history";
+    await run.execute(nextAt);
+    expect(sent).toEqual([sent[0], { ...sent[0], retry: true }]);
+    expect(sent[0]?.message).toContain("HTTP 503");
+  });
+
+  test("separate failed requests for one item get separate notices", async () => {
+    await withReceiptConfig(async (config) => {
+      const sent: string[] = [];
+      let request = "GET /first";
+      const run = fixture({
+        config,
+        githubDelivery: delivery,
+        source: {
+          kind: "code_owner_reviews",
+          namedRead: () => ({
+            item: review.item,
+            read: async (_continuation, observe) => {
+              observe?.({ request, error: "Unavailable" });
+              return { item: null, failure: "Unavailable" };
+            },
+          }),
+        },
+        sendReport: async ({ message }, previous) => {
+          sent.push(message);
+          return {
+            ownerDelivered: true,
+            ownerReceipt: `receipt-${sent.length}`,
+            deliveryKey: previous?.deliveryKey,
+            pending: [],
+            errors: [],
+          };
+        },
+      });
+      await run.execute();
+      request = "GET /second";
+      await run.execute(nextAt);
+      expect(sent).toEqual([
+        expect.stringContaining("GET /first"),
+        expect.stringContaining("GET /second"),
+      ]);
+      expect(sent[1]).not.toContain("GET /first");
+    });
+  });
+
+  test("a confirmed batch closes only the named report occurrence", async () => {
+    const run = fixture({
+      source: {
+        waiting: async (_continuation, observe) => {
+          observe?.({ request: "GET /items", error: "the listing is unavailable" });
+          return { ok: false, error: "the listing is unavailable" };
+        },
+      },
+      sendReport: async () => ({ ownerDelivered: false, pending: [], errors: [] }),
+    });
+    const firstWake = await run.execute();
+    expect(firstWake.reports).toHaveLength(1);
+    const attempt = run.records.find(({ type }) => type === "report");
+    expect(attempt?.attempted_key).toBe(firstWake.reports[0]?.key);
+    const batch = { type: "report", kind: "proxy", at, owner_receipt: "confirmed-batch" };
+    run.records.push({ ...batch, id: "other-batch", report_batch_members: ["other-report"] });
+    expect((await run.execute(nextAt)).reports).toHaveLength(1);
+    run.records.push({ ...batch, id: "matching-batch", report_batch_members: [attempt?.id] });
+    expect((await run.execute(nextAt)).reports).toEqual([]);
+  });
+
+  test("keeps named progress when a later wake starts no request", async () => {
+    const tokens: unknown[] = [];
+    const run = fixture({
+      githubDelivery: delivery,
+      source: {
+        kind: "code_owner_reviews",
+        namedRead: () => ({
+          item: review.item,
+          read: async (token) => {
+            tokens.push(token);
+            if (tokens.length === 1) return { item: null, continuation: { page: 3 } };
+            if (tokens.length === 2) return undefined;
+            return { item: review };
+          },
+        }),
+      },
+    });
+    await run.execute();
+    expect((await run.execute(nextAt)).reports).toEqual([]);
+    expect(run.records.at(-1)?.source_named_history).toBeUndefined();
+    expect((await run.execute(nextAt)).work.map(({ item }) => item)).toEqual([review.item]);
+    expect(tokens).toEqual([undefined, { page: 3 }, { page: 3 }]);
+  });
+
+  test.each([
+    ["the same item", review.item, 2, 1],
+    ["another item", second.item, 3, 2],
+  ] as const)(
+    "suppresses a named fallback only for a matching observed failure on %s",
+    async (_, observedItem, total, historyCount) => {
+      const run = fixture({
+        githubDelivery: delivery,
+        source: {
+          kind: "code_owner_reviews",
+          namedRead: () => ({
+            item: review.item,
+            read: async (_continuation, observe) => {
+              observe?.({
+                request: "GET /history?page=2",
+                item: observedItem,
+                error: "history is unavailable",
+              });
+              observe?.({ request: "GET /check", error: "check is unavailable" });
+              return { item: null, failure: "history is unavailable", continuation: { page: 2 } };
+            },
+          }),
+        },
+      });
+      const result = await run.execute();
+      const messages = result.reports
+        .filter(({ type }) => type === "source_unreadable")
+        .map(({ message }) => message);
+      expect(messages).toHaveLength(total);
+      expect(messages.filter((message) => message.includes("history is unavailable"))).toHaveLength(
+        historyCount
+      );
+      expect(messages.filter((message) => message.includes("check is unavailable"))).toHaveLength(
+        1
+      );
+    }
+  );
 });

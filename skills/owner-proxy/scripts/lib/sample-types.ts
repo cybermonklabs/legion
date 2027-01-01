@@ -157,8 +157,8 @@ export interface SamplePolicy {
 /**
  * How `dispatch.open` ended. `opened`: Dispatch created the ask or replayed its creation.
  * `landed`: the write landed with no answer to replay (409 KEY_COMMITTED, ANSWER_NOT_KEPT).
- * `refused`: the shared post budget refused before the request left the machine. A throw means
- * the outcome is unknown.
+ * `refused`: the transport refused before sending the request. A throw means the outcome is
+ * unknown.
  */
 export type SampleOpenOutcome =
   | { status: "opened"; id: string }
@@ -236,8 +236,7 @@ export interface SampleWakePorts {
   };
   dispatch: {
     /**
-     * Sends the ask under `Idempotency-Key: key` through the shared post budget, which charges
-     * a slot only for a request it lets leave the machine.
+     * Sends the ask under `Idempotency-Key: key` through the attested Dispatch transport.
      */
     open: (ask: NeutralSampleAsk, key: string) => Promise<SampleOpenOutcome>;
     /** Reads `GET /api/v2/asks/{id}?include=thread`. */

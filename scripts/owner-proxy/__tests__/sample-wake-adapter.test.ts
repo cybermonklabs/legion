@@ -3,6 +3,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import type { SourceItem, WorkItem } from "../../../skills/owner-proxy/scripts/kinds/registry.ts";
+import { captureKeyedDispatchCreate } from "../../../skills/owner-proxy/scripts/lib/commands.ts";
 import { loadConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
 import { hashVerdict, newEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
 import {
@@ -10,6 +11,7 @@ import {
   LedgerConflictError,
   openLedger,
 } from "../../../skills/owner-proxy/scripts/lib/ledger.ts";
+import { sampleDispatch } from "../../../skills/owner-proxy/scripts/lib/sample-dispatch-port.ts";
 import { readSampleJournal } from "../../../skills/owner-proxy/scripts/lib/sample-journal.ts";
 import { withSampleJournalFile } from "../../../skills/owner-proxy/scripts/lib/sample-journal-file.ts";
 import { createSampleWakeAdapter } from "../../../skills/owner-proxy/scripts/lib/sample-wake-adapter.ts";
@@ -382,6 +384,35 @@ test.each([
   }
 );
 
+test("the sample port returns a definite refusal when Dispatch attestation is absent", async () => {
+  const directory = join(fixtureRoot, String(++nextFixture));
+  await mkdir(directory);
+  await withSampleJournalFile(join(directory, "samples.jsonl"), async (journal) => {
+    const { dispatch } = await sampleDispatch(session, journal, async () => {}, {
+      env: {},
+      isolatedReportOrigin: () => "http://127.0.0.1:1",
+      captureKeyedDispatchCreate,
+      async captureRead(args) {
+        const path = args[args.indexOf("--path") + 1];
+        const identity =
+          path === "/auth/whoami"
+            ? { kind: "user", login: "proxy@example.test" }
+            : { kind: "agent", session };
+        return { code: 0, stdout: JSON.stringify(identity), stderr: "", timedOut: false };
+      },
+    });
+    await expect(
+      dispatch.open(
+        { issue, ...wording, kind: "question", asked_of: owner, multiple: false },
+        "sample-attestation-test-key"
+      )
+    ).resolves.toEqual({
+      status: "refused",
+      reason: expect.stringContaining("requires the attested isolated Dispatch origin"),
+    });
+  });
+});
+
 test("a draw equal to the configured rate is unselected for its exact revision", async () => {
   const f = await fixture("2026-03-01T10:00:00Z", 0.25, () => 0.25);
   try {
@@ -449,7 +480,8 @@ test("concurrent wakes on separate journals preserve the ledger's first choice t
     expect(f.proposals.toSorted()).toEqual([false, true]);
     expect(f.lost).toHaveLength(1);
     const winner = findSampleDraw(await f.ledger.readDays(), source, "questions");
-    expect(winner?.sampled).toBe(!f.lost[0]);
+    if (!winner) throw new Error("The concurrent wakes did not persist a winning draw");
+    expect(winner.sampled).toBe(!f.lost[0]);
     await f.wake(another);
     expect((await f.ledger.readDays()).filter(({ type }) => type === "sample_draw")).toEqual([
       winner,

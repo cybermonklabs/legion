@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
@@ -386,17 +386,16 @@ function fixtureRepository(dir: string, home: string, commits: FixtureCommit[]):
     })
     .join("");
   const marks = join(home, "marks");
-  for (const [args, stdin] of [
-    [["init", "-q", "-b", "main"], undefined],
-    [["fast-import", "--quiet", `--export-marks=${marks}`], stream],
-  ] as const) {
-    const r = Bun.spawnSync(["git", ...args], {
-      cwd: dir,
-      env,
-      stdin: stdin === undefined ? undefined : Buffer.from(stdin),
-    });
-    if (r.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${r.stderr.toString()}`);
-  }
+  const gitDir = join(dir, ".git");
+  mkdirSync(join(gitDir, "objects"), { recursive: true });
+  mkdirSync(join(gitDir, "refs"), { recursive: true });
+  writeFileSync(join(gitDir, "HEAD"), "ref: refs/heads/main\n");
+  const r = Bun.spawnSync(["git", "fast-import", "--quiet", `--export-marks=${marks}`], {
+    cwd: dir,
+    env,
+    stdin: Buffer.from(stream),
+  });
+  if (r.exitCode !== 0) throw new Error(`git fast-import: ${r.stderr.toString()}`);
   const shas = new Map(
     readFileSync(marks, "utf8")
       .trim()

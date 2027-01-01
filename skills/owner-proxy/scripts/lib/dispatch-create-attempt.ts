@@ -85,6 +85,7 @@ export async function pendingDispatchCreates(path: string): Promise<PendingDispa
 
 export interface DispatchCreateAttempt {
   key: string;
+  endpoint: string;
   body: Record<string, unknown>;
   actor: { kind: "session"; id: string };
   started: boolean;
@@ -103,7 +104,8 @@ export interface DispatchCreateAttempt {
 export async function dispatchCreateAttempt(
   path: string,
   key: string,
-  proposed: CreateBody
+  proposed: CreateBody,
+  endpoint = path
 ): Promise<DispatchCreateAttempt> {
   const origin = process.env.DISPATCH_URL ?? "";
   const journal = createJournalPath();
@@ -129,6 +131,7 @@ export async function dispatchCreateAttempt(
           session,
           body,
           firstPostAt: state?.firstPostAt,
+          endpoint: state?.firstPostAt === undefined ? endpoint : (state.endpoint ?? path),
           refusal: state?.refusal,
           committed: state?.committed ?? false,
           confirmed: state?.confirmed ?? false,
@@ -160,6 +163,7 @@ export async function dispatchCreateAttempt(
   const saved = await read();
   return {
     key,
+    endpoint: saved.endpoint,
     body: saved.body,
     actor: { kind: "session" as const, id: saved.session },
     started: saved.firstPostAt !== undefined,
@@ -179,13 +183,20 @@ export async function dispatchCreateAttempt(
           if (state?.refusal) throw new DispatchCreateRefused(state.refusal);
           if (!state?.request) throw new Error("Missing saved Dispatch create request");
           if (state.firstPostAt !== undefined) {
+            if ((state.endpoint ?? path) !== saved.endpoint) {
+              throw new Error("The Dispatch create endpoint changed before its replay");
+            }
             if (!isDispatchCreateReplayable(state.firstPostAt)) {
               throw new Error("The Dispatch create replay window has expired");
             }
           } else {
-            await file.writeFile(
-              `${JSON.stringify({ type: "dispatch_create_started", ...identity, at: Date.now() })}\n`
-            );
+            const record = {
+              type: "dispatch_create_started",
+              ...identity,
+              at: Date.now(),
+              ...(saved.endpoint !== path && { endpoint: saved.endpoint }),
+            };
+            await file.writeFile(`${JSON.stringify(record)}\n`);
             await file.sync();
           }
         },
@@ -205,11 +216,12 @@ interface DispatchCreateRecovery {
   directReceipt?(receipt: unknown, attempt: DispatchCreateAttempt): string;
   readConfirmed?: boolean;
   reserveReplacement?(): boolean;
+  replacementEndpoint?: string;
 }
 
 type RecoveredCreate =
   | { status: "confirmed" }
-  | { status: "sent"; receipt: string }
+  | { status: "sent"; receipt: string; endpoint: string }
   | { status: "unknown"; committed: boolean; detail: string }
   | { status: "pending"; detail: string };
 
@@ -219,8 +231,8 @@ export function recoverDispatchCreate(
   body: CreateBody,
   recovery: DispatchCreateRecovery
 ): Promise<RecoveredCreate> {
-  async function load(key: string, request = body) {
-    const attempt = await dispatchCreateAttempt(path, key, request);
+  async function load(key: string, request = body, endpoint?: string) {
+    const attempt = await dispatchCreateAttempt(path, key, request, endpoint);
     if (
       "name" in body &&
       (attempt.body.name !== body.name || attempt.body.content !== body.content)
@@ -237,7 +249,7 @@ export function recoverDispatchCreate(
     const receipt = await recovery.readReceipt(attempt);
     if (receipt) {
       await attempt.recordConfirmed();
-      return { status: "sent", receipt } as const;
+      return { status: "sent", receipt, endpoint: attempt.endpoint } as const;
     }
     const committed = attempt.committed || attempt.confirmed;
     if (committed || receipt === null) {
@@ -262,7 +274,11 @@ export function recoverDispatchCreate(
       if (!post) return { status: "pending", detail: "The saved create is absent" };
       if (attempt.expired) {
         const request = "body" in body ? { body: stringField(attempt.body, "body") } : body;
-        attempt = await load(replacementDispatchCreateKey(path, attempt.key), request);
+        attempt = await load(
+          replacementDispatchCreateKey(path, attempt.key),
+          request,
+          recovery.replacementEndpoint
+        );
       } else if (!attempt.replayable) {
         return {
           status: "pending",
@@ -296,7 +312,7 @@ export function recoverDispatchCreate(
       await attempt.recordCommitted();
       if ("receipt" in outcome) {
         const receipt = recovery.directReceipt?.(outcome.receipt, attempt);
-        if (receipt) return { status: "sent", receipt };
+        if (receipt) return { status: "sent", receipt, endpoint: attempt.endpoint };
       }
     }
 

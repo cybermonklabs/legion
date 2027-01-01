@@ -73,9 +73,9 @@ export async function sampleDispatch(
         { question, asked_of, options, multiple },
         { env, timeoutMs: TIMEOUT_MS, keyedOutcome: true }
       );
-      if (result.dispatchPostOmitted)
-        return { status: "refused", reason: "The shared Dispatch post budget omitted the request" };
-      if (result.timedOut || result.code !== 0 || result.dispatchRefusal)
+      if (result.dispatchRefusal)
+        return { status: "refused", reason: result.dispatchRefusal.reason };
+      if (result.timedOut || result.code !== 0)
         throw new Error("Sample ask creation outcome is unavailable");
       const outcome: unknown = JSON.parse(result.stdout);
       const status = field(outcome, "status");
