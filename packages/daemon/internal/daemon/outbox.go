@@ -489,7 +489,11 @@ func (r *outbox) settle(ctx context.Context, row record.OutboxRow, err error) {
 	}
 	var finished *finishedWith
 	if errors.As(err, &finished) {
-		if err := r.finish(ctx, row, finished); err != nil {
+		err := r.finish(ctx, row, finished)
+		if errors.Is(err, errStopLifted) {
+			err = r.retry(ctx, row, err)
+		}
+		if err != nil {
 			r.log.Error("outbox row finish not recorded; it runs again when its lease expires", "row", row.ID, "error", err)
 		}
 		return
@@ -573,6 +577,11 @@ func (r *outbox) finish(ctx context.Context, row record.OutboxRow, finished *fin
 	}
 	step := ownerStepOfRow(row)
 	if err := r.finishing(ctx, row, func(ctx context.Context, tx pgx.Tx) error {
+		if finished != nil && finished.stopped != "" {
+			if err := keepStop(ctx, tx, finished.stopped, row.ID); err != nil {
+				return err
+			}
+		}
 		if err := r.recordOwedNotice(ctx, tx, row); err != nil {
 			return err
 		}
@@ -607,7 +616,7 @@ func (r *outbox) finish(ctx context.Context, row record.OutboxRow, finished *fin
 		if err := finish(ctx, tx, row.ID, row.LeaseToken); err != nil {
 			return err
 		}
-		if finished != nil && !keepsOtherCloses {
+		if finished != nil && !keepsOtherCloses && finished.stopped == "" {
 			if finished.successor.Kind != "" {
 				if _, err := r.records.EnqueueUnder(ctx, tx, row.ID, finished.successor); err != nil {
 					return err
@@ -1443,15 +1452,41 @@ func closeRequestID(project string, row record.OutboxRow, revision int64) string
 
 const closedOutcome = "closed"
 
+// finishedWith is a run that is done, and what its finish adds: a successor of the row, or the check that the stop that
+// ended an architect's start still stands.
 type finishedWith struct {
 	successor        record.OutboxRow
 	settleTaskNotice func(context.Context, pgx.Tx) error
 	keepTaskNotice   func(context.Context, pgx.Tx) (bool, error)
 	closeHeld        bool
 	recheckClose     bool
+	stopped          claim.Token
+}
+
+// errStopLifted keeps a start whose architect's stop was lifted after the stop ended its run. The lift saw the start in
+// the outbox and queued no other, so the start runs again.
+var errStopLifted = errors.New("the stop that ended this start was lifted meanwhile")
+
+// endsStopped ends the start of an architect that a stop of its claim ended.
+func endsStopped(payload record.SuperviseRequest, token claim.Token) error {
+	if payload.Role != claim.RoleArchitect {
+		return nil
+	}
+	return &finishedWith{stopped: token}
+}
+
+func keepStop(ctx context.Context, tx pgx.Tx, token claim.Token, row int64) error {
+	stop, err := store.KeepClaimStartStop(ctx, tx, token, row)
+	if err == nil && stop == 0 {
+		err = fmt.Errorf("end the start of claim %s: %w", token, errStopLifted)
+	}
+	return err
 }
 
 func (f *finishedWith) Error() string {
+	if f.stopped != "" {
+		return fmt.Sprintf("the row's run is done: a stop of %s ended it", f.stopped)
+	}
 	if f.settleTaskNotice != nil || f.keepTaskNotice != nil {
 		return "the task CI notice is ready to settle"
 	}
@@ -4025,7 +4060,10 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			if payload.News && found && machine.TakesTasksByCommand() {
 				return r.queueStartWords(row, payload, token)
 			}
-			return r.owedRowDropped(ctx, issue.Key, payload)
+			if err := r.owedRowDropped(ctx, issue.Key, payload); err != nil {
+				return err
+			}
+			return endsStopped(payload, token)
 		}
 		if r.passedStartStop != nil {
 			r.passedStartStop(ctx, row)
@@ -4298,7 +4336,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			if payload.News && byCommand {
 				return r.queueStartWords(row, payload, token)
 			}
-			return nil
+			return endsStopped(payload, token)
 		}
 		if brought != nil {
 			return brought
