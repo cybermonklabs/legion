@@ -1279,7 +1279,7 @@ type laterGraphTuplesIndex struct {
 // block's address starts with its owner's, and no other index keys that part of it. No read of this
 // package compares that part, and the predicate's test of it for null keeps them off the index.
 // graph_tuples_placed_in is the index through which the read of what ends inside an issue finds its
-// risks, lenses and constraints (refs.EdgesWithin). It orders addresses by their bytes, so the
+// risks, lenses and constraints (refs.Query.Within). It orders addresses by their bytes, so the
 // blocks of a document are one range of it.
 var laterGraphTuplesIndexes = []laterGraphTuplesIndex{
 	{
