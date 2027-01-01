@@ -12,6 +12,7 @@ import {
   requestApproval,
   withOpenedAsk,
 } from "./api";
+import { turnOnCheckIn } from "./check-ins";
 import { openDisplayMenu, pickDisplay, shutDisplayMenu } from "./filters";
 import { drawer } from "./inbox-drawer";
 import { inboxPane, openFootConversation, readingView, selectRow } from "./inbox-pane";
@@ -21,6 +22,7 @@ import {
   replyRowId,
   seedAgentThread,
   seedAskThread,
+  seedCommentThread,
   THREAD_SESSION,
 } from "./inbox-threads";
 import { openInboxDrawer } from "./pick-writes";
@@ -1015,3 +1017,119 @@ test("replies at the foot stay out of the Inbox drawer at 1440 px: a question's 
   await expect(card.locator("[data-thread-order]"), "the order control").toBeVisible();
   await expect(card.getByText(/^Show \d+ earlier repl/), "the fold").toBeVisible();
 });
+
+async function seedCheckInThread(): Promise<{ key: string; thread: string }> {
+  await seedProject();
+  await setLiveSessions([THREAD_SESSION]);
+  const issue = await createIssue({ project: "FOOT", title: "Calendar release" });
+  const thread = await seedCommentThread(
+    issue.key,
+    "Can you prepare the release?",
+    "The import works. I am checking recurring events."
+  );
+  await turnOnCheckIn("alice", issue.key, thread, THREAD_SESSION.session_id);
+  return { key: issue.key, thread };
+}
+
+async function watchConversationForms(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    const forms: string[] = [];
+    Reflect.set(window, "__conversationForms", forms);
+    const watch = () => {
+      const all = document.querySelectorAll("[data-held-foot] [data-foot-conversation]");
+      const form = all[all.length - 1]?.getAttribute("data-foot-conversation");
+      if (form != null && form !== "waiting" && forms.at(-1) !== form) forms.push(form);
+      requestAnimationFrame(watch);
+    };
+    requestAnimationFrame(watch);
+  });
+}
+
+function conversationForms(page: Page): Promise<string> {
+  return page.evaluate(() => {
+    const forms: unknown = Reflect.get(window, "__conversationForms");
+    return Array.isArray(forms) ? forms.join(" then ") : "no watch";
+  });
+}
+
+for (const config of [WINDOWS[0], WINDOWS[2]] as Config[]) {
+  // SLOW(>=2s): a thread with a check-in seeded, its check-in read held past the fold's decision, then its foot read folded and open and its menu opened.
+  test(`replies at the foot at ${config.width} px: a thread's check-in stands in the foot under the conversation's line, in sight with the replies folded and open, and its menu opens there`, async ({
+    page,
+  }, info) => {
+    const { key, thread } = await seedCheckInThread();
+    await watchConversationForms(page);
+    let release = () => {};
+    const released = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await page.route(
+      (url) => url.pathname === `/api/v2/issues/${key}` && url.search.includes("check_in"),
+      async (route) => {
+        await released;
+        await route.continue();
+      }
+    );
+    await page.setViewportSize({ height: config.height, width: config.width });
+    await page.goto(INBOX);
+    await selectRow(page, replyRowId(thread));
+    const card = (config.width >= 1024 ? inboxPane(page) : readingView(page)).locator(
+      `[data-inbox-thread-card="${thread}"]`
+    );
+    const foot = card.locator("[data-held-foot]").last();
+    const control = foot.locator("[data-check-in-foot-line]");
+    await expect(conversation(card)).toHaveAttribute("data-foot-conversation", /^(?:open|line)$/u);
+    await twoFrames(page);
+    const decided = await conversation(card).getAttribute("data-foot-conversation");
+    const place = () =>
+      card
+        .locator("[data-inbox-thread-turn]")
+        .first()
+        .evaluate((turn) => Math.round(turn.getBoundingClientRect().top));
+    const before = await place();
+    await expect(control, "the check-in control while its read is held").toHaveCount(0);
+    release();
+    await expect(control, "the check-in control in the foot").toBeVisible();
+    await twoFrames(page);
+    expect(await place(), "the root's top after the check-in control came into the foot").toBe(
+      before
+    );
+    await expect(conversation(card)).toHaveAttribute("data-foot-conversation", decided ?? "");
+    expect(await conversationForms(page), "the conversation's forms, frame by frame").toBe(
+      decided ?? ""
+    );
+    const forms = decided === "open" ? ["open", "line"] : ["line", "open"];
+    for (const form of forms) {
+      if ((await conversation(card).getAttribute("data-foot-conversation")) !== form) {
+        await line(card).click();
+        await expect(conversation(card)).toHaveAttribute("data-foot-conversation", form);
+      }
+      await twoFrames(page);
+      const drawn = await boxOf(line(card), `the conversation's line, ${form}`);
+      const standing = await boxOf(control, `the check-in control, ${form}`);
+      const box = await boxOf(foot.locator("[data-held-foot-box]"), `the text box, ${form}`);
+      expect(
+        standing.top,
+        `the check-in control stands under the line, ${form}`
+      ).toBeGreaterThanOrEqual(drawn.bottom);
+      expect(
+        box.top,
+        `the text box stands under the check-in control, ${form}`
+      ).toBeGreaterThanOrEqual(standing.bottom);
+      await expect(control, `the check-in control in sight, ${form}`).toBeInViewport({ ratio: 1 });
+      await foot.screenshot({ path: info.outputPath(`check-in-foot-${config.width}-${form}.png`) });
+    }
+    const trigger = control.getByRole("button");
+    await trigger.click();
+    const menu = page.getByRole("menu", { exact: true, name: "Check-in" });
+    await expect(menu).toBeInViewport();
+    await expect(menu.getByRole("menuitem", { exact: true, name: "Turn off" })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(menu).toHaveCount(0);
+    await expect(trigger).toBeFocused();
+    await expect(
+      conversation(card),
+      "the conversation after Escape in the check-in menu"
+    ).toHaveAttribute("data-foot-conversation", forms.at(-1) ?? "");
+  });
+}
