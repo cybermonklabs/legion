@@ -48,6 +48,19 @@ func OwnerForArtifact(artifact model.Artifact) Owner {
 	return DocumentOwner(artifact.ID)
 }
 
+// ClaimDocument claims artifact for a write that changes it, in the write's opening (store.ClaimDocument).
+func ClaimDocument(tx pgx.Tx, artifact model.Artifact) error {
+	return store.ClaimDocument(tx, *store.OwnerOf(artifact.IssueKey, &artifact.ID), artifact.ID)
+}
+
+// ClaimCommented is ClaimDocument for the document that comment stands in, if it stands in one.
+func ClaimCommented(tx pgx.Tx, comment model.Comment) error {
+	if comment.Anchor == nil {
+		return nil
+	}
+	return store.ClaimDocument(tx, *store.OwnerOf(comment.IssueKey, comment.ArtifactID), comment.Anchor.ArtifactID)
+}
+
 type DeletedDocument bool
 
 const (

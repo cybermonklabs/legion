@@ -200,7 +200,7 @@ func TestWindowMembershipRepairEndsAfterTheOlderTriggersStop(t *testing.T) {
 		})
 	}()
 	storetest.WaitForLockWaiters(t, slot, 1)
-	if err := database.MigrateThrough(ctx, 20261230232000); err != nil {
+	if err := storetest.MigrateThrough(ctx, database, 20261230232000); err != nil {
 		t.Fatalf("stop the older triggers beside the repair: %v", err)
 	}
 	var stand bool

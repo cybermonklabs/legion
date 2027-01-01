@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/refs/refsindex"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -80,7 +81,7 @@ func TestWindowPreparationRepairsInheritedBlockMembershipWithoutASourceEdit(t *t
 						id, version[id], markdown).Scan(&at); err != nil {
 						return err
 					}
-					_, won, _, err := refs.IndexBlocks(ctx, tx, versions.HeadForm, id, version[id], at,
+					_, won, _, err := refsindex.IndexBlocks(ctx, tx, versions.HeadForm, id, version[id], at,
 						markdown, blocks, nil, nil, text.Origins{}, refs.TypedFacts{})
 					if err != nil {
 						return err
@@ -279,7 +280,7 @@ func TestWindowPreparationRepairsInheritedBlockMembershipWithoutASourceEdit(t *t
 			}
 
 			mustExec(t, database.Pool, `drop table public.search_upkeep_switched`)
-			if err := database.MigrateThrough(ctx, 20261230225200); err != nil {
+			if err := storetest.MigrateThrough(ctx, database, 20261230225200); err != nil {
 				t.Fatalf("install window preparation without another source write: %v", err)
 			}
 			service := docs.New(docs.Deps{Store: database, Settle: time.Hour})

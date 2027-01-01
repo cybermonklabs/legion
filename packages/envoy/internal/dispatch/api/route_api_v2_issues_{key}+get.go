@@ -54,7 +54,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"its Legion state from what the Legion intake recorded of the daemon of its project, the body a " +
 			"/ws/live legion_issue view of it carries. In legion, configured is whether that project names a Legion " +
 			"daemon, state is null where the daemon does not record the issue, waiting_on in the shape GET " +
-			"/api/v1/issues/{key}/legion answers it, read is the newest read of the daemon " +
+			"/api/v1/issues/{key}/legion answers it, read is the newest read of the daemon, " +
+			"for a caller who does not see every project the newest one about projects they see, " +
 			"or null where none was recorded, and runs_revision counts the tuples of its runs, 0 with no " +
 			"run, and grows with each write of a run that stores something new. A project that names no daemon is not " +
 			"refused: its issue answers configured false, state null and read null. 404 ISSUE_NOT_FOUND for an issue " +
