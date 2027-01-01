@@ -149,10 +149,10 @@ func observeRunJobs(ctx context.Context, pool *store.Pool, repo string, runID in
 		with locked as materialized (
 			select repo, run_id, kind from delivery_runs where repo = $1 and run_id = $2 for no key update
 		), relisted as (
-			insert into delivery_run_relists (repo, run_id, name, started_at, completed_at)
-			select locked.repo, locked.run_id, listed.name, listed.started_at, listed.completed_at
+			update delivery_run_jobs j
+			set attempts_listed_started_at = listed.started_at, attempts_listed_completed_at = listed.completed_at
 			from locked cross join unnest($3::text[], $4::timestamptz[], $5::timestamptz[]) as listed (name, started_at, completed_at)
-			on conflict (repo, run_id, name, started_at, completed_at) do nothing
+			where j.repo = locked.repo and j.run_id = locked.run_id and j.name = listed.name
 		), `+observationWrites(6)+`
 		select exists (select 1 from locked)
 	`, append([]any{repo, runID, relisted.names, relisted.started, relisted.completed}, observed.arguments()...)...).Scan(&found); err != nil {

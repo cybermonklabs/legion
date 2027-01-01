@@ -24,24 +24,30 @@
 --                      it had none, and steps_listed is whether a listing named every step of the
 --                      job, so that a step the map lacks is absent rather than not read. A finished
 --                      observation's facts and step conclusions never change, but to fill one it lacked.
---   delivery_run_relists
---                      each passing production job row of a run, by its name, start and completion,
---                      that no observation naming its listing's attempt matches, as the release before
---                      this one writes it, and for which the reconcile has read the listing of every
---                      attempt's jobs (delivery.Reconcile.RepairDeployProvenance): that listing is read
---                      once for the row as it stands, and again only once the row changes.
---   delivery_deploy_cutover
---                      the latest job completion the database held when this migration ran: a deploy
---                      run's completion at or before it is history the release before decided, which
---                      creates and moves no deploy (delivery.RecordProductionDeploys).
+--   delivery_run_jobs.attempts_listed_started_at, delivery_run_jobs.attempts_listed_completed_at
+--                      the row's start and completion when the reconcile last read the listing of every
+--                      attempt's jobs for it (delivery.Reconcile.RepairDeployProvenance), a passing
+--                      production job row that no observation naming its listing's attempt matches, as
+--                      the release before this one writes it. The row is listed once as it stands:
+--                      while both equal the row's own start and completion, it is not listed again.
+--                      A write that changes the row's start or completion, by this release or the one
+--                      before, leaves them, so the row is listed again.
+--   delivery_settings.deploys_decided_through
+--                      the latest job completion the database held when this migration ran, which it
+--                      fills on the settings row: a deploy run's completion at or before it is history
+--                      the release before decided, which creates and moves no deploy
+--                      (delivery.RecordProductionDeploys). PutSettings names no such column, so it keeps
+--                      it.
 --   deploys.source_job_observation
 --                      the observation a delivery deploy was recorded from, null on a deploy recorded
 --                      before this migration or by the release before it, which leaves it as it was
 --                      where it moves a deploy: so it is trusted only while that observation's commit
 --                      and completion are the deploy's.
 --
--- The release before this one neither reads nor writes any of them. The four tables are new, and
--- adding the nullable deploys column with no default writes the catalog alone.
+-- The release before this one neither reads nor writes any of them. The two tables are new, and
+-- adding the nullable columns with no default writes the catalog alone; the fill writes the one
+-- settings row. The release before writes delivery_run_jobs and delivery_settings by naming their
+-- columns, so it keeps the new ones.
 --
 -- The read role dispatch_reader reads only the columns a migration grants it
 -- (20261224052013_dispatch_reader_columns.up.sql). None of these columns holds a credential, a key,
@@ -83,30 +89,37 @@ create unique index delivery_job_observations_numbered on delivery_job_observati
 create unique index delivery_job_observations_unnumbered on delivery_job_observations (repo, run_id, name, listing_attempt, started_at)
   nulls not distinct where github_job_id is null;
 
-create table delivery_run_relists (
-  id bigint generated always as identity primary key,
-  repo text not null,
-  run_id bigint not null,
-  name text not null,
-  started_at timestamptz,
-  completed_at timestamptz not null,
-  listed_at timestamptz not null default now(),
-  foreign key (repo, run_id) references delivery_runs (repo, run_id) on delete cascade
-);
+alter table delivery_run_jobs
+  add column attempts_listed_started_at timestamptz,
+  add column attempts_listed_completed_at timestamptz;
 
-create unique index delivery_run_relists_rows on delivery_run_relists (repo, run_id, name, started_at, completed_at) nulls not distinct;
+alter table delivery_settings add column deploys_decided_through timestamptz;
 
-create table delivery_deploy_cutover (
-  singleton boolean primary key default true check (singleton),
-  completed_through timestamptz
-);
-
-insert into delivery_deploy_cutover (completed_through)
-select greatest(
+update delivery_settings set deploys_decided_through = greatest(
   (select max(d.run_completed_at) from deploys d where d.source = 'delivery_run'),
   (select max(j.completed_at) from delivery_run_jobs j
     join delivery_runs r on r.repo = j.repo and r.run_id = j.run_id
-    where r.kind = 'deploy'));
+    where r.kind = 'deploy'))
+where singleton;
+
+-- The two listing columns are the reconcile's marks, which the delivery view does not show: a write
+-- that changes them alone logs no change of the row.
+create or replace function delivery_run_jobs_changed() returns trigger language plpgsql as $$
+declare
+  r record;
+  v_kind text;
+  v_t timestamptz;
+  marks constant text[] := array['attempts_listed_started_at', 'attempts_listed_completed_at'];
+begin
+  if tg_op = 'DELETE' then r := old; else r := new; end if;
+  if tg_op = 'UPDATE' and (to_jsonb(old) - marks) is not distinct from (to_jsonb(new) - marks) then
+    return null;
+  end if;
+  select kind, greatest(head_commit_at, started_at) into v_kind, v_t
+    from delivery_runs where repo = r.repo and run_id = r.run_id;
+  perform delivery_change_log('run_job', v_kind, r.repo, r.run_id::text, v_t, v_t);
+  return null;
+end $$;
 
 alter table deploys add column source_job_observation bigint;
 
@@ -119,9 +132,9 @@ begin
     on public.delivery_run_attempts to dispatch_reader;
   grant select (completed_at, conclusion, github_job_id, head_sha, id, listing_attempt, name, repo,
     run_id, started_at, steps, steps_listed) on public.delivery_job_observations to dispatch_reader;
-  grant select (completed_at, id, listed_at, name, repo, run_id, started_at)
-    on public.delivery_run_relists to dispatch_reader;
-  grant select (completed_through, singleton) on public.delivery_deploy_cutover to dispatch_reader;
+  grant select (attempts_listed_completed_at, attempts_listed_started_at)
+    on public.delivery_run_jobs to dispatch_reader;
+  grant select (deploys_decided_through) on public.delivery_settings to dispatch_reader;
   grant select (source_job_observation) on public.deploys to dispatch_reader;
 end
 $$;

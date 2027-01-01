@@ -113,7 +113,6 @@ decision_keeps owned content
 definitions link content
 delivery_changes link repositories
 delivery_changes_pending server repositories
-delivery_deploy_cutover none repositories
 delivery_intents link content
 delivery_job_observations link repositories
 delivery_owed_envelopes server repositories
@@ -124,7 +123,6 @@ delivery_rank_project_revisions server repositories
 delivery_reconcile_progress server repositories
 delivery_run_attempts link repositories
 delivery_run_jobs link repositories
-delivery_run_relists link repositories
 delivery_run_warnings link repositories
 delivery_runs link repositories
 delivery_session_group_members owned repositories

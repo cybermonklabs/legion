@@ -411,9 +411,9 @@ func TestAFormerReconcileHolderStoresNoRunAttemptEvidence(t *testing.T) {
 		if err := pool.QueryRow(ctx, `select
 			(select count(*) from delivery_run_attempts where repo = $1 and run_id = $2),
 			(select count(*) from delivery_job_observations where repo = $1 and run_id = $2),
-			(select count(*) from delivery_run_relists where repo = $1 and run_id = $2)`,
+			(select count(*) from delivery_run_jobs where repo = $1 and run_id = $2 and attempts_listed_completed_at is not null)`,
 			latest.Repo, latest.RunID).Scan(&starts, &jobs, &relists); err != nil || starts != wantStarts || jobs != wantJobs || relists != wantRelists {
-			t.Fatalf("stored %d attempt starts, %d job observations and %d relists, %v, want %d, %d and %d", starts, jobs, relists, err, wantStarts, wantJobs, wantRelists)
+			t.Fatalf("stored %d attempt starts, %d job observations and %d job rows listed with every attempt, %v, want %d, %d and %d", starts, jobs, relists, err, wantStarts, wantJobs, wantRelists)
 		}
 	}
 	checkEvidence(0, 0, 0)
@@ -424,8 +424,21 @@ func TestAFormerReconcileHolderStoresNoRunAttemptEvidence(t *testing.T) {
 		t.Fatal(err)
 	}
 	checkEvidence(1, len(jobs), 0)
+	jobChanges := func() int {
+		t.Helper()
+		var changes int
+		if err := pool.QueryRow(ctx, `select count(*) from delivery_changes where kind = 'run_job' and repo = $1 and ref = $2`,
+			latest.Repo, fmt.Sprint(latest.RunID)).Scan(&changes); err != nil {
+			t.Fatal(err)
+		}
+		return changes
+	}
+	changesBefore := jobChanges()
 	if err := observeRunJobs(current, pool, latest.Repo, latest.RunID, jobs, relisted); err != nil {
 		t.Fatal(err)
+	}
+	if logged := jobChanges() - changesBefore; logged != 0 {
+		t.Fatalf("marking a job row listed with every attempt logged %d changes of the run's jobs, want none", logged)
 	}
 	if err := RecordAttemptRead(current, pool, latest.Repo, latest.RunID, 2, new(attemptStart(2))); err != nil {
 		t.Fatal(err)

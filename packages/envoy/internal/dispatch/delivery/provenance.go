@@ -24,12 +24,12 @@ var relistsDueQuery = `select j.run_id, array_agg(j.name order by j.name), array
 		join delivery_runs r on r.repo = j.repo and r.run_id = j.run_id
 		where j.repo = $1 and j.name = any($2) and r.kind = 'deploy' and r.head_branch = 'main'
 			and j.conclusion in (` + passingJobConclusionsSQL + `)
-			and j.completed_at > coalesce((select completed_through from delivery_deploy_cutover), '-infinity')
+			and j.completed_at > coalesce((select deploys_decided_through from delivery_settings where singleton), '-infinity')
 			and not exists (select 1 from delivery_job_observations o
 				where o.repo = j.repo and o.run_id = j.run_id and o.name = j.name and o.listing_attempt is not null
 					and o.started_at = j.started_at and o.completed_at = j.completed_at and o.conclusion = j.conclusion)
-			and not exists (select 1 from delivery_run_relists l where l.repo = j.repo and l.run_id = j.run_id and l.name = j.name
-				and l.started_at is not distinct from j.started_at and l.completed_at = j.completed_at)
+			and not (j.attempts_listed_started_at is not distinct from j.started_at
+				and j.attempts_listed_completed_at is not distinct from j.completed_at)
 		group by j.run_id
 		order by j.run_id`
 
@@ -45,7 +45,7 @@ var attemptsDueQuery = `with ` + productionCandidatesSQL + `, ` + chosenSQL + `,
 			select x.run_id, x.listing_attempt, x.started_at, x.below, x.above, x.attempt
 			from candidate x
 			left join chosen c on c.run_id = x.run_id
-			where coalesce(x.completed_at > (select completed_through from delivery_deploy_cutover), true)
+			where coalesce(x.completed_at > (select deploys_decided_through from delivery_settings where singleton), true)
 				and (c.attempt is null or x.listing_attempt >= c.attempt)
 			union all
 			select o.run_id, o.listing_attempt, o.started_at, b.below, b.above, ` + observationAttempt + `

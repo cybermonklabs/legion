@@ -239,7 +239,7 @@ const chosenSQL = `chosen as (
 		)`
 
 const deployDecisionSQL = `from chosen y
-			cross join (select (select completed_through from delivery_deploy_cutover) as at) cut
+			cross join (select (select deploys_decided_through from delivery_settings where singleton) as at) cut
 			left join deploys d on d.source = 'delivery_run' and d.run_id = y.run_id
 			left join delivery_run_attempts started on started.repo = $1 and started.run_id = y.run_id and started.attempt = y.attempt
 				and started.started_at is not null and not started.conflicted
