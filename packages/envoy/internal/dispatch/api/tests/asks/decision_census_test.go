@@ -183,9 +183,17 @@ func TestTheCensusReadsAFollowWhoseRowNamesNoNode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	compared := false
 	for _, kind := range report.Kinds {
-		if kind.Kind == graphstore.TupleFollowedBy+"_edge" && (kind.Rows != 1 || kind.RowDifferences != 0 || kind.NodeDifferences != 0) {
+		if kind.Kind != graphstore.TupleFollowedBy+"_edge" {
+			continue
+		}
+		compared = true
+		if kind.Rows != 1 || kind.RowDifferences != 0 || kind.NodeDifferences != 0 {
 			t.Errorf("the census reads %d followed_by edges with %d and %d differences, want the one of the fact and none", kind.Rows, kind.RowDifferences, kind.NodeDifferences)
 		}
+	}
+	if !compared {
+		t.Error("the census compares no followed_by edges")
 	}
 }
