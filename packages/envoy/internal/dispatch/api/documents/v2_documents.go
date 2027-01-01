@@ -542,12 +542,13 @@ func (s *Server) listArtifactSubscribersV2(w http.ResponseWriter, r *http.Reques
 	if !ok || !s.requireProjectDocument(w, r, artifact) {
 		return
 	}
-	subscribers, ok := conversationkit.Of(s.Server).OwnerSubscribersForAPI(w, r, core.DocumentOwner(artifact.ID), documentSubject(artifact.Project, artifact.Slug))
+	subscribers, incomplete, ok := conversationkit.Of(s.Server).OwnerSubscribersForAPI(w, r, core.DocumentOwner(artifact.ID), documentSubject(artifact.Project, artifact.Slug))
 	if !ok {
 		return
 	}
 	routing.WriteJSON(w, http.StatusOK, conversationkit.SubscriberPage{
-		Page: core.SessionPage(subscribers, position, func(row conversationkit.Subscriber) string { return row.SessionID }),
+		Page:       core.SessionPage(subscribers, position, func(row conversationkit.Subscriber) string { return row.SessionID }),
+		Incomplete: incomplete,
 	})
 }
 

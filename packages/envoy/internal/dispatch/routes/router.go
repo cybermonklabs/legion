@@ -134,6 +134,7 @@ type AppContextOptions struct {
 	EnvoyGoogleAudience      string
 	EnvoyCallDeadline        clock.Deadline
 	EnvoyDirectory           func(*envoy.Client) envoy.Directory
+	NativeFollowers          envoy.NativeFollowers
 	Docs                     docs.API
 	RewriteDefine            *core.RewriteDefine
 	Events                   *events.Broker
@@ -240,6 +241,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		EnvoyGoogleAudience:      opts.EnvoyGoogleAudience,
 		EnvoyCallDeadline:        opts.EnvoyCallDeadline,
 		EnvoyDirectory:           opts.EnvoyDirectory,
+		NativeFollowers:          opts.NativeFollowers,
 		Docs:                     opts.Docs,
 		RewriteDefine:            opts.RewriteDefine,
 		Events:                   opts.Events,

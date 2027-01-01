@@ -573,7 +573,8 @@ func ServerStatusChangeAfterStepForTest(v *server) *func(ctx context.Context, st
 }
 
 var ServerSubscribersOfForTest = func(s *server, w apihttp.ResponseWriter, r *apihttp.Request, subjects ...conversationkit.EventSubject) ([]conversationkit.Subscriber, bool) {
-	return conversationkit.Of(s.Server).SubscribersOf(w, r, subjects...)
+	list, _, ok := conversationkit.Of(s.Server).SubscribersOf(w, r, subjects...)
+	return list, ok
 }
 
 func ServerSuggestionTimeoutForTest(v *server) *time.Duration { return &v.SuggestionTimeout }
