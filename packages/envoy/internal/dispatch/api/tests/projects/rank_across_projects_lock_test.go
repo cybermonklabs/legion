@@ -4,6 +4,7 @@ package projects_test
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -293,7 +294,7 @@ func testCrossRankLoneNeighbourVersusEqualRun(t *testing.T) {
 
 func testCrossRankEqualVersusDependencyWrite(t *testing.T, field string) {
 	trace := apitest.NewCrossRankTrace(func(s apitest.CrossRankStatement) bool {
-		return s.Request == "create under a parent" && len(s.Args) != 0 && s.Args[0] == advisorystore.DependencyTreeLockNamespace
+		return s.Request == "create under a parent" && strings.Contains(s.SQL, fmt.Sprintf("(%d, ", advisorystore.DependencyTreeLockNamespace))
 	})
 	defer trace.Release()
 	r := testserver.NewCrossRankRig(t, trace)

@@ -166,10 +166,10 @@ func (q *turnQueue) claim(t *turn, locks []turnLock, mode turnMode, listed bool,
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	ask := turnAsk{rank: reached + 1, listed: listed}
-	if locks[0].ofOwner() {
-		ask.rank = turnRanks[locks[0].owner.Kind]
+	if rank := locks[0].rank(); rank != 0 {
+		ask.rank = rank
 		for _, lock := range locks[1:] {
-			ask.rank = min(ask.rank, turnRanks[lock.owner.Kind])
+			ask.rank = min(ask.rank, lock.rank())
 		}
 	}
 	for _, lock := range locks {
@@ -278,10 +278,12 @@ func (q *turnQueue) keepBusyAlone(t *turn) {
 	if len(kept) == 0 {
 		q.turns = slices.DeleteFunc(q.turns, func(other *turn) bool { return other == t })
 	}
-	if busy.owner == (Owner{}) && t.known[busy] == turnExclusive {
+	if busy.canBeShared() && t.known[busy] == turnExclusive {
 		t.known[busy], t.sharedAt = turnShared, busy
 	}
 }
+
+func (l turnLock) canBeShared() bool { return l.owner == (Owner{}) && !l.advisory.Last }
 
 func (l turnLock) isOf(busy turnLock) bool {
 	return l == busy || l.owner != (Owner{}) && l.owner == busy.owner
@@ -299,7 +301,7 @@ func (q *turnQueue) hasToRelease(t *turn) bool {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	first := t.order[0]
-	return first.owner == (Owner{}) && t.known[first] == turnExclusive ||
+	return first.canBeShared() && t.known[first] == turnExclusive ||
 		slices.ContainsFunc(t.order, func(lock turnLock) bool { return !lock.isOf(first) })
 }
 
