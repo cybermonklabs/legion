@@ -172,7 +172,7 @@ func (s *Server) prepareTaskLaunchHead(write *runReportWrite) error {
 		if slot == nil || slot.ReadinessRevision != input.ReadinessRevision || !workflow.LaunchAllowed(attempt) {
 			return nil
 		}
-		if taskLaunchOpeningPull(workflow, attempt) != nil {
+		if opening, err := taskLaunchOpeningPull(workflow, attempt); opening != nil || err != nil {
 			return nil
 		}
 		if err := legionkit.RequireCurrentTaskLaunchTeam(ctx, tx, workflow, attempt); err != nil {
@@ -220,27 +220,15 @@ func (s *Server) readTaskLaunchHead(ctx context.Context, repository string) (tas
 	return taskLaunchHead{repository: repository, repositoryID: repo.ID, revision: revision}, nil
 }
 
-func taskLaunchOpeningPull(workflow *workflowstore.TaskWorkflow, attempt *workflowstore.TaskAttempt) *report.ResultPullRequest {
-	plan, task := workflow.Plan, workflowstore.PlanTask(attempt.Definition)
-	check := task.Testing() || task.Role == "reviewer" || task.Role == "acceptance" || task.Type == "review" || task.Type == "reviewing"
-	if plan == nil || plan.Source != "default" || attempt.PlanID != plan.ID || task.Type == "production" || !check ||
-		slices.ContainsFunc(plan.Tasks, workflowstore.PlanTask.ProducesWork) {
-		return nil
+func taskLaunchOpeningPull(workflow *workflowstore.TaskWorkflow, attempt *workflowstore.TaskAttempt) (*report.ResultPullRequest, error) {
+	if workflow.Plan == nil || attempt.PlanID != workflow.Plan.ID {
+		return nil, nil
 	}
-	if reference := workflow.OpeningGitHubReference.PullRequest(); reference != nil {
-		if task.PullRequest > 0 && task.PullRequest != reference.Number ||
-			task.Repository != "" && !strings.EqualFold(task.Repository, reference.Repository) {
-			return nil
-		}
-		return reference
+	opening, err := workflow.TaskOpeningPull(workflowstore.PlanTask(attempt.Definition))
+	if errors.Is(err, workflowstore.ErrTaskStale) {
+		return nil, core.ErrReportStale
 	}
-	if task.PullRequest > 0 || task.Repository != "" {
-		return nil
-	}
-	if pull := workflow.OpeningTaskPull(); pull != nil {
-		return &report.ResultPullRequest{Repository: pull.Repository, Number: pull.Number}
-	}
-	return nil
+	return opening, err
 }
 
 func mayTakeNewTaskPlace(a *workflowstore.TaskAttempt, turn workflowstore.LaunchTurn) bool {
@@ -370,7 +358,10 @@ func bindTaskLaunch(write *runReportWrite, input report.Binding, number int64, b
 	if err != nil {
 		return nil, err
 	}
-	opening := taskLaunchOpeningPull(workflow, a)
+	opening, err := taskLaunchOpeningPull(workflow, a)
+	if err != nil {
+		return nil, err
+	}
 	placement, err := taskLaunchPlacement(ctx, write.tx, workflow, a, input, turn, opening, write.defaultHead,
 		func(repository string, pull int) (workflowstore.TaskPullHead, error) {
 			return readLockedTaskPullHead(ctx, write.tx, repository, pull)
@@ -503,8 +494,11 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 	if err != nil {
 		return nil, err
 	}
-	if opening != nil && !strings.EqualFold(workflow.TaskSourceRepository(workflowstore.PlanTask(a.Definition)), opening.Repository) {
-		return nil, core.ErrReportStale
+	if opening != nil {
+		if requested != "" && !strings.EqualFold(requested, opening.Repository) {
+			return nil, core.ErrReportStale
+		}
+		requested = opening.Repository
 	}
 	assigned := opening
 	if assigned == nil && a.Definition.PullRequest > 0 {
@@ -775,7 +769,7 @@ func taskReportFor(write *runReportWrite, launch workflowstore.RunLaunch, facts 
 		return nil, err
 	}
 	a := workflow.Attempt(write.Run)
-	if a == nil || launch.Session == "" || launch.Placement == nil {
+	if a == nil || launch.Session == "" || launch.Placement == nil || launch.EndResult == report.RepositoryCorrected {
 		return nil, core.ErrReportStale
 	}
 	slot := workflow.Slot(a.TaskKey)
