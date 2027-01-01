@@ -45,7 +45,7 @@ import {
 import { issueDecisionsQuery } from "../doc/spec-marks";
 import { useDecisionHeadingWords } from "../issue/decision-heading";
 import { renderPlainHeadline, usePlainHeadline } from "../refs/plain-text";
-import { EVENT_FRESH } from "../refs/reference-target";
+import { EVENT_FRESH } from "../refs/reference-queries";
 import { EMPTY_CUT } from "../refs/task-comments";
 import { documentSourceOf, type TextSource } from "../refs/text-references";
 import { SendInterruptedError, SendStoppedError } from "../writes/keyed-write";
