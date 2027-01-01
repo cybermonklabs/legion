@@ -23,6 +23,13 @@ Before running Playwright directly, run `bun run build:contracts` once.
 
 `CODEX_BROWSER_HOST_FRAMES`, the absolute path of the evidence a run of `packages/claude-envoy/tests/codex-conversation-kinds.test.ts` wrote with `CODEX_KIND_FRAME_EVIDENCE` (`packages/claude-envoy/README.md`, "Codex conversation frames"), runs the row of `e2e/agent-codex-kinds.e2e.ts` on that host's own frames instead of the committed ones.
 
+Rows that share a seed and write to the database can use `test.use({ seededByBlock: true })` and call `blockState(seed)` before using the seed.
+The fixture copies the seeded tables and sequence values into a snapshot schema in the worker's database.
+Before each later row, it quiesces live document work, restores those tables in place, and clears server caches that depend on the restored data.
+The restore turns ordinary triggers off, so at its end it sends the notices they would have sent for the tables of its snapshot (`restoreNotices` in `e2e/harness-postgres.ts`).
+Each row uses its own browser context and replays any fake service state declared by the seed.
+`foot-sweep.e2e.ts` uses block states, and `block-state.e2e.ts` checks the restore lifecycle and, against the migrated schema's catalog, the class of each table the reset keeps and the restore's notices.
+
 Run the local harness with its isolated database available:
 
 ```bash
@@ -37,21 +44,37 @@ the SPA first, or the Playwright command itself, as in
 which builds nothing. Playwright stops the harness
 when the run ends, a Ctrl-C included, and exits with its own status.
 
+The ask card's rewrite states are laid against each other in
+`e2e/ask-card-state-pictures.e2e.ts`, which runs in the `chromium` project on the real stack and
+which `//packages/dispatch:e2e_full_shard_1001` owns. It seeds one ask and walks it through four
+states at 1440 px, 1280 px, 1024 px and 390 px: a rewrite the stand-in model holds, the rewrite
+it then lands, a rewrite the server refuses because it renames an option, and the reader's
+answer held in the browser. In each state it takes a picture of the card and a picture of the
+head band, attaches both to the run, and reads them against each other: the head keeps the size
+of its picture and its place in the card, the card keeps the size of its picture, and the
+question, the words of the question and the first option keep their whole box. Every picture
+comes from the same browser in the same run, so the spec needs no approved file and no font
+setup.
+
 For a spec you add or change, run the Bazel target that owns it at the proposed head.
 
+The file viewer's real sign-out rows require loopback Dispatch and a harness-owned database.
+If file storage is configured, it must also belong to the harness.
+An external `DATABASE_URL` or `PLAYWRIGHT_BASE_URL` skips both rows.
+
 `bazel test //packages/dispatch:e2e_full_suite` runs the numbered real and stub groups.
-Their assignments are in `browser-groups.bzl`; standalone targets such as
-`//packages/dispatch:e2e_chromium_bus` are declared separately in `BUILD.bazel`.
+Their assignments are in `browser-groups.bzl`, except the real group of `e2e/block-state.e2e.ts`, which `BUILD.bazel` adds in `_REAL_BROWSER_GROUPS`.
+Standalone targets such as `//packages/dispatch:e2e_chromium_bus` are declared separately in `BUILD.bazel`.
+A spec of these groups that no group lists runs in the group that its name's hash, modulo the number of groups of its stack in `browser-groups.bzl`, picks: adding or deleting a real or stub group there moves nearly every such spec of that stack to another group.
 
 `bazel build //packages/dispatch:e2e_population` writes `e2e_population.json`, the index that `e2e/tools/lane-cost.ts` and `e2e/tools/selection-replay.ts` read with `--population`: each target that runs a browser spec, with its label, identity tags, stack (`real` when its data holds the Dispatch server's binaries, else `stub`), Playwright projects and spec files, and each spec file with the targets that run it or the reason none does.
 `e2e/population.bzl` builds it from the rules the BUILD file has made, so it cannot drift from them, and `//packages/dispatch:e2e_all` is the test suite of every target that runs a spec.
 `//packages/dispatch:spec_targets_test` fails on a spec file that no target runs and that names no reason in `e2e_population`'s `on_demand`, and on a target that runs no spec.
 A target that lists spec files and runs none, such as `e2e_cross_build_roster`, goes in `e2e_population`'s `discovery`: the index names it apart, with no project, and it covers no spec file.
-`e2e/rewrite-instructions-pictures.e2e.ts` is on demand: it compares each screen of Rewrite with instructions with the approved preview's single file (#10360), which no target holds, and each row skips without `DISPATCH_E2E_REWRITE_INSTRUCTIONS_PREVIEW`.
-Run it as `DISPATCH_E2E_REWRITE_INSTRUCTIONS_PREVIEW=<preview file> bun run e2e -- e2e/rewrite-instructions-pictures.e2e.ts --project=visual`.
-The checks of its walk that read the build and not the preview run in the full browser lane: `ask-card-rewrite-instructions.e2e.ts` (Shift+R, the menu item, the refusal past 2,000 characters, Rewritten, Rewrite failed and its reopened box, and the reading pane's edit record) and `ask-card-menu.e2e.ts` (Escape closes the menu).
+The full browser lane checks Rewrite with instructions: `ask-card-rewrite-instructions.e2e.ts` (Shift+R, the menu item, the refusal past 2,000 characters, Rewritten, Rewrite failed and its reopened box, and the reading pane's edit record) and `ask-card-menu.e2e.ts` (Escape closes the menu).
 
-Two-process mode runs two Dispatch servers against the one database, behind a round-robin proxy, the way a rolling release serves a browser from two builds at once:
+Two-process mode runs two Dispatch servers against the one database, behind a round-robin proxy, the way a rolling release serves a browser from two builds at once.
+Each stack in this mode also runs a NATS server of its own (`e2e/harness-bus.ts`), on which the two servers tell each other of a document's changes, and `run-server.sh` refuses two servers without one:
 
 ```bash
 cd packages/dispatch
@@ -59,10 +82,14 @@ DATABASE_URL='postgres://127.0.0.1:55432/dispatch_<issue>?user=postgres&password
   bun run e2e:multiprocess
 ```
 
+Dispatch answers a send when it has saved the message, and its relay sends the message to the session after that.
+A row that expects a sent message polls `getSentMessages` (`e2e/agents.ts`) with `expect.poll`.
+A row that saves a message and expects that none is sent first waits until the delivery is settled, because an empty list also passes before the relay has tried.
+
 ### Supplied server builds
 
 Set `DISPATCH_E2E_SERVER_BIN` to a prebuilt server, or `DISPATCH_E2E_BINARY_B` to the second server in two-process mode.
-The previous-release floor remains `legion-envoy-v56.2.3`.
+The previous-release floor is `legion-envoy-v65.6.0`.
 `run-server.sh` passes only the `DISPATCH_TEST_*` settings the server lists, retaining `DISPATCH_TEST_HOOKS=1` while a supported build needs that runtime switch, whether or not it has the Go tag `testhooks`.
 The IAP test executable is not probed because asking it for settings would run its tests.
 Only the known exit-2 unknown-`settings` response permits the legacy fallback; other probe failures stop the launch with their diagnostic.
@@ -99,12 +126,13 @@ mkdir -p "$TMPDIR/doc-links/head" &&
 The base checkout needs copies of `doc-links.e2e.ts`, `doc-links-network.ts`, `doc-links-seed.ts`, `doc-links-page.ts` and `doc-links-focus.ts` under `e2e/` before it runs.
 `DOC_LINKS_OUT` names an absolute output directory.
 `DOC_LINKS_BASE` names the base ledger in head mode, written by the same driver version (`c-doc-links/4`).
-For a historical head, run [`dispatch-doc-links.sh`](../../../scripts/e2e/docs/dispatch-doc-links.md) in a checkout with complete Git history so the driver can identify legacy destinations.
+For a historical head, run `dispatch-doc-links.sh` in a checkout with complete Git history so the driver can identify legacy destinations.
 
 ### The main-bundle rows
 
 `e2e/referenced-by-as-main.main-bundle.ts` draws each list of what references a node on this tree's dashboard and on the dashboard built at the merge base, on one seed against one server, and compares the two.
 No CI lane builds the merge base's dashboard, so no lane runs these rows and no listing of `e2e/playwright.config.ts` holds them; `e2e/main-bundle.config.ts` lists them.
+On a branch that removes a route that the merge base's dashboard still reads, that dashboard gets `410 API_V1_ENDED` and the rows cannot pass; they pass again once the removal is on `main`.
 Build the dashboard at the merge base in a worktree of its own (`bun install && bun run build:web` in its `packages/dispatch`), then run this from `packages/dispatch`:
 
 ```bash

@@ -14,3 +14,6 @@ test("Codex ignores the consumed relay update marker even when a probe handles i
 
 test("Codex honors a newer update marker when a probe handles the consumed relay before duplicate ingress", () =>
   checkNativePhaseWait("newer relay update mark"))
+
+test("Codex queues a program's message under the claim's own update ask key during a turn, and it ends the declared wait", () =>
+  checkNativePhaseWait("program mail"))

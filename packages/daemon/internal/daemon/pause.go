@@ -161,9 +161,25 @@ func (p *projectPause) launchOwed(ctx context.Context, c supervise.Claim, pauseI
 			} else {
 				p.launchOwedWithNoStartRow(held, []store.PauseLaunch{*late})
 			}
+			p.rereadTasksOnceDecided(c.Token)
 		})
 		return nil
 	})
+}
+
+func (p *projectPause) rereadTasksOnceDecided(token claim.Token) {
+	tasks, sup := p.workflow.taskIssues, p.supervisor
+	if tasks == nil {
+		return
+	}
+	go func() {
+		if sup != nil {
+			if m, supervised := sup.supervisedMachine(token); supervised {
+				m.Decided()
+			}
+		}
+		tasks.requestRoster()
+	}()
 }
 
 func (p *projectPause) applyResumePass(ctx context.Context, ended store.Pause, eventID string) {
@@ -265,6 +281,9 @@ func (r *outbox) pauseStop(ctx context.Context, row record.OutboxRow, payload re
 		return wait.Until(r.now().UTC().Add(pauseStopWait),
 			fmt.Sprintf("pause %d's stop of %s waits for the claim's turn to end", held.ID, token))
 	default:
+		if r.requestRoster != nil && machine.View().Claim.State == supervise.StateQueued {
+			r.requestRoster()
+		}
 		return fmt.Errorf("stop claim %s for pause %d: %w", token, held.ID, err)
 	}
 }
@@ -303,7 +322,7 @@ func (r *outbox) resumeAfterALateEnd(ctx context.Context, pauseID int64, c super
 
 func (r *outbox) pauseStopAnswered(ctx context.Context, row record.OutboxRow, held store.Pause, c supervise.Claim) error {
 	switch {
-	case c.State == supervise.StateFailed:
+	case supervise.IsGone(c.State):
 		return r.endPauseStop(ctx, row, c.Issue, held, c.Token, store.PauseStopFailed, "the claim has failed")
 	case c.State != supervise.StateQueued:
 		return wait.Until(r.now().UTC().Add(pauseStopWait),

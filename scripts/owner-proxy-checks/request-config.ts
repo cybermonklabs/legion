@@ -22,6 +22,7 @@ export interface RequestConfig {
   upstreams: Partial<Record<Service, Upstream>>;
   workers: ReadonlyMap<string, Worker>;
   credentials: Partial<Record<Service, ReadonlyMap<string, string>>>;
+  proxyCredentials: ReadonlySet<string>;
 }
 
 class ConfigError extends Error {}
@@ -77,6 +78,18 @@ function url(value: unknown, field: string, allowUserInfo = false) {
   return parsed;
 }
 
+function retainProxyCredentials(proxy: URL, values: Set<string>) {
+  for (const encoded of [proxy.username, proxy.password]) {
+    if (!encoded) continue;
+    values.add(encoded);
+    try {
+      values.add(decodeURIComponent(encoded));
+    } catch {
+      // The wire form is still available when the value cannot be decoded.
+    }
+  }
+}
+
 export function loadRequestConfig(path: string): RequestConfig {
   let config: Record<string, unknown>;
   try {
@@ -85,6 +98,7 @@ export function loadRequestConfig(path: string): RequestConfig {
     throw new ConfigError("Cannot read config as a JSON object");
   }
   const upstreams: RequestConfig["upstreams"] = {};
+  const proxyCredentials = new Set<string>();
   for (const [name, value] of Object.entries(record(config.upstreams, "upstreams"))) {
     const service = services.find((service) => service === name);
     if (!service) throw new ConfigError("Unknown service in upstreams");
@@ -93,7 +107,7 @@ export function loadRequestConfig(path: string): RequestConfig {
     const proxy =
       settings.proxyEnv === undefined
         ? undefined
-        : url(fromEnv(settings.proxyEnv, "upstream.proxyEnv"), "upstream proxy", true).href;
+        : url(fromEnv(settings.proxyEnv, "upstream.proxyEnv"), "upstream proxy", true);
     if (origin.protocol === "http:" && (origin.hostname !== "127.0.0.1" || proxy)) {
       throw new ConfigError("An upstream must use HTTPS or direct loopback HTTP");
     }
@@ -106,7 +120,8 @@ export function loadRequestConfig(path: string): RequestConfig {
         throw new ConfigError("Cannot read upstream CA file");
       }
     }
-    upstreams[service] = { origin: origin.origin, proxy, ca };
+    if (proxy) retainProxyCredentials(proxy, proxyCredentials);
+    upstreams[service] = { origin: origin.origin, proxy: proxy?.href, ca };
   }
   if (!Object.keys(upstreams).length) throw new ConfigError("Configure at least one upstream");
 
@@ -162,6 +177,7 @@ export function loadRequestConfig(path: string): RequestConfig {
     upstreams,
     workers,
     credentials,
+    proxyCredentials,
   };
 }
 

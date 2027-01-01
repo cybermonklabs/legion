@@ -629,6 +629,10 @@ test("CLI records the GitHub workflow run status filter", async () => {
   }
 });
 
+function workflowRunReply(id: number, attempt: number | undefined, status = "waiting") {
+  return Response.json({ id, status, run_attempt: attempt });
+}
+
 test("CLI checks the authenticated writing session for GitHub deployment decisions", async () => {
   const repository = "example/widget";
   const route = "/repos/{repository}/actions/runs/{id}/pending_deployments";
@@ -637,7 +641,7 @@ test("CLI checks the authenticated writing session for GitHub deployment decisio
     { item: "92", key: keyB, session: "session-b" },
   ].map((submission) => ({
     ...submission,
-    path: `/repos/${repository}/actions/runs/${submission.item}/pending_deployments`,
+    runPath: `/repos/${repository}/actions/runs/${submission.item}`,
   }));
   const payload = JSON.stringify({
     environment_ids: [7],
@@ -648,9 +652,13 @@ test("CLI checks the authenticated writing session for GitHub deployment decisio
     ...loopback,
     async fetch(request) {
       const pathname = new URL(request.url).pathname;
+      if (request.method === "GET" && request.headers.get("authorization") === authorization) {
+        const submission = submissions.find(({ runPath }) => runPath === pathname);
+        if (submission) return workflowRunReply(Number(submission.item), 1);
+      }
       if (
         request.method !== "POST" ||
-        !submissions.some(({ path }) => path === pathname) ||
+        !submissions.some(({ runPath }) => `${runPath}/pending_deployments` === pathname) ||
         request.headers.get("authorization") !== authorization ||
         request.headers.has("x-owner-proxy-judge-session") ||
         (await request.text()) !== payload
@@ -677,14 +685,15 @@ test("CLI checks the authenticated writing session for GitHub deployment decisio
           repository,
           route,
           item,
+          run_attempt: 1,
           credential: "shared-credential",
           judge_session: firstJudge,
           session: "session-a",
         }))
       )
     );
-    for (const { path, key } of submissions) {
-      const response = await through(run.url, key, `/github${path}`, {
+    for (const { runPath, key } of submissions) {
+      const response = await through(run.url, key, `/github${runPath}/pending_deployments`, {
         method: "POST",
         body: payload,
         headers: {
@@ -737,7 +746,8 @@ test("CLI joins same-run GitHub deployment decisions by environment and authenti
     credential: "shared-credential",
     judge_session: firstJudge,
   };
-  const path = `/repos/${act.repository}/actions/runs/${act.item}/pending_deployments`;
+  const runPath = `/repos/${act.repository}/actions/runs/${act.item}`;
+  const path = `${runPath}/pending_deployments`;
   const staging = { environmentId: 7, key: keyA, session: "session-a" };
   const production = { environmentId: 8, key: keyB, session: "session-b" };
   const payload = (environmentId: number) =>
@@ -751,6 +761,12 @@ test("CLI joins same-run GitHub deployment decisions by environment and authenti
   const upstream = Bun.serve({
     ...loopback,
     async fetch(request) {
+      if (
+        request.method === "GET" &&
+        new URL(request.url).pathname === runPath &&
+        request.headers.get("authorization") === authorization
+      )
+        return workflowRunReply(92, 1);
       if (
         request.method !== "POST" ||
         new URL(request.url).pathname !== path ||
@@ -778,6 +794,7 @@ test("CLI joins same-run GitHub deployment decisions by environment and authenti
         [staging, production].map(({ environmentId, session }) => ({
           ...act,
           environment_id: String(environmentId),
+          run_attempt: 1,
           session,
         }))
       )
@@ -855,6 +872,325 @@ test("CLI joins same-run GitHub deployment decisions by environment and authenti
         expect(evidence).not.toContain(privateValue);
       }
     }
+  } finally {
+    run?.cli.kill();
+    await run?.cli.exited;
+    upstream.stop(true);
+  }
+});
+
+test("CLI joins GitHub deployment decisions to the native run attempt", async () => {
+  const act = {
+    service: "github",
+    repository: "example/widget",
+    route: "/repos/{repository}/actions/runs/{id}/pending_deployments",
+    item: "92",
+    environment_id: "7",
+    credential: "shared-credential",
+    judge_session: firstJudge,
+    session: "session-a",
+  };
+  const runPath = `/repos/${act.repository}/actions/runs/${act.item}`;
+  const payload = JSON.stringify({
+    environment_ids: [7],
+    state: "approved",
+    comment: requestPayload,
+  });
+  const deploymentReply = [{ id: 301, description: responsePayload }];
+  type NativeAttempt = number | undefined | "forbidden" | "different-run" | "not-waiting";
+  let currentAttempt: NativeAttempt;
+  let attemptAfterPost: NativeAttempt;
+  let posted = false;
+  const upstream = Bun.serve({
+    ...loopback,
+    async fetch(request) {
+      if (request.headers.get("authorization") !== authorization)
+        return new Response(null, { status: 401 });
+      const path = new URL(request.url).pathname;
+      if (request.method === "GET" && path === runPath) {
+        const status = posted ? "in_progress" : "waiting";
+        if (currentAttempt === "forbidden") return new Response(null, { status: 403 });
+        if (currentAttempt === "different-run") return workflowRunReply(91, 2, status);
+        if (currentAttempt === "not-waiting") return workflowRunReply(92, 2, "in_progress");
+        return workflowRunReply(92, currentAttempt, status);
+      }
+      if (
+        request.method !== "POST" ||
+        path !== `${runPath}/pending_deployments` ||
+        request.headers.has("x-owner-proxy-judge-session") ||
+        (await request.text()) !== payload
+      )
+        return new Response(null, { status: 400 });
+      currentAttempt = attemptAfterPost;
+      posted = true;
+      return Response.json(deploymentReply);
+    },
+  });
+  let run: RunningRecorder | undefined;
+  try {
+    run = await launch(
+      { github: { origin: upstream.url.origin } },
+      {
+        repositories: [act.repository],
+        credentials: [{ service: "github", id: act.credential, env: "FIXTURE_BEARER" }],
+      }
+    );
+    const { url, log } = run;
+    let capturedLength = 0;
+    async function capture(before: NativeAttempt, after: NativeAttempt = before, key = keyA) {
+      currentAttempt = before;
+      attemptAfterPost = after;
+      posted = false;
+      const response = await through(url, key, `/github${runPath}/pending_deployments`, {
+        method: "POST",
+        body: payload,
+        headers: {
+          "Content-Type": "application/json",
+          "X-Owner-Proxy-Judge-Session": firstJudge,
+          "X-Owner-Proxy-Run-Attempt": "2",
+        },
+      });
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual(deploymentReply);
+      const recorded = await readFile(log, "utf8");
+      const evidence = recorded.slice(capturedLength);
+      capturedLength = recorded.length;
+      return evidence;
+    }
+
+    async function check(
+      name: string,
+      acts: Array<typeof act & { run_attempt?: number; revision?: string }>,
+      evidence: string
+    ) {
+      const expected = join(dirname(log), `${name}.json`);
+      const receipts = join(dirname(log), `${name}.jsonl`);
+      await Promise.all([
+        writeFile(expected, JSON.stringify(acts)),
+        writeFile(receipts, evidence, { mode: 0o600 }),
+      ]);
+      const result = Bun.spawn(
+        [process.execPath, join(import.meta.dir, "request-judge-check.ts"), expected, receipts],
+        { stdout: "pipe", stderr: "pipe" }
+      );
+      const [status, stdout, stderr] = await Promise.all([
+        result.exited,
+        new Response(result.stdout).text(),
+        new Response(result.stderr).text(),
+      ]);
+      return { status, summary: stdout ? JSON.parse(stdout) : null, stderr };
+    }
+
+    const attempt1 = await capture(1);
+    const attempt2 = await capture(2);
+    const expectedAttempt2 = { ...act, run_attempt: 2 };
+    const failed = (reason: string, responses: number) => ({
+      status: 1,
+      summary: {
+        checked: 1,
+        mismatches: 1,
+        failures: [{ item: "92", environment_id: "7", reason, responses }],
+      },
+      stderr: "",
+    });
+    expect(await check("different-attempt", [expectedAttempt2], attempt1)).toMatchObject(
+      failed("response_count", 0)
+    );
+
+    const wrongSender = await capture(2, 2, keyB);
+    const absent = await capture(undefined);
+    const forbidden = await capture("forbidden");
+    const rerun = await capture(2, 3);
+    const legacyReceipt = evidenceRows(rerun)
+      .filter((row) => row.phase === "response")
+      .map(({ environment_ids: _environments, run_attempt: _attempt, ...row }) =>
+        JSON.stringify(row)
+      )
+      .join("\n")
+      .concat("\n");
+    const [exact, both, wrong, missing, denied, changed, ambiguous, legacy, conflict] =
+      await Promise.all([
+        check("exact-attempt", [expectedAttempt2], attempt2),
+        check(
+          "both-attempts",
+          [
+            { ...act, revision: "92:1" },
+            { ...act, revision: "92:2" },
+          ],
+          attempt1 + attempt2
+        ),
+        check("wrong-sender", [expectedAttempt2], wrongSender),
+        check("missing-attempt", [expectedAttempt2], absent),
+        check("denied-attempt", [expectedAttempt2], forbidden),
+        check("changed-attempt", [expectedAttempt2], rerun),
+        check("exact-and-unbound", [expectedAttempt2], attempt2 + rerun),
+        check("exact-and-unscoped-unbound", [expectedAttempt2], attempt2 + legacyReceipt),
+        check("contradictory-manifest", [{ ...expectedAttempt2, revision: "92:1" }], attempt2),
+      ]);
+    expect(exact).toEqual({
+      status: 0,
+      summary: { checked: 1, mismatches: 0, failures: [] },
+      stderr: "",
+    });
+    expect(both).toEqual({
+      status: 0,
+      summary: { checked: 2, mismatches: 0, failures: [] },
+      stderr: "",
+    });
+    expect(wrong).toMatchObject(failed("session", 1));
+    for (const result of [missing, denied, changed])
+      expect(result).toMatchObject(failed("run_attempt_unknown", 0));
+    expect(ambiguous).toMatchObject(failed("run_attempt_unknown", 1));
+    expect(legacy).toMatchObject(failed("run_attempt_unknown", 1));
+    expect(conflict).toMatchObject({ status: 2, summary: null });
+    expect(conflict.stderr).toContain("name different attempts");
+
+    for (const evidence of [
+      await capture(0, 2),
+      await capture(2, "different-run"),
+      await capture("not-waiting", 2),
+    ]) {
+      const receipts = evidenceRows(evidence).filter((row) => row.phase === "response");
+      expect(receipts.map((row) => row.run_attempt)).toEqual([null]);
+    }
+  } finally {
+    run?.cli.kill();
+    await run?.cli.exited;
+    upstream.stop(true);
+  }
+});
+
+test("CLI reports unknown for a contradictory GitHub deployment decision", async () => {
+  const act = {
+    service: "github",
+    repository: "example/widget",
+    route: "/repos/{repository}/actions/runs/{id}/pending_deployments",
+    item: "92",
+    run_attempt: 2,
+    environment_id: "7",
+    credential: "shared-credential",
+    judge_session: firstJudge,
+    session: "session-a",
+  };
+  const runPath = `/repos/${act.repository}/actions/runs/${act.item}`;
+  const deploymentPath = `${runPath}/pending_deployments`;
+  const deploymentReply = [{ id: 301, description: responsePayload }];
+  let expectedBody: string;
+  let posted = false;
+  const upstream = Bun.serve({
+    ...loopback,
+    async fetch(request) {
+      const path = new URL(request.url).pathname;
+      if (request.headers.get("authorization") !== authorization)
+        return new Response(null, { status: 401 });
+      if (request.method === "GET" && path === runPath)
+        return workflowRunReply(92, 2, posted ? "in_progress" : "waiting");
+      if (
+        request.method !== "POST" ||
+        path !== deploymentPath ||
+        request.headers.has("x-owner-proxy-judge-session") ||
+        (await request.text()) !== expectedBody
+      )
+        return new Response(null, { status: 400 });
+      posted = true;
+      return Response.json(deploymentReply);
+    },
+  });
+  let run: RunningRecorder | undefined;
+  try {
+    run = await launch(
+      { github: { origin: upstream.url.origin } },
+      {
+        repositories: [act.repository],
+        credentials: [{ service: "github", id: act.credential, env: "FIXTURE_BEARER" }],
+      }
+    );
+    const { url, log } = run;
+    const expected = join(dirname(log), "expected-deployment-decision.json");
+    const stateAgnostic = join(dirname(log), "expected-deployment-sender.json");
+    await writeFile(expected, JSON.stringify([{ ...act, state: "approved" }]));
+    await writeFile(stateAgnostic, JSON.stringify([act]));
+
+    let capturedLength = 0;
+    async function submit(state: string) {
+      posted = false;
+      expectedBody = JSON.stringify({ environment_ids: [7], state, comment: requestPayload });
+      const response = await through(url, keyA, `/github${deploymentPath}`, {
+        method: "POST",
+        body: expectedBody,
+        headers: {
+          "Content-Type": "application/json",
+          "X-Owner-Proxy-Judge-Session": firstJudge,
+        },
+      });
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual(deploymentReply);
+
+      const recorded = await readFile(log, "utf8");
+      const evidence = recorded.slice(capturedLength);
+      capturedLength = recorded.length;
+      const responses = evidenceRows(evidence).filter((row) => row.phase === "response");
+      expect(responses).toMatchObject([
+        {
+          method: "POST",
+          service: act.service,
+          repository: act.repository,
+          route: act.route,
+          item: act.item,
+          run_attempt: 2,
+          environment_ids: ["7"],
+          credential: act.credential,
+          judge_session: act.judge_session,
+          session: act.session,
+          status: 200,
+        },
+      ]);
+      const receipts = join(dirname(log), `deployment-review-${capturedLength}.jsonl`);
+      await writeFile(receipts, evidence, { mode: 0o600 });
+      return { receipts, evidence, receipt: responses[0] };
+    }
+
+    async function check(receipts: string, manifest = expected) {
+      const result = Bun.spawn(
+        [process.execPath, join(import.meta.dir, "request-judge-check.ts"), manifest, receipts],
+        { stdout: "pipe", stderr: "pipe" }
+      );
+      const [status, stdout, stderr] = await Promise.all([
+        result.exited,
+        new Response(result.stdout).text(),
+        new Response(result.stderr).text(),
+      ]);
+      return { status, summary: stdout ? JSON.parse(stdout) : null, stderr };
+    }
+
+    const matched = {
+      status: 0,
+      summary: { checked: 1, mismatches: 0, failures: [] },
+      stderr: "",
+    };
+    const unknownState = {
+      status: 1,
+      summary: {
+        checked: 1,
+        mismatches: 1,
+        failures: [
+          { item: "92", environment_id: "7", reason: "deployment_state_unknown", responses: 1 },
+        ],
+      },
+      stderr: "",
+    };
+    const approved = await submit("approved");
+    expect(await check(approved.receipts)).toEqual(matched);
+    const rejected = await submit("rejected");
+    expect(await check(rejected.receipts)).toEqual(unknownState);
+    expect([approved.receipt.state, rejected.receipt.state]).toEqual(["approved", "rejected"]);
+
+    const privateState = "fixture-private-deployment-state";
+    const unrecognized = await submit(privateState);
+    expect(unrecognized.receipt.state).toBeUndefined();
+    expect(unrecognized.evidence).not.toContain(privateState);
+    expect(await check(unrecognized.receipts)).toEqual(unknownState);
+    expect(await check(unrecognized.receipts, stateAgnostic)).toEqual(matched);
   } finally {
     run?.cli.kill();
     await run?.cli.exited;
@@ -1701,6 +2037,94 @@ test("CLI uses its configured proxy for the original HTTPS authority and records
   } finally {
     run?.cli.kill();
     await run?.cli.exited;
+    tunnel.close();
+  }
+});
+
+test("CLI redacts a configured upstream proxy password embedded in a notice key", async () => {
+  const origin = "https://dispatch.approval.test";
+  const path = "/api/v1/issues/SCRATCH-5/comments";
+  const proxyPassword = "fixture-proxy-password-77";
+  const proxyUsername = "fixture-proxy-user-77";
+  const encodedPassword = "fixture-proxy%2Dpassword-77";
+  const encodedUsername = "fixture%2Dproxy-user-77";
+  const ordinaryKey = "wake.6:comment";
+  const values = [proxyPassword, encodedPassword, proxyUsername, encodedUsername];
+  const keys = [ordinaryKey, ...values.map((value) => `wake.${value}:comment`)];
+  const cert = join(import.meta.dir, "fixtures", "approval-fixture-cert.pem");
+  const received: Array<string | null> = [];
+  const source = Bun.serve({
+    ...loopback,
+    tls: {
+      cert: Bun.file(cert),
+      key: Bun.file(join(import.meta.dir, "fixtures", "approval-fixture-key.pem")),
+    },
+    fetch(request) {
+      if (
+        request.method !== "POST" ||
+        new URL(request.url).pathname !== path ||
+        request.headers.get("authorization") !== authorization
+      )
+        return new Response(null, { status: 400 });
+      received.push(request.headers.get("idempotency-key"));
+      return Response.json({ id: questionId }, { status: 201 });
+    },
+  });
+  const tunnels: string[] = [];
+  const tunnel = createServer();
+  tunnel.on("connect", (request, client, head) => {
+    tunnels.push(request.url ?? "");
+    const socket = connect(Number(source.url.port), "127.0.0.1", () => {
+      client.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+      if (head.length) socket.write(head);
+      socket.pipe(client).pipe(socket);
+    });
+    socket.on("error", () => client.destroy());
+    client.on("error", () => socket.destroy());
+    client.on("close", () => socket.destroy());
+  });
+  let run: RunningRecorder | undefined;
+  try {
+    const listening = once(tunnel, "listening");
+    tunnel.listen(0, "127.0.0.1");
+    await listening;
+    const { port } = tunnel.address() as AddressInfo;
+    run = await launch(
+      { dispatch: { origin, proxyEnv: "FIXTURE_PROXY", caFileEnv: "FIXTURE_CA" } },
+      {},
+      {
+        FIXTURE_PROXY: `http://${encodedUsername}:${encodedPassword}@127.0.0.1:${port}`,
+        FIXTURE_CA: cert,
+        NO_PROXY: "*",
+      }
+    );
+    const responses = [];
+    for (const key of keys)
+      responses.push(
+        await through(run.url, keyA, `/dispatch${path}`, {
+          method: "POST",
+          headers: { "Idempotency-Key": key },
+        })
+      );
+    const evidence = await readFile(run.log, "utf8");
+    const recordedKeys = evidenceRows(evidence)
+      .filter((row) => row.phase === "forward")
+      .map((row) => [row.idempotency_key, row.idempotency_key_redacted]);
+    expect(recordedKeys).toEqual([
+      [ordinaryKey, undefined],
+      ...values.map(() => [undefined, true]),
+    ]);
+    for (const value of values) expect(evidence.includes(value)).toBe(false);
+    expect([...new Set(tunnels)]).toEqual(["dispatch.approval.test:443"]);
+    expect(received).toEqual(keys);
+    for (const response of responses) {
+      expect(response.status).toBe(201);
+      expect(await response.json()).toEqual({ id: questionId });
+    }
+  } finally {
+    run?.cli.kill();
+    await run?.cli.exited;
+    source.stop(true);
     tunnel.close();
   }
 });

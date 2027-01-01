@@ -399,6 +399,9 @@ test("a refused dismiss puts the row back where it stood and says so", async () 
   const alert = await screen.findByRole("alert");
   expect(alert.textContent).toBe(dismissRefusalText(1, false, "not found"));
   expect(dismissRefusalText(1, false, "not found")).toBe("Could not dismiss 1 thread: not found.");
+  expect(dismissRefusalText(1, false, "It is gone.")).toBe(
+    "Could not dismiss 1 thread: It is gone."
+  );
   expect(rowIds()).toEqual(["reply:c1", "reply:c9"]);
 });
 
@@ -1386,7 +1389,7 @@ test("a move back to the Inbox the reader stopped says it may have been made", a
 
 test("a bulk snooze the reader stopped says it may have been saved, not that it was refused", async () => {
   const snoozes = answerAskSnoozes().mockRejectedValue(
-    new NetworkError("/api/v1/me/asks/ask-1/snooze", new TypeError("Failed to fetch"))
+    new NetworkError("/api/v2/me/marks/ask/ask-1", new TypeError("Failed to fetch"))
   );
   restores.push(snoozes);
   const ask = issueAsk({ id: "ask-1", question: "Which approach?" });

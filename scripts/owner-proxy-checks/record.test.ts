@@ -83,6 +83,15 @@ function fixture(signal?: AbortSignal) {
           return Response.json(pulls);
         case `/repos/${repo}/actions/runs`:
           return Response.json({ total_count: 0, workflow_runs: [] });
+        case `/repos/${repo}/actions/runs/92`:
+        case `/repos/${repo}/actions/runs/92/attempts/1`:
+          return Response.json({
+            id: 92,
+            run_attempt: 1,
+            status: "completed",
+            conclusion: "success",
+            updated_at: new Date().toISOString(),
+          });
         case `/repos/${repo}/actions/runs/92/approvals`:
           return Response.json([
             {
@@ -594,6 +603,22 @@ test.each([
       unseenWaitingPull ? ["unknown", 4, 2, [`${repo}#78`]] : ["ok", 4, 2, []],
       ["ok", 2, 1, []],
     ]);
+    if (!unseenWaitingPull) {
+      f.stream({ type: "invalid", seq: 9 });
+      expect(await f.runCLI("--finish")).toMatchObject({ code: 1 });
+      expect(
+        f
+          .read()
+          .filter((row) => row.type === "coverage")
+          .slice(-4)
+          .map((row) => [row.source, row.status])
+      ).toEqual([
+        ["dispatch", "ok"],
+        ["dispatch", "ok"],
+        ["github", "unknown"],
+        ["github", "unknown"],
+      ]);
+    }
   } catch (error) {
     if (!controller.signal.aborted || error !== controller.signal.reason) throw error;
   } finally {

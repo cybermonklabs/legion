@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 )
 
 func TestAGoingCarryRefusesFieldsItsRouteDoesNotTake(t *testing.T) {
@@ -126,7 +127,7 @@ func TestAGoingCarryPreservesActorAndScreenshots(t *testing.T) {
 	response := httptest.NewRecorder()
 	rig.Handler.ServeHTTP(response, request)
 	testserver.NewTourContract(t).Hold(t, *api.PlannedStepRouteForTest(&steps[0]), response)
-	stored := apitest.DecodeBody[api.CheckResultRecordedForTest](t, response)
+	stored := apitest.DecodeBody[issues.CheckResultRecordedForTest](t, response)
 	if response.Code != http.StatusCreated || stored.Result.Verdict != "pass" || stored.Result.Session != apitest.CarrySession ||
 		!slices.Equal(stored.Result.Screenshots, []string{screenshot}) {
 		t.Fatalf("carry with actor and screenshots answered %d %+v, want a pass recorded by %s", response.Code, stored, apitest.CarrySession)
@@ -215,7 +216,7 @@ func undeclaredGoingMembers(body map[string]any, t reflect.Type, prefix string) 
 		t = t.Elem()
 	}
 	if t.Kind() == reflect.Struct {
-		core.CollectDeclaredMembersForTest(t, func(name string, field reflect.Type) { fields[name] = field })
+		core.EachDeclaredMember(t, func(name string, field reflect.Type) { fields[name] = field })
 	}
 	var undeclared []string
 	for name, value := range body {

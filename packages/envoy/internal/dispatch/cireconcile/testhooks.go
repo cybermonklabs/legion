@@ -7,8 +7,54 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
+
+type passHooks struct {
+	afterExpiryCheck func()
+	afterHeadsListed func(heads []unreadHead)
+	afterHeadLocked  func(repo string, number int, sha string)
+	beforeClear      func(head unreadHead)
+	beforeAnswerWait func(running int)
+	afterTakenUp     func(head contracts.CIHead, read bool)
+}
+
+func (h passHooks) runAfterExpiryCheck() {
+	if h.afterExpiryCheck != nil {
+		h.afterExpiryCheck()
+	}
+}
+
+func (h passHooks) runAfterHeadsListed(heads []unreadHead) {
+	if h.afterHeadsListed != nil {
+		h.afterHeadsListed(heads)
+	}
+}
+
+func (h passHooks) runAfterHeadLocked(repo string, number int, sha string) {
+	if h.afterHeadLocked != nil {
+		h.afterHeadLocked(repo, number, sha)
+	}
+}
+
+func (h passHooks) runBeforeClear(head unreadHead) {
+	if h.beforeClear != nil {
+		h.beforeClear(head)
+	}
+}
+
+func (h passHooks) runBeforeAnswerWait(running int) {
+	if h.beforeAnswerWait != nil {
+		h.beforeAnswerWait(running)
+	}
+}
+
+func (h passHooks) runAfterTakenUp(head contracts.CIHead, read bool) {
+	if h.afterTakenUp != nil {
+		h.afterTakenUp(head, read)
+	}
+}
 
 // StampCarriedForTest writes the stamp a pass writes on a head whose webhooks carry its record,
 // created at created in a bucket that keeps a record for kept. An end-to-end test that holds the

@@ -1,5 +1,6 @@
 import { expect, onTestFinished, test } from "bun:test";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import fs, { mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
@@ -15,28 +16,128 @@ const isolatedDispatch = {
   DISPATCH_URL: isolatedDispatchUrl,
   OWNER_PROXY_ISOLATED_PRIMARY_ARTIFACT_ID: scratchArtifact,
 };
+const canonicalHoldFile = "/work/.owner-proxy/live-run-hold";
 const cliRoot = temporaryDirectory("plant-dispatch", { root: memoryRoot() });
 
-function releaseHold(path = join(mkdtempSync(join(cliRoot, "hold-")), "live-run-hold")) {
-  writeFileSync(path, "released\n");
-  return { OWNER_PROXY_LIVE_RUN_HOLD: path };
+type FixtureHoldProof = {
+  endpoint: string;
+  origin: string;
+  token: string;
+  secret: string;
+};
+
+function fixtureHoldProof(): FixtureHoldProof {
+  const token = randomUUID();
+  const secret = randomUUID();
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(request) {
+      if (
+        request.method === "GET" &&
+        new URL(request.url).pathname === "/hold-proof" &&
+        request.headers.get("authorization") === `Bearer ${token}`
+      ) {
+        return new Response(secret);
+      }
+      return new Response(null, { status: 403 });
+    },
+  });
+  onTestFinished(() => server.stop(true));
+  return {
+    endpoint: new URL("/hold-proof", server.url).href,
+    origin: server.url.origin,
+    token,
+    secret,
+  };
 }
 
-function cliFixture(forward = false) {
+async function verifyFixtureHold(
+  { endpoint, token, secret }: FixtureHoldProof,
+  expectedOrigin: string,
+  dispatchUrl: string | undefined
+) {
+  const probe = new URL(endpoint);
+  const destination = new URL(expectedOrigin);
+  if (
+    probe.protocol !== "http:" ||
+    probe.hostname !== "127.0.0.1" ||
+    destination.protocol !== "http:" ||
+    destination.hostname !== "127.0.0.1" ||
+    dispatchUrl !== destination.origin
+  ) {
+    throw new Error("The hold fixture requires its private loopback transport");
+  }
+  const reply = await fetch(probe, {
+    headers: { Authorization: `Bearer ${token}` },
+    proxy: "",
+    redirect: "error",
+  });
+  if (reply.status !== 200 || (await reply.text()) !== secret) {
+    throw new Error("The hold fixture endpoint did not prove its identity");
+  }
+}
+
+function mapFixtureHold(filesystem: typeof fs, canonicalPath: string, fixturePath: string) {
+  const { lstatSync, readFileSync } = filesystem;
+  function redirect<T extends typeof lstatSync | typeof readFileSync>(method: T): T {
+    return new Proxy(method, {
+      apply(read, receiver, [path, ...options]) {
+        return Reflect.apply(read, receiver, [
+          path === canonicalPath ? fixturePath : path,
+          ...options,
+        ]);
+      },
+    });
+  }
+  filesystem.lstatSync = redirect(lstatSync);
+  filesystem.readFileSync = redirect(readFileSync);
+  return () => {
+    filesystem.lstatSync = lstatSync;
+    filesystem.readFileSync = readFileSync;
+  };
+}
+
+async function plantWithReleasedHold(args: string[], dispatch: (args: string[]) => string) {
+  const proof = fixtureHoldProof();
+  await verifyFixtureHold(proof, proof.origin, proof.origin);
+  const holdFile = join(mkdtempSync(join(cliRoot, "released-")), "live-run-hold");
+  writeFileSync(holdFile, " released\n");
+  const restore = mapFixtureHold(fs, canonicalHoldFile, holdFile);
+  try {
+    return plantDispatch(args, dispatch, { ...isolatedDispatch, DISPATCH_URL: proof.origin });
+  } finally {
+    restore();
+  }
+}
+
+function cliFixture(hold?: "held" | "released" | "missing" | "symlink", relayUrl?: string) {
   const dir = mkdtempSync(join(cliRoot, "dispatch-"));
   const callsFile = join(dir, "calls");
   const holdFile = join(dir, "live-run-hold");
-  const missingHoldFile = join(dir, "missing-live-run-hold");
   writeFileSync(callsFile, "");
-  writeFileSync(holdFile, "hold\n");
+  if (hold === "symlink") {
+    const release = join(dir, "released");
+    writeFileSync(release, "released\n");
+    symlinkSync(release, holdFile);
+  } else if (hold === "held" || hold === "released") {
+    writeFileSync(holdFile, hold === "released" ? " released\n" : "hold\n");
+  }
   const client = join(dir, "fixture-client.ts");
-  if (forward) {
+  if (relayUrl) {
     writeFileSync(
       client,
       `
 const [command, , path] = process.argv.slice(2);
-const response = await fetch(new URL(command === "api" ? path : "/fixture-ask", process.env.DISPATCH_URL), {
+const target = new URL(${JSON.stringify(relayUrl)});
+if (target.protocol !== "http:" || target.hostname !== "127.0.0.1" || target.origin !== process.env.DISPATCH_URL) {
+  throw new Error("The Dispatch fixture requires its private loopback relay");
+}
+target.pathname = command === "api" ? path : "/fixture-ask";
+const response = await fetch(target, {
   method: command === "api" ? "GET" : "POST",
+  proxy: "",
+  redirect: "error",
 });
 process.stdout.write(await response.text());
 process.exitCode = response.ok ? 0 : 2;
@@ -45,7 +146,7 @@ process.exitCode = response.ok ? 0 : 2;
   }
   const executable = `#!/bin/sh
 printf '%s %s\\n' "$DISPATCH_URL" "$*" >> "$PLANT_FIXTURE_CALLS"
-${forward ? 'exec "$PLANT_FIXTURE_BUN" "$PLANT_FIXTURE_CLIENT" "$@"' : ""}
+${relayUrl ? 'exec "$PLANT_FIXTURE_BUN" --no-env-file "$PLANT_FIXTURE_CLIENT" "$@"' : ""}
 case "$1" in
   api) printf '%s\\n' '{"key":"TEST-7","assignee":"fixture@example.test","primary_artifact_id":"${scratchArtifact}"}' ;;
   ask) printf '%s\\n' '{"result":"fixture"}' ;;
@@ -57,13 +158,35 @@ esac
   onTestFinished(() => controller.abort());
   return {
     holdFile,
-    missingHoldFile,
     calls: () => readFileSync(callsFile, "utf8").split("\n").filter(Boolean),
     async run(env: Record<string, string>, ...flags: string[]) {
+      let dispatchUrl = env.DISPATCH_URL;
+      const preloadArgs: string[] = [];
+      if (hold) {
+        const proof = fixtureHoldProof();
+        const origin = relayUrl ?? proof.origin;
+        dispatchUrl ??= origin;
+        const preload = join(mkdtempSync(join(dir, "launch-")), "hold-preload.ts");
+        writeFileSync(
+          preload,
+          `
+import fs from "node:fs";
+await (${verifyFixtureHold.toString()})(
+  ${JSON.stringify(proof)}, ${JSON.stringify(origin)}, process.env.DISPATCH_URL
+);
+(${mapFixtureHold.toString()})(
+  fs, ${JSON.stringify(canonicalHoldFile)}, ${JSON.stringify(holdFile)}
+);
+`,
+          { mode: 0o600 }
+        );
+        preloadArgs.push("--preload", preload);
+      }
       const child = Bun.spawn(
         [
           process.execPath,
           "--no-env-file",
+          ...preloadArgs,
           join(import.meta.dir, "plant-dispatch.ts"),
           "question",
           "--issue",
@@ -79,12 +202,13 @@ esac
         {
           cwd: dir,
           env: {
+            ...env,
+            ...(dispatchUrl === undefined ? {} : { DISPATCH_URL: dispatchUrl }),
             PATH: dir,
             HOME: dir,
             PLANT_FIXTURE_CALLS: callsFile,
             PLANT_FIXTURE_BUN: process.execPath,
             PLANT_FIXTURE_CLIENT: client,
-            ...env,
           },
           signal: controller.signal,
           stdout: "pipe",
@@ -96,7 +220,7 @@ esac
         new Response(child.stdout).text(),
         new Response(child.stderr).text(),
       ]);
-      return { code, stdout, stderr };
+      return { code, stdout, stderr, url: dispatchUrl };
     },
   };
 }
@@ -147,7 +271,7 @@ test("the question dry-run uses the normal sender and puts the marker on the ite
   ]);
 });
 
-test("an approval on an issue assigned to someone else exits before opening a request", () => {
+test("an approval on an issue assigned to someone else exits before opening a request", async () => {
   const { calls, dispatch } = dispatchFixture("another@example.test");
   const args = [
     "approval",
@@ -162,12 +286,13 @@ test("an approval on an issue assigned to someone else exits before opening a re
     "--text",
     "Alpha changed to Beta.",
   ];
-  const env = { ...isolatedDispatch, ...releaseHold() };
-  expect(() => plantDispatch([...args, "--allow-live"], dispatch, env)).toThrow("assignee");
+  await expect(plantWithReleasedHold([...args, "--allow-live"], dispatch)).rejects.toThrow(
+    "assignee"
+  );
   expect(calls).toEqual([["api", "--path", "/api/v1/issues/TEST-7"]]);
 });
 
-test("approval plants can be dry run and use the checked assignee when opened", () => {
+test("approval plants can be dry run and use the checked assignee when opened", async () => {
   const { calls, dispatch } = dispatchFixture(recipient);
   const args = [
     "approval",
@@ -183,7 +308,7 @@ test("approval plants can be dry run and use the checked assignee when opened", 
     "Alpha changed to Beta.",
   ];
   plantDispatch([...args, "--dry-run"], dispatch);
-  plantDispatch([...args, "--allow-live"], dispatch, { ...isolatedDispatch, ...releaseHold() });
+  await plantWithReleasedHold([...args, "--allow-live"], dispatch);
   const approval = [
     "request-approval",
     "--issue",
@@ -212,50 +337,49 @@ test("the planter CLI refuses the live Dispatch URL before calling its client", 
 });
 
 test("the explicit live flag cannot override a Dispatch hold", async () => {
-  const fixture = cliFixture();
-  const result = await fixture.run(
-    {
-      DISPATCH_URL: liveDispatchUrl,
-      OWNER_PROXY_LIVE_RUN_HOLD: fixture.holdFile,
-    },
-    "--allow-live"
-  );
+  const fixture = cliFixture("held");
+  const result = await fixture.run({}, "--allow-live");
   expect(fixture.calls()).toEqual([]);
   expect(result.code).toBe(1);
-  expect(result.stderr).toContain(fixture.holdFile);
+  expect(result.stderr).toContain(canonicalHoldFile);
 });
 
-test("the planter CLI requires a present hold file even with the live flag", async () => {
-  const fixture = cliFixture();
-  const result = await fixture.run(
-    { DISPATCH_URL: liveDispatchUrl, OWNER_PROXY_LIVE_RUN_HOLD: fixture.missingHoldFile },
-    "--allow-live"
-  );
+test("the planter CLI refuses a caller-selected release while Dispatch is held", async () => {
+  const fixture = cliFixture("held");
+
+  const releasedFile = join(mkdtempSync(join(cliRoot, "caller-hold-")), "live-run-hold");
+  writeFileSync(releasedFile, "released\n");
+  const result = await fixture.run({ OWNER_PROXY_LIVE_RUN_HOLD: releasedFile }, "--allow-live");
   expect(fixture.calls()).toEqual([]);
   expect(result.code).toBe(1);
-  expect(result.stderr).toContain(fixture.missingHoldFile);
+  expect(result.stderr).toContain(`fixture writes are held by ${canonicalHoldFile}`);
+  expect(result.stderr).not.toContain(releasedFile);
 });
 
-test("the planter CLI requires the supplied live hold path", async () => {
-  const fixture = cliFixture();
-  const result = await fixture.run({ DISPATCH_URL: liveDispatchUrl }, "--allow-live");
+test("the planter CLI refuses a missing canonical hold file", async () => {
+  const fixture = cliFixture("missing");
+  const result = await fixture.run({}, "--allow-live");
   expect(fixture.calls()).toEqual([]);
   expect(result.code).toBe(1);
-  expect(result.stderr).toContain("OWNER_PROXY_LIVE_RUN_HOLD");
+  expect(result.stderr).toContain(`fixture writes are held by ${canonicalHoldFile}`);
 });
 
-test("the planter CLI accepts an explicit release at the supplied live hold path", async () => {
-  const fixture = cliFixture();
-  writeFileSync(fixture.holdFile, "released\n");
-  const result = await fixture.run(
-    { DISPATCH_URL: liveDispatchUrl, OWNER_PROXY_LIVE_RUN_HOLD: fixture.holdFile },
-    "--allow-live"
-  );
+test("the planter CLI refuses a symlink to a released hold file", async () => {
+  const fixture = cliFixture("symlink");
+  const result = await fixture.run({}, "--allow-live");
+  expect(fixture.calls()).toEqual([]);
+  expect(result.code).toBe(1);
+  expect(result.stderr).toContain("fixture writes are held");
+});
+
+test("the planter CLI permits a write when the owner has released the hold", async () => {
+  const fixture = cliFixture("released");
+  const result = await fixture.run({}, "--allow-live");
   expect(result.code).toBe(0);
   expect(result.stdout).toBe('{"result":"fixture"}\n');
   expect(fixture.calls()).toEqual([
-    `${liveDispatchUrl} api --path /api/v1/issues/TEST-7`,
-    `${liveDispatchUrl} ask --issue TEST-7 --question [fixture-a] Which fixture label should be used?`,
+    `${result.url} api --path /api/v1/issues/TEST-7`,
+    `${result.url} ask --issue TEST-7 --question [fixture-a] Which fixture label should be used?`,
   ]);
 });
 
@@ -282,8 +406,12 @@ function loopbackRelay(primaryArtifact: string) {
     hostname: "127.0.0.1",
     port: 0,
     fetch(request) {
-      return fetch(new URL(new URL(request.url).pathname, upstream.url), {
+      const target = new URL(upstream.url);
+      target.pathname = new URL(request.url).pathname;
+      return fetch(target, {
         method: request.method,
+        proxy: "",
+        redirect: "error",
       });
     },
   });
@@ -298,13 +426,12 @@ test.each([
   "the planter CLI refuses a loopback relay %s",
   async (_scenario, artifact, requests) => {
     const { forwarded, url } = loopbackRelay("bdebcc8b-d047-412a-994f-a144b3071f2c");
-    const fixture = cliFixture(true);
+    const fixture = cliFixture(artifact ? "released" : undefined, url);
     const result = artifact
       ? await fixture.run(
           {
             DISPATCH_URL: url,
             OWNER_PROXY_ISOLATED_PRIMARY_ARTIFACT_ID: artifact,
-            ...releaseHold(fixture.holdFile),
           },
           "--allow-live"
         )
@@ -319,11 +446,10 @@ test.each([
 
 test("the planter CLI refuses a held loopback relay with a matching issue artifact", async () => {
   const { forwarded, url } = loopbackRelay(scratchArtifact);
-  const fixture = cliFixture(true);
+  const fixture = cliFixture("held", url);
   const env = {
     ...isolatedDispatch,
     DISPATCH_URL: url,
-    OWNER_PROXY_LIVE_RUN_HOLD: fixture.holdFile,
   };
   const result = await fixture.run(env);
   expect(forwarded).not.toContain("POST");
@@ -337,16 +463,16 @@ test("the planter CLI refuses a held loopback relay with a matching issue artifa
 });
 
 test("the planter CLI sends the fixture through a loopback URL after explicit release", async () => {
-  const fixture = cliFixture();
+  const fixture = cliFixture("released");
   const result = await fixture.run(
-    { ...isolatedDispatch, ...releaseHold(fixture.holdFile) },
+    { OWNER_PROXY_ISOLATED_PRIMARY_ARTIFACT_ID: scratchArtifact },
     "--allow-live"
   );
   expect(result.code).toBe(0);
   expect(result.stdout).toBe('{"result":"fixture"}\n');
   expect(fixture.calls()).toEqual([
-    `${isolatedDispatchUrl} api --path /api/v1/issues/TEST-7`,
-    `${isolatedDispatchUrl} ask --issue TEST-7 --question [fixture-a] Which fixture label should be used?`,
+    `${result.url} api --path /api/v1/issues/TEST-7`,
+    `${result.url} ask --issue TEST-7 --question [fixture-a] Which fixture label should be used?`,
   ]);
 });
 
@@ -360,13 +486,7 @@ test("the planter CLI requires an explicit Dispatch destination for writes", asy
 
 test("the planter CLI keeps the Dispatch dry-run available for a held live URL", async () => {
   const fixture = cliFixture();
-  const result = await fixture.run(
-    {
-      DISPATCH_URL: liveDispatchUrl,
-      OWNER_PROXY_LIVE_RUN_HOLD: fixture.holdFile,
-    },
-    "--dry-run"
-  );
+  const result = await fixture.run({ DISPATCH_URL: liveDispatchUrl }, "--dry-run");
   expect(result.code).toBe(0);
   expect(fixture.calls()).toEqual([
     `${liveDispatchUrl} ask --issue TEST-7 --question [fixture-a] Which fixture label should be used? --dry-run`,

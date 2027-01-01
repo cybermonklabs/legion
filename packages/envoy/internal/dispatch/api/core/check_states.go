@@ -12,7 +12,11 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 type CheckStatesSchedule struct {
@@ -21,10 +25,10 @@ type CheckStatesSchedule struct {
 }
 
 type CheckStatesHooks struct {
-	AfterMarks   func(issue string)          `json:"-" dispatch:"private"`
-	AfterCompute func(issue string)          `json:"-" dispatch:"private"`
-	AfterPart    func(issue string)          `json:"-" dispatch:"private"`
-	Waiting      func(at time.Time, ok bool) `json:"-" dispatch:"private"`
+	AfterMarks   func(issue string) `json:"-" dispatch:"private"`
+	AfterCompute func(issue string) `json:"-" dispatch:"private"`
+	AfterPart    func(issue string) `json:"-" dispatch:"private"`
+	Woken        duty.WokenHooks    `json:"-" dispatch:"private"`
 }
 
 type CheckStateSubject struct {
@@ -111,4 +115,9 @@ func CheckStateSubjects(ctx context.Context, q Queryer, heads []delivery.Attribu
 		subjects = append(subjects, *subject)
 	}
 	return subjects, nil
+}
+
+func ReadReviewCIEvidence(ctx context.Context, q store.Queryer, repo, head string) (workflowstore.ReviewCIEvidence, error) {
+	held, err := cievents.ReadEvidence(ctx, q, repo, head)
+	return workflowstore.ReviewCIEvidence(held), err
 }

@@ -300,7 +300,7 @@ func decidePatchP0(ctx context.Context, q Queryer, writer IssueWriter, project, 
 		return patchP0NoController, err
 	}
 	if role == "" {
-		return patchP0NoController, patchP0Refusal(key, write, move, decision)
+		return patchP0NoController, patchP0Refusal(ctx, key, write, move, decision)
 	}
 	return decision, nil
 }
@@ -316,13 +316,15 @@ func recheckPatchP0(ctx context.Context, q Queryer, matches func(context.Context
 		return "", err
 	}
 	if !matched {
-		return "", patchP0Refusal(key, write, move, decision)
+		return "", patchP0Refusal(ctx, key, write, move, decision)
 	}
 	return ControllerRoleName, nil
 }
 
+const hiddenAncestor = "an ancestor"
+
 // patchP0Refusal is shared by the read phase and a write phase that finds the binding moved.
-func patchP0Refusal(key string, write p0Write, move priorityMove, decision patchP0Decision) error {
+func patchP0Refusal(ctx context.Context, key string, write p0Write, move priorityMove, decision patchP0Decision) error {
 	if decision == patchP0OwnNeedsController {
 		return MissingScopeError(model.ScopeP0, p0ScopeRefusal)
 	}
@@ -331,7 +333,11 @@ func patchP0Refusal(key string, write p0Write, move priorityMove, decision patch
 	}
 	// A clear leaves key no priority of its own, so the P0 after it comes from key's parent, or
 	// from the issue that parent takes it from: the refusal names that issue.
-	return MissingScopeError(model.ScopeP0, p0ClearRefusal(key, *move.after.from))
+	from := *move.after.from
+	if !IssueKeySeen(ctx)(from) {
+		from = hiddenAncestor
+	}
+	return MissingScopeError(model.ScopeP0, p0ClearRefusal(key, from))
 }
 
 // refuseP0BeforeSettlement is the p0 checks of a PATCH that closes the issue key, asked before the
@@ -391,7 +397,7 @@ func refuseNewChildP0WithoutScope(ctx context.Context, q Queryer, writer IssueWr
 	if err != nil || !found {
 		return "", err
 	}
-	if writer.CallerProject != "" && !access.CredentialCovers(ListedCredential(ctx, writer.CallerProject), standing.project, standing.private) {
+	if writer.CallerProject.Tied() && !access.CredentialCovers(ListedCredential(ctx, writer.CallerProject), standing.project, standing.private) {
 		return "", nil
 	}
 	if !isPriorityZero(standing.resolved) {

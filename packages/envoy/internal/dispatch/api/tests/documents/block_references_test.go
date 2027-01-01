@@ -266,7 +266,7 @@ func TestEveryVersionWriteLeavesItsDocumentIndexed(t *testing.T) {
 	testserver.EditSpec(t, handler, issue.Key, []map[string]any{{"op": "replace", "find": "Created paragraph.", "with": "Edited paragraph."}})
 	requireWritten("edit route", spec, "Edited paragraph.")
 
-	uploaded := apitest.MultipartRequest(t, handler, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{"name": "notes.md"}, "notes.md", "text/markdown", []byte("Uploaded paragraph.\n"), "alice")
+	uploaded := apitest.MultipartRequest(t, handler, "/api/v2/issues/"+issue.Key+"/artifacts", map[string]string{"name": "notes.md"}, "notes.md", "text/markdown", []byte("Uploaded paragraph.\n"), "alice")
 	if uploaded.Code != http.StatusCreated {
 		t.Fatalf("upload a document: status=%d body=%s", uploaded.Code, uploaded.Body.String())
 	}
@@ -274,7 +274,7 @@ func TestEveryVersionWriteLeavesItsDocumentIndexed(t *testing.T) {
 		Artifact model.Artifact `json:"artifact"`
 	}](t, uploaded).Artifact.ID
 	requireWritten("upload of a new document", notes, "Uploaded paragraph.")
-	if replaced := apitest.MultipartRequest(t, handler, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{"name": "notes.md", "precondition": apitest.UploadBaseField(t, handler, notes)}, "notes.md", "text/markdown", []byte("Replaced paragraph.\n"), "alice"); replaced.Code != http.StatusCreated {
+	if replaced := apitest.MultipartRequest(t, handler, "/api/v2/issues/"+issue.Key+"/artifacts", map[string]string{"name": "notes.md", "precondition": apitest.UploadBaseField(t, handler, notes)}, "notes.md", "text/markdown", []byte("Replaced paragraph.\n"), "alice"); replaced.Code != http.StatusCreated {
 		t.Fatalf("replace the document: status=%d body=%s", replaced.Code, replaced.Body.String())
 	}
 	requireWritten("upload replacing a document", notes, "Replaced paragraph.")
@@ -505,7 +505,7 @@ func TestADeletedBlockLeavesEveryListAndReturnsWithItsID(t *testing.T) {
 	specRef := "dispatch://" + core.Key + "/spec"
 	nodeID := core.Key + "/spec#ship_it"
 	ops := apitest.CreateReferenceAPIIssue(t, handler, "OPS")
-	uploaded := apitest.MultipartRequest(t, handler, "/api/v1/issues/"+ops.Key+"/artifacts", map[string]string{"name": "notes.md"}, "notes.md", "text/markdown", []byte("Decision: "+blockRef+"\n"), "alice")
+	uploaded := apitest.MultipartRequest(t, handler, "/api/v2/issues/"+ops.Key+"/artifacts", map[string]string{"name": "notes.md"}, "notes.md", "text/markdown", []byte("Decision: "+blockRef+"\n"), "alice")
 	if uploaded.Code != http.StatusCreated {
 		t.Fatalf("upload the citing document: status=%d body=%s", uploaded.Code, uploaded.Body.String())
 	}
@@ -912,7 +912,7 @@ func TestTheReferencesReadReadsTheNotesOfAtMostSixteenDocuments(t *testing.T) {
 	if pin == nil || pin.Version != 1 || !strings.Contains(pin.Text, "[^k1]") || pin.TextTree == nil {
 		t.Fatalf("the node's pin = %#v, want version 1's text, which calls k1, with its text_tree", pin)
 	}
-	firstVersion := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+pinned.ID+"/versions/1", nil, "alice")
+	firstVersion := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+pinned.ID+"/versions/1", nil, "alice")
 	if firstVersion.Code != http.StatusOK {
 		t.Fatalf("read version 1: status=%d body=%s", firstVersion.Code, firstVersion.Body.String())
 	}
@@ -997,8 +997,8 @@ func TestTheReferencesReadParsesNoSeventeenthDocumentForAPinsContainers(t *testi
 		t.Fatalf("the node's pin = %#v, want version 1's stored text %q, which calls no note, with its text_tree", pin, stored)
 	}
 	got := apitest.SameShape(t, json.RawMessage(pin.TextTree))
-	alone := apitest.SameShape(t, pmdoc.DisplayJSON(pin.Text, pmdoc.DisplayLatest))
-	unprefixed := apitest.SameShape(t, pmdoc.DisplayJSON(apiMoveCore.WithoutPrefixForTest(pin.Text, prefix), pmdoc.DisplayLatest))
+	alone := apitest.SameShape(t, pmdoc.DisplayJSONWithout(pin.Text, pmdoc.DisplayLatest, nil))
+	unprefixed := apitest.SameShape(t, pmdoc.DisplayJSONWithout(apiMoveCore.WithoutPrefixForTest(pin.Text, prefix), pmdoc.DisplayLatest, nil))
 	if !bytes.Equal(got, alone) {
 		t.Errorf("the pin's text_tree, the seventeenth document's, is\n\t%s\nwant the tree of its stored text %q alone, as a block whose containers the block index does not record\n\t%s",
 			got, pin.Text, alone)
@@ -1121,11 +1121,12 @@ func TestAPinPastEveryVersionNumberAnswers404(t *testing.T) {
 
 func TestABlockReferenceAtTheTargetBoundIsWrittenAndRead(t *testing.T) {
 	t.Parallel()
-	_, handler, _ := testserver.BrowserDocumentService(t)
+	_, handler, database := testserver.BrowserDocumentService(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Cites a block at the target bound", "Context paragraph.\n")
 	name := apitest.RandomBlockID(t, text.MaxTargetBytes-len(issue.Key+"/-md#x")) + ".md"
-	uploaded := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
-		"name": name, "content": boundCallout("x"),
+	apitest.StoreDocumentPastTheGraphsBound(t, database, issue.Key, name)
+	uploaded := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/artifacts", map[string]any{
+		"name": name, "content": apitest.BoundCallout("x"),
 	}, "alice")
 	if uploaded.Code != http.StatusCreated {
 		t.Fatalf("upload the cited document: status=%d body=%.400s", uploaded.Code, uploaded.Body.String())
@@ -1140,7 +1141,7 @@ func TestABlockReferenceAtTheTargetBoundIsWrittenAndRead(t *testing.T) {
 
 	comment := apitest.CreateReferenceAPIComment(t, handler, issue.Key, "See "+block+".")
 	citerRef := "dispatch://" + issue.Key + "/artifact/citer-md"
-	if citer := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
+	if citer := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/artifacts", map[string]any{
 		"name": "citer.md", "content": "This document cites " + block + ".\n",
 	}, "alice"); citer.Code != http.StatusCreated {
 		t.Fatalf("upload a document citing the block: status=%d body=%.400s", citer.Code, citer.Body.String())

@@ -59,6 +59,7 @@ export interface HistoryEvent extends EvidenceItem {
   source_type: string;
   source_ref?: string;
   review_id?: string;
+  approval_comment_digest?: string;
   unmatched?: true;
   answer_at?: string;
   answer_by?: string;

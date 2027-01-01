@@ -10,8 +10,12 @@ _DATA = glob(
 ]
 
 _TESTS = glob(["**/*.test.ts"])
+
 _BUN_TESTS = [
-    ("bun_test_" + path[:-len(".test.ts")].replace("-", "_"), path)
+    (
+        "bun_test_" + path[:-len(".test.ts")].replace("-", "_"),
+        path,
+    )
     for path in _TESTS
 ]
 

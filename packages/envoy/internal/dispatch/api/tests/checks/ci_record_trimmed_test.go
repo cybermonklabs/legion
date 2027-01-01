@@ -49,8 +49,9 @@ type ciTrimRun struct {
 }
 
 const (
-	ciTrimShortPad = 1900
-	ciTrimLongPad  = 5900
+	ciTrimHeadBound = 96 << 10
+	ciTrimHeadPad   = 210
+	ciTrimLongPad   = 5900
 )
 
 type ciTrimHead struct {
@@ -62,9 +63,9 @@ type ciTrimHead struct {
 	pad    int
 }
 
-func newCITrimHead(t *testing.T, pad int) *ciTrimHead {
+func newCITrimHead(t *testing.T, pad int, opts ...cirecordtest.Option) *ciTrimHead {
 	t.Helper()
-	return &ciTrimHead{t: t, rig: apitest.NewListenerCIRig(t), facts: map[string]cirecord.SuiteFacts{}, pad: pad}
+	return &ciTrimHead{t: t, rig: apitest.NewListenerCIRig(t, opts...), facts: map[string]cirecord.SuiteFacts{}, pad: pad}
 }
 
 func (h *ciTrimHead) workflowRun(suite uint64, path, event string, attempt int, started time.Time) {
@@ -236,9 +237,11 @@ func (h *ciTrimHead) Compare(step string) (held, all int) {
 	return len(recorded.Runs), len(truth.Runs)
 }
 
-// A head whose workflow is dispatched again and again outgrows the listener's record bound. Each
-// delivery is still stored, and every reader of the record, the results read, its check states and
-// the settler, reads from it what it would read from a record that kept every run.
+// A head whose workflow is dispatched again and again outgrows its record's bound. Each delivery is
+// still stored, and every reader of the record, the results read, its check states and the settler,
+// reads from it what it would read from a record that kept every run. The record's bound is a
+// quarter of the listener's and each run's link is short, so the head passes its bound with a
+// shorter record: each write and read decodes the whole record, which the race detector makes slow.
 func TestAHeadPastItsRecordsBoundReadsAsTheRecordOfEveryRun(t *testing.T) {
 	t.Parallel()
 	t.Run("fresh suite attempt needs a whole read", func(t *testing.T) {
@@ -263,7 +266,7 @@ func TestAHeadPastItsRecordsBoundReadsAsTheRecordOfEveryRun(t *testing.T) {
 			t.Fatal("trimmed attempt 1 should not cover the runs of attempt 2")
 		}
 	})
-	h := newCITrimHead(t, ciTrimShortPad)
+	h := newCITrimHead(t, ciTrimHeadPad, cirecordtest.WithRecordBound(ciTrimHeadBound))
 
 	proving := contracts.CIOKEvidenceEnd.Add(-24 * time.Hour)
 	h.workflowRun(500, ciTrimCI, "push", 1, proving)
@@ -287,6 +290,21 @@ func TestAHeadPastItsRecordsBoundReadsAsTheRecordOfEveryRun(t *testing.T) {
 			h.rerunFailed(i, dispatches-1, starts[i], starts[i].Add(9*time.Minute))
 		}
 		if i == rerunLate {
+			// The history has outgrown the bound by now, so the record trimmed the suites whose
+			// failed attempt was rerun (1003, 1017) down to their attempt 2, and dropped their
+			// runs; suite 1010, rerun only now, was trimmed at its attempt 1. A history that no
+			// longer reaches the bound trims none of them.
+			state, recorded := h.Recorded()
+			for _, suite := range []int64{1003, 1017} {
+				attempt := state.Suites[strconv.FormatInt(suite, 10)].TrimmedAttempt
+				held := slices.ContainsFunc(recorded.Runs, func(run cichecks.Run) bool { return run.SuiteID == suite })
+				if attempt != 2 || held {
+					t.Errorf("after workflow run %d, suite %d is trimmed through attempt %d and holds runs %t, want attempt 2 and no runs", i, suite, attempt, held)
+				}
+			}
+			if attempt := state.Suites["1010"].TrimmedAttempt; attempt != 1 {
+				t.Errorf("before its late rerun, suite 1010 is trimmed through attempt %d, want 1", attempt)
+			}
 			h.rerunFailed(lateRerun, dispatches-1, starts[lateRerun], starts[i].Add(9*time.Minute))
 		}
 		held, all = h.Compare(fmt.Sprintf("after workflow run %d", i))

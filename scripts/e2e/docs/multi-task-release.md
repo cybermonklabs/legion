@@ -3,7 +3,7 @@
 - `multi-task-release.sh`
 
   a real Go daemon built from the release under test drives two trees of a scratch Dispatch to done on tmux, with real Oh My Pi agents on a model route and the real smoke repository, and the run judges each step through the daemon's state route, `legion claims list`, the scratch Dispatch's JSON API and GitHub's API:
-  an issue of four tasks whose plan merges twice, joins its tester and reviewer and ends with its owner's acceptance, and a parent with two children, which shows the parent-status rule, the managing architect's start of a child in Dispatch and a tree that closes at once.
+  an issue of nine tasks whose plan merges twice, joins its tester and reviewer and ends with its owner's acceptance, and a parent with two children, which shows the parent-status rule, the managing architect's start of a child in Dispatch and a tree that closes at once.
   Devbox, from the operator's own session, or Legion issue pod
 
 ```sh
@@ -78,18 +78,26 @@ The person files the four issues through Dispatch's API, then moves the two root
 Each spec gives the plan as `plan_task` blocks in a fenced block, and the deployment's instructions (`instructions.md`, which every pane reads) tell a root's architect to register its issue's blocks as they stand, and a parent's architect to give each child its plan while the child stands in `backlog`, since a child's work starts the moment it leaves `backlog`, on the default steps where it holds no plan, so a child's own architect comes too late to plan it; they also say to post a refused plan's reasons on the issue in a comment that begins `Plan refused:` and change nothing, to change only files under the issue's directory, and to leave alone the status of a child the parent's spec leaves to the person.
 Nothing else of any agent's work is scripted: each role does what its release's role text says.
 
-- M, the issue of four tasks:
+Each `plan_task` is in task form: one `role`, its prerequisites in `needs`, the tasks a test or review judges in `attests`, and `merges` where a task merges by itself or not at all.
+Each `needs` and `attests` names each task as Dispatch's block reference to it in `plan.md`, `dispatch://<key>/artifact/plan-md#b-<task>`, the one form Dispatch stores; the spec writes `<this issue's key>` in the key's place, and the instructions have the architect put the issue's key there.
 
-  - `early`: `implementer acceptance:owner`, with `merges`, so it merges by itself before the task that needs it starts.
+- M, the issue of nine tasks:
 
-  - `left` and `right`: `implementer` each, needing nothing, so both run at once.
+  - `early`: `implementer`, with `merges="true"`, so it merges by itself; `early-test`, a `tester` that needs and attests it; and `early-accept`, an `acceptance` task with `agent="owner"` that needs `early-test`.
+    A merge needs a test or review that attests each task it holds, and an owner's acceptance is neither, so `early` cannot merge without `early-test`.
 
-  - `checks`: needs the three, and runs `tester+reviewer acceptance:owner`: the tester and the reviewer at one time, then the owner's acceptance; it merges the rest.
-    Its `needs` names each task as Dispatch's block reference to it in `plan.md`, `dispatch://<key>/artifact/plan-md#b-<task>`, the one form Dispatch stores; the spec writes `<this issue's key>` in the key's place, and the instructions have the architect put M's key there.
+  - `left` and `right`: `implementer` each, with `merges="false"`, each needing `early`.
+    A task that is not a check or a joiner waits for the merge of a separately merging task it needs, so both start once `early` has merged, and then run at once.
 
-- P, the parent, whose own plan is one task, `own` (`implementer tester acceptance:owner`), and its two children, C1 and C2, each a one-task issue (`implementer tester acceptance:owner`) the person files under P in `backlog`.
-  Each of those tasks has a tester step because a release that refuses a plan in which no step checks an implementation task refuses it without one, and a tester, not a reviewer: on the proxy route both roles act as the implement App, and GitHub refuses that App's approval of its own pull request; M's `early`, `left` and `right` are checked by `checks`, which needs them.
+  - `checks`: a `joiner` that needs `left` and `right`, with `merges="true"`: it joins their work on one branch and merges it.
+    `checks-test` (`tester`) and `checks-review` (`reviewer`) each need `checks` and attest `left`, `right` and `checks`, so they judge the joined head at one time; `checks-accept`, an `acceptance` task with `agent="owner"`, needs both.
+    On the proxy route both roles act as the implement App, and GitHub refuses that App's approval of its own pull request, so there the daemon's `legion.yaml` sets `review_on_github: comment` for the project: `checks-review` posts a `COMMENT` review and gives its pass or fail to Dispatch.
+
+- P, the parent, whose own plan is `own` (`implementer`), `own-test` (`tester`, needs and attests `own`) and `own-accept` (`acceptance`, `agent="owner"`, needs `own-test`), and its two children, C1 and C2, each an issue of the same three tasks under the names `child`, `child-test` and `child-accept`, which the person files under P in `backlog`.
+  Each of those issues has a tester because a merge needs a test or review that attests each task it holds.
   P's spec tells its architect to give both children their plans, to start C1 when it begins, and to leave C2's status to the person, who moves it to `todo` once the checks of P's own task and of M have been judged, whatever they came to, so that where P's own task merged, P has no open task of its own while a child is open.
+
+The daemon keeps no plan record of a task-form plan, so every check reads M's and P's plans from Dispatch: its steps read (`dispatch_steps`, `GET /api/v2/issues/{key}/step-tasks`) gives each task with its `document` and `needs`, its workflow read (`GET /api/v2/issues/{key}/workflow`) names the tasks of the plan in force (a historical task can hold a document too), and a merge run's task is `generated/merger/<generation>/<block_id>`, which the checks map to the plan task it merges through the plan document's blocks (`GET /api/v1/artifacts/{id}/versions/{v}?blocks=true&task-identities=true`).
 
 ## The checks
 
@@ -108,16 +116,16 @@ A failure in `prerequisites`, `rig`, `issues` or `start-second-child` ends the r
 | check | needs | what it holds | where it reads |
 | :--- | :--- | :--- | :--- |
 | `p-child-started-by-architect` | | P's architect starts C1 by writing `todo` in Dispatch itself: the status change that moved C1 out of `backlog` names a session of P's architect, never the daemon's `legion-daemon:<project>`, which is how `release_children` writes it; C2 stays in `backlog` | C1's event log; P's architect's sessions, from the claim events of P's log (a relaunch claims again) and the claims list |
-| `m-plan-taken` | | the daemon holds M's four tasks in force, and Dispatch's steps of M, once the daemon's outbox has written them, give `checks` the needs `early`, `left`, `right` and the steps `tester`, `reviewer` and `acceptance:owner`; a refused plan fails it, quoting the architect's `Plan refused:` comment and the answer `register_plan` gave where it was called | the daemon's record of M; Dispatch's steps of M; M's event log (the architect's `comment.created`); the `PLAN_REFUSED` text of a tool result in the architect's transcript, the one record of `register_plan`'s 409 |
+| `m-plan-taken` | | Dispatch's steps of M hold M's nine tasks as the plan in force, with exactly the needs the spec gives each (`early` none, `early-test` `early`, `early-accept` `early-test`, `left` and `right` `early`, `checks` `left` and `right`, `checks-test` and `checks-review` `checks`, `checks-accept` `checks-test` and `checks-review`); a refused plan fails it, quoting the architect's `Plan refused:` comment and the answer `register_plan` gave where it was called | Dispatch's steps of M (the tasks the workflow read's plan names); Dispatch's workflow read of M; M's event log (the architect's `comment.created`); the `PLAN_REFUSED` text of a tool result in the architect's transcript, the one record of `register_plan`'s 409 |
 | `p-own-task-ends` | | P's own task merges while C2 stands in `backlog`; the start of that merge run opens the window `p-quiet-while-child-open` judges | Dispatch's steps of P (its merge run); C2's status |
-| `m-tasks-at-once` | `m-plan-taken` | `left`'s and `right`'s implementer steps ran at one time: the later start before the earlier end | Dispatch's steps of M |
-| `m-early-merges-first` | `m-plan-taken` | `early`'s pull request merged into `main` before `checks`' first step started | Dispatch's steps of M (early's merge run, checks' first start); the daemon's record of M (early's pull request number); GitHub's pull request |
-| `m-joined-test-and-review` | `m-plan-taken` | `checks`' tester and reviewer ran at one time on one head, and that head holds `early`'s merge commit and the final commits of `left` and `right` | Dispatch's steps of M; the daemon's record of M (early's pull request number); GitHub's pull request and its compare of each commit to the head |
-| `m-owner-accepts` | `m-joined-test-and-review` | once `checks`' acceptance has passed, the acceptance steps of `early` and `checks` passed in a session of M's architect | Dispatch's steps of M; M's architect's sessions |
-| `m-two-merges` | `m-plan-taken` | two pull requests of M merged into `main`, one of `early` and one of `checks` | Dispatch's steps of M (merge runs); the daemon's record of M (each task's pull request number); GitHub's pull requests |
+| `m-tasks-at-once` | `m-plan-taken` | `left`'s and `right`'s implementers worked at one time: the later start before the earlier end, where a start is the later of the step's `started_at`, which for a plan in task form is the time Dispatch granted the task, and the start of its worker's Oh My Pi session, which the header of the session file gives (`worker_began`); a step whose session has no file is `UNKNOWN` | Dispatch's steps of M; the panes' session files |
+| `m-early-merges-first` | `m-plan-taken` | `early`'s pull request in the run's repository merged into `main` before the first step of `left` or `right` started: that start is at least one second, the precision of GitHub's `merged_at`, after the merge, or after the end of `early`'s passed merger run of the same pull request in the same repository, which Dispatch takes only once it has recorded the merge; the merger's report may come after the start, so the check reads GitHub first and the merger run only inside the merge's second, where without such a run it fails as UNKNOWN | Dispatch's steps of M (early's pull request in the run's repository; the first start of left and right; early's merge run and its end, mapped through M's plan blocks); GitHub's pull request |
+| `m-joined-test-and-review` | `m-plan-taken` | `checks-test`'s tester and `checks-review`'s reviewer worked at one time, each start read as in `m-tasks-at-once`, on one head, and that head holds `early`'s merge commit and the final commits of `left`, `right` and the joiner `checks` | Dispatch's steps of M (with early's pull request number); the panes' session files; GitHub's pull request and its compare of each commit to the head |
+| `m-owner-accepts` | `m-joined-test-and-review` | once `checks-accept` has passed, the acceptance steps of `early-accept` and `checks-accept` passed in a session of M's architect | Dispatch's steps of M; M's architect's sessions |
+| `m-two-merges` | `m-plan-taken` | two pull requests of M merged into `main`, one of `early` and one of `checks` | Dispatch's steps of M (merge runs, mapped through M's plan blocks, and each task's pull request number); GitHub's pull requests |
 | `m-done` | `m-two-merges` | M stands `done`, and its last status change is the daemon's | M's issue and event log |
 | `c1-done` | | C1 stands `done`, with a merge run that passed | C1's issue and steps |
-| `p-quiet-while-child-open` | `p-own-task-ends` | since P's merge run started, while C2 stands open and P has no open task, the daemon wrote no status of P, and its record of P waits on C2 | P's event log, by time; the daemon's record of P (`closeWait.openChildren`) |
+| `p-quiet-while-child-open` | `p-own-task-ends` | since P's merge run started, while C2 stands open and P has no open task, the daemon wrote no status of P, and Dispatch holds P open on C2 | P's event log, by time; Dispatch's close read of P (`GET /api/v2/issues/{key}/close`), whose `CLOSE_CHILD_OPEN` blocker names C2 |
 | `c2-done` | | C2, which the person started, stands `done` | C2's issue |
 | `p-done-once` | `c1-done`, `c2-done` | the daemon wrote P `done` once, after both children closed, and since P's merge run started wrote no status of P but that `done` and any `testing`, which must follow the last child's close | the event logs of P, C1 and C2; Dispatch's steps of P (its merge run's start) |
 | `p-tree-closes-at-once` | `p-done-once` | P's tree closed at once: the daemon's record of P has no `lingerUntil` and its tree runs no more, P is out of `admission.trees`, and C1 and C2 still stand in P's tree | the daemon's state |
@@ -125,7 +133,7 @@ A failure in `prerequisites`, `rig`, `issues` or `start-second-child` ends the r
 
 The gates each check waits on, where a release lacks them:
 
-- `m-plan-taken`: a release that refuses joined steps (`joinOff`) or a second merging task (`manyMerges`) refuses M's plan, and every check of M after it is `UNKNOWN`.
+- `m-plan-taken`: a release that reads only positional plans refuses M's task-form plan, and so does a release that refuses a second separately merging task; every check of M after it is then `UNKNOWN`.
 
 - `p-child-started-by-architect`: a release whose architect starts a child through `release_children` fails it, naming the daemon's write.
 

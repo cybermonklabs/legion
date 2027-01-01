@@ -107,16 +107,106 @@ interface DeploymentApproval extends DeploymentDecision {
   comment: string | null;
 }
 
+export interface DeploymentAttemptCoverage {
+  source: "native" | "event" | "snapshot";
+  status: "active" | "succeeded" | "unsuccessful";
+  conclusionPresent: boolean;
+  gateOwner: "owner" | "other";
+  approval: "matching" | "unrelated" | "missing";
+  deliverySeen: boolean;
+  window: "inside" | "outside";
+}
+
+export function deploymentRunCoverage(
+  attempts: readonly DeploymentAttemptCoverage[]
+): "ok" | "unknown" {
+  if (attempts.length === 0) return "unknown";
+  for (const attempt of attempts) {
+    if (attempt.source !== "native") return "unknown";
+    if (attempt.window === "outside") {
+      if (attempt.conclusionPresent === (attempt.status === "active")) return "unknown";
+      continue;
+    }
+    if (
+      attempt.status !== "succeeded" ||
+      !attempt.conclusionPresent ||
+      attempt.gateOwner !== "owner" ||
+      attempt.approval !== "matching" ||
+      !attempt.deliverySeen
+    )
+      return "unknown";
+  }
+  return "ok";
+}
+
+interface DeploymentCompletion {
+  type: "deployment_completion";
+  item: string;
+  revision: string;
+  event_id: string;
+  conclusion: string | null;
+}
+
+interface OtherDeploymentRequest {
+  type: "deployment_other_request";
+  item: string;
+  revision: string;
+  partition: string;
+  event_id: string;
+  source_at: string;
+}
+
 interface DeploymentRun {
   repo: string;
   item: string;
   revision: string;
   attempt: number;
   event_id: string | null;
-  cancelled: boolean;
+  source: DeploymentAttemptCoverage["source"];
+  window: "before" | "inside" | "after";
+  outcome: DeploymentAttemptCoverage["status"] | "unknown";
+  conclusion: string | null;
+  completedDelivery?: DeploymentCompletion;
+  conflictingCompletions?: true;
 }
 
-function workflowRun(repo: string, run: Row, eventId: string | null = null): DeploymentRun {
+const activeRunStatuses: Readonly<Record<string, true>> = {
+  in_progress: true,
+  pending: true,
+  queued: true,
+  requested: true,
+  waiting: true,
+};
+const completedRunConclusions: Readonly<Record<string, true>> = {
+  action_required: true,
+  cancelled: true,
+  failure: true,
+  neutral: true,
+  skipped: true,
+  stale: true,
+  startup_failure: true,
+  success: true,
+  timed_out: true,
+};
+
+function workflowRunOutcome(run: Row): DeploymentRun["outcome"] {
+  const status = text(run.status);
+  if (status === "completed") {
+    const conclusion = text(run.conclusion);
+    if (
+      conclusion === null ||
+      !Object.hasOwn(completedRunConclusions, conclusion) ||
+      !text(run.updated_at)
+    )
+      return "unknown";
+    return conclusion === "success" ? "succeeded" : "unsuccessful";
+  }
+  if (status !== null && Object.hasOwn(activeRunStatuses, status) && run.conclusion == null)
+    return "active";
+  return "unknown";
+}
+
+function workflowRun(repo: string, run: Row): DeploymentRun {
   const runId = id(run.id, "GitHub run ID");
   const attempt = id(run.run_attempt, "GitHub run attempt");
   return {
@@ -124,9 +214,70 @@ function workflowRun(repo: string, run: Row, eventId: string | null = null): Dep
     item: `${repo}/actions/runs/${runId}`,
     revision: `${runId}:${attempt}`,
     attempt,
-    event_id: eventId,
-    cancelled: run.conclusion === "cancelled",
+    event_id: null,
+    source: "native",
+    window: "inside",
+    outcome: workflowRunOutcome(run),
+    conclusion: text(run.conclusion),
   };
+}
+
+function observedRun(
+  row: { item: string; revision: string | null; event_id: string | null },
+  source: "event" | "snapshot"
+): DeploymentRun {
+  const [repo, runId] = row.item.split("/actions/runs/");
+  const revision = required(row.revision, "GitHub deployment attempt revision");
+  const [revisionId, value] = revision.split(":");
+  const attempt = Number(value);
+  if (!repo || runId !== revisionId || !Number.isSafeInteger(attempt) || attempt < 1)
+    throw new SourceError("GitHub deployment observation has an invalid attempt identity");
+  return {
+    repo,
+    item: row.item,
+    revision,
+    attempt,
+    event_id: row.event_id,
+    source,
+    window: "inside",
+    outcome: "unknown",
+    conclusion: null,
+  };
+}
+
+function nativeRun(
+  repo: string,
+  row: Row,
+  start: string,
+  end: string,
+  observed?: DeploymentRun
+): DeploymentRun {
+  const run = workflowRun(repo, row);
+  const startedAt = row.run_started_at ?? row.created_at;
+  const began =
+    startedAt == null ? null : time(startedAt, "GitHub workflow run attempt start time");
+  if (run.outcome === "succeeded" || run.outcome === "unsuccessful") {
+    const completed = time(row.updated_at, "GitHub workflow run attempt completion time");
+    if (began !== null && compareTime(completed, began) < 0)
+      throw new SourceError("GitHub workflow run attempt completion preceded its start");
+    if (compareTime(completed, start) < 0) run.window = "before";
+  }
+  if (began !== null && compareTime(began, end) > 0) run.window = "after";
+  run.event_id = observed?.event_id ?? null;
+  const delivery = observed?.completedDelivery;
+  if (delivery !== undefined) {
+    run.completedDelivery = delivery;
+    if (
+      observed?.conflictingCompletions ||
+      run.outcome === "active" ||
+      run.window !== "inside" ||
+      (delivery.conclusion !== null && delivery.conclusion !== run.conclusion)
+    )
+      throw new SourceError(
+        "GitHub workflow run attempt metadata contradicts a completion delivery"
+      );
+  }
+  return run;
 }
 
 function isDeploymentDecision(event: HistoryEvent): boolean {
@@ -151,42 +302,101 @@ export type DeploymentHistoryEvidence = {
   decisions: DeploymentDecision[];
 };
 
-function reconcilesDecisions(
-  completion: DeploymentRun,
-  decisions: DeploymentDecision[],
-  recorded: readonly HistoryEvent[]
-): boolean {
-  if (decisions.length === 0) return true;
-  const available = new Map<string, { current: number; earlier: number }>();
-  for (const event of recorded) {
-    if (event.unmatched || event.actor === null || event.partition === undefined) continue;
-    const attempt = Number(event.revision?.split(":")[1]);
-    if (!Number.isSafeInteger(attempt) || attempt > completion.attempt) continue;
-    const state = event.source_type.slice("deployment_review.".length);
-    const key = JSON.stringify([state, event.actor.id.toLowerCase(), event.partition]);
-    const counts = available.get(key) ?? { current: 0, earlier: 0 };
-    if (event.revision === completion.revision) counts.current += 1;
-    else counts.earlier += 1;
-    available.set(key, counts);
-  }
-  let current = false;
-  const matched = decisions.every(
-    ({ state, actor, environments }) =>
-      environments.length > 0 &&
-      environments.every((environment) => {
-        const counts = available.get(JSON.stringify([state, actor.id.toLowerCase(), environment]));
-        if (!counts) return false;
-        if (counts.earlier > 0) {
-          counts.earlier -= 1;
-          return true;
-        }
-        if (counts.current === 0) return false;
-        counts.current -= 1;
-        current = true;
-        return true;
-      })
+function approvalCommentDigest(value: unknown): string | undefined {
+  return typeof value === "string" && value.length > 0
+    ? new Bun.CryptoHasher("sha256").update(value).digest("hex")
+    : undefined;
+}
+
+function otherDeploymentRequest(
+  requests: readonly OtherDeploymentRequest[],
+  waits: readonly (EvidenceItem | HistoryEvent)[],
+  revision: string | null,
+  partition: string
+): OtherDeploymentRequest | undefined {
+  const matches = requests.filter(
+    (row) => row.revision === revision && row.partition === partition
   );
-  return matched && current;
+  if (
+    matches.length !== 1 ||
+    waits.some((row) => row.revision === revision && row.partition === partition)
+  )
+    return;
+  return matches[0];
+}
+
+function matchesDeploymentDecisions(
+  approvals: readonly DeploymentApproval[],
+  recorded: readonly HistoryEvent[],
+  provenUnrelated: ReadonlySet<string>
+): boolean {
+  if (approvals.some(({ environments }) => environments.length === 0)) return false;
+  const native = approvals.flatMap(({ state, actor, comment, environments }) =>
+    environments.map((partition) => ({
+      state,
+      actor: actor.id.toLowerCase(),
+      partition,
+      comment: approvalCommentDigest(comment),
+    }))
+  );
+  for (const event of recorded) {
+    if (event.actor === null || event.partition === undefined) return false;
+    const comment = event.approval_comment_digest;
+    const actor = event.actor.id.toLowerCase();
+    const state = event.source_type.slice("deployment_review.".length);
+    const positions = native.flatMap((approval, i) =>
+      approval.state === state &&
+      approval.actor === actor &&
+      approval.partition === event.partition &&
+      (comment === undefined || comment === approval.comment)
+        ? [i]
+        : []
+    );
+    if (positions.length !== 1 || positions[0] === undefined) return false;
+    native.splice(positions[0], 1);
+  }
+  return native.every(({ partition }) => provenUnrelated.has(partition));
+}
+
+function ownerDeploymentGates(run: DeploymentRun, waits: readonly (EvidenceItem | HistoryEvent)[]) {
+  const observed = new Set<string>();
+  const pending = new Set<string>();
+  for (const row of waits) {
+    if (row.revision !== run.revision || row.partition === undefined) continue;
+    if (!("action" in row) || row.action === "arrival") {
+      observed.add(row.partition);
+      pending.add(row.partition);
+    } else if (isDeploymentDecision(row) && row.actor !== null) {
+      pending.delete(row.partition);
+    }
+  }
+  return { observed, pending };
+}
+
+function deploymentStatusReason(
+  run: DeploymentRun,
+  outcome: DeploymentRun["outcome"],
+  pending: boolean,
+  approvalsKnown: boolean,
+  hasOwnerGate: boolean,
+  decisions: readonly DeploymentDecision[],
+  readError?: string
+): string {
+  if (readError !== undefined)
+    return `Could not reconcile GitHub approval history for ${run.item}. ${readError}`;
+  if (outcome === "unknown")
+    return `GitHub run ${run.item} has no verified status for attempt ${run.attempt}`;
+  if (run.conclusion === "cancelled" && pending)
+    return `GitHub run ${run.item} was cancelled while an owner gate waited for a decision`;
+  if (outcome === "unsuccessful")
+    return `GitHub run ${run.item} reached ${run.conclusion} and approval history cannot rule out unobserved owner gates`;
+  if (!approvalsKnown)
+    return `GitHub approval history for ${run.item} does not establish gate timing, reviewer eligibility, or decision attempt`;
+  if (decisions.length === 0 && !hasOwnerGate)
+    return `GitHub run ${run.item} has empty approval history and no observed owner gate for attempt ${run.attempt}`;
+  if (outcome === "active")
+    return `GitHub run ${run.item} has no terminal conclusion for attempt ${run.attempt}`;
+  return `GitHub approval history for ${run.item} does not account for an owner gate for attempt ${run.attempt}`;
 }
 
 interface StreamState {
@@ -264,7 +474,8 @@ export class GitHubRecorder {
     start: string,
     end: string | null,
     history: readonly HistoryEvent[],
-    deploymentSnapshots: readonly EvidenceItem[]
+    deploymentSnapshots: readonly EvidenceItem[],
+    priorDeploymentEvidence: readonly Row[]
   ) {
     this.approvalReads.clear();
     this.environmentReads.clear();
@@ -308,7 +519,8 @@ export class GitHubRecorder {
     const owned = new Map(active);
     const known = new Set(seen);
     const events: HistoryEvent[] = [];
-    const runs = new Map<string, DeploymentRun>();
+    const deploymentCompletions: DeploymentCompletion[] = [];
+    const deploymentOtherRequests: OtherDeploymentRequest[] = [];
     let count = 0;
     const lines = (await file.slice(state.offset).text()).split("\n");
     lines.pop();
@@ -354,8 +566,14 @@ export class GitHubRecorder {
           (end !== null && compareTime(completedAt, end) > 0)
         )
           continue;
-        const completion = workflowRun(repo, run, delivery.id);
-        runs.set(`${completion.item}\n${completion.revision}`, completion);
+        const completion = workflowRun(repo, run);
+        deploymentCompletions.push({
+          type: "deployment_completion",
+          item: completion.item,
+          revision: completion.revision,
+          event_id: delivery.id,
+          conclusion: completion.conclusion,
+        });
       }
       count += 1;
       const observed = await this.lifecycle(delivery, repo, owned, known, start);
@@ -365,8 +583,19 @@ export class GitHubRecorder {
           (end !== null && compareTime(event.source_at, end) > 0)
         )
           continue;
-        events.push(event);
         known.add(`${event.event_id}\n${itemKey(event)}`);
+        if (event.source_type === "deployment_review.requested" && event.unmatched) {
+          deploymentOtherRequests.push({
+            type: "deployment_other_request",
+            item: event.item,
+            revision: required(event.revision, "GitHub deployment request revision"),
+            partition: required(event.partition, "GitHub deployment request environment"),
+            event_id: required(event.event_id, "GitHub deployment request delivery ID"),
+            source_at: event.source_at,
+          });
+          continue;
+        }
+        events.push(event);
         if (event.kind === "code_owner_reviews") known.add(`${event.event_id}\n${event.item}`);
         if (event.source_ref) known.add(event.source_ref);
         if (event.unmatched) continue;
@@ -376,73 +605,190 @@ export class GitHubRecorder {
     }
     const deploymentHistory: DeploymentHistoryEvidence[] = [];
     const discoveryErrors = new Map<string, string>();
+    if (end === null)
+      return {
+        events,
+        count,
+        state,
+        deploymentCompletions,
+        deploymentOtherRequests,
+        deploymentHistory,
+        discoveryErrors,
+      };
+
     const deploymentEvents = [...history, ...events].filter(
       (event) => event.kind === "deployments"
     );
     const waits = [...deploymentSnapshots, ...deploymentEvents.filter((event) => !event.unmatched)];
-    if (end !== null) {
-      const startSecond = `${start.slice(0, 19)}Z`;
-      for (const repo of this.config.deploy_repositories) {
-        try {
-          const list = await this.pages(
-            `/repos/${repo}/actions/runs`,
-            "GitHub workflow runs",
-            "workflow_runs"
-          );
-          for (const run of list) {
-            if (
-              run.created_at != null &&
-              compareTime(time(run.created_at, "GitHub workflow run creation time"), end) > 0
-            )
-              continue;
-            if (
-              run.status === "completed" &&
-              run.updated_at != null &&
-              compareTime(time(run.updated_at, "GitHub workflow run update time"), startSecond) < 0
-            )
-              continue;
-            const candidate = workflowRun(repo, run);
-            const key = `${candidate.item}\n${candidate.revision}`;
-            if (!runs.has(key)) runs.set(key, candidate);
-          }
-        } catch (error) {
-          if (!(error instanceof SourceError)) throw error;
-          discoveryErrors.set(repo, error.message);
-        }
+    const runs = new Map<string, DeploymentRun>();
+    for (const row of [...deploymentSnapshots, ...deploymentEvents]) {
+      const source = "action" in row ? "event" : "snapshot";
+      runs.set(`${row.item}\n${row.revision}`, observedRun(row, source));
+    }
+    const otherRequests = new Map<string, OtherDeploymentRequest>();
+    for (const row of [
+      ...priorDeploymentEvidence,
+      ...deploymentCompletions,
+      ...deploymentOtherRequests,
+    ]) {
+      const key = `${row.item}\n${row.revision}`;
+      const evidence = {
+        item: required(row.item, "GitHub deployment evidence item"),
+        revision: required(row.revision, "GitHub deployment evidence revision"),
+        event_id: text(row.event_id),
+      };
+      if (row.type === "deployment_other_request") {
+        const request: OtherDeploymentRequest = {
+          type: row.type,
+          ...evidence,
+          partition: required(row.partition, "GitHub deployment request environment"),
+          event_id: required(row.event_id, "GitHub deployment request delivery ID"),
+          source_at: time(row.source_at, "GitHub deployment request time"),
+        };
+        otherRequests.set(request.event_id, request);
       }
-      for (const row of [...deploymentSnapshots, ...deploymentEvents]) {
-        const key = `${row.item}\n${row.revision}`;
-        if (row.revision === null || runs.has(key)) continue;
-        const repo = row.item.split("/actions/runs/")[0];
-        const attempt = Number(row.revision.split(":")[1]);
+      if (row.type === "deployment_completion") {
+        const completion: DeploymentCompletion = {
+          type: "deployment_completion",
+          ...evidence,
+          event_id: required(row.event_id, "GitHub workflow completion delivery ID"),
+          conclusion: text(row.conclusion),
+        };
+        const run = observedRun(evidence, "event");
+        const previous = runs.get(key);
+        const conclusion = previous?.completedDelivery?.conclusion ?? null;
+        run.completedDelivery = conclusion === null ? completion : previous?.completedDelivery;
         if (
-          !repo ||
-          !this.config.deploy_repositories.includes(repo) ||
-          !Number.isSafeInteger(attempt)
+          previous?.conflictingCompletions ||
+          (conclusion !== null &&
+            completion.conclusion !== null &&
+            conclusion !== completion.conclusion)
         )
-          continue;
-        runs.set(key, {
-          repo,
-          item: row.item,
-          revision: row.revision,
-          attempt,
-          event_id: row.event_id,
-          cancelled: false,
-        });
+          run.conflictingCompletions = true;
+        runs.set(key, run);
+      } else if (!runs.has(key)) {
+        runs.set(key, observedRun(evidence, "event"));
       }
     }
-    for (const run of runs.values()) {
+
+    const startSecond = `${start.slice(0, 19)}Z`;
+    for (const repo of this.config.deploy_repositories) {
+      try {
+        const list = await this.pages(
+          `/repos/${repo}/actions/runs`,
+          "GitHub workflow runs",
+          "workflow_runs"
+        );
+        for (const row of list) {
+          if (
+            row.created_at != null &&
+            compareTime(time(row.created_at, "GitHub workflow run creation time"), end) > 0
+          )
+            continue;
+          const candidate = workflowRun(repo, row);
+          const key = `${candidate.item}\n${candidate.revision}`;
+          const observed = runs.get(key);
+          try {
+            runs.set(key, nativeRun(repo, row, startSecond, end, observed));
+          } catch (error) {
+            if (!(error instanceof SourceError)) throw error;
+            runs.set(key, { ...(observed ?? candidate), outcome: "unknown" });
+          }
+        }
+      } catch (error) {
+        if (!(error instanceof SourceError)) throw error;
+        discoveryErrors.set(repo, error.message);
+      }
+    }
+    const attempts = await this.discoverRunAttempts(runs, startSecond, end, discoveryErrors);
+    for (const group of attempts.values()) {
+      const item = group[0]?.item;
       deploymentHistory.push(
-        await this.deploymentHistory(
-          run,
-          deploymentEvents.filter(
-            (event) => event.item === run.item && isDeploymentDecision(event)
-          ),
-          waits.filter((event) => event.item === run.item)
-        )
+        ...(await this.deploymentHistory(
+          group,
+          deploymentEvents.filter((event) => event.item === item && isDeploymentDecision(event)),
+          waits.filter((event) => event.item === item),
+          [...otherRequests.values()].filter((request) => request.item === item)
+        ))
       );
     }
-    return { events, count, state, deploymentHistory, discoveryErrors };
+    return {
+      events,
+      count,
+      state,
+      deploymentCompletions,
+      deploymentOtherRequests,
+      deploymentHistory,
+      discoveryErrors,
+    };
+  }
+
+  private async discoverRunAttempts(
+    runs: Map<string, DeploymentRun>,
+    start: string,
+    end: string,
+    discoveryErrors: Map<string, string>
+  ): Promise<Map<string, DeploymentRun[]>> {
+    const latestByItem = new Map<string, DeploymentRun>();
+    for (const run of runs.values()) {
+      const latest = latestByItem.get(run.item);
+      if (latest === undefined || run.attempt > latest.attempt) latestByItem.set(run.item, run);
+    }
+
+    const groups = new Map<string, DeploymentRun[]>();
+    for (const { item, repo, revision, attempt: latestAttempt } of latestByItem.values()) {
+      const runId = revision.split(":")[0];
+      const group: DeploymentRun[] = [];
+      groups.set(item, group);
+      for (let attempt = latestAttempt; attempt > 0; attempt -= 1) {
+        const revision = `${runId}:${attempt}`;
+        const known = runs.get(`${item}\n${revision}`);
+        let run = known;
+        if (
+          known?.source !== "native" ||
+          known.outcome === "unknown" ||
+          (attempt < latestAttempt && known.outcome === "active")
+        ) {
+          const path = `/repos/${item}/attempts/${attempt}`;
+          try {
+            const { body } = await this.client.get(path);
+            run = nativeRun(repo, object(body, "GitHub workflow run attempt"), start, end, known);
+            if (run.item !== item || run.attempt !== attempt)
+              throw new SourceError(
+                "GitHub workflow run attempt identity did not match the request"
+              );
+            if (run.outcome === "unknown" || (attempt < latestAttempt && run.outcome === "active"))
+              throw new SourceError(
+                "GitHub workflow run attempt status or conclusion was unavailable"
+              );
+          } catch (error) {
+            if (!(error instanceof SourceError)) throw error;
+            run = {
+              ...(known ?? observedRun({ item, revision, event_id: null }, "event")),
+              outcome: "unknown",
+              window: "inside",
+            };
+            const reason = `Could not reconcile GitHub workflow run attempt ${path}. ${error.message}`;
+            discoveryErrors.set(
+              repo,
+              [discoveryErrors.get(repo), reason].filter(Boolean).join("\n")
+            );
+          }
+        }
+        if (!run) throw new SourceError("GitHub workflow attempt was not enumerated");
+        group.push(run);
+        if (run.window === "before") {
+          // Attempts are sequential. A native completion before the window bounds every older attempt.
+          // Retain any older observation so a stale snapshot or conflicting delivery is still checked.
+          for (let earlier = attempt - 1; earlier > 0; earlier -= 1) {
+            const observed = runs.get(`${item}\n${runId}:${earlier}`);
+            if (observed !== undefined) group.push(observed);
+          }
+          break;
+        }
+      }
+    }
+    return groups;
   }
 
   private journalRow(line: string): Row {
@@ -527,86 +873,127 @@ export class GitHubRecorder {
   }
 
   private async deploymentHistory(
-    run: DeploymentRun,
+    runs: readonly DeploymentRun[],
     recorded: readonly HistoryEvent[],
-    waits: readonly (EvidenceItem | HistoryEvent)[]
-  ): Promise<DeploymentHistoryEvidence> {
-    const { repo, item, revision, event_id } = run;
-    const evidence = {
-      type: "deployment_history" as const,
-      source: "github" as const,
-      kind: "deployments" as const,
-      scope: repo,
-      item,
-      revision,
-      event_id,
-      source_ref: `/repos/${item}/approvals`,
-      observed_at: recordTime(),
-    };
-    let decisions: DeploymentDecision[] = [];
-    try {
-      decisions = (await this.approvals(item)).map(({ state, actor, environments }) => ({
-        state,
-        actor,
-        environments,
-      }));
-      const unmatched = recorded.filter((event) => event.unmatched && event.revision === revision);
-      const knownEnvironments = new Set(waits.map((row) => row.partition));
-      const environments = new Set([
-        ...decisions.flatMap((decision) => decision.environments),
-        ...unmatched.flatMap((event) => event.partition ?? []),
-      ]);
-      const qualifying = new Set<string>();
-      for (const environment of environments) {
-        if (
-          knownEnvironments.has(environment) ||
-          (await this.environmentTargets(repo, environment)).length > 0
-        )
-          qualifying.add(environment);
-      }
-      const relevant = decisions.flatMap((decision) => {
-        const environments = decision.environments.filter((name) => qualifying.has(name));
-        return environments.length > 0 || decision.environments.length === 0
-          ? [{ ...decision, environments }]
-          : [];
-      });
-      const pending = new Set<string | undefined>();
-      if (run.cancelled) {
-        for (const row of waits) {
-          if (row.revision !== revision) continue;
-          if (!("action" in row) || row.action === "arrival") pending.add(row.partition);
-          else if (isDeploymentDecision(row)) pending.delete(row.partition);
-        }
-      }
-      if (pending.size > 0) {
-        return {
-          ...evidence,
-          decisions,
-          status: "unknown",
-          reason: `GitHub run ${item} was cancelled while an owner gate waited for a decision`,
-        };
-      }
-      const unmatchedOwnerDecision = unmatched.some(
-        (event) => event.partition === undefined || qualifying.has(event.partition)
-      );
-      if (unmatchedOwnerDecision || !reconcilesDecisions(run, relevant, recorded)) {
-        return {
-          ...evidence,
-          decisions,
-          status: "unknown",
-          reason: `GitHub approval history for ${item} does not establish gate timing, reviewer eligibility, or decision attempt`,
-        };
-      }
-      return { ...evidence, decisions, status: "ok" };
-    } catch (error) {
-      if (!(error instanceof SourceError)) throw error;
+    waits: readonly (EvidenceItem | HistoryEvent)[],
+    otherRequests: readonly OtherDeploymentRequest[]
+  ): Promise<DeploymentHistoryEvidence[]> {
+    const first = runs[0];
+    if (first === undefined) return [];
+    const { item, repo } = first;
+    const attempts = runs.map((run) => {
+      const gates = ownerDeploymentGates(run, waits);
+      const conflictsWithWindow = run.window !== "inside" && gates.observed.size > 0;
       return {
-        ...evidence,
-        decisions,
-        status: "unknown",
-        reason: `GitHub approval history for ${item} was unreadable. ${error.message}`,
+        run,
+        gates,
+        outcome: conflictsWithWindow ? ("unknown" as const) : run.outcome,
+        window:
+          run.window === "inside" || conflictsWithWindow
+            ? ("inside" as const)
+            : ("outside" as const),
       };
+    });
+    let approvals: DeploymentApproval[] = [];
+    let readError: string | undefined;
+    let singleAttempt = false;
+    if (attempts.some(({ window }) => window === "inside")) {
+      try {
+        approvals = await this.approvals(item);
+        if (first.attempt === 1 && approvals.length > 0) {
+          // Read the latest attempt after the run-wide approvals. The run list
+          // and the attempt-specific endpoint cannot exclude a newer rerun.
+          const { body } = await this.client.get(`/repos/${item}`);
+          const latest = workflowRun(repo, object(body, "GitHub workflow run"));
+          singleAttempt =
+            latest.item === item &&
+            latest.attempt === 1 &&
+            latest.outcome === first.outcome &&
+            latest.conclusion === first.conclusion;
+        }
+      } catch (error) {
+        if (!(error instanceof SourceError)) throw error;
+        readError = error.message;
+      }
     }
+    const recordedDecisionsAccountedFor = recorded.every((event) => {
+      if (!event.unmatched) return true;
+      if (event.partition === undefined) return false;
+      const request = otherDeploymentRequest(otherRequests, waits, event.revision, event.partition);
+      return request !== undefined && compareTime(request.source_at, event.source_at) <= 0;
+    });
+    const provenUnrelated = new Set<string>();
+    if (singleAttempt) {
+      // With one attempt, a solitary native approval can be tied to a recorded non-owner request.
+      const partitions = approvals.flatMap(({ environments }) => environments);
+      for (const partition of partitions) {
+        if (
+          partitions.indexOf(partition) === partitions.lastIndexOf(partition) &&
+          !recorded.some((event) => event.partition === partition) &&
+          otherDeploymentRequest(otherRequests, waits, first.revision, partition) !== undefined
+        )
+          provenUnrelated.add(partition);
+      }
+    }
+    const decisions = approvals.map(({ state, actor, environments }) => ({
+      state,
+      actor,
+      environments,
+    }));
+    const approvalKnown =
+      singleAttempt &&
+      readError === undefined &&
+      recordedDecisionsAccountedFor &&
+      matchesDeploymentDecisions(approvals, recorded, provenUnrelated);
+    const assessed = attempts.map(({ run, gates, outcome, window }) => {
+      const input: DeploymentAttemptCoverage = {
+        source: run.source,
+        status: outcome === "unknown" ? "active" : outcome,
+        conclusionPresent: run.conclusion !== null,
+        gateOwner: gates.observed.size > 0 ? "owner" : "other",
+        deliverySeen: gates.observed.size > 0 && gates.pending.size === 0,
+        approval:
+          decisions.length > 0 && approvalKnown
+            ? "matching"
+            : decisions.length > 0
+              ? "unrelated"
+              : "missing",
+        window,
+      };
+      const reason = deploymentStatusReason(
+        run,
+        outcome,
+        gates.pending.size > 0,
+        approvalKnown,
+        gates.observed.size > 0,
+        decisions,
+        readError
+      );
+      return { run, input, reason };
+    });
+    const status = deploymentRunCoverage(assessed.map(({ input }) => input));
+    return assessed.flatMap(({ run, input, reason }) => {
+      const attemptStatus = status === "ok" ? status : deploymentRunCoverage([input]);
+      // A missing ordinal already has a discovery error and no observed receipt.
+      if (run.source === "event" && run.event_id === null) return [];
+      if (input.window === "outside" && attemptStatus === "ok") return [];
+      return [
+        {
+          type: "deployment_history",
+          source: "github",
+          kind: "deployments",
+          scope: repo,
+          item,
+          revision: run.revision,
+          event_id: run.event_id,
+          source_ref: `/repos/${item}/approvals`,
+          observed_at: recordTime(),
+          status: attemptStatus,
+          ...(attemptStatus === "unknown" ? { reason } : {}),
+          decisions,
+        },
+      ];
+    });
   }
 
   private async lifecycle(
@@ -784,12 +1171,13 @@ export class GitHubRecorder {
       const item = { ...identity, partition: environment };
       if (seen.has(`${delivery.id}\n${itemKey(item)}`)) return [];
       const targets = deploymentTargets(this.config, repo, payload.reviewers);
-      if (targets.length === 0) return [];
+      if (Array.isArray(payload.reviewers) && payload.reviewers.length === 0) return [];
       return [
         {
           ...item,
           ...base,
-          target: targets.join(","),
+          target: targets.length > 0 ? targets.join(",") : null,
+          ...(targets.length === 0 ? { unmatched: true as const } : {}),
           action: "arrival",
           source_at: time(payload.since, "GitHub deployment review request time"),
         },
@@ -815,6 +1203,7 @@ export class GitHubRecorder {
       action: "close" as const,
       source_at: delivery.at,
       time_basis: "github_delivery" as const,
+      approval_comment_digest: approvalCommentDigest(payload.comment),
     };
     return (names.length === 0 ? [undefined] : [...new Set(names)]).flatMap<HistoryEvent>(
       (name) => {

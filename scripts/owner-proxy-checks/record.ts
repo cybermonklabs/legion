@@ -10,7 +10,12 @@ import { resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import { DispatchRecorder } from "./record-dispatch.ts";
-import { GitHubRecorder, itemKey, reviewPartitions } from "./record-github.ts";
+import {
+  type DeploymentHistoryEvidence,
+  GitHubRecorder,
+  itemKey,
+  reviewPartitions,
+} from "./record-github.ts";
 import {
   type Cursor,
   compareTime,
@@ -195,6 +200,8 @@ class Recorder {
   private githubActive = new Map<string, EvidenceItem>();
   private githubSeen = new Set<string>();
   private deploymentDiscoveryErrors = new Map<string, string>();
+  private deploymentHistory: DeploymentHistoryEvidence[] = [];
+  private readableSources: Record<Source, boolean> = { dispatch: false, github: false };
 
   constructor(
     private journal: Journal,
@@ -397,6 +404,15 @@ class Recorder {
           (row.phase === "start" || row.phase === "end")
       )
       .flatMap(snapshotItems);
+    const priorDeploymentEvidence =
+      this.end === null
+        ? []
+        : this.journal.rows.filter(
+            (row) =>
+              row.type === "deployment_completion" ||
+              row.type === "deployment_history" ||
+              row.type === "deployment_other_request"
+          );
     const scope = [...new Set(this.githubPopulations().map(({ scope }) => scope))].join(",");
     const github = authorized.github
       ? await capture(this.journal, "github", scope, githubHistory, async () =>
@@ -407,7 +423,8 @@ class Recorder {
             start,
             this.end,
             this.events,
-            deploymentSnapshots
+            deploymentSnapshots,
+            priorDeploymentEvidence
           )
         )
       : undefined;
@@ -424,9 +441,12 @@ class Recorder {
       this.cursor.github_stream = stream;
       this.cursor.github_through = through;
       this.deploymentDiscoveryErrors = github.discoveryErrors;
+      this.deploymentHistory = github.deploymentHistory;
       for (const event of github.events) this.include(event);
       this.journal.append(
         ...github.events,
+        ...github.deploymentCompletions,
+        ...github.deploymentOtherRequests,
         ...github.deploymentHistory,
         diagnostic(
           "github",
@@ -443,6 +463,7 @@ class Recorder {
         { type: "checkpoint", cursor: this.cursor }
       );
     }
+    this.readableSources = { dispatch: dispatch !== undefined, github: github != null };
     return dispatch !== undefined && github !== undefined;
   }
 
@@ -477,14 +498,14 @@ class Recorder {
     }
     const populations = [
       ...dispatchKinds.map((kind) => ({
-        source: "dispatch",
+        source: "dispatch" as const,
         kind,
         scope: this.dispatchOwner,
         transport: dispatchLog,
         horizon: this.cursor.dispatch_at,
       })),
       ...this.githubPopulations().map(({ scope, kind }) => ({
-        source: "github",
+        source: "github" as const,
         kind,
         scope,
         transport: githubHistory,
@@ -547,6 +568,7 @@ class Recorder {
         [...waiting].filter((key) => !observedWaiting.has(key))
       );
       const reasons = [];
+      if (!this.readableSources[population.source]) reasons.push("source was unreadable at finish");
       if (events.length === 0) reasons.push("no eligible source events");
       if (controls === 0) reasons.push("no matched arrival and close in the window");
       if (population.kind === "code_owner_reviews") {
@@ -569,12 +591,8 @@ class Recorder {
           if (!exercisedTargets.has(target))
             reasons.push(`no matched deployment request and close for ${target}`);
         }
-        for (const row of this.journal.rows) {
-          if (
-            row.type === "deployment_history" &&
-            row.scope === population.scope &&
-            row.status === "unknown"
-          ) {
+        for (const row of this.deploymentHistory) {
+          if (row.scope === population.scope && row.status === "unknown") {
             const reason = required(row.reason, "missing deployment history reason");
             reasons.push(`incomplete approval history for ${row.item} (${reason})`);
           }

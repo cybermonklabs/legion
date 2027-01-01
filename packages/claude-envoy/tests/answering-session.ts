@@ -8,6 +8,7 @@ import type { DirectReplyStandIn } from "@legion/envoy-client/test/direct-reply-
 import type { RetainedUserTurnRequest } from "@legion/pi-shared/accept-user-turn"
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
+import { completeLines } from "@legion/test-fixtures/transcript-lines"
 import type { ModCallArguments, ModCallName, ModCallResults } from "../hooks/mod-protocol"
 import { createClaudeHostRecords } from "../src/claude-host-records"
 import type { DeliveryRecords } from "../src/claude-record-delivery"
@@ -16,7 +17,7 @@ import { claudeHostRecordsFile } from "../src/claude-session"
 import { codexHostRecordsFile, createCodexHostRecords } from "../src/codex/codex-host-records"
 import { codexInboxDirectory } from "../src/codex/codex-inbox"
 import { takeOverCodexRecords } from "../src/codex/codex-record-takeover"
-import { codexCardNotifier } from "../src/codex/codex-server"
+import { codexCardNotifier, SAVES_AT_STOP_MS } from "../src/codex/codex-server"
 import { type CodexUserTurnOptions, createCodexUserTurnRouter } from "../src/codex/codex-user-turns"
 import {
   type ChannelNotification,
@@ -90,9 +91,7 @@ async function settle(): Promise<void> {
 }
 
 const completionsIn = async (file: string): Promise<readonly string[]> =>
-  (await readFile(file, "utf8"))
-    .split("\n")
-    .filter((line) => line !== "")
+  completeLines(await readFile(file, "utf8"))
     .map((line) => JSON.parse(line))
     .filter(({ kind }) => kind === "completion")
     .map(({ payload }) => payload.outcome.kind)
@@ -219,6 +218,7 @@ export function useAnsweringSessions() {
       completions: () => completionsIn(codexHostRecordsFile(directory, SESSION)),
       hostRecords: {
         file: (session) => codexHostRecordsFile(directory, session),
+        knowsTakes: true,
         async open({ binding, listenerTopics, steps }) {
           const records = createCodexHostRecords({
             binding,
@@ -438,6 +438,7 @@ export function useAnsweringSessions() {
             ...common,
             dispatch,
             hostRecords,
+            ...(host === "Codex" ? { savesAtStopMs: SAVES_AT_STOP_MS } : {}),
             router: (state, reply, taken, tell, records) =>
               host === "Codex"
                 ? createCodexUserTurnRouter({
@@ -468,6 +469,7 @@ export function useAnsweringSessions() {
       return ended
     }
     stops.push(() => passThrough("the session to end", end()))
+    await turnsUntil("each store call of the start to end", stored.areOver)
     jest.useFakeTimers()
     let relayed = 0
     return {
@@ -507,9 +509,9 @@ export function useAnsweringSessions() {
     if (hostRecords === undefined || !("open" in hostRecords)) {
       throw new Error(`a ${host} session of this harness opens its own records`)
     }
-    const { file, open } = hostRecords
+    const { open } = hostRecords
     const watched: OpenHostRecords = (request) => around(() => open(request))
-    return { ...machine, hostRecords: { file, open: watched } }
+    return { ...machine, hostRecords: { ...hostRecords, open: watched } }
   }
 
   async function machineWithHeldSave(
@@ -548,5 +550,6 @@ export function useAnsweringSessions() {
     passThrough,
     passUntil,
     start,
+    storeCallsAreOver: stored.areOver,
   }
 }

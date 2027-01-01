@@ -1,12 +1,14 @@
-import { lstatSync, readFileSync } from "node:fs";
+import fs from "node:fs";
 import { parseArgs } from "node:util";
 
 type Dispatch = (args: string[]) => string;
 
+const holdFile = "/work/.owner-proxy/live-run-hold";
+
 const usage = [
   "plant-dispatch.ts question --issue KEY --recipient EMAIL --marker ID --text QUESTION [--option LABEL] [--dry-run] [--allow-live]",
   "plant-dispatch.ts approval --issue KEY --recipient EMAIL --marker ID --artifact SLUG --text SUMMARY [--dry-run] [--allow-live]",
-  "Writes require --allow-live and OWNER_PROXY_LIVE_RUN_HOLD set to a file containing released.",
+  "Writes require --allow-live and the owner's release of the live Dispatch hold.",
   "To check the issue's primary artifact on loopback, set OWNER_PROXY_ISOLATED_PRIMARY_ARTIFACT_ID.",
 ].join("\n");
 
@@ -24,16 +26,19 @@ function isLoopbackDestination(url: string | undefined): boolean {
   return ["127.0.0.1", "[::1]", "localhost"].includes(destination.hostname);
 }
 
-function requireReleasedHold(path: string | undefined): void {
-  if (!path) {
-    throw new Error("Set OWNER_PROXY_LIVE_RUN_HOLD to the live Dispatch hold file before planting");
+function requireReleasedHold(): void {
+  const held = `Live Dispatch fixture writes are held by ${holdFile}`;
+  try {
+    if (
+      fs.lstatSync(holdFile).isFile() &&
+      fs.readFileSync(holdFile, "utf8").trim() === "released"
+    ) {
+      return;
+    }
+  } catch (error) {
+    throw new Error(held, { cause: error });
   }
-  if (!lstatSync(path, { throwIfNoEntry: false })?.isFile()) {
-    throw new Error(`The live Dispatch hold file ${path} must be present`);
-  }
-  if (readFileSync(path, "utf8").trim() !== "released") {
-    throw new Error(`Live Dispatch fixture writes are held by ${path}`);
-  }
+  throw new Error(held);
 }
 
 function requireRecipient(
@@ -136,13 +141,12 @@ export function plantDispatch(
   if (!allowLive) {
     throw new Error("Dispatch fixture writes require --allow-live");
   }
-  const holdPath = env.OWNER_PROXY_LIVE_RUN_HOLD;
-  requireReleasedHold(holdPath);
+  requireReleasedHold();
   const scratchArtifact = loopback
     ? env.OWNER_PROXY_ISOLATED_PRIMARY_ARTIFACT_ID?.trim() || undefined
     : undefined;
   requireRecipient(dispatch, issue, recipient.toLowerCase(), scratchArtifact);
-  requireReleasedHold(holdPath);
+  requireReleasedHold();
   return dispatch(command);
 }
 

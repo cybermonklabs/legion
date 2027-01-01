@@ -41,14 +41,31 @@ export function canonicalEnvironmentId(value: unknown) {
   if (typeof value === "string" && value !== "0" && decimal.test(value)) return value;
 }
 
-export function deploymentEnvironmentIds(body: ArrayBuffer | undefined): string[] {
-  if (!body?.byteLength) return [];
-  let values: unknown;
-  try {
-    values = object(JSON.parse(new TextDecoder().decode(body)))?.environment_ids;
-  } catch {
-    return [];
-  }
+export function canonicalRunAttempt(value: unknown) {
+  if (typeof value === "number" && Number.isSafeInteger(value) && value > 0) return value;
+}
+
+export function canonicalDeploymentState(value: unknown) {
+  if (value === "approved" || value === "rejected") return value;
+}
+
+export function workflowRunAttempt(value: unknown, expectedId: string, waiting: boolean) {
+  const run = object(value);
+  if (
+    !run ||
+    typeof run.id !== "number" ||
+    !Number.isSafeInteger(run.id) ||
+    run.id <= 0 ||
+    String(run.id) !== expectedId ||
+    typeof run.status !== "string" ||
+    !Object.hasOwn(githubWorkflowRunStatuses, run.status) ||
+    (waiting && run.status !== "waiting")
+  )
+    return;
+  return canonicalRunAttempt(run.run_attempt);
+}
+
+function deploymentEnvironmentIds(values: unknown): string[] {
   if (!Array.isArray(values)) return [];
   const ids = new Set<string>();
   for (const value of values) {
@@ -56,6 +73,19 @@ export function deploymentEnvironmentIds(body: ArrayBuffer | undefined): string[
     ids.add(String(value));
   }
   return [...ids];
+}
+
+export function deploymentReviewEvidence(body: ArrayBuffer | undefined) {
+  if (!body?.byteLength) return { environment_ids: [] };
+  try {
+    const review = object(JSON.parse(new TextDecoder().decode(body)));
+    return {
+      environment_ids: deploymentEnvironmentIds(review?.environment_ids),
+      state: canonicalDeploymentState(review?.state),
+    };
+  } catch {
+    return { environment_ids: [] };
+  }
 }
 
 export function idempotencyKey(value: string | null) {
@@ -135,6 +165,7 @@ const dispatchCredentialIdRoutes = [
   /^(\/api\/v2\/credential-requests)\/[^/]+(\/state)$/,
   /^(\/api\/v2\/(?:credential-grants|machine-logins|me\/signins))\/[^/]+$/,
   /^(\/api\/v[12]\/me\/agent-tokens)\/[^/]+$/,
+  /^(\/api\/v2\/agent-tokens)\/[^/]+$/,
 ];
 
 const brokerCredentialPaths = new Set([
@@ -143,6 +174,7 @@ const brokerCredentialPaths = new Set([
   "/signin/callback",
   "/signin/logout",
   "/signin/status",
+  "/v1/access-losses",
   "/v1/enrollments",
   "/v1/enrollments/carried",
   "/v1/enrollments/self",
@@ -152,6 +184,7 @@ const brokerCredentialPaths = new Set([
   "/v1/launcher-credentials",
   "/v1/launcher-credentials/token",
   "/v1/machine-logins/lookup",
+  "/v1/nats/ends",
   "/v1/oauth/device_authorization",
   "/v1/oauth/exchange/actor-bindings",
   "/v1/oauth/exchange/actor-bindings/end",

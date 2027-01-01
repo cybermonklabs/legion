@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -38,15 +39,32 @@ func (m *sessionRelays) frontGap(sessionID, streamID string, position, first uin
 	return !placed || walk.EarlyDrop || !registered || position+1 < walk.KnownFrom || first > walk.Through+1
 }
 
-func (m *sessionRelays) frontTold(body listenerwire.SubscribeRequest, point session.ToldResumePoint, told *session.ToldResumePoint) bool {
+func (m *sessionRelays) gapConfirmed(sessionID string, key session.ExpiryKey) bool {
+	if m.cfg.known == nil {
+		return false
+	}
+	record, _ := m.cfg.known.Get(sessionID)
+	return record.Expiry.HasConfirmed(key)
+}
+
+func (m *sessionRelays) clampedKey(sessionID, streamID string, first uint64, made time.Time) *session.ExpiryKey {
+	front := session.ExpiryKey{StreamID: session.FrontKeyStream(streamID), Sequence: max(first, 2) - 1}
+	if !m.gapConfirmed(sessionID, front) {
+		return &front
+	}
+	return session.StartKey(streamID, made)
+}
+
+func (m *sessionRelays) frontTold(body listenerwire.SubscribeRequest, point session.ToldResumePoint, first uint64, told *session.ToldResumePoint) bool {
 	if told == nil || *told != point {
 		return false
 	}
 	if m == nil || m.cfg.known == nil || !subscribeDelivery(body).ConfirmsGap {
 		return true
 	}
+	gone := max(first, 2) - 1
 	record, held := m.cfg.known.Get(body.SessionID)
-	return !held || record.Expiry.FrontNoticed(point.StreamID, point.Seq)
+	return !held || record.Expiry.FrontNoticed(point.StreamID, max(point.Seq, gone-1))
 }
 
 func (m *sessionRelays) expiryFrameCarries(sessionID string, key session.ExpiryKey) bool {
@@ -62,10 +80,13 @@ func (m *sessionRelays) permitsExpiry(sessionID string) func(session.ExpiryAcces
 
 // expiryNotice is what a session is told: under key, where its host confirms. The front gap of a relay's start is told
 // under its own key, and the record can hold it only after its frame has gone out.
+//
+// Where waits is set there is nothing to tell now: the record keeps the front gap of a registration for a later notice.
 type expiryNotice struct {
 	key      session.ExpiryKey
 	confirms bool
 	front    bool
+	waits    bool
 }
 
 func gapWithoutNotice(owed string) (bool, bus.RelayGapReason) {
@@ -79,15 +100,15 @@ func expiryPending(expiry *session.KnownExpiry) bool {
 	return expiry != nil && (expiry.Unsettled() || len(expiry.Reports)+len(expiry.Lost)+len(expiry.Notices) > 0)
 }
 
-func (m *sessionRelays) expiryNotice(ctx context.Context, sessionID, streamID string, confirmed, gone *session.ExpiryKey) (*expiryNotice, error) {
-	return m.judgeExpiryNotice(ctx, sessionID, streamID, expiryAsk{confirmed: confirmed, gone: gone})
-}
-
-// expiryAsk is what a notice rests on beside the record. A registration asks nothing about the consumer. A relay's
-// start brings the position of its restart, and sends its front gap itself.
+// expiryAsk is what a notice rests on beside the record. A registration asks nothing about the consumer, and names it
+// by the time at which it was made, since a session that comes back has no relay yet. A relay's start brings the
+// position of its restart, and sends its front gap itself. The stream's first sequence and the consumer's start are for
+// the log line alone.
 type expiryAsk struct {
 	confirmed, gone *session.ExpiryKey
+	made            time.Time
 	start           *session.ExpiryAnswer
+	first, from     uint64
 }
 
 func (m *sessionRelays) judgeExpiryNotice(ctx context.Context, sessionID, streamID string, ask expiryAsk) (*expiryNotice, error) {
@@ -99,7 +120,7 @@ func (m *sessionRelays) judgeExpiryNotice(ctx context.Context, sessionID, stream
 	}
 	var notice *expiryNotice
 	var told *session.ExpiryReport
-	var read *session.ExpiryRead
+	var read *relayRead
 	framed, answered := ask.gone != nil && ask.start != nil, false
 	err := m.updateExpiry(ctx, sessionID, func(record *session.KnownSession, revision uint64) error {
 		notice, told = nil, nil
@@ -114,7 +135,6 @@ func (m *sessionRelays) judgeExpiryNotice(ctx context.Context, sessionID, stream
 		if ask.gone != nil && ask.start == nil && entry.ConfirmsGap {
 			expiry.Notice(*ask.gone)
 		}
-		reports := len(expiry.Reports)
 		if expiry.Unsettled() {
 			if read == nil {
 				taken, err := m.readForNotice(ctx, sessionID, streamID, ask.start)
@@ -123,17 +143,23 @@ func (m *sessionRelays) judgeExpiryNotice(ctx context.Context, sessionID, stream
 				}
 				read = &taken
 			}
-			expiry.Reconcile(m.writtenExpiry(sessionID, *read))
+			expiry.Reconcile(m.writtenExpiry(ctx, sessionID, *read))
+		}
+		under := ask.made
+		if relay := m.expiryRelay(sessionID, streamID); relay != nil {
+			under = relay.Began()
 		}
 		if framed {
 			answered = m.frontAnswered(sessionID, *ask.gone)
-			expiry.ReportFront(m.permitsExpiry(sessionID), *ask.gone, answered)
+			expiry.ReportFront(m.permitsExpiry(sessionID), *ask.gone, answered, under)
 		}
-		report, fresh := expiry.Report(m.permitsExpiry(sessionID), session.ExpiryReportKey(revision))
-		if relay := m.expiryRelay(sessionID, streamID); relay != nil && len(expiry.Reports) > reports {
-			expiry.ToldUnder = relay.Began()
-		}
+		report, fresh := expiry.Report(m.permitsExpiry(sessionID), session.ExpiryReportKey(revision), under)
 		if report == nil {
+			if ask.gone != nil && slices.ContainsFunc(expiry.Notices, func(held session.ExpiryKey) bool {
+				return held.StreamID == ask.gone.StreamID && held.Sequence >= ask.gone.Sequence
+			}) {
+				notice = &expiryNotice{waits: true}
+			}
 			return nil
 		}
 		notice = &expiryNotice{key: report.Key, confirms: entry.ConfirmsGap}
@@ -159,12 +185,15 @@ func (m *sessionRelays) judgeExpiryNotice(ctx context.Context, sessionID, stream
 		}
 	}
 	if told != nil {
-		m.noteExpiryTold(sessionID, streamID, *told, ask.gone != nil)
+		if read != nil {
+			ask.first = read.First
+		}
+		m.noteExpiryTold(sessionID, streamID, *told, ask)
 	}
 	return notice, nil
 }
 
-func (m *sessionRelays) readForNotice(ctx context.Context, sessionID, streamID string, start *session.ExpiryAnswer) (session.ExpiryRead, error) {
+func (m *sessionRelays) readForNotice(ctx context.Context, sessionID, streamID string, start *session.ExpiryAnswer) (relayRead, error) {
 	if start == nil {
 		if relay := m.expiryRelay(sessionID, streamID); relay != nil {
 			start = relay.Looked(m.expiryLook(sessionID, streamID))
@@ -172,7 +201,7 @@ func (m *sessionRelays) readForNotice(ctx context.Context, sessionID, streamID s
 	}
 	stream, err := m.cfg.client.ExpiryStream(ctx)
 	if err != nil {
-		return session.ExpiryRead{}, err
+		return relayRead{}, err
 	}
 	if stream.StreamID != streamID {
 		start = nil
@@ -188,28 +217,29 @@ func (m *sessionRelays) judgeExpiryStart(ctx context.Context, sessionID string, 
 	m.runs.Go(func() {
 		ctx, cancel := clock.WithShownTimeout(m.clk(), ctx, relayRestartCallBudget())
 		defer cancel()
-		notice, err := m.judgeExpiryNotice(ctx, sessionID, start.StreamID, expiryAsk{gone: gone, start: answer})
+		notice, err := m.judgeExpiryNotice(ctx, sessionID, start.StreamID, expiryAsk{gone: gone, start: answer, first: start.FirstSeq, from: answer.Position.Start})
 		if err != nil && !errors.Is(context.Cause(ctx), context.Canceled) {
 			m.logger.Warn("session relay could not judge the session's expired mail; its next registration asks again",
 				slog.String("session_id", sessionID), slog.String("error", err.Error()))
 		}
-		if notice != nil && (gone == nil || notice.key != *gone) {
+		if notice != nil && !notice.waits && (gone == nil || notice.key != *gone) {
 			judged <- notice
 		}
 	})
 	return judged
 }
 
-func (m *sessionRelays) noteExpiryTold(sessionID, streamID string, report session.ExpiryReport, front bool) {
-	if !front {
+func (m *sessionRelays) noteExpiryTold(sessionID, streamID string, report session.ExpiryReport, ask expiryAsk) {
+	if ask.gone == nil {
 		m.gaps.count(sessionID)
 	}
-	knownBy := "front"
-	if report.NamesMessage() {
+	lost, knownBy := report.FirstMessage(), "front"
+	if lost > 0 {
 		knownBy = "message"
 	}
 	m.logger.Info("listener tells a session of missing messages",
-		slog.String("session_id", sessionID), slog.String("stream_id", streamID), slog.String("known_by", knownBy))
+		slog.String("session_id", sessionID), slog.String("stream_id", streamID), slog.String("known_by", knownBy),
+		slog.Uint64("stream_seq", lost), slog.Uint64("stream_first_seq", ask.first), slog.Uint64("consumer_start", ask.from))
 }
 
 func (m *sessionRelays) expiryTold(ctx context.Context, sessionID string, key session.ExpiryKey) {
@@ -273,30 +303,35 @@ func confirmedGap(body listenerwire.SubscribeRequest) *session.ExpiryKey {
 	return &session.ExpiryKey{StreamID: key.StreamID, Sequence: key.Sequence}
 }
 
-func (d *listenerDeps) tellExpiry(ctx context.Context, ends time.Time, body listenerwire.SubscribeRequest, streamFirst uint64, answer *listenerwire.SubscribeResponse, logger *logging.Logger) (told func()) {
+func (d *listenerDeps) tellExpiry(ctx context.Context, ends time.Time, body listenerwire.SubscribeRequest, registered sessionDeliveryOutcome, answer *listenerwire.SubscribeResponse, logger *logging.Logger) (told func()) {
 	relays := d.consumers.expiryRelays()
 	if relays == nil || answer.Delivery == nil || answer.Delivery.StreamID == "" {
 		return nil
 	}
-	gone := frontGone(answer.Delivery, streamFirst)
-	creating := d.consumers.inFlight(body.SessionID) != nil
+	gone := frontGone(answer.Delivery, registered.streamFirst)
+	creating := d.consumers.inFlight(body.SessionID)
 	var notice *expiryNotice
 	var err error
-	if !creating {
+	if creating == nil {
 		noticeCtx, cancel := clock.WithShownTimeout(d.clk(), ctx, min(ends.Sub(d.clk().Now()), knownRecordWriteBound()))
 		defer cancel()
-		notice, err = relays.expiryNotice(noticeCtx, body.SessionID, answer.Delivery.StreamID, confirmedGap(body), gone)
+		notice, err = relays.judgeExpiryNotice(noticeCtx, body.SessionID, answer.Delivery.StreamID,
+			expiryAsk{confirmed: confirmedGap(body), gone: gone, made: registered.consumerMade, first: registered.streamFirst, from: registered.consumerStart})
 	}
 	if err != nil {
 		logger.Warn("listener could not judge a session's expired mail; its next registration asks again",
 			slog.String("session_id", body.SessionID), slog.String("error", err.Error()))
 	}
 	delivery := *answer.Delivery
-	if (creating || err != nil) && gone != nil && subscribeDelivery(body).ConfirmsGap {
-		delivery.Gap = new(false)
-		answer.Delivery = &delivery
+	waits := notice != nil && notice.waits
+	if gone != nil && subscribeDelivery(body).ConfirmsGap {
+		neverNoticed := creating != nil && creating.start.Clamped && relays.gapConfirmed(body.SessionID, *gone)
+		if err != nil || waits || creating != nil && !neverNoticed {
+			delivery.Gap = new(false)
+			answer.Delivery = &delivery
+		}
 	}
-	if notice == nil {
+	if notice == nil || waits {
 		return nil
 	}
 	delivery.Gap = new(true)

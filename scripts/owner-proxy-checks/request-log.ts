@@ -1,7 +1,7 @@
 import { appendFileSync, closeSync, constants, fstatSync, openSync } from "node:fs";
 import { loadRequestConfig, type RequestConfig, services, startupMessage } from "./request-config";
 import {
-  deploymentEnvironmentIds,
+  deploymentReviewEvidence,
   dispatchAnswerRoutes,
   githubPendingDeploymentsRoute,
   githubReviewRoute,
@@ -13,6 +13,7 @@ import {
   replyId,
   routeFor,
   type Service,
+  workflowRunAttempt,
 } from "./request-evidence";
 
 const ingressHeader = "x-request-log-key";
@@ -81,7 +82,10 @@ function noticeKeyEvidence(
   incoming: Headers,
   config: RequestConfig
 ): NoticeKeyEvidence | undefined {
-  const key = idempotencyKey(forwarded.get("Idempotency-Key"));
+  const wireKey = forwarded.get("Idempotency-Key");
+  if (wireKey !== null && containsCredential(wireKey, config.proxyCredentials))
+    return { idempotency_key_redacted: true };
+  const key = idempotencyKey(wireKey);
   if (key === undefined) return;
   const authorization = incoming.get("authorization");
   const proxyAuthorization = incoming.get("proxy-authorization");
@@ -157,6 +161,40 @@ function brokerTransport(value: string | null, origin: string) {
     )
       return;
     return { proxy: proxy.href, ca: route.ca };
+  } catch {
+    return;
+  }
+}
+
+function workflowRunHeaders(forwarded: Headers) {
+  const headers = new Headers({
+    Accept: "application/vnd.github+json",
+    "Cache-Control": "no-cache",
+  });
+  const authorization = forwarded.get("authorization");
+  if (authorization !== null) headers.set("authorization", authorization);
+  return headers;
+}
+
+interface WorkflowRunProbe {
+  url: URL;
+  id: string;
+  options: BunFetchRequestInit;
+  timeoutMs: number;
+}
+
+async function readWorkflowRunAttempt(probe: WorkflowRunProbe, waiting: boolean) {
+  try {
+    const response = await fetch(probe.url, {
+      ...probe.options,
+      method: "GET",
+      signal: AbortSignal.timeout(probe.timeoutMs),
+    });
+    if (response.status !== 200) {
+      await response.body?.cancel();
+      return;
+    }
+    return workflowRunAttempt(await response.json(), probe.id, waiting);
   } catch {
     return;
   }
@@ -268,21 +306,45 @@ function serverFor(config: RequestConfig, fd: number) {
         headers.delete("expect");
         if (route.dispatchNoticeCreate)
           notice = noticeKeyEvidence(headers, request.headers, config);
-        const signal = AbortSignal.timeout(config.timeoutMs);
+        const deployment =
+          service === "github" &&
+          request.method === "POST" &&
+          route.path === githubPendingDeploymentsRoute;
         const proxyUrl = perCall ? perCall.proxy : upstream.proxy;
         const proxy = proxyUrl ? { url: proxyUrl, respectNoProxy: false } : "";
         const ca = perCall ? perCall.ca : upstream.ca;
+        const upstreamOptions = {
+          redirect: "manual",
+          proxy,
+          tls: { rejectUnauthorized: true, ...(ca ? { ca } : {}) },
+          ...(perCall ? { keepalive: false } : {}),
+        } satisfies BunFetchRequestInit;
+        const probe =
+          deployment && route.repository && route.item && route.item !== "0"
+            ? {
+                url: new URL(
+                  `/repos/${route.repository}/actions/runs/${route.item}`,
+                  upstream.origin
+                ),
+                id: route.item,
+                options: { ...upstreamOptions, headers: workflowRunHeaders(headers) },
+                timeoutMs: config.timeoutMs,
+              }
+            : undefined;
+        const beforeAttempt = probe ? await readWorkflowRunAttempt(probe, true) : undefined;
+        if (probe && request.signal.aborted) {
+          log("failed", { reason: "client-closed-before-forward", status: null });
+          return errorResponse(400, "Recorder client disconnected");
+        }
+        const signal = AbortSignal.timeout(config.timeoutMs);
         log("forward");
         let answer: Response;
         try {
           answer = await fetch(target, {
+            ...upstreamOptions,
             method: request.method,
             headers,
             body,
-            redirect: "manual",
-            proxy,
-            tls: { rejectUnauthorized: true, ...(ca ? { ca } : {}) },
-            ...(perCall ? { keepalive: false } : {}),
             signal,
           });
         } catch (error) {
@@ -333,6 +395,9 @@ function serverFor(config: RequestConfig, fd: number) {
         }
         const { reviewId, ...reply } = projected;
         const answerReplay = answer.headers.get("Idempotency-Replayed");
+        const successfulDeployment = deployment && answer.ok;
+        const afterAttempt =
+          probe && successfulDeployment ? await readWorkflowRunAttempt(probe, false) : undefined;
         log("response", {
           status,
           upstreamRequestId,
@@ -341,14 +406,10 @@ function serverFor(config: RequestConfig, fd: number) {
             service === "github" && request.method === "POST" && route.path === githubReviewRoute
               ? reviewId
               : undefined,
-          environment_ids:
-            service === "github" &&
-            request.method === "POST" &&
-            route.path === githubPendingDeploymentsRoute &&
-            status >= 200 &&
-            status < 300
-              ? deploymentEnvironmentIds(body)
-              : undefined,
+          ...(successfulDeployment && {
+            ...deploymentReviewEvidence(body),
+            run_attempt: beforeAttempt === afterAttempt ? (beforeAttempt ?? null) : null,
+          }),
           ...(service === "dispatch" &&
             request.method === "POST" &&
             (route.dispatchNoticeCreate || dispatchAnswerRoutes.includes(route.path)) && {

@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { setImmediate as tick } from "node:timers/promises";
 import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
+import { type DeploymentAttemptCoverage, deploymentRunCoverage } from "./record-github.ts";
 import type { Row } from "./record-model.ts";
 
 const repo = "example/widget";
@@ -14,6 +15,7 @@ const ownerReviewer = { type: "User", reviewer: owner };
 const dispatchOwner = "owner@example.invalid";
 const knownRun = { id: 92, run_attempt: 1 };
 const missedRun = { id: 93, run_attempt: 2 };
+const earlierRun = { id: missedRun.id, run_attempt: 1 };
 const tokenEnv = "GITHUB_RECORDER_FIXTURE_TOKEN";
 const old = "2020-01-01T00:00:00Z";
 const fixtureRoot = temporaryDirectory("github-recorder", { root: memoryRoot() });
@@ -31,6 +33,9 @@ async function runRecorder({
   endPulls = [],
   environments = [],
   runs = () => [],
+  priorAttemptsBeforeWindow = [],
+  captureStartedAt = old,
+  pollBeforeFinish = false,
   reply = () => undefined,
 }: {
   mode: "--poll" | "--finish";
@@ -39,6 +44,9 @@ async function runRecorder({
   endPulls?: Row[];
   environments?: (Row & { name: string; protection_rules: Row[] })[];
   runs?: (at: string) => Row[];
+  priorAttemptsBeforeWindow?: { id: number; run_attempt: number }[];
+  captureStartedAt?: string;
+  pollBeforeFinish?: boolean;
   reply?: (path: string, at: string, url: URL) => unknown;
 }) {
   const dir = mkdtempSync(join(fixtureRoot, "cli-"));
@@ -48,13 +56,14 @@ async function runRecorder({
   const manifest = {
     type: "stream",
     stream_id: "fixture-app",
-    started_at: old,
+    started_at: captureStartedAt,
     repositories: [repo],
     events: ["pull_request", "pull_request_review", "deployment_review", "workflow_run"],
   };
   await Bun.write(stream, `${JSON.stringify(manifest)}\n`);
   let at: string | undefined;
   let start: number | undefined;
+  const completedAttempts = new Map<string, Row>();
   const controller = new AbortController();
   const server = Bun.serve({
     hostname: "127.0.0.1",
@@ -104,7 +113,8 @@ async function runRecorder({
             if (start === undefined) return new Response(null, { status: 400 });
             const firstEvent = start + 1;
             at = new Date(firstEvent).toISOString();
-            const records = deliveries(at).map(({ event, payload, deliveredAt }, index) => ({
+            const fixtures = deliveries(at);
+            const records = fixtures.map(({ event, payload, deliveredAt }, index) => ({
               type: "delivery",
               seq: index + 1,
               event_id: `delivery-${index + 1}`,
@@ -112,6 +122,14 @@ async function runRecorder({
               delivered_at: deliveredAt ?? at,
               payload: { repository, ...payload },
             }));
+            for (const { event, payload } of fixtures) {
+              if (event !== "workflow_run" || payload.action !== "completed") continue;
+              const run = payload.workflow_run as Row;
+              completedAttempts.set(
+                `/repos/${repo}/actions/runs/${run.id}/attempts/${run.run_attempt}`,
+                run
+              );
+            }
             const horizon = {
               type: "horizon",
               seq: records.length + 1,
@@ -130,9 +148,26 @@ async function runRecorder({
             (row) => pathname === `/repos/${repo}/environments/${encodeURIComponent(row.name)}`
           );
           if (environment !== undefined) return Response.json(environment);
+          const priorAttempt = priorAttemptsBeforeWindow.find(
+            (run) =>
+              pathname === `/repos/${repo}/actions/runs/${run.id}/attempts/${run.run_attempt}`
+          );
+          if (priorAttempt !== undefined) {
+            return Response.json({
+              ...startedRun(priorAttempt, old),
+              status: "completed",
+              conclusion: "cancelled",
+            });
+          }
           const body = at === undefined ? undefined : reply(pathname, at, url);
           if (body instanceof Response) return body;
-          return body === undefined ? new Response(null, { status: 404 }) : Response.json(body);
+          const latestRun = [...completedAttempts.values()]
+            .filter((run) => pathname === `/repos/${repo}/actions/runs/${run.id}`)
+            .sort((left, right) => Number(right.run_attempt) - Number(left.run_attempt))[0];
+          const metadata = body ?? completedAttempts.get(pathname) ?? latestRun;
+          return metadata === undefined
+            ? new Response(null, { status: 404 })
+            : Response.json(metadata);
         }
       }
     },
@@ -157,19 +192,29 @@ async function runRecorder({
       },
     })
   );
-  const child = Bun.spawn(
-    [
-      process.execPath,
-      new URL("./record.ts", import.meta.url).pathname,
-      "--config",
-      config,
-      "--out",
-      out,
-      mode,
-    ],
-    { env: { [tokenEnv]: "fixture" }, signal: controller.signal, stderr: "pipe", stdout: "ignore" }
-  );
-  const [code, stderr] = await Promise.all([child.exited, new Response(child.stderr).text()]);
+  async function invoke(command: "--poll" | "--finish") {
+    const child = Bun.spawn(
+      [
+        process.execPath,
+        new URL("./record.ts", import.meta.url).pathname,
+        "--config",
+        config,
+        "--out",
+        out,
+        command,
+      ],
+      {
+        env: { [tokenEnv]: "fixture" },
+        signal: controller.signal,
+        stderr: "pipe",
+        stdout: "ignore",
+      }
+    );
+    const [code, stderr] = await Promise.all([child.exited, new Response(child.stderr).text()]);
+    return { code, stderr };
+  }
+  if (pollBeforeFinish) expect(await invoke("--poll")).toEqual({ code: 0, stderr: "" });
+  const { code, stderr } = await invoke(mode);
   const rows = (await Bun.file(out).text())
     .trim()
     .split("\n")
@@ -286,15 +331,20 @@ function deploymentDecision(
   run: Row,
   environment: string,
   action = "approved",
-  approver = owner
+  approver = owner,
+  comment = "Deploy"
 ): DeliveryFixture {
   return {
     event: "deployment_review",
-    payload: { action, environment, approver, workflow_run: run },
+    payload: { action, environment, approver, comment, workflow_run: run },
   };
 }
 
-function completedRun(run: Row, at: string, conclusion = "success"): DeliveryFixture {
+function completedRun(
+  run: Row,
+  at: string,
+  conclusion: string | null = "success"
+): DeliveryFixture {
   return {
     event: "workflow_run",
     payload: {
@@ -337,6 +387,7 @@ function deploymentCoverage(rows: Row[]) {
 test("recovers a completed deployment's approval history when both waiting lists missed it", async () => {
   const result = await runRecorder({
     mode: "--finish",
+    priorAttemptsBeforeWindow: [earlierRun],
     environments: [deploymentEnvironment("staging", 9), deploymentEnvironment("production", 10)],
     deliveries: (at) => [
       {
@@ -359,14 +410,8 @@ test("recovers a completed deployment's approval history when both waiting lists
           workflow_run: knownRun,
         },
       },
-      ...[knownRun, { id: 93, run_attempt: 2 }].map((run) => ({
-        event: "workflow_run",
-        payload: {
-          action: "completed",
-          workflow_run: { ...run, updated_at: at },
-          sender: requester,
-        },
-      })),
+      completedRun(knownRun, at),
+      completedRun(missedRun, at),
     ],
     reply: (path) => {
       if (path === `/repos/${repo}/actions/runs/92/approvals`) return approval("staging", 9);
@@ -442,6 +487,7 @@ test("checks approval history for a run that started before the window", async (
   const approvalReads: string[] = [];
   const result = await runRecorder({
     mode: "--finish",
+    priorAttemptsBeforeWindow: [earlierRun, { id: coarseRun.id, run_attempt: 1 }],
     environments: [deploymentEnvironment("staging", 9), deploymentEnvironment("production", 10)],
     deliveries: (at) => [...knownDeployment(at), ...directReview(at)],
     runs: (at) => [
@@ -723,6 +769,7 @@ test.each([
 ])("reconciles untimed approval history when run 93 %s", async (state) => {
   const result = await runRecorder({
     mode: "--finish",
+    priorAttemptsBeforeWindow: [earlierRun],
     environments: [deploymentEnvironment("staging", 9), deploymentEnvironment("production", 10)],
     runs: (at) =>
       state === "started before the window and waited in it" ? [] : [startedRun(missedRun, at)],
@@ -763,6 +810,7 @@ test.each(["approved", "rejected"])(
   async (action) => {
     const result = await runRecorder({
       mode: "--finish",
+      priorAttemptsBeforeWindow: [earlierRun],
       environments: [deploymentEnvironment("staging", 9), deploymentEnvironment("production", 10)],
       deliveries: (at) => [
         ...knownDeployment(at),
@@ -795,6 +843,7 @@ test.each(["approved", "rejected"])(
 test("keeps deployment history unknown when a run was cancelled while waiting on the owner", async () => {
   const result = await runRecorder({
     mode: "--finish",
+    priorAttemptsBeforeWindow: [earlierRun],
     environments: [deploymentEnvironment("staging", 9), deploymentEnvironment("production", 10)],
     deliveries: (at) => [
       ...knownDeployment(at),
@@ -813,6 +862,519 @@ test("keeps deployment history unknown when a run was cancelled while waiting on
   });
   expect(deploymentCoverage(result.rows)).toMatchObject({ status: "unknown" });
   expect(result).toMatchObject({ code: 2, stderr: "" });
+});
+
+test("keeps deployment history unknown when a cancelled run's gate request was missed", async () => {
+  const approvalPath = `/repos/${repo}/actions/runs/93/approvals`;
+  const result = await runRecorder({
+    mode: "--finish",
+    priorAttemptsBeforeWindow: [earlierRun],
+    environments: [deploymentEnvironment("staging", 9), deploymentEnvironment("production", 10)],
+    deliveries: (at) => [
+      ...knownDeployment(at),
+      completedRun(missedRun, at, "cancelled"),
+      ...directReview(at),
+    ],
+    runs: (at) => [
+      {
+        ...startedRun(missedRun, new Date(Date.parse(at) - 60_000).toISOString()),
+        updated_at: at,
+        status: "completed",
+        conclusion: "cancelled",
+      },
+    ],
+    reply: (path, at, url) => {
+      if (path === "/api/v1/events/log") {
+        const after = Number(url.searchParams.get("after"));
+        return dispatchCoverageEvents(at).filter((event) => event.id > after);
+      }
+      if (path === `/repos/${repo}/actions/runs/92/approvals`) return approval("staging", 9);
+      if (path === approvalPath) return [];
+      return reviewTimeline(path, at);
+    },
+  });
+  expect(deploymentHistory(result.rows, knownRun)).toMatchObject({ status: "ok" });
+  expect(
+    result.rows.filter((row) => row.type === "snapshot" && row.kind === "deployments")
+  ).toMatchObject([
+    { phase: "start", count: 0 },
+    { phase: "end", count: 0 },
+  ]);
+  expect(
+    result.rows.filter((row) => row.type === "coverage" && row.kind !== "deployments")
+  ).toMatchObject([
+    { kind: "approvals", status: "ok" },
+    { kind: "questions", status: "ok" },
+    { kind: "code_owner_reviews", status: "ok" },
+  ]);
+  expect(deploymentHistory(result.rows, missedRun)).toMatchObject({
+    revision: "93:2",
+    source_ref: approvalPath,
+    status: "unknown",
+    decisions: [],
+  });
+  expect(deploymentCoverage(result.rows)).toMatchObject({ status: "unknown", controls: 1 });
+  expect(result).toMatchObject({ code: 2, stderr: "" });
+});
+
+test.each([
+  ["an unrelated staging approval", "releaser", false],
+  ["a reconciled staging approval", "owner", true],
+] as const)(
+  "keeps a missed production gate unknown after cancellation with %s",
+  async (_label, stagingApproverLogin, stagingWaitedOnOwner) => {
+    const item = `${repo}/actions/runs/93`;
+    const approvalPath = `/repos/${item}/approvals`;
+    const stagingApprover = { login: stagingApproverLogin };
+    const result = await runRecorder({
+      mode: "--finish",
+      priorAttemptsBeforeWindow: [earlierRun],
+      environments: [
+        deploymentEnvironment("staging", 9, [{ type: "User", reviewer: stagingApprover }]),
+        deploymentEnvironment("production", 10),
+      ],
+      deliveries: (at) => [
+        deploymentRequest(knownRun, at, "production"),
+        deploymentDecision(knownRun, "production"),
+        completedRun(knownRun, at),
+        ...(stagingWaitedOnOwner
+          ? [deploymentRequest(missedRun, at, "staging"), deploymentDecision(missedRun, "staging")]
+          : []),
+        completedRun(missedRun, at, "cancelled"),
+        ...directReview(at),
+      ],
+      runs: (at) => [
+        {
+          ...startedRun(missedRun, new Date(Date.parse(at) - 60_000).toISOString()),
+          updated_at: at,
+          status: "completed",
+          conclusion: "cancelled",
+        },
+      ],
+      reply: (path, at, url) => {
+        if (path === "/api/v1/events/log") {
+          const after = Number(url.searchParams.get("after"));
+          return dispatchCoverageEvents(at).filter((event) => event.id > after);
+        }
+        if (path === `/repos/${repo}/actions/runs/92/approvals`) return approval("production", 10);
+        if (path === approvalPath) return approval("staging", 9, { user: stagingApprover });
+        return reviewTimeline(path, at);
+      },
+    });
+    expect(deploymentHistory(result.rows, knownRun)).toMatchObject({ status: "ok" });
+    expect(
+      result.rows.filter((row) => row.type === "snapshot" && row.kind === "deployments")
+    ).toMatchObject([
+      { phase: "start", count: 0 },
+      { phase: "end", count: 0 },
+    ]);
+    expect(
+      result.rows.filter((row) => row.type === "coverage" && row.kind !== "deployments")
+    ).toMatchObject([
+      { kind: "approvals", status: "ok" },
+      { kind: "questions", status: "ok" },
+      { kind: "code_owner_reviews", status: "ok" },
+    ]);
+    expect(
+      result.rows.filter(
+        (row) => row.type === "event" && row.kind === "deployments" && row.item === item
+      )
+    ).toMatchObject(
+      stagingWaitedOnOwner
+        ? [
+            { revision: "93:2", partition: "staging", action: "arrival", target: "owner" },
+            {
+              revision: "93:2",
+              partition: "staging",
+              action: "close",
+              source_type: "deployment_review.approved",
+              target: "owner",
+            },
+          ]
+        : []
+    );
+    const history = deploymentHistory(result.rows, missedRun);
+    expect(history).toMatchObject({
+      revision: "93:2",
+      source_ref: approvalPath,
+      decisions: [
+        {
+          state: "approved",
+          actor: { kind: "github", id: stagingApproverLogin },
+          environments: ["staging"],
+        },
+      ],
+    });
+    expect(history?.status).toBe("unknown");
+    expect(deploymentCoverage(result.rows)).toMatchObject({
+      status: "unknown",
+      controls: stagingWaitedOnOwner ? 2 : 1,
+    });
+    expect(result).toMatchObject({ code: 2, stderr: "" });
+  }
+);
+
+test.each([
+  ["an unobserved cancelled attempt ended inside the window", "inside", "unknown", 2],
+  ["an unobserved cancelled attempt ended outside the window", "outside", "unknown", 2],
+  ["the prior attempt could not be read", "unavailable", "unknown", 2],
+  ["the prior attempt response named a different run", "mismatched", "unknown", 2],
+  ["the prior attempt has no completion timestamp", "undated", "unknown", 2],
+] as const)("checks deployment coverage when %s", async (_label, prior, status, code) => {
+  const item = `${repo}/actions/runs/${missedRun.id}`;
+  const runPath = `/repos/${item}`;
+  const attemptPath = `${runPath}/attempts/1`;
+  const revision = "93:2";
+  let readPriorAttempt = false;
+  const result = await runRecorder({
+    mode: "--finish",
+    environments: [deploymentEnvironment("production", 10)],
+    // The unavailable case relies on the latest attempt's lifecycle events for discovery.
+    deliveries: (at) => [
+      deploymentRequest(missedRun, at, "production"),
+      deploymentDecision(missedRun, "production"),
+      ...(prior === "unavailable" ? [] : [completedRun(missedRun, at)]),
+      ...directReview(at),
+    ],
+    runs: (at) =>
+      prior === "unavailable"
+        ? []
+        : [
+            {
+              ...startedRun(missedRun, at),
+              created_at: old,
+              status: "completed",
+              conclusion: "success",
+            },
+          ],
+    reply: (path, at, url) => {
+      if (path === "/api/v1/events/log") {
+        const after = Number(url.searchParams.get("after"));
+        return dispatchCoverageEvents(at).filter((event) => event.id > after);
+      }
+      if (prior === "unavailable" && path === `${runPath}/attempts/2`)
+        return { ...startedRun(missedRun, at), status: "completed", conclusion: "success" };
+      if (path === attemptPath) {
+        readPriorAttempt = true;
+        if (prior === "unavailable") return new Response(null, { status: 503 });
+        const nativeAttempt = startedRun(earlierRun, prior === "inside" ? at : old);
+        return {
+          ...nativeAttempt,
+          id: prior === "mismatched" ? knownRun.id : earlierRun.id,
+          created_at: old,
+          updated_at: prior === "undated" ? null : nativeAttempt.updated_at,
+          status: "completed",
+          conclusion: "cancelled",
+        };
+      }
+      if (path === `${runPath}/approvals`) return approval("production", 10);
+      return reviewTimeline(path, at);
+    },
+  });
+  expect(
+    result.rows.filter(
+      (row) => row.type === "event" && row.kind === "deployments" && row.item === item
+    )
+  ).toMatchObject([
+    { revision, partition: "production", action: "arrival", target: "owner" },
+    {
+      revision,
+      partition: "production",
+      action: "close",
+      source_type: "deployment_review.approved",
+      target: "owner",
+    },
+  ]);
+  expect(
+    result.rows.find(
+      (row) => row.type === "deployment_history" && row.item === item && row.revision === revision
+    )
+  ).toMatchObject({
+    status: "unknown",
+    reason: expect.stringContaining("decision attempt"),
+    decisions: [
+      { state: "approved", actor: { kind: "github", id: "owner" }, environments: ["production"] },
+    ],
+  });
+  expect(
+    result.rows.filter((row) => row.type === "coverage" && row.kind !== "deployments")
+  ).toMatchObject([
+    { kind: "approvals", status: "ok" },
+    { kind: "questions", status: "ok" },
+    { kind: "code_owner_reviews", status: "ok" },
+  ]);
+  const coverage = deploymentCoverage(result.rows);
+  expect(coverage).toMatchObject({ status, controls: 1 });
+  if (prior === "unavailable" || prior === "mismatched" || prior === "undated") {
+    expect(coverage?.reasons).toEqual([
+      expect.stringContaining(attemptPath),
+      expect.stringContaining("decision attempt"),
+    ]);
+  }
+  if (prior === "outside")
+    expect(
+      result.rows.find(
+        (row) => row.type === "deployment_history" && row.item === item && row.revision === "93:1"
+      )
+    ).toBeUndefined();
+  expect(result).toMatchObject({ code, stderr: "" });
+  expect(readPriorAttempt).toBe(true);
+});
+
+test.each([
+  [
+    "an event-only prior attempt with conclusion cancelled",
+    "prior",
+    "cancelled",
+    false,
+    "unknown",
+    2,
+  ],
+  ["an event-only prior attempt with conclusion success", "prior", "success", false, "unknown", 2],
+  [
+    "an event-only latest attempt with conclusion cancelled",
+    "latest",
+    "cancelled",
+    false,
+    "unknown",
+    2,
+  ],
+  ["an event-only latest attempt with conclusion missing", "latest", null, false, "unknown", 2],
+  ["an event-only latest attempt with conclusion success", "latest", "success", false, "ok", 0],
+  ["an event-only prior attempt with conclusion failure", "prior", "failure", false, "unknown", 2],
+  [
+    "an event-only latest attempt with conclusion failure",
+    "latest",
+    "failure",
+    false,
+    "unknown",
+    2,
+  ],
+  ["a delivered completion with a stale active response", "latest", "active", true, "unknown", 2],
+  [
+    "a delivered completion with a verified successful response",
+    "latest",
+    "success",
+    true,
+    "ok",
+    0,
+  ],
+  [
+    "a persisted failed completion contradicted by a successful response",
+    "latest",
+    "success",
+    "failure",
+    "unknown",
+    2,
+  ],
+] as const)(
+  "reconciles %s",
+  async (_label, position, conclusion, completedDelivery, status, code) => {
+    const item = `${repo}/actions/runs/${missedRun.id}`;
+    const runPath = `/repos/${item}`;
+    const releaser = { login: "releaser" };
+    let readAttempt = false;
+    const ownerGateRuns = [
+      position === "prior" ? missedRun : null,
+      conclusion === "success" ? earlierRun : null,
+    ].filter((run) => run !== null);
+    const result = await runRecorder({
+      mode: "--finish",
+      pollBeforeFinish: completedDelivery === "failure",
+      environments: [
+        deploymentEnvironment("staging", 9, [{ type: "User", reviewer: releaser }]),
+        deploymentEnvironment("production", 10),
+      ],
+      deliveries: (at) => [
+        deploymentRequest(knownRun, at, "production"),
+        deploymentDecision(knownRun, "production"),
+        completedRun(knownRun, at),
+        deploymentRequest(earlierRun, at, "staging", [{ type: "User", reviewer: releaser }]),
+        deploymentDecision(earlierRun, "staging", "approved", releaser),
+        ...ownerGateRuns.flatMap((run) => [
+          deploymentRequest(run, at, "production"),
+          deploymentDecision(
+            run,
+            "production",
+            "approved",
+            owner,
+            `Deploy attempt ${run.run_attempt}`
+          ),
+        ]),
+        ...(completedDelivery
+          ? [completedRun(earlierRun, at, completedDelivery === true ? null : completedDelivery)]
+          : []),
+        ...directReview(at),
+      ],
+      runs: (at) =>
+        position === "prior"
+          ? [{ ...startedRun(missedRun, at), status: "completed", conclusion: "success" }]
+          : [],
+      reply: (path, at, url) => {
+        if (path === "/api/v1/events/log") {
+          const after = Number(url.searchParams.get("after"));
+          return dispatchCoverageEvents(at).filter((event) => event.id > after);
+        }
+        const attemptPath = `${runPath}/attempts/1`;
+        if (path === attemptPath || (path === runPath && position === "latest")) {
+          if (path === attemptPath) readAttempt = true;
+          if (conclusion === "active") return startedRun(earlierRun, at);
+          return {
+            ...startedRun(earlierRun, old),
+            updated_at: at,
+            status: "completed",
+            conclusion,
+          };
+        }
+        if (path === `/repos/${repo}/actions/runs/92/approvals`) return approval("production", 10);
+        if (path === `${runPath}/approvals`)
+          return [
+            ...approval("staging", 9, { user: releaser }),
+            ...ownerGateRuns.flatMap((run) =>
+              approval("production", 10, { comment: `Deploy attempt ${run.run_attempt}` })
+            ),
+          ];
+        return reviewTimeline(path, at);
+      },
+    });
+    expect(deploymentHistory(result.rows, knownRun)).toMatchObject({ status: "ok" });
+    expect(
+      result.rows.filter(
+        (row) =>
+          row.type === "event" &&
+          row.kind === "deployments" &&
+          row.item === item &&
+          row.partition === "staging"
+      )
+    ).toMatchObject([{ revision: "93:1", partition: "staging", unmatched: true, target: null }]);
+    expect(deploymentCoverage(result.rows)).toMatchObject({
+      status,
+      controls: 1 + ownerGateRuns.length,
+    });
+    expect(result).toMatchObject({ code, stderr: "" });
+    expect(readAttempt).toBe(true);
+    const unknownStatus =
+      conclusion === null || conclusion === "active" || completedDelivery === "failure";
+    const reason = unknownStatus
+      ? "no verified status for attempt 1"
+      : conclusion === "success"
+        ? "decision attempt"
+        : `reached ${conclusion}`;
+    expect(
+      result.rows.find(
+        (row) => row.type === "deployment_history" && row.item === item && row.revision === "93:1"
+      )
+    ).toMatchObject(
+      status === "ok" ? { status } : { status, reason: expect.stringContaining(reason) }
+    );
+  }
+);
+
+test("matches the deployment coverage table for every run of up to three attempts", () => {
+  type AcceptingRow = Omit<Partial<DeploymentAttemptCoverage>, "status"> & {
+    status: readonly DeploymentAttemptCoverage["status"][];
+  };
+
+  const acceptingRows: readonly AcceptingRow[] = [
+    {
+      source: "native",
+      window: "outside",
+      status: ["active"],
+      conclusionPresent: false,
+    },
+    {
+      source: "native",
+      window: "outside",
+      status: ["succeeded", "unsuccessful"],
+      conclusionPresent: true,
+    },
+    {
+      source: "native",
+      window: "inside",
+      status: ["succeeded"],
+      conclusionPresent: true,
+      gateOwner: "owner",
+      approval: "matching",
+      deliverySeen: true,
+    },
+  ];
+
+  const cases: { attempt: DeploymentAttemptCoverage; accepted: boolean }[] = [];
+  for (const source of ["native", "event", "snapshot"] as const) {
+    for (const status of ["active", "succeeded", "unsuccessful"] as const) {
+      for (const conclusionPresent of [false, true]) {
+        for (const gateOwner of ["owner", "other"] as const) {
+          for (const approval of ["matching", "unrelated", "missing"] as const) {
+            for (const deliverySeen of [false, true]) {
+              for (const window of ["inside", "outside"] as const) {
+                const attempt: DeploymentAttemptCoverage = {
+                  source,
+                  status,
+                  conclusionPresent,
+                  gateOwner,
+                  approval,
+                  deliverySeen,
+                  window,
+                };
+                const accepted = acceptingRows.some(
+                  ({ status: acceptedStatuses, ...requiredFields }) =>
+                    acceptedStatuses.includes(attempt.status) &&
+                    Object.entries(requiredFields).every(
+                      ([field, value]) =>
+                        attempt[field as keyof DeploymentAttemptCoverage] === value
+                    )
+                );
+                cases.push({ attempt, accepted });
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  function checkCoverage(run: readonly DeploymentAttemptCoverage[], accepted: boolean) {
+    const expected = accepted ? "ok" : "unknown";
+    const actual = deploymentRunCoverage(run);
+    if (actual !== expected) {
+      throw new Error(`Run ${JSON.stringify(run)} returned ${actual}, expected ${expected}`);
+    }
+  }
+
+  checkCoverage([], false);
+
+  const single = new Array<DeploymentAttemptCoverage>(1);
+  const pair = new Array<DeploymentAttemptCoverage>(2);
+  const triple = new Array<DeploymentAttemptCoverage>(3);
+  let singlesChecked = 0;
+  let pairsChecked = 0;
+  let triplesChecked = 0;
+
+  for (const first of cases) {
+    single[0] = first.attempt;
+    pair[0] = first.attempt;
+    triple[0] = first.attempt;
+    checkCoverage(single, first.accepted);
+    singlesChecked += 1;
+
+    for (const second of cases) {
+      pair[1] = second.attempt;
+      triple[1] = second.attempt;
+      const pairAccepted = first.accepted && second.accepted;
+      checkCoverage(pair, pairAccepted);
+      pairsChecked += 1;
+
+      for (const third of cases) {
+        triple[2] = third.attempt;
+        checkCoverage(triple, pairAccepted && third.accepted);
+        triplesChecked += 1;
+      }
+    }
+  }
+
+  expect(singlesChecked).toBe(432);
+  expect(pairsChecked).toBe(186_624);
+  expect(triplesChecked).toBe(80_621_568);
 });
 
 test("reconciles the owner gate when another environment never waited on the owner", async () => {
@@ -843,6 +1405,136 @@ test("reconciles the owner gate when another environment never waited on the own
   expect(deploymentCoverage(result.rows)).toMatchObject({ status: "ok", controls: 1, reasons: [] });
   expect(result.stderr).toBe("");
 });
+
+test.each([
+  ["missed", "unknown", 2],
+  ["recorded", "ok", 0],
+] as const)(
+  "uses historical reviewer eligibility when another environment's gate deliveries were %s",
+  async (observed, status, code) => {
+    const releaser = { login: "releaser" };
+    const releaseReviewer = { type: "User", reviewer: releaser };
+    const result = await runRecorder({
+      mode: "--finish",
+      pollBeforeFinish: true,
+      environments: [
+        deploymentEnvironment("staging", 9),
+        deploymentEnvironment("production", 10, [releaseReviewer]),
+      ],
+      deliveries: (at) => [
+        ...knownDeployment(at).slice(0, 2),
+        ...(observed === "recorded"
+          ? [
+              deploymentRequest(knownRun, at, "production", [releaseReviewer]),
+              deploymentDecision(knownRun, "production", "approved", releaser),
+            ]
+          : []),
+        completedRun(knownRun, at),
+        ...directReview(at),
+      ],
+      reply: (path, at, url) => {
+        if (path === "/api/v1/events/log") {
+          const after = Number(url.searchParams.get("after"));
+          return dispatchCoverageEvents(at).filter((event) => event.id > after);
+        }
+        if (path === `/repos/${repo}/actions/runs/92/approvals`)
+          return [...approval("staging", 9), ...approval("production", 10, { user: releaser })];
+        return reviewTimeline(path, at);
+      },
+    });
+    expect(deploymentCoverage(result.rows)).toMatchObject({ status, controls: 1 });
+    expect(deploymentHistory(result.rows, knownRun)).toMatchObject({
+      status,
+      decisions: [{ environments: ["staging"] }, { environments: ["production"] }],
+    });
+    expect(result).toMatchObject({ code, stderr: "" });
+  }
+);
+
+test.each([
+  ["prior", "Deploy before the window", 1, false, "unknown", 2],
+  ["current", "Deploy in the window", 1, false, "unknown", 2],
+  ["single-attempt current", "Deploy in the window", 1, false, "ok", 0],
+  ["prior with the same comment", "Deploy in the window", 1, true, "unknown", 2],
+  ["repeated", "Deploy in the window", 2, false, "unknown", 2],
+] as const)(
+  "joins an in-window gate only to its own approval when native history returns the %s decision",
+  async (label, comment, nativeCopies, beganBeforeTheRun, status, code) => {
+    const rerun = label !== "single-attempt current";
+    const run = rerun ? missedRun : earlierRun;
+    const decision = deploymentDecision(run, "staging", "approved", owner, "Deploy in the window");
+    const result = await runRecorder({
+      mode: "--finish",
+      pollBeforeFinish: true,
+      priorAttemptsBeforeWindow: rerun ? [earlierRun] : [],
+      ...(beganBeforeTheRun
+        ? { captureStartedAt: new Date(Date.parse(old) - 1000).toISOString() }
+        : {}),
+      environments: [deploymentEnvironment("staging", 9)],
+      deliveries: (at) => [
+        deploymentRequest(run, at, "staging"),
+        decision,
+        completedRun(run, at),
+        ...directReview(at),
+      ],
+      reply: (path, at, url) => {
+        if (path === "/api/v1/events/log") {
+          const after = Number(url.searchParams.get("after"));
+          return dispatchCoverageEvents(at).filter((event) => event.id > after);
+        }
+        if (path === `/repos/${repo}/actions/runs/93/approvals`)
+          return Array.from({ length: nativeCopies }, () =>
+            approval("staging", 9, { comment })
+          ).flat();
+        return reviewTimeline(path, at);
+      },
+    });
+    expect(deploymentCoverage(result.rows)).toMatchObject({ status, controls: 1 });
+    expect(result).toMatchObject({ code, stderr: "" });
+  }
+);
+
+test.each([
+  ["confirmed", 1, "ok", 0],
+  ["superseded by a rerun", 2, "unknown", 2],
+  ["unreadable", null, "unknown", 2],
+  ["for another run", "wrong-id", "unknown", 2],
+] as const)(
+  "uses the run-wide approval only when the latest attempt is %s after the approval read",
+  async (_label, latest, status, code) => {
+    const runPath = `/repos/${repo}/actions/runs/${knownRun.id}`;
+    let approvalsRead = false;
+    const result = await runRecorder({
+      mode: "--finish",
+      environments: [deploymentEnvironment("staging", 9)],
+      deliveries: (at) => [...knownDeployment(at), ...directReview(at)],
+      reply: (path, at, url) => {
+        if (path === "/api/v1/events/log") {
+          const after = Number(url.searchParams.get("after"));
+          return dispatchCoverageEvents(at).filter((event) => event.id > after);
+        }
+        if (path === `${runPath}/approvals`) {
+          approvalsRead = true;
+          return approval("staging", 9);
+        }
+        if (path === runPath) {
+          const completed = {
+            ...startedRun(knownRun, at),
+            status: "completed",
+            conclusion: "success",
+          };
+          if (!approvalsRead) return completed;
+          if (latest === null) return new Response(null, { status: 503 });
+          if (latest === "wrong-id") return { ...completed, id: earlierRun.id };
+          return { ...completed, run_attempt: latest };
+        }
+        return reviewTimeline(path, at);
+      },
+    });
+    expect(deploymentCoverage(result.rows)).toMatchObject({ status, controls: 1 });
+    expect(result).toMatchObject({ code, stderr: "" });
+  }
+);
 
 test("reconciles deployment approvals from both pages of native history", async () => {
   const result = await runRecorder({
@@ -894,9 +1586,9 @@ test.each([
       ...knownDeployment(at),
       ...(teamExercised
         ? [
-            deploymentRequest(missedRun, at, "staging", [ownerReviewer, team]),
-            deploymentDecision(missedRun, "staging"),
-            completedRun(missedRun, at),
+            deploymentRequest(earlierRun, at, "staging", [ownerReviewer, team]),
+            deploymentDecision(earlierRun, "staging"),
+            completedRun(earlierRun, at),
           ]
         : []),
     ],

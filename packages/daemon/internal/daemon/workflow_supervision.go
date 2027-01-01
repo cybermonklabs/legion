@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -57,10 +58,10 @@ func (w *workflowRuntime) claimDurableState(c supervise.Claim, state supervise.C
 	if w.taskClaimObservation(c, state) {
 		return
 	}
-	if state == supervise.StateWorking || state == supervise.StateFailed {
+	if state == supervise.StateWorking || supervise.IsGone(state) {
 		w.releaseStopped.settled(c.Token)
 	}
-	if state == supervise.StateReady || state == supervise.StateFailed {
+	if state == supervise.StateReady || supervise.IsGone(state) {
 		w.terminal(c, state)
 	}
 }
@@ -77,7 +78,7 @@ func (w *workflowRuntime) applyTerminal(ctx context.Context, c supervise.Claim, 
 			ready.Relaunch = supervise.RelaunchSentence(c.EndedWork)
 		}
 		fact = ready
-	case supervise.StateFailed:
+	case supervise.StateFailed, supervise.StateExhausted:
 		fact = intake.ClaimFailedOf(c, w.limits)
 	default:
 		return fmt.Errorf("claim %s has non-terminal workflow state %s", c.Token, state)
@@ -91,7 +92,12 @@ func (w *workflowRuntime) applyTerminal(ctx context.Context, c supervise.Claim, 
 
 const terminalSource = "supervise"
 
+// An exhausted claim's fact is keyed as the failed claim it is stored as, so that a daemon of the previous
+// release, which reads the claim as failed, finds the fact applied at its boot and applies none again.
 func terminalEventID(c supervise.Claim, state supervise.ClaimState) string {
+	if state == supervise.StateExhausted {
+		state = supervise.StateFailed
+	}
 	return fmt.Sprintf("supervise:%s:%d:%s", c.Token, c.Generation, state)
 }
 
@@ -226,6 +232,54 @@ func (w *workflowRuntime) providerErrorRunReached(c supervise.Claim, reason stri
 			w.log.Warn("queue the provider-errors notice of a run of provider errors", "claim", c.Token, "error", err)
 		}
 	}()
+}
+
+func (w *workflowRuntime) architectLaunchesFailing(c supervise.Claim) {
+	if c.Issue == "" || c.Role != claim.RoleArchitect {
+		return
+	}
+	notice := architectFailingNotice(c, w.limits)
+	go func() {
+		ctx, cancel := context.WithTimeout(pg.Worker(context.Background(), pg.ClassSupervise), readyReleaseTimeout)
+		defer cancel()
+		var queued bool
+		if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+			if err := tx.QueryRow(ctx, `select exists (select 1 from outbox where issue = $1 and kind = $2
+				and payload->>'kind' = $3 and payload->>'role' = $4 and payload->'failure'->>'detail' = $5
+				and (payload->'failure'->'launchFailures'->>'count')::int = $6)`,
+				c.Issue, string(record.OutboxKindNotice), notice.Kind, string(notice.Role), record.ArchitectLaunchesFailing,
+				notice.Failure.LaunchFailures.Count).Scan(&queued); err != nil || queued {
+				return err
+			}
+			row, err := record.NewOutboxRow(c.Issue, notice, w.clockNow())
+			if err != nil {
+				return err
+			}
+			return w.records.Enqueue(ctx, tx, row)
+		}); err != nil {
+			w.log.Warn("queue the notice of an architect whose launches keep failing", "claim", c.Token, "error", err)
+			return
+		}
+		if !queued {
+			w.wakeOutbox(c.Issue, record.OutboxKindNotice)
+		}
+	}()
+}
+
+func architectFailingNotice(c supervise.Claim, limits supervise.Limits) record.Notice {
+	cause := cmp.Or(string(c.PendingCause), string(supervise.CauseLaunchRefused))
+	if c.LastStartFailure != "" && !c.LastStartFailureAt.Before(c.LastDeathAt) {
+		cause = string(supervise.CauseLaunchRefused)
+	}
+	return record.Notice{Kind: "worker-died", Role: claim.RoleArchitect,
+		Reason: fmt.Sprintf("The last %d launches of the architect of %s failed. The daemon keeps launching it at a capped interval until it starts or a stop ends it.",
+			c.Budgets.LaunchFailures, c.Issue),
+		Failure: &record.NoticeFailure{
+			Cause: cause, Detail: record.ArchitectLaunchesFailing,
+			StartFailure: c.LastStartFailure, Death: c.LastDeathCause,
+			LaunchFailures: record.FailureBudget{Count: c.Budgets.LaunchFailures, Limit: limits.LaunchFailures},
+		},
+	}
 }
 
 const stallBackstopNotice = "worker-stalled"

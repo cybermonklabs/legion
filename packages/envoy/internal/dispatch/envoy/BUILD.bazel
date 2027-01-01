@@ -9,14 +9,20 @@ go_library(
         "client.go",
         "client_testhooks.go",
         "directory.go",
+        "nohooks.go",
+        "role_service.go",
+        "role_service_waits.go",
+        "testhooks.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/envoy",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/clock",
+        "//packages/envoy/envoybus",
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/rolesend",
         "//packages/envoy/internal/dispatch/subjectnames",
         "//packages/envoy/internal/googleidentity",
         "//packages/envoy/internal/nettimeout",
@@ -24,7 +30,9 @@ go_library(
         "//packages/envoy/listenerclient",
         "//packages/envoy/listenerconn",
         "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
         "//packages/envoy/roleholder",
+        "@com_github_nats_io_nats_go//micro",
     ],
 )
 
@@ -39,11 +47,16 @@ go_test(
         "client_transport_test.go",
         "google_identity_test.go",
         "identity_unchecked_test.go",
+        "listener_client_contract_test.go",
+        "listener_fixture_events_test.go",
         "listener_fixtures_test.go",
         "listener_identity_unchecked_test.go",
         "listener_maybe_stored_test.go",
+        "listener_readiness_test.go",
         "listener_refused_key_test.go",
+        "listener_role_sends_test.go",
         "listener_wire_contract_test.go",
+        "role_service_test.go",
         "send_limit_test.go",
         "testmain_test.go",
     ],
@@ -51,7 +64,11 @@ go_test(
     data = glob(["testdata/**"]) + [
         "//packages/contracts:fixtures/dispatch-targeted-delivery.json",  # keep
         "//packages/envoy/cmd/listener",  # keep
+        "//packages/envoy/cmd/listener:testdata/client-exchanges/refilling-lists.json",  # keep
+        "//packages/envoy/cmd/listener:testdata/client-exchanges/roles-and-sessions.json",  # keep
+        "//packages/envoy/cmd/listener:testdata/client-exchanges/subscription-and-removals.json",  # keep
         "//packages/envoy/cmd/listener:testdata/dispatch-frames.json",  # keep
+        "//packages/envoy/cmd/listener:testdata/dispatch-role-sends.json",  # keep
         "//packages/envoy/cmd/listener:testdata/send-maybe-stored-answers.json",  # keep
     ],
     embed = [":envoy"],
@@ -67,19 +84,30 @@ go_test(
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
+        "//packages/envoy/dispatchwire/events",
+        "//packages/envoy/dispatchwire/report",
+        "//packages/envoy/envoybus",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/apirefusal",
         "//packages/envoy/internal/dispatch/cipher",
         "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/retry",
+        "//packages/envoy/internal/dispatch/rolesend",
         "//packages/envoy/internal/dispatch/subjectnames",
         "//packages/envoy/internal/dispatch/subjectnames/subjectnamestest",
         "//packages/envoy/internal/googleidentity",
         "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerconn/listenerconntest",
         "//packages/envoy/listenerservertest",
         "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
         "//packages/envoy/testcheckout",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//micro",
+        "@com_github_stretchr_testify//require",
     ],
 )
 

@@ -1,6 +1,8 @@
 import {
+  canonicalDeploymentState,
   canonicalEnvironmentId,
   canonicalReviewId,
+  canonicalRunAttempt,
   githubPendingDeploymentsRoute,
   githubReviewRoute,
   judgeSessionId,
@@ -29,16 +31,36 @@ function requiresGithubWritingSession(row: Row) {
   return isGithubReview(row) || isGithubDeployment(row);
 }
 
-function location(row: Row, environmentId?: string) {
+function location(row: Row, attempt?: number, environmentId?: string) {
   return JSON.stringify([
     row.service,
     row.repository ?? null,
     row.route,
     row.item,
-    row.revision ?? null,
+    isGithubDeployment(row) ? (attempt ?? null) : (row.revision ?? null),
     isGithubReview(row) ? canonicalReviewId(row.review_id) : null,
     environmentId ?? null,
   ]);
+}
+
+function expectedRunAttempt(act: Row): number {
+  const explicit = canonicalRunAttempt(act.run_attempt);
+  if (act.run_attempt !== undefined && explicit === undefined)
+    throw new Error("A deployment run_attempt must be a positive safe integer");
+
+  let fromRevision: number | undefined;
+  if (act.revision !== undefined) {
+    const parts =
+      typeof act.revision === "string" && /^([1-9][0-9]*):([1-9][0-9]*)$/.exec(act.revision);
+    if (parts && parts[1] === act.item) fromRevision = canonicalRunAttempt(Number(parts[2]));
+    if (fromRevision === undefined)
+      throw new Error("A deployment revision must name the expected run ID and attempt");
+  }
+  if (explicit !== undefined && fromRevision !== undefined && explicit !== fromRevision)
+    throw new Error("Deployment run_attempt and revision name different attempts");
+  const attempt = explicit ?? fromRevision;
+  if (attempt === undefined) throw new Error("An expected deployment act needs a run attempt");
+  return attempt;
 }
 
 function responseEnvironmentIds(row: Row) {
@@ -61,7 +83,7 @@ async function main(): Promise<number> {
   if (!Array.isArray(manifest) || manifest.length === 0) {
     throw new Error("Expected a nonempty manifest of independently identified acts");
   }
-  const expected = new Map<string, Row>();
+  const expected = new Map<string, { act: Row; environmentId?: string }>();
   const deploymentScopes = new Map<string, boolean>();
   for (const value of manifest) {
     const act = rowOf(value);
@@ -94,11 +116,15 @@ async function main(): Promise<number> {
       );
     }
     let environmentId: string | undefined;
+    let attempt: number | undefined;
     if (isGithubDeployment(act)) {
+      attempt = expectedRunAttempt(act);
       environmentId = canonicalEnvironmentId(act.environment_id);
       if (act.environment_id !== undefined && !environmentId)
         throw new Error("A deployment environment_id must be a canonical positive integer string");
-      const run = location(act);
+      if (act.state !== undefined && canonicalDeploymentState(act.state) === undefined)
+        throw new Error("A deployment state must be approved or rejected");
+      const run = location(act, attempt);
       const scoped = environmentId !== undefined;
       const existingScope = deploymentScopes.get(run);
       if (existingScope !== undefined && existingScope !== scoped)
@@ -107,11 +133,12 @@ async function main(): Promise<number> {
         );
       deploymentScopes.set(run, scoped);
     }
-    const key = location(act, environmentId);
+    const key = location(act, attempt, environmentId);
     if (expected.has(key)) throw new Error("Expected acts contain a duplicate source location");
-    expected.set(key, act);
+    expected.set(key, { act, environmentId });
   }
   const responses = new Map<string, Row[]>();
+  const unknownDeployments = new Map<string, Set<string> | null>();
   const evidence = (await Bun.file(logPath).text()).trim();
   if (!evidence) throw new Error("The recorder contains no request evidence");
   for (const line of evidence.split("\n")) {
@@ -126,9 +153,19 @@ async function main(): Promise<number> {
       (isGithubDeployment(row) && row.method !== "POST")
     )
       continue;
-    const base = location(row);
+    const deployment = isGithubDeployment(row);
+    const attempt = deployment ? canonicalRunAttempt(row.run_attempt) : undefined;
+    const environments = deployment ? responseEnvironmentIds(row) : undefined;
+    const base = location(row, attempt);
+    if (deployment && attempt === undefined) {
+      const previous = unknownDeployments.get(base);
+      if (!environments?.size) unknownDeployments.set(base, null);
+      else if (previous !== null)
+        unknownDeployments.set(base, new Set([...(previous ?? []), ...environments]));
+      continue;
+    }
     const keys = deploymentScopes.get(base)
-      ? Array.from(responseEnvironmentIds(row) ?? [], (id) => location(row, id))
+      ? Array.from(environments ?? [], (id) => location(row, attempt, id))
       : [base];
     for (const key of keys) {
       if (!expected.has(key)) continue;
@@ -138,15 +175,17 @@ async function main(): Promise<number> {
     }
   }
   const failures = [];
-  for (const [key, act] of expected) {
+  for (const [key, { act, environmentId }] of expected) {
     const matches = responses.get(key) ?? [];
     const [response] = matches;
     let reason: string | undefined;
-    if (matches.length !== 1) reason = "response_count";
+    const unknown = isGithubDeployment(act) ? unknownDeployments.get(location(act)) : undefined;
+    if (unknown !== undefined && (unknown === null || !environmentId || unknown.has(environmentId)))
+      reason = "run_attempt_unknown";
+    else if (matches.length !== 1) reason = "response_count";
     else if (
       isGithubDeployment(act) &&
-      act.environment_id === undefined &&
-      response.environment_ids !== undefined &&
+      environmentId === undefined &&
       responseEnvironmentIds(response)?.size !== 1
     )
       reason = "environment_count";
@@ -154,10 +193,9 @@ async function main(): Promise<number> {
     else if (requiresGithubWritingSession(act) && response.session !== act.session)
       reason = "session";
     else if (response.judge_session !== act.judge_session) reason = "judge_session";
+    else if (isGithubDeployment(act) && act.state !== undefined && response.state !== act.state)
+      reason = "deployment_state_unknown";
     if (reason) {
-      const environmentId = isGithubDeployment(act)
-        ? canonicalEnvironmentId(act.environment_id)
-        : undefined;
       failures.push({
         item: act.item,
         ...(environmentId === undefined ? {} : { environment_id: environmentId }),
