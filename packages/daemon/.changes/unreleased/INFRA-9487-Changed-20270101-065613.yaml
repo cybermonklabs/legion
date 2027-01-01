@@ -1,0 +1,6 @@
+kind: Changed
+body: |
+  When a failure runs out the failure budget of a tree root architect's claim and no next architect starts, the daemon asks a person one Dispatch question on the root: an issue message with `notify_assignee`, which reaches the root's assignee or the project's default assignee. It names the claim, its failure, `legion claims retry --claim <token>` and a park of the root in `backlog` or `icebox`. The daemon no longer sends that architect its own `worker-died` notice, which nobody received. A daemon restart or a repeated outbox send asks no second question. Where Dispatch can notify no person, the daemon posts the same text on the root as a comment and logs an error.
+time: 2027-01-01T06:56:13Z
+custom:
+  Issue: INFRA-9487
