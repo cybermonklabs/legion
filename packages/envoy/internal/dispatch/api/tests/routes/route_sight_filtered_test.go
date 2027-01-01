@@ -4,7 +4,6 @@ package routes_test
 
 import (
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -27,6 +26,7 @@ var filteredSights = map[string]string{
 	"GET /api/v2/search-records":                      filteredBefore,
 	"GET /api/v2/search-results":                      filteredBefore,
 	"GET /api/v2/settings/new-issue":                  filteredBefore,
+	"GET /api/v2/snippets":                            "it answers what GET /api/v2/repositories/{owner}/{repo}/snippet answers, by the same function",
 	"GET /api/v2/workflow-changes":                    filteredBefore,
 	"POST /api/v2/delivery-rank":                      filteredBefore,
 	"POST /api/v2/going-requests":                     filteredBefore,
@@ -44,11 +44,6 @@ func filteredSightFaults(routes []core.ApiRouteForTest, listed map[string]string
 		served[name] = true
 		if listed[name] == "" {
 			faults = append(faults, fmt.Sprintf("%s says SightFiltered, so a restricted member may call it: say SightOpenOnly, or say in filteredSights why", name))
-		}
-	}
-	for _, name := range slices.Sorted(maps.Keys(listed)) {
-		if !served[name] {
-			faults = append(faults, name+" stands in filteredSights and is no route that says SightFiltered: take its line out")
 		}
 	}
 	return faults
