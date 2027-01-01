@@ -12,12 +12,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -261,6 +264,161 @@ func TestOnlyTheIssuesDaemonRecordsAnAgentFailure(t *testing.T) {
 	if failures := roleFailedEvents(t, handler, issue); len(failures) != 0 {
 		t.Errorf("the events of %s hold %+v after three refused records, want none", issue, failures)
 	}
+}
+
+func selectRoleFailurePlan(t *testing.T, rig testserver.TaskWorkflowRig) *workflowstore.TaskWorkflow {
+	t.Helper()
+	const text = ":::plan_task{#work}\nBuild the first change.\n:::\n\n" +
+		":::plan_task{#more}\nBuild the second change.\n:::\n"
+	plan := testserver.CreateIssueDocument(t, rig.Handler, rig.Issue.Key, "plan.md", text)
+	testserver.AwaitSettled(t, rig.Database, plan.ID)
+	apitest.WantStatus(t, "select authored tasks that merge separately",
+		rig.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), rig.Daemon, map[string]any{
+			"source": "owner", "generation": 1, "artifact_id": plan.ID, "version": 1,
+			"tasks": []map[string]any{
+				{"id": "work", "role": "implementer", "merges": true},
+				{"id": "more", "role": "implementer", "merges": true},
+			},
+		}), http.StatusOK)
+	// The workflow response does not list untaken generated slots that are not ready.
+	workflow, err := workflowstore.ReadTaskWorkflow(t.Context(), rig.Database.Pool, rig.Issue.Key)
+	if err != nil {
+		t.Fatalf("read persisted slots for %s: %v", rig.Issue.Key, err)
+	}
+	return workflow
+}
+
+func TestAgentFailuresKeepWorkflowSlotKeys(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewTaskWorkflowRig(t)
+	issue := rig.Issue.Key
+	workflow := selectRoleFailurePlan(t, rig)
+	work := apitest.TaskSlotIn(t, *workflow, "work")
+	more := apitest.TaskSlotIn(t, *workflow, "more")
+	retro := workflow.Slot("generated/retro/1/" + work.Key)
+	if work.Key != issue+"/plan-md#work@1" || more.Key != issue+"/plan-md#more@1" || retro == nil {
+		t.Fatalf("the selected plan did not persist the two authored slots and the generated retro: %q, %q, %+v", work.Key, more.Key, retro)
+	}
+
+	other := rig
+	other.Issue = rig.RouteTour.Issue(t)
+	other.Daemon = testserver.OutageByItsDaemon(t, rig.RouteTour, core.LegionProjectOfForTest(other.Issue.Key), nil).As
+	foreign := apitest.TaskSlotIn(t, *selectRoleFailurePlan(t, other), "work")
+
+	const route = "/role-failures"
+	body := func(task, role, kind string) map[string]any {
+		failure := map[string]any{
+			"actor": apitest.DaemonSessionOf(core.LegionProjectOfForTest(issue)),
+			"kind": kind, "role": role, "cause": "provider_error", "launch": 1, "at": "2026-12-01T10:00:00Z",
+		}
+		if task != "" {
+			failure["task"] = task
+		}
+		return failure
+	}
+	t.Run("refused records append no events", func(t *testing.T) {
+		worker := rig.Worker(t, "session-without-daemon-authority")
+		for _, tc := range []struct {
+			name, key string
+			caller    testserver.TourCaller
+			status    int
+			code      string
+		}{
+			{"malformed key", work.Key + "/extra", rig.Daemon, http.StatusBadRequest, "INVALID_BODY"},
+			{"unknown generated slot", "generated/retro/2/" + work.Key, rig.Daemon, http.StatusBadRequest, "INVALID_BODY"},
+			{"another issue's real slot", foreign.Key, rig.Daemon, http.StatusBadRequest, "INVALID_BODY"},
+			{"no credential", work.Key, testserver.TourCaller{}, http.StatusUnauthorized, "NO_IDENTITY"},
+			{"another project's daemon", work.Key, other.Daemon, http.StatusForbidden, "PROJECT_SCOPE"},
+			{"worker claiming to be the daemon", work.Key, worker, http.StatusForbidden, "ACTOR_SESSION_MISMATCH"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				before := issueEventCount(t, rig.Database, issue)
+				answer := rig.Call(t, http.MethodPost, route, tc.caller, body(tc.key, "implementer", "start_failed"))
+				if after := issueEventCount(t, rig.Database, issue); after != before {
+					t.Errorf("refused write of %q changed the issue event count from %d to %d", tc.key, before, after)
+				}
+				apitest.RequireRefused(t, answer, tc.status, tc.code)
+			})
+		}
+	})
+
+	t.Run("authored and generated keys name distinct records", func(t *testing.T) {
+		requests := []map[string]any{
+			body(work.Key, "implementer", "start_failed"),
+			body(more.Key, "implementer", "start_failed"),
+			body(retro.Key, "retro", "process_lost"),
+		}
+		var recorded []roleFailureAnswer
+		for _, sent := range requests {
+			before := issueEventCount(t, rig.Database, issue)
+			answer := rig.Call(t, http.MethodPost, route, rig.Daemon, sent)
+			if answer.Code != http.StatusCreated {
+				t.Errorf("record workflow slot %q: status=%d body=%s; issue event count %d -> %d, want 201",
+					sent["task"], answer.Code, answer.Body.String(), before, issueEventCount(t, rig.Database, issue))
+				continue
+			}
+			got := apitest.DecodeBody[roleFailureAnswer](t, answer)
+			if got.Issue != issue || got.Failure.Task != sent["task"] {
+				t.Errorf("record of %q returned issue %s and task %q; want issue %s and the full key", sent["task"], got.Issue, got.Failure.Task, issue)
+			}
+			recorded = append(recorded, got)
+		}
+		if len(recorded) != len(requests) {
+			return
+		}
+		if recorded[0].EventID == recorded[1].EventID {
+			t.Errorf("two authored slots with the same role, kind and launch share event %d", recorded[0].EventID)
+		}
+
+		before := issueEventCount(t, rig.Database, issue)
+		retry := maps.Clone(requests[0])
+		retry["cause"], retry["at"] = "never_registered", "2026-12-01T10:05:00Z"
+		first := recorded[0]
+		again := recordedRoleFailure(t, rig.Call(t, http.MethodPost, route, rig.Daemon, retry), http.StatusOK, "retry under the same workflow slot")
+		if again.Issue != first.Issue || again.EventID != first.EventID || again.Seq != first.Seq ||
+			!again.CreatedAt.Equal(first.CreatedAt) || !sameRoleFailure(again.Failure, first.Failure) {
+			t.Errorf("retry answered %+v, want the original event %+v", again, first)
+		}
+		if after := issueEventCount(t, rig.Database, issue); after != before {
+			t.Errorf("retry changed the issue event count from %d to %d", before, after)
+		}
+		failures := roleFailedEvents(t, rig.Handler, issue)
+		if len(failures) != len(requests) {
+			t.Fatalf("read %d failure events, want %d: %+v", len(failures), len(requests), failures)
+		}
+		for i, event := range failures {
+			if event.ID != recorded[i].EventID || event.Payload.Task != requests[i]["task"] || !sameRoleFailure(event.Payload, recorded[i].Failure) {
+				t.Errorf("stored event %d holds %+v, want event %d for task %q without any change on retry", event.ID, event.Payload, recorded[i].EventID, requests[i]["task"])
+			}
+		}
+	})
+
+	t.Run("task is still optional", func(t *testing.T) {
+		answer := recordedRoleFailure(t, rig.Call(t, http.MethodPost, route, rig.Daemon, body("", "implementer", "start_failed")),
+			http.StatusCreated, "record without a task after a workflow has been selected")
+		for _, event := range roleFailedEvents(t, rig.Handler, issue) {
+			if event.ID == answer.EventID {
+				if _, set := event.Members["task"]; set {
+					t.Errorf("event %d holds a task although the daemon omitted it", event.ID)
+				}
+				return
+			}
+		}
+		t.Errorf("the issue holds no record of the failure without a task: event %d", answer.EventID)
+	})
+
+	t.Run("delayed record after an ordinary close", func(t *testing.T) {
+		if closed := apitest.ChangeIssue(t, other.Handler, other.Issue.Key, map[string]any{"status": "done"}, "alice"); closed.Status != "done" {
+			t.Fatalf("ordinary close returned %q, want done", closed.Status)
+		}
+		late := body(foreign.Key, "implementer", "start_failed")
+		late["actor"] = apitest.DaemonSessionOf(core.LegionProjectOfForTest(other.Issue.Key))
+		answer := recordedRoleFailure(t, other.Call(t, http.MethodPost, route, other.Daemon, late), http.StatusCreated, "record for a persisted slot after close")
+		if failures := roleFailedEvents(t, other.Handler, other.Issue.Key); len(failures) != 1 ||
+			failures[0].ID != answer.EventID || failures[0].Payload.Task != foreign.Key {
+			t.Errorf("the closed issue holds %+v, want one failure for %q", failures, foreign.Key)
+		}
+	})
 }
 
 // An agent failure notifies nobody. The issue is routed to a session, which a notifying event of
