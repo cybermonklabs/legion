@@ -658,10 +658,12 @@ test("board cards show the unread dot when events are newer than the viewer's la
     const board = await screen.findByRole("region", { name: "Project board" });
     const unread = within(board).getByRole("article", { name: "CORE-2 Ship the work" });
     await waitFor(() => {
-      expect(unread.querySelector('[title="Unread"]')).not.toBeNull();
+      expect(within(unread).getByRole("img", { name: "Unread" }).getAttribute("title")).toBe(
+        "Unread"
+      );
     });
     const read = within(board).getByRole("article", { name: "CORE-1 Plan the work" });
-    expect(read.querySelector('[title="Unread"]')).toBeNull();
+    expect(within(read).queryByRole("img", { name: "Unread" })).toBeNull();
   } finally {
     cleanup();
   }
