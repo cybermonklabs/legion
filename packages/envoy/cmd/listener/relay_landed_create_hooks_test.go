@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -747,6 +748,45 @@ func TestAStartOnALandedCreatesConsumerCountsItsOwnMissingMessages(t *testing.T)
 			}
 			end()
 			testwait.Receive(t, "the relay to end", ended)
+		})
+	}
+}
+
+// A relay starts on a consumer, and then on one that a create made late in its place. What the session has
+// answered is still proved from where the relay's first start began, since this relay had each message from
+// there. Control: start the proof with the next start's own facts, which do not name the consumer before.
+func TestAStartOnALandedCreatesConsumerGoesOnWithTheProofOfTheOneBefore(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []consumernames.Mode{consumernames.ModeFixed, consumernames.ModeFresh} {
+		t.Run("names "+string(mode), func(t *testing.T) {
+			t.Parallel()
+			r, _ := newLandedCreateRig(t, mode)
+			proves := func(start bus.SessionConsumerStart) session.ExpiryProof {
+				relay := r.relays.expiryRelay(landedCreateSession, start.StreamID)
+				return session.ExpiryAnswer{Position: start.ExpiryPosition(), Relay: relay}.Prove(relay, 0, time.Time{})
+			}
+			first := r.restart(t)
+			if first.pull == nil {
+				t.Fatalf("the relay's first start = %+v, want a pull", first)
+			}
+			began := proves(first.start)
+			if msg, err := first.pull.Next(testwait.Context(t)); err != nil || msg.Ack() != nil {
+				t.Fatalf("confirm a message of the first start's consumer: %v", err)
+			}
+			storeAs(t, r.relayRig, landedCreateSession, "unanswered-")
+			r.takeHeld(t, first.pull)
+			before := r.info(t)
+			failed, late := r.restartMisread(t), r.info(t)
+			if failed.pull != nil || late.Created.Equal(before.Created) || began.From == 0 || late.Config.OptStartSeq <= began.From {
+				t.Fatalf("the plant did not take: the restart whose create landed = %+v, want no pull and another consumer that starts after %d, where the relay's proof began, not at %d", failed, began.From, late.Config.OptStartSeq)
+			}
+			next := r.restart(t)
+			if next.pull == nil || next.start.Created {
+				t.Fatalf("the plant did not take: the next start = %+v, want the late consumer kept and a pull", next)
+			}
+			if proof := proves(next.start); !proof.Began.Equal(late.Created) || proof.From != began.From {
+				t.Errorf("the proof is of the consumer made at %s and begins at message %d, want the one made at %s and %d, where the relay's first proof began", proof.Began, proof.From, late.Created, began.From)
+			}
 		})
 	}
 }
