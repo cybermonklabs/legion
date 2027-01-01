@@ -28,9 +28,9 @@ const COUNT = 24;
 
 const TARGET = 20;
 
-async function personPost(key: string, body: string): Promise<string> {
+async function personPost(key: string, body: string, under = `dispatch://${key}`): Promise<string> {
   const response = await fetch(new URL(`/api/v2/issues/${key}/comments`, baseUrl), {
-    body: JSON.stringify({ body, under: `dispatch://${key}` }),
+    body: JSON.stringify({ body, under }),
     headers: { ...(await userHeaders("alice")), "Content-Type": "application/json" },
     method: "POST",
   });
@@ -328,7 +328,7 @@ async function movedSinceFirst(page: Page, ids: readonly string[]): Promise<stri
   }, ids);
 }
 
-// SLOW(>=2s): one issue with an answered question, three posts and three proposals, and six page loads at three widths.
+// SLOW(>=2s): one issue with an answered question, four posts and three proposals, and six page loads at three widths.
 test("each decision of a statement stands beside it in Spec and as a quiet line under it in Conversation, one press opens it, and nothing moves after the first paint @webkit", async ({
   page,
 }) => {
@@ -347,6 +347,7 @@ test("each decision of a statement stands beside it in Spec and as a quiet line 
     { body: "I read the log module before I wrote these." },
     { actor: SESSION, as: "agent" }
   );
+  await personPost(key, "Go on.", `dispatch://${key}/comment/${agent.id}`);
   const underAnswer = await propose(key, asked, "Each write goes to the log first.");
   const informed = await operate(key, {
     informed_by: [asked, `dispatch://${key}/comment/${failed}`],
