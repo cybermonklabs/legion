@@ -844,8 +844,9 @@ func TestATodoReadSurvivesAConcurrentRelist(t *testing.T) {
 		t.Fatalf("the issue worker recorded %+v before admission read the todo, want no record yet", got)
 	}
 	debt := rig.w.issueReconcileOwed
-	if !debt.all || !debt.issues[issue] {
-		t.Fatalf("after the todo, the reconcile owes %+v, want both the relist and the issue read", debt)
+	waitForCatchUp, owesIssue := debt.issues[issue]
+	if !debt.all || !owesIssue || waitForCatchUp {
+		t.Fatalf("after the todo, the reconcile owes %+v, want both the relist and an admission-only read of %s", debt, issue)
 	}
 
 	rig.w.reconcileOwed(t.Context())
