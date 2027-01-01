@@ -379,8 +379,7 @@ func TestAMentionKeepsASnoozeThatCommitsBesideIt(t *testing.T) {
 	storetest.LetThreadRowsLackAPart(t, f.database)
 	root := apitest.DecodeBody[model.Comment](t, f.Comment(t, mentionAlice, map[string]any{"body": "The rollout started."})).ID
 	snooze := lockstep.HoldRow(t, f.database, &lockstep.Hold{Name: "Bob's snooze"}, `
-		insert into user_threads (login, thread_id, kind, project_key, issue_key) values ($1, $2, 'comment', 'TEST', $3)
-		on conflict (login, thread_id) do update set read_through = null`, apitest.MentionBob, root, f.issue)
+		insert into user_threads (login, thread_id, kind, project_key, issue_key) values ($1, $2, 'comment', 'TEST', $3)`, apitest.MentionBob, root, f.issue)
 	body := "Can " + apitest.BobLink + " check it?"
 	replied := make(chan *httptest.ResponseRecorder, 1)
 	go func() {

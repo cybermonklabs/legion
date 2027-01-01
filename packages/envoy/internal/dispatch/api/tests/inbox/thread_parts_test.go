@@ -15,7 +15,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
 )
 
 func (rig seenRig) ask(t *testing.T, owner, question, login string) string {
@@ -262,20 +264,23 @@ func TestARowWithoutAPartIsNoThreadOfItsPerson(t *testing.T) {
 			planted := rig.plantedRows(t)
 			requirePlanted := func(request markRequest) {
 				t.Helper()
-				rows := rig.plantedRows(t)
-				for index, row := range rows {
-					if row != planted[index] {
-						t.Errorf("%s leaves a row without a part as %s, want %s", request, row, planted[index])
-					}
+				if rows := rig.plantedRows(t); !slices.Equal(rows, planted) {
+					t.Errorf("%s leaves the rows without a part as %q, want %q", request, rows, planted)
 				}
-				planted = rows
 			}
 			requireSameAnswers(t, "with rows without a part", rig.answers(t, reads...), before)
+			project := lockstep.HoldOwner(t, rig.database, &lockstep.Hold{Name: "the project's lock"}, store.ProjectOwner(countsPublicProject))
+			if err := store.AllowIdle(t.Context(), project.Tx, time.Minute); err != nil {
+				t.Fatal(err)
+			}
 			for index, request := range requests {
 				if got := rig.answer(t, request); got != answered[index] {
-					t.Errorf("with rows without a part, %s answers %s, want %s", request, got, answered[index])
+					t.Errorf("with rows without a part, while another transaction holds the project's lock, %s answers %s, want %s", request, got, answered[index])
 				}
 				requirePlanted(request)
+			}
+			if err := project.Tx.Commit(t.Context()); err != nil {
+				t.Errorf("the project's lock ended before the requests did: %v", err)
 			}
 
 			elsewhere := without.requestsByFilter(t)

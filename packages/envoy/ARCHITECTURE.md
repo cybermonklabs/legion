@@ -1656,9 +1656,11 @@ The four share one module, which pins their dependency versions, and one image; 
   The list of a person's marks reads an issue mark's project from `user_issue_state.issue_key` in the same way.
 
 - A row of `user_threads` without `read_through` gives its person no part in the thread, and a row without `project_key` is a conversation with an agent.
+  Both columns are `not null`, so the schema refuses both kinds of row, and the rules below let a later schema permit them.
   A read of a thread's people or marks asks `store.ProjectThreadPartSQL`, unless its own conditions already leave such a row out.
+  The counts of `graphcensus/sizing_kinds.go` are the exception: they would count both kinds.
   A list of the Inbox leaves out a row without a project by its check of access, and `unseenThreadsStatement` names no such row as hidden.
-  A write that marks a thread as read or dismissed, or takes a dismissal back, passes over both.
+  A write that marks a thread as read or dismissed, or takes a dismissal back, passes over both, and takes no lock of their projects.
   Another person's reply leaves a row without `read_through` as it is, and a mention, or the person's own post, gives it a part.
 
 - An issue-tree page reads block text, authored order and rendering context from one indexed document revision in its repeatable-read transaction.
