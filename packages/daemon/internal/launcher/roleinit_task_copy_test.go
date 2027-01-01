@@ -293,3 +293,48 @@ func TestASandboxTaskReceivesOnlyItsOwnWorkspaceRecoveryNotice(t *testing.T) {
 			got, p.copyA.Dir, p.headA, issueHead)
 	}
 }
+
+func TestASandboxTaskFindsALateWriteInItsRecoveryArchive(t *testing.T) {
+	t.Parallel()
+	p := newTaskCopyPod(t)
+	if dir, err := p.start(p.nameA, p.headA, "-"); err != nil || dir != p.copyA.Dir {
+		t.Fatalf("the assigned checkout opened in %q (%v), want %s", dir, err, p.copyA.Dir)
+	}
+	held := fixturegit.NewDisplacedFile(t, p.copyA.Dir)
+	if notices, err := workspace.RecoveryNotices(p.copyA.Dir, p.issueID); err != nil || len(notices) != 0 {
+		t.Fatalf("the fixture should start with a matching archived preimage, got %q (%v)", notices, err)
+	}
+	issueHead := p.layout.Head(claim.IssueBranch(p.issueID))
+	if err := os.WriteFile(filepath.Join(p.issue.Dir, ".jj", "legion-stale-recovery-"+issueHead), []byte(issueHead+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	const role, generation = "tester", 1
+	const original = "Read the assigned files."
+	f := newFleet(t, waitBound(t), role)
+	conn := f.role(role)
+	promptFile := filepath.Join(generationDir(filepath.Join(f.fixed, RolePrivateDir), generation), runtime.SystemPromptFile)
+	start := conn.start(shimwire.LauncherStart{
+		ID: "start-assigned", Generation: generation,
+		Argv: []string{"/bin/sh", "-ec", fixturegit.ObserveRecoveryPrompt + `observe_recovery_prompt "$@"`,
+			"capture-role-prompt", held.Exchange, "--append-system-prompt", promptFile},
+		Env: []string{
+			"PATH=" + p.path, "HOME=" + filepath.Join(p.layout.Root, "home"),
+			"LEGION_ISSUE=" + p.issueID, "LEGION_WORKSPACE=" + p.issue.Dir,
+			workspace.TaskDefaultBranchVariable + "=main",
+			workspace.TaskWorktreeNameVariable + "=" + p.nameA,
+			workspace.TaskWorktreeHeadVariable + "=" + p.headA,
+		},
+		Files: map[string]string{runtime.SystemPromptFile: original},
+	})
+	if !start.OK {
+		t.Fatalf("start of the assigned task = %+v; launcher's log: %s", start, f.stderr.String())
+	}
+	held.WriteBeforePrompt()
+	if exit := conn.awaitExit(generation); exit.Code != 0 || exit.Signal != "" {
+		t.Fatalf("the assigned role exited as %+v; launcher's log: %s", exit, f.stderr.String())
+	}
+	if got := held.CheckPrompt(original); strings.Contains(got, issueHead) {
+		t.Fatalf("the assigned role's prompt included the issue checkout's recovery commit %s: %q", issueHead, got)
+	}
+}

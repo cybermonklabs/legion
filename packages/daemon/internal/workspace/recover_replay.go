@@ -160,13 +160,16 @@ func replayDisplacements(root *os.Root, replay string) ([]fs.DirEntry, error) {
 	return entries, errors.Join(err, dir.Close())
 }
 
-func replayArchiveHasChanges(root *os.Root, replay string) (bool, error) {
+func replayArchiveNeedsNotice(root *os.Root, replay string, includeUnchanged bool) (bool, error) {
 	entries, err := replayDisplacements(root, replay)
 	if errors.Is(err, unix.ENOTDIR) || errors.Is(err, unix.ELOOP) {
 		return true, nil
 	}
 	if err != nil || len(entries) == 0 {
 		return false, err
+	}
+	if includeUnchanged {
+		return true, nil
 	}
 	staged, err := readStagedReplay(root, replay)
 	if err != nil || !staged.Atomic {

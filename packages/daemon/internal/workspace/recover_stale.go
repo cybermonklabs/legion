@@ -789,8 +789,18 @@ func workspaceRecoveryNotice(dir, issue, commit string) string {
 	return fmt.Sprintf("%s: Jujutsu saved edits from working copy %s in commit %s. The edits are not on disk. Run `jj diff -r %s` in that copy to see them.", issue, dir, commit, commit)
 }
 
-// RecoveryNotices reads the working copy's saved commits and displaced file archives for its next role.
+// RecoveryNotices reports saved commits and archives with changes observed on disk.
 func RecoveryNotices(dir, issue string) ([]string, error) {
+	return recoveryNotices(dir, issue, false)
+}
+
+// RecoveryPromptNotices includes retained displaced files because an editor can
+// still write to an open file after the prompt is composed.
+func RecoveryPromptNotices(dir, issue string) ([]string, error) {
+	return recoveryNotices(dir, issue, true)
+}
+
+func recoveryNotices(dir, issue string, includeUnchangedArchives bool) ([]string, error) {
 	if dir == "" || issue == "" {
 		return nil, nil
 	}
@@ -822,11 +832,11 @@ func RecoveryNotices(dir, issue string) ([]string, error) {
 		if !strings.HasPrefix(replay+"\n", body) {
 			return notices, errors.Join(err, fmt.Errorf("the file archive record in %s disagrees with its journal name %s", dir, replay))
 		}
-		changed, readErr := replayArchiveHasChanges(root, filepath.Join(".jj", replay))
+		needed, readErr := replayArchiveNeedsNotice(root, filepath.Join(".jj", replay), includeUnchangedArchives)
 		if readErr != nil {
 			return notices, errors.Join(err, readErr)
 		}
-		if !changed {
+		if !needed {
 			continue
 		}
 		journal := filepath.Join(jj.Name(), replay)

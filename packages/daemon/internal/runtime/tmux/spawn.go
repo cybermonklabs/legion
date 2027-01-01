@@ -483,7 +483,7 @@ func (r *Runtime) launchPane(ctx context.Context, spec runtime.SpawnSpec, start 
 			return runtime.Locator{}, fmt.Errorf("spawn %s: provision the task workspace: %w", spec.Claim, err)
 		}
 	}
-	notices, noticeErr := workspace.RecoveryNotices(workDir, spec.Issue)
+	notices, noticeErr := workspace.RecoveryPromptNotices(workDir, spec.Issue)
 	if noticeErr != nil {
 		r.log.Warn("read workspace recovery", "issue", spec.Issue, "workspace", workDir, "error", noticeErr)
 	}

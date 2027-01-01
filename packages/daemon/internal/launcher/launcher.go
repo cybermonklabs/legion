@@ -1338,7 +1338,7 @@ func (m *manager) deferWorkspaceRecovery(start shimwire.LauncherStart, env []str
 }
 
 func workspaceRecoveryText(dir, issue string, stderr io.Writer) string {
-	notices, err := workspace.RecoveryNotices(dir, issue)
+	notices, err := workspace.RecoveryPromptNotices(dir, issue)
 	if err != nil {
 		fmt.Fprintf(stderr, "launcher: read workspace recovery of %s: %v\n", dir, err)
 	}
