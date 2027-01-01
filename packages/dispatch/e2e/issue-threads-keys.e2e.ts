@@ -14,6 +14,8 @@ import { setLiveSessions } from "./agents";
 import { createAsk, createIssue, createProject, getIssue, patchIssue } from "./api";
 import { recordClipboard } from "./clipboard";
 import { nextFrames } from "./frames";
+import { drawer, peekTrigger } from "./inbox-drawer";
+import { selectRow } from "./inbox-pane";
 import {
   asSession,
   holdReadMarks,
@@ -1252,4 +1254,139 @@ test("on the Threads tab y on the question's row with nothing open copies the qu
       `${key} on the Conversation tab moved the hidden Threads tab`
     ).toEqual(before);
   }
+});
+
+const ESCAPE_PLACES = ["the Inbox page", "the Inbox drawer", "the Threads tab"] as const;
+
+type EscapePlace = (typeof ESCAPE_PLACES)[number];
+
+type EscapeControl = "the box" | "Send";
+
+interface EscapeReading {
+  readonly control: EscapeControl;
+  readonly drawer: "open" | "closed";
+  readonly focus: string;
+  readonly place: EscapePlace;
+  readonly thread: "open" | "closed";
+  readonly width: number;
+  readonly words: string;
+}
+
+async function openClockThread(page: Page, place: EscapePlace, seeded: Seeded): Promise<Locator> {
+  if (place === "the Inbox page") {
+    await page.goto("/");
+    await expect(rowIn(page, INBOX, seeded.rows.clock)).toBeVisible();
+    await selectRow(page, seeded.rows.clock);
+    return page.locator(INBOX.pane).first().getByRole("textbox", { name: "Reply" });
+  }
+  if (place === "the Inbox drawer") {
+    await page.goto("/agents");
+    await peekTrigger(page).click();
+    return drawer(page)
+      .locator(`[data-inbox-row="${seeded.rows.clock}"]`)
+      .getByRole("textbox", { name: "Reply" });
+  }
+  await page.goto(threadsAt(seeded.key, seeded.ids.clock));
+  return page.locator(THREADS.pane).getByRole("textbox", { name: "Reply" });
+}
+
+async function steadyReading<T>(page: Page, read: () => Promise<T>): Promise<T> {
+  const deadline = Date.now() + SETTLE_MS;
+  let last = await read();
+  while (Date.now() < deadline) {
+    await nextFrames(page);
+    await sleep(150);
+    const again = await read();
+    if (isDeepStrictEqual(again, last)) return again;
+    last = again;
+  }
+  return last;
+}
+
+async function afterEscape(
+  page: Page,
+  box: Locator,
+  rowId: string,
+  at: Pick<EscapeReading, "control" | "place" | "width">
+): Promise<EscapeReading> {
+  const reading = await steadyReading(page, async () => {
+    const focus = await page.evaluate((row) => {
+      const active = document.activeElement;
+      if (active === null || active === document.body || active === document.documentElement) {
+        return "nothing";
+      }
+      if (active instanceof HTMLTextAreaElement) return "the box";
+      if (active.matches("button[type='submit']")) return "Send";
+      if (active.getAttribute("data-inbox-row") === row) return "the thread's row";
+      const named = active.getAttribute("aria-label") ?? active.textContent ?? "";
+      return `${active.tagName.toLowerCase()} ${named.trim().slice(0, 40)}`;
+    }, rowId);
+    const shown = await box.isVisible();
+    return {
+      ...at,
+      drawer: (await drawer(page).isVisible()) ? ("open" as const) : ("closed" as const),
+      focus,
+      thread: shown ? ("open" as const) : ("closed" as const),
+      words: shown ? await box.inputValue() : "",
+    };
+  });
+  if (reading.thread === "open" || reading.focus !== "the thread's row") return reading;
+  await page.keyboard.press("Enter");
+  await expect(box, `Enter on the thread's row opened it again in ${at.place}`).toBeVisible();
+  return { ...reading, words: await box.inputValue() };
+}
+
+function escapeLeaves(
+  place: EscapePlace,
+  width: number,
+  control: EscapeControl,
+  words: string
+): EscapeReading {
+  const single = place !== "the Inbox drawer" && width < 1024;
+  return {
+    control,
+    drawer: place === "the Inbox drawer" ? "open" : "closed",
+    focus: single && control === "the box" ? "the box" : "the thread's row",
+    place,
+    thread: single && control === "Send" ? "closed" : "open",
+    width,
+    words,
+  };
+}
+
+// SLOW(>=2s): it seeds four threads and opens one in three places at each of three widths.
+test("Escape in the reply box of a thread, and on its Send, takes one step and keeps the words: on the Inbox page and the Threads tab beside the list, and in the Inbox drawer, it goes to the thread's row and the drawer stays open; in the single layout the box keeps the caret and Send goes back to the list @phone", async ({
+  isMobile,
+  page,
+}) => {
+  test.setTimeout(180_000);
+  const seeded = await seed({ more: false });
+  await holdReadMarks(page);
+  const widths = isMobile ? [page.viewportSize()?.width ?? 0] : [1440, 800, 390];
+  const readings: EscapeReading[] = [];
+  const expected: EscapeReading[] = [];
+  for (const width of widths) {
+    if (!isMobile) await page.setViewportSize({ height: 900, width });
+    for (const place of ESCAPE_PLACES) {
+      const words = `kept at ${width} in ${place}`;
+      const box = await openClockThread(page, place, seeded);
+      await expect(box, `the reply box of the thread in ${place} at ${width} px`).toBeVisible();
+      await box.click();
+      await page.keyboard.press("ControlOrMeta+a");
+      await page.keyboard.type(words);
+      await page.keyboard.press("Escape");
+      readings.push(
+        await afterEscape(page, box, seeded.rows.clock, { control: "the box", place, width })
+      );
+      expected.push(escapeLeaves(place, width, "the box", words));
+      await box.locator("xpath=ancestor::form[1]").locator("button[type='submit']").focus();
+      await page.keyboard.press("Escape");
+      readings.push(
+        await afterEscape(page, box, seeded.rows.clock, { control: "Send", place, width })
+      );
+      expected.push(escapeLeaves(place, width, "Send", words));
+    }
+  }
+  console.log(`where one Escape leaves the reader: ${JSON.stringify(readings, null, 2)}`);
+  expect(readings).toEqual(expected);
 });
