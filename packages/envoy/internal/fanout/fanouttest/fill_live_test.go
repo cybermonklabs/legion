@@ -187,7 +187,7 @@ func TestTheBucketRefusesARowPastItsCapAndKeepsTheOldOnes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg := FanoutBucket()
+	cfg := FanoutBucket("fanout")
 	if cfg.MaxBytes != 1200<<20 {
 		t.Errorf("the bucket's cap is %d bytes, want 1200 MiB", cfg.MaxBytes)
 	}

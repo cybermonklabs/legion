@@ -5,7 +5,7 @@
 # must fail: TestJudge/instruction-to-the-replaced-session-on-its-agent-subject
 --- a/packages/envoy/internal/visible/visible.go
 +++ b/packages/envoy/internal/visible/visible.go
-@@ -228,7 +228,7 @@
+@@ -280,7 +280,7 @@
  		return Verdict{Answer: Withheld, Err: name.Err}
  	}
  	if copied.isInputTo(reader.Replaced) {

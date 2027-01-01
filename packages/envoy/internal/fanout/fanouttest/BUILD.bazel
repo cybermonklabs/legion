@@ -265,7 +265,7 @@ go_control_run_test(
         ("last-place-error-not-told", "TestASliceWhoseLastPlaceIsNotStoredIsNotDone", "want done and no error only where the last place stands"),
         ("place-judged-by-the-entries-passed", "TestASliceIsJudgedByThePlaceThatItStored", "want a slice that passes its end during the write of its last place not done"),
         ("claim-not-looked-at", "TestAnOldOwnerWritesNoRowOverTheNewOwners", "the row that stands is \"own\"'s"),
-        ("mark-under-the-old-claim", "TestALateWriteCannotUndoANewerOne", "the end of long ago is stored over the newer write"),
+        ("mark-under-the-old-claim", "TestALateWriteCannotUndoANewerOne", "the place of long ago is stored over the newer write"),
         ("missing-answer-counts", "TestAWriteIsSentAgainForAsLongAsNoServerAnswers", "that no server answered 22 times:"),
         ("slice-asked-for-once", "TestAReplicaTakesASliceAndOpensItsLogOnceTheServersAnswer", "the slice does not begin after one request without an answer:"),
     ]

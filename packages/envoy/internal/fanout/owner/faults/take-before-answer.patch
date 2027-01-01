@@ -1,0 +1,11 @@
+diff --git a/packages/envoy/internal/fanout/owner/look.go b/packages/envoy/internal/fanout/owner/look.go
+--- a/packages/envoy/internal/fanout/owner/look.go
++++ b/packages/envoy/internal/fanout/owner/look.go
+@@ -143,6 +143,7 @@
+ }
+ 
+ func (p *Process) take(ctx, run context.Context, slice int, revision uint64) error {
++	p.begin(run, slice, state.Owner{Process: p.id, Revision: revision})
+ 	owner, answer, err := p.owners.TakeOwner(ctx, slice, p.id, revision)
+ 	if answer.Outcome == state.Stored && owner.Revision == revision {
+ 		owner, answer, err = p.owners.TakeOwner(ctx, slice, p.id, revision)

@@ -567,6 +567,8 @@ const quoted = (bytes: number) => bytes + 2;
 /** @internal The most bytes of a field's plain text, as its reader takes it. */
 export function plainTextMaxBytes(field: FormField): number {
   switch (field.kind) {
+    case "subject":
+      return SUBJECT_MAX_BYTES;
     case "uint":
     case "time":
       return rangeOf(field).most.toString().length;

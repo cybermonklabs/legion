@@ -3,7 +3,7 @@
 # must fail: TestJudge/direct-post-with-the-command-that-answers-it
 --- a/packages/envoy/internal/visible/direct.go
 +++ b/packages/envoy/internal/visible/direct.go
-@@ -63,7 +63,7 @@
+@@ -64,7 +64,7 @@
  
  var directPostKeys = []string{"id", "issue_key", "artifact_id", "artifact_name", "direct_session_id", "broadcast_id",
  	"author", "body", "body_truncated", "reply_to", "answers", "ask_id", "thread_root_id", "created_at", "edited_at",

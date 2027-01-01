@@ -18,7 +18,7 @@ import (
 func TestOnlyAMissingAnswerIsWaitedOut(t *testing.T) {
 	for _, err := range []error{
 		ErrLimit, nats.ErrNoResponders, jetstream.ErrNoStreamResponse, nats.ErrTimeout, nats.ErrDisconnected, nats.ErrReconnectBufExceeded, bus.ErrNotFromLeader, bus.ErrOtherAnswer,
-		jetstream.ErrInvalidJSAck, jetstream.ErrInvalidJetStreamResponse, jetstream.ErrConsumerCreationResponseEmpty,
+		jetstream.ErrInvalidJSAck, jetstream.ErrInvalidJetStreamResponse, jetstream.ErrConsumerCreationResponseEmpty, jetstream.ErrConsumerResetResponseEmpty,
 		&jetstream.APIError{Code: 503, ErrorCode: 10008}, &jetstream.APIError{Code: 500, ErrorCode: 10009},
 		&nats.APIError{Code: 503, ErrorCode: 10008}, &nats.APIError{Code: 500, ErrorCode: 10009},
 		&jetstream.APIError{Code: 503, ErrorCode: 10023, Description: "insufficient resources"}, &nats.APIError{Code: 503, ErrorCode: 10077, Description: "raft: no leader"},

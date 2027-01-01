@@ -4,7 +4,7 @@
 # must fail: TestRecordedAsksOfAnEvent/uncuttable-event-of-no-project
 --- a/packages/envoy/internal/visible/visible.go
 +++ b/packages/envoy/internal/visible/visible.go
-@@ -314,6 +314,9 @@
+@@ -361,6 +361,9 @@
  // A record of no project that asks nothing is Whole even for a limited member where Judge withholds a
  // GitHub or Slack event. Like the copy, a record of Slack waits until the list of private projects is whole.
  func JudgeRecorded(reader Reader, private PrivateList, facts RecordedFacts) (Answer, error) {

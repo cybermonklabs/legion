@@ -497,7 +497,7 @@ func (s *sliceRun) place() (stored uint64, err error) {
 		if passed == stored {
 			return nil
 		}
-		place := native.FanoutPlace{LogID: s.logID, LogSeq: passed, LogAt: logAt, MailboxID: s.mailboxID, MailboxSeq: mailbox, NamedSeq: named, NamedAt: namedAt}
+		place := native.FanoutPlace{LogID: s.logID, LogSeq: passed, LogAt: logAt, Began: &native.FanoutBegan{LogID: s.logID, LogSeq: passed}, MailboxID: s.mailboxID, MailboxSeq: mailbox, NamedSeq: named, NamedAt: namedAt}
 		if named != 0 {
 			place.NamedLogID = s.logID
 		}

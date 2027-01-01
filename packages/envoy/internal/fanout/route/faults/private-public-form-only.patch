@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/route/apply.go b/packages/envoy/internal/fanout/route/apply.go
+--- a/packages/envoy/internal/fanout/route/apply.go
++++ b/packages/envoy/internal/fanout/route/apply.go
+@@ -206,7 +206,7 @@
+ 
+ func (s *State) addTopics(m Message) {
+ 	s.matched = s.matched[:0]
+-	for _, name := range contracts.PublicSpellings(m.Subject) {
++	for _, name := range []string{contracts.PublicForm(m.Subject)} {
+ 		s.matched = s.index.match(s.matched, name, contracts.IsGithubNamedOnlySubject(name))
+ 	}
+ 	for _, id := range s.matched {

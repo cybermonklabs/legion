@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/followers/sight.go b/packages/envoy/internal/fanout/followers/sight.go
+--- a/packages/envoy/internal/fanout/followers/sight.go
++++ b/packages/envoy/internal/fanout/followers/sight.go
+@@ -11,7 +11,7 @@
+ 
+ func (s sight) project(project string) bool {
+ 	switch {
+-	case s.sees == SeesAll || s.projects[project]:
++	case s.sees != "":
+ 		return true
+ 	case s.sees == SeesListed || s.doubt != "":
+ 		return false

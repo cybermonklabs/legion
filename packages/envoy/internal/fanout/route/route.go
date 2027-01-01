@@ -4,23 +4,17 @@
 // rule of fan-out that decides a recipient or a body, and it imports no NATS package: the log
 // reader brings it messages and the copy writer stores what it decides.
 //
-// Every copy's Envoy-Message-Id is 64 lowercase hex characters, made in one of three ways. Each hash
-// is SHA-256 over a tag and then fields, as main's publication digest is: a text, or the raw bytes of
-// a SHA-256, as its length in eight big-endian bytes and then its bytes, a number as its value in
-// eight big-endian bytes.
+// internal/copyform makes the id and the body of a message's copy, for the service that reads one
+// message as well, so a host can see that two of them are one message. Every copy of a message has
+// one id, of whatever kind. Who may see the message is for internal/visible (NewVisibility).
 //
-//   - A native message, one whose envelope states a sender and that carries a Nats-Msg-Id, takes
-//     its publication digest, which hashes neither a log number nor a mailbox.
-//   - Any other message takes envoy-message-id-v1 over its subject and then its envelope's event id.
-//     A restore of the log keeps both, so every copy of the message, of every kind, keeps one id. A
-//     message without an event id gives nobody a copy.
-//   - A marker without a message takes envoy-marker-id-v1 over its kind and the session of its
-//     mailbox, and then its own fields. A gap's are its reason, its since in milliseconds, the
-//     Envoy-Log-Id and Envoy-Change of its header, and its last_lost_log_seq where it names one: a
-//     number counts only with its log's identity, and a gap of a later stay is a new notice. A
-//     project_removed word's are its project and the Envoy-List-Write id of the list entry that
-//     removed it: an entry written back after a recovery of the log keeps its write id, so the word
-//     keeps its id.
+// A marker without a message takes its Envoy-Message-Id from envoy-marker-id-v1 over its kind and
+// the session of its mailbox, and then its own fields, as copyform.IDWriter hashes them. A gap's are
+// its reason, its since in milliseconds, the Envoy-Log-Id and Envoy-Change of its header, and its
+// last_lost_log_seq where it names one: a number counts only with its log's identity, and a gap of a
+// later stay is a new notice. A project_removed word's are its project and the Envoy-List-Write id
+// of the list entry that removed it: an entry written back after a recovery of the log keeps its
+// write id, so the word keeps its id.
 package route
 
 import (
@@ -31,6 +25,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/visible"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -39,11 +34,18 @@ import (
 // own data on the message and never from a header; its subject; its header as nats.go decodes it;
 // its header block as the log stores it, byte for byte, which the lane rule reads, so the reader
 // fills it for every message on an Envoy lane; and its stored body.
+//
+// First is the name under which the message first came, as bus.FirstSubject reads it: the subject
+// itself for all but a message that a listener stored again under another. Where nobody can tell it,
+// First is empty, and only a session that may see every project gets the message. RoleCopy says that
+// the message is a role's, on a name of an agent's own, and lies in the role's mailbox too.
 type Message struct {
 	LogID       string
 	Seq         uint64
 	StoredAt    int64
 	Subject     string
+	First       string
+	RoleCopy    bool
 	Header      map[string][]string
 	HeaderBlock []byte
 	Data        []byte
@@ -52,29 +54,32 @@ type Message struct {
 // Copy is one entry route decides to write into one session's mailbox: the session at the end of
 // the chain; the context id of its mailbox subject, from the rights of the entry that judged it;
 // native's kind word; the number of that entry's first writing and the change by which the session
-// came to this path (the entry's came_by); its Envoy-Message-Id, by the package's rules; and the
-// encoded copy body or gap. A gap's Envoy-Log-Id is that of the message route applied. Copies of one
-// message can share a Body, so nobody may change it.
+// came to this path (the entry's came_by); its Envoy-Message-Id, by the package's rules; its
+// Envoy-First-Subject, which is the message's first name where that is not its name in the log,
+// native.FirstSubjectUnknown where nobody can tell it, and else empty; and the encoded copy body or gap. A
+// gap's Envoy-Log-Id is that of the message route applied. Copies of one message can share a Body, so
+// nobody may change it.
 type Copy struct {
-	Session   string
-	Context   string
-	Kind      string
-	ListSeq   uint64
-	Change    uint64
-	MessageID string
-	Body      []byte
+	Session      string
+	Context      string
+	Kind         string
+	ListSeq      uint64
+	Change       uint64
+	MessageID    string
+	FirstSubject string
+	Body         []byte
 }
 
 // The kinds of a copy route makes.
 const (
 	// KindMessage is the message's stored text, after the cut of what the session may not see, and
-	// without github_body and what a Dispatch event holds for the servers alone. Where the message's
-	// mention keys pass their bound, the copy goes without them, and a mention may then show twice.
+	// without github_body and what a Dispatch event holds for the servers alone. Its mention keys are those
+	// whose name is a session id. Where these pass their bound, the copy goes without them, and a mention
+	// may then show twice.
 	KindMessage = native.SessionMailCopyKindMessage
-	// KindTooLarge is the listener's word in place of a text whose finished body passes copyrules'
-	// bound, with the message's own other fields. Its summary is left out where the message names a
-	// project besides its origin_project or route cannot tell. Where the word does not fit with the
-	// mention keys they go, and then all of the word but its topic.
+	// KindTooLarge is Envoy's word in place of a text that is over copyrules.MaxFinishedBody as the copy
+	// would hold it. Its size, its repository and its other fields are those of the text that the session
+	// may see, never of what is cut out of it. It has the mention keys that a message would have.
 	KindTooLarge = native.SessionMailCopyKindTooLarge
 	// KindGap is fan-out's entry that mail may be missing.
 	KindGap = native.SessionLiveGap
@@ -97,8 +102,18 @@ type Verdict struct {
 	Dropped    []Drop
 }
 
-// Drop is a session that gets nothing of a message, and why.
-type Drop struct{ Session, Reason string }
+// ForgedPrivateName is the reason in Verdict.Forged for a message on a private name that is not one of
+// a private project's events, or whose text does not tell the event that the name tells.
+const ForgedPrivateName = "private_name"
+
+// Drop is a session that gets nothing of a message, and why. Err is always set with DropUnreadable, and
+// with DropWithheld where internal/visible has an error (visible.Verdict.Err), as for a text whose
+// projects nobody can tell. It is a *frameprojects.Failure where the code that cuts a text failed, which
+// the caller logs.
+type Drop struct {
+	Session, Reason string
+	Err             error
+}
 
 // The reasons of a Drop.
 const (
@@ -110,7 +125,8 @@ const (
 	DropBeforeBorder = "before_border"
 	// DropNoBorder is a daemon instruction while no border of instructions is set.
 	DropNoBorder = "no_border"
-	// DropUnreadable is a message whose envelope no copy can be built from.
+	// DropUnreadable is a message of which no copy can be made, for this session or any other, however
+	// often it is tried: a copy cannot hold its text, its name or its first name.
 	DropUnreadable = "unreadable"
 )
 
@@ -158,47 +174,67 @@ type ListDecoder interface {
 }
 
 // Answer is visible's answer for one copy.
-type Answer int
+type Answer = visible.Answer
 
 // Visible's answers.
 const (
 	// NotNow is a list of private projects that cannot be read: the session is behind.
-	NotNow Answer = iota
+	NotNow = visible.NotNow
 	// Whole is the message as it stands.
-	Whole
+	Whole = visible.Whole
 	// Cut is the message without what the session may not see: the data visible returns.
-	Cut
+	Cut = visible.Cut
 	// Withheld is a message the session may not see.
-	Withheld
-	// AnotherSession is a message on a lane of another session.
-	AnotherSession
+	Withheld = visible.Withheld
+	// AnotherSession is an instruction to a session that this one replaced.
+	AnotherSession = visible.AnotherSession
 )
 
 // Judgement is one question to visible: may Session, whose mailbox gets the copy, see the message by
 // Rights? Named is the session whose direct name the message bears: the chain's start for direct mail
-// along a chain, the parent for a subagent's subject, and empty for mail of a topic.
+// along a chain, the parent for a subagent's subject, and empty for mail of a topic. Replaced are the
+// sessions whose direct mail comes to Session along that chain. Copied is the message as internal/visible
+// reads it.
 type Judgement struct {
-	Session string
-	Named   string
-	Rights  Rights
+	Session  string
+	Named    string
+	Replaced []string
+	Rights   Rights
+	Copied   visible.Copy
 	Message
 }
 
 // Visibility judges how much of one copy one session may see. This package calls it visible. Its data
-// counts only with Cut: with NotNow fan-out obeys the answer alone.
+// counts only with Cut: with NotNow fan-out obeys the answer alone. An error with Withheld is that of
+// visible.Verdict, and goes on in Drop.Err. With any other answer it means that there is no judgement.
 type Visibility interface {
 	Judge(j Judgement) (answer Answer, data []byte, err error)
 }
 
 const entryLife = int64(72 * time.Hour)
 
-// Counts are the messages route held back where no Verdict field shows them, counted from New on:
-// messages on a subagent's subject whose parent cannot be read, and daemon instructions to an
-// owned session stored before the border, or while no border is set.
+// Counts are the messages that no Verdict field shows, counted from New on: messages on a subagent's
+// subject whose parent cannot be read; daemon instructions to an owned session stored before the
+// border, or while no border is set; messages on notifications.agent.<session> for an owned session;
+// copies of a role's message, left out since the role's mailbox has the message; and, under every
+// name, messages for an owned session of which nobody can tell the first name or the project of the
+// text, whoever gets them. In good order Untold stays at zero.
 type Counts struct {
 	SubagentUndecoded uint64
 	BeforeBorder      uint64
 	NoBorder          uint64
+	AgentName         uint64
+	RoleCopies        uint64
+	Untold            uint64
+}
+
+func (c *Counts) add(held Counts) {
+	c.SubagentUndecoded += held.SubagentUndecoded
+	c.BeforeBorder += held.BeforeBorder
+	c.NoBorder += held.NoBorder
+	c.AgentName += held.AgentName
+	c.RoleCopies += held.RoleCopies
+	c.Untold += held.Untold
 }
 
 // Option sets one of route's settings at New.
@@ -224,7 +260,8 @@ func CheckSources() Option {
 // in the named session's own mailbox, by the rights its handover repeats. A daemon's instruction
 // stays in the mailbox of the session it names. Only a session's own list follows topics: an own
 // end, an end by a move back and a handover end them. No follow of a topic reaches a lane that names
-// a session.
+// a session, or a closed lane (mailrules.ClosedLane). An event of a private project comes to whoever
+// follows it under one of its public names (contracts.PublicSpellings).
 type State struct {
 	lists   ListDecoder
 	visible Visibility
@@ -371,7 +408,7 @@ func (s *State) applyEntry(listed string, m Message) (Verdict, error) {
 		return verdict, nil
 	}
 	if reason != "" {
-		gap, err := gapCopy(end, judge, reason, m.StoredAt, m.LogID)
+		gap, err := Gap(end, *judge, native.FanoutGap{Reason: reason, Since: uint64(m.StoredAt / 1e6)}, m.LogID)
 		if err != nil {
 			return Verdict{}, err
 		}
