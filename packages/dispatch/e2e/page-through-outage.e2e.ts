@@ -86,8 +86,8 @@ const lineOf = (page: Page, what: string): Locator =>
 async function pressFreeRetry(line: Locator, around: Locator, endOutage: () => void) {
   const retry = around.getByRole("button", { exact: true, name: "Retry" });
   await expect(retry).toBeEnabled();
-  endOutage();
   await retry.click();
+  endOutage();
   await expect(line).toHaveCount(0);
 }
 
@@ -277,15 +277,13 @@ test("a project's finished issues and an issue's history stay drawn while the re
   await withIssuePage(page.context(), "alice");
   const reads = await outageOn(
     page,
-    (pathname) =>
-      pathname === "/api/v2/projects/CORE/plans" ||
-      pathname === `/api/v1/issues/${issue.key}/events`
+    (pathname) => pathname === "/api/v2/issues" || pathname === `/api/v1/issues/${issue.key}/events`
   );
-  await page.goto("/projects/CORE/finished");
-  const finished = page.getByRole("link", { name: /Hang the lanterns/u });
+  await page.goto("/projects/CORE/issues?view=done");
+  const finished = page.getByRole("link", { exact: true, name: `${issue.key} Hang the lanterns` });
   await finished.focus();
   await reads.begin();
-  const line = lineOf(page, "this project");
+  const line = lineOf(page, "the issues");
   await expect(line).toBeVisible();
   await expect(finished).toBeVisible();
   await expectFocus(finished, { message: "the focus stays on the finished issue", timeout: 1000 });

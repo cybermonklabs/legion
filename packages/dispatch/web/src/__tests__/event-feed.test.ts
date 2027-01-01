@@ -1,6 +1,5 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
 import {
-  CancelledError,
   QueryClient,
   QueryClientProvider,
   type QueryKey,
@@ -42,7 +41,7 @@ import {
   projectsQuery,
   userStateQuery,
 } from "../api/queries";
-import { ownQuery, refreshQueries } from "../api/query-refresh";
+import { owedRefreshes, ownQuery, refreshQueries } from "../api/query-refresh";
 import type { Ask, AskRead, DispatchEvent, EventType, InboxRow } from "../api/types";
 import { issueAsk } from "../features/inbox/inbox-fixture";
 import { useAskAnswerForm } from "../features/inbox/useAskAnswerForm";
@@ -2219,7 +2218,7 @@ test("a priority.updated of a deleted priority refreshes a listing's first page 
   }).toEqual({ holds: true, spares: false });
 });
 
-test("a direct access change refreshes that project's access panel and clears open Done and Steps reads", () => {
+test("a direct access change refreshes that project's access panel and the Done and Steps reads, and keeps what they hold", () => {
   const queryClient = new QueryClient();
   const changed = ["project-access", "PROJ"];
   const unchanged = ["project-access", "OTHER"];
@@ -2237,9 +2236,12 @@ test("a direct access change refreshes that project's access panel and clears op
   expect(queryClient.getQueryState(done)?.isInvalidated).toBe(true);
   expect(queryClient.getQueryState(otherDone)?.isInvalidated).toBe(true);
   expect(queryClient.getQueryState(otherSteps)?.isInvalidated).toBe(true);
-  for (const key of [done, otherDone, otherSteps]) {
-    expect(queryClient.getQueryData(key), JSON.stringify(key)).toBeUndefined();
-  }
+  expect(queryClient.getQueryData<{ items: [] }>(done)).toEqual({ items: [] });
+  expect(queryClient.getQueryData<{ total: number }>(otherDone)).toEqual({ total: 4 });
+  expect(queryClient.getQueryData<{ issue: string; tasks: [] }>(otherSteps)).toEqual({
+    issue: "OTHER-1",
+    tasks: [],
+  });
   expect(queryClient.getQueryData<{ owner: string }>(changed)).toEqual({
     owner: "previous@example.com",
   });
@@ -2260,7 +2262,7 @@ test.each(["merge_bot.group_recorded", "merge_window.stack_lending_changed"] as 
   }
 );
 
-test("an access group change clears the reads of Done across projects", () => {
+test("an access group change refreshes Done reads across projects and keeps what they hold", () => {
   const queryClient = new QueryClient();
   const done = [...doneIssuesKey("PROJ"), "page", {}, 50, 0];
   const otherDone = issueCountQuery("OTHER", ["done"]).queryKey;
@@ -2278,14 +2280,17 @@ test("an access group change clears the reads of Done across projects", () => {
   expect(queryClient.getQueryState(access)?.isInvalidated).toBe(false);
   expect(queryClient.getQueryState(issue)?.isInvalidated).toBe(false);
   expect(queryClient.getQueryState(steps)?.isInvalidated).toBe(true);
-  for (const key of [done, otherDone, steps]) {
-    expect(queryClient.getQueryData(key), JSON.stringify(key)).toBeUndefined();
-  }
+  expect(queryClient.getQueryData<{ items: [] }>(done)).toEqual({ items: [] });
+  expect(queryClient.getQueryData<{ total: number }>(otherDone)).toEqual({ total: 4 });
+  expect(queryClient.getQueryData<{ issue: string; tasks: [] }>(steps)).toEqual({
+    issue: "OTHER-1",
+    tasks: [],
+  });
   expect(queryClient.getQueryData<{ key: string }>(issue)).toEqual({ key: "OTHER-1" });
 });
 
 test.each(["access_group.changed", "project.access_changed"] as const)(
-  "%s cancels an in-flight Steps answer, keeps it off the cache and notifies its owner",
+  "%s takes an in-flight Steps answer, marks it to be read again and notifies its owner",
   async (type) => {
     const queryClient = new QueryClient();
     const queryKey = issueStepsQuery("OTHER-1").queryKey;
@@ -2301,12 +2306,9 @@ test.each(["access_group.changed", "project.access_changed"] as const)(
       refreshQueries(queryClient, eventRefreshTargets(eventsByType[type], "alice"));
       expect(notifications).toBe(1);
       answer.resolve({ tasks: [] });
-      const outcome = await pending.then(
-        () => "the answer landed",
-        (error: unknown) => error
-      );
-      expect(outcome).toBeInstanceOf(CancelledError);
-      expect(queryClient.getQueryData(queryKey)).toBeUndefined();
+      await pending;
+      expect(queryClient.getQueryData<{ tasks: [] }>(queryKey)).toEqual({ tasks: [] });
+      expect(owedRefreshes(queryClient)).toBe(1);
     } finally {
       owner.stop();
       answer.resolve({ tasks: [] });

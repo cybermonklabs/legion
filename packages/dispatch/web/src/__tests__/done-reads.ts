@@ -65,6 +65,7 @@ export interface DoneServer {
   older: boolean;
   readonly pages: URLSearchParams[];
   readonly projectReads: number[];
+  readonly signals: AbortSignal[];
   readonly trees: (string | null)[];
   readonly wholes: URLSearchParams[];
 }
@@ -95,7 +96,7 @@ export const pagesWithFacts = (server: DoneServer) =>
   server.pages.filter((params) => params.get("include") === "plan_facts");
 
 export function answerDoneReads(
-  initial: Partial<Omit<DoneServer, "pages" | "projectReads" | "trees" | "wholes">> = {}
+  initial: Partial<Omit<DoneServer, "pages" | "projectReads" | "signals" | "trees" | "wholes">> = {}
 ): DoneServer {
   const server: DoneServer = {
     access: "granted",
@@ -108,12 +109,13 @@ export function answerDoneReads(
     ...initial,
     pages: [],
     projectReads: [],
+    signals: [],
     trees: [],
     wholes: [],
   };
   const refusal = (params: URLSearchParams) => {
     if (params.get("project") !== CORE.key) return undefined;
-    if (server.failing) return Response.json({ code: "BROKEN", error: "broken" }, { status: 400 });
+    if (server.failing) return Response.json({ code: "BROKEN", error: "broken" }, { status: 503 });
     return typeof server.access === "object"
       ? Response.json({ code: "PROJECT_NOT_FOUND", error: "no" }, { status: server.access.status })
       : undefined;
@@ -167,7 +169,10 @@ export function answerDoneReads(
       const params = new URL(request.url).searchParams;
       server.pages.push(params);
       server.trees.push(request.headers.get("Dispatch-Trees"));
-      if (params.has("include")) await server.hold.pages;
+      if (params.has("include")) {
+        server.signals.push(request.signal);
+        await server.hold.pages;
+      }
       if (server.older && (params.has("include") || params.get("sort") === "-closed_at")) {
         return Response.json({ code: "INVALID_QUERY", error: "unknown value" }, { status: 400 });
       }

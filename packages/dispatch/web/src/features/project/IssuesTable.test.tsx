@@ -4,6 +4,7 @@ import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools";
 import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
+import { http } from "msw";
 import type { ComponentProps, ReactNode } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { appQueryClient } from "../../__tests__/app-query-client";
@@ -16,6 +17,7 @@ import { expectKept, expectReplaced, noAnswer, refusal } from "../../__tests__/k
 import { layRowsOut, watchMoves } from "../../__tests__/laid-out-rows";
 import { lateEndings } from "../../__tests__/late-endings";
 import { optionNames, pickNamed } from "../../__tests__/list-picks";
+import { answerRequests } from "../../__tests__/network";
 import { statesOf } from "../../__tests__/registry-states";
 import { watchScrolls } from "../../__tests__/scroll-box";
 import { answerIssuePatches } from "../../__tests__/send-answers";
@@ -3173,6 +3175,9 @@ test("on the project's page, Start next, saved before, hands the focus to the er
   };
   const projects = spyOn(api, "listProjects").mockResolvedValue([project]);
   const sources = spyOn(api, "listProjectArchitectureSources").mockResolvedValue([]);
+  answerRequests(
+    http.get("/api/v2/issues", () => Response.json({ items: [], limit: 1, offset: 0, total: 0 }))
+  );
   restores.push(
     () => projects.mockRestore(),
     () => sources.mockRestore()

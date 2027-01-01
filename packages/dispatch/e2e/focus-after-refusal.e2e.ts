@@ -732,6 +732,7 @@ for (const [place, seed] of Object.entries(PRESSED_THEN_REFUSED)) {
 }
 
 interface SavedPlace extends FailedPlace {
+  readonly acts?: Locator;
   readonly readAgain: () => Promise<unknown>;
   readonly save: () => Promise<void>;
 }
@@ -756,6 +757,9 @@ const SAVED_THEN_REFUSED: Record<string, (page: Page) => Promise<SavedPlace>> = 
     await answerAsk(askId, { expected_edited_at: null, selected: ["Yes"] });
     const card = answerCard(page, askId);
     return {
+      acts: inboxPane(page).getByRole("button", {
+        name: /^(Agree|Dismiss|Move to Inbox|Reply)/,
+      }),
       at: DONE,
       back: card.getByRole("button", { name: /^Change answer/ }),
       error: card.getByRole("alert").filter({ hasText: "Could not load the ask:" }),
@@ -782,7 +786,7 @@ for (const [place, seed] of Object.entries(SAVED_THEN_REFUSED)) {
   test(`the focus that the refused read of ${place} handed on stays off the page body once the return to the tab brings the place back`, async ({
     page,
   }) => {
-    const { at, back, error, read, readAgain, save } = await seed(page);
+    const { acts, at, back, error, read, readAgain, save } = await seed(page);
     let refuses = false;
     await page.route(
       ({ pathname }) => pathname === read,
@@ -805,6 +809,43 @@ for (const [place, seed] of Object.entries(SAVED_THEN_REFUSED)) {
     await returnToTab(page);
     await expect(back.first()).toBeVisible();
     await expect(error).toHaveCount(0);
+    await expectFocusKept(page);
+    if (acts !== undefined) {
+      const focused = acts.and(page.locator(":focus"));
+      await expect(focused, "no act of the item has the focus").toHaveCount(0);
+    }
+  });
+}
+
+for (const width of [WINDOW_WIDTH, 390]) {
+  // SLOW(>=2s): Open a project, and wait for a refused read and for one that answers.
+  test(`at ${width} px the tab Done of a project's issues, pressed with Enter, hands the focus to the error's Back to inbox when Dispatch refuses its first read, and the return to the tab keeps it off the page body`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ height: 900, width });
+    await createProject({ key: "CORE", name: "Core" });
+    const { key } = await createIssue({ force: true, project: "CORE", title: TITLE });
+    await patchIssue(key, { status: "done" });
+    let refuses = true;
+    await page.route(
+      ({ pathname, searchParams }) =>
+        pathname === "/api/v2/issues" && searchParams.get("include") === "plan_facts",
+      (route) =>
+        refuses
+          ? route.fulfill({ json: { code: "FORBIDDEN", error: "not yours" }, status: 403 })
+          : route.fallback()
+    );
+    await page.goto("/projects/CORE/issues");
+    await page.getByRole("tab", { name: /^Done/ }).press("Enter");
+    const gone = page.getByRole("heading", { level: 1, name: "Page not found" });
+    await expect(gone).toBeVisible();
+    const back = page.getByRole("link", { exact: true, name: "Back to inbox" });
+    await expectFocus(back, { message: "focus goes to Back to inbox, not BODY", timeout: 1000 });
+
+    refuses = false;
+    await returnToTab(page);
+    await expect(page.getByRole("link", { exact: true, name: `${key} ${TITLE}` })).toBeVisible();
+    await expect(gone).toHaveCount(0);
     await expectFocusKept(page);
   });
 }

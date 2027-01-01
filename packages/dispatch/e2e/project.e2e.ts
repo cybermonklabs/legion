@@ -566,7 +566,7 @@ test("on a phone an issue and its question that wait on a long address keep to t
 });
 
 // SLOW(>=2s): one project's view Done at three layouts, each over two gaps with the list of projects held.
-test("after a gap the view Done names its project by the key in its address until the list of projects answers, with the sidebar shown, with it hidden and on a phone", async ({
+test("after a gap the view Done keeps its project's name while the list of projects is read again, and says that the page is not found once the list lacks the project, with the sidebar shown, with it hidden and on a phone", async ({
   browser,
 }) => {
   test.setTimeout(180_000);
@@ -640,9 +640,9 @@ test("after a gap the view Done names its project by the key in its address unti
         await gap.open();
         await expect(
           heading,
-          `${where} the heading does not show the key while the list of projects is read again`
-        ).toHaveText("NAMED");
-        await expect(page).toHaveTitle("NAMED · Dispatch");
+          `${where} the heading lost the project's name while the list of projects is read again`
+        ).toHaveText("Named project");
+        await expect(page).toHaveTitle("NAMED · Named project · Dispatch");
         await expect(doneTab, `${where} the tab Done lost the focus`).toBeFocused();
         expect(await place(), `${where} the heading moved or changed its height`).toEqual(before);
         await expect
@@ -653,7 +653,7 @@ test("after a gap the view Done names its project by the key in its address unti
         if (answer === "with") {
           await asTimePasses(
             (timeout) => expect(heading).toHaveText("Named project", { timeout }),
-            `${where} the name does not come back when the list answers with the project`
+            `${where} the name does not stay when the list answers with the project`
           );
           await expect(page).toHaveTitle("NAMED · Named project · Dispatch");
           await expect(doneTab).toBeFocused();
