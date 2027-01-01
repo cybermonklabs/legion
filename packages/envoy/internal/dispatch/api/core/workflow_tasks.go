@@ -116,7 +116,7 @@ func TaskWriteError(err error) error {
 // a merger that the import converted merges such work (workflowstore.MergedWork). It reads the
 // workflow as callerProject's dependencies show it, and it returns the event, by actor, of the
 // task whose fix started.
-func (s *Server) ReleaseMergerCI(ctx context.Context, tx pgx.Tx, issue, run, callerProject string, actor model.Actor) ([]model.Event, error) {
+func (s *Server) ReleaseMergerCI(ctx context.Context, tx pgx.Tx, issue, run string, callerProject ProjectTie, actor model.Actor) ([]model.Event, error) {
 	var key, role string
 	err := tx.QueryRow(ctx, `select task_key, coalesce(task->>'role', '') from workflow_task_attempts
 		where issue_key = $1 and id = $2::uuid`, issue, run).Scan(&key, &role)
