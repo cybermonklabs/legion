@@ -38,7 +38,7 @@ func TestTheGrowthReportTakesNoTextOfABlock(t *testing.T) {
 		t.Fatalf("read the form of the versions: %v", err)
 	}
 	var counts, names []string
-	for _, kind := range storeKinds() {
+	for _, kind := range storeKinds("event_delivery") {
 		if slices.Contains([]string{"block", "block_restored", "block_gone", "block_text"}, kind.Name) {
 			counts, names = append(counts, kind.count), append(names, kind.Name)
 		}
@@ -126,7 +126,7 @@ func TestTheGrowthReportSaysThatTheDatabaseIsNotMigrated(t *testing.T) {
 	if _, err := database.Pool.Exec(t.Context(), `drop view document_block_history`); err != nil {
 		t.Fatalf("take the view out: %v", err)
 	}
-	if _, err := StoreCensus(t.Context(), database.Pool.Config().ConnString(), true, nil); !errors.Is(err, errNoBlockHistory) {
+	if _, err := StoreCensus(t.Context(), database.Pool.Config().ConnString(), true); !errors.Is(err, errNoBlockHistory) {
 		t.Errorf("the growth report of a database with no document_block_history ends with %v, want %v", err, errNoBlockHistory)
 	}
 }

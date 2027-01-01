@@ -17,13 +17,13 @@ import (
 	wireevents "github.com/sjawhar/envoy/dispatchwire/events"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/recipients"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 type Broker struct {
 	stream    *Stream[model.Event]
-	committed atomic.Pointer[metrics.Counter]
+	committed atomic.Pointer[committedCount]
 	// A nil logger means slog.Default at the time of each warning.
 	logger *slog.Logger
 	// recordsRecipients has each append write its event's static recipients and mark.
@@ -267,12 +267,6 @@ func (b *Broker) queueAppend(batch *store.WriteBatch, e model.Event, logins *Log
 			from (select ` + store.IssueUnmetBlockersOf("$1") + ` as unmet offset 0) stood)`
 		storedUnmet = `payload->'unmet_blockers'`
 	}
-	marked := ""
-	if b.recordsRecipients {
-		marked = `, marked as (
-			insert into event_recipients_written (event_id) select id from appended
-		)`
-	}
 	var ownerMetadata string
 	switch {
 	case e.IssueKey != nil:
@@ -302,9 +296,9 @@ func (b *Broker) queueAppend(batch *store.WriteBatch, e model.Event, logins *Log
 			insert into events (issue_key, artifact_id, project_key, seq, type, actor, payload, notify, published_at)
 			values ($1, $2, $3, `+nextOwnerSeq+`, $4, $5, `+storedPayload+`, $7,
 				case when $8::boolean then now() end)
-			returning id, seq, created_at, `+storedLogins+` as thread_logins, `+storedClosedAt+` as closed_at,
+			returning id, seq, created_at, published_at, `+storedLogins+` as thread_logins, `+storedClosedAt+` as closed_at,
 				`+storedRankRevision+` as rank_revision, `+storedUnmet+` as unmet_blockers, `+storedOpenedEventID+` as opened_event_id
-		)`+marked+ownerMetadata+`
+		)`+b.deliverySQL()+ownerMetadata+`
 		select id, seq, created_at, thread_logins, closed_at, rank_revision, unmet_blockers, opened_event_id from appended
 	`, args...).QueryRow(func(row pgx.Row) error {
 		var threadLogins []string
@@ -364,6 +358,21 @@ func (b *Broker) queueAppend(batch *store.WriteBatch, e model.Event, logins *Log
 	return b.queueStaticRecipients(batch, e, payload)
 }
 
+// deliverySQL is the part of an append's statement that writes, for each row of appended, the event's
+// delivery state and, while the broker records recipients (RecordRecipients), the event's mark.
+func (b *Broker) deliverySQL() string {
+	written := `, delivery as (
+			insert into event_delivery_state (id, published_at) select id, published_at from appended
+			on conflict (id) do nothing
+		)`
+	if b.recordsRecipients {
+		written += `, marked as (
+			insert into event_recipients_written (event_id) select id from appended
+		)`
+	}
+	return written
+}
+
 func encodeEvent(e model.Event) (actor, payload []byte, err error) {
 	if err := model.CheckEventPayload(e.Type, e.Payload); err != nil {
 		return nil, nil, err
@@ -412,19 +421,19 @@ func (a *OwnerAppender) Queue(event model.Event, appended func(model.Event)) err
 // QueueRun appends events in their order, as Queue does one at a time, and writes each run of two
 // or more consecutive events of one owner with one statement. A run holds no ask.opened event, no
 // ask.anchor_refreshed whose payload names no opened event and no payload that takes a value from
-// its owner's row, which Queue writes one event at a time. A database error in a run's statement
-// fails the run before any of its callbacks. A broker that records recipients writes no run, since
-// Queue gives each event its mark and its recipients.
+// its owner's row, which Queue writes one event at a time. While the broker records recipients, a run
+// holds no event that a recipient's rule can take (recipients.MayAdmitArm) either: the statement that
+// records an event's recipients finds it as the last event appended (queueStaticRecipients). A database
+// error in a run's statement fails the run before any of its callbacks.
 func (a *OwnerAppender) QueueRun(events []model.Event, appended func(model.Event)) error {
-	if a == nil {
+	if a == nil || a.broker == nil {
 		return fmt.Errorf("event broker required")
 	}
 	for start := 0; start < len(events); {
 		end := start + 1
-		owner, runs := runOwner(events[start])
-		runs = runs && (a.broker == nil || !a.broker.recordsRecipients)
+		owner, runs := a.runOwner(events[start])
 		for runs && end < len(events) {
-			if next, ok := runOwner(events[end]); !ok || next != owner {
+			if next, ok := a.runOwner(events[end]); !ok || next != owner {
 				break
 			}
 			end++
@@ -443,12 +452,15 @@ func (a *OwnerAppender) QueueRun(events []model.Event, appended func(model.Event
 	return nil
 }
 
-func runOwner(e model.Event) (store.Owner, bool) {
+func (a *OwnerAppender) runOwner(e model.Event) (store.Owner, bool) {
 	if _, takesOpenedEventID := refreshNamingNoOpenedEvent(e); takesOpenedEventID || e.Type == "ask.opened" {
 		return store.Owner{}, false
 	}
 	switch e.Payload.(type) {
 	case ownerLastSeqPayload, ownerRankRevisionPayload, ownerClosedAtPayload, stopSourceSeqPayload, ownerEligibilityPayload:
+		return store.Owner{}, false
+	}
+	if a.broker.recordsRecipients && recipients.MayAdmitArm(e.Type, a.broker.Notify(e)) {
 		return store.Owner{}, false
 	}
 	if _, err := eventOwnerKey(e); err != nil {
@@ -519,10 +531,10 @@ func (a *OwnerAppender) queueRun(run []model.Event, appended func(model.Event)) 
 				case when run.reaches_nobody then now() end
 			from unnest($4::text[], $5::jsonb[], $6::jsonb[], $7::boolean[], $8::boolean[]) with ordinality as run(type, actor, payload, notify, reaches_nobody, ord)
 			order by run.ord
-			returning id, seq, created_at
+			returning id, seq, created_at, published_at
 		), newest as (
 			select id, seq, created_at from appended order by seq desc limit 1
-		)`+ownerMetadata+`
+		)`+a.broker.deliverySQL()+ownerMetadata+`
 		select id, seq, created_at from appended order by seq
 	`, first.IssueKey, first.ArtifactID, first.ProjectKey, types, actors, payloads, notify, reachesNobody).Query(func(rows pgx.Rows) error {
 		index := 0
@@ -788,41 +800,6 @@ func resolvedPriorityField(field string) bool {
 }
 
 func (b *Broker) Subscribe() (<-chan model.Event, func()) { return b.stream.Subscribe(brokerBuffer) }
-
-// CommittedMetric is the counter of the events this process committed, by type.
-const CommittedMetric = "envoy_dispatch_events_committed_total"
-
-const otherEventType = "other"
-
-var committedTypes = func() []string {
-	types := append(slices.Clone(contracts.DispatchEventTypes), "access_group.changed")
-	slices.Sort(types)
-	return types
-}()
-
-func committedType(eventType string) string {
-	if _, known := slices.BinarySearch(committedTypes, eventType); known {
-		return eventType
-	}
-	return otherEventType
-}
-
-// Count registers CommittedMetric on registry and counts on it every event the broker is handed as
-// committed from then on (Committed). cmd/dispatch calls it before the boot's first commit.
-func (b *Broker) Count(registry *metrics.Registry) {
-	b.committed.Store(registry.NewCounter(CommittedMetric,
-		"Events this process committed to the event log, by type; other for a type Dispatch does not write"))
-}
-
-// Committed counts the events of one committed write without publishing them locally.
-// Each writer calls Committed or Publish once after its transaction commits.
-func (b *Broker) Committed(committed ...model.Event) {
-	if counter := b.committed.Load(); counter != nil {
-		for _, event := range committed {
-			counter.Inc([2]string{"type", committedType(event.Type)})
-		}
-	}
-}
 
 // Publish counts a committed event and fans it out to local subscribers.
 // The caller invokes it once after the appending transaction commits.

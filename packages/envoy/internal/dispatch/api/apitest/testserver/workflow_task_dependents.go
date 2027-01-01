@@ -60,7 +60,7 @@ func RunTaskDependencyOutbox(t *testing.T, tour *RouteTour) *envoybustest.Client
 			Listen:             tour.Database.Pool.Listener,
 			Events:             wake,
 			RunRankOrders:      api.ServerRunRankOrdersFuncForTest(tour.Served),
-			TaskPlanDependents: workflowstore.DependentTaskPlanIssueKeys,
+			TaskPlanDependents: workflowstore.DependentTaskPlanIssueKeysOfSources,
 		}).Run(ctx)
 	}()
 	testcleanup.Add(t, func() {

@@ -117,36 +117,6 @@ func writeBesideALockedTable(t *testing.T, database *store.Store, key searchItem
 	return queued
 }
 
-// A write of a searched item reaches search_items on the wake that follows its commit, and through no
-// timer of the worker's. The worker's loop runs as RunSearchItemsWorker runs it, with its gap and its
-// retries on the real clock, on a wake of the test's own. Its boot pass ends in a rest, a wait that
-// holds no timer. A comment written on SRCH-1, which appends no event, is then followed by the wake:
-// the pass after it ends in a rest, and the comment's row is in search_items as the live tables give
-// it, which only that pass can have written.
-//
-// Negative control: a worker that drains every second arms a timer after its first pass.
-func TestAWriteReachesSearchItemsOnItsAfterCommitWake(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	seedSearchItemsParent(t, database)
-	wake := make(chan struct{}, 1)
-	run := apitest.RunWokenLoop(t, func(context.Context) duty.WokenLoop {
-		return search.SearchItemsWorkerForTest(database, wake, clock.Real())
-	})
-	apitest.RestAfter(t, run, 1, "the worker's wait after its boot pass")
-
-	comment := searchItemKey{"comment", uuid.NewString()}
-	searchItemsCommit(t, database, "write a comment on SRCH-1", []searchItemsStatement{insertSearchComment(comment.id, "A comment about the quokka.")})
-	wake <- struct{}{}
-	apitest.RestAfter(t, run, 2, "the worker's wait after the comment's wake")
-	const where = `where kind = $1 and id = $2`
-	live, wanted := expectedSearchItems(t, database, where, comment.kind, comment.id)[comment]
-	stored, held := storedSearchItems(t, database, where, comment.kind, comment.id)[comment]
-	if !wanted || !held || stored != live {
-		t.Fatalf("search_items holds %+v (a row: %v) for the comment after the pass its wake started, want %+v (a row: %v)", stored, held, live, wanted)
-	}
-}
-
 // A write that queues a searched item and appends no event reaches search_items all the same: a bare
 // update of an ask's wording, and an insert of a document's row into document_search, whose own
 // trigger queues the item. The worker runs as a server runs it, on the wake that an events.LogWaker

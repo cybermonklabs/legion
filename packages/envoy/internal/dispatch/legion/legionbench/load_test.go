@@ -3,7 +3,6 @@ package legionbench
 import (
 	"context"
 	"fmt"
-	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -44,7 +43,7 @@ func versionBeforeIssueSessions(t *testing.T) int {
 	return before
 }
 
-const eventRecipientsMigration = "20261223090100_event_recipients"
+var appendMigrations = []int{20261223090100, 20261229085819}
 
 func openBeforeIssueSessions(t *testing.T) *store.Store {
 	t.Helper()
@@ -60,13 +59,16 @@ func openBeforeIssueSessions(t *testing.T) *store.Store {
 		if err := storetest.MigrateThrough(ctx, database, before); err != nil {
 			return err
 		}
-		// The broker needs the recipient tables even when this fixture predates issue_sessions.
-		recipientTables, err := fs.ReadFile(store.Migrations(), "migrations/"+eventRecipientsMigration+".up.sql")
-		if err != nil {
-			return fmt.Errorf("read %s: %w", eventRecipientsMigration, err)
-		}
-		if _, err := database.Pool.Exec(ctx, string(recipientTables)); err != nil {
-			return fmt.Errorf("apply %s: %w", eventRecipientsMigration, err)
+		// The broker's append writes the recipient tables and the delivery state, even on this schema from before
+		// issue_sessions.
+		for _, version := range appendMigrations {
+			text, err := store.MigrationText(version)
+			if err != nil {
+				return err
+			}
+			if err := storetest.RunScript(ctx, database.Pool, text); err != nil {
+				return fmt.Errorf("apply %d: %w", version, err)
+			}
 		}
 		return nil
 	})

@@ -38,7 +38,7 @@ import (
 // `envoy-dispatch census --store --sizing` runs it, and returns everything it printed.
 func sizingCensus(t *testing.T, database *store.Store) string {
 	t.Helper()
-	report, err := StoreCensus(context.Background(), database.Pool.Config().ConnString(), true, nil)
+	report, err := StoreCensus(context.Background(), database.Pool.Config().ConnString(), true)
 	if err != nil {
 		t.Fatalf("take the store census with its growth pass: %v", err)
 	}
@@ -1148,7 +1148,7 @@ func TestTheSizingRunsOnADatabaseWithNoStore(t *testing.T) {
 	`); err != nil {
 		t.Fatalf("take the store out of the database: %v", err)
 	}
-	report, err := StoreCensus(context.Background(), database.Pool.Config().ConnString(), true, nil)
+	report, err := StoreCensus(context.Background(), database.Pool.Config().ConnString(), true)
 	if err != nil {
 		t.Fatalf("take the sizing of a database with no store: %v", err)
 	}
@@ -1177,7 +1177,9 @@ var owedDocumentsLine = regexp.MustCompile(`(?m)^census: sizing backlog owed_doc
 // functions that give a document version its form, where a statement written for that form fails on
 // a column that is not there. So the sizing reads the form from the catalogue (versions.ReadForm)
 // and writes its two reads of a version for it: the replay of the moved parents, which reads each
-// version's text, and the dates of the backlog, which reads which versions hold document text.
+// version's text, and the dates of the backlog, which reads which versions hold document text. That
+// schema has no view event_delivery either, so the sizing counts what the bus reached from events
+// (store.EventDeliveryRelation).
 func TestTheSizingReadsADatabaseBeforeTheVersionForm(t *testing.T) {
 	ctx := context.Background()
 	before, head := storetest.OpenBeforeVersionForm(t), storetest.Open(t)

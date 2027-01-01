@@ -257,8 +257,8 @@ func (l markedEventLookups) primaryDocumentAuthors(issueKey string) ([]string, e
 	return nil, l.asked("primaryDocumentAuthors", issueKey)
 }
 
-func (l markedEventLookups) failedMentionSessions(commentID string) ([]string, error) {
-	return nil, l.asked("failedMentionSessions", commentID)
+func (l markedEventLookups) mentionOutcomes(commentID string) (mentionOutcomes, error) {
+	return mentionOutcomes{}, l.asked("mentionOutcomes", commentID)
 }
 
 func (l markedEventLookups) threadLeaves(commentID string) ([]string, error) {
@@ -266,6 +266,34 @@ func (l markedEventLookups) threadLeaves(commentID string) ([]string, error) {
 }
 
 func (markedEventLookups) intentsOfEvent(int64) []eventIntent { return nil }
+
+func TestAMarkedEventWhosePayloadDoesNotDecodeGoesToItsRecordedRecipients(t *testing.T) {
+	t.Parallel()
+	event := model.Event{ID: 42, Type: "issue.updated", IssueKey: new("TEST-1"), Project: "TEST", Notify: true,
+		Payload: model.UndecodedEventPayload(`{"title":7,"future":1e400}`)}
+	item, err := envelope(event, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	selected, err := eventDestinations(&batchEvent{item: item, pendingEvent: pendingEvent{
+		event: event, routing: routing{route: new("session:router"), claimant: "claimant"}, marked: true,
+		recipients: []eventRecipient{
+			{Kind: model.RecipientKindRole, Addressee: "reviewer", Reason: model.RecipientReasonRoute},
+			{Kind: model.RecipientKindSession, Addressee: "planner", Reason: model.RecipientReasonClaimant},
+		},
+	}}, &lookups{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, dest := range selected.list {
+		got = append(got, dest.subject)
+	}
+	want := append(ownerSubjects(event, item), subjectnamestest.RoleTopic("reviewer"), contracts.LegacyAgentSubject("planner"))
+	if !slices.Equal(got, want) {
+		t.Fatalf("destinations = %q, want the owner's subjects and the recorded recipients %q", got, want)
+	}
+}
 
 func TestAnEventAnOlderBuildWroteReachesTheRecipientsTheLookupsName(t *testing.T) {
 	t.Parallel()

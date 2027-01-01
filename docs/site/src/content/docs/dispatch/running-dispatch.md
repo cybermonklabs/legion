@@ -38,6 +38,23 @@ It is generated from `envoy-dispatch settings`, whose rows are declared in
 `packages/envoy/cmd/dispatch/settings_<feature>.go`.
 For a separate release step with `DISPATCH_MIGRATE_STEP=on`, follow [Migrations](#migrations).
 
+To enable reranking for full searches of the present, set `DISPATCH_RERANKER=azure` with
+`DISPATCH_AZURE_RERANK_ENDPOINT` and `DISPATCH_AZURE_RERANK_DEPLOYMENT` for the separate reranking
+account. Use the existing federated Azure sign-in; the embedding key cannot authenticate the
+reranker. Set `DISPATCH_RERANK_TIMEOUT` to the measured latency budget. The server then reranks only
+a full search whose request asks for it ([Search](/legion/dispatch/server/search/#ranking-and-paging)),
+and every full search with `DISPATCH_RERANK_EVERY_SEARCH=on`, but never a search whose every word is
+a key such as `SAIL-1` of a project its caller can read, or a search of a bare run ID, one number of
+10 or more digits with no kind named. It can reorder the first 50 hits, but keeps
+the fused order if the reranker fails or misses the deadline. Each page makes its own reranker call,
+so when one call fails or orders the hits otherwise, an item can appear on two pages or on none.
+
+To turn reranking off, remove all of its settings: `DISPATCH_RERANKER`,
+`DISPATCH_AZURE_RERANK_ENDPOINT`, `DISPATCH_AZURE_RERANK_DEPLOYMENT`, `DISPATCH_RERANK_TIMEOUT` and
+`DISPATCH_RERANK_EVERY_SEARCH`.
+Dispatch refuses to start with a part of the set. Remove the Azure sign-in too when nothing else
+reads it, because Dispatch also refuses a sign-in that has no reader.
+
 To rotate the shared agent token without locking agents out, set `DISPATCH_AGENT_TOKEN` to the
 new value followed by the old one, separated by a space, until every agent has moved, then set
 the new value alone.
@@ -540,8 +557,10 @@ Dispatch stores command-bar runs separately from short answers.
 The creator reads a run with `GET /api/v2/going-runs/{id}` and stops it with `PUT /api/v2/going-runs/{id}/state` and the JSON body `{"state":"stopped"}`.
 The stop releases the worker's lease before returning.
 While every project is public, each credential of the creator that holds the person scope can do so.
-Once a project is private, only the creator at their own sign-in and the personal token that asked the run can, and only while they see each project that the run, or a run that it continues, names.
+Once a project is private, only the creator at their own sign-in and the personal token that asked the run can, and only while they see each project that the run, or a run that it continues, names or was given something of.
 The token also loses its runs while its own list names a private project that the creator does not see, whatever each run names, because a reply can hold that project's words.
+A limited member is held to this while every project is public too.
+They get no run that does not say what it was given, as a run of an earlier version of Dispatch does not, and none that continues one.
 Everybody else gets the answer for a missing run, because a run answers with all that the credential which started it may read, whichever project it was asked in.
 To reconnect to a run's events, send `Last-Event-ID` on `GET /api/v2/going-runs/{id}/events`.
 
@@ -608,7 +627,6 @@ order:
   (while this build's receipt is missing),
   `pass workflow-step-order-fill` (until the fill is done),
   `pass workflow-task-attempt-keys-fill` (until the fill is done and its triggers are `ENABLE ALWAYS`),
-  `pass decisions-phase-1` (while this build's receipt is missing),
   `pass parent-status-repair` (with a project in
   `DISPATCH_PARENT_STATUS_RULE_PROJECTS`, while this build's receipt is missing) and
   `pass project-owners`.
@@ -915,8 +933,10 @@ and `failed` any other failure. A denied publish also logs at ERROR, naming the 
 `dispatch outbox: publish event` for an event, and
 `dispatch outbox: publish expired copy` for an expired copy.
 
-`envoy_dispatch_outbox_publish_round_trip_seconds` is a histogram, with no label, of the seconds from each acknowledged publish of the outbox's NATS client, to a topic or to a session's subject, to its answer, leaving out role forwards: a one-at-a-time publish counts once, and a fast batch counts twice, its first message and its commit.
-Its buckets run from 1 ms to 50 ms, each at most 1.25 times the one below, and are coarser above, so its median reads the round trip to NATS.
+`envoy_dispatch_outbox_publish_round_trip_seconds` is a histogram of the seconds from each acknowledged send of the outbox to its answer, by the label `destination`: `owner_topic`, `session`, `task_dependency`, `role_forward`, `role_kept` or `delivery_intent`.
+The stream answers every kind but the last by storing the message, a role forward among them, whose answer is not the holder's; a `delivery_intent` is answered by the listener, or by the stream where Dispatch queues the message itself.
+A one-at-a-time send counts once, and a fast batch counts twice, its first message and its commit.
+Its buckets run from 1 ms to 50 ms, each at most 1.25 times the one below, and are coarser above, so the median of `owner_topic` reads the round trip to NATS.
 `envoy_dispatch_outbox_windows_total` counts each run of one owner's publishes to one destination (its topics, a session or a dependent issue) the outbox handed to a JetStream fast batch, labelled `outcome`: `batch` where the batch covered the run whole, `stopped` where it stopped or went unanswered part-way with some of it sent, and `one_at_a_time` where none of it was sent.
 `DISPATCH_OUTBOX_LANE_WINDOW` sets how many publishes a run holds: a whole number from 1 to 1000, default 200. While `ENVOY_MACHINE_ID` is unset, every publish goes alone, whatever this setting says.
 `1` sends one publish at a time and hands nothing to a batch; a window of `2` also never batches because a batch requires at least three sends; a value outside the permitted range refuses startup.
@@ -970,7 +990,7 @@ update comment_fallback_copies set settled_at = now() where settled_at is null;
 
 `envoy_dispatch_event_wake_read_failures_total` counts the reads of how far the event log has come that failed. Each process makes one every 125 ms, and it is [what wakes the process's readers of the log](/legion/dispatch/server/background-loops/#notifications-and-timers), so while this counter rises, every one of them can lag: the outbox, live pages, push messages, the merge window, the search worker, the file text extractor, the keyword fill, the suggestion outcomes, the private-projects list and the event store's projects. The first failure logs at WARN and the read that ends them at INFO.
 
-`envoy_dispatch_search_queue_wake_read_failures_total` counts the reads of whether the search queue holds a row that failed or ran past 500 ms. Each process makes one every 500 ms, after it has read the event log, unless an event has woken the readers of that queue meanwhile. While this counter rises, look for a session that locks `search_items_queue`, or for dead rows in it that no vacuum could remove. After each failed read the process wakes the search worker and the file text extractor, which then look for themselves. It logs as the counter above does.
+`envoy_dispatch_search_queue_wake_read_failures_total` counts the reads of whether the search queue holds a row that failed or ran past 400 ms. Each process makes one every 500 ms, after it has read the event log, unless an event has woken the readers of that queue meanwhile. While this counter rises, look for a session that locks `search_items_queue`, or for dead rows in it that no vacuum could remove. After each failed read the process wakes the search worker and the file text extractor, which then look for themselves. It logs as the counter above does.
 
 `envoy_dispatch_delivery_changes_waiting_oldest_seconds` is how long the oldest row of `delivery_changes_pending` has waited for its [move into the delivery change log](/legion/dispatch/server/background-loops/#the-delivery-change-log), 0 when none waits. Only a process of an earlier release, during a roll, adds such rows. Each process whose roles include `worker` reads it every ten seconds, and leaves it out before its first read and after one that failed. It rises while a write of a pull request or a CI run stays open. Live pages do not wait for that move.
 
@@ -1071,6 +1091,11 @@ No request has a limit, in time or in number, but the write of an approved Going
 `envoy_dispatch_owner_turn_held_seconds` is a histogram of the time that a write kept its turn, and `envoy_dispatch_owner_turn_longest_wait_seconds` is the longest wait since the server started.
 `envoy_dispatch_owner_turn_places_in_use`, which has no label, is how many writes of this server stand at a lock that another process holds, each with a connection: at most eight, or, in a pool of two to eight connections, one less than the pool has.
 
+Two series show how document writes leave their block index to the background pass.
+`envoy_dispatch_block_index_left_total` counts each version whose write left it, labelled `write` (`edit`, `upload` or `settlement`), `reason` and `actor`, the kind of actor that wrote.
+The reasons are `large_document` for a version of over 2,000 blocks, `many_changes` for one that changes more blocks and links than its write indexes itself, `already_owed` for an edit of a large document whose index was owed, and `unrendered` for a text that Dispatch could not read as a document.
+`envoy_dispatch_block_index_owed_seconds` is a histogram, with no label, of the time from the first version that no pass had indexed to the commit that completed the index.
+
 Four series count the steps that the server starts by itself, such as the fan-out of a deploy, labelled `step`.
 `envoy_dispatch_background_holds_passed_total` counts each step that kept its locks for longer than 5 s, and `envoy_dispatch_background_holds_ended_total` each that was stopped because it kept them for as long as it may; a stopped step stores nothing, and its loop tries again.
 `envoy_dispatch_background_holds_ended_again_total` counts the third such stop in a row for one item, such as an issue, a pull request or an event, and each one after it: that step gets nothing done, so read the server's log for its name.
@@ -1124,7 +1149,7 @@ its first reading, and after GitHub no longer has the repository it read before.
 - `core_own` and `graphql_own`: the calls this server made on that counter since its last reset,
   by the part of Dispatch that made them. Those are `architecture_import` and `delivery_reconcile`
   (the import a push of a source's branch starts counts as `architecture_import` too),
-  `ci_reconcile` and `ci_verify` (the legacy polling loops),
+  `ci_reconcile` and `ci_verify` (the legacy polling loops), `app_coverage` (the delivery reconcile's App coverage check),
   `ci_repair` (the [CI repair](/legion/dispatch/server/ci-repair/) the delivery reconcile's pass
   runs), `parent_pull_requests` (the delivery reconcile's hourly read of the pull requests of a
   fork's parent, with the fork's token), `merge_window` (the
@@ -1556,6 +1581,12 @@ What a reader sees while two servers are serving:
   it indexes then, can keep a record that names no project: `envoy-dispatch census --store` then
   names it `unscoped`. Once every server runs this version, run
   `envoy-dispatch backfill-graph-store` again, which gives it its project.
+- During the rollout, a server of the earlier version can still let a personal token that lists
+  projects make a writing token that lists none, or give more scopes to a token that lists none.
+  This version refuses both, but it accepts a token that was made or changed that way. Once every
+  server runs this version, look at each administrator's (`DISPATCH_ADMINS`) tokens that list no
+  project, and revoke each one that its owner does not know:
+  `select id, name, scopes, created_at from agent_tokens where owner = '<administrator>' and projects = '{}' and revoked_at is null and expires_at > now()`.
 - The dashboard's build check offers **A new version is available** only once every server runs
   one version, so while two versions are serving it tells nobody to reload. A page that receives
   an event it cannot read offers the same notice at once, even during the rollout; a Reload then
@@ -1850,10 +1881,9 @@ files and configuration that its servers will use:
    display-tree partition of `text_trees`, logging a failure without failing. It then runs the
    release passes in this order: the `issue_last_event` fill, the `artifact_version_counts` fill,
    the `person_answers` fill, the workflow step order fill, the workflow task attempt keys fill,
-   the decisions step's first phase, the parent status repair (with a project in
-   `DISPATCH_PARENT_STATUS_RULE_PROJECTS`), the project owners pass, and the dashboard assets'
-   publication and pruning. It logs how many asks are outside the anchor artifact index, zero
-   included. After the release passes, it builds the
+   the parent status repair (with a project in `DISPATCH_PARENT_STATUS_RULE_PROJECTS`), the
+   project owners pass, and the dashboard assets' publication and pruning. It logs how many asks
+   are outside the anchor artifact index, zero included. After the release passes, it builds the
    search indexes where any is missing and the search table holds at most 64 MiB, and otherwise
    leaves them to the new worker processes, which build them in the background once they are ready; a
    failed build is logged and does not fail `migrate`. A failed migration, pass, count,
@@ -2120,7 +2150,7 @@ What most of the release passes leave, and how some of them fail:
   batches of up to 1,000 documents. A document with no stored count is counted when it is read, so
   the fill changes no answer. No table can say when the fill is done, because a document made
   later with no version also has no stored count, so the pass records a receipt in
-  `release_pass_receipts` for this build, as the decisions step's first phase does.
+  `release_pass_receipts` for this build.
 - The `person_answers` fill writes the row of each answer and each reply stored before the table's
   triggers. `GET /api/v1/me/answers` and `GET /api/v2/me/answers` would leave such an item out
   without its row. It commits up to 1,000 rows at a time, and a run that stops halfway goes on from
@@ -2174,8 +2204,8 @@ What most of the release passes leave, and how some of them fail:
   ```
 
   Run `envoy-dispatch migrate` successfully before resuming replication apply and serving.
-- The decisions step's first phase records a receipt in `release_pass_receipts`, keyed by the pass
-  and this build. The build is the name the build claims for itself: the stamped commit; in a build
+- Each receipt in `release_pass_receipts` is keyed by the pass and the build. The build is the
+  name the build claims for itself: the stamped commit; in a build
   that was not stamped, its Go build ID, when the first note of the executable's ELF
   `.note.go.buildid` section and the first Go build ID note behind its `PT_NOTE` program headers
   (the note `go tool buildid` reads) hold the same ID, that ID has the four 20-character chunks a
@@ -2194,10 +2224,8 @@ What most of the release passes leave, and how some of them fail:
   Two builds stamped with one commit share their receipts, and so do two unstamped builds that are
   each named by one build ID: two links with one hand-set `-buildid` of that shape, and a binary
   and its `strip`ped copy, which keep one build ID.
-  It records the receipt even when nothing was owed. Readiness reads this build's receipt, not
-  whether the earlier version has written more asks since; the serving server's decisions loop
-  takes those asks once its gate opens. An image rollback leaves the receipts in place, and the
-  table's down migration refuses to drop it once it holds a receipt.
+  An image rollback leaves the receipts in place, and the table's down migration refuses to drop it
+  once it holds a receipt.
 - The parent status repair runs on every run with a project in
   `DISPATCH_PARENT_STATUS_RULE_PROJECTS`, also where this build's receipt is recorded already: it
   reopens each closed issue of a listed project with an open issue below it
@@ -2332,19 +2360,23 @@ Migration `20261230125920_one_process_maintenance` gives Dispatch's database the
 To undo it, first roll back to a release without this migration, then run its `.down.sql` by hand, as the same role in the same database.
 A release that carries it sets the default again.
 
-Every server whose roles include `worker` starts four background repairs, and a step-on one a fifth; none of them holds up serving.
+Every server whose roles include `worker` starts five background repairs, and a step-on one a sixth; none of them holds up serving.
 The decisions loop and the leased repairs wait until a step-on server's gate opens; with the step off, they start once the listener is bound and the server is registered.
 The overdue check starts earlier, while a step-on server waits for release prerequisites.
-Three repairs run in order on one lease-pool reservation, each under a lease of its own: `retire-plain-refresh-tokens`, `fill-review-content-hashes` and `fill-task-run-starts`.
+Four repairs run in order on one lease-pool reservation, each under a lease of its own: `retire-plain-refresh-tokens`, `fill-review-content-hashes`, `fill-task-run-starts` and `seed-event-delivery-state`.
 On a step-on server, the parent status repair runs first on the same reservation, under the lease
 `parent-status-repair-once-ready`, with a project in `DISPATCH_PARENT_STATUS_RULE_PROJECTS`.
 Each attempt stops after 30 seconds. A repair that fails, or finds its
 lease held by another server, is tried again: the first wait is one minute, each next wait
 doubles up to 64 minutes, and each adds up to a tenth more at random. An attempt of
 `fill-task-run-starts` that stores a value or records an unreadable version makes the next wait
-the first wait again. What a repair committed
-stays written (tokens, review hashes in batches of 500, task run starts in batches
+the first wait again. So does an attempt of `seed-event-delivery-state` in which a page returns without
+an error, or which gets past an event that another transaction held, so a large history is copied in
+attempts of up to 30 seconds with about a minute between them. What a repair committed
+stays written (tokens, review hashes and event delivery state in batches of 500, task run starts in batches
 of 128 versions), so a server that takes over after another dies starts from what is left.
+The delivery-state seed persists its cursor below the safe event horizon and keeps reads available through legacy fallback views until it finishes.
+`event_delivery_rollout` reports `cursor_id`, the migration's fixed `through_id` watermark, `seeded` and `legacy_writes`; this release keeps legacy writes enabled.
 
 - The token repair revokes each refresh token still stored in plain text at the sign-in issuer,
   then clears it, and logs `dispatch: retired the refresh tokens stored in plain text` with the
@@ -2445,10 +2477,10 @@ of 128 versions), so a server that takes over after another dies starts from wha
   `dispatch: no stored document version owes its task run starts` once none is owed, and a process
   that has logged it does not run the repair again: a version that an older build writes after
   that is filled at the next start of a server whose roles include `worker`.
-- The fourth, `issue-ask-repair`, first sweeps every closed and reopened issue with no time window,
+- The fifth, `issue-ask-repair`, first sweeps every closed and reopened issue with no time window,
   tries again when another server holds its lease at startup, and then runs every 10 minutes.
   Each of its passes stops after 5 minutes.
-- A step-on server's fifth, the parent status repair, reopens each listed issue that a server of
+- A step-on server's sixth, the parent status repair, reopens each listed issue that a server of
   the earlier list closed over an open one after `migrate` repaired them and before this run, as
   the release pass does
   ([The parent status repair](/legion/dispatch/server/processes/#parent-status-repair)); one
@@ -2478,11 +2510,11 @@ allows, and otherwise fix the new version forward.
 Do not roll Dispatch back past `legion-envoy-v65.6.0` (`14607803e07e`), the rollback floor: an earlier build can leave text without its vector
 ([Running more than one process](/legion/dispatch/server/processes/#running-more-than-one-process)).
 A build without cybermonklabs/legion#16183 does not hear on the room bus that an issue closed or reopened, or that a document changed, and this version announces those changes nowhere else ([Two builds at once](/legion/dispatch/server/processes/#two-builds-at-once)).
-From this version on, no write of an event or of the search queue sends a PostgreSQL notification: the migrations `20270101005900` and `20270101005901` drop the triggers that sent it.
-A build without cybermonklabs/legion#19560 waits for that notification, so on the migrated database it can leave an open page without new events.
+From this version on, no write of an event or of the search queue sends a PostgreSQL notification: the migrations `20270101082500` and `20270101082501` drop the triggers that sent it.
+A build without cybermonklabs/legion#19560, which `legion-envoy-v82.0.0` is the first release to hold, waits for that notification, so on the migrated database it can leave an open page without new events.
 Deploy this version only where every serving Dispatch process holds that change, and do not roll back to a build without it while the triggers are gone.
 Where you must, stop every process of this version first.
-Then run `20270101005901_drop_event_notifications.down.sql` and after it `20270101005900_drop_search_queue_notifications.down.sql`, both in `packages/envoy/internal/dispatch/store/migrations`, each with the command in its header and only where its migration applied.
+Then run `20270101082501_drop_event_notifications.down.sql` and after it `20270101082500_drop_search_queue_notifications.down.sql`, both in `packages/envoy/internal/dispatch/store/migrations`, each with the command in its header and only where its migration applied.
 Start the earlier build once they have succeeded.
 Do not deploy a release with cybermonklabs/legion#6846 where a build with #13801's admission regression serves.
 Where a release with #6846 serves, in production or on staging, do not deploy such a build, and do not roll back to one.
@@ -2623,7 +2655,8 @@ the same list.
 [HTTP API v1 reference](/legion/dispatch/reference/api-v1/) list its routes. An answer of theirs
 carries a `Deprecation` header and a `Link` header (`rel="successor-version"`)
 naming the `/api/v2` route that answers for it, or `GET /api/v2`. The web app sets no `User-Agent` of its own: its requests carry its
-browser's, so the access log names the web app at most by its build, in `web_build`.
+browser's, so the access log names the web app by the fields that its page gives:
+[`web_build`, `web_browser`, `web_tab` and `web_read`](/legion/dispatch/server/access-log/).
 
 The routes of `/api/v1` go one by one. A request under `/api/v1` that no route serves answers
 `410 API_V1_ENDED`. Its `error` names the request, points to `GET /api/v2` and says how to update

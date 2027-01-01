@@ -33,7 +33,9 @@ import (
 // after its event, with no event that an after read walks. The late write is of a process that
 // could not record a session's copy in time: it names the session and writes its row once the event
 // is published (outbox's late_copies.go), and a position taken after the catch-up pass went by the
-// event can miss it. A post's own delivery intent adds or removes its item only at events that name
+// event can miss it. A time of an event the reader may not read would tell the reader of it, so the
+// position holds none, and a project that the reader gains after the position ends its cursor
+// (Changes). A post's own delivery intent adds or removes its item only at events that name
 // the post, its own and an attempt's receipt (pendingIntents), so no intent keeps a position
 // unsettled. A Retry in another mode of an attempt that names no session yet changes that attempt
 // in place, with no event: a full read shows the command outcome of the new mode at once, and an
@@ -54,9 +56,10 @@ type Change struct {
 	Next    Position
 }
 
-// ErrCursorStale is a cursor with incompatible membership semantics or one the event log no longer
-// holds: its event is gone, the id names an event of another created_at, the following events reach
-// before the read's window, or more events follow it than an after read walks (maxAfterEvents).
+// ErrCursorStale is a cursor with incompatible membership semantics, one of a reader who has gained a
+// project since, or one the event log no longer holds: its event is gone, the id names an event of
+// another created_at, the following events reach before the read's window, or more events follow it
+// than an after read walks (maxAfterEvents).
 var ErrCursorStale = errors.New("the answers cursor names a place the event log no longer holds")
 
 // ErrCursorMalformed is a text no answers read wrote as a cursor.
@@ -117,34 +120,6 @@ func fromMicroseconds(us int64) time.Time {
 	return time.UnixMicro(us).UTC()
 }
 
-// positionQuery reads the position at the horizon $1 (Position) for after reads that render the
-// window from $2 (Changes' floor), as the viewer $3 reads them (access.VisibilityArgument): the
-// newest event at or below the horizon, read backward along the primary key, and the oldest of the
-// times from which a session's rows can still change below it. Each is the time of an event the
-// viewer may read (readableEvent): the viewer's list never holds another, and its time in the
-// cursor would tell the viewer of an item it may not see.
-//
-//   - A person's event of the five types at or below it that the outbox has not published, read
-//     through the outbox's own index of the events it has not published (events_outbox_owner,
-//     which holds every unpublished event that is no pending subscription command, migration
-//     20261101143203), a handful where the outbox keeps up: the outbox's lookup path writes a
-//     session's row of an event with no mark once that copy reached the session, at a record of
-//     an attempt while the event still owes others (outbox.recordBatch), and the catch-up pass
-//     records the rows of an older build's unpublished events too.
-//     The read walks them from the oldest and stops at the first the viewer may read, so what
-//     the viewer may read is asked once for each older event it may not and once more, however
-//     many events wait.
-//   - A person's published event of the five types at or below it that the catch-up pass has not
-//     passed, marked or not: an older outbox can publish a marked event to a session its commit-time
-//     rows do not name. Both published arms stop at the later of that window's start and Window
-//     before the cursor's event, since an after read re-reads no older row. The cursored arm also
-//     bounds published_at from below through events_person_words_published, from the cursor on;
-//     with no cursor, the oldest candidate is read through events_person_words_with_declines.
-//     The cursor is read with a limit of one row, which its table never exceeds (its key is the
-//     constant true): the planner prices a table it has not analyzed, as a database's new one is,
-//     at 1,810 rows, and then reads every person's event of the window rather than those past the
-//     cursor. Marks are not evidence that catch-up cannot add a row, and maintenance removes old
-//     marks altogether.
 var positionQuery = `
 	select coalesce(p.id, 0), p.created_at, least(u.unpublished, c.uncaught, n.uncursored)
 	from (select 1) one
@@ -157,8 +132,11 @@ var positionQuery = `
 	left join lateral (
 		with unsent as materialized (
 			select e.created_at, e.issue_key, e.artifact_id, e.project_key
-			from events e
-			where e.published_at is null and (e.payload ->> 'pending') is distinct from 'true'
+			from event_delivery_outstanding q
+			cross join lateral (
+				select e.* from event_delivery e where e.id = q.id offset 0
+			) e
+			where q.id <= $1 and e.published_at is null and (e.payload ->> 'pending') is distinct from 'true'
 			  and ` + personWords + `
 			  and e.id <= $1
 		)
@@ -170,20 +148,26 @@ var positionQuery = `
 	cross join lateral (
 		select min(e.created_at) as uncaught
 		from (select catch_up.published_at, catch_up.event_id from event_recipients_catch_up catch_up limit 1) k
-		join events e on (e.published_at, e.id) > (k.published_at, k.event_id)
+		join event_delivery_published d on (d.published_at, d.id) > (k.published_at, k.event_id)
+		cross join lateral (
+			select e.* from event_delivery e where e.id = d.id offset 0
+		) e
 		where ` + personWords + `
-		  and e.published_at is not null and e.id <= $1
-		  and e.published_at >= f.event_from and e.created_at >= f.event_from
+		  and d.published_at is not null and e.id <= $1
+		  and d.published_at >= f.event_from and e.created_at >= f.event_from
 		  and ` + readableEvent("$3") + `
 	) c
 	left join lateral (
 		select e.created_at as uncursored
-		from events e
+		from event_delivery_published d
+		cross join lateral (
+			select e.* from event_delivery e where e.id = d.id offset 0
+		) e
 		where not exists (select from event_recipients_catch_up)
 		  and ` + personWords + `
-		  and e.published_at is not null and e.id <= $1
-		  and e.created_at >= f.event_from and ` + readableEvent("$3") + `
-		order by e.created_at limit 1
+		  and d.published_at is not null and e.id <= $1
+		  and d.created_at >= f.event_from and ` + readableEvent("$3") + `
+		order by d.created_at limit 1
 	) n on true`
 
 // readableEvent is the SQL predicate, on the event e, that the viewer viewer may read what e
@@ -477,10 +461,18 @@ var (
 // It refuses a cursor the log no longer holds (ErrCursorStale): one whose event is gone or has
 // another created_at, one whose log after it reaches back before floor, which is no window the
 // read renders, and one that more than maxAfterEvents events follow up to upTo (checkCursor). It
+// refuses as well a cursor after which an event up to upTo gave the viewer a project
+// (access.GainedBetween), whose items no later event names; upTo is to be read before the viewer. It
 // reads in one repeatable-read snapshot, which every event at or below upTo is in, so the next
 // position's Unsettled covers each row this read did not see settled, but for the one late write
 // that Position names.
-func Changes(ctx context.Context, pool *store.Pool, viewer model.Viewer, session string, after Position, upTo int64, floor time.Time, commandOutcomes bool) (Change, error) {
+//
+// hidden says that the caller found the session out of viewer's sight (Unfound). Such a read answers the next position alone, as one of a
+// session that leaves viewer's sight before the snapshot does (OutOfSight).
+func Changes(
+	ctx context.Context, pool *store.Pool, viewer model.Viewer, session string, hidden bool, after Position, upTo int64, floor time.Time,
+	commandOutcomes bool,
+) (Change, error) {
 	upTo = max(upTo, after.ID)
 	var change Change
 	err := pool.InSnapshot(ctx, func(tx pgx.Tx) error {
@@ -488,11 +480,19 @@ func Changes(ctx context.Context, pool *store.Pool, viewer model.Viewer, session
 		if err = checkCursor(ctx, tx, after, upTo, floor); err != nil {
 			return err
 		}
+		if gained, err := access.GainedBetween(ctx, tx, viewer, after.ID, upTo); err != nil {
+			return err
+		} else if gained {
+			return fmt.Errorf("%w: the reader gained a project after event %d", ErrCursorStale, after.ID)
+		}
 		if change.Next, err = PositionAt(ctx, tx, viewer, upTo, floor); err != nil {
 			return err
 		}
-		hidden, err := OutOfSight(ctx, tx, viewer, session)
-		if err != nil || hidden {
+		unseen := hidden
+		if !unseen {
+			unseen, err = OutOfSight(ctx, tx, viewer, session)
+		}
+		if err != nil || unseen {
 			return err
 		}
 		touched, err := readTouched(ctx, tx, session, after, upTo, floor)

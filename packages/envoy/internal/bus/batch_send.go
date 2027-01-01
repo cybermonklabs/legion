@@ -189,7 +189,7 @@ func (b *batchSend) first(msg *nats.Msg) error {
 	ack, err := b.firstAnswer(msg)
 	if ack != nil {
 		b.store(int(ack.AckSequence))
-		b.w.client.observeAcknowledgedSend(time.Since(began))
+		b.w.client.observeAcknowledgedSend(AcknowledgedSend{Subject: msg.Subject, RoundTrip: time.Since(began)})
 	}
 	return err
 }
@@ -267,7 +267,7 @@ func (b *batchSend) commit(msg *nats.Msg) error {
 		return err
 	}
 	b.store(min(len(b.messages), int(ack.BatchSize)))
-	b.w.client.observeAcknowledgedSend(time.Since(began))
+	b.w.client.observeAcknowledgedSend(AcknowledgedSend{Subject: msg.Subject, RoundTrip: time.Since(began)})
 	if ack.BatchSize != whole {
 		return fmt.Errorf("commit covered %d of %d messages", ack.BatchSize, len(b.messages))
 	}

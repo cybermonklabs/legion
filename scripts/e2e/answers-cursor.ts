@@ -158,7 +158,7 @@ async function awaitOutbox(what: string): Promise<void> {
     const left = Number(
       await psql(
         databaseUrl,
-        `select count(*) from events where published_at is null
+        `select count(*) from event_delivery where published_at is null
           and (payload ->> 'pending') is distinct from 'true'
           and actor ->> 'kind' = 'user' and type in ${personWordsTypes}`
       )
@@ -172,7 +172,7 @@ async function awaitOutbox(what: string): Promise<void> {
         databaseUrl,
         `select id || ' ' || type || ' next_attempt_at=' || coalesce(next_attempt_at::text, '-')
            || ' publish_error=' || coalesce(publish_error, '-')
-         from events where published_at is null and actor ->> 'kind' = 'user'
+         from event_delivery where published_at is null and actor ->> 'kind' = 'user'
            and type in ${personWordsTypes} order by id limit 5`
       );
       throw new Error(

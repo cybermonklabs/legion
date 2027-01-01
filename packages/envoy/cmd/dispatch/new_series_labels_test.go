@@ -23,6 +23,12 @@ import (
 )
 
 var newSeries = map[string]bool{
+	outbox.UnsentMetric:             false,
+	outbox.UnsentAgeMetric:          false,
+	outbox.UnsentReadAtMetric:       false,
+	outbox.UnsentReadFailuresMetric: false,
+	outbox.RoundTripMetric:          true,
+
 	"envoy_dispatch_outbox_oldest_unsent_seconds":  false,
 	"envoy_dispatch_horizon_lag_seconds":           false,
 	"envoy_dispatch_db_xid_next":                   false,
@@ -41,6 +47,8 @@ var newSeries = map[string]bool{
 	"envoy_dispatch_room_sync_sends_total":         false,
 	"envoy_dispatch_room_sync_drops_total":         false,
 	"envoy_dispatch_room_bus_sends_total":          false,
+	"envoy_dispatch_block_index_left_total":        false,
+	"envoy_dispatch_block_index_owed_seconds":      true,
 	"envoy_dispatch_room_bus_drops_total":          false,
 	"envoy_dispatch_ci_oldest_unread_head_seconds": false,
 	"envoy_dispatch_ci_unread_undated_heads":       false,
@@ -54,7 +62,7 @@ var newSeries = map[string]bool{
 	"envoy_dispatch_github_snippet_wait_seconds":   true,
 }
 
-var newSeriesLabels = []string{"type", "destination", "kind", "channel", "event", "projection", "outcome", "result", "table", "index", "operation"}
+var newSeriesLabels = []string{"type", "destination", "kind", "channel", "event", "projection", "outcome", "result", "table", "index", "operation", "write", "reason", "actor"}
 
 type labelScale struct{ projects, issues, sessions, roles, people int }
 
@@ -94,6 +102,7 @@ func TestNewSeriesLabelsAreBounded(t *testing.T) {
 }
 
 var undrivenSeries = map[string]string{
+	"envoy_dispatch_block_index_owed_seconds":   "every write here indexes its own version; the series carries no label (TestAWriteThatLeavesItsIndexWakesThePassThatCompletesIt)",
 	"envoy_dispatch_ci_unread_undated_heads":    "the server has no GitHub App, so it runs no CI reconcile; the series carries no label (TestOldestUnreadHeadAgeIsServedByEveryProcess)",
 	"envoy_dispatch_webhook_projection_seconds": "no GitHub message reaches the delivery intake; its event and projection labels are closed sets (TestAHeadAndACheckStatesWriteAreTimed)",
 }
@@ -226,8 +235,8 @@ func awaitOutbox(t *testing.T, ctx context.Context, process *dispatchProcess, da
 			}
 		}
 		sent := int(metricSample(t, text, outbox.EventsPublishedMetric))
-		sampled := strings.Contains(text, "\n"+outbox.OldestUnsentMetric+" ")
-		return fmt.Sprintf("%d events, %d published, %d events and deliveries not tried; /metrics counts %d committed and %d published, the oldest unsent sampled: %t",
+		sampled := strings.Contains(text, "\n"+outbox.OldestUnsentMetric+" ") && strings.Contains(text, "\n"+outbox.UnsentReadAtMetric+" ")
+		return fmt.Sprintf("%d events, %d published, %d events and deliveries not tried; /metrics counts %d committed and %d published, both reads of the unsent events sampled: %t",
 				written, published, untried, committed, sent, sampled),
 			untried == 0 && committed == written && sent == published && sampled
 	})
@@ -249,7 +258,7 @@ func createdKey(t *testing.T, body []byte) string {
 func scrapeNewSeries(t *testing.T, text string) map[string]map[string]bool {
 	t.Helper()
 	bounds := map[string]bool{"+Inf": true}
-	for _, bound := range slices.Concat(metrics.DefaultBuckets, metrics.LimitBuckets) {
+	for _, bound := range slices.Concat(metrics.DefaultBuckets, metrics.LimitBuckets, outboxSendBuckets) {
 		bounds[strconv.FormatFloat(bound, 'g', -1, 64)] = true
 	}
 	sets := map[string]map[string]bool{}

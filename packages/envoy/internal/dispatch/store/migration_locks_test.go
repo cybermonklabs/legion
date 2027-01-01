@@ -270,7 +270,10 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20261229101900_drop_issues_open_notify": {
 			"issues": {"AccessExclusiveLock"},
 		},
-		"20261229230807_workflow_step_aggregate_views":      {},
+		"20261229230807_workflow_step_aggregate_views": {},
+		// Only rights of functions change, so a writer of events waits for neither.
+		"20261230085000_delivery_trigger_functions_closed":  {},
+		"20261230085001_delivery_trigger_owners":            {},
 		"20261230225200_embedding_window_membership_repair": {},
 		"20261230232000_search_upkeep_switch_functions":     {},
 		"20261230225300_embedding_queue_by_owner":           {},
@@ -280,10 +283,10 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20261231110458_graph_tuples_person_nodes_in": {
 			"graph_tuples": {"ShareUpdateExclusiveLock"},
 		},
-		"20270101005900_drop_search_queue_notifications": {
+		"20270101082500_drop_search_queue_notifications": {
 			"search_items_queue": {"AccessExclusiveLock"},
 		},
-		"20270101005901_drop_event_notifications": {
+		"20270101082501_drop_event_notifications": {
 			"events": {"AccessExclusiveLock"},
 		},
 	}

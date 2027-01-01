@@ -73,7 +73,7 @@ func TestEachReaderOfARecordedNameReadsBothForms(t *testing.T) {
 		t.Errorf("the census holds the sessions %q, want %q: the copies on every form name one session", sessions, want)
 	}
 
-	for _, kind := range storeKinds() {
+	for _, kind := range storeKinds("event_delivery") {
 		if kind.Name != "bus_delivery" && kind.Name != "fallback_delivery" {
 			continue
 		}

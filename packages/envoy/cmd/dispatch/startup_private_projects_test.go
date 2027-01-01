@@ -427,7 +427,7 @@ func TestAStartStoppedDuringTheComparisonServesNothing(t *testing.T) {
 			if err := process.Cmd.Process.Signal(syscall.SIGTERM); err != nil {
 				t.Fatalf("stop Dispatch: %v", err)
 			}
-			<-process.Exited
+			process.WaitExit(t, "SIGTERM")
 			for _, want := range []lineWant{comparedLine, notComparedLine} {
 				if lines := process.linesMatching(want); len(lines) != 0 {
 					t.Fatalf("control: the stop came after the wait:\n%s", rawLines(lines))

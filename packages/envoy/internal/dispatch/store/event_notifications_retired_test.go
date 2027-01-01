@@ -16,8 +16,8 @@ import (
 )
 
 var retiredEventNotifications = []string{
-	"20270101005900_drop_search_queue_notifications",
-	"20270101005901_drop_event_notifications",
+	"20270101082500_drop_search_queue_notifications",
+	"20270101082501_drop_event_notifications",
 }
 
 func TestEventWritesKeepSearchQueuedWithoutNotificationTriggers(t *testing.T) {
@@ -149,8 +149,8 @@ func TestEventNotificationRemovalRefusesAHeldReaderWithoutPartialChange(t *testi
 			exists (select from pg_trigger where tgrelid = 'public.search_items_queue'::regclass and tgname = 'search_items_queue_notify'),
 			to_regprocedure('public.events_notify()') is not null,
 			to_regprocedure('public.search_items_queue_notify()') is not null,
-			exists (select from schema_migrations where version = 20270101005900),
-			exists (select from schema_migrations where version = 20270101005901)
+			exists (select from schema_migrations where version = 20270101082500),
+			exists (select from schema_migrations where version = 20270101082501)
 		`).Scan(&present[0], &present[1], &present[2], &present[3], &present[4], &present[5]); err != nil {
 			t.Fatal(err)
 		}

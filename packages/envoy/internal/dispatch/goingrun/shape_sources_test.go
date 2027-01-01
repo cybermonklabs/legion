@@ -1,16 +1,168 @@
 package goingrun
 
 import (
+	"errors"
+	"slices"
 	"testing"
 
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// The keys of what a run stores rest on its shape: from store.GoingRunShapeWithSources on, the database takes a run's row
-// to name every project that the run has read. The change that notes them raises Shape and turns this test around.
-func TestNoRunSaysThatItsSourcesAreNoted(t *testing.T) {
-	if Shape >= store.GoingRunShapeWithSources {
-		t.Errorf("a new run has shape %d, which says that its sources are noted, and no server notes them yet: "+
-			"note them, or raise store.GoingRunShapeWithSources with a migration that renders its stamps again", Shape)
+const sourcesAsker = "alice@example.com"
+
+func seedSources(t *testing.T) *store.Pool {
+	t.Helper()
+	pool := storetest.Open(t).Pool
+	for _, statement := range []string{
+		`insert into people (email, member_kind) values ('alice@example.com', 'full'), ('olga@example.com', 'full')`,
+		`insert into projects (key, name, default_assignee, visibility) values ('PUB', 'Public', 'olga@example.com', 'public'),
+			('PRIV', 'Private', 'olga@example.com', 'private'), ('OTHER', 'Other', 'olga@example.com', 'private')`,
+		`insert into project_access (project_key, principal_kind, principal, added_by)
+			values ('PRIV', 'person', 'alice@example.com', '{"kind":"user","id":"olga@example.com"}')`,
+	} {
+		execTest(t, pool, statement)
+	}
+	return pool
+}
+
+func notedProjects(t *testing.T, pool *store.Pool, run string) []string {
+	t.Helper()
+	var keys []string
+	if err := pool.QueryRow(t.Context(), `select array(select key from unnest(copied_project_keys) as noted(key) order by key collate "C")
+		from going_runs where id = $1`, run).Scan(&keys); err != nil {
+		t.Fatal(err)
+	}
+	return keys
+}
+
+func TestANewRunNotesTheProjectsThatItsCallerSees(t *testing.T) {
+	t.Parallel()
+	pool := seedSources(t)
+	for _, tc := range []struct {
+		name    string
+		seen    []string
+		sources Sources
+		want    []string
+	}{
+		{"a project that they see, one that they don't and a name of none", nil, Sources{Named: []string{"PRIV", "OTHER", "SHA1"}}, []string{"PRIV"}},
+		{"a project that they saw before the answer was made", []string{"OTHER"}, Sources{Named: []string{"OTHER"}}, []string{"OTHER"}},
+		{"an answer that doesn't say which", nil, Sources{Every: true}, []string{"PRIV", "PUB"}},
+		{"an answer of no project", nil, Sources{}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			run := createTestRun(t, pool, sourcesAsker)
+			claimed := claimTestRun(t, pool, tc.name, run.ID)
+			if claimed.Shape < store.GoingRunShapeWithSources {
+				t.Errorf("a new run has shape %d, which says that it notes no sources, want %d or more", claimed.Shape, store.GoingRunShapeWithSources)
+			}
+			note := func(token string) error {
+				return NoteSources(t.Context(), pool, run.ID, token, atSignIn(sourcesAsker), model.Viewer{Sees: tc.seen}, tc.sources)
+			}
+			if err := note(uuid.NewString()); !errors.Is(err, pgx.ErrNoRows) {
+				t.Errorf("a note under another's lease: %v, want %v", err, pgx.ErrNoRows)
+			}
+			if noted := notedProjects(t, pool, run.ID); len(noted) != 0 {
+				t.Errorf("another's lease noted %v", noted)
+			}
+			for range 2 {
+				if err := note(claimed.LeaseToken); err != nil {
+					t.Fatal(err)
+				}
+				if noted := notedProjects(t, pool, run.ID); !slices.Equal(noted, tc.want) {
+					t.Errorf("the run notes %v, want %v", noted, tc.want)
+				}
+			}
+			var unseen error
+			if tc.seen != nil {
+				unseen = pgx.ErrNoRows
+			}
+			if err := Stop(t.Context(), pool, run.ID, atSignIn(sourcesAsker), "ended"); !errors.Is(err, unseen) {
+				t.Errorf("the caller stops the run that notes %v: %v, want %v", tc.want, err, unseen)
+			}
+		})
+	}
+}
+
+func TestARunWhoseLeaseRanOutNotesNoProject(t *testing.T) {
+	t.Parallel()
+	pool := seedSources(t)
+	run := createTestRun(t, pool, sourcesAsker)
+	claimed := claimTestRun(t, pool, "sources", run.ID)
+	execTest(t, pool, `update going_runs set lease_ends_at = now() - interval '1 second' where id = $1`, run.ID)
+	err := NoteSources(t.Context(), pool, run.ID, claimed.LeaseToken, atSignIn(sourcesAsker), model.Viewer{}, Sources{Named: []string{"PRIV"}})
+	if noted := notedProjects(t, pool, run.ID); !errors.Is(err, pgx.ErrNoRows) || len(noted) != 0 {
+		t.Errorf("a note after the lease ran out: %v with %v noted, want %v and none", err, noted, pgx.ErrNoRows)
+	}
+}
+
+func TestEarlierTurnsGoNoFurtherThanTheirAskerSees(t *testing.T) {
+	t.Parallel()
+	ctx, pool := t.Context(), seedSources(t)
+	run := createTestRun(t, pool, sourcesAsker)
+	claimed := claimTestRun(t, pool, "sources", run.ID)
+	if err := NoteSources(ctx, pool, run.ID, claimed.LeaseToken, atSignIn(sourcesAsker), model.Viewer{}, Sources{Named: []string{"PRIV"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Append(ctx, pool, run.ID, claimed.LeaseToken, []Frame{{Name: "reply", Data: []byte(`{"text":"The chart is due on Friday."}`)}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := Stop(ctx, pool, run.ID, atSignIn(sourcesAsker), "ended"); err != nil {
+		t.Fatal(err)
+	}
+	next, err := createRun(ctx, pool, sourcesAsker, &run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	turns, err := EarlierTurns(ctx, pool, next.ID, atSignIn(sourcesAsker), 8)
+	if err != nil || len(turns) != 1 || turns[0].Reply != "The chart is due on Friday." {
+		t.Fatalf("earlier turns of an asker who sees the project: %+v, %v; want its answer", turns, err)
+	}
+	execTest(t, pool, `delete from project_access where project_key = 'PRIV'`)
+	if turns, err := EarlierTurns(ctx, pool, next.ID, atSignIn(sourcesAsker), 8); err != nil || len(turns) != 0 {
+		t.Errorf("earlier turns of an asker who lost the project: %+v, %v; want none", turns, err)
+	}
+}
+
+func TestALimitedMemberGetsNoRunOfAnEarlierShape(t *testing.T) {
+	t.Parallel()
+	ctx, pool := t.Context(), seedSources(t)
+	const limited = "lee@example.com"
+	execTest(t, pool, `insert into people (email, member_kind) values ($1, 'restricted')`, limited)
+	ended := func(login string, continues *string) string {
+		t.Helper()
+		run, err := createRun(ctx, pool, login, continues)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := Stop(ctx, pool, run.ID, atSignIn(login), "ended"); err != nil {
+			t.Fatal(err)
+		}
+		return run.ID
+	}
+	noting, earlier, full := ended(limited, nil), ended(limited, nil), ended(sourcesAsker, nil)
+	following := ended(limited, &earlier)
+	for _, run := range []string{earlier, full} {
+		execTest(t, pool, `update going_runs set shape = $2 where id = $1`, run, store.GoingRunShapeWithSources-1)
+	}
+	for _, when := range []string{"while a project is private", "while every project is public"} {
+		for _, read := range []struct {
+			what, login, run string
+			want             error
+		}{
+			{"a limited member reads a run that notes its sources", limited, noting, nil},
+			{"a limited member reads a run of an earlier shape", limited, earlier, pgx.ErrNoRows},
+			{"a limited member reads a run that continues one of an earlier shape", limited, following, pgx.ErrNoRows},
+			{"a full member reads a run of an earlier shape", sourcesAsker, full, nil},
+		} {
+			if _, err := Read(ctx, pool, read.run, atSignIn(read.login)); !errors.Is(err, read.want) {
+				t.Errorf("%s, %s: %v, want %v", when, read.what, err, read.want)
+			}
+		}
+		execTest(t, pool, `update projects set visibility = 'public'`)
 	}
 }

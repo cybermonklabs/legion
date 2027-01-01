@@ -87,6 +87,9 @@ ci_receipt_debts server repositories
 ci_receipt_uncovered open repositories
 ci_reconcile_passes server repositories
 ci_repair_needs open repositories
+ci_repair_outbox server repositories
+ci_repair_passes server repositories
+ci_repair_turns server repositories
 ci_workflow_jobs link repositories
 ci_workflow_runs link repositories
 comment_block_refs link repositories
@@ -166,6 +169,13 @@ embedding_window_states link content
 embeddings link content
 embeddings_rate_limit none content
 embeddings_write_counts none content
+event_delivery asker content
+event_delivery_outstanding asker content
+event_delivery_publications server content
+event_delivery_published asker content
+event_delivery_queue server content
+event_delivery_rollout none content
+event_delivery_state server content
 event_horizon none content
 event_recipients server content
 event_recipients_catch_up server content
@@ -189,6 +199,9 @@ going_events link content
 going_plan_landings link content
 going_plan_rows link content
 going_plans link content
+going_request_facts asker content
+going_request_nodes asker content
+going_request_parts asker content
 going_request_posts link content
 going_request_sources link content
 going_requests link content
