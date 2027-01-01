@@ -118,9 +118,6 @@ func (r *roomLockWaits) tryUnderLock(
 	if err != nil {
 		return false, err
 	}
-	if err := store.LimitTransactionToDeadline(bounded, tx); err != nil {
-		return true, fmt.Errorf("end the lock wait's slice for %s: %w", work, err)
-	}
 	return true, r.runHeld(ctx, begun, work, tx, held)
 }
 

@@ -907,6 +907,9 @@ func (p *PgVersioned) withRoomTx(ctx context.Context, room string, wait bool, so
 		return err
 	}
 	defer release()
+	if _, err := conn.Exec(ctx, `select clock_timestamp()`); err != nil {
+		return err
+	}
 	opening := &pgx.Batch{}
 	opening.Queue(`begin`)
 	if bound > 0 {
