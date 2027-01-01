@@ -268,7 +268,9 @@ func TestManagingArchitectCanAdmitANeverRunChildAfterBacklogPlacement(t *testing
 // its managing architect then admitted to todo, launches its tasks: the task launch gate reads the
 // admission as the end of the placement, as the status rules do. Before, the gate read the placement
 // as a stop that only a person or the controller could end, so Dispatch refused every launch of the
-// admitted child with RUN_REPORT_CONFLICT. A later stop by the placer holds the launches again.
+// admitted child with RUN_REPORT_CONFLICT. A later stop by the placer holds the launches again, and
+// the placer's own todo ends that stop. A person who writes through a session with the person's own
+// token is a person here too: before, the gate saw neither that person's stop nor that resume.
 func TestAChildItsManagingArchitectAdmitsAfterBacklogPlacementLaunchesItsTasks(t *testing.T) {
 	t.Parallel()
 	for _, project := range testserver.ManagementProjects {
@@ -279,7 +281,9 @@ func TestAChildItsManagingArchitectAdmitsAfterBacklogPlacementLaunchesItsTasks(t
 			architect := rig.ProvenSession(t, apitest.ChildStatusArchitect)
 			patch := childStatusRoutes[1]
 			stored := testserver.RuleRig{Database: rig.Database}
-			for _, placer := range managingStopWriters(t, rig) {
+			ownToken := rig.Credential(t, "a personal token holding person")
+			ownToken.Name = "person's own token"
+			for _, placer := range append(managingStopWriters(t, rig), ownToken) {
 				t.Run(placer.Name, func(t *testing.T) {
 					child := rig.Issue(t, nil, parent, "triage")
 					apitest.RequireTaken(t, "the "+placer.Name+" places the never-run child in backlog",
@@ -289,14 +293,32 @@ func TestAChildItsManagingArchitectAdmitsAfterBacklogPlacementLaunchesItsTasks(t
 						patch.Write(t, rig, architect, child, "todo", false), http.StatusOK)
 					stored.RequireIssue(t, child, "todo", parent)
 					logStoredChildHistory(t, rig, child)
+					if role := newestStatusRole(t, rig, child); role != "managing_architect" {
+						t.Fatalf("the architect's admission names the status role %q, want managing_architect", role)
+					}
 					requireChildLaunchGate(t, rig, child, nil, "the architect's admission ends the placement's hold on the launches")
 					apitest.RequireTaken(t, "the "+placer.Name+" stops the admitted child",
 						patch.Write(t, rig, placer, child, "backlog", false), http.StatusOK)
 					requireChildLaunchGate(t, rig, child, core.ErrReportStale, "the placer's later stop holds the launches again")
+					apitest.RequireTaken(t, "the "+placer.Name+" resumes the child",
+						patch.Write(t, rig, placer, child, "todo", false), http.StatusOK)
+					requireChildLaunchGate(t, rig, child, nil, "the placer's todo ends its stop")
 				})
 			}
 		})
 	}
+}
+
+// newestStatusRole is the status_role of child's newest status change.
+func newestStatusRole(t *testing.T, rig *testserver.LegionStatusRig, child string) string {
+	t.Helper()
+	var role string
+	if err := rig.Database.Pool.QueryRow(t.Context(), `select coalesce(payload->>'status_role', '') from events
+		where issue_key = $1 and type = 'issue.updated' and payload->'changed' ? 'status'
+		order by seq desc limit 1`, child).Scan(&role); err != nil {
+		t.Fatalf("read the newest status change of %s: %v", child, err)
+	}
+	return role
 }
 
 // requireChildLaunchGate asks the gate that every task launch of child passes
