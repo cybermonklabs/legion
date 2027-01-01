@@ -377,7 +377,7 @@ test("a Dispatch that answers the report in flight at the end with no route gets
   expect(counts()).toEqual([0, 1]);
 });
 
-test("a session that opens again reports after the 0 of its earlier end, so Dispatch keeps the newer number", async () => {
+test("a session that opens again reports a number only after the 0 of its earlier end, so Dispatch keeps the newer one", async () => {
   const open = heldMessagesOfSessions();
   const lastZero = Promise.withResolvers<void>();
   let stored = 0;
@@ -397,10 +397,10 @@ test("a session that opens again reports after the 0 of its earlier end, so Disp
   }, open);
   second.report.holds({});
   await pass(12_000);
-  expect(second.counts()).toEqual([]);
+  expect(second.counts()).toEqual([0]);
   lastZero.resolve();
   await pass(3_000);
-  expect(second.counts()).toEqual([1]);
+  expect(second.counts()).toEqual([0, 1]);
   expect(stored).toBe(1);
 });
 
@@ -424,9 +424,35 @@ test("a session that opens again takes over a last 0 that failed, and a quick en
   expect(first.counts()).toEqual([0, 1, 0]);
 });
 
+test("a session that opens again while its last 0 is not answered clears the old number at once", async () => {
+  const open = heldMessagesOfSessions();
+  let stored = 0;
+  const first = session(async (count) => {
+    if (stored > 0) await new Promise(() => undefined);
+    stored = count;
+  }, open);
+  await turn();
+  first.report.holds({});
+  await pass(10_000);
+  void first.report.end();
+  await turn();
+  expect(stored).toBe(1);
+
+  const second = session(async (count) => {
+    stored = count;
+  }, open);
+  await turn();
+  expect(stored).toBe(0);
+  await pass(60_000, 1_000);
+  expect(second.counts()).toEqual([0]);
+  await second.report.end();
+  expect(second.counts()).toEqual([0]);
+});
+
 test("a session that opens again while its last 0 is on its way ends only once Dispatch has a 0", async () => {
   const open = heldMessagesOfSessions();
   const lastZero = Promise.withResolvers<void>();
+  const secondZero = Promise.withResolvers<void>();
   let stored = 0;
   const first = session(async (count) => {
     if (stored > 0) await lastZero.promise;
@@ -439,6 +465,7 @@ test("a session that opens again while its last 0 is on its way ends only once D
   await turn();
 
   const second = session(async (count) => {
+    await secondZero.promise;
     stored = count;
   }, open);
   let isEnded = false;
@@ -446,8 +473,10 @@ test("a session that opens again while its last 0 is on its way ends only once D
     isEnded = true;
   });
   await turn();
-  expect(isEnded).toBe(false);
   lastZero.reject(new DispatchServiceError("UNAVAILABLE", 503, "starting"));
+  await turn();
+  expect(isEnded).toBe(false);
+  secondZero.resolve();
   await ended;
   expect(stored).toBe(0);
   expect(second.counts()).toEqual([0]);

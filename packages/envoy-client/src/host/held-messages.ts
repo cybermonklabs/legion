@@ -24,6 +24,7 @@ export interface HeldMessages {
 
 interface Replaced {
   readonly mayShowMore: boolean;
+  readonly isClearing: boolean;
   readonly settled: Promise<{ readonly mayShowMore: boolean }>;
 }
 
@@ -50,6 +51,7 @@ export function heldMessages(
   let dispatchHas: number | undefined;
   let mayShowMore = earlier?.mayShowMore ?? false;
   let sending: Promise<void> | undefined;
+  let asked: number | undefined;
   let sentAt = Number.NEGATIVE_INFINITY;
   let retryAt = Number.NEGATIVE_INFINITY;
   let failures = 0;
@@ -57,6 +59,11 @@ export function heldMessages(
   let isReplaced = false;
   let ended: ReturnType<typeof Promise.withResolvers<void>> | undefined;
   let timer: Timer | undefined;
+  let behind = earlier?.settled.then((last) => {
+    behind = undefined;
+    mayShowMore &&= last.mayShowMore;
+    report();
+  });
 
   const ask = async (count: number): Promise<boolean> => {
     const client = await dispatch(HELD_REPORT_DEADLINE_MS);
@@ -115,12 +122,14 @@ export function heldMessages(
       if (since !== undefined && !isShown) wakeAt(since + HELD_REPORT_AFTER_MS);
       return;
     }
+    if (behind !== undefined && (count > 0 || !earlier?.isClearing)) return;
     const at = Math.max(sentAt + HELD_REPORT_GAP_MS, retryAt);
     if (at > now) {
       wakeAt(at);
       return;
     }
     sentAt = now;
+    asked = count;
     if (count > 0) mayShowMore = true;
     const isLastClear = ended !== undefined;
     sending = ask(count).then(
@@ -129,14 +138,7 @@ export function heldMessages(
     );
   }
 
-  if (earlier === undefined) report();
-  else {
-    sending = earlier.settled.then((last) => {
-      sending = undefined;
-      ({ mayShowMore } = last);
-      report();
-    });
-  }
+  report();
   return {
     holds(message) {
       if (waits.has(message)) return () => undefined;
@@ -171,8 +173,13 @@ export function heldMessages(
     replaced() {
       isReplaced = true;
       report();
-      const lastRequest = sending ?? Promise.resolve();
-      return { mayShowMore, settled: lastRequest.then(() => ({ mayShowMore })) };
+      const isClearing =
+        mayShowMore && (behind === undefined ? asked === 0 : earlier?.isClearing === true);
+      return {
+        mayShowMore,
+        isClearing,
+        settled: Promise.all([sending, behind]).then(() => ({ mayShowMore })),
+      };
     },
   };
 }
