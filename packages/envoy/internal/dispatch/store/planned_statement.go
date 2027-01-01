@@ -63,11 +63,6 @@ func (c baseConn) PlanTxStatement(ctx context.Context, tx pgx.Tx, bound time.Dur
 	if _, err := opened.Exec(ctx, plansForAnyArgument, milliseconds(bound)); err != nil {
 		return nil, err
 	}
-	sent, err := opened.record(ctx, sql, args)
-	if err != nil {
-		return nil, err
-	}
-	defer sent()
 	conn := opened.inner.Conn()
 	planned := &PlannedStatement{tx: opened, tracer: conn.Config().Tracer, sql: sql, args: slices.Clone(args), open: open}
 	if planned.tracer != nil {
