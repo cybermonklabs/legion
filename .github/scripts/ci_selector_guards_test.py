@@ -62,6 +62,70 @@ if packages is not None:
     sys.exit(graph['status'])
 '''
 
+# Answers a selection's queries from the graph.json beside it: each target's kind, size, tags and what it depends on,
+# and for a BUILD file the Starlark files that it loads. It logs each query to the file queries beside it.
+READERS_BAZEL = '#!' + sys.executable + r'''
+import json
+import re
+import sys
+from pathlib import Path
+
+graph = json.loads(Path(__file__).with_name('graph.json').read_text())
+arguments = sys.argv[1:]
+query_file = next((argument.partition('=')[2] for argument in arguments if argument.startswith('--query_file=')), None)
+query = Path(query_file).read_text() if query_file else arguments[-1]
+with Path(__file__).with_name('queries').open('a') as log:
+    log.write(json.dumps([*arguments, query]) + '\n')
+size = (re.search(r'attr\(size, "([^"]*)"', query) or [None, ''])[1]
+for word in re.findall(r'"?//[^\s"(),]*:\*"?', query):
+    if '+' in word and not (word.startswith('"') and word.endswith('"')):
+        sys.exit(f'Bazel reads the + of {word} as an operator')
+
+
+def members(package):
+    return {label for label in graph if label[2:].partition(':')[0] == package}
+
+
+def show(labels):
+    for label in sorted(labels):
+        rule = graph[label]
+        if rule['kind'].endswith('_test') and re.search(size, rule.get('size', '')):
+            attribute = [{'name': 'tags', 'stringListValue': rule.get('tags', [])}]
+            print(json.dumps({'type': 'RULE', 'rule': {'name': label, 'ruleClass': rule['kind'], 'attribute': attribute}}))
+
+
+if 'rdeps(' in query:
+    if '--universe_scope=//...' not in sys.argv:
+        sys.exit('rbuildfiles needs a universe')
+    if 'rdeps(//..., $changed))' not in query:
+        sys.exit('the readers query walks the whole reverse graph of $changed')
+    changed = query.partition('let changed = ')[2].partition(' in attr(')[0]
+    found = set()
+    for names in re.findall(r'\bset\(([^)]*)\)', changed):
+        found.update(*(members(name.strip('"')[2:].removesuffix(':*')) for name in names.split()))
+    for pattern, package in re.findall(r'filter\("([^"]*)", "?//([^:"]*):\*"?\)', changed):
+        found.update(label for label in members(package) if re.search(pattern, label))
+    for path in re.findall(r'siblings\(rbuildfiles\("([^"]*)"\)\)', changed):
+        found.update(*(members(label[2:].partition(':')[0]) for label, rule in graph.items()
+                       if path in rule.get('loads', [])))
+    queue = list(found)
+    while queue:
+        held = queue.pop()
+        for label, rule in graph.items():
+            if held in rule.get('deps', []) and label not in found:
+                found.add(label)
+                queue.append(label)
+    show(found)
+else:
+    for name in re.search(r'let pool = set\(([^)]*)\)', query)[1].split():
+        name = name.strip('"')
+        if name.endswith(':*'):
+            print(json.dumps({'type': 'SOURCE_FILE', 'sourceFile': {'name': name.removesuffix('*') + 'BUILD.bazel'}}))
+            show(members(name[2:].removesuffix(':*')))
+        elif name in graph:
+            show([name])
+'''
+
 
 def assigned(text, name, value):
     nodes = [node for node in ast.parse(text).body if isinstance(node, ast.Assign) and
@@ -970,3 +1034,125 @@ class KeptGraphTest(RequiredFixture):
         self.write('provider/BUILD.bazel', 'load("//defs:choose.bzl", "choose")\n')
         selected, queries = self.read('after.txt', status=7)
         self.assertEqual((['packages', 'whole'], {self.reader}), (queries, selected('provider/after.txt')))
+
+
+class MediumReadersTest(RequiredFixture):
+    """With --reverse-dependents, a medium selection also takes the medium tests of any package that read a changed
+    file through Bazel's graph. The graph is #18435's case: issue_close.go of issuekit changed, and the medium rest_test
+    of the API's tests reads it."""
+    api = 'packages/envoy/internal/dispatch/api'
+    issuekit = api + '/issues/issuekit'
+    rest = api + '/tests/rest'
+    shards = [f'//{rest}:rest_test', f'//{rest}:rest_test_shard_2', f'//{rest}:rest_test_shard_3']
+    golden = f'//{api}/tests/golden:golden_test'
+    READERS = ('medium', '--reverse-dependents')
+
+    def setUp(self):
+        super().setUp()
+        self.write('bazel', READERS_BAZEL)
+        self.write('.git/info/exclude', '/base\n/queries\n')
+        kit, census, routes = f'//{self.issuekit}', f'//{self.api}/tests/issues', f'//{self.api}/tests/routes'
+        search = f'//{self.api}/tests/search'
+        graph = {
+            f'{kit}:issue_close.go': {'kind': 'source file'},
+            f'{kit}:testdata/golden.json': {'kind': 'source file'},
+            f'{kit}:issuekit': {'kind': 'go_library', 'deps': [f'{kit}:issue_close.go']},
+            f'{kit}:issuekit_test': {'kind': 'go_test', 'size': 'small', 'deps': [f'{kit}:issuekit']},
+            **{label: {'kind': 'go_test', 'size': 'medium', 'deps': [f'{kit}:issuekit']} for label in self.shards},
+            f'//{self.rest}:rest_manual_test': {'kind': 'go_test', 'size': 'medium', 'tags': ['manual'],
+                                               'deps': [f'{kit}:issuekit']},
+            f'//{self.rest}:rest_docker_test': {'kind': 'go_test', 'size': 'medium', 'tags': ['requires-docker'],
+                                               'deps': [f'{kit}:issuekit']},
+            f'//{self.rest}:BUILD.bazel': {'kind': 'source file', 'loads': ['macros/parts.bzl']},
+            self.golden: {'kind': 'go_test', 'size': 'medium', 'deps': [f'{kit}:testdata/golden.json']},
+            f'{routes}:no_database_test': {'kind': 'go_test', 'size': 'small', 'deps': [f'{kit}:issuekit']},
+            f'{census}:issue_key_census_test': {'kind': 'go_test', 'size': 'small'},
+            f'{search}:search_test': {'kind': 'go_test', 'size': 'medium', 'deps': [f'//{self.api}/search:search']},
+            f'//{self.api}/search:search': {'kind': 'go_library'},
+            '//macros:parts.bzl': {'kind': 'source file'},
+            '//:gazelle_test': {'kind': 'sh_test', 'size': 'small'},
+        }
+        self.write('graph.json', json.dumps(graph))
+        for package in {label[2:].partition(':')[0] for label in graph} - {''}:
+            self.write(package + '/BUILD.bazel')
+        for path in ('issue_close.go', 'testdata/golden.json'):
+            self.write(f'{self.issuekit}/{path}')
+        self.write('macros/parts.bzl')
+        self.base = self.commit()
+
+    def change(self, path, text='changed\n'):
+        self.git('checkout', '-q', '--detach', self.base)
+        self.write(path, text)
+        return self.commit()
+
+    def queries(self):
+        log = self.root / 'queries'
+        return [json.loads(line)[-1] for line in log.read_text().splitlines()] if log.exists() else []
+
+    def test_a_change_selects_the_medium_tests_that_read_the_changed_file(self):
+        head = self.change(f'{self.issuekit}/issue_close.go')
+        result = self.select(head, mode=self.READERS)
+        self.assertEqual(self.shards, result.stdout.splitlines())
+        self.assertIn(f'Not run in train pod: //{self.rest}:rest_docker_test (requires-docker)', result.stderr)
+        self.assertIn('Medium tests of the Bazel graph that read a changed file: 5', result.stderr)
+        self.assertIn(f'filter("^//{self.issuekit}:(issue_close\\.go)$", //{self.issuekit}:*)', self.queries()[0])
+        logged = json.loads((self.root / 'queries').read_text().splitlines()[0])
+        self.assertTrue([argument for argument in logged if argument.startswith('--query_file=')], logged)
+
+    def test_a_file_a_build_file_and_a_loaded_starlark_file_each_select_their_own_readers(self):
+        for path, selected in (
+            (f'{self.issuekit}/testdata/golden.json', [self.golden]),
+            (f'{self.issuekit}/BUILD.bazel', sorted([*self.shards, self.golden])),
+            ('macros/parts.bzl', self.shards),
+            (f'{self.api}/search/README.md', []),
+        ):
+            with self.subTest(path=path):
+                self.assertEqual(selected, self.select(self.change(path), mode=self.READERS).stdout.splitlines())
+
+    def test_a_package_whose_name_holds_an_operator_is_quoted_in_both_queries(self):
+        plus = '//tests/plus+part:plus_test'
+        graph = json.loads((self.root / 'graph.json').read_text())
+        graph[plus] = {'kind': 'go_test', 'size': 'medium', 'deps': [f'//{self.issuekit}:issuekit']}
+        self.write('graph.json', json.dumps(graph))
+        self.write('tests/plus+part/BUILD.bazel')
+        self.base = self.commit()
+        for path, selected in ((f'{self.issuekit}/issue_close.go', sorted([*self.shards, plus])),
+                               ('tests/plus+part/plus.go', [plus])):
+            with self.subTest(path=path):
+                result = self.select(self.change(path), mode=self.READERS)
+                self.assertEqual(selected, result.stdout.splitlines())
+                self.assertIn('"//tests/plus+part:*"', self.queries()[-1])
+
+    def test_a_starlark_file_that_changes_type_selects_its_readers_and_an_unquotable_one_stops(self):
+        self.git('checkout', '-q', '--detach', self.base)
+        (self.root / 'macros/parts.bzl').unlink()
+        (self.root / 'macros/parts.bzl').symlink_to('kept.bzl')
+        self.write('macros/kept.bzl')
+        self.assertEqual(self.shards, self.select(self.commit(), mode=self.READERS).stdout.splitlines())
+        unquotable = self.select(self.change('macros/defs~old.bzl'), mode=self.READERS, fails=True)
+        self.assertIn("Cannot query the packages that load 'macros/defs~old.bzl' safely", unquotable.stderr)
+
+    def test_without_the_flag_a_medium_selection_takes_the_changed_packages_alone(self):
+        head = self.change(f'{self.issuekit}/issue_close.go')
+        result = self.select(head, mode=('medium',))
+        self.assertEqual([], result.stdout.splitlines())
+        self.assertNotIn('Medium tests of the Bazel graph', result.stderr)
+        self.assertFalse([query for query in self.queries() if 'rdeps(' in query])
+        for mode in (('required', '--reverse-dependents'), ('larger', '--reverse-dependents'), ('medium', '--other')):
+            with self.subTest(mode=mode):
+                self.select(head, mode=mode, fails=True)
+
+    def test_required_selection_of_the_change_is_the_one_before_medium_readers(self):
+        """The labels that main's selector (816d1942) printed for this change in required mode."""
+        head = self.change(f'{self.issuekit}/issue_close.go')
+        self.comparison('')
+        required = self.select(head).stdout.splitlines()
+        self.assertEqual([
+            '//:gazelle_test',
+            f'//{self.issuekit}:issuekit_test',
+            f'//{self.api}/tests/issues:issue_key_census_test',
+            f'//{self.api}/tests/routes:no_database_test',
+            '//packages/envoy:go_vet_darwin',
+            '//packages/envoy:go_vet_linux',
+        ], required)
+        self.assertFalse([query for query in self.queries() if 'rdeps(' in query])
