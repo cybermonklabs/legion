@@ -49,6 +49,27 @@ func (a Agents) AgentCompact(ctx context.Context, token claim.Token, podUID stri
 	return *answer.Compacted, answer.Reason, nil
 }
 
+// AgentAdmission gives the launcher of that run an admission order (close, open, release or status) and returns
+// the status after it. A launcher without an agent run for the generation says so with ErrOrderNotTaken: the
+// caller must not take that for an open gate with nothing in it.
+func (a Agents) AgentAdmission(ctx context.Context, token claim.Token, podUID string, generation uint64, op shimwire.AdmissionOp) (shimwire.LauncherAdmissionStatus, error) {
+	session, _, err := a.launchers.orderSession(token, podUID, generation, shimwire.LauncherOrderAdmission)
+	if err != nil {
+		return shimwire.LauncherAdmissionStatus{}, err
+	}
+	frame := shimwire.LauncherAdmission{ID: rand.Text(), Generation: generation, Op: op}
+	answer, err := giveOrder[shimwire.LauncherAdmissionAnswer](ctx, a.launchers, session, frame, frame.ID, admissionBound)
+	switch {
+	case err != nil:
+		return shimwire.LauncherAdmissionStatus{}, err
+	case answer.Error != nil:
+		return shimwire.LauncherAdmissionStatus{}, answer.Error
+	case answer.Unsupported:
+		return shimwire.LauncherAdmissionStatus{}, fmt.Errorf("%w: the launcher runs no agent run for generation %d", runtime.ErrOrderNotTaken, generation)
+	}
+	return *answer.Status, nil
+}
+
 func (d *Launchers) orderSession(token claim.Token, podUID string, generation uint64, order string) (*Session, string, error) {
 	session := d.agentSession(token, podUID, generation)
 	if session == nil {
