@@ -122,7 +122,7 @@ func testSeededColdStart(t *testing.T, dropped bool) {
 	}
 	upkeepTitle(t, p, first, "A cold edit before marking begins")
 	if dropped {
-		requireBothUpkeepRoutesNotFilled(t, p)
+		requireCoverageRefused(t, p, "SEARCH_COVERAGE_NOT_FILLED", "")
 	} else {
 		assertUpkeepRoutes(t, db, readCoverageOracles(t).before, p)
 	}
@@ -131,7 +131,7 @@ func testSeededColdStart(t *testing.T, dropped bool) {
 		`select count(*) from pg_locks where locktype = 'advisory' and not granted and $1 = any(pg_blocking_pids(pid))`, fillPID)
 	upkeepTitle(t, p, second, "A cold edit after marking begins")
 	if dropped {
-		requireBothUpkeepRoutesNotFilled(t, p)
+		requireCoverageRefused(t, p, "SEARCH_COVERAGE_NOT_FILLED", "")
 	} else {
 		assertUpkeepRoutes(t, db, readCoverageOracles(t).before, p)
 	}
@@ -160,16 +160,6 @@ func testSeededColdStart(t *testing.T, dropped bool) {
 	requireUpkeepItemsMatchSource(t, db, headShape)
 	requireUpkeepWindowsKept(t, seededWindows, upkeepWindows(t, db, headShape))
 	requireNoUpkeepMarks(t, db)
-}
-
-func requireBothUpkeepRoutesNotFilled(t *testing.T, p *dispatchProcess) {
-	t.Helper()
-	for _, path := range upkeepCoveragePaths {
-		answer := p.send(t, http.MethodGet, path, "", asUser(dispatchTestLogin))
-		if answer.status != http.StatusServiceUnavailable || !strings.Contains(string(answer.body), "SEARCH_COVERAGE_NOT_FILLED") {
-			t.Fatalf("%s before activation: %s", path, answer)
-		}
-	}
 }
 
 func waitForUpkeepGate(t *testing.T, db *store.Store, want bool) {

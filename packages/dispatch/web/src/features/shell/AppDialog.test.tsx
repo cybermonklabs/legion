@@ -13,11 +13,11 @@ import {
   holdHandOff,
   useFocusLossOwner,
 } from "../../components/focus-place";
+import { KeptPanel } from "../../components/KeptPanel";
 import * as loader from "../../components/panel-parts-loader";
 import { loadPanelParts, resetPanelParts } from "../../components/panel-parts-store";
 import { focusGoesTo, pageMoveAhead, useFocusAfterPress } from "../../components/press-focus";
 import { AppDialog } from "./AppDialog";
-import { KeptPanel } from "./KeptPanel";
 import { KeymapProvider } from "./KeymapProvider";
 import { appKeymap, DIALOG_SCOPE, useKeymap } from "./keymap";
 import { dialogOpen, useDialog } from "./useDialog";

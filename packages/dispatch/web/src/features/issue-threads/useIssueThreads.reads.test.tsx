@@ -64,6 +64,7 @@ import type {
   MyReplyThreadRow,
   UserIssueState,
 } from "../../api/types";
+import { PanelShown } from "../../components/KeptPanel";
 import { useFocusAfterPress } from "../../components/press-focus";
 import { readOut } from "../../hooks/read-button";
 import { landOnPageMain } from "../../lib/page-main";
@@ -77,7 +78,6 @@ import messagesInBody from "../issue-page/threads/fixtures/messages-in.json";
 import agentMessagesBody from "../issue-page/threads/fixtures/messages-none.json";
 import { type IssueRoute, parseIssuePath } from "../refs/page-routes";
 import { askQuery, commentQuery, messageQuery } from "../refs/reference-target";
-import { PanelShown } from "../shell/KeptPanel";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { useKeymap, useKeymapScope } from "../shell/keymap";
 import { issueThreadRow } from "./issue-thread-rows";
@@ -1275,7 +1275,7 @@ test("Agents keeps its agent threads when its handoff read fails, says so in one
     await waitFor(() => expect(drawn()).toContain("handoff:handoff-back"));
     expect(
       document.querySelector(
-        '[data-inbox-row="handoff:handoff-back"] [role="img"] svg[data-kind-glyph="handoff"]'
+        '[data-inbox-row="handoff:handoff-back"] [role="img"] svg[data-sign="handoff"]'
       )
     ).not.toBeNull();
     expect(screen.queryByText("Couldn't load some of this issue's threads.")).toBeNull();

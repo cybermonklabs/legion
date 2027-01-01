@@ -44,9 +44,10 @@ export function IssueReferencedBy({
 
   const pressNext = (rowAt: RowAt, read: () => Promise<boolean>) =>
     press({
-      focusTarget: (answer) => {
+      focusTarget: (answer, pressed) => {
         if (answer === false) return nextRetry.current;
-        return answer === true ? rowAt(drawn.rows) : undefined;
+        if (answer !== true) return undefined;
+        return rowAt(drawn.rows) ?? (pressed?.isConnected === false ? rowAt(-1) : undefined);
       },
       read: () => {
         const ended = pressWriteOut(pressOfWrite());
@@ -58,6 +59,7 @@ export function IssueReferencedBy({
       {...drawing}
       edges={edges}
       empty={drawn.empty}
+      filling={drawn.loading || (drawn.footer?.kind === "more" && drawn.rows < state.window)}
       loading={drawn.loading}
       page={pages !== undefined}
       part={{

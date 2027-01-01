@@ -41,11 +41,7 @@ import {
   surfaceBg,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
-import { KEPT_EDIT_WORDS } from "../conversation/composer-words";
-import { type ComposerSend, composerSend } from "../conversation/held-sends";
-import { KeptEditNotHeldError, KeptEditUncheckedError } from "../conversation/send-request";
 import { useRetryRefusal } from "../doc/review-write";
-import { type ItemPress, useItemPress, useNotedPresses } from "../inbox/second-press";
 import { focusOnDocument } from "../shell/roving";
 import { conflictWords } from "./conflicts";
 import { discardWrite } from "./discard-write";
@@ -59,10 +55,11 @@ import {
   SendInterruptedError,
 } from "./keyed-write";
 import { StopTrying } from "./StopTrying";
+import { type ItemPress, useItemPress, useNotedPresses } from "./second-press";
 import { heldForSignOut, uploadedPercent, waitingToSend } from "./shown-writes";
 import { EVERY_WRITE } from "./write-groups";
 import {
-  ofKind,
+  indicatorRow,
   pressStillReaders,
   refusalNote,
   retryWords,
@@ -73,17 +70,6 @@ import {
   writeDraft,
 } from "./write-store";
 import { DISCARD_LABEL } from "./write-words";
-
-function checkingEdit(row: Write): ComposerSend | undefined {
-  const detail = ofKind(row, composerSend)?.detail;
-  return detail?.request.edit?.olderBuild === true ? detail : undefined;
-}
-
-function checkFailure(refusal: Error): string {
-  return refusal instanceof KeptEditUncheckedError
-    ? `${KEPT_EDIT_WORDS.readFailed} ${apiErrorMessage(refusal.cause, NETWORK_ERROR_MESSAGE)}`
-    : KEPT_EDIT_WORDS.stopped;
-}
 
 const REPLACED_SINCE =
   "the version it replaces is no longer the current one. Read what is there now, then make this change again.";
@@ -324,12 +310,9 @@ function usePanelFocusReturn(): RefObject<HTMLElement | null> {
 function PendingRow({ row, writes }: { row: Write; writes: Writes }): ReactNode {
   const press = useItemPress(`write ${row.id}`);
   const uploaded = uploadedPercent(row);
-  const checking = checkingEdit(row);
-  const notHeld =
-    checking !== undefined &&
-    row.status === "refused" &&
-    row.refusal instanceof KeptEditNotHeldError;
-  const draft = checking?.draft.draft.body ?? writeDraft(row);
+  const own = indicatorRow(row);
+  const draft = own?.draft ?? writeDraft(row);
+  const retryLabel = own === undefined ? "Retry" : own.retryLabel;
   return (
     <li
       className={`flex min-h-8 flex-wrap items-center gap-x-2 gap-y-1 ${pressClearance}`}
@@ -338,31 +321,17 @@ function PendingRow({ row, writes }: { row: Write; writes: Writes }): ReactNode 
       {row.status === "refused" ? (
         <>
           <span aria-live="polite" className={`min-w-0 flex-1 ${dangerText}`}>
-            {checking !== undefined
-              ? notHeld
-                ? KEPT_EDIT_WORDS.notHeldInPending
-                : checkFailure(row.refusal)
-              : refusedLine(row, row.refusal, writes.requestOf(row.id))}
+            {own?.line ?? refusedLine(row, row.refusal, writes.requestOf(row.id))}
           </span>
           {draft === undefined ? null : <DraftToCopy text={draft} />}
           <RefusedActions
             press={press}
-            retry={
-              notHeld || !retryCanHelp(row.refusal)
-                ? undefined
-                : checking === undefined
-                  ? "Retry"
-                  : KEPT_EDIT_WORDS.checkAgain
-            }
+            retry={retryCanHelp(row.refusal) ? retryLabel : undefined}
             row={row}
           />
         </>
-      ) : checking !== undefined ? (
-        <OutLine
-          onStop={() => press.cancel(() => writes.stop(row.id))}
-          row={row}
-          text={row.status === "late" ? KEPT_EDIT_WORDS.checking : KEPT_EDIT_WORDS.checkingNow}
-        />
+      ) : own !== undefined ? (
+        <OutLine onStop={() => press.cancel(() => writes.stop(row.id))} row={row} text={own.line} />
       ) : heldForSignOut(row) ? (
         <>
           <span className={`min-w-0 flex-1 ${textSecondaryOnSurface}`}>
@@ -410,7 +379,7 @@ export function PendingWritesIndicator(): ReactNode {
   if (rows.length === 0) return null;
   const out = rows.filter(
     (row) =>
-      checkingEdit(row) === undefined &&
+      indicatorRow(row) === undefined &&
       row.status !== "refused" &&
       !waitingToSend(row) &&
       !heldForSignOut(row)
@@ -418,7 +387,7 @@ export function PendingWritesIndicator(): ReactNode {
   const late = out.some((row) => row.status === "late" && uploadedPercent(row) === undefined);
   const named = rows.filter(
     (row) =>
-      checkingEdit(row) !== undefined ||
+      indicatorRow(row) !== undefined ||
       row.status === "late" ||
       row.status === "refused" ||
       heldForSignOut(row) ||

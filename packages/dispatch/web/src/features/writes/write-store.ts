@@ -32,7 +32,6 @@ import {
 } from "../../components/focus-place";
 import { endNamedWrite } from "../../lib/browser-timings";
 import { newSendKey } from "../../lib/send-key";
-import { watchClarificationLandings } from "../inbox/clarification-write";
 import { isConflict } from "./conflicts";
 import { indexedDbFiles, type KeptFiles } from "./kept-files";
 import {
@@ -170,6 +169,12 @@ function baseOf<D>(write: Write<D>): WriteBase<D> {
 
 export type Attempt<T> = (bounds: WriteBounds) => Promise<T>;
 
+export interface IndicatorRow {
+  readonly draft: string;
+  readonly line: string;
+  readonly retryLabel: string | undefined;
+}
+
 export interface WriteKind<D, K = D> {
   readonly name: string;
   readonly kept: Shape<K>;
@@ -183,6 +188,7 @@ export interface WriteKind<D, K = D> {
   readonly named?: (detail: D) => readonly string[];
   readonly destination?: (detail: D) => string | undefined;
   readonly keptInIndicator?: (detail: D) => boolean;
+  readonly rowInIndicator?: (write: Write<D>) => IndicatorRow | undefined;
   readonly refusalOfAnotherBuild?: (detail: D, refusal: KeptRefusal) => boolean;
   readonly fallback?: (
     detail: D,
@@ -245,6 +251,10 @@ export function writeDraft(write: Write): string | undefined {
     return undefined;
   }
   return kind?.draft?.(write);
+}
+
+export function indicatorRow(write: Write): IndicatorRow | undefined {
+  return kinds.get(write.kind)?.rowInIndicator?.(write);
 }
 
 export function retryWords(write: Write): RetryWords | undefined {
@@ -475,7 +485,7 @@ export function signedInLogin(client: QueryClient): string | undefined {
   return client.getQueryData<AuthenticatedUser>(["whoami"])?.login;
 }
 
-let watcher: ((store: Writes) => void) | undefined;
+const watchers = new Set<(store: Writes) => void>();
 
 export class Writes {
   readonly #carried = new Map<string, SentRequest>();
@@ -507,8 +517,7 @@ export class Writes {
     this.#client = client;
     this.#kept = kept;
     this.#files = files;
-    watchClarificationLandings(this);
-    watcher?.(this);
+    for (const watch of watchers) watch(this);
     for (const kind of kinds.values()) kind.opened?.(client, this);
   }
 
@@ -1699,8 +1708,8 @@ export function writesOf(client: QueryClient): Writes {
   return store;
 }
 
-export function watchWriteStores(watch: ((store: Writes) => void) | undefined): void {
-  watcher = watch;
+export function watchWriteStores(watch: (store: Writes) => void): void {
+  watchers.add(watch);
 }
 
 export function useWrites(): Writes {

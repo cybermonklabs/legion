@@ -16,6 +16,7 @@ import { markCorrectedPost } from "./corrected-post";
 import { reaskHeldCredentialList } from "./credential-pending";
 import { requireEventReload } from "./event-compatibility";
 import {
+  accessChangeReads,
   accessSensitiveReads,
   askThreadsIssue,
   eventRefreshTargets,
@@ -210,7 +211,7 @@ export function useEventFeed({
         if (!replayComplete) invalidateGitHubSnippets();
         if (missedReplay) {
           forgetUndrawnReads(queryClient, accessSensitiveReads);
-          refreshQueries(queryClient, accessSensitiveReads);
+          refreshQueries(queryClient, accessChangeReads);
           refreshEverything();
         } else if (afterGap) {
           // `onGap` read these again while Dispatch may have been out of reach. A read that failed

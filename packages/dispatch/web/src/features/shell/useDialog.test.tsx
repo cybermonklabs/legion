@@ -8,9 +8,9 @@ import { disarm } from "../../__tests__/armed-press";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { AnchoredPanel } from "../../components/AnchoredPanel";
 import { heldPress } from "../../components/held-press";
+import { KeptPanel } from "../../components/KeptPanel";
 import { PanelTrigger } from "../../components/PanelTrigger";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
-import { KeptPanel } from "./KeptPanel";
 import { KeymapProvider } from "./KeymapProvider";
 import { useKeymap } from "./keymap";
 import { dialogOpen, type UseDialogOptions, useDialog } from "./useDialog";
@@ -2130,10 +2130,10 @@ test.each([
     );
     try {
       expect(document.activeElement, "the page opened with a focus").toBe(document.body);
+      const elsewhere = view.getByRole("button", { name: "Elsewhere" });
       await user.keyboard("{Shift>}R{/Shift}");
       await user.click(view.getByRole("button", { name: "Send" }));
       await afterFrameAndTasks();
-      const elsewhere = view.getByRole("button", { name: "Elsewhere" });
       if (went) act(() => elsewhere.focus());
       await act(async () => answer.resolve());
       await afterFrameAndTasks();

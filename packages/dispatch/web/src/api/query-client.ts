@@ -44,7 +44,6 @@ import {
   readingAs,
   sharedRead,
 } from "./read-purpose";
-import { referencedByOwners } from "./referenced-by-owners";
 
 export const QUERY_RETRY_DELAY_MS = 500;
 
@@ -534,7 +533,8 @@ function noteFailure(query: Query, failed: FailedRead): void {
   failedReads.set(query, { ...failed, nextPage });
 }
 
-function failureOf(query: Query): FailedRead | undefined {
+export function failureOf(query: Query | undefined): FailedRead | undefined {
+  if (query === undefined) return undefined;
   const { error, status } = query.state;
   const noted = failedReads.get(query);
   if (noted !== undefined || status !== "error") return noted;
@@ -547,7 +547,7 @@ function failureOf(query: Query): FailedRead | undefined {
 
 export function failedRead(client: QueryClient, queryKey: QueryKey): FailedRead | undefined {
   const query = client.getQueryCache().get(hashKey(queryKey));
-  return query === undefined ? undefined : failureOf(query);
+  return failureOf(query);
 }
 
 export function noteAct(client: QueryClient, queryKey: QueryKey): void {
@@ -648,9 +648,16 @@ export async function askSignInAgain(client: QueryClient): Promise<void> {
   }
 }
 
+const readerReadRemovers = new Set<(client: QueryClient) => void>();
+
+/** Adds a step removeReaderReads takes after it removes the reader's queries, for read state a module keeps beside the query cache. */
+export function onRemoveReaderReads(remove: (client: QueryClient) => void): void {
+  readerReadRemovers.add(remove);
+}
+
 export function removeReaderReads(client: QueryClient): void {
   client.removeQueries({ predicate: (query) => query.queryKey[0] !== "whoami" });
-  referencedByOwners.get(client)?.clear();
+  for (const remove of readerReadRemovers) remove(client);
 }
 
 export function replaceQueryData<T>(
