@@ -11,6 +11,7 @@ mod small;
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs;
+use std::io::Write as _;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::os::unix::net::UnixListener;
@@ -1060,28 +1061,48 @@ fn a_shell_around_a_program_that_loses_calls_gets_no_gap() {
     }
 }
 
+/// A process of the work waits in a `read` until the recorder is gone, and then writes into a file that is open already. Neither
+/// call stops, so only its end keeps it from writing. The kernel sends that end before anybody hears that the recorder is gone.
 #[test]
-fn a_recorder_that_is_killed_in_the_middle_leaves_no_record_and_no_work() {
+fn a_recorder_that_is_killed_in_the_middle_leaves_no_record_and_its_work_ends() {
     for way in ways() {
         let d =
             std::env::temp_dir().canonicalize().unwrap().join(format!("observer-killed-{way}-{}", std::process::id()));
         fs::create_dir_all(&d).unwrap();
-        let line = "echo a > begun; sleep 0.5; echo b > went-on";
+        let go = ["go", "go-below"].map(|name| {
+            assert!(Command::new("mkfifo").arg(d.join(name)).status().unwrap().success());
+            fs::OpenOptions::new().read(true).write(true).open(d.join(name)).unwrap()
+        });
+        let below = "exec 4> below 0<> go-below; : > begun-below; read go; echo b >&4; true 2>&- > after; echo c >&4";
+        let line = format!("({below}) & exec 3> went-on 0<> go; : > begun; read go; echo b >&3");
         let mut work = Command::new(OBSERVE)
-            .args(["run", "--by", way, "-o", "record.json", "--", "/bin/sh", "-c", line])
+            .args(["run", "--by", way, "-o", "record.json", "--", "/bin/sh", "-c", &line])
             .current_dir(&d)
             .env_clear()
             .env("PATH", "/usr/bin:/bin")
             .spawn()
             .unwrap();
-        while !d.join("begun").exists() {
+        while !d.join("begun").exists() || !d.join("begun-below").exists() {
             std::thread::sleep(Duration::from_millis(1));
         }
         work.kill().unwrap();
         work.wait().unwrap();
-        std::thread::sleep(Duration::from_millis(900));
+        go.iter().for_each(|mut go| go.write_all(b"go\n").unwrap());
+        std::thread::sleep(Duration::from_millis(500));
+        let says = |name: &str| fs::read_to_string(d.join(name)).unwrap();
+        // By notification what runs below the process that the recorder started goes on, until its next call that stops.
+        if *way == *"notify" {
+            let start = Instant::now();
+            while says("below") != "b\nc\n" {
+                assert!(start.elapsed() < Duration::from_secs(20), "{way}: below it said {:?}", says("below"));
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        } else {
+            assert_eq!(says("below"), "", "{way}: a process of the work went on with nobody watching");
+        }
+        assert!(!d.join("after").exists(), "{way}: a call that stops was made with nobody watching");
+        assert_eq!(says("went-on"), "", "{way}: the work went on with nobody watching");
         assert!(!d.join("record.json").exists(), "{way}: it left a record");
-        assert!(!d.join("went-on").exists(), "{way}: the work went on with nobody watching");
         fs::remove_dir_all(&d).unwrap();
     }
 }

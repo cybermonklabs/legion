@@ -351,6 +351,9 @@ pairs by_chance` takes other pairs than the 400 of each run, and says for each o
   This is so by reading the code: no machine at hand has `/dev/fuse`. Do not have such work watched.
 - **A file that a process holds for itself** (`F_SETLEASE` with `F_WRLCK`). To open it takes until that process lets go of it. The
   recorder does not wait, so the content is not known and the record is incomplete.
+- **Ending all of the work where the recorder itself is killed.** There is no record then, and the process that the recorder started is
+  killed too. Where it traces the work, so is all that this one started. Else those processes go on until their next call that stops,
+  which fails with `ENOSYS`.
 - **The terminal.** A unit that opens the terminal of its session for reading runs each time while a terminal is there: what somebody
   types is in no record, and the recorder does not stop at a `read`, so it can not tell whether the unit only asked for the size.
   Without a terminal, as in CI, the unit is kept. One that opens it only for writing is kept while its size stays the same.
