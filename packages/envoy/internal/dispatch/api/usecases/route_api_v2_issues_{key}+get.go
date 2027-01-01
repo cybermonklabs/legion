@@ -2,6 +2,7 @@ package usecases
 
 import (
 	"net/http"
+	"net/url"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -15,7 +16,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Method: http.MethodGet, Pattern: "/issues/{key}", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
 		Sight: core.SightPathForAPI,
 		Read:  core.AnswersAtACut(core.ReadNoHistory, apiissues.IssueReadAtACutText),
-		Judge: &core.JudgeAdmission{Queries: []string{"", "exclude=artifacts"}},
+		Judge: &core.JudgeAdmission{Queries: []url.Values{{}, {"exclude": {"artifacts"}}}},
 		Description: "Read one issue: its own fields, and artifacts, its documents, files and images in " +
 			"creation order as GET /api/v2/issues/{key}/artifacts lists them. exclude=artifacts leaves artifacts " +
 			"out: the answer is then the issue's own fields and the members include= names, read with no " +
