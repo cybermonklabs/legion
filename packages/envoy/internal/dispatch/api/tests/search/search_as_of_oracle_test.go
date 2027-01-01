@@ -229,9 +229,11 @@ func checkNearestArchiveCases(t *testing.T, all storetest.Filled) {
 					filled = few
 				}
 				database := storetest.OpenFilled(t, filled)
+				digestStarted := time.Now()
 				if err := searchcorpus.CheckNearestArchive(t.Context(), database, c.few); err != nil {
 					t.Fatal(err)
 				}
+				t.Logf("nearest clone digest verified in %s", time.Since(digestStarted))
 				database.TextVersionsReachMargin = searchcorpus.CutReadsReachMargin
 				if c.every == 0 && !c.few {
 					check = newNearestReadCheck(t, database)

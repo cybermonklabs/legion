@@ -196,7 +196,7 @@ func nearestBuffers(ctx context.Context, database *store.Store) ([]nearestBuffer
 
 // NearestFixtureDigest reads the independent fresh fixture for the archive verifier.
 func NearestFixtureDigest(ctx context.Context, conn *pgx.Conn) (string, error) {
-	return digestRows(ctx, conn, nearestDigestTables)
+	return archiveDigest(ctx, conn, nearestDigestTables)
 }
 
 // CheckNearestArchive compares this clone with the fresh fixture for its reader scope.
@@ -216,7 +216,7 @@ func CheckNearestArchive(ctx context.Context, database *store.Store, few bool) e
 	if few {
 		want = restricted
 	}
-	got, err := Digest(ctx, database, nearestDigestTables)
+	got, err := archiveDigest(ctx, database.Pool, nearestDigestTables)
 	if err != nil {
 		return err
 	}

@@ -757,10 +757,11 @@ const explainOneBlockReads = "set local io_combine_limit = 1"
 
 func explainSearchSamples(t *testing.T, database *store.Store, statement explaintest.Statement, scan []string, options, what string, warmups, countedRuns int) (json.RawMessage, []int64) {
 	t.Helper()
-	return explainSearchSamplesWithPlannerFence(t, database, statement, scan, options, what, warmups, countedRuns, false)
+	chosen, _, catalogReads := explainSearchSamplesWithPlannerFence(t, database, statement, scan, options, what, warmups, countedRuns, false)
+	return explaintest.OnePlan(t, chosen), catalogReads
 }
 
-func explainSearchSamplesWithPlannerFence(t *testing.T, database *store.Store, statement explaintest.Statement, scan []string, options, what string, warmups, countedRuns int, inputsHeld bool) (json.RawMessage, []int64) {
+func explainSearchSamplesWithPlannerFence(t *testing.T, database *store.Store, statement explaintest.Statement, scan []string, options, what string, warmups, countedRuns int, inputsHeld bool) ([]byte, []explaintest.Node, []int64) {
 	t.Helper()
 	ctx := t.Context()
 	connection, err := database.Pool.Acquire(ctx)
@@ -819,6 +820,7 @@ func explainSearchSamplesWithPlannerFence(t *testing.T, database *store.Store, s
 		checkAt = send(fence.check)
 		send(fence.catalogBlocks)
 	}
+	warmupStart := len(message)
 	for range warmups {
 		send(explain)
 	}
@@ -831,8 +833,20 @@ func explainSearchSamplesWithPlannerFence(t *testing.T, database *store.Store, s
 			reads = append(reads, send(fence.catalogBlocks))
 		}
 	}
-	results, err := tx.Conn().PgConn().Exec(ctx, strings.Join(message, ";\n")).ReadAll()
-	if err != nil {
+	batch := tx.Conn().PgConn().Exec(ctx, strings.Join(message, ";\n"))
+	results := make([]*pgconn.Result, 0, len(message))
+	for batch.NextResult() {
+		reader := batch.ResultReader()
+		at := len(results)
+		var result *pgconn.Result
+		if at >= warmupStart && at < warmupStart+warmups {
+			_, _ = reader.Close()
+		} else {
+			result = reader.Read()
+		}
+		results = append(results, result)
+	}
+	if err := batch.Close(); err != nil {
 		t.Fatalf("run the message the %s is explained in: %v", what, err)
 	}
 	if len(results) != len(message) {
@@ -852,35 +866,36 @@ func explainSearchSamplesWithPlannerFence(t *testing.T, database *store.Store, s
 			catalogReads = append(catalogReads, explainCatalogBlocks(t, results[reads[run+1]], what)-explainCatalogBlocks(t, results[reads[run]], what))
 		}
 	}
-	var chosen json.RawMessage
-	var work []explaintest.Node
+	var chosen []byte
+	var chosenNodes, work []explaintest.Node
 	fewest := math.Inf(1)
 	for _, answer := range explained {
-		plan := explaintest.OnePlan(t, explainMessageValue(t, results[answer], what))
+		raw := explainMessageValue(t, results[answer], what)
 		if countedRuns == 1 {
-			chosen = plan
+			chosen = raw
 			continue
 		}
-		nodes := explaintest.Nodes(t, plan)
+		nodes := explaintest.ExplainedNodes(t, raw)
 		blocks := nodes[0].SharedHitBlocks + nodes[0].SharedReadBlocks
-		for at := range nodes {
-			nodes[at].SharedHitBlocks = 0
-			nodes[at].SharedReadBlocks = 0
-			nodes[at].HeapFetches = 0
+		compared := slices.Clone(nodes)
+		for at := range compared {
+			compared[at].SharedHitBlocks = 0
+			compared[at].SharedReadBlocks = 0
+			compared[at].HeapFetches = 0
 		}
 		if work == nil {
-			work = nodes
-		} else if !reflect.DeepEqual(work, nodes) {
-			t.Fatalf("two counts of the %s answer different plan or row work:\n%s", what, planWorkDifferences(work, nodes))
+			work = compared
+		} else if !reflect.DeepEqual(work, compared) {
+			t.Fatalf("two counts of the %s answer different plan or row work:\n%s", what, planWorkDifferences(work, compared))
 		}
 		if blocks < fewest {
-			chosen, fewest = plan, blocks
+			chosen, chosenNodes, fewest = raw, nodes, blocks
 		}
 	}
 	if fenced {
 		t.Logf("the counted runs of the %s read %v blocks of the catalogs", what, catalogReads)
 	}
-	return chosen, catalogReads
+	return chosen, chosenNodes, catalogReads
 }
 
 func explainCountsBuffers(options string) bool {
@@ -1025,12 +1040,12 @@ func (sampler cutReadsSampler) armBlocks(t *testing.T, statement explaintest.Sta
 	t.Helper()
 	const warmups, countedRuns = 1, 2
 	database := sampler.database
-	plan, catalogReads := explainSearchSamplesWithPlannerFence(t, database, statement, *core.SearchMeaningScanForTest, "analyze, buffers, verbose, timing off", "meaning statement", warmups, countedRuns, sampler.inputsHeld)
-	tree := apitest.NewSearchPlanTree(t, plan)
+	answer, nodes, catalogReads := explainSearchSamplesWithPlannerFence(t, database, statement, *core.SearchMeaningScanForTest, "analyze, buffers, verbose, timing off", "meaning statement", warmups, countedRuns, sampler.inputsHeld)
+	tree := apitest.SearchPlanTree{Nodes: nodes, Children: explaintest.Children(nodes)}
 	catalog := newPlanIndexCatalog(database)
 	arms, found := tree.MeaningArms(t, catalog)
 	if !found {
-		t.Fatalf("the meaning statement's plan holds no kinds union:\n%s", explaintest.Outline(t, plan))
+		t.Fatalf("the meaning statement's plan holds no kinds union:\n%s", explaintest.Outline(t, explaintest.OnePlan(t, answer)))
 	}
 	walkLevel := func(at int) bool {
 		node := tree.Nodes[at]
