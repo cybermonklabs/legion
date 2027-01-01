@@ -5,8 +5,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-
-	"github.com/jackc/pgx/v5"
 )
 
 func TestEachBusyTableIsATableOfTheSchema(t *testing.T) {
@@ -58,52 +56,6 @@ func TestNewFunctionsGoIntoTheFileAhead(t *testing.T) {
 	ahead, rest := functionsAhead(opening+added+altered+stood+last, []string{"stood"})
 	if ahead != added+last || rest != opening+altered+stood {
 		t.Errorf("the file ahead holds\n%s\nand the next one\n%s", ahead, rest)
-	}
-}
-
-// TestTheFileAheadOfTheStampsChangesNoFunctionThatStands: a trigger that stands already runs whatever its function is by
-// then. The next file holds its locks while it changes the functions that stand, so it makes none.
-func TestTheFileAheadOfTheStampsChangesNoFunctionThatStands(t *testing.T) {
-	t.Parallel()
-	const ahead, stamps = 20261229080210, 20261229080211
-	database := openMigratedTestStore(t, migrationBefore(t, ahead))
-	functions := func() map[string]string {
-		t.Helper()
-		rows, err := database.Pool.Query(t.Context(), `select p.oid::regprocedure::text, concat_ws(' ', p.oid, p.prosecdef, p.proconfig, p.prosrc)
-			from pg_catalog.pg_proc p where p.pronamespace = 'public'::regnamespace`)
-		if err != nil {
-			t.Fatal(err)
-		}
-		held := map[string]string{}
-		var name, form string
-		if _, err := pgx.ForEachRow(rows, []any{&name, &form}, func() error { held[name] = form; return nil }); err != nil {
-			t.Fatal(err)
-		}
-		return held
-	}
-	before := functions()
-	migrateAbove(t, database, migrationBefore(t, ahead), ahead)
-	between := functions()
-	for name, form := range before {
-		if between[name] != form {
-			t.Errorf("migration %d changes %s, which stands already: name it in contentReplacedFunctions", ahead, name)
-		}
-	}
-	if len(between) == len(before) {
-		t.Errorf("migration %d makes no function", ahead)
-	}
-	migrateAbove(t, database, ahead, stamps)
-	changed := 0
-	for name, form := range functions() {
-		switch held, stands := between[name]; {
-		case !stands:
-			t.Errorf("migration %d makes %s while it holds its locks", stamps, name)
-		case held != form:
-			changed++
-		}
-	}
-	if changed == 0 {
-		t.Errorf("control: migration %d changes no function that stands, so the comparison sees none", stamps)
 	}
 }
 

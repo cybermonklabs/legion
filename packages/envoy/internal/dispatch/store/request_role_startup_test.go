@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -23,9 +24,9 @@ func TestOpenRequestPoolRefusesEffectiveOwnershipAndUnsafePrivileges(t *testing.
 		name, setup, want string
 		reads             []string
 	}{
-		{"direct owner", `alter table public.issues owner to dispatch_app`, "owns 1 relations of schema public", hidden},
-		{"inherited owner", `alter table public.issues owner to %[1]s; grant %[1]s to dispatch_app with inherit true, set false`, "inherits ownership of 1 relations of schema public", hidden},
-		{"transitively inherited owner", `alter table public.issues owner to %[1]s; grant %[1]s to %[2]s with inherit true, set false; grant %[2]s to dispatch_app with inherit true, set false`, "inherits ownership of 1 relations of schema public", hidden},
+		{"direct owner", `alter table public.issues owner to dispatch_app`, `\bowns \d+ relations of schema public`, hidden},
+		{"inherited owner", `alter table public.issues owner to %[1]s; grant %[1]s to dispatch_app with inherit true, set false`, `inherits ownership of \d+ relations of schema public`, hidden},
+		{"transitively inherited owner", `alter table public.issues owner to %[1]s; grant %[1]s to %[2]s with inherit true, set false; grant %[2]s to dispatch_app with inherit true, set false`, `inherits ownership of \d+ relations of schema public`, hidden},
 		{"superuser", `alter role dispatch_app superuser`, "is a superuser", hidden},
 		{"bypass", `alter role dispatch_app bypassrls`, "can bypass row security", hidden},
 		{"inherited policy function owner", `grant select on public.projects to %[1]s; grant execute on function public.dispatch_privacy_active() to %[1]s; alter function public.dispatch_viewer_projects() owner to %[1]s; grant %[1]s to dispatch_app with inherit true, set false`, "owns or inherits ownership of functions in schema public", nil},
@@ -57,7 +58,7 @@ func TestOpenRequestPoolRefusesEffectiveOwnershipAndUnsafePrivileges(t *testing.
 			if role != RequestRole || forced || !slices.Equal(keys, row.reads) {
 				t.Fatalf("with no viewer the role %q read %v (forced %t), want %s to read %v: %v", role, keys, forced, RequestRole, row.reads, err)
 			}
-			if !strings.Contains(err.Error(), row.want) {
+			if !regexp.MustCompile(row.want).MatchString(err.Error()) {
 				t.Fatalf("startup refusal = %v, want %q", err, row.want)
 			}
 		})
@@ -104,11 +105,10 @@ type startupProbe struct {
 
 func openStartupProbe(t *testing.T) *startupProbe {
 	t.Helper()
-	ctx := t.Context()
 	suffix := randomDatabaseSuffix(t)
 	owner, middle := "startup_owner_"+suffix, "startup_middle_"+suffix
 	probe := &startupProbe{}
-	probe.system = openIsolatedStoreWithPool(t, func(config *pgxpool.Config) {
+	probe.system = openTestStoreWithPool(t, func(config *pgxpool.Config) {
 		config.MaxConns = 1
 		config.BeforeClose = func(conn *pgx.Conn) {
 			ctx, cancel := testdb.DropContext(t)
@@ -145,11 +145,6 @@ func openStartupProbe(t *testing.T) *startupProbe {
 			return probe.observe(ctx, conn)
 		}
 	})
-	execFixture(t, ctx, probe.system, "make the issues table", `create table public.projects (key text primary key, visibility text not null); insert into public.projects values ('PUB', 'public'), ('PRIV', 'private');
-		create table public.project_privacy_preparations (project_key text not null, revision bigint not null, state text not null);
-		create table public.issues (key text not null, project_key text not null); insert into public.issues values ('PUB-1', 'PUB'), ('PRIV-1', 'PRIV')`)
-	if _, err := probe.system.MigrateVersions(ctx, nil, []int{20261225163000, 20261225163001, 20261225163005, 20261225194950}); err != nil {
-		t.Fatal(err)
-	}
+	seedIssuePolicy(t, probe.system)
 	return probe
 }

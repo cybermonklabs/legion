@@ -177,7 +177,7 @@ func (state *startupState) prepareServer() {
 		Pool: database.Pool, Publisher: announcements, Commit: buildCommit, TupleKinds: refs.TupleKinds,
 		MembershipWake: state.wakes.announcerMembership, AnnouncedWake: state.wakes.announcerAnnounced,
 		Lists:  startup.BuildLists{Emits: model.RecordEventTypes, EmitsFields: model.RecordEventFields},
-		Agreed: agreedOnBuild(buildCommit, issues.DeliveryRankCutover(core.Deps{Store: database, Events: state.broker}, buildCommit)),
+		Agreed: agreedOnBuild(buildCommit, issues.DeliveryRankCutover(core.Deps{Store: database, Events: state.broker})),
 	})
 
 	routesHandler, background := routes.New(appCtx, app.MountAPI, boot.Roles)

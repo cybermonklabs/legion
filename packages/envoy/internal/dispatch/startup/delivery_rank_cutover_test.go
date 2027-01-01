@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
-	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -24,8 +23,6 @@ const (
 	rankFirst  = "6648664866486648664866486648664866486648"
 	rankLater  = "6649664966496649664966496649664966496649"
 )
-
-const cutoverDownMigration = "../store/migrations/20261207062052_project_rank_orders_one_board_order.down.sql"
 
 type rankWorld struct {
 	database *store.Store
@@ -54,7 +51,7 @@ func newRankWorld(t *testing.T) rankWorld {
 func (w rankWorld) announcer(commit string) *Announcer {
 	return New(Deps{
 		Pool: w.database.Pool, Commit: commit, TupleKinds: func() []string { return nil },
-		Agreed: issues.DeliveryRankCutover(core.Deps{Store: w.database, Events: w.broker}, commit),
+		Agreed: issues.DeliveryRankCutover(core.Deps{Store: w.database, Events: w.broker}),
 	})
 }
 
@@ -255,117 +252,6 @@ func TestTheDeliveryRankCutoverIsMadeOnceTheFleetAgreesOnTheBuild(t *testing.T) 
 	}
 	if rows := announcements(t, w.database); len(rows) != 2 || rows[1].commit != rankLater {
 		t.Errorf("the announcements are %+v, want %s's and then %s's", rows, rankFirst, rankLater)
-	}
-}
-
-func TestADeliveryRankRollbackHoldsAcrossRestartsUntilTheReleaseBeforeServes(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	w := newRankWorld(t)
-	first := w.announcer(rankFirst)
-	rolled := register(t, w.database, rankFirst)
-	untouched := w.state(t)
-	first.pass(ctx)
-	requireCutover(t, w, untouched, "the first agreement")
-
-	down, err := os.ReadFile(cutoverDownMigration)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := storetest.RunScript(ctx, w.database.Pool, string(down)); err != nil {
-		t.Fatalf("run the down migration: %v", err)
-	}
-	rolledBack := w.state(t)
-	if want := "ALSO=board_rank_alone,ELDER=board_rank_alone,PLAIN=board_rank_alone,WIRED=board_rank_alone"; rolledBack.defaultValue != "" || rolledBack.values != want {
-		t.Fatalf("after the down migration the default is %q and the projects' rows are %s, want no default and %s", rolledBack.defaultValue, rolledBack.values, want)
-	}
-	var recorded bool
-	if err := w.database.Pool.QueryRow(ctx, `select exists (select from schema_migrations where version = 20261207062052)`).Scan(&recorded); err != nil {
-		t.Fatal(err)
-	}
-	if !recorded {
-		t.Fatal("the down migration deleted the version row of 20261207062052, so a restart applies the widening again")
-	}
-	requireRolledBack := func(what string) {
-		t.Helper()
-		if again := w.state(t); again.defaultValue != "" || again.values != rolledBack.values || len(again.updates) != len(rolledBack.updates) {
-			t.Fatalf("%s left the default %q, the values %s and %d events, want the rollback's: no default, %s and %d",
-				what, again.defaultValue, again.values, len(again.updates), rolledBack.values, len(rolledBack.updates))
-		}
-	}
-	first.pass(ctx)
-	requireRolledBack("a pass of the cutover's release after the down migration")
-
-	deregister(t, rolled)
-	if err := w.database.Migrate(ctx); err != nil {
-		t.Fatalf("migrate as the boot of the restarted process does: %v", err)
-	}
-	restarted := register(t, w.database, rankFirst)
-	w.announcer(rankFirst).pass(ctx)
-	requireRolledBack("a restart of the cutover's release before the release before serves")
-
-	deregister(t, restarted)
-	earlier := register(t, w.database, rankBefore)
-	New(Deps{Pool: w.database.Pool, Commit: rankBefore, TupleKinds: func() []string { return nil }}).pass(ctx)
-	if rows := announcements(t, w.database); len(rows) != 2 || rows[1].commit != rankBefore {
-		t.Fatalf("the announcements are %+v, want %s's and then the release before's, %s", rows, rankFirst, rankBefore)
-	}
-	requireRolledBack("the release before serving alone")
-	deregister(t, earlier)
-	if err := w.database.Migrate(ctx); err != nil {
-		t.Fatalf("migrate as the next boot of the cutover's release does: %v", err)
-	}
-	register(t, w.database, rankFirst)
-	w.announcer(rankFirst).pass(ctx)
-	requireCutover(t, w, rolledBack, "the agreement after the release before served")
-}
-
-func TestNoDeliveryRankCutoverIsMadeOverTheNarrowedCheckOfAnEmptyDatabase(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	w := rankWorld{database: storetest.Open(t), broker: events.NewBroker()}
-	stream, unsubscribe := w.broker.Subscribe()
-	defer unsubscribe()
-	if empty := w.state(t); empty.defaultValue != "" || empty.values != "" || len(empty.updates) != 0 {
-		t.Fatalf("the database holds default %q, rows %q and %d project.updated events, want an empty one", empty.defaultValue, empty.values, len(empty.updates))
-	}
-	down, err := os.ReadFile(cutoverDownMigration)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := storetest.RunScript(ctx, w.database.Pool, string(down)); err != nil {
-		t.Fatalf("run the down migration: %v", err)
-	}
-
-	first := w.announcer(rankFirst)
-	serving := register(t, w.database, rankFirst)
-	if _, err := first.announce(ctx); err == nil || !strings.Contains(err.Error(), "admits no one_board_order") {
-		t.Fatalf("a pass over the narrowed check answered %v, want the cutover's refusal naming the check", err)
-	}
-	if refused := w.state(t); refused.defaultValue != "" || refused.values != "" || len(refused.updates) != 0 {
-		t.Fatalf("a refused cutover left default %q, rows %q and %d project.updated events, want none of them", refused.defaultValue, refused.values, len(refused.updates))
-	}
-	if rows := announcements(t, w.database); len(rows) != 0 {
-		t.Fatalf("a refused cutover left the announcements %+v, want none", rows)
-	}
-	if got := w.received(t, stream); len(got) != 0 {
-		t.Fatalf("a refused cutover handed the broker %v, want nothing", got)
-	}
-
-	deregister(t, serving)
-	earlier := register(t, w.database, rankBefore)
-	New(Deps{Pool: w.database.Pool, Commit: rankBefore, TupleKinds: func() []string { return nil }}).pass(ctx)
-	deregister(t, earlier)
-	if err := w.database.Migrate(ctx); err != nil {
-		t.Fatalf("migrate as the next boot of the cutover's release does: %v", err)
-	}
-	register(t, w.database, rankFirst)
-	first.pass(ctx)
-	if made := w.state(t); made.defaultValue != "'one_board_order'::text" || made.values != "" || len(made.updates) != 0 {
-		t.Fatalf("the agreement after the release before served left default %q, rows %q and %d project.updated events, want the default one_board_order alone", made.defaultValue, made.values, len(made.updates))
-	}
-	if rows := announcements(t, w.database); len(rows) != 2 || rows[0].commit != rankBefore || rows[1].commit != rankFirst {
-		t.Errorf("the announcements are %+v, want the release before's and then %s's, made with the cutover", rows, rankFirst)
 	}
 }
 

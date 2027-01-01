@@ -249,21 +249,16 @@ func Seed(ctx context.Context, options Options) error {
 }
 
 type laterObject struct {
-	kind, name, arguments string
-	migration             int
+	name, arguments string
+	migration       int
 }
 
 var laterObjects = []laterObject{
-	{"view", "public.document_block_history", "", 20261228084004},
-	{"view", "public.document_block_text_store", "", 20261229010500},
-	{"function", "public.embedding_windows_dequeue", "(text, text, text[])", 20261230112931},
-	{"function", "public.embedding_queue_windows", "(text, text)", 20261230225300},
+	{"public.embedding_windows_dequeue", "(text, text, text[])", 20261230112931},
+	{"public.embedding_queue_windows", "(text, text)", 20261230225300},
 }
 
 func (o laterObject) held(ctx context.Context, database *store.Store) (bool, error) {
-	if o.kind == "view" {
-		return schemaCarriesTable(ctx, database, o.name)
-	}
 	var held bool
 	if err := database.Pool.QueryRow(ctx, `select to_regprocedure($1) is not null`, o.name+o.arguments).Scan(&held); err != nil {
 		return false, fmt.Errorf("look for the function %s: %w", o.name, err)
@@ -273,8 +268,8 @@ func (o laterObject) held(ctx context.Context, database *store.Store) (bool, err
 
 func (o laterObject) statements() (string, error) {
 	text, err := store.MigrationText(o.migration)
-	if err != nil || o.kind == "view" {
-		return text, err
+	if err != nil {
+		return "", err
 	}
 	var own []string
 	for _, statement := range pgmigrate.Statements(text) {
@@ -294,8 +289,8 @@ func withLaterObjects(ctx context.Context, database *store.Store, fill func() er
 		dropping, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 		defer cancel()
 		for _, object := range made {
-			if _, dropErr := database.Pool.Exec(dropping, `drop `+object.kind+` `+object.name+object.arguments); dropErr != nil {
-				err = errors.Join(err, fmt.Errorf("drop the seed's %s %s: %w", object.kind, object.name, dropErr))
+			if _, dropErr := database.Pool.Exec(dropping, `drop function `+object.name+object.arguments); dropErr != nil {
+				err = errors.Join(err, fmt.Errorf("drop the seed's function %s: %w", object.name, dropErr))
 			}
 		}
 	}()
@@ -315,7 +310,7 @@ func withLaterObjects(ctx context.Context, database *store.Store, fill func() er
 			_, err := conn.Exec(ctx, statements)
 			return err
 		}); err != nil {
-			return fmt.Errorf("make the %s %s for the seed: %w", object.kind, object.name, err)
+			return fmt.Errorf("make the function %s for the seed: %w", object.name, err)
 		}
 		made = append(made, object)
 	}

@@ -14,24 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const (
-	personAnswersTableVersion     = 20261229063000
-	personAnswersDocumentsVersion = 20261229063003
-)
-
-var personAnswersMigrationFiles = []migrationLockSpec{
-	{"20261229063000_person_answers.up.sql", map[string][]string{"asks": {"ShareRowExclusiveLock"}}, []string{"asks", "person_answers"}},
-	{"20261229063001_events_person_answers.up.sql", map[string][]string{"events": {"ShareRowExclusiveLock"}}, []string{"events"}},
-	{"20261229063002_comments_person_answers.up.sql", map[string][]string{"comments": {"ShareRowExclusiveLock"}}, []string{"comments"}},
-	{"20261229063003_artifacts_person_answers.up.sql", map[string][]string{"artifacts": {"ShareRowExclusiveLock"}}, []string{"artifacts"}},
-}
-
-func TestThePersonAnswersMigrationsLockOneTableEach(t *testing.T) {
-	t.Parallel()
-	requireMigrationsTakeNoAccessExclusiveLock(t, personAnswersTableVersion, personAnswersMigrationFiles,
-		[]string{"asks", "events", "comments", "artifacts"})
-}
-
 const personAnswersListed = `
 	select a.id as ask_id, m.login, coalesce(m.reply_id::text, m.answered_at, '') as item, m.at, m.event_id, m.reply_id,
 	       a.issue_key, ar.issue_key as document_issue_key, coalesce(i.project_key, ar.project_key) as project_key,
@@ -227,58 +209,6 @@ func TestThePersonAnswersFunctionsRunAsTheirOwnerForTheirTriggersAlone(t *testin
 			t.Errorf("%s: want its owner's rights, that search_path and no EXECUTE for PUBLIC", function)
 		}
 	}
-}
-
-func TestThePersonAnswersFillWritesWhatWasStoredBeforeTheTriggers(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	s := openMigratedTestStore(t, migrationBefore(t, personAnswersTableVersion))
-	seedPersonAnswerOwners(t, s)
-	const alice = `{"kind":"user","id":"alice"}`
-	answeredAt := func(n int) string { return fmt.Sprintf("2026-12-01T00:%02d:00Z", n) }
-	for n := range 4 {
-		execFixture(t, ctx, s, "an answer stored before the triggers", insertAnswer, nil, n+1, alice, askOnIssue, "alice", answeredAt(n))
-	}
-	execFixture(t, ctx, s, "a restored answer stored before the triggers", insertAnswer, nil, 5, alice, askOnIssue, "alice", answeredAt(0))
-	execFixture(t, ctx, s, "replies stored before the triggers", `
-		insert into comments (issue_key, ask_id, author, body, turn)
-		select 'PANS-2', '`+askElsewhere+`', $1::jsonb, 'Reply ' || n, 'human' from generate_series(1, $2) n`, alice, 2*PersonAnswersFillBatch+1)
-	listed := 4 + 2*PersonAnswersFillBatch + 1
-
-	migrateAbove(t, s, migrationBefore(t, personAnswersTableVersion), personAnswersDocumentsVersion)
-	execFixture(t, ctx, s, "a reply after the triggers", insertReply, replyByAlice, askOnIssue, alice)
-	execFixture(t, ctx, s, "a stored answer restored after the triggers", insertAnswer, nil, 6, alice, askOnIssue, "alice", answeredAt(1))
-	listed++
-	execFixture(t, ctx, s, "a fill that stopped after one batch", `
-		select person_answers_keep_replies(array(select id from comments where ask_id = '`+askElsewhere+`' limit $1))`, PersonAnswersFillBatch)
-
-	committed, _ := beginTitlesWrite(t, s, "a restore that commits")
-	if _, err := committed.Exec(ctx, insertAnswer, nil, 7, alice, askOnIssue, "alice", answeredAt(2)); err != nil {
-		t.Fatalf("restore an answer beside the fill: %v", err)
-	}
-	filled := startBlockedFill(t, s, "a row that a write holds", func(ctx context.Context) error {
-		_, err := FillPersonAnswers(ctx, s.Pool)
-		return err
-	})
-	if err := committed.Commit(ctx); err != nil {
-		t.Fatalf("commit the restore beside the fill: %v", err)
-	}
-	if err := testwait.Receive(t, "the fill", filled); err != nil {
-		t.Fatalf("FillPersonAnswers: %v", err)
-	}
-	requirePersonAnswersListed(t, s, "after the fill", listed)
-
-	var vacuums int
-	if err := s.Pool.QueryRow(ctx, `select vacuum_count from pg_stat_user_tables where relid = 'person_answers'::regclass`).Scan(&vacuums); err != nil {
-		t.Fatalf("read how often the table was vacuumed: %v", err)
-	}
-	if vacuums != 1 {
-		t.Errorf("the fill vacuumed the table %d times, want once, so that a count can read its index alone", vacuums)
-	}
-	if again, err := FillPersonAnswers(ctx, s.Pool); err != nil || again != 0 {
-		t.Errorf("a second fill wrote %d rows (error %v), want none", again, err)
-	}
-	requirePersonAnswersListed(t, s, "after a second fill", listed)
 }
 
 func TestThePersonAnswersFillRunsABatchAgainAfterADeadlock(t *testing.T) {

@@ -27,18 +27,16 @@ const deliveryRankCutoverAdmitted = `
 	from pg_constraint c
 	where c.conrelid = 'project_rank_orders'::regclass and c.contype = 'c'`
 
-const deliveryRankCutoverMigration = 20261207062052
-
-var errDeliveryRankCutoverRefused = errors.New("the check of project_rank_orders.rank_order admits no one_board_order, as the rollback script of 20261207062052 leaves it: no delivery rank cutover until the fleet has agreed on another build")
+var errDeliveryRankCutoverRefused = errors.New("the check of project_rank_orders.rank_order admits no one_board_order, as a rollback by hand leaves it: no delivery rank cutover until a migration widens it")
 
 const deliveryRankCutoverLockWait = "500ms"
 
-func DeliveryRankCutover(deps core.Deps, commit string) func(ctx context.Context, tx pgx.Tx) (func(), error) {
+func DeliveryRankCutover(deps core.Deps) func(ctx context.Context, tx pgx.Tx) (func(), error) {
 	s := &Server{Server: &core.Server{Deps: deps}}
-	return func(ctx context.Context, tx pgx.Tx) (func(), error) { return s.cutDeliveryRankOver(ctx, tx, commit) }
+	return func(ctx context.Context, tx pgx.Tx) (func(), error) { return s.cutDeliveryRankOver(ctx, tx) }
 }
 
-func (s *Server) cutDeliveryRankOver(ctx context.Context, tx pgx.Tx, commit string) (committed func(), err error) {
+func (s *Server) cutDeliveryRankOver(ctx context.Context, tx pgx.Tx) (committed func(), err error) {
 	var made bool
 	if err := tx.QueryRow(ctx, deliveryRankCutoverMade).Scan(&made); err != nil {
 		return nil, fmt.Errorf("read whether the delivery rank cutover is made: %w", err)
@@ -71,9 +69,7 @@ func (s *Server) cutDeliveryRankOver(ctx context.Context, tx pgx.Tx, commit stri
 		return nil, fmt.Errorf("read whether project_rank_orders.rank_order admits one_board_order: %w", err)
 	}
 	if !admitted {
-		if err := widenAfterRollback(ctx, tx, commit); err != nil {
-			return nil, err
-		}
+		return nil, errDeliveryRankCutoverRefused
 	}
 	rows, err := tx.Query(ctx, `select key from projects order by key`)
 	if err != nil {
@@ -124,24 +120,4 @@ func (s *Server) cutDeliveryRankOver(ctx context.Context, tx pgx.Tx, commit stri
 			"stored", stored.RowsAffected(), "inserted", inserted.RowsAffected(), "events", len(appended))
 		s.Publish(ctx, appended...)
 	}, nil
-}
-
-func widenAfterRollback(ctx context.Context, tx pgx.Tx, commit string) error {
-	var latest *string
-	if err := tx.QueryRow(ctx, `select (select commit from server_build_announcements order by seq desc limit 1)`).Scan(&latest); err != nil {
-		return fmt.Errorf("read the fleet's latest announced build: %w", err)
-	}
-	if latest == nil || *latest == commit {
-		return errDeliveryRankCutoverRefused
-	}
-	widening, err := store.MigrationText(deliveryRankCutoverMigration)
-	if err != nil {
-		return fmt.Errorf("read the widening of project_rank_orders.rank_order: %w", err)
-	}
-	if _, err := tx.Exec(ctx, widening); err != nil {
-		return fmt.Errorf("widen project_rank_orders.rank_order again after a rollback: %w", err)
-	}
-	slog.Info("dispatch: the delivery rank rollback is over; widened the check of project_rank_orders.rank_order again",
-		"announced", *latest, "commit", commit)
-	return nil
 }

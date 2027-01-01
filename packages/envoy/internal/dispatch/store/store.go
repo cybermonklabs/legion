@@ -484,7 +484,7 @@ func (s *Store) applyPending(ctx context.Context, migrations []pgmigrate.Migrati
 		}
 		migrations = withoutTextsearchCreation(migrations)
 	}
-	migrations = withVectorUpdateWhereAllowed(migrations)
+	migrations = withVectorUpdate(migrations)
 	var applied []int
 	plan := pgmigrate.PlanRun(migrations, recorded, selected)
 	for plan.Baseline != nil {
@@ -700,7 +700,7 @@ func (s *Store) prepareVersionTableWith(ctx context.Context, locking pgmigrate.L
 			for _, row := range rows {
 				applied[row.Version] = true
 			}
-			return nil
+			return s.refuseUncovered(ctx, tx, migrations, applied)
 		})
 	})
 	if err != nil {
@@ -710,7 +710,30 @@ func (s *Store) prepareVersionTableWith(ctx context.Context, locking pgmigrate.L
 	return applied, nil
 }
 
-const documentBlockPositionMigration = "20261223223505_document_block_position.up.sql"
+const lastReleaseWithCoveredFiles = "legion-envoy-v80.1.0"
+
+func (s *Store) refuseUncovered(ctx context.Context, tx pgx.Tx, migrations []pgmigrate.Migration, recorded map[int]bool) error {
+	gone := pgmigrate.CoveredWithoutFile(migrations)
+	if len(recorded) == 0 || len(gone) == 0 {
+		return nil
+	}
+	refusal := func(what string) error {
+		return fmt.Errorf("migrations refused, none applied: %s, and this build holds no file of it: run release %s on this database until it owes no index build, then this build", what, lastReleaseWithCoveredFiles)
+	}
+	if missing := pgmigrate.MissingCovers(migrations, recorded); len(missing) > 0 {
+		return refusal(fmt.Sprintf("%s lacks %d versions that this build's baseline covers, the first %d", versionTable, len(missing), missing[0]))
+	}
+	declared, err := s.declaredIndexes(ctx, tx)
+	if err != nil {
+		return err
+	}
+	for _, index := range declared {
+		if slices.Contains(gone, index.Version) {
+			return refusal(fmt.Sprintf("the database still owes the build of the index %s of version %d, which this build's baseline covers", index.Name(), index.Version))
+		}
+	}
+	return nil
+}
 
 func (s *Store) applyMigrationWith(ctx context.Context, locking pgmigrate.Locking, migrations []pgmigrate.Migration, migration pgmigrate.Migration, step *runState) (bool, error) {
 	var ran bool
@@ -718,10 +741,6 @@ func (s *Store) applyMigrationWith(ctx context.Context, locking pgmigrate.Lockin
 		recorded, err := s.applyMigrationOnce(ctx, locking, migrations, migration, step)
 		ran = ran || recorded
 		return err
-	}
-	if migration.Name == documentBlockPositionMigration {
-		err := locking.RetryTableLockTimeouts(ctx, "migration "+migration.Name, "document_blocks", attempt)
-		return ran, s.bm25BuildHoldingTable(ctx, migration, err)
 	}
 	err := locking.RetryLockTimeouts(ctx, migration.Name, attempt)
 	return ran, s.bm25BuildHoldingTable(ctx, migration, err)
@@ -747,30 +766,10 @@ func (s *Store) applyMigrationOnce(ctx context.Context, locking pgmigrate.Lockin
 		}
 		ran = true
 		if migration.Baseline != nil {
-			missing, err := pgmigrate.UnrecordedCovers(ctx, tx, versionTable, migration)
-			if err != nil {
-				return err
-			}
-			if len(missing) > 0 {
-				return fmt.Errorf("record baseline %s: %s records no row of the versions %v it covers, so the baseline is not recorded; the next run applies them and records it", migration.Name, versionTable, missing)
-			}
 			return pgmigrate.Record(ctx, tx, versionTable, migration)
-		}
-		if migration.Name == ownerLockGateContractMigration {
-			if err := s.awaitOwnerLockGateDrain(ctx, tx); err != nil {
-				return err
-			}
-			if _, err := tx.Exec(ctx, `select pg_catalog.set_config('dispatch.owner_lock_gate_drained', 'on', true)`, pgx.QueryExecModeExec); err != nil {
-				return fmt.Errorf("attest that the owner-lock gate's old calls drained: %w", err)
-			}
 		}
 		if _, err := tx.Exec(ctx, "select pg_current_xact_id()", pgx.QueryExecModeExec); err != nil {
 			return fmt.Errorf("take the migration's transaction id: %w", err)
-		}
-		if migration.Name == documentBlockPositionMigration {
-			if err := locking.LockTableGivingWay(ctx, tx, migration.Name, "document_blocks", pgmigrate.AccessExclusiveLock); err != nil {
-				return executeError{err}
-			}
 		}
 		if err := quietly(ctx, tx, migration.Version, func() error {
 			return locking.Exec(ctx, tx, migration, s.Pool.Config().BeforeConnect)

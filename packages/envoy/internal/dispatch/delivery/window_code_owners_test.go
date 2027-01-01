@@ -26,7 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
@@ -1443,7 +1442,7 @@ func checkCodeOwnersAfterBaseInvalidation(t *testing.T, why string) {
 			t.Fatalf("record base force-push: wrote=%t, err=%v", wrote, err)
 		}
 	case "bootstrap":
-		migrateSavedWindowLists(t, r.pool)
+		leaveSavedWindowListsToCatchUp(t, r.pool)
 		recordCounts(newer, 2)
 		if _, err := r.pool.Exec(t.Context(), `
 			update pull_request_window_facts set changed_files = 2, additions = 0, deletions = 0
@@ -1629,7 +1628,7 @@ func TestBootstrapSharesARequestBudgetBetweenPassAndApprovalRefresh(t *testing.T
 		g.pulls = append(g.pulls, windowTestPull(n, "main"))
 	}
 	codeOwnersPass(t, r)
-	migrateSavedWindowLists(t, r.pool)
+	leaveSavedWindowListsToCatchUp(t, r.pool)
 	pageFiles := make([]any, 2000)
 	for i := range pageFiles {
 		pageFiles[i] = file(fmt.Sprintf("docs/file-%d", i), "")
@@ -1705,7 +1704,7 @@ func TestAQueuedBootstrapReadSkipsTheListAnotherCallerRepaired(t *testing.T) {
 	g := &codeOwnersGitHub{rules: []any{windowCodeOwnersRule}, codeOwners: map[string]string{".github/CODEOWNERS": "skills/ @sjawhar\n"}}
 	r := newCodeOwnersReconcile(t, g)
 	codeOwnersPass(t, r)
-	migrateSavedWindowLists(t, r.pool)
+	leaveSavedWindowListsToCatchUp(t, r.pool)
 	target, heads, _, err := r.passFileHeads(ctx, repo)
 	if err != nil || len(heads) != 2 {
 		t.Fatalf("the scheduler chose %d lists with error %v, want two", len(heads), err)
@@ -1745,7 +1744,7 @@ func TestNewHeadsAreChosenBeforeTheBootstrapBacklog(t *testing.T) {
 		from pull_request_heads where repo = $1 and number >= 20`, repo); err != nil {
 		t.Fatal(err)
 	}
-	migrateSavedWindowLists(t, r.pool)
+	leaveSavedWindowListsToCatchUp(t, r.pool)
 	_, heads, _, err := r.passFileHeads(ctx, repo)
 	if err != nil || len(heads) != 100 {
 		t.Fatalf("chosen heads = %d, err = %v; want 100", len(heads), err)
@@ -1770,7 +1769,7 @@ func TestOrdinaryFilesAreReadBeforeAnotherRepositorysCatchUp(t *testing.T) {
 			if err := r.Pass(ctx); err != nil {
 				t.Fatal(err)
 			}
-			migrateSavedWindowLists(t, r.pool)
+			leaveSavedWindowListsToCatchUp(t, r.pool)
 			if _, err := r.pool.Exec(ctx, `delete from pull_request_window_files where repo = $1 and number = 7`, later); err != nil {
 				t.Fatal(err)
 			}
@@ -1802,16 +1801,12 @@ func TestOrdinaryFilesAreReadBeforeAnotherRepositorysCatchUp(t *testing.T) {
 	}
 }
 
-func migrateSavedWindowLists(t *testing.T, pool *store.Pool) {
+func leaveSavedWindowListsToCatchUp(t *testing.T, pool *store.Pool) {
 	t.Helper()
 	if _, err := pool.Exec(t.Context(), `
-		drop view merge_window_current_file_lists;
-		drop table merge_window_base_force_pushes;
-		drop table if exists merge_window_file_bootstrap_budget;
-		delete from schema_migrations where version in (20261222175400, 20261230194435)`); err != nil {
-		t.Fatal(err)
-	}
-	if err := storetest.WithTestDeadline(t, &store.Store{Pool: pool}).Migrate(t.Context()); err != nil {
+		truncate merge_window_base_force_pushes, merge_window_file_bootstrap_budget;
+		insert into merge_window_base_force_pushes (repo, base_ref, pushed_at, invalidated_at, bootstrap_at)
+			select distinct repo, base_ref, '-infinity'::timestamptz, now(), now() from pull_request_window_files`); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -1824,7 +1819,7 @@ func TestFlaglessPushAfterBootstrapUsesTheSharedAllowance(t *testing.T) {
 	g := &codeOwnersGitHub{rules: []any{windowCodeOwnersRule}, codeOwners: map[string]string{".github/CODEOWNERS": "skills/ @sjawhar\n"}}
 	r := newCodeOwnersReconcile(t, g)
 	codeOwnersPass(t, r)
-	migrateSavedWindowLists(t, r.pool)
+	leaveSavedWindowListsToCatchUp(t, r.pool)
 	requireOwners(t, "after the bootstrap recovered the old list", codeOwnersPass(t, r)[7], owned, nil, false)
 	exhaust := func() {
 		t.Helper()
@@ -1872,7 +1867,7 @@ func TestABasePushInTheBootstrapSecondFencesAListing(t *testing.T) {
 	g := &codeOwnersGitHub{rules: []any{windowCodeOwnersRule}, codeOwners: map[string]string{".github/CODEOWNERS": "skills/ @sjawhar\n"}}
 	r := newCodeOwnersReconcile(t, g)
 	requireOwners(t, "before upgrading", codeOwnersPass(t, r)[7], owned, nil, false)
-	migrateSavedWindowLists(t, r.pool)
+	leaveSavedWindowListsToCatchUp(t, r.pool)
 	var at time.Time
 	if err := r.pool.QueryRow(t.Context(), `
 		select date_trunc('second', invalidated_at) from merge_window_base_force_pushes

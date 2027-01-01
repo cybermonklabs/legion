@@ -515,8 +515,9 @@ func TestAStepOffServerMigratesFillsAndPublishesBeforeItListens(t *testing.T) {
 				env["DISPATCH_MIGRATE_STEP"] = mode
 			}
 			seedReleaseFill(t, db, 1)
-			migrateSQL(t, db, `drop table release_pass_receipts;
-				delete from schema_migrations where version = 20261222175000;`)
+			migrateSQL(t, db, `delete from release_pass_receipts;
+				drop table pull_request_commit_read_heads;
+				delete from schema_migrations where version = 20261231073700;`)
 			p := stepProcess(t, db, env)
 			p.awaitLoggedLine(t, p.listeningWant())
 			requireReadyz(t, p.url(""), time.Second)

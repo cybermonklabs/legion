@@ -11,8 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
-const sessionHistoryVersion = 20261229080204
-
 const (
 	sessionReaderPerson = "public.dispatch_session_reader_person(text, timestamptz, boolean)"
 	recipientKeys       = "public.dispatch_recipient_keys(text, boolean)"
@@ -281,13 +279,4 @@ func TestSessionHistoryIsCompleteFromOneMoment(t *testing.T) {
 			t.Errorf("%s: %v, want SQLSTATE %s", row.statement, err, row.state)
 		}
 	}
-}
-
-func TestTheMigrationsLeaveSessionHistoryIncomplete(t *testing.T) {
-	t.Parallel()
-	database := openMigratedTestStore(t, sessionHistoryVersion-1)
-	changeRow(t, database, `insert into agent_sessions (id, person) values ('held', 'carol')`)
-	migrateAbove(t, database, sessionHistoryVersion-1, latestVersion)
-	wantStoredText(t, database, `select (select count(*) from session_history_complete)::text || ' ' ||
-		coalesce(public.dispatch_session_reader_person(person, first_at, false), 'nobody') from agent_sessions where id = $1`, "held", "0 nobody")
 }

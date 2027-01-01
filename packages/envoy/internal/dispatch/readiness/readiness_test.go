@@ -21,8 +21,8 @@ func TestMain(m *testing.M) {
 }
 
 const (
-	middleVersion = 136
-	middleMissing = "migration 0136_dashboard_assets"
+	middleVersion = 20261223213700
+	middleMissing = "migration 20261223213700_issues_project_status"
 	newerVersion  = 99991231235959
 	noRepair      = "delete from release_pass_receipts where pass = 'parent-status-repair'"
 	noDecisions   = "delete from release_pass_receipts where pass = 'decisions-phase-1'"
@@ -36,7 +36,7 @@ var readinessCases = []struct {
 	configure             func(*readiness.Build)
 }{
 	{name: "every prerequisite met"},
-	{name: "middle migration unrecorded", change: `delete from schema_migrations where version = 136`, missing: middleMissing},
+	{name: "middle migration unrecorded", change: `delete from schema_migrations where version = 20261223213700`, missing: middleMissing},
 	{name: "version from a newer build", change: `insert into schema_migrations (version) values (99991231235959)`},
 	{name: "issue last event receipt absent", change: noLastEvent, missing: "pass issue-last-event-fill"},
 	{name: "issue last event receipt for another build", change: `update release_pass_receipts set build = 'another-release' where pass = 'issue-last-event-fill'`, missing: "pass issue-last-event-fill"},

@@ -7,38 +7,29 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"os"
-	"path/filepath"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const rankCutoverStamp = "6648664866486648664866486648664866486648"
 
-var rankCutoverDownMigration = filepath.Join("..", "..", "internal", "dispatch", "store", "migrations",
-	"20261207062052_project_rank_orders_one_board_order.down.sql")
-
-func TestThePreviousBuildRanksByBoardRankAloneThroughTheCutoverAndItsRollback(t *testing.T) {
+func TestThePreviousBuildRanksByBoardRankAloneThroughTheCutover(t *testing.T) {
 	t.Parallel()
 	builds := newTwoBuilds(t)
 	stamped := cmdtest.BuildStamped(t, "envoy-dispatch-rank-cutover", rankCutoverStamp, serverTag)
 	dispatchSlots.reserve(t, 3)
-	startCurrent := func() *dispatchProcess {
-		options := builds.options(nil)
-		options.Binary = stamped
-		builds.b = startDispatchProcessWith(t, builds.databaseURL(t), options)
-		builds.b.waitHealthy(t)
-		return builds.b
-	}
 	ctx := context.Background()
 
 	previous := builds.startPrevious(t, nil)
-	current := startCurrent()
+	options := builds.options(nil)
+	options.Binary = stamped
+	builds.b = startDispatchProcessWith(t, builds.databaseURL(t), options)
+	builds.b.waitHealthy(t)
+	current := builds.b
 	project := uniqueProjectKey(t, "RANK")
 	previous.createProject(t, project, "Delivery rank cutover")
 	lower, _ := previous.createIssueIn(t, project, "Lower on the board", "Ranked below.")
@@ -59,7 +50,7 @@ func TestThePreviousBuildRanksByBoardRankAloneThroughTheCutoverAndItsRollback(t 
 	}
 
 	stop(t, previous)
-	first := awaitRankCutover(t, builds, project, 0)
+	awaitRankCutover(t, builds, project)
 
 	previous = builds.startPrevious(t, nil)
 	requireRankProjectListed(t, builds, previous, project)
@@ -74,30 +65,9 @@ func TestThePreviousBuildRanksByBoardRankAloneThroughTheCutoverAndItsRollback(t 
 
 	stop(t, current)
 	awaitAnnounced(t, builds, builds.build.commit)
-	down, err := os.ReadFile(rankCutoverDownMigration)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := storetest.RunScript(ctx, builds.database.Pool, string(down)); err != nil {
-		t.Fatalf("run the down migration: %v", err)
-	}
-	var rows string
-	if err := builds.database.Pool.QueryRow(ctx, `
-		select coalesce(string_agg(p.key || '=' || coalesce(r.rank_order, case when r.project_key is null then 'none' else 'null' end), ',' order by p.key), '')
-		from projects p left join project_rank_orders r on r.project_key = p.key
-		where r.rank_order is distinct from 'board_rank_alone'`).Scan(&rows); err != nil {
-		t.Fatalf("read the projects' rows of project_rank_orders: %v", err)
-	}
-	if rows != "" {
-		t.Fatalf("after the down migration these projects have no row holding board_rank_alone: %s", rows)
-	}
 	if decision := rankDecision(t, builds, previous, project, lower, higher); decision.status != http.StatusOK || decision.setting == nil || *decision.setting != string(deliveryrank.BoardRankAlone) {
 		t.Fatalf("after the rollback the %s, serving alone, answered %s, want a decision naming board_rank_alone", builds.previousName(), decision.answer)
 	}
-
-	startCurrent()
-	stop(t, previous)
-	awaitRankCutover(t, builds, project, first+1)
 }
 
 func requireRankProjectListed(t *testing.T, builds *twoBuilds, p *dispatchProcess, project string) {
@@ -168,13 +138,13 @@ func awaitAnnounced(t *testing.T, builds *twoBuilds, commit string) {
 	})
 }
 
-func awaitRankCutover(t *testing.T, builds *twoBuilds, project string, events int) int {
+func awaitRankCutover(t *testing.T, builds *twoBuilds, project string) {
 	t.Helper()
 	type reading struct {
 		made             string
 		others, appended int
 	}
-	read := testwait.Until(t, fmt.Sprintf("the cutover, with at least %d cutover events of %s, once only this tree's build serves", events, project), func() (reading, bool) {
+	read := testwait.Until(t, "the cutover, once only this tree's build serves", func() (reading, bool) {
 		var now reading
 		if err := builds.database.Pool.QueryRow(context.Background(), `
 			select (select count(*) from projects p left join project_rank_orders r on r.project_key = p.key
@@ -184,8 +154,7 @@ func awaitRankCutover(t *testing.T, builds *twoBuilds, project string, events in
 			t.Fatalf("read the cutover: %v", err)
 		}
 		now.made = rankCutoverDefault(t, builds)
-		return now, now.made == "'one_board_order'::text" && now.others == 0 && now.appended >= events
+		return now, now.made == "'one_board_order'::text" && now.others == 0
 	})
 	t.Logf("the cutover is made: default %s, %d cutover events of %s", read.made, read.appended, project)
-	return read.appended
 }

@@ -10,10 +10,6 @@ const nodeChangedKeysHead = `-- 20261230165500_node_changed_event_keys.up.sql: a
 -- An event of a type outside that list is for readers of every project. This replaces the function's body and locks no table.
 `
 
-const nodeChangedKeysDownHead = `-- Puts back events_row_security_stamp as 20261229080210 made it: a node.changed written after this is for readers of every
--- project alone. Run it only once no process serves a build that writes node.changed.
-`
-
 func eventsOfEveryProject(judged []string) string {
 	return "t.type = 'role.undelivered' or t.issue_key is null and t.artifact_id is null and t.project_key is null and t.type <> all (array[" + QuoteLiterals(ownerlessEventTypes) + "]) or " + eventTypeOutside("t.type", judged)
 }
@@ -41,11 +37,6 @@ func beforeNodeChanged(classes RowSecurityList) RowSecurityList {
 // RowSecurityNodeChangedSQL replaces the stamp of events by one that judges node.changed.
 func RowSecurityNodeChangedSQL() (string, error) {
 	return eventsStampSQL(nodeChangedKeysHead, beforeOnePlan(beforeRoleFailed(RowSecurityClasses)))
-}
-
-// RowSecurityNodeChangedDownSQL puts back the stamp of events that stood before.
-func RowSecurityNodeChangedDownSQL() (string, error) {
-	return eventsStampSQL(nodeChangedKeysDownHead, contentFinalRegistry())
 }
 
 func eventsStampSQL(head string, classes RowSecurityList) (string, error) {

@@ -33,7 +33,7 @@ func TestARewriteGitHubProvesIsReadPastASpentCatchUpAllowance(t *testing.T) {
 			r, g := codeOwnersRepairRig(t)
 			ctx := t.Context()
 			if row.bootstrap {
-				migrateSavedWindowLists(t, r.pool)
+				leaveSavedWindowListsToCatchUp(t, r.pool)
 			}
 			spendWindowCatchUpAllowance(t, r)
 			g.mu.Lock()
@@ -154,7 +154,7 @@ func TestAConfirmedRewriteAnEarlierReleaseRecordedSendsSavedListsToTheRegularSte
 	t.Parallel()
 	r, g := codeOwnersRepairRig(t)
 	ctx := t.Context()
-	migrateSavedWindowLists(t, r.pool)
+	leaveSavedWindowListsToCatchUp(t, r.pool)
 	spendWindowCatchUpAllowance(t, r)
 	tag, err := r.pool.Exec(ctx, `update merge_window_base_force_pushes
 		set invalidated_at = clock_timestamp(), uncertain = false, rewritten_at = null

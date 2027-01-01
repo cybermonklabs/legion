@@ -4,7 +4,9 @@ package store
 
 import (
 	"context"
+	"maps"
 	"slices"
+	"strings"
 	"testing"
 	"testing/fstest"
 
@@ -54,7 +56,8 @@ func coveredSet(t *testing.T) (fstest.MapFS, []pgmigrate.Migration) {
 // database the baseline creates the index in its own transaction, so the run neither declares nor
 // owes it, though the run holds every marked build back. On a database that recorded the build's
 // version with the build owed, the run records the baseline, and the build stays declared and owed
-// from the same owed_since.
+// from the same owed_since. A set that no longer holds the build's file refuses that database
+// unchanged.
 func TestABaselineKeepsTheOwedStateOfAMarkedBuildItCovers(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -98,6 +101,16 @@ func TestABaselineKeepsTheOwedStateOfAMarkedBuildItCovers(t *testing.T) {
 		declared, err := earlier.DeclaredIndexes(ctx)
 		if err != nil || len(declared) != 1 {
 			t.Fatalf("before the baseline the declared builds are %v, %v; want a_index alone", declared, err)
+		}
+		gone := maps.Clone(files)
+		delete(gone, "migrations/20261221100611_a.up.sql")
+		delete(gone, "migrations/20261221100612_a_index.up.sql")
+		recorded := recordedVersions(t, earlier)
+		if err := held(openStoreAt(t, url)).migrate(ctx, gone); err == nil || !strings.Contains(err.Error(), "public.a_index") || !strings.Contains(err.Error(), lastReleaseWithCoveredFiles) {
+			t.Fatalf("migrate a set without the owed build's file = %v, want a refusal that names public.a_index and %s", err, lastReleaseWithCoveredFiles)
+		}
+		if got := recordedVersions(t, earlier); !slices.Equal(got, recorded) {
+			t.Fatalf("the refused run changed schema_migrations from %v to %v", recorded, got)
 		}
 		store := held(openStoreAt(t, url))
 		if err := store.Migrate(ctx); err != nil {

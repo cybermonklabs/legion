@@ -307,10 +307,6 @@ type RowSecurityMigration struct {
 
 var contentStampedLater = append(slices.Clone(retainedDocumentRevisionTables), "issue_sessions", "search_coverage_issues")
 
-func dropStampSQL(name string) string {
-	return fmt.Sprintf("drop trigger zz_row_security_stamp on public.%[1]s;\ndrop trigger zz_row_security_stamp_unfilled on public.%[1]s;\ndrop function public.%[1]s_row_security_stamp();\n", name)
-}
-
 var contentStampsAlone = tableStage{
 	Step: "content_row_security", First: "20261229080212", Wait: "1500ms",
 	About: "The stored keys of %s are stamped from here on. One table alone can wait for its writers.",

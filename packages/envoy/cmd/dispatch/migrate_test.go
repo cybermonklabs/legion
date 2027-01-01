@@ -203,7 +203,7 @@ func TestMigrateWritesNoServerProcessesRowAndAnnouncesNothing(t *testing.T) {
 	}
 }
 
-const serverProcessesSchemaVersion = 20261222175100
+const serverProcessesSchemaVersion = 20261231211518
 
 func requireMigrationsPending(t *testing.T, db *store.Store) {
 	t.Helper()
@@ -472,7 +472,7 @@ func TestMigrateRefusesATextTreesARollbackLeftPlain(t *testing.T) {
 	migrateSQL(t, db, `create table public.text_trees (
 		sum bytea not null, mode smallint not null, version integer not null, tree bytea not null,
 		created_at timestamptz not null default now(), primary key (sum, mode, version))`)
-	out := releaseResult(t, migrateEnv(t, db.Pool.Config().ConnString()), 1, store.TextTreesRecoveryCommand, "migrate")
+	out := releaseResult(t, migrateEnv(t, db.Pool.Config().ConnString()), 1, "Run release ", "migrate")
 	if !strings.Contains(out, "migrate: text_trees is not partitioned") {
 		t.Errorf("migrate did not name the refusal:\n%s", out)
 	}

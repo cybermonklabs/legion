@@ -421,6 +421,10 @@ if [ "$migrate_step" = "1" ]; then
     echo "run-server.sh: the mixed-build candidate does not support migrate" >&2
     exit 1
   fi
+  if [ -n "${DISPATCH_E2E_COVERED_MIGRATIONS_BUILD:-}" ]; then
+    bash "$migrate_database" "$DISPATCH_E2E_COVERED_MIGRATIONS_BUILD/envoy-dispatch" "$database_url" \
+      "$DISPATCH_E2E_COVERED_MIGRATIONS_BUILD/web"
+  fi
   bash "$migrate_database" "$server_bin" "$database_url" "$web_dist" "${parent_status_rule_env[@]}"
   migrate_env=(DISPATCH_MIGRATE_STEP=on)
 fi

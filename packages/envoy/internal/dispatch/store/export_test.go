@@ -28,11 +28,6 @@ func SetServerTemplateForTest(find func(t testing.TB, prefix, form string, migra
 
 func LatestMigrationVersionForTest() int { return latestVersion }
 
-func MigrationBeforeIssueSessionsForTest(t *testing.T) int {
-	t.Helper()
-	return migrationBefore(t, issueSessionsTable)
-}
-
 const HealthApplicationName = healthApplicationName
 const HealthRetirementAllowance = healthRetirementAllowance
 

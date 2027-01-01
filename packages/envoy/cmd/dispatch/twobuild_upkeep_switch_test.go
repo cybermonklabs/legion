@@ -23,15 +23,12 @@ import (
 const (
 	switchIssueTitleA = "The switch keeps revision alpha"
 	switchIssueTitleB = "The switch must not keep revision beta"
-	switchIssueTitleC = "The switch keeps the final revision gamma"
 	switchIssueSpec   = "The first specification.\n"
 	switchWindowTitle = "The window switch fixture"
 	switchWindowA     = "A fixed opening.\n\nThe returned passage."
 	switchWindowB     = "A fixed opening.\n\nA changed passage.\n\nA newly indexed passage."
 	switchWindowKept  = "# Untouched\n\nA separate section stays unchanged."
 )
-
-const upkeepSwitchPreparationVersion = 20261230225300
 
 type upkeepSwitchBuilds struct {
 	*twoBuilds
@@ -41,38 +38,21 @@ type upkeepSwitchBuilds struct {
 	turnOn  func()
 }
 
-func newUpkeepSwitchBuilds(t *testing.T, title string, prepared bool) *upkeepSwitchBuilds {
+func newUpkeepSwitchBuilds(t *testing.T, title string) *upkeepSwitchBuilds {
 	t.Helper()
 	previous := openUpkeepBuild(t, upkeepExpandedBuildVariable, upkeepExpandedCommit, "the supported complete-A rollback build")
-	database := storetest.OpenFrom(t, fmt.Sprintf("upkeep switch before activation %s prepared=%t", previous.dir, prepared), func(url string) error {
-		migration := startLaneMigrate(t, previous.executable(), url, previous.path("web"))
-		finishLaneMigrate(t, migration, 0)
-		if prepared {
-			database, err := store.Open(testwait.Context(t), url)
-			if err != nil {
-				return err
-			}
-			defer database.Pool.Close()
-			return storetest.MigrateThrough(testwait.Context(t), database, upkeepSwitchPreparationVersion)
-		}
+	current := twoBuildCurrentBeside(t, previous)
+	database := storetest.OpenFrom(t, "upkeep switch before activation, migrated by "+current.path, func(url string) error {
+		finishLaneMigrate(t, startLaneMigrate(t, current, url, lanePage(t)), 0)
 		return nil
 	})
-	if got := upkeepSQLBool(t, database, `select to_regclass('public.search_upkeep_switched') is not null`); got != prepared {
-		t.Fatalf("the earlier schema has preparation=%t, want %t", got, prepared)
-	}
 	if !upkeepSQLBool(t, database, `select to_regclass('public.embedding_queue') is not null
 		and to_regclass('public.server_process_search_upkeep') is not null`) {
-		t.Fatalf("the previous build %s lacks search upkeep; pin the complete preparatory A commit", previous.commit)
+		t.Fatal("this build's schema lacks search upkeep")
 	}
-	if !upkeepSQLBool(t, database, `select public.search_upkeep_kept_triggers_stand()`) {
-		t.Fatalf("the previous build %s does not have the pre-B legacy functions; pin the complete preparatory A build", previous.commit)
-	}
-	if upkeepSQLBool(t, database, `select to_regclass('public.search_upkeep_switched') is not null`) &&
-		upkeepSQLBool(t, database, `select exists (select from public.search_upkeep_switched) or public.search_upkeep_has_switched()`) {
-		t.Fatalf("the previous build %s left a switch record on a database that has never activated", previous.commit)
-	}
+	requireUpkeepSwitchState(t, database, false)
 	database = storetest.WithCoverageClock(t, database)
-	builds := twoBuildsOn(t, previous, twoBuildCurrentBeside(t, previous), database)
+	builds := twoBuildsOn(t, previous, current, database)
 	holdHeadUpkeepRecount(t, database)
 	activation := takeUpkeepLaneHold(t, database)
 	earlier := builds.startPrevious(t, switchWithoutEmbedder())
@@ -197,7 +177,7 @@ func requireSwitchIssueTitle(t *testing.T, p *dispatchProcess, key, title string
 func TestTheUpkeepSwitchKeepsTheEarlierBuildsReturnedIssueText(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
-	run := newUpkeepSwitchBuilds(t, switchIssueTitleA, false)
+	run := newUpkeepSwitchBuilds(t, switchIssueTitleA)
 	seedUpkeepSwitchVectors(t, run)
 	textA := switchIssueTitleA + "\n\n" + switchIssueSpec
 	textB := switchIssueTitleB + "\n\n" + switchIssueSpec
@@ -226,74 +206,29 @@ func TestTheUpkeepSwitchKeepsTheEarlierBuildsReturnedIssueText(t *testing.T) {
 	assertUpkeepRoutes(t, run.database, upkeepCoverageSource(t), run.earlier)
 }
 
-func TestTheEarlierBuildKeepsTheFinalIssueTextBeforeTheSwitch(t *testing.T) {
-	t.Parallel()
-	dispatchSlots.reserve(t, 1)
-	run := newUpkeepSwitchBuilds(t, switchIssueTitleA, false)
-	seedUpkeepSwitchVectors(t, run)
-	run.turnOn()
-	waitForUpkeepGate(t, run.database, true)
-	waitForNoUpkeepMarks(t, run.database)
-	stop(t, run.earlier)
-	hold := takeUpkeepLaneHold(t, run.database)
-	run.earlier = run.startPrevious(t, switchWithoutEmbedder())
-	upkeepExec(t, run.database, `delete from search_upkeep_enqueues`)
-	upkeepTitle(t, run.earlier, run.issue.Key, switchIssueTitleB)
-	upkeepTitle(t, run.earlier, run.issue.Key, switchIssueTitleA)
-	upkeepTitle(t, run.earlier, run.issue.Key, switchIssueTitleC)
-	var storedAt, queuedAt string
-	upkeepRequire(t, run.database.Pool.QueryRow(testwait.Context(t), `select
-		e.pending_since::text, (select m.written_at::text from search_upkeep_marks m
-		  where m.source = 'issue_text' and m.key = e.id order by m.id desc limit 1)
-		from embeddings e where e.kind = 'issue' and e.id = $1`, run.issue.Key).Scan(&storedAt, &queuedAt))
-	upkeepRequire(t, hold.Release(testwait.Context(t)))
-	waitForNoUpkeepMarks(t, run.database)
-	textA := switchIssueTitleA + "\n\n" + switchIssueSpec
-	textC := switchIssueTitleC + "\n\n" + switchIssueSpec
-	requireSwitchPending(t, run.database, "issue", run.issue.Key, textA, textC, nil, true)
-	if !upkeepSQLBool(t, run.database, `select e.pending_since = $2::text::timestamptz
-		and q.pending_since = $3::text::timestamptz from embeddings e join embedding_queue q using (kind, id)
-		where e.kind = 'issue' and e.id = $1`, run.issue.Key, storedAt, queuedAt) {
-		t.Fatal("the final gamma edit lost the legacy row or queue pending time")
-	}
-	var hashes, outcomes []string
-	upkeepRequire(t, run.database.Pool.QueryRow(testwait.Context(t), `select
-		array_agg(content_hash order by written_at), array_agg(outcome order by written_at)
-		from search_upkeep_enqueues where kind = 'issue' and id = $1`, run.issue.Key).Scan(&hashes, &outcomes))
-	if want := []string{switchTextHash(switchIssueTitleB + "\n\n" + switchIssueSpec), switchTextHash(textA),
-		switchTextHash(textC)}; !slices.Equal(hashes, want) ||
-		!slices.Equal(outcomes, []string{"queued", "satisfied", "queued"}) {
-		t.Fatalf("the earlier build's beta, alpha, gamma actions = %v %v", hashes, outcomes)
-	}
-	if !upkeepSQLBool(t, run.database, `select public.search_upkeep_kept_triggers_stand()`) {
-		t.Fatal("the final-text prerequisite ran with B's functions instead of the preparatory build")
-	}
-	requireSwitchIssueTitle(t, run.earlier, run.issue.Key, switchIssueTitleC)
-	assertUpkeepRoutes(t, run.database, upkeepCoverageSource(t), run.earlier)
-}
-
 func TestTheUpkeepSwitchKeepsAnActivatedEarlierBuildRunningWithoutADowngrade(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
-	run := newUpkeepSwitchBuilds(t, switchIssueTitleA, true)
+	run := newUpkeepSwitchBuilds(t, switchIssueTitleA)
 	seedUpkeepSwitchVectors(t, run)
 	run.turnOn()
 	waitForUpkeepGate(t, run.database, true)
 	waitForNoUpkeepMarks(t, run.database)
-	if !upkeepSQLBool(t, run.database, `select public.search_upkeep_kept_triggers_stand()`) {
-		t.Fatal("the previous build already silences the legacy functions after activation; pin A, not B")
-	}
-	if !upkeepSQLBool(t, run.database, `select exists (select from public.search_upkeep_switched where id)
-		and public.search_upkeep_has_switched()`) {
-		t.Fatal("the preparation did not record the earlier build's completed activation")
+	requireUpkeepSwitchState(t, run.database, true)
+	textA := switchIssueTitleA + "\n\n" + switchIssueSpec
+	textB := switchIssueTitleB + "\n\n" + switchIssueSpec
+	requireBetaQueued := func(at string) {
+		t.Helper()
+		upkeepWaitFor(t, run.database, "the earlier build to queue beta without rewriting the stored alpha "+at, `select
+		exists (select from embedding_queue where kind = 'issue' and id = $1 and text_snapshot = $2 and content_hash = $3)
+		and exists (select from embeddings where kind = 'issue' and id = $1 and text_snapshot = $4 and content_hash = $5)`,
+			run.issue.Key, textB, switchTextHash(textB), textA, switchTextHash(textA))
 	}
 	upkeepTitle(t, run.earlier, run.issue.Key, switchIssueTitleB)
 	waitForNoUpkeepMarks(t, run.database)
-	textA := switchIssueTitleA + "\n\n" + switchIssueSpec
-	textB := switchIssueTitleB + "\n\n" + switchIssueSpec
-	requireSwitchPending(t, run.database, "issue", run.issue.Key, textA, textB, nil, true)
+	requireBetaQueued("before this build starts")
 	migrateUpkeepSwitchBesideEarlier(t, run)
-	requireSwitchPending(t, run.database, "issue", run.issue.Key, textA, textB, nil, true)
+	requireBetaQueued("beside this build")
 	assertUpkeepRoutes(t, run.database, upkeepCoverageSource(t), run.earlier, run.head)
 	upkeepTitle(t, run.head, run.issue.Key, switchIssueTitleA)
 	waitForNoUpkeepMarks(t, run.database)
@@ -308,10 +243,7 @@ func TestTheUpkeepSwitchKeepsAnActivatedEarlierBuildRunningWithoutADowngrade(t *
 	waitForUpkeepGate(t, run.database, true)
 	requireUpkeepSwitchState(t, run.database, true)
 	upkeepTitle(t, run.earlier, run.issue.Key, switchIssueTitleB)
-	upkeepWaitFor(t, run.database, "the rollback build to queue beta without rewriting the stored alpha", `select
-		exists (select from embedding_queue where kind = 'issue' and id = $1 and text_snapshot = $2 and content_hash = $3)
-		and exists (select from embeddings where kind = 'issue' and id = $1 and text_snapshot = $4 and content_hash = $5)`,
-		run.issue.Key, textB, switchTextHash(textB), textA, switchTextHash(textA))
+	requireBetaQueued("after the rollback")
 	upkeepTitle(t, run.earlier, run.issue.Key, switchIssueTitleA)
 	waitForNoUpkeepMarks(t, run.database)
 	requireSwitchVector(t, run.database, "issue", run.issue.Key, textA, embed.BedrockModel, nil)
@@ -439,7 +371,7 @@ func requireSwitchVersion(t *testing.T, database *store.Store, id string, want s
 func TestTheUpkeepSwitchKeepsTheEarlierBuildsReturnedWindowTextAndCovers(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
-	run := newUpkeepSwitchBuilds(t, switchWindowTitle, true)
+	run := newUpkeepSwitchBuilds(t, switchWindowTitle)
 	bodyA := switchWindowA + "\n\n" + switchWindowKept
 	bodyB := switchWindowB + "\n\n" + switchWindowKept
 	comment := createSwitchComment(t, run.earlier, run.issue.Key, bodyA)
