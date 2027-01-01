@@ -18,6 +18,9 @@ const (
 	TypeLauncherTurnEnded       = "launcher_turn_ended"
 	TypeLauncherTurnEndedAnswer = "launcher_turn_ended_answer"
 
+	TypeLauncherSavedReport       = "launcher_saved_report"
+	TypeLauncherSavedReportAnswer = "launcher_saved_report_answer"
+
 	TypeLauncherCancelTurn       = "launcher_cancel_turn"
 	TypeLauncherCancelTurnAnswer = "launcher_cancel_turn_answer"
 	TypeLauncherCompact          = "launcher_compact"
@@ -186,6 +189,24 @@ type LauncherTurnEndedAnswer struct {
 	Error string `json:"error,omitempty"`
 }
 
+// LauncherSavedReport is how a launcher from v41.31.0 to v49.2.0 gives the daemon a report that its agent saved,
+// and it waits for a LauncherSavedReportAnswer. It sends one only when the daemon's acknowledgement says
+// AgentRuns and an agent ran through ACP under its role. Request is the saved file, or the launcher's note about
+// a file that it cannot read or about a report that Dispatch refused to the agent's own command. A later launcher
+// sends each report to Dispatch itself (LauncherHello.SendsReports), and the daemon takes none.
+type LauncherSavedReport struct {
+	ID         string          `json:"id"`
+	Generation uint64          `json:"generation"`
+	Request    json.RawMessage `json:"request"`
+}
+
+// LauncherSavedReportAnswer with an Error tells the launcher that the report has no final answer. The launcher
+// keeps the report on its disk and sends it again later.
+type LauncherSavedReportAnswer struct {
+	ID    string `json:"id"`
+	Error string `json:"error"`
+}
+
 // LostToACorrection reports whether Dispatch refused a saved report because another report of its
 // launch, with other facts, holds that launch's submission. The other report may count, or it may
 // have come after its launch was over and count for nothing; only its own answer tells which.
@@ -265,8 +286,8 @@ type LauncherAdmissionAnswer struct {
 
 // LauncherAdmissionStatus is the turn admission of the runner, and what the agent has to do. TurnOpen says
 // that a turn runs or waits for the journal, also one that the program started by itself, which the launcher
-// can stop but not refuse. JobsRunning says that a background job of the program runs; Claude Code's background
-// jobs do not count yet, as agentrun.Admission says. ResultWaiting says that the end of a job waits to go into
+// can stop but not refuse. JobsRunning says that a background job of the program runs, also one of Claude Code,
+// which tells the agent itself, as agentrun.Admission says. ResultWaiting says that the end of a job waits to go into
 // the conversation; the jobs that a person's stop ended do not count, a result that waits after a person's
 // stop counts for now, and a result that only the program has stops counting once the model has read what the
 // runner told of its job, as agentrun.Admission says. WorkOwed says that a new try or interrupted work waits.
@@ -346,6 +367,19 @@ func (LauncherStartTask) FrameType() string       { return TypeLauncherStartTask
 func (LauncherStartTaskAnswer) FrameType() string { return TypeLauncherStartTaskAnswer }
 func (LauncherTurnEnded) FrameType() string       { return TypeLauncherTurnEnded }
 func (LauncherTurnEndedAnswer) FrameType() string { return TypeLauncherTurnEndedAnswer }
+
+func (LauncherSavedReport) FrameType() string       { return TypeLauncherSavedReport }
+func (LauncherSavedReportAnswer) FrameType() string { return TypeLauncherSavedReportAnswer }
+
+func (f LauncherSavedReport) MarshalJSON() ([]byte, error) {
+	type plain LauncherSavedReport
+	return marshalFrame(TypeLauncherSavedReport, plain(f))
+}
+
+func (f LauncherSavedReportAnswer) MarshalJSON() ([]byte, error) {
+	type plain LauncherSavedReportAnswer
+	return marshalFrame(TypeLauncherSavedReportAnswer, plain(f))
+}
 
 func (f LauncherStartTask) MarshalJSON() ([]byte, error) {
 	type plain LauncherStartTask

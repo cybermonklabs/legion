@@ -18,12 +18,13 @@ Write the spec as a conversation with the person in the issue's conversation tre
    When the person's own words answer an open question of yours, close it with a reason in words ("Answered by your post about ..."), and propose the requirement under those words.
 
 4. **Propose a requirement when an answer, or a post that plainly states an outcome, settles it.** Propose it at once, under those words.
-   When an open question of yours decides a part of it, wait for that answer and put no vague word in its place. Then propose it there and name the earlier words as a further source.
+   When an open question of yours decides a part of it, wait for that answer and put no vague word in its place. Then propose it there and name the earlier words with `--informed-by`.
    Write one outcome in one plain sentence, with a second only to make it exact. Cases that share one outcome are one requirement. Each other outcome is its own.
    Keep at most one of your requirements, new or changed, waiting under each answer or post: propose its next once the person accepts, edits or rejects that one.
    Write requirement and check text in `skill://asd-ste100`'s strict mode.
    A requirement is a sentence of the spec: it stands alone in the Spec view, with no word about questions, answers or this conversation, and no part still open.
    When a later answer makes an accepted requirement wrong or out of date, change its text and each of its checks that the change makes wrong, and say in one line under it what the person will now see differently.
+   When a later answer or post of the person's bears on a requirement, add it to that requirement's `--informed-by` list, wherever it stands. An accepted requirement stays accepted. The edit replaces the whole list, so give again each `informed by` address that the conversation read prints, with the revision.
 
 5. **Propose its first check in the same command.** Give what it shows, the command or the tests that run it (also tests not yet written), where it looks, and a fault that, traced through the check, makes it fail. Run it after the merge only when it cannot run before.
    When one pull-request CI job runs the check, name that job in place of a command, never `ci-ok`.
@@ -55,6 +56,6 @@ Write no `verification.md` and no `:::requirement` or `:::check` block: the view
 
 When the person asks to approve sooner, or says they are done, ask nothing more and change no accepted node. Propose together each requirement their words settled, without what an open question decides, and each check that an accepted requirement lacks. Then write the memo and request the approval at once, whatever still waits.
 
-In the plan, leave `serves` out of each task: Dispatch takes no requirement of the tree there yet. Name in the task's text the address of each requirement it covers.
+In the plan, put in each task's `serves` the address of each requirement it covers, as the conversation read prints it, with one space between two: `:::plan_task{#t1 serves="dispatch://requirement/<uuid>"}`.
 
 Act on a node only once the person has accepted it and approved `spec.md`. A node they accept after the request, new or changed, needs no new request.

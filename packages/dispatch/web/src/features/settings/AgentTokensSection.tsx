@@ -28,7 +28,7 @@ import {
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { useDispatchSignIn } from "../credentials/logic/capabilities";
-import { endedWithoutVerdict, stoppedWriteNote, writeFailure } from "../writes/keyed-write";
+import { doubtedNote, writeFailure } from "../writes/keyed-write";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
 import { refusedNote, useDrawn, useKeyedWrite } from "../writes/useKeyedWrite";
 import { signedInLogin } from "../writes/write-store";
@@ -353,6 +353,7 @@ export function AgentTokensSection(): ReactNode {
         );
   const callerRefusal = me.isError
     ? {
+        error: me.error,
         message: CALLER_UNREAD,
         onRetry: () => me.refetch(),
         retrying: me.isFetching,
@@ -374,15 +375,17 @@ export function AgentTokensSection(): ReactNode {
   );
   const mintRefusal = (retryable: boolean) => {
     if (!createToken.isError) return undefined;
-    const { error } = createToken;
+    const doubted =
+      retryable || projectRefusalMessage !== undefined
+        ? undefined
+        : doubtedNote(
+            createToken.error,
+            "the new agent token",
+            "made",
+            "Create token sends what the form shows now."
+          );
     return {
-      message:
-        !retryable && projectRefusalMessage === undefined && endedWithoutVerdict(error)
-          ? stoppedWriteNote("the new agent token", "made", {
-              anew: "Create token sends what the form shows now.",
-              stopped: error,
-            })
-          : mintFailure.message,
+      message: doubted ?? mintFailure.message,
       onRetry: retryable && mintFailure.retryable ? createToken.retry : undefined,
       retrying: createToken.isPending,
     };
@@ -474,6 +477,7 @@ export function AgentTokensSection(): ReactNode {
       {tokens.isError ? (
         <div className="mt-6">
           <QueryError
+            error={tokens.error}
             message="Couldn't load agent tokens."
             onRetry={() => tokens.refetch()}
             retrying={tokens.isFetching}
@@ -538,6 +542,7 @@ export function AgentTokensSection(): ReactNode {
           ) : checkingReplacement ? (
             projects.isError ? (
               <QueryError
+                error={projects.error}
                 message="Could not check the token's projects."
                 onRetry={() => projects.refetch()}
                 retrying={projects.isFetching}

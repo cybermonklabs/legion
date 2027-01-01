@@ -164,8 +164,6 @@ export type {
   ItemBlock,
   ItemBlocks,
   KnownSession,
-  LauncherCredentialResp,
-  LauncherCredentialsResponse,
   LegionIssueResponse,
   LegionIssueState,
   LegionIssueWaitingOn,
@@ -203,8 +201,6 @@ export type {
   NewIssueSettings,
   OpenAskOwner,
   ParentStatusConflictIssue,
-  PersonSignInResp,
-  PersonSignInsResponse,
   ProgressCount,
   Project,
   RecordResponse,
@@ -261,11 +257,13 @@ export type {
   AskRewriteAnswer,
   CreatedAgentToken,
   CreatePriorityInput,
+  LauncherCredentialResp,
   Member,
   PageOfArtifactV2,
   PageOfPersonNode,
   PatchPriorityInput,
   PersonNode,
+  PersonSignInResp,
   PrioritiesV2,
   Priority,
   PriorityAct,
@@ -281,10 +279,11 @@ export type {
   WriteSuggestion,
 } from "@legion/contracts/dispatch-api-v2";
 
-import type { IssueCollaboratorAgent, IssueCollaboratorLegion } from "@legion/contracts";
-import type { SignedInUserV2 } from "@legion/contracts/dispatch-api-v2";
+import type { Artifact, IssueCollaboratorAgent, IssueCollaboratorLegion } from "@legion/contracts";
+import type { ArtifactV2, SignedInUserV2 } from "@legion/contracts/dispatch-api-v2";
 
 export type DispatchUser = Pick<SignedInUserV2, "login">;
+export type ShownArtifact = Artifact | ArtifactV2;
 
 export interface ProjectDefaultAssignee {
   readonly assignee: string;
