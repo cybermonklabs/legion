@@ -132,7 +132,7 @@ export class CheckInTimer {
     for (const checkIn of listed.check_ins) {
       if (!takesReminders(checkIn) || checkIn.next_due_at === null) continue;
       if (checkIn.id === refused || this.#waits.has(checkIn.id)) continue;
-      this.#wait(checkIn.id, msUntil(checkIn.next_due_at, listed.now));
+      this.#wait(checkIn.id, msUntil(checkIn.next_due_at, checkIn.now));
     }
   }
 

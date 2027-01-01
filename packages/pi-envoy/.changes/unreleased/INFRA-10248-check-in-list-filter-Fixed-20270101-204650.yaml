@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+    The check-in timer reads the session's check-ins through the issue list's `check_in` filter. Against a Dispatch older than the filter, it reads the session list of check-ins, so such a Dispatch still gives reminders and does not look like a session with no check-ins.
+    A reminder that Dispatch refuses with a code the timer has no case for is no longer sent again each minute: the timer stops that check-in's wait until the next Envoy connection or `check_in.changed` event.
+time: 2027-01-01T20:46:50Z
+custom:
+    Issue: INFRA-10248

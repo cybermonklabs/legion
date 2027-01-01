@@ -1,10 +1,18 @@
 import { describe, expect, test } from "bun:test";
-import type {
-  RecordReminderResult,
-  SessionCheckIn,
-  SessionCheckIns,
+import { IDEMPOTENCY_KEY_HEADER } from "@legion/contracts";
+import { bearerCredential } from "@legion/envoy-client/bearer";
+import {
+  DispatchClient,
+  type RecordReminderResult,
+  type SessionCheckIn,
+  type SessionCheckIns,
 } from "@legion/envoy-client/dispatch-http";
-import { type CheckInDispatch, type CheckInHost, CheckInTimer } from "./check-in-timer";
+import {
+  CHECK_IN_CHANGED,
+  type CheckInDispatch,
+  type CheckInHost,
+  CheckInTimer,
+} from "./check-in-timer";
 
 const SESSION = "01a01111-2222-7333-4444-555555555555";
 const NEXT_SESSION = "01a06666-7777-7888-9999-aaaaaaaaaaaa";
@@ -167,7 +175,7 @@ class StandInDispatch {
         id: checkIn.id,
         issue_key: checkIn.issueKey,
         thread_id: checkIn.threadId,
-        thread_url: threadUrl(checkIn),
+        now: iso(this.now),
         state: checkIn.state,
         issue_open: issue.open,
         interval_hours: issue.hours,
@@ -175,7 +183,7 @@ class StandInDispatch {
         next_due_at: active ? iso(checkIn.anchor + issue.hours * HOUR) : null,
       });
     }
-    return { now: iso(this.now), check_ins: checkIns };
+    return { check_ins: checkIns };
   }
 
   recordAs(session: string, id: string): RecordReminderResult {
@@ -841,5 +849,49 @@ describe("CheckInTimer", () => {
     await clock.advance(3 * HOUR);
     expect(dispatch.records()).toHaveLength(1);
     expect(one.given).toEqual([]);
+  });
+
+  test("a refusal that Dispatch keeps under the record's key goes out once, not each minute, until a notice", async () => {
+    const { dispatch, clock, logged } = rig(1);
+    const checkIn = dispatch.turnOn(SESSION);
+    const posted: string[] = [];
+    const client = new DispatchClient(
+      "http://dispatch.test",
+      bearerCredential("secret"),
+      (async (input: string | URL | Request, init?: RequestInit) => {
+        const key = new Headers(init?.headers).get(IDEMPOTENCY_KEY_HEADER) ?? "";
+        posted.push(`${init?.method} ${new URL(String(input)).pathname} ${key}`);
+        return Response.json(
+          { code: "INVALID_INPUT", error: "a refusal this timer has no case for" },
+          { status: 400, headers: { [IDEMPOTENCY_KEY_HEADER]: key } }
+        );
+      }) as typeof fetch,
+      { sleep: async () => undefined }
+    );
+    const { host } = clock.host();
+    const timer = new CheckInTimer({
+      dispatch: {
+        list: dispatch.client().list,
+        record: (session, issueKey, id, key) =>
+          client.recordCheckInReminder(session, issueKey, id, key),
+      },
+      host,
+      session: () => SESSION,
+      log: (line) => logged.push(line),
+      unrouted,
+    });
+    await timer.start();
+
+    await clock.advance(HOUR + 10 * MINUTE);
+    expect(posted).toHaveLength(1);
+    expect(posted[0]).toStartWith(`POST /api/v2/issues/${ISSUE}/check-in/reminders `);
+    expect(logged).toEqual([
+      `check-in timer: Dispatch refused the reminder of check-in ${checkIn.id}: INVALID_INPUT`,
+    ]);
+
+    timer.onNotice(CHECK_IN_CHANGED);
+    await clock.advance(0);
+    expect(posted).toHaveLength(2);
+    expect(posted[1]).not.toBe(posted[0]);
   });
 });

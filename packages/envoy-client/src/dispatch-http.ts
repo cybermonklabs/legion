@@ -143,6 +143,7 @@ import {
   type AskFollower,
   type AskWriteV2,
   type CheckInReminderRecord,
+  type CheckInView,
   type CredentialPendingRow,
   type DeployInput,
   type FinishedIssue,
@@ -166,7 +167,6 @@ import {
   type ReferenceSummaryV2,
   type ResolveAskStateInput,
   type SessionCheckInsView,
-  type SessionCheckInView,
   type StepTask,
   type VerifiedCloseRecord,
   type VerifiedCloseRequest,
@@ -874,8 +874,24 @@ export interface IssueReadOptions {
 export const LIST_KEPT_CHANGING =
   "The list kept changing while it was read. Run the command again.";
 
-export type SessionCheckIn = Readonly<SessionCheckInView>;
-export type SessionCheckIns = Readonly<SessionCheckInsView>;
+type CheckInFields = Pick<
+  CheckInView,
+  "id" | "thread_id" | "state" | "interval_hours" | "prompt" | "next_due_at"
+>;
+
+export type SessionCheckIn = Readonly<
+  CheckInFields & { issue_key: string; issue_open: boolean; now: string }
+>;
+export type SessionCheckIns = { readonly check_ins: readonly SessionCheckIn[] };
+
+function sessionCheckIn(
+  { id, thread_id, state, interval_hours, prompt, next_due_at }: CheckInFields,
+  issue_key: string,
+  issue_open: boolean,
+  now: string
+): SessionCheckIn {
+  return { id, issue_key, thread_id, state, issue_open, interval_hours, prompt, next_due_at, now };
+}
 export type CheckInReminder = Readonly<CheckInReminderRecord>;
 
 export type RecordReminderResult =
@@ -885,17 +901,6 @@ export type RecordReminderResult =
   | { readonly kind: "refused"; readonly code: string };
 
 const CHECK_IN_NOT_DUE = "CHECK_IN_NOT_DUE";
-
-// Each refusal says that this check-in takes no reminder until a person changes it; a caller that
-// tries again sooner gets the same answer.
-const CHECK_IN_RECORD_REFUSALS: ReadonlySet<string> = new Set([
-  "CHECK_IN_OTHER_SESSION",
-  "CHECK_IN_REMOVED",
-  "ISSUE_CLOSED",
-  "CHECK_IN_PAUSED",
-  "CHECK_IN_NOT_FOUND",
-  "ISSUE_NOT_FOUND",
-]);
 
 const ISSUE_EVENTS_PAGE_MAX = 200;
 
@@ -2943,7 +2948,39 @@ export class DispatchClient {
   }
 
   async sessionCheckIns(session: string): Promise<SessionCheckIns> {
-    return this.#json("GET", ["api", "v2", "agents", session, "check-ins"]);
+    let rows: IssueListItemV2[];
+    try {
+      rows = await this.#everyRow<IssueListItemV2>(["api", "v2", "issues"], ({ key }) => key, {
+        check_in: session,
+        include: "check_in",
+      });
+    } catch (error) {
+      if (!queryKeyUnknown(error, "check_in")) throw error;
+      const listed: SessionCheckInsView = await this.#json("GET", [
+        "api",
+        "v2",
+        "agents",
+        session,
+        "check-ins",
+      ]);
+      return {
+        check_ins: listed.check_ins.map((checkIn) =>
+          sessionCheckIn(checkIn, checkIn.issue_key, checkIn.issue_open, listed.now)
+        ),
+      };
+    }
+    const checkIns: SessionCheckIn[] = [];
+    for (const { key, closed_at, check_in: checkIn } of rows) {
+      if (checkIn === undefined) {
+        throw new Error(
+          `Dispatch listed issue ${key} without the check_in that include=check_in asks for`
+        );
+      }
+      if (checkIn?.session_id === session) {
+        checkIns.push(sessionCheckIn(checkIn, key, closed_at === null, checkIn.now));
+      }
+    }
+    return { check_ins: checkIns };
   }
 
   async recordCheckInReminder(
@@ -2972,11 +3009,16 @@ export class DispatchClient {
       ) {
         return { kind: "answer_unavailable" };
       }
-      if (!(error instanceof DispatchServiceError) || !error.fromDispatch) throw error;
-      if (error.code === CHECK_IN_NOT_DUE && error.dueAt !== undefined && error.now !== undefined) {
-        return { kind: "not_due", due_at: error.dueAt, now: error.now };
+      if (error instanceof DispatchServiceError && error.fromDispatch) {
+        if (
+          error.code === CHECK_IN_NOT_DUE &&
+          error.dueAt !== undefined &&
+          error.now !== undefined
+        ) {
+          return { kind: "not_due", due_at: error.dueAt, now: error.now };
+        }
+        if (refusedForGood(error)) return { kind: "refused", code: error.code };
       }
-      if (CHECK_IN_RECORD_REFUSALS.has(error.code)) return { kind: "refused", code: error.code };
       throw error;
     }
   }
