@@ -65,6 +65,44 @@ func TestQuoteAnchorWritesServerMark(t *testing.T) {
 	}
 }
 
+func TestBlockRangeAnchorChecksTheIntendedBlockAndOffsets(t *testing.T) {
+	t.Parallel()
+	handler := testserver.NewTestHandler(t)
+	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Block range", "A ledger moves.\n\n📒 ledger stays.")
+	blocks := apitest.DecodeBody[[]model.ArtifactBlock](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/blocks", nil, "alice"))
+	if len(blocks) != 2 || blocks[1].ID == "" {
+		t.Fatalf("expected two named blocks, got %+v", blocks)
+	}
+	second := blocks[1].ID
+	path := "/api/v1/issues/" + issue.Key + "/comments"
+	post := func(id string, from, to int) *httptest.ResponseRecorder {
+		return apitest.DispatchRequest(t, handler, http.MethodPost, path, map[string]any{
+			"body": "Why this ledger?",
+			"anchor": map[string]any{
+				"artifact":    "spec",
+				"block_range": map[string]any{"block_id": id, "from": from, "to": to, "quote": "ledger"},
+			},
+		}, "alice")
+	}
+	for _, refusal := range []*httptest.ResponseRecorder{post(second, 2, 8), post("removed-block", 3, 9)} {
+		if code, _ := testserver.RefusalOf(t, refusal); refusal.Code != http.StatusConflict || code != "ANCHOR_ORPHANED" {
+			t.Errorf("stale block range: status=%d body=%s", refusal.Code, refusal.Body.String())
+		}
+	}
+	created := post(second, 3, 9)
+	if created.Code != http.StatusCreated {
+		t.Fatalf("exact block range: status=%d body=%s", created.Code, created.Body.String())
+	}
+	comment := apitest.DecodeBody[model.Comment](t, created)
+	if comment.Anchor == nil || comment.Anchor.BlockID == nil || *comment.Anchor.BlockID != second || comment.Anchor.Quote != "ledger" {
+		t.Fatalf("anchor %+v did not name the second block's ledger", comment.Anchor)
+	}
+	comments := apitest.DecodeBody[[]model.Comment](t, apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, "alice"))
+	if len(comments) != 1 || comments[0].ID != comment.ID {
+		t.Fatalf("saved comments = %+v, want only the identified quote", comments)
+	}
+}
+
 func TestMarkAnchorVerifiesBrowserMark(t *testing.T) {
 	t.Parallel()
 	var documentService *docs.Service

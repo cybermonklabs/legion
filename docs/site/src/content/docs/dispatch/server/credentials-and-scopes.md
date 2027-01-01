@@ -12,6 +12,7 @@ The broker's proxy signs `https://` and the bound host, with no port, also where
 A socket's repeated credential check cannot replay the upgrade's single-use proof.
 That check spends none of the source address's introspection bucket, so a stranger who empties a shared proxy's bucket cannot close open sockets.
 A broker token's socket closes at that check once the broker's answer gives the token other rights than the socket was opened with, a lost project among them, because the socket would keep the old ones.
+An open event stream, such as a command run's, ends for the same reason.
 An open document's socket also reads every 6 seconds (`roomReadInterval`) whether its credential still reads the document's project, and closes once it does not.
 A write whose body, GitHub read or archive check ends after its credential did is refused as that credential's next request is, and nothing of the caller's change is written.
 The same holds for a write that waited for an issue, a document or another row in use: just before it commits, it asks about its credential again if the last answer is more than four seconds old, or one second for a broker token.
@@ -24,7 +25,8 @@ A message to a session, or a stop of its turn, needs `person` and is the person'
 An agent mark on `/api/v2` and an upload into a conversation are still held to the proven session.
 A session that is itself the actor carries `proven: true` only where its credential proves it.
 A personal token proves no session, so a request under it names the session that acts for its owner: in the body's `actor`, in `session=` on a route that acts as the person or, without the person scope, reads a direct conversation, in the path of a session's answers when it lacks the person scope (they carry the session's direct messages), or, when it holds the person scope, in the path of a follower or subscriber route.
-Dispatch records the person of each session a secrets-broker token proves (`session_owners`), and a session acts for the person whose broker token proved it last.
+Dispatch records the person of each session a secrets-broker token proves (`session_owners`), and a session acts for the newest of them.
+A token of an earlier person, which lives on after the broker gave the session's name to another person, does not give the session back.
 A personal token that names a session acting for another person is `403 ACTOR_SESSION_MISMATCH`, which names neither the session nor its person and points at `GET /api/v1/whoami`.
 A session of the token's own person is taken from any machine, and so is a session no broker token proved.
 The events of a direct conversation carry its words, so the event log (`GET /api/v1/events/log`, `GET /api/v2/events`) and the events view of `GET /ws/live` follow the same rule for a credential that names a person and lacks the person scope: they leave out each event of a direct conversation with a session that acts for another person, with no refusal.
@@ -102,7 +104,9 @@ Approve-only tokens cannot mint or update personal tokens because that would put
 Keep the approve-only ask-kind check outside keyed replay, so a token cannot receive a stored answer to a non-approval ask or claim its key.
 
 Keep delegated request keys separate by subject session and acting session, so neither an ordinary token nor another delegated subject of the same owner can replay the recorded actor.
-Refuse a delegated comment on an issue or a document whose body names a session or role outside code, because Dispatch would deliver the comment to that party; the reply to the token's own delivery delivers to nobody that its body names.
+Refuse a delegated comment on an issue or a document whose authored prose names a session or role that would receive delivery.
+Links in quotes, code and footnote definitions remain citations.
+A reply to the token's own delivery sends to nobody named in its body.
 A delegated JSON write accepts only the members its operation permits.
 A delegated body that is not one JSON object, such as a list, a string or an object with more text after it, is refused with `400 INVALID_JSON` before that rule applies.
 `null` counts as an object with no members, so the operation refuses it for what it lacks.
