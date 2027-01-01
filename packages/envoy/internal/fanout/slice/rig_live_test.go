@@ -44,7 +44,7 @@ type rig struct {
 	conn             *nats.Conn
 	js               jetstream.JetStream
 	raw              nats.JetStreamContext
-	states           *state.State
+	states           *placeTimes
 	slice            int
 	logID, mailboxID string
 	stores           Stores
@@ -67,7 +67,7 @@ func newRig(t *testing.T) *rig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r.states = state.New(kv)
+	r.states = &placeTimes{State: state.New(kv), own: r.slice}
 	r.stores = Stores{Log: r.drawn(native.FanoutLossStoreLog, bus.Stream), Mailboxes: r.drawn(native.FanoutLossStoreMailboxes, native.MailboxStream)}
 	r.logID, r.mailboxID = r.stores.Log.ID(), r.stores.Mailboxes.ID()
 	r.reader(bus.Stream, topology.FanoutLogReaderName(r.slice))
@@ -131,6 +131,24 @@ func (r *rig) drawn(store, stream string) Store {
 		r.t.Fatalf("the loss value of the %s: %+v %v", store, answer, err)
 	}
 	return Store{Ancestry: look.Ancestry{Now: look.Identity{Stream: loss.StreamID, Loss: loss.Value}}, At: time.UnixMilli(int64(loss.At))}
+}
+
+// placeTimes gives the places of the other slices, which no test runs, as written just now, unless a test sets
+// when a slice's place was last written.
+type placeTimes struct {
+	*state.State
+	own int
+	set sync.Map
+}
+
+func (p *placeTimes) PlaceWritten(ctx context.Context, slice int) (time.Time, error) {
+	if at, ok := p.set.Load(slice); ok {
+		return at.(time.Time), nil
+	}
+	if slice != p.own {
+		return time.Now(), nil
+	}
+	return p.State.PlaceWritten(ctx, slice)
 }
 
 func (r *rig) look(stores Stores) Look {

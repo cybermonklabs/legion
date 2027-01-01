@@ -79,6 +79,10 @@ func (rig *liveRig) crossFirst(t testing.TB, asked, other, body string) {
 		if !strings.HasPrefix(target, asked) || !taken.CompareAndSwap(false, true) {
 			return false
 		}
+		if _, err := rig.conn.Request(target, req.Data, goesOnWithin); err != nil {
+			t.Error(err)
+			return true
+		}
 		reply, err := rig.conn.Request(other, []byte(body), goesOnWithin)
 		if err != nil {
 			t.Error(err)

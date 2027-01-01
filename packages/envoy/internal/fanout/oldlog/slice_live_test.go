@@ -84,6 +84,8 @@ func newWatchedRun(r *liveRig, n, marks int) *watchedRun {
 	return w
 }
 
+func (w *watchedRun) PlaceWritten(context.Context, int) (time.Time, error) { return time.Now(), nil }
+
 func (w *watchedRun) markStands(r *liveRig, session string, mark native.FanoutBehind) {
 	r.t.Helper()
 	w.start.Behind[session] = mark

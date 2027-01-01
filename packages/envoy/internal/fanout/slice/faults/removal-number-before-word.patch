@@ -4,7 +4,7 @@ diff --git a/packages/envoy/internal/fanout/slice/core.go b/packages/envoy/inter
 @@ -356,6 +356,9 @@
  			s.entry, s.judged = &list, false
  		}
- 		applyList(&s.row, c.accepted(list))
+ 		state.ApplyList(&s.row, c.accepted(list))
 +		if len(verdict.Copies) > 0 {
 +			s.row.RemovalSeq = m.Seq
 +		}

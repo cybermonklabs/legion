@@ -154,12 +154,12 @@ func TestATakeoverWaitsWhileTheStoresCannotBeTrusted(t *testing.T) {
 	}
 
 	wrong := right
-	wrong.LogAt++
+	wrong.LogAt += time.Millisecond.Nanoseconds()
 	rig.putPlace(wrong)
 	waiting = rig.taking("third")
 	rig.stoppedFor(native.FanoutStopSignNote)
 	note, revision, err := rig.states.ReadSign(rig.ctx, rig.slice)
-	if err != nil || note.Store != rig.logID || note.Seq != seq || note.StoredAt != wrong.LogAt {
+	if err != nil || note.Store != rig.logID || note.Seq != seq || note.StoredAt != millis(wrong.LogAt) {
 		t.Fatalf("a place whose message has another stored time left the note %+v (%v), want message %d of the log", note, err, seq)
 	}
 	rig.putPlace(right)
