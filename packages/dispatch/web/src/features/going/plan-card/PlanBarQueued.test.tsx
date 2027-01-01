@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, beforeEach, expect, jest, test } from "bun:test";
-import { act, screen } from "@testing-library/react";
+import { act, screen, within } from "@testing-library/react";
 
 import { realClock, tick } from "../../../__tests__/fake-clock";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
@@ -18,6 +18,7 @@ import {
 } from "./plan-bar-fixture";
 import { changePlan } from "./plan-fixture";
 import { resetKeptRun } from "./run-store";
+import { PLAN_READ_MS } from "./useRun";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -168,6 +169,32 @@ test("Esc in the empty box stops the run, sends nothing, and puts the waiting wo
     expect(started(bar)).toHaveLength(1);
     expect(bubble()).toBeNull();
     expect(box().value).toBe("and DEMO-16 too");
+  } finally {
+    bar.restore();
+  }
+});
+
+test("New while words wait sends nothing, and the waiting words wait in order in the old conversation's box", async () => {
+  const bar = openBar();
+  try {
+    await startRun(bar);
+    await sendWords(bar, "and DEMO-16 too");
+    await sendWords(bar, "and DEMO-17");
+    await typeWords(bar, "and DEMO-18");
+    expect(bubble()?.textContent).toContain("and DEMO-16 too\nand DEMO-17");
+    await bar.user.click(screen.getByRole("button", { name: "New conversation" }));
+    await flush();
+    bar.runs.set("run-1", { ...runOf(bar, "run-1"), reply: "Ana owns DEMO-15.", state: "done" });
+    await tick(PLAN_READ_MS * 3, 100);
+    expect(started(bar)).toHaveLength(1);
+    await bar.user.click(
+      within(screen.getByTestId("kept-run")).getByRole("button", { name: "Open" })
+    );
+    await flush();
+    await tick(PLAN_READ_MS * 3, 100);
+    expect(box().value).toBe("and DEMO-16 too\nand DEMO-17\nand DEMO-18");
+    expect(bubble()).toBeNull();
+    expect(started(bar)).toHaveLength(1);
   } finally {
     bar.restore();
   }

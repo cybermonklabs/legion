@@ -7,6 +7,7 @@ import { userPreferenceStorageKey } from "../../shell/userPreference";
 import {
   ASKER,
   answered,
+  box,
   flush,
   give,
   openShell,
@@ -225,6 +226,34 @@ test("Keep at the side while a correction waits for its plan's stop brings the c
     expect(panelBox().value).toBe("set it to P2 instead");
   } finally {
     stopping.resolve();
+    shell.restore();
+  }
+});
+
+test("Keep at the side while words wait brings them in order to the panel's box and sends nothing", async () => {
+  const shell = openShell();
+  try {
+    await startInTheBar(shell, "set DEMO-15 to P1");
+    for (const words of ["and DEMO-16 too", "and DEMO-17"]) {
+      await shell.user.click(box());
+      await shell.user.paste(words);
+      await shell.user.keyboard("{Enter}");
+      await flush();
+    }
+    expect(startsSent(shell)).toHaveLength(1);
+    expect(document.querySelector("[data-queued-words]")?.textContent).toContain(
+      "and DEMO-16 too\nand DEMO-17"
+    );
+    await shell.user.click(screen.getByRole("button", { name: "Keep at the side" }));
+    await flush();
+    expect(bar()).toBeNull();
+    expect(panelBox().value).toBe("and DEMO-16 too\nand DEMO-17");
+    shell.runs.set("run-1", { ...runOf(shell, "run-1"), reply: "Done.", state: "done" });
+    await give(shell, "run-1", "end", { offers: [], state: "done" });
+    await tick(2000, 100);
+    expect(startsSent(shell)).toHaveLength(1);
+    expect(panelBox().value).toBe("and DEMO-16 too\nand DEMO-17");
+  } finally {
     shell.restore();
   }
 });
