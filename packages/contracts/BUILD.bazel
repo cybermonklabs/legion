@@ -757,10 +757,7 @@ exports_files(
     [
         "fixtures/base-dispatch-frame-schema.json.txt",
     ],
-    visibility = [
-        "//packages/envoy/internal/contracts:__pkg__",
-        "//packages/envoy/internal/dispatch/releaseonepin:__pkg__",
-    ],
+    visibility = ["//packages/envoy/internal/contracts:__pkg__"],
 )
 
 # keep
@@ -772,7 +769,7 @@ filegroup(
     ),
     visibility = [
         "//packages/daemon/internal/answerloop:__pkg__",
-        "//packages/envoy/cmd/dispatch:__pkg__",
+        "//packages/envoy/internal/dispatch/api/tests/delivery:__pkg__",
     ],
 )
 

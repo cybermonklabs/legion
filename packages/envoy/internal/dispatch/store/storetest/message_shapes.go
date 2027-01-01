@@ -93,19 +93,6 @@ func SeedMessageShapes(t testing.TB, database *store.Store, on MessageShapesOn) 
 	return w.shapes
 }
 
-// SeedUnrequestedMessageShapes writes the shapes of SeedMessageShapes that no request to the base
-// makes, for a test that has a running base make the others. Each route of the base refuses a target
-// that names no session or role (ShapeUnaddressed). The others are written by the base's own passes:
-// the block index (ShapeCitedBlock), the question map (ShapeQuestionAnswer), the queues' owed marks
-// (ShapeOwedMark), an Ask Rewrite's run (ShapeAskRewriteQuestion), the outbox (ShapeKeptExpiry,
-// ShapeRoleUndeliveredNote) and a going run (ShapeGoingPost).
-func SeedUnrequestedMessageShapes(t testing.TB, database *store.Store, on MessageShapesOn) MessageShapes {
-	t.Helper()
-	w := newShapeWriter(t, database, on)
-	w.unrequestedShapes()
-	return w.shapes
-}
-
 func newShapeWriter(t testing.TB, database *store.Store, on MessageShapesOn) *shapeWriter {
 	t.Helper()
 	w := &shapeWriter{t: t, ctx: context.Background(), database: database, on: on, shapes: MessageShapes{}}

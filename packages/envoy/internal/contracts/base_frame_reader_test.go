@@ -1,4 +1,4 @@
-package releaseonepin
+package contracts_test
 
 import (
 	"bytes"
@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"slices"
 	"strconv"
+	"testing"
 )
 
 type jsonShape struct {
@@ -26,24 +27,23 @@ type jsonShape struct {
 	exclusiveMinimum *float64
 }
 
-var dispatchShapes = mustDispatchShapes(dispatchFrameSchemaJSON)
-
-func mustDispatchShapes(text string) map[string]*jsonShape {
+func baseDispatchShapes(t *testing.T, schema []byte) map[string]*jsonShape {
+	t.Helper()
 	var document struct {
 		Defs map[string]json.RawMessage `json:"$defs"`
 	}
-	if err := json.Unmarshal([]byte(text), &document); err != nil {
-		panic(fmt.Sprintf("contracts: the Dispatch frame schema does not read: %v", err))
+	if err := json.Unmarshal(schema, &document); err != nil {
+		t.Fatalf("the frozen base schema does not read: %v", err)
 	}
 	shapes := map[string]*jsonShape{}
 	for _, name := range []string{"event", "messageDelivery", "commentDelivery", "messagePayload", "commentPayload"} {
 		raw, ok := document.Defs[name]
 		if !ok {
-			panic("contracts: the Dispatch frame schema has no $defs." + name)
+			t.Fatalf("the frozen base schema has no $defs.%s", name)
 		}
 		shape, err := readShape(raw)
 		if err != nil {
-			panic(fmt.Sprintf("contracts: the Dispatch frame schema's %s: %v", name, err))
+			t.Fatalf("the frozen base schema's %s: %v", name, err)
 		}
 		shapes[name] = shape
 	}
@@ -218,7 +218,7 @@ func jsonEqual(value, allowed any) bool {
 	return false
 }
 
-func DispatchPayloadIsEvent(payload []byte) bool {
+func baseDispatchPayloadIsEvent(shapes map[string]*jsonShape, payload []byte) bool {
 	decoder := json.NewDecoder(bytes.NewReader(payload))
 	decoder.UseNumber()
 	var value any
@@ -230,19 +230,19 @@ func DispatchPayloadIsEvent(payload []byte) bool {
 		return false
 	}
 	if _, targeted := frame["delivery"]; !targeted {
-		return dispatchShapes["event"].holds(value)
+		return shapes["event"].holds(value)
 	}
 	event, eventIsObject := frame["event"].(map[string]any)
-	if !eventIsObject || !dispatchShapes["event"].holds(event) {
+	if !eventIsObject || !shapes["event"].holds(event) {
 		return false
 	}
-	comment := dispatchShapes["commentDelivery"].holds(frame["delivery"])
-	message := !comment && dispatchShapes["messageDelivery"].holds(frame["delivery"])
+	comment := shapes["commentDelivery"].holds(frame["delivery"])
+	message := !comment && shapes["messageDelivery"].holds(frame["delivery"])
 	switch event["type"] {
 	case "message.created":
-		return message && dispatchShapes["messagePayload"].holds(event["payload"])
+		return message && shapes["messagePayload"].holds(event["payload"])
 	case "comment.created":
-		return comment && dispatchShapes["commentPayload"].holds(event["payload"])
+		return comment && shapes["commentPayload"].holds(event["payload"])
 	}
 	return false
 }
