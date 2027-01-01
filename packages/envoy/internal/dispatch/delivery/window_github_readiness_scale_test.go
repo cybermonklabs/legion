@@ -709,7 +709,7 @@ func TestTheFirstReadinessReadLeavesAnUnansweredPullRequestsOlderObservationUnre
 	keptFields := func() []string {
 		t.Helper()
 		var kept []string
-		if err := r.pool.QueryRow(ctx, `select coalesce(array_agg(k order by k), '{}') from pull_request_window_facts f
+		if err := r.pool.QueryRow(ctx, `select coalesce(array_agg(k order by k collate "C"), '{}') from pull_request_window_facts f
 			cross join lateral jsonb_object_keys(f.github_readiness) k
 			where f.repo = 'acme/widgets' and f.number = 7 and k = any($1::text[])`, olderFields).Scan(&kept); err != nil {
 			t.Fatal(err)
