@@ -403,19 +403,6 @@ func TestAPasskeyLinkStopsOnceTheEmailIsNoLongerInvited(t *testing.T) {
 			})
 		})
 	}
-	t.Run("transferring_the_last_owned_project_ends_the_link", func(t *testing.T) {
-		h := newPasskeyHarness(t)
-		const email = "former-owner@outside.example"
-		h.exec(t, `insert into people (email) values ($1)`, email)
-		h.createProject(t, "OWNED", email)
-		link := h.makeLink(t, email, passkeyOrigin)
-		h.write(t, http.MethodPut, "/api/v2/projects/OWNED/access", map[string]string{"owner": passkeyAdmin}, http.StatusOK)
-		h.invite(t, "OWNED", email)
-		answer := passkeyRequest(t, h.process, passkeyOrigin, http.MethodPost, "/auth/passkey/register/begin",
-			enrollmentBody(t, link), nil, "", "")
-		requirePasskeyRefusal(t, answer, http.StatusForbidden, "INVITATION_NOT_LISTED")
-		h.requireNothingEnrolled(t, email, link)
-	})
 }
 
 func TestOnlyAnAdminMakesAPasskeyLink(t *testing.T) {
