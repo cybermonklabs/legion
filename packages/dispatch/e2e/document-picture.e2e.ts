@@ -39,9 +39,13 @@ function capturing(source: string): { code: string; rewritten: number } {
   return { code, rewritten };
 }
 
-for (const count of [5000, 10000, 20000]) {
+for (const { count, rate } of [
+  { count: 5000, rate: 4 },
+  { count: 10000, rate: 4 },
+  { count: 20000, rate: 2 },
+]) {
   // SLOW(>=2s): a long document is pasted, stored and opened again.
-  test(`measures how long a page takes to open ${count} pasted paragraphs`, async ({ browser }) => {
+  test(`measures how long a page takes to open ${count} pasted paragraphs, ${rate} times slower`, async ({ browser }) => {
     test.setTimeout(860_000);
     await createProject({ key: "CORE", name: "Core" });
     const issue = await createIssue({ project: "CORE", spec: "First.\n", title: "Long" });
@@ -81,6 +85,7 @@ for (const count of [5000, 10000, 20000]) {
         .toBe(true);
       await alice.close();
       const reader = await bob.newPage();
+      await (await bob.newCDPSession(reader)).send("Emulation.setCPUThrottlingRate", { rate });
       began = Date.now();
       await reader.goto(`/issues/${issue.key}/spec`);
       const whole = await expect(documentEditor(reader))
@@ -107,6 +112,6 @@ for (const count of [5000, 10000, 20000]) {
     } finally {
       await bob.close();
     }
-    throw new Error(`PAGELOAD ${count}: ${told.join("; ")}`);
+    throw new Error(`PAGELOAD ${count} at 1/${rate}: ${told.join("; ")}`);
   });
 }
