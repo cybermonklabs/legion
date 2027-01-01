@@ -571,6 +571,7 @@ func cloneActor(src *model.Actor) *model.Actor {
 		viewer := *src.Viewer
 		viewer.Sees = slices.Clone(src.Viewer.Sees)
 		viewer.Lists = slices.Clone(src.Viewer.Lists)
+		viewer.Issued = slices.Clone(src.Viewer.Issued)
 		buf.actor.Viewer = &viewer
 	}
 	return &buf.actor
