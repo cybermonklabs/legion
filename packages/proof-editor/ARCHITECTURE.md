@@ -56,7 +56,7 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark; 
   It omits what the host draws: the default colours and font (the host gives `--bg-color`, `--text-color`, `--font-family` and the colours of code and quotes), the sizes of `h1` to `h3`, the size of code in a line, the colour of links, and the looks of inserted, deleted and replaced words (`span[data-proof="suggestion"]`, `.mark-replace-insert`) and of the words a comment is being written on (`.mark-compose-anchor`).
   It holds the rules of `h1` to `h3`, equal without their sizes, as one, sizes the code in a block, writes the line that opens a diagram's source in ordinary letters, and draws no line over that source.
   It keeps the fork's text of 16 px on a line of 1.6 with bold headings: a document's text is content, and content keeps its sizes when the controls around it move to the scale.
-  It also keeps the indent of a list (`1.5em`), since the numbers in it grow with the text, and the full round of the selection bar, since the theme has no variable for it.
+  It also keeps the indent of a list (`1.5em`), since the numbers in it grow with the text.
   In a slot (`.not-prose`), where the host draws parts of its own in smaller text, it keeps the fork's space under paragraphs, lists, their items, headings and code blocks, its space around a rule and its size of code, all measured from that text; the head and the foot of a decision's card are slots too, but there Dispatch's `styles.css` takes the editor's rules back.
 
 - In a text that takes keys, Tab is typing: it moves a list item (`src/list-tab.ts`) or goes from cell to cell, and where it can do neither the editor keeps it and a line names the way out (`src/tab-stays.ts`), because the next keys would act on the host's page.
@@ -81,6 +81,12 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark; 
 
 - `src/dispatch-action-bar.ts`'s `runAction` writes each mark with `createRecordMark` and takes a refused one off with `removeRecordMark`, both from `src/record-mark-retype.ts`, since upstream's `deleteMark` does not see a comment with an empty body.
   `src/dispatch-marks.ts`'s `markText`, which `createAskMark` calls too, puts one mark on every range in one transaction, since the server reads a mark from the first update that holds it.
+
+- `src/dispatch-action-bar.ts` imports `createFrameRead` from legion's own `./frame-read` and schedules one position read in the next animation frame instead of reading coordinates inside each `update`.
+  The read takes the current view and range, skips a hidden or destroyed bar or an invalid range, and reuses no coordinates from earlier frames.
+  For a touch selection it leaves the bar where the host's rules dock it at the foot of the screen, gives its height to those rules in `--dispatch-action-bar-height`, lifts it clear of a flag strip when the bar offers Quote reply, and brings a bar whose top those rules put above the screen down to 12 px from the screen's top; the touch bar's settle timer schedules the read when it shows the bar, and a mouse selection removes that height.
+  `hideBar` and `destroy` cancel a pending read; the scroll and resize handlers schedule one.
+  `src/tests/dispatch-action-bar-position.test.ts` holds and runs the frame callbacks to check coalescing, the current view and range, fresh coordinates, cancellation, invalid ranges, and a touch bar's height and its place when the host's rules put its top above the screen, for which its element double answers the box a case gives it (`rect`) and keeps the custom properties it is given.
 
 ## Decisions
 
