@@ -43,13 +43,13 @@ func TestAnAnchorAfterTheSpellingFillStaysOnItsText(t *testing.T) {
 		requireCanonicalAnchorSpelling(t, rig, "after the fill", "asks", ask.ID)
 
 		rig.Edit(t, "delete the resolved ask's block", map[string]any{"op": "delete", "block": held})
-		rig.RequireAsk(t, "after the resolved ask's block was deleted", ask.ID, apitest.Placement{Quote: "beta"})
+		rig.RequireAsk(t, "after the resolved ask's block was deleted", ask.ID, apitest.Placement{Quote: "beta", Orphaned: true})
 		rig.RequireCleared(t, "after the resolved ask's block was deleted", "asks", ask.ID, held)
 
 		rig.Edit(t, "write a callout under the deleted block's id",
 			map[string]any{"op": "insert", "markdown": apitest.CalloutHolding(held, "beta"), "after": "end"})
 		rig.RequireAsk(t, "after a callout was written under the resolved ask's block id", ask.ID,
-			apitest.Placement{Quote: "beta"})
+			apitest.Placement{Quote: "beta", Orphaned: true})
 	})
 }
 

@@ -257,7 +257,7 @@ func (s *Service) SeedStoredVersionForTest(ctx context.Context, artifactID, mark
 	if err != nil {
 		return model.Version{}, err
 	}
-	version, err := queueVersionInsert(ctx, tx, artifactID, markdown, []model.Actor{}, false, nil, nil, RenderStamp{}, schemaVersion, runs)
+	version, err := queueVersionInsert(ctx, tx, artifactID, markdown, []model.Actor{}, false, nil, nil, RenderStamp{}, schemaVersion, runs, nil)
 	if err != nil {
 		return model.Version{}, err
 	}

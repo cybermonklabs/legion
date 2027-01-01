@@ -160,3 +160,5 @@
 20270101050007_drop_comments_grammar_triggers.up.sql
 20270101050008_drop_messages_grammar_triggers.up.sql
 20270101050009_drop_asks_grammar_triggers.up.sql
+20270101114856_check_ins.up.sql
+20270101125500_insert_pass.up.sql
