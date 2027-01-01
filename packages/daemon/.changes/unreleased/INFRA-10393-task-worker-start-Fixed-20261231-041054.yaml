@@ -1,6 +1,6 @@
 kind: Fixed
 body: |-
-  A task worker that holds an operator's, the workflow's or a start row's task starts its process again once when it is retired for prompt failures or when its process dies. So does a task worker whose task is already reported when a start row asks for it, such as a production check's look.
+  A task worker that holds an operator's, the workflow's or a start row's task starts its process again once when it is retired for prompt failures or when its process dies. So does a task worker whose task is already reported when a start row asks for it, such as a wake for a message to its role.
   Before, these workers stayed queued with their task, and no process started. The task roster starts a worker that holds a task of its own only for a role that an agent program runs, so the worker's supervisor now starts it after a death, as after a prompt retirement. Only one start is made when both try. A task worker that holds its task launch's delivery, or no task, is still left to the task roster when its process dies.
 time: 2026-12-31T04:10:54Z
 custom:

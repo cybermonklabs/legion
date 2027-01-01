@@ -36,7 +36,7 @@ func TestATaskStartStandsOnlyForADownClaimThatHoldsItsOwnTaskOrNone(t *testing.T
 		{name: "a queued claim with no process and no task", claim: queued(nil), want: true},
 		{name: "a queued claim whose process ended, holding its own task", claim: queued(func(c *Claim) {
 			endedProcess(c)
-			c.Pending = &Delivery{ID: "outbox:9", Task: "the look's task"}
+			c.Pending = &Delivery{ID: "outbox:9", Task: "the wake's task"}
 		}), want: true},
 		{name: "a failed claim (State)", claim: queued(func(c *Claim) { c.State = StateFailed })},
 		{name: "an exhausted claim, whose budget ran out (State)", claim: queued(func(c *Claim) { c.State = StateExhausted })},

@@ -127,7 +127,7 @@ func (a *taskStartAsks) take(issue string) []claim.Token {
 // answerTaskStarts tells the machine of each claim whose ask the pass took whether the pass asked that machine to
 // start the claim's task process (noteTaskProcessStart): the answer is what the pass did for the claim, not what its
 // slots say. The machine makes a start the pass did not (supervise.Machine.AnswerTaskStart), such as the start of a
-// reported worker a start row asks to run a production check's look. A machine that still owes the start after its
+// reported worker that a start row wakes for a message to its role. A machine that still owes the start after its
 // answer (a start the pass asked for that has not launched yet, or a launch that failed with no retry of its own)
 // keeps asking, and the pass keeps its ask for the next pass over the issue. A done issue's pass launches no slot but
 // its retro's, and a stopped, parked or unadmitted issue's none (taskgraph.Decide); a pass over an issue of another

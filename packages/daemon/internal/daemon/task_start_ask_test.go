@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -304,7 +305,7 @@ func loggedErrors(log string) []string {
 }
 
 // A native task worker whose attempt's report Dispatch holds, and whose idle process the daemon ended, starts exactly
-// once when a start row asks it to run a production check's look (INFRA-10393). The outbox runs that row as it runs
+// once when a start row wakes it for a message to its role (INFRA-10393). The outbox runs that row as it runs
 // any start of a queued claim with a session (outbox.go: StartedBy, the retry with the row, then the row's task).
 // No slot of the roster serves the worker once its attempt is reported, so the roster pass its machine asks for
 // starts nothing, and the machine must start it. The control is the same worker with no start row: it stays down.
@@ -314,7 +315,7 @@ func TestAReportedTaskWorkerStartsOnceForAStartRow(t *testing.T) {
 		name string
 		row  int64
 	}{
-		{name: "a production check look's start row", row: 9100},
+		{name: "a role message wake's start row", row: 9100},
 		{name: "control: no start row, so the ended worker stays down"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -342,7 +343,7 @@ func TestAReportedTaskWorkerStartsOnceForAStartRow(t *testing.T) {
 				}
 				return
 			}
-			task := runCheckLookStartRow(t, rig, tc.row)
+			task := runWakeStartRow(t, rig, tc.row)
 			ran := asks.answer(rig, "after the start row")
 			c := rig.claim()
 			t.Logf("after the start row: %d asks of the roster, %d passes; starts %d -> %d; claim %s generation %d, process %+v (ended %+v), pending %+v",
@@ -351,24 +352,24 @@ func TestAReportedTaskWorkerStartsOnceForAStartRow(t *testing.T) {
 				t.Fatalf("after start row %d the tester made %d process starts (its machine asked the roster %d times, %d roster passes ran); "+
 					"want exactly one: a reported task worker's start row started no process\n%s", tc.row, rig.starts()-before, asks.count()-asked, ran, asks.log())
 			}
-			// Duplicates: the started tester boots and is sent the look's task, and a later roster pass starts nothing more.
+			// Duplicates: the started tester boots and is sent the wake's task, and a later roster pass starts nothing more.
 			rig.boot()
 			sentPrompt(t, rig, task.ID, 1)
-			rig.rosterPass("a roster pass after the started tester was sent the look's task")
-			asks.answer(rig, "after the started tester was sent the look's task")
+			rig.rosterPass("a roster pass after the started tester was sent the wake's task")
+			asks.answer(rig, "after the started tester was sent the wake's task")
 			if starts := rig.starts(); starts != before+1 {
-				t.Fatalf("after the started tester was sent the look's task, %d processes in all started since the start row; want exactly one\n%s",
+				t.Fatalf("after the started tester was sent the wake's task, %d processes in all started since the start row; want exactly one\n%s",
 					starts-before, asks.log())
 			}
 		})
 	}
 }
 
-// runCheckLookStartRow runs the start row of a production check's look for the tester, as the outbox runs a start row
+// runWakeStartRow runs the start row that wakes the tester for a message to its role, as the outbox runs a start row
 // for a queued claim with a session: StartedBy, the retry with the row, then the row's task.
-func runCheckLookStartRow(t *testing.T, rig *readyWorkerRig, row int64) supervise.RequestDeliver {
+func runWakeStartRow(t *testing.T, rig *readyWorkerRig, row int64) supervise.RequestDeliver {
 	t.Helper()
-	task := checkLookTask(rig, row)
+	task := wakeTask(rig, row)
 	if err := rig.machine.StartedBy(context.Background(), row, &task); err != nil {
 		t.Fatalf("record start row %d: %v", row, err)
 	}
@@ -376,17 +377,18 @@ func runCheckLookStartRow(t *testing.T, rig *readyWorkerRig, row int64) supervis
 	return task
 }
 
-// checkLookTask is the task of the start row of a production check's look for the tester.
-func checkLookTask(rig *readyWorkerRig, row int64) supervise.RequestDeliver {
-	return supervise.RequestDeliver{Claim: rig.token, Task: "Production check of LEGION-208. Look 2.", ID: fmt.Sprintf("%s%d", outboxDeliveryPrefix, row),
-		Row: row, CheckLook: supervise.CheckLook{Look: 2, OpenedAt: time.Now().UTC().Truncate(time.Microsecond)}}
+// wakeTask is the task of the start row that wakes the tester for a message to its role (pods.WakeRoleMessage), as
+// the outbox gives it: the row's task, with the wake as its reason. A production check's look, which these tests once
+// used, no longer acts (record.LookHolds), so its start row starts nothing; a wake still does.
+func wakeTask(rig *readyWorkerRig, row int64) supervise.RequestDeliver {
+	return supervise.RequestDeliver{Claim: rig.token, Task: "A message to the tester of LEGION-208 waits. Read it and answer it.",
+		ID: fmt.Sprintf("%s%d", outboxDeliveryPrefix, row), Row: row, Reason: wakeReason(pods.WakeRoleMessage, "")}
 }
 
 // A reported native task worker whose launches failed until its claim ended, and which holds no task, starts
-// exactly once when a start row asks it to run a production check's look (INFRA-10393). Its claim ends exhausted when
-// its launch failures ran out, and failed when a launch was refused without a charge (a system prompt too large,
-// say). The outbox runs that row for either claim as a retry with the row and one attempt left of each budget the
-// end spent, then gives it the row's task (outbox.go). The retry clears the claim's end, and the start it asks of the
+// exactly once when a start row wakes it for a message to its role (INFRA-10393). Its claim ends exhausted when its
+// launch failures ran out, and failed when a launch was refused without a charge (a system prompt too large, say).
+// The outbox runs that row for either claim as a retry with the row, then gives it the row's task (outbox.go). The retry clears the claim's end, and the start it asks of the
 // roster must then start the worker: no slot of the roster serves a reported worker, so its machine starts it. The
 // control is the exhausted worker with no start row: it stays exhausted, and nothing starts it.
 func TestAFailedReportedTaskWorkerStartsOnceForAStartRow(t *testing.T) {
@@ -396,8 +398,8 @@ func TestAFailedReportedTaskWorkerStartsOnceForAStartRow(t *testing.T) {
 		state supervise.ClaimState
 		row   int64
 	}{
-		{name: "an exhausted tester: a production check look's start row", state: supervise.StateExhausted, row: 9300},
-		{name: "a failed tester: a production check look's start row", state: supervise.StateFailed, row: 9300},
+		{name: "an exhausted tester: a role message wake's start row", state: supervise.StateExhausted, row: 9300},
+		{name: "a failed tester: a role message wake's start row", state: supervise.StateFailed, row: 9300},
 		{name: "control: no start row, so the exhausted tester stays down", state: supervise.StateExhausted},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -423,41 +425,42 @@ func TestAFailedReportedTaskWorkerStartsOnceForAStartRow(t *testing.T) {
 				}
 				return
 			}
-			task, delivered := runFailedCheckLookStartRow(t, rig, tc.row)
+			task, delivered := runFailedWakeStartRow(t, rig, tc.row)
 			ran := asks.answer(rig, "after the start row")
 			c := rig.claim()
 			t.Logf("after the start row: %d asks of the roster, %d passes; starts %d -> %d; claim %s generation %d, budgets %+v, process %+v, pending %+v; the task's delivery: %v",
 				asks.count()-asked, ran, before, rig.starts(), c.State, c.Generation, c.Budgets, c.Locator, c.Pending, delivered)
 			if rig.starts() != before+1 || delivered != nil {
 				t.Fatalf("after start row %d the %s tester made %d process starts (its machine asked the roster %d times, %d roster passes ran) "+
-					"and is %s, and the delivery of the look's task returned %v; want exactly one start and the task delivered: "+
+					"and is %s, and the delivery of the wake's task returned %v; want exactly one start and the task delivered: "+
 					"an ended reported task worker's start row started no process\n%s",
 					tc.row, tc.state, rig.starts()-before, asks.count()-asked, ran, c.State, delivered, asks.log())
 			}
-			// Duplicates: the started tester boots and is sent the look's task, and a later roster pass starts nothing more.
+			// Duplicates: the started tester boots and is sent the wake's task, and a later roster pass starts nothing more.
 			rig.boot()
 			sentPrompt(t, rig, task.ID, 1)
-			rig.rosterPass("a roster pass after the started tester was sent the look's task")
-			asks.answer(rig, "after the started tester was sent the look's task")
+			rig.rosterPass("a roster pass after the started tester was sent the wake's task")
+			asks.answer(rig, "after the started tester was sent the wake's task")
 			if starts := rig.starts(); starts != before+1 {
-				t.Fatalf("after the started tester was sent the look's task, %d processes in all started since the start row; want exactly one\n%s",
+				t.Fatalf("after the started tester was sent the wake's task, %d processes in all started since the start row; want exactly one\n%s",
 					starts-before, asks.log())
 			}
 		})
 	}
 }
 
-// runFailedCheckLookStartRow runs the start row of a production check's look for the ended tester, as the outbox runs
-// a start row for a failed or exhausted claim: StartedBy, the retry with the row and one attempt left of each budget
-// the end spent, then the row's task. It returns the task and the error of its delivery, which an ended claim refuses.
-func runFailedCheckLookStartRow(t *testing.T, rig *readyWorkerRig, row int64) (supervise.RequestDeliver, error) {
+// runFailedWakeStartRow runs the start row that wakes the ended tester for a message to its role, as the outbox runs a
+// start row for a failed or exhausted claim: StartedBy, the retry with the row (with all its budgets, since only a
+// production check's look kept one attempt left), then the row's task. It returns the task and the error of its
+// delivery, which an ended claim refuses.
+func runFailedWakeStartRow(t *testing.T, rig *readyWorkerRig, row int64) (supervise.RequestDeliver, error) {
 	t.Helper()
 	ctx := context.Background()
-	task := checkLookTask(rig, row)
+	task := wakeTask(rig, row)
 	if err := rig.machine.StartedBy(ctx, row, &task); err != nil {
 		t.Fatalf("record start row %d: %v", row, err)
 	}
-	rig.handle(supervise.RequestRetry{Claim: rig.token, Row: row, OneAttemptLeft: true})
+	rig.handle(supervise.RequestRetry{Claim: rig.token, Row: row})
 	err := rig.machine.Handle(ctx, task)
 	testwait.Returns(t, "the tester's machine's decisions in flight to end", rig.machine.Wait)
 	return task, err
@@ -563,7 +566,7 @@ func TestAReportedTaskWorkerStartsOnceAfterItsLaunchCheckFails(t *testing.T) {
 			before, asked := rig.starts(), asks.count()
 			checks.unanswered.Store(tc.refused)
 			const row = 9400
-			task := runCheckLookStartRow(t, rig, row)
+			task := runWakeStartRow(t, rig, row)
 			ran, errs := asks.answerFailing(rig, "after the start row")
 			first := rig.starts()
 			t.Logf("after the start row: %d asks of the roster, %d passes with errors %v; starts %d -> %d", asks.count()-asked, ran, errs, before, first)
@@ -583,13 +586,13 @@ func TestAReportedTaskWorkerStartsOnceAfterItsLaunchCheckFails(t *testing.T) {
 				t.Fatalf("after start row %d and two roster passes the tester made %d process starts and is %s holding %+v; want exactly one: "+
 					"the launch check that failed lost the start the row asked for\n%s", row, rig.starts()-before, c.State, c.Pending, asks.log())
 			}
-			// Duplicates: the started tester boots and is sent the look's task, and a later roster pass starts nothing more.
+			// Duplicates: the started tester boots and is sent the wake's task, and a later roster pass starts nothing more.
 			rig.boot()
 			sentPrompt(t, rig, task.ID, 1)
-			rig.rosterPass("a roster pass after the started tester was sent the look's task")
-			asks.answer(rig, "after the started tester was sent the look's task")
+			rig.rosterPass("a roster pass after the started tester was sent the wake's task")
+			asks.answer(rig, "after the started tester was sent the wake's task")
 			if starts := rig.starts(); starts != before+1 {
-				t.Fatalf("after the started tester was sent the look's task, %d processes in all started since the start row; want exactly one\n%s",
+				t.Fatalf("after the started tester was sent the wake's task, %d processes in all started since the start row; want exactly one\n%s",
 					starts-before, asks.log())
 			}
 		})
@@ -613,7 +616,7 @@ func (s *unansweredLaunchCheck) CheckLaunch(ctx context.Context, c supervise.Cla
 }
 
 // A reported native task worker whose issue's plan holds a ready slot of its role, with no attempt yet, starts exactly
-// once when a start row asks it to run a production check's look (INFRA-10393). The roster's pass that answers the
+// once when a start row wakes it for a message to its role (INFRA-10393). The roster's pass that answers the
 // row's ask starts no process for the worker: a done issue's pass launches no slot of it but its retro's
 // (taskgraph.Decide), and an open issue's pass takes the ready slot in Dispatch, which starts no process. So the
 // worker's machine must start it, whether the pass answers before or after the outbox gives the worker the row's
@@ -684,12 +687,12 @@ func TestAReportedTaskWorkerWithAReadySlotOfItsRoleStartsOnce(t *testing.T) {
 			ran := 0
 			switch tc.order {
 			case taskBeforeAnswer:
-				delivered := runCheckLookStartRow(t, rig, row)
+				delivered := runWakeStartRow(t, rig, row)
 				task = &delivered
 				ran = asks.answer(rig, "after the row's task")
 				startedAtTheAnswer("after the row's task", ran)
 			case answerBeforeTask:
-				delivered := checkLookTask(rig, row)
+				delivered := wakeTask(rig, row)
 				task = &delivered
 				if err := rig.machine.StartedBy(ctx, row, task); err != nil {
 					t.Fatalf("record start row %d: %v", row, err)
@@ -723,7 +726,7 @@ func TestAReportedTaskWorkerWithAReadySlotOfItsRoleStartsOnce(t *testing.T) {
 					"%d times) and is %s holding %+v; want exactly one: a pass that started no process for the tester was taken to serve the start\n%s",
 					rig.snapshot.Status, tc.role, tc.name, rig.starts()-before, asks.count()-asked, c.State, c.Pending, asks.log())
 			}
-			// Duplicates: the started tester boots and is sent the look's task, and a later roster pass starts nothing more.
+			// Duplicates: the started tester boots and is sent the wake's task, and a later roster pass starts nothing more.
 			rig.boot()
 			if task != nil {
 				sentPrompt(t, rig, task.ID, 1)
