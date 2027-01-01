@@ -155,7 +155,7 @@ func (o *turnOrder) stopsAt(t *turn, lock turnLock) bool {
 func (t *turn) isKeptFor(repeat *turn) bool { return t.kept && t.number == repeat.number }
 
 func (t *turn) goesBefore(other *turn) bool {
-	return cmp.Or(cmp.Compare(t.gaveBack, other.gaveBack), cmp.Compare(t.number, other.number)) < 0
+	return !t.kept && cmp.Or(cmp.Compare(t.gaveBack, other.gaveBack), cmp.Compare(t.number, other.number)) < 0
 }
 
 func (o *turnOrder) mayGo(t *turn) bool {
