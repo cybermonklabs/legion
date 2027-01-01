@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/rolestart"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
@@ -56,7 +57,9 @@ func keptVolume(kind podKind, microVM *MicroVM, virtual bool) bool {
 	return issue && microVM != nil && microVM.KeepVolume && !virtual
 }
 
-func (l launch) keepsVolume() bool { return keptVolume(l.kind, l.microVM, l.virtual != nil) }
+func (l launch) keepsVolume() bool {
+	return keptVolume(l.kind, l.microVM, l.virtual != nil) && !l.keptLimited
+}
 
 const labelScopedVolume = "legion.dev/scoped-issue-volume"
 
@@ -237,14 +240,6 @@ func (issuePod) prepare(l *launch) error {
 	return nil
 }
 
-func WorkspaceDir(repository ghrepo.Repository, issue string) (string, error) {
-	working, err := workspace.Location(TreeRoot, repository, issue)
-	if err != nil {
-		return "", err
-	}
-	return working.Dir, nil
-}
-
 func VirtualWorkspaceDir(repository ghrepo.Repository, issue string) (string, error) {
 	working, err := workspace.Location(VWSRoot, repository, issue)
 	if err != nil {
@@ -257,7 +252,7 @@ func issueWorkspaceDir(repository ghrepo.Repository, issue string, virtual bool)
 	if virtual {
 		return VirtualWorkspaceDir(repository, issue)
 	}
-	return WorkspaceDir(repository, issue)
+	return rolestart.WorkspaceDir(repository, issue)
 }
 
 func (issuePod) labels(project string, l launch) map[string]string {
@@ -362,13 +357,13 @@ func (r *Runtime) vwsSidecar(l launch) corev1.Container {
 		Name:  vwsContainer,
 		Image: r.image,
 		Command: []string{
-			vwsdBinary, "pod", "--device", vwsDiskDevice, "--run", vwsRunDir, "--owner", owner,
+			VWSDBinary, "pod", "--device", vwsDiskDevice, "--run", vwsRunDir, "--owner", owner,
 			"--git-cache", l.virtual.GitCache, "--git-cache-ca-file", vwsGitCacheCAFile,
 			"--git-token-file", ProvisionDir + "/" + provisionTokenKey, "--repo", l.spec.Repository.String(),
 		},
 		RestartPolicy: new(corev1.ContainerRestartPolicyAlways),
 		StartupProbe: &corev1.Probe{
-			ProbeHandler:     corev1.ProbeHandler{Exec: &corev1.ExecAction{Command: []string{vwsdBinary, "status", "--run", vwsRunDir}}},
+			ProbeHandler:     corev1.ProbeHandler{Exec: &corev1.ExecAction{Command: []string{VWSDBinary, "status", "--run", vwsRunDir}}},
 			PeriodSeconds:    1,
 			FailureThreshold: 120,
 		},
@@ -475,7 +470,7 @@ func (k issuePod) launcherContainer(r *Runtime, l launch, resolved []corev1.EnvV
 		}
 		extra = append(extra, corev1.VolumeMount{Name: testPGVolume, MountPath: TestPGDir})
 	}
-	microVMFlags, tokenMounts := microVMLauncher(r, l, WorkloadIdentityDir)
+	microVMFlags, tokenMounts := microVMLauncher(r, l)
 	flags = append(flags, microVMFlags...)
 	extra = append(extra, tokenMounts...)
 	return r.rolesDirLauncher(k, l, resolved, providersMounts, shared, flags, extra)
@@ -575,7 +570,7 @@ func (r *Runtime) sandboxRoles(s *sandbox) []claim.Role {
 	return roles
 }
 
-func microVMLauncher(r *Runtime, l launch, tokenDir string) (flags []string, mounts []corev1.VolumeMount) {
+func microVMLauncher(r *Runtime, l launch) (flags []string, mounts []corev1.VolumeMount) {
 	if l.microVM == nil {
 		return nil, nil
 	}
@@ -588,7 +583,7 @@ func microVMLauncher(r *Runtime, l launch, tokenDir string) (flags []string, mou
 	if endpoint.ServiceAccount != "" {
 		flags = append(flags, "--metadata-service-account", endpoint.ServiceAccount)
 	}
-	return flags, []corev1.VolumeMount{{Name: workloadIdentityTokenVolume, MountPath: tokenDir, ReadOnly: true}}
+	return flags, []corev1.VolumeMount{{Name: workloadIdentityTokenVolume, MountPath: WorkloadIdentityDir, ReadOnly: true}}
 }
 
 func metadataEndpointForPod(r *Runtime, kind podKind, vm *MicroVM) *MetadataEndpoint {
@@ -636,10 +631,7 @@ func roleHomesVolumes() []corev1.Volume {
 }
 
 func (issuePod) agentEnv(l launch) []corev1.EnvVar {
-	var trailer, review []corev1.EnvVar
-	if l.spec.IssueTrailer != "" {
-		trailer = []corev1.EnvVar{{Name: "LEGION_ISSUE_TRAILER", Value: l.spec.IssueTrailer}}
-	}
+	var review []corev1.EnvVar
 	if l.spec.ReviewHead != "" {
 		review = []corev1.EnvVar{
 			{Name: workspace.ReviewHeadEnv, Value: l.spec.ReviewHead},
@@ -655,12 +647,9 @@ func (issuePod) agentEnv(l launch) []corev1.EnvVar {
 			review = append(review, corev1.EnvVar{Name: workspace.ReviewCheckoutOnlyEnv, Value: "1"})
 		}
 	}
+	kind, _ := rolestart.AgentEnvironment(l.spec)
 	return slices.Concat(
-		[]corev1.EnvVar{
-			{Name: "LEGION_TREE", Value: l.spec.Tree},
-			{Name: "LEGION_ISSUE", Value: l.spec.Issue},
-		},
-		trailer,
+		envVars(kind),
 		[]corev1.EnvVar{{Name: "LEGION_WORKSPACE", Value: l.workspace}},
 		review,
 		ghAgentEnv(l),
@@ -768,57 +757,20 @@ func (controllerPod) secretAnnotations(launch) map[string]string { return nil }
 func (controllerPod) initContainers(*Runtime, launch) []corev1.Container { return nil }
 
 func (k controllerPod) launcherContainer(r *Runtime, l launch, resolved []corev1.EnvVar, providersMounts []corev1.VolumeMount) corev1.Container {
-	if r.sessionWriterAudience() != "" {
-		return k.rolesDirContainer(r, l, resolved, providersMounts)
-	}
-	role := claim.RoleController
-	command := []string{
-		r.tools.Legion, "launcher", connectFlag, r.streamURL, "--token-file", LauncherDir + "/" + LauncherTokenFile,
-		"--sandbox", l.name, roleFlag, string(role), "--private-dir", LauncherPrivateDir,
-	}
-	mounts := []corev1.VolumeMount{
-		{Name: issueVolume, MountPath: TreeRoot},
-		{Name: roleVolume(claim.SlotVolumeLauncher, role), MountPath: LauncherDir, ReadOnly: true},
-		{Name: roleVolume(claim.SlotVolumePrivate, role), MountPath: LauncherPrivateDir},
-		{Name: roleVolume(claim.SlotVolumeState, role), MountPath: StateDir},
-		{Name: configVolume, MountPath: xdgConfigHome},
-		{Name: roleVolume(claim.SlotVolumeGH, role), MountPath: GHConfigDir, ReadOnly: true},
-	}
-	flags, tokenMounts := microVMLauncher(r, l, ControllerWorkloadIdentityDir)
-	command = append(command, flags...)
-	mounts = append(mounts, tokenMounts...)
-	return corev1.Container{
-		Name:            k.container(),
-		Image:           r.image,
-		Command:         slices.Concat(command, []string{"--stop-grace", r.terminationGrace.String()}, r.sessionProxyFlags()),
-		Env:             resolved,
-		WorkingDir:      l.workspace,
-		VolumeMounts:    slices.Concat(mounts, providersMounts, agentSecretsMounts(r.agentSecrets, role, r.exchangeIn()), r.pod.VolumeMounts),
-		Resources:       k.resources(r),
-		SecurityContext: restrictedContainer(),
-	}
-}
-
-func (k controllerPod) rolesDirContainer(r *Runtime, l launch, resolved []corev1.EnvVar, providersMounts []corev1.VolumeMount) corev1.Container {
-	flags, tokenMounts := microVMLauncher(r, l, WorkloadIdentityDir)
+	flags, tokenMounts := microVMLauncher(r, l)
 	return r.rolesDirLauncher(k, l, resolved, providersMounts, []corev1.VolumeMount{
 		{Name: issueVolume, MountPath: TreeRoot},
 		{Name: configVolume, MountPath: xdgConfigHome},
 	}, flags, tokenMounts)
 }
 
-func (controllerPod) mainVolumes(r *Runtime, _ launch) []corev1.Volume {
-	if r.sessionWriterAudience() == "" {
-		return nil
-	}
-	return roleHomesVolumes()
-}
+func (controllerPod) mainVolumes(*Runtime, launch) []corev1.Volume { return roleHomesVolumes() }
 
 func (controllerPod) initVolumes(*Runtime, launch) []corev1.Volume { return nil }
 
 func (controllerPod) agentEnv(l launch) []corev1.EnvVar {
-	env := []corev1.EnvVar{{Name: "LEGION_CONTROLLER", Value: "1"}}
-	return append(env, ghAgentEnv(l)...)
+	kind, _ := rolestart.AgentEnvironment(l.spec)
+	return append(envVars(kind), ghAgentEnv(l)...)
 }
 
 func (controllerPod) provision(context.Context, *Runtime, *launch, *sandbox) error { return nil }

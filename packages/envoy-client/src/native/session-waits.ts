@@ -15,7 +15,8 @@ export function sent(
   most = 30_000
 ): Pace {
   const { refused } = before;
-  const wait = ask(call, now, random, before.wait, most);
+  const { wait: last } = before.hold === "repair" ? heard(before, now) : before;
+  const wait = ask(call, now, random, last, most);
   return { wait, ...(refused === undefined ? {} : { refused }) };
 }
 
@@ -56,6 +57,12 @@ export function reconnect(before: Pace, now: number): Pace {
   const { refused, ...rest } = before;
   const wait = recall(before.wait, now);
   return { ...rest, wait: cutTo(wait, Math.max(wait.until, before.closedUntil ?? now)) };
+}
+
+export function endingBy(before: Pace, time: number): Pace {
+  const { wait, closedUntil = time } = before;
+  if (wait === undefined || wait.until <= time) return before;
+  return { ...before, wait: cutTo(wait, Math.max(time, closedUntil)) };
 }
 
 function cutTo(wait: Wait, until: number): Wait {

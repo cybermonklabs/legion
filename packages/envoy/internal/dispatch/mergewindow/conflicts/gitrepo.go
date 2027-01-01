@@ -51,12 +51,6 @@ const maintainTimeout = 30 * time.Minute
 
 const maintenanceTrash = "maintenance-trash"
 
-var repackPause func()
-
-var baseMovePause func(base string)
-
-var remergePause func(merge string)
-
 const defaultStall = 30 * time.Second
 const fetchedRefs = "refs/fetched/"
 
@@ -71,6 +65,7 @@ type repository struct {
 	maintaining      atomic.Bool
 	maintenance      sync.WaitGroup
 	maintenanceEnd   context.Context
+	maintenanceMu    *sync.RWMutex
 	dir              string
 	scratch          string
 	home             string
@@ -96,6 +91,7 @@ type repository struct {
 	passes           []MaintenancePass
 	baseMoves        []BaseMove
 	format           atomic.Pointer[string]
+	hooks            repositoryHooks
 }
 
 func (r *repository) store() string {
@@ -310,6 +306,7 @@ func (h *handler) repositoryByIdentity(repo string, identity int64) (*repository
 		stall:            h.stall,
 		relay:            h.relay,
 		maintenanceEnd:   h.maintenanceEnd,
+		maintenanceMu:    &h.maintenanceMu,
 		haveCommits:      make(map[string]bool),
 		landings:         newMemoCache[landingKey, landing](landingCacheSize),
 		befores:          newMemoCache[beforeKey, beforeEntry](beforeCacheSize),
@@ -658,6 +655,11 @@ func packCount(dir string) int {
 }
 
 func (r *repository) startMaintenance(ctx context.Context) {
+	r.maintenanceMu.RLock()
+	defer r.maintenanceMu.RUnlock()
+	if r.maintenanceEnd.Err() != nil {
+		return
+	}
 	if !r.maintaining.CompareAndSwap(false, true) {
 		slog.Info("merge window: a maintenance pass is due while another runs, so none starts", "repository", r.dir)
 		return
@@ -698,9 +700,7 @@ func (r *repository) enterBase(ctx context.Context, base string) {
 		if ctx.Err() != nil {
 			return
 		}
-		if pause := baseMovePause; pause != nil {
-			pause(base)
-		}
+		r.hooks.runBeforeBaseMove(base)
 		started := time.Now()
 		held, moved, err := r.moveBase(recorded, base)
 		if !moved {
@@ -1072,9 +1072,7 @@ func (r *repository) forwardMergeOnly(ctx context.Context, via remote, base stri
 			continue
 		}
 		conflict, err := r.conflictMerges.get(ctx, commit[0], func() (bool, error) {
-			if pause := remergePause; pause != nil {
-				pause(commit[0])
-			}
+			r.hooks.runBeforeRemerge(commit[0])
 			out, err := g.run(ctx, nil, "merge-tree", "--write-tree", "--", commit[2], commit[3])
 			if ExitedOne(err) {
 				return true, nil
@@ -1142,9 +1140,7 @@ func (r *repository) maintain(ctx context.Context) (held time.Duration, droppedS
 	var rolled []listedPack
 	packs, err := r.pruneFetchedRefs(ctx, g, trash)
 	if err == nil {
-		if pause := repackPause; pause != nil {
-			pause()
-		}
+		r.hooks.runBeforeRepack()
 		rolled, err = r.writeRollUp(ctx, g, trashes, packs)
 	}
 	if err != nil && !droppedStore {

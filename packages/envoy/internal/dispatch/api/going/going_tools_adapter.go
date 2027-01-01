@@ -5,10 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -21,7 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-func (s *Server) GoingCandidateRead(ctx context.Context, doer core.GoingDoer, caller model.Actor, name string, raw json.RawMessage) (agentwire.CallAnswer, error) {
+func (s *Server) GoingCandidateRead(ctx context.Context, doer GoingDoer, caller model.Actor, name string, raw json.RawMessage) (agentwire.CallAnswer, error) {
 	var visibility []byte
 	visible := func(keys []string) (map[string]bool, error) {
 		if visibility == nil {
@@ -51,13 +54,13 @@ func (s *Server) GoingCandidateRead(ctx context.Context, doer core.GoingDoer, ca
 	return s.GoingReadCandidates(ctx, doer, name, raw, visible)
 }
 
-func (s *Server) GoingReadCandidates(ctx context.Context, doer core.GoingDoer, name string, raw json.RawMessage, visible func([]string) (map[string]bool, error)) (agentwire.CallAnswer, error) {
+func (s *Server) GoingReadCandidates(ctx context.Context, doer GoingDoer, name string, raw json.RawMessage, visible func([]string) (map[string]bool, error)) (agentwire.CallAnswer, error) {
 	tool, ok := goingtools.Lookup(name)
 	if !ok {
-		return agentwire.CallAnswer{}, core.GoingArgumentError{Action: name, Reason: "no candidate read of that name"}
+		return agentwire.CallAnswer{}, GoingArgumentError{Action: name, Reason: "no candidate read of that name"}
 	}
 	refuse := func(reason string) (agentwire.CallAnswer, error) {
-		return agentwire.CallAnswer{}, core.GoingArgumentError{Action: name, Reason: reason}
+		return agentwire.CallAnswer{}, GoingArgumentError{Action: name, Reason: reason}
 	}
 	args, err := goingtools.DecodeArguments(raw)
 	if err != nil || json.Unmarshal(raw, new(any)) != nil {
@@ -144,15 +147,20 @@ func (s *Server) GoingReadCandidates(ctx context.Context, doer core.GoingDoer, n
 		if _, _, ok := refs.ParseExternalRef(issue); !ok {
 			return refuse("name an issue key or repository issue reference")
 		}
-		answer, err := get(goingtools.IssueResolve, nil, url.Values{"ref": {issue}})
+		answer, err := get(goingtools.Issues, nil, url.Values{"ref": {issue}, "limit": {"2"}})
 		if err != nil || answer.Status != http.StatusOK || answer.Cut {
 			return answer, err
 		}
-		var resolved core.IssueRefResolved
-		if json.Unmarshal(answer.Body, &resolved) != nil || !text.IsIssueKey(resolved.Key) {
+		var linked struct{ Items []struct{ Key string } }
+		if err := json.Unmarshal(answer.Body, &linked); err != nil {
+			return agentwire.CallAnswer{}, err
+		}
+		if status := goingMatchStatus(len(linked.Items)); status != http.StatusOK {
+			return agentwire.CallAnswer{Status: status}, nil
+		}
+		if issue = linked.Items[0].Key; !text.IsIssueKey(issue) {
 			return agentwire.CallAnswer{}, errors.New("issue reference did not resolve to an issue key")
 		}
-		issue = resolved.Key
 	}
 	if issue != "" {
 		allowed, err := visible([]string{issue})
@@ -164,7 +172,7 @@ func (s *Server) GoingReadCandidates(ctx context.Context, doer core.GoingDoer, n
 		}
 	}
 	if name == "dispatch_read" {
-		if issue == "" || project != "" || artifact != "" || args.Given("message") || args.Given("events") || args.Picks("all_events", goingtools.GuardTrue{}) || args.Picks("history", goingtools.GuardTrue{}) || args.Given("view") {
+		if issue == "" || project != "" || artifact != "" || args.Given("message") || args.Given("events") || args.Picks("all_events", goingtools.GuardTrue{}) || args.Picks("history", goingtools.GuardTrue{}) || args.Given("view") || args.Given("references") || args.Given("offset") {
 			return refuse("candidate issue reads name one issue or its children")
 		}
 		query := url.Values{"exclude": {"artifacts"}}
@@ -199,16 +207,18 @@ func (s *Server) GoingReadCandidates(ctx context.Context, doer core.GoingDoer, n
 		if artifact == "" || artifact == "." || artifact == ".." || strings.ContainsAny(artifact, `/\`) || project != "" && !core.ProjectKeyPattern.MatchString(project) {
 			return refuse("name a document slug within its issue or project")
 		}
-		owner, pattern := issue, goingtools.IssueDocument
+		owner, pattern, owned := issue, goingtools.IssueDocuments, url.Values{"include_deleted": {"true"}}
 		if project != "" {
-			owner, pattern = project, goingtools.ProjectDocument
+			owner, pattern = project, goingtools.ProjectDocuments
+			owned.Set("issue", "none")
 		}
-		answer, err := get(pattern, map[string]string{"key": owner, "slug": artifact}, nil)
+		record, answer, err := goingDocumentNamed(artifact, owned, func(page url.Values) (agentwire.CallAnswer, error) {
+			return get(pattern, map[string]string{"key": owner}, page)
+		})
 		if err != nil || answer.Status != http.StatusOK || answer.Cut {
 			return answer, err
 		}
-		var record struct{ ID, Kind string }
-		if json.Unmarshal(answer.Body, &record) != nil || record.ID == "" {
+		if record.ID == "" {
 			return agentwire.CallAnswer{}, errors.New("document owner read did not return a document ID")
 		}
 		if record.Kind != "doc" {
@@ -250,6 +260,46 @@ func (s *Server) GoingReadCandidates(ctx context.Context, doer core.GoingDoer, n
 	return answer, err
 }
 
+type goingNamedDocument struct {
+	ID, Slug, Name, Kind string
+	DeletedAt            *time.Time `json:"deleted_at"`
+}
+
+func goingDocumentNamed(reference string, owned url.Values, read func(url.Values) (agentwire.CallAnswer, error)) (goingNamedDocument, agentwire.CallAnswer, error) {
+	id := func(row goingNamedDocument) string { return row.ID }
+	named := maps.Clone(owned)
+	named.Set("slug", reference)
+	matches, answer, err := core.GoingPages(named, id, read)
+	if at := slices.IndexFunc(matches, func(row goingNamedDocument) bool { return row.Slug == reference }); at >= 0 {
+		matches = matches[at : at+1]
+	} else if len(matches) != 0 {
+		var standing []goingNamedDocument
+		standing, answer, err = core.GoingPages(owned, id, read)
+		matches = slices.DeleteFunc(standing, func(row goingNamedDocument) bool { return row.Kind != "doc" || row.Name != reference })
+	}
+	if err != nil || answer.Status != http.StatusOK || answer.Cut {
+		return goingNamedDocument{}, answer, err
+	}
+	status := goingMatchStatus(len(matches))
+	if status == http.StatusOK && matches[0].DeletedAt != nil {
+		status = http.StatusGone
+	}
+	if status != http.StatusOK {
+		return goingNamedDocument{}, agentwire.CallAnswer{Status: status}, nil
+	}
+	return matches[0], answer, nil
+}
+
+func goingMatchStatus(matches int) int {
+	switch matches {
+	case 0:
+		return http.StatusNotFound
+	case 1:
+		return http.StatusOK
+	}
+	return http.StatusBadRequest
+}
+
 func goingVisibleCandidateChildren(answer agentwire.CallAnswer, visible func([]string) (map[string]bool, error)) (agentwire.CallAnswer, error) {
 	var detail map[string]json.RawMessage
 	if err := json.Unmarshal(answer.Body, &detail); err != nil {
@@ -286,18 +336,16 @@ func goingVisibleCandidateChildren(answer agentwire.CallAnswer, visible func([]s
 	return answer, err
 }
 
-func (*Server) GoingPeopleCandidates(ctx context.Context, doer core.GoingDoer, query string, limit int) (agentwire.CallAnswer, error) {
+func (*Server) GoingPeopleCandidates(ctx context.Context, doer GoingDoer, query string, limit int) (agentwire.CallAnswer, error) {
 	query = strings.ToLower(strings.TrimSpace(query))
 	if query == "" || limit < 1 || limit > 50 {
 		return agentwire.CallAnswer{}, errors.New("people candidates need a query and a limit from 1 to 50")
 	}
-	answer, err := goingGetCandidate(ctx, doer, goingtools.People, nil)
+	people, answer, err := core.GoingPeople(func(page url.Values) (agentwire.CallAnswer, error) {
+		return goingGetCandidate(ctx, doer, goingtools.People, page)
+	})
 	if err != nil || answer.Status != http.StatusOK || answer.Cut {
 		return answer, err
-	}
-	var people []core.DirectoryPerson
-	if err := json.Unmarshal(answer.Body, &people); err != nil {
-		return agentwire.CallAnswer{}, err
 	}
 	matched := make([]core.DirectoryPerson, 0, min(limit, len(people)))
 	for _, person := range people {
@@ -311,7 +359,6 @@ func (*Server) GoingPeopleCandidates(ctx context.Context, doer core.GoingDoer, q
 		matched = append(matched, person)
 	}
 	answer.Body, err = json.Marshal(matched)
-	answer.ETag = ""
 	return answer, err
 }
 
@@ -322,7 +369,7 @@ func goingCandidatePath(pattern string, values map[string]string) string {
 	return pattern
 }
 
-func goingGetCandidate(ctx context.Context, doer core.GoingDoer, path string, query url.Values) (agentwire.CallAnswer, error) {
+func goingGetCandidate(ctx context.Context, doer GoingDoer, path string, query url.Values) (agentwire.CallAnswer, error) {
 	if encoded := query.Encode(); encoded != "" {
 		path += "?" + encoded
 	}

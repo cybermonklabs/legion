@@ -494,7 +494,7 @@ func TestMultiLeadDelivery(t *testing.T) {
 		workspace := filepath.Join(root, "repo")
 		write("repo/README.md", "fixture\n", 0o600)
 
-		ctx, cancel := context.WithTimeout(t.Context(), 25*time.Second)
+		ctx, cancel := context.WithTimeout(t.Context(), testwait.Bounded(t, time.Minute, 10*time.Second))
 		defer cancel()
 
 		pluginDir := unpackBuiltPlugin(t, tarPath, filepath.Join(root, "plugin-tar"))
@@ -626,9 +626,6 @@ func TestMultiLeadDelivery(t *testing.T) {
 					item = body.delegationCall(fixtureSpawnCall, "spawn_agent", map[string]string{"message": "tv-child", "task_name": "fixture_child", "fork_turns": "none"})
 				}
 
-			case strings.Contains(latest, "tv-warmup"):
-				item = fixtureAssistant("ready")
-
 			case strings.Contains(latest, "tv-tools"):
 				out := body.output("root_probe")
 				if out != "" {
@@ -689,7 +686,7 @@ func TestMultiLeadDelivery(t *testing.T) {
 			workerPath = "/usr/bin:/bin"
 		}
 		worker.Env = append([]string{
-			"HOME=" + root, "PATH=" + workerPath, "TMPDIR=" + filepath.Join(root, "tmp"),
+			"HOME=" + root, "PATH=" + workerPath, "TMPDIR=/tmp",
 			testMainEnv + "=1", "LEGION_BOOT_TOKEN_FILE=" + boot,
 			"LEGION_ROLE=implementer", "LEGION_ISSUE=" + strings.ToUpper(name) + "-1",
 			"LEGION_GENERATION=1", "LEGION_WORKSPACE=" + workspace,
@@ -700,10 +697,6 @@ func TestMultiLeadDelivery(t *testing.T) {
 			"ENVOY_URL=" + listener, "ENVOY_NATS_URL=" + natsURL,
 			"XDG_RUNTIME_DIR=" + root,
 		}, install.Environment(home, prompt, spec)...)
-
-		if err := os.MkdirAll(filepath.Join(root, "tmp"), 0o700); err != nil {
-			t.Fatal(err)
-		}
 
 		rig := startCodexFixtureWorker(t, ctx, worker)
 		defer func() { stopCodexFixtureWorker(t, rig) }()
@@ -724,9 +717,6 @@ func TestMultiLeadDelivery(t *testing.T) {
 		}
 
 		writeDiagScript(t, dataProbe, sessionID, myPayload)
-
-		rig.start("warmup", "tv-warmup")
-		rig.end("warmup", "completed")
 
 		rig.start("tools", "tv-tools generation 1")
 		rig.end("tools", "completed")

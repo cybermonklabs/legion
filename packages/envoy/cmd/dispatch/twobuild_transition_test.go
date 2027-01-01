@@ -13,18 +13,15 @@ import (
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
-	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-func admissionRecheck() time.Duration {
-	return processes.LiveWindow + 5*time.Second
-}
 
 const (
 	transitionSeed   = "before"
 	transitionRender = transitionSeed + "\n"
 )
+
+const quickFleetHeartbeat = 2 * quickProcessHeartbeat
 
 func openPageEditor(t *testing.T, server *dispatchProcess, artifactID string, page pageParameters, want string) *docstest.Peer {
 	t.Helper()
@@ -76,18 +73,23 @@ func requireEditLands(t *testing.T, server *dispatchProcess, artifactID, want, w
 	})
 }
 
-func awaitAdmissionRecheck(t *testing.T, server *dispatchProcess) {
+func awaitAdmissionRecheck(t *testing.T, servers ...*dispatchProcess) {
 	t.Helper()
-	passes := func() int64 {
+	passes := func(server *dispatchProcess) int64 {
 		var rechecks struct{ Passes int64 }
 		getJSON(t, server, "/api/v1/artifacts/_test/schema-rechecks", &rechecks)
 		return rechecks.Passes
 	}
-	before := passes()
-	testwait.Until(t, fmt.Sprintf("the server to check its document sockets against the live fleet again, past pass %d", before), func() (int64, bool) {
-		now := passes()
-		return now, now > before
-	})
+	before := make([]int64, len(servers))
+	for i, server := range servers {
+		before[i] = passes(server)
+	}
+	for i, server := range servers {
+		testwait.Until(t, fmt.Sprintf("server %d to end a check of its document sockets against the live fleet that began after its pass %d", i+1, before[i]), func() (int64, bool) {
+			now := passes(server)
+			return now, now > before[i]+1
+		})
+	}
 }
 
 func requirePageAcrossTheDeparture(t *testing.T, builds *twoBuilds, page pageParameters, whileLive string) {
@@ -155,6 +157,7 @@ func requirePageAcrossTheDeparture(t *testing.T, builds *twoBuilds, page pagePar
 func TestThisBuildsPageIsAdmittedByThePreviousReleasesNumbersWhileItLives(t *testing.T) {
 	t.Parallel()
 	builds := newTwoBuilds(t)
+	builds.heartbeat = quickFleetHeartbeat
 	dispatchSlots.reserve(t, 2)
 	builds.startPrevious(t, nil)
 	builds.startCurrent(t, nil)
@@ -194,6 +197,7 @@ func TestThePagesOfBothBuildsWriteBesideEachOtherAndAfterEitherHasGone(t *testin
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			b := newTwoBuilds(t)
+			b.heartbeat = quickFleetHeartbeat
 			dispatchSlots.reserve(t, 2)
 			b.startPrevious(t, nil)
 			b.startCurrent(t, nil)
@@ -242,7 +246,7 @@ func TestThePagesOfBothBuildsWriteBesideEachOtherAndAfterEitherHasGone(t *testin
 
 			stop(t, departed)
 			waitForThePreviousBuildToLeaveTheFleet(t, b)
-			time.Sleep(admissionRecheck())
+			awaitAdmissionRecheck(t, staying)
 			for _, page := range pages {
 				if page.writer.page.creatable > own.page.creatable {
 					if scope := openDocumentSocket(t, staying, page.document, page.writer.page).scope; scope != readOnlyScope {
@@ -259,30 +263,61 @@ func TestThePagesOfBothBuildsWriteBesideEachOtherAndAfterEitherHasGone(t *testin
 	}
 }
 
-// A document that holds the link around a picture is read-only for a page of the previous release
-// that does not know the link, since the page would drop it. A page of this build writes there.
-func TestADocumentThatHoldsALinkedPictureIsReadOnlyForAPageThatWouldDropTheLink(t *testing.T) {
+// A document that holds the link around a picture is read-only for a page that does not know the
+// link, since the page would drop it. That is judged when the page connects: a page that has a
+// document open when its first linked picture arrives writes on, and the picture keeps its link
+// beside what the page types, until the page connects again. A page that knows the link writes
+// there, before and after. A page that does not know it stands beside those of the two builds,
+// since the previous release can know the link. This build serves alone: the rule is its own, and
+// what the previous release's page sends stands in the files of that build.
+func TestAPageThatWouldDropAPicturesLinkIsReadOnlyWhereTheDocumentHoldsOneAsItConnects(t *testing.T) {
 	t.Parallel()
-	builds := newTwoBuilds(t)
-	dispatchSlots.reserve(t, 2)
-	builds.startPrevious(t, nil)
-	current := builds.startCurrent(t, nil)
+	builds := &twoBuilds{dispatchPair: newPair(t), build: openPreviousBuild(t)}
+	dispatchSlots.reserve(t, 1)
+	builds.b = builds.startProcess(t, map[string]string{"DISPATCH_TEST_PROCESS_HEARTBEAT": quickFleetHeartbeat.String()})
+	current := builds.current()
+	current.waitHealthy(t)
 	project := uniqueProjectKey(t, "LPG")
 	current.createProject(t, project, "A linked picture and two pages")
-	const linked = "[![x](i.png \"t\")](https://u.com \"lt\")\n"
-	current.createImageLinks(t, true)
-	_, artifactID := createDocument(t, current, project, "A document that holds a linked picture", linked)
-	current.createImageLinks(t, false)
-	for _, side := range builds.documentSides(t) {
-		want := readOnlyScope
-		if side.manifest.readsLinkedImages() {
-			want = writableScope
-		}
-		if held := openDocumentSocket(t, current, artifactID, side.page); held.scope != want {
-			t.Errorf("this build admits a page of the %s (%s) to a document that holds a linked picture as %q, want %q", side.name, side.page, held.scope, want)
-		}
+	const linked = "[![x](i.png \"t\")](https://u.com \"lt\")"
+	sides := builds.documentSides(t)
+	older := sides[1]
+	older.name = "release before linked pictures"
+	for older.manifest.readsLinkedImages() {
+		older.manifest.Version--
 	}
-	if text := current.documentText(t, artifactID); text != linked {
-		t.Errorf("the document that holds a linked picture reads %q at the end, want %q", text, linked)
+	older.page = older.manifest.page(true)
+	type openPage struct {
+		side       documentSide
+		artifactID string
+		editor     *docstest.Peer
+	}
+	var pages []openPage
+	for _, side := range append(sides, older) {
+		_, artifactID := createDocument(t, current, project, "A document that takes a linked picture under a page of the "+side.name, transitionRender)
+		pages = append(pages, openPage{side: side, artifactID: artifactID, editor: openPageEditor(t, current, artifactID, side.page, transitionRender)})
+		appendParagraph(t, current, artifactID, linked)
+	}
+	awaitAdmissionRecheck(t, current)
+	for _, page := range pages {
+		side := page.side
+		t.Run("a page of the "+side.name, func(t *testing.T) {
+			want := readOnlyScope
+			if side.manifest.readsLinkedImages() {
+				want = writableScope
+			}
+			select {
+			case <-page.editor.Ended:
+				t.Fatalf("this build closed the open page of the %s (%s) with code %d once a linked picture arrived, and whoever types loses the cursor", side.name, side.page, page.editor.CloseCode())
+			default:
+			}
+			const typed = "typed above the picture"
+			replaceText(t, page.editor, transitionSeed, typed)
+			requireEditLands(t, current, page.artifactID, withParagraph(typed+"\n", linked), "above a linked picture that arrived under the open page")
+
+			if again := openDocumentSocket(t, current, page.artifactID, side.page); again.scope != want {
+				t.Errorf("this build admits a page of the %s (%s) that connects to a document with a linked picture as %q, want %q", side.name, side.page, again.scope, want)
+			}
+		})
 	}
 }

@@ -191,17 +191,18 @@ func newEventLinesRig(t *testing.T, clickHouse bool) *eventLinesRig {
 			answered[lineKind{request.caller, request.code}]++
 		}
 	}
-	testwait.Holds(copyBound(t), testwait.Poll, func() bool {
+	untilWithin(t, copyBound(t), testwait.Poll, "Dispatch to log a line for each not-found answer it has had", func() (string, bool) {
 		lines := map[lineKind]int{}
 		for _, line := range notFoundOf(rig.keptLines(t)) {
 			lines[kindOf(line)]++
 		}
+		var missing []string
 		for kind, n := range answered {
 			if lines[kind] < n {
-				return false
+				missing = append(missing, fmt.Sprintf("%+v: %d of %d", kind, lines[kind], n))
 			}
 		}
-		return true
+		return strings.Join(missing, "\n"), len(missing) == 0
 	})
 	marked := time.Now()
 	rig.run.mark("10014", rig.linesBefore(t, marked))
@@ -370,9 +371,10 @@ func copyBound(t *testing.T) time.Duration {
 
 func (r *eventLinesRig) requireRoleSend(t *testing.T, fact routeFact, what string) {
 	t.Helper()
-	if !testwait.Holds(copyBound(t), testwait.Poll, func() bool { return firstRoleSend(r.keptLines(t), fact) >= 0 }) {
-		t.Fatalf("the %s route (event %s, role %s) has no role-send line once %s", fact.name, fact.eventID, fact.role, what)
-	}
+	untilWithin(t, copyBound(t), testwait.Poll, fmt.Sprintf("a role-send line of the %s route (event %s, role %s) once %s", fact.name, fact.eventID, fact.role, what), func() (int, bool) {
+		first := firstRoleSend(r.keptLines(t), fact)
+		return first, first >= 0
+	})
 }
 
 func (r *eventLinesRig) linesBefore(t *testing.T, at time.Time) int {

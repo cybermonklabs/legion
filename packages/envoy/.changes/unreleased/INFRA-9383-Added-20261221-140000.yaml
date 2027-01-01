@@ -65,8 +65,7 @@ body: |-
   search index build as a holder. The job starts none while
   either build holds its own key, and each logs that it waits. `envoy-dispatch migrate` and a start
   with the migrate step off no longer wait while another session holds the search index build's
-  key: they log that the search index builds would wait behind another session's index build and
-  leave them to the worker processes. `backfill-graph-store` names the background
+  key: they log that the search index builds would wait and leave them to the worker processes. `backfill-graph-store` names the background
   build as the remedy for a missing or invalid index it reads through. The connection-budget
   baseline in `infra/docs/gcp-dispatch-inputs.md` counts the backend of each index build that runs
   on after its process stopped.

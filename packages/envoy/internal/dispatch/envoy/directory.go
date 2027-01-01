@@ -17,6 +17,7 @@ type Directory interface {
 	SessionPlugin(ctx context.Context, sessionID string) (plugin, version string, err error)
 	LiveMoveRegistration(ctx context.Context, sessionID string) (listenerwire.LiveMoveRegistration, error)
 	StoppedMoveOwner(ctx context.Context, sessionID string) (listenerwire.StoppedMoveOwner, error)
+	StoppedMoveRegistration(ctx context.Context, sessionID string) (listenerwire.StoppedMoveRegistration, error)
 	Successors(ctx context.Context, sessionID string) (listenerwire.SessionSuccessors, error)
 	ListInterests(ctx context.Context, subject string) ([]listenerwire.InterestRow, error)
 	Interest(ctx context.Context, sessionID, subject string) (listenerwire.InterestRow, error)
