@@ -472,7 +472,6 @@ html[data-issue-page-drawn] {
     margin-inline: 0;
     border-width: 0;
     background: linear-gradient(var(--color-line), var(--color-line)) center / 1px 100% no-repeat;
-    touch-action: none;
   }
 
   :is(.bar-control, [data-control="control-row"] :is(button, a[href])):not([hidden]) {
