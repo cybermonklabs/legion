@@ -117,7 +117,9 @@ func TestAKeptIssueChangeIsRefusedWhereAnIssueItNamesIsHidden(t *testing.T) {
 	if _, err := Observe(ctx, lookups, callRow(t, 1, `{"method":"POST","path":"/api/v2/issues","body":{"project":"demo","title":"New","parent":"VAULT-1"}}`)); err == nil {
 		t.Error("a new issue under a hidden parent was shown")
 	}
-	if _, err := Observe(ctx, lookups, callRow(t, 2, `{"method":"PATCH","path":"/api/v2/issues/DEMO-1","body":{"parent":"$0"}}`)); err != nil {
+	underNew := callRow(t, 2, `{"method":"PATCH","path":"/api/v2/issues/DEMO-1","body":{"parent":"$0"}}`)
+	underNew.Needs = []int{0}
+	if _, err := Observe(ctx, lookups, underNew); err != nil {
 		t.Errorf("a change naming the issue an earlier change makes was refused: %v", err)
 	}
 }
