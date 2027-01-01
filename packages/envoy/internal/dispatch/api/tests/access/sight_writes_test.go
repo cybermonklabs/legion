@@ -240,7 +240,6 @@ func (w *sightWalk) walkWrites(part int, hub apitest.ProjectFixture) {
 	case 0:
 		w.walkStatuses()
 	case 1:
-		apitest.SeedExec(w.t, w.tour.Database, "forget the made-up agent", `delete from agent_sessions where id = $1`, w.f.NobodysText(testserver.SightHiddenAgentSession))
 		w.repeats(hub)
 		w.direct()
 		w.walkConversations()
