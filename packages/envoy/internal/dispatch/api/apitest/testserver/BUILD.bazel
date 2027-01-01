@@ -85,6 +85,7 @@ go_library(
         "decisions.go",
         "decode_v2.go",
         "definition_claim.go",
+        "definition_list.go",
         "definition_side_question_order.go",
         "delegation_fixture.go",
         "delegation_operations.go",
