@@ -18,10 +18,7 @@ import {
   useState,
 } from "react";
 
-import { roomOver } from "../../components/focus-place";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
-import { cardHoverBorder, selectedCardBg, selectedCardBorder } from "../../theme/classes";
-import { card } from "../../theme/shell-classes";
 import {
   refusesTyping,
   replaceInTextarea,
@@ -31,7 +28,6 @@ import {
 import { dateInsertion } from "../refs/date-mention";
 import { RefKindIcon } from "../refs/kind-icons";
 import { LazyDateMentionPicker, type OpenDateMention } from "../refs/LazyDateMentionPicker";
-import { showInList } from "../refs/list-under-field";
 import { RefPartsControl, RefPickerNotes, RefRowDetail, RefRowLabel } from "../refs/RefPickerList";
 import {
   insertionText,
@@ -42,6 +38,7 @@ import {
   readTrigger,
 } from "../refs/ref-picker";
 import { type RefPicker, useRefPicker } from "../refs/useRefPicker";
+import { keepInSight, TRIGGER_LIST, TriggerRow } from "./TriggerList";
 
 export type ReferenceKeys = (event: KeyboardEvent<HTMLTextAreaElement>) => void;
 
@@ -60,32 +57,6 @@ export function writeTriggerPick(
 }
 
 const WRITING = dispatchWritingBox("agent-live-composer", "agent-message");
-
-const EDGE_PX = 8;
-
-function isSeenIn(list: HTMLElement, row: HTMLElement): boolean {
-  const { bottom, top } = list.getBoundingClientRect();
-  const at = row.getBoundingClientRect();
-  return at.bottom > top && at.top < bottom;
-}
-
-function keepInSight(list: HTMLElement | null): (() => void) | undefined {
-  if (list === null) return undefined;
-  const fit = () => {
-    const chosen = list.querySelector<HTMLElement>('[role="option"][aria-selected="true"]');
-    const seen = chosen !== null && isSeenIn(list, chosen);
-    list.style.setProperty("--available-height", `${roomOver(list) - EDGE_PX}px`);
-    if (seen) showInList(chosen);
-  };
-  fit();
-  const sizes = new ResizeObserver(fit);
-  if (list.offsetParent !== null) sizes.observe(list.offsetParent);
-  window.addEventListener("resize", fit);
-  return () => {
-    sizes.disconnect();
-    window.removeEventListener("resize", fit);
-  };
-}
 
 function doorChars(door: RefPickerDoor): string {
   const trigger = REF_PICKER_TRIGGERS.find((candidate) => candidate.door === door);
@@ -139,40 +110,23 @@ function RefRow({
   picker: RefPicker;
   row: RefPickerRow;
 }): ReactNode {
-  const highlighted = unstable_useTriggerPopoverScopeContext().highlightedIndex === index;
-  const shownAt = highlighted ? index : undefined;
-  const element = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    // that box, and moves no box the page's place-keeping watches.
-    if (shownAt !== undefined) element.current?.scrollIntoView?.({ block: "nearest" });
-  }, [shownAt]);
   return (
-    <ComposerPrimitive.Unstable_TriggerPopoverItem
-      asChild
+    <TriggerRow
       index={index}
       item={item}
-      onMouseDown={(event) => event.preventDefault()}
-      tabIndex={-1}
+      kind={row.kind}
+      title={row.kind === "agent" ? row.agent?.sessionId : undefined}
     >
-      <div
-        className={`flex min-h-11 w-full items-center gap-2 rounded-lg border px-3 py-2 text-left text-sm ${cardHoverBorder} ${
-          highlighted ? `${selectedCardBg} ${selectedCardBorder}` : card
-        }`}
-        data-ref-kind={row.kind}
-        ref={element}
-        title={row.kind === "agent" ? row.agent?.sessionId : undefined}
-      >
-        <RefKindIcon kind={row.kind} />
-        <span className="flex min-w-0 flex-1 flex-col">
-          <RefRowLabel row={row} />
-          <RefRowDetail className="self-stretch" row={row} />
-        </span>
-        <RefPartsControl picker={picker} row={row} />
-        {row.kind === "date" ? null : (
-          <span className="sr-only"> {REF_PICKER_DEFAULT_WORDS.kinds[row.kind]}</span>
-        )}
-      </div>
-    </ComposerPrimitive.Unstable_TriggerPopoverItem>
+      <RefKindIcon kind={row.kind} />
+      <span className="flex min-w-0 flex-1 flex-col">
+        <RefRowLabel row={row} />
+        <RefRowDetail className="self-stretch" row={row} />
+      </span>
+      <RefPartsControl picker={picker} row={row} />
+      {row.kind === "date" ? null : (
+        <span className="sr-only"> {REF_PICKER_DEFAULT_WORDS.kinds[row.kind]}</span>
+      )}
+    </TriggerRow>
   );
 }
 
@@ -418,7 +372,7 @@ export function ReferenceTriggers({
           adapter={adapter}
           aria-label="References"
           char={chars}
-          className={`absolute right-0 bottom-full left-0 z-(--layer-popup) mb-2 flex max-h-[min(18rem,var(--available-height))] flex-col gap-1 overflow-y-auto rounded-lg border p-1 shadow-lg ${card}`}
+          className={TRIGGER_LIST}
           isLoading={picker.state === "loading"}
           key={chars}
           matcher={matchers[door]}
