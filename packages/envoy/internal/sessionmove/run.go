@@ -545,7 +545,7 @@ func (r *run) damage(path Path, entry Entry) (why Reason, rewritable bool) {
 	waits := "The record waits for the command after a restore"
 	switch {
 	case entry.later:
-		return Reason{"later_version", "a later version of this command wrote the record. Use that version"}, false
+		return laterRecord, false
 	case newest != nil:
 		return Reason{"damaged_record", fmt.Sprintf("%s has moved: the sign-in service names %s. %s", r.Session, changeWords(newest), waits)}, false
 	case !isOldPath(path.Path):
@@ -602,7 +602,7 @@ func (r *run) end(ctx context.Context, why *Reason) *Result {
 	case err != nil:
 		result = notKnown(r.Session, r.path, r.recordWords(), why, recordFault(err))
 	case entry.Damage != nil:
-		result = notKnown(r.Session, r.path, r.recordWords(), why, damagedRecord)
+		result = notKnown(r.Session, r.path, r.recordWords(), why, entry.unread())
 	case record.State == native.TransferUnknown:
 		result = notKnown(r.Session, r.path, r.recordWords(), why, unknownRecord)
 	case record.State == native.TransferOpen && (record.Run == r.id || r.record.Run != r.id):
@@ -623,6 +623,7 @@ func (r *run) end(ctx context.Context, why *Reason) *Result {
 }
 
 var (
+	laterRecord     = Reason{"later_version", "a later version of this command wrote the record. Use that version"}
 	damagedRecord   = Reason{"damaged_record", "the stored record does not decode"}
 	recordGone      = Reason{"record_gone", "the record was there and is gone. That is damage in the store: recover the store first"}
 	unansweredWrite = Reason{"write_unanswered", "the hub did not answer the write, so it can still go through"}
@@ -779,7 +780,7 @@ func (r *run) write(ctx context.Context, record native.Transfer) *Result {
 			return &result
 		case err != nil:
 		case entry.Damage != nil:
-			result := r.refuse(ctx, damagedRecord)
+			result := r.refuse(ctx, entry.unread())
 			return &result
 		case entry.Revision == 0:
 			result := r.refuse(ctx, recordGone)

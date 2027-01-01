@@ -262,7 +262,7 @@ func foundIn(sessionID string, stored bus.StreamValue) found {
 	}
 	got := found{record: true, seq: stored.Seq, since: stored.StoredAt}
 	record, err := native.DecodeTransfer(stored.Data)
-	if err != nil || record.SessionID != sessionID {
+	if err != nil || record.SessionID != sessionID || record.Version() != native.TransferVersion {
 		return got
 	}
 	if record.State == native.TransferUnknown {
