@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  The messages kept for several roles reach their next holders after one search of the stream, not after
+  one for each role. After a start of the session listener, and after a change of the stream's leader, each
+  claimed or returning role searched for its own messages, beside the listener's sweep. The searches ran
+  side by side over the same stretch. The roles now take their messages from one search of the listener as
+  it finds them, and the listener sends one search at a time.
+time: 2026-12-28T14:30:00Z
+custom:
+  Issue: INFRA-7052

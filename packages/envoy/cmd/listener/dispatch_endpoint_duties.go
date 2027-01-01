@@ -103,24 +103,19 @@ func unfollow(ctx context.Context, d *listenerDeps, request listenerwire.Interes
 	if slices.ContainsFunc(request.Topics, store.TopicOfRole) {
 		return "", nil, errBadEndpointRequest("a role's topic is no follow: its removal hands the role back")
 	}
-	removal, err := removeInterests(ctx, d, request.SessionID, request.Topics, store.RoleReleaseAuthority{})
+	unopened := d.known.Unreadable()
+	removal, unrecorded, err := removeInterests(ctx, d, request.SessionID, request.Topics, store.RoleReleaseAuthority{})
 	switch {
 	case errors.Is(err, bus.ErrRefused):
 		removal, err = store.InterestRemoval{Removed: []string{}}, nil
-	case err == nil && len(removal.Removed) != 0:
-		err = recordRemoval(ctx, d, request.SessionID)
+	case err != nil || len(removal.Removed) == 0:
+	case unrecorded == nil && unopened:
+		err = fmt.Errorf("write the known-session record of session %s: %w", request.SessionID, session.ErrKnownSessionsUnavailable)
+	default:
+		err = unrecorded
 	}
 	const outcome = listenerwire.DispatchOutcomeRemoved
 	return outcome, listenerwire.InterestsUnfollowAnswer{RequestID: request.RequestID, Outcome: outcome, Removed: removal.Removed}, err
-}
-
-func recordRemoval(ctx context.Context, d *listenerDeps, sessionID string) error {
-	unopened := d.known.Unreadable()
-	err := writeFollowedTopics(ctx, d, sessionID, leaderTopics, sentSeries(d.checkCounters.RecordWrites, "term", "unsubscribe"), false)
-	if err == nil && unopened {
-		return fmt.Errorf("write the known-session record of session %s: %w", sessionID, session.ErrKnownSessionsUnavailable)
-	}
-	return err
 }
 
 func (t sendTarget) holdsProject(project *string) bool {
@@ -188,12 +183,12 @@ func resolveSend(ctx context.Context, d *listenerDeps, logger *logging.Logger, r
 	case "":
 	case listenerwire.DispatchOutcomeUnknown:
 		return answered(decision.outcome, listenerwire.SendsResolveAnswer{
-			Error: noLiveSession(ctx, d.sessions, request.SessionID, target.entry, target.state).Error,
+			Error: noLiveSession(ctx, d.sessions, nil, request.SessionID, target.entry, target.state).Error,
 		})
 	default:
 		return answered(decision.outcome, listenerwire.SendsResolveAnswer{Error: decision.refusal})
 	}
-	connection := target.connection(ctx, d, logger)
+	connection := target.connection(ctx, d, logger, request.ConnectedOnly)
 	var answer listenerwire.SendsResolveAnswer
 	if epoch, streamID := directSendReceiver(ctx, d, logger, target, request.Envelope, request.DirectSend, request.ConnectedOnly, d.clk().Now().Add(directSendProofWriteBudget)); epoch != "" {
 		answer.DirectSend = &listenerwire.DirectSendReceiver{Epoch: epoch, StreamID: streamID}
@@ -222,7 +217,7 @@ func readSendSession(ctx context.Context, d *listenerDeps, request listenerwire.
 	answer := listenerwire.SendsResolveAnswer{RequestID: request.RequestID}
 	resolved := listenerwire.ResolvedSession{
 		SessionID: request.SessionID, State: listenerwire.ResolvedUnknown,
-		LastSeen: lastSeenOf(ctx, d.sessions, request.SessionID, target.entry),
+		LastSeen: lastSeenOf(ctx, d.sessions, nil, request.SessionID, target.entry),
 		Title:    target.entry.Title, Capabilities: append([]string{}, target.entry.Capabilities...),
 	}
 	switch {
@@ -237,7 +232,7 @@ func readSendSession(ctx context.Context, d *listenerDeps, request listenerwire.
 	case target.recorded:
 		resolved.State = listenerwire.ResolvedStopped
 		resolved.Title, resolved.Capabilities = target.known.Title, append([]string{}, target.known.Capabilities...)
-		resolved.LastSeen = stoppedLastSeen(ctx, d.sessions, request.SessionID, target.entry, target.known)
+		resolved.LastSeen = recordedLastSeen(target.entry, target.known)
 	default:
 		if target.entry.UpdatedAt != 0 {
 			resolved.State = listenerwire.ResolvedGone
@@ -258,7 +253,7 @@ func readSessionMove(ctx context.Context, d *listenerDeps, request listenerwire.
 	var err error
 	if request.ReadOnly == listenerwire.ResolveReadLiveMove {
 		var registration listenerwire.LiveMoveRegistration
-		registration, missing, err = liveMoveRegistration(ctx, d, request.SessionID)
+		registration, missing, err = liveMoveRegistration(ctx, d, nil, request.SessionID)
 		answer.Outcome, answer.Registration = listenerwire.DispatchOutcomeRegistration, &registration
 	} else {
 		var owner listenerwire.StoppedMoveOwner

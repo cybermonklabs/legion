@@ -31,44 +31,54 @@ func (r *SessionRegistry) SetLastSeenBucket(kv bus.KeyValue) {
 }
 
 // LastSeen is sessionID's last registration write, in Unix milliseconds, or 0 when there is none to
-// report, so callers can report why an otherwise durable reference stopped resolving.
+// report, so callers can report why an otherwise durable reference stopped resolving: the UpdatedAt
+// of LastSeenEntry.
+func (r *SessionRegistry) LastSeen(ctx context.Context, sessionID string) int64 {
+	return r.LastSeenEntry(ctx, sessionID).UpdatedAt
+}
+
+// LastSeenEntry is the registration whose write LastSeen reports, whose scope says which callers
+// may see that time (cmd/listener's lastSeenOf), or the zero SessionEntry when there is none to
+// report.
 //
-// With the last-seen bucket (SetLastSeenBucket) it is the live registration's UpdatedAt while the
-// session is live. Once the session lapsed (its registration expired or was deleted) it is the
-// session's `seen.` record alone, the server's timestamp of its last registration write
-// (recordSeen), until LastSeenWindow after that write. Every pod reads that record alike, a pod
-// started after the session lapsed included, and a record the bucket has not got (it was never
-// written, a bucket MaxAge shorter than the window removed it, or it could not be read) is no
-// answer on any of them. The window is measured on this process's clock against the server's
-// timestamp; a skew of seconds against a TTL of minutes moves its end by that skew. Its read of
-// the bucket waits no longer than ctx (bus.BoundedOn), so a caller answering a request keeps its
-// own budget: a bucket that does not answer costs that budget once, and every further row of the
-// same request finds ctx ended, reads nothing and answers no time at once. The read that ctx's end
-// stopped is a WARN and no time, as an unreadable record is; the rows after it log none.
+// With the last-seen bucket (SetLastSeenBucket) it is the registration this pod's cache holds, while
+// that registration is live. Otherwise, once the session lapsed (its registration expired or was
+// deleted, or this pod's cache does not hold it), it is an entry that holds the session's `seen.`
+// record alone, as its UpdatedAt: the server's timestamp of its last registration write
+// (recordSeen), until LastSeenWindow after that write. The record holds no projects, so that entry
+// has no recorded scope (SessionEntry.ScopeRecorded), and the private-project rule shows its time
+// only to a caller from whom it hides no project. Every pod reads that record alike, a pod started
+// after the session lapsed included, and a record the bucket has not got (it was never written, a
+// bucket MaxAge shorter than the window removed it, or it could not be read) is no answer on any of
+// them; neither is anything of a registry with no TTL. The window is measured on this process's
+// clock against the server's timestamp; a skew of seconds against a TTL of minutes moves its end by
+// that skew. Its read of the bucket waits no longer than ctx (bus.BoundedOn), so a caller answering
+// a request keeps its own budget: a bucket that does not answer costs that budget once, and every
+// further row of the same request finds ctx ended, reads nothing and answers no time at once. The
+// read that ctx's end stopped is a WARN and no time, as an unreadable record is; the rows after it
+// log none.
 //
-// Without the bucket it is 0 while the session is live, and once the session lapsed it is the
-// UpdatedAt of the registration this process last held, for the registry's retention
-// (WithLastSeenRetention, LastSeenMemory by default, and never less than one TTL) after the
-// session left.
+// Without the bucket it is the zero entry while the session is live, and once the session lapsed it
+// is the registration this process last held, for the registry's retention (WithLastSeenRetention,
+// LastSeenMemory by default, and never less than one TTL) after the session left.
 //
 // It takes only the shared lock and changes nothing.
-func (r *SessionRegistry) LastSeen(ctx context.Context, sessionID string) int64 {
+func (r *SessionRegistry) LastSeenEntry(ctx context.Context, sessionID string) SessionEntry {
 	now := r.now()
 	r.mu.RLock()
 	seen := r.seen
 	if !seen.Opened() {
-		at := r.lastSeenLocked(sessionID, now)
-		r.mu.RUnlock()
-		return at
+		defer r.mu.RUnlock()
+		return r.lastSeenLocked(sessionID, now)
 	}
 	cs, cached := r.cache.Get(sessionID)
 	ttl, retention := r.ttl, r.retention()
 	r.mu.RUnlock()
 	if cached && !cs.expired(now) {
-		return cs.entry.UpdatedAt
+		return cs.entry
 	}
 	if ttl <= 0 || ctx.Err() != nil {
-		return 0
+		return SessionEntry{}
 	}
 	at, err := readSeen(ctx, seen, sessionID)
 	if err != nil {
@@ -76,9 +86,9 @@ func (r *SessionRegistry) LastSeen(ctx context.Context, sessionID string) int64 
 			slog.String("session_id", sessionID), slog.String("key", bus.LastSeenKey(sessionID)), slog.String("error", err.Error()))
 	}
 	if at <= 0 || !now.Before(seenUntil(at, ttl, retention)) {
-		return 0
+		return SessionEntry{}
 	}
-	return at
+	return SessionEntry{UpdatedAt: at}
 }
 
 func seenUntil(at int64, ttl, retention time.Duration) time.Time {
