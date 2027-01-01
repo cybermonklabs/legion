@@ -26,8 +26,7 @@ func WithBudget(ctx context.Context, n int) context.Context {
 }
 
 // Spend takes one request from the budget ctx carries, or answers ErrBudgetSpent where none is
-// left. A ctx carrying no budget spends nothing and is never refused. It is safe for concurrent
-// use.
+// left. A ctx carrying no budget spends nothing and is never refused. It is safe for concurrent use.
 func Spend(ctx context.Context) error {
 	b, ok := ctx.Value(budgetKey{}).(*budget)
 	if !ok {
@@ -37,4 +36,13 @@ func Spend(ctx context.Context) error {
 		return ErrBudgetSpent
 	}
 	return nil
+}
+
+// Remaining is the requests the budget ctx carries has left, and false where ctx carries none.
+func Remaining(ctx context.Context) (int, bool) {
+	b, ok := ctx.Value(budgetKey{}).(*budget)
+	if !ok {
+		return 0, false
+	}
+	return int(max(b.left.Load(), 0)), true
 }

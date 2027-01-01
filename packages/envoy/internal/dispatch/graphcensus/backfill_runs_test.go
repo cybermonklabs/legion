@@ -15,24 +15,22 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
 )
 
 func olderPodRun(t *testing.T, database *store.Store, author model.Actor, project, words string, frames ...string) string {
 	t.Helper()
-	ctx := context.Background()
 	recorded, err := json.Marshal(author.Recorded())
 	if err != nil {
 		t.Fatalf("encode the author of %q: %v", words, err)
 	}
 	var id string
-	if err := database.Pool.QueryRow(ctx, `
+	facts.RowWithoutFacts(t, database.Pool, &id, `
 		insert into going_requests (author, project, words, ends_at)
 		values ($1::jsonb, $2, $3, now() + interval '30 seconds')
 		returning id::text
-	`, recorded, project, words).Scan(&id); err != nil {
-		t.Fatalf("record the run %q as an older pod does: %v", words, err)
-	}
+	`, recorded, project, words)
 	for index, text := range frames {
 		appendOlderPodFrame(t, database, id, index+1, text)
 	}
