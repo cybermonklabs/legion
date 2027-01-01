@@ -770,7 +770,7 @@ connectionBudget:
   maxConnections: 910
   otherDatabases: 165
   roles:
-    server: 710 # 5 × dispatchConnectionsPerPod
+    server: 715 # 5 × dispatchConnectionsPerPod
   otherProcesses:
     - { kind: migration-lock-watch, count: 1, connections: 1 }
     - { kind: outlived-index-build, count: 4, connections: 1 }
