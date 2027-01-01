@@ -1006,8 +1006,8 @@ async function seedThreeKindsWaiting(): Promise<{ readonly key: string }> {
   await awaitUnreadThreads(key, [comment.id]);
   expect(
     ((await getIssue(key)).open_asks ?? []).filter((ask) => ask.state === "open").length,
-    "the issue holds another number of open questions than one"
-  ).toBe(1);
+    "the issue holds another number of open asks than its question and its approval request"
+  ).toBe(2);
   return { key };
 }
 
