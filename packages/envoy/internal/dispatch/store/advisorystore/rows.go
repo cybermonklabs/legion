@@ -170,6 +170,11 @@ const (
 	DashboardAssetsName                  = "dispatch-dashboard-assets"
 )
 
+// TestReportsKey is the key of the test reports of the repository $1, whose name it spells in lower
+// case. A report's write takes it through store.LockAdvisory, which only tries it as the write's
+// turn opens, and which the registry does not time; the registry's take of it is LockTestReports.
+const TestReportsKey = `hashtextextended('test-report:' || lower($1), 0)`
+
 const (
 	ownerLockStatement = `select locked_key from public.owner_lock('exclusive', $1, $2::text[], 0, 0) as owner_lock`
 	ownersLockShared   = `select locked_key from public.owner_lock('shared', $1, $2::text[], 0, 0) as owner_lock`
@@ -306,6 +311,7 @@ const (
 	readinessPolicyShared         = `select pg_advisory_xact_lock_shared(hashtextextended('merge-window-readiness-policy:' || $1, 0))`
 	readinessCheckSQL             = `select pg_advisory_xact_lock(hashtextextended('merge-window-readiness-check:' || $1 || ':' || $2, 0))`
 	pushWaitsSQL                  = `select pg_advisory_xact_lock(hashtextextended('dispatch:push-waits', 0))`
+	testReportsSQL                = `select pg_advisory_xact_lock(` + TestReportsKey + `)`
 	hnswFreezeWorkTry             = `select pg_try_advisory_lock($1, 0)`
 	hnswFreezeWorkExclusive       = `select pg_advisory_lock($1, 0)`
 	hnswFreezeWorkUnlock          = `select pg_advisory_unlock($1, 0)`
@@ -855,6 +861,13 @@ var (
 		KeyCapturedAt: "848e8ab9",
 		Statements:    []Statement{{Tried, Transaction, backlinkCountsMarkedAskTry}, {Tried, Transaction, backlinkCountsAskToFillTry}},
 	}
+	TestReports = Row{
+		Name: "test-reports", Key: single(extendedHash("test-report:")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
+		Guards:        "One repository's test reports: a report's write reads the issues it can append test_report.recorded on and the repository's reports at the commit it tested, and inserts the report, so two reports of one repository are stored one after the other. The key spells the repository in lower case, so every spelling of one repository meets at it.",
+		ChanceMeeting: chance64,
+		KeyCapturedAt: "9add27a3",
+		Statements:    []Statement{{Exclusive, Transaction, testReportsSQL}},
+	}
 )
 
 // Rows lists the key families, including those taken only in SQL. Do not mutate these rows.
@@ -871,6 +884,7 @@ var Rows = []*Row{
 	&MeaningVectorIndexBuild, &MeaningVectorPartition, &TextTreePartition, &MeaningVectorsOwner, &GitHubSnippetCache, &MergeBotStagingStart,
 	&CIMergedHead, &SessionMoves, &CILaneControls, &CILoss, &MergeWindowBase, &MergeWindowReadinessPolicy, &MergeWindowReadinessCheck, &PushWaits, &HNSWFreezeWork, &ClickHouseMigration, &IndexRetirement, &OwedIndexBuild, &BacklinkCountsExpansion, &BacklinkCountsAsk,
 	&GitHubGraphQLSlot, &DeferredIndexBuild, &MigrationRun, &GoingAgent, &GoingRuns, &GoingPlanWrites, &ExternalLink, &ProvenSessions, &EventIDsRaise,
+	&TestReports,
 }
 
 // SQLFunctions names every live migration function that directly takes an advisory lock.
