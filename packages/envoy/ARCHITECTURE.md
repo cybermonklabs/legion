@@ -855,7 +855,6 @@ The four share one module, which pins their dependency versions, and one image; 
   A reader who may not see that other agent gets `the delivery failed` for its words, in the attempt, in its event and in the kept answer of one more attempt, and a null `reply_id` in the attempt and that kept answer.
   On an issue the reason goes by the agent that was asked alone, since what another agent says there goes by the issue.
   The answers of a session are the exception: they close for a session that `session_projects`, `session_reached_projects` or a credential that it used (`agent_sessions`) places in a private project hidden from the reader, and never for the session itself.
-  For a limited member each other project that they don't see counts too, unless the session also works in a project of theirs (`access.HiddenSessionClause`).
   A personal token proves a person and not a session, so a stricter rule would take its own answers from an agent that works with one.
   The same rule leaves a post on a file of such a session's conversation out of the answers of another session that the post was delivered to.
   Where the request's person may not name the session because it is a Legion daemon's, the refusal comes before that rule: the session's name holds a project's key, so every such name gets one refusal (`core.NamesDaemonSession`).
@@ -863,6 +862,10 @@ The four share one module, which pins their dependency versions, and one image; 
   For the same callers the list of any other session leaves out a request about an issue or a document of a project that is hidden from them.
   Each direct message in the answers goes by its parties (`access.DirectMessageClause`), as in the conversation itself.
   While a project is private, the answers of a session of which Dispatch has no record close as well, to every caller but the session itself and a personal token (`sessionanswers.Unfound`).
+
+- Of somebody else's agent, a limited member sees its id, its kind and whom it works for, and no more, while every project is public too (`access.SessionClause`, `access.HiddenSessionClause`).
+  So the answers of that agent close to them.
+  The settings for new issues name such an agent to them where a login of it names a project of theirs (`access.AddressedSessionClause`).
 
 - `internal/dispatch/github` alone writes and reads a person's linked GitHub account and its pending links, what GitHub answered of a repository and of who may read it, and the cache of source lines.
   Every other package calls its functions.
@@ -1529,7 +1532,7 @@ The four share one module, which pins their dependency versions, and one image; 
   For a daemon's write with a borrowed token, the layers outside the fence read before that record, and what they answer goes to the daemon.
   A personal token that names a private project and reads without naming the agent that it serves marks no agent.
   An id longer than `store.MaxSessionIDBytes` stays hidden, because it has no row that could name what it used.
-  The rules for a limited member do not read `agent_sessions`, so when one loses a project, each agent tied to them keeps it as reached; an agent tied to a full member keeps it only where its row names it (`accessrule.RecordReachedProjects`).
+  The rule for the content of a session does not read `agent_sessions` (`session_content_visible`), so when a limited member loses a project, each agent tied to them keeps it as reached; an agent tied to a full member keeps it only where its row names it (`accessrule.RecordReachedProjects`).
   A person's own pod that no record names yet is shown to a full member only at their own sign-in, because a token is held to its list, and nothing says yet which project the pod works for.
 
 - A stamp locks its parent-key sources before a separate read, so a wait for a change of keys cannot retain the snapshot from before that change.
@@ -1970,6 +1973,8 @@ The four share one module, which pins their dependency versions, and one image; 
   They need no answer of GitHub, so a repository that the App has lost still gets them.
 
 - Dispatch's hourly leased pass (`internal/dispatch/hnswfreeze`) freezes each HNSW heap before wraparound autovacuum is due, on one counted direct PostgreSQL connection, with `INDEX_CLEANUP OFF`, so ordinary autovacuum keeps index cleanup.
+  The partitions of `meaning_vectors` are the exception: after the other freezes, the same pass vacuums each of them, with index cleanup, whose freeze is due or whose dead rows autovacuum leaves for too long.
+  All these vacuums share the connection, so they run one after the other.
   Its live proofs (`internal/dispatch/hnswfreeze/freezetest`, `cmd/dispatch-freeze-test`) are app-owned proof support, not server maintenance.
 
 - The meaning graph builds (`store.BuildMeaningVectorIndexes`) are the only index builds that take memory and parallel workers of their own, within a budget that the deployment sets (`DISPATCH_MEANING_GRAPH_BUILD_*`).
@@ -2476,7 +2481,6 @@ The four share one module, which pins their dependency versions, and one image; 
   The place also decides which needs can stand at a commit, and a pull request that opens or closes moves no generation, so a look keeps the place in two columns.
   The needs 1 to 8 stand at the heads of pull requests alone (`askable`).
   Need 9 (an object of a quiet head) also stands at merge queue groups and at pushes to the default branch, and not at a commit that an open pull request has left behind (`quiet`).
-  At merge queue groups and at pushes to the default branch, need 9 has one reader beside this search: `WorkflowRunsAt` (`internal/dispatch/cievents/workflow_runs_at.go`) asks whether one gave up, and reads the view at its own commit.
   These commits stay in the scope for three days, longer than the 24 hours after which a need that was read gives up.
   The look reads the generation and the needs in one statement, so a write that comes in between leads to another look.
   Need 10 can stand at a commit outside the repair's scope and need 12 comes from a gap of the lane, so no commit's generation shows them, and a pass reads both for all commits.
@@ -2504,7 +2508,6 @@ The four share one module, which pins their dependency versions, and one image; 
 - A review's decision reads a commit's CI record as of one moment, since results that are committed between two statements can hide a check that was pending all the time.
   Its transaction stays `READ COMMITTED`, because it waits for locks after that read and must then see what was committed meanwhile, so it reads with `cievents.ReadEvidence`, which is one statement.
   `cievents.ReadHeads` sends several, so it refuses a transaction that does not keep one snapshot.
-  The merge bot reads a head's GitHub Actions runs with `cievents.WorkflowRunsAt`, which reads in one snapshot and answers whole only where no rule shows that the record may lack a run; for any other answer the bot reads GitHub.
 
 - Dispatch's outbox writes a role's kept lane but runs no drain of it: the lane's cursor, its walk claims and the order of its copies stay the listener's, because two owners of them would drift apart.
 
@@ -2676,14 +2679,10 @@ The four share one module, which pins their dependency versions, and one image; 
   Its only index is the primary key, so changing a delivery value can use a HOT update; an unchanged outcome writes no row.
   `event_delivery_queue` holds only outstanding events and their owner, feed lane, creation time and retry time.
   `event_delivery_publications` holds the publication keys of people's words for recipient catch-up and session-answer cursors.
-  Readers use `event_delivery`, `event_delivery_outstanding` and `event_delivery_published`; state-row presence chooses the delivery values, preserving a null owed snapshot.
-  Pending commands stay outside the queue, and events complete on insert never enter it.
-  The append writes state in its transaction, and a keyed bridge copies an older build's event writes in that same transaction.
-  The `seed-event-delivery-state` boot repair copies at most 500 rows per transaction below the safe event horizon and resumes its stored cursor after a restart.
-  A page waits for no event that another transaction holds: it copies the others, keeps its cursor in front of that event and tries it again.
-  The migration records the highest legacy event id after waiting for earlier event writers, and seeding finishes only through that fixed watermark.
-  During seeding the views include legacy rows with no state, so publication and recipient catch-up continue.
-  Settlement locks its events in id order and then their state, in both phases; the later phase changes state alone.
+  Readers use `event_delivery`, `event_delivery_outstanding` and `event_delivery_published`, which take every delivery value from those tables.
+  Pending commands stay outside the queue, and an event that is complete on insert has no row there once its insert ends.
+  The append writes state in its statement, and a trigger on `events`, the bridge, gives an event that the database writes itself its state in that same transaction.
+  Settlement locks its events in id order and then their state, and changes the state alone.
   One settlement writes every owner whose last answer is in by then, and the answers that arrive while it runs are taken before the next one.
   Its state, queue, recipient and graph changes share one SQL statement, so a failed settlement records none of them.
   A settlement that the database refuses for its data is written again owner by owner within the same time limit, so only the owner whose data is refused stays unrecorded; after any other failure every owner of it does.
@@ -2691,11 +2690,13 @@ The four share one module, which pins their dependency versions, and one image; 
   Single acknowledgements and refusals can be recorded after a lost take; batched acknowledgements, scheduling and owed snapshots require the current take.
   A settlement accepts a late recipient row only while the event remains unpublished, so it cannot appear below the recipient catch-up cursor.
   The row of a session's late copy is the exception: `internal/dispatch/outbox/late_copies.go` writes it once the event is published.
-  That write names the session among the event's destinations under the locks of a settlement, in the same order, and schedules nothing again.
-  Rollout keeps `legacy_writes = true` in this release and mirrors changed delivery values to the old columns for rolling readers and image rollback.
-  A release after the last legacy reader may disable those writes only once seeding is complete and no legacy writer or rollback target remains.
-  At least one further release keeps the bridge and old columns; their later removal also retires the old event indexes through the store's index retirement mechanism.
-  A rollback from state-only mode must reconcile the old columns before starting a legacy build.
+  That write names the session among the event's destinations.
+  It locks the events' delivery state alone, in the order in which a settlement locks it, and schedules nothing again.
+  `events` still has the eight old delivery columns, which nothing in this release writes, and the bridge refuses a change of one.
+  Beside the bridge, only the SQL function `dispatch_person_words_event_keys` reads one of them, `published_destinations`.
+  The release before this one runs beside it and can be gone back to without a step, since it asks `event_delivery_rollout.legacy_writes` before it writes an old column.
+  A return to a build from before the state tables needs the old columns filled first ("Event delivery state" in `internal/dispatch/store/README.md`).
+  A later release drops the columns, their indexes, the bridge and `event_delivery_rollout`.
 
 - The counts of what the outbox owes by destination come from the resolution its batches send by, never from a second rule or from `owed_keys`, which can be older than a change of a dependency, of a role's holder or of the recipients of an unmarked event (`internal/dispatch/outbox/owed.go`).
   The count and the read of the oldest item list owed events from `event_delivery_outstanding`, as the publisher does, and take their delivery values from `event_delivery`.
@@ -4247,6 +4248,18 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A page reads the text on the subject of the role's mailbox and not on the role's topic, because a text on a role's topic may not name a role and one in a mailbox may.
   A message in a mailbox counts as addressed to the role's holder, as one on a role's topic does, so a limited session also reads one that names no project.
 
+- A receipt, a refusal and the age of a message each write their end into the message's outcome before they act, and the first end written there stands.
+  An end names the copy that it was decided for, and it is written only while that copy is stored.
+  So a sender never hears that a message expired or was refused after its holder confirmed it, and the one that comes second only finishes the end that stands.
+  A late receipt of a copy that is gone decides nothing for a copy of the same message that a send stored after its outcome expired.
+  The call whose delete removes the copy counts its end, once, and a delete whose answer is lost counts nothing.
+  A read hands out no message that its age may end by another clock, 20 seconds before its 72 hours are over, and no message whose end stands.
+  It judges the age again as it answers, and a replica whose clock is more than 10 seconds from the store's hands out nothing.
+  So a read hands out a message only while no end stands for it, and 20 seconds before its 72 hours are over by the read's clock, before a pass on any clock within 10 seconds of the store's can end it.
+  A holder delivers a message before it sends its receipt, so the promise ends at the write of the end: a receipt that comes after the end of the age belongs to a message that was delivered and whose sender hears that it expired.
+  A sender that sends a confirmed message again within 72 hours of its end hears its first answer, or that it was stored where that answer was lost.
+  A copy that such a send stored after the end goes without a second notice.
+
 - In the role service, what nobody can know now is unknown, and unknown refuses nothing, grants nothing and ends nothing.
   Only the leader of a stream can say that a record is absent; a record that cannot be read, a lost answer and a server that lags say nothing.
   An answer counts only if it belongs to what was asked, by its subject or by the name of its stream (`bus.RefuseCrossed`).
@@ -4263,8 +4276,16 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The read service writes the presences of the native sessions, so while it is away, and until it has been back for 300 seconds, an old or missing presence of such a session is unknown as well.
   Which side serves a role is such a thing too: a service without its stores hands no send to a listener, and a new process takes no request before it has opened them.
 
-- Each act of the role service writes its records in an order that a crash can cut anywhere: the link to a replaced session before the lease, the copy of a message before its outcome, and the notice of an end before the outcome and the delete.
-  The next try of the caller, or the next pass, finishes what is missing, so a role message can come twice and never ends in silence.
+- Each act of the role service writes its records in an order that a crash can cut anywhere: the link to a replaced session before the lease, the copy of a message before its outcome, and the outcome of an end before its notice, its gap and the delete.
+  The next try of the caller, a repeat of the send, the first pass of a process and each pass in the last hour before a copy's 72 hours are over finish what is missing, so a role message can come twice and never ends in silence.
+  That rests on a pass in that hour, because the outcome, and with it the end, is kept for 72 hours after it was written.
+  A copy that cannot be deleted for 72 hours after its end is told again, under the same notice id, and notes a second gap.
+
+- Each release reads only outcomes with its own fields, and an outcome that another release wrote is unreadable to it.
+  A repeat of such a send hears that nobody can say, and the copy cannot end until the outcome is 72 hours old.
+  A read passes over that copy, since nobody can say how it ended, and hands out the other messages of the role.
+  So all replicas of the role service run releases with the same fields of the outcome.
+  A move to a release that changes them, or back over such a release, takes that stall for each message whose outcome is still kept.
 
 - The holder of a role reads the same text of an event as a session gets from a listener, by the rules of `internal/frameprojects`.
   While no project is private, both give the whole text, without the fields that a listener adds.

@@ -16,6 +16,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/roleservice/storetest",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/rolemailbox",
         "//packages/envoy/internal/rolemailbox/rolemailboxtest",

@@ -131,6 +131,9 @@ func TestARecordThatCannotBeReadIsNotAbsent(t *testing.T) {
 			t.Errorf("%s in a block that does not open: %v", name, err)
 		}
 	}
+	if record, err := stores.Leases.Read(testwait.Context(t), "ACME.reviewer"); !errors.Is(err, rolelease.ErrUnreadable) {
+		t.Errorf("a record in a block that does not open is read as %+v (%v), want %v", record, err, rolelease.ErrUnreadable)
+	}
 	if private, err := stores.Projects.Private(testwait.Context(t)); !errors.Is(err, bus.ErrUnreadableSubject) {
 		t.Errorf("the private projects, with one in a block that does not open, are read as %v (%v), want %v", private, err, bus.ErrUnreadableSubject)
 	}

@@ -108,10 +108,11 @@ func (e *Engine) try(ctx context.Context, group Group, role rolelease.Role, m me
 	}
 	answer = decision.Answer
 	if decision.Record == nil {
-		if answer.Result == rolelease.SendEnded && in.Found {
-			err = e.takeBack(ctx, role, m)
+		heard := answer.Result != rolelease.SendRefused && answer.Result != rolelease.SendUnavailable
+		if recorded.EndedIn(in.Mailbox) && (heard || in.Found) {
+			e.finish(ctx, group, role, m)
 		}
-		return answer, true, err
+		return answer, true, nil
 	}
 	if landed, err = e.writeOutcome(ctx, m.id, *decision.Record, revision); landed && answer.EventID != "" {
 		e.tellOf(ctx, group, role, m)
@@ -157,18 +158,10 @@ func finds(in *rolelease.SendInput, role rolelease.Role, there rolemailbox.Copy)
 	}
 }
 
-func (e *Engine) takeBack(ctx context.Context, role rolelease.Role, m message) error {
-	c, err := e.mail.Find(ctx, rolemailbox.Name(role.Mailbox()), rolemailbox.ID(m.id))
-	if err == nil {
-		var stored rolelease.CopyRecord
-		if stored, err = copyRecord(c); err == nil && stored.NoticeID == m.record.NoticeID {
-			err = e.mail.TakeBack(ctx, rolemailbox.Name(role.Mailbox()), c.Ref)
-		}
+func (e *Engine) finish(ctx context.Context, group Group, role rolelease.Role, m message) {
+	if err := e.mail.Finish(ctx, rolemailbox.Name(role.Mailbox()), e.ender(role, group.Side), rolemailbox.ID(m.id)); err != nil {
+		e.logger.WarnContext(ctx, "the end of a message waits for a later call", "role", role.Key(), "copy", m.id, "error", err)
 	}
-	if errors.Is(err, rolemailbox.ErrGone) {
-		return nil
-	}
-	return err
 }
 
 func (e *Engine) decide(ctx context.Context, in *rolelease.SendInput, role rolelease.Role, m message) (rolelease.SendDecision, error) {
