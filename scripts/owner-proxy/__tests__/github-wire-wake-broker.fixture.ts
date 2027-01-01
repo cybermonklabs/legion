@@ -5,12 +5,38 @@ import {
 } from "./github-wire-architecture.fixture.ts";
 import { sendDispatchCall } from "./github-wire-dispatch-relay.fixture.ts";
 import { githubWireFetch, sendToWireFixture } from "./github-wire-wake-http.fixture.ts";
-import { runFixtureProcess } from "./github-wire-wake-process.fixture.ts";
+import { fixtureModelProcess } from "./github-wire-wake-model.fixture.ts";
+import { fixtureBrokerSelf, runFixtureProcess } from "./github-wire-wake-process.fixture.ts";
 
 const spawn = Bun.spawn;
 let architecture: Promise<GithubArchitectureReplies> | undefined;
 Bun.spawn = ((...args: unknown[]) => {
-  const [options] = args;
+  const [options, settings] = args;
+  if (
+    Array.isArray(options) &&
+    options[0] === "timeout" &&
+    options[1] === "--kill-after=1s" &&
+    options[3] === process.env.OWNER_PROXY_OMP &&
+    options[4] === "--model" &&
+    options[5] === "fixture"
+  ) {
+    const duration = options[2];
+    const streams = settings as { env?: NodeJS.ProcessEnv; stdin?: string; stdout?: string };
+    if (
+      typeof duration !== "string" ||
+      !duration.endsWith("s") ||
+      !streams?.env ||
+      streams.stdin !== "pipe" ||
+      streams.stdout !== "pipe"
+    ) {
+      throw new Error("Unexpected fixture model arguments");
+    }
+    return fixtureModelProcess(
+      options.slice(4),
+      streams.env,
+      Number(duration.slice(0, -1)) * 1_000
+    );
+  }
   if (
     options === null ||
     typeof options !== "object" ||
@@ -20,6 +46,18 @@ Bun.spawn = ((...args: unknown[]) => {
     return Reflect.apply(spawn, Bun, args);
   }
   const command = options.cmd;
+  if (
+    command.length === 3 &&
+    command[0] === "agent-secrets" &&
+    command[1] === "self" &&
+    command[2] === "--json"
+  ) {
+    return runFixtureProcess(async () => ({
+      stdout: `${fixtureBrokerSelf}\n`,
+      stderr: "",
+      exitCode: 0,
+    }));
+  }
   const architecturePath = process.env.GITHUB_WIRE_WAKE_ARCHITECTURE;
   if (command[0] === "gh" && architecturePath) {
     return runFixtureProcess(async () => {

@@ -16,7 +16,10 @@ import { githubArchitectureFixture } from "./github-wire-architecture.fixture.ts
 import { type GitHubWireFault, withGitHubFixtureDate } from "./github-wire-fixture.ts";
 import type { FixtureClock } from "./github-wire-wake-clock.fixture.ts";
 import type { RelayedGitHubRequest } from "./github-wire-wake-fetch.fixture.ts";
-import type { RelayedDispatchRequest } from "./github-wire-wake-process.fixture.ts";
+import {
+  fixtureBrokerSelf,
+  type RelayedDispatchRequest,
+} from "./github-wire-wake-process.fixture.ts";
 
 const scriptRoot = join(import.meta.dir, "../../../skills/owner-proxy/scripts");
 const githubUser = "https://api.github.com/user";
@@ -85,6 +88,7 @@ export interface GithubWireWakeOptions {
   inProcessGitHubRead?: boolean;
   inProcessGitHubBroker?: boolean;
   dispatchRelaySocket?: string;
+  executableDirectory?: string;
   parallelJudges?: boolean;
 }
 
@@ -137,7 +141,7 @@ export interface GithubWireWakeDriver {
 
 const broker = `#!/bin/sh
 if [ "$1" = self ]; then
-  printf '%s\n' '{"grants":[],"pending_requests":[]}'
+  printf '%s\n' '${fixtureBrokerSelf}'
   exit 0
 fi
 assignment="$1"
@@ -166,6 +170,36 @@ if [ "$1" = -n ] && [ "$2" = -F ] && [ "$4" = "$GITHUB_WIRE_WAKE_BUN" ] && [ "$5
 fi
 exec /usr/bin/flock "$@"
 `;
+
+function writeFixtureExecutables(directory: string) {
+  for (const [name, contents] of Object.entries({
+    "agent-secrets": broker,
+    flock,
+    dispatch: `#!/bin/sh\nexec "$GITHUB_WIRE_WAKE_BUN" "$GITHUB_WIRE_WAKE_PROCESS" dispatch "$@"\n`,
+    omp: `#!/bin/sh
+set -- "$GITHUB_WIRE_WAKE_MODEL" "$@"
+if [ -n "$GITHUB_WIRE_WAKE_BROKER_PRELOAD" ]; then
+  set -- --preload "$GITHUB_WIRE_WAKE_BROKER_PRELOAD" "$@"
+fi
+exec "$GITHUB_WIRE_WAKE_BUN" --preload "$GITHUB_WIRE_WAKE_CLOCK_PRELOAD" "$@"
+`,
+    envoy: `#!/bin/sh\ncase "$1" in role) exit 1 ;; send|notify|broadcast) cat >/dev/null ;; *) exit 77 ;; esac\n`,
+  })) {
+    writeFileSync(join(directory, name), contents, { mode: 0o700 });
+  }
+}
+
+export async function createGithubWireExecutables() {
+  const directory = await mkdtemp(join(tmpdir(), "owner-proxy-wire-bin-"));
+  const close = () => rm(directory, { recursive: true, force: true });
+  try {
+    writeFixtureExecutables(directory);
+    return { directory, close };
+  } catch (error) {
+    await close();
+    throw error;
+  }
+}
 
 const requestKey = (method: string, url: string) => `${method} ${url}`;
 
@@ -408,28 +442,24 @@ export async function createGithubWireWakeDriver(
   let env: Record<string, string>;
   try {
     for (const path of [bin, state, join(directory, "tmp")]) mkdirSync(path, { mode: 0o700 });
+    const localGit = join(directory, ".git");
+    mkdirSync(join(localGit, "objects"), { recursive: true, mode: 0o700 });
+    mkdirSync(join(localGit, "refs"), { mode: 0o700 });
+    writeFileSync(join(localGit, "HEAD"), "ref: refs/heads/main\n", { mode: 0o600 });
+    writeFileSync(
+      join(localGit, "config"),
+      '[remote "origin"]\n\turl = https://example.invalid/owner-proxy-fixture.git\n',
+      { mode: 0o600 }
+    );
     const processFixture = join(import.meta.dir, "github-wire-wake-process.fixture.ts");
     const architecture = githubArchitectureFixture(options.routes);
     const architecturePath = join(directory, "github-architecture.json");
     if (options.inProcessGitHubBroker) {
       writeFileSync(architecturePath, JSON.stringify(architecture.replies), { mode: 0o600 });
     }
-    for (const [name, contents] of Object.entries({
-      "agent-secrets": broker,
-      flock,
-      dispatch: `#!/bin/sh\nexec "$GITHUB_WIRE_WAKE_BUN" "$GITHUB_WIRE_WAKE_PROCESS" dispatch "$@"\n`,
-      gh: architecture.executable,
-      omp: `#!/bin/sh
-set -- "$GITHUB_WIRE_WAKE_MODEL" "$@"
-if [ -n "$GITHUB_WIRE_WAKE_BROKER_PRELOAD" ]; then
-  set -- --preload "$GITHUB_WIRE_WAKE_BROKER_PRELOAD" "$@"
-fi
-exec "$GITHUB_WIRE_WAKE_BUN" --preload "$GITHUB_WIRE_WAKE_CLOCK_PRELOAD" "$@"
-`,
-      envoy: `#!/bin/sh\ncase "$1" in role) exit 1 ;; send|notify|broadcast) cat >/dev/null ;; *) exit 77 ;; esac\n`,
-    })) {
-      writeFileSync(join(bin, name), contents, { mode: 0o700 });
-    }
+    const executables = options.executableDirectory ?? bin;
+    if (!options.executableDirectory) writeFixtureExecutables(executables);
+    writeFileSync(join(bin, "gh"), architecture.executable, { mode: 0o700 });
     writeFileSync(
       configPath,
       JSON.stringify({
@@ -473,13 +503,13 @@ exec "$GITHUB_WIRE_WAKE_BUN" --preload "$GITHUB_WIRE_WAKE_CLOCK_PRELOAD" "$@"
     env = {
       ...attestDispatchFixture(directory, server.url.origin),
       HOME: directory,
-      PATH: `${bin}:/usr/bin:/bin`,
+      PATH: [bin, options.executableDirectory, "/usr/bin", "/bin"].filter(Boolean).join(":"),
       TMPDIR: join(directory, "tmp"),
       XDG_STATE_HOME: state,
       XDG_CONFIG_HOME: join(directory, "config"),
       XDG_CACHE_HOME: join(directory, "cache"),
       OMP_SESSION_ID: session,
-      OWNER_PROXY_OMP: join(bin, "omp"),
+      OWNER_PROXY_OMP: join(executables, "omp"),
       GITHUB_WIRE_WAKE_ORIGIN: server.url.origin,
       GITHUB_WIRE_WAKE_BEARER: githubBearer,
       ...(options.inProcessGitHubRead && { GITHUB_WIRE_WAKE_FIXED_CLOCK: "1" }),

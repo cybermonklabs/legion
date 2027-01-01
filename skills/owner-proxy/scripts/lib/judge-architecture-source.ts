@@ -13,11 +13,12 @@ export const gitObject = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
 export function architectureFile(
   repository: string,
   file: Omit<ArchitectureFile, "source">,
-  cut?: string
+  cut?: string,
+  ReadError: new (message: string) => Error = Error
 ): ArchitectureFile {
   const date = Date.parse(file.date);
   if (!gitObject.test(file.revision) || !Number.isFinite(date) || (cut && date > Date.parse(cut))) {
-    throw new Error(`Cannot establish the revision for ${file.path} in ${repository}`);
+    throw new ReadError(`Cannot establish the revision for ${file.path} in ${repository}`);
   }
   const encodedPath = file.path.split("/").map(encodeURIComponent).join("/");
   return {
@@ -32,7 +33,8 @@ export function trackedBlob(
   path: string,
   mode: unknown,
   type: unknown,
-  sha: unknown
+  sha: unknown,
+  ReadError: new (message: string) => Error = Error
 ): string {
   if (
     (mode !== "100644" && mode !== "100755") ||
@@ -40,7 +42,7 @@ export function trackedBlob(
     typeof sha !== "string" ||
     !gitObject.test(sha)
   ) {
-    throw new Error(`Cannot read ${path} as a tracked file in ${repository}`);
+    throw new ReadError(`Cannot read ${path} as a tracked file in ${repository}`);
   }
   return sha;
 }

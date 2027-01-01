@@ -1,17 +1,27 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { DispatchRead } from "../../../../skills/owner-proxy/scripts/kinds/dispatch/transport.ts";
+import {
+  type DispatchRead,
+  readAsDispatchOwner,
+} from "../../../../skills/owner-proxy/scripts/kinds/dispatch/transport.ts";
 import type { WorkItem } from "../../../../skills/owner-proxy/scripts/kinds/registry.ts";
 import { loadConfig } from "../../../../skills/owner-proxy/scripts/lib/config.ts";
-import { hashVerdict, newEntry } from "../../../../skills/owner-proxy/scripts/lib/entry.ts";
+import {
+  hashVerdict,
+  newEntry,
+  type ProxyEntry,
+} from "../../../../skills/owner-proxy/scripts/lib/entry.ts";
 import {
   judgeDirectory,
+  type RunningJudge,
   resumeJudge,
 } from "../../../../skills/owner-proxy/scripts/lib/judge-runtime.ts";
 import { openLedger } from "../../../../skills/owner-proxy/scripts/lib/ledger.ts";
 import { prepareDispatchPackets } from "../../../../skills/owner-proxy/scripts/lib/prepare-dispatch-packets.ts";
 
 const askId = "01222222-1111-4222-8333-444444444444";
+const otherAskId = "01222222-1111-4222-8333-999999999999";
+const askPath = `/api/v1/asks/${askId}`;
 const issue = "LAB-42";
 const document = {
   artifact_id: "01222222-1111-4222-8333-555555555555",
@@ -22,15 +32,33 @@ const document = {
 const owner = "owner@example.test";
 const created = "2026-01-02T00:00:00.000Z";
 const renewed = "2026-01-02T00:00:00.000001Z";
+const cutoff = "2026-01-01T23:59:59.999999Z";
 const oldVerdict = { verdict: "hold", hold_reason: "owner-only-setting", evidence: [] };
 const priorArgument = "The previous request's withheld argument.";
+
+export interface ResumeProbeResult {
+  entries: ProxyEntry[];
+  unrelatedVerdict?: ProxyEntry;
+  modelStarted: boolean;
+  completion?: Awaited<RunningJudge["completion"]>;
+  oldSession: string;
+  oldTranscript: string;
+  transcriptIntact: boolean;
+  launchedSession?: string;
+}
 
 export async function runResumeProbe(
   kind: "questions" | "approvals",
   scenario: string,
   workingDirectory: string
-) {
+): Promise<ResumeProbeResult> {
   const approval = kind === "approvals";
+  const packetFault = scenario.startsWith("packet:") ? scenario.slice("packet:".length) : undefined;
+  const boundedFault = packetFault === "missing-cutoff" || packetFault === "missing-fact";
+  const faultPath = boundedFault
+    ? `/api/v1/issues/${issue}?as_of=${encodeURIComponent(cutoff)}`
+    : askPath;
+  const retry = ["401", "503", "missing-grant"].includes(packetFault ?? "");
   const session = crypto.randomUUID();
   const directory = judgeDirectory(session);
   const transcript = join(directory, `2026-01-02T00-00-00-000Z_${session}.jsonl`);
@@ -48,6 +76,7 @@ export async function runResumeProbe(
       model: "fixture/model",
       ledger: join(workingDirectory, "ledger.md"),
       report_to: `dispatch://${issue}`,
+      ...(packetFault && { credentials: { dispatch: { read: "FIXTURE_READER" } } }),
       kinds: {
         approvals: "shadow",
         questions: "shadow",
@@ -79,6 +108,45 @@ export async function runResumeProbe(
     question: "Keep the existing plan?",
     ...(approval && { approval: { documents: [document] } }),
   };
+  if (packetFault === "fallback-moved") {
+    await writeFile(
+      join(workingDirectory, "dispatch"),
+      `#!/bin/sh
+[ "$*" = 'api --path ${askPath}' ] || exit 92
+printf '%s\\n' '${JSON.stringify({ ask: { ...row, edited_at: renewed } })}'
+`,
+      { mode: 0o700 }
+    );
+  } else if (packetFault) {
+    let output: string;
+    if (boundedFault) {
+      const wrongCutoff = packetFault === "missing-cutoff";
+      const body = wrongCutoff ? { title: "A fact at the wrong time" } : {};
+      output = `printf '%s\\n' '${JSON.stringify(body)}'
+printf '%s\\n' 'Left out at ${wrongCutoff ? created : cutoff}: fixture' >&2`;
+    } else if (packetFault === "different-item") {
+      output = `printf '%s\\n' '${JSON.stringify({ ask: { ...row, id: otherAskId } })}'`;
+    } else if (packetFault === "missing-grant") {
+      output = `printf '%s\\n' 'The fixture read credential has no live grant' >&2
+exit 1`;
+    } else {
+      const status = packetFault === "provider-gone" ? "410" : packetFault;
+      output = `printf '%s\\n' 'dispatch: status: ${status}' >&2
+exit 1`;
+    }
+    await writeFile(
+      join(workingDirectory, "agent-secrets"),
+      `#!/bin/sh
+[ "$1" = FIXTURE_READER=DISPATCH_TOKEN ] || exit 91
+while [ "$#" -gt 1 ]; do shift; done
+[ "$1" = '${faultPath}' ] || exit 92
+${output}
+`,
+      { mode: 0o700 }
+    );
+  }
+  let refreshing = false;
+  let openedForMissingFact = false;
   let newRequest = false;
   let readFails = false;
   const transport: DispatchRead = async (readConfig, path, cut) => {
@@ -88,11 +156,19 @@ export async function runResumeProbe(
       (cut !== undefined && url.searchParams.get("as_of") !== cut)
     )
       throw new Error(`Request lost its owner or evidence cutoff: ${path}`);
+    if (refreshing && packetFault && path === faultPath)
+      return readAsDispatchOwner(readConfig, path, cut);
     const initial = { type: "ask.opened", seq: 41, created_at: created, payload: row };
     switch (url.pathname) {
-      case `/api/v1/asks/${askId}`:
+      case askPath:
         if (readFails) throw new Error("Dispatch answered 503 for the ask");
+        if (refreshing && packetFault === "missing-fact" && cut === undefined) {
+          if (openedForMissingFact) throw new Error("The closing ask read returned no response");
+          openedForMissingFact = true;
+        }
         return { ask: { ...row, asked_of_at: !approval && newRequest ? renewed : null } };
+      case `/api/v1/asks/${otherAskId}`:
+        return { ask: { ...row, id: otherAskId } };
       case `/api/v2/issues/${issue}/events`:
         if (url.searchParams.get("sort") !== "-seq") throw new Error("Events must be newest first");
         return newRequest
@@ -197,8 +273,9 @@ for await (const line of console) {
     ),
   ]);
 
-  newRequest = scenario !== "same" && scenario !== "same-act";
+  newRequest = !packetFault && scenario !== "same" && scenario !== "same-act";
   readFails = scenario === "read-failed";
+  refreshing = true;
   const active = setTimeout(() => {
     throw new Error("Fixture judge did not exit");
   }, 12_000);
@@ -206,6 +283,10 @@ for await (const line of console) {
     const refreshed = async () => {
       if (scenario === "expired")
         throw new Error("Fixture source is unreadable during renewal check");
+      if (packetFault === "provider-gone") {
+        await transport(config, askPath);
+        throw new Error("The fixture expected an answered 410");
+      }
       const request = newRequest
         ? { revision_arrived: approval ? created : renewed, ...(approval && { request_seq: 42 }) }
         : oldRequest;
@@ -225,16 +306,45 @@ for await (const line of console) {
       }
       return packet;
     };
-    const resumed = await resumeJudge(session, config, refreshed).catch((error) => {
+    const prepare = packetFault === "fallback-moved" ? undefined : refreshed;
+    const resumed = await resumeJudge(session, config, prepare).catch((error) => {
       if (!(error instanceof Error)) throw error;
       if (scenario === "published" && error.name === "LedgerConflictError") return undefined;
       if (scenario === "read-failed" && error.message.includes("Dispatch answered 503"))
         return undefined;
+      if (retry && error.message.startsWith("The judgement packet source read failed:"))
+        return undefined;
       throw error;
     });
     const completion = await resumed?.completion;
+    const entries = await ledger.readDays();
+    let unrelatedVerdict: ProxyEntry | undefined;
+    if (packetFault === "404") {
+      const second = crypto.randomUUID();
+      const otherWork = { ...work, ...oldRequest, item: `dispatch://${issue}/ask/${otherAskId}` };
+      await ledger.append(
+        newEntry({
+          ...first,
+          ...otherWork,
+          id: undefined,
+          session: second,
+          actor: second,
+          judge_session: second,
+        })
+      );
+      const unrelated = await resumeJudge(second, config, () =>
+        prepareDispatchPackets(otherWork, config, transport)
+      );
+      const exit = (await unrelated.completion).exitCode;
+      if (exit !== 0) throw new Error(`The unrelated judge exited ${exit}`);
+      unrelatedVerdict = (await ledger.readDays()).findLast(
+        (entry) => entry.judge_session === second
+      );
+    }
     return {
-      entries: await ledger.readDays(),
+      entries,
+      unrelatedVerdict,
+      modelStarted: await Bun.file(observedModel).exists(),
       completion,
       oldSession: session,
       oldTranscript: transcript,

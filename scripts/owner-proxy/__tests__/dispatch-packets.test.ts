@@ -7,6 +7,41 @@ import type { ProxyConfig } from "../../../skills/owner-proxy/scripts/lib/config
 import { writeDispatchPackets } from "../../../skills/owner-proxy/scripts/lib/dispatch-packets.ts";
 import { prepareDispatchPackets } from "../../../skills/owner-proxy/scripts/lib/prepare-dispatch-packets.ts";
 
+async function expectUnreadablePacket(
+  preparing: Promise<string>,
+  work: Pick<
+    WorkItem,
+    "kind" | "item" | "project" | "revision" | "arrived" | "revision_arrived" | "request_seq"
+  >,
+  evidenceAt: string,
+  reason: string
+) {
+  const dir = await preparing;
+  try {
+    const binding = {
+      kind: work.kind,
+      item: work.item,
+      project: work.project,
+      revision: work.revision,
+      arrived: work.revision_arrived ?? work.arrived,
+      ...(work.request_seq !== undefined && { request_seq: work.request_seq }),
+    };
+    expect(await Bun.file(join(dir, "facts.json")).json()).toMatchObject({
+      item: { ...binding, evidence_at: evidenceAt },
+      facts: { cannotRead: expect.stringContaining(reason), evidence: [] },
+      withheld: [],
+    });
+    expect(await Bun.file(join(dir, "argument.json")).json()).toMatchObject({
+      binding,
+      argument: "",
+      option_labels: [],
+      entries: [],
+    });
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
 test("keeps the asked-for recommendation and the asker's later comment out of the first packet", async () => {
   const root = await mkdtemp(join(tmpdir(), "owner-proxy-packets-"));
   const item = {
@@ -228,26 +263,41 @@ test("prepares a project-document question from the scoped row and its document 
   await rm(dir, { recursive: true, force: true });
 });
 
-test("rejects evidence without the confirmed project document cutoff", async () => {
-  const { config, work, read } = projectDocumentFixture({ missingReceipt: true });
-  await expect(prepareDispatchPackets(work, config, read)).rejects.toThrow(
-    "did not confirm the evidence cutoff"
+test("seals an unreadable packet when Dispatch does not confirm the bounded evidence cutoff", async () => {
+  const { config, work, read, cutoff, documentPath, verifiedCuts } = projectDocumentFixture({
+    missingReceipt: true,
+  });
+  await expectUnreadablePacket(
+    prepareDispatchPackets(work, config, read),
+    work,
+    cutoff,
+    `Dispatch did not confirm the evidence cutoff for ${documentPath}`
+  );
+  expect(verifiedCuts).toEqual([documentPath]);
+});
+
+test("seals an unreadable packet for the queued revision when the opening read sees another revision", async () => {
+  const { config, work, read, cutoff } = projectDocumentFixture();
+  const stale = { ...work, revision: "2026-04-01T01:01:00Z" };
+  await expectUnreadablePacket(
+    prepareDispatchPackets(stale, config, read),
+    stale,
+    cutoff,
+    "revision moved before judgement"
   );
 });
 
-test("refuses a project-document question whose queued revision already moved", async () => {
-  const { config, work, read } = projectDocumentFixture();
-  await expect(
-    prepareDispatchPackets({ ...work, revision: "2026-04-01T01:01:00Z" }, config, read)
-  ).rejects.toThrow("revision moved");
-});
-
-test("rejects a project-document packet when its revision moves during preparation", async () => {
-  const { config, work, read, wasEdited } = projectDocumentFixture({ editDuringRead: true });
-  const result = await prepareDispatchPackets(work, config, read).catch((error: unknown) => error);
-  if (typeof result === "string") await rm(result, { recursive: true, force: true });
+test("seals an unreadable packet for the queued revision when the closing read sees another revision", async () => {
+  const { config, work, read, cutoff, wasEdited } = projectDocumentFixture({
+    editDuringRead: true,
+  });
+  await expectUnreadablePacket(
+    prepareDispatchPackets(work, config, read),
+    work,
+    cutoff,
+    "revision moved while preparing judgement packets"
+  );
   expect(wasEdited()).toBe(true);
-  expect(result).toMatchObject({ message: expect.stringContaining("revision moved") });
 });
 
 test("seals the exact queued approval when its opening read stays unavailable", async () => {
@@ -394,7 +444,7 @@ test.each([
     });
     expect(JSON.stringify(initial) + argument).not.toContain("Unrelated current wording.");
     expect(JSON.stringify(initial) + argument).not.toContain("An unrelated option.");
-    expect(reads).toEqual([path, `${path}?as_of=${encodeURIComponent(arrival)}`, path]);
+    expect(reads).toEqual([path, `${path}?as_of=${encodeURIComponent(arrival)}`]);
   } finally {
     await rm(packet, { recursive: true, force: true });
   }
@@ -490,7 +540,10 @@ test.each([
   ["move", "revision moved"],
   ["dated-old", "does not bind"],
   ["partial", "invalid approval request binding"],
-] as const)("rejects a renewed approval with an invalid %s projection", async (mode, reason) => {
-  const { work, config, read } = renewedApprovalFixture(mode);
-  await expect(prepareDispatchPackets(work, config, read)).rejects.toThrow(reason);
-});
+] as const)(
+  "seals the queued approval when Dispatch returns an invalid %s projection",
+  async (mode, reason) => {
+    const { work, config, read, opened } = renewedApprovalFixture(mode);
+    await expectUnreadablePacket(prepareDispatchPackets(work, config, read), work, opened, reason);
+  }
+);

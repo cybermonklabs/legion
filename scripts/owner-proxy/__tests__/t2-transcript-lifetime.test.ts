@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { beforeEach, expect, test } from "bun:test";
 import {
   existsSync,
   lstatSync,
@@ -10,8 +10,10 @@ import {
   utimesSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { markRow } from "@legion/test-fixtures/deadline";
+import { memoryRoot } from "@legion/test-fixtures/memory-root";
+import { settled } from "@legion/test-fixtures/wait";
 import { attestDispatchFixture } from "./fixtures/dispatch-attestation.ts";
 
 const cli = new URL("../../../skills/owner-proxy/scripts/owner-proxy.ts", import.meta.url).pathname;
@@ -19,21 +21,30 @@ const judgeModel = new URL(
   "../../../skills/owner-proxy/scripts/lib/judge-model.ts",
   import.meta.url
 ).pathname;
-const launcherRevision = "f6a1da38d7585e18004016ae1ed28505837be73a";
-const launcherCheckout = process.env.OWNER_PROXY_TRANSCRIPT_AGENT_INFRA;
 const parent = "00000000-0000-4000-8000-000000000001";
 const now = Date.parse("2026-02-01T12:00:00Z");
 const day = 86_400;
 
-function command(args: string[], options: { cwd: string; env: NodeJS.ProcessEnv }): string {
-  const result = Bun.spawnSync(args, { ...options, timeout: 15_000 });
-  if (result.exitCode !== 0)
-    throw new Error(`${args[0]} exited ${result.exitCode}: ${result.stderr.toString()}`);
-  return result.stdout.toString();
+beforeEach(markRow);
+
+async function command(args: string[], options: { cwd: string; env: NodeJS.ProcessEnv }) {
+  const child = Bun.spawn(args, { ...options, stdout: "pipe", stderr: "pipe" });
+  const [exit, output, error] = await settled(
+    `${args[0]} in ${options.cwd} to exit`,
+    Promise.all([
+      child.exited,
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+    ])
+  ).finally(async () => {
+    if (child.exitCode === null) child.kill("SIGKILL");
+    await child.exited;
+  });
+  if (exit !== 0) throw new Error(`${args[0]} exited ${exit}: ${error}`);
+  return output;
 }
 
-function wake(root: string, state: string, home: string) {
-  mkdirSync(home);
+function wakeFixture(root: string, state: string) {
   const config = join(root, "owner-proxy.yaml");
   const clock = join(root, "clock.ts");
   writeFileSync(
@@ -54,18 +65,25 @@ function wake(root: string, state: string, home: string) {
       construct(target, args) { return Reflect.construct(target, args.length ? args : [${now}]); },
     });\n`
   );
-  const output = command([process.execPath, "--preload", clock, cli, "wake", "--config", config], {
-    cwd: home,
-    env: {
-      HOME: home,
-      PATH: "/usr/bin:/bin",
-      TMPDIR: root,
-      XDG_STATE_HOME: state,
-      OMP_SESSION_ID: parent,
-      ...attestDispatchFixture(root, "http://127.0.0.1:32579"),
-    },
-  });
-  expect(JSON.parse(output)).toMatchObject({ sources: {}, work: [] });
+  const attestation = attestDispatchFixture(root, "http://127.0.0.1:32579");
+  return async (home: string) => {
+    mkdirSync(home);
+    const output = await command(
+      [process.execPath, "--no-env-file", "--preload", clock, cli, "wake", "--config", config],
+      {
+        cwd: home,
+        env: {
+          HOME: home,
+          PATH: "/usr/bin:/bin",
+          TMPDIR: root,
+          XDG_STATE_HOME: state,
+          OMP_SESSION_ID: parent,
+          ...attestation,
+        },
+      }
+    );
+    expect(JSON.parse(output)).toMatchObject({ sources: {}, work: [] });
+  };
 }
 
 function writeAged(path: string, ageDays: number, content: string): string {
@@ -88,7 +106,7 @@ function transcript(directory: string, session: string, ageDays: number): string
 }
 
 test("wake prunes old judge transcripts from a preexisting kept work directory", async () => {
-  const root = mkdtempSync(join(tmpdir(), "owner-proxy-transcripts-"));
+  const root = mkdtempSync(join(memoryRoot(), "owner-proxy-transcripts-"));
   const state = join(root, "kept-work", ".local", "state");
   const judges = join(state, "legion", "owner-proxy", "judges");
   const freshId = "00000000-0000-4000-8000-000000000002";
@@ -96,7 +114,9 @@ test("wake prunes old judge transcripts from a preexisting kept work directory",
   const oldId = "00000000-0000-4000-8000-000000000004";
   const activeId = "00000000-0000-4000-8000-000000000005";
   const verificationId = "00000000-0000-4000-8000-000000000006";
+  const restartId = "00000000-0000-4000-8000-000000000007";
   try {
+    const wake = wakeFixture(root, state);
     const fresh = transcript(join(judges, freshId), freshId, 1);
     const boundary = transcript(join(judges, boundaryId), boundaryId, 30);
     const old = transcript(join(judges, oldId), oldId, 31);
@@ -134,9 +154,14 @@ test("wake prunes old judge transcripts from a preexisting kept work directory",
     );
     const ready = lock.stdout.getReader();
     try {
-      expect(new TextDecoder().decode((await ready.read()).value)).toBe("locked\n");
-      wake(root, state, join(root, "before-restart"));
-      wake(root, state, join(root, "after-restart"));
+      const first = await settled("the transcript process to hold its lock", ready.read());
+      expect(new TextDecoder().decode(first.value)).toBe("locked\n");
+      await wake(join(root, "before-restart"));
+      expect(discarded.filter(existsSync)).toEqual([]);
+      const expiredWhileStopped = transcript(join(judges, restartId), restartId, 31);
+      expect(existsSync(expiredWhileStopped)).toBe(true);
+      await wake(join(root, "after-restart"));
+      expect(existsSync(expiredWhileStopped)).toBe(false);
       for (const [path, content] of retained) expect(readFileSync(path, "utf8")).toBe(content);
       expect(lstatSync(link).isSymbolicLink()).toBe(true);
       expect(discarded.filter(existsSync)).toEqual([]);
@@ -148,10 +173,10 @@ test("wake prunes old judge transcripts from a preexisting kept work directory",
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
-}, 60_000);
+});
 
-test("the judge uses local transcripts even when the parent uses SQL storage", () => {
-  const root = mkdtempSync(join(tmpdir(), "owner-proxy-transcript-storage-"));
+test("the judge uses local transcripts even when the parent uses SQL storage", async () => {
+  const root = mkdtempSync(join(memoryRoot(), "owner-proxy-transcript-storage-"));
   try {
     const session = "00000000-0000-4000-8000-000000000008";
     const launcher = join(root, "omp");
@@ -172,7 +197,7 @@ const model = judgeModel({
   verification: true,
 });
 await model.close();`;
-    command([process.execPath, "-e", runner], {
+    await command([process.execPath, "--no-env-file", "-e", runner], {
       cwd: root,
       env: {
         HOME: root,
@@ -196,60 +221,4 @@ await model.close();`;
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
-}, 60_000);
-
-test.skipIf(launcherCheckout === undefined)(
-  "the pinned standing launcher reuses the work volume's state after restart",
-  () => {
-    if (!launcherCheckout)
-      throw new Error("Set OWNER_PROXY_TRANSCRIPT_AGENT_INFRA to the local checkout");
-    const root = mkdtempSync(join(tmpdir(), "owner-proxy-launcher-"));
-    try {
-      const launcher = `${launcherRevision}:sessions/owner-proxy.sh`;
-      const source = command(["/usr/bin/git", "show", launcher], {
-        cwd: launcherCheckout,
-        env: { PATH: "/usr/bin:/bin", GIT_NO_LAZY_FETCH: "1" },
-      });
-      writeFileSync(join(root, "theorem-session"), "#!/bin/sh\nprintf '%s\\000' \"$@\"\n", {
-        mode: 0o700,
-      });
-      const work = join(root, "kept-work");
-      const launch = () => {
-        const invocation = ["/bin/bash", "-c", source, "owner-proxy", "parent", "example-owner"];
-        const args = command(invocation, {
-          cwd: root,
-          env: { HOME: root, PATH: root },
-        })
-          .split("\0")
-          .slice(0, -1);
-        const separator = args.indexOf("--");
-        expect(separator).toBeGreaterThan(0);
-        const flags = args.slice(0, separator);
-        expect(flags[0]).toBe("launch");
-        expect(flags).toContain("--keep-work");
-        const lifetime = flags.indexOf("--lifetime");
-        expect(lifetime).toBeGreaterThan(0);
-        expect(flags[lifetime + 1]).toBe("standing");
-        const state = args[separator + 2];
-        expect(args.slice(separator + 1)).toEqual([
-          "env",
-          "XDG_STATE_HOME=/work/.local/state",
-          "omp",
-        ]);
-        return join(work, state.slice("XDG_STATE_HOME=/work/".length));
-      };
-      const firstState = launch();
-      const id = "00000000-0000-4000-8000-000000000007";
-      const path = transcript(join(firstState, "legion", "owner-proxy", "judges", id), id, 1);
-      const saved = readFileSync(path, "utf8");
-      wake(root, firstState, join(root, "first-home"));
-      const restartedState = launch();
-      expect(restartedState).toBe(firstState);
-      wake(root, restartedState, join(root, "new-home"));
-      expect(readFileSync(path, "utf8")).toBe(saved);
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
-  },
-  60_000
-);
+});

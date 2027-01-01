@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { newEntry, renderEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
 import { insertInDay } from "../../../skills/owner-proxy/scripts/lib/entry-format.ts";
 
@@ -143,14 +144,6 @@ test.each([
         },
       })
     );
-    await writeFile(
-      join(directory, "flock"),
-      `#!/bin/sh
-[ "$1" != -n ] || [ "$2" != -F ] || exit 0
-exec /usr/bin/flock "$@"
-`,
-      { mode: 0o700 }
-    );
     const lib = new URL("./", runner);
     const script = `
 import { loadConfig } from ${JSON.stringify(new URL("config.ts", lib).href)};
@@ -158,6 +151,20 @@ import { writeDispatchPackets } from ${JSON.stringify(new URL("dispatch-packets.
 import { newEntry } from ${JSON.stringify(new URL("entry.ts", lib).href)};
 import { startJudge } from ${JSON.stringify(new URL("judge-runtime.ts", lib).href)};
 import { openLedger } from ${JSON.stringify(new URL("ledger.ts", lib).href)};
+const spawn = Bun.spawn;
+Bun.spawn = (...args) => {
+  const [command, options] = args;
+  if (
+    Array.isArray(command) &&
+    command.length === 3 &&
+    command[0] === process.execPath &&
+    command[1] === ${JSON.stringify(fileURLToPath(runner))} &&
+    typeof options?.stdin === "number"
+  ) {
+    return spawn([command[0], "--eval", "void 0"], options);
+  }
+  return Reflect.apply(spawn, Bun, args);
+};
 const config = loadConfig(${JSON.stringify(configPath)});
 const ledger = openLedger(config.ledger);
 const id = "a7d0960f-f18b-4124-b16d-be7b886dd402";
@@ -220,7 +227,7 @@ console.log(JSON.stringify({
 }));
 `;
     const child = Bun.spawnSync([process.execPath, "--eval", script], {
-      env: { ...process.env, PATH: `${directory}:${process.env.PATH}`, XDG_STATE_HOME: directory },
+      env: { ...process.env, XDG_STATE_HOME: directory },
     });
     expect(child.exitCode, child.stderr.toString()).toBe(0);
     const { previous, refused, readers, outcomes, records } = JSON.parse(child.stdout.toString());

@@ -285,7 +285,11 @@ function dispatchModeConfig(text = base) {
   return config(text + dispatchWriteCredential);
 }
 
-function withWriteGrant(records: ProxyEntry[], configAt = editedAt): ProxyEntry[] {
+function withWriteGrant(
+  records: ProxyEntry[],
+  configAt = editedAt,
+  grant: Partial<ProxyEntry> = {}
+): ProxyEntry[] {
   const session = "proxy-fixture";
   const start = newEntry({ type: "start", kind: "proxy", at: roundAt, session, actor: session });
   const status = newEntry({
@@ -299,6 +303,7 @@ function withWriteGrant(records: ProxyEntry[], configAt = editedAt): ProxyEntry[
     write_holds: {},
     write_grants: { FIXTURE_WRITER: "fixture-grant" },
     write_grant_expiries: { FIXTURE_WRITER: null },
+    ...grant,
   });
   return [...records, start, status];
 }
@@ -382,12 +387,57 @@ test.each([
   ).toBe("shadow");
 });
 
-test.each(["code_owner_reviews", "deployments"] as const)(
-  "%s can qualify from a shadow round and receipt alone",
-  (kind) => {
-    const loaded = config(base.replace(`${kind}: off`, `${kind}: decide`));
+test.each([
+  ["code_owner_reviews", "review-org", "REVIEW_READER", "REVIEW_WRITER", "DEPLOY_WRITER"],
+  ["deployments", "deploy-org", "DEPLOY_READER", "DEPLOY_WRITER", "REVIEW_WRITER"],
+] as const)(
+  "%s needs current read and write grants for its GitHub scope",
+  (kind, org, reader, writer, other) => {
+    const loaded = config(
+      base.replace(`${kind}: off`, `${kind}: decide`) +
+        `github:
+  orgs: [review-org]
+  deploy_repositories: [deploy-org/service]
+credentials:
+  github:
+    Review-Org: { read: REVIEW_READER, write: REVIEW_WRITER }
+    deploy-org: { read: DEPLOY_READER, write: DEPLOY_WRITER }
+`
+    );
     const measured = round({ kind, owner_answers: 10 });
-    expect(effectiveMode(loaded, [measured, report(measured)], kind)).toBe("decide");
+    const records = [measured, report(measured)];
+    const [start, prior] = withWriteGrant([]);
+    const checked = {
+      ...prior,
+      github_project_repositories: { LOCAL: `${org}/service` },
+      read_grants: { [reader]: "read-grant" },
+      read_grant_expiries: { [reader]: null },
+      write_grants: { [writer]: "write-grant" },
+      write_grant_expiries: { [writer]: null },
+    };
+    const stop = newEntry({
+      type: "stop",
+      kind: "proxy",
+      session: start.session,
+      actor: start.actor,
+      at: editedAt,
+    });
+    const scope = (status: ProxyEntry) =>
+      effectiveMode(loaded, [...records, start, status], kind, "LOCAL");
+    expect([
+      effectiveMode(loaded, records, kind),
+      scope({ ...checked, write_grants: { [other]: "outside-grant" } }),
+      scope({ ...checked, write_grant_expiries: { [writer]: roundAt } }),
+      scope({ ...checked, read_grants: {} }),
+      scope({ ...checked, read_grant_expiries: { [reader]: roundAt } }),
+      scope({ ...checked, start_id: "previous-start" }),
+      scope({ ...checked, write_holds: { [kind]: "The kind has a write hold" } }),
+      scope(checked),
+    ]).toEqual(["shadow", "shadow", "shadow", "shadow", "shadow", "shadow", "shadow", "decide"]);
+    expect(
+      effectiveMode(loaded, [...records, start, checked], kind, "github:outside/service")
+    ).toBe("shadow");
+    expect(effectiveMode(loaded, [...records, start, checked, stop], kind, "LOCAL")).toBe("shadow");
   }
 );
 
@@ -425,7 +475,13 @@ test("rejects a report about another round, project or kind", () => {
 
 test("an acknowledgement for a different report cannot qualify the mode key's round", () => {
   const read = "dispatch://LOCAL/artifact/live-deployment-report@v1";
-  const loaded = config(base + "projects: { LOCAL: { kinds: { deployments: decide } } }\n");
+  const loaded = config(
+    base +
+      `projects: { LOCAL: { kinds: { deployments: decide } } }
+github: { deploy_repositories: [example/release] }
+credentials: { github: FIXTURE_WRITER }
+`
+  );
   const measured = round({
     kind: "deployments",
     project: "LOCAL",
@@ -435,9 +491,26 @@ test("an acknowledgement for a different report cannot qualify the mode key's ro
   const wrongReport = report(measured, {
     report: "dispatch://LOCAL/artifact/previous-deployment-report@v1",
   });
-  expect(effectiveMode(loaded, [measured, wrongReport], "deployments", "LOCAL")).toBe("shadow");
+  const grant = {
+    github_project_repositories: { LOCAL: "example/release" },
+    read_grants: { FIXTURE_WRITER: "fixture-grant" },
+    read_grant_expiries: { FIXTURE_WRITER: null },
+  };
   expect(
-    effectiveMode(loaded, [measured, report(measured, { report: read })], "deployments", "LOCAL")
+    effectiveMode(
+      loaded,
+      withWriteGrant([measured, wrongReport], editedAt, grant),
+      "deployments",
+      "LOCAL"
+    )
+  ).toBe("shadow");
+  expect(
+    effectiveMode(
+      loaded,
+      withWriteGrant([measured, report(measured, { report: read })], editedAt, grant),
+      "deployments",
+      "LOCAL"
+    )
   ).toBe("decide");
 });
 
@@ -541,4 +614,57 @@ test("an owner hold caps every decide override and leaves off overrides off", ()
   expect(effectiveMode(loaded, records, "approvals", "CLOSED")).toBe("off");
   const ownerClear = hold("mode_hold_cleared", editedAt);
   expect(effectiveMode(loaded, [ownerClear, ...records], "approvals", "LOCAL")).toBe("decide");
+});
+
+test("the Dispatch answer time controls the gate when the local receipt clock differs", () => {
+  const loaded = dispatchModeConfig();
+  const shadow = round();
+  const records = withWriteGrant([historicalRound(), shadow]);
+  const ask = "dispatch://EXAMPLE-1/ask/01ARZ3NDEKTSV4RRFFQ69G5FAV";
+  const lateAnswer = "2026-06-05T00:00:00.000Z";
+  const lateReceipt = report(shadow, {
+    ask,
+    opened_at: roundAt,
+    answered_at: answeredAt,
+    at: lateAnswer,
+  });
+  const earlyReceipt = report(shadow, {
+    ask,
+    opened_at: roundAt,
+    answered_at: lateAnswer,
+    at: answeredAt,
+  });
+  const answeredBeforeOpening = report(shadow, {
+    ask,
+    opened_at: editedAt,
+    answered_at: answeredAt,
+  });
+  expect(effectiveMode(loaded, [...records, lateReceipt], "approvals")).toBe("decide");
+  expect(effectiveMode(loaded, [...records, earlyReceipt], "approvals")).toBe("shadow");
+  expect(effectiveMode(loaded, [...records, answeredBeforeOpening], "approvals")).toBe("shadow");
+  expect(effectiveMode(loaded, records, "approvals")).toBe("shadow");
+  expect(effectiveMode(loaded, [...records, lateReceipt, earlyReceipt], "approvals")).toBe(
+    "decide"
+  );
+  expect(effectiveMode(loaded, [...records, earlyReceipt, lateReceipt], "approvals")).toBe(
+    "decide"
+  );
+});
+
+test("a late receipt for an older historical measurement cannot restore decide", () => {
+  const loaded = dispatchModeConfig();
+  const shadow = round();
+  const records = withWriteGrant([shadow, report(shadow)]);
+  const older = historicalRound({
+    at: "2026-06-07T03:00:00Z",
+    measured_at: "2026-06-05T03:00:00.000001Z",
+  });
+  const newer = historicalRound({
+    state: "unmet",
+    at: "2026-06-06T03:00:00Z",
+    measured_at: "2026-06-05T03:00:00.000002Z",
+  });
+  expect(effectiveMode(loaded, [...records, older], "approvals")).toBe("decide");
+  expect(effectiveMode(loaded, [...records, newer, older], "approvals")).toBe("shadow");
+  expect(effectiveMode(loaded, [...records, older, newer], "approvals")).toBe("shadow");
 });

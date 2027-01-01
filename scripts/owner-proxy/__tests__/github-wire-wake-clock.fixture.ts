@@ -28,6 +28,24 @@ globalThis.Date = new Proxy(WallDate, {
 });
 Object.defineProperty(performance, "now", { value: () => readClock().elapsed });
 
+const spawn = Bun.spawn;
+const judgeWorker = process.env.GITHUB_WIRE_WAKE_JUDGE_WORKER;
+const broker = process.env.GITHUB_WIRE_WAKE_BROKER_PRELOAD;
+Bun.spawn = ((...args: unknown[]) => {
+  const [command, ...options] = args;
+  if (
+    !judgeWorker ||
+    !Array.isArray(command) ||
+    command[0] !== process.execPath ||
+    command[1] !== judgeWorker
+  ) {
+    return Reflect.apply(spawn, Bun, args);
+  }
+  const preloads = ["--preload", import.meta.path];
+  if (broker) preloads.push("--preload", broker);
+  return Reflect.apply(spawn, Bun, [[command[0], ...preloads, ...command.slice(1)], ...options]);
+}) as typeof Bun.spawn;
+
 const realSetTimeout = setTimeout;
 const realClearTimeout = clearTimeout;
 type Handle = ReturnType<typeof setTimeout>;

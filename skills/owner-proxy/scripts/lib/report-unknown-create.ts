@@ -7,7 +7,7 @@ import { reportDeliveryScope } from "./failure-report-journal.ts";
 import { reportDeliveryTo } from "./failure-report-plan.ts";
 import { asObject } from "./json.ts";
 import { reportFilePath } from "./report-destination.ts";
-import { reserveWakeReportReplay, stageWakeFailure, wakeReportQueue } from "./report-wake-queue.ts";
+import { reserveWakeReportSlot, stageWakeFailure, wakeReportQueue } from "./report-wake-queue.ts";
 import { readReportRows, runReportPath, withRunReport } from "./run-report-file.ts";
 import { WakeDeadlineExceeded } from "./wake-deadline.ts";
 
@@ -93,7 +93,7 @@ export async function reportUnknownDispatchCreate(
       if (pending) return pending;
       const description = original.committed
         ? `Dispatch committed the create for ${original.target} without a receipt the owner proxy could verify.`
-        : `The owner proxy could not confirm a Dispatch create for ${original.target} before its replay window expired.`;
+        : `The owner proxy could not confirm a Dispatch create for ${original.target}.`;
       const body = `${description}\n\nThe proxy will keep checking Dispatch for a receipt for the original request.`;
       await file.writeFile(
         `${JSON.stringify({
@@ -162,15 +162,9 @@ async function sendSavedUnknownNotice(
   saved: SavedNotice
 ): Promise<string | false> {
   if (reportFilePath(config.report_to)) return false;
-  if (
-    saved.post === "may-create" &&
-    !reserveWakeReportReplay(config, saved.destination, saved.key)
-  ) {
-    return false;
-  }
   const delivery = reportDeliveryTo(saved.destination, { key: saved.key, body: saved.body });
   if (!delivery) throw new Error("Invalid Dispatch create uncertainty notice destination");
-  const receipt = await sendFailure(delivery);
+  const receipt = await sendFailure(delivery, () => reserveWakeReportSlot(config));
   await saveNoticeOutcome(journal, saved, { type: "unknown_create_notice_receipt", receipt });
   return receipt;
 }
@@ -198,9 +192,8 @@ export async function retryDeferredUnknownCreateNotices(config: ReportConfig): P
       continue;
     const destination = savedDestination(config, scope);
     if (!destination) continue;
-    const post = await savedFailurePost(destination, key);
-    if (!post) continue;
-    const saved = { destination, scope, key, body, post };
+    if (!(await savedFailurePost(destination, key))) continue;
+    const saved = { destination, scope, key, body };
     try {
       await sendSavedUnknownNotice(config, journal, saved);
     } catch (error) {

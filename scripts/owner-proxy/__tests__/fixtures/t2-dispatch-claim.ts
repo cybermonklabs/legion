@@ -21,10 +21,14 @@ import { readJudgeFacts } from "../../../../skills/owner-proxy/scripts/lib/judge
 import {
   loadJudgeJob,
   type RunningJudge,
+  resumeJudge,
   startJudge,
 } from "../../../../skills/owner-proxy/scripts/lib/judge-runtime.ts";
 import type { JudgeJob } from "../../../../skills/owner-proxy/scripts/lib/judge-work.ts";
-import { openLedger } from "../../../../skills/owner-proxy/scripts/lib/ledger.ts";
+import {
+  LedgerConflictError,
+  openLedger,
+} from "../../../../skills/owner-proxy/scripts/lib/ledger.ts";
 import { prepareDispatchPackets } from "../../../../skills/owner-proxy/scripts/lib/prepare-dispatch-packets.ts";
 import { runWake, scopeSource } from "../../../../skills/owner-proxy/scripts/lib/wake-engine.ts";
 
@@ -35,7 +39,10 @@ assert(
   scenario === "bound" ||
     scenario === "unreadable" ||
     scenario === "transport" ||
-    scenario === "deadline"
+    scenario === "deadline" ||
+    scenario === "owner-wait" ||
+    scenario === "resume-owner-wait" ||
+    scenario === "stale-owner-wait"
 );
 const transient = scenario === "transport" || scenario === "deadline";
 const isApproval = kind === "approvals";
@@ -44,6 +51,36 @@ const revisionArrived = "2026-04-01T01:00:00.123457Z";
 const observed = "2026-04-01T01:00:01.000Z";
 const firstFreeAt = "2026-04-01T01:02:00.000Z";
 const firstFailureAt = "2026-04-01T01:03:00.000Z";
+const lastFailureAt = "2026-04-01T01:33:00.000Z";
+const exerciseAt = Date.parse(transient ? lastFailureAt : observed);
+const judgeAt = exerciseAt + (scenario === "bound" ? 20 * 60_000 : 2_000);
+const clock = join(directory, "clock.ts");
+await writeFile(
+  clock,
+  `let now = ${judgeAt};
+let stamp = now;
+export function setClock(at) { now = stamp = at; }
+Date.now = () => now;
+globalThis.Date = new Proxy(Date, {
+  construct(target, args) { return Reflect.construct(target, args.length ? args : [stamp++]); },
+});\n`
+);
+const { setClock } = await import(clock);
+setClock(exerciseAt + 1_000);
+const spawn = Bun.spawn;
+let judgeStarts = 0;
+Bun.spawn = ((...args: Parameters<typeof spawn>) => {
+  const [command, options] = args;
+  if (
+    Array.isArray(command) &&
+    command[0] === process.execPath &&
+    command[1]?.endsWith("/judge-run.ts")
+  ) {
+    judgeStarts++;
+    return spawn([command[0], "--no-env-file", "--preload", clock, ...command.slice(1)], options);
+  }
+  return spawn(...args);
+}) as typeof spawn;
 const actor = "00000000-0000-0000-0000-000000000001";
 const id = "77792ab5-31e7-4756-b431-083bd4530020";
 const artifact = "843b4aec-2804-42a5-9459-c60603000003";
@@ -303,6 +340,7 @@ interface JudgeReceipts {
 }
 
 async function judgeReceipts(work: WorkItem, running: RunningJudge): Promise<JudgeReceipts> {
+  setClock(judgeAt + 1_000);
   const completion = await running.completion;
   assert(running.pid > 0);
   const saved = await loadJudgeJob(running.session);
@@ -328,6 +366,12 @@ async function judgeReceipts(work: WorkItem, running: RunningJudge): Promise<Jud
   return { claim, completion, saved, after };
 }
 
+function assertJudgeFinishTime(entry: ProxyEntry) {
+  assert(typeof entry.finished === "string");
+  const finished = Date.parse(entry.finished);
+  assert(finished >= judgeAt && finished < judgeAt + 1_000, `Judge finished at ${entry.finished}`);
+}
+
 function finalUnreadableVerdict(
   { claim, completion, saved, after }: JudgeReceipts,
   reason: string
@@ -349,6 +393,7 @@ function finalUnreadableVerdict(
     cannot_judge_reason: reason,
     evidence: [],
   });
+  assertJudgeFinishTime(verdict);
   return verdict;
 }
 
@@ -368,16 +413,32 @@ async function runBoundJudge() {
   assert.deepEqual(await readRecords(), before);
   assert.equal(existsSync(judges), false);
 
-  const running = await startJudge(input, config, undefined, undefined, observed);
+  let hookCalls = 0;
+  const running = await startJudge(
+    input,
+    config,
+    undefined,
+    undefined,
+    observed,
+    undefined,
+    async (job) => {
+      hookCalls++;
+      assert.partialDeepStrictEqual(job.work, workBinding);
+      assert.deepEqual(await readJudgeFacts(job), facts);
+    }
+  );
+  assert("completion" in running);
   const { claim, completion, saved, after } = await judgeReceipts(work, running);
+  assert.equal(hookCalls, 1);
+  assert.equal(judgeStarts, 1);
   assert.equal(claim.started, observed);
   assert.deepEqual(await readJudgeFacts(saved), facts);
   assert(saved.work.packetDir);
   assert.deepEqual(await Bun.file(join(saved.work.packetDir, "argument.json")).json(), argument);
-  assert.equal(
-    after.find(({ type }) => type === "retry")?.reason,
-    "Judgement exceeded its 20-minute time limit"
-  );
+  const retry = after.find(({ type }) => type === "retry");
+  assert(retry);
+  assert.equal(retry.reason, "Judgement exceeded its 20-minute time limit");
+  assertJudgeFinishTime(retry);
   assert.equal(completion.exitCode, 1);
   return {
     kind,
@@ -391,11 +452,93 @@ async function runBoundJudge() {
   };
 }
 
+async function runOwnerWait() {
+  const { work, before: discovered } = await discover(observed);
+  const current = discovered.findLast((entry) => entry.item === item && entry.request_seq === 42);
+  assert(current);
+  const ledger = openLedger(ledgerPath);
+  const resumed = scenario === "resume-owner-wait";
+  const predecessor = resumed
+    ? await ledger.append(
+        newEntry({
+          ...workBinding,
+          type: "judging",
+          state: "judging",
+          mode: "shadow",
+          judge_session: actor,
+          session: actor,
+          actor,
+          started: observed,
+        }),
+        { ifLatest: current.id }
+      )
+    : current;
+  const before = await readRecords();
+  const prepare = () => prepareDispatchPackets(work, config, read);
+  const reason = "The owner reviews this protected document";
+  let calls = 0;
+  let competing: ProxyEntry | undefined;
+  const hook = async (
+    job: Readonly<JudgeJob>,
+    suppliedConfig: typeof config,
+    prior?: ProxyEntry
+  ) => {
+    calls++;
+    assert.equal(suppliedConfig.path, configPath);
+    assert.equal(prior?.id, predecessor.id);
+    assert.partialDeepStrictEqual(job.work, workBinding);
+    assert.partialDeepStrictEqual((await readJudgeFacts(job)).item, packetBinding);
+    if (scenario === "stale-owner-wait") {
+      competing = await ledger.append(
+        newEntry({
+          ...workBinding,
+          type: "found",
+          state: "waiting",
+          mode: "shadow",
+          session: actor,
+          actor,
+        }),
+        { ifLatest: predecessor.id }
+      );
+    }
+    return reason;
+  };
+  const launch = () =>
+    resumed
+      ? resumeJudge(actor, config, prepare, hook)
+      : startJudge(work, config, prepare, undefined, observed, undefined, hook);
+  if (scenario === "stale-owner-wait") {
+    await assert.rejects(async () => {
+      const running = await launch();
+      if ("completion" in running) await running.completion;
+    }, LedgerConflictError);
+    assert.equal(calls, 1);
+    assert.equal(judgeStarts, 0);
+    assert.deepEqual(await readRecords(), [...before, competing]);
+    return { kind, stale: true };
+  }
+  const result = await launch();
+  if ("completion" in result) await result.completion;
+  assert.equal(calls, 1);
+  assert.equal(judgeStarts, 0);
+  assert("ownerWait" in result);
+  const { ownerWait } = result;
+  assert.partialDeepStrictEqual(ownerWait, {
+    ...workBinding,
+    mode: "shadow",
+    type: "owner_wait",
+    state: "owner_wait",
+    reason,
+  });
+  assert.deepEqual(await readRecords(), [...before, ownerWait]);
+  return { kind, ownerWait: ownerWait.id };
+}
+
 async function runUnreadableJudge() {
   const { work, current } = await discover(observed);
   const running = await startJudge(work, config, () => prepareDispatchPackets(work, config, read));
   const receipts = await judgeReceipts(work, running);
-  assert.deepEqual(askCuts, [null, revisionArrived, null]);
+  assert.deepEqual(askCuts, [null, revisionArrived]);
   assert(receipts.saved.work.packetDir);
   const { facts, argument } = await boundPackets(receipts.saved.work.packetDir);
   assert.deepEqual(await readJudgeFacts(receipts.saved), facts);
@@ -450,7 +593,6 @@ async function runTransientJudge() {
   const original = await discover(firstFailureAt);
   const readPath = `${issuePath}?as_of=2026-04-01T01%3A00%3A00.123456Z`;
   const slotDueAt = "2026-04-01T01:32:00.000Z";
-  const lastFailureAt = "2026-04-01T01:33:00.000Z";
   const reason = `The required read ${readPath} has failed since ${firstFailureAt}, most recently at ${lastFailureAt}.`;
   assert.equal(original.work.free_at, firstFreeAt);
   const slots = (records: ProxyEntry[]) =>
@@ -565,5 +707,6 @@ async function runTransientJudge() {
 let result: object;
 if (transient) result = await runTransientJudge();
 else if (unreadable) result = await runUnreadableJudge();
+else if (scenario.endsWith("owner-wait")) result = await runOwnerWait();
 else result = await runBoundJudge();
 console.log(JSON.stringify(result));

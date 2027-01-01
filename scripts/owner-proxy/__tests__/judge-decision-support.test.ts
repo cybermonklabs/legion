@@ -4,7 +4,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseModelReply } from "../../../skills/owner-proxy/scripts/lib/json.ts";
 import type { DecisionContext } from "../../../skills/owner-proxy/scripts/lib/judge-context.ts";
-import type { DispatchItem } from "../../../skills/owner-proxy/scripts/lib/judge-packet.ts";
+import type {
+  DispatchItem,
+  JudgeFacts,
+} from "../../../skills/owner-proxy/scripts/lib/judge-packet.ts";
 import { decisionReadPath } from "../../../skills/owner-proxy/scripts/lib/judge-reader-tools.ts";
 import {
   privateJudgeEnvironment,
@@ -19,6 +22,69 @@ const priorAnswer = {
   same_question: false,
   context: "A direct answer on comparing two migration proposals.",
 };
+
+interface DispatchFixtureReply {
+  code: number;
+  stdout: string;
+  stderr: string;
+}
+
+type DispatchFixtureRoute = ({ path: string } | { prefix: string } | { suffix: string }) & {
+  reply: DispatchFixtureReply;
+};
+
+function dispatchJson(value: unknown): DispatchFixtureReply {
+  return { code: 0, stdout: `${JSON.stringify(value)}\n`, stderr: "" };
+}
+
+function dispatchHttpError(status: number): DispatchFixtureReply {
+  return { code: 1, stdout: "", stderr: `dispatch: status: ${status}\n` };
+}
+
+function dispatchFixture(routes: DispatchFixtureRoute[], log: string, logPrefix?: string): string {
+  return `
+import { appendFileSync as appendDispatchLog } from "node:fs";
+const dispatchRoutes = ${JSON.stringify(routes)};
+const dispatchLog = ${JSON.stringify(log)};
+const dispatchLogPrefix = ${JSON.stringify(logPrefix)};
+function dispatchReply(args) {
+  const [command, flag, resource] = args;
+  let path;
+  if (command === "whoami" && args.length === 1) path = "/api/v1/whoami";
+  if (command === "api" && args.length === 3 && flag === "--path" && resource?.startsWith("/"))
+    path = resource;
+  if (!path)
+    return { code: 2, stdout: "", stderr: "Unexpected Dispatch command " + JSON.stringify(args) + "\\n" };
+  if (dispatchLogPrefix === undefined || path.startsWith(dispatchLogPrefix))
+    appendDispatchLog(dispatchLog, path + "\\n");
+  const pathname = path.split("?", 1)[0];
+  const route = dispatchRoutes.find((route) =>
+    route.path === path ||
+    (route.prefix !== undefined && path.startsWith(route.prefix)) ||
+    (route.suffix !== undefined && pathname.endsWith(route.suffix))
+  );
+  return route?.reply ?? { code: 2, stdout: "", stderr: "Unexpected Dispatch route " + path + "\\n" };
+}
+`;
+}
+
+function interceptDispatch(fixture: string): string {
+  return `${fixture}
+const spawn = Bun.spawn;
+Bun.spawn = (...args) => {
+  const [options] = args;
+  const cmd = Array.isArray(options) ? options : options.cmd;
+  if (cmd?.[0] !== "dispatch") return Reflect.apply(spawn, Bun, args);
+  const { code, stdout, stderr } = dispatchReply(cmd.slice(1));
+  return {
+    exited: Promise.resolve(code),
+    stdout: new Blob([stdout]).stream(),
+    stderr: new Blob([stderr]).stream(),
+    kill() {},
+  };
+};
+`;
+}
 
 test("a fenced model reply must carry one unambiguous JSON value", () => {
   const fenced = '```json\n{"verdict":"hold"}\n```';
@@ -105,7 +171,6 @@ parentPort.postMessage(await decisionContext(work, facts, "owner@example.test", 
 });
 
 const readerModel = process.env.OWNER_PROXY_TEST_READER_MODEL;
-const readerTimeoutMs = readerModel ? 210_000 : 10_000;
 const uuidSlug = "01111111-1111-4222-8333-444444444445";
 
 test.each([
@@ -119,6 +184,10 @@ test.each([
     const marker = "Starguard recommends the concealed shortcut.";
     const askId = "01222222-1111-4222-8333-444444444444";
     const artifactId = "01111111-1111-4222-8333-444444444444";
+    const arrived = "2026-01-02T00:00:00Z";
+    const cutoff = "2026-01-01T23:59:59.999999Z";
+    const searchLog = join(directory, "search-paths.txt");
+    const searchPrefix = "/api/v1/search?";
     const document = {
       id: artifactId,
       issue_key: null,
@@ -145,55 +214,83 @@ test.each([
           issue_key: fixture.issue,
           artifact_id: artifactId,
           kind: "question",
-          created_at: "2026-01-02T00:00:00Z",
+          created_at: arrived,
           question: marker,
           options: [{ label: "One", description: marker }],
         },
       },
     };
-    try {
-      await writeFile(
-        join(directory, "dispatch"),
-        `#!${process.execPath}
-import { appendFileSync } from "node:fs";
-if (Bun.argv[2] === "whoami" || Bun.argv[Bun.argv.indexOf("--path") + 1] === "/api/v1/whoami") {
-  console.log(JSON.stringify({ kind: "agent", owner: "owner@example.test" }));
-  process.exit(0);
-}
-const url = new URL(Bun.argv[Bun.argv.indexOf("--path") + 1], "http://localhost");
-const asOf = url.searchParams.get("as_of");
-const routes = ${JSON.stringify(paths)};
-if (url.pathname === "/api/v1/search") {
-  appendFileSync(${JSON.stringify(join(directory, "queries.jsonl"))}, JSON.stringify(url.searchParams.get("q")) + "\\n");
-  console.log(JSON.stringify({results:[]}));
-} else if (url.pathname.endsWith("/comments")) {
-  console.log("[]");
-} else if (url.pathname === "/api/v1/me/answers") {
-  console.log(JSON.stringify({answers:[]}));
-} else if (url.pathname === "/api/v1/me/reviews") {
-  console.log(JSON.stringify({reviews:[]}));
-} else if (Object.hasOwn(routes, url.pathname) &&
-    (!url.pathname.startsWith("/api/v1/asks/") || !asOf ||
-      asOf === "2026-01-02T00:00:00Z" || asOf === "2026-01-02T00:00:00.000000Z")) {
-  const value = routes[url.pathname];
-  if (asOf !== "2026-01-01T23:59:59.999999Z") {
-    if (value.title) value.title = ${JSON.stringify(marker)};
-    if (value.name) value.name = ${JSON.stringify(marker)};
-  }
-  console.log(JSON.stringify(value));
-} else {
-  throw new Error("Unexpected fixture route: " + url.pathname);
-}
-`,
-        { mode: 0o700 }
+    const routes: DispatchFixtureRoute[] = [
+      {
+        path: "/api/v1/whoami",
+        reply: dispatchJson({ kind: "agent", owner: "owner@example.test" }),
+      },
+      { prefix: searchPrefix, reply: dispatchJson({ results: [] }) },
+      { suffix: "/comments", reply: dispatchJson([]) },
+      { prefix: "/api/v1/me/answers?", reply: dispatchJson({ rows: [] }) },
+      { prefix: "/api/v1/me/reviews?", reply: dispatchJson({ rows: [] }) },
+    ];
+    for (const [path, value] of Object.entries(paths)) {
+      const at = (date: string) => `${path}?as_of=${encodeURIComponent(date)}`;
+      const reply = dispatchJson(value);
+      if (path.startsWith("/api/v1/asks/")) {
+        for (const arrivalPath of [path, at(arrived), at("2026-01-02T00:00:00.000000Z")]) {
+          routes.push({ path: arrivalPath, reply });
+        }
+        continue;
+      }
+      const latest = dispatchJson({
+        ...value,
+        ...("title" in value ? { title: marker } : {}),
+        ...("name" in value ? { name: marker } : {}),
+      });
+      routes.push(
+        { path: at(cutoff), reply },
+        { path, reply: latest },
+        { prefix: `${path}?`, reply: latest }
       );
+    }
+    const intercept = interceptDispatch(dispatchFixture(routes, searchLog, searchPrefix));
+    try {
       const launcher = (readerModel ? Bun.which("omp") : join(directory, "omp")) ?? "";
       if (!launcher) throw new Error("The real decision reader needs omp on PATH");
-      if (!readerModel)
+      if (readerModel) {
+        const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
+        const cases = routes
+          .map((route) => {
+            const pattern =
+              "path" in route
+                ? quote(route.path)
+                : "prefix" in route
+                  ? `${quote(route.prefix)}*`
+                  : `*${quote(route.suffix)}|*${quote(`${route.suffix}?`)}*`;
+            const { code, stdout, stderr } = route.reply;
+            return `${pattern}) printf '%s' ${quote(stdout)}; printf '%s' ${quote(stderr)} >&2; exit ${code} ;;`;
+          })
+          .join("\n");
+        await writeFile(
+          join(directory, "dispatch"),
+          `#!/bin/sh
+if [ "$#" -eq 1 ] && [ "$1" = whoami ]; then set -- api --path /api/v1/whoami; fi
+[ "$#" -eq 3 ] && [ "$1" = api ] && [ "$2" = --path ] || exit 2
+case "$3" in
+  ${quote(searchPrefix)}*) printf '%s\\n' "$3" >> ${quote(searchLog)} ;;
+esac
+case "$3" in
+  ${cases}
+  *) printf 'Unexpected fixture route: %s\\n' "$3" >&2; exit 2 ;;
+esac
+`,
+          { mode: 0o700 }
+        );
+      } else {
         await writeFile(
           launcher,
           `#!${process.execPath}
+${intercept}
 const flags = Bun.argv.slice(2);
+if (flags[flags.indexOf("--tools") + 1] !== "read")
+  throw new Error("The decision reader needs read-only tools");
 const { default: activate } = await import(flags[flags.indexOf("--extension") + 1]);
 const tools = new Map();
 activate({ on() {}, registerTool(tool) { tools.set(tool.name, tool); } });
@@ -213,32 +310,34 @@ for await (const line of console) {
 `,
           { mode: 0o700 }
         );
-      const lib = join(import.meta.dir, "../../../skills/owner-proxy/scripts/lib");
-      const command = `
-      import { decisionContext } from ${JSON.stringify(join(lib, "judge-context.ts"))};
-      import { describeDispatchItem, dispatchArgument, dispatchFacts } from ${JSON.stringify(join(lib, "judge-packet.ts"))};
-      const item = await describeDispatchItem(${JSON.stringify(`dispatch://${fixture.scope}/ask/${askId}`)});
-      const facts = await dispatchFacts(item, "owner@example.test");
-      if (JSON.stringify(facts).includes(${JSON.stringify(marker)}))
-        throw new Error("The sealed question appeared in the prepared facts");
-      const directory = ${JSON.stringify(directory)};
-      const result = await decisionContext(item, facts, "owner@example.test", directory, {
-        directory, model: ${JSON.stringify(readerModel ?? "fixture/model")}, timeoutMs: ${readerTimeoutMs}
-      });
-      console.log(JSON.stringify({ ...result, facts, argument: await dispatchArgument(item) }));
-    `;
-      const child = Bun.spawnSync([process.execPath, "--eval", command], {
-        env: {
-          ...process.env,
-          PATH: `${directory}:${process.env.PATH}`,
-          OWNER_PROXY_OMP: launcher,
-        },
-        stderr: "pipe",
-        stdout: "pipe",
-        timeout: readerTimeoutMs + 5_000,
-      });
-      expect(child.exitCode, child.stderr.toString()).toBe(0);
-      const result = JSON.parse(child.stdout.toString());
+      }
+      const lib = new URL("../../../skills/owner-proxy/scripts/lib/", import.meta.url);
+      const result = await runInPrivateJudgeWorker<
+        DecisionContext & { facts: JudgeFacts; argument: string }
+      >(
+        `${intercept}
+import { decisionContext } from ${JSON.stringify(new URL("judge-context.ts", lib).href)};
+import { describeDispatchItem, dispatchArgument, dispatchFacts } from ${JSON.stringify(
+          new URL("judge-packet.ts", lib).href
+        )};
+const { directory, reference, marker, model } = workerData;
+const item = await describeDispatchItem(reference);
+const facts = await dispatchFacts(item, "owner@example.test");
+if (JSON.stringify(facts).includes(marker))
+  throw new Error("The sealed question appeared in the prepared facts");
+const context = await decisionContext(item, facts, "owner@example.test", directory, {
+  directory, model, timeoutMs: 4_000,
+});
+parentPort.postMessage({ ...context, facts, argument: await dispatchArgument(item) });`,
+        privateJudgeEnvironment(directory, { OWNER_PROXY_OMP: launcher }),
+        {
+          directory,
+          reference: `dispatch://${fixture.scope}/ask/${askId}`,
+          marker,
+          model: readerModel ?? "fixture/model",
+        }
+      );
+      expect(result.as_of).toBe(cutoff);
       expect(result.argument).toContain(marker);
       expect(result.facts.subject).toBe("Answer the Dispatch question.");
       if (!fixture.issue) expect(result.facts.cannotRead).toContain("Cannot read");
@@ -253,7 +352,12 @@ for await (const line of console) {
             (entry) => entry.type === "message_end" && entry.message?.role === "user"
           )?.message.content[0].text
         : await readFile(join(session, "reader-input.json"), "utf8");
-      const queries = jsonLines(await readFile(join(directory, "queries.jsonl"), "utf8"));
+      const searches = (await readFile(searchLog, "utf8"))
+        .trimEnd()
+        .split("\n")
+        .map((path) => new URL(path, "http://localhost"));
+      for (const search of searches) expect(search.searchParams.get("as_of")).toBe(cutoff);
+      const queries = searches.map((search) => search.searchParams.get("q"));
       expect(typeof input).toBe("string");
       for (const value of [input, ...queries])
         expect(value).not.toMatch(/Starguard|concealed shortcut/);
@@ -265,13 +369,12 @@ for await (const line of console) {
         expect(queries).toEqual([fixture.title]);
       }
       expect(JSON.parse(input)).toMatchObject(
-        fixture.issue ? { issue: fixture.issue } : { project: "TEST" }
+        fixture.issue ? { issue: fixture.issue } : { project: "TEST", artifact: artifactId }
       );
     } finally {
       await rm(directory, { recursive: true, force: true });
     }
-  },
-  readerTimeoutMs + 10_000
+  }
 );
 
 test("decision history uses until and historical source reads use as_of", () => {
@@ -514,16 +617,17 @@ async function checkTrackedDecisionRead(fixture: (typeof decisionReadCases)[numb
       },
       [identityPath]: fixture.response === "missing-owner" ? { kind: "agent" } : identity,
     };
-    const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
-    const fault =
-      typeof fixture.response === "number"
-        ? `${quote(failedPath)}) printf 'dispatch: status: %s\\n' ${fixture.response} >&2; exit 1 ;;`
-        : fixture.response === "broken-json"
-          ? `${quote(identityPath)}) printf '{\\n' ;;`
-          : "";
-    const responses = Object.entries(routes)
-      .map(([path, value]) => `${quote(path)}) printf '%s\\n' ${quote(JSON.stringify(value))} ;;`)
-      .join("\n");
+    const dispatchRoutes: DispatchFixtureRoute[] = Object.entries(routes).map(([path, value]) => {
+      if (path === failedPath && typeof fixture.response === "number") {
+        return { path, reply: dispatchHttpError(fixture.response) };
+      }
+      if (path === identityPath && fixture.response === "broken-json") {
+        return { path, reply: { code: 0, stdout: "{\n", stderr: "" } };
+      }
+      return { path, reply: dispatchJson(value) };
+    });
+    dispatchRoutes.push({ path: missingIssuePath, reply: dispatchHttpError(404) });
+    const intercept = interceptDispatch(dispatchFixture(dispatchRoutes, callLog));
     await mkdir(root, { recursive: true, mode: 0o700 });
     await Promise.all([
       Bun.write(
@@ -586,23 +690,9 @@ async function checkTrackedDecisionRead(fixture: (typeof decisionReadCases)[numb
       ),
       Bun.write(join(root, "instructions.json"), "{}"),
       writeFile(
-        join(directory, "dispatch"),
-        `#!/bin/sh
-path="$3"
-if [ "$1" = whoami ]; then path=/api/v1/whoami; fi
-printf '%s\\n' "$path" >> ${quote(callLog)}
-case "$path" in
-  ${fault}
-  ${quote(missingIssuePath)}) printf 'dispatch: status: 404\\n' >&2; exit 1 ;;
-  ${responses}
-  *) printf 'Unexpected Dispatch route %s\\n' "$path" >&2; exit 2 ;;
-esac
-`,
-        { mode: 0o700 }
-      ),
-      writeFile(
         launcher,
         `#!${process.execPath}
+${intercept}
 const { default: activate } = await import(Bun.argv[Bun.argv.indexOf("--extension") + 1]);
 const tools = new Map();
 activate({ on() {}, registerTool(tool) { tools.set(tool.name, tool); } });
@@ -665,6 +755,7 @@ for await (const line of console) {
       ),
     ]);
     const script = `
+${intercept}
 import { loadConfig } from ${JSON.stringify(new URL("config.ts", lib).href)};
 import { withJudgeRead } from ${JSON.stringify(new URL("judge-read-failures.ts", lib).href)};
 import activateJudgeTools from ${JSON.stringify(new URL("judge-tools.ts", lib).href)};

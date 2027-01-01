@@ -91,7 +91,7 @@ export async function switchLedgerCommand(args: string[], configPath?: string) {
     throw new Error(`The target has a different record at ${id}`);
   }
   for (const entry of entries) {
-    if (!existing.has(entry.id)) await target.append(entry);
+    if (!existing.has(entry.id)) await target.append(entry, { preserveAppendOrder: true });
   }
   if (!isDeepStrictEqual(expected, byID(await source.readDays())))
     throw new Error("The source ledger changed during the switch. Quiesce its writers and retry");

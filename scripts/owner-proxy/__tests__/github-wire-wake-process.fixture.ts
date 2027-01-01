@@ -1,3 +1,5 @@
+export const fixtureBrokerSelf = '{"grants":[],"pending_requests":[]}';
+
 export interface RelayedDispatchRequest {
   run: number;
   command: "api" | "comment";

@@ -83,8 +83,14 @@ export function githubArchitectureFixture(routes: readonly GithubWireRoute[]) {
       if (!gitSha.test(head)) continue;
       reply(path, {
         number: field(pull.json, "number"),
+        state: field(pull.json, "state"),
+        merged: field(pull.json, "merged"),
         head: { sha: head },
-        base: { ref: "main", repo: { full_name: repository } },
+        base: {
+          ref: "main",
+          sha: stringField(field(pull.json, "base"), "sha"),
+          repo: { full_name: repository },
+        },
       });
     }
     reply("/git/ref/heads/main", {

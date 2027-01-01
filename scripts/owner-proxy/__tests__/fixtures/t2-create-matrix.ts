@@ -1,11 +1,13 @@
 import { expect } from "bun:test";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
+import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import type { ProxyEntry } from "../../../../skills/owner-proxy/scripts/lib/entry.ts";
 import type { WakeResult } from "../../../../skills/owner-proxy/scripts/lib/wake-engine.ts";
 import { attestDispatchFixture } from "./dispatch-attestation.ts";
 import { DispatchDocuments } from "./dispatch-documents.ts";
+import { runInPrivateJudgeWorker } from "./private-judge-environment.ts";
 import { matrixServer, readMatrixBody } from "./t2-matrix-http.ts";
 
 export type MatrixFault = "503" | "malformed" | "lost response" | "at deadline";
@@ -30,52 +32,85 @@ const failure = {
   message: "The fixture question missed its event.",
 };
 
-const fakeDispatch = `#!${process.execPath}
-const [command, ...args] = Bun.argv.slice(2);
-const flag = (name) => args[args.indexOf(name) + 1];
-const option = (name) => args.includes(name) ? flag(name) : undefined;
-let path = option("--path");
-let method = option("--method") ?? "GET";
-let body;
-if (command === "api" && method === "POST") body = JSON.parse(await Bun.stdin.text());
-if (command === "comment") {
-  path = ${JSON.stringify(reportPath)};
-  method = "POST";
-  body = { body: await Bun.stdin.text(), actor: { kind: "session", id: process.env.OMP_SESSION_ID } };
-}
-if (command === "artifact") {
-  path = ${JSON.stringify(artifactPath)};
-  method = "POST";
-  body = { name: flag("--name"), content: flag("--content"), actor: { kind: "session", id: process.env.OMP_SESSION_ID } };
-}
-if (command === "doc-edit") {
-  if (option("--project") !== "PROBE" || option("--artifact") !== ${JSON.stringify(daySlug)}) process.exit(88);
-  path = "/fixture/document-edit";
-  method = "PUT";
-  body = { ops: JSON.parse(await Bun.stdin.text()), match: JSON.parse(flag("--precondition-json")) };
-}
-if (!path) process.exit(88);
-const key = option("--idempotency-key");
-const headers = new Headers();
-if (key) headers.set("Idempotency-Key", key);
-if (body) headers.set("Content-Type", "application/json");
-if (args.includes("--keyed-outcome")) headers.set("X-Fixture-Keyed-Outcome", "true");
-try {
-  const response = await fetch(process.env.DISPATCH_URL + path, {
-    method, headers, body: body ? JSON.stringify(body) : undefined,
+const fakeDispatch = `
+async function dispatchReply({ cmd, env = process.env, stdin }, signal) {
+  const [, command, ...args] = cmd;
+  const flag = (name) => args[args.indexOf(name) + 1];
+  const option = (name) => args.includes(name) ? flag(name) : undefined;
+  const input = () => stdin instanceof Blob ? stdin.text() : "";
+  let path = option("--path");
+  let method = option("--method") ?? "GET";
+  let body;
+  if (command === "api" && method === "POST") body = JSON.parse(await input());
+  if (command === "comment") {
+    path = ${JSON.stringify(reportPath)};
+    method = "POST";
+    body = { body: await input(), actor: { kind: "session", id: env.OMP_SESSION_ID } };
+  }
+  if (command === "artifact") {
+    path = ${JSON.stringify(artifactPath)};
+    method = "POST";
+    body = { name: flag("--name"), content: flag("--content"), actor: { kind: "session", id: env.OMP_SESSION_ID } };
+  }
+  if (command === "doc-edit") {
+    if (option("--project") !== "PROBE" || option("--artifact") !== ${JSON.stringify(daySlug)}) {
+      throw new Error("Unexpected fixture document edit");
+    }
+    path = "/fixture/document-edit";
+    method = "PUT";
+    body = { ops: JSON.parse(await input()), match: JSON.parse(flag("--precondition-json")) };
+  }
+  if (!path || env.DISPATCH_URL !== process.env.DISPATCH_URL) {
+    throw new Error("Unexpected fixture Dispatch destination");
+  }
+  const key = option("--idempotency-key");
+  const headers = new Headers();
+  if (key) headers.set("Idempotency-Key", key);
+  if (body) headers.set("Content-Type", "application/json");
+  if (args.includes("--keyed-outcome")) headers.set("X-Fixture-Keyed-Outcome", "true");
+  const response = await fetch(env.DISPATCH_URL + path, {
+    method, headers, body: body ? JSON.stringify(body) : undefined, signal,
   });
   const text = await response.text();
-  if (response.status >= 400) {
-    console.error("dispatch: status: " + response.status);
-    console.log(JSON.parse(text));
-    process.exitCode = 1;
-  } else {
-    console.log(text);
-  }
-} catch (error) {
-  console.error("Fixture connection closed before a response: " + error);
-  process.exitCode = 1;
+  if (response.status < 400) return { code: 0, stdout: text + "\\n", stderr: "" };
+  const detail = JSON.parse(text);
+  return {
+    code: 1,
+    stdout: (typeof detail === "string" ? detail : Bun.inspect(detail)) + "\\n",
+    stderr: "dispatch: status: " + response.status + "\\n",
+  };
 }
+const spawn = Bun.spawn;
+Bun.spawn = (...args) => {
+  const options = args[0];
+  if (Array.isArray(options) || options.cmd[0] !== "dispatch") {
+    return Reflect.apply(spawn, Bun, args);
+  }
+  const cancellation = new AbortController();
+  const reply = dispatchReply(options, cancellation.signal).catch((error) => ({
+    code: 1,
+    stdout: "",
+    stderr: "Fixture connection closed before a response: " + error + "\\n",
+  }));
+  function stream(channel) {
+    let cancelled = false;
+    return new ReadableStream({
+      async pull(controller) {
+        const text = (await reply)[channel];
+        if (cancelled) return;
+        if (text) controller.enqueue(Buffer.from(text));
+        controller.close();
+      },
+      cancel() { cancelled = true; },
+    });
+  }
+  return {
+    exited: reply.then(({ code }) => code),
+    stdout: stream("stdout"),
+    stderr: stream("stderr"),
+    kill: () => cancellation.abort(),
+  };
+};
 `;
 
 const wakeProbe = `
@@ -83,11 +118,13 @@ import { existsSync, readFileSync } from "node:fs";
 import { newEntry } from ${JSON.stringify(`${lib}entry.ts`)};
 import { sendFailure } from ${JSON.stringify(`${lib}failure-delivery.ts`)};
 import { deliverFailure } from ${JSON.stringify(`${lib}failure-report.ts`)};
+import { DispatchLedgerCreateUnknown } from ${JSON.stringify(`${lib}ledger-day-create.ts`)};
 import { openLedger } from ${JSON.stringify(`${lib}ledger.ts`)};
 import { runReportPath } from ${JSON.stringify(`${lib}run-report-file.ts`)};
 import { runWake } from ${JSON.stringify(`${lib}wake-engine.ts`)};
 import { pendingReports } from ${JSON.stringify(`${lib}wake-reports.ts`)};
 
+${fakeDispatch}
 const session = process.env.OMP_SESSION_ID;
 const later = process.env.FIXTURE_PHASE === "later";
 const comment = process.env.FIXTURE_CREATE === "failure comment";
@@ -115,6 +152,7 @@ const reads = [];
 const deadlineMs = 240_000;
 let result;
 let ambiguity;
+let committedLedgerCreate;
 try {
   result = await runWake({
     config,
@@ -138,14 +176,20 @@ try {
     report: (failure, previous) => deliverFailure(config, failure, undefined, sendFailure, previous),
   });
 } catch (error) {
-  if (comment || later || !(error instanceof Error) || !error.message.startsWith("Ambiguous ledger write ")) throw error;
-  ambiguity = error.message;
+  if (comment || later) throw error;
+  if (error instanceof DispatchLedgerCreateUnknown && error.committed) {
+    committedLedgerCreate = { key: error.key, target: error.target };
+  } else if (error instanceof Error && error.message.startsWith("Ambiguous ledger write ")) {
+    ambiguity = error.message;
+  } else {
+    throw error;
+  }
 }
 const saved = comment || later ? await ledger.readDays() : [];
 const journal = comment
   ? readFileSync(runReportPath(), "utf8").trimEnd().split("\\n").map(JSON.parse)
   : [];
-console.log(JSON.stringify({ result, ambiguity, appendedWake, reads, records: saved, pending: [...pendingReports(saved)], journal }));
+const wakeResult = JSON.stringify({ result, ambiguity, committedLedgerCreate, appendedWake, reads, records: saved, pending: [...pendingReports(saved)], journal });
 `;
 
 interface CreateBody {
@@ -158,6 +202,7 @@ interface CreateBody {
 interface ProbeResult {
   result?: WakeResult;
   ambiguity?: string;
+  committedLedgerCreate?: { key: string; target: string };
   appendedWake?: ProxyEntry;
   reads: string[];
   records: ProxyEntry[];
@@ -166,7 +211,8 @@ interface ProbeResult {
 }
 
 export async function assertCreateFault(operation: MatrixCreate, fault: MatrixFault) {
-  const directory = await mkdtemp(join(tmpdir(), "owner-proxy-create-matrix-"));
+  const malformedDayReceipt = operation === "project ledger document" && fault === "malformed";
+  const directory = await mkdtemp(join(memoryRoot(), "owner-proxy-create-matrix-"));
   const cutPath = join(directory, "deadline");
   const docs = new DispatchDocuments();
   const posts: { key: string | undefined; body: CreateBody; typed: boolean }[] = [];
@@ -285,23 +331,29 @@ export async function assertCreateFault(operation: MatrixCreate, fault: MatrixFa
   const env = {
     ...process.env,
     ...attestDispatchFixture(directory, server.origin),
+    ...bunCacheOff,
     FIXTURE_CREATE: operation,
     FIXTURE_CUT_PATH: cutPath,
     FIXTURE_LEDGER: join(directory, "ledger.md"),
-    PATH: `${directory}:${process.env.PATH}`,
     XDG_STATE_HOME: directory,
   };
-  const probe = join(directory, "wake-probe.ts");
   async function wake(later: boolean): Promise<ProbeResult> {
-    const processResult = Bun.spawn([process.execPath, probe], {
-      env: {
-        ...env,
-        FIXTURE_PHASE: later ? "later" : "first",
-        OMP_SESSION_ID: later ? replacement : owner,
-      },
-      stdout: "pipe",
-      stderr: "pipe",
-    });
+    const wakeEnv = {
+      ...env,
+      FIXTURE_PHASE: later ? "later" : "first",
+      OMP_SESSION_ID: later ? replacement : owner,
+    };
+    if (later) {
+      const encoded = await runInPrivateJudgeWorker<string>(
+        `${wakeProbe}\nparentPort.postMessage(wakeResult);`,
+        wakeEnv
+      );
+      return JSON.parse(encoded) as ProbeResult;
+    }
+    const processResult = Bun.spawn(
+      [process.execPath, "--no-env-file", "--eval", `${wakeProbe}\nconsole.log(wakeResult);`],
+      { env: wakeEnv, stdout: "pipe", stderr: "pipe" }
+    );
     const [code, stdout, stderr] = await Promise.all([
       processResult.exited,
       new Response(processResult.stdout).text(),
@@ -311,8 +363,6 @@ export async function assertCreateFault(operation: MatrixCreate, fault: MatrixFa
     return JSON.parse(stdout) as ProbeResult;
   }
   try {
-    await writeFile(join(directory, "dispatch"), fakeDispatch, { mode: 0o700 });
-    await writeFile(probe, wakeProbe);
     const stopped = await wake(false);
     expect(posts).toHaveLength(1);
     expect(faultHits).toEqual([fault]);
@@ -373,7 +423,13 @@ export async function assertCreateFault(operation: MatrixCreate, fault: MatrixFa
       expect(historyReads).toBe(1);
     } else {
       expect(stopped.result).toBeUndefined();
-      expect(stopped.ambiguity).toMatch(/^Ambiguous ledger write \S+: /);
+      if (malformedDayReceipt) {
+        expect(stopped.committedLedgerCreate?.key).toBe(post?.key);
+        expect(stopped.committedLedgerCreate?.target).toBe(`dispatch://PROBE/artifact/${daySlug}`);
+        expect(stopped.ambiguity).toBeUndefined();
+      } else {
+        expect(stopped.ambiguity).toMatch(/^Ambiguous ledger write \S+: /);
+      }
     }
     if (comment) {
       expect(post?.body.body).toContain(failure.item);
@@ -411,7 +467,7 @@ export async function assertCreateFault(operation: MatrixCreate, fault: MatrixFa
     }
 
     recovering = true;
-    if (committedWithoutReceipt) visible = true;
+    if (committedWithoutReceipt || malformedDayReceipt) visible = true;
     const resumed = await wake(true);
     expect(typeof resumed.result?.wake).toBe("string");
     expect(resumed.result).toMatchObject({
@@ -435,7 +491,7 @@ export async function assertCreateFault(operation: MatrixCreate, fault: MatrixFa
       expect(historyReads).toBe(2);
     } else {
       expect(commits).toEqual([expectedOriginal]);
-      expect(posts).toEqual(fault === "at deadline" ? [post] : [post, post]);
+      expect(posts).toEqual(fault === "at deadline" || malformedDayReceipt ? [post] : [post, post]);
     }
     if (comment) {
       if (!committedWithoutReceipt) {

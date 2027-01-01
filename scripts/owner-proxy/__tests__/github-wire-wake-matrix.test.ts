@@ -18,6 +18,7 @@ import { type Case, faultKinds, route, type WakePath } from "./github-wire-matri
 import { definitiveDeploymentProfile, deploymentCases } from "./github-wire-matrix-deployments.ts";
 import { reviewCases } from "./github-wire-matrix-reviews.ts";
 import {
+  createGithubWireExecutables,
   createGithubWireWakeDriver,
   type GithubWireTrace,
   type GithubWireWakeDriver,
@@ -33,12 +34,20 @@ const bazelSmoke =
   process.env.LEGION_CASE_CAP_TARGET === "//scripts/owner-proxy:bun_test_github_wire";
 const inProcessGitHubBroker = !bazelSmoke;
 let dispatchRelay: Awaited<ReturnType<typeof startDispatchRelay>> | undefined;
+let executables: Awaited<ReturnType<typeof createGithubWireExecutables>> | undefined;
 
 if (inProcessGitHubBroker) {
   beforeAll(async () => {
+    executables = await createGithubWireExecutables();
     dispatchRelay = await startDispatchRelay();
   });
-  afterAll(() => dispatchRelay?.close());
+  afterAll(async () => {
+    try {
+      await dispatchRelay?.close();
+    } finally {
+      await executables?.close();
+    }
+  });
 }
 
 function latestItem(rows: readonly ProxyEntry[], item: string) {
@@ -94,6 +103,7 @@ test("a genuine named review reads the named pull and never starts listing, sear
     inProcessGitHubRead: bazelSmoke,
     inProcessGitHubBroker,
     dispatchRelaySocket: dispatchRelay?.socket,
+    executableDirectory: executables?.directory,
     kinds: { deployments: "shadow", code_owner_reviews: "shadow" },
     projects: review.options.projects,
     projectRepositories: {
@@ -155,6 +165,7 @@ async function exercise(scenario: Case, path: WakePath, fault: GitHubWireFault) 
       ...profile.options,
       inProcessGitHubBroker,
       dispatchRelaySocket: dispatchRelay?.socket,
+      executableDirectory: executables?.directory,
       parallelJudges: scenario.stage === "packet",
       inProcessGitHubRead:
         bazelSmoke &&
@@ -422,6 +433,7 @@ test("a failed deployment comparison never replays an independently proven rejec
     ...profile.options,
     inProcessGitHubBroker,
     dispatchRelaySocket: dispatchRelay?.socket,
+    executableDirectory: executables?.directory,
     routes: [...profile.responses].map(([url, reply]) => route(url, reply)),
   });
   try {

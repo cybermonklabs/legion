@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import type { Mode, ProxyConfig } from "./config.ts";
 import { newEntry, type ProxyEntry } from "./entry.ts";
 import type { InstructionSeal } from "./instruction-seal.ts";
+import type { JudgeGuidanceReceipt } from "./judge-instructions.ts";
 import type { FixedVerdict, StagedJudgement } from "./judge-stages.ts";
 import { UnrecognizedHold, withAttribution } from "./judge-verdict.ts";
 import { type JudgeJob, judgeDue, judgeFields, matchesWork } from "./judge-work.ts";
@@ -47,11 +48,11 @@ export function finalJudgeEntry(input: {
   result: StagedJudgement;
   mode: Exclude<Mode, "off">;
   seal: InstructionSeal;
-  missingSpecs?: readonly string[];
+  guidanceReceipt: JudgeGuidanceReceipt;
   finished: string;
   cost: number;
 }) {
-  const { job, config, result, mode, seal, finished, cost } = input;
+  const { job, config, result, mode, seal, guidanceReceipt, finished, cost } = input;
   const { verdict, ...prior } = result;
   const finalVerdict =
     verdict.verdict === "act"
@@ -60,12 +61,12 @@ export function finalJudgeEntry(input: {
   return newEntry({
     ...judgeFields(job),
     ...prior,
+    ...guidanceReceipt,
+    ...seal,
     ...finalVerdict,
     type: "verdict",
     state: "final",
     mode,
-    ...seal,
-    ...(input.missingSpecs?.length && { missing_approved_specs: input.missingSpecs }),
     finished,
     due: judgeDue(job.work),
     sample: recordedJudgeSample(input.records, job.work),

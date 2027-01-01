@@ -71,6 +71,7 @@ function reviewFixture(
           number,
           html_url: reviewItem(repository, number),
           state: "open",
+          merged: false,
           head: { sha: head },
           base: { sha: base },
           requested_reviewers: teamReview ? [] : [{ login: owner }],

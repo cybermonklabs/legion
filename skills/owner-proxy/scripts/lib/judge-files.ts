@@ -24,12 +24,21 @@ import {
   sameDispatchRevision,
   UnreadableDispatchFact,
 } from "./judge-packet.ts";
-import { PersistentJudgeReadFailure } from "./judge-read-failures.ts";
+import {
+  PersistentJudgeReadFailure,
+  UnreadableJudgeFact,
+  withJudgeRead,
+} from "./judge-read-failures.ts";
 import { JUDGE_TIMEOUT_MS, type JudgeJob } from "./judge-work.ts";
 import { matchesPacketBinding, type RequestBinding, requestBinding } from "./request-binding.ts";
 import { timestampMicros } from "./timestamp.ts";
 
 export type PrepareJudgePackets = () => Promise<string | undefined>;
+export type JudgeQualifier = (
+  config: ProxyConfig,
+  records: readonly ProxyEntry[],
+  work: JudgeJob["work"]
+) => Promise<unknown>;
 
 interface WithheldField {
   source: string;
@@ -50,6 +59,11 @@ export type JudgedItem =
       observation_source?: string;
       evidence_at?: string;
     };
+
+function isDispatchItem(item: JudgedItem | undefined): item is DispatchItem {
+  return item?.kind === "approvals" || item?.kind === "questions";
+}
+
 interface FactsFile {
   item: JudgedItem;
   facts: JudgeFacts;
@@ -121,7 +135,7 @@ export async function prepareJudgePacket(
       ...job.work,
       arrived: item.arrived,
       revision_arrived: undefined,
-      request_seq: "id" in item ? item.request_seq : undefined,
+      request_seq: isDispatchItem(item) ? item.request_seq : undefined,
     });
     if (source !== packetDir) {
       if (await Bun.file(join(packetDir, "facts.json")).exists())
@@ -206,7 +220,7 @@ type FactsBinding = "claim" | "newer" | "replacement";
 
 function validateFactsBinding(item: JudgedItem, work: JudgeJob["work"], binding: FactsBinding) {
   if (matchesPacketBinding(work, item)) return;
-  const dispatch = item?.kind === "questions" || item?.kind === "approvals";
+  const dispatch = isDispatchItem(item);
   if (binding === "replacement" && dispatch)
     throw new DispatchRevisionMoved("The replacement packet does not match the claimed arrival");
   if (binding === "newer" && dispatch) {
@@ -248,6 +262,12 @@ function parseJudgeFacts(
 ): FactsFile {
   const packet: FactsFile = JSON.parse(text);
   validateFactsBinding(packet?.item, work, binding);
+  if (isDispatchItem(packet.item)) {
+    const arrival = timestampMicros(packet.item.arrived);
+    const original = timestampMicros(work.arrived);
+    if (arrival === undefined || original === undefined || arrival < original)
+      throw new Error("The Dispatch packet arrival predates the queued revision");
+  }
   if (!Array.isArray(packet.facts?.evidence) || !Array.isArray(packet.withheld)) {
     throw new Error("The facts packet is unreadable");
   }
@@ -277,11 +297,7 @@ export async function prepareJudgeInputs(
   job: JudgeJob,
   config: ProxyConfig,
   records: ProxyEntry[],
-  qualify?: (
-    config: ProxyConfig,
-    records: readonly ProxyEntry[],
-    work: JudgeJob["work"]
-  ) => Promise<unknown>
+  qualify?: JudgeQualifier
 ) {
   const { item, facts, withheld } = await readJudgeFacts(job);
   if (facts.cannotRead) return { item, facts };
@@ -292,7 +308,8 @@ export async function prepareJudgeInputs(
       item.issue && link === `dispatch://${item.issue}` && text.trimStart().startsWith("{")
   );
   const issueFacts: unknown = issueEvidence ? JSON.parse(issueEvidence.text) : undefined;
-  const repo = "repository" in item ? item.repository : stringField(issueFacts, "resolved_repo");
+  const dispatch = isDispatchItem(item);
+  const repo = dispatch ? stringField(issueFacts, "resolved_repo") : item.repository;
   function source(repo: string) {
     return {
       repo,
@@ -305,7 +322,7 @@ export async function prepareJudgeInputs(
   }
   const repository = repo
     ? source(repo)
-    : !item.issue && !job.replayGuidance && "id" in item
+    : dispatch && !item.issue && !job.replayGuidance
       ? async () => {
           const mapped = await readProjectRepository(config, item.project, job.work);
           return mapped ? source(mapped) : undefined;
@@ -328,7 +345,11 @@ export async function prepareJudgeInputs(
   let guidanceReceipt: Awaited<ReturnType<typeof writeJudgeInstructions>>;
   let qualification: unknown;
   try {
-    qualification = await qualify?.(config, records, job.work);
+    if (qualify) {
+      qualification = await withJudgeRead(config, job.work, "qualification", () =>
+        qualify(config, records, job.work)
+      );
+    }
     guidanceReceipt = await writeJudgeInstructions(
       directory,
       config,
@@ -340,7 +361,7 @@ export async function prepareJudgeInputs(
       scope
     );
   } catch (error) {
-    if (!(error instanceof PersistentJudgeReadFailure || error instanceof UnreadableDispatchFact))
+    if (!(error instanceof PersistentJudgeReadFailure || error instanceof UnreadableJudgeFact))
       throw error;
     return { item, facts: { ...facts, cannotRead: error.message } };
   }
@@ -350,7 +371,7 @@ export async function prepareJudgeInputs(
       JSON.stringify({
         ...facts,
         as_of: item.evidence_at,
-        ...("id" in item ? { revision_arrived: item.arrived, request_seq: item.request_seq } : {}),
+        ...(dispatch ? { revision_arrived: item.arrived, request_seq: item.request_seq } : {}),
         withheld,
       }),
       { mode: 0o600 }

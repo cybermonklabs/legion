@@ -1,7 +1,12 @@
-import { expect, test } from "bun:test";
-import { mkdtemp, readdir, readFile, writeFile } from "node:fs/promises";
+import { afterEach, expect, test } from "bun:test";
+import { readdir, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Worker } from "node:worker_threads";
+import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
+import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root";
+import { memoryRoot } from "@legion/test-fixtures/memory-root";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import type { ProxyFailure } from "../../../skills/owner-proxy/scripts/lib/failure-report.ts";
 import { type Ledger, openLedger } from "../../../skills/owner-proxy/scripts/lib/ledger.ts";
 import type { WakeResult } from "../../../skills/owner-proxy/scripts/lib/wake-engine.ts";
@@ -17,23 +22,19 @@ const versionPath = "/api/v1/artifacts/full-list/versions/1";
 const fixtureFile = "file:owner-reports.jsonl";
 const sourceFailure = "The Dispatch question grant could not read the source.";
 
-const transport = `#!${process.execPath}
-const args = Bun.argv.slice(2);
-const option = (name) => args.includes(name) ? args[args.indexOf(name) + 1] : undefined;
-const path = option("--path");
-if (!path) process.exit(86);
-const method = option("--method") ?? "GET";
-const key = option("--idempotency-key");
-const response = await fetch(process.env.DISPATCH_URL + path, {
-  method,
-  headers: { "Content-Type": "application/json", ...(key && { "Idempotency-Key": key }) },
-  body: method === "POST" ? await Bun.stdin.text() : undefined,
+const transport = join(import.meta.dir, "fixtures", "r13-fast-transport.ts");
+const root = memoryRoot();
+const activeFixtures = new Set<() => Promise<void>>();
+afterEach(async () => {
+  await Promise.all([...activeFixtures].map((stop) => stop()));
 });
-console.log(await response.text());
-if (!response.ok) process.exitCode = 1;
-`;
+const makeDirectory = temporaryDirectories("owner-proxy-r13", {
+  root: root === tmpdir() ? bunModuleRoot() : root,
+});
 
 const wake = `
+import { parentPort } from "node:worker_threads";
+import { installWakeProbeDispatchTransport } from ${JSON.stringify(transport)};
 import { loadConfig } from ${JSON.stringify(`${scripts}lib/config.ts`)};
 import { newEntry } from ${JSON.stringify(`${scripts}lib/entry.ts`)};
 import { sendFailure } from ${JSON.stringify(`${scripts}lib/failure-delivery.ts`)};
@@ -43,11 +44,12 @@ import { withReportDocumentByteLimit, withReportNoticeItemLimit } from ${JSON.st
 import { openLedger } from ${JSON.stringify(`${scripts}lib/ledger.ts`)};
 import { checkWakeDeadline } from ${JSON.stringify(`${scripts}lib/wake-deadline.ts`)};
 import { runWake } from ${JSON.stringify(`${scripts}lib/wake-engine.ts`)};
+installWakeProbeDispatchTransport();
 const config = loadConfig(process.env.FIXTURE_CONFIG);
 const now = new Date(process.env.FIXTURE_AT);
 Date.now = () => now.getTime();
 const session = process.env.OMP_SESSION_ID;
-const deadlineMs = 90_000;
+const deadlineMs = 5_000;
 let deadline = 0;
 const ledger = openLedger(config.ledger);
 const append = (fields) => ledger.append(newEntry({ ...fields, at: now.toISOString(), session, actor: session }));
@@ -102,19 +104,25 @@ const run = () => runWake({
     if (process.env.FIXTURE_DUE_COMMIT) await reportDueCommit();
     if (process.env.FIXTURE_CUT === "before-plan") deadline = deadlineMs;
   },
-  report: (failure, previous) => {
+  report: async (failure, previous) => {
     if (process.env.FIXTURE_CUT === "before-first-post") {
       deadline = deadlineMs;
       checkWakeDeadline();
     }
-    return deliverFailure(config, failure, undefined, sendFailure, previous);
+    const attempt = await deliverFailure(config, failure, undefined, sendFailure, previous);
+    if (process.env.FIXTURE_CUT === "after-first-attempt" && attempt.errors.length) {
+      process.kill(process.pid, "SIGKILL");
+      throw new Error("The lost report response did not stop the wake process");
+    }
+    return attempt;
   },
 });
 const byteLimit = Number(process.env.FIXTURE_DOCUMENT_BYTES);
 const result = byteLimit
   ? await withReportNoticeItemLimit(1, () => withReportDocumentByteLimit(byteLimit, run))
   : await run();
-console.log(JSON.stringify(result));
+if (parentPort) parentPort.postMessage(JSON.stringify(result));
+else console.log(JSON.stringify(result));
 `;
 
 type Failure = Omit<ProxyFailure, "at">;
@@ -122,6 +130,7 @@ interface Result {
   code: number;
   stdout: string;
   stderr: string;
+  signal?: Bun.Subprocess["signalCode"];
 }
 interface Call {
   method: string;
@@ -156,11 +165,13 @@ interface Fixture {
   ledger: Ledger;
   configureReportTo(destination?: string): Promise<void>;
   journal(): Promise<unknown[]>;
-  stop(): void;
+  stop(): Promise<void>;
   cli(action: "start" | "wake", attested?: boolean): Promise<Result>;
   seedNotice(): Promise<Result>;
   seedMigrated(failure: Failure): Promise<Result>;
   stageStandalone(failure: Failure): Promise<Result>;
+  crashWake(failure: Failure): Promise<void>;
+  coldWake: Fixture["wake"];
   wake(
     failures: readonly Failure[],
     minute?: number,
@@ -178,12 +189,12 @@ async function withFixture(
   try {
     await exercise(rig);
   } finally {
-    rig.stop();
+    await rig.stop();
   }
 }
 
 async function fixture(reportTo: string | undefined, options: FixtureOptions): Promise<Fixture> {
-  const directory = await mkdtemp(join(tmpdir(), "owner-proxy-r13-"));
+  const directory = makeDirectory();
   const calls: Call[] = [];
   const documents = new Map<string, { id: string; name: string; content: unknown }>();
   const versions = new Map<string, { content: unknown }>();
@@ -296,6 +307,24 @@ async function fixture(reportTo: string | undefined, options: FixtureOptions): P
       return Response.json({ error: "Unexpected fixture route" }, { status: 404 });
     },
   });
+  const children = new Set<Pick<Bun.Subprocess, "exited" | "kill">>();
+  const workers = new Set<Worker>();
+  let stopping: Promise<void> | undefined;
+  function stop() {
+    stopping ??= (async () => {
+      const active = [...children];
+      for (const child of active) child.kill("SIGKILL");
+      await Promise.all([
+        server.stop(true),
+        ...active.map((child) => child.exited),
+        ...[...workers].map((worker) => worker.terminate()),
+      ]);
+    })().finally(() => {
+      activeFixtures.delete(stop);
+    });
+    return stopping;
+  }
+  activeFixtures.add(stop);
   const config = join(directory, "config.yaml");
   const ledgerPath = options.ledger ?? join(directory, "ledger.md");
   const state = join(directory, "state");
@@ -311,34 +340,101 @@ async function fixture(reportTo: string | undefined, options: FixtureOptions): P
   };
   await writeFile(config, JSON.stringify(configuration));
   await writeFile(probe, wake);
-  await writeFile(join(directory, "dispatch"), transport, { mode: 0o700 });
+  await writeFile(
+    join(directory, "dispatch"),
+    '#!/bin/sh\nexec "$FIXTURE_BUN" --no-env-file "$FIXTURE_DISPATCH_SCRIPT" "$@"\n',
+    { mode: 0o700 }
+  );
   const env = {
     ...process.env,
+    ...bunCacheOff,
     PATH: `${directory}:${process.env.PATH}`,
     XDG_STATE_HOME: state,
     OMP_SESSION_ID: session,
     FIXTURE_CONFIG: config,
+    FIXTURE_BUN: process.execPath,
+    FIXTURE_DISPATCH_SCRIPT: transport,
     ...attestDispatchFixture(directory, server.url.origin),
   };
   async function run(args: string[], extra: Record<string, string | undefined> = {}) {
-    const child = Bun.spawn([process.execPath, ...args], {
+    if (stopping) throw new Error("The R13 fixture is closed");
+    const child = Bun.spawn([process.execPath, "--no-env-file", ...args], {
       env: { ...env, ...extra },
       stdout: "pipe",
       stderr: "pipe",
     });
-    const [code, stdout, stderr] = await Promise.all([
-      child.exited,
-      new Response(child.stdout).text(),
-      new Response(child.stderr).text(),
-    ]);
-    return { code, stdout, stderr };
+    children.add(child);
+    try {
+      const [code, stdout, stderr] = await Promise.all([
+        child.exited,
+        new Response(child.stdout).text(),
+        new Response(child.stderr).text(),
+      ]);
+      return { code, stdout, stderr, signal: child.signalCode };
+    } catch (error) {
+      child.kill("SIGKILL");
+      await child.exited;
+      throw error;
+    } finally {
+      children.delete(child);
+    }
   }
+  async function runWorker(extra: NodeJS.ProcessEnv): Promise<Result> {
+    if (stopping) throw new Error("The R13 fixture is closed");
+    const workerEnv: Record<string, string> = {};
+    for (const [key, value] of Object.entries({ ...env, ...extra })) {
+      if (value !== undefined) workerEnv[key] = value;
+    }
+    const worker = new Worker(probe, { env: workerEnv, execArgv: [] });
+    workers.add(worker);
+    const { promise, resolve, reject } = Promise.withResolvers<string>();
+    worker.once("message", resolve);
+    worker.once("error", reject);
+    worker.once("exit", (code) =>
+      reject(new Error(`The R13 wake worker exited with code ${code}`))
+    );
+    try {
+      return { code: 0, stdout: await promise, stderr: "" };
+    } finally {
+      if (!stopping) await worker.terminate();
+      workers.delete(worker);
+    }
+  }
+  async function runWakeProbe(
+    cold: boolean,
+    failures: readonly Failure[],
+    minute: number,
+    cut: Cut | "after-first-attempt",
+    judgments: readonly Judgment[]
+  ) {
+    const at = new Date(Date.parse(time) + minute * 60_000).toISOString();
+    const inputs = join(directory, "wake-failures.json");
+    await writeFile(inputs, JSON.stringify(failures));
+    const extra = {
+      FIXTURE_FAILURES: inputs,
+      FIXTURE_AT: at,
+      FIXTURE_CUT: cut === true ? "before-plan" : cut || undefined,
+      FIXTURE_JUDGMENTS: JSON.stringify(judgments),
+      FIXTURE_DUE_COMMIT: options.dueCommit ? "1" : undefined,
+      FIXTURE_DOCUMENT_BYTES: options.documentByteLimit?.toString(),
+    };
+    return cold ? run([probe], extra) : runWorker(extra);
+  }
+  const wakeWith =
+    (cold: boolean): Fixture["wake"] =>
+    async (failures, minute = 0, cut = false, judgments = []) => {
+      const result = await runWakeProbe(cold, failures, minute, cut, judgments);
+      expect(result.code, result.stderr || result.stdout).toBe(0);
+      const wakeResult: WakeResult = JSON.parse(result.stdout);
+      if (!cut) expect(wakeResult.deadline_exceeded).toBeUndefined();
+      return wakeResult;
+    };
   return {
     calls,
     directory,
     origin: server.url.origin,
     ledger: openLedger(ledgerPath),
-    stop: () => server.stop(true),
+    stop,
     async configureReportTo(destination) {
       configuration.report_to = destination;
       await writeFile(config, JSON.stringify(configuration));
@@ -367,23 +463,13 @@ async function fixture(reportTo: string | undefined, options: FixtureOptions): P
         FIXTURE_AT: time,
         FIXTURE_STANDALONE_FAILURE: JSON.stringify(failure),
       }),
-    async wake(failures, minute = 0, cut = false, judgments = []) {
-      const at = new Date(Date.parse(time) + minute * 60_000).toISOString();
-      const inputs = join(directory, "wake-failures.json");
-      await writeFile(inputs, JSON.stringify(failures));
-      const result = await run([probe], {
-        FIXTURE_FAILURES: inputs,
-        FIXTURE_AT: at,
-        FIXTURE_CUT: cut === true ? "before-plan" : cut || undefined,
-        FIXTURE_JUDGMENTS: JSON.stringify(judgments),
-        FIXTURE_DUE_COMMIT: options.dueCommit ? "1" : undefined,
-        FIXTURE_DOCUMENT_BYTES: options.documentByteLimit?.toString(),
-      });
-      expect(result.code, result.stderr || result.stdout).toBe(0);
-      const wakeResult: WakeResult = JSON.parse(result.stdout);
-      if (!cut) expect(wakeResult.deadline_exceeded).toBeUndefined();
-      return wakeResult;
+    async crashWake(failure) {
+      const result = await runWakeProbe(true, [failure], 0, "after-first-attempt", []);
+      expect(result.signal, result.stderr || result.stdout).toBe("SIGKILL");
+      expect(result.stdout).toBe("");
     },
+    coldWake: wakeWith(true),
+    wake: wakeWith(false),
   };
 }
 
@@ -452,7 +538,7 @@ test("a standalone failure joins the next cold wake only once under the named-fi
         expect(JSON.parse(staged.stdout)).toBe(true);
         expect(await Bun.file(destination).exists()).toBe(false);
       }
-      await rig.wake(incidents(1, true, 1), 5);
+      await rig.coldWake(incidents(1, true, 1), 5);
       await rig.wake([], 10);
       const reports = (await readFile(destination, "utf8"))
         .trim()
@@ -476,7 +562,7 @@ test("a standalone failure joins the next cold wake only once under the named-fi
     },
     { ceiling: 1 }
   );
-}, 90_000);
+});
 
 test("R13 uses the same final summary ceiling at the named file", async () => {
   await withFixture(
@@ -490,41 +576,37 @@ test("R13 uses the same final summary ceiling at the named file", async () => {
     },
     { ceiling: 1 }
   );
-}, 45_000);
+});
 
-test.each([50, 51])(
-  "R13 uses the named file for the complete %i-item list",
-  async (count) => {
-    await withFixture(
-      fixtureFile,
-      async (rig) => {
-        const failures = incidents(count, true);
-        await rig.wake(failures);
-        await rig.wake([], 5);
-        const output = await readFile(join(rig.directory, "owner-reports.jsonl"), "utf8");
-        const rows = output
-          .trimEnd()
-          .split("\n")
-          .map((row) => JSON.parse(row));
-        expect(rows).toHaveLength(1);
-        const [row] = rows;
-        if (count === 51) {
-          expect(row.failure.message).toContain("51 causes, 51 items");
-          expect(row.failure.message).toContain(`owner-reports.jsonl#${row.notice_key}`);
-          expect(row.failure.message).not.toContain(failures[50]?.item);
-          expect(typeof row.full_list).toBe("string");
-        } else {
-          expect(row.full_list).toBeUndefined();
-        }
-        const list = row.full_list ?? row.failure.message;
-        for (const { item } of failures) expect(list.split(item).length - 1).toBe(1);
-        expect(rig.calls).toEqual([]);
-      },
-      { ceiling: 1 }
-    );
-  },
-  90_000
-);
+test.each([50, 51])("R13 uses the named file for the complete %i-item list", async (count) => {
+  await withFixture(
+    fixtureFile,
+    async (rig) => {
+      const failures = incidents(count, true);
+      await rig.wake(failures);
+      await rig.wake([], 5);
+      const output = await readFile(join(rig.directory, "owner-reports.jsonl"), "utf8");
+      const rows = output
+        .trimEnd()
+        .split("\n")
+        .map((row) => JSON.parse(row));
+      expect(rows).toHaveLength(1);
+      const [row] = rows;
+      if (count === 51) {
+        expect(row.failure.message).toContain("51 causes, 51 items");
+        expect(row.failure.message).toContain(`owner-reports.jsonl#${row.notice_key}`);
+        expect(row.failure.message).not.toContain(failures[50]?.item);
+        expect(typeof row.full_list).toBe("string");
+      } else {
+        expect(row.full_list).toBeUndefined();
+      }
+      const list = row.full_list ?? row.failure.message;
+      for (const { item } of failures) expect(list.split(item).length - 1).toBe(1);
+      expect(rig.calls).toEqual([]);
+    },
+    { ceiling: 1 }
+  );
+});
 
 test.each([16_000, 16_001])(
   "R13 applies the UTF-16 limit to %i astral characters",
@@ -549,8 +631,7 @@ test.each([16_000, 16_001])(
       }
       expect(rig.calls).toEqual([]);
     });
-  },
-  45_000
+  }
 );
 
 test("R13 links a complete bounded Dispatch list from its one comment", async () => {
@@ -647,7 +728,7 @@ test("R13 links a complete bounded Dispatch list from its one comment", async ()
     },
     { ceiling: 1, documentByteLimit }
   );
-}, 45_000);
+});
 
 test("R13 recovers a begun part before its entry on the original issue after cutover", async () => {
   await withFixture(
@@ -657,7 +738,7 @@ test("R13 recovers a begun part before its entry on the original issue after cut
       const first = batch[0];
       if (!first) throw new Error("Expected the first diagnostic");
       first.message = "🙂界".repeat(75);
-      await rig.wake(batch);
+      await rig.coldWake(batch);
       const [begun] = rig.calls;
       expect(rig.calls.map(({ method, path }) => [method, path])).toEqual([
         ["POST", artifactPath],
@@ -695,7 +776,7 @@ test("R13 recovers a begun part before its entry on the original issue after cut
       const [next] = incidents(1, true, 51);
       if (!next) throw new Error("Expected a failure for the new issue");
       await rig.configureReportTo("dispatch://REPORTS-9");
-      await rig.wake([next], 10);
+      await rig.coldWake([next], 10);
       const replay = rig.calls.slice(2);
       const posts = replay.filter(({ method }) => method === "POST");
       expect(replay.slice(0, 2)).toMatchObject([
@@ -731,7 +812,7 @@ test("R13 recovers a begun part before its entry on the original issue after cut
     },
     { ceiling: 1, documentByteLimit: 512, fault: "lost part response" }
   );
-}, 90_000);
+});
 
 test.each(["document author", "document content"] as const)(
   "R13 holds the linked comment after wrong %s and counts its saved slot on recovery",
@@ -742,7 +823,7 @@ test.each(["document author", "document content"] as const)(
         const [failure] = incidents(1, true);
         if (!failure?.item) throw new Error("Expected one failure with an item");
         const message = "🙂".repeat(16_001);
-        await rig.wake([{ ...failure, message }]);
+        await rig.coldWake([{ ...failure, message }]);
         expect(rig.calls.map(({ method, path }) => [method, path])).toEqual([
           ["POST", artifactPath],
           ["GET", expect.stringContaining(`${artifactPath}/`)],
@@ -756,7 +837,7 @@ test.each(["document author", "document content"] as const)(
           {
             owner_delivered: false,
             delivery_pending: ["owner"],
-            delivery_errors: [expect.stringContaining("no matching first version")],
+            delivery_errors: [expect.stringContaining("no matching receipt")],
           },
         ]);
         const failureKey = records.find(({ state }) => state === "delivery_failed")?.delivery_key;
@@ -766,7 +847,7 @@ test.each(["document author", "document content"] as const)(
 
         await rig.configureReportTo("dispatch://REPORTS-9");
         const pending = incidents(1, true, 51);
-        await rig.wake(pending, 5);
+        await rig.coldWake(pending, 5);
         const resumed = rig.calls.filter(({ method }) => method === "POST");
         expect(resumed.map(({ path }) => path)).toEqual([artifactPath, commentPath]);
         expect(resumed[1]?.key).toBe(failureKey);
@@ -787,8 +868,7 @@ test.each(["document author", "document content"] as const)(
       },
       { fault, ceiling: 1 }
     );
-  },
-  90_000
+  }
 );
 
 test("R13 lets a healthy destination send while the old document stays unreadable", async () => {
@@ -797,7 +877,7 @@ test("R13 lets a healthy destination send while the old document stays unreadabl
     async (rig) => {
       const [first, next] = incidents(2, true);
       if (!first || !next) throw new Error("Expected two distinct failures");
-      await rig.wake([{ ...first, message: "🙂".repeat(16_001) }]);
+      await rig.coldWake([{ ...first, message: "🙂".repeat(16_001) }]);
       expect(rig.calls.filter(({ method }) => method === "POST").map(({ path }) => path)).toEqual([
         artifactPath,
       ]);
@@ -805,7 +885,7 @@ test("R13 lets a healthy destination send while the old document stays unreadabl
       expect(failed?.delivery_key).toMatch(/^owner-proxy:[a-f0-9]{64}$/);
 
       await rig.configureReportTo("dispatch://REPORTS-9");
-      await rig.wake([next], 5);
+      await rig.coldWake([next], 5);
       const writes = rig.calls.filter(({ method }) => method === "POST");
       expect(writes.map(({ path }) => path)).toEqual([artifactPath, nextPath]);
       expect(writes[1]?.body.body).toContain(next.message);
@@ -820,7 +900,7 @@ test("R13 lets a healthy destination send while the old document stays unreadabl
     },
     { ceiling: 1, fault: "persistent document content" }
   );
-}, 45_000);
+});
 
 test("R13 records a refused full list and sends one bounded explanation on the next wake", async () => {
   await withFixture(
@@ -829,7 +909,7 @@ test("R13 records a refused full list and sends one bounded explanation on the n
       const [failure] = incidents(1, true);
       if (!failure) throw new Error("Expected one failure");
       const message = `Diagnostic kept in the report journal. ${"🙂".repeat(16_001)}`;
-      await rig.wake([{ ...failure, message }]);
+      await rig.coldWake([{ ...failure, message }]);
       expect(rig.calls.map(({ method, path }) => [method, path])).toEqual([["POST", artifactPath]]);
       const records = await rig.ledger.readDays();
       const refused = records.filter(({ state }) => state === "refused");
@@ -854,7 +934,7 @@ test("R13 records a refused full list and sends one bounded explanation on the n
       });
       expect(snapshot.observations).toMatchObject([{ failure: { item: failure.item, message } }]);
 
-      await rig.wake([], 5);
+      await rig.coldWake([], 5);
       await rig.wake([], 10);
       expect(rig.calls.map(({ method, path }) => [method, path])).toEqual([
         ["POST", artifactPath],
@@ -868,7 +948,7 @@ test("R13 records a refused full list and sends one bounded explanation on the n
     },
     { fault: "document refused", ceiling: 1 }
   );
-}, 90_000);
+});
 
 function sourceIncidents(count: number, start = 0): Failure[] {
   return incidents(count, false, start).map(({ kind, item, key, message }) => ({
@@ -893,7 +973,7 @@ test("R13 groups 18 reports of one source and failure class under a ceiling of 1
     },
     { ceiling: 19 }
   );
-}, 120_000);
+});
 
 test("R13 varies only the ceiling and includes every overflow cause before destination cutover", async () => {
   const batch = incidents(5, true);
@@ -926,7 +1006,7 @@ test("R13 varies only the ceiling and includes every overflow cause before desti
     },
     { ceiling: 3 }
   );
-}, 120_000);
+});
 
 test("R13 records continuing failure details, keeps an open cause over an incomplete wake, then reopens after clear", async () => {
   await withFixture("dispatch://REPORTS-8", async (rig) => {
@@ -953,7 +1033,7 @@ test("R13 records continuing failure details, keeps an open cause over an incomp
     ]);
     expect(new Set(rig.calls.map(({ key }) => key)).size).toBe(3);
   });
-}, 60_000);
+});
 
 test("R13 records recovered items under the open source cause and clears it on the healthy wake", async () => {
   await withFixture(
@@ -970,8 +1050,8 @@ test("R13 records recovered items under the open source cause and clears it on t
       expect(rig.calls.map(({ method }) => method)).toEqual(["POST"]);
       const original = rig.calls[0];
       const missed = incidents(18, false, 100);
-      expect(await rig.wake(missed, 5, true)).toHaveProperty("deadline_exceeded", true);
-      expect(await rig.wake([], 10)).toMatchObject({ sources: { questions: { ok: true } } });
+      expect(await rig.coldWake(missed, 5, true)).toHaveProperty("deadline_exceeded", true);
+      expect(await rig.coldWake([], 10)).toMatchObject({ sources: { questions: { ok: true } } });
       expect(rig.calls.map(({ method }) => method)).toEqual(["POST", "POST"]);
       const closure = rig.calls[1];
       expect(closure?.key).not.toBe(original?.key);
@@ -1000,7 +1080,7 @@ test("R13 records recovered items under the open source cause and clears it on t
     },
     { ceiling: 20 }
   );
-}, 90_000);
+});
 
 test("R13 reports a recovered source that found no missed events", async () => {
   await withFixture("dispatch://REPORTS-8", async (rig) => {
@@ -1023,7 +1103,7 @@ test("R13 reports a recovered source that found no missed events", async () => {
     await rig.wake([], 10);
     expect(rig.calls).toHaveLength(2);
   });
-}, 60_000);
+});
 
 test("R13 delivers a recovered item when no durable source failure is open", async () => {
   await withFixture("dispatch://REPORTS-8", async (rig) => {
@@ -1052,7 +1132,7 @@ test("R13 keeps a persistent judgment failure open across a healthy source read"
     expect(rig.calls.map(({ method }) => method)).toEqual(["POST", "POST"]);
     expect(rig.calls[1]?.body.body).toContain(first.item);
   });
-}, 90_000);
+});
 
 test("R13 keeps different items and expiring grants in separate causes", async () => {
   await withFixture(
@@ -1074,23 +1154,23 @@ test("R13 keeps different items and expiring grants in separate causes", async (
     },
     { ceiling: 4 }
   );
-}, 90_000);
+});
 
 test("R13 recovers grouped failures saved before a wake expires without posting", async () => {
   await withFixture("dispatch://REPORTS-8", async (rig) => {
     const batch = sourceIncidents(2);
-    expect(await rig.wake(batch, 0, true)).toHaveProperty("deadline_exceeded", true);
+    expect(await rig.coldWake(batch, 0, true)).toHaveProperty("deadline_exceeded", true);
     expect(rig.calls).toEqual([]);
-    await rig.wake([], 5);
+    await rig.coldWake([], 5);
     expect(rig.calls.map(({ method, path }) => [method, path])).toEqual([["POST", commentPath]]);
     for (const { item } of batch) expect(rig.calls[0]?.body.body).toContain(item);
   });
-}, 30_000);
+});
 
 test("R13 shares the current ceiling between unstarted saved slots and new causes", async () => {
   await withFixture("dispatch://REPORTS-8", async (rig) => {
     const batch = incidents(5, true);
-    expect(await rig.wake(batch.slice(0, 3), 0, "before-first-post")).toHaveProperty(
+    expect(await rig.coldWake(batch.slice(0, 3), 0, "before-first-post")).toHaveProperty(
       "deadline_exceeded",
       true
     );
@@ -1101,7 +1181,7 @@ test("R13 shares the current ceiling between unstarted saved slots and new cause
       .split("\n")
       .map((line) => JSON.parse(line));
     expect(saved.flatMap(({ notices }) => notices)).toHaveLength(3);
-    await rig.wake(batch.slice(3), 1);
+    await rig.coldWake(batch.slice(3), 1);
     expect(rig.calls.map(({ method, path }) => [method, path])).toEqual(
       Array.from({ length: 3 }, () => ["POST", commentPath])
     );
@@ -1110,19 +1190,19 @@ test("R13 shares the current ceiling between unstarted saved slots and new cause
     expect(rig.calls[1]?.body.body).toContain(batch[1]?.message);
     for (const { message } of batch.slice(2)) expect(rig.calls[2]?.body.body).toContain(message);
   });
-}, 60_000);
+});
 
 test.each(["planned", "migrated"] as const)(
-  "R13 counts an uncertain comment replay against the new wake ceiling (%s)",
+  "R13 replays a paid comment without using the new wake ceiling (%s)",
   async (kind) => {
     await withFixture(
       "dispatch://REPORTS-8",
       async (rig) => {
-        const [first, next] = incidents(2, true);
-        if (!first || !next) throw new Error("Expected two distinct failures");
+        const [first, next, overflow] = incidents(3, true);
+        if (!first || !next || !overflow) throw new Error("Expected three distinct failures");
 
         if (kind === "planned") {
-          await rig.wake([first]);
+          await rig.coldWake([first]);
         } else {
           const seeded = await rig.seedMigrated(first);
           expect(seeded.code, seeded.stderr).toBe(0);
@@ -1145,27 +1225,81 @@ test.each(["planned", "migrated"] as const)(
 
         await rig.configureReportTo("dispatch://REPORTS-9");
         const before = rig.calls.length;
-        await rig.wake([next], 5);
-        expect(rig.calls.slice(before).filter(({ method }) => method === "POST")).toEqual([saved]);
+        await rig.coldWake([next, overflow], 5);
+        const writes = rig.calls.slice(before).filter(({ method }) => method === "POST");
+        expect(writes).toEqual([
+          saved,
+          {
+            method: "POST",
+            path: nextPath,
+            key: expect.stringMatching(/^owner-proxy:/),
+            body: expect.any(Object),
+          },
+        ]);
+        const summary = writes[1];
+        expect(summary?.body.body).toContain(next.message);
+        expect(summary?.body.body).toContain(overflow.message);
+        expect(summary?.key).not.toBe(saved?.key);
         const recovered = (await rig.ledger.readDays()).filter(
           ({ owner_delivered }) => owner_delivered
         );
         expect(recovered).toMatchObject([
-          { delivery_destination: "dispatch://REPORTS-8", delivery_key: saved?.key },
+          expect.objectContaining({
+            delivery_destination: "dispatch://REPORTS-8",
+            delivery_key: saved?.key,
+          }),
+          expect.objectContaining({
+            delivery_destination: "dispatch://REPORTS-9",
+            delivery_key: summary?.key,
+          }),
         ]);
 
         const after = rig.calls.length;
         await rig.wake([], 10);
-        const later = rig.calls.slice(after).filter(({ method }) => method === "POST");
-        expect(later.map(({ path }) => path)).toEqual([nextPath]);
-        expect(later[0]?.body.body).toContain(next.message);
-        expect(later[0]?.key).not.toBe(saved?.key);
+        expect(rig.calls.slice(after).filter(({ method }) => method === "POST")).toEqual([]);
       },
       { ceiling: 1, fault: "lost notice response" }
     );
-  },
-  45_000
+  }
 );
+
+test("R13 counts a fresh replacement after process death against the new wake ceiling", async () => {
+  await withFixture(
+    "dispatch://REPORTS-8",
+    async (rig) => {
+      const [first, next] = incidents(2, true);
+      if (!first || !next) throw new Error("Expected two distinct failures");
+      await rig.crashWake(first);
+      expect(rig.calls.map(({ method, path }) => [method, path])).toEqual([
+        ["POST", commentPath],
+        ["GET", commentPath],
+      ]);
+      const [saved] = rig.calls;
+
+      await rig.configureReportTo("dispatch://REPORTS-9");
+      const expiredMinute = 24 * 60 + 1;
+      await rig.coldWake([next], expiredMinute);
+      const recovery = rig.calls.slice(2);
+      expect(recovery[0]).toMatchObject({ method: "GET", path: commentPath });
+      expect(recovery.filter(({ method }) => method === "POST")).toEqual([
+        {
+          method: "POST",
+          path: commentPath,
+          key: expect.stringMatching(/^owner-proxy:/),
+          body: saved?.body,
+        },
+      ]);
+      expect(recovery.find(({ method }) => method === "POST")?.key).not.toBe(saved?.key);
+
+      const after = rig.calls.length;
+      await rig.wake([], expiredMinute + 5);
+      expect(rig.calls.slice(after).filter(({ method }) => method === "POST")).toMatchObject([
+        { path: nextPath, body: { body: expect.stringContaining(next.message) } },
+      ]);
+    },
+    { ceiling: 1, fault: "lost notice response" }
+  );
+});
 
 test("R13 uses one summary for an ordinary failure and a known commit already due at ceiling one", async () => {
   await withFixture(
@@ -1179,7 +1313,7 @@ test("R13 uses one summary for an ordinary failure and a known commit already du
     },
     { ceiling: 1, dueCommit: true }
   );
-}, 30_000);
+});
 
 test("R13 queues a known commit found during delivery for the next wake", async () => {
   await withFixture(
@@ -1220,9 +1354,9 @@ test("R13 queues a known commit found during delivery for the next wake", async 
     },
     { ceiling: 1, fault: "known commit" }
   );
-}, 60_000);
+});
 
-test("R13 resumes an already started uncertainty notice under its saved key", async () => {
+test("R13 resumes an already started uncertainty notice without using the new wake ceiling", async () => {
   await withFixture(
     "dispatch://REPORTS-8",
     async (rig) => {
@@ -1232,14 +1366,25 @@ test("R13 resumes an already started uncertainty notice under its saved key", as
       expect(rig.calls.map(({ method }) => method)).toEqual(["POST", "GET"]);
       const [saved] = rig.calls;
       await rig.configureReportTo("dispatch://REPORTS-9");
-      await rig.wake([], 1);
-      expect(rig.calls).toEqual([
+      await rig.coldWake(incidents(1, true), 1);
+      expect(rig.calls.slice(0, 4)).toEqual([
         saved,
         { method: "GET", path: commentPath, key: null, body: {} },
         { method: "GET", path: commentPath, key: null, body: {} },
         saved,
       ]);
+      expect(rig.calls.slice(4)).toEqual([
+        {
+          method: "POST",
+          path: nextPath,
+          key: expect.stringMatching(/^owner-proxy:/),
+          body: expect.objectContaining({
+            body: expect.stringContaining("Diagnostic for item 0."),
+          }),
+        },
+      ]);
+      expect(rig.calls[4]?.key).not.toBe(saved?.key);
     },
-    { dueCommit: true, fault: "lost notice response" }
+    { ceiling: 1, dueCommit: true, fault: "lost notice response" }
   );
-}, 60_000);
+});

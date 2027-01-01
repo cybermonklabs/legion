@@ -1,8 +1,9 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { type FileHandle, mkdtemp, open, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { acquireExclusiveFlock } from "../../../skills/owner-proxy/scripts/lib/file-flock.ts";
+import { withLedgerLocationLock } from "../../../skills/owner-proxy/scripts/lib/lifecycle-location.ts";
 import {
   checkWakeDeadline,
   WakeDeadlineExceeded,
@@ -29,9 +30,28 @@ function probeLock(path: string): Promise<number> {
   return Bun.spawn(["flock", "--exclusive", "--nonblock", path, "true"]).exited;
 }
 
+test("shared ledger location readers launch no helpers and keep out an exclusive writer", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "owner-proxy-location-lock-"));
+  const config = join(directory, "owner-proxy.yaml");
+  const path = `${config}.ledger-location.lock`;
+  try {
+    using spawn = spyOn(Bun, "spawn");
+    await withLedgerLocationLock(config, false, async () => {
+      await withLedgerLocationLock(config, false, async () => {
+        expect(spawn).not.toHaveBeenCalled();
+        expect(await probeLock(path)).toBe(1);
+      });
+      expect(await probeLock(path)).toBe(1);
+    });
+    expect(await probeLock(path)).toBe(0);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 test("a file lock waiter acquires the lock when its holder releases it", async () => {
   await heldLock(async (path, holder, contender) => {
-    expect(await probeLock(path)).toBe(1);
+    expect(await acquireExclusiveFlock(contender.fd, 0)).toBe(false);
     const waiting = acquireExclusiveFlock(contender.fd, 60_000);
     await holder.close();
     expect(await waiting).toBe(true);
@@ -39,6 +59,12 @@ test("a file lock waiter acquires the lock when its holder releases it", async (
     await contender.close();
     expect(await probeLock(path)).toBe(0);
   });
+});
+
+test("a failed fast-path lock lets the process fallback diagnose an invalid descriptor", async () => {
+  using spawn = spyOn(Bun, "spawn");
+  await expect(acquireExclusiveFlock(1 << 29, 10)).rejects.toBeInstanceOf(Error);
+  expect(spawn).toHaveBeenCalledTimes(1);
 });
 
 test("the wake deadline cancels a file lock waiter before it can acquire", async () => {

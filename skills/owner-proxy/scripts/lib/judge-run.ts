@@ -18,6 +18,7 @@ import {
 } from "./judge-citation-reads.ts";
 import { DECISION_READ_FAILURE_FILE } from "./judge-context.ts";
 import {
+  type JudgeQualifier,
   prepareJudgeInputs,
   readJudgeArgument,
   readJudgeFacts,
@@ -34,7 +35,7 @@ import {
 } from "./judge-model.ts";
 import { decisionEvidenceCut } from "./judge-packet.ts";
 import { PersistentJudgeReadFailure, UnreadableJudgeFact } from "./judge-read-failures.ts";
-import { recordedJudgeSample, recordJudgeRetry } from "./judge-records.ts";
+import { finalJudgeEntry, recordJudgeRetry } from "./judge-records.ts";
 import { judgeDirectory, loadActiveJudgeConfig, withJudgeLedger } from "./judge-runtime.ts";
 import {
   type JudgeVerdict,
@@ -42,11 +43,10 @@ import {
   LateStageUnavailable,
   REVISION_PROMPT,
 } from "./judge-stages.ts";
-import { readFirstJudgement, withAttribution } from "./judge-verdict.ts";
+import { readFirstJudgement } from "./judge-verdict.ts";
 import {
   JUDGE_TIMEOUT_MS,
   type JudgeJob,
-  judgeDue,
   judgeFields,
   matchesWork,
   stopIsCurrent,
@@ -60,7 +60,7 @@ function unreadableCitation(error: unknown): Extract<JudgeVerdict, { verdict: "c
   return { verdict: "cannot_judge", cannot_judge_reason: error.message, evidence: [] };
 }
 
-async function runJudge(job: JudgeJob) {
+export async function runJudge(job: JudgeJob, qualify?: JudgeQualifier) {
   const { session, work } = job;
   const github = work.kind === "code_owner_reviews" || work.kind === "deployments";
   const readActiveConfig = () => loadActiveJudgeConfig(job);
@@ -134,7 +134,7 @@ async function runJudge(job: JudgeJob) {
     const refreshGuidance = github && work.mode === "decide" && !!first?.instructions_revision;
     const inputs = work.packetDir
       ? await (mayPrompt || refreshGuidance
-          ? prepareJudgeInputs(directory, job, config, records)
+          ? prepareJudgeInputs(directory, job, config, records, qualify)
           : readJudgeFacts(job))
       : undefined;
     const savedMissing = first?.missing_approved_specs;
@@ -349,8 +349,7 @@ async function runJudge(job: JudgeJob) {
       await cancel();
       return;
     }
-    const { verdict: proposed, ...prior } = result;
-    let verdict = proposed;
+    let verdict = result.verdict;
     let seal = firstSeal;
     if (revisedVerdict && verdict === revisedVerdict) {
       try {
@@ -383,10 +382,6 @@ async function runJudge(job: JudgeJob) {
       await cancel();
       return;
     }
-    const finalVerdict =
-      verdict.verdict === "act"
-        ? { ...verdict, act_text: withAttribution(verdict.act_text) }
-        : verdict;
     const verdictMode = work.mode === "shadow" ? "shadow" : mode;
     const validate = githubVerdictValidator(
       { ...work, mode: verdictMode, instructions_revision: seal.instructions_revision },
@@ -394,32 +389,22 @@ async function runJudge(job: JudgeJob) {
       async (config, snapshot) => (await modeFor(config, snapshot)) === "decide"
     );
     requireTime();
+    const entry = finalJudgeEntry({
+      job,
+      config,
+      records: latestRecords,
+      result: { ...result, verdict },
+      mode: verdictMode,
+      seal,
+      guidanceReceipt,
+      finished,
+      cost: (completedModel?.cost() ?? 0) + verificationCost,
+    });
     latest = await appendVerdict(
       ledger,
-      newEntry({
-        ...fields,
-        ...prior,
-        ...guidanceReceipt,
-        ...seal,
-        ...finalVerdict,
-        type: "verdict",
-        state: "final",
-        mode: verdictMode,
-        finished,
-        due: judgeDue(work),
-        sample: recordedJudgeSample(latestRecords, work),
-        model: config.model,
-        cost: (completedModel?.cost() ?? 0) + verificationCost,
-        reason:
-          verdict.verdict === "hold" &&
-          result.verdict_before.verdict !== "hold" &&
-          verdict.evidence.length === 0
-            ? "No hold quotation could be confirmed in the late argument"
-            : finalVerdict.verdict === "act"
-              ? finalVerdict.reason
-              : undefined,
-        new_fact_link: result.new_fact ? work.item : undefined,
-      }),
+      verdict.verdict === "act" && verdict.reason !== undefined
+        ? { ...entry, reason: verdict.reason }
+        : entry,
       latestRecords,
       validate
     );

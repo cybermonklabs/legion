@@ -12,6 +12,7 @@ import {
   renderEntry,
 } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
 import { insertInDay } from "../../../skills/owner-proxy/scripts/lib/entry-format.ts";
+import { acquireExclusiveFlock } from "../../../skills/owner-proxy/scripts/lib/file-flock.ts";
 import {
   prepareJudgePacket,
   readJudgeArgument,
@@ -52,7 +53,7 @@ interface SavedJudgeFixture {
   activeConfig: string;
   activeLedger: string;
   runCli(configPath: string): Promise<CommandResult>;
-  runWorker(preload?: string, launcher?: string): Promise<CommandResult>;
+  runWorker(preload?: string, launcher?: string, stdin?: number): Promise<CommandResult>;
   runResume(
     configPath?: string,
     cwd?: string,
@@ -166,7 +167,12 @@ esac
     ),
   ]);
 
-  async function run(args: string[], stdin?: Blob, cwd = directory, launcher = "/bin/true") {
+  async function run(
+    args: string[],
+    stdin?: Blob | number,
+    cwd = directory,
+    launcher = "/bin/true"
+  ) {
     const child = Bun.spawn([process.execPath, ...args], {
       cwd,
       env: {
@@ -203,10 +209,10 @@ esac
         [cli, "judge", "--config", configPath, "--work-json", "-"],
         new Blob([JSON.stringify({ ...work, reason: "resume" })])
       ),
-    runWorker: (preload, launcher) =>
+    runWorker: (preload, launcher, stdin) =>
       run(
         [...(preload ? ["--preload", preload] : []), join(scripts, "lib", "judge-run.ts"), session],
-        undefined,
+        stdin,
         directory,
         launcher
       ),
@@ -382,6 +388,97 @@ test("the CLI resumes the same revision on the supplied ledger with an existing 
   });
 });
 
+test("a public resume leaves the judge holding the process lock alone", async () => {
+  await withSavedJudge(async (fixture) => {
+    const { activeConfig, activeLedger, job, jobDir, jobPath } = fixture;
+    const started = new Date().toISOString();
+    const verdict = { verdict: "hold", hold_reason: "owner-only-setting", evidence: [] };
+    const before = newEntry({
+      ...fixture.claim,
+      started,
+      type: "verdict_before",
+      verdict_before: verdict,
+      verdict_before_hash: hashVerdict(verdict),
+      verdict_before_at: fixture.claim.at,
+    });
+    const history = insertInDay("", before.at.slice(0, 10), before.kind, renderEntry(before));
+    const saved = JSON.stringify({
+      ...job,
+      started,
+      configPath: activeConfig,
+      ledger: activeLedger,
+    });
+    const alternateConfig = join(job.checkout, "alternate.yaml");
+    const facts = join(jobDir, "packet", "facts.json");
+    await Promise.all([
+      writeFile(activeLedger, history),
+      writeFile(jobPath, saved),
+      writeConfig(alternateConfig, activeLedger),
+      rm(facts),
+    ]);
+    expect(Bun.spawnSync(["mkfifo", facts]).exitCode).toBe(0);
+    const lock = await open(join(jobDir, "process.lock"), "w", 0o600);
+    let first: Promise<CommandResult>;
+    try {
+      expect(await acquireExclusiveFlock(lock.fd, 0)).toBe(true);
+      first = fixture.runWorker(undefined, undefined, lock.fd);
+    } finally {
+      await lock.close();
+    }
+    const packet = await open(facts, "w");
+    try {
+      // The first worker has loaded its job. Model a concurrent rewrite of the saved file.
+      await writeFile(jobPath, "{");
+      const duplicate = await fixture.runCli(alternateConfig);
+      expect(duplicate.status, duplicate.stderr).toBe(1);
+      expect(JSON.parse(duplicate.stdout)).toEqual({
+        error: `Judge session ${job.session} is already running`,
+      });
+      expect(await readFile(activeLedger, "utf8")).toBe(history);
+      expect(await readFile(jobPath, "utf8")).toBe("{");
+      expect(await Bun.file(join(job.checkout, "notices.jsonl")).exists()).toBe(false);
+    } finally {
+      await packet.writeFile(
+        JSON.stringify({ item: job.work, facts: { evidence: [] }, withheld: [] })
+      );
+      await packet.close();
+      const result = await first;
+      expect(result.status, result.stderr).toBe(0);
+    }
+    const rows = await openLedger(activeLedger).readDays();
+    expect(rows.map((row) => row.type)).toEqual(["verdict_before", "verdict"]);
+    expect(rows.at(-1)).toMatchObject({ ...verdict, judge_session: job.session });
+  });
+});
+
+test("a busy process lock prevents publishing a new judge claim", async () => {
+  await withSavedJudge(async ({ activeConfig, activeLedger, job, jobDir, jobPath }) => {
+    const before = await readFile(jobPath, "utf8");
+    await writeFile(activeLedger, "");
+    const lock = await open(join(jobDir, "process.lock"), "w", 0o600);
+    try {
+      expect(await acquireExclusiveFlock(lock.fd, 0)).toBe(true);
+      const result = await runInPrivateJudgeWorker<string>(
+        `import { claimAndLaunchJudge } from ${JSON.stringify(join(scripts, "lib", "judge-process.ts"))};
+import { openLedger } from ${JSON.stringify(join(scripts, "lib", "ledger.ts"))};
+try {
+  await claimAndLaunchJudge(workerData, openLedger(workerData.ledger), null);
+  parentPort.postMessage("launched");
+} catch (error) {
+  parentPort.postMessage(error.message);
+}`,
+        privateJudgeEnvironment(job.checkout),
+        { ...job, configPath: activeConfig, ledger: activeLedger }
+      );
+      expect(result).toBe(`Judge session ${job.session} is already running`);
+      expect(await readFile(activeLedger, "utf8")).toBe("");
+      expect(await readFile(jobPath, "utf8")).toBe(before);
+    } finally {
+      await lock.close();
+    }
+  });
+});
+
 test("resume without a supplied config uses the ledger in the saved config file now", async () => {
   await withSavedJudge(async (fixture) => {
     await writeConfig(fixture.job.configPath, "./active.md");
@@ -525,7 +622,9 @@ test.concurrent.each([
       }
     }
 
-    const result = await fixture.runResume(fixture.activeConfig);
+    const result = await (cold
+      ? fixture.runCli(fixture.activeConfig)
+      : fixture.runResume(fixture.activeConfig));
     expect(result.status, result.stderr).toBe(0);
     const rows = await openLedger(fixture.activeLedger).readDays();
     expect(rows.map((row) => row.type)).toEqual(["verdict_before", expired ? "retry" : "verdict"]);
@@ -630,18 +729,18 @@ test.concurrent.each([
       undefined,
       "Dispatch returned 503"
     );
-    expect(result.status, result.stderr).toBe(1);
     const [first, retry, ...extra] = await openLedger(fixture.activeLedger).readDays();
     expect(extra).toHaveLength(0);
     expect(first).toEqual(before);
     expect(retry).toMatchObject({
       type: "retry",
       state: "retry",
+      reason: "The judgement packet source read failed: Dispatch returned 503",
       judge_session: fixture.job.session,
       verdict_before_hash: before.verdict_before_hash,
-      reason: expect.stringContaining("Dispatch returned 503"),
     });
     expect(retry.verdict).toBeUndefined();
+    expect(result.status, result.stderr).toBe(1);
   }, "questions");
 });
 
@@ -978,6 +1077,11 @@ test.concurrent.each([
         content: [{ type: "text", text: JSON.stringify({ ...verdict, selected }) }],
       },
     });
+    const completed = JSON.stringify({
+      type: "prompt_result",
+      id: "judgement-1",
+      status: "completed",
+    });
     await Promise.all([
       Bun.write(
         fixture.activeLedger,
@@ -1011,11 +1115,19 @@ test.concurrent.each([
         })
       ),
       writeFile(
+        join(fixture.job.checkout, "dispatch"),
+        `#!/bin/sh
+[ "$*" = 'api --path /api/v1/projects' ] || exit 92
+printf '%s\\n' ${shellWord(JSON.stringify([{ key: project, default_repo: null }]))}
+`,
+        { mode: 0o700 }
+      ),
+      writeFile(
         launcher,
         `#!/bin/sh
 IFS= read -r prompt || exit 1
 case "$prompt" in *"Choose one queue."*) ;; *) exit 1 ;; esac
-printf '%s\\n' '${reply}' '{"type":"prompt_result","id":"judgement-1","status":"completed"}'
+printf '%s\\n' ${shellWord(reply)} ${shellWord(completed)}
 `,
         { mode: 0o700 }
       ),
@@ -1031,6 +1143,9 @@ printf '%s\\n' '${reply}' '{"type":"prompt_result","id":"judgement-1","status":"
     });
     expect(rows.at(-1)?.verdict).toBeUndefined();
     expect(result.status, result.stderr).toBe(1);
+    expect(await Bun.file(join(fixture.jobDir, "omp.jsonl")).text()).toBe(
+      `${reply}\n${completed}\n`
+    );
   }, "questions");
 });
 
@@ -1129,7 +1244,7 @@ ${
   recovered
     ? `printf '%s\\n' '{"results":[]}'`
     : deleted
-      ? `printf '%s\\n' 'warning: settings changed' 'ARTIFACT_DELETED: document deleted'\nexit 1`
+      ? `printf '%s\\n' 'warning: settings changed' 'ARTIFACT_DELETED: document deleted'\nprintf '%s\\n' 'dispatch: status: 410' >&2\nexit 1`
       : "exit 1"
 }
 `,

@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import {
   closeSync,
+  constants,
   existsSync,
   fsyncSync,
   openSync,
@@ -14,11 +15,11 @@ import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import type { ProxyConfig } from "./config.ts";
 import type { ProxyEntry } from "./entry.ts";
-import { acquireExclusiveFlock } from "./file-flock.ts";
+import { acquireExclusiveFlock, acquireSharedFlock } from "./file-flock.ts";
 import { asObject, field } from "./json.ts";
 import { assertFailureReportDestination } from "./report-destination.ts";
 import { appendRunReport } from "./run-report-file.ts";
-import { checkWakeDeadline, wakeDeadlineSignal } from "./wake-deadline.ts";
+import { checkWakeDeadline } from "./wake-deadline.ts";
 
 function locationPath(configPath?: string): string {
   const config =
@@ -103,47 +104,17 @@ export async function withLedgerLocationLock<T>(
   const path = locationPath(configPath);
   if (!existsSync(dirname(path))) return action();
   checkWakeDeadline();
-  if (exclusive) {
-    const lock = await open(`${path}.lock`, "a", 0o600);
-    try {
-      if (!(await acquireExclusiveFlock(lock.fd, 0)))
-        throw new Error("The ledger has an active writer or switch. Retry after it finishes");
-      return await action();
-    } finally {
-      await lock.close();
-    }
-  }
-  const child = Bun.spawn(
-    [
-      "flock",
-      "--shared",
-      "--wait",
-      "5",
-      "--conflict-exit-code",
-      "75",
-      "--no-fork",
-      `${path}.lock`,
-      "sh",
-      "-c",
-      "printf 'locked\\n' && exec cat >/dev/null",
-    ],
-    { stdin: "pipe", stdout: "pipe", stderr: "pipe", signal: wakeDeadlineSignal() }
-  );
-  const ready = child.stdout.getReader();
-  const error = new Response(child.stderr).text();
+  const flags = exclusive ? "a" : constants.O_RDONLY | constants.O_CREAT;
+  const lock = await open(`${path}.lock`, flags, 0o600);
   try {
-    const marker = await ready.read();
-    checkWakeDeadline();
-    if (marker.done) {
-      if ((await child.exited) === 75)
-        throw new Error("The ledger has an active writer or switch. Retry after it finishes");
-      throw new Error((await error).trim() || "Could not lock the owner proxy ledger location");
-    }
+    const acquired = exclusive
+      ? await acquireExclusiveFlock(lock.fd, 0)
+      : await acquireSharedFlock(lock.fd, 5_000);
+    if (!acquired)
+      throw new Error("The ledger has an active writer or switch. Retry after it finishes");
     return await action();
   } finally {
-    child.stdin.end();
-    ready.releaseLock();
-    await child.exited;
+    await lock.close();
   }
 }
 

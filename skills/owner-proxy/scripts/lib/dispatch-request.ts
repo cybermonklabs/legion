@@ -159,7 +159,10 @@ export async function readDispatchAskAtArrival(
         (request === undefined || sameDispatchRevision(work, { ...work, ...request }))
       : ask.kind === "question" &&
         sameDispatchRevision(work, { ...work, ...questionRevision(ask) });
-  if (!matches) throw new Error("The dated Dispatch ask does not bind to the judgement revision");
+  if (!matches)
+    throw new UnreadableDispatchFact(
+      `The dated Dispatch ask does not bind to the judgement revision at /api/v1/asks/${work.id} as of ${work.arrived}`
+    );
   if (!stringField(ask, "question").trim()) {
     const kind = work.kind === "approvals" ? "approval" : "question";
     throw new UnreadableDispatchWording(`The dated Dispatch ${kind} has no readable wording`);

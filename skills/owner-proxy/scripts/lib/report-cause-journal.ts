@@ -7,11 +7,13 @@ import { reportFilePath } from "./report-destination.ts";
 import { hasStartedReportDocument } from "./report-document.ts";
 import { type Notice, type Occurrence, planNotice, reportCauseKey } from "./report-notice.ts";
 import { hasNamedReport } from "./report-records.ts";
+import { reserveWakeReportSlot, wakeReportSlotsRemaining } from "./report-wake-queue.ts";
 import { runReportPath, withRunReport } from "./run-report-file.ts";
 import type { WakeEntry } from "./wake-state.ts";
 
 interface CausePlan {
   observations: Occurrence[];
+  saved: Notice[];
   notices: Notice[];
 }
 
@@ -22,8 +24,7 @@ export async function planCauseNotices(
   at: string,
   healthy: ReadonlySet<string>,
   active: ReadonlySet<string>,
-  limit: number,
-  resumeDocumentNotice: (notice: Notice) => Promise<void>
+  resumeNotice: (notice: Notice) => Promise<void>
 ): Promise<CausePlan> {
   const scope = reportDeliveryScope(config, "");
   const destination = config.report_to;
@@ -51,13 +52,11 @@ export async function planCauseNotices(
     if (priorComplete.has(notice.key)) continue;
     const output = reportFilePath(notice.destination);
     const comment = await savedFailurePost(notice.destination, notice.key);
-    if ((output && (await hasNamedReport(output, notice.key))) || comment === "read-only") {
+    if (output && (await hasNamedReport(output, notice.key))) {
       started.push(notice);
-    } else if (comment === "may-create") {
-      if (namedFile || limit > 0) {
-        started.push(notice);
-        if (!namedFile) limit--;
-      }
+    } else if (comment) {
+      if (namedFile) started.push(notice);
+      else await resumeNotice(notice);
     } else if (
       notice.fullList &&
       typeof notice.fullList !== "string" &&
@@ -65,14 +64,15 @@ export async function planCauseNotices(
     ) {
       if (namedFile) {
         started.push(notice);
-      } else if (limit > 0) {
-        await resumeDocumentNotice(notice);
-        if (await savedFailurePost(notice.destination, notice.key)) limit--;
+      } else if (wakeReportSlotsRemaining(config)) {
+        await resumeNotice(notice);
+        if (await savedFailurePost(notice.destination, notice.key)) reserveWakeReportSlot(config);
       }
     } else {
       replaced.add(notice.key);
     }
   }
+  const limit = wakeReportSlotsRemaining(config);
   const complete = completedCauseNotices(records);
   return withRunReport(
     false,
@@ -84,7 +84,8 @@ export async function planCauseNotices(
       if (!limit) {
         return {
           observations: [...seen.values()].filter(({ id }) => !recorded.has(id)),
-          notices: started,
+          saved: started,
+          notices: [],
         };
       }
       for (const row of seen.values()) {
@@ -223,7 +224,8 @@ export async function planCauseNotices(
       for (const row of observations) seen.set(row.id, row);
       return {
         observations: [...seen.values()].filter(({ id }) => !recorded.has(id)),
-        notices: started.concat(additions),
+        saved: started,
+        notices: additions,
       };
     },
     history

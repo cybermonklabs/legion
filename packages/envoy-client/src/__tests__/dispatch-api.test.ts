@@ -650,9 +650,10 @@ describe("a request", () => {
             scenario === "in-flight" ||
             (scenario === "in-flight-then-replay" && seen.length === 1)
           ) {
+            const retryAfter = seen.length < 3 ? "1" : "60";
             return Response.json(
               { code: IDEMPOTENCY_KEY_IN_FLIGHT, error: "The first request is still running." },
-              { status: 409, headers: { ...headers, "Retry-After": "1" } }
+              { status: 409, headers: { ...headers, "Retry-After": retryAfter } }
             );
           }
           if (scenario === "committed") {
@@ -731,15 +732,14 @@ describe("a request", () => {
           expect(echoedCredential).toBeTruthy();
           expect(`${answer.stdout}${answer.stderr}`).not.toContain(echoedCredential ?? "");
         }
-        expect(seen.length).toBeGreaterThanOrEqual(scenario.startsWith("in-flight") ? 2 : 1);
         for (const request of seen) expect(request).toEqual({ key, path, body });
-        if (scenario !== "in-flight")
-          expect(seen).toHaveLength(scenario === "in-flight-then-replay" ? 2 : 1);
+        const attempts =
+          scenario === "in-flight" ? 3 : scenario === "in-flight-then-replay" ? 2 : 1;
+        expect(seen).toHaveLength(attempts);
       } finally {
         server.stop(true);
       }
-    },
-    25_000
+    }
   );
 
   test.each([

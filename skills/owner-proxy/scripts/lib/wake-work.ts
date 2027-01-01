@@ -29,9 +29,7 @@ function workReason(
     case "next_due":
       return typeof entry.due === "string" && Date.parse(entry.due) <= now ? "overdue" : undefined;
     case "verdict":
-      return entry.mode === "decide" && entry.verdict === "act" && !entry.sample
-        ? "intent"
-        : undefined;
+      return entry.mode === "decide" && entry.verdict === "act" ? "intent" : undefined;
     default:
       return undefined;
   }
@@ -45,6 +43,10 @@ function keyForRevision(entry: WakeEntry): string {
     requestMicros(entry.revision_arrived)?.toString(),
     entry.request_seq,
   ]);
+}
+
+function sampleKey(entry: WakeEntry): string {
+  return JSON.stringify([entry.kind, entry.item, stableRevision(entry.revision as JsonValue)]);
 }
 
 export async function listWork(
@@ -64,6 +66,7 @@ export async function listWork(
     }
   }
   const recordedSlots = new Map<string, string>();
+  const sampleDraws = new Map<string, boolean>();
   for (const entry of state.records) {
     if (
       entry.type === "slot_free" &&
@@ -71,6 +74,13 @@ export async function listWork(
       typeof entry.free_at === "string"
     ) {
       recordedSlots.set(keyForRevision(entry), entry.free_at);
+    }
+    if (
+      entry.type === "sample_draw" &&
+      entry.revision !== undefined &&
+      typeof entry.sampled === "boolean"
+    ) {
+      sampleDraws.set(sampleKey(entry), entry.sampled);
     }
   }
   const candidates = [...state.latest];
@@ -90,6 +100,8 @@ export async function listWork(
   const inFlight: WorkItem[] = [];
   const followThrough: WorkItem[] = [];
   const queue = [];
+  const pendingSamples: Array<{ kind: string; item: string; revision: unknown; reason: string }> =
+    [];
   const unreadableScopes = new Set<string>();
   for (const [key, entry] of candidates) {
     checkWakeDeadline();
@@ -133,6 +145,20 @@ export async function listWork(
         });
         continue;
       }
+    }
+    if (entry.type === "verdict") {
+      if (mode !== "decide") continue;
+      const sampled = sampleDraws.get(sampleKey(entry));
+      if (sampled === undefined && state.runtime.config?.sample !== undefined) {
+        pendingSamples.push({
+          kind: entry.kind,
+          item: entry.item,
+          revision: entry.revision,
+          reason: "Waiting for a durable sample draw for this revision",
+        });
+        continue;
+      }
+      if (sampled || entry.sample === true) continue;
     }
     const freeAt =
       recordedSlots.get(keyForRevision(found)) ??
@@ -214,6 +240,7 @@ export async function listWork(
     ],
     in_flight: inFlight,
     limit: plan.limit,
+    pendingSamples,
     running: plan.running,
   };
 }

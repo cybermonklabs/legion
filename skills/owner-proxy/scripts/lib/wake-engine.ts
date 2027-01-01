@@ -150,7 +150,6 @@ async function runWakePhases(state: WakeState): Promise<WakeResult> {
   let cursor = typeof priorCursor === "number" ? priorCursor : null;
   let sources: WakeResult["sources"] = {};
   let fullSources: string[] = [];
-  let askRefs: readonly string[] = [];
   let eventProjectAmbiguities: Record<string, readonly string[]> | undefined;
   let eventHistory: { item: string; continuation: JsonValue } | undefined;
   if (delivery) {
@@ -220,15 +219,15 @@ async function runWakePhases(state: WakeState): Promise<WakeResult> {
     const emitted = new Set(state.reports.flatMap(({ key }) => (key ? [key] : [])));
     await retryWakeReports(state, ({ key }) => !key || !emitted.has(key));
     await discoverObservations(state, collected.observations);
-    checkWakeDeadline();
-    askRefs = (await runtime.beforeWork?.(state)) ?? [];
-    await reportJudgmentFailures(state);
   }
-  const remainsWithOwner = administrativeAskFilter(state.records, askRefs);
+  checkWakeDeadline();
+  const askRefs = (await runtime.beforeWork?.(state)) ?? [];
+  if (reads) await reportJudgmentFailures(state);
+  const remainsWithOwner = administrativeAskFilter(state.records, askRefs, state.ownerHolds);
   await applyOwnerHolds(state, remainsWithOwner);
   checkWakeDeadline();
   const eligibleOverdue = delivery ? new Set<string>() : await runtime.overdueWork?.(state);
-  const work = await listWork(state, eligibleOverdue, remainsWithOwner);
+  const { pendingSamples, ...work } = await listWork(state, eligibleOverdue, remainsWithOwner);
   await reportDeadlines(state, [...work.work, ...work.in_flight]);
   const wake = await state.append({
     kind: "proxy",
@@ -241,6 +240,7 @@ async function runWakePhases(state: WakeState): Promise<WakeResult> {
       github_read_recoveries: state.githubReadRecoveries,
     }),
     ...work,
+    ...(pendingSamples.length > 0 && { sample_pending: pendingSamples }),
     full: fullSources.length > 0,
     full_sources: fullSources,
     ...(checkpoints.ids.length && { source_checkpoints: checkpoints.ids }),

@@ -109,29 +109,19 @@ try {
   }
 }
 
-test(
-  "the released owner bearer works when the parent forces broker routing",
-  () => verifyOwnerRead(false),
-  25_000
-);
+test("the released owner bearer works when the parent forces broker routing", () =>
+  verifyOwnerRead(false));
 
-test(
-  "inherited token files cannot override the released owner bearer",
-  () => verifyOwnerRead(true),
-  25_000
-);
+test("inherited token files cannot override the released owner bearer", () =>
+  verifyOwnerRead(true));
 
 test.each([{ status: 404 }, { status: 410 }, { status: 503 }])(
   "the attested owner read preserves the outcome of HTTP $status",
-  ({ status }) => verifyOwnerRead(false, status),
-  25_000
+  ({ status }) => verifyOwnerRead(false, status)
 );
 
-test(
-  "the attested owner read preserves HTTP 410 after a CLI warning",
-  () => verifyOwnerRead(false, 410, "dispatch: warning: synthetic credential is near expiry"),
-  25_000
-);
+test("the attested owner read preserves HTTP 410 after a CLI warning", () =>
+  verifyOwnerRead(false, 410, "dispatch: warning: synthetic credential is near expiry"));
 
 test("the daily learning worker uses the existing lock and its exact event-store query shape", () => {
   const worker = new URL(

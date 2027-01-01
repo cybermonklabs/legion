@@ -18,14 +18,14 @@ const judgedJob = {
   environment: "sandbox",
   workflow_file: ".github/workflows/deploy.yml",
 };
-const approval: JudgeVerdict = {
+const approval = {
   verdict: "act",
   action: "approve",
   act_text:
     "The owner's proxy approves this deployment. It is the newest waiting run of this job, its head is merged on the default branch, and the preview's changes match the reviewed files and lines.",
   evidence: [{ link: `https://github.com/${repository}/pull/4/files`, quote: "+reviewed" }],
   judged_job: judgedJob,
-};
+} satisfies JudgeVerdict & { judged_job: typeof judgedJob };
 
 test.each(["facts.json", "argument.json"] as const)(
   "resuming a sealed deployment approval refuses when its saved packet is missing %s",
@@ -140,6 +140,20 @@ import { resumeJudge } from ${JSON.stringify(join(lib, "judge-runtime.ts"))};
 const { port1, port2 } = new MessageChannel();
 port1.ref();
 try {
+  const spawn = Bun.spawn;
+  Bun.spawn = (...args) => {
+    const command = Array.isArray(args[0]) ? args[0] : args[0].cmd;
+    if (command[1]?.endsWith("/judge-run.ts")) throw new Error("Interrupted worker launch");
+    return Reflect.apply(spawn, Bun, args);
+  };
+  try {
+    await resumeJudge(${JSON.stringify(session)});
+    throw new Error("The launch interruption did not fire");
+  } catch (error) {
+    if (error.message !== "Interrupted worker launch") throw error;
+  } finally {
+    Bun.spawn = spawn;
+  }
   const running = await resumeJudge(${JSON.stringify(session)}, undefined, async () => {
     await Bun.write(${JSON.stringify(prepareMarker)}, "called");
     return ${JSON.stringify(replacement)};
@@ -161,7 +175,7 @@ try {
         },
         stdout: "pipe",
         stderr: "pipe",
-        timeout: 12_000,
+        timeout: 4_500,
       });
       const stderr = child.stderr.toString();
       expect(child.exitCode, stderr).toBe(0);
@@ -205,6 +219,5 @@ try {
     } finally {
       await rm(directory, { recursive: true, force: true });
     }
-  },
-  15_000
+  }
 );

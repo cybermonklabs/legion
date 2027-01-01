@@ -31,7 +31,9 @@ export function judgeActivity(records: readonly WakeEntry[]): Map<string, JudgeA
     if (typeof entry.item !== "string" || entry.revision === undefined) continue;
     const key = itemKey(entry.kind, entry.item) + stableRevision(entry.revision as JsonValue);
     const session =
-      typeof entry.judge_session === "string" ? entry.judge_session : claimedByItem.get(key);
+      entry.type === "owner_wait" || typeof entry.judge_session !== "string"
+        ? claimedByItem.get(key)
+        : entry.judge_session;
     if (!session) continue;
     if (entry.type === "judging") {
       const started = Date.parse(typeof entry.started === "string" ? entry.started : entry.at);
@@ -42,7 +44,12 @@ export function judgeActivity(records: readonly WakeEntry[]): Map<string, JudgeA
         slot: typeof entry.slot === "number" ? entry.slot : undefined,
       });
       claimedByItem.set(key, session);
-    } else if (entry.type === "retry" || entry.type === "verdict" || entry.type === "cancelled") {
+    } else if (
+      entry.type === "retry" ||
+      entry.type === "verdict" ||
+      entry.type === "cancelled" ||
+      entry.type === "owner_wait"
+    ) {
       const judge = judges.get(session);
       if (judge?.ended === undefined && judge)
         judge.ended = Date.parse(typeof entry.finished === "string" ? entry.finished : entry.at);

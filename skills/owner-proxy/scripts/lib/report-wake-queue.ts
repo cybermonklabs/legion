@@ -11,7 +11,7 @@ interface ReportQueue {
   at: string;
   reports: Map<string, PendingReport>;
   savedReplays: Map<string, PendingReport>;
-  creatingReplays: Set<string>;
+  reservedSlots: number;
   flushed: boolean;
 }
 
@@ -24,7 +24,7 @@ export function prepareWakeReports(at: string): void {
       at,
       reports: new Map(),
       savedReplays: new Map(),
-      creatingReplays: new Set(),
+      reservedSlots: 0,
       flushed: false,
     });
   }
@@ -35,21 +35,15 @@ export function wakeReportQueue(): ReportQueue | undefined {
   return scope ? queues.get(scope) : undefined;
 }
 
-export function reserveWakeReportReplay(
-  config: ReportConfig,
-  destination: string | undefined,
-  key: string | undefined
-): boolean {
+export function wakeReportSlotsRemaining(config: ReportConfig): number {
+  return Math.max(0, (config.report_ceiling ?? 3) - (wakeReportQueue()?.reservedSlots ?? 0));
+}
+
+export function reserveWakeReportSlot(config: ReportConfig): boolean {
   const queue = wakeReportQueue();
   if (!queue) return true;
-  const identity = JSON.stringify([destination, key]);
-  if (
-    queue.flushed ||
-    queue.creatingReplays.has(identity) ||
-    queue.creatingReplays.size >= (config.report_ceiling ?? 3)
-  )
-    return false;
-  queue.creatingReplays.add(identity);
+  if (!wakeReportSlotsRemaining(config)) return false;
+  queue.reservedSlots++;
   return true;
 }
 
