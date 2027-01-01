@@ -342,14 +342,14 @@ func TestAStoredOpenPullRequestTakesTheAnswerAtTheNextPass(t *testing.T) {
 	}
 }
 
-// TestOnAPublicRepositoryTheInformationReadsAPrivateIssueAsNoIssue: on a public repository the
-// information compares ranks as if an issue of a private project were no issue, for the pull
-// request it judges, for the other pull request and for a rank that a layer above lends, and it
-// names only pull requests with a public Dispatch issue. So each window below, built once with an
-// issue of a private project and once with no issue, gives the same information, byte for byte,
-// the count of the conflicts it does not name included. Where a layer above lends the other pull
-// request a public rank above #1, the information counts #2 and does not name it. The rows that
-// show information are the control that the comparison reads information at all.
+// TestOnAPublicRepositoryTheInformationReadsAPrivateIssueAsNoIssue: the information names a
+// conflict only with a pull request of higher rank that has a public Dispatch issue. On a public
+// repository it compares ranks as if an issue of a private project were no issue, for the pull
+// request it judges and for a rank that a layer above lends. So each window below, built once with
+// an issue of a private project and once with no issue, gives the same information, byte for byte,
+// and where the other pull request varies, neither shows it, even under a public lender above #1.
+// The controls: with a public issue in place, the other pull request is named, and the rows of the
+// judged pull request show information.
 func TestOnAPublicRepositoryTheInformationReadsAPrivateIssueAsNoIssue(t *testing.T) {
 	t.Parallel()
 	private := func(place int) mergewindow.DeliveryRank {
@@ -358,17 +358,17 @@ func TestOnAPublicRepositoryTheInformationReadsAPrivateIssueAsNoIssue(t *testing
 	}
 	none := mergewindow.DeliveryRank{Known: true}
 	for _, row := range []struct {
-		name    string
-		build   func(mergewindow.DeliveryRank) mergewindow.Snapshot
-		shown   bool
-		unnamed bool
+		name   string
+		build  func(mergewindow.DeliveryRank) mergewindow.Snapshot
+		public mergewindow.DeliveryRank
+		shown  bool
 	}{
 		{name: "the other pull request's issue", build: func(r mergewindow.DeliveryRank) mergewindow.Snapshot {
 			return window(pull(1, issueAt("ACME", 20)), pull(2, r, failedChecks))
-		}},
+		}, public: issueAt("ACME", 15)},
 		{name: "the other pull request's issue, under a public lender", build: func(r mergewindow.DeliveryRank) mergewindow.Snapshot {
 			return window(pull(1, issueAt("ACME", 20)), pull(2, r, failedChecks), pull(3, issueAt("ACME", 10), layerOf(2, "b2")))
-		}, shown: true, unnamed: true},
+		}, public: issueAt("ACME", 25)},
 		{name: "the judged pull request's issue", build: func(r mergewindow.DeliveryRank) mergewindow.Snapshot {
 			return window(pull(1, r), pull(2, issueAt("ACME", 10), failedChecks))
 		}, shown: true},
@@ -389,19 +389,43 @@ func TestOnAPublicRepositoryTheInformationReadsAPrivateIssueAsNoIssue(t *testing
 				}
 				return strings.Join(sentences, "\n"), v.Information
 			}
+			if row.public.Known {
+				if text, _ := information(row.public); !strings.Contains(text, "#2 (") {
+					t.Fatalf("control: with a public issue, the information %q does not name #2", text)
+				}
+			}
 			withPrivate, privateConflicts := information(private(1))
 			withNone, noneConflicts := information(none)
 			if withPrivate != withNone || len(privateConflicts) != len(noneConflicts) {
 				t.Fatalf("the information differs.\nAn issue of a private project (%d conflicts):\n%s\nNo issue (%d conflicts):\n%s",
 					len(privateConflicts), withPrivate, len(noneConflicts), withNone)
 			}
-			if shown := withNone != ""; shown != row.shown {
-				t.Fatalf("the information is %q; want information shown %t", withNone, row.shown)
-			}
-			if row.unnamed && (strings.Contains(withNone, "#2 (") || !strings.Contains(withNone, "1 conflict")) {
-				t.Fatalf("the information %q names #2, which has no public Dispatch issue, or does not count its conflict", withNone)
+			if shown := withNone != ""; shown != row.shown || len(noneConflicts) > 0 != row.shown {
+				t.Fatalf("the information is %q, of the conflicts %+v; want information shown %t", withNone, noneConflicts, row.shown)
 			}
 		})
+	}
+}
+
+// TestWhenAnIssueTurnsPrivateTheNextPassDropsItsConflictFromTheInformation: #1, of higher rank and
+// not ready, conflicts with the ready #2, so #2's check names #1 as information only while #1's
+// issue is of a public project; that is the control. After #1's project turns private, the next
+// pass posts #2's check again, and it names no conflict as information.
+func TestWhenAnIssueTurnsPrivateTheNextPassDropsItsConflictFromTheInformation(t *testing.T) {
+	t.Parallel()
+	r := newVerdictRig(t)
+	r.issue("HIDE-1", "HIDE", 1, "A")
+	r.open(1, "HIDE-1", false, "s.txt")
+	r.issue("ACME-2", "ACME", 1, "B")
+	lower := r.open(2, "ACME-2", true, "s.txt")
+	r.pass(true)
+	requireInformation(t, r, "the pass while #1's issue is public", 2, lower, 1, "s.txt")
+	r.h.Exec(`update projects set visibility = 'private' where key = 'HIDE'`)
+	r.pass(false)
+	requireFreeCheck(t, r, "the pass after #1's issue turned private", 2, lower)
+	run, _ := r.h.GitHub.LatestCheckRun(lower)
+	if v, _ := r.verdict(t, 2); len(v.Information) > 0 || strings.Contains(run.Summary, informationWords) || strings.Contains(run.Summary, "#1 (") {
+		t.Fatalf("after #1's issue turned private, #2's verdict gives the information conflicts %+v and its check says:\n%s\nwant no information", v.Information, run.Summary)
 	}
 }
 
