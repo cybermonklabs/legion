@@ -920,7 +920,7 @@ mkdir -p "$tars"
 # plugin_tree <dir> <marker>: the files a build of the plugin holds, under <dir>/dist and
 # <dir>/legion, each naming itself and <marker>. Each row has its generated plugins under
 # legion/roles/<role>: Legion's own with agents and hooks, plus superpowers and
-# compound-engineering with their LICENSE. The implementer's superpowers plugin holds
+# compound-engineering with their LICENSE, and its agents beside them. The implementer's superpowers plugin holds
 # executing-plans and subagent-driven-development, whose scripts a skill runs by their path, so
 # those alone are executable.
 plugin_tree() {
@@ -935,6 +935,7 @@ plugin_tree() {
     files+=("legion/roles/$role/superpowers/LICENSE" "legion/roles/$role/compound-engineering/LICENSE"
       "legion/roles/$role/legion/hooks/hooks.json" "legion/roles/$role/legion/skills/legion-fast-feedback/SKILL.md"
       "legion/roles/$role/legion/agents/spec-reviewer.md" "legion/roles/$role/legion/agents/deep-worker.md"
+      "legion/roles/$role/agents/spec-reviewer.md"
       "legion/roles/$role/superpowers/skills/systematic-debugging/find-polluter.sh")
   done
   files+=("$helpers/executing-plans/SKILL.md" "$helpers/executing-plans/scripts/task-done"
@@ -1003,6 +1004,12 @@ check_refused "a member under legion/ that no role loads" "member legion/command
 built_tar stray-hook rebuilt 'printf "{}\n" > legion/roles/tester/legion/hooks/session.json'
 check_built "$tars/stray-hook.tar"
 check_refused "an extra hook file in a role's Legion plugin" "member legion/roles/tester/legion/hooks/session\.json of .* is no part of a role's generated plugins"
+built_tar stray-agent rebuilt 'printf "x\n" > legion/roles/tester/agents/run.sh'
+check_built "$tars/stray-agent.tar"
+check_refused "a file among a role's agents that is no agent" "member legion/roles/tester/agents/run\.sh of .* is no part of a role's generated plugins"
+built_tar no-linked-agents rebuilt 'rm -r legion/roles/tester/agents'
+check_built "$tars/no-linked-agents.tar"
+check_refused "a role without the agents that activate-role links" ".*no-linked-agents\.tar holds no file under legion/roles/tester/agents/, which every build of the plugin fills"
 built_tar symlink rebuilt 'ln -s envoy-channel.js dist/link.js'
 check_built "$tars/symlink.tar"
 check_refused "a symlink member" "member dist/link\.js of .*symlink\.tar is a symlink"
