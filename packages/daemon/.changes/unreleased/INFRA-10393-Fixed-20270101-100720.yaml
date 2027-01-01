@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  A retro after an issue's close now ends, stopped, when its agent's pod fails. Before, it stayed
+  open for good: the failure of the implementer's own claim never matched the retro's agent, and a
+  claim that also held a task launch never reached the workflow at all, live or at the boot.
+time: 2027-01-01T10:07:20Z
+custom:
+    Issue: INFRA-10393
