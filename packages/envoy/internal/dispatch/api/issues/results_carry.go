@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/checknodes"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -94,7 +95,7 @@ func (s *Server) PrepareResultCarry(ctx context.Context, q core.Queryer, issueKe
 		When: docs.CheckWhenBeforeMerge,
 	}
 	rows, err := q.Query(ctx, checkkit.CheckResultSelect+`
-		where check_artifact_id = $1 and check_block_id = $2 and commit_sha = $3
+		where `+checknodes.DocumentIs("check_artifact_id", "$1")+` and check_block_id = $2 and commit_sha = $3
 		  and not exists (select from check_result_retractions where result_id = check_results.id)
 		order by coalesce(check_results.recorded_at, check_results.created_at) desc, id desc`, check.ArtifactID, check.BlockID, from)
 	if err != nil {

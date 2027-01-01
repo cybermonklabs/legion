@@ -46,7 +46,9 @@ type CheckPassStands struct {
 }
 
 // CheckResult is one result recorded against a `check` block of an issue's Verification
-// document (check_results). IssueKey is the issue it was recorded on, which may be a descendant
+// document, or against a check node of its conversation tree (check_results). A result of a check
+// node has CheckArtifactID "", CheckBlockID the node's address, CheckVersion 0 and CheckRevision
+// the revision of the node's accepted version it was recorded against. IssueKey is the issue it was recorded on, which may be a descendant
 // of CheckIssueKey, the issue whose Verification document holds the check. CheckVersion and
 // CheckSHA256 are the block's changed_version and text_sha256 when the result was recorded.
 // A block respelled by another renderer can have a new digest and keep its changed version
@@ -71,6 +73,7 @@ type CheckResult struct {
 	CheckArtifactID string                      `json:"check_artifact_id"`
 	CheckBlockID    string                      `json:"check_block_id"`
 	CheckVersion    int                         `json:"check_version"`
+	CheckRevision   *int64                      `json:"check_revision,omitempty" description:"The revision of the check node's accepted version the result was recorded against. Absent on a result of a check block."`
 	CheckSHA256     string                      `json:"check_sha256"`
 	Role            string                      `json:"role"`
 	Surface         string                      `json:"surface"`
@@ -156,7 +159,10 @@ type CheckResultSupersession struct {
 // repository, the nearest one above it, or its project's default, the repository a basis of
 // ComparedWith names no repo for. A result recorded from another issue does not change it. It is
 // absent where no repository resolves for the issue, where the resolve did not answer, and in a
-// read at a cut.
+// read at a cut. A check node of the issue's conversation tree is listed as a CheckBlock too, after
+// the document's checks: BlockID and Ref are its address (dispatch://check/<id>), ArtifactID is "",
+// Serves names requirement nodes, Version is 0, SHA256 digests its accepted version's words, and
+// State and Revision are its state and the revision of that version (checknodes.Node.Block).
 type CheckBlock struct {
 	BlockID         string             `json:"block_id"`
 	Ref             string             `json:"ref"`
@@ -185,4 +191,6 @@ type CheckBlock struct {
 	ComparedWith    []model.CheckBasis `json:"compared_with"`
 	ComparedNothing string             `json:"compared_nothing,omitempty" enum:"no_pull_request_or_branch,repository_unreadable,no_github_reader,read_failed,not_merged,no_pull_request_on_branches"`
 	PassStands      CheckPassStands    `json:"pass_stands"`
+	State           string             `json:"state,omitempty" enum:"proposed,settled" description:"A check node's state: settled, or proposed while a change waits for a person. Absent on a check block."`
+	Revision        int64              `json:"revision,omitempty" description:"The revision of a check node's accepted version, the words its results are recorded against: what a settled node holds, or, while a change waits for a person, what it held when last settled. Absent on a check block."`
 }

@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/checknodes"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -118,7 +119,7 @@ func CICheckRuleIn(ctx context.Context, q store.Queryer, artifactID, blockID str
 func ciCheckRecorded(ctx context.Context, q store.Queryer, artifactID, blockID string) (bool, error) {
 	var recorded bool
 	if err := q.QueryRow(ctx, `
-		select exists(select 1 from check_results where check_artifact_id = $1::uuid and check_block_id = $2 and not ci_absent)
+		select exists(select 1 from check_results where `+checknodes.DocumentIs("check_artifact_id", "$1")+` and check_block_id = $2 and not ci_absent)
 	`, artifactID, blockID).Scan(&recorded); err != nil {
 		return false, fmt.Errorf("read whether check %s of document %s holds a result: %w", blockID, artifactID, err)
 	}

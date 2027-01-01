@@ -7,18 +7,30 @@ import (
 	"fmt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/checknodes"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 func LoadCheckResultRetractions(
 	ctx context.Context, q core.Queryer, artifactID string,
 ) (map[string]model.CheckResultRetracted, error) {
+	return loadCheckResultRetractions(ctx, q, artifactID, checknodes.Filter{})
+}
+
+// loadCheckResultRetractions reads the retractions of the results loadCheckResults reads, by
+// result id.
+func loadCheckResultRetractions(
+	ctx context.Context, q core.Queryer, artifactID string, nodes checknodes.Filter,
+) (map[string]model.CheckResultRetracted, error) {
+	where, args := `result.check_artifact_id = nullif($1, '')::uuid`, []any{artifactID}
+	if !nodes.Empty() {
+		where, args = where+` or `+checknodes.ResultsSQL("result", 2), append(args, nodes.Args()...)
+	}
 	rows, err := q.Query(ctx, `
 		select retraction.result_id, retraction.reason, retraction.actor, retraction.created_at
 		from check_result_retractions retraction
 		join check_results result on result.id = retraction.result_id
-		where result.check_artifact_id = $1::uuid
-	`, artifactID)
+		where `+where, args...)
 	if err != nil {
 		return nil, fmt.Errorf("read the retractions of document %s: %w", artifactID, err)
 	}

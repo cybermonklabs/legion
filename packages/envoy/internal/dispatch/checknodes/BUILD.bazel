@@ -1,0 +1,26 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "checknodes",
+    srcs = ["checknodes.go"],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/checknodes",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/dispatch/displaymodel",
+        "//packages/envoy/internal/dispatch/graphstore",
+        "//packages/envoy/internal/dispatch/pmdoc",
+        "//packages/envoy/internal/dispatch/refs",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/text",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+go_test(
+    name = "checknodes_test",
+    size = "small",
+    srcs = ["checknodes_test.go"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/checknodes/checknodes_test.tsv",
+    embed = [":checknodes"],
+    deps = ["//packages/envoy/internal/dispatch/pmdoc"],
+)
