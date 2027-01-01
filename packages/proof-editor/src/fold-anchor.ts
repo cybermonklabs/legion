@@ -17,6 +17,11 @@ export function foldAnchor(element: Element): Element {
   return anchor;
 }
 
+export function openSourceAround(words: Element): void {
+  const source = words.closest("details");
+  if (source !== null) source.open = true;
+}
+
 export function rangeBoxOutsideFolds(range: Range): DOMRect {
   const common = range.commonAncestorContainer;
   const element = common.nodeType === 1 ? (common as Element) : common.parentElement;
