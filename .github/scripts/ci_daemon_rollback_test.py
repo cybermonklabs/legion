@@ -1727,6 +1727,11 @@ class ReplayClosureTest(unittest.TestCase):
             # go list reads a file only up to its imports. It keeps the Dir of a package whose import block
             # does not parse, and sets its Error and Incomplete.
             "a closure package whose import block does not parse": {PG + "tx.go": 'package pg\n\nimport (\n\t"fmt"\n\nfunc begin() {}\n'},
+            # Reviewer19718's n1 of round 3: go list reads a file only up to its imports, and go refuses these
+            # escapes when it compiles.
+            **{f"a string literal with {form}": {STORE + "escape.go": f'package store\n\nvar escaped = "{escape}"\n'}
+               for form, escape in (("an octal escape above 255", "\\400"), ("an escape of no code point", "\\U00110000"),
+                                    ("an escape of a surrogate half", "\\uD800"))},
         }
         for case, files in broken.items():
             with self.subTest(case=case):

@@ -282,19 +282,21 @@ def package_directory(path, packages, modules, closure=frozenset()):
 
 def go_string(literal):
     """The value of a Go string literal, as go reads it: a raw one without its carriage returns, and an
-    interpreted one with its escapes decoded, its bytes read as UTF-8."""
+    interpreted one with its escapes decoded, its bytes read as UTF-8. Raise ClosureError for an escape that
+    go refuses, of a byte above 255 or of no Unicode code point (Reviewer19718's n1 of round 3)."""
     if literal[0] == "`":
         return literal[1:-1].replace("\r", "")
     text, value, start = literal[1:-1], bytearray(), 0
     for escape in GO_ESCAPE.finditer(text):
         value += text[start:escape.start()].encode()
         named, octal, byte, short, long = escape.groups()
-        if named:
-            value.append(GO_ESCAPED[named])
-        elif octal or byte:
-            value.append(int(octal, 8) if octal else int(byte, 16))
+        code = GO_ESCAPED[named] if named else int(octal, 8) if octal else int(byte or short or long, 16)
+        if (octal and code > 255) or ((short or long) and (code > 0x10FFFF or 0xD800 <= code <= 0xDFFF)):
+            raise ClosureError(f"the string literal {literal[:80]!r} holds an escape that go refuses: {escape[0]!r}")
+        if short or long:
+            value += chr(code).encode()
         else:
-            value += chr(int(short or long, 16)).encode("utf-8", "surrogatepass")
+            value.append(code)
         start = escape.end()
     value += text[start:].encode()
     return value.decode("utf-8", "surrogateescape")
@@ -606,7 +608,11 @@ def replay_closure(tree, checkout, deadline):
                     source = os.path.join(package["Dir"], name)
                     if source not in scanned and inside(source, where) is not None:
                         scanned.add(source)
-                        for named in named_paths(read_text(source)):
+                        try:
+                            found = named_paths(read_text(source))
+                        except ClosureError as error:
+                            raise ClosureError(f"{inside(source, where)}: {error}") from None
+                        for named in found:
                             names.setdefault(named, set()).add(place)
             # Outside vendor mode, go gives a replaced module the GoMod of its replacement (modload/build.go).
             if (go_mod := (package.get("Module") or {}).get("GoMod")) and (go_mod := inside(go_mod, where)) is not None:
