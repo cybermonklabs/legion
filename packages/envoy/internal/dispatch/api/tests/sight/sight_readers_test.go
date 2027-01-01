@@ -174,8 +174,10 @@ func (w *sightWalk) admitUnlisted() {
 	w.shared = sightCaller{who: sightSharedReader, bearer: "agent-token", refusedElsewhere: true}
 	w.unseeing = sightCaller{who: sightUnseeingReader, agent: w.agentOf(sightUnseeingSession, apitest.SightOutsider, apitest.SightHidden),
 		nobodys: w.agentOf("session-of-outsider-3", apitest.SightOutsider, "ZNOPE"), refusedElsewhere: true}
-	if known := w.send(w.unseeing, sightWrite{step: "who it is", method: http.MethodGet, path: "/api/v1/whoami"}); !taken(known) {
-		w.t.Errorf("seed the outsider's agent whose token names HIDDEN: %d %.300s", known.Code, known.Body.String())
+	for _, caller := range []sightCaller{w.unseeing, w.shared} {
+		if known := w.send(caller, sightWrite{step: "who it is", method: http.MethodGet, path: "/api/v1/whoami"}); !taken(known) {
+			w.t.Errorf("ask who %s is: %d %.300s", caller.who, known.Code, known.Body.String())
+		}
 	}
 	w.token = sightCaller{who: sightTokenReader, bearer: testserver.PersonalTokenOwnedBy(w.t, w.tour.Database, apitest.SightControl, model.ScopePerson)}
 }
