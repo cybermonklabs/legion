@@ -340,10 +340,16 @@ func TestThePathThatOneListenerHearsStopsTheOthers(t *testing.T) {
 			if err := starts.deps.sessions.WaitForCacheReady(testwait.Context(t)); err != nil {
 				t.Fatal(err)
 			}
-			followMoves(t, starts.sessionConsumerRig).look(t)
-			if side := starts.deps.consumers.lastSide(session, nil).Side; side != sessionpath.NotOld {
-				t.Errorf("a listener that starts now takes the session's side as %d, want %d", side, sessionpath.NotOld)
+			takes := func(when string, answer sessionpath.Answer) {
+				t.Helper()
+				if answer.Side != sessionpath.NotOld {
+					t.Errorf("a listener that starts now takes the session's side as %d %s its first look at the records, want %d", answer.Side, when, sessionpath.NotOld)
+				}
 			}
+			first := followMoves(t, starts.sessionConsumerRig)
+			takes("before", starts.deps.consumers.askSide(testwait.Context(t), session, nil))
+			first.look(t)
+			takes("after", starts.deps.consumers.lastSide(session, nil))
 			if waiting := len(standIn.frames); waiting != 0 {
 				t.Errorf("%d frames reached a session on another path, want none", waiting)
 			}
