@@ -214,7 +214,7 @@ func (p *Pair) History(ctx context.Context, sessionID, before string) (Frame, er
 	return frame, nil
 }
 
-func (p *Pair) Interrupt(send, reply context.Context, sessionID, turnID string) (Frame, error) {
+func (p *Pair) Interrupt(send, reply context.Context, sessionID, turnID, _ string) (Frame, error) {
 	body, err := interruptOrder(turnID)
 	if err != nil {
 		return nil, err
@@ -231,6 +231,12 @@ func (p *Pair) Interrupt(send, reply context.Context, sessionID, turnID string) 
 	}
 	return frame, nil
 }
+
+// Set answers ErrNoResponder, as NATS.Set does: a session with a plugin takes such a change as a message.
+func (p *Pair) Set(context.Context, string, string, string, string) error { return ErrNoResponder }
+
+// Connecting is false: a session of this source is asked without a connection of its own.
+func (p *Pair) Connecting(string) bool { return false }
 
 func anyAnswer(Frame) bool { return true }
 
@@ -324,6 +330,13 @@ func (p *Pair) isUp(set int) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.up[set]
+}
+
+// Up tells whether the stream's connection to the set at index set (0 the first, 1 the second) reaches its
+// servers, as the stream judges it before it asks that set. It takes no lock of nats.go, so it does not wait
+// while nats.go dials the set again. Before the stream has first looked at the set, it answers false.
+func (p *Pair) Up(set int) bool {
+	return p.isUp(set)
 }
 
 func notAnswered(failed [2]error) error {
