@@ -595,6 +595,7 @@ test.each(lateEndings)(
     const rewriteAsk = spyOn(api, "rewriteAsk").mockRejectedValue(
       new NetworkError("/api/v1/asks/ask-1/rewrite", new TypeError("Failed to fetch"))
     );
+    const getAsk = spyOn(api, "getAsk").mockResolvedValue(thread(openAsk()));
     const { queryClient, view } = renderCard(keyedCard(openAsk()));
     try {
       const ship = await card().findByRole("radio", { name: /^Ship/ });
@@ -608,6 +609,7 @@ test.each(lateEndings)(
     } finally {
       realClock();
       view.unmount();
+      getAsk.mockRestore();
       rewriteAsk.mockRestore();
     }
   }

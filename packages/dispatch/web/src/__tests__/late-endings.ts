@@ -1,6 +1,6 @@
 import type { QueryClient } from "@tanstack/react-query";
 
-import { NetworkError, type WriteBounds, type WriteMethod } from "../api/client";
+import { NetworkError, type SentRequest, type WriteBounds, type WriteMethod } from "../api/client";
 import { leftOpenBy, SendStoppedError } from "../features/writes/keyed-write";
 import { writesOf } from "../features/writes/write-store";
 import { tick } from "./fake-clock";
@@ -34,8 +34,9 @@ export async function refuseBeforeKey(queryClient: QueryClient, write: EndedWrit
   await tick(0);
   const writes = writesOf(queryClient);
   const out = writes.rows().find(({ status }) => status !== "refused");
-  const { method = "POST", path = "/" } =
-    (out === undefined ? undefined : writes.requestOf(out.id)) ?? {};
+  const unnamed: SentRequest =
+    out?.keyed === false ? { method: "PUT", path: "/" } : { method: "POST", path: "/" };
+  const { method, path } = (out === undefined ? undefined : writes.requestOf(out.id)) ?? unnamed;
   write.mockImplementation((...sent) => {
     boundsOf(sent)?.sent?.({ method, path });
     return Promise.reject(new NetworkError(path, new TypeError("Failed to fetch")));

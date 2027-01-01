@@ -2567,9 +2567,8 @@ export class DispatchApiClient {
   }
 
   logout({ sent }: Pick<WriteBounds, "sent"> = {}): Promise<{ ok: true }> {
-    const request = { method: "POST", path: "/auth/logout" } as const;
-    sent?.(request);
-    return this.json<{ ok: true }>(request.path, { method: request.method });
+    sent?.({ method: "POST", path: "/auth/logout" });
+    return this.json<{ ok: true }>("/auth/logout", { method: "POST" });
   }
 
   githubRest(

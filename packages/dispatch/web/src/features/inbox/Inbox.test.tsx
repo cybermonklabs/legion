@@ -4269,12 +4269,12 @@ test("a refused Assign to me keeps its row under the Unassigned filter, with the
 
     await act(async () => {
       firstSave.reject(
-        new ApiError(403, { code: "FORBIDDEN", error: "CORE-3 is not yours to assign" })
+        new ApiError(409, { code: "ISSUE_CLOSED", error: "CORE-3 is closed; reopen it first" })
       );
       await firstSave.promise.catch(() => undefined);
     });
     const alert = await screen.findByRole("alert");
-    expect(alert).toHaveTextContent("CORE-3 is not yours to assign");
+    expect(alert).toHaveTextContent("CORE-3 is closed; reopen it first");
     expect(rowIds()).toEqual(["ask-orphan"]);
 
     getInbox.mockResolvedValue([
@@ -12443,13 +12443,13 @@ test("an Assign to me from the column's head keeps its row while it is out after
 
     await act(async () => {
       refusal.reject(
-        new ApiError(403, { code: "FORBIDDEN", error: "CORE-1 is not yours to assign" })
+        new ApiError(409, { code: "ISSUE_CLOSED", error: "CORE-1 is closed; reopen it first" })
       );
       await refusal.promise.catch(() => undefined);
     });
     await waitFor(() =>
       expect(within(shortRow("ask-a")).getByRole("alert")).toHaveTextContent(
-        "CORE-1 is not yours to assign"
+        "CORE-1 is closed; reopen it first"
       )
     );
     expect(rowIds()).toEqual(["ask-a", "ask-b"]);
@@ -12458,7 +12458,7 @@ test("an Assign to me from the column's head keeps its row while it is out after
     await user.click(shortRow("ask-a"));
     await waitFor(() => expect(selectedIds()).toEqual(["ask-a"]));
     const refused = within(screen.getByTestId("inbox-pane")).getByRole("alert");
-    expect(refused).toHaveTextContent("CORE-1 is not yours to assign");
+    expect(refused).toHaveTextContent("CORE-1 is closed; reopen it first");
     await user.click(within(refused).getByRole("button", { name: "Retry" }));
     await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(2));
 

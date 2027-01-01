@@ -1,5 +1,5 @@
 import type { CreateMessageInput } from "@legion/contracts";
-import { GrowingTextarea } from "@legion/design/ui";
+import { Button, GrowingTextarea, PaletteScope } from "@legion/design/ui";
 import { cancelListTabExit } from "@legion/proof-editor/list-tab-exit";
 import type { MutationKey } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useRef } from "react";
@@ -16,7 +16,6 @@ import { inputMethodKey } from "../../../hooks/inputMethodKey";
 import { submitOnModifiedEnter } from "../../../hooks/submitOnModifiedEnter";
 import { useSending } from "../../../hooks/useSending";
 import { pageComposer, pageFailedText, pageLineField, pageSend } from "../../../theme/classes";
-import { pageMutedText } from "../../../theme/shell-classes";
 import { composerNameOf } from "../../conversation/composer-names";
 import { deliveryModesOf } from "../../conversation/delivery";
 import { deliveryPlan } from "../../conversation/send-request";
@@ -197,16 +196,20 @@ export function MessageBox({
             </span>
           )}
           {retryCanHelp(write.error) ? (
-            <button
-              className={`font-medium underline ${pageMutedText}`}
-              {...heldPress(held, () => {
-                if (!sendingNow()) write.retry();
-              })}
-              type="button"
-              {...pageChrome}
-            >
-              {CONTROL_LABELS.retry}
-            </button>
+            <PaletteScope name="page">
+              <Button
+                onClick={
+                  heldPress(held, () => {
+                    if (!sendingNow()) write.retry();
+                  }).onClick
+                }
+                pending={held}
+                variant="link"
+                {...pageChrome}
+              >
+                {CONTROL_LABELS.retry}
+              </Button>
+            </PaletteScope>
           ) : null}
         </p>
       ) : null}
