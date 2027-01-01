@@ -5,6 +5,7 @@ package legion_test
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -64,7 +65,10 @@ func TestOnlyTheSessionItselfReadsItsTask(t *testing.T) {
 	}
 	other := rig.Worker(t, "session-without-a-launch")
 	requireTextRefusal(t, "another worker asks for itself", rig.AgentTask(t, other.Token, other), apicode.NoTaskReady)
+	requireTextRefusal(t, "another worker asks for a session that has no launch", rig.AgentTask(t, "session-that-never-was", other), apicode.RunReportForbidden)
 	requireAgentTask(t, "the session itself", rig.AgentTask(t, rig.Bound.Token, rig.Bound), rig, "work", taskTextWork)
+	apitest.WantStatus(t, "retire the launch", rig.Call(t, http.MethodDelete, "/runs/"+rig.Attempt+"/launches/1?cancel=true", rig.Daemon, nil), http.StatusOK)
+	requireTextRefusal(t, "another worker asks after the launch was taken", rig.AgentTask(t, rig.Bound.Token, other), apicode.RunReportForbidden)
 }
 
 func TestALaunchThatWasTakenIsNamedAndAReportedOneIsNot(t *testing.T) {
@@ -80,21 +84,23 @@ func TestALaunchThatWasTakenIsNamedAndAReportedOneIsNot(t *testing.T) {
 		apitest.WantStatus(t, "report the work", rig.Submit(t, rig.Attempt, rig.Binding, rig.Bound,
 			report.Facts{Summary: "Done", Commit: apitest.TaskWorkflowHead, Body: "{}"}), http.StatusOK)
 	}
+	const byThePlan = "it was stopped, changed, released or given to another agent"
 	for name, end := range map[string]struct {
 		how  func(*testing.T, testserver.TaskTextRig)
 		want apicode.Code
+		why  string
 	}{
 		"its issue was stopped": {func(t *testing.T, rig testserver.TaskTextRig) {
 			apitest.SetIssueStatus(t, rig.Handler, rig.Issue.Key, "backlog")
 			apitest.SetIssueStatus(t, rig.Handler, rig.Issue.Key, "todo")
-		}, apicode.TaskLaunchTaken},
-		"its task was released": {release, apicode.TaskLaunchTaken},
+		}, apicode.TaskLaunchTaken, byThePlan},
+		"its task was released": {release, apicode.TaskLaunchTaken, byThePlan},
 		"a plan edit took its task out": {func(t *testing.T, rig testserver.TaskTextRig) {
 			rig.SetPlan(t, map[string]any{"id": "other", "role": "implementer"})
-		}, apicode.TaskLaunchTaken},
-		"retired":                       {retire, apicode.TaskLaunchTaken},
-		"reported":                      {reported, apicode.NoTaskReady},
-		"reported and then retired too": {func(t *testing.T, rig testserver.TaskTextRig) { reported(t, rig); retire(t, rig) }, apicode.NoTaskReady},
+		}, apicode.TaskLaunchTaken, byThePlan},
+		"retired":                       {retire, apicode.TaskLaunchTaken, "Legion ended this start of its agent"},
+		"reported":                      {reported, apicode.NoTaskReady, ""},
+		"reported and then retired too": {func(t *testing.T, rig testserver.TaskTextRig) { reported(t, rig); retire(t, rig) }, apicode.NoTaskReady, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -104,12 +110,16 @@ func TestALaunchThatWasTakenIsNamedAndAReportedOneIsNot(t *testing.T) {
 			response := rig.AgentTask(t, rig.Bound.Token, rig.Bound)
 			requireTextRefusal(t, "read after the end", response, end.want)
 			named := apitest.DecodeBody[struct {
+				Error   string `json:"error"`
 				Attempt string `json:"attempt"`
 				Launch  int64  `json:"launch"`
 			}](t, response)
 			if taken := end.want == apicode.TaskLaunchTaken; taken && (named.Attempt != rig.Attempt || named.Launch != 1) ||
 				!taken && (named.Attempt != "" || named.Launch != 0) {
 				t.Fatalf("the refusal %s names the launch %s:%d, and the launch is %s:1", end.want.Name(), named.Attempt, named.Launch, rig.Attempt)
+			}
+			if !strings.HasSuffix(named.Error, end.why) {
+				t.Fatalf("the refusal says %q, want the reason %q", named.Error, end.why)
 			}
 			requireTextRefusal(t, "the same read for a launch that is named as reported", rig.AgentTask(t, rig.Bound.Token, rig.Bound, rig.Attempt+":1"), apicode.NoTaskReady)
 			var read *time.Time
@@ -120,16 +130,22 @@ func TestALaunchThatWasTakenIsNamedAndAReportedOneIsNot(t *testing.T) {
 	}
 }
 
-func TestTwoOpenTasksOfOneSessionComeInTheirOrder(t *testing.T) {
-	t.Parallel()
-	rig := testserver.NewTaskWorkflowRig(t)
-	rig.SetPlan(t, map[string]any{"id": "zebra", "role": "implementer"}, map[string]any{"id": "ant", "role": "implementer"})
-	team, worker := uuid.NewString(), rig.Worker(t, "session-of-two-tasks")
-	open := func(task string) testserver.TaskTextRig {
+// openTasks answers the worker of a session, and a call that gives it an open launch of a task of the plan.
+func openTasks(t *testing.T, rig testserver.TaskWorkflowRig, session string) (testserver.TourCaller, func(task string) testserver.TaskTextRig) {
+	team, worker := uuid.NewString(), rig.Worker(t, session)
+	return worker, func(task string) testserver.TaskTextRig {
+		t.Helper()
 		one := testserver.TaskTextRig{TaskWorkflowRig: rig, Attempt: rig.Take(t, task, team), Team: team, Binding: uuid.NewString(), Bound: worker}
 		one.Saved(t, "save the text of "+task, worker.Token, map[string]any{"text": "Do " + task + ".", "plan_id": one.PlanID(t)})
 		return one
 	}
+}
+
+func TestTwoOpenTasksOfOneSessionComeInTheirOrder(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewTaskWorkflowRig(t)
+	rig.SetPlan(t, map[string]any{"id": "zebra", "role": "implementer"}, map[string]any{"id": "ant", "role": "implementer"})
+	worker, open := openTasks(t, rig, "session-of-two-tasks")
 	first, second := open("zebra"), open("ant")
 	read := func(reported ...string) *httptest.ResponseRecorder {
 		return rig.AgentTask(t, worker.Token, worker, reported...)
@@ -151,6 +167,28 @@ func TestTwoOpenTasksOfOneSessionComeInTheirOrder(t *testing.T) {
 	apitest.WantStatus(t, "report the first", rig.Submit(t, first.Attempt, first.Binding, worker,
 		report.Facts{Summary: "Done", Commit: apitest.TaskWorkflowHead, Body: "{}"}), http.StatusOK)
 	requireTextRefusal(t, "the newest launch was taken and no other is open", read(), apicode.TaskLaunchTaken)
+}
+
+func TestTheTaskThatAWorkerReadFirstComesAgainBeforeAnOlderOne(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewTaskWorkflowRig(t)
+	rig.SetPlan(t, map[string]any{"id": "older", "role": "implementer"}, map[string]any{"id": "newer", "role": "implementer"})
+	worker, open := openTasks(t, rig, "session-of-a-newer-task")
+	older, newer := open("older"), open("newer")
+	requireAgentTask(t, "the older report is on its way", rig.AgentTask(t, worker.Token, worker, older.Attempt+":1"), newer, "newer", "Do newer.")
+	requireAgentTask(t, "a repeat that forgot the report", rig.AgentTask(t, worker.Token, worker), newer, "newer", "Do newer.")
+}
+
+// No call returns the report of a task today, so the row is changed by hand.
+func TestAReturnedReportOpensItsTaskAgain(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewTaskTextRig(t)
+	rig.Saved(t, "save the text", rig.Bound.Token, map[string]any{"text": taskTextWork, "plan_id": rig.PlanID(t)})
+	apitest.WantStatus(t, "report the work", rig.Submit(t, rig.Attempt, rig.Binding, rig.Bound,
+		report.Facts{Summary: "Done", Commit: apitest.TaskWorkflowHead, Body: "{}"}), http.StatusOK)
+	requireTextRefusal(t, "reported", rig.AgentTask(t, rig.Bound.Token, rig.Bound), apicode.NoTaskReady)
+	apitest.SeedExec(t, rig.Database, "return the report", `update workflow_run_reports set state = 'returned', reason = 'The commit is not on the branch.' where issue_key = $1`, rig.Issue.Key)
+	requireAgentTask(t, "returned", rig.AgentTask(t, rig.Bound.Token, rig.Bound), rig, "work", taskTextWork)
 }
 
 func TestAWorkerReadsNoTaskOfAProjectThatItMayNotSee(t *testing.T) {
