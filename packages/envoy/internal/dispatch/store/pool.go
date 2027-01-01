@@ -381,7 +381,7 @@ func (p *Pool) beginAttempt(ctx context.Context, options BeginOptions, viewer *v
 	if err != nil {
 		return nil, err
 	}
-	state.forget = watchOpened(conn.Conn().PgConn())
+	state.forget = watchOpened(ctx, conn.Conn(), state.readOnly)
 	state.release = poolguard.Hold(ctx)
 	state.record(options.Settings, class)
 	if viewer == nil {
