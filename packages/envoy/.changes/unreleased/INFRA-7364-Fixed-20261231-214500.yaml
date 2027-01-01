@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  A request for one document no longer loads every stored version of it. A save, an upload at v2, a
+  review, an approval request, a comment, an ask and most reads now load the document's row, and its
+  newest version where they need it. An edit of a document with 2,000 versions reads 14 rows of
+  `artifact_versions`, as many as for a document with one. The answers stay the same.
+time: 2026-12-31T21:45:00Z
+custom:
+  Issue: INFRA-7364
