@@ -1178,7 +1178,8 @@ func TestSenderConfirmsAMembershipBeforeItSends(t *testing.T) {
 		// A recent confirmation of the sign-in does not stand for the membership: the membership
 		// also holds the address to its other confirmations, such as its passkey's, and answers a
 		// fresh confirmation itself with no call to the issuer.
-		f.exec(`update people set confirmed_at = $2 where email = $1`, subscriberLogin, f.clock.Now())
+		people := peoplestore.NewPgPeopleStore(f.db, auth.SingleSigningKey("push-fixture-signing-key"), nil)
+		checkTest(t, people.SignIn(f.ctx, subscriberLogin, "fixture refresh token", ""))
 		f.ask("Confirmation still fresh?")
 		f.pass()
 		f.requests(4)
