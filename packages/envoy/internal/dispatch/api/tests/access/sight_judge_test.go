@@ -17,7 +17,6 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -297,8 +296,7 @@ func (j *sightJudge) status(route core.ApiRouteForTest, reader string, call apit
 	if apitest.AnswersCode(apitest.GateRefusalOf(response).Code, core.CallerRuleRefusalCodeForTest(route.Caller)) {
 		return
 	}
-	if code := apitest.GateRefusalOf(response).Code; slices.Contains(sightWhoseItIs, code) ||
-		reader == sightNobodysDaemonReader && apitest.AnswersCode(code, apicode.OAuthScopeRequired) {
+	if slices.Contains(sightWhoseItIs, apitest.GateRefusalOf(response).Code) || sightIsADaemon(reader) && sightRefusedByItsRule(route, call, response) {
 		return
 	}
 	if nobodys != nil && response.Code < http.StatusInternalServerError && (response.Code != http.StatusBadRequest || route.Method != http.MethodGet) {
