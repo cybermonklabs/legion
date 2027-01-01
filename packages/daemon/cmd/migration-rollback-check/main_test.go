@@ -3,7 +3,9 @@
 package main
 
 import (
+	"fmt"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
@@ -12,5 +14,22 @@ import (
 
 func TestMain(m *testing.M) {
 	fixtureenv.MustGuard()
-	os.Exit(testwait.Run(m))
+	os.Exit(runUnderAHomeOfThePackagesOwn(m))
+}
+
+func runUnderAHomeOfThePackagesOwn(m *testing.M) int {
+	home, err := os.MkdirTemp("", "migration-rollback-check-home")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "TestMain:", err)
+		return 1
+	}
+	defer os.RemoveAll(home)
+	for _, entry := range fixtureenv.Home(home) {
+		key, value, _ := strings.Cut(entry, "=")
+		if err := os.Setenv(key, value); err != nil {
+			fmt.Fprintln(os.Stderr, "TestMain:", err)
+			return 1
+		}
+	}
+	return testwait.Run(m)
 }
