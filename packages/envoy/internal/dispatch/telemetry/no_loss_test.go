@@ -151,6 +151,12 @@ func twoReplicaStore(t *testing.T, fixture storeFixture, wait ddlWait) *telemetr
 	for _, server := range store.Servers() {
 		t.Logf("%s starts with these rows outside the migration ledger (table, rows): %s", server, cmp.Or(strings.ReplaceAll(store.QueryOn(t, server, telemetrytest.Admin, "SELECT table, sum(rows) FROM system.parts WHERE database = 'events' AND active AND rows > 0 AND table != 'legion_schema_versions' GROUP BY table ORDER BY table"), "\n", "; "), "none"))
 	}
+	if !plantRenamed {
+		plantRenamed = true
+		if err := store.ServerClient(t, store.Servers()[0], telemetrytest.Admin).Exec(t.Context(), "RENAME TABLE events.code_repositories TO events.code_repositories_plant"); err != nil {
+			t.Fatalf("plant: rename events.code_repositories: %v", err)
+		}
+	}
 	requireCleanStart(t, store)
 	store.StartReader(t)
 	if !reaches(store, telemetrytest.TypedTables["legion_state_events"].Lane) {
@@ -1283,3 +1289,5 @@ func tail(text string, n int) string {
 	lines := strings.Split(strings.TrimRight(text, "\n"), "\n")
 	return strings.Join(lines[max(0, len(lines)-n):], "\n")
 }
+
+var plantRenamed bool
