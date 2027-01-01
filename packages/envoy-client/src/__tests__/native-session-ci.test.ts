@@ -523,6 +523,26 @@ describe("an event of which a replaced session has a copy too", () => {
     await reader.mail.close(0);
   });
 
+  test("after `ended` it comes also where the host has handled 16 messages behind the replaced session's copy", async () => {
+    const bench = new Bench();
+    for (const session of [A, C]) {
+      bench.service.predecessor(session, "gone", rightsTo("ACME"));
+      storeCi(bench, 1, { session, event: "ended" });
+    }
+    const behind = upTo(16).map((n) => n + 1);
+    for (const n of behind) bench.store(n);
+    const reader = new Reader(bench, {
+      session: C,
+      replaced: [{ session: A }],
+      handledBefore: behind.map(id),
+    });
+    await bench.run(10_000);
+    expect(reader.shown).toEqual(["ci1 ended"]);
+    expect(asked(bench)).toEqual([A, C]);
+    expect(receipts(bench).at(-1)?.place).toBe(18);
+    await reader.mail.close(0);
+  });
+
   test("where neither copy is for the session, the host hears nothing, and the mail behind them goes on", async () => {
     const { bench, reader } = await bothHaveIt(NOT_FOR_YOU, [1, 2]);
     bench.service.plan("read", NOT_FOR_YOU);

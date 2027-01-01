@@ -57,8 +57,10 @@ const openCalls = (state: Session): number =>
   allEntries(state).entries.filter(({ place }) => place.kind === "open").length;
 
 export function free(state: Session): boolean {
-  const waiting = state.row.entries.flatMap(({ item, place }) =>
-    "mail" in item && place.kind !== "open" ? [{ store: item.store, seq: item.mail.seq }] : []
+  const waiting = new Set(
+    state.row.entries.flatMap(({ item, place }) =>
+      "mail" in item && place.kind !== "open" ? [item.mail.message_id] : []
+    )
   );
   return openCalls(state) + takenSlots(state, waiting) < state.limits.hostCalls;
 }

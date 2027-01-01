@@ -1005,9 +1005,9 @@ It ends the other tries of its read all the same, so the page of an older one co
 The host gets these gaps also before the first page, and the receipt for the saved ones names nothing beside them, under the mailbox and the log of that page.
 The place of a handled copy still waits for the first page, or the service could not see that it passes a copy which was hidden until then.
 An ordinary page shows itself which gaps are left, so from then on they go with the other receipts.
-Where such a page has come before the full one, they go alone only while no receipt has named one of them yet, and their repeat goes with the others: a gap that is saved meanwhile would else wait for the pause of that repeat.
+Where such a page has come before the full one, they go alone as long as one of them has been in no receipt, and their repeat goes with the others: a gap that is saved meanwhile would else wait for the pause of that repeat.
 Where the full page is of another mailbox than the present one, the repeat goes alone as well, since only the mailbox of that page takes it.
-Once another mailbox is the present one they wait for its first page, and then go with its receipts.
+Where another mailbox becomes the present one after it, they wait for its first page, and then go with its receipts.
 An own loss on a flagged page has `followsSlept` unless this connection's sign-in is stored and no recovery is open: until then the topics of the host's record may have collected no mail.
 After a recovery one read is owed until its page has come, also where nothing is unread: that page alone can show that no gap is left, and a quiet session gets no other occasion for it.
 
@@ -1459,6 +1459,7 @@ Once a page has named it, both go in the order of their pages, and the own mail 
 At most 16 calls of the host are open, and a finished message of a replaced session takes one of them until a receipt for it is answered (`takenSlots`).
 Else more than 16 messages could reach two sessions, where the replaced one runs again before the receipt.
 Such a message holds up no read, since after a reconnect only a page can bring the place whose receipt gives its call back.
+One that lies behind a copy of a message that still waits takes none, in whichever mailbox the library has that message from: no receipt covers it before that message has gone to the host, and 16 of them would hold that message back for ever.
 
 The names of the replaced sessions come from the host alone, and stand in `replaced-names.ts`.
 Each first list and each later sign-in carries `replaces` where it can name every replaced session, since none of them has an answer yet.
@@ -1543,7 +1544,7 @@ A session that reads the mailbox of a replaced one can have a copy of the same e
 So the library asks for the other copy next, and one that comes only later is new.
 `ended` can be about the named copy alone too, so another copy that is known is asked for first.
 But the event is owed from then on: where no copy brings its text, the host gets the reference as `ended`, also if the others are `not_for_you`.
-An answer that names a mailbox from before a restore settles nothing, since another copy can stand at its number by then.
+The answer to a lookup that named a mailbox from before a restore settles nothing, since another copy can stand at its number by then.
 Each of these is a result, and only a result says that the store of the CI events answers.
 From the first lookup without one, references wait 30 seconds together, and then the first goes to the host as `unavailable`.
 Later ones go so at once and without a lookup, but for one a minute, which waits five seconds (`silent`).
