@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
@@ -72,7 +73,38 @@ import (
 // before a batch, any row counts as new. A pass that another process's batch refused leaves both waits
 // as they were. ctx ending is how the loop stops and is no failure.
 func RunSearchItemsWorker(ctx context.Context, database *store.Store, wake <-chan struct{}) {
-	duty.RunWoken(ctx, searchItemsWorker(database, wake, clock.Real()))
+	writers := database.NewSearchItemsWriters()
+	first := writers[0]
+	var followers sync.WaitGroup
+	defer followers.Wait()
+	for _, writer := range writers[1:] {
+		followers.Go(func() { duty.RunWoken(ctx, searchItemsWriterLoop(writer, writer.Woken(), clock.Real())) })
+	}
+	duty.RunWoken(ctx, searchItemsWriterLoop(first, duty.MergeWakes(ctx, wakesOfEveryWriter(ctx, first, wake), first.Woken()), clock.Real()))
+}
+
+// wakesOfEveryWriter hands on wake to the first writer, and tells the writers that follow it: one of them
+// writes the rows that came while the first is at work.
+func wakesOfEveryWriter(ctx context.Context, first *store.SearchItemsWriter, wake <-chan struct{}) <-chan struct{} {
+	if first.Woken() == nil || wake == nil {
+		return wake
+	}
+	handed := make(chan struct{}, 1)
+	go func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-wake:
+				first.Wake()
+				select {
+				case handed <- struct{}{}:
+				default:
+				}
+			}
+		}
+	}()
+	return handed
 }
 
 type searchItemsDrain int
@@ -84,12 +116,16 @@ const (
 )
 
 func searchItemsWorker(database *store.Store, wake <-chan struct{}, c clock.Clock) duty.WokenLoop {
-	return duty.WokenLoop{Wake: wake, MinGap: searchkit.SearchItemsWorkerGap, Clock: c, Pass: newSearchItemsPasses(database, c).pass}
+	return searchItemsWriterLoop(database.NewSearchItemsWriters()[0], wake, c)
+}
+
+func searchItemsWriterLoop(writer *store.SearchItemsWriter, wake <-chan struct{}, c clock.Clock) duty.WokenLoop {
+	return duty.WokenLoop{Wake: wake, MinGap: searchkit.SearchItemsWorkerGap, Clock: c, Pass: newSearchItemsPasses(writer, c).pass}
 }
 
 type searchItemsPasses struct {
-	database *store.Store
-	clock    clock.Clock
+	writer *store.SearchItemsWriter
+	clock  clock.Clock
 
 	listed      []store.SearchItemKey
 	listedUntil time.Time
@@ -105,19 +141,27 @@ type searchItemsPause struct {
 	beside []store.SearchItemKey
 }
 
-func newSearchItemsPasses(database *store.Store, c clock.Clock) *searchItemsPasses {
+func newSearchItemsPasses(writer *store.SearchItemsWriter, c clock.Clock) *searchItemsPasses {
 	retry := duty.Backoff{First: searchkit.SearchItemsWorkerRetry, Max: searchkit.SearchItemsWorkerRetryMax}
-	return &searchItemsPasses{database: database, clock: c, listedRetry: retry, pauseRetry: retry}
+	return &searchItemsPasses{writer: writer, clock: c, listedRetry: retry, pauseRetry: retry}
 }
 
+func (p *searchItemsPasses) rests() bool { return len(p.listed) == 0 && p.writer.Rests() }
+
 func (p *searchItemsPasses) pass(ctx context.Context) time.Time {
+	if p.rests() {
+		return time.Time{}
+	}
 	if p.clock.Now().Before(p.pause.until) {
-		if queue, err := p.database.SearchItemsQueued(ctx, p.pause.beside...); err != nil || queue == p.pause.queue {
+		if queue, err := p.writer.SearchItemsQueued(ctx, p.pause.beside...); err != nil || queue == p.pause.queue {
 			return p.pause.until
 		}
 	}
 	switch p.drain(ctx) {
 	case searchItemsHeldElsewhere:
+		if p.rests() {
+			return time.Time{}
+		}
 		return p.clock.Now().Add(searchkit.SearchItemsWorkerRetry)
 	case searchItemsDrainFailed:
 		return p.pause.until
@@ -129,7 +173,7 @@ func (p *searchItemsPasses) pass(ctx context.Context) time.Time {
 
 func (p *searchItemsPasses) drain(ctx context.Context) searchItemsDrain {
 	for retry, followedUp := false, false; ctx.Err() == nil; {
-		queue, err := p.database.SearchItemsQueued(ctx, p.listed...)
+		queue, err := p.writer.SearchItemsQueued(ctx, p.listed...)
 		if err != nil {
 			return p.failed(ctx, err, queue)
 		}
@@ -138,9 +182,9 @@ func (p *searchItemsPasses) drain(ctx context.Context) searchItemsDrain {
 		held := true
 		switch {
 		case retry:
-			held, err = p.database.RetrySearchItem(ctx, versions.HeadForm, p.listed[0])
+			held, err = p.writer.RetrySearchItem(ctx, versions.HeadForm, p.listed[0])
 		case queue.Rows > 0:
-			taken, more, held, err = p.database.TryDrainSearchItemsQueue(ctx, versions.HeadForm, p.listed...)
+			taken, more, held, err = p.writer.TryDrainSearchItemsQueue(ctx, versions.HeadForm, p.listed...)
 		}
 		var alone *store.SearchItemEndedAloneError
 		ended := errors.As(err, &alone)

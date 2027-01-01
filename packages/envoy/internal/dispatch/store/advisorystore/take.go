@@ -296,6 +296,21 @@ func LockLegionObservations() Take {
 
 func LockSearchItems() Take { return take(&SearchItems, Exclusive, Transaction, "") }
 
+// ShareSearchItems takes the search items lock beside other batches that share it, each of which locks
+// the items it reads (TrySearchItems).
+func ShareSearchItems() Take { return take(&SearchItems, Shared, Transaction, "") }
+
+// TrySearchItems is the try of each item's key in the where of a select over item, the items' names,
+// a kind, a space and an id each. Embed the fragment (Fragment) in that select, whose first column is
+// item, and read it through Query, as TryBacklinkCountsMarkedAsks says.
+func TrySearchItems() Take { return answeringGrants(&SearchItem, SearchItem.Statements[0]) }
+
+// LockSearchWordCounts is the lock of a project's word counts, for a select over project, the hashtext
+// of each project's key in ascending order. The statement that writes the items embeds the fragment
+// (Fragment) and does most of its work before the lock, so it goes out as the caller's own and the
+// registry times none of it.
+func LockSearchWordCounts() Take { return take(&SearchWordCounts, Exclusive, Transaction, "") }
+
 func LockSearchIndexBuild() Take {
 	return take(&SearchIndexBuild, Tried, Session, "", SearchIndexLockKey)
 }

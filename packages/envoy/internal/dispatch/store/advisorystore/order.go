@@ -540,6 +540,8 @@ var Order = []string{
 	DeliveryChangeLog.Name,
 	LegionObservations.Name,
 	SearchItems.Name,
+	SearchItem.Name,
+	SearchWordCounts.Name,
 	GitHubSnippetCache.Name,
 	SearchIndexBuild.Name,
 	MeaningVectorIndexBuild.Name,

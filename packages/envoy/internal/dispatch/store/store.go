@@ -35,16 +35,15 @@ import (
 type Store struct {
 	Pool *Pool
 	storeSettings
-	ranking                    atomic.Pointer[SearchRanking]
-	searchItemsQueueRows       atomic.Int64
-	searchItemsQueueFiles      atomic.Int64
-	searchItemsQueueFilesFirst atomic.Bool
-	searchIndexesMissing       atomic.Pointer[searchIndexesMissingSince]
-	recipientsCatchUp          recipientsCatchUp
-	processNamed               sync.Once
-	processName                string
-	system                     *Store
-	owable                     struct {
+	ranking atomic.Pointer[SearchRanking]
+	searchItemsSizes
+	searchItemsOldestNext atomic.Bool
+	searchIndexesMissing  atomic.Pointer[searchIndexesMissingSince]
+	recipientsCatchUp     recipientsCatchUp
+	processNamed          sync.Once
+	processName           string
+	system                *Store
+	owable                struct {
 		once    sync.Once
 		indexes []OwableIndex
 		err     error
@@ -52,8 +51,11 @@ type Store struct {
 }
 
 type storeSettings struct {
-	TextVersionsReachMargin    time.Duration
-	SearchItemsWorkerIdle      time.Duration
+	TextVersionsReachMargin time.Duration
+	SearchItemsWorkerIdle   time.Duration
+	// SearchItemsWriters is how many writers of search items the process's worker runs
+	// (NewSearchItemsWriters): one where it is zero, and SearchItemsWritersMost at most.
+	SearchItemsWriters         int
 	FileSearch                 FileSearch
 	searchIndexStepTimeout     time.Duration
 	searchIndexStepLockTimeout time.Duration

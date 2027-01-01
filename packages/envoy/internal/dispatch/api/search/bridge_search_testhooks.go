@@ -45,7 +45,7 @@ var RunSearchIndexCompactionOnForTest = runSearchIndexCompactionOn
 var SearchIndexCompactionRunForTest = (*searchIndexCompaction).run
 
 func DrainSearchItemsQueueForTest(ctx context.Context, database *store.Store) searchItemsDrain {
-	return newSearchItemsPasses(database, clock.Real()).drain(ctx)
+	return newSearchItemsPasses(database.NewSearchItemsWriters()[0], clock.Real()).drain(ctx)
 }
 
 const MeaningVectorIndexBuildDeferredLineForTest = meaningVectorIndexBuildDeferredLine

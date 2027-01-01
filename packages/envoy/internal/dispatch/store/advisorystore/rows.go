@@ -262,6 +262,9 @@ const (
 	deliveryChangeLogTry     = `pg_try_advisory_xact_lock(6900, 0)`
 	legionObservationsSQL    = `select pg_advisory_xact_lock($1, 0)`
 	searchItemsSQL           = `select pg_advisory_xact_lock(hashtext('dispatch-search-items'), 0)`
+	searchItemsShared        = `select pg_advisory_xact_lock_shared(hashtext('dispatch-search-items'), 0)`
+	searchItemTry            = `pg_try_advisory_xact_lock(hashtext('dispatch-search-item'), hashtext(item))`
+	searchWordCountsSQL      = `pg_advisory_xact_lock(hashtext('dispatch-search-word-counts'), project)`
 	searchIndexBuildSQL      = `select pg_try_advisory_lock($1)`
 	searchIndexBuildUnlock   = `select pg_advisory_unlock($1)`
 	indexRetirementSQL       = `select pg_try_advisory_lock($1)`
@@ -613,11 +616,26 @@ var (
 		Statements:    []Statement{{Exclusive, Transaction, legionObservationsSQL}},
 	}
 	SearchItems = Row{
-		Name: "search-items", Key: pair(hashName("dispatch-search-items"), literal(0)), Modes: Exclusive, Scopes: Transaction, Extent: Deployment,
-		Guards:        "Reads and writes of search_items by the queue worker, the fill and the BM25 counts fill.",
-		Why:           "Any worker or fill batch can write an item the other reads; each batch must read after the previous one commits so an older read cannot overwrite a newer item.",
-		KeyCapturedAt: "fbf8cf6f",
-		Statements:    []Statement{{Exclusive, Transaction, searchItemsSQL}},
+		Name: "search-items", Key: pair(hashName("dispatch-search-items"), literal(0)), Modes: Exclusive | Shared, Scopes: Transaction, Extent: Deployment,
+		Guards:            "Reads and writes of search_items by the queue worker, the fill and the BM25 counts fill.",
+		Why:               "Any worker or fill batch can write an item the other reads; each batch must read after the previous one commits so an older read cannot overwrite a newer item. Batches that each lock their items (search-item) share it.",
+		KeyCapturedAt:     "fbf8cf6f",
+		Statements:        []Statement{{Exclusive, Transaction, searchItemsSQL}, {Shared, Transaction, searchItemsShared}},
+		StatementCaptures: []StatementCapture{{Shared, Transaction, "a5bb380b"}},
+	}
+	SearchItem = Row{
+		Name: "search-item", Key: pair(hashName("dispatch-search-item"), hashInput("")), Modes: Tried, Scopes: Transaction, Extent: PerEntity,
+		Guards:        "One item of search_items, from before a batch reads its text to the batch's commit, among the batches that share search-items.",
+		ChanceMeeting: chance32,
+		KeyCapturedAt: "a5bb380b",
+		Statements:    []Statement{{Tried, Transaction, searchItemTry}},
+	}
+	SearchWordCounts = Row{
+		Name: "search-word-counts", Key: pair(hashName("dispatch-search-word-counts"), hashInput("")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
+		Guards:        "The word counts of one project (search_word_counts, search_word_projects), among the batches that share search-items: two triggers that count the project's words at one time could both insert a new word's row, take the rows in two orders, or count past a relisting.",
+		ChanceMeeting: chance32,
+		KeyCapturedAt: "a5bb380b",
+		Statements:    []Statement{{Exclusive, Transaction, searchWordCountsSQL}},
 	}
 	SearchIndexBuild = Row{
 		Name: "search-index-build", Key: single(literal(SearchIndexLockKey)), Modes: Tried, Scopes: Session, Extent: Deployment,
@@ -861,7 +879,7 @@ var Rows = []*Row{
 	&ProjectArtifacts, &DocumentRoom, &DutyLease, &SearchCoverageCounts, &FilesBackfill, &PriorityRank,
 	&ProcessRegistry, &BuildAnnounce, &Migration, &DeliveryChangeLog,
 	&WorkflowTaskAttemptKeysFill,
-	&LegionObservations, &SearchItems, &SearchIndexBuild, &RepositoryDefaultBranch, &PullRequestLinkRead, &MergeWindowPostBudget, &PriorityMembers,
+	&LegionObservations, &SearchItems, &SearchItem, &SearchWordCounts, &SearchIndexBuild, &RepositoryDefaultBranch, &PullRequestLinkRead, &MergeWindowPostBudget, &PriorityMembers,
 	&MeaningVectorIndexBuild, &MeaningVectorPartition, &TextTreePartition, &MeaningVectorsOwner, &CommandBarItem, &GitHubSnippetCache, &MergeBotStagingStart,
 	&SessionMoves, &CILaneControls, &CILoss, &MergeWindowBase, &MergeWindowReadinessCheck, &PushWaits, &HNSWFreezeWork, &ClickHouseMigration, &IndexRetirement, &OwedIndexBuild, &BacklinkCountsExpansion, &BacklinkCountsAsk,
 	&GitHubGraphQLSlot, &DeferredIndexBuild, &MigrationRun, &GoingAgent, &GoingRuns, &GoingPlanWrites, &ExternalLink, &ProvenSessions, &EventIDsRaise,

@@ -309,6 +309,14 @@ func upsertSearchItems(ctx context.Context, tx pgx.Tx, items []searchItem) (int6
 	if len(items) == 0 {
 		return 0, nil
 	}
+	tag, err := tx.Exec(ctx, upsertSearchItemsQuery, searchItemColumnsOf(items)...)
+	if err != nil {
+		return 0, fmt.Errorf("write %d search items: %w", len(items), err)
+	}
+	return tag.RowsAffected(), nil
+}
+
+func searchItemColumnsOf(items []searchItem) []any {
 	kinds := make([]string, len(items))
 	ids := make([]string, len(items))
 	projectKeys := make([]*string, len(items))
@@ -326,12 +334,7 @@ func upsertSearchItems(ctx context.Context, tx pgx.Tx, items []searchItem) (int6
 		writtenAts[i], nodeKinds[i], nodeIDs[i] = item.writtenAt, item.nodeKind, item.nodeID
 		names[i], texts[i], searches[i] = item.name, item.text, item.search
 	}
-	tag, err := tx.Exec(ctx, upsertSearchItemsQuery,
-		kinds, ids, projectKeys, issueKeys, authors, writtenAts, nodeKinds, nodeIDs, names, texts, searches)
-	if err != nil {
-		return 0, fmt.Errorf("write %d search items: %w", len(items), err)
-	}
-	return tag.RowsAffected(), nil
+	return []any{kinds, ids, projectKeys, issueKeys, authors, writtenAts, nodeKinds, nodeIDs, names, texts, searches}
 }
 
 const lockSearchItemsQuery = `select pg_advisory_xact_lock(hashtext('dispatch-search-items'), 0)`
@@ -373,9 +376,12 @@ const BM25CountsFillBatchTarget = 250 * time.Millisecond
 
 const bm25CountsFillProgressEvery = 30 * time.Second
 
+const bm25CountsFillBlockedRest = 100 * time.Millisecond
+
 type bm25CountsFillBatchResult struct {
 	written           int64
 	finished, newKind bool
+	blocked           bool
 	held              time.Duration
 }
 
@@ -490,7 +496,11 @@ func (s *Store) FillBM25CountsWhen(ctx context.Context, pause func(context.Conte
 			said = now
 			slog.Info(bm25CountsFillWritingLine, "rows", written, "batches", batches, "batch", size, "elapsed", now.Sub(started))
 		}
-		if err := clock.Real().Sleep(ctx, time.Since(batchStarted)); err != nil {
+		rest := time.Since(batchStarted)
+		if batch.blocked {
+			rest = max(rest, bm25CountsFillBlockedRest)
+		}
+		if err := clock.Real().Sleep(ctx, rest); err != nil {
 			return written, err
 		}
 	}
@@ -557,7 +567,12 @@ func (s *Store) fillBM25CountsBatch(ctx context.Context, limit int) (bm25CountsF
 		return bm25CountsFillBatchResult{}, fmt.Errorf("begin BM25 count fill: %w", err)
 	}
 	defer tx.Rollback(ctx)
-	if err := lockSearchItems(ctx, tx); err != nil {
+	shared := s.searchItemsShared()
+	lock := lockSearchItems
+	if shared {
+		lock = shareSearchItems
+	}
+	if err := lock(ctx, tx); err != nil {
 		return bm25CountsFillBatchResult{}, err
 	}
 	locked := s.clk().Now()
@@ -574,6 +589,7 @@ func (s *Store) fillBM25CountsBatch(ctx context.Context, limit int) (bm25CountsF
 		return bm25CountsFillBatchResult{}, fmt.Errorf("read BM25 fill batch: %w", err)
 	}
 	var kinds, ids []string
+	var behind []SearchItemKey
 	lastKind, lastID := kind, id
 	seen, maxWrites := 0, max(1, limit)
 	stopped, newKind := false, false
@@ -598,6 +614,7 @@ func (s *Store) fillBM25CountsBatch(ctx context.Context, limit int) (bm25CountsF
 		}
 		if needsWork {
 			kinds, ids = append(kinds, k), append(ids, i)
+			behind = append(behind, SearchItemKey{lastKind, lastID})
 		}
 		lastKind, lastID = k, i
 		seen++
@@ -606,6 +623,17 @@ func (s *Store) fillBM25CountsBatch(ctx context.Context, limit int) (bm25CountsF
 	rows.Close()
 	if err != nil {
 		return bm25CountsFillBatchResult{}, fmt.Errorf("finish reading BM25 fill batch: %w", err)
+	}
+	blocked := false
+	if shared && len(ids) > 0 {
+		free, err := lockSearchItemsUpToAHeldOne(ctx, tx, kinds, ids)
+		if err != nil {
+			return bm25CountsFillBatchResult{}, err
+		}
+		if free < len(ids) {
+			lastKind, lastID = behind[free].Kind, behind[free].ID
+			kinds, ids, stopped, blocked = kinds[:free], ids[:free], true, true
+		}
 	}
 	var written int64
 	if len(ids) > 0 {
@@ -632,5 +660,5 @@ func (s *Store) fillBM25CountsBatch(ctx context.Context, limit int) (bm25CountsF
 	if err := tx.Commit(ctx); err != nil {
 		return bm25CountsFillBatchResult{}, fmt.Errorf("commit BM25 fill: %w", err)
 	}
-	return bm25CountsFillBatchResult{written: written, finished: finished, newKind: newKind, held: s.clk().Now().Sub(locked)}, nil
+	return bm25CountsFillBatchResult{written: written, finished: finished, newKind: newKind, blocked: blocked, held: s.clk().Now().Sub(locked)}, nil
 }

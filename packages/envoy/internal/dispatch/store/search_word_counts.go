@@ -97,7 +97,7 @@ func (s *Store) FillSearchWordCounts(ctx context.Context, warned map[string]int)
 	var counted, batches int64
 	said := started
 	for {
-		batch, err := s.fillSearchWordCountsBatch(ctx, size)
+		batch, err := untilSearchItemsAlone(ctx, func() (searchWordCountsBatchResult, error) { return s.fillSearchWordCountsBatch(ctx, size) })
 		if err != nil {
 			return counted, err
 		}
@@ -191,7 +191,7 @@ func (s *Store) fillSearchWordCountsBatch(ctx context.Context, limit int) (searc
 		return searchWordCountsBatchResult{}, fmt.Errorf("begin a search word counts batch: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if err := lockSearchItems(ctx, tx); err != nil {
+	if err := s.lockSearchItemsAlone(ctx, tx); err != nil {
 		return searchWordCountsBatchResult{}, err
 	}
 	locked := s.clk().Now()
@@ -281,13 +281,18 @@ const (
 // project between the zeroing and the listing; from the commit no trigger counts one until the
 // walk's cursor has passed it.
 func (s *Store) RecountSearchWordCounts(ctx context.Context, project string) error {
+	_, err := untilSearchItemsAlone(ctx, func() (struct{}, error) { return struct{}{}, s.recountSearchWordCounts(ctx, project) })
+	return err
+}
+
+func (s *Store) recountSearchWordCounts(ctx context.Context, project string) error {
 	ctx = poolguard.WithTransactionTracking(ctx)
 	tx, err := s.Pool.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("begin a recount of %s's search word counts: %w", project, err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if err := lockSearchItems(ctx, tx); err != nil {
+	if err := s.lockSearchItemsAlone(ctx, tx); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(ctx, zeroSearchWordCountsQuery, project); err != nil {
