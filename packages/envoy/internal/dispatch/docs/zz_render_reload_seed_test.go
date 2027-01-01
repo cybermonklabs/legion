@@ -18,7 +18,7 @@ import (
 // reload scenarios begin after that write and run their own browser warm-up and reloads.
 func seedReloadRoom(t *testing.T, service *Service, artifactID, markdown string) {
 	t.Helper()
-	tree, err := pmdoc.Parse(markdown)
+	tree, err := pmdoc.Parse(strings.Replace(markdown, "Paragraph 0 opens", "Paragraph 0 changed", 1))
 	if err != nil {
 		t.Fatalf("parse reload fixture: %v", err)
 	}
