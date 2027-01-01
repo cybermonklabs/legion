@@ -444,7 +444,7 @@ func (b *inbox) isMore() bool {
 }
 
 func (b *inbox) next(now time.Time) (due boxDue) {
-	b.givesBackWhatIsKept(now)
+	b.givesBackWhatIsKept()
 	if !b.ending {
 		due.gives = b.giveNext(now)
 	}
@@ -600,10 +600,7 @@ func (b *inbox) giveNext(now time.Time) (gives []boxGive) {
 	if b.handing != nil {
 		return nil
 	}
-	if at := slices.IndexFunc(b.items, func(i *boxItem) bool { return i.state == putOff }); at >= 0 {
-		if b.isHeldBack(b.items[at], now) {
-			return nil
-		}
+	if at := slices.IndexFunc(b.items, func(i *boxItem) bool { return i.state == putOff }); at >= 0 && !b.isHeldBack(b.items[at], now) {
 		for _, i := range b.items {
 			if i.state == putOff {
 				i.state = waiting
@@ -611,8 +608,8 @@ func (b *inbox) giveNext(now time.Time) (gives []boxGive) {
 		}
 	}
 	for b.count(open)+b.slotsTaken() < b.limits.open {
-		at := slices.IndexFunc(b.items, func(i *boxItem) bool { return i.state == waiting })
-		if at < 0 || b.isHeldBack(b.items[at], now) || b.items[at].session() == b.session && now.Before(b.waitsUntil) {
+		at := slices.IndexFunc(b.items, func(i *boxItem) bool { return i.state != open })
+		if at < 0 || b.items[at].state == putOff || b.isHeldBack(b.items[at], now) || b.items[at].session() == b.session && now.Before(b.waitsUntil) {
 			return nil
 		}
 		i := b.items[at]
@@ -643,7 +640,7 @@ func (b *inbox) isLater(i, than *boxItem) bool {
 		return slices.Index(b.items, i) > slices.Index(b.items, than)
 	}
 	m := b.boxOf(i.session())
-	return m != nil && m.numberOf(i.key) > m.numberOf(than.key)
+	return m != nil && cmp.Or(m.numberOf(i.key), i.copy.Seq) > cmp.Or(m.numberOf(than.key), than.copy.Seq)
 }
 
 func (b *inbox) forgetsPauses(now time.Time) {
@@ -798,13 +795,12 @@ func (b *inbox) drops(is func(*boxItem) bool) {
 
 func (b *inbox) keeps(i *boxItem) {
 	if i.copy != nil && i.link == b.links && i.store == b.store {
-		i.state = waiting
-		b.kept = append(b.kept, i)
+		b.kept = append(slices.DeleteFunc(b.kept, func(k *boxItem) bool { return k.key == i.key }), i)
 	}
 }
 
 func (b *inbox) keepsPage(p native.SessionMailPage) {
-	if p.MailboxID != b.store {
+	if p.MailboxID != b.store || !b.reads {
 		return
 	}
 	for _, c := range p.Copies {
@@ -816,30 +812,43 @@ func (b *inbox) keepsPage(p native.SessionMailPage) {
 	}
 }
 
-func (b *inbox) givesBackWhatIsKept(now time.Time) {
+func (b *inbox) givesBackWhatIsKept() {
 	if !b.until.IsZero() {
 		return
 	}
-	var first, last []*boxItem
+	var back []*boxItem
 	b.kept = slices.DeleteFunc(b.kept, func(i *boxItem) bool {
 		m := b.boxOf(i.session())
-		if now.Before(b.pauses[i.key]) || m != nil && (m.reading != readingStands || m.more) {
+		if m != nil && (m.reading != readingStands || b.more) {
 			return false
 		}
 		hasPassed := i.given == 0 && m != nil && i.copy.Seq <= m.number.Seq && !m.isOthers(i.key, i.copy.Seq)
 		if m != nil && !hasPassed && b.isNew(i.key, b.isHeld) {
-			if b.known[i.key] == nil {
-				b.known[i.key] = &message{}
-			}
-			if i.old = false; i.given != 0 {
-				first = append(first, i)
-			} else {
-				last = append(last, i)
-			}
+			back = append(back, i)
 		}
 		return true
 	})
-	b.items = slices.Concat(first, b.items, last)
+	for _, i := range back {
+		if b.known[i.key] == nil {
+			b.known[i.key] = &message{}
+		}
+		i.old, i.state = false, waiting
+		if i.given != 0 {
+			i.state = putOff
+		}
+		at := slices.IndexFunc(b.items, func(o *boxItem) bool { return o.state != open && o.copy != nil && b.goesBefore(i, o) })
+		if at < 0 {
+			at = len(b.items)
+		}
+		b.items = slices.Insert(b.items, at, i)
+	}
+}
+
+func (b *inbox) goesBefore(i, other *boxItem) bool {
+	if i.session() == other.session() {
+		return i.copy.Seq < other.copy.Seq || i.copy.Seq == other.copy.Seq && i.given != 0
+	}
+	return i.session() != b.session && other.session() == b.session
 }
 
 func (b *inbox) paged(number uint64, a *native.SessionCallAnswer[native.SessionMailPage], now time.Time) (counts bool, err error) {
@@ -1197,7 +1206,7 @@ func (b *inbox) wake(now time.Time) (at time.Time) {
 	}
 	soon(b.restUntil)
 	soon(b.waitsUntil)
-	for _, i := range slices.Concat(b.items, b.kept) {
+	for _, i := range b.items {
 		soon(b.pauses[i.key])
 	}
 	soon(b.until)

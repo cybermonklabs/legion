@@ -929,10 +929,11 @@ func (w *mailWorld) waitsForLater(i *boxItem) (later string) {
 		return ""
 	}
 	at := slices.Index(w.box.items, i)
+	number := func(i *boxItem) uint64 { return cmp.Or(w.lowestHere(i.key), i.copy.Seq) }
 	for n, other := range w.box.items {
 		isLater := n > at
 		if i.gap == nil && other.gap == nil {
-			isLater = w.lowestHere(other.key) > w.lowestHere(i.key)
+			isLater = number(other) > number(i)
 		}
 		if _, isOpen := w.open[other.key]; isLater && isOpen && w.openIn[other.key] == w.box.store {
 			return other.key
@@ -2367,7 +2368,7 @@ func (w *mailWorld) key() string {
 		}
 	}
 	for _, i := range b.kept {
-		fmt.Fprint(&s, ";kept", i.key)
+		fmt.Fprint(&s, ";kept", i.key, i.given != 0, i.copy.Seq)
 	}
 	for _, i := range b.items {
 		fmt.Fprint(&s, ";", i.key, i.page, i.state, i.old, i.slept, i.store == b.store, i.link == b.links, w.isAgain[i.key], w.openIn[i.key] == b.store)
