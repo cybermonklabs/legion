@@ -42,7 +42,7 @@ func TestAWriteOfAFreeIssueGoesWhileTwoStepsWaitBeforeIt(t *testing.T) {
 	})
 	process.awaitCounts("the first step in line for the held issue", turnCounts{inLine: 1})
 	asked := make(chan error, 1000)
-	second := process.startStep(turnBackground(t), BackgroundStep{Name: "stored-attribution", Work: noWork, Opening: func(ctx context.Context, tx pgx.Tx, _ int) error {
+	second := process.startStep(turnBackground(t), BackgroundStep{Name: "project-order", Work: noWork, Opening: func(ctx context.Context, tx pgx.Tx, _ int) error {
 		err := LockOwner(ctx, tx, free)
 		asked <- err
 		return err
@@ -119,7 +119,7 @@ func TestAStepThatLearnsASecondLockOfAListTakesThemInTheOrderOfTheirKeys(t *test
 			releaseLater := holdAdvisoryOutside(t, database, later)
 			var learns atomic.Bool
 			step := process.startStep(turnBackground(t), BackgroundStep{
-				Name: "stored-attribution", Hold: -1, Work: noWork,
+				Name: "project-order", Hold: -1, Work: noWork,
 				Opening: func(ctx context.Context, tx pgx.Tx, _ int) error {
 					heads := []string{later.Arg}
 					if learns.Load() {
@@ -162,7 +162,7 @@ func TestAWriteGoesBeforeAStepWhoseRowIsBusy(t *testing.T) {
 	process := newTurnProcess(t, database, "step-row", limits)
 	releaseIssue := holdOutside(t, database, issues[0])
 	step := process.startStep(turnBackground(t), BackgroundStep{
-		Name: "deployed-event", Work: noWork,
+		Name: "project-order", Work: noWork,
 		Opening: func(ctx context.Context, tx pgx.Tx, _ int) error {
 			if _, err := LockRows(ctx, tx, `select id from step_rows for share`); err != nil {
 				return err
