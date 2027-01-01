@@ -29,11 +29,12 @@ import (
 
 // Catalogue holds the contract facts of a legion-cli-catalogue/v1 document that the diff reads.
 type Catalogue struct {
-	Schema         string          `json:"schema"`
-	Program        string          `json:"program"`
-	Commands       []Command       `json:"commands"`
-	ContractDigest string          `json:"contract_digest"`
-	Build          json.RawMessage `json:"build,omitempty"`
+	Schema         string                `json:"schema"`
+	Program        string                `json:"program"`
+	Commands       []Command             `json:"commands"`
+	Migration      []clikit.MigrationRow `json:"migration,omitempty"`
+	ContractDigest string                `json:"contract_digest"`
+	Build          json.RawMessage       `json:"build,omitempty"`
 }
 
 // Command is one command of a catalogue.

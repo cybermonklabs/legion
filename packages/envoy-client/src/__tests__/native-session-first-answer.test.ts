@@ -13,6 +13,7 @@ import {
   saveAll,
   session,
   textOf,
+  under,
 } from "../../test/native/session-bench";
 import {
   heartbeatFence,
@@ -242,6 +243,56 @@ test("rule 14: the end names the newest list that the service has stored, also o
   rig.event({ kind: "answer", call: older.call, answer }).run();
   rig.event({ kind: "end", withinMs: 1_000 }).run();
   expect(rig.last("list").request).toMatchObject({ request: { end: true, list_id: "stored" } });
+});
+
+test("rule 14: a list that a start has overtaken says nothing once that start is answered, also of the list that the end names", () => {
+  const rig = idle();
+  saveAll(rig);
+  rig.event({ kind: "changes", changes: [{ id: "a", topic: "A", kind: "follow" }] }).run();
+  const older = rig.last("list");
+  expect(older.request).toMatchObject({ request: { start: false, add: ["A"] } });
+  const mail = { ...known(), log_id: "l2" };
+  rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state, rig.now), mail }).run();
+  rig.advance(5_000);
+  expect(rig.last("list").request).toMatchObject({ request: { start: true, add: [] } });
+  rig.answer("list", { status: "no_list" });
+  const before = textOf(rig.state);
+  const late = { ...STORED, list: { ...list, list_seq: 2n, list_id: "late", topics: ["A"] } };
+  const answer = { request_id: "older", result: late };
+  rig.event({ kind: "answer", call: older.call, answer }).run();
+  expect(textOf(rig.state)).toBe(before);
+  rig.event({ kind: "end", withinMs: 1_000 }).run();
+  expect(rig.last("list").request).toMatchObject({ request: { end: true, list_id: "list1" } });
+});
+
+test("rule 11: the pause of a list that was overtaken twice cuts no longer wait that the service has named", () => {
+  const rig = idle();
+  saveAll(rig);
+  rig.event({ kind: "changes", changes: [{ id: "a", topic: "A", kind: "follow" }] }).run();
+  const other = (seq: bigint) => ({
+    status: "changed",
+    context_id: under.context_id,
+    list: { ...list, list_seq: seq },
+  });
+  rig.answer("list", other(2n));
+  saveAll(rig);
+  const older = rig.last("list");
+  const newer = rig.advance(5_000).last("list");
+  expect(newer.call).toBeGreaterThan(older.call);
+  const refusal = { code: "unavailable", retry_after_ms: 60_000 } as const;
+  const wait = { request_id: "newer", refusal };
+  rig.event({ kind: "answer", call: newer.call, answer: wait }).run();
+  const answer = { request_id: "older", result: other(3n) } as SessionAnswer;
+  rig.event({ kind: "answer", call: older.call, answer }).run();
+  saveAll(rig);
+  const tries = rig.calls("list").length;
+  rig.advance(64_999);
+  expect(rig.calls("list")).toHaveLength(tries);
+  rig.advance(65_000);
+  expect(rig.calls("list")).toHaveLength(tries + 1);
+  expect(rig.last("list").request).toMatchObject({
+    request: { base: { list_seq: 3n }, add: ["A"] },
+  });
 });
 
 test("a second answer to a list says nothing, also of the list that the end names", () => {

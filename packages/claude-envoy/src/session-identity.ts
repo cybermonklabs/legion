@@ -12,6 +12,23 @@ const PersistedRole = z.object({
   client_instance_id: z.string().min(1).optional(),
 })
 
+export type RoleRecord = z.infer<typeof PersistedRole>
+
+const LeftRoleEntry = z.object({
+  role: z.string().min(1),
+  session_id: z.string().min(1),
+  left_by: z.string().min(1).optional(),
+  until: z.number().optional(),
+})
+
+export type LeftRole = z.infer<typeof LeftRoleEntry>
+
+const LeftRoles = z.array(LeftRoleEntry)
+
+const RequestedRole = PersistedRole.extend({ leaves: LeftRoleEntry.optional() })
+
+export type AskedRole = z.infer<typeof RequestedRole>
+
 export class SessionIdentity {
   #id: string
 
@@ -51,6 +68,10 @@ export function askedRoleFile(stateDirectory: string, sessionId: string): string
   return join(stateDirectory, ROLES_DIRECTORY, `${encodeURIComponent(sessionId)}.asked.json`)
 }
 
+export function leftRolesFile(stateDirectory: string, sessionId: string): string {
+  return join(stateDirectory, ROLES_DIRECTORY, `${encodeURIComponent(sessionId)}.left.json`)
+}
+
 export class UnparseableRoleRecordError extends Error {
   readonly name = "UnparseableRoleRecordError"
 
@@ -59,9 +80,10 @@ export class UnparseableRoleRecordError extends Error {
   }
 }
 
-export async function readPersistedRole(
+async function readRoleState<Schema extends z.ZodType>(
   roleFile: string,
-): Promise<z.infer<typeof PersistedRole> | undefined> {
+  schema: Schema,
+): Promise<z.infer<Schema> | undefined> {
   let bytes: string
   try {
     bytes = await readFile(roleFile, "utf8")
@@ -70,17 +92,31 @@ export async function readPersistedRole(
     throw error
   }
   try {
-    return PersistedRole.parse(JSON.parse(bytes))
+    return schema.parse(JSON.parse(bytes))
   } catch (error) {
     throw new UnparseableRoleRecordError(roleFile, error)
   }
 }
 
-export async function writePersistedRole(
-  roleFile: string,
-  state: z.infer<typeof PersistedRole>,
-): Promise<void> {
+export function readPersistedRole(roleFile: string): Promise<RoleRecord | undefined> {
+  return readRoleState(roleFile, PersistedRole)
+}
+
+export function readAskedRole(askedFile: string): Promise<AskedRole | undefined> {
+  return readRoleState(askedFile, RequestedRole)
+}
+
+export async function writePersistedRole(roleFile: string, state: AskedRole): Promise<void> {
   await writeAtomicStateFile(roleFile, `${JSON.stringify(state)}\n`)
+}
+
+export async function readLeftRoles(leftFile: string): Promise<readonly LeftRole[]> {
+  return (await readRoleState(leftFile, LeftRoles)) ?? []
+}
+
+export async function writeLeftRoles(leftFile: string, left: readonly LeftRole[]): Promise<void> {
+  if (left.length === 0) await rm(leftFile, { force: true })
+  else await writeAtomicStateFile(leftFile, `${JSON.stringify(left)}\n`)
 }
 
 export async function writeSessionHandoff(

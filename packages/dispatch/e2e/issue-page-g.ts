@@ -762,7 +762,7 @@ export function rowGroups(page: Page): Promise<RowGroup[]> {
             lineBox === undefined || lineBox.height === 0
               ? null
               : {
-                  lines: Math.round(lineBox.height / (Number.isFinite(pitch) ? pitch : 24)),
+                  lines: Math.round(lineBox.height / (Number.isFinite(pitch) ? pitch : 16)),
                   top: lineBox.top,
                 },
           id: row.getAttribute("data-node-id") ?? "",

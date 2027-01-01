@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/sqlstate/sqlstatetest"
 )
 
 func loggedDeadlocks(output string) []string {
@@ -22,7 +23,7 @@ func loggedDeadlocks(output string) []string {
 	var deadlocks []string
 	for line := range strings.Lines(output) {
 		line = strings.TrimSuffix(line, "\n")
-		if byField[line] || store.TextNamesSQLState(line, pgerrcode.DeadlockDetected) {
+		if byField[line] || sqlstatetest.InText(line, pgerrcode.DeadlockDetected) {
 			deadlocks = append(deadlocks, strings.TrimSpace(line))
 		}
 	}

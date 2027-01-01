@@ -951,28 +951,33 @@ func (s *server) removedStatusRoute(w http.ResponseWriter, r *http.Request) {
 		"Dispatch takes that write under its own authority check, so it answers for the session making it rather than for this daemon.")
 }
 
-// These two messages name only what a released v35.2.2 session was measured to be able to do.
-// INFRA-3570's owner gave the child case a meaning gated on the released command being verified,
-// and the measurement contradicted half of it: the managing architect can NEITHER park a running
-// child NOR resume a parked one. Dispatch refuses both with "only a person or the project's
-// controller", so wording that offered park-and-resume would have sent an operator into two
-// refusals. What was driven end to end is one thing: the current managing architect, from a proven
-// session, setting a child that has NEVER started to todo.
+// These two messages name only what a managing architect can do in Dispatch itself. A released
+// v35.2.2 session was measured unable to park a running child or resume a parked one; Dispatch
+// now lets the proven session that parked a child move it back to todo while its parent is
+// unchanged and it can run (requireManagingParentPark in Dispatch's issue_managing_park.go), and
+// refuses every other restart with "only a person or the project's controller". The other move
+// an architect makes itself is setting a child that has NEVER started to todo, with its own label.
 func (s *server) removedWaveReleaseRoute(w http.ResponseWriter, r *http.Request) {
 	s.writeFailure(w, r, http.StatusGone, "ROUTE_REMOVED", "This route no longer starts a child. "+
 		"Read the child in Dispatch. If you are its current managing architect and the child has not started yet, "+
-		"standing at backlog or triage and never run, start it yourself with "+
-		"`dispatch issue-update --issue <child> --status todo`. "+
-		"A child that has already started, or that anyone stopped or paused, is not yours to move: "+
+		"standing at backlog or triage and never run, start it yourself: give it its own `legion` label and set it to todo with "+
+		"`dispatch issue-update --issue <child> --labels-add legion --status todo`, since admission needs the child's own label. "+
+		ownParkResumeWords+
+		"Any other child that has already started, or that anyone else stopped or paused, is not yours to move: "+
 		"ask the project controller with escalate, or a person.")
 }
 
 func (s *server) removedChildRerunRoute(w http.ResponseWriter, r *http.Request) {
 	s.writeFailure(w, r, http.StatusGone, "ROUTE_REMOVED", "This route no longer restarts a child. "+
-		"Read the child in Dispatch. A child that has already started, or that anyone stopped or paused, "+
+		"Read the child in Dispatch. "+ownParkResumeWords+
+		"Any other child that has already started, or that anyone else stopped or paused, "+
 		"is not yours to restart: Dispatch takes that move only from a person or the project's controller. "+
 		"Ask for it with escalate, naming the child, and say why in a Dispatch comment on the child.")
 }
+
+// ownParkResumeWords is the one restart Dispatch takes from a managing architect.
+const ownParkResumeWords = "A child you parked in backlog yourself can go back to todo from the same proven session " +
+	"while its parent is unchanged and it can run: `dispatch issue-update --issue <child> --status todo`. "
 
 func validPhase(value phase.Phase) bool {
 	return slices.Contains(phase.All, value)

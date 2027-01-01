@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"encoding/json/jsontext"
 	"fmt"
+	"maps"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -15,15 +17,73 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 )
 
+// inventoryEntry is one path of testdata/tree/inventory.json with the texts that name it.
+type inventoryEntry struct {
+	Path    string   `json:"path"`
+	Sources []string `json:"sources"`
+}
+
+// expectedPaths is the path set that envoy help --json must list on this branch, read apart from
+// the command tree (c-tree part (1), spec R30): the inventory's leaves less the branch's
+// leaves_out, its frame paths, and each group above them.
+func expectedPaths(t *testing.T) []string {
+	t.Helper()
+	var inventory struct {
+		Program string           `json:"program"`
+		Leaves  []inventoryEntry `json:"leaves"`
+		Frame   []inventoryEntry `json:"frame"`
+	}
+	var branch struct {
+		Branch    string   `json:"branch"`
+		LeavesOut []string `json:"leaves_out"`
+	}
+	for name, into := range map[string]any{"inventory.json": &inventory, "branch.json": &branch} {
+		data, err := os.ReadFile(filepath.Join("testdata", "tree", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(data, into); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+	}
+	if inventory.Program != "envoy" || len(inventory.Leaves) == 0 || len(inventory.Frame) == 0 {
+		t.Fatalf("the inventory names program %q with %d leaves and %d frame paths: UNKNOWN", inventory.Program, len(inventory.Leaves), len(inventory.Frame))
+	}
+	leaves := map[string]bool{}
+	for _, entry := range slices.Concat(inventory.Leaves, inventory.Frame) {
+		if len(entry.Sources) == 0 || leaves[entry.Path] {
+			t.Fatalf("inventory path %q has no source or is listed twice", entry.Path)
+		}
+		leaves[entry.Path] = true
+	}
+	for _, out := range branch.LeavesOut {
+		if !leaves[out] {
+			t.Fatalf("branch %s leaves out %q, which the inventory does not hold", branch.Branch, out)
+		}
+		delete(leaves, out)
+	}
+	set := map[string]bool{}
+	for leaf := range leaves {
+		words := strings.Fields(leaf)
+		for end := 1; end <= len(words); end++ {
+			set[strings.Join(words[:end], " ")] = true
+		}
+	}
+	return slices.Sorted(maps.Keys(set))
+}
+
 func TestEnvoyConformance(t *testing.T) {
 	program := newProgram(migration)
 	if err := program.Check(); err != nil {
 		t.Fatal(err)
 	}
-	visible, hidden := program.Paths()
+	var commands [][]string
+	for _, path := range expectedPaths(t) {
+		commands = append(commands, strings.Fields(path))
+	}
 	recorder := clitest.NewRecorder(t)
 	bin := cmdtest.Build(t, "envoy")
-	clitest.Conformance(t, bin, clitest.Case{Commands: visible, Hidden: hidden, Env: []string{"ENVOY_URL=" + recorder.URL()}, Server: recorder})
+	clitest.Conformance(t, bin, clitest.Case{Commands: commands, Env: []string{"ENVOY_URL=" + recorder.URL()}, Server: recorder})
 	if contacts := recorder.Requests(); len(contacts) != 0 {
 		t.Fatalf("conformance made listener requests: %q", contacts)
 	}
@@ -115,15 +175,19 @@ func TestCatalogueDigestAndInventory(t *testing.T) {
 		}
 		got = append(got, name)
 	}
-	paths, _ := newProgram(migration).Paths()
-	var want []string
-	for _, path := range paths {
-		want = append(want, strings.Join(path, " "))
+	want := expectedPaths(t)
+	for _, path := range want {
+		if !slices.Contains(got, path) {
+			t.Errorf("help --json lacks %q, a path of the inventory", path)
+		}
 	}
-	slices.Sort(want)
-	slices.Sort(got)
-	if !slices.Equal(got, want) {
-		t.Fatalf("catalogue paths = %v, tree = %v", got, want)
+	for _, path := range got {
+		if !slices.Contains(want, path) {
+			t.Errorf("help --json lists %q, which the inventory does not hold on this branch", path)
+		}
+	}
+	if len(got) != len(want) {
+		t.Errorf("help --json lists %d paths; the inventory holds %d", len(got), len(want))
 	}
 	if string(doc["schema"]) != `"legion-cli-catalogue/v1"` || !json.Valid(doc["build"]) {
 		t.Fatalf("invalid catalogue schema or build")
@@ -148,14 +212,41 @@ func TestEnvoyScripts(t *testing.T) {
 	clitest.Scripts(t, cmdtest.Build(t, "envoy"), testscript.Params{Dir: filepath.Join("testdata", "frame")})
 }
 
-func TestEnvoyContractScripts(t *testing.T) {
-	for _, tags := range [][]string{nil, {"testhooks"}} {
-		t.Run("tags="+strings.Join(tags, ","), func(t *testing.T) {
-			clitest.Scripts(t, cmdtest.Build(t, "envoy", tags...), testscript.Params{
-				Dir:   filepath.Join("testdata", "script"),
-				Cmds:  map[string]func(*testscript.TestScript, bool, []string){"exits": exitsCommand},
-				Setup: fakeBrokerSetup,
-			})
-		})
+// TestTreeScripts runs the c-tree scenarios of testdata/tree.
+func TestTreeScripts(t *testing.T) {
+	clitest.Scripts(t, cmdtest.Build(t, "envoy", "testhooks"), testscript.Params{
+		Dir:  filepath.Join("testdata", "tree"),
+		Cmds: map[string]func(*testscript.TestScript, bool, []string){"envoy-exit": envoyExit},
+	})
+}
+
+// TestInventoryHoldsEachNewForm: the path of each new form of the spec's migration table is a
+// leaf of the inventory, so the two fixtures agree. The path is the words after envoy up to the
+// first flag or placeholder.
+func TestInventoryHoldsEachNewForm(t *testing.T) {
+	table := specMigration(t)
+	data, err := os.ReadFile(filepath.Join("testdata", "tree", "inventory.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var inventory struct {
+		Leaves []inventoryEntry `json:"leaves"`
+	}
+	if err := json.Unmarshal(data, &inventory); err != nil {
+		t.Fatal(err)
+	}
+	checked := 0
+	for _, row := range table.Rows {
+		for _, form := range row.New {
+			path, _ := formPath(form)
+			path = strings.TrimPrefix(path, "envoy ")
+			if !slices.ContainsFunc(inventory.Leaves, func(entry inventoryEntry) bool { return entry.Path == path }) {
+				t.Errorf("row %q names %q, whose path %q is no leaf of the inventory", row.Old, form, path)
+			}
+			checked++
+		}
+	}
+	if checked == 0 {
+		t.Fatal("the table names no new form: UNKNOWN")
 	}
 }

@@ -105,7 +105,7 @@ var commands = []command{
 	{"sign", "agent-secrets sign --method M --url U [--enrollment E]",
 		"Print the proof this session would sign for one broker call, without making the call."},
 	{"", "agent-secrets NAME[=VARIABLE]... [--reason TEXT] [--wait DURATION] [--ttl DURATION] [--target ACCOUNT[/REPOSITORY]]... -- <command> [args...]",
-		"Request secrets, wait up to --wait (default 30m) for a person to decide, and run <command>\nwith each granted secret in its environment; nothing runs unless all are granted. For a\nsecret behind the airlock, its placeholder goes in each variable its kind declares and in\nthe variable of its own name where that name is a shell name; an AWS key pair fills\nAWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY and, with a session slot, AWS_SESSION_TOKEN from\nits slots. An AWS key pair takes no =VARIABLE. NAME=VARIABLE moves a value, or the\nplaceholder of a kind that declares at most one variable, into VARIABLE alone. Inherited\nvalues of granted names, their kinds' variables, an AWS pair's three and any VARIABLE\nare dropped. A form this run cannot carry out — a malformed or repeated name, two secrets\nof one kind, two names claiming or filling one variable, a dotted name of no kind without\n=VARIABLE, =VARIABLE on a kind of more than one variable or an AWS pair, two GitHub names,\nor a variable this run sets or keeps — exits 2 before the request (from the arguments and\nGET /v1/settings) or after the release and before <command> starts. Behind the airlock, git\nalso gets GIT_CONFIG_* pairs after any inherited pairs: the run's proxy for each bound\nhost, and for a GitHub grant a credential helper that answers the run's placeholder. One\nline on stderr names those secrets and the broker and store they came from, never a value.\nA name a person must approve needs --reason; with none the whole request is denied. The\ngrant lasts --ttl, or 15 minutes when any secret is human tier and 12 hours otherwise\n(until this session ends when every secret is tagged default-grant=session). The release\nnames <command>'s first 32 arguments, each cut to 256 bytes, and this call's --reason to the\nbroker, which logs them with the reason of the request the grant came of, each value of 8 bytes\nor more the release hands out and each credential of a known shape replaced by [redacted]. Any\nother secret on the command line, a shorter value among them, is logged as typed: pass secrets\nin the environment, never as arguments.\nA live grant of this session for the same names, --target and --ttl runs <command> before\nany pending request. The command waits up to --wait for an overlapping request of this\nsession. It joins the request if the names, target and lifetime match. Otherwise, the\ncommand asks for its own grant after the decision.\n--target narrows the one NAME's GitHub profile to ACCOUNT, or to ACCOUNT/REPOSITORY,\ngiven once for each repository of one account, at most 100 times. It never widens the\nprofile; a run of two NAMEs with a target, or targets of two accounts, exits 2 and sends\nnothing. A GitHub profile's NAME holds the JSON object of installations the release\nmakes, or one token where the profile says \"value\": \"token\". GitHub answers 401 to the\nobject sent as a token, so <command> reads one account's token out of it, keyed by the\nlogin as GitHub writes it. For a login the object does not hold, jq -r alone prints\nnull and exits 0, and GitHub answers 401 to that too, so the command stops on jq -e:\n  sh -c 'token=$(printf %s \"$NAME\" | jq -er \".installations[\\\"ACCOUNT\\\"].token\") ||\n    { echo \"no token for ACCOUNT\" >&2; exit 1; }; GH_TOKEN=$token gh ...'\nNever echo $NAME to see its shape: that writes a live token into the caller's logs or\ntranscript. One line on stderr names for each account of a GitHub profile the permissions\nits token leaves out, since the installation does not hold them."},
+		"Request secrets, wait up to --wait (default 30m) for a person to decide, and run <command>\nwith each granted secret in its environment; nothing runs unless all are granted. For a\nsecret behind the airlock, its placeholder goes in each variable its kind declares and in\nthe variable of its own name where that name is a shell name; an AWS key pair fills\nAWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY and, with a session slot, AWS_SESSION_TOKEN from\nits slots. An AWS key pair takes no =VARIABLE. NAME=VARIABLE moves a value, or the\nplaceholder of a kind that declares at most one variable, into VARIABLE alone. Inherited\nvalues of granted names, their kinds' variables, an AWS pair's three and any VARIABLE\nare dropped. A form this run cannot carry out — a malformed or repeated name, two secrets\nof one kind, two names claiming or filling one variable, a dotted name of no kind without\n=VARIABLE, =VARIABLE on a kind of more than one variable or an AWS pair, two GitHub names,\nor a variable this run sets or keeps — exits 2 before the request (from the arguments and\nGET /v1/settings) or after the release and before <command> starts. Behind the airlock, git\nalso gets GIT_CONFIG_* pairs after any inherited pairs: the run's proxy for each bound\nhost; for a GitHub grant, a credential helper that answers the run's placeholder; and,\nwhere the run binds github.com or writes a trust bundle and git would send\nhttps://github.com/ URLs to another https host, such as a git cache, a rewrite of\nhttps://github.com/C to itself for each letter and digit C, so git keeps those URLs on\nGitHub; a rewrite to ssh or to a URL that carries a token is left alone. One line on\nstderr names those secrets and the broker and store they came from, never a value.\nA name a person must approve needs --reason; with none the whole request is denied. The\ngrant lasts --ttl, or 15 minutes when any secret is human tier and 12 hours otherwise\n(until this session ends when every secret is tagged default-grant=session). The release\nnames <command>'s first 32 arguments, each cut to 256 bytes, and this call's --reason to the\nbroker, which logs them with the reason of the request the grant came of, each value of 8 bytes\nor more the release hands out and each credential of a known shape replaced by [redacted]. Any\nother secret on the command line, a shorter value among them, is logged as typed: pass secrets\nin the environment, never as arguments.\nA live grant of this session for the same names, --target and --ttl runs <command> before\nany pending request. The command waits up to --wait for an overlapping request of this\nsession. It joins the request if the names, target and lifetime match. Otherwise, the\ncommand asks for its own grant after the decision.\n--target narrows the one NAME's GitHub profile to ACCOUNT, or to ACCOUNT/REPOSITORY,\ngiven once for each repository of one account, at most 100 times. It never widens the\nprofile; a run of two NAMEs with a target, or targets of two accounts, exits 2 and sends\nnothing. A GitHub profile's NAME holds the JSON object of installations the release\nmakes, or one token where the profile says \"value\": \"token\". GitHub answers 401 to the\nobject sent as a token, so <command> reads one account's token out of it, keyed by the\nlogin as GitHub writes it. For a login the object does not hold, jq -r alone prints\nnull and exits 0, and GitHub answers 401 to that too, so the command stops on jq -e:\n  sh -c 'token=$(printf %s \"$NAME\" | jq -er \".installations[\\\"ACCOUNT\\\"].token\") ||\n    { echo \"no token for ACCOUNT\" >&2; exit 1; }; GH_TOKEN=$token gh ...'\nNever echo $NAME to see its shape: that writes a live token into the caller's logs or\ntranscript. One line on stderr names for each account of a GitHub profile the permissions\nits token leaves out, since the installation does not hold them."},
 }
 
 const usageEnvironment = `
@@ -138,8 +138,8 @@ AGENT_SECRETS_MACHINE_* / AGENT_SECRETS_POOL_* settings reads them from
                              ENVOY_SESSION_ID, its own variable (OMP_SESSION_ID,
                              CLAUDE_CODE_SESSION_ID, or AGENT_SESSION_OMP_ID then CODEX_THREAD_ID)
                              and DISPATCH_SESSION_ID; with ENVOY_AGENT_SOCKET set, the socket
-                             names the session, and a command that needs it refuses when this
-                             program cannot read the socket
+                             names the session, and when this program cannot read a session id
+                             from the socket, the command names no session and goes on
   AGENT_SECRETS_PERSON       which person a session acts for, where more than one has signed in
                              on this machine with agent-secrets login; with one sign-in it is
                              that person, and with more and this unset every form that needs a
@@ -875,9 +875,6 @@ func cmdRequest(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "agent-secrets request: at least one secret NAME is required")
 		return exitUsageError
 	}
-	if sessionRefused("agent-secrets request", stderr) {
-		return 1
-	}
 	base, _, signer, err := sessionContext(stderr)
 	if err != nil {
 		return sessionFailed(stderr, "agent-secrets request", err)
@@ -934,9 +931,6 @@ func cmdStatus(args []string, stdout, stderr io.Writer) int {
 	if len(positional) != 1 {
 		fmt.Fprintln(stderr, "agent-secrets status: exactly one request_id is required")
 		return exitUsageError
-	}
-	if sessionRefused("agent-secrets status", stderr) {
-		return 1
 	}
 	base, _, signer, err := sessionContext(stderr)
 	if err != nil {
@@ -1010,9 +1004,6 @@ func cmdCancel(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "agent-secrets cancel: exactly one request_id is required")
 		return exitUsageError
 	}
-	if sessionRefused("agent-secrets cancel", stderr) {
-		return 1
-	}
 	base, _, signer, err := sessionContext(stderr)
 	if err != nil {
 		return sessionFailed(stderr, "agent-secrets cancel", err)
@@ -1035,9 +1026,6 @@ func cmdRevoke(args []string, stdout, stderr io.Writer) int {
 	if len(positional) != 1 {
 		fmt.Fprintln(stderr, "agent-secrets revoke: exactly one grant_id is required")
 		return exitUsageError
-	}
-	if sessionRefused("agent-secrets revoke", stderr) {
-		return 1
 	}
 	c, failed, err := revokeAsSession(positional[0], stderr)
 	switch {
@@ -1177,9 +1165,6 @@ func cmdExec(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 
-	if sessionRefused("agent-secrets", stderr) {
-		return 1
-	}
 	base, signer, err := execSessionContext(stderr, *binding)
 	if err != nil {
 		return sessionFailed(stderr, "agent-secrets", err)

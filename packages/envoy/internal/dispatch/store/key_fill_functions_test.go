@@ -25,6 +25,7 @@ var functionsThatTheKeyFillRuns = map[string]string{
 	"issue_filings_changed":                 "it returns while everything but the keys stays",
 	"meaning_vectors_embedding_clear_stmt":  "it returns while no vector is cleared",
 	"messages_scope_marks":                  "it returns while id and issue stay",
+	"note_search_items_unwritten":           "it writes nothing in a key fill, and moves a sequence on where the rows moved",
 	"search_coverage_count_embeddings":      "it stores the change of its counts, which is none",
 	"search_coverage_issue_classes":         "it returns while the counted columns stay",
 	"search_items_word_counts_after_update": "it adds the words of rows whose text or own project changed, which are none",
@@ -50,6 +51,6 @@ func TestTheKeyFillRunsNoFunctionThatNobodyJudged(t *testing.T) {
 		t.Fatal(err)
 	}
 	requireJudgedFunctions(t, functionsRunBy(t, catalog.database, func(counted *Store) error {
-		return counted.FillKeys(t.Context(), discardLog)
+		return counted.fillKeys(t.Context(), discardLog, RowSecurityClasses, rowSecurityKeyFills())
 	}), functionsThatTheKeyFillRuns)
 }

@@ -7,7 +7,7 @@
 -- (record/fence_test.go). It refuses a write only in a transaction that holds other trees.
 --
 -- Run the way back with every daemon sharing the database stopped, in reverse recorded application
--- order (docs/kubernetes/the-ways-back-a-rollback-runs.md). It drops both tables with what they hold,
+-- order. It drops both tables with what they hold,
 -- and deletes this version from schema_version so a roll forward applies it again.
 --
 -- begin;

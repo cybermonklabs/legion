@@ -1,0 +1,5 @@
+{
+  "branch": "INFRA-3469-envoy-mcp-server",
+  "source": "Verification v55 line 55, c-tree: the branch filter leaves out mcp serve, slack-poster serve and slack message send only on INFRA-3469-envoy-command; INFRA-3469-envoy-mcp-server adds them, so it leaves out no leaf.",
+  "leaves_out": []
+}

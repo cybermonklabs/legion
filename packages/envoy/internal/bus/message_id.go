@@ -29,10 +29,8 @@ func (c *Client) storageID(kind, logical string) physicalMessageID {
 }
 
 // KeyedMessageID reports whether a stored message id is a keyed one, which tells a reader nothing of its logical id.
-func KeyedMessageID(msgID string) bool { return canonicalStorageID(msgID) }
-
-func canonicalStorageID(id string) bool {
-	digest, ok := strings.CutPrefix(id, storageIDPrefix)
+func KeyedMessageID(msgID string) bool {
+	digest, ok := strings.CutPrefix(msgID, storageIDPrefix)
 	if !ok || len(digest) != sha256.Size*2 {
 		return false
 	}

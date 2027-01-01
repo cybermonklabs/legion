@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire/documents"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/listenerwire"
 
@@ -629,8 +630,8 @@ func (d *outboxDispatch) Approval(context.Context, string) (dispatch.Approval, e
 	return d.approval, d.approvalErr
 }
 func (d *outboxDispatch) WebhookAppInstalled(context.Context, string) (bool, error) { return true, nil }
-func (d *outboxDispatch) ArtifactChanges(context.Context, string, int, int) (dispatch.ArtifactChanges, error) {
-	return dispatch.ArtifactChanges{}, nil
+func (d *outboxDispatch) ArtifactChanges(context.Context, string, int, int) (documents.ArtifactChanges, error) {
+	return documents.ArtifactChanges{}, nil
 }
 func (d *outboxDispatch) ApprovedVersionBefore(context.Context, string, int) (int, []dispatch.Review, error) {
 	return 0, nil, nil
@@ -640,16 +641,16 @@ func (d *outboxDispatch) PutGatedSteps(_ context.Context, project string, steps 
 	d.gatedSteps = append(d.gatedSteps, append(make([]string, 0, len(steps)), steps...))
 	return d.gatedStepsErr
 }
-func (d *outboxDispatch) PutStep(context.Context, string, string, dispatch.StepWrite) error {
+func (d *outboxDispatch) PutStep(context.Context, string, string, report.StepWrite) error {
 	return d.recordErr
 }
-func (d *outboxDispatch) PutStepRating(context.Context, string, string, dispatch.StepWrite, dispatch.PlanRating) error {
+func (d *outboxDispatch) PutStepRating(context.Context, string, string, report.StepRatingWrite) error {
 	return d.recordErr
 }
-func (d *outboxDispatch) PutStepExperiment(context.Context, string, string, dispatch.StepWrite, dispatch.StepExperiment) error {
+func (d *outboxDispatch) PutStepExperiment(context.Context, string, string, report.StepExperimentWrite) error {
 	return d.recordErr
 }
-func (d *outboxDispatch) PutPlan(context.Context, string, string, dispatch.PlanWrite) error {
+func (d *outboxDispatch) PutPlan(context.Context, string, string, report.PlanWrite) error {
 	return d.recordErr
 }
 func (d *outboxDispatch) PutDesignGates(context.Context, string, []dispatch.DesignGateDocument, *bool) error {
@@ -692,10 +693,18 @@ func (noArtifacts) ParkedLabelled(context.Context, string) ([]dispatch.IssueSumm
 func (noArtifacts) EventsPage(_ context.Context, _ string, after int64) (dispatch.EventPage, error) {
 	return dispatch.EventPage{Last: after}, nil
 }
-func (noArtifacts) PutStepCommits(context.Context, string, string, dispatch.StepWrite, dispatch.StepCommits) error {
+func (noArtifacts) PutStep(context.Context, string, string, report.StepWrite) error { return nil }
+func (noArtifacts) PutStepRating(context.Context, string, string, report.StepRatingWrite) error {
 	return nil
 }
-func (noArtifacts) PutAttestation(context.Context, string, dispatch.AttestationKey, dispatch.AttestationWrite) error {
+func (noArtifacts) PutStepExperiment(context.Context, string, string, report.StepExperimentWrite) error {
+	return nil
+}
+func (noArtifacts) PutPlan(context.Context, string, string, report.PlanWrite) error { return nil }
+func (noArtifacts) PutStepCommits(context.Context, string, string, report.StepCommitsWrite) error {
+	return nil
+}
+func (noArtifacts) PutAttestation(context.Context, string, dispatch.AttestationKey, report.AttestationWrite) error {
 	return nil
 }
 
@@ -2448,97 +2457,6 @@ func TestReportDispositionReconsidersADeadWorkersRelaunch(t *testing.T) {
 	}
 }
 
-func TestAProductionCheckLookRevivesATesterWithARetiredReportBinding(t *testing.T) {
-	t.Parallel()
-	productionCheckLookAfterRetiredReportBinding(t, supervise.StateQueued)
-}
-
-func TestAPendingProductionCheckLookSurvivesTheDeathOfAPreviouslyBoundTester(t *testing.T) {
-	t.Parallel()
-	productionCheckLookAfterRetiredReportBinding(t, supervise.StateWorking)
-}
-
-func productionCheckLookAfterRetiredReportBinding(t *testing.T, state supervise.ClaimState) {
-	t.Helper()
-	r := newBuilderRig(t)
-	root := checkRoot()
-	testingIssue := root
-	testingIssue.Phase, testingIssue.Status, testingIssue.LingerUntil = phase.Testing, workflow.PhaseStatus(phase.Testing), nil
-	r.put(testingIssue)
-	r.openTree(root.Key)
-
-	worker := r.live(root.Key, root.Key, claim.RoleTester)
-	worker.State = state
-	if state == supervise.StateQueued {
-		worker.Locator = nil
-	}
-	run := seedEntryRun(t, r.pool, root.Key, worker.Role, record.RunEntry{Entry: 3, Task: "Test the change."}, time.Time{})
-	launch := reportLaunch(worker, run)
-	launch.TaskContext = []byte(`{"phase":"testing"}`)
-	giveReportLaunch(t, r.pool, launch)
-	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if _, _, err := r.records.EndRun(ctx, tx, run.Ref, ""); err != nil {
-			return err
-		}
-		return record.SetReportLaunchRetired(ctx, tx, launch)
-	}); err != nil {
-		t.Fatalf("finish the earlier testing run and retire its binding: %v", err)
-	}
-	r.put(root)
-	check := openCheck(root, "a1b2c3d4")
-	check.Role = worker.Role
-	putProductionCheck(t, r.pool, r.records, check)
-	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		current, found, err := r.records.RunOfClaim(ctx, tx, root.Key, root.Generation, worker.Token)
-		if err == nil && found && current.Mark == record.RunOpen {
-			return fmt.Errorf("fixture unexpectedly gave the tester an open step run %s", current.Kept.ID)
-		}
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
-
-	w := &workflowRuntime{pool: r.pool, records: r.records, dispatch: &relaunchReportDispatch{}, dispatchProject: "LEGION"}
-	r.sup.store, r.sup.deps.RetireBoundReports = r.st, w.retireBoundReports
-	r.sup.deps.ReadReportRetryStart = w.readReportRetryStart
-	r.sup.deps.LookHolds = w.lookHolds
-	r.admitClaims(worker)
-	machine, release, found, err := r.sup.MachineOf(r.ctx, worker.Token)
-	if err != nil || !found {
-		t.Fatalf("load the tester: present=%t, error=%v", found, err)
-	}
-	defer release()
-	if got := machine.Claim(); got.State != state || got.Generation != launch.Launch {
-		t.Fatalf("the fixture holds %s at launch %d, want %s at launch %d", got.State, got.Generation, state, launch.Launch)
-	}
-
-	row := mustOutboxRow(t, root.Key, record.SuperviseRequest{Op: "start", Tree: root.Tree, Role: worker.Role,
-		Generation: root.Generation, CheckLook: check.Looks, CheckOpenedAt: check.OpenedAt,
-		LookID: check.CurrentLookID(), Task: "Production check of " + root.Key}, time.Now())
-	row.ID = 105
-	if err := r.runner.execute(r.ctx, row); err != nil {
-		t.Fatalf("execute the new look's start: %v", err)
-	}
-	if state == supervise.StateWorking {
-		c := machine.Claim()
-		if c.Pending == nil || c.Pending.LookID != check.CurrentLookID() || c.Locator == nil ||
-			len(r.rt.CallsOf("Resume")) != 0 {
-			t.Fatalf("the look must be queued on the original process before it dies: %+v", c.Pending)
-		}
-		if err := machine.Handle(r.ctx, supervise.RuntimeObservation{Observation: runtime.Observation{
-			Locator: *c.Locator, Kind: runtime.Gone, At: time.Now()}}); err != nil {
-			t.Fatalf("relaunch the tester that still owes the check look: %v", err)
-		}
-	}
-	if got := len(r.rt.CallsOf("Resume")); got != 1 {
-		t.Fatalf("the new look resumed its tester %d times (claim state %s), want one", got, machine.Claim().State)
-	}
-	pending := machine.Claim().Pending
-	if pending == nil || pending.CheckLook.Look != check.Looks || pending.LookID != check.CurrentLookID() {
-		t.Fatalf("the resumed tester holds %+v, want the production check look and its id", pending)
-	}
-}
-
 func TestOutboxCancelsOnlyTheStoppedReportLaunch(t *testing.T) {
 	t.Parallel()
 	claim := supervise.Claim{Issue: "LEGION-209", Role: claim.RoleImplementer,
@@ -4222,39 +4140,6 @@ func TestTerminalReplayAfterPersistedFailureTellsOnceAndHoldsNothing(t *testing.
 	}
 }
 
-func TestAProductionCheckLaunchFailureNotifiesTheArchitect(t *testing.T) {
-	t.Parallel()
-	pool := isolatedOutboxPool(t)
-	records := record.NewStore()
-	root := checkRoot()
-	putOutboxIssue(t, pool, records, root)
-	putProductionCheck(t, pool, records, openCheck(root, "a1b2c3d4"))
-	sup, runtime := newOutboxSupervisor(t, "legion", t.TempDir())
-	sup.deps.Limits.LaunchFailures = 1
-	runtime.ScriptResume(fake.SpawnResult{Err: errors.New("workspace-init could not fetch the clone")})
-	engine := workflow.New(records, workflow.Config{Project: root.Project, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
-	active := &workflowRuntime{pool: pool, records: records, handlers: []intake.Handler{engine}, log: quietLogger()}
-	sup.OnDurableState(active.claimDurableState)
-	_, _ = queuedImplementer(t, sup, root)
-	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), log: quietLogger(), now: time.Now,
-		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now,
-		acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
-			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + root.Key}, nil
-		}}}
-
-	if err := runner.execute(context.Background(), checkStart(t, root, 1)); err == nil {
-		t.Fatal("check start succeeded after the implementer's launch failed")
-	}
-	var kind, reason string
-	if err := pool.QueryRow(context.Background(), `select payload->>'kind', payload->>'reason'
-		from outbox where issue = $1 and kind = $2`, root.Key, string(record.OutboxKindNotice)).Scan(&kind, &reason); err != nil {
-		t.Fatalf("read the architect notice: %v", err)
-	}
-	if kind != "worker-died" || !strings.Contains(reason, "workspace-init could not fetch the clone") {
-		t.Fatalf("architect notice = kind %q, reason %q; want worker-died naming the launch failure", kind, reason)
-	}
-}
-
 func TestTerminalReplayAppliesPersistedReadyFactOnce(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -4414,184 +4299,6 @@ func TestStepStandsAnswersFromTheClaimsOpenRun(t *testing.T) {
 			}
 			if got != tc.want {
 				t.Fatalf("stepStands of task %s's task of entry %d on %s = %v, want %v", tc.task, tc.entry, tokens[tc.task], got, tc.want)
-			}
-		})
-	}
-}
-
-func TestLookHoldsAnswersFromTheCheckRecord(t *testing.T) {
-	t.Parallel()
-	opened := time.Date(2026, 11, 27, 10, 0, 0, 0, time.UTC)
-	const lookID = "LOOKID00000000000000000002"
-	baseIssue := record.Issue{
-		Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-		Tree: "LEGION-208", Project: "LEGION", Title: "look holds",
-		Phase: phase.Done, Generation: 2, Status: "done", Rank: "00000",
-	}
-	baseCheck := record.ProductionCheck{
-		Issue: "LEGION-208", Project: "LEGION", Tree: "LEGION-208", Repo: "acme/widgets",
-		Number: 42, MergeSHA: "merge-42", Role: claim.RoleTester,
-		OpenedAt: opened, BoundAt: opened.Add(48 * time.Hour),
-		Looks: 2, LookOpen: true, LookWakeAt: &opened,
-		LookID: lookID, LookIDLook: 2, LookIDOpenedAt: opened, OpenedGeneration: 2,
-	}
-	baseLook := supervise.CheckLook{Look: 2, OpenedAt: opened}
-
-	for _, tc := range []struct {
-		name    string
-		noIssue bool
-		noCheck bool
-		role    claim.Role
-		mutate  func(*record.Issue, *record.ProductionCheck)
-		look    supervise.CheckLook
-		lookID  string
-		want    bool
-	}{
-		{
-			name:   "all clauses true",
-			look:   baseLook,
-			lookID: lookID,
-			want:   true,
-		},
-		{
-			name:   "the claim cannot report this check",
-			role:   claim.RoleReviewer,
-			look:   baseLook,
-			lookID: lookID,
-			want:   false,
-		},
-		{
-			name:    "no recorded issue, and so no production check",
-			noIssue: true,
-			noCheck: true,
-			look:    baseLook,
-			lookID:  lookID,
-			want:    false,
-		},
-		{
-			name:    "no production check",
-			noCheck: true,
-			look:    baseLook,
-			lookID:  lookID,
-			want:    false,
-		},
-		{
-			name: "check is closed",
-			mutate: func(_ *record.Issue, c *record.ProductionCheck) {
-				closed := opened.Add(time.Hour)
-				c.ClosedAt = &closed
-				c.Outcome = record.CheckRecorded
-			},
-			look:   baseLook,
-			lookID: lookID,
-			want:   false,
-		},
-		{
-			name:   "check opened at another instant",
-			look:   supervise.CheckLook{Look: 2, OpenedAt: opened.Add(-time.Hour)},
-			lookID: lookID,
-			want:   false,
-		},
-		{
-			name:   "look is not the current look",
-			look:   supervise.CheckLook{Look: 1, OpenedAt: opened},
-			lookID: lookID,
-			want:   false,
-		},
-		{
-			name: "look is not open",
-			mutate: func(_ *record.Issue, c *record.ProductionCheck) {
-				c.LookOpen = false
-			},
-			look:   baseLook,
-			lookID: lookID,
-			want:   false,
-		},
-		{
-			name: "issue is in the workflow",
-			mutate: func(i *record.Issue, _ *record.ProductionCheck) {
-				i.Phase = phase.Testing
-				i.Status = "testing"
-			},
-			look:   baseLook,
-			lookID: lookID,
-			want:   false,
-		},
-		{
-			name: "neither the delivery nor the check holds a look id",
-			mutate: func(_ *record.Issue, c *record.ProductionCheck) {
-				c.LookID = ""
-			},
-			look:   baseLook,
-			lookID: "",
-			want:   false,
-		},
-		{
-			name:   "delivery an older daemon queued carries no look id, and the check holds one",
-			look:   baseLook,
-			lookID: "",
-			want:   false,
-		},
-		{
-			name: "the task names no look",
-			mutate: func(_ *record.Issue, c *record.ProductionCheck) {
-				c.Looks, c.LookIDLook = 0, 0
-			},
-			look:   supervise.CheckLook{Look: 0, OpenedAt: opened},
-			lookID: lookID,
-			want:   false,
-		},
-		{
-			name:   "delivery carries another look id",
-			look:   baseLook,
-			lookID: "WRONGID0000000000000000000",
-			want:   false,
-		},
-		{
-			name: "stored look id was made for an earlier look",
-			mutate: func(_ *record.Issue, c *record.ProductionCheck) {
-				c.LookIDLook = 1
-			},
-			look:   baseLook,
-			lookID: lookID,
-			want:   false,
-		},
-		{
-			name: "stored look id was made for an earlier check",
-			mutate: func(_ *record.Issue, c *record.ProductionCheck) {
-				c.LookIDOpenedAt = opened.Add(-time.Hour)
-			},
-			look:   baseLook,
-			lookID: lookID,
-			want:   false,
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			pool := isolatedOutboxPool(t)
-			records := record.NewStore()
-			issue := baseIssue
-			check := baseCheck
-			if tc.mutate != nil {
-				tc.mutate(&issue, &check)
-			}
-			if !tc.noIssue {
-				putOutboxIssue(t, pool, records, issue)
-			}
-			if !tc.noCheck {
-				putProductionCheck(t, pool, records, check)
-			}
-			holds := (&workflowRuntime{pool: pool, records: records}).lookHolds
-			role := tc.role
-			if role == "" {
-				role = baseCheck.Role
-			}
-			got, err := holds(context.Background(), baseIssue.Key, role, tc.look, tc.lookID)
-			if err != nil {
-				t.Fatalf("lookHolds: %v", err)
-			}
-			if got != tc.want {
-				t.Fatalf("lookHolds(%s, %+v, %q) = %v, want %v", baseIssue.Key, tc.look, tc.lookID, got, tc.want)
 			}
 		})
 	}
@@ -5595,7 +5302,7 @@ func TestTheRoutersNotFoundEndsADispatchWriteAndAStepRecordWaitsOnIt(t *testing.
 		logged, told string
 	}{
 		{name: "a status write", kind: record.OutboxKindDispatchStatus, payload: record.OrdinaryStatusWrite("done", "in_progress", ""),
-			route: "PATCH /api/v1/issues/LEGION-2", code: "NOT_FOUND", meets: func(d *outboxDispatch, noRoute error) { d.statusErr = noRoute },
+			route: "PATCH /api/v2/issues/LEGION-2", code: "NO_ROUTE", meets: func(d *outboxDispatch, noRoute error) { d.statusErr = noRoute },
 			logged: "outbox status write refused by Dispatch; its architect is told what the issue holds now", told: "The status done is not set"},
 		{name: "a claim release", kind: record.OutboxKindClaimRelease, payload: record.ClaimRelease{},
 			route: "GET /api/v2/issues/LEGION-2", code: "NO_ROUTE", meets: func(d *outboxDispatch, noRoute error) { d.getErr = noRoute },
@@ -5615,8 +5322,8 @@ func TestTheRoutersNotFoundEndsADispatchWriteAndAStepRecordWaitsOnIt(t *testing.
 				Task: "default", Step: 2, Kind: "step", Role: "implementer", Type: "implementation",
 				Agent: "legion-legion-legion-2-implementer", Generation: 1, StartedAt: &started}, now))
 			noRoute := &dispatch.Error{Status: http.StatusNotFound, Code: tc.code, Message: "no route for " + tc.route}
-			noStepRoute := &dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND",
-				Message: "no route for PUT /api/v1/issues/LEGION-2/steps/1f2e3d4c-5b6a-5978-8a9b-0c1d2e3f4a5b"}
+			noStepRoute := &dispatch.Error{Status: http.StatusNotFound, Code: "NO_ROUTE",
+				Message: "no route for PUT /api/v2/issues/LEGION-2/steps/1f2e3d4c-5b6a-5978-8a9b-0c1d2e3f4a5b"}
 			client := &outboxDispatch{issue: dispatch.Issue{Key: "LEGION-2", Status: "in_progress"}, recordErr: noStepRoute}
 			tc.meets(client, noRoute)
 			logs := &syncBuffer{}

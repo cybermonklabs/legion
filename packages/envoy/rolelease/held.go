@@ -12,11 +12,19 @@ const goneAfter = time.Hour
 // Presence is what the store of presences says about one process of a session. If Read is false, the store
 // gave no answer, and the other fields count for nothing. Seen is zero if there is no record. Since is when
 // the store was made: every session writes its record again within one live window after it, so until then a
-// missing record is unknown.
+// missing record is unknown. Takes is what the record says of the delivery modes, and is unknown without one.
 type Presence struct {
 	Read  bool
 	Seen  time.Time
 	Since time.Time
+	Takes Modes
+}
+
+// Modes is the delivery modes that a process takes, where Known, and unknown otherwise. A process with none takes
+// only a message that asks for none.
+type Modes struct {
+	Known bool
+	Names []string
 }
 
 // Mark is what the store of suspend marks says about one session. Stands is Unknown if the mark cannot be
@@ -119,13 +127,16 @@ func (h Held) shown() native.HolderState {
 	return ""
 }
 
-func (f Facts) tell(h Held, by Caller) *native.RoleLeaseHolder {
-	state := h.shown()
-	if state == "" || !by.seesSession(*h.Holder) {
+func (f Facts) tell(h Held, by Caller, public Public) *native.RoleLeaseHolder {
+	if h.shown() == "" || by.seesSession(*h.Holder, public) != Yes {
 		return nil
 	}
+	return f.leaseHolder(h)
+}
+
+func (f Facts) leaseHolder(h Held) *native.RoleLeaseHolder {
 	return &native.RoleLeaseHolder{
-		Session: h.Holder.Session, ClientInstanceID: h.Holder.Process, HolderState: state,
+		Session: h.Holder.Session, ClientInstanceID: h.Holder.Process, HolderState: h.shown(),
 		LastSeen: millis(f.Presence.Seen), HandedBack: !h.Holder.HandedBackAt.IsZero(),
 	}
 }

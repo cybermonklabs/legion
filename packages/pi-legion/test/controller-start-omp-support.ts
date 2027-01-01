@@ -15,6 +15,7 @@ import {
   deliveryFor,
   type Interactive,
   messageStream,
+  natsConnection,
   ompNatsGuard,
   ompRoot,
   type Request,
@@ -655,7 +656,7 @@ async function controllerInbound(
 ): Promise<ControllerInbound> {
   const { cleanup } = fixture;
   let noticeFault: Error | undefined;
-  const connection = await connect({ servers: nats });
+  const connection = await natsConnection(connect, nats, "the controller's inbound frames");
   cleanup.push(() => connection.close());
   await deleteRelayCapturingStreams(connection);
   const encoder = new TextEncoder();

@@ -12,6 +12,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -667,16 +668,6 @@ func TestGhHelpKeepIgnoresACopyThatIsNotTheUsersAlone(t *testing.T) {
 			}
 		}, true},
 		{"a keep another user owns", func(_ *testing.T, _ string, keep *ghHelpKeep) { keep.uid = os.Getuid() + 1 }, false},
-		{"a copy alone another user owns", func(t *testing.T, dir string, _ *ghHelpKeep) {
-			if os.Geteuid() != 0 {
-				t.Skip("only root gives a file to another user")
-			}
-			for _, name := range copyNames(t, dir) {
-				if err := os.Lchown(filepath.Join(dir, name), os.Getuid()+1, -1); err != nil {
-					t.Fatal(err)
-				}
-			}
-		}, true},
 		{"a link in the copy's place", func(t *testing.T, dir string, _ *ghHelpKeep) {
 			elsewhere := t.TempDir()
 			for _, name := range copyNames(t, dir) {
@@ -795,25 +786,38 @@ func TestGhPrivateIsTheUsersAlone(t *testing.T) {
 	if err := execfile.Write(path, []byte("{}"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	self := os.Getuid()
 	for _, tc := range []struct {
-		name string
-		uid  int
-		perm os.FileMode
-		want bool
+		name        string
+		owner, asks int
+		perm        os.FileMode
+		want        bool
 	}{
-		{"the user's own copy", os.Getuid(), 0o600, true},
-		{"the user's own copy, read only", os.Getuid(), 0o400, true},
-		{"another user's copy", os.Getuid() + 1, 0o600, false},
-		{"a copy its group may read", os.Getuid(), 0o640, false},
-		{"a copy others may write", os.Getuid(), 0o602, false},
+		{"the user's own copy", self, self, 0o600, true},
+		{"the user's own copy, read only", self, self, 0o400, true},
+		{"the user's copy, for another user", self, self + 1, 0o600, false},
+		{"another user's copy", self + 1, self, 0o600, false},
+		{"a copy its group may read", self, self, 0o640, false},
+		{"a copy others may write", self, self, 0o602, false},
 	} {
 		if err := os.Chmod(path, tc.perm); err != nil {
 			t.Fatal(err)
 		}
-		if got := ghPrivate(stat(t, path), tc.uid); got != tc.want {
+		if got := ghPrivate(ownedBy{stat(t, path), tc.owner}, tc.asks); got != tc.want {
 			t.Errorf("ghPrivate(%s) = %v, want %v", tc.name, got, tc.want)
 		}
 	}
+}
+
+type ownedBy struct {
+	os.FileInfo
+	uid int
+}
+
+func (o ownedBy) Sys() any {
+	stat := *o.FileInfo.Sys().(*syscall.Stat_t)
+	stat.Uid = uint32(o.uid)
+	return &stat
 }
 
 func copyNames(t *testing.T, dir string) []string {

@@ -15,7 +15,7 @@ func addTopicFollow(program *clikit.Program, parent *cobra.Command) {
 		Description: "Save one topic subscription for this session. Registration can take effect later on reconnect. This sends no message. Use topic publish to send to subscribers.",
 		Input:       "None. The command does not read stdin.",
 		Output:      "Added and already-followed topics, partial refusals, warnings and any registration error.",
-		Fields:      []string{"added", "already", "refused", "warnings", "registration_error"},
+		Fields:      []string{"added", "already", "refused", "warnings", "registration_error", "/added/-", "/already/-", "/refused/-", "/refused/-/topic", "/refused/-/reason", "/warnings/-"},
 		Errors:      "Without a socket, it exits 1 (NO_SOCKET) and sends nothing. The local program refused the request or could not answer: no_session, not_connected, turn_over or SESSION_CHANGED. A role's topic or another agent's inbox is invalid, with the socket's reason.",
 		Authority:   "Requires the calling session’s local Envoy socket, which acts for its owning session. Without a socket, nothing goes to the listener.",
 		Examples: []clikit.Example{

@@ -33,8 +33,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/launcherconn"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/rolestart"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/supervise/supervisetest"
@@ -431,7 +433,7 @@ func TestStaleTreeStartDoesNotWaitToRelabelTheCurrentSandbox(t *testing.T) {
 	err := machine.Handle(g.ctx, supervise.RequestSpawn{Claim: reviewer, Exempt: true})
 	after := machine.Claim()
 	if err == nil || !strings.Contains(after.LastStartFailure, "still runs roles") ||
-		after.State != supervise.StateFailed || after.Budgets.LaunchFailures != 3 || clock.fire != nil {
+		after.State != supervise.StateExhausted || after.Budgets.LaunchFailures != 3 || clock.fire != nil {
 		t.Errorf("stale start = %v; state = %s, launch failures = %d, probe armed = %t, last failure = %q; want a charged refusal and no launch probe",
 			err, after.State, after.Budgets.LaunchFailures, clock.fire != nil, after.LastStartFailure)
 	}
@@ -603,19 +605,22 @@ func TestALaunchReplacesASandboxOfTheOtherDiskShape(t *testing.T) {
 		}
 	}
 
-	t.Run("a: the round took the pod, and the launch now keeps a volume", func(t *testing.T) {
-		log := &logBuffer{}
-		g := newRig(t, nil, withOptions(sandboxBlock(SandboxMicroVM)))
-		loc := g.spawn(workerSpec(t))
-		s := g.sandbox(name)
-		if len(s.Spec.VolumeClaimTemplates) != 0 {
-			t.Fatalf("the Sandbox built with keep_volume off owns %+v, or this case proves nothing", s.Spec.VolumeClaimTemplates)
-		}
-		r2 := restartedOver(t, g, loc, logged(log, keptVolumes(SandboxMicroVM)))
-		roundOver(t, g, r2, loc)
-		g.clearActions()
-		remade(t, g, resumeTester(t, g, r2, loc), s.UID, loc.Sandbox.PodUID, true, log, replacedToKeepVolume)
-	})
+	keeps := map[string]func(*Options){"": keptVolumes(SandboxMicroVM), ", under a limit of 1 with no kept volume": keptLimit(1)}
+	for under, keeping := range keeps {
+		t.Run("a: the round took the pod, and the launch now keeps a volume"+under, func(t *testing.T) {
+			log := &logBuffer{}
+			g := newRig(t, nil, withOptions(sandboxBlock(SandboxMicroVM)))
+			loc := g.spawn(workerSpec(t))
+			s := g.sandbox(name)
+			if len(s.Spec.VolumeClaimTemplates) != 0 {
+				t.Fatalf("the Sandbox built with keep_volume off owns %+v, or this case proves nothing", s.Spec.VolumeClaimTemplates)
+			}
+			r2 := restartedOver(t, g, loc, logged(log, keeping))
+			roundOver(t, g, r2, loc)
+			g.clearActions()
+			remade(t, g, resumeTester(t, g, r2, loc), s.UID, loc.Sandbox.PodUID, true, log, replacedToKeepVolume)
+		})
+	}
 
 	t.Run("b: the round took the pod, and the launch now keeps none", func(t *testing.T) {
 		log := &logBuffer{}
@@ -651,17 +656,19 @@ func TestALaunchReplacesASandboxOfTheOtherDiskShape(t *testing.T) {
 			replacedForVolumeChange,
 		},
 	} {
-		t.Run(row, func(t *testing.T) {
-			log := &logBuffer{}
-			g := newRig(t, []k8sruntime.Object{
-				tc.template(t, sandboxObject(t, name, "uid-sandbox-other", modeRunning, labels)),
-				podObject(name, "uid-pod-old", "uid-sandbox-other", labels, runningStatus()),
-			}, withOptions(logged(log, keptVolumes(SandboxMicroVM))))
-			g.suspendDelay.Store(int64(50 * time.Millisecond))
-			roundOver(t, g, g.r, sandboxLocator(workerToken, "uid-pod-old"))
-			g.clearActions()
-			remade(t, g, g.spawn(workerSpec(t)), "uid-sandbox-other", "uid-pod-old", true, log, tc.reason)
-		})
+		for under, keeping := range keeps {
+			t.Run(row+under, func(t *testing.T) {
+				log := &logBuffer{}
+				g := newRig(t, []k8sruntime.Object{
+					tc.template(t, sandboxObject(t, name, "uid-sandbox-other", modeRunning, labels)),
+					podObject(name, "uid-pod-old", "uid-sandbox-other", labels, runningStatus()),
+				}, withOptions(logged(log, keeping)))
+				g.suspendDelay.Store(int64(50 * time.Millisecond))
+				roundOver(t, g, g.r, sandboxLocator(workerToken, "uid-pod-old"))
+				g.clearActions()
+				remade(t, g, g.spawn(workerSpec(t)), "uid-sandbox-other", "uid-pod-old", true, log, tc.reason)
+			})
+		}
 	}
 
 	for row, tc := range map[string]struct{ built, now func(*Options) }{
@@ -695,15 +702,17 @@ func TestALaunchReplacesASandboxOfTheOtherDiskShape(t *testing.T) {
 		})
 	}
 
-	t.Run("e: a live pod of the other disk shape, replaced for a moved address", func(t *testing.T) {
-		log := &logBuffer{}
-		g := newRig(t, nil, withOptions(sandboxBlock(SandboxMicroVM)))
-		loc := g.spawn(workerSpec(t))
-		old := g.sandbox(name).UID
-		r2 := restartedOver(t, g, loc, logged(log, keptVolumes(SandboxMicroVM), moveStream))
-		g.clearActions()
-		remade(t, g, resumeTester(t, g, r2, loc), old, loc.Sandbox.PodUID, true, log, replacedToKeepVolume)
-	})
+	for under, keeping := range keeps {
+		t.Run("e: a live pod of the other disk shape, replaced for a moved address"+under, func(t *testing.T) {
+			log := &logBuffer{}
+			g := newRig(t, nil, withOptions(sandboxBlock(SandboxMicroVM)))
+			loc := g.spawn(workerSpec(t))
+			old := g.sandbox(name).UID
+			r2 := restartedOver(t, g, loc, logged(log, keeping, moveStream))
+			g.clearActions()
+			remade(t, g, resumeTester(t, g, r2, loc), old, loc.Sandbox.PodUID, true, log, replacedToKeepVolume)
+		})
+	}
 
 	for row, config := range map[string]func(*Options){
 		"f: a Sandbox of a microVM project that already has the kept shape":         keptVolumes(SandboxMicroVM),
@@ -1239,7 +1248,7 @@ func TestAResumeIntoAKeptPodRecordedAtAnotherContractInstallsThePinnedPair(t *te
 				script = agent[2]
 			}
 			slot, _ := spec.Claim.Slot()
-			_, installed := pluginRoots(pluginGenDir(roleStateHome(slot), spec.Generation))
+			_, installed := pluginRoots(rolestart.PluginGenDir(launcher.RoleStateHome(string(slot)), spec.Generation))
 			if tc.installs == nil {
 				if strings.Contains(script, runtime.PiLegionPackage+"@") || slices.Contains(agent, installed) {
 					t.Fatalf("the start %q installs a plugin pair, want none", agent)
@@ -1249,7 +1258,7 @@ func TestAResumeIntoAKeptPodRecordedAtAnotherContractInstallsThePinnedPair(t *te
 				}
 				return
 			}
-			for _, source := range []string{bunSpec(runtime.PiLegionPackage, tc.installs.PiLegion), bunSpec(runtime.PiEnvoyPackage, tc.installs.PiEnvoy)} {
+			for _, source := range []string{runtime.PiLegionPackage + "@" + tc.installs.PiLegion, runtime.PiEnvoyPackage + "@" + tc.installs.PiEnvoy} {
 				if !strings.Contains(script, source) {
 					t.Errorf("the start's install names no %s, want the pair %+v installed:\n%s", source, *tc.installs, script)
 				}
@@ -1822,8 +1831,8 @@ func TestAFailedLauncherBindingReadNeverLeavesASupervisedRoleChildRunning(t *tes
 	if err == nil || !strings.Contains(err.Error(), "read its pod's launcher bindings") {
 		t.Fatalf("StaleAddress = %v, want the binding-read failure", err)
 	}
-	if got := machine.Claim(); got.State != supervise.StateFailed || got.Budgets.LaunchFailures != 3 || got.Locator != nil {
-		t.Fatalf("claim after the persistent failures = %+v, want failed with three launch failures and no locator", got)
+	if got := machine.Claim(); got.State != supervise.StateExhausted || got.Budgets.LaunchFailures != 3 || got.Locator != nil {
+		t.Fatalf("claim after the persistent failures = %+v, want exhausted with three launch failures and no locator", got)
 	}
 	if recorded, found := g.r.recorded(spec.Claim); found {
 		t.Errorf("runtime still records %s after the failed claim", recorded.Incarnation)
@@ -1832,8 +1841,8 @@ func TestAFailedLauncherBindingReadNeverLeavesASupervisedRoleChildRunning(t *tes
 	if !connected || state.Child != nil {
 		t.Fatalf("the failed claim left launcher connected=%t child=%+v, want no child", connected, state.Child)
 	}
-	if stored := store.claim; stored.State != supervise.StateFailed || stored.Locator != nil {
-		t.Errorf("stored claim after failure = %+v, want failed with no locator", stored)
+	if stored := store.claim; stored.State != supervise.StateExhausted || stored.Locator != nil {
+		t.Errorf("stored claim after failure = %+v, want exhausted with no locator", stored)
 	}
 }
 
@@ -1906,8 +1915,8 @@ func TestAnAPIServerThrottleOnTheAddressRecordSpendsNoLaunchBudget(t *testing.T)
 				if err == nil || !strings.Contains(err.Error(), tc.err) {
 					t.Fatalf("relaunch = %v, want %q", err, tc.err)
 				}
-				if got.State != supervise.StateFailed || got.Budgets.LaunchFailures != 3 || got.Locator != nil {
-					t.Fatalf("claim after the relaunch = %+v, want failed with three launch failures", got)
+				if got.State != supervise.StateExhausted || got.Budgets.LaunchFailures != 3 || got.Locator != nil {
+					t.Fatalf("claim after the relaunch = %+v, want exhausted with three launch failures", got)
 				}
 			}
 			if n := refused.Load(); !tc.refused(n) {
@@ -1948,8 +1957,8 @@ func TestAPrepareRefusalOnResumeNeverLeavesASupervisedRoleChildRunning(t *testin
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("StaleAddress = %v, want the prepare refusal %q", err, tc.want)
 			}
-			if got := machine.Claim(); got.State != supervise.StateFailed || got.Budgets.LaunchFailures != 3 || got.Locator != nil {
-				t.Fatalf("claim after the persistent prepare refusal = %+v, want failed with three launch failures and no locator", got)
+			if got := machine.Claim(); got.State != supervise.StateExhausted || got.Budgets.LaunchFailures != 3 || got.Locator != nil {
+				t.Fatalf("claim after the persistent prepare refusal = %+v, want exhausted with three launch failures and no locator", got)
 			}
 			if recorded, found := g.r.recorded(spec.Claim); found {
 				t.Errorf("runtime still records %s after the failed claim", recorded.Incarnation)
@@ -1958,8 +1967,8 @@ func TestAPrepareRefusalOnResumeNeverLeavesASupervisedRoleChildRunning(t *testin
 			if !connected || state.Child != nil {
 				t.Fatalf("the failed claim left launcher connected=%t child=%+v, want no child", connected, state.Child)
 			}
-			if stored := store.claim; stored.State != supervise.StateFailed || stored.Locator != nil {
-				t.Errorf("stored claim after failure = %+v, want failed with no locator", stored)
+			if stored := store.claim; stored.State != supervise.StateExhausted || stored.Locator != nil {
+				t.Errorf("stored claim after failure = %+v, want exhausted with no locator", stored)
 			}
 		})
 	}
@@ -1978,8 +1987,8 @@ func TestASpecBuilderRefusalOnResumeNeverLeavesASupervisedRoleChildRunning(t *te
 	if err == nil || !strings.Contains(err.Error(), "build the launch") {
 		t.Fatalf("StaleAddress = %v, want the Spec-builder refusal", err)
 	}
-	if got := machine.Claim(); got.State != supervise.StateFailed || got.Budgets.LaunchFailures != 3 || got.Locator != nil {
-		t.Fatalf("claim after the persistent Spec refusal = %+v, want failed with three launch failures and no locator", got)
+	if got := machine.Claim(); got.State != supervise.StateExhausted || got.Budgets.LaunchFailures != 3 || got.Locator != nil {
+		t.Fatalf("claim after the persistent Spec refusal = %+v, want exhausted with three launch failures and no locator", got)
 	}
 	if recorded, found := g.r.recorded(spec.Claim); found {
 		t.Errorf("runtime still records %s after the failed claim", recorded.Incarnation)
@@ -1988,8 +1997,8 @@ func TestASpecBuilderRefusalOnResumeNeverLeavesASupervisedRoleChildRunning(t *te
 	if !connected || state.Child != nil {
 		t.Fatalf("the failed claim left launcher connected=%t child=%+v, want no child", connected, state.Child)
 	}
-	if stored := store.claim; stored.State != supervise.StateFailed || stored.Locator != nil {
-		t.Errorf("stored claim after failure = %+v, want failed with no locator", stored)
+	if stored := store.claim; stored.State != supervise.StateExhausted || stored.Locator != nil {
+		t.Errorf("stored claim after failure = %+v, want exhausted with no locator", stored)
 	}
 }
 
@@ -2025,8 +2034,8 @@ func TestASpawnRefusalForAnUnregisteredClaimNeverLeavesItsChildRunning(t *testin
 	if err == nil || !strings.Contains(err.Error(), "read its pod's launcher bindings") {
 		t.Fatalf("StaleAddress = %v, want the binding-read failure", err)
 	}
-	if got := machine.Claim(); got.State != supervise.StateFailed || got.Budgets.LaunchFailures != 3 || got.Locator != nil {
-		t.Fatalf("claim after the persistent Spawn refusal = %+v, want failed with three launch failures and no locator", got)
+	if got := machine.Claim(); got.State != supervise.StateExhausted || got.Budgets.LaunchFailures != 3 || got.Locator != nil {
+		t.Fatalf("claim after the persistent Spawn refusal = %+v, want exhausted with three launch failures and no locator", got)
 	}
 	if recorded, found := g.r.recorded(spec.Claim); found {
 		t.Errorf("runtime still records %s after the failed claim", recorded.Incarnation)
@@ -2035,8 +2044,8 @@ func TestASpawnRefusalForAnUnregisteredClaimNeverLeavesItsChildRunning(t *testin
 	if !connected || state.Child != nil {
 		t.Fatalf("the failed claim left launcher connected=%t child=%+v, want no child", connected, state.Child)
 	}
-	if stored := store.claim; stored.State != supervise.StateFailed || stored.Locator != nil {
-		t.Errorf("stored claim after failure = %+v, want failed with no locator", stored)
+	if stored := store.claim; stored.State != supervise.StateExhausted || stored.Locator != nil {
+		t.Errorf("stored claim after failure = %+v, want exhausted with no locator", stored)
 	}
 }
 

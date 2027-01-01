@@ -385,3 +385,44 @@ func TestAnEditsTableCellsTakeTheAlignmentTheirMarkdownReadsBackWith(t *testing.
 		t.Errorf("excused %+v, want only the old alignment %+v", verdict.Excused, want)
 	}
 }
+
+func TestAnEditedCellKeepsEachOldDifference(t *testing.T) {
+	t.Parallel()
+	before, err := Parse("| h |\n| :- |\n| old |\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	EnsureBlockIDs(before)
+	edited := func(text, alignment string, width float64) *Node {
+		doc := cloneNode(before)
+		cell := doc.Children[0].Children[1].Children[0]
+		core := attrsOf[TableCellAttrs](cell.Attrs.Core)
+		core.Alignment, core.Colwidth = Some(alignment), Some([]float64{width})
+		cell.Attrs.Core = core
+		cell.Children[0].Children = []*Node{{Type: "text", Text: text}}
+		return doc
+	}
+	pasted := edited("old", "center", 120)
+	previous, err := Render(pasted)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		name    string
+		width   float64
+		refused bool
+	}{
+		{"the width it had", 120, false},
+		{"another width", 80, true},
+	} {
+		after := edited("new", "left", test.width)
+		rendered, err := Render(after)
+		if err != nil {
+			t.Fatal(err)
+		}
+		verdict, err := RefuseMisreadStored(pasted, previous, after, rendered, nil)
+		if err != nil || (verdict.Refusal != nil) != test.refused {
+			t.Errorf("a cell that loses its old alignment and holds %s: refused %v (%v), want refused %t", test.name, verdict.Refusal, err, test.refused)
+		}
+	}
+}

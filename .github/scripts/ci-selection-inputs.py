@@ -189,9 +189,13 @@ def module_statements(text):
     if '\r' in text:
         return [text]
     module = ast.parse(text)
-    return ([ast.dump(statement) for statement in module.body]
-            + [ast.get_source_segment(text, node) for node in ast.walk(module)
-               if isinstance(node, ast.Constant)])
+    try:
+        statements = [ast.dump(module)]
+    except RecursionError:
+        # The module wrapper can exhaust Python's stack before a statement does.
+        statements = [ast.dump(statement) for statement in module.body]
+    return statements + [ast.get_source_segment(text, node) for node in ast.walk(module)
+                         if isinstance(node, ast.Constant)]
 
 
 def rc_lines(text):
@@ -372,14 +376,14 @@ def shared(base, head):
         names = ci_tools_step_rows(head)
         if ci_tools_step_pins(base, names) == ci_tools_step_pins(head, names):
             paths.remove(CI_TOOLS)
-    modules = module_files(base), module_files(head)
+    before, after = module_files(base), module_files(head)
+    named = SHARED_FILES | rc_files(base).keys() | rc_files(head).keys()
+    if ('MODULE.bazel' in paths and 'MODULE.bazel' not in named
+            and module_statements(before['MODULE.bazel']) == module_statements(after['MODULE.bazel'])):
+        paths.remove('MODULE.bazel')
     # A module include counts whole: a test that reads one through @registry_head_bazel declares
     # MODULE.bazel alone (tools/moves/registry/BUILD.bazel).
-    named = (SHARED_FILES | rc_files(base).keys() | rc_files(head).keys()
-             | modules[0].keys() - {'MODULE.bazel'} | modules[1].keys() - {'MODULE.bazel'})
-    statements = [module_statements(files['MODULE.bazel']) for files in modules]
-    if 'MODULE.bazel' in paths and statements[0] != statements[1]:
-        named.add('MODULE.bazel')
+    named |= before.keys() | after.keys()
     return sorted(
         path for path in paths
         if path in named or path.endswith('.bazelrc') or path.startswith(SHARED_DIRECTORIES)

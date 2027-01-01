@@ -92,9 +92,9 @@ func TestViewConfigShowsEachSettingAndItsSource(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	want := `{"path":"` + file + `","enabled":true,"url":"http://listener.test:9020","bearer":{"source":"envoy.token","kind":"literal"},"seed":"command",` +
+	want := `{"path":"` + file + `","enabled":true,"url":"http://listener.test:9020","bearer":"bearer","seed":"command",` +
 		`"session":{"agent":false,"owner_session":null,"reply_address":null,"socket":null,"go_harness":false,"harness":null,"harness_pid":null,"trade_name":"cipherclient","reason":"` + view.Session.Reason + `"},` +
-		`"reason":{"path":"ENVOY_CONFIG_FILE","file_exists":true,"enabled_by":"envoy.enabled","off":null,"url":"envoy.url"}}`
+		`"reason":{"path":"ENVOY_CONFIG_FILE","file_exists":true,"enabled_by":"envoy.enabled","off":null,"url":"envoy.url","bearer":{"source":"envoy.token","kind":"literal"}}}`
 	if got := asJSON(t, view); got != want {
 		t.Errorf("view\n%s\nwant\n%s", got, want)
 	}
@@ -112,7 +112,8 @@ func TestViewConfigWhenEnvoyIsOff(t *testing.T) {
 	}
 
 	if view.Path != e.neutral() || view.Enabled || view.URL != nil || view.Reason.FileExists || view.Reason.Path != "HOME" ||
-		view.Reason.EnabledBy != nil || view.Reason.URL != nil || view.Reason.Off == nil || view.Bearer.Source != nil || view.Bearer.Kind != "none" || view.Seed != "none" {
+		view.Reason.EnabledBy != nil || view.Reason.URL != nil || view.Reason.Off == nil || view.Bearer != "none" || view.Reason.Bearer.Source != nil ||
+		view.Reason.Bearer.Kind != "none" || view.Seed != "none" {
 		t.Errorf("view %s", asJSON(t, view))
 	}
 	if !strings.Contains(*view.Reason.Off, "Envoy is off") {
@@ -126,15 +127,16 @@ func TestViewConfigNamesTheBearersKindWithoutResolvingIt(t *testing.T) {
 		name   string
 		token  any
 		vars   map[string]string
+		bearer string
 		source string
 		kind   string
 	}{
-		{"none", nil, nil, "", "none"},
-		{"a literal envoy.token", "secret-literal", nil, "envoy.token", "literal"},
-		{"a command envoy.token", "!touch " + marker, nil, "envoy.token", "command"},
-		{"an empty envoy.token", "", nil, "envoy.token", "empty"},
-		{"ENVOY_TOKEN", "!touch " + marker, map[string]string{"ENVOY_TOKEN": "secret-variable"}, "ENVOY_TOKEN", "literal"},
-		{"ENVOY_TOKEN_FILE naming no file", "!touch " + marker, map[string]string{"ENVOY_TOKEN_FILE": "/nonexistent/secret-path"}, "ENVOY_TOKEN_FILE", "file"},
+		{"none", nil, nil, "none", "", "none"},
+		{"a literal envoy.token", "secret-literal", nil, "bearer", "envoy.token", "literal"},
+		{"a command envoy.token", "!touch " + marker, nil, "bearer", "envoy.token", "command"},
+		{"an empty envoy.token", "", nil, "bearer", "envoy.token", "empty"},
+		{"ENVOY_TOKEN", "!touch " + marker, map[string]string{"ENVOY_TOKEN": "secret-variable"}, "bearer", "ENVOY_TOKEN", "literal"},
+		{"ENVOY_TOKEN_FILE naming no file", "!touch " + marker, map[string]string{"ENVOY_TOKEN_FILE": "/nonexistent/secret-path"}, "bearer", "ENVOY_TOKEN_FILE", "file"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			e := newConfigEnv(t)
@@ -152,12 +154,8 @@ func TestViewConfigNamesTheBearersKindWithoutResolvingIt(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			gotSource := ""
-			if view.Bearer.Source != nil {
-				gotSource = *view.Bearer.Source
-			}
-			if gotSource != row.source || view.Bearer.Kind != row.kind {
-				t.Errorf("bearer %s, want source %q kind %q", asJSON(t, view.Bearer), row.source, row.kind)
+			if view.Bearer != row.bearer || deref(view.Reason.Bearer.Source) != row.source || view.Reason.Bearer.Kind != row.kind {
+				t.Errorf("bearer %q, reason %s, want %q, source %q, kind %q", view.Bearer, asJSON(t, view.Reason.Bearer), row.bearer, row.source, row.kind)
 			}
 			if view.Reason.Path != "--config" {
 				t.Errorf("path reason %q", view.Reason.Path)
@@ -172,39 +170,81 @@ func TestViewConfigNamesTheBearersKindWithoutResolvingIt(t *testing.T) {
 	}
 }
 
-func TestViewConfigReadsTheSettingsFileOnce(t *testing.T) {
+func TestViewConfigCheckedReadsTheSettingsFileOnce(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("a pipe reopened through /proc/self/fd is a Linux path")
 	}
 	for _, row := range []struct {
-		token string
-		kind  string
+		name   string
+		token  string
+		kind   string
+		checks envoyops.ConfigChecks
 	}{
-		{"secret-literal", "literal"},
-		{"!echo secret-command", "command"},
-		{"", "empty"},
+		{"a literal, no check", "secret-literal", "literal", envoyops.ConfigChecks{}},
+		{"a command, no check", "!echo secret-command", "command", envoyops.ConfigChecks{}},
+		{"empty, no check", "", "empty", envoyops.ConfigChecks{}},
+		{"a literal, both checks", "secret-literal", "literal", envoyops.ConfigChecks{Bearer: true, Seed: true}},
+		{"a command, both checks", "!echo secret-command", "command", envoyops.ConfigChecks{Bearer: true, Seed: true}},
+		{"empty, the seed check", "", "empty", envoyops.ConfigChecks{Seed: true}},
 	} {
-		t.Run(row.kind, func(t *testing.T) {
+		t.Run(row.name, func(t *testing.T) {
 			e := newConfigEnv(t)
 			r, w, err := os.Pipe()
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer r.Close()
-			if _, err := w.WriteString(asJSON(t, map[string]any{"envoy": map[string]any{"enabled": true, "token": row.token}})); err != nil {
+			if _, err := w.WriteString(asJSON(t, map[string]any{"envoy": map[string]any{"enabled": true, "token": row.token, "natsSeed": "seed-literal"}})); err != nil {
 				t.Fatal(err)
 			}
 			if err := w.Close(); err != nil {
 				t.Fatal(err)
 			}
 
-			view, err := envoyops.ViewConfig(e.config(fmt.Sprintf("/proc/self/fd/%d", r.Fd())))
+			view, err := envoyops.ViewConfigChecked(t.Context(), e.config(fmt.Sprintf("/proc/self/fd/%d", r.Fd())), row.checks)
 			if err != nil {
 				t.Fatal(err)
 			}
 
-			if view.Bearer.Source == nil || *view.Bearer.Source != "envoy.token" || view.Bearer.Kind != row.kind {
-				t.Errorf("bearer %s from a file that can be read once, want envoy.token %s", asJSON(t, view.Bearer), row.kind)
+			if view.Bearer != "bearer" || deref(view.Reason.Bearer.Source) != "envoy.token" || view.Reason.Bearer.Kind != row.kind || view.Seed != "literal" {
+				t.Errorf("bearer %q %s, seed %q from a file that can be read once, want bearer envoy.token %s and seed literal", view.Bearer, asJSON(t, view.Reason.Bearer), view.Seed, row.kind)
+			}
+		})
+	}
+}
+
+func TestViewConfigCheckedResolvesOnlyTheCheckedCredentials(t *testing.T) {
+	for _, row := range []struct {
+		name   string
+		checks envoyops.ConfigChecks
+		code   string
+		detail string
+	}{
+		{"no check", envoyops.ConfigChecks{}, "", ""},
+		{"the bearer", envoyops.ConfigChecks{Bearer: true}, envoyops.CodeBearerUnusable, "envoy.token: the command exited with status 1"},
+		{"the seed", envoyops.ConfigChecks{Seed: true}, envoyops.CodeSeedUnusable, "envoy.natsSeed: the command exited with status 1"},
+		{"both", envoyops.ConfigChecks{Bearer: true, Seed: true}, envoyops.CodeSeedUnusable, "envoy.natsSeed: the command exited with status 1"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			e := newConfigEnv(t)
+			file := e.write("selected.json", map[string]any{"envoy": map[string]any{"enabled": true, "url": "http://listener.test", "token": "!touch token-ran; false", "natsSeed": "!touch seed-ran; false"}})
+
+			view, err := envoyops.ViewConfigChecked(t.Context(), e.config(file), row.checks)
+
+			if row.code == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+				if view.Bearer != "bearer" || view.Seed != "command" {
+					t.Errorf("bearer %q seed %q, want bearer and command", view.Bearer, view.Seed)
+				}
+			} else if refused := opsError(t, err, row.code); !strings.Contains(refused.Detail, row.detail) {
+				t.Errorf("detail %q, want it to hold %q", refused.Detail, row.detail)
+			}
+			for marker, ran := range map[string]bool{"token-ran": row.checks.Bearer && !row.checks.Seed, "seed-ran": row.checks.Seed} {
+				if _, err := os.Stat(filepath.Join(e.root, marker)); (err == nil) != ran {
+					t.Errorf("%s exists %v, want %v", marker, err == nil, ran)
+				}
 			}
 		})
 	}

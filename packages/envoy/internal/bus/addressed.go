@@ -26,7 +26,7 @@ type PushConsumer struct {
 	FilterSubject, DeliverSubject string
 }
 
-func deliveryAddress(consumer PushConsumer, js nats.JetStreamContext) (string, error) {
+func deliveryAddress(consumer PushConsumer, js servedJetStream) (string, error) {
 	if consumer.DeliverSubject != "" {
 		return consumer.DeliverSubject, nil
 	}

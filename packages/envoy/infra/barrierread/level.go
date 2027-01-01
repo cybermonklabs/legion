@@ -19,12 +19,12 @@ import (
 const heldPhase = "held"
 
 type judge struct {
-	rule                 natsversion.HubRule
-	firstDeny, firstRule func(name string) (int, bool)
+	rule                             natsversion.HubRule
+	firstCover, firstDeny, firstRule func(name string) (int, bool)
 }
 
 func currentJudge() judge {
-	return judge{rule: natsversion.CurrentHubRule(), firstDeny: natslevel.FirstDeny, firstRule: natslevel.FirstRule}
+	return judge{rule: natsversion.CurrentHubRule(), firstCover: firstCover, firstDeny: natslevel.FirstDeny, firstRule: natslevel.FirstRule}
 }
 
 // OldClient are the clients of one server, of one kind and with one level tag, that a login service
@@ -41,9 +41,10 @@ type OldClient struct {
 
 // OldClients are the clients of reading that a login service below level may have signed in, and that
 // can still publish: each open one, and each one that ended so recently that its server may still take
-// what it sent (census.EndedClientLookback). ClickHouse's reader and catch-up's store do not count,
-// since their grants publish on no protected family of another writer. It judges the servers that
-// reading holds, and none is no proof: Read also asks that each declared server is among them.
+// what it sent (census.EndedClientLookback). ClickHouse's reader and catch-up's store do not count. The
+// reader's grant publishes on no protected family of another writer. The store's reaches such a family
+// only in the presence bucket, whose keys the store itself writes. It judges the servers that reading
+// holds, and none is no proof: Read also asks that each declared server is among them.
 func OldClients(reading census.Reading, level int) []OldClient {
 	return currentJudge().oldClients(reading, level)
 }
@@ -114,18 +115,8 @@ func (j judge) neededLevel(in Inputs) (int, error) {
 	return needed, nil
 }
 
-func (j judge) firstCover(subject string) (int, bool) {
-	records := natslevel.Records()
-	first := 0
-	for _, deny := range records[len(records)-1].Denies {
-		if deny.Example || !server.SubjectMatchesFilter(subject, deny.Subject) {
-			continue
-		}
-		if level, recorded := j.firstDeny(deny.Subject); recorded && (first == 0 || level < first) {
-			first = level
-		}
-	}
-	return first, first > 0
+func firstCover(subject string) (int, bool) {
+	return natslevel.FirstCover(func(deny string) bool { return server.SubjectMatchesFilter(subject, deny) })
 }
 
 func checkServers(in Inputs, sts StatefulSet, reading census.Reading, needed int) error {

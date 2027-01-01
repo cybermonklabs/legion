@@ -120,7 +120,7 @@ func TestARouteWritesEventTakesItsAskerAgainstScratchDispatch(t *testing.T) {
 	}
 	defer conn.Close(ctx)
 	aged, err := conn.Exec(ctx, `update request_keys set created_at = now() - interval '25 hours'
-		where login = $1 and idempotency_key = $2 and committed_at is not null`, scratchBrokerOperator, key)
+		where login = $1 and idempotency_key = $2 and committed_at is not null`, scratchBrokerOperator, key+":v2")
 	if err != nil || aged.RowsAffected() != 1 {
 		t.Fatalf("age the signed daemon's committed status key = %v, %v, want one row", aged, err)
 	}

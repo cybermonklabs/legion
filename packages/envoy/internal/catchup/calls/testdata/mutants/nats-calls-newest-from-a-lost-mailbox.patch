@@ -1,0 +1,14 @@
+# nats-calls-newest-from-a-lost-mailbox: newest names a copy that went with the mailbox before the recovery.
+# package: ./internal/catchup/calls/
+# must fail: TestARowFromBeforeALossOfTheMailboxesNamesNoCopyThatIsGone
+--- a/packages/envoy/internal/catchup/calls/stands.go
++++ b/packages/envoy/internal/catchup/calls/stands.go
+@@ -89,7 +89,7 @@
+ 		return row.Copy
+ 	}
+ 	if name, through, known := mailboxes.Previous(); known && row.MailboxID == name {
+-		return min(row.Copy, through)
++		return max(row.Copy, through)
+ 	}
+ 	return min(row.Copy, mailboxes.Info.State.LastSeq)
+ }

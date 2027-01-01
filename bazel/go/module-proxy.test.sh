@@ -16,6 +16,9 @@ if [ "${XDG_CONFIG_HOME:-}" != "$HOME/.config" ] || [ "$(cat "$XDG_CONFIG_HOME/g
   echo "stand-in go: go $* ran with no telemetry mode file under the scratch HOME (XDG_CONFIG_HOME=${XDG_CONFIG_HOME:-unset}, HOME=$HOME)" >&2
   exit 2
 fi
+if [ -n "${MODULE_PROXY_TEST_DIRS:-}" ] && [ ! -e "$MODULE_PROXY_TEST_DIRS" ]; then
+  (cd "$GOMODCACHE" 2>/dev/null && find . -path ./cache -prune -o -type d -name '*@*' -print | LC_ALL=C sort) > "$MODULE_PROXY_TEST_DIRS" || true
+fi
 if [ -n "${MODULE_PROXY_TEST_FAIL:-}" ] && [ "$*" = "mod download" ]; then
   tries=$(($(cat "$MODULE_PROXY_TEST_TRIES" 2>/dev/null || echo 0) + 1))
   echo "$tries" > "$MODULE_PROXY_TEST_TRIES"
@@ -75,7 +78,8 @@ for version in "${versions[@]}"; do
   module=${version%@*} v=${version#*@}
   at=$GOMODCACHE/cache/download/$module/@v
   mkdir -p "$at"
-  [ "$zip" = no ] || printf 'zip\n' > "$at/$v.zip"
+  [ "$zip" = no ] || { printf 'zip\n' > "$at/$v.zip" && printf 'h1:x=\n' > "$at/$v.ziphash"; }
+  : > "$at/$v.lock"
   printf 'module %s\n' "$module" > "$at/$v.mod"
   printf '{"Version":"%s","Time":"2026-01-01T00:00:00Z"}\n' "$v" > "$at/$v.info"
 done
@@ -278,6 +282,42 @@ if [ "$status" != 1 ] || [[ $out != *"no go.sum line"*"-modfile=other v1.0.0 h1:
   failures=$((failures + 1))
 else
   echo "ok: sums: a line whose module starts with - is refused (exit $status)"
+fi
+
+case_dir=$(mktemp -d "$work/case.XXXXXX")
+mkdir -p "$case_dir/tree/sub"
+printf 'example.com/Upper v1.0.0-RC h1:abc=\nexample.com/m v1.0.0 h1:def=\nexample.com/t v1.0.0/go.mod h1:ghi=\n' > "$case_dir/tree/sub/go.sum"
+status=0
+out=$(MODULE_PROXY_TEST_SUMS="$case_dir/tree/sub/go.sum" MODULE_PROXY_TEST_DIRS="$case_dir/dirs" TMPDIR="$case_dir" \
+  bash "$script" "$work/sdk/bin/go" "$pinned" "$case_dir/tree" "$case_dir/out" module_proxy_test sums 2>&1) || status=$?
+dirs=$(tr '\n' ' ' < "$case_dir/dirs" 2>/dev/null)
+tree=$(cd "$case_dir/out" 2>/dev/null && find . -type f | LC_ALL=C sort | tr '\n' ' ')
+info=$(cat "$case_dir/out/example.com/m/@v/v1.0.0.info" 2>/dev/null)
+want_tree="./example.com/Upper/@v/v1.0.0-RC.info ./example.com/Upper/@v/v1.0.0-RC.mod ./example.com/Upper/@v/v1.0.0-RC.zip ./example.com/m/@v/v1.0.0.info ./example.com/m/@v/v1.0.0.mod ./example.com/m/@v/v1.0.0.zip ./example.com/t/@v/v1.0.0.info ./example.com/t/@v/v1.0.0.mod "
+if [ "$status" != 0 ] || [ "$dirs" != "./example.com/!upper@v1.0.0-!r!c ./example.com/m@v1.0.0 " ] ||
+  [ "$tree" != "$want_tree" ] || [ "$info" != '{"Version":"v1.0.0"}' ]; then
+  echo "FAIL: each zip the sums pin has its empty module directory, its name escaped as go's, before go runs, and the tree holds only .mod, .zip and .info: exit $status; directories: $dirs; tree: $tree; info: $info; output: $out"
+  failures=$((failures + 1))
+else
+  echo "ok: each zip the sums pin has its empty module directory before go runs, and the tree holds only .mod, .zip and .info (exit $status)"
+fi
+
+case_dir=$(mktemp -d "$work/case.XXXXXX")
+mkdir -p "$case_dir/tree/mod"
+printf 'go 1.24\n\nuse ./mod\n' > "$case_dir/tree/go.work"
+: > "$case_dir/tree/go.work.sum"
+printf 'module example.com/use\n\ngo 1.24\n\nrequire example.com/m v1.0.0\n' > "$case_dir/tree/mod/go.mod"
+printf 'example.com/m v1.0.0 h1:abc=\n%s/abs v1.0.0 h1:x=\nexample.com/m v1.0.0/../../../../escape h1:y=\nexample.com/../up v1.0.0 h1:z=\n' "$case_dir" > "$case_dir/tree/mod/go.sum"
+status=0
+out=$(MODULE_PROXY_TEST_DIRS="$case_dir/dirs" TMPDIR="$case_dir" bash "$script" "$work/sdk/bin/go" "$pinned" \
+  "$case_dir/tree" "$case_dir/out" module_proxy_test released 2>&1) || status=$?
+made=$(cd "$case_dir" && find . -maxdepth 1 \( -name 'abs@*' -o -name escape -o -name 'up@*' \) | tr '\n' ' ')
+dirs=$(tr '\n' ' ' < "$case_dir/dirs" 2>/dev/null)
+if [ "$status" != 0 ] || [ -n "$made" ] || [ "$dirs" != "./example.com/m@v1.0.0 " ]; then
+  echo "FAIL: a sums line whose module or version leaves the module cache makes no directory: exit $status; made: $made; directories: $dirs; output: $out"
+  failures=$((failures + 1))
+else
+  echo "ok: a sums line whose module or version leaves the module cache makes no directory (exit $status)"
 fi
 
 [ "$failures" = 0 ] || { echo "module-proxy.test.sh: $failures case(s) failed"; exit 1; }

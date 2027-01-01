@@ -1,0 +1,29 @@
+{
+  "program": "envoy",
+  "source": "The approved new-path set of spec v58 R30 (frozen copy envoy-command/lead4/spec-v58.md, line 1217), before any filter by branch: the new-form column of the migration table (lines 1784 to 1822), the envoy paths of R32 (line 1241), the leaves that design 2.6 names with no old form (parent cli-design.md line 392; spec line 1839 lists all nine leaves with no old form), and the frame paths of the suite. Each group is the prefix of a leaf, so the file lists leaves only. It is written from those texts, not from the command tree; branch.json holds the filter of one branch.",
+  "leaves": [
+    {"path": "session list", "sources": ["spec v58 lines 1788 to 1793: the new form of each envoy ps row"]},
+    {"path": "session send", "sources": ["spec v58 line 1784: the new form of the retired name envoy-send.ts", "spec v58 lines 1794 to 1806: the new forms of envoy send and envoy notify"]},
+    {"path": "topic publish", "sources": ["spec v58 lines 1794 to 1806: the new forms of envoy send and envoy notify"]},
+    {"path": "session broadcast", "sources": ["spec v58 lines 1807 to 1816: the new form of each envoy broadcast row"]},
+    {"path": "role view", "sources": ["spec v58 lines 1817 and 1818: the new forms of envoy role"]},
+    {"path": "config view", "sources": ["spec v58 lines 1819, 1821 and 1822: the new forms of config-path, bearer-check and seed-check"]},
+    {"path": "config check", "sources": ["spec v58 line 1820: the new form of config-check", "spec v58 line 1241: R32"]},
+    {"path": "session view", "sources": ["spec v58 line 1241: R32, session view SESSION and session view --self", "spec v58 line 1839"]},
+    {"path": "topic follow", "sources": ["spec v58 line 1241: R32, topic follow TOPIC", "spec v58 line 1839"]},
+    {"path": "topic unfollow", "sources": ["spec v58 line 1241: R32, topic unfollow TOPIC and topic unfollow --all", "spec v58 line 1839"]},
+    {"path": "topic list", "sources": ["spec v58 line 1241: R32", "spec v58 line 1839"]},
+    {"path": "inbox view", "sources": ["spec v58 line 1241: R32", "spec v58 line 1839"]},
+    {"path": "role claim", "sources": ["spec v58 line 1241: R32, role claim ROLE", "spec v58 line 1839"]},
+    {"path": "slack message send", "sources": ["spec v58 line 1241: R32", "spec v58 line 1839"]},
+    {"path": "mcp serve", "sources": ["spec v58 line 1241: R32", "spec v58 line 1839"]},
+    {"path": "slack-poster serve", "sources": ["parent cli-design.md line 392: design 2.6, envoy slack-poster serve, visible as an entry point", "spec v58 line 1217: R30 names it", "spec v58 line 1839"]}
+  ],
+  "frame": [
+    {"path": "help", "sources": ["parent cli-design.md line 57: help exists in every program with commands"]},
+    {"path": "completion bash", "sources": ["parent cli-design.md line 188: completion bash|zsh|fish|powershell on every program with commands"]},
+    {"path": "completion zsh", "sources": ["parent cli-design.md line 188"]},
+    {"path": "completion fish", "sources": ["parent cli-design.md line 188"]},
+    {"path": "completion powershell", "sources": ["parent cli-design.md line 188"]}
+  ]
+}

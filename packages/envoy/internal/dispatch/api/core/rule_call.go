@@ -32,7 +32,7 @@ type RuleCaller struct {
 	Human      bool              `json:"-" dispatch:"private"`
 	Credential *model.Credential `json:"-" dispatch:"private"`
 	Broker     bool              `json:"-" dispatch:"private"`
-	Project    string            `json:"-" dispatch:"private"`
+	Project    ProjectTie        `json:"-" dispatch:"private"`
 	Session    string            `json:"-" dispatch:"private"`
 	Viewer     model.Viewer      `json:"-" dispatch:"private"`
 }

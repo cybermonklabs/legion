@@ -147,6 +147,13 @@ func newComposedOutsideWithGitHub(t *testing.T, name string, handle func(http.Re
 
 func newComposedOutsideOn(t *testing.T, name string, handle func(http.ResponseWriter, *http.Request) bool, activate bool, dispatchEnv ...string) *composedOutside {
 	t.Helper()
+	root := liveCLICheckout(t)
+	_, nats := testnats.StartInProcess(t)
+	return newComposedOutsideWithServices(t, name, handle, activate, root, nats, dispatchEnv...)
+}
+
+func newComposedOutsideWithServices(t *testing.T, name string, handle func(http.ResponseWriter, *http.Request) bool, activate bool, root, nats string, dispatchEnv ...string) *composedOutside {
+	t.Helper()
 	if os.Getenv("BROKER_TEST_DATABASE_URL") == "" {
 		dsn := os.Getenv("LEGION_TEST_PG_DSN")
 		if dsn == "" {
@@ -154,8 +161,6 @@ func newComposedOutsideOn(t *testing.T, name string, handle func(http.ResponseWr
 		}
 		t.Setenv("BROKER_TEST_DATABASE_URL", dsn)
 	}
-	root := liveCLICheckout(t)
-	_, nats := testnats.StartInProcess(t)
 	broker := ciphertest.NewRig(t, ciphertest.WithDelegationAccounts())
 	brokerRig := &dispatchBrokerRig{t: t, broker: broker, dir: t.TempDir()}
 	homeGit := githubtest.GitRepository(t, "example-org", "source", "main")

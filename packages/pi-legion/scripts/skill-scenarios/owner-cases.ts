@@ -1,6 +1,7 @@
 #!/usr/bin/env bun
 import { readFileSync } from "node:fs";
 import { z } from "zod";
+import { atV1 } from "./dispatch-routes";
 import { parsedJson } from "./json-text";
 import { type Features, LabelFeatures } from "./label-features-contracts";
 import {
@@ -486,7 +487,7 @@ export function uncheckedFilings(writes: readonly AnsweredWriteLine[]): number {
     (write) =>
       isAnsweredWrite(write) &&
       write.method === "POST" &&
-      routeOf(write.path) === "/api/v1/issues" &&
+      atV1(routeOf(write.path)) === "/api/v1/issues" &&
       write.status >= 200 &&
       write.status < 300 &&
       !ForcedFiling.safeParse(parsedJson(write.body)).success

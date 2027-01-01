@@ -11,16 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 )
 
-// compatTable gives envoy's migration table to the compatibility diff. compat.Row wants each form
-// as a whole command line, so the old form gets the program name.
-func compatTable(table []migrationRow) []compat.Row {
-	rows := make([]compat.Row, 0, len(table))
-	for _, row := range table {
-		rows = append(rows, compat.Row{Old: "envoy " + row.Old, Class: compat.Class(row.Class), New: row.Replacements})
-	}
-	return rows
-}
-
 func liveCatalogue(t *testing.T) *compat.Catalogue {
 	t.Helper()
 	catalogue, err := compat.FromProgram(newProgram(migration))
@@ -43,17 +33,29 @@ func TestCompatibilityDiff(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	head := liveCatalogue(t)
 	results := compat.Verify(t, compat.Input{
-		Head: liveCatalogue(t), Table: compatTable(migration), Releases: releases,
+		Head: head, Table: compat.TableOf(head), Releases: releases,
 		RecordDir: os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR"),
 	})
 	if len(releases) == 0 && len(results.Reports) == 1 {
+		// The spec's table, not the catalogue's, gives the count: an unchanged row is one form,
+		// and each new form of another row is one form, or two when it holds an optional [part].
+		spec := specMigration(t)
 		forms := 0
-		for _, row := range migration {
-			forms += max(len(row.Replacements), 1)
+		for _, row := range spec.Rows {
+			if row.Class == "unchanged" {
+				forms++
+			}
+			for _, form := range row.New {
+				forms++
+				if strings.Contains(form, "[") {
+					forms++
+				}
+			}
 		}
 		if checked := len(results.Reports[0].Checked); checked != forms {
-			t.Errorf("checked %d forms, and the %d rows hold %d: UNKNOWN", checked, len(migration), forms)
+			t.Errorf("checked %d forms, and the spec's %d rows hold %d: UNKNOWN", checked, len(spec.Rows), forms)
 		}
 	}
 }
@@ -100,7 +102,7 @@ func TestCompatibilityDiffTableControls(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			scratch := liveCatalogue(t).Clone()
 			tc.plant(scratch)
-			report := compat.CheckTable(scratch, compatTable(migration))
+			report := compat.CheckTable(scratch, nil)
 			var got []string
 			for _, change := range report.Breaking {
 				got = append(got, change.String())
@@ -122,7 +124,7 @@ func TestCompatibilityDiffTableControls(t *testing.T) {
 func TestCompatibilityDiffPartTwo(t *testing.T) {
 	t.Parallel()
 	head := liveCatalogue(t)
-	table := compatTable(migration)
+	table := compat.TableOf(head)
 	for _, tc := range []struct {
 		name  string
 		plant func(*compat.Catalogue)

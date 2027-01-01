@@ -23,25 +23,26 @@ import (
 )
 
 // The records of session moves, on three servers: the accounts of today, the first hold and the
-// containment cut, the last two as the declaration renders them. Each client is the one its deployment
-// connects: a listener, a webhook listener, an edge listener, Dispatch and the move tool through the
-// auth service, a listener host, a webhook listener host and a host as a static user. The move tool
-// makes a record where the leader lists none, writes it again on the revision it read, is refused on
-// an older one, and reads each store that a move is decided on. Each of the five listeners and
-// Dispatch reads the record and scans the bucket at the leader, while the host listens on each subject
-// that it may subscribe to and hears neither a record nor the address of an answer. Each of the seven
-// is refused a put of the record, and the host each read of it. The move tool is refused a put in each
-// other bucket, the delete of a consumer and each way to read a mailbox, and the consumer stays.
+// containment cut, the last two as the declaration renders them. Each client is the one its
+// deployment connects: a listener, a webhook listener, an edge listener, Dispatch, the listener
+// beside it and the move tool through the auth service, a listener host, a webhook listener host and
+// a host as a static user. The move tool makes a record where the leader lists none, writes it again
+// on the revision it read, is refused on an older one, and reads each store that a move is decided
+// on. Each of the six listeners and Dispatch reads the record and scans the bucket at the leader,
+// while the host listens on each subject that it may subscribe to and hears neither a record nor the
+// address of an answer. Each of the eight is refused a put of the record, and the host each read of
+// it. The move tool is refused a put in each other bucket, the delete of a consumer and each way to
+// read a mailbox, and the consumer stays.
 //
 // NATS checks no client's right to the reply address of its request. So where the accounts stand
-// apart, each of the seven also sends a get of a stored value whose reply address is the record's key,
+// apart, each of the eight also sends a get of a stored value whose reply address is the record's key,
 // a direct get, or a stored-message get for the edge listener, which holds no direct get: the value
 // comes back into CLIENTS under that subject, and the record is as it was. A client of CLIENTS that
 // may publish every subject has its put of the record answered by no responders. The accounts of today
 // are one account, where no crossing keeps an answer from the bucket: that is a known limit, and no
 // row here claims it is held.
 //
-// After the containment cut the seven and that client also aim the republish of a new stream, the
+// After the containment cut the eight and that client also aim the republish of a new stream, the
 // republish of a bucket and the delivery of a consumer at the record's key, each on the messages of a
 // bucket that stands in the records' account and whose keys cross into CLIENTS. The new stream mirrors
 // that bucket, since the server stores no republished message of a stream that sources one. A client
@@ -126,6 +127,7 @@ func TestTheRecordsOfMovesAreReadByTheListenersAndWrittenByTheMoveToolAlone(t *t
 				"webhook-listener-host": fromConfig(rigWebhook),
 				"edge-listener":         fromCallout(natsgrant.KindEdgeListener),
 				"dispatch":              fromCallout(natsgrant.KindDispatch),
+				"dispatch-listener":     fromCallout(natsgrant.KindDispatchListener),
 			}
 
 			requireValue := func(t *testing.T, c *rigClient, store, subject, value string) {
@@ -157,7 +159,7 @@ func TestTheRecordsOfMovesAreReadByTheListenersAndWrittenByTheMoveToolAlone(t *t
 			require.ErrorIs(t, err, bus.ErrSubjectExists)
 			read, err := bus.ReadSubject(rigContext(t), api, stream, key, "session-move")
 			require.NoError(t, err)
-			require.Equal(t, bus.SubjectRead{Listed: true, Seq: opened}, read)
+			require.Equal(t, bus.SubjectRead{Listed: true, Seq: opened, Value: "open"}, read)
 			revision, err := put(value)(rigContext(t), read.Seq)
 			require.NoError(t, err, "the move tool's write on the revision it read")
 			_, err = put("late")(rigContext(t), opened)

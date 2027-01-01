@@ -18,7 +18,7 @@ func runJobsFinalProofDownByStatement(t *testing.T, store *Store) error {
 		t.Fatal(err)
 	}
 	for _, statement := range pgmigrate.Statements(string(down)) {
-		if _, err := store.Pool.Exec(context.Background(), statement); err != nil {
+		if err := runScript(context.Background(), store, statement); err != nil {
 			return err
 		}
 	}

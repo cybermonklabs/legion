@@ -9,7 +9,6 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"os"
 	"strings"
 	"time"
 
@@ -38,12 +37,13 @@ var dial = (&net.Dialer{}).DialContext
 
 var expiryClock clock.Clock = clock.Real()
 
-func tokenURL(audience string) string {
-	return metadataURL(identityPath) + "?audience=" + url.QueryEscape(audience) + "&format=full"
-}
-
-func Token(ctx context.Context, audience string) (string, error) {
-	callURL, at := tokenURL(audience), server()
+// TokenWithEnv reads the identity token from the metadata host that getenv gives for
+// MetadataHostVar. Each program passes its own settings reader; the envoy program passes the
+// clikit accessor.
+func TokenWithEnv(ctx context.Context, audience string, getenv func(string) string) (string, error) {
+	host := metadataHost(getenv)
+	callURL := metadataURL(host, identityPath) + "?audience=" + url.QueryEscape(audience) + "&format=full"
+	at := server(host)
 	ctx, cancel := context.WithTimeout(ctx, tokenTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, callURL, nil)
@@ -88,17 +88,16 @@ const (
 	tokenPath = "/computeMetadata/v1/instance/service-accounts/default/token"
 )
 
-func metadataURL(path string) string { return "http://" + metadataHost() + path }
+func metadataURL(host, path string) string { return "http://" + host + path }
 
-func metadataHost() string {
-	if host := os.Getenv(MetadataHostVar); host != "" {
+func metadataHost(getenv func(string) string) string {
+	if host := getenv(MetadataHostVar); host != "" {
 		return host
 	}
 	return defaultMetadataHost
 }
 
-func server() string {
-	host := metadataHost()
+func server(host string) string {
 	printed := redact.NotPrinted
 	if !strings.Contains(host, "/") {
 		printed = redact.URL("http://" + host)
@@ -106,10 +105,14 @@ func server() string {
 	return "the metadata server at " + printed + " (" + MetadataHostVar + " names its host)"
 }
 
-func Probe(ctx context.Context) (string, error) { return ProbeOn(ctx, clock.Real()) }
+// ProbeWithEnv reads the default service account from the metadata host that getenv gives.
+func ProbeWithEnv(ctx context.Context, getenv func(string) string) (string, error) {
+	return ProbeOnWithEnv(ctx, clock.Real(), getenv)
+}
 
-func ProbeOn(ctx context.Context, clk clock.Clock) (string, error) {
-	callURL, at := metadataURL(emailPath), server()
+func ProbeOnWithEnv(ctx context.Context, clk clock.Clock, getenv func(string) string) (string, error) {
+	host := metadataHost(getenv)
+	callURL, at := metadataURL(host, emailPath), server(host)
 	probeCtx, cancel := clk.WithTimeout(ctx, probeTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(probeCtx, http.MethodGet, callURL, nil)
@@ -142,14 +145,24 @@ func ProbeOn(ctx context.Context, clk clock.Clock) (string, error) {
 	return email, nil
 }
 
-func AccessTokenSource() oauth2.TokenSource { return AccessTokenSourceOn(clock.Real()) }
+// AccessTokenSourceWithEnv reads access tokens from the metadata host that getenv gives at each
+// read.
+func AccessTokenSourceWithEnv(getenv func(string) string) oauth2.TokenSource {
+	return AccessTokenSourceOnWithEnv(clock.Real(), getenv)
+}
 
-func AccessTokenSourceOn(clk clock.Clock) oauth2.TokenSource { return metadataTokenSource{clk: clk} }
+func AccessTokenSourceOnWithEnv(clk clock.Clock, getenv func(string) string) oauth2.TokenSource {
+	return metadataTokenSource{clk: clk, getenv: getenv}
+}
 
-type metadataTokenSource struct{ clk clock.Clock }
+type metadataTokenSource struct {
+	clk    clock.Clock
+	getenv func(string) string
+}
 
 func (s metadataTokenSource) Token() (*oauth2.Token, error) {
-	callURL, at := metadataURL(tokenPath), server()
+	host := metadataHost(s.getenv)
+	callURL, at := metadataURL(host, tokenPath), server(host)
 	ctx, cancel := s.clk.WithTimeout(context.Background(), tokenTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, callURL, nil)

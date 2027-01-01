@@ -16,12 +16,8 @@ The launcher knows that its pod runs in a microVM from its own `--microvm` flag,
 the guest watch runs whatever that block says, `enabled: false` included, and a microVM pod's launcher applies no `memoryGuard` settings from any answer.
 
 **In the controller's pod.**
-Where `type` is `microvm`, the controller's launcher runs the guest watch by the rules of this section over the controller pod's classifier: `controllerClassifier` in the single-role form, or `podClassifier` in the roles-dir form where `session_database.writer_audience` is set ("What it spares, and what it may end" in [The memory guard in the controller's pod](the-memory-guard-in-the-controllers-pod.md#the-memory-guard-in-the-controllers-pod)).
-In the single-role form, the processes that classifier protects are the ones that section's guard spares, and the session processes it marks are the shim and each of the shim's own children, never an orphan the shim adopted.
-In that form every process of the container is the controller's, so each process the watch names is reported to the controller, and its `ended` line names `role=controller`.
-In the single-role form that pod has no `role-init`: once the shim has exited, the launcher, PID 1, drains the exited generation itself, sending SIGTERM over the container's processes, waiting up to its stop grace for them to go, and sending SIGKILL to each one left (`cleanExitedGeneration`, `packages/daemon/internal/launcher/process.go`).
-That drain's SIGKILL takes the place of `role-init`'s in "The kills" and "What the sign does not show" below, so the single-role watch's `SessionDrain` there is the stop grace and a second more (`controllerSessionDrain`, `packages/daemon/internal/launcher/memoryguard.go`); where `writer_audience` is set the roles-dir form uses role-init's drain, 3 s (`guestSessionDrain`), as an issue pod does.
-The watch's lines are in the `controller` container's log, with no role prefix, and the daemon logs each kill as "Whom it tells" in [The memory guard in the controller's pod](the-memory-guard-in-the-controllers-pod.md#the-memory-guard-in-the-controllers-pod) says.
+Where `type` is `microvm`, the controller's launcher runs the guest watch by the rules of this section, with an issue pod's classifier (`podClassifier`) and role-init's drain.
+The watch's lines are in the `controller` container's log, with the prefix `controller: `, and the daemon logs each kill of a process of the controller as "Whom it tells" in [The memory guard in the controller's pod](the-memory-guard-in-the-controllers-pod.md#the-memory-guard-in-the-controllers-pod) says.
 
 **The score.**
 The watch lists the container's processes every 100 ms, the guard's default interval, which `interval_milliseconds` does not change.

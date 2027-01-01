@@ -112,6 +112,38 @@ func TestHelpOutputAndExitCodeTopics(t *testing.T) {
 	}
 }
 
+// TestHelpTopicsOfTheListFlags: help environment names the sources of this machine in the order
+// spec v58 line 2031 gives (ENVOY_MACHINE_ID, then HOSTNAME, then the output of hostname) for
+// both list commands, and help output says that --all reads one complete answer with no pages
+// (spec lines 2034 to 2037).
+func TestHelpTopicsOfTheListFlags(t *testing.T) {
+	environment := callWith(migration, "help", "environment").stdout
+	var machine, hostname string
+	for line := range strings.Lines(environment) {
+		switch fields := strings.Fields(line); {
+		case len(fields) > 0 && fields[0] == "ENVOY_MACHINE_ID":
+			machine = line
+		case len(fields) > 0 && fields[0] == "HOSTNAME":
+			hostname = line
+		}
+	}
+	if machine == "" || hostname == "" || strings.Index(environment, machine) > strings.Index(environment, hostname) {
+		t.Errorf("help environment has ENVOY_MACHINE_ID row %q and HOSTNAME row %q; want both, ENVOY_MACHINE_ID first", machine, hostname)
+	}
+	for _, want := range []string{"session list --local", "session broadcast"} {
+		if !strings.Contains(machine+hostname, want) {
+			t.Errorf("the rows of this machine do not name %q: %q %q", want, machine, hostname)
+		}
+	}
+	if !strings.Contains(hostname, "hostname") {
+		t.Errorf("the HOSTNAME row %q does not say that the output of hostname comes last", hostname)
+	}
+	output := strings.Join(strings.Fields(callWith(migration, "help", "output").stdout), " ")
+	if !strings.Contains(output, "--all sends no limit and reads one complete answer") || strings.Contains(output, "every page") {
+		t.Errorf("help output does not say that --all reads one complete answer with no pages: %q", output)
+	}
+}
+
 func variablesTheCommandReads(t *testing.T) map[string]bool {
 	t.Helper()
 	candidates := []string{t.TempDir(), "1", "http://127.0.0.1:9"}

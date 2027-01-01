@@ -1,4 +1,4 @@
-//go:build e2e
+//go:build e2e && testhooks
 
 package main
 
@@ -92,7 +92,7 @@ func unreadableStart(t *testing.T, rig *e2eRig, build dispatchOptions, databaseU
 	build.Env = settings
 	build.Without = []string{"DISPATCH_IDENTITY_HEADER_TRUSTED", "DISPATCH_TEST_POOL_BUDGET", "DISPATCH_TEST_HORIZON_STALL_AFTER", "DISPATCH_TEST_HORIZON_WARN_EVERY"}
 	if !hooks {
-		build.Without = append(build.Without, "DISPATCH_TEST_HOOKS")
+		build.Without = append(build.Without, "DISPATCH_TEST_HOOKS", "DISPATCH_TEST_BROKER_TOKEN_GIVE_UP")
 	}
 	process := startDispatchProcessWith(t, databaseURL, build)
 	process.waitHealthy(t)

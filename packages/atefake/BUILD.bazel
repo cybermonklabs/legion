@@ -1,6 +1,21 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 
 # gazelle:prefix github.com/sjawhar/legion/atefake
+
+# keep
+exports_files(
+    [
+        "go.mod",
+        "go.sum",
+    ],
+    visibility = ["//:__pkg__"],
+)
+
+workspace_sources(
+    name = "go_import_tree",
+    kind = "imports",
+)
 
 go_library(
     name = "atefake",
@@ -108,6 +123,7 @@ go_test(
         "@org_golang_google_grpc//:grpc",
         "@org_golang_google_grpc//codes",
         "@org_golang_google_grpc//credentials/insecure",
+        "@org_golang_google_grpc//metadata",
         "@org_golang_google_grpc//status",
         "@org_golang_google_protobuf//encoding/protowire",
         "@org_golang_google_protobuf//proto",

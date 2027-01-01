@@ -104,17 +104,7 @@ _ROOT_FILES = [
 
 _PACKS = ["//:bun_install_inputs"]
 
-_RELEASE_SCRIPTS = [
-    "//:.github/scripts/check-private-names.sh",
-    "//:.github/scripts/release-claude-envoy-check-packed.sh",
-    "//:.github/scripts/release-claude-envoy-manifest-repository.sh",
-    "//:.github/scripts/release-claude-envoy-version.sh",
-    "//:.github/scripts/release-codex-envoy-check-packed.sh",
-    "//:.github/scripts/repo-paths.sh",
-]
-
-_TEST_DATA = _BUILD_DATA + _TEST_FILES + _ROOT_FILES + _RELEASE_SCRIPTS + [
-    "//:.github/actions/private-names-packed-plugin/action.yml",
+_TEST_DATA = _BUILD_DATA + _TEST_FILES + _ROOT_FILES + [
     "//packages/contracts:reads_claude_envoy",
     "//packages/envoy-client:test_support",
     "//packages/pi-shared:test_support",
@@ -271,6 +261,7 @@ _CODEX_WORKING_COPY_TEST = "tests/codex-working-copy-git-boundary.test.ts"
 _CODEX_HANDOFF_BOUNDARY_TEST = "tests/codex-role-handoff-boundary.test.ts"
 
 _CODEX_PARTITIONS = {
+    "bun_test_codex_follow_answers": "tests/codex-follow-answers.test.ts",
     "bun_test_codex_native_relay": "tests/codex-native-relay-recovery.test.ts",
     "bun_test_codex_native_relay_fallback_recovery": "tests/codex-native-relay-fallback-recovery.test.ts",
     "bun_test_codex_native_relay_wait_recovery": "tests/codex-native-relay-wait-recovery.test.ts",
@@ -378,6 +369,27 @@ _CODEX_RECORD_TESTS = [
 
 _WRITER_ORDER_TESTS = ["tests/mod-writer-orders.test.ts"]
 
+_TERMINAL_ORDER_TESTS = {
+    "bun_test_mod_orders": [
+        "tests/mod-orders.test.ts",
+        "tests/mod-orders-2.test.ts",
+        "tests/mod-orders-3.test.ts",
+        "tests/mod-orders-4.test.ts",
+    ],
+    "bun_test_mod_orders_second": [
+        "tests/mod-orders-5.test.ts",
+        "tests/mod-orders-6.test.ts",
+        "tests/mod-orders-7.test.ts",
+        "tests/mod-orders-8.test.ts",
+    ],
+    "bun_test_mod_orders_third": [
+        "tests/mod-orders-9.test.ts",
+        "tests/mod-orders-10.test.ts",
+        "tests/mod-orders-11.test.ts",
+        "tests/mod-orders-12.test.ts",
+    ],
+}
+
 _PROGRAM_TESTS = [
     "tests/fallback-server.test.ts",
     "tests/stop-open-asks-hook.test.ts",
@@ -385,7 +397,7 @@ _PROGRAM_TESTS = [
 
 _SEPARATE_TESTS = _ALONE + _ANSWERS_TESTS + _ARTIFACT_TESTS + _CODEX_ARTIFACT_TESTS + _CODEX_SHARED_TESTS + _TRANSCRIPT_SOURCES_TESTS + _CODEX_PARTITIONS.values() + _RECORD_TESTS + _RECORD_TURN_TESTS + _CODEX_TAKE_TESTS + _CODEX_HOOK_TAKE_TESTS + _CODEX_NEW_THREAD_TESTS + _CODEX_NEW_THREAD_NOTICE_TESTS + _CODEX_RECORD_TESTS + _CODEX_TAKEOVER_TESTS + _CODEX_RECORD_DELIVERY_TESTS + _CODEX_DIRECT_POST_TESTS + _CODEX_POD_SESSION_TESTS + _WRITER_ORDER_TESTS + _PROGRAM_TESTS + [
     test_file
-    for test_files in _CODEX_ROLE_TESTS.values()
+    for test_files in _CODEX_ROLE_TESTS.values() + _TERMINAL_ORDER_TESTS.values()
     for test_file in test_files
 ] + [
     _CODEX_NO_PROC_TEST,
@@ -523,6 +535,19 @@ bun_test(
     tags = ["cpu:4"],
     tmpdir_left_empty = True,
 )
+
+[
+    bun_test(
+        name = name,
+        size = "small",
+        srcs = test_files,
+        data = _TEST_MAIN_DATA,
+        script = "test:main",
+        tags = ["cpu:4"],
+        tmpdir_left_empty = True,
+    )
+    for name, test_files in _TERMINAL_ORDER_TESTS.items()
+]
 
 bun_test(
     name = "bun_test_transcript_sources",
@@ -739,9 +764,16 @@ bun_test(
     )
     for case in [
         "delivered",
+        "ended",
+        "first-prompt",
         "isolated",
         "listed",
+        "resumed",
         "stopped",
+        "stopped-held",
+        "stopped-together",
+        "stopped-together-held",
+        "terminals",
     ]
 ]
 
@@ -781,10 +813,9 @@ bun_script_test(
         "bash",
         _PACK_SCRIPT,
     ],
-    data = _BUILD_SOURCES + _GUIDES + _READMES + _ROOT_FILES + _PACKS + _RELEASE_SCRIPTS + _CODEX_STAGED + _PACKED_SCRIPTS + [
+    data = _BUILD_SOURCES + _GUIDES + _READMES + _ROOT_FILES + _PACKS + _CODEX_STAGED + _PACKED_SCRIPTS + [
         _PACK_SCRIPT,
         ":built",
-        "//:.github/actions/private-names-packed-plugin/action.yml",
         "//scripts:daemon-contract.sh",
     ],
     env = _BUILT_ENV,
@@ -867,6 +898,18 @@ exports_files(
         "codex/hooks/hooks.json",
     ],
     visibility = ["//packages/daemon/cmd/legion:__pkg__"],
+)
+
+filegroup(
+    name = "owner_client",
+    srcs = glob(
+        ["src/**"],
+        exclude = ["**/*.test.ts"],
+    ) + ["package.json"],
+    visibility = [
+        "//scripts:__pkg__",
+        "//scripts/e2e/lib:__pkg__",
+    ],
 )
 
 filegroup(

@@ -1031,13 +1031,20 @@ jobs:
           name: agent-secrets-assets
           path: agent-secrets-assets/
           if-no-files-found: error
-      - name: Render the Dispatch grant
-        run: go run -buildvcs=false ./cmd/dispatch-grant "$RUNNER_TEMP/dispatch-grant.json"
+      - name: Render the grants of Dispatch and of the listeners
+        run: |
+          go run -buildvcs=false ./cmd/dispatch-grant "$RUNNER_TEMP/dispatch-grant.json"
+          go run -buildvcs=false ./cmd/dispatch-grant -listeners "$RUNNER_TEMP/listener-grant.json"
         working-directory: packages/envoy
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: legion-envoy-dispatch-grant
           path: ${{ runner.temp }}/dispatch-grant.json
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: legion-envoy-listener-grant
+          path: ${{ runner.temp }}/listener-grant.json
           if-no-files-found: error
       - name: Check this job holds no credential (tripwire)
         run: .github/scripts/release-push.sh no-credential
@@ -1341,7 +1348,6 @@ jobs:
       (needs.plan_and_reserve.outputs.legion_envoy_state == 'reserved' && needs.envoy_archive_build.result == 'success'))
     uses: ./.github/workflows/release-envoy-listener.yaml
     secrets:
-      PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}
       DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
     permissions:
       actions: read
@@ -1388,7 +1394,5 @@ jobs:
       packages: write
       attestations: write
       id-token: write
-    secrets:
-      PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}
     with:
       builds: ${{ toJSON(needs) }}

@@ -379,6 +379,8 @@ type installingTx struct {
 	run     func()
 }
 
+func (tx *installingTx) Unwrapped() pgx.Tx { return tx.Tx }
+
 func (tx *installingTx) QueryRow(ctx context.Context, statement string, args ...any) pgx.Row {
 	if strings.Contains(statement, "v.artifact_id = $1::uuid and v.number = $2") && args[1] == tx.version {
 		tx.install.Do(tx.run)

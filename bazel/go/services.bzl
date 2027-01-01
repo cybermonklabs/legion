@@ -4,6 +4,12 @@ the files it adds to the test's data for them.
 Every test macro that takes `services` reads this one table: bazel/go/defs.bzl's go_test,
 bazel/sh/defs.bzl's harness_test and deadline_test, and bazel/bun/defs.bzl's bun_test, which wrap
 their test in a rules_itest service_test.
+
+postgres_dispatch_disk is postgres_dispatch without its reservation of 2,048 MiB for a medium test,
+so it keeps a medium test's files in the test's directory: name it for a medium test whose
+databases can pass twice 2,048 MiB, as those of dispatch_full_margin_memory_test do.
+clickhouse_migrated_in_memory uses //bazel/clickhouse:state_change_base: despite its name, its
+store always lacks at least one migration.
 """
 
 load("//bazel/seaweedfs:collection.bzl", "FILER_COLLECTION")
@@ -61,6 +67,17 @@ SERVICES = {
         },
         data = [],
     ),
+    "postgres_dispatch_cold_start": struct(
+        label = "//bazel/postgres:server_dispatch_cold_start",
+        env = {
+            "BROKER_TEST_DATABASE_URL": _POSTGRES_URL % "//bazel/postgres:server_dispatch_cold_start",
+            "DISPATCH_TEST_BAZEL_TEMPLATE": "1",
+            "DISPATCH_TEST_COLD_START_TEMPLATES": "1",
+            "DISPATCH_TEST_DATABASE_URL": _POSTGRES_URL % "//bazel/postgres:server_dispatch_cold_start",
+            "LEGION_TEST_PG_DSN": _POSTGRES_URL % "//bazel/postgres:server_dispatch_cold_start",
+        },
+        data = [],
+    ),
     "postgres_dispatch_client": struct(
         label = "//bazel/postgres:server_dispatch_client",
         env = {
@@ -91,14 +108,6 @@ SERVICES = {
             "BROKER_TEST_DATABASE_URL": _POSTGRES_URL % "//bazel/postgres:server_large",
             "DISPATCH_TEST_DATABASE_URL": _POSTGRES_URL % "//bazel/postgres:server_large",
             "LEGION_TEST_PG_DSN": _POSTGRES_URL % "//bazel/postgres:server_large",
-        },
-        data = [],
-    ),
-    "postgres_pg_stat": struct(
-        label = "//bazel/postgres:server_pg_stat",
-        env = {
-            "DISPATCH_PG_STAT_DATABASE_URL": _POSTGRES_URL % "//bazel/postgres:server_pg_stat",
-            "DISPATCH_TEST_BAZEL_TEMPLATE": "1",
         },
         data = [],
     ),

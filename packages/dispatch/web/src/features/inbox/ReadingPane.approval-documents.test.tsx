@@ -10,6 +10,7 @@ import { MemoryRouter } from "react-router-dom";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { afterFrameAndTasks } from "../../__tests__/frames";
+import { waitOutTheSecondOfANewVersion } from "../../__tests__/press-places";
 import { keptBeforeReload } from "../../__tests__/reloaded-write";
 import { answerAskAnswers } from "../../__tests__/send-answers";
 import { ApiError, answerAskRequest, api, type MyInboxRead } from "../../api/client";
@@ -1239,11 +1240,13 @@ async function expectHeld(
 async function expectApproves(
   user: UserEvent,
   answerAsk: { mock: { calls: readonly (readonly unknown[])[] } },
-  editedAt: string
+  editedAt: string,
+  moved = false
 ): Promise<void> {
   const approve = foot().getByRole("button", { name: "Approve" });
   await waitFor(() => expect(approve).not.toHaveAttribute("aria-disabled"));
   expect(foot().queryByText(/^You are reading version/)).toBeNull();
+  if (moved) await waitOutTheSecondOfANewVersion();
   await user.click(approve);
   await waitFor(() => expect(answerAsk.mock.calls).toHaveLength(1));
   expect(answerAsk.mock.calls[0]?.[1]).toEqual({
@@ -1283,7 +1286,7 @@ test("a pick of the version the request names follows the request: when it moves
     expect(await screen.findByLabelText("Document version 5")).toBeInTheDocument();
     expect(screen.getByRole("combobox", { name: "Version 5" })).toBeInTheDocument();
     await waitFor(() => expect(markingLine().textContent).toContain("spec.md v5"));
-    await expectApproves(user, answerAsk, MOVED_AT);
+    await expectApproves(user, answerAsk, MOVED_AT, true);
   } finally {
     five.resolve();
     view.unmount();
@@ -1300,7 +1303,8 @@ test("a request for changes that a newer version refused names the version the c
   const answerAsk = answerAskAnswers().mockRejectedValue(edited);
   const { client, rerender, view } = renderApproval(row);
   const named = () => answerAsk.mock.calls.map(([, input]) => input.expected_edited_at);
-  const send = async (times: number) => {
+  const send = async (times: number, moved = false) => {
+    if (moved) await waitOutTheSecondOfANewVersion();
     await user.click(foot().getByRole("button", { name: "Send request for changes" }));
     await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(times));
   };
@@ -1321,7 +1325,7 @@ test("a request for changes that a newer version refused names the version the c
     await moveSpecTo5(client, rerender, row);
     expect(await screen.findByLabelText("Document version 5")).toBeInTheDocument();
     answerAsk.mockReturnValue(new Promise<never>(() => {}));
-    await send(3);
+    await send(3, true);
     expect(answerAsk.mock.calls[2]?.[1]).toEqual({
       expected_edited_at: MOVED_AT,
       selected: ["Request changes"],
@@ -1357,9 +1361,10 @@ for (const press of ["Approve", "Send request for changes"] as const) {
       new ApiError(409, { code: "ASK_EDITED", error: "the request changed" })
     );
     const { view } = renderApproval(row, undefined, PaneOfTheList);
-    const send = async (times: number) => {
+    const send = async (times: number, moved = false) => {
       const button = foot().getByRole("button", { name: press });
       await waitFor(() => expect(button).not.toHaveAttribute("aria-disabled"));
+      if (moved) await waitOutTheSecondOfANewVersion();
       await user.click(button);
       await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(times));
     };
@@ -1372,7 +1377,7 @@ for (const press of ["Approve", "Send request for changes"] as const) {
       }
       await send(1);
       expect(await screen.findByLabelText("Document version 5")).toBeInTheDocument();
-      await send(2);
+      await send(2, true);
       expect(answerAsk.mock.calls.map(([, input]) => input.expected_edited_at)).toEqual([
         row.edited_at,
         MOVED_AT,
@@ -1418,6 +1423,7 @@ test("Retry of a kept Approve that Dispatch refuses because the request changed 
     expect(await screen.findByLabelText("Document version 5")).toBeInTheDocument();
     const approve = foot().getByRole("button", { name: "Approve" });
     await waitFor(() => expect(approve).not.toHaveAttribute("aria-disabled"));
+    await waitOutTheSecondOfANewVersion();
     await user.click(approve);
     await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(3));
     expect(answerAsk.mock.calls.map(([, input]) => input.expected_edited_at)).toEqual([
@@ -1460,7 +1466,7 @@ test("a move of the request whose document and version reads fail keeps the draw
         .getAllByRole("option")
         .map((option) => option.textContent)
     ).toEqual(["Version 5", "Version 4", "Version 3"]);
-    await expectApproves(user, answerAsk, MOVED_AT);
+    await expectApproves(user, answerAsk, MOVED_AT, true);
   } finally {
     view.unmount();
     answerAsk.mockRestore();
@@ -1505,6 +1511,7 @@ test("while the version a moved request names is read, the keys cannot send a re
 
     expect(await screen.findByLabelText("Document version 5")).toBeInTheDocument();
     await waitFor(() => expect(send).not.toHaveAttribute("aria-disabled"));
+    await waitOutTheSecondOfANewVersion();
     await user.click(send);
     await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
     expect(answerAsk.mock.calls[0]?.[1]).toMatchObject({
@@ -1658,7 +1665,7 @@ function withReply(row: InboxRow): InboxRow {
 }
 
 for (const [state, settled] of [["open", {}], ...CLOSED_APPROVALS] as const) {
-  test(`an approval whose ask is ${state} draws its conversation above the documents it names`, async () => {
+  test(`an approval whose ask is ${state} draws its conversation above the documents it names, and the documents stand right after the thread whose line they repeat`, async () => {
     const { view } = renderApproval(withReply({ ...twoDocumentApproval(), ...settled }));
 
     try {
@@ -1668,11 +1675,14 @@ for (const [state, settled] of [["open", {}], ...CLOSED_APPROVALS] as const) {
         "[data-ask-documents]"
       );
       if (documents === null) throw new Error("the card draws the document outside its documents");
+      const before = documents.previousElementSibling;
       expect({
+        after: before === thread || thread.parentElement === before,
         nested: thread.contains(documents) || documents.contains(thread),
+        ruled: thread.hasAttribute("data-ask-thread-ruled"),
         threadFirst:
           (thread.compareDocumentPosition(documents) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0,
-      }).toEqual({ nested: false, threadFirst: true });
+      }).toEqual({ after: true, nested: false, ruled: true, threadFirst: true });
     } finally {
       view.unmount();
     }

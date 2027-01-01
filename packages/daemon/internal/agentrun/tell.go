@@ -22,20 +22,31 @@ func (r *runner) tell(ctx context.Context) {
 		case <-r.poked:
 		default:
 		}
-		var again <-chan time.Time
+		wait := commandTry
 		if r.tellOnce(ctx) {
 			failures = 0
 		} else {
 			failures++
-			again = time.After(backoff.Wait(retryDelay, failures))
+			wait = backoff.Wait(retryDelay, failures)
 		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-r.poked:
-		case <-again:
+		for rests := true; rests; {
+			select {
+			case <-ctx.Done():
+				return
+			case <-r.poked:
+				rests = false
+			case <-time.After(wait):
+				rests = failures == 0 && !r.reportWaits()
+			}
 		}
 	}
+}
+
+func (r *runner) reportWaits() bool {
+	requests, _ := r.savedRequests()
+	return slices.ContainsFunc(requests, func(saved savedRequest) bool {
+		return saved.unsentReport() && time.Since(saved.savedAt) > commandTry
+	})
 }
 
 func (r *runner) tellOnce(ctx context.Context) (all bool) {

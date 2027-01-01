@@ -15,12 +15,12 @@ import (
 
 func main() { os.Exit(newProgram(migration).Run(context.Background(), os.Args[1:])) }
 
-func newProgram(table []migrationRow) *clikit.Program {
+func newProgram(table []clikit.MigrationRow) *clikit.Program {
 	plantRead("constructor")
 	root := &cobra.Command{Use: "envoy", Short: "Find Envoy sessions and exchange messages"}
 	program := &clikit.Program{
 		Root: root, Version: buildversion.String(), Build: buildversion.Current(), Settings: &settings,
-		Environment: environmentHelp, OutputHelp: outputHelp, VersionJSON: versionJSON,
+		Environment: environmentHelp, OutputHelp: outputHelp, Migration: table, VersionJSON: versionJSON,
 	}
 	session := group(root, "session", "Find sessions and send direct messages")
 	topic := group(root, "topic", "Publish messages and manage topic subscriptions")
@@ -48,24 +48,15 @@ func newProgram(table []migrationRow) *clikit.Program {
 	addSlackPosterServe(program, root)
 
 	program.Before = func(args []string) (*cobra.Command, error) {
-		return retiredCall(root, role, table, args)
+		return nil, refuseOldForm(root, table, args)
 	}
-	program.GroupError = func(cmd *cobra.Command, _ []string) error {
-		if cmd == role {
-			for _, row := range table {
-				if row.Command == "role" && row.Class != unchanged {
-					return migrationError(row)
-				}
-			}
-		}
-		return nil
-	}
+	program.GroupError = groupRefusal(root, table)
 	program.Prepare()
 	flagError := root.FlagErrorFunc()
 	root.SetFlagErrorFunc(func(cmd *cobra.Command, err error) error {
 		var unknown *pflag.NotExistError
 		if errors.As(err, &unknown) && unknown.GetSpecifiedName() == "source" && unknown.GetSpecifiedShortnames() == "" {
-			return clikit.Usage("Remove --source. Envoy sends every message as source agent.")
+			return clikit.Usage(sourceRefusal)
 		}
 		return flagError(cmd, err)
 	})

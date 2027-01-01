@@ -3,6 +3,7 @@ package natslevel
 import (
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"testing/fstest"
 
@@ -184,13 +185,16 @@ func TestFirstLevels(t *testing.T) {
 		}
 	}
 	require.NoError(t, check(records))
+	first := func(subject string) (int, bool) {
+		return firstCover(records, func(deny string) bool { return deny == subject })
+	}
 	for subject, want := range map[string]int{"kept.>": 1, "ended.>": 3, "added.>": 2} {
-		level, ok := firstDeny(records, subject)
+		level, ok := first(subject)
 		require.True(t, ok, subject)
 		require.Equal(t, want, level, subject)
 	}
 	for _, subject := range []string{"durable.EXAMPLE", "kept.x", ""} {
-		_, ok := firstDeny(records, subject)
+		_, ok := first(subject)
 		require.False(t, ok, "%q has no level", subject)
 	}
 	for name, want := range map[string]int{"narrowed": 3, "added": 2} {
@@ -200,4 +204,30 @@ func TestFirstLevels(t *testing.T) {
 	}
 	_, ok := firstRule(records, "unknown")
 	require.False(t, ok)
+}
+
+func TestFirstLevelOfASubjectThatSeveralDeniesCover(t *testing.T) {
+	wide, narrow, other := deny("mail.>", "Held", "Writer"), deny("mail.barrier", "Held"), deny("other.>")
+	for _, row := range []struct {
+		name          string
+		first, second []Deny
+		want          int
+	}{
+		{"one deny from the start", []Deny{wide}, []Deny{wide}, 1},
+		{"a narrower deny comes later and exempts fewer", []Deny{wide}, []Deny{wide, narrow}, 2},
+		{"a wider deny comes later and exempts more", []Deny{narrow}, []Deny{wide, narrow}, 1},
+		{"a wider deny comes later and exempts others", []Deny{narrow}, []Deny{deny("mail.>", "Writer"), narrow}, 2},
+		{"both from the start", []Deny{wide, narrow}, []Deny{wide, narrow}, 1},
+		{"an example covers nothing", []Deny{wide}, []Deny{wide, example("mail.*")}, 1},
+		{"covered from the second level on", []Deny{other}, []Deny{other, wide}, 2},
+		{"covered by no deny", []Deny{other}, []Deny{other}, 0},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			records := []Record{{Level: 1, Denies: row.first}, {Level: 2, Denies: row.second}}
+			require.NoError(t, check(records))
+			level, ok := firstCover(records, func(deny string) bool { return strings.HasPrefix(deny, "mail.") })
+			require.Equal(t, row.want > 0, ok)
+			require.Equal(t, row.want, level)
+		})
+	}
 }

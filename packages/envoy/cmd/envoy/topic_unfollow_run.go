@@ -27,9 +27,11 @@ func runTopicUnfollow(cmd *cobra.Command, args []string) error {
 	var text answerText
 	text.list("Removed", answer.Removed)
 	text.list("Kept", answer.Kept)
-	text.field("Registration error", answer.RegistrationError)
 	if len(answer.Removed) == 0 && len(answer.Kept) == 0 {
 		text.line("No topic was removed.")
 	}
-	return emitValue(cmd, clikit.Composite, answer, text.String())
+	if err := emitValue(cmd, clikit.Composite, answer, text.String()); err != nil {
+		return err
+	}
+	return registrationNote(cmd, answer.RegistrationError)
 }

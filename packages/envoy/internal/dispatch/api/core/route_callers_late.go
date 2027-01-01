@@ -138,19 +138,22 @@ func (s *Server) gateNamedSession(route ApiRoute, next http.HandlerFunc) http.Ha
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		acting := caller
+		acting := addressed
 		switch {
 		case CredentialProvesSession(caller):
+			acting = caller.ID
 		case reads:
-			acting.ID = cmp.Or(RequestSession(r), addressed)
+			acting = cmp.Or(RequestSession(r), addressed)
 		default:
 			supplied, ok := s.bodyActor(w, r, limit, optional)
 			if !ok {
 				return
 			}
-			acting, _, err = s.ResolveBearerSession(r, caller, supplied)
+			if supplied != nil && supplied.Kind == "session" && strings.TrimSpace(supplied.ID) != "" {
+				acting = supplied.ID
+			}
 		}
-		if err == nil && acting.ID != addressed {
+		if acting != addressed {
 			s.RefuseCaller(w, r, rule)
 			return
 		}
@@ -193,11 +196,11 @@ func (s *Server) issueCloseWriter(r *http.Request, caller model.Actor, human boo
 	if human || CredentialProvesSession(caller) {
 		return s.RequestWriter(r, nil)
 	}
-	person, err := s.actingPersonFrom(r, caller)
+	person, err := s.ActingPersonFrom(r, caller)
 	if err != nil {
 		return IssueWriter{}, err
 	}
-	return s.issueWriterAs(r, caller, person.Recorded())
+	return s.IssueWriterAs(r, caller, person.Recorded())
 }
 
 func (s *Server) gateIssueCloser(route ApiRoute, next http.HandlerFunc) http.HandlerFunc {
@@ -253,14 +256,14 @@ func (s *Server) gateProjectDaemon(route ApiRoute, next http.HandlerFunc) http.H
 				return
 			}
 			if input, ok := decoded.Body.(LegionOutageInput); ok && input.Action == "join" {
-				if err := refuseIssueCreateWithoutScope(true, writer, key, false, false, false); err != nil {
+				if err := RefuseIssueCreateWithoutScope(true, writer, key, false, false, false); err != nil {
 					s.WriteHandlerError(w, r, err)
 					return
 				}
 			}
 		}
 		switch covers := writer.CallerProject; {
-		case covers != "" && covers != key:
+		case !covers.Allows(key):
 			s.WriteHandlerError(w, r, OutsideProjectScopeError(covers))
 			return
 		case !provenDaemon:
@@ -333,8 +336,7 @@ func echoSupersessionRefusalKey(w http.ResponseWriter, r *http.Request) {
 type OutsideTeam int
 
 const (
-	OutsideTeamNone OutsideTeam = iota
-	OutsideTeamOfTake
+	OutsideTeamOfTake OutsideTeam = iota + 1
 	OutsideTeamOfRun
 	OutsideTeamWithAttempt
 )
@@ -343,7 +345,7 @@ const (
 // daemon of the project that executes the task work the request names (OutsideTeam). Every other
 // caller, including a proven session that is no daemon, stays refused before anything is read.
 func (s *Server) executesOutsideTask(r *http.Request, route ApiRoute, writer IssueWriter) (bool, error) {
-	ctx, issue, project := r.Context(), r.PathValue("key"), writer.CallerProject
+	ctx, issue, project := r.Context(), r.PathValue("key"), writer.CallerProject.Key()
 	if project == "" || !writer.ProvesProjectDaemon(project) || access.HidesIssue(ctx, issue) {
 		return false, nil
 	}

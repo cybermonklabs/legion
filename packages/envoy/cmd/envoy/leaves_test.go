@@ -9,11 +9,15 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os/exec"
+	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/rogpeppe/go-internal/testscript"
+	"github.com/sjawhar/envoy/clitest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/slackpost/slackposttest"
 )
@@ -56,6 +60,26 @@ func envoyVersion(t *testing.T, bin string) string {
 
 func namesTheCommand(agent, version, path string) bool {
 	return strings.Contains(agent, "envoy") && strings.Contains(agent, version) && strings.Contains(agent, path)
+}
+
+func TestEnvoyContractScripts(t *testing.T) {
+	files, err := filepath.Glob(filepath.Join("testdata", "script", "*.txtar"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	files = slices.DeleteFunc(files, func(file string) bool { return filepath.Base(file) == "help_reads.txtar" })
+	if len(files) == 0 {
+		t.Fatal("testdata/script holds no script of the leaves: UNKNOWN")
+	}
+	for _, tags := range [][]string{nil, {"testhooks"}} {
+		t.Run("tags="+strings.Join(tags, ","), func(t *testing.T) {
+			clitest.Scripts(t, cmdtest.Build(t, "envoy", tags...), testscript.Params{
+				Files: files,
+				Cmds:  map[string]func(*testscript.TestScript, bool, []string){"exits": exitsCommand},
+				Setup: fakeBrokerSetup,
+			})
+		})
+	}
 }
 
 func TestMCPServePrintsOnlyJSONRPCMessagesOnStdout(t *testing.T) {

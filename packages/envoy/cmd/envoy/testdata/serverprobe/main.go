@@ -1,4 +1,4 @@
-// Command serverprobe calls only the packages that a server may import, which link no cobra.
+// Command serverprobe calls each package that a server, which links no cobra, may import.
 package main
 
 import (

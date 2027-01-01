@@ -16,9 +16,11 @@ import {
   free,
   held,
   heldWithOpen,
+  holdOf,
   newBench,
   runTo,
   THIRD_SESSION,
+  told,
   waits,
 } from "../../test/native/role-cases";
 
@@ -30,9 +32,6 @@ const PENDING = "reviewer pending";
 const SOFT = "claim reviewer soft";
 const HARD = "claim reviewer hard";
 const SUPERSEDED = '{"protocol":1,"result":"superseded"}';
-const told = (seconds: number) => ({
-  answer: { raw: `{"protocol":1,"result":"unavailable","retry_after_ms":${seconds * 1_000}}` },
-});
 const holderIs = (session: string) =>
   ({
     session,
@@ -42,7 +41,6 @@ const holderIs = (session: string) =>
     handed_back: false,
   }) as const;
 const forced = (epoch: bigint) => `${HARD} seen ${epoch}`;
-const holdOf = (bench: Bench) => bench.service.role("reviewer").hold;
 const losses = (heard: readonly string[]) => heard.filter((word) => word.startsWith(LOST));
 const looksSay = (bench: Bench) =>
   bench.service.asked

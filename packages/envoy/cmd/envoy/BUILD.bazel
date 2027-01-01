@@ -1,4 +1,5 @@
 load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_test", "go_test_part")
+load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
 
 # gazelle:build_tags testhooks
 
@@ -19,6 +20,7 @@ go_library(
         "mcp_serve.go",
         "mcp_serve_run.go",
         "migration.go",
+        "output_run.go",
         "parse_prod.go",
         "parse_testhooks.go",
         "role_claim.go",
@@ -88,6 +90,16 @@ go_binary(
 
 # keep
 go_binary(
+    name = "envoy_testhooks_dynamic",
+    testonly = True,
+    embed = [":envoy_lib"],
+    gotags = ["testhooks"],
+    pure = "off",
+    race = "off",
+)
+
+# keep
+go_binary(
     name = "envoy_test_natsprobe",
     testonly = True,
     srcs = ["testdata/natsprobe/main.go"],
@@ -98,9 +110,31 @@ go_binary(
 
 # keep
 go_binary(
-    name = "envoy_test_emptymain",
+    name = "envoy_test_emptymain_static",
     testonly = True,
     srcs = ["testdata/emptymain/main.go"],
+    gotags = ["testhooks"],
+    pure = "on",
+    race = "off",
+)
+
+# keep
+go_binary(
+    name = "envoy_test_emptymain_dynamic",
+    testonly = True,
+    srcs = ["testdata/emptymain/main.go"],
+    gotags = ["testhooks"],
+    pure = "off",
+    race = "off",
+)
+
+# keep
+go_binary(
+    name = "envoy_test_netnsrun",
+    testonly = True,
+    srcs = ["testdata/netnsrun/main.go"],
+    pure = "on",
+    race = "off",
 )
 
 # keep
@@ -131,6 +165,21 @@ _ENVOY_TEST_BINARIES = json.encode([
                 ],
                 "path": "$(rlocationpath :envoy_testhooks)",
             },
+            {
+                "flags": [
+                    "-tags",
+                    "testhooks,netgo,osusergo",
+                ],
+                "path": "$(rlocationpath :envoy_testhooks)",
+            },
+            {
+                "flags": [
+                    "-tags",
+                    "testhooks",
+                    "-ldflags=-linkmode=external",
+                ],
+                "path": "$(rlocationpath :envoy_testhooks_dynamic)",
+            },
         ],
     },
     {
@@ -142,9 +191,29 @@ _ENVOY_TEST_BINARIES = json.encode([
     },
     {
         "command": "emptymain",
+        "binaries": [
+            {
+                "flags": [
+                    "-tags",
+                    "testhooks,netgo,osusergo",
+                ],
+                "path": "$(rlocationpath :envoy_test_emptymain_static)",
+            },
+            {
+                "flags": [
+                    "-tags",
+                    "testhooks",
+                    "-ldflags=-linkmode=external",
+                ],
+                "path": "$(rlocationpath :envoy_test_emptymain_dynamic)",
+            },
+        ],
+    },
+    {
+        "command": "netnsrun",
         "binaries": [{
             "flags": [],
-            "path": "$(rlocationpath :envoy_test_emptymain)",
+            "path": "$(rlocationpath :envoy_test_netnsrun)",
         }],
     },
     {
@@ -159,29 +228,40 @@ _ENVOY_TEST_BINARIES = json.encode([
 _ENVOY_TEST_DATA = glob(["testdata/**"]) + [
     ":envoy",
     ":envoy_testhooks",
-    ":envoy_test_emptymain",
+    ":envoy_testhooks_dynamic",
+    ":envoy_test_emptymain_dynamic",
+    ":envoy_test_emptymain_static",
+    ":envoy_test_netnsrun",
     ":envoy_test_natsprobe",
     ":envoy_test_serverprobe",
     ":go_files",
     "//packages/envoy/clikit:go_files",
     "//packages/envoy/envoyops:go_files",
     "//packages/envoy/envoyops/envoyopstest/seam:go_files",
+    "//:dispatch_architecture",
+    "//packages/envoy/agentsocket:go_files",
+    "//packages/envoy/cmd/listener:go_files",
+    "//packages/envoy/listenerclient:go_files",
+    "//packages/envoy/listenerwire:go_files",
     "//packages/envoy/envoytools:go_files",
     "//packages/envoy/slackpost:go_files",
     "//packages/envoy:go.mod",
 ]
 
 # keep
-_STRACE = ["TestHelpSystemCallsUnderStrace"]
+_STRACE = ["TestContractReads"]
 
 go_test(
     name = "envoy_test",
     size = "small",  # keep
     srcs = [
+        "authstate_test.go",
         "closure_test.go",
         "compat_test.go",
         "config_test.go",
+        "config_view_linux_test.go",
         "conformance_test.go",
+        "contractreads_linux_test.go",
         "examples_slack_test.go",
         "examples_test.go",
         "exits_test.go",
@@ -192,10 +272,14 @@ go_test(
         "messaging_test.go",
         "messaging_wait_test.go",
         "migration_test.go",
+        "session_broadcast_test.go",
+        "session_list_test.go",
         "slack_test.go",
+        "socket_transport_test.go",
         "source_test.go",
         "startup_test.go",
         "topics_test.go",
+        "wiretypes_test.go",
     ],
     args = [
         "-test.skip",
@@ -229,7 +313,15 @@ go_test(
         "@com_github_modelcontextprotocol_go_sdk//mcp",
         "@com_github_rogpeppe_go_internal//testscript",
         "@org_golang_x_mod//modfile",
-    ],
+    ] + select({
+        "@rules_go//go/platform:android": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:linux": [
+            "@org_golang_x_sys//unix",
+        ],
+        "//conditions:default": [],
+    }),
 )
 
 # keep
@@ -242,8 +334,56 @@ go_test_part(
         anchored(_STRACE),
     ],
     tags = [
-        "requires-ptrace",
         "x86_64",
     ],
     tools = ["prepush_strace"],
+)
+
+# keep
+with_tools_test(
+    name = "envoy_forbidigo_test",
+    size = "small",
+    args = [
+        "--in",
+        "packages/envoy",
+        "--",
+        "bash",
+        "cmd/envoy/testdata/lint/forbidigo.sh",
+    ],
+    data = [
+        "testdata/lint/forbidigo.sh",
+        "//:.golangci.yml",
+        "//:go_work",
+        "//packages/envoy:go_tree",
+    ],
+    test = "//bazel/sh:checkout.sh",
+    tools = [
+        "go",
+        "golangci_lint",
+        "source_tree",
+    ],
+)
+
+# keep
+with_tools_test(
+    name = "envoy_testlines_test",
+    size = "small",
+    args = [
+        "--in",
+        "packages/envoy",
+        "--",
+        "bash",
+        "cmd/envoy/testdata/lint/testlines.sh",
+    ],
+    data = [
+        "testdata/lint/testlines.sh",
+        "//:go_work",
+        "//packages/envoy:go_import_tree",
+        "//packages/envoy:go_tree",
+    ],
+    test = "//bazel/sh:checkout.sh",
+    tools = [
+        "go",
+        "source_tree",
+    ],
 )

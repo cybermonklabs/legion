@@ -55,11 +55,11 @@ type LiveSocket struct {
 	pingTag      [8]byte
 	pingSent     time.Time
 	roundTrip    time.Duration
-	RelayClock   clock.Clock                                `json:"-" dispatch:"private"`
-	RelayLatency *metrics.Histogram                         `json:"-" dispatch:"private"`
-	Subs         map[string]*LiveSub                        `json:"-" dispatch:"private"`
-	Ending       sync.WaitGroup                             `json:"-" dispatch:"private"`
-	BeforePick   func(socket *LiveSocket, takesStream bool) `json:"-" dispatch:"private"`
+	RelayClock   clock.Clock         `json:"-" dispatch:"private"`
+	RelayLatency *metrics.Histogram  `json:"-" dispatch:"private"`
+	Subs         map[string]*LiveSub `json:"-" dispatch:"private"`
+	Ending       duty.Work           `json:"-" dispatch:"private"`
+	Hooks        LiveSocketHooks     `json:"-" dispatch:"private"`
 }
 
 func (socket *LiveSocket) holds(scope string) bool {
@@ -218,9 +218,7 @@ func (socket *LiveSocket) Write(ctx context.Context, lifetime <-chan struct{}, p
 		if len(socket.Queue) > 0 || taken.from != nil {
 			stream = nil
 		}
-		if socket.BeforePick != nil {
-			socket.BeforePick(socket, stream != nil)
-		}
+		socket.Hooks.beforePick(socket, stream != nil)
 		var frame any
 		select {
 		case <-readerDone:
@@ -228,7 +226,7 @@ func (socket *LiveSocket) Write(ctx context.Context, lifetime <-chan struct{}, p
 		case <-socket.Full:
 			continue
 		case <-socket.Shut.asked():
-			socket.close(socket.Shut.codeAndReason())
+			socket.Shut.afterAsked(socket)
 			return
 		case <-aged:
 			socket.close(contracts.LiveSocketMaxAgeClose, liveSocketMaxAgeReason)
@@ -337,25 +335,20 @@ func (socket *LiveSocket) writeFrame(ctx context.Context, frame any) bool {
 }
 
 type LiveSocketSet struct {
-	serving duty.Work
+	Serving duty.Work `json:"-" dispatch:"private"`
 
-	openSocketsTestHooks
+	hooks openSocketsTestHooks
 }
 
 func (set *LiveSocketSet) Add(socket *LiveSocket) bool {
-	if !set.serving.Begin(1) {
+	if !set.Serving.Begin(1) {
 		return false
 	}
-	set.afterOpen(socket)
+	set.hooks.afterOpen(socket)
 	return true
 }
 
 func (set *LiveSocketSet) Remove(socket *LiveSocket) {
-	set.afterClose(socket)
-	set.serving.Done()
-}
-
-func (set *LiveSocketSet) Wait() {
-	set.serving.Stop()
-	set.serving.Wait()
+	set.hooks.afterClose(socket)
+	set.Serving.Done()
 }

@@ -28,3 +28,11 @@ func addSlackMessageSend(program *clikit.Program, parent *cobra.Command) {
 		Flags:       messageFlagDetails(),
 	})
 }
+
+func slackArgs(cmd *cobra.Command, _ []string) error {
+	problems := bodyProblems(cmd, true)
+	if channel, _ := cmd.Flags().GetString("channel"); channel == "" {
+		problems = append(problems, "--channel needs a channel ID.")
+	}
+	return usageProblems(problems)
+}

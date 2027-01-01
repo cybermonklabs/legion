@@ -6,35 +6,20 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/sjawhar/envoy/agentsession"
 	"github.com/sjawhar/envoy/clikit"
 	"github.com/sjawhar/envoy/envoyops"
 	"github.com/spf13/cobra"
 )
 
 func runConfigView(cmd *cobra.Command, _ []string) error {
-	out, err := configOutput(cmd)
-	if err != nil {
-		return err
+	out := leafOutput(cmd)
+	var checks envoyops.ConfigChecks
+	if out.Fields != "" {
+		checks.Seed, checks.Bearer = configCredentialFields(out.Fields)
 	}
-	config := configOps(cmd)
-	view, err := envoyops.ViewConfig(config)
+	view, err := envoyops.ViewConfigChecked(cmd.Context(), configOps(cmd), checks)
 	if err != nil {
 		return configProblem(err)
-	}
-	resolveSeed, resolveBearer := false, false
-	if out.Fields != "" {
-		resolveSeed, resolveBearer = configCredentialFields(out.Fields)
-	}
-	if resolveSeed {
-		if err := envoyops.CheckSeed(cmd.Context(), config); err != nil {
-			return configProblem(err)
-		}
-	}
-	if resolveBearer {
-		if err := envoyops.CheckBearer(cmd.Context(), config); err != nil {
-			return configProblem(err)
-		}
 	}
 	body, err := json.Marshal(view)
 	if err != nil {
@@ -57,21 +42,9 @@ func configCredentialFields(selection string) (seed, bearer bool) {
 	return seed, bearer
 }
 
-func configOutput(cmd *cobra.Command) (clikit.Output, error) {
-	asJSON, err := cmd.Flags().GetBool("json")
-	if err != nil {
-		return clikit.Output{}, err
-	}
-	fields, err := cmd.Flags().GetString("fields")
-	if err != nil {
-		return clikit.Output{}, err
-	}
-	return clikit.Output{JSON: asJSON, Fields: fields}, nil
-}
-
 func configOps(cmd *cobra.Command) envoyops.Config {
 	path, _ := cmd.Flags().GetString("config")
-	return envoyops.Config{Lookup: settings.Lookup, Ancestry: agentsession.ProcessAncestry, SettingsPath: path}
+	return envoyops.Config{Lookup: settings.Lookup, Ancestry: processAncestry(), SettingsPath: path}
 }
 
 func configProblem(err error) error {
@@ -107,15 +80,15 @@ func configViewText(view envoyops.ConfigView) string {
 	} else {
 		line("url", "none")
 	}
-	switch {
-	case view.Bearer.Source == nil:
+	switch bearer := view.Reason.Bearer; {
+	case bearer.Source == nil:
 		line("bearer", "none")
-	case view.Bearer.Kind == "command":
-		line("bearer", "command (%s; not run)", *view.Bearer.Source)
-	case view.Bearer.Kind == "file":
-		line("bearer", "file (%s; not read)", *view.Bearer.Source)
+	case bearer.Kind == "command":
+		line("bearer", "command (%s; not run)", *bearer.Source)
+	case bearer.Kind == "file":
+		line("bearer", "file (%s; not read)", *bearer.Source)
 	default:
-		line("bearer", "%s (%s)", view.Bearer.Kind, *view.Bearer.Source)
+		line("bearer", "%s (%s)", bearer.Kind, *bearer.Source)
 	}
 	line("seed", "%s", view.Seed)
 	s := view.Session

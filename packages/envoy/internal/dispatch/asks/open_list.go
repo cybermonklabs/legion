@@ -67,7 +67,8 @@ func (r *Reads) ListOpen(ctx context.Context, credential []byte, scope OpenScope
 				greatest(0, floor(extract(epoch from (`+clock+` - a.created_at))))::bigint as age_seconds,
 				i.priority,
 				`+refs.IssuePriorityResolved+` as resolved_priority,
-				`+refs.IssuePrioritySource+` as priority_from,
+				case when `+access.ProjectClause(access.KeyProjectSQL(refs.IssuePrioritySource), `(select arg from ask_visibility)`)+`
+					then `+refs.IssuePrioritySource+` end as priority_from,
 				-- The issue's assignee need not be whom the ask waits on, which waiting_on_person is.
 				case
 					when i.key is not null then jsonb_build_object('issue', jsonb_build_object('key', i.key, 'title', i.title, 'assignee', i.assignee))

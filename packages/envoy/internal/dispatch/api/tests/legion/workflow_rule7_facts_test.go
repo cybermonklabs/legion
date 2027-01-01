@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
 
@@ -415,9 +416,9 @@ func TestWorkflowSnapshotKeepsTheSelectedCIFailureLogLink(t *testing.T) {
 				t.Helper()
 				result := apitest.PlacedResult("build", "ci", "fail", head)
 				result.ID = resultID
-				state := delivery.StateAtSubjectForTest(apitest.StateCheckBlock("build", apitest.CheckStatesJob), *core.NewCheckStateSubjectForTest(core.CheckStateSubjectFieldsForTest{
-					Repo: apitest.SettlementRepo, Head: head, PullRequests: []core.CheckStatePullRequestForTest{*core.NewCheckStatePullRequestForTest(core.CheckStatePullRequestFieldsForTest{Number: apitest.SettlementPull})},
-				}), *core.NewCheckStateCIForTest(core.CheckStateCIFieldsForTest{Ci: &model.CheckCI{Run: job, Result: result.ID, State: "fail", Case: "failure", URL: logURL}, Result: &result}),
+				state := delivery.StateAtSubjectForTest(apitest.StateCheckBlock("build", apitest.CheckStatesJob), *checkkit.NewCheckStateSubjectForTest(checkkit.CheckStateSubjectFieldsForTest{
+					Repo: apitest.SettlementRepo, Head: head, PullRequests: []checkkit.CheckStatePullRequestForTest{*checkkit.NewCheckStatePullRequestForTest(core.CheckStatePullRequestFieldsForTest{Number: apitest.SettlementPull})},
+				}), *checkkit.NewCheckStateCIForTest(core.CheckStateCIFieldsForTest{Ci: &model.CheckCI{Run: job, Result: result.ID, State: "fail", Case: "failure", URL: logURL}, Result: &result}),
 					true, []displaymodel.CheckResult{result})
 				if (*delivery.CheckStateAtStateForTest(&state)) != "no" || (*delivery.CheckStateAtReasonForTest(&state)) != "fail" || delivery.CheckStateAtCiCaseForTest(&state) != "failure" {
 					t.Fatalf("the CI fixture did not derive a failed selected check: %+v", state)

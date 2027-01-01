@@ -96,7 +96,7 @@ func requireRoleRequestsEnded(t *testing.T, requester *RoleServiceRequester) {
 
 func requireRoleAnswer(t *testing.T, requester *RoleServiceRequester, heard <-chan string, body string) {
 	t.Helper()
-	_, answer, err := requester.Request(testwait.Context(t), []byte(body))
+	_, answer, err := requester.Request(testwait.Context(t), []byte(body), nil)
 	if err != nil || string(answer.Data) != "answer" {
 		t.Fatalf("the request %q answered %v, %v; want an answer", body, answer, err)
 	}
@@ -123,14 +123,14 @@ func TestARoleRequestEndsAtItsDeadlineDuringAHeldHandshake(t *testing.T) {
 			hold.Hold()
 			_ = conn.ForceReconnect()
 			hold.AwaitAttempt(t, conn, before)
-		}}, []byte("silence"))
+		}}, []byte("silence"), nil)
 		return err
 	})
 	testnats.RequireLockHeld(t, conn)
 	releaseUntilConnected(t, hold, conn)
 	requireRoleRequestsEnded(t, requester)
 	const fence = "after the held sends"
-	if _, _, err := requester.Request(testwait.Context(t), []byte(fence)); err != nil {
+	if _, _, err := requester.Request(testwait.Context(t), []byte(fence), nil); err != nil {
 		t.Fatalf("the request after the held sends: %v", err)
 	}
 	for testwait.Receive(t, "the role service to hear the request after the held sends", heard) != fence {
@@ -142,7 +142,7 @@ func TestARoleRequestEndsAtItsDeadlineDuringAHeldHandshake(t *testing.T) {
 		calls[i] = func() error {
 			ctx, cancel := context.WithTimeout(context.Background(), heldBound)
 			defer cancel()
-			_, _, err := requester.Request(ctx, []byte("during the handshake"))
+			_, _, err := requester.Request(ctx, []byte("during the handshake"), nil)
 			return err
 		}
 	}
@@ -176,7 +176,7 @@ func TestARoleRequestWhoseWriteStallsEndsAtItsDeadlineAsMaybeSent(t *testing.T) 
 	answer := testnats.AnswersWithin(t, heldBound+heldMargin, "a request whose write stalls", func() error {
 		ctx, cancel := context.WithTimeout(context.Background(), heldBound)
 		defer cancel()
-		_, _, err := requester.Request(ctx, body)
+		_, _, err := requester.Request(ctx, body, nil)
 		return err
 	})[0]
 	testnats.RequireLockHeld(t, conn)
@@ -205,7 +205,7 @@ func TestAStalledWriteEndsARoleRequestAsLostAtTheWriteDeadline(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*guard)
 	defer cancel()
 	began := time.Now()
-	_, _, err := requester.Request(ctx, bytes.Repeat([]byte("s"), int(conn.MaxPayload())))
+	_, _, err := requester.Request(ctx, bytes.Repeat([]byte("s"), int(conn.MaxPayload())), nil)
 	if took := time.Since(began); took > guard {
 		t.Errorf("the request ended after %s, want it ended at the write deadline of %s", took, roleWriteDeadline)
 	}
@@ -339,7 +339,7 @@ func TestARoleRequestThatMeetsAReconnectWaitsForTheNewProbe(t *testing.T) {
 			}
 			untilReconnected(t, probed.conn)
 			testwait.Eventually(t, "the probed connection's life to end", func() bool { return !lifeCurrent(probed.life) })
-		}}, []byte(body))
+		}}, []byte(body), nil)
 		cancel()
 		if err != nil || string(answer.Data) != "answer" {
 			t.Fatalf("the request %q answered %v, %v: it went out before the new connection's probe", body, answer, err)
@@ -385,7 +385,7 @@ func TestCloseEndsEachWaitingRoleCallBeforeItHasNATSLock(t *testing.T) {
 		answers := make(chan error, 2)
 		go func() { answers <- requester.AwaitReplies(testwait.Context(t)) }()
 		go func() {
-			_, _, err := requester.Request(testwait.Context(t), []byte("silence"))
+			_, _, err := requester.Request(testwait.Context(t), []byte("silence"), nil)
 			answers <- err
 		}()
 		endWithClose(t, requester, hold.Release, answers, 2)
@@ -397,7 +397,7 @@ func TestCloseEndsEachWaitingRoleCallBeforeItHasNATSLock(t *testing.T) {
 		requester := confirmedHeldRoles(t, hold)
 		answers := make(chan error, 1)
 		go func() {
-			_, _, err := requester.Request(testwait.Context(t), []byte("silence"))
+			_, _, err := requester.Request(testwait.Context(t), []byte("silence"), nil)
 			answers <- err
 		}()
 		testwait.Receive(t, "the role service to hear the request", heard)

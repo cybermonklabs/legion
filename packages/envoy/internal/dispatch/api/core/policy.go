@@ -133,7 +133,7 @@ func (row RouteRow) policy() Policy {
 		AbsentFields: row.AbsentFields,
 		ApproveOnly:  row.ApproveOnly, ApproveStates: row.ApproveStates, ApproveApprovalAsks: row.ApproveApprovalAsks,
 		Delegation: row.Delegation, DelegationState: row.DelegationState, DelegationRead: row.DelegationRead,
-		Judge: row.Judge, PublisherReads: row.PublisherReads, DeploysScope: row.DeploysScope,
+		Judge: row.Judge, PublisherReads: row.PublisherReads, ResultsScope: row.ResultsScope, DeploysScope: row.DeploysScope,
 		TargetsPathIssue: row.TargetsPathIssue, SendsOnLaterPost: row.SendsOnLaterPost, OutsideTeam: row.OutsideTeam, OwnProjectOnly: row.OwnProjectOnly, CacheControl: row.CacheControl,
 	}
 }

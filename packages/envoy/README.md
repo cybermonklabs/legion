@@ -29,6 +29,7 @@ A repeat under any other key also arrives again where somebody deleted the copy 
 `.github/workflows/release.yaml` builds the Envoy image and release archives. `.github/workflows/release-envoy-listener.yaml` publishes and attests them.
 Development, test and operator tools also live in these modules, but are not deployment programs.
 Bazel uses `cmd/spec-check` and `cmd/architecture-check` to check the repository's spec files and architecture notes.
+`cmd/envoy` builds the `envoy` command, which no release ships yet; `ARCHITECTURE.md`, "The `envoy` command", describes it.
 
 ## Development
 
@@ -49,7 +50,7 @@ Set `DUCKDB` to that program's absolute path, or `go test ./...` fails there: su
 Take the program from the row's `primary` tarball and check its sha256 against the row's `digest`; under Bazel, `//bazel/tools:duckdb` declares the same file and the test's env sets `DUCKDB`.
 
 The API tests live in `internal/dispatch/api/tests/<subject>`, with one test program per subject.
-Use the package and timeout described in `docs/testing/gos-package-deadline.md` at the repository root when running an API test directly.
+Use the package and timeout described in `AGENTS.md` when running an API test directly.
 
 Run the module's tests with `-tags testhooks`:
 a run without the tag leaves out the tests in files constrained by `testhooks`, and still prints `ok`.

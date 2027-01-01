@@ -631,6 +631,8 @@ func TestProcessBatchNeverMarksARowPermanentWhenItsContextEndsMidBisection(t *te
 	}
 }
 
+const reservationUpdate = "update embeddings_rate_limit"
+
 func TestReserveTokensSharesItsBudgetAcrossConnections(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -648,12 +650,16 @@ func TestReserveTokensSharesItsBudgetAcrossConnections(t *testing.T) {
 
 	fake := newQueueClock(t, database)
 	start := fake.Now()
+	reservation := storetest.NewRunningStatements(reservationUpdate)
+	reserving := storetest.TracedStore(t, database, reservation)
 	reserved := make(chan struct{})
 	go func() {
 		defer close(reserved)
-		reserveTokens(ctx, Deps{Store: database, Clock: fake}, 2, ceiling)
+		reserveTokens(ctx, Deps{Store: reserving, Clock: fake}, 2, ceiling)
 	}()
-	storetest.WaitForLockWaiters(t, seed, 1)
+	if _, _, early := storetest.WaitForRunningQueuedBehind(t, seed, reservation, reserved); early {
+		t.Fatal("the reservation returned before it queued behind the seeded deficit's lock")
+	}
 	var seeded time.Time
 	if err := seed.QueryRow(ctx, `update embeddings_rate_limit set last_refill_at = clock_timestamp() returning last_refill_at`).Scan(&seeded); err != nil {
 		t.Fatalf("stamp the deficit's refill time: %v", err)
@@ -1433,8 +1439,9 @@ func TestRunReturnsWhenItsContextEndsDuringAStatement(t *testing.T) {
 	fake := newQueueClock(t, database)
 	loop := newScanLoop(fake)
 	parked := make(chan struct{})
+	scans := storetest.NewRunningStatements("where not q.dead and q.next_attempt_at <= now()")
 	stop := loop.start(t, ctx, withBeforeCoverageWait(t, Deps{
-		Store:    database,
+		Store:    storetest.TracedStore(t, database, scans),
 		Embedder: newSyncEmbedder(configuredIdentity),
 	}, closeOnceSettled(parked)))
 	testwait.Receive(t, "Run's coverage loop to report itself parked", parked)
@@ -1454,7 +1461,7 @@ func TestRunReturnsWhenItsContextEndsDuringAStatement(t *testing.T) {
 		t.Fatalf("the scan loop rests after the test's signal, want the scan the signal earns armed")
 	}
 	loop.fire(wait)
-	storetest.WaitForLockWaiters(t, hold, 1)
+	storetest.WaitForRunningQueuedBehind[struct{}](t, hold, scans, nil)
 
 	stop()
 	requireNoTimer(t, fake)

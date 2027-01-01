@@ -7,8 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -18,11 +17,11 @@ func SeedIssueCreatedPayload(ctx context.Context, tx pgx.Tx, key string, created
 		return model.IssueEventPayload{}, err
 	}
 	created(&issue)
-	changes, err := core.IssueEdgeChanges(ctx, tx, core.UnsetIssue, issue, false)
+	changes, err := issuekit.IssueEdgeChanges(ctx, tx, issuekit.UnsetIssue, issue, false)
 	if err != nil {
 		return model.IssueEventPayload{}, err
 	}
-	return core.NewIssueEventPayload(ctx, tx, issue, changes, core.IssueChangedFields(core.UnsetIssue, issue))
+	return issuekit.NewIssueEventPayload(ctx, tx, issue, changes, issuekit.IssueChangedFields(issuekit.UnsetIssue, issue))
 }
 
 func SeedIssueUpdatedPayload(ctx context.Context, tx pgx.Tx, key string, before, after func(*model.Issue)) (model.IssueEventPayload, error) {
@@ -34,12 +33,12 @@ func SeedIssueUpdatedPayload(ctx context.Context, tx pgx.Tx, key string, before,
 	to.Labels, to.BlockedBy = slices.Clone(from.Labels), slices.Clone(from.BlockedBy)
 	before(&from)
 	after(&to)
-	changed := core.IssueChangedFields(from, to)
-	changes, err := core.IssueEdgeChanges(ctx, tx, from, to, slices.Contains(changed, "title"))
+	changed := issuekit.IssueChangedFields(from, to)
+	changes, err := issuekit.IssueEdgeChanges(ctx, tx, from, to, slices.Contains(changed, "title"))
 	if err != nil {
 		return model.IssueEventPayload{}, err
 	}
-	return core.NewIssueEventPayload(ctx, tx, to, changes, changed)
+	return issuekit.NewIssueEventPayload(ctx, tx, to, changes, changed)
 }
 
 func SeedIssueClaimedPayload(ctx context.Context, tx pgx.Tx, key string, claimed func(*model.Issue)) (model.IssueClaimEventPayload, error) {
@@ -47,7 +46,7 @@ func SeedIssueClaimedPayload(ctx context.Context, tx pgx.Tx, key string, claimed
 	if err != nil {
 		return model.IssueClaimEventPayload{}, err
 	}
-	ancestors, err := core.IssueAncestors(ctx, tx, issue)
+	ancestors, err := issuekit.IssueAncestors(ctx, tx, issue)
 	if err != nil {
 		return model.IssueClaimEventPayload{}, err
 	}
@@ -55,10 +54,10 @@ func SeedIssueClaimedPayload(ctx context.Context, tx pgx.Tx, key string, claimed
 	if issue.Claim == nil {
 		return model.IssueClaimEventPayload{}, fmt.Errorf("issue %s holds no claim", key)
 	}
-	return model.IssueClaimed.Payload(core.ClaimEvent(model.IssueClaimed, key, issue.Claim.Actor, issue, nil, "claimed", ancestors))
+	return model.IssueClaimed.Payload(issuekit.ClaimEvent(model.IssueClaimed, key, issue.Claim.Actor, issue, nil, "claimed", ancestors))
 }
 
 func seededIssue(ctx context.Context, tx pgx.Tx, key string) (model.Issue, error) {
-	issue, _, err := core.LoadIssueForm(ctx, tx, key, core.IssueRowForm{Progress: true, Eligibility: true})
+	issue, _, err := issuekit.LoadIssueForm(ctx, tx, key, issuekit.IssueRowForm{Progress: true, Eligibility: true})
 	return issue, err
 }

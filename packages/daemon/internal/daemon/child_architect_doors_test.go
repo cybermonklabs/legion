@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"reflect"
 	"slices"
 	"sync"
 	"testing"
@@ -405,7 +404,7 @@ func (b *childArchitectBoard) refuses(move intake.DispatchIssue) bool {
 }
 
 // closeRefused answers whether Dispatch refuses move as the close of an issue with an open child
-// (R41; closeBlockers in Dispatch's api/core/issue_close.go names CLOSE_CHILD_OPEN, and
+// (R41; closeBlockers in Dispatch's api/issues/issuekit/issue_close.go names CLOSE_CHILD_OPEN, and
 // judgeVerifiedClose refuses it even for a close with a cancel reason). Dispatch reads the
 // children by parent and takes a child as open while its status is not done (openChildren). The
 // board takes each child's parent and status as openDescendants does. Dispatch commits no event for
@@ -1170,16 +1169,15 @@ func TestAHeldChildStartsOnceAcrossARepeatedTodoAndARestart(t *testing.T) {
 	}
 }
 
-func TestAChildsStartTellsTheArchitectAboveItOnce(t *testing.T) {
+func TestAChildsStartTellsNoArchitectAboveIt(t *testing.T) {
 	t.Parallel()
 	const parent = "LEGION-5"
 	for _, tc := range []struct {
 		name  string
 		state supervise.ClaimState
-		above string
 	}{
-		{name: "the parent's architect works", state: supervise.StateWorking, above: parent},
-		{name: "the parent's architect failed", state: supervise.StateFailed, above: doorRoot},
+		{name: "the parent's architect works", state: supervise.StateWorking},
+		{name: "the parent's architect failed", state: supervise.StateFailed},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rig := newTaskNativeChildArchitectRig(t)
@@ -1204,25 +1202,11 @@ func TestAChildsStartTellsTheArchitectAboveItOnce(t *testing.T) {
 			}
 			rig.wantChildsArchitectToldItsIssues([]string{doorChild})
 
-			var started []record.Notice
-			for _, notice := range rig.noticesTo(tc.above) {
-				if notice.Kind == "child-status" {
-					started = append(started, notice)
-				}
-				if notice.Kind == workflow.AwaitingChildrenNoticeKind {
-					t.Fatalf("the architect of %s received a phase wait on its typed plan: %+v", tc.above, notice)
-				}
-			}
-			if want := workflow.ChildAdmittedNotice(doorChild, doorRoot, nil); len(started) != 1 || !reflect.DeepEqual(started[0], want) {
-				t.Fatalf("the architect of %s was published %+v, want once %+v", tc.above, started, want)
-			}
-			other := parent
-			if tc.above == parent {
-				other = doorRoot
-			}
-			for _, notice := range rig.noticesTo(other) {
-				if notice.Kind == "child-status" {
-					t.Fatalf("the non-owning architect of %s received the child's admission: %+v", other, notice)
+			for _, above := range []string{parent, doorRoot} {
+				for _, notice := range rig.noticesTo(above) {
+					if notice.Kind == "child-status" || notice.Kind == workflow.AwaitingChildrenNoticeKind {
+						t.Fatalf("the architect of %s was published %+v, want no notice of the start of %s: it asks nothing", above, notice, doorChild)
+					}
 				}
 			}
 			for _, notice := range rig.noticesTo(doorChild)[1:] {

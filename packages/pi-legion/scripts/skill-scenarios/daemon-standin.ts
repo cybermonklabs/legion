@@ -458,7 +458,7 @@ type DispatchIssue = z.infer<typeof DispatchIssue>;
 async function issueOf(dispatch: StandinDispatch, key: string): Promise<DispatchIssue | Response> {
   const read = await dispatchRead(
     dispatch,
-    `/api/v1/issues/${encodeURIComponent(key)}`,
+    `/api/v2/issues/${encodeURIComponent(key)}`,
     DispatchIssue
   );
   if (!("refusal" in read)) return read.data;
@@ -538,7 +538,7 @@ async function planCheck(request: {
     );
   }
   const artifactId = request.artifactId.toLowerCase();
-  const documentRoute = `/api/v1/artifacts/${encodeURIComponent(artifactId)}`;
+  const documentRoute = `/api/v2/artifacts/${encodeURIComponent(artifactId)}`;
   const document = await dispatchRead(DISPATCH, documentRoute, DispatchDocument);
   const notOnIssue = failure(
     404,
@@ -550,7 +550,7 @@ async function planCheck(request: {
   const latestVersion = document.data.approval.latest_version;
   let blocks: PlanRequest["blocks"] = [];
   if (request.version <= latestVersion) {
-    const route = `${documentRoute}/versions/${request.version}?blocks=true`;
+    const route = `${documentRoute}/versions/${request.version}?include=blocks`;
     const version = await dispatchRead(DISPATCH, route, DispatchVersion);
     if ("refusal" in version && version.storedFile) {
       return failure(

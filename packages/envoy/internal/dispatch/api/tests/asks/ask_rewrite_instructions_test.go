@@ -312,7 +312,7 @@ func TestARewriteCarriesItsInstructions(t *testing.T) {
 	if got := rig.InstructionsOf(id); got == nil || *got != instructions {
 		t.Fatalf("the run's row keeps instructions %v, want %q", got, instructions)
 	}
-	if read := apitest.RewriteOf(t, rig.Handler, "/api/v1/asks/"+id, "alice", id); read == nil || read.State != model.RewriteRewritten ||
+	if read := apitest.RewriteOf(t, rig.Handler, "/api/v2/asks/"+id, "alice", id); read == nil || read.State != model.RewriteRewritten ||
 		read.Instructions != instructions || read.Reason != "" {
 		t.Fatalf("the ask's read carries rewrite %+v, want rewritten with the instructions and no reason", read)
 	}
@@ -331,7 +331,7 @@ func TestARewriteCarriesItsInstructions(t *testing.T) {
 	if requests := rig.RewriteRequests(); len(requests) != 3 || strings.Contains(requests[2].Text, "<reader_instructions>") {
 		t.Fatalf("the stand-in got %d rewrite requests, want a third with no instructions block", len(requests))
 	}
-	if read := apitest.RewriteOf(t, rig.Handler, "/api/v1/asks/"+id, "alice", id); read == nil || read.Instructions != "" {
+	if read := apitest.RewriteOf(t, rig.Handler, "/api/v2/asks/"+id, "alice", id); read == nil || read.Instructions != "" {
 		t.Fatalf("the ask's read after the next run carries rewrite %+v, want no instructions", read)
 	}
 }
@@ -374,11 +374,11 @@ func TestAnInstructionToBreakWhatARewriteKeepsFailsWithThatRule(t *testing.T) {
 	if edits := rig.Edits(instructed); len(edits) != 0 {
 		t.Fatalf("the refused rewrite wrote %d ask.edited events, want none", len(edits))
 	}
-	if read := apitest.RewriteOf(t, rig.Handler, "/api/v1/asks/"+instructed, "alice", instructed); read == nil ||
+	if read := apitest.RewriteOf(t, rig.Handler, "/api/v2/asks/"+instructed, "alice", instructed); read == nil ||
 		read.State != model.RewriteFailed || read.Reason != told || read.Instructions != instructions {
 		t.Fatalf("the ask's read carries rewrite %+v, want failed with the rule's reason and the instructions", read)
 	}
-	if read := apitest.RewriteOf(t, rig.Handler, "/api/v1/asks/"+plain, "alice", plain); read == nil || read.Reason != today || read.Instructions != "" {
+	if read := apitest.RewriteOf(t, rig.Handler, "/api/v2/asks/"+plain, "alice", plain); read == nil || read.Reason != today || read.Instructions != "" {
 		t.Fatalf("the plain ask's read carries rewrite %+v, want today's reason and no instructions", read)
 	}
 }
@@ -401,7 +401,7 @@ func TestARewriteThatKeptWhatAnInstructionAskedSaysWhichRule(t *testing.T) {
 	if edit := rig.RewriteEdit(instructed); edit.Rewrite == nil || !slices.Equal(edit.Rewrite.Kept, []string{"option_labels"}) {
 		t.Fatalf("the applied rewrite's ask.edited is %+v, want it to name option_labels alone", edit.Rewrite)
 	}
-	if read := apitest.RewriteOf(t, rig.Handler, "/api/v1/asks/"+instructed, "alice", instructed); read == nil || read.State != model.RewriteRewritten ||
+	if read := apitest.RewriteOf(t, rig.Handler, "/api/v2/asks/"+instructed, "alice", instructed); read == nil || read.State != model.RewriteRewritten ||
 		read.Reason != reviewer.KeepOptionLabels.Sentence() || read.Instructions != instructions {
 		t.Fatalf("the ask's read carries rewrite %+v, want rewritten with the option_labels rule's sentence as its reason", read)
 	}
@@ -415,7 +415,7 @@ func TestARewriteThatKeptWhatAnInstructionAskedSaysWhichRule(t *testing.T) {
 	if edit := rig.RewriteEdit(plain); edit.Rewrite == nil || edit.Rewrite.Kept != nil {
 		t.Fatalf("the rewrite with no instructions has ask.edited %+v, want no rule named", edit.Rewrite)
 	}
-	if read := apitest.RewriteOf(t, rig.Handler, "/api/v1/asks/"+plain, "alice", plain); read == nil || read.Reason != "" {
+	if read := apitest.RewriteOf(t, rig.Handler, "/api/v2/asks/"+plain, "alice", plain); read == nil || read.Reason != "" {
 		t.Fatalf("the plain ask's read carries rewrite %+v, want no reason", read)
 	}
 }

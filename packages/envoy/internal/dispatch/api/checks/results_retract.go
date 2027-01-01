@@ -62,7 +62,7 @@ func (s *Server) retractCheckResultAs(
 	unchanged func(model.CheckResultRetracted) bool,
 ) (model.CheckResultRetraction, bool) {
 	person := s.CallerHoldsScope(r, model.ScopePerson)
-	callerProject, _, err := s.CallerProject(r)
+	callerProject, err := s.CallerProject(r)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return model.CheckResultRetraction{}, false
@@ -228,8 +228,8 @@ func missingResultV1(string) error {
 
 // refuseRetractionOfUncoveredCheck asks again, in the transaction that appends a retraction to
 // does not name already (withinProjectScope, projectOfRetractedCheck), so this one refuses it
-func RefuseRetractionOfUncoveredCheck(ctx context.Context, q core.Queryer, caller, checkIssue string) error {
-	if caller == "" {
+func RefuseRetractionOfUncoveredCheck(ctx context.Context, q core.Queryer, caller core.ProjectTie, checkIssue string) error {
+	if !caller.Tied() {
 		return nil
 	}
 	project, private, err := core.CheckIssueProject(ctx, q, caller, checkIssue)

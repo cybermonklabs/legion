@@ -29,7 +29,7 @@ func TestANewAsksQuestionReferenceResolvesAgainstItsIssuesSpec(t *testing.T) {
 	t.Parallel()
 	handler, database, issue, question := settledQuestionFixture(t, "A new ask citing a question")
 
-	created := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
+	created := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/asks", map[string]any{
 		"question": "Does #q1 settle this?", "actor": apitest.SessionActor(),
 	})
 	if created.Code != http.StatusCreated {

@@ -31,14 +31,14 @@ func TestPresentAskReadsDoNotUseEventsAskState(t *testing.T) {
 	handler, db, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Tracer: probe})
 	issue := apitest.CreateInteractionIssue(t, handler, "APIX", "One ask to read", "")
 	noise := apitest.AsOfIssue(t, handler, map[string]any{"project": "APIX", "title": "Other asks"})
-	list := "/api/v1/issues/" + issue.Key + "/asks"
+	list := "/api/v2/issues/" + issue.Key + "/asks"
 	ask := apitest.DecodeBody[model.Ask](t, apitest.AsOfSessionWrite(t, handler, http.MethodPost, list,
 		map[string]any{"question": "Which plan reads the history?"}))
-	one := "/api/v1/asks/" + ask.ID
+	one := "/api/v2/asks/" + ask.ID
 	edited := apitest.DecodeBody[model.Ask](t, apitest.AsOfSessionWrite(t, handler, http.MethodPatch, one,
 		map[string]any{"question": "Which index reads the history?"}))
-	apitest.AsOfWrite(t, handler, http.MethodPost, one+"/answer", map[string]any{
-		"text": "An index keyed by ask ID.", "expected_edited_at": edited.EditedAt,
+	apitest.AsOfWrite(t, handler, http.MethodPut, one+"/state", map[string]any{
+		"state": "answered", "text": "An index keyed by ask ID.", "expected_edited_at": edited.EditedAt,
 	}, "alice")
 
 	tag, err := db.Pool.Exec(ctx, `update events set published_destinations = array[$2::text]
@@ -71,10 +71,10 @@ func TestPresentAskReadsDoNotUseEventsAskState(t *testing.T) {
 	}
 
 	answers := "/api/v2/agents/" + apitest.AsOfAgentSession + "/answers"
-	const singleAskRoute = "GET /api/v1/asks/{id}"
+	const singleAskRoute = "GET /api/v2/asks/{id}"
 	routes := []asOfProbeRead{
-		{route: "GET /api/v1/issues/{key}/asks", target: list + "?state=all&thread=1", caller: "alice"},
-		{route: singleAskRoute, target: one, caller: "alice"},
+		{route: "GET /api/v2/issues/{key}/asks", target: list + "?state=all&include=thread", caller: "alice"},
+		{route: singleAskRoute, target: one + "?include=thread", caller: "alice"},
 		{route: "GET /api/v2/agents/{session_id}/answers", target: answers, caller: "alice"},
 	}
 	for _, read := range routes {

@@ -10,19 +10,29 @@ import (
 
 const outcomeUnknown = 75
 
-func sessionFilterFlags(cmd *cobra.Command, local bool) {
-	machine := "Filter to one machine ID; otherwise include every machine"
-	untitled := "Include untitled sessions, which are included by default"
-	if local {
-		machine = "Filter to one machine ID; otherwise use this machine"
-		untitled = "Include untitled sessions"
-	}
-	cmd.Flags().String("machine", "", machine)
-	cmd.Flags().Bool("all-machines", false, "Include sessions on every machine")
+// thisMachineHelp says where both commands read this machine's name (spec v58 line 2031).
+const thisMachineHelp = "ENVOY_MACHINE_ID, else HOSTNAME, else the host name"
+
+// listFilterFlags are the filter flags of session list (spec v58, Design "Lists and the
+// listener's pages"): every machine unless --machine or --local selects one.
+func listFilterFlags(cmd *cobra.Command) {
+	cmd.Flags().String("machine", "", "Select sessions on this machine ID; otherwise list every machine")
+	cmd.Flags().Bool("local", false, "Select sessions on this machine: "+thisMachineHelp)
 	cmd.Flags().String("dir", "", "Select sessions whose working directory contains this text")
 	cmd.Flags().String("title", "", "Select sessions whose title contains this text")
-	cmd.Flags().Bool("untitled", !local, untitled)
+	cmd.Flags().Bool("untitled", false, "Accepted for the shape of session broadcast; untitled sessions are listed with it and without it")
 	cmd.Flags().Bool("subagents", false, "Include subagent sessions")
+}
+
+// broadcastFilterFlags are the filter flags of session broadcast: this machine unless --machine
+// or --all-machines selects others. Subagent sessions are always left out.
+func broadcastFilterFlags(cmd *cobra.Command) {
+	cmd.Flags().String("machine", "", "Select sessions on this machine ID; otherwise this machine")
+	cmd.Flags().Bool("local", false, "Select sessions on this machine, the default: "+thisMachineHelp)
+	cmd.Flags().Bool("all-machines", false, "Select sessions on every machine")
+	cmd.Flags().String("dir", "", "Select sessions whose working directory contains this text")
+	cmd.Flags().String("title", "", "Select sessions whose title contains this text")
+	cmd.Flags().Bool("untitled", false, "Include untitled sessions")
 }
 
 func messageFlags(cmd *cobra.Command) {
@@ -44,11 +54,16 @@ func configFlag(cmd *cobra.Command) {
 func filterProblems(cmd *cobra.Command) []string {
 	machine, _ := cmd.Flags().GetString("machine")
 	allMachines, _ := cmd.Flags().GetBool("all-machines")
+	local, _ := cmd.Flags().GetBool("local")
 	switch {
 	case cmd.Flags().Changed("machine") && strings.TrimSpace(machine) == "":
 		return []string{"--machine needs a machine ID."}
 	case machine != "" && allMachines:
 		return []string{"Choose --machine or --all-machines."}
+	case local && machine != "":
+		return []string{"Choose --local or --machine."}
+	case local && allMachines:
+		return []string{"Choose --local or --all-machines."}
 	}
 	return nil
 }
@@ -93,14 +108,6 @@ func messageArgs(cmd *cobra.Command, _ []string) error {
 func broadcastArgs(cmd *cobra.Command, _ []string) error {
 	dryRun, _ := cmd.Flags().GetBool("dry-run")
 	return usageProblems(append(filterProblems(cmd), bodyProblems(cmd, !dryRun)...))
-}
-
-func slackArgs(cmd *cobra.Command, _ []string) error {
-	problems := bodyProblems(cmd, true)
-	if channel, _ := cmd.Flags().GetString("channel"); channel == "" {
-		problems = append(problems, "--channel needs a channel ID.")
-	}
-	return usageProblems(problems)
 }
 
 func usageProblems(problems []string) error {

@@ -255,6 +255,8 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 		return LockSearchIndexBuild()
 	case &IndexRetirement:
 		return LockIndexRetirement()
+	case &OwedIndexBuild:
+		return LockOwedIndexBuild()
 	case &PullRequestLinkRead:
 		number, err := strconv.Atoi(in["number"])
 		must(t, err)
@@ -326,6 +328,8 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 		return LockHNSWFreezeWork(mode)
 	case &ClickHouseMigration:
 		return LockClickHouseMigration()
+	case &MigrationRun:
+		return LockMigrationRun()
 	case &DeferredIndexBuild:
 		return LockDeferredIndexBuild()
 	case &BacklinkCountsExpansion:

@@ -4,7 +4,8 @@
 # with every step in the problem; an unknown step exits 75 and names each unknown step's key and
 # the session send that recovers it; a step whose 2xx answer names no event_id (answer_lost) exits
 # 1 and names its key and the session send that recovers it; the invocation id refusal;
-# --idempotency-key is no flag here; an empty --machine is refused before any request.
+# --idempotency-key is no flag here; an empty --machine is refused before any request;
+# --subagents is a flag of session list alone.
 env ENVOY_TEST_ANCESTRY=timer
 env ENVOY_MACHINE_ID=machine-1
 fake-start listener ENVOY_URL
@@ -61,6 +62,10 @@ stderr '\-\-machine needs a machine ID'
 envoy-exit 2 session broadcast --message hello --machine ' '
 ! stdout .
 stderr '\-\-machine needs a machine ID'
+
+envoy-exit 2 session broadcast --dry-run --subagents
+! stdout .
+stderr 'subagents is a flag of envoy session list'
 
 fake-expect listener expect.json
 

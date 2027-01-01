@@ -5,7 +5,7 @@ exec $CLI_BINARY --help
 stdout 'Usage:'
 exec $CLI_BINARY help session view
 stdout 'session view'
-exec $CLI_BINARY slack message send --help
+exec $CLI_BINARY topic publish --help
 stdout 'Authority:'
 exec $CLI_BINARY help environment
 stdout ENVOY_AGENT_SOCKET
@@ -35,7 +35,8 @@ stderr 'source agent'
 ! exec $CLI_BINARY topic publish example --source human
 stderr 'source agent'
 ! exec $CLI_BINARY notify --source envoy example content
-stderr 'envoy topic publish TOPIC --message-file -'
+stderr 'source agent'
+! stderr 'envoy topic publish'
 ! exec $CLI_BINARY notify --source human example content
 stderr 'source agent'
 ! exec $CLI_BINARY role example
@@ -43,16 +44,15 @@ stderr 'envoy role view ROLE'
 ! exec $CLI_BINARY role --json example
 stderr 'envoy role view ROLE'
 ! exec $CLI_BINARY ps --local --sub-agents
-stderr 'envoy session list'
+stderr '(?m)^- envoy session list --local --subagents$'
 ! exec $CLI_BINARY send --message-file file example
-stderr 'envoy session send SESSION --message-file -'
-stderr 'envoy topic publish TOPIC --message-file -'
+stderr '(?m)^- envoy topic publish TOPIC --message-file PATH\n- envoy session send SESSION --message-file PATH$'
 ! exec $CLI_BINARY send --source envoy example content
 stderr 'source agent'
 ! exec $CLI_BINARY send --source other example content
 stderr 'source agent'
 ! exec $CLI_BINARY broadcast -n old
-stderr 'envoy session broadcast'
+stderr '(?m)^- envoy session broadcast --dry-run --message TEXT$'
 ! exec $CLI_BINARY config-path
 stderr 'envoy config view --fields path'
 ! exec $CLI_BINARY config-check file

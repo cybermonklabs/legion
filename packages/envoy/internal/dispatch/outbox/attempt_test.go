@@ -210,10 +210,10 @@ func TestAStaleBatchDoesNotLogAnAlreadyRecordedSessionRefusal(t *testing.T) {
 		resolveErr:     errors.New("another destination needs to retry"),
 	}, false)
 	stale := first
-	if held, err := recordBatch(t.Context(), deps, []outcome{first}, current, graphWrite{}); err != nil || !held {
+	if held, _, err := recordBatch(t.Context(), deps, []outcome{first}, current, graphWrite{}); err != nil || !held {
 		t.Fatalf("record under the current holder: held=%t, err=%v", held, err)
 	}
-	if held, err := recordBatch(t.Context(), deps, []outcome{stale}, former, graphWrite{}); err != nil || held {
+	if held, _, err := recordBatch(t.Context(), deps, []outcome{stale}, former, graphWrite{}); err != nil || held {
 		t.Fatalf("record under the former holder: held=%t, err=%v", held, err)
 	}
 	var refused map[string]string

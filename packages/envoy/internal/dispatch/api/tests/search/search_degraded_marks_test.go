@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -117,17 +118,17 @@ func TestADegradedAnswerNamesTheFirstCauseOfItsReasonInOrder(t *testing.T) {
 			registry := metrics.New()
 			served.SearchDegraded = search.RegisterSearchDegradedForTest(registry)
 			before := searchDegradedCounts(t, registry)
-			trace := core.NewSearchTrace()
-			core.SearchTraceTakeForTest(trace, directSearchOrigin(), core.SearchParameters{Text: "lighthouse " + row.name, Limit: core.SearchDefaultLimit, VectorArms: row.vectorArms})
-			core.SearchTraceNoteShapeForTest(trace, row.shape)
-			core.SearchTraceNoteEmbeddingForTest(trace, 0, row.fallback)
+			trace := searchkit.NewSearchTrace()
+			searchkit.SearchTraceTakeForTest(trace, directSearchOrigin(), searchkit.SearchParameters{Text: "lighthouse " + row.name, Limit: searchkit.SearchDefaultLimit, VectorArms: row.vectorArms})
+			searchkit.SearchTraceNoteShapeForTest(trace, row.shape)
+			searchkit.SearchTraceNoteEmbeddingForTest(trace, 0, row.fallback)
 			for _, noted := range row.noted {
-				core.SearchTraceNoteDegradedForTest(trace, noted[0], noted[1])
+				searchkit.SearchTraceNoteDegradedForTest(trace, noted[0], noted[1])
 			}
-			core.SearchTraceSettleForTest(trace, t.Context(), displaymodel.SearchResponse{Degraded: row.answered}, nil)
+			searchkit.SearchTraceSettleForTest(trace, t.Context(), displaymodel.SearchResponse{Degraded: row.answered}, nil)
 			api.ServerStoreSearchRecordForTest(served, t.Context(), trace)
 			api.ServerDetachedForTest(served).Wait()
-			record := searchRecordThroughAPI(t, handler, core.SearchTraceIdForTest(trace))
+			record := searchRecordThroughAPI(t, handler, searchkit.SearchTraceIdForTest(trace))
 			if core.Deref(record.Degraded) != row.reason || core.Deref(record.DegradedCause) != row.cause {
 				t.Errorf("the record of %q holds degraded %q and degraded_cause %q, want %q and %q", row.name,
 					core.Deref(record.Degraded), core.Deref(record.DegradedCause), row.reason, row.cause)
@@ -157,7 +158,7 @@ func TestADegradedPageLostToALaterReadIsNotCounted(t *testing.T) {
 	}
 	api.ServerDetachedForTest(served).Wait()
 	record := searchRecordThroughAPI(t, handler, oneSearchRecord(t, database, "words = $1", "lighthouse").ID)
-	if record.Status != core.SearchOutcomeFailedForTest || core.DerefForTest(record.Degraded) != "embedder_unavailable" || core.DerefForTest(record.DegradedCause) != "no_embedder" {
+	if record.Status != searchkit.SearchOutcomeFailedForTest || core.DerefForTest(record.Degraded) != "embedder_unavailable" || core.DerefForTest(record.DegradedCause) != "no_embedder" {
 		t.Errorf("the lost search's record holds status %q, degraded %q and cause %q, want failed, embedder_unavailable and no_embedder",
 			record.Status, core.DerefForTest(record.Degraded), core.DerefForTest(record.DegradedCause))
 	}
@@ -193,7 +194,7 @@ func TestEachDegradedReasonAndCauseIsOnTheRecordAndTheCounter(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			filled := walkTwinBaseFilled(t)
-			if row.cause == core.SearchCauseFilterBudget {
+			if row.cause == searchkit.SearchCauseFilterBudget {
 				filled = filteredBaseFilled(t)
 			}
 			database := storetest.OpenFilled(t, filled)
@@ -214,7 +215,7 @@ func TestEachDegradedReasonAndCauseIsOnTheRecordAndTheCounter(t *testing.T) {
 			}
 			handler, _, _, served := testserver.NewRegisteredTestServer(t, options)
 			served.MeaningArmsInline = true
-			parameters := core.SearchParameters{Text: "meridian", Limit: search.SearchMaxLimitForTest, Viewer: apitest.EveryProjectViewer, Clock: clocktest.Held()}
+			parameters := searchkit.SearchParameters{Text: "meridian", Limit: search.SearchMaxLimitForTest, Viewer: apitest.EveryProjectViewer, Clock: clocktest.Held()}
 			ctx, cancel := context.WithCancel(core.WithHeldViewerForTest(t.Context(), parameters.Viewer))
 			defer cancel()
 			type result struct {
@@ -240,7 +241,7 @@ func TestEachDegradedReasonAndCauseIsOnTheRecordAndTheCounter(t *testing.T) {
 			case "embedding timeout":
 				drive = func() {
 					started()
-					fake.Advance(core.SearchEmbedTimeoutForTest)
+					fake.Advance(searchkit.SearchEmbedTimeoutForTest)
 				}
 			case "embedding canceled":
 				drive = func() {
@@ -276,13 +277,13 @@ func TestEachDegradedReasonAndCauseIsOnTheRecordAndTheCounter(t *testing.T) {
 			case "reach fails":
 				apitest.SeedExec(t, database, "make the reach unavailable", `alter table public.meaning_vectors_residency rename to unavailable_residency`)
 			case "filter budget":
-				(*core.SearchParametersTextForTest(&parameters)), (*core.SearchParametersAuthorForTest(&parameters)) = filteredQuery, filteredAuthor
+				(*searchkit.SearchParametersTextForTest(&parameters)), (*searchkit.SearchParametersAuthorForTest(&parameters)) = filteredQuery, filteredAuthor
 				served.MeaningGraphTuning = func(kind store.MeaningGraphKind) store.MeaningGraphKind {
 					kind.L, kind.OneProjectDepth, kind.D = filteredDepth, filteredDepth, filteredMergeDepth
 					return kind
 				}
 				served.MeaningFilteredTuning = func(graph string, budget core.MeaningFilteredBudgetForTest) core.MeaningFilteredBudgetForTest {
-					(*core.MeaningFilteredBudgetAllowanceForTest(&budget)), (*core.MeaningFilteredBudgetPassRowsForTest(&budget)), (*core.MeaningFilteredBudgetExactWindowsForTest(&budget)) = core.SearchStatementBoundForAPI, filteredAmpleRows, filteredAmpleRows
+					(*core.MeaningFilteredBudgetAllowanceForTest(&budget)), (*core.MeaningFilteredBudgetPassRowsForTest(&budget)), (*core.MeaningFilteredBudgetExactWindowsForTest(&budget)) = searchkit.SearchStatementBoundForAPI, filteredAmpleRows, filteredAmpleRows
 					if graph == "comment" {
 						(*core.MeaningFilteredBudgetExactWindowsForTest(&budget)) = 1
 					}
@@ -414,11 +415,11 @@ func TestASearchRecordRefusesADegradedReasonOrCauseOutsideItsLists(t *testing.T)
 		{name: "a reason outside the list", reason: "slow", refusedBy: "search_records_degraded_check"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			trace := core.NewSearchTrace()
-			core.SearchTraceTakeForTest(trace, directSearchOrigin(), core.SearchParameters{Text: "lighthouse " + row.name, Limit: core.SearchDefaultLimit})
-			core.SearchTraceNoteDegradedForTest(trace, row.reason, row.cause)
-			core.SearchTraceSettleForTest(trace, t.Context(), displaymodel.SearchResponse{Degraded: row.reason}, nil)
-			err := core.ServerInsertSearchRecordForTest(served.Server, t.Context(), trace, "marks-test")
+			trace := searchkit.NewSearchTrace()
+			searchkit.SearchTraceTakeForTest(trace, directSearchOrigin(), searchkit.SearchParameters{Text: "lighthouse " + row.name, Limit: searchkit.SearchDefaultLimit})
+			searchkit.SearchTraceNoteDegradedForTest(trace, row.reason, row.cause)
+			searchkit.SearchTraceSettleForTest(trace, t.Context(), displaymodel.SearchResponse{Degraded: row.reason}, nil)
+			err := searchkit.ServerInsertSearchRecordForTest(served.Server, t.Context(), trace, "marks-test")
 			var refusal *pgconn.PgError
 			switch {
 			case row.refusedBy == "" && err != nil:

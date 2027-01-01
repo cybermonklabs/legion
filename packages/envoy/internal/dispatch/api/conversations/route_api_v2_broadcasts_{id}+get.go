@@ -18,9 +18,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"BROADCAST_NOT_FOUND for an id no broadcast has, and for a broadcast with no such recipient.",
 		Handler:  (&Server{Server: s}).getBroadcast,
 		Resource: "broadcasts", Kind: core.KindItemForAPI, Key: "{id}",
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: BroadcastRead{}},
-		IDs:         &core.IdRoute{Reason: "a broadcast id: one send to many sessions"},
-		Refusals:    []apicode.Refusal{core.UndeclaredKeyRefusal, broadcastMissingRefusal},
-		RefusalForm: core.RefusalProblem,
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: BroadcastRead{}},
+		IDs:      &core.IdRoute{Reason: "a broadcast id: one send to many sessions"},
+		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, broadcastMissingRefusal},
 	}
 })

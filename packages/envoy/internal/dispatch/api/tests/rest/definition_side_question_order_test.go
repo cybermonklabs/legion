@@ -13,7 +13,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -97,10 +98,10 @@ func TestADefinitionsExpiredSideQuestionClaimCannotSettleItsSuccessor(t *testing
 	rig.OweSideQuestion(defined.ID)
 	ctx := t.Context()
 	first, err := api.ServerClaimSideQuestionForTest(rig.Served, ctx, defined.ID)
-	if err != nil || core.SideQuestionClaimAtForTest(&first).IsZero() {
+	if err != nil || graphkit.SideQuestionClaimAtForTest(&first).IsZero() {
 		t.Fatalf("the first worker claims the question: %v, %v", first, err)
 	}
-	if refused, err := api.ServerClaimSideQuestionForTest(rig.Served, ctx, defined.ID); err != nil || !core.SideQuestionClaimAtForTest(&refused).IsZero() {
+	if refused, err := api.ServerClaimSideQuestionForTest(rig.Served, ctx, defined.ID); err != nil || !graphkit.SideQuestionClaimAtForTest(&refused).IsZero() {
 		t.Fatalf("a live claim excludes a competing worker: %v, %v", refused, err)
 	}
 	if _, err := rig.Database.Pool.Exec(ctx, `
@@ -109,8 +110,8 @@ func TestADefinitionsExpiredSideQuestionClaimCannotSettleItsSuccessor(t *testing
 		t.Fatal(err)
 	}
 	successor, err := api.ServerClaimSideQuestionForTest(rig.Served, ctx, defined.ID)
-	if err != nil || core.SideQuestionClaimAtForTest(&successor).IsZero() || core.SideQuestionClaimAtForTest(&successor).Equal((*core.SideQuestionClaimAtForTest(&first))) ||
-		core.SideQuestionClaimWriterForTest(&successor) != apitest.AskWriter || core.SideQuestionClaimQuestionForTest(&successor) != question {
+	if err != nil || graphkit.SideQuestionClaimAtForTest(&successor).IsZero() || graphkit.SideQuestionClaimAtForTest(&successor).Equal((*graphkit.SideQuestionClaimAtForTest(&first))) ||
+		graphkit.SideQuestionClaimWriterForTest(&successor) != apitest.AskWriter || graphkit.SideQuestionClaimQuestionForTest(&successor) != question {
 		t.Fatalf("a successor claims the same question after expiry: %v, %v", successor, err)
 	}
 	if err := api.ServerSettleSideQuestionForTest(rig.Served, first, false); err != nil {
@@ -122,7 +123,7 @@ func TestADefinitionsExpiredSideQuestionClaimCannotSettleItsSuccessor(t *testing
 	if err := api.ServerSettleSideQuestionForTest(rig.Served, successor, true); err != nil {
 		t.Fatal(err)
 	}
-	if refused, err := api.ServerClaimSideQuestionForTest(rig.Served, ctx, defined.ID); err != nil || !core.SideQuestionClaimAtForTest(&refused).IsZero() {
+	if refused, err := api.ServerClaimSideQuestionForTest(rig.Served, ctx, defined.ID); err != nil || !graphkit.SideQuestionClaimAtForTest(&refused).IsZero() {
 		t.Fatalf("the successor's settlement prevents another claim: %v, %v", refused, err)
 	}
 }
@@ -171,7 +172,7 @@ func TestADefinitionRecoveryAndDeliverySweepSendOneSideQuestion(t *testing.T) {
 		t.Fatal("the sweep neither returned nor reached the listener while the worker was held")
 	}
 	release()
-	rig.CompletedDefinition("alice", core.DefinitionReadForTest{ID: defined.ID, State: core.DefinitionDefiningForTest})
+	rig.CompletedDefinition("alice", graphkit.DefinitionReadForTest{ID: defined.ID, State: graphkit.DefinitionDefiningForTest})
 	if sent := len(rig.DefinitionFrames(defined.ID)) - before; sent != 1 {
 		t.Fatalf("the recovered worker and sweep sent %d frames, want exactly one", sent)
 	}
@@ -203,7 +204,7 @@ func TestAnOwedSideQuestionWhoseWaitEndedBeforeItsSendIsNotSent(t *testing.T) {
 	if stored := rig.StoredSideQuestion(defined.ID); !stored.Cleared() || stored.Owed {
 		t.Fatalf("the definition's row after the next pass = %v, want its writer and question cleared and its mark settled", stored)
 	}
-	if agent := rig.AgentOf(defined.ID); agent.State != core.DefinitionAgentNoneForTest || agent.Session != "" || agent.Question != "" {
+	if agent := rig.AgentOf(defined.ID); agent.State != graphkit.DefinitionAgentNoneForTest || agent.Session != "" || agent.Question != "" {
 		t.Fatalf("the definition's agent = %+v, want no side question", agent)
 	}
 }
@@ -230,7 +231,7 @@ func testAnswerBehindAClearOfItsSideQuestion(t *testing.T, version string) {
 	}
 	defer clearing.Rollback(ctx)
 	cleared, err := clearing.Exec(ctx,
-		`update definitions set `+core.SettleUnsentSideQuestionSetForTest+` where id = $1::uuid and question_owed`, defined.ID)
+		`update definitions set `+graphkit.SettleUnsentSideQuestionSetForTest+` where id = $1::uuid and question_owed`, defined.ID)
 	if err != nil || cleared.RowsAffected() != 1 {
 		t.Fatalf("clear definition %s's side question: %d rows, %v", defined.ID, cleared.RowsAffected(), err)
 	}
@@ -255,7 +256,7 @@ func testAnswerBehindAClearOfItsSideQuestion(t *testing.T, version string) {
 	if stored := rig.StoredSideQuestion(defined.ID); !stored.Cleared() || stored.Owed {
 		t.Fatalf("the definition's row after the refused answer = %v, want no answer, no writer and no question", stored)
 	}
-	if agent := rig.AgentOf(defined.ID); agent.State != core.DefinitionAgentNoneForTest || agent.Session != "" || agent.Question != "" || agent.Answer != "" {
+	if agent := rig.AgentOf(defined.ID); agent.State != graphkit.DefinitionAgentNoneForTest || agent.Session != "" || agent.Question != "" || agent.Answer != "" {
 		t.Fatalf("the definition's agent after the refused answer = %+v, want no side question", agent)
 	}
 }
@@ -268,13 +269,13 @@ func TestAClearWhoseWriteWaitedBehindASideQuestionSendKeepsTheSentQuestion(t *te
 	rig.OweSideQuestion(defined.ID)
 	ctx := context.Background()
 	claim, err := api.ServerClaimSideQuestionForTest(rig.Served, ctx, defined.ID)
-	if err != nil || core.SideQuestionClaimAtForTest(&claim).IsZero() {
+	if err != nil || graphkit.SideQuestionClaimAtForTest(&claim).IsZero() {
 		t.Fatalf("claim the side question: %v, %v", claim, err)
 	}
 	rig.EndSideQuestionWait(defined.ID)
 	if err := rig.Database.Pool.QueryRow(ctx, `
 		update definitions set side_question_claimed_at = now() - interval '20 seconds'
-		where id = $1 returning side_question_claimed_at`, defined.ID).Scan(&(*core.SideQuestionClaimAtForTest(&claim))); err != nil {
+		where id = $1 returning side_question_claimed_at`, defined.ID).Scan(&(*graphkit.SideQuestionClaimAtForTest(&claim))); err != nil {
 		t.Fatal(err)
 	}
 	settling, err := rig.Database.Pool.Begin(ctx)
@@ -282,7 +283,7 @@ func TestAClearWhoseWriteWaitedBehindASideQuestionSendKeepsTheSentQuestion(t *te
 		t.Fatalf("begin the side question's settle: %v", err)
 	}
 	defer settling.Rollback(ctx)
-	settled, err := settling.Exec(ctx, core.SettleSentSideQuestionSQLForTest, core.SideQuestionClaimIdForTest(&claim), (*core.SideQuestionClaimAtForTest(&claim)))
+	settled, err := settling.Exec(ctx, graphkit.SettleSentSideQuestionSQLForTest, graphkit.SideQuestionClaimIdForTest(&claim), (*graphkit.SideQuestionClaimAtForTest(&claim)))
 	if err != nil || settled.RowsAffected() != 1 {
 		t.Fatalf("settle definition %s's side question as sent: %d rows, %v", defined.ID, settled.RowsAffected(), err)
 	}
@@ -306,7 +307,7 @@ func TestAClearWhoseWriteWaitedBehindASideQuestionSendKeepsTheSentQuestion(t *te
 	if stored := rig.StoredSideQuestion(defined.ID); !stored.Asks(apitest.AskWriter, question) || stored.Owed {
 		t.Fatalf("the definition's row after the clear = %v, want %s's side question %q, settled, with no answer", stored, apitest.AskWriter, question)
 	}
-	if agent := rig.AgentOf(defined.ID); agent.State != core.DefinitionAgentUnansweredForTest || agent.Session != apitest.AskWriter ||
+	if agent := rig.AgentOf(defined.ID); agent.State != graphkit.DefinitionAgentUnansweredForTest || agent.Session != apitest.AskWriter ||
 		agent.Question != question || agent.Answer != "" {
 		t.Fatalf("the definition's agent after the clear = %+v, want %s's unanswered side question %q", agent, apitest.AskWriter, question)
 	}

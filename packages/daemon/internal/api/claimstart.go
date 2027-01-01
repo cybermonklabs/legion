@@ -140,16 +140,6 @@ func (s *server) endRetriedTaskWaits(ctx context.Context, launch claim.TaskLaunc
 	if !ok || s.pool == nil {
 		return nil
 	}
-	pending, err := store.ReadOnly(ctx, s.pool, "read whether a task wait of the issue is pending", func(ctx context.Context, tx pgx.Tx) (bool, error) {
-		var pending bool
-		err := tx.QueryRow(ctx, `select exists (
-			select 1 from outbox o join processed_events e on e.source = 'task-wait-deadline' and e.event_id = o.payload->>'id'
-			where o.issue = $1 and o.kind = $2)`, launch.Issue, record.OutboxKindWaitDue).Scan(&pending)
-		return pending, err
-	})
-	if err != nil || !pending {
-		return err
-	}
 	saved, found, err := store.TaskWaitLaunch(ctx, s.pool, launch.Issue, launch.Task, launch.Attempt, launch.Launch)
 	if err != nil || !found {
 		return err

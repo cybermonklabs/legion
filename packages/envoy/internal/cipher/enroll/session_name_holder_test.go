@@ -548,3 +548,85 @@ func TestAPairedAccountsEnrollmentAfterItsExchangeTookTheNameTakesWhatItCarries(
 		t.Fatalf("the enrolment logged takes %+v, want none: its account held the name already, so it took the name from nobody", takes)
 	}
 }
+
+// A session name binds to one principal, NamePrincipal's. Create reads it from the login and the
+// enrollment it makes (namePrincipal), and the receipt sweep of package requests reads it again
+// from the row that Create stored, to tell whether another principal holds the name that an ended
+// request named. Both read it through NamePrincipal, so only the row can make them differ: a
+// column that Create leaves out, or fills from another value than the one it decided from. So,
+// for each kind of enrollment that binds a name, this test reads the row's kind, operator,
+// subject, launcher service and session as the sweep reads them, and wants NamePrincipal of that
+// row to be the principal that Create bound the name to, and that principal to be the one that
+// the case states.
+func TestTheRowOfEachEnrollmentNamesThePrincipalCreateBoundItsNameTo(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	svc := newService(t)
+	issuer, key := withPodVerifier(t, svc)
+	pods := newPodPersonRig(t)
+	pods.attesting()
+	machine := google.MachineSubject(google.Identity{Account: machineAccountEmail}, "tp-machine")
+	session := func(t *testing.T, cred Credential, name string) (*Service, uuid.UUID) {
+		t.Helper()
+		enr, err := svc.Create(ctx, cred, Enrollment{Kind: "session", RuntimeID: "box-" + name, Thumbprint: "tp-box-" + name, SessionID: str(name)})
+		if err != nil {
+			t.Fatalf("Create(session %s): %v", name, err)
+		}
+		return svc, enr.ID
+	}
+	for _, c := range []struct {
+		name   string
+		enroll func(t *testing.T) (*Service, uuid.UUID)
+		want   string
+	}{
+		{"a person's box session", func(t *testing.T) (*Service, uuid.UUID) {
+			return session(t, mintCredential(t, svc, str(adaPerson), nil, "devbox"), "name-of-a-box-session")
+		}, exchange.PersonPrincipal(adaPerson)},
+		{"a person's sign-in on a machine", func(t *testing.T) (*Service, uuid.UUID) {
+			return session(t, personsSignIn(t, svc, adaPerson), "name-of-a-sign-in")
+		}, exchange.PersonPrincipal(adaPerson)},
+		{"a machine's own session", func(t *testing.T) (*Service, uuid.UUID) {
+			return session(t, machineCredentialFor(t, svc, machine, "tp-machine"), "name-of-a-machine-session")
+		}, google.Principal(machineAccountEmail)},
+		{"a pod its service launched under a name", func(t *testing.T) (*Service, uuid.UUID) {
+			_, enr := carryEnrollment(t, svc, issuer, key, "pod", "name-of-a-launched-pod")
+			return svc, enr.ID
+		}, kubernetes.Principal(carryPodAccount)},
+		{"a pod a machine launched under a name", func(t *testing.T) (*Service, uuid.UUID) {
+			const fleetPod = "system:serviceaccount:fleet:worker"
+			if svc.ServicesByAccount == nil {
+				svc.ServicesByAccount = map[string]string{}
+			}
+			svc.ServicesByAccount[fleetPod] = machineFleet
+			launcher := google.MachineSubject(google.Identity{Account: machineAccountEmail}, "tp-machine-launcher")
+			enr, err := svc.Create(ctx, machineCredentialFor(t, svc, launcher, "tp-machine-launcher"), Enrollment{Kind: "pod", RuntimeID: "name-of-a-machine-pod",
+				Thumbprint: "tp-name-of-a-machine-pod", SessionID: str("name-of-a-machine-pod"), PodToken: mintPodToken(t, issuer, key, fleetPod, "name-of-a-machine-pod")})
+			if err != nil {
+				t.Fatalf("Create(pod a machine launched): %v", err)
+			}
+			return svc, enr.ID
+		}, kubernetes.Principal("system:serviceaccount:fleet:worker")},
+		{"a person's pod named for the session its Sandbox recorded", func(t *testing.T) (*Service, uuid.UUID) {
+			return pods.svc, pods.startInSandbox(t, sandboxPod{owner: adaPerson, name: "agent-0", uid: "pod-uid-recorded", session: recordedSession}).enr.ID
+		}, exchange.PersonPrincipal(adaPerson)},
+		{"a person's pod named for its UID", func(t *testing.T) (*Service, uuid.UUID) {
+			return pods.svc, pods.start(t, adaPerson, "agent-1", "pod-uid-unrecorded").enr.ID
+		}, kubernetes.Principal(podPersonAccount)},
+	} {
+		owner, id := c.enroll(t)
+		var row NameRow
+		if err := owner.Store.Pool.QueryRow(ctx, `select e.kind, coalesce(e.operator, ''), coalesce(e.subject, ''), coalesce(c.service, ''), coalesce(e.session_id, '')
+			from enrollments e left join launcher_credentials c on c.id = e.launcher_credential_id where e.id = $1`, id).
+			Scan(&row.Kind, &row.Operator, &row.Subject, &row.LauncherService, &row.Session); err != nil {
+			t.Fatalf("%s: read the row of enrollment %s: %v", c.name, id, err)
+		}
+		bound := sessionNameHolder(t, owner, row.Session)
+		if bound != c.want {
+			t.Errorf("%s: Create bound the name %q to %q; want %q", c.name, row.Session, bound, c.want)
+		}
+		if read := NamePrincipal(owner.Subjects, row); read != bound {
+			t.Errorf("%s: the row of enrollment %s reads %+v, whose name NamePrincipal gives to %q, while Create bound the name %q to %q: the receipt sweep would read another principal than the one that holds the name",
+				c.name, id, row, read, row.Session, bound)
+		}
+	}
+}

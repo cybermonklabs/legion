@@ -135,9 +135,9 @@ func TestDaemonGrantProtectsProjectWakesAndReplies(t *testing.T) {
 				}
 				t.Logf("refused %s", subject)
 			}
-			got, err := conn.RequestWithContext(ctx, info, nil)
+			got, err := legacyConn.RequestWithContext(ctx, info, nil)
 			require.NoError(t, err)
-			require.Contains(t, string(got.Data), `"name":"ENVOY_NOTIFICATIONS"`)
+			require.Contains(t, string(got.Data), `"name":"ENVOY_NOTIFICATIONS"`, "control: the wide grant reads the stream's info")
 			publish := func(c *nats.Conn, subject, body string) {
 				t.Helper()
 				require.NoError(t, c.Publish(subject, []byte(body)))
@@ -182,7 +182,7 @@ func TestDaemonGrantProtectsProjectWakesAndReplies(t *testing.T) {
 			ownNotice, peerNotice := bus.KeptDaemonSubject("ACME", "legion-acme-controller"), bus.KeptDaemonSubject("PEER", "legion-peer-controller")
 			for _, subject := range []string{foreignCreate, create + "legion-go-PEER-private-wake." + foreign,
 				create + "legion-go-ACME-wake-project%2." + own, create + "legion-go-ACME-wake-project%2.notifications.legion.acme.wake",
-				get, direct + foreign, direct + "notifications.legion.peer.wake", "$JS.API.STREAM.INFO.OTHER", foreign,
+				info, get, direct + foreign, direct + "notifications.legion.peer.wake", "$JS.API.STREAM.INFO.OTHER", foreign,
 				"$JS.API.CONSUMER.INFO." + peerDurable, "$JS.API.CONSUMER.MSG.NEXT." + peerDurable,
 				"$JS.API.CONSUMER.DELETE." + peerDurable, "$JS.ACK." + peerDurable + ".1.1.1.1.0",
 				"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.clickhouse-notifications",

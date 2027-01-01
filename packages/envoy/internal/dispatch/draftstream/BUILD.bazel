@@ -5,7 +5,10 @@ go_library(
     srcs = ["draftstream.go"],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/draftstream",
     visibility = ["//packages/envoy:__subpackages__"],
-    deps = ["//packages/envoy/clock"],
+    deps = [
+        "//packages/envoy/clock",
+        "//packages/envoy/internal/dispatch/httpanswer",
+    ],
 )
 
 go_test(

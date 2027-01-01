@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -441,7 +442,7 @@ func TestRemovedDependencyNotifiesTheRetainedPlanHolder(t *testing.T) {
 	`, waiting.Issue.Key, taken, producer.Need("target")).Scan(&targets); err != nil {
 		t.Fatal(err)
 	}
-	want := "role:" + core.LegionRoleTokenOfForTest(holder.Issue.Key, "architect")
+	want := "role:" + legionkit.LegionRoleTokenOfForTest(holder.Issue.Key, "architect")
 	if len(targets) != 1 || targets[0] != want {
 		t.Fatalf("the removal left durable notice targets %v, want only the original grant holder's architect %s", targets, want)
 	}

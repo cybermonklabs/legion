@@ -17,6 +17,7 @@ import {
   getIssueArtifactText,
 } from "./api";
 import { documentEditor, openSpec, pickVersion, typeAtEnd } from "./editor";
+import { viewPanel } from "./issue-views";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
 import { pastePicture } from "./sends";
 import { sessionIds } from "./session-ids";
@@ -87,8 +88,7 @@ test("a picture pasted into an issue message shows inline in the conversation", 
       body: `The broken layout: ${syntax}`,
     });
 
-    const link = page
-      .locator("#issue-conversation-panel")
+    const link = viewPanel(page, "All")
       .getByRole("link", { name: "shot.png" })
       .filter({ has: page.locator("img") });
     await expect(link).toHaveAttribute("href", `/issues/${issue.key}/artifacts/shot-png?v=1`);
@@ -136,9 +136,7 @@ test("a picture pasted into an ask's answer shows inline in the answer", async (
     });
 
     await page.goto(`/issues/${issue.key}/conversation`);
-    const picture = page
-      .locator("#issue-conversation-panel")
-      .getByRole("img", { name: "screen.png" });
+    const picture = viewPanel(page, "All").getByRole("img", { name: "screen.png" });
     await expectDrawn(picture, `/api/v1/issues/${issue.key}/artifacts/screen-png/versions/1`);
   } finally {
     await alice.close();
@@ -358,7 +356,7 @@ test("a picture line the browser cannot draw, at a version or not, shows a link;
   }
 });
 
-test("a long-named picture in a comment draws, its link to a long-named document opens it, and the bare page URL stays a plain link", async ({
+test("a long-named picture in a comment draws, its link to a long-named document opens it, and a page URL past a reference's bound stays a plain link", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -366,7 +364,8 @@ test("a long-named picture in a comment draws, its link to a long-named document
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
-    const pictureName = `${"a".repeat(2600)}.png`;
+    const longestKey = 512;
+    const pictureName = `${"a".repeat(longestKey - `${issue.key}/-png`.length)}.png`;
     const upload = await page.request.post(`/api/v1/issues/${issue.key}/artifacts`, {
       headers: { Origin: dashboardOrigin },
       multipart: {
@@ -382,20 +381,20 @@ test("a long-named picture in a comment draws, its link to a long-named document
     const pictureSlug = ((await upload.json()) as ArtifactUploadResponse).artifact.slug;
     const design = await createIssueArtifact(issue.key, {
       content: "# Design\n\nThe long-named design.\n",
-      name: `${"design ".repeat(372)}.md`,
+      name: `${"d".repeat(longestKey - `${issue.key}/-md`.length)}.md`,
     });
     const designSlug = design.artifact.slug;
     for (const slug of [pictureSlug, designSlug]) {
-      const keyBytes = Buffer.byteLength(`${issue.key}/${slug}`);
-      expect(keyBytes).toBeGreaterThan(2048);
-      expect(keyBytes).toBeLessThanOrEqual(2692);
+      expect(Buffer.byteLength(`${issue.key}/${slug}`)).toBe(longestKey);
     }
     const designTarget = `dispatch://${issue.key}/artifact/${designSlug}`;
     const path = `/issues/${issue.key}/artifacts/${designSlug}`;
-    const bareUrl = `${dashboardOrigin}${path}`;
+    const unreferableSlug = "u".repeat(2048);
+    const unreferableTarget = `dispatch://${issue.key}/artifact/${unreferableSlug}`;
+    const bareUrl = `${dashboardOrigin}/issues/${issue.key}/artifacts/${unreferableSlug}`;
     const blockTarget = `dispatch://${issue.key}/spec#b-${"b".repeat(257)}`;
     const comment = await createComment(issue.key, {
-      body: `![shot](dispatch://${issue.key}/artifact/${pictureSlug}@v1)\n\nSee [design](${designTarget}).\n\nBare: ${bareUrl}\n\nAngle: <${designTarget}>\n\nSelf: [${designTarget}](${designTarget})\n\nBlock: <${blockTarget}>`,
+      body: `![shot](dispatch://${issue.key}/artifact/${pictureSlug}@v1)\n\nSee [design](${designTarget}).\n\nBare: ${bareUrl}\n\nAngle: <${unreferableTarget}>\n\nSelf: [${unreferableTarget}](${unreferableTarget})\n\nBlock: <${blockTarget}>`,
     });
 
     await page.clock.install();
@@ -418,8 +417,8 @@ test("a long-named picture in a comment draws, its link to a long-named document
     await expect(bare).toHaveText(bareUrl);
     await expect(bare).not.toHaveAttribute("data-dispatch-ref");
     for (const [label, words] of [
-      ["Angle:", designTarget],
-      ["Self:", designTarget],
+      ["Angle:", unreferableTarget],
+      ["Self:", unreferableTarget],
       ["Block:", blockTarget],
     ] as const) {
       const paragraph = thread.locator("p", { hasText: label });

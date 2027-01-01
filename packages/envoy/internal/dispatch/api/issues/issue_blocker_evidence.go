@@ -104,7 +104,7 @@ func (s *Server) ReadIssueBlockerEvidence(ctx context.Context, key string, lastS
 		return nil, err
 	}
 	versions := plansByIssue[key].Versions
-	if err := core.RedactVisiblePlanVersions(ctx, pool, versions); err != nil {
+	if err := RedactVisiblePlanVersions(ctx, pool, versions); err != nil {
 		return nil, err
 	}
 	plans := make([]issueBlockerPlan, len(versions))

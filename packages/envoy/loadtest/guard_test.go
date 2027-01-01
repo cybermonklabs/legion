@@ -521,7 +521,7 @@ func TestForeignCommandsRequireTheirOwnPersonalTokenPaths(t *testing.T) {
 			writeFixtureJSON(t, stackPath, stack)
 			seed := filepath.Join(root, "seed.json")
 			writeFixtureJSON(t, seed, conditionalFixtureSeed())
-			mix := credentialFileAt(t, "routes.txt", "1 cli token GET /api/v1/whoami\n")
+			mix := credentialFileAt(t, "routes.txt", "1 cli token GET /api/v2/me\n")
 			localTokens := filepath.Join(root, tokensFileName)
 			if err := os.WriteFile(localTokens, []byte("not a tokens file"), 0o600); err != nil {
 				t.Fatal(err)
@@ -610,8 +610,8 @@ func TestPersonalTokenPathDefaultsFollowTheResolvedLocalStack(t *testing.T) {
 	if err := os.WriteFile(explicit, raw, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	tokenMix := credentialFileAt(t, "token-routes.txt", "1 cli token GET /api/v1/whoami\n")
-	plainMix := credentialFileAt(t, "plain-routes.txt", "1 pod agent GET /api/v1/projects\n")
+	tokenMix := credentialFileAt(t, "token-routes.txt", "1 cli token GET /api/v2/me\n")
+	plainMix := credentialFileAt(t, "plain-routes.txt", "1 pod agent GET /api/v2/projects\n")
 	foreign := []string{"-allow-foreign", "-url", srv.URL, "-listener", srv.URL,
 		"-nats", "nats://127.0.0.1:1", "-nats-mon", srv.URL, "-pprof", srv.URL,
 		"-pg", "postgres://postgres@127.0.0.1:1/dispatch?sslmode=disable",

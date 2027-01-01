@@ -190,14 +190,11 @@ func TestHelpExamplesRunAsTheirClass(t *testing.T) {
 			t.Run(path+"/"+e.Command, func(t *testing.T) {
 				t.Parallel()
 				run, err := exampleProblem(t, e)
-				switch {
-				case errors.Is(err, errNotBuilt):
-					t.Logf("%s (%s): %v", e.Command, e.Class, err)
-				case err != nil:
+				if err != nil {
 					t.Errorf("%s (%s): %v", e.Command, e.Class, err)
-				default:
-					t.Logf("%s (%s): exit 0, reached %q", e.Command, e.Class, run.reached)
+					return
 				}
+				t.Logf("%s (%s): exit 0, reached %q", e.Command, e.Class, run.reached)
 			})
 		}
 	}

@@ -21,8 +21,40 @@ type projectRelease struct {
 	sweeping     chan struct{}
 }
 
+// mark begins a release's pause of the project's starts. It refuses while another release holds the
+// pause, and a new release starts with no hook and with its acts unfinished.
 func (r *projectRelease) mark() bool {
-	return r.marked.CompareAndSwap(false, true)
+	if !r.marked.CompareAndSwap(false, true) {
+		return false
+	}
+	r.hook.Store(nil)
+	r.finishedActs.Store(false)
+	return true
+}
+
+// episode is the id of the release whose pause holds the project's starts, once that release is
+// recorded.
+func (r *projectRelease) episode() (int64, bool) {
+	hook := r.recordedHook()
+	if hook == nil || !r.held() {
+		return 0, false
+	}
+	return hook.id, true
+}
+
+// complete ends the pause of release id, and of no other release: the completion of an earlier
+// release leaves a later release's pause standing. It reports whether this call ended the pause,
+// which happens once for each release.
+func (r *projectRelease) complete(id int64) bool {
+	if r == nil {
+		return false
+	}
+	hook := r.hook.Load()
+	if hook == nil || hook.id != id || !r.marked.Load() || !r.hook.CompareAndSwap(hook, nil) {
+		return false
+	}
+	r.unmark()
+	return true
 }
 
 func (r *projectRelease) recorded(hook releaseAskHook) {

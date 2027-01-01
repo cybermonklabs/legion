@@ -19,8 +19,8 @@ import "github.com/sjawhar/envoy/internal/dispatch/store"
 // A binary that takes fewer slots than it asks lowers its -test.parallel and no process count,
 // since FewestProcesses is this number.
 //
-// A server needs 8 x 143 test process connections + 20 suite connections + 3 reserved
-// superuser connections = 1167 to run all eight processes without shrinking their pools.
+// A server needs 8 x 142 test process connections + 20 suite connections + 3 reserved
+// superuser connections = 1159 to run all eight processes without shrinking their pools.
 // Every CI Postgres service allows 1255 (.github/scripts/postgres-service-settings.sh).
 //
 // A test that comes to need more than MaxProcessesAtOnce is refused by name, and
@@ -67,5 +67,5 @@ const ServerConnections = RequiredConnections + SuiteHeadroom
 // MaxProcessesAtOnce processes of store.ConnectionsPerTestProcess each, the test hooks' listener
 // counted, beside SuiteHeadroom. The Bazel PostgreSQL service allows that full budget, and the
 // pod's legion-testpg allows it plus the superuser reserve, so PoolBudget does not scale down its
-// pools there.
+// pools there. A pod's legion-testpg allows 1183 connections, and CI's Postgres allows 1255.
 const FullSizeServerConnections = MaxProcessesAtOnce*store.ConnectionsPerTestProcess + SuiteHeadroom

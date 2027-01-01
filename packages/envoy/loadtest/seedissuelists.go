@@ -216,7 +216,7 @@ func writeRestrictedReader(ctx context.Context, db issueListDB, corpus issuelist
 	}
 	var sees []string
 	var restricted, private, listed bool
-	if err := tx.QueryRow(ctx, access.VisibleProjectsSQL, issueListRestrictedReader, false, false, []string(nil)).
+	if err := tx.QueryRow(ctx, access.VisibleProjectsSQL, issueListRestrictedReader, false, false, []string(nil), false).
 		Scan(&sees, &restricted, &private, &listed); err != nil {
 		return project, fmt.Errorf("read what the restricted reader %s sees: %w", issueListRestrictedReader, err)
 	}
@@ -310,7 +310,7 @@ func writePrivateProject(ctx context.Context, db issueListDB, corpus issuelistse
 	for _, r := range readers {
 		var sees []string
 		var restricted, private, held bool
-		if err := tx.QueryRow(ctx, access.VisibleProjectsSQL, r.person, false, r.agent, []string(nil)).
+		if err := tx.QueryRow(ctx, access.VisibleProjectsSQL, r.person, false, r.agent, []string(nil), false).
 			Scan(&sees, &restricted, &private, &held); err != nil {
 			return project, fmt.Errorf("read what %s sees: %w", r.what, err)
 		}

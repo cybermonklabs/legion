@@ -85,7 +85,9 @@ type LiveUnsubscribe struct {
 
 // DeliveryLiveSnapshot is a subscription's first answer: exactly the matching GET route's body
 // for the resolved window, the change position it reflects, when that change was recorded (nil
-// while the log is empty), and the revision of every key the body holds.
+// while the log is empty), and the revision of every key the body holds. The log holds the changes of
+// every project, so to a reader who does not see each of them, Seq is "0" and ChangedAt is nil, here
+// and in a delta.
 type DeliveryLiveSnapshot struct {
 	Type      string           `json:"type"`
 	Sub       string           `json:"sub"`

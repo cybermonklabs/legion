@@ -173,7 +173,7 @@ func TestEveryAgentRouteWaitsForItsStreamWhereTheRecordNamesItTheAgentOfARun(t *
 			seedIssueAt(t, r.h, issue, phase.Testing)
 			tester := newLiveClaim(t, r.h, issue, claim.RoleTester)
 			r.runs(t, issue, testingPlace, tester.token)
-			seedCheck(t, r.h, issue, claim.RoleTester, false, false)
+			seedCheck(t, r.h, issue, claim.RoleTester, false)
 			return []agentRequest{{tester.token, func() *httptest.ResponseRecorder {
 				return r.h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "production check passed",
 					Verdict: "pass", CheckOpenedAt: &checkOpenedAt, LookID: checkLookID})

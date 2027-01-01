@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -227,11 +228,11 @@ func TestAPageWithAResolvedAskReadsOnOneConnection(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(row.ctx, 10*time.Second)
 			defer cancel()
-			parameters := core.SearchParameters{
+			parameters := searchkit.SearchParameters{
 				Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer, Trees: true, Display: true,
 				Deadline: time.Now().Add(time.Minute), Clock: clock.Real(),
 			}
-			reads := w.served.SearchReads(parameters)
+			reads := searchkit.Of(w.served.Server).SearchReads(parameters)
 			rows, err := reads.Query(ctx, "select 1 where false")
 			if err != nil {
 				t.Fatalf("send a read of no rows: %v", err)
@@ -245,7 +246,7 @@ func TestAPageWithAResolvedAskReadsOnOneConnection(t *testing.T) {
 				t.Fatalf("the read after one whose rows had ended = %d, %v; want 2 on the connection that one gave back", next, err)
 			}
 			results := []displaymodel.SearchResult{{Kind: "ask", ID: id}}
-			if err := core.ServerReadAfterPageForTest(w.served.Server, core.WithHeldViewerForTest(ctx, apitest.EveryProjectViewer), reads, parameters, results); err != nil {
+			if err := searchkit.ServerReadAfterPageForTest(w.served.Server, core.WithHeldViewerForTest(ctx, apitest.EveryProjectViewer), reads, parameters, results); err != nil {
 				t.Fatalf("the page's reads did not end on the pool's one connection: %v", err)
 			}
 			if ask := results[0].Ask; ask == nil || ask.State != row.state || ask.Answer == nil ||

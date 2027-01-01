@@ -22,6 +22,7 @@ func runSessionBroadcast(cmd *cobra.Command, _ []string) error {
 	}
 	in := envoyops.BroadcastInput{Filter: sessionFilter(cmd), InvocationID: invocation}
 	in.AllMachines, _ = cmd.Flags().GetBool("all-machines")
+	in.Filter.Local, _ = cmd.Flags().GetBool("local")
 	if dryRun, _ := cmd.Flags().GetBool("dry-run"); dryRun {
 		preview, err := ops.PreviewBroadcast(cmd.Context(), in)
 		if err != nil {
@@ -50,7 +51,7 @@ func runSessionBroadcast(cmd *cobra.Command, _ []string) error {
 // socket names, which the filters cannot name.
 func previewText(preview envoyops.BroadcastPreview) string {
 	if list := preview.Sessions; list != nil {
-		return sessionLines(list.Items) + fmt.Sprintf("Would send to %d sessions; the first page counted %d.\n", len(list.Items), list.Total)
+		return sessionLines(list.Items) + fmt.Sprintf("Would send to %d sessions.\n", len(list.Items))
 	}
 	var text strings.Builder
 	text.WriteString("This preview made no connection, so it lists no sessions. The send reads the sessions that match these filters:\n")

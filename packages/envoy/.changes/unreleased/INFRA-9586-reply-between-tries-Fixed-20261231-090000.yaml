@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  A session's reply to a message or a mention that comes between two of Dispatch's tries to deliver
+  it now leaves the delivery line: one `message.delivery` or `comment.delivery` event, in the state
+  `sent`, for the attempt that the session answered. Before, the next try ended the delivery and
+  wrote no event. The event also no longer goes missing when the reply comes during a try that lasts
+  so long that Dispatch renews its claim on the attempt meanwhile. A reply that comes before the
+  first try still leaves no delivery line.
+time: 2026-12-31T09:00:00Z
+custom:
+    Issue: INFRA-9586

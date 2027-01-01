@@ -5,6 +5,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { selectedCardBorder } from "../web/src/theme/classes";
 import { createIssue, createProject, getIssue, listIssues, patchIssue, putIssueState } from "./api";
 import { mouseDrag, viewAtRest } from "./board-drag";
+import { pressFaults } from "./design-audits";
 import { expectTimeout } from "./expect-timeout";
 import { controlRow, listOf, listTrigger, pickFilterOption, pickFromList } from "./filters";
 import { nextFrames } from "./frames";
@@ -932,7 +933,8 @@ test("the board's view, lanes and edge toggles keep touch-sized targets @phone @
     await expect(boardToggle).toHaveCSS("min-height", "44px");
     await boardToggle.click();
     for (const name of ["Show lanes", "Show Icebox and Done"]) {
-      await expect(page.getByRole("button", { name })).toHaveCSS("min-height", "44px");
+      const toggle = page.getByRole("button", { name });
+      expect(await pressFaults(toggle, "main :is(a, button)"), name).toEqual([]);
     }
   } finally {
     await context.close();
