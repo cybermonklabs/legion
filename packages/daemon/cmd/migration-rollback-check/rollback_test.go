@@ -21,6 +21,7 @@ import (
 	"strings"
 	"testing"
 
+	publicfixtureenv "github.com/sjawhar/envoy/fixtureenv"
 	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/envoy/testgo"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
@@ -475,10 +476,7 @@ func TestTheCheckerExitsAsTheWrapperReadsIt(t *testing.T) {
 // value, it refuses, names the marker and its value and says that a copy started there could run the
 // tests again, and in a process without the marker it permits the start.
 func TestACopyOfTheCheckerStartsNoCopy(t *testing.T) {
-	t.Setenv(runAsChecker, "")
-	if err := os.Unsetenv(runAsChecker); err != nil {
-		t.Fatal(err)
-	}
+	publicfixtureenv.Unset(t, runAsChecker)
 	if err := checkerCopyRefusal(); err != nil {
 		t.Fatalf("checkerCopyRefusal without %s = %v, want nil", runAsChecker, err)
 	}
@@ -490,9 +488,7 @@ func TestACopyOfTheCheckerStartsNoCopy(t *testing.T) {
 				t.Errorf("checkerCopyRefusal with %s=%q = %v, want a refusal that names %s=%s and says a copy started here could run the tests again, and no claim about TestMain",
 					runAsChecker, value, err, runAsChecker, value)
 			}
-			if err := os.Unsetenv(runAsChecker); err != nil {
-				t.Fatal(err)
-			}
+			publicfixtureenv.Unset(t, runAsChecker)
 			if err := checkerCopyRefusal(); err != nil {
 				t.Fatalf("checkerCopyRefusal once %s is gone = %v, want nil", runAsChecker, err)
 			}
@@ -3463,10 +3459,7 @@ func plantGitAttributes(t *testing.T, where, attributes string) {
 	t.Setenv(where, home)
 	if where == "HOME" {
 		file = filepath.Join(home, ".config", "git", "attributes")
-		t.Setenv("XDG_CONFIG_HOME", "")
-		if err := os.Unsetenv("XDG_CONFIG_HOME"); err != nil {
-			t.Fatal(err)
-		}
+		publicfixtureenv.Unset(t, "XDG_CONFIG_HOME")
 	}
 	if err := errors.Join(os.MkdirAll(filepath.Dir(file), 0o755), os.WriteFile(file, []byte(attributes), 0o644)); err != nil {
 		t.Fatal(err)
