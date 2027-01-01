@@ -24,7 +24,7 @@ func WithNativeEnds(steps []StepRead, native []model.StepRecord) ([]StepRead, ma
 	joined, taken := slices.Clone(steps), map[string]bool{}
 	for index := range joined {
 		step := &joined[index]
-		if end, held := ends[step.ID]; held && !step.ended() {
+		if end, held := ends[step.ID]; held && !step.ended() && step.ID == "" {
 			step.endAs(end)
 			taken[step.ID] = true
 		}
