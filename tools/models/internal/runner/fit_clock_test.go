@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -748,9 +749,27 @@ func TestPublishOrderRootedFitMatchesRunnerOnAFakeClock(t *testing.T) {
 	}
 	source := filepath.Join("..", "..", "..", "..")
 	root := t.TempDir()
-	if err := copyPaths(t.Context(), source, root, []string{manifest.Path, models[i].Dir}, copyMode{}); err != nil {
-		t.Fatal(err)
+	// Bazel gives a test read-only sources, and copyPaths keeps their mode. The catalog's files are written over below.
+	copyIn := func(paths ...string) {
+		t.Helper()
+		if err := copyPaths(t.Context(), source, root, paths, copyMode{}); err != nil {
+			t.Fatal(err)
+		}
+		err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			info, err := entry.Info()
+			if err != nil {
+				return err
+			}
+			return os.Chmod(path, info.Mode().Perm()|0o200)
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
 	}
+	copyIn(manifest.Path, models[i].Dir)
 	for _, test := range models[i].GoTests {
 		file(t, root, filepath.Join(test.Module, "go.mod"), "module example.com/catalogfit\n\ngo 1.27.5\n")
 	}
@@ -768,9 +787,7 @@ func TestPublishOrderRootedFitMatchesRunnerOnAFakeClock(t *testing.T) {
 	for _, name := range model.Quint.Tests {
 		tests = append(tests, filepath.Join(model.Dir, name))
 	}
-	if err := copyPaths(t.Context(), source, root, tests, copyMode{}); err != nil {
-		t.Fatal(err)
-	}
+	copyIn(tests...)
 	at := manifest.FitAt(model, "deep", "", manifest.HostedRunner, jobs)
 	if !at.Fits {
 		t.Fatalf("rooted publish-order FitAt = %+v, want a fit", at)

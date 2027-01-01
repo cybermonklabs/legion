@@ -67,6 +67,14 @@ module publish_order_delivery_test {
     .then(store(1, WAKE)).then(answer(1, WAKE)).then(mark(1))
     .expect(marked == Set(1) and settledWhole and once)
 
+  // The stream has the wake, and the outbox has not heard so.
+  run aStoredCopyIsNotYetAnsweredTest = init.then(commit("a", Set(TOPIC))).then(readWakes(Set(1)))
+    .then(send(1, TOPIC)).then(store(1, TOPIC)).then(answer(1, TOPIC)).then(send(1, WAKE)).then(store(1, WAKE)).then(marks(1))
+    .expect(settledWhole)
+    .expect(marked == Set())
+    .then(answer(1, WAKE)).then(mark(1))
+    .expect(marked == Set(1) and settledWhole and once)
+
   run anHTTPAnswerLostAfterAcceptanceUsesOneKeyTest = init.then(commit("a", Set(HTTP))).then(read)
     .then(send(1, HTTP)).then(store(1, HTTP)).then(noAnswer(1, HTTP))
     .then(send(1, HTTP)).then(store(1, HTTP)).then(answer(1, HTTP))
@@ -87,10 +95,10 @@ module publish_order_delivery_test {
     .expect(stream.length() == 3 and once and inOrder and SERVICE_A != SERVICE_B and SERVICE_A != SESSION)
 
   run anEarlierTopicHoldsEveryLaterKeyTest = init
-    .then(commit("a", Set(TOPIC))).then(commit("a", Set(SESSION, ROLE, HTTP))).then(read)
-    .expect(not(canSend(2, SESSION)) and not(canSend(2, ROLE)) and not(canSend(2, HTTP)))
+    .then(commit("a", Set(TOPIC))).then(commit("a", DESTS.exclude(Set(TOPIC)))).then(read)
+    .expect(DESTS.forall(d => not(canSend(2, d))))
     .then(send(1, TOPIC)).then(store(1, TOPIC)).then(answer(1, TOPIC))
-    .expect(canSend(2, SESSION) and canSend(2, ROLE) and canSend(2, HTTP))
+    .expect(DESTS.exclude(Set(TOPIC)).forall(d => canSend(2, d)))
 
   run aRefusedSendHoldsTheLaterCopyUntilItsStandInSettlesTest = init
     .then(commit("a", Set(SESSION))).then(commit("a", Set(SESSION))).then(read)

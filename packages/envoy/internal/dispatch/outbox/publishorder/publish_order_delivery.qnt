@@ -230,13 +230,21 @@ module publish_order_delivery {
     i < j and reader(stream[i].copy.to) == reader(stream[j].copy.to) and sameOwner(stream[i], stream[j]) and
       not(drained(stream[i], kept)) and not(drained(stream[j], kept)) implies notAfter(stream[i], stream[j])))
 
-  /// No other key gets an event before the topic has each earlier one.
-  val sessionInOrder = stream.indices().forall(i => stream.indices().forall(j =>
-    i < j and (reader(stream[i].copy.to) == SESSION or stream[i].copy.to == WAKE) and stream[j].copy.to == TOPIC and
-      sameOwner(stream[i], stream[j]) implies notAfter(stream[i], stream[j])))
+  /// No other key gets an event before the topic has each earlier one. A kept copy is not in the stream, so for it each
+  /// earlier topic copy is settled.
+  val sessionInOrder = and {
+    stream.indices().forall(i => stream.indices().forall(j =>
+      i < j and stream[i].copy.to != TOPIC and stream[j].copy.to == TOPIC and sameOwner(stream[i], stream[j]) implies
+        notAfter(stream[i], stream[j]))),
+    kept.forall(e => owed.forall(c =>
+      c.to == TOPIC and events.get(c.event).owner == events.get(e).owner and events.get(c.event).id < events.get(e).id
+        implies settled.contains(c))),
+  }
 
-  /// Nothing sends a marked event again, so by then each copy owed is at its destination or refused for good.
-  val settledWhole = owed.filter(c => marked.contains(c.event)).forall(c => delivered(c) or refused.contains(c))
+  /// Nothing sends a marked event again, so by then each copy owed has its answer or was refused for good. A copy that is
+  /// stored and has no answer is not settled.
+  val settledWhole = owed.filter(c => marked.contains(c.event)).forall(c =>
+    settled.contains(c) and (delivered(c) or refused.contains(c)))
 
   val refusedIsFinal = refused.forall(c => not(delivered(c)))
 

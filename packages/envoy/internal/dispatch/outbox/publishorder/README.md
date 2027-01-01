@@ -65,12 +65,12 @@ With the setting off and the access unchanged the two builds act alike, so `publ
 | `onlyCommitted` | The stream holds no event that did not commit. |
 | `once` | The committed part of the stream holds each copy at most once. |
 | `inOrder` | Each destination holds the events in the owner's order. |
-| `sessionInOrder` | No other key holds an event before the topic holds each earlier one. |
+| `sessionInOrder` | No other key holds an event before the topic holds each earlier one. A copy kept for a role is kept only once each earlier topic copy is settled. |
 | `strictOrder` | Both. |
 | `nothingLost` | The stream holds each copy of a marked event that its commit recorded, and each one that the pass that marked it chose. A recorded copy for a session is not owed if that pass found that the session's person may not see the project. |
 | `everyEventPublished` | Every committed event is marked in the end. |
 | `directOrder` | `inOrder` without the copies that a role's lane kept. |
-| `settledWhole` | Each copy owed of a marked event is at its destination or was refused for good. |
+| `settledWhole` | Each copy owed of a marked event has its answer or was refused for good. A copy that is stored and has no answer is not settled. |
 | `refusedIsFinal` | A copy that was refused for good is never delivered. |
 | `laneOrder`, `settledStored` | Each role gets an owner's events in order, and the service has each copy that settled. |
 
@@ -113,6 +113,7 @@ The others are caught by the entry's searches.
 | `publish-order-delivery` | `role-forward-on-a-key-of-its-own` | `directOrder` | `aKnownHolderSharesTheSessionAndIntentKeyTest` |
 | `publish-order-delivery` | `sequence-outside-the-lock` | `directOrder` | `oneOwnerHasOneOpenTransactionTest` |
 | `publish-order-delivery` | `mark-before-each-answer` | `settledWhole` | `anEventIsMarkedAfterItsLastAnswerTest` |
+| `publish-order-delivery` | `mark-before-the-stored-copys-answer` | `settledWhole` | `aStoredCopyIsNotYetAnsweredTest` |
 | `publish-order-delivery` | `refusal-not-settled` | `refusedIsFinal` | `aSecondRefusalIsFinalTest` |
 | `publish-order-role-service` | `another-id-for-each-try` | `once` | `everyTryHasOneIDTest` |
 
@@ -171,6 +172,20 @@ It finds the wait by the database's time from before the record, so a slow machi
 `../publish_order_delivery_model_test.go` replays fixed paths of `publish_order_delivery_replay.qnt` on the outbox's hold, scan, recipient resolution, role claims, kept lanes and intents.
 The stream and the listener's HTTP front are stand-ins.
 The paths are another owner's progress, a forward to a role retried after a lost answer, a kept copy and its failed handover, a refusal with its stand-in and a final refusal, a mention retried over HTTP, the wakes, a controller feed, and a session, a role and a mention that share one mailbox.
+
+The outbox records an owner's events in one statement, once the last send of that owner has its answer.
+So each path marks an owner's events once that answer is in, in one `mark` step for each event, and the model and the outbox have the same steps.
+After each step the test compares which events are published:
+
+- While a copy that the pass chose for an owner has no answer, no event of that owner is published that the path has not marked.
+
+- After the owner's last answer and before the `mark` step, the record can be on its way, so an event may be published or not.
+
+- At the `mark` step and after it, the event is published, at a time on the database's clock that is not before its last answer.
+
+To show that this comparison can fail, the test publishes an event too early in a transaction that it rolls back, and the step must then fail with the event's name.
+It does so while a copy of the event is stored and has no answer, and at the `mark` step with a time from before the last answer.
+The mention retried over HTTP runs the outbox's own loop: it has the comparison without the time, and not this control.
 
 **The listener's drain.**
 `packages/envoy/cmd/listener/publish_order_delivery_model_test.go` replays a kept copy, the role's next holder and the drain of the role's lane on the listener and a real NATS server.
@@ -232,6 +247,14 @@ The assumptions on NATS come from the source of the pinned nats-server.
 - In the delivery paths each copy has an id of its own.
   A session's copy of a comment can go under the key of a mention of that comment, and is left out if that mention comes to the session (`decideUndecidedCopy`).
 
+- It has no recipient lookup that comes back incomplete, which holds the owner's later events back (`event.incomplete` in `plan_chains.go`).
+
+- It has no edit that waits for a mention that can still reach its session (`decideUndecidedCopy` in `intents_copy.go`).
+
+- It has no send without an answer that is released at once because the connection changed or its probe failed (`releaseUnacknowledged` in `publisher.go`): the models and the replays assume a standing connection.
+
+- It has no recipients that become fixed after the commit: `recordBatch` in `publisher.go` checks `event_recipients_written` for them, and `TestALateRecordLeavesAnEventSettledSinceItsReadOpen` covers that.
+
 - A pass has one record.
   The outbox records several owners in one statement, and some owners before the others have ended (`settleOwners`).
   A session's copy whose answer came too late for the record is named there later, which sends nothing (`lateCopies`).
@@ -254,3 +277,4 @@ The assumptions on NATS come from the source of the pinned nats-server.
 `tests/models/publish-order-ci-targets.txt` lists the 17 targets that run and typecheck these models and their replays.
 `//tests/models:publish_order_ci_selection_test` compares that list with what Bazel's dependency graph reaches from each input, and checks that it notices each declaration that is left out of a BUILD file.
 It checks the graph, not which targets a pull request selects.
+`.github/scripts/ci-required.py` selects the small tests of each changed package and has no rule for these targets, so a pull request that changes only the outbox does not run that check, and one that changes only `events`, `internal/bus`, `duty` or the delivery state's migrations runs none of these models and replays.

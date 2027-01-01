@@ -5881,6 +5881,12 @@
           "tests": ["anEventIsMarkedAfterItsLastAnswerTest"]
         },
         {
+          "name": "mark-before-the-stored-copys-answer",
+          "patch": "packages/envoy/internal/dispatch/outbox/publishorder/faults/mark-before-the-stored-copys-answer.patch",
+          "violates": "settledWhole",
+          "tests": ["aStoredCopyIsNotYetAnsweredTest"]
+        },
+        {
           "name": "refusal-not-settled",
           "patch": "packages/envoy/internal/dispatch/outbox/publishorder/faults/refusal-not-settled.patch",
           "violates": "refusedIsFinal",

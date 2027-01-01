@@ -65,6 +65,7 @@ type deliveryModelState struct {
 	StandIns, Settled, Refused []orderModelCopy
 	Stream                     []deliveryModelMessage
 	Kept, FailedHandover       []int
+	Marked                     []int
 }
 
 func readDeliveryModel(state modelreplay.State) (deliveryModelState, error) {
@@ -105,6 +106,52 @@ func deliveryMayStore(state deliveryModelState, copy orderModelCopy) error {
 		}
 	}
 	return nil
+}
+
+func deliveryUnanswered(state deliveryModelState, owner string) []orderModelCopy {
+	return slices.DeleteFunc(slices.Clone(state.ReadCopies), func(copy orderModelCopy) bool {
+		return owner != "" && state.Events[copy.Event].Owner != owner || slices.Contains(state.Settled, copy)
+	})
+}
+
+func deliveryMarksAgree(state deliveryModelState, published, answered map[int]time.Time) error {
+	for event := 1; event <= len(state.Events); event++ {
+		at, isPublished := published[event]
+		if slices.Contains(state.Marked, event) {
+			if !isPublished {
+				return fmt.Errorf("event %d is not published, and the model has marked it", event)
+			}
+			if at.Before(answered[event]) {
+				return fmt.Errorf("event %d was published at %s, before its last answer at %s", event, at, answered[event])
+			}
+			continue
+		}
+		if !isPublished {
+			continue
+		}
+		if !slices.ContainsFunc(state.ReadCopies, func(copy orderModelCopy) bool { return copy.Event == event }) {
+			return fmt.Errorf("event %d is published before a pass read it", event)
+		}
+		if open := deliveryUnanswered(state, state.Events[event].Owner); len(open) != 0 {
+			return fmt.Errorf("event %d is published before the answer of %+v", event, open)
+		}
+	}
+	return nil
+}
+
+func readDeliveryMarks(t *testing.T, q store.Queryer, written map[int]model.Event) map[int]time.Time {
+	t.Helper()
+	published := map[int]time.Time{}
+	for event, row := range written {
+		var at *time.Time
+		if err := q.QueryRow(t.Context(), `select published_at from event_delivery where id = $1`, row.ID).Scan(&at); err != nil {
+			t.Fatalf("read whether event %d is published: %v", event, err)
+		}
+		if at != nil {
+			published[event] = *at
+		}
+	}
+	return published
 }
 
 type deliveryModelSend struct {
@@ -245,6 +292,8 @@ type deliveryModelReplay struct {
 	mailbox    *agentLanes
 	handler    http.Handler
 	intents    map[int]model.DeliveryIntent
+	marks      store.Queryer
+	answered   map[int]time.Time
 }
 
 func newDeliveryModelReplay(t *testing.T, mode string, seen map[string]int) *deliveryModelReplay {
@@ -254,8 +303,9 @@ func newDeliveryModelReplay(t *testing.T, mode string, seen map[string]int) *del
 		roles:     &deliveryModelRoles{heldRoles: heldRoles{Windows: roleresolution.Windows{Now: roleRigNow}}},
 		lanes:     &deliveryModelLanes{}, written: map[int]model.Event{}, flights: map[orderModelCopy]*deliveryModelSend{},
 		identities: map[string]string{}, stored: map[string]bool{},
-		documents: map[string]string{}, topics: map[int][]string{},
+		documents: map[string]string{}, topics: map[int][]string{}, answered: map[int]time.Time{},
 	}
+	r.marks = r.database.Pool
 	if mode == "mailbox" || mode == "wake-marked" {
 		r.broker.RecordRecipients()
 	}
@@ -909,6 +959,11 @@ func (r *deliveryModelReplay) step(state modelreplay.State) error {
 		if slices.Contains(now.Flight, copy) {
 			continue
 		}
+		var answered time.Time
+		if err := r.database.Pool.QueryRow(r.t.Context(), `select clock_timestamp()`).Scan(&answered); err != nil {
+			return err
+		}
+		r.answered[copy.Event] = answered
 		send := r.flights[copy]
 		switch {
 		case slices.Contains(now.Refused, copy):
@@ -944,6 +999,9 @@ func (r *deliveryModelReplay) step(state modelreplay.State) error {
 	if !reflect.DeepEqual(r.log, now.Stream) && !(len(r.log) == 0 && len(now.Stream) == 0) {
 		return fmt.Errorf("real stream projection=%+v, model=%+v", r.log, now.Stream)
 	}
+	if err := r.checkMarks(now); err != nil {
+		return err
+	}
 	if r.mode == "owners" && len(now.Stream) == 1 && now.Stream[0].Copy.Event == 2 {
 		r.seen["another owner progresses"]++
 	}
@@ -960,6 +1018,71 @@ func (r *deliveryModelReplay) step(state modelreplay.State) error {
 		r.seen["real controller feed"] += len(now.Stream) - len(was.Stream)
 	}
 	r.last = &now
+	return nil
+}
+
+func (r *deliveryModelReplay) checkMarks(now deliveryModelState) error {
+	switch {
+	case len(now.Marked) == 0:
+	case len(deliveryUnanswered(now, "")) == 0:
+		if err := r.finish(); err != nil {
+			return err
+		}
+	default:
+		waitFor(r.t, fmt.Sprintf("the record of events %v beside another owner's open send", now.Marked), func() bool {
+			published := readDeliveryMarks(r.t, r.marks, r.written)
+			return !slices.ContainsFunc(now.Marked, func(event int) bool { return published[event].IsZero() })
+		})
+	}
+	return deliveryMarksAgree(now, readDeliveryMarks(r.t, r.marks, r.written), r.answered)
+}
+
+func (r *deliveryModelReplay) stepRejectingEarlyMarks(state modelreplay.State) error {
+	var marked []int
+	if r.last != nil {
+		marked = r.last.Marked
+	}
+	if err := r.step(state); err != nil {
+		return err
+	}
+	for _, copy := range r.last.Flight {
+		stored := slices.ContainsFunc(r.last.Stream, func(message deliveryModelMessage) bool { return message.Copy == copy })
+		if !stored && (copy.To != deliveryKept || !slices.Contains(r.last.Kept, copy.Event)) {
+			continue
+		}
+		want := fmt.Sprintf("event %d is published before the answer of ", copy.Event)
+		if err := r.rejectsMark(state, copy.Event, time.Now(), want); err != nil {
+			return err
+		}
+		r.seen["mark of a stored copy without its answer rejected"]++
+	}
+	for _, event := range r.last.Marked {
+		if slices.Contains(marked, event) {
+			continue
+		}
+		want := fmt.Sprintf("event %d was published at ", event)
+		if err := r.rejectsMark(state, event, r.answered[event].Add(-time.Microsecond), want); err != nil {
+			return err
+		}
+		r.seen["mark older than the last answer rejected"]++
+	}
+	return nil
+}
+
+func (r *deliveryModelReplay) rejectsMark(state modelreplay.State, event int, at time.Time, want string) error {
+	tx, err := r.database.Pool.Begin(r.t.Context())
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(context.Background())
+	if _, err := tx.Exec(r.t.Context(), `update event_delivery_state set published_at = $2 where id = $1`, r.written[event].ID, at); err != nil {
+		return err
+	}
+	r.marks = tx
+	defer func() { r.marks = r.database.Pool }()
+	if err := r.step(state); err == nil || !strings.HasPrefix(err.Error(), want) {
+		return fmt.Errorf("the replay of event %d published at %s says %v, want %q", event, at, err, want)
+	}
 	return nil
 }
 
@@ -981,8 +1104,8 @@ func (r *deliveryModelReplay) checkRows() error {
 	}
 	for event, written := range r.written {
 		row := readRefusedRow(r.t, r.database, written.ID)
-		if row.publishedAt == nil {
-			return fmt.Errorf("event %d was not marked published", event)
+		if row.publishedAt == nil || !slices.Contains(r.last.Marked, event) {
+			return fmt.Errorf("event %d ends published=%t, and the model's marked events are %v", event, row.publishedAt != nil, r.last.Marked)
 		}
 		for _, copy := range r.last.Owed {
 			if copy.Event != event {
@@ -1038,7 +1161,7 @@ func TestTheOutboxKeepsTheModelsDeliveryPaths(t *testing.T) {
 	for _, module := range []string{"owners", "forward", "kept_handover", "refusal", "http", "record", "controller", "wake", "mailbox"} {
 		steps := 20
 		if module == "mailbox" {
-			steps = 24
+			steps = 26
 		}
 		runs = append(runs, modelreplay.RunOptions{
 			Main:   "packages/envoy/internal/dispatch/outbox/publishorder/publish_order_delivery_replay.qnt",
@@ -1056,7 +1179,7 @@ func TestTheOutboxKeepsTheModelsDeliveryPaths(t *testing.T) {
 				}
 				replay := newDeliveryModelReplay(t, mode, seen)
 				defer replay.close()
-				modelreplay.Replay(t, trace, replay.step)
+				modelreplay.Replay(t, trace, replay.stepRejectingEarlyMarks)
 				if err := replay.checkRows(); err != nil {
 					t.Fatal(err)
 				}
@@ -1071,7 +1194,8 @@ func TestTheOutboxKeepsTheModelsDeliveryPaths(t *testing.T) {
 		"real dependency wake", "wake-marked dependency wake", "wake-unmarked dependency wake", "real project owner topic",
 		"real artifact owner topic", "real record owner topic", "real controller feed",
 		"real selected-plan dependency wake", "real grant wake", "real joined wake", "real shared-mailbox transition",
-		"real shared-mailbox intent transition",
+		"real shared-mailbox intent transition", "mark of a stored copy without its answer rejected",
+		"mark older than the last answer rejected",
 	} {
 		if seen[behaviour] == 0 {
 			t.Errorf("no trace exercised %s", behaviour)
@@ -1179,12 +1303,16 @@ func replayDeliveryHTTP(t *testing.T, trace modelreplay.Trace) {
 			if settled := awaitIntentSettled(t, rig.database, intent.ID); settled.State != model.IntentSent {
 				return fmt.Errorf("HTTP intent settled %s", settled.State)
 			}
+		case len(now.Marked) > len(was.Marked):
+			awaitFiring(t, timers, "the HTTP event's record", func() bool {
+				return len(readDeliveryMarks(t, rig.database.Pool, map[int]model.Event{1: {ID: *intent.EventID}})) == 1
+			})
 		}
 		if len(now.Stream) > 0 && countOfCopies(listener.lanes.of(deliveryHolder), sendOf(intent.DedupeID)) != len(now.Stream) {
 			return errors.New("the listener's stored copies differ from the model")
 		}
 		previous = &now
-		return nil
+		return deliveryMarksAgree(now, readDeliveryMarks(t, rig.database.Pool, map[int]model.Event{1: {ID: *intent.EventID}}), nil)
 	})
 	sends := listener.sendsUnder(intent.DedupeID)
 	if len(sends) != 2 || sends[0].answered != sendStored || sends[1].answered != sendDuplicate {
