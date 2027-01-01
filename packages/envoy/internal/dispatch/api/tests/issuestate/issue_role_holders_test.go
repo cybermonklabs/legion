@@ -13,7 +13,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgerrcode"
 
@@ -238,12 +237,12 @@ func TestRoleHolderPublicationRefusesUnauthorizedActors(t *testing.T) {
 		}
 	}
 	if count := issuestest.CountRoleHolders(t, database); count != 0 {
-		t.Fatalf("issue_role_holders holds %d rows after the refusals, want 0", count)
+		t.Fatalf("the issue holds %d role holders after the refusals, want 0", count)
 	}
 
 	testserver.PublishRoleHolders(t, handler, issue, holders)
 	stored := apitest.ReadStoredRoleHolders(t, database, issue)
-	testserver.RequireStoredRoleHolders(t, stored, holders)
+	testserver.RequireStoredRoleHolders(t, stored, holders, true)
 	if len(stored) == 0 {
 		t.Fatalf("the daemon's publication of %v stored no pair", holders)
 	}
@@ -272,18 +271,6 @@ func sameStoredRoleHolders(a, b []apitest.StoredRoleHolder) bool {
 	})
 }
 
-func requireStoredRoleHolderTimes(t *testing.T, stored []apitest.StoredRoleHolder, want map[string]time.Time, state string) {
-	t.Helper()
-	matches := len(stored) == len(want)
-	for role, recordedAt := range want {
-		index := slices.IndexFunc(stored, func(holder apitest.StoredRoleHolder) bool { return holder.Role == role })
-		matches = matches && index >= 0 && stored[index].RecordedAt.Equal(recordedAt)
-	}
-	if !matches {
-		t.Errorf("the stored legacy fold %s is %+v, want recorded_at by role %v", state, stored, want)
-	}
-}
-
 // The daemon's broker token can publish and replay the set without changing its rows' times.
 // Other credentials in the inventory are refused and leave the set unchanged.
 func TestOnlyTheDaemonsSessionPublishesRoleHolders(t *testing.T) {
@@ -296,7 +283,7 @@ func TestOnlyTheDaemonsSessionPublishesRoleHolders(t *testing.T) {
 
 	rig.PublishRoles(t, issue, set...)
 	first := apitest.ReadStoredRoleHolders(t, rig.Database, issue)
-	testserver.RequireStoredRoleHolders(t, first, set)
+	testserver.RequireStoredRoleHolders(t, first, set, true)
 	if len(first) == 0 {
 		t.Fatalf("the daemon's publication of %v stored no pair", set)
 	}
@@ -364,7 +351,7 @@ func TestAnotherProjectsDaemonPublishesRoleHoldersOnItsOwnBrokerToken(t *testing
 	published := rig.Serve(caller.Presenting(t, http.MethodPut, path, daemonToken, map[string]any{"holders": set}))
 	apitest.RequireTaken(t, "the publication of another project's daemon", published, http.StatusOK)
 	stored := apitest.ReadStoredRoleHolders(t, rig.Database, issue)
-	testserver.RequireStoredRoleHolders(t, stored, set)
+	testserver.RequireStoredRoleHolders(t, stored, set, true)
 
 	for _, token := range []string{roleToken, unscopedDaemonToken} {
 		t.Run(token, func(t *testing.T) {
@@ -469,7 +456,7 @@ func TestARoleHoldersPublicationRefusesWhatIsNoSet(t *testing.T) {
 		}
 	}
 	if count := issuestest.CountRoleHolders(t, database); count != 0 {
-		t.Fatalf("issue_role_holders holds %d rows after the refusals, want 0", count)
+		t.Fatalf("the issue holds %d role holders after the refusals, want 0", count)
 	}
 
 	unknown := apitest.DaemonStepRequest(t, handler, "/api/v2/issues/ACME-999/role-holder-set", map[string]any{"holders": []issues.IssueRoleHolderForTest{}, "actor": apitest.DaemonSessionOf("ACME")})
@@ -703,7 +690,7 @@ func TestTheRoleHoldersTableChecksTheRoleGrammar(t *testing.T) {
 	issue := testserver.RoleHolderIssue(t, handler)
 	insert := func(role, session string) error {
 		_, err := database.Pool.Exec(context.Background(),
-			`insert into issue_role_holders (issue_key, role, session) values ($1, $2, $3)`, issue, role, session)
+			`insert into issue_role_session_holders (issue_key, role, session) values ($1, $2, $3)`, issue, role, session)
 		return err
 	}
 	for role, session := range map[string]string{"checker": "ses-c", "a" + strings.Repeat("b", 31): "ses-32"} {

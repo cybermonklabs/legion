@@ -55,7 +55,7 @@ func TestRoleHolderWritesRequireProvenDaemonSession(t *testing.T) {
 				}
 				assertStored := func(t *testing.T, want legionkit.IssueRoleHolderSetEntryForTest) {
 					t.Helper()
-					testserver.RequireStoredRoleHolders(t, apitest.ReadStoredRoleHolders(t, database, issue), []issues.IssueRoleHolderForTest{{Role: want.Role, Session: want.Session}})
+					testserver.RequireStoredRoleHolders(t, apitest.ReadStoredRoleHolders(t, database, issue), []issues.IssueRoleHolderForTest{{Role: want.Role, Session: want.Session}}, true)
 					got := readSession(t).Holders
 					if len(got) != 1 || got[0].Role != want.Role || got[0].Session != want.Session ||
 						got[0].Claim != want.Claim || got[0].WorksStep != want.WorksStep {
@@ -66,11 +66,11 @@ func TestRoleHolderWritesRequireProvenDaemonSession(t *testing.T) {
 					requireNoRoleHolderMark(t, database, "ACME")
 				}
 				assertStored(t, old)
-				beforeLegacy, beforeSession, beforeEvents := apitest.ReadStoredRoleHolders(t, database, issue), readSession(t), events(t)
-				assertUnchanged := func(t *testing.T, legacy []apitest.StoredRoleHolder, session legionkit.IssueRoleHolderSetForTest, eventCount int64) {
+				beforeStored, beforeSession, beforeEvents := apitest.ReadStoredRoleHolders(t, database, issue), readSession(t), events(t)
+				assertUnchanged := func(t *testing.T, stored []apitest.StoredRoleHolder, session legionkit.IssueRoleHolderSetForTest, eventCount int64) {
 					t.Helper()
-					if got := apitest.ReadStoredRoleHolders(t, database, issue); !sameStoredRoleHolders(got, legacy) {
-						t.Errorf("legacy holders changed: before %+v, after %+v", legacy, got)
+					if got := apitest.ReadStoredRoleHolders(t, database, issue); !sameStoredRoleHolders(got, stored) {
+						t.Errorf("stored holders changed: before %+v, after %+v", stored, got)
 					}
 					if got := readSession(t); !reflect.DeepEqual(got, session) {
 						t.Errorf("by-session holders changed: before %+v, after %+v", session, got)
@@ -96,7 +96,7 @@ func TestRoleHolderWritesRequireProvenDaemonSession(t *testing.T) {
 							t.Errorf("status=%d code=%q reason=%q, want 403 ROLE_HOLDER_NOT_PROVEN naming missing proof of legion-daemon:ACME",
 								response.Code, code, reason)
 						}
-						assertUnchanged(t, beforeLegacy, beforeSession, beforeEvents)
+						assertUnchanged(t, beforeStored, beforeSession, beforeEvents)
 					})
 				}
 
@@ -123,20 +123,20 @@ func TestRoleHolderWritesRequireProvenDaemonSession(t *testing.T) {
 				}
 				requireProvenAnswer("proven replacement")
 				assertStored(t, next)
-				afterLegacy, afterSession, afterEvents := apitest.ReadStoredRoleHolders(t, database, issue), readSession(t), events(t)
+				afterStored, afterSession, afterEvents := apitest.ReadStoredRoleHolders(t, database, issue), readSession(t), events(t)
 				if afterEvents != beforeEvents+1 {
 					t.Errorf("replacement left %d issue events, want %d", afterEvents, beforeEvents+1)
 				}
 				requireProvenAnswer("proven replay")
-				assertUnchanged(t, afterLegacy, afterSession, afterEvents)
+				assertUnchanged(t, afterStored, afterSession, afterEvents)
 
 				if route.version == "/api/v2" {
 					t.Run("replay of a historical unproven set", func(t *testing.T) {
 						testserver.MarkRoleHolderUnproven(t, database, issue, next.Session)
-						historical := readSession(t)
+						historicalStored, historical := apitest.ReadStoredRoleHolders(t, database, issue), readSession(t)
 						apitest.RequireRefused(t, apitest.SessionRequest(t, handler, http.MethodPut, path, replace),
 							http.StatusForbidden, "ROLE_HOLDER_NOT_PROVEN")
-						assertUnchanged(t, afterLegacy, historical, afterEvents)
+						assertUnchanged(t, historicalStored, historical, afterEvents)
 					})
 				}
 			})

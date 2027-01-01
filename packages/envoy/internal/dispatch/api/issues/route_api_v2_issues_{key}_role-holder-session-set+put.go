@@ -32,8 +32,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"appends one issue event, issue.role_holders_changed, in the fold's one-session-per-role shape; a write "+
 			"that keeps every fold pair appends nothing. The event is quiet and notifies nobody, and the write takes "+
 			"a closed issue. Answers 200 the stored set by session, %s, each {role, session, claim, works_step, "+
-			"recorded_at} ordered by role then session; a body naming the stored set already, in any order, whose "+
-			"stored fold and publisher proof also match, answers that set and writes nothing. Compared with a "+
+			"recorded_at} ordered by role then session; a body naming the stored set already, in any order, "+
+			"answers that set and writes nothing where the publisher proof also matches. Compared with a "+
 			"shared-token publication, a proved publication of the same set records the daemon's proof. "+
 			"A body without holders, a session that is not a session id or is "+
 			"over %d bytes, a session or a claim named twice, a claim that is not of the issue, an empty session "+
