@@ -29,6 +29,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: lensFindingInput{}},
 		Shape: core.RouteShape{Status: http.StatusCreated, Response: lensFinding{}},
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
+		WithholdsStoredSuccess: func(r *http.Request, stored []byte) (bool, error) {
+			return withholdsStoredFinding(s, r, stored)
+		},
 		IDs: &nodeIDRoute,
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal, core.DocumentDeletedRefusal, documentkit.IssueMissingRefusal,

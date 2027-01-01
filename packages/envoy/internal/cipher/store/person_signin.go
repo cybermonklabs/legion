@@ -11,7 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 )
 
-var ErrSignInRevoked = errors.New("store: the person has revoked this machine's sign-in")
+var ErrSignInRevoked = errors.New("store: the person's sign-in on this machine was revoked")
 
 var ErrSignInMachineChanged = errors.New("store: this sign-in was made on another machine")
 

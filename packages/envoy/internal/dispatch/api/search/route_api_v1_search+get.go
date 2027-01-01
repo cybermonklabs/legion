@@ -23,7 +23,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 			" All kinds share a ranking score. At the present time, hits include snippets with <mark> highlights " +
 			"and href links into the dashboard. A page contains results, total, reachable, limit, offset, " +
 			fmt.Sprintf("took_ms, and search_id. limit is %d to %d and defaults to %d. offset is non-negative and defaults to "+
-				"0. At the present time total counts matches up to %d, plus reachable hits the count leaves out; total_capped says when the count stopped at its cap. At a past time total counts every match. reachable counts the results available to pages. ",
+				"0. At the present time total counts matches up to %d, plus reachable hits the count leaves out; total_capped says when the count stopped at its cap, or ran out of the search's time and total is reachable. At a past time total counts every match. reachable counts the results available to pages. ",
 				searchMinLimit, searchMaxLimit, searchkit.SearchDefaultLimit, contracts.SearchTotalCap) +
 			"search_id identifies the search record. The command bar uses " +
 			"it to report an opened hit. Builds without search records omit search_id. An ask hit includes ask " +
@@ -59,8 +59,8 @@ var _ = core.DeclareRoute(core.RouteDecl{
 			"send these filters here. If indexed text would exceed the PostgreSQL search-vector size limit, the " +
 			"keyword index uses the opening part of the text."
 	},
-	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
-		(&Server{Server: apiMoveServer}).search(arg0, arg1)
+	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&Server{Server: s}).search(arg0, arg1)
 	},
 	Successor:    core.DeletedFor(http.MethodGet, "/search-results"),
 	Read:         core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfAnswersForAPI, AtACut: asOfSearchAtACut, WriteNote: searchRecordWriteNote},
