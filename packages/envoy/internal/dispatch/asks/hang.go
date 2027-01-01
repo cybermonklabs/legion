@@ -75,7 +75,10 @@ func (r *Reads) hang(ctx context.Context, b *pgx.Batch, who model.Actor, ids []s
 	if len(ids) == 0 {
 		return beside.Give
 	}
-	refused := r.queueOpened(ctx, b, ids, beside.Opened)
+	refused := r.queueAsOwner(ctx, b, store.OwnerReadsAskOpenings, func(b *pgx.Batch) error {
+		events.QueueOpenedEventIDs(ctx, b, ids, beside.Opened)
+		return nil
+	})
 	give := func(asks []*Ask) error {
 		if refused != nil {
 			return refused
@@ -94,7 +97,9 @@ func (r *Reads) hang(ctx context.Context, b *pgx.Batch, who model.Actor, ids []s
 	}
 	if hangs >= mentioned {
 		beside.Mentions = make(map[string]int, len(ids))
-		refused = errors.Join(refused, refs.QueueAskBacklinkCounts(ctx, b, who, ids, beside.Mentions))
+		refused = errors.Join(refused, r.queueAsOwner(ctx, b, store.OwnerCountsAskMentions, func(b *pgx.Batch) error {
+			return refs.QueueAskBacklinkCounts(ctx, b, who, ids, beside.Mentions)
+		}))
 	}
 	if hangs >= parted {
 		beside.Parts = refs.QueueAskPartRows(b, ids)
@@ -105,13 +110,13 @@ func (r *Reads) hang(ctx context.Context, b *pgx.Batch, who model.Actor, ids []s
 	return give
 }
 
-func (r *Reads) queueOpened(ctx context.Context, b *pgx.Batch, ids []string, into map[string]int64) error {
-	queue := func(b *pgx.Batch) { events.QueueOpenedEventIDs(ctx, b, ids, into) }
+func (r *Reads) queueAsOwner(ctx context.Context, b *pgx.Batch, rule store.OwnerRule, queue func(b *pgx.Batch) error) error {
 	if !store.RunsAsRequest(r.tx) {
-		queue(b)
-		return nil
+		return queue(b)
 	}
-	return store.QueueReadAsOwner(ctx, r.tx, b, store.OwnerReadsAskOpenings, queue)
+	var refused error
+	err := store.QueueReadAsOwner(ctx, r.tx, b, rule, func(b *pgx.Batch) { refused = queue(b) })
+	return errors.Join(err, refused)
 }
 
 func distinctIDs(asks []*Ask) []string {

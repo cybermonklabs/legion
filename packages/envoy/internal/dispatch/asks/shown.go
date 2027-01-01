@@ -65,8 +65,8 @@ func (r *Reads) In(tx refs.BatchQueryer) *Reads {
 	return &Reads{db: tx, pool: r.pool, sends: sends, ends: sends, Settings: r.Settings}
 }
 
-// InRead returns the reads of a transaction that writes nothing. In one of the request pool they read as the tables' owner which event
-// opened an ask: a reader of an ask may see a later event of it and not that one.
+// InRead returns the reads of a transaction that writes nothing. In one of the request pool they read two facts as the tables' owner:
+// which event opened an ask, since a reader of an ask may see a later event of it and not that one, and how many things refer to it.
 func (r *Reads) InRead(tx store.Tx) *Reads {
 	sends := func(ctx context.Context, b *pgx.Batch) error { return r.pool.SendTxBatchInOneTrip(ctx, tx, b).Close() }
 	return &Reads{db: tx, pool: r.pool, tx: tx, sends: sends, ends: sends, Settings: r.Settings}
