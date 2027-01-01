@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/slice/recover.go b/packages/envoy/internal/fanout/slice/recover.go
 --- a/packages/envoy/internal/fanout/slice/recover.go
 +++ b/packages/envoy/internal/fanout/slice/recover.go
-@@ -108,7 +108,7 @@
+@@ -110,7 +110,7 @@
  	}
  	of, _ := look.ParseIdentity(row.LogID)
  	through, _ := c.stores.Log.Bound(of)

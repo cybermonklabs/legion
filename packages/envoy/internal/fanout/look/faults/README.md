@@ -1,6 +1,6 @@
 # Look controls
 
-Each patch breaks one rule of `judge.go` or `look.go`.
+Each patch breaks one rule of `judge.go`, `look.go` or `compare.go`.
 Apply it to a private repository copy with `patch --batch --forward --fuzz=0 -p1`, then run `go test -tags natslive ./internal/fanout/look/` from `packages/envoy`.
 Each must fail in the case named below; the release source contains no fault switch.
 
@@ -28,8 +28,17 @@ Each must fail in the case named below; the release source contains no fault swi
 `stood-still-lists-only.patch` tells only a session whose newest passed entry is a list.
 `TestHearsStoodStill/own-end` must fail.
 
-`no-place-is-first-start.patch` starts a slice that lost its place at the log's last number.
-`TestStart/place-lost` must fail: the owed mail is skipped and no alarm is raised.
+`no-place-is-first-start.patch` takes a lost place for a first start.
+`TestLiveLog/slice-without-a-place` must fail: the slice begins above owed mail and raises no alarm.
+
+`look-highest-only.patch` compares only the highest of the known numbers.
+`TestCompareFindsTheOldestLostNumber/lower-number-lost-beside-a-right-higher-one` must fail.
+
+`comparison-kept-over-lead-change.patch` keeps what a comparison found although the lead has changed meanwhile.
+`TestCompareStartsAgainUnderAnotherLead` must fail.
+
+`untimed-number-skipped.patch` takes each number without a time for right.
+`TestNumber/untimed-above-last` must fail.
 
 `began-by-first-seq.patch` decides by the number of an entry's first writing whether the slice has passed it, and `began-by-rests-on.patch` by the list on which it rests.
 `TestMissingRow/renewal-first-written-before-began` and `TestMissingRow/rests-on-one-before-began` must fail, in that order.

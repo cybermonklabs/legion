@@ -11,5 +11,5 @@ diff --git a/packages/envoy/internal/fanout/slice/recover.go b/packages/envoy/in
 -		}
 +		seq = max(s.Place.LogSeq, min(through, s.Stores.Resume))
  	}
- 	place := native.FanoutPlace{
- 		LogID: s.Stores.Log.ID(), LogSeq: seq, Began: s.Place.Began,
+ 	mailbox, _ := look.ParseIdentity(s.Place.MailboxID)
+ 	right, _ := s.Stores.Mailboxes.Bound(mailbox)

@@ -1,0 +1,15 @@
+diff --git a/packages/envoy/internal/fanout/slice/compare.go b/packages/envoy/internal/fanout/slice/compare.go
+--- a/packages/envoy/internal/fanout/slice/compare.go
++++ b/packages/envoy/internal/fanout/slice/compare.go
+@@ -30,7 +30,10 @@
+ 	if stands, err := l.entries.AnyEntry(ctx); stands || err != nil {
+ 		return stands, err
+ 	}
+-	_, err := l.bucket.Newest(ctx, "$KV."+native.FanoutBucket+".behind.>")
++	_, err := l.bucket.Newest(ctx, "$KV."+native.FanoutBucket+".place.>")
++	if errors.Is(err, nats.ErrMsgNotFound) {
++		_, err = l.bucket.Newest(ctx, "$KV."+native.FanoutBucket+".behind.>")
++	}
+ 	if !errors.Is(err, nats.ErrMsgNotFound) {
+ 		return err == nil, err
+ 	}

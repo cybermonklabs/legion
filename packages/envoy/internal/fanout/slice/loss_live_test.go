@@ -23,15 +23,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-func (r *running) looksOn() {
-	r.r.t.Helper()
-	since := r.Counts().Looks
-	testwait.Until(r.r.t, "further looks", func() (int64, bool) {
-		looks := r.Counts().Looks
-		return looks, looks >= since+5
-	})
-}
-
 func TestANoteOfAnotherSliceStopsThisOneUntilItIsGone(t *testing.T) {
 	rig := newRig(t)
 	session := rig.name(0)
@@ -65,14 +56,6 @@ func TestANoteOfAnotherSliceStopsThisOneUntilItIsGone(t *testing.T) {
 	if place := rig.passed(during); place.Stopped != nil {
 		t.Fatalf("the place moved on and still says %+v", place.Stopped)
 	}
-}
-
-func (r *running) reads(seq uint64) {
-	r.r.t.Helper()
-	testwait.Until(r.r.t, fmt.Sprintf("the slice to read message %d", seq), func() (int64, bool) {
-		read := r.Counts().Read
-		return read, r.from.Place.LogSeq+uint64(read) >= seq
-	})
 }
 
 func TestAnotherMessageAtThePlaceIsNotedAndNothingMoves(t *testing.T) {
@@ -316,6 +299,19 @@ func TestALossKeyThatNobodyCanProveIsNotDrawnAnew(t *testing.T) {
 	rig.send(&nats.Msg{Subject: rig.mailbox(rig.name(0)), Data: []byte("no header")})
 	if _, err := Take(rig.ctx, Config{Slice: rig.slice}, rig.takeover("second")); !errors.Is(err, ErrLossUnproven) {
 		t.Fatalf("a lost value beside a copy that names none gave %v, want %v", err, ErrLossUnproven)
+	}
+	mail := rig.mail(rig.foreign(), "copied")
+	unread := rig.storedCopy(rig.foreign(), rig.storedCopy(rig.foreign(), 0, mail, messageID), mail, messageID)
+	d := rig.takeover("third")
+	d.Mailboxes = rig.intercepted("unread", func(target string, req *nats.Msg) bool {
+		asks := target == "$JS.API.STREAM.MSG.GET."+native.MailboxStream && string(req.Data) == fmt.Sprintf(`{"seq":%d}`, unread)
+		if asks {
+			_ = req.Respond([]byte(`{"error":{"code":500,"err_code":10051,"description":"the message block does not open"}}`))
+		}
+		return asks
+	})
+	if _, err := Take(rig.ctx, Config{Slice: rig.slice}, d); !errors.Is(err, ErrLossUnproven) {
+		t.Fatalf("a lost value below a copy that the leader lists and does not give out gave %v, want %v", err, ErrLossUnproven)
 	}
 }
 

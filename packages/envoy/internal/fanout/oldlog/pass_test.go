@@ -105,7 +105,7 @@ func (l *memoryLog) markAt(seq, listSeq uint64, reason string) native.FanoutBehi
 	defer l.mu.Unlock()
 	list := l.messages[listSeq-1]
 	return native.FanoutBehind{
-		LogID: memoryLogID, LogSeq: seq, List: list.Data, ListLogSeq: listSeq, ListLogID: memoryLogID,
+		LogID: memoryLogID, LogSeq: seq, LogAt: l.messages[seq-1].StoredAt, List: list.Data, ListLogSeq: listSeq, ListLogID: memoryLogID,
 		ListWriteID: list.Header[fanouttest.FixtureListWriteHeader][0], ListCountFrom: listSeq, Change: 1, Reason: reason,
 	}
 }
@@ -172,10 +172,17 @@ type memorySlice struct {
 	handed  map[string][]handedCopy
 	live    map[string]uint64
 	marks   []storedMark
+	read    []uint64
 }
 
 func newMemorySlice(clock *clocktest.Fake) *memorySlice {
 	return &memorySlice{clock: clock, held: map[string]bool{}, turns: map[string]uint64{}, handed: map[string][]handedCopy{}, live: map[string]uint64{}}
+}
+
+func (s *memorySlice) Read(m route.Message) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.read = append(s.read, m.Seq)
 }
 
 func (s *memorySlice) Owed(session string, turn uint64, m route.Message, copies []route.Copy, done func(error)) {
@@ -239,6 +246,12 @@ func (s *memorySlice) liveFrom(session string) uint64 {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.live[session]
+}
+
+func (s *memorySlice) readBefore() []uint64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.read)
 }
 
 func (s *memorySlice) rewritten() []storedMark {
@@ -526,6 +539,9 @@ func TestMarkFollowsTheLastWrittenCopyOnceAMinute(t *testing.T) {
 	r.run()
 	r.until("all three copies to be handed over", func() bool { return len(r.slice.seqs(name)) == 3 })
 	sent := r.slice.sent(name)
+	if got, want := r.slice.readBefore(), []uint64{first, second, relisted, third}; !slices.Equal(got, want) {
+		t.Fatalf("the slice heard of the messages %v that the pass read, want %v", got, want)
+	}
 	sent[1].done(nil)
 	sent[0].done(nil)
 	r.until("the mark to be written", func() bool { return len(r.slice.rewritten()) == 1 })
