@@ -3444,7 +3444,7 @@ async function revokeWithFirstAnswerLost(
       const items = listed();
       return Response.json({ items, limit: 200, offset: 0, total: items.length });
     }),
-    http.delete(`/api/v2/me/agent-tokens/${token.id}`, ({ request }) => {
+    http.delete(`/api/v2/tokens/${token.id}`, ({ request }) => {
       const key = request.headers.get("Idempotency-Key") ?? "";
       keys.push(key);
       return keys.length === 1 ? Response.error() : repeat(key);
