@@ -1,9 +1,11 @@
 package rolestore_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -54,60 +56,187 @@ func TestEachLookAtAMissingStoreAsksForItOnce(t *testing.T) {
 	}
 }
 
-func TestAStoreThatCameAndWentIsAskedForAnew(t *testing.T) {
-	t.Parallel()
+type comingStores struct {
+	*testing.T
+	admin   *nats.Conn
+	cluster *testnats.Cluster
+	infos   []*testnats.UnansweredRelay
+	records []*testnats.UnansweredRelay
+	reader  *rolestore.GroupReader
+}
+
+var groupStreams = []string{"KV_" + bus.RoleGroupsBucket, "KV_" + bus.RoleGroupsCopyBucket}
+
+func startComingStores(t *testing.T) *comingStores {
+	t.Helper()
 	server, url := testnats.StartConfig(t, "", []string{"-js"}, true)
-	admin, cluster := testnats.Connect(t, url), &testnats.Cluster{Servers: []*testnats.Server{server}}
-	stores := []string{"KV_" + bus.RoleGroupsBucket, "KV_" + bus.RoleGroupsCopyBucket}
-	var relays []*testnats.UnansweredRelay
-	for _, store := range stores {
-		for _, call := range []string{"INFO.", "MSG.GET."} {
-			relay := testnats.StartUnansweredRelayOn(t, url, "$JS.API.STREAM."+call+store)
-			relays, url = append(relays, relay), relay.URL()
-		}
+	s := &comingStores{T: t, admin: testnats.Connect(t, url), cluster: &testnats.Cluster{Servers: []*testnats.Server{server}}}
+	for _, stream := range groupStreams {
+		s.infos = append(s.infos, testnats.StartUnansweredRelayOn(t, url, "$JS.API.STREAM.INFO."+stream))
+		s.records = append(s.records, testnats.StartUnansweredRelayOn(t, s.infos[len(s.infos)-1].URL(), "$JS.API.STREAM.MSG.GET."+stream))
+		url = s.records[len(s.records)-1].URL()
 	}
 	conn := testnats.Connect(t, url)
-	reader := rolestore.NewGroupReader(func() *nats.Conn { return conn })
-	reads := func(when string, holds func(rolestore.GroupRead, error) bool) {
-		t.Helper()
-		var both sync.WaitGroup
-		for _, key := range []string{bus.RoleGroupSmall, bus.RoleGroupRest} {
-			both.Go(func() {
-				ctx, cancel := context.WithTimeout(testwait.Context(t), 2*time.Second)
-				defer cancel()
-				if read, err := reader.ReadGroup(ctx, key); !holds(read, err) {
-					t.Errorf("%s the read of %s gives %+v, %v", when, key, read, err)
-				}
-			})
+	s.reader = rolestore.NewGroupReader(func() *nats.Conn { return conn })
+	return s
+}
+
+func (s *comingStores) makes(streams ...string) {
+	s.Helper()
+	for _, stream := range streams {
+		rolestoretest.Make(s, s.cluster, s.admin, rolestoretest.Configs()[stream])
+	}
+}
+
+func (s *comingStores) writes() {
+	s.Helper()
+	rolestoretest.Serve(s, s.admin, roles.Group{Side: roles.GroupListener}, roles.Group{Side: roles.GroupService})
+}
+
+func (s *comingStores) comeAndGo(streams ...string) {
+	s.Helper()
+	s.makes(streams...)
+	s.reads("while the stores stand empty", func(read rolestore.GroupRead, _ error) bool {
+		for i, stream := range groupStreams {
+			if slices.Contains(streams, stream) && read.Stores[i].Said != roles.GroupAbsent {
+				return false
+			}
 		}
-		both.Wait()
+		return true
+	})
+	for _, stream := range streams {
+		rolestoretest.Delete(s, s.admin, stream)
 	}
-	made := func() {
-		t.Helper()
-		for _, store := range stores {
-			rolestoretest.Make(t, cluster, admin, rolestoretest.Configs()[store])
+	s.reads("once the stores are gone", func(_ rolestore.GroupRead, err error) bool { return errors.Is(err, rolestore.ErrNoRoleService) })
+}
+
+func (s *comingStores) reads(when string, holds func(rolestore.GroupRead, error) bool) {
+	s.Helper()
+	var both sync.WaitGroup
+	for _, key := range []string{bus.RoleGroupSmall, bus.RoleGroupRest} {
+		both.Go(func() {
+			ctx, cancel := context.WithTimeout(testwait.Context(s), 2*time.Second)
+			defer cancel()
+			if read, err := s.reader.ReadGroup(ctx, key); !holds(read, err) {
+				s.Errorf("%s the read of %s gives %+v, %v", when, key, read, err)
+			}
+		})
+	}
+	both.Wait()
+}
+
+func bothSilent(read rolestore.GroupRead, _ error) bool {
+	return rolestore.Silent(read.Stores[0].Why) && rolestore.Silent(read.Stores[1].Why)
+}
+
+func bothAnswered(read rolestore.GroupRead, _ error) bool {
+	return read.Stores[0].Why != nil && !rolestore.Silent(read.Stores[0].Why) && read.Stores[1].Why != nil && !rolestore.Silent(read.Stores[1].Why)
+}
+
+func TestSilenceIsSilenceAlsoWhereAStoreCameAndWent(t *testing.T) {
+	t.Parallel()
+	for name, streams := range map[string][]string{"both": groupStreams, "the first alone": groupStreams[:1], "the second alone": groupStreams[1:]} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := startComingStores(t)
+			s.comeAndGo(streams...)
+			for _, relay := range slices.Concat(s.infos, s.records) {
+				relay.Arm(1 << 30)
+			}
+			s.reads("in the silence after that", bothSilent)
+			for _, relay := range slices.Concat(s.infos, s.records) {
+				relay.Arm(0)
+			}
+			s.makes(groupStreams...)
+			s.writes()
+			s.reads("once both stores are there with their records", func(read rolestore.GroupRead, err error) bool { return err == nil && read.Stop == "" && read.Whole })
+		})
+	}
+}
+
+func TestAStoreThatIsBackIsHeardAtItsFirstAnswer(t *testing.T) {
+	t.Parallel()
+	for name, back := range map[string]func(*comingStores){"with its records": (*comingStores).writes, "without a record": func(*comingStores) {}} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := startComingStores(t)
+			s.comeAndGo(groupStreams...)
+			s.makes(groupStreams...)
+			back(s)
+			for _, relay := range s.infos {
+				relay.Arm(1 << 30)
+			}
+			s.reads("where a store answers its first question alone", bothAnswered)
+			for _, relay := range s.records {
+				relay.Arm(1 << 30)
+			}
+			s.reads("in the silence after that", bothAnswered)
+		})
+	}
+}
+
+func TestALateWordThatAStoreIsMissingHidesNoAnswer(t *testing.T) {
+	t.Parallel()
+	const (
+		missing = `{"type":"io.nats.jetstream.api.v1.stream_msg_get_response","error":{"code":404,"err_code":10059,"description":"stream not found"}}`
+		leaders = `{"type":"io.nats.jetstream.api.v1.stream_info_response","error":{"code":503,"err_code":10008,"description":"JetStream system temporarily unavailable"}}`
+	)
+	s := startComingStores(t)
+	s.comeAndGo(groupStreams...)
+	s.makes(groupStreams...)
+	s.writes()
+	ctx, wordComes, clockEnds := testwait.Context(t), make(chan struct{}), make(chan struct{})
+	later := func(msg *nats.Msg, when <-chan struct{}, answer string) {
+		select {
+		case <-when:
+			_ = msg.Respond([]byte(answer))
+		case <-ctx.Done():
 		}
 	}
-	made()
-	reads("while both stores stand empty", func(read rolestore.GroupRead, err error) bool {
-		return err == nil && read.Stores[0].Said == roles.GroupAbsent && read.Stores[1].Said == roles.GroupAbsent
-	})
-	for _, store := range stores {
-		rolestoretest.Delete(t, admin, store)
+	for i, stream := range groupStreams {
+		if _, err := s.admin.Subscribe("test.get."+stream, func(msg *nats.Msg) {
+			if bytes.Contains(msg.Data, []byte(bus.RoleGroupSmall)) {
+				go later(msg, wordComes, missing)
+				return
+			}
+			answer, err := s.admin.RequestWithContext(ctx, s.records[i].Subject(), msg.Data)
+			if err != nil {
+				t.Errorf("UNKNOWN: the store does not answer for its record: %v", err)
+				return
+			}
+			_ = msg.Respond(answer.Data)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.admin.Subscribe("test.info."+stream, func(msg *nats.Msg) { go later(msg, clockEnds, leaders) }); err != nil {
+			t.Fatal(err)
+		}
+		s.records[i].Misdirect(0, 1<<30, "test.get."+stream)
+		s.infos[i].Misdirect(0, 1<<30, "test.info."+stream)
 	}
-	reads("once both stores are gone", func(_ rolestore.GroupRead, err error) bool { return errors.Is(err, rolestore.ErrNoRoleService) })
-	for _, relay := range relays {
-		relay.Arm(1 << 30)
+	if err := s.admin.Flush(); err != nil {
+		t.Fatal(err)
 	}
-	reads("in the silence after that", func(read rolestore.GroupRead, _ error) bool {
-		return rolestore.Silent(read.Stores[0].Why) && rolestore.Silent(read.Stores[1].Why)
-	})
-	for _, relay := range relays {
-		relay.Arm(0)
+	starts := func(key string) <-chan rolestore.GroupRead {
+		ended := make(chan rolestore.GroupRead, 1)
+		go func() {
+			read, _ := s.reader.ReadGroup(ctx, key)
+			ended <- read
+		}()
+		return ended
 	}
-	made()
-	rolestoretest.Serve(t, admin, roles.Group{Side: roles.GroupListener}, roles.Group{Side: roles.GroupService})
-	reads("once both stores are back with their records", func(read rolestore.GroupRead, err error) bool { return err == nil && read.Stop == "" && read.Whole })
+	small := starts(bus.RoleGroupSmall)
+	testwait.Eventually(t, "the first look to ask both stores", func() bool { return s.records[0].Sent() > 0 && s.records[1].Sent() > 0 })
+	rest := starts(bus.RoleGroupRest)
+	testwait.Eventually(t, "the second look to have its records", func() bool { return s.infos[0].Sent() > 0 && s.infos[1].Sent() > 0 })
+	close(wordComes)
+	if read := testwait.Receive(t, "the end of the first look", small); !bus.BucketMissing(read.Stores[0].Why) || !bus.BucketMissing(read.Stores[1].Why) {
+		t.Fatalf("UNKNOWN: the first look gives %+v, want two missing stores", read)
+	}
+	close(clockEnds)
+	if read := testwait.Receive(t, "the end of the second look", rest); !bothAnswered(read, nil) {
+		t.Errorf("the second look gives %+v, and both stores have answered it", read)
+	}
 }
 
 func unanswered(cause error) error { return fmt.Errorf("%w: %w", bus.ErrUnanswered, cause) }

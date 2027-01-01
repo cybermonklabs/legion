@@ -39,7 +39,7 @@ func afterAnAnswer(err error) error {
 // an answer: no responders, a refusal, a server that is not the stream's leader, the answer to another question, or a
 // store that exists and did not give its record.
 func Silent(err error) bool {
-	if errors.Is(err, errAnswered) {
+	if errors.Is(err, errAnswered) || errors.Is(err, bus.ErrStreamAnswered) {
 		return false
 	}
 	if code, answered := bus.APIErrorCode(err); answered {

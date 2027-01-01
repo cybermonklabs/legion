@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -280,52 +281,86 @@ func (h *heardKinds) asks(ctx context.Context, part string, ask func() []error) 
 func TestStoresThatCameAndWentStopNoRoleWithoutAMetaLeader(t *testing.T) {
 	t.Parallel()
 	hub, logs, clk := startLeaderlessHub(t), &logtest.Buffer{}, clocktest.New(time.Now())
-	sides := hub.listener(t, hub.connect(t), logs)
-	sides.clk = clk
 	admin := testnats.Connect(t, hub.Servers[hub.follower].URL())
-	sees := func(what string, holds func(small roleKey) bool) {
+	first, second := groupStores[:1], groupStores[1:]
+	type seer struct {
+		*roleSides
+		saw []string
+	}
+	seers := []seer{{saw: first}, {saw: second}, {saw: groupStores}}
+	for i := range seers {
+		seers[i].roleSides = hub.listener(t, hub.connect(t), logs)
+		seers[i].clk = clk
+	}
+	hears := func(s seer, what string, holds func(roleKey) bool) {
 		t.Helper()
-		testwait.Until(t, what, func() (string, bool) {
-			err := sides.lookAtAll(testwait.Context(t))
-			now := sides.now()
+		testwait.Until(t, fmt.Sprintf("the listener that saw %v to hear %s", s.saw, what), func() (string, bool) {
+			clk.Advance(time.Second)
+			err := s.lookAtAll(testwait.Context(t))
+			now := s.now()
 			return fmt.Sprintf("%v, %+v, %+v", err, now.small, now.rest), holds(now.small) && holds(now.rest)
 		})
 	}
-	standsEmpty := func(key roleKey) bool {
-		return key.stores[0].Said == roles.GroupAbsent && key.stores[1].Said == roles.GroupAbsent
-	}
-	made := func() {
+	hearsEmpty := func(s seer) {
 		t.Helper()
-		for _, bucket := range groupStores {
+		hears(s, "its stores without a record", func(key roleKey) bool {
+			for i, bucket := range groupStores {
+				if slices.Contains(s.saw, bucket) && key.stores[i].Said != roles.GroupAbsent {
+					return false
+				}
+			}
+			return true
+		})
+	}
+	makes := func(buckets []string) {
+		t.Helper()
+		for _, bucket := range buckets {
 			rolestoretest.Make(t, hub.Cluster, admin, rolestoretest.Configs()["KV_"+bucket])
 		}
 	}
-	made()
-	sees("the listener to see two stores without a record", standsEmpty)
-	for _, bucket := range groupStores {
-		rolestoretest.Delete(t, admin, "KV_"+bucket)
+	for _, s := range seers {
+		makes(s.saw)
+		hearsEmpty(s)
+		for _, bucket := range s.saw {
+			rolestoretest.Delete(t, admin, "KV_"+bucket)
+		}
+		hears(s, "that there are no such stores", func(key roleKey) bool { return key.none })
 	}
-	sees("the listener to hear that there are no such stores", func(key roleKey) bool { return key.none })
+	for _, s := range seers {
+		hears(s, "once more that there are no such stores", func(key roleKey) bool { return key.none })
+	}
 	hub.loseTheMetaLeader(t)
 	for since := roleKeyServes - time.Second; since < 3*roleKeyServes && !t.Failed(); since += roleKeyServes - time.Second {
 		clk.Advance(roleKeyServes - time.Second)
-		if err := sides.lookAtAll(testwait.Context(t)); err == nil {
-			t.Errorf("UNKNOWN: a hub without a meta leader answered a look:\n%s", logs)
+		var looks sync.WaitGroup
+		for _, s := range seers {
+			looks.Go(func() {
+				if err := s.lookAtAll(testwait.Context(t)); err == nil {
+					t.Errorf("UNKNOWN: a hub without a meta leader answered a look:\n%s", logs)
+				}
+			})
 		}
-		for _, role := range []string{sidesRole, sidesSmall} {
-			if err := sides.serves(role); err != nil {
-				t.Errorf("%s after the last answer: %v\n%s", since, err, logs)
+		looks.Wait()
+		for _, s := range seers {
+			for _, role := range []string{sidesRole, sidesSmall} {
+				if err := s.serves(role); err != nil {
+					t.Errorf("the listener that saw %v, %s after the last answer: %v\n%s", s.saw, since, err, logs)
+				}
 			}
+			small := s.now().small
+			t.Logf("the listener that saw %v hears %v, and %v", s.saw, small.stores[0].Why, small.stores[1].Why)
 		}
 	}
 	for _, member := range hub.others {
 		hub.Servers[member].Start(t)
 	}
 	hub.AwaitReady(t)
-	made()
-	sees("the listener to see the two stores that are made again", standsEmpty)
-	if sides.now().goesOn() {
-		t.Error("the listener goes on as without a role service, and the two stores are there again")
+	makes(groupStores)
+	for _, s := range seers {
+		hearsEmpty(s)
+		if s.now().goesOn() {
+			t.Errorf("the listener that saw %v goes on as without a role service, and the stores are there again", s.saw)
+		}
 	}
 }
 
