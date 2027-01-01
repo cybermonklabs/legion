@@ -301,10 +301,7 @@ func (s *KnownSessions) writeNext(ctx context.Context, watcher *kvwatch.Watcher,
 	if err != nil {
 		return kvchunk.Written{}, err
 	}
-	return s.writeRecord(ctx, watcher, held.kv, held.epoch, sessionID, next, buf, held.unknown, held.layout, func(ctx context.Context, kv bus.KeyValue, value []byte) (uint64, error) {
-		if err := s.writeFault.met(ctx, w.admission, sessionID, value); err != nil {
-			return 0, err
-		}
+	head := s.writeFault.aroundWrite(w.admission, sessionID, func(ctx context.Context, kv bus.KeyValue, value []byte) (uint64, error) {
 		if w.kind == knownInterest {
 			state, err := held.kv.ReadLeadersState(ctx)
 			if err != nil {
@@ -315,7 +312,8 @@ func (s *KnownSessions) writeNext(ctx context.Context, watcher *kvwatch.Watcher,
 			}
 		}
 		return kv.UpdateWithin(ctx, sessionID, value, held.revision)
-	}, sent)
+	})
+	return s.writeRecord(ctx, watcher, held.kv, held.epoch, sessionID, next, buf, held.unknown, held.layout, head, sent)
 }
 
 func (s *KnownSessions) writeOverLeader(ctx context.Context, watcher *kvwatch.Watcher, sessionID, what string, w knownWrite, sent kvchunk.Sent) error {

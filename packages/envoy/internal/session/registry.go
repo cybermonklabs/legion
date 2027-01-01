@@ -670,7 +670,7 @@ func (c sessionCache) BeginRead(read kvwatch.Read) {
 // is reported to OnDelete, unless a delete of this registry's own is in flight for the session
 // (beginOwnDeleteLocked), whose marker it can be.
 func (c sessionCache) Apply(entry kvwatch.Entry, _ kvwatch.Read) {
-	c.hear(entry)
+	aroundMoveHeard(c.apply)(entry)
 }
 
 func (c sessionCache) apply(entry kvwatch.Entry) {
@@ -1287,7 +1287,7 @@ func (r *SessionRegistry) putClearingGap(ctx context.Context, sessionID, machine
 	}
 	kv, epoch := r.watcher.Handle()
 	for range entryWriteLosses {
-		stored, revision, found, err := r.leaderSeam.readForClear(ctx, kv, sessionID)
+		stored, revision, found, err := r.readForClear(ctx, kv, sessionID)
 		if err != nil {
 			return SessionEntry{}, false, ClaimRegistration{}, fmt.Errorf("read session %s from the bucket's stream leader before writing it: %w", sessionID, err)
 		}
@@ -1340,6 +1340,12 @@ func (r *SessionRegistry) putClearingGap(ctx context.Context, sessionID, machine
 		}
 	}
 	return SessionEntry{}, false, ClaimRegistration{}, fmt.Errorf("%w: session %s", ErrWriteConflict, sessionID)
+}
+
+func (r *SessionRegistry) readForClear(ctx context.Context, kv bus.KeyValue, sessionID string) (SessionEntry, uint64, bool, error) {
+	stored, read, found, err := readEntryFromLeader(ctx, kv, sessionID)
+	stored, found, err = r.leaderSeam.afterLeaderRead(sessionID, stored, found, err)
+	return stored, read.Revision, found, err
 }
 
 type ClaimRegistration struct {
@@ -1856,10 +1862,18 @@ func (r *SessionRegistry) RefreshFromLeader(ctx context.Context, sessionID strin
 // nor a put the server wrote. A record the bucket's maximum age drops leaves its key so, while a
 // delete or a purge leaves its marker there until that age; that state of the bucket is the one
 // thing that tells a session whose record lapsed from one a stop or the reaper ended, whatever any
-// listener's copy heard. A marker is answered not found, as RefreshFromLeader answers it.
+// listener's copy heard. A marker is answered not found, as RefreshFromLeader answers it. A record that
+// the registry's watch left out because the leader cannot read it (kvwatch.Watcher.Unread) is
+// bus.ErrUnreadableSubject and not absent, for as long as the leader lists it.
 func (r *SessionRegistry) RefreshNewestFromLeader(ctx context.Context, sessionID string) (entry SessionEntry, absent bool, err error) {
 	kv, epoch := r.watcher.Handle()
-	got, answered, err := bus.BoundedOn(ctx, kv, func() (nats.KeyValueEntry, error) { return kv.NewestFromLeader(ctx, sessionID) })
+	got, answered, err := bus.BoundedOn(ctx, kv, func() (nats.KeyValueEntry, error) {
+		newest, err := kv.NewestFromLeader(ctx, sessionID)
+		if errors.Is(err, nats.ErrKeyNotFound) && slices.Contains(r.watcher.Unread(), sessionID) {
+			return kv.GetListedFromLeader(ctx, sessionID)
+		}
+		return newest, err
+	})
 	if !answered {
 		return SessionEntry{}, false, fmt.Errorf("read session %s from the bucket: %w", sessionID, err)
 	}
@@ -1875,7 +1889,7 @@ func (r *SessionRegistry) RefreshNewestFromLeader(ctx context.Context, sessionID
 }
 
 func (r *SessionRegistry) StoredByWriter(ctx context.Context, sessionID string) (SessionEntry, bool, error) {
-	return r.leaderSeam.storedByWriter(ctx, r, sessionID)
+	return r.leaderSeam.aroundStoredByWriter(sessionID, r.readStoredByWriter)(ctx, sessionID)
 }
 
 // ReadEntry reads sessionID's entry from the leader of the bucket's stream, and answers false where
@@ -1884,12 +1898,14 @@ func (r *SessionRegistry) StoredByWriter(ctx context.Context, sessionID string) 
 // takes one that it could not read for none.
 func (r *SessionRegistry) ReadEntry(ctx context.Context, sessionID string) (SessionEntry, bool, error) {
 	kv, _ := r.watcher.Handle()
-	entry, _, found, err := r.leaderSeam.readForClear(ctx, kv, sessionID)
+	entry, _, found, err := r.readForClear(ctx, kv, sessionID)
 	if err != nil {
 		return SessionEntry{}, false, fmt.Errorf("read session %s from the bucket's stream leader: %w", sessionID, err)
 	}
 	return entry, found, nil
 }
+
+type storedByWriterRead func(ctx context.Context, sessionID string) (SessionEntry, bool, error)
 
 func (r *SessionRegistry) readStoredByWriter(ctx context.Context, sessionID string) (SessionEntry, bool, error) {
 	kv, _ := r.watcher.Handle()

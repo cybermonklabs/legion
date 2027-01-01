@@ -2142,7 +2142,7 @@ func TestAFollowThatBeginsBetweenAReceiptAndItsReferenceIsOwedTheReference(t *te
 			reference := storeCIEnvelope(t, js, ciReference(t, copied, item, place))
 			dropCICopies(t, js)
 			if row.closed {
-				rig.closeRecords(t)
+				closeRecords(t, rig.deps.known)
 			}
 			if !row.expired {
 				rig.store(t, rig.inbox())
@@ -2184,7 +2184,7 @@ func TestAReceiptStandsForACICopyWhereTheConsumerSendsIt(t *testing.T) {
 		}, true},
 		{"the records are not open", both, both, func(t *testing.T, rig *expiryRig) {
 			t.Helper()
-			rig.closeRecords(t)
+			closeRecords(t, rig.deps.known)
 		}, true},
 		{"the listener has no store of records", both, both, func(_ *testing.T, rig *expiryRig) { rig.serve(nil) }, true},
 	} {
