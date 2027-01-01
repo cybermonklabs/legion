@@ -682,19 +682,19 @@ and it creates no reference graph edges.
 ## Check-ins
 
 A person can turn on a check-in for a comment thread of an issue.
-The check-in names one agent session and a prompt.
-Once in each interval, the prompt becomes due to that session.
+The check-in names one agent and a prompt.
+Once in each interval, the prompt becomes due to that agent.
 A check-in is a part of its issue.
 `GET /api/v2/issues/{key}?include=check_in` gives the issue's check-in as the member `check_in`, or null where the issue has none.
 `include=check_in_reminders` gives the newest 200 reminders of the issue, oldest first.
-`dispatch read --issue <KEY>` shows the check-in on its `Check-in:` line: the thread, the session, the interval, the state, the next due time, and `Silent` or `Not reminded` where that holds.
+`dispatch read --issue <KEY>` shows the check-in on its `Check-in:` line: the thread, the agent, the interval, the state, the next due time, and `Silent` or `Not reminded` where that holds.
 
 To find your check-ins, read the issue list with the filter `check_in`: `GET /api/v2/issues?check_in=<your session id>&include=check_in`.
 `GET /api/v2/projects/{key}/issues` takes the same filter.
 The list shows only the issues that you may read.
 It also shows a paused check-in and the check-in of a closed issue.
 Dispatch reads the filter before it reads the page.
-So a row can have `check_in` null, or a `check_in` that names another session.
+So a row can have `check_in` null, or a `check_in` that names another agent.
 Skip such a row.
 The list comes in pages: send `continuation=true`, and follow the `rel="next"` link of each answer's `Link` header until an answer has none.
 Do not send `changed_after` with `check_in`: Dispatch refuses it with `400 INVALID_QUERY`.
@@ -702,7 +702,7 @@ A list read with `changed_after` does not show a reminder, because a reminder ad
 So in that list, `next_due_at` and `mark` can be old.
 
 When `next_due_at` comes, record the reminder with `POST /api/v2/issues/{key}/check-in/reminders` and the body `{"check_in_id": "<check_in.id>"}`.
-Only the session that the check-in names can record its reminders.
+Only the agent that the check-in names can record its reminders.
 To find how long to wait, subtract `now` from `next_due_at`, both from the same answer.
 Do not use your own clock.
 
@@ -712,7 +712,7 @@ Do not use your own clock.
   Its body gives `due_at` and `now`: wait `due_at - now`, and then send the reminder again.
   A second record for the same due time also gets this answer, because the first record started the next interval.
 - `409 CHECK_IN_PAUSED`, `409 CHECK_IN_REMOVED` and `409 ISSUE_CLOSED` mean that a person stopped the check-in.
-  `403 CHECK_IN_OTHER_SESSION` means that the check-in names another session.
+  `403 CHECK_IN_OTHER_SESSION` means that the check-in names another agent.
   After one of these, stop, and read your check-ins again.
 
 A person turns on, changes, pauses, moves and removes a check-in with `PATCH /api/v2/issues/{key}` and the member `check_in`:
