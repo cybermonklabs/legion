@@ -20,19 +20,15 @@ var ErrNoServer = errors.New("server_processes names no server, so nobody can sa
 type WritingServer struct {
 	Instance string
 	Commit   string
-	// Records says whether the server records the use of agent sessions.
-	Records bool
+	Records  bool
 }
 
 func buildName(commit string) string { return cmp.Or(commit, "unstamped") }
 
 // ServersInTheWay refuses because of the servers that it names. A roll-out replaces them, so the refusal can pass by itself.
 type ServersInTheWay struct {
-	// Build is the commit that every server had to run, where one was asked for.
-	Build string
-	// Silent are the servers that record no use of agent sessions, whatever commit they run.
+	Build  string
 	Silent []WritingServer
-	// Others are the further servers that run another commit than Build.
 	Others []WritingServer
 }
 

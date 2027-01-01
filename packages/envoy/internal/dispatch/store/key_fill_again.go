@@ -2,19 +2,34 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 )
+
+// KeyFillLease is held by a pass of the key fill from its first step to its end, while it rests between two batches too.
+const KeyFillLease = "key-fill"
+
+// ErrKeyFillRuns is BeginKeyFillsAgain finding a pass of the key fill.
+var ErrKeyFillRuns = errors.New("a server makes a pass of the key fill, which holds the lease " + KeyFillLease + " until its last batch and its rests are over")
 
 const beginKeyFillsAgain = `update key_fills set next_block = 0, stale = 0, done_at = null where table_name = any($1) returning table_name`
 
 // BeginKeyFillsAgain makes the fill walk each of KeyFillStepsToBeginAgain again, and returns those steps. started_at stays,
 // because the triggers read from it that the fill has begun.
-// No pass of the fill may go on meanwhile: it could end a later step before the steps that this one reads from.
+// It takes the fill's lease for tx's transaction, because a pass that goes on could end a later step before the steps that it
+// reads from.
 func BeginKeyFillsAgain(ctx context.Context, tx pgx.Tx) ([]string, error) {
+	if free, err := duty.TryTransactionLease(ctx, tx, KeyFillLease); err != nil {
+		return nil, err
+	} else if !free {
+		return nil, ErrKeyFillRuns
+	}
 	rows, err := tx.Query(ctx, beginKeyFillsAgain, KeyFillStepsToBeginAgain())
 	if err != nil {
 		return nil, fmt.Errorf("begin the steps of the key fill again: %w", err)

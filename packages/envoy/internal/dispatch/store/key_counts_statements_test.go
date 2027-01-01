@@ -18,7 +18,6 @@ import (
 	pgquery "github.com/wasilibs/go-pgquery"
 )
 
-// keepsColumn says whether value is the column name of the row that a statement changes, which goes by one of the names of.
 func keepsColumn(value any, name string, of ...string) bool {
 	node, _ := value.(map[string]any)
 	column, _ := node["ColumnRef"].(map[string]any)
@@ -32,8 +31,6 @@ func keepsColumn(value any, name string, of ...string) bool {
 	return len(parts) == 1 && parts[0] == name || len(parts) == 2 && parts[1] == name && slices.Contains(of, parts[0])
 }
 
-// setColumns adds the columns that an UPDATE, a MERGE or an INSERT ... ON CONFLICT DO UPDATE anywhere in node sets to another
-// value than their own, by table.
 func setColumns(node any, set map[string]map[string]bool) {
 	switch node := node.(type) {
 	case []any:

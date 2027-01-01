@@ -22,9 +22,8 @@ import (
 var ErrKeyFillsGone = errors.New("the key fill cannot read its progress or its pause")
 
 type keyFill struct {
-	table string
-	over  string
-	// picks is how statement begins: it reads the rows that the step has to change, as picked. KeyCounter reads them too.
+	table         string
+	over          string
 	picks, picked string
 	statement     string
 	progress      string

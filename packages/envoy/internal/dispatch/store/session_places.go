@@ -123,8 +123,6 @@ func (s *Store) PlaceSessions(ctx context.Context, sessions []string, around aro
 	return nil
 }
 
-// readSessionPlaces reads the next page of entries of each session: found are the sessions of which it notes a project, with
-// projects, and unfinished those that have more entries.
 func readSessionPlaces(ctx context.Context, q Queryer, from []sessionPlace, page int64) (found, projects []string, unfinished []sessionPlace, err error) {
 	sessions, at, entries := make([]string, len(from)), make([]*time.Time, len(from)), make([]int64, len(from))
 	for index, place := range from {

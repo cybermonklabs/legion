@@ -14,7 +14,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
@@ -53,17 +52,6 @@ func endKeyFill(t *testing.T, database *store.Store) {
 	}
 }
 
-// stampBuild gives this program a commit, as a release has one. The test must not run beside others, which t.Setenv holds.
-func stampBuild(t *testing.T, commit string) {
-	t.Helper()
-	t.Setenv("STAMPED_BUILD", commit)
-	unstamped := buildCommit
-	buildCommit = commit
-	t.Cleanup(func() { buildCommit = unstamped })
-}
-
-// uncountedKeys is how the count ends while a table with a column for a key is not on its list: the exit code, and the last
-// line where no key is wrong.
 func uncountedKeys(t *testing.T, database *store.Store) (int, string) {
 	t.Helper()
 	tables, err := store.KeyTablesNotCounted(t.Context(), database.Pool)
@@ -359,14 +347,14 @@ func TestTheKeyCountSaysWhatRepairsAWrongKey(t *testing.T) {
 		says      string
 	}{
 		{nil, nil, 0, "key-fill count: 1 of 1 tables read, 5 rows\nkey-fill count: no wrong key in 1 tables\n"},
-		{[]store.KeyCount{{Table: "messages", Unproven: 7}}, nil, 0, "key-fill count: the row itself does not say which project is right: 7 in table messages\n" +
-			"key-fill count: 2 of 2 tables read, 5 rows\nkey-fill count: no wrong key in 2 tables\n"},
 		{[]store.KeyCount{{Table: "going_events", Unfinished: 2}}, nil, 1, "key-fill count: left unfinished by the fill: 2 in table going_events\nkey-fill count: 2 of 2 tables read, 5 rows\n" +
 			"key-fill count: wrong or unfinished keys in 1 of 2 tables, going_events: somebody has to look at them\n"},
 		{[]store.KeyCount{{Table: "comment_deliveries", Behind: 1}, {Table: "comments", Differs: 1}, {Table: "events", Behind: 2}}, nil, 1, "key-fill count: 4 of 4 tables read, 5 rows\n" +
 			"key-fill count: a server of an older release wrote behind the fill in comment_deliveries, events: run `envoy-dispatch key-fill begin-again`, and count again once its steps have ended\n" +
 			"key-fill count: wrong or unfinished keys in 3 of 4 tables, comment_deliveries, comments, events: somebody has to look at them\n"},
-		{[]store.KeyCount{{Table: "comments", Elsewhere: 1}, {Table: "messages", Unjudged: 1}}, nil, 1, "key-fill count: 3 of 3 tables read, 5 rows\n" +
+		{[]store.KeyCount{{Table: "messages", Unjudged: 7}}, nil, 0, "key-fill count: nobody knows who wrote it, so it stands in no project: 7 in table messages\n" +
+			"key-fill count: 2 of 2 tables read, 5 rows\nkey-fill count: no wrong key in 2 tables\n"},
+		{[]store.KeyCount{{Table: "comments", Elsewhere: 1}, {Table: "messages", Differs: 1}}, nil, 1, "key-fill count: 3 of 3 tables read, 5 rows\n" +
 			"key-fill count: wrong or unfinished keys in 2 of 3 tables, comments, messages: somebody has to look at them\n"},
 		{nil, []string{"graph_nodes", "graph_tuples"}, 1, "key-fill count: 1 of 3 tables read, 5 rows\n" + notComplete},
 		{[]store.KeyCount{{Table: "comments", Differs: 1}}, []string{"graph_nodes", "graph_tuples"}, 1, "key-fill count: 2 of 4 tables read, 5 rows\n" +
@@ -395,7 +383,7 @@ func TestTheJobOfTheKeyCountFindsItsWordsAndItsLine(t *testing.T) {
 		{"count", "--duty", "0.25"},
 	} {
 		var out bytes.Buffer
-		if code := keyFill(t.Context(), args, "postgres://127.0.0.1:1/nowhere", &out, &out); code == 0 || code == 2 {
+		if code := keyFill(t.Context(), args, "postgres://127.0.0.1:1/nowhere", "counted0commit", &out, &out); code == 0 || code == 2 {
 			t.Errorf("key-fill %q without a database: exit %d with %q, want the failure to connect, since 2 says that the word is not known", args, code, out.String())
 		}
 		if word := "envoy-dispatch key-fill " + args[0]; !strings.Contains(keyFillUsage, word) {
@@ -411,7 +399,8 @@ func TestTheJobOfTheKeyCountFindsItsWordsAndItsLine(t *testing.T) {
 }
 
 func TestTheKeyFillCommandBeginsAgainOnlyBesideItsOwnBuild(t *testing.T) {
-	stampBuild(t, "counted0commit")
+	t.Parallel()
+	const build = "counted0commit"
 	database := storetest.Open(t)
 	endKeyFill(t, database)
 	left := func() (left int) {
@@ -421,11 +410,10 @@ func TestTheKeyFillCommandBeginsAgainOnlyBesideItsOwnBuild(t *testing.T) {
 		}
 		return left
 	}
-	env := envGetter(map[string]string{"DATABASE_URL": database.Pool.Config().ConnString()})
 	run := func(want int, says string, args ...string) {
 		t.Helper()
 		var out bytes.Buffer
-		if code := runSubcommand(t.Context(), append([]string{"key-fill"}, args...), env, &out, &out); code != want || !strings.Contains(out.String(), says) {
+		if code := keyFill(t.Context(), args, database.Pool.Config().ConnString(), build, &out, &out); code != want || !strings.Contains(out.String(), says) {
 			t.Errorf("key-fill %q: exit %d with %q, want %d and %q", args, code, out.String(), want, says)
 		}
 	}
@@ -437,7 +425,7 @@ func TestTheKeyFillCommandBeginsAgainOnlyBesideItsOwnBuild(t *testing.T) {
 	if got := left(); got != 0 {
 		t.Errorf("a refused command leaves %d steps to walk, want none", got)
 	}
-	if _, err := database.Pool.Exec(t.Context(), `update server_processes set commit = $1`, buildCommit); err != nil {
+	if _, err := database.Pool.Exec(t.Context(), `update server_processes set commit = $1`, build); err != nil {
 		t.Fatal(err)
 	}
 	pass, err := database.Pool.Acquire(t.Context())
@@ -462,7 +450,7 @@ func TestTheKeyFillCommandBeginsAgainOnlyBesideItsOwnBuild(t *testing.T) {
 	if got := left(); got == 0 {
 		t.Error("the command begins no step again")
 	}
-	if held, err := duty.LeaseHeld(t.Context(), database.Pool, api.KeyFillLease); err != nil || held {
+	if held, err := duty.LeaseHeld(t.Context(), database.Pool, store.KeyFillLease); err != nil || held {
 		t.Errorf("after the command the lease of the key fill is held: %t (%v), want it free for the next pass", held, err)
 	}
 }

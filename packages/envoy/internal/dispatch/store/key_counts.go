@@ -21,32 +21,28 @@ import (
 // KeyCount says how many rows of a table hold a wrong key, of four kinds, and how many hold no complete one. All five are
 // to be 0.
 type KeyCount struct {
-	Table string
-	Rows  int64
-	// Expected is how many rows PostgreSQL's statistics give the table, and below 0 where they give none.
-	Expected int64
-	// Unfinished counts the rows that the fill leaves without complete keys, because nothing says where they belong.
+	Table      string
+	Rows       int64
+	Expected   int64
 	Unfinished int64
-	// Differs counts the rows into which the fill would write other keys, one that has none among them.
-	Differs int64
-	// Elsewhere counts the rows that their last writer or its recipient placed, and in another project than that one names.
-	Elsewhere int64
-	// Unjudged counts the rows whose writer cannot be judged.
-	Unjudged int64
-	// Behind counts the rows that a step of KeyFillStepsToBeginAgain would change: a server of an older release wrote them
-	// after the step had ended.
-	Behind int64
-	// Unproven counts the rows that took their project from an agent's session, or whose writer named a project that did not
-	// exist. Such a row does not say which project is right, so the count cannot judge it.
-	Unproven int64
-	// Repeated says how often PostgreSQL cancelled a statement of the count, which was then sent again.
-	Repeated int
-	Took     time.Duration
+	Differs    int64
+	Elsewhere  int64
+	Unjudged   int64
+	Behind     int64
+	Repeated   int
+	Took       time.Duration
 }
 
-// Wrong says whether the table holds a wrong key or an unfinished row. An unproven row is neither.
+// Wrong says whether the table holds a wrong key or an unfinished row. A row whose writer nobody knows is neither while it stands in
+// no project.
 func (count KeyCount) Wrong() bool {
-	return count.Unfinished != 0 || count.Differs != 0 || count.Elsewhere != 0 || count.Unjudged != 0 || count.Behind != 0
+	return count.Unfinished != 0 || count.Differs != 0 || count.Elsewhere != 0 || count.Behind != 0
+}
+
+// Found says how many rows of each kind the count has found.
+func (count KeyCount) Found() string {
+	return fmt.Sprintf("%d that the fill leaves unfinished, %d with other keys than the fill would give, %d in another project than their writer's, %d with a writer that cannot be judged, %d that `key-fill begin-again` would repair",
+		count.Unfinished, count.Differs, count.Elsewhere, count.Unjudged, count.Behind)
 }
 
 // KeyCountTables lists the tables whose rows store keys that KeyCounter can judge. A partition's rows are its partitioned table's.
@@ -93,18 +89,12 @@ func KeyTablesNotCounted(ctx context.Context, q Queryer) (names []string, err er
 // KeyFillStepsToBeginAgain for the rows that they would change. They go by blocks, and an update can move a row behind them,
 // so each is asked twice. A receipt in events is compared with its delivery, so it counts only once the delivery is right.
 type KeyCounter struct {
-	Clock clock.Clock
-	Log   *slog.Logger
-	// Rows is how many rows the first page has, and Blocks how many blocks the first range of a step. A quick one doubles the
-	// next, and a cancelled one halves it.
+	Clock        clock.Clock
+	Log          *slog.Logger
 	Rows, Blocks int64
-	// Look is asked after each statement, and its error ends the count. Nil asks nothing.
-	Look func(context.Context) error
-	// Statement bounds a page and a range. A read replica may cancel a statement that runs for more than max_standby_streaming_delay,
-	// 30 seconds by default, because it holds up the replay.
-	Statement time.Duration
-	// Duty is the share of its own time that the counter spends in statements, above 0 and at most 1. It sleeps for the rest.
-	Duty float64
+	Look         func(context.Context) error
+	Statement    time.Duration
+	Duty         float64
 }
 
 // Unlikely says whether Rows is far from what PostgreSQL expects: its statistics are old, or the count has missed rows.
@@ -121,22 +111,17 @@ const (
 	keyCountMostBlocks = int64(16384)
 	keyCountMostRows   = int64(80000)
 	keyCountTries      = 8
-	// keyCountWhole bounds the one statement that reads a table without a key that stands still.
-	keyCountWhole = 5 * time.Minute
-	// replayMargin allows for the clocks of the primary and its replica, which stamp the two times that AwaitReplay compares.
-	replayMargin = 5 * time.Second
+	keyCountWhole      = 5 * time.Minute
+	replayMargin       = 5 * time.Second
 
-	// keyCountUnnamed are the origins of a row whose writer named no project that existed.
-	keyCountUnnamed = `'missing-project', '` + UnseenSessionOrigin + `', '` + AbsentSessionOrigin + `'`
-	// The recipient's project is right where the recipient placed the row, and the writer's where its credential did.
-	keyCountElsewhere = `case when source.writer_origin = 'recipient' then source.row_project is distinct from source.recipient_project
-		when source.writer_origin in ('conversation', ` + keyCountUnnamed + `) then false
-		else source.writer_known and source.writer_project is not null and source.row_project is distinct from source.writer_project end`
-	keyCountUnproven = `source.row_project is not null and (source.writer_origin in ('broker-session', 'conversation')
-		or source.writer_origin in (` + keyCountUnnamed + `) and source.row_project is distinct from source.recipient_project)`
+	keyCountUnnamed   = `'missing-project', '` + UnseenSessionOrigin + `', '` + AbsentSessionOrigin + `'`
+	keyCountElsewhere = `case when source.writer_origin in ('credential', 'legacy-actor') then source.row_project is distinct from source.writer_project
+		when source.writer_origin = 'recipient' then source.row_project is distinct from source.recipient_project
+		when source.writer_origin in ('broker-session', 'conversation') then source.row_project is distinct from source.agent_project
+		when source.writer_origin in (` + keyCountUnnamed + `) then source.row_project is not null and (source.row_project in (source.agent_project, source.recipient_project)) is not true
+		else source.row_project is not null end`
 )
 
-// keyCountSQL judges every row of relation, a part of the table name. also adds columns to its answer.
 func keyCountSQL(name, relation, also string) (string, error) {
 	keys, err := RowSecurityStoredKeysOf(RowSecurityClasses, name)
 	if err != nil {
@@ -153,11 +138,10 @@ func keyCountSQL(name, relation, also string) (string, error) {
 		}
 	}
 	return fmt.Sprintf(`select count(*),
-	count(*) filter (where not source.complete and not source.owed),
+	count(*) filter (where (not source.complete or source.writer_decides is null) and not source.owed),
 	count(*) filter (where source.owed),
 	count(*) filter (where source.writer_decides and `+keyCountElsewhere+`),
-	count(*) filter (where source.writer_decides is null or source.writer_decides and source.writer_known is not true),
-	count(*) filter (where source.writer_decides and `+keyCountUnproven+`)%s
+	count(*) filter (where source.writer_decides and source.writer_origin = 'unknown' and source.row_project is null)%s
 from %s t
 cross join lateral (select (%s) is true as complete, (%s) is true as owed, (%s)::boolean as writer_decides, (%s)::text as writer_project, (%s)::text as row_project,
 	(%s)::text as writer_origin, (%s)::text as recipient_project, (%s)::text as agent_project offset 0) source`,
@@ -182,11 +166,8 @@ func keyCountOwed(name string, keys RowSecurityStoredKeys) (string, error) {
 	return keys.differenceSQL(), nil
 }
 
-// keyCountKeysThatChange are the tables whose key an update can change: a pull request takes the new name of its repository,
-// and foreign keys pass that on. One statement reads such a table whole, so it has to be small enough for that.
 var keyCountKeysThatChange = []string{"merge_bot_pull_request_claims", "pull_request_former_heads", "pull_request_heads"}
 
-// keyCountKey holds the columns of a unique index that finds each row of a table, none of them ever null.
 type keyCountKey []keyCountColumn
 
 type keyCountColumn struct{ Name, Type string }
@@ -213,8 +194,6 @@ func (count *KeyCount) uniqueKey(ctx context.Context, conn *pgx.Conn, table stri
 	return key, nil
 }
 
-// pageSQL judges a page of table after the key in $1 and on, which is null at the start. The last parameter is how many rows
-// a page has. After the counts it answers the key of its last row, or nulls where the table ends before that.
 func (key keyCountKey) pageSQL(table string) (string, error) {
 	var columns, after, last []string
 	size := fmt.Sprintf("$%d::bigint", len(key)+1)
@@ -230,9 +209,6 @@ func (key keyCountKey) pageSQL(table string) (string, error) {
 	return keyCountSQL(table, page, strings.Join(last, ""))
 }
 
-// judge judges each row of the table once, in the order of its key. No update changes that key, so a row that stood when the
-// walk began is found wherever an update puts it meanwhile. A row inserted later can be missed. A table without such a key
-// is judged in one statement.
 func (counter KeyCounter) judge(ctx context.Context, conn *pgx.Conn, count *KeyCount) error {
 	key, err := count.uniqueKey(ctx, conn, count.Table)
 	if err != nil {
@@ -303,8 +279,6 @@ func (counter KeyCounter) Count(ctx context.Context, conn *pgx.Conn, table strin
 	return count, nil
 }
 
-// behind counts the rows that the step would change. The step goes by blocks, and an update can move a row out of a block
-// that is still to come into one that has been read. So behind asks twice, and misses only a row that moves so both times.
 func (counter KeyCounter) behind(ctx context.Context, conn *pgx.Conn, count *KeyCount, step keyFill) (most int64, err error) {
 	for range 2 {
 		leaves, err := count.leaves(ctx, conn, cmp.Or(step.over, step.table))
@@ -317,7 +291,7 @@ func (counter KeyCounter) behind(ctx context.Context, conn *pgx.Conn, count *Key
 				if err := limitStatement(ctx, conn, counter.Statement); err != nil {
 					return err
 				}
-				rows, err := step.leftBehind(ctx, conn, first, past)
+				rows, err := step.leftBehind(ctx, conn, counter.Look, first, past)
 				found += rows
 				return err
 			}); err != nil {
@@ -332,7 +306,6 @@ func (counter KeyCounter) behind(ctx context.Context, conn *pgx.Conn, count *Key
 func (count *KeyCount) leaves(ctx context.Context, conn *pgx.Conn, table string) ([]keyCountLeaf, error) {
 	var leaves []keyCountLeaf
 	if err := count.retry(ctx, func() error {
-		// pg_partition_tree answers nothing for a table without partitions, which is read itself.
 		rows, err := conn.Query(ctx, `select format('%I.%I', n.nspname, c.relname), pg_relation_size(c.oid) / current_setting('block_size')::bigint, c.reltuples::bigint
 			from (select ('public.' || $1)::regclass as oid) named
 			join pg_class c on c.oid = named.oid and c.relkind = 'r' or c.oid in (select part.relid from pg_partition_tree(named.oid) part where part.isleaf)
@@ -351,7 +324,6 @@ func (count *KeyCount) leaves(ctx context.Context, conn *pgx.Conn, table string)
 	return leaves, nil
 }
 
-// walk calls read for each range of the leaf's blocks, and again where that can succeed later.
 func (counter KeyCounter) walk(ctx context.Context, count *KeyCount, leaf keyCountLeaf, read func(first, past string) error) error {
 	if leaf.Blocks == 0 {
 		return nil
@@ -366,8 +338,6 @@ func (counter KeyCounter) walk(ctx context.Context, count *KeyCount, leaf keyCou
 	})
 }
 
-// paced calls read until it has read the last part. It gives the size of each part, from first to at most most, and sends a
-// part again that was cancelled, keyCountTries times at most.
 func (counter KeyCounter) paced(ctx context.Context, count *KeyCount, first, most int64, place func() string, read func(size int64) (last bool, err error)) error {
 	var said time.Time
 	size, tries := first, 0
@@ -383,6 +353,9 @@ func (counter KeyCounter) paced(ctx context.Context, count *KeyCount, first, mos
 			}
 			count.Repeated++
 			size = max(size/2, 1)
+			if err := counter.rest(ctx, counter.Clock.Now().Sub(from)); err != nil {
+				return err
+			}
 			continue
 		}
 		tries = 0
@@ -396,10 +369,8 @@ func (counter KeyCounter) paced(ctx context.Context, count *KeyCount, first, mos
 		if ran < counter.Statement/4 {
 			size = min(size*2, max(most, first))
 		}
-		if counter.Duty < 1 {
-			if err := counter.Clock.Sleep(ctx, time.Duration(float64(ran)*(1/counter.Duty-1))); err != nil {
-				return err
-			}
+		if err := counter.rest(ctx, ran); err != nil {
+			return err
 		}
 		if last {
 			return nil
@@ -411,8 +382,14 @@ func (counter KeyCounter) paced(ctx context.Context, count *KeyCount, first, mos
 	}
 }
 
-// leftBehind counts the rows that the step would change in the blocks from first to past.
-func (fill keyFill) leftBehind(ctx context.Context, q Queryer, first, past string) (rows int64, err error) {
+func (counter KeyCounter) rest(ctx context.Context, ran time.Duration) error {
+	if counter.Duty >= 1 {
+		return nil
+	}
+	return counter.Clock.Sleep(ctx, time.Duration(float64(ran)*(1/counter.Duty-1)))
+}
+
+func (fill keyFill) leftBehind(ctx context.Context, q Queryer, look func(context.Context) error, first, past string) (rows int64, err error) {
 	if fill.places == "" {
 		err = q.QueryRow(ctx, fill.picks+` select count(*) from `+fill.picked, first, past).Scan(&rows)
 		return rows, err
@@ -431,11 +408,15 @@ func (fill keyFill) leftBehind(ctx context.Context, q Queryer, first, past strin
 			return 0, err
 		}
 		rows, waiting = rows+int64(len(found)), unfinished
+		if look != nil && len(waiting) != 0 {
+			if err := look(ctx); err != nil {
+				return 0, err
+			}
+		}
 	}
 	return rows, nil
 }
 
-// retry sends a statement again that can succeed later, keyCountTries times at most.
 func (count *KeyCount) retry(ctx context.Context, send func() error) error {
 	for tries := 1; ; tries++ {
 		err := send()
@@ -455,18 +436,15 @@ func (count *KeyCount) add(ctx context.Context, conn *pgx.Conn, limit time.Durat
 	if err := limitStatement(ctx, conn, limit); err != nil {
 		return err
 	}
-	var rows, unfinished, differs, elsewhere, unjudged, unproven int64
-	if err := conn.QueryRow(ctx, statement, args...).Scan(append([]any{&rows, &unfinished, &differs, &elsewhere, &unjudged, &unproven}, also...)...); err != nil {
+	var rows, unfinished, differs, elsewhere, unjudged int64
+	if err := conn.QueryRow(ctx, statement, args...).Scan(append([]any{&rows, &unfinished, &differs, &elsewhere, &unjudged}, also...)...); err != nil {
 		return err
 	}
 	count.Rows, count.Unfinished = count.Rows+rows, count.Unfinished+unfinished
 	count.Differs, count.Elsewhere, count.Unjudged = count.Differs+differs, count.Elsewhere+elsewhere, count.Unjudged+unjudged
-	count.Unproven += unproven
 	return nil
 }
 
-// keyCountPasses says whether the same statement can succeed later: its time was up, somebody held a lock, or the replay on a
-// replica cancelled it.
 func keyCountPasses(ctx context.Context, err error) bool {
 	state := ReadSQLState(err)
 	return ctx.Err() == nil && (state.Is(pgerrcode.QueryCanceled, pgerrcode.LockNotAvailable) || state.TransactionRollback())

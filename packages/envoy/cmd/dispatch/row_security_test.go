@@ -10,10 +10,10 @@ import (
 )
 
 func TestRowSecurityCommandTurnsTheSwitchAndSaysWhatStandsInItsWay(t *testing.T) {
-	stampBuild(t, "counted0commit")
+	t.Parallel()
+	const build = "counted0commit"
 	ctx := context.Background()
 	database := storetest.Open(t)
-	env := envGetter(map[string]string{"DATABASE_URL": database.Pool.Config().ConnString()})
 	exec := func(statement string) {
 		t.Helper()
 		if _, err := database.Pool.Exec(ctx, statement); err != nil {
@@ -23,7 +23,7 @@ func TestRowSecurityCommandTurnsTheSwitchAndSaysWhatStandsInItsWay(t *testing.T)
 	run := func(when string, wantCode int, says []string, args ...string) {
 		t.Helper()
 		var stdout, stderr bytes.Buffer
-		code := runSubcommand(ctx, append([]string{"row-security"}, args...), env, &stdout, &stderr)
+		code := rowSecurity(ctx, args, database.Pool.Config().ConnString(), build, &stdout, &stderr)
 		out := stdout.String() + stderr.String()
 		if code != wantCode {
 			t.Errorf("%s: row-security %s exits %d, want %d:\n%s", when, strings.Join(args, " "), code, wantCode, out)
@@ -39,7 +39,7 @@ func TestRowSecurityCommandTurnsTheSwitchAndSaysWhatStandsInItsWay(t *testing.T)
 	run("with another word", 2, []string{"row-security status"}, "maybe")
 
 	run("on a database that no server uses", 1, []string{"row security stays as it is: server_processes names no server"}, "on")
-	registerServer(t, database, countedServer, buildCommit, true)
+	registerServer(t, database, countedServer, build, true)
 	missing := []string{"the database has no validated checks of the stored keys"}
 	run("on a new database", 1, append([]string{"row security stays off"}, missing...), "on")
 	run("after the refusal", 0, append([]string{"row security is off", "Dispatch finds open:", "before row security is turned on:", "one complete pass of the check that reads every table with rules as a request", "the times of one busy hour stood beside those of the same hour before", "every pod of Dispatch that ran when row security went on has ended", "before the first private project and the first limited person"}, missing...), "status")

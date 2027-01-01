@@ -12,9 +12,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -35,10 +38,8 @@ func keyCountConn(t *testing.T, database *Store) *pgx.Conn {
 func TestTheKeyCountsNameEachTableThatHoldsAWrongKey(t *testing.T) {
 	t.Parallel()
 	const file = "50000000-0000-4000-8000-000000000001"
-	// The rows that copied the right key from the comment differ from it once it holds a wrong one.
 	copiesOfAComment := []string{"comment_block_state", "user_threads"}
 	database := openTestStore(t)
-	// A trigger passes a row's first keys on only into tables whose fill has begun, and leaves the others to the fill.
 	if err := database.NameKeyFillSteps(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -102,8 +103,6 @@ func TestTheKeyCountsNameEachTableThatHoldsAWrongKey(t *testing.T) {
 	}
 }
 
-// callingClock runs a function at one of the counter's readings of the time: the first is the start, and each range reads it
-// before and after its statement.
 type callingClock struct {
 	clock.Clock
 	readings int
@@ -118,8 +117,6 @@ func (c *callingClock) Now() time.Time {
 	return c.Clock.Now()
 }
 
-// wrongRowThatMoves makes comments with one wrong row, in the last block and with the last key. move updates it, and its new
-// version goes into the first two blocks, which hold no other row.
 func wrongRowThatMoves(t *testing.T) (database *Store, move func()) {
 	t.Helper()
 	database = openTestStore(t)
@@ -152,7 +149,6 @@ func wrongRowThatMoves(t *testing.T) (database *Store, move func()) {
 	comments(1, 40)
 	withoutTriggers(`update comments set project_key = 'SEEDB', id = 'ffffffff-ffff-4fff-bfff-ffffffffffff' where body like '20x%'`)
 	comments(41, 60)
-	// Vacuum gives the last block back and leaves room in the first two alone, so the next new row version goes there.
 	withoutTriggers(`delete from comments where ctid < '(2,0)' or ctid >= (select format('(%s,0)', max((ctid::text::point)[0]))::tid from comments)`)
 	changeRow(t, database, `vacuum comments`)
 	return database, func() {
@@ -309,7 +305,6 @@ func TestTheKeyCountNamesAnAnswerThatWaitsForGood(t *testing.T) {
 	}
 }
 
-// tickingClock moves on by a second at each reading, so each range of a count takes one, and keeps what the counter slept.
 type tickingClock struct {
 	clock.Clock
 	now   time.Time
@@ -360,7 +355,6 @@ func TestTheKeyCountReadsEveryRow(t *testing.T) {
 			t.Errorf("the count is %+v (%v), want %d rows", count, err, want)
 		}
 	}
-	// No table with keys is partitioned yet, so this makes one.
 	changeRow(t, database, `alter table comments rename to comments_plain`)
 	changeRow(t, database, `create table comments (like comments_plain) partition by hash (id)`)
 	changeRow(t, database, `create table comments_0 partition of comments for values with (modulus 2, remainder 0)`)
@@ -369,6 +363,60 @@ func TestTheKeyCountReadsEveryRow(t *testing.T) {
 	changeRow(t, database, `update comments_1 set project_key = 'SEEDB' where id = (select min(id::text)::uuid from comments_1)`)
 	if count, err := testKeyCounter().Count(t.Context(), conn, "comments"); err != nil || count.Rows != 60 || count.Differs != 1 {
 		t.Errorf("the count of a table with two partitions is %+v (%v), want 60 rows of both and the wrong key in one", count, err)
+	}
+}
+
+func TestTheKeyCountRestsAfterACancelledStatementToo(t *testing.T) {
+	t.Parallel()
+	ticking := &tickingClock{Clock: clock.Real()}
+	reads, count := 0, KeyCount{Table: "issues"}
+	err := NewKeyCounter(ticking, slog.New(slog.DiscardHandler), 0.25).paced(t.Context(), &count, 4, 8, func() string { return "from the start" }, func(int64) (bool, error) {
+		if reads++; reads == 1 {
+			return false, &pgconn.PgError{Code: pgerrcode.QueryCanceled}
+		}
+		return true, nil
+	})
+	if want := []time.Duration{3 * time.Second, 3 * time.Second}; err != nil || count.Repeated != 1 || !slices.Equal(ticking.slept, want) {
+		t.Errorf("with a duty of a quarter, a cancelled statement and its repetition of one second each: slept %v, %d repeated (%v), want %v and 1", ticking.slept, count.Repeated, err, want)
+	}
+}
+
+func TestTheKeyCountLooksAtTheServersBetweenTwoPagesOfSessions(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	seedContentProjects(t, database)
+	contentExec(t, database, `insert into agent_sessions (id, target_project_keys) values ('long', '{SEEDA}')`)
+	contentExec(t, database, `insert into events (type, actor, payload, notify, seq) select 'agent.note', '{"kind":"session","id":"long"}', '{}', false, i from generate_series(1, $1::bigint) i`, sessionPageEntries+1)
+	conn := keyCountConn(t, database)
+	step := keyFill{table: "agent_sessions", places: sessionsToPlace}
+	looks, seen := 0, errors.New("an older server")
+	look := func(context.Context) error { looks++; return nil }
+	if rows, err := step.leftBehind(t.Context(), conn, look, "(0,0)", "(1024,0)"); err != nil || rows != 0 || looks != 1 {
+		t.Errorf("a session with one entry more than a page: %d rows and %d looks (%v), want none and one look between both pages", rows, looks, err)
+	}
+	if _, err := step.leftBehind(t.Context(), conn, func(context.Context) error { return seen }, "(0,0)", "(1024,0)"); !errors.Is(err, seen) {
+		t.Errorf("an older server between two pages: %v, want it to end the count", err)
+	}
+}
+
+func TestARowThatNoStepKnowsHoldsTheCountUpOnlyUntilItIsFinished(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	if err := database.NameKeyFillSteps(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	changeRow(t, database, `with ended as (update key_fills set started_at = now(), done_at = now()) update key_fill_control set paused = false`)
+	for _, c := range []struct {
+		done string
+		want []string
+	}{
+		{"null", []string{"the key fill of going_tables_closed, a step of another release, has not ended"}},
+		{"now()", []string{}},
+	} {
+		changeRow(t, database, `insert into key_fills (table_name, done_at) values ('going_tables_closed', `+c.done+`) on conflict (table_name) do update set done_at = excluded.done_at`)
+		if left, err := KeyFillsLeft(t.Context(), database.Pool); err != nil || !slices.Equal(left, c.want) {
+			t.Errorf("with going_tables_closed done at %s the fill has left %q (%v), want %q", c.done, left, err, c.want)
+		}
 	}
 }
 
@@ -498,7 +546,6 @@ func TestTheKeyCountFindsWhatAnOlderServerLeftAndAReceiptOnceItsDeliveryIsRight(
 	}
 	record(SessionUse{Session: "late", Project: "SEEDB", Projects: []string{"SEEDB"}})
 	counts("after the older server", map[string]int64{"agent_sessions": 2, "comment_deliveries": 1, "definitions": 1, "message_deliveries": 1, "session_titles": 1})
-	// A receipt is compared with its delivery, so it is behind once the delivery has its project.
 	changeRow(t, database, `update key_fills set next_block = 0, stale = 0, done_at = null where table_name in ('comment_deliveries_error_author', 'message_deliveries_error_author')`)
 	fill()
 	counts("after the deliveries were repaired", map[string]int64{"agent_sessions": 2, "definitions": 1, "events": 2, "session_titles": 1})
@@ -553,7 +600,6 @@ func TestTheKeyCountAsksWhatEachStepAfterAnOlderServerAsks(t *testing.T) {
 		case !found:
 			t.Errorf("no step of the fill is named %s", name)
 		case step.statement == "" && step.places == "":
-			// The fill compares the keys of these rows themselves, as the count does.
 		case step.places == "" && (step.picks == "" || !strings.HasPrefix(step.statement, step.picks)):
 			t.Errorf("the count cannot ask what %s asks: its statement does not begin with what picks its rows", name)
 		}
@@ -573,6 +619,20 @@ func TestTheStepsAfterAnOlderServerBeginAgain(t *testing.T) {
 			return err
 		})
 		return steps, err
+	}
+	pass, err := database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pass.Rollback(context.WithoutCancel(t.Context()))
+	if held, err := duty.TryTransactionLease(t.Context(), pass, KeyFillLease); err != nil || !held {
+		t.Fatalf("hold the lease of the key fill: %t (%v)", held, err)
+	}
+	if begun, err := begin(); !errors.Is(err, ErrKeyFillRuns) || len(begun) != 0 {
+		t.Errorf("beside a pass of the fill %v begin again (%v), want a refusal", begun, err)
+	}
+	if err := pass.Rollback(t.Context()); err != nil {
+		t.Fatal(err)
 	}
 	begun, err := begin()
 	if err != nil {
@@ -599,30 +659,60 @@ func TestTheStepsAfterAnOlderServerBeginAgain(t *testing.T) {
 	}
 }
 
-// TestTheKeyCountComparesARowWithWhatPlacedIt: a message goes to its agent's project where the credential of its writer names
-// none. An agent's own session can place it too, and then nothing in the row says so.
 func TestTheKeyCountComparesARowWithWhatPlacedIt(t *testing.T) {
 	t.Parallel()
+	const (
+		file = `insert into artifacts (id, session_id, slug, name, kind, created_by) values ($1, 'host', $2, $2, 'file', $3::jsonb)`
+		late = `{"kind":"user","id":"carol","act":{"session":"late"}}`
+	)
 	database := openTestStore(t)
 	seedContentProjects(t, database)
-	changeRow(t, database, `insert into key_fills (table_name, started_at) values ('messages', now()) on conflict (table_name) do update set started_at = excluded.started_at`)
-	contentExec(t, database, `insert into agent_sessions (id, project_key, placed_by_broker, target_project_keys) values ('placed', 'SEEDA', true, '{SEEDA}')`)
+	changeRow(t, database, `insert into key_fills (table_name, started_at) values ('messages', now()), ('artifacts', now()) on conflict (table_name) do update set started_at = excluded.started_at`)
+	contentExec(t, database, `insert into agent_sessions (id, project_key, placed_by_broker, target_project_keys) values ('host', 'SEEDA', true, '{SEEDA}')`)
+	contentExec(t, database, `insert into agent_sessions (id, target_project_keys) values ('late', '{}')`)
 	contentExec(t, database, `insert into messages (author, body, target) values
-		('{"kind":"user","id":"carol"}', 'to an agent', 'session:placed'),
-		('{"kind":"session","id":"placed"}', 'from an agent', 'person:alice'),
-		('{"kind":"session","id":"stray","project":"NOWHERE"}', 'from a project that is not there', 'person:alice')`)
+		('{"kind":"user","id":"carol"}', 'to an agent', 'session:host'),
+		('{"kind":"session","id":"host"}', 'from an agent', 'person:alice'),
+		('{"kind":"session","id":"late"}', 'from an agent without a project', 'person:alice'),
+		('{"kind":"session","id":"stray","project":"NOWHERE"}', 'from a project that is not there', 'person:alice'),
+		('{"kind":"user","id":"carol","project":"SEEDA"}', 'by an older server', 'person:alice')`)
+	if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
+		if err := SetViewer(t.Context(), tx, Viewer{Person: "dave", HeldTo: "SEEDB", Open: true, Sees: []string{"SEEDA", "SEEDB"}}); err != nil {
+			return err
+		}
+		_, err := tx.Exec(t.Context(), `insert into messages (author, body, target) values ('{"kind":"user","id":"dave"}', 'by a credential', 'person:alice')`)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	contentExec(t, database, file, "20000000-0000-4000-8000-0000000000a1", "by a person", `{"kind":"user","id":"carol"}`)
+	contentExec(t, database, file, "20000000-0000-4000-8000-0000000000a2", "through an agent without a project", late)
+	if _, err := RecordSessionUse(t.Context(), database.Pool, SessionUse{Session: "late", Person: "carol", Project: "SEEDB", Projects: []string{"SEEDB"}, Broker: true}); err != nil {
+		t.Fatal(err)
+	}
+	contentExec(t, database, `insert into messages (author, body, target) values ('`+late+`', 'through an agent', 'person:alice')`)
 	contentWant(t, database, `select string_agg(body || ': ' || writer_origin || ' ' || coalesce(project_key, 'none'), ', ' order by body collate "C") from messages`,
-		"from a project that is not there: missing-project none, from an agent: broker-session SEEDA, to an agent: recipient SEEDA")
+		"by a credential: credential SEEDB, by an older server: legacy-actor SEEDA, from a project that is not there: missing-project none, from an agent: broker-session SEEDA, from an agent without a project: owner none, through an agent: broker-session SEEDB, to an agent: recipient SEEDA")
+	contentWant(t, database, `select string_agg(slug || ': ' || writer_origin || ' ' || coalesce(subject_project, 'none'), ', ' order by slug collate "C") from artifacts`,
+		"by a person: conversation SEEDA, through an agent without a project: conversation SEEDA")
 	changeRow(t, database, `alter table messages drop constraint if exists messages_row_security_key_check`)
+	changeRow(t, database, `alter table artifacts drop constraint if exists artifacts_row_security_key_check`)
 	conn := keyCountConn(t, database)
 	for _, c := range []struct {
-		name, body          string
-		elsewhere, unproven int64
+		name, table, move string
+		rows, elsewhere   int64
 	}{
-		{"every row is right", "", 0, 1},
-		{"in another project than its recipient's", "to an agent", 1, 1},
-		{"in another project than its agent's", "from an agent", 0, 1},
-		{"in a project that its writer did not name", "from a project that is not there", 0, 2},
+		{"every message is right, one from before its agent had a project among them", "messages", "", 7, 0},
+		{"every file is right, one whose writer got another project later among them", "artifacts", "", 2, 0},
+		{"in another project than its writer's credential", "messages", `project_key = 'SEEDA', owner = null, parties = null where body = 'by a credential'`, 7, 1},
+		{"in another project than its writer named", "messages", `project_key = 'SEEDB', owner = null, parties = null where body = 'by an older server'`, 7, 1},
+		{"in another project than its recipient's", "messages", `project_key = 'SEEDB', owner = null, parties = null where body = 'to an agent'`, 7, 1},
+		{"in another project than its agent's", "messages", `project_key = 'SEEDB', owner = null, parties = null where body = 'from an agent'`, 7, 1},
+		{"in another project than the agent's through whom a person wrote", "messages", `project_key = 'SEEDA', owner = null, parties = null where body = 'through an agent'`, 7, 1},
+		{"in another project than its conversation's", "artifacts", `subject_project = 'SEEDB', owner = null, parties = null where slug = 'by a person'`, 2, 1},
+		{"in its writer's project and not in its conversation's", "artifacts", `subject_project = 'SEEDB', owner = null, parties = null where slug = 'through an agent without a project'`, 2, 1},
+		{"in a project that its writer did not name", "messages", `project_key = 'SEEDB', owner = null, parties = null where body = 'from a project that is not there'`, 7, 1},
+		{"in a project although it belongs to its agent alone", "messages", `project_key = 'SEEDB', owner = null, parties = null where body = 'from an agent without a project'`, 7, 1},
 	} {
 		tx, err := conn.Begin(t.Context())
 		if err != nil {
@@ -631,15 +721,60 @@ func TestTheKeyCountComparesARowWithWhatPlacedIt(t *testing.T) {
 		if _, err := tx.Exec(t.Context(), `set local session_replication_role = replica`); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := tx.Exec(t.Context(), `update messages set project_key = 'SEEDB', owner = null, parties = null where body = $1`, c.body); err != nil {
-			t.Fatal(err)
+		if c.move != "" {
+			if tag, err := tx.Exec(t.Context(), `update `+c.table+` set `+c.move); err != nil || tag.RowsAffected() != 1 {
+				t.Fatalf("%s: %d rows moved (%v), want one", c.name, tag.RowsAffected(), err)
+			}
 		}
-		count, err := testKeyCounter().Count(t.Context(), conn, "messages")
+		count, err := testKeyCounter().Count(t.Context(), conn, c.table)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if count.Rows != 3 || count.Elsewhere != c.elsewhere || count.Unproven != c.unproven {
-			t.Errorf("%s: the count is %+v, want %d in another project and %d unproven", c.name, count, c.elsewhere, c.unproven)
+		if count.Rows != c.rows || count.Elsewhere != c.elsewhere || count.Wrong() != (c.elsewhere != 0) {
+			t.Errorf("%s: the count is %+v, want %d rows, %d of them in another project", c.name, count, c.rows, c.elsewhere)
+		}
+		if err := tx.Rollback(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestTheKeyCountNamesARowWhoseWriterNobodyKnows(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	seedContentProjects(t, database)
+	beginKeyFills(t, database)
+	contentExec(t, database, `insert into agent_sessions (id, project_key, placed_by_broker, target_project_keys) values ('host', 'SEEDA', true, '{SEEDA}')`)
+	contentExec(t, database, `insert into session_titles (session_id, title, titled_at) values ('host', 'a title of no entry', now())`)
+	contentExec(t, database, `insert into messages (author, body, target) values ('null', 'to a person', 'person:alice'), ('null', 'to an agent', 'session:host')`)
+	contentExec(t, database, `insert into artifacts (id, session_id, slug, name, kind, created_by) values ('20000000-0000-4000-8000-0000000000c1', 'host', 'file', 'file', 'file', '{"kind":"user","id":"carol"}')`)
+	contentExec(t, database, `insert into artifact_versions (artifact_id, number, content, mime, size, authors) values ('20000000-0000-4000-8000-0000000000c1', 1, '\x61', 'text/plain', 1, '[]')`)
+	contentWant(t, database, `select string_agg(origin || ' ' || coalesce(project, 'none'), ', ' order by place) from (
+		select 1 as place, writer_origin as origin, project_key as project from session_titles
+		union all select 2, writer_origin, project_key from messages where body = 'to a person'
+		union all select 3, writer_origin, project_key from messages where body = 'to an agent'
+		union all select 4, writer_origin, project_key from artifact_versions) stored`, "unknown none, unknown none, recipient SEEDA, conversation SEEDA")
+	conn := keyCountConn(t, database)
+	for table, unjudged := range map[string]int64{"session_titles": 1, "messages": 1, "artifact_versions": 0} {
+		if count, err := testKeyCounter().Count(t.Context(), conn, table); err != nil || count.Unjudged != unjudged || count.Wrong() {
+			t.Errorf("rows without a known writer: the count is %+v (%v), want %d of them named and none wrong", count, err, unjudged)
+		}
+	}
+	changeRow(t, database, `alter table messages drop constraint if exists messages_row_security_key_check`)
+	for name, change := range map[string]string{
+		"in a project":                                    `project_key = 'SEEDB', owner = null, parties = null`,
+		"without a word on who decides":                   `writer_decides = null`,
+		"in a project, of an origin that nobody has read": `project_key = 'SEEDB', owner = null, parties = null, writer_origin = 'another'`,
+	} {
+		tx, err := conn.Begin(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(t.Context(), `set local session_replication_role = replica; update messages set `+change+` where body = 'to a person'`); err != nil {
+			t.Fatal(err)
+		}
+		if count, err := testKeyCounter().Count(t.Context(), conn, "messages"); err != nil || count.Unjudged != 0 || count.Elsewhere+count.Unfinished != 1 || !count.Wrong() {
+			t.Errorf("a row whose writer nobody knows, %s: the count is %+v (%v), want one wrong row", name, count, err)
 		}
 		if err := tx.Rollback(t.Context()); err != nil {
 			t.Fatal(err)
