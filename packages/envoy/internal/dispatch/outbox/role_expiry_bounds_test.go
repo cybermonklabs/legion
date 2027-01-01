@@ -125,7 +125,7 @@ func TestANoticeOfALongRoleIsHandledWhereItsRowsFitAndHoldsNoOtherBack(t *testin
 	}{
 		{"a name of 2600 bytes", 2600, true},
 		{"a name of 2601 bytes", 2601, true},
-		{"a name whose subject is the longest published_destinations takes", model.MaxRoleSubjectBytes - len(subjectnamestest.RoleTopic("")), false},
+		{"a name whose subject is the longest published_destinations takes", model.MaxRecordedSubjectBytes - len(subjectnamestest.RoleTopic("")), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()

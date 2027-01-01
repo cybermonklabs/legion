@@ -74,6 +74,9 @@ DROPS = [
 ]
 
 # keep
+LEVEL_BACK = ["TestLoginLevelHubTakesAFirstRaiseBack"]
+
+# keep
 LEVEL_FOLLOW = [
     "TestLoginLevelFollowAHubWithoutALevel",
     "TestLoginLevelFollowARaiseAndALowering",
@@ -352,7 +355,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(GO_LIST + POSTGRES + CLUSTER + REPLICAS + DROPS + LEVEL_FOLLOW + LEVEL_MOVES + LOGIN + LISTENER_ROLES + ROLES_AND_LONGEST),
+        anchored(GO_LIST + POSTGRES + CLUSTER + REPLICAS + DROPS + LEVEL_BACK + LEVEL_FOLLOW + LEVEL_MOVES + LOGIN + LISTENER_ROLES + ROLES_AND_LONGEST),
         "-test.parallel=4",
     ],  # keep
     data = glob(["testdata/**"]) + [
@@ -956,6 +959,20 @@ go_test_part(
         anchored(DROPS),
         "-test.parallel=4",
     ],
+    race = "on",
+)
+
+# keep
+go_test_part(
+    name = "natscallout_level_back_test",
+    size = "small",
+    of = "natscallout_test",
+    args = [
+        "-test.run",
+        anchored(LEVEL_BACK),
+        "-test.parallel=2",
+    ],
+    data = LEVEL_GOLDENS,
     race = "on",
 )
 
