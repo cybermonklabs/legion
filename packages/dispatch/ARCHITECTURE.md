@@ -10,7 +10,7 @@ Its requests go to the Dispatch server, which serves its build (`packages/envoy/
   What every page shares, the requests, the query cache, the live socket that says what changed and the controls, sits outside the features, so a page adds no transport or control of its own (Modules).
 
 - `e2e/` is the Playwright suite, which runs against a real Dispatch server and its fakes.
-  The stubbed layer (`e2e/stub/`) runs without that server and answers browser requests from typed fixtures or recorded traffic.
+  The stubbed layer (`e2e/stub/`) runs without that server and answers browser requests from the shared fake in `e2e/fake/` or from recorded traffic; `bun run ui` serves the same fake to a page in the Vite development server (`UI.md`).
   By default, `linux-sandbox` passes through the machine's `/etc/hosts` and `/etc/resolv.conf` without including their contents in the test's cache key, so machines with different copies can share a cached result.
   With `--nosandbox_default_allow_network`, `linux-sandbox` gives actions without `requires-network` only loopback, so they cannot reach external nameservers listed in `/etc/resolv.conf`.
 

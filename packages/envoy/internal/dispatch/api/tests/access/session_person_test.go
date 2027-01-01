@@ -701,6 +701,8 @@ func TestEveryLegionDaemonsSessionIsRefusedAlikeToAPersonalToken(t *testing.T) {
 	for _, project := range []string{apitest.PrivateTestProject, apitest.BrokerTestProject, quiet, missing} {
 		apitest.WantAccess(t, "the check-ins of "+project+"'s daemon, whose id is none that Envoy routes",
 			apitest.AgentRequest(t, rig.Handler, http.MethodGet, "/api/v2/agents/"+daemon(project)+"/check-ins", nil, plain), http.StatusBadRequest, apicode.InvalidSessionID)
+		apitest.WantAccess(t, "the issues whose check-in names "+project+"'s daemon, whose id is none that Envoy routes",
+			apitest.AgentRequest(t, rig.Handler, http.MethodGet, "/api/v2/issues?check_in="+daemon(project), nil, plain), http.StatusBadRequest, apicode.InvalidInput)
 	}
 	apitest.WantStatus(t, "the shared token, which names no person, reads the answers of a daemon",
 		apitest.SessionRequest(t, rig.Handler, http.MethodGet, "/api/v1/agents/"+daemon(apitest.BrokerTestProject)+"/answers", nil), http.StatusOK)

@@ -176,14 +176,10 @@ func (state *startupState) prepareServer() {
 	}
 	waitFill := func() { waitForJob(fillStopped) }
 	applyCoverageSettings(boot)
-	countsStopped := runner.startTrackedJob(jobSearchCoverageCounts, func() {
-		embedqueue.RunCounts(ctx, embedqueue.CountsDeps{Store: database, Serving: serving})
-	})
 	upkeepRecountStopped := runner.startTrackedJob(jobSearchUpkeepRecount, func() {
 		embedqueue.RunUpkeepRecount(ctx, embedqueue.CountsDeps{Store: database, Serving: serving})
 	})
 	state.countStops = []stopStep{
-		{jobs[jobSearchCoverageCounts].name, func() { waitForJob(countsStopped) }},
 		{jobs[jobSearchUpkeepRecount].name, func() { waitForJob(upkeepRecountStopped) }},
 	}
 	waitPush := state.startPush()

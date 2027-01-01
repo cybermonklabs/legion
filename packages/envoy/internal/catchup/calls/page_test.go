@@ -378,29 +378,31 @@ func TestAPageHasMoreOrAWaitAndNeverBoth(t *testing.T) {
 	waits := func(why chains.Why) chains.Run { return chains.Run{Stop: chains.Waits, Why: why} }
 	cut := func(entries ...copies.Entry) chains.Run { return chains.Run{Entries: entries, Stop: chains.More} }
 	const none, more, short, long = "none", "more", "short", "long"
+	const young, old = chains.RowWithin - time.Millisecond, chains.RowWithin
 	for _, each := range []struct {
 		name        string
 		others, own chains.Run
-		blocked     bool
+		handover    time.Duration
 		named       bool
 		want        string
 		copies      []string
 	}{
-		{"all_is_out", ofReplica(directTo(sleeper, 9, 5)), ofReplica(directTo(replacer, 9, 5)), false, true, none, []string{"ses_p 9", "ses_a 9"}},
-		{"a_mailbox_goes_on", cut(directTo(sleeper, 8, 5)), ofReplica(directTo(replacer, 9, 5)), false, false, more, []string{"ses_p 8"}},
-		{"it_goes_on_and_no_number_has_risen", cut(), ofReplica(directTo(replacer, 9, 5)), false, false, long, nil},
-		{"the_row_is_behind", ofReplica(), waits(chains.ForRow), false, true, short, nil},
-		{"one_row_is_behind_and_the_own_mail_goes_on", waits(chains.ForRow), ofReplica(directTo(replacer, 9, 5)), false, true, short, []string{"ses_a 9"}},
-		{"a_row_and_a_copy_are_behind", waits(chains.ForRow), waits(chains.ForCopy), false, true, long, nil},
-		{"an_old_copy", waits(chains.ForOld), ofReplica(directTo(replacer, 9, 5)), false, true, long, []string{"ses_a 9"}},
-		{"the_own_mail_is_held_up", ofReplica(directTo(sleeper, 9, 5)), waits(chains.ForCopy), true, false, long, []string{"ses_p 9"}},
-		{"the_own_mail_goes_on", ofReplica(), cut(directTo(replacer, 8, 5)), false, true, more, []string{"ses_a 8"}},
+		{"all_is_out", ofReplica(directTo(sleeper, 9, 5)), ofReplica(directTo(replacer, 9, 5)), 0, true, none, []string{"ses_p 9", "ses_a 9"}},
+		{"a_mailbox_goes_on", cut(directTo(sleeper, 8, 5)), ofReplica(directTo(replacer, 9, 5)), 0, false, more, []string{"ses_p 8"}},
+		{"it_goes_on_and_no_number_has_risen", cut(), ofReplica(directTo(replacer, 9, 5)), 0, false, long, nil},
+		{"the_row_is_behind", ofReplica(), waits(chains.ForRow), 0, true, short, nil},
+		{"a_row_and_a_copy_are_behind", waits(chains.ForCopy), waits(chains.ForRow), 0, true, long, nil},
+		{"an_old_copy", waits(chains.ForOld), ofReplica(directTo(replacer, 9, 5)), 0, true, long, []string{"ses_a 9"}},
+		{"an_old_handover_holds_up_the_own_mail", ofReplica(directTo(sleeper, 9, 5)), waits(chains.ForCopy), old, false, long, []string{"ses_p 9"}},
+		{"a_young_handover_holds_it_up", ofReplica(directTo(sleeper, 9, 5)), waits(chains.ForCopy), young, false, short, []string{"ses_p 9"}},
+		{"a_young_handover_and_a_copy_are_behind", waits(chains.ForCopy), waits(chains.ForCopy), young, false, long, nil},
+		{"the_own_mail_goes_on", ofReplica(), cut(directTo(replacer, 8, 5)), 0, true, more, []string{"ses_a 8"}},
 	} {
 		t.Run(each.name, func(t *testing.T) {
 			t.Parallel()
 			p := newPage(t)
-			p.blocked = each.blocked
-			p.lists(sleeper, recordAt(5), rowOn(5, 9), each.others)
+			p.blocked = each.handover != 0
+			p.lists(sleeper, recordAt(5), rowOn(5, 9), each.others).taken = p.now - each.handover.Milliseconds()
 			p.lists(replacer, recordAt(5), rowOn(5, 9), each.own)
 			page := p.reads()
 			require.Equal(t, each.copies, numbersOf(page))
@@ -410,8 +412,8 @@ func TestAPageHasMoreOrAWaitAndNeverBoth(t *testing.T) {
 			wait := time.Duration(page.RetryAfterMs) * time.Millisecond
 			switch each.want {
 			case short:
-				require.GreaterOrEqual(t, wait, rowRetryMin)
-				require.LessOrEqual(t, wait, rowRetryMax)
+				require.GreaterOrEqual(t, wait, shortRetryMin)
+				require.LessOrEqual(t, wait, shortRetryMax)
 			case long:
 				require.GreaterOrEqual(t, wait, RetryMin)
 				require.LessOrEqual(t, wait, RetryMax)

@@ -265,21 +265,8 @@ func TestAPageWaitsForTheSpaceOfADocumentThatCloses(t *testing.T) {
 	service, server := newTestServiceInstance(t, storetest.Open(t))
 	service.srv.RoomIdleTimeout = time.Hour
 	ids := denseDocuments(t, service, 2, 1)
-	closing, waiting, resume := make(chan struct{}, 1), make(chan struct{}, 1), make(chan struct{})
-	finishClose := sync.OnceFunc(func() { close(resume) })
-	testcleanup.Add(t, finishClose)
-	service.afterRetireReserved = func(string) {
-		signal(closing)
-		<-resume
-	}
-	service.awaitingRetirement = func(string) { signal(waiting) }
 	openWithNoPage(t, service, ids[0])
-	closed := make(chan error, 1)
-	go func() {
-		_, err := service.retireRoom(withRoomClose(context.Background()), ids[0], func(*roomState, *crdt.Doc) bool { return true }, retireOptions{})
-		closed <- err
-	}()
-	testwait.Receive(t, "the unused document to start its close", closing)
+	waiting, closed, letClose := holdAClose(t, service, ids[0])
 
 	page := dialSocketAsync(t, server.URL, ids[1])
 	testwait.UntilBeforeAnswer(t, "the page of the other document to wait for the close", "the page", page, func() (bool, bool) {
@@ -290,7 +277,7 @@ func TestAPageWaitsForTheSpaceOfADocumentThatCloses(t *testing.T) {
 			return false, false
 		}
 	})
-	finishClose()
+	letClose()
 	if err := testwait.Receive(t, "the close to end", closed); err != nil {
 		t.Fatalf("close the unused document: %v", err)
 	}
@@ -455,22 +442,13 @@ func TestAPageThatLeavesWhileItWaitsForSpaceIsNotRefused(t *testing.T) {
 
 func TestAPageThatLeftTakesNoSpace(t *testing.T) {
 	t.Parallel()
-	for name, turnTaken := range map[string]bool{"while it waited for the turn": true, "before it took the turn": false} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			service := New(Deps{})
-			testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
-			if turnTaken {
-				service.limitTurn <- struct{}{}
-				testcleanup.Add(t, func() { <-service.limitTurn })
-			}
-			page, leave := context.WithCancel(t.Context())
-			leave()
-			fits, _ := service.makeSpace(page, page.Done(), "a document", roomHeapFixed)
-			if charged := chargedSum(service); fits || charged != 0 {
-				t.Errorf("a page that left takes space %t with %d bytes charged, want none", fits, charged)
-			}
-		})
+	service := New(Deps{})
+	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
+	page, leave := context.WithCancel(t.Context())
+	leave()
+	fits, err := service.takeSpace(page, "a document", roomHeapFixed)
+	if charged := chargedSum(service); fits || !errors.Is(err, context.Canceled) || charged != 0 {
+		t.Errorf("a page that left takes space %t (%v) with %d bytes charged, want none and its page's end", fits, err, charged)
 	}
 }
 

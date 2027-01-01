@@ -14,9 +14,9 @@ The cases:
 
 - `triggers` reads `pg_trigger` for the three statement-level triggers, their transition tables and the one coverage start their comments record.
 
-- `a` commits an insert, an update that replaces the vector, one that gives a row with no vector its first one (`update_embed`), one that sets a vector to null (`update_vector`), one that keeps the vector, the statement of the queue's settle copied from `embedqueue` (whose own call of it runs in `embedqueue`'s tests), a delete, an `INSERT ... ON CONFLICT DO UPDATE` that inserts one row and updates another, and the insert and two title writes of an issue, whose content trigger runs the enqueue, each in a transaction of its own, and reads that each statement adds one row for each class it wrote, with its count, at its transaction's `now()`, and no other row.
+- `a` commits an insert, an update that replaces the vector, one that gives a row with no vector its first one (`update_embed`), one that sets a vector to null (`update_vector`), one that keeps the vector, a delete, and an `INSERT ... ON CONFLICT DO UPDATE` that inserts one row and updates another as the queue stores texts with nothing to embed (`embedqueue`'s own tests run the queue's call of it), each in a transaction of its own, and reads that each statement adds one row for each class it wrote, with its count, at its transaction's `now()`, and no other row.
 
-- `b` makes `a`'s direct writes of `embeddings`, without the issue's, in a transaction that rolls back, and reads that the table holds the rows it held.
+- `b` makes `a`'s writes in a transaction that rolls back, and reads that the table holds the rows it held.
 
 - `c` replaces one row's vector in a transaction that starts before the next hour boundary of the database's clock and writes a second after it, then in a transaction after the boundary, and reads one vector change at each transaction's start and one in each hour; a first transaction that started after its boundary is rolled back and the next boundary tried, at most three times; it then deletes the row, for (d), and reads one delete at its own start and the two vector changes where they were.
 
@@ -39,13 +39,13 @@ Each wrong build runs the one case it must fail, and must exit 1 with every pred
 
 - `separate-transaction` (counts through `dblink`, which commits on its own) fails `b/rollback`.
 
-- `embedded-at` (classifies an update by `embedded_at`) fails `a/settle`, and may also fail `a/update_vector_null`.
+- `embedded-at` (classifies an update by `embedded_at`) fails `a/upsert_update`, and may also fail `a/update_vector_null`.
 
 - `first-vector-as-vector` (counts a first vector as `update_vector`) fails `a/update_embed`.
 
-- `hot-flag` (classifies by the statement's HOT updates) fails `a/update_keep`, `a/settle`, `a/upsert_update` and `a/enqueue_update`, and may also fail `a/update_embed`.
+- `hot-flag` (classifies by the statement's HOT updates) fails `a/update_keep` and `a/upsert_update`, and may also fail `a/update_embed`.
 
-- `no-insert-trigger` fails `a/insert`, `a/upsert_insert` and `a/enqueue_insert`.
+- `no-insert-trigger` fails `a/insert` and `a/upsert_insert`.
 
 - `write-time` (stamps each count when its trigger writes it) and `read-time` (writes each count at `infinity`, which no sweep deletes or folds, and stamps it when the next sweep reads it) each fail `c/first_transaction`, `c/second_transaction`, `c/hourly` and `d/delete`; before it reads a statement's rows, the driver waits, at most three minutes, until every row holds a finite time, and a row that does not is an error of the run.
 

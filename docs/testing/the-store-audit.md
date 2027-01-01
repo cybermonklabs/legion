@@ -28,7 +28,6 @@ Each target starts two hubs.
 - **The full hub** holds what the three makers made: `envoy-infra buckets create`, the topology table and a start of the hub's session listener.
   There the process must ask for at least its floor of stores and name none as missing.
   The webhook listener also runs with `ENVOY_CI_EVENTS` taken from that hub, where it must make nothing, and must name the stream if it stops or does not serve.
-  The listener beside Dispatch is also started there under a `dispatch` entry, where it must end at its start and say that it may not read who serves a group of roles.
 
 - **The start hub** holds only the eight stores that may hold up a start, one of them `KV_envoy_listener`, for a listener's delivery lease.
   There the process must serve and do its work, also with a grant that names no other store but those of the role service (`natsgrant.RoleServiceStores`).
@@ -68,9 +67,11 @@ Later pins do not wait for it.
 
 It watches each start for 75 or 120 seconds and removes each store that the process uses in a run of its own.
 Each listener also has a run with the variable unset, where it must make a store.
+The audit lowers every store of the full hub to two copies before that run, and a listener with the variable unset raises them again at its start, so it may serve only after some seconds.
+Where the stores have all their copies, it serves at once.
 Those runs pass Bazel's cap for one test case, so the check runs with `go test` behind the build tag `storerelease`.
 
-`worker` runs on the build with the tag `testhooks` and with the four settings `DISPATCH_TEST_*`, which make its periods short enough to watch.
+`worker` runs on the build with the tag `testhooks` and with the three settings `DISPATCH_TEST_*`, which make its periods short enough to watch.
 One full run and one run on the start hub use production's build with none of them.
 On the full hub, production's build must ask for no store that the other build did not ask for, since no run without one store would cover it.
 
