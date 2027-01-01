@@ -24,7 +24,7 @@ import { useStepsCatchUp } from "../steps/steps-catch-up";
 import { GanttChart, type GanttPart } from "./gantt/GanttChart";
 import { DEFAULT_TASK, estimateWords, planTaskRows } from "./gantt/gantt-rows";
 import { type GanttEntry, type GanttRow, planChart, planOrder } from "./gantt/plan-order";
-import { type PlanTask, planTaskNamesQuery, planTasks } from "./plan-tasks";
+import { holdsWords, type PlanTask, planTaskNamesQuery, planTasks } from "./plan-tasks";
 
 export type OnPlanRowFocus = (row: FocusedNode | undefined, to?: EventTarget | null) => void;
 
@@ -128,7 +128,7 @@ export function PlanGantt({ filter, issue, onOpen, onRowFocus, reveal }: PlanGan
       if (!drawsRows) return false;
       const task = byId.get(key);
       if (task === undefined) return wanted === "";
-      return wanted === "" || (task.name || key).toLowerCase().includes(wanted);
+      return holdsWords(task.name || key, wanted);
     },
     [byId, drawsRows, wanted]
   );

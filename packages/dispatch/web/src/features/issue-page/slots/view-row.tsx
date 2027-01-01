@@ -9,6 +9,7 @@ import { pageLineBorder } from "../../../theme/shell-classes";
 import type { TreeViewsDrawn } from "../../conversation-tree/tree-here";
 import { type TreeCounts, treeCountsOf } from "../../conversation-tree/tree-counts";
 import { conversationTreeQuery } from "../../conversation-tree/useConversationTree";
+import { usePlanTaskCount } from "../../plan/plan-tasks";
 import { parseIssuePath } from "../../refs/page-routes";
 import { PAGE_INSET } from "../contents-frame";
 import { standingDetailsControl } from "../DetailsControl";
@@ -38,10 +39,19 @@ type Signals = Readonly<Partial<Record<Filter, PresetSignal>>>;
 function viewSignals(
   views: TreeViewsDrawn,
   tree: TreeCounts | undefined,
-  written: Readonly<Record<Filter, PresetSignal>> | undefined
+  written: Readonly<Record<Filter, PresetSignal>> | undefined,
+  plan: PresetSignal | undefined
 ): Signals | undefined {
-  if (views === "today") return written;
-  const plan = written?.plan;
+  if (views === "today") {
+    return written === undefined
+      ? undefined
+      : {
+          decisions: written.decisions,
+          ...(plan === undefined ? {} : { plan }),
+          spec: written.spec,
+          verification: written.verification,
+        };
+  }
   if (views === "wait") return plan === undefined ? undefined : { plan };
   if (tree === undefined || (views === "both" && written === undefined)) return undefined;
   const counted = (filter: "decisions" | "spec" | "verification"): PresetSignal => ({
@@ -76,7 +86,17 @@ const ViewRowCounts = memo(function ViewRowCounts({
         : undefined,
     [filter, namesHeld, readsHeld, root, viewer]
   );
-  const signals = useMemo(() => viewSignals(views, tree, written), [tree, views, written]);
+  const planCount = usePlanTaskCount(issue, filter);
+  const signals = useMemo(
+    () =>
+      viewSignals(
+        views,
+        tree,
+        written,
+        planCount === undefined ? undefined : { count: planCount, unit: "steps" }
+      ),
+    [planCount, tree, views, written]
+  );
   const waiting = useWaitingCount(issue.key, issue.project);
   return <ViewRowControls issue={issue} signals={signals} threads={threadsSignal(waiting)} />;
 });

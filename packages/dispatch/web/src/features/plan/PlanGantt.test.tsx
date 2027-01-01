@@ -130,7 +130,7 @@ function drawPlan({
   reveal?: string;
   steps?: IssueSteps | "refused";
 } = {}): Drawn {
-  const refused = () => new ApiError(500, "INTERNAL", "refused");
+  const refused = () => new ApiError(503, { code: "UNAVAILABLE", error: "refused" });
   const getBlocks = spyOn(api, "getArtifactBlocks").mockImplementation(async () => {
     if (blocks === "refused") throw refused();
     return [...blocks];

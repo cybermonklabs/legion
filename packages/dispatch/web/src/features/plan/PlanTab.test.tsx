@@ -3,7 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: user-event cannot dispatch wheel or scroll events.
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { type InitialEntry, MemoryRouter, useNavigate } from "react-router-dom";
+import { type Location, MemoryRouter, useNavigate } from "react-router-dom";
 
 import { comeBackFromAnotherPage } from "../../__tests__/came-back";
 import { graphNode } from "../../__tests__/graph-fixture";
@@ -90,7 +90,7 @@ const blocks: ArtifactBlock[] = [
 function renderTab(
   artifact: Artifact | undefined,
   artifactBlocks: readonly ArtifactBlock[] | ApiError = blocks,
-  path: InitialEntry = "/",
+  path: string | Partial<Location> = "/",
   navigation = false
 ) {
   const getArtifactBlocks = spyOn(api, "getArtifactBlocks");
@@ -791,7 +791,7 @@ test.each(["docs", null])(
   }
 );
 
-test.each<{ readonly label: string; readonly path: InitialEntry }>([
+test.each<{ readonly label: string; readonly path: string | Partial<Location> }>([
   { label: "/issues/CORE-1/steps?task=second", path: "/issues/CORE-1/steps?task=second" },
   { label: "/issues/CORE-1/steps", path: "/issues/CORE-1/steps" },
   {

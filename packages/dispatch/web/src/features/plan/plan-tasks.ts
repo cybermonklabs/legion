@@ -1,10 +1,14 @@
 import { isRequirementNodeAddress } from "@legion/contracts/dispatch-block-ref";
+import { useQuery } from "@tanstack/react-query";
+import { useMemo } from "react";
 
-import { referenceTargetsQuery } from "../../api/queries";
-import type { Artifact, ArtifactBlock } from "../../api/types";
+import { roleDocument } from "../../api/issue-cache";
+import { artifactBlocksQuery, referenceTargetsQuery } from "../../api/queries";
+import type { Artifact, ArtifactBlock, IssueDetails } from "../../api/types";
 import { blockPointers } from "../doc/block-pointers";
 import { addAskedReference } from "../refs/asked-references";
 import { withBlock } from "../refs/block-reference";
+import { EVENT_FRESH } from "../refs/reference-target";
 import { buildDispatchReference, documentRoute } from "../refs/routes";
 
 export interface PlanTask {
@@ -46,4 +50,33 @@ export function planTaskNamesQuery(tasks: readonly PlanTask[]) {
     }
   }
   return referenceTargetsQuery([...asked]);
+}
+
+export function holdsWords(words: string, wanted: string): boolean {
+  return wanted === "" || words.toLowerCase().includes(wanted);
+}
+
+export function usePlanTaskCount(issue: IssueDetails, filter: string): number | undefined {
+  const plan = roleDocument(issue, "plan");
+  const blocks = useQuery({
+    ...artifactBlocksQuery(plan?.id ?? ""),
+    enabled: plan !== undefined,
+  }).data;
+  const tasks = useMemo(() => planTasks(plan, blocks), [plan, blocks]);
+  const wanted = filter.trim().toLowerCase();
+  const query = useMemo(() => planTaskNamesQuery(tasks), [tasks]);
+  const named = useQuery({
+    ...query,
+    ...EVENT_FRESH,
+    enabled: wanted !== "" && tasks.length > 0,
+  }).data;
+  if (plan === undefined) return 0;
+  if (blocks === undefined) return undefined;
+  if (wanted === "" || tasks.length === 0) return tasks.length;
+  if (named === undefined) return undefined;
+  const targets = new Map((named.targets ?? []).map((target) => [target.ref, target]));
+  return tasks.filter((task) => {
+    const target = targets.get(task.reference);
+    return holdsWords((target?.gone ? "" : target?.name) || task.id, wanted);
+  }).length;
 }

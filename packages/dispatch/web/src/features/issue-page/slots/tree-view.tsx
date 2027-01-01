@@ -7,7 +7,7 @@ import {
   type ConversationPage,
   useConversationPage,
 } from "../../conversation-tree/conversation-switch";
-import type { TreeViewName } from "../../conversation-tree/views/TreeView";
+import type { TreeViewName, ViewPlan } from "../../conversation-tree/views/TreeView";
 import { treeRowPath } from "../../refs/page-routes";
 
 const TreeViewTab = lazy(() => import("../../conversation-tree/TreeViewTab"));
@@ -24,9 +24,13 @@ export function useIssueConversationPage(issue: IssueDetails): ConversationPage 
 
 export function TreeViewPart({
   issue,
+  onDrawn,
+  plan,
   view,
 }: {
   readonly issue: IssueDetails;
+  readonly onDrawn?: () => void;
+  readonly plan?: ViewPlan;
   readonly view: TreeViewName;
 }): ReactNode {
   const navigate = useNavigate();
@@ -41,7 +45,9 @@ export function TreeViewPart({
         hrefOf={hrefOf}
         isClosed={issue.closed_at !== null}
         issueKey={issue.key}
+        onDrawn={onDrawn}
         onOpen={onOpen}
+        plan={plan}
         view={view}
         visible
       />
