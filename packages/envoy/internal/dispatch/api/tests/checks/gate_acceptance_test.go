@@ -383,6 +383,27 @@ func TestTheMergeBotDoesNotCarryAcceptanceAcrossAnOwnCommit(t *testing.T) {
 	requireAcceptanceReadiness(t, r, merged, false)
 }
 
+// TestTheMergeBotCarriesAcceptanceAcrossOnlyAMergeOfTheBase carries the owner's acceptance at the
+// accepted head, p11, to a clean merge of an advanced base into it, once the base is the head of the
+// default branch. TestTheMergeBotDoesNotCarryAcceptanceAcrossAnOwnCommit is its control: an own
+// commit or a merge of another task's branch carries nothing.
+func TestTheMergeBotCarriesAcceptanceAcrossOnlyAMergeOfTheBase(t *testing.T) {
+	t.Parallel()
+	r, h := newAcceptanceGateRig(t, true)
+	accepted := h.Origin.SHA("p11")
+	passOwnerAcceptance(t, r, accepted)
+	work := h.Origin.Clone(t)
+	base := h.Origin.Commit(t, work, h.Origin.SHA("main"), "advance the base", map[string]string{"base.txt": "a base change\n"})
+	h.Origin.Git(t, work, "checkout", "--quiet", "--detach", accepted)
+	h.Origin.Git(t, work, "merge", "--quiet", "--no-ff", "--no-edit", base)
+	head := h.Origin.Git(t, work, "rev-parse", "HEAD")
+	h.Origin.Push(t, work, head)
+	apitest.WriteHead(t, api.ServerDepsForTest(r.served).Store, mergewindowtest.Repo, 70, head, "open", r.issue)
+	h.Exec(`update merge_window_repositories set base_sha = $1 where repo = $2`, base, mergewindowtest.Repo)
+	r.base = base
+	requireAcceptanceReadiness(t, r, head, true)
+}
+
 // TestTheMergeBotCarriesAcceptanceAcrossAMergeOfTheBaseWhateverItRecords carries the owner's
 // acceptance at the accepted head, p11, to a two-parent merge of the base into it whose tree no
 // clean re-merge of its parents writes: one that resolves a conflict at s5, which p11 and the base

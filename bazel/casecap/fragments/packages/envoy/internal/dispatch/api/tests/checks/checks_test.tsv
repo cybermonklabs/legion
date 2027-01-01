@@ -356,6 +356,7 @@
 ["TestTheListHoldsTheDefinitionThatJoinedFirst"]	300
 ["TestTheMergeBotCarriesAcceptanceAcrossACleanMergeFromAnOlderWorker"]	300
 ["TestTheMergeBotCarriesAcceptanceAcrossAMergeOfTheBaseWhateverItRecords"]	300
+["TestTheMergeBotCarriesAcceptanceAcrossOnlyAMergeOfTheBase"]	300
 ["TestTheMergeBotCountsNoAcceptanceAPersonRecorded"]	300
 ["TestTheMergeBotDoesNotCarryAcceptanceAcrossAnOwnCommit"]	300
 ["TestTheMergeBotLeavesOutAHeadWhenItsAcceptanceReadFails"]	300
