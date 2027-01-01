@@ -96,11 +96,13 @@ export function HeaderPath({
       <span className={`shrink-0 font-semibold ${pageInkText}`} {...authorText}>
         {issueKey}
       </span>
-      <CopyRefButton
-        className={`${CONTROL_TARGET} size-6 min-h-6! min-w-6! max-[761px]:hidden`}
-        primary={{ label: `issue key ${issueKey}`, value: issueKey }}
-        route={{ key: issueKey, kind: "issue" }}
-      />
+      <span className="contents max-[761px]:hidden">
+        <CopyRefButton
+          className={`${CONTROL_TARGET} size-6 min-h-6! min-w-6!`}
+          primary={{ label: `issue key ${issueKey}`, value: issueKey }}
+          route={{ key: issueKey, kind: "issue" }}
+        />
+      </span>
     </div>
   );
 }

@@ -1200,7 +1200,10 @@ test("the header's Details, the view row's Keys and Details' Add are shared butt
       await expectQuietColours(detailsControl(page), colorScheme, "open");
       for (const button of [
         filterRow(page).getByRole("button", { exact: true, name: CONTROL_LABELS.keys }),
-        details(page).getByRole("button", { exact: true, name: CONTROL_LABELS.add }),
+        details(page).getByRole("button", {
+          exact: true,
+          name: `${CONTROL_LABELS.add} issues ${seeded.key} waits on`,
+        }),
       ]) {
         await expectThePagesColours(button, colorScheme);
       }
@@ -1585,6 +1588,7 @@ test("with a mouse the outline that the focus draws on the header's count of wha
     const page = await context.newPage();
     await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expectHeaderDrawn(page);
+    await landAtTheTop(page);
     await page.keyboard.press("Tab");
     const count = waitingCount(page);
     await count.focus();
@@ -2608,7 +2612,14 @@ test("Details closed after a write removed the parent link while the palette was
         })
         .toBe(true);
       await patchIssue(seeded.key, { parent: null });
-      await expect(parent, "a cleared parent still draws the parent link").toHaveCount(0);
+      await expect(
+        issueHeader(page).getByRole("link", {
+          exact: true,
+          includeHidden: true,
+          name: `${seeded.parentKey} ${parentTitle}`,
+        }),
+        "a cleared parent still draws the parent link under the palette"
+      ).toHaveCount(0);
       await page.keyboard.press("Escape");
       await expect(palette, "Escape did not close the palette").toHaveCount(0);
       await expect(details(page), "Escape in the palette closed Details too").toBeVisible();
@@ -3860,7 +3871,7 @@ test("by touch at 1280 px a tap on the lowest pixels of the header's Retry sends
         await route.continue();
       });
       await gotoIssue(page, `/issues/${key}/conversation`);
-      await expectPageLanded(page);
+      await landAtTheTop(page);
       await expectHeaderDrawn(page);
       await write();
       const retry = issueHeader(page).getByRole("button", { name: "Retry" });

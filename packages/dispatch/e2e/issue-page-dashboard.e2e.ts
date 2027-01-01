@@ -159,9 +159,15 @@ async function expectConversation(page: Page, where: string): Promise<void> {
   await expect(waitingOf(issuePage(page)), `${where} draws Dashboard`).toBeHidden();
 }
 
-async function focusedBlock(page: Page): Promise<string | null> {
+async function focusedBlock(page: Page): Promise<string> {
   const node = await focusedNodeId(page);
-  return node?.split("#b-")[1] ?? null;
+  if (node !== null) return node.split("#b-")[1] ?? `the row ${node}`;
+  return page.evaluate(() => {
+    const active = document.activeElement;
+    if (active === null) return "nothing";
+    const label = active.getAttribute("aria-label");
+    return `${active.localName}${active.id === "" ? "" : `#${active.id}`}${label === null ? "" : ` "${label}"`}`;
+  });
 }
 
 async function expectDashboardFirst(page: Page, width: number): Promise<void> {

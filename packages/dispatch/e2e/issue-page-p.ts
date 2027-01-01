@@ -372,7 +372,7 @@ export function shortControls(page: Page, key: string): Promise<string[]> {
     return [
       ...always.filter(([, control]) => control === null).map(([name]) => `${name}: not found`),
       ...named
-        .filter(([, control]) => control !== null)
+        .filter(([, control]) => control?.checkVisibility() === true)
         .map(([name, control]) => [name, control?.getBoundingClientRect().height ?? 0] as const)
         .filter(([, height]) => height < 24 - 0.5)
         .map(([name, height]) => `${name}: ${height.toFixed(1)} px`),
