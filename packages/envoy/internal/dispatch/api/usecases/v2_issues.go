@@ -133,7 +133,9 @@ func (s *Server) openIssueAsksV2(ctx context.Context, r *http.Request, key, inDo
 	if inDocument != "" {
 		open = asks.OpenInDocument(key, inDocument)
 	}
-	return apiasks.Of(s.Server).AskRoutes().RowsV2(ctx, s.RequestReader(r), open, texttrees.Wanted(r))
+	rows, undecoded, err := apiasks.Of(s.Server).AskRoutes().RowsV2(ctx, s.RequestReader(r), open, texttrees.Wanted(r))
+	apiissues.Of(s.Server).WarnOfUndecodedQuestions(key, undecoded)
+	return rows, err
 }
 
 func (s *Server) listIssueDecisionsV2(w http.ResponseWriter, r *http.Request) {
