@@ -175,7 +175,6 @@ export function composerFormPresentation(
                 ? KEPT_EDIT_WORDS.checking
                 : (outline?.answers?.late ?? COMPOSER_WORDS.late),
             onStop,
-            outlined: outline !== undefined,
             quietTone,
             stopping: held.stopping,
           }

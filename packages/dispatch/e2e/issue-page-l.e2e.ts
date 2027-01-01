@@ -94,10 +94,12 @@ import {
   sendWithKeys,
   wordsInField,
 } from "./issue-page-l";
-import { daemonOf, focusedNodeFacts, historyItem, historyPanel } from "./issue-page-m";
+import { daemonOf, focusedNodeFacts, historyItem, historyPanel, rowFacts } from "./issue-page-m";
 import { withIssuePage } from "./issue-page-option";
+import { loadThreads, recordBox } from "./issue-page-threads";
 import { runClockUntil, watchWrites } from "./keyed-writes";
 import { commentWithBody } from "./margin-helpers";
+import { expectClearPresses } from "./press-areas";
 import { spendPageClock } from "./round-trips";
 import { expect, test } from "./test";
 import { type ApiRequests, watchApiRequests } from "./traffic";
@@ -1940,6 +1942,58 @@ test("a touch just under the close button of a reply ends the reply, and sends n
     await nextFrames(page);
     expect(writes, "the touch sent the words").toHaveLength(0);
     await expect(composerField(page)).toHaveValue(words);
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): Seeds an issue, opens an edit whose comment cannot be read, then has a reply in Threads refused, each drawn by touch
+test("by touch at 1440 px no press area of Retry meets that of Save or Send, after a failed read of an edited comment and under a long refusal in Threads", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "A reply that is refused" });
+  const comment = await createComment(issue.key, { body: "A comment to edit." }, { login: READER });
+  const alice = await asUser(browser, READER, {
+    hasTouch: true,
+    viewport: { height: 900, width: 1440 },
+  });
+  await withIssuePage(alice, READER);
+  try {
+    const page = await alice.newPage();
+    await page.route(`**/api/v2/comments/${comment.id}/body`, (route) =>
+      route.fulfill({ json: { code: "FORBIDDEN", error: "Not now." }, status: 403 })
+    );
+    const error = "Dispatch refuses these words, and says why at some length. ".repeat(8).trim();
+    await page.route(`**/api/v1/issues/${issue.key}/comments`, (route) =>
+      route.request().method() === "POST"
+        ? route.fulfill({ json: { code: "INVALID_INPUT", error }, status: 400 })
+        : route.fallback()
+    );
+    const retryIn = (box: Locator) =>
+      box.getByRole("alert").getByRole("button", { exact: true, name: CONTROL_LABELS.retry });
+
+    const facts = await rowFacts(page, issue.key, comment.id);
+    await facts.getByRole("button", { exact: true, name: CONTROL_LABELS.edit }).click();
+    await expect(retryIn(composer(page))).toBeVisible();
+    const save = composer(page).getByRole("button", { exact: true, name: CONTROL_LABELS.save });
+    await expect(save).toBeVisible();
+    await expectClearPresses(retryIn(composer(page)).or(save), "after a failed read");
+
+    await loadThreads(page, issue.key, comment.id);
+    const box = recordBox(page, "foot");
+    const send = box.getByRole("button", { exact: true, name: CONTROL_LABELS.send });
+    await box.locator("textarea").fill("A reply.");
+    await send.click();
+    await expect(retryIn(box)).toBeVisible();
+    const words = await box.getByRole("alert").locator("p").boundingBox();
+    const button = await retryIn(box).boundingBox();
+    if (words === null || button === null) throw new Error("the refusal is not drawn");
+    expect(
+      button.y,
+      "UNKNOWN: Retry does not stand on a line under the words"
+    ).toBeGreaterThanOrEqual(words.y + words.height);
+    await expectClearPresses(retryIn(box).or(send), "under a long refusal");
   } finally {
     await alice.close();
   }

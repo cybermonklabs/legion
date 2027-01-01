@@ -7,36 +7,36 @@ export function PageSend({
   busy,
   children,
   held = false,
-  mark,
   onRefusedPress,
-  reason,
-  reasonShownBy,
-  tabIndex,
+  refusal,
+  refusalShownBy,
+  type,
+  wordsMark,
 }: {
   readonly busy: string | undefined;
   readonly children: string;
   readonly held?: boolean;
-  readonly mark?: Readonly<Record<string, string>> | undefined;
   readonly onRefusedPress?: (() => void) | undefined;
-  readonly reason: string | undefined;
-  readonly reasonShownBy?: string | undefined;
-  readonly tabIndex?: number | undefined;
+  readonly refusal: string | null;
+  readonly refusalShownBy: string | undefined;
+  readonly type: "submit";
+  readonly wordsMark?: Readonly<Record<string, string>> | undefined;
 }): ReactNode {
   const pending = held || busy !== undefined;
+  const words = refusal ?? undefined;
   return (
     <PaletteScope name="page">
       <Button
-        {...mark}
+        {...wordsMark}
         onClick={armHeldClick}
-        onClickCapture={pending || reason === undefined ? undefined : onRefusedPress}
+        onClickCapture={pending || words === undefined ? undefined : onRefusedPress}
         pending={pending}
         refused={
-          reason === undefined || reasonShownBy === undefined
-            ? reason
-            : { id: reasonShownBy, words: reason }
+          words === undefined || refusalShownBy === undefined
+            ? words
+            : { id: refusalShownBy, words }
         }
-        tabIndex={tabIndex}
-        type="submit"
+        type={type}
         variant="primary"
       >
         {busy ?? children}

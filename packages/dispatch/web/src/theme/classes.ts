@@ -748,7 +748,7 @@ export const pageComposer = {
   answering:
     "border-page-waiting shadow-[0_0_0_1px_var(--color-page-waiting),0_2px_12px_var(--color-composer-shadow)] focus-within:border-page-waiting",
   box: "group flex min-w-0 flex-col gap-[3px] rounded-[10px] border border-page-hair bg-page-paper py-[5px] pr-1.5 pl-3 shadow-[0_2px_12px_var(--color-composer-shadow)] focus-within:border-page-ink",
-  chip: "inline-flex items-center gap-1 rounded-full border px-2 text-xs leading-5 font-semibold max-[761px]:hidden max-[761px]:group-focus-within:inline-flex",
+  chip: "inline-flex items-center justify-center gap-1 rounded-full border px-2 text-xs leading-5 font-semibold max-[761px]:hidden max-[761px]:group-focus-within:inline-flex",
   chipOff: {
     ask: "border-page-question bg-page-paper text-page-question",
     comment: "border-page-ink bg-page-paper text-page-ink",
@@ -767,10 +767,7 @@ export const pageComposer = {
     "flex min-w-0 max-w-full items-center gap-1.5 self-start rounded-md bg-page-pane pl-2 text-xs leading-prose text-page-muted max-md:not-any-pointer-coarse:mb-1 any-pointer-coarse:mb-3 md:any-pointer-coarse:mb-4",
   targetAnswering: "bg-page-waiting-tint text-page-waiting-text",
 } as const;
-const pageSendBox = `ml-1 rounded-[7px] px-3 py-px text-xs leading-prose font-semibold text-page-paper refused:cursor-default refused:bg-page-hair refused:text-page-muted ${focusVisibleRing}`;
-export const pageSend = `${pageSendBox} bg-page-ink`;
-
-export const pageComposerControl = "inline-flex items-center justify-center";
+export const pageSend = `ml-1 rounded-[7px] px-3 py-px text-xs leading-prose font-semibold text-page-paper refused:cursor-default refused:bg-page-hair refused:text-page-muted ${focusVisibleRing} bg-page-ink`;
 
 export const pageRowActs =
   "flex min-w-0 flex-wrap items-center gap-x-4 text-xs leading-6 font-medium text-page-muted";

@@ -520,16 +520,18 @@ function ComposerRefusal({
   }
   return (
     <div
-      className={`flex flex-wrap items-center gap-3 text-sm any-pointer-coarse:min-h-11 any-pointer-coarse:gap-y-4 ${apart ? "any-pointer-coarse:mt-2" : ""} ${pageFailedText}`}
+      className={`flex flex-wrap items-center gap-3 text-sm ${apart ? "any-pointer-coarse:mt-2" : ""} ${pageFailedText}`}
       onMouseDown={outline === undefined ? undefined : keepFocusOnPress}
       role="alert"
     >
       <p className="wrap-anywhere whitespace-pre-line">{message}</p>
       {onRetry === undefined ? null : (
         <PaletteScope name="page">
-          <Button onClick={heldPress(retrying, onRetry).onClick} pending={retrying}>
-            {retryLabel ?? "Retry"}
-          </Button>
+          <div className="flex items-center any-pointer-coarse:min-h-11">
+            <Button onClick={heldPress(retrying, onRetry).onClick} pending={retrying}>
+              {retryLabel ?? "Retry"}
+            </Button>
+          </div>
         </PaletteScope>
       )}
     </div>
@@ -1749,16 +1751,17 @@ function OutlineControls({
           <div className="ml-1 flex max-md:-my-1 max-[761px]:group-focus-within:my-0">
             <PageSend
               busy={controls.sendBusy}
-              mark={controls.sendMark}
               onRefusedPress={refusedPress}
-              reason={submitReason}
-              reasonShownBy={
+              refusal={submitReason ?? null}
+              refusalShownBy={
                 outlineReason !== undefined && submitReason === outlineReason
                   ? controls.footId
                   : pressedReason === undefined
                     ? undefined
                     : pressedReasonId
               }
+              type="submit"
+              wordsMark={controls.sendMark}
             >
               {outline.send}
             </PageSend>

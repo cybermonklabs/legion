@@ -3,7 +3,6 @@ import { Children, type MouseEvent, type ReactNode, type Ref } from "react";
 import {
   askBlockPill,
   pageComposer,
-  pageComposerControl,
   pageHairBg,
   pageHairBorder,
   pageInkBorder,
@@ -54,7 +53,7 @@ const pageChipColours: Record<ChipLook, string> = {
 
 function pageShapeClass(shape: ChipPageShape, selected: boolean): string {
   const kindColours = selected ? pageComposer.chipOn : pageComposer.chipOff;
-  return `${pageComposer.chip} ${pageComposerControl} ${kindColours[shape.composerKind]}`;
+  return `${pageComposer.chip} ${kindColours[shape.composerKind]}`;
 }
 
 export function Chip({

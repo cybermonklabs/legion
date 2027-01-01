@@ -54,33 +54,22 @@ function renderComposerFoot(
   }: ComponentProps<typeof ComposerFoot>,
   pillsBeforeSend: boolean
 ): ReactNode {
+  const Send = palette === "page" ? PageSend : RefusableButton;
   const draftPills = compact ? null : <DraftPills holdOn={pillsHold} pills={pills} />;
   return (
     <>
       {pillsBeforeSend ? draftPills : null}
       {children}
-      {palette === "page" ? (
-        <PageSend
-          busy={sendBusy}
-          held={held}
-          mark={sendMark}
-          reason={submitReason}
-          reasonShownBy={footId}
-        >
-          {title}
-        </PageSend>
-      ) : (
-        <RefusableButton
-          busy={sendBusy}
-          held={held}
-          refusal={submitReason ?? null}
-          refusalShownBy={footId}
-          type="submit"
-          wordsMark={sendMark}
-        >
-          {title}
-        </RefusableButton>
-      )}
+      <Send
+        busy={sendBusy}
+        held={held}
+        refusal={submitReason ?? null}
+        refusalShownBy={footId}
+        type="submit"
+        wordsMark={sendMark}
+      >
+        {title}
+      </Send>
       {sentTone === undefined ? null : (
         <ReplySent
           className={`${unsent === undefined ? "ps-2" : ""} ${sentTone}`}
