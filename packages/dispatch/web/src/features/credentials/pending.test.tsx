@@ -79,8 +79,8 @@ test("a poll that fails after a list already loaded keeps showing that list, not
 test("a poll and a return to the tab read a held list, its count and the oldest again however fresh they are, and never ask a Dispatch with no broker again", async () => {
   const oldest = "2026-09-27T00:00:00Z";
   for (const { count, list, reads } of [
-    { count: 2, list: credentialPage([]), reads: [1, 2, 3] },
-    { count: null, list: null, reads: [1, 1, 1] },
+    { count: 2, list: credentialPage([]), reads: { shown: 1, polled: 2, refocused: 3 } },
+    { count: null, list: null, reads: { shown: 1, polled: 1, refocused: 1 } },
   ]) {
     jest.useFakeTimers();
     const getCredentialPending = spyOn(api, "getCredentialPending").mockResolvedValue(list);
@@ -95,21 +95,21 @@ test("a poll and a return to the tab read a held list, its count and the oldest 
       getCredentialWaitingCount.mock.calls.length,
       getCredentialOldestWaiting.mock.calls.length,
     ];
-    const all = (read: number | undefined) => [read, read, count === null ? 0 : read];
+    const all = (read: number) => [read, read, count === null ? 0 : read];
     const { queryClient, view, waiting, ...pending } = renderPending(appClient());
     try {
       await tick(0);
       await tick(0);
       expect(pending.list().status).toBe("listed");
       expect(waiting()).toEqual(count === null ? null : { count, oldest });
-      expect(calls()).toEqual(all(reads[0]));
+      expect(calls()).toEqual(all(reads.shown));
 
       await tick(CREDENTIAL_POLL_INTERVAL_MS);
-      expect(calls()).toEqual(all(reads[1]));
+      expect(calls()).toEqual(all(reads.polled));
 
       await act(() => refocus(queryClient));
       await tick(0);
-      expect(calls()).toEqual(all(reads[2]));
+      expect(calls()).toEqual(all(reads.refocused));
     } finally {
       view.unmount();
       getCredentialPending.mockRestore();
