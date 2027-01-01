@@ -52,7 +52,9 @@ build envoy-dispatch packages/envoy ./cmd/dispatch -tags testhooks
 build dev-oidc-issuer packages/envoy ./cmd/dev-oidc-issuer
 build legion packages/daemon ./cmd/legion
 selected_hosts=,${HOST_RECORDS_HOSTS:?expected the selected packed hosts},
-if [[ $selected_hosts == *,codex,* ]]; then
+signs_in_with_the_broker=no
+if [[ $selected_hosts == *,codex,* || ${HOST_RECORDS_NATIVE_SERVERS:-} == broker-in-the-file* ]]; then signs_in_with_the_broker=yes; fi
+if [[ $signs_in_with_the_broker == yes ]]; then
   build calloutd packages/envoy ./internal/testnats/cmd/calloutd
 fi
 pack_claude() {
@@ -110,7 +112,7 @@ if [ "${HOST_RECORDS_PLACEMENT:-local}" = local ] && [[ $selected_hosts == *,cla
 fi
 advertise=${HOST_RECORDS_ADVERTISE_HOST:-127.0.0.1}
 nats_config=()
-if [[ $selected_hosts == *,codex,* ]]; then
+if [[ $signs_in_with_the_broker == yes ]]; then
   bun "$root/scripts/e2e/lib/host-records-codex-hub.ts" "$work/nats-callout"
   nats_config=(-c "$work/nats-callout/nats.conf")
 fi
@@ -143,7 +145,7 @@ if [[ $selected_hosts == *,pi,* || $selected_hosts == *,codex,* ]]; then
   access_broker="http://127.0.0.1:$(report_port "$work/logs/access_broker.log" 'fake broker listener on 127\.0\.0\.1:')"
   broker_listener_env=(ENVOY_AGENT_SECRETS_URL="$access_broker" ENVOY_AGENT_SECRETS_ACCOUNT_TOKEN_FILE="$work/dispatch-listener-token")
 fi
-if [[ $selected_hosts == *,codex,* ]]; then
+if [[ $signs_in_with_the_broker == yes ]]; then
   start_process calloutd "$work/bin/calloutd" -keys "$work/nats-callout" -nats "$nats_url" -introspect "$access_broker/v1/oauth/introspect"
   await_start calloutd "$calloutd_pid" 90 'calloutd to report ready' grep -q 'calloutd: ready' "$work/logs/calloutd.log"
 fi

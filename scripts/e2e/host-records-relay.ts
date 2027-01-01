@@ -98,6 +98,7 @@ async function main(): Promise<void> {
       HOST_RECORDS_PREBUILT_DIR: process.env.HOST_RECORDS_PREBUILT_DIR,
       HOST_RECORDS_BASE: selection.base,
       HOST_RECORDS_HOSTS: hosts.join(","),
+      HOST_RECORDS_NATIVE_SERVERS: process.env.HOST_RECORDS_NATIVE_SERVERS,
       HOST_RECORDS_PLACEMENT: placement,
       HOST_RECORDS_ADVERTISE_HOST: address,
       HOST_RECORDS_CLAUDE_VERSION: selection.claude,
