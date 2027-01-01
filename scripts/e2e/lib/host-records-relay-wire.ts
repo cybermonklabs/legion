@@ -51,6 +51,7 @@ export class Relay {
   private receiptObserver?: ReceiptObserver;
   private streamsOfTheRig?: Promise<StreamsOfTheRig>;
   private readonly further: NatsConnection[] = [];
+  private ofNativeTurns?: NatsConnection;
   private constructor(
     readonly rig: Rig,
     readonly connection: NatsConnection,
@@ -106,7 +107,7 @@ export class Relay {
           record(evidence, { kind: "reply", ...row });
         },
       });
-    relay.connection.subscribe("agentstream.*.frames", {
+    const followsTurns = (of: NatsConnection): void => void of.subscribe("agentstream.*.frames", {
       callback(error, message) {
         if (error) {
           relay.failure = error;
@@ -125,6 +126,15 @@ export class Relay {
         record(evidence, { kind: "host-frame", ...row });
       },
     });
+    followsTurns(relay.connection);
+    const services: Json = rig.realServices ? JSON.parse(readFileSync(rig.realServices, "utf8")) : {};
+    if (services.nativeServers && services.clientsSeedFile) {
+      // A session on native shows its turns on the native servers alone.
+      relay.ofNativeTurns = await connectAs(services.nativeServers, services.clientsSeedFile);
+      relay.further.push(relay.ofNativeTurns);
+      followsTurns(relay.ofNativeTurns);
+      await relay.ofNativeTurns.flush();
+    }
     await relay.connection.flush();
     return relay;
   }
@@ -313,11 +323,10 @@ export class Relay {
     return this.post(this.rig.dispatch, `/api/v1/issues/${issueKey}/comments`, { body }, true);
   }
   watchTurns(session: string): () => void {
-    const ping = () =>
-      this.connection.publish(
-        `agentstream.${session}.control`,
-        JSON.stringify({ v: 1, type: "watch" })
-      );
+    const ping = () => {
+      for (const each of [this.connection, this.ofNativeTurns])
+        each?.publish(`agentstream.${session}.control`, JSON.stringify({ v: 1, type: "watch" }));
+    };
     ping();
     const timer = setInterval(ping, 5_000);
     return () => clearInterval(timer);

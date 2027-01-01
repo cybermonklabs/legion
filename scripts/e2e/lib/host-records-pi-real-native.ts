@@ -23,9 +23,9 @@ export const LATE_COPY_MS = 90_000;
 /** How long the turn that holds the waiting message goes on after the move began. */
 const TURN_BESIDE_THE_MOVE_MS = 60_000;
 /** The move waits up to 12 minutes for the old logins to end, and then for the listener to delete its consumer. */
-const LONGEST_MOVE_MS = 25 * 60_000;
+export const LONGEST_MOVE_MS = 25 * 60_000;
 
-interface Services {
+export interface Services {
   readonly servers: string;
   readonly broker: string;
   readonly tokens: string;
@@ -42,14 +42,14 @@ export function servicesOf(scenarios: { readonly rig: Rig }): Services {
   return JSON.parse(readFileSync(file, "utf8")) as Services;
 }
 
-interface Ran {
+export interface Ran {
   readonly code: number;
   readonly out: string;
   readonly err: string;
 }
 
 /** Runs a program, and ends it after `ms`: its code is then not 0. */
-async function ran(argv: readonly string[], ms = 120_000): Promise<Ran> {
+export async function ran(argv: readonly string[], ms = 120_000): Promise<Ran> {
   const program = Bun.spawn([...argv], { stdout: "pipe", stderr: "pipe", env: { PATH: process.env.PATH, HOME: "/nonexistent" }, timeout: ms, killSignal: "SIGKILL" });
   const [out, err, code] = await Promise.all([new Response(program.stdout).text(), new Response(program.stderr).text(), program.exited]);
   return { code: code ?? -1, out, err };
@@ -142,14 +142,14 @@ export async function followed(scenarios: PiScenarios, host: PiHost, stores: Sto
   return issue;
 }
 
-function byTheRelay(scenarios: PiScenarios, host: PiHost, words: string): number {
+export function byTheRelay(scenarios: PiScenarios, host: PiHost, words: string): number {
   return scenarios.relay.deliveries.filter((row) => row.session === host.id && String(row.data).includes(words)).length;
 }
 
 type Attempt = { readonly answer: Json } | { readonly error: string };
 
 /** A send whose refusal the case records and does not fail on. */
-const attempt = (sending: Promise<Json>): Promise<Attempt> =>
+export const attempt = (sending: Promise<Json>): Promise<Attempt> =>
   sending.then(
     (answer) => ({ answer }),
     (error: unknown) => ({ error: String(error).slice(0, 1_500) })
