@@ -147,6 +147,7 @@ func (w *sightWalk) reads(route core.ApiRouteForTest) {
 		w.judge.witness(route, sightMember, one.call, one.member)
 		if one.hiddenAgent != nil {
 			w.judge.witness(route, sightHiddenAgentReader, one.call, one.hiddenAgent)
+			w.judge.gets.gives(route, w.hiddenAgent, one.call, one.member, one.hiddenAgent)
 		}
 		if taken(one.member) {
 			answered++
@@ -159,6 +160,9 @@ func (w *sightWalk) reads(route core.ApiRouteForTest) {
 			}
 			reader := readers[at]
 			w.judge.answer(route, reader.who, one.call, response)
+			if !one.atHidden {
+				w.judge.gets.gives(route, reader, one.call, one.member, response)
+			}
 			if one.nobodys[at] != nil {
 				here, there := response, *one.nobodys[at]
 				// The readers ask side by side at one made-up name, and a read of one of them can give that
