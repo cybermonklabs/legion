@@ -5,9 +5,11 @@ A Go test that waits for a backend to queue on a lock, or checks that one still 
 
 A test for one request watches that request's backend process id, not a waiter count.
 Background work can satisfy a count, even when it is scoped to one holder.
-For a test of `packages/envoy/internal/dispatch/api`, `OneConnectionHandler` (`packages/envoy/internal/dispatch/api/apitest/testserver/ask_turn.go`) runs the request on one backend of its own.
-It returns that backend's process id.
-Pass the id to `storetest.WaitForQueuedBehind`, which waits for that backend to queue behind a lock the test's transaction holds.
+For a test of `packages/envoy/internal/dispatch/api`, `OneConnectionHandler` (`packages/envoy/internal/dispatch/api/apitest/testserver/ask_turn.go`) runs the request on a pool of one connection.
+It returns a `storetest.CurrentPID`, a function that reads the process id of that connection's backend.
+The backend can change while the request runs: when a limit of the request closes the connection, such as the limit on the write that records the use of its session, the pool opens another one.
+Pass the function itself to `storetest.WaitForQueuedBehind`, which waits for the backend of the moment to queue behind a lock the test's transaction holds.
+A test that reads the locks itself calls the function at each look, never once before the request.
 Its second return value is true when the request answers before it queues.
 When it is true, fail the test, even when the answer has the expected status.
 
