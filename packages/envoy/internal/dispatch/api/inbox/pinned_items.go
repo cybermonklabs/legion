@@ -72,6 +72,9 @@ func storedPins(ctx context.Context, q core.Queryer, held []string, items []pinn
 		}
 	}
 	items = eachPinOnce(items)
+	if slices.Equal(items, pinnedItemsOf(held)) {
+		return held, nil
+	}
 	var unheld []string
 	for _, item := range items {
 		if item.Kind == "comment" && storedAs[item] == nil {

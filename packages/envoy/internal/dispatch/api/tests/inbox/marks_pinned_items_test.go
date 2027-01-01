@@ -26,7 +26,8 @@ type pinnedItem struct {
 // TestPinnedItemsAreNamedByKindAndIDAndKeepTheirStoredStrings pins things on one issue at /me/marks and at the old route. The
 // marks name a message as a comment; the old route, the column and the event keep the word message. A write keeps the string
 // of each item that the column holds, also of a message that the writer no longer reads, and behind them what the column holds
-// that is no pinned item, which no mark lists and which stays when the list is emptied. An item that the list names twice, in
+// that is no pinned item, which no mark lists and which stays when the list is emptied. A write of the list that the mark holds
+// leaves the column in its order, and its event names no changed field. An item that the list names twice, in
 // any form of its id, is pinned once. An id that no stored string holds is looked up once for the whole list, and a hidden
 // message is stored as a missing one is.
 func TestPinnedItemsAreNamedByKindAndIDAndKeepTheirStoredStrings(t *testing.T) {
@@ -108,8 +109,16 @@ func TestPinnedItemsAreNamedByKindAndIDAndKeepTheirStoredStrings(t *testing.T) {
 	if count := lookups(before); count != 0 {
 		t.Errorf("a list whose items are all stored takes %d lookups, want none", count)
 	}
-	pinned = slices.Concat(pinned, others)
+	pinned = slices.Concat(others, pinned)
 	require("after a write of the list that the mark held", items, pinned...)
+	var changed []string
+	if err := rig.database.Pool.QueryRow(t.Context(), `select payload->'changed' from events where type = 'user_state.updated' and payload->>'login' = $1
+		and payload->'state'->>'seq' = '3' order by id desc limit 1`, seenReader).Scan(&changed); err != nil {
+		t.Fatalf("read the event of the write of the list that the mark held: %v", err)
+	}
+	if len(changed) != 0 {
+		t.Errorf("the event of the write of the list that the mark held names %v as changed, want none", changed)
+	}
 
 	if stale := apitest.DecodeBody[struct {
 		Code  string
