@@ -113,7 +113,7 @@ func runCopyFills(args []string) error {
 	if err := checkImageMigratedCopySchema(ctx, db.Pool, []string{plan}); err != nil {
 		return err
 	}
-	return runCopySearchFill(ctx, db, copyID, out)
+	return runCopySearchFill(ctx, db, copyOptions{CopyID: copyID}, out)
 }
 
 func openCopyFills(ctx context.Context, target copyTarget) (*store.Store, error) {
@@ -132,7 +132,10 @@ func openCopyFills(ctx context.Context, target copyTarget) (*store.Store, error)
 	return db, nil
 }
 
-func runCopySearchFill(ctx context.Context, db *store.Store, copyID, out string) error {
+func (p copyProgress) pausedSearchFillTriggers(context.Context) ([]string, error) { return nil, nil }
+
+func runCopySearchFill(ctx context.Context, db *store.Store, opts copyOptions, out string) error {
+	copyID := opts.CopyID
 	progress := copyProgress{pool: db.Pool, copyID: copyID}
 	served, err := progress.done(ctx, copyStepSearchServing, "", 0)
 	if err != nil {

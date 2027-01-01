@@ -161,6 +161,21 @@ func TestASearchsStepsGiveItsWaitAndItsHold(t *testing.T) {
 // TestTheWaitsQuantilesAreOfTheSearchesThatWaited: the shares are of the searches that asked for a
 // slot, and the quantiles, by nearest rank, of those that waited, so a window in which few wait does
 // not give 0 for each.
+func TestTheSlotsReadRecordsFromBeforeTheKeywordListsColumns(t *testing.T) {
+	t.Parallel()
+	step := t.TempDir()
+	record := slotRecord{after: time.Second, shape: "words", steps: "slot_wait 5 ok"}.line()
+	old := strings.Join(searchRecordsColumns[:searchRecordsColumnsBeforeLists], ",") + "\n" +
+		strings.Join(strings.Split(record, ",")[:searchRecordsColumnsBeforeLists], ",") + "\n"
+	if err := os.WriteFile(filepath.Join(step, searchRecordsFile), []byte(old), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	searches, unread, err := readSlotSearches(step)
+	if err != nil || unread != 0 || len(searches) != 1 || searches[0].shape != "words" || len(searches[0].steps) != 1 {
+		t.Errorf("an older step's records read as %+v, %d unread, %v", searches, unread, err)
+	}
+}
+
 func TestTheWaitsQuantilesAreOfTheSearchesThatWaited(t *testing.T) {
 	t.Parallel()
 	const got = "embed 1 ok;bm25_read 1 ok;embed_wait 1 ok;statement 1 ok"
