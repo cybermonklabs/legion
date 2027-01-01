@@ -49,11 +49,14 @@ func (s askServer) QueueReplies(b *pgx.Batch, askIDs []string) *asking.Replies {
 }
 
 func (s askServer) CompleteReplies(ctx context.Context, tx pgx.Tx, replies *asking.Replies, completing asking.Completing) (asking.Routes, error) {
-	if completing.Viewer != nil {
+	viewer := completing.Viewer
+	if viewer != nil {
 		var err error
-		if ctx, _, err = core.WithSnapshotViewer(ctx, *completing.Viewer); err != nil {
+		if ctx, _, err = core.WithSnapshotViewer(ctx, *viewer); err != nil {
 			return nil, err
 		}
+	} else if shown, held := core.ViewerFrom(ctx); held {
+		viewer = &shown
 	}
 	var sides pgx.Batch
 	var applySides func()
@@ -66,7 +69,7 @@ func (s askServer) CompleteReplies(ctx context.Context, tx pgx.Tx, replies *aski
 		}
 		applyCut = QueueCommentsAtTheCut(ctx, &sides, replies.All, completing.At, completing.Trees)
 	}
-	routes := &askRoutes{server: s.Server, viewer: completing.Viewer}
+	routes := &askRoutes{server: s.Server, viewer: viewer}
 	if completing.Routed {
 		routes.queued = s.QueueRouteRoster(&sides)
 	}
