@@ -136,9 +136,9 @@ ROUTE_CENSUSES = {
     # TestEachTextOfAReadHasATreeOrAReason
     '//packages/envoy/internal/dispatch/api/tests/issues:no_database_test',
     # TestEvery*V2*AnswersAHiddenTargetAsOneThatNobodyHas*
-    '//packages/envoy/internal/dispatch/api/tests/access:hidden_targets_test',
+    '//packages/envoy/internal/dispatch/api/tests/sight:hidden_targets_test',
     # TestEachStepIsARowOfOneWalkOverHiddenTargets
-    '//packages/envoy/internal/dispatch/api/tests/access:no_database_test',
+    '//packages/envoy/internal/dispatch/api/tests/sight:no_database_test',
     # TestTheServedV2RoutesAreTheListedOnes and 17 more
     '//packages/envoy/internal/dispatch/api/tests/routes:no_database_test',
     '//packages/envoy/internal/dispatch/api/tests/routes:caller_reads_1_test',

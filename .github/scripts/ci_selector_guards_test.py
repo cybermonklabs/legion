@@ -992,8 +992,8 @@ class KeptGraphTest(RequiredFixture):
         answer comes from reaches it, though the change touches no file of its package. #15158 turned both of these red
         at its head 0c6cf6fa, and main went red in the first once it landed."""
         tests = 'packages/envoy/internal/dispatch/api/tests'
-        censuses = {f'//{tests}/issues:no_database_test': 'small', f'//{tests}/access:hidden_targets_test': 'medium',
-                    f'//{tests}/access:no_database_test': 'small', f'//{tests}/routes:no_database_test': 'small'}
+        censuses = {f'//{tests}/issues:no_database_test': 'small', f'//{tests}/sight:hidden_targets_test': 'medium',
+                    f'//{tests}/sight:no_database_test': 'small', f'//{tests}/routes:no_database_test': 'small'}
         builds = [label[2:].partition(':')[0] + '/BUILD.bazel' for label in censuses]
         for build in builds:
             self.write(build)
@@ -1037,10 +1037,10 @@ class ReachedGraphTestsTest(unittest.TestCase):
     """The required selection takes a medium test of GRAPH_TESTS that a change reaches, also where the change selects
     each package of the graph's tests and so reads no graph. It refuses a change after which the required job would no
     longer run a test of GRAPH_TESTS, and asks the head for no package that it deleted."""
-    medium = '//packages/envoy/internal/dispatch/api/tests/access:hidden_targets_test'
-    small = '//packages/envoy/internal/dispatch/api/tests/access:no_database_test'
-    other = '//packages/envoy/internal/dispatch/api/tests/access:other_medium_test'
-    access, store = 'packages/envoy/internal/dispatch/api/tests/access', 'packages/envoy/internal/dispatch/store'
+    medium = '//packages/envoy/internal/dispatch/api/tests/sight:hidden_targets_test'
+    small = '//packages/envoy/internal/dispatch/api/tests/sight:no_database_test'
+    other = '//packages/envoy/internal/dispatch/api/tests/sight:other_medium_test'
+    sight, store = 'packages/envoy/internal/dispatch/api/tests/sight', 'packages/envoy/internal/dispatch/store'
 
     def setUp(self):
         self.selector = runpy.run_path(str(SCRIPT), run_name='ci_required_reached')
@@ -1104,8 +1104,8 @@ class ReachedGraphTestsTest(unittest.TestCase):
         self.assertNotIn(self.other, selected)
 
     def test_a_change_that_keeps_each_test_of_the_graph_passes(self):
-        selected, _ = self.select({self.access}, self.packages, reads_graph=True)
-        self.assertEqual({f'//{self.access}:small_test', self.small}, selected)
+        selected, _ = self.select({self.sight}, self.packages, reads_graph=True)
+        self.assertEqual({f'//{self.sight}:small_test', self.small}, selected)
 
     def test_a_change_after_which_the_required_job_would_not_run_a_test_of_the_graph_is_refused(self):
         for label, change in ((self.medium, None), (self.medium, ('medium', ['manual'])),
@@ -1116,14 +1116,14 @@ class ReachedGraphTestsTest(unittest.TestCase):
                     if change:
                         head[label] = change
                     with self.assertRaises(SystemExit) as refusal:
-                        self.select({self.store} if macros else {self.access}, self.packages, head=head,
+                        self.select({self.store} if macros else {self.sight}, self.packages, head=head,
                                     reads_graph=True, macros=macros)
                     self.assertIn(f'GRAPH_TESTS names {label},', str(refusal.exception))
 
     def test_a_test_of_the_graph_that_the_base_already_lacks_is_none_that_the_change_drops(self):
         tree = {name: value for name, value in self.base.items() if name != self.small}
-        selected, _ = self.select({self.access}, self.packages, head=tree, base=tree, reads_graph=True)
-        self.assertEqual({f'//{self.access}:small_test'}, selected)
+        selected, _ = self.select({self.sight}, self.packages, head=tree, base=tree, reads_graph=True)
+        self.assertEqual({f'//{self.sight}:small_test'}, selected)
 
     def test_removing_a_test_of_the_graph_that_the_base_holds_at_any_size_is_refused(self):
         for size, tags in (('small', ['manual']), ('large', [])):
@@ -1131,14 +1131,14 @@ class ReachedGraphTestsTest(unittest.TestCase):
                 base = {**self.base, self.small: (size, tags)}
                 head = {name: value for name, value in base.items() if name != self.small}
                 with self.assertRaises(SystemExit) as refusal:
-                    self.select({self.access}, self.packages, head=head, base=base, reads_graph=True)
+                    self.select({self.sight}, self.packages, head=head, base=base, reads_graph=True)
                 self.assertIn(f'GRAPH_TESTS names {self.small},', str(refusal.exception))
-                selected, _ = self.select({self.access}, self.packages, head=base, base=base, reads_graph=True)
+                selected, _ = self.select({self.sight}, self.packages, head=base, base=base, reads_graph=True)
                 self.assertNotIn(self.small, selected)
 
     def test_a_change_that_deletes_the_package_of_a_test_of_the_graph_is_refused(self):
         with self.assertRaises(SystemExit) as refusal:
-            self.select({self.store, self.access}, self.packages - {self.access}, reads_graph=True)
+            self.select({self.store, self.sight}, self.packages - {self.sight}, reads_graph=True)
         self.assertIn(f'The change removes the package of {self.medium}', str(refusal.exception))
 
     def test_a_reached_test_whose_package_the_head_deleted_is_not_asked_of_the_head(self):
