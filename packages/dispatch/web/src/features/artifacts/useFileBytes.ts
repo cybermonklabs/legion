@@ -1,7 +1,6 @@
+import type { Artifact, ArtifactVersionContent, Version } from "@legion/contracts";
 import { useQuery } from "@tanstack/react-query";
-
 import { ApiError, api } from "../../api/client";
-import type { Artifact, ArtifactVersionContent, Version } from "../../api/types";
 import { readFailed } from "./file-words";
 
 export type FileBytes = Extract<ArtifactVersionContent, { blob: Blob }>;

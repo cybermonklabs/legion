@@ -1,9 +1,8 @@
+import type { Artifact, IDCandidate } from "@legion/contracts";
 import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
-
 import { ambiguousItems, api } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
-import type { Artifact, IDCandidate } from "../../api/types";
 import { AddressRedirect, addressWithParam, usePageAddress } from "../../lib/page-address";
 import { DocumentParagraphsActive } from "../doc/document-paragraphs";
 import type { Highlight } from "../doc/highlight";

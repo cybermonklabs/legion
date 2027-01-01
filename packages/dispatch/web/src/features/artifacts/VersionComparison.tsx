@@ -1,7 +1,6 @@
+import type { Artifact, Version } from "@legion/contracts";
 import { type ReactNode, useState } from "react";
-
 import { versionsNewestFirst } from "../../api/artifact-version";
-import type { Artifact, Version } from "../../api/types";
 import { useAddressNavigate, usePageAddress } from "../../lib/page-address";
 import { textSecondaryOnCanvas } from "../../theme/shell-classes";
 import { ComparedVersions, useComparedTexts } from "./ComparedVersions";

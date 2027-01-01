@@ -1,4 +1,11 @@
 import { beforeAll, beforeEach, expect, jest, spyOn, test } from "bun:test";
+import type {
+  Agent,
+  Ask,
+  AskRead,
+  GraphReferences,
+  IssueReferenceSummary,
+} from "@legion/contracts";
 import type { OfferedReference } from "@legion/proof-editor";
 import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, waitFor, within } from "@testing-library/react";
@@ -19,7 +26,6 @@ import {
 } from "../../__tests__/proof-document";
 import { statesOf } from "../../__tests__/registry-states";
 import { api } from "../../api/client";
-import type { Agent, Ask, AskRead, GraphReferences, IssueReferenceSummary } from "../../api/types";
 import { statusGlyphElement } from "../../components/list/status-glyph";
 import { MarginAskCard } from "../margin/CommentsTab";
 import { comment as commentFixture } from "../margin/margin-fixture";

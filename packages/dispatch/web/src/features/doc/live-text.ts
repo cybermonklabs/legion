@@ -1,12 +1,12 @@
+import type { ArtifactText, AuthenticatedUser } from "@legion/contracts";
 import { hashKey, type QueryClient, queryOptions, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef } from "react";
-
 import { api } from "../../api/client";
 import { newVersionTargets } from "../../api/event-refresh";
 import { readOut } from "../../api/query-client";
 import { type RefreshTarget, refreshQueries } from "../../api/query-refresh";
 import { sameRead } from "../../api/read-purpose";
-import type { ArtifactText, AuthenticatedUser, ShownArtifact } from "../../api/types";
+import type { ShownArtifact } from "../../api/read-shapes";
 import { useReadAgainOnFocus } from "../../hooks/useReadAgainOnFocus";
 
 export const liveTextQueryOptions = (artifactId: string) =>

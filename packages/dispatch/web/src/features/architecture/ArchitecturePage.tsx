@@ -1,16 +1,15 @@
-import { Button, CLEARANCE_FOR_32, TextButton } from "@legion/design/ui";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef } from "react";
-import { Link } from "react-router-dom";
-
-import { api } from "../../api/client";
-import { projectArchitectureSourcesQuery } from "../../api/queries";
-import { readWithinBound } from "../../api/read-bound";
 import type {
   ArchitectureTree,
   ArchitectureTreeComponent,
   ArchitectureTreeSource,
-} from "../../api/types";
+} from "@legion/contracts/dispatch-api-v2";
+import { Button, CLEARANCE_FOR_32, TextButton } from "@legion/design/ui";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef } from "react";
+import { Link } from "react-router-dom";
+import { api } from "../../api/client";
+import { projectArchitectureSourcesQuery } from "../../api/queries";
+import { readWithinBound } from "../../api/read-bound";
 import { Chip } from "../../components/Chip";
 import { armHeldClick } from "../../components/held-press";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";

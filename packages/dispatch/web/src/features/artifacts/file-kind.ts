@@ -1,4 +1,4 @@
-import type { Artifact, Version } from "../../api/types";
+import type { Artifact, Version } from "@legion/contracts";
 
 export type FileKind =
   | "page"
