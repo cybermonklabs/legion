@@ -54,6 +54,7 @@ const (
 	liveIsLatest liveText = iota
 	liveIsAhead
 	liveIsStray
+	liveIsHeldByRoom
 	// kept for one release: window-membership-repair
 	liveIsUnnamed
 )
@@ -70,11 +71,21 @@ func judgeLive(live, stored string, renderer *int, declared int, settling bool) 
 
 func judgeDocument(ctx context.Context, tx pgx.Tx, artifactID string, live renderedDocument, latest versions.Stored, cursor int64, settling bool) (liveText, error) {
 	judged := judgeLive(live.markdown, latest.Text, latest.RendererVersion, latest.SchemaVersion, settling)
-	if judged != liveIsStray {
+	if judged != liveIsStray || latest.RendererVersion != nil && *latest.RendererVersion >= pmdoc.RendererVersion {
 		return judged, nil
 	}
-	if unchanged, err := unchangedSinceOlderRendering(ctx, tx, artifactID, latest, cursor, live.loaded); err != nil || !unchanged {
+	if _, err := latest.Tree(); err != nil {
+		return liveIsStray, nil
+	}
+	changed, err := contentChangedSinceVersion(ctx, tx, artifactID, cursor)
+	stamped := live.loaded.Version != 0
+	switch {
+	case err != nil || changed:
 		return liveIsStray, err
+	case !stamped && live.tokenErr == nil:
+		return liveIsHeldByRoom, nil
+	case !stamped || live.loaded.Version < cursor:
+		return liveIsStray, nil
 	}
 	return liveIsLatest, nil
 }

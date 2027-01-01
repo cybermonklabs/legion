@@ -75,11 +75,10 @@ func TestTheWindowsTakeTheLiveBlocksOfADocumentWithNoChangeOfContentSinceItsVers
 func TestTheBlockIndexTakesADocumentWithNoChangeOfContentSinceItsVersion(t *testing.T) {
 	t.Parallel()
 	const (
-		today = ":::callout{#way kind=\"note\" title=\"The way&#xA;C:\\temp\"}\nTake it.\n:::\n\nAnother paragraph.\n"
-		older = ":::callout{#way kind=\"note\" title=\"The way\\nC:\\\\temp\"}\nTake it.\n:::\n\nAnother paragraph.\n"
-		again = `insert into doc_updates (artifact_id, version, update, content_changed)
-			select artifact_id, version + 1, update, `
-		newest = ` from doc_updates where artifact_id = $1 order by version desc limit 1`
+		today            = ":::callout{#way kind=\"note\" title=\"The way&#xA;C:\\temp\"}\nTake it.\n:::\n\nAnother paragraph.\n"
+		older            = ":::callout{#way kind=\"note\" title=\"The way\\nC:\\\\temp\"}\nTake it.\n:::\n\nAnother paragraph.\n"
+		laterUpdateAlone = `insert into doc_updates (artifact_id, version, update, content_changed)
+			select artifact_id, version + 1, update, false from doc_updates where artifact_id = $1 order by version desc limit 1`
 	)
 	for _, c := range []struct {
 		name     string
@@ -91,8 +90,8 @@ func TestTheBlockIndexTakesADocumentWithNoChangeOfContentSinceItsVersion(t *test
 	}{
 		{name: "a field that an older build wrote in another way", stored: older, renderer: 10, indexed: true},
 		{name: "a text of this build that reads back in another way", stored: older, renderer: pmdoc.RendererVersion},
-		{name: "a later update that changed no content", stored: older, renderer: 10, change: again + `false` + newest, indexed: true},
-		{name: "a later update that changed the content", stored: older, renderer: 10, change: again + `true` + newest},
+		{name: "a later update that changed no content", stored: older, renderer: 10, change: laterUpdateAlone, indexed: true},
+		{name: "a later update that changed the content", stored: older, renderer: 10, change: laterChangeOfContent},
 		{name: "a document cut back to before its version", stored: older, renderer: 10,
 			change: `update artifact_versions set doc_update_version = doc_update_version + 1 where artifact_id = $1`},
 		{name: "a document that an open room answers", stored: older, renderer: 10, opened: true,
