@@ -115,7 +115,7 @@ func bodiesOf(page native.SessionMailPage) (bodies []string) {
 func TestASessionReadsConfirmsAndRefusesItsMail(t *testing.T) {
 	t.Parallel()
 	h, auth := startHubWithAuth(t, natsgrant.MailLoginLife)
-	mailStores(t, h)
+	mailStores(t, h, h)
 	f := h.feed(t, "ses_reads")
 	first, firstText := f.gets(t, "the first", time.Hour)
 	second, secondText := f.gets(t, "the second", 0)

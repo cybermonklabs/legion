@@ -54,7 +54,7 @@ type rig struct {
 
 type replica struct {
 	rig   *rig
-	conn  *nats.Conn
+	conn  stores.Conns
 	store *stores.Store
 	calls *Calls
 
@@ -125,9 +125,9 @@ func (r *rig) startReplica(url string) *replica {
 	conn, err := testnats.AwaitConnectSeed(r.t, url, "", nats.UserInfo("store", "store"), nats.CustomInboxPrefix(natsgrant.CatchupStoreInbox), nats.ReconnectBufSize(-1))
 	require.NoError(r.t, err)
 	r.t.Cleanup(conn.Close)
-	p := &replica{rig: r, conn: conn}
+	p := &replica{rig: r, conn: stores.Conns{Log: conn, Native: conn}}
 	places := stores.NewPlaces()
-	p.store, err = stores.New(conn, places, stores.Duties, new(bus.LeaderAsks))
+	p.store, err = stores.New(p.conn, places, stores.Duties, new(bus.LeaderAsks))
 	require.NoError(r.t, err)
 	note := func(c lists.Case, _ string) {
 		p.mu.Lock()

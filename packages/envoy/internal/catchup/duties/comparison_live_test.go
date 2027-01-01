@@ -287,7 +287,7 @@ func TestARunSaysThatItHasBegunBeforeItListsTheSessions(t *testing.T) {
 	hub.list(t, "ses_a")
 	hub.ask(t, "ses_a")
 	network := testnats.StartProxy(t, hub.cluster.URLs()[0])
-	store, err := stores.New(hub.connect(t, network.URL()), stores.NewPlaces(), stores.Duties, new(bus.LeaderAsks))
+	store, err := stores.New(oneSet(hub.connect(t, network.URL())), stores.NewPlaces(), stores.Duties, new(bus.LeaderAsks))
 	require.NoError(t, err)
 	index := network.Withhold("", `"subjects_filter":"`+recordsPrefix+`list.*"`)
 	only, keeper := hub.replica(t, "a"), &seenLists{}

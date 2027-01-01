@@ -5,8 +5,6 @@ import (
 	"slices"
 	"time"
 
-	"github.com/nats-io/nats.go"
-
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup/chains"
 	"github.com/sjawhar/envoy/internal/catchup/copies"
@@ -39,19 +37,19 @@ const (
 // A copy for a session that a host has named as replaced is mail for the caller, whether or not anything proves that name.
 // What an event says of such a session goes out only once a call has followed its handovers to the caller. The caller's
 // names say so then for later calls. Where that is not written the page goes out all the same, and the next call tries it.
-func (c *Calls) Mail(ctx context.Context, conn *nats.Conn, caller Caller, request native.SessionMailRequest) (native.SessionMailPage, error) {
-	store, err := stores.New(conn, c.settings.Places, stores.Mail, new(bus.LeaderAsks))
+func (c *Calls) Mail(ctx context.Context, conns stores.Conns, caller Caller, request native.SessionMailRequest) (native.SessionMailPage, error) {
+	store, err := stores.New(conns, c.settings.Places, stores.Mail, new(bus.LeaderAsks))
 	if err != nil {
 		return native.SessionMailPage{}, err
 	}
-	call := &mailCall{Calls: c, store: store, conn: conn, caller: caller, request: request, began: c.settings.Clock.Now(), noted: map[string]string{}}
+	call := &mailCall{Calls: c, store: store, conns: conns, caller: caller, request: request, began: c.settings.Clock.Now(), noted: map[string]string{}}
 	return readAnew(func() (native.SessionMailPage, error) { return call.try(ctx) })
 }
 
 type mailCall struct {
 	*Calls
 	store   *stores.Store
-	conn    *nats.Conn
+	conns   stores.Conns
 	caller  Caller
 	request native.SessionMailRequest
 	began   time.Time
@@ -405,7 +403,7 @@ func (m *mailCall) viewer(ctx context.Context, at lists.State, named bool) (copi
 		}
 	}
 	return copies.Viewer{
-		Reader: readerOf(at, m.caller.Scope, known, m.here), Private: m.settings.Private.List(ctx, m.conn, m.store), MayFollow: m.settings.MayFollow,
+		Reader: readerOf(at, m.caller.Scope, known, m.here), Private: m.settings.Private.List(ctx, m.conns, m.store), MayFollow: m.settings.MayFollow,
 	}, nil
 }
 

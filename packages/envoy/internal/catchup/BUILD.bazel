@@ -95,6 +95,7 @@ go_test(
         "silent_cut_live_test.go",
         "stated_rights_live_test.go",
         "takeover_live_test.go",
+        "two_sets_live_test.go",
     ],
     data = glob(["testdata/**"]),
     embed = [":catchup"],
@@ -202,6 +203,16 @@ _LIVE_PARTS = {
     "served_mail": ["TestASessionReadsConfirmsAndRefusesItsMail"],
     "silent_cuts": ["TestNoSessionLooksGoneWhereConnectionsDieUnheard"],
     "takeover": ["TestTheReaderAndEachDutyMoveWithin15Seconds"],
+    "two_sets": [
+        "TestAPageIsNotSentOnceOneOfItsThreeConnectionsWasReplaced",
+        "TestEachCallAndEachDutyReachesTheServersOfItsStreams",
+        "TestNoSessionLooksGoneWhileOneSetOfServersIsStopped",
+    ],
+    "two_sets_away": [
+        "TestWhileTheServersOfTheLogAreAwayTheSessionTriesAgain",
+        "TestWhileTheServersOfTheMailAreAwayTheServiceHearsNobody",
+        "TestWhileTheStoresOfTheMailAreOutOfReachEachPresenceStands",
+    ],
 }
 
 # keep

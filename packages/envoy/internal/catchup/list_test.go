@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/catchup/calls"
 	"github.com/sjawhar/envoy/internal/catchup/duties"
 	"github.com/sjawhar/envoy/internal/catchup/lists"
+	"github.com/sjawhar/envoy/internal/catchup/stores"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -59,34 +60,34 @@ type fakeCalls struct {
 	asked   atomic.Int64
 }
 
-func (f *fakeCalls) Queue(waiting context.Context, _ *natsgo.Conn, session string) (awaitGroup func(context.Context) error, err error) {
+func (f *fakeCalls) Queue(waiting context.Context, _ stores.Conns, session string) (awaitGroup func(context.Context) error, err error) {
 	if f.queue == nil {
 		return nil, nil
 	}
 	return f.queue(waiting, session)
 }
 
-func (f *fakeCalls) List(ctx context.Context, _ *natsgo.Conn, caller calls.Caller, request native.SessionListRequest, writePresence func(context.Context) error) (native.SessionListResult, error) {
+func (f *fakeCalls) List(ctx context.Context, _ stores.Conns, caller calls.Caller, request native.SessionListRequest, writePresence func(context.Context) error) (native.SessionListResult, error) {
 	f.asked.Add(1)
 	return f.list(caller, request, func() error { return writePresence(ctx) })
 }
 
-func (f *fakeCalls) Mail(_ context.Context, _ *natsgo.Conn, caller calls.Caller, request native.SessionMailRequest) (native.SessionMailPage, error) {
+func (f *fakeCalls) Mail(_ context.Context, _ stores.Conns, caller calls.Caller, request native.SessionMailRequest) (native.SessionMailPage, error) {
 	f.asked.Add(1)
 	return f.mail(caller, request)
 }
 
-func (f *fakeCalls) Receipt(_ context.Context, _ *natsgo.Conn, caller calls.Caller, request native.SessionReceiptRequest) (native.SessionPlaces, error) {
+func (f *fakeCalls) Receipt(_ context.Context, _ stores.Conns, caller calls.Caller, request native.SessionReceiptRequest) (native.SessionPlaces, error) {
 	f.asked.Add(1)
 	return f.receipt(caller, request)
 }
 
-func (f *fakeCalls) Refuse(_ context.Context, _ *natsgo.Conn, caller calls.Caller, request native.SessionRefuseRequest) (native.SessionRefuseResult, error) {
+func (f *fakeCalls) Refuse(_ context.Context, _ stores.Conns, caller calls.Caller, request native.SessionRefuseRequest) (native.SessionRefuseResult, error) {
 	f.asked.Add(1)
 	return f.refuse(caller, request)
 }
 
-func (f *fakeCalls) MailStands(_ context.Context, _ *natsgo.Conn, session string) (native.HeartbeatMail, error) {
+func (f *fakeCalls) MailStands(_ context.Context, _ stores.Conns, session string) (native.HeartbeatMail, error) {
 	f.asked.Add(1)
 	return f.stands(session)
 }
@@ -103,6 +104,8 @@ type benchWith struct {
 	prepare  func(*catchup.Service)
 	notReady string
 	asksEnd  bool
+	twoSets  bool
+	dials    func(set topology.ServerSet, url string) string
 }
 
 type bench struct {
@@ -129,18 +132,32 @@ func startBench(t *testing.T, with benchWith) *bench {
 		return fmt.Sprintf("{ user: %q, password: %q, permissions: { publish: { allow: %s }, subscribe: { allow: %s } } }",
 			user, benchToken, list(grant.Publish), list(grant.Subscribe))
 	}
-	_, url := testnats.StartConfig(t, fmt.Sprintf("authorization { users = [\n{ user: admin, password: admin }\n%s\n%s\n] }\nno_auth_user: admin\n",
-		entry(natsgrant.KindCatchupAnswer, answer), entry(natsgrant.KindCatchupStore, natsgrant.CatchupStore())), []string{"-js"}, true)
+	config := fmt.Sprintf("authorization { users = [\n{ user: admin, password: admin }\n%s\n%s\n] }\nno_auth_user: admin\n",
+		entry(natsgrant.KindCatchupAnswer, answer), entry(natsgrant.KindCatchupStore, natsgrant.CatchupStore()))
+	start := func(set topology.ServerSet) (string, *natsgo.Conn) {
+		_, url := testnats.StartConfig(t, config, []string{"-js"}, true)
+		conn := testnats.Connect(t, url)
+		if with.dials != nil {
+			url = with.dials(set, url)
+		}
+		return url, conn
+	}
+	url, stored := start(topology.LogServers)
+	values := catchup.Values{NATSURLs: []string{url}, TokenFile: tokenFile(t, benchToken)}
 	b := &bench{
 		clock: clocktest.New(time.Now()), logs: &logtest.Buffer{}, calls: cmp.Or(with.calls, &fakeCalls{}),
-		conn: testnats.Connect(t, url), answers: make(chan *natsgo.Msg, 64),
+		conn: stored, answers: make(chan *natsgo.Msg, 64),
 	}
-	testnats.CreateStreamOn(t, b.conn, natsgo.StreamConfig{
+	if with.twoSets {
+		url, b.conn = start(topology.NativeServers)
+		values.NativeNATSURLs = []string{url}
+	}
+	testnats.CreateStreamOn(t, stored, natsgo.StreamConfig{
 		Name: "KV_" + native.PresenceBucket, Subjects: []string{"$KV." + native.PresenceBucket + ".>"}, Storage: natsgo.FileStorage, Replicas: 1,
 		MaxMsgsPerSubject: 1, MaxAge: time.Hour, Discard: natsgo.DiscardNew, DenyDelete: true, AllowDirect: true,
 	})
 	var err error
-	b.js, err = jetstream.New(b.conn, testnats.RequestTimeout(t))
+	b.js, err = jetstream.New(stored, testnats.RequestTimeout(t))
 	require.NoError(t, err)
 	b.contextID, err = benchScope.ContextID(benchSession)
 	require.NoError(t, err)
@@ -149,7 +166,7 @@ func startBench(t *testing.T, with benchWith) *bench {
 	_, err = b.conn.ChanSubscribe(b.replies+".>", b.answers)
 	require.NoError(t, err)
 
-	b.service = catchup.New(catchup.Values{NATSURLs: []string{url}, TokenFile: tokenFile(t, benchToken)}, slog.New(slog.NewJSONHandler(b.logs, nil)), waveClock{b.clock})
+	b.service = catchup.New(values, slog.New(slog.NewJSONHandler(b.logs, nil)), waveClock{b.clock})
 	b.service.AnswerBy(b.calls)
 	if !with.asksEnd {
 		b.service.EndsBy(func() (time.Duration, error) { return natsgrant.MailLoginLife, nil })
@@ -563,8 +580,9 @@ func TestAReplicaKeepsItsDutiesUntilItStops(t *testing.T) {
 	require.NotNil(t, first.work)
 	require.NotNil(t, second.work)
 
-	conn, release := first.settings.Hold()
-	require.Same(t, b.service.StorageLogin(), conn)
+	conns, release := first.settings.Hold()
+	require.Same(t, b.service.StorageLogin(), conns.Log)
+	require.Same(t, b.service.StorageLogin(), conns.Native)
 	release()
 	first.settings.Holds("lists", true)
 	require.EqualValues(t, 1, b.metric(t, `envoy_catchup_duty_held{duty="lists"}`))

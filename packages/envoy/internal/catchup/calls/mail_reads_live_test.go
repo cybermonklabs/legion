@@ -29,7 +29,7 @@ type asked struct {
 
 func (s *stocked) watch() func() asked {
 	s.t.Helper()
-	watcher := testnats.Connect(s.t, s.conn.ConnectedUrl())
+	watcher := testnats.Connect(s.t, s.conn.Log.ConnectedUrl())
 	s.t.Cleanup(watcher.Close)
 	wire := make(chan *nats.Msg, 4096)
 	for _, subject := range []string{valueRead + ">", indexRead + ">"} {
@@ -40,7 +40,7 @@ func (s *stocked) watch() func() asked {
 	flush(watcher)
 	return func() asked {
 		s.t.Helper()
-		flush(s.conn)
+		flush(s.conn.Log)
 		flush(watcher)
 		out := asked{numbers: map[string]int{}}
 		for len(wire) != 0 {

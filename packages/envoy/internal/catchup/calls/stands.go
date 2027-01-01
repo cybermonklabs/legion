@@ -3,8 +3,6 @@ package calls
 import (
 	"context"
 
-	"github.com/nats-io/nats.go"
-
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup/chains"
 	"github.com/sjawhar/envoy/internal/catchup/forms"
@@ -19,8 +17,8 @@ import (
 // an earlier look had found so too. One that leads to the session leaves only once the session's names say so, or where
 // they are full of newer ones; where that is not written it stays. The answer is right without these writes, and the next
 // heartbeat repeats them.
-func (c *Calls) MailStands(ctx context.Context, conn *nats.Conn, session string) (native.HeartbeatMail, error) {
-	store, err := stores.New(conn, c.settings.Places, stores.HeartbeatMail, new(bus.LeaderAsks))
+func (c *Calls) MailStands(ctx context.Context, conns stores.Conns, session string) (native.HeartbeatMail, error) {
+	store, err := stores.New(conns, c.settings.Places, stores.HeartbeatMail, new(bus.LeaderAsks))
 	if err != nil {
 		return native.HeartbeatMail{}, err
 	}
@@ -28,7 +26,7 @@ func (c *Calls) MailStands(ctx context.Context, conn *nats.Conn, session string)
 	unread := false
 	behind, err := readAnew(func() (got inheritance, err error) {
 		unread = false
-		if at, err = c.takeOff(ctx, conn, store, session); err != nil {
+		if at, err = c.takeOff(ctx, conns, store, session); err != nil {
 			return got, err
 		}
 		got, err = c.inherited(ctx, store, at)
@@ -69,7 +67,7 @@ func (c *Calls) MailStands(ctx context.Context, conn *nats.Conn, session string)
 	return mail, nil
 }
 
-func (c *Calls) takeOff(ctx context.Context, conn *nats.Conn, store *stores.Store, session string) (lists.State, error) {
+func (c *Calls) takeOff(ctx context.Context, conns stores.Conns, store *stores.Store, session string) (lists.State, error) {
 	for {
 		at, err := c.settings.Keeper.Settle(ctx, store, session, lists.Ask{})
 		if err != nil || at.Newest == nil || at.Newest.Kind != kindList || len(at.NewestList.Topics) == 0 {
@@ -80,7 +78,7 @@ func (c *Calls) takeOff(ctx context.Context, conn *nats.Conn, store *stores.Stor
 		if err != nil {
 			return at, nil
 		}
-		verdicts := topics.Judge(session, scope, c.settings.MayFollow, c.settings.Private.List(ctx, conn, store), list.Topics)
+		verdicts := topics.Judge(session, scope, c.settings.MayFollow, c.settings.Private.List(ctx, conns, store), list.Topics)
 		next := *lastEntry(at, topics.Rights(session, scope))
 		standing := len(next.Topics)
 		next.TopicList = mailrules.TakeOff(next.TopicList, verdicts)

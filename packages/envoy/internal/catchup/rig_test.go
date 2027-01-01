@@ -88,11 +88,12 @@ func usersText(answer, store natsgrant.Permissions, others ...string) string {
 }
 
 type hub struct {
-	url   string
-	admin *natsgo.Conn
-	js    jetstream.JetStream
-	kv    jetstream.KeyValue
-	store *testnats.Cluster
+	url    string
+	admin  *natsgo.Conn
+	js     jetstream.JetStream
+	stored natsgo.JetStreamContext
+	kv     jetstream.KeyValue
+	store  *testnats.Cluster
 }
 
 func startHub(t *testing.T) *hub {
@@ -132,11 +133,20 @@ func bucketStream(replicas int) natsgo.StreamConfig {
 
 func hubOf(t *testing.T, cluster *testnats.Cluster, admin *natsgo.Conn) *hub {
 	t.Helper()
+	h := hubWithoutPresences(t, cluster, admin)
+	var err error
+	h.kv, err = h.js.KeyValue(testnats.Context(t), native.PresenceBucket)
+	require.NoError(t, err)
+	return h
+}
+
+func hubWithoutPresences(t *testing.T, cluster *testnats.Cluster, admin *natsgo.Conn) *hub {
+	t.Helper()
 	h := &hub{url: cluster.URL(), admin: admin, store: cluster}
 	var err error
 	h.js, err = jetstream.New(h.admin, testnats.RequestTimeout(t))
 	require.NoError(t, err)
-	h.kv, err = h.js.KeyValue(testnats.Context(t), native.PresenceBucket)
+	h.stored, err = h.admin.JetStream(testnats.MaxWait(t))
 	require.NoError(t, err)
 	return h
 }

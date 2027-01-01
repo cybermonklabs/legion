@@ -4,10 +4,12 @@
 // all is handled, and by refuse that its host can never take a copy. A heartbeat with mail hears what is new.
 //
 // It uses two logins. The answering one takes the calls and answers them, and has no right on any
-// store. The storage one reads and writes, and can answer nobody.
+// store. The storage one reads and writes, and can answer nobody. Where the streams stand on two sets of
+// NATS servers, the storage one signs in on each of them, and the answering one only where the mail stands.
 //
-// A page of mail goes out only on the two connections on which it was judged, and only while the service
-// knows that the answering one ends when its sign-in says. So no page outlives the login that asked for it.
+// A page of mail goes out only while all the connections on which it was judged still stand, and only while
+// the service knows that the answering one ends when its sign-in says. So no page outlives the login that
+// asked for it.
 //
 // Each call and each heartbeat with mail first asks whether the service may serve on the build of the NATS
 // servers. All who ask at a time wait for one question, since the gate takes one after the other and the wait
@@ -160,7 +162,7 @@ func newService(settings Values, logger *slog.Logger, c clock.Clock, mayFollow [
 	return s
 }
 
-// Run signs both logins in, answers heartbeats until ctx ends, and then stops within StopLimit. It
+// Run signs the logins in, answers heartbeats until ctx ends, and then stops within StopLimit. It
 // returns an error where the server refuses a login its subscription, since the replica can then take no
 // heartbeat, and where the stop did not end in time. It subscribes to the calls before the heartbeats, so
 // that a refusal of the heartbeats is the connection's last error, by which this is told.
@@ -221,15 +223,15 @@ func (l *login) trouble(ctx context.Context) string {
 			return "", nil
 		}
 		if err := l.LastError(); err != nil {
-			return fmt.Sprintf("%s has no connection to NATS: %s", l.user, natsconn.ConnectionClass(err)), nil
+			return fmt.Sprintf("%s has no connection to NATS: %s", l.name, natsconn.ConnectionClass(err)), nil
 		}
-		return l.user + " has no connection to NATS", nil
+		return l.name + " has no connection to NATS", nil
 	})
 	select {
 	case found := <-answer:
 		return found.Val.(string)
 	case <-ctx.Done():
-		return l.user + " waits for a NATS server that does not answer"
+		return l.name + " waits for a NATS server that does not answer"
 	}
 }
 
@@ -259,7 +261,7 @@ func (s *Service) health() listenerwire.Health {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), askLimit)
 	defer cancel()
-	for _, l := range p.both() {
+	for _, l := range p.all() {
 		trouble := l.trouble(ctx)
 		if trouble == "" {
 			continue
@@ -283,7 +285,7 @@ func (s *Service) refusesMail(ctx context.Context, p *logins) error {
 	if err := p.serving(ctx); err != nil {
 		return err
 	}
-	store, err := stores.New(p.store.Conn, s.requestPlaces, stores.Readiness, new(bus.LeaderAsks))
+	store, err := stores.New(p.conns(), s.requestPlaces, stores.Readiness, new(bus.LeaderAsks))
 	if err != nil {
 		return err
 	}

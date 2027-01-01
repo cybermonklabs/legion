@@ -6,6 +6,7 @@ go_library(
     name = "stores",
     srcs = [
         "auxiliary.go",
+        "conns.go",
         "control_values.go",
         "duty_values.go",
         "fanout.go",
@@ -49,6 +50,7 @@ go_test(
     srcs = [
         "auxiliary_live_test.go",
         "auxiliary_test.go",
+        "conns_test.go",
         "duty_values_test.go",
         "fanout_test.go",
         "first_write_test.go",

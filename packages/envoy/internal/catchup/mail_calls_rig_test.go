@@ -162,7 +162,7 @@ func (h *mailHub) stores(session string, p posted) native.SessionPlace {
 	h.t.Helper()
 	subject := cmp.Or(p.subject, contracts.LegacyAgentSubject(session))
 	envelope := cmp.Or(p.envelope, envelopeOf(subject, cmp.Or(p.source, "agent"), cmp.Or(p.payload, "text "+newRequestID())))
-	ack, err := h.stored.Publish(subject, []byte(envelope))
+	ack, err := h.log.stored.Publish(subject, []byte(envelope))
 	require.NoError(h.t, err)
 	if p.logAt.IsZero() {
 		p.logAt = time.Now()
@@ -554,13 +554,13 @@ type letter struct {
 
 func (h *mailHub) letters(prefix string) (found []letter) {
 	h.t.Helper()
-	messages, err := testnats.StoredMessages(h.stored, bus.Stream)
+	messages, err := testnats.StoredMessages(h.log.stored, bus.Stream)
 	require.NoError(h.t, err)
 	for _, message := range messages {
 		if !strings.HasPrefix(message.Subject, prefix) {
 			continue
 		}
-		answer, err := h.admin.RequestWithContext(testnats.Context(h.t), valueRead+bus.Stream, fmt.Appendf(nil, `{"seq":%d}`, message.Sequence))
+		answer, err := h.log.admin.RequestWithContext(testnats.Context(h.t), valueRead+bus.Stream, fmt.Appendf(nil, `{"seq":%d}`, message.Sequence))
 		require.NoError(h.t, err)
 		var read struct {
 			Message struct {

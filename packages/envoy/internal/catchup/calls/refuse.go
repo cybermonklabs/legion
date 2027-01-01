@@ -7,8 +7,6 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/nats-io/nats.go"
-
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup/chains"
 	"github.com/sjawhar/envoy/internal/catchup/copies"
@@ -24,12 +22,12 @@ import (
 // answers refused only once both stand. Until then each repeat sends them again under the word that the session's record
 // keeps, so the log takes each of them once. The notice does not name the session, since whoever publishes to a topic
 // need not know who follows it.
-func (c *Calls) Refuse(ctx context.Context, conn *nats.Conn, caller Caller, request native.SessionRefuseRequest) (native.SessionRefuseResult, error) {
-	store, err := stores.New(conn, c.settings.Places, stores.Refuse, new(bus.LeaderAsks))
+func (c *Calls) Refuse(ctx context.Context, conns stores.Conns, caller Caller, request native.SessionRefuseRequest) (native.SessionRefuseResult, error) {
+	store, err := stores.New(conns, c.settings.Places, stores.Refuse, new(bus.LeaderAsks))
 	if err != nil {
 		return native.SessionRefuseResult{}, err
 	}
-	call := &refuseCall{Calls: c, store: store, conn: conn, caller: caller, request: request}
+	call := &refuseCall{Calls: c, store: store, conns: conns, caller: caller, request: request}
 	return readAnew(func() (native.SessionRefuseResult, error) {
 		status, err := call.try(ctx)
 		return native.SessionRefuseResult{Status: status}, err
@@ -39,7 +37,7 @@ func (c *Calls) Refuse(ctx context.Context, conn *nats.Conn, caller Caller, requ
 type refuseCall struct {
 	*Calls
 	store   *stores.Store
-	conn    *nats.Conn
+	conns   stores.Conns
 	caller  Caller
 	request native.SessionRefuseRequest
 }
@@ -175,7 +173,7 @@ func (c *refuseCall) visibility(ctx context.Context, own, at lists.State, entry 
 		here = []string{at.Session}
 	}
 	return accessOf(copies.Judge(copies.Viewer{
-		Reader: readerOf(own, scope, known, here), Private: c.settings.Private.List(ctx, c.conn, c.store), Move: valueOf(at.NewestList.CameBy), MayFollow: c.settings.MayFollow,
+		Reader: readerOf(own, scope, known, here), Private: c.settings.Private.List(ctx, c.conns, c.store), Move: valueOf(at.NewestList.CameBy), MayFollow: c.settings.MayFollow,
 	}, entry)), nil
 }
 

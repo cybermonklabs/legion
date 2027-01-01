@@ -3,15 +3,15 @@
 # must fail: TestAReplacedSessionThatWakesKeepsItsCopies
 --- a/packages/envoy/internal/catchup/calls/refuse.go
 +++ b/packages/envoy/internal/catchup/calls/refuse.go
-@@ -42,6 +42,7 @@
- 	conn    *nats.Conn
+@@ -40,6 +40,7 @@
+ 	conns   stores.Conns
  	caller  Caller
  	request native.SessionRefuseRequest
 +	here    *bool
  }
  
  func (c *refuseCall) try(ctx context.Context) (string, error) {
-@@ -125,7 +126,10 @@
+@@ -123,7 +124,10 @@
  		if found.turning {
  			return own, false, &lists.TryAgain{Why: "a list on the way of the refused copy is being written"}
  		}

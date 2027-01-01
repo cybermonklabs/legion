@@ -8,9 +8,9 @@
  		return nil, err
  	}
 -	awaitGroup, err := unlessEnded(waiting, func() (func(context.Context) error, error) {
--		return s.calls.Queue(waiting, p.store.Conn, session)
+-		return s.calls.Queue(waiting, p.conns(), session)
 -	}, nil)
-+	awaitGroup, err := s.calls.Queue(waiting, p.store.Conn, session)
++	awaitGroup, err := s.calls.Queue(waiting, p.conns(), session)
  	if err != nil {
  		release()
  		if waiting.Err() != nil {

@@ -13,10 +13,10 @@ import (
 
 var errNoKnownEnd = errors.New("the service does not know when its answering connection ends")
 
-type judgedOn struct{ answer, store uint64 }
+type judgedOn struct{ answer, store, nativeStore uint64 }
 
 func (p *logins) connections() judgedOn {
-	return judgedOn{answer: p.answer.connection(), store: p.store.connection()}
+	return judgedOn{answer: p.answer.connection(), store: p.store.connection(), nativeStore: p.nativeStore.connection()}
 }
 
 func (s *Service) serveMail(ctx context.Context, p *logins, msg *nats.Msg) (outcome string) {
@@ -29,7 +29,7 @@ func (s *Service) serveMail(ctx context.Context, p *logins, msg *nats.Msg) (outc
 			if !s.knowsEnd(ctx, p.answer, judged.answer) {
 				return native.SessionMailPage{}, errNoKnownEnd
 			}
-			return s.calls.Mail(ctx, p.store.Conn, caller, request)
+			return s.calls.Mail(ctx, p.conns(), caller, request)
 		},
 		encode:  native.EncodeSessionMailAnswer,
 		outcome: pageOutcome,
@@ -38,7 +38,7 @@ func (s *Service) serveMail(ctx context.Context, p *logins, msg *nats.Msg) (outc
 }
 
 func (s *Service) sendText(p *logins, reply string, text []byte, judged judgedOn) bool {
-	if judged.answer == 0 || judged.store == 0 || p.connections() != judged {
+	if judged.answer == 0 || judged.store == 0 || judged.nativeStore == 0 || p.connections() != judged {
 		return false
 	}
 	return p.answer.Publish(reply, text) == nil

@@ -118,7 +118,7 @@ func (s *Service) signInTurn(waiting context.Context, p *logins, session string)
 		return nil, err
 	}
 	awaitGroup, err := unlessEnded(waiting, func() (func(context.Context) error, error) {
-		return s.calls.Queue(waiting, p.store.Conn, session)
+		return s.calls.Queue(waiting, p.conns(), session)
 	}, nil)
 	if err != nil {
 		release()

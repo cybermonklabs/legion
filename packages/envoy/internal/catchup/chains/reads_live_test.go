@@ -59,7 +59,7 @@ func TestAPageReadsAtMostEightAtOnce(t *testing.T) {
 	conn, err := testnats.AwaitConnectSeed(t, relay.URL(), "", nats.ReconnectBufSize(-1))
 	require.NoError(t, err)
 	t.Cleanup(conn.Close)
-	store, err := stores.New(conn, stores.NewPlaces(), stores.Mail, new(bus.LeaderAsks))
+	store, err := stores.New(stores.Conns{Log: conn, Native: conn}, stores.NewPlaces(), stores.Mail, new(bus.LeaderAsks))
 	require.NoError(t, err)
 	walk := func(began time.Time) Run {
 		t.Helper()

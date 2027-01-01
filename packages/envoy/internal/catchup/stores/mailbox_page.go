@@ -12,7 +12,7 @@ import (
 // same time, and all of them have to end before Close.
 type MailboxPage struct {
 	store      *Store
-	connection uint64
+	connection reconnects
 	before     Identity
 
 	mu      sync.Mutex

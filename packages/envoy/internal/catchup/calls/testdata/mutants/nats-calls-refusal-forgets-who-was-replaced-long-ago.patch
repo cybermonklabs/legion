@@ -3,7 +3,7 @@
 # must fail: TestMailToASessionThatWasReplacedLongAgoIsGivenAndCanBeRefused
 --- a/packages/envoy/internal/catchup/calls/refuse.go
 +++ b/packages/envoy/internal/catchup/calls/refuse.go
-@@ -166,7 +166,7 @@
+@@ -164,7 +164,7 @@
  	if err != nil {
  		return "", &lists.TryAgain{Why: "the rights of the last list are unread", Err: err}
  	}
@@ -12,12 +12,12 @@
  	if err != nil {
  		return "", err
  	}
-@@ -175,7 +175,7 @@
+@@ -173,7 +173,7 @@
  		here = []string{at.Session}
  	}
  	return accessOf(copies.Judge(copies.Viewer{
--		Reader: readerOf(own, scope, known, here), Private: c.settings.Private.List(ctx, c.conn, c.store), Move: valueOf(at.NewestList.CameBy), MayFollow: c.settings.MayFollow,
-+		Reader: readerOf(own, scope, lists.Names{}, here), Private: c.settings.Private.List(ctx, c.conn, c.store), Move: valueOf(at.NewestList.CameBy), MayFollow: c.settings.MayFollow,
+-		Reader: readerOf(own, scope, known, here), Private: c.settings.Private.List(ctx, c.conns, c.store), Move: valueOf(at.NewestList.CameBy), MayFollow: c.settings.MayFollow,
++		Reader: readerOf(own, scope, lists.Names{}, here), Private: c.settings.Private.List(ctx, c.conns, c.store), Move: valueOf(at.NewestList.CameBy), MayFollow: c.settings.MayFollow,
  	}, entry)), nil
  }
  
