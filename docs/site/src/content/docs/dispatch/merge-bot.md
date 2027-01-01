@@ -1019,7 +1019,7 @@ once, is called again after a wait:
 15 seconds after the first such call, then twice as long after each later one, up to 16 minutes.
 The bot measures each wait from the database time at which the failed call returned, which its
 journal stores, against the database clock of the step, and sets no timer. Where that time was not
-stored, the wait counts from the failure post. The journal row also records the kind of a call
+stored, the wait counts from the failure post, and for a refused squash from GitHub's refusal. The journal row also records the kind of a call
 that never reached GitHub or that GitHub did not act on, and the wait reads that kind, never the
 words of the failure; a row an earlier release wrote holds only those words, and the bot reads them
 as before. A call that never
@@ -1045,7 +1045,11 @@ success (spec R21). The list leaves out the window's checks and `Dispatch verifi
 out `merge-bot` unless the rules also take it from an App other than the bot's own: Dispatch posts
 these on pull request heads alone. Every other check keeps each App the rules name. Where a check is
 missing, still running or pending, failed or cancelled, or none ended with success, the landing
-stops with a reason that names the check and the staging commit. The staging then ends `stalled`,
+stops with a reason that names the check and the staging commit. One exception holds for a staging
+whose verdict is `lands`, where the run failed only for tests that no member can have caused (spec
+R5): a failed CI gate check, `ci-ok` or `ci`, does not stop its landing, and no check needs to end
+with success. The gate check must still be there and have ended, and a cancel still stops the
+landing. Every other required check must pass. The staging then ends `stalled`,
 not `not_ready`, and the bot stores that before the landing fails, so a rollback that takes
 several steps keeps it. The members wait the cooldown of a stalled staging before the bot tests
 the same heads again: 30 minutes after the first such end, then 1 and 2 hours, and 4 hours from

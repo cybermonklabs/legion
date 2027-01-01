@@ -153,6 +153,15 @@ func (l *landing) mergeUnits(ctx context.Context, mode string, seen evaluated) e
 		if mode == ModeDrain {
 			return l.end(ctx, drainReason)
 		}
+		// A pull request whose direct merge GitHub refused, and that did not merge since, leaves
+		// after the second refusal, also where the process stopped before it recorded that
+		// departure. After the first it waits before the second call. Both come before the
+		// rules and the proof that a new call needs.
+		if refusals, last := directRefusals(merges, unit); len(unit) == 1 && refusals >= directRefusalLimit {
+			return memberLeft(l.leaveNotReady(ctx, unit[0], unit[0].Head, refusedTwice(last), nil))
+		} else if len(unit) == 1 && refusals > 0 && l.now.Before(refusalEnded(last).Add(landRetryWait)) {
+			return nil
+		}
 		// Settling the landing's recorded merges, its planned failure posts and the units that
 		// landed does not wait for the rules: a success the landing posted is taken back also where
 		// the bot may no longer land. Only a new post and a new merge wait for a judgment whose rules
@@ -178,9 +187,6 @@ func (l *landing) mergeUnits(ctx context.Context, mode string, seen evaluated) e
 		}
 		if profileErr != nil {
 			return profileErr
-		}
-		if refusals, last := directRefusals(merges, unit); len(unit) == 1 && refusals >= directRefusalLimit {
-			return memberLeft(l.leaveNotReady(ctx, unit[0], unit[0].Head, refusedTwice(last), nil))
 		}
 		rest := members[slices.IndexFunc(members, func(m Member) bool { return m.Number == unit[0].Number }):]
 		landedNow, commit, err := l.mergeUnit(ctx, seen, unit, pulls, workflows, rest, i == 0, readAll)
@@ -223,7 +229,7 @@ func (l *landing) retryDue(merges []MergeAction, unit []Member) bool {
 	var last time.Time
 	wait := time.Duration(0)
 	for _, a := range merges {
-		if !a.of(unit) || a.Action != MergeFailurePosted || a.RefusedKind != "" && !a.directRefusal() || a.FailurePlan.CallEndedAt == nil &&
+		if !a.of(unit) || a.Action != MergeFailurePosted || a.RefusedKind != "" || a.FailurePlan.CallEndedAt == nil &&
 			!a.directPending() && !a.StackCall && a.Request == "" && !a.FailurePlan.callNotTaken() {
 			continue
 		}
@@ -814,6 +820,20 @@ func directRefusals(merges []MergeAction, unit []Member) (int, MergeAction) {
 		}
 	}
 	return refusals, last
+}
+
+// refusalEnded is when GitHub's refusal of a direct merge returned: the recorded end of the call,
+// else the refusal's record, else the failure post, else the merge's intent.
+func refusalEnded(a MergeAction) time.Time {
+	switch {
+	case a.FailurePlan.CallEndedAt != nil:
+		return *a.FailurePlan.CallEndedAt
+	case !a.RefusedAt.IsZero():
+		return a.RefusedAt
+	case !a.FailurePostedAt.IsZero():
+		return a.FailurePostedAt
+	}
+	return a.IntendedAt
 }
 
 // refusedTwice is the Test of the departure of a pull request whose direct merge GitHub refused

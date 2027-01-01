@@ -84,7 +84,7 @@ func writerIntervalCases() []writerIntervalCase {
 		{"found-done-other-parent", func(r *writerRecord) {
 			insertBelow(r, sha("c104"), sha("c1b1"), "2026-12-22T02:30:00Z", "2026-12-22T02:30:00Z", "pr_merge")
 			r.Merges[sha("c1b1")] = []writerPull{mergedPull(110, sha("a110"), sha("c1b1"), "2026-12-22T02:30:00Z", acmeAdmin)}
-		}, 1, "found done: #104's squash commit " + sha("c104") + " is on " + sha("c1b1") + ", not on " + sha("c103") + ", the commit its row read"},
+		}, 1, "the row of #104 read main at " + sha("c103") + ", which main no longer held: " + sha("c1b1") + " replaced it at 2026-12-22T02:30:00Z, before the row's write at 2026-12-22T03:00:00.4Z"},
 		{"journaled-merge-by-admin-fails", func(r *writerRecord) { r.Merges[sha("c102")][0].MergedBy = acmeAdmin }, 1,
 			"#102's merged_by is acme-admin (7001), not legion-implementer[bot] (343353655)"},
 		{"other-app-merge-outside-known-limit", otherAppMerge, 1,
