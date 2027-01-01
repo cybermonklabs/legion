@@ -3,7 +3,7 @@ package sessionanswers
 const mainQuery = `
 	with reached_by_destination as (
 		select e.type, e.payload->>'id' as id, e.payload->'resolution' as resolution
-		from events e
+		from event_delivery e
 		where e.actor->>'kind' = 'user'
 		  and e.type in ('ask.answered', 'comment.created', 'message.created', 'message.answered', 'ask.resolved')
 		  and e.created_at >= $2
@@ -16,7 +16,7 @@ const mainQuery = `
 		select distinct id from reached_by_destination where type = 'ask.answered'
 	), answer_events as materialized (
 		select e.payload->>'id' as id, e.actor, e.payload->'answer' as answer
-		from events e
+		from event_delivery e
 		where e.type = 'ask.answered' and e.payload->>'id' in (select id from answer_ids)
 	), decline_ids as (
 		-- A decline carries its own words, so the arm keeps the resolution the event recorded.
@@ -262,7 +262,7 @@ const mainQuery = `
 const mainCutQuery = `
 	with reached_by_destination as (
 		select e.type, e.payload->>'id' as id, e.payload->'resolution' as resolution
-		from events e
+		from event_delivery e
 		where e.actor->>'kind' = 'user'
 		  and e.type in ('ask.answered', 'comment.created', 'message.created', 'message.answered', 'ask.resolved')
 		  and e.created_at >= $2

@@ -17,7 +17,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 )
 
 type cutRuleProblem struct {
@@ -110,6 +112,111 @@ func cutWalkRules(kind string, limit int, head, main cutWalkSide) []cutRuleProbl
 		}
 	}
 	return problems
+}
+
+func cutWalkAsCounted(t testing.TB, head, main cutWalkSide) cutWalkSide {
+	t.Helper()
+	const floor = 1 - searchkit.SearchMeaningFloorForTest
+	read := func(text string) float64 {
+		value, err := strconv.ParseFloat(text, 64)
+		if err != nil {
+			t.Fatalf("read the distance %q: %v", text, err)
+		}
+		return value
+	}
+	margin := read(searchkit.SearchCopiedMarginForTest)
+	exact, nearest := make(map[string]string, len(main.rows)), make(map[string]float64)
+	for _, row := range main.rows {
+		identity, distance := cutWalkWindow(row)
+		exact[identity] = distance
+		owner, at := cutWalkOwner(identity), read(distance)
+		if held, ok := nearest[owner]; !ok || at < held {
+			nearest[owner] = at
+		}
+	}
+	best := math.Inf(1)
+	if items := slices.Sorted(maps.Values(nearest)); len(items) >= contracts.SearchKindDepth {
+		best = items[contracts.SearchKindDepth-1]
+	}
+	byCopy := func(copied, exact float64) bool { return exact > best && math.Abs(copied-exact) < margin }
+	counted, held := head.clone(), make(map[string]bool, len(head.rows))
+	for at, row := range counted.rows {
+		identity, distance := cutWalkWindow(row)
+		held[identity] = true
+		if of, kept := exact[identity]; kept && byCopy(read(distance), read(of)) {
+			counted.rows[at] = identity + ":" + of
+		}
+	}
+	for _, row := range main.rows {
+		if identity, distance := cutWalkWindow(row); !held[identity] && read(distance) > floor {
+			counted.rows = append(counted.rows, row)
+		}
+	}
+	for owner, row := range main.representatives {
+		if own, kept := counted.representatives[owner]; kept && byCopy(1-cutWalkSimilarity(t, own), 1-cutWalkSimilarity(t, row)) {
+			counted.representatives[owner] = row
+		}
+	}
+	return counted
+}
+
+func cutWalkSimilarity(t testing.TB, representative string) float64 {
+	t.Helper()
+	var row struct {
+		R float64 `json:"r"`
+	}
+	if err := json.Unmarshal([]byte(representative), &row); err != nil {
+		t.Fatalf("read the similarity of %s: %v", representative, err)
+	}
+	return row.R
+}
+
+func TestAWindowThatOnlyCountsMayCarryTheDistanceOfItsCopy(t *testing.T) {
+	t.Parallel()
+	const windows, past, under = contracts.SearchKindDepth + 20, contracts.SearchKindDepth + 10, contracts.SearchKindDepth + 15
+	distance := func(at int) float64 {
+		if at >= under {
+			return 0.8 + float64(at)/1000
+		}
+		return 0.1 + float64(at)/1000
+	}
+	side := func(moved map[int]float64, without ...int) cutWalkSide {
+		made := cutWalkSide{eligible: map[string]int{}, representatives: map[string]string{}}
+		for at := range windows {
+			if slices.Contains(without, at) {
+				continue
+			}
+			owner, d := fmt.Sprintf("message/%03d", at), distance(at)+moved[at]
+			made.rows = append(made.rows, fmt.Sprintf("%s#b1:{b1}:%v", owner, d))
+			if at < under {
+				made.representatives[owner] = fmt.Sprintf(`{"id": %q, "r": %v}`, owner, 1-d)
+			}
+		}
+		return made
+	}
+	main := side(nil)
+	for _, c := range []struct {
+		name  string
+		head  cutWalkSide
+		holds bool
+	}{
+		{"every window by its full vector", side(nil), true},
+		{"a window past the best by its copy", side(map[int]float64{past: 0.001}), true},
+		{"no window below the floor", side(nil, under, under+1, under+2, under+3, under+4), true},
+		{"a window among the best by its copy", side(map[int]float64{50: 0.001}), false},
+		{"a window past the best that is wrong by more than a copy", side(map[int]float64{past: 0.002}), false},
+		{"a window above the floor left out", side(nil, past), false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			counted := cutWalkAsCounted(t, c.head, main)
+			problems := append(cutWalkRules("message", searchkit.SearchWindowCandidatesForTest, counted, main),
+				cutStageProblems("representative windows", counted.representativeRows(), main.representativeRows())...)
+			if (len(problems) == 0) != c.holds {
+				t.Errorf("the rules hold: %t, want %t: %v", len(problems) == 0, c.holds, problems)
+			}
+		})
+	}
 }
 
 func cutWalkRuns(side cutWalkSide, limit int) map[string]cutWalkRun {
