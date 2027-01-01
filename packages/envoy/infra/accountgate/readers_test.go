@@ -47,13 +47,15 @@ func TestAccountGateReadersOfAStoreToComeFailTheDeploy(t *testing.T) {
 	s.requireCompared(text)
 }
 
-// A release names one of its stores only to the one who asks for it, since not each hub has that store. The
-// deploy asks for it: a reader that the store would take fails the deploy.
-func TestAccountGateReadersOfAStoreThatIsListedOnlyOnRequest(t *testing.T) {
+// A release names some of its stores only to the one who asks for them, since not each hub has them: that of
+// the webhook intake, and those of the other servers where a deployment has two sets. The deploy asks for all
+// of them: a reader that one of them would take fails the deploy.
+func TestAccountGateReadersOfStoresThatAreListedOnlyOnRequest(t *testing.T) {
 	t.Parallel()
 	s := newStack(t)
 	text := s.File(accountgatetest.Accounts)
 	s.AddReader("example-reader-of-project-7", "$KV."+topology.WebhookHandledBucket+".machine-9")
+	s.AddReader("example-reader-of-project-8", "$KV."+topology.SessionRecordsBucket+".machine-9")
 	s.makesStores("first", "")
 	s.BeforeJob = func(job *batchv1.Job, _ io.Writer) {
 		_, words, _ := strings.Cut(job.Spec.Template.Spec.InitContainers[0].Command[2], "envoy-infra topology ")
@@ -62,7 +64,9 @@ func TestAccountGateReadersOfAStoreThatIsListedOnlyOnRequest(t *testing.T) {
 		require.Zero(t, command.Command(t.Context(), strings.Fields(words), &list, &stderr), stderr.String())
 		s.StoresList = list.String()
 	}
-	s.requireRefused(text, `store "KV_`+topology.WebhookHandledBucket+`" of account "EXAMPLE_USERS": 1, of which 1 only after the deploy`)
+	s.requireRefused(text,
+		`store "KV_`+topology.WebhookHandledBucket+`" of account "EXAMPLE_USERS": 1, of which 1 only after the deploy`,
+		`store "KV_`+topology.SessionRecordsBucket+`" of account "EXAMPLE_USERS": 1, of which 1 only after the deploy`)
 }
 
 // A stack without a Job that makes stores has no list. Its listeners make the stream of the notifications, in

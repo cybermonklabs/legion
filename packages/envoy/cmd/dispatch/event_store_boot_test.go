@@ -92,7 +92,9 @@ func openEventStorePostgres(t *testing.T) *store.Store {
 // One pending migration keeps the boot's time apart from their number;
 // TestLaterMigrationsKeepTheStoredRowsAndTypeNewOnes covers a pass that applies several.
 func TestDispatchAppliesTheEventStoreAtBoot(t *testing.T) {
-	store := telemetrytest.Start(t, telemetrytest.EnvOptions())
+	options := telemetrytest.EnvOptions()
+	options.Logger = envoybustest.Logger(t)
+	store := telemetrytest.Start(t, options)
 	databaseURL := openEventStorePostgres(t).Pool.Config().ConnString()
 	newest := forgetNewestMigration(t, store)
 	prepared := recordedVersions(t, store)
@@ -200,6 +202,7 @@ func TestDispatchAppliesTheEventStoreAtBoot(t *testing.T) {
 func TestDispatchSendsTheEventStoreLateCIAndEachEventOnce(t *testing.T) {
 	options := telemetrytest.EnvOptions()
 	options.WithoutCI = true
+	options.Logger = envoybustest.Logger(t)
 	store := telemetrytest.Start(t, options)
 	databaseURL := openEventStorePostgres(t).Pool.Config().ConnString()
 	first := bootEventStoreDispatch(t, databaseURL, store)

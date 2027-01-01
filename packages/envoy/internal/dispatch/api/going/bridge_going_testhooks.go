@@ -25,8 +25,6 @@ const GoingCallSlotsForTest = goingCallSlots
 
 type GoingCancellationForTest = goingCancellation
 
-type GoingContextInputForTest = goingContextInput
-
 const GoingEventsAfterForTest = goingEventsAfter
 
 var GoingHitOfForTest = goingHitOf

@@ -22,14 +22,14 @@ func (r *workerAloneRig) seedKeywordFill() {
 	writeKeywordFillComments(r.t, r.db, 2)
 }
 
-func (r *workerAloneRig) seedStoredDocument() {
-	r.exec(`
-		with document as (
-			insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by)
-			values ('ACME-1', 'ACME', 'stored-document', 'stored-document.md', 'doc', false, ` + workerAloneActor + `)
-			returning id
-		)
-		insert into artifact_versions (artifact_id, number, markdown) select id, 1, 'The stored document.' from document`)
+func (r *workerAloneRig) seedPlainRefreshToken() {
+	r.exec(`insert into people (email, refresh_token, confirmed_at) values ('plain-token@example.com', 'plain', now())`)
+}
+
+// checkTokenRepair: a worker with no sign-in pool cannot revoke the token, so the repair ends with its one failure.
+func (r *workerAloneRig) checkTokenRepair() {
+	ended := logLine("dispatch: retired the refresh tokens stored in plain text", "retired", "0", "failed", "1")
+	r.waitFor("the token repair to end", func() bool { return r.p.loggedLine(ended) })
 }
 
 func (r *workerAloneRig) checkTableSizes() {

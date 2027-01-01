@@ -182,9 +182,9 @@ func TestASessionThatLeftStaysNamedAfterATakeOver(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name string
-		run  func(t *testing.T, scene *laneScene) (copied []model.Event)
+		run  func(t *testing.T, scene *laneScene, holds *clocktest.Fake) (copied []model.Event)
 	}{
-		{"fenced: the next process publishes, then the held answer goes on", func(t *testing.T, scene *laneScene) []model.Event {
+		{"fenced: the next process publishes, then the held answer goes on", func(t *testing.T, scene *laneScene, _ *clocktest.Fake) []model.Event {
 			var run *laneScan
 			written, answer := scene.sendCopiesWithoutTheirAnswer(t, 5, 5, func() { run = scene.scan(t) })
 			scene.takeTheRouteAway(t)
@@ -196,12 +196,31 @@ func TestASessionThatLeftStaysNamedAfterATakeOver(t *testing.T) {
 			scene.recordLate(t)
 			return written
 		}},
-		{"fenced: the held answer goes on, then the next process publishes and keeps its hold", func(t *testing.T, scene *laneScene) []model.Event {
+		{"fenced: the held answer goes on, then the next process publishes and keeps its hold", func(t *testing.T, scene *laneScene, holds *clocktest.Fake) []model.Event {
+			scene.outbox.holdClock = holds
+			atRest := restReading(t, scene.outbox)
 			scene.serveAnEmptyLane(t)
+			stagePublisherHold(t, scene.database, scene.outbox.instance)
+			atRest("the first process to rest on the empty lane, listening")
 			written, answer := scene.sendCopiesWithoutTheirAnswer(t, 5, 5, func() {})
 			scene.takeTheRouteAway(t)
+			turn := scene.outbox.hold.Load()
+			renewals, _ := openTransaction(t, scene.database, `select from duty_holds where name = '`+publisherHold+`' for update`)
+			holds.Set(turn.Deadline())
+			testwait.Receive(t, "the first process to lose its hold at the hold's own deadline", turn.Lost())
+			if err := renewals.Rollback(t.Context()); err != nil {
+				t.Fatalf("let the hold's row go: %v", err)
+			}
+			batches := scene.outbox.claims.Load()
 			lapseHold(t, scene.database, scene.outbox.instance)
 			next, hold := scene.successorOffTheProxy(t)
+			for range 2 {
+				scene.outbox.signal()
+				waitFor(t, "the first process's pass to take a wake while it waits for the answer", func() bool { return len(scene.outbox.wake) == 0 })
+			}
+			if started := scene.outbox.claims.Load() - batches; started != 0 {
+				t.Fatalf("the first process started %d batches after its hold's own deadline, want none: each ends the one that waits for its answer", started)
+			}
 			answer()
 			waitFor(t, "the first process's turn to end", func() bool { return scene.outbox.hold.Load() == nil })
 			next.publishAsTheNextHolder(t, hold, written)
@@ -212,7 +231,7 @@ func TestASessionThatLeftStaysNamedAfterATakeOver(t *testing.T) {
 			}
 			return written
 		}},
-		{"fenced: the first process's pass ends by its hold's deadline with one more copy to go", func(t *testing.T, scene *laneScene) []model.Event {
+		{"fenced: the first process's pass ends by its hold's deadline with one more copy to go", func(t *testing.T, scene *laneScene, _ *clocktest.Fake) []model.Event {
 			scene.outbox.deps.LaneWindow = 4
 			var hold endingHold
 			run := &laneScan{done: make(chan struct{})}
@@ -237,7 +256,7 @@ func TestASessionThatLeftStaysNamedAfterATakeOver(t *testing.T) {
 			}
 			return copied
 		}},
-		{"lost: the first process's record fails and it keeps the hold", func(t *testing.T, scene *laneScene) []model.Event {
+		{"lost: the first process's record fails and it keeps the hold", func(t *testing.T, scene *laneScene, _ *clocktest.Fake) []model.Event {
 			lapseHold(t, scene.database, scene.outbox.instance)
 			failing := &failingRead{fragment: "event_record_hold", failed: make(chan struct{})}
 			deps := scene.outbox.deps
@@ -256,7 +275,7 @@ func TestASessionThatLeftStaysNamedAfterATakeOver(t *testing.T) {
 			scene.assertPublishedWithoutAttempts(t, written)
 			return written
 		}},
-		{"refused: the database refuses the first process's record for its data and it keeps the hold", func(t *testing.T, scene *laneScene) []model.Event {
+		{"refused: the database refuses the first process's record for its data and it keeps the hold", func(t *testing.T, scene *laneScene, _ *clocktest.Fake) []model.Event {
 			refused := scene.refuseTheFirstRecord(t)
 			scene.serveAnEmptyLane(t)
 			turn := scene.outbox.hold.Load()
@@ -274,8 +293,9 @@ func TestASessionThatLeftStaysNamedAfterATakeOver(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			scene := newLaneScene(t)
-			copied := row.run(t, scene)
+			holds := clocktest.New(time.Now())
+			scene := newLaneScene(t, envoybustest.WithWindowClock(holds))
+			copied := row.run(t, scene, holds)
 			scene.requireNamedOnce(t, copied)
 		})
 	}
@@ -394,7 +414,7 @@ func (s *laneScene) catchUpTheRecipientsPast(t *testing.T, eventID int64) {
 
 func TestALateCopyIsListedThoughTheCatchUpPassWentByItsEvent(t *testing.T) {
 	t.Parallel()
-	scene := newLaneScene(t, envoybustest.WithPublishAcknowledgementClock(clocktest.New(time.Now())))
+	scene := newLaneScene(t)
 	var run *laneScan
 	written, answer := scene.sendCopiesWithoutTheirAnswer(t, 5, 5, func() { run = scene.scan(t) })
 	var copied []string
