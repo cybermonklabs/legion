@@ -1179,6 +1179,127 @@ test.each([
   }
 );
 
+// Fails if a complete answer whose reply arrives after a read refused for access is shown without
+// a check: the server may have made that reply before the hold, and with no saved answer yet no
+// check was running to note the refusal. This holds for the reply to a status read, to the question
+// and to a cancel. The drawer checks the answer, and the server refuses it. Control: with no
+// refusal, the complete reply is shown with no further status read.
+test.each([
+  { via: "status", refused: true, statusReads: 2 },
+  { via: "status", refused: false, statusReads: 1 },
+  { via: "question", refused: true, statusReads: 1 },
+  { via: "question", refused: false, statusReads: 0 },
+  { via: "cancel", refused: true, statusReads: 1 },
+  { via: "cancel", refused: false, statusReads: 0 },
+])(
+  "a complete $via reply that arrives after a refused read is checked (refused: $refused)",
+  async ({ via, refused, statusReads: reads }) => {
+    const lagged = Promise.withResolvers<Response>();
+    const complete = { id: firstJob, status: "complete", elapsedMs: 900, answer };
+    const denied = () => json({ error: { code: "access_denied", message: accessMessage } }, 403);
+    let laggedSent = false;
+    const sent = replaceFetch(({ path, method }) => {
+      if (path === "/api/overview") return denied();
+      if (path === "/api/ask" && method === "POST") {
+        if (via !== "question") return json({ id: firstJob, status: "reading", elapsedMs: 100 });
+        laggedSent = true;
+        return lagged.promise;
+      }
+      if (path === "/api/ask/cancel") {
+        laggedSent = true;
+        return lagged.promise;
+      }
+      if (path === "/api/ask/status") {
+        if (via === "status" && !laggedSent) {
+          laggedSent = true;
+          return lagged.promise;
+        }
+        // The running question's status before the cancel is sent, answered before the hold.
+        return laggedSent ? denied() : json({ id: firstJob, status: "reading", elapsedMs: 300 });
+      }
+      return json(complete);
+    });
+    const statusReads = () => sent.filter(({ path }) => path === "/api/ask/status").length;
+    const page = renderDrawer({ selection });
+    ask("How many issues are in scope?");
+    if (via === "cancel")
+      fireEvent.click(await page.findByRole("button", { name: "Cancel question" }));
+    await waitFor(() => expect(laggedSent).toBe(true));
+    // Only the status reads from the lagged one on count: a cancel row may read the running
+    // question's status before it cancels.
+    const before = statusReads() - (via === "status" ? 1 : 0);
+    const overview = z.strictObject({ receipt: receiptSchema });
+    if (refused)
+      await act(() =>
+        expect(
+          readActivity("/api/overview", overview, selection, new AbortController().signal)
+        ).rejects.toThrow(accessMessage)
+      );
+    await act(async () => {
+      lagged.resolve(json(complete));
+      await lagged.promise;
+    });
+    await waitFor(() => expect(statusReads() - before).toBe(reads));
+    if (refused) await page.findByRole("alert");
+    else await page.findByText(answer.text);
+    await act(async () => {});
+    expect({
+      answers: page.queryAllByText(answer.text).length,
+      alerts: page.queryAllByRole("alert").map(({ textContent }) => textContent),
+      statusReads: statusReads() - before,
+    }).toEqual({
+      answers: refused ? 0 : 1,
+      alerts: refused ? [accessMessage] : [],
+      statusReads: reads,
+    });
+  }
+);
+
+// Fails if a refusal noted by a check that then fails makes a later check run twice: each check
+// counts only the refusals that come after its own reads are sent. Control: the failed check
+// leaves its error, and the check on reopening reads the status once and keeps the answer.
+test("a refusal during a check that fails does not make the next check run again", async () => {
+  let held = false;
+  const lagged = Promise.withResolvers<Response>();
+  let checks = 0;
+  const sent = replaceFetch(({ path }) => {
+    if (path === "/api/overview")
+      return json({ error: { code: "access_denied", message: accessMessage } }, 403);
+    if (held && path === "/api/ask/status" && ++checks === 1) return lagged.promise;
+    return json({ id: firstJob, status: "complete", elapsedMs: 900, answer });
+  });
+  const statusReads = () => sent.filter(({ path }) => path === "/api/ask/status").length;
+  const page = renderDrawer({ selection });
+  ask("How many issues are in scope?");
+  await page.findByText(answer.text);
+  held = true;
+  page.request({ selection }, false);
+  page.request({ selection });
+  await waitFor(() => expect(statusReads()).toBe(1));
+  const overview = z.strictObject({ receipt: receiptSchema });
+  await act(() =>
+    expect(
+      readActivity("/api/overview", overview, selection, new AbortController().signal)
+    ).rejects.toThrow(accessMessage)
+  );
+  await act(async () => {
+    lagged.resolve(
+      json({ error: { code: "source_unavailable", message: "The store refused the read." } }, 503)
+    );
+    await lagged.promise;
+  });
+  await page.findByText("The store refused the read.", { exact: false });
+  page.request({ selection }, false);
+  page.request({ selection });
+  await page.findByText(answer.text);
+  await waitFor(() => expect(page.queryByText("Checking saved answers…") === null).toBe(true));
+  await act(async () => {});
+  expect({ statusReads: statusReads(), answers: page.queryAllByText(answer.text).length }).toEqual({
+    statusReads: 2,
+    answers: 1,
+  });
+});
+
 // Fails if a transcript response is shown without the contract check.
 test("a malformed transcript response shows an error", async () => {
   replaceFetch(() => json({ entries: [] }));

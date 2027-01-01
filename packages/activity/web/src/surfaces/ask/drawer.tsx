@@ -56,8 +56,8 @@ type DrawerVisit = {
   open: boolean;
   check?: { ids: string[]; accessRefusals: number };
   error?: string;
-  /** A transcript link or another Activity read was refused, also while the last check ran, so
-   * the saved answers are checked again. */
+  /** A transcript link or another Activity read was refused, also while the last check ran, or a
+   * complete answer arrived after a refusal, so the saved answers are checked again. */
   recheck?: boolean;
 };
 
@@ -243,17 +243,20 @@ export function AskDrawer({
   const reopening = visit.check !== undefined;
   // The server refuses a saved answer that shows a session withheld after it was read, or whose
   // scope a hold withdrew; the check that runs on reopening asks it and drops the refused answers.
-  // A refusal that arrives while a check runs may come after the server answered that check's
-  // status reads, so the check that succeeds then runs once more.
-  const refusedDuringCheck = useRef(false);
-  const checkSavedAnswers = useCallback(
-    () =>
-      setVisit((current) => {
-        if (!current.check) return { ...current, recheck: true };
-        refusedDuringCheck.current = true;
-        return current;
-      }),
-    []
+  // A reply can come after a refusal although the server made it before the hold, so each read
+  // notes this count when it is sent: a check or a complete answer that a refusal has passed is
+  // checked again.
+  const refusals = useRef(0);
+  const checkSavedAnswers = useCallback(() => {
+    refusals.current++;
+    setVisit((current) => (current.check ? current : { ...current, recheck: true }));
+  }, []);
+  /** Checks a complete answer again when a refusal came after its read was sent. */
+  const checkIfRefusedSince = useCallback(
+    (sent: number, next: AskJob) => {
+      if (next.status === "complete" && refusals.current !== sent) checkSavedAnswers();
+    },
+    [checkSavedAnswers]
   );
   // Any Activity read refused for access, a page read behind the drawer included, may mean that a
   // hold withdrew the scope of the saved answers, so the open drawer checks them.
@@ -308,8 +311,7 @@ export function AskDrawer({
   useEffect(() => {
     const { check } = visit;
     if (!check || visit.error) return;
-    // This check's reads are all sent after any refusal that came before it.
-    refusedDuringCheck.current = false;
+    const sent = refusals.current;
     const controller = new AbortController();
     const { signal } = controller;
     const changeVisit = (next: DrawerVisit) =>
@@ -343,12 +345,10 @@ export function AskDrawer({
             }),
           };
         });
-        const again = refusedDuringCheck.current;
-        refusedDuringCheck.current = false;
         changeVisit(
-          again
-            ? { key: visit.key, open: visit.open, recheck: true }
-            : { key: visit.key, open: visit.open }
+          refusals.current === sent
+            ? { key: visit.key, open: visit.open }
+            : { key: visit.key, open: visit.open, recheck: true }
         );
       },
       (error: unknown) => {
@@ -373,6 +373,7 @@ export function AskDrawer({
     const timer = setTimeout(
       async () => {
         try {
+          const sent = refusals.current;
           const next = await readAsk(job.id, controller.signal);
           if (!controller.signal.aborted) {
             if (!isRunning(next) && document.activeElement === cancelButton.current) {
@@ -390,6 +391,7 @@ export function AskDrawer({
               // A question that a withdrawal ended refuses the saved answers as a refused read does.
               next.status === "failed" && refusesAccess(next.error.code)
             );
+            checkIfRefusedSince(sent, next);
           }
         } catch (error) {
           if (!controller.signal.aborted && isBusy(error)) {
@@ -426,7 +428,7 @@ export function AskDrawer({
       clearTimeout(timer);
       controller.abort();
     };
-  }, [accessRefusals, job, key, open, polling, update, last?.checkAgain]);
+  }, [accessRefusals, job, key, open, polling, update, checkIfRefusedSince, last?.checkAgain]);
 
   const turnCount = thread.turns.length;
   const phase = job?.status;
@@ -467,6 +469,7 @@ export function AskDrawer({
         ? current
         : { key: current.key, open: current.open }
     );
+    const sent = refusals.current;
     try {
       const next = await startAsk(selection, data).catch((error: unknown) => {
         // The server keeps a finished question for a limited time and loses it on a restart.
@@ -483,6 +486,7 @@ export function AskDrawer({
             : { job: next }
         )
       );
+      checkIfRefusedSince(sent, next);
     } catch (error) {
       const discard = refusesSavedAnswers(error);
       update(
@@ -518,6 +522,7 @@ export function AskDrawer({
     update(key, (current) =>
       updateLast(current, { cancelling: true, cancelError: undefined, pollError: undefined })
     );
+    const sent = refusals.current;
     try {
       const next = await cancelAsk(job.id);
       if (!isRunning(next) && document.activeElement === cancelButton.current)
@@ -532,6 +537,7 @@ export function AskDrawer({
         },
         next.status === "failed" && refusesAccess(next.error.code)
       );
+      checkIfRefusedSince(sent, next);
     } catch (error) {
       const discard = refusesSavedAnswers(error);
       const unavailable = discard || isUnavailableJob(error);
