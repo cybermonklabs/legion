@@ -538,8 +538,8 @@ func TestAGatedCatchUpReadReturnsWhatTheGuardedStatementReturns(t *testing.T) {
 					t.Errorf("through %d: readCatchUp gave low %d, high %d, rows %s; the guarded statement gave low %d, high %d, rows %s",
 						through, low, high, describe(rows), wantLow, wantHigh, describe(want))
 				}
-				var guarded bool
-				bounds, rows, err = queryCatchUp(ctx, p.pool(), catchUpStatement, room, through, func(*storedRow) any { return &guarded })
+				var newest int64
+				bounds, rows, err = queryCatchUp(ctx, p.pool(), catchUpStatement, room, through, func(*storedRow) any { return &newest })
 				low, high = bounds.low, bounds.high
 				if err != nil {
 					t.Fatal(err)
@@ -548,9 +548,13 @@ func TestAGatedCatchUpReadReturnsWhatTheGuardedStatementReturns(t *testing.T) {
 					t.Errorf("through %d: the catch-up statement gave low %d, high %d, rows %s; the guarded statement gave low %d, high %d, rows %s",
 						through, low, high, describe(rows), wantLow, wantHigh, describe(want))
 				}
-				if holds := len(ranges) > 0; guarded != holds || guardedHolds != holds {
-					t.Errorf("through %d: the catch-up statement says the room holds a guarded range: %t, the guarded statement %t; the room holds %d",
-						through, guarded, guardedHolds, len(ranges))
+				var holds int64
+				for _, r := range ranges {
+					holds = max(holds, r.version)
+				}
+				if newest != holds || guardedHolds != (holds > 0) {
+					t.Errorf("through %d: the catch-up statement says that the room's newest guarded range has version %d, the guarded statement says that it holds one: %t; the room holds %d, the newest at %d",
+						through, newest, guardedHolds, len(ranges), holds)
 				}
 				if named, past := markersOf(t, want), namedPast(ranges, stored, through); !slices.Equal(named, past) {
 					t.Errorf("through %d: the rows' markers name %v; the room's own guarded ranges that name a row past it are %v", through, named, past)

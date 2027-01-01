@@ -27,7 +27,6 @@ func (c *listCall) wakes(ctx context.Context, at lists.State, behind []string) (
 		}
 	}
 	edit := func(record *stores.Session) error {
-		record.GivenAgain = nil
 		forms.PutUnfinished(record, behind)
 		return changeNumbers(at.Session, record, func(numbers *mailrules.MailboxNumbers) {
 			*numbers = mailrules.NoteFormerHandled(*numbers, handled)

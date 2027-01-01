@@ -60,14 +60,7 @@ import {
 } from "../../lib/textarea-edit";
 import { TIMING_ACTION } from "../../lib/timing-contract";
 import { usePressCapture } from "../../lib/usePressCapture";
-import {
-  cardHoverBorder,
-  selectedCardBg,
-  selectedCardBorder,
-  textMutedOnCanvas,
-  textOptionDescription,
-  textPrimaryOnSurface,
-} from "../../theme/classes";
+import { textMutedOnCanvas, textOptionDescription } from "../../theme/classes";
 import {
   borderDefault,
   card,
@@ -82,7 +75,6 @@ import { PendingSendLabel, PendingSendStatus } from "../conversation/PendingSend
 import { textareaListNewline } from "../conversation/textarea-list-keys";
 import { textareaListKey } from "../conversation/textarea-list-tab";
 import type { SessionSends } from "../conversation/useSessionSends";
-import { placeInView } from "../doc/readers-place";
 import { AgentName } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { DeletedBody, EditedMark } from "../refs/PostMarks";
@@ -106,6 +98,7 @@ import { type ReferenceKeys, ReferenceTriggers, writeTriggerPick } from "./Refer
 import { ReasoningBody, ReasoningThread, ReasoningTurn, useColumnWidth } from "./reasoning-body";
 import { settleDraftAttachment } from "./settle-draft-attachment";
 import { SHELL_OUTPUT_PART, ShellOutputPart } from "./shell-output-part";
+import { TriggerList, TriggerRow } from "./TriggerList";
 import { ToolPart } from "./tool-parts";
 import { ToolRunsProvider, useMessageRuns } from "./tool-run-store";
 import { ToolRunParts } from "./tool-runs";
@@ -468,12 +461,6 @@ function matchingCommands(
 }
 
 function CommandItem({ index, item }: { index: number; item: Unstable_TriggerItem }): ReactNode {
-  const highlighted = unstable_useTriggerPopoverScopeContext().highlightedIndex === index;
-  const row = useRef<HTMLButtonElement>(null);
-  useEffect(() => {
-    const highlightedRow = row.current;
-    if (highlighted && highlightedRow !== null) placeInView(highlightedRow, { block: "nearest" });
-  }, [highlighted]);
   const note =
     itemMode(item) !== undefined
       ? "delivery mode"
@@ -481,25 +468,19 @@ function CommandItem({ index, item }: { index: number; item: Unstable_TriggerIte
         ? "terminal only"
         : undefined;
   return (
-    <ComposerPrimitive.Unstable_TriggerPopoverItem
-      className={`flex min-h-11 w-full flex-col rounded-lg border px-3 py-2 text-left text-sm ${cardHoverBorder} ${
-        highlighted ? `${selectedCardBg} ${selectedCardBorder}` : card
-      }`}
-      index={index}
-      item={item}
-      onMouseDown={(event) => event.preventDefault()}
-      ref={row}
-    >
-      <span className="flex items-baseline gap-2 self-stretch">
-        <span className={`font-medium ${textPrimaryOnSurface}`}>{item.label}</span>
-        {note === undefined ? null : (
-          <span className={`text-xs ${textOptionDescription}`}>{note}</span>
+    <TriggerRow index={index} item={item}>
+      <span className="flex min-w-0 flex-1 flex-col">
+        <span className="flex items-baseline gap-2">
+          <span className="min-w-0 font-medium wrap-anywhere">{item.label}</span>
+          {note === undefined ? null : (
+            <span className={`text-xs ${textOptionDescription}`}>{note}</span>
+          )}
+        </span>
+        {item.description === undefined ? null : (
+          <span className={`text-xs ${textOptionDescription}`}>{item.description}</span>
         )}
       </span>
-      {item.description === undefined ? null : (
-        <span className={`self-stretch text-xs ${textOptionDescription}`}>{item.description}</span>
-      )}
-    </ComposerPrimitive.Unstable_TriggerPopoverItem>
+    </TriggerRow>
   );
 }
 
@@ -595,13 +576,7 @@ function SlashCommands({
   );
   const matcher = useMemo(() => slashAtCaret(commands, modes, triggerOffset), [commands, modes]);
   return (
-    <ComposerPrimitive.Unstable_TriggerPopover
-      adapter={adapter}
-      aria-label="Slash commands"
-      char={SLASH}
-      className={`absolute right-0 bottom-full left-0 z-(--layer-popup) mb-2 flex max-h-72 flex-col gap-1 overflow-y-auto rounded-lg border p-1 shadow-lg ${card}`}
-      matcher={matcher}
-    >
+    <TriggerList adapter={adapter} aria-label="Slash commands" char={SLASH} matcher={matcher}>
       <ComposerPrimitive.Unstable_TriggerPopover.Directive formatter={formatter} />
       <SlashPicks
         formatter={formatter}
@@ -614,7 +589,7 @@ function SlashCommands({
           items.map((item, index) => <CommandItem index={index} item={item} key={item.id} />)
         }
       </ComposerPrimitive.Unstable_TriggerPopoverItems>
-    </ComposerPrimitive.Unstable_TriggerPopover>
+    </TriggerList>
   );
 }
 

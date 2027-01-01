@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/reearth/ygo/awareness"
@@ -23,6 +24,8 @@ import (
 	"github.com/reearth/ygo/provider/websocket"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/roomowner"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest/crafted"
@@ -49,6 +52,13 @@ func (s *Service) InjectSchemaInvalidForTest(ctx context.Context, artifactID str
 			fragment.InsertElement(transaction, 0, crdt.NewYXmlElement("callout"))
 		})
 	})
+}
+
+// RefuseGuardedForTest refuses the waiting edits of room from each of items on, as a room whose check
+// refuses them does, and returns the items that it refused.
+func (p *PgVersioned) RefuseGuardedForTest(ctx context.Context, room string, items []crdt.ID, cause error) (won []crdt.ID, err error) {
+	stored, err := p.refuseDecided(ctx, room, refusalDecision{items: items, cause: cause})
+	return stored.won, err
 }
 
 // HoldRoomReadForTest loads room and holds it as one read of its stored updates does, until release.
@@ -559,6 +569,41 @@ func AppendStoredChangeForTest(ctx context.Context, database *store.Store, artif
 	return nil
 }
 
+// RebuildStoredHistoryForTest replaces artifactID's stored history with one that holds markdown, as
+// a rebuild on another server does: no room of this process hears of it.
+func RebuildStoredHistoryForTest(ctx context.Context, database *store.Store, artifactID, markdown string) error {
+	tree, err := parseInput(markdown)
+	if err != nil {
+		return fmt.Errorf("parse the rebuilt document: %w", err)
+	}
+	seed, err := encodeDocumentTree(tree)
+	if err != nil {
+		return fmt.Errorf("encode the rebuilt document: %w", err)
+	}
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("begin the rebuild: %w", err)
+	}
+	defer tx.Rollback(ctx)
+	if err := lockDocumentRoom(ctx, tx, artifactID); err != nil {
+		return fmt.Errorf("lock the document: %w", err)
+	}
+	stored, err := readHistoryHead(ctx, tx, artifactID)
+	if err != nil {
+		return fmt.Errorf("read the head and the generation the rebuild replaces: %w", err)
+	}
+	versioned := NewPgVersioned(database)
+	versioned.owners = roomowner.New(uuid.NewString(), func(context.Context, string) error { return roombus.ErrOwnerGone })
+	claim, err := versioned.owners.Judge(ctx, tx, artifactID)
+	if err != nil {
+		return fmt.Errorf("judge the document's owner: %w", err)
+	}
+	if _, err := versioned.RebuildTx(ctx, tx, artifactID, persistence.Version(stored.head), stored.generation, seed, claim); err != nil {
+		return fmt.Errorf("rebuild the stored history: %w", err)
+	}
+	return tx.Commit(ctx)
+}
+
 // AppendTaskWithNoRoleForTest appends a plan_task that needs an issue and names no role to
 // artifactID's stored history: a block whose pointer breaks a rule (pmdoc.ErrBlockPointer).
 func AppendTaskWithNoRoleForTest(ctx context.Context, database *store.Store, artifactID string) error {
@@ -878,7 +923,7 @@ func (s *Service) OnForkPointPositionForTest(hook func(room string)) {
 	s.commitHooks.afterForkPointPosition.Store(&hook)
 }
 
-// OnColdForkDecodedForTest sets the hook coldDocument runs once it has folded the stored history
+// OnColdForkDecodedForTest sets the hook loadedUnderLock runs once it has folded the stored history
 // under the lock and decoded the result. It does not run where the store gives a document that the
 // edit can own. nil clears it.
 func (s *Service) OnColdForkDecodedForTest(hook func(room string)) {

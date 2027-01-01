@@ -48,6 +48,9 @@ func mailJudge(session string, capabilities []string) func(native.SessionMailCop
 			fault.format, fault.reason.Format = newer.Format, wireFormat(newer.Format)
 			return fault
 		}
+		if err == nil {
+			_, _, err = native.DecodeCIReference(c.OriginSubject, c.Body)
+		}
 		if err != nil {
 			return refuse(native.RefuseKindUnreadable, false)
 		}
