@@ -21,10 +21,20 @@ import (
 )
 
 const (
+	searchTextParam    = 1
+	searchTermParam    = 4
+	searchVectorParam  = 9
+	searchOwnKeysParam = 12
 	searchNearestParam = searchWordsParam + 1
+
+	searchBesideWait = 10 * time.Millisecond
 
 	searchDocumentsAlone = SearchNoKind &^ (1 << searchDocumentKind)
 )
+
+var searchTypedParams = []int{searchTextParam, searchTermParam, searchOwnKeysParam}
+
+var errNoSearchVector = errors.New("no vector came for the search's text")
 
 type sharedReads struct {
 	pool       *store.Pool
@@ -33,8 +43,8 @@ type sharedReads struct {
 	left       func() time.Duration
 
 	mu        sync.Mutex
-	reads     []core.SharedRead
-	documents core.RankedWords
+	reads     []sharedRead
+	documents rankedWords
 	nearest   json.RawMessage
 	page      *store.PlannedStatement
 	pageTx    pgx.Tx
@@ -44,6 +54,11 @@ type sharedReads struct {
 	panicked any
 	stop     context.CancelFunc
 }
+
+type (
+	searchVector func(context.Context) ([]float32, error)
+	sharedRead   func(ctx context.Context, tx pgx.Tx, vector searchVector) error
+)
 
 func (s *Server) shareSearchReads(ctx, apart context.Context, snapshot string, parameters SearchParameters, embedding *QueryEmbedding, identity string, left func() time.Duration) (*sharedReads, error) {
 	shared := &sharedReads{pool: s.Deps.Store.Pool, parameters: parameters, left: left, stop: func() {}}
@@ -55,7 +70,7 @@ func (s *Server) shareSearchReads(ctx, apart context.Context, snapshot string, p
 	}()
 	trace := SearchTraceOf(ctx)
 	step := trace.startRead(core.SearchStepSecondConn)
-	outcome, err := shared.begin(apart, cmp.Or(s.SearchBesideWait, core.SearchBesideWait), snapshot)
+	outcome, err := shared.begin(apart, cmp.Or(s.SearchBesideWait, searchBesideWait), snapshot)
 	trace.outsideStatement(step.end(outcome))
 	if outcome != core.SearchOutcomeOK {
 		return nil, err
@@ -74,7 +89,7 @@ func (s *Server) shareSearchReads(ctx, apart context.Context, snapshot string, p
 		return shared.readOn(apart, shared.beside, func(ctx context.Context) ([]float32, error) {
 			vector, err := embedding.vectorFor(ctx)
 			if err != nil && !errors.Is(err, ctx.Err()) {
-				return nil, core.ErrNoSearchVector
+				return nil, errNoSearchVector
 			}
 			return vector, err
 		})
@@ -102,7 +117,7 @@ func (r *sharedReads) begin(ctx context.Context, wait time.Duration, snapshot st
 	}
 }
 
-func (r *sharedReads) next() core.SharedRead {
+func (r *sharedReads) next() sharedRead {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if len(r.reads) == 0 {
@@ -119,7 +134,7 @@ func (r *sharedReads) keep(result func()) {
 	result()
 }
 
-func (r *sharedReads) readOn(ctx context.Context, tx pgx.Tx, vector core.SearchVector) error {
+func (r *sharedReads) readOn(ctx context.Context, tx pgx.Tx, vector searchVector) error {
 	for read := r.next(); read != nil; read = r.next() {
 		if err := read(ctx, tx, vector); err != nil {
 			r.keep(func() { r.reads = nil })
@@ -130,30 +145,30 @@ func (r *sharedReads) readOn(ctx context.Context, tx pgx.Tx, vector core.SearchV
 }
 
 func (r *sharedReads) plan(ctx context.Context, tx pgx.Tx, statement string, arguments []any, late ...int) (*store.PlannedStatement, error) {
-	return r.pool.PlanTxStatement(ctx, tx, r.left(), statement, arguments, append(late, core.SearchTypedParams...)...)
+	return r.pool.PlanTxStatement(ctx, tx, r.left(), statement, arguments, append(late, searchTypedParams...)...)
 }
 
 func (r *sharedReads) run(ctx context.Context, planned *store.PlannedStatement, late ...any) (pgx.Rows, error) {
-	for _, number := range core.SearchTypedParams {
+	for _, number := range searchTypedParams {
 		late = append(late, r.arguments[number-1])
 	}
 	return planned.Query(ctx, r.left(), late...)
 }
 
-func (r *sharedReads) readDocuments(ctx context.Context, tx pgx.Tx, _ core.SearchVector) error {
+func (r *sharedReads) readDocuments(ctx context.Context, tx pgx.Tx, _ searchVector) error {
 	documents, err := rankWordsAtACut(ctx, tx, r.parameters, searchDocumentsAlone)
 	r.keep(func() { r.documents = documents })
 	return err
 }
 
-func (r *sharedReads) nearestRead(kinds []string) core.SharedRead {
-	return func(ctx context.Context, tx pgx.Tx, vector core.SearchVector) error {
+func (r *sharedReads) nearestRead(kinds []string) sharedRead {
+	return func(ctx context.Context, tx pgx.Tx, vector searchVector) error {
 		scope := meaningEveryProject
 		if r.parameters.Project != "" {
 			scope = meaningOneProject
 		}
 		statement := searchAsOfNearestQuery(*r.parameters.Versions, scope, r.parameters.Kinds, kinds)
-		planned, err := r.plan(ctx, tx, statement, r.arguments, core.SearchVectorParam)
+		planned, err := r.plan(ctx, tx, statement, r.arguments, searchVectorParam)
 		if err != nil {
 			return err
 		}
@@ -166,12 +181,12 @@ func (r *sharedReads) nearestRead(kinds []string) core.SharedRead {
 			return err
 		}
 		nearest, err := pgx.CollectExactlyOneRow(rows, pgx.RowTo[json.RawMessage])
-		r.keep(func() { r.nearest = core.JoinedJSON(r.nearest, nearest) })
+		r.keep(func() { r.nearest = joinedJSON(r.nearest, nearest) })
 		return err
 	}
 }
 
-func (r *sharedReads) planPage(ctx context.Context, tx pgx.Tx, _ core.SearchVector) error {
+func (r *sharedReads) planPage(ctx context.Context, tx pgx.Tx, _ searchVector) error {
 	page, err := r.plan(ctx, tx, searchAsOfHeldPageQuery(*r.parameters.Versions, r.parameters.Kinds),
 		append(slices.Clone(r.arguments), nil, nil), searchWordsParam, searchNearestParam)
 	r.keep(func() { r.page, r.pageTx = page, tx })
@@ -200,8 +215,8 @@ func (r *sharedReads) join(ctx context.Context, own pgx.Tx) (page pgx.Tx, err er
 	return r.pageTx, nil
 }
 
-func (r *sharedReads) readPage(ctx context.Context, words core.RankedWords) (pgx.Rows, error) {
-	return r.run(ctx, r.page, words.With(r.documents).Encoded(), r.nearest)
+func (r *sharedReads) readPage(ctx context.Context, words rankedWords) (pgx.Rows, error) {
+	return r.run(ctx, r.page, words.with(r.documents).encoded(), r.nearest)
 }
 
 func (r *sharedReads) end(ctx context.Context) {
@@ -213,7 +228,7 @@ func (r *sharedReads) end(ctx context.Context) {
 		r.beside = nil
 	}()
 	r.stop()
-	if err := r.awaitSecond(); err != nil && !errors.Is(err, core.ErrNoSearchVector) && !errors.Is(err, context.Canceled) && !SearchStatementEnded(err) {
+	if err := r.awaitSecond(); err != nil && !errors.Is(err, errNoSearchVector) && !errors.Is(err, context.Canceled) && !SearchStatementEnded(err) {
 		slog.WarnContext(ctx, "dispatch search: the second connection of a search at a past time failed", "error", err)
 	}
 }
@@ -238,11 +253,11 @@ func searchAsOfNearestQuery(versions store.TextVersions, scope meaningProjectSco
 		lists[at] = `
          '` + kind + `', (select coalesce(json_agg(n), '[]') from (select * from meaning_` + kind + ` found(` + meaningArmColumnNames + `)) n)`
 	}
-	return searchQOpener(core.SearchOwnKeysParam, true) + "text_versions as not materialized " + versions.SQL() + ",\n" +
+	return searchQOpener(searchOwnKeysParam, true) + "text_versions as not materialized " + versions.SQL() + ",\n" +
 		searchAsOfMeaningArms(searchAsOfLiteral(versions), scope, searchMeaningSeenParam, kinds.candidateKinds()) + `nearest as not materialized (
   select json_build_object(` + strings.Join(lists, ",") + `) as held
 )
-select held from nearest where ` + searchParam(core.SearchVectorParam) + ` is not null`
+select held from nearest where ` + searchParam(searchVectorParam) + ` is not null`
 }
 
 func searchAsOfHeldPageQuery(versions store.TextVersions, kinds SearchKinds) string {
@@ -255,6 +270,6 @@ func searchAsOfHeldPageQuery(versions store.TextVersions, kinds SearchKinds) str
 `)
 		}
 	}
-	return searchQOpener(core.SearchOwnKeysParam, true) + searchAsOfMeaningTexts(versions, true, kinds) + held.String() +
+	return searchQOpener(searchOwnKeysParam, true) + searchAsOfMeaningTexts(versions, true, kinds) + held.String() +
 		searchAsOfMeaningPage(searchAsOfLiteral(versions), true, kinds.exclusion(), searchMeaningSeenParam, kinds.candidateKinds())
 }

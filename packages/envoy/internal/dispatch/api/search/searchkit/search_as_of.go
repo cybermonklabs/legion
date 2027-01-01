@@ -2,6 +2,7 @@ package searchkit
 
 import (
 	"context"
+	"encoding/json"
 
 	"fmt"
 
@@ -260,13 +261,36 @@ text_kept as materialized (
 )`
 }
 
-func rankWordsAtACut(ctx context.Context, tx pgx.Tx, parameters SearchParameters, kinds SearchKinds) (core.RankedWords, error) {
-	var words core.RankedWords
+type rankedWords struct{ standing, bounds, documents, others json.RawMessage }
+
+func (w rankedWords) with(other rankedWords) rankedWords {
+	return rankedWords{joinedJSON(w.standing, other.standing), joinedJSON(w.bounds, other.bounds), joinedJSON(w.documents, other.documents), joinedJSON(w.others, other.others)}
+}
+
+func (w rankedWords) encoded() json.RawMessage {
+	return slices.Concat([]byte(`{"standing":`), w.standing, []byte(`,"bounds":`), w.bounds, []byte(`,"documents":`), w.documents, []byte(`,"others":`), w.others, []byte(`}`))
+}
+
+func joinedJSON(a, b json.RawMessage) json.RawMessage {
+	const empty = len(`[]`)
+	switch {
+	case b == nil:
+		return a
+	case len(a) <= empty:
+		return b
+	case len(b) <= empty:
+		return a
+	}
+	return slices.Concat(a[:len(a)-1], []byte(","), b[1:])
+}
+
+func rankWordsAtACut(ctx context.Context, tx pgx.Tx, parameters SearchParameters, kinds SearchKinds) (rankedWords, error) {
+	var words rankedWords
 	if _, err := tx.Exec(ctx, core.SearchWordsMemory); err != nil {
 		return words, err
 	}
 	if err := tx.QueryRow(ctx, searchAsOfWordsQuery(*parameters.Versions, kinds), searchAsOfWordsArguments(parameters)...).
-		Scan(&words.Standing, &words.Bounds, &words.Documents, &words.Others); err != nil {
+		Scan(&words.standing, &words.bounds, &words.documents, &words.others); err != nil {
 		return words, err
 	}
 	_, err := tx.Exec(ctx, core.SearchWordsMemoryReset)

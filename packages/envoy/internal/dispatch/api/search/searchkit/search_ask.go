@@ -8,7 +8,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -120,7 +119,7 @@ func (s *Server) openPageItems(ctx context.Context, reads searchReads, parameter
 		if posts {
 			credential, sees := refs.VisibilityArg(parameters.Who), access.VisibilityArgument(viewer)
 			if display {
-				batch.Queue(core.SearchShownPostsQuery, items.comments, items.messages, sees, credential).Query(items.attachShownPosts)
+				batch.Queue(searchShownPostsQuery, items.comments, items.messages, sees, credential).Query(items.attachShownPosts)
 			} else {
 				batch.Queue(searchPostMarksQuery, items.comments, items.messages, sees).Query(items.stampSearchPostMarks)
 			}
@@ -235,3 +234,10 @@ var searchPostMarksQuery = `
 		select 'message', m.id::text, m.edited_at, m.deleted_at, m.deleted_by from messages m
 		where m.id = any($2::uuid[]) and (m.edited_at is not null or m.deleted_at is not null)
 		  and ` + access.IssueProjectClause("m.issue_key", "$3")
+
+var searchShownPostsQuery = `
+		select 'comment', c.id::text, c.edited_at, c.deleted_at, c.deleted_by, c.author, ` + refs.ScopeColumn("comment", "c.id", "$4") + ` from comments c
+		where c.id = any($1::uuid[]) and ` + access.ItemOwnerClause("c.issue_key", "c.artifact_id", "$3") + `
+		union all
+		select 'message', m.id::text, m.edited_at, m.deleted_at, m.deleted_by, m.author, ` + refs.ScopeColumn("message", "m.id", "$4") + ` from messages m
+		where m.id = any($2::uuid[]) and ` + access.IssueProjectClause("m.issue_key", "$3")

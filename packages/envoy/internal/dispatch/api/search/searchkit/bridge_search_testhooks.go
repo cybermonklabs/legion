@@ -566,9 +566,9 @@ var SearchTraceStartStatementForTest = (*SearchTrace).startStatement
 // SearchAsOfHeldWordsForTest is what a page's statement gets of the words that sql ranks: sql is
 // SearchAsOfWordsQueryForTest's text.
 func SearchAsOfHeldWordsForTest(ctx context.Context, q store.Queryer, sql string, parameters SearchParameters) (json.RawMessage, error) {
-	var words core.RankedWords
-	err := q.QueryRow(ctx, sql, searchAsOfWordsArguments(parameters)...).Scan(&words.Standing, &words.Bounds, &words.Documents, &words.Others)
-	return words.Encoded(), err
+	var words rankedWords
+	err := q.QueryRow(ctx, sql, searchAsOfWordsArguments(parameters)...).Scan(&words.standing, &words.bounds, &words.documents, &words.others)
+	return words.encoded(), err
 }
 
 func SearchTraceStatementForTest(v *SearchTrace) *searchStepClock { return &v.statement }
