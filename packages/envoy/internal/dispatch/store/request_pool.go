@@ -346,13 +346,15 @@ var roleStatements = slices.Concat(settingsSQL[:], []string{switchToOwnerSQL, sw
 func (p *Pool) sendViewed(ctx context.Context, settings *viewerSettings, queued []*pgx.QueuedQuery) (pgx.BatchResults, error) {
 	p.request.observeBatch(ctx, settings, queued)
 	observation, readObservation := observeViewedBatch(ctx, queued[0].SQL)
-	batch := &pgx.Batch{QueuedQueries: slices.Concat([]*pgx.QueuedQuery{settings.statement()}, observation, queued)}
+	attempt := AttemptFrom(ctx)
+	callers := attempt.batch(&pgx.Batch{QueuedQueries: queued})
+	batch := &pgx.Batch{QueuedQueries: slices.Concat([]*pgx.QueuedQuery{settings.statement()}, observation, callers.QueuedQueries)}
 	conn, err := checkedConn(ctx, p.pool)
 	if err != nil {
 		return nil, err
 	}
 	takeItemClaimWriter(conn.Conn())
-	results := &itemClaimBatchResults{BatchResults: refusingResults(conn.SendBatch(ctx, batch)), ctx: ctx, conn: conn, commit: p.itemClaimCommit()}
+	results := &itemClaimBatchResults{BatchResults: attempt.results(conn.SendBatch(ctx, batch)), ctx: ctx, conn: conn, commit: p.itemClaimCommit()}
 	if _, err := results.Exec(); err != nil {
 		_ = results.Close()
 		return nil, err

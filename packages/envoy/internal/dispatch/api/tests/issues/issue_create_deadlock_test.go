@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -62,12 +63,13 @@ func readCreatedRows(t *testing.T, ctx context.Context, database *store.Store, p
 	return rows
 }
 
-func TestACreationThatEndsInADeadlockRunsOnceMoreUnderItsKey(t *testing.T) {
+func TestACreationThatEndsInADeadlockRunsAgainUnderItsKey(t *testing.T) {
 	t.Parallel()
 	for _, route := range []string{"/api/v1/issues", "/api/v2/issues"} {
 		for _, table := range []string{"issues", "events"} {
 			t.Run(strings.Split(route, "/")[2]+" at "+table, func(t *testing.T) {
 				t.Parallel()
+				apitest.ExpectConflict(t)
 				ctx := testwait.Context(t)
 				handler, database := testserver.NewTestHandlerWithStore(t)
 				apitest.CreateTestProject(t, handler, "MEET")
@@ -104,23 +106,22 @@ func TestACreationThatEndsInADeadlockRunsOnceMoreUnderItsKey(t *testing.T) {
 	}
 }
 
-func TestACreationThatEndsInTwoDeadlocksStoresNothingAndCanBeSentAgain(t *testing.T) {
+func TestACreationWhoseEveryRunEndsInADeadlockStoresNothingAndCanBeSentAgain(t *testing.T) {
 	t.Parallel()
+	apitest.ExpectConflict(t)
 	ctx := testwait.Context(t)
 	handler, database := testserver.NewTestHandlerWithStore(t)
 	apitest.CreateTestProject(t, handler, "MEET")
-	tries := deadlockInserts(t, ctx, database, "issues", 2)
+	tries := deadlockInserts(t, ctx, database, "issues", core.MaxWriteAttempts)
 	body := map[string]any{"project": "MEET", "title": "Named before it exists"}
 
 	refused := apitest.KeyedRequest(t, handler, http.MethodPost, "/api/v1/issues", body, "alice", "press-1")
-	if refused.Code != http.StatusInternalServerError {
-		t.Fatalf("the creation that met two deadlocks: status=%d body=%s, want 500", refused.Code, refused.Body.String())
-	}
-	if made := tries(); made != 2 {
-		t.Fatalf("the creation ran %d times, want 2", made)
+	testserver.RequireWriteConflict(t, refused, "press-1")
+	if made := tries(); made != core.MaxWriteAttempts {
+		t.Fatalf("the creation ran %d times, want %d", made, core.MaxWriteAttempts)
 	}
 	if got, want := readCreatedRows(t, ctx, database, "MEET"), (createdRows{NextNumber: 1}); got != want {
-		t.Errorf("after two deadlocks the project holds %+v, want %+v", got, want)
+		t.Errorf("after the deadlocks the project holds %+v, want %+v", got, want)
 	}
 
 	sent := apitest.KeyedRequest(t, handler, http.MethodPost, "/api/v1/issues", body, "alice", "press-1")
@@ -134,6 +135,7 @@ func TestACreationThatEndsInTwoDeadlocksStoresNothingAndCanBeSentAgain(t *testin
 
 func TestASaveOfLinksThatEndsInADeadlockRunsAgain(t *testing.T) {
 	t.Parallel()
+	apitest.ExpectConflict(t)
 	ctx := testwait.Context(t)
 	handler, database := testserver.NewTestHandlerWithStore(t)
 	issue := testserver.CreateTestIssue(t, handler, "MEET", "The work")

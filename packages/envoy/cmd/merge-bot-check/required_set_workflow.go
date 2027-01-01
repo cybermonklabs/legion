@@ -17,11 +17,12 @@ const ciReadyCondition = "github.event_name == 'push' || github.event_name == 'p
 // are left as main wrote them until the INFRA-7964 spec decides how a deployment names them: the
 // layout the check accepts is which checks a test branch needs.
 const (
-	ciPrepareJob       = "prepare-packages"
-	ciPartJob          = "package-part"
-	ciPrepareCondition = "github.event_name == 'pull_request' && !github.event.pull_request.draft && (!inputs.selection || inputs.selection == 'required') && (github.event.pull_request.head.repo.full_name != github.repository || github.event.pull_request.user.login == 'dependabot[bot]' || vars.LEGION_PLAN_PULL_REQUESTS == 'true')"
-	ciPartCondition    = "github.event_name == 'pull_request' && needs.prepare-packages.outputs.parts != ''"
-	ciJoinCondition    = "(!cancelled() || needs.prepare-packages.result == 'cancelled' || needs.package-part.result == 'cancelled') && (" + ciReadyCondition + ")"
+	ciPrepareJob            = "prepare-packages"
+	ciPartJob               = "package-part"
+	ciPlannedReadyCondition = "github.event_name == 'push' || github.event_name == 'pull_request' && (!github.event.pull_request.draft || needs.prepare-packages.outputs.ready == 'true')"
+	ciPrepareCondition      = "github.event_name == 'pull_request' && (!inputs.selection || inputs.selection == 'required') && (github.event.pull_request.draft || github.event.pull_request.head.repo.full_name != github.repository || github.event.pull_request.user.login == 'dependabot[bot]' || vars.LEGION_PLAN_PULL_REQUESTS == 'true')"
+	ciPartCondition         = "github.event_name == 'pull_request' && needs.prepare-packages.outputs.parts != ''"
+	ciJoinCondition         = "(!cancelled() || needs.prepare-packages.result == 'cancelled' || needs.package-part.result == 'cancelled') && (" + ciPlannedReadyCondition + ")"
 )
 
 // ciReadyName is the draft-skipping job name for the configured check: the check's own name on a
@@ -29,6 +30,11 @@ const (
 func ciReadyName(check string) string {
 	quoted := strings.ReplaceAll(check, "'", "''")
 	return "${{ (" + ciReadyCondition + ") && '" + quoted + "' || '" + quoted + " (not run)' }}"
+}
+
+func ciPlannedName(check string) string {
+	quoted := strings.ReplaceAll(check, "'", "''")
+	return "${{ (" + ciPlannedReadyCondition + ") && '" + quoted + "' || '" + quoted + " (not run)' }}"
 }
 
 var defaultPullRequestTypes = []string{"opened", "synchronize", "reopened"}
@@ -169,8 +175,8 @@ func (target requiredSetTarget) checkPackageJob(out *result, job string, fields 
 		}
 	case target.CIJob:
 		wantCondition = ciJoinCondition
-		if readyName := ciReadyName(target.CICheck); name.OptionalText() != readyName {
-			out.fail("%s job %q must use the name %s", target.Workflow, job, readyName)
+		if plannedName := ciPlannedName(target.CICheck); name.OptionalText() != plannedName {
+			out.fail("%s job %q must use the name %s", target.Workflow, job, plannedName)
 		}
 		if !needs.IsList() || !slices.Equal(needs.TextList(true, "is not a dependency list"), []string{ciPrepareJob, ciPartJob}) {
 			out.fail("%s job %q must have needs: [%s, %s]", target.Workflow, job, ciPrepareJob, ciPartJob)

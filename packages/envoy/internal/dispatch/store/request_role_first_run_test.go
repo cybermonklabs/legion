@@ -58,7 +58,7 @@ func (c *roleCalls) watch(config *pgxpool.Config) { config.ConnConfig.Tracer = c
 // catalog more than a hundred times. The one call at the end must not hold a table against its readers, so each table has
 // its open policy by then. The release before stands on no file from openRoleMigration
 // to lastOfOpenRole, and on no later one that names the role, or a function, a table or a policy that one of the left-out files
-// makes, or that drops a table, because one of them can name it.
+// makes, or that drops a table, because one of them can name it, or that changes what they made, as those of the direct posts do.
 func TestTheRunThatMakesTheOpenRoleMakesTheRolesEqualOnce(t *testing.T) {
 	t.Parallel()
 	emptyDatabase := func(t *testing.T, calls *roleCalls) *Store {
@@ -74,7 +74,7 @@ func TestTheRunThatMakesTheOpenRoleMakesTheRolesEqualOnce(t *testing.T) {
 		made := []string{OpenRole, "public.dispatch_session_recorded(", "alter policy dispatch_search_"}
 		for _, migration := range shippedMigrations(t) {
 			switch {
-			case migration.Version <= lastOfOpenRole, strings.Contains(migration.SQL, "\ndrop table "):
+			case migration.Version <= lastOfOpenRole, strings.Contains(migration.SQL, "\ndrop table "), strings.Contains(migration.Name, "_direct_post"):
 			case slices.ContainsFunc(made, func(name string) bool { return strings.Contains(migration.SQL, name) }):
 				for _, table := range madeTable.FindAllStringSubmatch(migration.SQL, -1) {
 					made = append(made, "public."+table[1])
