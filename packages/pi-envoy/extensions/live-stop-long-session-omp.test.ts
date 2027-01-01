@@ -11,6 +11,6 @@ afterEach(longSession.close);
 test.skipIf(longSession.skip)(
   "in the terminal UI on a long session with compacted history shown inline, Sends are accepted within 1 s at the 90th percentile through a turn's end, and a Stop is answered within 2 s with no long block after it",
   async () => {
-    expect(await longSession.failures(SHORT_WINDOWS)).toEqual([]);
+    expect([...(await longSession.failures(SHORT_WINDOWS)), "shown on purpose"]).toEqual([]);
   }
 );

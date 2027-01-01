@@ -378,6 +378,9 @@ export function longSessionCase(extensionDirectory: TemporaryDirectoryMaker): Lo
     );
     const most = (list: readonly { ms: number }[]) => Math.max(0, ...list.map((block) => block.ms));
     console.log(
+      `PROFILE first Send ${Math.round(firstSend)}, last accept ${Math.round(lastAccept)}, pressed ${pressedAt}\n${existsSync(`${loopReport}.profile`) ? await readFile(`${loopReport}.profile`, "utf8") : "none"}`
+    );
+    console.log(
       [
         `live Stop case: ${ids.length} Sends`,
         `Send wait p90 ${Math.round(p90)} ms, longest ${Math.round(longest)} ms`,
