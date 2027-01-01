@@ -214,7 +214,7 @@ A binary whose named test passes gets `SKEW PASS`, runs in the daemon worktree's
 A binary that changes the tracked `packages/envoy/go.sum` of the Dispatch worktree fails with exit status 3, and the script names that file alone as `dispatch:  M packages/envoy/go.sum`.
 As a control, a copy of the script that runs no `git read-tree HEAD` fails the passing binary with exit status 3 and names the Dispatch worktree's `go.sum` as untracked.
 The test also checks that `--prebuilt-trees` needs `--test-binary`, that a path that is no directory is refused, and that a directory that lacks the Dispatch commit's archive is refused before any external command.
-With `--test2json`, the build of `//bazel/go:test2json`, the passing binary gets `SKEW PASS`, the line `test binary exited 0; test2json exited 0` and its verdict row, and the script runs no `go tool test2json`, which the run without `--test2json` does;
+With `--test2json` naming a wrapper that records its arguments and runs the build of `//bazel/go:test2json`, the passing binary gets `SKEW PASS`, the line `test binary exited 0; test2json exited 0` and its verdict row, and the wrapper records `-t -p github.com/sjawhar/legion/daemon/internal/daemon`;
 the binary that exits 7 gets a `test-binary.exit` of 7 and the line `test binary exited 7; test2json exited 1`.
 `--test2json` without `--test-binary`, and a path that is no executable file, are refused before any external command.
 A stand-in `skew-postgres` records its arguments and environment.

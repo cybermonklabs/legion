@@ -662,7 +662,11 @@ settled '' 1767225600000000
 census_is no 'census: a signal stopped the run, so it lists again every second until its deadline' 'a signal'
 setsid sleep 60 &
 held=$!
-kill -0 -- "-$held" 2>/dev/null || { echo "the fixture process group $held did not start" >&2; exit 1; }
+for _ in {1..50}; do
+  ! kill -0 -- "-$held" 2>/dev/null || break
+  sleep 0.1
+done
+kill -0 -- "-$held" 2>/dev/null || { echo "the fixture process group $held did not start within 5 s" >&2; exit 1; }
 settled "$held" ''
 census_is no "census: the test's process group $held still runs, so it lists again every second until its deadline" 'a live test process group'
 kill -- "-$held"
