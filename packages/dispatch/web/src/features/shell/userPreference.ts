@@ -14,6 +14,7 @@ export type UserPreference =
   | "issue.drawer"
   | "issue.margin-sections"
   | "issue.page"
+  | "issue.property-groups"
   | "project.board-edges"
   | "project.board-lanes"
   | "project.issue-filters"
