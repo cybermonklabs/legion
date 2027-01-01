@@ -18,6 +18,7 @@ import {
   quoteSelection,
   useQuoteTarget,
 } from "./quote-reply";
+import { useSelectionKeysInModals } from "./selection-keys-in-modals";
 
 const MARGIN = 12;
 const GAP = 4;
@@ -110,6 +111,7 @@ function BarButton({
 }
 
 export function SelectedWordsBar(): ReactNode {
+  useSelectionKeysInModals();
   const [shown, setShown] = useState<{ selection: QuotableSelection; touch: boolean } | null>(null);
   const barRef = useRef<HTMLDivElement>(null);
 
