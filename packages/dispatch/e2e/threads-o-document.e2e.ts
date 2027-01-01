@@ -406,25 +406,30 @@ async function landedFromTheInbox(
     `for ${reader}, o on ${decision.name} opened ${addressOf(page)} with its block in view; Back next`
   );
 }
-async function expectWordsKept(page: Page, reader: string): Promise<void> {
-  const boxes = () =>
-    page
-      .getByTestId("inbox-pane")
-      .getByRole("textbox", { name: "Ask a question back" })
-      .evaluateAll((drawn) =>
-        drawn.map((box) => ({
-          shown: box.getClientRects().length > 0 && getComputedStyle(box).visibility !== "hidden",
-          value: (box as HTMLTextAreaElement).value,
-          within: box.closest("[data-testid]")?.getAttribute("data-testid") ?? "none",
-        }))
-      );
-  await expect
-    .poll(async () => (await boxes()).some(({ shown, value }) => shown && value === DRAFT), {
-      message: "a shown box labelled Ask a question back holds the words typed before o",
-    })
-    .toBe(true);
+function replyOf(scope: Locator, decision: InboxDecision): Locator {
+  return scope
+    .getByTestId(`ask-${decision.id}`)
+    .getByRole("textbox", { name: "Ask a question back" });
+}
+async function expectWordsKept(
+  scope: Locator,
+  decision: InboxDecision,
+  reader: string
+): Promise<void> {
+  await expect(
+    replyOf(scope, decision),
+    `for ${reader}, the words typed before o stayed in ${decision.name}'s box`
+  ).toHaveValue(DRAFT);
+  const boxes = await scope
+    .getByRole("textbox", { name: "Ask a question back" })
+    .evaluateAll((drawn) =>
+      drawn.map((box) => ({
+        value: (box as HTMLTextAreaElement).value,
+        within: box.closest("[data-testid^='ask-']")?.getAttribute("data-testid") ?? "none",
+      }))
+    );
   console.log(
-    `for ${reader}, the Inbox pane's boxes labelled Ask a question back after Back: ${JSON.stringify(await boxes())}`
+    `for ${reader}, after Back the boxes labelled Ask a question back are ${JSON.stringify(boxes)}; ${decision.name} is ask-${decision.id}`
   );
 }
 async function rowAfter(page: Page, list: string, rowId: string): Promise<string> {
@@ -865,18 +870,14 @@ for (const [conversation, reader] of INBOX_READERS) {
         "data-inbox-row",
         decision.id
       );
-      await page
-        .getByTestId("inbox-pane")
-        .getByRole("textbox", { name: "Ask a question back" })
-        .first()
-        .fill(DRAFT);
+      await replyOf(page.getByTestId("inbox-pane"), decision).fill(DRAFT);
       await page.keyboard.press("Escape");
       await expect(far, "Escape from the words gave the Inbox's row the focus").toBeFocused();
       await far.evaluate((row) => row.scrollIntoView({ block: "center" }));
       const next = await expectBackAtTheRow(page, INBOX_LIST, far, async () => {
         await landedFromTheInbox(page, reader, `${spec}#b-${decision.block}`, decision);
       });
-      await expectWordsKept(page, reader);
+      await expectWordsKept(page.getByTestId("inbox-pane"), decision, reader);
       await page.keyboard.press("j");
       await expect(
         inboxList(page).locator(`[data-inbox-row="${next}"]`),
@@ -906,8 +907,7 @@ for (const [conversation, reader] of INBOX_READERS) {
       await stepTo(page, far, decision.name);
       await page.keyboard.press("Enter");
       await expect(readingViewOf(page, decision.id), `Enter opened ${decision.name}`).toBeVisible();
-      const reply = readingView(page).locator("textarea").first();
-      await reply.fill(DRAFT);
+      await replyOf(readingView(page), decision).fill(DRAFT);
       await backToList(page);
       await expect(far, `the list gave ${decision.name} the focus`).toBeFocused();
       await far.evaluate((row) => row.scrollIntoView({ block: "center" }));
@@ -926,10 +926,7 @@ for (const [conversation, reader] of INBOX_READERS) {
         readingViewOf(page, decision.id),
         `Enter opened ${decision.name} again`
       ).toBeVisible();
-      await expect(
-        readingView(page).locator("textarea").first(),
-        "the words typed in the reading view stayed"
-      ).toHaveValue(DRAFT);
+      await expectWordsKept(readingView(page), decision, reader);
       console.log(
         `in the Inbox at 800 px in one column, for ${reader}, Back after o reached the list and put the row back`
       );
