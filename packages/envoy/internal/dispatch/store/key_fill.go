@@ -77,6 +77,9 @@ func (l RowSecurityList) keyFills() []keyFill {
 		if name == "definitions" {
 			fills = append(fills, keyFill{table: name, progress: "definitions_answer_author", statement: projectsOfAnswers})
 		}
+		if name == "events" && l.judgesReplyPreviews() {
+			fills = append(fills, l.replyPreviews())
+		}
 		fill := keyFill{table: name, rowLimit: table.FillRowLimit, unsourced: l.unsourcedRow(name)}
 		if len(table.CustomKeyColumns) != 0 {
 			fill.statement = `with changed as (
@@ -462,6 +465,9 @@ func (l RowSecurityList) unsourcedRow(name string) string {
 		return "t.maker_project_key = '" + EveryProjectTarget + "'"
 	}
 	table := l[name]
+	if table.ClosedUnplaced {
+		return "(" + l.unfilledRow(name, "t") + ") or " + table.holdsMarker("t."+table.TargetColumn(), []string{NobodyTarget})
+	}
 	var counted []string
 	if len(table.CustomKeyColumns) == 0 {
 		counted = append(counted, "("+l.unfilledRow(name, "t")+")")

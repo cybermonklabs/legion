@@ -578,7 +578,7 @@ var ServerWaitBackgroundForTest = (*server).waitBackground
 
 func ServerWaitBackgroundFuncForTest(v *server) func() { return v.waitBackground }
 
-func ServerWriteAttemptWaitForTest(v *server) *func() time.Duration { return &v.WriteAttemptWait }
+func ServerWriteAttemptWaitForTest(v *server) *func() time.Duration { return &v.Hooks.WriteAttemptWait }
 
 var ServerWriteAttemptsForTest = (*server).writeAttempts
 
@@ -587,7 +587,7 @@ var ServerWriteBroadcastForTest = func(s *server, arg0 apicontext.Context, arg1 
 }
 
 func ServerWriteConflictedForTest(v *server) *func(route string, err error) {
-	return &v.WriteConflicted
+	return &v.Hooks.WriteConflicted
 }
 
 var ServerWriteHandlerErrorForTest = (*server).WriteHandlerError
