@@ -162,7 +162,7 @@ func TestWhatElseDecidesASend(t *testing.T) {
 		{"one that needs a running agent, just after the loss", sending(t, lost(minute), fromSession, connectedOnly), "unavailable", "", false, false},
 		{"a session's, just after the loss", sending(t, lost(minute), fromSession), "stored", "", true, true},
 		{"a daemon's, just after the loss, and the role was claimed again", sending(t, claimedAgain, fromDaemon), "delivered", "", true, true},
-		{"it expired", sending(t, atWork, fromSession, recorded(rolelease.Outcome{Answer: was, Mailbox: "stream-1", Ended: rolelease.EndExpired})), "ended", "expired", false, false},
+		{"it expired", sending(t, atWork, fromSession, recorded(rolelease.Outcome{Answer: was, Mailbox: "stream-1", Ended: rolelease.EndExpired, Sequence: 3, EndedAt: endedAt})), "ended", "expired", false, false},
 		{"it was answered before, and the sender lost the project", sending(t, atWork, fromSession, recorded(rolelease.Outcome{Answer: was, Mailbox: "stream-1"}), func(in *rolelease.SendInput) { in.By.Projects = nil }), "refused", "topic_not_in_project", false, false},
 	} {
 		d := rolelease.Send(row.in)
@@ -248,26 +248,34 @@ func TestASendersAnswerNamesAHolderThatItSees(t *testing.T) {
 	}
 }
 
+var endedAt = time.Date(2026, 12, 27, 10, 0, 0, 0, time.UTC)
+
 func TestOutcomesAreReadWholeOrNotAtAll(t *testing.T) {
 	holder := &rolelease.AnswerHolder{Session: "s1", Process: "", State: native.HolderLive, Epoch: 9}
 	answer := func(result, reason string, h *rolelease.AnswerHolder) rolelease.SendAnswer {
 		return rolelease.SendAnswer{Result: result, Reason: reason, Holder: h}
 	}
+	stored := answer(rolelease.SendStored, "", nil)
 	codec(t, rolelease.EncodeOutcome, rolelease.DecodeOutcome,
 		[]rolelease.Outcome{
 			{Answer: answer(rolelease.SendDelivered, "", holder), Mailbox: "stream-1"},
-			{Answer: answer(rolelease.SendStored, "", nil), Mailbox: "stream-1", Ended: rolelease.EndExpired},
+			{Answer: stored, Mailbox: "stream-1", Ended: rolelease.EndExpired, Sequence: 3, EndedAt: endedAt},
+			{Answer: answer(rolelease.SendDelivered, "", holder), Mailbox: "stream-1", Ended: rolelease.EndConfirmed, Sequence: 4, EndedAt: endedAt},
 			{Answer: answer(rolelease.SendRefused, rolelease.SendHolderLapsed, holder), Mailbox: "stream-1"},
 		},
 		map[string]rolelease.Outcome{
 			"nothing":                      {},
-			"no mailbox":                   {Answer: answer(rolelease.SendStored, "", nil)},
+			"no mailbox":                   {Answer: stored},
 			"what is not known":            {Answer: answer(rolelease.SendUnavailable, "", nil), Mailbox: "stream-1"},
 			"a refusal without a reason":   {Answer: answer(rolelease.SendRefused, "", nil), Mailbox: "stream-1"},
 			"a reason of another kind":     {Answer: answer(rolelease.SendRefused, "lost", nil), Mailbox: "stream-1"},
 			"a reason for no refusal":      {Answer: answer(rolelease.SendStored, rolelease.SendTooLarge, nil), Mailbox: "stream-1"},
-			"a refused message that ended": {Answer: answer(rolelease.SendRefused, rolelease.SendTooLarge, nil), Mailbox: "stream-1", Ended: rolelease.EndExpired},
-			"another word for the end":     {Answer: answer(rolelease.SendStored, "", nil), Mailbox: "stream-1", Ended: "lost"},
+			"a refused message that ended": {Answer: answer(rolelease.SendRefused, rolelease.SendTooLarge, nil), Mailbox: "stream-1", Ended: rolelease.EndExpired, Sequence: 3, EndedAt: endedAt},
+			"another word for the end":     {Answer: stored, Mailbox: "stream-1", Ended: "lost", Sequence: 3, EndedAt: endedAt},
+			"an end of no copy":            {Answer: stored, Mailbox: "stream-1", Ended: rolelease.EndExpired, EndedAt: endedAt},
+			"an end at no time":            {Answer: stored, Mailbox: "stream-1", Ended: rolelease.EndExpired, Sequence: 3},
+			"a copy without an end":        {Answer: stored, Mailbox: "stream-1", Sequence: 3},
+			"a time without an end":        {Answer: stored, Mailbox: "stream-1", EndedAt: endedAt},
 			"a holder without an epoch":    {Answer: answer(rolelease.SendDelivered, "", &rolelease.AnswerHolder{Session: "s1", State: native.HolderLive}), Mailbox: "stream-1"},
 			"a holder in no state":         {Answer: answer(rolelease.SendDelivered, "", &rolelease.AnswerHolder{Session: "s1", Epoch: 9}), Mailbox: "stream-1"},
 		})
@@ -286,9 +294,32 @@ func TestTheOutcomeSaysHowTheMessageEnded(t *testing.T) {
 		{"the answer was a refusal, and the copy landed late", &rolelease.Outcome{Answer: rolelease.SendAnswer{Result: rolelease.SendRefused, Reason: rolelease.SendUnclaimed}, Mailbox: "stream-1"}, stored},
 		{"the answer was for a mailbox that is gone", &rolelease.Outcome{Answer: delivered, Mailbox: "stream-0"}, stored},
 	} {
-		want := rolelease.Outcome{Answer: row.want, Mailbox: "stream-1", Ended: rolelease.EndRefused}
-		if got := rolelease.EndOutcome(row.prev, "stream-1", rolelease.EndRefused); !reflect.DeepEqual(got, want) {
+		want := rolelease.Outcome{Answer: row.want, Mailbox: "stream-1", Ended: rolelease.EndRefused, Sequence: 3, EndedAt: endedAt}
+		if got := rolelease.EndOutcome(row.prev, "stream-1", rolelease.EndRefused, 3, endedAt); !reflect.DeepEqual(got, want) {
 			t.Errorf("%s: %+v", row.what, got)
+		}
+	}
+}
+
+func TestAnEndStandsForItsCopyAndForEachCopyStoredAfterIt(t *testing.T) {
+	ended := &rolelease.Outcome{Answer: rolelease.SendAnswer{Result: rolelease.SendStored}, Mailbox: "stream-1", Ended: rolelease.EndExpired, Sequence: 3, EndedAt: endedAt}
+	open := &rolelease.Outcome{Answer: rolelease.SendAnswer{Result: rolelease.SendStored}, Mailbox: "stream-1"}
+	for _, row := range []struct {
+		what     string
+		o        *rolelease.Outcome
+		mailbox  string
+		sequence uint64
+		want     rolelease.CopyEnd
+	}{
+		{"no outcome", nil, "stream-1", 3, rolelease.CopyOpen},
+		{"an outcome without an end", open, "stream-1", 3, rolelease.CopyOpen},
+		{"an end in a mailbox that is gone", ended, "stream-0", 3, rolelease.CopyOpen},
+		{"the copy that it was decided for", ended, "stream-1", 3, rolelease.CopyDecided},
+		{"a copy stored after it", ended, "stream-1", 4, rolelease.CopyAgain},
+		{"a copy that was gone before it", ended, "stream-1", 2, rolelease.CopyGone},
+	} {
+		if got := row.o.EndFor(row.mailbox, row.sequence); got != row.want {
+			t.Errorf("%s: %d, want %d", row.what, got, row.want)
 		}
 	}
 }
