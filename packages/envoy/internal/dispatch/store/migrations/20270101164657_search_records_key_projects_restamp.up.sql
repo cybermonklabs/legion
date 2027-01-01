@@ -5,11 +5,13 @@
 -- filter_projects_truncated that the new stamp takes off, or one whose filter_project_keys lack a project that its key names
 -- and that exists. It does so with an update that writes no column of its own, as the key fill does, and the stamp passes the
 -- new keys on to the record's opened hits (dispatch_search_record_changes). It writes no other record, and leaves a record
--- without keys to the key fill. The subquery of the key's projects is the one of 20270101164656 with r.words for new.words.
+-- without filter_project_keys or filter_projects_truncated to the key fill; a record that has those and no maker_key gets
+-- all its keys here. The subquery of the key's projects is the one of 20270101164656 with r.words for new.words.
 --
 -- It first locks each such record for update, so that an opened hit of it that is stored meanwhile waits for this migration
--- and takes the new keys: the update alone changes no key of the record, which such a hit would not wait for. These row
--- locks hold off no read and no write of another record, and the scan of search_records reads the shape of each record first.
+-- and takes the new keys: the update alone changes no key of the record, which such a hit would not wait for. A deletion
+-- of such a record, as by the sweep of records older than 90 days, waits too. These row locks hold off no read and no write
+-- of another record, and the scan of search_records reads the shape of each record first.
 --
 -- The stamp reads the project of an agent's session anew, so the search of a session that it stamps again takes the project
 -- that its session has now, as the key fill gives to a record without keys.

@@ -34,10 +34,10 @@ import (
 // see SECRET, searches SECRET-1 without a direct key read. The records that the server's rule lists to each reader are the
 // ones that the row policy gives that reader on the request role: gus reads his own, iris the search beside OPEN, erin
 // her own, and alice, who sees every project, all.
-// frank is the one difference: the server's rule lists no search without a project filter to a restricted member, and
-// the policy gives him his own, which names only SECRET. gus opens a hit of his search for SECRET-1 on the request
-// pool; once he is off SECRET's list, neither rule gives him a search of SECRET's key nor the hit, and a new hit of it
-// is refused as one of a search that nobody made.
+// frank is the difference that this test reads, and the docs of search name the others: the server's rule lists no
+// search without a project filter to a restricted member, and the policy gives him his own, which names only SECRET.
+// gus opens a hit of his search for SECRET-1 on the request pool; once he is off SECRET's list, neither rule gives him
+// a search of SECRET's key nor the hit, and a new hit of it is refused as one of a search that nobody made.
 func TestTheRowPolicyReadsAKeySearchAsTheServersRuleDoes(t *testing.T) {
 	t.Parallel()
 	handler, database, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
