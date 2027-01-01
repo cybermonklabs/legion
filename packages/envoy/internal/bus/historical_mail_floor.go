@@ -18,18 +18,6 @@ var ErrHistoricalMailFloorUnanswered = errors.New("no listener answered the hist
 // ErrHistoricalMailFloorRefused says that a listener answered the floor request with an error.
 var ErrHistoricalMailFloorRefused = errors.New("the listener refused the historical mailbox floor request")
 
-// ErrHistoricalMailOriginalPending says that the mailbox floor selects the original and its ack floor
-// has not reached it, so the original can still reach the session.
-var ErrHistoricalMailOriginalPending = errors.New("the mailbox floor shows the original still pending; repeat after the listener settles it")
-
-// ErrHistoricalMailFloorSnapshotRefused says that the floor came from the floor-only process's
-// snapshot, which proves a held copy settled but never an inventory-only copy pending.
-var ErrHistoricalMailFloorSnapshotRefused = errors.New("only the floor-only process's snapshot answered the mailbox floor, and an inventory-only copy is not delivered on its answer")
-
-// HistoricalMailFloorSnapshotResponder is the Responder of every floor that the floor-only process
-// answers from the snapshot it took at its start.
-const HistoricalMailFloorSnapshotResponder = "floor-only-snapshot"
-
 // HistoricalMailFloorRequest names one session mailbox and the notification stream position at
 // which Dispatch read the stream.
 type HistoricalMailFloorRequest struct {
@@ -54,6 +42,31 @@ func (c *Client) RequestHistoricalMailboxFloor(ctx context.Context, req Historic
 	if err := req.check(); err != nil {
 		return HistoricalMailboxFloor{}, err
 	}
+	return c.askHistoricalMailFloor(ctx, req)
+}
+
+// HistoricalMailFloorProbeSource is the source of the answer to a probe: a floor request that names
+// a stream and no mailbox.
+const HistoricalMailFloorProbeSource = "probe"
+
+// ProbeHistoricalMailFloor asks the listeners' floor queue whether a member serves the notification
+// stream streamID now, and names no mailbox. Only listeners of this release serve the queue, so an
+// answer shows that one of them serves now; ErrHistoricalMailFloorUnanswered says that none answered.
+func (c *Client) ProbeHistoricalMailFloor(ctx context.Context, streamID string) error {
+	if streamID == "" || len(streamID) > 128 {
+		return errors.New("invalid historical mailbox floor probe")
+	}
+	floor, err := c.askHistoricalMailFloor(ctx, HistoricalMailFloorRequest{StreamID: streamID})
+	if err != nil {
+		return err
+	}
+	if floor.Source != HistoricalMailFloorProbeSource {
+		return fmt.Errorf("%w: the probe's answer has source %q", ErrHistoricalMailFloorRefused, floor.Source)
+	}
+	return nil
+}
+
+func (c *Client) askHistoricalMailFloor(ctx context.Context, req HistoricalMailFloorRequest) (HistoricalMailboxFloor, error) {
 	data, err := json.Marshal(req)
 	if err != nil {
 		return HistoricalMailboxFloor{}, err
@@ -88,24 +101,6 @@ func (c *Client) RequestHistoricalMailboxFloor(ctx context.Context, req Historic
 
 // ServeHistoricalMailFloor registers this client as one member of the listeners' floor queue.
 func (c *Client) ServeHistoricalMailFloor(ctx context.Context) (*nats.Subscription, error) {
-	return c.serveHistoricalMailFloor(ctx, c.readSelectedHistoricalMailboxFloor)
-}
-
-// ServeHistoricalMailFloorSnapshot registers this client as one member of the listeners' floor
-// queue that answers from snapshot, a floor read once per mailbox, and marks each floor with
-// HistoricalMailFloorSnapshotResponder.
-func (c *Client) ServeHistoricalMailFloorSnapshot(ctx context.Context, snapshot func(HistoricalMailFloorRequest) (HistoricalMailboxFloor, error)) (*nats.Subscription, error) {
-	return c.serveHistoricalMailFloor(ctx, func(_ context.Context, req HistoricalMailFloorRequest) (HistoricalMailboxFloor, error) {
-		if err := req.check(); err != nil {
-			return HistoricalMailboxFloor{}, err
-		}
-		floor, err := snapshot(req)
-		floor.Responder = HistoricalMailFloorSnapshotResponder
-		return floor, err
-	})
-}
-
-func (c *Client) serveHistoricalMailFloor(ctx context.Context, read func(context.Context, HistoricalMailFloorRequest) (HistoricalMailboxFloor, error)) (*nats.Subscription, error) {
 	logger := c.log()
 	return c.SubscribeCore(HistoricalMailFloorSubject, func(message *nats.Msg) {
 		if ctx.Err() != nil || message.Subject != HistoricalMailFloorSubject || !ControllerDeliveryReplyMatches(message.Reply, HistoricalMailFloorReplyPrefix) {
@@ -113,7 +108,7 @@ func (c *Client) serveHistoricalMailFloor(ctx context.Context, read func(context
 		}
 		request, cancel := context.WithTimeout(ctx, PublishBound/2)
 		defer cancel()
-		encoded, err := json.Marshal(answerHistoricalMailFloor(request, message.Data, read))
+		encoded, err := json.Marshal(c.answerHistoricalMailFloor(request, message.Data))
 		if err != nil {
 			logger.Error("encode the historical mailbox floor reply", "error", err)
 			return
@@ -124,12 +119,22 @@ func (c *Client) serveHistoricalMailFloor(ctx context.Context, read func(context
 	}, HistoricalMailFloorQueue)
 }
 
-func answerHistoricalMailFloor(ctx context.Context, data []byte, read func(context.Context, HistoricalMailFloorRequest) (HistoricalMailboxFloor, error)) ControllerDeliveryAnswer {
+func (c *Client) answerHistoricalMailFloor(ctx context.Context, data []byte) ControllerDeliveryAnswer {
 	var req HistoricalMailFloorRequest
 	if err := json.Unmarshal(data, &req); err != nil {
 		return ControllerDeliveryAnswer{Error: "decode the historical mailbox floor request: " + err.Error()}
 	}
-	floor, err := read(ctx, req)
+	if req.SessionID == "" && req.Last == 0 {
+		stream, err := c.HistoricalMailStreamFromLeader(ctx)
+		if err != nil {
+			return ControllerDeliveryAnswer{Error: err.Error()}
+		}
+		if req.StreamID == "" || stream.ID != req.StreamID {
+			return ControllerDeliveryAnswer{Error: fmt.Sprintf("the probe names stream %q, not %q", req.StreamID, stream.ID)}
+		}
+		return ControllerDeliveryAnswer{Value: json.RawMessage(`{"source":"` + HistoricalMailFloorProbeSource + `","start_sequence":0,"ack_floor":0,"pending":0,"ack_pending":0}`)}
+	}
+	floor, err := c.readSelectedHistoricalMailboxFloor(ctx, req)
 	if err != nil {
 		return ControllerDeliveryAnswer{Error: err.Error()}
 	}

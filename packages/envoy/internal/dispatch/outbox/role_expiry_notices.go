@@ -287,7 +287,7 @@ func recordKeptExpiry(ctx context.Context, deps Deps, instance uuid.UUID, stored
 				}
 				if !routed {
 					refusal = fmt.Errorf("event %d was never routed to role %s", eventID, notice.Role)
-				} else if written.commitComment, err = recordExpiry(ctx, deps, tx, eventID, notice, eventType == model.ControllerFeedEventType); err != nil {
+				} else if written.commitComment, err = recordExpiry(ctx, deps, tx, eventID, streamID, notice, eventType == model.ControllerFeedEventType); err != nil {
 					return holderWrite{}, err
 				}
 			}
@@ -571,7 +571,7 @@ func routedEventToRole(ctx context.Context, tx pgx.Tx, eventID int64, role strin
 	return
 }
 
-func recordExpiry(ctx context.Context, deps Deps, tx pgx.Tx, eventID int64, notice bus.KeptCopyExpiry, controllerFeed bool) (model.CommitComment, error) {
+func recordExpiry(ctx context.Context, deps Deps, tx pgx.Tx, eventID int64, streamID string, notice bus.KeptCopyExpiry, controllerFeed bool) (model.CommitComment, error) {
 	keptAt, droppedAt := time.UnixMilli(notice.KeptAt).UTC(), time.UnixMilli(notice.DroppedAt).UTC()
 	attempts := slog.Group("expiry", "event_id", eventID, "role", notice.Role, "notice_attempt", notice.Attempt,
 		"copy_sequence", notice.Sequence, "dedupe_key", notice.DedupeKey)
@@ -599,17 +599,30 @@ func recordExpiry(ctx context.Context, deps Deps, tx pgx.Tx, eventID int64, noti
 		slog.Info("dispatch outbox: an expiry notice names a copy of an event the role is owed no more: it was forwarded to the holder or skipped; nothing is kept again", attempts)
 		return nil, nil
 	}
-	undelivered := !controllerFeed && attempt >= maxRoleKeeps
+	replaced, err := historicalKeptCopyReplaced(ctx, tx, streamID, notice)
+	if err != nil {
+		return nil, err
+	}
+	undelivered := !controllerFeed && attempt >= maxRoleKeeps && !replaced
+	outcome := expiryUndelivered
+	if replaced {
+		outcome = expiryForwarded
+	}
 	tag, err := tx.Exec(ctx, `
 		insert into outbox_role_copy_expiries
 			(event_id, role, keep_attempt, copy_sequence, dedupe_key, kept_at, dropped_at, settled_at, outcome)
 		values ($1, $2, $3, $4, $5, $6, $7, case when $8 then now() end, case when $8 then $9 end)
 		on conflict (event_id, role, keep_attempt) do nothing
-	`, eventID, notice.Role, attempt, int64(notice.Sequence), notice.DedupeKey, keptAt, droppedAt, undelivered, expiryUndelivered)
+	`, eventID, notice.Role, attempt, int64(notice.Sequence), notice.DedupeKey, keptAt, droppedAt, undelivered || replaced, outcome)
 	if err != nil {
 		return nil, err
 	}
 	if tag.RowsAffected() == 0 {
+		return nil, nil
+	}
+	if replaced {
+		slog.Info("dispatch outbox: an expiry notice names a historical kept copy that custody replaced and delivered; nothing is kept again",
+			attempts, "keeps", attempt)
 		return nil, nil
 	}
 	if !undelivered {
@@ -622,4 +635,20 @@ func recordExpiry(ctx context.Context, deps Deps, tx pgx.Tx, eventID int64, noti
 		known = rolesend.Account{Arrival: rolesend.MayHaveArrived, Why: undeliveredLastKeepUnproven, Own: true}
 	}
 	return endRoleDelivery(ctx, deps, tx, undeliveredCopy{eventID: eventID, role: notice.Role, keeps: attempt, known: known})
+}
+
+func historicalKeptCopyReplaced(ctx context.Context, tx pgx.Tx, streamID string, notice bus.KeptCopyExpiry) (bool, error) {
+	var subject string
+	err := tx.QueryRow(ctx, `
+		select subject from public.historical_dispatch_mail
+		where stream_id = $1 and stream_sequence = $2 and delivered_sequence is not null
+	`, streamID, int64(notice.Sequence)).Scan(&subject)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	role, kept := bus.HistoricalKeptDispatchRole(subject)
+	return kept && role == notice.Role, nil
 }

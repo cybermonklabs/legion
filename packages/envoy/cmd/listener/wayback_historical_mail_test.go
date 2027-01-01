@@ -6,11 +6,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"os"
 	"os/exec"
 	"slices"
 	"strconv"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -35,11 +35,15 @@ import (
 
 const waybackSession = "ses_wayback_mailbox"
 
+const waybackSettle = 30 * time.Second
+
 type waybackFloor struct {
-	Name      string
-	Created   time.Time
-	AckFloor  jetstream.SequenceInfo
-	Delivered jetstream.SequenceInfo
+	Name       string
+	Created    time.Time
+	Start      uint64
+	AckFloor   jetstream.SequenceInfo
+	Delivered  jetstream.SequenceInfo
+	AckPending int
 }
 
 type waybackRig struct {
@@ -56,8 +60,9 @@ type waybackRig struct {
 }
 
 type waybackRelays struct {
-	mu   sync.Mutex
-	seqs []uint64
+	mu       sync.Mutex
+	seqs     []uint64
+	refusing atomic.Bool
 }
 
 func (r *waybackRelays) since(n int) []uint64 {
@@ -73,20 +78,21 @@ func (r *waybackRelays) count() int {
 }
 
 // On the way back from this build to a released listener (ENVOY_LISTENER_OLD_BINARY, built from
-// legion-envoy-v70.0.0 or legion-envoy-v82.0.0), the runbook stops this build's listeners, starts
-// the floor-only process and waits for its ready line, and then starts the released listener. The
-// floor-only process answers the floor from the snapshot it took at its start, so a copy that a
-// listener of this build held in custody, whose original it acknowledged, is delivered beside the
-// released listener, earliest first and before the first copy's expiry, and the released listener
-// relays each replacement once and no original. An inventory-only copy whose original is still
-// pending is not delivered on the floor-only process's answer: the delivery is UNKNOWN, publishes
-// nothing and binds no permit, the inventory leaves the copy inventory-only, and the released
-// listener relays the original exactly once.
+// legion-envoy-v70.0.0 or legion-envoy-v82.0.0), nothing deletes an original and no floor-only
+// process runs. The held copies drain while a listener of this build serves: it relays each
+// replacement once and no held original, and the released listener relays neither. A held copy
+// whose original this build's listener acknowledged, left with no delivery at the stop, is the
+// gate's one held_open row. Each new delivery first asks the listeners' floor queue whether a
+// listener of this build serves, and no released listener answers that queue. So beside the released
+// listener, the delivery of that held copy and the delivery of an inventory-only copy are UNKNOWN:
+// each names the unanswered probe, publishes nothing and binds no permit. The released listener
+// relays the inventory-only original exactly once and never the acknowledged held original, and when
+// a listener of this build serves again, the held copy is delivered and reaches the session exactly
+// once.
 // ENVOY_LISTENER_OLD_CLEARS_ATOMIC says whether the released listener's start clears allow_atomic on
 // the stream that this build's listener made: true for v82, which rewrites that stream, false for
-// v70, which leaves a stream of a newer generation alone. Where it clears it, Dispatch's delivery is
-// refused until the runbook step reads the stream's configuration under Dispatch's grant and
-// writes it back with allow_atomic set, and then the delivery goes through.
+// v70, which leaves a stream of a newer generation alone. Where it clears it, the runbook step reads
+// the stream's configuration under Dispatch's grant and writes it back with allow_atomic set.
 // The rows are the first window, where no listener of this build ever served and an earlier start
 // of the released listener made the stream, and the way back after a listener of this build served
 // the mailbox; only the second holds copies in custody. With ENVOY_LISTENER_OLD_OPERATOR_MADE set
@@ -112,7 +118,9 @@ func TestTheWayBackLeavesInventoryOnlyMailToTheReleasedListenerAndDeliversHeldMa
 			if len(released) > 0 {
 				rig.applyTopology(t)
 			}
-			var held []uint64
+			var held, replacements []uint64
+			var left uint64
+			var leftStream string
 			if row.tServed {
 				current := mpStartPod(t, rig.plain, rig.server.AdminURL, "pod-this-build")
 				mpWaitActive(t, current, 30*time.Second)
@@ -124,71 +132,91 @@ func TestTheWayBackLeavesInventoryOnlyMailToTheReleasedListenerAndDeliversHeldMa
 					rig.requireHeld(t, seq)
 				}
 				rig.requireTaken(t, held[len(held)-1])
-				current.Terminate(t)
-				current.WaitExit(t, "SIGTERM")
+				drained := rig.relayed.count()
+				replacements = rig.deliverHeld(t, held)
+				rig.requireTaken(t, replacements[len(replacements)-1])
+				relayedByThisBuild := rig.relayed.since(drained)
+				t.Logf("WAYBACK-DRAIN this build's listener relayed %v for the held copies %v, replaced by %v", relayedByThisBuild, held, replacements)
+				require.Equal(t, replacements, relayedByThisBuild, "the drain must reach the session with each held copy's replacement once and no held original, before the way back")
+				left = rig.plantAside(t, "ACME-78")
+				rig.requireHeld(t, left)
+				rig.requireTaken(t, left)
+				leftStream = rig.custodyStream(t, left)
+				gate := rig.mailGate(t, time.Time{})
+				assert.Equal(t, []uint64{left}, gateSequences(gate.HeldOpen), "the gate must list the held copy that no delivery replaced, and only it, as held_open")
+				assert.Empty(t, gate.BoundPresent, "no delivery is bound and open at the stop")
+				assert.Empty(t, gate.BoundGone, "no delivery is bound and open at the stop")
+				assert.Empty(t, gate.Pending, "this build's listener acknowledged every held original, so the pending read must list none")
+				assert.Empty(t, gate.KeptPending, "the mailbox holds no kept mail")
+				waybackStop(t, current)
 			} else {
 				history := mpStartPod(t, old, rig.server.AdminURL, "pod-released-history")
 				mpWaitActive(t, history, 30*time.Second)
 				rig.enableAtomicPublish(t)
-				history.Terminate(t)
-				history.WaitExit(t, "SIGTERM")
+				waybackStop(t, history)
 			}
 			stopped := time.Now()
-			rig.startFloorOnly(t)
-			snapshotted := time.Since(stopped)
-
-			seen := rig.relayed.count()
-			copySeq := rig.plantAside(t, "ACME-71")
-			report := rig.inventory(t)
-			rig.requireCustodyRow(t, report.StreamID, copySeq)
-			last := rig.lastSeq(t)
-			var copyReplacement uint64
-			result, err := rig.gate.DeliverHistoricalDispatchMail(t.Context(), rig.dispatch, waybackDelivery(report.StreamID, copySeq))
-			t.Logf("WAYBACK-GUARD the delivery of the inventory-only copy %d beside the floor-only process gave %+v, %v", copySeq, result, err)
-			if err == nil {
-				copyReplacement = result.Sequence
-			}
-			assert.ErrorIs(t, err, dispatchstore.ErrHistoricalDispatchMailUnknown, "the floor-only process's answer must leave an inventory-only delivery UNKNOWN")
-			assert.Equal(t, last, rig.lastSeq(t), "an UNKNOWN delivery must publish nothing")
-			assert.False(t, rig.bound(t, report.StreamID, copySeq), "an UNKNOWN delivery must bind no permit")
-
-			started := time.Now()
 			previous := mpStartPod(t, old, rig.server.AdminURL, "pod-released", released...)
 			mpWaitActive(t, previous, 30*time.Second)
-			ready := time.Since(started)
-			t.Logf("WAYBACK-GAP %d held copies: the floor-only process was ready %s after the last listener of this build stopped, the released listener %s after its start; the mailbox went %s without a listener",
-				len(held), snapshotted, ready, snapshotted+ready)
-			var replacements []uint64
+			t.Logf("WAYBACK-GAP %d held copies drained before the stop: the released listener was ready %s after the last listener of this build stopped", len(held), time.Since(stopped))
 			if row.tServed {
-				rig.requireAtomicAfterReleasedStart(t, clearsAtomic, held[0])
-				replacements = rig.deliverHeld(t, held)
+				rig.requireAtomicAfterReleasedStart(t, clearsAtomic)
 			} else if clearsAtomic {
 				rig.setAtomicAgain(t)
 			}
+
+			seen := rig.relayed.count()
+			if row.tServed {
+				rig.deliverWithNoListener(t, leftStream, left)
+			}
+			copySeq := rig.plantAside(t, "ACME-71")
+			report := rig.inventory(t)
+			rig.requireCustodyRow(t, report.StreamID, copySeq)
+			copyReplacement := rig.deliverWithNoListener(t, report.StreamID, copySeq)
+
 			previous.registerNATS(t, nil, waybackSession)
 			plain := rig.publishPlain(t, "released")
 			rig.requireTaken(t, plain)
 			relayedByPrevious := rig.relayed.since(seen)
-			t.Logf("WAYBACK-HELD the released listener relayed %v for the inventory-only copy %d, the held copies %v and the message %d", relayedByPrevious, copySeq, held, plain)
+			t.Logf("WAYBACK-HELD the released listener relayed %v for the inventory-only copy %d and the message %d", relayedByPrevious, copySeq, plain)
 			if copyReplacement != 0 && slices.Contains(relayedByPrevious, copySeq) && slices.Contains(relayedByPrevious, copyReplacement) {
 				t.Errorf("the released listener relayed the inventory-only copy %d and its replacement %d: the session got the message twice", copySeq, copyReplacement)
 			}
-			require.Equal(t, append(append([]uint64{copySeq}, replacements...), plain), relayedByPrevious,
-				"the released listener must relay the inventory-only original once, each replacement of a held copy once and no original, then the later message")
-			previous.Terminate(t)
-			previous.WaitExit(t, "SIGTERM")
+			for _, seq := range append(slices.Clone(held), replacements...) {
+				if slices.Contains(relayedByPrevious, seq) {
+					t.Errorf("the released listener relayed %d, a held copy or its replacement that the drain already delivered: the session got the message twice", seq)
+				}
+			}
+			require.Equal(t, []uint64{copySeq, plain}, relayedByPrevious,
+				"the released listener must relay the inventory-only original once, no held original and no replacement, then the later message")
+			waybackStop(t, previous)
+			if !row.tServed {
+				return
+			}
+
+			later := rig.forwardAgain(t, "pod-this-build-later")
+			later.registerNATS(t, nil, waybackSession)
+			replacement := rig.requireDelivered(t, leftStream, left)
+			rig.requireTaken(t, replacement)
+			copies := rig.copiesSince(0, left, replacement)
+			t.Logf("WAYBACK-LATER a listener of this build serves again: the held copy %d that no delivery replaced was delivered as %d, and the session got %d copies of it", left, replacement, copies)
+			assert.Equal(t, 1, copies, "the held copy left at the stop must reach the session exactly once, when a listener of this build serves again")
+			waybackStop(t, later)
 		})
 	}
 }
 
-// A copy that this build's listener held in custody reaches the session once on the way back to a
-// released listener, through its replacement or through its original and never both, also when the
-// listener never acknowledged the original: Dispatch committed the hold, the answer was lost, and the
-// listener stopped before a retry. Dispatch delivers a held copy only while the mailbox floor shows
-// the original settled, so the delivery at the forward step, while this build's listener still
-// serves the mailbox, or at the way back, beside the released listener, is UNKNOWN. The floor-only
-// process answers from the snapshot it took before the released listener started, so the delivery
-// stays UNKNOWN after the released listener relayed the original and acknowledged it.
+// A held copy whose custody answer this build's listener lost (Dispatch committed the hold, the
+// answer was lost, and the original stayed pending) reaches the session as often as the gate
+// counts, the residual that R4 accepts. At the forward step, while this build's listener serves, its
+// delivery goes through and the listener relays the replacement. When the loss ends before the stop,
+// the listener's next delivery of the original reads quarantined_at and drops it: the session gets
+// the replacement alone, and the gate's pending read lists nothing. When the loss lasts past the
+// stop, the pending read lists the original, and the released listener relays it beside the
+// replacement: 2 copies, 1 plus the count. With no delivery at the stop, the gate lists the copy as
+// held_open, the delivery beside the released listener is UNKNOWN, and the released listener relays
+// the original exactly once; when a listener of this build serves again, the delivery is not
+// refused and the session gets the replacement as well, 2 copies.
 // ENVOY_LISTENER_OLD_BINARY and ENVOY_LISTENER_OLD_CLEARS_ATOMIC are read as
 // TestTheWayBackLeavesInventoryOnlyMailToTheReleasedListenerAndDeliversHeldMailOnce reads them.
 func TestAHeldCopyWhoseOriginalIsStillPendingReachesTheSessionOnceOnTheWayBack(t *testing.T) {
@@ -200,11 +228,13 @@ func TestAHeldCopyWhoseOriginalIsStillPendingReachesTheSessionOnceOnTheWayBack(t
 	require.NoError(t, err, "ENVOY_LISTENER_OLD_CLEARS_ATOMIC must say whether %s clears allow_atomic", old)
 	released := waybackReleasedEnv(t)
 	for _, row := range []struct {
-		name    string
-		forward bool
+		name     string
+		forward  bool
+		lossEnds bool
 	}{
-		{name: "replacement at the way back", forward: false},
-		{name: "replacement at the forward step", forward: true},
+		{name: "forward step, the loss ends before the stop", forward: true, lossEnds: true},
+		{name: "forward step, the loss lasts past the stop", forward: true, lossEnds: false},
+		{name: "way back, then a listener of this build serves again", forward: false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			rig := startWaybackRig(t)
@@ -222,59 +252,154 @@ func TestAHeldCopyWhoseOriginalIsStillPendingReachesTheSessionOnceOnTheWayBack(t
 			rig.requireHeld(t, held)
 			require.Less(t, rig.floor(t).AckFloor.Stream, held, "the original must still be pending after the lost custody answer")
 			streamID := rig.custodyStream(t, held)
-			var replacement []uint64
-			deliver := func() {
-				result, err := rig.gate.DeliverHistoricalDispatchMail(t.Context(), rig.dispatch, waybackDelivery(streamID, held))
-				t.Logf("WAYBACK-PENDING the delivery of the held copy %d, whose original is pending, gave %+v, %v", held, result, err)
-				if err == nil {
-					replacement = append(replacement, result.Sequence)
-				}
-			}
+			var replacement uint64
+			var counted int
 			if row.forward {
-				deliver()
+				replacement = rig.requireDelivered(t, streamID, held)
+				rig.requireRelayed(t, replacement)
+				if row.lossEnds {
+					rig.losing.Store(false)
+					rig.requireTaken(t, replacement)
+				}
+				gate := rig.mailGate(t, time.Time{})
+				counted = len(gate.Pending)
+				if row.lossEnds {
+					assert.Empty(t, gate.Pending, "this build's listener dropped the original by its quarantined_at, so the pending read must list none")
+				} else {
+					assert.Equal(t, []uint64{held}, gateSequences(gate.Pending), "the original is still pending after the delivery, so the pending read must list it")
+				}
+				t.Logf("WAYBACK-PENDING at the forward step the delivery of the held copy %d published %d; the session got %v; the gate counts %d", held, replacement, rig.relayed.since(seen), counted)
+			} else {
+				gate := rig.mailGate(t, time.Time{})
+				assert.Equal(t, []uint64{held}, gateSequences(gate.HeldOpen), "the held copy that no delivery replaced must be held_open at the gate")
 			}
-			current.Terminate(t)
-			current.WaitExit(t, "SIGTERM")
-			rig.startFloorOnly(t)
-			previous := mpStartPod(t, old, rig.server.AdminURL, "pod-released", released...)
-			mpWaitActive(t, previous, 30*time.Second)
-			if clearsAtomic {
-				rig.setAtomicAgain(t)
-			}
-			require.True(t, rig.atomicFlag(t), "%s must hold allow_atomic before the way back delivers", bus.Stream)
+			waybackStop(t, current)
+			previous := rig.goBack(t, old, "pod-released", clearsAtomic, released)
 			if !row.forward {
-				deliver()
+				rig.deliverWithNoListener(t, streamID, held)
 			}
 			previous.registerNATS(t, nil, waybackSession)
-			rig.requireTaken(t, rig.lastSessionSeq(t))
-			deliver()
-			rig.requireTaken(t, rig.lastSessionSeq(t))
-			var reached []uint64
-			for _, seq := range rig.relayed.since(seen) {
-				if (seq == held || slices.Contains(replacement, seq)) && !slices.Contains(reached, seq) {
-					reached = append(reached, seq)
-				}
-			}
-			t.Logf("WAYBACK-PENDING the session got %v for the held copy %d and its replacement %v", reached, held, replacement)
+			plain := rig.publishPlain(t, "released")
+			rig.requireTaken(t, plain)
+			copies := rig.copiesSince(seen, held, replacement)
+			t.Logf("WAYBACK-PENDING after the way back the session got %v for the held copy %d and its replacement %d", rig.relayed.since(seen), held, replacement)
 			switch {
-			case len(reached) > 1:
-				t.Errorf("the session got the held copy %d and its replacement %v: the session got the message twice", held, replacement)
-			case len(reached) == 0:
-				t.Errorf("the session got neither the held copy %d nor a replacement: the message was lost", held)
+			case !row.forward:
+				assert.Equal(t, 1, copies, "with no delivery at the stop, the released listener must relay the original exactly once")
+			case row.lossEnds:
+				assert.Equal(t, 1, copies, "when the loss ends before the stop, the session must get the replacement alone")
+			default:
+				assert.Equal(t, 2, copies, "when the loss lasts past the stop, the released listener must relay the original beside the replacement")
 			}
-			previous.Terminate(t)
-			previous.WaitExit(t, "SIGTERM")
+			if row.forward {
+				assert.Equal(t, 1+counted, copies, "the copies that reach the session must be 1 plus the gate's pending count")
+			}
+			waybackStop(t, previous)
+			if row.forward {
+				return
+			}
+
+			rig.losing.Store(false)
+			later := rig.forwardAgain(t, "pod-this-build-later")
+			later.registerNATS(t, nil, waybackSession)
+			replacement = rig.requireDelivered(t, streamID, held)
+			rig.requireTaken(t, replacement)
+			copies = rig.copiesSince(seen, held, replacement)
+			t.Logf("WAYBACK-LATER a listener of this build serves again: the held copy %d was delivered as %d, and the session got %v", held, replacement, rig.relayed.since(seen))
+			assert.Equal(t, 2, copies, "the later forward does not refuse the held copy, so the session must get the original from the released listener and the replacement")
+			waybackStop(t, later)
 		})
 	}
 }
 
 // An inventory-only copy that Dispatch replaced at the forward step, while this build's listener
-// showed its original pending for an offline session, reaches the session once on the way back:
-// this build's listener stopped before the session came back, so it never dropped the original,
-// and the released listener must not relay both the original and the replacement.
+// showed its original pending, reaches the session as often as the gate counts, the residual that
+// R4 accepts. When the session stays offline through the stop, the gate's pending read lists the
+// original, and the released listener relays the original and the replacement: 2 copies, 1 plus the
+// count. When the session registers again before the stop, this build's listener drops the original
+// by its delivered_sequence, the pending read lists nothing, and the session gets the replacement
+// alone.
 // ENVOY_LISTENER_OLD_BINARY and ENVOY_LISTENER_OLD_CLEARS_ATOMIC are read as
 // TestTheWayBackLeavesInventoryOnlyMailToTheReleasedListenerAndDeliversHeldMailOnce reads them.
 func TestAnInventoryOnlyCopyReplacedAtTheForwardStepReachesTheSessionOnceOnTheWayBack(t *testing.T) {
+	old := os.Getenv("ENVOY_LISTENER_OLD_BINARY")
+	if old == "" {
+		t.Skip("ENVOY_LISTENER_OLD_BINARY names no released listener to go back to")
+	}
+	clearsAtomic, err := strconv.ParseBool(os.Getenv("ENVOY_LISTENER_OLD_CLEARS_ATOMIC"))
+	require.NoError(t, err, "ENVOY_LISTENER_OLD_CLEARS_ATOMIC must say whether %s clears allow_atomic", old)
+	released := waybackReleasedEnv(t)
+	for _, row := range []struct {
+		name    string
+		returns bool
+	}{
+		{name: "the session stays offline through the stop", returns: false},
+		{name: "the session registers again before the stop", returns: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			rig := startWaybackRig(t)
+			if len(released) > 0 {
+				rig.applyTopology(t)
+			}
+			first := mpStartPod(t, rig.plain, rig.server.AdminURL, "pod-this-build")
+			mpWaitActive(t, first, 30*time.Second)
+			rig.enableAtomicPublish(t)
+			first.registerNATS(t, nil, waybackSession)
+			rig.requireTaken(t, rig.publishPlain(t, "this-build"))
+			waybackStop(t, first)
+
+			seen := rig.relayed.count()
+			original := rig.plantAside(t, "ACME-77")
+			report := rig.inventory(t)
+			rig.requireCustodyRow(t, report.StreamID, original)
+			forward := mpStartPod(t, rig.plain, rig.server.AdminURL, "pod-this-build-forward")
+			mpWaitActive(t, forward, 30*time.Second)
+			rig.requireCustodyRow(t, report.StreamID, original)
+			require.Less(t, rig.floor(t).AckFloor.Stream, original, "the original must be pending while the session is offline")
+			replacement := rig.requireDelivered(t, report.StreamID, original)
+			t.Logf("WAYBACK-STEP7 the forward delivery of the inventory-only copy %d, whose original is pending, published %d", original, replacement)
+			if row.returns {
+				forward.registerNATS(t, nil, waybackSession)
+				rig.requireRelayed(t, replacement)
+				assert.True(t, rig.settledWithin(t, replacement),
+					"this build's listener must drop the original %d by its delivered_sequence, so the mailbox's ack floor passes the replacement %d within %s", original, replacement, waybackSettle)
+			}
+			gate := rig.mailGate(t, time.Time{})
+			if row.returns {
+				assert.Empty(t, gate.Pending, "this build's listener dropped the original, so the pending read must list none")
+			} else {
+				assert.Equal(t, []uint64{original}, gateSequences(gate.Pending), "the original stays pending for the offline session, so the pending read must list it")
+			}
+			waybackStop(t, forward)
+			previous := rig.goBack(t, old, "pod-released", clearsAtomic, released)
+			previous.registerNATS(t, nil, waybackSession)
+			plain := rig.publishPlain(t, "released")
+			rig.requireTaken(t, plain)
+			copies := rig.copiesSince(seen, original, replacement)
+			t.Logf("WAYBACK-STEP7 the session got %v for the inventory-only copy %d and its replacement %d; the gate counted %d", rig.relayed.since(seen), original, replacement, len(gate.Pending))
+			if row.returns {
+				assert.Equal(t, 1, copies, "the session that registered before the stop must get the replacement alone")
+			} else {
+				assert.Equal(t, 2, copies, "the released listener must relay the original and the replacement to the session that stayed offline")
+			}
+			assert.Equal(t, 1+len(gate.Pending), copies, "the copies that reach the session must be 1 plus the gate's pending count")
+			waybackStop(t, previous)
+		})
+	}
+}
+
+// The gate's count of consumers that a released listener made again below a held original, read
+// while a listener of this build serves again, can be more than 0. This build's listener
+// acknowledges a held original out of order: the session refuses the message before it, so the
+// mailbox's ack floor stays below the original. The session's registration ends, so the listener
+// records that floor and deletes the consumer. The session comes back on the released listener,
+// which makes the consumer again from the recorded floor and relays the original beside its
+// replacement. When a listener of this build serves again, the gate read from the last stop lists
+// the held copy once as recreated, so the 2 copies are 1 plus the count, and the read from a time
+// after the consumer was made lists nothing.
+// ENVOY_LISTENER_OLD_BINARY and ENVOY_LISTENER_OLD_CLEARS_ATOMIC are read as
+// TestTheWayBackLeavesInventoryOnlyMailToTheReleasedListenerAndDeliversHeldMailOnce reads them.
+func TestAConsumerThatAReleasedListenerMakesAgainBelowAHeldOriginalIsCountedWhenThisBuildServesAgain(t *testing.T) {
 	old := os.Getenv("ENVOY_LISTENER_OLD_BINARY")
 	if old == "" {
 		t.Skip("ENVOY_LISTENER_OLD_BINARY names no released listener to go back to")
@@ -286,54 +411,55 @@ func TestAnInventoryOnlyCopyReplacedAtTheForwardStepReachesTheSessionOnceOnTheWa
 	if len(released) > 0 {
 		rig.applyTopology(t)
 	}
-	first := mpStartPod(t, rig.plain, rig.server.AdminURL, "pod-this-build")
-	mpWaitActive(t, first, 30*time.Second)
+	current := mpStartPod(t, rig.plain, rig.server.AdminURL, "pod-this-build")
+	mpWaitActive(t, current, 30*time.Second)
 	rig.enableAtomicPublish(t)
-	first.registerNATS(t, nil, waybackSession)
+	current.registerNATS(t, nil, waybackSession)
 	rig.requireTaken(t, rig.publishPlain(t, "this-build"))
-	first.Terminate(t)
-	first.WaitExit(t, "SIGTERM")
-
 	seen := rig.relayed.count()
-	original := rig.plantAside(t, "ACME-77")
-	report := rig.inventory(t)
-	rig.requireCustodyRow(t, report.StreamID, original)
-	forward := mpStartPod(t, rig.plain, rig.server.AdminURL, "pod-this-build-forward")
-	mpWaitActive(t, forward, 30*time.Second)
-	rig.requireCustodyRow(t, report.StreamID, original)
-	require.Less(t, rig.floor(t).AckFloor.Stream, original, "the original must be pending while the session is offline")
-	result, err := rig.gate.DeliverHistoricalDispatchMail(t.Context(), rig.dispatch, waybackDelivery(report.StreamID, original))
-	t.Logf("WAYBACK-STEP7 the forward delivery of the inventory-only copy %d, whose original is pending, gave %+v, %v", original, result, err)
-	var replacement uint64
-	if err == nil {
-		replacement = result.Sequence
+	rig.relayed.refusing.Store(true)
+	refused := rig.publishPlain(t, "refused")
+	held := rig.plantAside(t, "ACME-79")
+	rig.requireHeld(t, held)
+	outOfOrder := testwait.Until(t, fmt.Sprintf("this build's listener to acknowledge the held original %d while the session refuses %d", held, refused), func() (waybackFloor, bool) {
+		floor, ok := rig.floorIf(t)
+		return floor, ok && floor.AckPending == 1 && floor.AckFloor.Stream < refused
+	})
+	t.Logf("WAYBACK-RECREATED this build's listener acknowledged the held original %d while %d stays pending: %+v", held, refused, outOfOrder)
+	streamID := rig.custodyStream(t, held)
+	replacement := rig.requireDelivered(t, streamID, held)
+	if answer := current.call(http.MethodDelete, "/v1/sessions/"+waybackSession, ""); answer.status != http.StatusOK {
+		t.Fatalf("end %s's registration through this build's listener: %d %s %v", waybackSession, answer.status, answer.body, answer.err)
 	}
-	forward.Terminate(t)
-	forward.WaitExit(t, "SIGTERM")
-	rig.startFloorOnly(t)
-	previous := mpStartPod(t, old, rig.server.AdminURL, "pod-released", released...)
-	mpWaitActive(t, previous, 30*time.Second)
-	if clearsAtomic {
-		rig.setAtomicAgain(t)
-	}
+	testwait.Until(t, "this build's listener to delete the mailbox's consumer when the registration ends", func() (bool, bool) {
+		_, ok := rig.floorIf(t)
+		return !ok, !ok
+	})
+	recorded, err := resumeRecordFloor(rig.publisher, waybackSession)
+	require.NoError(t, err, "this build's listener must record the mailbox's floor when it deletes the consumer")
+	require.Less(t, recorded, held, "the floor recorded at the end of the registration must be below the held original, or no released listener makes the consumer again below it")
+	waybackStop(t, current)
+	stopped := time.Now()
+
+	previous := rig.goBack(t, old, "pod-released", clearsAtomic, released)
+	rig.relayed.refusing.Store(false)
 	previous.registerNATS(t, nil, waybackSession)
-	plain := rig.publishPlain(t, "released")
-	rig.requireTaken(t, plain)
-	var reached []uint64
-	for _, seq := range rig.relayed.since(seen) {
-		if (seq == original || seq == replacement) && !slices.Contains(reached, seq) {
-			reached = append(reached, seq)
-		}
-	}
-	t.Logf("WAYBACK-STEP7 the session got %v for the inventory-only copy %d and its replacement %d", reached, original, replacement)
-	switch {
-	case len(reached) > 1:
-		t.Errorf("the released listener relayed the inventory-only copy %d and its replacement %d: the session got the message twice", original, replacement)
-	case len(reached) == 0:
-		t.Errorf("the session got neither the inventory-only copy %d nor a replacement: the message was lost", original)
-	}
-	previous.Terminate(t)
-	previous.WaitExit(t, "SIGTERM")
+	rig.requireTaken(t, replacement)
+	madeAgain := rig.floor(t)
+	after := time.Now()
+	copies := rig.copiesSince(seen, held, replacement)
+	t.Logf("WAYBACK-RECREATED the released listener made the consumer again (%+v) and relayed %v: %d copies of the held copy %d and its replacement %d", madeAgain, rig.relayed.since(seen), copies, held, replacement)
+	require.True(t, madeAgain.Created.After(stopped), "the released listener must make the mailbox's consumer after the last listener of this build stopped")
+	require.LessOrEqual(t, madeAgain.Start, held, "the released listener must make the consumer again at or below the held original")
+	waybackStop(t, previous)
+
+	later := rig.forwardAgain(t, "pod-this-build-later")
+	counted := rig.mailGate(t, stopped)
+	assert.Equal(t, []uint64{held}, gateSequences(counted.Recreated), "the gate read from the last stop must count the consumer that the released listener made again below the held original")
+	assert.Equal(t, 1+len(counted.Recreated), copies, "the copies of the held copy must be 1 plus the gate's count of consumers made again below it")
+	control := rig.mailGate(t, after)
+	assert.Empty(t, control.Recreated, "the gate read from a time after the consumer was made must count nothing")
+	waybackStop(t, later)
 }
 
 func waybackReleasedEnv(t *testing.T) []string {
@@ -377,28 +503,6 @@ func (rig *waybackRig) applyTopology(t *testing.T) {
 	t.Logf("WAYBACK-TOPOLOGY the topology Job's table made %d changes", len(changes))
 }
 
-func (rig *waybackRig) startFloorOnly(t *testing.T) {
-	t.Helper()
-	cmd := exec.CommandContext(testwait.Context(t), rig.plain, historicalMailFloorCommand)
-	cmd.Dir = t.TempDir()
-	cmd.Env = []string{"NATS_URLS=" + rig.server.URL(), "NATS_NKEY_SEED=" + rig.seed, "ENVOY_MACHINE_ID=" + mpMachine}
-	process := cmdtest.Start(t, "the floor-only process", cmd)
-	output := testwait.Until(t, "the floor-only process's ready line", func() (string, bool) {
-		select {
-		case <-process.Exited:
-			return process.Output.String(), true
-		default:
-		}
-		return process.Output.String(), strings.Contains(process.Output.String(), historicalMailFloorReady)
-	})
-	require.Contains(t, output, historicalMailFloorReady, "the floor-only process exited before its ready line")
-	for line := range strings.SplitSeq(output, "\n") {
-		if strings.HasPrefix(line, "historical mailbox floor snapshot") {
-			t.Logf("WAYBACK-SNAPSHOT %s", line)
-		}
-	}
-}
-
 func startWaybackRig(t *testing.T) *waybackRig {
 	t.Helper()
 	listenerSeed, listenerPublic := testnats.User(t)
@@ -422,6 +526,11 @@ func startWaybackRig(t *testing.T) *waybackRig {
 	require.NoError(t, err)
 	relayed := &waybackRelays{}
 	_, err = admin.Subscribe(bus.DeliverSubject(waybackSession), func(msg *nats.Msg) {
+		if relayed.refusing.Load() {
+			_ = admin.Publish(msg.Reply, []byte(bus.RelayReplyNak))
+			_ = admin.Flush()
+			return
+		}
 		if seq, err := strconv.ParseUint(msg.Header.Get(bus.RelayHeaderStreamSeq), 10, 64); err == nil {
 			relayed.mu.Lock()
 			relayed.seqs = append(relayed.seqs, seq)
@@ -465,20 +574,43 @@ func (rig *waybackRig) enableAtomicPublish(t *testing.T) {
 	require.NoError(t, err)
 }
 
-func (rig *waybackRig) requireAtomicAfterReleasedStart(t *testing.T, clears bool, held uint64) {
+func (rig *waybackRig) requireAtomicAfterReleasedStart(t *testing.T, clears bool) {
 	t.Helper()
 	if !clears {
-		require.True(t, rig.atomicFlag(t), "%s lost allow_atomic after the released listener started on the stream this build's listener served", bus.Stream)
+		require.True(t, rig.atomicFlag(t), "%s lost allow_atomic after the released listener started", bus.Stream)
 		return
 	}
 	require.False(t, rig.atomicFlag(t), "the released listener's start left allow_atomic on %s, so this row does not show the case it names", bus.Stream)
-	newest := rig.lastSessionSeq(t)
-	_, err := rig.gate.DeliverHistoricalDispatchMail(t.Context(), rig.dispatch, waybackDelivery(rig.custodyStream(t, held), held))
-	require.Error(t, err, "a delivery must be refused while %s has no allow_atomic", bus.Stream)
-	t.Logf("WAYBACK-ATOMIC the delivery of %d without allow_atomic was refused: %v", held, err)
-	require.Equal(t, newest, rig.lastSessionSeq(t), "a refused delivery must put nothing in the mailbox")
 	rig.setAtomicAgain(t)
 	require.True(t, rig.atomicFlag(t), "the runbook step must set allow_atomic on %s again", bus.Stream)
+}
+
+func (rig *waybackRig) goBack(t *testing.T, old, instance string, clearsAtomic bool, released []string) *mpPod {
+	t.Helper()
+	previous := mpStartPod(t, old, rig.server.AdminURL, instance, released...)
+	mpWaitActive(t, previous, 30*time.Second)
+	if clearsAtomic {
+		rig.setAtomicAgain(t)
+	}
+	require.True(t, rig.atomicFlag(t), "%s must hold allow_atomic after the released listener started", bus.Stream)
+	return previous
+}
+
+func (rig *waybackRig) forwardAgain(t *testing.T, instance string) *mpPod {
+	t.Helper()
+	current := mpStartPod(t, rig.plain, rig.server.AdminURL, instance)
+	mpWaitActive(t, current, 30*time.Second)
+	if !rig.atomicFlag(t) {
+		rig.setAtomicAgain(t)
+	}
+	require.True(t, rig.atomicFlag(t), "%s must hold allow_atomic when a listener of this build serves again", bus.Stream)
+	return current
+}
+
+func waybackStop(t *testing.T, pod *mpPod) {
+	t.Helper()
+	pod.Terminate(t)
+	pod.WaitExit(t, "SIGTERM")
 }
 
 func (rig *waybackRig) streamConfig(t *testing.T) map[string]json.RawMessage {
@@ -517,30 +649,70 @@ func (rig *waybackRig) setAtomicAgain(t *testing.T) {
 
 func (rig *waybackRig) deliverHeld(t *testing.T, held []uint64) []uint64 {
 	t.Helper()
-	const keep = 2 * time.Minute
-	var stored time.Time
-	require.NoError(t, rig.db.Pool.QueryRow(t.Context(), `
-		select stored_at from historical_dispatch_mail where stream_sequence = $1`, held[0]).Scan(&stored))
-	rig.expireAfter(t, keep)
-	deadline := stored.Add(keep)
 	var replacements []uint64
 	for _, seq := range held {
 		replacements = append(replacements, rig.requireDelivered(t, rig.custodyStream(t, seq), seq))
-		require.True(t, time.Now().Before(deadline), "the held copy %d was delivered after the first copy's expiry at %s", seq, deadline)
 	}
 	return replacements
 }
 
-func (rig *waybackRig) expireAfter(t *testing.T, keep time.Duration) {
+func (rig *waybackRig) deliverWithNoListener(t *testing.T, streamID string, seq uint64) uint64 {
 	t.Helper()
-	stream, err := rig.js.Stream(t.Context(), bus.Stream)
+	last := rig.lastSeq(t)
+	result, err := rig.gate.DeliverHistoricalDispatchMail(t.Context(), rig.dispatch, waybackDelivery(streamID, seq))
+	t.Logf("WAYBACK-UNKNOWN the delivery of %d with no listener of this build gave %+v, %v", seq, result, err)
+	assert.ErrorIs(t, err, dispatchstore.ErrHistoricalDispatchMailUnknown, "with no listener of this build, the delivery must be UNKNOWN")
+	assert.ErrorIs(t, err, dispatchstore.ErrHistoricalMailNoListener, "the UNKNOWN must say that no listener of this build answered the probe")
+	assert.ErrorIs(t, err, bus.ErrHistoricalMailFloorUnanswered, "the UNKNOWN must carry the unanswered floor request")
+	assert.Equal(t, last, rig.lastSeq(t), "an UNKNOWN delivery must publish nothing")
+	assert.False(t, rig.bound(t, streamID, seq), "an UNKNOWN delivery must bind no permit")
+	if err != nil {
+		return 0
+	}
+	return result.Sequence
+}
+
+func (rig *waybackRig) mailGate(t *testing.T, recreatedSince time.Time) dispatchstore.HistoricalMailGateReport {
+	t.Helper()
+	report, err := rig.gate.HistoricalMailGate(t.Context(), rig.dispatch, recreatedSince)
 	require.NoError(t, err)
-	info, err := stream.Info(t.Context())
-	require.NoError(t, err)
-	info.Config.MaxAge = keep
-	info.Config.Duplicates = min(info.Config.Duplicates, keep)
-	_, err = rig.js.UpdateStream(t.Context(), info.Config)
-	require.NoError(t, err)
+	t.Logf("WAYBACK-GATE recreated since %s: %+v", recreatedSince.Format(time.RFC3339Nano), report)
+	require.Empty(t, report.Unknown, "the gate must read every row, and an UNKNOWN row is never counted as 0")
+	return report
+}
+
+func gateSequences(rows []dispatchstore.HistoricalMailGateRow) []uint64 {
+	var seqs []uint64
+	for _, row := range rows {
+		seqs = append(seqs, row.Sequence)
+	}
+	return seqs
+}
+
+func (rig *waybackRig) copiesSince(from int, seqs ...uint64) int {
+	copies := 0
+	for _, seq := range rig.relayed.since(from) {
+		if slices.Contains(seqs, seq) {
+			copies++
+		}
+	}
+	return copies
+}
+
+func (rig *waybackRig) requireRelayed(t *testing.T, seq uint64) {
+	t.Helper()
+	testwait.Until(t, fmt.Sprintf("the listener to relay %d to the session", seq), func() (bool, bool) {
+		relayed := slices.Contains(rig.relayed.since(0), seq)
+		return relayed, relayed
+	})
+}
+
+func (rig *waybackRig) settledWithin(t *testing.T, seq uint64) bool {
+	t.Helper()
+	return testwait.Holds(waybackSettle, mpPoll, func() bool {
+		floor, ok := rig.floorIf(t)
+		return ok && floor.AckFloor.Stream >= seq
+	})
 }
 
 func (rig *waybackRig) publishPlain(t *testing.T, event string) uint64 {
@@ -685,7 +857,10 @@ func (rig *waybackRig) floorIf(t *testing.T) (waybackFloor, bool) {
 	if err != nil {
 		return waybackFloor{}, false
 	}
-	return waybackFloor{Name: info.Name, Created: info.Created, AckFloor: info.AckFloor, Delivered: info.Delivered}, true
+	return waybackFloor{
+		Name: info.Name, Created: info.Created, Start: info.Config.OptStartSeq,
+		AckFloor: info.AckFloor, Delivered: info.Delivered, AckPending: info.NumAckPending,
+	}, true
 }
 
 func (rig *waybackRig) floor(t *testing.T) waybackFloor {

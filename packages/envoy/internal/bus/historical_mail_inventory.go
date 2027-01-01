@@ -115,7 +115,6 @@ func (c *Client) historicalMailSelection(ctx context.Context, streamID string) (
 // HistoricalMailboxFloor is a read-only snapshot of the durable or stopped session position.
 type HistoricalMailboxFloor struct {
 	Source            string                  `json:"source"`
-	Responder         string                  `json:"responder,omitempty"`
 	Name              string                  `json:"consumer,omitempty"`
 	Leader            string                  `json:"consumer_leader,omitempty"`
 	Created           *time.Time              `json:"consumer_created_at,omitempty"`

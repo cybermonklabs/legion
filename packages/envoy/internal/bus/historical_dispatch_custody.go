@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
+	"slices"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -227,48 +228,19 @@ func (c *Client) HistoricalMailQuarantine(ctx context.Context, req ControllerHis
 
 // HistoricalMailOperatorQuarantine reads proof that a retained original has not settled while the
 // operator holds ordinary writers and consumers at the cutover fence. It consumes no messages. The
-// error says why the floor could not be read, or that only the floor-only process's snapshot
-// answered it, which never proves an inventory-only copy pending.
+// error says why the floor could not be read.
 func (c *Client) HistoricalMailOperatorQuarantine(ctx context.Context, req ControllerHistoricalMailRequest, copy HistoricalMailCopy) (pending, settled bool, err error) {
 	floor, err := c.historicalMailCopyFloor(ctx, req, copy)
 	if err != nil {
 		return false, false, err
 	}
-	if floor.Responder != "" {
-		return false, false, ErrHistoricalMailFloorSnapshotRefused
-	}
 	pending, settled = c.judgeHistoricalMailFloor(ctx, req, copy, floor, true)
 	return pending, settled, nil
 }
 
-// HistoricalMailHeldSettled proves that the original of a copy a listener held in custody settled:
-// the session mailbox's floor selects the original and its ack floor reaches it. A floor from the
-// floor-only process's snapshot counts, since that process read it before the released owner
-// started. ErrHistoricalMailOriginalPending says that the ack floor is below the original.
-func (c *Client) HistoricalMailHeldSettled(ctx context.Context, req ControllerHistoricalMailRequest, subject string, source HistoricalMailStream) error {
-	stream, err := c.readHistoricalMailStreamInfo(ctx, []byte(`{}`))
-	if err != nil {
-		return err
-	}
-	if stream.identity() != source || req.StreamID != source.ID || req.Sequence > stream.State.Last {
-		return ErrHistoricalMailCoordinates
-	}
-	floor, err := c.RequestHistoricalMailboxFloor(ctx, HistoricalMailFloorRequest{StreamID: req.StreamID, SessionID: req.SessionID, Last: stream.State.Last})
-	if err != nil {
-		return err
-	}
-	if !floor.Covers(subject, req.Sequence) {
-		return fmt.Errorf("%w: the mailbox floor of %s does not select the original", ErrHistoricalMailFloorRefused, req.SessionID)
-	}
-	if floor.AckFloor < req.Sequence {
-		return ErrHistoricalMailOriginalPending
-	}
-	return nil
-}
-
 func (c *Client) historicalMailQuarantine(ctx context.Context, req ControllerHistoricalMailRequest, copy HistoricalMailCopy) (quarantined, settled bool) {
 	floor, err := c.historicalMailCopyFloor(ctx, req, copy)
-	if err != nil || floor.Responder != "" {
+	if err != nil {
 		return false, false
 	}
 	return c.judgeHistoricalMailFloor(ctx, req, copy, floor, false)
@@ -342,4 +314,23 @@ func (c *Client) CheckHistoricalMailStream(ctx context.Context, expected Histori
 		return errors.New("the broker generation changed during historical mail custody")
 	}
 	return nil
+}
+
+// HistoricalMailOriginalGone says whether the notification stream of generation stream no longer holds
+// sequence and never will again: the sequence is below the stream's first or in its deleted list.
+// A stored sequence is not gone.
+func (c *Client) HistoricalMailOriginalGone(ctx context.Context, stream HistoricalMailStream, sequence uint64) (bool, error) {
+	if _, err := c.StoredCopyAt(ctx, sequence); err == nil {
+		return false, nil
+	} else if !errors.Is(err, nats.ErrMsgNotFound) {
+		return false, err
+	}
+	generation, state, err := c.readHistoricalMailStream(ctx, true)
+	if err != nil {
+		return false, err
+	}
+	if generation != stream {
+		return false, ErrHistoricalMailCoordinates
+	}
+	return sequence <= state.Last && (sequence < state.First || slices.Contains(state.Deleted, sequence)), nil
 }

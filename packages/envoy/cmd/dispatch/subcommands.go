@@ -48,8 +48,8 @@ var subcommands = []subcommand{
 	{name: "ci-backfill", writesLines: true, run: ciBackfill},
 	{name: "ci-lane", writesLines: true, run: ciLane},
 	{name: "deliver-historical-mail", writesLines: true, run: deliverHistoricalMail},
+	{name: "historical-mail-gate", writesLines: true, run: historicalMailGate},
 	{name: "serve-historical-mail-custody", run: serveHistoricalMailCustody},
-	{name: "check-historical-mail-floor", run: checkHistoricalMailFloor},
 	{name: "backfill-block-ids", run: func(ctx context.Context, _ []string, env settingValues, stdout, _ io.Writer) int {
 		origins, err := rebuildRefsOrigins(env, loadServerURL(env))
 		if err != nil {

@@ -312,15 +312,15 @@ func TestHistoricalDispatchMailCustody(t *testing.T) {
 
 	command := []string{"deliver-historical-mail", "--stream-id", rig.request.StreamID, "--sequence", "1"}
 	var out, stderr bytes.Buffer
-	require.Equal(t, 2, runSubcommand(ctx, command, bootEnvironment(nil), &out, &stderr))
+	require.Equal(t, 64, runSubcommand(ctx, command, bootEnvironment(nil), &out, &stderr))
 	require.Contains(t, stderr.String(), "authorization")
 	require.Empty(t, out.String())
 }
 
 // TestDeliverHistoricalMailExitsThreeAtOnceWithNoFloorResponder runs deliver-historical-mail for an
-// inventory-only copy while no listener serves the historical mailbox floor, as on the way back to
-// released listeners. It exits 3 within the broker bound, with the copy still retained, publishes
-// nothing and binds no permit.
+// inventory-only copy while no listener of this release answers the floor probe, as on the way back
+// to released listeners. It exits 3 within the broker bound with the line that names no listener and
+// the unanswered probe, with the copy still retained, publishes nothing and binds no permit.
 func TestDeliverHistoricalMailExitsThreeAtOnceWithNoFloorResponder(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -345,6 +345,7 @@ func TestDeliverHistoricalMailExitsThreeAtOnceWithNoFloorResponder(t *testing.T)
 	took := time.Since(started)
 	require.Equal(t, 3, code, "stdout %q, stderr %q", out.String(), stderr.String())
 	require.Contains(t, stderr.String(), store.ErrHistoricalDispatchMailUnknown.Error())
+	require.Contains(t, stderr.String(), store.ErrHistoricalMailNoListener.Error(), "exit 3 must say that no listener of this release answered")
 	require.Contains(t, stderr.String(), bus.ErrHistoricalMailFloorUnanswered.Error(), "exit 3 must say that no listener answered the floor")
 	require.Empty(t, out.String())
 	require.Less(t, took, bus.PublishBound-time.Second, "with no floor responder the runner must end at once, not wait out the broker bound")
@@ -566,7 +567,7 @@ func TestHistoricalDispatchMailOperator(t *testing.T) {
 		require.NoError(t, rig.database.Pool.QueryRow(ctx, `select permit_id is not null or operator_quarantined_at is not null from historical_dispatch_mail`).Scan(&bound))
 		require.False(t, bound)
 	})
-	t.Run("operator rechecks the original after binding", func(t *testing.T) {
+	t.Run("a bound permit publishes once from custody after the original is acknowledged", func(t *testing.T) {
 		ctx := t.Context()
 		rig := setupHistoricalMailTest(t, true)
 		_, err := rig.gate.RecordHistoricalDispatchMail(ctx, rig.client, rig.request)
@@ -578,32 +579,41 @@ func TestHistoricalDispatchMailOperator(t *testing.T) {
 		require.Equal(t, rig.request.Sequence, delivery.Sequence.Stream)
 		bound := rig.proxy.WithholdPublishAck(bus.Stream, rig.request.Sequence+1)
 		defer bound.Drop()
-		result := make(chan error, 1)
+		type outcome struct {
+			result store.HistoricalDispatchMailDeliveryResult
+			err    error
+		}
+		done := make(chan outcome, 1)
 		go func() {
-			_, err := rig.gate.DeliverHistoricalDispatchMail(ctx, rig.client, rig.delivery())
-			result <- err
+			result, err := rig.gate.DeliverHistoricalDispatchMail(ctx, rig.client, rig.delivery())
+			done <- outcome{result, err}
 		}()
 		select {
 		case <-bound.Held():
-		case err := <-result:
-			t.Fatalf("operator exited before the pending permit reached JetStream: %v", err)
+		case got := <-done:
+			t.Fatalf("operator exited before the pending permit reached JetStream: %v", got.err)
 		case <-time.After(bus.PublishBound):
 			t.Fatal("the pending permit never reached JetStream")
 		}
 		require.NoError(t, original.DoubleAck(ctx))
 		bound.Release()
+		var delivered store.HistoricalDispatchMailDeliveryResult
 		select {
-		case err := <-result:
-			require.ErrorIs(t, err, store.ErrHistoricalDispatchMailDenied)
+		case got := <-done:
+			require.NoError(t, got.err, "the send reads no original again, so the bound permit publishes from custody")
+			delivered = got.result
 		case <-time.After(bus.PublishBound * 2):
-			t.Fatal("operator did not decide the reread")
+			t.Fatal("operator did not publish the bound permit")
 		}
+		require.False(t, delivered.AlreadyDelivered)
+		rig.requireDelivery(t, ctx, delivered, historicalTestSession)
+		again, err := rig.gate.DeliverHistoricalDispatchMail(ctx, rig.client, rig.delivery())
+		require.NoError(t, err)
+		require.True(t, again.AlreadyDelivered)
+		require.Equal(t, delivered.Sequence, again.Sequence)
 		after, err := rig.stream.Info(ctx)
 		require.NoError(t, err)
-		require.Equal(t, rig.request.Sequence+1, after.State.LastSeq, "only the pre-existing pending permit may remain")
-		var terminal bool
-		require.NoError(t, rig.database.Pool.QueryRow(ctx, `select delivered_sequence is not null from historical_dispatch_mail`).Scan(&terminal))
-		require.False(t, terminal)
+		require.Equal(t, delivered.Sequence, after.State.LastSeq, "the bound permit publishes exactly one replacement")
 	})
 	t.Run("ordinary ACK after inventory cannot release a replacement", func(t *testing.T) {
 		ctx := t.Context()
