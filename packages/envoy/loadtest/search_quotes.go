@@ -12,6 +12,7 @@ import (
 	"math/rand/v2"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -71,11 +72,12 @@ func (row searchQuotedRow) pieces() int {
 }
 
 // searchPhraseCell is a kind of quoted part: its runs of letters and digits, and the classes of the rows
-// that hold all its words and of the rows that hold them as the phrase.
+// that hold all its words and of the rows that hold them as the phrase. The second class is 0 where the
+// profile does not give it.
 type searchPhraseCell struct {
 	Words  int `json:"words"`
 	All    int `json:"all_words_class"`
-	Phrase int `json:"phrase_class"`
+	Phrase int `json:"phrase_class,omitempty"`
 }
 
 // distance puts the rows that hold all the words before the rows that hold the phrase, since the server
@@ -149,9 +151,11 @@ func (q searchQuotes) check() error {
 	}
 	for _, row := range q.Parts {
 		switch {
-		case row.Words < 1 || row.Words > searchPhraseWordsMost || row.Parts <= 0 || row.Phrase < 1 || row.All > searchWordClasses:
+		case row.Words < 1 || row.Words > searchPhraseWordsMost || row.Parts <= 0 || row.All < 1 || row.All > searchWordClasses || row.Phrase < 0:
 			return fmt.Errorf("invalid part of %d words in the classes %d and %d, with %d parts", row.Words, row.All, row.Phrase, row.Parts)
-		case row.Phrase > row.All || row.Words == 1 && row.Phrase != row.All:
+		case (row.Phrase > 0) != q.givesPhraseClass():
+			return errors.New("phrase_class is missing in some parts and not in all")
+		case row.Phrase > row.All || q.givesPhraseClass() && row.Words == 1 && row.Phrase != row.All:
 			return fmt.Errorf("phrase_class %d of %d words with all_words_class %d", row.Phrase, row.Words, row.All)
 		}
 	}
@@ -159,6 +163,17 @@ func (q searchQuotes) check() error {
 		return errors.New("phrase_hits.hits_at is not five rising counts")
 	}
 	return nil
+}
+
+func (q searchQuotes) givesPhraseClass() bool { return q.Parts[0].Phrase > 0 }
+
+// cellOf classes a phrase by the shares of the rows that hold all its words and that hold the phrase.
+func (q searchQuotes) cellOf(words int, all, phrase float64) searchPhraseCell {
+	cell := searchPhraseCell{Words: words, All: searchClassOf(all, q.Limits)}
+	if q.givesPhraseClass() {
+		cell.Phrase = searchClassOf(phrase, q.Limits)
+	}
+	return cell
 }
 
 func (q searchQuotes) searches(scope string) (n int) {
@@ -359,7 +374,7 @@ func (p *searchPools) pickPhrases(ctx context.Context, tx pgx.Tx, quotes searchQ
 			all = float64(items[cut.words[0].lexeme]) / float64(p.Items)
 			phrase = all
 		}
-		cell := searchPhraseCell{Words: len(copyWords(cut.text)), All: searchClassOf(all, quotes.Limits), Phrase: searchClassOf(phrase, quotes.Limits)}
+		cell := quotes.cellOf(len(copyWords(cut.text)), all, phrase)
 		if pools[cell] == nil {
 			pools[cell] = &searchPhrasePool{searchPhraseCell: cell}
 		}
@@ -372,7 +387,7 @@ func (p *searchPools) pickPhrases(ctx context.Context, tx pgx.Tx, quotes searchQ
 		return (a.Words-b.Words)*100 + (a.All-b.All)*10 + a.Phrase - b.Phrase
 	})
 	begin("count the control phrases")
-	if err := p.countControl(ctx, tx, quotes.Limits); err != nil {
+	if err := p.countControl(ctx, tx, quotes); err != nil {
 		return err
 	}
 	list := sha256.New()
@@ -545,7 +560,7 @@ func takePhraseControl(pools []searchPhrasePool) (taken []searchControlPhrase) {
 	return taken
 }
 
-func (p *searchPools) countControl(ctx context.Context, tx pgx.Tx, limits []float64) error {
+func (p *searchPools) countControl(ctx context.Context, tx pgx.Tx, quotes searchQuotes) error {
 	// Without the index, each count would read every text of the copy.
 	if _, err := tx.Exec(ctx, `set local enable_seqscan = off`); err != nil {
 		return err
@@ -557,7 +572,7 @@ func (p *searchPools) countControl(ctx context.Context, tx pgx.Tx, limits []floa
 			return err
 		}
 		p.Reading.Control++
-		if searchClassOf(float64(all)/float64(p.Items), limits) == control.All && searchClassOf(float64(phrase)/float64(p.Items), limits) == control.Phrase {
+		if quotes.cellOf(control.Words, float64(all)/float64(p.Items), float64(phrase)/float64(p.Items)) == control.searchPhraseCell {
 			p.Reading.ControlSame++
 		}
 	}
@@ -868,6 +883,9 @@ func renderSearchQuotesMarkdown(b *strings.Builder, q *searchQuotesRecord, times
 			fmt.Fprintf(b, "| %s | %d | %g | %g | %g | %g | %g | %.3f | %.3f |\n", row.of, h.Searches, h.At[0], h.At[1], h.At[2], h.At[3], h.At[4], h.WithoutHit, h.Widened)
 		}
 	}
+	if q.Production != nil {
+		fmt.Fprintln(b, "\nProduction's classes and hits are estimates from one search in 50: a part with over 3,000 rows that hold all its words is weighed on about 3,000 of them, so a rare phrase of very common words can stand in too low a class; keyword hits stop at 1,000; and the classes count today's rows without those of uploaded files, which a copy still holds.")
+	}
 	if len(q.Rows) > 0 {
 		fmt.Fprintf(b, "\nRows of the copy that hold a drawn phrase, estimated from the sample at the same shares: %.0f.\n", q.Rows)
 	}
@@ -883,6 +901,10 @@ func renderSearchQuotesMarkdown(b *strings.Builder, q *searchQuotesRecord, times
 	fmt.Fprintln(b, "\n| words of a quoted part | class, all words | class, phrase | production share | held | offered | sent | sent again | sent from the nearest class |")
 	fmt.Fprintln(b, "| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |")
 	for _, row := range q.Phrases {
-		fmt.Fprintf(b, "| %d | %d | %d | %.4f | %d | %d | %d | %d | %d |\n", row.Words, row.All, row.Phrase, row.ProductionShare, row.Held, row.Offered, row.Sent, row.Again, row.Nearest)
+		phrase := "not given"
+		if row.Phrase > 0 {
+			phrase = strconv.Itoa(row.Phrase)
+		}
+		fmt.Fprintf(b, "| %d | %d | %s | %.4f | %d | %d | %d | %d | %d |\n", row.Words, row.All, phrase, row.ProductionShare, row.Held, row.Offered, row.Sent, row.Again, row.Nearest)
 	}
 }

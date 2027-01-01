@@ -234,6 +234,9 @@ func (l *searchLedger) record(pools *searchPools) *searchRecord {
 		out.Qualification += " The load sends no search with quotes and none with OR, since no profile of version 4 gives them."
 	} else {
 		out.Qualification += " A search with an OR has one between every two of its pieces, and the words outside the quotes are drawn evenly from the terms at or below their heaviest class: both are modeled."
+		if !l.input.Profile.Quotes.givesPhraseClass() {
+			out.Qualification += " The profile gives no phrase_class: phrases are drawn by their number of words and the rows that hold all of them, and how rare they are as phrases is the copy's, not production's."
+		}
 		out.Quotes = l.quotes.record(*l.input.Profile.Quotes, pools)
 	}
 	out.Times = l.quotes.timesRecord()

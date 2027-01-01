@@ -662,6 +662,7 @@ Hand-run `cluster.sh recall` commands keep their existing forms.
      Reports give production shares and offered and sent counts beside search timings, without a new verdict rule.
      Version 4 of the profile adds `quotes`: the searches with a part in quotes or an OR, which its other tables then leave out, and the quoted parts by their number of words, the rows that hold all of them and the rows that hold the phrase.
      A phrase is a run of neighbours in a text of the copy, and its two classes come from a sample of the rows.
+     Where no row of `quotes.parts` gives a `phrase_class`, phrases are drawn without it, and the report says that their rarity is not production's.
      No phrase that a run can send is looked up through the index before the run, since that would bring into memory the texts that its search is to read from disk.
      Some 50 control phrases, which no run sends, are counted exactly to check the sample's classes.
      A run sends each phrase once before it sends any again, and a class that the copy lacks takes its phrases from the nearest class.

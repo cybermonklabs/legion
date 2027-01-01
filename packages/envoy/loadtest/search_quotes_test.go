@@ -153,10 +153,11 @@ func TestAProfileWhoseQuotesDoNotAddUpIsRefused(t *testing.T) {
 		return quotes[list].([]any)[0].(map[string]any)
 	}
 	for want, edit := range map[string]func(profile, quotes map[string]any){
-		"sample is":    func(profile, _ map[string]any) { profile["sample"] = 11165 },
-		"quotes":       func(profile, _ map[string]any) { delete(profile, "quotes") },
-		"phrase_class": func(_, quotes map[string]any) { row(quotes, "parts")["phrase_class"] = 5 },
-		"between two":  func(_, quotes map[string]any) { row(quotes, "searches")["or"] = true },
+		"sample is":       func(profile, _ map[string]any) { profile["sample"] = 11165 },
+		"quotes":          func(profile, _ map[string]any) { delete(profile, "quotes") },
+		"phrase_class":    func(_, quotes map[string]any) { row(quotes, "parts")["phrase_class"] = 5 },
+		"missing in some": func(_, quotes map[string]any) { delete(row(quotes, "parts"), "phrase_class") },
+		"between two":     func(_, quotes map[string]any) { row(quotes, "searches")["or"] = true },
 		"class limit": func(_, quotes map[string]any) {
 			quotes["class_limits_as_share_of_all_items"] = []float64{.1, .01, .2, .3}
 		},
@@ -236,11 +237,45 @@ func TestThePhrasesOfACopy(t *testing.T) {
 	t.Run("are neighbours in its texts in the class of their rows", func(t *testing.T) { checkPhrasesOfACopy(t, conn, pools) })
 	t.Run("hold no stand-in word of the scrub, nor do its single words", func(t *testing.T) { checkNoStandInWord(t, pools) })
 	t.Run("are weighed on fewer samples past the limit, and the report says so", func(t *testing.T) { checkTheEarlyStopIsSaid(t, conn) })
+	t.Run("are chosen by their words alone where the profile gives no class of the phrase", func(t *testing.T) { checkPhrasesWithoutPhraseClass(t, conn) })
 	t.Run("are classed by the sample as an exact count does", func(t *testing.T) {
 		if read := pools.Reading; read.Control == 0 || read.ControlSame != read.Control {
 			t.Errorf("%d of %d control phrases have the sample's class, want each, since the sample is the whole copy", read.ControlSame, read.Control)
 		}
 	})
+}
+
+func checkPhrasesWithoutPhraseClass(t *testing.T, conn *pgx.Conn) {
+	t.Helper()
+	input, err := quotedSearchProfile(t, func(_, quotes map[string]any) {
+		for _, part := range quotes["parts"].([]any) {
+			delete(part.(map[string]any), "phrase_class")
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pools, err := loadSearchPools(t.Context(), conn, input.Profile, func(string) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, r := &searchSampler{input: input, pools: pools, replaceMissing: true}, rand.New(rand.NewPCG(5, 7))
+	own := 0
+	for range 2000 {
+		for _, phrase := range s.draw(r, "every").phrases {
+			if phrase.held == phrase.wanted {
+				own++
+			}
+		}
+	}
+	if own == 0 || pools.Reading.Control == 0 || pools.Reading.ControlSame != pools.Reading.Control {
+		t.Errorf("%d phrases came from the class of their words, and %d of %d control phrases have their class", own, pools.Reading.ControlSame, pools.Reading.Control)
+	}
+	var page strings.Builder
+	renderSearchMarkdown(&page, newSearchLedger(input).record(pools))
+	if want := "how rare they are as phrases is the copy's, not production's"; !strings.Contains(page.String(), want) {
+		t.Errorf("the report lacks %q", want)
+	}
 }
 
 func checkTheEarlyStopIsSaid(t *testing.T, conn *pgx.Conn) {
