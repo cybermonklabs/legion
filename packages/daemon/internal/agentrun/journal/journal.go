@@ -137,8 +137,8 @@ type Turn struct {
 const ModelCall = "model"
 
 // Overdue is a call that did not end within its limit. ID and Title are the ones of the tool call, and
-// Name is the name of its tool. A call of the model has no ID and no title. Limit is the one that the
-// call had.
+// Name is the name of its tool. A call of the model has ModelCall for both, and no title. Limit is the
+// one that the call had.
 type Overdue struct {
 	ID    string        `json:"id,omitempty"`
 	Name  string        `json:"name"`
