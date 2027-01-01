@@ -344,6 +344,12 @@ describe("the readers", () => {
       ].join("\n"),
       "packages/dispatch/web/src/c.json":
         '{ "zz": "/* biome-ignore lint/style/noRestrictedImports: string data */" }\n',
+      "packages/dispatch/web/src/d.html": [
+        '<img title="/* biome-ignore lint/a11y/useAltText: attribute data */" src="a.png">',
+        "<!-- biome-ignore lint/a11y/useAltText: html -->",
+        '<img src="b.png">',
+        "",
+      ].join("\n"),
       "packages/dispatch/notes.md": "biome-ignore lint/style/noRestrictedImports: not read\n",
     });
     const read = await biomeIgnore.read(root);
@@ -352,6 +358,7 @@ describe("the readers", () => {
       ["lint/correctness/useExhaustiveDependencies", "INFRA-7736"],
       ["lint/a11y/noAutofocus", null],
       ["lint/style/noDescendingSpecificity", null],
+      ["lint/a11y/useAltText", null],
     ]);
     expect(read?.[0]?.key).toBe(
       JSON.stringify([

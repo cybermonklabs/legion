@@ -17,11 +17,13 @@ import type { RatchetEntry, RatchetReader } from "../ratchets";
 const IGNORE_BYTES = Buffer.from("biome-ignore");
 const scriptCache = new Map<string, { text: string; records: RatchetEntry[] }>();
 // The files other than scripts that Biome reads, and where each holds a comment: Biome obeys a
-// directive only in a comment, so text in a string is no directive.
+// directive only in a comment, so text in a string, or in a tag of an HTML file, is no directive.
 interface CommentSyntax {
   line: readonly string[];
   block: readonly (readonly [string, string])[];
   strings: readonly string[];
+  // An HTML tag (`<` and a letter, `/` or `!`) runs to its `>`, past quoted attribute values.
+  tags?: boolean;
 }
 const TEXT_SYNTAX: readonly (readonly [RegExp, CommentSyntax])[] = [
   [/\.css$/u, { line: [], block: [["/*", "*/"]], strings: ['"', "'"] }],
@@ -36,9 +38,11 @@ const TEXT_SYNTAX: readonly (readonly [RegExp, CommentSyntax])[] = [
         ["/*", "*/"],
       ],
       strings: [],
+      tags: true,
     },
   ],
 ];
+const TAG_START = /<[A-Za-z/!]/y;
 const EXHAUSTIVE_DEPS = "lint/correctness/useExhaustiveDependencies";
 const COMMENT_DIRECTIVE = /^[^\S\r\n]*\*?[^\S\r\n]*(biome-ignore(?:-all|-start)?)[^\S\r\n]+/gmu;
 
@@ -131,7 +135,7 @@ function scriptRecords(path: string, text: string): RatchetEntry[] {
 }
 
 // The comments of a file in a text format, as the ranges of their bodies. A string runs to its
-// closing quote, past a backslash escape, or to the end of its line.
+// closing quote, past a backslash escape, or to the end of its line. An HTML tag runs to its `>`.
 function textComments(syntax: CommentSyntax, text: string): { start: number; end: number }[] {
   const comments: { start: number; end: number }[] = [];
   let at = 0;
@@ -163,6 +167,17 @@ function textComments(syntax: CommentSyntax, text: string): { start: number; end
       comments.push({ start, end });
       at = end + closer.length;
       continue scan;
+    }
+    TAG_START.lastIndex = at;
+    if (syntax.tags && TAG_START.test(text)) {
+      at += 2;
+      while (at < text.length && text[at] !== ">") {
+        const quote = text[at];
+        const close = quote === '"' || quote === "'" ? text.indexOf(quote, at + 1) : at;
+        at = close === -1 ? text.length : close + 1;
+      }
+      at++;
+      continue;
     }
     at++;
   }

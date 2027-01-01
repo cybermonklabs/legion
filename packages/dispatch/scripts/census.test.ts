@@ -140,24 +140,40 @@ describe("the shims group", () => {
     expect(result.notes).toEqual([]);
   });
 
-  test("a JavaScript importer or a require() call is a static import, and import ( with a space loads", async () => {
-    const files = {
-      [`${SRC}/api/client.ts`]: "export const api = 1;\n",
-      [`${SRC}/zz-parts.ts`]: FORWARD,
-      [`${SRC}/zz-loader.ts`]: 'export const load = () => import ("./zz-parts");\n',
-    };
-    const loaded = await shims.run(repository(files));
-    expect(loaded.hits).toEqual([]);
-    expect(loaded.notes?.map((note) => note.path)).toEqual([`${SRC}/zz-parts.ts`]);
-    const importers: Record<string, string>[] = [
-      { [`${SRC}/zz-user.js`]: 'import { api } from "./zz-parts.js";\nexport const zz = api;\n' },
-      { [`${SRC}/zz-user.ts`]: 'export const zz = () => require("./zz-parts");\n' },
-    ];
-    for (const importer of importers) {
-      const result = await shims.run(repository({ ...files, ...importer }));
+  const PARTS = {
+    [`${SRC}/api/client.ts`]: "export const api = 1;\n",
+    [`${SRC}/zz-parts.ts`]: FORWARD,
+  };
+
+  for (const loader of [
+    'export const load = () => import ("./zz-parts");\n',
+    'export const load = () => import /* chunk */ ("./zz-parts");\n',
+    "export const load = () => import(`./zz-parts`);\n",
+  ]) {
+    test(`each form of import() loads: ${loader.trim()}`, async () => {
+      const loaded = await shims.run(repository({ ...PARTS, [`${SRC}/zz-loader.ts`]: loader }));
+      expect(loaded.hits).toEqual([]);
+      expect(loaded.notes?.map((note) => note.path)).toEqual([`${SRC}/zz-parts.ts`]);
+    });
+  }
+
+  const importers: [string, string][] = [
+    [`${SRC}/zz-user.js`, 'import { api } from "./zz-parts.js";\nexport const zz = api;\n'],
+    [`${SRC}/zz-user.ts`, 'export const zz = () => require("./zz-parts");\n'],
+    [`${SRC}/zz-user.ts`, "export const zz = () => require(`./zz-parts`);\n"],
+  ];
+  for (const [path, text] of importers) {
+    test(`a JavaScript importer or a require() call is a static import: ${text.trim()}`, async () => {
+      const result = await shims.run(
+        repository({
+          ...PARTS,
+          [`${SRC}/zz-loader.ts`]: 'export const load = () => import("./zz-parts");\n',
+          [path]: text,
+        })
+      );
       expect(result.hits.map((hit) => hit.path)).toEqual([`${SRC}/zz-parts.ts`]);
-    }
-  });
+    });
+  }
 
   test("an entry file of an exports map is none, and a pattern key is a hit that names the manifest and the key", async () => {
     const manifest = {

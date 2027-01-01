@@ -26,7 +26,6 @@ import type { CensusGroup, CensusHit } from "../census";
 const TYPESCRIPT_FILE = /\.(?:ts|tsx|mts|cts)$/;
 // The files that can import a module: TypeScript and JavaScript.
 const SCRIPT_FILE = /\.(?:ts|tsx|mts|cts|js|jsx|mjs|cjs)$/;
-const LOADS = /\b(?:import|require)\s*\(/;
 // The files TypeScript tries for a relative name, in its order: a JavaScript extension maps to its
 // TypeScript sources first, then the name with each extension, then the directory's index file.
 const EXTENSION_SOURCES: Record<string, string[]> = {
@@ -101,13 +100,14 @@ export function isReExport(statement: ts.Statement): boolean {
   );
 }
 
+// The text of a module name written as a string or a template with no substitution.
 function moduleName(node: ts.Node | undefined): string | undefined {
-  return node !== undefined && ts.isStringLiteral(node) ? node.text : undefined;
+  return node !== undefined && ts.isStringLiteralLike(node) ? node.text : undefined;
 }
 
 // The module names that source imports statically: each import, export-from and import-equals
 // statement, and each require("…") call.
-function staticImports(source: ts.SourceFile, loads: boolean): string[] {
+function staticImports(source: ts.SourceFile): string[] {
   const names: string[] = [];
   for (const statement of source.statements) {
     let name: string | undefined;
@@ -121,16 +121,19 @@ function staticImports(source: ts.SourceFile, loads: boolean): string[] {
     }
     if (name !== undefined) names.push(name);
   }
-  if (loads) {
-    const visit = (node: ts.Node): void => {
-      if (ts.isCallExpression(node) && isRequire(node)) {
-        const name = moduleName(node.arguments[0]);
-        if (name !== undefined) names.push(name);
-      }
-      ts.forEachChild(node, visit);
-    };
-    visit(source);
-  }
+  const visit = (node: ts.Node): void => {
+    if (
+      ts.isCallExpression(node) &&
+      ts.isIdentifier(node.expression) &&
+      node.expression.text === "require" &&
+      node.arguments.length === 1
+    ) {
+      const name = moduleName(node.arguments[0]);
+      if (name !== undefined) names.push(name);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
   return names;
 }
 
@@ -240,12 +243,10 @@ export default {
         reExportOnly.push(path);
       }
       if (!production) continue;
-      const loads = LOADS.test(text);
-      for (const name of staticImports(source, loads)) {
+      for (const name of staticImports(source)) {
         const target = resolveRelative(path, name, tracked);
         if (target !== undefined) imported.add(target);
       }
-      if (!loads) continue;
       const own = packageOf(path);
       for (const name of dynamicImports(source)) {
         const target = resolveRelative(path, name, tracked);
