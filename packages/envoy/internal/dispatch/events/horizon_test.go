@@ -1802,7 +1802,21 @@ func commitHorizonEvent(ctx context.Context, t *testing.T, database *store.Store
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit event: %v", err)
 	}
+	wakeRelays(database)
 	return id
+}
+
+var testRelays struct {
+	sync.Mutex
+	on map[string][]*EventStreamRelay
+}
+
+func wakeRelays(database *store.Store) {
+	testRelays.Lock()
+	defer testRelays.Unlock()
+	for _, relay := range testRelays.on[database.Pool.Config().ConnConfig.Database] {
+		relay.Wake()
+	}
 }
 
 func takeOne(ctx context.Context, t *testing.T, horizon *Horizon) horizonObservation {
