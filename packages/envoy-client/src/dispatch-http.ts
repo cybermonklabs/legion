@@ -2280,7 +2280,9 @@ export class DispatchClient {
     );
   }
 
-  async agentStates(sessions: readonly string[]): Promise<readonly AgentStateRow[]> {
+  async agentStates(
+    sessions: readonly string[]
+  ): Promise<{ readonly absenceUnknown: boolean; readonly rows: readonly AgentStateRow[] }> {
     const named = [...new Set(sessions)].filter(referenceTargetFits);
     const pages = await Promise.all(
       Array.from({ length: Math.ceil(named.length / KNOWN_SESSIONS_MAX) }, (_, page) =>
@@ -2289,7 +2291,10 @@ export class DispatchClient {
         })
       )
     );
-    return pages.flatMap((page) => page.items ?? []);
+    return {
+      absenceUnknown: pages.some((page) => page.absence_unknown === true),
+      rows: pages.flatMap((page) => page.items ?? []),
+    };
   }
 
   async whoami(): Promise<WhoamiResponse> {

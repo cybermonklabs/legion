@@ -124,7 +124,7 @@ export function claimText(
       : " · unresponsive";
   const marker =
     holding === "unknown"
-      ? " · liveness unknown"
+      ? ` · liveness unknown${agents?.absenceUnknown ? " (Envoy can't tell right now whether it is running, so no other agent can take the claim; try again in a few minutes)" : ""}`
       : holding === "lapsed"
         ? " · not running"
         : holding === "unresponsive"
@@ -140,8 +140,11 @@ function holderLiveness(
 ): ClaimHolderLiveness {
   if (claim.actor.kind !== "session") return read;
   const row = agents?.liveness.get(claim.actor.id);
+  const holderState = read.holder_state ?? row?.holder_state;
+  // Dispatch gives the claim to nobody while it cannot tell that a holder ended, so neither an old
+  // state nor the minute reckoned from an old last_seen may call the claim takeable.
+  if (agents?.absenceUnknown && holderState !== "live") return { holder_state: "unknown" };
   if (row === undefined) return read;
-  const holderState = read.holder_state ?? row.holder_state;
   const lastSeen = read.last_seen ?? row.last_seen;
   const takeableAt = read.takeable_at ?? row.takeable_at;
   return {
@@ -154,6 +157,7 @@ function holderLiveness(
 export interface LiveAgents {
   readonly titles: ReadonlyMap<string, string>;
   readonly liveness: ReadonlyMap<string, ClaimHolderLiveness>;
+  readonly absenceUnknown: boolean;
 }
 
 export async function liveAgents(
@@ -169,10 +173,11 @@ export async function liveAgents(
     return undefined;
   }
   try {
-    const agents = await client.agentStates(sessions);
+    const { absenceUnknown, rows } = await client.agentStates(sessions);
     return {
-      titles: new Map(agents.map((agent) => [agent.session_id, agent.title])),
-      liveness: new Map(agents.map((agent) => [agent.session_id, agentLiveness(agent)])),
+      titles: new Map(rows.map((agent) => [agent.session_id, agent.title])),
+      liveness: new Map(rows.map((agent) => [agent.session_id, agentLiveness(agent)])),
+      absenceUnknown,
     };
   } catch {
     return undefined;
@@ -236,7 +241,9 @@ export function routeText(
     unknown:
       issue.route_status_reason === "refilling"
         ? " (the Envoy listener's agent list is refilling, so whether it reaches anyone is unknown; try again in a moment)"
-        : " (the Envoy listener did not answer, so whether it reaches anyone is unknown)",
+        : issue.route_status_reason === "absence_unknown"
+          ? " (Envoy can't tell right now which agents are running, so whether it reaches anyone is unknown; try again in a few minutes)"
+          : " (the Envoy listener did not answer, so whether it reaches anyone is unknown)",
   };
   const status = issue.route_status;
   return issue.route + (status != null && isRouteStatus(status) ? reach[status] : "");
