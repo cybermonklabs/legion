@@ -12,9 +12,9 @@ import (
 
 func FilledForTest(t *testing.T, catalogue goingapi.Catalogue, operation goingapi.Operation, request Request, reads, choices map[string]string, yes map[string]bool, written string) []string {
 	t.Helper()
-	issues := map[string]Issue{request.Issue: {Key: request.Issue, Project: request.Project}}
+	issues := map[string]Issue{request.Page.Issue: {Key: request.Page.Issue, Project: request.Page.Project}}
 	for _, key := range issueKeys(request.Words) {
-		issues[key] = Issue{Key: key, Project: request.Project}
+		issues[key] = Issue{Key: key, Project: request.Page.Project}
 	}
 	return filledBy(t, scripted{reads: reads, choices: choices, yes: yes, titles: written, issues: issues}, catalogue, operation, request)
 }
@@ -98,9 +98,9 @@ func (a asking) Decide(ctx context.Context, state json.RawMessage, questions map
 
 func CriteriaForTest(t *testing.T, catalogue goingapi.Catalogue, operation goingapi.Operation, request Request, reads, choices map[string]string, written string) map[string]string {
 	t.Helper()
-	issues := map[string]Issue{request.Issue: {Key: request.Issue, Project: request.Project}}
+	issues := map[string]Issue{request.Page.Issue: {Key: request.Page.Issue, Project: request.Page.Project}}
 	for _, key := range issueKeys(request.Words) {
-		issues[key] = Issue{Key: key, Project: request.Project}
+		issues[key] = Issue{Key: key, Project: request.Page.Project}
 	}
 	source := asking{scripted: scripted{reads: reads, choices: choices, titles: written, issues: issues}, asked: map[string]string{}}
 	var asked askError
@@ -112,6 +112,6 @@ func CriteriaForTest(t *testing.T, catalogue goingapi.Catalogue, operation going
 
 func FilledAnsweredForTest(t *testing.T, catalogue goingapi.Catalogue, operation goingapi.Operation, request Request, reads map[string]string, odds map[string]map[string]float64, scores map[string]float64) []string {
 	t.Helper()
-	source := scripted{reads: reads, odds: odds, scores: scores, issues: map[string]Issue{request.Issue: {Key: request.Issue, Project: request.Project}}}
+	source := scripted{reads: reads, odds: odds, scores: scores, issues: map[string]Issue{request.Page.Issue: {Key: request.Page.Issue, Project: request.Page.Project}}}
 	return filledBy(t, source, catalogue, operation, request)
 }

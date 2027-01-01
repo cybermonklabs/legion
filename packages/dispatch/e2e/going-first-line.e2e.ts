@@ -3,30 +3,9 @@
 import { createIssue, createProject } from "./api";
 import { deciderRequests, setDecisions } from "./fake-decider-helpers";
 import { modelRequests } from "./fake-model-helpers";
-import { pressOnceTheShellListens } from "./keyboard";
-import { modKey } from "./keyboard-palette";
+import { bar, box, needsStandIns, openBar } from "./going-plan-helpers";
 import { searchable } from "./search";
 import { expect, type Locator, type Page, test } from "./test";
-
-function needsStandIns(): void {
-  test.skip(
-    process.env.DISPATCH_E2E_MODELS !== "fake" || process.env.DISPATCH_E2E_DECISIONS !== "fake",
-    "the server names a line only with its decision model: DISPATCH_E2E_MODELS=fake and DISPATCH_E2E_DECISIONS=fake"
-  );
-}
-
-function bar(page: Page): Locator {
-  return page.getByRole("dialog", { name: "Search" });
-}
-
-function box(page: Page): Locator {
-  return bar(page).getByRole("combobox");
-}
-
-async function openBar(page: Page): Promise<void> {
-  await pressOnceTheShellListens(page, `${await modKey(page)}+k`);
-  await expect(bar(page), "the bar after Ctrl+K").toBeVisible();
-}
 
 const LINES = "/api/v2/going-lines";
 

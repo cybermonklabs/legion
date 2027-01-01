@@ -11,7 +11,6 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/agentloop"
-	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
 
@@ -115,7 +114,7 @@ func newChooser(ctx context.Context, source decider, request Request, catalogue 
 		}
 	}
 	words, _, _ := request.whole()
-	page := going.Page{Path: request.Path, Project: request.Project, Issue: request.Issue, Block: request.Block, Session: request.Session}
+	page := request.Page
 	state, err := json.Marshal(map[string]string{"request": words, "page": page.Words()})
 	return chooser{ctx: ctx, source: source, state: state, catalogue: catalogue, writes: writes}, err
 }
