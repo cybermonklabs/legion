@@ -53,9 +53,6 @@ func (c baseConn) PlanTxStatement(ctx context.Context, tx pgx.Tx, bound time.Dur
 	if !opened.state.readOnly {
 		return nil, &RefusedMethodError{Method: "a statement planned ahead in a transaction that did not begin read-only"}
 	}
-	if class := statementClasses.of(sql).class; class != Read {
-		return nil, &RefusedMethodError{Method: fmt.Sprintf("a statement of the class %s planned ahead", class)}
-	}
 	text, err := withConstants(sql, args, open)
 	if err != nil {
 		return nil, err
