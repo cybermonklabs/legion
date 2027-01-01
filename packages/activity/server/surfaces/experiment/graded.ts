@@ -34,18 +34,24 @@ const outsideWindow = "the scoped grade read does not cover the window";
 const noMeasure = "the scoped grade read lists no measure for the selected experiment";
 const competingRuns = "the experiment's saved mapping names more than one run";
 
-/** A push of the CI grade listing, as the record finds it: by its commit. */
+/**
+ * A push of the CI grade listing, as the record finds it: by its commit. `grade` is why the push's
+ * grade gives no count from its collector (`gradeStanding`), such as a grade that failed or a push
+ * CI is still grading, and null where the grade stands.
+ */
 export interface ListedPush {
   commit: string | null;
   at: number | null;
+  grade: string | null;
 }
 
 /**
  * The pushes the CI grades' endpoint rule takes for the window (`readMeasure`): `prior`, the newest
  * push of the 7 days before it, whatever it holds; with no prior push, `oldest`, the window's
  * oldest graded push where the window lists two or more graded pushes; and `newest`, the window's
- * newest push, whatever it holds. The record takes its counts at these same pushes
- * (`graderCountsOf`). Where the listing cannot name them, a reason stands in their place.
+ * newest push, whatever it holds. The record takes its counts at these same pushes, and only where
+ * each one's grade stands (`graderCountsOf`). Where the listing cannot name them, a reason stands in
+ * their place.
  */
 export type GradePushes =
   | { prior: ListedPush | null; oldest: ListedPush | null; newest: ListedPush | null }
@@ -239,29 +245,32 @@ function nonnegativeInteger(raw: unknown) {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : null;
 }
 
-function gradeCount(run: Reading, key: string, evidence: "build" | "collector") {
-  if (run.countsReason !== null) return { value: null, reason: run.countsReason };
-  if (run.state !== "graded") return { value: null, reason: "the run has no standing grade" };
+/**
+ * Why a run's grade gives no count from the `evidence` source, before any count is read: no
+ * standing grade (a push CI is still grading, or whose grading failed), not one output, a grade
+ * that failed (a red grading run, also where its collector counted), no completion time, or
+ * evidence that is not ok. Null where the grade stands.
+ */
+function gradeStanding(run: Reading, evidence: "build" | "collector"): string | null {
+  if (run.countsReason !== null) return run.countsReason;
+  if (run.state !== "graded") return "the run has no standing grade";
   // `result_count` counts the distinct outputs of the selected grading attempt alone (the grade
   // read's plan). More than one is ambiguous output for that attempt, which reads unknown,
   // and a count the projection could not verify cannot show that there was one.
   if (run.result_count == null)
-    return {
-      value: null,
-      reason: "the scoped grade read does not count the outputs of this grading attempt",
-    };
+    return "the scoped grade read does not count the outputs of this grading attempt";
   if (run.result_count !== 1)
-    return {
-      value: null,
-      reason: `the scoped grade read counts ${run.result_count} outputs for this grading attempt`,
-    };
-  if (run.grade_failed === null)
-    return { value: null, reason: "whether the grade failed is unknown" };
-  if (run.grade_failed === true || run.grade_failed === 1)
-    return { value: null, reason: "the grade failed" };
-  if (run.graded_at === null) return { value: null, reason: "the grade has no completion time" };
-  if (run.evidence[evidence] !== "ok")
-    return { value: null, reason: `the grade lacks complete ${evidence} evidence` };
+    return `the scoped grade read counts ${run.result_count} outputs for this grading attempt`;
+  if (run.grade_failed === null) return "whether the grade failed is unknown";
+  if (run.grade_failed === true || run.grade_failed === 1) return "the grade failed";
+  if (run.graded_at === null) return "the grade has no completion time";
+  if (run.evidence[evidence] !== "ok") return `the grade lacks complete ${evidence} evidence`;
+  return null;
+}
+
+function gradeCount(run: Reading, key: string, evidence: "build" | "collector") {
+  const standing = gradeStanding(run, evidence);
+  if (standing !== null) return { value: null, reason: standing };
   const value = nonnegativeInteger(run.checked[key]);
   return {
     value,
@@ -444,8 +453,21 @@ function readMeasure(
     added,
     reason: reasons(missingWindow, missingBaseline, missingStart, ...endpointReasons),
   };
-  const listed = (run: Reading | undefined): ListedPush | null =>
-    run === undefined ? null : { commit: run.commit ?? null, at: run.pushed_at ?? null };
+  // A run with no standing grade also gives the projection's own reason, such as `result_missing`
+  // for a push CI is still grading, so the record's reason can say which it is.
+  const listed = (run: Reading | undefined): ListedPush | null => {
+    if (run === undefined) return null;
+    const standing = gradeStanding(run, "collector");
+    const sent = sentReason(run.reason);
+    return {
+      commit: run.commit ?? null,
+      at: run.pushed_at ?? null,
+      grade:
+        standing === null || run.state === "graded" || sent === null || sent === standing
+          ? standing
+          : `${standing}: ${[run.state, sent].filter((part) => part !== null).join(", ")}`,
+    };
+  };
   const pushes: GradePushes =
     audited === null
       ? (current.reason ?? replicaReason ?? "the grade listing of the window is not complete")

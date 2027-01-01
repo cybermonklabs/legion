@@ -296,15 +296,20 @@ const roleSchema = withReasons(
 /**
  * One count of the experiment's grader over the window, read from the experiment's own MLflow
  * record (the recorder's copy of the grade store), never counted by this tool. Each reading of the
- * record is one push. `start` is the count at the newest reading in the seven days before the
- * window, or, when those days hold none, at the window's oldest reading while the window
- * holds two or more. `end` is the count at the window's newest reading. An endpoint reading that
- * does not hold the count leaves it null, and no older reading stands in for it. `from` and
- * `through` are the times of known endpoints. `added` is `end` minus `start`, and is negative when
- * the grader counts fewer at the end. `covers_window` is true exactly when `start` comes from
- * before the window. `total` is the release's denominator at `end`, null where the record holds
- * none. A count with no reading to start or end from is null with its reason, never 0. A reason
- * beside a known count says what the count may miss, such as grades after the record's last read.
+ * record is one push. The count runs between the pushes the CI grade listing takes: `start` is the
+ * count at the newest push in the seven days before the window, or, when those days hold none, at
+ * the window's oldest graded push while the window holds two or more; `end` is the count at the
+ * window's newest push. The record finds each push by its revision. An endpoint push whose grade
+ * does not stand (its grade failed, CI is still grading it, or its grading saved no result), that
+ * the record holds no reading of, or whose reading does not hold the count leaves it null, and no
+ * other push stands in for it. Where the CI grades are not read, the record's own readings give the
+ * pushes, a reading with the not-graded mark gives no count, and the reason beside a known count
+ * says that failed grades and pushes CI is still grading are not checked. `from` and `through`
+ * are the times of known endpoints. `added` is `end` minus `start`, and is negative when the grader
+ * counts fewer at the end. `covers_window` is true exactly when `start` comes from before the
+ * window. `total` is the release's denominator at `end`, null where the record holds none. A count
+ * with no push to start or end from is null with its reason, never 0. A reason beside a known
+ * count says what the count may miss, such as grades after the record's last read.
  */
 const graderCountMembers = {
   start: count.nullable(),

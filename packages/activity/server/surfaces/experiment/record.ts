@@ -623,8 +623,11 @@ const whole = (value: number | undefined) =>
  * reading whose `functions.judged` is 1, the functions the grader proved, linked or not. The
  * recorder writes every level beside `functions.judged`, so a judged reading that lacks
  * `functions.unmeasured`, which the count shows beside it, holds no verdicts the tool can show.
+ * Where `heedsMark`, a reading that holds the recorder's `ci.not_graded` mark gives no value, also
+ * beside counts (`pushMarks`).
  */
-function gradedValue(kind: Kind, values: StoredValues): number | null {
+function gradedValue(kind: Kind, values: StoredValues, heedsMark: boolean): number | null {
+  if (heedsMark && values["ci.not_graded"] !== undefined) return null;
   if (kind === "points") return whole(values["checked.points"]);
   if (values["functions.judged"] !== 1 || whole(values["functions.unmeasured"]) === null)
     return null;
@@ -634,10 +637,13 @@ function gradedValue(kind: Kind, values: StoredValues): number | null {
 }
 
 /**
- * Why a reading gives no value of `kind` (`gradedValue`): the first key it lacks, a
- * `functions.judged` other than 1, or a value that is not a whole number of 0 or more.
+ * Why a reading gives no value of `kind` (`gradedValue`): the recorder's not-graded mark, the
+ * first key it lacks, a `functions.judged` other than 1, or a value that is not a whole number of
+ * 0 or more.
  */
-function notHeld(kind: Kind, values: StoredValues): string {
+function notHeld(kind: Kind, values: StoredValues, heedsMark: boolean): string {
+  if (heedsMark && values["ci.not_graded"] !== undefined)
+    return "holds ci.not_graded, the recorder's mark of a push that CI did not grade, of the zero that a submission's fault scores, or of pushes at one time whose order it could not prove";
   for (const key of countKeys[kind]) {
     const value = values[key];
     if (value === undefined) return `does not hold ${key}`;
@@ -695,11 +701,11 @@ interface Endpoints {
 
 /**
  * The endpoint pushes of a count over `[from, to)`. With the CI grade listing's pushes (`listed`),
- * they are those same pushes, each found in the record by its revision (`sample.revision12`): a
- * listed push the record holds no reading of, such as one whose grading saved no result or one CI
- * is still grading, leaves the change unknown, and no other reading stands in for it. Without the
- * listing, the record's own readings give them by the same rule, and `unchecked` says that a push
- * the record holds no reading of is not seen.
+ * they are those same pushes, each found in the record by its revision (`sample.revision12`). A
+ * listed push whose grade does not stand (`ListedPush.grade`: its grade failed, CI is still grading
+ * it, or its grading saved no result), or that the record holds no reading of, leaves the change
+ * unknown, and no other reading stands in for it. Without the listing, the record's own readings
+ * give them by the same rule, and `unchecked` says what the record alone cannot see.
  */
 function endpointsOf(
   pushes: readonly Reading[],
@@ -722,7 +728,7 @@ function endpointsOf(
         first === undefined
           ? "no reading of the record is in the seven days before the window, and the window holds fewer than two readings that could start the change, so the change over the window is not known"
           : null,
-      unchecked: `the CI grades do not name the window's pushes (${listed}), so a push the record holds no reading of, such as one whose grading saved no result, is not checked`,
+      unchecked: `the CI grades do not name the window's pushes (${listed}), so the count does not check for an endpoint push whose grade failed, one that CI is still grading, or one whose grading saved no result`,
       firstWords:
         prior !== undefined
           ? "the newest reading of the record in the seven days before the window"
@@ -731,12 +737,17 @@ function endpointsOf(
     };
   }
   const find = (push: ListedPush, among: readonly Reading[], words: string) => {
+    const named = `${push.commit?.slice(0, 12) ?? "a push with no commit"} at ${push.at === null ? "an unknown time" : iso(push.at)}`;
+    if (push.grade !== null)
+      return {
+        reading: undefined,
+        missing: `the CI grades give ${words}, ${named}, no grade that stands (${push.grade}), so the record gives no count there, and no other reading stands in for it`,
+      };
     const revision = revisionOf(push.commit);
     const reading =
       revision === null
         ? undefined
         : among.filter(({ values }) => values["sample.revision12"] === revision).at(-1);
-    const named = `${push.commit?.slice(0, 12) ?? "a push with no commit"} at ${push.at === null ? "an unknown time" : iso(push.at)}`;
     return {
       reading,
       missing:
@@ -779,11 +790,11 @@ function endpointsOf(
  * take (`endpointsOf`, `readMeasure` in graded.ts). Each reading is one push, whatever it holds.
  * `start` is at the newest push in the seven days before the window; only where those days hold
  * none does the window's oldest graded push start the change, and then only while the window holds
- * two or more. `end` is at the window's newest push. An endpoint push that does not hold the
- * count, such as one CI did not grade (`ci.not_graded`), or that the record holds no reading of,
- * leaves `added` unknown with the reason, and no other push stands in for it, so a push the grader
- * did not count is never read as no change. `readAt` is the record's last read where the window
- * runs past it: the reason then says that grades after that read are not in the count.
+ * two or more. `end` is at the window's newest push. An endpoint push whose grade does not stand,
+ * that does not hold the count, or that the record holds no reading of leaves `added` unknown with
+ * the reason, and no other push stands in for it, so a push the grader did not count is never read
+ * as no change. `readAt` is the record's last read where the window runs past it: the reason then
+ * says that grades after that read are not in the count.
  */
 function graderCountOf(
   kind: Kind,
@@ -797,19 +808,23 @@ function graderCountOf(
   const endpoints = endpointsOf(pushes, from, to, listed);
   const { first, newest, standing, unchecked } = endpoints;
   const what = countWords[kind];
-  const start = first === undefined ? null : gradedValue(kind, first.values);
-  const end = newest === undefined ? null : gradedValue(kind, newest.values);
+  // Without the listing, the recorder's not-graded mark is the record's only sign that a push's
+  // grade does not stand, so a marked reading gives no count, also beside counts. With the listing,
+  // each endpoint's own grade decides (`endpointsOf`), and its revision names the push.
+  const heedsMark = typeof listed === "string";
+  const start = first === undefined ? null : gradedValue(kind, first.values, heedsMark);
+  const end = newest === undefined ? null : gradedValue(kind, newest.values, heedsMark);
   const added = start === null || end === null ? null : end - start;
   const missing =
     newest === undefined
       ? (endpoints.newestMissing ?? "the window's newest push is not known")
       : end === null
-        ? `${endpoints.newestWords}, at ${iso(newest.at)}, ${notHeld(kind, newest.values)}, so it gives no ${what}, and no older reading stands in for it`
+        ? `${endpoints.newestWords}, at ${iso(newest.at)}, ${notHeld(kind, newest.values, heedsMark)}, so it gives no ${what}, and no older reading stands in for it`
         : first === undefined
           ? (endpoints.firstMissing ?? "the push that starts the change is not known")
           : start !== null
             ? null
-            : `${endpoints.firstWords}, at ${iso(first.at)}, ${notHeld(kind, first.values)}, so it gives no ${what}, and no other reading stands in for it`;
+            : `${endpoints.firstWords}, at ${iso(first.at)}, ${notHeld(kind, first.values, heedsMark)}, so it gives no ${what}, and no other reading stands in for it`;
   const last = end === null ? undefined : newest;
   const total = last?.values[kind === "points" ? "total.points" : "total.functions"];
   const lastRead =

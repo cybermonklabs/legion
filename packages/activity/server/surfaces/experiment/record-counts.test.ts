@@ -6,7 +6,10 @@ import { graderCountsOf } from "./record";
 
 const unlisted = "this test reads no CI grade listing";
 /** The reason beside a known count that no CI grade listing checks. */
-const unchecked = `the CI grades do not name the window's pushes (${unlisted}), so a push the record holds no reading of, such as one whose grading saved no result, is not checked`;
+const unchecked = `the CI grades do not name the window's pushes (${unlisted}), so the count does not check for an endpoint push whose grade failed, one that CI is still grading, or one whose grading saved no result`;
+/** Why a reading with the recorder's not-graded mark gives no count where no listing is read. */
+const marked =
+  "holds ci.not_graded, the recorder's mark of a push that CI did not grade, of the zero that a submission's fault scores, or of pushes at one time whose order it could not prove";
 
 const hour = 3_600_000;
 const from = Date.parse("2026-12-26T00:00:00Z");
@@ -207,7 +210,7 @@ test("the window's newest push ends each count: one whose reading does not hold 
   const count = graderCountsOf([standing, graded, notGraded], from, to, null, unlisted).points;
   expect(count).toMatchObject({ start: 5, end: null, added: null, through: null });
   expect(count.reason).toBe(
-    `the window's newest reading of the record, at ${iso(from + 2 * hour)}, does not hold checked.points, so it gives no point theorem count, and no older reading stands in for it`
+    `the window's newest reading of the record, at ${iso(from + 2 * hour)}, ${marked}, so it gives no point theorem count, and no older reading stands in for it`
   );
   // A push with only the mark, because no source of its result was ok, ends the count too.
   const markOnly = reading(from + 2 * hour, { "ci.not_graded": 1 });
@@ -225,7 +228,7 @@ test("the newest push in the seven days before the window starts each count: one
   const count = graderCountsOf([older, notGraded, graded], from, to, null, unlisted).points;
   expect(count).toMatchObject({ start: null, end: 14, added: null, from: null });
   expect(count.reason).toContain(
-    `the newest reading of the record in the seven days before the window, at ${iso(from - hour)}, does not hold`
+    `the newest reading of the record in the seven days before the window, at ${iso(from - hour)}, ${marked}`
   );
   // Control: without the ungraded push, the older standing push starts the count.
   expect(graderCountsOf([older, graded], from, to, null, unlisted).points.added).toBe(9);
@@ -240,7 +243,7 @@ test("with no push in the seven days before the window, the window's oldest push
   const ungraded = graderCountsOf([notGraded, first, last], from, to, null, unlisted).points;
   expect(ungraded).toMatchObject({ start: null, end: 15, added: null, from: null });
   expect(ungraded.reason).toBe(
-    `the window's oldest reading of the record, at ${iso(from + hour)}, does not hold checked.points, so it gives no point theorem count, and no other reading stands in for it`
+    `the window's oldest reading of the record, at ${iso(from + hour)}, ${marked}, so it gives no point theorem count, and no other reading stands in for it`
   );
   // Control: without the ungraded push, the oldest push starts the count.
   expect(graderCountsOf([first, last], from, to, null, unlisted).points).toMatchObject({
@@ -303,7 +306,40 @@ test("a reason names the key a reading lacks, a functions.judged other than 1, o
   expect(newestReason({ "checked.points": -3 }, "points")).toContain(
     "holds checked.points -3, which is not a whole number of 0 or more"
   );
-  expect(newestReason({ "ci.not_graded": 1 }, "points")).toContain("does not hold checked.points");
+  expect(newestReason({ "checked.built.proofs": 3 }, "points")).toContain(
+    "does not hold checked.points"
+  );
+  expect(newestReason({ "ci.not_graded": 1 }, "points")).toContain(marked);
+});
+
+test("without a grade listing, a reading with the not-graded mark gives no count, also beside counts", () => {
+  const standing = reading(from - hour, { "checked.points": 10 });
+  // The recorder writes the mark beside the counts of a submission's graded zero, and at the one
+  // step of two pushes at one time whose order it could not prove, beside the counts already there.
+  for (const [values, unmarkedAdded] of [
+    [{ "checked.points": 0, ...judged(0, 0, 100), "ci.not_graded": 1 }, -10],
+    [{ "checked.points": 17, ...judged(40, 12, 95), "ci.not_graded": 1 }, 7],
+  ] as const) {
+    const counts = graderCountsOf(
+      [standing, reading(from + hour, values)],
+      from,
+      to,
+      null,
+      unlisted
+    );
+    expect([counts.points.added, counts.functions.added]).toEqual([null, null]);
+    expect(counts.points.reason).toContain(marked);
+    // Control: the same reading without the mark gives the count.
+    const { "ci.not_graded": _, ...unmarked } = values;
+    const control = graderCountsOf(
+      [standing, reading(from + hour, unmarked)],
+      from,
+      to,
+      null,
+      unlisted
+    );
+    expect(control.points.added).toBe(unmarkedAdded);
+  }
 });
 
 test("without a grade listing, of two readings at one time the one with the higher step is the newer push", () => {
@@ -329,7 +365,11 @@ test("without a grade listing, of two readings at one time the one with the high
 // The CI grade listing's pushes, as `readGraded` gives them: each reading of the record names its
 // push by the first 12 hex digits of its commit as a number (`sample.revision12`).
 const commitOf = (name: string) => new Bun.CryptoHasher("sha1").update(name).digest("hex");
-const push = (name: string, at: number): ListedPush => ({ commit: commitOf(name), at });
+const push = (name: string, at: number, grade: string | null = null): ListedPush => ({
+  commit: commitOf(name),
+  at,
+  grade,
+});
 const stored = (name: string, at: number, step: number, values: Values) => ({
   at,
   step,
@@ -339,7 +379,7 @@ const listing = (
   prior: ListedPush | null,
   oldest: ListedPush | null,
   newest: ListedPush | null
-): GradePushes => ({ prior, oldest, newest });
+): Exclude<GradePushes, string> => ({ prior, oldest, newest });
 
 test("with a grade listing, the record counts between the listed pushes, found by their revision", () => {
   const readings = [
@@ -454,4 +494,73 @@ test("a listing with no push in the window, or with nothing to start the change,
   expect(start.reason).toContain(
     "the CI grades list no push in the seven days before the window and fewer than two graded pushes in it"
   );
+});
+
+test("a listed push whose grade does not stand leaves the change unknown, also where the record holds its counts", () => {
+  const readings = [
+    stored("standing", from - 6 * hour, 1, { "checked.points": 10 }),
+    stored("first-in", from + 2 * hour, 2, { "checked.points": 12 }),
+    stored("last-in", from + 9 * hour, 3, { "checked.points": 17 }),
+  ];
+  const standing = (grade: string | null) => push("standing", from - 6 * hour, grade);
+  const firstIn = (grade: string | null) => push("first-in", from + 2 * hour, grade);
+  const lastIn = (grade: string | null) => push("last-in", from + 9 * hour, grade);
+  // A red grading run whose collector counted: the record holds its counts, but its grade failed.
+  const failed = "the grade failed";
+  // A push CI is still grading, which the record may not hold yet.
+  const grading = "the run has no standing grade: unknown, result_missing";
+  for (const [listed, words, at] of [
+    [listing(standing(null), null, lastIn(failed)), "the window's newest push", from + 9 * hour],
+    [listing(standing(null), null, lastIn(grading)), "the window's newest push", from + 9 * hour],
+    [
+      listing(standing(failed), null, lastIn(null)),
+      "the newest push in the seven days before the window",
+      from - 6 * hour,
+    ],
+    [
+      listing(standing(grading), null, lastIn(null)),
+      "the newest push in the seven days before the window",
+      from - 6 * hour,
+    ],
+    [
+      listing(null, firstIn(failed), lastIn(null)),
+      "the window's oldest graded push",
+      from + 2 * hour,
+    ],
+  ] as const) {
+    const counts = graderCountsOf(readings, from, to, null, listed);
+    expect([counts.points.added, counts.functions.added]).toEqual([null, null]);
+    const endpoint = [listed.prior, listed.oldest, listed.newest].find((one) => one?.grade);
+    const name = endpoint?.commit?.slice(0, 12);
+    expect(counts.points.reason).toBe(
+      `the CI grades give ${words}, ${name} at ${iso(at)}, no grade that stands (${endpoint?.grade}), so the record gives no count there, and no other reading stands in for it`
+    );
+  }
+  // Control: the same pushes, each with a grade that stands, give the record's change.
+  expect(
+    graderCountsOf(readings, from, to, null, listing(standing(null), null, lastIn(null))).points
+      .added
+  ).toBe(7);
+  expect(
+    graderCountsOf(readings, from, to, null, listing(null, firstIn(null), lastIn(null))).points
+      .added
+  ).toBe(5);
+});
+
+test("with a grade listing, the not-graded mark beside a push's counts does not decide; the push's grade does", () => {
+  // Two pushes at one time: the recorder marked their one step, beside the counts of the push it
+  // wrote first, and the listing names that push, with a grade that stands, as the newer one.
+  const readings = [
+    stored("standing", from - 6 * hour, 1, { "checked.points": 10 }),
+    stored("same-a", from + 9 * hour, 2, { "checked.points": 17, "ci.not_graded": 1 }),
+  ];
+  const listed = (newest: string) =>
+    listing(push("standing", from - 6 * hour), null, push(newest, from + 9 * hour));
+  expect(graderCountsOf(readings, from, to, null, listed("same-a")).points.added).toBe(7);
+  // Where the listing's newer push is the other one, the record holds no reading of it.
+  const other = graderCountsOf(readings, from, to, null, listed("same-b")).points;
+  expect(other.added).toBeNull();
+  expect(other.reason).toContain("the record holds no reading of the window's newest push");
+  // Control: without a listing, the marked reading gives no count.
+  expect(graderCountsOf(readings, from, to, null, unlisted).points.reason).toContain(marked);
 });
