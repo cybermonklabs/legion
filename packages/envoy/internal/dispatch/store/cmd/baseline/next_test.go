@@ -224,7 +224,7 @@ func TestTheNextStepsOfACutFollowItsCalibration(t *testing.T) {
 	if !bytes.Equal(recorded, lowest.Text()) {
 		t.Errorf("the calibration in force is\n%s\nwant the record with the lowest 20 s figure\n%s", recorded, lowest.Text())
 	}
-	requireWords(t, stdout, "300000 blocks", nextOlder, "1000000 blocks", commitRecordLine, addEntryLine, runTestsLine, "seq 2 7", "a baseline of 3 migrations")
+	requireWords(t, stdout, "300000 blocks", nextOlder, "1000000 blocks", commitRecordLine, addEntryLine, runTestsLine, "seq 7", "a baseline of 3 migrations")
 	requireNoWords(t, stdout, pushScratchLine, commitCutLine)
 	c.git("add", "-A")
 	c.git("commit", "-q", "-m", "the calibration")

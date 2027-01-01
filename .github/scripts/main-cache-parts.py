@@ -135,9 +135,12 @@ def targets(selection):
         if prefix + 'all' in selected:
             selected.remove(prefix + 'all')
             rules = package_rules(prefix)
-            if missing := sorted(test for test in LARGER['RUNNER_BOUND'] if test.startswith(prefix) and test not in rules):
-                sys.exit(f'::error::{prefix}all has no {missing}: correct RUNNER_BOUND in .github/scripts/ci-larger-parts.py')
+            held = {LARGER['bound_test'](rule) for rule in rules}
+            if missing := sorted(test for test in LARGER['RUNNER_BOUND'] if test.startswith(prefix) and test not in held):
+                sys.exit(f'::error::{prefix}all has no shard of {missing}: correct RUNNER_BOUND in .github/scripts/ci-larger-parts.py')
             selected.update(rules)
+    # Each is the test_suite of its shards, which the selection names too. In one part it would run them all there.
+    selected -= LARGER['RUNNER_BOUND']
     suite = WEB + 'e2e_all'
     if suite in selected:
         tests = subprocess.check_output([

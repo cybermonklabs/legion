@@ -583,7 +583,7 @@ Do these steps from the root of the checkout. Run the lines of one step in one s
      git push origin HEAD
      set --{{range .tests}} \
        {{.}}{{end}}
-     for shard in $(seq 2 {{.shards}}); do set -- "$@" "{{.shard}}$shard"; done
+     for shard in $(seq {{.shards}}); do set -- "$@" "{{.shard}}$shard"; done
      bazel test "$@"
    In a Legion pod, use this line in place of the last one. The build service then runs the tests, in about {{.minutes}} minutes:
      "$LEGION_REMOTE_TEST" --ref "$(git rev-parse HEAD)" $(printf -- '--bazel %s ' "$@")
@@ -668,7 +668,6 @@ var testsOfACut = []string{
 	"//packages/envoy/cmd/dispatch:dispatch_previous_schema_test",
 	"//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test",
 	"//packages/envoy/cmd/dispatch:dispatch_twobuild_same_test",
-	storeTest,
 }
 
 func lastSteps(baseline pgmigrate.Migration, record calibration.Record, done progress, main *trunk, covered changesInCovered, since string, machine []string, shards int) string {

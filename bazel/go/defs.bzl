@@ -180,7 +180,8 @@ def go_test(name, data = [], tags = [], deadline = None, check = None, tagged = 
     test). race_memory_limit_kb, a memory cap in kB, wraps it too (the module docstring).
 
     shards, a count of 2 or more, splits the inner's tests into that many public tests of one inner,
-    compiled and linked once: `name` runs shard 1 and `<name>_shard_<n>` shard n, each through
+    compiled and linked once: `<name>_shard_1` to `<name>_shard_<shards>`. `name` is the test_suite
+    of them, so a test run of it runs each shard. A shard runs through
     wrapper.sh --shard, which hands rules_go's test main its shard (TEST_SHARD_INDEX and
     TEST_TOTAL_SHARDS), so the binary runs the tests whose place in its list falls to that shard.
     Each shard is a test target of its own with every attribute of the test, so CI places each in a
@@ -331,8 +332,10 @@ _PART_INHERITS = ["env", "env_inherit", "x_defs", "gc_goopts", "size", "timeout"
 _BUILD_INHERITS = ["env", "x_defs", "gc_goopts"]
 
 def _of(name, of):
-    """Return of's public test and its Go build rule, which differ only for a wrapper."""
+    """Return of's public test, the first shard of one with shards, and its Go build rule, which differ only for a wrapper."""
     base = native.existing_rule(of)
+    if base and base["kind"] == "test_suite":
+        base = native.existing_rule(of + "_shard_1")
     if not base:
         fail("%s: no go_test %s is written before it in this package" % (name, of))
     inner = native.existing_rule(of + "_inner")

@@ -24,7 +24,7 @@ run() {
     echo '</testsuite></testsuites>'
   } > "$work/test.xml"
   if [ "$shard" != none ]; then
-    [ "$shard" = 0 ] || label=${target}_shard_$((shard + 1))
+    label=${target}_shard_$((shard + 1))
     variables=("GO_TEST_SHARD_TESTS=$work/shard-$shard" "GO_TEST_DECLARED_TESTS=$work/declared"
       "TEST_SHARD_INDEX=$shard" TEST_TOTAL_SHARDS=2)
   fi

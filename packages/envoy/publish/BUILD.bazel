@@ -82,8 +82,8 @@ go_test_part(
 # keep
 test_suite(
     name = "publish_test",
-    tests = [":publish_sharded_test"] + [":publish_sharded_test_shard_%d" % n for n in range(
-        2,
-        _SHARDS + 1,
-    )] + [":publish_leaderless_test"],
+    tests = [
+        ":publish_leaderless_test",
+        ":publish_sharded_test",
+    ],
 )

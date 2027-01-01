@@ -4,7 +4,7 @@
                                        selection one label a line, write those tests to HELD, and print
                                        them as not judged. Change nothing when LABELS holds none.
 
-A runner-bound test is a test in RUNNER_BOUND or one of its shards (<test>_shard_<n>). Each shard claims
+A runner-bound test is a test_suite in RUNNER_BOUND or one of its shards (<test>_shard_<n>). Each shard claims
 10 processors and 2,560 MB (cpu:10 and resources:memory:2560), so a 4-processor GitHub runner runs the
 shards one at a time. In Main cache run 52807069992 the 112 shards ran for 4,896 s in all, 3,995 s of it
 in the 59 that failed, and each job reached its first shard 678 to 1,028 s into "Build and test". While

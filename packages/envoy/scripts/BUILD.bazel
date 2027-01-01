@@ -438,10 +438,10 @@ go_module_seed(
     ],
     module = "packages/envoy",
     deps = [
-        "//packages/envoy/cmd/dispatch:dispatch_test",
-        "//packages/envoy/cmd/listener:listener_test",
-        "//packages/envoy/consumernames:consumernames_test",
-        "//packages/envoy/internal/bus:bus_test",
+        "//packages/envoy/cmd/dispatch:dispatch_test_inner",
+        "//packages/envoy/cmd/listener:listener_test_inner",
+        "//packages/envoy/consumernames:consumernames_test_inner",
+        "//packages/envoy/internal/bus:bus_test_inner",
         "//packages/envoy/internal/dispatch/legion:legion_test",
     ],
 )
@@ -601,7 +601,7 @@ tool_harness_test(
 go_srcs(
     name = "forced_order_go_srcs",
     testonly = True,
-    deps = ["//packages/envoy/consumernames:consumernames_test"],
+    deps = ["//packages/envoy/consumernames:consumernames_test_inner"],
 )
 
 # keep
@@ -609,8 +609,8 @@ go_srcs(
     name = "forced_order_linked_go_srcs",
     testonly = True,
     deps = [
-        "//packages/envoy/consumernames:consumernames_test",
-        "//packages/envoy/internal/bus:bus_test",
+        "//packages/envoy/consumernames:consumernames_test_inner",
+        "//packages/envoy/internal/bus:bus_test_inner",
     ],
 )
 
@@ -619,8 +619,8 @@ go_srcs(
     name = "forced_order_dispatch_go_srcs",
     testonly = True,
     deps = [
-        "//packages/envoy/cmd/dispatch:dispatch_test",
-        "//packages/envoy/cmd/listener:listener_test",
+        "//packages/envoy/cmd/dispatch:dispatch_test_inner",
+        "//packages/envoy/cmd/listener:listener_test_inner",
         "//packages/envoy/internal/dispatch/legion:legion_test",
     ],
 )
@@ -693,7 +693,7 @@ go_module_seed(
     ],
     module = "packages/envoy",
     deps = [
-        "//packages/envoy/cmd/listener:listener_test",
+        "//packages/envoy/cmd/listener:listener_test_inner",
         "//packages/envoy/internal/lastseqfault:lastseqfault_test",
     ],
 )
@@ -784,7 +784,7 @@ go_srcs(
 go_srcs(
     name = "lastseqfault_listener_go_srcs",
     testonly = True,
-    deps = ["//packages/envoy/cmd/listener:listener_test"],
+    deps = ["//packages/envoy/cmd/listener:listener_test_inner"],
 )
 
 # keep

@@ -1,3 +1,5 @@
+load("@bazel_skylib//rules:diff_test.bzl", "diff_test")
+load("@bazel_skylib//rules:write_file.bzl", "write_file")
 load("@rules_go//go:def.bzl", "nogo")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//bazel:tree_files.bzl", "tree_files")
@@ -213,6 +215,38 @@ go_test(
     srcs = ["testdata/shard_fixture_test.go"],
     shard_count = 3,
     shared_inner = True,
+)
+
+go_test(
+    name = "split_fixture_test",
+    size = "small",
+    srcs = ["testdata/shard_fixture_test.go"],
+    shards = 3,
+)
+
+genquery(
+    name = "split_fixture_tests",
+    expression = "tests(//bazel/go:split_fixture_test)",
+    scope = [":split_fixture_test"],
+)
+
+write_file(
+    name = "split_fixture_tests_want",
+    out = "split_fixture_tests_want.txt",
+    content = [
+        "//bazel/go:split_fixture_test_shard_1",
+        "//bazel/go:split_fixture_test_shard_2",
+        "//bazel/go:split_fixture_test_shard_3",
+        "",
+    ],
+)
+
+diff_test(
+    name = "split_suite_test",
+    size = "small",
+    failure_message = "a go_test with shards must be the test_suite of each of its shards, and of no other test: a run of its label runs the tests of this list (public_tests in bazel/go/test_pipeline.bzl)",
+    file1 = ":split_fixture_tests_want",
+    file2 = ":split_fixture_tests",
 )
 
 go_test(

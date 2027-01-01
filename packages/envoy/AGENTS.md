@@ -34,12 +34,12 @@ Run each command from `packages/envoy`, unless it names another directory.
 
   ```sh
   "$LEGION_REMOTE_TEST" --ref "$sha" --owner "$owner" --project "$project" \
-    --bazel //packages/envoy/internal/dispatch/api/tests/issues:issues_test \
+    --bazel //packages/envoy/internal/dispatch/api/tests/issues:issues_test_shard_1 \
     --test-arg '-test.run=^TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeader$'
   ```
 
   Set `sha` to the full pushed commit ID, `owner` to the responsible team or login, and `project` to the lowercase Dispatch project key.
-  Name the package that holds the test's file.
+  Name the package that holds the test's file, and one shard where the package has shards, whichever it is: with the name filter it takes the test from the whole package.
   On `<subject>_test`, the name filter selects tests from the whole package, not just the first shard.
   The target still applies its configured exclusions and starts its own PostgreSQL.
   It can leave out a test that has a file of its name in the package's `no_database_tests/` or `test_membership/<group>/`:

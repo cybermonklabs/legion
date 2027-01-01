@@ -4,7 +4,7 @@ Run a Go test, Bun suite, or shell or Python harness through its Bazel target:
 
 ```sh
 bazel test //packages/daemon/internal/api:api_test                 # one Go test target
-bazel test --config=race //packages/envoy/internal/bus:bus_test    # first bus shard, under the race detector (also --config=e2e, memory, multiprocess, natslive, serverchange, smoke, twobuild)
+bazel test --config=race //packages/envoy/internal/bus:bus_test    # each bus shard, under the race detector (also --config=e2e, memory, multiprocess, natslive, serverchange, smoke, twobuild)
 bazel test //packages/contracts:bun_test //packages/contracts:typecheck  # Bun tests and package scripts
 bazel test //bazel/go:go_name_lists_test                            # one shell harness, in its four parts
 bazel run //:gazelle                                               # refresh Go BUILD.bazel files after adding, removing, or changing Go files or imports
@@ -164,12 +164,13 @@ The exception's `from` field records where its cap came from, not where the case
 To locate a `Test…` function in a sharded Go suite, find its one-based line number in `test.outputs/declared-tests.txt` from an unfiltered shard at that commit.
 The one-based shard number is `((line_number - 1) % shards) + 1`, where `shards` is the suite's count in `BUILD.bazel`.
 Each shard receives the full list of `Fuzz…` and `Example…` functions.
-Shard 1 uses the suite's base label, such as `dispatch_test`.
-Shard N uses `<target>_shard_N`.
+Shard N is the target `<target>_shard_N`.
+`<target>` itself, such as `dispatch_test`, is the test suite of the shards, so `bazel test` of it runs each of them.
+To run one test by name, give one shard, whichever it is: with a name filter, a shard takes the test from all of the binary's tests, and the suite would run it once in each shard.
 The test's own log counts from 0, so `wrapper.sh: shard 13 of 48` is `_shard_14`.
 `declared-tests.txt` includes cases the wrapper excludes with `-test.skip`.
 Where a `go_test_part` takes those cases, run them under that part instead.
-For example, `sandbox_test` and its shards skip the cases that `sandbox_postgres_test` runs.
+For example, the shards of `sandbox_test` skip the cases that `sandbox_postgres_test` runs.
 `bazel query 'tests(//packages/envoy/cmd/dispatch:all)'` lists the shards and the package's other tests, such as `dispatch_memory_test`.
 
 A case can be in another shard at another commit.

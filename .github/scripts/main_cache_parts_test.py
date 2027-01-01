@@ -230,12 +230,12 @@ class MainGroupsTest(unittest.TestCase):
 
     def test_runner_bound_shards_get_parts_of_their_own_at_most_14_to_a_part(self):
         test = '//packages/daemon/internal/daemon:daemon_test'
-        shards = [test] + [f'{test}_shard_{n}' for n in range(2, 113)]
+        shards = [f'{test}_shard_{n}' for n in range(1, 113)]
         others = ['//packages/daemon/internal/daemon:daemon_kept_property_test', '//packages/daemon/cmd/legion:legion_test',
                   f'{test}_shards_test']
         with tempfile.TemporaryDirectory() as directory:
             selection = Path(directory, 'selection')
-            selection.write_text(''.join(f'{label}\n' for label in reversed(shards + others)))
+            selection.write_text(''.join(f'{label}\n' for label in reversed([test, *shards, *others])))
             parts = Path(directory, 'parts')
             printed = io.StringIO()
             with contextlib.redirect_stdout(printed), contextlib.redirect_stderr(io.StringIO()):
@@ -248,7 +248,7 @@ class MainGroupsTest(unittest.TestCase):
 
     def test_build_parts_keeps_the_runner_bound_shards_in_one_part(self):
         test = '//packages/daemon/internal/daemon:daemon_test'
-        shards = [test] + [f'{test}_shard_{n}' for n in range(2, 113)]
+        shards = [f'{test}_shard_{n}' for n in range(1, 113)]
         with tempfile.TemporaryDirectory() as directory:
             selection = Path(directory, 'selection')
             selection.write_text(''.join(f'{label}\n' for label in reversed(shards + ['//packages/daemon/cmd/legion:legion_test'])))
@@ -259,8 +259,9 @@ class MainGroupsTest(unittest.TestCase):
 
     def test_a_full_selection_names_the_runner_bound_shards_of_their_package(self):
         package = '//packages/daemon/internal/daemon:'
-        names = ('daemon', 'daemon_test', 'daemon_test_shard_2', 'daemon_test_shards_test')
-        rows = '\n'.join(json.dumps({'rule': {'name': package + name}}) for name in names)
+        names = ('daemon', 'daemon_test', 'daemon_test_shard_1', 'daemon_test_shard_2', 'daemon_test_shards_test')
+        rows = '\n'.join(json.dumps({'rule': {'name': package + name, 'attribute': [
+            {'name': 'tags', 'stringListValue': ['manual'] if name == 'daemon_test' else []}]}}) for name in names)
         with tempfile.TemporaryDirectory() as directory:
             selection = Path(directory, 'selection')
             selection.write_text(f'@@{package}all\n{package}daemon_test\n//other:x\n')
@@ -270,7 +271,7 @@ class MainGroupsTest(unittest.TestCase):
                 MODULE['divide'](selection, parts)
             query.assert_called_once()
             self.assertEqual(package + 'all', query.call_args.args[0][-1])
-            self.assertEqual([package + 'daemon_test', package + 'daemon_test_shard_2'], (parts / 'runner-bound-1.txt').read_text().split())
+            self.assertEqual([package + 'daemon_test_shard_1', package + 'daemon_test_shard_2'], (parts / 'runner-bound-1.txt').read_text().split())
             self.assertEqual([package + 'daemon', package + 'daemon_test_shards_test'], (parts / 'daemon.txt').read_text().split())
             self.assertEqual(['//other:x'], (parts / 'rest.txt').read_text().split())
 
@@ -280,7 +281,7 @@ class MainGroupsTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory, patch.object(subprocess, 'check_output', return_value=rows):
             selection = Path(directory, 'selection')
             selection.write_text(package + 'all\n')
-            with self.assertRaisesRegex(SystemExit, r"has no \['//packages/daemon/internal/daemon:daemon_test'\]: correct RUNNER_BOUND"):
+            with self.assertRaisesRegex(SystemExit, r"has no shard of \['//packages/daemon/internal/daemon:daemon_test'\]: correct RUNNER_BOUND"):
                 MODULE['targets'](selection)
 
 
@@ -878,9 +879,9 @@ class MainCacheWorkflowTest(unittest.TestCase):
 
     def test_runner_bound_parts_test_every_size_and_the_others_only_small_tests(self):
         test = "//packages/daemon/internal/daemon:daemon_test"
-        selection, parts = self.select(test, f"{test}_shard_2", "//packages/daemon:x")
+        selection, parts = self.select(test, f"{test}_shard_1", f"{test}_shard_2", "//packages/daemon:x")
         self.assertEqual(["daemon", "runner-bound-1"], parts)
-        for part, sizes, labels in (("runner-bound-1", "small,medium,large,enormous", [test, f"{test}_shard_2"]),
+        for part, sizes, labels in (("runner-bound-1", "small,medium,large,enormous", [f"{test}_shard_1", f"{test}_shard_2"]),
                                     ("daemon", "small", ["//packages/daemon:x"])):
             with self.subTest(part=part):
                 status, _ = self.build(selection, part)
@@ -891,7 +892,7 @@ class MainCacheWorkflowTest(unittest.TestCase):
                 self.assertEqual(labels, (self.saw / f"{part}.test").read_text().split())
 
     def test_a_runner_bound_part_that_judged_no_test_fails(self):
-        test = "//packages/daemon/internal/daemon:daemon_test"
+        test = "//packages/daemon/internal/daemon:daemon_test_shard_1"
         selection, parts = self.select(test, "//packages/daemon:x")
         self.assertEqual(["daemon", "runner-bound-1"], parts)
         for part, want in (("runner-bound-1", 4), ("daemon", 0)):

@@ -13,7 +13,7 @@ def go_test_by_hand(name, of, tests, gotags = [], visibility = None):
     target can hold such a test. The target is no test, so no test run selects it, and `bazel run`
     gives it the shell's environment. `<name>_binary` compiles the sources, dependencies, data,
     x_defs, gc_goopts and gotags of of's Go build: `<of>_inner` where of is a wrapper (an sh_test,
-    service_test or timed_service_test) whose inner is tagged ci-inner, else of, the rule defs.bzl's
+    service_test or timed_service_test) or the test_suite of a test's shards, whose inner is tagged ci-inner, else of, the rule defs.bzl's
     _of picks. It repeats that rule rather than sharing it, because _of is private and editing
     bazel/go/defs.bzl makes CI select nearly all Go targets. `name` runs the binary through
     by-hand.sh, from its package's directory as `bazel test` would, with -test.v, so each test's
@@ -31,7 +31,7 @@ def go_test_by_hand(name, of, tests, gotags = [], visibility = None):
     if not build:
         fail("%s: no go_test %s is written before it in this package" % (name, of))
     inner = native.existing_rule(of + "_inner")
-    if build["kind"] in ["sh_test", "service_test", "timed_service_test"] and inner and "ci-inner" in (inner.get("tags") or []):
+    if build["kind"] in ["sh_test", "service_test", "timed_service_test", "test_suite"] and inner and "ci-inner" in (inner.get("tags") or []):
         build = inner
     binary = name + "_binary"
     tags = build.get("gotags", [])

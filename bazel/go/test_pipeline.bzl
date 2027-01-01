@@ -24,9 +24,12 @@ def go_case_cap(name, env, data, case_caps, mixed = False):
     )
 
 def public_tests(name, inner, inner_args, data, tags, deadline, check, tagged, shards, tools, images, services, cacheable, public, target_compatible_with, race_memory_limit_kb = None, case_caps = None):
-    """Run each public leg through wrapper.sh; every shard declares the binary's one case cap fragment."""
+    """Run each public leg through wrapper.sh; every shard declares the binary's one case cap fragment.
+
+    With shards, name is the test_suite of them. Bazel reads manual on a test_suite as a tag of the suite alone, and any
+    other tag as a filter of its tests."""
     tags = list(tags) if "go-case-cap" in tags else list(tags) + ["go-case-cap"]
-    names = [name] + ["%s_shard_%d" % (name, n) for n in range(2, (shards or 1) + 1)]
+    names = ["%s_shard_%d" % (name, n + 1) for n in range(shards)] if shards else [name]
     for index, public_name in enumerate(names):
         runner_args = []
         runner_data = []
@@ -62,6 +65,13 @@ def public_tests(name, inner, inner_args, data, tags, deadline, check, tagged, s
             with_tools_test(test = src, tools = tools, images = images, race_memory_limit_kb = race_memory_limit_kb, **run)
         else:
             deadline_test(src = src, **run)
+    if shards:
+        native.test_suite(
+            name = name,
+            tests = names,
+            tags = ["manual"],
+            visibility = public.get("visibility"),
+        )
 
 def _service_go_test(name, inner, src, args, data, tags, tools, cacheable, deadline, services, images, public, target_compatible_with, race_memory_limit_kb):
     env = dict(public.get("env") or {})

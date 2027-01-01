@@ -29,10 +29,10 @@ In any other package it leaves out the tests in the files that this tag constrai
 A Legion issue pod does not run any of these packages whole: the shared issue prompt (`packages/daemon/internal/prompts/roles/pod.md`) says what the pod runs and where the rest goes.
 
 CI runs each of these packages under `-race` as a test binary of its own (`.github/workflows/ci.yaml`); the parts that `packages/envoy/internal/dispatch/api/tests/parts.bzl` marks `plain` run a plain build of it.
-The target `//packages/envoy/internal/dispatch/api/tests/<subject>:<subject>_test` runs the package's first shard, and where the package has more than one, `<subject>_test_shard_2` onwards run the others.
+The target `//packages/envoy/internal/dispatch/api/tests/<subject>:<subject>_test` runs the package's tests, and where the package has shards, it is the test suite of `<subject>_test_shard_1` onwards.
 Each of these shards has a 300-second deadline, or 60 seconds in `dependencies`, set in the package's `BUILD.bazel`, and the targets that run a group of a package's tests have the deadlines that `packages/envoy/internal/dispatch/api/tests/parts.bzl` gives them;
 the source-guard tests (`source_guards_test`, in `issuelists`), and two of the tests that grow a database to show that a read at a cut stays bounded (`cut_bounds_test`, in `issuelists`), run by name as targets of their own.
-`docs` runs under `-race` as `docs_test` and its numbered shards, each with the deadline set in `packages/envoy/internal/dispatch/docs/BUILD.bazel`.
+`docs` runs under `-race` as the numbered shards of `docs_test`, each with the deadline set in `packages/envoy/internal/dispatch/docs/BUILD.bazel`.
 A command that runs one test of these packages by name (`-run`) needs no deadline of its own.
 On a small machine, run one whole Postgres-backed package of the module at a time (`-p 1` with a pattern):
 together they share one database service and the machine's CPU, and there the API's tests and those of `docs` each overran the default (`docs/solutions/testing/the-dispatch-servers-go-suites-in-an-issue-pod-run-api-and-docs-alone-with-a-timeout-and-read-the-c-collation-docker-and-bun-failures-as-the-environment-LEGION-752.md`).
@@ -41,13 +41,14 @@ To run a named Dispatch API test on the build service, send one Bazel label to t
 
 ```sh
 "$LEGION_REMOTE_TEST" --ref "$sha" --owner "$owner" --project "$project" \
-  --bazel //packages/envoy/internal/dispatch/api/tests/issues:issues_test \
+  --bazel //packages/envoy/internal/dispatch/api/tests/issues:issues_test_shard_1 \
   --test-arg '-test.run=^(TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeader)$'
 ```
 
 Set `sha` to the full pushed commit ID, `owner` to the responsible team or login, and `project` to the lowercase Dispatch project key.
 Name the package that holds the test's file.
-On `<subject>_test`, the name filter selects tests from the whole package, not just the first shard.
+Where the package has shards, name one of them, whichever it is.
+There, the name filter selects tests from the whole package, not just from that shard, and `<subject>_test` would run the test once in each shard.
 The target still applies its configured exclusions and starts its own PostgreSQL.
 It can leave out a test that has a file of its name in the package's `no_database_tests/` or `test_membership/<group>/`:
 send the label of that group's target instead, which `packages/envoy/internal/dispatch/api/tests/parts.bzl` names.
@@ -134,7 +135,7 @@ The `go_test` targets of `internal/dispatch/delivery` and `internal/dispatch/sto
 `bazel/test-inventory.sh` checks that every test file has a target and that each declared deadline fits its Bazel timeout and runner.
 
 To run the store's Go tests with the same targets as CI, use the remote runner for all 30 shards and the separate `go_test_part` targets listed below.
-`store_test` runs shard 1; `store_test_shard_2` through `store_test_shard_30` each run one of the other shards.
+`store_test_shard_1` through `store_test_shard_30` each run one shard, and `store_test` is the test suite of them.
 Set `shard_count` to the `shards` value in `packages/envoy/internal/dispatch/store/BUILD.bazel`.
 Each target starts its own PostgreSQL server, except `store_calibration_test`, which needs none.
 `store_builtin_ranker_test` runs a plain build on PostgreSQL 17; `store_down_files_1_test` to `store_down_files_8_test` and `store_generated_sql_test` run the same build on PostgreSQL 18.
@@ -152,8 +153,8 @@ Set `owner` to the login or team responsible for the run.
 (
   set -e
   shard_count=30
-  set -- store_test
-  shard=2
+  set --
+  shard=1
   while [ "$shard" -le "$shard_count" ]; do
     set -- "$@" "store_test_shard_$shard"
     shard=$((shard + 1))
@@ -168,7 +169,7 @@ Set `owner` to the login or team responsible for the run.
 
 `packages/daemon/internal/daemon` is the daemon's slow, Postgres-backed package.
 CI runs its tests under the race detector, the plugin-pack and step-models parts apart:
-`daemon_test` sets `race = "on"` and `shards`, so `daemon_test` and `daemon_test_shard_2` to `daemon_test_shard_<N>` each run the tests whose place in the binary's list falls to that shard, and the test job of their class runs each.
+`daemon_test` sets `race = "on"` and `shards`, so `daemon_test_shard_1` to `daemon_test_shard_<N>` each run the tests whose place in the binary's list falls to that shard, `daemon_test` is the test suite of them, and the test job of their class runs each.
 `//packages/daemon:go_vet_e2e` still checks it without the detector.
 A test you add, rename or delete lands in a shard with no edit of any list.
 [Find the shard for a daemon case in an unfiltered run's test outputs](running-tests-with-bazel.md#case-time-caps).

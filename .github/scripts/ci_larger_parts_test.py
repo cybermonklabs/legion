@@ -18,7 +18,7 @@ WORKFLOWS = Path(__file__).parents[1] / 'workflows'
 STEP_SCRIPT = Path(__file__).with_name('ci-steps') / 'select-affected-targets.sh'
 TEST = '//packages/daemon/internal/daemon:daemon_test'
 # Shard 1 is the test itself; shard n is <test>_shard_<n>.
-DAEMON = [TEST] + [f'{TEST}_shard_{shard}' for shard in range(2, 113)]
+DAEMON = [f'{TEST}_shard_{shard}' for shard in range(1, 113)]
 OTHERS = ['//packages/daemon/cmd/legion:legion_test', '//packages/daemon/internal/daemon:daemon_kept_property_test',
           f'{TEST}_shards_test']
 WARNING = f'::warning::Not judged: needs the build service: 112 shards of {TEST}.'
