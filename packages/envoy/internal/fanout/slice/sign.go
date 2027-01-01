@@ -443,7 +443,7 @@ func (s *Start) mayStop(ctx context.Context, cfg Config, d Takeover) (bool, erro
 		return false, nil
 	}
 	id, _ := look.ParseIdentity(s.Place.LogID)
-	judge, start := d.Look(Stores{Log: Store{Ancestry: look.Ancestry{Now: id}}}), lookStart(s.Place)
+	judge, start := d.Look(Stores{Log: Store{Ancestry: look.Ancestry{Now: id}}}), look.StartOf(s.Place)
 	for _, place := range []look.Place{placeOf(s.Place), {Known: start}} {
 		if at, err := judge.Place(ctx, place); err != nil || at.Verdict != look.NoLoss {
 			return false, err

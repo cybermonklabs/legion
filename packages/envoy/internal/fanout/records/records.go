@@ -223,7 +223,7 @@ func (r *Reader) closed(ctx context.Context, s stored) (stored, error) {
 }
 
 func (r *Reader) before(ctx context.Context, s stored) (before stored, stands bool, err error) {
-	if s.Entry.WriteBefore == "" {
+	if s.Entry.WriteBefore == "" || s.Origin.Before >= s.Entry.Seq {
 		return stored{}, false, nil
 	}
 	list, err := r.atNumber(ctx, s.Origin.Before)

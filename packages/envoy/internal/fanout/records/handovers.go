@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math"
 	"slices"
 	"strings"
@@ -32,7 +33,9 @@ type Handovers struct {
 func NewHandovers() *Handovers { return &Handovers{turn: make(chan struct{}, 1)} }
 
 // leading gives, for each session, the names whose handover leads to it and that its record can lack. A comparison whose
-// record cannot be read counts as one that is not done.
+// record cannot be read counts as one that is not done. One that is done gives a name back by the newest list of that
+// session alone, so a session that came back leads nowhere, although mail from before its return still goes by its
+// handover. So the log counts too until every slice has passed the end up to which the lists were compared.
 func (h *Handovers) leading(ctx context.Context, r *Reader) (map[string][]string, error) {
 	store, err := r.cfg.Records()
 	if err != nil {
@@ -47,9 +50,6 @@ func (h *Handovers) leading(ctx context.Context, r *Reader) (map[string][]string
 		return nil, fmt.Errorf("records: the comparison of the lists: %w", err)
 	}
 	isDone := done != nil && done.RecordsID == at.StoreID
-	if isDone && len(duty.Open) == 0 {
-		return nil, nil
-	}
 	log, unnamed := r.Ancestry(ctx)
 	if unnamed != nil {
 		return nil, unnamed
@@ -57,9 +57,9 @@ func (h *Handovers) leading(ctx context.Context, r *Reader) (map[string][]string
 	of := log.Now.String() + " " + at.StoreID
 	switch {
 	case err != nil:
-		of = log.Now.String() + " unreadable"
+		of += " unreadable"
 	case isDone:
-		of += " " + strings.Join(duty.Open, " ")
+		of += fmt.Sprintf(" %d %s", done.LogLast, strings.Join(duty.Open, " "))
 	}
 	select {
 	case h.turn <- struct{}{}:
@@ -70,8 +70,12 @@ func (h *Handovers) leading(ctx context.Context, r *Reader) (map[string][]string
 	if h.of == of {
 		return h.leads, nil
 	}
+	floor, err := r.lowestRead(ctx)
+	if err != nil {
+		return nil, err
+	}
 	sessions := duty.Open
-	if !isDone {
+	if !isDone || floor < done.LogLast {
 		index, err := r.cfg.LogLists()
 		if err != nil {
 			return nil, err
@@ -80,18 +84,14 @@ func (h *Handovers) leading(ctx context.Context, r *Reader) (map[string][]string
 			return nil, err
 		}
 	}
-	leads, err := r.handovers(ctx, sessions)
+	leads, err := r.handovers(ctx, sessions, floor)
 	if err == nil {
 		h.of, h.leads = of, leads
 	}
 	return leads, err
 }
 
-func (r *Reader) handovers(ctx context.Context, sessions []string) (map[string][]string, error) {
-	floor, err := r.lowestRead(ctx)
-	if err != nil {
-		return nil, err
-	}
+func (r *Reader) handovers(ctx context.Context, sessions []string, floor uint64) (map[string][]string, error) {
 	var mu sync.Mutex
 	leads := map[string][]string{}
 	gets, at := errgroup.WithContext(ctx)
@@ -111,8 +111,7 @@ func (r *Reader) handovers(ctx context.Context, sessions []string) (map[string][
 }
 
 // ledTo gives the sessions to which the handovers of session lead: that of its newest entry, and those above floor,
-// since mail above it still goes by them. An entry that is not readable leads nowhere here, and the
-// slice of its session reports it.
+// since mail above it still goes by them. An entry that is not readable ends the search.
 func (r *Reader) ledTo(ctx context.Context, session string, floor uint64) (to []string, err error) {
 	newest, err := r.cfg.Log.Newest(ctx, native.SessionListPrefix+session)
 	if errors.Is(err, nats.ErrMsgNotFound) {
@@ -130,6 +129,7 @@ func (r *Reader) ledTo(ctx context.Context, session string, floor uint64) (to []
 		entry, stands, err = r.before(ctx, entry)
 	}
 	if errors.Is(err, oldlog.ErrListUnreadable) {
+		slog.WarnContext(ctx, "fanout: a list entry cannot be read, so the mail that a handover before it leads on can reach nobody", "session", session, "error", err)
 		err = nil
 	}
 	return to, err
@@ -162,10 +162,8 @@ func (r *Reader) lowestRead(ctx context.Context) (uint64, error) {
 			take("", 0)
 		case err != nil:
 			return 0, errors.Join(err, gets.Wait())
-		case place.LookSum != "":
-			take(place.LogID, place.LookSeq)
 		default:
-			take(place.LogID, place.LogSeq)
+			take(place.LogID, look.StartOf(place).Seq)
 		}
 		marked, err := r.cfg.State.Behind(ctx, slice)
 		if err != nil {

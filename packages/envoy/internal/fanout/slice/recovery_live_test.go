@@ -27,10 +27,11 @@ func (r *rig) firstSince(at time.Time) uint64 {
 
 func TestARecoveryDrawsBothValuesAndMakesLostCopiesAgain(t *testing.T) {
 	rig := newRig(t)
-	session, waits, waitsLonger := rig.name(0), rig.name(1), rig.name(2)
+	session, waits, waitsLonger, kept := rig.name(0), rig.name(1), rig.name(2), rig.name(3)
 	rig.list(session)
 	waitsList := rig.list(waits)
 	longerList := rig.list(waitsLonger)
+	keptList := rig.list(kept)
 	first := rig.runner(rig.start("first"), nil)
 	first.begin()
 	var mails []uint64
@@ -49,7 +50,10 @@ func TestARecoveryDrawsBothValuesAndMakesLostCopiesAgain(t *testing.T) {
 	longer := mark
 	longer.LogID = look.Identity{Stream: "before", Loss: "before"}.String()
 	longer.List, longer.ListLogSeq, longer.ListCountFrom = rig.stored[2].Raw, longerList, longerList
-	for name, stands := range map[string]native.FanoutBehind{waits: mark, waitsLonger: longer} {
+	held := longer
+	held.LogAt = rig.storedAt(bus.Stream, last).UnixNano()
+	held.List, held.ListLogSeq, held.ListCountFrom = rig.stored[3].Raw, keptList, keptList
+	for name, stands := range map[string]native.FanoutBehind{waits: mark, waitsLonger: longer, kept: held} {
 		if _, err := rig.states.WriteBehind(rig.ctx, rig.slice, name, stands, owner); err != nil {
 			t.Fatal(err)
 		}
@@ -105,15 +109,24 @@ func TestARecoveryDrawsBothValuesAndMakesLostCopiesAgain(t *testing.T) {
 	second := rig.runner(start, func(_ *Config, d *Dependencies) { marks = tellMarks(d) })
 	second.begin()
 	told := make(map[string]native.FanoutBehind)
-	for range 2 {
+	for range 3 {
 		next := testwait.Receive(t, "the old marks", marks)
 		told[next.session] = next.mark
 	}
 	if at := told[waits]; at.LogSeq != resume || at.LogID != rig.logID {
 		t.Fatalf("a mark at the old number %d is told as message %d of %s, want the resume point %d", last, at.LogSeq, at.LogID, resume)
 	}
-	if at := told[waitsLonger]; at.LogSeq != 1 || at.LogID != rig.logID {
-		t.Errorf("a mark of a log that the present one does not name is told as message %d of %s, want the log's first", at.LogSeq, at.LogID)
+	for name, gaps := range map[string][]string{waitsLonger: {native.FanoutGapStoodStill}, kept: nil} {
+		if at := told[name]; at.LogSeq != 1 || at.LogID != rig.logID {
+			t.Errorf("a mark of a log that the present one does not name is told as message %d of %s, want the log's first", at.LogSeq, at.LogID)
+		}
+		var got []string
+		for _, c := range rig.copies(name) {
+			got = append(got, rig.gapAt(c.seq).Reason)
+		}
+		if !slices.Equal(got, gaps) {
+			t.Errorf("a session whose mark names a log that the present one does not has the gaps %v before its mail, want %v: one unless the log still holds all since the marked message", got, gaps)
+		}
 	}
 	rig.passed(last)
 	if got := sourcesOf(rig.copies(session)); !slices.Equal(got, mails) {
