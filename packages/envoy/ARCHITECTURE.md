@@ -1523,10 +1523,11 @@ The four share one module, which pins their dependency versions, and one image; 
   Static OpenAPI declares false; the served document takes the setting before encoding and validator generation.
   The deployment enables it only after every serving replica handles invocations.
 
-- A write route that declares `HidesRow`, each one a change of a comment, a message, an ask, a check result or an issue's check-in, answers a row its caller may not read as it answers an id no row holds, and a token held to one project with that project's refusal.
+- A write route that declares `HidesRow`, each one a change of a comment, a message, an ask or a check result, answers a row its caller may not read as it answers an id no row holds, and a token held to one project with that project's refusal.
   The gates before the handler and the kept answer of an `Idempotency-Key` read that declaration.
   A repeat reads its caller's access again before it shows a kept answer, because the access the gates read can end before the key's answer is read.
   A route that declares none, such as a reply, a delivery or a follower, is not held to this rule.
+  The check-in parts of `PATCH /api/v2/issues/{key}` declare none and keep the rule themselves: in the write, and again before a kept answer, they answer an issue that the caller may not read as an issue that does not exist.
   The handler asks for itself whether its caller reads the row (`RequireCallerReads`), before any rule about what the row holds, because the gates let some callers past a row they may not read.
 
 - One address of `/api/v2` may answer for several kinds of a thing: its row states `Cases` in place of a handler, and each case is an entry, a whole row with the caller's rule, the sight, the limit of a body and the kept answers of that kind (`internal/dispatch/api/core/route_cases.go`).
@@ -2789,22 +2790,27 @@ The four share one module, which pins their dependency versions, and one image; 
   Frozen producer fixtures are checked strictly for drift, while live decoding accepts additive members and unknown event kinds.
 
 - A check-in (`internal/dispatch/checkins`) makes its own prompt due to one agent session in one comment thread of an issue, once in each interval it names, after a person turns it on for that thread; nothing turns one on by itself.
-  An issue has at most one check-in that is not removed (`check_ins_one_per_issue`), and any reader of the issue reads it, and a person turns it on, changes it and removes it, at `/api/v2/issues/{key}/check-in`.
+  An issue has at most one check-in that is not removed (`check_ins_one_per_issue`).
+  The check-in is a part of its issue: any reader of the issue reads it with `GET /api/v2/issues/{key}?include=check_in`, and a person turns it on, changes it and removes it with the member `check_in` of `PATCH /api/v2/issues/{key}`.
+  That PATCH picks the write, and with it who may make it, by the body's top-level members, so `check_in` goes alone in the body, with `actor` at most.
   A move to another thread of the issue removes the old check-in and starts a new one in one write, so the old thread's reminders count for no silence in the new one.
   A thread whose first comment is deleted takes no answer, so it takes no check-in, and the delete of that comment removes the check-in of its thread in the same write.
   An older server deletes the comment and leaves the check-in, so after the next upgrade a thread deleted during a rollback keeps its check-in in the state it had, active or paused, until its owner removes it.
-  The session reads its check-ins (`GET /api/v2/agents/{session_id}/check-ins`) and records each due reminder (`POST /api/v2/issues/{key}/check-in/reminders` with its `check_in_id`), which starts the next interval.
-  The session must be able to read the issue to list its check-in or record its reminder.
-  The `pi-envoy` plugin uses these routes in the Oh My Pi terminal session that the check-in names.
+  The session reads its check-ins with the filter of the issue list (`GET /api/v2/issues?check_in=<session_id>&include=check_in`) or at `GET /api/v2/agents/{session_id}/check-ins`, and it records each due reminder (`POST /api/v2/issues/{key}/check-in/reminders` with its `check_in_id`).
+  The record starts the next interval.
+  The list shows only the issues that its caller may read, so any reader may use the filter, and the session must be able to read the issue to record its reminder.
+  The filter refuses `changed_after`: an issue whose check-in goes to another session leaves the filter, which such a list never says, and a reminder appends no event of the issue.
+  The `pi-envoy` plugin uses `GET /api/v2/agents/{session_id}/check-ins` and the reminder record in the Oh My Pi terminal session that the check-in names.
   Dispatch composes the whole text that the agent gets (`checkins.Message`) and gives it in the record's answer as `reminder.message`, for the session's client to give the agent unchanged, so a change of that text needs no client release.
-  Any reader of the issue can read the newest 200 reminders at `GET /api/v2/issues/{key}/check-in/reminders`, where each reminder's `text` holds the person's prompt.
+  Any reader of the issue can read the newest 200 reminders with `GET /api/v2/issues/{key}?include=check_in_reminders`, where each reminder's `text` holds the person's prompt.
   The record runs under the issue's lock and the check-in's row lock, so a second record at one due time reads the first one's interval and is early.
   A reminder writes no comment and no `user_threads` row, so the owner's thread keeps the unread state it had, also a thread that was already unread, and `check_in.reminded` reaches no subscriber.
   `check_in.reminded` is a record of the issue that no issue owns, as `step.recorded` is: its `issue_key` is null and `payload.issue` names the issue, whose project decides who reads it, so a reminder moves no unread mark and neither the issue's `last_seq` nor its update time.
   A takeover of the issue's claim from one session to another moves its check-in to the new session where the check-in names the session that lost the claim (`checkins.Reassign`), and a reopen starts a new interval for an active check-in only (`checkins.RestartOnReopen`), since a paused one starts its interval when it resumes.
   A change of a check-in (`check_in.changed`) is quiet: it passes no Notify gate and goes on no subject of the issue, so the issue's route, claimant and subscribers do not get it.
   The outbox sends it as a direct copy to the session that the check-in names and to the session that it named before, whoever made the change, and the session's plugin starts no turn for it.
-  Two clocks judge a check-in.
+
+- Two clocks judge a check-in.
   The check-in clock (`Server.CheckInClock`) decides due times, marks and the `now` an answer gives, and a testhooks build moves it by an offset (`checkins.OffsetClock`, `POST /api/v1/check-ins/_test/clock`).
   That offset lives in one Dispatch process, so a test stack that moves it runs one API process.
   The database's clock orders a reminder against the posts of the thread: a reminder's `inserted_at` and a comment's `created_at` both come from `clock_timestamp()`, so which posts answer a reminder never depends on the check-in clock.
