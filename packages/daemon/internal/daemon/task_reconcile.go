@@ -160,10 +160,6 @@ func (q *taskIssueQueue) offerWork(ctx context.Context, hint intake.IssueHint, r
 				return q.applyListedStatusReplay(ctx, replay)
 			}
 			q.mu.Lock()
-			if state, found := q.statusReplays[current.Issue]; found && state.completed == 0 {
-				q.mu.Unlock()
-				return fmt.Errorf("the issue worker is replaying the listed status history of %s", current.Issue)
-			}
 			ctx, cancel := context.WithCancel(ctx)
 			if q.reconciling == nil {
 				q.reconciling = make(map[string]context.CancelFunc)
