@@ -31,7 +31,7 @@ shape_long_run() {
   reset_fake
   export FAKE_REAL_LOADGEN=$long_loadgen FAKE_STALL_LINES=$sessions FAKE_BUILD_SETTINGS="${production_settings[*]}"
   for step in shape "${long_steps[@]/#/prewarm-}"; do
-    dir=$fake/runner/work/steps/$step window='[-60, 7200]'
+    dir=$fake/runner/work/steps/$step window='[-240, 7200]'
     [ "$step" != shape ] || window='[-3600, -30]'
     mkdir -p "$dir"
     jq -n --argjson t "$from" --argjson w "$window" '{window_start: ($t + $w[0] | todateiso8601), window_end: ($t + $w[1] | todateiso8601)}' >"$dir/meta.json"
@@ -218,7 +218,7 @@ jq --slurpfile full "$here/../testdata/mix/copy.json" '$full[0] + .' "$reuse" >"
 jq --slurpfile copy "$reuse" '.public_projects += [$copy[0].project_spans[].project]' "$public_projects" >"$public"
 export LOADTEST_CLUSTER_ROOT=$tmp/root-shape-agents-order FAKE_REAL_PLAN=$long_loadgen
 mkdir -p "${shape%/*}/memory" "${shape%/*}/prewarm-stop" && printf '{"states": []}\n' >"$fake/runner$states"
-jq -n '{window_start: (now - 60 | todateiso8601), window_end: (now + 7200 | todateiso8601)}' >"${shape%/*}/prewarm-stop/meta.json"
+jq -n '{window_start: (now - 240 | todateiso8601), window_end: (now + 7200 | todateiso8601)}' >"${shape%/*}/prewarm-stop/meta.json"
 printf '%s\n' "$swap_start_line" "$swap_failed_line" >"$fake/followlog.dispatch-5d9c-r2"
 for a in "${start_args[@]}"; do
   case $prev in --mix) a=$load ;; --rate-multiple | --session-multiple) a=10 ;; --duration) a=15m ;; --public-projects) a=$public ;; esac

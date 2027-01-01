@@ -409,8 +409,8 @@ shape_prewarm_opts() {
   valid offset "${OPT[prewarm-at]}" || die "shape: --prewarm-at '${OPT[prewarm-at]}' is not 0 or a whole number of s, m or h"
   PREWARM_AT=$(duration_seconds "${OPT[prewarm-at]}")
   warmup_s=$(duration_seconds "${OPT[warmup]:-${HUB_WARMUP_SECONDS}s}")
-  ((PREWARM_AT >= warmup_s + SHAPE_RESTART_LEAD_SECONDS && PREWARM_AT < warmup_s + SHAPE_PREWARM_SECONDS)) ||
-    die "shape: --prewarm-at ${OPT[prewarm-at]} gives a restart outside its step's window: it counts from the start of the step's replay, while the window opens after --warmup ${OPT[warmup]:-${HUB_WARMUP_SECONDS}s} and the load's set-up, which takes about a minute, and beside a neighbour load only on the next full minute, and lasts --prewarm-duration $SHAPE_PREWARM_DURATION: give --prewarm-at at least $((warmup_s + SHAPE_RESTART_LEAD_SECONDS))s, $SHAPE_RESTART_LEAD_SECONDS s past the warm-up, and less than $((warmup_s + SHAPE_PREWARM_SECONDS))s"
+  ((PREWARM_AT > warmup_s && PREWARM_AT < warmup_s + SHAPE_PREWARM_SECONDS)) ||
+    die "shape: --prewarm-at ${OPT[prewarm-at]} gives a restart outside its step's window: it counts from the start of the step's warm-up, while the window opens after --warmup ${OPT[warmup]:-${HUB_WARMUP_SECONDS}s} and lasts --prewarm-duration $SHAPE_PREWARM_DURATION: give --prewarm-at more than ${warmup_s}s and less than $((warmup_s + SHAPE_PREWARM_SECONDS))s"
   if [ -z "$SHAPE_PAST_60" ]; then
     for f in prewarm-past-60-size prewarm-scope-bytes; do
       [ -z "${OPT[$f]:-}" ] || die "shape: --$f belongs to --prewarm-past-60: the restart step that runs until the prewarm's end"
