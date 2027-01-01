@@ -59,7 +59,7 @@ export const ROWS = {
   audits:
     "at 1024 px the drawer opened by its control scrolls nothing sideways, and by touch each control has a 44 px press area",
   blockers:
-    "Blocked by and Blocks draw each issue as a link with its status, key, status word and whole title, and Blocked by keeps one editor control",
+    "Blocked by and Blocks draw each issue as a link named by its key, after its status as an image named by the status word, with its whole title, and Blocked by keeps one editor control",
   blockersWrite:
     "through Blocked by's one editor a third blocker is added and one removed, and a key with no issue is refused with the typed keys kept",
   census: "every control, value and link of both pages' old Details reads in its place",
@@ -239,17 +239,31 @@ export interface WatchedBoxes {
   now(): Promise<Record<string, DrawnBox>>;
 }
 
+export type WatchedPart = string | { readonly css: string; readonly words: string };
+
+export function watchedLocator(page: Page, part: WatchedPart): Locator {
+  return typeof part === "string"
+    ? page.locator(part)
+    : page.locator(part.css).filter({ hasText: new RegExp(part.words, "u") });
+}
+
 export async function watchBoxes(
   page: Page,
-  selectors: Readonly<Record<string, string>>
+  selectors: Readonly<Record<string, WatchedPart>>
 ): Promise<WatchedBoxes> {
   await page.addInitScript((watched) => {
+    const find = (part: WatchedPart) =>
+      typeof part === "string"
+        ? document.querySelector(part)
+        : ([...document.querySelectorAll(part.css)].find((element) =>
+            new RegExp(part.words, "u").test((element.textContent ?? "").trim())
+          ) ?? null);
     const first: Record<string, { x: number; y: number; width: number; at: number }> = {};
     const start = performance.now();
     const read = () => {
       for (const [name, selector] of Object.entries(watched)) {
         if (first[name] !== undefined) continue;
-        const element = document.querySelector(selector);
+        const element = find(selector);
         if (element === null || element.getClientRects().length === 0) continue;
         const box = element.getBoundingClientRect();
         if (box.width === 0) continue;
@@ -272,9 +286,15 @@ export async function watchBoxes(
       ),
     now: () =>
       page.evaluate((watched) => {
+        const find = (part: WatchedPart) =>
+          typeof part === "string"
+            ? document.querySelector(part)
+            : ([...document.querySelectorAll(part.css)].find((element) =>
+                new RegExp(part.words, "u").test((element.textContent ?? "").trim())
+              ) ?? null);
         const boxes: Record<string, DrawnBox> = {};
         for (const [name, selector] of Object.entries(watched)) {
-          const element = document.querySelector(selector);
+          const element = find(selector);
           if (element === null) continue;
           const box = element.getBoundingClientRect();
           boxes[name] = { width: box.width, x: box.x + window.scrollX, y: box.y + window.scrollY };
