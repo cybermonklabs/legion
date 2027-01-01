@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -27,5 +28,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[goingConversation]{}},
 		List:     core.ListBoundsForAPI{Default: core.DefaultListLimitForAPI, Max: core.MaxListLimitForAPI},
 		Refusals: core.ListRefusals(),
+		Going:    goingapi.Declared{LeftOut: "it is the command bar's own route"},
 	}
 })
