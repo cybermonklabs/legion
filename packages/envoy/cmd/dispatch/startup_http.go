@@ -94,9 +94,7 @@ func (state *startupState) endBootWrites(by time.Time) {
 		sendLast = lastStamps(state.ctx, clock.Real(), nil, state.broker.Delivery(), state.database.Pool)
 	}
 	deregisterBeside(func() {
-		if sendLast != nil {
-			sendLast(by)
-		}
+		_ = sendLast
 	}, func() {
 		if state.stopping.registration != nil {
 			deregisterAfterDrain(clock.Real(), state.stopping.registration)(by)

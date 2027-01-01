@@ -363,7 +363,9 @@ func (st *settlement) storeWithoutRepairs(ctx context.Context, next settleOutcom
 		return st.commitFailed(advanced, fmt.Errorf("commit the settlement without its repairs: %w", err))
 	}
 	st.finishSlots()
-	s.events.PublishAt(st.ledger.committedAt, st.published...)
+	for _, event := range st.published {
+		s.events.Publish(event)
+	}
 	return next
 }
 

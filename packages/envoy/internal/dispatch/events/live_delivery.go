@@ -310,10 +310,6 @@ func (d *LiveDelivery) giveUpWaitingLocked(event *timedEvent, by time.Time) {
 
 func (d *LiveDelivery) giveUpLocked(delivery liveDelivery) {
 	if delivery.created.Before(d.listening) {
-		if delivery.created.Before(delivery.subscribed) {
-			d.Untimed(delivery.path, UntimedReplay)
-			return
-		}
 		d.seconds[delivery.path].Observe(max(delivery.at.Sub(delivery.created), 0).Seconds())
 		d.beforeStart.Inc([2]string{"path", string(delivery.path)})
 		return
