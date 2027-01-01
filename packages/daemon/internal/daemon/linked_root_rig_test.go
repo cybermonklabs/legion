@@ -298,7 +298,10 @@ func historyRigOf(t *testing.T, edit rootEdit, shape xpShape) *historyRig {
 		DefaultBranch: "main", GitHubRepo: gcRepo, Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress",
 		Rank: "A", LastDispatchSeq: 1, HandedOver: true})
 	h.exec(`insert into slots (issue, index, admitted_at) values ($1, 1, now())`, liveParent)
-	trees := []string{liveParent, xpRoot}
+	trees := []string{liveParent}
+	if !shape.unrecorded {
+		trees = append(trees, xpRoot)
+	}
 	for _, tree := range trees {
 		if err := store.Transact(pg.InClass(t.Context(), pg.ClassFacts), h.pool, func(ctx context.Context, tx pgx.Tx) error { return openTreeTx(ctx, tx, "LEGION", tree) }); err != nil {
 			t.Fatal(err)
