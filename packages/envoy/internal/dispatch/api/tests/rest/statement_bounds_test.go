@@ -14,7 +14,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -35,8 +38,8 @@ func TestTheBackgroundTransactionsRunUnderTheirOwnBounds(t *testing.T) {
 		begin func(context.Context, *store.Pool) (pgx.Tx, error)
 		bound time.Duration
 	}{
-		{"a page of the suggestion outcome sweep", api.BeginSuggestionPageForTest, api.SuggestionPageStatementTimeoutForTest},
-		{"a project's refresh of its term statistics", core.BeginSearchTermRefreshForTest, core.SearchTermRefreshStatementTimeoutForTest},
+		{"a page of the suggestion outcome sweep", asks.BeginSuggestionPageForTest, asks.SuggestionPageStatementTimeoutForTest},
+		{"a project's refresh of its term statistics", search.BeginSearchTermRefreshForTest, search.SearchTermRefreshStatementTimeoutForTest},
 	} {
 		if before := storetest.StatementTimeoutIn(t, database.Pool, "on the pool before "+transaction.name); before != store.RoleStatementTimeout {
 			t.Fatalf("statement_timeout = %s on the pool before %s, want the role's default %s, or this test reads nothing",
@@ -72,10 +75,10 @@ func TestAnIssueReadAtACutRunsUnderItsOwnBound(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
 	atCut := asof.WithCut(ctx, apitest.DatabaseCut(t, database))
-	bound := store.StatementTimeoutSetting(api.IssueReadAtCutStatementTimeoutForTest)
+	bound := store.StatementTimeoutSetting(issues.IssueReadAtCutStatementTimeoutForTest)
 
 	batch := &pgx.Batch{}
-	api.BoundIssueReadAtCutForTest(atCut, batch)
+	issues.BoundIssueReadAtCutForTest(atCut, batch)
 	var inside time.Duration
 	batch.Queue(`select setting::bigint from pg_settings where name = 'statement_timeout'`).QueryRow(func(row pgx.Row) error {
 		var milliseconds int64
@@ -86,14 +89,14 @@ func TestAnIssueReadAtACutRunsUnderItsOwnBound(t *testing.T) {
 	if err := database.Pool.SendBatch(atCut, batch).Close(); err != nil {
 		t.Fatalf("send a batch at a cut: %v", err)
 	}
-	if inside != api.IssueReadAtCutStatementTimeoutForTest {
-		t.Fatalf("statement_timeout = %s inside the issue read's first batch at a cut, want its own bound, %s", inside, api.IssueReadAtCutStatementTimeoutForTest)
+	if inside != issues.IssueReadAtCutStatementTimeoutForTest {
+		t.Fatalf("statement_timeout = %s inside the issue read's first batch at a cut, want its own bound, %s", inside, issues.IssueReadAtCutStatementTimeoutForTest)
 	}
 	if after := storetest.StatementTimeoutIn(t, database.Pool, "on the pool after the read at a cut"); after != store.RoleStatementTimeout {
 		t.Fatalf("statement_timeout = %s on the pool after the read at a cut, want the role's default %s", after, store.RoleStatementTimeout)
 	}
 	present := &pgx.Batch{}
-	api.BoundIssueReadAtCutForTest(ctx, present)
+	issues.BoundIssueReadAtCutForTest(ctx, present)
 	if present.Len() != 0 {
 		t.Fatalf("an issue's read of the present queues %d statements to bound its first batch, want none: it runs under the role's default", present.Len())
 	}
@@ -106,7 +109,7 @@ func TestAnIssueReadAtACutRunsUnderItsOwnBound(t *testing.T) {
 		first bool
 	}{{"at a cut", atCut, true}, {"of the present", ctx, false}} {
 		since := counter.Mark()
-		if _, err := api.ServerReadIssuePartsForTest(read, at.ctx, model.Actor{}, "BOUND-1", api.EveryIssueReadPartForTest); !errors.Is(err, pgx.ErrNoRows) {
+		if _, err := api.ServerReadIssuePartsForTest(read, at.ctx, model.Actor{}, "BOUND-1", issues.EveryIssueReadPartForTest); !errors.Is(err, pgx.ErrNoRows) {
 			t.Fatalf("read an issue no row holds %s: %v, want pgx.ErrNoRows", at.name, err)
 		}
 		counter.Mu.Lock()
@@ -133,8 +136,8 @@ func TestThePrioritiesReadRunsUnderItsOwnBound(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
 
-	var answer api.PriorityReadAnswerForTest
-	batch := api.PriorityReadBatchForTest(api.PriorityReadQueryForTest, []string{}, nil, &answer)
+	var answer issues.PriorityReadAnswerForTest
+	batch := issues.PriorityReadBatchForTest(issues.PriorityReadQueryForTest, []string{}, nil, &answer)
 	var inside time.Duration
 	var readOnly string
 	batch.Queue(`select (select setting::bigint from pg_settings where name = 'statement_timeout'), current_setting('transaction_read_only')`).
@@ -147,9 +150,9 @@ func TestThePrioritiesReadRunsUnderItsOwnBound(t *testing.T) {
 	if err := database.Pool.SendBatch(ctx, batch).Close(); err != nil {
 		t.Fatalf("send the priorities read's pipeline: %v", err)
 	}
-	if inside != api.PriorityReadStatementTimeoutForTest || readOnly != "on" {
+	if inside != issues.PriorityReadStatementTimeoutForTest || readOnly != "on" {
 		t.Fatalf("statement_timeout = %s and transaction_read_only = %s in the priorities read's pipeline, want its own bound, %s, and on",
-			inside, readOnly, api.PriorityReadStatementTimeoutForTest)
+			inside, readOnly, issues.PriorityReadStatementTimeoutForTest)
 	}
 	if after := storetest.StatementTimeoutIn(t, database.Pool, "on the pool after the priorities read"); after != store.RoleStatementTimeout {
 		t.Fatalf("statement_timeout = %s on the pool after the priorities read, want the role's default %s", after, store.RoleStatementTimeout)
@@ -160,7 +163,7 @@ func TestThePrioritiesReadRunsUnderItsOwnBound(t *testing.T) {
 
 	counter := &apitest.StatementCounter{}
 	since := counter.Mark()
-	if _, _, err := api.ServerReadPrioritiesForTest(testserver.DirectServer(core.Deps{Store: storetest.TracedStore(t, database, counter)}), ctx, nil, false); err != nil {
+	if _, _, err := api.ServerReadPrioritiesForTest(testserver.DirectServer(core.Deps{Store: storetest.TracedStore(t, database, counter)}), ctx, nil, nil, false); err != nil {
 		t.Fatalf("read the priorities: %v", err)
 	}
 	counter.Mu.Lock()
@@ -168,9 +171,9 @@ func TestThePrioritiesReadRunsUnderItsOwnBound(t *testing.T) {
 	counter.Mu.Unlock()
 	bounded := false
 	for index := 2; index < len(sent); index++ {
-		if sent[index].Sql == api.PriorityReadQueryForTest &&
+		if sent[index].Sql == issues.PriorityReadQueryForTest &&
 			sent[index-2].Sql == store.ReadOnlyConfig &&
-			sent[index-1].Sql == store.StatementTimeoutConfig(api.PriorityReadStatementTimeoutForTest) {
+			sent[index-1].Sql == store.StatementTimeoutConfig(issues.PriorityReadStatementTimeoutForTest) {
 			bounded = true
 		}
 	}

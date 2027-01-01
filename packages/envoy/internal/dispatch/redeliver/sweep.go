@@ -145,6 +145,7 @@ func (c KindCounts) attrs(what string) []any {
 // the App's budget did not stop it.
 // Unprocessable is how many open deliveries were last answered 422 when this Sweeper last read
 // every record, at UnprocessableAt, which is zero before its first such read.
+// Backlog is nil where the pass left no due delivery unsent, or ended in its listing or an error.
 type Report struct {
 	Since              time.Time
 	Listed             int
@@ -162,6 +163,7 @@ type Report struct {
 	Due                *KindCounts
 	Unprocessable      int
 	UnprocessableAt    time.Time
+	Backlog            *Backlog
 }
 
 func (r Report) costAttrs() []any {
@@ -229,6 +231,9 @@ type Sweeper struct {
 	state             bucket
 	unprocessable     int
 	unprocessableAt   time.Time
+	perRepeat         time.Duration
+	firstPassAt       time.Time
+	finishedAt        time.Time
 	leaseHeld         func() error
 	budgetUnknownSaid atomic.Bool
 }
@@ -268,6 +273,7 @@ func (s *Sweeper) sweepAndReport(ctx context.Context) (Report, error) {
 	caller := ctx
 	ctx, attempt := githubreads.Begin(ctx, githubreads.WebhookRedelivery)
 	defer githubreads.Finish(caller, attempt, s.GitHubReads, s.Logger)
+	s.sayUnfinished(ctx)
 	report, err := s.Sweep(ctx, Options{})
 	if err != nil {
 		s.Logger.Warn("webhook redelivery sweep failed", append(append([]any{"error", err}, s.hookAttrs()...), report.costAttrs()...)...)
@@ -293,9 +299,10 @@ func (s *Sweeper) sweepAndReport(ctx context.Context) (Report, error) {
 	}
 	if !report.RateLimitedUntil.IsZero() {
 		attrs = append(attrs, "rate_limited_until", report.RateLimitedUntil.Format(time.RFC3339))
-		githubreads.NoteFailure(ctx, fmt.Errorf("a GitHub rate limit stopped the webhook redelivery sweep; no sweep asks GitHub anything before %s", report.RateLimitedUntil.Format(time.RFC3339)))
+		githubreads.NoteFailure(ctx, githubreads.OfKind(githubreads.RateLimited, fmt.Errorf("a GitHub rate limit stopped the webhook redelivery sweep; no sweep asks GitHub anything before %s", report.RateLimitedUntil.Format(time.RFC3339))))
 	}
 	s.Logger.Info("webhook redelivery sweep", append(s.hookAttrs(), attrs...)...)
+	s.sayLate(report.Backlog)
 	return report, nil
 }
 
@@ -378,7 +385,11 @@ func (s *Sweeper) Sweep(ctx context.Context, opts Options) (Report, error) {
 	if listErr != nil {
 		run.report.Complete = false
 	}
-	if limited, err := run.requestDue(unlisted); limited || err != nil {
+	limited, err = run.requestDue(unlisted)
+	if err == nil && listErr == nil {
+		run.finish()
+	}
+	if limited || err != nil {
 		run.keepProgress()
 		return run.report, errors.Join(listErr, err)
 	}
@@ -535,20 +546,28 @@ func (s *Sweeper) decide(ctx context.Context, delivery deliveryCandidate, delive
 		return decision, false, s.expire(guid, current, time.Time{}, claimRevision, now, decision, "GitHub keeps a delivery 72 hours")
 	}
 	if err := s.mayAsk(ctx); err != nil {
-		if ctx.Err() != nil || errors.Is(err, errLeaseLost) {
-			current.Pending = claim.Pending
-			_, _, undoErr := s.writeRecord(guid, &current, claimRevision, s.now())
-			return decision, false, errors.Join(err, undoErr)
+		if ctx.Err() != nil {
+			s.giveBackClaim(guid, current, claim, claimRevision)
+			return decision, false, err
 		}
 		s.undoClaim(guid, current, claim, claimRevision, decision)
 		decision.Outcome = RateLimited
 		return decision, false, err
 	}
-	err = s.GitHub.Redeliver(ctx, newest.ID)
+	err = s.GitHub.Redeliver(s.whileLeased(ctx), newest.ID)
 	var limited *githubapp.RateLimitError
 	if errors.As(err, &limited) {
 		s.undoClaim(guid, current, claim, claimRevision, decision)
 		decision.Outcome = RateLimited
+		return decision, true, err
+	}
+	if errors.Is(err, errLeaseLost) {
+		s.giveBackClaim(guid, current, claim, claimRevision)
+		return decision, false, err
+	}
+	var refused *githubapp.ResponseReadError
+	if ctx.Err() != nil && errors.Is(err, ctx.Err()) && !errors.As(err, &refused) {
+		s.giveBackClaim(guid, current, claim, claimRevision)
 		return decision, true, err
 	}
 	answered := current
@@ -632,6 +651,11 @@ func (s *Sweeper) outcomeNotRecorded(claimedAt time.Time, decision Decision) {
 		append(s.attrs(decision), "outcome", string(decision.Outcome), "claim_expires_at", claimEndsAt(claimedAt).Format(time.RFC3339))...)
 }
 
+func (s *Sweeper) giveBackClaim(guid string, before record, claim record, claimRevision uint64) {
+	before.Pending = claim.Pending
+	_, _, _ = s.writeRecord(guid, &before, claimRevision, s.now())
+}
+
 func (s *Sweeper) undoClaim(guid string, before record, claim record, claimRevision uint64, decision Decision) {
 	before.Pending = claim.Pending
 	_, written, err := s.putRecord(guid, before, claimRevision)
@@ -675,22 +699,26 @@ func (s *Sweeper) mayAsk(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if s.leaseHeld != nil {
-		if err := s.leaseHeld(); err != nil {
+	if s.Limits != nil {
+		limit, found, err := s.Limits.InForce(ctx, s.backoffScope(), s.appScope(), githubapp.AppScope)
+		if err != nil {
 			return err
 		}
-	}
-	if s.Limits == nil {
-		return nil
-	}
-	limit, found, err := s.Limits.InForce(ctx, s.backoffScope(), s.appScope(), githubapp.AppScope)
-	if err != nil {
-		return err
-	}
-	if found {
-		return &heldLimit{until: limit.Until}
+		if found {
+			return &heldLimit{until: limit.Until}
+		}
 	}
 	return nil
+}
+
+func (s *Sweeper) whileLeased(ctx context.Context) context.Context {
+	held := s.leaseHeld
+	if held == nil {
+		return ctx
+	}
+	return githubapp.WithRESTRequestPermit(ctx, func(context.Context, githubapp.RequestAttempt, func() error) (func(bool), *githubrate.Ticket, error) {
+		return func(bool) {}, nil, held()
+	})
 }
 
 func (s *Sweeper) readBackoff(ctx context.Context) (backoff ratelimit.Limit, recorded bool, err error) {

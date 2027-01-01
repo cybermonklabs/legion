@@ -25,9 +25,9 @@ func (i ServerIdentity) Equal(other ServerIdentity) bool {
 
 // ServerAccounts is every account of one server, as the server runs them, and what the server said of
 // itself around them: Before with its first answer about accounts, After with its last. Where the last
-// says the same as Before and an answer between the two does not, After is that answer's. So the accounts
-// are those of one configuration only where After is Equal to Before, and may be incomplete where it is
-// not.
+// says the same as Before and an answer between the two does not, After is that answer's, the last of
+// them where there are more. So the accounts are those of one configuration only where After is Equal to
+// Before, and may be incomplete where it is not.
 //
 // Accounts holds, for each account that the server lists, $SYS and $G among them, the account_detail
 // of nats-server's ACCOUNTZ, whole.
@@ -115,9 +115,12 @@ func refusalOf(errs []error) error {
 
 func (r reader) details(ctx context.Context, read ServerAccounts, accounts []string) (ServerAccounts, error) {
 	read.Accounts = map[string]json.RawMessage{}
+	var changed *answer
 	err := r.eachAccount(ctx, read.Name, accounts, func(account string, a answer) error {
-		if identity := a.identity(); !identity.Equal(read.Before) {
-			read.After = identity
+		if !a.identity().Equal(read.Before) {
+			if changed == nil || a.after(*changed, read.Before.ID) {
+				changed = &a
+			}
 			return nil
 		}
 		detail, err := decodeAccountDetail(read.Name, account, a)
@@ -130,7 +133,17 @@ func (r reader) details(ctx context.Context, read ServerAccounts, accounts []str
 	if _, twice := errors.AsType[repeated](err); twice {
 		return ServerAccounts{}, err
 	}
+	if changed != nil {
+		read.After = changed.identity()
+	}
 	return read, err
+}
+
+func (a answer) after(b answer, began string) bool {
+	if a.Server.ID == b.Server.ID {
+		return a.Server.Seq > b.Server.Seq
+	}
+	return b.Server.ID == began
 }
 
 func (a answer) identity() ServerIdentity {

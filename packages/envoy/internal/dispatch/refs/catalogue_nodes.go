@@ -21,7 +21,7 @@ func loadLensKindNodes(read *nodeRead, _ string, _ bool, ids []string, nodes map
 	if err != nil {
 		return err
 	}
-	read.queue(graphstore.KindLensKind, `
+	load := read.queue(graphstore.KindLensKind, `
 		select id, made_by, made_at, state, visibility, coalesce(attributes->>'`+graphstore.AttributeWords+`', '')
 		from graph_nodes held
 		where kind = $1 and id = any($2) and state <> $3 and `+VisibleKindRow(graphstore.KindLensKind, "held", "$4")+readable, args, func(row pgx.CollectableRow) error {
@@ -39,10 +39,12 @@ func loadLensKindNodes(read *nodeRead, _ string, _ bool, ids []string, nodes map
 		nodes[[2]string{graphstore.KindLensKind, node.ID}] = resolvedNode{GraphNode: node, text: words}
 		return nil
 	})
+	load.identity = rowIdentity{columns: `node_id`, node: `node_id, '` + graphstore.KindLensKind + `', node_id, ''`}
 	return nil
 }
 
-var _ = declareNodeKind(graphstore.KindConstraint, authoredKind(loadConstraintNodes).withAccess(storeSourceReadable(graphstore.KindConstraint)))
+var _ = declareNodeKind(graphstore.KindConstraint, authoredKind(loadConstraintNodes).withAccess(storeSourceReadable(graphstore.KindConstraint)).
+	withCountTest(referencedByStoreNodeTest(graphstore.KindConstraint)))
 
 func loadConstraintNodes(read *nodeRead, _ string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
 	args := []any{graphstore.KindConstraint, ids, graphstore.StateGone, VisibilityArg(read.who)}
@@ -50,7 +52,7 @@ func loadConstraintNodes(read *nodeRead, _ string, _ bool, ids []string, nodes m
 	if err != nil {
 		return err
 	}
-	read.queue(graphstore.KindConstraint, `
+	load := read.queue(graphstore.KindConstraint, `
 		select id, made_by, made_at, state, visibility, project_key,
 		       `+standingText[graphstore.KindConstraint]("held", "$4")+`,
 		       placed.to_id
@@ -85,6 +87,7 @@ func loadConstraintNodes(read *nodeRead, _ string, _ bool, ids []string, nodes m
 		nodes[[2]string{graphstore.KindConstraint, node.ID}] = resolvedNode{GraphNode: node, text: text}
 		return nil
 	})
+	load.identity = rowIs(graphstore.KindConstraint, `node_id, _, _, _, _, node_project`)
 	return nil
 }
 

@@ -100,7 +100,7 @@ func (a *Asks) HandTo(ctx context.Context, askID, login string, who model.Actor,
 	var written Written
 	var event *model.Event
 	var lock store.OwnerLock
-	if err := a.withoutDocuments(ctx, a.holding(askID, ToChange, &lock), a.readingBack(read, &written.Ask.ID), func(_ store.Tx, writes *writequeue.Writes, unsent *asks.Unsent) error {
+	if err := a.withoutDocuments(ctx, a.holding(askID, ToHandOn, &lock), a.readingBack(read, &written.Ask.ID), func(_ store.Tx, writes *writequeue.Writes, unsent *asks.Unsent) error {
 		current, err := asks.Locked(ctx, unsent, lock, askID)
 		if err != nil {
 			return err

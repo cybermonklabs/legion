@@ -1,6 +1,7 @@
 package goingplan
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -139,7 +140,7 @@ func Observe(ctx context.Context, lookups Lookups, row Row, answer *Response) (O
 // FilterRelationships limits displayed values, never the arguments used by Translate.
 func (shown *Observation) FilterRelationships(ctx context.Context, visible func(context.Context, []string) (map[string]bool, error)) error {
 	if !slices.ContainsFunc(shown.Fields, func(field string) bool {
-		return field == "issue" || field == "parent" || field == "blocked_by" || field == "priority"
+		return field == "issue" || field == "parent" || field == "blocked_by" || field == "priority" || field == "rank"
 	}) {
 		return nil
 	}
@@ -147,6 +148,7 @@ func (shown *Observation) FilterRelationships(ctx context.Context, visible func(
 		body                 map[string]json.RawMessage
 		parent, priorityFrom string
 		blockers             []string
+		neighbours           map[string]*string
 	}
 	values := [...]*json.RawMessage{&shown.Before, &shown.After}
 	var projections [len(values)]projection
@@ -171,7 +173,18 @@ func (shown *Observation) FilterRelationships(ctx context.Context, visible func(
 				return err
 			}
 		}
-		for _, key := range []string{p.parent, p.priorityFrom} {
+		if raw := p.body["rank"]; bytes.HasPrefix(raw, []byte("{")) {
+			if err := json.Unmarshal(raw, &p.neighbours); err != nil {
+				return err
+			}
+		}
+		linked := []string{p.parent, p.priorityFrom}
+		for _, key := range p.neighbours {
+			if key != nil {
+				linked = append(linked, *key)
+			}
+		}
+		for _, key := range linked {
 			if _, symbolic := issueRef(key); key != "" && !symbolic {
 				keys = append(keys, key)
 			}
@@ -217,6 +230,17 @@ func (shown *Observation) FilterRelationships(ctx context.Context, visible func(
 			p.body["blocked_by"] = json.RawMessage("[]")
 			changed = true
 		}
+		for side, key := range p.neighbours {
+			if key == nil || !hidden(*key) {
+				continue
+			}
+			p.neighbours[side] = nil
+			p.body["rank"], err = json.Marshal(p.neighbours)
+			if err != nil {
+				return err
+			}
+			changed = true
+		}
 		if changed {
 			*values[i], err = json.Marshal(p.body)
 			if err != nil {
@@ -227,7 +251,7 @@ func (shown *Observation) FilterRelationships(ctx context.Context, visible func(
 	return nil
 }
 
-func observeResponse(lookups Lookups, row Row, class goingtools.WriteClass, args arguments, answer *Response) (Observation, error) {
+func observeResponse(lookups Lookups, row Row, class goingtools.WriteClass, args goingtools.Arguments, answer *Response) (Observation, error) {
 	shown := row.Observation
 	if shown.Item == "" {
 		return Observation{}, refusal("observe the change before reading its response")
@@ -303,7 +327,7 @@ func followingValue(following bool) map[string]bool {
 	return map[string]bool{"following": following}
 }
 
-func observedFields(tool string, class goingtools.WriteClass, args arguments) []string {
+func observedFields(tool string, class goingtools.WriteClass, args goingtools.Arguments) []string {
 	switch class {
 	case goingtools.CreatePlain:
 		return []string{"issue"}
@@ -336,39 +360,39 @@ func observedFields(tool string, class goingtools.WriteClass, args arguments) []
 	return fields
 }
 
-func proposedIssueValues(issue *issueSnapshot, fields []string, body arguments) (arguments, error) {
+func proposedIssueValues(issue *issueSnapshot, fields []string, body goingtools.Arguments) (goingtools.Arguments, error) {
 	after := pickFields(body, fields...)
-	if added, ok := argumentList[string](body["labels_add"]); ok {
+	if added, ok := goingtools.ArgumentList[string](body["labels_add"]); ok {
 		labels := append([]string{}, issue.Labels...)
 		for _, label := range added {
 			if !slices.Contains(labels, label) {
 				labels = append(labels, label)
 			}
 		}
-		if err := after.put("labels", labels); err != nil {
+		if err := after.Put("labels", labels); err != nil {
 			return nil, err
 		}
 	}
-	if added, ok := argumentList[string](body["needs_add"]); ok {
+	if added, ok := goingtools.ArgumentList[string](body["needs_add"]); ok {
 		blockers := append([]string{}, issue.BlockedBy...)
 		for _, key := range added {
 			if !slices.Contains(blockers, key) {
 				blockers = append(blockers, key)
 			}
 		}
-		if err := after.put("blocked_by", blockers); err != nil {
+		if err := after.Put("blocked_by", blockers); err != nil {
 			return nil, err
 		}
 	}
-	if removed, ok := argumentList[string](body["needs_remove"]); ok {
+	if removed, ok := goingtools.ArgumentList[string](body["needs_remove"]); ok {
 		blockers := append([]string{}, issue.BlockedBy...)
 		blockers = slices.DeleteFunc(blockers, func(key string) bool { return slices.Contains(removed, key) })
-		if err := after.put("blocked_by", blockers); err != nil {
+		if err := after.Put("blocked_by", blockers); err != nil {
 			return nil, err
 		}
 	}
 	if ids, ok := body["advances"]; ok {
-		if err := after.put("advances", struct {
+		if err := after.Put("advances", struct {
 			IDs json.RawMessage `json:"ids"`
 		}{ids}); err != nil {
 			return nil, err

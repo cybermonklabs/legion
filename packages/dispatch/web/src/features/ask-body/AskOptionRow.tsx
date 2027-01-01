@@ -1,4 +1,5 @@
-import type { ReactNode } from "react";
+import { ChoiceMark, Icon, PaletteScope } from "@legion/design/ui";
+import { type ReactNode, useId } from "react";
 
 import type { AskOptionWithTrees } from "../../api/types";
 import { heldChoice } from "../../components/held-press";
@@ -9,22 +10,34 @@ import {
   pageMarkBg,
   pageRowHoverBg,
   selectedCardBg,
+  surfaceMutedHoverBg,
   textOptionDescription,
   textPrimaryOnSurface,
 } from "../../theme/classes";
-import {
-  borderDefault,
-  kbdHint,
-  linkText,
-  pageInkText,
-  pageMutedText,
-} from "../../theme/shell-classes";
+import { borderDefault, linkText, pageInkText, pageMutedText } from "../../theme/shell-classes";
 import type { AskOptionDigit } from "../inbox/option-digits";
 import type { TextSource } from "../refs/text-references";
 import { ASK_RECORD_WORDS } from "./ask-body-words";
 import type { AskPalette, AskTextRenderer } from "./ask-text";
 
 const ROW_SHAPE = "flex min-h-11 items-start gap-3 rounded-lg border px-3 py-3 text-sm leading-5";
+
+const BARE_ROW_SHAPE = "flex min-h-11 items-start gap-3 rounded-lg py-3 text-sm leading-5";
+
+const BARE_RECORD_SHAPE = "flex min-h-7 items-start gap-2 text-sm";
+
+const BARE_TONES = {
+  main: {
+    choice: `cursor-pointer ${surfaceMutedHoverBg}`,
+    chosen: `cursor-pointer ${selectedCardBg}`,
+    tick: textPrimaryOnSurface,
+  },
+  page: {
+    choice: `cursor-pointer ${pageRowHoverBg}`,
+    chosen: `cursor-pointer ${pageMarkBg}`,
+    tick: pageInkText,
+  },
+} as const;
 
 const TONES = {
   main: {
@@ -119,7 +132,7 @@ function OptionText({
         })}
       </span>
       {option.description === undefined ? null : (
-        <span className={`mt-0.5 block text-sm ${tones.description}`}>
+        <span className={`mt-1 block text-sm ${tones.description}`}>
           {renderText({
             markdown: option.description,
             source,
@@ -134,6 +147,7 @@ function OptionText({
 }
 
 export function AskChoiceRow({
+  bare = false,
   checked,
   className = "",
   form,
@@ -148,10 +162,9 @@ export function AskChoiceRow({
   palette = "main",
   quiet = false,
   renderText,
-  showHotkey = false,
-  showHotkeyOnFocus = false,
   source,
 }: {
+  bare?: boolean;
   checked: boolean;
   className?: string;
   form?: string;
@@ -166,49 +179,45 @@ export function AskChoiceRow({
   palette?: AskPalette;
   quiet?: boolean;
   renderText: AskTextRenderer;
-  showHotkey?: boolean;
-  showHotkeyOnFocus?: boolean;
   source?: TextSource;
 }): ReactNode {
-  const tones = TONES[palette];
+  const tones = bare ? BARE_TONES[palette] : TONES[palette];
+  const markId = useId();
   return (
     <label
       className={
         quiet
           ? `${QUIET_SHAPE} cursor-pointer ${className}`
-          : `${ROW_SHAPE} ${checked ? tones.chosen : tones.choice} ${className}`
+          : `${bare ? BARE_ROW_SHAPE : ROW_SHAPE} ${checked ? tones.chosen : tones.choice} ${className}`
       }
+      htmlFor={markId}
     >
-      <input
-        {...heldChoice(held, onChange)}
-        // biome-ignore lint/plugin/literal-style: main's mt-0.5 centres the card's 16 px mark on its first line; the quiet 12 px mark takes mt-1
-        className={quiet ? "mt-1 size-3 shrink-0" : "mt-0.5 size-4 shrink-0"}
-        checked={checked}
-        data-ask-option={other ? undefined : ""}
-        data-ask-option-key={hotkey}
-        form={form}
-        name={name}
-        onClick={held || multiple || !checked ? undefined : onReselect}
-        type={multiple ? "checkbox" : "radio"}
-      />
+      <PaletteScope name={quiet || palette === "page" ? "page" : null}>
+        <ChoiceMark
+          {...heldChoice(held, onChange)}
+          aria-keyshortcuts={hotkey}
+          checked={checked}
+          data-ask-option={other ? undefined : ""}
+          data-ask-option-key={hotkey}
+          form={form}
+          id={markId}
+          name={name}
+          onClick={held || multiple || !checked ? undefined : onReselect}
+          size={quiet ? "small" : "regular"}
+          type={multiple ? "checkbox" : "radio"}
+        />
+      </PaletteScope>
       {quiet ? (
         <QuietOptionText chosen={checked} option={option} renderText={renderText} source={source} />
       ) : (
         <OptionText option={option} palette={palette} renderText={renderText} source={source} />
       )}
-      {showHotkey && hotkey !== undefined ? (
-        <span
-          aria-hidden="true"
-          className={`ml-auto shrink-0 rounded-md px-1 text-xs ${kbdHint} ${showHotkeyOnFocus ? "invisible group-focus:visible [.group:has([data-ask-option-key]:focus)_&]:visible" : ""}`}
-        >
-          <kbd>{hotkey}</kbd>
-        </span>
-      ) : null}
     </label>
   );
 }
 
 export function AskRecordRow({
+  bare = false,
   className = "",
   option,
   palette = "main",
@@ -217,6 +226,7 @@ export function AskRecordRow({
   selected,
   source,
 }: {
+  bare?: boolean;
   className?: string;
   option: AskOptionWithTrees;
   palette?: AskPalette;
@@ -246,6 +256,24 @@ export function AskRecordRow({
       </li>
     );
   }
+  if (bare) {
+    return (
+      <li className={BARE_RECORD_SHAPE} data-selected={selected}>
+        {selected ? (
+          <span
+            aria-label={ASK_RECORD_WORDS.option_selected}
+            className={`flex h-5 w-5 shrink-0 items-center justify-center ${BARE_TONES[palette].tick}`}
+            role="img"
+          >
+            <Icon name="check" />
+          </span>
+        ) : (
+          <span aria-hidden className="w-5 shrink-0" />
+        )}
+        <OptionText option={option} palette={palette} renderText={renderText} source={source} />
+      </li>
+    );
+  }
   return (
     <li
       className={`${ROW_SHAPE} ${selected ? tones.recorded : `${tones.record} ${className}`}`}
@@ -254,10 +282,10 @@ export function AskRecordRow({
       {selected ? (
         <span
           aria-label={ASK_RECORD_WORDS.option_selected}
-          className={`font-semibold ${tones.tick}`}
+          className={`flex h-5 w-3 shrink-0 items-center justify-center ${tones.tick}`}
           role="img"
         >
-          ✓
+          <Icon name="check" />
         </span>
       ) : (
         <span aria-hidden className="w-3" />

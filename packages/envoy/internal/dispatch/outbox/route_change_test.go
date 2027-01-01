@@ -91,7 +91,7 @@ func recordAfterARouteMove(t *testing.T, record string) routeMoveRecord {
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	earlier := appendEvent(t, database, broker, model.Event{
 		IssueKey: new("T-1"), Type: "message.created", Actor: alice,
-		Payload: model.Message{ID: "6b1b1c5e-0d3a-4c38-9b7e-0a5f8a0c0404", IssueKey: new("T-1"), Body: "earlier"},
+		Payload: model.MessageEventPayload{Message: model.Message{ID: "6b1b1c5e-0d3a-4c38-9b7e-0a5f8a0c0404", IssueKey: new("T-1"), Body: "earlier"}},
 	})
 	s1, s2 := contracts.LegacyAgentSubject("s1"), contracts.LegacyAgentSubject("s2")
 	deps := Deps{Store: database, Publisher: &recordingPublisher{failTopic: s2}, Broker: broker}
@@ -118,7 +118,7 @@ func recordAfterARouteMove(t *testing.T, record string) routeMoveRecord {
 	}
 	updated, err := broker.Append(ctx, tx, model.Event{
 		IssueKey: new("T-1"), Type: "issue.updated", Actor: alice,
-		Payload: map[string]any{"changed_fields": []string{"route"}},
+		Payload: model.IssueEventPayload{Changed: []string{"route"}},
 	})
 	if err != nil {
 		t.Fatalf("append issue.updated: %v", err)
@@ -140,7 +140,7 @@ func recordAfterARouteMove(t *testing.T, record string) routeMoveRecord {
 	}
 	switch record {
 	case "lost":
-		if holds, err := recordBatch(ctx, deps, outcomes, uuid.New(), graphWrite{}); err != nil || holds {
+		if holds, _, err := recordBatch(ctx, deps, outcomes, uuid.New(), graphWrite{}); err != nil || holds {
 			t.Fatalf("record without the hold: holds %v, %v; want the hold another's", holds, err)
 		}
 	case "previous":
@@ -152,7 +152,7 @@ func recordAfterARouteMove(t *testing.T, record string) routeMoveRecord {
 			t.Fatalf("record issue.updated as the previous release does: %v", err)
 		}
 	case "held":
-		if holds, err := recordBatch(ctx, deps, outcomes, holder.instance, graphWrite{}); err != nil || !holds {
+		if holds, _, err := recordBatch(ctx, deps, outcomes, holder.instance, graphWrite{}); err != nil || !holds {
 			t.Fatalf("record with the hold: holds %v, %v; want the hold this process's", holds, err)
 		}
 	}

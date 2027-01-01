@@ -17,7 +17,8 @@ import {
   untitledShort,
 } from "./agent-name";
 import { setLiveSessions, setSessionLive } from "./agents";
-import { askCard } from "./inbox-pane";
+import { apiPath } from "./api-path";
+import { askCard, openCardMore } from "./inbox-pane";
 import { devices, expect, test } from "./test";
 import { asUser } from "./users";
 
@@ -62,18 +63,20 @@ test("Claimed by, a Conversation turn, an Inbox ask card and a margin comment sh
     ] as const) {
       const card = await askCard(page, askId);
       await expectAgent(card, id, { name, running });
-      const live = card.getByRole("link", {
-        exact: true,
-        name: `Open live conversation with ${name}`,
-      });
+      const live = card
+        .locator("[data-ask-byline] [data-byline-name]")
+        .getByRole("link", { exact: true, name });
+      await expect(live).toBeVisible();
       await expect(live).toHaveAttribute("href", livePath(id));
       expect(await live.evaluate((link) => link.closest("button") === null)).toBe(true);
+      const more = card.locator("[data-ask-card-head] [data-ask-more]");
+      await expect(more).toHaveAttribute("aria-expanded", "false");
+      const handles = await openCardMore(card);
       await expect(
-        card.getByRole("button", {
-          expanded: false,
-          name: new RegExp(name.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&")),
-        })
+        handles.getByRole("menuitem", { exact: true, name: `Copy session ID ${id}` })
       ).toBeVisible();
+      await page.keyboard.press("Escape");
+      await expect(handles).toBeHidden();
     }
 
     await page.goto(`/issues/${seeded.runIssue}/spec`);
@@ -126,11 +129,12 @@ test("the page reads its agents' states together, asks nothing per agent, and sh
     const perAgentReads: string[] = [];
     page.on("request", (request) => {
       const url = new URL(request.url());
-      if (url.pathname === "/api/v1/agents/states") {
+      const path = apiPath(url.pathname);
+      if (path === "agents/states") {
         statesReads.push(url);
-      } else if (url.pathname === "/api/v1/agents") {
+      } else if (path === "agents") {
         listReads.push(url.pathname);
-      } else if (url.pathname.startsWith("/api/v1/agents/")) {
+      } else if (path === "known-sessions" || path?.startsWith("agents/")) {
         perAgentReads.push(url.pathname);
       }
     });
@@ -178,12 +182,11 @@ test("on a phone the ask card's asker reads its whole name beside the live link,
     await page.goto("/");
     const card = await askCard(page, seeded.runAsk);
     await expect(card.getByTestId(`turn-${seeded.runAsk}`)).toHaveCount(0);
-    await expect(
-      card.getByRole("link", { exact: true, name: `Open live conversation with ${runCurrent}` })
-    ).toBeVisible();
     const name = card
-      .getByRole("button", { expanded: false, name: /Running agent \(current\)/ })
-      .locator(`[title="${runCurrent} · ${runId}"]`);
+      .locator("[data-ask-byline] [data-byline-name]")
+      .getByRole("link", { exact: true, name: runCurrent });
+    await expect(name).toBeVisible();
+    await expect(name).toHaveAttribute("href", livePath(runId));
     await expect(name).toHaveText(runCurrent);
     const fits = await name.evaluate((element) => ({
       client: element.clientWidth,

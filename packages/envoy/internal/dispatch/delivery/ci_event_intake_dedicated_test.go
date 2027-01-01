@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -20,29 +22,24 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslayout"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 func TestDedicatedCIIntakeWaitsForProvisionedCopyConsumerWithoutBlockingRepairsOrReceipts(t *testing.T) {
 	t.Parallel()
 	seed, public := testnats.User(t)
-	permissions := natsgrant.Dispatch("ci-intake")
+	permissions := natsgrant.Dispatch("ci-intake", natslayout.StoreAccountWords())
 	server := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: testnats.Grant{
 		Publish:   testnats.GrantRules{Allow: permissions.Publish, Deny: permissions.PublishDeny},
 		Subscribe: testnats.GrantRules{Allow: permissions.Subscribe, Deny: permissions.SubscribeDeny},
 	}})
 	r := newCIRigOn(t, server.AdminURL, cievents.Default(), ciRigOptions{noDurable: true})
-	makeDedicatedTestStream(t, r.js, cievidence.CopiesStream, cievidence.CopiesSubjects)
 	makeDedicatedTestStream(t, r.js, cievidence.ReceiptsStream, cievidence.ReceiptsSubjects)
 	makeDedicatedTestConsumer(t, r.js, cievidence.ReceiptsStream, cievidence.ReceiptsDurable, cievidence.ReceiptsSubjects)
 
 	ctx, cancel := context.WithCancel(t.Context())
-	short := func() *ciIntakeTuning {
-		tuning := newCIIntakeTuning()
-		tuning.fetchWait, tuning.bindEvery = r.tuning.fetchWait, r.tuning.bindEvery
-		return tuning
-	}
-	stop, err := startDedicatedCIIntake(ctx, short, func(name string) (*envoybustest.Client, error) {
+	stop, err := startDedicatedCIIntake(ctx, shortCIIntakeWaits, func(name string) (*envoybustest.Client, error) {
 		return envoybustest.Connect([]string{server.URL()}, envoybustest.WithName(name), envoybustest.WithEnvironment(testnats.SeedOnly(seed)))
 	}, r.pool, storetest.RawLeases(t, r.pool), r.metrics, CIWindow{})
 	if err != nil {
@@ -65,11 +62,13 @@ func TestDedicatedCIIntakeWaitsForProvisionedCopyConsumerWithoutBlockingRepairsO
 	await(testnatsstream.NotificationsStream, cievidence.NotificationsDurable, cievidence.NotificationsDurable, 0)
 	// The repair durable must not consume a GitHub notification copy reference.
 	r.standIn()
-	outside := r.publish(ciEnvelope(contracts.GithubCheckRun, "outside-repair-lane", `{}`))
+	reference := ciEnvelope(contracts.GithubCheckRun, "outside-repair-lane", `{}`)
+	reference.Topic = contracts.GithubCICopySubject("octo-org", "octo-repo", contracts.GithubCheckRun, "completed")
+	outside := r.publish(reference)
 	repair := r.publish(ciEnvelope(contracts.GithubCIRepair, "repair-lane", `{}`))
 	await(testnatsstream.NotificationsStream, cievidence.NotificationsDurable, cievidence.NotificationsDurable, repair)
 	var outsideParked bool
-	if err := r.pool.QueryRow(ctx, `select exists (select from ci_event_parked where stream_seq=$1 and subject=$2)`, int64(outside), ciCopySubject(contracts.GithubCheckRun)).Scan(&outsideParked); err != nil || outsideParked {
+	if err := r.pool.QueryRow(ctx, `select exists (select from ci_event_parked where stream_seq=$1 and subject=$2)`, int64(outside), reference.Topic).Scan(&outsideParked); err != nil || outsideParked {
 		t.Fatalf("notification copy parked=%t, err=%v, want false", outsideParked, err)
 	}
 	receipt := ciEnvelope(contracts.GitHubCIReceiptKind, "receipt-lane", `{"repository":{"full_name":"octo-org/octo-repo","id":1},"head_sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","kind":"check_run","object_id":3421,"raw_stream":"ENVOY_CI_COPIES","raw_epoch":123456,"raw_sequence":42}`)
@@ -89,7 +88,6 @@ func TestDedicatedCIIntakeWaitsForProvisionedCopyConsumerWithoutBlockingRepairsO
 
 	makeDedicatedTestConsumer(t, r.js, cievidence.CopiesStream, envoybustest.DispatchCIDurable, cievidence.CopiesSubjects)
 	copy := ciEnvelope(contracts.GithubCheckRun, "dedicated-copy", checkRunBodyAt(9123, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "success"))
-	copy.Topic = contracts.GitHubCICopyReferenceStreamSubject(copy.Topic)
 	await(cievidence.CopiesStream, envoybustest.DispatchCIDurable, envoybustest.DispatchCICopiesPosition, r.publish(copy))
 	var recorded bool
 	if err := r.pool.QueryRow(ctx, `select exists (select from ci_check_runs where check_run_id=9123 and delivery='dedicated-copy')`).Scan(&recorded); err != nil || !recorded {
@@ -101,10 +99,8 @@ func TestDedicatedCopyBindDoesNotTakeOverLegacyIntakeState(t *testing.T) {
 	t.Parallel()
 	r := newCIRig(t, cievents.Default(), ciRigOptions{})
 	ctx := t.Context()
-	makeDedicatedTestStream(t, r.js, cievidence.CopiesStream, cievidence.CopiesSubjects)
-	makeDedicatedTestConsumer(t, r.js, cievidence.CopiesStream, envoybustest.DispatchCIDurable, cievidence.CopiesSubjects)
-	epoch := r.streamEpoch()
-	if _, _, err := watchCIPosition(ctx, r.pool, envoybustest.DispatchCIDurable, func(context.Context) (ciStreamReading, error) {
+	epoch := r.epochOf(testnatsstream.NotificationsStream)
+	if _, _, err := watchCIPosition(ctx, r.pool, envoybustest.DispatchCIDurable, func(context.Context, ciPosition) (ciStreamReading, error) {
 		return ciStreamReading{epoch: epoch, consumerCreated: epoch, lastSeq: 35, delivered: 35}, nil
 	}, time.Now()); err != nil {
 		t.Fatal(err)
@@ -140,7 +136,7 @@ func TestDedicatedCopyBindDoesNotTakeOverLegacyIntakeState(t *testing.T) {
 	t.Cleanup(func() { _ = oldHold.Release(context.Background()) })
 	lane := dedicatedCILanes[0]
 	intake := newCILane(r.tuning, client, r.pool, leases, r.registry, lane.stream, lane.durable, lane.positionKey)
-	intake.metrics = registerCIIntakeMetrics(r.metrics, intake.heldCount, intake.replayer.Attempts)
+	intake.metrics = registerCIIntakeMetrics(r.metrics, intake.replayer.Attempts)
 	hold := intake.tryBind(ctx)
 	if hold == nil {
 		t.Fatalf("could not bind the provisioned copy durable: %s", r.logs.String())
@@ -168,6 +164,67 @@ func TestDedicatedCopyBindDoesNotTakeOverLegacyIntakeState(t *testing.T) {
 	}
 }
 
+func TestOnlyADedicatedIntakeRefusesAnAnswerThatNamesNoLeader(t *testing.T) {
+	t.Parallel()
+	subjects := map[string]string{cievidence.CopiesStream: cievidence.CopiesSubjects, cievidence.ReceiptsStream: cievidence.ReceiptsSubjects}
+	for _, lane := range dedicatedCILanes {
+		t.Run(lane.stream, func(t *testing.T) {
+			t.Parallel()
+			r := newCIRig(t, cievents.Default(), ciRigOptions{})
+			ctx := t.Context()
+			subject, dedicated := subjects[lane.stream]
+			var want error
+			if dedicated {
+				want = bus.ErrNotFromLeader
+			}
+			if dedicated && lane.stream != ciRigStream {
+				makeDedicatedTestStream(t, r.js, lane.stream, subject)
+				makeDedicatedTestConsumer(t, r.js, lane.stream, lane.durable, subject)
+			}
+			var leaderless atomic.Bool
+			url := testnats.ChangeAnswersOn(t, r.url, "$JS.API.STREAM.INFO."+lane.stream, func(_ []byte, answer map[string]any) error {
+				if leaderless.Load() {
+					answer["cluster"] = map[string]any{"name": "envoy-nats"}
+					if dedicated {
+						answer["created"] = time.Now().Add(-24 * time.Hour).Format(time.RFC3339Nano)
+					}
+				}
+				return nil
+			})
+			client, err := envoybustest.Connect([]string{url}, envoybustest.WithName(ciIntakeConnectionName))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(client.Close)
+			intake := newCILane(r.tuning, client, r.pool, storetest.RawLeases(t, r.pool), r.registry, lane.stream, lane.durable, lane.positionKey)
+			intake.metrics = registerCIIntakeMetrics(r.metrics, intake.replayer.Attempts)
+			if err := errors.Join(intake.ensureCIDurable(ctx), intake.watch(ctx)); err != nil {
+				t.Fatalf("control: the bind and the watch on the leader's answer: %v", err)
+			}
+			before, err := readCIPosition(ctx, r.pool, lane.positionKey, false)
+			if err != nil || !before.stored {
+				t.Fatalf("control: the stored position is %+v, %v", before, err)
+			}
+			leaderless.Store(true)
+			for what, call := range map[string]func(context.Context) error{
+				"watch": func(ctx context.Context) error { return intake.watch(ctx) }, "bind": intake.ensureCIDurable,
+			} {
+				if err := call(ctx); !errors.Is(err, want) {
+					t.Errorf("the %s on an answer that names no leader = %v, want %v", what, err, want)
+				}
+			}
+			leaderless.Store(false)
+			if err := intake.watch(ctx); err != nil {
+				t.Fatalf("the watch once the leader answers again: %v", err)
+			}
+			after, err := readCIPosition(ctx, r.pool, lane.positionKey, false)
+			if gaps := r.gapRows(); err != nil || after.epoch != before.epoch || after.consumerCreated != before.consumerCreated || len(gaps) != 0 {
+				t.Fatalf("the position went from %+v to %+v with the gaps %+v, %v; want the same stream and no gap", before, after, gaps, err)
+			}
+		})
+	}
+}
+
 func TestAnUnchangedExpiredCopyPrefixDoesNotExtendTheGapTime(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -175,7 +232,7 @@ func TestAnUnchangedExpiredCopyPrefixDoesNotExtendTheGapTime(t *testing.T) {
 	reading := ciStreamReading{epoch: 101, consumerCreated: 101, metadataOnly: true, quiet: true, firstSeq: 1, now: now}
 	watch := func() {
 		t.Helper()
-		if _, _, err := watchCIPosition(ctx, pool, envoybustest.DispatchCICopiesPosition, func(context.Context) (ciStreamReading, error) {
+		if _, _, err := watchCIPosition(ctx, pool, envoybustest.DispatchCICopiesPosition, func(context.Context, ciPosition) (ciStreamReading, error) {
 			return reading, nil
 		}, reading.now); err != nil {
 			t.Fatal(err)
@@ -225,7 +282,7 @@ func TestAPrefixTheOperatorPurgedIsOneGapCountedOnce(t *testing.T) {
 			counted := 0
 			watch := func() {
 				t.Helper()
-				_, fresh, err := watchCIPosition(ctx, pool, envoybustest.DispatchCICopiesPosition, func(context.Context) (ciStreamReading, error) {
+				_, fresh, err := watchCIPosition(ctx, pool, envoybustest.DispatchCICopiesPosition, func(context.Context, ciPosition) (ciStreamReading, error) {
 					return reading, nil
 				}, reading.now)
 				if err != nil {
@@ -290,7 +347,7 @@ func TestOnlyTheCopyLaneRecordsCIGaps(t *testing.T) {
 		t.Run(lane.durable, func(t *testing.T) {
 			pool, ctx := deliveryTestPool(t)
 			for _, epoch := range []int64{101, 202} {
-				_, _, err := watchCIPosition(ctx, pool, lane.durable, func(context.Context) (ciStreamReading, error) {
+				_, _, err := watchCIPosition(ctx, pool, lane.durable, func(context.Context, ciPosition) (ciStreamReading, error) {
 					return ciStreamReading{epoch: epoch, consumerCreated: epoch, metadataOnly: true, lastSeq: 10}, nil
 				}, time.Now())
 				if err != nil {

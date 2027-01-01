@@ -20,7 +20,7 @@ func HistoryBelowDecodeCap(t testing.TB, lead string, capItems uint64) []byte {
 	var tree *pmdoc.Node
 	update := func(index int, markdown string) {
 		t.Helper()
-		next, err := pmdoc.ParseForWrite(markdown, tree)
+		next, _, _, err := pmdoc.ParseWritten(markdown, tree)
 		if err != nil {
 			t.Fatalf("parse version %d: %v", index+1, err)
 		}

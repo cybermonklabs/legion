@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslayout"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
@@ -84,7 +85,8 @@ func openForwardRepairBuild(t *testing.T, variable, binary string) (forwardRepai
 	if !forwardRepairCommitPattern.MatchString(build.Commit) {
 		t.Fatalf("%s=%s has no 40-hex COMMIT", variable, dir)
 	}
-	build.executable.stamp = build.Commit
+	_, current := twoBuildCurrentSource(t)
+	build.executable.stamp, build.executable.earlier = build.Commit, build.Commit != current
 	build.executable.input.DirectoryCommit = build.Commit
 	if binary == "envoy-dispatch" {
 		build.web = filepath.Join(dir, "web")
@@ -124,7 +126,7 @@ func startForwardRepairCallout(t *testing.T, binary, services string) *forwardRe
 	databaseURL := storetest.Empty(t)
 	keys := testnats.NewCalloutKeys(t)
 	provisionerSeed, provisionerKey := testnats.User(t)
-	provisioner := natsgrant.Listener("forward-repair-provisioner")
+	provisioner := natsgrant.Listener("forward-repair-provisioner", natslayout.StoreAccountWords())
 	server, hub := testnats.StartWithCalloutServer(t, keys, testnats.StaticUser{
 		NKey: provisionerKey, Publish: provisioner.Publish, Subscribe: provisioner.Subscribe,
 	})

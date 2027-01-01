@@ -15,6 +15,10 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -68,14 +72,22 @@ func (w *DriveWorld) DriveStoredText(t *testing.T, route core.ApiRouteForTest, t
 		})
 	}
 	held := map[string]bool{}
+	namedPlain, logged := map[string]bool{}, map[string]bool{}
 	readings := 0
 	for _, target := range targets {
 		for _, variant := range variantsOf(route, cut) {
-			at := apitest.WithQuery(target, variant.Query)
+			asked := target
+			if strings.HasPrefix(variant.Query, "as_of=") && slices.Contains(route.Refusals, core.FormNotServedAtACutRefusal) {
+				asked = strings.Replace(target, "include=text,blocks", "include=blocks", 1)
+			}
+			at := apitest.WithQuery(asked, variant.Query)
 			bare := w.storedTextAnswer(t, route, at, body, false)
 			if bare.Code != http.StatusOK {
-				t.Logf("%s %s (%s) answered %d, so this variant reads nothing: %s", route.Method, at, variant.Name, bare.Code, apitest.CutBody(bare.Body.String()))
+				t.Errorf("%s %s (%s) answered %d, so this variant reads nothing: %s", route.Method, at, variant.Name, bare.Code, apitest.CutBody(bare.Body.String()))
 				continue
+			}
+			if name == "GET /api/v1/issues/{key}" || name == "GET /api/v2/issues/{key}" || name == "GET /api/v2/issues/{key}/tree" {
+				apitest.RequireNoTrees(t, name+" "+at+" ("+variant.Name+")", bare)
 			}
 			carried := w.storedTextAnswer(t, route, at, body, true)
 			if carried.Code != http.StatusOK {
@@ -84,19 +96,28 @@ func (w *DriveWorld) DriveStoredText(t *testing.T, route core.ApiRouteForTest, t
 				continue
 			}
 			readings++
+			if strings.HasSuffix(route.Pattern, "/reference-targets") {
+				readPlainTargetNames(t, name+" "+at, carried, namedPlain)
+			}
+			// Each answer is decoded once and read at every path: a decode per path cost the
+			// walk about a tenth of its CPU (INFRA-9347).
+			carriedAnswer, bareAnswer := decodedAnswer(t, carried), decodedAnswer(t, bare)
 			if name == apitest.WorkflowStoredTextRead {
 				requireWorkflowTreeVariant(t, bare, carried, paths)
 			}
 			for _, path := range paths {
-				texts := readStoredTexts(t, carried, path)
+				texts := readStoredTexts(t, carriedAnswer, path)
 				if len(texts) > 0 {
 					held[path.At()] = true
 				}
 				t.Logf("%s %s (%s) %s: %d stored texts", name, at, variant.Name, path.At(), len(texts))
 				for _, text := range texts {
 					text.Check(t, name+" ("+variant.Name+")", path)
+					for member := range text.Want {
+						logged[text.Event+" "+member] = true
+					}
 				}
-				for _, bareText := range readStoredTexts(t, bare, path) {
+				for _, bareText := range readStoredTexts(t, bareAnswer, path) {
 					if bareText.Tree != nil || len(bareText.Trees) != 0 {
 						t.Errorf("%s (%s) carries %s of %s without the header: %s %v",
 							name, variant.Name, path.TreeMember(), path.At(), bareText.Tree, bareText.Trees)
@@ -105,8 +126,25 @@ func (w *DriveWorld) DriveStoredText(t *testing.T, route core.ApiRouteForTest, t
 			}
 		}
 	}
+	if strings.HasSuffix(route.Pattern, "/reference-targets") {
+		for kind, why := range apitest.TargetNamesWithoutATree {
+			if !namedPlain[kind] {
+				t.Errorf("%s was read for no target of kind %s, whose name carries no tree (%s)", name, kind, why)
+			}
+		}
+	}
+	if strings.HasSuffix(route.Pattern, "/issues/{key}/events") {
+		for _, text := range apitest.LoggedEventTexts {
+			if !logged[text] {
+				t.Errorf("%s answered no event holding %s: the seed holds no such event", name, text)
+			}
+		}
+	}
 	for _, path := range paths {
 		why, exempt := apitest.NoTextAtPath[name][path.At()]
+		if !exempt && strings.HasSuffix(path.At(), "replies.[].suggestion.replace_with") {
+			why, exempt = apitest.NoSuggestionInAReply, true
+		}
 		switch {
 		case held[path.At()] && exempt:
 			t.Errorf("%s answers %s (%s) filled, and noTextAtPath exempts it (%s): take that entry off",
@@ -120,6 +158,20 @@ func (w *DriveWorld) DriveStoredText(t *testing.T, route core.ApiRouteForTest, t
 		}
 	}
 	return readings
+}
+
+func readPlainTargetNames(t *testing.T, read string, response *httptest.ResponseRecorder, namedPlain map[string]bool) {
+	t.Helper()
+	for _, target := range apitest.ReferenceTargetMembers(t, response) {
+		why, plain := apitest.TargetNamesWithoutATree[target.Kind]
+		if !plain || target.Gone {
+			continue
+		}
+		namedPlain[target.Kind] = true
+		if target.NameTree != nil {
+			t.Errorf("%s gives the target %s a name_tree, and %s", read, target.Ref, why)
+		}
+	}
 }
 
 func requireWorkflowTreeVariant(t *testing.T, bare, carried *httptest.ResponseRecorder, paths []apitest.StoredTextPath) {
@@ -168,7 +220,7 @@ func requireWorkflowTreeVariant(t *testing.T, bare, carried *httptest.ResponseRe
 func (w *DriveWorld) storedTextAnswer(t *testing.T, route core.ApiRouteForTest, target string, body any, trees bool) *httptest.ResponseRecorder {
 	t.Helper()
 	var request *http.Request
-	if strings.Contains(route.Pattern, "{session_id}") {
+	if strings.Contains(route.Pattern, "{session_id}") || ReadRowDrives[route.Method+" "+route.Pattern].ProvenSession {
 		request = w.Caller.Presenting(t, route.Method, target, w.Writer, body)
 	} else {
 		request = apitest.NewDispatchRequest(t, route.Method, target, body, apitest.DrivePerson)
@@ -183,8 +235,13 @@ func (w *DriveWorld) storedTextAnswer(t *testing.T, route core.ApiRouteForTest, 
 }
 
 var pieceFields = map[reflect.Type]apitest.PieceField{
-	reflect.TypeOf(displaymodel.ItemBlock{}):          {Field: "Text", Of: func(map[string]any) bool { return true }},
-	reflect.TypeOf(displaymodel.ReferenceTargetPin{}): {Field: "Text", Of: func(map[string]any) bool { return true }},
+	reflect.TypeOf(displaymodel.IssueTreeNode{}): {Field: "Text", Of: func(holder map[string]any) bool {
+		return apitest.MemberString(holder, "kind") == "block"
+	}},
+	reflect.TypeOf(displaymodel.ItemBlock{}):                  {Field: "Text", Of: func(map[string]any) bool { return true }},
+	reflect.TypeOf(displaymodel.ReferenceTargetPin{}):         {Field: "Text", Of: func(map[string]any) bool { return true }},
+	reflect.TypeOf(issues.DecisionReadingForTest{}):           {Field: "Text", Of: func(map[string]any) bool { return true }},
+	reflect.TypeOf(conversations.CommentBodyBlockV2ForTest{}): {Field: "Text", Of: func(map[string]any) bool { return true }},
 	reflect.TypeOf(model.ReplyBlock{}): {Field: "Text", Of: func(holder map[string]any) bool {
 		return refs.ItemBodyBlock(refs.ReplyBlockOwner(apitest.MemberString(holder, "node")))
 	}},
@@ -195,12 +252,19 @@ func isPiece(path apitest.StoredTextPath, holder map[string]any) bool {
 	return held && rule.Field == path.Entry.Field && rule.Of(holder)
 }
 
-func readStoredTexts(t *testing.T, response *httptest.ResponseRecorder, path apitest.StoredTextPath) []apitest.StoredTextPlace {
+// decodedAnswer decodes an answer's body once, for readStoredTexts to read at each path. Nothing
+// that reads it writes to it.
+func decodedAnswer(t *testing.T, response *httptest.ResponseRecorder) any {
 	t.Helper()
 	var answer any
 	if err := json.Unmarshal(response.Body.Bytes(), &answer); err != nil {
 		t.Fatalf("decode the answer %s: %v", apitest.CutBody(response.Body.String()), err)
 	}
+	return answer
+}
+
+func readStoredTexts(t *testing.T, answer any, path apitest.StoredTextPath) []apitest.StoredTextPlace {
+	t.Helper()
 	var places []apitest.StoredTextPlace
 	tree := func(holder map[string]any, member string) json.RawMessage {
 		raw, held := holder[member]
@@ -250,15 +314,41 @@ func readStoredTexts(t *testing.T, response *httptest.ResponseRecorder, path api
 			places = append(places, apitest.StoredTextPlace{
 				Trees: apitest.TreesIn(t, holder[path.TreeMember()]), Want: handoffBodyTrees(t, body, mode), Where: path.At(),
 			})
+		case apitest.TreeAttributeFields:
+			attributes, _ := value.(map[string]any)
+			want := map[string]json.RawMessage{}
+			var fields []string
+			switch apitest.MemberString(holder, "kind") {
+			case "constraint":
+				fields = []string{"standard", "reference", "measurement", "value", "taken_where"}
+			case "risk":
+				fields = []string{"heading", "early_warning", "prevention"}
+			case "lens":
+				fields = []string{"verdict"}
+			case "lens_kind", "interaction":
+				fields = []string{"words"}
+			}
+			for _, field := range fields {
+				if text := apitest.MemberString(attributes, field); text != "" {
+					want[field] = apitest.SameShape(t, pmdoc.DisplayJSONWithout(text, mode, nil))
+				}
+			}
+			trees := apitest.TreesIn(t, holder[path.TreeMember()])
+			if len(want) == 0 && len(trees) == 0 {
+				return
+			}
+			places = append(places, apitest.StoredTextPlace{
+				Trees: trees, Want: want, Where: path.At() + " of " + apitest.MemberString(holder, "kind"),
+			})
 		case apitest.TreeEventEnvelope:
 			want := apitest.ExpectedEventTrees(t, holder)
 			trees := apitest.TreesIn(t, holder[path.TreeMember()])
 			if len(want) == 0 && len(trees) == 0 {
 				return
 			}
+			kind := apitest.MemberString(holder, "type")
 			places = append(places, apitest.StoredTextPlace{
-				Trees: trees, Want: want,
-				Where: path.At() + " of " + apitest.MemberString(holder, "type"),
+				Trees: trees, Want: want, Event: kind, Where: path.At() + " of " + kind,
 			})
 		default:
 			text, _ := value.(string)
@@ -275,14 +365,16 @@ func readStoredTexts(t *testing.T, response *httptest.ResponseRecorder, path api
 
 func handoffBodyTrees(t *testing.T, body string, mode pmdoc.DisplayMode) map[string]json.RawMessage {
 	t.Helper()
-	tree := func(text string) json.RawMessage { return apitest.SameShape(t, pmdoc.DisplayJSON(text, mode)) }
+	tree := func(text string) json.RawMessage {
+		return apitest.SameShape(t, pmdoc.DisplayJSONWithout(text, mode, nil))
+	}
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(body), &fields); err != nil || fields == nil {
 		return map[string]json.RawMessage{"": tree(body)}
 	}
 	trees := map[string]json.RawMessage{}
 	for name, raw := range fields {
-		pointer := "/" + core.HandoffPointerTokenForTest.Replace(name)
+		pointer := "/" + documentkit.HandoffPointerTokenForTest.Replace(name)
 		var text string
 		if err := json.Unmarshal(raw, &text); err == nil {
 			if text != "" {
@@ -290,7 +382,7 @@ func handoffBodyTrees(t *testing.T, body string, mode pmdoc.DisplayMode) map[str
 			}
 			continue
 		}
-		if name != core.HandoffProofFieldForTest {
+		if name != documentkit.HandoffProofFieldForTest {
 			continue
 		}
 		var entries []json.RawMessage

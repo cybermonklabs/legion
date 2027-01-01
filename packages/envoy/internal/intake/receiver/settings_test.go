@@ -5,13 +5,34 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/nats-io/nkeys"
 	"github.com/sjawhar/envoy/internal/intake/receiver"
 	"github.com/stretchr/testify/require"
 )
 
 func validEnvironment() []string {
-	return []string{"ENVOY_GITHUB_WEBHOOK_SECRET=github-test", "ENVOY_SLACK_SIGNING_SECRET=slack-test", "NATS_URLS=nats://127.0.0.1:4222"}
+	return []string{
+		"ENVOY_GITHUB_WEBHOOK_SECRET=github-test",
+		"ENVOY_SLACK_SIGNING_SECRET=slack-test",
+		"ENVOY_INTAKE_QUEUE_CI=pubsub://example/ci",
+		"ENVOY_INTAKE_QUEUE_OTHER=pubsub://example/other",
+	}
+}
+
+func TestReceiverRequiresTheTwoQueueAddresses(t *testing.T) {
+	t.Parallel()
+	env := []string{
+		"ENVOY_GITHUB_WEBHOOK_SECRET=github-test",
+		"ENVOY_SLACK_SIGNING_SECRET=slack-test",
+		"ENVOY_INTAKE_QUEUE_CI=pubsub://example/ci",
+		"ENVOY_INTAKE_QUEUE_OTHER=https://sqs.us-east-1.amazonaws.com/123456789012/other",
+	}
+	_, err := receiver.ReadSettings(env)
+	require.NoError(t, err)
+	for i, name := range []string{"ENVOY_INTAKE_QUEUE_CI", "ENVOY_INTAKE_QUEUE_OTHER"} {
+		missing := append(append([]string{}, env[:i+2]...), env[i+3:]...)
+		_, err := receiver.ReadSettings(missing)
+		require.ErrorContains(t, err, name)
+	}
 }
 
 func TestReceiverRejectsMalformedSettings(t *testing.T) {
@@ -19,9 +40,8 @@ func TestReceiverRejectsMalformedSettings(t *testing.T) {
 	malformed := map[string][]string{
 		"ENVOY_GITHUB_WEBHOOK_SECRET": {"", " \n"}, "ENVOY_GITHUB_WEBHOOK_SECRET_FILE": {"", "/a-file-that-does-not-exist"},
 		"ENVOY_SLACK_SIGNING_SECRET": {"", " \n"}, "ENVOY_SLACK_SIGNING_SECRET_FILE": {"", "/a-file-that-does-not-exist"},
-		"NATS_URLS":      {"", ",,", " , ", "nats://%", "nats://127.0.0.1:65536"},
-		"NATS_NKEY_SEED": {"", "not-a-user-seed"}, "NATS_NKEY_SEED_FILE": {"", "/a-file-that-does-not-exist"},
-		"NATS_SERVICE_TOKEN_FILE": {"", "/a-file-that-does-not-exist"}, "NATS_SERVICE_GOOGLE_AUDIENCE": {"", " \n"},
+		"ENVOY_INTAKE_QUEUE_CI":       {"", "pubsub:///missing-project", "pubsub://example/", "nats://127.0.0.1:4222"},
+		"ENVOY_INTAKE_QUEUE_OTHER":    {"", "http://example.com/queue", "https://user:password@sqs.us-east-1.amazonaws.com/123456789012/other"},
 		"ENVOY_INTAKE_LISTEN":         {"127.0.0.1:0", "127.0.0.1:65536", "127.0.0.1:no", "127.0.0.1", ""},
 		"ENVOY_INTAKE_METRICS_LISTEN": {"127.0.0.1:0", "127.0.0.1:65536", "127.0.0.1:no", "127.0.0.1", ""},
 		"ENVOY_INTAKE_BODY_BUDGET":    {"", "not-a-number", "0", "-1", "+100", " 100", "1.5", "9223372036854775808"},
@@ -48,7 +68,7 @@ func TestReceiverSecretFilesAreAuthoritative(t *testing.T) {
 	require.Equal(t, "file-secret", values.GitHubSecret)
 	_, err = receiver.ReadSettings(append(validEnvironment(), "ENVOY_GITHUB_WEBHOOK_SECRET_FILE="))
 	require.ErrorContains(t, err, "ENVOY_GITHUB_WEBHOOK_SECRET_FILE")
-	for _, name := range []string{"ENVOY_NOT_OWNED", "DISPATCH_UNKNOWN", "GITHUB_TOKEN", "GH_TOKEN", "NATS_OTHER_CREDENTIAL", "LEGION_PRIVATE_NAME_RULES_FILE", "DATABASE_URL", "OMP_SESSION_ID", "AGENT_SECRETS_URL", "MERGE_WINDOW_LISTEN"} {
+	for _, name := range []string{"ENVOY_NOT_OWNED", "DISPATCH_UNKNOWN", "GITHUB_TOKEN", "GH_TOKEN", "NATS_URLS", "NATS_NKEY_SEED", "NATS_NKEY_SEED_FILE", "NATS_SERVICE_TOKEN_FILE", "NATS_SERVICE_GOOGLE_AUDIENCE", "LEGION_PRIVATE_NAME_RULES_FILE", "DATABASE_URL", "OMP_SESSION_ID", "AGENT_SECRETS_URL", "MERGE_WINDOW_LISTEN"} {
 		require.True(t, receiver.RefusesSetting(name), name)
 		_, err := receiver.ReadSettings(append(validEnvironment(), name+"=sensitive-value"))
 		require.ErrorContains(t, err, name)
@@ -68,10 +88,6 @@ func TestCloudRunPortOnlySelectsThePublicListener(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, ":8000", values.Listen)
 	require.Equal(t, ":9090", values.MetricsListen)
-	for _, name := range []string{"PORT", "K_SERVICE", "K_CONFIGURATION", "K_REVISION"} {
-		_, ok := values.Lookup(name)
-		require.False(t, ok, "NATS credential lookup exposed %s", name)
-	}
 	values, err = receiver.ReadSettings(append(env, "ENVOY_INTAKE_LISTEN=127.0.0.1:8000"))
 	require.NoError(t, err)
 	require.Equal(t, "127.0.0.1:8000", values.Listen)
@@ -83,37 +99,15 @@ func TestCloudRunPortOnlySelectsThePublicListener(t *testing.T) {
 	}
 }
 
-func TestValuesLookupGivesOnlyItsCredentialRows(t *testing.T) {
+func TestFargatePlatformVariablesAreNotReceiverSettings(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
-	secretFile := filepath.Join(dir, "slack-secret")
-	require.NoError(t, os.WriteFile(secretFile, []byte("slack-file\n"), 0o600))
-	user, err := nkeys.CreateUser()
+	env := append(validEnvironment(),
+		"AWS_EXECUTION_ENV=AWS_ECS_FARGATE", "AWS_DEFAULT_REGION=us-east-1", "AWS_REGION=us-east-1",
+		"AWS_CONTAINER_CREDENTIALS_RELATIVE_URI=/v2/credentials/test",
+		"ECS_AGENT_URI=http://127.0.0.1/agent",
+		"ECS_CONTAINER_METADATA_URI=http://127.0.0.1/v3",
+		"ECS_CONTAINER_METADATA_URI_V4=http://127.0.0.1/v4",
+	)
+	_, err := receiver.ReadSettings(env)
 	require.NoError(t, err)
-	seed, err := user.Seed()
-	require.NoError(t, err)
-	seedFile := filepath.Join(dir, "seed")
-	require.NoError(t, os.WriteFile(seedFile, seed, 0o600))
-	tokenFile := filepath.Join(dir, "token")
-	require.NoError(t, os.WriteFile(tokenFile, []byte("service-token\n"), 0o600))
-	for name, value := range map[string]string{
-		"NATS_NKEY_SEED":               string(seed),
-		"NATS_NKEY_SEED_FILE":          seedFile,
-		"NATS_SERVICE_TOKEN_FILE":      tokenFile,
-		"NATS_SERVICE_GOOGLE_AUDIENCE": "receiver-audience",
-	} {
-		t.Run(name, func(t *testing.T) {
-			values, err := receiver.ReadSettings(append(validEnvironment(), "ENVOY_SLACK_SIGNING_SECRET_FILE="+secretFile, name+"="+value))
-			require.NoError(t, err)
-			for _, row := range receiver.Settings() {
-				got, ok := values.Lookup(row.Name)
-				if row.Name == name {
-					require.True(t, ok, "the dial does not read %s", name)
-					require.Equal(t, value, got)
-				} else {
-					require.False(t, ok, "the dial reads %s as %q", row.Name, got)
-				}
-			}
-		})
-	}
 }

@@ -36,7 +36,7 @@ func oneRecordedConnection(t *testing.T, database *store.Store, parameters map[s
 		config.ShouldPing = func(context.Context, pgxpool.ShouldPingParams) bool { return false }
 		maps.Copy(config.ConnConfig.RuntimeParams, parameters)
 	}).Pool
-	conn, err := pool.Acquire(t.Context())
+	conn, err := pool.AcquireJudged(t.Context())
 	if err != nil {
 		t.Fatalf("open the recorded connection: %v", err)
 	}
@@ -44,10 +44,10 @@ func oneRecordedConnection(t *testing.T, database *store.Store, parameters map[s
 	return pool, sent
 }
 
-func requireOneRoundTrip(t *testing.T, sent *storetest.SentStatements, from int, warm bool, statements int, what string) []storetest.SentStatement {
+func requireOneRoundTrip(t *testing.T, sent *storetest.SentStatements, from int, warm bool, loads int, what string) []storetest.SentStatement {
 	t.Helper()
 	var ran []storetest.SentStatement
-	executing, preparing := 0, 0
+	executing, preparing, loaded := 0, 0, 0
 	for _, trip := range sent.RoundTripsSince(from) {
 		if len(trip.Statements) == 0 {
 			preparing++
@@ -55,9 +55,14 @@ func requireOneRoundTrip(t *testing.T, sent *storetest.SentStatements, from int,
 		}
 		executing++
 		ran = append(ran, trip.Statements...)
+		for _, statement := range trip.Statements {
+			if statement.SQL != planForItsValues && statement.SQL != planAsTheSession {
+				loaded++
+			}
+		}
 	}
-	if executing != 1 || len(ran) != statements {
-		t.Errorf("%s: the node loads ran %d statements in %d round trips, want %d in one", what, len(ran), executing, statements)
+	if executing != 1 || loaded != loads {
+		t.Errorf("%s: %d node loads ran in %d round trips, want %d in one", what, loaded, executing, loads)
 	}
 	if warm && preparing != 0 {
 		t.Errorf("%s: a connection that holds the texts prepared them again in %d round trips", what, preparing)
@@ -272,8 +277,8 @@ func TestALensNamesItsParentAsTheParentsLoaderAnswersItInItsOneRoundTrip(t *test
 		lens := fmt.Sprintf("acce5500-0000-4000-8000-%012x", 0x1000+index)
 		places[lens], covered[place.loads] = place, true
 		lenses = append(lenses, edgeRow{otherKind: graphstore.KindLens, otherID: lens})
-		execFixture(t, tx, "store a lens", `insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
-			values ('lens', $1, 'lens', 'project', 'live', now(), '{"kind":"user","id":"alice"}', 0)`, lens)
+		execFixture(t, tx, "store a lens", `insert into graph_nodes (kind, id, supertag, project_key, visibility, state, made_at, made_by, source_event)
+			values ('lens', $1, 'lens', 'PUB', 'project', 'live', now(), '{"kind":"user","id":"alice"}', 0)`, lens)
 		execFixture(t, tx, "place the lens", `insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
 			values ('lens', $1, 'part_of', $2, $3, now(), '{"kind":"user","id":"alice"}', 0, true)`, lens, place.kind, place.id)
 	}
@@ -372,7 +377,11 @@ func TestAListOfBlocksPastTheKeptPlanJoinsTheOneRoundTripUnderAPlanOfItsOwn(t *t
 		accessPublicDocument, blockNodesKeptPlan+1); err != nil {
 		t.Fatalf("index the blocks: %v", err)
 	}
-	rows := []edgeRow{{otherKind: graphstore.KindIssue, otherID: "PUB-1"}, {otherKind: "comment", otherID: accessPublicComment}}
+	rows := []edgeRow{
+		{otherKind: graphstore.KindIssue, otherID: "PUB-1"},
+		{otherKind: "comment", otherID: accessPublicComment},
+		{otherKind: ItemComment.BlockKind(), otherID: "comment/" + accessPublicComment + "#b1"},
+	}
 	for n := range blockNodesKeptPlan + 1 {
 		rows = append(rows, edgeRow{otherKind: BlockNodeKind, otherID: fmt.Sprintf("PUB-1/open#n%d", n+1)})
 	}
@@ -390,13 +399,19 @@ func TestAListOfBlocksPastTheKeptPlanJoinsTheOneRoundTripUnderAPlanOfItsOwn(t *t
 			if err != nil {
 				t.Fatalf("%s: %v", reader.name, err)
 			}
-			ran := requireOneRoundTrip(t, sent, before, warm, 5, reader.name)
+			ran := requireOneRoundTrip(t, sent, before, warm, 4, reader.name)
 			requireSameNodes(t, reader.name, got, want, rows)
-			at := slices.IndexFunc(ran, func(statement storetest.SentStatement) bool {
-				return strings.Contains(statement.SQL, blockNodesDescribedPredicate)
-			})
-			if at < 1 || !strings.Contains(ran[at-1].SQL, "force_custom_plan") {
-				t.Errorf("%s: the block loader's statement %d does not run under a plan of its own", reader.name, at)
+			for _, load := range []struct{ name, holds string }{
+				{"block", blockNodesDescribedPredicate},
+				{"comment block", "from comment_blocks b\n\t\tjoin comments t"},
+			} {
+				at := slices.IndexFunc(ran, func(statement storetest.SentStatement) bool { return strings.Contains(statement.SQL, load.holds) })
+				if at < 1 || !strings.Contains(ran[at-1].SQL, "force_custom_plan") {
+					t.Errorf("%s: the %s loader's statement %d does not run under a plan of its own", reader.name, load.name, at)
+				}
+				if at+1 >= len(ran) || ran[at+1].SQL != planAsTheSession {
+					t.Errorf("%s: the session's plan mode does not come back after the %s loader's statement %d", reader.name, load.name, at)
+				}
 			}
 			var after string
 			if err := tx.QueryRow(ctx, `select current_setting('plan_cache_mode')`).Scan(&after); err != nil || after != sessions {

@@ -86,23 +86,24 @@ func (s ProjectScope) String() string {
 }
 
 type Claims struct {
-	Session      string
-	Person       string
-	Service      string
-	Scope        ProjectScope
-	Projects     []string
-	Consented    []string
-	Job          bool
-	LegionStatus bool
-	IssueCreate  bool
-	Principal    string
-	Instance     string
-	PersonPod    bool
-	SandboxUID   string
-	Fleet        string
-	Actor        string
-	CI           *oauthwire.CIRun
-	Lifetime     time.Duration
+	Session                     string
+	Person                      string
+	Service                     string
+	Scope                       ProjectScope
+	Projects                    []string
+	Consented                   []string
+	Job                         bool
+	LegionStatus                bool
+	IssueCreate                 bool
+	Principal                   string
+	Instance                    string
+	PersonPod                   bool
+	SandboxUID                  string
+	Fleet                       string
+	Actor                       string
+	CI                          *oauthwire.CIRun
+	Lifetime                    time.Duration
+	PriorRegistrationAnnotation string
 }
 
 type Reservation struct {
@@ -433,10 +434,12 @@ func ValidStoredSession(name string) bool {
 // words, for a refusal.
 const ReceiptSessionRule = "it holds no '.', is not takeover and does not open " + contracts.TaskSubagentPrefix + ", since the broker sends that session its receipts through Envoy's listener, which refuses each of those as a target"
 
-// ReceiptSession reports whether name is a session name the broker records for an enrollment or a
-// request and sends their receipts to: a name some writer of the broker may store
-// (ValidStoredSession) that Envoy's listener takes as the target of the broker's receipt
-// (contracts.ServiceSendTarget).
+// ReceiptSession is the rule for storing a session name: every writer of the broker stores, for an
+// enrollment or a request, only a name it takes. It takes a name some writer of the broker may
+// store (ValidStoredSession) that Envoy's listener takes as the target of the broker's receipt
+// (contracts.ServiceSendTarget). A broker with BROKER_ENVOY_WAKE_LANE set sends its receipts on a
+// lane that takes fewer names (package wake), so on that broker a name this rule takes can still
+// get no receipt.
 func ReceiptSession(name string) bool {
 	return ValidStoredSession(name) && contracts.ServiceSendTarget(name)
 }

@@ -43,6 +43,7 @@ var laneMessageIDBuilders = map[string]func(nonce string) (string, error){
 	"brokerWakeMessageId":    native.BrokerWakeMessageID,
 	"noticeKeptMessageId":    native.NoticeKeptMessageID,
 	"noticeCatchupMessageId": native.NoticeCatchupMessageID,
+	"noticeRoleMessageId":    native.NoticeRoleMessageID,
 }
 
 func readLaneMessageIDVectors(t *testing.T) laneMessageIDVectors {
@@ -75,7 +76,7 @@ func TestLaneMessageIDBuilderVectors(t *testing.T) {
 		forms = append(forms, row.Form)
 	}
 	slices.Sort(forms)
-	want := []native.LaneMessageIDForm{native.LaneMessageIDBrokerWake, native.LaneMessageIDNoticeCatchup, native.LaneMessageIDNoticeKept}
+	want := []native.LaneMessageIDForm{native.LaneMessageIDBrokerWake, native.LaneMessageIDNoticeCatchup, native.LaneMessageIDNoticeKept, native.LaneMessageIDNoticeRole}
 	if forms = slices.Compact(forms); !slices.Equal(forms, want) {
 		t.Errorf("the builder vectors name the forms %q, want %q", forms, want)
 	}

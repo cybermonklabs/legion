@@ -12,7 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 type windowReadinessReviewRef struct {
@@ -115,7 +115,8 @@ func readinessRunPhase(state string) int {
 }
 
 func lockReadinessChecks(ctx context.Context, tx pgx.Tx, repo, sha string) error {
-	return store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtextextended('merge-window-readiness-check:' || $1 || ':' || $2, 0))`, repo, sha)
+	_, err := advisorystore.LockMergeWindowReadinessCheck(repo, sha).Exec(ctx, tx)
+	return err
 }
 
 func writeRecentReadinessChecks(ctx context.Context, tx pgx.Tx, repo string, checks []windowReadinessStatus) error {
@@ -227,6 +228,8 @@ func (f *windowReadinessFence) rememberStatus(s windowReadinessStatus) bool {
 	return true
 }
 
+// windowReadinessFence holds what review and status events said about a pull request until a
+// GitHub read proves it.
 type windowReadinessFence struct {
 	Head       string                         `json:"head,omitempty"`
 	Review     bool                           `json:"review,omitempty"`
@@ -404,6 +407,11 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 				return err
 			}
 		}
+		if p["action"] == "dismissed" {
+			// GitHub keeps an approval at an earlier commit across pushes, so its dismissal
+			// matters whichever head the event names.
+			sha = ""
+		}
 	case "pr":
 		switch p["action"] {
 		case "opened", "reopened", "synchronize", "edited", "converted_to_draft", "ready_for_review", "closed", "review_requested", "review_request_removed":
@@ -425,7 +433,7 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 			if err := advanceWindowTaskBase(ctx, tx, source.repo, branch, p["before"], p["after"], envelopeTime(p["pushed_at"])); err != nil {
 				return err
 			}
-			_, err := tx.Exec(ctx, `select pg_notify($2, $1) where exists (`+windowReadinessLandingMembers+`)`,
+			_, err := tx.Exec(ctx, `select pg_notify($2, '') where exists (`+windowReadinessLandingMembers+`)`,
 				source.repo, MergeWindowRefreshChannel)
 			return err
 		}
@@ -457,7 +465,15 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 	rows, err := tx.Query(ctx, `select f.number, f.head_sha, v.observation, f.github_readiness_fence,
 			proof.verified,
 			case when proof.bootstrap then w.required_checks end,
-			case when proof.bootstrap then w.required_check_apps end
+			case when proof.bootstrap then w.required_check_apps end,
+			case when $6 = 'policy' then coalesce((
+				select h.state = 'merged' and h.head_sha = seen.head
+					and h.base_ref = f.github_readiness->>'base_ref'
+					and h.pull_repository_id::text = f.github_readiness->>'repository_id'
+					and h.pull_request_id::text = f.github_readiness->>'pull_id'
+				from pull_request_heads h where lower(h.repo) = f.repo and h.number = f.number
+				order by h.event_at desc nulls last, h.checked_at desc nulls last, h.repo collate "C" limit 1
+			), false) else false end
 		from pull_request_window_facts f
 		cross join lateral (
 			select f.github_readiness->>'head' as head,
@@ -486,7 +502,7 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 			case when proof.verified then v.observation->'rules'->'required' ? $5
 				when proof.bootstrap then $5 = any(w.required_checks)
 				else true end))
-		order by f.number for update of f`, source.repo, number, branch, sha, contextName)
+		order by f.number for update of f`, source.repo, number, branch, sha, contextName, kind)
 	if err != nil {
 		return err
 	}
@@ -498,10 +514,11 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 		verified bool
 		required []string
 		apps     map[string][]int64
+		merged   bool
 	}
 	found, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (held, error) {
 		var h held
-		err := row.Scan(&h.number, &h.head, &h.o, &h.f, &h.verified, &h.required, &h.apps)
+		err := row.Scan(&h.number, &h.head, &h.o, &h.f, &h.verified, &h.required, &h.apps, &h.merged)
 		return h, err
 	})
 	if err != nil {
@@ -546,7 +563,7 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 				h.o.NonCandidate = false
 			}
 		case "policy":
-			if h.o != nil {
+			if h.o != nil && !h.merged {
 				h.o.Rules = nil
 			}
 		case "checks":
@@ -610,7 +627,7 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 	if !changed {
 		return nil
 	}
-	_, err = tx.Exec(ctx, `select pg_notify($1, $2), pg_notify($3, $2)`, MergeWindowRefreshChannel, source.repo, mergewindow.MergeWindowChannel)
+	_, err = tx.Exec(ctx, `select pg_notify($1, ''), pg_notify($2, '')`, MergeWindowRefreshChannel, mergewindow.MergeWindowChannel)
 	return err
 }
 
@@ -685,7 +702,7 @@ func (r *WindowReconcile) readVerifiedReadinessReviews(ctx context.Context, repo
 		if _, err := r.query(ctx, repo, `query($id:ID!){node(id:$id){... on PullRequestReview{
 		   id state commit{oid} pullRequest{number headRefOid reviewDecision repository{nameWithOwner}}
 		}} rateLimit{cost}}`, windowReviewNodeVariables{ID: d.Node}, &data, cost); err != nil {
-			cost.leftUnread(repo.full, p.Number, err.Error(), "github_readiness_review")
+			cost.leftUnreadError(repo.full, p.Number, "could not verify the readiness review", windowReadFailure{err}, "github_readiness_review")
 			continue
 		}
 		n := data.Node

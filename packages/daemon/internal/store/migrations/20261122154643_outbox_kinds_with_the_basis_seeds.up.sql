@@ -63,18 +63,13 @@
 -- until none stands in it; keep the list its returning prints, since the earlier release queues no
 -- start for any of those issues, and an operator starts each by hand.
 --
--- The runbook is docs/kubernetes/the-ways-back-a-rollback-runs.md. Before the runbook's step 2
--- stops the daemons, with this release still running: the simplest rollback waits until no issue
+-- with this release still running: the simplest rollback waits until no issue
 -- stands in awaiting_children. The wait ends by itself as the parents' open children finish. Read
 -- it with select count(*) from public.issues where phase = 'awaiting_children'. Once it reads 0,
 -- block D of this release's way back is not needed, while blocks A and B still are, and block C on
--- a rollback below 20261111225552_phase_entry. The wait needs this release's daemon running, which
--- is why it comes before the runbook's step 2.
+-- a rollback below 20261111225552_phase_entry.
 --
--- Where the rollback cannot wait, block D moves each issue out of awaiting_children, and what an
--- operator then starts by hand comes once the runbook's step 7 has started the daemons of the
--- release before, not in its step 6: the retries need those daemons running, and the comments that
--- go before them go with them. This migration asks for nothing in the runbook's step 6. The earlier
+-- Where the rollback cannot wait, block D moves each issue out of awaiting_children. The earlier
 -- release's boot writes each moved issue's Dispatch status to its phase's (correctStatuses in that
 -- release's workflow/resume.go). Nothing of it starts the phase's worker: the move into the wait
 -- finished every start the issue owed, and the statement writes none. So, once the earlier daemon

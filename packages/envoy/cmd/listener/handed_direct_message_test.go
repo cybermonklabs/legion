@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/metrics"
-	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -23,6 +22,14 @@ type handedRoute struct {
 	mark         func(t *testing.T) string
 	next         func(t *testing.T) string
 	withheld     func(reason string) float64
+}
+
+func (r handedRoute) awaitWithheld(t *testing.T, reason string) {
+	t.Helper()
+	testwait.Until(t, "the relay to count one frame withheld for "+reason, func() (float64, bool) {
+		count := r.withheld(reason)
+		return count, count == 1
+	})
 }
 
 func handedIssueSubject(project string) string {
@@ -109,10 +116,7 @@ func (r handedRoute) storedAt(t *testing.T, subject string, from uint64) bus.Sto
 
 func (r handedRoute) handOver(t *testing.T, previous, successor string, message bus.StoredMessage) bus.StoredMessage {
 	t.Helper()
-	frame, err := roleframe.Read(message.Data)
-	if err != nil {
-		t.Fatalf("read the message's frame: %v", err)
-	}
+	frame := checkedStoredFrame(t, message.Subject, message.Data)
 	if err := handOverDirectFrame(testwait.Context(t), r.cfg, previous, successor, frame, message); err != nil {
 		t.Fatalf("hand %s's message over to %s: %v", previous, successor, err)
 	}
@@ -226,8 +230,8 @@ func TestAPersonsDirectMessageReachesTheSuccessorOfTheSessionItNames(t *testing.
 					if reason == withheldProjectNotHeld {
 						reason = route.notHeld
 					}
-					if count := route.withheld(reason); reason != "" && count != 1 {
-						t.Errorf("the relay counts %v frames withheld for %s, want 1", count, reason)
+					if reason != "" {
+						route.awaitWithheld(t, reason)
 					}
 				})
 			}

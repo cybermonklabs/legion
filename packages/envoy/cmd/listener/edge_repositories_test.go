@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/refusal"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -95,9 +96,7 @@ func TestARepositoryThatLeavesTheProjectStopsReachingTheEdge(t *testing.T) {
 		t.Fatalf("the acme/two event %s stored after acme/two left the answer reached the session", left.EventID)
 	}
 	requireFrames(t, frames, stays)
-	if got := rig.withheld(t, "not_in_project"); got != 1 {
-		t.Fatalf(`envoy_edge_github_withheld_total{reason="not_in_project"} = %d, want 1: the acme/two event withheld`, got)
-	}
+	rig.awaitWithheld(t, "not_in_project", 1, "the acme/two event withheld")
 
 	rig.tick(t)
 	recorder := rig.call(t, http.MethodGet, token, "/v1/registry/"+sessionID, "")
@@ -129,6 +128,7 @@ func TestAnUnknownRepositoryAnswerWithholdsOnlyGitHubFrames(t *testing.T) {
 		"a registration naming acme/pub while the answer is 503")
 	rig.clock.advance(edgeRepositoryAnswerLife + time.Second)
 	rig.storeGithubEvent(t, "acme/pub", "pr.5")
+	rig.awaitWithheld(t, "answer_unknown", 1, "the acme/pub event withheld while no answer stands")
 	agent, _ := rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
 	frames := standIn.receive(t, 1)
 	if frames[0].item.EventID != agent.EventID {
@@ -157,6 +157,7 @@ func TestARepositoryGapOutlivesARelayRestart(t *testing.T) {
 	requireFrames(t, standIn.receive(t, 1), first)
 	awaitEdgeAckOnFirstDelivery(t, rig, sessionID, firstSeq)
 
+	rig.copyReachesEveryMessage(t)
 	rig.repositories.failWith(http.StatusServiceUnavailable)
 	rig.clock.advance(edgeRepositoryAnswerLife + time.Second)
 	rig.storeGithubEvent(t, "acme/pub", "pr.1")
@@ -188,6 +189,7 @@ func TestARepositoryGapOutlivesAMoveToAnotherListener(t *testing.T) {
 	requireFrames(t, standIn.receive(t, 1), first)
 	awaitEdgeAckOnFirstDelivery(t, rig, sessionID, firstSeq)
 
+	rig.copyReachesEveryMessage(t)
 	rig.repositories.failWith(http.StatusServiceUnavailable)
 	rig.clock.advance(edgeRepositoryAnswerLife + time.Second)
 	rig.storeGithubEvent(t, "acme/pub", "pr.1")
@@ -255,7 +257,7 @@ func TestAReceiveTermsEndForgetsTheGapMarksItsRelaysNoted(t *testing.T) {
 	})
 	mark := noted()
 
-	rig.relays.setOwned(false)
+	rig.relays.clearOwned(nil)
 	if !testwait.Holds(10*time.Second, testwait.Poll, func() bool { return noted() == "" }) {
 		t.Fatalf("the relay set still notes the gap mark %q for %s 10 s after its receive term ended: a mark noted under a term outlives it", noted(), sessionID)
 	}
@@ -264,7 +266,7 @@ func TestAReceiveTermsEndForgetsTheGapMarksItsRelaysNoted(t *testing.T) {
 	}
 	rig.repositories.failWith(0)
 	awaitConsumerSettled(t, rig, sessionID)
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	if again := noted(); again != "" {
 		t.Fatalf("the receive term that began after the end notes the gap mark %q for %s", again, sessionID)
 	}
@@ -665,7 +667,7 @@ func watchEdgeNaks(t *testing.T, rig *edgeRig, sessionID string) (requireNakChai
 	acked := make(map[uint64]uint64)
 	readThroughMarker := func() {
 		t.Helper()
-		if err := rig.deps.consumers.consumers.Publish(ctx, &natsgo.Msg{Subject: marker}); err != nil {
+		if err := rig.deps.consumers.consumers.Publish(ctx, &natsgo.Msg{Subject: marker}, nil); err != nil {
 			t.Fatalf("send the marker after %s's acknowledgments: %v", sessionID, err)
 		}
 		if _, err := markers.NextMsgWithContext(ctx); err != nil {
@@ -754,6 +756,7 @@ func giveBackWithheldEvent(t *testing.T, rig *edgeRig, sessionID string, spoil f
 	if err != nil {
 		t.Fatalf("read %s's entry: %v", sessionID, err)
 	}
+	rig.copyReachesEveryMessage(t)
 	rig.deps.sessions.StopWatch()
 	if err := spoil(bucket, sessionID); err != nil {
 		t.Fatalf("make %s's stored entry one no mark can be written on: %v", sessionID, err)
@@ -983,7 +986,7 @@ func TestAnEdgeRegistrationRelaysTheBrokersRetryAfter(t *testing.T) {
 			const sessionID = "ses_edge_retry_after"
 			rig.repositories.replay(keySetOutage(t, row.retryAfter))
 			recorder := rig.subscribe(t, rig.personToken(sessionID, "PRIV"), sessionID, "notifications.github.acme.pub.>")
-			requireEdgeRefusal(t, recorder, http.StatusServiceUnavailable, edgeRepositoriesUnknown, "a registration naming acme/pub while the broker answers 503 asking "+row.retryAfter+" s")
+			requireEdgeRefusal(t, recorder, http.StatusServiceUnavailable, refusal.RepositoriesUnknown.String(), "a registration naming acme/pub while the broker answers 503 asking "+row.retryAfter+" s")
 			if got := recorder.Header().Get("Retry-After"); got != row.retryAfter {
 				t.Fatalf("the registration's 503 carries Retry-After %q, want the broker's %s", got, row.retryAfter)
 			}
@@ -1054,9 +1057,7 @@ func TestAnEdgeRelaysOnlyTheEventsOfTheRepositoryItsAnswerNames(t *testing.T) {
 		t.Fatalf("the event of acme/a_b reached a session whose answer names acme/a.b alone")
 	}
 	requireFrames(t, frames, own)
-	if got := rig.withheld(t, "not_in_project"); got != 1 {
-		t.Fatalf(`envoy_edge_github_withheld_total{reason="not_in_project"} = %d, want 1: the acme/a_b event withheld`, got)
-	}
+	rig.awaitWithheld(t, "not_in_project", 1, "the acme/a_b event withheld")
 }
 
 func TestAnEdgeRepositoriesRefusalRecordsTheUnrenewedClaims(t *testing.T) {
@@ -1079,6 +1080,24 @@ type edgeBrokerTransport func(*http.Request) (*http.Response, error)
 
 func (f edgeBrokerTransport) RoundTrip(request *http.Request) (*http.Response, error) {
 	return f(request)
+}
+
+func TestAnEdgeRepositoryReadFollowsNoRedirect(t *testing.T) {
+	t.Parallel()
+	var elsewhere atomic.Int32
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		elsewhere.Add(1)
+		_, _ = io.WriteString(w, `{"project":"PRIV","repositories":["acme/other"]}`)
+	}))
+	t.Cleanup(other.Close)
+	broker := httptest.NewServer(http.RedirectHandler(other.URL, http.StatusTemporaryRedirect))
+	t.Cleanup(broker.Close)
+	reader := newEdgeRepositories(broker.URL, listenerBrokerAccount(edgeAccountToken), []string{"PRIV"},
+		newEdgeWithheldCounter(metrics.New()), logging.NewWithWriter("test", &cmdtest.LockedBuffer{}))
+	repositories, err := reader.read(t.Context(), "PRIV")
+	if !errors.Is(err, errRepositoriesUnknown) || elsewhere.Load() != 0 {
+		t.Fatalf("a read that the broker redirects answered %v, %v, and the other server got %d requests; want unknown repositories and no request", repositories, err, elsewhere.Load())
+	}
 }
 
 func TestAnEdgeRefreshReadsEachProjectOnItsOwn(t *testing.T) {
@@ -1260,6 +1279,51 @@ func TestAnEdgePruneLogsARunOfFailedRemovalsOnce(t *testing.T) {
 	}
 }
 
+func TestAnEdgePruneCompletesReconciliationAfterItsRowAnswerIsLost(t *testing.T) {
+	t.Parallel()
+	const target, kept, removed = "ses_prune_unknown", "notifications.github.acme.pub.>", "notifications.github.acme.two.>"
+	rig := newEdgeRigServing(t, []string{"PRIV"})
+	rig.relays.clearOwned(nil)
+	if rig.deps.known != nil {
+		rig.deps.known.StopWatch()
+	}
+	rig.deps.known = openKnownSessionsOn(t, rig.harness.client.Conn, time.Now)
+	token := rig.personToken(target, "PRIV")
+	requireStatus(t, rig.subscribe(t, token, target, kept, removed), http.StatusOK, "the registration before its repository leaves")
+	rig.tick(t)
+	rig.repositories.answer("PRIV", "acme/pub")
+	rig.reader.refresh(testwait.Context(t))
+	rows := &rowReads{}
+	var committed, attempted atomic.Bool
+	var armed atomic.Bool
+	armed.Store(true)
+	probe := &bucketWriteProbe{answer: func(w observedBucketWrite) error {
+		if w.key == target && w.kind != "Delete" && armed.CompareAndSwap(true, false) {
+			committed.Store(w.revision != 0)
+			rows.arm(target, func(context.Context) { attempted.Store(true) }, nil, nil)
+			return natsgo.ErrTimeout
+		}
+		return nil
+	}}
+	var base bus.KeyValue
+	swapRegistryInterestHandle(t, rig.deps.registry, func(current bus.KeyValue) bus.KeyValue {
+		base = current
+		return rows.wrap(probe.wrap(current))
+	})
+	t.Cleanup(func() {
+		swapRegistryInterestHandle(t, rig.deps.registry, func(bus.KeyValue) bus.KeyValue { return base })
+	})
+	pruneEdgeInterests(testwait.Context(t), rig.deps, "test-machine")
+	if !committed.Load() || !attempted.Load() {
+		t.Errorf("the pruning pass committed its row %t and attempted required reconciliation %t", committed.Load(), attempted.Load())
+	}
+	interest, _, err := rig.deps.registry.RefreshAtLeader(testwait.Context(t), target)
+	record, found, readErr := rig.deps.known.Read(testwait.Context(t), target)
+	if err != nil || readErr != nil || !found || slices.Contains(interest.Topics, removed) || slices.Contains(record.Topics, removed) || !slices.Contains(record.Topics, kept) {
+		t.Errorf("the completed prune left row %v and record %v, found %t, errors %v/%v", interest.Topics, record.Topics, found, err, readErr)
+	}
+}
+
 func TestARelaySocketLogsARunOfAnswerUnknownNaksOnceAndItsEnd(t *testing.T) {
 	t.Parallel()
 	const ended = "listener: the relay socket decides its session's GitHub frames by a fresh repository answer again"
@@ -1422,12 +1486,12 @@ func TestAnEdgePruneLogsARunOfFailedListsOnceAndItsEnd(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open the interest store: %v", err)
 	}
+	t.Cleanup(registry.StopWatch)
 	if err := registry.WaitForCacheReady(t.Context()); err != nil {
 		t.Fatalf("warm the interest cache: %v", err)
 	}
 	clock := &listenerClock{now: time.Now()}
 	replaceWatcher(t, registry, "watcher", "interest registry", unwrappedKV, kvwatch.WithNow(clock.Now))
-	t.Cleanup(registry.StopWatch)
 	testwait.Eventually(t, "the interest copy's first read", func() bool { return registry.Servable() == nil })
 	logs := &cmdtest.LockedBuffer{}
 	deps := &listenerDeps{registry: registry, repositories: newEdgeRepositories("http://broker.example", listenerBrokerAccount(edgeAccountToken), []string{"PRIV"},

@@ -3,9 +3,10 @@ body: |-
   A late request to move a session changes no path, also when nobody knows the id of its move any more.
   `GET /v1/nats/sessions/{session}/path` answers the `link` of the stored path, and each request to move
   the session now names it in `after`; without it the request is `invalid`. If the path has another link
-  by then, the answer is `other_path`. The operator gives the path a new link, and changes nothing else,
+  by then, the answer is `other_path`. The operator gives the path a new link
   with `{"from": "any", "to": "<the present path>", "after": "<the present link>"}`: from then on each
-  older request for that session is late. The session stays connected and its token stays good.
+  older request for that session is late. The session's token stays good. Where the hub cuts
+  connections, the session signs in again with it; elsewhere it stays connected.
 time: 2026-12-29T07:40:00Z
 custom:
     Issue: INFRA-9351

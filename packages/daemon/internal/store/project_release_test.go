@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 )
@@ -48,7 +47,7 @@ func seedProjectClaim(t *testing.T, st *Store, project, issue string, role claim
 		tree = "LEGION-208"
 	}
 	if _, err := st.PutClaim(context.Background(), supervise.Claim{Token: token, Project: project, Tree: tree, Issue: issue,
-		Role: role, TreeEpoch: 1, Generation: 1, Session: "ses-" + string(token), State: state}); err != nil {
+		Role: role, Generation: 1, Session: "ses-" + string(token), State: state}); err != nil {
 		t.Fatalf("seed the claim %s: %v", token, err)
 	}
 	return token
@@ -123,7 +122,7 @@ func TestStartProjectReleaseKeepsTheQueuedRowsAndAnswersItsStopSet(t *testing.T)
 		if c.role == claim.RoleController {
 			tree = ""
 		}
-		want[token] = ProjectReleaseClaim{Token: token, Tree: tree, Issue: c.issue, Role: c.role, Session: "ses-" + string(token), State: c.state}
+		want[token] = ProjectReleaseClaim{Token: token, Tree: tree, Issue: c.issue, Role: c.role, Session: "ses-" + string(token), State: c.state, Generation: 1}
 	}
 	seedProjectClaim(t, st, "legion", "LEGION-209", claim.RoleReviewer, supervise.StateQueued)
 	seedProjectClaim(t, st, "legion", "LEGION-210", claim.RoleMerger, supervise.StateFailed)
@@ -222,7 +221,7 @@ func TestAProjectReleaseStartWhoseCommitReplyIsLostAnswersTheRunThatCommitted(t 
 		t.Fatalf("the project holds %d release records (%v), want the one of the run that committed", records, err)
 	}
 	want := ProjectReleaseClaim{Token: token, Tree: "LEGION-208", Issue: "LEGION-208", Role: claim.RoleImplementer,
-		Session: "ses-" + string(token), State: supervise.StateWorking}
+		Session: "ses-" + string(token), State: supervise.StateWorking, Generation: 1}
 	if len(stop) != 1 || stop[0] != want {
 		t.Fatalf("stop set = %+v, want %+v alone", stop, want)
 	}
@@ -419,7 +418,7 @@ func TestAPauseIsRefusedWhileAProjectReleaseRuns(t *testing.T) {
 				t.Fatalf("record the release: %v", err)
 			}
 			_, _, err = st.Pause(ctx, PauseRequest{Project: "LEGION", By: PauseActor{Kind: PauseByOperator},
-				Reason: "the model provider is down", At: pausedAt, StopRow: pauseStopRow, Notice: pauseNoticeRow(record.ProjectPausedNotice)})
+				Reason: "the model provider is down", At: pausedAt, StopRow: pauseStopRow})
 			var releasing *ProjectReleasingError
 			if !errors.As(err, &releasing) || releasing.Release.ID != release.ID || !strings.Contains(err.Error(), "runs") {
 				t.Fatalf("a pause while release %d runs = %v, want a *ProjectReleasingError naming it", release.ID, err)

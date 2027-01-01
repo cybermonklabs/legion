@@ -27,6 +27,7 @@ import {
   RANDOM_ID_HEX_LENGTH,
   readNativeJson,
 } from "./envoy-native-text";
+import { readProjectKeys } from "./envoy-native-token";
 import { SUBJECT_MAX_BYTES } from "./subject";
 
 export type FieldKind =
@@ -47,6 +48,7 @@ export type FieldKind =
   | "subject"
   | "project"
   | "project_key"
+  | "projects"
   | "envelope";
 
 export interface FormField<Name extends string = string> {
@@ -60,7 +62,8 @@ export interface FormField<Name extends string = string> {
   readonly kept?: true;
   readonly optionalWith?: string;
   readonly zeroUnless?: string;
-  readonly absentWith?: readonly [field: string, word: string];
+  readonly absentWith?: readonly [field: string, ...words: string[]];
+  readonly onlyWith?: readonly [field: string, word: string];
   readonly zero?: string;
   readonly words?: readonly string[];
   readonly openWords?: string;
@@ -84,7 +87,9 @@ type Scalar<K> = K extends "uint" | "time"
         ? readonly bigint[]
         : K extends "mentions"
           ? Readonly<Record<string, string>>
-          : string;
+          : K extends "projects"
+            ? readonly string[]
+            : string;
 type Table<T> = Forms<Extract<keyof T, string>>;
 type FieldValue<T extends Table<T>, F> = F extends { readonly openWords: string }
   ? string
@@ -102,6 +107,7 @@ type MayBeAbsent<F> = F extends
   | { readonly when: string }
   | { readonly unless: string }
   | { readonly absentWith: readonly unknown[] }
+  | { readonly onlyWith: readonly unknown[] }
   | { readonly readOptional: string }
   ? true
   : false;
@@ -130,7 +136,7 @@ export interface NumberRange {
 
 /** @internal The range of a number field: 1 to 2^53 − 1 for `uint`, `ms` and the items of
  *  `uints`, and 1 to the int64 bound for `time`. TypeScript's engine reads both ends and the Go
- *  generator the least; `forms.go` holds Go's upper ends. A field's `zero` cites the part of the contract that lets it hold 0. Undefined for a
+ *  generator the least; `forms.go` holds Go's upper ends, and the generator that of an `ms`. A field's `zero` cites the part of the contract that lets it hold 0. Undefined for a
  *  field of no number kind. */
 export function numberRange(field: FormField): NumberRange | undefined {
   const least = field.zero === undefined ? 1n : 0n;
@@ -146,18 +152,22 @@ export function numberRange(field: FormField): NumberRange | undefined {
   }
 }
 
+type BesideWords = readonly [word: FormField, holding: readonly string[]];
+
 /** @internal Where a field of a form stands, which TypeScript's engine reads by the presence of
  *  the fields it names and the Go generator by their zero values. `gate` is the field of `when`,
- *  `unless` and `optionalWith` the fields they name, and `absentWith` the word field and its
- *  word. */
+ *  `unless` and `optionalWith` the fields they name, `absentWith` the word field and the words
+ *  beside which the field is refused, and `onlyWith` the word field and the word beside which alone
+ *  it stands. */
 export interface Standing {
   readonly field: FormField;
   readonly always: boolean;
-  readonly gate?: FormField | undefined;
-  readonly unless?: FormField | undefined;
-  readonly optionalWith?: FormField | undefined;
-  readonly zeroUnless?: FormField | undefined;
-  readonly absentWith?: readonly [word: FormField, holding: string] | undefined;
+  readonly gate: FormField | undefined;
+  readonly unless: FormField | undefined;
+  readonly optionalWith: FormField | undefined;
+  readonly zeroUnless: FormField | undefined;
+  readonly absentWith: BesideWords | undefined;
+  readonly onlyWith: BesideWords | undefined;
 }
 
 function formOf(forms: Forms, name: string): readonly FormField[] {
@@ -174,6 +184,7 @@ export function standsAlways(field: FormField): boolean {
     field.when === undefined &&
     field.unless === undefined &&
     field.absentWith === undefined &&
+    field.onlyWith === undefined &&
     field.readOptional === undefined
   );
 }
@@ -189,6 +200,7 @@ function takesZero(forms: Forms, field: FormField): boolean {
     case "mentions":
     case "prior_id":
     case "project":
+    case "projects":
     case "envelope":
       return true;
     default:
@@ -235,6 +247,18 @@ function readStandings(forms: Forms, name: string): readonly Standing[] {
       refuse(field, `names ${other}, whose presence its zero value does not show`);
     return named;
   };
+  const besideWords = (
+    field: FormField,
+    [by, ...holding]: readonly [string, ...string[]]
+  ): BesideWords => {
+    const word = fields.find((candidate) => candidate.name === by);
+    if (word?.kind !== "word" || holding.some((held) => !word.words?.includes(held)))
+      return refuse(
+        field,
+        `stands by ${by} ${holding.join(", ")}, which is no word of a word field`
+      );
+    return [word, holding];
+  };
   return fields.map((field) => {
     if (field.zero !== undefined && numberRange(field) === undefined)
       refuse(field, "allows 0 on a kind that has no lower bound to lift");
@@ -253,14 +277,6 @@ function readStandings(forms: Forms, name: string): readonly Standing[] {
       field.zeroUnless === undefined ? undefined : earlier(field, field.zeroUnless);
     if (zeroUnless !== undefined && !standsAlways(zeroUnless))
       refuse(field, `is 0 by ${zeroUnless.name}, which does not always stand`);
-    let absentWith: Standing["absentWith"];
-    if (field.absentWith !== undefined) {
-      const [words, holding] = field.absentWith;
-      const word = fields.find((candidate) => candidate.name === words);
-      if (word === undefined || word.kind !== "word" || !word.words?.includes(holding))
-        refuse(field, `is absent with ${words} ${holding}, which is no word of a word field`);
-      absentWith = [word as FormField, holding];
-    }
     const optionalWith =
       field.optionalWith === undefined ? undefined : flag(field, field.optionalWith);
     const free = field.optional === true || field.kept === true || optionalWith !== undefined;
@@ -276,7 +292,8 @@ function readStandings(forms: Forms, name: string): readonly Standing[] {
       unless: field.unless === undefined ? undefined : flag(field, field.unless),
       optionalWith,
       zeroUnless,
-      absentWith,
+      absentWith: field.absentWith && besideWords(field, field.absentWith),
+      onlyWith: field.onlyWith && besideWords(field, field.onlyWith),
     };
   });
 }
@@ -408,6 +425,8 @@ function readValue(
       return reader.matching(name, isOriginProject, "a project key or empty");
     case "project_key":
       return reader.matching(name, (t) => PROJECT_KEY_PATTERN.test(t), "a project key");
+    case "projects":
+      return readProjectKeys(reader, name, maxOf(field));
     case "envelope": {
       const text = reader.string(name);
       if (!isWellFormedText(text)) reader.fail(`${name} has no UTF-8 encoding`);
@@ -455,7 +474,7 @@ function readForm(
   );
   const out: Record<string, unknown> = {};
   for (const s of standings) {
-    const { field } = s;
+    const { field, absentWith, onlyWith } = s;
     if (field.readOptional !== undefined) {
       const known = readKnown(forms, field, reader, sources);
       if (known !== undefined) out[field.name] = known;
@@ -465,7 +484,8 @@ function readForm(
     const open = typeof gate === "bigint" && gate > 0n;
     const blocked =
       (s.unless !== undefined && s.unless.name in out) ||
-      (s.absentWith !== undefined && reader.value(s.absentWith[0].name) === s.absentWith[1]);
+      (absentWith !== undefined && holds(reader, absentWith)) ||
+      (onlyWith !== undefined && !holds(reader, onlyWith));
     const loose = s.optionalWith !== undefined && s.optionalWith.name in out;
     if (open && !blocked && !loose && field.optional !== true) reader.required([field.name]);
     if (!reader.has(field.name)) continue;
@@ -476,6 +496,11 @@ function readForm(
     out[field.name] = value;
   }
   return out;
+}
+
+function holds(reader: RecordReader, [word, holding]: BesideWords): boolean {
+  const value = reader.value(word.name);
+  return holding.some((held) => held === value);
 }
 
 /** @internal The word that a writer may write in `field`, whose reader can take others. */
@@ -507,6 +532,9 @@ function writeValue(forms: Forms, field: FormField, value: unknown): string {
     case "mentions":
       if (!isObject(value)) throw new TypeError(`${field.name} is not an object`);
       return mentionsText(value as Record<string, string>);
+    case "projects":
+      if (!Array.isArray(value)) throw new TypeError(`${field.name} is not a list`);
+      return JSON.stringify(value);
     case "word":
       return JSON.stringify(listedWord(field, value));
     case "true":
@@ -546,9 +574,8 @@ function writeForm(forms: Forms, name: string, value: unknown): string {
 
 const quoted = (bytes: number) => bytes + 2;
 
-/** @internal The most bytes of a field's plain text, as its reader takes it or as fan-out writes
- *  it: the two differ for a word field with `openWords`. */
-export function plainTextMaxBytes(field: FormField, side: "read" | "written" = "read"): number {
+/** @internal The most bytes of a field's plain text, as its reader takes it. */
+export function plainTextMaxBytes(field: FormField): number {
   switch (field.kind) {
     case "uint":
     case "time":
@@ -563,7 +590,7 @@ export function plainTextMaxBytes(field: FormField, side: "read" | "written" = "
     case "digest":
       return DIGEST_HEX_LENGTH;
     case "word":
-      return field.openWords === undefined || side === "written"
+      return field.openWords === undefined
         ? Math.max(...wordsOf(field).map((word) => word.length))
         : SESSION_WORD_MAX_BYTES;
     case "project":
@@ -572,6 +599,10 @@ export function plainTextMaxBytes(field: FormField, side: "read" | "written" = "
     default:
       throw new Error(`${field.name} of kind ${field.kind} is not plain text`);
   }
+}
+
+function textListMaxBytes(items: number, textBytes: number): number {
+  return 2 + items * quoted(textBytes) + Math.max(0, items - 1);
 }
 
 function valueMaxBytes(forms: Forms, field: FormField): number {
@@ -597,10 +628,10 @@ function valueMaxBytes(forms: Forms, field: FormField): number {
       return maxOf(field);
     case "true":
       return "true".length;
-    case "uints": {
-      const item = quoted(rangeOf(field).most.toString().length);
-      return 2 + maxOf(field) * item + Math.max(0, maxOf(field) - 1);
-    }
+    case "uints":
+      return textListMaxBytes(maxOf(field), rangeOf(field).most.toString().length);
+    case "projects":
+      return textListMaxBytes(maxOf(field), PROJECT_KEY_MAX_BYTES);
     case "subject":
       return quoted(2 * SUBJECT_MAX_BYTES);
     default: {
@@ -614,38 +645,48 @@ export function formMaxBytes(forms: Forms, name: string): number {
   const fields = formOf(forms, name);
   type Variant = {
     readonly drop: ReadonlySet<string>;
-    readonly without: ReadonlyMap<string, string>;
+    readonly held: ReadonlyMap<string, FormField>;
   };
-  let variants: Variant[] = [{ drop: new Set(), without: new Map() }];
+  let variants: Variant[] = [{ drop: new Set(), held: new Map() }];
   for (const flag of new Set(
     fields.flatMap((field) => (field.unless === undefined ? [] : [field.unless]))
   )) {
     const excluded = fields.filter((field) => field.unless === flag).map((field) => field.name);
-    variants = variants.flatMap(({ drop, without }) => [
-      { drop: new Set([...drop, flag]), without },
-      { drop: new Set([...drop, ...excluded]), without },
+    variants = variants.flatMap(({ drop, held }) => [
+      { drop: new Set([...drop, flag]), held },
+      { drop: new Set([...drop, ...excluded]), held },
     ]);
   }
-  for (const field of fields) {
-    if (field.absentWith === undefined) continue;
-    const [words, word] = field.absentWith;
-    variants = variants.flatMap(({ drop, without }) => [
-      { drop: new Set([...drop, field.name]), without },
-      { drop, without: new Map([...without, [words, word]]) },
+  for (const words of fields) {
+    const absent = fields.filter((field) => field.absentWith?.[0] === words.name);
+    const only = fields.filter((field) => field.onlyWith?.[0] === words.name);
+    if (absent.length + only.length === 0) continue;
+    const { openWords, ...listed } = words;
+    const beside = (word: string | undefined): readonly string[] =>
+      [
+        ...absent.filter(
+          (field) => word !== undefined && field.absentWith?.slice(1).includes(word)
+        ),
+        ...only.filter((field) => field.onlyWith?.[1] !== word),
+      ].map((field) => field.name);
+    variants = variants.flatMap(({ drop, held }) => [
+      ...wordsOf(words).map((word) => ({
+        drop: new Set([...drop, ...beside(word)]),
+        held: new Map([...held, [words.name, { ...listed, words: [word] }]]),
+      })),
+      ...(openWords === undefined
+        ? []
+        : [{ drop: new Set([...drop, ...beside(undefined)]), held }]),
     ]);
   }
   return Math.max(
-    ...variants.map(({ drop, without }) => {
+    ...variants.map(({ drop, held }) => {
       const members = fields
         .filter((field) => !drop.has(field.name))
-        .map((field) => {
-          const word = without.get(field.name);
-          const counted =
-            word === undefined
-              ? field
-              : { ...field, words: wordsOf(field).filter((w) => w !== word) };
-          return quoted(field.name.length) + 1 + valueMaxBytes(forms, counted);
-        });
+        .map(
+          (field) =>
+            quoted(field.name.length) + 1 + valueMaxBytes(forms, held.get(field.name) ?? field)
+        );
       return 2 + members.reduce((sum, bytes) => sum + bytes, 0) + members.length - 1;
     })
   );

@@ -3,13 +3,17 @@
 // which reads that grant once each watch interval on the proxy's own clock (Options.Clock) and
 // checks every call of the grant against that one reading in memory (carryRefusal). A call depends
 // on the grant its connection's password proves, and on the grant it is handled for when that is
-// another grant of the connection's enrollment, so such a call is a member of two entries.
+// another grant of the connection's enrollment, so such a call is a member of two entries. Where
+// the values this pod holds for a grant are spent by their time alone, the watch checks the grant
+// with no value read, which mints nothing (carriedValues): a value's next token is minted for the
+// next request that needs it, and not for a call that carries one already.
 // broker_airlock_carried_calls counts the open calls, and broker_airlock_carried_grants the
 // entries.
 package proxy
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"sync"
 	"time"
@@ -122,13 +126,13 @@ type grantReading struct {
 	// decided is whether the reading decides every call that depends on the grant without the
 	// call's own name and slot, and cut is the end it decides, nil for none: a connection read
 	// that failed ends the calls on a refusal of the grant and otherwise leaves them to the hold
-	// of the person they were admitted under; a read that answered ends them when the hold of the
-	// grant's person does.
+	// of the person they were admitted under; a read that answered, or paused the grant
+	// (pausedRead), ends them when the hold of the grant's person does, and is not decided.
 	decided bool
 	cut     *cutCall
-	// values is the grant's values, read for the calls that carry one; nil where the read was not
-	// made or failed, and valuesCut is a failed read's end of those calls, nil for a failure that
-	// ends none (carryRead).
+	// values is the grant's values, read for the calls that carry one (carriedValues); nil where
+	// the read was not made or failed, and valuesCut is a failed read's end of those calls, nil for
+	// a failure that ends none (carryRead).
 	values    map[string]requests.AirlockSecret
 	valuesCut *cutCall
 }
@@ -292,10 +296,13 @@ func (s *Server) beginCarriedRead(g *grantWatch) (start time.Time, began uint64,
 // readCarried is one read of a grant for the calls that depend on it, presenting placeholder, and
 // it is the one authoritative read of the grant those calls get in its interval: the connection
 // read every request makes for itself (AirlockConnection), the hold of the grant's person, and,
-// when values is set, the grant's values (valuesFor), which answers from what this pod holds
+// when values is set, the grant's values (carriedValues), which answers from what this pod holds
 // unless the live policy version has moved or a name has been reread, so it reads the grant again
 // exactly when a policy change could have ended it - a retag, a raised tier, a narrowed
-// requesters list - which the connection read never sees.
+// requesters list - which the connection read never sees. Where the values held are spent by their
+// time alone - a minted value at its margin, a stored value past storedRecheck - it runs the same
+// release checks with no value read (GrantSource.AirlockCheck), which mints nothing, and checks
+// the calls against the values held.
 //
 // Any error of either read that is no refusal of the grant decides no end of a call, with the
 // error logged where grantRefusal logs one, once for the read and not once for each call: a read
@@ -321,6 +328,17 @@ func (s *Server) beginCarriedRead(g *grantWatch) (start time.Time, began uint64,
 // grant of one enrollment acts for the enrollment's one person, so a call depending on two grants
 // is held to that person's hold by either reading.
 //
+// A connection read paused by a requesters group with no fresh read (pausedRead) is the one failed
+// read that is read on from: its refusal is logged as any other's and ends nothing, and the grant
+// that comes with it is checked as a live read's is, its person's hold, its names and, when values
+// is set, its values at their normal due reread or check (carriedValues). The pause comes from a
+// name of a requester role, the one the connection read checks, and a fresh read that no longer
+// lists the person for another name of the grant, one with no requester role, is a real end that
+// only the values read finds: the values read answers it (requests' release checks, whose end
+// beats a pause, run by AirlockValues and AirlockCheck alike) and so ends the calls, where stopping
+// at the pause would carry them on. A values read that finds the grant paused too ends nothing
+// (carryRead), and a request on the connection is still refused 503 by its own read.
+//
 // The reads and the hold check run under a bound of their own, taken as the read starts
 // (grantReads) from watch, the entry's context, which the end of the grant's last call ends: a
 // store that stalls fails that one read with its ERROR line, and the next read follows it at once.
@@ -332,11 +350,15 @@ func (s *Server) readCarried(watch context.Context, placeholder, operator string
 	// request's read (readConnection).
 	grant, _, err := s.readConnection(ctx, placeholder)
 	if err != nil {
-		reading.decided = true
-		if reading.cut = s.carryRead(ctx, "connection", err); reading.cut == nil {
-			reading.cut = s.carryHold(ctx, operator)
+		// A pause (pausedRead) is logged as every failed read is, ends nothing itself, and reads
+		// on as a live grant does, so the values read below can end the calls.
+		if reading.cut = s.carryRead(ctx, "connection", err); reading.cut != nil || !pausedRead(grant, err) {
+			reading.decided = true
+			if reading.cut == nil {
+				reading.cut = s.carryHold(ctx, operator)
+			}
+			return reading
 		}
-		return reading
 	}
 	reading.grant = grant
 	if reading.cut = s.carryHold(ctx, grant.Operator); reading.cut != nil {
@@ -344,11 +366,19 @@ func (s *Server) readCarried(watch context.Context, placeholder, operator string
 		return reading
 	}
 	if values {
-		if reading.values, err = s.valuesFor(ctx, grant); err != nil {
+		if reading.values, err = s.carriedValues(ctx, grant); err != nil {
 			reading.valuesCut = s.carryRead(ctx, "values", err)
 		}
 	}
 	return reading
+}
+
+// pausedRead is whether a connection read that failed with err paused its grant rather than refused
+// it: a requests.RequesterGroupUnread that came with the grant it read, as requests'
+// AirlockConnection answers a pause.
+func pausedRead(grant requests.AirlockConnection, err error) bool {
+	var paused requests.RequesterGroupUnread
+	return grant.GrantID != "" && errors.As(err, &paused)
 }
 
 // publishCarried makes reading g's latest, checks each call that depends on g and joined before

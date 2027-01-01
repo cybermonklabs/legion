@@ -48,7 +48,6 @@ func linkedLeanFixture(t *testing.T) (Runner, selection.Model, *bytes.Buffer, *b
 
 package model
 // #cgo CFLAGS: -I${SRCDIR}/.lake/build/cgo/include
-// #cgo LDFLAGS: -L${SRCDIR}/.lake/build/cgo -lmodel -lanswer
 // #include "answer.h"
 // extern int legion_named_answer;
 // extern int legion_direct_answer;
@@ -102,8 +101,31 @@ func answer() (got int) {
 
 func TestLinkedLeanBuildGoLinksTheLakeOutput(t *testing.T) {
 	r, m, _, _ := linkedLeanFixture(t)
+	capture, flags := r.Capture, ""
+	r.Capture = func(ctx context.Context, c checker.Command) checker.Output {
+		if c.Args[0] == "go" && c.Args[1] == "test" {
+			flags = c.Env["CGO_LDFLAGS"]
+		}
+		return capture(ctx, c)
+	}
 	if err := r.BuildGo(t.Context(), []manifest.Model{m.Model}); err != nil {
 		t.Fatal(err)
+	}
+	_, group, _ := strings.Cut(flags, " -Wl,--start-group ")
+	group, closed := strings.CutSuffix(group, " -Wl,--end-group")
+	if archives := strings.Fields(group); !closed || len(archives) != 2 {
+		t.Errorf("CGO_LDFLAGS %q: want Lake's two libraries in one linker group, since either may need the other", flags)
+	}
+}
+
+func TestCgoFlagQuotesAnArgumentGoWouldSplit(t *testing.T) {
+	for arg, want := range map[string]string{"/a/libm.a": "/a/libm.a", "/a b/libm.a": "'/a b/libm.a'", "/a b/it's.a": `"/a b/it's.a"`} {
+		if got, err := cgoFlag(arg); err != nil || got != want {
+			t.Errorf("cgoFlag(%q) = %q, %v; want %q", arg, got, err, want)
+		}
+	}
+	if got, err := cgoFlag(`/a b/it's "x".a`); err == nil {
+		t.Errorf("cgoFlag of both quotes = %q, want an error", got)
 	}
 }
 
@@ -425,6 +447,7 @@ func TestFuzzStageDecidesItsGoProperty(t *testing.T) {
 			m.Inputs = []manifest.Input{{Use: "go-test-data", Depth: "ci", Path: "lean/input"}}
 			m.Faults = []manifest.Fault{{Name: "example-fault", Patch: "lean/fault.patch", Violates: "agrees"}}
 			file(t, r.Root, "lean/input", "")
+			file(t, r.Root, stampHelper, "")
 			cache := t.TempDir()
 			corpus := filepath.Join("fuzz", goPackage, "FuzzComparison")
 			file(t, cache, filepath.Join(corpus, "entry"), "abc")
@@ -441,6 +464,9 @@ func TestFuzzStageDecidesItsGoProperty(t *testing.T) {
 				calls = append(calls, c.Args)
 				if c.Args[0] == "lake" {
 					return lakeOutput(t, c)
+				}
+				if c.Args[0] == "bash" {
+					return checker.Output{Text: "-stamp-of-the-tree\n"}
 				}
 				if c.Env["LEGION_TEST_PG_DSN"] != "test-dsn" || !manifest.RegularFile(c.Env["MODEL_EXE"]) || c.Env["LEGION_MODEL_INPUTS"] != filepath.Join(c.Dir, "input") || c.Env["LEGION_MODEL_SEEDS"] != "1,42" || c.Env["LEGION_MODEL_CASES"] != "7" {
 					t.Fatalf("env: %+v", c.Env)
@@ -465,7 +491,7 @@ func TestFuzzStageDecidesItsGoProperty(t *testing.T) {
 			}
 			o := Options{Depth: "ci", EnforceLimit: true, Report: filepath.Join(r.Root, "report.jsonl")}
 			run(t, r, []selection.Model{m}, o, test.status)
-			want := [][]string{{"lake", "build"}, {"go", "list", "-tags", "integration,lean", "-f", "{{.ImportPath}}", "."}, {"go", "env", "GOCACHE"}, {"go", "test", "-tags", "integration,lean", "-trimpath", "-count=1", "-json", "-run", pattern, "-fuzz", pattern, "-fuzztime", "3s", "-timeout=0", "-parallel", workers, "."}}
+			want := [][]string{{"lake", "build"}, {"bash", filepath.Join(r.Root, stampHelper)}, {"go", "list", "-tags", "integration,lean", "-f", "{{.ImportPath}}", "."}, {"go", "env", "GOCACHE"}, {"go", "test", "-tags", "integration,lean", "-trimpath", "-count=1", "-stamp-of-the-tree", "-json", "-run", pattern, "-fuzz", pattern, "-fuzztime", "3s", "-timeout=0", "-parallel", workers, "."}}
 			if !slices.EqualFunc(calls, want, slices.Equal[[]string, string]) {
 				t.Fatalf("%v, want %v", calls, want)
 			}

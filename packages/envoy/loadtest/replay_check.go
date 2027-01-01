@@ -57,8 +57,18 @@ func connectWithoutStatementTimeout(ctx context.Context, url string) (*pgx.Conn,
 	return pgx.ConnectConfig(ctx, config)
 }
 
-func versionForm(ctx context.Context, q versions.Querier) (versions.Form, error) {
-	return versions.ReadFormIn(ctx, q, "public")
+func versionForm(ctx context.Context, db interface {
+	Begin(ctx context.Context) (pgx.Tx, error)
+}) (versions.Form, error) {
+	tx, err := db.Begin(ctx)
+	if err != nil {
+		return versions.Form{}, err
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	if _, err := tx.Exec(ctx, "set local search_path = public"); err != nil {
+		return versions.Form{}, err
+	}
+	return versions.ReadForm(ctx, tx)
 }
 
 const replayCheckSeedHelp = `Prints each difference, and writes the result to -out as JSON:
@@ -225,7 +235,7 @@ func checkSizesAndAnchors(ctx context.Context, conn *pgx.Conn, form versions.For
 	if err != nil {
 		return r, err
 	}
-	sizesOfVersions := `select ` + form.SizeOf("") + ` from public.artifact_versions where artifact_id = $1 order by number`
+	sizesOfVersions := `select ` + sizeOf(form) + ` from public.artifact_versions where artifact_id = $1 order by number`
 	for _, p := range plans {
 		if p.placeholder() {
 			continue
@@ -595,4 +605,11 @@ func replayChecksum(ctx context.Context, conn *pgx.Conn) (replaySum, error) {
 	}
 	s.MD5 = hex.EncodeToString(h.Sum(nil))
 	return s, nil
+}
+
+func sizeOf(form versions.Form) string {
+	if form.HasTextForm() {
+		return versions.SizeOf("")
+	}
+	return "coalesce(size, octet_length(markdown))"
 }

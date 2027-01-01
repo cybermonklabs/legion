@@ -57,34 +57,6 @@ var seededMemory = storetest.Built{
 	},
 }
 
-func mediumMemorySeed(t *testing.T) *storetest.Built {
-	t.Helper()
-	return &storetest.Built{
-		Key:  "cmd/dispatch memory: shared project vector index",
-		From: &seededMemory,
-		Build: func(_ context.Context, databaseURL string) error {
-			ctx := testwait.Context(t)
-			database, err := store.Open(ctx, databaseURL)
-			if err != nil {
-				return err
-			}
-			defer database.Pool.Close()
-			if err := database.EnsureMeaningVectorPartitions(ctx); err != nil {
-				return err
-			}
-			built, err := database.BuildMeaningVectorIndexes(ctx)
-			if err != nil {
-				return err
-			}
-			if len(built) == 0 {
-				return errors.New("the medium memory seed did not build the project vector index")
-			}
-			t.Logf("medium memory seed built %d project vector indexes", len(built))
-			return nil
-		},
-	}
-}
-
 func withMemorySeedRouter(database *store.Store, seed func(http.Handler) error) (err error) {
 	boot, err := resolveBootConfig(bootEnvironment(map[string]string{
 		"DATABASE_URL":                     database.Pool.Config().ConnString(),
@@ -152,7 +124,7 @@ func postMemoryFixture(ctx context.Context, handler http.Handler, path string, b
 	return answer
 }
 
-func (h *memoryHarness) buildSnapshotFixture(t *testing.T, documentIndexSlot chan struct{}, write func(context.Context, http.Handler) error) {
+func (h *memoryHarness) buildSnapshotFixture(t *testing.T, write func(context.Context, http.Handler) error) {
 	t.Helper()
 	ctx := testwait.Context(t)
 	if err := withMemorySeedRouter(h.database, func(handler http.Handler) error {
@@ -160,12 +132,12 @@ func (h *memoryHarness) buildSnapshotFixture(t *testing.T, documentIndexSlot cha
 	}); err != nil {
 		t.Fatal(err)
 	}
-	h.drainSnapshotFixture(t, "", documentIndexSlot)
+	h.drainSnapshotFixture(t, "")
 }
 
-func (h *memoryHarness) drainSnapshotFixture(t *testing.T, origin string, documentIndexSlot chan struct{}) {
+func (h *memoryHarness) drainSnapshotFixture(t *testing.T, origin string) {
 	t.Helper()
-	h.drainAfterSnapshotBuild(t, origin, documentIndexSlot)
+	h.drainAfterSnapshotBuild(t, origin)
 	began := time.Now()
 	drained, err := h.database.DrainSearchItemsQueue(testwait.Context(t), dispatchversions.HeadForm)
 	if err != nil {

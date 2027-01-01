@@ -1,6 +1,8 @@
 /** @stack real writes after load, counted reads and the server's event feed */
 import { writeFile } from "node:fs/promises";
+import { DISPATCH_WEB_READ_HEADER } from "@legion/contracts/dispatch-api-limits";
 
+import { BACKGROUND_REFILL_MS } from "../web/src/api/background-budget";
 import { MIN_REFETCH_INTERVAL_MS } from "../web/src/api/query-refresh";
 import { CREDENTIAL_POLL_INTERVAL_MS } from "../web/src/features/credentials/pending";
 import { AGENT_REGISTRY_POLL_MS } from "../web/src/features/refs/agent-registry";
@@ -18,6 +20,7 @@ import {
   putProjectDefaultAssignee,
   syncArchitectureSource,
 } from "./api";
+import { apiPath, issueKeyOf } from "./api-path";
 import { blockId } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
 import { inboxCountBadge, inboxCountText } from "./inbox-threads";
@@ -285,7 +288,7 @@ test("budget: 20 title writes to issues the page does not show send at most 5 re
     const window = [...traffic.gets];
     await writeFile(testInfo.outputPath("budget-window-gets.txt"), `${window.join("\n")}\n`);
     const untouched = window.filter((get) => {
-      const key = /^\/api\/v1\/issues\/([^/?]+)(\/summary)?(\?|$)/.exec(get)?.[1];
+      const key = issueKeyOf(get);
       return key !== undefined && !written.has(decodeURIComponent(key));
     });
     console.log(
@@ -415,7 +418,7 @@ async function statusWrites(browser: Browser, testInfo: TestInfo, setOff?: strin
       return [...traffic.gets];
     };
     const issueReads = (gets: readonly string[]) =>
-      gets.filter((get) => get.startsWith("/api/v1/issues/"));
+      gets.filter((get) => apiPath(get)?.startsWith("issues/"));
 
     const renaming = await windowOf(async () => {
       await patchIssue(cited.key, { title: `${cited.title} renamed` }, bob);
@@ -713,7 +716,7 @@ test("assignee write: an assignee moved between two other people sends no read f
     const window = [...traffic.gets];
     const written = new Set([theirs.key, open.key]);
     const untouched = window.filter((get) => {
-      const key = /^\/api\/v1\/issues\/([^/?]+)(\/summary)?(\?|$)/.exec(get)?.[1];
+      const key = issueKeyOf(get);
       return key !== undefined && !written.has(decodeURIComponent(key));
     });
     console.log(
@@ -768,7 +771,7 @@ test("project default: a project's default moved to this reader reads her Inbox 
       await drainRefreshWindow(page, traffic);
       const window = [...traffic.gets];
       const untouched = window.filter((get) => {
-        const key = /^\/api\/v1\/issues\/([^/?]+)(\/summary)?(\?|$)/.exec(get)?.[1];
+        const key = issueKeyOf(get);
         return key !== undefined && decodeURIComponent(key) !== open.key;
       });
       console.log(
@@ -840,6 +843,7 @@ async function projectBoard(
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
+    await page.setViewportSize({ height: 3_200, width: 1280 });
     const traffic = watchTraffic(page);
     let cellReads = 0;
     page.on("request", (request) => {
@@ -991,7 +995,7 @@ test("project issues table: 20 title writes 250 ms apart send at most 7 project 
     const first = issues[0];
     if (first === undefined) throw new Error("no issues seeded");
     await expect(page.getByText(`${issues.length} of ${issues.length} issues`)).toBeVisible();
-    await expect(page.getByText("No epic").first()).toBeVisible();
+    await expect(table.getByRole("row", { name: `${first.key} ${first.title}` })).toBeVisible();
     let barrier = 0;
     await expect
       .poll(
@@ -1032,6 +1036,80 @@ test("project issues table: 20 title writes 250 ms apart send at most 7 project 
       listReads + parentReads,
       "the counted paths' reads against the budget"
     ).toBeLessThanOrEqual(7);
+  } finally {
+    await alice.close();
+  }
+});
+
+function emptyBackgroundBudget(): Promise<void> {
+  const { promise, reject, resolve } = Promise.withResolvers<void>();
+  const open = indexedDB.open("dispatch-background-reads", 1);
+  open.onerror = () => reject(open.error);
+  open.onsuccess = () => {
+    const transaction = open.result.transaction("starts", "readwrite");
+    transaction.objectStore("starts").put({ at: Date.now(), left: 0 }, "left");
+    transaction.onabort = () => reject(transaction.error);
+    transaction.oncomplete = () => {
+      open.result.close();
+      resolve();
+    };
+  };
+  return promise;
+}
+
+test("two tabs of one browser take the starts of their background reads from one budget", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Shared budget" });
+  await createComment(issue.key, { body: "A comment from before the load." }, bob);
+  const alice = await asUser(browser, "alice");
+  try {
+    const starts: { readonly at: number; readonly tab: number }[] = [];
+    const tabs: { readonly page: Page; readonly traffic: Traffic }[] = [];
+    let title = "Shared budget";
+    for (const tab of [0, 1]) {
+      const page = await alice.newPage();
+      const traffic = watchTraffic(page);
+      page.on("request", (request) => {
+        if (request.headers()[DISPATCH_WEB_READ_HEADER.toLowerCase()] === "background") {
+          starts.push({ at: Date.now(), tab });
+        }
+      });
+      tabs.push({ page, traffic });
+      await page.goto(`/issues/${issue.key}/conversation`);
+      await expect(
+        page.getByText("A comment from before the load.", { exact: true }).first()
+      ).toBeVisible();
+      title = await eventBarrier(page, traffic, issue.key, title);
+    }
+    for (const { page, traffic } of tabs) {
+      const header = page.getByTestId("issue-header").getByRole("heading", { level: 1 });
+      await expect(header).toHaveText(title);
+      await settled(traffic);
+    }
+
+    await tabs[0]?.page.evaluate(emptyBackgroundBudget);
+    const emptied = Date.now();
+    starts.length = 0;
+    await createComment(issue.key, { body: "A comment both tabs read." }, bob);
+    await patchIssue(issue.key, { title: "Read in both tabs" }, bob);
+    for (const { page } of tabs) {
+      const header = page.getByTestId("issue-header").getByRole("heading", { level: 1 });
+      await expect(header).toHaveText("Read in both tabs", { timeout: 30_000 });
+      await expect(
+        page.getByText("A comment both tabs read.", { exact: true }).first()
+      ).toBeVisible({ timeout: 30_000 });
+    }
+    await expect.poll(() => starts.length, { timeout: 30_000 }).toBeGreaterThanOrEqual(4);
+
+    const waits = starts.map(({ at }) => at - emptied).sort((left, right) => left - right);
+    const counted = `background starts after the budget was empty, in ms: ${waits.join(", ")}`;
+    expect(new Set(starts.map(({ tab }) => tab)).size, counted).toBe(2);
+    expect(
+      waits.filter((wait, index) => wait < (index - 1) * BACKGROUND_REFILL_MS),
+      counted
+    ).toEqual([]);
   } finally {
     await alice.close();
   }

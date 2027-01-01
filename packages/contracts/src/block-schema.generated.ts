@@ -3,12 +3,12 @@
 /**
  * BlockSchema is the document schema manifest, the shape of
  * packages/envoy/internal/dispatch/pmdoc/schema/blocks.json, the one block schema the document
- * service embeds, serves at GET /api/v1/schema/blocks, and holds every stored document to: the
- * nodes and marks of the Proof schema and the typed blocks Dispatch adds to them. Every element of
- * it - a node, a node's attribute, a mark, a typed block, a typed block's attribute, an enum
- * attribute's choice - may say from which schema version a build reads it (`since`) and from which
- * a build may create it (`creatable_since`). A build reads every element its manifest declares and
- * creates those whose `creatable_since` is at most `version`.
+ * service embeds, serves at GET /api/v2/block-schema, and holds every stored document to: the nodes
+ * and marks of the Proof schema and the typed blocks Dispatch adds to them. Every element of it - a
+ * node, a node's attribute, a mark, a typed block, a typed block's attribute, an enum attribute's
+ * choice - may say from which schema version a build reads it (`since`) and from which a build may
+ * create it (`creatable_since`). A build reads every element its manifest declares and creates
+ * those whose `creatable_since` is at most `version`.
  */
 export interface BlockSchema {
   /**

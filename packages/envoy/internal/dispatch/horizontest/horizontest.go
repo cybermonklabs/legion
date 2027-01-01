@@ -44,18 +44,19 @@ func (w Warning) heldIn(database string) bool {
 
 func FromLine(line string) Warning {
 	warning := Warning{Text: line}
-	if pendingFor, found := Field(line, "pending_for"); found {
+	read := readLine(line)
+	if pendingFor, found := read.Field("pending_for"); found {
 		warning.PendingFor, _ = time.ParseDuration(pendingFor)
 	}
-	if at, found := Field(line, "time"); found {
+	if at, found := read.Field("time"); found {
 		warning.At, _ = time.Parse(time.RFC3339Nano, at)
 	}
-	if since, found := Field(line, "xact_start"); found {
+	if since, found := read.Field("xact_start"); found {
 		warning.HolderSince, _ = time.Parse(time.RFC3339Nano, since)
 	}
-	warning.Database, warning.Named = Field(line, "database")
-	application, _ := Field(line, "application_name")
-	pid, _ := Field(line, "pid")
+	warning.Database, warning.Named = read.Field("database")
+	application, _ := read.Field("application_name")
+	pid, _ := read.Field("pid")
 	warning.Client = clientOf(application, pid)
 	return warning
 }
@@ -71,11 +72,15 @@ func clientOf(application, pid string) string {
 }
 
 func Field(line, key string) (string, bool) {
+	return readLine(line).Field(key)
+}
+
+func readLine(line string) dispatchlog.Line {
 	read := dispatchlog.ServerLinesEitherForm(line + "\n")
 	if len(read) != 1 {
-		return "", false
+		return dispatchlog.Line{}
 	}
-	return read[0].Field(key)
+	return read[0]
 }
 
 func Lines(lines func() []string) func() []Warning {
@@ -93,17 +98,20 @@ func Wait[T any](t *testing.T, what string, arrived <-chan T, warnings func() []
 	return wait(t, what, arrived, NewWatch(t, warnings, ownDatabase, probe), detail)
 }
 
+// wait answers what arrived carries. It takes the value as it comes, with no poll between
+// readiness checks, until the wait's give-up time (testwait.GiveUpAt). A wait that gives up fails
+// as Poll's does: the watch's account of the horizon, which names its holder, is the last reading,
+// and the caller's detail is logged after it.
 func wait[T any](t *testing.T, what string, arrived <-chan T, watch *Watch, detail func() string) T {
 	t.Helper()
-	var result T
-	watch.Poll(t, what, detail, func() bool {
-		select {
-		case result = <-arrived:
-			return true
-		default:
-			return false
+	returned := false
+	defer func() {
+		if !returned && detail != nil {
+			t.Log(detail())
 		}
-	})
+	}()
+	result := testwait.ReceiveReading(t, what, arrived, func() *Watch { return watch })
+	returned = true
 	return result
 }
 

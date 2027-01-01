@@ -87,19 +87,31 @@ Then:
   The image build's toolchain step checks it in a database made from `template1`, so a script without the grant fails the build.
 
 - The server runs with `max_prepared_transactions=10`, as CI's Postgres service does (`.github/scripts/postgres-service-settings.sh`).
-  Four tests prepare transactions.
+  Five tests prepare transactions.
   `TestAnObservationFindsAnEventWriterThatPreparesDuringItsRead` in `packages/envoy/internal/dispatch/events` skips on a server that allows none, which is Postgres's default, and `TestAPreparedTransactionThatWritesNoEventHoldsNoHorizon` in the same package fails there.
-  `TestMeaningVectorOwnerRepairPreparedTransaction` and `TestMeaningVectorRepairNamesStalledTransactions` in `packages/envoy/internal/dispatch/store` skip there.
-  The setting lets all four run in the pod as they do in CI.
+  `TestMeaningVectorOwnerRepairPreparedTransaction` and `TestMeaningVectorRepairNamesStalledTransactions` in `packages/envoy/internal/dispatch/store` skip there, as do the two cases of `TestAKeyFillWaitsForNoTransactionOfAnotherDatabase` that prepare one.
+  The setting lets all five run in the pod as they do in CI.
   Each test prepares one transaction at a time, so 10 is room enough.
   A test binary that stops between its `prepare transaction` and its cleanup (a `go test -timeout` panic, a tool timeout, the memory guard) leaves its prepared transaction in the pod's cluster for the pod's life, where CI's server ends with the job.
   That transaction holds one of the ten slots, keeps its database from being dropped (`database "…" is being used by prepared transactions`) and holds back vacuum.
   `select gid, database from pg_prepared_xacts` lists it, and `rollback prepared '<gid>'`, run as the DSN's login connected to that database, removes it.
 
 - `ensure` is idempotent and cheap when the server is up:
-  it returns after one connection through the DSN itself (`psql … select 1`, with a connect timeout), and otherwise initialises and starts under `flock -o`.
+  it returns after one successful connection through the DSN itself (`psql … -c "select has_parameter_privilege('deadlock_timeout', 'SET')"`, which must answer `t`, with a connect timeout, and up to three attempts when the server closes the initial connection, below), and otherwise initialises and starts under `flock -o`.
   The `-o` closes the lock's descriptor in the child, without which the server inherits it and every later `ensure` waits on a lock the server holds for the pod's life.
   That connection is a connection: a suite that has taken every slot the server allows (the script's `max_connections`) makes each tick's `ensure` fail and log, and spend a slot trying, until the suite gives them back.
+
+- On gVisor, a process can be refused a new session or process group when its process ID matches a group in another process ID namespace.
+  The steps below then start a fresh process, at most three attempts in all, and write each retry line where that step's standard error already goes.
+  `ensure`'s own check that a server answers sends its standard error to `/dev/null`, so its retries write no line.
+  The launcher starts a fresh reset process when the start returns `EPERM` and asked for a new process group and nothing else.
+  Go reports a refused `execve` the same way; that refusal recurs on every fresh process, so the launcher stops after three attempts and returns the `EPERM`.
+  The script runs `pg_ctl start` again only when it fails with the whole line `pg_ctl: could not start server due to setsid() failure: Operation not permitted`.
+  It runs `pg_isready` again only when the probe exits 2 and a whole line `… [PID] FATAL:  setsid() failed: Operation not permitted` reached the server log while the probe ran; it reads at most the last 64 KiB that the log gained.
+  It runs its own `psql` step again only when `psql` exits 2 and the first line of its standard error says the server closed the initial connection unexpectedly.
+  It gives up on a statement that fails after connecting.
+  When `mktemp` cannot make the file that holds the standard error of `psql` or `pg_ctl start`, that step runs once, with no retry.
+  A role's own connections can still meet the refusal until the gVisor fix reaches Google Kubernetes Engine (GKE).
 
 - Each `ensure` is bounded at 60 s, and a reset of a disk of its own at 5 minutes (below).
   The first `ensure` runs before the launcher serves any role, and the daemon gives a pod 120 s to boot by default, so an `ensure` that hangs costs that pod a log line and not its boot.

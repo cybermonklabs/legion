@@ -57,20 +57,22 @@ func TestExpertPressStatementCounts(t *testing.T) {
 	apitest.ReplyToAskAs(t, rig.handler, issueKey, askID, "s2", apitest.UnshownText("I **checked** it too."))
 
 	const timeoutBookkeepingStatements = 3
+	const registryClockStatements = 1
+	const closedAnchorRefreshStatement = 1
 	const coldLoadStatements = 2
 	rig.wantStatements = map[string]int{
 		"cookie-get-ask":             19 + timeoutBookkeepingStatements,
 		"bearer-get-ask":             17 + timeoutBookkeepingStatements,
 		expertPressColdComments:      6,
 		expertPressKeptComments:      9,
-		"cookie-post-answer":         36 + 3*timeoutBookkeepingStatements,
-		"cookie-post-comment":        36 + 3*timeoutBookkeepingStatements,
+		"cookie-post-answer":         35 + 3*timeoutBookkeepingStatements,
+		"cookie-post-comment":        35 + 3*timeoutBookkeepingStatements,
 		expertPressSendName:          24 + 2*timeoutBookkeepingStatements,
-		expertPressBlockAnswer:       48 + 5*timeoutBookkeepingStatements,
-		expertPressBlockAnswerChange: 54 + 5*timeoutBookkeepingStatements + coldLoadStatements,
-		expertPressAskReply:          38 + 3*timeoutBookkeepingStatements,
-		meInboxCookieList:            10,
-		meInboxCookieListNoTrees:     10,
+		expertPressBlockAnswer:       47 + 5*timeoutBookkeepingStatements + closedAnchorRefreshStatement + registryClockStatements,
+		expertPressBlockAnswerChange: 53 + 5*timeoutBookkeepingStatements + closedAnchorRefreshStatement + coldLoadStatements + registryClockStatements,
+		expertPressAskReply:          37 + 3*timeoutBookkeepingStatements,
+		meInboxCookieList:            9,
+		meInboxCookieListNoTrees:     9,
 		meInboxCookieCounts:          4,
 		meInboxCookieCountsNoTrees:   4,
 	}
@@ -79,14 +81,14 @@ func TestExpertPressStatementCounts(t *testing.T) {
 		"bearer-get-ask":             3,
 		expertPressColdComments:      6,
 		expertPressKeptComments:      9,
-		"cookie-post-answer":         13,
-		"cookie-post-comment":        12,
-		expertPressSendName:          10,
-		expertPressBlockAnswer:       18,
-		expertPressBlockAnswerChange: 22 + coldLoadStatements,
-		expertPressAskReply:          13,
-		meInboxCookieList:            10,
-		meInboxCookieListNoTrees:     10,
+		"cookie-post-answer":         14,
+		"cookie-post-comment":        13,
+		expertPressSendName:          11,
+		expertPressBlockAnswer:       19,
+		expertPressBlockAnswerChange: 23 + coldLoadStatements,
+		expertPressAskReply:          14,
+		meInboxCookieList:            9,
+		meInboxCookieListNoTrees:     9,
 		meInboxCookieCounts:          4,
 		meInboxCookieCountsNoTrees:   4,
 	}

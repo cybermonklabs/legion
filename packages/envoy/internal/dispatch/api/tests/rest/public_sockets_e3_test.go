@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -97,7 +98,7 @@ func TestPublicAccessChangeRepairsAnAlreadyBoundedReplay(t *testing.T) {
 	notices.Run(t)
 	issue := testserver.CreatePlainIssue(t, rig.Handler, "OPEN")
 	since := apitest.EventHead(t, database)
-	apitest.SeedEvents(t, database, issue, api.MaxLiveReplayForTest, 0)
+	apitest.SeedEvents(t, database, issue, apiaccess.MaxLiveReplayForTest, 0)
 	client := rig.DialBuild(t, "dev", apitest.AsUser("bob"))
 	socket := rig.Sockets(t, 1)[0]
 	held.Hold(t)
@@ -106,16 +107,15 @@ func TestPublicAccessChangeRepairsAnAlreadyBoundedReplay(t *testing.T) {
 	tail := apitest.SeedEvents(t, database, issue, 2, 0)
 	relay := (*api.ServerEventRelayForTest(rig.Served))
 	apitest.WaitUntil(t, "the two live events after the full replay to reach the relay", func() bool {
-		core.EventStreamRelayMuForTest(relay).Lock()
-		defer core.EventStreamRelayMuForTest(relay).Unlock()
-		return core.EventStreamRelayGenerationForTest(relay) != nil && core.RelayGenerationCursorForTest(core.EventStreamRelayGenerationForTest(relay)) >= tail
+		state := relay.StateForTest()
+		return state.Running && state.Published >= tail
 	})
 	apitest.NotifyChannel(t, database, store.AccessChangedChannel, "")
 	testwait.Receive(t, "the access notice while the full replay is held", delivered)
 	held.Release()
 
 	if start := testserver.EventsStart(t, client, "events"); !start.ReplayComplete {
-		t.Fatalf("replay of exactly %d events is incomplete", api.MaxLiveReplayForTest)
+		t.Fatalf("replay of exactly %d events is incomplete", apiaccess.MaxLiveReplayForTest)
 	}
 	for id := since + 1; id <= tail; id++ {
 		if got := testserver.NextEventID(t, client, "events"); got != id {
@@ -141,10 +141,10 @@ func TestSocketReplayRefusesResetBetweenChecks(t *testing.T) {
 		t.Fatalf("initial event log head = %d, want %d", got, head)
 	}
 	relay := (*api.ServerEventRelayForTest(rig.Served))
-	(*core.EventStreamRelayAroundReadForTest(relay)) = func() func() {
+	relay.AroundReadForTest(func() func() {
 		<-t.Context().Done()
 		return nil
-	}
+	})
 	_, _, published := testserver.SubscribeRelay(t, relay)
 	if published != head {
 		t.Fatalf("relay cursor = %d, want %d", published, head)
@@ -177,11 +177,11 @@ func TestSocketReplayRefusesResetBetweenChecks(t *testing.T) {
 	}
 	release()
 	switch frame := testserver.EventFeedFrame(t, client, "the replay decision after the event log reset").(type) {
-	case api.LiveEnded:
-		if frame.Sub != "events" || frame.Reason != api.LiveEndedBehindForTest {
+	case apiaccess.LiveEnded:
+		if frame.Sub != "events" || frame.Reason != apiaccess.LiveEndedBehindForTest {
 			t.Fatalf("reset at %s ended with %+v, want events behind", point, frame)
 		}
-	case api.LiveEventsStart:
+	case apiaccess.LiveEventsStart:
 		var ids []int64
 		for range 5 {
 			ids = append(ids, testserver.NextEventID(t, client, "events"))

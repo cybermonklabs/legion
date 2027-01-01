@@ -16,6 +16,7 @@ import {
 } from "./api";
 import { seedDeliverySettings } from "./delivery-seed";
 import { blockId } from "./editor";
+import { uploadFixture } from "./file-kinds";
 import { awaitFact } from "./local-instance-support";
 import { sql } from "./psql";
 import type { ReviewSeed, SeededReadMarks } from "./review-routes";
@@ -551,11 +552,11 @@ async function markWhatTheShotPagesRead(
     );
   }
   if (specId === "") {
-    throw new Error(`seedReviewRoutes: ${issue} has no spec for its Spec tab to read`);
+    throw new Error(`seedReviewRoutes: ${issue} has no spec for its Spec view to read`);
   }
   const numbers = ((await getArtifact(specId)).versions ?? []).map((version) => version.number);
   if (numbers.length === 0) {
-    throw new Error(`seedReviewRoutes: ${issue}'s spec has no version for its Spec tab to read`);
+    throw new Error(`seedReviewRoutes: ${issue}'s spec has no version for its Spec view to read`);
   }
   const version = Math.max(...numbers);
   await putDocumentRead(specId, version);
@@ -583,7 +584,7 @@ async function awaitNothingOwed(boundMs: number, signal: AbortSignal | undefined
     const [results, heads] = held.split(" ");
     throw new Error(
       `seedReviewRoutes: the corpus records ${results} check result(s) and ${heads} pull request ` +
-        "head(s): the Verification tab's read would ask GitHub which pull request holds a " +
+        "head(s): the Verification view's read would ask GitHub which pull request holds a " +
         "result's commit and write the answer, a write the visual rows' corpus must not take"
     );
   }
@@ -591,9 +592,11 @@ async function awaitNothingOwed(boundMs: number, signal: AbortSignal | undefined
 
 export async function seedReviewRoutes({
   boundMs,
+  includeVideo = false,
   signal,
 }: {
   readonly boundMs: number;
+  readonly includeVideo?: boolean;
   readonly signal?: AbortSignal;
 }): Promise<ReviewSeed> {
   const workspace = await seedWorkspace({ boundMs, signal });
@@ -688,6 +691,12 @@ Each page is read once it is drawn.
   }
 
   const runbook = await getProjectArtifact("CORE", "runbook");
+  let issueVideo: ReviewSeed["issueVideo"];
+  if (includeVideo) {
+    const owner = await createIssue({ project: "ACME", title: "Video file for browser review" });
+    const file = await uploadFixture(owner.key, "clip.webm");
+    issueVideo = { issue: owner.key, slug: file.slug };
+  }
 
   await awaitNothingOwed(boundMs, signal);
 
@@ -697,6 +706,7 @@ Each page is read once it is drawn.
     broadcast: workspace.broadcast.id,
     issue,
     issueArtifactSlug: requirements.artifact.slug,
+    ...(issueVideo === undefined ? {} : { issueVideo }),
     machine: firstMachine(),
     person: PERSON,
     readMarks,

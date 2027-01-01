@@ -23,31 +23,36 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func TestAnEditorBuiltBeforeLinkedImagesCannotRemoveALink(t *testing.T) {
+// An editor built before linked images drops the link from its copy of a document. So it is held
+// read-only in a document that holds one, and writes in every other. One that creates more than this
+// build, as that of the release right before linked images does, is read-only in both.
+func TestAnEditorBuiltBeforeLinkedImagesWritesOnlyWhereItCanRemoveNoLink(t *testing.T) {
 	t.Parallel()
-	const line = `[![x](i.png "t")](https://u.com "lt")`
-	const spec = "Before.\n\n" + line + "\n"
+	const linked, plain = `[![x](i.png "t")](https://u.com "lt")`, `![x](i.png "t")`
 	version := strconv.Itoa(pmdoc.SchemaVersion())
+	beforeToken := strconv.Itoa(pmdoctest.BeforeLinkedImagesSchemaVersion)
+	before := "schema_version=" + beforeToken + "&schema_creatable=" + strconv.Itoa(pmdoc.SchemaCreatable())
+	createsMore := "schema_version=" + beforeToken + "&schema_creatable=" + strconv.Itoa(pmdoctest.BeforeLinkedImagesSchemaCreatable)
 	for _, c := range []struct {
 		name     string
+		line     string
 		query    string
 		token    string
 		writable bool
 	}{
-		{
-			name:  "an editor built before linked images",
-			query: "schema_version=" + strconv.Itoa(pmdoctest.BeforeLinkedImagesSchemaVersion) + "&schema_creatable=" + strconv.Itoa(pmdoctest.BeforeLinkedImagesSchemaCreatable),
-			token: strconv.Itoa(pmdoctest.BeforeLinkedImagesSchemaVersion),
-		},
-		{name: "a page from before the manifest that fetched this build's version", query: "schema_version=" + version, token: version},
-		{name: "a page of this build", query: schemapage.Query(), token: version, writable: true},
+		{name: "an editor built before linked images, where the document holds one", line: linked, query: before, token: beforeToken},
+		{name: "an editor built before linked images, where the document holds none", line: plain, query: before, token: beforeToken, writable: true},
+		{name: "an editor built before linked images that creates what this build does not, where the document holds none", line: plain, query: createsMore, token: beforeToken},
+		{name: "a page from before the manifest that fetched this build's version", line: linked, query: "schema_version=" + version, token: version},
+		{name: "a page of this build", line: linked, query: schemapage.Query(), token: version, writable: true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			spec := "Before.\n\n" + c.line + "\n"
 			documentService, handler, _ := testserver.BrowserDocumentService(t)
 			issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A linked image", spec)
 			artifactID := issue.PrimaryArtifactID
 			if got := artifactMarkdown(t, handler, artifactID); got != spec {
-				t.Fatalf("GET /text of the written document = %q, want %q", got, spec)
+				t.Fatalf("GET ?include=text of the written document = %q, want %q", got, spec)
 			}
 			server := httptest.NewServer(http.HandlerFunc(documentService.ServeHTTP))
 			testcleanup.Add(t, server.Close)
@@ -64,7 +69,9 @@ func TestAnEditorBuiltBeforeLinkedImagesCannotRemoveALink(t *testing.T) {
 
 			want := spec
 			if c.writable {
-				want = "Before, edited.\n\n" + line + "\n"
+				want = "Before, edited.\n\n" + c.line + "\n"
+			}
+			if c.writable || c.line == plain {
 				sendFromPeer(t, peer, func(txn *crdt.Transaction, fragment *crdt.YXmlFragment) error {
 					tree, err := pmdoc.ReadInTransaction(txn, fragment)
 					if err != nil {
@@ -90,7 +97,7 @@ func TestAnEditorBuiltBeforeLinkedImagesCannotRemoveALink(t *testing.T) {
 				apitest.WaitForLiveText(t, documentService, artifactID, "Before, edited.")
 			}
 			if got := artifactMarkdown(t, handler, artifactID); got != want {
-				t.Errorf("GET /text after the update of a page presenting %s = %q, want %q", c.query, got, want)
+				t.Errorf("GET ?include=text after the update of a page presenting %s = %q, want %q", c.query, got, want)
 			}
 		})
 	}
@@ -136,9 +143,9 @@ func removeImageLinks(txn *crdt.Transaction, fragment *crdt.YXmlFragment) error 
 
 func artifactMarkdown(t *testing.T, handler http.Handler, artifactID string) string {
 	t.Helper()
-	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+artifactID+"/text", nil, "alice")
+	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+artifactID+"?include=text", nil, "alice")
 	if response.Code != http.StatusOK {
-		t.Fatalf("GET /text: status=%d body=%s", response.Code, response.Body.String())
+		t.Fatalf("GET ?include=text: status=%d body=%s", response.Code, response.Body.String())
 	}
 	return apitest.DecodeBody[struct {
 		Markdown string `json:"markdown"`

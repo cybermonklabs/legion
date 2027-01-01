@@ -21,16 +21,20 @@ func storedCopyKey(shape admittedShape) string {
 	return fmt.Sprintf("stored %s #%d", shape.name, storedMemoryRun.Load())
 }
 
-func storedCopy(t *testing.T, shape admittedShape, documentIndexSlot chan struct{}) memoryTemplate[string] {
+func storedCopy(t *testing.T, shape admittedShape) memoryTemplate[string] {
+	t.Helper()
+	return buildStoredCopy(t, shape, storedCopyKey(shape))
+}
+
+func fullMarginStoredCopy(t *testing.T, shape admittedShape) memoryTemplate[string] {
+	t.Helper()
+	return buildStoredCopy(t, shape, "full-margin stored "+shape.name)
+}
+
+func buildStoredCopy(t *testing.T, shape admittedShape, key string) memoryTemplate[string] {
 	t.Helper()
 	requireMemoryLinux(t)
-	seed := &seededMemory
-	key := storedCopyKey(shape)
-	if documentIndexSlot != nil {
-		seed = mediumMemorySeed(t)
-		key = "full-margin stored " + shape.name
-	}
-	return memorySnapshot(t, key, seed, func(t *testing.T, h *memoryHarness) string {
+	return memorySnapshotFromSeed(t, key, func(t *testing.T, h *memoryHarness) string {
 		markdown := storedCopyMarkdown(t, shape)
 		body, err := json.Marshal(map[string]any{
 			"name":    fmt.Sprintf("memory-%d.md", time.Now().UnixNano()),
@@ -43,7 +47,7 @@ func storedCopy(t *testing.T, shape admittedShape, documentIndexSlot chan struct
 		var created struct {
 			Artifact struct{ ID string }
 		}
-		h.buildSnapshotFixture(t, documentIndexSlot, func(ctx context.Context, handler http.Handler) error {
+		h.buildSnapshotFixture(t, func(ctx context.Context, handler http.Handler) error {
 			answer := postMemoryFixture(ctx, handler, "/api/v1/issues/"+h.issue+"/artifacts", bytes.NewReader(body), "Authorization", "Bearer "+memoryTestToken)
 			if answer.Code != http.StatusCreated {
 				return fmt.Errorf("upload of the heaviest %s the limit admits: status %d body %.300s, want 201", shape.name, answer.Code, answer.Body.Bytes())
@@ -148,7 +152,7 @@ func TestTheHeaviestStoredDocumentsStayWithinTheMemoryBound(t *testing.T) {
 					t.Fatalf("upload of the heaviest %s the limit admits: status %d body %.300s, want 201", shape.name, upload.status, upload.body)
 				}
 				writer.stop(t)
-				h.drainSnapshotFixture(t, writer.base, nil)
+				h.drainSnapshotFixture(t, writer.base)
 				t.Logf("%s: stored, %d MiB above idle in %s", shape.name, peak>>20, upload.elapsed)
 				if peak > requestMemoryBound {
 					t.Errorf("storing %s held %d MiB above idle, want at most %d MiB", shape.name, peak>>20, requestMemoryBound>>20)

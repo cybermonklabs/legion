@@ -4,7 +4,6 @@
 ["TestAChangeLogResetDuringAReadKeepsTheViewDirty"]	300
 ["TestAChangeOutsideAWindowRecomputesNothing"]	300
 ["TestACloseMadeForARunSettlesTheIssuesDocumentsForNoRun"]	300
-["TestAClosedFeedReloadsTheOpenP0sAndRecomputesEveryView"]	300
 ["TestACommentOfAThreadInARetiredDocumentTakesAnEditAndWritesTheDocumentNothing"]	300
 ["TestACommentsMarkOnARetiredDecisionsDocumentIsRefusedAsDecisionsAreNodes"]	300
 ["TestACommentsMarkOnARetiredDocumentIsRefusedAsItsEditIs"]	300
@@ -20,14 +19,9 @@
 ["TestAForwardMergeWorkerHTTPErrorDoesNotExposeRepeatedCredentialsAtTheReadBoundary"]	300
 ["TestAFreshHubServesDeliveryChangesWhileATransactionHoldsTheEventHorizon"]	300
 ["TestAGenerationBelowTheNewestIsRefused"]	300
-["TestAGenerationEndingDuringTheFeedHandOverLeavesTheRelayNoSubscriber"]	300
 ["TestAGraphCheckReadsTheCurrentDeployAsProductionDoes"]	300
-["TestAHubActsOnAnEventOnlyOnceEveryLowerIDIsFinal"]	300
-["TestAHubClockMovedBetweenTheWorkersReadAndItsArmStillFiresItsTimer"]	300
-["TestAHubSeedWorkerWhoseFirstTryFailsTriesAgainOnThePollClock"]	300
 ["TestAHubThatReadNothingForADayCatchesUpWhatThePruneTook"]	300
 ["TestAHubWhoseCursorReadFailsReadsAgainOnThePollClock"]	300
-["TestAHubWithNoViewReadsNothingAndHoldsNoListener"]	300
 ["TestALaterSessionTakingAGroupsNameStandsApart"]	300
 ["TestALegionBoardOfAProjectThatDoesNotExistIsRefusedAsTheRouteRefusesIt"]	300
 ["TestALegionBoardOfAProjectWithNoDaemonIsRefusedOnce"]	300
@@ -68,7 +62,6 @@
 ["TestAReopenedIssuesApprovalRequestStillWaitsOnThePersonOnceItsDocumentsSettle"]	300
 ["TestARepeatedDeployAsksGitHubNothing"]	300
 ["TestAReplyToAThreadInARetiredDocumentIsTakenAndWritesTheDocumentNothing"]	300
-["TestAReseedAfterTheHubsCloseBeganStartsNoSeedWorker"]	300
 ["TestAResetChangeLogIsCaughtAndEveryViewRecomputed"]	300
 ["TestAResetEventLogIsCaughtAndEveryViewRecomputed"]	300
 ["TestARetiredDocumentsAddressResolvesToItsIssue"]	300
@@ -76,7 +69,6 @@
 ["TestARetryOfARefusedSwitchIsRefusedAgainAndQueuesNothing"]	300
 ["TestARewordOfABlockAskInARetiredDocumentIsRefusedAsAnEditOfItIs"]	300
 ["TestARollbackRecordsADistinctDeploy"]	300
-["TestASendAnsweredStoppedIsQueuedThoughTheRegistryReadFoundItLive"]	300
 ["TestASessionAcceptsAQueuedAttemptAsItsTurn"]	300
 ["TestASessionGroupEditReachesEveryView"]	300
 ["TestASessionTheListenerDoesNotKnowIsStillRefusedByTheSameText"]	300
@@ -100,7 +92,6 @@
 ["TestAdvancesRelation"]	300
 ["TestAdvancesRelationRevisionIsExactAndRefusesBeforeItWrites"]	300
 ["TestAdvancesToAGonePriorityReadAsNone"]	300
-["TestAnAnswerToAnAskWhoseRowNamesARetiredDecisionsDocumentIsTakenAndWritesItNoVersion"]	300
 ["TestAnApprovalGivenBetweenTheReopenAndItsSettlementStaysApproved"]	300
 ["TestAnArchitectureSyncReachesEveryView"]	300
 ["TestAnAskBlockWithNoRowIsResolvedWhileClosedAndOpensAtTheReopen"]	300
@@ -109,12 +100,10 @@
 ["TestAnInheritedP0ChangeReachesTheViewsLiveFromQuietEvents"]	300
 ["TestAnIssueTitleChangeDuringTheReadThatFirstNamesItRecomputesAgain"]	300
 ["TestAnIssueTitleChangeReachesPagesThatNameTheIssue"]	300
-["TestAnIssueWhoseDecisionsDocumentTheStepRetiredClosesAndReopensWithItsOpenAskAndASweepThatLogsNoError"]	300
 ["TestAnUnboundPersonalDeployNamesItsProvedAccount"]	300
 ["TestAnUnfetchablePullRequestSendsAFreshnessFrame"]	300
 ["TestAnUnnamedLiveCheckReadsTheOnlyProgram"]	300
 ["TestAnUnownedP0ChangeReachesEveryTimelineAndMeasuresView"]	300
-["TestBroadcastQueuesForAStoppedRecipientAndExcludesItFromNothing"]	300
 ["TestCIReconcilePassesAnswersAnEmptyListWhenNoPassHasRun"]	300
 ["TestCIReconcilePassesAnswersTheLastDayNewestFirst"]	300
 ["TestCIReconcilePassesIsReadableBySignedInCallersAlone"]	300
@@ -137,7 +126,6 @@
 ["TestDeliveryRankRoutesRestrictPublicInputsToTheCredentialList"]	300
 ["TestDeliveryRankRoutesUseTheCallersVisibleProjects"]	300
 ["TestDeployAttributionDoesNotChangeAReadOnlyTokensScope"]	300
-["TestDirectMessageToAStoppedSessionIsQueued"]	300
 ["TestEachReaderOfADeployReadsTheStoredAttribution"]	300
 ["TestEventsNoViewReadsRecomputeNothing"]	300
 ["TestFreshnessIsSentOnlyWhenItsVerdictChanges"]	300
@@ -155,7 +143,6 @@
 ["TestIdenticalViewsShareOneRecompute"]	300
 ["TestListIssuesAnswersTheMoveOnlyWhenAsked"]	300
 ["TestListIssuesFiltersByRepeatedStatus"]	300
-["TestMentionOfAStoppedSessionIsQueuedOnOneSend"]	300
 ["TestMergeBotGroupsReturnsEachLeftOutHead"]	300
 ["TestMergeBotJournalAnswersARefusalsKindAndWhenItWasRecorded"]	300
 ["TestMergeBotJournalAnswersEachRowsID"]	300
@@ -191,7 +178,6 @@
 ["TestMergeWindowDecisionsRouteRefusesAsTheMergeBotDayReads"]	300
 ["TestNotConfiguredIsAnErrorFrameThenASnapshotOnceConfigured"]	300
 ["TestOnOneBuildACloseAndAReopenEachWriteOneVersionAndOnlyTheReopensCarries"]	300
-["TestOneRecomputeAtATime"]	300
 ["TestOnlyASettlementsVersionKeepsAnApprovalRequestWithThePerson"]	300
 ["TestResumeFromBeforeTheKeptDayGetsASnapshot"]	300
 ["TestResumeWithRevsGetsOnlyWhatChanged"]	300
@@ -212,12 +198,10 @@
 ["TestTheForwardMergeReadSaysWhetherEachNewCommitMergesTheBase"]	300
 ["TestTheHubDrainsBeforeItReadsTheLog"]	300
 ["TestTheHubRecomputesAViewAgainAfterAnEventDuringItsRead"]	300
-["TestTheHubsCloseWaitsForAnAdmittedSeedWorker"]	300
 ["TestTheHubsP0SetFollowsEachEventAndRead"]	300
 ["TestTheListingAnswersTheFaultLists"]	300
 ["TestTheLiveHubKeepsASessionsNameWhenAnEventCarriesNoTitle"]	300
 ["TestTheMergeBotGroupsReadAnswersTheDaysGroupsInPassOrderToEachCallerAsItMaySee"]	300
-["TestTheModelSwitchToAStoppedSessionIsRefusedAndQueuesNothing"]	300
 ["TestTheRetiredDocumentRefusalNamesAReadableAddressOfItsVersions"]	300
 ["TestTheSameGenerationAgainRecordsNothing"]	300
 ["TestTheShadowDayKeepsComparisonCoverageAsDiagnostics"]	300
@@ -242,7 +226,6 @@
 ["TestTheShadowReportRequiresUnambiguousMemberEntries"]	300
 ["TestTheShadowReportSelectsQueueReadableProposalWithinTheEntry"]	300
 ["TestTheShadowReportTakesNoMembersFromAReadWithARepeatedPlace"]	300
-["TestTheShadowReportUsesTheMembershipReadInsteadOfTheRunsClock"]	300
 ["TestTheShadowReportUsesTheQueueEntryProposal"]	300
 ["TestTheShadowReportWithNoMergeBotRecordsIsFeatureOff"]	300
 ["TestTheShadowVerdictBelongsOnlyToTheTestedGroup"]	300

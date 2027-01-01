@@ -91,7 +91,7 @@ func TestDocumentRoutesDoNotFallBackToTheCookie(t *testing.T) {
 	door := openedDoor(t, rig.Server, rig.ArtifactID, rig.Cookie)
 	cookie := rig.Cookie.Name + "=" + rig.Cookie.Value
 	read := func(headers http.Header) (int, string) {
-		request := httptest.NewRequest(http.MethodGet, "/api/v1/artifacts/"+rig.ArtifactID+"/text", nil)
+		request := httptest.NewRequest(http.MethodGet, "/api/v2/artifacts/"+rig.ArtifactID+"?include=text", nil)
 		request.Header = headers
 		response := httptest.NewRecorder()
 		rig.Api.ServeHTTP(response, request)

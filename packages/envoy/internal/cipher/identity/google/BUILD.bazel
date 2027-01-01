@@ -28,6 +28,7 @@ go_library(
         "//packages/envoy/internal/cipher/settingsfields",
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/redact",
+        "//packages/envoy/listenerwire/native",
         "@com_github_go_jose_go_jose_v4//jwt",
     ],
 )

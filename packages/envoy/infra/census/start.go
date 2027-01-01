@@ -20,7 +20,6 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
 )
 
@@ -64,7 +63,7 @@ type safety struct {
 }
 
 type hubServers struct {
-	first, count int32
+	first, count int
 	uid          string
 	generation   int64
 }
@@ -108,14 +107,15 @@ func claim(ctx context.Context, req Request, deps dependencies, awaited *string)
 		waiting, holdRead := false, false
 		for i := range jobs.Items {
 			job := &jobs.Items[i]
-			ended, transition := terminal(job)
+			end, ended := kubeclient.EndOf(job)
 			if ended && job.Name != jobName {
 				continue
 			}
 			waiting, *awaited = true, job.Name
 			remove := ended || job.Annotations[holdAnnotation] != req.HoldID
 			if req.HoldID == "" {
-				remove = ended && !transition.IsZero() && !deps.clock.Now().Before(transition.Add(terminalGrace))
+				at := end.LastTransitionTime
+				remove = ended && !at.IsZero() && !deps.clock.Now().Before(at.Add(terminalGrace))
 			}
 			if !remove || job.DeletionTimestamp != nil {
 				continue
@@ -126,7 +126,7 @@ func claim(ctx context.Context, req Request, deps dependencies, awaited *string)
 				}
 				holdRead = true
 			}
-			if err := deleteJob(ctx, deps.kube, req.CensusNamespace, job.Name, job.UID); err != nil && !apierrors.IsNotFound(err) && !apierrors.IsConflict(err) {
+			if err := kubeclient.DeleteJob(ctx, deps.kube, req.CensusNamespace, job.Name, job.UID); err != nil && !apierrors.IsNotFound(err) && !apierrors.IsConflict(err) {
 				return operationFailure(ctx, "cannot delete the census Job by its UID")
 			}
 		}
@@ -166,30 +166,30 @@ func claim(ctx context.Context, req Request, deps dependencies, awaited *string)
 		*awaited = jobName
 		post, err := deps.kube.BatchV1().Jobs(req.CensusNamespace).List(ctx, metav1.ListOptions{LabelSelector: "app=nats-census"})
 		if err != nil {
-			_ = deleteJob(ctx, deps.kube, req.CensusNamespace, jobName, created.UID)
+			_ = kubeclient.DeleteJob(ctx, deps.kube, req.CensusNamespace, jobName, created.UID)
 			return operationFailure(ctx, "cannot check scheduled census Jobs after claim")
 		}
 		overlap := ""
 		for i := range post.Items {
 			other := &post.Items[i]
-			ended, _ := terminal(other)
+			_, ended := kubeclient.EndOf(other)
 			if other.UID == created.UID || ended {
 				continue
 			}
 			overlap = other.Name
 			if req.HoldID != "" && other.Annotations[holdAnnotation] != req.HoldID {
 				if _, reason := readHold(ctx, req, deps); reason != nil {
-					_ = deleteJob(ctx, deps.kube, req.CensusNamespace, jobName, created.UID)
+					_ = kubeclient.DeleteJob(ctx, deps.kube, req.CensusNamespace, jobName, created.UID)
 					return Result{NoReading: reason}, nil
 				}
-				if err := deleteJob(ctx, deps.kube, req.CensusNamespace, other.Name, other.UID); err != nil && !apierrors.IsNotFound(err) && !apierrors.IsConflict(err) {
-					_ = deleteJob(ctx, deps.kube, req.CensusNamespace, jobName, created.UID)
+				if err := kubeclient.DeleteJob(ctx, deps.kube, req.CensusNamespace, other.Name, other.UID); err != nil && !apierrors.IsNotFound(err) && !apierrors.IsConflict(err) {
+					_ = kubeclient.DeleteJob(ctx, deps.kube, req.CensusNamespace, jobName, created.UID)
 					return operationFailure(ctx, "cannot remove foreign scheduled census by UID")
 				}
 			}
 		}
 		if overlap != "" {
-			if err := deleteJob(ctx, deps.kube, req.CensusNamespace, jobName, created.UID); err != nil && !apierrors.IsNotFound(err) && !apierrors.IsConflict(err) {
+			if err := kubeclient.DeleteJob(ctx, deps.kube, req.CensusNamespace, jobName, created.UID); err != nil && !apierrors.IsNotFound(err) && !apierrors.IsConflict(err) {
 				return operationFailure(ctx, "cannot release overlapping census claim by UID")
 			}
 			*awaited = overlap
@@ -219,20 +219,15 @@ func readHubServers(ctx context.Context, req Request, deps dependencies) (hubSer
 	if err != nil {
 		return hubServers{}, nil, operationError(ctx, "cannot read declared hub StatefulSet")
 	}
-	servers := hubServers{count: 1, uid: string(statefulSet.UID), generation: statefulSet.Generation}
-	if statefulSet.Spec.Replicas != nil {
-		servers.count = *statefulSet.Spec.Replicas
-	}
-	if statefulSet.Spec.Ordinals != nil {
-		servers.first = statefulSet.Spec.Ordinals.Start
-	}
+	servers := hubServers{uid: string(statefulSet.UID), generation: statefulSet.Generation}
+	servers.first, servers.count = kubeclient.DeclaredRange(statefulSet)
 	if servers.count <= 0 {
 		return refuse("declared StatefulSet has no servers")
 	}
 	if statefulSet.Status.ObservedGeneration != statefulSet.Generation {
 		return refuse("the hub StatefulSet's controller has not observed its last change")
 	}
-	if statefulSet.Status.Replicas != servers.count {
+	if int(statefulSet.Status.Replicas) != servers.count {
 		return refuse(fmt.Sprintf("the hub StatefulSet declares %d servers and still counts %d pods", servers.count, statefulSet.Status.Replicas))
 	}
 	return servers, nil, nil
@@ -243,7 +238,7 @@ func finish(ctx context.Context, req Request, deps dependencies, before safety, 
 	if reason != nil || err != nil {
 		return Result{NoReading: reason}, err
 	}
-	cleanup := func() error { return deleteJob(ctx, deps.kube, req.CensusNamespace, jobName, created.UID) }
+	cleanup := func() error { return kubeclient.DeleteJob(ctx, deps.kube, req.CensusNamespace, jobName, created.UID) }
 	for _, condition := range ended.Status.Conditions {
 		if condition.Type == batchv1.JobFailed && condition.Status == corev1.ConditionTrue {
 			_ = cleanup()
@@ -266,7 +261,7 @@ func finish(ctx context.Context, req Request, deps dependencies, before safety, 
 		_ = cleanup()
 		return Refused(ReasonServerMissing, "the hub StatefulSet changed during the census"), nil
 	}
-	pod, reason, err := claimedPod(ctx, req, deps, created)
+	pod, reason, err := claimedPod(ctx, deps, created)
 	if reason != nil || err != nil {
 		_ = cleanup()
 		return Result{NoReading: reason}, err
@@ -331,34 +326,25 @@ func awaitOwnJob(ctx context.Context, req Request, deps dependencies, created *b
 		if current.UID != created.UID {
 			return nil, time.Time{}, &Reason{Code: ReasonRunningCensus, Message: "claimed census Job UID was replaced"}, nil
 		}
-		if done, _ := terminal(current); done {
+		if _, done := kubeclient.EndOf(current); done {
 			return current, deps.clock.Now(), nil, nil
 		}
 		_ = deps.clock.Sleep(ctx, pollInterval)
 	}
 }
 
-func claimedPod(ctx context.Context, req Request, deps dependencies, created *batchv1.Job) (*corev1.Pod, *Reason, error) {
-	pods, err := deps.kube.CoreV1().Pods(req.CensusNamespace).List(ctx, metav1.ListOptions{LabelSelector: batchv1.ControllerUidLabel + "=" + string(created.UID)})
+func claimedPod(ctx context.Context, deps dependencies, created *batchv1.Job) (*corev1.Pod, *Reason, error) {
+	pods, err := kubeclient.PodsOf(ctx, deps.kube, created)
 	if err != nil {
 		return nil, nil, operationError(ctx, "cannot list the claimed census Job pods")
 	}
-	var selected *corev1.Pod
-	for i := range pods.Items {
-		pod := &pods.Items[i]
-		owner := metav1.GetControllerOf(pod)
-		if pod.Labels[batchv1.ControllerUidLabel] != string(created.UID) || owner == nil || owner.Kind != "Job" || owner.UID != created.UID {
-			continue
-		}
-		if selected != nil {
-			return nil, &Reason{Code: ReasonCensusOutput, Message: "claimed census Job has multiple log pods"}, nil
-		}
-		selected = pod
-	}
-	if selected == nil {
+	switch len(pods) {
+	case 0:
 		return nil, &Reason{Code: ReasonCensusOutput, Message: "no pod is controlled by the claimed census Job UID"}, nil
+	case 1:
+		return &pods[0], nil, nil
 	}
-	return selected, nil, nil
+	return nil, &Reason{Code: ReasonCensusOutput, Message: "claimed census Job has multiple log pods"}, nil
 }
 
 func readClaimedLog(ctx context.Context, req Request, deps dependencies, created *batchv1.Job, pod *corev1.Pod) ([]byte, *Reason, error) {
@@ -394,18 +380,8 @@ func samePod(ctx context.Context, req Request, deps dependencies, pod *corev1.Po
 	return nil, nil
 }
 
-// DeclaredServers are the names of the servers that a hub's StatefulSet declares: count of them, from
-// the ordinal first on.
-func DeclaredServers(statefulSet string, first, count int) []string {
-	names := make([]string, count)
-	for i := range names {
-		names[i] = fmt.Sprintf("%s-%d", statefulSet, first+i)
-	}
-	return names
-}
-
 func judgeInventory(statefulSet string, hub hubServers, reading Reading) *Reason {
-	declared := DeclaredServers(statefulSet, int(hub.first), int(hub.count))
+	declared := kubeclient.DeclaredServers(statefulSet, hub.first, hub.count)
 	for _, server := range reading.Servers {
 		at := slices.Index(declared, server.Name)
 		if at < 0 {
@@ -417,21 +393,6 @@ func judgeInventory(statefulSet string, hub hubServers, reading Reading) *Reason
 		return &Reason{Code: ReasonServerMissing, Message: "census omitted a declared StatefulSet server"}
 	}
 	return nil
-}
-func terminal(job *batchv1.Job) (bool, time.Time) {
-	for _, condition := range job.Status.Conditions {
-		if (condition.Type == batchv1.JobComplete || condition.Type == batchv1.JobFailed) && condition.Status == corev1.ConditionTrue {
-			return true, condition.LastTransitionTime.Time
-		}
-	}
-	return false, time.Time{}
-}
-func deleteJob(ctx context.Context, client kubernetes.Interface, namespace, name string, uid types.UID) error {
-	if uid == "" {
-		return errors.New("census Job has no deletion UID")
-	}
-	foreground := metav1.DeletePropagationForeground
-	return client.BatchV1().Jobs(namespace).Delete(ctx, name, metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &uid}, PropagationPolicy: &foreground})
 }
 func copyStrings(source map[string]string) map[string]string {
 	result := make(map[string]string, len(source))

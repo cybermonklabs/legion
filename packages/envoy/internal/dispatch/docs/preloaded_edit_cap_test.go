@@ -11,6 +11,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 const capFillerStructs = maxUpdateItems - 1024
@@ -122,11 +123,10 @@ func TestAColdEditOfKeystrokeRowsUsesTheFoldedCapDecision(t *testing.T) {
 					if err != nil {
 						return err
 					}
-					markdown, offsets, layout, err := documentRenderingValidWithLayout(current)
+					rendered, err := renderedDocumentOf(pmdoc.ServedSchema(), current)
 					if err != nil {
 						return err
 					}
-					rendered := renderedTree{tree: current.Node(), markdown: markdown, offsets: offsets, layout: layout}
 					if err := service.recordLiveOperation(joined, &op, preloadedAgent, rendered, false, publishedRendering{}); err != nil {
 						return err
 					}
@@ -237,7 +237,7 @@ func TestTheColdCapFallbackKeepsARefusalWithParkedItems(t *testing.T) {
 		}
 		op.updates = [][]byte{parked}
 		op.capRebuild = capRebuildNone
-		return service.recordLiveOperation(joined, &op, preloadedAgent, renderedTree{}, false, publishedRendering{})
+		return service.recordLiveOperation(joined, &op, preloadedAgent, &pmdoc.RenderedDocument{}, false, publishedRendering{})
 	})
 	if !errors.Is(err, ErrDocumentTooLarge) {
 		t.Fatalf("the folded cap fallback with one parked item returned %v, want ErrDocumentTooLarge", err)

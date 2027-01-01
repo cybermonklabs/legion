@@ -5,9 +5,9 @@ depends_on:
   clock: build
   contracts: build
   daemon-api: runtime
+  dispatch-api: build
   dispatch-architecture: build
   dispatch-auth: build
-  dispatch-checks: build
   dispatch-docs: build
   dispatch-duty: build
   dispatch-events: build
@@ -47,10 +47,12 @@ paths:
   - packages/envoy/cmd/dispatch/settings_broker.go
   - packages/envoy/cmd/dispatch/settings_merge_window_test.go
   - packages/envoy/cmd/dispatch/settings_broker_test.go
-  - packages/envoy/internal/dispatch/api/deps_delivery.go
+  - packages/envoy/internal/dispatch/api/delivery/deps_delivery.go
   - packages/envoy/internal/dispatch/api/core/deps_delivery.go
-  - packages/envoy/internal/dispatch/api/server_delivery_state.go
+  - packages/envoy/internal/dispatch/api/delivery/server_delivery_state.go
+  - packages/envoy/internal/dispatch/api/core/server_delivery_nohooks.go
   - packages/envoy/internal/dispatch/api/core/server_delivery_state.go
+  - packages/envoy/internal/dispatch/api/core/server_delivery_testhooks.go
   - packages/envoy/internal/dispatch/api/apitest/testserver_delivery.go
   - packages/envoy/internal/dispatch/api/apitest/testserver/testserver_delivery.go
   - packages/envoy/cmd/dispatch/window_settings_test.go

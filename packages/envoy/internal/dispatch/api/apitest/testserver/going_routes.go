@@ -86,7 +86,7 @@ func SeedGoingProject(t *testing.T, handler http.Handler, project string) (strin
 		t.Fatalf("create project %s: status=%d body=%s", project, created.Code, created.Body.String())
 	}
 	const title = "The pelican migration"
-	issue := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
+	issue := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues", map[string]any{
 		"project": project, "title": title, "spec": "# Spec\n\nThe pelicans arrive in spring.",
 	}, "alice")
 	if issue.Code != http.StatusCreated {

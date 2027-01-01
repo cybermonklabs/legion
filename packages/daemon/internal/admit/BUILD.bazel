@@ -5,6 +5,11 @@ OPERATION_RACE_TESTS = [
     "TestConcurrentFactsKeepAdmissionPassStateSeparate",
 ]
 
+# keep
+ADMISSION_GRANT_TESTS = [
+    "TestAP0IssueTakesItsSlotOutsideTheCapOnlyThroughTheGrant",
+]
+
 go_library(
     name = "admit",
     srcs = glob(
@@ -41,7 +46,7 @@ go_test(
     srcs = glob(["*_test.go"]),  # keep
     args = [
         "-test.skip",
-        anchored(OPERATION_RACE_TESTS),
+        anchored(OPERATION_RACE_TESTS + ADMISSION_GRANT_TESTS),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/daemon/internal/admit/admit_test.tsv",
     data = [
@@ -74,6 +79,7 @@ go_test(
         "//packages/daemon/internal/ghbranch",
         "//packages/daemon/internal/ghrepo",
         "//packages/daemon/internal/intake",
+        "//packages/daemon/internal/pause",
         "//packages/daemon/internal/phase",
         "//packages/daemon/internal/plan",
         "//packages/daemon/internal/platform/pg",
@@ -118,6 +124,24 @@ go_test_part(
     ],
     deadline = 60,
     race = "on",
+    services = [
+        "nats_jetstream",
+        "postgres",
+    ],
+    tags = ["x86_64"],
+)
+
+# keep
+go_test_part(
+    name = "admit_admission_grant_test",
+    size = "small",
+    timeout = "short",
+    of = "admit_test",
+    args = [
+        "-test.run",
+        anchored(ADMISSION_GRANT_TESTS),
+    ],
+    deadline = 60,
     services = [
         "nats_jetstream",
         "postgres",

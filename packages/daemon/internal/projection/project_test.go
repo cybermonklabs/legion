@@ -1150,6 +1150,33 @@ func TestProjectShowsATasksCountsAndAnIssueWithNoPlanRowsItsImplementersRow(t *t
 	}
 }
 
+func TestTheStateServesEachIssuesTasksWhereTheyDoNotStandTogether(t *testing.T) {
+	t.Parallel()
+	want := map[string][]string{"LEGION-208": {"a", "b", "c"}, "LEGION-209": {"a", "b"}}
+	var store projectionStore
+	for _, key := range []string{"LEGION-208", "LEGION-209"} {
+		store.issues = append(store.issues, lineIssue(key, key, "in_progress", phase.Implementing, "A"))
+	}
+	for _, task := range []struct{ issue, id string }{
+		{"LEGION-208", "a"}, {"LEGION-209", "a"}, {"LEGION-208", "b"}, {"LEGION-208", "c"}, {"LEGION-209", "b"},
+	} {
+		store.planTasks = append(store.planTasks, record.PlanTask{Issue: task.issue, Task: task.id, State: record.TaskDone})
+	}
+	got, err := Project(t.Context(), Inputs{Store: store, Project: "LEGION", Now: projectedAt})
+	if err != nil {
+		t.Fatalf("Project: %v", err)
+	}
+	for key, tasks := range want {
+		var served []string
+		for _, view := range got.Issues[key].Tasks {
+			served = append(served, view.ID)
+		}
+		if !slices.Equal(served, tasks) {
+			t.Errorf("the state serves the tasks %v of %s, want %v", served, key, tasks)
+		}
+	}
+}
+
 func TestTheStateReportsEachTreesQuietTime(t *testing.T) {
 	root := lineIssue("LEGION-10", "LEGION-10", "in_progress", phase.Implementing, "A")
 	root.MovedAt = projectedAt.Add(-3 * time.Hour)

@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/processes/processestest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -361,7 +362,7 @@ func TestRegistrationRollbackKeepsEveryRowAndCommitWritesOrDeletesThemAll(t *tes
 
 			rolledBackID := uuid.NewString()
 			rolledBack(t, database, func(tx pgx.Tx) {
-				if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock($1)`, registryLock); err != nil {
+				if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock($1)`, advisorystore.ProcessRegistryKey); err != nil {
 					t.Fatalf("lock registry in admit rollback tx: %v", err)
 				}
 				refusal, err := admit(ctx, tx, rolledBackID, instanceHolding(t, "rolled-back", processestest.MainProcessSigningKey, nil))
@@ -393,7 +394,7 @@ func TestRegistrationRollbackKeepsEveryRowAndCommitWritesOrDeletesThemAll(t *tes
 			requireRows(database.Pool, procA.ID, "committed Deregister", false)
 			requireRows(database.Pool, procB.ID, "Deregister of procA leaves procB", true)
 
-			ageHeartbeat(t, database, procB.ID, PruneAge+time.Second)
+			processestest.AgeHeartbeat(t, database, procB.ID, PruneAge+time.Second)
 			rolledBack(t, database, func(tx pgx.Tx) {
 				prunedCount, err := prune(ctx, tx)
 				if err != nil || prunedCount != 1 {

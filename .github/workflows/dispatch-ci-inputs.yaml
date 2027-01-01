@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       publish:
-        description: Publish the scanned archives as a new prerelease
+        description: Publish the validated archives as a new prerelease
         type: boolean
         default: false
 
@@ -55,14 +55,13 @@ jobs:
           retention-days: 1
       - run: .github/scripts/release-push.sh no-credential
 
-  names:
+  validate:
     needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 35
-    environment: release
     cache-mode: none
     outputs:
-      scanned_archives_sha256: ${{ steps.scan.outputs.archives_sha256 }}
+      validated_archives_sha256: ${{ steps.validate.outputs.archives_sha256 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -72,23 +71,20 @@ jobs:
           pattern: ${{ env.ARTIFACT_PREFIX }}-linux-*
           path: ${{ runner.temp }}/assets
           merge-multiple: true
-      - name: Check every archive's file names and contents
-        id: scan
-        env:
-          PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}
-          PRIVATE_NAME_PUBLIC_ONLY: 'no'
+      - name: Validate the pinned archive inventory and archive structure
+        id: validate
         run: |
-          inventory=$(env -u PRIVATE_NAME_TERMS "$GITHUB_WORKSPACE/.github/scripts/dispatch-ci-input-inventory.py" verify "$RUNNER_TEMP/assets")
+          inventory=$("$GITHUB_WORKSPACE/.github/scripts/dispatch-ci-input-inventory.py" verify "$RUNNER_TEMP/assets")
           mapfile -t archives <<< "$inventory"
           cd -- "$RUNNER_TEMP/assets"
           printf '%s\0' "${archives[@]}" |
-            xargs -0 -n 1 -P 2 "$GITHUB_WORKSPACE/.github/scripts/dispatch-ci-input-scan.sh"
+            xargs -0 -n 1 -P 2 "$GITHUB_WORKSPACE/.github/scripts/dispatch-ci-input-validate.sh"
           receipt=$(sha256sum -- "${archives[@]}" | sha256sum)
           printf 'archives_sha256=%s\n' "${receipt%% *}" >> "$GITHUB_OUTPUT"
 
   publish:
-    needs: [build, names]
-    if: ${{ always() && needs.build.result == 'success' && needs.names.result == 'success' && inputs.publish }}
+    needs: [build, validate]
+    if: ${{ always() && needs.build.result == 'success' && needs.validate.result == 'success' && inputs.publish }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     environment: release
@@ -104,7 +100,7 @@ jobs:
       - name: Publish a non-latest prerelease without changing any other release
         env:
           GH_TOKEN: ${{ github.token }}
-          SCANNED_ARCHIVES_SHA256: ${{ needs.names.outputs.scanned_archives_sha256 }}
+          VALIDATED_ARCHIVES_SHA256: ${{ needs.validate.outputs.validated_archives_sha256 }}
           LC_ALL: C
         run: |
           [[ $GITHUB_REPOSITORY == cybermonklabs/legion && $GITHUB_REF == refs/heads/main ]]
@@ -128,8 +124,8 @@ jobs:
           done
           hashes=$(sha256sum -- "${assets[@]}")
           receipt=$(printf '%s\n' "$hashes" | sha256sum)
-          if [[ ${receipt%% *} != "$SCANNED_ARCHIVES_SHA256" ]]; then
-            echo 'Publication refused: the archive set differs from the scanned set.' >&2
+          if [[ ${receipt%% *} != "$VALIDATED_ARCHIVES_SHA256" ]]; then
+            echo 'Publication refused: the archive set differs from the validated set.' >&2
             exit 1
           fi
           notes="$RUNNER_TEMP/release-notes.md"
@@ -144,8 +140,8 @@ jobs:
             --prerelease --latest=false --title 'Dispatch CI input archives' --notes-file "$notes" "${assets[@]}"
 
   discard:
-    needs: [build, names]
-    if: ${{ always() && github.repository == 'cybermonklabs/legion' && github.ref == 'refs/heads/main' && (needs.build.result != 'success' || needs.names.result != 'success') }}
+    needs: [build, validate]
+    if: ${{ always() && github.repository == 'cybermonklabs/legion' && github.ref == 'refs/heads/main' && (needs.build.result != 'success' || needs.validate.result != 'success') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     cache-mode: none

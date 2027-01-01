@@ -32,6 +32,11 @@ func backwardStaleGenerationWords(issue string, asked, current int64) string {
 		asked, issue, issue, current)
 }
 
+func backwardEndedRunWords(role, issue string, served, current int64) string {
+	return fmt.Sprintf("the %s's move back is of generation %d of %s, and %s is on generation %d now, so the run that this step belongs to is over. This move changed nothing. End this turn: Legion gives the step out again once the tree of %s runs.",
+		role, served, issue, issue, current, issue)
+}
+
 func backwardStaleEntryWords(issue string, asked, current StepEntry) string {
 	return fmt.Sprintf("the backward move was asked of %s of %s, and %s stands at %s now. Read the run that stands before you move it back. This move changed nothing.",
 		describeEntry(asked), issue, issue, describeEntry(current))

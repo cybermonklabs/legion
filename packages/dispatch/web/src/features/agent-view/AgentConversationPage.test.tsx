@@ -61,6 +61,7 @@ import { spyOnTimingMarks } from "../../__tests__/first-screen-timing";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { heldNotDisabled } from "../../__tests__/held-press";
+import { pickIn } from "../../__tests__/issue-picks";
 import {
   errorFrame,
   type FakeLiveSocket,
@@ -116,6 +117,7 @@ import {
   NOT_ANSWERING_EMPTY_TEXT,
   NOT_ANSWERING_NOTICE,
   NOTHING_YET_TEXT,
+  WAITING_TEXT,
 } from "./AgentConversationPage";
 import * as activity from "./activity";
 import { useAgentWorkspace } from "./agent-workspace";
@@ -1973,6 +1975,8 @@ test.each(["live", "on replay", "in earlier turns"])(
     expect(toggle).toHaveAccessibleName(new RegExp(source));
     const success = within(toggle).getAllByTestId("agent-background-job-summary")[0];
     expect(success).toHaveTextContent("Completed");
+    expect(success?.querySelector('svg[data-icon="check"]')).not.toBeNull();
+    expect(success?.textContent).not.toContain("✓");
     expect(success).toHaveTextContent("[bash]");
     expect(success).toHaveTextContent("bg_1");
     expect(success).toHaveTextContent("8.7s");
@@ -3864,6 +3868,7 @@ test("a reload inside a Send's accept window draws the Send at its stored place 
 const QUEUED_SEND =
   "Queued: this session is stopped; it gets the message if it runs again within 72 hours";
 const ACCEPTED_SEND = "Accepted by this session (Send), not yet confirmed in its conversation";
+const UNACCEPTED_SEND = "Sent to this session (Send), not yet accepted";
 const SEND_AGAIN_RUNS_TWICE = "Sending it again may run it twice.";
 const ACCEPTED_FIELDS = { accepted_as: "user_turn", accepted_at: SEND_ACCEPTED_AT } as const;
 const UNKNOWN_READ_ONLY = "Dispatch does not know whether the agent read this message.";
@@ -3908,6 +3913,39 @@ test("a queued Send's line goes when Dispatch's 72-hour window for it ends, with
     await jump(1_100);
     expect(within(row).queryByText(QUEUED_SEND)).not.toBeInTheDocument();
   });
+});
+
+test("a Send the live session does not accept says so 30 seconds after it was sent, with nothing else redrawing the view, until the session accepts it", async () => {
+  const body = "Start an agent on the cache costs";
+  const storedAt = Date.parse("2026-09-27T21:16:16.100Z");
+  const opened = new Date(storedAt + 6_000 - 30_000).toISOString();
+  const { row, view } = await steerBeforeLater("unaccepted-send", body);
+  await onFakeClock(async () => {
+    const waiting = sendRead("unaccepted-send", body, storedAt, { created_at: opened });
+    await view.storeThread([waiting], storedAt + 1_000);
+    await tick(0);
+    expect(within(row).queryByText(UNACCEPTED_SEND)).not.toBeInTheDocument();
+    await jump(4_000);
+    expect(within(row).queryByText(UNACCEPTED_SEND)).not.toBeInTheDocument();
+    await jump(1_100);
+    expect(within(row).getByText(UNACCEPTED_SEND)).toBeInTheDocument();
+    expect(within(row).queryByRole("button", { name: "Send again" })).not.toBeInTheDocument();
+  });
+  await view.storeThread([
+    sendRead("unaccepted-send", body, storedAt, { ...ACCEPTED_FIELDS, created_at: opened }),
+  ]);
+  expect(await within(row).findByText(ACCEPTED_SEND)).toBeInTheDocument();
+  expect(within(row).queryByText(UNACCEPTED_SEND)).not.toBeInTheDocument();
+});
+
+test("a Send that failed before its session accepted it shows the stored error in its row", async () => {
+  const body = "Start an agent on the cache costs";
+  const { row } = await steerBeforeLater("failed-send", body, {
+    envelope_id: null,
+    error: "no receipt",
+    state: "failed",
+  });
+  expect(await within(row).findByText("Failed: no receipt")).toBeInTheDocument();
 });
 
 test("a Send its session accepted says it is not yet confirmed until a row of the conversation carries it", async () => {
@@ -6433,12 +6471,19 @@ async function renderWithPickers(replay: AgentStreamFrame[]): Promise<LiveView> 
   return view;
 }
 
-function picker(name: "Model" | "Thinking level"): HTMLSelectElement {
-  return screen.getByRole("combobox", { name }) as HTMLSelectElement;
+function picker(name: "Model" | "Thinking level"): HTMLElement {
+  return screen.getByRole("combobox", { name });
 }
 
-function held(select: HTMLSelectElement): boolean {
-  return select.getAttribute("aria-disabled") === "true";
+async function pickModelOnFakeClock(model: string): Promise<void> {
+  const user = userOnFakeClock();
+  await user.click(picker("Model"));
+  await tick(20);
+  await pickIn(user, () => picker("Model"), model);
+}
+
+function held(trigger: HTMLElement): boolean {
+  return trigger.getAttribute("aria-disabled") === "true";
 }
 
 function spyOnSwitchSends() {
@@ -6466,9 +6511,9 @@ test("the header shows the model and thinking level each settings frame reports,
     commandsFrame(3, SWITCHES),
   ]);
 
-  expect(picker("Model").value).toBe("anthropic/model-a");
+  expect(picker("Model").textContent).toBe("anthropic/model-a");
   expect(screen.getByTestId("agent-session-model").textContent).toBe("anthropic/model-a");
-  expect(picker("Thinking level").value).toBe("auto");
+  expect(picker("Thinking level").textContent).toBe("auto");
   expect(screen.queryByTestId("agent-settings-notice")).not.toBeInTheDocument();
 
   view.frame(
@@ -6477,9 +6522,9 @@ test("the header shows the model and thinking level each settings frame reports,
       thinking: { level: null, levels: ["low", "high"] },
     })
   );
-  await waitFor(() => expect(picker("Model").value).toBe("openai/fallback"));
+  await waitFor(() => expect(picker("Model").textContent).toBe("openai/fallback"));
   expect(screen.getByTestId("agent-session-model").textContent).toBe("openai/fallback");
-  expect(picker("Thinking level").value).toBe("");
+  expect(picker("Thinking level").textContent).toBe("model default");
   expect(screen.getByTestId("agent-session-thinking").textContent).toBe("model default");
 });
 
@@ -6696,7 +6741,7 @@ test("a listed session the registry next leaves out reads not in the session lis
     responding: true,
   });
   await screen.findByTestId("agent-footer-machine");
-  expect(screen.getByTestId("agent-thread-empty").textContent).toBe(NOTHING_YET_TEXT);
+  expect(screen.getByTestId("agent-thread-empty").textContent).toBe(WAITING_TEXT);
   expect(connectionStatus()).toEqual(["Live"]);
 
   await nextRegistryRead(view, []);
@@ -6728,9 +6773,45 @@ test("a session the registry never listed whose relay answers reads live", async
   });
   await screen.findByTestId("agent-not-listed");
   expect(connectionStatus()).toEqual(["Live"]);
-  expect(screen.getByTestId("agent-thread-empty").textContent).toBe(NOTHING_YET_TEXT);
+  expect(screen.getByTestId("agent-thread-empty").textContent).toBe(WAITING_TEXT);
   expect(screen.queryByTestId("agent-silence-line")).not.toBeInTheDocument();
 });
+
+test.each([
+  ["no replay", false],
+  ["a replay that holds nothing and names no place in its transcript", true],
+])(
+  "a session whose relay answers with %s reads as waited for, and as one with nothing yet only once it replays an empty transcript",
+  async (_answer, unready) => {
+    const read = spyOn(api, "getAgentStreamHistory").mockRejectedValue(
+      new ApiError(409, { code: "AGENT_HISTORY_NO_ANSWER" })
+    );
+    spies.push(read);
+    renderLiveView({
+      agentState: {},
+      messages: [],
+      putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+      responding: true,
+    });
+    const socket = sockets.latest();
+    const replayNothing = (place: { earlier?: null }) =>
+      act(() =>
+        socket.receive({
+          type: "agent",
+          sub: agentSubscription(socket),
+          event: "replay",
+          data: { ...place, frames: [], session_id: SESSION, v: 1 },
+        })
+      );
+    if (unready) replayNothing({});
+    const empty = await screen.findByTestId("agent-thread-empty");
+    expect(empty.textContent).toBe(WAITING_TEXT);
+    expect(read).not.toHaveBeenCalled();
+
+    replayNothing({ earlier: null });
+    expect(screen.getByTestId("agent-thread-empty").textContent).toBe(NOTHING_YET_TEXT);
+  }
+);
 
 test("a failed read of the registry list leaves its last word standing: no Live beside Unresponsive, and the line stays", async () => {
   const view = renderLiveView({
@@ -6839,7 +6920,7 @@ test("a pick sends /model or /effort as a Send for a running session, whatever S
   const view = await renderWithPickers([settingsFrame(1), commandsFrame(2, SWITCHES)]);
   await pickMode(user, "btw");
 
-  await user.selectOptions(picker("Model"), "custom/model@v2:high");
+  await pickIn(user, () => picker("Model"), "custom/model@v2:high");
   await waitFor(() =>
     expect(createAgentMessage).toHaveBeenCalledWith(
       SESSION,
@@ -6855,7 +6936,7 @@ test("a pick sends /model or /effort as a Send for a running session, whatever S
   ]);
   await waitFor(() => expect(held(picker("Thinking level"))).toBe(false));
 
-  await user.selectOptions(picker("Thinking level"), "high");
+  await pickIn(user, () => picker("Thinking level"), "high");
   await waitFor(() =>
     expect(createAgentMessage).toHaveBeenLastCalledWith(
       SESSION,
@@ -6877,7 +6958,7 @@ test("while a switch waits the pickers and Send hold, and its reply and frame la
   await type(user, input, "and then run the tests");
   await waitFor(() => expect(sendHeld()).toBe(false));
 
-  await user.selectOptions(picker("Model"), "anthropic/model-b");
+  await pickIn(user, () => picker("Model"), "anthropic/model-b");
   expect((await screen.findByTestId("agent-switch-status")).textContent).toBe(
     "Switching model to anthropic/model-b…"
   );
@@ -6890,7 +6971,7 @@ test("while a switch waits the pickers and Send hold, and its reply and frame la
   );
   expect(input).toHaveAccessibleName("Waiting for the session to answer the switch…");
   expect(input.value).toBe("and then run the tests");
-  expect(picker("Model").value).toBe("anthropic/model-a");
+  expect(picker("Model").textContent).toBe("anthropic/model-a");
 
   const first = message("switch-1", "/model anthropic/model-b");
   await view.storeThread([
@@ -6901,13 +6982,13 @@ test("while a switch waits the pickers and Send hold, and its reply and frame la
       "The session answered: Model set to anthropic/model-b."
     )
   );
-  expect(picker("Model").value).toBe("anthropic/model-a");
+  expect(picker("Model").textContent).toBe("anthropic/model-a");
   expect(held(picker("Model"))).toBe(false);
   expect(sendHeld()).toBe(false);
   view.frame(settingsFrame(3, { model: "anthropic/model-b" }));
-  await waitFor(() => expect(picker("Model").value).toBe("anthropic/model-b"));
+  await waitFor(() => expect(picker("Model").textContent).toBe("anthropic/model-b"));
 
-  await user.selectOptions(picker("Thinking level"), "high");
+  await pickIn(user, () => picker("Thinking level"), "high");
   await waitFor(() => expect(sendHeld()).toBe(true));
   view.frame(
     settingsFrame(4, {
@@ -6915,7 +6996,7 @@ test("while a switch waits the pickers and Send hold, and its reply and frame la
       thinking: { level: "high", levels: ["auto", "low", "high"] },
     })
   );
-  await waitFor(() => expect(picker("Thinking level").value).toBe("high"));
+  await waitFor(() => expect(picker("Thinking level").textContent).toBe("high"));
   expect(screen.getByTestId("agent-switch-status").textContent).toBe(
     "Switching thinking level to high…"
   );
@@ -6934,7 +7015,7 @@ test("while a switch waits the pickers and Send hold, and its reply and frame la
     )
   );
   expect(sendHeld()).toBe(false);
-  expect(picker("Thinking level").value).toBe("high");
+  expect(picker("Thinking level").textContent).toBe("high");
 });
 
 test("a refused switch shows the session's reason and the header keeps its values", async () => {
@@ -6942,7 +7023,7 @@ test("a refused switch shows the session's reason and the header keeps its value
   spyOnSwitchSends();
   const view = await renderWithPickers([settingsFrame(1), commandsFrame(2, SWITCHES)]);
 
-  await user.selectOptions(picker("Model"), "openai/model-c");
+  await pickIn(user, () => picker("Model"), "openai/model-c");
   await screen.findByTestId("agent-switch-status");
   await view.storeThread([
     {
@@ -6955,9 +7036,9 @@ test("a refused switch shows the session's reason and the header keeps its value
       "The session answered: Failed to set model: No API key for openai/model-c"
     )
   );
-  expect(picker("Model").value).toBe("anthropic/model-a");
+  expect(picker("Model").textContent).toBe("anthropic/model-a");
   expect(screen.getByTestId("agent-session-model").textContent).toBe("anthropic/model-a");
-  expect(picker("Thinking level").value).toBe("auto");
+  expect(picker("Thinking level").textContent).toBe("auto");
 });
 
 test("a pending switch shows a failed delivery even after the reply deadline", async () => {
@@ -6975,11 +7056,12 @@ test("a pending switch shows a failed delivery even after the reply deadline", a
     state: "pending",
   } as const;
   const sent = message("switch-1", "/model anthropic/model-b", { deliveries: [attempt] });
-  spyOnSwitchSends().mockResolvedValue(sent);
+  const answer = Promise.withResolvers<Message>();
+  spyOnSwitchSends().mockReturnValue(answer.promise);
   const view = await renderWithPickers([settingsFrame(1), commandsFrame(2, SWITCHES)]);
   await onFakeClock(async () => {
-    const user = userOnFakeClock();
-    await user.selectOptions(picker("Model"), "anthropic/model-b");
+    await pickModelOnFakeClock("anthropic/model-b");
+    await act(async () => answer.resolve(sent));
     await tick(0);
     expect(screen.getByTestId("agent-switch-status").textContent).toBe(
       "Switching model to anthropic/model-b…"
@@ -7011,8 +7093,7 @@ test("a switch whose key has run out says so, and frees the pickers", async () =
   await renderWithPickers([settingsFrame(1), commandsFrame(2, SWITCHES)]);
 
   await onFakeClock(async () => {
-    const user = userOnFakeClock();
-    await user.selectOptions(picker("Model"), "anthropic/model-b");
+    await pickModelOnFakeClock("anthropic/model-b");
     await tick(0);
     expect(createAgentMessage).toHaveBeenCalledTimes(1);
 
@@ -7036,8 +7117,7 @@ test("a switch the reader stopped says picking again sends a new switch", async 
   await screen.findByRole("combobox", { name: "Model" });
 
   await onFakeClock(async () => {
-    const user = userOnFakeClock();
-    await user.selectOptions(picker("Model"), "anthropic/model-b");
+    await pickModelOnFakeClock("anthropic/model-b");
     await jump(SEND_DEADLINE_MS);
     const late = writesOf(view)
       .rows()
@@ -7553,7 +7633,7 @@ test("a pending switch holds its own session's Send, and a send out on another h
   await screen.findByRole("combobox", { name: "Model" });
   await modeSettled("steer");
 
-  await user.selectOptions(picker("Model"), "anthropic/model-b");
+  await pickIn(user, () => picker("Model"), "anthropic/model-b");
   await waitFor(() =>
     expect(createAgentMessage).toHaveBeenCalledWith(
       SESSION,
@@ -7762,7 +7842,6 @@ test("the live view's header pins the session, and the rail lists it", async () 
   renderLiveView({ agentState: {}, messages: [], putAgentState });
 
   const pin = await screen.findByRole("button", { name: "Pin Planner" });
-  expect(pin).toHaveAttribute("aria-pressed", "false");
   expect(
     screen.queryByRole("button", { name: "Unpin Planner from the sidebar" })
   ).not.toBeInTheDocument();
@@ -7772,10 +7851,7 @@ test("the live view's header pins the session, and the rail lists it", async () 
   await waitFor(() =>
     expect(screen.getByRole("button", { name: "Unpin Planner from the sidebar" })).toBeTruthy()
   );
-  expect(screen.getByRole("button", { name: "Unpin Planner" })).toHaveAttribute(
-    "aria-pressed",
-    "true"
-  );
+  expect(screen.getByRole("button", { name: "Unpin Planner" })).toBeInTheDocument();
   expect(putAgentState).toHaveBeenCalledWith(SESSION, { pinned: true }, keyedAttempt);
 });
 
@@ -7789,7 +7865,6 @@ test("the live view's header unpins the session, and the rail's row goes", async
   });
 
   const unpin = await screen.findByRole("button", { name: "Unpin Planner" });
-  expect(unpin).toHaveAttribute("aria-pressed", "true");
   await screen.findByRole("button", { name: "Unpin Planner from the sidebar" });
 
   await user.click(unpin);
@@ -7799,10 +7874,7 @@ test("the live view's header unpins the session, and the rail's row goes", async
       screen.queryByRole("button", { name: "Unpin Planner from the sidebar" })
     ).not.toBeInTheDocument()
   );
-  expect(screen.getByRole("button", { name: "Pin Planner" })).toHaveAttribute(
-    "aria-pressed",
-    "false"
-  );
+  expect(screen.getByRole("button", { name: "Pin Planner" })).toBeInTheDocument();
   expect(putAgentState).toHaveBeenCalledWith(SESSION, { pinned: false }, keyedAttempt);
 });
 

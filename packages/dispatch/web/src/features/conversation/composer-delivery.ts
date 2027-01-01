@@ -1,8 +1,8 @@
 import type { DeliveryCapability } from "../../api/types";
 import type { AgentText } from "../refs/AgentName";
+import type { DraftParties } from "../refs/draft-party-markdown";
 import { partyOfAddress } from "../refs/party-mention";
 import type { MentionOption } from "../refs/party-options";
-import type { DraftParties } from "../refs/party-references";
 import type { ComposerOwner, ReplyTarget } from "./composer-model";
 import { deliveryModesOf, plainDelivery } from "./delivery";
 import { type DeliveryPlan, deliveryPlan } from "./send-request";

@@ -47,6 +47,29 @@ func TestFindQuoteDisambiguatesByOccurrenceAndNearest(t *testing.T) {
 	}
 }
 
+func TestBlockQuoteRangeUsesTheBlockAndUTF16Offsets(t *testing.T) {
+	t.Parallel()
+	doc, err := Parse("ledger\n\n📒 ledger\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc.Children[0].Attrs.BlockID = Some("first")
+	doc.Children[1].Attrs.BlockID = Some("second")
+	valid, err := ValidateDocument(doc, "test block quote")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := valid.BlockQuoteRange("second", 3, 9, "ledger"); err != nil || got != (Range{From: 12, To: 18}) {
+		t.Fatalf("second block's ledger = %v, %v, want {12 18}", got, err)
+	}
+	if _, err := valid.BlockQuoteRange("second", 2, 8, "ledger"); !errors.Is(err, ErrTargetNotFound) {
+		t.Fatalf("a quote at different offsets returned %v", err)
+	}
+	if _, err := valid.BlockQuoteRange("removed", 0, 6, "ledger"); !errors.Is(err, ErrTargetNotFound) {
+		t.Fatalf("a quote in a missing block returned %v", err)
+	}
+}
+
 func TestFindQuoteStripsInlineMarkdownFromQuote(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
@@ -330,9 +353,9 @@ func TestListMarksAndFindMarkAttrs(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []Marked{
-		{MarkRef{"proofComment", "c1"}, "user:sami"},
-		{MarkRef{"dispatchAsk", "a1"}, "session:01a0"},
-		{MarkRef{"proofSuggestion", "s1"}, "session:01a0"},
+		{MarkRef: MarkRef{"proofComment", "c1"}, By: "user:sami"},
+		{MarkRef: MarkRef{"dispatchAsk", "a1"}, By: "session:01a0"},
+		{MarkRef: MarkRef{"proofSuggestion", "s1"}, By: "session:01a0"},
 	}
 	if got := ListMarks(doc); !reflect.DeepEqual(got, want) {
 		t.Fatalf("ListMarks = %v, want %v", got, want)
@@ -461,8 +484,8 @@ func TestFindMarkReadsEachOfTwoMarksOfOneTypeOnOneRun(t *testing.T) {
 			if len(covering) != 2 || !containsSameMark(covering, bob) || !containsSameMark(covering, alice) || len(spans) != 0 {
 				t.Fatalf("MarksCovering(brown) = %v, %v, want both comments and no span", covering, spans)
 			}
-			bobsRef := Marked{MarkRef{Type: "proofComment", ID: "c1"}, "user:bob"}
-			alicesRef := Marked{MarkRef{Type: "proofComment", ID: "c2"}, "user:alice"}
+			bobsRef := Marked{MarkRef: MarkRef{Type: "proofComment", ID: "c1"}, By: "user:bob"}
+			alicesRef := Marked{MarkRef: MarkRef{Type: "proofComment", ID: "c2"}, By: "user:alice"}
 			if refs := ListMarks(doc); !reflect.DeepEqual(refs, []Marked{bobsRef, alicesRef}) &&
 				!reflect.DeepEqual(refs, []Marked{alicesRef, bobsRef}) {
 				t.Fatalf("ListMarks = %v, want each comment once with its author", refs)

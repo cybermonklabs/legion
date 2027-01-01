@@ -25,7 +25,7 @@ func TestALeftChildCloseWithLiveRolesQueuesItsStopsWithNoRead(t *testing.T) {
 	tester := mustClaimToken(t, rig.issue.Key, claim.RoleTester)
 	if _, err := rig.st.PutClaim(context.Background(), supervise.Claim{
 		Token: tester, Project: "legion", Tree: rig.issue.Tree, Issue: rig.issue.Key,
-		Role: claim.RoleTester, TreeEpoch: 1, Generation: 1, ServingGeneration: 1,
+		Role: claim.RoleTester, Generation: 1, ServingGeneration: 1,
 		State: supervise.StateIdle, Session: "ses-tester", SessionFile: "/tmp/tester.jsonl",
 		Locator: podUpdateLocator(tester, rig.issue.Key, pod), LastTurnStart: turnAt.Add(-time.Minute),
 	}); err != nil {
@@ -117,7 +117,7 @@ func TestALeftPodWhoseSandboxIsGoneIsPassedOverWithNoReadBesideAQueuedStop(t *te
 		GitHubRepo: "acme/widgets", Project: "LEGION", Tree: rig.issue.Tree, Parent: &parent, Title: "child",
 		Phase: phase.Done, Generation: 1, Status: "backlog", DispatchStatus: "backlog", Rank: "W", LastDispatchSeq: 1})
 	if _, err := rig.st.PutClaim(ctx, supervise.Claim{Token: mustClaimToken(t, standing, claim.RolePlanner), Project: "legion",
-		Tree: rig.issue.Tree, Issue: standing, Role: claim.RolePlanner, TreeEpoch: 1, Generation: 1, ServingGeneration: 1,
+		Tree: rig.issue.Tree, Issue: standing, Role: claim.RolePlanner, Generation: 1, ServingGeneration: 1,
 		State: supervise.StateQueued, Session: "ses-standing",
 		SessionFile: "/tmp/standing.jsonl", PluginContract: api.DaemonAPIVersion()}); err != nil {
 		t.Fatalf("seed the standing child's planner: %v", err)

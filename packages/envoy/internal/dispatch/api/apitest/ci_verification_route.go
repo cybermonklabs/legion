@@ -22,3 +22,7 @@ func CiVerificationQueryValues(issue string, head cirecord.State) url.Values {
 		"issue": {issue}, "owner": {head.Owner}, "repo": {head.Repo}, "number": {head.Number}, "sha": {head.SHA},
 	}
 }
+
+func CiVerificationPath(issue string, head cirecord.State) string {
+	return "/api/v2/ci-verification?" + CiVerificationQueryValues(issue, head).Encode()
+}

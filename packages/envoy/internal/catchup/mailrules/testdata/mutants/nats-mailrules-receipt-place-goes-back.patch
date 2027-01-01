@@ -1,0 +1,10 @@
+# nats-mailrules-receipt-place-goes-back: a late receipt replaces the newer place.
+# package: ./internal/catchup/mailrules/
+# must fail: TestAReceiptMovesThePlaceOnceAndForward/late
+--- a/packages/envoy/internal/catchup/mailrules/receipt.go
++++ b/packages/envoy/internal/catchup/mailrules/receipt.go
+@@ -98,3 +98,3 @@
+-				if ask.Session == mailbox.Session && ask.Position.Seq > place.Seq {
++				if ask.Session == mailbox.Session {
+ 					*place = ask.Position
+ 				}
