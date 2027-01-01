@@ -239,7 +239,8 @@ if [[ -n "$upgrade_case" ]]; then
   . "$root/scripts/e2e/lib/two-tree-completion.sh"
   upgrade_status=0
   set +e
-  releases=(legion-v34.1.0 legion-v35.2.2)
+  # The readers case starts beside the first release, so the release with the longest test runs last.
+  releases=(legion-v35.2.2 legion-v34.1.0)
   for release in "${releases[@]}"; do
     (
       set -e
