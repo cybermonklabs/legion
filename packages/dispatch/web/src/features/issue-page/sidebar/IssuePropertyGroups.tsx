@@ -17,6 +17,7 @@ import { LabelsGroup } from "./LabelsGroup";
 import { PeopleGroup } from "./PeopleGroup";
 import { usePropertyFolds } from "./property-folds";
 import { ReviewGroup } from "./ReviewGroup";
+import { useRelationTitlesSettled } from "./relation-titles";
 import { WhereItSitsGroup } from "./WhereItSitsGroup";
 
 function usePainted(): boolean {
@@ -51,6 +52,7 @@ export function IssuePropertyGroups({
   const folds = usePropertyFolds(drawerBox);
   const painted = usePainted();
   const reading = useMarginDrawer()?.open === true && painted;
+  const titlesSettled = useRelationTitlesSettled(issue, reading && folds.isOpen("where"));
   const parentControl = useRef<HTMLButtonElement>(null);
   const routeControl = useRef<HTMLButtonElement>(null);
   const leftEditor = useRef<IssueField | null>(null);
@@ -114,7 +116,7 @@ export function IssuePropertyGroups({
           documentArtifact={documentArtifact}
           fold={folds.fold("review")}
           issue={issue}
-          reading={reading && folds.isOpen("review")}
+          reading={reading && folds.isOpen("review") && titlesSettled}
         />
       </div>
       <div className={line}>

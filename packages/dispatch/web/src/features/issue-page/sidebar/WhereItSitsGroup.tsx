@@ -13,7 +13,6 @@ import { DetailsErrorLine, useRetryHandOff } from "../details-error";
 import { useListPages } from "../details-leaves";
 import { detailsEditor, detailsOpener } from "../details-rows";
 import { IssueFieldForms } from "../IssueFieldForms";
-import { neededIssues } from "../needed-issues";
 import { authorText, pageChrome } from "../page-structure";
 import { CONTROL_LABELS, DUE_DATE_REFUSALS, PROGRESS_NOUNS } from "../page-words";
 import { PROPERTY_LABELS } from "../property-labels";
@@ -30,7 +29,7 @@ import {
   rowMarks,
 } from "./group-parts";
 import { OpensDetailsAt } from "./refusal-opens";
-import { useRelationTitles } from "./relation-titles";
+import { relationKeys, useRelationTitles } from "./relation-titles";
 
 export const PARENT_ERROR_ID = "issue-parent-error";
 
@@ -65,19 +64,15 @@ export function WhereItSitsGroup({
   const [blockedByEditing, setBlockedByEditing] = useState(false);
   const [blockedByDraft, setBlockedByDraft] = useState("");
   const blockedByWrite = useIssueBlockedBy(issue.key, () => setBlockedByEditing(false));
-  const blockers = neededIssues(issue);
   const blocks = issue.blocks ?? [];
   const blocksRow = useRef<HTMLDivElement>(null);
-  const titles = useRelationTitles(
-    [...(issue.parent === null ? [] : [issue.parent]), ...blockers, ...blocks],
-    reading,
-    () =>
-      firstUsable(
-        ...(blocksRow.current?.querySelectorAll<HTMLElement>("a[href]") ?? []),
-        ...(document.getElementById(groupId("where"))?.querySelectorAll<HTMLElement>("a[href]") ??
-          []),
-        HEADING.current
-      )
+  const titles = useRelationTitles(relationKeys(issue), reading, () =>
+    firstUsable(
+      ...(blocksRow.current?.querySelectorAll<HTMLElement>("a[href]") ?? []),
+      ...(document.getElementById(groupId("where"))?.querySelectorAll<HTMLElement>("a[href]") ??
+        []),
+      HEADING.current
+    )
   );
   const dueDateValue = useRef<HTMLDivElement>(null);
   const dueDateRetry = useRetryHandOff(() =>

@@ -1,10 +1,13 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useState } from "react";
 
 import { referenceTargetsQuery } from "../../../api/queries";
 import { EVENT_FRESH } from "../../../api/query-client";
+import type { IssueDetails } from "../../../api/types";
 import { useFailedReadLine } from "../../conversation/failed-read-line";
 import { buildDispatchReference } from "../../refs/routes";
 import { useTitlesRetry } from "../details-error";
+import { neededIssues } from "../needed-issues";
 
 export interface RelationTitles {
   readonly failedLine: ReturnType<typeof useFailedReadLine>;
@@ -44,4 +47,24 @@ export function useRelationTitles(
     statusOf: (key) => targetOf(key)?.status,
     titleOf: (key) => targetOf(key)?.name,
   };
+}
+
+export function relationKeys(issue: IssueDetails): readonly string[] {
+  return [
+    ...(issue.parent === null ? [] : [issue.parent]),
+    ...neededIssues(issue),
+    ...(issue.blocks ?? []),
+  ];
+}
+
+export function useRelationTitlesSettled(issue: IssueDetails, reading: boolean): boolean {
+  const references = [...new Set(relationKeys(issue))].map((key) =>
+    buildDispatchReference({ key, kind: "issue" })
+  );
+  const titles = useQuery({ ...referenceTargetsQuery(references), enabled: false });
+  const [settledFor, setSettledFor] = useState<string | null>(null);
+  const settled =
+    reading && (references.length === 0 || titles.data !== undefined || titles.isError);
+  if (settled && settledFor !== issue.key) setSettledFor(issue.key);
+  return !reading || settled || settledFor === issue.key;
 }
