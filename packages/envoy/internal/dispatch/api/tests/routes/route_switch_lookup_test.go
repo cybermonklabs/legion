@@ -61,6 +61,7 @@ func newLookUpRig(t *testing.T) *lookUpRig {
 	rig.Handler = testserver.BesideRows(rig.Served, rig.Handler, core.RouteRowForTest{
 		Method: http.MethodPost, Pattern: "/made-up-posts", Versions: core.OnlyV2ForAPI,
 		Query: switchedQuery{}, Body: core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: lookedUpPost{}},
+		Refusals: []apicode.Refusal{{Condition: apicode.IssueMissing, Code: apicode.IssueNotFound}},
 		By: core.CaseChoice{Fields: []string{"id"}, Finds: []string{"key"}, Names: []string{"note", "vote"},
 			Pick: func(_ *http.Request, sent *core.CaseFields, viewer func() (model.Viewer, error)) (string, error) {
 				rig.looked.Add(1)

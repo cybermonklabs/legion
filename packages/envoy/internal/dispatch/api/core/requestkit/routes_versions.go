@@ -71,7 +71,9 @@ const (
 )
 
 func MountRow(row core.RouteRow) []core.ApiRoute {
-	row.ProjectOf = core.ProjectPathOf(row.ProjectOf, row.Pattern)
+	if !row.HasCases() {
+		row.ProjectOf = core.ProjectPathOf(row.ProjectOf, row.Pattern)
+	}
 	versions := []core.ApiVersion{core.ApiV1, core.ApiV2}
 	if row.Versions == core.OnlyV2 {
 		versions = []core.ApiVersion{core.ApiV2}

@@ -279,6 +279,35 @@ func TestTheServerStartsWithNoRouteWhoseCasesAreInDoubt(t *testing.T) {
 	}
 }
 
+// A route with cases may stand at or below the address of one thing, which each of its entries
+// reads from the path, and states no thing of its own there.
+func TestTheServerStartsWithCasesBelowTheAddressOfAThing(t *testing.T) {
+	t.Parallel()
+	for _, address := range []string{"/issues/{key}", "/projects/{key}", "/artifacts/{id}", "/asks/{id}", "/comments/{id}", "/messages/{id}", "/results/{id}"} {
+		for _, below := range []string{"", "/made-up-votes"} {
+			entry := faultEntry(http.MethodPost, address+below+"/made-up-entry", faultVote{})
+			entry.ProjectOf = core.ProjectPathNoneForAPI
+			row := core.RouteRowForTest{
+				Method: http.MethodPost, Pattern: address + below, Versions: core.OnlyV2ForAPI,
+				Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: faultVote{}},
+				Cases: core.Cases{"vote": {Entry: entry}},
+			}
+			for _, route := range requestkit.MountRowForTest(row) {
+				if faults := api.ServerCaseFaultsForTest(&api.ServerForTest{}, []core.ApiRoute{route}); len(faults) > 0 {
+					t.Errorf("the server doesn't start: %s", strings.Join(faults, "; "))
+				}
+				if of := route.Entries[0].Route.ProjectOf; of == core.ProjectPathNoneForAPI {
+					t.Errorf("the entry of %s reads no thing from its path", route.Pattern)
+				}
+			}
+			row.ProjectOf = core.ProjectPathIssueForAPI
+			if faults := api.ServerCaseFaultsForTest(&api.ServerForTest{}, requestkit.MountRowForTest(row)); !strings.Contains(strings.Join(faults, "; "), "states Cases and ProjectOf") {
+				t.Errorf("%s states ProjectOf beside its cases, and the server starts: %q", row.Pattern, faults)
+			}
+		}
+	}
+}
+
 func changeDry(row *core.RouteRowForTest, name string, change func(*core.Case)) {
 	stated := row.DryRun[name]
 	change(&stated)
