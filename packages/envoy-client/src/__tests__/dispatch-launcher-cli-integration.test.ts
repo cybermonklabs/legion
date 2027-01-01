@@ -243,7 +243,7 @@ describe("spawned dispatch command integration", () => {
 
     const httpServer = createServer((_req, res) => {
       res.writeHead(404, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ code: "TASK_TEXT_NOT_FOUND", error: "no saved text" }));
+      res.end(JSON.stringify({ code: "NO_TASK_READY", error: "no task ready" }));
     });
     const { promise: listening, resolve: onListening } = Promise.withResolvers<void>();
     httpServer.listen(0, "127.0.0.1", onListening);
@@ -295,7 +295,8 @@ describe("spawned dispatch command integration", () => {
     });
 
     expect(result.code).not.toBe(0);
-    expect(result.stderr).toContain("no task is ready");
+    expect(result.stderr).toContain("HTTP 404");
+    expect(result.stderr).not.toContain("no task is ready");
   });
 
   test("report through spawned process: report saved with correct path and attribution", async () => {

@@ -77,6 +77,7 @@ type idleSweep struct {
 	counter        *sweepStatements
 	clock          *clocktest.Fake
 	waits          *testwait.Stream[apitest.SweepWait]
+	wakes          *pglisten.Hub
 	target, source string
 }
 
@@ -117,6 +118,9 @@ func (s *sweepStatements) readThrough() int64 {
 	return s.read
 }
 
+// wakeForCommit wakes the sweep as the process's events.LogWaker does for a commit.
+func (s idleSweep) wakeForCommit() { s.wakes.Signal(events.EventsChannel) }
+
 func (s idleSweep) runWokenPass(t *testing.T, what string) apitest.SweepWait {
 	t.Helper()
 	return apitest.MoveToArmedPass(t, what, s.waits, s.clock, apiasks.SuggestionScheduleMinGapForTest(&apiasks.SuggestionOutcomeScheduleForTest), int(s.counter.pages.Load()))
@@ -150,7 +154,7 @@ func startOutcomeSweep(t *testing.T, project string, settle time.Duration) idleS
 	waits := testserver.RecordSweepWaits(&schedule, func() int { return int(counter.pages.Load()) })
 	sweep := idleSweep{
 		handler: handler, database: database, server: srv, target: target, source: source,
-		counter: counter, clock: fake, waits: waits,
+		counter: counter, clock: fake, waits: waits, wakes: hub,
 	}
 	apitest.RunSweep(t, func(ctx context.Context) {
 		apiasks.RunSuggestionOutcomeSweepForTest(ctx, counted, api.ServerHorizonForTest(srv), wake, schedule)
@@ -222,6 +226,7 @@ func TestAnEventByTheActorOnTheSuggestedIssueWakesTheSweepAndMarksActedOn(t *tes
 	postOutcomeMessage(t, sweep.handler, sweep.target, "alice", "Adding the new detail here instead.")
 	ageSuggestionLog(t, sweep.database, 2*settle)
 	testserver.SafeHorizon(t, sweep.server)
+	sweep.wakeForCommit()
 	sweep.runWokenPass(t, "the pass the target message woke").RequireRest(t, sweep.clock)
 	if row := readSuggestionOutcome(t, sweep.server, sweep.source, sweep.target); row.Outcome != "acted_on" || row.Detail != "the suggested issue was updated directly" {
 		t.Fatalf("outcome = %+v; want acted_on with the direct-update detail", row)
@@ -237,6 +242,7 @@ func TestWritesMomentsApartAreJudgedTogetherAsActedOn(t *testing.T) {
 	postOutcomeMessage(t, sweep.handler, sweep.source, "alice", "Looking into this here first.")
 	comment := newestEventID(t, sweep.database, sweep.source, "message.created")
 	testserver.SafeHorizon(t, sweep.server)
+	sweep.wakeForCommit()
 	wait := sweep.runWokenPass(t, "the pass the source comment woke")
 	if through := sweep.counter.readThrough(); through < comment {
 		t.Fatalf("the sweep committed a page through %d; want at least %d, the source comment's id", through, comment)
@@ -251,6 +257,7 @@ func TestWritesMomentsApartAreJudgedTogetherAsActedOn(t *testing.T) {
 
 	ageSuggestionLog(t, sweep.database, 2*settle)
 	testserver.SafeHorizon(t, sweep.server)
+	sweep.wakeForCommit()
 	sweep.runWokenPass(t, "the pass the target update woke").RequireRest(t, sweep.clock)
 	if row := readSuggestionOutcome(t, sweep.server, sweep.source, sweep.target); row.Outcome != "acted_on" {
 		t.Fatalf("outcome = %+v; want acted_on, the update written moments after the comment", row)

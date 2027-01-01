@@ -386,3 +386,20 @@ test("a login read that never finishes shares the 90-second task deadline", asyn
   expect(await pending).toEqual({ ok: false, reason: "task start: timed out" });
   expect(requests).toBe(0);
 });
+
+test("a failed worker login identifies the file error without disclosing the credential", async () => {
+  let calls = 0;
+  const result = await authenticatedTaskStart(
+    SESSION_ID,
+    async () => {
+      throw Object.assign(new Error("synthetic-login-secret"), { code: "EACCES" });
+    },
+    [],
+    async () => {
+      calls++;
+      return Response.json(VALID_200_BODY);
+    }
+  );
+  expect(result).toEqual({ ok: false, reason: "cannot read the worker login (EACCES)" });
+  expect(calls).toBe(0);
+});

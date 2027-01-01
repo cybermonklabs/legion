@@ -70,27 +70,6 @@ export function isAllowedWaitPath(path: string): boolean {
   return ALLOWED_WAIT_PATTERN.test(path);
 }
 
-export function reportPathFields(
-  path: string
-): { readonly issue: string; readonly attempt: string } | undefined {
-  const match = path.match(
-    /^\/api\/v2\/issues\/([A-Z][A-Z0-9]*-\d+)\/runs\/([A-Za-z0-9][A-Za-z0-9._-]*)\/reports?$/
-  );
-  if (match === null) return undefined;
-  const issue = match[1];
-  const attempt = match[2];
-  if (issue === undefined || attempt === undefined) return undefined;
-  return { issue, attempt };
-}
-
-export function reportReceiptPath(putPath: string): string {
-  return putPath.replace(/\/reports$/, "/report");
-}
-
-export function reportSubmitPath(savedPath: string): string {
-  return savedPath.replace(/\/report$/, "/reports");
-}
-
 function savedRequestFile(savedDir: string, key: string): string {
   return join(savedDir, key + LAUNCHER_SAVED_REQUEST_SUFFIX);
 }
@@ -130,8 +109,14 @@ export function newIdempotencyKey(): string {
 class UnsafeSequence extends Error {}
 
 function* savedRequests(savedDir: string) {
-  if (!existsSync(savedDir)) return;
-  for (const file of readdirSync(savedDir)) {
+  let files: string[];
+  try {
+    files = readdirSync(savedDir);
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") return;
+    throw error;
+  }
+  for (const file of files) {
     if (
       file === TASK_FILE ||
       !file.endsWith(LAUNCHER_SAVED_REQUEST_SUFFIX) ||
@@ -278,10 +263,6 @@ export function listPendingReports(savedDir: string): string[] {
   return listPendingRequests(savedDir, "report");
 }
 
-export function listPendingWaits(savedDir: string): string[] {
-  return listPendingRequests(savedDir, "wait");
-}
-
 function compareSavedOrder(a: SavedRequest, b: SavedRequest): number {
   const na = a.number ?? 0;
   const nb = b.number ?? 0;
@@ -332,11 +313,6 @@ export function newestEarlierWait(savedDir: string, attempt: string, currentLaun
   return newestEarlier(savedDir, attempt, currentLaunch, "wait");
 }
 
-export function removeSavedPair(savedDir: string, key: string): void {
-  rmSync(savedRequestFile(savedDir, key), { force: true });
-  rmSync(savedAnswerFile(savedDir, key), { force: true });
-}
-
 export interface TaskFile {
   readonly state: "started" | "failed";
   readonly issue?: string;
@@ -371,8 +347,4 @@ export function readTaskFile(savedDir: string): TaskFile | undefined {
 
 export function writeTaskFile(savedDir: string, state: TaskFile): void {
   writeAtomicSync(taskFilePath(savedDir), `${JSON.stringify(state)}\n`);
-}
-
-export function isTaskJsonFile(filename: string): boolean {
-  return filename === TASK_FILE;
 }

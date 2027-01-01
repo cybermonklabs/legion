@@ -12,6 +12,29 @@ export const defaultDeadlineTimer: DeadlineTimer = {
   },
 };
 
+export class DeadlineExceeded extends Error {}
+
+export function raceAbort<T>(p: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) {
+    p.catch(() => {});
+    throw new DeadlineExceeded();
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(new DeadlineExceeded());
+    signal.addEventListener("abort", onAbort, { once: true });
+    p.then(
+      (v) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(v);
+      },
+      (e) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(e);
+      }
+    );
+  });
+}
+
 export const LAUNCHER_COMMAND_TIMEOUT_MS = 35_000;
 
 export const PENDING_ADVICE =
@@ -118,4 +141,22 @@ export function connectSocket(
   const socket = new LauncherSocket(path);
   socket.connect();
   return socket;
+}
+
+export function errorCode(error: unknown): string | undefined {
+  if (
+    error instanceof Error &&
+    "code" in error &&
+    typeof error.code === "string" &&
+    /^E[A-Z0-9_]{1,30}$/.test(error.code)
+  )
+    return error.code;
+  if (error instanceof TypeError) return "TypeError";
+  if (error instanceof RangeError) return "RangeError";
+  return undefined;
+}
+
+export function errorSuffix(error: unknown): string {
+  const code = errorCode(error);
+  return code ? ` (${code})` : "";
 }

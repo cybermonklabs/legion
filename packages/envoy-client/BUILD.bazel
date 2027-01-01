@@ -42,6 +42,7 @@ _RUNTIME_READS = {
         "src/__tests__/dispatch-launcher-cli-integration.test.ts",
         "src/__tests__/dispatch-launcher-cli-integration-extra.test.ts",
         "src/__tests__/dispatch-launcher-managed-identity.test.ts",
+        "src/__tests__/dispatch-launcher-managed-local-routing.test.ts",
         "src/__tests__/dispatch-proxy-process.test.ts",
         "src/__tests__/results-reading-one-line.test.ts",
         "test/ci-report-step.ts",
@@ -519,7 +520,10 @@ bun_script_test(
 bun_script_test(
     name = "typecheck",
     size = "small",
-    data = _TEST_DATA + _TEST_SUPPORT + glob(["**/*.test.ts"]) + [
+    data = _TEST_DATA + _TEST_SUPPORT + glob([
+        "**/*.test.ts",
+        "bin/**/*.ts",
+    ]) + [
         "test/nats-wss.integration.ts",
         "test/session-stall.ts",
         "//packages/contracts:api_documents",

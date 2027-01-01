@@ -296,7 +296,8 @@ describe("dispatch task start: error responses through real command", () => {
     });
 
     const { io, stderr } = collectIo();
-    io.fetchImpl = async () => new Response("{}", { status: 404 });
+    io.fetchImpl = async () =>
+      new Response(JSON.stringify({ code: "NO_TASK_READY" }), { status: 404 });
 
     const code = await runTaskStartCommand(
       ["task", "start"],
@@ -560,7 +561,8 @@ describe("dispatch task start: 404 file preservation", () => {
     const dir = tempDir();
     const { socketPath } = socket(dir);
     const { io } = collectIo();
-    io.fetchImpl = async () => new Response("{}", { status: 404 });
+    io.fetchImpl = async () =>
+      new Response(JSON.stringify({ code: "NO_TASK_READY" }), { status: 404 });
 
     await runTaskStartCommand(
       ["task", "start"],
@@ -583,7 +585,8 @@ describe("dispatch task start: 404 file preservation", () => {
     writeFileSync(join(dir, "task.json"), corruptContent);
 
     const { io } = collectIo();
-    io.fetchImpl = async () => new Response("{}", { status: 404 });
+    io.fetchImpl = async () =>
+      new Response(JSON.stringify({ code: "NO_TASK_READY" }), { status: 404 });
 
     await runTaskStartCommand(
       ["task", "start"],

@@ -70,7 +70,7 @@ describe("saveRequest numbering", () => {
     const a = saveRequest(dir, reportFields());
     writeFileSync(
       join(dir, `${a.key}.answer.json`),
-      JSON.stringify({ status: 200, v: 1, number: 55 }) + "\n"
+      JSON.stringify({ status: 200, body: "{}", at: new Date().toISOString(), number: 55 }) + "\n"
     );
     const b = saveRequest(dir, reportFields());
     expect(b.number).toBe(2);
@@ -245,8 +245,8 @@ describe("saveRequest size limit", () => {
   });
 });
 
-describe("saveRequest concurrent numbers", () => {
-  test("concurrent saves may produce equal numbers and compareSavedOrder handles ties", () => {
+describe("saveRequest consecutive numbers", () => {
+  test("two consecutive saves persist numbers 1 and 2", () => {
     const dir = tempDir();
     const a = saveRequest(dir, reportFields());
     const b = saveRequest(dir, reportFields());

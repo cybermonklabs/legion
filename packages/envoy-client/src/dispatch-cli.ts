@@ -29,6 +29,7 @@ import {
   callDispatch,
   callSession,
   dryRunDispatch,
+  HOSTS,
   unhostedDispatch,
 } from "./dispatch-commands/host-session";
 import { isJobResult, jobResultCommand, type ResultBound } from "./dispatch-commands/job-result";
@@ -256,8 +257,7 @@ function commandHost(
 }
 
 async function managedDispatchSession(
-  rawEnv: Readonly<Record<string, string | undefined>>,
-  env: Record<string, string>
+  rawEnv: Readonly<Record<string, string | undefined>>
 ): Promise<{ session: string | undefined } | { problem: string }> {
   if (!isLauncherManaged(rawEnv)) return { session: undefined };
   try {
@@ -265,7 +265,6 @@ async function managedDispatchSession(
     if (identity === undefined || goTrimSpace(identity.session) === "") {
       return { problem: "dispatch: launcher socket set but identity unavailable" };
     }
-    env["DISPATCH_SESSION_ID"] = identity.session;
     return { session: identity.session };
   } catch (error) {
     return { problem: `dispatch: launcher identity failed: ${messageFor(error)}` };
@@ -273,7 +272,7 @@ async function managedDispatchSession(
 }
 
 function programWithoutPlugin(program: string | undefined): boolean {
-  return program !== "omp" && program !== "claude" && program !== "codex";
+  return !HOSTS.some((host) => program === host);
 }
 
 async function runProxyCommand(
@@ -300,20 +299,20 @@ async function runProxyCommand(
     return USAGE;
   };
 
-  const managed = await managedDispatchSession(rawEnv, env);
+  const managed = await managedDispatchSession(rawEnv);
   if ("problem" in managed) return cannotStart(managed.problem);
   const program = hostName();
   const hostless = managed.session !== undefined && programWithoutPlugin(program);
   const hosted = callSession(hostless, program, env, managed.session);
   if ("problem" in hosted) return cannotStart(hosted.problem);
-  const sessionId = managed.session ?? hosted.sessionId;
+  const sessionId = hosted.dispatchSessionId;
   if (sessionId === undefined) return cannotStart("dispatch proxy: no session");
   if ((env["DISPATCH_TOKEN_BROKER"] ?? "").trim() !== "1") {
     return cannotStart(
       "dispatch proxy: DISPATCH_TOKEN_BROKER is not 1, so this session holds no broker token for the proxy to serve with. The proxy runs only where the deployment trades this session's Dispatch credential at the secrets broker, and never with a bearer."
     );
   }
-  const resolved = await callDispatch({ ...hosted, sessionId }, env, {
+  const resolved = await callDispatch(hosted, env, {
     cwd: io.cwd,
     command: PROXY_COMMAND,
   });
@@ -519,7 +518,7 @@ export async function runDispatchCli(
         );
   }
 
-  const managed = await managedDispatchSession(rawEnv, env);
+  const managed = await managedDispatchSession(rawEnv);
   if ("problem" in managed) return refuse(managed.problem, REFUSED);
   const managedSession = managed.session;
   const command = dispatchCommands[parsed.tool as DispatchToolName];
@@ -603,7 +602,7 @@ export async function runDispatchCli(
       print(privateReservation ? reservationDryRun : JSON.stringify(parsed.args, null, 2));
       return OK;
     }
-    const resolved = await unhostedDispatch(env, commandName(parsed.tool));
+    const resolved = await unhostedDispatch(env, commandName(parsed.tool), managedSession);
     if ("problem" in resolved) return refuseUnset(resolved.problem, parsed.tool);
     const { url, credential } = resolved.config;
     try {
@@ -626,10 +625,7 @@ export async function runDispatchCli(
 
   const session = callSession(hostless, program, env, managedSession);
   if ("problem" in session) return refuseUnset(session.problem, parsed.tool);
-  const { host, dir } = session;
-  const dispatchSession =
-    managedSession === undefined ? session : { ...session, sessionId: managedSession };
-  const { sessionId } = dispatchSession;
+  const { host, dir, dispatchSessionId: sessionId } = session;
   if (
     hostless &&
     command?.hostless === "named session" &&
@@ -642,7 +638,7 @@ export async function runDispatchCli(
   }
 
   if (parsed.dryRun && !dryRunAsksDispatch(parsed.tool, parsed.args)) {
-    const resolved = await dryRunDispatch(dispatchSession, env, {
+    const resolved = await dryRunDispatch(session, env, {
       cwd: io.cwd,
       command: commandName(parsed.tool),
     });
@@ -696,7 +692,7 @@ export async function runDispatchCli(
     print(privateReservation ? reservationDryRun : JSON.stringify(parsed.args, null, 2));
     return OK;
   }
-  const resolved = await callDispatch(dispatchSession, env, {
+  const resolved = await callDispatch(session, env, {
     cwd: io.cwd,
     command: commandName(parsed.tool),
   });
@@ -724,11 +720,20 @@ export async function runDispatchCli(
   const fetchImpl = dispatchFetch(config.credential);
   const callFields = (): Pick<
     ExecuteDispatchToolInput,
-    "cwd" | "host" | "sessionId" | "sessionTitle" | "config" | "env" | "fetchImpl" | "userAgent"
+    | "cwd"
+    | "host"
+    | "sessionId"
+    | "localSessionId"
+    | "sessionTitle"
+    | "config"
+    | "env"
+    | "fetchImpl"
+    | "userAgent"
   > => ({
     cwd: io.cwd,
     host,
     sessionId,
+    ...defined("localSessionId", session.sessionId),
     sessionTitle:
       env["DISPATCH_SESSION_TITLE"] ?? (dir === undefined ? undefined : readSessionTitle(dir)),
     config,

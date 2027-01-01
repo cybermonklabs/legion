@@ -1,6 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { LAUNCHER_COMMANDS } from "../dispatch-launcher-commands";
 import { runReportCommand } from "../dispatch-launcher-report";
 import {
   cleanupAll,
@@ -142,3 +143,23 @@ test("the submitted identity survives a change in Dispatch wording", async () =>
   expect(r.err).toContain("launcher will retry");
   expect(r.err).not.toContain("private-response-data");
 });
+
+for (const command of ["report", "declare-wait"]) {
+  test(`the command catalogue explains how ${command} reads a body file or stdin`, () => {
+    const entry = LAUNCHER_COMMANDS.find(({ name }) => name === command);
+    expect(entry?.help()).toContain(`dispatch ${command} --body-file <path | ->`);
+  });
+}
+
+for (const field of ["report", "pull_request"]) {
+  test(`identifies an unknown ${field} field on one line without showing its value`, async () => {
+    const facts = { ['bad\n\u001b\u009b\u202e"key']: credential };
+    const r = await report(field === "report" ? facts : { pull_request: { ...pull, ...facts } });
+    expect(r.exit).toBe(2);
+    expect(r.sends).toBe(0);
+    expect(r.requests).toEqual([]);
+    expect(r.err).toBe(
+      `dispatch report: unknown ${field} field "bad\\n\\u001b\\u009b\\u202e\\"key"\n`
+    );
+  });
+}

@@ -27,7 +27,6 @@ const KNOWN_WAIT_FLAGS = new Set([
   "--dry-run",
 ]);
 const KNOWN_AGENT_FLAGS = new Set(["--help", "--dry-run"]);
-const KNOWN_START_TASK_FLAGS = new Set(["--help", "--dry-run"]);
 
 export function isAgentCommand(argv: readonly string[]): boolean {
   return argv[0] === "agent";

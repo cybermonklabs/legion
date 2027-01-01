@@ -274,7 +274,7 @@ describe("sendToDispatch: connection and body failures", () => {
       timerImpl: clock.timer,
       fetchImpl: async (_url, init) => {
         const signal = init?.signal;
-        clock.blocked(signal);
+
         const headers: Record<string, string> = {
           "Content-Type": "application/json",
         };
@@ -283,7 +283,7 @@ describe("sendToDispatch: connection and body failures", () => {
           const k = h.get("Idempotency-Key");
           if (k) headers["Idempotency-Key"] = k;
         }
-        return new Response(
+        const response = new Response(
           new ReadableStream({
             start(controller) {
               controller.enqueue(new TextEncoder().encode("{"));
@@ -292,6 +292,12 @@ describe("sendToDispatch: connection and body failures", () => {
           }),
           { status: 200, headers }
         );
+        const read = response.text.bind(response);
+        response.text = () => {
+          clock.blocked(signal);
+          return read();
+        };
+        return response;
       },
     });
     await clock.expire();
@@ -313,8 +319,8 @@ describe("sendToDispatch: connection and body failures", () => {
       timerImpl: clock.timer,
       fetchImpl: async (_url, init) => {
         const signal = init?.signal;
-        clock.blocked(signal);
-        return new Response(
+
+        const response = new Response(
           new ReadableStream({
             start(controller) {
               controller.enqueue(new TextEncoder().encode("{"));
@@ -323,6 +329,12 @@ describe("sendToDispatch: connection and body failures", () => {
           }),
           { status: 200 }
         );
+        const read = response.text.bind(response);
+        response.text = () => {
+          clock.blocked(signal);
+          return read();
+        };
+        return response;
       },
     });
     await clock.expire();

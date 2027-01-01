@@ -55,6 +55,7 @@ export interface ExecuteDispatchToolInput {
   readonly uploadBytes?: Uint8Array;
   readonly host: DispatchHost | undefined;
   readonly sessionId?: string;
+  readonly localSessionId?: string;
   readonly sessionTitle?: string;
   readonly config: Pick<ActiveDispatchConfig, "url" | "credential" | "publicUrl">;
   readonly signal?: AbortSignal;

@@ -1,6 +1,7 @@
 import { OK, REFUSED, USAGE } from "./dispatch-commands/exit-codes";
 import {
   connectSocket,
+  errorSuffix,
   LAUNCHER_COMMAND_TIMEOUT_MS,
   type LauncherCliIo,
   LauncherTimeoutError,
@@ -19,7 +20,7 @@ import {
   type TaskFile,
   writeTaskFile,
 } from "./dispatch-saved-request";
-import { LAUNCHER_SOCKET_VARIABLE } from "./launcher-client";
+import { LAUNCHER_SOCKET_VARIABLE, LauncherConnectionError } from "./launcher-client";
 
 const HELP_TEXT = [
   "dispatch task start",
@@ -72,6 +73,7 @@ export async function runTaskStartCommand(
     return REFUSED;
   }
 
+  let identityRead = false;
   try {
     const identity = await withTimeout(
       queryAgentIdentity(socket),
@@ -80,6 +82,7 @@ export async function runTaskStartCommand(
       () => socket.destroy()
     );
 
+    identityRead = true;
     const session = identity.session;
     if (typeof session !== "string" || session === "") {
       io.stderr(`dispatch ${TASK_START_COMMAND}: launcher did not provide a session\n`);
@@ -106,11 +109,14 @@ export async function runTaskStartCommand(
           }
         } catch {}
       }
-    } catch {}
+    } catch (error) {
+      io.stderr(`dispatch ${TASK_START_COMMAND}: cannot list saved reports${errorSuffix(error)}\n`);
+      return REFUSED;
+    }
 
     const result = await authenticatedTaskStart(
       session,
-      () => resolveWorkerCredential(env, session, TASK_START_COMMAND),
+      () => resolveWorkerCredential(env, session),
       pending,
       io.fetchImpl,
       io.sleepImpl,
@@ -151,40 +157,43 @@ export async function runTaskStartCommand(
     };
     writeTaskFile(savedDir, startedState);
 
-    const reportPath = newestUncountedReport(
-      savedDir,
-      result.identity.attempt,
-      result.identity.launch
-    );
-    let reportNotice: string | undefined;
-    if (reportPath !== undefined) {
-      reportNotice = `An earlier start of this work saved a report that does not count. It is in the file \`${reportPath}\`; the answer of Dispatch lies beside it if there is one. Do not do the work again. Check whether that report is still true. If it is, send it as your own with \`dispatch report\`. If it is not, do only what is missing, and report that.`;
-    }
+    const notices: string[] = [];
+    try {
+      const reportPath = newestUncountedReport(
+        savedDir,
+        result.identity.attempt,
+        result.identity.launch
+      );
+      if (reportPath !== undefined) {
+        notices.push(
+          `An earlier start of this work saved a report that does not count. It is in the file \`${reportPath}\`; the answer of Dispatch lies beside it if there is one. Do not do the work again. Check whether that report is still true. If it is, send it as your own with \`dispatch report\`. If it is not, do only what is missing, and report that.`
+        );
+      }
 
-    const waitPath = newestEarlierWait(savedDir, result.identity.attempt, result.identity.launch);
-    let waitNotice: string | undefined;
-    if (waitPath !== undefined) {
-      waitNotice = `An earlier start of this work declared a wait. It does not hold for you. It is in the file \`${waitPath}\`. Check whether you still have to wait. If you do, declare it again with \`dispatch declare-wait\`.`;
+      const waitPath = newestEarlierWait(savedDir, result.identity.attempt, result.identity.launch);
+      if (waitPath !== undefined) {
+        notices.push(
+          `An earlier start of this work declared a wait. It does not hold for you. It is in the file \`${waitPath}\`. Check whether you still have to wait. If you do, declare it again with \`dispatch declare-wait\`.`
+        );
+      }
+    } catch (error) {
+      io.stderr(
+        `dispatch ${TASK_START_COMMAND}: cannot read earlier notices${errorSuffix(error)}\n`
+      );
     }
-
-    const notices = [reportNotice, waitNotice].filter((line) => line !== undefined);
-    io.stdout([...notices, result.text].join("\n"));
+    io.stdout(notices.length ? `${notices.join("\n")}\n\n${result.text}` : result.text);
     return OK;
   } catch (error) {
     if (error instanceof LauncherTimeoutError) {
       io.stderr(`dispatch ${TASK_START_COMMAND}: timed out\n`);
       return REFUSED;
     }
-    const code =
-      error instanceof Error &&
-      "code" in error &&
-      typeof error.code === "string" &&
-      /^E[A-Z0-9]+$/.test(error.code)
-        ? error.code
-        : undefined;
-    const reason = code
-      ? `cannot update task.json (${code})`
-      : "cannot read the launcher's task information";
+    const reason =
+      error instanceof LauncherConnectionError
+        ? "launcher socket connection failed"
+        : identityRead
+          ? `cannot update task.json${errorSuffix(error)}`
+          : `cannot read launcher identity${errorSuffix(error)}`;
     io.stderr(`dispatch ${TASK_START_COMMAND}: ${reason}\n`);
     return REFUSED;
   } finally {

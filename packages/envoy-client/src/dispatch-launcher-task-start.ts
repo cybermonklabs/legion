@@ -1,5 +1,11 @@
 import type { RequestCredential } from "./bearer";
-import { type DeadlineTimer, defaultDeadlineTimer } from "./dispatch-launcher-cli-shared";
+import {
+  DeadlineExceeded,
+  type DeadlineTimer,
+  defaultDeadlineTimer,
+  errorSuffix,
+  raceAbort,
+} from "./dispatch-launcher-cli-shared";
 import { parseV2Error } from "./dispatch-launcher-send";
 
 const TASK_START_BASE_DELAY_MS = 1_000;
@@ -43,29 +49,6 @@ export interface ConflictIdentity {
 }
 
 export type { DeadlineTimer } from "./dispatch-launcher-cli-shared";
-
-class DeadlineExceeded extends Error {}
-
-function raceAbort<T>(p: Promise<T>, signal: AbortSignal): Promise<T> {
-  if (signal.aborted) {
-    p.catch(() => {});
-    throw new DeadlineExceeded();
-  }
-  return new Promise<T>((resolve, reject) => {
-    const onAbort = () => reject(new DeadlineExceeded());
-    signal.addEventListener("abort", onAbort, { once: true });
-    p.then(
-      (v) => {
-        signal.removeEventListener("abort", onAbort);
-        resolve(v);
-      },
-      (e) => {
-        signal.removeEventListener("abort", onAbort);
-        reject(e);
-      }
-    );
-  });
-}
 
 function defaultSleep(ms: number, signal?: AbortSignal): Promise<void> {
   return new Promise<void>((resolve) => {
@@ -156,7 +139,7 @@ export async function authenticatedTaskStart(
       resolution = await raceAbort(login(), ac.signal);
     } catch (error) {
       if (error instanceof DeadlineExceeded) return timedOut();
-      return { ok: false, reason: "task start: cannot read the worker login" };
+      return { ok: false, reason: `cannot read the worker login${errorSuffix(error)}` };
     }
     if ("reason" in resolution) return { ok: false, reason: resolution.reason };
     const { url: dispatchUrl, credential } = resolution.config;
@@ -292,7 +275,10 @@ export async function authenticatedTaskStart(
       if (response.status === 404) {
         return {
           ok: false as const,
-          reason: redact("no task is ready"),
+          reason:
+            parseV2Error(responseBody).code === "NO_TASK_READY"
+              ? "no task is ready"
+              : "HTTP 404 while reading the task",
           preserve: true,
         };
       }
