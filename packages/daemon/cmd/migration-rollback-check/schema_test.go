@@ -624,8 +624,9 @@ func TestTheStoreTablesOfTheShippedMigrationsAreNamesThePreviousReleaseHas(t *te
 // daemon drops with no schema when it finds an invalid leftover of the index. So does the name of an
 // index that one string of the source creates and then drops, since the daemon can stop between the
 // two, that of an index that one string creates on a table in another schema and then moves to public
-// with its table, or that another string moves, and the name that a string creates after another
-// statement, such as a DROP or a LOCK, and the names in the other forms that a string can take: an
+// with its table, also where another string first creates an index of that name on another table, or
+// that another string moves, and the name that a string creates after another statement, such as a
+// DROP or a LOCK, and the names in the other forms that a string can take: an
 // upper-case CREATE after white space, a + of constants, a CREATE in public, an ALTER ... RENAME TO,
 // and an ALTER ... SET SCHEMA public. A statement in another form that gives such a name in public
 // refuses with its finding too, a CREATE TABLE in public or a CREATE INDEX: on a database where the
@@ -693,6 +694,10 @@ func TestANameThePreviousDaemonGivesAtRunTimeRefuses(t *testing.T) {
 		{"a table of the name of an index that one string creates and another moves to public with its table", split, true,
 			[]refusal{{"CREATE", split, takesName("claims_split_token")}}, "",
 			form("const splitIndex = `create index claims_split_token on staging.claims_split (token)`", "const splitMove = `alter table staging.claims_split set schema public`")},
+		{"a table of the name of an index that two strings create on two tables, where the second moves its table to public", table("claims_cache_token"), true,
+			refuses("claims_cache_token"), "",
+			form("const cacheOld = `create index claims_cache_token on staging.cache_old (token)`",
+				"const cacheNew = `create index claims_cache_token on staging.cache_new (token); alter table staging.cache_new set schema public`")},
 		{"a table of the name of a table that a string creates after a LOCK", locked, true, []refusal{{"CREATE", locked, takesName("claims_locked")}}, "", nil},
 		{"a table in public of the name of an index that the previous daemon builds", inPublic, true, []refusal{{"CREATE", inPublic, takesRunTimeName("claims_architect")}}, "", nil},
 		{"a hash index of the name of an index that the previous daemon builds", hashIndex, true, []refusal{{"INDEX", hashIndex, takesRunTimeName("claims_architect")}}, "", nil},
