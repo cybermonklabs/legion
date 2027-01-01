@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, setSystemTime } from "bun:test";
-import { QueryClientProvider } from "@tanstack/react-query";
+import { focusManager, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, type NavigateFunction, useLocation, useNavigate } from "react-router-dom";
@@ -14,6 +14,7 @@ import {
   planFacts,
 } from "../../__tests__/done-reads";
 import { onFakeClock, onRealTurns, tick } from "../../__tests__/fake-clock";
+import { runningPage } from "../../__tests__/running-page";
 import { test } from "../../__tests__/unmounting-test";
 import { doneIssuesKey } from "../../api/done-issues";
 import { accessSensitiveReads, eventRefreshTargets } from "../../api/event-refresh";
@@ -560,6 +561,58 @@ test("the facts come when the deployment has one build again", async () => {
     })
   );
 });
+
+async function afterADeploy(body: () => Promise<void>): Promise<void> {
+  const entry = runningPage("/assets/index-current.js");
+  try {
+    await body();
+  } finally {
+    entry.remove();
+  }
+}
+
+test("a tab that a deploy left behind asks the one build that serves for the facts", () =>
+  afterADeploy(async () => {
+    const server = answerDoneReads({
+      builds: ["/assets/index-next.js"],
+      issues: doneIssues(1),
+    });
+    openProject();
+
+    expect(await within(await rowShown("CORE-1")).findByText("30m")).toBeVisible();
+    expect(pagesAsked(server)).toEqual([["0", "50"]]);
+    expect(server.wholes).toEqual([]);
+  }));
+
+test("a tab that a rollback left ahead keeps its rows, and does not ask for the facts again", () =>
+  afterADeploy(() =>
+    inABrowser(() =>
+      onFakeClock(async () => {
+        const server = answerDoneReads({
+          builds: ["/assets/index-before.js"],
+          issues: doneIssues(2),
+          older: true,
+        });
+        openProject();
+        await onRealTurns(() => keysShown().length === 2, "the issues are listed");
+        expect(pagesAsked(server)).toEqual([["0", "50"]]);
+
+        await tick(60_000);
+        const wholes = server.wholes.length;
+        try {
+          act(() => focusManager.setFocused(false));
+          await act(async () => focusManager.setFocused(true));
+          await onRealTurns(() => server.wholes.length > wholes, "the issues are read again");
+          await tick(1_000);
+        } finally {
+          await act(async () => focusManager.setFocused(undefined));
+        }
+        expect(pagesAsked(server)).toEqual([["0", "50"]]);
+        expect(keysShown()).toEqual(["CORE-2", "CORE-1"]);
+        expect(screen.queryByRole("alert")).toBeNull();
+      })
+    )
+  ));
 
 test("the focus stays in the page when a lost connection clears the rows under it", async () => {
   const server = answerDoneReads({ issues: doneIssues(60) });

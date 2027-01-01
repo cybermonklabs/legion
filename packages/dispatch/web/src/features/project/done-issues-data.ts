@@ -27,16 +27,16 @@ import { DONE_SORT } from "./issues-table-view";
 const NO_FACTS: FactsByKey = {};
 const ASK_AGAIN_MS = 60_000;
 
-const donePartsServedQuery = () =>
+const donePartsQuery = () =>
   queryOptions({
-    queryKey: ["done-parts-served"],
-    queryFn: () =>
+    queryKey: ["done-parts"],
+    queryFn: (): Promise<"refused" | "served" | "waiting"> =>
       readDeployment().then(
-        (deployment) => deployment === "same",
-        () => false
+        (deployment) => (deployment === "same" || deployment === "changed" ? "served" : "waiting"),
+        () => "waiting"
       ),
-    refetchInterval: ({ state }) => (state.data === false ? ASK_AGAIN_MS : false),
-    staleTime: ({ state }) => (state.data === true ? Number.POSITIVE_INFINITY : 0),
+    refetchInterval: ({ state }) => (state.data === "waiting" ? ASK_AGAIN_MS : false),
+    staleTime: ({ state }) => (state.data === "waiting" ? 0 : Number.POSITIVE_INFINITY),
   });
 
 function inServerOrder(view: View, flagged: boolean): boolean {
@@ -92,7 +92,7 @@ function useServedUntilRefused(error: Error | null): void {
   const client = useQueryClient();
   const refused = isInvalidQuery(error);
   useEffect(() => {
-    if (refused) client.setQueryData(donePartsServedQuery().queryKey, false);
+    if (refused) client.setQueryData(donePartsQuery().queryKey, "refused");
   }, [client, refused]);
 }
 
@@ -130,10 +130,11 @@ export function useDoneIssues(
   const impossible = holdsNoMoment(window);
   const asks = enabled && !impossible;
   const ordered = inServerOrder(view, flagged);
-  const served = useQuery({ ...donePartsServedQuery(), enabled: asks }).data;
-  const paging = asks && ordered && served === true;
+  const parts = useQuery({ ...donePartsQuery(), enabled: asks }).data;
+  const served = parts === "served";
+  const paging = asks && ordered && served;
   const counting = openFilter !== undefined && columnFilterSpec(openFilter)?.kind === "picks";
-  const readsEvery = asks && (!ordered || served === false || counting);
+  const readsEvery = asks && (!ordered || (parts !== undefined && !served) || counting);
   const within = hashKey([project, window]);
 
   const { read: page, shown } = useLastShown(
@@ -197,7 +198,7 @@ export function useDoneIssues(
       () => (paging && shown !== undefined ? factsOf(shown.items) : NO_FACTS),
       [paging, shown]
     ),
-    factsServed: served === true,
+    factsServed: served,
     read: enabled ? issues : undefined,
     serverPage: rowCount === undefined ? undefined : { rowCount },
   };
