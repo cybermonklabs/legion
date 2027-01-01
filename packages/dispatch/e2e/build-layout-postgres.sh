@@ -17,6 +17,8 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
 
+built_from=$(date -u +%Y-%m-%dT%H:%M:%S.%6NZ)
+
 "$pgbin/initdb" -D "$data" -U postgres --auth=trust --no-sync --wal-segsize=1 -E UTF8 --locale=C.UTF-8
 if ! "$pgbin/pg_ctl" -D "$data" -l "$scratch/postgres.log" -w start \
   -o "-h '' -k '$scratch' -c shared_preload_libraries=pg_textsearch -c pg_textsearch.compress_segments=off -c fsync=off -c synchronous_commit=off -c jit=off"; then
@@ -32,4 +34,6 @@ env -i DATABASE_URL="postgresql://postgres@/dispatch_e2e?host=$scratch&sslmode=d
   HOME=/nonexistent XDG_CONFIG_HOME=/nonexistent XDG_DATA_HOME=/nonexistent "$dispatch" migrate
 "${psql[@]}" -d postgres -c 'create database dispatch_e2e_migrated template dispatch_e2e allow_connections false'
 "$pgbin/pg_ctl" -D "$data" -m fast -w stop
+printf '%s\n%s\n' "$built_from" "$(date -u +%Y-%m-%dT%H:%M:%S.%6NZ)" \
+  >"$data/dispatch-e2e-archive-clock"
 tar -C "$data" --exclude=./postmaster.opts -cf "$output" .

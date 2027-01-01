@@ -200,6 +200,8 @@ core.CheckResultInput excluded none
 core.CheckResultInput failed none
 core.CheckResultInput negative_control none
 core.CheckResultInput observed none
+core.CheckResultInput ran none
+core.CheckResultInput request_id none
 core.CheckResultInput role none
 core.CheckResultInput run none
 core.CheckResultInput run_branch none
@@ -796,6 +798,7 @@ conversations.EditCommentInput base_revision none
 conversations.EditCommentInput blocks[].from none
 conversations.EditCommentInput blocks[].id none
 conversations.EditCommentInput body none
+conversations.EditCommentInput words_revision none
 conversations.EditMessageInput actor.act.agent none
 conversations.EditMessageInput actor.act.run none
 conversations.EditMessageInput actor.act.scopes[] none
@@ -2368,6 +2371,7 @@ routes.EditAskV2Input options[].id none
 routes.EditAskV2Input options[].label none
 routes.EditAskV2Input question none
 routes.EditAskV2Input urgency none
+routes.EditAskV2Input words_revision none
 routes.ResolveAskInput actor.act.agent none
 routes.ResolveAskInput actor.act.run none
 routes.ResolveAskInput actor.act.scopes[] none

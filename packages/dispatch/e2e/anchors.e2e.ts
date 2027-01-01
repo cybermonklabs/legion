@@ -1,5 +1,5 @@
 /** @stack real live document edits with the server's anchor state read back */
-import type { Page } from "@playwright/test";
+import type { Locator, Page } from "@playwright/test";
 import type { Comment } from "../web/src/api/types";
 
 import {
@@ -293,3 +293,115 @@ test("on a touch screen 1280 px wide, a tap just over Clear filter clears it, an
     await context.close();
   }
 });
+
+const COUNTED = [
+  "The first paragraph has enough words to fill its line and to go on to a second one, so that words stand right beside its count.",
+  "The second paragraph also has enough words to fill its line and to go on to a second one, right beside its own count.",
+  "First item",
+  "Second item",
+] as const;
+
+function pressedAround(count: Locator) {
+  return count.evaluate((button) => {
+    const pill = [...button.querySelectorAll("span")].at(-1);
+    const article = button.closest("article");
+    const column = button.closest("aside");
+    if (pill === undefined || article === null || column === null) {
+      throw new Error("the count stands in no document");
+    }
+    const lost = (box: DOMRect) => {
+      const points: string[] = [];
+      for (let x = box.left + 1; x < box.right; x += 2) {
+        for (let y = box.top + 1; y < box.bottom; y += 2) {
+          const hit = document.elementFromPoint(x, y);
+          if (!button.contains(hit)) points.push(`${x - box.left}, ${y - box.top}`);
+        }
+      }
+      return points;
+    };
+    const area = button.getBoundingClientRect();
+    const reaches = (box: DOMRect) =>
+      Math.min(area.right, box.right) - Math.max(area.left, box.left) > 0.5 &&
+      Math.min(area.bottom, box.bottom) - Math.max(area.top, box.top) > 0.5;
+    const covered: string[] = [];
+    const range = document.createRange();
+    const words = document.createTreeWalker(article, NodeFilter.SHOW_TEXT);
+    for (let text = words.nextNode(); text !== null; text = words.nextNode()) {
+      if (column.contains(text)) continue;
+      range.selectNodeContents(text);
+      if ([...range.getClientRects()].some(reaches)) covered.push(text.textContent ?? "");
+    }
+    const controls: string[] = [];
+    for (const other of document.querySelectorAll("a, button")) {
+      if (other === button || !other.checkVisibility()) continue;
+      if (reaches(other.getBoundingClientRect())) {
+        controls.push(other.getAttribute("aria-label") ?? other.textContent ?? "");
+      }
+    }
+    return {
+      controls,
+      covered,
+      height: Math.round(area.height),
+      lost: lost(area),
+      lostOfPill: lost(pill.getBoundingClientRect()),
+      width: Math.round(area.width),
+    };
+  });
+}
+
+for (const width of [390, 1366]) {
+  // SLOW(>=2s): a cold load of the spec with its margin on a touch screen
+  test(`on a touch screen ${width} px wide the count beside a block takes a press over 44 by 44 px, over no words and no other control, and each count of two close list items takes its own`, async ({
+    browser,
+  }) => {
+    await createProject({ key: "CORE", name: "Core" });
+    const [first, second, item, next] = COUNTED;
+    const issue = await createIssue({
+      project: "CORE",
+      spec: `${first}\n\n${second}\n\n- ${item}\n- ${next}\n`,
+      title: "Counts by touch",
+    });
+    for (const text of COUNTED) {
+      await createComment(issue.key, {
+        anchor: { artifact: "spec", quote: text.slice(0, 10) },
+        body: `A comment on ${text.slice(0, 10)}.`,
+      });
+    }
+    const context = await asUser(browser, "alice", {
+      hasTouch: true,
+      viewport: { height: 900, width },
+    });
+
+    try {
+      const page = await context.newPage();
+      await page.goto(`/issues/${issue.key}/spec`);
+      const counts = page.getByRole("button", { name: "1 references on block" });
+      await expect(counts).toHaveCount(COUNTED.length);
+      expect(
+        await page.evaluate(() => matchMedia("(any-pointer: coarse)").matches),
+        "UNKNOWN: the window has no touch screen, so no press area stands"
+      ).toBe(true);
+      const whole = { controls: [], covered: [], height: 44, lost: [], lostOfPill: [], width: 44 };
+      for (const at of [0, 1]) {
+        await expect
+          .poll(() => pressedAround(counts.nth(at)), {
+            message: `the count of paragraph ${at + 1}`,
+          })
+          .toEqual(whole);
+      }
+      for (const at of [2, 3]) {
+        await expect
+          .poll(() => pressedAround(counts.nth(at)), {
+            message: `the count of list item ${at - 1}`,
+          })
+          .toMatchObject({ covered: [], lostOfPill: [] });
+      }
+      const box = await counts.nth(1).boundingBox();
+      if (box === null) throw new Error("the second count is not drawn");
+      await page.touchscreen.tap(box.x + 2, box.y + box.height - 2);
+      await expect(page.getByText("References for this block")).toBeVisible();
+    } finally {
+      await context.close();
+    }
+  });
+}
