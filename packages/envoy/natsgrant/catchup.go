@@ -8,6 +8,7 @@ import (
 
 const (
 	heartbeatVerb     = "heartbeat"
+	oldMailVerb       = "old_mail"
 	readServiceKey    = "_read_service"
 	catchupReplyToken = "catchup"
 )
@@ -15,12 +16,16 @@ const (
 const (
 	// CatchupHeartbeats permits duplicate receipt during a replica's initial unqueued interval.
 	CatchupHeartbeats = native.CatchupPrefix + heartbeatVerb + ".session.*.*"
+	// CatchupOldMail is where a replica hands a question for old mail to the one that reads it. Its last two tokens are
+	// those of the session's call.
+	CatchupOldMail = native.CatchupPrefix + oldMailVerb + ".service.*.*"
 	// CatchupQueue keeps each non-heartbeat request on one replica.
 	CatchupQueue = "envoy-catchup"
 	// CatchupStoreInbox is separate from every session and operator reply address.
 	CatchupStoreInbox = ReplyRoot + "._catchup_store"
 	// CatchupAnswerInbox is the inbox prefix (nats.CustomInboxPrefix) of the read service's answering
-	// login, under which the server says when that login ends (LoginSubject).
+	// login, under which it hears when that login ends (LoginSubject), and the one word that comes back
+	// for a question on CatchupOldMail.
 	CatchupAnswerInbox = ReplyRoot + "._catchup_answer"
 )
 
@@ -52,15 +57,16 @@ func CatchupStore() Permissions {
 	})
 }
 
-// CatchupAnswer cannot publish into a store or answer outside the dedicated session prefix.
+// CatchupAnswer cannot publish into a store. It answers sessions on the dedicated prefix alone, and its own replicas ask
+// each other for old mail.
 // It holds LoginSubject because a session's mail goes out only while the service knows when this login ends.
 func CatchupAnswer() Permissions {
-	subscribe := []string{CatchupHeartbeats, CatchupHeartbeats + " " + CatchupQueue}
+	subscribe := []string{CatchupHeartbeats, CatchupHeartbeats + " " + CatchupQueue, CatchupOldMail}
 	for _, verb := range []string{"list", "mail", "receipt", "refuse", "read"} {
 		subscribe = append(subscribe, native.CatchupPrefix+verb+".session.*.* "+CatchupQueue)
 	}
 	return built(Permissions{
-		Publish:   []string{native.SessionInboxPrefix + "*.*." + catchupReplyToken + ".>", LoginSubject},
+		Publish:   []string{native.SessionInboxPrefix + "*.*." + catchupReplyToken + ".>", LoginSubject, CatchupOldMail, CatchupAnswerInbox + ".>"},
 		Subscribe: append(subscribe, CatchupAnswerInbox+".>"),
 	})
 }
