@@ -280,7 +280,7 @@ func lessOriginHeldRefs(r jjRead, git func(args ...string) (string, error), list
 	if len(pointed) == 0 {
 		return listed, work, nil
 	}
-	refs, err := git("ls-remote", "--heads", "--tags", "origin")
+	refs, err := git("-c", "credential.interactive=false", "ls-remote", "--heads", "--tags", "origin")
 	if err != nil {
 		return listed, work, nil
 	}
