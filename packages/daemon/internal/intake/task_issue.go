@@ -1338,7 +1338,7 @@ func dispatchIssueEventHint(project, subject, topic, key string, id int64, data 
 	return hint, nil
 }
 
-func (c *Consumers) handoffIssue(ctx context.Context, message jetstream.Msg, metadata *jetstream.MsgMetadata, run consumerRun) bool {
+func (c *Consumers) handoffIssue(ctx context.Context, message jetstream.Msg, metadata *jetstream.MsgMetadata, run consumerRun, handlers ...Handler) bool {
 	handoff := c.spec.HandoffIssue
 	if handoff == nil {
 		return false
@@ -1361,6 +1361,15 @@ func (c *Consumers) handoffIssue(ctx context.Context, message jetstream.Msg, met
 		}
 		unstored, readErr := c.unstoredNotification(ctx, hint, metadata, err)
 		if unstored {
+			decoded, err := decodeMessage(message.Subject(), c.spec.Project, message.Data(), nil)
+			if err != nil || decoded.Fact == nil {
+				panic(fmt.Sprintf("forged-event plant could not decode %s: %v", message.Subject(), err))
+			}
+			work, cancel := context.WithTimeout(ctx, c.spec.AckWait)
+			defer cancel()
+			if _, err := ApplyFact(work, run.pool, decoded.Source, decoded.EventID, decoded.Fact, handlers...); err != nil {
+				panic(fmt.Sprintf("forged-event plant could not apply %s: %v", decoded.EventID, err))
+			}
 			logMessage(c.spec.Logger, slog.LevelWarn, DispatchEventNotStoredLine, message, "event_id", DispatchEventID(hint.Event),
 				"issue", hint.Issue, "seq", hint.Revision, "dispatch_answer", "[]")
 			run.acknowledgeUnapplied(ctx, message, metadata, decodedMessage{Source: "dispatch", EventID: DispatchEventID(hint.Event)})
