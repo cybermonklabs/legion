@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 )
@@ -85,7 +86,7 @@ func hasDispatchJudgeShape(credential *model.Credential) bool {
 		credential.ProjectScope == cipheroauth.ProjectScopeNone && len(credential.Projects) == 0
 }
 
-func judgeAdmits(admission *JudgeAdmission, method string, path PathValues) bool {
+func judgeAdmits(admission *routing.JudgeAdmission, method string, path PathValues) bool {
 	if admission == nil || method != http.MethodGet {
 		return false
 	}
@@ -163,7 +164,7 @@ func (s *Server) BrokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 	if err != nil {
 		return model.Actor{}, false, s.VerifyRefusal(r, err)
 	}
-	if err := CheckBrokerSessionAssignment(r.Context(), s.Deps.Store.Pool, verified.Caller); err != nil {
+	if err := CheckBrokerSessionAssignment(store.WithSystemWork(r.Context()), s.Deps.Store.Pool, verified.Caller); err != nil {
 		return model.Actor{}, false, err
 	}
 	if borrowed, writes := r.Context().Value(borrowedTokenKey{}).(*borrowedToken); writes && verified.Caller.Delegated {
@@ -228,12 +229,17 @@ func (s *Server) BrokerCallerStands(ctx, asking context.Context, q Queryer, r *h
 	return nil
 }
 
+// CheckBrokerSessionAssignment refuses a pod's token whose session runs in another Sandbox or for another person.
+// It decides who the caller is, so no caller's sight can admit its read: on a pool, ctx is the server's own work.
 func CheckBrokerSessionAssignment(ctx context.Context, q Queryer, caller ciphertoken.Caller) error {
 	if !caller.PersonPod || caller.Session == "" {
 		return nil
 	}
-	current, err := CurrentSessionMove(ctx, q, caller.Session)
-	if err != nil {
+	var current sessionMoveCurrent
+	if err := store.AsOwnerIn(ctx, q, store.OwnerReadsAccess, func(q store.Queryer) (err error) {
+		current, err = CurrentSessionMove(ctx, q, caller.Session)
+		return err
+	}); err != nil {
 		return fmt.Errorf("read the session's current Sandbox assignment: %w", err)
 	}
 	if current.Sandbox != "" && (caller.SandboxUID != current.Sandbox || model.CanonicalLogin(caller.Person) != current.Person) {
@@ -481,6 +487,6 @@ func (s *Server) CallerResolvesAgain(r *http.Request) error {
 	}
 	defer AuthTimeOf(r.Context()).Span()()
 	return s.AskCredential(r, func() error {
-		return s.BrokerCallerStands(r.Context(), r.Context(), s.Deps.Store.Pool, r)
+		return s.BrokerCallerStands(store.WithSystemWork(r.Context()), r.Context(), s.Deps.Store.Pool, r)
 	})
 }
