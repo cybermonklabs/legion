@@ -582,7 +582,7 @@ func seedRunStartsWaitingRun(t *testing.T, db *store.Store, artifactID string) *
 	seedRunStartsDocument(t, db, artifactID)
 	runStartsExec(t, db, `
 		insert into artifact_versions (artifact_id, number, markdown)
-		select $1::uuid, n, $2::text from generate_series(1, $3::integer) n order by n`,
+		select $1::uuid, n, $2::text from generate_series(1, $3::integer - 1) n order by n`,
 		artifactID, text, versions)
 	storeRunStartsForm(t, db, artifactID, 1, first)
 	requireRunStartsWaitingFixture(t, db, artifactID, text, versions)
