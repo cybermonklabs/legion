@@ -149,7 +149,7 @@ func ConversationClause(alias, viewerParam string) string {
 // takes longer than to read them.
 func ConversationClauseAmongAsked(alias, viewerParam string) string {
 	writer := writingSession(alias + ".author")
-	return clause("ConversationClauseAmongAsked", `(case when `+ViewerFlag(viewerParam, "open")+` and `+alias+`.direct_session_id is not null and `+alias+`.reply_to is null
+	return clause("ConversationClauseAmongAsked", `(case when `+ViewerFlag(viewerParam, "open")+` and `+alias+`.direct_session_id is not null
 		then `+alias+`.direct_session_id = (`+viewerParam+`::jsonb->>'session') or (`+SessionClauseAmongAsked(alias+`.direct_session_id`, viewerParam)+`
 			and (`+writer+` is null or `+SessionClauseAmongAsked(writer, viewerParam)+`)
 			and (`+alias+`.author->>'kind' is distinct from 'session' or coalesce(`+alias+`.author->>'id', '') = '' or `+SessionClauseAmongAsked(alias+`.author->>'id'`, viewerParam)+`))
