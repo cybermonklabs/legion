@@ -270,3 +270,31 @@ func TestAVersionsBlocksTakeIDsDerivedFromTheArtifactAndTheirContent(t *testing.
 		})
 	}
 }
+
+func TestAVersionsTextBlockIsReadByTheIDTheVersionGivesIt(t *testing.T) {
+	t.Parallel()
+	const version = "---\ntitle: Kept\n---\n\n# Head\n\nSame.\n\nSame.\n\n- A **strong** item\n\n" +
+		"| Name |\n| --- |\n| cell |\n\n```go\nx := 1\n```\n"
+	want := []string{"---\ntitle: Kept\n---", "# Head", "Same.", "Same.", "A **strong** item", "Name", "cell", "```go\nx := 1\n```"}
+	_, tree := stampedPaths(t, stampedArtifact, version)
+	var got []string
+	Walk(tree, func(node *Node) bool {
+		body, found, err := VersionBlockText(stampedArtifact, version, node.ID())
+		if err != nil {
+			t.Fatalf("read the %s %q: %v", node.Type, node.ID(), err)
+		}
+		if holdsText := isTextblock(node.Type) || node.Type == "frontmatter"; found != holdsText {
+			t.Errorf("the %s %q is found %t, want %t", node.Type, node.ID(), found, holdsText)
+		}
+		if found {
+			got = append(got, body)
+		}
+		return true
+	})
+	if !slices.Equal(got, want) {
+		t.Errorf("the version's text blocks read\n\t%q\nwant\n\t%q", got, want)
+	}
+	if body, found, err := VersionBlockText(otherArtifact, version, tree.Children[1].ID()); err != nil || found {
+		t.Errorf("another artifact's version answers the heading's id with %q, %t, %v", body, found, err)
+	}
+}
