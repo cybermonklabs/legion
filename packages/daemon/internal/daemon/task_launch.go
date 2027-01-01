@@ -30,6 +30,29 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
+func (w *workflowRuntime) sendTaskTake(ctx context.Context, client dispatch.TaskWorkflowClient, saved store.SavedTaskTake) (refused bool, err error) {
+	var inputs []dispatch.WorkflowDependencyInput
+	if saved.TakeBasis != "" {
+		if err := json.Unmarshal([]byte(saved.TakeBasis), &inputs); err != nil {
+			return false, fmt.Errorf("read the saved dependency inputs for %s task %s: %w", saved.Issue, saved.Task, err)
+		}
+	}
+	grant, err := client.TakeTask(ctx, saved.Issue, saved.Task, dispatch.TaskTake{
+		TeamRun: saved.TeamRun, RequestID: saved.RequestID, ReadinessRevision: saved.ReadinessRevision, DependencyInputs: inputs,
+	})
+	if taskCustodyRefusal(err) {
+		return true, w.bootStore.RefuseTaskTake(ctx, saved)
+	}
+	if err != nil {
+		return false, err
+	}
+	if err := w.bootStore.RecordTaskTake(ctx, saved, grant.Attempt); err != nil {
+		return false, err
+	}
+	w.readTaskIssueAgain(saved.Issue)
+	return false, nil
+}
+
 func (w *workflowRuntime) launchSelectedTask(ctx context.Context, snapshot dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot) error {
 	client, ok := w.dispatch.(dispatch.TaskWorkflowClient)
 	if !ok {
@@ -85,29 +108,6 @@ func (w *workflowRuntime) launchSelectedTask(ctx context.Context, snapshot dispa
 		return nil
 	}
 	return w.runSelectedTask(ctx, client, snapshot, slot, attempt)
-}
-
-func (w *workflowRuntime) sendTaskTake(ctx context.Context, client dispatch.TaskWorkflowClient, saved store.SavedTaskTake) (refused bool, err error) {
-	var inputs []dispatch.WorkflowDependencyInput
-	if saved.TakeBasis != "" {
-		if err := json.Unmarshal([]byte(saved.TakeBasis), &inputs); err != nil {
-			return false, fmt.Errorf("read the saved dependency inputs for %s task %s: %w", saved.Issue, saved.Task, err)
-		}
-	}
-	grant, err := client.TakeTask(ctx, saved.Issue, saved.Task, dispatch.TaskTake{
-		TeamRun: saved.TeamRun, RequestID: saved.RequestID, ReadinessRevision: saved.ReadinessRevision, DependencyInputs: inputs,
-	})
-	if taskCustodyRefusal(err) {
-		return true, w.bootStore.RefuseTaskTake(ctx, saved)
-	}
-	if err != nil {
-		return false, err
-	}
-	if err := w.bootStore.RecordTaskTake(ctx, saved, grant.Attempt); err != nil {
-		return false, err
-	}
-	w.readTaskIssueAgain(saved.Issue)
-	return false, nil
 }
 
 // taskWorkHold names what holds an issue's task work back.
