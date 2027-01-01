@@ -28,15 +28,7 @@ func TestTheWorkflowWritesNoOlderEventsLinksOverANewerRead(t *testing.T) {
 			rig.client.linkPullRequest(t, reconcileRunning, "https://github.com/acme/widgets/pull/9")
 			want := []linkedPull{first}
 			if read {
-				row, err := rig.client.IssueRow(t.Context(), reconcileRunning)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if err := store.Transact(t.Context(), rig.w.pool, func(ctx context.Context, tx pgx.Tx) error {
-					return rig.w.engine.TakeReadLinks(ctx, tx, intake.ObservedIssue(row))
-				}); err != nil {
-					t.Fatalf("take the links of the read at 3: %v", err)
-				}
+				takeRowLinks(t, rig, reconcileRunning)
 				linkedAll(t, rig, reconcileRunning, "the read at 3", first, second)
 				want = []linkedPull{first, second}
 			}
@@ -69,15 +61,7 @@ func TestAnOlderReadStillInFlightLeavesTheLinksOfANewerRead(t *testing.T) {
 			want := []linkedPull{first}
 			if newer {
 				rig.client.linkPullRequest(t, reconcileRunning, "https://github.com/acme/widgets/pull/9")
-				row, err := rig.client.IssueRow(t.Context(), reconcileRunning)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if err := store.Transact(t.Context(), rig.w.pool, func(ctx context.Context, tx pgx.Tx) error {
-					return rig.w.engine.TakeReadLinks(ctx, tx, intake.ObservedIssue(row))
-				}); err != nil {
-					t.Fatalf("take the links of the read at 3: %v", err)
-				}
+				takeRowLinks(t, rig, reconcileRunning)
 				linkedAll(t, rig, reconcileRunning, "the read at 3", first, second)
 				if got := viewOf(t, rig.w.pool, reconcileRunning).LastDispatchSeq; got != older.Seq {
 					t.Fatalf("premise: the read at 3 left %s at sequence %d, want it at %d, where the older read takes links", reconcileRunning, got, older.Seq)
@@ -91,5 +75,18 @@ func TestAnOlderReadStillInFlightLeavesTheLinksOfANewerRead(t *testing.T) {
 			}
 			linkedAll(t, rig, reconcileRunning, "the read at 2", want...)
 		})
+	}
+}
+
+func takeRowLinks(t *testing.T, rig *issueReconcileRig, key string) {
+	t.Helper()
+	row, err := rig.client.IssueRow(t.Context(), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Transact(t.Context(), rig.w.pool, func(ctx context.Context, tx pgx.Tx) error {
+		return rig.w.engine.TakeReadLinks(ctx, tx, intake.ObservedIssue(row))
+	}); err != nil {
+		t.Fatalf("take the links of the read of %s: %v", key, err)
 	}
 }

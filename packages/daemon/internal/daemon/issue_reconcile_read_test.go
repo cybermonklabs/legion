@@ -736,7 +736,6 @@ func TestEachReadOfARowGivesTheRecordItsLinks(t *testing.T) {
 		rig.giveUp(t, rig.client.linkPullRequest(t, reconcileRunning, link), 11)
 		rig.w.reconcileIssues(t.Context(), issueReconcileOnGiveUp, []string{reconcileRunning})
 		rig.settleTaskAdmission(t)
-		t.Logf("after the read %s stands at sequence %d", reconcileRunning, viewOf(t, rig.w.pool, reconcileRunning).LastDispatchSeq)
 		linked(t, rig, reconcileRunning, "the give-up read alone", want)
 	})
 	t.Run("the listing's read of a behind root that admission takes", func(t *testing.T) {
