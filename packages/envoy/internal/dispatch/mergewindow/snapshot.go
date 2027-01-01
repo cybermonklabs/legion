@@ -122,7 +122,7 @@ func BuildSnapshot(in SnapshotInput, now time.Time) Snapshot {
 			s.owedReadDue = sooner(s.owedReadDue, p.ReadOwedAt.Add(GitHubReadBound+time.Nanosecond))
 		}
 		s.PullRequests[i] = pr
-		newer = newer || queuedAndRead(pr) && !slices.ContainsFunc(in.Queue, func(e QueueEntry) bool { return e.Number == pr.Number })
+		newer = newer || queuedAndRead(&pr) && !slices.ContainsFunc(in.Queue, func(e QueueEntry) bool { return e.Number == pr.Number })
 	}
 	if in.QueueReadAt == nil || in.ReadAt != nil && in.QueueReadAt.Before(*in.ReadAt) || now.Sub(*in.QueueReadAt) > GitHubReadBound || newer || queueDisorder(in.Queue) != "" {
 		s.QueueUnread = "the merge queue of " + in.Repo

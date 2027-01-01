@@ -7,11 +7,17 @@ import "slices"
 // from Head; a QueueHead that is not "" and differs from Head is unread on its own too, so a
 // snapshot that carries it without that mark is still unread.
 func QueuePlaceUnread(pr PullRequest) bool {
+	return queuePlaceUnread(&pr)
+}
+
+// queuePlaceUnread is QueuePlaceUnread read through a pointer, so the window's predicates, which
+// run for each pair of pull requests, copy no PullRequest to ask it.
+func queuePlaceUnread(pr *PullRequest) bool {
 	return slices.Contains(pr.Unread, UnreadQueue) || pr.QueueHead != "" && pr.QueueHead != pr.Head
 }
 
-func queuedAndRead(pr PullRequest) bool {
-	return pr.Queued && !QueuePlaceUnread(pr)
+func queuedAndRead(pr *PullRequest) bool {
+	return pr.Queued && !queuePlaceUnread(pr)
 }
 
 func (pr PullRequest) unreadAs(fact, text string) Readiness {
