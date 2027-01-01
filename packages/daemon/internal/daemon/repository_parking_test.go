@@ -577,8 +577,12 @@ func TestTheIssueReconcileParksAnUnreadRepositoryWhoseReadsFailOrGoUnanswered(t 
 					h.w.wakeIssueReconcile("LEGION-3691")
 				}
 				h.runReconciling(t, 2*time.Hour)
-				if got, want := installs.called(gadgets), h.w.reads().rereads+2; got != want {
-					t.Fatalf("%d reads of orbit/gadgets in 2 h of the issue reconcile's retries, want %d: the wake's, the ladder's re-reads and one parked try an hour after it parked", got, want)
+				want, overlap := h.w.reads().rereads+2, 0
+				if unanswered {
+					overlap = 1
+				}
+				if got := installs.called(gadgets); got < want || got > want+overlap {
+					t.Fatalf("%d reads of orbit/gadgets in 2 h of the issue reconcile's retries, want %d to %d: the wake's, the ladder's re-reads, at most one recovery read that starts while the parking read goes unanswered, and one parked try an hour after it parked", got, want, want+overlap)
 				}
 			})
 		}
@@ -612,6 +616,47 @@ func TestAFollowOnAnotherRepositoryReadsNoParkedRepository(t *testing.T) {
 	}
 }
 
+func TestAFollowCutShortByAnUnansweredReadSpendsTheNewWorkOfEachIssueThatNeedsTheRepository(t *testing.T) {
+	t.Parallel()
+	const owed, fresh = "LEGION-3697", "LEGION-3698"
+	refresher := newRefresherFake()
+	installs := &unansweredInstallations{installations: &installations{}, calls: map[string]int{}, hang: map[string]bool{}}
+	installs.setFailing(errors.New("GitHub answered 502"), zetaImplement)
+	calls := productionAppCalls()
+	calls.attempt = 300 * time.Millisecond
+	w, client, _, _ := repositoryRigWith(t, installs.installations, refresher.install, withReads(func(reads *repositoryReadBounds) {
+		reads.attempt = 300 * time.Millisecond
+	}), func(w *workflowRuntime) { w.installs, w.appCalls = installs, &calls })
+	rigHandlers(w)
+	liveRoot(t, w, client, owed)
+	liveRoot(t, w, client, fresh)
+	parkLive(t, refresher, w, installs.installations)
+	client.show(issue(owed, "zeta/tools", "todo", true, "", 2), issue(fresh, "zeta/tools", "todo", true, "", 2))
+	listed := client.listingCount()
+	w.requestFollowFor(owed, false)
+	testwait.Eventually(t, "the follow's pass for "+owed+", which leaves it owed on the parked zeta/tools", func() bool {
+		return client.listingCount() > listed && len(w.followReasons()) != 0
+	})
+	refresher.settle(t)
+	installs.mu.Lock()
+	installs.hang[zetaImplement] = true
+	installs.mu.Unlock()
+	before := installs.called(zetaImplement)
+	w.requestFollowOf(fresh)
+	testwait.Eventually(t, "the new-work read of zeta/tools for "+fresh+", which GitHub does not answer", func() bool {
+		return installs.called(zetaImplement) > before
+	})
+	refresher.settle(t)
+	listed = client.listingCount()
+	refresher.run(t, 30*time.Minute)
+	if passes := client.listingCount() - listed; passes < 3 {
+		t.Fatalf("%d follow passes in 30 min, want the follow's retries of %s and %s", passes, owed, fresh)
+	}
+	if got := installs.called(zetaImplement) - before; got != 1 {
+		t.Fatalf("%d reads of the parked zeta/tools after the follow request for %s, want 1: its new work is spent by the read that the pass made for %s, which GitHub did not answer", got, fresh, owed)
+	}
+}
+
 func TestAnIssueReconcileWakeReadsOnlyTheParkedRepositoryItsIssueNeeds(t *testing.T) {
 	t.Parallel()
 	const gadgets = "implement orbit/gadgets"
@@ -630,11 +675,11 @@ func TestAnIssueReconcileWakeReadsOnlyTheParkedRepositoryItsIssueNeeds(t *testin
 	if got := h.installs.reads(gadgets); got != before {
 		t.Fatalf("%d reads of orbit/gadgets after the issue reconcile woke for LEGION-3692 on acme/widgets, want %d: that wake does not need orbit/gadgets", got, before)
 	}
-	h.client.show(issue("LEGION-3693", "orbit/gadgets", "todo", true, "", 1))
-	h.w.wakeIssueReconcile("LEGION-3693")
+	h.client.show(issue("LEGION-3689", "orbit/gadgets", "todo", true, "", 1))
+	h.w.wakeIssueReconcile("LEGION-3689")
 	h.runReconciling(t, 0)
 	if got := h.installs.reads(gadgets); got != before+1 {
-		t.Fatalf("%d reads of orbit/gadgets after the issue reconcile woke for LEGION-3693 on it, want %d: that wake needs it", got, before+1)
+		t.Fatalf("%d reads of orbit/gadgets after the issue reconcile woke for LEGION-3689 on it, want %d: that wake needs it, and its pass prepares it before LEGION-3691, whose ancestor read fails", got, before+1)
 	}
 }
 

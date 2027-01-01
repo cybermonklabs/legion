@@ -100,10 +100,10 @@ func (w *workflowRuntime) spreadIssueReconcileFresh(listed []dispatch.IssueSumma
 	w.issueReconcileFresh.spread(keys)
 }
 
-func (w *workflowRuntime) freshFollowRepositories(listed []dispatch.IssueSummary, follows func(key string) bool, every bool) map[string]bool {
+func (w *workflowRuntime) freshFollowRepositories(listed []dispatch.IssueSummary, follows func(key string) bool, every bool) map[string][]string {
 	w.followMu.Lock()
 	defer w.followMu.Unlock()
-	needed := map[string]bool{}
+	needed := map[string][]string{}
 	for _, summary := range listed {
 		if !follows(summary.Key) {
 			continue
@@ -112,7 +112,8 @@ func (w *workflowRuntime) freshFollowRepositories(listed []dispatch.IssueSummary
 			w.followFresh.add(summary.Key)
 		}
 		if w.followFresh.issues[summary.Key] {
-			needed[strings.ToLower(summary.ResolvedRepo)] = true
+			repo := strings.ToLower(summary.ResolvedRepo)
+			needed[repo] = append(needed[repo], summary.Key)
 		}
 	}
 	if every {
@@ -121,10 +122,12 @@ func (w *workflowRuntime) freshFollowRepositories(listed []dispatch.IssueSummary
 	return needed
 }
 
-func (w *workflowRuntime) takeFollowFresh(key string) {
+func (w *workflowRuntime) takeFollowFresh(keys ...string) {
 	w.followMu.Lock()
 	defer w.followMu.Unlock()
-	w.followFresh.take(key)
+	for _, key := range keys {
+		w.followFresh.take(key)
+	}
 }
 
 func (r *repositories) parkedStreakLocked(name ghrepo.Repository) *readStreak {

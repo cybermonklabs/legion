@@ -2030,12 +2030,17 @@ func (w *workflowRuntime) followListing(ctx context.Context, only map[string]boo
 			continue
 		}
 		if !cut {
-			read := reading
+			read, repo := reading, strings.ToLower(summary.ResolvedRepo)
 			w.takeFollowFresh(summary.Key)
-			if needed[strings.ToLower(summary.ResolvedRepo)] {
+			fresh, needs := needed[repo]
+			if needs {
 				read = forNewWork(reading)
 			}
 			prepared, owesFollow := w.prepareRecorded(read, intake.ListedIssue(summary), recorded, false, reads)
+			if _, tried := reads[repo]; needs && tried {
+				w.takeFollowFresh(fresh...)
+				delete(needed, repo)
+			}
 			cut = reading.Err() != nil
 			if !cut && !owesFollow {
 				follow = append(follow, prepared)
