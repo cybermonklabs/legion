@@ -6,6 +6,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"go/types"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -141,82 +142,71 @@ func sequentialNames(path string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	file, err := parser.ParseFile(token.NewFileSet(), path, nil, parser.SkipObjectResolution)
+	files := token.NewFileSet()
+	file, err := parser.ParseFile(files, path, nil, parser.SkipObjectResolution)
 	if err != nil {
 		return nil, err
 	}
+	info := &types.Info{Defs: map[*ast.Ident]types.Object{}, Uses: map[*ast.Ident]types.Object{}}
+	config := types.Config{Error: func(error) {}}
+	_, _ = config.Check(file.Name.Name, files, []*ast.File{file}, info)
 	var sequential []string
 	for _, decl := range file.Decls {
 		fn, ok := decl.(*ast.FuncDecl)
 		if !ok || fn.Recv != nil || !strings.HasPrefix(fn.Name.Name, "Test") || !slices.Contains(names, fn.Name.Name) {
 			continue
 		}
-		if !callsParallel(fn) {
+		if !callsParallel(fn, info) {
 			sequential = append(sequential, fn.Name.Name)
 		}
 	}
 	return sequential, nil
 }
 
-func callsParallel(fn *ast.FuncDecl) bool {
-	name := testingT(fn.Type)
-	if name == "" || fn.Body == nil {
+func callsParallel(fn *ast.FuncDecl, info *types.Info) bool {
+	param := testingT(fn.Type)
+	if param == nil || fn.Body == nil || info.Defs[param] == nil {
 		return false
 	}
-	found := false
-	ast.Inspect(fn.Body, func(node ast.Node) bool {
-		switch node := node.(type) {
-		case *ast.FuncLit:
-			return !declares(node.Type, name)
-		case *ast.CallExpr:
-			selector, ok := node.Fun.(*ast.SelectorExpr)
-			if !ok || selector.Sel.Name != "Parallel" || len(node.Args) != 0 {
-				return true
-			}
-			if receiver, ok := selector.X.(*ast.Ident); ok && receiver.Name == name {
-				found = true
-			}
-		}
-		return !found
-	})
-	return found
-}
-
-func testingT(fn *ast.FuncType) string {
-	if fn.Params == nil || len(fn.Params.List) != 1 || len(fn.Params.List[0].Names) != 1 {
-		return ""
-	}
-	star, ok := fn.Params.List[0].Type.(*ast.StarExpr)
-	if !ok {
-		return ""
-	}
-	selector, ok := star.X.(*ast.SelectorExpr)
-	if !ok || selector.Sel.Name != "T" {
-		return ""
-	}
-	if pkg, ok := selector.X.(*ast.Ident); !ok || pkg.Name != "testing" {
-		return ""
-	}
-	if name := fn.Params.List[0].Names[0].Name; name != "_" {
-		return name
-	}
-	return ""
-}
-
-func declares(fn *ast.FuncType, name string) bool {
-	for _, fields := range []*ast.FieldList{fn.Params, fn.Results} {
-		if fields == nil {
+	for _, statement := range fn.Body.List {
+		expression, ok := statement.(*ast.ExprStmt)
+		if !ok {
 			continue
 		}
-		for _, field := range fields.List {
-			for _, ident := range field.Names {
-				if ident.Name == name {
-					return true
-				}
-			}
+		call, ok := expression.X.(*ast.CallExpr)
+		if !ok || len(call.Args) != 0 {
+			continue
+		}
+		selector, ok := call.Fun.(*ast.SelectorExpr)
+		if !ok || selector.Sel.Name != "Parallel" {
+			continue
+		}
+		if receiver, ok := selector.X.(*ast.Ident); ok && info.Uses[receiver] == info.Defs[param] {
+			return true
 		}
 	}
 	return false
+}
+
+func testingT(fn *ast.FuncType) *ast.Ident {
+	if fn.Params == nil || len(fn.Params.List) != 1 || len(fn.Params.List[0].Names) != 1 {
+		return nil
+	}
+	star, ok := fn.Params.List[0].Type.(*ast.StarExpr)
+	if !ok {
+		return nil
+	}
+	selector, ok := star.X.(*ast.SelectorExpr)
+	if !ok || selector.Sel.Name != "T" {
+		return nil
+	}
+	if pkg, ok := selector.X.(*ast.Ident); !ok || pkg.Name != "testing" {
+		return nil
+	}
+	if name := fn.Params.List[0].Names[0]; name.Name != "_" {
+		return name
+	}
+	return nil
 }
 
 func constraintOf(path string) (string, error) {

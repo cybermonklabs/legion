@@ -28,11 +28,12 @@ groups: each group takes one shard, and the rest share the pool, which needs one
 each top-level test that does not call t.Parallel in a group: rules_go moves a pool test to
 another shard whenever a test is added before it, and a pool shard runs its sequential tests one
 after another, so two of them can push it past its deadline on one commit and not the next. The
-runner asks //tools/tagged-tests which of the tag's tests those are (--sequential), and runs no
-test while one of them is in neither a group nor the skip. A pool shard of parallel tests takes
-about as long as its longest test. A parallel test that needs a shard apart from the pool can
-join a light group: it starts once the group's sequential tests end, and runs alone when it is
-the group's only parallel test.
+runner asks //tools/tagged-tests which of the tag's tests those are (--sequential): the tests
+whose body holds no statement `t.Parallel()` on the test's own t (a call in a branch, a loop or a
+function literal does not count), and runs no test while one of them is in neither a group nor
+the skip. A pool shard of parallel tests takes about as long as its longest test. A parallel test
+that needs a shard apart from the pool can join a light group: it starts once the group's
+sequential tests end, and runs alone when it is the group's only parallel test.
 
 No test depends on another having run, and no two write one directory.
 

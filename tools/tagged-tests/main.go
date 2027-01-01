@@ -18,7 +18,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	flags.SetOutput(stderr)
 	flags.Usage = func() { fmt.Fprintln(stderr, usage) }
 	tag := flags.String("tag", "", "the build tag whose tests to name")
-	sequential := flags.Bool("sequential", false, "name, one a line, the tag's Test functions that do not call Parallel on their own *testing.T")
+	sequential := flags.Bool("sequential", false, "name, one a line, the tag's Test functions whose body holds no statement calling Parallel on their own *testing.T")
 	if err := flags.Parse(args); err != nil {
 		return 2
 	}
