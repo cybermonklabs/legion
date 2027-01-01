@@ -1410,7 +1410,11 @@ func migrateHeadTemplate(databaseURL string) error {
 }
 
 func migrateHeadOn(ctx context.Context, database *Store) error {
-	if err := database.Migrate(ctx); err != nil {
+	return migrateHeadSetOn(ctx, database, database.migrationSet)
+}
+
+func migrateHeadSetOn(ctx context.Context, database *Store, load func() ([]pgmigrate.Migration, error)) error {
+	if _, err := database.MigrateLoaded(ctx, load, pgmigrate.Through(latestVersion)); err != nil {
 		return fmt.Errorf("migrate the head template using the production baseline: %w", err)
 	}
 	if _, err := database.BuildSearchIndexes(ctx); err != nil {
