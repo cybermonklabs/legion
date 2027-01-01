@@ -13,9 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-type requestTimer struct {
-	waits *atomic.Pointer[metrics.HistogramSeries]
-}
+type requestTimer struct{ waits *metrics.HistogramSeries }
 
 func withRequestTime(tracer pgx.QueryTracer, timer requestTimer) pgx.QueryTracer {
 	if tracer == nil {
@@ -106,7 +104,7 @@ func (t requestTimer) TraceAcquireEnd(ctx context.Context, _ *pgxpool.Pool, _ pg
 		waited := time.Since(span.started)
 		span.timing.AddPoolWait(waited)
 		if t.waits != nil {
-			t.waits.Load().Observe(waited.Seconds())
+			t.waits.Observe(waited.Seconds())
 		}
 	}
 }

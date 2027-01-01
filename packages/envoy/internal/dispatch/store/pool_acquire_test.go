@@ -151,33 +151,25 @@ func everyPool(p *Pool) []*pgxpool.Pool {
 func TestEachPoolsWaitsCarryTheNameOfItsGauges(t *testing.T) {
 	t.Parallel()
 	p, registry := openMeasuredStore(t)
-	waits := func(name string) float64 { return acquireSample(t, registry, fmt.Sprintf(`_count{pool=%q}`, name)) }
-	takeAndGiveBack(t, p.pool)
-	if alone := p.Stats()[0]; alone.Name != "requests" || waits(alone.Name) != float64(p.pool.Stat().AcquireCount()) {
-		t.Fatalf("with no request pool open the shared pool is %s in Stats, gave out %d connections and its series counts %g, want requests and two equal counts",
-			alone.Name, p.pool.Stat().AcquireCount(), waits(alone.Name))
-	}
-	request, err := openRequestPool(t.Context(), p, asOwner, 1)
+	requests, err := openRequestPoolAtItsShare(t.Context(), p)
 	if err != nil {
 		t.Fatalf("open the request pool: %v", err)
 	}
 	openEveryPool(t, p)
-	pools := append([]*pgxpool.Pool{request.pool}, everyPool(p)...)
+	pools := append([]*pgxpool.Pool{requests.pool}, everyPool(p)...)
 	stats := p.Stats()
 	if len(pools) != len(stats) {
 		t.Fatalf("this test acquires from %d pools and Stats names %d", len(pools), len(stats))
 	}
-	if stats[0].Name != "requests" || stats[1].Name != "system" {
-		t.Fatalf("Stats names the request pool %s and the shared pool beside it %s, want requests and system", stats[0].Name, stats[1].Name)
-	}
 	for i, pool := range pools {
-		gaveOut, seen := pool.Stat().AcquireCount(), waits(stats[i].Name)
 		for range i + 1 {
 			takeAndGiveBack(t, pool)
 		}
-		want := float64(pool.Stat().AcquireCount() - gaveOut)
-		if got := waits(stats[i].Name) - seen; got != want || want < float64(i+1) {
-			t.Errorf("the pool %s gave out %g connections and its series counts %g", stats[i].Name, want, got)
+	}
+	for i, stat := range stats {
+		want := float64(pools[i].Stat().AcquireCount())
+		if got := acquireSample(t, registry, fmt.Sprintf(`_count{pool=%q}`, stat.Name)); got != want || want < float64(i+1) {
+			t.Errorf("the pool %s gave out %g connections and its series counts %g", stat.Name, want, got)
 		}
 	}
 

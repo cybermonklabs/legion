@@ -10,6 +10,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup/listentry"
 	"github.com/sjawhar/envoy/internal/catchup/lists"
 	"github.com/sjawhar/envoy/internal/catchup/mailrules"
@@ -43,8 +44,10 @@ func renewedList(t *testing.T, change func(*listentry.List)) lists.State {
 	if change != nil {
 		change(&list)
 	}
+	log := stores.Identity{Name: "log-a.v1"}
+	log.Info.Config.Subjects = bus.StreamCapturableSubjects()
 	return lists.State{
-		Session: "ses_a", Log: stores.Identity{Name: "log-a.v1"}, Mailboxes: stores.Identity{Name: "mail-a.v1"},
+		Session: "ses_a", Log: log, Mailboxes: stores.Identity{Name: "mail-a.v1"},
 		Newest:     &mailrules.ListEntry{LogID: "log-a.v1", Number: 90, FirstNumber: 40, WriteID: ownWrite, FirstWrite: firstWrite, Kind: kindList},
 		NewestList: list,
 	}
@@ -55,7 +58,7 @@ func TestEachAnswerHasTheFieldsOfItsStatus(t *testing.T) {
 	shown := &native.SessionList{
 		SessionListBase: native.SessionListBase{LogID: "log-a.v1", ListSeq: 40, Write: firstWrite}, ListID: "list-a",
 		Topics:    at.NewestList.Topics,
-		LeavesOut: leavesOut("ses_a", fullScope, at.NewestList),
+		LeavesOut: leavesOut(at, fullScope),
 		TakenOff:  at.NewestList.TakenOff,
 	}
 	require.NotEmpty(t, shown.LeavesOut, "a topic over all of Dispatch leaves something out")
@@ -117,6 +120,19 @@ func TestEachAnswerHasTheFieldsOfItsStatus(t *testing.T) {
 			require.Equal(t, row.want.Status, read.Result.Status)
 		})
 	}
+}
+
+func TestAnAnswerNamesAsNotStoredWhatItsLogDoesNotStore(t *testing.T) {
+	t.Parallel()
+	const ofALaterBuild, ofThisBuild = "notifications.later.>", "notifications.whatsapp.>"
+	at := renewedList(t, func(l *listentry.List) { l.Topics = []string{ofALaterBuild, ofThisBuild} })
+	at.Log.Info.Config.Subjects = []string{ofALaterBuild}
+	scope := fullScope
+	scope.Member = native.TokenMemberFull
+	require.Equal(t, []native.SessionTopicGap{
+		{Topic: ofALaterBuild, What: []string{"private_projects"}},
+		{Topic: ofThisBuild, What: []string{"not_stored"}},
+	}, listOf(at, scope).LeavesOut)
 }
 
 func TestEachWaitLiesInItsRange(t *testing.T) {
