@@ -39,7 +39,7 @@ const (
 	wrongPause = time.Second
 )
 
-const signUsage = `usage: ` + logURLsSetting + `=<urls> [` + nativeURLsSetting + `=<urls>] envoy-infra fanout sign (--token-file <path> | --seed-file <path>) [--inbox-prefix <prefix>] --kubeconfig <path> --namespace <ns> --statefulset <name> [--native-statefulset <name>] [--freeze-ends <time>]
+const signUsage = `usage: ` + logURLsSetting + `=<urls> [` + nativeURLsSetting + `=<urls>] envoy-infra fanout sign (--token-file <path> | --seed-file <path>) [--inbox-prefix <prefix>] --kubeconfig <path> --namespace <ns> --statefulset <name> [--native-namespace <ns> --native-statefulset <name>] [--freeze-ends <time>]
   checks each note of a lost message (sign.<slice> in the bucket ` + native.FanoutBucket + `). While one stands, every slice
     of fan-out stops. The command lets each server lead the note's stream in turn and compares what it
     shows with the note. It removes a note when all three show the right messages, or all three show
@@ -50,13 +50,17 @@ const signUsage = `usage: ` + logURLsSetting + `=<urls> [` + nativeURLsSetting +
     static user. Exactly one is required.
   --inbox-prefix is the prefix of the command's reply inboxes, where the user may take no other. With
     --token-file it is an operator's, ` + natsgrant.OperatorInbox + `, unless it is given.
-  --kubeconfig is a file whose current context is the hub's cluster. In --namespace it needs get on the
-    StatefulSets, and get and update on the ConfigMap ` + topology.LackingServers + `. No server that this
-    ConfigMap names gets the lead, and while it names one each note stays. Before the first turn the
-    command writes its own entry there, ` + ownEntry + `, and takes it out once a server that
-    lacks nothing leads again. After an interruption the entry stays: run the command again.
-  --statefulset is the StatefulSet of the servers of ` + logURLsSetting + `, and --native-statefulset that of the
-    servers of ` + nativeURLsSetting + `. Each has three servers.
+  --namespace and --statefulset name the StatefulSet of the servers of ` + logURLsSetting + `, and
+    --native-namespace and --native-statefulset that of the servers of ` + nativeURLsSetting + `. Each has three
+    servers, and each set stands in a namespace of its own.
+  --kubeconfig is a file whose current context is the hub's cluster. In each namespace it needs get on the
+    StatefulSet, and get and update on the ConfigMap ` + topology.LackingServers + `, the record of that set.
+    No server that the record names gets the lead, and while it names one each note of that set stays.
+    Before the first turn on a set the command writes its own entry into the record, ` + ownEntry + `,
+    and takes it out once a server that lacks nothing leads again. After an interruption the entry stays:
+    run the command again. Without a note, a run takes it out once it is older than 30 minutes.
+    A server that shows a wrong message where another shows the right one gets the entry
+    ` + wrongEntry + `<server>. Only a person takes that one out, once the server is repaired.
   --freeze-ends is the end of the freeze that keeps the hub's machines from restarting, in RFC 3339.
     Without one, turns start only between 08:00Z and 01:30Z.
   Exit codes: 0 no note counts any more; 1 a note stays, or a failure; 2 usage.
@@ -67,6 +71,7 @@ type options struct {
 	tokenFile, seedFile, inbox     string
 	kubeconfig, namespace          string
 	statefulSet, nativeStatefulSet string
+	nativeNamespace                string
 	freezeEnds                     time.Time
 }
 
@@ -77,7 +82,8 @@ func readOptions(args []string, getenv func(string) string) (o options, err erro
 	flags.StringVar(&o.seedFile, "seed-file", "", "the static user's nkey seed file")
 	flags.StringVar(&o.inbox, "inbox-prefix", "", "the prefix of the reply inboxes")
 	flags.StringVar(&o.kubeconfig, "kubeconfig", "", "the kubeconfig file whose current context is the hub's cluster")
-	flags.StringVar(&o.namespace, "namespace", "", "the hub's namespace")
+	flags.StringVar(&o.namespace, "namespace", "", "the namespace of the log's servers")
+	flags.StringVar(&o.nativeNamespace, "native-namespace", "", "the namespace of the mailboxes' servers")
 	flags.StringVar(&o.statefulSet, "statefulset", "", "the StatefulSet of the log's servers")
 	flags.StringVar(&o.nativeStatefulSet, "native-statefulset", "", "the StatefulSet of the mailboxes' servers")
 	flags.Func("freeze-ends", "the end of the freeze, in RFC 3339", func(value string) (err error) {
@@ -105,10 +111,10 @@ func readOptions(args []string, getenv func(string) string) (o options, err erro
 	switch {
 	case o.logURLs == "":
 		return o, errors.New(logURLsSetting + " is required")
-	case (o.nativeURLs == "") != (o.nativeStatefulSet == ""):
-		return o, errors.New(nativeURLsSetting + " and --native-statefulset go together")
-	case o.nativeStatefulSet == o.statefulSet:
-		return o, errors.New("--statefulset and --native-statefulset name one StatefulSet")
+	case (o.nativeURLs == "") != (o.nativeStatefulSet == ""), (o.nativeURLs == "") != (o.nativeNamespace == ""):
+		return o, errors.New(nativeURLsSetting + ", --native-namespace and --native-statefulset go together")
+	case o.nativeNamespace == o.namespace:
+		return o, errors.New("--namespace and --native-namespace name one namespace, and each set of servers has one of its own")
 	}
 	return o, nil
 }
@@ -152,7 +158,6 @@ func sign(ctx context.Context, args []string, getenv func(string) string, now fu
 // check is one run of the command.
 type check struct {
 	hub        hub
-	record     record
 	clock      hubClock
 	now        func() time.Time
 	freezeEnds time.Time
@@ -168,20 +173,19 @@ func (c *check) open(ctx context.Context, o options) error {
 	if err != nil {
 		return err
 	}
-	c.record = record{client: client, namespace: o.namespace}
 	type set struct {
-		urls, statefulSet string
-		holds             []topology.ServerSet
+		urls, namespace, statefulSet string
+		holds                        []topology.ServerSet
 	}
-	sets := []set{{o.logURLs, o.statefulSet, []topology.ServerSet{topology.LogServers, topology.NativeServers}}}
+	sets := []set{{o.logURLs, o.namespace, o.statefulSet, []topology.ServerSet{topology.LogServers, topology.NativeServers}}}
 	if o.nativeURLs != "" {
 		sets = []set{
-			{o.logURLs, o.statefulSet, []topology.ServerSet{topology.LogServers}},
-			{o.nativeURLs, o.nativeStatefulSet, []topology.ServerSet{topology.NativeServers}},
+			{o.logURLs, o.namespace, o.statefulSet, []topology.ServerSet{topology.LogServers}},
+			{o.nativeURLs, o.nativeNamespace, o.nativeStatefulSet, []topology.ServerSet{topology.NativeServers}},
 		}
 	}
 	for _, set := range sets {
-		servers, err := declaredServers(ctx, client, o.namespace, set.statefulSet)
+		servers, err := declaredServers(ctx, client, set.namespace, set.statefulSet)
 		if err != nil {
 			return err
 		}
@@ -189,14 +193,13 @@ func (c *check) open(ctx context.Context, o options) error {
 		if err != nil {
 			return fmt.Errorf("connect to the servers of %s: %w", set.statefulSet, err)
 		}
-		opened := &side{conn: conn, servers: servers, sets: set.holds}
+		opened := &side{conn: conn, servers: servers, sets: set.holds, record: record{client: client, namespace: set.namespace, servers: servers}}
 		for _, held := range set.holds {
 			c.hub[held] = opened
 		}
 		if opened.js, err = conn.JetStream(); err != nil {
 			return err
 		}
-		c.record.servers = append(c.record.servers, servers...)
 	}
 	return nil
 }
@@ -228,31 +231,52 @@ func (c *check) printf(format string, values ...any) {
 	fmt.Fprintf(c.stdout, format+"\n", values...)
 }
 
-// run returns an error for each note that stays, and for whatever keeps it from knowing.
+// run returns an error for each note that stays, and for whatever keeps it from knowing. Each set of servers
+// has its turns, its entries and the end of its notes for itself.
 func (c *check) run(ctx context.Context) error {
-	counted, unknown := c.counted(ctx)
-	if len(counted) == 0 {
-		if unknown != nil {
-			return unknown
+	counted, failed := c.counted(ctx)
+	isKnown := failed == nil
+	switch {
+	case len(counted) != 0:
+		if err := c.mayStart(counted); err != nil {
+			return errors.Join(failed, err)
 		}
-		return c.withoutNote(ctx)
+	case isKnown:
+		c.printf("no note counts, so no lead moves")
 	}
-	for _, n := range counted {
-		s, _, err := c.streamOf(n)
+	turns, cancel := context.WithTimeout(ctx, turnsLimit)
+	defer cancel()
+	for _, s := range c.hub.sides() {
+		of := slices.DeleteFunc(slices.Clone(counted), func(n note) bool { return !s.mayHold(n.stream()) })
+		switch {
+		case len(of) != 0:
+			failed = errors.Join(failed, c.settle(ctx, turns, s, of))
+		case isKnown:
+			failed = errors.Join(failed, c.withoutNote(ctx, s))
+		}
+	}
+	return failed
+}
+
+// mayStart refuses turns for notes on a set that has not the servers for a check, and outside the
+// permitted hours.
+func (c *check) mayStart(notes []note) error {
+	for _, n := range notes {
+		s, err := c.hub.of(n.stream())
 		if err != nil {
 			return err
 		}
 		if len(s.servers) != hubServers {
-			return errors.Join(unknown, fmt.Errorf("every note stays: %s", n.stays(s.servers, nil)))
+			return fmt.Errorf("every note stays: %s", n.stays(s.servers, nil))
 		}
 	}
-	if now := c.now(); !turnsFit(now, c.freezeEnds) {
-		return errors.Join(unknown, errors.New("every note stays: turns of the lead start only between 08:00Z and 01:30Z, or earlier than 30 minutes before the end of a freeze that --freeze-ends names"))
+	if !turnsFit(c.now(), c.freezeEnds) {
+		return errors.New("every note stays: turns of the lead start only between 08:00Z and 01:30Z, or earlier than 30 minutes before the end of a freeze that --freeze-ends names")
 	}
 	if !c.freezeEnds.IsZero() {
 		c.printf("the operator names a freeze that ends at %s", c.freezeEnds.UTC().Format(time.RFC3339))
 	}
-	return errors.Join(unknown, c.settle(ctx, counted))
+	return nil
 }
 
 // counted prints each note and gives those under a present identity.
@@ -280,74 +304,74 @@ func (c *check) counted(ctx context.Context) (counted []note, unknown error) {
 	return counted, unknown
 }
 
-// withoutNote leaves the entry of an interrupted run, since without a note nothing shows which server lacks
-// nothing.
-func (c *check) withoutNote(ctx context.Context) error {
-	c.printf("no note counts, so no lead moves")
-	found, err := c.record.read(ctx)
+// withoutNote takes the entry of a run that was killed out of the record of s, for which no note counts. A
+// younger entry can be that of a run that still goes on.
+func (c *check) withoutNote(ctx context.Context, s *side) error {
+	isOver := false
+	last, err := s.record.end(ctx, func(own topology.LackingEntry) bool {
+		isOver = c.now().Sub(own.Since) > turnsLimit
+		return isOver
+	}, nil)
 	if err != nil {
 		return err
 	}
-	if _, stands := found.stand[ownEntry]; stands {
-		return fmt.Errorf("%s has the entry %s of an interrupted run, and without a note nothing shows which server lacks messages: compare the servers, then take the entry out by hand", topology.LackingServers, ownEntry)
+	if own, stands := last.stand[ownEntry]; stands {
+		return fmt.Errorf("%s has the entry %s since %s, so another run can still be going: run the command again once the entry is older than 30 minutes", s.record, ownEntry, own.Since.UTC().Format(time.RFC3339))
+	}
+	if isOver {
+		c.printf("%s: the entry %s of an interrupted run is out", s.record, ownEntry)
 	}
 	return nil
 }
 
-func (c *check) streamOf(n note) (*side, string, error) {
-	stream := bus.Stream
-	if n.store == signkey.Mailboxes {
-		stream = native.MailboxStream
-	}
-	s, err := c.hub.of(stream)
-	return s, stream, err
-}
-
-// settle lets the servers of each noted store lead in turn, and ends the notes that they prove. The
+// settle lets the servers of s lead each noted store in turn, and ends the notes that they prove. The
 // command's entry goes before the notes do, so that an interruption between the two leaves a note, for
-// which the next run asks the servers again.
-func (c *check) settle(ctx context.Context, notes []note) error {
-	turns, cancel := context.WithTimeout(ctx, turnsLimit)
-	defer cancel()
-	if err := c.record.begin(turns, ownEntryAt(c.now(), c.freezeEnds)); err != nil {
-		return fmt.Errorf("every note stays, and no lead moved: %w", err)
+// which the next run asks the servers again. The servers found wrong are named only after the last turn on
+// s, since an entry keeps its server from the lead of every store there.
+func (c *check) settle(ctx, turns context.Context, s *side, notes []note) error {
+	if err := s.record.begin(turns, ownEntryAt(c.now(), c.freezeEnds)); err != nil {
+		return fmt.Errorf("every note of these servers stays, and no lead moved: %w", err)
 	}
 	var unsettled error
-	for _, store := range []signkey.Store{signkey.Log, signkey.Mailboxes} {
-		of := slices.DeleteFunc(slices.Clone(notes), func(n note) bool { return n.store != store })
+	for _, stream := range []string{bus.Stream, native.MailboxStream} {
+		of := slices.DeleteFunc(slices.Clone(notes), func(n note) bool { return n.stream() != stream })
 		if len(of) == 0 {
 			continue
 		}
-		if err := c.turns(turns, of); err != nil {
+		if err := c.turns(turns, s, stream, of); err != nil {
 			unsettled = errors.Join(unsettled, err)
 		}
 		if turns.Err() != nil {
-			return fmt.Errorf("the run ended before its last turn: every note and the entry %s stay, so run the command again: %w", ownEntry, unsettled)
+			return fmt.Errorf("the run ended before its last turn: every note of these servers stays, and so does the entry %s in %s, so run the command again: %w", ownEntry, s.record, unsettled)
 		}
 	}
-	if unsettled != nil {
-		return errors.Join(c.ended(ctx, notes, entries{}, false), fmt.Errorf("the entry %s stays in %s: %w", ownEntry, topology.LackingServers, unsettled))
+	wrong, unnamed := wrongServers(notes, s.servers, c.now())
+	if unsettled == nil && len(unnamed) != 0 {
+		unsettled = fmt.Errorf("no entry names %s, since no server is known to be better", strings.Join(unnamed, ", "))
 	}
-	last, err := c.record.end(ctx)
+	last, err := s.record.end(ctx, func(topology.LackingEntry) bool { return unsettled == nil }, wrong)
 	if err != nil {
-		return fmt.Errorf("every note stays, and the entry %s can stand, so run the command again: %w", ownEntry, err)
+		return errors.Join(unsettled, fmt.Errorf("every note of these servers stays, and the entry %s can stand, so run the command again: %w", ownEntry, err))
 	}
-	return c.ended(ctx, notes, last, true)
+	for _, entry := range wrong {
+		c.printf("%s: the entry %s%s names a server that showed a wrong message", s.record, wrongEntry, entry.Server)
+	}
+	stay := c.ended(ctx, s, notes, last, unsettled == nil)
+	if unsettled != nil {
+		return errors.Join(stay, fmt.Errorf("the entry %s stays in %s: %w", ownEntry, s.record, unsettled))
+	}
+	return stay
 }
 
 // ended ends each proven note where it may, and returns an error for each that stays.
-func (c *check) ended(ctx context.Context, notes []note, last entries, may bool) error {
+func (c *check) ended(ctx context.Context, s *side, notes []note, last entries, may bool) error {
 	var stay error
+	lacking, _ := last.against(s)
 	for _, n := range notes {
-		s, _, err := c.streamOf(n)
-		if err != nil {
-			return err
-		}
-		lacking, _ := last.against(s)
 		reason := n.stays(s.servers, lacking)
 		switch {
 		case reason == "" && !may:
-			reason = "the lead is not back at a server that lacks nothing, so run the command again"
+			reason = "the entry " + ownEntry + " stays, so run the command again"
 		case reason == "":
 			if err := c.hub.end(ctx, n); err != nil {
 				reason = fmt.Sprintf("run the command again: %v", err)
@@ -364,11 +388,7 @@ func (c *check) ended(ctx context.Context, notes []note, last entries, may bool)
 
 // turns lets each server lead the stream of notes and judges what it shows, and ends with the lead at a
 // server that lacks nothing of them. Without such a server it returns an error.
-func (c *check) turns(ctx context.Context, notes []note) error {
-	s, stream, err := c.streamOf(notes[0])
-	if err != nil {
-		return err
-	}
+func (c *check) turns(ctx context.Context, s *side, stream string, notes []note) error {
 	var complete []string
 	for _, server := range s.servers {
 		if err := c.turn(ctx, s, stream, server, notes); err != nil {
@@ -425,12 +445,12 @@ func (c *check) ask(ctx context.Context, s *side, stream, server string, n note)
 func (c *check) give(ctx context.Context, s *side, stream, server string) error {
 	ctx, cancel := context.WithTimeout(ctx, turnLimit)
 	defer cancel()
-	found, err := c.record.read(ctx)
+	found, err := s.record.read(ctx)
 	if err != nil {
 		return err
 	}
 	if _, named := found.against(s); slices.Contains(named, server) {
-		return fmt.Errorf("%s names it, so it gets no lead", topology.LackingServers)
+		return fmt.Errorf("%s names it, so it gets no lead", s.record)
 	}
 	_, err = s.lead(ctx, stream, server)
 	return err
