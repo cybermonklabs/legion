@@ -551,9 +551,13 @@ Where the disk lacks entries of that list and the transcript there holds no word
   The daemon keeps the original process, session and generation while the pause holds a replacement before it releases the original claim.
   If the replacement already released its original claim, the daemon finishes stopping that process before holding the replacement until Resume.
   A launch that reaches Pause before entering the wake pacing waits there without taking a place.
+  The pause gate also holds a claim that this daemon owns for another project's issue.
   A held role launch keeps its pacing turn if it had already reached it.
   A task start whose turn came during Pause joins the pacing again after Resume.
   Several role launches that received their pacing turns during the pause can start together at Resume.
+  During Pause, no outbox row that launches a role, hands it a task or a message, or starts a production check's look is claimable (`pauseHolds`, `internal/record/outbox.go`).
+  These are the `supervise` rows whose op is `start`, and the rows of the kinds `notice`, `phase_ended`, `hook_prompt`, `cap_prompt` (a kept prompt to an agent of a task), `role_message`, `update_ask`, `agent_message`, `report_return`, `check_wake`, `check_bound`, `wait_due` and `goal_check_due`.
+  A held row takes no lease, so it keeps its place and spends no retry.
   A held message waits for its role to hold its topic again while that role is still active or has a launch owed, including a role stopped by an earlier daemon.
   Another pause holds that message again.
   An exit, failure, retirement or departure from the workflow ends that delivery.
@@ -561,6 +565,9 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Its `held` list shows each held outbox row, its kind, issue, claim where present, and the seconds it has waited.
   The `waitsOn` list can show pending stops left by an earlier daemon.
   The daemon logs `pause: the project is paused` with the pause, who paused and the reason.
+  Against a daemon process that has run no release, `legion project release` answers 409 `PROJECT_PAUSED` during Pause, including a dry run, without recording a release or deleting a pod.
+  The refusal names the pause that stands.
+  A daemon process that has already run a release answers with the view of that release instead, paused or not.
 
 - On upgrade, a pending `pause_stop` row from an earlier daemon is cancelled without stopping the role.
   The daemon logs `outbox pause stop ended its stop row` for such a row, with its cancellation.
