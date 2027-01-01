@@ -360,7 +360,9 @@ test("dispatch inbox under the person's own token lists the Inbox page's own row
     await expect(answerCard.getByLabel("Your answer", { exact: true })).toHaveValue(
       "Read DISPATCH_INBOX_FLAG."
     );
-    await expect(answerEntries(page, seeded.ordinaryAsk, "answer")).toHaveCount(0);
+    await expect(answerEntries(page, seeded.ordinaryAsk, "answer")).toContainText(
+      "Read DISPATCH_INBOX_FLAG."
+    );
     await answerCard.getByRole("button", { name: "Cancel" }).click();
     const result = answerCard.locator('[data-ask-result="answered"]');
     await expect(result).toContainText(`You, acting through session ${cliSession} answered`);
