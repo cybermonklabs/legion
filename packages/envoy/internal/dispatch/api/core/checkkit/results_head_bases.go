@@ -218,7 +218,7 @@ func (c *ComparisonReader) mergedInOrderAsMain(ctx context.Context, heads []deli
 		if row.MergedAt != nil {
 			continue
 		}
-		if learned, refreshed := c.Fills.Refreshed[mergeRowOf(row.Repo, row.Number)]; !refreshed || learned.Pull.MergedAt == nil {
+		if !c.Fills.Refreshed[mergeRowOf(row.Repo, row.Number)] {
 			return false
 		}
 	}

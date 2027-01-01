@@ -442,7 +442,7 @@ func TestAnIssueItsProjectHoldsIsKeptOnlyWhileNoBranchOrTitleNamesAnother(t *tes
 			fake := newFakeGitHub(t)
 			serveFirstSourcePull(t, fake, tc.number, &pull)
 			client := fake.newTestClient()
-			refresh := func() storedHead {
+			refresh := func() readHeadRow {
 				t.Helper()
 				if err := NewAttributor().RefreshPullRequestHead(ctx, pool, client, nil, nil, gadgetsRepo, tc.number, time.Now()); err != nil {
 					t.Fatalf("refresh #%d: %v", tc.number, err)
@@ -982,7 +982,7 @@ func TestAPrivateProjectsIssueItsOwnRepositoryHoldsIsKeptWhenAReadNamesNoReposit
 			fake := newFakeGitHub(t)
 			serveFirstSourcePull(t, fake, tc.number, &pull)
 			client := fake.newTestClient()
-			refresh := func() storedHead {
+			refresh := func() readHeadRow {
 				t.Helper()
 				if err := NewAttributor().RefreshPullRequestHead(ctx, pool, client, nil, nil, gadgetsRepo, tc.number, time.Now()); err != nil {
 					t.Fatalf("refresh #%d: %v", tc.number, err)
