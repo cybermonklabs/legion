@@ -12171,7 +12171,7 @@ pass "prepare --ready-tier brings the finished copy to that tier once it is froz
 
 part_prepare_fill_rules() {
 
-local batch owner='meaning_vectors_owner(text,text)' migrated
+local batch owner='meaning_vectors_owner(text,text)'
 batch="done;meaning_vectors_fill_batch(integer)=$(printf %032d 1)"
 prepare_stop_setup "$tmp/root-prepare-fill-rules"
 FAKE_MIGRATE=carries FAKE_FILL_RULES="$batch;$owner=$(printf %032d 2)" FAKE_FILL_RULES_AFTER="$batch;$owner=$(printf %032d 3)" \
@@ -12180,7 +12180,13 @@ FAKE_MIGRATE=carries FAKE_FILL_RULES="$batch;$owner=$(printf %032d 2)" FAKE_FILL
   fail "a changed function of the ended fill did not stop prepare by its name alone (exit $RC): $(tail -n 5 "$tmp/out")"
 ! grep -qF '/work/before-multiply-1.sql' "$fake/kubectl.log" || fail "prepare went on after the migrate step changed a function of the ended fill"
 grep -qF -- "delete $inst" "$tmp/out" || fail "the stop does not name the instance's delete command: $(cat "$tmp/out")"
+pass "a migrate step that changes a function which the dump's ended fill ran stops prepare by that function's name"
+}
 
+part_prepare_fill_rules_open() {
+
+local batch migrated
+batch="done;meaning_vectors_fill_batch(integer)=$(printf %032d 1)"
 prepare_stop_setup "$tmp/root-prepare-fill-rules-open"
 FAKE_MIGRATE=carries FAKE_FILL_RULES="$batch" FAKE_FILL_RULES_AFTER=open FAKE_TRACK_IO_TIMING=off run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}"
 ((RC == 1)) && grep -qF 'the migrate step opened the fill of meaning_vectors again' "$tmp/out" && grep -qF 'runs with track_io_timing off' "$tmp/out" ||
@@ -12191,16 +12197,16 @@ FAKE_MIGRATE=carries FAKE_FILL_RULES=fail run_cluster prepare "${up_args[@]}" --
 migrated=$(awk '$1 == "create" && $2 == "migrate-dispatch"' "$fake/job-events.log" 2>/dev/null)
 ((RC == 1)) && grep -qF "reading the functions of the meaning_vectors fill on dispatch ended with" "$tmp/out" && [ -z "$migrated" ] ||
   fail "functions of the fill that cannot be read did not stop prepare before the migrate step (exit $RC): $(tail -n 5 "$tmp/out")"
-pass "a migrate step that changes a function which the dump's ended fill ran stops prepare by that function's name, one that opens the fill again does not, and functions that cannot be read stop it before the step"
+pass "a migrate step that opens the dump's ended fill again does not stop prepare, and functions of the fill that cannot be read stop it before the step"
 }
 
-part_prepare_copy_check() {
+part_prepare_copy_check_refusals() {
 
 local check=$tmp/copy-check.sql sum other bad args
 printf 'the check\n' >"$check"
 sum=$(sha256sum <"$check" | cut -d' ' -f1)
 other=$(printf %064d 7)
-prepare_stop_setup "$tmp/root-prepare-copy-check"
+prepare_stop_setup "$tmp/root-prepare-copy-check-refusals"
 for bad in "--copy-check-sql '$tmp/no-check.sql' is not a file|--copy-check-sql $tmp/no-check.sql --copy-check-sha256 $sum" \
   "--copy-check-sql '' is not a file|--copy-check-percent 100" \
   "--copy-check-sha256 '' is not a SHA-256|--copy-check-sql $check" \
@@ -12211,6 +12217,15 @@ for bad in "--copy-check-sql '$tmp/no-check.sql' is not a file|--copy-check-sql 
   run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}" "${args[@]}"
   { ((RC != 0)) && grep -qF -- "${bad%%|*}" "$tmp/out" && no_create; } || fail "prepare took '${bad#*|}', or made something before it refused it (exit $RC): $(tail -n 3 "$tmp/out")"
 done
+pass "prepare refuses a --copy-check-sql that is no file or has another SHA-256, and one without a percent from 1 to 100, before it makes anything"
+}
+
+part_prepare_copy_check() {
+
+local check=$tmp/copy-check.sql sum
+printf 'the check\n' >"$check"
+sum=$(sha256sum <"$check" | cut -d' ' -f1)
+prepare_stop_setup "$tmp/root-prepare-copy-check"
 FAKE_COPY_CHECK=$'comments|author|12|0\ncomments|has no node|12|3\na row of the copy\nquestions|answer: at, as text|4|1' \
   run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}" --copy-check-sql "$check" --copy-check-sha256 "$sum" --copy-check-percent 10
 ((RC == 0)) && grep -qF "prepare --copy-check-sql: 2 of 3 lines are NOT 0: comments: has no node (3 of 12); questions: answer: at, as text (1 of 4); prepare goes on" "$tmp/out" ||
