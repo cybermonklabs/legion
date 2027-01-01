@@ -3,7 +3,8 @@ import { type CDPSession, expect, type Page } from "@playwright/test";
 export const AGENTS = "/api/v1/agents";
 export const STATES = "/api/v1/agents/states";
 export const INBOX = "/api/v2/me/inbox";
-export const CREDENTIALS = "/api/v1/credential-requests";
+export const CREDENTIALS = "/api/v2/credential-requests";
+export const CREDENTIAL_COUNT = "/api/v2/credential-requests/waiting-count";
 export const INBOX_COUNT = "/api/v2/me/inbox?shape=counts";
 
 export function routeOf(url: URL): string {

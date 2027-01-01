@@ -60,7 +60,10 @@ const shellHandlers: RequestHandler[] = [
   http.get("/api/v1/me/agreements", () =>
     Response.json({ rows: [], total: 0, limit: 200, offset: 0 })
   ),
-  http.get("/api/v1/credential-requests", () => Response.json({ pending: [] })),
+  http.get("/api/v2/credential-requests", () =>
+    Response.json({ items: [], limit: 50, offset: 0, total: null })
+  ),
+  http.get("/api/v2/credential-requests/waiting-count", () => Response.json({ count: 0 })),
   http.get("/api/v1/projects/:key/asks/waiting-count", () => Response.json({ count: 0 })),
   http.get("/api/v1/me/asks/by-session", () => Response.json({ sessions: [] })),
   http.get("/api/v1/me/agents/state", () => Response.json({})),

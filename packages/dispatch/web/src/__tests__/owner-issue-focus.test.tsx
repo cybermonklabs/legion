@@ -92,7 +92,7 @@ async function onShell(at: string, body: () => Promise<void>, held: Held) {
   try {
     spies.push(
       spyOn(api, "whoAmI").mockResolvedValue({ event_head: "0", kind: "user", login: LOGIN }),
-      spyOn(api, "getCredentialPending").mockResolvedValue(null),
+      spyOn(api, "getCredentialWaitingCount").mockResolvedValue(null),
       spyOn(api, "getInbox").mockResolvedValue([]),
       spyOn(api, "getMyAgentState").mockResolvedValue({}),
       spyOn(api, "getMyState").mockResolvedValue({}),

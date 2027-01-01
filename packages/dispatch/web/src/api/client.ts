@@ -401,6 +401,15 @@ export function isCredentialFeatureOff(error: unknown): boolean {
   return error instanceof ApiError && error.status === 404 && error.code === "FEATURE_OFF";
 }
 
+async function nullWithoutBroker<T>(read: Promise<T>): Promise<T | null> {
+  try {
+    return await read;
+  } catch (error) {
+    if (isCredentialFeatureOff(error)) return null;
+    throw error;
+  }
+}
+
 export function isDocumentSchemaError(error: unknown): boolean {
   return error instanceof ApiError && error.status === 409 && error.code === "DOC_SCHEMA";
 }
@@ -879,6 +888,7 @@ async function errorFrom(response: Response): Promise<ApiError> {
 
 const REFERENCE_READS_IN_FLIGHT = 6;
 const LIST_PAGE = 200;
+const CREDENTIAL_REQUESTS_PAGE = 50;
 
 const NULL_BODY_STATUSES: ReadonlySet<number> = new Set([101, 204, 205, 304]);
 
@@ -2518,8 +2528,18 @@ export class DispatchApiClient {
     return this.response(path, { headers, signal }, null);
   }
 
-  getCredentialPending() {
-    return this.read("/api/v1/credential-requests", {}, { approver: "me" });
+  getCredentialPending(after?: string) {
+    return nullWithoutBroker(
+      this.read(
+        "/api/v2/credential-requests",
+        {},
+        { limit: CREDENTIAL_REQUESTS_PAGE, ...(after === undefined ? {} : { after }) }
+      )
+    );
+  }
+
+  getCredentialWaitingCount() {
+    return nullWithoutBroker(this.read("/api/v2/credential-requests/waiting-count", {}));
   }
 
   approveCredentialRecord(

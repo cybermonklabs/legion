@@ -44,7 +44,7 @@ export interface AskThread {
 
 type SessionAskCount = NonNullable<Result<"/api/v1/me/asks/by-session", "get">["sessions"]>[number];
 type CredentialRequest = NonNullable<
-  NonNullable<Result<"/api/v1/credential-requests", "get">>["pending"]
+  NonNullable<Result<"/api/v2/credential-requests", "get">>["items"]
 >[number];
 
 export type AgentSession = Agent & { state: AgentStateRow["state"] };

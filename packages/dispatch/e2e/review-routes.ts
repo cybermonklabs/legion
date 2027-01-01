@@ -604,7 +604,12 @@ const INBOX_COUNT_PENDING = "[data-inbox-count-pending]";
 function feedsInboxCount(url: string): boolean {
   const { pathname } = new URL(url);
   const path = apiPath(pathname) ?? "";
-  return path === "credential-requests" || path.startsWith("me/") || pathname === "/auth/whoami";
+  return (
+    path === "credential-requests" ||
+    path === "credential-requests/waiting-count" ||
+    path.startsWith("me/") ||
+    pathname === "/auth/whoami"
+  );
 }
 
 type InFlightRequests = () => Promise<readonly string[]>;

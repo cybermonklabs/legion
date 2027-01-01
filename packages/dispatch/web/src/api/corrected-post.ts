@@ -188,7 +188,7 @@ const NO_POST_FAMILIES: Readonly<Record<string, string>> = {
   components: "a refresh target alone: no query of this build reads it",
   "credential-capabilities": "what the secrets broker can grant",
   "credential-grants": "the credentials the reader granted",
-  "credential-pending": "the credential requests waiting on the reader",
+  "credential-pending": "the credential requests waiting on the reader, and their count",
   decisions: "the issue's decisions, read from its decisions document (census 1.16)",
   "define-citation":
     "the text of the document a definition cites, read to name the block it cites: the document's own words, an accepted suggestion's among them since the accept, and each block's count of comments and asks, never a comment's body",

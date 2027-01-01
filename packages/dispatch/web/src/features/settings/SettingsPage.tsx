@@ -6,7 +6,7 @@ import { meQuery } from "../../api/queries";
 import { PageTitle } from "../../components/PageHeader";
 import { textPrimaryOnCanvas, textSecondaryOnCanvas } from "../../theme/shell-classes";
 import { GrantsSection } from "../credentials/GrantsSection";
-import { credentialPendingQuery } from "../credentials/pending";
+import { credentialWaitingCountQuery } from "../credentials/pending";
 import { SignInsSection } from "../credentials/SignInsSection";
 import { DeliverySettingsForm } from "../delivery/DeliverySettingsForm";
 import { placeInView, whereTheReaderIs } from "../doc/readers-place";
@@ -46,7 +46,7 @@ function fragmentId(hash: string): string | undefined {
 
 export function SettingsPage(): ReactNode {
   useDocumentTitle("Settings · Dispatch");
-  const credentialsAvailable = useQuery(credentialPendingQuery());
+  const credentialsAvailable = useQuery(credentialWaitingCountQuery());
   const me = useQuery(meQuery());
   const { hash } = useLocation();
   const brokerSettled = !credentialsAvailable.isPending;

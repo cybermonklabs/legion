@@ -84,7 +84,7 @@ function renderRail({
 } = {}): { putAgentState: Mock<typeof api.putAgentState> } {
   spies.push(
     spyOn(api, "whoAmI").mockResolvedValue({ event_head: "0", kind: "user", login: "alice" }),
-    spyOn(api, "getCredentialPending").mockResolvedValue(null),
+    spyOn(api, "getCredentialWaitingCount").mockResolvedValue(null),
     spyOn(api, "listPriorities").mockResolvedValue(
       prioritiesAnswer([], { empty: "No priority is live now, so the list is empty." })
     ),

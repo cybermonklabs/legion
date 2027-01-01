@@ -3455,7 +3455,7 @@ test.each([
       dispatch_sign_in: false,
       machine_code_page: false,
     });
-    mocks.getCredentialPending.mockResolvedValue({ pending: [secretRequest()] });
+    mocks.answerCredentialRequests([secretRequest()]);
     try {
       await timesFirstScreenOfLoad(
         `credential-requests-${width}-${threads}`,
@@ -3565,15 +3565,13 @@ test.each(["a list row", "an empty state", "an open reading pane"] as const)(
       dispatch_sign_in: false,
       machine_code_page: false,
     });
-    mocks.getCredentialPending.mockResolvedValue({
-      pending: [
-        secretRequest(
-          content === "an empty state"
-            ? { expires_at: new Date(Date.now() - 60 * 60 * 1000).toISOString(), state: "expired" }
-            : {}
-        ),
-      ],
-    });
+    mocks.answerCredentialRequests([
+      secretRequest(
+        content === "an empty state"
+          ? { expires_at: new Date(Date.now() - 60 * 60 * 1000).toISOString(), state: "expired" }
+          : {}
+      ),
+    ]);
     try {
       await timesFirstScreenOfLoad(
         `credential-beside-${content}`,
@@ -3632,7 +3630,7 @@ test("credential content supplies no target beside a held row", async () => {
     dispatch_sign_in: false,
     machine_code_page: false,
   });
-  mocks.getCredentialPending.mockResolvedValue({ pending: [secretRequest()] });
+  mocks.answerCredentialRequests([secretRequest()]);
   try {
     await onFirstScreenOfLoad(
       "credential-beside-a held row",

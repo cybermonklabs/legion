@@ -37,6 +37,7 @@ import type {
   MyReplyRow,
 } from "../../api/types";
 import { compareTimestamps } from "../../lib/timestamps";
+import { credentialPage } from "../credentials/pending-fixture";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { commentQuery, messageQuery } from "../refs/reference-target";
@@ -155,7 +156,8 @@ function newestTurn(id: string): Element {
 
 function mockCommentReads(): void {
   spy("getIssue", { closed_at: null } as unknown as IssueDetails);
-  spy("getCredentialPending", { pending: [] });
+  spy("getCredentialPending", credentialPage([]));
+  spy("getCredentialWaitingCount", { count: 0 });
   restores.push(
     mockCommentThreadReads([
       {
@@ -545,7 +547,8 @@ test.each(["comment", "message", "ask"] as const)(
     const narrow = widenToReadingPane();
     const viewport = installIntersectionObserver();
     spy("getIssue", { closed_at: null } as unknown as IssueDetails);
-    spy("getCredentialPending", { pending: [] });
+    spy("getCredentialPending", credentialPage([]));
+    spy("getCredentialWaitingCount", { count: 0 });
     spy("getIssueSubscribers", []);
     const reads = threadReads(kind);
     restores.push(reads.read);

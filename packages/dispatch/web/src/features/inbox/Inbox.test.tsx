@@ -96,7 +96,6 @@ import type {
   Ask,
   AskRead,
   Comment,
-  CredentialPendingRow,
   DispatchEvent,
   InboxRow,
   Issue,
@@ -106,7 +105,8 @@ import type {
   Project,
 } from "../../api/types";
 import { focusableIn, focusLost, pressMadeIn } from "../../components/focus-place";
-import { credentialPendingQuery } from "../credentials/pending";
+import { credentialPendingQuery, credentialWaitingCountQuery } from "../credentials/pending";
+import { credentialPage } from "../credentials/pending-fixture";
 import type { DocumentRuntimeValue } from "../doc/runtime";
 import { IssueHeader } from "../issue/IssueHeader";
 import { stateForIssue } from "../issue/pins";
@@ -698,7 +698,7 @@ test("below the split width with no row open, `y` reads as moving nobody on a th
 
 test("a credential request alone is listed and counted by the Blocked on you control, and nothing says nothing needs you", async () => {
   const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
-  mocks.getCredentialPending.mockResolvedValue({ pending: [secretRequest()] });
+  mocks.answerCredentialRequests([secretRequest()]);
   const getCredentialCapabilities = spyOn(api, "getCredentialCapabilities").mockResolvedValue({
     dispatch_sign_in: false,
     machine_code_page: false,
@@ -719,14 +719,12 @@ test("a credential request alone is listed and counted by the Blocked on you con
 
 test("an expired credential request alone is listed with Dismiss, and the Inbox still says nothing needs you", async () => {
   const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
-  mocks.getCredentialPending.mockResolvedValue({
-    pending: [
-      secretRequest({
-        expires_at: new Date(Date.now() - 60 * 60 * 1000).toISOString(),
-        state: "expired",
-      }),
-    ],
-  });
+  mocks.answerCredentialRequests([
+    secretRequest({
+      expires_at: new Date(Date.now() - 60 * 60 * 1000).toISOString(),
+      state: "expired",
+    }),
+  ]);
   const getCredentialCapabilities = spyOn(api, "getCredentialCapabilities").mockResolvedValue({
     dispatch_sign_in: false,
     machine_code_page: false,
@@ -751,14 +749,14 @@ test("an expired credential request alone is listed with Dismiss, and the Inbox 
   }
 });
 
-test("the Blocked on you control counts credential requests beside the asks waiting on you, oldest of either", async () => {
+test("the Blocked on you control adds the count of credential requests to the asks waiting on you, oldest of either, whatever page of the requests is drawn", async () => {
   const getInbox = spyOn(api, "getInbox").mockResolvedValue([
     issueAsk({ created_at: new Date().toISOString() }),
   ]);
-  mocks.getCredentialPending.mockResolvedValue({
-    pending: [
-      secretRequest({ requested_at: new Date(Date.now() - 2 * 24 * 60 * 60 * 1000).toISOString() }),
-    ],
+  mocks.getCredentialPending.mockResolvedValue(credentialPage([secretRequest()], "cursor-1"));
+  mocks.getCredentialWaitingCount.mockResolvedValue({
+    count: 60,
+    oldest_requested_at: new Date(Date.now() - 2 * 24 * 60 * 60 * 1000).toISOString(),
   });
   const getCredentialCapabilities = spyOn(api, "getCredentialCapabilities").mockResolvedValue({
     dispatch_sign_in: false,
@@ -768,7 +766,7 @@ test("the Blocked on you control counts credential requests beside the asks wait
   try {
     await screen.findByRole("link", { name: /Secret request.*DEMO_API_KEY/s });
     expect(
-      await screen.findByRole("button", { name: "Blocked on you: 2 items, oldest 2d" })
+      await screen.findByRole("button", { name: "Blocked on you: 61 items, oldest 2d" })
     ).toBeTruthy();
   } finally {
     unmount();
@@ -792,10 +790,34 @@ test("a credential list that fails to load keeps the Inbox from saying nothing n
   }
 });
 
+test("a page that holds no credential request and has a next one keeps the Inbox from saying nothing needs you, and offers that page", async () => {
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
+  mocks.getCredentialPending.mockImplementation(async (after) =>
+    after === undefined ? credentialPage([], "cursor-1") : credentialPage([secretRequest()])
+  );
+  const getCredentialCapabilities = spyOn(api, "getCredentialCapabilities").mockResolvedValue({
+    dispatch_sign_in: false,
+    machine_code_page: false,
+  });
+  const user = userEvent.setup();
+  const { unmount } = renderInbox();
+  try {
+    const more = await screen.findByRole("button", { name: "Show more credential requests" });
+    expect(screen.queryByText("Nothing needs you")).not.toBeInTheDocument();
+    await user.click(more);
+    expect(await screen.findByRole("link", { name: /Secret request.*DEMO_API_KEY/s })).toBeTruthy();
+    expect(more).not.toBeInTheDocument();
+  } finally {
+    unmount();
+    getCredentialCapabilities.mockRestore();
+    getInbox.mockRestore();
+  }
+});
+
 test("the switch's count is the needs-you count, and no number while it is not known", async () => {
   const getInbox = spyOn(api, "getInbox").mockResolvedValue([issueAsk()]);
-  const listed = Promise.withResolvers<{ pending: CredentialPendingRow[] }>();
-  mocks.getCredentialPending.mockReturnValue(listed.promise);
+  const counting = Promise.withResolvers<{ count: number }>();
+  mocks.getCredentialWaitingCount.mockReturnValue(counting.promise);
   const getCredentialCapabilities = spyOn(api, "getCredentialCapabilities").mockResolvedValue({
     dispatch_sign_in: false,
     machine_code_page: false,
@@ -807,7 +829,7 @@ test("the switch's count is the needs-you count, and no number while it is not k
     expect(control).toHaveAttribute("title", "Blocked on you");
     expect(screen.queryByText(/Blocked on you · \d/)).not.toBeInTheDocument();
 
-    listed.resolve({ pending: [secretRequest()] });
+    counting.resolve({ count: 1 });
     const counted = await screen.findByRole("button", {
       name: /^Blocked on you: 2 items, oldest /,
     });
@@ -850,8 +872,8 @@ test.each([1024, 1279])(
     const user = userEvent.setup();
     const restoreViewport = setInboxViewport({ width });
     const getInbox = spyOn(api, "getInbox").mockResolvedValue([issueAsk()]);
-    const listed = Promise.withResolvers<{ pending: CredentialPendingRow[] }>();
-    mocks.getCredentialPending.mockReturnValue(listed.promise);
+    const counting = Promise.withResolvers<{ count: number }>();
+    mocks.getCredentialWaitingCount.mockReturnValue(counting.promise);
     const getCredentialCapabilities = spyOn(api, "getCredentialCapabilities").mockResolvedValue({
       dispatch_sign_in: false,
       machine_code_page: false,
@@ -867,7 +889,7 @@ test.each([1024, 1279])(
       expect(waiting.textContent).toBe("You");
       expect(hidden(waiting)).toHaveClass("text-xs", "tabular-nums");
 
-      listed.resolve({ pending: [secretRequest()] });
+      counting.resolve({ count: 1 });
       const counted = await screen.findByRole("button", {
         name: /^Blocked on you: 2 items, oldest /,
       });
@@ -896,17 +918,20 @@ test.each([1024, 1279])(
   }
 );
 
-test("Blocked on you draws no number after the credential list's first read failed", async () => {
+test("Blocked on you draws no number after the first read of the credential count failed", async () => {
   const getInbox = spyOn(api, "getInbox").mockResolvedValue([issueAsk()]);
-  mocks.getCredentialPending.mockRejectedValue(
+  mocks.getCredentialWaitingCount.mockRejectedValue(
     new ApiError(503, { code: "AGENT_SECRETS_UNAVAILABLE" })
   );
-  const { unmount } = renderInbox();
+  const { queryClient, unmount } = renderInbox();
   try {
-    expect(await screen.findByText("Couldn't load credential requests.")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Blocked on you" }).textContent).toBe(
-      "Blocked on you"
+    await waitFor(() =>
+      expect(queryClient.getQueryState(credentialWaitingCountQuery().queryKey)?.status).toBe(
+        "error"
+      )
     );
+    const control = await screen.findByRole("button", { name: "Blocked on you" });
+    expect(control.textContent).toBe("Blocked on you");
   } finally {
     unmount();
     getInbox.mockRestore();

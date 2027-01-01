@@ -73,7 +73,11 @@ import {
 import { searchWords } from "../agents/agent-search";
 import type { AskAnswered } from "../ask-body/ask-writes";
 import { CredentialRequestsSection } from "../credentials/CredentialRequestsSection";
-import { type CredentialRequests, useCredentialRequests } from "../credentials/pending";
+import {
+  type CredentialRequests,
+  credentialWaitingCountQuery,
+  useCredentialRequests,
+} from "../credentials/pending";
 import { issueFieldWrite } from "../issue/issue-field-writes";
 import { pickPressesOf } from "../issue/useIssueFieldWrite";
 import { useAgentText } from "../refs/AgentName";
@@ -866,7 +870,11 @@ function emptyStateMessage({
     return NOTHING_MATCHES_FILTERS;
   }
   if (agent !== undefined) return `No open asks from ${agentTitle}`;
-  if (credentials.status !== "listed" || credentials.requests.some(awaitsDecision)) {
+  if (
+    credentials.status !== "listed" ||
+    credentials.requests.some(awaitsDecision) ||
+    (credentials.requests.length === 0 && credentials.next !== undefined)
+  ) {
     return undefined;
   }
   return selection.length === 0 ? "Nothing needs anyone" : "Nothing needs you";
@@ -1191,9 +1199,10 @@ function InboxBody({
   const paneScroller = () =>
     paneRef.current?.querySelector<HTMLElement>(PANE_SCROLLER_SELECTOR) ?? null;
   const adoptedInbox = useMotionHold(inbox.data, listRef);
-  // The credential requests the Inbox lists above its asks: the section, the Blocked on you
-  // control and the empty state all read this one answer.
+  // The credential requests the Inbox lists above its asks: the section and the empty state read
+  // this one answer.
   const credentials = useCredentialRequests();
+  const credentialsWaiting = useQuery(credentialWaitingCountQuery());
   // The person reading is the default when neither the address nor saved view names an assignee.
   const selection = filter.assignees ?? (viewer === undefined ? [] : [viewer]);
   const sort = filter.sort ?? "newest";
@@ -3866,15 +3875,15 @@ function InboxBody({
   // narrows the list to exactly those asks and leaves the credential requests above it: it takes
   // off the four fields, the assignee and the search text with the section it writes, so the
   // list holds every ask the number counts, and keeps the sort, the grouping and the view;
-  // choosing All takes the section off alone. Its number is drawn only once the credential
-  // requests and the sign-in have answered, and never at zero: until then, or while the
-  // requests' first read has failed, the part is drawn without it, since a number that counted
-  // an unread list as empty would be no number of the reader's. No switch is drawn beside an
+  // choosing All takes the section off alone. Its number is drawn only once the count of the
+  // credential requests and the sign-in have answered, and never at zero: until then, or while
+  // that count's first read has failed, the part is drawn without it, since a number that took
+  // an unread count as zero would be no number of the reader's. No switch is drawn beside an
   // agent narrowing or in the Dismissed view, where a count over the whole inbox would
   // contradict the list under it.
   const counted = blockedOnYouCount({
     asksWaiting: askCounts?.asks_waiting,
-    credentials,
+    credentials: credentialsWaiting.data,
     list: adoptedInbox ?? [],
     ownAsks: ownAsks ?? [],
     viewer,
@@ -4621,9 +4630,11 @@ function InboxBody({
       (threads.refused || emptyMessage === undefined) &&
       emptySubject === undefined &&
       credentials.status !== "loading";
+    const credentialSectionDrawn =
+      credentials.requests.length > 0 || credentials.next !== undefined;
     const credentialElementTiming =
-      onlyCredentialSection && credentials.requests.length > 0 ? "inbox-content" : undefined;
-    const failureOnly = onlyCredentialSection && credentials.requests.length === 0;
+      onlyCredentialSection && credentialSectionDrawn ? "inbox-content" : undefined;
+    const failureOnly = onlyCredentialSection && !credentialSectionDrawn;
     return (
       <>
         {headerLineOf(listControls)}

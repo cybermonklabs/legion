@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import type { CredentialPendingRow, InboxRow, SessionAskCount } from "../../api/types";
 import { sessionIssueKeys } from "../agents/agent-search";
 import { tallyBySession } from "../agents/ask-tally";
+import { waitingCountOf } from "../credentials/pending-fixture";
 import { needsYou, waitingOnYou } from "./BlockedOnYou";
 import { askProject } from "./list-row";
 import { inboxNumber } from "./useInboxCount";
@@ -51,13 +52,10 @@ for (const row of INBOX_COUNT_CASES) {
           ? row.asks
           : row.asks.filter((ask) => askProject(ask) === row.project);
 
+      const requests = waitingCountOf(row.credential_requests);
       expect(waitingOnYou(asks, row.viewer).length).toBe(row.waiting_count);
-      expect(needsYou(asks, row.credential_requests, row.viewer).count + row.unread).toBe(
-        row.sidebar
-      );
-      expect(inboxNumber(row.waiting_count + row.unread, row.credential_requests)).toBe(
-        row.sidebar
-      );
+      expect(needsYou(asks, requests, row.viewer).count + row.unread).toBe(row.sidebar);
+      expect(inboxNumber(row.waiting_count + row.unread, requests)).toBe(row.sidebar);
 
       const waitingOnYouBySession = tallyBySession(waitingOnYou(asks, row.viewer));
       const waitingOnAgentBySession = tallyBySession(asks, (ask) => ask.waiting_on === "agent");

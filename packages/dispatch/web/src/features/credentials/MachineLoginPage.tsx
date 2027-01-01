@@ -22,6 +22,7 @@ import { CredentialRecordFacts } from "./CredentialRecordFacts";
 import { machineLoginsQuery, machineName } from "./logic/machineLogins";
 import { signInsQuery } from "./logic/signins";
 import { MachineLoginsSection } from "./MachineLoginsSection";
+import { credentialPendingKey } from "./pending";
 
 function MachineLoginDecision({
   credentialId,
@@ -129,7 +130,7 @@ export function MachineLoginPage(): ReactNode {
       if (boxApprove) {
         void queryClient.invalidateQueries({ queryKey: signInsQuery().queryKey });
       } else {
-        void queryClient.invalidateQueries({ queryKey: ["credential-pending"] });
+        void queryClient.invalidateQueries({ queryKey: credentialPendingKey });
         void queryClient.invalidateQueries({ queryKey: machineLoginsQuery().queryKey });
       }
       if (decided === null) lookup.mutate(press.code);
@@ -161,7 +162,7 @@ export function MachineLoginPage(): ReactNode {
     onSettled: () => submitGuard.release(),
     onSuccess: (decided) => {
       if (!boxApprove) {
-        void queryClient.invalidateQueries({ queryKey: ["credential-pending"] });
+        void queryClient.invalidateQueries({ queryKey: credentialPendingKey });
       }
       if (decided === null) lookup.mutate(lookedUpCode);
     },

@@ -1,4 +1,3 @@
-import { awaitsDecision } from "@legion/contracts/dispatch-api-constants";
 import type { MeInboxCounts } from "@legion/contracts/dispatch-api-v2";
 import {
   hashKey,
@@ -18,13 +17,9 @@ import {
   sessionAskCountsQuery,
   whoAmIQuery,
 } from "../../api/queries";
-import type { CredentialPendingRow } from "../../api/types";
+import type { CredentialRequestsWaitingCountV2 } from "../../api/types";
 import { isHuman, useIsHuman } from "../../hooks/useIsHuman";
-import {
-  type CredentialRequests,
-  credentialPendingQuery,
-  credentialRequestsOf,
-} from "../credentials/pending";
+import { credentialWaitingCountQuery } from "../credentials/pending";
 import { routeIsInbox } from "../refs/page-routes";
 import { INBOX_WAITING_ON_ANYONE } from "./one-read";
 
@@ -36,17 +31,17 @@ export function useSessionAskCounts(notifyOnChangeProps?: NotifyOnChangeProps) {
 
 export function inboxNumber(
   needsYou: number,
-  credentialRequests: readonly Pick<CredentialPendingRow, "state">[]
+  credentials: CredentialRequestsWaitingCountV2 | null
 ): number {
-  return needsYou + credentialRequests.filter(awaitsDecision).length;
+  return needsYou + (credentials?.count ?? 0);
 }
 
 function inboxCountOf(
   counts: MeInboxCounts | undefined,
-  credentials: CredentialRequests
+  credentials: CredentialRequestsWaitingCountV2 | null | undefined
 ): number | undefined {
-  if (counts === undefined || credentials.status !== "listed") return undefined;
-  return inboxNumber(counts.needs_you, credentials.requests);
+  if (counts === undefined || credentials === undefined) return undefined;
+  return inboxNumber(counts.needs_you, credentials);
 }
 
 function useInboxListDrawn(): boolean {
@@ -103,7 +98,7 @@ function useInboxReads(reader: Partial<typeof READER_ONLY> = {}) {
     enabled: human && !listDrawn,
     ...reader,
   });
-  const credentials = useQuery({ ...credentialPendingQuery(), ...reader });
+  const credentials = useQuery({ ...credentialWaitingCountQuery(), ...reader });
   return { counts, credentials, viewer };
 }
 
@@ -113,13 +108,13 @@ export function useInboxCountReads(): void {
 
 export function useInboxCount(): number | undefined {
   const { counts, credentials } = useInboxReads(READER_ONLY);
-  return inboxCountOf(counts.data, credentialRequestsOf(credentials));
+  return inboxCountOf(counts.data, credentials.data);
 }
 
 export function useDrawnInboxCount(): { count: number | undefined; pending: boolean } {
   const { viewer, counts, credentials } = useInboxReads(READER_ONLY);
   const listFetching = useIsFetching({ queryKey: inboxKey }) > 0;
-  const count = inboxCountOf(counts.data, credentialRequestsOf(credentials));
+  const count = inboxCountOf(counts.data, credentials.data);
   const pending = viewer.isFetching || counts.isFetching || credentials.isFetching || listFetching;
   return { count, pending };
 }

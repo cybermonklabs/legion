@@ -15,6 +15,7 @@ import type {
   Project,
 } from "../api/types";
 import { useAgentWorkspace } from "../features/agent-view/agent-workspace";
+import { credentialPage, waitingCountOf } from "../features/credentials/pending-fixture";
 import { AgentWorkspaceNavigation } from "../features/refs/WorkspaceLink";
 import { Sidebar } from "../features/sidebar/Sidebar";
 import { prioritiesAnswer } from "./priorities-answer";
@@ -121,10 +122,17 @@ function renderSidebar(
     });
   }
   const getCredentialPending = spyOn(api, "getCredentialPending");
+  const getCredentialWaitingCount = spyOn(api, "getCredentialWaitingCount");
+  railSpies.push(getCredentialWaitingCount);
   if (pending === "unreadable") {
-    getCredentialPending.mockRejectedValue(new Error("the broker is unreachable"));
+    const unreachable = new Error("the broker is unreachable");
+    getCredentialPending.mockRejectedValue(unreachable);
+    getCredentialWaitingCount.mockRejectedValue(unreachable);
   } else {
-    getCredentialPending.mockResolvedValue(pending === undefined ? null : { pending });
+    getCredentialPending.mockResolvedValue(pending === undefined ? null : credentialPage(pending));
+    getCredentialWaitingCount.mockResolvedValue(
+      pending === undefined ? null : waitingCountOf(pending)
+    );
   }
   if (unreadThreads !== null) {
     railSpies.push(
@@ -219,7 +227,7 @@ test("sidebar counts a pending credential request in the Inbox count, beside the
   }
 });
 
-test("sidebar leaves an expired credential request out of the Inbox count", async () => {
+test("sidebar leaves an expired credential request out of the Inbox count, which asks for the count of the requests and not for their list", async () => {
   const sidebar = renderSidebar(OFF_INBOX, [
     {
       dispatch_scopes: null,
@@ -247,6 +255,7 @@ test("sidebar leaves an expired credential request out of the Inbox count", asyn
   try {
     expect(await screen.findByRole("link", { name: "Inbox 3" })).toBeTruthy();
     expect(screen.queryByRole("link", { name: "Inbox 4" })).not.toBeInTheDocument();
+    expect(sidebar.getCredentialPending).not.toHaveBeenCalled();
   } finally {
     sidebar.view.unmount();
     sidebar.getCredentialPending.mockRestore();

@@ -2,7 +2,7 @@ import { isEventType } from "@legion/contracts/dispatch-api-constants";
 import { focusManager, type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { useEffect } from "react";
 
-import { reaskHeldCredentialList } from "../features/credentials/pending";
+import { reaskHeldCredentialReads } from "../features/credentials/pending";
 import {
   markPendingAskThreadInvalidation,
   markPendingAskThreadsOnIssue,
@@ -199,7 +199,7 @@ export function useEventFeed({
           refreshEverything();
         }
         if (!afterGap && !missedReplay) return;
-        reaskHeldCredentialList(queryClient);
+        reaskHeldCredentialReads(queryClient);
       },
       onEvent: (id, raw) => {
         const position = eventPosition(id);

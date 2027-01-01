@@ -1,9 +1,6 @@
-import { awaitsDecision } from "@legion/contracts/dispatch-api-constants";
-
-import type { CredentialPendingRow, InboxRow } from "../../api/types";
+import type { CredentialRequestsWaitingCountV2, InboxRow } from "../../api/types";
 import { compactAgeWords } from "../../components/list/relative-time";
 import { compareTimestamps, isTimestamp } from "../../lib/timestamps";
-import type { CredentialRequests } from "../credentials/pending";
 import { readsOnePerson } from "./one-read";
 import { isMine } from "./sections";
 import { isSnoozed } from "./snooze";
@@ -33,20 +30,19 @@ export function blockedOnYouText(needs: NeedsYou | undefined): string {
 
 export function needsYou(
   asks: readonly InboxRow[],
-  credentialRequests: readonly CredentialPendingRow[],
+  credentials: CredentialRequestsWaitingCountV2 | null,
   viewer: string | undefined
 ): NeedsYou {
-  const since = [
-    ...waitingOnYou(asks, viewer).map((ask) => ask.created_at),
-    ...credentialRequests.filter(awaitsDecision).map((request) => request.requested_at),
-  ];
+  const own = waitingOnYou(asks, viewer);
+  const since = own.map((ask) => ask.created_at);
+  if (credentials?.oldest_requested_at !== undefined) since.push(credentials.oldest_requested_at);
   const oldest = since
     .filter(isTimestamp)
     .reduce<string | undefined>(
       (earlier, at) => (earlier === undefined || compareTimestamps(at, earlier) < 0 ? at : earlier),
       undefined
     );
-  return { count: since.length, oldest };
+  return { count: own.length + (credentials?.count ?? 0), oldest };
 }
 
 export function blockedOnYouCount({
@@ -58,20 +54,20 @@ export function blockedOnYouCount({
   waitingOn,
 }: {
   readonly asksWaiting: number | undefined;
-  readonly credentials: CredentialRequests;
+  readonly credentials: CredentialRequestsWaitingCountV2 | null | undefined;
   readonly list: readonly InboxRow[];
   readonly ownAsks: readonly InboxRow[];
   readonly viewer: string | undefined;
   readonly waitingOn: string;
 }): NeedsYou | undefined {
-  if (credentials.status !== "listed") return undefined;
+  if (credentials === undefined) return undefined;
   let waiting: NeedsYou | undefined;
   if (!readsOnePerson(waitingOn)) {
-    waiting = needsYou(list, credentials.requests, viewer);
+    waiting = needsYou(list, credentials, viewer);
   } else if (asksWaiting !== undefined) {
     waiting = {
-      count: asksWaiting + credentials.requests.filter(awaitsDecision).length,
-      oldest: needsYou(ownAsks, credentials.requests, viewer).oldest,
+      count: asksWaiting + (credentials?.count ?? 0),
+      oldest: needsYou(ownAsks, credentials, viewer).oldest,
     };
   }
   return waiting !== undefined && waiting.count > 0 ? waiting : undefined;

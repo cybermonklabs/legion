@@ -10,7 +10,8 @@ import { useEventFeed } from "../../api/event-feed";
 import { liveSocketFor } from "../../api/live-socket";
 import { DispatchQueryClient, queryRetryDelay } from "../../api/query-client";
 import { refreshQueries } from "../../api/query-refresh";
-import type { CredentialPendingResponse } from "../../api/types";
+import type { CredentialRequestsV2 } from "../../api/types";
+import { credentialPage } from "../credentials/pending-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { Inbox } from "./Inbox";
 
@@ -23,6 +24,7 @@ const never = () => Promise.withResolvers<never>().promise;
 let whoAmI: Mock<typeof api.whoAmI>;
 let getInbox: Mock<typeof api.getInbox>;
 let getCredentialPending: Mock<typeof api.getCredentialPending>;
+let getCredentialWaitingCount: Mock<typeof api.getCredentialWaitingCount>;
 let getCredentialCapabilities: Mock<typeof api.getCredentialCapabilities>;
 beforeEach(() => {
   window.localStorage.clear();
@@ -35,6 +37,9 @@ beforeEach(() => {
   getCredentialPending = spyOn(api, "getCredentialPending")
     .mockResolvedValueOnce(null)
     .mockImplementation(never);
+  getCredentialWaitingCount = spyOn(api, "getCredentialWaitingCount")
+    .mockResolvedValueOnce(null)
+    .mockImplementation(never);
   getCredentialCapabilities = spyOn(api, "getCredentialCapabilities").mockResolvedValue({
     dispatch_sign_in: false,
     machine_code_page: false,
@@ -44,6 +49,7 @@ afterEach(() => {
   whoAmI.mockRestore();
   getInbox.mockRestore();
   getCredentialPending.mockRestore();
+  getCredentialWaitingCount.mockRestore();
   getCredentialCapabilities.mockRestore();
   focusManager.setFocused(undefined);
 });
@@ -126,6 +132,7 @@ test("with no broker, a focus, a stream refresh and a return to the Inbox neithe
     });
     expect(screen.getByText("Nothing needs you")).toBeTruthy();
     expect(getCredentialPending).toHaveBeenCalledTimes(1);
+    expect(getCredentialWaitingCount).toHaveBeenCalledTimes(1);
   } finally {
     view.unmount();
   }
@@ -136,10 +143,14 @@ function EventFeed(): null {
   return null;
 }
 
-test("with no broker, a gap in the event feed asks the list again once, and a focus does not", async () => {
+test("with no broker, a gap in the event feed asks for the list and the count again once, and a focus does not", async () => {
   const sockets = installFakeLiveSockets();
-  const relisted = Promise.withResolvers<CredentialPendingResponse>();
+  const relisted = Promise.withResolvers<CredentialRequestsV2>();
   getCredentialPending.mockReturnValueOnce(relisted.promise);
+  getCredentialWaitingCount.mockResolvedValueOnce({
+    count: 1,
+    oldest_requested_at: new Date(Date.now() - 3 * 60 * 60 * 1000).toISOString(),
+  });
   const queryClient = productionQueryClient();
   const view = render(
     shell(
@@ -162,6 +173,7 @@ test("with no broker, a gap in the event feed asks the list again once, and a fo
       await Promise.resolve();
     });
     expect(getCredentialPending).toHaveBeenCalledTimes(1);
+    expect(getCredentialWaitingCount).toHaveBeenCalledTimes(1);
 
     const watch = watchEmptyState();
     act(() => sockets.latest().restart());
@@ -184,10 +196,14 @@ test("with no broker, a gap in the event feed asks the list again once, and a fo
     watch.stop();
     expect(watch.blinks).toBe(0);
     expect(getCredentialPending).toHaveBeenCalledTimes(2);
+    expect(getCredentialWaitingCount).toHaveBeenCalledTimes(2);
+    expect(
+      await screen.findByRole("button", { name: "Blocked on you: 1 item, oldest 3h" })
+    ).toBeTruthy();
 
     await act(async () => {
-      relisted.resolve({
-        pending: [
+      relisted.resolve(
+        credentialPage([
           {
             approve_url: "https://secrets.example.com/approve/record-1",
             dispatch_scopes: null,
@@ -198,8 +214,8 @@ test("with no broker, a gap in the event feed asks the list again once, and a fo
             requested_at: new Date().toISOString(),
             session: { enrollment: null, request: null },
           },
-        ],
-      });
+        ])
+      );
     });
     expect(await screen.findByRole("link", { name: /Secret request.*DEMO_API_KEY/s })).toBeTruthy();
     expect(screen.queryByText("Nothing needs you")).not.toBeInTheDocument();

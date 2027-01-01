@@ -1,19 +1,11 @@
 import { expect, spyOn, test } from "bun:test";
 
-import type { CredentialPendingRow, InboxRow } from "../../api/types";
+import type { InboxRow } from "../../api/types";
 import { blockedOnYouText, needsYou } from "./BlockedOnYou";
 import { withWaitingOnPerson } from "./inbox-fixture";
 
-function request(record_id: string, requested_at: string): CredentialPendingRow {
-  return {
-    dispatch_scopes: null,
-    identifiers: ["DEMO_API_KEY"],
-    kind: "agent_secret",
-    reason: "",
-    record_id,
-    requested_at,
-    session: { enrollment: null, request: null },
-  };
+function hoursAgo(hours: number): string {
+  return new Date(Date.now() - hours * 60 * 60 * 1000).toISOString();
 }
 
 function ask(id: string, overrides: Partial<InboxRow> = {}): InboxRow {
@@ -67,7 +59,7 @@ test("the control shows 1h when the oldest blocking ask opened ninety minutes ag
     ask("ask-oldest", { created_at: "2026-09-11T00:00:00Z" }),
   ];
   try {
-    expect(blockedOnYouText(needsYou(asks, [], "alice"))).toBe(
+    expect(blockedOnYouText(needsYou(asks, null, "alice"))).toBe(
       "Blocked on you: 2 items, oldest 1h"
     );
   } finally {
@@ -75,34 +67,30 @@ test("the control shows 1h when the oldest blocking ask opened ninety minutes ag
   }
 });
 
-test("a request whose time cannot be read still counts, and the control's age comes from the rest", () => {
-  const unreadable = request("record-1", "yesterday");
-  const threeHoursAgo = request(
-    "record-2",
-    new Date(Date.now() - 3 * 60 * 60 * 1000).toISOString()
-  );
+test("requests counted with no oldest time still count, and the control's age comes from the rest", () => {
+  const asks = [ask("ask-1", { created_at: hoursAgo(3) })];
 
-  expect(blockedOnYouText(needsYou([], [unreadable, threeHoursAgo], "alice"))).toBe(
+  expect(blockedOnYouText(needsYou(asks, { count: 1 }, "alice"))).toBe(
     "Blocked on you: 2 items, oldest 3h"
   );
-  expect(blockedOnYouText(needsYou([], [unreadable], "alice"))).toBe("Blocked on you: 1 item");
+  expect(blockedOnYouText(needsYou([], { count: 1 }, "alice"))).toBe("Blocked on you: 1 item");
 });
 
-test("an expired credential request is neither counted nor the oldest", () => {
-  const pending = {
-    ...request("record-1", new Date(Date.now() - 3 * 60 * 60 * 1000).toISOString()),
-    state: "pending" as const,
-  };
-  const expired = {
-    ...request("record-2", new Date(Date.now() - 2 * 24 * 60 * 60 * 1000).toISOString()),
-    expires_at: new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString(),
-    state: "expired" as const,
-  };
+test("the control's age is the older of the count's oldest request and the oldest ask", () => {
+  const waiting = { count: 60, oldest_requested_at: hoursAgo(5) };
 
-  expect(blockedOnYouText(needsYou([], [pending, expired], "alice"))).toBe(
-    "Blocked on you: 1 item, oldest 3h"
+  expect(blockedOnYouText(needsYou([], waiting, "alice"))).toBe(
+    "Blocked on you: 60 items, oldest 5h"
   );
-  expect(needsYou([], [expired], "alice").count).toBe(0);
+  for (const [askedHoursAgo, oldest] of [
+    [1, "5h"],
+    [7, "7h"],
+  ] as const) {
+    const asks = [ask("ask-1", { created_at: hoursAgo(askedHoursAgo) })];
+    expect(blockedOnYouText(needsYou(asks, waiting, "alice"))).toBe(
+      `Blocked on you: 61 items, oldest ${oldest}`
+    );
+  }
 });
 
 test("the count is the reader's own questions, and no question before the login resolves", () => {
@@ -114,6 +102,6 @@ test("the count is the reader's own questions, and no question before the login 
     ask("ask-agent", { waiting_on: "agent" }),
   ];
 
-  expect(needsYou(asks, [request("record-1", "yesterday")], undefined).count).toBe(1);
-  expect(needsYou(asks, [], "alice").count).toBe(1);
+  expect(needsYou(asks, { count: 1 }, undefined).count).toBe(1);
+  expect(needsYou(asks, null, "alice").count).toBe(1);
 });
