@@ -122,6 +122,10 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	if tlsEnabled {
 		workerStream = s.stream
 	}
+	operatorRequests, routeErr := operatorRoute(tlsEnabled, p.actorOperators, s.supervisor.deps.Runtime, s.log)
+	if routeErr != nil {
+		return routeErr
+	}
 	var agentRun func(claim.Token, uint64) bool
 	if workflow != nil {
 		agentRun = workflow.agentRunOrdered
@@ -132,6 +136,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	}
 	server := api.NewServer(cfg.Bind, cfg.Port, api.Options{
 		WorkerStream:         workerStream,
+		OperatorRequests:     operatorRequests,
 		State:                state,
 		ConsumerLag:          consumerLag,
 		Intake:               giveUps,

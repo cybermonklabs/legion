@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"path"
 	"path/filepath"
 	"regexp"
@@ -195,6 +196,10 @@ type LauncherAdopt struct {
 	Provision     map[string]string            `json:"provision"`
 	Roles         map[string]LauncherAdoptRole `json:"roles"`
 	Actor         bool                         `json:"actor,omitempty"`
+	// CipherTokenURL is an actor's cipher token route, the https origin that answers the actor
+	// token for Cipher's audience: the actor's launcher keeps that token where each role's login
+	// reads a pod's projected token. Only an actor's adoption names it.
+	CipherTokenURL string `json:"cipherTokenUrl,omitempty"`
 }
 
 // LauncherAdoptRole is one role's part of LauncherAdopt: the launcher token its own connection
@@ -295,6 +300,9 @@ type LauncherDrain struct {
 	ID          string `json:"id"`
 	Reason      string `json:"reason"`
 	ActiveTurns int    `json:"activeTurns"`
+	// ActivationUID is the actor's activation the SIGTERM came in, or empty when the launcher
+	// could not read it. The launcher never sends a notice in another activation.
+	ActivationUID string `json:"activationUid,omitempty"`
 }
 
 // LauncherDrainTaken is the daemon's answer to LauncherDrain of the same ID, on the same actor link:
@@ -1055,6 +1063,8 @@ func (f LauncherDrain) Validate() error {
 		return fmt.Errorf("%w: launcher_drain reason %q is not one lowercase word", ErrMalformedFrame, redact.Runes(f.Reason, 40))
 	case f.ActiveTurns < 0:
 		return fmt.Errorf("%w: launcher_drain counts %d active turns", ErrMalformedFrame, f.ActiveTurns)
+	case f.ActivationUID != "" && !plainName(f.ActivationUID):
+		return fmt.Errorf("%w: launcher_drain activation %q is not one path name", ErrMalformedFrame, redact.Runes(f.ActivationUID, 80))
 	}
 	return nil
 }
@@ -1382,6 +1392,10 @@ func (f LauncherAdopt) Validate() error {
 		return fmt.Errorf("%w: launcher_adopt carries no initArgv", ErrMalformedFrame)
 	case len(f.Provision) == 0 && !f.Actor:
 		return fmt.Errorf("%w: launcher_adopt carries no provision file", ErrMalformedFrame)
+	case f.CipherTokenURL != "" && !f.Actor:
+		return fmt.Errorf("%w: a warm pod's launcher_adopt names a cipherTokenUrl, which only an actor's adoption names", ErrMalformedFrame)
+	case f.CipherTokenURL != "" && !httpsOrigin(f.CipherTokenURL):
+		return fmt.Errorf("%w: launcher_adopt cipherTokenUrl %q is not an https origin", ErrMalformedFrame, f.CipherTokenURL)
 	}
 	for name := range f.Provision {
 		if !plainName(name) {
@@ -1422,6 +1436,14 @@ func (f LauncherAdopt) controllerOnly() bool {
 
 // plainName is whether name is one path element: not empty, not `.` or `..`, and holding no `/`
 // and no NUL.
+// httpsOrigin says whether origin is https://<host>[:port], with no user, path, trailing slash,
+// query or fragment.
+func httpsOrigin(origin string) bool {
+	u, err := url.Parse(origin)
+	return err == nil && u.Scheme == "https" && u.Hostname() != "" && u.User == nil && u.Path == "" && u.RawPath == "" &&
+		u.Opaque == "" && u.RawQuery == "" && !u.ForceQuery && u.Fragment == "" && !strings.Contains(origin, "#")
+}
+
 func plainName(name string) bool {
 	return name != "" && name != "." && name != ".." && !strings.ContainsAny(name, "/\x00")
 }

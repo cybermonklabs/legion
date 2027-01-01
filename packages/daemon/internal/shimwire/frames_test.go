@@ -1264,6 +1264,7 @@ func TestTheActorFramesRoundTripTheirWireLines(t *testing.T) {
 		{"empty saved list result", `{"type":"launcher_saved_list_result","id":"s2"}`, LauncherSavedListResult{ID: "s2"}},
 		{"drain", `{"type":"launcher_drain","id":"d1","reason":"sigterm","activeTurns":2}`, LauncherDrain{ID: "d1", Reason: LauncherDrainSIGTERM, ActiveTurns: 2}},
 		{"drain with no active turn", `{"type":"launcher_drain","id":"d2","reason":"sigterm","activeTurns":0}`, LauncherDrain{ID: "d2", Reason: LauncherDrainSIGTERM}},
+		{"drain of an activation", `{"type":"launcher_drain","id":"d3","reason":"sigterm","activeTurns":1,"activationUid":"act-2"}`, LauncherDrain{ID: "d3", Reason: LauncherDrainSIGTERM, ActiveTurns: 1, ActivationUID: "act-2"}},
 		{"drain taken", `{"type":"launcher_drain_taken","id":"d1"}`, LauncherDrainTaken{ID: "d1"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1333,11 +1334,14 @@ func TestAnActorHelloNamingARoleOrAlsoPoolIsRefused(t *testing.T) {
 }
 
 // An actor's adoption carries no launcher token and may carry no provision file, and only a
-// controller actor's may name no repository; a pod's adoption keeps every rule it had. The controls
-// are the issue actor's and the controller actor's adoptions, which Validate takes.
+// controller actor's may name no repository; only an actor's names a cipher token route, an https
+// origin; a pod's adoption keeps every rule it had. The controls are the issue actor's adoption with
+// and without its cipher route and the controller actor's, which Validate takes.
 func TestAnActorsAdoptionValidatesByTheActorRules(t *testing.T) {
 	t.Parallel()
-	for _, adopt := range []LauncherAdopt{actorAdopt(), controllerActorAdopt()} {
+	withCipher := actorAdopt()
+	withCipher.CipherTokenURL = "https://cipher-token.legion.example:8443"
+	for _, adopt := range []LauncherAdopt{actorAdopt(), controllerActorAdopt(), withCipher} {
 		if err := adopt.Validate(); err != nil {
 			t.Fatalf("control: %+v = %v", adopt, err)
 		}
@@ -1356,6 +1360,9 @@ func TestAnActorsAdoptionValidatesByTheActorRules(t *testing.T) {
 		"a bare controller with a provision argv": {controllerActorAdopt, func(f *LauncherAdopt) { f.InitArgv = []string{"legion"} }, "still names a defaultBranch or an initArgv"},
 		"an actor with a relative workspace":      {controllerActorAdopt, func(f *LauncherAdopt) { f.Workspace = "legion" }, "workspace"},
 		"a pod's adoption with no provision file": {validAdopt, func(f *LauncherAdopt) { f.Provision = nil }, "no provision file"},
+		"a pod's adoption naming a cipher route":  {validAdopt, func(f *LauncherAdopt) { f.CipherTokenURL = "https://cipher-token.legion.example" }, "only an actor's adoption names"},
+		"a cipher route over http":                {actorAdopt, func(f *LauncherAdopt) { f.CipherTokenURL = "http://cipher-token.legion.example" }, "is not an https origin"},
+		"a cipher route with its path":            {actorAdopt, func(f *LauncherAdopt) { f.CipherTokenURL = "https://cipher-token.legion.example/v1/actor-token" }, "is not an https origin"},
 		"a pod's role with no launcher token":     {validAdopt, func(f *LauncherAdopt) { f.Roles["tester"] = LauncherAdoptRole{} }, "carries no launcherToken"},
 		"a pod's controller with no repo": {validAdopt, func(f *LauncherAdopt) {
 			f.Repo, f.Roles = "", map[string]LauncherAdoptRole{"controller": {LauncherToken: "l"}}
@@ -1419,6 +1426,7 @@ func TestTheSavedListAndDrainFramesRefuseTheirMalformedForms(t *testing.T) {
 		"a drain reason in capitals":      {LauncherDrain{ID: "d1", Reason: "SIGTERM"}, "reason"},
 		"a drain reason of two words":     {LauncherDrain{ID: "d1", Reason: "sig term"}, "reason"},
 		"a drain with negative turns":     {LauncherDrain{ID: "d1", Reason: LauncherDrainSIGTERM, ActiveTurns: -1}, "active turns"},
+		"a drain activation with a slash": {LauncherDrain{ID: "d1", Reason: LauncherDrainSIGTERM, ActivationUID: "act/2"}, "activation"},
 		"a drain taken with no id":        {LauncherDrainTaken{}, "no id"},
 	} {
 		if err := tc.frame.Validate(); !errors.Is(err, ErrMalformedFrame) || !strings.Contains(err.Error(), tc.want) {

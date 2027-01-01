@@ -2,12 +2,18 @@ package daemon
 
 import (
 	"context"
+	"encoding/pem"
 	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/actorrequests"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -34,6 +40,7 @@ func testActorsBlock() *config.Actors {
 			Launcher: "https://launcher-token.legion.example", ModelGateway: "https://model-token.legion.example",
 			Cipher: "https://cipher-token.legion.example",
 		},
+		Egress: config.ActorEgress{CipherAPI: config.ActorEndpoint{Host: "cipher.legion.example", Port: 8443}},
 	}
 }
 
@@ -77,6 +84,9 @@ func TestTheDaemonBuildsTheActorRuntimeFromItsActorsBlock(t *testing.T) {
 		t.Errorf("Operator = %q, want the block's env as NAME=value, by name", start.Operator)
 	case !slices.Equal(start.RoleConfigFiles[claim.RoleReviewer], []string{"/etc/legion/reviewer.json"}):
 		t.Errorf("RoleConfigFiles = %v, want the config's role_config_files", start.RoleConfigFiles)
+	case start.AgentSecretsURL != "https://cipher.legion.example:8443" || start.AgentSecretsKeyDir != "/var/run/legion/agent-secrets":
+		t.Errorf("AgentSecretsURL, AgentSecretsKeyDir = %q, %q, want the origin of egress.cipher_api and a pod's broker key directory",
+			start.AgentSecretsURL, start.AgentSecretsKeyDir)
 	}
 	p := &plan{project: "legion"}
 	prepareActors(cfg, overrides{}, reads, quietLogger(), p)
@@ -94,6 +104,124 @@ func TestTheDaemonBuildsTheActorRuntimeFromItsActorsBlock(t *testing.T) {
 	prepareActors(cfg, overrides{runtime: override}, reads, quietLogger(), overridden)
 	if _, _ = overridden.newRuntime(context.Background(), nil, "", nil, appauth.RoleApps{}, nil, nil, nil, nil); !called {
 		t.Fatal("the plan did not take the runtime override")
+	}
+}
+
+const operatorsKubeconfig = `apiVersion: v1
+kind: Config
+clusters:
+- name: agent-infra
+  cluster: {server: "https://127.0.0.1:6443", insecure-skip-tls-verify: true}
+users:
+- name: legion
+  user: {token: daemon-token}
+contexts:
+- name: ops
+  context: {cluster: agent-infra, user: legion}
+current-context: ops
+`
+
+// The daemon reads the actors block's operators into the operator route, which it serves beside the
+// worker stream over its actor runtime, and into the runtime's rescue: the claim writer's client with
+// the daemon's token file and the block's roots, and the copy. A daemon whose block names no
+// operators, or that serves no worker stream, serves no route and rescues nothing.
+func TestTheDaemonServesTheOperatorRouteFromItsActorsBlock(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	kubeconfig, caFile := filepath.Join(dir, "kubeconfig"), filepath.Join(dir, "claims-ca.pem")
+	writer := httptest.NewTLSServer(http.NotFoundHandler())
+	t.Cleanup(writer.Close)
+	if err := os.WriteFile(kubeconfig, []byte(operatorsKubeconfig), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(caFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: writer.Certificate().Raw}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	withOps := func(edit func(*config.ActorOperators)) config.Config {
+		block := testActorsBlock()
+		block.Operators = &config.ActorOperators{
+			Kubeconfig: kubeconfig, Context: "ops", ClaimWriter: writer.URL, ClaimWriterCAFile: caFile,
+			ClaimTokenFile:   "/var/run/secrets/actor-claim-writer/token",
+			RescueImage:      "us-docker.pkg.dev/theorem/rescue/tar@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+			RescueWorkerPool: "substrate-mvm-8g",
+		}
+		if edit != nil {
+			edit(block.Operators)
+		}
+		return config.Config{Project: "LEGION", Bind: "127.0.0.1", WorkerStreamPort: 13373, WorkerStopTimeout: 45 * time.Second,
+			Runtime: config.Runtime{Name: config.RuntimeActors, Actors: block}}
+	}
+
+	plainCfg := withOps(nil)
+	plainCfg.Runtime.Actors.Operators = nil
+	plain, err := readActors(plainCfg)
+	if err != nil || plain.operators != nil {
+		t.Fatalf("control: a block with no operators: operators = %+v, %v, want none", plain.operators, err)
+	}
+	plainPlan := &plan{project: "legion"}
+	if opts := prepareActors(plainCfg, overrides{}, plain, quietLogger(), plainPlan).options(substrate.New(nil), nil, nil); opts.Rescue != nil || plainPlan.actorOperators != nil {
+		t.Fatalf("control: a block with no operators gives the runtime a rescue (%t) or the plan a route (%t)", opts.Rescue != nil, plainPlan.actorOperators != nil)
+	}
+
+	cfg := withOps(nil)
+	reads, err := readActors(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ops := reads.operators
+	if ops == nil || ops.caller == nil || ops.rescue == nil || ops.rescue.Copy == nil {
+		t.Fatalf("operators = %+v, want the route's admission and a rescue's claims and copy", ops)
+	}
+	claims, ok := ops.rescue.Claims.(actorrequests.ClaimClient)
+	if !ok || claims.Origin != writer.URL || claims.TokenFile != "/var/run/secrets/actor-claim-writer/token" || claims.HTTP == nil {
+		t.Fatalf("the rescue's claims = %#v, want the claim writer's client with the daemon's token file", ops.rescue.Claims)
+	}
+	if response, err := claims.HTTP.Get(writer.URL); err != nil {
+		t.Errorf("the claim writer's client does not trust the block's roots: %v", err)
+	} else {
+		_ = response.Body.Close()
+	}
+	p := &plan{project: "legion"}
+	factory := prepareActors(cfg, overrides{}, reads, quietLogger(), p)
+	if p.actorOperators != ops || factory.options(substrate.New(nil), nil, nil).Rescue != ops.rescue {
+		t.Fatal("the plan or the actor runtime does not take the block's operators")
+	}
+	rt, err := factory.runtime(substrate.New(nil), nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, tc := range map[string]struct {
+		tls bool
+		ops *actorOperators
+	}{"a daemon with no worker stream": {false, ops}, "a block with no operators": {true, nil}} {
+		if route, err := operatorRoute(tc.tls, tc.ops, rt, quietLogger()); route != nil || err != nil {
+			t.Errorf("%s: operatorRoute = %v, %v, want no route", name, route, err)
+		}
+	}
+	if _, err := operatorRoute(true, ops, nil, quietLogger()); err == nil || !strings.Contains(err.Error(), "serves no operator requests") {
+		t.Errorf("operatorRoute over a runtime that serves no operator requests = %v, want a refusal", err)
+	}
+	route, err := operatorRoute(true, ops, rt, quietLogger())
+	if err != nil || route == nil {
+		t.Fatalf("operatorRoute = %v, %v, want the route", route, err)
+	}
+	recorder := httptest.NewRecorder()
+	route.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, actorrequests.Path, strings.NewReader(`{"op":"suspend"}`)))
+	if recorder.Code != http.StatusUnauthorized {
+		t.Errorf("the route's answer to a request with no token = %d %s, want 401", recorder.Code, recorder.Body)
+	}
+
+	for name, tc := range map[string]struct {
+		edit func(*config.ActorOperators)
+		want string
+	}{
+		"a kubeconfig that is missing":  {func(o *config.ActorOperators) { o.Kubeconfig = filepath.Join(dir, "absent") }, "runtime.actors.operators.kubeconfig"},
+		"a CA file with no certificate": {func(o *config.ActorOperators) { o.ClaimWriterCAFile = kubeconfig }, "claim_writer_ca_file " + kubeconfig + " holds no PEM certificate"},
+		"a copy image by tag":           {func(o *config.ActorOperators) { o.RescueImage = "us-docker.pkg.dev/theorem/rescue/tar:v1" }, "is not pinned by digest"},
+	} {
+		if _, err := readActors(withOps(tc.edit)); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: readActors = %v, want an error naming %q", name, err, tc.want)
+		}
 	}
 }
 

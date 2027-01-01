@@ -35,6 +35,7 @@ go_library(
     importpath = "github.com/sjawhar/legion/daemon/internal/api",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
+        "//packages/daemon/internal/actorrequests",
         "//packages/daemon/internal/appauth",
         "//packages/daemon/internal/blockers",
         "//packages/daemon/internal/capabilities",

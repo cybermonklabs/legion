@@ -82,6 +82,12 @@ type Config struct {
 	actorSignals                                      func(chan<- os.Signal) func()
 	selfPID                                           int
 
+	// actorActivation reads the actor's current activation UID at each call (ReadActorActivation).
+	actorActivation func() (string, error)
+	// volumeMounted answers whether the issue volume that holds the roles' saved reports is mounted;
+	// nil reads this namespace's mounts for VolumeRoot (volumeMountedAt).
+	volumeMounted func() (bool, error)
+
 	// ReapOrphans is for a launcher that has no namespaces for its role. It becomes the parent of every
 	// orphan of what it starts, so that it can end all of an agent run, and can tell when nothing of it is
 	// left. The first process of a container is that parent already, so it always does this.

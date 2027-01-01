@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/actors"
 	"github.com/sjawhar/legion/daemon/internal/runtime/actors/actorstart"
 	"github.com/sjawhar/legion/daemon/internal/runtime/actors/substrate"
+	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/stream/transport"
@@ -26,9 +27,10 @@ import (
 // actorReads are what the actor runtime reads at boot, before the store opens: the verifier of
 // each launcher's actor token and what every role's start is told.
 type actorReads struct {
-	block    *config.Actors
-	verifier *actortoken.Verifier
-	start    actorstart.Input
+	block     *config.Actors
+	verifier  *actortoken.Verifier
+	start     actorstart.Input
+	operators *actorOperators // the operator route's admission and a rescue's; nil when the block names none
 }
 
 // readActors reads the `runtime: actors:` block into what the runtime needs at its build.
@@ -45,12 +47,17 @@ func readActors(cfg config.Config) (actorReads, error) {
 	if err != nil {
 		return actorReads{}, fmt.Errorf("runtime.actors.actor_token_issuers: %w", err)
 	}
-	return actorReads{block: block, verifier: verifier, start: actorStartInput(cfg, block)}, nil
+	operators, err := readActorOperators(block.Operators)
+	if err != nil {
+		return actorReads{}, err
+	}
+	return actorReads{block: block, verifier: verifier, start: actorStartInput(cfg, block), operators: operators}, nil
 }
 
 // actorStartInput is what every role's start in an actor is told, from the daemon's config; the
 // runtime fills each start's spec, actor, workspace and session. The operator's variables are the
-// block's env, by name, as a pod's are its pod.env.
+// block's env, by name, as a pod's are its pod.env. Each role enrolls with Cipher, the secrets broker
+// at the block's egress.cipher_api, and keeps its broker key where a pod's enrolled role keeps it.
 func actorStartInput(cfg config.Config, block *config.Actors) actorstart.Input {
 	operator := make([]string, 0, len(block.Env))
 	for _, name := range slices.Sorted(maps.Keys(block.Env)) {
@@ -67,6 +74,8 @@ func actorStartInput(cfg config.Config, block *config.Actors) actorstart.Input {
 		NATSURLs:              cfg.NatsURLs,
 		DispatchURL:           cfg.DispatchURL,
 		LeakCheck:             cfg.LeakCheck,
+		AgentSecretsURL:       block.CipherAudience(),
+		AgentSecretsKeyDir:    sandbox.AgentSecretsKeyDir,
 		OMPRules:              true,
 		ModelToken:            actorstart.ModelToken{Route: block.TokenRoutes.ModelGateway},
 		StreamCAFile:          block.WorkerStreamCAFile,
@@ -92,6 +101,7 @@ func prepareActors(cfg config.Config, o overrides, reads actorReads, log *slog.L
 		p.newRuntime, p.probe = o.runtime, o.probe
 		return nil
 	}
+	p.actorOperators = reads.operators
 	factory := &actorFactory{cfg: cfg, reads: reads, project: p.project, log: log, ownJob: p.ownJobPods}
 	p.setAgentRuns = func(runs *taskwayRuns) {
 		factory.agentRuns = nil
@@ -138,6 +148,11 @@ func (f *actorFactory) build(ctx context.Context, listener *stream.Listener, _ s
 
 // runtime is the actor runtime over the Agent Substrate client and the daemon's store.
 func (f *actorFactory) runtime(client substrate.Client, st *store.Store, alerts actors.AlertSender) (*actors.Runtime, error) {
+	return actors.New(f.options(client, st, alerts))
+}
+
+// options are the actor runtime's options over the Agent Substrate client and the daemon's store.
+func (f *actorFactory) options(client substrate.Client, st *store.Store, alerts actors.AlertSender) actors.Options {
 	opts := actors.Options{
 		Project:   f.cfg.Project,
 		Substrate: client,
@@ -157,7 +172,10 @@ func (f *actorFactory) runtime(client substrate.Client, st *store.Store, alerts 
 	if f.agentRuns != nil {
 		opts.AgentRuns = f.agentRuns
 	}
-	return actors.New(opts)
+	if f.reads.operators != nil {
+		opts.Rescue = f.reads.operators.rescue
+	}
+	return opts
 }
 
 // actorOwners is the actor runtime's owner store over the daemon's store: the records of the

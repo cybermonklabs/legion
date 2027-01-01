@@ -102,7 +102,7 @@ func (r *Runtime) drain(link *launcherconn.Link, drain shimwire.LauncherDrain) e
 		issue = owner.Key
 	}
 	r.log.Warn("actor runtime: an actor's launcher reports a drain", "actor", link.PodUID, "issue", issue,
-		"drain", drain.ID, "reason", drain.Reason, "activeTurns", drain.ActiveTurns)
+		"drain", drain.ID, "reason", drain.Reason, "activeTurns", drain.ActiveTurns, "activation", drain.ActivationUID)
 	r.alert(ctx, "actor-drain", issue, "actor-drain/"+link.PodUID+"/"+drain.ID,
 		fmt.Sprintf("The launcher of actor %s reports a drain (%s) with %d turns running: Agent Substrate is stopping the actor, and the daemon did not ask for it.",
 			link.PodUID, drain.Reason, drain.ActiveTurns))

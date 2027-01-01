@@ -42,6 +42,9 @@ func TestTheActorLauncherReportsSIGTERMAsADrainAndKeepsItsRoles(t *testing.T) {
 	caught := make(chan chan<- os.Signal, 1)
 	released := make(chan struct{})
 	r := startActorLauncher(t, ctx, shimwire.LauncherHelloAck{ActorFrames: true}, func(cfg *Config) {
+		if err := os.WriteFile(filepath.Join(cfg.ActorMetadata, actorActivationFile), []byte("act-7f3a-1\n"), 0o400); err != nil {
+			t.Fatal(err)
+		}
 		cfg.actorSignals = func(terms chan<- os.Signal) func() {
 			caught <- terms
 			return func() { close(released) }
@@ -60,8 +63,8 @@ func TestTheActorLauncherReportsSIGTERMAsADrainAndKeepsItsRoles(t *testing.T) {
 	terms <- syscall.SIGTERM
 	frame := received(ctx, t, r.daemon.actor, r.done, "the drain after SIGTERM")
 	drain, ok := frame.(shimwire.LauncherDrain)
-	if !ok || drain.ID == "" || drain.Reason != shimwire.LauncherDrainSIGTERM || drain.ActiveTurns != 0 {
-		t.Fatalf("the actor link sent %#v after SIGTERM, want launcher_drain{id, reason: sigterm, activeTurns: 0}", frame)
+	if !ok || drain.ID == "" || drain.Reason != shimwire.LauncherDrainSIGTERM || drain.ActiveTurns != 0 || drain.ActivationUID != "act-7f3a-1" {
+		t.Fatalf("the actor link sent %#v after SIGTERM, want launcher_drain{id, reason: sigterm, activeTurns: 0, activationUid: act-7f3a-1}: the activation in the actor's SystemInfo directory", frame)
 	}
 	// The daemon's answer that it has the notice is a frame the actor link takes: the link stays up
 	// and answers the next request on the same connection.
@@ -155,6 +158,71 @@ func TestAKeptDrainGoesOutOnEachActorConnectionUntilTheDaemonHasIt(t *testing.T)
 	}
 	if frames := decodedFrames(t, later.String()); len(frames) != 1 || frames[0] != next {
 		t.Fatalf("the open connection got %#v, want the new notice", frames)
+	}
+}
+
+// A kept drain notice goes out only in the activation its SIGTERM came in. Agent Substrate writes a
+// new activation UID at each resume while PID 1 runs, and stops only the signaled activation; a
+// notice from activation A sent in activation B would tell the daemon that a running actor is
+// stopping. So the notice names its activation; while the actor runs that activation, each
+// connection gets it; once the actor runs another, the next connection gets nothing and the notice is
+// gone; a SIGTERM in the new activation makes a new notice naming it, and a SIGTERM there while a
+// stale notice is still kept makes a new notice too. The controls are the connection in the same
+// activation, which gets the notice, and the link whose activation cannot be read, which keeps it. A
+// link that never compares activations sends the stale notice to the connection in B, and the test
+// fails there.
+func TestAKeptDrainIsSentOnlyInTheActivationItsSIGTERMCameIn(t *testing.T) {
+	t.Parallel()
+	var activation atomic.Value
+	activation.Store("act-a")
+	link := &poolLink{actor: true, activation: func() (string, error) { return activation.Load().(string), nil }}
+	kept, sent, err := link.sendDrain(shimwire.LauncherDrainSIGTERM)
+	if sent || err != nil || kept.ActivationUID != "act-a" {
+		t.Fatalf("a drain with no connection open in activation act-a: %+v, sent %t, %v; want a kept notice naming act-a", kept, sent, err)
+	}
+	var same lockedBuffer
+	sameWriter := shimwire.NewWriter(&same)
+	link.attach(sameWriter, nil, true)
+	if frames := decodedFrames(t, same.String()); len(frames) != 1 || frames[0] != kept {
+		t.Fatalf("a connection in the notice's activation got %#v, want the kept notice %#v", frames, kept)
+	}
+	link.detach(sameWriter)
+
+	activation.Store("act-b")
+	var resumed lockedBuffer
+	resumedWriter := shimwire.NewWriter(&resumed)
+	link.attach(resumedWriter, nil, true)
+	if resumed.Len() != 0 {
+		t.Fatalf("a connection in activation act-b got %q: the notice of act-a went out after a resume", resumed.String())
+	}
+	if link.drainTaken(kept.ID) {
+		t.Fatalf("the notice %s of act-a is still kept in activation act-b", kept.ID)
+	}
+	next, sent, err := link.sendDrain(shimwire.LauncherDrainSIGTERM)
+	if !sent || err != nil || next.ID == kept.ID || next.ActivationUID != "act-b" {
+		t.Fatalf("a SIGTERM in activation act-b: %+v, sent %t, %v; want a new notice naming act-b, sent", next, sent, err)
+	}
+	if frames := decodedFrames(t, resumed.String()); len(frames) != 1 || frames[0] != next {
+		t.Fatalf("the connection in act-b got %#v, want the new notice %#v", frames, next)
+	}
+	link.detach(resumedWriter)
+
+	activation.Store("act-c")
+	last, sent, err := link.sendDrain(shimwire.LauncherDrainSIGTERM)
+	if sent || err != nil || last.ID == next.ID || last.ActivationUID != "act-c" {
+		t.Fatalf("a SIGTERM in activation act-c while the notice of act-b is kept: %+v, sent %t, %v; want a new kept notice naming act-c", last, sent, err)
+	}
+
+	unread := &poolLink{actor: true, activation: func() (string, error) { return "act-a", nil }}
+	held, _, err := unread.sendDrain(shimwire.LauncherDrainSIGTERM)
+	if err != nil || held.ActivationUID != "act-a" {
+		t.Fatalf("a drain in activation act-a: %+v, %v; want a notice naming act-a", held, err)
+	}
+	unread.activation = func() (string, error) { return "", errors.New("activation-uid: permission denied") }
+	var blind lockedBuffer
+	unread.attach(shimwire.NewWriter(&blind), nil, true)
+	if frames := decodedFrames(t, blind.String()); len(frames) != 1 || frames[0] != held {
+		t.Fatalf("a connection whose activation cannot be read got %#v, want the kept notice %#v", frames, held)
 	}
 }
 

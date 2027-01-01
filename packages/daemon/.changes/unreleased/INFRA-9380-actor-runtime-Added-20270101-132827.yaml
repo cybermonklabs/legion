@@ -7,7 +7,12 @@ body: >-
   of `GET /legion/v1/state` may be `actors`. A caller that states a contract below the actor-runtime
   entry is served no controller locator for an actor's controller, since it refuses the whole state
   for a runtime word it does not know. A task now waits for what an actor's former agent left, as it
-  does for a pod's.
+  does for a pod's. With `runtime.actors.operators` set, the daemon serves `POST /v1/requests` on the
+  worker stream's host: an operator's suspend, resume or rescue of one of its own actors, admitted by
+  a TokenReview and two SubjectAccessReviews. An actor's roles are told the secrets broker they enroll
+  with, and register with the actor's UID. An actor's launcher keeps the actor's Cipher token where
+  each role's login reads it, lists no saved report until the issue volume is mounted, and never
+  sends a drain notice in another activation than the one its SIGTERM came in.
 time: 2027-01-01T13:28:27Z
 custom:
     Issue: INFRA-9380

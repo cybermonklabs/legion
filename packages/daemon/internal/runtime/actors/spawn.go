@@ -254,14 +254,16 @@ func (r *Runtime) ensureRunning(ctx context.Context, owner Owner) (*launcherconn
 }
 
 // adoption is the launcher_adopt of the owner's actor for spec: every slot of the actor, no
-// launcher token (each role says hello with the actor token), the issue's workspace and its
-// provision, or the controller's tree root.
+// launcher token (each role says hello with the actor token), the cipher token route, from which
+// the launcher keeps the actor token for Cipher's audience where each role's login reads a pod's
+// projected token, and the issue's workspace and its provision, or the controller's tree root.
 func (r *Runtime) adoption(owner Owner, spec runtime.SpawnSpec) (shimwire.LauncherAdopt, error) {
 	roles := map[string]shimwire.LauncherAdoptRole{}
 	for _, slot := range r.slots(owner.Kind) {
 		roles[string(slot)] = shimwire.LauncherAdoptRole{}
 	}
-	frame := shimwire.LauncherAdopt{Issue: owner.Key, Workspace: rolestart.TreeRoot, Roles: roles, Actor: true}
+	frame := shimwire.LauncherAdopt{Issue: owner.Key, Workspace: rolestart.TreeRoot, Roles: roles, Actor: true,
+		CipherTokenURL: r.actors.TokenRoutes.Cipher}
 	if owner.Kind == OwnerController {
 		return frame, nil
 	}

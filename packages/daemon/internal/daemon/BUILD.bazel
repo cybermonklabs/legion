@@ -23,6 +23,7 @@ go_library(
     importpath = "github.com/sjawhar/legion/daemon/internal/daemon",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
+        "//packages/daemon/internal/actorrequests",
         "//packages/daemon/internal/actortoken",
         "//packages/daemon/internal/admit",
         "//packages/daemon/internal/agenthistory",
@@ -226,6 +227,7 @@ go_test(
     ],  # keep
     deps = [
         "//packages/atefake",
+        "//packages/daemon/internal/actorrequests",
         "//packages/daemon/internal/admit",
         "//packages/daemon/internal/agentrun",
         "//packages/daemon/internal/agentrun/agentruntest",

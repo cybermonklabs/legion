@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -327,5 +328,31 @@ func TestServerBindsTheConfiguredAddressOnly(t *testing.T) {
 	}
 	if server.ReadHeaderTimeout == 0 {
 		t.Fatal("ReadHeaderTimeout is unset: a slow-header client would hold the daemon's listener")
+	}
+}
+
+// The server sends POST /v1/requests to the operator route beside the worker stream, and answers
+// "no route" when the daemon serves none.
+func TestTheServerMountsTheOperatorRouteOnlyWhenItIsSet(t *testing.T) {
+	t.Parallel()
+	var served []string
+	route := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		served = append(served, r.Method+" "+r.URL.Path)
+		w.WriteHeader(http.StatusAccepted)
+	})
+	request := func(opts Options, method string) *httptest.ResponseRecorder {
+		opts.State, opts.Steps = fakeSource{}, config.DesignGateRootIssues.Steps()
+		recorder := httptest.NewRecorder()
+		NewServer("127.0.0.1", 0, opts).Handler.ServeHTTP(recorder, httptest.NewRequest(method, "/v1/requests", strings.NewReader("{}")))
+		return recorder
+	}
+	if got := request(Options{OperatorRequests: route}, http.MethodPost); got.Code != http.StatusAccepted || !slices.Equal(served, []string{"POST /v1/requests"}) {
+		t.Fatalf("POST /v1/requests with the route set = %d, served %q, want the route's 202", got.Code, served)
+	}
+	if got := request(Options{OperatorRequests: route}, http.MethodGet); got.Code == http.StatusAccepted || len(served) != 1 {
+		t.Errorf("GET /v1/requests with the route set = %d, served %q, want no route for a GET", got.Code, served)
+	}
+	if got := request(Options{}, http.MethodPost); got.Code != http.StatusNotFound || strings.TrimSpace(got.Body.String()) != `{"error":"no route"}` {
+		t.Errorf("POST /v1/requests with no route = %d %s, want 404 no route", got.Code, got.Body)
 	}
 }

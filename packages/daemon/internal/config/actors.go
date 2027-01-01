@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/url"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -24,6 +25,7 @@ const (
 	actorsIssuersKey = actorsKey + ".actor_token_issuers[]"
 	actorsRoutesKey  = actorsKey + ".token_routes"
 	actorsEgressKey  = actorsKey + ".egress"
+	actorsOpsKey     = actorsKey + ".operators"
 
 	// ModelGatewayAudience is the audience of the actor token the model gateway takes, one string
 	// on both stacks.
@@ -58,6 +60,25 @@ type Actors struct {
 	TokenRoutes        ActorTokenRoutes
 	Egress             ActorEgress
 	Env                map[string]string
+	// Operators sets up the operator route beside the worker stream; nil serves no route.
+	Operators *ActorOperators
+}
+
+// ActorOperators is the `runtime: actors: operators:` block: the cluster whose Roles in
+// agent-session-control admit each operator's request (Kubeconfig and Context, the daemon's own
+// in-cluster credentials when Kubeconfig is empty), which also holds the namespace actor-rescue,
+// and a rescue's claim writer and copy. ClaimWriter is the claim writer's HTTPS origin, trusted by
+// ClaimWriterCAFile (the system's roots when empty); ClaimTokenFile is the daemon's own token for
+// the writer's audience, a projected service account token. RescueImage is the copy pod's image,
+// pinned by digest, and RescueWorkerPool the microVM node pool the pod runs on.
+type ActorOperators struct {
+	Kubeconfig        string
+	Context           string
+	ClaimWriter       string
+	ClaimWriterCAFile string
+	ClaimTokenFile    string
+	RescueImage       string
+	RescueWorkerPool  string
 }
 
 // LauncherAudience is the audience of the actor token a launcher says hello with: `https://` and
@@ -196,6 +217,67 @@ func readActors(value *yaml.Node) (*Actors, error) {
 	}
 	if err := block.checkHosts(); err != nil {
 		return nil, err
+	}
+	if fields["operators"] != nil {
+		if block.Operators, err = readActorOperators(fields["operators"]); err != nil {
+			return nil, err
+		}
+	}
+	return block, nil
+}
+
+var (
+	rescueImageShape = regexp.MustCompile(`^[^[:space:]@]+@sha256:[0-9a-f]{64}$`)
+	rescuePoolShape  = regexp.MustCompile(`^(substrate|stg)-mvm-(4|8|16)g$`)
+)
+
+func readActorOperators(value *yaml.Node) (*ActorOperators, error) {
+	if value.Kind != yaml.MappingNode {
+		return nil, errors.New(actorsOpsKey + " must be a mapping")
+	}
+	fields, err := describedMembers(value, actorsOpsKey, actorsOpsKey)
+	if err != nil {
+		return nil, err
+	}
+	block := &ActorOperators{}
+	for _, file := range []struct {
+		name   string
+		target *string
+	}{{"kubeconfig", &block.Kubeconfig}, {"claim_writer_ca_file", &block.ClaimWriterCAFile}} {
+		if fields[file.name] != nil {
+			if *file.target, err = cleanAbsolutePath(fields[file.name], actorsOpsKey+"."+file.name); err != nil {
+				return nil, err
+			}
+		}
+	}
+	if block.Context, err = optionalString(fields["context"], actorsOpsKey+".context"); err != nil {
+		return nil, err
+	}
+	if block.Context != "" && block.Kubeconfig == "" {
+		return nil, errors.New(actorsOpsKey + ".context names a context, and the block names no kubeconfig: in-cluster credentials have no contexts")
+	}
+	if block.ClaimWriter, err = requiredHTTPSOrigin(fields["claim_writer"], actorsOpsKey+".claim_writer"); err != nil {
+		return nil, err
+	}
+	if fields["claim_token_file"] == nil {
+		return nil, errors.New(actorsOpsKey + ".claim_token_file is required: the daemon sends the claim writer its own token for the writer's audience")
+	}
+	if block.ClaimTokenFile, err = cleanAbsolutePath(fields["claim_token_file"], actorsOpsKey+".claim_token_file"); err != nil {
+		return nil, err
+	}
+	key := actorsOpsKey + ".rescue_image"
+	if block.RescueImage, err = requiredString(fields["rescue_image"], key, ": a rescue copies an actor's work out with it"); err != nil {
+		return nil, err
+	}
+	if !rescueImageShape.MatchString(block.RescueImage) {
+		return nil, fmt.Errorf("%s is %q, which is not pinned by digest (`@sha256:…`)", key, block.RescueImage)
+	}
+	key = actorsOpsKey + ".rescue_worker_pool"
+	if block.RescueWorkerPool, err = requiredString(fields["rescue_worker_pool"], key, ": a rescue pod mounts an actor's work volume only on Agent Substrate's microVM pools"); err != nil {
+		return nil, err
+	}
+	if !rescuePoolShape.MatchString(block.RescueWorkerPool) {
+		return nil, fmt.Errorf("%s is %q, which is none of the pools the share's admission lets a rescue pod name (%s)", key, block.RescueWorkerPool, rescuePoolShape)
 	}
 	return block, nil
 }

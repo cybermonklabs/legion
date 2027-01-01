@@ -36,12 +36,19 @@ const PoolFlag = "pool"
 // says hello with; StoreTokenDirName is the store-token volume, which the vws sidecar mounts too
 // and where the launcher writes the git cache's token and CA at adoption; and
 // WorkspaceInitTempDirName is the memory volume the workspace provision the launcher runs at
-// adoption takes as its temporary directory.
+// adoption takes as its temporary directory. In an actor, CipherTokenDirName holds the actor token
+// for Cipher's audience (AgentSecretsTokenFile), which the actor's launcher keeps fresh there from
+// the cipher token route its adoption names, in place of a pod's projected token.
 const (
 	PoolTokenDirName         = ".pool"
 	StoreTokenDirName        = ".store-token"
 	WorkspaceInitTempDirName = ".workspace-init-tmp"
+	CipherTokenDirName       = ".cipher-token"
 )
+
+// cipherTokenCheck is how often the actor's launcher reads the cipher token again: a read before the
+// token's renewal answers the token it holds, and one after it fetches a fresh token and writes it.
+const cipherTokenCheck = time.Minute
 
 // adoptedFileMode is the mode of every file an adoption writes: its owner's, the launcher's user,
 // which every role and workspace-init run as, and root, which the vws sidecar runs as, reads it.
@@ -82,6 +89,11 @@ type poolLink struct {
 	tokens   func(ctx context.Context, fresh bool) (string, error)
 	connects int
 	roles    []string
+	// cipher is the source of the actor token for Cipher's audience, from the cipher token route
+	// the first adoption named; nil until then, and in a warm pod.
+	cipher *actorTokenSource
+	// activation reads the actor's current activation UID at each call; nil in a warm pod.
+	activation func() (string, error)
 
 	linkMu      sync.Mutex
 	writer      *shimwire.Writer
@@ -112,7 +124,7 @@ func newPoolLink(cfg Config, guard *pidGuard) (*poolLink, error) {
 
 func newActorLink(cfg Config, guard *pidGuard) *poolLink {
 	return &poolLink{
-		cfg: cfg, actor: true, tokens: cfg.actorTokens.get, launcherID: randomID(), guard: guard,
+		cfg: cfg, actor: true, tokens: cfg.actorTokens.get, activation: cfg.actorActivation, launcherID: randomID(), guard: guard,
 		stderr: redact.Writer(cfg.Stderr), ready: make(chan struct{}), provisionBound: workspace.ProvisionBound,
 	}
 }
@@ -227,7 +239,7 @@ func (p *poolLink) converse(ctx context.Context, conn net.Conn, address string) 
 			return true, fmt.Errorf("read command: %w", err)
 		}
 		if list, ok := frame.(shimwire.LauncherSavedList); ok && p.actor {
-			result := savedListResult(list.ID, p.cfg.roleStateHomes())
+			result := p.savedList(list.ID)
 			p.logf("launcher: launcher_saved_list %s: %d holds, %d unread files", list.ID, len(result.Holds), len(result.Unread))
 			if err := writer.WriteFrame(result); err != nil {
 				return true, fmt.Errorf("answer launcher_saved_list: %w", err)
@@ -302,10 +314,15 @@ func (p *poolLink) adopt(ctx context.Context, f shimwire.LauncherAdopt) shimwire
 		return refuse(fmt.Errorf("launcher: the adoption names the roles %s, and this pod runs %s; nothing was written",
 			strings.Join(named, ", "), strings.Join(served, ", ")))
 	}
+	if p.actor && p.cipher == nil && f.CipherTokenURL != "" {
+		if err := p.startCipherToken(ctx, f.CipherTokenURL); err != nil {
+			return refuse(err)
+		}
+	}
 	if p.actor && p.roles == nil {
 		slots := p.cfg
 		slots.Roles = named
-		if err := prepareRoleFiles(slots, AgentSecretsTokenDir+"/"+AgentSecretsTokenFile); err != nil {
+		if err := prepareRoleFiles(slots, podTokenFileOf(p.cfg)); err != nil {
 			return refuse(err)
 		}
 	}
@@ -325,6 +342,61 @@ func (p *poolLink) adopt(ctx context.Context, f shimwire.LauncherAdopt) shimwire
 		p.provisioned = true
 	}
 	return shimwire.LauncherAdoptResult{ID: f.ID, Issue: p.issue, OK: true}
+}
+
+// startCipherToken fetches the actor token for Cipher's audience from origin, the cipher token
+// route, writes it where each role's login reads a pod's projected token (podTokenFileOf), and keeps
+// it fresh there until ctx ends, as the kubelet keeps a pod's projected token fresh. The first write
+// comes before any role's files are made, so each slot gets its broker key directory
+// (prepareRoleFiles), as in a pod that projects the token.
+func (p *poolLink) startCipherToken(ctx context.Context, origin string) error {
+	source, err := newActorTokenSource(origin, p.cfg.ActorTokenCAFile, time.Now)
+	if err != nil {
+		return err
+	}
+	token, err := source.get(ctx, false)
+	if err != nil {
+		return fmt.Errorf("launcher: the actor token for Cipher: %w", err)
+	}
+	file := podTokenFileOf(p.cfg)
+	if err := writeAdopted(p.cfg.RolesDir, CipherTokenDirName+"/"+AgentSecretsTokenFile, token); err != nil {
+		return fmt.Errorf("launcher: write the actor token for Cipher to %s: %w", file, err)
+	}
+	p.cipher = source
+	go p.keepCipherToken(ctx, source, token)
+	return nil
+}
+
+// keepCipherToken writes each fresh actor token for Cipher's audience over the last one until ctx
+// ends. A fetch or a write that fails leaves the last token in place and is tried again at the next
+// check.
+func (p *poolLink) keepCipherToken(ctx context.Context, source *actorTokenSource, written string) {
+	clk := p.clock
+	if clk == nil {
+		clk = clock.Real()
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-clk.After(cipherTokenCheck):
+		}
+		token, err := source.get(ctx, false)
+		if err != nil {
+			if ctx.Err() == nil {
+				p.logf("launcher: the actor token for Cipher: %v; the roles keep the last token until the next check", err)
+			}
+			continue
+		}
+		if token == written {
+			continue
+		}
+		if err := writeAdopted(p.cfg.RolesDir, CipherTokenDirName+"/"+AgentSecretsTokenFile, token); err != nil {
+			p.logf("launcher: write the actor token for Cipher: %v; the roles keep the last token until the next check", err)
+			continue
+		}
+		written = token
+	}
 }
 
 // markReady closes ready once an adoption's provision has succeeded (adopt), and does nothing
@@ -551,7 +623,7 @@ func (p *poolLink) attach(writer *shimwire.Writer, conn io.Closer, actorFrames b
 	p.linkMu.Lock()
 	defer p.linkMu.Unlock()
 	p.writer, p.conn, p.actorFrames = writer, conn, actorFrames
-	if p.drain == nil || !actorFrames {
+	if p.drain == nil || !actorFrames || p.dropStaleDrain() {
 		return
 	}
 	drain := p.counted(*p.drain)
@@ -593,8 +665,13 @@ func (p *poolLink) counted(drain shimwire.LauncherDrain) shimwire.LauncherDrain 
 func (p *poolLink) sendDrain(reason string) (drain shimwire.LauncherDrain, sent bool, err error) {
 	p.linkMu.Lock()
 	defer p.linkMu.Unlock()
+	p.dropStaleDrain()
 	if p.drain == nil {
-		p.drain = &shimwire.LauncherDrain{ID: "drain-" + randomID(), Reason: reason}
+		activation, readErr := p.currentActivation()
+		if readErr != nil {
+			p.logf("launcher: UNKNOWN: the actor's activation could not be read: %v; the drain names no activation", readErr)
+		}
+		p.drain = &shimwire.LauncherDrain{ID: "drain-" + randomID(), Reason: reason, ActivationUID: activation}
 	}
 	drain = p.counted(*p.drain)
 	if p.writer == nil || !p.actorFrames {
@@ -604,6 +681,57 @@ func (p *poolLink) sendDrain(reason string) (drain shimwire.LauncherDrain, sent 
 		return drain, false, err
 	}
 	return drain, true, nil
+}
+
+// currentActivation reads the actor's activation UID now. Agent Substrate writes a new one at each
+// resume while PID 1 runs, so the link reads it at each use and keeps only the one each drain notice
+// came in. "" with no error means the link has no reader (a warm pod).
+func (p *poolLink) currentActivation() (string, error) {
+	if p.activation == nil {
+		return "", nil
+	}
+	return p.activation()
+}
+
+// dropStaleDrain drops the kept drain notice when the actor runs another activation than the one
+// its SIGTERM came in, and answers whether it did: Agent Substrate stops only the signaled
+// activation's process, and a resume since then made a new activation, which the SIGTERM does not
+// stop. It holds linkMu. A notice that names no activation, or an activation that cannot be read
+// now, keeps the notice: the daemon only logs a drain and alerts on it.
+func (p *poolLink) dropStaleDrain() bool {
+	if p.drain == nil || p.drain.ActivationUID == "" {
+		return false
+	}
+	current, err := p.currentActivation()
+	switch {
+	case err != nil:
+		p.logf("launcher: UNKNOWN: the actor's activation could not be read: %v; the kept launcher_drain %s of activation %s is kept", err, p.drain.ID, p.drain.ActivationUID)
+		return false
+	case current == "" || current == p.drain.ActivationUID:
+		return false
+	}
+	p.logf("launcher: the kept launcher_drain %s came in activation %s, and the actor runs activation %s since a resume: the SIGTERM no longer stops it, so the notice is dropped",
+		p.drain.ID, p.drain.ActivationUID, current)
+	p.drain = nil
+	return true
+}
+
+// savedList answers launcher_saved_list with the saved reports of the actor's roles only once the
+// issue volume that holds them is mounted. Before that, a read of the state homes finds nothing, which
+// the daemon would take as no saved report and delete the actor with its volume; the answer is an
+// error in its place, which keeps them.
+func (p *poolLink) savedList(id string) shimwire.LauncherSavedListResult {
+	mounted := p.cfg.volumeMounted
+	if mounted == nil {
+		mounted = func() (bool, error) { return volumeMountedAt(VolumeRoot) }
+	}
+	switch ok, err := mounted(); {
+	case err != nil:
+		return shimwire.LauncherSavedListResult{ID: id, Error: fmt.Sprintf("launcher: cannot tell whether the issue volume %s is mounted, so the saved reports are not read: %v", VolumeRoot, err)}
+	case !ok:
+		return shimwire.LauncherSavedListResult{ID: id, Error: fmt.Sprintf("launcher: the issue volume %s is not mounted, so no saved report can be read yet", VolumeRoot)}
+	}
+	return savedListResult(id, p.cfg.roleStateHomes())
 }
 
 // drainTaken forgets the kept notice id, which the daemon says it has, and says whether it was the

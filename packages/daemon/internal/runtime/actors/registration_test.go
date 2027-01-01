@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -201,5 +202,82 @@ func TestTheOperatorsVariablesReachEachRolesStartInItsActor(t *testing.T) {
 		if got := shimwire.EnvValue(start.Env, name); got != want {
 			t.Errorf("%s=%q, want %q", name, got, want)
 		}
+	}
+}
+
+// Each adoption of an actor names the cipher token route of the actors block, from which the
+// actor's launcher keeps the actor token for Cipher's audience where each role's login reads a
+// pod's projected token.
+func TestAnActorsAdoptionNamesTheCipherTokenRoute(t *testing.T) {
+	t.Parallel()
+	g := newRig(t)
+	if _, err := g.r.Spawn(g.ctx, g.spec(testIssue, claim.RoleTester, 1)); err != nil {
+		t.Fatal(err)
+	}
+	owner := g.owner(testIssue)
+	adoptions := testwait.Until(t, "the adoption of "+owner.Name, func() ([]shimwire.LauncherAdopt, bool) {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		return slices.Clone(g.adoptions[owner.UID]), len(g.adoptions[owner.UID]) > 0
+	})
+	for _, adoption := range adoptions {
+		if adoption.CipherTokenURL != "https://cipher-token.legion.example" {
+			t.Errorf("the adoption %s names the cipher token route %q, want the block's https://cipher-token.legion.example", adoption.ID, adoption.CipherTokenURL)
+		}
+	}
+}
+
+// LaunchSession answers the session a start gave its agent, the one the launcher's start frame
+// names: a fresh Claude Code start's new session ID, which the frame puts in the agent's
+// environment, and an Oh My Pi resume's session, which the frame's argv resumes. The later
+// generation's start replaces the earlier one, so the earlier locator has no session; an Oh My Pi
+// fresh start names none. The control is a runtime that answers a session other than the frame's,
+// or the earlier generation's for the later locator, and the test fails there.
+func TestLaunchSessionAnswersTheSessionTheStartFrameGaveTheAgent(t *testing.T) {
+	t.Parallel()
+	g := newRig(t)
+	fresh := g.spec(testIssue, claim.RoleTester, 1)
+	fresh.Backend = runtime.BackendClaude
+	first, err := g.r.Spawn(g.ctx, fresh)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := testwait.Until(t, "the launcher start of "+string(fresh.Claim)+" generation 1", func() (shimwire.LauncherStart, bool) {
+		return g.launcherStart(fresh.Claim, 1)
+	})
+	chosen := shimwire.EnvValue(start.Env, claudelaunch.SessionVariable)
+	if !claudelaunch.IsSessionID(chosen) {
+		t.Fatalf("the fresh Claude Code start names the session %q in %s, want a new session ID", chosen, claudelaunch.SessionVariable)
+	}
+	if got, ok := g.r.LaunchSession(first); !ok || got != chosen {
+		t.Fatalf("LaunchSession of the fresh Claude Code start = %q, %t; want %s, the session its start frame names", got, ok, chosen)
+	}
+
+	resumed := g.spec(testIssue, claim.RoleTester, 2)
+	resumed.ResumeSession = "5f0c5a34-2b56-4d0e-9a53-6a1f0c1f7a10"
+	second, err := g.r.Resume(g.ctx, &first, resumed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start = testwait.Until(t, "the launcher start of "+string(resumed.Claim)+" generation 2", func() (shimwire.LauncherStart, bool) {
+		return g.launcherStart(resumed.Claim, 2)
+	})
+	if !slices.Contains(start.Argv, "--resume="+resumed.ResumeSession) {
+		t.Fatalf("the Oh My Pi resume starts %q, want it to resume %s", start.Argv, resumed.ResumeSession)
+	}
+	if got, ok := g.r.LaunchSession(second); !ok || got != resumed.ResumeSession {
+		t.Fatalf("LaunchSession of the Oh My Pi resume = %q, %t; want %s, the session its start frame resumes", got, ok, resumed.ResumeSession)
+	}
+	if got, ok := g.r.LaunchSession(first); ok {
+		t.Fatalf("LaunchSession of generation 1 after generation 2 started = %q; want none: generation 2 replaced it", got)
+	}
+
+	unnamed := g.spec(testIssue, claim.RoleReviewer, 1)
+	third, err := g.r.Spawn(g.ctx, unnamed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := g.r.LaunchSession(third); ok {
+		t.Fatalf("LaunchSession of an Oh My Pi fresh start = %q; want none: its start names no session", got)
 	}
 }

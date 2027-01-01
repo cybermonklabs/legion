@@ -294,3 +294,71 @@ func TestTheActorsRuntimeRefusesAWorkerStopTimeoutTheShimsStopDoesNotFit(t *test
 		t.Fatalf("an actors file under the floor: LoadForValidation = %v, want an error that says %q", err, want)
 	}
 }
+
+const actorsOperators = `    operators:
+      kubeconfig: /etc/legion/ops/kubeconfig
+      context: agent-infra
+      claim_writer: https://claims.agent-infra.internal
+      claim_writer_ca_file: /etc/legion/ops/claims-ca.pem
+      claim_token_file: /var/run/secrets/actor-claim-writer/token
+      rescue_image: us-docker.pkg.dev/theorem/rescue/tar@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+      rescue_worker_pool: substrate-mvm-8g
+`
+
+// The optional operators block sets up the operator route and a rescue's claim writer and copy;
+// a block without it serves no route.
+func TestTheActorsBlockReadsTheOperatorRoute(t *testing.T) {
+	t.Parallel()
+	withOps := func(old, new string) string {
+		t.Helper()
+		block := actorsOperators
+		if old != "" {
+			if !strings.Contains(block, old) {
+				t.Fatalf("the operators block holds no %q to replace", old)
+			}
+			block = strings.Replace(block, old, new, 1)
+		}
+		return actorsFile(t, "    env:\n", block+"    env:\n")
+	}
+	plain, err := LoadForValidation(writeConfigFile(t, actorsFile(t, "", "")), noEnv)
+	if err != nil || plain.Runtime.Actors.Operators != nil {
+		t.Fatalf("a block with no operators: Operators = %+v, %v, want nil", plain.Runtime.Actors.Operators, err)
+	}
+	cfg, err := LoadForValidation(writeConfigFile(t, withOps("", "")), noEnv)
+	if err != nil {
+		t.Fatalf("LoadForValidation: %v", err)
+	}
+	want := &ActorOperators{
+		Kubeconfig: "/etc/legion/ops/kubeconfig", Context: "agent-infra",
+		ClaimWriter: "https://claims.agent-infra.internal", ClaimWriterCAFile: "/etc/legion/ops/claims-ca.pem",
+		ClaimTokenFile:   "/var/run/secrets/actor-claim-writer/token",
+		RescueImage:      "us-docker.pkg.dev/theorem/rescue/tar@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+		RescueWorkerPool: "substrate-mvm-8g",
+	}
+	if got := cfg.Runtime.Actors.Operators; !reflect.DeepEqual(got, want) {
+		t.Fatalf("Operators = %+v, want %+v", got, want)
+	}
+	inCluster, err := LoadForValidation(writeConfigFile(t, withOps("      kubeconfig: /etc/legion/ops/kubeconfig\n      context: agent-infra\n", "")), noEnv)
+	if err != nil || inCluster.Runtime.Actors.Operators.Kubeconfig != "" {
+		t.Fatalf("a block naming no kubeconfig: %+v, %v, want the daemon's in-cluster credentials", inCluster.Runtime.Actors.Operators, err)
+	}
+	for _, tc := range []struct{ name, old, new, want string }{
+		{"an unknown key", "      context: agent-infra\n", "      context: agent-infra\n      namespace: agent-session-control\n", "unknown key runtime.actors.operators.namespace"},
+		{"a context with no kubeconfig", "      kubeconfig: /etc/legion/ops/kubeconfig\n", "", "operators.context names a context, and the block names no kubeconfig"},
+		{"a relative kubeconfig", "/etc/legion/ops/kubeconfig", "ops/kubeconfig", "runtime.actors.operators.kubeconfig must be a clean absolute path"},
+		{"no claim writer", "      claim_writer: https://claims.agent-infra.internal\n", "", "runtime.actors.operators.claim_writer is required"},
+		{"a claim writer over http", "https://claims.agent-infra.internal", "http://claims.agent-infra.internal", "which is not an HTTPS origin"},
+		{"no claim token file", "      claim_token_file: /var/run/secrets/actor-claim-writer/token\n", "", "runtime.actors.operators.claim_token_file is required"},
+		{"a rescue image by tag", "tar@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", "tar:v1", "which is not pinned by digest"},
+		{"no rescue image", "      rescue_image: us-docker.pkg.dev/theorem/rescue/tar@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n", "", "runtime.actors.operators.rescue_image is required"},
+		{"a pool the admission refuses", "substrate-mvm-8g", "default-pool", "rescue_worker_pool is \"default-pool\", which is none of the pools"},
+		{"an operators block that is no mapping", actorsOperators, "    operators: [claim_writer]\n", "runtime.actors.operators must be a mapping"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := LoadForValidation(writeConfigFile(t, withOps(tc.old, tc.new)), noEnv)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("LoadForValidation = %v, want an error naming %q", err, tc.want)
+			}
+		})
+	}
+}
