@@ -263,7 +263,6 @@ merge_bot_staging_prefixes server repositories
 merge_bot_staging_pushes owned repositories
 merge_bot_stagings owned repositories
 merge_bot_target_report_chunks owned repositories
-merge_bot_tell_attempts owned repositories
 merge_bot_tells link repositories
 merge_bot_tree_checks link repositories
 merge_bot_tree_claims server repositories

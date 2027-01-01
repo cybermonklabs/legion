@@ -262,7 +262,6 @@ const tablesIfPresent = [
   "merge_bot_staging_cancels",
   "merge_bot_staging_left",
   "merge_bot_tells",
-  "merge_bot_tell_attempts",
   "merge_bot_staging_claims",
   "merge_bot_tree_claims",
   "merge_bot_tree_checks",

@@ -777,8 +777,8 @@ unchanged head stays excluded.
 queues the issue comment and its deduplication marker in one transaction, keyed by repository,
 pull request, head and staging. A failed transaction can be retried; a committed marker prevents
 a duplicate comment. For a pull request without an issue, no transaction stays open while the bot
-writes to GitHub: `merge_bot_tell_attempts` records the time of each write before the bot sends
-it, and the marker records the comment's ID as `github:<id>` once GitHub answers or a later read
+writes to GitHub: the marker's row records the time of each write before the bot sends it, and
+the marker records the comment's ID as `github:<id>` once GitHub answers or a later read
 finds the comment. An `unknown`, `stalled` or cancellation result reports its real reason, without
 inventing a failing test. The notice of an `unknown` ending is no departure: its first line says
 that the pull request stays with the merge bot, and its reason says that the unit runs once more
@@ -1129,9 +1129,10 @@ the ordinary mergeability fields remain for rollback.
 
 Staging records preserve ordered members, builds, pushes, cancellations, retries and verdicts.
 `merge_bot_stagings.departure_issues` records the issues selected for departure notices.
-`merge_bot_tell_attempts` records the bot's tries at telling a departure: when it last wrote a
-departure comment on a pull request with no issue, and the time and error of its last failed try,
-until `merge_bot_tells` records the departure as told.
+A row of `merge_bot_tells` with no `told_at` records the bot's tries at telling a departure:
+`attempted_at` is when it last wrote a departure comment on a pull request with no issue, and
+`failed_at` and `failure` are the time and error of its last failed try. The departure stays
+untold until the row's `told_at` is set; a reader that means told asks for `told_at`.
 Departure/comment records preserve their reporting outcome. Each member's stored endings derive its
 infrastructure retry deadline; the current staging API does not return those deadlines.
 `GET /api/v2/merge-bot/staging` returns GitHub base comparisons in each push's `base_runs`, with the run and attempt numbers.
