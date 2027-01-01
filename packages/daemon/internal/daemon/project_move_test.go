@@ -236,7 +236,7 @@ func (m *projectMove) checkStarts(t *testing.T, cluster *issueSandboxAPI, rd *mo
 		if held, retried := rd.retried[token]; retried {
 			given.held = &held
 		} else {
-			given.resume = m.resumeTask(t, c.issue)
+			given.resume = moveResumeTask(c.issue)
 		}
 		if cut, waited := rd.waited[token]; waited {
 			given.waited = &cut
