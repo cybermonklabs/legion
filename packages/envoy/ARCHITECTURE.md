@@ -770,6 +770,12 @@ The four share one module, which pins their dependency versions, and one image; 
   A read that meets a stored answer close to its expiry answers from it at once and starts the next fetch: it does so once the rest of the answer's 5 seconds is no longer than twice the time the last refresh took, and never in their first half.
   A fetch ahead of expiry calls unless a newer stored answer has superseded the one it refreshes, and keeps the database clock of the read that started it.
 
+- `graph_nodes` and `graph_tuples` also hold each priority, step, plan and attestation, equal to its row in `priority_nodes`, `priority_tuples`, `workflow_nodes` and `workflow_tuples`.
+  Triggers of these four tables copy each write in its own transaction, because two builds write at once and only a trigger sees the writes of both.
+  Every reader and writer uses the four tables until the release that moves them, which asks for the proof of `graphstore.CopyStores` that both sides are equal.
+  So no code writes a row of these kinds into the graph itself before that release: the comparison would find it, and give no proof.
+  A copied fact's number is its old one with a distance added, so a number that is stored elsewhere still leads to it.
+
 - The reads of the reference graph rest on rules that Dispatch's writes hold.
   A comment or an ask names a document, an ask and a comment of its own issue or project document alone, and a lens or a risk stands on a node of its own issue.
   A constraint, a lens, a finding and a risk get the project of the issue they stand under when they are written.
@@ -791,12 +797,6 @@ The four share one module, which pins their dependency versions, and one image; 
   For a block with no such rows of its own, the document's `project` and `visibility` rows are the only record of what the block held in the past, so no change may delete or rewrite them.
   `envoy-dispatch graph-copies --delete` brings the older blocks to that state too.
   `census --store` compares both columns of each such block with the block's own newest row or, where it has none, its document's (`block_visibility_project`).
-
-- `graph_nodes` and `graph_tuples` also hold each priority, step, plan and attestation, equal to its row in `priority_nodes`, `priority_tuples`, `workflow_nodes` and `workflow_tuples`.
-  Triggers of these four tables copy each write in its own transaction, because two builds write at once and only a trigger sees the writes of both.
-  Every reader and writer uses the four tables until the release that moves them, which asks for the proof of `graphstore.CopyStores` that both sides are equal.
-  So no code writes a row of these kinds into the graph itself before that release: the comparison would find it, and give no proof.
-  A copied fact's number is its old one with a distance added, so a number that is stored elsewhere still leads to it.
 
 - With `DISPATCH_RECIPIENTS_AT_COMMIT=on` a write commits each event's static recipients and its mark in the event's transaction, so that the outbox and a keyed replay choose no recipient from later routing state.
   It is off by default: an outbox of a build that does not know the mark can hold the publisher hold during a roll, and would send a marked event by its own lookups.
