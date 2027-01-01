@@ -260,7 +260,9 @@ func TestACloseCountsAPassOnlyForTheWordsOfItsCheck(t *testing.T) {
 	} {
 		for _, route := range closeWordsRoutes {
 			number++
+			number := number
 			t.Run(test.name+"/"+route.name, func(t *testing.T) {
+				t.Parallel()
 				issue, document := rig.passedIssue(t, number, test.verification, test.written, test.respelled, test.later...)
 				if test.change != nil {
 					test.change(t, issue, document)
@@ -285,7 +287,9 @@ func TestACloseCountsAPassOnlyForTheWordsOfItsCheck(t *testing.T) {
 	for _, route := range closeWordsRoutes {
 		for _, edit := range []string{"no edit", "an edit of another block"} {
 			number++
+			number := number
 			t.Run("another spelling, a failed result, "+edit+"/"+route.name, func(t *testing.T) {
+				t.Parallel()
 				issue, document := rig.issueWithResult(t, number, "fail", recorded, "each call.", spelling)
 				if edit != "no edit" {
 					peer := apitest.ConnectBrowserPeer(t, rig.documents, document)

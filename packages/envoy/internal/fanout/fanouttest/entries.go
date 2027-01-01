@@ -3,6 +3,7 @@ package fanouttest
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -206,9 +207,12 @@ func (r *Rig) RequireLeaderWait(ctx context.Context) (StreamEntries, error) {
 	return none, fmt.Errorf("the rig's members name no stream %s", waitProbe)
 }
 
+// ErrNoLeaderWait is why RequireLeaderWait refuses servers.
+var ErrNoLeaderWait = errors.New("the servers lack the leader's wait")
+
 func judgeWait(e StreamEntries) error {
 	if rate := float64(e.Entries) / e.Seconds; rate > EntriesPerSecondWithWait || e.Messages < 2*e.Entries {
-		return fmt.Errorf("the servers lack the leader's wait: %d single messages made %d entries in %s's Raft log in %.2f s, want at most %d entries a second and two messages in each", e.Messages, e.Entries, e.Stream, e.Seconds, EntriesPerSecondWithWait)
+		return fmt.Errorf("%w: %d single messages made %d entries in %s's Raft log in %.2f s, want at most %d entries a second and two messages in each", ErrNoLeaderWait, e.Messages, e.Entries, e.Stream, e.Seconds, EntriesPerSecondWithWait)
 	}
 	return nil
 }
