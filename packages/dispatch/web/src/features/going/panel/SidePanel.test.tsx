@@ -137,6 +137,32 @@ test("words typed in the panel while its run works wait in a bubble and go when 
   }
 });
 
+test("an answer that ends in the panel while the person types in the bar's box leaves the focus in the bar", async () => {
+  const shell = openShell();
+  try {
+    await askAtTheSide();
+    await shell.user.click(searchBox());
+    expect(document.activeElement).toBe(searchBox());
+    await answered(shell, "run-1", "Two are open. Do you want the older one?");
+    expect(document.activeElement).toBe(searchBox());
+  } finally {
+    shell.restore();
+  }
+});
+
+test("an answer that ends in the panel while the focus is in the panel puts it in the panel's box", async () => {
+  const shell = openShell();
+  try {
+    await askAtTheSide();
+    const view = within(panel()).getByTestId("plan-run");
+    act(() => view.focus());
+    await answered(shell, "run-1", "Two are open. Do you want the older one?");
+    expect(document.activeElement).toBe(panelBox());
+  } finally {
+    shell.restore();
+  }
+});
+
 test("the panel shows the answer with a link to the item it used", async () => {
   const shell = openShell();
   try {

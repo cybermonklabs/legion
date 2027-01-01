@@ -938,7 +938,15 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     else if (settled && !undoOpen && phase !== "question" && !failedKept) forgetRun(id);
   }, [failedKept, gone, id, phase, settled, undoOpen]);
   useEffect(() => {
-    if (shown !== undefined && phase === "question") input.inputRef.current?.focus();
+    if (shown === undefined || phase !== "question") return;
+    const active = document.activeElement;
+    const box = input.inputRef.current;
+    const elsewhere =
+      active !== null &&
+      active !== document.body &&
+      active !== box &&
+      viewRef.current?.contains(active) !== true;
+    if (!elsewhere) box?.focus();
   }, [input.inputRef, phase, shown]);
   useEffect(() => {
     if (shown === undefined) return;
