@@ -583,6 +583,65 @@ func TestTheFailureOfTheRetroAgentsClaimReleasesItsTask(t *testing.T) {
 	rig.requireReleaseLine(why, map[string]string{workerTask.key: "done"}, nil)
 }
 
+// TestAStopOfTheRetroAgentReleasesItsTask: the controller stops the retro's agent while the retro after the close is
+// still open. The stop ends the agent's process and leaves its claim queued, and the store marks a queued claim of a
+// done issue over (supervise.ClaimOver), not failed (supervise.IsGone). An over claim runs no process for the retro
+// to use, as a failed one does not, so the keep ends: the task observation of the stopped claim wakes the done issue's
+// task reconcile, which releases the task in Dispatch, records its launch's end and logs the task as released.
+func TestAStopOfTheRetroAgentReleasesItsTask(t *testing.T) {
+	t.Parallel()
+	rig := newRetroWorkerRig(t, nil)
+	launched := rig.launched[workerTask.key]
+	worker := launched.machine.Claim()
+	if err := launched.machine.Handle(t.Context(), supervise.RequestStop{Claim: worker.Token, By: supervise.AskedByOperator, Asked: true}); err != nil {
+		t.Fatalf("setup: the controller's stop of the retro's agent: %v", err)
+	}
+	stopped, found, err := rig.st.ReadClaim(t.Context(), worker.Token)
+	if err != nil || !found || !supervise.ClaimOver(&stopped) || supervise.IsGone(stopped.State) {
+		t.Fatalf("setup: the stopped worker's claim is %s, over %t (found %t, %v); want it queued and over, not failed",
+			stopped.State, stopped.Over, found, err)
+	}
+	open, err := store.ReadOnly(t.Context(), rig.st.Pool(), "read the open retros", func(ctx context.Context, tx pgx.Tx) ([]record.RunRetro, error) {
+		return record.NewStore().OpenRetrosOfIssue(ctx, tx, custodyTestIssue)
+	})
+	if err != nil || !slices.ContainsFunc(open, func(r record.RunRetro) bool { return r.Agent == worker.Token }) {
+		t.Fatalf("premise: the open retros of %s are %+v (%v), want the one the stopped claim works still open", custodyTestIssue, open, err)
+	}
+	woken := make(chan string, 16)
+	queue, err := newTaskIssueQueue(rig.w, retroWorkerWakeClient{}, func(context.Context, dispatch.WorkflowSnapshot) error {
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	queue.prepare = func(_ context.Context, issue string) error {
+		woken <- issue
+		return nil
+	}
+	queue.life = t.Context()
+	rig.w.taskIssues, rig.w.life = queue, t.Context()
+	rig.w.claimDurableState(stopped, stopped.State)
+	select {
+	case got := <-woken:
+		if got != custodyTestIssue {
+			t.Fatalf("the stop of the retro's agent woke the task reconcile of %s, want %s", got, custodyTestIssue)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatalf("the stop of the retro's agent woke no task reconcile of %s within 30s: nothing else reads a done "+
+			"issue again, so Dispatch keeps the stopped worker's task held", custodyTestIssue)
+	}
+	why := "the reconcile after the controller stopped the retro's agent, with the retro after the close still open"
+	rig.reconcile()
+	if closes := rig.client.closes(workerTask.key); closes != 1 {
+		t.Errorf("%s: the daemon asked Dispatch %d times to close task %s, want once", why, closes, workerTask.key)
+	}
+	saved, err := rig.st.ReadTaskLaunch(t.Context(), launched.launch.TaskLaunch, launched.launch.TeamRun)
+	if err != nil || saved.EndedAt == nil {
+		t.Errorf("%s: task %s's launch is %+v, %v; want its end recorded", why, workerTask.key, saved, err)
+	}
+	rig.requireReleaseLine(why, map[string]string{workerTask.key: "done"}, nil)
+}
+
 // TestADaemonRestartCarriesNoRetroWorkerKeep: once no open retro remains, the first reconcile of a fresh workflow
 // runtime, as a daemon restart builds over the same store, releases the task. The keep comes from the open
 // retros the record holds, never from what an earlier reconcile decided.
