@@ -422,6 +422,26 @@ func TestAGiveUpReadDoesNotHoldAReopenedRootForReplay(t *testing.T) {
 	was := backlogStopViewOf(t, rig.w.pool, backlogStopRoot)
 	owedBefore, _, _ := rig.w.admission.OwedPasses()
 	readReconcileIssue(t, rig, backlogStopRoot)
+	row, err := rig.client.IssueRow(t.Context(), backlogStopRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	summary, err := rig.w.prepareRepository(t.Context(), intake.ListedIssue(summaryOf(row)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	from := backlogStopViewOf(t, rig.w.pool, backlogStopRoot).LastDispatchSeq
+	verified, err := intake.ReadUnobservedTaskClose(t.Context(), rig.client.EventsPage, backlogStopRoot, from, summary.Seq)
+	if err != nil || verified.Event != 0 {
+		t.Fatalf("control: read the Todo's history: close %+v, error %v, want no verified close", verified, err)
+	}
+	summary.TaskRootHistory = &intake.TaskRootHistoryRead{After: from, Through: summary.Seq}
+	if err := store.TransactKept(t.Context(), rig.w.pool, "control: hold the same Todo ahead of the consumer", func(ctx context.Context, tx pgx.Tx) error {
+		_, err := rig.w.admission.Recover(ctx, tx, []intake.DispatchIssue{summary}, target, position)
+		return err
+	}); err != nil {
+		t.Fatalf("control: hold the reopened Todo: %v", err)
+	}
 	if rig.w.admission.HoldsIssue(backlogStopRoot) {
 		t.Fatalf("the give-up held %s before an admission pass while its consumer was behind", backlogStopRoot)
 	}
