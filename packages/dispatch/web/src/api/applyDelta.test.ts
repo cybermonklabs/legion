@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test";
-import after from "../../../../../../contracts/fixtures/live/after.json";
-import delta from "../../../../../../contracts/fixtures/live/delta.json";
-import snapshot from "../../../../../../contracts/fixtures/live/snapshot.json";
+import after from "../../../../contracts/fixtures/live/after.json";
+import delta from "../../../../contracts/fixtures/live/delta.json";
+import snapshot from "../../../../contracts/fixtures/live/snapshot.json";
+import { applyDelta, applyRevs } from "./applyDelta";
 import type {
   DeliveryLiveDelta,
   DeliveryLiveRevs,
@@ -10,8 +11,7 @@ import type {
   DeliveryRun,
   DeliverySessionGroup,
   DeliveryTimelineWithMeasures,
-} from "../../../api/types";
-import { applyDelta, applyRevs } from "./applyDelta";
+} from "./types";
 
 function pr(number: number, mergedAt: string, title = `feat: change ${number}`): DeliveryPR {
   return {
