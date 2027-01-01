@@ -56,6 +56,7 @@ So keep this order on each stack:
 
 4. Before the first real agent uses the service, give the log's servers the level that closes `notifications.envoy.list.>` to every login but `catchup-store`.
    With one set of servers, the level of step 1 closes these subjects too.
+   Only then have the topology Job add the lanes of the lists, the refusals and the notices to the log, with [`ENVOY_TOPOLOGY_ADD_LANES`](../../infra/docs/nats-hub.md#the-auth-service).
 
 5. Then look once, before that agent starts, that the log holds lists of test sessions alone.
    The stream info of `ENVOY_NOTIFICATIONS` with the subjects filter `notifications.envoy.list.>` names each list, and its subject ends with the session.

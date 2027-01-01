@@ -5,7 +5,6 @@ import (
 	"errors"
 	"regexp"
 	"slices"
-	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -847,6 +846,77 @@ func TestALedgersRecordKeepsTheLastForwardsOfOneWrite(t *testing.T) {
 	}
 }
 
+func TestALedgersTakeOverAnswersTheForwardsTheAttemptItTookOverIntended(t *testing.T) {
+	kv := openTestBucket(t)
+	intended := Forward{Digest: "\x00\xff digest of the stopped pod's forward", Holder: "ses_target", MsgID: "event-1:agent.ses_target"}
+	ours := Forward{Digest: "digest of the take-over's forward", Holder: "ses_target", MsgID: "envoy.caller.key:agent.ses_target"}
+	for name, pods := range map[string]func(clock *testClock) (stopped, taker, other Ledger){
+		"memory": func(clock *testClock) (Ledger, Ledger, Ledger) {
+			memory := newTestMemory(clock)
+			return memory, memory, memory
+		},
+		"kv": func(clock *testClock) (Ledger, Ledger, Ledger) {
+			return newTestKV(kv, "boot-a", clock), newTestKV(kv, "boot-b", clock), newTestKV(kv, "boot-c", newTestClock())
+		},
+		"joining": func(clock *testClock) (Ledger, Ledger, Ledger) {
+			joining := NewJoining(testTakeoverAfter)
+			joining.Join(newTestKV(kv, "boot-a", clock))
+			return joining, newTestKV(kv, "boot-b", clock), newTestKV(kv, "boot-c", newTestClock())
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			clock := newTestClock()
+			stopped, taker, other := pods(clock)
+			key := "publish.in-doubt-" + name
+			if got := mustAttempt(t, stopped, key, "ses_target", Proceed, intended).InDoubt; len(got) != 0 {
+				t.Fatalf("a first attempt has %+v in doubt, want nothing", got)
+			}
+			clock.Advance(testTakeoverAfter + time.Second)
+			over := mustAttempt(t, taker, key, "ses_target", Proceed, ours)
+			if !slices.Equal(over.InDoubt, []Forward{intended}) {
+				t.Fatalf("the take-over has %+v in doubt, want the forward the attempt it took over intended", over.InDoubt)
+			}
+			if err := taker.Clear(over); err != nil {
+				t.Fatalf("Clear of the take-over: %v", err)
+			}
+			again := mustAttempt(t, other, key, "ses_target", Proceed)
+			if !slices.Equal(again.InDoubt, []Forward{intended, ours}) {
+				t.Fatalf("another boot's attempt at once after a cleared take-over has %+v in doubt, want both intended forwards", again.InDoubt)
+			}
+			if err := other.Record(again); err != nil {
+				t.Fatalf("Record: %v", err)
+			}
+			clock.Advance(DeliveredAge + time.Second)
+			if got := mustAttempt(t, taker, key, "ses_target", Proceed).InDoubt; len(got) != 0 {
+				t.Fatalf("an attempt over a delivered record has %+v in doubt, want nothing", got)
+			}
+		})
+	}
+}
+
+func TestALedgersTakeOverKeepsTheLastForwardsIntended(t *testing.T) {
+	kv := openTestBucket(t)
+	for name, ledgerOn := range map[string]func(clock *testClock) Ledger{
+		"memory": func(clock *testClock) Ledger { return newTestMemory(clock) },
+		"kv":     func(clock *testClock) Ledger { return newTestKV(kv, "boot-a", clock) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			clock := newTestClock()
+			ledger := ledgerOn(clock)
+			key := "publish.many-intended-" + name
+			intended := make([]Forward, forwardsKept+2)
+			for i := range intended {
+				intended[i] = Forward{Digest: "digest " + string(rune('a'+i)), Holder: "ses_target", MsgID: "event-" + string(rune('a'+i)) + ":agent.ses_target"}
+				mustAttempt(t, ledger, key, "ses_target", Proceed, intended[i])
+				clock.Advance(testTakeoverAfter + time.Second)
+			}
+			if got, want := mustAttempt(t, ledger, key, "ses_target", Proceed).InDoubt, intended[len(intended)-forwardsKept:]; !slices.Equal(got, want) {
+				t.Fatalf("after %d take-overs the forwards in doubt are %+v, want the last %d intended: %+v", len(intended), got, forwardsKept, want)
+			}
+		})
+	}
+}
+
 // A listener that joins the machine's lease after it started without the bucket keeps every pair
 // it forwarded, attempted or kept in process before the join out of a second delivery for as long
 // as that record stops one (Joining): a pair its Memory delivered, or has an attempt of in flight,
@@ -915,42 +985,44 @@ func TestJoining_HeldSweepsTheRecordsMadeBeforeTheJoinOnceTheirAgePasses(t *test
 	}
 }
 
-// Attempts of one pair that run beside the join proceed once between them: one the Memory answers
-// just before the join is not met by one the KV ledger answers just after it.
-func TestJoining_AttemptsBesideTheJoinProceedOnceForAPair(t *testing.T) {
+// Join waits for an Attempt the Memory is answering, so the pair it writes is one the Memory holds
+// a record of after the join: an attempt the Memory answers just before the join is not met by one
+// the KV ledger answers just after it.
+func TestJoining_JoinWaitsForAnAttemptTheMemoryIsAnswering(t *testing.T) {
 	kv := openTestBucket(t)
-	for round := range 300 {
-		ledger := NewJoining(testTakeoverAfter)
-		joined := newTestKV(kv, "boot-a", newTestClock())
-		key := "publish.beside-the-join-" + strconv.Itoa(round)
-		verdicts := make(chan Verdict, 8)
-		start := make(chan struct{})
-		var wg sync.WaitGroup
-		for range cap(verdicts) {
-			wg.Go(func() {
-				<-start
-				attempt, err := ledger.Attempt(key, "ses_target")
-				if err != nil {
-					t.Errorf("Attempt beside the join: %v", err)
-				}
-				verdicts <- attempt.Verdict
-			})
-		}
-		wg.Go(func() {
-			<-start
-			ledger.Join(joined)
+	ledger := NewJoining(testTakeoverAfter)
+	inside, release := make(chan struct{}), make(chan struct{})
+	var first sync.Once
+	ledger.memory.now = func() time.Time {
+		first.Do(func() {
+			close(inside)
+			<-release
 		})
-		close(start)
-		wg.Wait()
-		close(verdicts)
-		proceeded := 0
-		for verdict := range verdicts {
-			if verdict == Proceed {
-				proceeded++
-			}
-		}
-		if proceeded != 1 {
-			t.Fatalf("round %d: %d of %d attempts beside the join proceeded, want 1", round, proceeded, cap(verdicts))
-		}
+		return time.Now()
 	}
+	attempted := make(chan Verdict, 1)
+	go func() {
+		attempt, err := ledger.Attempt("publish.abc", "ses_target")
+		if err != nil {
+			t.Errorf("Attempt before the join: %v", err)
+		}
+		attempted <- attempt.Verdict
+	}()
+	<-inside
+	joined := make(chan struct{})
+	go func() {
+		ledger.Join(newTestKV(kv, "boot-a", newTestClock()))
+		close(joined)
+	}()
+	select {
+	case <-joined:
+		t.Error("Join returned while an Attempt the Memory is answering had not finished")
+	case <-time.After(200 * time.Millisecond):
+	}
+	close(release)
+	<-joined
+	if verdict := <-attempted; verdict != Proceed {
+		t.Fatalf("the Attempt the Memory answered = %s, want proceed", verdict)
+	}
+	mustAttempt(t, ledger, "publish.abc", "ses_target", InFlight)
 }
