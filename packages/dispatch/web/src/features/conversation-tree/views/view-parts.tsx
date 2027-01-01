@@ -6,6 +6,7 @@ import { WHOLE_TEXT } from "../../refs/task-comments";
 import type { TextSource } from "../../refs/text-references";
 import type { StepTaskRows } from "../../steps/steps-model";
 import { type AssembledTree, firstLineIn, isProposalKind, type TreeRow } from "../assemble";
+import { ChosenLabels } from "../ChosenLabels";
 import { BULLET, rowDomId, TreeRowMarkdown } from "../TreeRow";
 import { type PlanEntry, type PlanStep, stands } from "./tree-views";
 import { VIEW_WORDS } from "./view-words";
@@ -303,7 +304,7 @@ export function SaidWords({
     <div>
       {row.chosen.length === 0 ? null : (
         <div className={`${WORD_SIZE[size]} font-semibold text-page-decision`} data-view-chosen="">
-          {row.chosen.join(", ")}
+          <ChosenLabels row={row} />
         </div>
       )}
       <Words

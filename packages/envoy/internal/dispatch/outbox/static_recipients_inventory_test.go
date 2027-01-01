@@ -439,7 +439,7 @@ var declaredPayloads = map[string]any{
 	"architecture.sync_failed":                  model.ArchitectureSyncFailedEventPayload{},
 	"architecture.synced":                       model.ArchitectureSyncedEventPayload{},
 	"deploy.recorded":                           model.DeployRecordedEventPayload{},
-	"deploy.written":                            model.Deploy{},
+	"deploy.written":                            model.DeployWrittenEventPayload{},
 	"github_repository.invalidated":             wireevents.GitHubRepositoryInvalidatedEventPayload{},
 	"merge_bot.group_recorded":                  model.GroupRecordedPayload{},
 	"merge_window.stack_lending_changed":        model.StackLendingChangedPayload{},

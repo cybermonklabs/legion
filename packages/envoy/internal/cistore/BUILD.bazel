@@ -90,6 +90,7 @@ go_test(
         "held_route_test.go",
         "held_route_webhook_test.go",
         "jetstream_twins_test.go",
+        "late_facts_behind_test.go",
         "legacy_test.go",
         "loop_test.go",
         "marks_test.go",
