@@ -1148,7 +1148,7 @@ For every other reason to wait, the retirement writes that line at WARNING.
 The retirement writes `dispatch: another session holds the index retirement's advisory lock …` at INFO while another process retires the same indexes, or while a search index build runs, since that build holds the retirement's key (`store.IndexRetirementLockKey`) while it builds.
 The retirement's session carries `dispatch-index-build`, so a migration that needs its table cancels the drop and the retirement tries it again at its next pass.
 
-Only retirement takes a marked build's index out of the set that can be owed (`Store.OwableIndexes`, [Background index builds](background-index-builds.md)).
+Retirement takes a marked build's index out of the set that can be owed (`Store.OwableIndexes`, [Background index builds](background-index-builds.md)), and so does a newest baseline that covers its migration.
 `store.RetiredIndexes` lists, beside `embeddings_cosine`, four indexes of marked builds that migrations of the newest baseline drop: `issues_in_flight`, `delivery_run_jobs_failed`, `embeddings_window_embedded` and `embeddings_window_unembedded`.
 So the background job builds none of them again.
 It also lists the narrow Inbox indexes `user_threads_unread` and `user_threads_dismissed`, which no marked build makes: each names its covering replacement, and the retirement drops it only once that replacement matches its definition and is valid, ready and live ([Retire the narrow Inbox indexes](#retire-the-narrow-inbox-indexes)).

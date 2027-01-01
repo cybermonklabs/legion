@@ -3,8 +3,8 @@
 **An index of a marked build that the release path did not build is owed, unless the release retires it, and a background job of each process whose roles include `worker` builds it.**
 The store's owable set (`Store.OwableIndexes`) is each marked build of its migration set, the embedded set, less those whose index `store.RetiredIndexes` retires.
 In a build with `-tags testhooks`, `store.WithExtraMigrations` adds files to that set and `store.WithRetiredIndexes` retires more indexes.
-A build that `neededByTheirRelease` lists is no marked build: the step builds it at any size ([Migration guardrails](README.md#migration-guardrails)).
-Only retirement takes an index out of that set ([Retired indexes](README.md#retired-indexes)): the store reads no later migration's SQL to find a drop, and the owed set has no filter on whether an index's table stands.
+Retirement takes an index out of that set ([Retired indexes](README.md#retired-indexes)), and so does a newest baseline that covers its migration: the job no longer builds such an index where it is absent or INVALID, so build it by hand by its definition in the baseline.
+The store reads no later migration's SQL to find a drop, and the owed set has no filter on whether an index's table stands.
 The owed set (`Store.OwedIndexes`) is each owable index whose version `schema_migrations` records and of whose name the catalog reads no index on its table (`pg_index.indrelid`) as built: valid, ready, live and, for a unique build, unique (`pgmigrate.BuiltIndexSQL`, the test by which the runner's build skips an index).
 So neither a valid index of the name on another table nor a valid index of a unique build's name that is not unique hides an owed build, and the job's build refuses each (`*pgmigrate.IndexNameTakenError`).
 Each is owed since its version's `applied_at`, and its age is read on the database's clock, so a host whose clock is off neither hides nor invents one.
@@ -54,7 +54,7 @@ A migration run takes no key the job reads, so the job may start a build between
 The run's lock watch cancels the job's session wherever `pg_blocking_pids` names it as blocking a migration's wait for a relation lock, by its build or by its drop, from the watch's first reading, and logs `pgmigrate: cancelled a background index build that blocked the migration, which gives way to it` at WARNING (`migration`, `index`, `table`, `pid`, `mode`).
 It takes a session for the job's only where the session carries the job's `application_name` and holds a key of `pgmigrate.Locking.GiveWayKeys`: the job's, the search, meaning-vector and retirement tasks', or `store.MeaningGraphBuildsKey`, which each graph build's own session holds.
 It cancels nothing at any other wait, so a small build of the run on another table that waits for the job's build to end its scan spends the run's budget and is recorded as owed (above), and the job's build goes on.
-A migration's `NOWAIT` lock, and the vacuum after a baseline, give way the same way where they find their table taken (`pgmigrate.Locking.LockTableGivingWay`, `pgmigrate.Locking.GiveWayOn`).
+The vacuum after a baseline gives way the same way where it finds its table taken (`pgmigrate.Locking.GiveWayOn`).
 An attempt of the run that loses a deadlock, whatever session it was with, whether a transactional migration's, its first lock, a marked drop or a marked build the step builds with no budget, is tried again within the run's retry budget; a small build under the budget that deadlocks with any session, the job's or another's, is recorded as owed instead (above).
 The cancel, `pg_cancel_backend`, needs the runner's login to be the job's role or a member of `pg_signal_backend`; where the runner may not cancel the session, Postgres refuses the watch's reading and the wait keeps its own bound.
 

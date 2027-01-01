@@ -689,12 +689,10 @@ func TestMigrateRecordsTheVersionAfterATimedOutConcurrentBuild(t *testing.T) {
 }
 
 // A boot already blocked on the migration key when the concurrent build starts. That order is
-// the one a runner waiting for the key inside Postgres deadlocks on, and it is the one
-// TestTwoBootsAtOnceOverAnInvalidLeftoverNeverDeadlock does not reach at this site: in a plain
-// race the two boots arrive at the concurrent migration together, so the loser's wait begins
-// after the winner's build has taken the snapshot it waits for older transactions out of, and
-// the build never waits for the loser. With applyNonTransactionalMigration's wait made blocking
-// again, forty of those races passed.
+// the one a runner waiting for the key inside Postgres deadlocks on, and a plain race of two
+// boots does not reach it at this site: the two arrive at the concurrent migration together, so
+// the loser's wait begins after the winner's build has taken the snapshot it waits for older
+// transactions out of, and the build never waits for the loser.
 //
 // A third session of the test's own holds the key first, so both runners are queued for it
 // before either can build. When that session lets go, the winner starts CREATE INDEX

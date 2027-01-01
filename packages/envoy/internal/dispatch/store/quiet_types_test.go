@@ -14,6 +14,11 @@ const announcingFunction = `select pg_get_functiondef('block_schema_changed()'::
 
 const touchAType = `update graph_nodes set attributes = attributes where kind = 'supertag' and id = 'plan_task'`
 
+// addTheSupersessionType adds the type that the first of quietTypeMigrations adds, so a transaction
+// that holds it makes that migration wait.
+const addTheSupersessionType = `insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
+	values ('supertag', 'supersession', 'supertag', 'project', 'live', '{}', now(), '{"id": "test", "kind": "system"}', 0)`
+
 // typeAnnouncements listens for announced changes of the block types. Each call answers how many
 // committed since the one before.
 func typeAnnouncements(t *testing.T, database *Store) func() int {
@@ -94,5 +99,57 @@ func TestTheMigrationsAfterTheReleaseBeforeAnnounceNoChangedType(t *testing.T) {
 	execFixture(t, ctx, database, "change a type", touchAType)
 	if announced := heard(); announced != 1 {
 		t.Errorf("a change of a type after the migrations was announced %d times, want once", announced)
+	}
+}
+
+// A migrate that ends in the middle of a quiet migration leaves the announcing function as it was,
+// so a change of a type is still announced, and the next migrate runs the migration quietly.
+func TestAMigrateKilledInAQuietMigrationLeavesTheAnnouncement(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	version := quietTypeMigrations[0]
+	database := openMigratedTestStore(t, migrationBefore(t, version))
+	function := readStored(t, database, "the announcing function", announcingFunction)
+	heard := typeAnnouncements(t, database)
+	holder, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = holder.Rollback(context.Background()) }()
+	if _, err := holder.Exec(ctx, addTheSupersessionType); err != nil {
+		t.Fatalf("hold the key of the type that the migration adds: %v", err)
+	}
+	migrated := make(chan error, 1)
+	go func() { migrated <- database.MigrateThrough(ctx, version) }()
+	var killed int
+	testwait.Eventually(t, "the migration to wait for the held type, and its session to end", func() bool {
+		if err := database.Pool.QueryRow(ctx, `select count(*) filter (where pg_terminate_backend(pid)) from pg_stat_activity
+			where datname = current_database() and wait_event_type = 'Lock' and query like '%graph_nodes%' and pid <> pg_backend_pid()`).Scan(&killed); err != nil {
+			t.Fatalf("end the migration's session: %v", err)
+		}
+		return killed > 0
+	})
+	if err := testwait.Receive(t, "the killed migrate to end", migrated); err == nil {
+		t.Fatal("the migrate whose session was ended answered success")
+	}
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	if recorded := readStored(t, database, "the record of the killed migration", `select count(*)::text from schema_migrations where version = $1`, version); recorded != "0" {
+		t.Errorf("the killed migration is recorded %s times, want none", recorded)
+	}
+	if after := readStored(t, database, "the announcing function", announcingFunction); after != function {
+		t.Errorf("after a killed migrate the announcing function is\n%s\nwant it as it was\n%s", after, function)
+	}
+	execFixture(t, ctx, database, "change a type", touchAType)
+	if announced := heard(); announced != 1 {
+		t.Errorf("a change of a type after a killed migrate was announced %d times, want once", announced)
+	}
+	if err := database.MigrateThrough(ctx, version); err != nil {
+		t.Fatalf("migrate again: %v", err)
+	}
+	if announced := heard(); announced != 0 {
+		t.Errorf("the migrate after the killed one announced %d changes of the block types, want none", announced)
 	}
 }
