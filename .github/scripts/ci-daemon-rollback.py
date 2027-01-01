@@ -157,9 +157,9 @@ GO_ASSIGNMENT = {"=", ":=", "++", "--", "+=", "-=", "*=", "/=", "%=", "&=", "|="
 GO_ENV = {"GOOS": "linux", "GOARCH": "amd64", "CGO_ENABLED": "1", "GOFLAGS": ""}
 GO_LIST_FIELDS = "ImportPath,Dir,Standard,Module,Match,Deps,Incomplete,Error,DepsErrors,EmbedFiles,GoFiles,CgoFiles"
 # The longest the closure of both trees may take, in the plan job and again in ci's wait; then it is
-# unknown, and the template replay runs. On GitHub's runner the plan job's took 35 to 74 s with go's
-# module cache empty, and 7 to 51 s after an earlier listing; ci's wait's took 7 to 32 s, and 7 to
-# 16 s (#19718).
+# unknown, and the template replay runs. On GitHub's runner the plan job's took 35 to 80.6 s with go's
+# module cache empty, and 7 to 51 s after an earlier listing; ci's wait's took 7 to 42.3 s, and 7 to
+# 16 s after an earlier listing (#19718, with Tester19718's runs 53196046592 and 53196046604).
 CLOSURE_SECONDS = 300
 # git archive, which writes both the replay's tree and plan's, applies each directory's attributes, such
 # as export-ignore, to that directory and the directories below it.
