@@ -1764,6 +1764,38 @@ test("an engine task notification that Claude Code stores with no origin shows o
   }
 })
 
+test.each([
+  ["a list of blocks", (text: string) => [{ text, type: "text" }]],
+  ["no prompt", () => undefined],
+] as const)(
+  "a queued task notification that Claude Code stores with %s keeps the summary that its mod reported",
+  async (_stored, stored) => {
+    const configDir = await transcriptState()
+    const path = transcriptPath(configDir, SESSION)
+    await mkdir(dirname(path), { recursive: true })
+    await writeFile(path, "")
+    const live = running(undefined, SESSION, {
+      now: () => 90_000,
+      transcript: { configDir, sessionId: SESSION },
+    })
+    const queued = DELIVERIES["a queued task notification"]("unread", 1_001)
+    const row = JSON.parse(queued.line)
+    row.attachment.prompt = stored(row.attachment.prompt)
+    try {
+      await watchThenWrite(live, path, contextLine("ready", null, 1_000), "e:ready")
+      live.mod.push(queued.report)
+      await settle()
+      await appendFile(path, `${JSON.stringify(row)}\n`)
+      await appendFile(path, contextLine("after", "unread", 1_002))
+      await waitFor(async () => placesById(live.frames(SESSION)).has("e:after"), "the row after it")
+      expect(lastShown(live.frames(SESSION), "e:unread")).toEqual([...queued.shown])
+    } finally {
+      live.runner.stop()
+      live.mod.close()
+    }
+  },
+)
+
 test("the mod's copy of an engine attachment goes out without its words when no follower reads the transcript", async () => {
   const live = running(undefined, SESSION, { now: () => 1_001 })
   try {
