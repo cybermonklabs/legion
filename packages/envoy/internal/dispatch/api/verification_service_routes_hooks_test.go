@@ -63,7 +63,7 @@ func TestAServiceTokenIsAcceptedOnlyWhereItsSettingsListIt(t *testing.T) {
 				t.Fatalf("create SEEN: %d %s", response.Code, response.Body.String())
 			}
 			routes := f.served.routes()
-			if !slices.ContainsFunc(routes, func(route core.ApiRoute) bool { return route.TestHook }) {
+			if !slices.ContainsFunc(routes, func(route core.ApiRoute) bool { return route.TestHook.Marked() }) {
 				t.Fatal("the mounted routes include no test hook to check")
 			}
 			walk := func(t *testing.T, token string, admitted []string) {
