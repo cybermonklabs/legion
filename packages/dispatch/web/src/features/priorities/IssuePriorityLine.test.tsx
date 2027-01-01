@@ -19,7 +19,7 @@ import { NoTooltips } from "../issue-page/NoTooltips";
 import { ANSWER_LINES, CONTROL_LABELS } from "../issue-page/page-words";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { stoppedWriteNote } from "../writes/keyed-write";
-import { writesOf } from "../writes/write-store";
+import { writesOf } from "../writes/useWrites";
 import { IssuePriorityLine, savingPriorityTriggerName } from "./IssuePriorityLine";
 
 beforeAll(async () => {

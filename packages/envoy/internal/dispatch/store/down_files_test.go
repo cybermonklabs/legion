@@ -201,6 +201,7 @@ func downRanges(migrations []pgmigrate.Migration, count int) []downRange {
 func newDownFileLadder(t *testing.T, migrations []pgmigrate.Migration) *templateLadder {
 	t.Helper()
 	ladder := newTemplateLadder(func(*testing.T) []pgmigrate.Migration { return migrations })
+	ladder.useBaseline = true
 	ladder.apply = applyForTemplate
 	admin := adminDatabaseURL(t)
 	started := time.Now()
@@ -217,7 +218,7 @@ func applyForTemplate(store *Store, ctx context.Context, migrations []pgmigrate.
 }
 
 func applyOutsideTheRunner(store *Store, ctx context.Context, migrations []pgmigrate.Migration, migration pgmigrate.Migration, recheck bool) error {
-	if migration.NonTransactional || migration.Baseline != nil || migration.StatementTimeout > 0 || migration.Name == documentBlockPositionMigration {
+	if migration.NonTransactional || migration.Baseline != nil || migration.StatementTimeout > 0 {
 		return store.applyMigration(ctx, migrations, migration)
 	}
 	conn, err := store.Pool.Acquire(ctx)
