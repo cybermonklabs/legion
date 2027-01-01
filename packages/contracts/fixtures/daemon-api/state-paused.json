@@ -1773,56 +1773,7 @@
       "session": "ses_controller"
     },
     "reason": "the model provider is refusing every turn",
-    "waitsOn": [
-      {
-        "claim": "legion-legion-legion-207-implementer",
-        "issue": "LEGION-207",
-        "role": "implementer",
-        "askedAt": "2126-09-22T09:18:00Z"
-      },
-      {
-        "claim": "legion-legion-legion-208-architect",
-        "issue": "LEGION-208",
-        "role": "architect",
-        "askedAt": "2126-09-22T09:18:00Z"
-      },
-      {
-        "claim": "legion-legion-legion-208-implementer",
-        "issue": "LEGION-208",
-        "role": "implementer",
-        "askedAt": "2126-09-22T09:18:00Z"
-      },
-      {
-        "claim": "legion-legion-legion-218-implementer",
-        "issue": "LEGION-218",
-        "role": "implementer",
-        "askedAt": "2126-09-22T09:18:00Z"
-      },
-      {
-        "claim": "legion-legion-legion-218-reviewer",
-        "issue": "LEGION-218",
-        "role": "reviewer",
-        "askedAt": "2126-09-22T09:18:00Z"
-      },
-      {
-        "claim": "legion-legion-legion-219-implementer",
-        "issue": "LEGION-219",
-        "role": "implementer",
-        "askedAt": "2126-09-22T09:18:00Z"
-      },
-      {
-        "claim": "legion-legion-legion-219-reviewer",
-        "issue": "LEGION-219",
-        "role": "reviewer",
-        "askedAt": "2126-09-22T09:18:00Z"
-      },
-      {
-        "claim": "legion-legion-legion-220-implementer",
-        "issue": "LEGION-220",
-        "role": "implementer",
-        "askedAt": "2126-09-22T09:18:00Z"
-      }
-    ],
+    "waitsOn": [],
     "held": [
       {
         "id": 4,

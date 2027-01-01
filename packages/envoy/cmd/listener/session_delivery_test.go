@@ -119,7 +119,12 @@ func (rig *sessionConsumerRig) post(t *testing.T, path, body string) string {
 
 func (rig *sessionConsumerRig) subscribe(t *testing.T, body string) subscribeAnswer {
 	t.Helper()
-	answer := subscribeAnswer{raw: rig.post(t, "/v1/interests/subscribe", body)}
+	return subscribeAnswerOf(t, rig.post(t, "/v1/interests/subscribe", body))
+}
+
+func subscribeAnswerOf(t *testing.T, raw string) subscribeAnswer {
+	t.Helper()
+	answer := subscribeAnswer{raw: raw}
 	if err := json.Unmarshal([]byte(answer.raw), &answer); err != nil {
 		t.Fatalf("decode the registration's answer %s: %v", answer.raw, err)
 	}

@@ -1294,19 +1294,22 @@ test("on a phone the back arrow of a thread its address opened, also scrolled by
   }
 });
 
-// SLOW(>=2s): it seeds three threads and opens one twice on a phone, from its row and by its address.
-test("on a phone a switch to Verification, a tab that keeps no place of its own, while a thread is open leaves the page where the reader put it, for a thread a row opened and for one its address opened @phone", async ({
+// SLOW(>=2s): it seeds three threads and six child issues and opens one thread twice on a phone, from its row and by its address.
+test("on a phone a switch to Children, a tab that keeps no place of its own, while a thread is open leaves the page where the reader put it, for a thread a row opened and for one its address opened @phone", async ({
   browser,
 }) => {
   const { key, newest } = await seedMirrors(3);
+  for (let index = 1; index <= 6; index += 1) {
+    await createIssue({ parent: key, project: "CORE", title: `Replay shard ${index}` });
+  }
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
     await page.setViewportSize({ height: 640, width: 360 });
     const threadId = nth(newest, 0);
-    const verification = page
+    const children = page
       .getByRole("tablist", { name: "Issue detail" })
-      .getByRole("tab", { name: "Verification" });
+      .getByRole("tab", { name: "Children" });
     const words = pane(page).getByText("Mirror 3 caught up after the restart.").first();
     const scrollY = () => page.evaluate(() => window.scrollY);
     const putThePageAt = async (top: number) => {
@@ -1314,14 +1317,14 @@ test("on a phone a switch to Verification, a tab that keeps no place of its own,
       await expect.poll(scrollY, `the page's place scrolled by hand to ${top}`).toBe(top);
     };
     const switchTo = async (opened: string) => {
-      await verification.click();
-      await expect(verification).toHaveAttribute("aria-selected", "true");
+      await children.click();
+      await expect(children).toHaveAttribute("aria-selected", "true");
       await nextFrames(page);
       expect(
         await page.evaluate(() => document.documentElement.scrollHeight - window.innerHeight),
-        `the room Verification leaves the page after ${opened}`
+        `the room Children leaves the page after ${opened}`
       ).toBeGreaterThanOrEqual(120);
-      expect(await scrollY(), `the page's place after Verification from ${opened}`).toBe(60);
+      expect(await scrollY(), `the page's place after Children from ${opened}`).toBe(60);
     };
 
     await page.goto(threadsAt(key));

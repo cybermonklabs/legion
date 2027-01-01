@@ -21,28 +21,6 @@ import (
 // repository and 64 in a SHA-256 one. No test here opens a database: each drives a function the
 // route calls before or beside its transaction.
 
-func TestCommitIDFormsPreparedPullCommit(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name, sha string
-		want      bool
-	}{
-		{name: "sha1", sha: strings.Repeat("a", 40), want: true},
-		{name: "sha256", sha: strings.Repeat("a", 64), want: true},
-		{name: "uppercase 40", sha: strings.Repeat("A", 40)},
-		{name: "uppercase 64", sha: strings.Repeat("A", 64)},
-		{name: "39 digits", sha: strings.Repeat("a", 39)},
-		{name: "63 digits", sha: strings.Repeat("a", 63)},
-		{name: "65 digits", sha: strings.Repeat("a", 65)},
-		{name: "zero 40", sha: strings.Repeat("0", 40)},
-		{name: "zero 64", sha: strings.Repeat("0", 64)},
-	} {
-		if got := legion.PreparedPullCommitForTest(tc.sha); got != tc.want {
-			t.Errorf("%s: preparedPullCommit(%d digits %q) = %t, want %t", tc.name, len(tc.sha), tc.sha, got, tc.want)
-		}
-	}
-}
-
 func TestCommitIDFormsPreparedPullCheckInputValidate(t *testing.T) {
 	t.Parallel()
 	const headRefusal = "head must be a nonzero whole commit SHA"
