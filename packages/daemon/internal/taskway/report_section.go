@@ -209,7 +209,7 @@ func (t Task) checkedCommit(checked string) reportField {
 
 func onlyThisCommit(revision string) string {
 	if revision == "" {
-		return "`git rev-parse` shows it."
+		return "`git rev-parse HEAD` shows it."
 	}
 	return "This task is bound to the commit in the form, and Dispatch takes no other."
 }
