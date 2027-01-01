@@ -432,7 +432,7 @@ func TestAMoveSaysWhoServes(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if record, err := native.DecodeTransfer(entry.Value()); err != nil || record.State != native.TransferClosed || record.Change != nil || s.sent() != 0 {
+		if record, err := native.DecodeTransfer(entry.Value()); err != nil || record.State != native.TransferClosed || record.To != native.SideLegacy || record.Change != nil || s.sent() != 0 {
 			t.Errorf("the record is %+v, %v, after %d requests", record, err, s.sent())
 		}
 	})

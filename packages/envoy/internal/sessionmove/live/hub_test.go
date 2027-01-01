@@ -253,6 +253,10 @@ func TestTheOldSideAtTheHub(t *testing.T) {
 			owesNothing(t, s)
 			s.PutInPieces(t, bus.KnownSessionBucket, session.KnownSession{SessionID: moved, LastSeen: time.Now().UnixMilli(), Topics: long})
 		}},
+		{name: "it owes nothing, and mail comes after the last messages on its topics were read", want: place(3, native.StartSourceLogEnd), set: func(t *testing.T, s *livetest.Hub) {
+			owesNothing(t, s)
+			s.Seen(t, time.Hour)
+		}, url: func(t *testing.T, s *livetest.Hub) string { return mailsBeforeTheReadOfTheLastVisit(t, s) }},
 		{name: "its server has not got the last message yet", want: place(1, native.StartSourceServer), set: func(t *testing.T, s *livetest.Hub) {
 			owesNothing(t, s)
 			s.Mail(t, topic)
@@ -298,6 +302,12 @@ func TestTheOldSideAtTheHub(t *testing.T) {
 			s.Note(t, bus.SessionResumeRecord{Floor: 7, StreamID: "log-zero"})
 		}},
 		{name: "neither consumer nor note", want: lost(native.FloorUnknownConsumerMissing), set: func(t *testing.T, s *livetest.Hub) { s.Mail(t, other) }},
+		{name: "neither consumer nor note, and the log begins later", want: sessionmove.OldState{Log: "log-one", First: 3, Lost: native.FloorUnknownConsumerMissing, Topics: []string{topic}}, set: func(t *testing.T, s *livetest.Hub) {
+			s.Mail(t, other, other, other)
+			if err := s.JS.PurgeStream(bus.Stream, &nats.StreamPurgeRequest{Sequence: 3}); err != nil {
+				t.Fatal(err)
+			}
+		}},
 		{name: "a list in pieces", want: sessionmove.OldState{Log: "log-one", First: 1, Lost: native.FloorUnknownConsumerMissing, Topics: long}, set: func(t *testing.T, s *livetest.Hub) {
 			s.Mail(t, other)
 			s.PutInPieces(t, bus.InterestBucket, list(long...))
@@ -358,6 +368,15 @@ func pastTheEnd(t *testing.T, s *livetest.Hub) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func mailsBeforeTheReadOfTheLastVisit(t *testing.T, s *livetest.Hub) string {
+	t.Helper()
+	var once sync.Once
+	return testnats.StartPublishRewriteRelayOn(t, s.URL, "$JS.API.STREAM.MSG.GET.KV_"+bus.KnownSessionBucket, func(data []byte) (_ []byte, err error) {
+		once.Do(func() { _, err = s.JS.Publish(topic, []byte(livetest.Words)) })
+		return data, err
+	}).URL()
 }
 
 func confirmsOneMore(t *testing.T, s *livetest.Hub) string {
