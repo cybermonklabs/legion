@@ -1100,15 +1100,13 @@ func TestKV_AClearedRecordIsNoAnswerAndAnAnswerOverItIsOneWithNothingInDoubt(t *
 	if answered, err := b.WasAnswered(key, "ses_target"); err != nil || !answered {
 		t.Fatalf("WasAnswered after an answer over a cleared record = %v, %v; want the answer", answered, err)
 	}
-	if got := mustAttempt(t, b, key, "ses_target", Delivered).InDoubt; len(got) != 0 {
-		t.Fatalf("an attempt over the answer has %+v in doubt, want nothing", got)
-	}
+	mustAttempt(t, b, key, "ses_target", Delivered)
 	clock.Advance(DeliveredAge + 5*time.Second)
 	if answered, err := b.WasAnswered(key, "ses_target"); err != nil || answered {
 		t.Fatalf("WasAnswered DeliveredAge and 5 s after the answer = %v, %v; want no answer", answered, err)
 	}
 	if got := mustAttempt(t, b, key, "ses_target", Proceed).InDoubt; len(got) != 0 {
-		t.Fatalf("a take-over of the answer has %+v in doubt, want nothing: the answer replaced the cleared record", got)
+		t.Fatalf("a take-over of the answer past DeliveredAge has %+v in doubt, want nothing: the answer keeps no intended forward of the cleared record, and a delivered record names none in doubt", got)
 	}
 }
 

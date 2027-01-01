@@ -874,6 +874,44 @@ func TestAWithheldDoneIsNotTakenAsAnsweredByALaterRelay(t *testing.T) {
 	}
 }
 
+func TestARepeatTheLedgerHoldsAnsweredIsAcknowledgedWithTheServersConfirmation(t *testing.T) {
+	t.Parallel()
+	rig := newRelayRigPatient(t, func(m *sessionRelays) { m.nakDelay = 20 * time.Millisecond })
+	sessionID := "ses_ledger_repeat_sync_" + id.New()
+	watcher := testnats.Connect(t, rig.url)
+	acks, err := watcher.SubscribeSync("$JS.ACK." + bus.Stream + "." + fixedConsumerName(t, sessionID) + ".>")
+	if err != nil {
+		t.Fatalf("watch %s's consumer acknowledgements: %v", sessionID, err)
+	}
+	if err := watcher.FlushWithContext(testnats.Context(t)); err != nil {
+		t.Fatalf("flush the acknowledgement watcher: %v", err)
+	}
+	standIn := startSessionStandIn(t, rig.url, sessionID, nil)
+	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+	stored, seq := rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
+	frame := standIn.receive(t, 1)[0]
+	requireFrames(t, []relayedFrame{frame}, stored)
+	if err := rig.relays.answerLedger().Answered(relayAnswerKey(frame.msg.Header.Get(bus.RelayHeaderStreamID), seq), sessionID); err != nil {
+		t.Fatalf("record in the ledger that %s answered message %d: %v", sessionID, seq, err)
+	}
+	standIn.reply(frame, bus.RelayReplyReceived)
+	standIn.reply(frame, bus.RelayReplyNak)
+	for {
+		msg, err := acks.NextMsgWithContext(testwait.Context(t))
+		if err != nil {
+			t.Fatalf("read the acknowledgement of delivery 2 of message %d: %v", seq, err)
+		}
+		answer, ok := readAck(msg)
+		if !ok || answer.seq != seq || answer.delivered != 2 {
+			continue
+		}
+		if !answer.acknowledged() || msg.Reply == "" {
+			t.Fatalf("the relay sent %s with reply subject %q to the repeat the ledger holds answered, want an AckSync: an ACK that asks the server to confirm it", answer, msg.Reply)
+		}
+		return
+	}
+}
+
 type armedAnswerCreate struct {
 	natsgo.KeyValue
 	key            *atomic.Pointer[string]
