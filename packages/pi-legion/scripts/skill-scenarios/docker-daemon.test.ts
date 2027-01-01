@@ -59,18 +59,9 @@ test("dockerDaemonAnswers is false with no docker on PATH", () => {
 });
 
 test("dockerDaemonAnswers refuses a version prefix while its writer still holds stdout", () => {
-  const ready = pathWith(clients["a client whose daemon answers"]);
-  // One quick call can miss the scheduler delay that the call past its deadline meets, so the
-  // overhead is the slowest of several quick calls in this run.
-  let baselineMs = 0;
-  for (let call = 0; call < 5; call++) {
-    const beforeBaseline = performance.now();
-    const readyAnswered = dockerDaemonAnswers({ PATH: probePath(ready) });
-    baselineMs = Math.max(baselineMs, Math.ceil(performance.now() - beforeBaseline));
-    expect(readyAnswered).toBe(true);
-  }
-  // Allow for launch and delivery overhead without letting a 40-second deadline pass.
-  const limitMs = 30_000 + Math.min(4 * baselineMs + 500, 9_000);
+  // dockerDaemonAnswers bounds its probe at 30 s (docker-daemon.ts). The limit is halfway to a
+  // 40-second deadline: it leaves 5 s for launch and delivery, and a 40-second deadline fails it.
+  const limitMs = 35_000;
 
   const dir = pathWith(`test "$*" = "version --format {{.Server.Version}}" || exit 2
 printf 29
@@ -97,7 +88,7 @@ exit 0`);
     if (writerHeldOutput && writerPid !== undefined) process.kill(writerPid, "SIGKILL");
   }
   console.log(
-    `held Docker version writer: answered=${answered}, stdout open=${writerHeldOutput}, ${Math.round(elapsedMs)} ms (baseline ${baselineMs} ms, limit ${limitMs} ms)`
+    `held Docker version writer: answered=${answered}, stdout open=${writerHeldOutput}, ${Math.round(elapsedMs)} ms (limit ${limitMs} ms)`
   );
   expect(answered).toBe(false);
   expect(elapsedMs).toBeLessThan(limitMs);

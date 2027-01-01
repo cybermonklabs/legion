@@ -6,14 +6,15 @@ import (
 	"flag"
 	"fmt"
 	"regexp"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/runner"
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
 
 func stagingCommand() subcommand {
@@ -28,7 +29,7 @@ Evidence: GitHub's run, jobs and attempt number, and the canonical cache options
 		fs.StringVar(&o.buildStep, "build-step", "", "exact work step for a historical staging window without a recorded work step")
 		fs.Int64Var(&o.run, "run", 0, "staging workflow run id")
 		fs.StringVar(&o.sha, "sha", "", "expected staging commit SHA")
-		fs.StringVar(&o.refPrefix, "ref-prefix", "", "read a window instead of one run: the pushes under refs/heads/<prefix> in GitHub's repository activity, such as "+conflicts.GitHubStagingRefs+"; refuses --run and --sha")
+		fs.StringVar(&o.refPrefix, "ref-prefix", "", "read a window of pushes under refs/heads/<prefix> in GitHub's repository activity, such as staging/ (refuses --run and --sha)")
 		fs.StringVar(&o.since, "since", "", "with --ref-prefix, the window's start, RFC 3339")
 		fs.StringVar(&o.until, "until", "", "with --ref-prefix, the window's end, RFC 3339, after --since")
 		botFlags(fs, o)
@@ -72,30 +73,96 @@ Evidence: GitHub's run, jobs and attempt number, and the canonical cache options
 		}
 		return checkSharedCacheFlag(o.sharedCache)
 	}
-	command.prepare = func(data any, o options, _ *flag.FlagSet) error {
+	command.replayArgs = validateStagingReplayArgs
+	command.prepare = func(data any, o options, fs *flag.FlagSet) error {
 		r := data.(*stagingRecord)
 		recordedRepo := r.Repo
+		bot := &r.Bot
 		if r.Window != nil {
 			recordedRepo = r.Window.Repo
+			bot = &r.Window.Bot
 		}
 		if err := replayRepo(recordedRepo, o); err != nil {
 			return err
 		}
 		var err error
+		if o.fromFile != "" {
+			fs.Visit(func(f *flag.Flag) {
+				if err == nil {
+					err = replayStagingSelector(r, f.Name, f.Value.String())
+				}
+			})
+			if err != nil {
+				return err
+			}
+		}
 		if r.Window != nil {
 			r.Window.Actions, err = actionsForReplay(r.Window.Actions, o.actions)
 			if err == nil {
 				r.Window.BuildStep, err = stagingWindowStep(r.Window.Actions, r.Window.BuildStep, o.buildStep)
 			}
-			return err
+		} else {
+			r.Actions, err = actionsForReplay(r.Actions, o.actions)
+			if err == nil && suppliedFlag(fs, "forbid-job") {
+				r.ForbidJob, err = replaySelector(r.ForbidJob, o.forbidJob, "--forbid-job")
+			}
 		}
-		r.Actions, err = actionsForReplay(r.Actions, o.actions)
-		if err == nil {
-			r.ForbidJob, err = replaySelector(r.ForbidJob, o.forbidJob, "--forbid-job")
+		if err == nil && o.fromFile != "" {
+			*bot, err = replayBot(*bot, o, fs)
 		}
 		return err
 	}
 	return command
+}
+
+func validateStagingReplayArgs(o *options, fs *flag.FlagSet) error {
+	switch {
+	case suppliedFlag(fs, "run") && o.run <= 0:
+		return errors.New("--run must be a positive workflow run ID")
+	case suppliedFlag(fs, "sha") && strings.TrimSpace(o.sha) == "":
+		return errors.New("--sha must name a staging commit SHA")
+	case suppliedFlag(fs, "ref-prefix") && !strings.HasSuffix(o.refPrefix, "/"):
+		return errors.New("--ref-prefix must end in /")
+	case suppliedFlag(fs, "forbid-job") && strings.TrimSpace(o.forbidJob) == "":
+		return errors.New("--forbid-job must name a job")
+	case suppliedFlag(fs, "build-step") && strings.TrimSpace(o.buildStep) == "":
+		return errors.New("--build-step must name a work step")
+	}
+	for _, bound := range []struct{ name, value string }{{"since", o.since}, {"until", o.until}} {
+		if suppliedFlag(fs, bound.name) {
+			if _, err := time.Parse(time.RFC3339, bound.value); err != nil {
+				return fmt.Errorf("--%s must use RFC 3339", bound.name)
+			}
+		}
+	}
+	if suppliedFlag(fs, "bot-login") {
+		if err := validateBotLogin(o.botLogin); err != nil {
+			return err
+		}
+	}
+	if suppliedFlag(fs, "bot-user-id") {
+		return validateBotUserID(o.botUserID)
+	}
+	return nil
+}
+
+func replayStagingSelector(r *stagingRecord, name, supplied string) error {
+	if r.Window != nil {
+		return r.Window.replaySelector(name, supplied)
+	}
+	switch name {
+	case "run":
+		if recorded := strconv.FormatInt(r.Run.ID, 10); supplied != recorded {
+			return fmt.Errorf("--run %s differs from the recorded run %s", supplied, recorded)
+		}
+	case "sha":
+		var err error
+		r.ExpectedSHA, err = replaySelector(r.ExpectedSHA, supplied, "--sha")
+		return err
+	case "ref-prefix", "since", "until", "build-step":
+		return fmt.Errorf("--%s %q differs from the single-run record, which has no recorded %s", name, supplied, name)
+	}
+	return nil
 }
 
 // stagingRef matches a ref the merge bot pushes a staging to: the branch prefix the operator
@@ -114,31 +181,46 @@ func botFlags(fs *flag.FlagSet, o *options) {
 func suppliedBot(o options) runActor { return runActor{Login: o.botLogin, ID: o.botUserID} }
 
 func validBotActor(bot runActor) error {
-	switch {
-	case bot.Login == "" || strings.ContainsAny(bot.Login, " \t\r\n/\\"):
+	if err := validateBotLogin(bot.Login); err != nil {
+		return err
+	}
+	return validateBotUserID(bot.ID)
+}
+
+func validateBotLogin(login string) error {
+	if login == "" || strings.ContainsAny(login, " \t\r\n/\\") {
 		return errors.New("--bot-login must name the GitHub login the merge bot acts with")
-	case bot.ID <= 0:
+	}
+	return nil
+}
+
+func validateBotUserID(id int64) error {
+	if id <= 0 {
 		return errors.New("--bot-user-id must be the positive GitHub user ID of that login")
 	}
 	return nil
 }
 
-// replayBot gives the bot identity a replay judges by: the recorded one wins, a flag that names
-// another value makes the replay unreadable, and a record taken before the checker recorded the
-// identity takes it from the flags.
-func replayBot(recorded *runActor, o options) (runActor, error) {
+func replayBot(recorded *runActor, o options, fs *flag.FlagSet) (*runActor, error) {
 	supplied := suppliedBot(o)
 	if recorded == nil || *recorded == (runActor{}) {
 		if err := validBotActor(supplied); err != nil {
-			return supplied, fmt.Errorf("the record holds no bot identity, so its replay needs --bot-login and --bot-user-id: %w", err)
+			return recorded, fmt.Errorf("the record holds no bot identity, so its replay needs --bot-login and --bot-user-id: %w", err)
 		}
-		return supplied, nil
+		return &supplied, nil
 	}
-	if supplied.Login != "" && supplied.Login != recorded.Login {
-		return *recorded, fmt.Errorf("--bot-login %q differs from the recorded bot login %q", supplied.Login, recorded.Login)
+	if suppliedFlag(fs, "bot-login") && supplied.Login != recorded.Login {
+		return recorded, fmt.Errorf("--bot-login %q differs from the recorded bot login %q", supplied.Login, recorded.Login)
 	}
-	if supplied.ID != 0 && supplied.ID != recorded.ID {
-		return *recorded, fmt.Errorf("--bot-user-id %d differs from the recorded bot user ID %d", supplied.ID, recorded.ID)
+	if suppliedFlag(fs, "bot-user-id") && supplied.ID != recorded.ID {
+		return recorded, fmt.Errorf("--bot-user-id %d differs from the recorded bot user ID %d", supplied.ID, recorded.ID)
+	}
+	return recorded, nil
+}
+
+func recordedBotActor(recorded *runActor) (runActor, error) {
+	if recorded == nil {
+		return runActor{}, errors.New("the record holds no bot identity")
 	}
 	return *recorded, validBotActor(*recorded)
 }
@@ -156,6 +238,8 @@ func checkBotActor(out *result, subject string, actor *runActor, want runActor) 
 }
 
 const cacheArtifact = "bazel-bep-"
+
+var splitBazelLeg = regexp.MustCompile(`^([A-Za-z_][A-Za-z0-9_-]*) \(([1-9][0-9]*)\)$`)
 
 func stagingCIIndex(jobs []job, actions stagingConfig) int {
 	runJobs := make([]mergebot.RunJob, len(jobs))
@@ -206,6 +290,16 @@ func stagingCacheMatches(name string, nativeCI bool) bool {
 	return strings.HasPrefix(name, cacheArtifact)
 }
 
+func stagingJobCountError(r *stagingRecord) error {
+	switch {
+	case r.JobsTotal == nil:
+		return fmt.Errorf("run %d's attempt-1 jobs record no total_count, so the list may be partial", r.Run.ID)
+	case *r.JobsTotal != len(r.Jobs):
+		return fmt.Errorf("run %d's attempt-1 jobs list %d of their total_count %d", r.Run.ID, len(r.Jobs), *r.JobsTotal)
+	}
+	return nil
+}
+
 func collectStaging(ctx context.Context, c *apiClient, o options, r *stagingRecord) error {
 	bot := suppliedBot(o)
 	r.Actions, r.ForbidJob, r.Bot = o.actions, o.forbidJob, &bot
@@ -253,8 +347,11 @@ func collectStaging(ctx context.Context, c *apiClient, o options, r *stagingReco
 		}
 	}
 	var err error
-	r.Jobs, err = c.jobs(ctx, o.repo, o.run)
+	r.Jobs, r.JobsTotal, err = c.windowJobs(ctx, o.repo, o.run)
 	if err != nil {
+		return err
+	}
+	if err := stagingJobCountError(r); err != nil {
 		return err
 	}
 	if len(r.Jobs) == 0 {
@@ -324,19 +421,22 @@ func checkStaging(r *stagingRecord, o options) result {
 		out.unread("%v", err)
 		return out
 	}
-	bot, err := replayBot(r.Bot, o)
+	bot, err := recordedBotActor(r.Bot)
 	if err != nil {
 		out.unread("%v", err)
 		return out
 	}
-	if len(r.Jobs) == 0 {
+	countErr := stagingJobCountError(r)
+	switch {
+	case r.JobsTotal != nil && countErr != nil:
+		out.unread("%v", countErr)
+	case len(r.Jobs) == 0:
 		out.unread("run %d enumerated no attempt-1 jobs", r.Run.ID)
+	}
+	if len(r.Jobs) == 0 {
 		return out
 	}
 	expected := r.ExpectedSHA
-	if o.sha != "" {
-		expected = o.sha
-	}
 	if expected == "" {
 		out.unread("expected staging SHA is unreadable")
 	}
@@ -400,48 +500,150 @@ func checkStaging(r *stagingRecord, o options) result {
 	} else if !nativeCI && nativeJob != "" {
 		out.fail("job %s cannot appear with %s", nativeJob, verdict)
 	}
+	checkStagingCache(&out, r, verdict, nativeCI, cievidence.Conclusion(j.Conclusion) == cievidence.ConclusionSuccess, actions.BuildStep)
+	// A record written before the job count was kept cannot show that no job is missing, and
+	// every layout's rule depends on which jobs ran. Such a record can still fail; it cannot pass.
+	if r.JobsTotal == nil && len(out.failures) == 0 {
+		out.unread("%v", countErr)
+	}
+	return out
+}
+
+func checkStagingCache(out *result, r *stagingRecord, verdict string, nativeCI, verdictPassed bool, buildStep string) {
 	artifactKind := cacheArtifact
+	expected := map[string]string{}
+	coverageKnown := true
 	if nativeCI {
 		artifactKind = runner.BazelBEPArtifact
-	}
-	names := make([]string, 0, len(r.Caches))
-	for name := range r.Caches {
-		if stagingCacheMatches(name, nativeCI) {
-			names = append(names, name)
-		}
-	}
-	if nativeCI && len(names) == 0 {
-		out.unread("run %d uploaded no %s artifact, so its native cache use is unread", r.Run.ID, artifactKind)
-	} else if len(names) == 0 {
-		out.unread("run %d uploaded no %s<job>-<leg> artifact, so its native cache use is unread", r.Run.ID, cacheArtifact)
+		expected[artifactKind] = verdict
+	} else {
+		expected, coverageKnown = splitStagingCacheJobs(out, r, buildStep)
 	}
 	if r.LatestAttempt != 1 {
 		out.unread("run %d's latest attempt is %d, so its %s artifacts may be a later attempt's", r.Run.ID, r.LatestAttempt, artifactKind)
 	}
-	required, known := recordedSharedCache(&out, r.SharedCache)
+	required, known := recordedSharedCache(out, r.SharedCache)
+	names := make([]string, 0, len(expected)+len(r.Caches))
+	for name := range expected {
+		names = append(names, name)
+	}
+	for name := range r.Caches {
+		if _, needed := expected[name]; !needed && stagingCacheMatches(name, nativeCI) {
+			names = append(names, name)
+		}
+	}
 	sort.Strings(names)
-	tested := 0
+	present, empty := 0, 0
+	// Bazel gives each invocation its own ID. GitHub keeps artifact names apart, not their
+	// contents, so an ID in a second artifact is one leg's evidence standing in for another's.
+	invocationArtifact := map[string]string{}
 	for _, name := range names {
-		evidence := r.Caches[name]
+		jobName, needed := expected[name]
+		evidence, found := r.Caches[name]
+		switch {
+		case !needed && coverageKnown:
+			out.unread("run %d's artifact %s has no matching split Bazel job", r.Run.ID, name)
+			continue
+		case !found:
+			out.unread("run %d uploaded no %s artifact for job %s, so its native cache use is unread", r.Run.ID, name, jobName)
+			continue
+		}
+		present++
 		identity := evidence.Identity
 		if identity.RunID != r.Run.ID || r.Run.HeadSHA == "" || identity.HeadSHA != r.Run.HeadSHA {
 			out.unread("artifact %s is not this run's: run %d head %q", name, identity.RunID, identity.HeadSHA)
 		}
-		if nativeCI && len(r.Jobs) > 1 && cievidence.Conclusion(j.Conclusion) == cievidence.ConclusionSuccess {
-			checkStagingBuildAndTest(&out, r.Run.ID, evidence)
+		if nativeCI && len(r.Jobs) > 1 && verdictPassed {
+			checkStagingBuildAndTest(out, r.Run.ID, evidence)
 		} else if nativeCI && len(r.Jobs) == 1 && (evidence.EmptyPart || len(evidence.Invocations) != 1 || !evidence.Invocations[0].BEPComplete) {
 			out.unread("artifact %s has incomplete Bazel invocation evidence", name)
 		}
-		if evidence.EmptyPart && len(evidence.Invocations) == 0 {
-			continue
+		if evidence.EmptyPart {
+			if len(evidence.Invocations) == 0 {
+				empty++
+				continue
+			}
+			out.unread("artifact %s records both an empty leg and Bazel invocations", name)
 		}
-		tested++
+		for _, invocation := range evidence.Invocations {
+			if invocation.ID == "" {
+				continue // checkNativeCache reports it unreadable
+			}
+			if first, seen := invocationArtifact[invocation.ID]; seen {
+				out.unread("artifact %s repeats Bazel invocation %s from artifact %s, so one leg's evidence stands in for another's", name, invocation.ID, first)
+				continue
+			}
+			invocationArtifact[invocation.ID] = name
+		}
 		if known {
-			checkNativeCache(name, evidence.Invocations, required, &out)
+			checkNativeCache(name, evidence.Invocations, required, out)
 		}
 	}
-	if !nativeCI && len(names) > 0 && tested == 0 {
+	if !nativeCI && present > 0 && present == empty {
 		out.unread("run %d's %s artifacts are all empty legs, so its native cache use is unread", r.Run.ID, cacheArtifact)
 	}
-	return out
+}
+
+func splitStagingCacheJobs(out *result, r *stagingRecord, buildStep string) (map[string]string, bool) {
+	if !slices.ContainsFunc(r.Jobs, func(j job) bool { return len(j.Steps) > 0 }) {
+		out.unread("run %d's record holds no job step evidence, so its split Bazel legs cannot be enumerated", r.Run.ID)
+		return nil, false
+	}
+	if strings.TrimSpace(buildStep) == "" {
+		out.unread("run %d's split Bazel legs need buildStep in --actions-config", r.Run.ID)
+		return nil, false
+	}
+	expected := map[string]string{}
+	complete := stagingJobCountError(r) == nil
+	for _, j := range r.Jobs {
+		name, err := splitStagingCacheArtifact(j, buildStep)
+		if err != nil {
+			out.unread("run %d's job %q (%d) %v", r.Run.ID, j.Name, j.ID, err)
+			complete = false
+		} else if name != "" {
+			expected[name] = j.Name
+		}
+	}
+	if complete && len(expected) == 0 {
+		out.unread("run %d enumerated no split Bazel jobs for its %s artifacts", r.Run.ID, cacheArtifact)
+	}
+	return expected, complete
+}
+
+// splitStagingCacheArtifact names the artifact a job's leg uploads, or "" for a job that ran no
+// work step. It takes the job's steps as GitHub returned them: GitHub lists every step of a
+// completed job, skipped ones included, numbers its post steps from a range it reserves, and lets
+// a workflow give any step any name, so neither the numbers nor a closing step's name can show
+// that a recorded list was not cut. The job count guards the list of jobs.
+func splitStagingCacheArtifact(j job, buildStep string) (string, error) {
+	if len(j.Steps) == 0 {
+		return "", errors.New("records no steps")
+	}
+	var work *runStep
+	for i := range j.Steps {
+		step := &j.Steps[i]
+		switch step.Name {
+		case "":
+			return "", errors.New("records a step with no name")
+		case buildStep:
+			if work != nil {
+				return "", fmt.Errorf("records %q more than once", buildStep)
+			}
+			work = step
+		}
+	}
+	if work == nil {
+		return "", nil
+	}
+	if work.Status != "completed" || work.Conclusion == nil || *work.Conclusion == "" {
+		return "", fmt.Errorf("records no completed result for %q", buildStep)
+	}
+	if cievidence.Conclusion(*work.Conclusion).RanNothing() {
+		return "", nil
+	}
+	parts := splitBazelLeg.FindStringSubmatch(j.Name)
+	if parts == nil {
+		return "", fmt.Errorf("ran %q, but its artifact name cannot be determined", buildStep)
+	}
+	return cacheArtifact + parts[1] + "-" + parts[2], nil
 }

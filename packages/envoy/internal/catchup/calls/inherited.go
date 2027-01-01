@@ -43,7 +43,7 @@ func (c *Calls) inherited(ctx context.Context, store *stores.Store, at lists.Sta
 		}
 		out.newest[each.Session] = newestIn(each.At.State)
 		out.gaps = out.gaps || len(numbers.Gaps) != 0
-		out.givenAgain = out.givenAgain || givesSomeAgain(numbers) || canBringMore(numbers, true, now) && inTurn(at.Session, now)
+		out.givenAgain = out.givenAgain || givesSomeAgain(numbers) || inTurn(at.Session, now) && canBringMore(numbers, true, now)
 	}
 	return out, nil
 }
