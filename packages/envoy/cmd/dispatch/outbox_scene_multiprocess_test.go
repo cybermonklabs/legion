@@ -9,22 +9,12 @@ import (
 	"net/http"
 	"strings"
 	"sync"
-	"syscall"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-func (p *dispatchProcess) signal(t *testing.T, sig syscall.Signal) time.Time {
-	t.Helper()
-	at := time.Now()
-	if err := p.Cmd.Process.Signal(sig); err != nil {
-		t.Fatalf("send %v to the process: %v", sig, err)
-	}
-	return at
-}
 
 type outboxLine struct {
 	at        time.Time
@@ -405,17 +395,6 @@ func (s *outboxScene) requireTakeOver(t *testing.T, p *dispatchProcess, since ti
 	} {
 		if after := step.at.Sub(since); after > takeOverWithin {
 			t.Errorf("%s %v after %s, past the %v bound", step.what, after.Round(time.Millisecond), what, takeOverWithin)
-		}
-	}
-}
-
-func (p *dispatchPair) requireRunning(t *testing.T) {
-	t.Helper()
-	for _, process := range []*dispatchProcess{p.a, p.b} {
-		select {
-		case <-process.Exited:
-			t.Errorf("process %s exited:\n%s", p.name(process), process.Output.String())
-		default:
 		}
 	}
 }

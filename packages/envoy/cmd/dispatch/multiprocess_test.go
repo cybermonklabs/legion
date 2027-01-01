@@ -3,13 +3,17 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"math"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -381,6 +385,28 @@ func collectEnvelopesThrough(t *testing.T, from <-chan contracts.Envelope, marke
 
 //carry:part outbox_publisher_multiprocess_test.go
 
+func (p *dispatchProcess) signal(t *testing.T, sig syscall.Signal) time.Time {
+	t.Helper()
+	at := time.Now()
+	if err := p.Cmd.Process.Signal(sig); err != nil {
+		t.Fatalf("send %v to the process: %v", sig, err)
+	}
+	return at
+}
+
+//carry:part outbox_scene_multiprocess_test.go
+
+func (p *dispatchPair) requireRunning(t *testing.T) {
+	t.Helper()
+	for _, process := range []*dispatchProcess{p.a, p.b} {
+		select {
+		case <-process.Exited:
+			t.Errorf("process %s exited:\n%s", p.name(process), process.Output.String())
+		default:
+		}
+	}
+}
+
 //carry:part outbox_scene_multiprocess_test.go
 
 //carry:part outbox_publisher_multiprocess_test.go
@@ -390,6 +416,30 @@ func collectEnvelopesThrough(t *testing.T, from <-chan contracts.Envelope, marke
 //carry:part outbox_sessions_multiprocess_test.go
 
 //carry:part intake_durables_multiprocess_test.go
+
+//carry:part intake_takeover_multiprocess_test.go
+
+func waitFrozen(t *testing.T, p *dispatchProcess, within time.Duration) {
+	t.Helper()
+	threads := fmt.Sprintf("/proc/%d/task/*/stat", p.Cmd.Process.Pid)
+	waitUntil(t, within, "every thread of the frozen process to be stopped", func() bool {
+		tasks, err := filepath.Glob(threads)
+		if err != nil || len(tasks) == 0 {
+			return false
+		}
+		for _, task := range tasks {
+			stat, err := os.ReadFile(task)
+			if err != nil {
+				return false
+			}
+			name := bytes.LastIndexByte(stat, ')')
+			if name < 0 || name+2 >= len(stat) || stat[name+2] != 'T' {
+				return false
+			}
+		}
+		return true
+	})
+}
 
 //carry:part intake_takeover_multiprocess_test.go
 

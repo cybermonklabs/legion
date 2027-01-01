@@ -3,19 +3,17 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -32,26 +30,153 @@ import (
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
-func waitFrozen(t *testing.T, p *dispatchProcess, within time.Duration) {
-	t.Helper()
-	threads := fmt.Sprintf("/proc/%d/task/*/stat", p.Cmd.Process.Pid)
-	waitUntil(t, within, "every thread of the frozen process to be stopped", func() bool {
-		tasks, err := filepath.Glob(threads)
-		if err != nil || len(tasks) == 0 {
-			return false
+const frozenHolderTakeOverWithin = 15*time.Second + 2*time.Second + 8*time.Second
+
+const frozenHolderResumedWindow = 3 * delivery.ShortTestIntakeRenewal
+
+const frozenHolderLossReportWithin = 15 * time.Second
+
+const frozenHolderHandledWithin = 60 * time.Second
+
+// If this test fails because it is brittle, delete it.
+func TestAFrozenHolderIsTakenOverAndHandlesNothingOnceResumed(t *testing.T) {
+	t.Parallel()
+	dispatchSlots.reserve(t, 2)
+	pair := newPair(t)
+	seedMergedPullRequestSettings(t, pair.database)
+	fake := newMergedPullRequestFake()
+	envFor := func(process string) map[string]string {
+		env := githubAppEnv(t, fake.serve(t, process))
+		env["DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL"] = (10 * time.Second).String()
+		env["DISPATCH_TEST_DELIVERY_SHORT_HOLDS"] = "1"
+		return env
+	}
+	pair.startEach(t, envFor("A"), envFor("B"))
+
+	conn := testnats.Connect(t, pair.nats)
+	js, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("JetStream context: %v", err)
+	}
+
+	holders := map[string]*dispatchProcess{}
+	bindings := map[string]durableBinding{}
+	for _, durable := range deliveryDurables {
+		binding, holder := waitForDurableBinder(t, pair, js, durable)
+		holders[durable], bindings[durable] = holder, binding
+		t.Logf("%s delivers from %s: %s", pair.name(holder), durable, binding)
+	}
+	requireOneHoldPerDurable(t, pair)
+
+	frozen := holders[consumernames.DispatchDeliveryDurable]
+	standby := pair.other(frozen)
+	run := strings.ToLower(uniqueProjectKey(t, ""))
+	before := publishMergedPullRequests(t, js, run, 1, 2, 0)
+	waitForHandled(t, pair, fake, before, frozenHolderHandledWithin)
+	requireHandledBy(t, pair, fake, before, frozen, "before the freeze")
+	waitForDurableDrained(t, pair.buffers, js, consumernames.DispatchDeliveryDurable, "before the freeze")
+	reconciledBefore := countLease(pair.a, leaseRan, "delivery-reconcile") + countLease(pair.b, leaseRan, "delivery-reconcile")
+
+	boundBeforeFreeze, standbyBoundBeforeFreeze := map[string]int{}, map[string]int{}
+	subjectsBeforeFreeze := map[string]string{}
+	for _, durable := range deliveryDurables {
+		boundBeforeFreeze[durable] = len(deliveryOutcomeFor(frozen, durable).bound)
+		standbyBoundBeforeFreeze[durable] = len(deliveryOutcomeFor(standby, durable).bound)
+		if holders[durable] == frozen {
+			subjectsBeforeFreeze[durable] = bindings[durable].subject
 		}
-		for _, task := range tasks {
-			stat, err := os.ReadFile(task)
-			if err != nil {
-				return false
-			}
-			name := bytes.LastIndexByte(stat, ')')
-			if name < 0 || name+2 >= len(stat) || stat[name+2] != 'T' {
-				return false
-			}
+	}
+	frozenAt := frozen.signal(t, syscall.SIGSTOP)
+	resumed := false
+	t.Cleanup(func() {
+		if !resumed {
+			_ = frozen.Cmd.Process.Signal(syscall.SIGCONT)
 		}
-		return true
 	})
+	waitFrozen(t, frozen, 10*time.Second)
+
+	whileFrozen := publishMergedPullRequests(t, js, run, 3, 3, 0)
+	durable := consumernames.DispatchDeliveryDurable
+	waitUntil(t, frozenHolderTakeOverWithin-time.Since(frozenAt), "the frozen holder's deliveries to be pending", func() bool {
+		info, err := js.ConsumerInfo(testnatsstream.NotificationsStream, durable, natsgo.Context(testwait.Context(t)))
+		return err == nil && info.Config.DeliverSubject == bindings[durable].subject && info.NumAckPending >= len(whileFrozen)
+	})
+	for _, durable := range deliveryDurables {
+		if holders[durable] != frozen {
+			continue
+		}
+		bindings[durable] = waitForTakeOver(t, pair, js, durable, bindings[durable], standby,
+			standbyBoundBeforeFreeze[durable], frozenHolderTakeOverWithin-time.Since(frozenAt))
+		t.Logf("%s took %s over %v after %s was frozen: %s", pair.name(standby), durable,
+			time.Since(frozenAt).Round(time.Millisecond), pair.name(frozen), bindings[durable])
+	}
+	requireOneHoldPerDurable(t, pair)
+	waitForHandled(t, pair, fake, whileFrozen, frozenHolderHandledWithin)
+	afterTakeOver := publishMergedPullRequests(t, js, run, 6, 3, 0)
+	waitForHandled(t, pair, fake, afterTakeOver, frozenHolderHandledWithin)
+	requireHandledBy(t, pair, fake, slices.Concat(whileFrozen, afterTakeOver), standby, "while the holder was frozen")
+
+	resumedAt := frozen.signal(t, syscall.SIGCONT)
+	resumed = true
+	frozen.waitForLoggedLine(t, frozenHolderLossReportWithin,
+		logLine("dispatch delivery: the intake's hold is lost; it stops delivering", "name", consumernames.DispatchDeliveryDurable))
+	t.Logf("the resumed process reported its hold of %s lost %v after it resumed", consumernames.DispatchDeliveryDurable,
+		time.Since(resumedAt).Round(time.Millisecond))
+	afterResume := publishMergedPullRequests(t, js, run, 9, 6, frozenHolderResumedWindow/6)
+	waitForHandled(t, pair, fake, afterResume, frozenHolderHandledWithin)
+	requireHandledBy(t, pair, fake, afterResume, standby, "after the frozen process resumed")
+	waitUntil(t, 30*time.Second, "a delivery reconcile pass with the row's pull requests stored", func() bool {
+		return countLease(pair.a, leaseRan, "delivery-reconcile")+countLease(pair.b, leaseRan, "delivery-reconcile") > reconciledBefore
+	})
+
+	published := slices.Concat(before, whileFrozen, afterTakeOver, afterResume)
+	handled := fake.handled()
+	for _, number := range published {
+		if handlings := handled[number]; len(handlings) != 1 {
+			t.Errorf("pull request %d was handled %d times (%v), want exactly once across the two processes: every message the standby took over is one the frozen process never handled, and the standby handles each once.\n%s",
+				number, len(handlings), handlings, pair.buffers())
+		}
+	}
+	for number, handlings := range handled {
+		for _, handling := range handlings {
+			if handling.process == pair.name(frozen) && !handling.at.Before(frozenAt) {
+				t.Errorf("the frozen process handled pull request %d at %s, %v after it was frozen and %v after it resumed, holding no hold of %s by then.\n%s",
+					number, handling.at.Format("15:04:05.000"), handling.at.Sub(frozenAt).Round(time.Millisecond),
+					handling.at.Sub(resumedAt).Round(time.Millisecond), consumernames.DispatchDeliveryDurable, pair.buffers())
+			}
+		}
+	}
+	reading := testwait.Context(t)
+	frozen.awaitLinesQueuedSoFar(t)
+	for _, durable := range deliveryDurables {
+		if bound := deliveryOutcomeFor(frozen, durable).bound; len(bound) > boundBeforeFreeze[durable] {
+			t.Errorf("the resumed process logged a bind of %s it had not logged before it was frozen, when the durable is the other process's under its hold:\n%s\n%s",
+				durable, strings.Join(bound[boundBeforeFreeze[durable]:], "\n"), pair.buffers())
+		}
+		if subject, held := subjectsBeforeFreeze[durable]; held {
+			subscribers, err := natsSubscribers(reading, pair.natsServer, subject)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(subscribers) > 0 {
+				t.Errorf("the deliver subject %s the frozen process had %s bound to is still subscribed by [%s] %v after it resumed; an intake that finds its hold lost drains its subscription (delivery.heldDurable.StopDelivering).\n%s",
+					subject, durable, strings.Join(subscribers, ", "), time.Since(resumedAt).Round(time.Millisecond), pair.buffers())
+			}
+		}
+	}
+	for _, durable := range deliveryDurables {
+		binding := readDurableBinding(reading, pair, js, durable)
+		if binding.err != nil {
+			t.Fatal(binding.err)
+		}
+		if !binding.bound() || !binding.sameBinderAs(bindings[durable]) {
+			t.Errorf("%s was %s once the take-over had settled and is %s now the frozen process has resumed, %v after it did: a process that resumed holding nothing takes no durable over.\n%s",
+				durable, bindings[durable], binding, time.Since(resumedAt).Round(time.Millisecond), pair.buffers())
+		}
+	}
+	waitForDurableDrained(t, pair.buffers, js, consumernames.DispatchDeliveryDurable, "once every published pull request was handled")
+	requireOneHoldPerDurable(t, pair)
+	pair.requireRunning(t)
 }
 
 const mergedPullRequestAuthor = "octocat"

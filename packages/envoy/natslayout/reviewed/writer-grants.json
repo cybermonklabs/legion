@@ -30,6 +30,8 @@
       "notifications.envoy.catchup.visibility",
       "notifications.envoy.catchup.witness",
       "notifications.envoy.list.*",
+      "notifications.envoy.notice.>",
+      "$KV.envoy_presence.>",
       "$KV.envoy_session_records.>"
     ],
     "subscribe": ["_INBOX_envoy._catchup_store_fixture.>"],

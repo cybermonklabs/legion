@@ -22,6 +22,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 const (
@@ -281,7 +283,7 @@ func TestAHelpersTimeHoldsTheImportOfItsSnapshot(t *testing.T) {
 		{"at a past time", asof.WithCut(t.Context(), w.Cut(t))},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			exporting, err := w.database.Pool.BeginTx(t.Context(), core.PresentSearchTxForTest)
+			exporting, err := w.database.Pool.Snapshot(t.Context())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -302,6 +304,41 @@ func TestAHelpersTimeHoldsTheImportOfItsSnapshot(t *testing.T) {
 				t.Errorf("the helper held its connection %s, want the %s of its snapshot's import and less than a minute more", held, importMoves)
 			}
 		})
+	}
+}
+
+func TestAHelperOnARequestPoolReadsUnderTheSearchsViewer(t *testing.T) {
+	t.Parallel()
+	w := newVectorArmWorld(t, "PHRQ")
+	deps := *api.ServerDepsForTest(w.served)
+	deps.Store = storetest.Request(t, w.database)
+	served := testserver.DirectServer(deps)
+	served.MeaningArmsAcquire = time.Minute
+	ctx := store.WithViewer(t.Context(), store.Viewer{Person: "alice", Sees: []string{"PHRQ"}})
+	exporting, err := deps.Store.Pool.Snapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = exporting.Rollback(context.Background()) }()
+	var snapshot string
+	if err := exporting.QueryRow(ctx, core.MeaningArmsExportSQLForTest).Scan(&snapshot); err != nil {
+		t.Fatal(err)
+	}
+	q := core.ServerNewMeaningQueueForTest(served.Server, core.SearchParameters{Clock: clock.Real()}, nil, nil, time.Now().Add(time.Hour), "", nil)
+	helper, release, err := core.MeaningQueueOpenHelperForTest(q, ctx, snapshot)
+	if err != nil {
+		t.Fatalf("open a helper on a request pool: %v", err)
+	}
+	defer release()
+	viewer := func(tx pgx.Tx) (as string) {
+		t.Helper()
+		if err := tx.QueryRow(ctx, `select concat_ws(' ', current_user, current_setting('dispatch.viewer_person'), current_setting('dispatch.viewer_sees'))`).Scan(&as); err != nil {
+			t.Fatal(err)
+		}
+		return as
+	}
+	if got, want := viewer(helper), viewer(exporting); got != want || !strings.HasSuffix(got, " alice PHRQ") {
+		t.Errorf("the helper reads as %q and the search as %q, want both as alice, who sees PHRQ", got, want)
 	}
 }
 
@@ -353,11 +390,16 @@ func TestAJoinedQueuesRoundTimesStartNoEarlierThanTheJoin(t *testing.T) {
 
 func TestAKeywordSearchRecordsItsReadCountAndPage(t *testing.T) {
 	t.Parallel()
-	for _, builtin := range []bool{false, true} {
-		t.Run(map[bool]string{false: "BM25", true: "built in"}[builtin], func(t *testing.T) {
+	for _, ranker := range []struct {
+		name             string
+		builtin, oneList bool
+	}{{"BM25", false, false}, {"built in", true, false}, {"BM25 on the one keyword list", false, true}} {
+		t.Run(ranker.name, func(t *testing.T) {
+			builtin := ranker.builtin
 			parts := &statementPartClock{}
-			handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Tracer: parts,
-				Clock: clocktest.WithNow(clock.Real(), parts.now)})
+			options := testserver.TestServerOptions{Tracer: parts, Clock: clocktest.WithNow(clock.Real(), parts.now)}
+			options.SearchOneKeywordList = ranker.oneList
+			handler, database, _, served := testserver.NewRegisteredTestServer(t, options)
 			issue := apitest.CreateInteractionIssue(t, handler, "KWTIME", "Lighthouse keeper", "The keeper logs the tide.")
 			apitest.SearchComment(t, handler, issue.Key, "alice", "The foghorn is loud.")
 			apitest.SearchComment(t, handler, issue.Key, "bob", "The foghorn is quiet.")
@@ -367,12 +409,18 @@ func TestAKeywordSearchRecordsItsReadCountAndPage(t *testing.T) {
 			}
 			testserver.EndSearchStatementsAt(t, served, 12*time.Hour)
 			parts.armed.Store(true)
+			countedApart := []string{"bm25_read", "statement_count", "statement_page", "statement"}
+			everyProject := countedApart
+			if ranker.oneList {
+				everyProject = []string{"bm25_read", "statement_page", "statement"}
+			}
 			for _, row := range []struct {
 				name, filter string
 				names        []string
 				total        int
 			}{
-				{"the keyword search", "", []string{"bm25_read", "statement_count", "statement_page", "statement"}, 2},
+				{"the keyword search", "", everyProject, 2},
+				{"the keyword search of one small project", "&project=KWTIME", countedApart, 2},
 				{"the keyword search by bob", "&author=bob", []string{"bm25_read", "statement_page", "statement"}, 1},
 			} {
 				response := apitest.ServeSearch(handler, apitest.SearchAs("/api/v1/search?q=foghorn&keywords_only=true"+row.filter, "alice", ""))
