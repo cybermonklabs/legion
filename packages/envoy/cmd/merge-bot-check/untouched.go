@@ -123,10 +123,7 @@ type runJob struct {
 }
 
 type runStep struct {
-	Name string `json:"name"`
-	// Number is GitHub's step number. A gap in a job's numbers means a step is missing from the
-	// record, which a step list alone cannot show.
-	Number     int     `json:"number,omitempty"`
+	Name       string  `json:"name"`
 	Status     string  `json:"status"`
 	Conclusion *string `json:"conclusion"`
 }
