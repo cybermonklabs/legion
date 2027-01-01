@@ -294,12 +294,14 @@ After a crash between those creates, it applies the same wait to the matching cl
 It fails, naming them, where parts named as the run's carry no run label, and ends early once the run has ended and cleared itself.
 It never deletes recall evidence, the campaign's records or a part of another run.
 The sweeper deletes a copy's and a run's instance `-copy-life` and `-run-life` after its create, 72 and 35 hours where they are not given, so each at its price is the most that a copy or a run costs.
-`-copy-life` takes at most 84 hours, and a copy made from the prepared one, a clone, lives 35 at most.
+`-copy-life` takes at most 191 hours, and a copy made from the prepared one, a clone, lives 35 at most.
 The campaign deletes a prepared copy itself, once every run of its dump has its verdict and no other can follow, and at the latest 26 hours after the copy was ready.
 A campaign that stops or waits for an input leaves the copy, and a `-resume` after those 26 hours deletes it.
-`-keep-copy d<dump>-c<copy>` names the one prepared copy that another issue clones, `d2-c1` for the second dump's: it stands until 38 hours after it was ready, or until one hour before its delete time where that comes first.
-A copy whose preparation and those 38 hours need more than 72 hours needs a longer `-copy-life` at the start, since its create fixes its life; a second name is refused.
-The campaign says which of the two times it is when the copy is ready, and waits for that time at its end.
+`-keep-copy d<dump>-c<copy>` names the one prepared copy that another issue clones, `d2-c1` for the second dump's. The campaign neither deletes it nor waits for it.
+Who clones it deletes it with `cluster.sh instance delete`, and the sweeper deletes it at its delete time at the latest.
+Its create fixes that time, so give a `-copy-life` at the start that reaches past the last clone; a second name is refused.
+Start the campaign's clean-up Job with the same name ([The end of a campaign without its pod](#the-end-of-a-campaign-without-its-pod)).
+A multiply still ends at most 78 hours after the prepare began, however long the copy lives.
 A run reads its own clone, and so does the recall check that it hosts, so a copy needs to live only until its last run has cloned it.
 Preparation gives its clone at multiple 1 a separate life with `-m1-life`, passed as `prepare --m1-life`.
 It defaults to 12h, accepts whole minutes or hours from 30m, and never ends after the prepared copy's `--delete-after`.
@@ -679,6 +681,9 @@ The records' claim and each evidence claim go as well, with no look at a recorde
 The leading Job goes first, then what makes objects, then the rest with the claims last. Once no Job and no pod is left the instances go too, by the deployment's scratch-instance tool under the restore identity.
 Before the first delete the log holds every name and each claim's disk.
 A name is found by the pattern `<campaign>-`, alone or after `migrate-`, `dispatch-copy-`, `dispatch-copy-prepared-`, `word-` or `data-`, an instance's by the deployment's prefix and then `<campaign>-` or, a prepared copy, `prepared-<campaign>-`, and compared once more without a pattern before each delete; where one does not fit, the pod ends with an error and deletes none of them.
+`--keep-copy d<dump>-c<copy>`, the campaign's own `-keep-copy`, leaves that prepared copy's instance and the Secret with its login, whichever rule began the deletion.
+It leaves them only where the copy is finished, which its instance's small machine shows; a copy whose preparation broke off goes with the rest.
+Who clones the copy deletes both with `cluster.sh instance delete`, and the sweeper deletes both at the copy's delete time, which the log names.
 Each pod has 55 minutes, and the next one goes on with the start that stands on the Job.
 The last line of the log is `DONE <campaign>` with the start, the end and the seconds.
 Where an instance, a Secret, a claim or a snapshot still carries the campaign's ID in its name, a label or the annotation `dispatch-loadtest/campaign` in another form, the pod deletes none of these, names each and ends with `NOT EVERYTHING IS GONE` instead; a later pod says `DONE` once they are gone.

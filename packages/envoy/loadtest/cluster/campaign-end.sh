@@ -8,6 +8,8 @@ set -uo pipefail
 AFTER_LEAD=${AFTER_LEAD:-7200} AFTER_WAIT=${AFTER_WAIT:-43200} LIMIT=${LIMIT:-3300} FORCE_AFTER=${FORCE_AFTER:-120} POLL=${POLL:-60} STEP=${STEP:-5}
 mark=campaign-end/started leads=dispatch-loadtest/role=campaign-lead
 own="^(migrate-|dispatch-copy-|dispatch-copy-prepared-|word-|data-)?$CAMPAIGN-"
+# The Secret with the login of the prepared copy that --keep-copy names. It stays where the instances' Job finds that copy finished.
+login=${KEEP:+dispatch-copy-prepared-$CAMPAIGN-$KEEP-}
 works=jobs.batch,statefulsets.apps,deployments.apps,pods
 all=$works,services,configmaps,secrets,volumesnapshots.snapshot.storage.k8s.io,persistentvolumeclaims
 declare -A deleted=()
@@ -23,14 +25,14 @@ kube() { timeout 90 kubectl --namespace "$NAMESPACE" "$@"; }
 
 # named KINDS [LABEL]: kind/name of each of the campaign's objects, in the order of KINDS.
 # Names alone: with their content the namespace's objects are 18 MB, and its Secrets have no place here.
-named() { kube get "$1" --selector "${2:-}" --output name | awk -F/ -v own="$own" '$2 ~ own'; }
+named() { kube get "$1" --selector "${2:-}" --output name | awk -F/ -v own="$own" -v login="$login" '$2 ~ own && (login == "" || $1 != "secret" || index($2, login) != 1)'; }
 
 # strangers: each Secret, claim and snapshot whose name, label or campaign's annotation holds the ID as a whole part. Asked once all that own finds is
 # gone, so each is of a form that this does not know, and it still costs or still holds what is private.
 strangers() {
   kube get secrets,persistentvolumeclaims,volumesnapshots.snapshot.storage.k8s.io --no-headers \
     --output 'custom-columns=KIND:.kind,NAME:.metadata.name,CAMPAIGN:.metadata.annotations.dispatch-loadtest/campaign,LABELS:.metadata.labels' |
-    awk -v id="$CAMPAIGN" '$0 ~ "(^|[^a-z0-9])" id "([^a-z0-9]|$)" {print $1 "/" $2}'
+    awk -v id="$CAMPAIGN" -v login="$login" 'login != "" && $1 == "Secret" && index($2, login) == 1 {next} $0 ~ "(^|[^a-z0-9])" id "([^a-z0-9]|$)" {print $1 "/" $2}'
 }
 
 # lead: "running", or when and how the last leading Job ended, or nothing where there is none. Its end code stands in the Job's own condition, since its
@@ -143,7 +145,12 @@ until [[ $report == *"clear-instances: ENDS $CAMPAIGN"* ]] && unknown=$(stranger
   report=$(kube logs --selector "batch.kubernetes.io/job-name=${tool#*/}" --tail -1) || report=""
 done
 printf '%s\n' "$report"
+stays=$(sed -n 's/^.*clear-instances: KEEPS //p' <<<"$report")
+if [ -n "$login" ] && [ -z "$stays" ]; then
+  login=""
+  clear "the Secret of the copy $KEEP, which was not finished" secrets || exit 1
+fi
 unknown+=$(sed -n 's/^.*clear-instances: UNKNOWN FORM / Instance\//p' <<<"$report" | tr -d '\n')
 [ -z "$unknown" ] || { say "NOT EVERYTHING IS GONE: $(tr '\n' ' ' <<<"$unknown") still there; each carries $CAMPAIGN in a form that this does not know, and none of them was deleted"; exit 1; }
 end=$(now)
-say "DONE $CAMPAIGN: nothing named for it is left in $NAMESPACE or in Cloud SQL; began $started, ended $(utc "$end"), $((end - $(date -u -d "$started" +%s))) s; this pod deleted ${#deleted[@]} objects"
+say "DONE $CAMPAIGN: nothing named for it is left in $NAMESPACE or in Cloud SQL${stays:+ but the kept copy and its Secret: $stays}; began $started, ended $(utc "$end"), $((end - $(date -u -d "$started" +%s))) s; this pod deleted ${#deleted[@]} objects"

@@ -258,17 +258,14 @@ func (c *campaign) copySwept(cp *campaignCopy) (time.Time, error) {
 }
 
 // copyDeleted is when a copy is deleted: by the campaign that prepared it, counted from when it was ready,
-// or by the sweeper at its instance's delete time, whichever comes first.
+// or by the sweeper at its instance's delete time, whichever comes first. The sweeper alone deletes the
+// copy that -keep-copy names.
 func (c *campaign) copyDeleted(cp *campaignCopy) (time.Time, error) {
 	at, err := c.copySwept(cp)
-	if err != nil || cp.Role != campaignRolePrepare || cp.Ready == nil {
+	if err != nil || cp.Role != campaignRolePrepare || cp.Ready == nil || c.keptCopy(cp) {
 		return at, err
 	}
-	stands := campaignCopyStands
-	if c.keptCopy(cp) {
-		at, stands = at.Add(-campaignLifeMargin), campaignKeptCopyStands
-	}
-	if own := cp.Ready.Add(stands); own.Before(at) {
+	if own := cp.Ready.Add(campaignCopyStands); own.Before(at) {
 		return own, nil
 	}
 	return at, nil
