@@ -22,7 +22,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Shape: core.RouteShape{Status: http.StatusNoContent},
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathProjectForAPI,
 		Refusals: []apicode.Refusal{
-			core.UndeclaredKeyRefusal, core.ProjectMissingRefusal, core.SourceInputRefusal, specSourceMissingRefusal,
+			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, core.ProjectMissingRefusal, core.SourceInputRefusal, sourceMissingRefusal,
 			core.BearerNamesNoSessionRefusal, core.ActingSessionMismatchRefusal,
 		},
 		RefusalForm: core.RefusalProblem,

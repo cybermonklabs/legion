@@ -57,7 +57,7 @@ func TestTheModelsCopyRuleIsTheSQLRule(t *testing.T) {
 		if sequence != lastSeq || len(ids) != lastSeq {
 			t.Fatalf("%s's last_seq is %d and the fixture has %d events, want both to be %d", key, sequence, len(ids), lastSeq)
 		}
-		if _, err := database.Pool.Exec(ctx, `update events set owed_keys = null, owed_seq = null where id = $1`, later.ID); err != nil {
+		if _, err := database.Pool.Exec(ctx, `update event_delivery_state set owed_keys = null, owed_seq = null where id = $1`, later.ID); err != nil {
 			t.Fatalf("leave the later event unrecorded: %v", err)
 		}
 		return ids, comment
@@ -105,7 +105,7 @@ func TestTheModelsCopyRuleIsTheSQLRule(t *testing.T) {
 			keys = cfg.owed.keys
 		}
 		if _, err := database.Pool.Exec(ctx, `
-			update events set published_at = case when $2 then now() end, owed_keys = $3::text[], owed_seq = $4
+			update event_delivery_state set published_at = case when $2 then now() end, owed_keys = $3::text[], owed_seq = $4
 			where id = $1
 		`, id, cfg.published, keys, cfg.seq); err != nil {
 			t.Fatalf("set event %d: %v", id, err)

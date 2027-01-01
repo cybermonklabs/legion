@@ -42,21 +42,11 @@ func EditedTargets(previous, body string, origins text.Origins, found []text.Ref
 	return targets
 }
 
-func replaceRefs(ctx context.Context, tx pgx.Tx, fromKind, fromID string, found []text.Ref, insertedAt *time.Time, whole bool) ([]Target, error) {
-	replacement, err := PlanReplace(ctx, tx, fromKind, fromID, found, insertedAt)
-	if err != nil {
-		return nil, err
-	}
-	if whole {
-		replacement = replacement.SettlingForms()
-	}
-	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+func writeReplacement(ctx context.Context, tx pgx.Tx, replacement Replacement) error {
+	return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
 		replacement.Queue(b)
 		return nil
-	}); err != nil {
-		return nil, err
-	}
-	return replacement.Changed(), nil
+	})
 }
 
 type Replacement struct {

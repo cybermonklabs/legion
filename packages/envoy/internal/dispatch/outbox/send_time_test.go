@@ -859,9 +859,12 @@ func TestAnIntentNewerThanItsEventIsTimedFromTheEvent(t *testing.T) {
 	})
 	var created time.Time
 	if err := database.Pool.QueryRow(ctx, `
-		update events set created_at = now() - interval '1 hour', published_at = now() where id = $1 returning created_at
+		update events set created_at = now() - interval '1 hour' where id = $1 returning created_at
 	`, event.ID).Scan(&created); err != nil {
 		t.Fatalf("age the event: %v", err)
+	}
+	if _, err := database.Pool.Exec(ctx, `update event_delivery_state set published_at = now() where id = $1`, event.ID); err != nil {
+		t.Fatalf("publish the event: %v", err)
 	}
 	if _, err := database.Pool.Exec(ctx, `
 		insert into delivery_intents (post_kind, post_id, target, attempt, event_id, event_owner, event_seq, addressee, reason, delivery, connected_only, dedupe_id, state)
