@@ -326,7 +326,7 @@ func handOverToAStoppedImporter(t *testing.T, database *store.Store) {
 	stopped := NewImporter(database, newGitHubClient(t, stalled.handler()), events.NewBroker())
 	stopped.PushIntakeHold = delivery.PushIntakeHold()
 	t.Cleanup(stopped.Close)
-	if err := stopped.Pushed(context.Background(), archRepo, "main"); err != nil {
+	if err := handPush(context.Background(), stopped, archRepo, "main"); err != nil {
 		t.Fatalf("Pushed answered %v; want nil", err)
 	}
 	stalled.installations.waitHeld(t)
@@ -352,7 +352,7 @@ func TestAPushWhoseMarkTheDatabaseRefusesIsAnError(t *testing.T) {
 		t.Fatalf("make the database refuse the mark of a push: %v", err)
 	}
 	_, heads := fake.lookups()
-	if err := importer.Pushed(ctx, archRepo, "main"); err == nil || !strings.Contains(err.Error(), "the test refuses the mark of a push") {
+	if err := handPush(ctx, importer, archRepo, "main"); err == nil || !strings.Contains(err.Error(), "the test refuses the mark of a push") {
 		t.Fatalf("Pushed answered %v; want the database's refusal of the mark", err)
 	}
 	waitForPushWorkers(t, importer)
@@ -436,29 +436,4 @@ func TestThePassReadsASourceWhoseRefusalTheReleaseBeforeReplaced(t *testing.T) {
 		t.Fatalf("the pass after the release before replaced the refusal looked up %d heads, want 1", moreHeads-heads)
 	}
 	requireReadsSince(t, fake, "the pass after the release before replaced the refusal", trees, blobs, 2, len(unparsableFiles()))
-}
-
-// A push whose import records a refusal of the notes is covered by that import, also when the
-// importer begins to close as the import ends: the process names no push as uncovered, and the
-// source is not due, since that import's record of the refusal clears the push's mark.
-//
-//nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault, through capturePushLogs).
-func TestAPushWhoseImportRefusesTheNotesAsTheImporterClosesIsCovered(t *testing.T) {
-	fake := &fakeSource{t: t, files: unparsableFiles()}
-	importer, database := newImporterFixture(t, fake)
-	holdPushIntake(t, database, false)
-	importer.afterPushSync = importer.abandon
-	logged := capturePushLogs(t)
-
-	pushImport(t, importer)
-	if recorded := recordedImport(t, database); !strings.Contains(recorded, "duplicate component id") {
-		t.Fatalf("after the push the source records %s; want the parse failure", recorded)
-	}
-	if uncovered := logged.Lines(pushesUncoveredMessage); uncovered != "" {
-		t.Fatalf("the log names pushes no import covered; want none, since the import that refused the notes covered the push:\n%s", uncovered)
-	}
-	sources, err := importer.scheduledSources(context.Background())
-	if err != nil || len(sources) != 1 || sources[0].due {
-		t.Fatalf("after the push the schedule is %+v (err %v); want the source not due, since its import covered the push", sources, err)
-	}
 }

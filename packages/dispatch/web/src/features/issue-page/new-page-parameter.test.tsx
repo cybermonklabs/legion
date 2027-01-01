@@ -257,7 +257,11 @@ test("a plain click on a rendered link to a thread keeps its parameters and hash
 const LEFT_TO_THE_BROWSER: readonly {
   readonly click?: MouseEventInit;
   readonly href?: string;
-  readonly link?: { readonly download?: string; readonly target?: string };
+  readonly link?: {
+    readonly "data-dispatch-href"?: string;
+    readonly download?: string;
+    readonly target?: string;
+  };
   readonly what: string;
 }[] = [
   { click: { ctrlKey: true }, what: "a click with Control held" },
@@ -267,6 +271,13 @@ const LEFT_TO_THE_BROWSER: readonly {
   { click: { button: 1 }, what: "a click of the middle button" },
   { link: { target: "_blank" }, what: "a link to another window" },
   { link: { download: "" }, what: "a link to a download" },
+  {
+    href: "/issues/CORE-1/artifacts/shot-png?v=1",
+    link: {
+      "data-dispatch-href": "/api/v1/issues/CORE-1/artifacts/shot-png/versions/1?download=true",
+    },
+    what: "a link stored at an old download address",
+  },
   { href: "http://elsewhere.test/issues/CORE-1/activity", what: "a link to another origin" },
   { href: "/issues/CORE-2", what: "a link to another issue" },
   { href: "/issues/CORE-1/activity?issue_page=old", what: "a link that names issue_page itself" },

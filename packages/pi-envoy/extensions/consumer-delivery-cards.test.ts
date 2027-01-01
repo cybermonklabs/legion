@@ -516,6 +516,7 @@ describe("consumer delivery", () => {
     const CUT_COMMENT = "44444444-4444-4444-8444-444444444444";
     const CARRIED = "The first paragraph.";
     const WHOLE = `${CARRIED}\n\nThe second paragraph, past where the event stopped.`;
+    const LEFT_OUT = `suggestion; read the comment whole with GET /api/v1/comments/${CUT_COMMENT}`;
     const CUT_TOPIC = legacyDispatchIssueSubject("INFRA-370", ">");
     const CUT_SUBJECT = legacyDispatchIssueSubject("INFRA-370", "comment.created");
 
@@ -527,7 +528,7 @@ describe("consumer delivery", () => {
         created_at: "2026-11-02T00:00:00Z",
       };
       return omitted
-        ? { ...named, payload_omitted: true }
+        ? { ...named, payload_omitted: true, left_out: LEFT_OUT }
         : {
             ...named,
             artifact_id: null,
@@ -651,6 +652,7 @@ describe("consumer delivery", () => {
         expect(reads).toEqual([`/api/v1/comments/${CUT_COMMENT}`]);
         expect(card).toContain(`body: ${JSON.stringify(WHOLE)}`);
         expect(card).not.toContain("too large for the bus");
+        expect(card).toContain(`left_out: ${LEFT_OUT}`);
       })
     );
 
@@ -670,6 +672,7 @@ describe("consumer delivery", () => {
         expect(card).toContain(
           `this event carries no body: it was too large for the bus; read it whole with GET /api/v1/comments/${CUT_COMMENT}`
         );
+        expect(card).toContain(`left_out: ${LEFT_OUT}`);
       })
     );
 

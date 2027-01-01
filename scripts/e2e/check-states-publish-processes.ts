@@ -67,7 +67,6 @@ export interface Stored {
 }
 
 export interface HeldLease {
-  run(statements: string): Promise<void>;
   release(): Promise<void>;
 }
 
@@ -76,7 +75,6 @@ export interface RunDatabase {
   storedState(check: string, head: string): Promise<Stored | undefined>;
   owedMarks(): Promise<number>;
   eventSeq(id: number): Promise<number | undefined>;
-  checkStatesSerial(): Promise<number>;
   holdSettlerLease(): Promise<HeldLease>;
 }
 
@@ -129,32 +127,14 @@ export function runDatabase(options: RunDatabaseOptions): RunDatabase {
     return seq === "" ? undefined : Number(seq);
   }
 
-  async function checkStatesSerial(): Promise<number> {
-    return Number(
-      await sql(
-        `select coalesce((select serial from check_state_serials where issue_key = '${issue}'), 0)`
-      )
-    );
-  }
-
   async function holdSettlerLease(): Promise<HeldLease> {
     const target = psqlTarget(url);
     const child = Bun.spawn(["psql", target.url, "-X", "-q", "-v", "ON_ERROR_STOP=1"], {
       env: { ...target.env, PGAPPNAME: leaseHolderName },
       stderr: "pipe",
       stdin: "pipe",
-      stdout: "pipe",
+      stdout: "ignore",
     });
-    let output = "";
-    const reader = child.stdout.getReader();
-    const decoder = new TextDecoder();
-    void (async () => {
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done) return;
-        output += decoder.decode(value, { stream: true });
-      }
-    })();
     child.stdin.write(`select pg_advisory_lock(${leaseNamespace}, hashtext('${settlerLease}'));\n`);
     await child.stdin.flush();
     const deadline = Date.now() + 10_000;
@@ -171,27 +151,8 @@ export function runDatabase(options: RunDatabaseOptions): RunDatabase {
       await Bun.sleep(pollMs);
     }
     note(`holding the settler's lease ${settlerLease} on a psql session of the driver's own`);
-    let runs = 0;
     let released = false;
     return {
-      async run(statements) {
-        runs++;
-        const ran = `${leaseHolderName} ran ${runs}\n`;
-        child.stdin.write(`${statements}\n\\echo ${ran}`);
-        await child.stdin.flush();
-        const ranBy = Date.now() + 10_000;
-        while (!output.includes(ran)) {
-          if (child.exitCode !== null) {
-            throw new Error(
-              `psql exited ${child.exitCode} before it ran the statements on the lease's session: ${await new Response(child.stderr).text()}`
-            );
-          }
-          if (Date.now() >= ranBy) {
-            throw new Error("psql has not run the statements on the lease's session after 10 s");
-          }
-          await Bun.sleep(pollMs);
-        }
-      },
       async release() {
         if (released) return;
         released = true;
@@ -211,5 +172,5 @@ export function runDatabase(options: RunDatabaseOptions): RunDatabase {
     };
   }
 
-  return { checkStatesSerial, eventSeq, holdSettlerLease, owedMarks, sql, storedState };
+  return { eventSeq, holdSettlerLease, owedMarks, sql, storedState };
 }

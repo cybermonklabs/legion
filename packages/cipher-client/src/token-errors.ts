@@ -106,6 +106,17 @@ export class BrokerTradeFailedError extends Error {
   }
 }
 
+/** The broker's answer says that its token has already ended, since a restricted member's sign-in names
+ *  no project. The sign-in stays good: a trade of it that names a project works. */
+export class ProjectsRequiredError extends BrokerTradeFailedError {
+  constructor(who: string) {
+    super(
+      `the secrets broker answered ${who} a token that has already ended: the sign-in names no project, and its person is a restricted member, who sees only the projects that name them: set AGENT_SECRETS_PROJECTS to those that this session works on`
+    );
+    this.name = "ProjectsRequiredError";
+  }
+}
+
 export class TokenClientClosedError extends Error {
   constructor() {
     super("the secrets broker client was closed, and trades no more");
@@ -164,6 +175,7 @@ export class LockHeldError extends Error {
 export function isFinalRefusal(error: unknown): boolean {
   return (
     (error instanceof BrokerRefusedError && error.permanent) ||
+    error instanceof ProjectsRequiredError ||
     error instanceof SignInEndedError ||
     error instanceof DeviceLoginEndedError ||
     error instanceof DeviceLoginReplacedError

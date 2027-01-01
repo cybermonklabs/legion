@@ -95,15 +95,19 @@ export async function plantOlderBuildRemoval(
     `with owner as (
        update ${table} set last_seq = last_seq + 2 where ${key} = ${id} returning last_seq
      ), requested as (
-       insert into events (${column}, seq, type, actor, payload, notify, published_at)
+       insert into events (${column}, seq, type, actor, payload, notify)
        select ${id}, last_seq - 1, 'subscription.remove_requested', ${by}::jsonb,
-         ${payload}::jsonb || '{"pending": true}', false, now() from owner
+         ${payload}::jsonb || '{"pending": true}', false from owner
+       returning id
+     ), removed as (
+       insert into events (${column}, seq, type, actor, payload, notify)
+       select ${id}, last_seq, 'subscription.removed', ${by}::jsonb,
+         ${payload}::jsonb || jsonb_build_object('pending', false, 'request_event_id', requested.id),
+         true from owner, requested
        returning id
      )
-     insert into events (${column}, seq, type, actor, payload, notify, published_at)
-     select ${id}, last_seq, 'subscription.removed', ${by}::jsonb,
-       ${payload}::jsonb || jsonb_build_object('pending', false, 'request_event_id', requested.id),
-       true, now() from owner, requested`
+     insert into event_delivery_state (id, published_at)
+     select id, now() from requested union all select id, now() from removed`
   );
   expect(await subscriptionEvents(owner), "the planted events").toEqual([
     "subscription.remove_requested",

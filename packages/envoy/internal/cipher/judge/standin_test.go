@@ -78,20 +78,25 @@ func citedPending() requests.PendingRequest {
 
 func answeredAsk() map[string]any {
 	return map[string]any{
-		"ask": map[string]any{
-			"id": testAsk, "issue_key": testIssue, "state": "answered",
-			"question": testQuestion,
-			"options": []any{
-				map[string]any{"label": "Spend it", "description": "on this issue's runs"},
-				map[string]any{"label": "Leave it"},
-			},
-			"answer": map[string]any{
-				"user": testApprover, "selected": []any{"Spend it"}, "text": testAnswerText,
-				"at": "2026-11-16T00:00:00Z",
-			},
+		"id": testAsk, "issue_key": testIssue, "state": "answered",
+		"question": testQuestion,
+		"options": []any{
+			map[string]any{"label": "Spend it", "description": "on this issue's runs"},
+			map[string]any{"label": "Leave it"},
 		},
-		"replies": []any{}, "edits": []any{}, "followers": []any{},
+		"answer": map[string]any{
+			"user": testApprover, "selected": []any{"Spend it"}, "text": testAnswerText,
+			"at": "2026-11-16T00:00:00Z",
+		},
 	}
+}
+
+func documents(items ...any) map[string]any {
+	return map[string]any{"items": append([]any{}, items...), "total": len(items), "limit": 50, "offset": 0}
+}
+
+func document(slug, markdown string) map[string]any {
+	return map[string]any{"slug": slug, "name": "spec", "kind": "doc", "markdown": markdown, "version": 12, "token": "sha256:standin"}
 }
 
 type dispatchCall struct{ method, path, authorization string }
@@ -103,7 +108,7 @@ type dispatchStandIn struct {
 	calls                              []dispatchCall
 	issueStatus, specStatus, askStatus int
 	issue, spec, ask                   map[string]any
-	askRaw                             string
+	askRaw, refusal                    string
 	delay                              time.Duration
 	answerAt                           func(earlier int) time.Time
 	phaseReads                         int
@@ -116,7 +121,7 @@ func newDispatch(t *testing.T, status, markdown string) *dispatchStandIn {
 		issueStatus: http.StatusOK, specStatus: http.StatusOK, askStatus: http.StatusOK,
 		issue: map[string]any{"key": testIssue, "title": "The broker's model judge", "status": status,
 			"project": "INFRA", "number": 1353},
-		spec: map[string]any{"markdown": markdown, "version": 12, "token": "sha256:standin"},
+		spec: documents(document("spec", markdown)),
 		ask:  answeredAsk(),
 	}
 	d.server = httptest.NewServer(http.HandlerFunc(d.serve))
@@ -126,13 +131,14 @@ func newDispatch(t *testing.T, status, markdown string) *dispatchStandIn {
 
 func (d *dispatchStandIn) serve(w http.ResponseWriter, r *http.Request) {
 	d.mu.Lock()
-	d.calls = append(d.calls, dispatchCall{r.Method, r.URL.Path, r.Header.Get("Authorization")})
+	d.calls = append(d.calls, dispatchCall{r.Method, r.URL.RequestURI(), r.Header.Get("Authorization")})
 	status, body, delay, raw, clk := d.issueStatus, d.issue, d.delay, "", d.clock
-	ask := false
+	ask, missing := false, "ISSUE_NOT_FOUND"
 	switch {
-	case strings.HasSuffix(r.URL.Path, "/artifacts/spec/text"):
+	case strings.HasSuffix(r.URL.Path, "/artifacts"):
 		status, body = d.specStatus, d.spec
-	case strings.HasPrefix(r.URL.Path, "/api/v1/asks/"):
+	case strings.HasPrefix(r.URL.Path, "/api/v2/asks/"):
+		missing = "ASK_NOT_FOUND"
 		status, body, raw = d.askStatus, d.ask, d.askRaw
 		ask = true
 	}
@@ -150,8 +156,10 @@ func (d *dispatchStandIn) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/json")
 	if status != http.StatusOK {
+		code := cmp.Or(d.refusal, map[int]string{http.StatusNotFound: missing}[status], "REFUSED")
+		w.Header().Set("Content-Type", "application/problem+json")
 		w.WriteHeader(status)
-		_, _ = io.WriteString(w, `{"error":{"code":"REFUSED","message":"the stand-in refuses"}}`)
+		_, _ = fmt.Fprintf(w, `{"type":"about:blank","status":%d,"code":%q,"detail":"the stand-in refuses"}`, status, code)
 		return
 	}
 	if raw != "" {
@@ -397,6 +405,7 @@ type fakeRequests struct {
 	applied, logged, denied                 []map[string]any
 	refusals                                []string
 	denials                                 []requests.JudgeDenial
+	decided                                 []string
 	given                                   []string
 }
 
@@ -549,6 +558,7 @@ func (f *fakeRequests) ApplyJudgeDecision(ctx context.Context, recordID, modelID
 		verdict = ""
 	}
 	f.applied = append(f.applied, f.written(judged, verdict))
+	f.decided = append(f.decided, recordID)
 	if f.onApply != nil {
 		f.onApply()
 	}
@@ -609,12 +619,19 @@ func (f *fakeRequests) DenyJudged(ctx context.Context, recordID, modelID string,
 		verdict, f.state = requests.JudgedRefused, "denied"
 	}
 	f.denied = append(f.denied, f.written(judged, verdict))
+	f.decided = append(f.decided, recordID)
 	f.refusals = append(f.refusals, why)
 	f.denials = append(f.denials, denial)
 	if f.denyErr != nil {
 		return requests.Decision{}, f.denyErr
 	}
 	return requests.Decision{RequestID: recordID, State: "denied", Detail: cmp.Or(f.denyDetail, why)}, nil
+}
+
+func (f *fakeRequests) recordsDecided() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.decided...)
 }
 
 func (f *fakeRequests) refused() (denied []map[string]any, refusals []string) {

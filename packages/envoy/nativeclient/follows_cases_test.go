@@ -214,7 +214,7 @@ func TestFollows_FO8_AMoveHasAddedTwoTopics(t *testing.T) {
 	t.Parallel()
 	moves := func() *followWorld {
 		w := newFollowWorld()
-		w.moved, w.wants[topicA], w.wants[topicB] = []string{topicA, topicB}, true, true
+		w.old, w.word, w.isFirst, w.wants[topicA], w.wants[topicB] = []string{topicA, topicB}, "7.l1", true, true, true
 		w.plays(t, "the list is answered", "the list is answered")
 		return w
 	}
@@ -300,6 +300,31 @@ func TestFollows_FO12_ATopicIsTakenOff(t *testing.T) {
 			w.sees(t, signedIn+"; on l1:11; add a, on l1:12; saved c, on l1:13", "taken off c: private_project; followed a")
 			w.follows(t, topicC, false)
 			w.follows(t, topicA, true)
+		})
+	}
+}
+
+func TestFollows_FO12_OnlyANewerListWithoutTheRemovalLetsALateAnswerRepeatIt(t *testing.T) {
+	t.Parallel()
+	for name, run := range map[string]struct {
+		between []string
+		most    int
+	}{
+		"a newer list without it":           {[]string{"another program follows C", "a heartbeat goes out", "the heartbeat is answered"}, 2},
+		"a newer list that no answer named": {[]string{"another program follows C"}, 1},
+		"no newer list":                     {nil, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w := newFollowWorld()
+			w.plays(t, "C is closed", "C is open again", "another program stays ahead", "the answer is lost")
+			w.plays(t, run.between...)
+			w.plays(t, "time passes", "an earlier list is answered")
+			w.settles()
+			if told := w.toldRemovals[topicC]; w.wrong != "" || told < 1 || told > run.most {
+				t.Fatalf("the host hears of the removal %d times, want once and at most %d times: %s", told, run.most, w.wrong)
+			}
+			w.follows(t, topicC, run.between != nil)
 		})
 	}
 }
@@ -902,7 +927,7 @@ func TestFollows_FO27_RenewalNeitherCreatesNorClearsStart(t *testing.T) {
 			if run == "whole" {
 				f.signs = followNeed{true, f.calls}
 				f.owes = followNeed{true, f.calls}
-				f.sendsWhole([]string{topicC}, nil, w.now)
+				f.sendsWhole([]string{topicC}, w.now)
 				f.listWasAsked = true
 			}
 			f.rights = followRights{context: "theirs"}
@@ -926,7 +951,7 @@ func TestFollows_FO30_RememberedDeferredFollowIsAtomicAndStable(t *testing.T) {
 		f.signs = followNeed{true, f.calls}
 		f.owes = followNeed{true, f.calls}
 		f.listWasAsked = true
-		f.sendsWhole([]string{topicC}, nil, w.now)
+		f.sendsWhole([]string{topicC}, w.now)
 		f.next(w.now, false)
 		result := &native.SessionListResult{Status: native.SessionListStatusStored, List: &native.SessionList{SessionListBase: native.SessionListBase{LogID: "l1", ListSeq: 30, Write: callID(30)}, ListID: "stable"}, Later: &native.SessionTopicsLater{Topics: []string{topicC}, RetryAfterMs: 30000}}
 		number := f.call.number

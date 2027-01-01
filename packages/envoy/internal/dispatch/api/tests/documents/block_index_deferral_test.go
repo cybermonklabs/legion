@@ -6,8 +6,13 @@ import (
 	"context"
 	"net/http"
 	"net/url"
+	"slices"
+	"strings"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -93,5 +98,50 @@ func TestADocumentUnderTheBlockBoundIsIndexedByItsOwnWrite(t *testing.T) {
 	}
 	if edge := mentionOf(t, handler, target); edge.Node.Kind != "block" || edge.Node.BlockID != holding {
 		t.Fatalf("the write's mention of %s comes from %#v, want block %q", target, edge.Node, holding)
+	}
+}
+
+type parentLookups struct {
+	mu     sync.Mutex
+	blocks []string
+}
+
+func (p *parentLookups) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if strings.Contains(data.SQL, "as block (id, parent, ask)") {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		p.blocks = append(p.blocks, data.Args[0].([]string)...)
+	}
+	return ctx
+}
+
+func (*parentLookups) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (p *parentLookups) take() []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	blocks := p.blocks
+	p.blocks = nil
+	return blocks
+}
+
+func TestAnEditThroughTheAPILooksUpTheParentOfItsNewBlockAlone(t *testing.T) {
+	t.Parallel()
+	const paragraphs, added = 20, "The new paragraph."
+	lookups := &parentLookups{}
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour, Tracer: lookups})
+	artifactID := apitest.CreateInteractionIssue(t, handler, "TEST", "Edited in one place", strings.Repeat("A paragraph that stays.\n\n", paragraphs)).PrimaryArtifactID
+	apitest.RequireIndexedAt(t, database, artifactID, 1)
+	lookups.take()
+	edited := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits", map[string]any{
+		"actor": apitest.SessionActor(), "ops": []map[string]string{{"op": "insert", "after": "end", "markdown": added}},
+	})
+	lookedUp := lookups.take()
+	if edited.Code != http.StatusOK {
+		t.Fatalf("the edit: status=%d body=%s", edited.Code, edited.Body.String())
+	}
+	apitest.RequireIndexedAt(t, database, artifactID, 2)
+	if block := testserver.BlockIDsByText(t, handler, artifactID)[added]; block == "" || !slices.Equal(lookedUp, []string{block}) {
+		t.Errorf("the edit looked up the parents of %d blocks %q, want its new block %q alone", len(lookedUp), lookedUp, block)
 	}
 }

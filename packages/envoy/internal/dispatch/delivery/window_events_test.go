@@ -22,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -578,7 +577,7 @@ func TestMergeWindowEventsJournalACheckRunsTimeAfterASlowRead(t *testing.T) {
 		slog.New(slog.NewTextHandler(&logs, nil)), map[string]string{"kind": "checks", "repo": repo, "number": "7", "sha": head},
 		map[string]json.RawMessage{"check_runs": json.RawMessage(`[{"name":"lint","id":300,"conclusion":"success"}]`)})
 	if err == nil {
-		err = applyWindowSourceTx(message, pool, runs, mergewindow.ApprovalCheck{}, windowSource{
+		err = applyWindowSourceTx(message, pool, runs, windowSource{
 			repo:   repo,
 			p:      map[string]string{"kind": "checks", "repo": repo, "number": "7", "sha": head},
 			fields: map[string]json.RawMessage{"check_runs": json.RawMessage(`[{"name":"lint","id":300,"conclusion":"success"}]`)},
@@ -625,7 +624,7 @@ func openJournalCIStore(t *testing.T, ctx context.Context) (*cirecordtest.Store,
 	if err != nil {
 		t.Fatal(err)
 	}
-	records, err := cirecord.OpenReader(conn, js)
+	records, err := cirecord.OpenReader(ctx, conn, js)
 	if err != nil {
 		t.Fatalf("open a reader of the CI record bucket: %v", err)
 	}

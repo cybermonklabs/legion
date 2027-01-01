@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  The listener's workflow envelopes, on `workflow.<file>.<action>` and the default-branch copy,
+  carry the run's `display_title`, cut at 256 runes and an ellipsis, so a consumer can match a
+  run by its title from the event. `internal/contracts/envelope-contracts.md` lists the field.
+time: 2027-01-01T00:24:17Z
+custom:
+  Issue: INFRA-3663

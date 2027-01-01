@@ -32,7 +32,7 @@ func takeFromAnyOwner(versioned *PgVersioned) *PgVersioned {
 }
 
 func newTakingProcess(database *store.Store) *PgVersioned {
-	return takeFromAnyOwner(NewPgVersioned(database))
+	return takeFromAnyOwner(storeOfAnotherProcess(database))
 }
 
 func inFlightVersions(cursor *roomCursor) []int64 {
@@ -179,7 +179,24 @@ func closeDocumentRoom(t *testing.T, service *Service, artifactID string) {
 }
 
 func armSettlement(service *Service, artifactID string) {
+	if service.stopping.Load() || service.shuttingDown(artifactID) {
+		return
+	}
 	state := service.lockState(artifactID)
 	defer service.unlockState(artifactID, state)
 	service.scheduleSettleAfterLocked(artifactID, state, 0)
+}
+
+func storedLogOf(t *testing.T, service *Service, id string) storedLog {
+	t.Helper()
+	stored, err := readStoredLog(context.Background(), service.store.Pool, id)
+	if err != nil {
+		t.Fatalf("read the stored rows of %s: %v", id, err)
+	}
+	return stored
+}
+
+func storedBytes(t *testing.T, service *Service, id string) int64 {
+	t.Helper()
+	return storedLogOf(t, service, id).bytes
 }

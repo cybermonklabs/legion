@@ -6,13 +6,16 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"sync"
+	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvchunk"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 )
@@ -157,6 +160,7 @@ func (r *Registry) planInterest(ctx context.Context, sessionID string, requested
 	return InterestPlan{
 		Roles:      roles,
 		Topics:     MergedTopics(sessionID, roles, cur.Topics, requested),
+		Held:       cur.Topics,
 		Revision:   revision,
 		WasStopped: cur.Stopped,
 		read:       read,
@@ -180,8 +184,12 @@ var ErrInterestPlanConflict = errors.New("the interest record changed under the 
 //
 // A full registration usually re-sends the topics its session's row holds, so it returns the
 // current row without writing when the encoding of the merged row equals that of the row it read,
-// apart from UpdatedAt, and the row is younger than InterestRefreshAge (interestRow), as a role
-// claim's merge does (mergeStoredRow). An unchanged row is thus rewritten at most once per
+// apart from UpdatedAt, the row is younger than InterestRefreshAge (interestRow), and no removal
+// of topics sent at the row's revision went without an answer (RemovalUnanswered), as a role
+// claim's merge does (mergeStoredRow). Such a removal can still reach the bucket, and it names the
+// revision it read, so a write of the unchanged row at that revision settles which of the two
+// stands: either the bucket refuses the removal, or it refuses this write and the caller plans
+// again. Any other unchanged row is rewritten at most once per
 // InterestRefreshAge by these writes, and by no heartbeat that takes the listener's unchanged
 // path, which writes no row, so while the session changes nothing a live row's UpdatedAt lags its
 // last heartbeat until the listener's next full registration of it. Reap counts a row's age from
@@ -246,7 +254,7 @@ func (r *Registry) writeRowAt(ctx context.Context, cur storedRow, revision uint6
 	if err != nil {
 		return Interest{}, 0, false, err
 	}
-	if unchanged {
+	if unchanged && !r.RemovalUnanswered(item.SessionID, revision) {
 		return cur.Interest, revision, true, nil
 	}
 	written, epoch, err := r.putInterestAt(ctx, item.SessionID, merged, buf, revision, cur.layout, sent)
@@ -367,11 +375,84 @@ func mergeForUpsert(cur Interest, getErr error, item Interest, now int64, plan I
 }
 
 func (r *Registry) controllerLaneRoles(ctx context.Context, sessionID string, topics ...[]string) ([]string, error) {
-	holders, err := r.ReadLaneHolders(ctx, topics...)
+	here := topics
+	var held []string
+	if guard, _ := r.guards(); guard != nil {
+		here = make([][]string, len(topics))
+		for i, set := range topics {
+			for _, topic := range set {
+				role, lane := bus.ControllerNoticeRole(topic)
+				switch {
+				case !lane || r.Serves(role):
+					here[i] = append(here[i], topic)
+				case !slices.Contains(held, role) && r.holdsElsewhere(ctx, sessionID, role, i == 0):
+					held = append(held, role)
+				}
+			}
+		}
+	}
+	holders, err := r.ReadLaneHolders(ctx, here...)
 	if err != nil {
 		return nil, fmt.Errorf("decide whether %s holds a controller notice lane: %w", sessionID, err)
 	}
-	return holders.heldBy(sessionID), nil
+	held = append(held, holders.heldBy(sessionID)...)
+	slices.Sort(held)
+	return held, nil
+}
+
+func (r *Registry) holdsElsewhere(ctx context.Context, sessionID, role string, stored bool) bool {
+	_, elsewhere := r.guards()
+	if elsewhere == nil {
+		return stored
+	}
+	holds, err := elsewhere(ctx, role, sessionID)
+	if err != nil {
+		return stored
+	}
+	return holds
+}
+
+// ReadLaneHoldersFor is ReadLaneHolders for the topics of sessionID alone: for a role that another program
+// serves it names sessionID where that program does, and nobody else.
+func (r *Registry) ReadLaneHoldersFor(ctx context.Context, sessionID string, topics []string) (LaneHolders, error) {
+	guard, holdsElsewhere := r.guards()
+	if guard == nil || holdsElsewhere == nil {
+		return r.ReadLaneHolders(ctx, topics)
+	}
+	var here []string
+	elsewhere := LaneHolders{}
+	for _, topic := range topics {
+		role, lane := bus.ControllerNoticeRole(topic)
+		if _, weighed := elsewhere[role]; !lane || weighed {
+			continue
+		}
+		if r.Serves(role) {
+			here = append(here, topic)
+			continue
+		}
+		holds, err := holdsElsewhere(ctx, role, sessionID)
+		if err != nil {
+			return nil, err
+		}
+		elsewhere[role] = ""
+		if holds {
+			elsewhere[role] = sessionID
+		}
+	}
+	holders, err := r.ReadLaneHolders(ctx, here)
+	if err != nil {
+		return nil, err
+	}
+	maps.Copy(elsewhere, holders)
+	return elsewhere, nil
+}
+
+// FollowRole adds the topic of role to the interest row of sessionID, for a claim of the role that
+// another program took, and takes it out of the row of replaced, whom the claim took the role from.
+func (r *Registry) FollowRole(ctx context.Context, sessionID, machineID, role, replaced string, sent kvchunk.Sent) (Interest, error) {
+	item, err := r.mergeStoredRow(ctx, Interest{SessionID: sessionID, MachineID: machineID}, []string{contracts.RoleTopicPrefix + role}, sent)
+	r.unfollowReplaced(ctx, role, replaced, sessionID, sent)
+	return item, err
 }
 
 type LaneHolders map[string]string
@@ -459,10 +540,11 @@ func (r *Registry) Remove(ctx context.Context, sessionID string, topics []string
 		if err != nil {
 			return InterestRemoval{}, err
 		}
-		if err := r.deregisterInterests(ctx, sessionID, record.Topics, weighed, superseded, sent); err != nil && !errors.Is(err, nats.ErrKeyNotFound) {
+		took, err := r.deregisterInterests(ctx, sessionID, record.Topics, weighed, superseded, sent)
+		if err != nil && !errors.Is(err, nats.ErrKeyNotFound) {
 			return InterestRemoval{}, err
 		}
-		return InterestRemoval{Superseded: superseded}, nil
+		return InterestRemoval{Superseded: superseded, TookTopic: took}, nil
 	}
 	release.handsBack = release.ClientInstanceID == "" && !release.Force
 	kept, superseded, err := r.releaseRoleClaims(ctx, sessionID, topics, release)
@@ -474,14 +556,14 @@ func (r *Registry) Remove(ctx context.Context, sessionID string, topics []string
 		return InterestRemoval{Removed: topics, Superseded: superseded}, nil
 	}
 	others := r.otherFormsHeld(ctx, sessionID, topics)
-	err = r.removeInterestTopics(ctx, sessionID, topics, sent)
+	took, err := r.removeInterestTopics(ctx, sessionID, topics, sent)
 	if errors.Is(err, nats.ErrKeyNotFound) {
 		return InterestRemoval{Superseded: superseded}, nil
 	}
 	if err != nil {
-		return InterestRemoval{}, err
+		return InterestRemoval{}, releasedInPart(slices.ContainsFunc(topics, TopicOfRole), err)
 	}
-	return InterestRemoval{Removed: slices.Concat(topics, others), Superseded: superseded}, nil
+	return InterestRemoval{Removed: slices.Concat(topics, others), Superseded: superseded, TookTopic: took}, nil
 }
 
 // TopicRemoval is the topics that RemoveTopics took out of a session's interest row, which its caller
@@ -552,7 +634,7 @@ func (r *Registry) RemoveTopics(ctx context.Context, sessionID string, topics []
 		removal.End()
 		return nil, err
 	}
-	removal.Taken = taken
+	removal.Taken = taken.topics
 	return removal, nil
 }
 
@@ -563,10 +645,10 @@ func (t *TopicRemoval) End() { t.registry.removals.end(t) }
 // topic that an unsubscribe through this registry has named since stays out: the row does not show
 // that, because it does not hold the topic. An unsubscribe through another process is not seen, and
 // the topic is stored again. A topic that another RemoveTopics has named since is stored too, so what
-// was stored is judged once more: a refused registration does that itself, and an edge listener's pass
-// leaves it to the next one. A session whose row is gone gets none. Where other writers
-// change the row under every attempt, it stores nothing and logs that at WARN: a topic then stays out
-// until a registration or a subscribe names it.
+// was stored has to be judged once more, by the caller or by a later pass. A session whose row is gone
+// gets none. A write that failed can have landed with its answer lost, so beside its error the topics
+// are answered too. Where other writers change the row under every attempt, it stores nothing and logs
+// that at WARN: a topic then stays out until a registration or a subscribe names it.
 func (t *TopicRemoval) Restore(ctx context.Context, topics []string, sent kvchunk.Sent) ([]string, error) {
 	r := t.registry
 	for range restoreAttempts {
@@ -583,9 +665,9 @@ func (t *TopicRemoval) Restore(ctx context.Context, topics []string, sent kvchun
 			return topics, nil
 		}
 		slices.Sort(item.Topics)
-		written, err := r.writeChangedRow(ctx, t.sessionID, item, revision, row.layout, sent)
+		written, _, err := r.writeChangedRow(ctx, t.sessionID, item, len(row.Topics), revision, row.layout, sent)
 		if err != nil {
-			return nil, err
+			return topics, err
 		}
 		if written {
 			return topics, nil
@@ -597,13 +679,14 @@ func (t *TopicRemoval) Restore(ctx context.Context, topics []string, sent kvchun
 }
 
 // HeldLanes answers those of topics that are the lane of a role sessionID holds, by the claims that
-// the bucket's stream leader holds. It answers those it read beside an error.
+// the bucket's stream leader holds. It answers those it read beside an error, and passes over the lane of a
+// role that the guard refuses.
 func (r *Registry) HeldLanes(ctx context.Context, sessionID string, topics []string) ([]string, error) {
 	var held []string
 	var failures []error
 	for _, topic := range topics {
 		role, lane := roleOfTopic(topic)
-		if !lane {
+		if !lane || !r.Serves(role) {
 			continue
 		}
 		claim, err := r.RoleClaimFromLeader(ctx, role)
@@ -619,9 +702,12 @@ func (r *Registry) HeldLanes(ctx context.Context, sessionID string, topics []str
 type InterestRemoval struct {
 	Removed    []string
 	Superseded []string
+	// TookTopic says the write that landed took a topic off the stored row; Removed also names
+	// topics the row never held.
+	TookTopic bool
 }
 
-func (r *Registry) deregisterInterests(ctx context.Context, sessionID string, topics, weighed, superseded []string, sent kvchunk.Sent) error {
+func (r *Registry) deregisterInterests(ctx context.Context, sessionID string, topics, weighed, superseded []string, sent kvchunk.Sent) (bool, error) {
 	keep := func(topic string) bool {
 		role, ok := roleOfTopic(topic)
 		return ok && (slices.Contains(superseded, role) || !slices.Contains(weighed, role))
@@ -671,12 +757,17 @@ var ErrInterestTopicsNotRemoved = errors.New("the interest record changed under 
 
 var ErrInterestTopicsNotMerged = errors.New("the interest record changed under every attempt to merge topics into it")
 
-func (r *Registry) removeInterestTopics(ctx context.Context, sessionID string, topics []string, sent kvchunk.Sent) error {
-	_, err := r.takeInterestTopics(ctx, sessionID, topics, false, sent)
-	return err
+func (r *Registry) removeInterestTopics(ctx context.Context, sessionID string, topics []string, sent kvchunk.Sent) (bool, error) {
+	taken, err := r.takeInterestTopics(ctx, sessionID, topics, false, sent)
+	return taken.shrankRow, err
 }
 
-func (r *Registry) takeInterestTopics(ctx context.Context, sessionID string, topics []string, restorable bool, sent kvchunk.Sent) (taken []string, err error) {
+type takenTopics struct {
+	topics    []string
+	shrankRow bool
+}
+
+func (r *Registry) takeInterestTopics(ctx context.Context, sessionID string, topics []string, restorable bool, sent kvchunk.Sent) (takenTopics, error) {
 	removes := func(topic string) bool { return len(Remove(Interest{Topics: []string{topic}}, topics).Topics) == 0 }
 	for attempt := range interestWriteAttempts {
 		from := readCache
@@ -695,7 +786,7 @@ func (r *Registry) takeInterestTopics(ctx context.Context, sessionID string, top
 		case errors.Is(err, ErrMalformedInterest) && len(topics) == 0:
 			deleted, err := r.deleteInterestAt(ctx, sessionID, stands, read.layout, sent)
 			if err != nil || deleted {
-				return nil, err
+				return takenTopics{shrankRow: deleted}, err
 			}
 			continue
 		case errors.Is(err, ErrMalformedInterest):
@@ -703,24 +794,24 @@ func (r *Registry) takeInterestTopics(ctx context.Context, sessionID string, top
 				slog.String("session_id", sessionID),
 				slog.Any("topics", topics),
 			)
-			return nil, nil
+			return takenTopics{}, nil
 		case err != nil:
-			return nil, err
+			return takenTopics{}, err
 		}
 		left := Remove(read.Interest, topics)
-		written, err := r.writeChangedRow(ctx, sessionID, left, stands, read.layout, sent)
+		written, shrank, err := r.writeChangedRow(ctx, sessionID, left, len(read.Topics), stands, read.layout, sent)
 		if err != nil {
-			return nil, err
+			return takenTopics{}, err
 		}
 		if written {
-			return topicsExcept(read.Topics, left.Topics), nil
+			return takenTopics{topics: topicsExcept(read.Topics, left.Topics), shrankRow: shrank}, nil
 		}
 	}
-	return nil, fmt.Errorf("remove topics from %s's interest record: %w after %d attempts",
+	return takenTopics{}, fmt.Errorf("remove topics from %s's interest record: %w after %d attempts",
 		sessionID, ErrInterestTopicsNotRemoved, interestWriteAttempts)
 }
 
-func (r *Registry) removeInterestTopicsExcept(ctx context.Context, sessionID string, keep func(topic string) bool, sent kvchunk.Sent) error {
+func (r *Registry) removeInterestTopicsExcept(ctx context.Context, sessionID string, keep func(topic string) bool, sent kvchunk.Sent) (bool, error) {
 	removes := func(topic string) bool { return !keep(topic) }
 	for attempt := range interestWriteAttempts {
 		from := readCache
@@ -734,7 +825,7 @@ func (r *Registry) removeInterestTopicsExcept(ctx context.Context, sessionID str
 		switch {
 		case ends:
 		case err != nil:
-			return err
+			return false, err
 		case from == readCache && revision == 0:
 			continue
 		case slices.ContainsFunc(read.Topics, keep):
@@ -747,24 +838,24 @@ func (r *Registry) removeInterestTopicsExcept(ctx context.Context, sessionID str
 				continue
 			case errors.Is(err, ErrMalformedInterest):
 				r.logger().Warn("registry left an interest record it cannot decode unchanged", slog.String("session_id", sessionID))
-				return nil
+				return false, nil
 			}
-			return err
+			return false, err
 		}
 		item := read.Interest
 		item.Topics = kept
-		if written, err := r.writeChangedRow(ctx, sessionID, item, revision, read.layout, sent); err != nil || written {
-			return err
+		if written, shrank, err := r.writeChangedRow(ctx, sessionID, item, len(read.Topics), revision, read.layout, sent); err != nil || written {
+			return shrank, err
 		}
 	}
-	return fmt.Errorf("remove topics from %s's interest record: %w after %d attempts",
+	return false, fmt.Errorf("remove topics from %s's interest record: %w after %d attempts",
 		sessionID, ErrInterestTopicsNotRemoved, interestWriteAttempts)
 }
 
-func (r *Registry) writeChangedRow(ctx context.Context, sessionID string, item Interest, revision uint64, layout kvchunk.Layout, sent kvchunk.Sent) (written bool, err error) {
+func (r *Registry) writeChangedRow(ctx context.Context, sessionID string, item Interest, previousTopics int, revision uint64, layout kvchunk.Layout, sent kvchunk.Sent) (written, shrank bool, err error) {
 	roles, err := r.controllerLaneRoles(ctx, sessionID, item.Topics)
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
 	item.Topics = dropPrivateStreamTopics(sessionID, roles, item.Topics)
 	if !item.Stopped {
@@ -772,14 +863,57 @@ func (r *Registry) writeChangedRow(ctx context.Context, sessionID string, item I
 	}
 	buf, err := encodeInterest(item)
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
 	stored, epoch, err := r.putInterestAt(ctx, sessionID, item, buf, revision, layout, sent)
-	if err != nil || !stored.Stored {
-		return false, err
+	if err != nil {
+		if !kvchunk.Refused(err) {
+			r.noteUnansweredRemoval(sessionID, revision)
+		}
+		return false, false, err
+	}
+	if !stored.Stored {
+		return false, false, nil
 	}
 	r.recordInterest(storedRow{Interest: item, layout: stored.Layout}, stored.Revision, epoch, nil)
-	return true, nil
+	return true, len(item.Topics) < previousTopics, nil
+}
+
+type unansweredRemoval struct {
+	revision uint64
+	at       time.Time
+}
+
+func (r *Registry) noteUnansweredRemoval(sessionID string, revision uint64) {
+	now := r.now()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	maps.DeleteFunc(r.unanswered, func(_ string, noted unansweredRemoval) bool {
+		return now.Sub(noted.at) > InterestRefreshAge
+	})
+	if revision < r.unanswered[sessionID].revision {
+		return
+	}
+	if r.unanswered == nil {
+		r.unanswered = make(map[string]unansweredRemoval)
+	}
+	r.unanswered[sessionID] = unansweredRemoval{revision: revision, at: now}
+}
+
+// RemovalUnanswered says whether this registry sent a removal of topics from the session's interest
+// row at revision and got no answer, so that the bucket can still take the removal over the row as
+// it stands there. A registration or a role claim that finds nothing to change then writes the row
+// all the same (UpsertPlanned). Every stored write of the row moves its revision, and so ends this.
+//
+// The registry forgets such a removal once it is more than InterestRefreshAge old and another one
+// goes without an answer. By then the row at that revision is as old, so a registration rewrites it
+// for its age, and a session that sent no registration since is no longer live, so its next one
+// takes the listener's full path.
+func (r *Registry) RemovalUnanswered(sessionID string, revision uint64) bool {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	noted, ok := r.unanswered[sessionID]
+	return ok && noted.revision == revision
 }
 
 func first(value string, fallback string) string {

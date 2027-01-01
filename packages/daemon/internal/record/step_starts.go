@@ -124,23 +124,24 @@ func PullRequestOfRunIn(prs []PullRequest, named *RunPullRequest) *PullRequest {
 }
 
 type Run struct {
-	Ref           StepRef
-	Claim         claim.Token
-	Role          claim.Role
-	Entry         RunEntry
-	PlanArtifact  string
-	PlanVersion   int
-	Branch        string
-	PullRequest   *RunPullRequest
-	StartedAt     time.Time
-	Mark          StepRun
-	Kept          StepRecord
-	StartTotals   *StartTotals
-	OwnerTold     OwnerTold
-	NoticeEndedAt time.Time
-	StartCommit   string
-	EndCommit     string
-	Wait          *RunWait
+	Ref            StepRef
+	Claim          claim.Token
+	Role           claim.Role
+	Entry          RunEntry
+	PlanArtifact   string
+	PlanVersion    int
+	Branch         string
+	PullRequest    *RunPullRequest
+	StartedAt      time.Time
+	Mark           StepRun
+	Kept           StepRecord
+	StartTotals    *StartTotals
+	AwaitStartRead bool
+	OwnerTold      OwnerTold
+	NoticeEndedAt  time.Time
+	StartCommit    string
+	EndCommit      string
+	Wait           *RunWait
 }
 
 func (r Run) ClaimOf(project string) (claim.Token, bool) { return r.projected().ClaimOf(project) }
@@ -412,7 +413,45 @@ func insertRun(ctx context.Context, tx pgx.Tx, describe string, task TaskID, pla
 	return run, nil
 }
 
+type startTotalsState struct {
+	*StartTotals
+	AwaitRead     bool   `json:"awaitRead,omitempty"`
+	BoundaryNanos *int64 `json:"startBoundaryUnixNanos,omitempty"`
+}
+
+func (s *Postgres) KeepModelEndBoundary(ctx context.Context, tx pgx.Tx, ref StepRef, boundary time.Time) error {
+	if _, err := tx.Exec(ctx, `update step_starts
+		set start_totals = jsonb_set(coalesce(start_totals, '{}'::jsonb), '{endBoundaryUnixNanos}', to_jsonb($7::bigint))
+		where `+runKey+` and run = 'ended'`, ref.keyArgs(boundary.UnixNano())...); err != nil {
+		return fmt.Errorf("keep the model end boundary of %s: %w", ref.describe(), err)
+	}
+	return nil
+}
+
+func (s *Postgres) LatestModelEndBoundary(ctx context.Context, tx pgx.Tx, issue string, agent claim.Token) (time.Time, error) {
+	var nanos *int64
+	err := tx.QueryRow(ctx, `select max((start_totals->>'endBoundaryUnixNanos')::bigint) from step_starts
+		where issue = $1 and claim = $2 and run = 'ended'`, issue, string(agent)).Scan(&nanos)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("read the latest model end boundary of %s for %s: %w", issue, agent, err)
+	}
+	if nanos == nil {
+		return time.Time{}, nil
+	}
+	return time.Unix(0, *nanos), nil
+}
+
 func (s *Postgres) KeepStartTotals(ctx context.Context, tx pgx.Tx, ref StepRef, totals StartTotals) error {
+	return s.keepStartTotals(ctx, tx, ref, startTotalsState{StartTotals: &totals})
+}
+
+func (s *Postgres) KeepPendingStartTotals(ctx context.Context, tx pgx.Tx, ref StepRef, totals StartTotals, boundary time.Time) error {
+	return s.keepStartTotals(ctx, tx, ref, startTotalsState{
+		StartTotals: &totals, AwaitRead: true, BoundaryNanos: new(boundary.UnixNano()),
+	})
+}
+
+func (s *Postgres) keepStartTotals(ctx context.Context, tx pgx.Tx, ref StepRef, totals startTotalsState) error {
 	if ref.zero() {
 		return fmt.Errorf("keep the start totals of %s: %w", ref.describe(), errNoRun)
 	}
@@ -428,6 +467,41 @@ func (s *Postgres) KeepStartTotals(ctx context.Context, tx pgx.Tx, ref StepRef, 
 		return fmt.Errorf("keep the start totals of %s: the store holds no such run", ref.describe())
 	}
 	return nil
+}
+
+func KeepStartRead(ctx context.Context, tx pgx.Tx, ref StepRef, agent claim.Token, totals StartTotals, boundary time.Time) (bool, error) {
+	state := startTotalsState{StartTotals: &totals, BoundaryNanos: new(boundary.UnixNano())}
+	encoded, err := json.Marshal(state)
+	if err != nil {
+		return false, err
+	}
+	tag, err := tx.Exec(ctx, `update step_starts set start_totals = (start_totals - 'awaitRead') || $7::jsonb where `+runKey+
+		` and run in ('open', 'ended') and claim = $8
+		  and ((start_totals - 'endBoundaryUnixNanos') = (($7::jsonb - 'read') || '{"awaitRead":true}'::jsonb)
+		    or ($7::jsonb ? 'read' and (start_totals - 'endBoundaryUnixNanos') = $7::jsonb))`,
+		ref.keyArgs(encoded, string(agent))...)
+	return tag.RowsAffected() == 1, err
+}
+
+// KeepAwaitedStartRead attaches a covering authenticated read to its run and any already committed end.
+func KeepAwaitedStartRead(ctx context.Context, tx pgx.Tx, project, issue string, boundary time.Time, key LaunchKey, read LaunchRead) error {
+	encoded, err := json.Marshal(read)
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(ctx, `with saved as (
+		update step_starts s
+		set start_totals = (s.start_totals - 'awaitRead') || jsonb_build_object('read', $6::jsonb)
+		where s.issue = $2 and s.claim = $3 and s.run in ('open', 'ended')
+		  and s.start_totals @> jsonb_build_object('awaitRead', true, 'generation', $5::bigint, 'startBoundaryUnixNanos', $4::bigint)
+		  and exists (select 1 from issues i where i.key = s.issue and i.project = $1)
+		returning s.record->>'id' as id
+	)
+	update step_late_counts pending set count = jsonb_set(pending.count, '{startRead}', $6::jsonb)
+	from saved where pending.id = saved.id and pending.project = $1 and pending.issue = $2
+	  and pending.agent = $3 and (pending.count->>'startGeneration')::bigint = $5`,
+		project, issue, string(key.Claim), boundary.UnixNano(), int64(key.Generation), encoded)
+	return err
 }
 
 func (s *Postgres) Run(ctx context.Context, tx pgx.Tx, ref StepRef) (Run, bool, error) {
@@ -827,10 +901,11 @@ func scanRun(row pgx.Row) (Run, error) {
 		}
 	}
 	if totals != nil {
-		run.StartTotals = new(StartTotals)
-		if err := json.Unmarshal(totals, run.StartTotals); err != nil {
+		var stored startTotalsState
+		if err := json.Unmarshal(totals, &stored); err != nil {
 			return Run{}, fmt.Errorf("read the start totals of %s: %w", run.Ref.describe(), err)
 		}
+		run.StartTotals, run.AwaitStartRead = stored.StartTotals, stored.AwaitRead
 	}
 	if waiting != nil {
 		run.Wait = new(RunWait)

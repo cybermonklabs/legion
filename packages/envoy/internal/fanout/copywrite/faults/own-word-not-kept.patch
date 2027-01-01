@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/copywrite/copywrite.go b/packages/envoy/internal/fanout/copywrite/copywrite.go
+--- a/packages/envoy/internal/fanout/copywrite/copywrite.go
++++ b/packages/envoy/internal/fanout/copywrite/copywrite.go
+@@ -558,7 +558,7 @@
+ 		if answer := classify(ack, err); answer.Outcome == Stored {
+ 			r.Answer = answer
+ 			pos.seq, pos.condition, pos.at = ack.Sequence, ack.Sequence, r.At
+-			if r.isRemoval() {
++			if false {
+ 				own := r
+ 				own.Copy, own.own = route.Copy{}, true
+ 				pos.read = append(pos.read, own)

@@ -44,24 +44,24 @@ func TestTheSearchUpkeepsFunctionsRunAndAreCalledWithTheseRights(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []string{
-		"embedding_windows_dequeue(text,text,text[]) runs as its owner with search_path=pg_catalog, public, pg_temp and enable_seqscan=off; called by: dispatch_app",
-		"embedding_windows_enqueue(text,text,jsonb) runs as its owner with search_path=pg_catalog, public, pg_temp and enable_seqscan=off; called by: dispatch_app",
+		"embedding_windows_dequeue(text,text,text[]) runs as its owner with search_path=pg_catalog, public, pg_temp and enable_seqscan=off; called by: dispatch_app dispatch_open",
+		"embedding_windows_enqueue(text,text,jsonb) runs as its owner with search_path=pg_catalog, public, pg_temp and enable_seqscan=off; called by: dispatch_app dispatch_open",
 		"search_upkeep_artifact_versions_mark() runs as its owner with search_path=pg_catalog, public, pg_temp; called by: none",
 		"search_upkeep_artifacts_mark() runs as its owner with search_path=pg_catalog, public, pg_temp; called by: none",
 		"search_upkeep_count_rows() runs as its owner with search_path=pg_catalog, public, pg_temp; called by: none",
 		"search_upkeep_embedding_rows() runs as its owner with search_path=pg_catalog, public, pg_temp; called by: none",
 		"search_upkeep_emit_count(text,bigint) runs as its caller; called by: none",
-		"search_upkeep_has_switched() runs as its caller; called by: dispatch_app",
-		"search_upkeep_issue_classes(text[]) runs as its caller; called by: dispatch_app",
+		"search_upkeep_has_switched() runs as its caller; called by: dispatch_app dispatch_open",
+		"search_upkeep_issue_classes(text[]) runs as its caller; called by: dispatch_app dispatch_open",
 		"search_upkeep_issues_mark() runs as its owner with search_path=pg_catalog, public, pg_temp; called by: none",
-		"search_upkeep_kept_triggers_stand() runs as its caller; called by: dispatch_app",
+		"search_upkeep_kept_triggers_stand() runs as its caller; called by: dispatch_app dispatch_open",
 		"search_upkeep_off() runs as its owner with search_path=pg_catalog, public, pg_temp; called by: none",
 		"search_upkeep_preserve_truncated_markdown() runs as its owner with search_path=pg_catalog, public, pg_temp; called by: none",
 		"search_upkeep_queue_truncate_refused() runs as its owner with search_path=pg_catalog, public, pg_temp; called by: none",
 		"search_upkeep_record_switch() runs as its caller; called by: none",
-		"search_upkeep_slot(text,text) runs as its caller; called by: dispatch_app",
+		"search_upkeep_slot(text,text) runs as its caller; called by: dispatch_app dispatch_open",
 		"search_upkeep_touch_issues(text[]) runs as its caller; called by: none",
-		"search_upkeep_touch_slots(integer[]) runs as its owner with search_path=pg_catalog, public, pg_temp; called by: dispatch_app",
+		"search_upkeep_touch_slots(integer[]) runs as its owner with search_path=pg_catalog, public, pg_temp; called by: dispatch_app dispatch_open",
 		"search_upkeep_truncated() runs as its owner with search_path=pg_catalog, public, pg_temp; called by: none",
 		"search_upkeep_try_slots(integer[]) runs as its caller; called by: none",
 	}
@@ -99,7 +99,8 @@ func TestTheIssueClassesAnswerARequestTheIssuesItsViewerSees(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
 	execFixture(t, t.Context(), database, "seed issues of a seen and a hidden project", checkScopeSeed)
-	request, err := OpenRequestPool(t.Context(), database.Pool)
+	turnRowSecurityOnForTest(t, database)
+	request, err := openRequestPoolAtItsShare(t.Context(), database.Pool)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -142,7 +143,7 @@ func openBeforeTheSearchUpkeepsOwners(t *testing.T) (*Store, *pgx.Conn) {
 	execFixture(t, t.Context(), database, "make the table that only the owner writes, and one process of the search upkeep", `
 		create table owner_only (written_by text not null);
 		insert into server_process_search_upkeep (instance) values ('00000000-0000-4000-8000-000000000001')`)
-	execFixture(t, t.Context(), database, "let the reader make temporary tables", readerMakesTemporaryTables)
+	execScript(t, t.Context(), database, "let the reader make temporary tables", readerMakesTemporaryTables)
 	return database, connectForTest(t, t.Context(), database)
 }
 
@@ -241,7 +242,7 @@ func TestTheSearchUpkeepsOwnersMigrationRefusesARightToExecuteATriggerFunction(t
 		}
 	}
 	before := publicFunctionRights(t, database, `true`)
-	_, err := database.Pool.Exec(ctx, text)
+	err := runScript(ctx, database, text)
 	requireMigrationRefused(t, database, searchUpkeepOwnersVersion, err, pgerrcode.ObjectNotInPrerequisiteState, before, open...)
 	if got := strings.Count(err.Error(), "PUBLIC may execute"); got != len(open) || got == 0 {
 		t.Errorf("the refusal names %d functions that PUBLIC may execute, want the %d trigger functions that the migration gives to their owner: %v", got, len(open), err)
@@ -304,7 +305,8 @@ func TestTheSearchUpkeepsMigrationsKeepAnotherMigrationsOwnerOfTheIssueText(t *t
 	const anothers = `
 		alter function public.search_upkeep_emit_issue_text(text[]) security definer set search_path = pg_catalog, public, pg_temp;
 		revoke execute on function public.search_upkeep_emit_issue_text(text[]) from public;
-		grant execute on function public.search_upkeep_emit_issue_text(text[]) to dispatch_app`
+		grant execute on function public.search_upkeep_emit_issue_text(text[]) to dispatch_app;
+		` + equalRequestRolesSQL
 	const which = `p.proname = 'search_upkeep_emit_issue_text'`
 	for _, order := range []struct {
 		name  string
@@ -314,7 +316,7 @@ func TestTheSearchUpkeepsMigrationsKeepAnotherMigrationsOwnerOfTheIssueText(t *t
 			t.Parallel()
 			ctx := t.Context()
 			database := openMigratedTestStore(t, migrationBefore(t, searchUpkeepClosedVersion))
-			another := func() { execFixture(t, ctx, database, "give the issue text's function to its owner", anothers) }
+			another := func() { execScript(t, ctx, database, "give the issue text's function to its owner", anothers) }
 			if order.first {
 				another()
 			}

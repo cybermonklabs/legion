@@ -53,11 +53,9 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 		if shardList == "" || declaredList == "" || count < 2 || index < 0 || index >= count {
 			return refuse("invalid shard or missing test inventory", 2)
 		}
-		if index != 0 {
-			declarationLabel = strings.TrimSuffix(label, fmt.Sprintf("_shard_%d", index+1))
-			if declarationLabel == label {
-				return refuse(fmt.Sprintf("target label does not name shard %d", index+1), 2)
-			}
+		declarationLabel = strings.TrimSuffix(label, fmt.Sprintf("_shard_%d", index+1))
+		if declarationLabel == label {
+			return refuse(fmt.Sprintf("target label does not name shard %d", index+1), 2)
 		}
 		var err error
 		if shardTests, err = inventory(shardList); err == nil {

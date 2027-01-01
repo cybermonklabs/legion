@@ -1,0 +1,14 @@
+# nats-private-projects-key-without-a-project-unnamed: a key that is written again because the database does not have its project counts as any other key, so nobody learns where the new project comes from.
+# package: ./envoybus/
+# must fail: TestADeletionThatDispatchDidNotWriteIsAnsweredByTheDatabase/by_hand/no_project_of_the_database
+--- a/packages/envoy/internal/bus/private_projects_writer.go
++++ b/packages/envoy/internal/bus/private_projects_writer.go
+@@ -262,7 +262,7 @@
+ 		case restoreKey:
+ 			says = ProjectPrivacy{Newest: began.UnixMicro(), NewestState: switchCommitted}
+ 			if err = p.write(ctx, project, key.at, standing.deleted[project], says); err == nil {
+-				pass.NoProject = append(pass.NoProject, project)
++				pass.Put = append(pass.Put, project)
+ 			}
+ 		case writeKey:
+ 			if err = p.write(ctx, project, key.at, standing.deleted[project], says); err == nil {

@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -36,8 +37,6 @@ type TourIssue struct {
 	Document string `json:"primary_artifact_id"`
 }
 
-const TourSourceMap = "index-tour.js.map"
-
 const TourSession = "session-tour-0123456789"
 
 const TourRecipient = "session-tour-recipient"
@@ -54,6 +53,14 @@ func (g *TourGitHub) Answer(method, path string, handler http.HandlerFunc) {
 	g.Answers[method+" "+path] = handler
 }
 
+// AnswerQueries sets the answer to each GraphQL query about repository, an owner/name. The comparison of two
+// commits asks this fake again once every step has run, so no step's answer takes the place of another's.
+func (g *TourGitHub) AnswerQueries(repository string, handler http.HandlerFunc) {
+	g.Answer(http.MethodPost, graphQLPath+" "+repository, handler)
+}
+
+const graphQLPath = "/graphql"
+
 func (g *TourGitHub) RejectRequests(t testing.TB) {
 	t.Helper()
 	g.Mu.Lock()
@@ -62,8 +69,22 @@ func (g *TourGitHub) RejectRequests(t testing.TB) {
 }
 
 func (g *TourGitHub) Serve(w http.ResponseWriter, r *http.Request) {
+	path := r.URL.Path
+	if path == graphQLPath {
+		var query struct {
+			Variables struct {
+				Owner string `json:"owner"`
+				Name  string `json:"name"`
+			} `json:"variables"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&query); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		path += " " + query.Variables.Owner + "/" + query.Variables.Name
+	}
 	g.Mu.Lock()
-	handler, ok := g.Answers[r.Method+" "+r.URL.Path]
+	handler, ok := g.Answers[r.Method+" "+path]
 	reject := g.reject
 	g.Mu.Unlock()
 	if reject != nil {
@@ -86,6 +107,7 @@ type TourSecretsBroker struct {
 	Mu      sync.Mutex
 	Answers map[string]tourBrokerAnswer
 	calls   map[string]int
+	Note    func(state sidebyside.State)
 }
 
 type tourBrokerAnswer struct {
@@ -118,9 +140,17 @@ func (b *TourSecretsBroker) Answer(method, path string, status int, body any) {
 	if err != nil {
 		panic(err)
 	}
+	set := sidebyside.SecretAnswer{Method: method, Path: path, Status: status, Body: string(encoded)}
+	if b.Note != nil {
+		b.Note(sidebyside.State{Secret: &set})
+	}
+	b.Put(set)
+}
+
+func (b *TourSecretsBroker) Put(set sidebyside.SecretAnswer) {
 	b.Mu.Lock()
 	defer b.Mu.Unlock()
-	b.Answers[method+" "+path] = tourBrokerAnswer{Status: status, Body: string(encoded)}
+	b.Answers[set.Method+" "+set.Path] = tourBrokerAnswer{Status: set.Status, Body: set.Body}
 }
 
 func (b *TourSecretsBroker) CallsTo(method, path string) int {

@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -85,7 +86,7 @@ func TestEveryRouteLogsARequestItsClientClosedWithNoErrorLine(t *testing.T) {
 		name := route.Method + " " + route.Pattern
 		handler := api.ServerRouteHandlerForTest(served, route)
 		for _, sender := range closedClientSenders {
-			if sender.keyedOnly && !core.KeyedMethodForTest(route) {
+			if sender.keyedOnly && !usecases.KeyedMethodForTest(route) {
 				continue
 			}
 			requests++
@@ -116,7 +117,7 @@ func TestEveryRouteLogsARequestItsClientClosedWithNoErrorLine(t *testing.T) {
 		walked++
 	}
 
-	if mounted := len(api.ServerRouteIndexForTest(served)) + len(api.ServerRouteIndexV2ForTest(served)); walked == 0 || walked != mounted {
+	if mounted := api.ServerMountedRoutesForTest(served); walked == 0 || walked != mounted {
 		t.Fatalf("walked %d rows, want every one of the %d the server mounts", walked, mounted)
 	}
 	if len(failures) > 0 {

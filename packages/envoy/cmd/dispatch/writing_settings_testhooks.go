@@ -41,6 +41,20 @@ func (s standInModel) takesEndpoint() bool { return s.URL != "" || s.Unknown }
 
 func (s standInModel) unknown() bool { return s.Unknown }
 
+func (s standInModel) afterNeeded(needed []string) []string {
+	if !s.takesEndpoint() {
+		return needed
+	}
+	return slices.DeleteFunc(needed, func(field string) bool { return field == "ENDPOINT" || field == "KEY_FILE" })
+}
+
+func (s standInModel) aroundEndpoint(group *modelGroup, prefix string, value func(string) string, refusal func(string) error, problems *settingProblems, read func()) func() {
+	if !s.takesEndpoint() {
+		return read
+	}
+	return func() { s.giveEndpoint(group, prefix, value, refusal, problems) }
+}
+
 func (s standInModel) giveEndpoint(group *modelGroup, prefix string, value func(string) string, refusal func(string) error, problems *settingProblems) {
 	if s.Unknown {
 		if endpoint := value("ENDPOINT"); endpoint != "" {

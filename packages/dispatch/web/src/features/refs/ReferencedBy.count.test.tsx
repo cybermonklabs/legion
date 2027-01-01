@@ -1,14 +1,13 @@
 import { afterEach, beforeAll, expect, test } from "bun:test";
+import type { DispatchEvent } from "@legion/contracts";
 import type { InfiniteData, QueryClient } from "@tanstack/react-query";
 import { act, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-
 import { precedes } from "../../__tests__/document-order";
 import { referencedByPageAt } from "../../__tests__/graph-fixture";
 import { markCorrectedPost } from "../../api/corrected-post";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import { refreshQueries } from "../../api/query-refresh";
-import type { DispatchEvent } from "../../api/types";
 import { showMoreName } from "../issue-page/show-more-fixture";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import { POST_MARK_WORDS } from "./post-marks";
@@ -594,7 +593,7 @@ for (const again of [45, 46]) {
 }
 
 for (const form of [DETAILS, HEADER]) {
-  test(`${form.name}: remounted with held rows past the 20 drawn${form.page ? ", inside the end of a read again," : ""} Show more stands and takes presses that draw those rows with no read`, async () => {
+  test(`${form.name}: remounted with held rows past the 20 drawn${form.page ? ", inside the end of a read again," : ""} Show more ${form.page ? "names them, " : ""}stands and takes presses that draw those rows with no read`, async () => {
     const user = userEvent.setup();
     const reads = stubReads();
     reads.count.mockResolvedValueOnce({ count: 46 }).mockResolvedValueOnce({ count: 45 });
@@ -615,11 +614,11 @@ for (const form of [DETAILS, HEADER]) {
 
     list.remount();
     expect(rows()).toHaveLength(20);
-    expect(controlOf(form).textContent).toBe("Show more");
+    expect(controlOf(form).textContent).toBe(form.page ? showMoreName(25) : "Show more");
     expect(controlOf(form)).not.toHaveAttribute("aria-disabled", "true");
     await user.click(controlOf(form));
     await waitFor(() => expect(rows()).toHaveLength(40));
-    expect(controlOf(form).textContent).toBe("Show more");
+    expect(controlOf(form).textContent).toBe(form.page ? showMoreName(5) : "Show more");
     expect(controlOf(form)).not.toHaveAttribute("aria-disabled", "true");
     await user.click(controlOf(form));
     await waitFor(() => expect(rows()).toHaveLength(45));

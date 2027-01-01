@@ -11,22 +11,19 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 type Retirement struct {
 	Event              model.Event
 	SupersededApproval *model.SupersededApproval
 	Signals            RoomSignals
-}
-
-type documentRetirement struct {
-	first, latest                   time.Time
-	updatesThrough, versionsThrough int64
 }
 
 var ErrDocumentRetired = errors.New("docs: the document is retired already")
@@ -47,7 +44,7 @@ func (s *Service) retiredWriteRefusal(ctx context.Context, tx pgx.Tx, artifactID
 	if !owner.Retired {
 		return nil
 	}
-	latest, err := savedVersionNumber(ctx, tx, artifactID)
+	latest, err := versions.NewestNumber(ctx, tx, artifactID)
 	if err != nil {
 		return err
 	}
@@ -57,13 +54,11 @@ func (s *Service) retiredWriteRefusal(ctx context.Context, tx pgx.Tx, artifactID
 
 var errRetirementReason = errors.New("docs: a retirement needs a reason")
 
-var retirementEvents = events.NewBroker()
-
-func RetireDocument(ctx context.Context, tx pgx.Tx, artifactID string, actor model.Actor, reason string) (Retirement, error) {
-	return retireDocument(ctx, tx, artifactID, actor, reason, nil)
+func RetireDocument(ctx context.Context, tx pgx.Tx, broker *events.Broker, artifactID string, actor model.Actor, reason string) (Retirement, error) {
+	return retireDocument(ctx, tx, broker, artifactID, actor, reason)
 }
 
-func retireDocument(ctx context.Context, tx pgx.Tx, artifactID string, actor model.Actor, reason string, prior *documentRetirement) (Retirement, error) {
+func retireDocument(ctx context.Context, tx pgx.Tx, broker *events.Broker, artifactID string, actor model.Actor, reason string) (Retirement, error) {
 	reason = strings.TrimSpace(reason)
 	if reason == "" {
 		return Retirement{}, errRetirementReason
@@ -99,12 +94,8 @@ func retireDocument(ctx context.Context, tx pgx.Tx, artifactID string, actor mod
 	if err != nil {
 		return Retirement{}, err
 	}
-	var first *time.Time
-	if prior != nil {
-		first = &prior.first
-	}
 	var versionsThrough int64
-	if err := tx.QueryRow(ctx, insertArtifactRetirement, artifactID, first).Scan(&versionsThrough); err != nil {
+	if err := tx.QueryRow(ctx, insertArtifactRetirement, artifactID).Scan(&versionsThrough); err != nil {
 		return Retirement{}, fmt.Errorf("retire the document: %w", err)
 	}
 	queueFor(ctx, tx).forgetHeldOwner(artifactID)
@@ -115,7 +106,7 @@ func retireDocument(ctx context.Context, tx pgx.Tx, artifactID string, actor mod
 	if err != nil {
 		return Retirement{}, err
 	}
-	event, err := retirementEvents.Append(ctx, tx, documentOwnerEvent(model.DocumentRetired, owner, artifactID, actor,
+	event, err := broker.Append(ctx, tx, documentOwnerEvent(model.DocumentRetired, owner, artifactID, actor,
 		model.DocumentRetiredEventPayload{
 			ArtifactID: artifactID, RefKey: refKey, Name: owner.Name, Role: role, Reason: reason,
 			SupersededApproval: superseded, VersionsThrough: versionsThrough,
@@ -126,11 +117,10 @@ func retireDocument(ctx context.Context, tx pgx.Tx, artifactID string, actor mod
 	if err := graphstore.Caused(ctx, tx, node, event.ID); err != nil {
 		return Retirement{}, fmt.Errorf("state the retired document's node gone: %w", err)
 	}
-	signals, err := announceDocumentRetired(ctx, tx, artifactID)
-	if err != nil {
-		return Retirement{}, err
-	}
-	return Retirement{Event: event, SupersededApproval: superseded, Signals: signals}, nil
+	return Retirement{
+		Event: event, SupersededApproval: superseded,
+		Signals: handRoomSignals(ctx, tx, roombus.Signal{Room: artifactID, Change: roombus.ChangeRetired}),
+	}, nil
 }
 
 func retiredPreventions(ctx context.Context, tx pgx.Tx, artifactID, refKey string, at time.Time, actor model.Actor) ([]graphstore.Tuple, error) {
@@ -141,7 +131,7 @@ func retiredPreventions(ctx context.Context, tx pgx.Tx, artifactID, refKey strin
 	}
 	if len(retracted) > 0 {
 		slog.Info("dispatch: a retired document's checks take their prevented_by tuples with them",
-			"document", refKey, "retracted", len(retracted))
+			"artifact", artifactID, "retracted", len(retracted))
 	}
 	return retracted, nil
 }
@@ -155,28 +145,9 @@ func retirementUpdateHead(artifact string) string {
 
 var insertArtifactRetirement = `
 	insert into artifact_retirements (artifact_id, retired_at, last_retired_at, updates_through, versions_through)
-	values ($1, coalesce($2::timestamptz, now()), now(), ` + retirementUpdateHead("$1") + `,
+	values ($1, now(), now(), ` + retirementUpdateHead("$1") + `,
 		coalesce((select max(number) from artifact_versions where artifact_id = $1), 0))
 	returning versions_through`
-
-const retirementColumns = `retired_at, last_retired_at, updates_through, versions_through`
-
-func (r *documentRetirement) fields() []any {
-	return []any{&r.first, &r.latest, &r.updatesThrough, &r.versionsThrough}
-}
-
-func clearRetirement(ctx context.Context, tx pgx.Tx, artifactID string) (documentRetirement, error) {
-	var cleared documentRetirement
-	err := tx.QueryRow(ctx, `delete from artifact_retirements where artifact_id = $1 returning `+retirementColumns, artifactID).
-		Scan(cleared.fields()...)
-	return cleared, err
-}
-
-func (r *documentRetirement) putBack(ctx context.Context, tx pgx.Tx, artifactID string) error {
-	_, err := tx.Exec(ctx, `insert into artifact_retirements (artifact_id, `+retirementColumns+`) values ($1, $2, $3, $4, $5)`,
-		artifactID, r.first, r.latest, r.updatesThrough, r.versionsThrough)
-	return err
-}
 
 func documentRetired(ctx context.Context, q store.Queryer, room string) (bool, error) {
 	var retired bool
@@ -237,12 +208,23 @@ func standingApproval(ctx context.Context, tx pgx.Tx, artifactID string) (*model
 	if err != nil || approval == nil {
 		return nil, err
 	}
-	var latest int
-	if err := tx.QueryRow(ctx, `select coalesce(max(number), 0) from artifact_versions where artifact_id = $1`, artifactID).Scan(&latest); err != nil {
+	latest, err := versions.NewestNumber(ctx, tx, artifactID)
+	if err != nil {
 		return nil, fmt.Errorf("read the latest version of the document to retire: %w", err)
 	}
 	if approval.ApprovedVersion != latest {
 		return nil, nil
 	}
 	return approval, nil
+}
+
+func newestApproval(ctx context.Context, tx pgx.Tx, artifactID string) (*model.SupersededApproval, error) {
+	review, err := NewestReview(ctx, tx, artifactID)
+	if err != nil || review == nil || review.State != "approved" {
+		return nil, err
+	}
+	return &model.SupersededApproval{
+		ReviewID: review.ID, ApprovedVersion: review.Version, CarriesVersion: review.CarriesVersion,
+		ApprovedBy: review.Actor, Kind: review.Kind,
+	}, nil
 }

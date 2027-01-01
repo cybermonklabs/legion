@@ -355,7 +355,7 @@ func (d continuationDB) largest(ctx context.Context) (continuationSize, error) {
 func (d continuationDB) visibleCounts(ctx context.Context, caller string) ([]continuationProjectCount, error) {
 	var sees []string
 	var restricted, private, listed bool
-	if err := d.conn.QueryRow(ctx, access.VisibleProjectsSQL, caller, false, true, []string(nil)).Scan(&sees, &restricted, &private, &listed); err != nil {
+	if err := d.conn.QueryRow(ctx, access.VisibleProjectsSQL, caller, false, true, []string(nil), false, nil).Scan(&sees, &restricted, &private, &listed); err != nil {
 		return nil, fmt.Errorf("read the projects %s sees: %w", caller, err)
 	}
 	rows, err := d.conn.Query(ctx, continuationProjectCountsStatement, sees)
