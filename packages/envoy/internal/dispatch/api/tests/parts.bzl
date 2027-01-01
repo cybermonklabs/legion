@@ -189,6 +189,7 @@ _PARTS = {
     )
     for part in range(1, 6)
 } | {
+    # Package search's tests of the one keyword list, in parts that each end well inside 60 s.
     group + "_test": _part(
         [group],
         check = _SKIPS_CHECK,
@@ -411,7 +412,6 @@ _PARTS = {
         check = _SKIPS_CHECK,
     ),
     "no_database_test": _part(["no_database"], **_NO_DATABASE),
-    # Package search's tests of the one keyword list, in parts that each end well inside 60 s.
     # Package routes' tests that render the OpenAPI documents themselves, in two parts: most of the time
     # of its tests that use no database, which cannot all run inside 60 s beside the other tests of a CI
     # run.
