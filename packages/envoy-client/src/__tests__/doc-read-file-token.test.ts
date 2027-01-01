@@ -123,7 +123,7 @@ const stubDispatch = (async (input: string | URL | Request, init?: RequestInit) 
   if (
     request.method === "GET" &&
     pathname === "/api/v1/issues/DSP-1/artifacts" &&
-    search === "?include_deleted=true"
+    search === "?include_deleted=true&versions=latest"
   ) {
     return Response.json(issue.artifacts);
   }
@@ -177,8 +177,8 @@ describe("dispatch doc-read of an uploaded file or picture", () => {
     expect(stdout.endsWith(`\n\n${SWEEP[1]}`)).toBe(true);
     expect(stdout.split("\n").filter((line) => line.startsWith("Document token:"))).toHaveLength(1);
     expect(requests).toEqual([
-      "GET /api/v1/issues/DSP-1?referenced_by_count=none",
-      "GET /api/v1/issues/DSP-1/artifacts?include_deleted=true",
+      "GET /api/v1/issues/DSP-1?referenced_by_count=none&versions=latest",
+      "GET /api/v1/issues/DSP-1/artifacts?include_deleted=true&versions=latest",
       "GET /api/v1/artifacts/file-7/versions/2",
     ]);
   });
@@ -209,8 +209,8 @@ describe("dispatch doc-read of an uploaded file or picture", () => {
     expect(code, stdout).toBe(0);
     expect(secondLine(stdout)).toBe(`Document token: sha256:${hexOf("4")}`);
     expect(requests).toEqual([
-      "GET /api/v1/issues/DSP-1?referenced_by_count=none",
-      "GET /api/v1/issues/DSP-1/artifacts?include_deleted=true",
+      "GET /api/v1/issues/DSP-1?referenced_by_count=none&versions=latest",
+      "GET /api/v1/issues/DSP-1/artifacts?include_deleted=true&versions=latest",
     ]);
   });
 

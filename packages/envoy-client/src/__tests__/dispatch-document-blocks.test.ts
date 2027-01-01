@@ -218,7 +218,10 @@ describe("readDocumentBlocks", () => {
     ).rejects.toThrow(
       /"plan" names 2 documents on issue DSP-1: (?=.*\(doc-plan\))(?=.*\(doc-plan-file\)).*Use a full document ID or a dispatch:\/\/ document reference/
     );
-    expect(requests).toEqual([ISSUE_READ, "/api/v1/issues/DSP-1/artifacts?include_deleted=true"]);
+    expect(requests).toEqual([
+      ISSUE_READ,
+      "/api/v1/issues/DSP-1/artifacts?include_deleted=true&versions=latest",
+    ]);
   });
 
   for (const [name, target, document, first] of [

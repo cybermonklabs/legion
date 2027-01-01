@@ -38,6 +38,7 @@ const continuations: Readonly<Record<string, readonly Allowance[]>> = {
     ["resolveCommentArgument", "client.getArtifactComments", "artifact.id"],
     ["ownedComment", "client.getArtifactComments", "resolved.artifact.id"],
     ["ownedComment", "client.artifactComment", "resolved.artifact.id"],
+    ["replyToComment", "client.getArtifactComments", "resolved.artifact.id"],
     ["suggestCommand", "client.artifactSuggest", "resolved.artifact.id"],
   ],
   [command("decision-blocks")]: [

@@ -142,7 +142,7 @@ test.each(idCases)(
     expect(restored.code, restored.stdout).toBe(0);
     expect(fixture.stored(id).deleted).toBeUndefined();
     expect(fixture.requests.filter((request) => request.startsWith("POST "))).toEqual([
-      `POST /api/v1/artifacts/${id}/restores`,
+      `POST /api/v2/artifacts/${id}/restores`,
     ]);
   }
 );

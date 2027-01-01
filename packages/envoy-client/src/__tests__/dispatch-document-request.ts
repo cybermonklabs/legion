@@ -6,6 +6,14 @@ function metadataQuery(params: URLSearchParams, collectionOwner?: string, legacy
   ) {
     allowed += 1;
   }
+  if (
+    collectionOwner === "issues" &&
+    legacy &&
+    !params.has("as_of") &&
+    params.get("versions") === "latest"
+  ) {
+    allowed += 1;
+  }
   if (collectionOwner === "projects" && legacy && params.get("unlinked") === "true") {
     allowed += 1;
   }

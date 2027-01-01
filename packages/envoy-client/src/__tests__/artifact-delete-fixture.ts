@@ -188,9 +188,11 @@ export class ArtifactDeleteFixture {
       }
       return Response.json(served(document));
     }
-    const byId = /^\/api\/v1\/artifacts\/([^/]+)(\/restores|\/text|\/asks|\/comments)?$/.exec(
-      pathname
-    );
+    const byId = (
+      request.method === "GET"
+        ? /^\/api\/v1\/artifacts\/([^/]+)(\/text|\/asks|\/comments)?$/
+        : /^\/api\/v2\/artifacts\/([^/]+)(\/restores)?$/
+    ).exec(pathname);
     const document = this.documents.find((candidate) => candidate.id === byId?.[1]);
     if (byId !== null && document === undefined) return notFound();
     if (byId !== null && document !== undefined) {

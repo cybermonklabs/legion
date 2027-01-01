@@ -58,8 +58,9 @@ function recordedCommand(
         return Response.json({ markdown, version: 1, token: "t", blocks: [] });
       case `${metadata}/asks`:
       case `${metadata}/comments`:
-      case `${metadata}/reviews`:
         return Response.json([]);
+      case `/api/v2/artifacts/${raw}/reviews`:
+        return Response.json({ items: [], total: 0, limit: 200, offset: 0 });
       default:
         throw new Error(`Unexpected fixture request: ${wire}`);
     }
@@ -265,7 +266,11 @@ test("document request classification follows a 307 to served metadata only in f
 
 test.each([
   ["live text", {}, [body]],
-  ["a pinned version", { version: 1 }, [`${metadata}/versions/1`, `${metadata}/reviews`]],
+  [
+    "a pinned version",
+    { version: 1 },
+    [`${metadata}/versions/1`, `/api/v2/artifacts/${raw}/reviews?limit=200&offset=0`],
+  ],
 ] as const)("dispatch doc-read fetches %s after resolving the exact ID", async (_, args, paths) => {
   const requested = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();
