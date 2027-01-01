@@ -393,8 +393,8 @@ test("a focused row that another session takes out of the list stays in its plac
   const held = await rowDrawn("reply:c-4");
   act(() => held.focus());
   expect(rowIds()).toEqual(["reply:c-5", "reply:c-4", "reply:c-3"]);
+  await waitFor(() => expect(held.textContent).toContain("The words of thread c-4"));
   const words = held.textContent;
-  expect(words).toContain("The words of thread c-4");
 
   tab.listAgain(["c-5", "c-3"]);
   await afterFrameAndTasks();
