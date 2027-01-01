@@ -7,14 +7,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"net/http"
 	"strconv"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPost, Pattern: "/issues/{key}/asks", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightPathForAPI,
+		Method: http.MethodPost, Pattern: "/issues/{key}/asks", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
+		Sight: routing.SightPath,
 		Description: "Open a question ask on an issue, a bearer " +
 			"naming its session in actor: kind question (the default) and no other, at most " + strconv.Itoa(askroutes.MaxOptions) + " options with unique " +
 			"labels, urgency low, med (the default), high or blocking. asked_of names a signed-in person's " +
@@ -30,14 +31,14 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"in the same words whatever the cause, 400 ASK_KIND_INPUT for any other kind, 400 CAP_EXCEEDED past a bound, 409 ISSUE_CLOSED on a closed issue, 404 " +
 			"ISSUE_NOT_FOUND. " + askDryRunText + "A dry run checks under, after and responds_to against the issue's conversation tree as the ask would read them.",
 		Handler:  (&Server{Server: s}).openIssueAskV2,
-		Resource: "asks", Kind: core.KindCollectionForAPI, Key: "{id}",
+		Resource: "asks", Kind: routing.KindCollection, Key: "{id}",
 		Query: askroutes.AskWriteQuery{},
-		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: askroutes.CreateAskV2Input{}},
+		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: askroutes.CreateAskV2Input{}},
 		Shape: core.RouteShape{
 			Status: http.StatusCreated, Response: displaymodel.AskCreatedV2{}, Advice: displaymodel.WriteAdvice{},
 			OtherAdvice: []any{displaymodel.SuggestionsOnlyAdvice{}}, Refusals: core.AnchorRefusalAnswers(), Also: []core.RouteAnswer{askDryRunAnswer},
 		},
-		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
+		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathIssue,
 		Replay:   core.ReplayKeptOrRecovered(s, (&Server{Server: s}).replayIssueAskV2),
 		KeyedFor: askDryRunKey,
 		Refusals: askDryRunRefusals(AskOpenRefusals(

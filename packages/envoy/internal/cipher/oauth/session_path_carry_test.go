@@ -13,7 +13,7 @@ func TestDecideDropsThePathAndTheRecordsASubjectTokenBrought(t *testing.T) {
 	provider, subjects := claimsDecider(t)
 	brought := oauthwire.Claims{
 		Path: "native", PathProblem: "program_too_old", Programs: []string{"legacy"},
-		PersonSignInID: "example-sign-in", Registration: `["pod","example-pod","example-session"]`, BindingID: "example-binding",
+		PersonSignInID: "example-sign-in", Registration: `["pod","example-pod","example-session"]`,
 	}.Extra()
 	for _, subject := range subjects {
 		subject.token = maps.Clone(subject.token)
