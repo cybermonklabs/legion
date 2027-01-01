@@ -12,6 +12,7 @@ GRAPH_GAPS.
 """
 
 import ast
+import fnmatch
 import hashlib
 import importlib.util
 import json
@@ -87,6 +88,7 @@ DISPATCH = 'packages/envoy/internal/dispatch'
 DISPATCH_API = DISPATCH + '/api'
 CENSUS = DISPATCH_API + '/tests/issues'
 CENSUS_INPUTS = DISPATCH_API + '/testdata/issue_key_census_inputs.txt'
+SIGHT_WALK = DISPATCH_API + '/tests/access'
 CLIENT = 'packages/daemon/internal/dispatch'
 CLIENT_INPUTS = {'packages/contracts', 'packages/envoy/internal/contracts', 'packages/envoy/steprecord'}
 CLIENT_INPUT_TREES = ('packages/daemon', 'packages/envoy/dispatchwire')
@@ -168,7 +170,8 @@ BUNDLED_BY_PLUGINS = ('packages/contracts', 'packages/envoy-client', 'packages/p
 SCHEMAS_AT_IMPORT = {'bun_test_schemas_at_import'}
 API_DOCUMENT = re.compile(r'packages/contracts/(schemas/dispatch-openapi(-v2|-internal|-test-hooks)?/.+|'
                           r'scripts/(gen-api|openapi-files)\.ts)')
-API_LABELS = '//packages/contracts:api_(documents|generated)'
+API_TARGETS = ('//packages/contracts:api_documents', '//packages/contracts:api_generated')
+API_LABELS = f'({"|".join(API_TARGETS)})'
 API_ROUTES = ':(glob)packages/contracts/schemas/dispatch-openapi*/paths/*'
 API_DOCUMENT_READERS = {
     ENVOY + '/cmd/dispatch': {'openapi_check', 'openapi_hooks_check'},
@@ -177,9 +180,12 @@ API_DOCUMENT_READERS = {
     'scripts/search-measure': {'unittest_measure_test'},
 }
 MIGRATION = re.compile(DISPATCH + '/store/migrations/.+')
-MIGRATION_READERS = {ENVOY + '/cmd/dispatch': {'dispatch_previous_schema_test'}}
+MIGRATION_READERS = {ENVOY + '/cmd/dispatch': {'dispatch_previous_schema_test'}, CENSUS: {'source_guards_test'}}
 PATH_READERS = {API_DOCUMENT: API_DOCUMENT_READERS, MIGRATION: MIGRATION_READERS}
 REMOVED_ROUTE_READERS = {ENVOY + '/cmd/dispatch': {'dispatch_checkout_builds_test'}}
+MUTANTS = ':(glob)packages/envoy/**/testdata/mutants/*.patch'
+# A pattern, so that the BUILD file alone holds the number of parts.
+MUTANT_READERS = {ENVOY + '/scripts': {'airlock_mutants_apply*_test'}}
 RELATED_TESTS = {
     'scripts': {'broker_role_inputs_test', 'bun_test_semantic_line_breaks_guides', 'check_biome_design',
                 'check_biome_design_test', 'dispatch_broker_role_test', 'proof_selection_test'},
@@ -190,7 +196,8 @@ RELATED_TESTS = {
     'packages/daemon/cmd/legiond': {'legiond_test'},
     'packages/envoy/infra/core': {'core_test'},
     'packages/envoy/infra/gcp': {'gcp_test', 'gcp_test_shard_2', 'gcp_test_shard_3', 'gcp_test_shard_4'},
-    CENSUS: {'issue_key_census_test'},
+    CENSUS: {'issue_key_census_test'} | MIGRATION_READERS[CENSUS],
+    SIGHT_WALK: {f'sight_walk_{part}_test' for part in range(1, 13)},
     DEAD_CODE: {'deadcode_test', 'unused_test'},
     **API_DOCUMENT_READERS,
     **{plugin: SCHEMAS_AT_IMPORT | API_DOCUMENT_READERS.get(plugin, set()) for plugin in PLUGINS},
@@ -201,7 +208,8 @@ RELATED_TESTS = {
     STORE_CHECK: {'legion-store-check_test'},
     DISPATCH_WEB: set().union(*DISPATCH_TEST_INPUTS.values()),
 }
-NAMED_LABELS = {f'//{package}:{name}' for package, names in RELATED_TESTS.items() for name in names}
+NAMED_LABELS = {f'//{package}:{name}' for package, names in (*RELATED_TESTS.items(), *MUTANT_READERS.items())
+                for name in names}
 
 ALWAYS_REQUIRED = {'//packages/envoy:edited_migrations', '//packages/envoy:squawk_migrations'}
 BUILD_SERVICE_REQUIRED = {'//docs/site:typecheck', '//docs/site:build'}
@@ -485,11 +493,12 @@ def census_inputs(base):
     return {line.strip() for line in lines if line.strip() and not line.startswith('#')}
 
 
+def changes_api(changed):
+    return any(within(name, DISPATCH_API) and not name.startswith(DISPATCH_API + '/tests/') for name in changed)
+
+
 def census_wanted(changed, census):
-    return bool(changed & census) or any(
-        name == CENSUS or name == DISPATCH_API
-        or (name.startswith(DISPATCH_API + '/') and not name.startswith(DISPATCH_API + '/tests/'))
-        for name in changed)
+    return bool(changed & (census | {CENSUS})) or changes_api(changed)
 
 
 def related_targets(changed, definitions, script_tests, census):
@@ -510,7 +519,9 @@ def related_targets(changed, definitions, script_tests, census):
         for package in ('packages/envoy/infra/core', 'packages/envoy/infra/gcp'):
             targets[package] = RELATED_TESTS[package]
     if census:
-        targets[CENSUS] = RELATED_TESTS[CENSUS]
+        targets[CENSUS] = {'issue_key_census_test'}
+    if changes_api(changed):
+        targets[SIGHT_WALK] = RELATED_TESTS[SIGHT_WALK]
     if any(name == BROKER_REFERENCE_SOURCES or name.startswith(BROKER_REFERENCE_SOURCES + '/') for name in changed):
         targets[BROKER_REFERENCE_PACKAGE] = RELATED_TESTS[BROKER_REFERENCE_PACKAGE]
     if changed & CLIENT_INPUTS or any(
@@ -638,12 +649,20 @@ def names_bound(text, uses):
                 yield from names_in(statement)
 
 
+def build_files_naming(pattern, commit):
+    grep = subprocess.run(['git', 'grep', '-lzwE', pattern, commit, '--', '*BUILD', '*BUILD.bazel', '*.bzl'],
+                          stdout=subprocess.PIPE)
+    if grep.returncode not in (0, 1):
+        grep.check_returncode()
+    return grep.stdout.decode('utf-8', 'surrogateescape').split('\0')[:-1]
+
+
 def document_packages(commit, definitions):
     names, known = {API_LABELS}, set()
     while names != known:
         known = set(names)
         uses = '|'.join(sorted(names))
-        files = git('grep', '-lzwE', uses, commit, '--', '*BUILD', '*BUILD.bazel', '*.bzl').split('\0')[:-1]
+        files = build_files_naming(uses, commit)
         for file in files:
             if file.endswith('.bzl'):
                 names.update(names_bound(git('show', file), re.compile(rf'(?<!\w)({uses})(?!\w)')))
@@ -653,6 +672,9 @@ def document_packages(commit, definitions):
 
 
 def route_tests(commit, definitions):
+    if unnamed := [target for target in API_TARGETS if not build_files_naming(f'{target}"', commit)]:
+        sys.exit(f'No BUILD or .bzl file names {" or ".join(unnamed)}, so the tests that check a removed route are not '
+                 'found through it. First merge a selector whose API_TARGETS holds the name that it has now.')
     packages = ' '.join(f'//{package}:*' for package in sorted(document_packages(commit, definitions)))
     held = ' union '.join(rf'attr({name}, "{API_LABELS}[,\]]", $all)' for name in ('data', 'generated', 'srcs'))
     rows = query_rows(rf'let all = set({packages}) in let held = {held} in attr(size, "^small$", '
@@ -688,6 +710,7 @@ def query_labels(packages, mode, *, cwd=None, related=(), extra_tests=(), go_sui
     query = f'let pool = {pool} in {rules} ' + r'union filter(":BUILD(\.bazel)?$", $pool)'
     query_flags = ['--lockfile_mode=error'] if mode == 'medium' else []
     attrs = 'tags,tests' if mode == 'required' else 'tags'
+    named_patterns = [name for name in related if '*' in name]
     loaded, labels, skipped = set(), set(), {}
     suites, small_go, legacy_shards = {}, set(), {}
     for row, entry in query_rows(query, cwd=cwd, attrs=attrs, flags=query_flags):
@@ -718,7 +741,8 @@ def query_labels(packages, mode, *, cwd=None, related=(), extra_tests=(), go_sui
                     for tag in attr.get('stringListValue', [])}
             if mode == 'required' and 'go-case-cap' in tags and 'manual' not in tags:
                 small_go.add(label)
-            direct = package in changed or label in related or extra
+            direct = (package in changed or label in related or extra
+                      or any(fnmatch.fnmatchcase(label, name) for name in named_patterns))
             family = None if direct else public_test(label)
             if (direct or family in related) and 'manual' not in tags:
                 blocked = tags & {'requires-userns', 'requires-docker'} if mode == 'medium' else set()
@@ -1355,6 +1379,26 @@ def gazelle_changed(base, head):
     return False
 
 
+def mutants_changed(base, head, paths):
+    """Whether a changed path is a mutant patch of airlock-mutants.sh, a file that one names, or the last of a directory
+    that the header of one names. Where no patch changed, the base has the patches of the head."""
+    diff = ('diff', '--name-only', '--no-renames', '--ignore-submodules=none', '-z', base, head, '--')
+    if git(*diff, MUTANTS):
+        return True
+    changed = set(git(*diff, 'packages/envoy').split('\0')[:-1])
+    if not changed:
+        return False
+    grep = subprocess.run(['git', 'grep', '-ahE', r'^(---|\+\+\+|# package:) ', head, '--', MUTANTS],
+                          stdout=subprocess.PIPE)
+    if grep.returncode not in (0, 1):
+        sys.exit(f'git grep of the mutant patches failed (exit {grep.returncode})')
+    lines = grep.stdout.decode('utf-8', 'surrogateescape')
+    files = re.findall(r'(?m)^(?:---|\+\+\+) [^/\n]*/([^\t\n]+)', lines)
+    directories = [f'packages/envoy/{name}' for name in re.findall(r'(?m)^# package: \./(\S+)/', lines)]
+    removed = {parent.as_posix() for path in changed for parent in PurePosixPath(path).parents} - paths.keys()
+    return not (changed.isdisjoint(files) and removed.isdisjoint(directories))
+
+
 def select(base, head, mode='required'):
     status_pipe = vet_status_pipe() if mode != 'medium' else None
     (before, packages, modules, native, paths, old_tree, new_tree, entries, build_changed,
@@ -1369,8 +1413,9 @@ def select(base, head, mode='required'):
         changed = before | packages
         census = census_wanted(changed, census_inputs(base))
         removed = REMOVED_ROUTE_READERS if routes_removed(base, head) else {}
+        mutants = MUTANT_READERS if mutants_changed(base, head, paths) else {}
         compared = (related_targets(changed, old_tree, script_tests, census) | path_targets(path_patterns, old_tree) |
-                    labels_in(removed, old_tree))
+                    labels_in(removed, old_tree) | labels_in(mutants, old_tree))
         gone = sorted(label for label in compared
                       if label[2:].partition(':')[0] not in new_tree and label not in DEMOTION_EXCEPTIONS)
         if gone:
@@ -1378,7 +1423,7 @@ def select(base, head, mode='required'):
         if census and CENSUS not in new_tree:
             sys.exit(f'No BUILD file for test package {CENSUS!r}')
         related = (related_targets(changed, new_tree, script_tests, census) | path_targets(path_patterns, new_tree) |
-                   labels_in(removed, new_tree))
+                   labels_in(removed, new_tree) | labels_in(mutants, new_tree))
         if reads_dispatch_graph(changed, old_tree, dispatch_inputs):
             graph, reads = dispatch_graph(base, update=True)
             if broken := broken_dispatch_rows(graph, reads):
@@ -1408,15 +1453,19 @@ def select(base, head, mode='required'):
         print(f'Changed package: //{package}', file=sys.stderr)
     if mode == 'required':
         refuse_missing_extra_tests(extra_tests - labels)
-        renamed = {family for family, members in go_suites.items() if members <= labels}
+        base_patterns = [name for name in compared if '*' in name]
+        renamed = {family for family, members in go_suites.items()
+                   if members <= labels and not any(fnmatch.fnmatchcase(family, name) for name in base_patterns)}
         check_demotions(previous - labels - renamed, new_tree.keys(), triggered.keys())
-        unlisted = {label for label in related - DEMOTION_EXCEPTIONS
-                    if not go_suites.get(label, {label}) <= labels}
+        matched_patterns = {name: fnmatch.filter(labels, name) for name in related if '*' in name}
+        unlisted = {name for name in related - DEMOTION_EXCEPTIONS
+                    if not go_suites.get(name, {name}) <= labels and not matched_patterns.get(name)}
         if unlisted:
             sys.exit(f'Bazel lists no small nonmanual test at {", ".join(sorted(unlisted))}')
         guard_checks = set().union(*(go_suites.get(label, {label}) for label in guarded))
         guard_checks |= {label for label in labels if public_test(label) in guarded}
         needed = set().union(*(go_suites.get(label, {label}) for label in related | reached | extra_tests))
+        needed.update(label for matches in matched_patterns.values() for label in matches)
         labels.difference_update(guard_checks - needed - set(workspace_tests))
         if removed:
             labels.update(route_tests(head, new_tree))
