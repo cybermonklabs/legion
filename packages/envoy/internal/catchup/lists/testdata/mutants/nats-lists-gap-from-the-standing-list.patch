@@ -1,0 +1,14 @@
+# nats-lists-gap-from-the-standing-list: the gap for a lost list begins at the list that stands now
+# package: ./internal/catchup/lists/
+# must fail: TestALostBaseIsNotedBeforeTheAnswer
+--- a/packages/envoy/internal/catchup/lists/settle.go
++++ b/packages/envoy/internal/catchup/lists/settle.go
+@@ -64,7 +64,7 @@
+ 		k.settings.Found(ListNumberTooHigh, r.Session)
+ 	}
+ 	if d.Gap {
+-		r.owes = r.lost(d.GapSince, d.OpenStart)
++		r.owes = r.lost(r.CopyAt.Value.StoredAt.UnixMilli(), d.OpenStart)
+ 	}
+ 	r.Base, r.BaseWrite, r.BaseLost = d.Base, d.BaseWrite, d.BaseLost
+ 	if r.counts && r.Copy.Writing != nil && (d.Status == "take_over" || d.Status == "repair") {

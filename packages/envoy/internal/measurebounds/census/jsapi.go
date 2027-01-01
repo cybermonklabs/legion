@@ -26,7 +26,7 @@ type programModule struct {
 }
 
 var programModules = []programModule{
-	{"packages/envoy", "github.com/sjawhar/envoy", []string{"./cmd/listener", "./cmd/dispatch", "./cmd/intake-receiver"}},
+	{"packages/envoy", "github.com/sjawhar/envoy", []string{"./cmd/listener", "./cmd/dispatch", "./cmd/intake-receiver", "./cmd/role-service"}},
 	{"packages/daemon", "github.com/sjawhar/legion/daemon", []string{"./cmd/legion", "./cmd/legiond"}},
 }
 
@@ -51,11 +51,11 @@ var jsapiLeftOut = []string{
 }
 
 var forwarders = []helper{
-	{pkg: busPackage, name: "readServedStream"},
-	{pkg: busPackage, name: "updateServedStream"},
 	{pkg: busPackage, name: "readStreamServed"},
 	{pkg: busPackage, name: "updateStreamAllowingBatches"},
 	{pkg: busPackage, recv: "KeyReader", name: "Get"},
+	{pkg: busPackage, recv: "KeyValue", name: "leaderMessage"},
+	{pkg: "github.com/sjawhar/envoy/internal/dispatch/redeliver", recv: "bucket", name: "Get"},
 }
 
 const eventlinePackage = "github.com/sjawhar/envoy/eventline"

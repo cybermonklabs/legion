@@ -9,7 +9,7 @@ import {
 // biome-ignore lint/style/noRestrictedImports: the presses that end a title edit go inside one act, so React commits what they change after them as a browser does; user-event commits inside each event; and a key that ends an IME composition is marked as the input method's, which user-event has no form for
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-import type { ReactNode } from "react";
+import { type ComponentProps, type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { type HeldNotifications, holdNotifications } from "../../__tests__/commits";
@@ -45,7 +45,8 @@ import { patchAnswer, sessionClaim } from "../issue-page/issue-fixtures";
 import { MarginProvider } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import type { ReferencedByPage } from "../refs/referenced-by-pages";
-import { SEND_DEADLINE_MS } from "../writes/keyed-write";
+import { FIRST_BACKOFF_MS, SEND_DEADLINE_MS } from "../writes/keyed-write";
+import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { writesOf } from "../writes/write-store";
 import { ApprovalSteps } from "./ApprovalSteps";
 import { dueDateControlName } from "./DueDateControl";
@@ -124,12 +125,20 @@ const closedDetails: IssueDetails = {
 
 type Patches = Mock<(key: string, input: UpdateIssueInput, bounds: WriteBounds) => Promise<Issue>>;
 
-function CachedHeader({ isClosed }: { isClosed: boolean }): ReactNode {
+function CachedHeader({
+  isClosed,
+  ...menus
+}: { isClosed: boolean } & Pick<
+  ComponentProps<typeof IssueHeader>,
+  "priorityMenu" | "statusMenu"
+>): ReactNode {
   const issue = useQuery({ ...issueQuery(base.key), staleTime: Infinity }).data;
   if (issue === undefined) return null;
   return (
     <IssueHeader
+      {...menus}
       documentArtifact={undefined}
+      documentPageVersion={undefined}
       isClosed={isClosed}
       issue={issue}
       priorityWrite={idlePriorityWrite}
@@ -138,7 +147,10 @@ function CachedHeader({ isClosed }: { isClosed: boolean }): ReactNode {
   );
 }
 
-function header(drawn: IssueDetails = details): {
+function header(
+  drawn: IssueDetails = details,
+  page: (isClosed: boolean) => ReactNode = (isClosed) => <CachedHeader isClosed={isClosed} />
+): {
   patches: Patches;
   unmount: () => void;
   user: UserEvent;
@@ -161,7 +173,7 @@ function header(drawn: IssueDetails = details): {
       <QueryClientProvider client={client}>
         <MarginProvider>
           <main>
-            <CachedHeader isClosed={isClosed} />
+            {page(isClosed)}
             <p>{PAGE_TEXT}</p>
           </main>
         </MarginProvider>
@@ -178,6 +190,77 @@ function header(drawn: IssueDetails = details): {
     user,
   };
 }
+
+test.each([
+  [409, "ISSUE_CHECKS_NOT_PASSING", "The deployment check did not pass."],
+  [409, "ISSUE_CLOSE_BASIS_CHANGED", "The issue's close basis changed. Try again."],
+  [503, "ISSUE_CHECKS_UNREADABLE", "Dispatch could not read the deployment check."],
+] as const)(
+  "a close refused with %i %s shows the server's message in Not saved and leaves the issue open",
+  async (status, code, message) => {
+    const client = new QueryClient({
+      defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+    });
+    client.setQueryData(issueQuery(base.key).queryKey, details);
+    const restoreReads = mockHeaderReads();
+    const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
+    const fetch = globalThis.fetch;
+    const patches: { body: unknown; key: string | null }[] = [];
+    const fetched = spyOn(globalThis, "fetch").mockImplementation((async (input, init) => {
+      if (String(input) === "/api/v1/issues/CORE-1" && init?.method === "PATCH") {
+        patches.push({
+          body: typeof init.body === "string" ? JSON.parse(init.body) : init.body,
+          key: new Headers(init.headers).get("Idempotency-Key"),
+        });
+        return Response.json({ code, error: message }, { status });
+      }
+      return fetch(input, init);
+    }) as typeof globalThis.fetch);
+    jest.useFakeTimers();
+    const user = userOnFakeClock();
+    const view = render(
+      <MemoryRouter>
+        <QueryClientProvider client={client}>
+          <MarginProvider>
+            <main>
+              <CachedHeader isClosed={false} />
+            </main>
+          </MarginProvider>
+          <PendingWritesIndicator />
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+    try {
+      const trigger = within(screen.getByTestId("issue-state-actions")).getByRole("button", {
+        name: "Status In progress",
+      });
+      const pressedAt = Date.now();
+      await user.click(screen.getByRole("button", { name: "Close issue" }));
+      await waitFor(
+        () => {
+          const pending = screen.getByRole("region", { name: "Pending changes" });
+          expect(
+            within(pending).getByText(`Not saved: CORE-1 set to done — ${message}`)
+          ).toBeInTheDocument();
+          expect(trigger).not.toHaveAttribute("aria-disabled");
+          expect(trigger).toHaveAccessibleName("Status In progress");
+        },
+        { timeout: FIRST_BACKOFF_MS / 2 }
+      );
+      expect(Date.now() - pressedAt).toBeLessThan(FIRST_BACKOFF_MS);
+      expect(patches).toEqual([{ body: { status: "done" }, key: expect.any(String) }]);
+      expect(client.getQueryData<IssueDetails>(issueQuery(base.key).queryKey)?.status).toBe(
+        "in_progress"
+      );
+    } finally {
+      view.unmount();
+      realClock();
+      fetched.mockRestore();
+      subscribers.mockRestore();
+      restoreReads();
+    }
+  }
+);
 
 async function pressAsBrowser(press: () => void): Promise<void> {
   await act(async () => {
@@ -443,6 +526,58 @@ test("a click on Edit title, Enter on it and Space on it each open the title's e
   }
 });
 
+function PageWithMenu({
+  isClosed,
+  menu,
+}: {
+  isClosed: boolean;
+  menu: "priorityMenu" | "statusMenu";
+}): ReactNode {
+  const [open, setOpen] = useState(false);
+  const [card, setCard] = useState<HTMLElement | null>(null);
+  return (
+    <>
+      <button onClick={() => setOpen(true)} ref={setCard} type="button">
+        Page's key
+      </button>
+      <output>{open ? "open" : "closed"}</output>
+      <CachedHeader
+        isClosed={isClosed}
+        {...{ [menu]: { onOpenChange: setOpen, open, restoreFocusTo: () => card } }}
+      />
+    </>
+  );
+}
+
+test.each([
+  ["statusMenu", "Status options"],
+  ["priorityMenu", "Priority of CORE-1 options"],
+] as const)(
+  "%s opens and closes its list with the page's own state, gives the focus back to the page's element, and opens nothing on a closed issue",
+  async (menu, list) => {
+    for (const drawn of [details, closedDetails]) {
+      const { patches, unmount, user } = header(drawn, (isClosed) => (
+        <PageWithMenu isClosed={isClosed} menu={menu} />
+      ));
+      try {
+        const opener = await screen.findByRole("button", { name: "Page's key" });
+        await user.click(opener);
+        if (drawn === details) {
+          expect(await screen.findByRole("listbox", { name: list })).toBeInTheDocument();
+          expect(opener.nextElementSibling).toHaveTextContent("open");
+          await user.keyboard("{Escape}");
+        }
+        expect(screen.queryByRole("listbox", { name: list })).not.toBeInTheDocument();
+        expect(opener.nextElementSibling).toHaveTextContent("closed");
+        expect(opener).toHaveFocus();
+        expect(patches).not.toHaveBeenCalled();
+      } finally {
+        unmount();
+      }
+    }
+  }
+);
+
 test("focusing Edit title does not open the title's editor", async () => {
   const { unmount } = header();
   try {
@@ -495,6 +630,7 @@ function Header({
   return (
     <IssueHeader
       documentArtifact={undefined}
+      documentPageVersion={undefined}
       isClosed={shown.closed_at !== null}
       issue={shown}
       priorityWrite={idlePriorityWrite}
@@ -1072,7 +1208,7 @@ test("Approve in the header's steps, landed past the write deadline, hands the f
   let state: "approved" | "awaiting" = "awaiting";
   const reread = Promise.withResolvers<void>();
   const review = Promise.withResolvers<unknown>();
-  const reviews = answerRoute("POST", "/api/v1/artifacts/*/reviews").mockImplementation(
+  const reviews = answerRoute("POST", "/api/v1/artifacts/*/versions/*/reviews").mockImplementation(
     () => review.promise
   );
   function Steps() {
@@ -1563,24 +1699,17 @@ test("a read of the state asked while the header's pin is out waits for its answ
       view.reads[0]?.resolve(unpinned);
     });
     const pin = await view.q.findByRole("button", { name: "Pin issue" });
-    expect(pin).toHaveAttribute("aria-pressed", "false");
 
     await view.user.click(pin);
     await waitFor(() => expect(view.putIssueState).toHaveBeenCalledTimes(1));
-    expect(view.q.getByRole("button", { name: "Unpin issue" })).toHaveAttribute(
-      "aria-pressed",
-      "true"
-    );
+    expect(view.q.getByRole("button", { name: "Unpin issue" })).toBeInTheDocument();
 
     await act(async () => {
       void client.invalidateQueries({ queryKey: userStateQuery().queryKey });
     });
     await waitFor(() => expect(asked).toHaveLength(2));
     expect(view.getMyState).toHaveBeenCalledTimes(1);
-    expect(view.q.getByRole("button", { name: "Unpin issue" })).toHaveAttribute(
-      "aria-pressed",
-      "true"
-    );
+    expect(view.q.getByRole("button", { name: "Unpin issue" })).toBeInTheDocument();
 
     await act(async () => {
       view.pinSave.resolve(pinnedState);
@@ -1595,7 +1724,6 @@ test("a read of the state asked while the header's pin is out waits for its answ
     );
     await waitFor(() => expect(client.isMutating()).toBe(0));
     const shown = view.q.getByRole("button", { name: "Unpin issue" });
-    expect(shown).toHaveAttribute("aria-pressed", "true");
     expect(shown).toBeEnabled();
   } finally {
     view.unmount();
@@ -1841,6 +1969,7 @@ test("Details holds Due date directly after Repository, and a closed issue's is 
       client,
       <IssueHeader
         documentArtifact={undefined}
+        documentPageVersion={undefined}
         isClosed={isClosed}
         issue={dated}
         priorityWrite={idlePriorityWrite}

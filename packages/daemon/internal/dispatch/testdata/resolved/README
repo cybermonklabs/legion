@@ -1,6 +1,6 @@
 Dispatch's answers to the three reads the daemon takes an issue's priority from, each body as
-Dispatch serves it: the project's listing (GET /api/v1/issues?project=<P>&all=true, which
-HTTPClient.ListIssues reads), the read of the issue itself (HTTPClient.IssueRow) and the issue a
+Dispatch serves it: the project's listing (captured from GET /api/v1/issues?project=<P>&all=true;
+HTTPClient.ListIssues reads GET /api/v2/issues, whose pages hold the same rows as items), the read of the issue itself (HTTPClient.IssueRow) and the issue a
 status write's PATCH answers (PATCH /api/v1/issues/<KEY>, SetStatusAt). Each detail-*.json is the
 issue's detail (GET /api/v1/issues/<KEY>), which IssueRow reads only where Dispatch does not serve
 the issue's row (GET /api/v2/issues/<KEY>?exclude=artifacts); the row read answers each member of
@@ -15,9 +15,9 @@ TestTheDispatchShapeReachesTheRecordFromBytes (internal/admit).
                           each value replaced are in the header of resolved_test.go.
   patch-acme-1549.json    no capture: detail-acme-1549.json with the `advice` key Dispatch's
                           PATCH answer adds after the issue (patchIssue in
-                          packages/envoy/internal/dispatch/api/issue_patch.go writes
-                          withAdvice(written.issue, written.advice), and withAdvice in
-                          write_advice.go appends the key).
+                          packages/envoy/internal/dispatch/api/issues/issue_patch.go writes
+                          core.WithAdvice(core.IssuePatchAnswer{...}, written.Advice), and WithAdvice in
+                          core/write_advice.go appends the key).
 
   listing-resolved-<v>.json
   detail-resolved-<v>.json

@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveSearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -110,6 +111,34 @@ func seedRelatedVectors(t *testing.T, database *store.Store, embedder embed.Embe
 	}
 }
 
+// TestAnAskInAListedProjectWhoseCountIsCutStillNamesItsRelatedItems: the live count of a listed
+// project ends at its own limit, well before the check's allowance, and the check goes on with words
+// that no count weighed.
+func TestAnAskInAListedProjectWhoseCountIsCutStillNamesItsRelatedItems(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{
+		Clock: clocktest.Held(), Store: apitest.ReopenForCutCounts(t, storetest.Open(t)),
+	})
+	apitest.CreateSuggestionProject(t, handler, "CUTASK")
+	related := apitest.CreateSearchIssue(t, handler, "CUTASK", "Zymurgy ledger totals", "")
+	owner := apitest.CreateSearchIssue(t, handler, "CUTASK", "Harbour rota", "")
+	apitest.DrainSearchItems(t, t.Context(), database)
+	if err := database.RecountSearchWordCounts(t.Context(), "CUTASK"); err != nil {
+		t.Fatalf("list CUTASK for a recount: %v", err)
+	}
+	apitest.CutListedCounts(t, database, "")
+	response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+owner+"/asks", map[string]any{
+		"question": "Which zymurgy ledger is right?",
+	}, "alice")
+	if response.Code != http.StatusCreated {
+		t.Fatalf("create the ask: status=%d body=%s", response.Code, response.Body.String())
+	}
+	suggestions := apitest.DecodeBody[apitest.TestAskWithSuggestions](t, response).Advice.Suggestions
+	if suggestions.Outcome != core.RelatedFoundForTest || apitest.RelatedIndex(suggestions.Related, related) != 0 {
+		t.Fatalf("suggestions = %+v, want %s found", suggestions, related)
+	}
+}
+
 // One word every item of the project shares and words only one item holds: the check searches
 // for the rare words, so it lists that one item and none of the thirty that share only the common
 // word. The old query ORed every word of the text and listed common-word matches beside it.
@@ -171,7 +200,7 @@ func TestRelatedCheckRanksMoreChosenWordsAboveOneRepeated(t *testing.T) {
 			deps := deps
 			deps.Embedder = stage.embedder
 			suggestions := awaitRelatedCheck(t, testserver.DirectServer(deps),
-				*core.NewRelatedInputForTest(core.RelatedInputFieldsForTest{Project: "COORD", Text: "Zymurgy ledger quokka marmot", Viewer: api.FixedRelatedViewerForTest(apitest.EveryProjectViewer)}))
+				*core.NewRelatedInputForTest(core.RelatedInputFieldsForTest{Project: "COORD", Text: "Zymurgy ledger quokka marmot", Viewer: apiMoveSearch.FixedRelatedViewerForTest(apitest.EveryProjectViewer)}))
 			if suggestions.Search != stage.search {
 				t.Fatalf("suggestions = %+v, want searched by %s", suggestions, stage.search)
 			}
@@ -206,7 +235,7 @@ func TestRelatedCheckOrdersItemsOfEqualCoordinationByDateThenID(t *testing.T) {
 			deps := deps
 			deps.Embedder = stage.embedder
 			suggestions := awaitRelatedCheck(t, testserver.DirectServer(deps),
-				*core.NewRelatedInputForTest(core.RelatedInputFieldsForTest{Project: "TIED", Text: "Zymurgy ledger", Viewer: api.FixedRelatedViewerForTest(apitest.EveryProjectViewer)}))
+				*core.NewRelatedInputForTest(core.RelatedInputFieldsForTest{Project: "TIED", Text: "Zymurgy ledger", Viewer: apiMoveSearch.FixedRelatedViewerForTest(apitest.EveryProjectViewer)}))
 			if suggestions.Search != stage.search {
 				t.Fatalf("suggestions = %+v, want searched by %s", suggestions, stage.search)
 			}
@@ -258,7 +287,7 @@ func TestRelatedCheckMeaningListsASameMeaningItemWithNoSharedWord(t *testing.T) 
 	key := apitest.CreateSearchIssue(t, handler, "MEAN", title, spec)
 	apitest.ProcessAllPending(t, database, embedder)
 
-	suggestions := awaitRelatedCheck(t, onHeldClock(srv), *core.NewRelatedInputForTest(core.RelatedInputFieldsForTest{Project: "MEAN", Text: text, Viewer: api.FixedRelatedViewerForTest(apitest.EveryProjectViewer)}))
+	suggestions := awaitRelatedCheck(t, onHeldClock(srv), *core.NewRelatedInputForTest(core.RelatedInputFieldsForTest{Project: "MEAN", Text: text, Viewer: apiMoveSearch.FixedRelatedViewerForTest(apitest.EveryProjectViewer)}))
 	if suggestions.Outcome != "found" || suggestions.Search != "meaning_and_keywords" || suggestions.SearchNote != "" {
 		t.Fatalf("suggestions = %+v, want found by meaning and keywords", suggestions)
 	}
@@ -305,7 +334,7 @@ func TestRelatedCheckMeaningListsASameMeaningItemBehindAFullKeywordPage(t *testi
 	key := apitest.CreateSearchIssue(t, handler, "CROWD", title, spec)
 	apitest.ProcessAllPending(t, database, embedder)
 
-	crowded := awaitRelatedCheck(t, srv, *core.NewRelatedInputForTest(core.RelatedInputFieldsForTest{Project: "CROWD", Text: text, KeywordsOnly: true, Viewer: api.FixedRelatedViewerForTest(apitest.EveryProjectViewer)}))
+	crowded := awaitRelatedCheck(t, srv, *core.NewRelatedInputForTest(core.RelatedInputFieldsForTest{Project: "CROWD", Text: text, KeywordsOnly: true, Viewer: apiMoveSearch.FixedRelatedViewerForTest(apitest.EveryProjectViewer)}))
 	if crowded.Outcome != "found" || crowded.Search != "keywords_only" || len(crowded.Related) != core.SuggestionRelatedCountForTest {
 		t.Fatalf("the keyword-only check = %+v, want %d items found by keywords only", crowded, core.SuggestionRelatedCountForTest)
 	}
@@ -316,7 +345,7 @@ func TestRelatedCheckMeaningListsASameMeaningItemBehindAFullKeywordPage(t *testi
 		}
 	}
 
-	suggestions := awaitRelatedCheck(t, srv, *core.NewRelatedInputForTest(core.RelatedInputFieldsForTest{Project: "CROWD", Text: text, Viewer: api.FixedRelatedViewerForTest(apitest.EveryProjectViewer)}))
+	suggestions := awaitRelatedCheck(t, srv, *core.NewRelatedInputForTest(core.RelatedInputFieldsForTest{Project: "CROWD", Text: text, Viewer: apiMoveSearch.FixedRelatedViewerForTest(apitest.EveryProjectViewer)}))
 	if suggestions.Outcome != "found" || suggestions.Search != "meaning_and_keywords" || suggestions.SearchNote != "" {
 		t.Fatalf("suggestions = %+v, want found by meaning and keywords", suggestions)
 	}
@@ -344,7 +373,7 @@ func TestRelatedCheckMeaningLeavesExcludedIssuesOutOfItsWindow(t *testing.T) {
 	keys := apitest.SeedRelatedTitles(t, database, "MWIN", append(titles, keeperTitle))
 	seedRelatedVectors(t, database, embedder, keys, append(vectors, relatedArcVector(0.8)))
 	excluded, keeper := keys[:len(titles)], keys[len(titles)]
-	crowded := awaitRelatedCheck(t, srv, *core.NewRelatedInputForTest(core.RelatedInputFieldsForTest{Project: "MWIN", Text: text, Viewer: api.FixedRelatedViewerForTest(apitest.EveryProjectViewer)}))
+	crowded := awaitRelatedCheck(t, srv, *core.NewRelatedInputForTest(core.RelatedInputFieldsForTest{Project: "MWIN", Text: text, Viewer: apiMoveSearch.FixedRelatedViewerForTest(apitest.EveryProjectViewer)}))
 	if crowded.Outcome != core.RelatedFoundForTest || crowded.Search != core.RelatedMeaningAndKeywordsForTest ||
 		crowded.SearchNote != "" || len(crowded.Related) != core.SuggestionRelatedCountForTest {
 		t.Fatalf("the check with nothing excluded = %+v, want %d nearer issues found by meaning and keywords: an empty keyword fallback would prove nothing about the meaning window", crowded, core.SuggestionRelatedCountForTest)
@@ -352,7 +381,7 @@ func TestRelatedCheckMeaningLeavesExcludedIssuesOutOfItsWindow(t *testing.T) {
 	if owners := apitest.RelatedOwnerKeys(crowded.Related); slices.Contains(owners, keeper) {
 		t.Fatalf("related owners with nothing excluded = %v, want %s behind the %d nearer issues", owners, keeper, len(excluded))
 	}
-	suggestions := awaitRelatedCheck(t, srv, *core.NewRelatedInputForTest(core.RelatedInputFieldsForTest{Project: "MWIN", Text: text, ExcludeIssues: excluded, Viewer: api.FixedRelatedViewerForTest(apitest.EveryProjectViewer)}))
+	suggestions := awaitRelatedCheck(t, srv, *core.NewRelatedInputForTest(core.RelatedInputFieldsForTest{Project: "MWIN", Text: text, ExcludeIssues: excluded, Viewer: apiMoveSearch.FixedRelatedViewerForTest(apitest.EveryProjectViewer)}))
 	if suggestions.Outcome != "found" || suggestions.Search != "meaning_and_keywords" {
 		t.Fatalf("suggestions = %+v, want found by meaning and keywords", suggestions)
 	}
@@ -369,7 +398,7 @@ func TestRelatedCheckMeaningEmbedderFailingSearchesByKeywordsOnly(t *testing.T) 
 	apitest.CreateSuggestionProject(t, handler, "MFAIL")
 	key := apitest.CreateSearchIssue(t, handler, "MFAIL", "Nightly backups overrun their window", "")
 
-	suggestions := awaitRelatedCheck(t, onHeldClock(srv), *core.NewRelatedInputForTest(core.RelatedInputFieldsForTest{Project: "MFAIL", Text: "Nightly snapshots finish late", Viewer: api.FixedRelatedViewerForTest(apitest.EveryProjectViewer)}))
+	suggestions := awaitRelatedCheck(t, onHeldClock(srv), *core.NewRelatedInputForTest(core.RelatedInputFieldsForTest{Project: "MFAIL", Text: "Nightly snapshots finish late", Viewer: apiMoveSearch.FixedRelatedViewerForTest(apitest.EveryProjectViewer)}))
 	if suggestions.Outcome != "found" || suggestions.Search != "keywords_only" ||
 		suggestions.SearchNote != "the text could not be embedded for meaning search" {
 		t.Fatalf("suggestions = %+v, want found by keywords only, the embedding having failed", suggestions)
@@ -397,7 +426,7 @@ func TestRelatedCheckMeaningEmbedderPastThreeSecondsSearchesByKeywordsOnly(t *te
 	started := apitest.FakeClockEpoch.Add(-time.Second)
 	answered := make(chan *displaymodel.Suggestions, 1)
 	go func() {
-		answer, _ := api.ServerRunRelatedCheckForTest(srv, core.WithHeldViewerForTest(request, apitest.EveryProjectViewer), *core.NewRelatedInputForTest(core.RelatedInputFieldsForTest{Project: "MSLOW", Text: "Nightly snapshots finish late", Viewer: api.FixedRelatedViewerForTest(apitest.EveryProjectViewer)}), started)
+		answer, _ := api.ServerRunRelatedCheckForTest(srv, core.WithHeldViewerForTest(request, apitest.EveryProjectViewer), *core.NewRelatedInputForTest(core.RelatedInputFieldsForTest{Project: "MSLOW", Text: "Nightly snapshots finish late", Viewer: apiMoveSearch.FixedRelatedViewerForTest(apitest.EveryProjectViewer)}), started)
 		answered <- answer
 	}()
 	embedding := testwait.Receive(t, "the meaning stage to call the embedder", embedder.called)
@@ -506,7 +535,7 @@ func TestRelatedCheckMeaningFindsAProjectsItemBeyondOtherProjectsNearerVectors(t
 	indexDeps.Store = indexStore
 	indexDeps.Embedder = embedder
 
-	suggestions := awaitRelatedCheck(t, testserver.DirectServer(indexDeps), *core.NewRelatedInputForTest(core.RelatedInputFieldsForTest{Project: "MINE", Text: text, Viewer: api.FixedRelatedViewerForTest(apitest.EveryProjectViewer)}))
+	suggestions := awaitRelatedCheck(t, testserver.DirectServer(indexDeps), *core.NewRelatedInputForTest(core.RelatedInputFieldsForTest{Project: "MINE", Text: text, Viewer: apiMoveSearch.FixedRelatedViewerForTest(apitest.EveryProjectViewer)}))
 	if suggestions.Search != "meaning_and_keywords" {
 		t.Fatalf("suggestions = %+v, want the meaning search to have answered", suggestions)
 	}
@@ -538,7 +567,7 @@ func TestRelatedCheckBoundsPastTheAllowanceIsNotMadeAndRecorded(t *testing.T) {
 		t.Fatalf("lock search_items: %v", err)
 	}
 	answered := checkOnTheSide(srv, t.Context(), *core.NewRelatedInputForTest(core.RelatedInputFieldsForTest{
-		Project: "STUCK", Text: "Zymurgy ledger totals drift", Viewer: api.FixedRelatedViewerForTest(apitest.EveryProjectViewer),
+		Project: "STUCK", Text: "Zymurgy ledger totals drift", Viewer: apiMoveSearch.FixedRelatedViewerForTest(apitest.EveryProjectViewer),
 		Source: *core.NewSuggestionSourceForTest(core.SuggestionSourceFieldsForTest{Kind: "issue", IssueKey: source, Actor: model.Actor{Kind: "user", ID: "alice"}}),
 		Record: true,
 	}))
@@ -586,7 +615,7 @@ func TestRelatedCheckBoundsARequestThatEndsFirstIsRecordedCancelled(t *testing.T
 	request, endRequest := context.WithCancel(context.Background())
 	defer endRequest()
 	answered := checkOnTheSide(srv, request, *core.NewRelatedInputForTest(core.RelatedInputFieldsForTest{
-		Project: "GONE", Text: "Zymurgy ledger totals drift", Viewer: api.FixedRelatedViewerForTest(apitest.EveryProjectViewer),
+		Project: "GONE", Text: "Zymurgy ledger totals drift", Viewer: apiMoveSearch.FixedRelatedViewerForTest(apitest.EveryProjectViewer),
 		Source: *core.NewSuggestionSourceForTest(core.SuggestionSourceFieldsForTest{Kind: "issue", IssueKey: source, Actor: model.Actor{Kind: "user", ID: "alice"}}),
 		Record: true,
 	}))
@@ -761,7 +790,7 @@ func TestRelatedCheckRecordBlockedPastItsSecondIsWrittenOnceTheLockIsReleased(t 
 		t.Fatalf("lock asks: %v", err)
 	}
 	suggestions := expireRelatedRecord(t, srv, clk, lockTx, *core.NewRelatedInputForTest(core.RelatedInputFieldsForTest{
-		Project: "MIGR", Text: "Zymurgy ledger totals drift", Viewer: api.FixedRelatedViewerForTest(apitest.EveryProjectViewer),
+		Project: "MIGR", Text: "Zymurgy ledger totals drift", Viewer: apiMoveSearch.FixedRelatedViewerForTest(apitest.EveryProjectViewer),
 		Source: *core.NewSuggestionSourceForTest(core.SuggestionSourceFieldsForTest{Kind: "issue", IssueKey: source, Actor: model.Actor{Kind: "user", ID: "alice"}}),
 		Record: true,
 	}))
@@ -859,7 +888,7 @@ func TestRelatedCheckRecordRetryStartedWhileShutdownWaitsIsWaitedFor(t *testing.
 	}()
 
 	expireRelatedRecord(t, srv, clk, lockTx, *core.NewRelatedInputForTest(core.RelatedInputFieldsForTest{
-		Project: "SHUT", Text: "Zymurgy ledger totals drift", Viewer: api.FixedRelatedViewerForTest(apitest.EveryProjectViewer),
+		Project: "SHUT", Text: "Zymurgy ledger totals drift", Viewer: apiMoveSearch.FixedRelatedViewerForTest(apitest.EveryProjectViewer),
 		Source: *core.NewSuggestionSourceForTest(core.SuggestionSourceFieldsForTest{Kind: "issue", IssueKey: source, Actor: model.Actor{Kind: "user", ID: "alice"}}),
 		Record: true,
 	}))
@@ -897,7 +926,7 @@ func TestRelatedCheckBoundsBlankTextIsNotMade(t *testing.T) {
 	apitest.CreateSearchIssue(t, handler, "BLANK", "Is it to be or not to be", "")
 	srv := testserver.DirectServer(deps)
 	for _, text := range []string{"   \n\t", "Is it to be or not to be?"} {
-		suggestions := awaitRelatedCheck(t, srv, *core.NewRelatedInputForTest(core.RelatedInputFieldsForTest{Project: "BLANK", Text: text, Viewer: api.FixedRelatedViewerForTest(apitest.EveryProjectViewer)}))
+		suggestions := awaitRelatedCheck(t, srv, *core.NewRelatedInputForTest(core.RelatedInputFieldsForTest{Project: "BLANK", Text: text, Viewer: apiMoveSearch.FixedRelatedViewerForTest(apitest.EveryProjectViewer)}))
 		if suggestions.Outcome != "not_made" || suggestions.Missing != "the text holds no word to search for" ||
 			suggestions.Related == nil || len(suggestions.Related) != 0 || suggestions.SearchQuery != "" {
 			t.Fatalf("check of %q = %+v, want not made for a blank text", text, suggestions)
@@ -1049,7 +1078,7 @@ func TestRelatedCheckShowsAnAskClosedWithNoAnswer(t *testing.T) {
 		t.Fatalf("resolve: status=%d body=%s", response.Code, response.Body.String())
 	}
 
-	suggestions := checkThroughJSON(t, fixture.srv, *core.NewRelatedInputForTest(core.RelatedInputFieldsForTest{Project: "CLOSED", Text: "Who pilots the airship?", Viewer: api.FixedRelatedViewerForTest(apitest.EveryProjectViewer)}))
+	suggestions := checkThroughJSON(t, fixture.srv, *core.NewRelatedInputForTest(core.RelatedInputFieldsForTest{Project: "CLOSED", Text: "Who pilots the airship?", Viewer: apiMoveSearch.FixedRelatedViewerForTest(apitest.EveryProjectViewer)}))
 	item := apitest.RelatedAsk(t, suggestions, fixture.asks["closed"])
 	if item.Ask == nil || item.Ask.State != "resolved" {
 		t.Fatalf("ask state = %+v, want resolved", item.Ask)
@@ -1060,7 +1089,7 @@ func TestRelatedCheckShowsAnAskClosedWithNoAnswer(t *testing.T) {
 func TestRelatedCheckShowsAnOpenAsk(t *testing.T) {
 	t.Parallel()
 	fixture := newAskStateFixture(t, "OPENASK")
-	suggestions := checkThroughJSON(t, fixture.srv, *core.NewRelatedInputForTest(core.RelatedInputFieldsForTest{Project: "OPENASK", Text: "Should the balloon cross the fjord?", Viewer: api.FixedRelatedViewerForTest(apitest.EveryProjectViewer)}))
+	suggestions := checkThroughJSON(t, fixture.srv, *core.NewRelatedInputForTest(core.RelatedInputFieldsForTest{Project: "OPENASK", Text: "Should the balloon cross the fjord?", Viewer: apiMoveSearch.FixedRelatedViewerForTest(apitest.EveryProjectViewer)}))
 	item := apitest.RelatedAsk(t, suggestions, fixture.asks["open"])
 	if item.Ask == nil || item.Ask.State != "open" {
 		t.Fatalf("ask state = %+v, want open", item.Ask)
@@ -1109,7 +1138,7 @@ func TestRelatedCheckListsOneItemPerOwner(t *testing.T) {
 	apitest.CreateSuggestionProject(t, handler, "OWNER")
 	key := apitest.CreateSearchIssue(t, handler, "OWNER", "Zymurgy ledger drifts", "The zymurgy ledger drifts every quarter.")
 
-	suggestions := awaitRelatedCheck(t, testserver.DirectServer(deps), *core.NewRelatedInputForTest(core.RelatedInputFieldsForTest{Project: "OWNER", Text: "zymurgy ledger drift", Viewer: api.FixedRelatedViewerForTest(apitest.EveryProjectViewer)}))
+	suggestions := awaitRelatedCheck(t, testserver.DirectServer(deps), *core.NewRelatedInputForTest(core.RelatedInputFieldsForTest{Project: "OWNER", Text: "zymurgy ledger drift", Viewer: apiMoveSearch.FixedRelatedViewerForTest(apitest.EveryProjectViewer)}))
 	if keys := apitest.RelatedOwnerKeys(suggestions.Related); !slices.Equal(keys, []string{key}) {
 		t.Fatalf("related = %+v, want %s once, though its title and its spec both match", suggestions.Related, key)
 	}
@@ -1222,7 +1251,7 @@ func TestRelatedCheckListsTheIssueItselfAndNotItsOwnDocument(t *testing.T) {
 	key := apitest.CreateSearchIssue(t, handler, "OWNROW", title, spec)
 
 	suggestions := awaitRelatedCheck(t, onHeldClock(srv),
-		*core.NewRelatedInputForTest(core.RelatedInputFieldsForTest{Project: "OWNROW", Text: text, KeywordsOnly: true, Viewer: api.FixedRelatedViewerForTest(apitest.EveryProjectViewer)}))
+		*core.NewRelatedInputForTest(core.RelatedInputFieldsForTest{Project: "OWNROW", Text: text, KeywordsOnly: true, Viewer: apiMoveSearch.FixedRelatedViewerForTest(apitest.EveryProjectViewer)}))
 	if suggestions.Outcome != "found" {
 		t.Fatalf("suggestions = %+v, want the issue found by its own words", suggestions)
 	}

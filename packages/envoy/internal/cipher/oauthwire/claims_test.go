@@ -15,9 +15,9 @@ var storedClaims = []string{
 	"session", "person", "service", "machine", "project_scope", "projects", "project",
 	"account_issuer", "account_subject", "credential_created_at", "as_of", "held_for", "ci",
 	"credential_id", "operator", "record_id", "host", "dispatch_scopes", "act",
-	"introspectors", "person_pod", "sandbox_uid",
+	"introspectors", "person_pod", "sandbox_uid", "prior_registration",
 	"actor_uid", "owner", "binding_generation", "legion_owner",
-	"envoy_path", "envoy_path_problem", "envoy_paths",
+	"envoy_path", "envoy_path_problem", "envoy_paths", "envoy_member",
 	"person_signin_id", "session_registration", "binding_id",
 }
 
@@ -148,6 +148,13 @@ func claimRows() []claimRow {
 		typed:  oauthwire.Claims{Person: "ada@example.com", PersonPod: true, SandboxUID: "sandbox-uid-1"},
 		stored: `{"person":"ada@example.com","person_pod":true,"sandbox_uid":"sandbox-uid-1"}`,
 	}, {
+		name:   "an attested pod's write token names the legacy registration it may replace",
+		claims: []string{"prior_registration"},
+		typed: oauthwire.Claims{Person: "ada@example.com", PersonPod: true, SandboxUID: "sandbox-uid-1",
+			PriorRegistration: &oauthwire.PriorRegistration{Principal: "service:system:serviceaccount:example:legacy", KeyThumbprint: "old-key"}},
+		stored: `{"person":"ada@example.com","person_pod":true,"sandbox_uid":"sandbox-uid-1",` +
+			`"prior_registration":{"principal":"service:system:serviceaccount:example:legacy","key_thumbprint":"old-key"}}`,
+	}, {
 		name:   "a session's told path with its problem, and what its program can run",
 		claims: []string{"envoy_path", "envoy_path_problem", "envoy_paths"},
 		typed:  oauthwire.Claims{Session: "ada-box-1", Path: "native", PathProblem: "program_too_old", Programs: []string{"legacy"}},
@@ -162,6 +169,12 @@ func claimRows() []claimRow {
 		claims: []string{"envoy_path"},
 		typed:  oauthwire.Claims{Session: "ada-box-1", Path: "example-later-path"},
 		stored: `{"session":"ada-box-1","envoy_path":"example-later-path"}`,
+	}, {
+		name:   "the token of a program that knows the word member, and of a person who is limited",
+		claims: []string{"envoy_member"},
+		typed: oauthwire.Claims{Session: "ada-box-1", Person: "ada@example.com", ProjectScope: oauthwire.ProjectScopePerson,
+			Projects: []string{}, Member: "limited"},
+		stored: `{"session":"ada-box-1","person":"ada@example.com","service":"","project_scope":"person","projects":"","envoy_member":"limited"}`,
 	}, {
 		name:   "the records a token's right rests on beside its credential",
 		claims: []string{"person_signin_id", "session_registration", "binding_id"},
@@ -309,9 +322,14 @@ func malformedClaims() []malformedClaim {
 		{"owner", "a list", []any{"example-session"}},
 		{"legion_owner", "a number", 1.0},
 		{"binding_generation", "a fraction", 1.5},
+		{"prior_registration", "a string rather than an object", `{"principal":"service:x","key_thumbprint":"k"}`},
+		{"prior_registration", "an object with no key", map[string]any{"principal": "service:x"}},
+		{"prior_registration", "an object with an empty principal", map[string]any{"principal": "", "key_thumbprint": "k"}},
+		{"prior_registration", "an object with a member no prior registration holds", map[string]any{"principal": "service:x", "key_thumbprint": "k", "sandbox_uid": "forged"}},
 		{"envoy_path", "a number", 1.0},
 		{"envoy_path_problem", "a Boolean", true},
 		{"envoy_paths", "a list rather than joined words", []any{"legacy"}},
+		{"envoy_member", "a Boolean", true},
 		{"person_signin_id", "a number", 1.0},
 		{"session_registration", "a list", []any{"pod-uid-1"}},
 		{"binding_id", "a number", 1.0},

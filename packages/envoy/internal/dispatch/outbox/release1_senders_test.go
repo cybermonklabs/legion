@@ -20,9 +20,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
-	"github.com/sjawhar/envoy/internal/roles"
-	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/roleresolution"
 )
 
 const (
@@ -381,11 +380,7 @@ func TestTheOutboxLeavesARelease1PostAlone(t *testing.T) {
 	outbox := New(deps)
 	outbox.clock = timers
 	atRest := restReading(t, outbox)
-	restingHook := outbox.afterServeWait
-	outbox.afterServeWait = func() {
-		restingHook()
-		holderWaits.Add(1)
-	}
+	addBeforeServeWait(t, outbox, func() { holderWaits.Add(1) })
 	driven := laterOutbox{outbox: outbox, timers: timers, statements: statements, atRest: atRest}
 	ownerLock, err := db.Pool.Begin(ctx)
 	if err != nil {
@@ -848,14 +843,14 @@ func TestALaterReleasesAttemptEndsNoSessionsCopy(t *testing.T) {
 			deps.Publisher = publisher
 			if row.lapsed {
 				holder := roleClaimStub{
-					holder: bound, seenAgo: 2 * session.GoneHorizon, windows: roles.Windows{Now: roleRigNow},
+					holder: bound, seenAgo: 2 * roleresolution.GoneHorizon, windows: roleresolution.Windows{Now: roleRigNow},
 				}
 				deps.RoleClaims, deps.Sessions = holder, holder
-				resolved, err := roles.ResolveHolder(context.Background(), deps.RoleClaims, deps.Sessions, mentioned)
+				resolved, err := roleresolution.ResolveHolder(context.Background(), deps.RoleClaims, deps.Sessions, mentioned)
 				if err != nil {
 					t.Fatal(err)
 				}
-				if resolved.State != roles.Lapsed || resolved.Holder != bound {
+				if resolved.State != roleresolution.Lapsed || resolved.Holder != bound {
 					t.Fatalf("the role resolved to state %q and holder %q, want lapsed with holder %q", resolved.State, resolved.Holder, bound)
 				}
 			}

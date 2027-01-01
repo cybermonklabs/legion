@@ -33,19 +33,31 @@ func currentCgroup() string {
 }
 
 func startInCgroup(cmd *exec.Cmd, root, id string) (cgroup, error) {
-	required := root != ""
-	if !required {
-		root = currentCgroup()
+	if root != "" {
+		return startInCgroupAt(cmd, root, id, true)
 	}
-	if root == "" {
+	if root = currentCgroup(); root == "" {
 		return "", cmd.Start()
 	}
+	return startInCgroupAt(cmd, root, id, false)
+}
+
+func startInCgroupAt(cmd *exec.Cmd, root, id string, required bool) (cgroup, error) {
 	dir := filepath.Join(root, "atefake-"+id)
 	if err := os.Mkdir(dir, 0700); err != nil {
 		if !required && (errors.Is(err, os.ErrPermission) || errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.EROFS)) {
 			return "", cmd.Start()
 		}
 		return "", err
+	}
+	if _, err := os.Stat(filepath.Join(dir, "cgroup.kill")); err != nil {
+		if rmErr := os.Remove(dir); rmErr != nil {
+			return "", errors.Join(err, rmErr)
+		}
+		if !required && errors.Is(err, os.ErrNotExist) {
+			return "", cmd.Start()
+		}
+		return "", fmt.Errorf("cgroup %s cannot be stopped: it needs cgroup.kill, from Linux 5.14: %w", dir, err)
 	}
 	f, err := os.Open(dir)
 	if err != nil {

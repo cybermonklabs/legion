@@ -139,8 +139,8 @@ func runHeld(parent context.Context, deps Deps, hold *duty.Hold) error {
 	}
 	duty.RunWoken(scanCtx, duty.WokenLoop{
 		Wake: deps.enqueued, MinGap: retryInterval, Clock: deps.clock(),
-		Waiting: deps.scanWaiting, Idle: deps.idle,
-		Pass: func(ctx context.Context) time.Time { return scanPass(ctx, deps) },
+		Hooks: deps.wokenHooks(),
+		Pass:  func(ctx context.Context) time.Time { return scanPass(ctx, deps) },
 	})
 	return context.Cause(ctx)
 }

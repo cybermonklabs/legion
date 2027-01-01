@@ -126,8 +126,11 @@ func openKeystrokeFixtureRoom(b *testing.B, database *store.Store, number int, m
 		b.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := NewPgVersioned(database).AppendUpdateTx(withUnowedAppend(ctx), tx, artifactID, state, true); err != nil {
+	if _, err := NewPgVersioned(database).AppendUpdateTx(ctx, tx, artifactID, state, true); err != nil {
 		b.Fatalf("store the fixture's state: %v", err)
+	}
+	if err := clearSettlementPendingRow(ctx, tx, artifactID); err != nil {
+		b.Fatalf("take back the settlement the fixture's state owes: %v", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		b.Fatal(err)
@@ -198,7 +201,7 @@ func (r *keystrokeFixtureRoom) edit(b *testing.B, change func(index int) func(*c
 	client := r.writer.Doc.ClientID()
 	latencies := make([]time.Duration, 0, keystrokeFixtureEdits)
 	for index := range keystrokeFixtureEdits {
-		time.Sleep(keystrokeFixtureGap)
+		testwait.Span(b, keystrokeFixtureGap, "the span is the benchmark's load, the typist's pause between two edits")
 		update := docspeer.Transact(r.writer.Doc, change(index))
 		if update == nil {
 			b.Fatalf("edit %d changed nothing", index)

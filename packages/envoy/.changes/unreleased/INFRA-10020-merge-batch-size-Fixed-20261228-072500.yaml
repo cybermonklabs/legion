@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  The merge bot can now store a batch of its largest size, 64 pull requests. PostgreSQL refused the
+  build of a batch of 51 or more, and the end of one of 55 or more, because an index row held the
+  head commit of every pull request.
+time: 2026-12-28T07:25:00Z
+custom:
+  Issue: INFRA-10020

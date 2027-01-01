@@ -1,0 +1,14 @@
+# nats-waiting-items-closed-list-dropped: the closed list loses the store of the items that wait for an answer, which the listeners write from CLIENTS.
+# package: ./natslayout/verify/
+# must fail: TestTheDeclaredStepsPass/first-hold
+# must fail: TestTheClosedListHoldsOnlyCapturedFamilies
+--- a/packages/envoy/natslayout/reviewed/crossings.json
++++ b/packages/envoy/natslayout/reviewed/crossings.json
+@@ -13,7 +13,6 @@
+     "notifications.envoy.takeover.>",
+     "notifications.envoy.github_rate.>",
+     "$KV.envoy_presence.>",
+-    "$KV.envoy_waiting_items.>",
+     "$KV.envoy_private_projects.>",
+     "$KV.envoy_privacy_answer.>"
+   ],
