@@ -1,4 +1,4 @@
-import type { ApprovalGateLine, ArtifactApproval } from "@legion/contracts";
+import type { ApprovalGateLine, ArtifactApproval, InboxThreadType } from "@legion/contracts";
 import { Sign, type SignProps } from "@legion/design/forms";
 import type { ReactNode } from "react";
 
@@ -13,7 +13,7 @@ import { gateStepLabel } from "../issue/gated-steps";
 import { type InboxRowType, inboxFilterType } from "../refs/routes";
 import { TYPE_LABELS } from "./grouping";
 
-export function threadSign(type: InboxRowType): SignProps["sign"] {
+export function threadSign(type: InboxThreadType): SignProps["sign"] {
   return type === "check-in" ? "comment" : type;
 }
 

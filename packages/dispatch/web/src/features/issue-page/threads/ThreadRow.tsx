@@ -11,6 +11,7 @@ import {
 import { textSourceOf } from "../../refs/text-references";
 import { useNodeLine } from "../node-line";
 import { authorText, pageChrome } from "../page-structure";
+import { THREADS_WORDS } from "../page-words";
 import type { ThreadRecord } from "./thread-records";
 import type { RowText } from "./thread-row";
 

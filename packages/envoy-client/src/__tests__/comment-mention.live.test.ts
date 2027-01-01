@@ -223,6 +223,7 @@ describe.skipIf(!dispatchStackEnabled)(
         DESK,
         "comment",
         ["--session", SESSION, "--body", body],
+        undefined,
         await personsToken()
       );
       if (run.code !== 0 || run.stderr !== "") {
@@ -312,6 +313,7 @@ describe.skipIf(!dispatchStackEnabled)(
           DESK,
           "comment",
           ["--session", SESSION, "--body", "Ask them too.", ...mention],
+          undefined,
           token
         );
         expect(run.code, mention.join(" ")).toBe(1);

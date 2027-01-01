@@ -1,10 +1,5 @@
-import type {
-  Agent,
-  BroadcastCreated,
-  CommentDelivery,
-  CommentWithTrees,
-  MessageDelivery,
-} from "@legion/contracts";
+import type { Agent, CommentDelivery, CommentWithTrees, MessageDelivery } from "@legion/contracts";
+import type { BroadcastCreated } from "@legion/contracts/dispatch-api-v2";
 import { MAX_COMMENT_MENTIONS } from "@legion/contracts/dispatch-tools-constants";
 import { Button, innermostModal } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
