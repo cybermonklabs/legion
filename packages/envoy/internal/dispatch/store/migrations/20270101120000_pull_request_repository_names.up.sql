@@ -66,6 +66,7 @@ with viewer as materialized (
 			or (exists (select from public.pull_request_items i where i.repo = n.repo and i.number = p.number)
 				or exists (select from public.pull_request_heads h where regexp_replace(lower(h.repo), '\.git$', '') = n.repo and h.number = p.number)
 				or exists (select from public.delivery_pull_requests d where regexp_replace(lower(d.repo), '\.git$', '') = n.repo and d.number = p.number))
+			or exists (select from public.workflow_task_pull_requests b where b.repo = n.repo and b.number = p.number)
 			or exists (select distinct l.issue_key
 		from public.issue_external_links l
 		where substring(lower(l.url) from '^\s*https?://(?:[^/?#]*@)?(?:www\.)?github\.com(?::[0-9]*)?/([^/?#]+/[^/?#]+/(?:issues|pull)/[1-9][0-9]*)(?:[/?#\s].*)?$') is not null

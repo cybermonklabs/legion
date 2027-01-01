@@ -30,11 +30,6 @@ func pullRequestItemDecisionQuery(observed string) string {
 	from decision d`
 }
 
-// pullRequestItemUsesSQL is the common table expressions that decide the pull requests asked, a relation of their lower-case
-// repo, number and place, for viewer, a select of the projects it sees, every_project, open and bound. item_uses has one row
-// for each place. A pull request is judged under each stored name of its repository, and what is hidden under one is
-// hidden. That a project or an issue names the repository by a former name says nothing of what a pull request is, unless a
-// link of that pull request stands under it.
 func pullRequestItemUsesSQL(asked, viewer, relations, claims, observed string) string {
 	return `viewer as materialized (
 	` + viewer + `
@@ -80,6 +75,7 @@ func pullRequestItemUsesSQL(asked, viewer, relations, claims, observed string) s
 func pullRequestItemStands(repo, number string) string {
 	return `(exists (select from public.pull_request_item_claim_marks m where m.repo = ` + repo + ` and m.number = ` + number + `)
 			or ` + pullRequestItemObserved(repo, number, "public.pull_request_heads", "public.delivery_pull_requests") + `
+			or exists (select from public.workflow_task_pull_requests b where b.repo = ` + repo + ` and b.number = ` + number + `)
 			or exists (` + refs.GitHubItemLinkIssueKeysSQL(repo, number) + `))`
 }
 

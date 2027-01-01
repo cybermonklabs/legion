@@ -1303,6 +1303,7 @@ func TestAnItemIsJudgedUnderEveryStoredNameOfItsRepository(t *testing.T) {
 			('HIDE-1', 'https://github.com/acme/closed/pull/12', 'url'),
 			('PUB-1', 'https://github.com/acme/closed/pull/13', 'url'),
 			('PUB-1', 'https://github.com/acme/closed/pull/14', 'url')`,
+		`insert into workflow_task_pull_requests (repo, number, issue_key, task_key) values ('acme/closed', 15, 'HIDE-1', 'the-task')`,
 		`insert into github_repository_observations
 			(source, source_key, repository_id, repository, previous_repository, action, observed_at, last_observed_at) values
 			('github_delivery', 'renamed', 9, 'Acme/New', 'Acme/Old', 'renamed', '2026-12-01', '2026-12-01'),
@@ -1381,6 +1382,7 @@ func TestAnItemIsJudgedUnderEveryStoredNameOfItsRepository(t *testing.T) {
 		{"linked by a hidden issue under the old name", PullRequestKey{Repo: "acme/opened", Number: 12}, hidden, []string{"HIDE", "PUB"}},
 		{"not stored and linked under the old name", PullRequestKey{Repo: "acme/opened", Number: 13}, GitHubItemUse{UnobservedKind: true}, []string{"PUB"}},
 		{"whose words nobody read, linked under the old name", PullRequestKey{Repo: "acme/opened", Number: 14}, hidden, []string{store.EveryProjectTarget, "PUB"}},
+		{"not stored and given to a task of a hidden issue under the old name", PullRequestKey{Repo: "acme/opened", Number: 15}, hidden, []string{"HIDE"}},
 	}
 	pulls := make([]PullRequestKey, len(items))
 	for index, item := range items {
