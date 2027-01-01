@@ -809,6 +809,9 @@ jobs:
             --jobs=100)
           # Diagnostic (INFRA-4651, do not merge): each command logs its build service calls.
           mkdir -p "$RUNNER_TEMP/remote-grpc"
+          # Diagnostic A/B: an even run attempt of the same commit compresses the build service's transfers.
+          if (( GITHUB_RUN_ATTEMPT % 2 == 0 )); then bazel_flags+=(--remote_cache_compression); fi
+          echo "Diagnostic: run attempt $GITHUB_RUN_ATTEMPT, compression $(( GITHUB_RUN_ATTEMPT % 2 == 0 ? 1 : 0 ))"
           selected="$RUNNER_TEMP/affected-targets.txt"
           # A selection that the selector step did not complete for this head may miss a test, and
           # "no eligible tests" from it would pass. Without a complete one, test every target.
