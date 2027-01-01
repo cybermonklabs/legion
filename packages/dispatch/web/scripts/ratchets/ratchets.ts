@@ -29,7 +29,10 @@
 // throws; on a reader that gives one rule and key more than once over either side while an entry
 // of them has a size, since a size is held to its base only where its rule and key name one entry;
 // and on a git or tar command that fails. Under the change base state `none` (CI_COMPARISON_KIND=none,
-// a run with no base) it compares nothing and exits 0.
+// a run with no base) it compares nothing and exits 0. Where the base holds no
+// web/scripts/ratchets/ratchets.ts, the base is older than this rule, so it prints that, compares
+// nothing and exits 0: main's cache run takes as its base the last commit whose every check
+// passed, which can be older than this command.
 import { spawnSync } from "node:child_process";
 import { type Dirent, existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -56,6 +59,9 @@ export interface RatchetReader {
 
 // The directory of the readers, from the repository root.
 const READERS = "packages/dispatch/web/scripts/ratchets/readers";
+
+// This file, from the repository root: a base that holds no such file is older than this rule.
+const COMMAND = "packages/dispatch/web/scripts/ratchets/ratchets.ts";
 
 const BASE_STATE = "RATCHETS_BASE_STATE";
 
@@ -302,6 +308,12 @@ export function judge(
 
 async function compare(head: string, base: BaseTree, readers: readonly RatchetReader[]) {
   console.log(`base: ${base.label}`);
+  if (!existsSync(join(base.tree, COMMAND))) {
+    console.log(
+      `ratchets: PASS, compared no baseline: the base holds no ${COMMAND}, so this rule is younger than the base`
+    );
+    return 0;
+  }
   console.log(`readers: ${readers.map((reader) => reader.name).join(", ")}`);
   const reads: Read[] = [];
   for (const reader of readers) {
