@@ -1192,7 +1192,8 @@ func (c *Consumers) handoffIssue(ctx context.Context, message jetstream.Msg, met
 	}
 	if !handoff(ctx, hint, complete) {
 		logMessage(c.spec.Logger, slog.LevelInfo, "intake: the issue worker cannot take the Dispatch notification now; returned it to JetStream", message,
-			"issue", hint.Issue, "revision", hint.Revision, "event", hint.Event, "delivered", metadata.NumDelivered, "retry_after", c.spec.NakDelay)
+			"issue", hint.Issue, "revision", hint.Revision, "event", hint.Event, "delivered", metadata.NumDelivered,
+			"retry_after", issueReturnDelay(metadata.NumDelivered, c.spec))
 		c.returnDispatchMessage(message, metadata)
 	}
 	return true
