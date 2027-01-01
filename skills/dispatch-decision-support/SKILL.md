@@ -9,7 +9,7 @@ metadata:
 
 Find earlier answers, reviews and principle lines that bear on a question. Return evidence, never an answer for the person.
 
-**Done when:** a fresh reader returns checked, linked quotations newest first with dates and same-question marks, or `[]`, and the caller posts none of them where the person reads.
+**Done when:** a fresh reader returns checked, linked quotations newest first with dates and same-question marks, or `[]`, and the caller posts none of them.
 
 ## 1. Start a fresh reader
 
@@ -81,10 +81,10 @@ Use `kind` values `answer`, `review` or `principle`.
 ## 4. Use the findings
 
 1. **Validate the list.** In this skill's directory, pipe it to `python3 scripts/validate_list.py`.
-   If invalid, ask the finder once for a new list. Use it only if it passes validation.
+   If invalid, ask the finder once for a new list, and use it only if it passes.
 2. **Use settled answers.** If an earlier answer still settles the question, follow it and skip the ask.
-3. **Ask only what is still open.** Follow `skill://using-dispatch`. Ask only the part the earlier answers leave open, and drop each option they ruled out unless a fact has changed.
-   For a repeat, link that one earlier answer and say what changed.
-4. **Post no list.** Apart from a repeat's one link, post none of it, nor a summary, where the person reads: the ask, its thread, a comment, a message or a linked document.
+3. **Ask only what is still open.** Follow `skill://using-dispatch`. Ask only the part the earlier answers leave open. Drop each option an earlier answer ruled out, unless a fact that answer relied on has changed.
+   To reopen an answered part, link that one earlier answer and say what changed.
+4. **Post no list.** Apart from that one link, post none of it, nor a summary, where the person reads: the ask, its thread, a comment, a message or a linked document.
 5. **No authority.** It chooses no option, approves no version, grants no access and marks nothing Done.
    Owner proxies use their own judging procedure, not the finder's judgment, and post no list either.

@@ -21,7 +21,7 @@ import { executeDispatchTool, resetAdviceMemory } from "../dispatch-execute";
 type AdviceFixture = WriteAdvice | DocumentWriteAdvice;
 
 const decisionSupportLine =
-  "Before asking a person, run skill://dispatch-decision-support; keep its list out of every ask, reply, comment and document.";
+  "Before asking a person, run skill://dispatch-decision-support; post none of its list, nor a summary, in an ask, reply, comment, message or document.";
 
 const config = {
   enabled: true,
