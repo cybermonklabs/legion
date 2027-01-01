@@ -55,14 +55,36 @@ pub struct Made {
     call: Option<Call>,
 }
 
-/// What was known of a name before the work was to make something there.
-#[derive(Clone, Copy)]
+/// What was known of some places before a call was to change them. The kernel can refuse the call, and then that is so again.
 pub struct Before {
-    /// The moment of that, by [`Owned::tick`].
-    turn: usize,
+    /// Whose call it is.
+    by: usize,
+    /// The names at which it changes something, each with all that is below it.
+    at: Vec<Vec<u8>>,
+    /// The moment before it, by [`Owned::tick`].
+    since: usize,
+    places: Vec<(Vec<u8>, Was)>,
+    /// When the span last changed each of these places and directories before that, and with this call.
+    moments: Vec<(Vec<u8>, [Option<u64>; 2])>,
+}
+
+/// All that is kept of one place.
+struct Was {
     made: Option<Made>,
+    is_link: bool,
+    is_mixed: bool,
+    written: Option<Vec<Doer>>,
+    rights: Option<(usize, Stamp)>,
     taken: Option<Doer>,
     went: Option<Stamp>,
+}
+
+/// A call that counts as made, and of which the recorder has yet to hear whether the kernel made it.
+struct Open {
+    number: usize,
+    before: Before,
+    /// Whether another call of the work used what counts since it, or changed something there.
+    is_used: Cell<bool>,
 }
 
 impl Made {
@@ -116,6 +138,8 @@ pub struct Owned {
     changed_by: Map<usize, Set<Vec<u8>>>,
     /// A clock of its own, which goes on at each listing and at each name that comes or goes.
     clock: usize,
+    /// Mostly there is none.
+    open: Vec<Open>,
     /// When a name came or went by the work, by which span, and whether it was there until then.
     turns: Map<Vec<u8>, Vec<(usize, usize, bool)>>,
     /// The directories that a stranger moved for a while, and how many units had begun or ended when that was seen.
@@ -329,8 +353,10 @@ impl Owned {
         let owner = if self.changed.is_empty() {
             Owner::Outside
         } else if self.is_own(&place.name, kind, target, is_own, &is_back) {
+            self.uses(&place.name);
             Owner::Own
-        } else if place.by.iter().any(|at| self.is_own(at, LINK, target, is_own, &Cell::new(false))) {
+        } else if let Some(at) = place.by.iter().find(|at| self.is_own(at, LINK, target, is_own, &Cell::new(false))) {
+            self.uses(at);
             Owner::Via
         } else {
             Owner::Outside
@@ -379,7 +405,7 @@ impl Owned {
                     _ => {}
                 }
             }
-            if let Some(made) = self.made_at(at) {
+            if let Some(made) = self.made_there(at) {
                 return counts(&made.by);
             }
         }
@@ -411,6 +437,11 @@ impl Owned {
 
     /// What the work made at this very path.
     pub fn made_at(&self, path: &[u8]) -> Option<&Made> {
+        self.uses(path);
+        self.made_there(path)
+    }
+
+    fn made_there(&self, path: &[u8]) -> Option<&Made> {
         self.made.get(path).filter(|made| made.is_there(path))
     }
 
@@ -551,6 +582,7 @@ impl Owned {
     /// The content of the file at a path is about to be another one. Each name of the file whose first content has a question
     /// has to be given.
     pub fn write(&mut self, name: &[u8], by: Doer) {
+        self.changes(name);
         self.races.note(name, by.span, CONTENT);
         self.changes_now(name, by.span, false);
         self.changed.insert(name.to_vec());
@@ -578,6 +610,7 @@ impl Owned {
 
     /// Who may do what at a path is about to be another one. `was` is what is there until then.
     pub fn sets_rights(&mut self, name: &[u8], by: usize, was: Stamp, there: &stat64) {
+        self.changes(name);
         // Whether a file may be run is in the answer about its content too.
         let how = if there.st_mode & S_IFMT == S_IFREG { RIGHTS | CONTENT } else { RIGHTS };
         self.races.note(name, by, how);
@@ -632,6 +665,7 @@ impl Owned {
     }
 
     fn take(&mut self, name: &[u8], by: Doer) {
+        self.changes(name);
         self.races.note(name, by.span, ENTRY);
         self.changes_now(name, by.span, true);
         self.changed.insert(name.to_vec());
@@ -652,24 +686,133 @@ impl Owned {
         self.taken.insert(name.to_vec(), by);
     }
 
-    /// The kernel made nothing of what was to be at this path, so the name is again what it was before. Else what a stranger makes
-    /// there later would count as the span's own.
-    pub fn makes_nothing(&mut self, name: &[u8], before: Before) {
-        // Another thread can have made something there since.
-        if self.made.get(name).is_none_or(|made| made.turn != before.turn) {
-            return;
+    fn was(&self, name: &[u8]) -> Was {
+        Was {
+            made: self.made.get(name).copied(),
+            is_link: self.links.contains(name),
+            is_mixed: self.mixed.contains(name),
+            written: self.written.get(name).cloned(),
+            rights: self.rights.get(name).copied(),
+            taken: self.taken.get(name).copied(),
+            went: self.went.get(name).copied(),
         }
-        self.made.remove(name);
-        self.made.extend(before.made.map(|made| (name.to_vec(), made)));
-        self.taken.extend(before.taken.map(|by| (name.to_vec(), by)));
-        self.went.extend(before.went.map(|was| (name.to_vec(), was)));
-        if let Some(all) = self.turns.get_mut(name) {
-            all.retain(|(when, ..)| *when != before.turn);
+    }
+
+    fn is_again(&mut self, name: &[u8], was: Was) {
+        fn puts<T>(all: &mut Map<Vec<u8>, T>, name: &[u8], was: Option<T>) {
+            match was {
+                Some(was) => _ = all.insert(name.to_vec(), was),
+                None => _ = all.remove(name),
+            }
+        }
+        puts(&mut self.made, name, was.made);
+        puts(&mut self.written, name, was.written);
+        puts(&mut self.rights, name, was.rights);
+        puts(&mut self.taken, name, was.taken);
+        puts(&mut self.went, name, was.went);
+        for (all, was) in [(&mut self.links, was.is_link), (&mut self.mixed, was.is_mixed)] {
+            if was {
+                all.insert(name.to_vec());
+            } else {
+                all.remove(name);
+            }
+        }
+    }
+
+    /// When this span last changed what is at a place ([`Self::changed_at`]).
+    fn moment(&self, name: &[u8], span: usize) -> Option<u64> {
+        self.changed_at.get(name)?.iter().find(|(by, _)| *by == span).map(|(_, at)| *at)
+    }
+
+    /// What is known of these names and of all that is below them, and when this span changed something in their directories.
+    fn before(&self, by: usize, at: &[&[u8]], more: impl IntoIterator<Item = Vec<u8>>) -> Before {
+        let places: BTreeSet<Vec<u8>> = at.iter().map(|name| name.to_vec()).chain(more).collect();
+        let dirs = at.iter().map(|name| split(name).0.to_vec());
+        Before {
+            by,
+            at: at.iter().map(|name| name.to_vec()).collect(),
+            since: self.clock,
+            moments: places.iter().cloned().chain(dirs).map(|at| (at.clone(), [self.moment(&at, by), None])).collect(),
+            places: places.into_iter().map(|at| (at.clone(), self.was(&at))).collect(),
+        }
+    }
+
+    /// The call that was to change this counts as made from now on, and [`Owned::hears`] says whether the kernel made it. Gives the number
+    /// of it.
+    pub fn waits(&mut self, mut before: Before) -> usize {
+        for (at, moments) in &mut before.moments {
+            moments[1] = self.moment(at, before.by);
+        }
+        let number = self.tick();
+        self.open.push(Open { number, before, is_used: Cell::new(false) });
+        number
+    }
+
+    /// Whether the kernel made the call with this number. If it did not, nothing of that counts any more: else what somebody else puts
+    /// there would count as the span's own. Gives `false` where another call of the work already used what counted since this one, or
+    /// changed something there. Nobody can say then what it found.
+    pub fn hears(&mut self, number: usize, is_made: bool) -> bool {
+        let Some(at) = self.open.iter().position(|one| one.number == number) else { return true };
+        let Open { before, is_used, .. } = self.open.swap_remove(at);
+        if is_made || is_used.get() {
+            return is_made;
+        }
+        for (name, was) in before.places {
+            self.is_again(&name, was);
+        }
+        for name in &before.at {
+            if let Some(all) = self.turns.get_mut(name) {
+                all.retain(|(when, ..)| *when <= before.since);
+            }
+        }
+        for (name, [was, with_it]) in before.moments {
+            // In a directory the span can have changed something else since.
+            if self.moment(&name, before.by) != with_it {
+                continue;
+            }
+            let all = self.changed_at.entry(name.clone()).or_default();
+            all.retain(|(by, _)| *by != before.by);
+            all.extend(was.map(|was| (before.by, was)));
+            if all.is_empty() {
+                self.changed_at.remove(&name);
+            }
+            if was.is_none()
+                && let Some(its) = self.changed_by.get_mut(&before.by)
+            {
+                its.remove(&name);
+            }
+        }
+        true
+    }
+
+    /// Another call uses what counts at a place.
+    fn uses(&self, name: &[u8]) {
+        for one in &self.open {
+            if one.before.at.iter().any(|at| below(name, at)) {
+                one.is_used.set(true);
+            }
+        }
+    }
+
+    /// Another call changes what is at a place, and all below it.
+    fn changes(&self, name: &[u8]) {
+        self.uses(name);
+        for one in &self.open {
+            if one.before.at.iter().any(|at| below(at, name)) {
+                one.is_used.set(true);
+            }
         }
     }
 
     /// Something is about to be made at a path. `new` says that nothing is there now.
     pub fn make(&mut self, name: &[u8], by: Doer, new: bool, is_link: bool) -> Before {
+        let before = self.before(by.span, &[name], None);
+        self.makes(name, by, new, is_link);
+        before
+    }
+
+    fn makes(&mut self, name: &[u8], by: Doer, new: bool, is_link: bool) {
+        self.changes(name);
         self.races.note(name, by.span, ENTRY);
         self.changes_now(name, by.span, true);
         self.changed.insert(name.to_vec());
@@ -683,13 +826,12 @@ impl Owned {
         self.turns(name, by.span, !new);
         let (since, turn, call) = (mem::file_tick(), self.clock, Doings::call());
         let is_refused = matches!(answer::may(split(name).0, "write"), Got::Found(how) if how != "yes");
-        let (taken, went) = (self.taken.remove(name), self.went.remove(name));
-        let made = self.made.get(name).copied();
+        let was_taken = self.taken.remove(name).is_some();
+        self.went.remove(name);
         // What a run makes, takes away and makes again was not there before it either.
-        let new = made.map_or(new && taken.is_none(), |before| before.new);
+        let new = self.made.get(name).map_or(new && !was_taken, |before| before.new);
         self.paths.insert(name.to_vec());
         self.made.insert(name.to_vec(), Made { by, new, moved: None, since, turn, is_refused, call });
-        Before { turn, made, taken, went }
     }
 
     /// Another file is about to be at a path, or none.
@@ -708,7 +850,10 @@ impl Owned {
     }
 
     /// What is at `from`, a directory if `is_dir`, is about to be at `to`.
-    pub fn rename(&mut self, from: &[u8], to: &[u8], by: Doer, new: bool, is_link: bool, is_dir: bool) {
+    pub fn rename(&mut self, from: &[u8], to: &[u8], by: Doer, new: bool, is_link: bool, is_dir: bool) -> Before {
+        let carried = self.all_below(from).into_iter().map(|path| [to, &path[from.len()..]].concat());
+        let more: Vec<_> = if is_dir { carried.chain(self.all_below(to)).collect() } else { Vec::new() };
+        let before = self.before(by.span, &[from, to], more);
         let is_mixed = self.mixed.contains(from);
         let was = answer::stat(from, false).ok().map(|there| answer::stamp(&there));
         let moved = was.map(|was| (was.dev, was.ino));
@@ -717,7 +862,7 @@ impl Owned {
         }
         self.take(from, by);
         was.and_then(|was| self.went.insert(from.to_vec(), was));
-        self.make(to, by, new, is_link);
+        self.makes(to, by, new, is_link);
         self.races.note(from, by.span, BELOW);
         self.races.note(to, by.span, BELOW);
         if let Some(made) = self.made.get_mut(to) {
@@ -735,6 +880,7 @@ impl Owned {
         if is_mixed {
             self.mixed.insert(to.to_vec());
         }
+        before
     }
 
     /// The same for all below a directory. It stays at its old names too, since the kernel can refuse the move.

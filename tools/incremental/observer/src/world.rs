@@ -153,6 +153,15 @@ enum What {
         /// Where it is moved to.
         to: Option<Vec<u8>>,
     },
+    /// To move a directory that the unit made, with all that is in it, or a socket that it listens at. That is somewhere else from then on,
+    /// unless the kernel refuses it.
+    Carries {
+        path: Vec<u8>,
+        /// The number of the change ([`Owned::hears`]).
+        change: usize,
+        /// What was known of each of the two names in [`State::moved`] and in [`State::bound`].
+        were: Box<[Carried; 2]>,
+    },
     /// The same where nothing is there, or what the kernel does not take away. By then somebody else can have put something there.
     Stays {
         path: Vec<u8>,
@@ -164,15 +173,17 @@ enum What {
         path: Vec<u8>,
         /// Whether the kernel refuses it then. Else the call opens what somebody else made.
         refuses: bool,
-        /// The name of the place, and what was known of it before.
-        name: Vec<u8>,
-        before: Box<Before>,
+        /// The number of the change ([`Owned::hears`]).
+        change: usize,
     },
 }
 
 /// The first and the last of the errors with which the kernel gives up a call that it makes again. No program sees them, but a tracer.
 const ERESTART_SYS: i64 = 512;
 const ERESTART_BLOCK: i64 = 516;
+
+/// A name, when a span moved a directory there, and which one listens there.
+type Carried = (Vec<u8>, Option<(usize, usize)>, Option<usize>);
 
 const NOBODY_SAW: &str = "nobody could see whether the kernel took it away for this call";
 
@@ -1652,8 +1663,8 @@ impl World {
         self.make(tid, path, true);
     }
 
-    /// The same, where that is known and what is there was asked. Gives the name of the place and what was known of it.
-    fn make_new(&self, tid: i32, path: &[u8], is_link: bool) -> Option<(Vec<u8>, Before)> {
+    /// The same, where that is known and what is there was asked. Gives what was known of the place.
+    fn make_new(&self, tid: i32, path: &[u8], is_link: bool) -> Option<Before> {
         let (mut state, Place { name, .. }) = self.way_with(tid, path, false);
         let who = state.does(tid, &name)?;
         self.close(&mut state, tid, &name);
@@ -1662,8 +1673,8 @@ impl World {
             self.close_below(&mut state, &name);
         }
         let before = state.owned.make(&name, who, true, is_link);
-        order::does(Done::Comes(name.clone()));
-        Some((name, before))
+        order::does(Done::Comes(name));
+        Some(before)
     }
 
     /// The call changes the file that a path leads to: its content, its mode or its times.
@@ -1917,7 +1928,7 @@ impl World {
             self.content(tid, from);
             state = self.state();
         }
-        let (from, to) = (&from_to.name[..], &to_to.name[..]);
+        let (named, from, to) = (from, &from_to.name[..], &to_to.name[..]);
         for name in [from, to] {
             if is_dir || is_link || answer::stat(name, false).is_ok_and(|there| there.st_mode & S_IFMT == S_IFLNK) {
                 self.close_below(&mut state, name);
@@ -1925,6 +1936,9 @@ impl World {
             self.close(&mut state, tid, name);
             self.close_listing(&mut state, name);
         }
+        let were = [from, to].map(|name| {
+            (name.to_vec(), state.moved.get(name).copied(), state.bound.get(&Peer::Unix(name.to_vec())).copied())
+        });
         if let Some(by) = state.bound.remove(&Peer::Unix(from.to_vec())) {
             state.bound.insert(Peer::Unix(to.to_vec()), by);
         }
@@ -1934,7 +1948,13 @@ impl World {
             state.moved.insert(to.to_vec(), (target, since));
             self.moved_dirs.store(true, SeqCst);
         }
-        state.owned.rename(from, to, who, is_new, is_link, is_dir);
+        let before = state.owned.rename(from, to, who, is_new, is_link, is_dir);
+        // Of any other thing that the unit made, what is there afterwards says whether it was moved.
+        let is_more = is_dir || were[0].2.is_some();
+        if let Some(call) = Doings::call().filter(|_| is_own && is_more) {
+            let what = What::Carries { path: named.to_vec(), change: state.owned.waits(before), were: were.into() };
+            state.asks.insert(tid, Asks { call, by: target, what });
+        }
         order::does(Done::Moves(from.to_vec(), to.to_vec(), (there.st_dev, there.st_ino)));
     }
 
@@ -2646,6 +2666,36 @@ impl World {
         self.state().spans.gap(by, "moved", path, what.to_owned());
     }
 
+    /// The kernel made the change with this number, or refused it. A call of the unit that came before the recorder knew that counts what it
+    /// found there as the unit's own.
+    fn hears(&self, by: usize, path: &[u8], change: usize, gave: Option<i64>) -> bool {
+        let mut state = self.state();
+        let is_made = gave.is_none_or(|gave| gave >= 0);
+        if !state.owned.hears(change, is_made) {
+            let what = "the kernel refused a call that was to change this, and another one of the unit used it before the recorder knew that";
+            state.spans.gap(by, "moved", path, what.to_owned());
+        }
+        is_made
+    }
+
+    /// The same for the move of what the unit made.
+    fn carried(&self, by: usize, path: &[u8], change: usize, were: &[Carried; 2], gave: Option<i64>) {
+        if gave.is_none() {
+            self.state().spans.gap(by, "moved", path, NOBODY_SAW.to_owned());
+        }
+        if self.hears(by, path, change, gave) {
+            return;
+        }
+        let mut state = self.state();
+        for (name, moved, bound) in were {
+            state.moved.remove(name);
+            state.moved.extend(moved.map(|moved| (name.clone(), moved)));
+            let peer = Peer::Unix(name.clone());
+            state.bound.remove(&peer);
+            state.bound.extend(bound.map(|by| (peer, by)));
+        }
+    }
+
     /// The same for a call that was to make what the recorder did not find there. What its thread gets must be what it would have made.
     fn made(&self, asks: &Asks, path: &[u8], refuses: bool, gave: Option<i64>) {
         let what = match gave {
@@ -2677,11 +2727,11 @@ impl World {
     }
 
     /// The call is to make what is not at this path. `before` is what [`World::make_new`] gave.
-    fn is_to_make(&self, tid: i32, path: &[u8], refuses: bool, before: Option<(Vec<u8>, Before)>) {
+    fn is_to_make(&self, tid: i32, path: &[u8], refuses: bool, before: Option<Before>) {
         let mut state = self.state();
-        let (Some(who), Some((name, before))) = (state.doer(tid), before) else { return };
+        let (Some(who), Some(before)) = (state.doer(tid), before) else { return };
         if let Some(call) = Doings::call() {
-            let what = What::Makes { path: path.to_vec(), refuses, name, before: before.into() };
+            let what = What::Makes { path: path.to_vec(), refuses, change: state.owned.waits(before) };
             state.asks.insert(tid, Asks { call, by: who.span, what });
         }
     }
@@ -2701,10 +2751,9 @@ impl World {
             What::Address { peer, is_ours, is_low } => self.asked(asks, (peer, *is_ours, *is_low), gave),
             What::Goes { path, name, to } => self.went(asks.by, path, name, to.as_deref(), gave),
             What::Stays { path, errors } => self.stayed(asks.by, path, errors, gave),
-            What::Makes { path, refuses, name, before } => {
-                if gave.is_some_and(|gave| gave < 0) {
-                    self.state().owned.makes_nothing(name, **before);
-                }
+            What::Carries { path, change, were } => self.carried(asks.by, path, *change, were, gave),
+            What::Makes { path, refuses, change } => {
+                self.hears(asks.by, path, *change, gave);
                 self.made(asks, path, *refuses, gave);
             }
         });
@@ -3059,6 +3108,8 @@ impl World {
             number if let Some((_, at)) = FROM_A_DESCRIPTOR.iter().find(|(reads, _)| *reads == number) => {
                 self.reads_output(call, args[*at as usize] as i32);
             }
+            // Which descriptors it reads from is in the memory of the program. Almost nobody makes this call.
+            SYS_io_submit => [STDOUT_FILENO, STDERR_FILENO].into_iter().for_each(|fd| self.reads_output(call, fd)),
             SYS_uname => {
                 self.host(tid, "uname");
                 self.host(tid, "hostname");
@@ -5594,7 +5645,7 @@ mod tests {
             let there = answer::stamp(&answer::stat(&at, false).unwrap());
             let who = Doer { span: by, program: UNKNOWN };
             match to {
-                Some(to) => world.state().owned.rename(&at, &name(to), who, true, false, false),
+                Some(to) => _ = world.state().owned.rename(&at, &name(to), who, true, false, false),
                 None => world.state().owned.takes(&at, who, there),
             }
             if !is_there {

@@ -30,6 +30,8 @@ mod opens;
 mod order;
 mod own;
 mod races;
+#[cfg(test)]
+mod refused;
 mod span;
 mod trace;
 mod world;
