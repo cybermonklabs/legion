@@ -10,36 +10,14 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
-
-func seedComments(t *testing.T, database *store.Store, statements ...string) {
-	t.Helper()
-	if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
-		for _, statement := range slices.Concat([]string{
-			`set local session_replication_role = replica`,
-			`alter table comments disable trigger comments_watermark, disable trigger comments_scope_marks`,
-		}, statements, []string{
-			`alter table comments enable always trigger comments_watermark, enable always trigger comments_scope_marks`,
-		}) {
-			if _, err := tx.Exec(t.Context(), statement); err != nil {
-				return fmt.Errorf("%s: %w", statement, err)
-			}
-		}
-		return nil
-	}); err != nil {
-		t.Fatalf("seed the comments: %v", err)
-	}
-}
 
 // The comments of a page that answer or quote one off it read that one too, and nothing else of its thread. A reply
 // reads its thread's head, and a quote four rows: itself again, what it quotes (twice) and that one's head.
@@ -86,7 +64,7 @@ func TestAPageOfCommentsComesWithoutTheRestOfTheList(t *testing.T) {
 			`'`+apitest.RequestApproval(t, handler, document.ID).ID+`'::uuid`, "null::jsonb")
 	}
 	pairs := [][2]list{{issueList("a-short-issue", short), issueList("a-long-issue", long)}, {documentList("a-short-document", short), documentList("a-long-document", long)}}
-	seedComments(t, database, append(seeds, `
+	storetest.SeedWithoutTriggers(t, database, append(seeds, `
 		insert into comments (issue_key, author, body) select 'SMALL-' || n, '{"kind":"user","id":"alice"}', 'Beside the lists.'
 		from generate_series(1, 200) n, generate_series(1, 10)`)...)
 	apitest.VacuumUntilAllVisible(t, database, "comments")
@@ -169,7 +147,7 @@ func TestEveryPageOfCommentsIsItsCutOfTheWholeList(t *testing.T) {
 	deleted := comment("alice", map[string]any{"body": "Never mind."})
 	onNotes := comment("alice", map[string]any{"body": "See `#b1` of the notes."})
 	comment("bob", map[string]any{"body": "And `#b2`.", "reply_to": onNotes.ID})
-	seedComments(t, database,
+	storetest.SeedWithoutTriggers(t, database,
 		`update asks set anchor = jsonb_build_object('artifact_id', '`+notes.ID+`') where id = '`+ask.ID+`'`,
 		`update comments set anchor = jsonb_build_object('artifact_id', '`+notes.ID+`', 'quote', 'selected') where id = '`+onNotes.ID+`'`,
 		`update comments set deleted_at = now(), deleted_by = '{"kind":"user","id":"alice"}' where id = '`+deleted.ID+`'`,
