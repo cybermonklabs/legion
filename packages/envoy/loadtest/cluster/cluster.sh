@@ -9327,7 +9327,7 @@ up_run() {
     named_days=$(jq -c --arg f "$flag" --arg d "$day" '. + {($f): $d}' <<<"$named_days")
   done
   local copy_record=${OPT[reuse-copy]:-${OPT[copy-record]:-}}
-  [ -z "$copy_record" ] || [ -n "${OPT[tree-fill-wait]+set}" ] || copy_ready_named "$CMD" "$copy_record" "$REPLAY_BASE_BUILD"
+  [ -z "$copy_record" ] || [ -n "${OPT[tree-fill-wait]+set}" ] || copy_ready_named "$CMD" "$copy_record"
   replay_mix_load_check "$CMD" "$CHECKER_TMP/loadgen" "$copy_record"
   [ "$CMD" != shape ] || shape_later_plans_check "$CHECKER_TMP/loadgen" "${OPT[reuse-copy]}" || exit 1
   if [ "$CMD" = all ] && [ -z "${OPT[manifest]:-}" ]; then
