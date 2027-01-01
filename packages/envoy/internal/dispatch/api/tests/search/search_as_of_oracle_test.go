@@ -294,10 +294,13 @@ type nearestReadCheck struct {
 
 func newNearestReadCheck(t *testing.T, database *store.Store) *nearestReadCheck {
 	t.Helper()
+	started := time.Now()
 	project, _, cut, err := searchcorpus.CheckNearestRestored(t.Context(), database)
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Logf("nearest phase: original pristine census %s", time.Since(started))
+	started = time.Now()
 	args := searchMeaningArgumentsAtACut(t, database, cut, *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: searchAtCutQuery, Project: project, Limit: searchkit.SearchDefaultLimitForTest,
 		Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer}), true, (&apitest.FakeEmbedder{}).Identity())
 	liveSQL, err := asof.Bind(searchkit.SearchAsOfMeaningScopedQueryForTest(store.TextVersions{Cut: cut.Time()}, true, 0), cut)
@@ -310,7 +313,9 @@ func newNearestReadCheck(t *testing.T, database *store.Store) *nearestReadCheck 
 	}
 	live, main := explaintest.Statement{SQL: liveSQL, Args: args}, explaintest.Statement{SQL: mainSQL, Args: args[:searchkit.SearchWordsParamForTest-1]}
 	checkNearestCutClock(t, live.SQL, main.SQL, cutWalkRawCountsSQL)
-	return &nearestReadCheck{live: live, main: main, raw: cutWalkRawCounts(t, database, cut, live)}
+	raw := cutWalkRawCounts(t, database, cut, live)
+	t.Logf("nearest phase: statement binding and raw counts %s", time.Since(started))
+	return &nearestReadCheck{live: live, main: main, raw: raw}
 }
 
 func (check *nearestReadCheck) holds(t *testing.T, database *store.Store, label string, controls bool) {
@@ -318,13 +323,19 @@ func (check *nearestReadCheck) holds(t *testing.T, database *store.Store, label 
 	sampler := cutReadsSampler{database: database}
 	live, main := check.live, check.main
 	kinds := searchKindsAsked(searchkit.SearchMeaningUnindexedKindsForTest)
+	started := time.Now()
 	cutWalksHold(t, database, check.raw, main, cutWalkSides(t, database, live, kinds), cutWalkSides(t, database, main, kinds), label)
+	t.Logf("nearest phase: walk comparison %s", time.Since(started))
+	started = time.Now()
 	headReads, mainReads := cutReadsHold(t, sampler, live, main, label)
+	t.Logf("nearest phase: block comparison %s", time.Since(started))
+	started = time.Now()
 	if controls {
 		cutControlReadsMainAsHead(t, sampler, main, mainReads, label)
 		cutControlReadsExtraScan(t, sampler, live, mainReads, label, false)
 	}
 	cutControlReadsDoubledCheck(t, sampler, live, headReads, label)
+	t.Logf("nearest phase: retained controls %s", time.Since(started))
 }
 
 func checkNearestCutCase(t *testing.T, database *store.Store, c cutReadsCase) {
