@@ -458,6 +458,8 @@ type LegionBoardTelemetryForTest = legionBoardTelemetry
 
 const LegionBoardViewForTest = LegionBoardView
 
+type LegionIssueReadForTest = legionIssueRead
+
 var LegionDaemonSessionOfForTest = LegionDaemonSessionOf
 
 const LegionDaemonSessionPrefixForTest = LegionDaemonSessionPrefix

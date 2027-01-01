@@ -56,13 +56,15 @@ func PersonPrincipal(email string) (string, error) {
 	return login, nil
 }
 
+const memberKindQuery = `select member_kind from people where email = $1`
+
 // MemberKind is the member kind of the person login names, MemberNone when no people row holds
 // them. Its error names the read that failed and never the login: every caller knows whom it
 // asked, and a caller that logs the error would otherwise write a person's email
 // (TestNoAccessErrorNamesAPerson).
 func MemberKind(ctx context.Context, q store.Queryer, login string) (model.MemberKind, error) {
 	var kind string
-	err := q.QueryRow(ctx, `select member_kind from people where email = $1`, model.CanonicalLogin(login)).Scan(&kind)
+	err := q.QueryRow(ctx, memberKindQuery, model.CanonicalLogin(login)).Scan(&kind)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return model.MemberNone, nil
 	}
@@ -227,7 +229,7 @@ func readProject(ctx context.Context, q store.Queryer, key, where string, args .
 func OwnerAllowed(ctx context.Context, q store.Queryer, owner string) (string, error) {
 	login := model.CanonicalLogin(owner)
 	var kind string
-	err := q.QueryRow(ctx, `select member_kind from people where email = $1 for share`, login).Scan(&kind)
+	err := q.QueryRow(ctx, memberKindQuery+` for share`, login).Scan(&kind)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return "", fmt.Errorf("read a person's member kind: %w", err)
 	}
