@@ -4,12 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/recipients"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -191,6 +193,51 @@ func TestTheWritesStatementReadsNoSpecCreditForARoutedOrClaimedIssue(t *testing.
 					routing.name, mode, rows, specSessionLists, largeSpecVersions, strings.Join(reads, "; "), explaintest.Outline(t, plan))
 			default:
 				t.Logf("the write's statement on PP-1 %s under %s reads %.0f rows of artifact_versions: %s", routing.name, mode, rows, strings.Join(reads, "; "))
+			}
+		}
+	}
+}
+
+func TestTheSessionsOfADocumentAreReadWithoutTheListsIndexUnderTheRowPolicies(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	seedEventOwners(t, database)
+	spec := seedLargeSpec(t, database, "PP-1")
+	seedOneVersionDocuments(t, database, 30000)
+	settleStatistics(t, database)
+	read := explaintest.Statement{SQL: recipients.DocumentSessionAuthors("$1::uuid[]"), Args: []any{[]string{spec}}}
+	ctx := store.WithViewer(t.Context(), store.Viewer{Person: "alice", Sees: []string{"PP"}})
+
+	var asOwner []string
+	for _, reader := range []struct {
+		name     string
+		pool     *store.Pool
+		versions float64
+	}{
+		{"the tables' owner", database.Pool, specSessionLists},
+		{"a request", storetest.Request(t, database).Pool, largeSpecVersions},
+	} {
+		rows, err := reader.pool.Query(ctx, read.SQL, read.Args...)
+		if err != nil {
+			t.Fatalf("read the spec's sessions as %s: %v", reader.name, err)
+		}
+		sessions, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (session string, err error) {
+			return session, row.Scan(nil, &session)
+		})
+		if err != nil {
+			t.Fatalf("read the spec's sessions as %s: %v", reader.name, err)
+		}
+		if asOwner == nil {
+			asOwner = sessions
+		}
+		if len(sessions) != specCreditPool || !slices.Equal(sessions, asOwner) {
+			t.Errorf("%s reads the sessions %v, want the %d that the owner reads: %v", reader.name, sessions, specCreditPool, asOwner)
+		}
+		for _, mode := range explaintest.PlanCacheModes {
+			plan := explaintest.ExplainBuffered(t, ctx, reader.pool, read, mode, "json")
+			if reads, versions := readsOf(t, plan, "artifact_versions"); versions != reader.versions {
+				t.Errorf("%s under %s reads %.0f rows of artifact_versions, want %.0f: %s\n%s",
+					reader.name, mode, versions, reader.versions, strings.Join(reads, "; "), explaintest.Outline(t, plan))
 			}
 		}
 	}

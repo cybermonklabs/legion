@@ -32,7 +32,9 @@ const (
 // version left, so the walk runs only once the catalog reads the index valid. Its first key is
 // uuid_send(artifact_id) and the walk names a document by that alone, since no other index has it:
 // named by artifact_id, the walk could take the index by document and number instead, and did where
-// most documents have one version.
+// most documents have one version. A role that the row policies hold reads every version too: under a
+// policy Postgres takes only leakproof functions as an index condition, and uuid_send is not one, so
+// each step of the walk would read the whole table.
 const SessionListsIndex = "artifact_versions_session_lists"
 
 const (
@@ -54,8 +56,8 @@ const (
 // A person has no Envoy topic, so people are left out, and so is a session credit with no id.
 //
 // Thousands of versions can name the same few sessions, so lists visits each different list once,
-// at the first version that has it, by SessionListsIndex. Until that index stands, the last arm
-// reads every version. A version's authors are a JSON array, or JSON null where a writer encoded a
+// at the first version that has it, by SessionListsIndex. Until that index stands, and under the row
+// policies, the last arm reads every version. A version's authors are a JSON array, or JSON null where a writer encoded a
 // nil list, which every Go reader of the column decodes as no authors; that arm reads null the same
 // way rather than failing on jsonb_array_elements' refusal of a scalar.
 const DocumentCreditsSQL = `
@@ -63,7 +65,7 @@ const DocumentCreditsSQL = `
 		select exists (
 			select from pg_catalog.pg_index
 			where indexrelid = to_regclass('public.` + SessionListsIndex + `') and indisvalid
-		) as valid
+		) and not pg_catalog.row_security_active('public.artifact_versions') as valid
 	),
 	lists as (
 		select d.key, a.id as artifact_id, list.hash, list.number, list.sessions
