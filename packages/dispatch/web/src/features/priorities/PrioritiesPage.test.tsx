@@ -124,7 +124,12 @@ afterEach(() => {
 });
 
 function answerListing(issues: readonly IssueSummary[]) {
-  return async (options: Parameters<typeof api.listIssues>[0] = {}) =>
+  return async (
+    options: Pick<
+      NonNullable<Parameters<typeof api.listIssues>[0]>,
+      "advances" | "status" | "open" | "moved"
+    > = {}
+  ) =>
     issues
       .filter((row) => {
         const ids = (row.advances ?? []).map((relation) => relation.id);

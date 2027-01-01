@@ -2,15 +2,26 @@
 """Run ci-required.py BASE_SHA TESTED_SHA [required|larger|medium] from the tested checkout.
 
 Required mode needs GITHUB_WORKSPACE to point to the comparison base checkout.
+
+ci-required.py graph-key SHA prints the key of SHA's inputs of the Bazel graph of the tests that the selection takes
+from a graph (dispatch_graph), and ci-required.py graph-saved SHA prints true when the graph in the file that
+LEGION_DISPATCH_GRAPH names has those inputs. ci-required.py graph SHA, with GITHUB_WORKSPACE checked out at SHA, writes
+the graph of SHA to that file unless it has them already, for selections whose comparison base has those inputs.
+ci-required.py graph-check SHA then fails when that graph does not hold DISPATCH_TEST_INPUTS, GRAPH_FILE_READERS or
+GRAPH_GAPS.
 """
 
 import ast
+import hashlib
+import importlib.util
 import json
 import os
 import re
 import stat
 import subprocess
 import sys
+import tempfile
+import time
 from pathlib import Path, PurePosixPath
 
 VETS = {
@@ -80,6 +91,11 @@ CLIENT = 'packages/daemon/internal/dispatch'
 CLIENT_INPUTS = {'packages/contracts', 'packages/envoy/internal/contracts', 'packages/envoy/steprecord'}
 CLIENT_INPUT_TREES = ('packages/daemon', 'packages/envoy/dispatchwire')
 DISPATCH_WEB = 'packages/dispatch'
+# The selector takes the small tests of packages/dispatch, and GRAPH_TESTS, that a change reaches from Bazel's graph of
+# the comparison base (dispatch_graph). Each row here names tests that read a tree in that graph. A row that the graph
+# does not hold fails .github/workflows/dispatch-graph.yaml on main and makes a selection take each small test of
+# packages/dispatch and GRAPH_TESTS (broken_dispatch_rows), so a query that loses readers cannot select fewer tests.
+# RELATED_TESTS names them against removal. A row selects nothing.
 DISPATCH_TEST_INPUTS = {
     'bazel/sh': {'browser_cover_pod_test'},
     'packages/contracts': {
@@ -101,6 +117,29 @@ DISPATCH_TEST_INPUTS = {
     },
     'scripts/e2e/lib': {'harness_restart_test', 'hookless_reset_test'},
 }
+# Tests outside packages/dispatch that the graph also takes. legiond_test checks the modules that legiond links against
+# the daemon's go.mod and go.sum, which it reads through //:go_work, and it builds the daemon's packages, so a change in
+# any of them must select it.
+LEGIOND_TEST = '//packages/daemon/cmd/legiond:legiond_test'
+GRAPH_TESTS = {LEGIOND_TEST}
+# Files that the graph must show as inputs of these tests, as it must hold each row of DISPATCH_TEST_INPUTS.
+GRAPH_FILE_READERS = {'//packages/daemon:go.mod': {LEGIOND_TEST}, '//packages/daemon:go.sum': {LEGIOND_TEST}}
+# Narrower rows for files that a repository rule reads, each of which otherwise selects every test of the graph. A key
+# is a package and a file of it, as changed_inputs gives it, and a value names the targets of the graph that take what
+# the rule reads from the file: a change of the file selects the tests that read one of them.
+GRAPH_GAPS = {
+    ('packages/envoy/scripts', 'dispatch-build-pins.txt'): {'//packages/envoy/scripts:dispatch_previous_release'},
+}
+DISPATCH_GRAPH_QUERY = (f'let tests = attr(size, "^small$", kind(".*_test rule$", //{DISPATCH_WEB}:* + '
+                        f'set({" ".join(sorted(GRAPH_TESTS))}))) in '
+                        'let inputs = deps($tests) in $inputs + buildfiles($inputs)')
+GRAPH_KEY_NAMES = frozenset({
+    'BUILD', 'BUILD.bazel', 'MODULE.bazel', 'MODULE.bazel.lock', 'REPO.bazel', 'WORKSPACE', 'WORKSPACE.bazel',
+    'WORKSPACE.bzlmod', '.bazelrc', '.bazelversion', '.bazelignore', 'go.mod', 'go.sum', 'go.work', 'go.work.sum',
+})
+GRAPH_KEY_SUFFIXES = ('.bzl', '.scl', '.MODULE.bazel', '.bazelrc')
+VET_TAGS_REPOSITORY = 'legion_vet_tags'
+VET_TAG_MATRIX = 'bazel/go/vet_tag_matrix.py'
 NOTE_CHECK = f'//{DISPATCH}/architecture/notes:notes_front_matter_test'
 FENCE = DISPATCH + '/legion/fencemodel'
 API = DISPATCH + '/api'
@@ -114,12 +153,13 @@ BROKER_REFERENCE_SOURCES = 'packages/envoy'
 BROKER_REFERENCE_PACKAGE = 'docs/site'
 GRANT = 'packages/envoy/natsgrant'
 ENVOY = 'packages/envoy'
+MOUNTS_ROUTES = (API, DISPATCH + '/routes', DISPATCH + '/app', DISPATCH + '/platform/routing', ENVOY + '/cmd/dispatch')
 DEAD_CODE = ENVOY + '/checks/dead-code'
 SUBJECT_ORDER = ENVOY + '/checks/subject-order'
 PLUGINS = ('packages/pi-envoy', 'packages/pi-legion')
 BUNDLED_BY_PLUGINS = ('packages/contracts', 'packages/envoy-client', 'packages/pi-shared')
 SCHEMAS_AT_IMPORT = {'bun_test_schemas_at_import'}
-API_DOCUMENT = re.compile(r'packages/contracts/(schemas/dispatch-openapi(-v2|-test-hooks)?/.+|'
+API_DOCUMENT = re.compile(r'packages/contracts/(schemas/dispatch-openapi(-v2|-internal|-test-hooks)?/.+|'
                           r'scripts/(gen-api|openapi-files)\.ts)')
 API_DOCUMENT_READERS = {
     ENVOY + '/cmd/dispatch': {'openapi_check', 'openapi_hooks_check'},
@@ -134,6 +174,7 @@ RELATED_TESTS = {
     SERVED_ROUTES: {'no_database_test'},
     AGENT_SESSION_LEAN: {'step_agentsession_fixed_seed_test', 'step_agentsession_test'},
     'packages/daemon': {'worker_omp_pin_test'},
+    'packages/daemon/cmd/legiond': {'legiond_test'},
     'packages/envoy/infra/core': {'core_test'},
     'packages/envoy/infra/gcp': {'gcp_test', 'gcp_test_shard_2', 'gcp_test_shard_3', 'gcp_test_shard_4'},
     CENSUS: {'issue_key_census_test'},
@@ -297,7 +338,7 @@ def changed_inputs(base, head, *, exclude_docs=False):
         if package == 'scripts/biome-design' or package.startswith('scripts/biome-design/'):
             sys.exit(f'Design plugins must stay in //scripts, not //{package}')
     packages, modules, native = set(), set(), set()
-    script_tests = set()
+    script_tests, dispatch_inputs = set(), set()
     entries = False
     build_changed = False
     notes_changed = False
@@ -306,11 +347,16 @@ def changed_inputs(base, head, *, exclude_docs=False):
     for status, path in zip(fields, fields, strict=True):
         entry = CHANGELOG_ENTRY.fullmatch(path)
         modes = {tree[path] for tree in (old_paths, paths) if path in tree}
+        parents = [parent.as_posix() if parent.parts else '' for parent in PurePosixPath(path).parents]
+        boundary = PurePosixPath(path).name in ('BUILD', 'BUILD.bazel')
         if entry and entry[1] in CHANGELOG_PACKAGES and modes <= {'100644', '100755'}:
             entries = True
             continue
-        parents = [parent.as_posix() if parent.parts else '' for parent in PurePosixPath(path).parents]
-        boundary = PurePosixPath(path).name in ('BUILD', 'BUILD.bazel')
+        if (owner := next((parent for parent in parents if parent in before), None)) is not None:
+            whole = boundary or status == 'A'
+            dispatch_inputs.add((owner, None if whole else path.removeprefix(owner + '/' if owner else '')))
+        if boundary and (outer := next((parent for parent in parents if parent in after), None)) is not None:
+            dispatch_inputs.add((outer, None))
         declaration = boundary or path.endswith('.bzl') or path.startswith('bazel/patches/')
         build_changed |= boundary
         notes_changed |= parents[0] == '.dispatch/architecture' and path.endswith('.md')
@@ -354,7 +400,7 @@ def changed_inputs(base, head, *, exclude_docs=False):
                 native.add(parent)
                 break
     return (packages & before.keys(), packages & after.keys(), modules, native, paths, before, after,
-            entries, build_changed, notes_changed, documents_changed, script_tests)
+            entries, build_changed, notes_changed, documents_changed, dispatch_inputs, script_tests)
 
 
 def root_module(paths):
@@ -367,8 +413,18 @@ def workspace_manifest(paths):
     return 'go.mod' if root_module(paths) else 'go.work'
 
 
+def reads_dispatch_graph(changed, old_tree, dispatch_inputs):
+    """Whether a required selection reads the comparison base's graph of the small tests of packages/dispatch: the
+    change has an input of the graph and does not already select each package whose tests the graph serves."""
+    graphed = {DISPATCH_WEB, *(label[2:].partition(':')[0] for label in GRAPH_TESTS)}
+    return DISPATCH_WEB in old_tree and bool(dispatch_inputs) and not graphed <= changed
+
+
 def owners(base, head):
-    return changed_inputs(base, head)[:5]
+    """The changed packages before and after, the changed vetted modules, the vetted trees, the head's paths, and
+    whether a required selection reads the graph of the small tests of packages/dispatch."""
+    before, packages, modules, native, paths, old_tree, *_, dispatch_inputs, _ = changed_inputs(base, head)
+    return before, packages, modules, native, paths, reads_dispatch_graph(before | packages, old_tree, dispatch_inputs)
 
 
 def within(package, tree):
@@ -411,7 +467,7 @@ def related_targets(changed, definitions, script_tests, census):
         targets.update(dict.fromkeys(PLUGINS, SCHEMAS_AT_IMPORT))
     if changed & FENCE_INPUTS:
         targets[FENCE] = RELATED_TESTS[FENCE]
-    if any(within(name, tree) for name in changed for tree in (API, DISPATCH + '/routes')):
+    if any(within(name, tree) for name in changed for tree in MOUNTS_ROUTES):
         targets[SERVED_ROUTES] = RELATED_TESTS[SERVED_ROUTES]
     if any(within(name, AGENT_SESSION) for name in changed):
         targets[AGENT_SESSION_LEAN] = RELATED_TESTS[AGENT_SESSION_LEAN]
@@ -427,9 +483,6 @@ def related_targets(changed, definitions, script_tests, census):
     if changed & CLIENT_INPUTS or any(
             name == tree or name.startswith(tree + '/') for name in changed for tree in CLIENT_INPUT_TREES):
         targets[CLIENT] = RELATED_TESTS[CLIENT]
-    if dispatch_tests := {name for tree, names in DISPATCH_TEST_INPUTS.items()
-                          if any(within(package, tree) for package in changed) for name in names}:
-        targets[DISPATCH_WEB] = dispatch_tests
     if unnamed := sorted({f'//{package}:{name}' for package, names in targets.items() for name in names} - NAMED_LABELS):
         sys.exit(f'RELATED_TESTS does not name the related tests {unnamed}: name them, so that the selector '
                  'guards them.')
@@ -539,17 +592,9 @@ def query_labels(packages, mode, *, cwd=None, related=(), extra_tests=()):
         sizes = {'required': '^small$', 'larger': '^(medium|large|enormous)$', 'medium': '^medium$'}[mode]
         rules = f'attr(size, "{sizes}", kind(".*_test rule$", $pool))'
     query = f'let pool = {pool} in {rules} ' + r'union filter(":BUILD(\.bazel)?$", $pool)'
-    base_bazel = os.environ.get('LEGION_TARGET_BAZEL') if cwd else None
     query_flags = ['--lockfile_mode=error'] if mode == 'medium' else []
-    rows = subprocess.check_output([
-        base_bazel or os.environ.get('BAZEL') or 'bazel', *([] if cwd else head_startup()), 'query',
-        '--package_path=%workspace%', '--nokeep_going',
-        '--order_output=no', '--output=streamed_jsonproto', '--proto:output_rule_attrs=tags',
-        '--noproto:rule_inputs_and_outputs', *query_flags, query,
-    ], cwd=cwd, text=True)
     loaded, labels, skipped = set(), set(), {}
-    for row in rows.splitlines():
-        entry = json.loads(row)
+    for row, entry in query_rows(query, cwd=cwd, attrs='tags', flags=query_flags):
         rule = entry.get('rule')
         label = (rule or entry['sourceFile'])['name']
         package, _, target = label.removeprefix('//').partition(':')
@@ -582,11 +627,16 @@ def query_labels(packages, mode, *, cwd=None, related=(), extra_tests=()):
     return labels
 
 
-def base_tests(base, packages, related, extra_tests, protected):
+def comparison_workspace(base):
     workspace = os.environ.get('GITHUB_WORKSPACE')
     if not workspace or git('-C', workspace, 'rev-parse', 'HEAD').strip() != base:
         sys.exit('GITHUB_WORKSPACE does not match the comparison base')
-    labels = query_labels(packages, 'required', cwd=workspace, related=related, extra_tests=extra_tests)
+    return workspace
+
+
+def base_tests(base, packages, related, extra_tests, protected):
+    labels = query_labels(packages, 'required', cwd=comparison_workspace(base), related=related,
+                          extra_tests=extra_tests)
     return labels.difference(set(KNOWN_FAILURES) - NAMED_LABELS) | (labels & protected)
 
 
@@ -595,6 +645,342 @@ def refuse_missing_extra_tests(missing):
         sys.exit(f'Required test is not a small nonmanual test rule: {" ".join(sorted(missing))}\n'
                  'Keep a small nonmanual test at each label, or first merge a selector that names the new test '
                  'while keeping the old one. Remove the old test in a second merge.')
+
+
+def query_rows(query, *, cwd=None, attrs='', rule_inputs=False, flags=()):
+    """Bazel's rows for a query, each as its text and its object: from the comparison base's Bazel when cwd is the
+    base's checkout, else from the tested checkout's Bazel with Build and test's startup options (head_startup)."""
+    bazel = (os.environ.get('LEGION_TARGET_BAZEL') if cwd else None) or os.environ.get('BAZEL') or 'bazel'
+    rows = subprocess.check_output([
+        bazel, *([] if cwd else head_startup()), 'query', '--package_path=%workspace%', '--nokeep_going',
+        '--order_output=no', '--output=streamed_jsonproto', f'--proto:output_rule_attrs={attrs}',
+        *([] if rule_inputs else ['--noproto:rule_inputs_and_outputs']), *flags, query,
+    ], cwd=cwd, text=True)
+    return [(row, json.loads(row)) for row in rows.splitlines()]
+
+
+def blob_contents(objects):
+    """The content of each blob, in one git cat-file --batch."""
+    objects = list(objects)
+    out = subprocess.run(['git', 'cat-file', '--batch'], input=''.join(f'{oid}\n' for oid in objects).encode(),
+                         stdout=subprocess.PIPE, check=True).stdout
+    contents, at = {}, 0
+    for oid in objects:
+        header = out.index(b'\n', at)
+        size = int(out[at:header].split()[2])
+        contents[oid] = out[header + 1:header + 1 + size]
+        at = header + 2 + size
+    return contents
+
+
+def blob_texts(objects):
+    """The text of each blob, in one git cat-file --batch."""
+    return {oid: data.decode('utf-8', 'surrogateescape') for oid, data in blob_contents(objects).items()}
+
+
+def graph_inputs(commit):
+    """The mode and object of each path of commit's tree, the key of commit's inputs of the graph, and the files that
+    Bazel reads outside the packages of the graph: the module and Bazel files and each file that the module files, a
+    module extension or a repository rule name, also by a label relative to the .bzl file's package. Bazel records no
+    read of a file that a repository rule only runs or takes as an attribute."""
+    entries = {}
+    for row in git('ls-tree', '-rz', '--full-tree', commit).split('\0')[:-1]:
+        metadata, _, path = row.partition('\t')
+        mode, _, oid = metadata.split()
+        entries[path] = (mode, oid)
+    modules = [path for path in entries if path == 'MODULE.bazel' or path.endswith('.MODULE.bazel')]
+    starlark = [path for path in entries if path.endswith('.bzl')]
+    texts = blob_texts([entries[path][1] for path in modules + starlark])
+    named = set()
+    for path in modules + starlark:
+        text = texts[entries[path][1]]
+        if path in modules or 'module_extension(' in text or 'repository_rule(' in text:
+            named.update(f'{package}/{name}'.lstrip('/')
+                         for package, name in re.findall(r'"(?:@@|@)?//([^":\s]*):([^"\s]+)"', text))
+            named.update(f'{path.rpartition("/")[0]}/{name}'.lstrip('/') for name in re.findall(r'":([^":\s]+)"', text))
+        if path in modules:
+            named.update(re.findall(r'"([^"\s:@]+)"', text))
+    digest, declared = hashlib.sha256(), set()
+    for path in sorted(entries):
+        mode, oid = entries[path]
+        name = path.rpartition('/')[2]
+        keyed = (mode in ('120000', '160000') or name in GRAPH_KEY_NAMES or name.endswith(GRAPH_KEY_SUFFIXES)
+                 or path in named or path == '.github/scripts/ci-required.py')
+        digest.update(f'{mode} {oid if keyed else "-"} {path}\0'.encode('utf-8', 'surrogateescape'))
+        if path in named or name in GRAPH_KEY_NAMES - {'BUILD', 'BUILD.bazel'} or name.endswith(('.MODULE.bazel',
+                                                                                                  '.bazelrc')):
+            declared.add(path)
+    return entries, digest.hexdigest(), declared
+
+
+def repository_reads(workspace, entries):
+    """Each file of this repository that a repository rule read while Bazel read the graph, and of them the Go files
+    that only VET_TAGS_REPOSITORY read. Bazel records these reads in the marker file of each repository that it
+    fetched."""
+    bazel = os.environ.get('LEGION_TARGET_BAZEL') or os.environ.get('BAZEL') or 'bazel'
+    external = Path(subprocess.check_output([bazel, 'info', 'output_base'], cwd=workspace, text=True).strip(),
+                    'external')
+    markers = sorted(external.glob('*.marker'))
+    if not markers:
+        sys.exit(f'Bazel left no repository marker in {external}, so the graph cannot name the files that repository '
+                 'rules read')
+    reads, whole = set(), set()
+    for marker in markers:
+        vet_tags = marker.name.removesuffix('.marker').rpartition('+')[2].lstrip('@') == VET_TAGS_REPOSITORY
+        for line in marker.read_text(encoding='utf-8', errors='surrogateescape').splitlines():
+            if line.startswith('FILE:@@//'):
+                path = line.removeprefix('FILE:@@//').rpartition(' ')[0]
+                if path in entries:
+                    reads.add(path)
+                    if not (vet_tags and path.endswith('.go')):
+                        whole.add(path)
+    return reads, reads - whole
+
+
+class GoSource:
+    """A Go file's name and content, which vet_tag_matrix.py reads as it reads a path."""
+
+    def __init__(self, name, data):
+        self.name, self.data = name, data
+
+    def read_bytes(self):
+        return self.data
+
+    def __str__(self):
+        return self.name
+
+
+def vet_tag_reader(code):
+    """bazel/go/vet_tag_matrix.py, of this content, as a module."""
+    with tempfile.TemporaryDirectory() as scratch:
+        path = Path(scratch, 'vet_tag_matrix.py')
+        path.write_bytes(code)
+        spec = importlib.util.spec_from_file_location('vet_tag_matrix', path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+    return module
+
+
+def go_constraint(reader, name, data):
+    """The build constraint that vet_tag_matrix.py (reader) reads in a Go file of this name and content."""
+    try:
+        return repr(reader.constraint(GoSource(name, data)))
+    except SystemExit as refused:
+        return f'refused: {refused}'
+
+
+def go_constraints(paths, entries):
+    """The build constraint of each Go file of paths, as the tree's bazel/go/vet_tag_matrix.py reads it. A tree without
+    that script gives each file's object instead."""
+    if not paths or VET_TAG_MATRIX not in entries:
+        return {path: entries[path][1] for path in paths}
+    objects = {entries[path][1]: path for path in paths}
+    contents = blob_contents([entries[VET_TAG_MATRIX][1], *objects])
+    reader = vet_tag_reader(contents[entries[VET_TAG_MATRIX][1]])
+    constraints = {oid: go_constraint(reader, path, contents[oid]) for oid, path in objects.items()}
+    return {path: constraints[entries[path][1]] for path in paths}
+
+
+def read_digest(reads, constraints, entries):
+    """The digest of what repository rules took from the files that they read: the object of each file, and the build
+    constraint of each Go file that only VET_TAGS_REPOSITORY read (constraints)."""
+    taken = go_constraints(constraints, entries)
+    digest = hashlib.sha256()
+    for path in sorted(reads):
+        digest.update(f'{taken.get(path, entries[path][1])} {path}\0'.encode('utf-8', 'surrogateescape'))
+    return digest.hexdigest()
+
+
+def path_mask(paths, entries):
+    mask = ''.join('1' if path in paths else '0' for path in sorted(entries, reverse=True))
+    return format(int(mask or '0', 2), 'x')
+
+
+def mask_paths(mask, entries):
+    bits = bin(int(mask, 16))[:1:-1]
+    return {path for path, bit in zip(sorted(entries), bits) if bit == '1'}
+
+
+def pack_reads(reads, constraints, entries):
+    """The files that repository rules read, and the Go files of them that only VET_TAGS_REPOSITORY read, as masks over
+    the sorted paths of the tree, with the digest of their objects and the digest of what the rules took from them.
+    Each commit with the same key has the same paths, and the objects of the reads would be most of the graph's
+    size."""
+    return {'paths': path_mask(reads, entries), 'constraints': path_mask(constraints, entries),
+            'objects': read_digest(reads, set(), entries), 'digest': read_digest(reads, constraints, entries)}
+
+
+def unpack_reads(packed, entries):
+    return mask_paths(packed['paths'], entries), mask_paths(packed['constraints'], entries)
+
+
+def saved_dispatch_graph(entries, key):
+    """The graph in the file that LEGION_DISPATCH_GRAPH names, and the files that repository rules read for it, when
+    its inputs are those of the commit whose tree entries and key these are."""
+    cache = os.environ.get('LEGION_DISPATCH_GRAPH')
+    if not cache or not os.path.isfile(cache):
+        return None
+    with open(cache) as file:
+        graph = json.load(file)
+    if graph.get('key') != key:
+        print(f'The graph in {cache} has other inputs than the commit', file=sys.stderr)
+        return None
+    reads, constraints = unpack_reads(graph['reads'], entries)
+    if (objects := read_digest(reads, set(), entries)) != graph['reads']['objects']:
+        if read_digest(reads, constraints, entries) != graph['reads']['digest']:
+            print(f'The graph in {cache} was read where a file that a repository rule read had other content',
+                  file=sys.stderr)
+            return None
+        graph['reads']['objects'] = objects
+        with open(cache, 'w') as file:
+            json.dump(graph, file)
+    return graph, reads
+
+
+def own_readers(readers):
+    """For each target of this repository, the targets of this repository that read it, directly or through targets of
+    other repositories."""
+    own = {}
+    for label, names in readers.items():
+        if label.startswith('//'):
+            found, seen, queue = set(), set(), list(names)
+            while queue:
+                reader = queue.pop()
+                if reader.startswith('//'):
+                    found.add(reader)
+                elif reader not in seen:
+                    seen.add(reader)
+                    queue.extend(readers.get(reader, ()))
+            own[label] = found
+    return own
+
+
+def dispatch_graph(base):
+    """Bazel's graph of the base's small tests of packages/dispatch and GRAPH_TESTS: for each target of this repository
+    in their inputs, the targets that read it, and the .bzl files that their packages load; and the files that
+    repository rules read for it. LEGION_DISPATCH_GRAPH names a file that keeps the graph for the next selection on a
+    base with the same inputs (graph_inputs)."""
+    cache = os.environ.get('LEGION_DISPATCH_GRAPH')
+    entries, key, declared = graph_inputs(base)
+    if saved := saved_dispatch_graph(entries, key):
+        print(f'Read the Bazel graph of {saved[0]["base"]} from {cache}: {base} has the same inputs of the graph',
+              file=sys.stderr)
+        return saved
+    started = time.monotonic()
+    workspace = comparison_workspace(base)
+    tests, targets, loads, readers = set(), set(), set(), {}
+    for _, entry in query_rows(DISPATCH_GRAPH_QUERY, cwd=workspace, rule_inputs=True):
+        if entry['type'] == 'RULE':
+            rule = entry['rule']
+            label = rule['name']
+            for name in rule.get('ruleInput', []):
+                readers.setdefault(name, set()).add(label)
+            if rule['ruleClass'].endswith('_test') and (label.startswith(f'//{DISPATCH_WEB}:') or label in GRAPH_TESTS):
+                tests.add(label)
+        elif entry['type'] == 'GENERATED_FILE':
+            label = entry['generatedFile']['name']
+            readers.setdefault(entry['generatedFile']['generatingRule'], set()).add(label)
+        elif entry['type'] == 'SOURCE_FILE':
+            label = entry['sourceFile']['name']
+            if label.endswith(('.bzl', '.scl')):
+                loads.add(label)
+        else:
+            continue
+        if label.startswith('//'):
+            targets.add(label)
+    if not tests:
+        sys.exit(f'Bazel named no small test of //{DISPATCH_WEB} in the comparison base')
+    if not loads & targets:
+        sys.exit('Bazel named no .bzl file that the packages of the graph load in the comparison base')
+    reads, constraints = repository_reads(workspace, entries)
+    graph = {'key': key, 'base': base, 'reads': pack_reads(reads, constraints, entries),
+             'outside': sorted((reads - constraints) | declared),
+             'tests': sorted(tests), 'targets': sorted(targets), 'loads': sorted(loads & targets),
+             'readers': {name: sorted(labels) for name, labels in sorted(own_readers(readers).items())
+                         if name in targets and labels}}
+    print(f'Read the Bazel graph of {len(tests)} tests and {len(targets)} targets in '
+          f'{time.monotonic() - started:.0f} s', file=sys.stderr)
+    if cache:
+        os.makedirs(os.path.dirname(os.path.abspath(cache)), exist_ok=True)
+        with open(cache, 'w') as file:
+            json.dump(graph, file)
+    return graph, reads
+
+
+def graph_readers(graph, starts):
+    found, queue = set(starts), list(starts)
+    while queue:
+        for reader in graph['readers'].get(queue.pop(), ()):
+            if reader not in found:
+                found.add(reader)
+                queue.append(reader)
+    return found.intersection(graph['tests'])
+
+
+def dispatch_readers(graph, inputs):
+    """The tests of the graph that read a changed input. An input is a package and a file of it, or a package and None
+    where the change can alter each target of the package. A loaded .bzl file, and a file that Bazel reads outside the
+    packages of the graph and that GRAPH_GAPS does not name, select each test."""
+    outside = set(graph['outside'])
+    if any(f'//{package}:{name}' in graph['loads'] or
+           ((package, name) not in GRAPH_GAPS and f'{package}/{name}'.lstrip('/') in outside)
+           for package, name in inputs if name):
+        return set(graph['tests'])
+    whole = {package for package, name in inputs if name is None}
+    starts = {f'//{package}:{name}' for package, name in inputs if name}
+    starts.update(label for label in graph['targets'] if label[2:].partition(':')[0] in whole)
+    starts.update(*(GRAPH_GAPS[key] for key in inputs if key in GRAPH_GAPS))
+    return graph_readers(graph, starts)
+
+
+def broken_dispatch_rows(graph, reads):
+    """Why the graph, and the files that repository rules read for it, do not hold each row of DISPATCH_TEST_INPUTS,
+    GRAPH_FILE_READERS and GRAPH_GAPS, or None when they hold them all."""
+    broken = []
+    for tree, names in DISPATCH_TEST_INPUTS.items():
+        inputs = {label for label in graph['targets'] if within(label[2:].partition(':')[0], tree)}
+        if missing := sorted({f'//{DISPATCH_WEB}:{name}' for name in names} - graph_readers(graph, inputs)):
+            broken.append(f'Bazel\'s graph shows no input in //{tree} for {missing}, which DISPATCH_TEST_INPUTS says '
+                          'read it')
+    for name, tests in GRAPH_FILE_READERS.items():
+        if missing := sorted(tests - graph_readers(graph, {name})):
+            broken.append(f'Bazel\'s graph shows no path from {name} to {missing}, which GRAPH_FILE_READERS says '
+                          'read it')
+    if missing := sorted(GRAPH_TESTS - set(graph['tests'])):
+        broken.append(f'Bazel\'s graph holds no test {missing}, which GRAPH_TESTS names')
+    if missing := sorted(set().union(*GRAPH_GAPS.values()) - set(graph['targets'])):
+        broken.append(f'Bazel\'s graph holds no target {missing}, which GRAPH_GAPS names')
+    if unread := sorted(f'{package}/{name}' for package, name in GRAPH_GAPS if f'{package}/{name}' not in reads):
+        broken.append(f'Bazel recorded no read of {unread} by a repository rule, which GRAPH_GAPS says reads it')
+    return '; '.join(broken) + ': the graph query or the table is wrong.' if broken else None
+
+
+def full_hash(commit):
+    if not re.fullmatch('[0-9a-f]{40}', commit):
+        sys.exit('Expected a full commit hash')
+    return commit
+
+
+def keep_dispatch_graph(base):
+    """.github/workflows/dispatch-graph.yaml keeps this graph of each push to main under the key of the commit's inputs
+    of the graph, so that a selection on a base with those inputs reads it rather than waiting about two minutes for
+    Bazel to load it."""
+    if not os.environ.get('LEGION_DISPATCH_GRAPH'):
+        sys.exit('LEGION_DISPATCH_GRAPH names no file for the graph')
+    return dispatch_graph(full_hash(base))
+
+
+def saved_graph_serves(commit):
+    """Whether the graph in the file that LEGION_DISPATCH_GRAPH names serves commit, so Bazel need not read it."""
+    entries, key, _ = graph_inputs(full_hash(commit))
+    return saved_dispatch_graph(entries, key) is not None
+
+
+def check_dispatch_graph(base):
+    """Fail where the kept graph does not hold a row. The workflow runs this after it saves the graph, so that each
+    selection on base still reads the graph and selects each of its tests."""
+    if broken := broken_dispatch_rows(*keep_dispatch_graph(base)):
+        sys.exit(broken)
 
 
 def check_demotions(missing, packages, protected):
@@ -674,8 +1060,9 @@ def gazelle_changed(base, head):
 def select(base, head, mode='required'):
     status_pipe = vet_status_pipe() if mode != 'medium' else None
     (before, packages, modules, native, paths, old_tree, new_tree, entries, build_changed,
-     notes_changed, documents_changed, script_tests) = changed_inputs(base, head, exclude_docs=mode == 'medium')
-    related, previous, guarded = set(), set(), set()
+     notes_changed, documents_changed, dispatch_inputs, script_tests) = changed_inputs(
+         base, head, exclude_docs=mode == 'medium')
+    related, previous, guarded, whole, reached = set(), set(), set(), set(), set()
     order = {SUBJECT_ORDER} if mode == 'required' and changes_envoy_module(before | packages) else set()
     extra_tests = set()
     if mode == 'required':
@@ -692,16 +1079,27 @@ def select(base, head, mode='required'):
         if census and CENSUS not in new_tree:
             sys.exit(f'No BUILD file for test package {CENSUS!r}')
         related = related_targets(changed, new_tree, script_tests, census) | labels_in(readers, new_tree)
+        if reads_dispatch_graph(changed, old_tree, dispatch_inputs):
+            graph, reads = dispatch_graph(base)
+            if broken := broken_dispatch_rows(graph, reads):
+                print(f'::error::{broken} So this selects every small test of //{DISPATCH_WEB} and '
+                      f'{" ".join(sorted(GRAPH_TESTS))}.', file=sys.stderr)
+                whole, reached = {DISPATCH_WEB}, set(GRAPH_TESTS)
+            else:
+                reached = dispatch_readers(graph, dispatch_inputs)
+                print(f'Tests of the Bazel graph that read a changed file: {len(reached)}', file=sys.stderr)
+            compared |= reached
         if macros_changed(base, head):
             compared |= labels_in(RELATED_TESTS, old_tree)
-            guarded = {label for label in labels_in(RELATED_TESTS, new_tree) - related
-                       if label[2:].partition(':')[0] not in packages}
-        previous = base_tests(base, before | (order & old_tree.keys()), compared, extra_tests, triggered.keys())
+            guarded = {label for label in labels_in(RELATED_TESTS, new_tree) - related - reached
+                       if label[2:].partition(':')[0] not in packages | whole}
+        previous = base_tests(base, before | whole | (order & old_tree.keys()), compared, extra_tests,
+                              triggered.keys())
     workspace_tests = ()
     if mode != 'medium' and workspace_changed(base, head):
         workspace_tests = ('//bazel/go:check_go_mod_tidy',) if root_module(paths) else WORKSPACE_GUARDS
-    labels = query_labels(packages | (order & new_tree.keys()), mode, related=related | guarded,
-                          extra_tests=extra_tests.union(workspace_tests))
+    labels = query_labels(packages | whole | (order & new_tree.keys()), mode,
+                          related=related | guarded | reached, extra_tests=extra_tests.union(workspace_tests))
     for package in sorted(packages):
         print(f'Changed package: //{package}', file=sys.stderr)
     if mode == 'required':
@@ -733,11 +1131,20 @@ def select(base, head, mode='required'):
 
 
 if __name__ == '__main__':
-    if len(sys.argv) != 3 and not (len(sys.argv) == 4 and sys.argv[3] in ('required', 'larger', 'medium')):
+    if len(sys.argv) == 3 and sys.argv[1] == 'graph':
+        keep_dispatch_graph(sys.argv[2])
+    elif len(sys.argv) == 3 and sys.argv[1] == 'graph-check':
+        check_dispatch_graph(sys.argv[2])
+    elif len(sys.argv) == 3 and sys.argv[1] == 'graph-key':
+        print(graph_inputs(full_hash(sys.argv[2]))[1])
+    elif len(sys.argv) == 3 and sys.argv[1] == 'graph-saved':
+        print('true' if saved_graph_serves(sys.argv[2]) else 'false')
+    elif len(sys.argv) != 3 and not (len(sys.argv) == 4 and sys.argv[3] in ('required', 'larger', 'medium')):
         sys.exit(__doc__)
-    try:
-        select(*sys.argv[1:])
-    except (SystemExit, OSError, subprocess.CalledProcessError, ValueError, KeyError, TypeError) as error:
-        if sys.argv[3:] != ['medium']:
-            raise
-        sys.exit(f'UNKNOWN: {error}')
+    else:
+        try:
+            select(*sys.argv[1:])
+        except (SystemExit, OSError, subprocess.CalledProcessError, ValueError, KeyError, TypeError) as error:
+            if sys.argv[3:] != ['medium']:
+                raise
+            sys.exit(f'UNKNOWN: {error}')

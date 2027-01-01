@@ -61,3 +61,22 @@ func TestReadRecomputesReadsTheTextAndTheJSONLine(t *testing.T) {
 		}
 	}
 }
+
+func TestJudgeBodyFailsTheHeadArmAboveTheFirstPayloadBound(t *testing.T) {
+	t.Parallel()
+	for _, body := range []struct {
+		arm       string
+		gzipBytes int
+		failed    int
+	}{
+		{"head", firstPayloadBound, 0},
+		{"head", firstPayloadBound + 1, 1},
+		{"main", firstPayloadBound + 1, 0},
+	} {
+		r := &report{prefix: "r8 arm=" + body.arm}
+		judgeBody(r, body.arm, body.gzipBytes)
+		if r.failed != body.failed {
+			t.Errorf("a body of %d bytes on the %s arm gave %d FAIL lines, want %d", body.gzipBytes, body.arm, r.failed, body.failed)
+		}
+	}
+}
