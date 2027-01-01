@@ -15,7 +15,6 @@ const GUIDES = [
   "AGENTS.md",
   "CONTRIBUTING.md",
   "scripts/e2e/README.md",
-  "docs/kubernetes.md",
   "docs/testing.md",
 ];
 const TESTING = "docs/testing";
@@ -132,7 +131,6 @@ test("the architecture files keep the layout", () => {
 
 test("runbook links to Kubernetes and rollback procedures resolve", () => {
   const sources = [
-    "docs/kubernetes.md",
     ...kubernetesGuideFiles(),
     ...markdownFiles(REPO_ROOT, ROLLBACKS),
   ];
