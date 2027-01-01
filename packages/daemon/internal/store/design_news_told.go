@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -12,8 +13,8 @@ import (
 )
 
 // QueueNewsLooks sets how a write of a claim queues the look at the news of the claim's tree (record.QueueDesignNews).
-// A claim that leaves a state that is gone can take news again, so the write that brings it back queues the look in its
-// own transaction.
+// An agent can take news again when its claim leaves a state that is gone, when its stop is lifted, and when it holds no
+// untaken typed task any more. The write that brings that about queues the look in its own transaction.
 func (s *Store) QueueNewsLooks(queue func(ctx context.Context, tx pgx.Tx, tree string) error) {
 	s.newsLooks.Store(&queue)
 }
@@ -27,6 +28,28 @@ func (s *Store) newsLookOf(c supervise.Claim) func(ctx context.Context, tx pgx.T
 		return nil
 	}
 	return *queue
+}
+
+// lookOnceTaken queues the look at the news of a claim's tree in the write of d that marks its typed task as taken. A
+// look leaves an agent to a typed task that it has not taken, and that task may have been written before the news.
+func (s *Store) lookOnceTaken(ctx context.Context, tx pgx.Tx, token claim.Token, d supervise.Delivery) error {
+	queue := s.newsLooks.Load()
+	if queue == nil || d.ConfirmedAt.IsZero() {
+		return nil
+	}
+	var tree string
+	err := tx.QueryRow(ctx, `select held.tree from claims held join pending_task_deliveries task on task.claim_token = held.token
+		where held.token = $1 and task.confirmed_at is null`, string(token)).Scan(&tree)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("read whether %s takes its task %s with this write: %w", token, d.ID, err)
+	}
+	if err := (*queue)(ctx, tx, tree); err != nil {
+		return fmt.Errorf("queue the look at the news of tree %s, since %s took its task %s: %w", tree, token, d.ID, err)
+	}
+	return nil
 }
 
 func settleDesignNews(ctx context.Context, tx pgx.Tx, token claim.Token, d supervise.Delivery, carried []byte, mark int64) error {

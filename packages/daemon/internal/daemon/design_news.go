@@ -629,9 +629,9 @@ func (w *workflowRuntime) queueDesignNews(ctx context.Context, trees []string) e
 	return nil
 }
 
-// queueNewsOfReturn queues, in the transaction of the write, the look at the news of the tree of a claim that left a
-// state that is gone (store.QueueNewsLooks): its agent can take news again. A tree with no design gate has no news.
-func (w *workflowRuntime) queueNewsOfReturn(ctx context.Context, tx pgx.Tx, tree string) error {
+// queueNewsAgain queues the look at the news of a tree in the transaction of a write that lets one of its agents take
+// news again (store.QueueNewsLooks). A tree with no design gate has no news.
+func (w *workflowRuntime) queueNewsAgain(ctx context.Context, tx pgx.Tx, tree string) error {
 	gates, err := w.records.GatesOf(ctx, tx, tree)
 	if err != nil || len(gates) == 0 {
 		return err

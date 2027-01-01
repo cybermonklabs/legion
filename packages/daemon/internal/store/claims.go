@@ -1257,7 +1257,12 @@ func (s *Store) claimWhere(ctx context.Context, where string, arg any) (supervis
 }
 
 func (s *Store) PutDelivery(ctx context.Context, token claim.Token, d supervise.Delivery) error {
-	return s.TransactTask(ctx, token, d.Kept, func(ctx context.Context, tx pgx.Tx) error { return putDelivery(ctx, tx, token, d) })
+	return s.TransactTask(ctx, token, d.Kept, func(ctx context.Context, tx pgx.Tx) error {
+		if err := s.lookOnceTaken(ctx, tx, token, d); err != nil {
+			return err
+		}
+		return putDelivery(ctx, tx, token, d)
+	})
 }
 
 type storedTaskLaunch struct {
@@ -1410,6 +1415,9 @@ func (s *Store) PutClaimAndDeliveryResultTx(ctx context.Context, tx pgx.Tx, c su
 	if stale && replaysPauseStop(ctx, c) {
 		return over, false, nil
 	}
+	if err := s.lookOnceTaken(ctx, tx, c.Token, d); err != nil {
+		return over, false, err
+	}
 	if err := putDelivery(ctx, tx, c.Token, d); err != nil {
 		return false, false, err
 	}
@@ -1428,16 +1436,22 @@ func (s *Store) RetireDelivery(ctx context.Context, c supervise.Claim, deliveryI
 		}
 		var assignmentID, phaseName, planTask string
 		var assignmentRevision, issueGeneration, assignmentEntry int64
+		var untaken bool
 		err = tx.QueryRow(ctx,
 			`delete from pending_task_deliveries where claim_token=$1 and delivery_id=$2
-			 returning phase_assignment_id, phase_assignment_revision, generation, phase, plan_task, phase_assignment_entry`,
+			 returning phase_assignment_id, phase_assignment_revision, generation, phase, plan_task, phase_assignment_entry, confirmed_at is null`,
 			string(c.Token), deliveryID,
-		).Scan(&assignmentID, &assignmentRevision, &issueGeneration, &phaseName, &planTask, &assignmentEntry)
+		).Scan(&assignmentID, &assignmentRevision, &issueGeneration, &phaseName, &planTask, &assignmentEntry, &untaken)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return fencedRefusal(ctx, tx, c.Token, fmt.Sprintf("retire delivery %s on %s", deliveryID, c.Token))
 		}
 		if err != nil {
 			return fmt.Errorf("retire delivery %s on %s: %w", deliveryID, c.Token, err)
+		}
+		if news := s.newsLookOf(c); news != nil && untaken {
+			if err := news(ctx, tx, c.Tree); err != nil {
+				return fmt.Errorf("retire delivery %s on %s: queue the look at the news of tree %s: %w", deliveryID, c.Token, c.Tree, err)
+			}
 		}
 		if completion := c.CompletionWrite; completion.Revision != 0 &&
 			(assignmentID != deliveryID || uint64(completion.Revision) != uint64(assignmentRevision) ||
