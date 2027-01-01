@@ -131,13 +131,19 @@ func Of(b *analysis.Binary, started []string, comes Comes) (*Program, error) {
 // home gives the declarations of ours that can hold a function of the compiler: those in which it begins, and after which it is named. Two variables in
 // one line can both hold a function without a name.
 func (p *Program) home(f *compiled.Function) (ids []string) {
-	name := bare(f.Name)
+	name := ""
 	for _, file := range slices.Compact(slices.Clone(f.Files)) {
 		for _, s := range p.at[file] {
 			if s.from > f.Line {
 				break
 			}
-			if f.Line <= s.to && !slices.Contains(ids, s.id) && named(name, s.id) {
+			if f.Line > s.to || slices.Contains(ids, s.id) {
+				continue
+			}
+			if name == "" {
+				name = bare(f.Name)
+			}
+			if named(name, s.id) {
 				ids = append(ids, s.id)
 			}
 		}
@@ -147,19 +153,22 @@ func (p *Program) home(f *compiled.Function) (ids []string) {
 
 // bare is the compiler's name of a function without the types that a generic one got, and without what tells a method of a pointer from others.
 func bare(name string) string {
-	var b strings.Builder
+	b := make([]byte, 0, len(name))
 	depth := 0
-	for _, c := range name {
-		switch {
-		case c == '[':
+	for i := range len(name) {
+		switch c := name[i]; c {
+		case '[':
 			depth++
-		case c == ']':
+		case ']':
 			depth--
-		case depth == 0 && !strings.ContainsRune("(*)", c):
-			b.WriteRune(c)
+		case '(', '*', ')':
+		default:
+			if depth == 0 {
+				b = append(b, c)
+			}
 		}
 	}
-	return strings.ReplaceAll(b.String(), "%2e", ".")
+	return strings.ReplaceAll(string(b), "%2e", ".")
 }
 
 // named says whether a function with the name is a declaration, or is in it. An init function and a variable without a name have a name here that the

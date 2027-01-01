@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "flags",
@@ -20,4 +20,10 @@ go_library(
     importpath = "github.com/sjawhar/legion/tools/incremental/gotests/flags",
     visibility = ["//visibility:public"],
     deps = ["//tools/incremental/gotests/testkeys/analysis"],
+)
+
+go_test(
+    name = "flags_test",
+    srcs = ["compile_test.go"],
+    deps = [":flags"],
 )
