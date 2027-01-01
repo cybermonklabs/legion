@@ -9,6 +9,7 @@ import {
 import type { DocumentJSON } from "@legion/proof-editor/document-json";
 import type { HeadlessProofEditor } from "@legion/proof-editor/headless";
 
+import { timeTitle } from "../../components/list/age";
 import { HELD_IMAGE_SOURCE } from "./held-markdown";
 import type { MarkdownEngine } from "./markdown-engine";
 import {
@@ -24,7 +25,6 @@ import {
   saysAgo,
   TIME_AGO_ATTRIBUTE,
   TIME_LINK_ATTRIBUTE,
-  zonedTimeTitle,
 } from "./time-link";
 
 function pictureSerializer(schema: Schema, held = false): DOMSerializer {
@@ -93,7 +93,7 @@ function timeSerializer(base: DOMSerializer): DOMSerializer {
               [TIME_LINK_ATTRIBUTE]: "",
               ...(saysAgo(href) ? { [TIME_AGO_ATTRIBUTE]: "" } : {}),
               datetime: instant,
-              title: zonedTimeTitle(new Date(instant)),
+              title: timeTitle(new Date(instant)),
             },
             0,
           ];
