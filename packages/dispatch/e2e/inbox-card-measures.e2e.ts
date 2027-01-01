@@ -626,34 +626,40 @@ for (const { badgeTakes, question, size, where } of [
         .soft(badge.bottom - badge.top, "the height the badge takes")
         .toBeGreaterThanOrEqual(badgeTakes);
       const link = card.locator("[data-ask-question] a").first();
-      const { bottom, left, right, top } = await link.evaluate((node) =>
-        node.getBoundingClientRect().toJSON()
+      const lines = await link.evaluate((node) =>
+        Array.from(node.getClientRects(), ({ bottom, left, right, top }) => ({
+          bottom,
+          left,
+          right,
+          top,
+        }))
       );
+      const [first] = lines;
+      if (first === undefined) throw new Error("the question draws no link");
       const over = await card
         .locator(size.width < 768 ? "[data-byline-name] a" : "[data-byline-badge] > button")
         .boundingBox();
       if (over === null) throw new Error("the byline draws no control over the question's link");
-      expect(left, "the question's link starts under the byline's control").toBeLessThan(
+      expect(first.left, "the question's link starts under the byline's control").toBeLessThan(
         over.x + 8
       );
-      expect(right, "the question's link reaches under the byline's control").toBeGreaterThan(
+      expect(first.right, "the question's link reaches under the byline's control").toBeGreaterThan(
         over.x + 8
       );
-      expect(top, "the question's link starts in the 8 px under that control").toBeLessThan(
+      expect(first.top, "the question's link starts in the 8 px under that control").toBeLessThan(
         over.y + over.height + 8
       );
-      const elsewhere = await link.evaluate(
-        (node, box) => {
-          const lost: string[] = [];
-          for (let x = Math.ceil(box.left) + 1; x < box.right - 1; x += 4) {
-            for (let y = Math.ceil(box.top) + 1; y < box.bottom - 1; y += 2) {
+      const elsewhere = await link.evaluate((node, boxes) => {
+        const lost: string[] = [];
+        for (const { bottom, left, right, top } of boxes) {
+          for (let x = Math.ceil(left) + 1; x < right - 1; x += 4) {
+            for (let y = Math.ceil(top) + 1; y < bottom - 1; y += 2) {
               if (!node.contains(document.elementFromPoint(x, y))) lost.push(`${x},${y}`);
             }
           }
-          return lost;
-        },
-        { bottom, left, right, top }
-      );
+        }
+        return lost;
+      }, lines);
       expect(elsewhere, "the points of the question's link that another control takes").toEqual([]);
     } finally {
       await context.close();
