@@ -83,6 +83,14 @@ var retiredIndexes = []retiredIndex{{
 	replacementDefinition: `CREATE INDEX %I ON public.issues USING btree (rank, created_at, key COLLATE "C") INCLUDE (project_key, status)`,
 	definition:            `CREATE INDEX %I ON public.issues USING btree (rank, created_at, key COLLATE "C")`,
 	build:                 `(rank, created_at, key collate "C")`,
+}, {
+	schema:                "public",
+	table:                 "comments",
+	name:                  "comments_artifact_id",
+	replacement:           "comments_artifact_created",
+	replacementDefinition: "CREATE INDEX %I ON public.comments USING btree (artifact_id, created_at, id) WHERE (artifact_id IS NOT NULL)",
+	definition:            "CREATE INDEX %I ON public.comments USING btree (artifact_id) WHERE (artifact_id IS NOT NULL)",
+	build:                 "(artifact_id) where artifact_id is not null",
 }}
 
 type retiredPartitionIndex struct {
