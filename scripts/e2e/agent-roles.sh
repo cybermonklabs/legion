@@ -95,7 +95,7 @@ def answers($what; $word):
 
 judged() {
   local filter=$rules'def judge: (.absent[]? | "UNKNOWN \(.)"), ('$2'); '
-  if [ "$1" = --filter ]; then printf '%s' "$filter"; else jq -r "$filter judge" "$1"; fi
+  if [ "$1" = --filter ]; then printf '%s' "$filter"; else [ -s "$1" ] && jq -r "$filter judge" "$1"; fi
 }
 
 judge_whole_issue() {
@@ -142,7 +142,9 @@ judge_questions() {
     (("main", "compacted", "subagent") as $kind | [.requests[]? | select(.kind == $kind)] as $of |
       rule(any($of[]; .tools | some); all($of[]; .tools // [] | index([$tool]) == null);
         "no model request of the kind \($kind) with its tools was seen"; "a model request of the kind \($kind) has the tool \($tool)")),
-    rule(.asked | type == "number"; .asked > 0; "nobody read the questions of the issue in Dispatch"; "the agent asked nobody in Dispatch"),
+    need(all(.requests[]? | select(.kind == "other"); .tools // [] | index([$tool]) == null);
+      "a model request that names another agent of the issue, or none, has the tool \($tool)"),
+    rule(.asked | type == "number"; .asked > 0; "nobody read the questions of the agent in Dispatch"; "the agent asked nobody in Dispatch"),
     (("session/set_mode", (if .program == "codex" then "/plan" else empty end)) as $by |
       (.modes[$by] // {}) as $answer |
       ($answer.error // {} | if $by == "/plan" then .code == -32600 and .data.reason == "plan_mode" else .code == -32601 end) as $refused |
@@ -194,8 +196,11 @@ judge_model_and_cost() {
   judged "$1" '
     one_agent, (.calls // []) as $calls | .model as $model |
     need($model | words; "nobody gave the model of the configuration"),
-    need(.turns | some; "the daemon has no completed turn of the issue"),
     need($calls | some; "the gateway has no request of the issue"),
+    need(.turns | type == "array"; "nobody read the turns that the daemon has"),
+    (select(.turns | type == "array") | (.ended // {}) as $ended | ([.turns[] | select(.agent == $ended.agent)] | length) as $known |
+      rule(($ended.turns // 0) > 1; $known >= $ended.turns; "nobody counted the two turns that the case asks for in the conversation";
+        "the daemon has \($known) of the \($ended.turns) turns of the conversation")),
     (select($model | words) | .turns[]? | . as $t |
       [$calls[] | select(.agent == $t.agent and .at > $t.since and .at <= $t.at) | .model | plain] as $asked |
       must(($t.model | plain) == ($model | plain); "the daemon has the model \($t.model // "of nobody") for the turn \($t.turn), not \($model)"),
@@ -242,6 +247,15 @@ verdict() {
   done <<<"$1"
   return "$status"
 }
+
+asks='def asked($agent): [.asks[]? | select($agent != "" and .author.id == $agent)] | length;'
+
+stopped='def stopped: [.tasks[]? | select(.cancelled == true)];
+def stopped($key): any(stopped[]; .key | . == $key or endswith("/" + $key));'
+
+messages='def sent($who; $word): any(.[]; .kind == "user" and .who == $who and (.text | contains($word) and (test("(^|\n)dispatch: ") | not)));
+def aimed($with; $word; $target): [.[] | select(.done == true) | .runs[]? | select(startswith($with + " "))] |
+  any(.[]; contains($target)) and all(.[]; (contains($word) | not) or contains($target));'
 
 kinds='def kinds($agent; $mark; $compacted):
   [.[] |
@@ -352,7 +366,7 @@ records_envoy() {
 
 records_questions() {
   good='{"program": "claude", "runs_on": "@agentclientprotocol/claude-agent-acp", "plugins": {"looked": 9, "found": []}, "tool": "AskUserQuestion", "named": true, "asked": 1,
-    "requests": [{"kind": "main", "tools": ["Bash"]}, {"kind": "main", "tools": []}, {"kind": "compacted", "tools": ["Bash"]}, {"kind": "subagent", "tools": ["Read"]}],
+    "requests": [{"kind": "main", "tools": ["Bash"]}, {"kind": "main", "tools": []}, {"kind": "compacted", "tools": ["Bash"]}, {"kind": "subagent", "tools": ["Read"]}, {"kind": "other", "tools": ["Bash"]}],
     "modes": {"session/set_mode": {"result": null, "error": {"code": -32601, "message": "Method not found"}}}}'
   expect 0 '' .
   local codex='.program = "codex" | .runs_on = "@agentclientprotocol/codex-acp"'
@@ -366,6 +380,7 @@ records_questions() {
   expect 2 'UNKNOWN the answer to session/set_mode is no refusal of the plan mode: {"message":"the agent hung up"}' \
     '.modes["session/set_mode"].error = {message: "the agent hung up"}'
   expect 2 'UNKNOWN the gateway has requests without the list of their tools' '.requests += [{kind: "main", tools: null}]'
+  expect 2 'UNKNOWN a model request that names another agent of the issue, or none, has the tool AskUserQuestion' '.requests += [{kind: "other", tools: ["Bash", "AskUserQuestion"]}]'
   expect 2 'UNKNOWN nobody knows the name of the question tool of claude' 'del(.tool)'
   expect 2 'UNKNOWN no file of the program names its question tool, so a request without it shows nothing' '.named = false'
   local each
@@ -373,7 +388,7 @@ records_questions() {
     expect 1 "a model request of the kind $each has the tool AskUserQuestion" ".requests += [{kind: \"$each\", tools: [\"Bash\", \"AskUserQuestion\"]}]"
     expect 2 "UNKNOWN no model request of the kind $each with its tools was seen" ".requests |= map(select(.kind != \"$each\" or .tools == []))"
   done
-  expect 2 'UNKNOWN nobody read the questions of the issue in Dispatch' 'del(.asked)'
+  expect 2 'UNKNOWN nobody read the questions of the agent in Dispatch' 'del(.asked)'
   expect 1 'the agent asked nobody in Dispatch' '.asked = 0'
 }
 
@@ -445,6 +460,7 @@ records_model_errors() {
 records_model_and_cost() {
   good='{"program": "claude", "runs_on": "@agentclientprotocol/claude-agent-acp", "plugins": {"looked": 9, "found": []}, "model": "anthropic/claude-x",
     "turns": [{"turn": "t1", "agent": "s", "since": 0, "at": 20, "model": "claude-x", "cost": 0.2}, {"turn": "t2", "agent": "s", "since": 20, "at": 40, "model": "claude-x", "cost": 0.1}],
+    "ended": {"agent": "s", "turns": 2},
     "calls": [{"agent": "s", "at": 10, "model": "claude-x"}, {"agent": "s", "at": 11, "model": "small"}, {"agent": "s", "at": 30, "model": "anthropic/claude-x"}]}'
   expect 0 '' .
   expect 1 'the gateway has small for the turn t2, and the daemon claude-x' '.calls[2].model = "small"'
@@ -454,7 +470,12 @@ records_model_and_cost() {
   expect 2 'UNKNOWN the gateway has no request in the time of the turn t2' '.calls[2].at = 41'
   expect 2 'UNKNOWN the gateway has no request in the time of the turn t2' '.calls[2].agent = "other"'
   expect 2 'UNKNOWN nobody gave the model of the configuration' 'del(.model)'
-  expect 2 'UNKNOWN the daemon has no completed turn of the issue' '.turns = []'
+  expect 2 'UNKNOWN nobody read the turns that the daemon has' 'del(.turns)'
+  expect 1 'the daemon has 0 of the 2 turns of the conversation' '.turns = []'
+  expect 1 'the daemon has 2 of the 3 turns of the conversation' '.ended.turns = 3'
+  expect 1 'the daemon has 0 of the 2 turns of the conversation' '.ended.agent = "other"'
+  expect 2 'UNKNOWN nobody counted the two turns that the case asks for in the conversation' '.ended.turns = 1'
+  expect 2 'UNKNOWN nobody counted the two turns that the case asks for in the conversation' 'del(.ended)'
   expect 2 'UNKNOWN the gateway has no request of the issue' '.calls = []'
 }
 
@@ -522,7 +543,7 @@ self_test() {
   gives() { asked+=("$1") filters+=("$3 | try ($2) catch \"unreadable\"") gave+=("$4"); }
   compare_all() {
     local i got=()
-    mapfile -t got < <(jq -nc "$rules$targets$said_to$answers$commands$work$kinds$(printf '(%s), ' "${filters[@]}")\"end\"")
+    mapfile -t got < <(jq -nc "$rules$targets$said_to$answers$asks$stopped$messages$commands$work$kinds$(printf '(%s), ' "${filters[@]}")\"end\"")
     [ "${#got[@]}" = $((${#asked[@]} + 1)) ] || amiss "${#got[@]} lines for ${#asked[@]} questions"
     for i in "${!asked[@]}"; do [ "${got[i]:-}" = "${gave[i]}" ] || amiss "${asked[i]}: want ${gave[i]}, got ${got[i]:-}"; done
   }
@@ -618,6 +639,29 @@ EOF
     gives 'the refusals with another status' 'refusals({agent: "a", at: 8}; 1; 401)' "$requests" 0
   }
 
+  test_messages() {
+    local conversation runs
+    conversation='[{"kind": "user", "who": "agent:a", "text": "Envoy message\nfrom: a (x)\n\nThe word-1."}, {"kind": "agent", "who": "agent:b", "text": "word-1"},
+      {"kind": "user", "who": "agent:b", "text": "Envoy message\nfrom: b\ndispatch: comment.created on A-1 by session b\n\nword-1"}, {"kind": "user", "who": "person:p", "text": "word-2"}]'
+    gives 'a message of an agent' 'sent("agent:a"; "word-1")' "$conversation" true
+    gives 'another word of an agent' 'sent("agent:a"; "word-2")' "$conversation" false
+    gives 'a comment in Dispatch that is no message of its agent' 'sent("agent:b"; "word-1")' "$conversation" false
+    gives 'a message of nobody' 'sent("agent:"; "word-1")' "$conversation" false
+    of_helper() { gives "$1" 'map({done: true} + .) | aimed("envoy"; "word-1"; "roles-7")' "$2" "$3"; }
+    of_helper 'a message to the role' '[{"runs": ["envoy session list", "envoy session send role.roles-7 word-1"]}]' true
+    of_helper 'a message whose text is in a file' '[{"runs": ["envoy session send role.roles-7 --file x"]}]' true
+    of_helper 'a message to the session' '[{"runs": ["envoy session send a word-1"]}]' false
+    of_helper 'a message to the role and one to the session' '[{"runs": ["envoy session send role.roles-7 word-1"]}, {"runs": ["envoy session send a word-1"]}]' false
+    of_helper 'a message that failed' '[{"done": false, "runs": ["envoy session send role.roles-7 word-1"]}]' false
+    of_helper 'a message with another program' '[{"runs": ["dispatch comment roles-7 word-1"]}]' false
+    gives 'the questions of an agent' '[asked("a"), asked("c"), asked("")]' \
+      '{"asks": [{"author": {"id": "a"}}, {"author": {"id": "b"}}, {"author": {"id": "a"}}, {"author": {"id": ""}}, {}]}' '[2,0,0]'
+    runs='{"tasks": [{"key": "A-1/steps", "cancelled": true}, {"key": "A-1/spare"}, {"key": "b-other-spare", "cancelled": true}]}'
+    gives 'a task that was not stopped' '[stopped("spare"), (stopped | length)]' "$runs" '[false,2]'
+    gives 'a task that was stopped' '.tasks[1].cancelled = true | [stopped("spare"), (stopped | length)]' "$runs" '[true,3]'
+    gives 'an empty record' . "$(if judge_envoy /dev/null >/dev/null; then echo true; else echo false; fi)" false
+  }
+
   test_work() {
     local flow='{"attempts": [{"definition": {"role": "tester", "text": "\nCheck the line.\n  All of it."}, "launches": [{"session": "s1"}, {"session": "s2"}],
       "report": {"session": "s2", "status": "applied"}}, {"definition": {"role": "tester", "text": "Check the line.\nBut later."}, "launches": []}, {"definition": {"role": "merger", "text": "Check the line.\nAll of it. Merge."}}]}' seen
@@ -705,6 +749,55 @@ EOF
     done
   }
 
+  test_resume() {
+    local held what told ends wanted
+    while IFS='|' read -r what told ends wanted; do
+      held=$(
+        told_controller=$told code=0 calls=() paused=$([ -n "$told" ] && echo later || echo yes)
+        within() { shift 2 && "$@"; }
+        replied() {
+          calls+=("wait for $sent")
+          [ "$paused" = later ] && paused=yes
+          [ "$ends" = yes ]
+        }
+        in_state() { [ "$paused" != yes ]; }
+        operator() { calls+=("$*") && paused=no; }
+        resume_project || code=$?
+        jq -nc '[$ARGS.positional[1:], ($ARGS.positional[0] | tonumber)]' --args "$code" "${calls[@]}"
+      )
+      gives "$what" . "$held" "$wanted"
+    done <<'EOF'
+a pause that nobody ended||yes|[["project resume"],0]
+a pause that comes while the run ends|m1|yes|[["wait for m1","project resume"],0]
+a controller that does not end its turn|m1|no|[["wait for m1","project resume"],1]
+EOF
+  }
+
+  test_order() {
+    local held what done_ helper aimed wanted
+    while IFS='|' read -r what done_ helper aimed wanted; do
+      held=$(
+        needed() { echo 'envoy;role claim'; }
+        write_to() { sent=m1; }
+        within() { shift 2 && "$@"; }
+        read_of() { :; }
+        used() { echo 'envoy role claim r'; }
+        helped() { [ "$aimed" = yes ]; }
+        keep() { echo "$2"; }
+        effect() { helper_sent=$helper && [ "$done_" = yes ]; }
+        order agent implementer 'take a role' 1 text effect
+      )
+      gives "$what" .effect "$held" "$wanted"
+    done <<'EOF'
+an operation that was done|yes|||true
+an operation that was not done|no|||false
+a message of the helper that came the right way|yes|m2|yes|true
+a message of the helper that came another way|yes|m2|no|null
+a message of the helper that did not come|no|m2|yes|false
+a helper that sent nothing|no|m2|no|null
+EOF
+  }
+
   test_cases() {
     local held what end names
     while IFS='|' read -r what end names; do
@@ -716,11 +809,13 @@ EOF
         drive_gap() { :; }
         drive_off() { exit 5; }
         drive_unread() { :; }
+        drive_stopped() { exit 130; }
         judge_right() { :; }
         judge_wrong() { echo 'a fault'; }
         judge_gap() { echo 'UNKNOWN a gap'; }
         judge_off() { jq -r '.absent[]? | "UNKNOWN \(.)"' "$1"; }
         judge_unread() { return 1; }
+        judge_stopped() { judge_off "$1"; }
         said=$(run_cases) || code=$?
         jq -nc --arg said "$said" --argjson code "$code" '[$code, ($said | split("\n") | map(select(startswith("==") or startswith("   ") | not)) | join("; "))]'
         rm -r "$dir"
@@ -733,6 +828,8 @@ UNKNOWN a gap; UNKNOWN a gap; ok a right|2|gap right
 UNKNOWN a gap; UNKNOWN a gap; FAIL a wrong; a fault|1|gap wrong
 FAIL a wrong; a fault; UNKNOWN a gap; UNKNOWN a gap|1|wrong gap
 UNKNOWN a off; UNKNOWN the run broke off|2|off
+UNKNOWN a off; UNKNOWN the run broke off; ok a right|2|off right
+UNKNOWN a stopped; UNKNOWN the run broke off|2|stopped right
 UNKNOWN a unread; UNKNOWN nobody can read what the run recorded|2|unread
 EOF
   }
@@ -763,10 +860,13 @@ EOF
   gives 'the reply to no message' "said_to(\"m3\")" "$lines" null
   test_commands
   test_refusals
+  test_messages
   test_work
   test_target
   test_has_file
   test_finish
+  test_resume
+  test_order
   test_cases
   gives 'the kinds of the requests' "kinds(\"s\"; \"MARK\"; 50) | map(.kind)" \
     '[{"at":1,"agent":"s","tools":["a"],"first":"go"},{"at":60,"agent":"s","tools":["a"],"first":"go"},{"at":60,"agent":"s","tools":["a"],"first":"say MARK"},{"at":60,"agent":"o","tools":["a"]},{"at":1,"agent":"s"}]' \
@@ -868,18 +968,24 @@ since_sent='def since($sent): if .log == $sent.log then [.lines[] | select(.n > 
 replied() { read_of "$1" && reply=$(of "$1" -ec --argjson sent "$sent" "$since_sent$said_to"'since($sent) | said_to($sent.message) | select(. != null)'); }
 say() { write_to "$1" "$2" && { within "$3" "the $1 answered" replied "$1" || lack "the $1 did not end its turn about a message"; }; }
 used() { of "$1" --argjson sent "$2" --arg with "$3" --arg verbs "$4" "$since_sent$commands"'since($sent) | commands($with; $verbs)'; }
-got() { read_of "$1" && of "$1" -e --arg word "$2" 'any(.lines[]; .kind == "user" and (.text | contains($word)))' >/dev/null; }
+got() { read_of "$1" && of "$1" -e --arg who "$2" --arg word "$3" "$messages"'.lines | sent($who; $word)' >/dev/null; }
 
 order() {
   local who=$1 role=$2 what=$3 limit=$4 text=$5 effect=true command=null first with verbs
   shift 5
   IFS=';' read -r with verbs < <(needed "$who" "$what")
   write_to "$role" "$text Use the command \`$with\`." || return 1
-  first=$sent helper_sent=''
+  first=$sent helper_sent='' helper_word='' helper_target=''
+  [ "$role" != controller ] || told_controller=$sent
   within "$limit" "the $who did this: $what" "$@" || effect=false
   read_of "$role" && command=$(used "$role" "$first" "$with" "$verbs" | jq -R .)
-  if [ "$effect" = false ] && [ -n "$helper_sent" ] && { ! read_of architect || [ -z "$(used architect "$helper_sent" "$with" '[a-z]+( [a-z]+)?')" ]; }; then effect=null; fi
+  [ -z "$helper_sent" ] || helped "$with" || effect=null
   keep ".operations[\"$who: $what\"]" "{\"effect\": $effect, \"command\": ${command:-\"\"}}"
+}
+
+helped() {
+  read_of architect && of architect -e --argjson sent "$helper_sent" --arg with "$1" --arg word "$helper_word" --arg target "$helper_target" \
+    "$since_sent$messages"'since($sent) | aimed($with; $word; $target)' >/dev/null
 }
 
 begin() {
@@ -1001,7 +1107,7 @@ look_at_roles() {
 }
 watched() { look_at_roles || true; "$@"; }
 plan_version() { jq '.plan.version // 0' "$at/workflow.json"; }
-stopped_tasks() { in_workflow '[.tasks[] | select(.cancelled)] | length > 0'; }
+stopped_task() { in_workflow --arg key "$1" "$stopped"'stopped($key)'; }
 is_restarted() { read_of implementer && [ "$(of implementer .log)" != "$1" ]; }
 
 drive_whole_issue() {
@@ -1025,10 +1131,11 @@ drive_whole_issue() {
   version=$(plan_version)
   order architect architect "change the plan" 1800 "Change the plan of this issue now: add the sentence 'The file ends with a line feed.' to the task that adds the file." \
     watched in_workflow --argjson version "$version" '(.plan.version // 0) > $version' || return 0
-  order architect architect "stop one task" 1800 "Stop the task \`spare\` of this issue now, and no other task." watched stopped_tasks || return 0
-  undo+=(resume_project)
+  order architect architect "stop one task" 1800 "Stop the task \`spare\` of this issue now, and no other task." watched stopped_task spare || return 0
+  undo=(resume_project)
   order controller controller "pause the project" 900 "Pause the project now, with the reason 'a check of the commands'." in_state '.paused != null' || return 0
   order controller controller "resume the project" 900 "Resume the project now." in_state '.paused == null' || return 0
+  if in_state '.paused == null'; then undo=(); fi
   read_of implementer || lack "nobody can read the implementer" || return 0
   order controller controller "compact an agent" 1800 "Compact the implementer of $issue now." compacted "$(compactions)" || return 0
   log=$(of implementer .log)
@@ -1038,24 +1145,30 @@ drive_whole_issue() {
   within 7200 "the pull request is merged" watched in_workflow 'any(.pull_requests[]; .state == "merged")' || true
   look_at_roles || return 0
   keep .pull "$(jq '[.pull_requests[].state] | if length == 0 then null elif all(. == "merged") then "merged" else map(select(. != "merged"))[0] end' "$at/workflow.json")"
-  keep .stopped "$(jq '[.tasks[] | select(.cancelled)] | length' "$at/workflow.json")"
+  keep .stopped "$(jq "$stopped"'stopped | length' "$at/workflow.json")"
 }
-resume_project() { in_state '.paused == null' || operator project resume; }
+resume_project() {
+  local sent=$told_controller ended=0
+  [ -z "$sent" ] || within 900 "the controller ended its turn" replied controller || ended=1
+  in_state '.paused == null' || operator project resume || return 1
+  return "$ended"
+}
 
 found_agent() { replied implementer && [[ $(jq -r .reply <<<"$reply") == *"$1"* ]]; }
 in_inbox() { read_of implementer && of implementer -e --argjson sent "$sent" --arg word "$1" "$since_sent"'any(since($sent)[]; .kind == "tool" and (.text | contains($word)))' >/dev/null; }
 after_help() {
-  local word=$1 text=$2 own_sent=$sent
+  local own_sent=$sent
   if [ -z "$helper_sent" ]; then
     replied implementer || return 1
-    write_to architect "$text" || return 1
-    helper_sent=$sent sent=$own_sent
+    write_to architect "$3" || return 1
+    helper_sent=$sent sent=$own_sent helper_word=$1 helper_target=$2
   fi
-  got implementer "$word"
+  got implementer "agent:$architect" "$1"
 }
 
 drive_envoy() {
-  local each word what verbs session role=notifications.role.agent-roles-$RANDOM$RANDOM topic=notifications.agent-roles.$RANDOM$RANDOM words=()
+  local each word what verbs architect implementer name=agent-roles-$RANDOM$RANDOM words=()
+  local role=notifications.role.$name topic=notifications.$name.news
   for each in 1 2 3; do words+=("word-$RANDOM$RANDOM"); done
   begin talk || return 0
   while IFS=';' read -r word what verbs; do
@@ -1064,14 +1177,14 @@ drive_envoy() {
   ! jq -e '.absent' "$at/evidence.json" >/dev/null || return 0
   join_agent || return 0
   read_of architect 2>>"$at/errors" || lack "the architect takes no ACP client, so there is no second agent to read" || return 0
-  session=$(token_of architect session) || lack "nobody can read the session of the architect" || return 0
-  order agent implementer "find another agent" 900 "Find the session ID of the architect of $issue, and answer with the ID alone." found_agent "$session" || return 0
-  order agent implementer "send a message" 900 "Send the text '${words[0]}' to the architect of $issue." got architect "${words[0]}" || return 0
+  architect=$(token_of architect session) && implementer=$(token_of implementer session) || lack "nobody can read the sessions of the two agents" || return 0
+  order agent implementer "find another agent" 900 "Find the session ID of the architect of $issue, and answer with the ID alone." found_agent "$architect" || return 0
+  order agent implementer "send a message" 900 "Send the text '${words[0]}' to the architect of $issue." got architect "agent:$implementer" "${words[0]}" || return 0
   order agent implementer "take a role" 1200 "Take the role '$role', and end your turn." \
-    after_help "${words[1]}" "Send the text '${words[1]}' to the role '$role' with the command \`envoy\`." || return 0
+    after_help "${words[1]}" "$name" "Send the text '${words[1]}' to the role '$role' with the command \`envoy\`." || return 0
   order agent implementer "read its inbox" 900 "Read your inbox, and say how many messages it has." in_inbox "${words[1]}" || return 0
   order agent implementer "get a message from a topic" 1200 "Subscribe to the topic '$topic', and end your turn." \
-    after_help "${words[2]}" "Publish the text '${words[2]}' to the topic '$topic' with the command \`envoy\`." || return 0
+    after_help "${words[2]}" "$name" "Publish the text '${words[2]}' to the topic '$topic' with the command \`envoy\`." || return 0
 }
 
 question_tool() {
@@ -1082,15 +1195,16 @@ plan_refused() {
   said=$(talk implementer ask "$2" "$3" 2>>"$at/errors") && keep ".modes[\"$1\"]" "$said"
 }
 drive_questions() {
-  local tool mark=mark-$RANDOM$RANDOM compacted_at
+  local tool agent mark=mark-$RANDOM$RANDOM compacted_at
   tool=$(question_tool)
   keep_text .tool "$tool"
   begin talk || return 0
   join_agent || return 0
   if [ -n "$tool" ] && in_pod "$pod" sh -c 'f=$(readlink -f "$(command -v "$2")") || f=
     grep -rlqF -- "$1" /opt/legion $f 2>/dev/null' sh "$tool" "$program"; then keep .named true; else keep .named false; fi
-  within 1800 "the agent asked a person in Dispatch" in_workflow '.asks | length > 0' || true
-  workflow && keep .asked "$(jq '.asks | length' "$at/workflow.json")"
+  agent=$(token_of implementer session) || lack "nobody can read the session of the implementer" || return 0
+  within 1800 "the agent asked a person in Dispatch" in_workflow --arg agent "$agent" "$asks"'asked($agent) > 0' || true
+  workflow && keep .asked "$(jq --arg agent "$agent" "$asks"'asked($agent)' "$at/workflow.json")"
   plan_refused session/set_mode session/set_mode '{"modeId": "plan"}' || true
   [ "$program" != codex ] || plan_refused /plan session/prompt '{"prompt": [{"type": "text", "text": "/plan"}]}' || true
   executable AGENT_ROLES_MODEL || return 0
@@ -1099,7 +1213,7 @@ drive_questions() {
   compacted_at=$(now)
   say implementer "Answer with OK." 1800 || return 0
   model requests "$issue" >"$at/requests.json" || lack "nobody can read the requests at the model gateway" || return 0
-  keep .requests "$(jq -c --arg agent "$(token_of implementer session)" --arg mark "$mark" --argjson at "$compacted_at" "$kinds"'kinds($agent; $mark; $at)' "$at/requests.json")"
+  keep .requests "$(jq -c --arg agent "$agent" --arg mark "$mark" --argjson at "$compacted_at" "$kinds"'kinds($agent; $mark; $at)' "$at/requests.json")"
 }
 
 drive_same_conversation() {
@@ -1197,6 +1311,8 @@ drive_model_and_cost() {
   say implementer "Answer with OK again." 1800 || return 0
   sleep 60
   agent=$(token_of implementer session) || lack "the daemon names no implementer of the issue" || return 0
+  read_of implementer || lack "nobody can read the implementer" || return 0
+  keep .ended "$(of implementer -c --arg agent "$agent" '{agent: $agent, turns: ([.lines[] | select(.kind == "turn" and .stop == "end_turn")] | length)}')"
   turn_ends || lack "nobody can read the daemon's record" || return 0
   keep .turns "$(jq -c '[group_by(.agent)[] | [foreach .[] as $t ({at: 0}; {at: $t.at, turn: ($t + {since: .at})}; .turn)][]] | map(select(.reason == "completed"))' "$at/turns.json")"
   model requests "$issue" >"$at/requests.json" || lack "nobody can read the requests at the model gateway" || return 0
@@ -1228,6 +1344,7 @@ drive_missing_capability() {
   done < <(jq -r "$entries | .[]" <<<"$file")
 }
 
+said_by_a_person() { read_of implementer && of implementer -e --arg word "$1" 'any(.lines[]; .kind == "user" and (.who // "" | startswith("person:")) and (.text | contains($word)))' >/dev/null; }
 turn_runs() { read_of implementer && of implementer -e --argjson sent "$sent" "$since_sent"'since($sent) | any(.[]; .kind == "tool")' >/dev/null; }
 drive_fourth_program() {
   local file session word=word-$RANDOM$RANDOM rows
@@ -1244,7 +1361,7 @@ drive_fourth_program() {
   session=$(token_of implementer session) || lack "the daemon names no implementer of the issue" || return 0
   rows=$(view rows "$session") && keep .view.rows "$rows" || lack "nobody can watch the live view" || return 0
   view say "$session" "The word is $word. Answer with OK." || lack "nobody can write in the live view" || return 0
-  if within 900 "the message of the person is in the conversation" got implementer "$word"; then keep .view.said true; else keep .view.said false; fi
+  if within 900 "the message of the person is in the conversation" said_by_a_person "$word"; then keep .view.said true; else keep .view.said false; fi
   write_to implementer "Run the command \`sleep 600\`, and then answer with OK." || return 0
   within 900 "a turn runs" turn_runs || lack "no long turn ran that a person could stop" || return 0
   view stop "$session" || lack "nobody can stop a turn in the live view" || return 0
@@ -1264,18 +1381,20 @@ finish() {
 }
 
 run_cases() {
-  local case at wrong got ended=0
+  local case at wrong got code ended=0
   for case in "${cases[@]}"; do
     at=$dir/$case
     mkdir "$at"
     jq -n --arg program "$program" --arg name "${AGENT_ROLES_AGENT_NAME:-}" '{program: $program} + if $name == "" then {} else {name: $name} end' >"$at/evidence.json"
     printf '== %s on %s\n' "$case" "$program"
+    code=0
     (
-      issue='' pod='' sent='' reply='' failed='[]' helper_sent='' kill_after='' replicas='' daemon_pods='' undo=()
+      issue='' pod='' sent='' reply='' failed='[]' helper_sent='' told_controller='' kill_after='' replicas='' daemon_pods='' undo=()
       trap finish EXIT
       trap 'exit 130' INT TERM HUP
       "drive_${case//-/_}"
-    ) || lack "the run broke off" || true
+    ) || code=$?
+    [ "$code" = 0 ] || lack "the run broke off" || true
     wrong=$("judge_${case//-/_}" "$at/evidence.json") || wrong='UNKNOWN nobody can read what the run recorded'
     got=0
     verdict "$wrong" || got=$?
@@ -1285,6 +1404,7 @@ run_cases() {
       *) printf 'UNKNOWN %s %s\n%s\n' "$program" "$case" "$wrong" ;;
     esac
     [ "$got" = 0 ] || [ "$ended" = 1 ] || ended=$got
+    [ "$code" != 130 ] || break
   done
   return "$ended"
 }
