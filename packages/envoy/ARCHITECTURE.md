@@ -1227,6 +1227,14 @@ The four share one module, which pins their dependency versions, and one image; 
   `internal/dispatch/api/testdata/internal-routes/` holds one empty file for each of these addresses, and `TestTheInternalCallsAreListedAndFew` holds their number down: a call that a public one can answer belongs there.
   The server does not start with such an address that names no program, or whose path values are not those of its row.
 
+- A Legion worker reads its task with `GET /api/internal/agents/{session_id}/task`, which needs no issue and no launch: the proven session is the whole question, and only that session may ask it.
+  A session can have several open launches, and the order in which it gets them is fixed: first the one whose text it has read and not reported, the earliest read first, then the one whose text was saved first.
+  So a read that is sent again after a lost answer gives the same launch.
+  A launch that is not ready, because its text or an input is missing, holds no other one back, and neither does a newer launch that was taken from the session.
+  The worker names in `reported` each launch whose report it has made and Dispatch does not have yet, so that it gets the next one.
+  A session with no open launch, or with none that is ready, gets `404 NO_TASK_READY`.
+  `409 TASK_LAUNCH_TAKEN` names the newest launch when that launch was taken from the session and no other is open.
+
 - One thing has one table.
   `internal/dispatch/store/table_statements.txt` says what each table holds, no two tables hold the same thing, and a table that is to go names its end and the issue that deletes it (`internal/dispatch/store/README.md`, "Rolling releases").
 
@@ -1840,8 +1848,8 @@ The four share one module, which pins their dependency versions, and one image; 
   So does an answer that shows where an agent works, since its session's title can hold another project's words, and a refused change, which can quote a document that the request names by its id alone (`goingSources`, `internal/dispatch/api/going/going_run_sources.go`).
   The worker in the server decodes no agent's title, so its answers note the keys alone (`changeWork.answer`).
   Public projects are noted as well, since one can turn private later.
-  A server before shape `store.GoingRunShapeWithSources` notes none, so a run of an earlier shape can lack projects of what it was given then, and what it names and has noted since holds it.
-  Its reply can hold a private project's words all the same, so the token also loses its runs while its own list names a project that its person does not see, and a limited member gets no such run and none that continues one.
+  A server before shape `store.GoingRunShapeWithSources` notes none, so a run of an earlier shape can lack projects of what it was given then.
+  Its reply can hold a private project's words, so nobody held to this rule gets such a run or one that continues it, and the token also loses its runs while its own list names a project that its person does not see.
   `visibleRun` (`internal/dispatch/goingrun/run.go`) is the one condition for that, and each function of `goingrun` that reads, locks, stops or follows a run for a caller takes the caller, not a login.
   A repeated approval or undo asks it before its kept answer goes out, a refusal as well, since a refusal can quote a document (`authorizeGoingPlanKey`).
   A start about a project or an issue that its asker does not see is refused then, as one about a name that nobody made is (`requireSeen`), and so is a question of the older bar about such a project.
@@ -4808,6 +4816,14 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Issuance checks the current account policy, that the account's entry names the stored issuer by the pod exchange's own rule (`identity.PodProvider.IssuerNamed`), the subject person's Dispatch hold and project visibility, and the entry's fixed session before its token-storage transaction.
   That transaction locks the permanent registration, refuses an account or issuer that changed meanwhile, and takes the ordinary claim on the subject's session name.
 
+- The `oidc` identity provider (`internal/cipher/identity/oidcissuer`) takes the workload tokens of the OIDC issuers that `BROKER_OIDC_ISSUERS` lists.
+  A workload's account is `oidc:<issuer name>:<account claim value>`, and its instance stands where a pod's uid stands: its registrar registers each session for an instance, bound to the key that the session proves.
+  The exchange mints a workload's token only under such a registration, and only where the registration verified the trade's own account, the issuer of its token and a key.
+  A registration that moves a session, from one instance to another or between a pod and a workload, takes the session name's binding first, so the writes of one session take turns.
+  A lower generation than another instance's live one refuses it (`409 GENERATION_SUPERSEDED`); otherwise it releases the other instances' registrations and ends every token that one of them admitted, with an `ended_rights` row of cause `session_moved`, in its own transaction (`oauthstore.Store.RegisterPodSession`).
+  A trade locks its registration `for share`, so a move waits for an open trade and then ends its token.
+  Dispatch refuses an instance's token while no session move assigns the session to that instance (`CheckBrokerSessionAssignment`).
+
 - `internal/ciphertoken` interprets the distinct delegated token shape and requires each service to opt in.
   Dispatch owns its route, body and project restrictions; the listener owns its direct-send restriction.
   A service that does not understand the shape refuses it rather than treating it as an ordinary session credential.
@@ -4915,13 +4931,13 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   So does the read of a token's path in a copy that serves no hub, which has no pool of the login's own.
   The deletes of the login's expired rows keep no plan, for the same reason.
 
-- These ends take the connections with them within 10 seconds, where a stack names its hub's servers (`BROKER_NATS_SERVER_NAMES`): a session's path that changes or gets a new link, a pod and an account that the operator ends, a token that ends with a loss of access, and a token, a credential, a person's sign-in or an agent's binding that is revoked, a machine login that a new one replaces included.
-  A registration that is released leaves its connections until their logins end.
+- These ends take the connections with them within 10 seconds, where a stack names its hub's servers (`BROKER_NATS_SERVER_NAMES`): a session's path that changes or gets a new link, a pod and an account that the operator ends, a token that ends with a loss of access, a token, a credential or a person's sign-in that is revoked, a machine login that a new one replaces included, and the tokens of the instances that a session's move left.
+  A registration that is released leaves its connections until their logins end, unless a move of its session ends its tokens.
   The transaction that ends a record writes a row that names it (`internal/cipher/ends`), and each auth process looks every 2 seconds for open rows.
-  A token, a credential and a binding get their row from the next look, since they stand in the broker's own database and the rows in the login's.
+  A token and a credential get their row from the next look, since they stand in the broker's own database and the rows in the login's.
   The transaction that ends them leaves their names beside them, those of a loss in `access_losses` and those of a revoked right in `ended_rights`, so a broker that serves no hub can end a right too.
   The look forgets a name only after it has written the row.
-  A credential's or a binding's one name stands for all its tokens, and it also finds the connection of a token that had ended before.
+  A credential's one name stands for all its tokens, and it also finds the connection of a token that had ended before.
   A sign-in has no name of its own: each of its tokens carries the sign-in's credential, which ends in the same transaction.
   The access token that a login's renewal replaces leaves no name, since no connection was made with it and the login goes on.
   A look finds a row's connections by its record, since the hub shows each connection's records as labels.
