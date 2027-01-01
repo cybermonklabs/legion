@@ -1805,6 +1805,7 @@ go_test(
         "session_relock_test.go",
         "session_resume_past_end_test.go",
         "session_resume_test.go",
+        "session_return_letter_test.go",
         "session_return_test.go",
         "session_rewrites_async_test.go",
         "session_rewrites_clock_rows_test.go",

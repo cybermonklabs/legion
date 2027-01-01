@@ -121,48 +121,28 @@ func TestASessionThatComesBackGoesOnWhereItsRecordSays(t *testing.T) {
 	}
 }
 
-func TestTheLetterAboutAReturnWaitsForTheComparisonAndComesOnce(t *testing.T) {
+func TestAProjectHearsSinceWhenMailCanBeMissingWhereNoPlaceIsKnown(t *testing.T) {
 	t.Parallel()
-	const session = "ses_told_once"
+	const session = "ses_place_unknown"
 	rig, records := newReturnRig(t, session)
 	records.delivery.returned.ctx = nil
+	start := rig.store(t, otherTopic)
+	rig.store(t, otherTopic)
+	kept, err := readStoredFrom(testwait.Context(t), rig.harness.client, ">", start+1)
+	if err != nil || len(kept) == 0 {
+		t.Fatalf("the log keeps %d messages after %d, %v; want one", len(kept), start, err)
+	}
+	records.putReturned(t, session, rig.streamID(t), start, func(s *native.TransferStart) {
+		s.Source, s.Reason = native.StartSourceNone, native.FloorUnknownUnreadable
+	})
+	records.delivery.askSide(testwait.Context(t), session, nil)
 	rig.subscribe(t, consumerRegistration(session, "epoch-1"))
-	lost := time.Date(2026, 3, 2, 8, 0, 0, 0, time.UTC)
-	back := native.TransferBack{Places: &native.TransferPlaces{Since: lost.Add(time.Hour), Until: time.Now().Add(time.Hour).UTC().Truncate(time.Second)}}
-	put := func() {
-		records.putReturned(t, session, rig.streamID(t), rig.store(t, otherTopic), func(s *native.TransferStart) {
-			s.Lost, s.Back = []native.TransferLoss{{Since: lost}}, nil
-			if back != (native.TransferBack{}) {
-				s.Back = &back
-			}
-		})
+	if _, err := rig.relays.finishReturnOnce(testwait.Context(t), session); err != nil {
+		t.Fatal(err)
 	}
-	finish := func(when string, waits bool, letters, reports int) {
-		t.Helper()
-		got, err := rig.relays.finishReturnOnce(testwait.Context(t), session)
-		if err != nil || got != waits {
-			t.Fatalf("%s: the listener waits %t, %v; want %t", when, got, err, waits)
-		}
-		if told, ready := len(rig.storedLetters(t)), len(rig.storedReady(t, "infra")); told != letters || ready != reports {
-			t.Fatalf("%s: %d letters and %d reports are stored, want %d and %d", when, told, ready, letters, reports)
-		}
-	}
-	put()
-	finish("without a consumer of this stay", true, 0, 0)
-	rig.subscribe(t, consumerRegistration(session, "epoch-2"))
-	finish("while the comparison is owed", true, 0, 1)
-	back.Places = nil
-	put()
-	finish("once it is done", false, 1, 1)
-	rig.subscribe(t, consumerRegistration(session, "epoch-3"))
-	finish("after another registration", false, 1, 1)
-	back.WentTo = &native.TransferWentTo{SessionID: "ses_took_its_place", Since: lost.Add(-time.Hour)}
-	put()
-	finish("once an owed end names where mail went", false, 2, 1)
-	finish("after the second letter", false, 2, 1)
-	letters := rig.storedLetters(t)
-	if letters[0].EventID == letters[1].EventID || strings.Contains(letters[0].Payload, back.WentTo.SessionID) || !strings.Contains(letters[1].Payload, back.WentTo.SessionID) {
-		t.Fatalf("the letters are %+v, want a second one of its own that names %s", letters, back.WentTo.SessionID)
+	reports := rig.storedReady(t, "infra")
+	if len(reports) != 1 || reports[0].MissingSince == nil || *reports[0].MissingSince != kept[0].Time.UnixMilli() {
+		t.Fatalf("the project's wake lane holds the reports %+v, want one with mail missing since %s, the time of the first message after the start", reports, kept[0].Time)
 	}
 }
 
