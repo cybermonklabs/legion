@@ -42,6 +42,7 @@ type AttemptRow = AttemptIdentity &
   );
 
 export const commentIssuePath = /^\/api\/v1\/issues\/([A-Z][A-Z0-9]*-\d+)\/comments$/;
+const artifactIssuePath = /^\/api\/v1\/issues\/([A-Z][A-Z0-9]*-\d+)\/artifacts$/;
 
 async function readAttempts(file: FileHandle): Promise<AttemptRow[]> {
   return (await readReportRows(file, "create-attempt journal")).map<AttemptRow>((row) => {
@@ -97,10 +98,9 @@ interface AttemptState {
   unknown?: boolean;
 }
 
-export async function attemptsByKey(file: FileHandle, origin: string, path: string) {
+function attemptStates(rows: readonly AttemptRow[]) {
   const attempts = new Map<string, AttemptState>();
-  for (const row of await readAttempts(file)) {
-    if (row.origin !== origin || row.path !== path) continue;
+  for (const row of rows) {
     const state = attempts.get(row.key) ?? {};
     if (row.type === "dispatch_create_attempt") state.request ??= row;
     if (row.type === "dispatch_create_replanned") {
@@ -134,6 +134,58 @@ export async function attemptsByKey(file: FileHandle, origin: string, path: stri
     }
   }
   return attempts;
+}
+
+export async function attemptsByKey(file: FileHandle, origin: string, path: string) {
+  return attemptStates(
+    (await readAttempts(file)).filter((row) => row.origin === origin && row.path === path)
+  );
+}
+
+export async function priorReportArtifactCreates(
+  file: FileHandle,
+  origin: string,
+  currentIssue: string,
+  entryName: string
+) {
+  const partsPrefix = `${entryName.slice(0, -".md".length)}-`;
+  const byIssue = new Map<string, AttemptRow[]>();
+  for (const row of await readAttempts(file)) {
+    if (row.origin !== origin) continue;
+    const issue = artifactIssuePath.exec(row.path)?.[1];
+    if (!issue || issue === currentIssue) continue;
+    const rows = byIssue.get(issue) ?? [];
+    rows.push(row);
+    byIssue.set(issue, rows);
+  }
+  const active = [];
+  for (const [issue, rows] of byIssue) {
+    const path = `/api/v1/issues/${issue}/artifacts`;
+    const attempts = attemptStates(rows);
+    const replacements = new Set(
+      [...attempts.keys()].map((key) => replacementDispatchCreateKey(path, key))
+    );
+    for (const [key, state] of attempts) {
+      const { name, content } = state.request?.body ?? {};
+      if (
+        replacements.has(key) ||
+        typeof name !== "string" ||
+        typeof content !== "string" ||
+        (name !== entryName &&
+          !(
+            name.startsWith(partsPrefix) &&
+            /^(part|index)-\d+\.md$/.test(name.slice(partsPrefix.length))
+          ))
+      )
+        continue;
+      const keys = savedDispatchCreateKeys(path, key, attempts);
+      const latest = attempts.get(keys.at(-1) ?? key);
+      const started = latest?.firstPostAt === undefined ? attempts.get(keys.at(-2) ?? key) : latest;
+      if (started?.firstPostAt === undefined || started.refusal || started.confirmed) continue;
+      active.push({ issue, key, name, content });
+    }
+  }
+  return active;
 }
 
 export function replacementDispatchCreateKey(path: string, key: string): string {

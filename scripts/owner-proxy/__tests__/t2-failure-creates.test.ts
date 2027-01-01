@@ -147,7 +147,9 @@ if (command === "api" && (opt("--method") ?? "GET") === "GET") {
     : command === "artifact" && opt("--project") === "FIXTURE"
       ? [artifacts, { name: opt("--name"), content: opt("--content"), actor }]
       : [opt("--path"), JSON.parse(await readInput())];
-  if (![comments, artifacts, reportArtifacts].includes(path) && !(uncertaintyBudget && path === nextComments)) throw Error("Unexpected POST " + path);
+  const currentWarning = path === nextComments && scenario === "comment-unreadable";
+  const comment = path === comments || currentWarning || (uncertaintyBudget && path === nextComments);
+  if (!comment && ![artifacts, reportArtifacts].includes(path)) throw Error("Unexpected POST " + path);
   const key = opt("--idempotency-key");
   const typed = args.includes("--keyed-outcome");
   if (key && !typed) throw Error("The create did not request a typed outcome");
@@ -225,7 +227,7 @@ if (command === "api" && (opt("--method") ?? "GET") === "GET") {
       reply({ status: "refused", code: "TRANSACTION_TIMEOUT" });
       code = 1;
     }
-  } else if (previous.length === 0 && loseFirst) {
+  } else if (previous.length === 0 && loseFirst && !currentWarning) {
     stderr("The create committed before the response was lost");
     code = 1;
   } else if (scenario === "committed") {
@@ -233,7 +235,7 @@ if (command === "api" && (opt("--method") ?? "GET") === "GET") {
   } else if (scenario === "in-flight") {
     reply({ status: "in_flight" });
   } else {
-    const receipt = path === comments || (uncertaintyBudget && path === nextComments)
+    const receipt = comment
       ? { id, body: canonical(body.body) }
       : { id, ...body, kind: "doc" };
     reply(typed ? { status: replay ? "replayed" : "created", receipt } : receipt);
@@ -839,7 +841,12 @@ test.each(["comment", "comment-replay", "comment-unreadable"] as const)(
   (scenario) => {
     const { before, after, requests } = run(scenario);
     expect(before).toMatchObject({ ownerDelivered: false, pending: ["owner"] });
-    expect(requests.every(({ path }) => path === comments)).toBe(true);
+    const calls = requests.map(({ method, path }) => [method, path]);
+    expect(calls.slice(0, 3)).toEqual([
+      ["POST", comments],
+      ["GET", comments],
+      ["GET", comments],
+    ]);
     expect(requests[0]).toMatchObject({
       method: "POST",
       key: expect.stringMatching(/^owner-proxy:[a-f0-9]{64}$/),
@@ -851,15 +858,21 @@ test.each(["comment", "comment-replay", "comment-unreadable"] as const)(
     });
     const posts = requests.filter(({ method }) => method === "POST");
     if (scenario === "comment-replay") {
-      expect(requests.map(({ method }) => method)).toEqual(["POST", "GET", "GET", "POST"]);
+      expect(calls.slice(3)).toEqual([["POST", comments]]);
       expectSingleCreateAcrossRetry(posts);
     } else if (scenario === "comment-unreadable") {
       expect(posts).toHaveLength(2);
-      expect(posts[1]?.body?.body).toContain("could not confirm");
+      expect(calls.slice(3)).toEqual([["POST", nextComments]]);
+      expect(posts[1]?.body).toMatchObject({
+        actor: { kind: "session", id: second },
+        body: expect.stringContaining(
+          `could not confirm a Dispatch create for ${issue} for ${item}`
+        ),
+      });
       expect(posts[1]?.key).not.toBe(posts[0]?.key);
     } else {
       expect(posts).toHaveLength(1);
-      expect(requests.slice(1).every(({ method }) => method === "GET")).toBe(true);
+      expect(calls).toHaveLength(3);
     }
     expect(after).toMatchObject(
       scenario === "comment-unreadable"
