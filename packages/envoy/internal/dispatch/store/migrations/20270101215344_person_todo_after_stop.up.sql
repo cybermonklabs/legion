@@ -2,14 +2,16 @@
 -- Preserve old stop rows so a later resume cannot revive a launch bound before the stop.
 set local lock_timeout = '3s';
 
--- Moving between parked statuses keeps the original stop.
+-- Filing an issue in Triage does not stop work. Once a status move parks it,
+-- later moves between parked statuses keep that stop.
 create function public.workflow_task_status_stop(team_issue text, event_seq integer, event_payload jsonb)
 returns boolean language sql stable parallel safe security invoker as $$
     select case when event_payload->'changed' @> '"status"'::jsonb
         and event_payload->>'status' in ('backlog', 'icebox', 'triage') then
         coalesce((select previous.payload->>'status' from public.events previous
             where previous.issue_key = team_issue and previous.seq < event_seq
-                and previous.type in ('issue.created', 'issue.updated', 'issue.closed')
+                and (previous.type in ('issue.closed', 'issue.reopened')
+                    or previous.type = 'issue.updated' and previous.payload->'changed' @> '"status"'::jsonb)
                 and previous.payload ? 'status'
             order by previous.seq desc limit 1), '') not in ('backlog', 'icebox', 'triage')
         and (select label.payload->>'legion_label_change' from public.events label
