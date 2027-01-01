@@ -22,6 +22,7 @@ import type {
   TimelineTask,
 } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
+import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { card, dangerText, textMutedOnSurface } from "../../theme/shell-classes";
 import { ReplacingUploadNote } from "../artifacts/ArtifactUpload";
@@ -44,6 +45,7 @@ import {
   useStepRecords,
 } from "../steps/StepsTab";
 import { stepVariant } from "../steps/steps-model";
+import { useChartPlaceHeld, useTextStaysUnder } from "./chart-above-text";
 import { ownDocumentRefs } from "./own-documents";
 import { newestRun, planRuns } from "./plan-runs";
 import { type PlanTask, planTaskNamesQuery, planTasks } from "./plan-tasks";
@@ -269,6 +271,29 @@ function usePlanChart(issueKey: string, artifact: Artifact | undefined): PlanCha
   return { box, pending, shown };
 }
 
+function ChartPlace({ children, held }: { children: ReactNode; held: boolean }): ReactNode {
+  const place = useRef<HTMLDivElement>(null);
+  const [reach, setReach] = useState<number>();
+  // 60vh alone leaves the text in the first screen when the place starts low in it.
+  useLayoutEffect(() => {
+    const box = place.current;
+    if (held && box !== null) {
+      setReach(Math.max(0, window.innerHeight - box.getBoundingClientRect().top));
+    }
+  }, [held]);
+  return (
+    <div
+      className={held ? "min-h-[60vh]" : undefined}
+      data-testid={held ? "plan-timeline-place" : undefined}
+      ref={place}
+      style={held && reach !== undefined ? { minHeight: `max(60vh, ${reach}px)` } : undefined}
+    >
+      {held ? <LoadingSkeleton label="Timeline loading" /> : null}
+      {children}
+    </div>
+  );
+}
+
 function PlanChart({
   artifact,
   box,
@@ -322,7 +347,6 @@ function Tasks({
   documentPending = false,
   legacy,
   markEmpty,
-  onOpenStep,
 }: {
   active: boolean;
   addressed: string | undefined;
@@ -333,7 +357,6 @@ function Tasks({
   documentPending?: boolean;
   legacy: boolean;
   markEmpty: boolean;
-  onOpenStep: ((stepId: string) => void) | undefined;
 }): ReactNode {
   const [runsRequested, setRunsRequested] = useState(legacy || addressed !== undefined);
   const query = useStepRecords(
@@ -485,19 +508,43 @@ function Tasks({
 
   return (
     <>
-      {chart.shown ? (
-        <PlanChart
-          artifact={artifact}
-          box={chart.box}
-          issueKey={issueKey}
-          onOpenStep={onOpenStep}
-        />
-      ) : null}
       {variant === null ? null : <p className={`text-sm ${textMutedOnCanvas}`}>{variant}</p>}
       {awaitingTarget ? notice : null}
       {cards}
       {other}
     </>
+  );
+}
+
+function ChartAbove({
+  artifact,
+  chart,
+  held,
+  issueKey,
+  onOpenStep,
+  placed,
+}: {
+  artifact: Artifact | undefined;
+  chart: PlanChartState;
+  held: boolean;
+  issueKey: string;
+  onOpenStep: ((stepId: string) => void) | undefined;
+  placed: (box: HTMLDivElement | null) => void;
+}): ReactNode {
+  const drawn = chart.shown || held;
+  return (
+    <div className="mb-4" hidden={!drawn} ref={placed}>
+      {drawn ? (
+        <ChartPlace held={held}>
+          <PlanChart
+            artifact={artifact}
+            box={chart.box}
+            issueKey={issueKey}
+            onOpenStep={onOpenStep}
+          />
+        </ChartPlace>
+      ) : null}
+    </div>
   );
 }
 
@@ -509,13 +556,20 @@ export function PlanTab({
   issueKey,
   onOpenStep,
 }: RoleDocumentTabProps): ReactNode {
-  const { key, pathname, search } = useLocation();
+  const { hash, key, pathname, search } = useLocation();
   const legacy = pathname.endsWith("/steps");
   const addressed = new URLSearchParams(search).get("task") || undefined;
   const saved = active && (legacy || addressed !== undefined);
   const addressPosition = useMemo<RunAddress | undefined>(
     () => (saved ? { arrival: key, readerMoved: false } : undefined),
     [key, saved]
+  );
+  const [chartAbove, setChartAbove] = useState<HTMLDivElement | null>(null);
+  const held = useChartPlaceHeld(issueKey, artifact);
+  useTextStaysUnder(
+    chartAbove,
+    active && hash.startsWith("#b-") ? `${key}${hash}` : undefined,
+    artifact === undefined || documentHasWords !== undefined
   );
   useLayoutEffect(() => {
     if (addressPosition === undefined) return;
@@ -527,6 +581,14 @@ export function PlanTab({
   if (artifact === undefined) {
     return (
       <div data-testid="plan-empty">
+        <ChartAbove
+          artifact={artifact}
+          chart={chart}
+          issueKey={issueKey}
+          onOpenStep={onOpenStep}
+          held={held}
+          placed={setChartAbove}
+        />
         <EmptyState
           elementTiming="issue-panel-empty"
           label="Plan empty state"
@@ -544,7 +606,6 @@ export function PlanTab({
           issueKey={issueKey}
           legacy={legacy}
           markEmpty={false}
-          onOpenStep={onOpenStep}
         />
       </div>
     );
@@ -552,6 +613,14 @@ export function PlanTab({
 
   return (
     <section className="space-y-4" data-testid="plan-tab">
+      <ChartAbove
+        artifact={artifact}
+        chart={chart}
+        issueKey={issueKey}
+        onOpenStep={onOpenStep}
+        held={held}
+        placed={setChartAbove}
+      />
       <div className="flex flex-wrap items-center gap-2" data-testid="plan-approval">
         <ApprovalChip artifact={artifact} />
       </div>
@@ -566,7 +635,6 @@ export function PlanTab({
         issueKey={issueKey}
         legacy={legacy}
         markEmpty={documentHasWords === false}
-        onOpenStep={onOpenStep}
       />
     </section>
   );

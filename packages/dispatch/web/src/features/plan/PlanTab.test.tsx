@@ -8,16 +8,23 @@ import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 
 import { graphNode } from "../../__tests__/graph-fixture";
 import { ApiError, api } from "../../api/client";
-import { issueStepsQuery, issueTimelineQuery } from "../../api/queries";
+import {
+  artifactBlocksQuery,
+  issueQuery,
+  issueStepsQuery,
+  issueTimelineQuery,
+} from "../../api/queries";
 import type {
   Artifact,
   ArtifactApproval,
   ArtifactBlock,
   GraphReferences,
+  IssueDetails,
   IssueSteps,
   IssueTimeline,
 } from "../../api/types";
 import { theReaderIsScrolling } from "../doc/readers-scroll";
+import { issueDetails } from "../issue-page/decisions-filter/decisions-fixtures";
 import {
   pullRequest,
   timelineDocument,
@@ -99,6 +106,7 @@ const blocks: ArtifactBlock[] = [
 
 interface TabOptions {
   readonly children?: ReactNode;
+  readonly issue?: IssueDetails;
   readonly onOpenStep?: (stepId: string) => void;
   readonly timeline?: IssueTimeline | Promise<IssueTimeline> | (() => Promise<IssueTimeline>);
 }
@@ -108,7 +116,7 @@ function renderTab(
   artifactBlocks: readonly ArtifactBlock[] | ApiError = blocks,
   path = "/",
   navigation = false,
-  { children, onOpenStep, timeline = timelineRead() }: TabOptions = {}
+  { children, issue, onOpenStep, timeline = timelineRead() }: TabOptions = {}
 ) {
   const getArtifactBlocks = spyOn(api, "getArtifactBlocks");
   if (artifactBlocks instanceof ApiError) getArtifactBlocks.mockRejectedValue(artifactBlocks);
@@ -130,6 +138,7 @@ function renderTab(
   const client = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
+  if (issue !== undefined) client.setQueryData(issueQuery("CORE-1").queryKey, issue);
   const view = render(
     <MemoryRouter initialEntries={[path]}>
       <QueryClientProvider client={client}>
@@ -957,7 +966,7 @@ function chartRows(): HTMLElement[] {
   ];
 }
 
-test("the timeline stands under the plan's text and above its steps", async () => {
+test("the timeline stands above the plan's text and its steps", async () => {
   renderTab(plan(), blocks, "/issues/CORE-1/plan", false, {
     children: <p data-testid="plan-text">How CORE-1 is built.</p>,
     timeline: timelineRead([timelineTask("t1")]),
@@ -965,10 +974,23 @@ test("the timeline stands under the plan's text and above its steps", async () =
   const drawn = await chart();
   const steps = await screen.findByTestId("plan-tasks");
   const following = Node.DOCUMENT_POSITION_FOLLOWING;
-  expect(screen.getByTestId("plan-text").compareDocumentPosition(drawn) & following).toBe(
-    following
-  );
-  expect(drawn.compareDocumentPosition(steps) & following).toBe(following);
+  for (const below of [
+    screen.getByTestId("plan-approval"),
+    screen.getByTestId("plan-text"),
+    steps,
+  ]) {
+    expect(drawn.compareDocumentPosition(below) & following).toBe(following);
+  }
+});
+
+test("without a plan the timeline stands above the command that makes one", async () => {
+  renderTab(undefined, [], "/issues/CORE-1/plan", false, {
+    timeline: timelineRead([], { outputs: [pullRequest(41)] }),
+  });
+  const drawn = await chart();
+  const following = Node.DOCUMENT_POSITION_FOLLOWING;
+  const command = screen.getByText("dispatch artifact --issue CORE-1 --name plan.md");
+  expect(drawn.compareDocumentPosition(command) & following).toBe(following);
 });
 
 test("the chart's rows stand in the order of the steps, also where a step comes before the step it needs", async () => {
@@ -1170,12 +1192,145 @@ test("a task address lands on its card again once the chart above it has drawn",
   }
 });
 
-test("a failed timeline read shows Retry and stops reading the timeline", async () => {
+function timelinePlace(): HTMLElement | null {
+  return screen.queryByTestId("plan-timeline-place");
+}
+
+async function answerWith(
+  answer: {
+    readonly promise: Promise<IssueTimeline>;
+    readonly resolve: (read: IssueTimeline) => void;
+  },
+  read: IssueTimeline
+): Promise<void> {
+  await act(async () => {
+    answer.resolve(read);
+    await answer.promise;
+  });
+}
+
+test("while the timeline is read its place holds the timeline's waiting tree with the loading look, and closes when the answer has nothing to draw", async () => {
+  const answer = Promise.withResolvers<IssueTimeline>();
+  renderTab(plan(), blocks, "/issues/CORE-1/plan", false, {
+    children: <p data-testid="plan-text">How CORE-1 is built.</p>,
+    timeline: answer.promise,
+  });
+  const place = await screen.findByTestId("plan-timeline-place");
+  expect(within(place).getByRole("status", { name: "Timeline loading" })).toBeDefined();
+  const waiting = await within(place).findByRole("tree", { name: TIMELINE_WORDS.tasks });
+  expect(waiting.getAttribute("aria-busy")).toBe("true");
+  const following = Node.DOCUMENT_POSITION_FOLLOWING;
+  expect(place.compareDocumentPosition(screen.getByTestId("plan-text")) & following).toBe(
+    following
+  );
+  await answerWith(answer, timelineRead());
+  await waitFor(() => expect(timelinePlace()).toBeNull());
+  expect(screen.queryByRole("tree", { name: TIMELINE_WORDS.tasks })).toBeNull();
+});
+
+test("when the answer has work the chart draws where the place stood, in the same tree", async () => {
+  const answer = Promise.withResolvers<IssueTimeline>();
+  renderTab(plan(), blocks, "/issues/CORE-1/plan", false, { timeline: answer.promise });
+  const place = await screen.findByTestId("plan-timeline-place");
+  const box = within(place).getByTestId("plan-timeline");
+  await within(box).findByRole("tree", { name: TIMELINE_WORDS.tasks });
+  await answerWith(answer, timelineRead([timelineTask("t1")]));
+  await waitFor(() => expect(timelinePlace()).toBeNull());
+  expect(screen.getByTestId("plan-timeline")).toBe(box);
+  await waitFor(() => expect(box.querySelector('[data-timeline-task="t1"]')).not.toBeNull());
+  expect(screen.queryByRole("status", { name: "Timeline loading" })).toBeNull();
+});
+
+function notes(): Artifact {
+  const { role: _role, ...document } = plan();
+  return { ...document, id: "artifact-notes", name: "notes.md", slug: "notes-md" };
+}
+
+const PROSE = blocks.filter((block) => block.type !== "plan_task");
+const DOCUMENT_BESIDE: IssueDetails["artifacts"] = [
+  ...(issueDetails().artifacts ?? []),
+  plan(),
+  notes(),
+];
+
+test.each([
+  {
+    label: "nothing beside its own spec and a plan of prose",
+    opens: false,
+    planBlocks: PROSE,
+    read: {},
+  },
+  { label: "a plan task", opens: true, planBlocks: blocks, read: {} },
+  { label: "a route", opens: true, planBlocks: PROSE, read: { route: "legion" } },
+  {
+    label: "a pull request",
+    opens: true,
+    planBlocks: PROSE,
+    read: {
+      pull_request: {
+        number: 41,
+        repo: "acme/widgets",
+        state: "open" as const,
+        url: "https://github.com/acme/widgets/pull/41",
+      },
+    },
+  },
+  {
+    label: "a document beside its own",
+    opens: true,
+    planBlocks: PROSE,
+    read: { artifacts: DOCUMENT_BESIDE },
+  },
+])(
+  "an issue whose read and plan show $label keep the chart's place open once the plan is read: $opens",
+  async ({ opens, planBlocks, read }) => {
+    const answer = Promise.withResolvers<IssueTimeline>();
+    const { client } = renderTab(plan(), planBlocks, "/issues/CORE-1/plan", false, {
+      issue: {
+        ...issueDetails(),
+        artifacts: [...(issueDetails().artifacts ?? []), plan()],
+        key: "CORE-1",
+        plan_artifact_id: "artifact-2",
+        ...read,
+      },
+      timeline: answer.promise,
+    });
+    await waitFor(() =>
+      expect(client.getQueryState(artifactBlocksQuery("artifact-2").queryKey)?.status).toBe(
+        "success"
+      )
+    );
+    await waitFor(() => expect(timelinePlace() !== null).toBe(opens));
+    await answerWith(answer, timelineRead());
+    await waitFor(() => expect(timelinePlace()).toBeNull());
+  }
+);
+
+test("an issue with no plan and no other work never opens the chart's place", async () => {
+  const answer = Promise.withResolvers<IssueTimeline>();
+  renderTab(undefined, blocks, "/issues/CORE-1/plan", false, {
+    issue: { ...issueDetails(), key: "CORE-1" },
+    timeline: answer.promise,
+  });
+  expect(timelinePlace()).toBeNull();
+  expect(await screen.findByLabelText("Plan empty state")).toBeDefined();
+  expect(timelinePlace()).toBeNull();
+  await answerWith(answer, timelineRead());
+  expect(timelinePlace()).toBeNull();
+});
+
+test("a failed timeline read of an issue with no open place shows Retry and stops reading the timeline", async () => {
   const unavailable = () =>
     new Promise<IssueTimeline>((_, reject) => {
       setTimeout(() => reject(new ApiError(503, { error: "timeline unavailable" })), 0);
     });
-  const { getIssueTimeline } = renderTab(plan(), blocks, "/issues/CORE-1/plan", false, {
+  const { getIssueTimeline } = renderTab(plan(), PROSE, "/issues/CORE-1/plan", false, {
+    issue: {
+      ...issueDetails(),
+      artifacts: [...(issueDetails().artifacts ?? []), plan()],
+      key: "CORE-1",
+      plan_artifact_id: "artifact-2",
+    },
     timeline: unavailable,
   });
   expect(await screen.findByRole("button", { name: "Retry" })).toBeDefined();
@@ -1187,4 +1342,14 @@ test("a failed timeline read shows Retry and stops reading the timeline", async 
   // The chart's own read mounts after the failure and reads once more.
   expect(first).toBeLessThanOrEqual(2);
   expect(await reads()).toBe(first);
+  expect(timelinePlace()).toBeNull();
+});
+
+test("a failed read shows the chart's own error and Retry, not the open place", async () => {
+  renderTab(plan(), blocks, "/issues/CORE-1/plan", false, {
+    timeline: Promise.reject(new ApiError(503, { error: "timeline unavailable" })),
+  });
+  expect(await screen.findByRole("button", { name: "Retry" })).toBeDefined();
+  expect(screen.getByText(TIMELINE_WORDS.unreadable)).toBeDefined();
+  expect(timelinePlace()).toBeNull();
 });
