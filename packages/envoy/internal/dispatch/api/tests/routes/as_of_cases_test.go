@@ -3,6 +3,7 @@
 package routes_test
 
 import (
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -12,10 +13,12 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -49,7 +52,9 @@ func TestARouteWithCasesTakesAsOfForTheCasesThatAnswerAPastTime(t *testing.T) {
 			send := func(query string) *httptest.ResponseRecorder {
 				recorder.Runs = nil
 				response := httptest.NewRecorder()
-				chain.ServeHTTP(response, testserver.AsOfProbeAt(t, table, entry.Route, query, ""))
+				request := testserver.AsOfProbeAt(t, table, entry.Route, query, "")
+				request.Header.Set(contracts.IdempotencyKeyHeader, apitest.ReadOnlyProbeKey+"-"+entry.Name)
+				chain.ServeHTTP(response, request)
 				return response
 			}
 			if present := send(""); present.Code != http.StatusNoContent || !slices.Equal(recorder.Runs, []string{""}) {
@@ -135,5 +140,30 @@ func TestATokenWithACutIsAnsweredByTheCasesThatAnswerAPastTime(t *testing.T) {
 	}
 	if answered == 0 || refused == 0 {
 		t.Fatalf("%d cases answered the token and %d refused it, want each above zero", answered, refused)
+	}
+}
+
+// The walk of the stored texts reads a case in the variants of its own parameters: the address
+// refuses a parameter of another case.
+func TestACaseIsReadInTheVariantsOfItsOwnParameters(t *testing.T) {
+	t.Parallel()
+	row := testserver.MadeUpRows(&api.ServerForTest{Server: &core.Server{}})[0]
+	ofIssue := row.Cases["issue"]
+	ofIssue.Entry.Query = struct {
+		AsOf  string `query:"as_of"`
+		Order string `query:"order" enum:"newest,oldest"`
+	}{}
+	row.Cases["issue"] = ofIssue
+	read := map[string][]string{}
+	for _, entry := range requestkit.MountRowForTest(row)[0].Entries {
+		for _, variant := range testserver.StoredTextVariants(entry.Route, "then") {
+			read[entry.Name] = append(read[entry.Name], variant.Name)
+		}
+	}
+	if want := map[string][]string{
+		"mine":  {"as the target asks"},
+		"issue": {"as the target asks", "order=newest", "order=oldest", "as_of=then"},
+	}; !maps.EqualFunc(read, want, slices.Equal) {
+		t.Errorf("the cases are read in the variants %v, want %v", read, want)
 	}
 }

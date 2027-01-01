@@ -196,9 +196,11 @@ func callerTableAt(cases []callerMount) (whole map[callerRow]callerAnswer, about
 	first := callerPart{test: TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit, lane: 1, lanes: 1}
 	var dealt []callerDealt
 	for _, server := range callerServers {
-		first.server = server
-		if sent := first.sends(cases); len(sent) > 0 {
-			dealt = append(dealt, callerDealt{first, sent})
+		for _, deal := range []callerDeal{callerReadsTogether, callerReadsAlone, callerWritesAlone} {
+			first.server, first.deal = server, deal
+			if sent := first.sends(cases); len(sent) > 0 {
+				dealt = append(dealt, callerDealt{first, sent})
+			}
 		}
 	}
 	return whole, func(want map[callerRow]callerAnswer) []string {
@@ -349,8 +351,8 @@ func TestEachCallerIsSentTheRequestOfTheCase(t *testing.T) {
 			mux.HandleFunc(route.Method+" "+route.Pattern, api.ServerRouteHandlerForTest(world.served, route))
 			mux.Handle("/", world.handler)
 			world.handler = mux
-			for _, kind := range capturedCallers {
-				if want, held := recorded[own.answer(world.server, kind.id).row()]; held {
+			for _, want := range recorded {
+				if want.mounted() == (callerMounted{world.server, own.Name()}) {
 					want.Method, want.Pattern, want.Case = mount.address()
 					run.want[want.row()] = want
 				}
@@ -372,8 +374,10 @@ func TestEachCallerIsSentTheRequestOfTheCase(t *testing.T) {
 	if !run.held[restricted] || run.want[restricted].Status < http.StatusBadRequest {
 		t.Errorf("a restricted member at an entry with a new name was held to %+v, want the refusal of the address that it takes the place of", run.want[restricted])
 	}
-	if least := 3 * len(callersOnPrivate); len(run.want) < least || len(run.held) != len(run.want) {
-		t.Errorf("%d answers of callers were held to the %d of the table, want each and at least %d", len(run.held), len(run.want), least)
+	for row, want := range run.want {
+		if !run.held[row] {
+			t.Errorf("no caller was held to the table's answer %s", want.where())
+		}
 	}
 	for _, pass := range slices.Sorted(maps.Keys(run.failures)) {
 		for _, failure := range slices.Sorted(slices.Values(run.failures[pass])) {

@@ -28,7 +28,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
-func variantsOf(route core.ApiRouteForTest, cut string) []apitest.ReadVariant {
+// StoredTextVariants are the variants in which the walk of the stored texts reads route: by each
+// parameter of its own in apitest.VariantKeys, a case by those of its entry, and at cut where it
+// answers a past time.
+func StoredTextVariants(route core.ApiRouteForTest, cut string) []apitest.ReadVariant {
 	variants := []apitest.ReadVariant{{Name: "as the target asks"}}
 	if params := core.ApiRouteShapeForTest(route).Params; params != nil {
 		shape := reflect.TypeOf(params)
@@ -78,7 +81,7 @@ func (w *DriveWorld) DriveStoredText(t *testing.T, route core.ApiRouteForTest, t
 	namedPlain, logged := map[string]bool{}, map[string]bool{}
 	readings := 0
 	for _, target := range targets {
-		for _, variant := range variantsOf(route, cut) {
+		for _, variant := range StoredTextVariants(route, cut) {
 			asked := target
 			if strings.HasPrefix(variant.Query, "as_of=") && slices.Contains(route.Refusals, core.FormNotServedAtACutRefusal) {
 				asked = strings.Replace(target, "include=text,blocks", "include=blocks", 1)
