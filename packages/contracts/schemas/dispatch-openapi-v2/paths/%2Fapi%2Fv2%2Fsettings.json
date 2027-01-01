@@ -1,0 +1,319 @@
+{
+  "get": {
+    "description": "The settings of this Dispatch, each part that include names. include=merge_bot adds merge_bot: for each repository that the merge window serves in this Dispatch, by owner/name in lower case, whether an operator's stop of the merge bot's landings stands (stopped), and the reason, updated_by and updated_at of the last stop or resume, each null where nobody ever stopped the landings there. While a stop stands, the merge bot posts no merge-bot success and sends no merge call in the repository. A read that names no part answers {}. A restricted member gets the settings without merge_bot, and no refusal. 404 FEATURE_OFF where this Dispatch holds no merge bot records.",
+    "operationId": "getApiV2Settings",
+    "parameters": [
+      {
+        "name": "include",
+        "in": "query",
+        "schema": {
+          "items": {
+            "enum": [
+              "merge_bot"
+            ],
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      {
+        "name": "session",
+        "in": "query",
+        "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+        "schema": {
+          "type": "string"
+        }
+      }
+    ],
+    "responses": {
+      "default": {
+        "description": "A refusal: an RFC 9457 problem of its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
+            }
+          }
+        }
+      },
+      "200": {
+        "description": "OK",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/SettingsAnswer"
+            }
+          }
+        }
+      },
+      "304": {
+        "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body.",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "400": {
+        "description": "Bad Request",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/QueryKeyUnknownBodyProblem"
+                },
+                {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    "x-auth": "any",
+    "x-refusal-codes": {
+      "APPROVE_ONLY_TOKEN": 403,
+      "AS_OF_TOKEN_NOT_SERVED": 403,
+      "BROKER_TOKEN_KEY_MISMATCH": 401,
+      "BROKER_TOKEN_NOT_ACTIVE": 401,
+      "BROKER_TOKEN_NOT_A_SESSION": 401,
+      "BROKER_TOKEN_PROOF_INVALID": 401,
+      "BROKER_TOKEN_RATE_LIMITED": 429,
+      "BROKER_UNAVAILABLE": 503,
+      "DEPLOYS_ONLY_TOKEN": 403,
+      "FEATURE_OFF": 404,
+      "IDENTITY_ERROR": 500,
+      "INTERNAL": 500,
+      "INVALID_QUERY": 400,
+      "INVALID_UTF8": 400,
+      "NO_IDENTITY": 401,
+      "NUL_CHARACTER": 400,
+      "OIDC_ISSUER_UNAVAILABLE": 503,
+      "OIDC_TOKEN_INVALID": 401,
+      "PROOF_STORE_UNAVAILABLE": 503,
+      "QUERY_KEY_UNKNOWN": 400,
+      "READ_ONLY_TOKEN": 403,
+      "REQUEST_TIMEOUT": 503,
+      "RESULTS_ONLY_TOKEN": 403,
+      "SIGNIN_UNAVAILABLE": 503,
+      "TOKEN_EXPIRED": 401,
+      "TOKEN_REVOKED": 401,
+      "TRANSACTION_TIMEOUT": 503,
+      "UNAUTHORIZED": 401
+    }
+  },
+  "patch": {
+    "description": "Change the settings of this Dispatch. The body holds merge_bot alone: {\"\u003cowner/name\u003e\": {\"stopped\": true or false, \"reason\": \"...\"}} for each repository it changes, named in any case. stopped true stops the merge bot's landings in the repository and false resumes them; reason says why, 1 to 500 characters, both ways. The bot reads the stop before each merge-bot success that it posts and each merge call that it sends, so a landing under way stops before its next merge call; a merge already sent finishes, and the stagings stay. The changes are made in one transaction, each as the caller, and a change to the state that stands changes and records nothing. Any person may stop or resume the landings: a person's sign-in or personal token, or the owner proxy's token; a credential that acts for no person is refused, and so is a restricted member. A repository that the merge window does not serve in this Dispatch, a key that is no owner/name, two keys of one repository, a missing stopped and a missing or empty reason are 400 INVALID_INPUT, and a longer reason 400 CAP_EXCEEDED; each writes nothing. Answers 200 with the settings' merge_bot as GET /api/v2/settings?include=merge_bot answers it. 404 FEATURE_OFF where this Dispatch holds no merge bot records.",
+    "operationId": "patchApiV2Settings",
+    "parameters": [
+      {
+        "name": "Idempotency-Key",
+        "in": "header",
+        "description": "Send once as a bare key or an RFC 9651 String. Quoted and bare spellings name the same logical key; replies echo this request's spelling. With invocation headers it is a step key, separate from plain keys. Required with invocation headers; otherwise optional.",
+        "schema": {
+          "pattern": "^[ \\t]*(?:[A-Za-z0-9._:-]{1,128}|\"[A-Za-z0-9._:-]{1,128}\")[ \\t]*$",
+          "type": "string"
+        }
+      },
+      {
+        "name": "Dispatch-Invocation-Id",
+        "in": "header",
+        "description": "Opaque, case-sensitive invocation id in the key alphabet. Send once together with Dispatch-Invocation-Digest and a valid Idempotency-Key. Omit both invocation headers for a plain keyed write.",
+        "schema": {
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9._:-]{1,128}$",
+          "type": "string"
+        }
+      },
+      {
+        "name": "Dispatch-Invocation-Digest",
+        "in": "header",
+        "description": "The caller's SHA-256 of the invocation's inputs: exactly 64 ASCII hexadecimal digits, compared byte-for-byte including case. Send once together with Dispatch-Invocation-Id and a valid Idempotency-Key. A different digest for the same live invocation is 422 KEY_REUSED and runs nothing.",
+        "schema": {
+          "maxLength": 64,
+          "pattern": "^[0-9A-Fa-f]{64}$",
+          "type": "string"
+        }
+      },
+      {
+        "name": "session",
+        "in": "query",
+        "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+        "schema": {
+          "type": "string"
+        }
+      }
+    ],
+    "requestBody": {
+      "content": {
+        "application/json": {
+          "schema": {
+            "$ref": "#/components/schemas/SettingsChangeInput"
+          }
+        }
+      },
+      "required": true
+    },
+    "responses": {
+      "default": {
+        "description": "A refusal: an RFC 9457 problem of its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/ProblemWithInvocationSteps"
+            }
+          }
+        }
+      },
+      "200": {
+        "description": "OK",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/SettingsAnswer"
+            }
+          },
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
+            }
+          }
+        }
+      },
+      "400": {
+        "description": "Bad Request",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/QueryKeyUnknownBodyProblemWithInvocationSteps"
+                },
+                {
+                  "$ref": "#/components/schemas/ProblemWithInvocationSteps"
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    "x-auth": "any",
+    "x-oauth-scopes": [
+      "person"
+    ],
+    "x-refusal-codes": {
+      "ACTOR_SESSION_MISMATCH": 403,
+      "ANSWER_NOT_KEPT": "*",
+      "APPROVE_ONLY_TOKEN": 403,
+      "BROKER_TOKEN_KEY_MISMATCH": 401,
+      "BROKER_TOKEN_NOT_ACTIVE": 401,
+      "BROKER_TOKEN_NOT_A_SESSION": 401,
+      "BROKER_TOKEN_PROOF_INVALID": 401,
+      "BROKER_TOKEN_RATE_LIMITED": 429,
+      "BROKER_UNAVAILABLE": 503,
+      "CAP_EXCEEDED": 400,
+      "DELEGATION_ONLY_TOKEN": 403,
+      "DEPLOYS_ONLY_TOKEN": 403,
+      "EPOCH_INPUT": 400,
+      "EPOCH_NOT_RAISED": 409,
+      "FEATURE_OFF": 404,
+      "GOING_REQUEST_NOT_FOUND": 404,
+      "IDENTITY_ERROR": 500,
+      "INTERNAL": 500,
+      "INVALID_INPUT": 400,
+      "INVALID_JSON": 400,
+      "INVALID_QUERY": 400,
+      "INVALID_UTF8": 400,
+      "JSON_CONTENT_TYPE": 415,
+      "KEY_COMMITTED": 409,
+      "KEY_INVALID": 400,
+      "KEY_IN_FLIGHT": 409,
+      "KEY_REUSED": 422,
+      "LOGIN_CHANGED": 409,
+      "NO_IDENTITY": 401,
+      "NUL_CHARACTER": 400,
+      "OAUTH_SCOPE_REQUIRED": 403,
+      "OIDC_ISSUER_UNAVAILABLE": 503,
+      "OIDC_TOKEN_INVALID": 401,
+      "PROJECT_SCOPE_DEPLOYMENT": 403,
+      "PROOF_STORE_UNAVAILABLE": 503,
+      "QUERY_KEY_UNKNOWN": 400,
+      "READ_ONLY_TOKEN": 403,
+      "REQUEST_BODIES_BUSY": 503,
+      "REQUEST_BODY_UNREADABLE": 400,
+      "REQUEST_TOO_LARGE": 413,
+      "RESTRICTED_MEMBER": 403,
+      "RESULTS_ONLY_TOKEN": 403,
+      "SIGNIN_UNAVAILABLE": 503,
+      "SIGN_IN_REQUIRED": 403,
+      "STALE_EPOCH": 409,
+      "TOKEN_EXPIRED": 401,
+      "TOKEN_REVOKED": 401,
+      "TRANSACTION_TIMEOUT": 503,
+      "UNAUTHORIZED": 401
+    },
+    "x-write-scope": "deployment"
+  }
+}

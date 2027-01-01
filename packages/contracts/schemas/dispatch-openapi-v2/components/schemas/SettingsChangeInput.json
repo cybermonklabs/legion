@@ -1,0 +1,18 @@
+{
+  "properties": {
+    "merge_bot": {
+      "additionalProperties": {
+        "$ref": "#/components/schemas/MergeBotChange"
+      },
+      "description": "The stop of the merge bot's landings in each repository that it names by owner/name, in any case.",
+      "type": [
+        "object",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "merge_bot"
+  ],
+  "type": "object"
+}

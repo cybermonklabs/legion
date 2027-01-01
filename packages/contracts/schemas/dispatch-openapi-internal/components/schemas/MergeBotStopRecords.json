@@ -1,0 +1,31 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "items": {
+      "items": {
+        "$ref": "#/components/schemas/MergeBotStopRecord"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "next": {
+      "description": "The address of the next page; null on the last page.",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "total": {
+      "description": "How many stops match repo, or how many there are where the read names no repo.",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "items",
+    "total",
+    "next"
+  ],
+  "type": "object"
+}

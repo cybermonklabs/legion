@@ -1,0 +1,60 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "cleared_at": {
+      "description": "When the landings resumed; null while the stop stands.",
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "cleared_by": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Actor"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Who resumed the landings; null while the stop stands."
+    },
+    "cleared_reason": {
+      "description": "Why the landings resumed, in the words of cleared_by; null while the stop stands.",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "id": {
+      "type": "string"
+    },
+    "reason": {
+      "description": "Why the landings stopped, in the words of stopped_by.",
+      "type": "string"
+    },
+    "repo": {
+      "description": "owner/name in lower case.",
+      "type": "string"
+    },
+    "stopped_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "stopped_by": {
+      "$ref": "#/components/schemas/Actor"
+    }
+  },
+  "required": [
+    "id",
+    "repo",
+    "stopped_by",
+    "reason",
+    "stopped_at",
+    "cleared_by",
+    "cleared_at",
+    "cleared_reason"
+  ],
+  "type": "object"
+}
