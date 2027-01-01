@@ -187,12 +187,13 @@ func (s *Server) recordReview(w http.ResponseWriter, r *http.Request, actor mode
 	}
 	appended := []*model.Event{}
 	var askID *string
+	var dismissed asking.Dismissal
 	if open != nil {
 		selected := docs.ApprovalOptionApprove
 		if state == "changes_requested" {
 			selected = docs.ApprovalOptionRequestChanges
 		}
-		answered, event, err := conversationkit.Of(s.Server).AskUses().AnswerRequest(documentCtx, tx, ledger, open.ID, []string{selected}, reason, actor)
+		answered, event, err := conversationkit.Of(s.Server).AskUses().AnswerRequest(documentCtx, tx, ledger, open.ID, []string{selected}, reason, actor, &dismissed)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
@@ -210,6 +211,7 @@ func (s *Server) recordReview(w http.ResponseWriter, r *http.Request, actor mode
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	dismissed.Note(r.Context())
 	s.PublishAt(r.Context(), ledger.CommittedAt(), core.AppendedEvents(appended...)...)
 	if reason != nil {
 		graphkit.Of(s.Server).StoreDisplayTrees(r.Context(), artifact.ID, *reason)
