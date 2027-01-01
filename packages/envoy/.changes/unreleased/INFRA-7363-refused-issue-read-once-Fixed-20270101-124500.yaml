@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The page of an issue you cannot read shows "Issue not found" once and stays there. It no longer falls back to loading for a moment while the margin asks for the same issue again.
+time: 2027-01-01T12:45:00Z
+custom:
+  Issue: INFRA-7363

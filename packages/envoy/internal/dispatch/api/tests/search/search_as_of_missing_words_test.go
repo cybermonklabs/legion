@@ -133,7 +133,7 @@ func TestASearchAtACutAnswersTheSameWhereVersionsStandWithoutTheirWords(t *testi
 	}
 
 	takeEveryVersionsWordsOut(t, w.database)
-	apitest.SeedExec(t, w.database, "make no words", `create or replace function public.document_version_words(text) returns tsvector
+	apitest.SeedExec(t, w.database, "make no words", `create or replace function public.document_version_words(p_text text) returns tsvector
 		language sql immutable strict as 'select ''''::tsvector'`)
 	if found := documents("without words"); len(found) != 0 {
 		t.Errorf("where no words can be made, the search at the cut still finds the documents %v, so it does not rest on them", found)

@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 func IssueCreateScopeRefusal(message string) *apicode.Refused {
@@ -17,7 +18,7 @@ func refusesIssueCreator(s *Server, _ *http.Request, actor model.Actor, _ bool) 
 	return s.Deps.IssueCreateScope && !actor.Credential.Holds(model.ScopePerson) && !actor.Credential.Holds(model.ScopeIssueCreate)
 }
 
-func refuseIssueCreateWithNeitherScope(s *Server, w http.ResponseWriter, r *http.Request, _ CallerRule) {
+func refuseIssueCreateWithNeitherScope(s *Server, w http.ResponseWriter, r *http.Request, _ routing.Caller) {
 	s.WriteHandlerError(w, r, IssueCreateScopeRefusal(IssueCreateNeitherScopeText))
 }
 
