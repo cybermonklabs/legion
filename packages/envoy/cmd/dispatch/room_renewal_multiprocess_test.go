@@ -77,6 +77,12 @@ func startRenewingHub(t *testing.T) (hub *testnatscallout.Hub, tokenFile string)
 	return hub, tokenFile
 }
 
+func openedPostgresAwareness(t *testing.T, notification string) (members map[string]any) {
+	t.Helper()
+	openPostgresAwareness(t, notification, &members)
+	return members
+}
+
 func TestServersThatRenewTheirBusLoginSendNoCursorOnPostgres(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
@@ -103,7 +109,9 @@ func TestServersThatRenewTheirBusLoginSendNoCursorOnPostgres(t *testing.T) {
 	bob := openOutageBrowser(t, pair.b, "bob", bobAwarenessClient, artifactID)
 	requireCursorCrosses(t, alice, bob, 1)
 	requireCursorCrosses(t, bob, alice, 1)
-	t.Logf("as the servers started they sent on Postgres: %q", postgresAwarenessBefore(t, pair, listener, `{"renewal_test_barrier":"started"}`))
+	for _, sent := range postgresAwarenessBefore(t, pair, listener, `{"renewal_test_barrier":"started"}`) {
+		t.Logf("as the servers started, one sent on Postgres: %v", openedPostgresAwareness(t, sent))
+	}
 
 	renewedA, renewedB := renewals(pair.a), renewals(pair.b)
 	moves, longest := 0, time.Duration(0)
@@ -119,6 +127,6 @@ func TestServersThatRenewTheirBusLoginSendNoCursorOnPostgres(t *testing.T) {
 	})
 	t.Logf("each cursor moved %d times over the renewals, and the longest way to the other server took %s", moves, longest.Round(time.Millisecond))
 	if sent := postgresAwarenessBefore(t, pair, listener, `{"renewal_test_barrier":"renewed"}`); len(sent) != 0 {
-		t.Fatalf("over %d renewals of each server's bus login, the servers sent %d messages on Postgres, want none; the first: %s", renewalsEach, len(sent), sent[0])
+		t.Fatalf("over %d renewals of each server's bus login, the servers sent %d messages on Postgres, want none; the first: %v", renewalsEach, len(sent), openedPostgresAwareness(t, sent[0]))
 	}
 }

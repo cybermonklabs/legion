@@ -179,6 +179,9 @@ A browser's edit from a room behind a compaction is usually still accepted, beca
 
 Awareness uses the bus alone while connected, except when answering another process's marked outage.
 A process with no bus connection sends only on `dispatch_doc_awareness` through the shared pool and marks each message with `o`.
+Every login that can connect to the database can listen and send on that channel, so each message there is sealed under the room bus's keys.
+A process drops one that none of its keys opens, or that was sealed more than a minute ahead of its own clock or behind it.
+While a release from before this seal runs beside a later one, neither shows the other's cursors while the bus is down.
 A planned renewal of the process's NATS login cuts the connection too, for a moment, and is no outage until it has lasted 500 ms (`RoomRenewalLimit`).
 Until then the process holds the states and questions it has to send, and sends them on the bus once the connection is back.
 A renewal that lasts longer is an outage.
@@ -277,6 +280,7 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   Remove a route only in the release after the one that stops calling it, so callers still serving during a roll can use the previous build.
   An `/api/v1` route is the exception: it may go in the release that moves its last caller.
   A page loaded before that release then gets `410 API_V1_ENDED` for the route: it does not show what it reads there, and a write there is refused.
+  A page so old that it still calls an `/api/v2` route that went gets `410 API_ROUTE_ENDED`, and does the same.
   Such a page asks for a newer build when it gets the focus, and, until it has shown the notice, when it gets this answer: at most once a minute.
   While both builds serve or the ask fails, a page that got this answer asks again each minute, ten times at most, and a later refusal starts ten more.
   Once only the new build serves, the next ask shows the notice of a newer build.

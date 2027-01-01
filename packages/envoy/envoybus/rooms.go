@@ -30,6 +30,13 @@ const (
 // RoomCut.
 const RoomRenewalLimit time.Duration = bus.RoomRenewalLimit
 
+const RoomSealOverhead int = bus.RoomSealOverhead
+
+// RoomSeal is the seal of the room bus, for a room message that goes another way than NATS.
+type RoomSeal = bus.RoomSeal
+
+func NewRoomSeal(keys [][]byte) (RoomSeal, error) { return bus.NewRoomSeal(keys) }
+
 const roomWriteDeadline = 5 * time.Second
 
 var (
