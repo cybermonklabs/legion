@@ -8,10 +8,15 @@ body: |-
   graphs are built after them.
   The migration empties the table where its first fill has never run, because that fill writes every row
   again. Where the fill has begun, the migration rewrites the table, and every write of a vector waits for it.
-  A rewrite also builds the graphs of the table again, and searches wait for that too, for at most 5 minutes:
-  then the migration fails. So drop large graphs first, as `packages/envoy/internal/dispatch/store/README.md`
-  says; the worker builds them again afterwards. A fill that is not done is paused by the migration: resume
-  it after the deployment.
+  A rewrite also builds the graphs of the table again, and searches wait for that too, for at most 5 minutes
+  for each of two statements: then the migration fails. So drop large graphs first, as
+  `packages/envoy/internal/dispatch/store/README.md` says; the worker builds them again afterwards.
+  Where `DISPATCH_MEANING_VECTOR_ARMS` is on, turn it off in a deployment of its own before this release,
+  because the servers of the release before still answer searches while the migration runs. Turn it on again
+  once the graphs are built and warm. With it on, a search that waits for the migration can lose its results
+  by meaning, and its answer does not say so. Until the graphs are warm, a search leaves large sets of
+  documents and comments out, and its answer says so.
+  A fill that is not done is paused by the migration: resume it after the deployment.
 time: 2027-01-01T05:30:00Z
 custom:
   Issue: INFRA-7377
