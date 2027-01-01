@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 # gazelle:build_tags testhooks
 
@@ -9,6 +9,7 @@ go_library(
         "approvals.go",
         "asks.go",
         "checks.go",
+        "comment_item.go",
         "coverage.go",
         "decisions.go",
         "deploys.go",
@@ -31,5 +32,13 @@ go_library(
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/displaymodel",
     visibility = ["//packages/envoy:__subpackages__"],
+    deps = ["//packages/envoy/internal/dispatch/model"],
+)
+
+go_test(
+    name = "displaymodel_test",
+    size = "small",
+    srcs = ["comment_item_test.go"],
+    embed = [":displaymodel"],
     deps = ["//packages/envoy/internal/dispatch/model"],
 )

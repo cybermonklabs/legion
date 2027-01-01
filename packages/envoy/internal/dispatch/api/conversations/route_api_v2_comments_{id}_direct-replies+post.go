@@ -11,7 +11,7 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPost, Pattern: "/comments/{id}/direct-replies", Caller: core.CallerRule{Kind: core.CallerBearerForAPI, Refusal: apicode.ReplyForbidden},
+		Method: http.MethodPost, Pattern: "/comments/{id}/direct-replies", Caller: core.CallerRule{Kind: core.CallerBearerForAPI, Refusal: apicode.ReplyForbidden, Answers: core.AnswersWithWords},
 		Sight: core.SightPathForAPI,
 		Description: "A session's answer to one attempt of a post of a direct conversation, the id a direct post's " +
 			"frame names in delivery.comment_id: actor, the answering session, attempt, the frame's delivery.attempt, " +
