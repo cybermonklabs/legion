@@ -5785,8 +5785,10 @@ impl<'a> Engine<'a> {
 
     /// Takes away the files that go, before the first output of the round is put back, so that none is in the way of another unit.
     /// One that can't be taken away keeps no unit from being put back. `units`, `number` and `comes` are those that found them
-    /// ([`Engine::what_is_left`]): whose each file is, is asked once more as it goes ([`Engine::set_aside`]).
+    /// ([`Engine::what_is_left`]): whose each file is, is asked once more as it goes ([`Engine::set_aside`]). No more of them lie
+    /// aside at a time than the process can keep open ([`away::at_once`]).
     fn clear_left(&mut self, left: &Leftovers, units: &[(&str, Use)], number: u64, comes: impl Fn(&str) -> bool) {
+        let at_once = away::at_once();
         let mut aside = Vec::new();
         for (unit, goes) in &left.goes {
             for one in goes {
@@ -5808,8 +5810,23 @@ impl<'a> Engine<'a> {
                 if let Err(error) = did {
                     self.tell_that_stays(unit, &one.at, &error.to_string());
                 }
+                if aside.len() >= at_once {
+                    self.take_left_aside(std::mem::take(&mut aside), units, number, &comes);
+                }
             }
         }
+        self.take_left_aside(aside, units, number, &comes);
+    }
+
+    /// Asks whose these files that were set aside are now, and takes them away or back ([`Engine::whose_now`],
+    /// [`Engine::take_aside`]).
+    fn take_left_aside(
+        &mut self,
+        aside: Vec<(&str, &Leftover, away::Aside)>,
+        units: &[(&str, Use)],
+        number: u64,
+        comes: impl Fn(&str) -> bool,
+    ) {
         if aside.is_empty() {
             return;
         }
@@ -5927,11 +5944,15 @@ impl<'a> Engine<'a> {
         let now: BTreeMap<&str, Option<&BTreeMap<String, Kept>>> =
             units.iter().map(|unit| (unit.as_str(), None)).collect();
         let left = self.whose_is_left(left, &now, |_| false);
+        let at_once = away::at_once();
         let (mut went, mut aside) = (0, Vec::new());
         for (unit, one) in left.goes.iter().flat_map(|(unit, all)| all.iter().map(move |one| (unit, one))) {
             let did = if one.whole.is_none() {
                 // Whose it is is asked once more as it goes.
                 aside.extend(self.set_aside(one).on(one.at.display())?.map(|to| (unit.as_str(), one, to)));
+                if aside.len() >= at_once {
+                    went += self.take_gone_aside(std::mem::take(&mut aside), &now);
+                }
                 false
             } else {
                 // Somebody can put something into the directory while it goes.
@@ -5945,17 +5966,27 @@ impl<'a> Engine<'a> {
                 self.cleared.insert(unit.clone());
             }
         }
-        if !aside.is_empty() {
-            let whys = self.whose_now(&aside, &now, |_| false, false);
-            for unit in self.take_aside(aside, whys) {
-                went += 1;
-                self.cleared.insert(unit);
-            }
-        }
+        went += self.take_gone_aside(aside, &now);
         self.tell_what_stays(&left);
         self.gone_units.extend(units.iter().cloned());
         self.note_changed();
         Ok(went)
+    }
+
+    /// [`Engine::take_left_aside`] for units that the project does not have any more. Gives how many went.
+    fn take_gone_aside(
+        &mut self,
+        aside: Vec<(&str, &Leftover, away::Aside)>,
+        now: &BTreeMap<&str, Option<&BTreeMap<String, Kept>>>,
+    ) -> usize {
+        if aside.is_empty() {
+            return 0;
+        }
+        let whys = self.whose_now(&aside, now, |_| false, false);
+        let went = self.take_aside(aside, whys);
+        let count = went.len();
+        self.cleared.extend(went);
+        count
     }
 
     /// Whether this result has a name of this project under each of its keys ([`Engine::own_first`]), and was made while it had it.

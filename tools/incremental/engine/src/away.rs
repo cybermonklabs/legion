@@ -311,6 +311,23 @@ impl Aside {
     }
 }
 
+/// How many things may lie aside at once: each [`Aside`] keeps its note open while it lives. Half of the files that this process
+/// may still open by its soft limit, so that the rest of the run, and what decides about them, has the other half; at least one.
+pub fn at_once() -> usize {
+    let mut limit = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+    // SAFETY: getrlimit(2) only writes the limit that it is given.
+    if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &raw mut limit) } != 0 {
+        return 64;
+    }
+    if limit.rlim_cur == libc::RLIM_INFINITY {
+        return usize::MAX;
+    }
+    let soft = usize::try_from(limit.rlim_cur).unwrap_or(usize::MAX);
+    // Each file that is open has a name there.
+    let open = fs::read_dir("/proc/self/fd").map_or(soft / 2, Iterator::count);
+    (soft.saturating_sub(open) / 2).max(1)
+}
+
 /// [`set_aside`] and [`Aside::take_away`].
 pub fn take_away(at: &Path, notes: &Path, there: &Expect) -> io::Result<Outcome> {
     set_aside(at, notes, there.clone())?.take_away()

@@ -52,7 +52,9 @@ fn lowered() -> u64 {
     );
     let before = limit_open_files(LIMIT);
     println!(
-        "NOTE: open files limited to {LIMIT} (it was {before}); {open} are open before the step; {FILES} files go"
+        "NOTE: open files limited to {LIMIT} (it was {before}); {open} are open before the step; {FILES} files go; the engine \
+         sets at most {} aside at once",
+        incremental::away::at_once()
     );
     before
 }
