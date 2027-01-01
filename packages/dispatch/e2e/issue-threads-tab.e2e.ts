@@ -4067,3 +4067,56 @@ test("a thread opened in the Threads tab draws its first line while its read is 
     await alice.close();
   }
 });
+
+test("PROBE phone 32 px: the Threads head keeps every control inside it at 360, 280 and 240 px", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: ISSUE_TITLE });
+  await createComment(issue.key, { body: "The mirror's clock setting needs a better name." });
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await setDefaultFont(page, 32);
+    const head = page.locator("[data-issue-threads-head]").first();
+    await page.setViewportSize({ height: 800, width: 360 });
+    await page.goto(threadsAt(issue.key));
+    await expect(page.locator("[data-inbox-row]")).toHaveCount(1);
+    const faults: string[] = [];
+    const counted: string[] = [];
+    for (const width of [360, 280, 240]) {
+      await page.setViewportSize({ height: 800, width });
+      await page.evaluate(() => document.fonts.ready);
+      await nextFrames(page);
+      const found = await head.evaluate((box, at) => {
+        const edge = box.getBoundingClientRect();
+        const shown = [...box.querySelectorAll("button, input")].filter(
+          (each) => each.getClientRects().length > 0
+        );
+        const nameOf = (each: Element) =>
+          each.getAttribute("aria-label") ?? each.textContent?.trim() ?? each.tagName;
+        const out = shown.flatMap((each) => {
+          const drawn = each.getBoundingClientRect();
+          return drawn.right > edge.right + 0.5 || drawn.left < edge.left - 0.5
+            ? [
+                `${at} px: "${nameOf(each)}" spans ${Math.round(drawn.left)} to ${Math.round(drawn.right)} in a head from ${Math.round(edge.left)} to ${Math.round(edge.right)}`,
+              ]
+            : [];
+        });
+        const root = document.scrollingElement;
+        const side =
+          root !== null && root.scrollWidth > root.clientWidth + 0.5
+            ? [`${at} px: the page scrolls sideways by ${root.scrollWidth - root.clientWidth} px`]
+            : [];
+        return { faults: [...out, ...side], names: shown.map(nameOf) };
+      }, width);
+      faults.push(...found.faults);
+      counted.push(`${width} px: ${found.names.join(", ")}`);
+    }
+    console.log(`PROBE controls: ${counted.join(" | ")}`);
+    expect(counted.every((line) => line.includes("New thread")), counted.join(" | ")).toBe(true);
+    expect(faults, "the Threads head at 32 px text on a phone").toEqual([]);
+  } finally {
+    await alice.close();
+  }
+});
