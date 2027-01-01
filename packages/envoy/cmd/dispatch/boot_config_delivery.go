@@ -28,6 +28,7 @@ type deliveryBootConfig struct {
 	MergeBotModes                  mergebot.Modes
 	MergeBotGroupSizes             mergebot.GroupSizes
 	MergeBotStacks                 mergebot.Stacks
+	MergeBotProfiles               brokertokens.MergeBotProfiles
 	MergeBotBroker                 brokertokens.Config
 	MergeGroupCancels              []mergecancel.Entry
 	CancelApp                      *auth.AppConfig
@@ -76,6 +77,12 @@ func collectBootDeliveryFeatures(env settingValues, boot bootConfig, problems *s
 		err = mergeBotStacksWithoutRepos(env)
 	}
 	problems.invalid("DISPATCH_MERGE_BOT_STACKS", err)
+	if mergeWindowReposValid {
+		boot.MergeBotProfiles, err = mergeBotProfiles(env, boot.MergeWindowRepos)
+	} else {
+		err = mergeBotProfilesWithoutRepos(env)
+	}
+	problems.invalid(mergeBotProfilesSetting, err)
 	if mergeWindowReposValid {
 		boot.MergeWindowCIGate, err = mergeWindowCIGate(env, boot.MergeWindowRepos)
 	} else {
