@@ -2298,7 +2298,7 @@ func (m *Machine) fence(ctx context.Context, ev Event) (bool, error) {
 				"generation", ev.Generation, "session", ev.Session)
 			return false, &RefusedError{State: m.claim.State, Request: "register", Reason: "the launch records no process"}
 		}
-		return !ev.Launcher || !HoldsCapability(m.claim.State), nil
+		return true, nil
 	case RequestReady:
 		return m.fenceRequest("ready", ev.Generation, ev.Session)
 	case RequestExit:
@@ -2382,6 +2382,9 @@ func (m *Machine) fenceRequest(request string, generation uint64, session string
 
 func (m *Machine) fenceAgentRequest(ev Event) (bool, error) {
 	switch request := ev.(type) {
+	case RequestRegister:
+		opened := request.Generation == m.claim.Generation && m.claim.HoldsSession(request.Session) && HoldsCapability(m.claim.State)
+		return !request.Launcher || !opened, nil
 	case RequestReady:
 		if request.Launcher && (m.claim.State != StateRegistered || request.Generation != m.claim.Generation || !m.claim.HoldsSession(request.Session)) {
 			return false, nil

@@ -1,9 +1,12 @@
 package daemon
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"errors"
+	"net"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -17,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/credential"
+	"github.com/sjawhar/legion/daemon/internal/launcherconn"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -60,6 +64,8 @@ type openedRig struct {
 	token   claim.Token
 	pod     string
 	readied []claim.Token
+	// opened and published count what follows a registration and a ready of the daemon itself.
+	opened, published int
 }
 
 func newOpenedRig(t *testing.T, role claim.Role) *openedRig {
@@ -110,7 +116,11 @@ func (r *openedRig) boot(c supervise.Claim) {
 	}
 	r.runs = newTaskwayRuns()
 	r.runs.serve(taskway.NewAgents(), taskway.NewRegistry(), r.sup.post, recordsRuns{}, r.clock.Now, quietLogger())
-	r.runs.opens(agentOpening{ready: func(_ context.Context, c supervise.Claim) { r.readied = append(r.readied, c.Token) }})
+	r.runs.opens(agentOpening{
+		registered: func(context.Context, supervise.Claim) { r.opened++ },
+		publish:    func(context.Context, supervise.Claim) error { r.published++; return nil },
+		ready:      func(_ context.Context, c supervise.Claim) { r.readied = append(r.readied, c.Token) },
+	})
 }
 
 // tells gives the daemon the state that the launcher of a pod says about the agent of a launch.
@@ -150,6 +160,14 @@ func (r *openedRig) plugin(session string) []byte {
 	return hash[:]
 }
 
+// followed fails the test unless the daemon's own registration and ready were followed by their calls times times.
+func (r *openedRig) followed(times int) {
+	r.t.Helper()
+	if r.opened != times || r.published != times || len(r.readied) != times {
+		r.t.Errorf("the daemon heard %d registered, %d published and %d ready, want %d of each", r.opened, r.published, len(r.readied), times)
+	}
+}
+
 func (r *openedRig) registrations(session string) int {
 	count := 0
 	for _, write := range r.broker.taken() {
@@ -184,9 +202,7 @@ func TestAnAgentWithoutAPluginIsRegisteredAndReadyByWhatItsLauncherTells(t *test
 					t.Errorf("the broker got the key %q of the pod %q for %s, want the launcher's", write.thumbprint, write.pod, write.session)
 				}
 			}
-			if len(r.readied) != 1 || r.readied[0] != r.token {
-				t.Errorf("the daemon heard %v ready, want %s once", r.readied, r.token)
-			}
+			r.followed(1)
 			grants := credential.New(r.clock.Now)
 			grant, err := grants.Mint(c)
 			if err != nil || grant.Session != conversation || grant.Role != role {
@@ -204,7 +220,7 @@ func TestAnAgentWithoutAPluginIsRegisteredAndReadyByWhatItsLauncherTells(t *test
 
 func TestAPluginAndTheDaemonRegisterOneSessionOnce(t *testing.T) {
 	t.Parallel()
-	for _, first := range []string{"the plugin", "the daemon"} {
+	for first, own := range map[string]int{"the plugin": 0, "the daemon": 1} {
 		t.Run(first+" first", func(t *testing.T) {
 			t.Parallel()
 			r := newOpenedRig(t, claim.RoleImplementer)
@@ -225,6 +241,7 @@ func TestAPluginAndTheDaemonRegisterOneSessionOnce(t *testing.T) {
 			if got := r.registrations(conversation); got != 1 {
 				t.Errorf("the broker got the conversation %d times, want once", got)
 			}
+			r.followed(own)
 		})
 	}
 }
@@ -296,5 +313,80 @@ func TestARestartedDaemonRegistersWhatTheLauncherTellsAgain(t *testing.T) {
 	r.want(after, supervise.StateReady, conversation)
 	if !bytes.Equal(after.CapabilityHash, c.CapabilityHash) {
 		t.Error("a second restart registered the registered session anew")
+	}
+}
+
+func TestARegisteredSessionThatIsToldAgainIsLeftAsItIs(t *testing.T) {
+	t.Parallel()
+	r := newOpenedRig(t, claim.RoleImplementer)
+	r.tells(openedPod, 1, "", "")
+	secret := r.plugin(conversation)
+	r.names.refuse(errors.New("the store is away"))
+	r.tells(openedPod, 1, conversation, "turn-1")
+	r.tells(openedPod, 1, conversation, "turn-1")
+	r.names.refuse(nil)
+	c := r.tells(openedPod, 1, conversation, "turn-1")
+	if c.Session != conversation || c.LastStartFailure != "" || !bytes.Equal(c.CapabilityHash, secret) {
+		t.Errorf("the claim has the session %q, the start failure %q and the plugin's secret: %t; want the plugin's registration as it was",
+			c.Session, c.LastStartFailure, bytes.Equal(c.CapabilityHash, secret))
+	}
+	r.followed(0)
+}
+
+func TestAnEarlierLaunchLeavesTheFailureOfALaterStart(t *testing.T) {
+	t.Parallel()
+	const failure = "the later start failed"
+	r := newOpenedRig(t, claim.RoleImplementer)
+	later := r.tells(openedPod, 1, "", "")
+	later.Generation, later.LastStartFailure = 2, failure
+	r.boot(later)
+	for _, ev := range []supervise.Event{
+		supervise.RequestRegister{Claim: r.token, Generation: 1, Session: conversation, Launcher: true},
+		supervise.RequestReady{Claim: r.token, Generation: 1, Session: conversation, Launcher: true},
+	} {
+		err := r.machine.Handle(t.Context(), agentOpening{}.of(ev))
+		if c := r.machine.Claim(); c.LastStartFailure != failure || c.Session != "" || c.State != later.State {
+			t.Errorf("after the %T of the earlier launch, answered %v, the claim is %s with the session %q and says %q; want it as it was", ev, err, c.State, c.Session, c.LastStartFailure)
+		}
+	}
+}
+
+// The daemon takes the pod from the launcher's connection, which it let in, and the launch from its own record.
+// The agent shows no token, and nobody asks Envoy.
+func TestOnlyTheConnectionOfTheLaunchRegistersASession(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, pod  string
+		generation uint64
+		state      supervise.ClaimState
+		session    string
+	}{
+		{"the launch's own pod", openedPod, 1, supervise.StateReady, conversation},
+		{"another pod", "pod-uid-other", 1, supervise.StateShimConnected, ""},
+		{"a launch that the daemon did not order", openedPod, 2, supervise.StateShimConnected, ""},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := newOpenedRig(t, claim.RoleImplementer)
+			r.tells(openedPod, 1, "", "")
+			session := launcherconn.New(r.runs, nil, quietLogger()).Accept(r.token, "LEGION-840", time.Time{},
+				shimwire.LauncherHello{PodUID: row.pod, LauncherID: "launcher", AgentPrograms: []string{"claude-code"}})
+			server, peer := net.Pipe()
+			served := make(chan struct{})
+			go func() {
+				defer close(served)
+				session.ServeLauncher(server, bufio.NewReader(server), shimwire.NewWriter(server))
+			}()
+			if err := shimwire.NewWriter(peer).WriteFrame(shimwire.LauncherState{Child: &shimwire.LauncherChild{
+				Generation: row.generation, PID: 42, Agent: &shimwire.LauncherAgent{Session: conversation, Conversation: conversation},
+			}}); err != nil {
+				t.Fatal(err)
+			}
+			if err := peer.Close(); err != nil {
+				t.Fatal(err)
+			}
+			testwait.Receive(t, "the daemon to read the launcher's state", served)
+			r.want(r.taken(), row.state, row.session)
+		})
 	}
 }
