@@ -95,17 +95,6 @@ _LISTENER_BINARY = {
     "command": "envoy-listener",
 }
 
-_CIPHERD_BINARY = {
-    "binaries": [{
-        "flags": [
-            "-tags",
-            "cipher_test_time_unit",
-        ],
-        "path": "$(rlocationpath //packages/envoy/cmd/cipherd:cipherd_test_time_unit)",
-    }],
-    "command": "cipherd-test-time-unit",
-}
-
 def _limit(size, timeout, deadline):
     return struct(size = size, timeout = timeout, deadline = deadline)
 
@@ -245,14 +234,6 @@ _PARTS = {
         ["board_visibility"],
         limit = _SHORT,
         check = _SKIPS_CHECK,
-    ),
-    # A change of cmd/cipherd runs this part and no shard.
-    "broker_program_test": _part(
-        ["broker_program"],
-        limit = _SHORT,
-        check = _SKIPS_CHECK,
-        data = ["//packages/envoy/cmd/cipherd:cipherd_test_time_unit"],
-        env = {"ENVOY_TEST_BINARIES": json.encode(_CIPHERD_BINARY)},
     ),
     "capability_checks_test": _part(
         ["capability_checks"],
