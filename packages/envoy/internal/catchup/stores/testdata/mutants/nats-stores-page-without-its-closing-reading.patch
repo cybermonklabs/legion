@@ -1,0 +1,14 @@
+# nats-stores-page-without-its-closing-reading: a page is closed by the identity at which it began, so copies of two stores can stand in it.
+# package: ./internal/catchup/stores/
+# must fail: TestAPageOfCopiesCountsOnlyBetweenTwoReadings
+--- a/packages/envoy/internal/catchup/stores/mailbox_page.go
++++ b/packages/envoy/internal/catchup/stores/mailbox_page.go
+@@ -43,7 +43,7 @@
+ // Close reads the identity again. It fails if the identity or the connection is another one, if the last number went
+ // back, or if an entry was read above it.
+ func (p *MailboxPage) Close(ctx context.Context) (Identity, error) {
+-	after, err := p.store.ReadMailboxIdentity(ctx)
++	after, err := p.before, ctx.Err()
+ 	if err != nil {
+ 		return Identity{}, err
+ 	}
