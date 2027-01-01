@@ -2,6 +2,9 @@ kind: Fixed
 body: >-
   Agent Sandbox starts tasks in their assigned working copies and preserves existing edits when
   it reopens them. An inaccessible checkout ends only the requested role generation.
+  Let tasks with assigned worktrees finish on the new daemon before rolling back, even if
+  you only roll back the binary, because the earlier release resumes them in the shared issue checkout.
+  Their files stay in their own directories on the volume.
 time: 2026-12-30T08:32:40Z
 custom:
     Issue: INFRA-3570

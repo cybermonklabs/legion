@@ -1,8 +1,47 @@
--- Dropping this column erases the checkout name recorded for a Sandbox launch that began in
--- its own worktree. An older daemon restarts the attempt in the shared issue checkout, leaving
--- any unpushed work in the assigned worktree.
+-- Let tasks with assigned worktrees finish on the new daemon before rolling back, even if
+-- you only roll back the binary, because the earlier release resumes them in the shared issue checkout.
+-- Their files stay in their own directories on the volume.
+--
+-- Dropping the column erases the checkout name recorded for a launch that began in its own
+-- worktree. The query lists assigned attempts whose latest launch has no recorded settlement.
+-- The store alone cannot tell whether an ended launch belongs to an attempt that is paused
+-- or to one that Dispatch released or replaced. Run this query before stopping the daemons.
+-- Check each attempt in Dispatch and let unfinished attempts finish on the current daemon.
+--
+-- select a.issue, a.task_key, a.attempt, a.sandbox_worktree, a.binding_id
+-- from task_agent_launches a
+-- where a.sandbox_worktree <> '' and not (
+--   select l.settled from task_agent_launches l
+--   where l.issue = a.issue and l.attempt = a.attempt
+--   order by l.launch desc limit 1
+-- )
+-- order by a.issue, a.task_key, a.attempt, a.sandbox_worktree, a.binding_id;
+--
+-- Stop the daemons and run the query again before switching binaries or running the way back.
+-- Clear a name only after confirming in Dispatch that the task no longer has that attempt.
+-- Check the assigned directory for unpushed work and preserve any you find.
+-- Use the binding ID and assigned name from that row in this statement, then rerun the query.
+--
+-- update task_agent_launches set sandbox_worktree = ''
+-- where binding_id = 'binding-id-from-query'::uuid
+--   and sandbox_worktree = 'worktree-from-query' and ended_at is not null;
 --
 -- begin;
+-- lock table task_agent_launches in access exclusive mode;
+-- do $wayback$
+-- begin
+--   if exists (
+--     select 1 from task_agent_launches a
+--     where a.sandbox_worktree <> '' and not (
+--       select l.settled from task_agent_launches l
+--       where l.issue = a.issue and l.attempt = a.attempt
+--       order by l.launch desc limit 1
+--     )
+--   ) then
+--     raise exception 'finish attempts with assigned worktrees on the new daemon before rollback';
+--   end if;
+-- end;
+-- $wayback$;
 -- alter table task_agent_launches drop column sandbox_worktree;
 -- delete from schema_version where version = 20270101050546;
 -- commit;
