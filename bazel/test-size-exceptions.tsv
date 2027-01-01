@@ -694,6 +694,8 @@
 //packages/envoy/internal/dispatch/api/tests/legion:legion_test_shard_2	medium	moderate	300	//packages/envoy/internal/dispatch/api:api_test_shard_22
 //packages/envoy/internal/dispatch/api/tests/legion:legion_test_shard_3	medium	moderate	300	//packages/envoy/internal/dispatch/api:api_test_shard_10
 //packages/envoy/internal/dispatch/api/tests/legion:legion_test_shard_4	medium	moderate	300	//packages/envoy/internal/dispatch/api/tests/plain:no_database_test
+//packages/envoy/internal/dispatch/api/tests/legion:legion_test_shard_5	medium	moderate	300	//packages/envoy/internal/dispatch/legion/statetoken:statetoken_test
+//packages/envoy/internal/dispatch/api/tests/legion:legion_test_shard_6	medium	moderate	300	//packages/envoy/internal/dispatch/legion/legiontest:legiontest_test
 //packages/envoy/internal/dispatch/api/tests/plain:norace_test	medium	moderate	300	//packages/envoy/internal/dispatch/api:api_test_shard_44
 //packages/envoy/internal/dispatch/api/tests/plain:plain_test	medium	moderate	300	//packages/envoy/internal/dispatch/api:api_test_shard_23
 //packages/envoy/internal/dispatch/api/tests/projects:projects_test	medium	moderate	300	//packages/envoy/internal/dispatch/api/tests/issues:issues_test_shard_7
@@ -841,9 +843,7 @@
 //packages/envoy/internal/dispatch/itemblocks:itemblocks_test	medium	moderate	-
 //packages/envoy/internal/dispatch/lanerepair:lanerepair_test	medium	moderate	-
 //packages/envoy/internal/dispatch/legion/legionbench:legionbench_test	medium	moderate	-
-//packages/envoy/internal/dispatch/legion/legiontest:legiontest_test	medium	moderate	-
 //packages/envoy/internal/dispatch/legion/metrics:metrics_test	medium	moderate	-
-//packages/envoy/internal/dispatch/legion/statetoken:statetoken_test	medium	moderate	-
 //packages/envoy/internal/dispatch/legion:legion_test	medium	eternal	3600
 //packages/envoy/internal/dispatch/legionfacts/independent/cmd:cmd_test	medium	moderate	-
 //packages/envoy/internal/dispatch/legionfacts/independent:independent_test	medium	moderate	-

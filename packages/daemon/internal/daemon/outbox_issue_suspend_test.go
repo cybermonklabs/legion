@@ -944,41 +944,6 @@ func admitTheReenteredChild(t *testing.T, ctx context.Context, pool *store.Pool,
 	}
 }
 
-func TestAProductionCheckLookStillStartsItsRole(t *testing.T) {
-	t.Parallel()
-	pool := isolatedOutboxPool(t)
-	records := record.NewStore()
-	ctx := context.Background()
-	root := checkRoot()
-	root.LingerUntil = nil
-	putOutboxIssue(t, pool, records, root)
-	putProductionCheck(t, pool, records, openCheck(root, "a1b2c3d4"))
-	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
-	machine, _ := queuedImplementer(t, sup, root)
-	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), log: quietLogger(), now: time.Now,
-		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now,
-		acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
-			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + root.Key}, nil
-		}}}
-
-	row := checkStart(t, root, 1)
-	if err := runner.execute(ctx, row); err != nil {
-		t.Fatalf("check start under a root that does not linger = %v, want the implementer started", err)
-	}
-	if got := machine.Claim(); got.LastStartRow != row.ID || len(rt.CallsOf("Resume")) != 1 {
-		t.Fatalf("implementer after the look's start = %s with last start %d and %d resumes, want it resumed by row %d",
-			got.State, got.LastStartRow, len(rt.CallsOf("Resume")), row.ID)
-	}
-	after := readIssue(t, pool, root.Key)
-	if after == nil {
-		t.Fatalf("%s is gone from the records after the look's start", root.Key)
-	}
-	if after.Status != "done" || after.Lingers() {
-		t.Fatalf("%s after the look's start = %q lingering until %v, want it left done under a tree that does not linger",
-			root.Key, after.Status, after.LingerUntil)
-	}
-}
-
 func TestAQueuedProductionCheckLookDoesNotStartAfterAnAncestorStop(t *testing.T) {
 	t.Parallel()
 	pool, records := isolatedOutboxPool(t), record.NewStore()

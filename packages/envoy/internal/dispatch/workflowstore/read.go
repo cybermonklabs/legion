@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/pglisten"
 )
 
 // IssueSteps answers every run of every step of one issue, each with its attempt, in the order
@@ -488,16 +489,16 @@ func ProjectPlans(ctx context.Context, q store.Queryer, project string, window W
 	}
 	partOf := `t.to_kind = '` + KindIssue + `' and t.kind = '` + RelationPartOf + `' and t.asserted`
 	standing := `r.issue_key = a.issue_key and r.run_id = a.id and r.state in ('accepted', 'applied')`
-	nativeVisible := `($8::text[] is null or a.team_project in ('', $1) or a.team_project = any($8))`
+	nativeVisible := `($7::text[] is null or a.team_project in ('', $1) or a.team_project = any($7))`
 	// Positional records name the writer, not a team_project column. Use the same
 	// provenance as DispatchWorkflowActor.HiddenFrom.
 	daemonProject := func(session string) string {
 		return `substring(` + session + ` from '^` + contracts.LegionDaemonSessionPrefix + `(.*)$')`
 	}
-	positionalVisible := `($8::text[] is null or n.made_by->>'kind' <> 'session' or not exists (
+	positionalVisible := `($7::text[] is null or n.made_by->>'kind' <> 'session' or not exists (
 		select from unnest(array[n.made_by->>'project', ` + daemonProject("n.made_by->>'id'") + `,
 			` + daemonProject("n.made_by#>>'{act,session}'") + `]) as named(project)
-		where named.project not in ('', $1) and named.project <> all($8)
+		where named.project not in ('', $1) and named.project <> all($7)
 	))`
 	rows, err := q.Query(ctx, `
 		with finished as (
@@ -560,7 +561,7 @@ func ProjectPlans(ctx context.Context, q store.Queryer, project string, window W
 			left join lateral (
 				select min(e.created_at) as at
 				from events e
-				where r.id is not null and e.issue_key = a.issue_key and e.type = $7
+				where r.id is not null and e.issue_key = a.issue_key and e.type = '`+report.Event+`'
 					and e.payload->>'receipt' = r.id::text and e.payload->>'run' = a.id::text
 			) accepted on true
 			left join workflow_nodes p on p.kind = '`+KindPlan+`' and p.id = a.plan_id
@@ -572,7 +573,7 @@ func ProjectPlans(ctx context.Context, q store.Queryer, project string, window W
 		left join (listed l left join records n on n.issue = l.key) on true
 		order by l.closed_at desc, l.key
 	`, project, store.MicrosecondCeiling(window.Since), store.MicrosecondCeiling(window.Until), filter.PlannedOrRated, limit, filter.Offset,
-		report.Event, filter.VisibleProjects)
+		filter.VisibleProjects)
 	if err != nil {
 		return PlansRead{}, fmt.Errorf("read the plans of %s: %w", project, err)
 	}
@@ -1049,6 +1050,31 @@ func (node *planNode) pairedVersions(versions []MadePlan) []MadePlan {
 		}
 	}
 	return versions
+}
+
+// IssuesOfSignals answers the keys of the issues that payloads of RunsChannel and PlansChannel
+// stand for. A number is the seq of a tuple and stands for the issue that the tuple's node is part
+// of, or for none where no such tuple is. A server of an older build sends the issue's key, which
+// stands for itself.
+func IssuesOfSignals(ctx context.Context, q store.Queryer, payloads []string) ([]string, error) {
+	// kept for one release: keyed-notifications
+	tuples, issues := pglisten.Numbers(payloads)
+	if len(tuples) == 0 {
+		return issues, nil
+	}
+	rows, err := q.Query(ctx, `
+		select distinct part.to_id
+		from workflow_tuples signalled
+		join workflow_tuples part on part.from_kind = signalled.from_kind and part.from_id = signalled.from_id
+		where signalled.seq = any($1) and part.kind = '`+RelationPartOf+`' and part.to_kind = '`+KindIssue+`' and part.asserted`, tuples)
+	if err != nil {
+		return nil, fmt.Errorf("read the issues of the signalled runs and plans: %w", err)
+	}
+	read, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("read the issues of the signalled runs and plans: %w", err)
+	}
+	return append(issues, read...), nil
 }
 
 // PlanTuplesOf is the SQL term that counts the tuples of the plan nodes of one issue, the issue

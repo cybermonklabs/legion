@@ -168,7 +168,7 @@ The password-formatting `printf` in `lib/rig-services.sh`'s `start_docker_postgr
 The password is not an argument substitution passed to a process; the environment-entry readers inspect process metadata rather than use those entries to start a service.
 These limits are not refusals and are not evidence that arbitrary shell forms are safe.
 
-A script gives a service a secret through its environment: `start_with_settings` and the `--setting` list of `start_held` and `start_kept` ([`lib/rig.sh`](./rig.md#librigsh)), or `exec_with_env` for a program that is no service of the rig.
+A script gives a service a secret through its environment: `start_with_settings` and the `--setting` list of `start_held` and `start_kept` (`lib/rig.sh`), or `exec_with_env` for a program that is no service of the rig.
 A program that keeps the rest of the script's environment takes its settings as assignments in front of its command (`NAME=value go test …`), which bash puts in its environment and in no process's arguments.
 A `docker run` gives a container a generated password through `--env-file`, a file of the run's own that only its user reads (`umask 077`).
 

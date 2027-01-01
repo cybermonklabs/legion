@@ -152,7 +152,7 @@ func TestAGiveUpPastTheCapLeavesTheStretchUnreadAndCountsIt(t *testing.T) {
 			sweep := newKeptRoleSweep()
 			sweepAgain(t, cfg, sweep)
 			for _, role := range roles {
-				if !slices.ContainsFunc(sweep.held.lanes[role][0], func(c walkedKeptCopy) bool { return c.seq == stuck[role] }) {
+				if !slices.ContainsFunc(sweep.held.lanes[role][0], func(c keptIndexCopy) bool { return c.seq == stuck[role] }) {
 					t.Fatalf("UNKNOWN: after the first pass the sweep does not name role %s's copy at %d, so no drain need read the lane once the copy leaves the stream", role, stuck[role])
 				}
 			}

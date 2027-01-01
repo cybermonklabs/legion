@@ -109,7 +109,7 @@ func runSeed(args []string) error {
 func seed(ctx context.Context, a *api, comments, workers int) (seedFile, error) {
 	var sf seedFile
 	for _, p := range seedProjects {
-		res := a.callRetry(ctx, "POST", "/api/v1/projects", who{person: seedPerson}, map[string]any{"key": p.key, "name": "Load " + p.key})
+		res := a.callRetry(ctx, "POST", "/api/v2/projects", who{person: seedPerson}, map[string]any{"key": p.key, "name": "Load " + p.key})
 		if !res.ok() && res.status != 409 {
 			return sf, fmt.Errorf("create project %s: %d %s %v", p.key, res.status, trunc(res.body), res.err)
 		}
@@ -166,7 +166,7 @@ func seed(ctx context.Context, a *api, comments, workers int) (seedFile, error) 
 	for i := range sf.Issues {
 		g.Go(func() error {
 			route := "session:" + sessionID(i)
-			res := a.callRetry(gctx, "PATCH", "/api/v1/issues/"+sf.Issues[i].Key, who{}, map[string]any{"route": route, "actor": sessionActor("ses-seed")})
+			res := a.callRetry(gctx, "PATCH", "/api/v2/issues/"+sf.Issues[i].Key, who{}, map[string]any{"route": route, "actor": sessionActor("ses-seed")})
 			if !res.ok() {
 				return fmt.Errorf("route %s: %d %s %v", sf.Issues[i].Key, res.status, trunc(res.body), res.err)
 			}
@@ -190,7 +190,7 @@ func seedIssueWith(ctx context.Context, a *api, sess, project string, projectInd
 	}
 	placeholder := fmt.Sprintf("%s-%d", project, n)
 	spec, quotes := specMarkdown(r, placeholder, size, big)
-	res := a.callRetry(ctx, "POST", "/api/v1/issues", who{}, map[string]any{
+	res := a.callRetry(ctx, "POST", "/api/v2/issues", who{}, map[string]any{
 		"project": project, "title": fmt.Sprintf("Load issue %s %s", placeholder, sentence(r, 5)),
 		"spec": spec, "force": true, "actor": sessionActor(sess),
 	})
@@ -211,7 +211,7 @@ func seedIssueWith(ctx context.Context, a *api, sess, project string, projectInd
 		if anchored {
 			payload["anchor"] = map[string]any{"artifact": "spec", "quote": quotes[r.IntN(len(quotes))]}
 		}
-		res := a.callRetry(ctx, "POST", "/api/v1/issues/"+is.Key+"/comments", who{}, payload)
+		res := a.callRetry(ctx, "POST", "/api/v2/issues/"+is.Key+"/comments", who{}, payload)
 		var comment struct {
 			ID string `json:"id"`
 		}

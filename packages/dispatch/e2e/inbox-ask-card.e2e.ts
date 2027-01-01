@@ -1404,6 +1404,7 @@ test("an approval card offers the same actions at 1280, 1024 and 1023 px", async
   for (const width of [1280, 1024, 1023]) {
     const card = await openCard(page, width, id);
     await expect(card.locator("[data-approval-request-approve]")).toBeVisible();
+    await expect(card.getByRole("button", { exact: true, name: "Reaches 1" })).toBeVisible();
     named[width] = (
       await card
         .locator("[data-ask-card-head] button, [data-held-foot] button")
@@ -2700,4 +2701,134 @@ test("at 1024 px Un-snooze hands its focus to Snooze, More copies the reference 
   await expect(listTrigger(drawer(page), `Priority of ${issue.key}`)).toHaveAccessibleName(
     `Priority of ${issue.key} P1`
   );
+});
+
+// SLOW(>=2s): one question seeded, its card read at 1024 and 1440 px awake and snoozed, and its clock pressed at each.
+test("in a head too narrow for Snooze's words, a snoozed question's clock wears the tint of a control that is on, in the box of the clock that snoozes, and one press takes the snooze back", async ({
+  page,
+}) => {
+  await createProject({ key: "CARD", name: "Card" });
+  const issue = await createIssue({
+    project: "CARD",
+    title: "Lease mirror: hand a refused lease back",
+  });
+  const ask = await createAsk(issue.key, { options: OPTIONS, question: QUESTION }, agent);
+  const look = async (control: Locator, what: string) => {
+    await expect(control, what).toBeVisible();
+    return control.evaluate((node) => {
+      const box = node.getBoundingClientRect();
+      const band = node.closest("[data-ask-card-actions]");
+      return {
+        band: band === null ? "" : getComputedStyle(band).backgroundColor,
+        fill: getComputedStyle(node).backgroundColor,
+        height: box.height,
+        ink: getComputedStyle(node).color,
+        width: box.width,
+      };
+    });
+  };
+  for (const width of [1024, 1440]) {
+    const at = `at ${width} px`;
+    await page.setViewportSize({ height: 900, width });
+    await page.goto(`${INBOX}&item=${ask.id}`);
+    await page.mouse.move(0, 0);
+    const head = (await headControls(page)).locator("[data-ask-card-head]");
+    const awake = await look(head.locator("[data-inbox-snooze]"), `${at} the clock that snoozes`);
+    expect(awake.width, `${at} Snooze is its clock alone`).toBeLessThanOrEqual(36);
+
+    await snoozeAsk(ask.id, new Date(Date.now() + 13 * 3_600_000).toISOString());
+    await page.reload();
+    await page.mouse.move(0, 0);
+    const back = head.locator("[data-inbox-unsnooze]");
+    const snoozed = await look(back, `${at} the clock that takes the snooze back`);
+    expect.soft(snoozed.fill, `${at} the snoozed clock's fill`).not.toBe(awake.fill);
+    expect.soft(snoozed.fill, `${at} the snoozed clock against the head`).not.toBe(snoozed.band);
+    expect.soft(snoozed.ink, `${at} the snoozed clock's ink`).not.toBe(awake.ink);
+    expect
+      .soft({ height: snoozed.height, width: snoozed.width }, `${at} the snoozed clock's box`)
+      .toEqual({ height: awake.height, width: awake.width });
+
+    await back.click();
+    await expect(
+      head.locator("[data-inbox-snooze]"),
+      `${at} one press takes the snooze back`
+    ).toBeVisible();
+  }
+});
+
+// SLOW(>=2s): one question on an issue with no priority seeded, its card opened at 1440, 1024 and 390 px.
+test("the head's priority of an issue with no priority says so in its name at every width, through its drawn empty bars", async ({
+  page,
+}) => {
+  await createProject({ key: "CARD", name: "Card" });
+  const issue = await createIssue({
+    project: "CARD",
+    title: "Lease mirror: hand a refused lease back",
+  });
+  const ask = await createAsk(issue.key, { options: OPTIONS, question: QUESTION }, agent);
+  for (const width of [1440, 1024, 390]) {
+    const card = await openCard(page, width, ask.id);
+    const priority = card.locator(
+      "[data-ask-card-head] [data-ask-head-priority] [data-issue-priority]"
+    );
+    await expect
+      .soft(priority, `at ${width} px the priority's name`)
+      .toHaveAccessibleName(`Priority of ${issue.key} No priority`);
+    await expect
+      .soft(priority.getByRole("img", { name: "No priority" }), `at ${width} px the empty bars`)
+      .toBeVisible();
+  }
+});
+
+// SLOW(>=2s): a question on an issue that takes its priority from its parent seeded, its card read at 1440, 1024 and 390 px.
+test("an inherited priority's origin is centred on the priority it follows and stands clear of the urgency word, and the priority's description still names it", async ({
+  page,
+}) => {
+  await createProject({ key: "CARD", name: "Card" });
+  const parent = await createIssue({ project: "CARD", title: "Rotate every signing key" });
+  await patchIssue(parent.key, { priority: 1 });
+  const child = await createIssue({
+    parent: parent.key,
+    project: "CARD",
+    title: "Revoke the leaked deploy token",
+  });
+  const ask = await createAsk(child.key, { options: OPTIONS, question: QUESTION }, agent);
+  await sql(`UPDATE asks SET urgency = 'high' WHERE id = ${sqlLiteral(ask.id)}`);
+  for (const width of [1440, 1024, 390]) {
+    const at = `at ${width} px`;
+    const card = await openCard(page, width, ask.id);
+    const head = card.locator("[data-ask-card-head]");
+    await expect
+      .soft(head.locator("[data-ask-head-priority] [data-issue-priority]"), `${at} its description`)
+      .toHaveAccessibleDescription(new RegExp(`from ${parent.key}\\b`));
+    await expect(head.locator("[data-ask-head-urgency]"), `${at} the urgency word`).toBeVisible();
+    const read = await head.evaluate((node) => {
+      const control = node.querySelector("[data-ask-head-priority] [data-priority-control]");
+      const press = control?.querySelector("[data-issue-priority]");
+      const source = [...(control?.children ?? [])].find(
+        (part) => !part.classList.contains("sr-only") && (part.textContent ?? "").includes("from")
+      );
+      const urgency = node.querySelector("[data-ask-head-urgency]");
+      if (press == null || source === undefined || urgency === null) return null;
+      const words = document.createRange();
+      words.selectNodeContents(source);
+      const text = words.getBoundingClientRect();
+      const button = press.getBoundingClientRect();
+      const next = urgency.getBoundingClientRect();
+      return {
+        gap: next.left - text.right,
+        offset: Math.abs((text.top + text.bottom) / 2 - (button.top + button.bottom) / 2),
+        sameLine: next.top < button.bottom && next.bottom > button.top,
+      };
+    });
+    expect(read, `${at} the origin, the priority and the urgency word`).not.toBeNull();
+    if (read === null) continue;
+    expect.soft(read.offset, `${at} the origin off the priority's centre`).toBeLessThanOrEqual(1);
+    expect
+      .soft(read.sameLine || width < 768, `${at} the urgency word on the priority's line`)
+      .toBe(true);
+    if (read.sameLine) {
+      expect.soft(read.gap, `${at} the origin's gap to the urgency word`).toBeGreaterThanOrEqual(4);
+    }
+  }
 });

@@ -8,6 +8,8 @@ const ANSWER_MAX_MS = 10_000;
 const END_AGAIN_MS = 250;
 const SILENT_MS = 2 * 60_000;
 
+const STANDS = { silent: false, refused: false, unfit: undefined } as const;
+
 export type HeartbeatEvent =
   | { readonly kind: "up" | "down" | "no-rights" | "time" }
   | { readonly kind: "end" }
@@ -39,7 +41,7 @@ export interface Heartbeat {
   readonly tries: number;
   readonly since: number | undefined;
   readonly silent: boolean;
-  readonly roleMailAt: number;
+  readonly unpushedReadAt: number;
   readonly refused: boolean;
   readonly unfit: string | undefined;
 }
@@ -48,7 +50,7 @@ export interface HeartbeatStep {
   readonly heartbeat: Heartbeat;
   readonly send?: { readonly beat: number; readonly end: boolean };
   readonly regular: boolean;
-  readonly readsRoleMail: boolean;
+  readonly readRoleMail: boolean;
   readonly tell: readonly SessionNotice[];
   readonly at?: number;
 }
@@ -67,7 +69,7 @@ export function newHeartbeat(): Heartbeat {
     tries: 0,
     since: undefined,
     silent: false,
-    roleMailAt: 0,
+    unpushedReadAt: 0,
     refused: false,
     unfit: undefined,
   };
@@ -114,10 +116,9 @@ export function heartbeatStep(
     tell.push({ kind: "presence-silent", since: silentAt - SILENT_MS });
     state = { ...state, silent: true };
   }
-  const standsNone = state.silent || state.refused || state.unfit !== undefined;
-  const isUnpushed = standsNone && state.up && !isEnd;
-  const readsRoleMail = isUnpushed && now >= state.roleMailAt;
-  if (readsRoleMail) state = { ...state, roleMailAt: now + SESSION_HEARTBEAT_MS };
+  const isUnpushed = standsNone(state);
+  const readRoleMail = isUnpushed && now >= state.unpushedReadAt;
+  if (readRoleMail) state = { ...state, unpushedReadAt: now + SESSION_HEARTBEAT_MS };
   const due = [
     ...(state.up && !isEnd ? [Math.max(state.nextAt, state.notBefore)] : []),
     ...(state.up && state.ending !== "done" && state.againAt !== undefined ? [state.againAt] : []),
@@ -125,14 +126,14 @@ export function heartbeatStep(
       ? [Math.max(state.mailAt, state.notBefore)]
       : []),
     ...(silentAt !== undefined && !state.silent ? [silentAt] : []),
-    ...(isUnpushed ? [state.roleMailAt] : []),
+    ...(isUnpushed ? [state.unpushedReadAt] : []),
     ...(isEnd ? state.presences.map(({ at }) => at + ANSWER_MAX_MS) : []),
   ];
   return {
     heartbeat: state,
     ...(send === undefined ? {} : { send }),
     regular: send !== undefined && isRegular,
-    readsRoleMail,
+    readRoleMail,
     tell,
     ...(due.length === 0 ? {} : { at: Math.min(...due) }),
   };
@@ -169,8 +170,15 @@ function taken(
         const isLastWord = answer.result !== "ended" || presences.length === 0;
         return { ...state, againAt: undefined, ending: isLastWord ? "done" : state.ending };
       }
-      const { open } = state;
-      if (beat !== open?.beat) return { ...state, presences };
+      const { open, since } = state;
+      if (beat !== open?.beat) {
+        const sent = state.presences.find((one) => one.beat === beat);
+        const isInTime = sent !== undefined && now < sent.at + ANSWER_MAX_MS;
+        const stands = isInTime && since !== undefined && answer.result === "stands";
+        if (!stands || !standsNone(state)) return { ...state, presences };
+        if (state.silent) tell.push({ kind: "presence-answers" });
+        return { ...state, presences, since: open?.at, ...STANDS };
+      }
       if (answer.result === "unavailable") {
         if (now >= open.at + ANSWER_MAX_MS) return state;
         const named = Math.min(answer.retry_after_ms, AGAIN_MAX_MS);
@@ -202,9 +210,13 @@ function taken(
         return { ...quiet, refused: true };
       }
       if (state.silent) tell.push({ kind: "presence-answers" });
-      return { ...quiet, silent: false, refused: false };
+      return { ...quiet, ...STANDS };
     }
   }
+}
+
+function standsNone({ silent, refused, unfit }: Heartbeat): boolean {
+  return silent || refused || unfit !== undefined;
 }
 
 function settled(state: Heartbeat, presences: readonly Sent[], now: number): Heartbeat {

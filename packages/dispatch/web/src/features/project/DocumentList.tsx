@@ -1,11 +1,12 @@
-import { Field, Input } from "@legion/design/ui";
+import { Button, CLEARANCE_FOR_28, Field, Input } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
-import type { ReactNode } from "react";
+import { type ReactNode, useRef } from "react";
 import { Link } from "react-router-dom";
 
 import { projectDocumentsQuery } from "../../api/queries";
 import type { ArtifactV2 } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
+import { focusNoScroll } from "../../components/focus-place";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { Timestamp } from "../../components/list/age";
 import { QueryError } from "../../components/QueryError";
@@ -17,7 +18,6 @@ import {
   dangerText,
   linkHoverText,
   linkText,
-  surfaceBg,
   surfaceMutedBg,
   textSecondaryOnCanvas,
   textSecondaryOnSurface,
@@ -41,7 +41,7 @@ function DocumentRow({ document }: { document: ArtifactV2 }): ReactNode {
       aria-label={document.name}
       className={`flex flex-wrap items-center gap-x-4 gap-y-2 border-t py-3 sm:grid sm:grid-cols-[minmax(0,1fr)_auto_auto_auto] ${borderDefault}`}
     >
-      <div className="min-w-0 basis-full">
+      <div className={`flex min-w-0 basis-full flex-col ${CLEARANCE_FOR_28}`}>
         <div className="flex min-w-0 items-center gap-1">
           {document.issue_key === null ? (
             <Link
@@ -97,6 +97,7 @@ const DOCUMENTS_NOT_LOADED = "Could not load documents.";
 export function DocumentList({ project }: { project: string }): ReactNode {
   const upload = useArtifactUpload({ project }, { immediate: true });
   const documents = useQuery(projectDocumentsQuery(project));
+  const choose = useRef<HTMLButtonElement>(null);
 
   if (documents.isPending) {
     return <LoadingSkeleton label="Loading project documents" />;
@@ -116,20 +117,24 @@ export function DocumentList({ project }: { project: string }): ReactNode {
           />
         </Field>
         <ArtifactDropZone upload={upload}>
-          <button
-            className={`w-full rounded-xl border border-dashed p-4 text-center ${borderStrong} ${surfaceMutedBg}`}
-            onClick={upload.openPicker}
-            type="button"
+          {/* biome-ignore lint/a11y/noStaticElementInteractions: the whole dashed area stays pressable and gives the focus to Choose file, which is its only tab stop */}
+          {/* biome-ignore lint/a11y/useKeyWithClickEvents: a keyboard reaches Choose file inside this area, and its press comes here */}
+          <div
+            className={`w-full rounded-lg border border-dashed p-4 text-center ${borderStrong} ${surfaceMutedBg}`}
+            onClick={() => {
+              if (choose.current !== null) focusNoScroll(choose.current);
+              upload.openPicker();
+            }}
           >
             <span className={`block text-sm ${textSecondaryOnSurface}`}>
               Drop a file here, or choose one to upload.
             </span>
-            <span
-              className={`mt-3 inline-block rounded-lg border px-3 py-2 text-sm font-medium ${borderStrong} ${surfaceBg} ${textSecondaryOnSurface}`}
-            >
-              Choose file
+            <span className="mt-3 inline-block">
+              <Button ref={choose} variant="secondary">
+                Choose file
+              </Button>
             </span>
-          </button>
+          </div>
         </ArtifactDropZone>
         <ArtifactUploadStatus upload={upload} />
       </section>

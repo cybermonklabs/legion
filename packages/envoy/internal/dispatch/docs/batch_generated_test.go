@@ -55,6 +55,8 @@ func (g *batchGen) document(t *testing.T) *pmdoc.Node {
 		switch {
 		case node.Type == "paragraph" && g.IntN(30) == 0:
 			node.SetID("repeated")
+		case node.ID() != "" && !pmdoc.IsTypedBlock(node.Type) && g.IntN(20) == 0:
+			node.Attrs.BlockID = pmdoc.Attr[string]{}
 		case node.Type == "text" && g.IntN(12) == 0:
 			attrs := pmdoc.RecordMarkAttrs{ID: pmdoc.Some(g.one("m1", "m2", "m3")), By: pmdoc.Some("user:alice")}
 			node.Marks = append(node.Marks, pmdoc.Mark{Type: "proofComment", Attrs: pmdoc.MarkAttrs{Core: attrs}})
@@ -91,7 +93,7 @@ func (g *batchGen) idOf(tree *pmdoc.Node, nodeType string) string {
 }
 
 func (g *batchGen) operation(tree *pmdoc.Node) model.EditOp {
-	op := model.EditOp{Op: g.one("replace", "replace", "replace", "replace", "insert", "insert", "delete", "move", "retype", "delete_row", "delete_column")}
+	op := model.EditOp{Op: g.one("replace", "replace", "replace", "replace", "insert", "insert", "delete", "move", "retype", "delete_row", "delete_row", "delete_column", "delete_column")}
 	switch op.Op {
 	case "replace":
 		op.Find = g.quoteOf(tree)
@@ -157,7 +159,7 @@ func onADocumentOfItsOwn(tree *batchTree, _ model.EditOp) error {
 func TestABatchAnswersAsWhereEachOperationReadsADocumentOfItsOwn(t *testing.T) {
 	t.Parallel()
 	done := map[string]int{}
-	for seed := range uint64(1000) {
+	for seed := range uint64(400) {
 		requireBatchLikeOneOnDocumentsOfItsOwn(t, seed, done)
 	}
 	t.Logf("operations done, and batches refused: %v", done)

@@ -36,6 +36,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/podsafety"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/rolestart"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
@@ -550,11 +551,11 @@ func workerOf(t *testing.T, r *Runtime, spec runtime.SpawnSpec) corev1.Container
 
 func configuredWorkerOverlays(t *testing.T, raw string, generation uint64) string {
 	t.Helper()
-	files := strings.Split(raw, ":")
-	if last := files[len(files)-1]; filepath.Dir(last) != generationDir(generation) {
-		t.Fatalf("worker PI_CONFIG_FILES = %q, want the last overlay in the private generation directory", raw)
+	settings, configured, _ := strings.Cut(raw, ":")
+	if want := generationDir(generation) + "/" + runtime.OMPWorkerSettingsFile; settings != want {
+		t.Fatalf("PI_CONFIG_FILES = %q, want %s first: a file after it wins over it", raw, want)
 	}
-	return strings.Join(files[:len(files)-1], ":")
+	return configured
 }
 
 func envOf(container corev1.Container) map[string]string {
@@ -1877,7 +1878,7 @@ func TestTheOperatorsPodReachesEveryPodLegionRuns(t *testing.T) {
 			}
 			agent := tc.agent
 			for _, want := range opts.Pod.VolumeMounts {
-				if tc.name == "root" || tc.name == "worker" {
+				if tc.name != "probe" {
 					want = homeMountsView([]corev1.VolumeMount{want})[0]
 				}
 				if !slices.ContainsFunc(agent.VolumeMounts, func(m corev1.VolumeMount) bool { return reflect.DeepEqual(m, want) }) {
@@ -1885,7 +1886,7 @@ func TestTheOperatorsPodReachesEveryPodLegionRuns(t *testing.T) {
 				}
 			}
 			got := envOf(agent)["PI_CONFIG_FILES"]
-			if tc.name == "root" || tc.name == "worker" {
+			if tc.name != "probe" {
 				got = configuredWorkerOverlays(t, got, 1)
 			}
 			if want := opts.Pod.Env["PI_CONFIG_FILES"]; got != want {
@@ -2119,8 +2120,6 @@ func TestLegionsOwnNamesAreWhatItsPodsCarry(t *testing.T) {
 				}
 				probe := r.probeManifest("legion-probe", ImageProbe{Contract: 5}, time.Time{}).Spec.PodTemplate.Spec
 				carry(probe, containerNamed(t, probe, probeContainer))
-				// A warm pod carries the pool's own volumes, its pool token and its store token,
-				// which no issue's own pod does.
 				guest := r.guestManifest(warmRepo, poolSandboxName(r.project, warmRepo, 0)).Spec.PodTemplate.Spec
 				carry(guest, containerNamed(t, guest, issuePod{}.container()))
 			}
@@ -2133,7 +2132,9 @@ func TestLegionsOwnNamesAreWhatItsPodsCarry(t *testing.T) {
 					volumes[name] = true
 				}
 			}
-			mounts[TestPGLogFile] = true
+			for _, bound := range []string{TestPGLogFile, LauncherPrivateDir, StateDir, GHConfigDir, AgentSecretsKeyDir} {
+				mounts[bound] = true
+			}
 			exchange := agentSecrets.ExchangeAudience != ""
 			for _, list := range []struct {
 				name    string
@@ -2164,11 +2165,12 @@ func TestLegionsOwnNamesAreWhatItsPodsCarry(t *testing.T) {
 
 func TestImageOwnedPathsCoverWhatAPodRunsFromTheImage(t *testing.T) {
 	t.Parallel()
-	for _, used := range []string{
+	paths := []string{
 		defaultAgent, envoyPlugin, legionPlugin, testOptions().Tools.Legion,
 		ompProfileDir + "/plugins/node_modules", ompAgentDir + "/agent.db", ompAgentDir + "/models.db",
-		claudeBun, claudePluginDir, claudeCodePin + "/package.json", claudeCodePin + "/package-lock.json",
-	} {
+		claudeBun, claudePluginDir,
+	}
+	for _, used := range append(paths, claudeCodePinSources(t)...) {
 		if !slices.ContainsFunc(imageOwnedPaths(), func(owned string) bool {
 			return used == owned || strings.HasPrefix(used, owned+"/")
 		}) {
@@ -2425,7 +2427,7 @@ func checkNoMetadataEndpoint(t *testing.T, pod corev1.PodSpec) {
 	}
 	for _, c := range slices.Concat(pod.InitContainers, pod.Containers) {
 		for _, mount := range c.VolumeMounts {
-			if mount.Name == workloadIdentityTokenVolume || mount.MountPath == WorkloadIdentityDir || mount.MountPath == ControllerWorkloadIdentityDir {
+			if mount.Name == workloadIdentityTokenVolume || mount.MountPath == WorkloadIdentityDir {
 				t.Errorf("%s mounts %+v", c.Name, mount)
 			}
 		}
@@ -3053,7 +3055,7 @@ func TestTheControllerPodRunsInTheProjectsSandbox(t *testing.T) {
 						t.Errorf("the controller's launcher runs %q, want %s %s", c.Command, flag, value)
 					}
 				}
-				const tokenDir = "/var/run/legion/workload-identity"
+				const tokenDir = "/var/run/legion/roles/workload-identity"
 				tokenFile := tokenDir + "/" + launcher.WorkloadIdentityTokenFile
 				if mount := mountHolding(c, tokenFile); mount == nil || mount.Name != workloadIdentityTokenVolume || !mount.ReadOnly || mount.MountPath != tokenDir {
 					t.Errorf("the controller's token file %s is held by %+v, want the read-only mount of %s at %s", tokenFile, mount, workloadIdentityTokenVolume, tokenDir)
@@ -3454,7 +3456,7 @@ func TestARecordedSessionIsHeldToItsHarnesssRule(t *testing.T) {
 			t.Errorf("prepare resuming %s = %v, want a refusal naming the file and its expected directory", file, err)
 		}
 	}
-	named := claudeConfigDir(claim.Agent(claim.RoleTester)) + "/projects/--cwd--/2026-09-23T12-00-00-000Z_0198.jsonl"
+	named := rolestart.ClaudeConfigDir(claim.Agent(claim.RoleTester)) + "/projects/--cwd--/2026-09-23T12-00-00-000Z_0198.jsonl"
 	if _, err := resuming(named); err == nil ||
 		!strings.Contains(err.Error(), "not named for a Claude Code session id") {
 		t.Errorf("prepare of a Claude claim resuming %s = %v, want it refused as no session id", named, err)

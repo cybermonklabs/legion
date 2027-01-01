@@ -11,6 +11,7 @@ import type {
   SearchResultKind,
 } from "@legion/contracts";
 import { DEFAULT_ISSUE_PAGE_LIMIT, issueStatusOptionsOf } from "@legion/contracts";
+import type { VerifiedCloseRecord } from "@legion/contracts/dispatch-api-v2";
 import { commandLine, fieldFlag } from "../dispatch-command";
 import {
   AnswerCut,
@@ -18,6 +19,7 @@ import {
   DispatchServiceError,
   DispatchWriteLandedError,
   DispatchWriteUnsettledError,
+  writeOutcomeUnknown,
 } from "../dispatch-http";
 import { dispatchChildRef, dispatchIssueRef, issueTopic } from "../dispatch-owner";
 import { messageFor } from "../errors";
@@ -297,6 +299,9 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
     : undefined;
   const removeExternalLink = optionalString(args, "remove_external_link");
   const options = issueStatusOptionsOf(args);
+  if (args.ended === true) {
+    return await endedCloseCommand(context, issueKey, reason, expectedSequence);
+  }
   let before: IssueDetails;
   try {
     before = await client.getIssue(issueKey);
@@ -516,6 +521,54 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
   return withWriteRecipients(result, after, {
     additional: closingNote ? [closingNote.answer] : [],
   });
+}
+
+async function endedCloseCommand(
+  context: CommandContext,
+  issueKey: string,
+  reason: string | undefined,
+  expectedSequence: number | undefined
+): Promise<DispatchToolResult> {
+  if (reason === undefined || expectedSequence === undefined) {
+    throw new Error(
+      "--ended closes the issue through Dispatch's reasoned close and needs --status done, --reason and --expected-sequence"
+    );
+  }
+  let record: VerifiedCloseRecord;
+  try {
+    record = await context.client.closeIssue(issueKey, {
+      request_id: crypto.randomUUID(),
+      expected_revision: expectedSequence,
+      reason,
+    });
+  } catch (error) {
+    if (error instanceof DispatchWriteLandedError) throw error;
+    const told = `the close of ${issueKey} may already have taken effect. Read the issue: if it is not closed, run the command again, which sends a new request_id`;
+    if (error instanceof DispatchWriteUnsettledError) throw unsettledWithAccount(error, told);
+    if (writeOutcomeUnknown(error)) throw withAccount(error, told);
+    throw refusalWithCode(error, `${issueKey} was not closed`);
+  }
+  let disposition: "verified" | "cancelled" | undefined;
+  let told = "was already closed, so this close changed nothing";
+  if (record.outcome === "closed" && record.reason !== "") {
+    disposition = "cancelled";
+    told =
+      "closed as cancelled: Dispatch recorded the reason on the cancelled close, recorded no pass, and kept the check results";
+  } else if (record.outcome === "closed") {
+    disposition = "verified";
+    told =
+      "closed as verified: nothing blocked a verified close, so Dispatch recorded a verified close and kept the reason on the close request";
+  }
+  return {
+    text: `${issueKey} ${told} (request ${record.request_id}, revision ${record.revision}).`,
+    details: {
+      issue: issueKey,
+      request_id: record.request_id,
+      outcome: record.outcome,
+      ...defined("disposition", disposition),
+      revision: record.revision,
+    },
+  };
 }
 
 export async function claimCommand(context: CommandContext): Promise<DispatchToolResult> {

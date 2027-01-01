@@ -64,8 +64,8 @@ func TestASlowReadBySubjectOfAKeptLaneIsLoggedWithItsSubjectAndStart(t *testing.
 				if err != nil {
 					t.Fatal(err)
 				}
-				var walk keptCopyWalk
-				walk.add(lane, walkedKeptCopy{seq: first})
+				var walk keptIndexWalk
+				walk.add(lane, keptIndexCopy{seq: first})
 				walk.openLane(lane, keptOpenRange{from: first + 1, through: last})
 				cfg.keptIndex.publish(walk, 0, last, stored.Time, stream, leader)
 				return func() {

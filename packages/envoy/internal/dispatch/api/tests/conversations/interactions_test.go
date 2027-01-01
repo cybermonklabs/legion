@@ -1373,7 +1373,7 @@ func TestAnUploadKeepsTheCreditOfAnEditItsUploaderMakesWhileItWrites(t *testing.
 //
 // The three rows share one server and run beside each other. Each row files its issue in a project
 // of its own, since the near-copy gate compares an issue with the open issues of its project
-// (duplicateGate), and each reads only its own document: a pending credit belongs to one document
+// (DuplicateGate), and each reads only its own document: a pending credit belongs to one document
 // (its room and its stored pending authors), and the version a row checks is the answer to its
 // own edit.
 func TestAnUploadClearsPendingCreditOnlyWhenItChangesTheDocument(t *testing.T) {

@@ -117,7 +117,7 @@ func TestAnUnusableRecordFallsBackToSeeding(t *testing.T) {
 
 			sweep := newKeptRoleSweep()
 			sweepAgain(t, cfg, sweep)
-			named := slices.ContainsFunc(sweep.held.lanes[role][0], func(c walkedKeptCopy) bool { return c.seq == held })
+			named := slices.ContainsFunc(sweep.held.lanes[role][0], func(c keptIndexCopy) bool { return c.seq == held })
 			open := sweep.held.open[keptLane{role: role}]
 			t.Logf("after the pass the sweep names %v of role %s's lane and holds the stretch %+v", sweep.held.lanes[role][0], role, open)
 			switch {
@@ -276,7 +276,7 @@ func TestAnAdoptedRecordBelowTheFloorListsTheLanesAndDoesNotWalkFromItsThrough(t
 			floorRead, _ := started[0]["floor"].(float64)
 			floor := uint64(floorRead)
 			skipped := started[0]["skipped_walk_below_floor"] == true
-			if !slices.ContainsFunc(sweep.held.lanes[role][0], func(c walkedKeptCopy) bool { return c.seq == stuck }) {
+			if !slices.ContainsFunc(sweep.held.lanes[role][0], func(c keptIndexCopy) bool { return c.seq == stuck }) {
 				t.Errorf("after the pass the sweep names %v of role %s's lane, want the record's copy at %d held by sequence", sweep.held.lanes[role][0], role, stuck)
 			}
 			if !row.below {
@@ -396,13 +396,13 @@ func publishIndexNaming(t *testing.T, cfg listenerDeliveryHandlerConfig, lane ke
 	if err != nil {
 		t.Fatalf("read the stream's leader: %v", err)
 	}
-	var walk keptCopyWalk
+	var walk keptIndexWalk
 	for _, seq := range seqs {
 		stored, err := client.StoredMessageAtInTurn(ctx, seq)
 		if err != nil {
 			t.Fatalf("read the copy at %d: %v", seq, err)
 		}
-		walk.add(lane, walkedKeptCopy{seq: seq, stored: stored.Time, window: keptCopyWindow(stored)})
+		walk.add(lane, keptIndexCopy{seq: seq, stored: stored.Time, window: keptCopyWindow(stored)})
 	}
 	cfg.keptIndex.publish(walk, 1, last, end.Time, stream, leader)
 }
@@ -561,8 +561,8 @@ func TestACopyAFormerLeaderPassedOverIsDeliveredBeforeTheCopyItsIndexNames(t *te
 				t.Fatalf("read the stream's leader: %v", err)
 			}
 			lane := keptLane{role: rig.role}
-			var walk keptCopyWalk
-			walk.add(lane, walkedKeptCopy{seq: second, stored: namedAt.Time, window: keptCopyWindow(namedAt)})
+			var walk keptIndexWalk
+			walk.add(lane, keptIndexCopy{seq: second, stored: namedAt.Time, window: keptCopyWindow(namedAt)})
 			rig.cfg.keptIndex.publish(walk, 1, last, end.Time, stream, leader)
 			if row.changed {
 				restOnFormerLeader(rig.cfg.keptIndex)
@@ -725,10 +725,10 @@ func TestACarriedCopyGivesWayToAFreshReadAndGoesWhenTheStreamWentBack(t *testing
 			if row.atCopy {
 				carriedSeq = copySeq
 			}
-			stale := walkedKeptCopy{seq: carriedSeq, stored: copyAt.Time.Add(-time.Hour), window: roleKeepWindow}
-			var carried keptCopyWalk
+			stale := keptIndexCopy{seq: carriedSeq, stored: copyAt.Time.Add(-time.Hour), window: roleKeepWindow}
+			var carried keptIndexWalk
 			carried.add(lane, stale)
-			carried.read = walkedKeptCopy{seq: laterSeq, stored: later.Time}
+			carried.read = keptIndexCopy{seq: laterSeq, stored: later.Time}
 			if row.gone {
 				carried.read.stored = later.Time.Add(time.Second)
 			}
@@ -738,11 +738,11 @@ func TestACarriedCopyGivesWayToAFreshReadAndGoesWhenTheStreamWentBack(t *testing
 			sweepAgain(t, rig.cfg, sweep)
 
 			view := rig.cfg.keptIndex.view(lane)
-			want := []walkedKeptCopy{{seq: copySeq, stored: copyAt.Time}}
+			want := []keptIndexCopy{{seq: copySeq, stored: copyAt.Time}}
 			if !row.atCopy && !row.gone {
-				want = append([]walkedKeptCopy{stale}, want...)
+				want = append([]keptIndexCopy{stale}, want...)
 			}
-			if !view.ready || !slices.EqualFunc(view.named, want, func(a, b walkedKeptCopy) bool { return a.seq == b.seq && a.stored.Equal(b.stored) }) {
+			if !view.ready || !slices.EqualFunc(view.named, want, func(a, b keptIndexCopy) bool { return a.seq == b.seq && a.stored.Equal(b.stored) }) {
 				t.Fatalf("the pass's index (ready %v) names %+v of role %s's lane, want %+v (log:\n%s)", view.ready, view.named, rig.role, want, rig.harness.logs.String())
 			}
 			if !row.atCopy && !row.gone {
@@ -809,9 +809,9 @@ func TestACopyOfTheLaneAtANamedSequenceIsTheLanesNextCopy(t *testing.T) {
 				named = named.Add(-time.Hour)
 			}
 			lane := keptLane{role: rig.role}
-			var walk keptCopyWalk
-			walk.add(lane, walkedKeptCopy{seq: firstSeq, stored: firstAt.Time, window: keptCopyWindow(firstAt)})
-			walk.add(lane, walkedKeptCopy{seq: secondSeq, stored: named, window: keptCopyWindow(secondAt)})
+			var walk keptIndexWalk
+			walk.add(lane, keptIndexCopy{seq: firstSeq, stored: firstAt.Time, window: keptCopyWindow(firstAt)})
+			walk.add(lane, keptIndexCopy{seq: secondSeq, stored: named, window: keptCopyWindow(secondAt)})
 			rig.cfg.keptIndex.publish(walk, 1, endSeq, end.Time, stream, leader)
 			if err := client.JS().DeleteMsg(bus.Stream, endSeq); err != nil {
 				t.Fatalf("delete the copy the index rests on at %d: %v", endSeq, err)
@@ -889,14 +889,14 @@ func TestAGoneCarriedEndDropsNoNameARecordGives(t *testing.T) {
 			if err := client.JS().DeleteMsg(bus.Stream, copySeq); err != nil {
 				t.Fatalf("delete the role's copy at %d: %v", copySeq, err)
 			}
-			stale := walkedKeptCopy{seq: earlierSeq, stored: copyAt.Time.Add(-time.Hour), window: roleKeepWindow}
-			var carried keptCopyWalk
+			stale := keptIndexCopy{seq: earlierSeq, stored: copyAt.Time.Add(-time.Hour), window: roleKeepWindow}
+			var carried keptIndexWalk
 			if !row.empty {
 				carried.add(lane, stale)
 			}
-			carried.read = walkedKeptCopy{seq: laterSeq, stored: later.Time}
+			carried.read = keptIndexCopy{seq: laterSeq, stored: later.Time}
 			if row.atIt {
-				carried.read = walkedKeptCopy{seq: midSeq, stored: mid.Time}
+				carried.read = keptIndexCopy{seq: midSeq, stored: mid.Time}
 			}
 			if row.gone {
 				carried.read.stored = carried.read.stored.Add(time.Second)
@@ -907,11 +907,11 @@ func TestAGoneCarriedEndDropsNoNameARecordGives(t *testing.T) {
 			sweepAgain(t, rig.cfg, sweep)
 
 			view := rig.cfg.keptIndex.view(lane)
-			want := []walkedKeptCopy{{seq: copySeq, stored: copyAt.Time}}
+			want := []keptIndexCopy{{seq: copySeq, stored: copyAt.Time}}
 			if !row.gone {
-				want = append([]walkedKeptCopy{stale}, want...)
+				want = append([]keptIndexCopy{stale}, want...)
 			}
-			if !view.ready || !slices.EqualFunc(view.named, want, func(a, b walkedKeptCopy) bool { return a.seq == b.seq && a.stored.Equal(b.stored) }) {
+			if !view.ready || !slices.EqualFunc(view.named, want, func(a, b keptIndexCopy) bool { return a.seq == b.seq && a.stored.Equal(b.stored) }) {
 				t.Fatalf("the pass's index (ready %v) names %+v of role %s's lane, want %+v (log:\n%s)", view.ready, view.named, rig.role, want, rig.harness.logs.String())
 			}
 		})
@@ -1035,7 +1035,7 @@ func TestAFormerLeadersSearchProgressDoesNotCloseAStretchOfTheNextLeadersRecord(
 			}
 			otherAt, firstAt, secondAt, end := read(otherSeq), read(firstSeq), read(secondSeq), read(endSeq)
 			lane := keptLane{role: rig.role}
-			var open keptCopyWalk
+			var open keptIndexWalk
 			open.openLane(lane, keptOpenRange{from: firstSeq, through: secondSeq})
 			rig.cfg.keptIndex.publish(open, 1, endSeq, end.Time, stream, leader)
 			progress := firstAt
@@ -1054,9 +1054,9 @@ func TestAFormerLeadersSearchProgressDoesNotCloseAStretchOfTheNextLeadersRecord(
 			}}}); err != nil {
 				t.Fatalf("write the record: %v", err)
 			}
-			var carried keptCopyWalk
-			carried.add(other, walkedKeptCopy{seq: otherSeq, stored: otherAt.Time, window: roleKeepWindow})
-			carried.read = walkedKeptCopy{seq: endSeq, stored: end.Time}
+			var carried keptIndexWalk
+			carried.add(other, keptIndexCopy{seq: otherSeq, stored: otherAt.Time, window: roleKeepWindow})
+			carried.read = keptIndexCopy{seq: endSeq, stored: end.Time}
 			sweep := newKeptRoleSweep()
 			sweep.stream, sweep.carried = stream, carried
 
@@ -1084,7 +1084,7 @@ func TestARetiredIndexTakesNoSearchProgress(t *testing.T) {
 	now := time.Now()
 	found := bus.StoredMessage{Sequence: 7, Time: now, Subject: lane.subject()}
 	publish := func(x *keptLaneIndex) {
-		var open keptCopyWalk
+		var open keptIndexWalk
 		open.openLane(lane, keptOpenRange{from: 5, through: 9})
 		x.publish(open, 1, 10, now, "stream", bus.StreamLeader{Name: "a-leader"})
 	}
@@ -1129,7 +1129,7 @@ func TestASearchNoteOfAnEarlierIndexIsNotTaken(t *testing.T) {
 	now := time.Now()
 	found := bus.StoredMessage{Sequence: 7, Time: now, Subject: lane.subject()}
 	publish := func(x *keptLaneIndex, leader string) {
-		var open keptCopyWalk
+		var open keptIndexWalk
 		open.openLane(lane, keptOpenRange{from: 5, through: 9})
 		x.publish(open, 1, 10, now, "stream", bus.StreamLeader{Name: leader})
 	}
@@ -1175,7 +1175,7 @@ func TestASearchNoteAcrossARepublishOfTheSameLeadersIndexIsTaken(t *testing.T) {
 	now := time.Now()
 	found := bus.StoredMessage{Sequence: 7, Time: now, Subject: lane.subject()}
 	publish := func(x *keptLaneIndex, leader string) {
-		var open keptCopyWalk
+		var open keptIndexWalk
 		open.openLane(lane, keptOpenRange{from: 5, through: 9})
 		x.publish(open, 1, 10, now, "stream", bus.StreamLeader{Name: leader, Since: now})
 	}
@@ -1382,7 +1382,7 @@ func TestACopyThatLeftTheStreamUnendedGetsAGivenUpNotice(t *testing.T) {
 			keepEnded(t, client, role+"-other", 0)
 			sweep := newKeptRoleSweep()
 			sweepAgain(t, cfg, sweep)
-			named := slices.ContainsFunc(sweep.held.lanes[role][0], func(c walkedKeptCopy) bool { return c.seq == gone })
+			named := slices.ContainsFunc(sweep.held.lanes[role][0], func(c keptIndexCopy) bool { return c.seq == gone })
 			if named != row.unended {
 				t.Fatalf("UNKNOWN: after the first pass the sweep names role %s's copy at %d: %t, want %t", role, gone, named, row.unended)
 			}
@@ -1462,7 +1462,7 @@ func TestALaneLeftWithOnlyALostCopyIsGivenUpByTheNextPass(t *testing.T) {
 			if err != nil {
 				t.Fatalf("read role %s's cursor: %v", role, err)
 			}
-			named := slices.ContainsFunc(sweep.held.lanes[role][0], func(c walkedKeptCopy) bool { return c.seq == gone })
+			named := slices.ContainsFunc(sweep.held.lanes[role][0], func(c keptIndexCopy) bool { return c.seq == gone })
 			if named != row.unended {
 				t.Fatalf("UNKNOWN: after the second pass the sweep names role %s's copy at %d: %t, want %t", role, gone, named, row.unended)
 			}

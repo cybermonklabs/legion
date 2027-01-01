@@ -13,7 +13,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
+
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -45,14 +46,14 @@ func openMovedApprovalRequest(t *testing.T, handler http.Handler, project, title
 	}
 }
 
-func unchangedEdit(t *testing.T, handler http.Handler, artifactID, find string) (*testserver.TestWriteAdvice, core.EditArtifactResponseForTest) {
+func unchangedEdit(t *testing.T, handler http.Handler, artifactID, find string) (*testserver.TestWriteAdvice, documents.EditArtifactResponseForTest) {
 	t.Helper()
 	edited := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits", map[string]any{
 		"actor": apitest.AdviceSessionActor("session-editor"),
 		"ops":   []map[string]string{apitest.ReplaceOp(find, find)},
 	})
 	advice := testserver.AdviceFromResponse(t, edited.Code, edited.Body.String())
-	return advice, apitest.DecodeBody[core.EditArtifactResponseForTest](t, edited)
+	return advice, apitest.DecodeBody[documents.EditArtifactResponseForTest](t, edited)
 }
 
 func TestMovedApprovalRequestReadsTheRoleTheSlugDecides(t *testing.T) {

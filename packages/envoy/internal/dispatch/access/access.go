@@ -127,8 +127,8 @@ func ResolveArgumentSQL(parameter string) string {
 			as resolved(sees, restricted, private, keep_list))`
 }
 
-// RecordedPersonSQL is the visibility argument of what the person of the login loginExpr may see at a browser: RecordedViewer of
-// them, for a statement that has to say what a stored person finds.
+// RecordedPersonSQL is the visibility argument of what the person of the login loginExpr may see at their own sign-in, for a
+// statement that has to say what a stored person finds. RecordedViewer reads the same projects and holds no sign-in.
 func RecordedPersonSQL(loginExpr string) string {
 	return ResolveArgumentSQL(`jsonb_build_object('person', ` + loginExpr + `, 'broker', false, 'agent', false)`)
 }
@@ -269,6 +269,18 @@ func HiddenPrivateProjectClause(keyExpr, viewerParam string) string {
 // did before a project could be private. The server's own viewer is open.
 func OpenClause(viewerParam string) string {
 	return clause("OpenClause", ViewerFlag(viewerParam, "open"))
+}
+
+// SeesEveryRowClause is SeesEveryRow of the viewer that viewerParam binds.
+func SeesEveryRowClause(viewerParam string) string {
+	return clause("SeesEveryRowClause", `(`+ViewerFlag(viewerParam, "all")+` or `+ViewerFlag(viewerParam, "open")+` and not `+ViewerFlag(viewerParam, "private")+`)`)
+}
+
+// WorkflowWriterClause passes a run of a workflow when the viewer sees each project that actorExpr, the actor who wrote it,
+// names.
+func WorkflowWriterClause(actorExpr, viewerParam string) string {
+	return clause("WorkflowWriterClause", `(`+SeesEveryRowClause(viewerParam)+`
+		or to_jsonb(public.workflow_step_writer_projects(`+actorExpr+`)) <@ (`+viewerParam+`::jsonb->'sees'))`)
 }
 
 // PersonClause passes a person, by login, to an open viewer; to any other viewer, when it is the
@@ -512,6 +524,10 @@ func RoleClause(roleExpr, viewerParam string) string {
 // server's once one is. A node of the graph store that names neither a project nor parties has a
 // rule of its own (StoreNodeClause); the reads of references show one that stands on another node to
 // a reader of every project alone.
+//
+// A full member's sessions are the same under both rules for a session, so SessionContentClause alone
+// judges each agent for them.
+//
 // A switch to private does not wait for such a conversation: a deployment runs `envoy-dispatch
 // census --store` before its first project turns private, and backfills the graph store where the
 // census finds one.
@@ -528,7 +544,7 @@ func PartyClause(partiesExpr, viewerParam string) string {
 				select 1 from unnest(%[1]s) party
 				where party like 'session:%%'
 					and not coalesce(party <> ('session:' || (%[4]s::jsonb->>'session')) and ('reader:session:' || (%[4]s::jsonb->>'session')) = any(%[1]s), false)
-					and not (%[5]s and %[7]s)
+					and not (%[7]s and (%[3]s or %[5]s))
 				offset 0)))`,
 		partiesExpr, ViewerFlag(viewerParam, "all"), ViewerFlag(viewerParam, "open"), viewerParam,
 		SessionClause("substr(party, 9)", viewerParam), ViewerFlag(viewerParam, "private"),

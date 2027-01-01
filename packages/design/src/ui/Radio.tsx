@@ -107,7 +107,7 @@ export function Radio<Value = string>({
       <BaseRadio.Root<Value>
         {...props}
         {...palette}
-        className="relative inline-flex size-4 shrink-0 items-center justify-center rounded-full border border-border-choice bg-bg text-primary aria-disabled:cursor-default aria-disabled:opacity-60 data-[checked]:border-primary"
+        className="relative inline-flex size-4 shrink-0 items-center justify-center rounded-full border border-border-choice bg-bg text-primary disabled:cursor-default disabled:opacity-60 aria-disabled:cursor-default aria-disabled:opacity-60 data-[checked]:border-primary"
         data-design-focus=""
         id={controlId}
         inputRef={input}

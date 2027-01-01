@@ -78,9 +78,10 @@ func (r *stalledOpeningCacheRuntime) IssueRepositoryCacheWait(issue string, _ gh
 	return r.wait
 }
 
+const cacheOpeningWaitLine = "supervise: the pod update round waits for the replacement repository cache before opening"
+
 func TestABreakingRoundWaitingForACacheIsLoggedAndToldToNobody(t *testing.T) {
 	t.Parallel()
-	const cacheWaitLine = "supervise: the pod update round waits for the replacement repository cache before opening"
 	role := claim.RoleImplementer
 	rig := newPodUpdateRig(t, readyWorker(role))
 	rig.driftsBy(driftOf(runtime.DriftFloor))
@@ -90,7 +91,7 @@ func TestABreakingRoundWaitingForACacheIsLoggedAndToldToNobody(t *testing.T) {
 	rig.clock.advance(podUpdateGrace)
 	rig.sweepsSettled(2)
 	rig.wantNoRound("the cache has not become ready")
-	lines := loggedMessages(t, rig.logs.String(), cacheWaitLine)
+	lines := loggedMessages(t, rig.logs.String(), cacheOpeningWaitLine)
 	if len(lines) == 0 {
 		t.Fatalf("the sweeps logged no line of the cache wait; logs:\n%s", rig.logs.String())
 	}
@@ -99,6 +100,40 @@ func TestABreakingRoundWaitingForACacheIsLoggedAndToldToNobody(t *testing.T) {
 		t.Errorf("the line is %+v, want it to name %s, the round %s over %s and the cache's answer", line, podUpdateIssue, podUpdateRound, podUpdatePod)
 	}
 	rig.wantNoControllerNotice("the sweeps while the cache holds the round")
+}
+
+func TestACacheThatIsNotReadyIsLoggedOnlyWhileARoleWaitsForThePod(t *testing.T) {
+	t.Parallel()
+	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
+	wait := errors.New("the replacement repository cache is failing")
+	rig.s.runtime = &stalledOpeningCacheRuntime{podUpdateCacheRuntime: &podUpdateCacheRuntime{Runtime: rig.rt}, wait: wait}
+	refusals := rig.refuseLaunches()
+	rig.driftsBy(driftOf(runtime.DriftSessionStore))
+	pastTheGrace := func() []map[string]any {
+		rig.sweepsWithNoOtherWait(1)
+		rig.clock.advance(podUpdateGrace)
+		rig.sweepsWithNoOtherWait(1)
+		return loggedMessages(t, rig.logs.String(), cacheOpeningWaitLine)
+	}
+	if lines := pastTheGrace(); len(lines) != 0 {
+		t.Fatalf("the sweeps logged the cache wait %+v while no role waits for the pod, want nothing", lines)
+	}
+	rig.wantNoRound("the sweeps while no role waits for the pod")
+	rig.goneRefused(refusals, claim.RoleTester, podUpdatePod, false)
+	lines := pastTheGrace()
+	if len(lines) != 2 {
+		t.Fatalf("the two sweeps while the tester's launch waits for the pod logged the cache wait %d times, want once at each sweep; logs:\n%s",
+			len(lines), rig.logs.String())
+	}
+	if line := lines[len(lines)-1]; line["issue"] != podUpdateIssue || line["round"] != podUpdateRound || line["pod"] != podUpdatePod ||
+		!strings.Contains(fmt.Sprint(line["reason"]), wait.Error()) {
+		t.Errorf("the line is %+v, want it to name %s, the round %s over %s and the cache's answer", line, podUpdateIssue, podUpdateRound, podUpdatePod)
+	}
+	rig.wantNoRound("the cache is not ready while the tester's launch waits for the pod")
+	if c := rig.claimOf(claim.RoleTester); podOf(c.AwaitsPod) != podUpdatePod {
+		t.Errorf("the tester waits on %+v, want its launch still waiting on the pod %s", c.AwaitsPod, podUpdatePod)
+	}
+	rig.wantNoControllerNotice("the sweeps while the cache holds the round the tester waits for")
 }
 
 func TestADrainingDriftOpensNoRound(t *testing.T) {

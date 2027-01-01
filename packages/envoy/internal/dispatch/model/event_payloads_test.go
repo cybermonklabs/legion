@@ -56,8 +56,9 @@ func TestDeclaredEventPayloadRejectsWrongShape(t *testing.T) {
 }
 
 var retiredPayloadMembers = map[reflect.Type][]string{
-	reflect.TypeFor[CommentEventPayload]():        {"suppressed_authors"},
-	reflect.TypeFor[ProjectUpdatedEventPayload](): {ProjectRankOrderField},
+	reflect.TypeFor[CommentEventPayload]():               {"suppressed_authors"},
+	reflect.TypeFor[ProjectUpdatedEventPayload]():        {ProjectRankOrderField},
+	reflect.TypeFor[CheckResultSupersededEventPayload](): {"commit_sha"},
 }
 
 func TestEveryEventTypeHasStoredPayloadRecordings(t *testing.T) {

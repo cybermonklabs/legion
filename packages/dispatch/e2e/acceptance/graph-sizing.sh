@@ -114,6 +114,8 @@ session="graph-sizing-$(date +%s)-$$"
 readonly session
 
 umask 077
+google="$(mktemp -d -p /dev/shm)"
+readonly google
 work="$(mktemp -d)"
 readonly work
 printf 'Authorization: Bearer %s\n' "$token" >"$work/auth"
@@ -130,7 +132,7 @@ cleanup() {
       printf 'graph-sizing.sh: could not close %s: HTTP %s\n' "$key" "$status" >&2
     remove_corpus
   fi
-  rm -rf "$work"
+  rm -rf "$work" "$google"
   exit "$code"
 }
 trap cleanup EXIT
@@ -282,15 +284,15 @@ since() {
 
 google_identity() {
   local status
-  status="$(curl -sS -m 20 -H 'Metadata-Flavor: Google' -o "$work/metadata" -w '%{http_code}' \
+  status="$(curl -sS -m 20 -H 'Metadata-Flavor: Google' -o "$google/metadata" -w '%{http_code}' \
     "$metadata_token_url" 2>"$work/curl")" ||
     fail "$1" "read this pod's own Google identity" "curl: $(<"$work/curl")"
   [[ "$status" == 200 ]] ||
     fail "$1" "read this pod's own Google identity" "the metadata server answered HTTP $status"
-  jq -er '.access_token | select(length > 0)' "$work/metadata" >"$work/google-token" ||
+  jq -er '.access_token | select(length > 0)' "$google/metadata" >"$google/token" ||
     fail "$1" "read this pod's own Google identity" "the metadata server answer carries no access_token"
-  { printf 'Authorization: Bearer '; cat "$work/google-token"; } >"$work/google-auth"
-  pass "$1" "the metadata server gave this pod its own access token, $(($(wc -c <"$work/google-token") - 1)) characters beginning $(head -c 4 "$work/google-token")"
+  { printf 'Authorization: Bearer '; cat "$google/token"; } >"$google/auth"
+  pass "$1" "the metadata server gave this pod its own access token, $(($(wc -c <"$google/token") - 1)) characters beginning $(head -c 4 "$google/token")"
 }
 
 read_production_series() {
@@ -303,7 +305,7 @@ read_production_series() {
       printf '%s' "$page" >"$work/page-token"
       paging=(--data-urlencode "pageToken@$work/page-token")
     fi
-    status="$(curl -sS -m 60 -G -H "@$work/google-auth" \
+    status="$(curl -sS -m 60 -G -H "@$google/auth" \
       --data-urlencode "filter=metric.type=\"$production_metric\" AND resource.labels.database_id=\"$production_database_id\"" \
       --data-urlencode "interval.startTime=$production_start" \
       --data-urlencode "interval.endTime=$production_end" \

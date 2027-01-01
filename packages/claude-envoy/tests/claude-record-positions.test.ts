@@ -18,10 +18,9 @@ afterEach(async () => {
   runtime = undefined
 })
 
-const ISSUE_TOPICS = [
-  "notifications.dispatch.issue.CORE-2",
-  "notifications.dispatch.issue.CORE-2.>",
-]
+const ISSUE = "notifications.dispatch.issue.CORE-2"
+const ISSUE_WIDE = `${ISSUE}.>`
+const ISSUE_TOPICS = [ISSUE, ISSUE_WIDE]
 const OF_A = "notifications.team.of-a"
 const OF_B = "notifications.team.of-b"
 const REMOVAL = { eventId: "dispatch-7", topics: ISSUE_TOPICS, state: "taken-out" } as const
@@ -148,7 +147,7 @@ test("a follow that another process of the session saved survives the next save,
   }
 })
 
-async function terminals(followed: readonly string[]) {
+async function terminals(followed: readonly string[], names: readonly string[] = []) {
   const configDir = temporary()
   const transcriptPath = join(configDir, `${sessionId}.jsonl`)
   await writeFile(transcriptPath, "")
@@ -161,20 +160,28 @@ async function terminals(followed: readonly string[]) {
     opened.push(active)
     const writer = claudeRecordStateWriter(active, claudeRecordReplay(await active.read()))
     return {
-      follow: (topics: readonly string[], unfollowed: readonly string[] = []) =>
+      follow: (
+        topics: readonly string[],
+        unfollowed: readonly string[] = [],
+        asked: readonly string[] = [],
+      ) =>
         writer.ledger({
           ledger: [],
           state: {
             topics: [...topics],
             ...(unfollowed.length === 0 ? {} : { unfollowed: [...unfollowed] }),
+            ...(asked.length === 0 ? {} : { asked: [...asked] }),
           },
         }),
-      claim: () => writer.claimRemoval(REMOVAL),
+      claim: (topics: readonly string[] = ISSUE_TOPICS) =>
+        writer.claimRemoval({ eventId: REMOVAL.eventId, topics }),
       followed: async () => claudeRecordReplay(await active.read()).state?.topics,
+      claims: async () =>
+        (await active.read()).records.filter(({ record }) => record?.kind === "removal").length,
     }
   }
   const first = await terminal()
-  await first.follow(followed)
+  await first.follow(followed, [], names)
   return {
     first,
     terminal,
@@ -189,12 +196,29 @@ test("the list of a terminal that another one was ahead of with an unsubscribe b
   try {
     const second = await terminal()
     await first.follow([...ISSUE_TOPICS, OF_A])
-    expect(await first.claim()).toBeUndefined()
+    expect(await first.claim()).toEqual(REMOVAL)
 
     const claimed = second.claim()
     await second.follow([...ISSUE_TOPICS, OF_B])
-    expect(await claimed).toBeDefined()
+    expect(await claimed).toEqual(REMOVAL)
     expect(await first.followed()).toEqual([OF_A, OF_B])
+    expect(await first.claims()).toBe(1)
+  } finally {
+    await close()
+  }
+})
+
+test.each([
+  ["noted stays, though the claiming one lacks the name", [], [ISSUE], [ISSUE_WIDE]],
+  ["dropped goes, though the claiming one still has the name", [ISSUE], [], ISSUE_TOPICS],
+] as const)("a topic whose own name another terminal %s", async (_, names, namesSince, topics) => {
+  const { first, terminal, close } = await terminals(ISSUE_TOPICS, names)
+  try {
+    const claiming = await terminal()
+    await first.follow(ISSUE_TOPICS, [], namesSince)
+    expect(await claiming.claim([ISSUE_WIDE])).toEqual({ ...REMOVAL, topics })
+    const removed = new Set<string>(topics)
+    expect(await first.followed()).toEqual(ISSUE_TOPICS.filter((each) => !removed.has(each)))
   } finally {
     await close()
   }
@@ -204,8 +228,9 @@ test("a follow that a terminal made again after an unsubscribe outlives the next
   const { first, terminal, close } = await terminals(ISSUE_TOPICS)
   try {
     const second = await terminal()
-    expect(await first.claim()).toBeUndefined()
-    expect(await second.claim()).toBeDefined()
+    expect(await first.claim()).toEqual(REMOVAL)
+    expect(await second.claim()).toEqual(REMOVAL)
+    expect(await first.claims()).toBe(1)
     await first.follow([...ISSUE_TOPICS, OF_A])
     await second.follow([OF_B], ISSUE_TOPICS)
     expect(await first.followed()).toEqual([...ISSUE_TOPICS, OF_A, OF_B])
@@ -218,7 +243,7 @@ test("an unfollow is saved also where a person's unsubscribe was the first save 
   const { terminal, close } = await terminals([...ISSUE_TOPICS, OF_A])
   try {
     const next = await terminal()
-    expect(await next.claim()).toBeUndefined()
+    expect(await next.claim()).toEqual(REMOVAL)
     await next.follow([], [...ISSUE_TOPICS, OF_A])
     expect(await next.followed()).toEqual([])
   } finally {

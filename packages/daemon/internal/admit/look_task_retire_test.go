@@ -33,13 +33,12 @@ func TestARootsTodoQueuesTheRetirementOfItsLooksTask(t *testing.T) {
 			pool := migratedPool(t)
 			admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 			engine := workflow.New(record.NewStore(), workflow.Config{
-				Project:              testProject,
-				Repositories:         testRepositories,
-				Steps:                config.DesignGateRootIssues.Steps(),
-				Linger:               time.Hour,
-				ProductionCheckRole:  claim.RoleTester,
-				ProductionCheckBound: 48 * time.Hour,
-				Clock:                func() time.Time { return fixedNow },
+				Project:             testProject,
+				Repositories:        testRepositories,
+				Steps:               config.DesignGateRootIssues.Steps(),
+				Linger:              time.Hour,
+				ProductionCheckRole: claim.RoleTester,
+				Clock:               func() time.Time { return fixedNow },
 			}, nil, workflowtest.Core)
 
 			until := fixedNow.Add(time.Hour)

@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -41,6 +42,7 @@ func TestAContinuedListBesideAPinOrARouteReadsTheStoredMembershipByItsReadersCut
 
 	roster := &apitest.FakeRoster{}
 	roster.Set("ses_continuation_live", continuationLiveRole)
+	apitest.SeedSession(t, database, "ses_continuation_live", "SEEN")
 	trace := &testserver.SpeedTrace{}
 	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
 		Store: database, Tracer: trace, Identity: apitest.HeaderIdentity(database), EnvoyURL: testserver.RosterListenerURL(t, roster), Clock: clocktest.Held(),
@@ -86,14 +88,14 @@ func TestAContinuedListBesideAPinOrARouteReadsTheStoredMembershipByItsReadersCut
 		{Query: "advances=" + apitest.CutChainB + "&own=true", Advances: apitest.CutChainB, Own: true},
 	}
 	sorts := []struct {
-		order   core.V2OrderForTest
+		order   apiissues.V2OrderForTest
 		sort    string
 		compare func(a, b apitest.StoredIssueMeta) int
 	}{
-		{core.V2OrderStatusForTest, "status", oracleCompareIssues},
-		{core.V2OrderStatusReversedForTest, "-status", func(a, b apitest.StoredIssueMeta) int { return oracleCompareIssues(b, a) }},
-		{core.V2OrderRankForTest, "rank", oracleCompareRank},
-		{core.V2OrderRankReversedForTest, "-rank", func(a, b apitest.StoredIssueMeta) int { return oracleCompareRank(b, a) }},
+		{apiissues.V2OrderStatusForTest, "status", oracleCompareIssues},
+		{apiissues.V2OrderStatusReversedForTest, "-status", func(a, b apitest.StoredIssueMeta) int { return oracleCompareIssues(b, a) }},
+		{apiissues.V2OrderRankForTest, "rank", oracleCompareRank},
+		{apiissues.V2OrderRankReversedForTest, "-rank", func(a, b apitest.StoredIssueMeta) int { return oracleCompareRank(b, a) }},
 	}
 	routes := []struct{ path, project, prefix string }{
 		{"/api/v2/issues", "", "plain"}, {"/api/v2/projects/SEEN/issues", "SEEN", "plain_project"},
@@ -151,7 +153,7 @@ func TestAContinuedListBesideAPinOrARouteReadsTheStoredMembershipByItsReadersCut
 							if got := v2ItemKeys(continued); !slices.Equal(got, wantKeys) || total != len(wantKeys) {
 								t.Errorf("GET %s with continuation=true as %s (side %d) keeps %v of total %d, want the same list without it, %v", target, reader.login, side, got, total, wantKeys)
 							}
-							name := storedKeyStatementName(route.prefix, list.pinned, side == core.PrioritySideDropForTest, list.routes) + core.V2OrderNameForTest(sort.order)
+							name := storedKeyStatementName(route.prefix, list.pinned, side == core.PrioritySideDropForTest, list.routes) + apiissues.V2OrderNameForTest(sort.order)
 							if !slices.ContainsFunc(sent, func(s apitest.SpeedStatement) bool { return names[s.Sql] == name }) {
 								t.Errorf("GET %s with continuation=true as %s sent no %s, so it does not read the stored membership", target, reader.login, name)
 							}

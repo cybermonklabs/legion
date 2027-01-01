@@ -2088,21 +2088,67 @@ describe("the live view's stop", () => {
     }
   );
 
-  test("agent_end keeps the id and held reply through a continuation, then answers on settlement", async () => {
+  test("agent_end keeps the id of a turn that nobody stopped through a continuation, then settles it", async () => {
     const { emit } = await bootStop("continue", { abort: () => undefined });
     await watch();
     await emit("agent_start");
     const id = running();
-    await interrupt(id, "continuing");
     await emit("agent_end", { willContinue: true });
     await emit("agent_start");
-    expect(answers("continuing")).toEqual([]);
     expect(running()).toBe(id);
     expect(frames()).toHaveLength(2);
     await emit("agent_end");
-    expect(answers("continuing")).toEqual([stopped]);
     expect(frames().at(-1)?.running).toBe(false);
   });
+
+  test("a turn whose abort failed keeps its id through a continuation", async () => {
+    const { emit } = await bootStop("failed-continue", {
+      abort: () => {
+        throw new Error("the host refused");
+      },
+    });
+    await watch();
+    await emit("agent_start");
+    const id = running();
+    await interrupt(id, "failed");
+    await emit("agent_end", { willContinue: true });
+    await emit("agent_start");
+    expect(running()).toBe(id);
+    expect(frames()).toHaveLength(2);
+    expect(answers("failed").map(({ outcome }) => outcome)).toEqual(["cannot_stop"]);
+  });
+
+  test.each([
+    { order: "before", names: ["agent_end", "agent_start"] },
+    { order: "after", names: ["agent_start", "agent_end"] },
+  ])(
+    "a run that starts after a Stop is a new turn and answers that Stop, where the host reports the stopped run's end $order its start",
+    async ({ order, names }) => {
+      const abort = mock(() => undefined);
+      const { emit } = await bootStop(`next-run-${order}`, { abort });
+      await watch();
+      await emit("agent_start");
+      const first = running();
+      await interrupt(first, "first-stop");
+      const end = {
+        messages: [{ role: "assistant", stopReason: "aborted" }],
+        willContinue: true,
+      };
+      for (const name of names) await emit(name, name === "agent_end" ? end : {});
+      expect(answers("first-stop")).toEqual([stopped]);
+      const second = running();
+      expect(second).not.toBe(first);
+      expect(frames().map((frame) => frame.running)).toEqual([false, true, false, true]);
+
+      await interrupt(second, "second-stop");
+      expect(abort).toHaveBeenCalledTimes(2);
+      expect(answers("second-stop")).toEqual([]);
+      await emit("agent_end");
+      expect(answers("second-stop")).toEqual([stopped]);
+      expect(answers("first-stop")).toEqual([stopped]);
+      expect(frames().at(-1)?.running).toBe(false);
+    }
+  );
 
   test("agent_end awaiting async work settles even with willContinue, and a repeated end sends nothing", async () => {
     const { emit } = await bootStop("async-settled", { abort: () => undefined });
@@ -22174,6 +22220,43 @@ describe("envoy OMP extension", () => {
       } finally {
         jest.useRealTimers();
       }
+      await fixture.handlers.get("session_shutdown")?.({}, context);
+    });
+
+    test("the first tool call of a watched session after its first model request reads no stored call's start", async () => {
+      let reads = 0;
+      const branch = Array.from({ length: 50 }, (_, index) => ({
+        type: "custom",
+        customType: "tool_execution_start",
+        id: `start-${index}`,
+        parentId: index === 0 ? null : `start-${index - 1}`,
+        timestamp: "2026-12-29T05:00:00.000Z",
+        get data() {
+          reads += 1;
+          return { toolCallId: `call-${index}`, toolName: "bash", args: { command: "ls" } };
+        },
+      }));
+      const { context, fixture } = await bootDirectSession("first-call-after-read-ahead", {
+        branch,
+        entries: [...branch],
+      });
+      natsState.controls
+        .get("agentstream.ses_delivery.control")
+        ?.push(JSON.stringify({ type: "watch", v: 1 }));
+      await settle();
+      const ask = { role: "user", content: [{ type: "text", text: "Go on." }], timestamp: 2 };
+      await fixture.handlers.get("context")?.({ messages: [ask] }, context);
+      reads = 0;
+      const message = {
+        content: [{ arguments: { command: "ls" }, id: "call-new", name: "bash", type: "toolCall" }],
+        role: "assistant",
+        timestamp: 10,
+      };
+      await fixture.handlers.get("message_start")?.({ message }, context);
+      await fixture.handlers.get("message_end")?.({ message }, context);
+      const published = natsState.published.map(({ data }) => new TextDecoder().decode(data));
+      expect(published.some((frame) => frame.includes("call-new"))).toBe(true);
+      expect(reads).toBe(0);
       await fixture.handlers.get("session_shutdown")?.({}, context);
     });
 

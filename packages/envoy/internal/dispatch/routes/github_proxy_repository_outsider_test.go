@@ -90,7 +90,8 @@ func TestTheGitHubProxyHidesWhatAPrivateProjectLinksAndNames(t *testing.T) {
 		"https://github.com/acme/web/pull/834/files": "VAULT-1", "https://github.com/acme/web/pull/835#issuecomment-4001": "VAULT-1",
 		"https://github.com/Acme/Web/pull/836#pullrequestreview-4002": "VAULT-1", "https://github.com/acme/web/pull/837/": "VAULT-1",
 		"https://github.com/acme/web/issues/838#issuecomment-4003": "VAULT-1", "https://github.com/acme/web/pull/839?diff=split": "VAULT-1",
-		"https://github.com/acme/web/pull/8120/files": "VAULT-1", "https://github.com/acme/web-next/pull/812#issuecomment-4004": "VAULT-1",
+		"https://github.com/Acme/Web.git/pull/840/files": "VAULT-1",
+		"https://github.com/acme/web/pull/8120/files":    "VAULT-1", "https://github.com/acme/web-next/pull/812#issuecomment-4004": "VAULT-1",
 		"https://github.com/acme/vault/pull/918/files": "HUB-1", "https://github.com/acme/vault/issues/919#issuecomment-4005": "HUB-1",
 		"http://github.com/acme/web/pull/822": "VAULT-1", "https://github.com/acme/web/pull/807": "HUB-1", "https://github.com/acme/web/issues/808": "HUB-1",
 		"https://github.com/acme/vault/issues/902": "VAULT-1", "https://github.com/acme/vault/pull/902": "HUB-1",
@@ -124,7 +125,7 @@ func TestTheGitHubProxyHidesWhatAPrivateProjectLinksAndNames(t *testing.T) {
 	runs := func(repo, commit string) string { return "repos/" + repo + "/actions/runs?head_sha=" + commit }
 	const web, vault, burrow, none, oldWeb, oldVault = "acme/web", "acme/vault", "acme/burrow", "acme/none", "acme/old-web", "acme/old-vault"
 	missing := map[proxyRead]string{}
-	for _, at := range []int{801, 807, 808, 813, 814, 815, 816, 817, 818, 822, 826, 834, 835, 836, 837, 838, 839} {
+	for _, at := range []int{801, 807, 808, 813, 814, 815, 816, 817, 818, 822, 826, 834, 835, 836, 837, 838, 839, 840} {
 		for _, kind := range []string{"pulls", "issues"} {
 			missing[proxyRead{number(web, kind, at), ""}] = number(web, kind, 888)
 		}

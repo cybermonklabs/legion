@@ -36,9 +36,9 @@
 // another status than the recorder, a side holds no row a request names, neither side has an item in a
 // list the recorder filled, a drive or a tour step failed on the recorder, as a step does that is
 // answered another status than it expects, a kind of request was neither sent to a route nor named, no
-// request of the plan reached a route that production answers 2xx, or no request was sent at all. It could
-// not run either where --out holds a file or a checkout has a change that is in no commit. go run answers 1
-// for both 1 and 2. A side whose work does not
+// request of the plan reached a route that production answers 2xx (1xx for a socket), or no request was
+// sent at all. It could not run either where --out holds a file or a checkout has a change that is in no
+// commit. go run answers 1 for both 1 and 2. A side whose work does not
 // end within five minutes of a request is a difference, and its world ends there. Where the base and the
 // head build one server, as where a head changes tests alone, the report and the last line say that
 // both sides are the same code: such a run judges no change.

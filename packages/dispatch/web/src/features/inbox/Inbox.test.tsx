@@ -1710,7 +1710,9 @@ test("the reader's own answer leaves the Inbox on the next read, even though the
     if (row === null) throw new Error("ask-b row missing");
     const preceding = document.querySelector<HTMLElement>('[data-inbox-row="ask-a"]');
     if (preceding === null) throw new Error("The preceding row was not drawn");
-    const precedingControl = focusableIn(preceding)
+    const precedingHead = preceding.querySelector<HTMLElement>("[data-ask-card-head]");
+    if (precedingHead === null) throw new Error("The preceding question drew no head");
+    const precedingControl = focusableIn(precedingHead)
       .filter((control) => !takesText(control))
       .at(-1);
     expect(precedingControl).toBeDefined();
@@ -11373,8 +11375,15 @@ test("a pending bulk Snooze does not advance the reading view when another devic
 
       getInbox.mockResolvedValue(remaining);
       await act(async () => {
+        const beforeHeldRead = getInbox.mock.calls.length;
         const read = queryClient.refetchQueries({ queryKey: ["inbox"] });
+        await jump(0);
+        expect(getInbox.mock.calls.length, "the Inbox read is still held").toBe(beforeHeldRead);
         await jump(SEND_DEADLINE_MS);
+        expect(
+          getInbox.mock.calls.length,
+          "the held Inbox read starts when the send deadline passes"
+        ).toBeGreaterThan(beforeHeldRead);
         await read;
       });
     });

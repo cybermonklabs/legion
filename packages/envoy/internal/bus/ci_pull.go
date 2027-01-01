@@ -104,18 +104,19 @@ func (c *Client) FetchCI(ctx context.Context, durable string, max int, wait time
 }
 
 func (c *Client) FetchCIFrom(ctx context.Context, stream, durable string, max int, wait time.Duration) ([]CIMessage, error) {
-	messages, _, err := c.fetchCIFrom(ctx, stream, durable, max, wait)
+	messages, _, err := c.fetchCIFrom(ctx, stream, durable, max, wait, 0)
 	return messages, err
 }
 
 // fetchCIFrom is FetchCIFrom, and also answers whether anything came back to its pull (pullOwn).
-func (c *Client) fetchCIFrom(ctx context.Context, stream, durable string, max int, wait time.Duration) ([]CIMessage, bool, error) {
+// A hold above zero is the longest the server holds the pull for a first message (pullOwn).
+func (c *Client) fetchCIFrom(ctx context.Context, stream, durable string, max int, wait, hold time.Duration) ([]CIMessage, bool, error) {
 	conn := c.ConnectedConn()
 	if conn == nil {
 		return nil, false, errCINotConnected
 	}
 	messages := make([]CIMessage, 0, max)
-	answered, err := pullOwn(ctx, conn, cmp.Or(c.pullClock, clock.Real()), c.ownDeliveries(stream, durable), max, wait, func(msg *nats.Msg, meta *nats.MsgMetadata) {
+	answered, err := pullOwn(ctx, conn, cmp.Or(c.pullClock, clock.Real()), c.ownDeliveries(stream, durable), max, wait, hold, func(msg *nats.Msg, meta *nats.MsgMetadata) {
 		messages = append(messages, CIMessage{
 			Subject: msg.Subject, Data: msg.Data, Header: msg.Header,
 			StreamSeq: meta.Sequence.Stream, ConsumerSeq: meta.Sequence.Consumer, Published: meta.Timestamp,
@@ -138,7 +139,7 @@ func (c *Client) fetchCIFrom(ctx context.Context, stream, durable string, max in
 // waits out the consumer's acknowledgement wait. A pull for one message has no no_wait: with that the
 // server refuses it at once while other pulls wait for more messages than the consumer has pending.
 func PullOwn(ctx context.Context, conn *nats.Conn, clk clock.Clock, own *natsconn.OwnDeliveries, most int, wait time.Duration, take func(*nats.Msg, *nats.MsgMetadata)) error {
-	_, err := pullOwn(ctx, conn, clk, own, most, wait, take)
+	_, err := pullOwn(ctx, conn, clk, own, most, wait, 0, take)
 	return err
 }
 
@@ -146,7 +147,14 @@ func PullOwn(ctx context.Context, conn *nats.Conn, clk clock.Clock, own *natscon
 // message, a status or a heartbeat. The server answers each pull it takes by the end of its wait,
 // with a message or a status, so a pull that waited out wait and pullMargin with nothing back went
 // unanswered, as on a connection that carries nothing back.
-func pullOwn(ctx context.Context, conn *nats.Conn, clk clock.Clock, own *natsconn.OwnDeliveries, most int, wait time.Duration, take func(*nats.Msg, *nats.MsgMetadata)) (bool, error) {
+//
+// A hold above zero is the pull's expiry, in place of wait when it is shorter: the server holds
+// the pull for a first message until that expiry, and answers 408 then when the consumer held
+// nothing. A no_wait pull with no expiry is answered 404 at once when the consumer holds nothing,
+// which a message whose publish the stream acknowledged can still be, since the stream signals its
+// consumers after it answers the publish. The wait still bounds how long pullOwn waits for the
+// answer.
+func pullOwn(ctx context.Context, conn *nats.Conn, clk clock.Clock, own *natsconn.OwnDeliveries, most int, wait, hold time.Duration, take func(*nats.Msg, *nats.MsgMetadata)) (bool, error) {
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
@@ -164,11 +172,15 @@ func pullOwn(ctx context.Context, conn *nats.Conn, clk clock.Clock, own *natscon
 	defer func() { _ = sub.Unsubscribe() }()
 	closed := conn.StatusChanged(nats.CLOSED)
 	defer conn.RemoveStatusListener(closed)
+	expires := wait
+	if hold > 0 {
+		expires = min(hold, wait)
+	}
 	request, err := json.Marshal(struct {
 		Batch   int   `json:"batch"`
 		Expires int64 `json:"expires"`
 		NoWait  bool  `json:"no_wait,omitempty"`
-	}{Batch: most, Expires: wait.Nanoseconds(), NoWait: most > 1})
+	}{Batch: most, Expires: expires.Nanoseconds(), NoWait: most > 1})
 	if err != nil {
 		return false, err
 	}

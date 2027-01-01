@@ -56,3 +56,7 @@ func setBeforeKeptNoticeAck(_ testing.TB, deps *Deps, hook func(sequence uint64)
 func setAfterIntentSend(_ testing.TB, deps *Deps, hook func(model.DeliveryIntent)) {
 	deps.afterIntentSend = hook
 }
+
+func setSendEndsTime(_ testing.TB, deps *Deps, limit time.Duration) {
+	deps.sendEndsTime = limit
+}

@@ -229,7 +229,7 @@ export const PANEL_ATTRIBUTE = "data-anchored-panel";
 const IN_PANEL = `[${PANEL_ATTRIBUTE}]`;
 export const WAITING_PANEL_ATTRIBUTE = "data-waiting-panel";
 const WAITING_PANEL = `[${WAITING_PANEL_ATTRIBUTE}]`;
-const LIST_TRIGGER = '[aria-haspopup="listbox"]';
+export const LIST_TRIGGER = '[aria-haspopup="listbox"]';
 
 const COMMIT_ON_BLUR_TYPES: Record<string, true> = {
   email: true,

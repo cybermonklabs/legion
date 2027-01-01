@@ -8,7 +8,9 @@ See `deploy/kubernetes/daemon/legion.yaml.example` for the block's keys.
 A project can set both `virtual` and `microvm.keep_volume: true`.
 A virtual pod does not keep a volume:
 its unsnapshotted edits are on `vws-disk`, which is deleted with the pod.
-Ordinary microVM pods still keep their volumes.
+Ordinary microVM pods still keep their volumes, except a new Sandbox that `keep_volume_limit` refuses a kept claim ([A kept volume on a microVM pod](a-kept-volume-on-a-microvm-pod.md#a-kept-volume-on-a-microvm-pod)).
+An issue that leaves virtual mode gets a new Sandbox at its next pod, counted against that limit like a new issue:
+it keeps a volume if the count leaves room, and gets a pod-owned disk if not.
 Changing the selector does not change a live pod.
 The selector applies to its next pod, except when the issue already has a kept checkout volume and `keep_volume` is still true.
 The next pod then uses that checkout and its claim; selecting the issue does not delete or abandon the claim.

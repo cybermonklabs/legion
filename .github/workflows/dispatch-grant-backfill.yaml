@@ -1,6 +1,6 @@
 name: Backfill the Dispatch grant
-# A dispatch's request_id, which `legion gh` sends and finds this run by after a lost answer
-# (docs/deployment.md); a run of any other start keeps GitHub's own title.
+# A dispatch's request_id, which `legion gh` sends and finds this run by after a lost answer;
+# a run of any other start keeps GitHub's own title.
 run-name: ${{ inputs.request_id && format('{0} · {1}', github.workflow, inputs.request_id) || '' }}
 
 # Someone runs it on main, naming the oldest release to fill: each published legion-envoy-v*

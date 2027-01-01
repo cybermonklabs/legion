@@ -67,7 +67,7 @@ func recordKeptGivenUp(ctx context.Context, deps Deps, instance uuid.UUID, store
 			return err
 		}
 	}
-	return inHolderTransaction(ctx, deps, instance, func(ctx context.Context, tx pgx.Tx) (holderWrite, error) {
+	return inHolderTransaction(ctx, deps, instance, fmt.Sprintf("given-up notice %d", stored.sequence), func(ctx context.Context, tx pgx.Tx) (holderWrite, error) {
 		if refusal != nil {
 			slog.Error("dispatch outbox: a given-up notice names no stretch of a role's kept lane; it is passed over",
 				"sequence", stored.sequence, "subject", stored.subject, "role", notice.Role, "error", refusal)

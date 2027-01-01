@@ -262,6 +262,13 @@ func (s *roleSend) keptByAnEarlierTry() (*keptRoleCopy, error) {
 				after = gap.to
 				continue
 			}
+			var awaited *keptWalkAwaited
+			if errors.As(err, &awaited) {
+				cfg.roleKeepDrains.walks.ask(awaited)
+				if awaitKeptLane(ctx, cfg.clk(), time.Time{}, awaited.news) {
+					continue
+				}
+			}
 			if err != nil {
 				return nil, fmt.Errorf("read role %s's kept messages: %w", s.role, err)
 			}
@@ -302,7 +309,9 @@ func (s *roleSend) behindKept(ctx context.Context) bool {
 		s.older = nil
 		return false
 	}
-	s.older = older
+	if s.older == nil || older.err == nil {
+		s.older = older
+	}
 	if !s.handingOver && !older.claimed {
 		s.handingOver = startKeptRoleDrainWhereNoneRuns(*s.d.delivery, s.role)
 	}
@@ -314,6 +323,9 @@ func (s *roleSend) readOlderKept(ctx context.Context) (*olderKept, error) {
 	head, err := readKeptLaneHead(ctx, cfg.client, lane)
 	if err != nil || !head.left {
 		return nil, err
+	}
+	if s.older != nil && s.older.err == nil && s.older.stored.Sequence <= head.cursor.Kept {
+		s.older = nil
 	}
 	next := head.cursor.Kept + 1
 	var got keptNext
@@ -328,6 +340,12 @@ func (s *roleSend) readOlderKept(ctx context.Context) (*olderKept, error) {
 		}
 		next = gap.to + 1
 	}
+	claimed := head.cursor.ClaimOutstanding(head.written, s.d.delivery.now)
+	var awaited *keptWalkAwaited
+	if errors.As(err, &awaited) {
+		cfg.roleKeepDrains.walks.ask(awaited)
+		return &olderKept{claimed: claimed, err: err}, nil
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -335,7 +353,7 @@ func (s *roleSend) readOlderKept(ctx context.Context) (*olderKept, error) {
 	if checked, refusal := copyrules.ReadStoredFrame(stored.Subject, stored.Data); refusal == "" && bus.MsgIDKey(checked.Envelope()) == bus.MsgIDKey(s.item) {
 		return nil, nil
 	}
-	return &olderKept{stored: stored, claimed: head.cursor.ClaimOutstanding(head.written, s.d.delivery.now)}, nil
+	return &olderKept{stored: stored, claimed: claimed}, nil
 }
 
 func (s *roleSend) passUnreadKept(err error) {

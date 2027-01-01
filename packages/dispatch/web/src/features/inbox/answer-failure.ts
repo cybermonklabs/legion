@@ -2,6 +2,8 @@ import { ApiError, apiErrorMessage, type WriteMethod } from "../../api/client";
 import { ASK_FORM_WORDS } from "../ask-body/ask-body-words";
 import { stoppedNote } from "../writes/useKeyedWrite";
 
+export const QUESTION_CHANGED = "Your answer was not saved, because the question changed.";
+
 export interface AskAnswerFailure {
   message: string;
   retryable: boolean;
@@ -53,10 +55,7 @@ export function answerFailure(
       case "ASK_RESOLVED":
         return { message: "This ask was closed, so your answer was not saved.", retryable: false };
       case "ASK_EDITED":
-        return {
-          message: "Your answer was not saved, because the question changed.",
-          retryable: false,
-        };
+        return { message: QUESTION_CHANGED, retryable: false };
       case "CAP_EXCEEDED":
         return {
           message: apiErrorMessage(

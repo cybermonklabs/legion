@@ -110,8 +110,8 @@ func TestSendCoreGivesNoVerdictForASendAReconnectOvertook(t *testing.T) {
 		_ = got.sub.Unsubscribe()
 		t.Fatalf("sendCore answered refusal %v for a send its connection's reconnect overtook (last error %v as the send began, %v after it); want an error and no verdict", got.refusal, stale, conn.LastError())
 	}
-	if got.sub != nil {
-		t.Fatalf("sendCore returned a subscription beside its error %v", got.err)
+	if got.sub != nil || got.refusal != nil {
+		t.Fatalf("sendCore returned subscription %v and refusal %v beside its error %v", got.sub, got.refusal, got.err)
 	}
 }
 
@@ -182,11 +182,11 @@ func TestSendCoreGivesNoVerdictAndDrainsASendItsConnectionReconnectedUnder(t *te
 	if delivered := strings.Count(trace, "->> [MSG "+topic+" "); delivered != 2 {
 		t.Fatalf("the restarted server delivered %d messages on %s, want 2; the test proves nothing", delivered, topic)
 	}
-	if !errors.Is(err, errSendSuperseded) || sub != nil {
+	if !errors.Is(err, errSendSuperseded) || sub != nil || refusal != nil {
 		if sub != nil {
 			_ = sub.Unsubscribe()
 		}
-		t.Fatalf("sendCore answered refusal %v, error %v, for a send its connection reconnected under; want errSendSuperseded and no subscription", refusal, err)
+		t.Fatalf("sendCore answered refusal %v, error %v, for a send its connection reconnected under; want errSendSuperseded, no subscription and no refusal", refusal, err)
 	}
 	let()
 	for _, which := range []string{"first", "second"} {
@@ -395,11 +395,11 @@ func TestSendCoreGivesNoVerdictForAnAnswerReadAfterItsConnectionDropped(t *testi
 	if reconnects := conn.Stats().Reconnects; reconnects != start {
 		t.Fatalf("the connection reconnected %d times inside the send; the test proves nothing about a drop the count does not show", reconnects-start)
 	}
-	if !errors.Is(err, errSendSuperseded) || sub != nil {
+	if !errors.Is(err, errSendSuperseded) || sub != nil || refusal != nil {
 		if sub != nil {
 			_ = sub.Unsubscribe()
 		}
-		t.Fatalf("sendCore answered refusal %v, error %v, for an answer read after its connection dropped; want errSendSuperseded and no subscription", refusal, err)
+		t.Fatalf("sendCore answered refusal %v, error %v, for an answer read after its connection dropped; want errSendSuperseded, no subscription and no refusal", refusal, err)
 	}
 
 	server.Restart(t, granting)

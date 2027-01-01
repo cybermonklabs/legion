@@ -1300,6 +1300,7 @@ function rankOrderOnly(event: Extract<DispatchEvent, { type: "project.updated" }
 export const accessSensitiveReads: readonly RefreshTarget[] = [
   { queryKey: ["project-plans"], discardData: true },
   { queryKey: ["handoffs"], discardData: true },
+  { queryKey: ["handoff"], discardData: true },
   {
     queryKey: ["events"],
     matchesKey: (key) => key.length === 3 && key[2] === "history",
@@ -1552,6 +1553,10 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
       const artifactId = event.payload.artifact_id;
       targets.push(inboxRowsOf(key, gateMayUse(artifactId)), {
         queryKey: ["artifact", artifactId],
+      });
+      targets.push({
+        queryKey: ["comment"],
+        when: (_data, query) => query.meta?.positionArtifactId === artifactId,
       });
       targets.push({ queryKey: ["decisions", key] });
     } else {
@@ -2003,7 +2008,6 @@ function referenceNameTargets(event: DispatchEvent): RefreshTarget[] {
   }
 }
 
-/** What a new version of `document` refreshes, for a page that learns of it without its event. */
 export function newVersionTargets(document: Artifact, signedInLogin?: string): RefreshTarget[] {
   const version = {
     authors: [],

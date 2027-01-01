@@ -83,7 +83,7 @@ func (kv streamMessageReads) read(key string, revision uint64) (nats.KeyValueEnt
 			if err != nil {
 				return nil, err
 			}
-			return message, refuseCrossed(subject, message.Subject)
+			return message, refuseOutside(subject, message.Subject)
 		}
 		message, err := kv.js.GetMsg(stream, revision, nats.Context(ctx))
 		eventline.APIError("streamMessageReads.read", "STREAM.MSG.GET", err)

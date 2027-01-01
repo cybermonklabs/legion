@@ -82,6 +82,10 @@ DATABASE_URL='postgres://127.0.0.1:55432/dispatch_<issue>?user=postgres&password
   bun run e2e:multiprocess
 ```
 
+Dispatch answers a send when it has saved the message, and its relay sends the message to the session after that.
+A row that expects a sent message polls `getSentMessages` (`e2e/agents.ts`) with `expect.poll`.
+A row that saves a message and expects that none is sent first waits until the delivery is settled, because an empty list also passes before the relay has tried.
+
 ### Supplied server builds
 
 Set `DISPATCH_E2E_SERVER_BIN` to a prebuilt server, or `DISPATCH_E2E_BINARY_B` to the second server in two-process mode.
@@ -122,7 +126,7 @@ mkdir -p "$TMPDIR/doc-links/head" &&
 The base checkout needs copies of `doc-links.e2e.ts`, `doc-links-network.ts`, `doc-links-seed.ts`, `doc-links-page.ts` and `doc-links-focus.ts` under `e2e/` before it runs.
 `DOC_LINKS_OUT` names an absolute output directory.
 `DOC_LINKS_BASE` names the base ledger in head mode, written by the same driver version (`c-doc-links/4`).
-For a historical head, run [`dispatch-doc-links.sh`](../../../scripts/e2e/docs/dispatch-doc-links.md) in a checkout with complete Git history so the driver can identify legacy destinations.
+For a historical head, run `dispatch-doc-links.sh` in a checkout with complete Git history so the driver can identify legacy destinations.
 
 ### The main-bundle rows
 

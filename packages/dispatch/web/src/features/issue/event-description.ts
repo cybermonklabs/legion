@@ -202,6 +202,16 @@ export function pullRequestCloseLine(
   ];
 }
 
+export function closedAs(
+  close:
+    | { readonly disposition: string; readonly folded_into?: string; readonly reason?: string }
+    | undefined
+): string {
+  if (close?.disposition !== "cancelled") return "";
+  const carrier = close.folded_into === undefined ? "" : `, folded into ${close.folded_into}`;
+  return ` as cancelled${carrier}${close.reason === undefined ? "" : `: ${close.reason}`}`;
+}
+
 export function noRoleRecorder(actorKind: string, issue: string | undefined): string {
   const recorder = actorKind === "user" ? "a person" : "a session";
   return `${recorder} with no role${issue ? ` of ${issue}` : ""}`;
@@ -365,7 +375,7 @@ function describe(event: DispatchEvent): string | SentencePart[] {
     case "issue.updated":
       return inheritedPriorityLine(event.payload) ?? "Issue updated";
     case "issue.closed":
-      return "Issue closed";
+      return `Issue closed${closedAs(event.payload.close)}`;
     case "issue.claimed":
       return event.payload.previous_claim === undefined
         ? "Issue claimed"

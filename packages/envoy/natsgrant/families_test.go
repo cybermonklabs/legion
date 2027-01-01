@@ -63,6 +63,7 @@ func earlyFamilyRows() []earlyFamilyRow {
 		{"notifications.envoy.kept.fence.>", "notifications.envoy.kept.fence.>", writers(nil)},
 		{"notifications.envoy.kept.role.>", "notifications.envoy.kept.role.>", writers(nil, "kind:role-move")},
 		{"notifications.envoy.kept.expired.>", "notifications.envoy.kept.expired.>", writers(nil, "kind:role-storage", "kind:role-move")},
+		{"envoy.kept.notices.>", "envoy.kept.notices.>", writers(nil)},
 		{"notifications.envoy.kept.for.>", "notifications.envoy.kept.for.>", writers(nil, "kind:role-move")},
 		{"notifications.envoy.kept.for.*.role.>", "notifications.envoy.kept.for.*.role.>", writers(nil)},
 		{"notifications.envoy.kept.cursor.>", "notifications.envoy.kept.cursor.>", writers(nil, "kind:role-move")},

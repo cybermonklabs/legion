@@ -182,7 +182,7 @@ func TestAStateTooLargeEvenAsRangesWritesARecordThatRelistsItsUnseenLanes(t *tes
 			next.keptPassReadsMax = 1
 			sweep := newKeptRoleSweep()
 			sweepAgain(t, next, sweep)
-			if !slices.ContainsFunc(sweep.held.lanes[namedRole][0], func(c walkedKeptCopy) bool { return c.seq == named }) {
+			if !slices.ContainsFunc(sweep.held.lanes[namedRole][0], func(c keptIndexCopy) bool { return c.seq == named }) {
 				t.Fatalf("the restarted listener's sweep holds %v of role %s's lane, want its copy at %d by sequence, from the record", sweep.held.lanes[namedRole][0], namedRole, named)
 			}
 			others := 0

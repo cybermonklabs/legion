@@ -1,0 +1,13 @@
+# nats-kept-notices-family-left-out: a login that gains the publish of the kept notices is not denied them, so a session could write a notice that only the listeners and Dispatch write.
+# package: ./natsgrant/
+# must fail: TestASessionLoginIsRefusedTheKeptNotices
+--- a/packages/envoy/natsgrant/families.go
++++ b/packages/envoy/natsgrant/families.go
+@@ -99,7 +99,6 @@
+ 		listenerWritten(bus.KeptTopicPrefix + "fence.>"),
+ 		listenerWritten(bus.KeptTopicPrefix+"role.>", writerRoleMove),
+ 		listenerWritten(bus.KeptExpiredSubjectPrefix+">", writerRoleStorage, writerRoleMove),
+-		listenerWritten(topology.KeptNoticesSubjects),
+ 		listenerWritten(bus.KeptTopicPrefix+"for.>", writerRoleMove),
+ 		listenerWritten(bus.KeptRoleForSubjects(">")),
+ 		listenerWritten(bus.KeptTopicPrefix+"cursor.>", writerRoleMove),

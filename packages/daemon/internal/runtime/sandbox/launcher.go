@@ -18,10 +18,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/fault"
+	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/launcherconn"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/omprules"
+	"github.com/sjawhar/legion/daemon/internal/runtime/rolestart"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
@@ -417,7 +419,7 @@ func agentOrder(l launch, r *Runtime) *shimwire.LauncherAgentOrder {
 	order := shimwire.LauncherAgentOrder{
 		Program: l.spec.AgentProgram, Issue: l.spec.Issue, Role: string(l.spec.Role), RoleType: cmp.Or(l.spec.RoleType, string(l.spec.Role)),
 		Directory:  l.workspace,
-		Executable: claudeCodeBinary(roleStateHome(slot), l.spec.Generation), Model: l.spec.Model,
+		Executable: rolestart.ClaudeCodeBinary(launcher.RoleStateHome(string(slot)), l.spec.Generation), Model: l.spec.Model,
 		RoleTextFile: systemPromptPath(l.spec.Generation), PluginDirs: []string{claudePluginDir},
 		SkillInstaller: skillInstaller, NewTries: launcherconn.AgentNewTries,
 	}
@@ -467,12 +469,12 @@ func launcherCommand(l launch, r *Runtime) shimwire.LauncherStart {
 	}
 	files[bootTokenKey] = l.spec.BootToken
 	files[runtime.SystemPromptFile] = l.prompt
-	if l.spec.UsesOMPWorkerSettings() {
+	if l.runsOMP() {
 		name := runtime.OMPWorkerSettingsFile
 		files[name] = runtime.OMPWorkerSettingsYAML
 		overlays := dir + "/" + name
 		if configured := shimwire.EnvValue(values, settingsOverlays); configured != "" {
-			overlays = configured + ":" + overlays
+			overlays += ":" + configured
 		}
 		values = append(shimwire.WithoutEnv(values, settingsOverlays), settingsOverlays+"="+overlays)
 	}
@@ -485,17 +487,17 @@ func launcherCommand(l launch, r *Runtime) shimwire.LauncherStart {
 		maps.Copy(files, omprules.Files())
 	}
 	slot := l.slot()
-	claudeDir, stateHome := "", roleStateHome(slot)
+	claudeDir, stateHome := "", launcher.RoleStateHome(string(slot))
 	if l.runsClaude() {
-		claudeDir = claudeConfigDir(slot)
+		claudeDir = rolestart.ClaudeConfigDir(slot)
 		files[claudeMCPFile] = l.claude.mcp
 	}
 	agent := l.agentArgv(r.agent)
 	if l.spec.AgentProgram != "" {
 		agent = slices.Clone(agentAdapterArgv)
 	}
-	agentArgv := startArgv(stateHome, l.spec.Generation, l.spec.Plugins, claudeDir, r.setup,
-		agent, installLockWait(r.bootTimeout, r.registrationIntervals))
+	agentArgv := rolestart.StartArgv(stateHome, l.spec.Generation, l.spec.Plugins, claudeDir, r.setup,
+		agent, rolestart.InstallLockWait(r.bootTimeout, r.registrationIntervals))
 	command := shimwire.LauncherStart{
 		ID: "start-" + fmt.Sprint(l.spec.Generation), Generation: l.spec.Generation, Claim: string(l.spec.Claim),
 		TaskScope: l.spec.TaskScope,

@@ -113,7 +113,7 @@ var (
 var (
 	TokenProjectsInput = both("TOKEN_PROJECTS_INPUT", http.StatusBadRequest, "A personal token's list of projects is longer than a token lists, names a project the minting credential does not see, or is given for a read-only token.")
 
-	ProjectsRequired = both("PROJECTS_REQUIRED", http.StatusBadRequest, "A restricted member's personal token lists no project; it reads only the projects it lists.")
+	ProjectsRequired = both("PROJECTS_REQUIRED", http.StatusBadRequest, "The personal token lists no project and has to: a restricted member's token reads only the projects it lists, and a personal token that lists projects makes no writing token without a list and gives such a token no scope it does not hold.")
 )
 
 var (

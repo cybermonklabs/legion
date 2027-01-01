@@ -1065,6 +1065,16 @@ func ClaimFailedOf(c supervise.Claim, limits supervise.Limits) ClaimFailed {
 		Cause: c.FailureCause, Budgets: c.Budgets, Limits: limits, OpenedAt: openedAt, PendingLook: pendingLook, StartRow: c.LastStartRow}
 }
 
+// ChildArchitectStopped says that a person or the controller stopped the own architect of a child issue. Such a stop
+// leaves the claim queued in the session it kept, until a retry or the next task start of the child starts it again.
+type ChildArchitectStopped struct {
+	Issue      string
+	Claim      claim.Token
+	Generation uint64
+}
+
+func (f ChildArchitectStopped) namedIssue() (string, bool) { return f.Issue, true }
+
 func NamedClaim(c supervise.Claim) claim.Token {
 	named, err := record.SuperviseClaimNamed(c.Project, c.Issue, c.Role, c.Token)
 	if err != nil {
@@ -1342,6 +1352,7 @@ type Result struct {
 	Refusal    *Refusal
 	Duplicate  bool
 	Unspent    bool
+	Unnamed    bool
 	Defect     *DefectAnswer
 	Wait       *record.Run
 	WaitEnded  bool
@@ -1667,6 +1678,13 @@ func applyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
 		}
 		result = applied
 		result.OutdatedBy = outdatedBy
+		if applied.Unnamed {
+			kind := fmt.Sprintf("%T", fact)
+			issue, _ := fact.namedIssue()
+			pg.OnCommit(ctx, func() {
+				slog.Error("intake: the workflow does not name this fact type", "type", kind, "issue", issue, "source", source, "event_id", eventID)
+			})
+		}
 		if err := settle(ctx, tx); err != nil {
 			return err
 		}
@@ -1728,6 +1746,7 @@ func ApplyHandlers(ctx context.Context, tx pgx.Tx, fact Fact, handlers []Handler
 			result.Started = applied.Started
 		}
 		result.Unspent = result.Unspent || applied.Unspent
+		result.Unnamed = result.Unnamed || applied.Unnamed
 	}
 	return result, nil
 }

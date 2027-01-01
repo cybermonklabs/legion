@@ -88,7 +88,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	flags.StringVar(&cfg.Dir, "work", "", "without -members, a new directory for the servers' files (required)")
 	flags.DurationVar(&cfg.Steady.P99, "steady-p99", 0, "start no server before one whole window in which 99% of the synced writes of 4 KiB took at most this on each server's disk; without it the servers start at once")
 	flags.IntVar(&cfg.Steady.PerSecond, "steady-rate", 300, "how many such writes a second each disk gets")
-	flags.DurationVar(&cfg.Steady.Clocks, "steady-clocks", 20*time.Millisecond, "how far the clocks of two machines can differ after such a window")
+	flags.DurationVar(&cfg.Steady.Clocks, "steady-clocks", 20*time.Millisecond, "how far the clocks of two machines can differ after such a window, and just before the first message")
 	flags.DurationVar(&cfg.Steady.Window, "steady-window", time.Minute, "how long such a window is")
 	flags.DurationVar(&cfg.Steady.Within, "steady-within", 20*time.Minute, "how long to wait for such a window; without one nothing is played, and the exit code is 3")
 	flags.StringVar(&cfg.Out, "out", "", "the directory of the record, result.json, summary.txt, the tables of the times and the rig's logs (required)")
@@ -158,6 +158,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	var err error
 	if cfg.Arrangement, err = pace.Arrange(name, judgeQuiet, short); err != nil {
 		return refuse("%v", err)
+	}
+	if cfg.Steady.Clocks <= 0 {
+		return refuse("-steady-clocks is %s, want a time above 0", cfg.Steady.Clocks)
 	}
 	if cfg.Steady.P99 != 0 {
 		if _, err := cfg.Steady.Writers(); err != nil {
@@ -447,7 +450,7 @@ func runReplica(ctx context.Context, plan, out, limitsOut string, stderr io.Writ
 	if err := writeJSON(limitsOut, limits); err != nil {
 		return fail(err)
 	}
-	if lacking := pace.JudgeLimits(limits, []string{"replica"}); len(lacking) > 0 {
+	if lacking := pace.JudgeStart(limits, []string{"replica"}); len(lacking) > 0 {
 		return fail(fmt.Errorf("not started without its bound: %s", strings.Join(lacking, "; ")))
 	}
 	stopWatch, err := fanouttest.WatchMachine(ctx, cgroup)

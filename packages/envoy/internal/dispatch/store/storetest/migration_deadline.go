@@ -64,3 +64,18 @@ func OpenThrough(t testing.TB, version int) *store.Store {
 		return MigrateThrough(ctx, database, version)
 	})
 }
+
+// OpenWithout gives t a database of its own that has every migration of this tree but the one of version.
+func OpenWithout(t testing.TB, version int) *store.Store {
+	t.Helper()
+	return OpenFrom(t, fmt.Sprintf("this tree's runner without %d", version), func(databaseURL string) error {
+		ctx := context.Background()
+		database, err := store.Open(ctx, databaseURL)
+		if err != nil {
+			return err
+		}
+		WithBuildDeadline(database)
+		defer database.Pool.Close()
+		return MigrateWithout(ctx, database, version)
+	})
+}

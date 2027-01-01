@@ -56,6 +56,9 @@ This file owns the interface between those two plugins and the rules both follow
 - Every tool schema field, the phase ops' included, is built with the host's Zod, `pi.zod` in Oh My Pi:
   Oh My Pi's converter reads internals only its own Zod produces, and one field from another Zod fails the whole extension load.
 
+- Each tool a plugin registers passes through `withoutHostIntent` (`src/host-intent.ts`), before any check of its fields:
+  with `tools.intentTracing` off, Oh My Pi hands a tool the intent `i` that a model still sends out of habit, and our tools refuse a field they do not name.
+
 - A person's Dispatch post becomes the user's own turn only through `acceptUserTurn`, which every host runs.
   Any session on the bus can publish a frame saying a person wrote it, so only Dispatch's accept makes a turn, with the body Dispatch stored.
   An accept refused with `ACCEPT_ALREADY_ACCEPTED` counts as one that did not land: Dispatch took another attempt, or an earlier request of this session whose answer was lost, and neither showed this frame's message.

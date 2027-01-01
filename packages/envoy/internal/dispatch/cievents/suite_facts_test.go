@@ -42,7 +42,7 @@ func TestTheSuiteFactsEqualTheListenersRecordForTheSameDeliveries(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	reader, err := cirecord.OpenReader(conn, js)
+	reader, err := cirecord.OpenReader(ctx, conn, js)
 	if err != nil {
 		t.Fatalf("open a reader of the CI record bucket: %v", err)
 	}

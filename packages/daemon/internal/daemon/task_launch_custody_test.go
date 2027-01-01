@@ -253,6 +253,66 @@ func TestTaskLaunchDoesNotSpawnUntilDispatchConfirms(t *testing.T) {
 	}
 }
 
+func TestATaskClaimOfATreeMemberRunsInItsRootsTree(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		memberTree bool
+	}{
+		{name: "a new claim"},
+		{name: "a claim admitted in the member's own tree", memberTree: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			const root = "LEGION-208"
+			st := openOutboxStore(t, isolatedOutboxPool(t))
+			if _, err := st.Pool().Exec(ctx, `insert into issues (key, tree, parent, project, title, phase, generation, status, rank, last_dispatch_seq)
+				values ($1, $1, null, 'LEGION', 'The root', 'implementing', 1, 'in_progress', 'A', 1),
+				       ($2, $1, $1, 'LEGION', 'The member', 'admitted', 1, 'in_progress', 'B', 1)`, root, custodyTestIssue); err != nil {
+				t.Fatal(err)
+			}
+			r := newIssueRig(t)
+			r.sup.store, r.sup.deps.Store = st, st
+			take, err := st.ReserveTaskTake(ctx, custodyTestIssue, "build", 5)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := st.RecordTaskTake(ctx, take, custodyTestAttempt); err != nil {
+				t.Fatal(err)
+			}
+			w := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: &taskConfirmationTestClient{team: take.TeamRun},
+				dispatchProject: "LEGION", projectID: "legion", outbox: &outbox{supervisor: r.sup}}
+			snapshot := dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true,
+				Attempts: []dispatch.WorkflowAttempt{{ID: custodyTestAttempt, TaskKey: "build", TeamRun: take.TeamRun,
+					Definition: dispatch.WorkflowTask{ID: "build", Role: "planner"}}}}
+			if tc.memberTree {
+				worker, err := claim.AgentToken("legion", custodyTestIssue, claim.Agent(taskSlotName(taskAgentKey(snapshot, snapshot.Attempts[0]))))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := st.AdmitTaskClaim(ctx, supervise.Claim{Token: worker, Project: "legion", Issue: custodyTestIssue, Tree: custodyTestIssue,
+					Role: claim.RolePlanner, State: supervise.StateQueued}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			slot := dispatch.WorkflowTaskSlot{Key: "build", TeamRun: take.TeamRun, Attempt: custodyTestAttempt, LaunchReady: true, ReadinessRevision: 6}
+			if err := w.launchSelectedTask(ctx, snapshot, slot); err != nil {
+				t.Fatal(err)
+			}
+			saved, found, err := st.LatestTaskLaunch(ctx, custodyTestIssue, "build", custodyTestAttempt)
+			if err != nil || !found {
+				t.Fatalf("the task launch of %s = %+v, %t, %v, want its reservation", custodyTestIssue, saved, found, err)
+			}
+			admitted, found, err := st.ClaimOfProject(ctx, "legion", saved.Claim)
+			if err != nil || !found || admitted.Issue != custodyTestIssue || admitted.Tree != root {
+				t.Fatalf("the task claim %s of %s, a member of tree %s, is %+v (found %t, %v), want it in tree %s, where the member's architect runs",
+					saved.Claim, custodyTestIssue, root, admitted, found, err, root)
+			}
+		})
+	}
+}
+
 func TestTaskReleaseClosesBeforeStopAndOpensOnlyAfterDurableEnd(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

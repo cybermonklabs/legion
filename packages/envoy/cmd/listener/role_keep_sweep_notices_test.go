@@ -72,36 +72,49 @@ func TestTheListenerSweepSkipsTheKeptDaemonLane(t *testing.T) {
 			first, through, defaultCopy, keepTimeCopy, otherCopy)
 	}
 
-	end, _, err := client.NewestKeptPosition(ctx)
-	if err != nil {
-		t.Fatalf("read the newest kept message: %v", err)
+	cfg := listenerDeliveryHandlerConfig{client: client, logger: logging.New("test"), roleKeepDrains: newRoleKeepGuards()}
+	walk := beginKeptWalk(t, cfg)
+	if walk.end.Sequence != through {
+		t.Fatalf("the newest kept message is at %d, want the last notice at %d", walk.end.Sequence, through)
 	}
-	if end.Sequence != through {
-		t.Fatalf("the newest kept message is at %d, want the last notice at %d", end.Sequence, through)
-	}
-	cfg := listenerDeliveryHandlerConfig{client: client, logger: logging.New("test")}
-	walk, _, err := walkKeptCopies(ctx, cfg, first, end.Sequence, 1)
+	fresh, _, err := walkKeptStretch(ctx, cfg, walk, first, 1)
 	if err != nil {
 		t.Fatalf("walk the kept copies from %d through %d: %v", first, through, err)
 	}
-	if walk.read.seq != end.Sequence || !walk.read.stored.Equal(end.Stored) {
-		t.Errorf("the walk ended at %+v, want the last notice at %+v", walk.read.position(), end)
+	if walk.through != through {
+		t.Errorf("the walk ended at %d, want the last notice at %d", walk.through, through)
+	}
+	if fresh.read.seq != walk.end.Sequence || !fresh.read.stored.Equal(walk.end.Stored) {
+		t.Errorf("the sweep's walk ended at %+v, want the last notice at %+v", fresh.read.position(), walk.end)
+	}
+	want := map[string]map[time.Duration][]uint64{
+		role:  {0: {defaultCopy}, 30 * time.Minute: {keepTimeCopy}},
+		other: {0: {otherCopy}},
 	}
 	lanes := map[string]map[time.Duration][]uint64{}
 	for laneRole, byKeep := range walk.lanes {
 		lanes[laneRole] = map[time.Duration][]uint64{}
 		for keepFor, copies := range byKeep {
 			for _, copied := range copies {
-				lanes[laneRole][keepFor] = append(lanes[laneRole][keepFor], copied.seq)
+				lanes[laneRole][keepFor] = append(lanes[laneRole][keepFor], copied.Sequence)
 			}
 		}
 	}
-	want := map[string]map[time.Duration][]uint64{
-		role:  {0: {defaultCopy}, 30 * time.Minute: {keepTimeCopy}},
-		other: {0: {otherCopy}},
-	}
-	if walk.copies != 3 || walk.last.seq != otherCopy || walk.last.window != roleKeepWindow || !reflect.DeepEqual(lanes, want) {
+	if walk.copies != 3 || walk.last.Sequence != otherCopy || walk.last.window != roleKeepWindow || !reflect.DeepEqual(lanes, want) {
 		t.Errorf("the walk read %d copies, the newest at %d with window %s, on the lanes %v; want the three role copies, the newest at %d with window %s, on the lanes %v, and no notice of %v",
-			walk.copies, walk.last.seq, walk.last.window, lanes, otherCopy, roleKeepWindow, want, notices)
+			walk.copies, walk.last.Sequence, walk.last.window, lanes, otherCopy, roleKeepWindow, want, notices)
+	}
+	indexed := map[string]map[time.Duration][]uint64{}
+	for laneRole, byKeep := range fresh.lanes {
+		indexed[laneRole] = map[time.Duration][]uint64{}
+		for keepFor, copies := range byKeep {
+			for _, copied := range copies {
+				indexed[laneRole][keepFor] = append(indexed[laneRole][keepFor], copied.seq)
+			}
+		}
+	}
+	if fresh.copies != 3 || fresh.last.seq != otherCopy || fresh.last.window != roleKeepWindow || !reflect.DeepEqual(indexed, want) {
+		t.Errorf("the sweep took %d copies from the walk, the newest at %d with window %s, on the lanes %v; want the three role copies, the newest at %d with window %s, on the lanes %v, and no notice of %v",
+			fresh.copies, fresh.last.seq, fresh.last.window, indexed, otherCopy, roleKeepWindow, want, notices)
 	}
 }

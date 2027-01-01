@@ -21,7 +21,7 @@ type keptLaneIndex struct {
 	base      uint64
 	through   uint64
 	throughAt time.Time
-	walk      keptCopyWalk
+	walk      keptIndexWalk
 	published bool
 	found     map[keptLane]keptFound
 	leader    bus.StreamLeader
@@ -37,7 +37,7 @@ type keptLaneIndex struct {
 }
 
 type keptFound struct {
-	copies []walkedKeptCopy
+	copies []keptIndexCopy
 	from   uint64
 }
 
@@ -48,7 +48,7 @@ type keptIndexView struct {
 	through   uint64
 	throughAt time.Time
 	copies    []uint64
-	named     []walkedKeptCopy
+	named     []keptIndexCopy
 	open      keptOpenRange
 	inMemory  bool
 	unread    error
@@ -109,11 +109,11 @@ func newKeptLaneIndex() *keptLaneIndex {
 	return &keptLaneIndex{}
 }
 
-func (x *keptLaneIndex) publish(walk keptCopyWalk, base, through uint64, throughAt time.Time, stream string, leader bus.StreamLeader) {
+func (x *keptLaneIndex) publish(walk keptIndexWalk, base, through uint64, throughAt time.Time, stream string, leader bus.StreamLeader) {
 	if x == nil {
 		return
 	}
-	var copied keptCopyWalk
+	var copied keptIndexWalk
 	walk.each(copied.add)
 	for lane, open := range walk.open {
 		copied.openLane(lane, open)
@@ -130,13 +130,13 @@ func (x *keptLaneIndex) publish(walk keptCopyWalk, base, through uint64, through
 	x.published, x.stream, x.base, x.through, x.throughAt, x.walk, x.leader, x.retired = true, stream, base, through, throughAt, copied, leader, false
 }
 
-func applyFound(walk *keptCopyWalk, found map[keptLane]keptFound) {
+func applyFound(walk *keptIndexWalk, found map[keptLane]keptFound) {
 	for lane, noted := range found {
 		applyFoundLane(walk, lane, noted)
 	}
 }
 
-func applyFoundLane(walk *keptCopyWalk, lane keptLane, noted keptFound) {
+func applyFoundLane(walk *keptIndexWalk, lane keptLane, noted keptFound) {
 	open, ok := walk.open[lane]
 	if !ok || open.unseen || noted.from <= open.from {
 		return
@@ -146,7 +146,7 @@ func applyFoundLane(walk *keptCopyWalk, lane keptLane, noted keptFound) {
 			walk.add(lane, walked)
 		}
 	}
-	slices.SortFunc(walk.lanes[lane.role][lane.keepFor], func(a, b walkedKeptCopy) int { return cmp.Compare(a.seq, b.seq) })
+	slices.SortFunc(walk.lanes[lane.role][lane.keepFor], func(a, b keptIndexCopy) int { return cmp.Compare(a.seq, b.seq) })
 	if noted.from > open.through {
 		delete(walk.open, lane)
 	} else {
@@ -167,9 +167,9 @@ func (x *keptLaneIndex) noteFound(lane keptLane, start uint64, stored bus.Stored
 	if !x.published || x.retired || gen != x.gen || !ok || open.unseen || start > open.from || stored.Sequence < open.from || stored.Sequence > open.through {
 		return
 	}
-	found := walkedKeptCopy{seq: stored.Sequence, stored: stored.Time, window: keptCopyWindow(stored)}
+	found := keptIndexCopy{seq: stored.Sequence, stored: stored.Time, window: keptCopyWindow(stored)}
 	x.walk.add(lane, found)
-	slices.SortFunc(x.walk.lanes[lane.role][lane.keepFor], func(a, b walkedKeptCopy) int { return cmp.Compare(a.seq, b.seq) })
+	slices.SortFunc(x.walk.lanes[lane.role][lane.keepFor], func(a, b keptIndexCopy) int { return cmp.Compare(a.seq, b.seq) })
 	open.from = stored.Sequence + 1
 	if open.from > open.through {
 		delete(x.walk.open, lane)
@@ -228,18 +228,18 @@ func (x *keptLaneIndex) forgetFound() {
 // published for stream. A pass can publish its index and end before it records its state, so the
 // index can name copies the sweep's own state does not, under any leader: a leader can fail to read
 // back a copy its own reads named.
-func (x *keptLaneIndex) publishedNamed(stream string) (keptCopyWalk, walkedKeptCopy, bool) {
+func (x *keptLaneIndex) publishedNamed(stream string) (keptIndexWalk, keptIndexCopy, bool) {
 	if x == nil {
-		return keptCopyWalk{}, walkedKeptCopy{}, false
+		return keptIndexWalk{}, keptIndexCopy{}, false
 	}
 	x.mu.Lock()
 	defer x.mu.Unlock()
 	if !x.published || x.stream != stream {
-		return keptCopyWalk{}, walkedKeptCopy{}, false
+		return keptIndexWalk{}, keptIndexCopy{}, false
 	}
-	var named keptCopyWalk
+	var named keptIndexWalk
 	x.walk.each(named.add)
-	return named, walkedKeptCopy{seq: x.through, stored: x.throughAt}, true
+	return named, keptIndexCopy{seq: x.through, stored: x.throughAt}, true
 }
 
 func (x *keptLaneIndex) clear() {
@@ -249,7 +249,7 @@ func (x *keptLaneIndex) clear() {
 	x.mu.Lock()
 	defer x.mu.Unlock()
 	x.gen++
-	x.published, x.stream, x.base, x.through, x.throughAt, x.walk, x.found, x.leader, x.retired = false, "", 0, 0, time.Time{}, keptCopyWalk{}, nil, bus.StreamLeader{}, false
+	x.published, x.stream, x.base, x.through, x.throughAt, x.walk, x.found, x.leader, x.retired = false, "", 0, 0, time.Time{}, keptIndexWalk{}, nil, bus.StreamLeader{}, false
 }
 
 func (x *keptLaneIndex) view(lane keptLane) keptIndexView {
@@ -306,7 +306,7 @@ func storedAtGone(ctx context.Context, client *bus.Client, seq uint64, at time.T
 }
 
 type keptSweepState struct {
-	held      keptCopyWalk
+	held      keptIndexWalk
 	base      uint64
 	through   uint64
 	throughAt time.Time
@@ -343,7 +343,7 @@ func recordedSweep(ctx context.Context, client *bus.Client, stream string, last 
 		}
 		for _, kept := range held.Copies {
 			if kept.Seq != 0 && kept.Seq <= start.Through {
-				state.held.add(lane, walkedKeptCopy{seq: kept.Seq, stored: kept.Stored, window: kept.Window})
+				state.held.add(lane, keptIndexCopy{seq: kept.Seq, stored: kept.Stored, window: kept.Window})
 			}
 		}
 		if held.Open != 0 && held.Open <= held.OpenThrough && held.OpenThrough <= start.Through {
@@ -373,16 +373,26 @@ func (e *keptGap) Error() string {
 	return fmt.Sprintf("a read of the lane from %d would start below the stream's first sequence", e.start)
 }
 
-// readKeptLane reads the lane's first copy from start on with NextKeptMessage, which reads from one
-// kept message of any role to the next, so no request crosses more of the stream than the way to
-// the next kept message, and goes on where searched says an earlier search of the lane stopped.
-// One read can still cross every message stored since the last kept message, which the sweep's
-// record (KeptSweepSubject) bounds to the time since a listener last finished a pass. A read over
-// one second is logged with the lane, its start and the sequence it answered, and a sweep's read
-// over one second holds the sweep's next read of a kept lane, never a drain's.
+// readKeptLane reads the lane's first copy from start on, and goes on where searched says an
+// earlier search of the lane stopped. A drain's read (keptReadSiteDrain) goes the way a claim's
+// does (nextKeptCopyOn): it takes a copy the listener's walks found, searches a bounded stretch
+// past them, and else answers keptWalkAwaited, so the listener's one walk reads on for it. The
+// sweep's read of an open stretch (keptReadSiteStretch) reads with NextKeptMessage, which reads
+// from one kept message of any role to the next, so no request crosses more of the stream than the
+// way to the next kept message; the sweep's budget and pacer bound those reads. One read can still
+// cross every message stored since the last kept message, which the sweep's record
+// (KeptSweepSubject) bounds to the time since a listener last finished a pass. A read over one
+// second is logged with the lane, its start and the sequence it answered, and a sweep's read over
+// one second holds the sweep's next read of a kept lane, never a drain's.
 func readKeptLane(ctx context.Context, cfg listenerDeliveryHandlerConfig, lane keptLane, start uint64, searched bus.KeptSearch, site string) (bus.StoredMessage, bus.KeptSearch, time.Duration, error) {
 	began := time.Now()
-	stored, searched, err := cfg.client.NextKeptMessage(ctx, lane.subject(), max(start, 1)-1, searched)
+	var stored bus.StoredMessage
+	var err error
+	if site == keptReadSiteDrain {
+		stored, searched, err = nextKeptCopyOn(ctx, cfg, lane, max(start, 1)-1, searched)
+	} else {
+		stored, searched, err = cfg.client.NextKeptMessage(ctx, lane.subject(), max(start, 1)-1, searched)
+	}
 	took := time.Since(began)
 	if took > roleKeepSlowRead {
 		if site == keptReadSiteStretch {
@@ -480,14 +490,16 @@ func keptLaneView(ctx context.Context, cfg listenerDeliveryHandlerConfig, lane k
 }
 
 // nextKeptCopy reads the lane's first copy past after. Under the leader whose reads the sweep's
-// index rests on, it reads a copy the index names at its sequence, an open stretch before it and the
-// lane past the index's end with NextKeptMessage, and passes over a stretch the index shows holds no
-// copy. It asks who leads after those reads, so a leader that changed during them is seen. Under
-// another leader, or with no index, it reads a copy the index names right after after at its
-// sequence, and else the lane from after with NextKeptMessage, however old after is, so the order of
-// the lane's copies stays; a copy the index names keeps its place once a read at its sequence with
-// its store time shows the stream still holds it. Where that read finds nothing and nothing shows
-// that the copy left, the drain waits at it (readNamedKeptCopy).
+// index rests on, it reads a copy the index names at its sequence, reads an open stretch before it
+// and the lane past the index's end the way a claim does (drainLaneRead, nextKeptCopyOn), and
+// passes over a stretch the index shows holds no copy. It asks who leads after those reads, so a
+// leader that changed during them is seen. Under another leader, or with no index, it reads a copy
+// the index names right after after at its sequence, and else the lane from after the way a claim
+// does, however old after is, so the order of the lane's copies stays; a copy the index names keeps
+// its place once a read at its sequence with its store time shows the stream still holds it. Where
+// that read finds nothing and nothing shows that the copy left, the drain waits at it
+// (readNamedKeptCopy). Where the lane's next copy can lie far past after and the listener's walks
+// have yet to find it, it answers keptWalkAwaited.
 func nextKeptCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, lane keptLane, after uint64, searched bus.KeptSearch) (keptNext, bus.KeptSearch, error) {
 	stream, first, last, err := cfg.client.StreamPosition(ctx)
 	if err != nil {
@@ -508,13 +520,13 @@ func nextKeptCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, lane k
 }
 
 func nextKeptCopyIn(ctx context.Context, cfg listenerDeliveryHandlerConfig, lane keptLane, stream string, first, after uint64, searched bus.KeptSearch, index keptIndexView) (keptNext, bus.KeptSearch, error) {
-	var named []walkedKeptCopy
+	var named []keptIndexCopy
 	for _, walked := range index.named {
 		if walked.seq > after {
 			named = append(named, walked)
 		}
 	}
-	slices.SortFunc(named, func(a, b walkedKeptCopy) int { return cmp.Compare(a.seq, b.seq) })
+	slices.SortFunc(named, func(a, b keptIndexCopy) int { return cmp.Compare(a.seq, b.seq) })
 	swept := index.coverBySweep(after)
 	if after+1 < first {
 		return keptNext{}, searched, &keptGap{stream: stream, start: after + 1, to: first - 1, reason: bus.KeptGivenUpBelowBase, cover: swept}
@@ -560,7 +572,7 @@ func (e *keptCopyUnread) Error() string {
 // nothing there shows none of these: the stream answers the same for a message damaged on that
 // leader's disk as for one that left. Then the copy is unread (keptCopyUnread), and the drain waits
 // at it until a leader reads it or it ends.
-func readNamedKeptCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, stream string, lane keptLane, named walkedKeptCopy, cover keptCover) (keptNext, error) {
+func readNamedKeptCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, stream string, lane keptLane, named keptIndexCopy, cover keptCover) (keptNext, error) {
 	stored, err := cfg.client.KeptMessageAtInTurn(bus.WithStoredReadOwner(ctx, bus.KeptRoleReadOwner, lane.role), named.seq)
 	missing := &keptGap{stream: stream, start: named.seq, to: named.seq, reason: bus.KeptGivenUpMissing, cover: cover}
 	switch {
@@ -598,11 +610,12 @@ func readNamedKeptCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, s
 
 // drainLaneRead reads the lane from start. Where start is the sequence of the first copy in later,
 // it reads that copy at its sequence alone (readNamedKeptCopy) and searches nothing. Else it reads
-// the lane with NextKeptMessage. A first sequence read after it past start gives the stretch the
-// stream no longer holds up (below_base). Where the read answers past the first copy in later, or
-// answers none, that copy is the next one when a read at its sequence with its store time shows the
-// stream still holds it (readNamedKeptCopy).
-func drainLaneRead(ctx context.Context, cfg listenerDeliveryHandlerConfig, stream string, lane keptLane, cover keptCover, start uint64, later []walkedKeptCopy, searched bus.KeptSearch) (keptNext, bus.KeptSearch, error) {
+// the lane the way a claim does (readKeptLane, nextKeptCopyOn), and answers keptWalkAwaited where
+// that read does. A first sequence read after it past start gives the stretch the stream no longer
+// holds up (below_base). Where the read answers past the first copy in later, or answers none, that
+// copy is the next one when a read at its sequence with its store time shows the stream still holds
+// it (readNamedKeptCopy).
+func drainLaneRead(ctx context.Context, cfg listenerDeliveryHandlerConfig, stream string, lane keptLane, cover keptCover, start uint64, later []keptIndexCopy, searched bus.KeptSearch) (keptNext, bus.KeptSearch, error) {
 	if len(later) != 0 && later[0].seq == start {
 		next, err := readNamedKeptCopy(ctx, cfg, stream, lane, later[0], cover)
 		return next, searched, err

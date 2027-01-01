@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslevel"
+	"github.com/sjawhar/envoy/topology"
 )
 
 const earlyFamilyStream = "EARLY_FAMILIES"
@@ -45,6 +46,7 @@ func earlyFamilySubjects() map[string][]string {
 		"notifications.envoy.kept.daemon.>":                    {"notifications.envoy.kept.daemon.k", "notifications.envoy.kept.daemon.a.b"},
 		"notifications.envoy.kept.role.>":                      {"notifications.envoy.kept.role.example"},
 		"notifications.envoy.kept.expired.>":                   {"notifications.envoy.kept.expired.example"},
+		"envoy.kept.notices.>":                                 {"envoy.kept.notices.expired.example", "envoy.kept.notices.given-up.example"},
 		"notifications.envoy.kept.for.>":                       {"notifications.envoy.kept.for.a.b", "notifications.envoy.kept.for.5.role.example"},
 		"notifications.envoy.kept.for.*.role.>":                {"notifications.envoy.kept.for.5.role.example"},
 		"notifications.envoy.resume.>":                         {"notifications.envoy.resume.ses_a"},
@@ -243,7 +245,7 @@ func TestEarlyFamilyServer(t *testing.T) {
 	js, err := admin.JetStream(testnats.MaxWait(t))
 	require.NoError(t, err)
 	_, err = js.AddStream(&nats.StreamConfig{Name: earlyFamilyStream, Storage: nats.MemoryStorage,
-		Subjects: []string{"notifications.envoy.>", "notifications.legion.>", "private.>", "$KV.>"}})
+		Subjects: []string{"notifications.envoy.>", "notifications.legion.>", "private.>", "$KV.>", "envoy.kept.notices.>"}})
 	require.NoError(t, err)
 	stored := func(subject string) bool {
 		_, err := js.GetLastMsg(earlyFamilyStream, subject, nats.Context(testnats.Context(t)))
@@ -330,7 +332,8 @@ func TestEarlyFamilyServer(t *testing.T) {
 	}
 	for _, name := range built[:6] {
 		for _, subject := range []string{notice, fence, "notifications.legion.INFRA.wake", "notifications.legion.wake",
-			"notifications.envoy.kept.role.example", "notifications.envoy.kept.cursor.example", "notifications.envoy.takeover.example"} {
+			"notifications.envoy.kept.role.example", "notifications.envoy.kept.cursor.example", "notifications.envoy.takeover.example",
+			"envoy.kept.notices.expired.example"} {
 			require.True(t, published[name+" "+subject], "%s, a writer, published no %s", name, subject)
 		}
 	}
@@ -348,6 +351,88 @@ func TestEarlyFamilyServer(t *testing.T) {
 	} {
 		for _, subject := range written {
 			require.True(t, published[name+" "+subject], "%s, a writer, published no %s", name, subject)
+		}
+	}
+}
+
+// TestASessionLoginIsRefusedTheKeptNotices holds the kept notices that the listeners store for
+// Dispatch (topology.KeptNoticesSubjects) to the session listeners and Dispatch. A session signs in
+// as Session through the auth service, or shares its machine's Host login. Neither grant allows the
+// notices today, so each login here is given their publish on purpose, and the family's deny alone
+// refuses it: Session with every subject allowed and each deny of the newest level that does not
+// exempt it, as a login service at that level promises, and Host with the notices' publish added to
+// its grant, under the family denies that the hub and the auth service add to it
+// (natsgrant.FamilyDeny). The listener, which the deny exempts, stores each notice, and so do both
+// logins without the deny, so the stream answers and only the deny refuses.
+func TestASessionLoginIsRefusedTheKeptNotices(t *testing.T) {
+	const machine = "m"
+	notices := earlyFamilySubjects()[topology.KeptNoticesSubjects]
+	require.NotEmpty(t, notices, "no sample subject of %s", topology.KeptNoticesSubjects)
+	records := natslevel.Records()
+	newest := records[len(records)-1]
+	at := slices.IndexFunc(newest.Denies, func(deny natslevel.Deny) bool { return deny.Subject == topology.KeptNoticesSubjects })
+	require.GreaterOrEqual(t, at, 0, "level %d denies no %s", newest.Level, topology.KeptNoticesSubjects)
+	require.Equal(t, []string{"Dispatch", "DispatchListener", "Listener", "ListenerHost", "WebhookListener", "WebhookListenerHost"}, newest.Denies[at].Exempt,
+		"the grants that level %d lets write %s", newest.Level, topology.KeptNoticesSubjects)
+
+	own, err := natsgrant.Session("ses_a")
+	require.NoError(t, err)
+	for name, grant := range map[string]natsgrant.Permissions{"Session": own, "Host": natsgrant.Host(machine)} {
+		require.True(t, natsgrant.PassesFamily(grant, topology.KeptNoticesSubjects), "%s's own grant publishes %s", name, topology.KeptNoticesSubjects)
+	}
+	everything := natsgrant.Permissions{Publish: []string{">"}, Subscribe: []string{"_INBOX.>"}}
+	session := everything
+	for _, deny := range newest.Denies {
+		if !deny.Example && !slices.Contains(deny.Exempt, "Session") {
+			session.PublishDeny = append(session.PublishDeny, deny.Subject)
+		}
+	}
+	gained := natsgrant.Host(machine)
+	gained.Publish = append(slices.Clone(gained.Publish), topology.KeptNoticesSubjects)
+	require.False(t, natsgrant.PassesFamily(gained, topology.KeptNoticesSubjects), "Host given the notices' publish reaches them")
+	host := natsgrant.FamilyDeny(gained, natsgrant.FamilyGrantHost)
+	require.Contains(t, host.PublishDeny, topology.KeptNoticesSubjects, "the family denies of Host given the notices' publish")
+
+	logins := []struct {
+		name    string
+		grant   natsgrant.Permissions
+		refused bool
+	}{
+		{"Session", session, true},
+		{"Host", host, true},
+		{"Session without the level's denies", everything, false},
+		{"Host without its family denies", gained, false},
+		{"Listener", natsgrant.FamilyDeny(natsgrant.Listener(machine, storeWords), natsgrant.FamilyGrantListener), false},
+	}
+	seeds := make([]string, len(logins))
+	var users []testnats.GrantedUser
+	for index, login := range logins {
+		seed, public := testnats.User(t)
+		seeds[index] = seed
+		users = append(users, testnats.GrantedUser{Public: public, Grant: intakeTestGrant(login.grant)})
+	}
+	server := testnats.StartGranted(t, users...)
+	js, err := testnats.Connect(t, server.AdminURL).JetStream(testnats.MaxWait(t))
+	require.NoError(t, err)
+	_, err = js.AddStream(&nats.StreamConfig{Name: topology.KeptNoticesStream, Storage: nats.MemoryStorage, Subjects: []string{topology.KeptNoticesSubjects}})
+	require.NoError(t, err)
+	conns := make([]*nats.Conn, len(logins))
+	errs := make([]<-chan error, len(logins))
+	for index := range logins {
+		conns[index], errs[index] = intakeSeedConnection(t, server.URL(), seeds[index])
+	}
+	for _, subject := range notices {
+		for index, login := range logins {
+			answer := publishAnswer(t, conns[index], errs[index], subject, login.name)
+			last, err := js.GetLastMsg(topology.KeptNoticesStream, subject, nats.Context(testnats.Context(t)))
+			if login.refused {
+				require.Nil(t, answer, "%s publishes %s", login.name, subject)
+				require.ErrorIs(t, err, nats.ErrMsgNotFound, "%s's %s is stored", login.name, subject)
+				continue
+			}
+			require.NotNil(t, answer, "%s is refused %s", login.name, subject)
+			require.NoError(t, err)
+			require.Equal(t, login.name, string(last.Data), "the last message on %s", subject)
 		}
 	}
 }

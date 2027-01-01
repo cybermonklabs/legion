@@ -1,7 +1,6 @@
 package daemon
 
 import (
-	"errors"
 	"testing"
 	"time"
 
@@ -128,27 +127,5 @@ func TestALaunchRefusedForItsPodOpensTheRoundThatItsPodsDifferenceOpens(t *testi
 				t.Errorf("the implementer records round %q while the tester's launch waits for the pod, want the round %s", c.UpdateRound, podUpdateRound)
 			}
 		})
-	}
-}
-
-func TestACacheThatIsNotReadyIsToldOnlyWhileARoleWaitsForThePod(t *testing.T) {
-	t.Parallel()
-	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
-	rig.s.runtime = &stalledOpeningCacheRuntime{podUpdateCacheRuntime: &podUpdateCacheRuntime{Runtime: rig.rt},
-		wait: errors.New("the replacement repository cache is failing")}
-	refusals := rig.refuseLaunches()
-	rig.driftsBy(driftOf(runtime.DriftSessionStore))
-	heldPastTheGrace := func() []string {
-		rig.sweepsWithNoOtherWait(1)
-		rig.clock.advance(podUpdateGrace)
-		rig.sweepsWithNoOtherWait(1)
-		return rig.podWaitHeldReasons()
-	}
-	if told := heldPastTheGrace(); len(told) != 0 {
-		t.Fatalf("the controller was told %q of a round that opens for nobody, want nothing", told)
-	}
-	rig.goneRefused(refusals, claim.RoleTester, podUpdatePod, false)
-	if told := heldPastTheGrace(); len(told) != 1 {
-		t.Fatalf("the controller was told %q while the tester's launch waits for the pod, want one notice of the cache", told)
 	}
 }

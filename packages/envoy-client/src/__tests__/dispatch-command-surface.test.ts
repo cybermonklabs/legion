@@ -127,6 +127,11 @@ function answerFor(
       return query.has("limit")
         ? response({ issues: [issueBody()], total: 1, limit: 250, offset: 250 })
         : response([{ ...issueBody(`${query.get("project") ?? "DSP"}-1`), open_asks: 0 }]);
+    case "GET /api/v2/projects/CORE/issues":
+      return response({
+        items: [{ key: "CORE-1", eligible: true, blocked_by: [], open_asks: 0 }],
+        total: 1,
+      });
     case "POST /api/v1/delivery-rank":
       return response({
         order: [
@@ -299,6 +304,10 @@ function answerFor(
     }
     if (rest === "artifacts") return response([artifactBody("spec.md")]);
     if (rest === "references") return response({ members: [], truncated: false });
+    if (rest === "reference-summary") {
+      const none = { deliberate: [], mentions: { items: [], total: 0, limit: 50, offset: 0 } };
+      return response({ links: none, linked_from: none });
+    }
     if (rest === "results" && method === "POST") return response(checkResultRecordedBody(), 201);
     if (rest === "results") return response(issueResultsBody());
     if (rest === "coverage") return response(coverageBody());

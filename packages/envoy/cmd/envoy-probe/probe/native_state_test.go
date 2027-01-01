@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -1067,6 +1068,87 @@ func TestTheNativeSessionDialsTheHubByNameThroughTheProxy(t *testing.T) {
 	}
 }
 
+func TestTheNativeSessionDialsAServerWithNoSchemeAsTheFirstOfItsList(t *testing.T) {
+	t.Parallel()
+	var upgrades atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Upgrade") == "websocket" {
+			upgrades.Add(1)
+		}
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	t.Cleanup(server.Close)
+	servers := []string{"ws://hub.example:8080", strings.TrimPrefix(server.URL, "http://")}
+	dial := nativeDials(servers, nativeID, func(string) (string, bool) { return "", false })[1]
+	conn, err := dial(testwait.Context(t), nativeclient.Rights{Context: strings.Repeat("0", 64)}, nativeclient.Events{Push: func([]byte) {}, Lost: func(error) {}, Failed: func(error) {}})
+	if err == nil {
+		conn.Close()
+		t.Fatal("the dial of a server that refuses each websocket succeeded")
+	}
+	if upgrades.Load() == 0 {
+		t.Errorf("the server was asked for no websocket; the dial ended with %v", err)
+	}
+}
+
+func TestTheNativeSessionAsksEveryServerForTLSWhereItsListDoes(t *testing.T) {
+	t.Parallel()
+	_, url := testnats.Start(t)
+	const asks = "tls://hub.example:4222"
+	for _, row := range []struct {
+		name    string
+		servers []string
+		plain   int
+	}{
+		{"before the one that asks", []string{url, asks}, 0},
+		{"after it, with no scheme", []string{asks, strings.TrimPrefix(url, "nats://")}, 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			dial := nativeDials(row.servers, nativeID, func(string) (string, bool) { return "", false })[row.plain]
+			conn, err := dial(testwait.Context(t), nativeclient.Rights{Context: strings.Repeat("0", 64)}, nativeclient.Events{Push: func([]byte) {}, Lost: func(error) {}, Failed: func(error) {}})
+			if err == nil {
+				conn.Close()
+			}
+			if !errors.Is(err, nats.ErrSecureConnWanted) {
+				t.Errorf("the dial of the plain server ended with %v, want %v", err, nats.ErrSecureConnWanted)
+			}
+		})
+	}
+}
+
+func TestTheNativeSessionsServersTakeTheRulesOfTheProbesOwn(t *testing.T) {
+	t.Parallel()
+	const here, elsewhere, unreadable = "nats://127.0.0.1:4222", "nats://hub.example:4222", "nats://127.0.0.1:4222/a@b"
+	for _, row := range []struct {
+		name, server string
+		environment  map[string]string
+		refusal      error
+	}{
+		{"this machine's", here, nil, nil},
+		{"another machine's", elsewhere, nil, bus.ErrRemoteNATS},
+		{"another machine's, allowed", elsewhere, map[string]string{bus.AllowRemoteEnvVar: "1"}, nil},
+		{"through a proxy", here, map[string]string{natscred.SOCKS5ProxyEnvVar: "127.0.0.1:1080"}, bus.ErrRemoteNATS},
+		{"through a proxy, allowed", elsewhere, map[string]string{natscred.SOCKS5ProxyEnvVar: "127.0.0.1:1080", bus.AllowRemoteEnvVar: "1"}, nil},
+		{"unreadable", unreadable, nil, bus.ErrUnreadableNATSURL},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := newNativeRig(t, newStubListener(t))
+			r.probe.lookup = func(name string) (string, bool) { value, set := row.environment[name]; return value, set }
+			r.probe.settings.NativeNATSURLs = []string{row.server}
+			r.probe.settings.NATSURLs = []string{unreadable}
+			err := r.probe.Run(t.Context())
+			want := row.refusal
+			if want == nil {
+				want = bus.ErrUnreadableNATSURL
+			}
+			if named := err != nil && strings.Contains(err.Error(), NativeNATSURLsSetting); !errors.Is(err, want) || named != (row.refusal != nil) {
+				t.Errorf("Run ended with %v, want %v, and %s named only where its own server is refused", err, want, NativeNATSURLsSetting)
+			}
+		})
+	}
+}
+
 func TestTheSettingsRefuseANativeSessionThatCannotRun(t *testing.T) {
 	t.Parallel()
 	base := map[string]string{
@@ -1074,16 +1156,19 @@ func TestTheSettingsRefuseANativeSessionThatCannotRun(t *testing.T) {
 		RoleSetting: "probe", MetricsAddrSetting: "127.0.0.1:0",
 	}
 	for _, row := range []struct {
-		name, value, token string
-		refusal            []string
+		name, value, token, servers string
+		refusal                     []string
 	}{
-		{"unset", "", "", nil},
-		{"unset beside a bearer file", "", "/a/bearer", nil},
-		{"a third session", " ses_native ", "", nil},
-		{"no id of the native path", "ses.native", "", []string{NativeSessionSetting}},
-		{"the probe's session", "ses_holder", "", []string{NativeSessionSetting, SessionSetting}},
-		{"the probe's sender", "ses_sender", "", []string{NativeSessionSetting, SenderSetting}},
-		{"beside a bearer file", "ses_native", "/a/bearer", []string{NativeSessionSetting, TokenFileSetting}},
+		{"unset", "", "", "", nil},
+		{"unset beside a bearer file", "", "/a/bearer", "", nil},
+		{"a third session", " ses_native ", "", "", nil},
+		{"a third session on servers of its own", "ses_native", "", " nats://127.0.0.1:4223 , ", nil},
+		{"no id of the native path", "ses.native", "", "", []string{NativeSessionSetting}},
+		{"the probe's session", "ses_holder", "", "", []string{NativeSessionSetting, SessionSetting}},
+		{"the probe's sender", "ses_sender", "", "", []string{NativeSessionSetting, SenderSetting}},
+		{"beside a bearer file", "ses_native", "/a/bearer", "", []string{NativeSessionSetting, TokenFileSetting}},
+		{"servers for no session", "", "", "nats://127.0.0.1:4223", []string{NativeNATSURLsSetting, NativeSessionSetting}},
+		{"a third session on a list of no server", "ses_native", "", ",", []string{NativeNATSURLsSetting}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -1093,12 +1178,17 @@ func TestTheSettingsRefuseANativeSessionThatCannotRun(t *testing.T) {
 					return row.value
 				case TokenFileSetting:
 					return row.token
+				case NativeNATSURLsSetting:
+					return row.servers
 				}
 				return base[name]
 			})
 			if row.refusal == nil {
 				if err != nil || settings.NativeSessionID != strings.TrimSpace(row.value) {
 					t.Fatalf("LoadSettings gave the session %q and %v, want %q", settings.NativeSessionID, err, strings.TrimSpace(row.value))
+				}
+				if got, want := strings.Join(settings.NativeNATSURLs, ","), strings.Trim(row.servers, " ,"); got != want {
+					t.Errorf("LoadSettings gave that session the servers %q, want %q", got, want)
 				}
 				return
 			}

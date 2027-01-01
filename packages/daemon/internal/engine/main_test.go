@@ -18,5 +18,8 @@ func TestMain(m *testing.M) {
 		fmt.Fprintf(os.Stderr, "TestMain: set this package's default -parallel: %v\n", err)
 		os.Exit(1)
 	}
+	if os.Getenv("LEGION_ENGINE_TEST_DSN") == "" {
+		testwait.SkipChildTests("TestMultiKeyWorker")
+	}
 	os.Exit(testpg.Main("legion_engine_test", func() int { return testwait.Run(m) }))
 }

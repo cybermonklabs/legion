@@ -99,6 +99,7 @@ func protectedFamilies() []protectedFamily {
 		listenerWritten(bus.KeptTopicPrefix + "fence.>"),
 		listenerWritten(bus.KeptTopicPrefix+"role.>", writerRoleMove),
 		listenerWritten(bus.KeptExpiredSubjectPrefix+">", writerRoleStorage, writerRoleMove),
+		listenerWritten(topology.KeptNoticesSubjects),
 		listenerWritten(bus.KeptTopicPrefix+"for.>", writerRoleMove),
 		listenerWritten(bus.KeptRoleForSubjects(">")),
 		listenerWritten(bus.KeptTopicPrefix+"cursor.>", writerRoleMove),

@@ -429,6 +429,14 @@ export function isDecisionBlockInBody(error: unknown): error is ApiError {
   return error instanceof ApiError && error.code === "DECISION_BLOCK_IN_BODY";
 }
 
+export function isDocumentLoads(error: unknown): boolean {
+  return error instanceof ApiError && error.status === 409 && error.code === "DOCUMENT_LOADS";
+}
+
+export function isDocumentLive(error: unknown): boolean {
+  return error instanceof ApiError && error.status === 409 && error.code === "DOCUMENT_LIVE";
+}
+
 export function isDocumentUnloadable(error: unknown): boolean {
   return error instanceof ApiError && error.status === 409 && error.code === "DOCUMENT_UNLOADABLE";
 }
@@ -1293,11 +1301,21 @@ export class DispatchApiClient {
       }
       return response;
     };
-    return retryNoRoute(attempt, isNoRoute, {
-      exhausted: notOfferedYetError,
-      signal: init.signal,
-      sleep: this.wait,
-    });
+    const rewriteStream =
+      (init.method ?? "GET") === "GET" &&
+      /^\/api\/v2\/asks\/[^/?]+\/rewrites\/stream\?/.test(path) &&
+      new URLSearchParams(path.slice(path.indexOf("?") + 1)).has("at");
+    return retryNoRoute(
+      attempt,
+      (error) =>
+        isNoRoute(error) ||
+        (rewriteStream &&
+          error instanceof ApiError &&
+          error.status === 400 &&
+          error.code === "QUERY_KEY_UNKNOWN" &&
+          error.body.key === "at"),
+      { exhausted: notOfferedYetError, signal: init.signal, sleep: this.wait }
+    );
   }
 
   private response(

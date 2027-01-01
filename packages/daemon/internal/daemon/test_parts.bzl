@@ -15,6 +15,7 @@ TASK_LIFECYCLE_TESTS = [
 
 _PLUGIN_PACK = [
     "TestTheAgentModelCheckOnTheRealOhMyPi",
+    "TestTheGateTakesNoOverlayFromTheHomesEnvFile",
     "TestTheImageProbeResolvesTheAgentsTheDaemonsPromptsName",
     "TestThePromptReferenceProbeOnTheRealOhMyPi",
     "TestTheRealPluginsOnTheRealOhMyPi",

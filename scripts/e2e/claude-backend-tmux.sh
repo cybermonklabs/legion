@@ -130,11 +130,12 @@ role_issue=${LEGION_ISSUE:-}
 drop_role_environment
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
+secrets=$(mktemp -d -p /dev/shm legion-e2ecc.$$.XXXXXXXX)
 work=$(mktemp -d "${TMPDIR:-/tmp}/legion-e2ecc.$$.XXXXXXXX")
 evidence=${CLAUDE_E2E_EVIDENCE_DIR:-$(mktemp -d "${TMPDIR:-/tmp}/legion-e2ecc-evidence.XXXXXXXX")}
 if ! reason=$(bash "$root/scripts/e2e/lib/model-gateway-unserved.sh" --fresh "$evidence"); then
   echo "FAIL setup: $reason" >&2
-  rmdir "$work"
+  rmdir "$work" "$secrets"
   exit 1
 fi
 mkdir -p "$evidence/logs" "$evidence/transcripts"
@@ -262,12 +263,12 @@ cleanup() {
 
 
 
-  rm -f "$work/claude-model-key" "$work/claude-key-header" "$work/agent-model-key" "$work/agent-key-header"
+  rm -f "$secrets/claude-model-key" "$secrets/claude-key-header" "$secrets/agent-model-key" "$secrets/agent-key-header"
   rm -rf "$work/model-gateway-key" || true
 
 
 
-  rm -rf "$work/app-key" || true
+  rm -rf "$secrets/app-key" || true
   stop_tree "$watcher_pid"
   stop_pid "$daemon_pid"
   stop_pid "$dispatch_pid"
@@ -288,7 +289,7 @@ cleanup() {
   release_nats_host
   collect_transcripts
   remove_run_branch
-  rm -rf "$work/model-gateway-cache" || true
+  rm -rf "$secrets" || true
   if [ -n "${ok:-}" ]; then
     rm -rf "$work" || true
   else
@@ -299,7 +300,7 @@ cleanup() {
     bash "$root/scripts/e2e/lib/model-gateway-unserved.sh" --notes "$evidence/model-gateway" "$check_started" "$check" >&2 || true
 
 
-  app_key_left "$work/app-key" || exit 1
+  app_key_left "$secrets/app-key" || exit 1
 
   if [ "$swept" != 0 ]; then
     [ -z "${ok:-}" ] || echo "claude backend e2e: FAIL (check process-sweep)" >&2
@@ -372,7 +373,7 @@ write_claude_route() {
   local dir
   dir=$state/claude/$(claim_token "$issue" implementer)
   (umask 077 && mkdir -p "$dir" &&
-    printf '#!/bin/sh\nexec cat %s\n' "$work/claude-model-key" >"$work/claude-key-command" &&
+    printf '#!/bin/sh\nexec cat %s\n' "$secrets/claude-model-key" >"$work/claude-key-command" &&
     jq -n --arg helper "$work/claude-key-command" --arg model "$claude_model" '{apiKeyHelper: $helper, model: $model}' >"$dir/settings.json")
   chmod 0700 "$work/claude-key-command"
   note "the implementer's Claude Code directory $dir names $claude_model and the run's key command"
@@ -670,18 +671,18 @@ command -v claude >/dev/null || command -v npm >/dev/null ||
   fail "neither claude nor npm is on PATH: with no claude the run installs the Claude Code $claude_code_pin pins with npm ci"
 command -v agent-secrets >/dev/null || fail "agent-secrets, the secrets broker's client every role's token_command runs, is required"
 [ "$model_route" != gateway ] || command -v hawk-token >/dev/null || fail "hawk-token is required under LEGION_E2E_MODEL_ROUTE=gateway"
-(umask 077 && tr -d '[:space:]' <"$key_file" >"$work/claude-model-key")
-[ -s "$work/claude-model-key" ] || fail "$key_file_var ($key_file) holds no key"
+(umask 077 && tr -d '[:space:]' <"$key_file" >"$secrets/claude-model-key")
+[ -s "$secrets/claude-model-key" ] || fail "$key_file_var ($key_file) holds no key"
 
 
-model_key_preflight "$model_base_url" "$work/claude-model-key" "$work/claude-key-header" "$key_file_var ($key_file)"
+model_key_preflight "$model_base_url" "$secrets/claude-model-key" "$secrets/claude-key-header" "$key_file_var ($key_file)"
 note "the Claude Code implementer's key from $key_file: ${model_base_url:-Anthropic} accepts it"
 
 if [ -n "$model_base_url" ] && [ "$agent_key_file" != "$key_file" ]; then
-  (umask 077 && tr -d '[:space:]' <"$agent_key_file" >"$work/agent-model-key")
-  [ -s "$work/agent-model-key" ] || fail "LEGION_E2E_ANTHROPIC_KEY_FILE ($agent_key_file) holds no key"
-  model_key_preflight "$model_base_url" "$work/agent-model-key" "$work/agent-key-header" "LEGION_E2E_ANTHROPIC_KEY_FILE ($agent_key_file)"
-  rm -f "$work/agent-model-key"
+  (umask 077 && tr -d '[:space:]' <"$agent_key_file" >"$secrets/agent-model-key")
+  [ -s "$secrets/agent-model-key" ] || fail "LEGION_E2E_ANTHROPIC_KEY_FILE ($agent_key_file) holds no key"
+  model_key_preflight "$model_base_url" "$secrets/agent-model-key" "$secrets/agent-key-header" "LEGION_E2E_ANTHROPIC_KEY_FILE ($agent_key_file)"
+  rm -f "$secrets/agent-model-key"
   note "the Oh My Pi agents' key from $agent_key_file: $model_base_url accepts it"
 fi
 
@@ -726,12 +727,13 @@ resolve_claude_code
 claude_exe=$(native_program "$claude_bin") || claude_exe=$(first_native claude) ||
   fail "Claude Code: $claude_bin is a wrapper, and $claude_exe"
 note "Claude Code: $claude_bin ($("$claude_bin" --version)); bun: $bun_bin"
-mkdir -p "$state" "$work/xdg" "$work/tmux"
-chmod 0700 "$state" "$work/xdg" "$work/tmux"
+make_state_dir
+mkdir -p "$work/xdg" "$work/tmux"
+chmod 0700 "$work/xdg" "$work/tmux"
 make_omp_home "$omp_home"
 case "$model_route" in
 gateway)
-  key_command=$(bash "$root/scripts/e2e/lib/install-model-gateway.sh" --profile "$profile" --home "$omp_home" --dest "$evidence/model-gateway" --cache-dir "$work/model-gateway-cache") ||
+  key_command=$(bash "$root/scripts/e2e/lib/install-model-gateway.sh" --profile "$profile" --home "$omp_home" --dest "$evidence/model-gateway" --cache-dir "$secrets/model-gateway-cache") ||
     fail "the Oh My Pi agents' model route through the Hawk model gateway could not be installed (the reason is above)"
   ;;
 key-file)

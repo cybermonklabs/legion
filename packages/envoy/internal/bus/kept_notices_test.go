@@ -229,6 +229,35 @@ func TestDispatchsKeptNoticesDurableIsMadeFromItsRowAtTheStreamsFirstMessage(t *
 	}
 }
 
+// TestATakeFromADurableThatHoldsNoNoticeAnswersBeforeItsWait takes Dispatch's kept notices from a
+// durable that holds none, as on most expiry passes. The take must answer no notice and no error
+// before the pull's wait: the server holds a no_wait pull that names an expiry until that expiry on
+// a consumer that holds nothing, so the take names keptNoticesPullHold, not the wait. The control
+// stores one notice just before a take, which the take must hand over: a no_wait pull with no expiry
+// can miss it, since the stream signals its consumers after it answers the publish.
+func TestATakeFromADurableThatHoldsNoNoticeAnswersBeforeItsWait(t *testing.T) {
+	t.Parallel()
+	client, ctx := keptNoticesClient(t)
+	makeKeptNotices(t, client, true)
+	began := time.Now()
+	taken, err := client.TakeKeptNotices(ctx, 10)
+	took := time.Since(began)
+	if err != nil || len(taken) != 0 {
+		t.Fatalf("a take from a durable that holds no notice = %d notices, %v; want none and no error", len(taken), err)
+	}
+	if took >= keptNoticesPullWait {
+		t.Errorf("the take from a durable that holds no notice answered after %v, want it before the pull's wait of %v", took, keptNoticesPullWait)
+	}
+	notice := KeptLaneGivenUp{Stream: "s", Role: "at-once", Cursor: 1, From: 2, Through: 3, Floor: 4, GivenUpAt: 5}
+	if err := client.PublishKeptLaneGivenUp(ctx, notice); err != nil {
+		t.Fatalf("store a notice: %v", err)
+	}
+	taken, err = client.TakeKeptNotices(ctx, 10)
+	if err != nil || len(taken) != 1 || taken[0].Subject != KeptNoticeGivenUpSubject(notice.Role) {
+		t.Fatalf("the take after a notice was stored = %+v, %v; want the notice", taken, err)
+	}
+}
+
 // TestATakeNothingAnswersFails freezes the client's connection to the hub, as a connection that went
 // silent, and takes Dispatch's kept notices. The take must fail with ErrKeptNoticesUnanswered within
 // the pull's wait and its margin: a take that answers no notice and no error there ends the expiry

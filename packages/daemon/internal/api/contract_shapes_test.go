@@ -149,6 +149,8 @@ const sandboxSettingsBlock = `    sandbox:
       microvm:
         compute_class: example-microvm
         storage_class: example-microvm-disk
+        keep_volume: true
+        keep_volume_limit: 3
         metadata:
           workload_pool: example-project.svc.id.goog
           identity_provider: https://container.googleapis.com/v1/projects/example-project/locations/us-west1/clusters/example

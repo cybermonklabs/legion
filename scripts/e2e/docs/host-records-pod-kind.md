@@ -38,7 +38,6 @@ When Pi starts a rollback on the base image, its agent omits the candidate versi
 
 For a published test image, use the immutable digest from the workflow summary.
 Run `release.yaml` by hand from `main`, with `source_commit` set to the full commit, to build test images; the publisher on main publishes `test-<full commit SHA>` after that build succeeds.
-See `docs/deployment.md` for the release procedure.
 
 ```sh
 LEGION_E2E_IMAGE='ghcr.io/cybermonklabs/legion-worker@sha256:<digest>' \
