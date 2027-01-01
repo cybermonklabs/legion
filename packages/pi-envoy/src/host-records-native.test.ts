@@ -8,6 +8,7 @@ import { renderInbound } from "@legion/envoy-client/delivery";
 import { frameIdentity } from "@legion/envoy-client/host/frame-identity";
 import { MAY_BE_A_REPEAT } from "@legion/envoy-client/host/identity";
 import { hostRecord } from "@legion/envoy-client/host/records";
+import { HANDLED_ELSEWHERE } from "@legion/envoy-client/host/session-mail-words";
 import type { HostWord } from "@legion/envoy-client/host/session-transport";
 import { pathGrant } from "@legion/envoy-client/test/native-modules";
 import { wssServers } from "@legion/envoy-client/test/path-token";
@@ -352,6 +353,49 @@ describe("a start whose records take long to read", () => {
 });
 
 describe("mail on the native path", () => {
+  test(
+    "sixteen messages that another session handled leave a running turn room for a person's message, and each shows once after it",
+    inRow(async () => {
+      const { host, envoy } = await start("handled-elsewhere");
+      await host.startTurn();
+      const mail = Array.from({ length: 16 }, (_, index) => `elsewhere ${index + 10}`);
+      const words: HostWord[] = [];
+      for (const name of mail) {
+        const item = { mail: { handled_elsewhere: "yes" } } as const;
+        void envoy.library.give(name, sessionMail(name), item).then((word) => words.push(word));
+      }
+      await until(
+        "an answer to all but four",
+        rowProbe(() => words.length === 12)
+      );
+      const raw = personMail();
+      host.dispatch.stores(raw);
+      const person = envoy.library.give("m-1", raw);
+      await until(
+        "Oh My Pi to queue the person's message",
+        rowProbe(() => host.queued(RECORDED_MESSAGE))
+      );
+      expect(words).toHaveLength(12);
+
+      await host.endTurn();
+      expect(await person).toBe("handled");
+      await until(
+        "every message to show",
+        rowProbe(() => mail.every((name) => host.shown(`words ${name}`).length > 0))
+      );
+      for (const name of mail) {
+        const [card, ...more] = host.shown(`words ${name}`);
+        expect(more).toEqual([]);
+        expect(card?.content).toContain(HANDLED_ELSEWHERE);
+      }
+      await until(
+        "every answer",
+        rowProbe(() => words.length === mail.length)
+      );
+      expect(new Set(words)).toEqual(new Set(["handled"]));
+    })
+  );
+
   test(
     "an agent's message shows once, and Envoy hears that it is handled",
     inRow(async () => {
@@ -1859,10 +1903,16 @@ describe("a move from the relay to the native path", () => {
       );
 
       const word = envoy.library.give("m-1", raw);
+      const outcomes = (): number =>
+        typedRows(host.journal()).length + host.dispatch.replies.length;
       await host.endTurn();
       expect(await word).toMatch(/^handled/);
+      await until(
+        "the skill to run or its person to hear of it",
+        rowProbe(() => outcomes() > 0)
+      );
       await settle();
-      expect(typedRows(host.journal()).length + host.dispatch.replies.length).toBe(1);
+      expect(outcomes()).toBe(1);
     })
   );
 

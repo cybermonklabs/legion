@@ -210,6 +210,8 @@ function choose(
     : { kind: "path", path: "native", servers: native };
 }
 
+const ARRIVE_AGAIN = "Messages arrive again.";
+
 function noMessagesNow(reason: string): string {
   return `No messages arrive now: ${reason}. The session asks again by itself.`;
 }
@@ -227,14 +229,14 @@ export function relayAlone(host: {
       native: { unavailable: nativeLeftOut ?? NO_NATIVE_SERVER },
     };
     let standing: NatsToken | undefined;
-    let told: string | undefined;
+    let told: { readonly session: string; readonly text: string } | undefined;
     let pathless: { readonly answer: NatsToken; readonly askedAgainAt: number } | undefined;
     let standIn: { readonly of: string; readonly token: NatsToken } | undefined;
     let refusedFor: string | undefined;
     const tell = (session: string, text: string): void => {
-      const key = `${session} ${text}`;
-      if (told === key || (standing?.session === session && isAlive(standing))) return;
-      told = key;
+      if (told?.session === session && told.text === text) return;
+      if (standing?.session === session && isAlive(standing)) return;
+      told = { session, text };
       host.tell(text);
     };
     const isStandIn = (token: NatsToken): boolean =>
@@ -261,7 +263,6 @@ export function relayAlone(host: {
           const answer = await named.trade(signal, waitForReady);
           const choice = choose(answer, ways, undefined);
           if (!("reason" in choice)) {
-            told = undefined;
             pathless = undefined;
             refusedFor = undefined;
             return answer;
@@ -291,6 +292,8 @@ export function relayAlone(host: {
       stood(token) {
         standing = token;
         if (isStandIn(token)) refusedFor = undefined;
+        if (told?.session === token.session) host.tell(ARRIVE_AGAIN);
+        told = undefined;
       },
       refused(token) {
         standing = undefined;
@@ -425,7 +428,7 @@ export function createTransportPath<Context>(
     downSince = undefined;
     const wasTold = silence?.told === true;
     endSilence();
-    if (wasTold) options.tell({ kind: "recovered", text: "Messages arrive again." });
+    if (wasTold) options.tell({ kind: "recovered", text: ARRIVE_AGAIN });
     if (!admitted) {
       admitted = true;
       options.broker?.admitted();
