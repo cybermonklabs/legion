@@ -9,6 +9,15 @@ interface HeldUnder {
   readonly words: string;
 }
 
+/** The reader's Assign to me and hand-on writes as the page's last commit left them: the asks
+ *  whose write of each kind was out at that commit, and those whose write landed while the list
+ *  still drew their rows. */
+export interface DrawnTakes {
+  readonly assignsOut: ReadonlySet<string>;
+  readonly handOnsOut: ReadonlySet<string>;
+  readonly landed: ReadonlySet<string>;
+}
+
 /** The bands a list drew at a commit, in order, with their headings, the layout it drew them
  *  under - the grouping, or the Dismissed view - and the query that listed them. */
 interface BandsDrawn {
@@ -30,6 +39,9 @@ export interface DrawnRecord<Row extends ListRow> {
    *  an Assign to me or a hand-on out or failed, or the bar's snooze while it is pending - by ask:
    *  null while the write lasts, else the page's commit it ended at (`Inbox`'s `markWrites`). */
   readonly writtenHere: ReadonlyMap<string, number | null>;
+  /** The reader's Assign to me and hand-on writes as the page's last commit left them
+   *  (`Inbox`'s `recordTakes`). */
+  readonly takes: DrawnTakes;
   /** The marks of the list's own sends as the last change left them: a press's, a write's, or a
    *  commit's (`own-send-landing.ts`). */
   readonly own: OwnMarks;
@@ -40,6 +52,7 @@ const NOTHING_DRAWN: DrawnRecord<never> = {
   heldUnder: undefined,
   own: NO_MARKS,
   presented: [],
+  takes: { assignsOut: new Set(), handOnsOut: new Set(), landed: new Set() },
   writtenHere: new Map(),
 };
 
@@ -65,6 +78,18 @@ function sameHeld(drawn: HeldUnder | undefined, next: HeldUnder | undefined): bo
       next !== undefined &&
       drawn.id === next.id &&
       drawn.words === next.words)
+  );
+}
+
+function sameIds(drawn: ReadonlySet<string>, next: ReadonlySet<string>): boolean {
+  return drawn.size === next.size && [...next].every((id) => drawn.has(id));
+}
+
+function sameTakes(drawn: DrawnTakes, next: DrawnTakes): boolean {
+  return (
+    sameIds(drawn.assignsOut, next.assignsOut) &&
+    sameIds(drawn.handOnsOut, next.handOnsOut) &&
+    sameIds(drawn.landed, next.landed)
   );
 }
 
@@ -125,16 +150,19 @@ export class DrawnRecords<Row extends ListRow> {
         : next.heldUnder;
     const own = next.own ?? drawn.own;
     const writtenHere = next.writtenHere ?? drawn.writtenHere;
+    const takes =
+      next.takes === undefined || sameTakes(drawn.takes, next.takes) ? drawn.takes : next.takes;
     if (
       presented === drawn.presented &&
       bands === drawn.bands &&
       heldUnder === drawn.heldUnder &&
       own === drawn.own &&
+      takes === drawn.takes &&
       writtenHere === drawn.writtenHere
     ) {
       return;
     }
-    this.#committed = { bands, heldUnder, own, presented, writtenHere };
+    this.#committed = { bands, heldUnder, own, presented, takes, writtenHere };
   }
 
   /** Moves the snapshot renders read to the record as it stands: the list's passive effect calls

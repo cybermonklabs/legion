@@ -1,4 +1,4 @@
-export { DrawnRecords } from "./drawn-records";
+export { DrawnRecords, type DrawnTakes } from "./drawn-records";
 export type {
   HoldInput,
   ListAddress,

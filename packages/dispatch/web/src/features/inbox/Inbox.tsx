@@ -40,6 +40,7 @@ import { ListFrame } from "../../components/list/ListFrame";
 import {
   BAR_STEPS_LIST_WIDTH,
   DrawnRecords,
+  type DrawnTakes,
   type ListAddress,
   ListPane,
   type ListPaneState,
@@ -1340,14 +1341,8 @@ function InboxBody({
   const questionsBack = useInboxWrites(AskClarificationWritesContext);
   const clarificationsOut = questionsBack.out;
   const repliesOut = useInboxWrites(AskReplyWritesContext).out;
-  /** The asks whose Assign to me was out at the last commit. */
-  const assignsOutBefore = useRef<ReadonlySet<string>>(assignsOut);
-  /** The asks whose hand-on was out at the last commit. */
-  const handOnsOutBefore = useRef<ReadonlySet<string>>(handOnsOut);
   /** The asks whose question back was out at the last commit. */
   const clarificationsOutBefore = useRef<ReadonlySet<string>>(clarificationsOut);
-  /** The asks whose Assign to me or hand-on landed while this list still drew their rows. */
-  const takenHere = useRef<Set<string>>(new Set());
   const writes = useWrites();
   const prioritiesOut = useWriteSelection(
     "inbox-priority-picks-out",
@@ -1365,12 +1360,14 @@ function InboxBody({
     (answersOut.has(id) && !own.leaving(id)) ||
     declinesOut.has(id) ||
     clarificationsOut.has(id);
-  /** Whether the reader's Assign to me or hand-on landed, rather than failed or stopped. Each
-   *  kind is read against its own writes, so a refusal of one hides no landing of the other. */
-  const takeLanded = (id: string): boolean =>
-    takenHere.current.has(id) ||
-    (assignsOutBefore.current.has(id) && !assignsLive.has(id)) ||
-    (handOnsOutBefore.current.has(id) && !handOnsLive.has(id));
+  /** Whether the reader's Assign to me or hand-on landed, rather than failed or stopped, read
+   *  against the takes of the list's last commit (`DrawnTakes`, written by `recordTakes`): one
+   *  that landed while the list still drew its row, or one out at that commit and no longer live.
+   *  Each kind is read against its own writes, so a refusal of one hides no landing of the other. */
+  const takeLanded = (id: string, takes: DrawnTakes): boolean =>
+    takes.landed.has(id) ||
+    (takes.assignsOut.has(id) && !assignsLive.has(id)) ||
+    (takes.handOnsOut.has(id) && !handOnsLive.has(id));
   /** Whether the reader's question back landed in this commit, rather than failed or stopped. It
    *  hands the turn to the asker, so the read after it drops the row: the reader's removal while
    *  the question back's press is still theirs (`writeStillTakes`). Kept apart from `takeLanded`,
@@ -1632,7 +1629,7 @@ function InboxBody({
     assignsOut.has(id) ||
     handOnsOut.has(id) ||
     clarificationsOut.has(id) ||
-    takeLanded(id) ||
+    takeLanded(id, drawnRecords.committed().takes) ||
     askBackLanded(id) ||
     priorityTakes(id);
   /** Whether a write of the reader's own that takes the row with this id - an Assign to me, a
@@ -1850,16 +1847,15 @@ function InboxBody({
    *  it go. A current read that lists the row ends its mark; an older read kept by `adoptedInbox`
    *  does not. */
   const recordTakes = (list: InboxListPane) => {
-    for (const id of assignsOutBefore.current) {
-      if (takeLanded(id)) takenHere.current.add(id);
-    }
-    for (const id of handOnsOutBefore.current) {
-      if (takeLanded(id)) takenHere.current.add(id);
+    const takes = drawnRecords.committed().takes;
+    const landed = new Set(takes.landed);
+    for (const id of [...takes.assignsOut, ...takes.handOnsOut]) {
+      if (takeLanded(id, takes)) landed.add(id);
     }
     const drawsRow = (id: string) => presented().some(({ row }) => rowId(row) === id);
     const listsRow = (id: string) => adoptedInbox === inbox.data && byId.has(id);
-    for (const id of takenHere.current) {
-      if (!drawsRow(id) || listsRow(id)) takenHere.current.delete(id);
+    for (const id of landed) {
+      if (!drawsRow(id) || listsRow(id)) landed.delete(id);
     }
     const shownIssue = list.paneId === undefined ? undefined : issueOfRow(list.paneId);
     for (const issueKey of prioritizedHere.current) {
@@ -1869,8 +1865,7 @@ function InboxBody({
         adoptedInbox === inbox.data && shown.some((row) => rowIssueKey(row) === issueKey);
       if (!drawn || listed) prioritizedHere.current.delete(issueKey);
     }
-    assignsOutBefore.current = assignsOut;
-    handOnsOutBefore.current = handOnsOut;
+    drawnRecords.commit({ takes: { assignsOut, handOnsOut, landed } });
     clarificationsOutBefore.current = clarificationsOut;
   };
   // A press on a row's mark arms the phone's hand-off between its bars (below) while that hand-off

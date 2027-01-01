@@ -24,6 +24,7 @@ import {
   type DrawnRecord,
   DrawnRecordCommit,
   type DrawnRecords,
+  type DrawnTakes,
   useDrawnRecord,
 } from "./drawn-records";
 import { holdRows } from "./hold-rows";
@@ -86,7 +87,9 @@ export interface HoldInput<Row extends ListRow> {
   readonly groupBy: NonNullable<InboxRoute["group"]>;
   readonly leavingNow: (id: string) => boolean;
   readonly repliesOut: ReadonlySet<string>;
-  readonly takeLanded: (id: string) => boolean;
+  /** Whether the reader's Assign to me or hand-on landed, read with the takes (`DrawnTakes`)
+   *  the caller passes: in render, the last commit's. */
+  readonly takeLanded: (id: string, takes: DrawnTakes) => boolean;
   readonly words: readonly string[];
 }
 
@@ -832,7 +835,7 @@ export function ListPane<Row extends ListRow, Bands = undefined>({
       presentedBands: drawnBefore.bands,
       repliesOut: hold.repliesOut,
       snoozing: acts.snoozing,
-      takeLanded: hold.takeLanded,
+      takeLanded: (id) => hold.takeLanded(id, drawnBefore.takes),
       words: hold.words,
       writtenHere: drawnBefore.writtenHere,
     });
