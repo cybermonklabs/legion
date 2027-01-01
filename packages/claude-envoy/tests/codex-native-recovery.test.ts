@@ -80,6 +80,26 @@ test("a card that Codex's queue holds when the path moves is taken out of it, an
   expect(run.queuedRuns()).toBe(2)
 })
 
+// SLOW(>=2s): the plugin gives Codex four real seconds to take a message out of its queue
+test("a card that Codex's queue lets go only after the plugin stopped waiting goes back to Envoy, and shows", async () => {
+  const run = open(THREAD, { signsIn: true })
+  const journal = run.rollout({ made: 1 })
+  await run.start(journal, { native: NATIVE })
+  const given = give(run, THREAD, "m-1", raw)
+  const queued = await run.nextRun()
+  queued.end()
+  const letAnswer = run.holdQueueRemovals()
+  await moveToRelay(run)
+  letAnswer()
+  expect(await given.word()).toBe("not-now")
+
+  const sent = sendOnRelay(run)
+  const shown = await runNext(run, journal)
+  expect(shown.message).toContain(wordsOf(CARD))
+  await run.until("the relay's answer", () => sent.answers().includes("done"))
+  expect(run.queuedRuns()).toBe(2)
+})
+
 test("a card that Codex's queue holds at a kill is not given to Codex again by the next start", async () => {
   const run = open(THREAD, { signsIn: true })
   const journal = run.rollout({ made: 1 })
