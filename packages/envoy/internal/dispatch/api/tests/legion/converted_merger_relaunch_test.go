@@ -5,6 +5,7 @@ package legion_test
 import (
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -114,6 +115,118 @@ func TestAConvertedMergerLaunchesAgainAtItsPullRequestsPresentHead(t *testing.T)
 				p.Revision != apitest.LifecycleNextHead || p.PullRequest != pull || p.Repository != repo {
 				t.Fatalf("the converted merger's launch 2 is placed at %+v, want launch 1's workspace and place key %s on %s#%d at %s",
 					p, worktree.PlaceKey, repo, pull, apitest.LifecycleNextHead)
+			}
+		})
+	}
+}
+
+// TestAConvertedMergersNextAttemptLaunchesAsItsImportedAttempt imports a converted merger of
+// acme/widgets#73 with launch 1 at HeadCommit, beside an implementer whose pass at
+// LifecycleNextHead binds the pull request. In the rows of the next attempt, the merger's task is
+// closed and opened again, so the task has a new attempt, whose Previous is the imported one, and
+// that attempt launches at HeadCommit. A launch then ends, at a handoff or at a checkout_mismatch,
+// and the pull request's head moves. The next launch at the head that the implementer reported is
+// placed; at a head that no producer reported it is refused after a checkout_mismatch. The next
+// attempt answers as the imported attempt does, as on main: a converted merger keeps its rules
+// across a release.
+func TestAConvertedMergersNextAttemptLaunchesAsItsImportedAttempt(t *testing.T) {
+	t.Parallel()
+	unapproved := strings.Repeat("c", 40)
+	for _, tc := range []struct {
+		name, end, next string
+		again           bool
+		want            int
+	}{
+		{"first attempt, handoff, approved head", "", apitest.LifecycleNextHead, false, http.StatusOK},
+		{"next attempt, handoff, approved head", "", apitest.LifecycleNextHead, true, http.StatusOK},
+		{"first attempt, checkout_mismatch, unapproved head", report.CheckoutMismatch, unapproved, false, http.StatusConflict},
+		{"next attempt, checkout_mismatch, unapproved head", report.CheckoutMismatch, unapproved, true, http.StatusConflict},
+		{"first attempt, checkout_mismatch, approved head", report.CheckoutMismatch, apitest.LifecycleNextHead, false, http.StatusOK},
+		{"next attempt, checkout_mismatch, approved head", report.CheckoutMismatch, apitest.LifecycleNextHead, true, http.StatusOK},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := testserver.NewTaskWorkflowRig(t)
+			issue := rig.Issue.Key
+			const repo, pull = "acme/widgets", 73
+			task := "converted-" + uuid.NewString()
+			rig.ServeRepositoryRead(repo)
+			testserver.SetDefaultRepository(t, rig.Handler, core.LegionProjectOfForTest(issue), repo)
+			apitest.WriteHead(t, rig.Database, repo, pull, apitest.HeadCommit, "open", issue)
+			apitest.VerifyFixturePullRepository(t, rig.Database, repo, pull)
+			team, work, attempt, binding := uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString()
+			session := rig.Worker(t, "session-next-attempt-work").Token
+			place := func(head string) report.Placement {
+				return report.Placement{Workspace: "issue", PlaceKey: issue, Repository: repo, PullRequest: pull, Revision: head}
+			}
+			importID, planID := uuid.NewString(), uuid.NewString()
+			apitest.CheckImportReceipt(t, rig.Call(t, http.MethodPut, "/workflow/import", rig.Daemon, map[string]any{"import_id": importID, "team_run": team,
+				"plan": map[string]any{"id": planID, "source": "default", "generation": 1, "tasks": []map[string]any{
+					{"id": "work", "role": "implementer", "merges": true},
+					{"id": task, "role": "merger", "merges": false, "repository": repo, "pull_request": pull}}},
+				"attempts": []map[string]any{
+					{"id": work, "task": "work", "team_run": team, "current": true, "legacy_task": "default", "decision": "pass",
+						"launches": []map[string]any{{"number": 1, "session": session, "retired": true, "binding_id": uuid.NewString(),
+							"agent_key": "legion-next-attempt-work", "placement": place(apitest.LifecycleNextHead)}},
+						"report": map[string]any{"id": uuid.NewString(), "issue": issue, "run": work, "launch": 1, "session": session, "status": report.Applied,
+							"summary": "Converted the work", "verdict": "pass", "commit": apitest.LifecycleNextHead,
+							"pull_request": map[string]any{"repository": repo, "number": pull}}},
+					{"id": attempt, "task": task, "team_run": team, "current": true, "legacy_task": "default",
+						"launches": []map[string]any{{"number": 1, "session": rig.Worker(t, "session-next-attempt-merger").Token,
+							"binding_id": binding, "agent_key": "legion-next-attempt-merger", "placement": place(apitest.HeadCommit)}}}}}), importID, planID, 1)
+			launch := func(number, head string, prepared bool) int {
+				t.Helper()
+				session := ""
+				if !prepared {
+					session = rig.Worker(t, "session-next-attempt-merger-"+number+"-"+head[:6]).Token
+				}
+				binding = uuid.NewString()
+				return rig.Call(t, http.MethodPut, "/runs/"+attempt+"/launches/"+number+apitest.DurableReportBind, rig.Daemon, report.Binding{
+					TeamRun: team, Session: session, AgentKey: session, BindingID: binding, Repository: repo, PullRequest: pull,
+					Revision: head, ReadinessRevision: rig.LaunchRevision(t, attempt)}).Code
+			}
+			if tc.again {
+				path := "/tasks/" + url.PathEscape("default/"+task) + "/release/"
+				closed := apitest.WantStatus(t, "close the converted merger's task", rig.Call(t, http.MethodPost, path+"close", rig.Daemon,
+					report.TaskCloseInput{TeamRun: team, Attempt: attempt}), http.StatusOK)
+				apitest.WantStatus(t, "open the converted merger's task again", rig.Call(t, http.MethodPost, path+"open", rig.Daemon, report.TaskOpenInput{TeamRun: team,
+					ReleaseID: apitest.DecodeBody[report.TaskRelease](t, closed).ReleaseID,
+					Ended:     []report.LaunchEnd{{Attempt: attempt, Number: 1, BindingID: binding}}}), http.StatusOK)
+				imported := attempt
+				if attempt = rig.Take(t, task, team); attempt == imported {
+					t.Fatalf("the converted merger's task opened again has attempt %s, the imported one; want a new attempt", attempt)
+				}
+				if code := launch("1", apitest.HeadCommit, tc.end != ""); code != http.StatusOK {
+					t.Fatalf("launch 1 of the next attempt at %s answers %d, want %d", apitest.HeadCommit, code, http.StatusOK)
+				}
+			}
+			stop := func(number, result string) {
+				t.Helper()
+				path := "/runs/" + attempt + "/launches/" + number
+				if result != "" {
+					path += "?result=" + result
+				}
+				end := rig.RequestFor(t, http.MethodDelete, path, rig.Daemon, nil)
+				end.Header.Set("X-Dispatch-Task-Binding", binding)
+				if ended := rig.Serve(end); ended.Code != http.StatusOK {
+					t.Fatalf("the end of launch %s with result %q answers %d %s, want %d", number, result, ended.Code, ended.Body, http.StatusOK)
+				}
+			}
+			last := "2"
+			if tc.end != "" && !tc.again {
+				stop("1", "")
+				if code := launch("2", apitest.HeadCommit, true); code != http.StatusOK {
+					t.Fatalf("a launch 2 with no session at %s answers %d, want %d", apitest.HeadCommit, code, http.StatusOK)
+				}
+				stop("2", tc.end)
+				last = "3"
+			} else {
+				stop("1", tc.end)
+			}
+			apitest.WriteHead(t, rig.Database, repo, pull, tc.next, "open", issue)
+			apitest.VerifyFixturePullRepository(t, rig.Database, repo, pull)
+			if code := launch(last, tc.next, false); code != tc.want {
+				t.Fatalf("launch %s at %.8s answers %d, want %d as on main", last, tc.next, code, tc.want)
 			}
 		})
 	}
