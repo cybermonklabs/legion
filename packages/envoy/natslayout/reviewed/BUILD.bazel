@@ -33,6 +33,7 @@ go_test(
     embed = [":reviewed"],
     deps = [
         "//packages/envoy/internal/bus",
+        "//packages/envoy/listenerwire/native",
         "//packages/envoy/natsgrant",
     ],
 )

@@ -2,7 +2,7 @@ load("//bazel:controls.bzl", "control_run_inventory_test", "go_control_run_test"
 load("//bazel/bun:defs.bzl", "bun_build")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_tagged_inner", "go_tagged_test", "go_test", "go_test_part")
 load(":listener_variant.bzl", "listener_variant")
-load(":test_groups.bzl", "ARCHITECTURE_DOC_READERS", "GROUPS", "ORDER_NORACE_TESTS", "ORDER_TESTS", "RESTART_WALKS", "listener_notice_previous", "listener_order_norace_test_parts", "listener_order_test_parts", "listener_test_parts")  # keep
+load(":test_groups.bzl", "ARCHITECTURE_DOC_READERS", "GROUPS", "ORDER_NORACE_TESTS", "ORDER_TESTS", "RESTART_WALKS", "ROLE_TEXT_TESTS", "listener_notice_previous", "listener_order_norace_test_parts", "listener_order_test_parts", "listener_test_parts")  # keep
 
 # gazelle:build_tags envoy_observation_test,multiprocess
 # gazelle:build_tags natslive
@@ -992,6 +992,7 @@ _LISTENER_FIXTURES = glob(
     "//packages/contracts:fixtures/takeover-host-frames.json",
     "//packages/daemon/internal/intake:testdata/dispatch/server-started.json",
     "//packages/daemon/internal/notify:testdata/publish/403-reserved-key.json",
+    "//packages/envoy/internal/dispatch/model:event_payload_recordings",
     "//packages/envoy/infra/gcp:testdata/clustered-hub-listener-pod.golden",
     "//packages/envoy/scripts:files_fixtures_github_recorded_any",
 ]
@@ -1681,6 +1682,7 @@ go_test(
         "role_keep_refusal_test.go",
         "role_keep_sessions_copy_behind_test.go",
         "role_keep_stop_test.go",
+        "role_keep_sweep_cutoff_test.go",
         "role_keep_sweep_notices_test.go",
         "role_keep_sweep_window_test.go",
         "role_keep_test.go",
@@ -1720,6 +1722,7 @@ go_test(
         "role_question_test.go",
         "role_renewal_set_test.go",
         "role_repeat_answer_test.go",
+        "role_service_text_test.go",
         "role_sides_callers_test.go",
         "role_sides_claims_test.go",
         "role_sides_dispatch_test.go",
@@ -1960,7 +1963,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(GROUPS[0] + GROUPS[1] + GROUPS[2] + GROUPS[3] + _GROUP4_RECONNECT + _MISSING_STORE_LINE + _CLIENT_CLAIMS + _DISPATCH_CONTRACT + ARCHITECTURE_DOC_READERS + ORDER_TESTS + RESTART_WALKS + _EXPIRY_RUNS + _EXPIRY_JOIN + _FANOUT_SIZE + _FANOUT_VISIBILITY + _ROLE_PASS_LIFETIME + _KEPT_COPY_CHAINS + _FORGOTTEN_KEPT_COPY_CHAINS + _KEYED_KEPT_COPY_CHAINS + _KEYED_FORGOTTEN_KEPT_COPY_CHAINS + _PUBLISH_ORDER_DELIVERY_MODEL + [_CI_WAIT_CLI] + _EVENT_LINES),
+        anchored(GROUPS[0] + GROUPS[1] + GROUPS[2] + GROUPS[3] + _GROUP4_RECONNECT + _MISSING_STORE_LINE + _CLIENT_CLAIMS + _DISPATCH_CONTRACT + ARCHITECTURE_DOC_READERS + ORDER_TESTS + RESTART_WALKS + ROLE_TEXT_TESTS + _EXPIRY_RUNS + _EXPIRY_JOIN + _FANOUT_SIZE + _FANOUT_VISIBILITY + _ROLE_PASS_LIFETIME + _KEPT_COPY_CHAINS + _FORGOTTEN_KEPT_COPY_CHAINS + _KEYED_KEPT_COPY_CHAINS + _KEYED_FORGOTTEN_KEPT_COPY_CHAINS + _PUBLISH_ORDER_DELIVERY_MODEL + [_CI_WAIT_CLI] + _EVENT_LINES),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_test.tsv",
     data = _LISTENER_TEST_DATA,  # keep
@@ -2047,6 +2050,7 @@ go_test(
         "//packages/envoy/internal/roles",
         "//packages/envoy/internal/roleservice",
         "//packages/envoy/internal/roleservice/server",
+        "//packages/envoy/internal/roleservice/storetest",
         "//packages/envoy/internal/rolestore",
         "//packages/envoy/internal/rolestore/rolestoretest",
         "//packages/envoy/internal/routing",
@@ -2669,6 +2673,25 @@ listener_order_test_parts(
 listener_order_norace_test_parts(
     name = "listener_order_norace_test",
     cases = ORDER_NORACE_TESTS + RESTART_WALKS,
+)
+
+# keep
+go_test_part(
+    name = "listener_role_text_test",
+    size = "small",
+    timeout = "short",
+    of = "listener_order_norace_test_shard_1",
+    args = [
+        "-test.run",
+        anchored(ROLE_TEXT_TESTS),
+    ],
+    deadline = 60,
+    services = [],
+    shared = True,
+    tags = [
+        "cpu:4",
+        "resources:memory:5000",
+    ],
 )
 
 # keep
