@@ -14,7 +14,7 @@
 # must fail: TestAPlaceholderInAnyNameOfALayoutIsRefused
 --- a/packages/envoy/natslayout/verify/verify.go
 +++ b/packages/envoy/natslayout/verify/verify.go
-@@ -250,7 +250,7 @@
+@@ -251,7 +251,7 @@
  // that passes. A layout with a placeholder in a name draws NamePlaceholders' refusals alone, since
  // every other rule judges a name as written.
  func Check(in Input) []Refusal {

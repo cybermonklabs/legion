@@ -97,6 +97,7 @@ export async function sendFailureWithDestination(
   const path = commentPath(delivery.issue);
   const replacementEndpoint = delivery.replacementIssue && commentPath(delivery.replacementIssue);
   const logicalKey = delivery.key;
+  const prepareReplacement = delivery.prepareReplacement;
   function matchedReceipt(
     endpoint: string,
     row: unknown,
@@ -160,6 +161,14 @@ export async function sendFailureWithDestination(
       readConfirmed: true,
       reserveReplacement,
       replacementEndpoint,
+      ...(prepareReplacement && {
+        async prepareReplacement(endpoint: string) {
+          const issue = commentIssuePath.exec(endpoint)?.[1];
+          if (!issue) throw new Error("Invalid Dispatch comment replacement endpoint");
+          const body = await prepareReplacement(`dispatch://${issue}`);
+          return { body: failureCommentBody({ ...delivery, body }) };
+        },
+      }),
     }
   );
   if (result.status === "sent") {

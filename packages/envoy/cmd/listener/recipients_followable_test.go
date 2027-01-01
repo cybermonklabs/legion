@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package main
 
 import (
@@ -165,19 +167,6 @@ func countOrNone(p *int) int {
 	return *p
 }
 
-func retireStreamSubject(t *testing.T, js natsgo.JetStreamContext, subject string) {
-	t.Helper()
-	info, err := js.StreamInfo(bus.Stream)
-	if err != nil {
-		t.Fatalf("read %s: %v", bus.Stream, err)
-	}
-	config := info.Config
-	config.Subjects = slices.DeleteFunc(slices.Clone(config.Subjects), func(kept string) bool { return kept == subject })
-	if _, err := js.UpdateStream(&config); err != nil {
-		t.Fatalf("retire %s: %v", subject, err)
-	}
-}
-
 func transportRowClient(t *testing.T, dial string, options ...bus.ConnectOption) *bus.Client {
 	t.Helper()
 	client, err := bus.ConnectOwningStream([]string{dial}, heldClient(t, append([]bus.ConnectOption{bus.WithReplicas(1),
@@ -237,7 +226,8 @@ func TestAPublishCountsItsRecipientsByTheTransportItsSendTakes(t *testing.T) {
 		t.Fatalf("a publish on %s whose send takes core NATS, decided before a read of the subjects captured the topic, counts %v recipients and %v connected with %s following it, want both left out: the count did not take the send's decision",
 			topic, countOrNone(recipients), countOrNone(connected), sessionID)
 	}
-	ack, err := client.PublishAckOn(ctx, listenerTestEnvelope(topic, "transport-decided-once"), jetStream)
+	item := listenerTestEnvelope(topic, "transport-decided-once")
+	ack, err := client.PublishAckOn(ctx, item, bus.StoredMsgID(item), jetStream)
 	if err != nil || ack != (bus.StoredAck{}) {
 		t.Fatalf("the send on the transport decided, core NATS, answered %+v, %v; want no acknowledgement and no error", ack, err)
 	}

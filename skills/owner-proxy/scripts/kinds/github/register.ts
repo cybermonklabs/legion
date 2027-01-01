@@ -120,7 +120,11 @@ function judgeWith(prepare: (work: WorkItem, config: ProxyConfig) => Promise<str
       };
       if (resume) {
         if (!stopIsCurrent(entries)) await checkScope();
-        return await resumeJudge(resume, config, () => prepare(item, config));
+        return await resumeJudge(
+          resume,
+          config,
+          async () => work.packetDir ?? prepare(item, config)
+        );
       }
       return await startJudge({ ...work, packetDir: undefined }, config, async () => {
         await checkScope();

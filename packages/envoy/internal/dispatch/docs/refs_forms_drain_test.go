@@ -194,11 +194,18 @@ func TestTheFormsDrainIndexesADocumentAnOlderBuildIndexedFirst(t *testing.T) {
 func TestADocumentIndexedWhileTheFormsPassRunsStaysIndexed(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name    string
-		waitsOn bool
+		name string
+		run  func(t *testing.T, database *store.Store, service *Service, formsPass func() error)
 	}{
-		{name: "before the forms pass comes to it"},
-		{name: "in a transaction that the forms pass waits on", waitsOn: true},
+		{name: "before the forms pass comes to it", run: func(t *testing.T, _ *store.Store, service *Service, formsPass func() error) {
+			if tick := reconcileBlockIndex(t, service, ""); tick.Documents != 1 {
+				t.Fatalf("the block index pass = %#v, want the notes indexed", tick)
+			}
+			if err := formsPass(); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{name: "in a transaction that the forms pass waits on", run: indexWhileTheFormsPassWaits},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -210,50 +217,10 @@ func TestADocumentIndexedWhileTheFormsPassRunsStaysIndexed(t *testing.T) {
 			}
 			source, document := listedFormsDocument(t, database, service, notes)
 
-			written, commit := make(chan struct{}), make(chan struct{})
-			letCommit := sync.OnceFunc(func() { close(commit) })
-			defer letCommit()
-			reached := sync.OnceFunc(func() { close(written) })
-			service.afterBlockIndexWrite = func(string) error {
-				reached()
-				<-commit
-				return nil
-			}
-			indexed, passed := make(chan error, 1), make(chan error, 1)
-			go func() {
-				tick, err := service.ReconcileBlockIndex(ctx, BlockIndexCursors{}, liveAheadDocuments{})
-				if err == nil && tick.Documents != 1 {
-					err = fmt.Errorf("the block index pass = %#v, want the notes indexed", tick)
-				}
-				indexed <- err
-			}()
-			finishIndex := func() {
-				letCommit()
-				if err := testwait.Receive(t, "the block index pass to end", indexed); err != nil {
-					t.Fatal(err)
-				}
-			}
-			testwait.Receive(t, "the block index pass to write the notes' index", written)
-			if !row.waitsOn {
-				finishIndex()
-			}
-			go func() {
+			row.run(t, database, service, func() error {
 				_, err := service.drainFormsDocument(ctx, source, document, false, newFormsLiveAhead())
-				passed <- err
-			}()
-			if row.waitsOn {
-				testwait.Until(t, "the forms pass to wait on the index of the notes", func() (int, bool) {
-					waiting, err := storetest.CountLockWaits(ctx, database, "%insert into document_block_versions (artifact_id, store_owed_at%")
-					if err != nil {
-						t.Fatal(err)
-					}
-					return waiting, waiting == 1
-				})
-				finishIndex()
-			}
-			if err := testwait.Receive(t, "the forms pass to end", passed); err != nil {
-				t.Fatal(err)
-			}
+				return err
+			})
 
 			if at := blockIndexAt(t, database, notes); at == nil || *at != 1 {
 				t.Errorf("the notes owe their block index again after the forms pass, though another pass indexed them")
@@ -265,11 +232,44 @@ func TestADocumentIndexedWhileTheFormsPassRunsStaysIndexed(t *testing.T) {
 	}
 }
 
+func indexWhileTheFormsPassWaits(t *testing.T, database *store.Store, service *Service, formsPass func() error) {
+	t.Helper()
+	ctx := context.Background()
+	written, commit := make(chan struct{}), make(chan struct{})
+	letCommit := sync.OnceFunc(func() { close(commit) })
+	defer letCommit()
+	reached := sync.OnceFunc(func() { close(written) })
+	service.afterBlockIndexWrite = func(string, int) error {
+		reached()
+		<-commit
+		return nil
+	}
+	indexed, passed := make(chan error, 1), make(chan error, 1)
+	go func() {
+		tick, err := service.ReconcileBlockIndex(ctx, BlockIndexCursors{}, liveAheadDocuments{})
+		if err == nil && tick.Documents != 1 {
+			err = fmt.Errorf("the block index pass = %#v, want the notes indexed", tick)
+		}
+		indexed <- err
+	}()
+	testwait.Receive(t, "the block index pass to write the notes' index", written)
+	go func() { passed <- formsPass() }()
+	waitForLockWait(t, ctx, database, "%insert into document_block_versions (artifact_id, store_owed_at%", passed)
+	letCommit()
+	if err := testwait.Receive(t, "the block index pass to end", indexed); err != nil {
+		t.Fatal(err)
+	}
+	if err := testwait.Receive(t, "the forms pass to end", passed); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestAFormsPassThatEndsMidwayLosesNoOwedDocument(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name string
-		hold func(ctx context.Context, tx pgx.Tx, document string) error
+		name   string
+		marked bool
+		hold   func(ctx context.Context, tx pgx.Tx, document string) error
 	}{
 		{name: "at the mark", hold: func(ctx context.Context, tx pgx.Tx, document string) error {
 			_, err := tx.Exec(ctx, `select from document_block_versions where artifact_id = $1::uuid for update`, document)
@@ -279,7 +279,7 @@ func TestAFormsPassThatEndsMidwayLosesNoOwedDocument(t *testing.T) {
 			_, err := tx.Exec(ctx, `lock table refs_forms_owed in access exclusive mode`)
 			return err
 		}},
-		{name: "between the mark and the index", hold: func(ctx context.Context, tx pgx.Tx, _ string) error {
+		{name: "between the mark and the index", marked: true, hold: func(ctx context.Context, tx pgx.Tx, _ string) error {
 			return store.LockOwner(ctx, tx, store.IssueOwner("CORE-1"))
 		}},
 	} {
@@ -304,20 +304,30 @@ func TestAFormsPassThatEndsMidwayLosesNoOwedDocument(t *testing.T) {
 				_, err := service.drainFormsDocument(passCtx, source, document, false, newFormsLiveAhead())
 				passed <- err
 			}()
-			storetest.WaitForLockWaiters(t, holder, 1)
+			waiters := func() int {
+				waiting, err := storetest.LockWaiters(ctx, holder)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return waiting
+			}
+			testwait.UntilBeforeAnswer(t, "the forms pass to wait behind the held lock", "the forms pass", passed, func() (int, bool) {
+				waiting := waiters()
+				return waiting, waiting == 1
+			})
 			end()
 			if err := testwait.Receive(t, "the ended forms pass to return", passed); !errors.Is(err, context.Canceled) {
 				t.Fatalf("the ended forms pass returned %v, want its context's end", err)
 			}
 			testwait.Until(t, "the ended pass's statement to leave the lock queue", func() (int, bool) {
-				waiting, err := storetest.LockWaiters(ctx, holder)
-				if err != nil {
-					t.Fatal(err)
-				}
+				waiting := waiters()
 				return waiting, waiting == 0
 			})
 			if err := holder.Rollback(ctx); err != nil {
 				t.Fatal(err)
+			}
+			if marked := blockIndexAt(t, database, notes) == nil; marked != row.marked {
+				t.Fatalf("the notes are marked to be indexed: %t after a pass that ended %s, want %t", marked, row.name, row.marked)
 			}
 			if citesIssue(t, database, "artifact", notes, "CORE-2") {
 				t.Fatal("the notes cite CORE-2 though the pass that would index them ended first")
@@ -682,6 +692,7 @@ func TestABlockPassThatLosesTheFenceLeavesTheFormsRowOwed(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read the document: %v", err)
 		}
+		offsets := blockOffsetsOf(blocks)
 		var versionAt time.Time
 		if err := database.Pool.QueryRow(ctx, `
 			select created_at from artifact_versions where artifact_id = $1 and number = $2
@@ -693,7 +704,10 @@ func TestABlockPassThatLosesTheFenceLeavesTheFormsRowOwed(t *testing.T) {
 			t.Fatalf("begin the index of version %d: %v", version, err)
 		}
 		defer tx.Rollback(ctx)
-		_, _, err = service.indexRenderedVersion(ctx, tx, document, version, versionAt, live, blockOffsetsOf(blocks), nil, nil, nil)
+		_, err = service.indexRenderedVersion(ctx, tx, renderedVersion{
+			artifactID: document, number: version, at: versionAt, markdown: live, blocks: offsets,
+			tree: versionTree(service.logger, document, live, offsets, nil),
+		})
 		if err != nil {
 			t.Fatalf("index version %d: %v", version, err)
 		}

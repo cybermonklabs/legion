@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire/documents"
 	"github.com/sjawhar/envoy/githubrate"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
@@ -140,8 +141,8 @@ func (d *repositoryDispatch) WebhookAppInstalled(_ context.Context, repo string)
 	d.webhookAsked = append(d.webhookAsked, repo)
 	return !d.webhookMissing[strings.ToLower(repo)], nil
 }
-func (d *repositoryDispatch) ArtifactChanges(context.Context, string, int, int) (dispatch.ArtifactChanges, error) {
-	return dispatch.ArtifactChanges{}, nil
+func (d *repositoryDispatch) ArtifactChanges(context.Context, string, int, int) (documents.ArtifactChanges, error) {
+	return documents.ArtifactChanges{}, nil
 }
 func (d *repositoryDispatch) ApprovedVersionBefore(context.Context, string, int) (int, []dispatch.Review, error) {
 	return 0, nil, nil
@@ -384,9 +385,10 @@ func newWebhookDispatch(t *testing.T, route bool, installed map[string]bool) *we
 		d.installed = map[string]bool{}
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		repo, check := strings.CutPrefix(r.URL.Path, "/api/v1/github/app-installation/")
+		repo, read := strings.CutPrefix(r.URL.Path, "/api/v2/repositories/")
+		repo, check := strings.CutSuffix(repo, "/app-installation")
 		switch {
-		case r.Method == http.MethodGet && check:
+		case r.Method == http.MethodGet && read && check:
 			d.mu.Lock()
 			defer d.mu.Unlock()
 			d.asked[repo]++

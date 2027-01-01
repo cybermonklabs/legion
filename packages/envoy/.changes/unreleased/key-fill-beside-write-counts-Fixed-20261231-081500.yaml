@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  The key fill no longer stops where it writes `embeddings` on a database that a server has run on. The server counts each
+  write of `embeddings` in `embeddings_write_counts`, and the fill took those rows for a change of more than keys. It now
+  leaves them there, so the hourly counts of `update_keep` rise while the fill writes that table.
+time: 2026-12-31T08:15:00Z
+custom:
+  Issue: key-fill-beside-write-counts

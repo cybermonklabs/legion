@@ -19,7 +19,14 @@ import {
   withinFive,
   withPeer,
 } from "./document-pages";
-import { connectedDot, documentEditor, documentTransport, expectMark, placeCaret } from "./editor";
+import {
+  connectedDot,
+  documentEditor,
+  documentTexts,
+  documentTransport,
+  expectMark,
+  placeCaret,
+} from "./editor";
 import { expectOpeningLanded, focusRow } from "./issue-page-g";
 import { refPicker } from "./ref-picker";
 import { type Browser, expect, type Locator, type Page, test } from "./test";
@@ -790,7 +797,9 @@ test("two readers: deleting each remaining body row keeps a table that still sav
     }).toPass(withinFive);
     await placeCaret(peer, "before", after);
     await peer.keyboard.type("Peerword ");
-    await expect(documentEditor(page)).toContainText(`Peerword ${after}`, withinFive);
+    await expect
+      .poll(() => documentTexts(documentEditor(page)), withinFive)
+      .toEqual([expect.stringContaining(`Peerword ${after}`)]);
     await placeCaret(page, "before", after);
     await page.keyboard.type("Savedword ");
     await expect(documentEditor(peer)).toContainText("Savedword", withinFive);

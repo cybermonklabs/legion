@@ -95,9 +95,9 @@ import {
   type PictureReadReports,
   type PictureSession,
 } from "./agent-images-part";
-import { AGENT_EVENT_PART, AGENT_IMAGES_PART } from "./conversation";
+import { AGENT_EVENT_PART, AGENT_FAILURE_PART, AGENT_IMAGES_PART } from "./conversation";
 import { readDispatchMarks, turnKey } from "./dispatch-marks";
-import { EventMessage } from "./event-rows";
+import { EventMessage, ReplyFailurePart } from "./event-rows";
 import { type AttachmentTarget, type LivePlace, useLiveViews } from "./live-views";
 import { type ReferenceKeys, ReferenceTriggers, writeTriggerPick } from "./ReferenceTriggers";
 import { ReasoningBody, ReasoningThread, ReasoningTurn, useColumnWidth } from "./reasoning-body";
@@ -115,12 +115,18 @@ const composerIconButton = `flex min-h-11 min-w-11 shrink-0 items-center justify
 
 const MarkdownText: TextMessagePartComponent = ({ text }) => {
   const running = useAuiState((state) => state.message.status?.type === "running");
+  const localizeAgentTimestamps = useAuiState(({ message }) => {
+    if (message.role === "assistant") return true;
+    const { author, heldSendRowKey } = readDispatchMarks(message.metadata.custom);
+    return heldSendRowKey === undefined && author?.actor.kind === "session";
+  });
   const draft = useFrameCoalesced(text);
   const markdown = running ? draft : text;
   return (
     <MarkdownBody
       taskComments={WHOLE_TEXT}
       elementTiming={rumTracking() && markdown.trim() !== "" ? "agent-live-content" : undefined}
+      localizeAgentTimestamps={localizeAgentTimestamps}
       markdown={markdown}
       preservePaintedNodes
       resolveReferences={!running}
@@ -176,6 +182,10 @@ const PICTURE_PARTS = { by_name: { [AGENT_IMAGES_PART]: AgentImagesPart } };
 
 const PERSON_PARTS = {
   by_name: { ...PICTURE_PARTS.by_name, [SHELL_OUTPUT_PART]: ShellOutputPart },
+};
+
+const REPLY_PARTS = {
+  by_name: { ...PICTURE_PARTS.by_name, [AGENT_FAILURE_PART]: ReplyFailurePart },
 };
 
 function CorrectedParts({ deleted }: { deleted: PostDeletion | null }): ReactNode {
@@ -353,7 +363,7 @@ function AssistantMessage(): ReactNode {
       ) : null}
       <ReasoningTurn.Provider value={reasoningTurn}>
         <ToolRunParts
-          components={{ data: PICTURE_PARTS, Reasoning, Text: MarkdownText, Tool: ToolPart }}
+          components={{ data: REPLY_PARTS, Reasoning, Text: MarkdownText, Tool: ToolPart }}
         />
       </ReasoningTurn.Provider>
     </div>
@@ -587,7 +597,7 @@ function SlashCommands({
       adapter={adapter}
       aria-label="Slash commands"
       char={SLASH}
-      className={`absolute right-0 bottom-full left-0 z-10 mb-2 flex max-h-72 flex-col gap-1 overflow-y-auto rounded-lg border p-1 shadow-lg ${card}`}
+      className={`absolute right-0 bottom-full left-0 z-(--layer-popup) mb-2 flex max-h-72 flex-col gap-1 overflow-y-auto rounded-lg border p-1 shadow-lg ${card}`}
       matcher={matcher}
     >
       <ComposerPrimitive.Unstable_TriggerPopover.Directive formatter={formatter} />
@@ -864,7 +874,7 @@ export function AgentTranscript({
           scrollToBottomOnThreadSwitch={false}
         >
           {}
-          <div className="flow-root" ref={setTurnList}>
+          <div className="flow-root pb-1" ref={setTurnList}>
             {earlierTurns?.kind === "page" || earlierTurns?.kind === "waiting" ? (
               <EarlierTurnsControl control={earlierTurns} keepPlace={follow.keepPlaceForPrepend} />
             ) : earlierTurns?.kind === "unavailable" ? (

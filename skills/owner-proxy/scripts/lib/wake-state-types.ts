@@ -71,7 +71,7 @@ export interface WakeRuntime {
     head(): Promise<number>;
     events(cursor: number): Promise<readonly EventIndexRow[]>;
   };
-  append(fields: WakeFields): Promise<WakeEntry>;
+  append(fields: WakeFields, ifLatest?: string): Promise<WakeEntry>;
   config?: ProxyConfig;
   githubDelivery?: GitHubReviewDelivery;
   beforeWork?(state: WakeState): Promise<void> | Promise<readonly string[]>;

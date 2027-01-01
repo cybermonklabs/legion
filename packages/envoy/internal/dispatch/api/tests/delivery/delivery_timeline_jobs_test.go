@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliveryseed"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverytest"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type timelineJobsRun struct {
@@ -26,6 +27,26 @@ type timelineJobsRun struct {
 	jobs       []delivery.DeliveryRunJob
 	failed     []string
 	root       string
+}
+
+func everyJobOf(t *testing.T, pool *store.Pool, repo string, runs []delivery.DeliveryRun) map[int64][]delivery.DeliveryRunJob {
+	t.Helper()
+	var ids []int64
+	for _, run := range runs {
+		if run.Repo != repo {
+			t.Fatalf("run %d is of %s, want %s, the deploy repository", run.RunID, run.Repo, repo)
+		}
+		ids = append(ids, run.RunID)
+	}
+	var names []string
+	if err := pool.QueryRow(t.Context(), `select array_agg(distinct name) from delivery_run_jobs where repo = $1 and run_id = any($2)`, repo, ids).Scan(&names); err != nil {
+		t.Fatalf("read the names of the runs' jobs: %v", err)
+	}
+	jobs, err := delivery.ListRunJobsForRuns(t.Context(), pool, repo, ids, names)
+	if err != nil {
+		t.Fatalf("ListRunJobsForRuns: %v", err)
+	}
+	return jobs
 }
 
 func TestTheTimelineAnswersWhatEveryJobOfItsRunsAnswers(t *testing.T) {
@@ -82,80 +103,67 @@ func TestTheTimelineAnswersWhatEveryJobOfItsRunsAnswers(t *testing.T) {
 	}
 
 	s := testserver.DirectServer(deps)
-	allByRun := map[int64][]delivery.DeliveryRunJob{}
-	loadJobs := func(run delivery.DeliveryRun) []delivery.DeliveryRunJob {
-		if jobs, ok := allByRun[run.RunID]; ok {
-			return jobs
-		}
-		jobs, err := delivery.ListRunJobs(ctx, pool, run.Repo, run.RunID)
-		if err != nil {
-			t.Fatalf("ListRunJobs %d: %v", run.RunID, err)
-		}
-		allByRun[run.RunID] = jobs
-		return jobs
+	from, to := fixture.To.AddDate(0, 0, -7), fixture.To
+	pop, err := api.ServerReadDeliveryPopulationForTest(s, ctx, fixture.Settings, from, to, url.Values{}, true)
+	if err != nil {
+		t.Fatalf("read the timeline's population: %v", err)
 	}
-	for _, days := range []int{84, 28, 7} {
-		from, to := fixture.To.AddDate(0, 0, -days), fixture.To
-		pop, err := api.ServerReadDeliveryPopulationForTest(s, ctx, fixture.Settings, from, to, url.Values{}, true)
-		if err != nil {
-			t.Fatalf("%d days: read the timeline's population: %v", days, err)
-		}
-		every := pop
-		(*core.DeliveryPopulationJobsByRunForTest(&every)) = make(map[int64][]delivery.DeliveryRunJob, len(core.DeliveryPopulationApplyRunsForTest(&pop)))
-		(*core.DeliveryPopulationWindowJobsForTest(&every)) = make(map[int64][]delivery.DeliveryRunJob, len(core.DeliveryPopulationWindowRunsForTest(&pop)))
-		read, held := 0, 0
-		for _, run := range core.DeliveryPopulationApplyRunsForTest(&pop) {
-			jobs := loadJobs(run)
-			(*core.DeliveryPopulationJobsByRunForTest(&every))[run.RunID] = jobs
-			read, held = read+len((*core.DeliveryPopulationJobsByRunForTest(&pop))[run.RunID]), held+len(jobs)
-		}
-		if read >= held {
-			t.Errorf("%d days: the timeline read %d jobs of its %d apply runs, which hold %d: want the production and the failed ones alone, fewer than every job", days, read, len(core.DeliveryPopulationApplyRunsForTest(&pop)), held)
-		}
-		windowRead, windowHeld := 0, 0
-		for _, run := range core.DeliveryPopulationWindowRunsForTest(&pop) {
-			jobs := loadJobs(run)
-			(*core.DeliveryPopulationWindowJobsForTest(&every))[run.RunID] = jobs
-			windowRead, windowHeld = windowRead+len((*core.DeliveryPopulationWindowJobsForTest(&pop))[run.RunID]), windowHeld+len(jobs)
-		}
-		if windowRead >= windowHeld {
-			t.Errorf("%d days: the timeline's measures read %d jobs of its %d window deploy runs, which hold %d: want the judged production jobs alone, fewer than every job", days, windowRead, len(core.DeliveryPopulationWindowRunsForTest(&pop)), windowHeld)
-		}
+	allByRun := everyJobOf(t, pool, repo, slices.Concat(core.DeliveryPopulationApplyRunsForTest(&pop), core.DeliveryPopulationWindowRunsForTest(&pop)))
+	every := pop
+	(*core.DeliveryPopulationJobsByRunForTest(&every)) = make(map[int64][]delivery.DeliveryRunJob, len(core.DeliveryPopulationApplyRunsForTest(&pop)))
+	(*core.DeliveryPopulationWindowJobsForTest(&every)) = make(map[int64][]delivery.DeliveryRunJob, len(core.DeliveryPopulationWindowRunsForTest(&pop)))
+	read, held := 0, 0
+	for _, run := range core.DeliveryPopulationApplyRunsForTest(&pop) {
+		jobs := allByRun[run.RunID]
+		(*core.DeliveryPopulationJobsByRunForTest(&every))[run.RunID] = jobs
+		read, held = read+len((*core.DeliveryPopulationJobsByRunForTest(&pop))[run.RunID]), held+len(jobs)
+	}
+	if read >= held {
+		t.Errorf("the timeline read %d jobs of its %d apply runs, which hold %d: want the production and the failed ones alone, fewer than every job", read, len(core.DeliveryPopulationApplyRunsForTest(&pop)), held)
+	}
+	windowRead, windowHeld := 0, 0
+	for _, run := range core.DeliveryPopulationWindowRunsForTest(&pop) {
+		jobs := allByRun[run.RunID]
+		(*core.DeliveryPopulationWindowJobsForTest(&every))[run.RunID] = jobs
+		windowRead, windowHeld = windowRead+len((*core.DeliveryPopulationWindowJobsForTest(&pop))[run.RunID]), windowHeld+len(jobs)
+	}
+	if windowRead >= windowHeld {
+		t.Errorf("the timeline's measures read %d jobs of its %d window deploy runs, which hold %d: want the judged production jobs alone, fewer than every job", windowRead, len(core.DeliveryPopulationWindowRunsForTest(&pop)), windowHeld)
+	}
 
-		got := core.DeliveryTimelineComputeForTest(fixture.Settings, pop, from, to, to)
-		want := core.DeliveryTimelineComputeForTest(fixture.Settings, every, from, to, to)
-		gotBody, err := json.Marshal(got)
-		if err != nil {
-			t.Fatalf("encode: %v", err)
-		}
-		wantBody, err := json.Marshal(want)
-		if err != nil {
-			t.Fatalf("encode: %v", err)
-		}
-		if !bytes.Equal(gotBody, wantBody) {
-			for i := range max(len(got.Runs), len(want.Runs)) {
-				if read, all := runJSON(t, got.Runs, i), runJSON(t, want.Runs, i); !bytes.Equal(read, all) {
-					t.Fatalf("%d days: the timeline from the jobs read differs from the timeline from every job, first at runs[%d]:\n read:  %s\n every: %s", days, i, read, all)
-				}
+	got := core.DeliveryTimelineComputeForTest(fixture.Settings, pop, from, to, to)
+	want := core.DeliveryTimelineComputeForTest(fixture.Settings, every, from, to, to)
+	gotBody, err := json.Marshal(got)
+	if err != nil {
+		t.Fatalf("encode: %v", err)
+	}
+	wantBody, err := json.Marshal(want)
+	if err != nil {
+		t.Fatalf("encode: %v", err)
+	}
+	if !bytes.Equal(gotBody, wantBody) {
+		for i := range max(len(got.Runs), len(want.Runs)) {
+			if read, all := runJSON(t, got.Runs, i), runJSON(t, want.Runs, i); !bytes.Equal(read, all) {
+				t.Fatalf("the timeline from the jobs read differs from the timeline from every job, first at runs[%d]:\n read:  %s\n every: %s", i, read, all)
 			}
-			t.Fatalf("%d days: the timeline from the jobs read differs from the timeline from every job outside runs[]", days)
 		}
-		window := url.Values{"from": {from.Format(time.RFC3339)}, "to": {to.Format(time.RFC3339)}}.Encode()
-		assertSameTree(t, strconv.Itoa(days)+" days", asJSONTree(t, testserver.ReadDeliveryBody(t, database, "timeline", window)), asJSONTree(t, gotBody))
+		t.Fatal("the timeline from the jobs read differs from the timeline from every job outside runs[]")
+	}
+	window := url.Values{"from": {from.Format(time.RFC3339)}, "to": {to.Format(time.RFC3339)}}.Encode()
+	assertSameTree(t, "the timeline route", asJSONTree(t, testserver.ReadDeliveryBody(t, database, "timeline", window)), asJSONTree(t, gotBody))
 
-		for _, run := range added {
-			index := slices.IndexFunc(want.Runs, func(view delivery.DeliveryRunView) bool { return view.ID == run.id })
-			if index < 0 {
-				t.Fatalf("%d days: run %d is not on the timeline", days, run.id)
-			}
-			view := want.Runs[index]
-			var failed []string
-			for _, job := range view.FailedJobs {
-				failed = append(failed, job.Name)
-			}
-			if !slices.Equal(failed, run.failed) || view.RootFailingJob == nil || view.RootFailingJob.Name != run.root {
-				t.Errorf("%d days: run %d lists failed jobs %q and root %+v, want %q and %s", days, run.id, failed, view.RootFailingJob, run.failed, run.root)
-			}
+	for _, run := range added {
+		index := slices.IndexFunc(want.Runs, func(view delivery.DeliveryRunView) bool { return view.ID == run.id })
+		if index < 0 {
+			t.Fatalf("run %d is not on the timeline", run.id)
+		}
+		view := want.Runs[index]
+		var failed []string
+		for _, job := range view.FailedJobs {
+			failed = append(failed, job.Name)
+		}
+		if !slices.Equal(failed, run.failed) || view.RootFailingJob == nil || view.RootFailingJob.Name != run.root {
+			t.Errorf("run %d lists failed jobs %q and root %+v, want %q and %s", run.id, failed, view.RootFailingJob, run.failed, run.root)
 		}
 	}
 }

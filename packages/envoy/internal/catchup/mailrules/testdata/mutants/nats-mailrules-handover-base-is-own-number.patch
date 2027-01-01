@@ -1,0 +1,14 @@
+# nats-mailrules-handover-base-is-own-number: a handover compares bases against its own place.
+# package: ./internal/catchup/mailrules/
+# must fail: TestAHandoverNamesTheListItRepeats
+--- a/packages/envoy/internal/catchup/mailrules/list_write.go
++++ b/packages/envoy/internal/catchup/mailrules/list_write.go
+@@ -152,7 +152,7 @@
+ 
+ func listName(entry ListEntry) uint64 {
+ 	if entry.Kind == "handover" && entry.OfList != 0 {
+-		return entry.OfList
++		return entry.Number
+ 	}
+ 	return firstNumber(entry)
+ }

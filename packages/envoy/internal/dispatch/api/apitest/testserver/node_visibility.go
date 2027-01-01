@@ -10,7 +10,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
+
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -19,8 +20,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-func PersonNodeOn(page core.PersonNodesForTest, id string) bool {
-	return slices.ContainsFunc(page.Rows, func(row core.PersonNodeForTest) bool { return row.ID == id })
+func PersonNodeOn(page graph.PersonNodesForTest, id string) bool {
+	return slices.ContainsFunc(page.Rows, func(row graph.PersonNodeForTest) bool { return row.ID == id })
 }
 
 func SeedPrivateNode(t *testing.T, private bool) apitest.PrivateNodeFixture {
@@ -121,9 +122,9 @@ func SeedPrivateNode(t *testing.T, private bool) apitest.PrivateNodeFixture {
 		t.Fatalf("write the private nodes: %v", err)
 	}
 	if _, err := tx.Exec(ctx, `
-		insert into comments (id, issue_key, author, body, node_kind, node_address)
-		values ($1::uuid, $2, '{"kind":"user","id":"alice"}', $3, $4, $1)
-	`, fixture.PrivateComment, fixture.Issue, "A private remark about "+apitest.PrivateNodePhrase+".", graphstore.KindComment); err != nil {
+		insert into comments (id, issue_key, author, body, node_kind, node_address, created_at)
+		values ($1::uuid, $2, '{"kind":"user","id":"alice"}', $3, $4, $1, $5)
+	`, fixture.PrivateComment, fixture.Issue, "A private remark about "+apitest.PrivateNodePhrase+".", graphstore.KindComment, at); err != nil {
 		t.Fatalf("write the private comment's row: %v", err)
 	}
 	for _, written := range []struct{ kind, id string }{{"block", fixture.Private}, {graphstore.KindComment, fixture.PrivateComment}} {

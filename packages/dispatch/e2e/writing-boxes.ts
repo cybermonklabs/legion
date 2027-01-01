@@ -2,7 +2,7 @@ import {
   DISPATCH_WRITING_BOXES,
   type DispatchWriting,
   type DispatchWritingBox,
-  type DispatchWritingBoxRow,
+  type DispatchWritingBoxReach,
   dispatchWritingBox,
 } from "@legion/contracts";
 import { expect, type Locator } from "@playwright/test";
@@ -23,6 +23,7 @@ import {
   putArchitectureSource,
   syncArchitectureSource,
 } from "./api";
+import { editorDocument } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
 import { expectNoneOf } from "./none-of";
 import {
@@ -165,7 +166,7 @@ export const AUTOSAVED_DOOR_ROWS: Record<"[[" | "@" | "#", readonly string[]> = 
   "#": [`Issues: ${HOST_TITLE}`],
 };
 
-export function rowsOfBox(box: DispatchWritingBox): DispatchWritingBoxRow[] {
+export function rowsOfBox(box: DispatchWritingBox): DispatchWritingBoxReach[] {
   return DISPATCH_WRITING_BOXES.filter((row) => row.box === box && row.covered);
 }
 
@@ -235,6 +236,103 @@ export async function expectOffIssuePerson(field: Locator): Promise<void> {
 
 export async function keyboardOnly(field: Locator): Promise<void> {
   await field.page().mouse.move(0, 0);
+}
+
+const DATE_MENTION = "@date";
+export const CALENDAR_DAY = "2026-03-08";
+export const CALENDAR_DAY_LINK = `[${CALENDAR_DAY}](dispatch-time:${CALENDAR_DAY})`;
+
+export function withoutAuthorship(markdown: string): string {
+  return markdown.replace(/<span data-proof="authored" data-by="[^"]+">([^<>]*)<\/span>/gu, "$1");
+}
+
+export async function openDateMention(field: Locator): Promise<Locator> {
+  await expect(field).toBeVisible();
+  await keyboardOnly(field);
+  await field.pressSequentially(DATE_MENTION);
+  const beforeCaret = await field.evaluate((node) =>
+    node instanceof HTMLTextAreaElement ? node.value.slice(0, node.selectionStart) : null
+  );
+  if (beforeCaret !== null) expect(beforeCaret.endsWith(DATE_MENTION)).toBe(true);
+  const option = refPicker(field.page()).getByRole("option", { exact: true, name: "Date" });
+  await expect(option, "the mention offers a calendar date").toBeVisible();
+  return option;
+}
+
+export function dateDialog(field: Locator): Locator {
+  return field.page().getByRole("dialog", { exact: true, name: "Pick a date" });
+}
+
+export async function insertCalendarDate(
+  field: Locator,
+  withInput: "keyboard" | "pointer",
+  time?: string
+): Promise<void> {
+  const option = await openDateMention(field);
+  if (withInput === "keyboard") await field.press("Enter");
+  else await option.click();
+
+  const dialog = dateDialog(field);
+  const date = dialog.getByLabel("Date", { exact: true });
+  if (withInput === "pointer") await date.click();
+  await date.fill(CALENDAR_DAY);
+  if (time !== undefined) await dialog.getByLabel("Time", { exact: true }).fill(time);
+  const insert = dialog.getByRole("button", { exact: true, name: "Insert date" });
+  if (withInput === "keyboard") await insert.press("Enter");
+  else await insert.click();
+  await expect(dialog).toBeHidden();
+  await expect(field).toBeFocused();
+}
+
+export async function expectDateMention(field: Locator): Promise<void> {
+  const currentText = (node: Element) =>
+    node instanceof HTMLTextAreaElement ? node.value : node.textContent;
+  const caretOffset = (node: Element) => {
+    if (node instanceof HTMLTextAreaElement) return node.selectionStart;
+    const selection = node.ownerDocument.getSelection();
+    if (!selection?.focusNode || !node.contains(selection.focusNode)) return null;
+    const before = node.ownerDocument.createRange();
+    before.selectNodeContents(node);
+    before.setEnd(selection.focusNode, selection.focusOffset);
+    return before.toString().length;
+  };
+  const clearDate = async (initial: string) => {
+    if (await field.evaluate((node) => node instanceof HTMLTextAreaElement)) {
+      await field.fill(initial);
+    } else {
+      await field.press("Shift+Home");
+      await field.press("Backspace");
+    }
+    await expect.poll(() => field.evaluate(currentText)).toBe(initial);
+  };
+  const initial = (await field.evaluate(currentText)) ?? "";
+  const option = await openDateMention(field);
+  const before = await field.evaluate(currentText);
+  const caret = await field.evaluate(caretOffset);
+  expect(caret).not.toBeNull();
+  expect(before).toContain(DATE_MENTION);
+  await expect(option).toHaveAttribute("aria-selected", "true");
+  await field.press("Enter");
+  const dialog = dateDialog(field);
+  const date = dialog.getByLabel("Date", { exact: true });
+  await expect(date).toBeFocused();
+  await date.press("Escape");
+  await expect(dialog).toBeHidden();
+  await expect(refPicker(field.page())).toBeHidden();
+  await expect(field).toBeFocused();
+  await expect.poll(() => field.evaluate(currentText)).toBe(before);
+  await expect.poll(() => field.evaluate(caretOffset)).toBe(caret);
+  await clearDate(initial);
+
+  await insertCalendarDate(field, "keyboard");
+  if (await field.evaluate((element) => element instanceof HTMLTextAreaElement)) {
+    await expect.poll(async () => (await field.inputValue()).trimEnd()).toBe(CALENDAR_DAY_LINK);
+  } else {
+    await expect(field.getByText(CALENDAR_DAY, { exact: true })).toBeVisible();
+    const { markdown } = await editorDocument(field);
+    expect(withoutAuthorship(markdown)).toContain(CALENDAR_DAY_LINK);
+  }
+  await clearDate(initial);
 }
 
 async function expectCaretPick(field: Locator, world: BoxWorld): Promise<void> {
@@ -365,7 +463,7 @@ export async function expectSend(
 async function answerCopies(
   body: string,
   session?: string
-): Promise<{ sameEvent: boolean; session: string }[]> {
+): Promise<{ namedTargets: unknown; sameEvent: boolean; session: string }[]> {
   return (await getBusEvents(session))
     .filter(
       (event) =>
@@ -373,6 +471,7 @@ async function answerCopies(
         (event.payload?.answer as { text?: unknown } | null | undefined)?.text === body
     )
     .map((event) => ({
+      namedTargets: event.payload?.named_targets ?? [],
       sameEvent: event.envelopeEventId === `dispatch-${String(event.id)}`,
       session: event.session,
     }));
@@ -394,7 +493,13 @@ async function expectBusSend(
   const message = `${box} writing ${write}: the copies of its answer the bus carried`;
   await send();
   if (delivers) {
-    const one = [{ sameEvent: true, session: SESSION.session_id }];
+    const one = [
+      {
+        namedTargets: [`session:${SESSION.session_id}`],
+        sameEvent: true,
+        session: SESSION.session_id,
+      },
+    ];
     await expect.poll(() => answerCopies(body, SESSION.session_id), { message }).toEqual(one);
     await expect
       .poll(() => answerRecordedFor(SESSION.session_id, body), {
@@ -449,6 +554,15 @@ export async function expectDeliveryClaim(
     await field.pressSequentially(DELIVERED_WORDS);
     const body = `${SESSION_MENTION}${DELIVERED_WORDS}`;
     await expect(field).toHaveValue(body);
+    if (bus || box === "conversation-composer") {
+      await field.press("Control+Home");
+      await field.pressSequentially("Due  ");
+      await field.press("ArrowLeft");
+      await insertCalendarDate(field, "pointer");
+      const dated = `Due ${CALENDAR_DAY_LINK} ${body}`;
+      await expect(field).toHaveValue(dated);
+      return dated;
+    }
     return body;
   };
   const sendAndHold = (body: string, sender: SendBox): Promise<void> =>
@@ -495,6 +609,8 @@ export async function expectDeliveryClaim(
 }
 
 export async function walkBox(field: Locator, world: BoxWorld): Promise<void> {
+  await field.fill("");
+  await expectDateMention(field);
   await expectDoors(field);
   await expectCaretPick(field, world);
 }

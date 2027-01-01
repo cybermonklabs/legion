@@ -9,7 +9,7 @@ runfiles.
 The public test runs packages/envoy/scripts/dispatch-build-test.sh, which exports each build's
 runfiles path and runs the inner test binary through //bazel/go:wrapper.sh, the Go test runner:
 over the tag's tests (wrapper.sh --tagged), or over one named test, which
-require-one-go-test-pass.sh then requires to have passed alone (wrapper.sh --check). The inner is
+require-each-go-test-pass.sh then requires to have passed alone (wrapper.sh --check). The inner is
 the go_test of the package compiled with the tag, which dispatch_build_inner writes, tagged
 ci-inner, so only a public test runs it. With services, the runner runs under a rules_itest
 service_test that starts the servers first (bazel/go/services.bzl), in the sandbox under
@@ -63,7 +63,7 @@ load(
 
 _RUNNER = "//packages/envoy/scripts:dispatch-build-test.sh"
 
-_CHECK = "//packages/envoy/scripts:require_one_go_test_pass"
+_CHECK = "//packages/envoy/scripts:require_each_go_test_pass"
 
 _TAGGED_TESTS = "//tools/tagged-tests"
 
@@ -72,11 +72,12 @@ _WRAPPER = "//bazel/go:wrapper.sh"
 def _is_label(value):
     return value.startswith("//") or value.startswith(":") or value.startswith("@")
 
-def dispatch_build_inner(name, of, gotags, data):
-    """Compile a scenario's inner with the servers' whole build tag set.
+def dispatch_build_inner(name, of, gotags, local_test_tags, data):
+    """Compile a scenario's inner with the server fixtures' dependency tags.
 
-    This stays local because editing go_tagged_inner in bazel/go/defs.bzl makes CI select nearly
-    all Go targets.
+    The test inventory reads `gotags` to find the scenario's cases. Tags also listed in
+    `local_test_tags` select sources in the test package and its generated test list.
+    They reach dependencies only when the build configuration also enables them.
     """
     build = native.existing_rule(of + "_inner")
     if not build:
@@ -91,6 +92,7 @@ def dispatch_build_inner(name, of, gotags, data):
         x_defs = dict(build.get("x_defs", {})),
         gc_goopts = build.get("gc_goopts", []),
         gotags = gotags,
+        local_test_tags = local_test_tags,
         target_compatible_with = build.get("target_compatible_with", []),
         tags = ["ci-inner"],
         testonly = True,

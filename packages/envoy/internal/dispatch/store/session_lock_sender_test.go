@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgproto3"
@@ -263,7 +264,7 @@ func TestSessionLockSenderLiftsBeforeColdLegacyRoomParse(t *testing.T) {
 		requireRoleDefault(t, conn)
 		boundCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 		defer cancel()
-		if _, err := conn.Conn().Prepare(boundCtx, "cold_legacy_room", sessionLegacyRoomSQL); !ReadSQLState(err).Is("57014") || boundCtx.Err() != nil {
+		if _, err := conn.Conn().Prepare(boundCtx, "cold_legacy_room", sessionLegacyRoomSQL); !ReadSQLState(err).Is(pgerrcode.QueryCanceled) || boundCtx.Err() != nil {
 			t.Fatalf("direct cold prepare answered %v, context=%v, want PostgreSQL 57014 at role default", err, boundCtx.Err())
 		}
 	})
@@ -275,7 +276,7 @@ func TestSessionLockSenderLiftsBeforeColdLegacyRoomParse(t *testing.T) {
 		batch := &pgx.Batch{}
 		batch.Queue(LiftDefaultStatementTimeout)
 		batch.Queue(sessionLegacyRoomSQL, room)
-		if err := conn.SendBatch(boundCtx, batch).Close(); !ReadSQLState(err).Is("57014") || boundCtx.Err() != nil {
+		if err := conn.SendBatch(boundCtx, batch).Close(); !ReadSQLState(err).Is(pgerrcode.QueryCanceled) || boundCtx.Err() != nil {
 			t.Fatalf("the preprepare control answered %v, context=%v, want PostgreSQL 57014 before its lift", err, boundCtx.Err())
 		}
 	})
@@ -482,7 +483,7 @@ func TestSessionLockSenderTracesRealServerFailures(t *testing.T) {
 	t.Parallel()
 	s := openEmptyTestStore(t)
 	if _, err := s.Pool.Exec(t.Context(), `create function session_lock_execution_failure() returns integer language plpgsql as $$
-		begin raise exception using errcode = 'P0001', message = 'first session lock failure'; end $$`); err != nil {
+		begin raise exception using errcode = 'raise_exception', message = 'first session lock failure'; end $$`); err != nil {
 		t.Fatal(err)
 	}
 	const lockSQL = `select pg_catalog.pg_advisory_lock($1::pg_catalog.int8)`
@@ -491,9 +492,9 @@ func TestSessionLockSenderTracesRealServerFailures(t *testing.T) {
 		queries               int
 		closeOnError          bool
 	}{
-		{"parse failure reports remaining failures", `select no_such_session_lock_lift()`, "42883", 2, false},
-		{"statement failure stops later events", `select session_lock_execution_failure()`, "P0001", 1, false},
-		{"first statement error survives failed drain", `select session_lock_execution_failure()`, "P0001", 1, true},
+		{"parse failure reports remaining failures", `select no_such_session_lock_lift()`, pgerrcode.UndefinedFunction, 2, false},
+		{"statement failure stops later events", `select session_lock_execution_failure()`, pgerrcode.RaiseException, 1, false},
+		{"first statement error survives failed drain", `select session_lock_execution_failure()`, pgerrcode.RaiseException, 1, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			trace := &sessionSenderTrace{change: func(batch *pgx.Batch) { batch.QueuedQueries[0].SQL = row.firstSQL }}
@@ -625,10 +626,10 @@ func TestSessionLockSenderKeepsTheCallersOwnBound(t *testing.T) {
 			}
 			err = testwait.Receive(t, "the session wait under its caller's own bound", waited)
 			if !row.release {
-				if !ReadSQLState(err).Is("57014") || waitCtx.Err() != nil || !conn.Conn().IsClosed() {
+				if !ReadSQLState(err).Is(pgerrcode.QueryCanceled) || waitCtx.Err() != nil || !conn.Conn().IsClosed() {
 					t.Fatalf("the caller-bound wait answered %v, context=%v, closed=%t, want PostgreSQL timeout and retirement", err, waitCtx.Err(), conn.Conn().IsClosed())
 				}
-				trace.require(t, []string{LiftDefaultStatementTimeout, lockSQL}, []string{"", "57014"}, ReadSQLState(err).PgError())
+				trace.require(t, []string{LiftDefaultStatementTimeout, lockSQL}, []string{"", pgerrcode.QueryCanceled}, ReadSQLState(err).PgError())
 				return
 			}
 			if err != nil {

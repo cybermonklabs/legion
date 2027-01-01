@@ -60,7 +60,7 @@ export async function runWakeCommand(
   const claimedGraphAsks = graphClaims(config, registeredKind("graph_items")?.source);
   let writes: Promise<unknown> = Promise.resolve();
   const dayReports = wakeDayReports(config, ledgerRef, ledger);
-  const append: WakeRuntime["append"] = (fields) => {
+  const append: WakeRuntime["append"] = (fields, ifLatest) => {
     checkWakeDeadline();
     if (!session) throw new Error("The owner proxy has no parent session ID");
     const entry = newEntry({
@@ -68,7 +68,7 @@ export async function runWakeCommand(
       session,
       actor: fields.actor ?? `agent:${session}`,
     });
-    const write = writes.then(() => dayReports.append(entry));
+    const write = writes.then(() => dayReports.append(entry, ifLatest));
     writes = write.catch(() => {});
     return write;
   };

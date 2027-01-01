@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 const deployColumns = `id, repo, program, commit_sha, deployed_at, source, run_id, run_attempt, url, recorded_at, recorded_by,
@@ -70,14 +71,12 @@ func (e *DeployNotNewest) Error() string {
 	return fmt.Sprintf("the current deploy is %s at %s", e.Current.Commit, e.Current.DeployedAt.Format(time.RFC3339Nano))
 }
 
-const deployProgramKey = `hashtextextended('deploy:' || $1 || ':' || $2, 0)`
-const deployRepositoryKey = `hashtextextended('deploy-program-set:' || $1, 0)`
-
 func lockDeployProgram(ctx context.Context, tx pgx.Tx, repo, program string) error {
-	if err := store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock_shared(`+deployRepositoryKey+`)`, repo); err != nil {
+	if _, err := advisorystore.LockDeployProgramSet(repo, advisorystore.Shared).Exec(ctx, tx); err != nil {
 		return err
 	}
-	return store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(`+deployProgramKey+`)`, repo, program)
+	_, err := advisorystore.LockDeployProgram(repo, program, advisorystore.Exclusive).Exec(ctx, tx)
+	return err
 }
 
 // LockCheckedDeploys excludes writers before the close compares current rows.
@@ -85,10 +84,11 @@ func lockDeployProgram(ctx context.Context, tx pgx.Tx, repo, program string) err
 // An empty program list means selection depends on the whole repository's set.
 func LockCheckedDeploys(ctx context.Context, tx pgx.Tx, repo string, programs []string) error {
 	if len(programs) == 0 {
-		return store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(`+deployRepositoryKey+`)`, repo)
+		_, err := advisorystore.LockDeployProgramSet(repo, advisorystore.Exclusive).Exec(ctx, tx)
+		return err
 	}
 	for _, program := range programs {
-		if err := store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock_shared(`+deployProgramKey+`)`, repo, program); err != nil {
+		if _, err := advisorystore.LockDeployProgram(repo, program, advisorystore.Shared).Exec(ctx, tx); err != nil {
 			return err
 		}
 	}

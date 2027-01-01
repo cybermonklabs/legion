@@ -10,6 +10,8 @@ Use `Fake.BaseURL` for a provider client, or send the recorded JSON to the match
 
 - Chat Completions uses `/gateway/v1/chat/completions`.
 
+A `GET` of any path but a provider's `/v1/models` answers 404 and needs no rule: Oh My Pi makes such reads to tell what serves a custom endpoint.
+
 If you set a provider key in `modelfake.Options.Keys`, give the test client that key.
 Use a synthetic test key and keep the VM identity token for recapture against the real gateway.
 Check the stand-in response's HTTP status, `Content-Type` and shape.

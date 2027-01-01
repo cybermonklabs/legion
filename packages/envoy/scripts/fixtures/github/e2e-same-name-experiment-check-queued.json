@@ -1,0 +1,22 @@
+{
+  "action": "created",
+  "check_run": {
+    "id": 101,
+    "check_suite": { "id": 501 },
+    "name": "test",
+    "status": "queued",
+    "conclusion": null,
+    "head_sha": "3333333333333333333333333333333333333333",
+    "html_url": "https://example.invalid/example-org/example-repo/runs/101",
+    "app": { "id": 15368 },
+    "pull_requests": [{ "number": 43 }],
+    "started_at": null,
+    "completed_at": null
+  },
+  "sender": { "login": "octocat", "type": "User" },
+  "repository": {
+    "name": "example-repo",
+    "full_name": "example-org/example-repo",
+    "owner": { "login": "example-org" }
+  }
+}

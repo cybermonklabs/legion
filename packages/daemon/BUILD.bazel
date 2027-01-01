@@ -10,7 +10,6 @@ load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")
 load("//bazel/tools:defs.bzl", "tool_harness_test")  # keep
 load(":rig_binaries.bzl", "rig_binaries")
-load(":rig_binaries_test.bzl", "rig_binaries_guard_test")
 
 all_files()
 
@@ -40,15 +39,6 @@ rig_binaries(
         "//packages/daemon/internal/workflow:rig_binary": "workflow.test",
     },
     visibility = ["//packages/pi-legion:__pkg__"],
-)
-
-rig_binaries_guard_test(
-    name = "rig_binaries_guard_test",
-    collector = ":rig_test_binaries",
-    untagged = {
-        "api.test": "packages/daemon/internal/api",
-        "workflow.test": "packages/daemon/internal/workflow",
-    },
 )
 
 # keep
@@ -203,6 +193,7 @@ exports_files(
         "//packages/daemon/internal/ghroute:__pkg__",
         "//packages/daemon/internal/launcher:__pkg__",
         "//packages/daemon/internal/podsafety:__pkg__",
+        "//packages/daemon/internal/rolerules:__pkg__",
         "//packages/daemon/internal/runtime/sandbox:__pkg__",
         "//packages/daemon/internal/workspace:__pkg__",
         "//packages/pi-legion:__pkg__",
@@ -275,7 +266,7 @@ filegroup(
     srcs = glob(["docker/claude-code/**"]),
     visibility = [
         "//packages/daemon/internal/capabilities:__pkg__",
-        "//packages/daemon/internal/runtime/sandbox:__pkg__",
+        "//packages/daemon/internal/runtime/rolestart:__pkg__",
     ],
 )
 

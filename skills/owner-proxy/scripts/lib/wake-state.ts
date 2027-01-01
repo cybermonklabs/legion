@@ -115,9 +115,9 @@ export class WakeState {
     this.latest.set(key, entry);
   }
 
-  async append(fields: WakeFields): Promise<WakeEntry> {
+  async append(fields: WakeFields, ifLatest?: string): Promise<WakeEntry> {
     checkWakeDeadline();
-    const entry = await this.runtime.append(fields);
+    const entry = await this.runtime.append(fields, ifLatest);
     this.records.push(entry);
     this.index(entry);
     checkWakeDeadline();
