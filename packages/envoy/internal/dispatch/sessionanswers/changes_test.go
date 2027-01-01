@@ -1549,7 +1549,7 @@ func TestAnUncursoredPositionSkipsHistoryBeforeTheOldestVisiblePublication(t *te
 	for _, history := range []int{512, 4096} {
 		t.Run(fmt.Sprintf("%d older events", history), func(t *testing.T) {
 			f := privateProjectFixture(t)
-			f.openProject()
+			reader := f.openProject()
 			ctx := t.Context()
 			since := f.now.Add(-7 * 24 * time.Hour)
 			hiddenAt, visibleAt := f.now.Add(-20*time.Minute), f.now.Add(-10*time.Minute)
@@ -1575,7 +1575,7 @@ func TestAnUncursoredPositionSkipsHistoryBeforeTheOldestVisiblePublication(t *te
 				t.Fatalf("analyze the publication history: %v", err)
 			}
 			newest := f.newest(t)
-			position, err := PositionAt(ctx, f.database.Pool, privateProjectNonmember, newest, since)
+			position, err := PositionAt(ctx, f.database.Pool, reader, newest, since)
 			if err != nil {
 				t.Fatalf("read the nonmember's position with no catch-up cursor: %v", err)
 			}
@@ -1588,7 +1588,7 @@ func TestAnUncursoredPositionSkipsHistoryBeforeTheOldestVisiblePublication(t *te
 				t.Fatalf("acquire a connection for the publication plans: %v", err)
 			}
 			defer connection.Release()
-			arguments := []any{newest, since, `{"person":"bob","open":true,"private":true,"sees":[],"lists":[]}`}
+			arguments := []any{newest, since, `{"person":"bob","open":true,"private":true,"sees":["OP"],"lists":[]}`}
 			for number, text := range []struct {
 				name, statement string
 				control         bool
@@ -1673,7 +1673,7 @@ func TestAnUnpublishedPositionReadsOnlyItsQueueAsHistoryGrows(t *testing.T) {
 		for _, queued := range []int{0, 40} {
 			t.Run(fmt.Sprintf("%d published and %d queued", history, queued), func(t *testing.T) {
 				f := privateProjectFixture(t)
-				f.openProject()
+				reader := f.openProject()
 				ctx := t.Context()
 				f.exec(`
 					insert into events (project_key, seq, type, actor, payload, notify, created_at, published_at)
@@ -1727,7 +1727,7 @@ func TestAnUnpublishedPositionReadsOnlyItsQueueAsHistoryGrows(t *testing.T) {
 					t.Fatalf("the fixture has %d queued rows below the horizon, want %d", queueRows, queued)
 				}
 				since := f.now.Add(-7 * 24 * time.Hour)
-				position, err := PositionAt(ctx, f.database.Pool, privateProjectNonmember, horizon, since)
+				position, err := PositionAt(ctx, f.database.Pool, reader, horizon, since)
 				if err != nil {
 					t.Fatalf("read the unpublished position: %v", err)
 				}
@@ -1742,7 +1742,7 @@ func TestAnUnpublishedPositionReadsOnlyItsQueueAsHistoryGrows(t *testing.T) {
 				} else if want := f.now.Add(-37 * time.Minute); !position.Unsettled.Equal(want) {
 					t.Errorf("the position is unsettled at %s, want oldest readable person's queued event at %s", position.Unsettled, want)
 				}
-				args := []any{horizon, since, `{"person":"bob","open":true,"private":true,"sees":[],"lists":[]}`}
+				args := []any{horizon, since, `{"person":"bob","open":true,"private":true,"sees":["OP"],"lists":[]}`}
 				for _, mode := range explaintest.PlanCacheModes {
 					subject := fmt.Sprintf("the position with %d published and %d queued under %s", history, queued, mode)
 					plan := explaintest.ExplainBuffered(t, ctx, f.database.Pool,

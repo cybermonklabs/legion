@@ -22,9 +22,12 @@ func privateProjectFixture(t *testing.T) *answersFixture {
 	return f
 }
 
-// openProject adds the project OP, whose events every person may read.
-func (f *answersFixture) openProject() {
+// openProject adds the public project OP and returns a reader who sees it and not the private AN.
+func (f *answersFixture) openProject() model.Viewer {
 	f.exec(`insert into projects (key, name, default_assignee) values ('OP', 'Open', 'alice')`)
+	reader := privateProjectNonmember
+	reader.Sees = []string{"OP"}
+	return reader
 }
 
 func (f *answersFixture) hiddenSession() string {
