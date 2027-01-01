@@ -635,13 +635,13 @@ go_test_part(
 go_test_part(
     name = "delivery_branch_reads_test",
     size = "small",
-    timeout = "moderate",
+    timeout = "short",
     of = "delivery_test",
     args = [
         "-test.run",
         anchored(BRANCH_READS),
     ],
-    deadline = 120,
+    deadline = 60,
     shared = True,
     tools = ["git"],
 )

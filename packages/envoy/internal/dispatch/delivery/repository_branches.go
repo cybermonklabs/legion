@@ -335,13 +335,19 @@ func releaseRepositoryRead(ctx context.Context, pool *store.Pool, repo string, c
 // into it, made at mergedAt, that waits for a read (MergesAwaitingBranchRead). It owes the repository
 // that read, as the merge's head write does, and makes it only where the branch pass's owed read is
 // due: once the repository's last read and last failed read are both an hour old. It claims the read
-// first (claimRepositoryRead), so a pass or another close that runs meanwhile does not read too. read
-// says whether it read GitHub, and err is the failure of that read or of its write.
+// first (claimRepositoryRead), so a pass or another close that runs meanwhile does not read too. A
+// caller that has already ended reads nothing. Once it begins, the read runs to its own end, bounded
+// as a pass is, whether or not the caller stays, and a failed read delays the next one as the pass's
+// does: a caller that gives up during a slow answer and asks again gets no second read within the
+// hour. read says whether it read GitHub, and err is the failure of that read or of its write.
 func ReadBranchForClose(ctx context.Context, pool *store.Pool, broker *events.Broker, client *githubapp.Client, repo string,
 	mergedAt time.Time,
 ) (read bool, err error) {
-	ctx = githubrate.WithCaller(ctx, "repository_branches")
-	pass, cancel := context.WithTimeout(ctx, repositoryBranchPassLimit)
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	detached := context.WithoutCancel(ctx)
+	pass, cancel := context.WithTimeout(githubrate.WithCaller(detached, "repository_branches"), repositoryBranchPassLimit)
 	defer cancel()
 	if _, err := duty.ExecFenced(pass, pool, `
 		update repository_default_branches set read_owed_at = $2
@@ -350,16 +356,13 @@ func ReadBranchForClose(ctx context.Context, pool *store.Pool, broker *events.Br
 		return false, fmt.Errorf("owe %s a read of its default branch: %w", repo, err)
 	}
 	due := time.Now().Add(-repositoryBranchOwedAfter)
-	claim, claimed, err := claimRepositoryRead(pass, pool, repo, due, due)
+	_, claimed, err := claimRepositoryRead(pass, pool, repo, due, due)
 	if err != nil || !claimed {
 		return false, err
 	}
 	retry, err := recordRepositoryFromGitHub(pass, pool, broker, client, repo)
 	if err != nil {
-		if ctx.Err() == nil {
-			return true, errors.Join(err, delayRepositoryRead(ctx, pool, repo, retry))
-		}
-		return true, errors.Join(err, releaseRepositoryRead(ctx, pool, repo, claim))
+		return true, errors.Join(err, delayRepositoryRead(detached, pool, repo, retry))
 	}
 	return true, correctFinalizedPullRequests(pass, pool, broker, repo)
 }

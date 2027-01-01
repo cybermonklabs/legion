@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -341,8 +342,8 @@ func TestAMergeIntoTheRecordedBranchOwesARead(t *testing.T) {
 
 // A close's read of a default branch is the owed read: it begins only once the repository's last
 // read and its last failed read are an hour old, and it claims the read first, so neither another
-// close nor a pass that listed the repository before it reads too. A read cut short puts back the
-// retry time that its claim replaced.
+// close nor a pass that listed the repository before it reads too. A pass's read cut short puts back
+// the retry time that its claim replaced.
 func TestACloseReadsTheBranchOnceAnHourAndClaimsItFirst(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -403,6 +404,100 @@ func TestACloseReadsTheBranchOnceAnHourAndClaimsItFirst(t *testing.T) {
 	var restored bool
 	if err := pool.QueryRow(ctx, `select retry_at = $2 from repository_default_branch_read_retries where repo = $1`, repo, *claim.prior).Scan(&restored); err != nil || !restored {
 		t.Fatalf("after the release the retry time is back: %t, %v; want true", restored, err)
+	}
+}
+
+// A close whose caller leaves while GitHub is slow to answer keeps its claim, and its read runs to
+// the end: callers that give up and ask again at once get no other read of GitHub within the hour,
+// whether GitHub then answers or fails, and the next read comes once the hour has passed.
+func TestACloseWhoseCallerLeavesDuringASlowAnswerReadsOnceAnHour(t *testing.T) {
+	t.Parallel()
+	for _, status := range []int{http.StatusOK, http.StatusInternalServerError} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			const repo = "acme/widgets"
+			seedProjectRepository(t, ctx, pool, "BRANCH", "Branch metadata", repo)
+			fake := newFakeGitHub(t)
+			var reads atomic.Int32
+			arrived, left := make(chan struct{}, 1), make(chan struct{}, 1)
+			fake.handle("GET /repos/"+repo, func(w http.ResponseWriter, r *http.Request) {
+				if reads.Add(1) > 1 {
+					select {
+					case arrived <- struct{}{}:
+					case <-r.Context().Done():
+						return
+					}
+					select {
+					case <-left:
+					case <-r.Context().Done():
+						return
+					}
+					if status != http.StatusOK {
+						w.WriteHeader(status)
+						return
+					}
+				}
+				fmt.Fprintf(w, `{"full_name":%q,"default_branch":"main","id":%d}`, repo, testRepositoryID(repo))
+			})
+			client, broker := fake.newTestClient(), events.NewBroker()
+			if err := RefreshRepositoryBranches(ctx, pool, broker, client); err != nil {
+				t.Fatal(err)
+			}
+			age := func(minutes int) {
+				t.Helper()
+				if _, err := pool.Exec(ctx, `
+					with retry as (
+						update repository_default_branch_read_retries set retry_at = retry_at - make_interval(mins => $2) where repo = $1)
+					update repository_default_branches set read_at = read_at - make_interval(mins => $2) where repo = $1`,
+					repo, minutes); err != nil {
+					t.Fatal(err)
+				}
+			}
+			ask := func() {
+				t.Helper()
+				caller, leave := context.WithCancel(ctx)
+				defer leave()
+				done := make(chan struct{})
+				go func() {
+					defer close(done)
+					_, err := ReadBranchForClose(caller, pool, broker, client, repo, time.Now())
+					if err != nil && !errors.Is(err, context.Canceled) && !strings.Contains(err.Error(), "read the default branch of "+repo) {
+						t.Errorf("a close's read of the branch: %v", err)
+					}
+				}()
+				select {
+				case <-arrived:
+					leave()
+					left <- struct{}{}
+					<-done
+				case <-done:
+				}
+				select {
+				case <-left:
+				default:
+				}
+			}
+			closeReads := func(when string, want int32) {
+				t.Helper()
+				if got := reads.Load() - 1; got != want {
+					t.Fatalf("%s: closes whose callers left during a slow answer made %d reads of GitHub in all, want %d", when, got, want)
+				}
+			}
+			age(120)
+			for range 4 {
+				ask()
+			}
+			closeReads("four closes at once", 1)
+			age(59)
+			for range 4 {
+				ask()
+			}
+			closeReads("four more closes 59 minutes later", 1)
+			age(12)
+			ask()
+			closeReads("a close 71 minutes after the first", 2)
+		})
 	}
 }
 
@@ -520,8 +615,21 @@ func TestRepositoryBranchReadsStayWithinMains(t *testing.T) {
 	} {
 		t.Run(path.name, func(t *testing.T) {
 			t.Parallel()
-			got, learned := walkBranchPath(t, path, repositoryBranchReads, path.close)
-			mains, mainsLearned := walkBranchPath(t, path, mainsBranchReads, false)
+			var got, mains branchRequests
+			var learned, mainsLearned int
+			t.Run("walks", func(t *testing.T) {
+				t.Run("this schedule", func(t *testing.T) {
+					t.Parallel()
+					got, learned = walkBranchPath(t, path, repositoryBranchReads, path.close)
+				})
+				t.Run("main's schedule", func(t *testing.T) {
+					t.Parallel()
+					mains, mainsLearned = walkBranchPath(t, path, mainsBranchReads, false)
+				})
+			})
+			if t.Failed() {
+				return
+			}
 			t.Logf("%s: %d repository reads (%d answered 304), %d requests in all, %d charged, trunk recorded at step %d; "+
 				"main's schedule: %d reads (%d answered 304), %d requests, %d charged, trunk recorded at step %d (-1: never)",
 				path.name, got.reads, got.notModified, got.all, got.charged(), learned,
