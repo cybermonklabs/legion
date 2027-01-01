@@ -58,6 +58,7 @@ type deliveryRigOptions struct {
 	WithoutDesignGate, ParentStatusRule, CI bool
 	ListenerEnv, DispatchEnv                []string
 	RepositoryOptions                       []githubtest.RepoOption
+	Hub                                     *githubtest.Hub
 }
 
 type deliveryRig struct {
@@ -126,9 +127,10 @@ func startDeliveryRig(t *testing.T, opts deliveryRigOptions) *deliveryRig {
 	if r.natsURL == "" && os.Getenv(rigNATSBinEnv) == "" {
 		r.natsURL = os.Getenv("LEGION_TEST_NATS_URL")
 	}
-	r.hub = githubtest.NewHub(t, githubtest.HubSpec{CI: opts.CI, Installations: map[string]int64{owner: 77}, Apps: []githubtest.HubApp{
-		{Slug: deliveryImplementApp, ID: 1}, {Slug: deliveryReviewApp, ID: 2},
-	}})
+	r.hub = opts.Hub
+	if r.hub == nil {
+		r.hub = newDeliveryHub(t, r.repository, opts.CI)
+	}
 	r.repo = r.hub.Repository(owner, name, "main", opts.RepositoryOptions...)
 	for _, endpoint := range []string{r.natsURL, opts.ListenerURL, opts.WebhookURL} {
 		if endpoint != "" {
@@ -166,6 +168,9 @@ func startDeliveryRig(t *testing.T, opts deliveryRigOptions) *deliveryRig {
 	}
 	// Quit processes before this scan, while the Hub and all private files still exist.
 	t.Cleanup(r.collectDeliveryEvidence)
+	if os.Getenv("LEGION_E2E_PLANT_GITHUB_REQUEST") == "1" {
+		r.plantGitHubRequest()
+	}
 
 	r.tmux = deliveryTool(t, "tmux")
 	r.gh = deliveryTool(t, "gh")
@@ -184,9 +189,6 @@ func startDeliveryRig(t *testing.T, opts deliveryRigOptions) *deliveryRig {
 	model := deliveryModelInputs()
 	r.modelUnavailable = model.unavailable
 	if os.Getenv("LEGION_TEST_PG_DSN") == "" {
-		if os.Getenv("LEGION_E2E_PLANT_GITHUB_REQUEST") == "1" && r.modelUnavailable != "" {
-			r.plantGitHubRequest()
-		}
 		if r.modelUnavailable != "" {
 			t.Skipf("agent steps UNKNOWN: %s; LEGION_TEST_PG_DSN is also unset, so only the Hub could start", r.modelUnavailable)
 		}
@@ -194,6 +196,14 @@ func startDeliveryRig(t *testing.T, opts deliveryRigOptions) *deliveryRig {
 	}
 
 	r.source = r.cleanDeliverySource(cmp.Or(opts.Source, os.Getenv("LEGION_E2E_SOURCE")))
+	if r.modelUnavailable == "" {
+		for _, relative := range []string{"node_modules", "packages/pi-envoy/node_modules", "packages/pi-legion/node_modules"} {
+			path := filepath.Join(r.source, relative)
+			if info, err := os.Stat(path); err != nil || !info.IsDir() {
+				t.Fatalf("LEGION_E2E_SOURCE %s needs the installed dependency directory %s. Run bun install --frozen-lockfile --ignore-scripts in that checkout before the test.", r.source, relative)
+			}
+		}
+	}
 	r.legion = r.buildDeliveryBinary("daemon", "legion", "./cmd/legion")
 	if _, err := os.Stat(filepath.Join(r.source, "packages", "daemon", "cmd", "legiond")); err == nil {
 		r.buildDeliveryBinary("daemon", "legiond", "./cmd/legiond")
@@ -219,16 +229,23 @@ func startDeliveryRig(t *testing.T, opts deliveryRigOptions) *deliveryRig {
 		r.secretFiles = append(r.secretFiles, r.accountFile)
 	}
 	r.hub.SetWebhook(cmp.Or(opts.WebhookURL, strings.TrimRight(r.listenerURL, "/")+"/webhook/github"), r.webhookSecret)
+	// The single-node proof's relay ended the run when the listener refused a delivery.
+	t.Cleanup(r.requireWebhooksDelivered)
 	r.startDeliveryDispatch(dispatchBin)
 	if r.modelUnavailable == "" {
 		r.prepareDeliveryDaemon(model)
 		r.startDaemon()
 		r.startPaneWatcher()
 	}
-	if os.Getenv("LEGION_E2E_PLANT_GITHUB_REQUEST") == "1" {
-		r.plantGitHubRequest()
-	}
 	return r
+}
+
+func newDeliveryHub(t *testing.T, repository string, ci bool) *githubtest.Hub {
+	t.Helper()
+	owner, _, _ := strings.Cut(repository, "/")
+	return githubtest.NewHub(t, githubtest.HubSpec{CI: ci, Installations: map[string]int64{owner: 77}, Apps: []githubtest.HubApp{
+		{Slug: deliveryImplementApp, ID: 1}, {Slug: deliveryReviewApp, ID: 2},
+	}})
 }
 
 func deliveryTool(t *testing.T, name string) string {
@@ -570,11 +587,6 @@ func (r *deliveryRig) installDeliveryProfile(model deliveryModel) {
 			r.t.Fatalf("%s from %s: %v (see logs/plugins.log)", script, r.source, err)
 		}
 		return strings.TrimSpace(string(out))
-	}
-	deps := r.command(r.t.Context(), r.bun, "install", "--frozen-lockfile", "--ignore-scripts")
-	deps.Dir, deps.Stdout, deps.Stderr = r.source, installLog, installLog
-	if err := deps.Run(); err != nil {
-		r.t.Fatalf("install the release's Bun dependencies: %v (see logs/plugins.log)", err)
 	}
 	if err := os.MkdirAll(filepath.Join(r.home, ".omp"), 0o700); err != nil {
 		r.t.Fatal(err)
@@ -963,16 +975,26 @@ func (r *deliveryRig) githubRead(ctx context.Context, path string, result any) (
 
 func (r *deliveryRig) plantGitHubRequest() {
 	r.t.Helper()
-	const target = "https://uploads.github.com/"
-	ctx, cancel := context.WithTimeout(r.t.Context(), 10*time.Second)
-	defer cancel()
-	before := len(r.hub.RealGitHub())
-	cmd := r.command(ctx, deliveryTool(r.t, "curl"), "--disable", "--silent", "--show-error", "--max-time", "5", target)
-	cmd.Env = append(cmd.Env, r.paneEnv...)
-	err := cmd.Run()
-	after := r.hub.RealGitHub()
-	if err == nil || len(after) != before+1 || after[before].Host != "uploads.github.com:443" && after[before].Host != "uploads.github.com" {
-		r.t.Fatalf("planted request did not produce one GitHub guard refusal for %s (curl: %v, new refusals: %d)", target, err, len(after)-before)
+	const host = "uploads.github.com"
+	const target = "https://" + host + "/"
+	for _, plant := range []struct {
+		tool string
+		args []string
+	}{
+		{"curl", []string{"--disable", "--silent", "--show-error", "--max-time", "5", target}},
+		{"bun", []string{"-e", `await fetch("` + target + `")`}},
+	} {
+		before := len(r.hub.RealGitHub())
+		ctx, cancel := context.WithTimeout(r.t.Context(), 10*time.Second)
+		out, err := r.command(ctx, plant.tool, plant.args...).CombinedOutput()
+		cancel()
+		after := r.hub.RealGitHub()
+		if err == nil || len(after) != before+1 || after[before].Method != http.MethodConnect ||
+			(after[before].Host != host && after[before].Host != host+":443") {
+			r.t.Errorf("planted %s request did not produce one GitHub guard refusal for %s (%v, %d new refusals): %s", plant.tool, target, err, len(after)-before, out)
+			continue
+		}
+		r.t.Logf("GitHub guard refused the planted %s request to %s: %v\n%s", plant.tool, after[before].Target, err, out)
 	}
 	r.hub.RequireNoRealGitHub(r.t)
 	r.t.FailNow()
@@ -1000,6 +1022,14 @@ func (r *deliveryRig) startPaneWatcher() {
 }
 
 func (r *deliveryRig) checkLivePanes(ctx context.Context) bool {
+	if failed, _ := r.hub.WebhookState(); failed != nil {
+		r.watchMu.Lock()
+		defer r.watchMu.Unlock()
+		r.paneViolation = webhookRefusal(failed)
+		close(r.paneFailed)
+		r.killDeliveryTmux()
+		return false
+	}
 	claims, _, err := r.claimsList(ctx)
 	if err != nil {
 		return true
@@ -1029,6 +1059,30 @@ func (r *deliveryRig) checkLivePanes(ctx context.Context) bool {
 		r.paneChecked[inc] = pid
 	}
 	return true
+}
+
+func webhookRefusal(failed *githubtest.HubDelivery) error {
+	return fmt.Errorf("the listener did not accept GitHub webhook %s %s (delivery %s) after %d attempts (HTTP %d %s), so the Hub sends no later webhook",
+		failed.Event, failed.Action, failed.ID, failed.Attempts, failed.Status, failed.Error)
+}
+
+// requireWebhooksDelivered fails the test when the listener did not accept a webhook, or
+// when webhooks are still unsent 90 seconds after the run ended.
+func (r *deliveryRig) requireWebhooksDelivered() {
+	r.t.Helper()
+	r.hub.SetWebhook("", "")
+	deadline := time.Now().Add(90 * time.Second)
+	failed, unsent := r.hub.WebhookState()
+	for failed == nil && unsent > 0 && time.Now().Before(deadline) {
+		time.Sleep(200 * time.Millisecond)
+		failed, unsent = r.hub.WebhookState()
+	}
+	switch {
+	case failed != nil:
+		r.t.Error(webhookRefusal(failed))
+	case unsent > 0:
+		r.t.Errorf("%d GitHub webhooks were still unsent 90 s after the run ended", unsent)
+	}
 }
 
 func (r *deliveryRig) deliveryPaneEnvironment(incarnation string) (int, map[string]string, error) {
@@ -1217,8 +1271,6 @@ func (r *deliveryRig) evidenceJSON(name string, value any) {
 	r.writeEvidence(name, append(data, '\n'))
 }
 
-var deliverySecretShapes = regexp.MustCompile(`(?:ghs_[-A-Za-z0-9_]+_[0-9]+|scratch-broker-token-[A-Z2-7]+|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+|-----BEGIN (?:RSA )?PRIVATE KEY-----[\s\S]*?-----END (?:RSA )?PRIVATE KEY-----)`)
-
 func (r *deliveryRig) collectDeliveryEvidence() {
 	r.hub.SetWebhook("", "")
 	r.evidenceJSON("github-requests.json", r.hub.Requests())
@@ -1253,13 +1305,19 @@ func (r *deliveryRig) collectDeliveryEvidence() {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		r.t.Errorf("inspect Oh My Pi sessions: %v", err)
 	}
-	r.scanEvidenceSecrets()
+	paths, err := scanEvidenceSecrets(r.evidence, r.evidenceSecrets())
+	for _, path := range paths {
+		r.t.Errorf("a sign-in value reached evidence file %s", path)
+	}
+	if err != nil {
+		r.t.Errorf("scan delivery evidence for sign-in values: %v", err)
+	}
 }
 
-func (r *deliveryRig) scanEvidenceSecrets() {
-	secrets := map[string]bool{r.envoyToken: true, r.webhookSecret: true}
+func (r *deliveryRig) evidenceSecrets() []string {
+	secrets := []string{r.envoyToken, r.webhookSecret}
 	if r.dispatch != nil {
-		secrets[r.dispatch.token] = true
+		secrets = append(secrets, r.dispatch.token)
 	}
 	for _, path := range r.secretFiles {
 		data, err := os.ReadFile(path)
@@ -1267,40 +1325,17 @@ func (r *deliveryRig) scanEvidenceSecrets() {
 			r.t.Errorf("read a private fixture key for the evidence scan: %v", err)
 			continue
 		}
-		secrets[base64.StdEncoding.EncodeToString(data)] = true
+		secrets = append(secrets, base64.StdEncoding.EncodeToString(data))
 		for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
 			if line != "" && !strings.HasPrefix(line, "-----") {
-				secrets[line] = true
+				secrets = append(secrets, line)
 			}
 		}
 	}
 	if body, err := os.ReadFile(r.modelJournal); err == nil {
-		for _, line := range strings.Split(strings.TrimSpace(string(body)), "\n") {
-			secrets[line] = true
-		}
+		secrets = append(secrets, strings.Split(strings.TrimSpace(string(body)), "\n")...)
 	} else if !errors.Is(err, os.ErrNotExist) {
 		r.t.Errorf("read the private model key record: %v", err)
 	}
-	delete(secrets, "")
-	err := filepath.WalkDir(r.evidence, func(path string, entry fs.DirEntry, err error) error {
-		if err != nil || !entry.Type().IsRegular() {
-			return err
-		}
-		data, err := os.ReadFile(path)
-		if err != nil {
-			return err
-		}
-		clean := deliverySecretShapes.ReplaceAll(data, []byte("[credential removed]"))
-		for secret := range secrets {
-			clean = bytes.ReplaceAll(clean, []byte(secret), []byte("[credential removed]"))
-		}
-		if !bytes.Equal(data, clean) {
-			r.t.Errorf("a sign-in value reached evidence file %s", path)
-			return os.WriteFile(path, clean, 0o600)
-		}
-		return nil
-	})
-	if err != nil {
-		r.t.Errorf("scan delivery evidence for sign-in values: %v", err)
-	}
+	return secrets
 }

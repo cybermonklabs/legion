@@ -284,6 +284,25 @@ harness_test(
 )
 
 bun_test(
+    name = "bun_test_airlock",
+    size = "small",
+    srcs = ["airlock.test.ts"],
+    bun_args = [
+        "--timeout=60000",
+        "scripts/e2e/lib/airlock.test.ts",
+    ],
+    data = [
+        "airlock.sh",
+        "github-apps.sh",
+        "script-functions.ts",
+        "//packages/test-fixtures:srcs",
+    ],
+    directory = "",
+    script = None,
+    tools = ["jq"],
+)
+
+bun_test(
     name = "bun_test_session_model_proxy",
     size = "small",
     srcs = ["session-model-proxy.test.ts"],

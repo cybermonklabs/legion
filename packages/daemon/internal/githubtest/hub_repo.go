@@ -105,7 +105,7 @@ func (h *Hub) serveRepository(w http.ResponseWriter, r *http.Request, g *hubRepo
 		if branch == g.defaultBranch && len(g.required) != 0 {
 			rules = append(rules, map[string]any{"type": "required_status_checks", "ruleset_source_type": "Repository",
 				"ruleset_source": g.fullName(), "ruleset_id": 1, "parameters": map[string]any{
-					"strict_required_status_checks_policy": true, "required_status_checks": g.checkContexts("integration_id")}})
+					"strict_required_status_checks_policy": false, "required_status_checks": g.checkContexts("integration_id")}})
 		}
 		hubJSON(w, 200, rules)
 		return true
@@ -262,7 +262,9 @@ func (g *hubRepository) branch(w http.ResponseWriter, tail string) {
 		return
 	}
 	protected := branch == g.defaultBranch && len(g.required) != 0
-	checks := map[string]any{"strict": true, "contexts": g.required, "checks": g.checkContexts("app_id")}
+	// The scenarios' rule: gate passes on every pull request that adds no .fail-me file, so a
+	// branch behind its base may merge and the Hub advertises no up-to-date requirement.
+	checks := map[string]any{"strict": false, "contexts": g.required, "checks": g.checkContexts("app_id")}
 	switch {
 	case !protection && !statusChecks:
 		hubJSON(w, 200, map[string]any{"name": branch, "commit": map[string]string{"sha": head}, "protected": protected})

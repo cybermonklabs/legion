@@ -3,17 +3,20 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -22,6 +25,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
+	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/testcontainers/testcontainers-go"
 	"github.com/testcontainers/testcontainers-go/network"
@@ -36,9 +40,10 @@ type singleNodeServices struct {
 	issuerURL, accountFile                   string
 	js                                       nats.JetStreamContext
 	listenerLog                              func(context.Context) ([]byte, error)
+	stopListener                             func()
 }
 
-func startSingleNodeServices(t *testing.T, ci bool) *singleNodeServices {
+func startSingleNodeServices(t *testing.T, ci bool, hub *githubtest.Hub) *singleNodeServices {
 	t.Helper()
 	mode := os.Getenv("LEGION_E2E_SERVICES")
 	if mode == "" {
@@ -54,14 +59,21 @@ func startSingleNodeServices(t *testing.T, ci bool) *singleNodeServices {
 			t.Fatalf("Docker unavailable for LEGION_E2E_SERVICES=containers: %v %s", err, strings.TrimSpace(string(out)))
 		}
 		s.source = singleNodeSource(t)
-		s.startContainers(t, ci)
+		s.startContainers(t, ci, hub)
 	case "host":
 		s.source = singleNodeSource(t)
-		s.startHost(t, ci)
+		s.startHost(t, ci, hub)
 	default:
 		t.Fatalf("LEGION_E2E_SERVICES=%q, want containers or host", mode)
 	}
 	s.webhookURL = s.listenerURL + "/webhook/github"
+	for _, endpoint := range []string{s.listenerURL, s.natsURL} {
+		u, err := url.Parse(endpoint)
+		if err != nil || u.Hostname() == "" {
+			t.Fatalf("single-node endpoint %q has no hostname: %v", endpoint, err)
+		}
+		hub.AllowDirect(u.Hostname())
+	}
 	if err := singleNodeAwait(t.Context(), time.Minute, func(ctx context.Context) error {
 		return s.listenerReady(ctx)
 	}); err != nil {
@@ -135,11 +147,11 @@ func (s *singleNodeServices) provision(t *testing.T, ci bool) {
 	}
 }
 
-func (s *singleNodeServices) startContainers(t *testing.T, ci bool) {
+func (s *singleNodeServices) startContainers(t *testing.T, ci bool, hub *githubtest.Hub) {
 	t.Helper()
 	t.Setenv("TESTCONTAINERS_RYUK_DISABLED", "true")
 	ctx := t.Context()
-	image := singleNodeListenerImage(t, s.source)
+	image := singleNodeListenerImage(t, s.source, hub)
 	bridge, err := network.New(ctx)
 	if err != nil {
 		t.Fatalf("create single-node Docker network: %v", err)
@@ -254,7 +266,7 @@ func singleNodeRemoveContainer(t *testing.T, ctr testcontainers.Container) {
 	})
 }
 
-func singleNodeListenerImage(t *testing.T, source string) string {
+func singleNodeListenerImage(t *testing.T, source string, hub *githubtest.Hub) string {
 	t.Helper()
 	if image := os.Getenv("LEGION_E2E_ENVOY_IMAGE"); image != "" {
 		return image
@@ -281,6 +293,8 @@ func singleNodeListenerImage(t *testing.T, source string) string {
 			t.Fatal(err)
 		}
 		cmd := exec.CommandContext(t.Context(), "docker", "build", "-f", dockerfile, "--build-arg", "LEGION_COMMIT="+revision, "-t", image, source)
+		// The docker client talks only to its daemon; the build's layers run in the daemon,
+		// outside the Hub guard. A proxy here could only misroute a tcp DOCKER_HOST.
 		cmd.Stdout, cmd.Stderr = file, file
 		if err := errors.Join(cmd.Run(), file.Close()); err != nil {
 			out, _ := os.ReadFile(log)
@@ -297,7 +311,7 @@ func singleNodeListenerImage(t *testing.T, source string) string {
 	return image
 }
 
-func (s *singleNodeServices) startHost(t *testing.T, ci bool) {
+func (s *singleNodeServices) startHost(t *testing.T, ci bool, hub *githubtest.Hub) {
 	t.Helper()
 	natsBin := os.Getenv("LEGION_E2E_NATS_BIN")
 	if natsBin == "" {
@@ -308,21 +322,23 @@ func (s *singleNodeServices) startHost(t *testing.T, ci bool) {
 	} else {
 		port := singleNodeFreePort(t)
 		s.natsURL = "nats://127.0.0.1:" + port
-		startSingleNodeProcess(t, "nats", exec.Command(natsBin, "-js", "-a", "127.0.0.1", "-p", port, "-sd", t.TempDir()))
+		cmd := exec.Command(natsBin, "-js", "-a", "127.0.0.1", "-p", port, "-sd", t.TempDir())
+		cmd.Env = append(fixtureenv.Isolated(t.TempDir()), hub.Env()...)
+		startSingleNodeProcess(t, "nats", cmd)
 	}
 	s.provision(t, ci)
 	s.startIdentity(t, "127.0.0.1")
 	port := singleNodeFreePort(t)
-	cmd := exec.Command(singleNodeEnvoyBinary(t, s.source, "listener"))
-	cmd.Env = fixtureenv.Isolated(t.TempDir())
+	cmd := exec.Command(singleNodeEnvoyBinary(t, s.source, "listener", hub))
+	cmd.Env = append(fixtureenv.Isolated(t.TempDir()), hub.Env()...)
 	for key, value := range s.listenerEnv(s.natsURL, "127.0.0.1", port, ci) {
 		cmd.Env = append(cmd.Env, key+"="+value)
 	}
-	s.listenerLog = startSingleNodeProcess(t, "listener", cmd)
+	s.listenerLog, s.stopListener = startSingleNodeProcess(t, "listener", cmd)
 	s.listenerURL = "http://127.0.0.1:" + port
 }
 
-func singleNodeEnvoyBinary(t *testing.T, source, name string) string {
+func singleNodeEnvoyBinary(t *testing.T, source, name string, hub *githubtest.Hub) string {
 	t.Helper()
 	command := "./cmd/" + name
 	if os.Getenv("LEGION_TEST_BUILD_BAZEL") == "1" && os.Getenv("LEGION_E2E_SOURCE") == "" {
@@ -335,6 +351,9 @@ func singleNodeEnvoyBinary(t *testing.T, source, name string) string {
 	}
 	cmd := exec.CommandContext(t.Context(), "go", append(args, command)...)
 	cmd.Dir = filepath.Join(source, "packages", "envoy")
+	// The guard also forwards requests to the Go module proxy, which uses a public CA.
+	cmd.Env = append(os.Environ(), hub.Env()...)
+	cmd.Env = append(cmd.Env, "SSL_CERT_DIR=/etc/ssl/certs:/etc/pki/tls/certs", "ALL_PROXY=", "all_proxy=")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("build %s from %s: %v\n%s", name, source, err, out)
 	}
@@ -354,7 +373,7 @@ func singleNodeFreePort(t *testing.T) string {
 	return strconv.Itoa(port)
 }
 
-func startSingleNodeProcess(t *testing.T, name string, cmd *exec.Cmd) func(context.Context) ([]byte, error) {
+func startSingleNodeProcess(t *testing.T, name string, cmd *exec.Cmd) (func(context.Context) ([]byte, error), func()) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), name+".log")
 	log, err := os.Create(path)
@@ -366,23 +385,46 @@ func startSingleNodeProcess(t *testing.T, name string, cmd *exec.Cmd) func(conte
 		_ = log.Close()
 		t.Fatalf("start single-node %s: %v", name, err)
 	}
-	done := make(chan error, 1)
-	go func() { done <- errors.Join(cmd.Wait(), log.Close()) }()
-	t.Cleanup(func() {
-		if err := cmd.Process.Signal(syscall.SIGTERM); err != nil && !errors.Is(err, os.ErrProcessDone) {
-			t.Errorf("signal single-node %s: %v", name, err)
+	type processExit struct{ wait, close error }
+	done := make(chan processExit, 1)
+	go func() { done <- processExit{cmd.Wait(), log.Close()} }()
+	stop := sync.OnceFunc(func() {
+		select {
+		case exit := <-done:
+			t.Errorf("single-node %s exited before teardown (wait: %v, log: %v)", name, exit.wait, exit.close)
+			return
+		default:
+		}
+		signalErr := cmd.Process.Signal(syscall.SIGTERM)
+		if signalErr != nil {
+			t.Errorf("signal single-node %s: %v", name, signalErr)
 		}
 		select {
-		case err := <-done:
-			if err != nil {
-				t.Errorf("single-node %s process exit: %v", name, err)
+		case exit := <-done:
+			if name != "listener" {
+				if err := errors.Join(exit.wait, exit.close); err != nil {
+					t.Errorf("single-node %s process exit: %v", name, err)
+				}
+				return
 			}
-		case <-time.After(15 * time.Second):
+			// The listener exits 1 after an ordered shutdown.
+			data, readErr := os.ReadFile(path)
+			var status *exec.ExitError
+			complete := bytes.Contains(data, []byte(`"msg":"envoy-listener shutdown complete"`))
+			if signalErr != nil || exit.close != nil || readErr != nil ||
+				!errors.As(exit.wait, &status) || status.ExitCode() != 1 || !complete {
+				t.Errorf("single-node listener did not complete shutdown (wait: %v, log: %v, completion line: %t)", exit.wait, errors.Join(exit.close, readErr), complete)
+			} else {
+				t.Log("single-node listener recorded shutdown completion and exited 1 after SIGTERM")
+			}
+		case <-time.After(45 * time.Second):
 			killErr := cmd.Process.Kill()
-			t.Errorf("single-node %s did not exit after SIGTERM: %v", name, errors.Join(killErr, <-done))
+			exit := <-done
+			t.Errorf("single-node %s did not exit after SIGTERM: %v", name, errors.Join(killErr, exit.wait, exit.close))
 		}
 	})
-	return func(context.Context) ([]byte, error) { return os.ReadFile(path) }
+	t.Cleanup(stop)
+	return func(context.Context) ([]byte, error) { return os.ReadFile(path) }, stop
 }
 
 func (s *singleNodeServices) listenerReady(ctx context.Context) error {

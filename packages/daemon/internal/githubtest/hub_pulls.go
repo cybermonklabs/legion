@@ -269,7 +269,7 @@ func (h *Hub) mergePull(w http.ResponseWriter, r *http.Request, g *hubRepository
 		return
 	}
 	before := g.heads()
-	if merge.SHA != before[p.Head] || merge.SHA == "" {
+	if merge.SHA != "" && merge.SHA != before[p.Head] {
 		hubMessage(w, 409, "Head branch was modified")
 		return
 	}

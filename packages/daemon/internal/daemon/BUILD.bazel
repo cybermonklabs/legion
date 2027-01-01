@@ -616,6 +616,8 @@ filegroup(
         "approved_version_news_live_test.go",
         "approved_version_news_part_one_steps_live_test.go",
         "approved_version_news_seed_live_test.go",
+        "delivery_rig_live_test.go",
+        "single_node_acceptance_live_test.go",
     ],
     visibility = ["//scripts/e2e/lib:__pkg__"],
 )
