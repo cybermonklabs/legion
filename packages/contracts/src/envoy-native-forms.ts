@@ -52,6 +52,7 @@ export type FieldKind =
   | "subject"
   | "project"
   | "project_key"
+  | "project_keys"
   | "protected_projects"
   | "envelope";
 
@@ -93,7 +94,7 @@ type Scalar<K> = K extends "uint" | "time"
         ? readonly bigint[]
         : K extends "mentions"
           ? Readonly<Record<string, string>>
-          : K extends "protected_projects"
+          : K extends "project_keys" | "protected_projects"
             ? readonly string[]
             : string;
 type Table<T> = Forms<Extract<keyof T, string>>;
@@ -472,6 +473,10 @@ function readValue(
       return reader.matching(name, isOriginProject, "a project key or empty");
     case "project_key":
       return reader.matching(name, (t) => PROJECT_KEY_PATTERN.test(t), "a project key");
+    case "project_keys": {
+      const keys = checkProjectKeys(reader, name, reader.array(name), maxOf(field));
+      return keys.length > 0 ? keys : reader.fail(`${name} is empty`);
+    }
     case "protected_projects":
       return readProtectedProjects(reader, name, maxOf(field));
     case "envelope": {
@@ -585,6 +590,7 @@ function writeValue(forms: Forms, field: FormField, value: unknown): string {
     case "mentions":
       if (!isObject(value)) throw new TypeError(`${field.name} is not an object`);
       return mentionsText(value as Record<string, string>);
+    case "project_keys":
     case "protected_projects":
       if (!Array.isArray(value)) throw new TypeError(`${field.name} is not a list`);
       return JSON.stringify(value);
@@ -694,6 +700,8 @@ function valueMaxBytes(forms: Forms, field: FormField): number {
       return "true".length;
     case "uints":
       return textListMaxBytes(maxOf(field), rangeOf(field).most.toString().length);
+    case "project_keys":
+      return textListMaxBytes(maxOf(field), PROJECT_KEY_MAX_BYTES);
     case "protected_projects":
       return (
         textListMaxBytes(maxOf(field), PROJECT_KEY_MAX_BYTES) +
