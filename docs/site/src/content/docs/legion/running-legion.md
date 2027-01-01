@@ -921,6 +921,10 @@ What each part is for:
   `owner-alone`.
   An issue of `owner` takes the plan its owner gives with `register_plan`.
   An issue of `default` normally runs the project's `default_steps`.
+  Arrange `default_steps` so a later task checks each implementation in the generated plan.
+  `legion config check` reports a missing check.
+  At startup Legion logs the same warning and continues work on plans it has already selected.
+  It tells an issue's architect why it cannot select an unchecked default plan.
   An issue of `owner-alone` is done by its owner alone, as both its implementer and its acceptance.
   One opened from a pull request gets only its owner's acceptance, which merges that pull request.
   Once Legion has selected the arm's plan for a `default` or `owner-alone` issue, its owner can

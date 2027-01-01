@@ -245,6 +245,7 @@ filegroup(
     srcs = glob(["fixtures/github/recorded/*"]),
     visibility = [
         "//packages/dispatch:__pkg__",
+        "//packages/envoy/cmd/dispatch:__pkg__",
         "//packages/envoy/cmd/listener:__pkg__",
         "//packages/envoy/contractshape:__pkg__",
         "//packages/envoy/githubbody:__pkg__",
@@ -1009,6 +1010,7 @@ sh_binary(
         "//packages/envoy/internal/cipher:__subpackages__",
         "//packages/envoy/internal/dispatch/api:__subpackages__",
         "//packages/envoy/internal/dispatch/docs:__pkg__",
+        "//packages/envoy/internal/dispatch/github:__pkg__",
         "//packages/envoy/internal/dispatch/githubapi:__pkg__",
         "//packages/envoy/internal/dispatch/githubreads:__pkg__",
         "//packages/envoy/internal/dispatch/inbox/integration:__pkg__",

@@ -1364,6 +1364,13 @@ func (e SessionEntry) OwnerFor(principal, key string) EntryOwner {
 	return OwnerAnother
 }
 
+// NamesKey says whether the entry's admission token names this key, whatever principal it names.
+// An empty key names nothing.
+func (e SessionEntry) NamesKey(key string) bool {
+	admission, named := admissionOf(e.AdmissionToken)
+	return named && key != "" && admission.ofKey(key)
+}
+
 // EntryCheck judges the entry that a write replaces or a deletion removes, and answers the error to
 // refuse it with, nil to go on. A session with no entry is not judged.
 type EntryCheck func(stored SessionEntry) error

@@ -765,6 +765,12 @@ func TestNewOutboxRowRefusesInvalidPayloads(t *testing.T) {
 		{name: "the words of a start that name a session", payload: AgentMessage{Role: claim.RoleImplementer, Start: true, Session: "ses_implementer", Text: "Thanks."}, reason: "carry no session and no decision of their own"},
 		{name: "the words of a start that carry a decision", payload: AgentMessage{Role: claim.RoleImplementer, Start: true, Text: "Thanks.",
 			Decision: &AgentMessageDecision{ID: "dispatch:34"}}, reason: "carry no session and no decision of their own"},
+		{name: "a start's message with a text and its start", payload: AgentMessage{Role: claim.RoleImplementer, Start: true, Text: "Thanks.",
+			Of: &StartOf{Agent: "legion-legion-legion-208-implementer"}}, reason: "only a start's message without a text names the start"},
+		{name: "a start's message whose start names no agent", payload: AgentMessage{Role: claim.RoleImplementer, Start: true, Of: &StartOf{}},
+			reason: "and the agent of that start"},
+		{name: "a message for a released agent that names a start", payload: AgentMessage{Role: claim.RoleImplementer, Session: "ses_implementer",
+			Of: &StartOf{Agent: "legion-legion-legion-208-implementer"}}, reason: "only a start's message without a text names the start"},
 		{name: "a state change of no project", payload: stateChange("", "run", phaseMoved), reason: `the project "", which is no bare Dispatch project key`},
 		{name: "a state change keyed by an issue rather than its project", payload: stateChange("LEGION-208", "run", phaseMoved), reason: `the project "LEGION-208", which is no bare Dispatch project key`},
 		{name: "a state change of a one-letter project", payload: stateChange("L", "run", phaseMoved), reason: `the project "L", which is no bare Dispatch project key`},
@@ -1121,6 +1127,11 @@ func TestAnAgentMessageRowDecodesWithAndWithoutADecision(t *testing.T) {
 		{name: "the words of a start, for the session its claim runs",
 			payload: `{"role":"architect","claim":"legion-legion-legion-208-architect","session":"","start":true,"text":"Your wait ended by answer."}`,
 			want:    AgentMessage{Role: claim.RoleArchitect, Claim: "legion-legion-legion-208-architect", Start: true, Text: "Your wait ended by answer."}},
+		{name: "a start whose text is not written yet",
+			payload: `{"role":"architect","session":"","start":true,"text":"","of":{"agent":"legion-legion-legion-208-architect","news":true,` +
+				`"request":{"op":"start","tree":"LEGION-208","role":"architect","generation":3,"news":true}}}`,
+			want: AgentMessage{Role: claim.RoleArchitect, Start: true, Of: &StartOf{Agent: "legion-legion-legion-208-architect", News: true,
+				Request: SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleArchitect, Generation: 3, News: true}}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			row := OutboxRow{ID: 71, Kind: OutboxKindAgentMessage, Issue: "LEGION-208", Payload: json.RawMessage(tc.payload)}

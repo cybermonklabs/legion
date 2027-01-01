@@ -56,7 +56,7 @@ func (s *Server) writeArtifactChanges(w http.ResponseWriter, r *http.Request, ar
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	changes, err := compareVersions(before, after, comparisonHooks{})
+	changes, err := compareVersions(r.Context(), before, after, comparisonHooks{})
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -137,10 +137,10 @@ type cutBlock struct {
 	node *pmdoc.Node
 }
 
-func compareVersions(before, after versions.Stored, hooks comparisonHooks) (documents.ArtifactChanges, error) {
+func compareVersions(ctx context.Context, before, after versions.Stored, hooks comparisonHooks) (documents.ArtifactChanges, error) {
 	changes := documents.ArtifactChanges{Sections: []documents.ArtifactSectionChange{}, Blocks: []documents.ArtifactBlockChange{}}
 	if before.Text != after.Text {
-		read, _, err := pmdoc.UnderOneSchema(func(pmdoc.Schema) ([2]cutVersion, error) {
+		read, _, err := pmdoc.UnderOneSchema(ctx, func(pmdoc.Schema) ([2]cutVersion, error) {
 			earlier, err := readCutVersion(before, hooks)
 			if err != nil {
 				return [2]cutVersion{}, err

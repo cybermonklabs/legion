@@ -220,6 +220,7 @@ type Service struct {
 	schemaSwitches      atomic.Uint64
 	residentBytes       atomic.Int64
 	metered             roomMetrics
+	scopes              scopeMetrics
 	appendFigures       roomAppendFigures
 	holdTimings         holdTimings
 	settlementWakeups   atomic.Uint64
@@ -620,6 +621,7 @@ func New(deps Deps) *Service {
 	service.log().Info("dispatch: document rooms' limits", "read_budget_bytes", readBudget,
 		"open_documents_limit_bytes", roomLimit, "max_doc_connections", connectionCap)
 	service.metered.register(deps.Metrics, service)
+	service.scopes.register(deps.Metrics)
 	transport := deps.Rooms
 	if transport == nil {
 		transport = roombus.Unreachable()

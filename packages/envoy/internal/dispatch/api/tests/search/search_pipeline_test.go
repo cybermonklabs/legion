@@ -42,6 +42,9 @@ var searchPipelineChanges = map[string]func(*search.SearchPipelineInputsForTest)
 	"KeepWarmIdentity": func(inputs *search.SearchPipelineInputsForTest) {
 		inputs.KeepWarmIdentity = "azure:example.services.ai.azure.com/embed-v-4-0"
 	},
+	"RerankerIdentity":  func(inputs *search.SearchPipelineInputsForTest) { inputs.RerankerIdentity = "reverse" },
+	"RerankerTimeout":   func(inputs *search.SearchPipelineInputsForTest) { inputs.RerankerTimeout = time.Second },
+	"RerankEverySearch": func(inputs *search.SearchPipelineInputsForTest) { inputs.RerankEverySearch = true },
 	"OneKeywordList":    func(inputs *search.SearchPipelineInputsForTest) { inputs.OneKeywordList = true },
 	"OneListRestricted": func(inputs *search.SearchPipelineInputsForTest) { inputs.OneListRestricted = true },
 }

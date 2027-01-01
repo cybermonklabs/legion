@@ -337,7 +337,7 @@ func (c *CIIntake) clearHolderGauges() {
 	if c.replayer == nil {
 		return
 	}
-	c.metrics.lag.Set(0)
+	c.metrics.lag.set(bus.CIConsumerState{})
 	c.metrics.oldestPending.Set(0)
 	c.metrics.bound.Set(0)
 }

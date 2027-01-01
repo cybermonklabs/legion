@@ -1157,6 +1157,45 @@ func prepareTaskProcess(ctx context.Context, spec runtime.SpawnSpec) error {
 	return nil
 }
 
+// ImportedFailedLaunchCauses lists the failure causes that allow a predecessor's launch to resume.
+func ImportedFailedLaunchCauses() []string {
+	return []string{string(CauseLaunchRefused), string(CauseNeverRegistered)}
+}
+
+// ResumeImportedFailedTaskClaim requeues a failed claim in its kept session.
+// It checks that the import still owns the launch while holding the machine's lock.
+func (m *Machine) ResumeImportedFailedTaskClaim(ctx context.Context, generation uint64, imported func(context.Context) (bool, error)) (bool, error) {
+	m.mu.Lock()
+	defer m.unlock()
+	if err := m.rereadWait(); err != nil {
+		return false, err
+	}
+	if err := m.withheld(); err != nil {
+		return false, err
+	}
+	before := m.claim
+	if generation == 0 || before.Generation != generation || before.State != StateFailed ||
+		before.Over || before.Locator != nil || before.Session == "" || before.StopHolds() ||
+		!slices.Contains(ImportedFailedLaunchCauses(), string(before.FailureCause)) {
+		return false, nil
+	}
+	if ok, err := imported(ctx); !ok || err != nil {
+		return false, err
+	}
+	m.claim.Budgets, m.claim.PendingCause = Budgets{}, ""
+	m.claim.Failure, m.claim.FailureCause, m.claim.FailedAt = "", "", time.Time{}
+	m.claim.LeakCheckCause = ""
+	m.markTaskProcessQueued()
+	if err := m.persist(ctx); err != nil {
+		m.claim = before
+		return false, err
+	}
+	m.report(copyClaim(m.claim), StateQueued)
+	m.log.Info("supervise: a task claim the release before failed at its launch is queued again in its kept session",
+		"generation", generation, "session", m.claim.Session)
+	return true, nil
+}
+
 func (m *Machine) StartTaskProcess(ctx context.Context, startBinding string, prepare func(context.Context, uint64, string) error) error {
 	return m.startTaskProcess(ctx, startBinding, nil, nil, prepare)
 }

@@ -153,12 +153,13 @@ BROKER_REFERENCE_SOURCES = 'packages/envoy'
 BROKER_REFERENCE_PACKAGE = 'docs/site'
 GRANT = 'packages/envoy/natsgrant'
 ENVOY = 'packages/envoy'
+MOUNTS_ROUTES = (API, DISPATCH + '/routes', DISPATCH + '/app', DISPATCH + '/platform/routing', ENVOY + '/cmd/dispatch')
 DEAD_CODE = ENVOY + '/checks/dead-code'
 SUBJECT_ORDER = ENVOY + '/checks/subject-order'
 PLUGINS = ('packages/pi-envoy', 'packages/pi-legion')
 BUNDLED_BY_PLUGINS = ('packages/contracts', 'packages/envoy-client', 'packages/pi-shared')
 SCHEMAS_AT_IMPORT = {'bun_test_schemas_at_import'}
-API_DOCUMENT = re.compile(r'packages/contracts/(schemas/dispatch-openapi(-v2|-test-hooks)?/.+|'
+API_DOCUMENT = re.compile(r'packages/contracts/(schemas/dispatch-openapi(-v2|-internal|-test-hooks)?/.+|'
                           r'scripts/(gen-api|openapi-files)\.ts)')
 API_DOCUMENT_READERS = {
     ENVOY + '/cmd/dispatch': {'openapi_check', 'openapi_hooks_check'},
@@ -456,7 +457,7 @@ def related_targets(changed, definitions, script_tests, census):
         targets.update(dict.fromkeys(PLUGINS, SCHEMAS_AT_IMPORT))
     if changed & FENCE_INPUTS:
         targets[FENCE] = RELATED_TESTS[FENCE]
-    if any(within(name, tree) for name in changed for tree in (API, DISPATCH + '/routes')):
+    if any(within(name, tree) for name in changed for tree in MOUNTS_ROUTES):
         targets[SERVED_ROUTES] = RELATED_TESTS[SERVED_ROUTES]
     if any(within(name, AGENT_SESSION) for name in changed):
         targets[AGENT_SESSION_LEAN] = RELATED_TESTS[AGENT_SESSION_LEAN]

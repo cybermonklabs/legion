@@ -28,9 +28,9 @@ import {
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { useDispatchSignIn } from "../credentials/logic/capabilities";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { endedWithoutVerdict, stoppedWriteNote, writeFailure } from "../writes/keyed-write";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
-import { refusedNote, stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
+import { refusedNote, useDrawn, useKeyedWrite } from "../writes/useKeyedWrite";
 import { signedInLogin } from "../writes/write-store";
 import { EditTokenDialog, NewTokenDialog, type NewTokenInput } from "./AgentTokenDialogs";
 import { isLive, type TokenActions, TokenList } from "./AgentTokenList";
@@ -117,13 +117,7 @@ export function AgentTokensSection(): ReactNode {
     lost: LostMint;
     candidates: readonly AgentToken[];
   } | null>(null);
-  const mounted = useRef(false);
-  useLayoutEffect(() => {
-    mounted.current = true;
-    return () => {
-      mounted.current = false;
-    };
-  }, []);
+  const drawn = useDrawn(true);
   const { copy, reset: resetCopyStatus, status: copyStatus } = useCopyFeedback();
   // A token passes its expiry while the page is open: the list reads the clock on the tick every
   // relative time follows, so the token moves under the ended tokens within it.
@@ -290,7 +284,7 @@ export function AgentTokensSection(): ReactNode {
     setReplacement({ candidates, lost });
     try {
       await revokeToken.mutateAsync(token.id);
-      if (!mounted.current || signedInLogin(queryClient) !== login) return;
+      if (!drawn.current || signedInLogin(queryClient) !== login) return;
       await createToken.mutateAsync({
         before: listedIds(),
         expiresAt: token.expires_at,
@@ -336,6 +330,15 @@ export function AgentTokensSection(): ReactNode {
     revoking: revokeToken.isPending,
   };
   const edited = tokens.data?.find((token) => token.id === editing);
+  const scopesFailure =
+    edited === undefined || !setTokenScopes.isError || setTokenScopes.variables?.id !== edited.id
+      ? undefined
+      : writeFailure(
+          setTokenScopes,
+          `the scopes of ${edited.name}`,
+          "changed",
+          refusedNote(`change what ${edited.name} may do`, setTokenScopes.error)
+        );
   const callerRefusal = me.isError
     ? {
         message: CALLER_UNREAD,
@@ -350,22 +353,28 @@ export function AgentTokensSection(): ReactNode {
       : mintError?.code === "TOKEN_PROJECTS_INPUT"
         ? mintError.message
         : undefined;
-  const mintRefusal = (retryable: boolean) =>
-    createToken.isError
-      ? {
-          message:
-            (!retryable && createToken.error instanceof SendStoppedError
-              ? stoppedWriteNote("the new agent token", "made", {
-                  anew: "Create token sends what the form shows now.",
-                  stopped: createToken.error,
-                })
-              : stoppedNote(createToken, "the new agent token", "made")) ??
-            projectRefusalMessage ??
-            "Couldn't create the agent token.",
-          onRetry: retryable && projectRefusalMessage === undefined ? createToken.retry : undefined,
-          retrying: createToken.isPending,
-        }
-      : undefined;
+  const mintFailure = writeFailure(
+    createToken,
+    "the new agent token",
+    "made",
+    "Couldn't create the agent token.",
+    projectRefusalMessage
+  );
+  const mintRefusal = (retryable: boolean) => {
+    if (!createToken.isError) return undefined;
+    const { error } = createToken;
+    return {
+      message:
+        !retryable && projectRefusalMessage === undefined && endedWithoutVerdict(error)
+          ? stoppedWriteNote("the new agent token", "made", {
+              anew: "Create token sends what the form shows now.",
+              stopped: error,
+            })
+          : mintFailure.message,
+      onRetry: retryable && mintFailure.retryable ? createToken.retry : undefined,
+      retrying: createToken.isPending,
+    };
+  };
   const refusedMint = newTokenOpen ? undefined : mintRefusal(true);
 
   return (
@@ -616,16 +625,13 @@ export function AgentTokensSection(): ReactNode {
           onSave={(scopes) => setTokenScopes.mutate({ id: edited.id, name: edited.name, scopes })}
           person={me.data?.person ?? undefined}
           refusal={
-            setTokenScopes.isError && setTokenScopes.variables?.id === edited.id ? (
+            scopesFailure === undefined ? null : (
               <QueryError
-                message={
-                  stoppedNote(setTokenScopes, `the scopes of ${edited.name}`, "changed") ??
-                  refusedNote(`change what ${edited.name} may do`, setTokenScopes.error)
-                }
-                onRetry={setTokenScopes.retry}
+                message={scopesFailure.message}
+                onRetry={scopesFailure.retryable ? setTokenScopes.retry : undefined}
                 retrying={setTokenScopes.isPending}
               />
-            ) : null
+            )
           }
           saving={setTokenScopes.isPending}
           token={edited}

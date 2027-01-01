@@ -482,6 +482,28 @@ func TestThePremortemRouteCountsItsRetirementsEventOnceItCommits(t *testing.T) {
 	}
 }
 
+// The conversion retires its document in the running server, so with recipients recorded at the
+// commit the retirement's event has them as every other write's has.
+func TestTheRetirementOfAConvertedPremortemRecordsItsRecipientsAtTheCommit(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewPremortemRigOn(t, testserver.TestServerOptions{RecipientsAtCommit: true})
+	testserver.AwaitSettledDocuments(t, rig.Database)
+	w := &testserver.AtCommitWorld{Handler: rig.Handler, Database: rig.Database, Deps: rig.Deps}
+	w.Route(t, rig.Issue, "session:"+apitest.AtCommitRouted)
+	since := w.Since(t)
+	w.Must(t, http.MethodPost, "/api/v1/issues/"+rig.Issue+"/artifacts/"+rig.Slug+"/premortem-convert",
+		map[string]any{"prevented_by": rig.PremortemMap()}, "alice")
+
+	event := w.Written(t, model.DocumentRetiredEventType, since)
+	_, named := w.Describe(t, event)
+	if !w.Marked(t, event, named) {
+		t.Errorf("%s has no row in event_recipients_written", named)
+	}
+	if rows := w.RecipientRows(t, event, named); rows[apitest.SessionAddressee(apitest.AtCommitRouted)] != model.RecipientReasonRoute {
+		t.Errorf("%s: event_recipients holds %v, want %s with reason %s", named, rows, apitest.AtCommitRouted, model.RecipientReasonRoute)
+	}
+}
+
 func TestAConversionMapNamingACheckOfAnotherProjectWritesNothing(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewPremortemRig(t)
