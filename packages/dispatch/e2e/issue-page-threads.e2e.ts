@@ -1225,6 +1225,13 @@ test("an open ask opened in Threads draws the ask body, its replies and one box"
   });
 });
 
+// The shell rereads the pending credential requests, and the agent registry the states of the
+// agents that it names, every 15 s, with New thread open or not.
+const SHELL_POLLS: ReadonlySet<string> = new Set([
+  "/api/v1/agents/states",
+  "/api/v1/credential-requests",
+]);
+
 // SLOW(>=2s): the whole seed with two parties, then New thread opened twice, each send read back
 test("New thread sends a message to an agent, and the agent's reply comes back in that thread @phone", async ({
   browser,
@@ -1308,7 +1315,10 @@ test("New thread sends a message to an agent, and the agent's reply comes back i
           .filter((sent) => sent.method === "GET")
           .map((sent) => new URL(sent.path, "http://dispatch").pathname)
           .filter(
-            (path) => path !== "/api/v1/agents" && path !== `/api/v1/issues/${key}/collaborators`
+            (path) =>
+              path !== "/api/v1/agents" &&
+              path !== `/api/v1/issues/${key}/collaborators` &&
+              !SHELL_POLLS.has(path)
           ),
         "New thread's chooser reads what the @ picker does not"
       ).toEqual([]);
