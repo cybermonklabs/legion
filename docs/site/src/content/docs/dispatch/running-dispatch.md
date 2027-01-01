@@ -986,8 +986,10 @@ and one whose handler panicked as `5xx`. Those two read the request as its handl
 they reach a reply; an answer that streams keeps the class it was counted under at its first byte.
 Its 26 buckets run from 5 milliseconds to 60 seconds and hold each response-time limit Dispatch is
 judged by (0.3, 0.5, 1, 2 and 2.5 seconds), so the count of requests at or under a limit is exact.
-A series appears at the first request it counts. `/healthz`, `/livez`, `/metrics` and the web
-app's pages and files write no request line, so they are not timed.
+A series appears at the first request it counts. `/healthz`, `/livez`, `/metrics`, the web app's
+pages and the files of this build's web app write no request line, so they are not timed. A request
+under `/assets/` for a file that this build does not have writes one, under the route `/assets/`,
+when Dispatch looks for the file among those of other builds.
 
 `envoy_dispatch_priorities_request_duration_seconds` times each priorities read in the same way,
 labelled `api` (`v1` or `v2`), `form` (`summary` or `full`, the read that the handler chose) and
@@ -1475,7 +1477,7 @@ What a reader sees while two servers are serving:
 
 - A document that a server of the earlier version removes or makes again during the rollout can
   leave this version's record of it out of step: `envoy-dispatch census --store` then names it
-  `orphaned` or `gone`. An `orphaned` line says `no in-band cure, unless an older build's removal made it during a two-build roll: this build's block-index tick then states that node gone`.
+  `orphaned` or `gone`. An `orphaned` line says `no in-band cure, unless an older build's removal made it during a two-build roll: this build's object pass then states that node gone`.
 - Once the rollout is done, run `envoy-dispatch backfill-graph-store`. It gives each run of the
   command bar recorded before this version its interaction node, and it clears each `gone` line.
 - A comment that a server of the earlier version writes during the rollout, and a document block
@@ -1569,10 +1571,10 @@ The room-sync listener and sender always use `dispatch-listener <process id>` an
 | --- | ---: | ---: |
 | `api` or `api,rooms` | 78 | 0 |
 | `rooms` | 70 | 0 |
-| `worker` or `rooms,worker` | 140 | 50 |
-| `api,worker` or `all` | 142 | 50 |
+| `worker` or `rooms,worker` | 141 | 51 |
+| `api,worker` or `all` | 143 | 51 |
 
-A process without `worker` has no lease caller. With `worker` there are fifty, among them two for the keyword fill and its hold's renewal, one for the BM25 counts fill and the search word counts' walk after it, separate callers for the key fill, the anchor-artifact spelling fill, the merge window reconcile, its GitHub readiness repair, its GitHub readiness sweep and the merge window's evaluator, six for the CI intake's three holds and their renewals, two for the push sender's hold and its renewal, and four for the holds of the search upkeep and the embedding queue and their renewals.
+A process without `worker` has no lease caller. With `worker` there are fifty-one, among them one for the object pass, two for the keyword fill and its hold's renewal, one for the BM25 counts fill and the search word counts' walk after it, separate callers for the key fill, the anchor-artifact spelling fill, the merge window reconcile, its GitHub readiness repair, its GitHub readiness sweep and the merge window's evaluator, six for the CI intake's three holds and their renewals, two for the push sender's hold and its renewal, and four for the holds of the search upkeep and the embedding queue and their renewals.
 
 ### Delivery-rank cutover
 

@@ -38,11 +38,11 @@ func TestEachJobStartsOnlyInTheRolesOfItsRow(t *testing.T) {
 	api = append(api, "change planner")
 	worker := []string{
 		"keyword fill", "outbox publisher", "embedding queue", "key fill", "session tuples", "meaning vectors fill",
-		"meaning vector index build", "meaning vector prewarm", "search items worker", "file text extractor", "search counts", "anchor artifact spelling fill", "search index build", "index retirement", "search index compaction",
+		"meaning vector index build", "meaning vector prewarm", "search items worker", "file text extractor", "search counts", "anchor artifact spelling fill", "search index build", "index retirement", "search index compaction", "search index write-out", "search pages warm-up",
 		"owed index build", "merge window journal prune",
 		"search upkeep", "search upkeep recount",
 		"settlement resumption", "term statistics refresh", "task progress reconciliation", "reference excerpt reconciliation",
-		"compaction sweep", "display tree fill", "version pass", "HNSW freeze", "edit notices", "block index reconciliation", "decision step",
+		"compaction sweep", "display tree fill", "version pass", "HNSW freeze", "edit notices", "block index reconciliation", "decision step", "object nodes",
 		"refs forms reconciliation", "issue ask repair", "GitHub reads copy", "webhook redelivery sweep", "CI reconcile",
 		"CI verify", "kept backlink counts", "table sizes", "merge-state reads", "merge window reconcile", "merge window", "merge bot", "merge-group cancel", "architecture import",
 		"delivery reconcile", "deploy fan-out", "push sender", "delivery intakes", "Legion state intake", "search coverage counts", "search coverage report",

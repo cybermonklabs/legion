@@ -22824,8 +22824,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/routes:routes_test	go	["TestStaticHandlerServesFaviconIcoAsSvg"]	300	-
 //packages/envoy/internal/dispatch/routes:routes_test	go	["TestStaticHandlerServesSpaShellForBrowserDeepLink"]	300	-
 //packages/envoy/internal/dispatch/routes:routes_test	go	["TestStaticHandlerServesSpaShellForUnknownRoute"]	300	-
-//packages/envoy/internal/dispatch/routes:routes_test	go	["TestStaticHandlerWritesNoResponseWhenTheClientCancelsWhileQueuedForTheMemoryCap"]	300	-
-//packages/envoy/internal/dispatch/routes:routes_test	go	["TestStaticHandlerWritesNoResponseWhenTheClientCancelsWhileTheStoreReads"]	300	-
 //packages/envoy/internal/dispatch/routes:routes_test	go	["TestTheAPIWhoamiMatchesAuthWhoamiThroughTheRouter"]	300	-
 //packages/envoy/internal/dispatch/routes:routes_test	go	["TestTheEndOfAPIV1WritesAnAccessLogLine"]	300	-
 //packages/envoy/internal/dispatch/routes:routes_test	go	["TestTheGitHubLinkCallbackRelaysOnlyASignedStateToAServedOrigin"]	300	-

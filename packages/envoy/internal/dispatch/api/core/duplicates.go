@@ -68,8 +68,6 @@ func duplicateNamesAnotherIssue(newTitle string) string {
                  where candidate.key = named.key))`
 }
 
-const readRollbackBound = 2 * time.Second
-
 const duplicateKeyLexemesQuery = `select array(select l.lexeme from unnest(to_tsvector('english', search_text($1 || '-0'))) l)`
 
 func duplicateKeyLexemes(ctx context.Context, q Queryer, project string) (map[string]bool, error) {
@@ -313,8 +311,10 @@ func (s *Server) duplicateGate(
 	case "":
 		return duplicateGateResult{Candidates: candidates, ReadMS: readMS, ReadStage: stage}
 	case NearCopyNotMadeBound:
-		s.Log().Warn("dispatch: the near-copy check did not answer within its bound",
-			"project", project, "bound", bound, "read_ms", *readMS, "read_stage", stage, "error", err)
+		if !store.EndedByClient(ctx, err) {
+			s.Log().Warn("dispatch: the near-copy check did not answer within its bound",
+				"project", project, "bound", bound, "read_ms", *readMS, "read_stage", stage, "error", err)
+		}
 	default:
 		s.Log().Error("dispatch: the near-copy check failed",
 			"project", project, "read_ms", *readMS, "read_stage", stage, "error", err)
@@ -367,11 +367,7 @@ func (s *Server) readDuplicateCandidates(
 	if err != nil {
 		return nil, fmt.Errorf("begin transaction: %w", err)
 	}
-	defer func() {
-		rollback, cancel := context.WithTimeout(context.WithoutCancel(ctx), readRollbackBound)
-		defer cancel()
-		_ = tx.Rollback(rollback)
-	}()
+	defer store.RollbackDetached(ctx, tx)
 	if _, err := tx.Exec(ctx, fmt.Sprintf("set local statement_timeout = '%dms'", bound.Milliseconds())); err != nil {
 		return nil, err
 	}

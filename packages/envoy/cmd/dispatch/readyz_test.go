@@ -121,7 +121,7 @@ func stepEnvironment(t *testing.T, db *store.Store) map[string]string {
 	t.Helper()
 	return map[string]string{
 		"DISPATCH_WEB_DIST": migrateDashboard(t), "DISPATCH_MIGRATE_STEP": "on",
-		"DATABASE_URL": db.Pool.Config().ConnString(),
+		"DATABASE_URL": db.Pool.Config().ConnString(), "DISPATCH_TEST_HOLD_DECISIONS_STEP": "0",
 	}
 }
 

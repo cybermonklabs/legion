@@ -12,6 +12,7 @@ depends_on:
   dispatch-lib: build
   dispatch-model: build
   dispatch-platform: build
+  dispatch-projects: build
   dispatch-refs: build
   dispatch-store: build
   dispatch-web: build

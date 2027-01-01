@@ -53,6 +53,7 @@ go_library(
         "template_clock.go",
         "text_tree_partitions.go",
         "traced.go",
+        "tuple_writers.go",
         "turns.go",
         "turns_nohooks.go",
         "turns_testhooks.go",

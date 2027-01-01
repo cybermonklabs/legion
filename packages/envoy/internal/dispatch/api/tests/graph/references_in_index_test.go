@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
@@ -42,6 +43,8 @@ func TestTheEdgeReadIntoANodeOfEveryKindReadsTheTupleLogThroughItsInDirectionInd
 		order by a.ref_key limit 1`, seed.key).Scan(&document, &slug, &block); err != nil {
 		t.Fatalf("read a document of %s that blocks link into, and one of those blocks: %v", seed.key, err)
 	}
+	testserver.CreateProjectDocument(t, seed.handler, "OPS", "Document that cites a whole document",
+		"This block cites dispatch://"+seed.key+"/artifact/"+slug+" here.\n")
 
 	type edgeRead struct {
 		name      string

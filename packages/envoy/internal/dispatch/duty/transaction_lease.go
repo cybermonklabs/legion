@@ -23,9 +23,8 @@ const takeTransactionLease = `select pg_try_advisory_xact_lock($1, hashtext($2))
 // goes when the transaction rolls back to that savepoint.
 //
 // It is for work whose every unit is one transaction, where a unit that finds another process
-// running the same work skips its turn rather than wait for it: the search items worker's batch
-// (store.Store.TryDrainSearchItemsQueue). Its name is a lease name like the others, listed with
-// them in store.LeasePoolSize's comment.
+// running the same work skips its turn rather than wait for it. Its name is a lease name like the
+// others, and store.LeasePoolSize's comment lists it.
 func TryTransactionLease(ctx context.Context, tx pgx.Tx, name string) (bool, error) {
 	var took bool
 	if err := tx.QueryRow(ctx, takeTransactionLease, LeaseNamespace, name).Scan(&took); err != nil {

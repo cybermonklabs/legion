@@ -53,7 +53,7 @@ func TestTwoBuildsLeaveADocumentsNodeTheCensusNamesAndItsCureClears(t *testing.T
 			requireIncompleteLinesNaming(t, census, document.ref)
 			return
 		}
-		orphaned := "artifact " + document.ref + ": orphaned; no in-band cure, unless an older build's removal made it during a two-build roll: this build's block-index tick then states that node gone"
+		orphaned := "artifact " + document.ref + ": orphaned; no in-band cure, unless an older build's removal made it during a two-build roll: this build's object pass then states that node gone"
 		census := runTwoBuildStoreCensus(t, builds)
 		requireProjectLine(t, census, "artifact", "orphaned=1")
 		if !requireIncompleteLinesNaming(t, census, document.ref, orphaned) {
@@ -135,27 +135,21 @@ func TestTwoBuildsLeaveADocumentsNodeTheCensusNamesAndItsCureClears(t *testing.T
 		for _, ref := range forTheTick {
 			awaitThisBuildsCure(t, builds, ref)
 		}
-		logged := testwait.Until(t, fmt.Sprintf("this build's block-index ticks (object_nodes=) and its decisions step's phase 1 (rows= of kind=artifact) to log at least the %d node(s) the orders left: no envoy-dispatch backfill-graph-store ran after those rows were made, so this build's own passes have to be what cured them",
+		logged := testwait.Until(t, fmt.Sprintf("this build's object passes (object_nodes=) to log at least the %d node(s) the orders left: no envoy-dispatch backfill-graph-store ran after those rows were made, so this build's own passes have to be what cured them",
 			len(forTheTick)), func() (withOutput[string], bool) {
-			var ticks, steps []string
+			var passes []string
 			written := 0
 			for _, line := range current.serverLines() {
-				var count string
-				switch line.Message {
-				case "dispatch: block index":
-					ticks = append(ticks, line.Raw)
-					count, _ = line.Field("object_nodes")
-				case "dispatch: decisions step stated rows written before this release on the store":
-					if kind, _ := line.Field("kind"); kind == "artifact" {
-						steps = append(steps, line.Raw)
-						count, _ = line.Field("rows")
-					}
+				if line.Message != "dispatch: object pass" {
+					continue
 				}
+				passes = append(passes, line.Raw)
+				count, _ := line.Field("object_nodes")
 				if nodes, err := strconv.Atoi(count); err == nil {
 					written += nodes
 				}
 			}
-			return readWith(fmt.Sprintf("%d node(s), by the block-index ticks %q and the decisions step's document rows %q", written, ticks, steps),
+			return readWith(fmt.Sprintf("%d node(s), by the object passes %q", written, passes),
 				current.Output), written >= len(forTheTick)
 		}).read
 		t.Logf("this build logged %s", logged)
@@ -238,7 +232,7 @@ func awaitThisBuildsCure(t *testing.T, builds *twoBuilds, ref string) {
 				return
 			}
 			if expired {
-				t.Fatalf("this build left the node of %s %s and the census naming %q after a wait of %s, with no backfill run: neither the block-index tick's object pass nor the decisions step's phase 1 cured it",
+				t.Fatalf("this build left the node of %s %s and the census naming %q after a wait of %s, with no backfill run: its object pass did not cure it",
 					ref, held, incompleteLines(census), 3*docs.BlockIndexReconcileInterval+30*time.Second)
 			}
 		}

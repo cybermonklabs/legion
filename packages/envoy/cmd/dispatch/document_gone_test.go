@@ -395,6 +395,7 @@ func TestNoReadReachesTheDecisionsDocument(t *testing.T) {
 
 	current := startDispatchProcessWith(t, databaseURL, dispatchOptions{Binary: head, SigningKey: previousBuildSigningKey, SettleDelay: oneAnswerSettleDelay,
 		Env: map[string]string{
+			"DISPATCH_TEST_HOLD_DECISIONS_STEP":     "0",
 			"DISPATCH_TEST_DECISIONS_STEP_INTERVAL": "100ms",
 			"DISPATCH_TEST_SEARCH_INDEX_BACKGROUND": "1",
 		}})
