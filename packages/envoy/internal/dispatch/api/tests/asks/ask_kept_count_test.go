@@ -152,6 +152,13 @@ func (k *keptServers) requireAsLive(asks, lists []string, when string) {
 		defer k.profile.begin("close fresh store")()
 		third.Pool.Close()
 	}()
+	if k.measureInbox {
+		var mode string
+		if err := third.Pool.QueryRow(k.t.Context(), `select current_setting('plan_cache_mode')`).Scan(&mode); err != nil || mode != "force_generic_plan" {
+			k.t.Fatalf("kept count fresh connection plan cache mode=%q: %v", mode, err)
+		}
+		k.t.Logf("kept count plan cache: connection=fresh mode=%s", mode)
+	}
 	finish = k.profile.begin("start fresh server")
 	started, _, _, stop := testserver.NewStoppableTestServer(k.t, testserver.TestServerOptions{Store: third})
 	finish()
@@ -679,12 +686,16 @@ func (k *keptServers) profileProtocol() {
 	if _, err := k.database.Pool.Exec(ctx, `alter database `+pgx.Identifier{db}.Sanitize()+` set log_min_duration_statement = 0`); err != nil {
 		k.t.Fatalf("enable protocol logging for fixture database %s: %v", db, err)
 	}
+	if _, err := k.database.Pool.Exec(ctx, `alter database `+pgx.Identifier{db}.Sanitize()+` set plan_cache_mode = 'force_generic_plan'`); err != nil {
+		k.t.Fatalf("set plan cache mode for fixture database %s: %v", db, err)
+	}
 	for _, worker := range k.workers {
 		worker.Pool.Reset()
-		var logged, actual string
-		if err := worker.Pool.QueryRow(ctx, `select current_setting('log_min_duration_statement'), current_database()`).Scan(&logged, &actual); err != nil || logged != "0" || actual != db {
-			k.t.Fatalf("kept count protocol settings: database=%s duration=%q error=%v", actual, logged, err)
+		var logged, actual, mode string
+		if err := worker.Pool.QueryRow(ctx, `select current_setting('log_min_duration_statement'), current_database(), current_setting('plan_cache_mode')`).Scan(&logged, &actual, &mode); err != nil || logged != "0" || actual != db || mode != "force_generic_plan" {
+			k.t.Fatalf("kept count protocol settings: database=%s duration=%q plan cache mode=%q error=%v", actual, logged, mode, err)
 		}
+		k.t.Logf("kept count plan cache: connection=original mode=%s", mode)
 	}
 	k.measureInbox = true
 	k.t.Logf("kept count protocol database=%s", db)
