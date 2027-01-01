@@ -43,6 +43,7 @@ type callerMount struct {
 	route           core.ApiRouteForTest
 	socket          bool
 	hook            bool
+	whole           bool
 }
 
 func (mount callerMount) Name() string { return mount.method + " " + mount.pattern }

@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -256,6 +257,40 @@ func (c *Cluster) FreezeRoutes(t testing.TB) func() {
 			thaw()
 		}
 	}
+}
+
+// FreezeRoutesBetween holds what members a and b send each other, and leaves each route to another
+// member as it is, until the function that it returns is called.
+func (c *Cluster) FreezeRoutesBetween(t testing.TB, a, b int) (thaw func()) {
+	t.Helper()
+	var thaws []func()
+	thaw = sync.OnceFunc(func() {
+		for _, thaw := range thaws {
+			thaw()
+		}
+	})
+	t.Cleanup(thaw)
+	held, routes := 0, 0
+	for _, pair := range [][2]int{{a, b}, {b, a}} {
+		open, err := memberRoutes(c.Servers[pair[0]].natsServer())
+		if err != nil {
+			t.Fatalf("read the routes of %s: %v", c.Name(pair[0]), err)
+		}
+		var ports []int
+		for _, route := range open {
+			if route.RemoteName == c.Name(pair[1]) {
+				routes++
+				ports = append(ports, route.Port)
+			}
+		}
+		thawed, frozen := c.routes[pair[0]].freezeLinks(ports)
+		thaws = append(thaws, thawed)
+		held += frozen
+	}
+	if held == 0 || held*2 != routes {
+		t.Fatalf("%d relayed connections stand for the %d ends of the routes between %s and %s, want one for each two", held, routes, c.Name(a), c.Name(b))
+	}
+	return thaw
 }
 
 func (c *Cluster) Member(name string) int {

@@ -14,7 +14,7 @@ import unittest
 import uuid
 from collections import Counter, namedtuple
 from concurrent.futures import Future
-from contextlib import ExitStack, redirect_stderr, redirect_stdout
+from contextlib import ExitStack, redirect_stderr
 from datetime import datetime, timedelta, timezone
 from http.server import HTTPServer
 from itertools import pairwise
@@ -30,6 +30,7 @@ from quality_gate_test import CHANGE, DRY_ISSUE, DispatchFixture, GateRun
 from quality_outcome import date_exclusions
 from quality_run import (MISSING_RECORD, MODES, NOT_EVERY_PROJECT, SavedRun, _kept_record, mark_state, parse_mark,
                          parse_time, read_saved_run, write_saved_run)
+from quality_score_test import run_main
 from quality_set_test import ISSUE, ITEM, agent, held_out
 from score_set import main
 from stand_in_dispatch import QuietHandler, file_path, problem, records_page, refusal, serving
@@ -229,11 +230,7 @@ class SidesTest(GateRun, unittest.TestCase):
                 "--label", "plain", "--out", str(out), *extras]
         if commit is not None:
             args += ["--commit", commit]
-        stdout, stderr = io.StringIO(), io.StringIO()
-        with redirect_stdout(stdout), redirect_stderr(stderr):
-            result = main(args)
-        self.assertEqual(result, status, stderr.getvalue() + stdout.getvalue())
-        return stdout.getvalue(), stderr.getvalue()
+        return run_main(self, args, status)
 
     def paired_runs(self, header=ARMS):
         paths = {}
