@@ -15,7 +15,7 @@ var stepFilesForLog = []string{
 	disturbedPodsFileName, effectsFaultsFile, fleetFile, shapeGraphsWarmFile,
 	"hub-store-readings.jsonl.gz", hubStoreFile, imagesFileName, judgeInputFile,
 	judgedMixFile, keptLinesFile, keptLinesGzFile, keptPeriodsFile, layoutFileName, meaningGraphsNoteFile, "meta.json",
-	shapeNeighbourFile, networkLimitFile, podCPUFileName, "pods.json", podsWindowDeletedFile,
+	shapeNeighbourFile, networkLimitFile, "object-pass.json", podCPUFileName, "pods.json", podsWindowDeletedFile,
 	"prewarm.json", "prewarm-arm.json", "prewarm-end.json", shapePrewarmLogFile, "prewarm-rate.json", prewindowFile, processesWindowFile,
 	queueCountFile, "rank-*.json", "reconnects.json", relatedChecksFile, replayPreparedFile, rolloutFileName, routeAnswersFile, roundTripAfterFile, roundTripBeforeFile,
 	campaignMeasuredFile, searchPreparedPlanFile, searchReadFile, searchRecordsFile, "server-settings.json", serverSpeedFile, shapeInstanceFile, shapeRecordFile, shapeRunRecordFile,

@@ -48,6 +48,7 @@ type startTables struct {
 	WorkerStart    *unwrittenRows      `json:"worker_start,omitempty"`
 	DecisionsStep  *decisionsStep      `json:"decisions_step,omitempty"`
 	SearchRead     *searchRead         `json:"search_read,omitempty"`
+	ObjectPass     *objectPass         `json:"object_pass,omitempty"`
 	ScopeQuestions *scopeQuestionsRows `json:"document_scope_questions,omitempty"`
 }
 
@@ -250,7 +251,7 @@ func (s *startSettings) readDatabase(ctx context.Context, conn *pgx.Conn) {
 func runStartTables(args []string) error { return startTablesCommand(args, clock.Real()) }
 
 func startTablesCommand(args []string, clk clock.Clock) error {
-	fs := newCommandFlagSet("start-tables", "-dsn-file <file> -out <file> (-before-worker | -limit <duration> | -no-wait <why>) [-read-before-worker <file>] [-worker-started-at <time>] [-worker-start <file>] [-server-settings <file>] [-decisions-step <file>] [-search-read <file>] [-scope-questions] | -dsn-file <file> -database-start",
+	fs := newCommandFlagSet("start-tables", "-dsn-file <file> -out <file> (-before-worker | -limit <duration> | -no-wait <why>) [-read-before-worker <file>] [-worker-started-at <time>] [-worker-start <file>] [-server-settings <file>] [-decisions-step <file>] [-search-read <file>] [-object-pass <file>] [-object-pass-lines <json>] [-scope-questions] | -dsn-file <file> -database-start | -dsn-file <file> -out <file> -object-pass-since <time> -build-commit <sha> -limit <duration>",
 		fmt.Sprintf("Waits until %s, the rows that the keyword indexes owe, holds at most %d, and ends with a\n"+
 			"failure once -limit has passed. Writes what it read as JSON ("+startTablesFile+"), which says so where the database\n"+
 			"has no such table: then nothing waits. With -before-worker it reads once, before the search worker starts, and refuses\n"+
@@ -272,6 +273,10 @@ func startTablesCommand(args []string, clk clock.Clock) error {
 	read := fs.String("search-read", "", "when a server had read search_items into the database machine's memory, as replay-mix writes it, which the JSON carries with the seconds since the database's start")
 	databaseStart := fs.Bool("database-start", false, "print when the run's database server last started, RFC 3339, and do nothing else")
 	check := fs.String("search-read-check", "", "replay-mix's record of a server's read of search_items: write it to -out with expected_bytes and bytes and, in refused, why that read does not count, and do nothing else")
+	passSince := fs.String("object-pass-since", "", "when the run's worker was started, RFC 3339: wait until "+objectPassColumn+" of -build-commit is later than that or less than ten minutes old, write what was read to -out, and do nothing else; a database without the column is not waited for")
+	build := fs.String("build-commit", "", "with -object-pass-since, the commit that the run's servers were built from")
+	pass := fs.String("object-pass", "", "what -object-pass-since wrote, which the JSON carries as object_pass")
+	passLines := fs.String("object-pass-lines", "null", "how many lines of their object passes the run's workers logged and the sums of what those wrote, as JSON, which object_pass carries as lines; null where a log was not read")
 	scope := fs.Bool("scope-questions", false, "count the documents and their rows in "+scopeQuestionsTable+" too")
 	if err := parseCommandFlags(fs, args); err != nil {
 		return err
@@ -287,6 +292,12 @@ func startTablesCommand(args []string, clk clock.Clock) error {
 			return errors.New("-search-read-check goes with -dsn-file and -out alone")
 		}
 		return checkSearchRead(context.Background(), *dsnFile, *check, *out)
+	}
+	if *passSince != "" {
+		if fs.NArg() > 0 || fs.NFlag() != 5 || *dsnFile == "" || *out == "" || *build == "" || *limit <= 0 {
+			return errors.New("-object-pass-since goes with -dsn-file, -out, -build-commit and -limit, above 0, alone")
+		}
+		return objectPassCommand(context.Background(), clk, *dsnFile, *passSince, *build, *limit, *out)
 	}
 	rec := startTables{}
 	modes := 0
@@ -353,6 +364,13 @@ func startTablesCommand(args []string, clk clock.Clock) error {
 		}
 		seen.sinceStart()
 		rec.SearchRead = &seen
+	}
+	if *pass != "" {
+		ended, err := readObjectPass(*pass, *passLines)
+		if err != nil {
+			return err
+		}
+		rec.ObjectPass = ended
 	}
 	dsn, err := readNeighbourDSN(*dsnFile)
 	if err != nil {
@@ -483,6 +501,9 @@ func startTablesText(dir string) []string {
 	if rec.SearchRead != nil {
 		lines = append(lines, "before the load "+rec.SearchRead.text())
 	}
+	if rec.ObjectPass != nil {
+		lines = append(lines, "before the load "+rec.ObjectPass.text())
+	}
 	lines = append(lines, "before the load "+rec.Unwritten.text(), "before the load "+rec.ScopeQuestions.text())
 	return append(lines, searchReadRestartsText(dir)...)
 }
@@ -499,6 +520,7 @@ func writeShapeStartTables(b *strings.Builder, sum shapesSummary) {
 	fmt.Fprintf(b, "\n## Tables that a run's server starts from\n\nWhere a run's server clears %s, its load starts once the table holds at most %d rows. "+
 		"Where its servers run the decisions step, its load starts once each has finished a tick of it. "+
 		"Where the run expects a server to read search_items into the database machine's memory after each start of the database, its load starts once one has; no load waits for that after a restart inside its step. "+
+		"Where the servers record the end of their object pass, its load starts once one has ended since the worker's start or within the last ten minutes. "+
 		"Documents without a row in %s hold no run back: the server settles their questions beside the load. Neither changes a verdict. "+
 		"The settings are those that the cluster held for each Dispatch Deployment and that the database answered, not those that the run was given; they change no verdict either. "+
 		"A search that reads the lists of each kind without a reason is no pass.\n\n"+
