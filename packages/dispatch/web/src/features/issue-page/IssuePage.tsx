@@ -1,6 +1,7 @@
 import { lazy, type ReactNode, use, useDeferredValue } from "react";
 
 import { PageWordsProvider } from "../../components/tooltips";
+import { DOCUMENT_SCROLL_ATTRIBUTE } from "../../hooks/useFootInset";
 import { IssuePage as OneIssuePage } from "../issue/IssuePage";
 import type { IssuePageFrame } from "../issue/issue-frame";
 import { TODAYS_FRAME } from "../issue/TodaysIssueFrame";
@@ -23,6 +24,7 @@ const FRAMES: Readonly<Record<IssuePageChoice, IssuePageFrame>> = {
     Frame: lazy(importNewFrame),
     TabRow: lazy(() => importNewFrame().then((frame) => ({ default: frame.NewIssueTabs }))),
     OverPanels: lazy(() => importNewFrame().then((frame) => ({ default: frame.ChildrenSection }))),
+    body: { [DOCUMENT_SCROLL_ATTRIBUTE]: "" },
     contentsInSheet: true,
     dashboard: "new",
     detailsHoldHistory: true,

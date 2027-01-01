@@ -328,6 +328,7 @@ function IssueDetail({
   Frame,
   OverPanels,
   TabRow,
+  body,
   contentsInSheet,
   dashboard,
   detailsHoldHistory = false,
@@ -493,6 +494,7 @@ function IssueDetail({
           <div
             className={`min-w-0 flex-1 ${inset} ${fills ? "flex min-h-0 flex-col" : ""}`}
             data-testid="issue-body"
+            {...(fills ? {} : body)}
           >
             {children}
           </div>
