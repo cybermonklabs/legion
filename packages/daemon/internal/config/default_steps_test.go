@@ -143,24 +143,20 @@ func TestDefaultStepsRequireAttestation(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path := writeConfigFile(t, defaultStepsFile(tc.value))
-			for _, load := range []struct {
-				name string
-				run  func(string, func(string) string) (Config, error)
-			}{
-				{name: "Load", run: Load},
-				{name: "LoadForValidation", run: LoadForValidation},
-			} {
-				_, err := load.run(path, noEnv)
-				if !tc.refused {
-					if err != nil {
-						t.Errorf("%s: %v", load.name, err)
-					}
-					continue
-				}
-				const want = "projects.ACME.default_steps: task implementer has no testing or review task that attests it. Add a tester or reviewer step after it."
-				if err == nil || err.Error() != want {
-					t.Errorf("%s = %v, want %q", load.name, err, want)
-				}
+			const want = "projects.ACME.default_steps: task implementer has no testing or review task that attests it. Add a tester or reviewer step after it."
+			cfg, err := Load(path, noEnv)
+			if err != nil {
+				t.Fatalf("runtime load: %v", err)
+			}
+			if tc.refused && !slices.Equal(cfg.Warnings, []string{want}) || !tc.refused && len(cfg.Warnings) != 0 {
+				t.Errorf("runtime load warnings = %q, unchecked = %t", cfg.Warnings, tc.refused)
+			}
+			_, err = LoadForConfigCheck(path, noEnv)
+			if tc.refused && (err == nil || err.Error() != want) || !tc.refused && err != nil {
+				t.Errorf("config check load = %v, unchecked = %t", err, tc.refused)
+			}
+			if _, err := LoadForValidation(path, noEnv); err != nil {
+				t.Errorf("boot probe load: %v", err)
 			}
 		})
 	}

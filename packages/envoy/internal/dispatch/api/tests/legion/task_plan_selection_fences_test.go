@@ -109,7 +109,7 @@ func TestGeneratedDefaultNeedsAnAttestationUnderHeldPlanCustody(t *testing.T) {
 	}
 	work := map[string]any{"id": "implementer", "role": "implementer", "type": "implementation"}
 	accept := map[string]any{"id": "acceptance", "role": "acceptance", "agent": "owner", "needs": []string{"implementer"}}
-	body := map[string]any{"source": "default", "plan_group": "owner", "generation": 1,
+	body := map[string]any{"source": "default", "plan_group": "default", "generation": 1,
 		"plan_attempt": custody.Attempt, "architect_session": "session-architect", "production_check_role": "",
 		"tasks": []map[string]any{work, accept}}
 	path := "/plans/" + uuid.NewString()
@@ -118,7 +118,17 @@ func TestGeneratedDefaultNeedsAnAttestationUnderHeldPlanCustody(t *testing.T) {
 	if !strings.Contains(denied.Body.String(), "task implementer has no independent attester") {
 		t.Fatalf("the refusal did not explain the generated plan's missing check: %s", denied.Body)
 	}
-	review := map[string]any{"id": "reviewer", "role": "reviewer", "type": "review", "needs": []string{"implementer"}, "attests": []string{"implementer"}}
+	for _, typ := range []string{"testing", "review"} {
+		fake := map[string]any{"id": "reviewer", "role": "implementer", "type": typ,
+			"needs": []string{"implementer"}, "attests": []string{"implementer"}}
+		body["tasks"] = []map[string]any{work, fake, accept}
+		denied := rig.Call(t, http.MethodPut, path, rig.Daemon, body)
+		apitest.RequireRefused(t, denied, http.StatusBadRequest, "PLAN_INPUT")
+		if !strings.Contains(denied.Body.String(), "task implementer has no independent attester") {
+			t.Fatalf("an implementer declared as %s did not trigger the missing check: %s", typ, denied.Body)
+		}
+	}
+	review := map[string]any{"id": "reviewer", "role": "reviewer", "needs": []string{"implementer"}, "attests": []string{"implementer"}}
 	accept["needs"] = []string{"reviewer"}
 	body["tasks"] = []map[string]any{work, review, accept}
 	apitest.WantStatus(t, "a reviewer alone can attest the default", rig.Call(t, http.MethodPut, path, rig.Daemon, body), http.StatusOK)
@@ -202,6 +212,12 @@ func TestArchitectPlanSelectionAndRelayRefuseUncheckedWrites(t *testing.T) {
 			unchecked := selectVersion(2, build, contradiction)
 			requireUnchecked("work", unchecked)
 			requireUnchecked("review", unchecked)
+			for _, typ := range []string{"testing", "review"} {
+				mislabelled := apitest.WithFields(check, map[string]any{"role": "implementer", "type": typ})
+				denied := selectVersion(2, build, mislabelled)
+				requireUnchecked("work", denied)
+				requireUnchecked("review", denied)
+			}
 			if !relay {
 				requireUnchecked("work", rig.Call(t, http.MethodPut, path, architect, map[string]any{
 					"source": "default", "generation": 1, "tasks": []map[string]any{build},
@@ -234,6 +250,8 @@ func TestArchitectPlanSelectionAndRelayRefuseUncheckedWrites(t *testing.T) {
 				len(after.Tasks) != len(before.Tasks) || len(after.Attempts) != len(before.Attempts) {
 				t.Fatalf("refusal changed the selected plan, slots or running binding: before %+v, after %+v", before, after)
 			}
+			builtin := apitest.WithFields(check, map[string]any{"role": "tester", "attests": []string{"work", "follow"}})
+			apitest.WantStatus(t, "select an untyped built-in tester", selectVersion(3, build, builtin, more), http.StatusOK)
 		})
 	}
 }

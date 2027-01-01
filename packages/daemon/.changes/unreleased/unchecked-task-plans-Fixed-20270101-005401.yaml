@@ -3,7 +3,8 @@ body: >-
   register_plan returns Dispatch's refusal when a version selected under a held plan task leaves
   unfinished local work without an attester. The answer names the task and how to add an attestation.
   Daemon API contract entry 20270101005401 records the answer.
-  Configuration validation also refuses default steps that leave implementation work without a test or review.
+  Config check refuses default steps that leave implementation work without a test or review.
+  The daemon warns at startup, continues existing work, and tells the architect why it cannot select a new unchecked default.
 time: 2027-01-01T00:54:01Z
 custom:
   Issue: INFRA-3570

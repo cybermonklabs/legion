@@ -82,9 +82,24 @@ func checkDefaultSteps(cfg Config) error {
 				return fmt.Errorf("%s: %s", field, strings.Join(reasons, " "))
 			}
 		}
+	}
+	return nil
+}
+
+func checkDefaultStepAttestations(cfg *Config, purpose loadPurpose) error {
+	if purpose != loadRuntime && purpose != loadConfigCheck {
+		return nil
+	}
+	deployment := cfg.Deployment()
+	for _, key := range slices.Sorted(maps.Keys(cfg.Projects)) {
+		project := cfg.Projects[key]
 		graph := taskgraph.DefaultGraph(project.DefaultTaskRoles(deployment), false, false)
-		if task := unattestedDefaultTask(graph); task != "" {
-			return fmt.Errorf("%s: task %s has no testing or review task that attests it. Add a tester or reviewer step after it.", field, task)
+		if err := DefaultTaskAttestationError(graph); err != nil {
+			refusal := fmt.Errorf("%s.default_steps: %w", projectField(key, project), err)
+			if purpose == loadConfigCheck {
+				return refusal
+			}
+			cfg.Warnings = append(cfg.Warnings, refusal.Error())
 		}
 	}
 	return nil
@@ -104,7 +119,8 @@ func (p Project) DefaultTaskRoles(deployment plan.Deployment) []taskgraph.Role {
 	return roles
 }
 
-func unattestedDefaultTask(graph []taskgraph.Task) string {
+// DefaultTaskAttestationError names the first production task without a check.
+func DefaultTaskAttestationError(graph []taskgraph.Task) error {
 	attested := make(map[string]bool)
 	for _, task := range graph {
 		for _, target := range task.Attests {
@@ -115,11 +131,11 @@ func unattestedDefaultTask(graph []taskgraph.Task) string {
 		switch task.Role.Type {
 		case string(plan.TypeImplementation), "joining":
 			if !attested[task.ID] {
-				return task.ID
+				return fmt.Errorf("task %s has no testing or review task that attests it. Add a tester or reviewer step after it.", task.ID)
 			}
 		}
 	}
-	return ""
+	return nil
 }
 
 func namedRoles[V any](named map[claim.Role]V, key, what string, roles []claim.Role) error {

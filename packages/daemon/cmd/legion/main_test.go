@@ -740,6 +740,34 @@ func TestStartLogsEachConfigurationWarningOnceAsItBoots(t *testing.T) {
 }
 
 //nolint:paralleltest // legiontest.LegionState changes the process environment.
+func TestStartWarnsOnceAboutAnUncheckedDefault(t *testing.T) {
+	legions := legiontest.LegionState(t)
+	claim(t, legions, registry.Entry{
+		Team: "DEMO", ConfigPath: "/srv/legion.yaml", PID: runningLegion(t), Port: 13370,
+		Bind: "127.0.0.1", StartedAt: time.Now().UTC(),
+	})
+	config := projectsConfig(t, "projects:\n  DEMO:\n    default_steps: [implementer, acceptance:owner]\n")
+	var errb bytes.Buffer
+	code := runDaemon(t, context.Background(), []string{"legion", "start", "--config", config}, io.Discard, &errb)
+	const want = "projects.DEMO.default_steps: task implementer has no testing or review task that attests it. Add a tester or reviewer step after it."
+	warnings := 0
+	for line := range strings.Lines(errb.String()) {
+		var record struct{ Level, Msg string }
+		if json.Unmarshal([]byte(line), &record) == nil && record.Level == "WARN" && record.Msg == want {
+			warnings++
+		}
+	}
+	if code != 1 || warnings != 1 || !strings.Contains(errb.String(), "DEMO is already running") {
+		t.Fatalf("exit = %d, warnings = %d, stderr = %q; want one warning and the running daemon refusal", code, warnings, errb.String())
+	}
+	errb.Reset()
+	code = runDaemon(t, context.Background(), []string{"legion", "probe-boot", "--config", config}, io.Discard, &errb)
+	if code != 1 || !strings.Contains(errb.String(), `runtime "tmux" has none`) {
+		t.Fatalf("boot probe exit = %d, stderr = %q; want the tmux runtime refusal after loading the configuration", code, errb.String())
+	}
+}
+
+//nolint:paralleltest // legiontest.LegionState changes the process environment.
 func TestConfigCheckPrintsEachProjectsProductionCheck(t *testing.T) {
 	legiontest.LegionState(t)
 	config := projectsConfig(t, "projects:\n  DEMO: {}\n  OTHER:\n    production_check: off\n")
@@ -773,16 +801,13 @@ func TestConfigCheckPrintsEachProjectsDefaultSteps(t *testing.T) {
 	}
 
 	config = projectsConfig(t, "projects:\n  DEMO: {}\n  OTHER:\n    default_steps: [implementer, acceptance:owner]\n")
-	for _, args := range [][]string{{"legion", "config", "check"}, {"legion", "start"}} {
-		out.Reset()
-		errb.Reset()
-		command := strings.Join(args, " ")
-		code := runDaemon(t, context.Background(), append(args, "--config", config), &out, &errb)
-		want := command + ": projects.OTHER.default_steps: task implementer has no testing or review task that attests it. Add a tester or reviewer step after it.\n"
-		if code != 1 || out.Len() != 0 || errb.String() != want {
-			t.Fatalf("%s: exit code = %d, stdout %q, stderr %q; want 1, no stdout and %q",
-				command, code, out.String(), errb.String(), want)
-		}
+	out.Reset()
+	errb.Reset()
+	code = runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
+	want = "legion config check: projects.OTHER.default_steps: task implementer has no testing or review task that attests it. Add a tester or reviewer step after it.\n"
+	if code != 1 || out.Len() != 0 || errb.String() != want {
+		t.Fatalf("unchecked default: exit code = %d, stdout %q, stderr %q; want 1, no stdout and %q",
+			code, out.String(), errb.String(), want)
 	}
 
 	for _, joined := range []string{"tester+reviewer", "reviewer+tester"} {
