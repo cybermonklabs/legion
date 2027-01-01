@@ -7,23 +7,24 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 func CallerRuleRefusals(routes []core.ApiRoute, sockets []core.RouteDecl) []string {
 	var refused []string
-	refuse := func(name string, rule core.CallerRule) {
+	refuse := func(name string, rule routing.Caller) {
 		facts := core.CallerKindFactsOf(rule.Kind)
 		kind := requestkit.CallerKindName(rule.Kind)
 		switch lack := facts.Lacks(); {
-		case rule.Kind == core.CallerUndeclaredForAPI:
+		case rule.Kind == routing.CallerUndeclared:
 			refused = append(refused, name+": states no caller rule (Caller)")
 		case facts.Name == "":
 			refused = append(refused, name+": its caller rule is "+kind+", which is no kind route_callers.go declares")
 		case lack != "":
 			refused = append(refused, name+": its caller rule is "+kind+", whose kind "+lack)
-		case rule.NativeSessionID && rule.Kind != core.CallerNamedSessionForAPI:
+		case rule.NativeSessionID && rule.Kind != routing.CallerNamedSession:
 			refused = append(refused, name+": its caller rule is "+kind+" and names NativeSessionID, which only the gate of a callerNamedSession rule reads")
-		case rule.Kind == core.CallerBearerForAPI:
+		case rule.Kind == routing.CallerBearer:
 			if _, known := core.BearerRefusalMessage(rule.Refusal); !known {
 				refused = append(refused, name+": its caller rule is callerBearer and names no Refusal, or one no bearer route gives "+
 					"(bearerRefusalMessage), the code the route answers a person at a browser with")
@@ -51,7 +52,7 @@ func CallerRuleRefusals(routes []core.ApiRoute, sockets []core.RouteDecl) []stri
 			refused = append(refused, name+": its caller rule is "+kind+", a socket's rule, whose gate no row of the table mounts")
 		case facts.FenceRefuses != nil && route.Method == http.MethodGet:
 			refused = append(refused, name+": its caller rule is "+kind+", whose gate stands where a write's fence check does, and it is a read")
-		case facts.Path != "" && !core.PatternNames(route.Pattern, facts.Path):
+		case facts.Path != "" && !routing.PatternNames(route.Pattern, facts.Path):
 			refused = append(refused, name+": its caller rule is "+kind+", whose gate reads {"+facts.Path+"}, and its path names none")
 		case facts.NoCredential && (route.Method != http.MethodGet || len(route.Authorities) > 0 || KeyedMethod(route) || route.IDs != nil && core.Resolves(*route.IDs)):
 			refused = append(refused, name+": its caller rule is "+kind+", which admits no credential, and it writes, states an authority rule, "+

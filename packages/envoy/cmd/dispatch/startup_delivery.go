@@ -86,10 +86,9 @@ func (state *startupState) startDelivery() {
 				Projections:  projections,
 				Outcomes:     outcomes,
 				DispatchApp:  state.dispatchApp(),
-			}, append(testHookIntakeOptions(boot),
+			}, append(testHookIntakeOptions(boot, state.holds),
 				takeDeadline,
 				delivery.WithIntakeRepository(boot.ResultsGitHubRepository),
-				delivery.WithIntakeLimits(state.intakeLimits),
 				delivery.WithMetrics(state.met),
 			)...)
 			if err != nil {
