@@ -129,7 +129,6 @@ function removalHost(
         await answers.report();
       },
     }),
-    followed: topicsOfAgent,
     turns,
     isFollowed: (topic) => followed.has(topic),
     isFollowedAfter: (topic, askedAt) => turns.isFollowedAfter(topic, askedAt),
@@ -148,6 +147,7 @@ function removalHost(
       turn = asked.catch(() => undefined);
       return asked;
     },
+    inChange: (_topics, change) => change(),
     async unfollow(topics) {
       steps.push(`unfollow ${topics.join(" ")}`);
       return await answers.unfollow();
