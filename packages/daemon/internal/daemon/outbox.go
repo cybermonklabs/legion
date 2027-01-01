@@ -1388,7 +1388,7 @@ func keepStop(ctx context.Context, tx pgx.Tx, ends *finishedWith, row int64) err
 	if err != nil || given {
 		return err
 	}
-	return record.NewStore().ForgetProcessed(ctx, tx, personWaitWritten, ends.word)
+	return nil
 }
 
 func (f *finishedWith) Error() string {
