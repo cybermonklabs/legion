@@ -93,8 +93,6 @@ agent	GET /api/v1/issues/{key}/messages	threads[].replies[].author.id
 agent	GET /api/v1/issues/{key}/messages	threads[].replies[].target
 agent	GET /api/v1/issues/{key}/messages/{id}	message.author.id
 agent	GET /api/v1/issues/{key}/messages/{id}	message.deleted_by.id
-agent	GET /api/v1/me/answers	rows[].answer.act.session
-agent	GET /api/v1/me/answers	rows[].through_token.session
 agent	GET /api/v1/me/replies	rows[].reply.author.act.session
 agent	GET /api/v1/me/replies	rows[].reply.author.id
 agent	GET /api/v1/messages/{id}	message.author.id
@@ -232,8 +230,6 @@ agent	GET /api/v2/issues/{key}/workflow	people.asks[].author.id
 agent	GET /api/v2/issues/{key}/workflow	people.asks[].opened.actor.id
 agent	GET /api/v2/issues/{key}/workflow	people.asks[].resolution.actor.id
 agent	GET /api/v2/issues/{key}/workflow	people.status.changed.actor.id
-agent	GET /api/v2/me/answers	items[].answer.act.session
-agent	GET /api/v2/me/answers	items[].through_token.session
 agent	GET /api/v2/me/inbox	items[].thread.reply.author.act.session
 agent	GET /api/v2/me/inbox	items[].thread.reply.author.id
 agent	GET /api/v2/me/threads	items[].reply.author.act.session

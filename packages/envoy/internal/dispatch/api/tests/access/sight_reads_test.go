@@ -186,7 +186,60 @@ func (w *sightWalk) reads(route core.ApiRouteForTest) {
 		}
 	}
 	w.besideSilent(route)
+	if route.Pattern == "/api/v1/me/answers" || route.Pattern == "/api/v2/me/answers" {
+		w.readOwnAnswerThroughHiddenSession(route)
+	}
 	w.covered(name, fmt.Sprintf("%d of %d calls answer the member 2xx%s", answered, len(asked), last))
+}
+
+func (w *sightWalk) readOwnAnswerThroughHiddenSession(route core.ApiRouteForTest) {
+	w.t.Helper()
+	type answerPage struct {
+		Rows  []testserver.MyAnswerRowRead `json:"rows"`
+		Items []testserver.MyAnswerRowRead `json:"items"`
+		Total int                          `json:"total"`
+	}
+	call := apitest.SightCall{Target: route.Pattern}
+	read := func(reader sightCaller, call apitest.SightCall) (*httptest.ResponseRecorder, answerPage) {
+		response := w.read(reader, route, call, nil)
+		if response.Code != http.StatusOK {
+			w.t.Fatalf("%s as %s: got %d %s, want 200", call.Target, reader.who, response.Code, response.Body)
+		}
+		return response, apitest.DecodeBody[answerPage](w.t, response)
+	}
+	findAnswer := func(page answerPage) testserver.MyAnswerRowRead {
+		rows := append(page.Rows, page.Items...)
+		index := slices.IndexFunc(rows, func(row testserver.MyAnswerRowRead) bool {
+			return row.Answer != nil && row.Answer.Text != nil && *row.Answer.Text == sightAnswerThroughHiddenSession
+		})
+		if index < 0 {
+			w.t.Fatalf("%s gives no answer written through the hidden session", route.Pattern)
+		}
+		return rows[index]
+	}
+	response, page := read(w.token, call)
+	row := findAnswer(page)
+	w.judge.answer(route, w.token.who, call, response)
+	if route.Pattern == "/api/v1/me/answers" {
+		return
+	}
+	_, ownerPage := read(w.hiddenAgent, call)
+	ownerRow := findAnswer(ownerPage)
+	act := ownerRow.Answer.Act
+	if ownerRow.AskID != row.AskID || act == nil || act.Session != testserver.SightHiddenAgentSession || act.TokenID == "" {
+		w.t.Fatalf("%s from the answering session gives no recorded act for ask %s", route.Pattern, row.AskID)
+	}
+	for _, query := range []url.Values{
+		{"session": {act.Session}},
+		{"token_id": {act.TokenID}},
+		{"session": {act.Session}, "token_id": {act.TokenID}},
+	} {
+		target := route.Pattern + "?" + query.Encode()
+		_, filtered := read(w.token, apitest.SightCall{Target: target})
+		if filtered.Total != 0 || len(filtered.Items) != 0 {
+			w.t.Errorf("%s as %s gives %d items and total %d, want zero of both", target, w.token.who, len(filtered.Items), filtered.Total)
+		}
+	}
 }
 
 type sightSilent struct {
@@ -321,6 +374,7 @@ var sightKinds = map[string]string{
 	"GET /api/v2/events":                    "artifact artifact.approved artifact.changes_requested artifact.created artifact.version ask ask.answered ask.edited ask.follower_added ask.opened ask.resolved block comment.created comment.deleted comment.edited comment.resolved handoff.recorded issue issue.claimed issue.closed issue.created issue.eligibility_changed issue.role_holders_changed issue.updated message.answered message.created message.deleted message.edited plan.recorded project.created project.updated result.recorded session settings.architecture_source.updated settings.project_default_assignee.updated settings.spec_source.updated step.recorded thread.follower_added user_agent_state.updated user_state.updated user_thread_state.updated workflow.report.accepted workflow.task.changed",
 	"GET /api/v1/events/log":                "artifact artifact.approved artifact.changes_requested artifact.created artifact.version ask ask.answered ask.edited ask.follower_added ask.opened ask.resolved block comment.created comment.deleted comment.edited comment.resolved handoff.recorded issue issue.claimed issue.closed issue.created issue.eligibility_changed issue.role_holders_changed issue.updated message.answered message.created message.deleted message.edited plan.recorded project.created project.updated result.recorded session settings.architecture_source.updated settings.project_default_assignee.updated settings.spec_source.updated step.recorded thread.follower_added user_agent_state.updated user_state.updated user_thread_state.updated workflow.report.accepted workflow.task.changed",
 	"GET /api/v2/events/pages":              "artifact.created artifact.version ask.edited ask.opened ask.resolved comment.created comment.deleted comment.edited comment.resolved handoff.recorded issue.claimed issue.updated message.answered message.created message.deleted message.edited result.recorded",
+	"GET /api/v2/events/{id}":               "paragraph text",
 	"GET /api/v1/issues/{key}/events":       "artifact artifact.changes_requested artifact.created artifact.version ask.answered ask.edited ask.follower_added ask.opened ask.resolved block comment.created comment.deleted comment.edited comment.resolved handoff.recorded issue issue.claimed issue.created issue.eligibility_changed issue.role_holders_changed issue.updated message.answered message.created message.deleted message.edited result.recorded session thread.follower_added",
 	"GET /api/v2/issues/{key}/events":       "artifact artifact.changes_requested artifact.created artifact.version ask.answered ask.edited ask.follower_added ask.opened ask.resolved block comment.created comment.deleted comment.edited comment.resolved handoff.recorded issue issue.claimed issue.created issue.eligibility_changed issue.role_holders_changed issue.updated message.answered message.created message.deleted message.edited result.recorded session thread.follower_added",
 	"GET /api/v1/issues/{key}/references":   "artifact",

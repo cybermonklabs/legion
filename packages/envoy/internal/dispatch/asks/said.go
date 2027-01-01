@@ -75,7 +75,8 @@ func (r *Reads) SaidBy(ctx context.Context, who model.Actor, viewer model.Viewer
 	args := []any{model.CanonicalLogin(who.ID), page.Limit, page.Offset, refs.VisibilityArg(who)}
 	seen := ""
 	topIssue, under := refs.IssueWalks(viewer, "$5")
-	if !access.SeesEveryRow(viewer) {
+	all := access.SeesEveryRow(viewer)
+	if !all {
 		args = append(args, access.VisibilityArgument(viewer))
 		seen = " and " + access.ProjectClause("mine.project_key", "$5")
 		if askID != "" {
@@ -85,15 +86,20 @@ func (r *Reads) SaidBy(ctx context.Context, who model.Actor, viewer model.Viewer
 	mine := `
 			from person_answers mine
 	`
+	act := "(" + historyAct("mine") + ")"
 	if filters.NamesAct() {
 		mine += `
 			left join events e on e.id = mine.event_id
 			left join comments c on c.id = mine.reply_id`
+		if !all {
+			session := act + "->>'session'"
+			seen += " and (nullif(" + session + ", '') is null or " + access.SessionClause(session, "$5") + ")"
+		}
 	}
 	mine += `
 			where mine.login = $1` + seen + filters.Where(&args, ownhistory.Columns{
 		Project: "mine.project_key", Issue: "coalesce(mine.issue_key, mine.document_issue_key)",
-		ActRecorded: "mine.act_recorded", TokenName: "mine.token_name", At: "mine.at", Act: "(" + historyAct("mine") + ")",
+		ActRecorded: "mine.act_recorded", TokenName: "mine.token_name", At: "mine.at", Act: act,
 	}, under)
 	if askID != "" {
 		args = append(args, askID)

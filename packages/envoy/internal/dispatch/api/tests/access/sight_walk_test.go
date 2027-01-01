@@ -478,13 +478,37 @@ func holdSightWalkPart(t *testing.T) {
 	w.walked, w.last = walked+hooks, "its writes"
 	w.walkWrites(part, seenHub)
 	if mine[sightAskEventRead] {
-		eventPath := "/api/v2/events/" + f.WalkValues[sightAskEventRead+" {id}"] + "?" + sightAskEventQuery
-		apitest.RequireTaken(t, "read the private event as its listed assignee",
-			apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, eventPath, nil, apitest.SightControl), http.StatusOK)
-		apitest.RequireTaken(t, "take the assignee off HIDDEN's access list",
-			apitest.DispatchRequest(t, f.Rig.Handler, http.MethodDelete, "/api/v2/projects/"+apitest.SightHidden+"/access/persons/"+apitest.SightControl, nil, "alice"), http.StatusOK)
-		apitest.RequireRefused(t, apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, eventPath, nil, apitest.SightControl),
-			http.StatusNotFound, apicode.NotFound.Name())
+		if len(f.WalkCalls[sightAskEventRead]) != 1 {
+			t.Fatalf("sight walk has %d planted event requests, want one", len(f.WalkCalls[sightAskEventRead]))
+		}
+		id := f.WalkValues[sightAskEventRead+" {id}"]
+		if id == "" {
+			t.Fatal("sight walk has no Inbox question opening event")
+		}
+		calls := []apitest.SightCall{
+			f.WalkCalls[sightAskEventRead][0],
+			{Target: "/api/v2/events/" + id + "?" + sightAskEventQuery, Held: id, Sent: []string{id}},
+		}
+		read := func(call apitest.SightCall) *httptest.ResponseRecorder {
+			return apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, call.Target, nil, apitest.SightControl)
+		}
+		for _, call := range calls {
+			apitest.RequireTaken(t, "read the private event as its listed assignee", read(call), http.StatusOK)
+		}
+		apitest.RequireTaken(t, "remove the assignee's project access", apitest.DispatchRequest(t, f.Rig.Handler, http.MethodDelete,
+			"/api/v2/projects/"+apitest.SightHidden+"/access/persons/"+apitest.SightControl, nil, "alice"), http.StatusOK)
+		for _, call := range calls {
+			missingCall := f.NobodysCall(call)
+			if missingCall.Target == call.Target {
+				t.Fatalf("missing event control still names the planted event at %s", call.Target)
+			}
+			hidden, missing := read(call), read(missingCall)
+			apitest.RequireRefused(t, hidden, http.StatusNotFound, apicode.NotFound.Name())
+			if hidden.Code != missing.Code || hidden.Body.String() != missing.Body.String() {
+				t.Errorf("the unlisted assignee reads %d %s at the hidden event and %d %s at a missing event",
+					hidden.Code, hidden.Body, missing.Code, missing.Body)
+			}
+		}
 	}
 	w.sound("its last requests")
 	w.ended = true

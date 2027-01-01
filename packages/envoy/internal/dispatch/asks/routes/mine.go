@@ -168,6 +168,10 @@ func (h *Routes) ListMyAnswers(w http.ResponseWriter, r *http.Request) {
 		h.Kit.Refuse(w, r, err)
 		return
 	}
+	if err := h.hideUnseenAnswerSessions(r.Context(), viewer, said); err != nil {
+		h.Kit.Refuse(w, r, err)
+		return
+	}
 	answers := h.myAnswers(r, said, total, page)
 	if len(answers.Rows) == 0 {
 		answers.Total = 0
@@ -189,6 +193,10 @@ func (h *Routes) ListMyAnswersV2(w http.ResponseWriter, r *http.Request, query M
 	page := asks.Page(query.PageQuery)
 	said, total, err := h.Asks.Reads.SaidBy(r.Context(), person, viewer, "", filters, page)
 	if err != nil {
+		h.Kit.Refuse(w, r, err)
+		return
+	}
+	if err := h.hideUnseenAnswerSessions(r.Context(), viewer, said); err != nil {
 		h.Kit.Refuse(w, r, err)
 		return
 	}

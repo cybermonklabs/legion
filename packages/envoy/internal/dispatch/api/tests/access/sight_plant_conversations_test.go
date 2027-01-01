@@ -287,6 +287,8 @@ func (p sightPlanter) plantTouching() apitest.ProjectFixture {
 	return visible
 }
 
+const sightAnswerThroughHiddenSession = "I sign it."
+
 func (p sightPlanter) plantPublicActs() (acted, undone, replied apitest.ProjectFixture) {
 	p.t.Helper()
 	acted, undone, replied = p.f.Seen, p.f.Seen, p.f.Seen
@@ -340,7 +342,7 @@ func (p sightPlanter) plantPublicActs() (acted, undone, replied apitest.ProjectF
 	}
 	if of := alice("alice's question for a person's agent to answer", on+"/asks", map[string]any{"question": "Who signs it?"}); of.ID != "" {
 		token := testserver.PersonalTokenOwnedBy(p.t, p.tour.Database, apitest.SightControl, model.ScopePerson)
-		p.wrote("a person's answer that their hidden agent gives for them", apitest.AnswerAsToken(p.t, p.tour.Handler, of.ID, token, testserver.SightHiddenAgentSession, map[string]any{"text": "I sign it."}), http.StatusOK)
+		p.wrote("a person's answer that their hidden agent gives for them", apitest.AnswerAsToken(p.t, p.tour.Handler, of.ID, token, testserver.SightHiddenAgentSession, map[string]any{"text": sightAnswerThroughHiddenSession}), http.StatusOK)
 		undone.Ask = of.ID
 	}
 

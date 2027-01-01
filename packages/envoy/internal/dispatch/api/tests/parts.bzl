@@ -182,6 +182,32 @@ _PARTS = {
         "state_marks",
     ]
 } | {
+    group + "_test": _part(
+        [group],
+        check = _SKIPS_CHECK,
+        tags = [
+            "cpu:4",
+            "resources:memory:9600",
+        ],
+        tools = [
+            "git",
+            "postgresql",
+            "source_tree",
+        ],
+    )
+    for group in [
+        "delivery_attempt_times",
+        "delivery_deploy_tokens",
+        "delivery_intent_replies",
+        "delivery_live_outsider_transitions",
+        "delivery_live_outsiders",
+        "delivery_post_comments",
+        "delivery_post_endings",
+        "delivery_pull_request_attestations",
+        "delivery_rank_updates",
+        "delivery_resume",
+    ]
+} | {
     "failed_discovery_%d_test" % part: _part(
         ["failed_discovery_%d" % part],
         check = _SKIPS_CHECK,
@@ -753,13 +779,13 @@ _PARTS = {
         tags = _ALONE,
     ),
 } | {
-    "sight_walk_%d_test" % part: _part(
-        ["sight_walk_%d" % part],
+    group + "_test": _part(
+        [group],
         check = _SKIPS_CHECK,
         plain = True,
         tags = _MEMORY + ["cpu:4"],
     )
-    for part in range(1, 13)
+    for group in ["caller_writes_%d" % part for part in range(1, 19)] + ["sight_walk_%d" % part for part in range(1, 13)]
 }
 
 # These parts add a build, a server or a setting to a test, hold one that the race build leaves
