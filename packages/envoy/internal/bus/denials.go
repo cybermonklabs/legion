@@ -1047,7 +1047,7 @@ func askDefinitely(ctx context.Context, nc *nats.Conn, msg *nats.Msg, prefix rep
 var errCreateActionUnread = errors.New("bus: a server before 2.10 reads no consumer create's action, so a second copy of the create could update the consumer")
 
 func askAdmitted(ctx context.Context, nc *nats.Conn, msg *nats.Msg, prefix replyPrefix, admit func() (written func(), err error)) (*nats.Msg, error) {
-	if version := nc.ConnectedServerVersion(); createByAction(msg) && !natsServerMinVersion(version, 2, 10, 0) {
+	if version := nc.ConnectedServerVersion(); (createByAction(msg) || namedCreate(msg.Data)) && !natsServerMinVersion(version, 2, 10, 0) {
 		return nil, fmt.Errorf("%w: %w, and the server is %q", errNoDefiniteAnswer, errCreateActionUnread, version)
 	}
 	subject := msg.Subject
@@ -1203,6 +1203,17 @@ func consumerCreateOnly(data []byte) bool {
 		Action string `json:"action"`
 	}
 	return json.Unmarshal(data, &body) == nil && body.Action == "create"
+}
+
+func namedCreate(data []byte) bool {
+	var body struct {
+		Action string `json:"action"`
+		Config struct {
+			Name    string `json:"name"`
+			Durable string `json:"durable_name"`
+		} `json:"config"`
+	}
+	return json.Unmarshal(data, &body) == nil && body.Action == "create" && (body.Config.Name != "" || body.Config.Durable != "")
 }
 
 func createByAction(msg *nats.Msg) bool {
