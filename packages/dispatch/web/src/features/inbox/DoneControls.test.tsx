@@ -690,6 +690,18 @@ test.each<[string, Partial<MyAnswerRow>, string | undefined, boolean]>([
   ["a closed question", { ask_state: "resolved" }, "Closed, so it can't be changed", true],
   ["a question open again", { ask_state: "open" }, "Open again: answer it from the Inbox", true],
   ["an answer replaced since", { current: false }, "Changed since", false],
+  [
+    "an answer taken back",
+    { ask_state: "open", current: false, withdrawn_at: "2026-10-08T01:30:00Z" },
+    "Taken back: answer it again from the Inbox",
+    false,
+  ],
+  [
+    "an answer taken back, then answered again",
+    { current: false, withdrawn_at: "2026-10-08T01:30:00Z" },
+    "Taken back: answer it again from the Inbox",
+    false,
+  ],
 ])("%s: Change answer or its reason, and Agree", (_case, overrides, reason, agrees) => {
   renderLine(answeredAsk([answerEntry(overrides)]));
   const line = document.querySelector<HTMLElement>("[data-done-act-line]") as HTMLElement;

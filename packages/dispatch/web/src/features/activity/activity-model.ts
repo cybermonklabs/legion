@@ -314,7 +314,9 @@ function describe(
     case "ask.resolved":
       return askResolvedParts(event);
     case "ask.opened":
-      return ["asked “", askQuestionProse(event), "”"];
+      return event.payload.withdrawn_answer === undefined
+        ? ["asked “", askQuestionProse(event), "”"]
+        : ["took back the answer to “", askQuestionProse(event), "”"];
     case "ask.anchor_refreshed":
       return [
         event.payload.anchor?.orphaned

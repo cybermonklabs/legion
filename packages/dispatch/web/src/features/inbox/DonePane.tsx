@@ -173,6 +173,7 @@ function PressedCard({
 
 function answerState(entry: MyAnswerRow, replaced: boolean): string | undefined {
   if (entry.current) return WORDS.current;
+  if (entry.withdrawn_at !== undefined) return WORDS.takenBack;
   if (replaced || entry.ask_state === "answered") return DONE_WORDS.unchangeable.changed;
   return undefined;
 }

@@ -118,6 +118,56 @@ test("EventBody shows the answer a change replaced, struck through", async () =>
   }
 });
 
+test("EventBody shows an ask opened by a take-back as the answer taken back, struck through", async () => {
+  const reopened: Extract<DispatchEvent, { type: "ask.opened" }> = {
+    actor: { id: "alice", kind: "user" },
+    created_at: "2026-09-11T00:00:00Z",
+    id: 4,
+    issue_key: "CORE-1",
+    notify: true,
+    payload: {
+      anchor: null,
+      answer: null,
+      artifact_id: null,
+      asked_of: null,
+      asked_of_at: null,
+      asked_of_by: null,
+      author: { id: "session-1", kind: "session" },
+      block_id: null,
+      created_at: "2026-09-10T00:00:00Z",
+      edited_at: null,
+      id: "ask-1",
+      issue_key: "CORE-1",
+      kind: "question",
+      multiple: false,
+      opened_event_id: 1,
+      options: [{ label: "Ship" }, { label: "Hold" }],
+      question: "Publish?",
+      state: "open",
+      urgency: "med",
+      withdrawn_answer: {
+        at: "2026-09-10T12:00:00Z",
+        selected: ["Ship"],
+        text: "Go now.",
+        user: "alice",
+      },
+    },
+    seq: 4,
+    type: "ask.opened",
+  };
+  const view = render(<EventBody event={reopened} />);
+
+  try {
+    await waitFor(() =>
+      expect(view.container.querySelector("s")?.textContent).toBe("taken back: Ship - Go now.")
+    );
+    expect(screen.getByText("Answer taken back:")).not.toBeNull();
+    expect(screen.queryByText("Ask opened:")).toBeNull();
+  } finally {
+    view.unmount();
+  }
+});
+
 test("EventBody draws a replaced answer's options from their trees and its text as rendered markdown", async () => {
   await warmMarkdownRenderer();
   const changed: Extract<DispatchEvent, { type: "ask.answered" }> = {

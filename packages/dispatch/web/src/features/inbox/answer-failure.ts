@@ -6,7 +6,7 @@ import {
   isSpecFormRefusal,
   type WriteMethod,
 } from "../../api/client";
-import { ASK_APPROVAL_WORDS, ASK_FORM_WORDS } from "../ask-body/ask-body-words";
+import { ASK_APPROVAL_WORDS, ASK_FORM_WORDS, ASK_RECORD_WORDS } from "../ask-body/ask-body-words";
 import {
   endedWithoutVerdict,
   stoppedNote,
@@ -101,6 +101,35 @@ export function keptAnswerNote(kept: KeptEnding, closed = false): string {
   return (closed && endedWithoutVerdict(refusal)) || cardReason(refusal) !== undefined
     ? answerFailure({ closed, error: refusal, method }).message
     : keptNote(kept, ASK_FORM_WORDS.stopped.answer, ASK_FORM_WORDS.stopped.answer_done);
+}
+
+function takeBackReason(error: Error): string | undefined {
+  if (!(error instanceof ApiError)) return undefined;
+  switch (error.code) {
+    case "NOT_ANSWERER":
+      return "Only the person who answered can take back this answer.";
+    case "ASK_RESOLVED":
+    case "ISSUE_CLOSED":
+      return "This ask was closed, so its answer stands.";
+    case "ASK_NOT_ANSWERED":
+      return "This ask has no answer to take back.";
+    default:
+      return cardReason(error);
+  }
+}
+
+export function takeBackFailure(takeBack: {
+  readonly error: Error;
+  readonly method: WriteMethod | undefined;
+}): WriteFailure {
+  const { stopped, take_back_failed } = ASK_RECORD_WORDS;
+  return writeFailure(
+    takeBack,
+    stopped.what,
+    stopped.done,
+    apiErrorMessage(takeBack.error, take_back_failed),
+    takeBackReason(takeBack.error)
+  );
 }
 
 export function clarificationFailure(clarification: {

@@ -422,10 +422,13 @@ function drawnByConversation(lines: readonly EventLine[]): ReadonlySet<DispatchE
   for (const { event } of lines) {
     if (event.type !== "ask.opened" && event.type !== "ask.answered") continue;
     if (event.payload.kind !== "question") continue;
-    if (event.type === "ask.opened") drawn.add(event);
-    else answers.set(event.payload.id, event);
+    const takesBack = event.type === "ask.opened" && event.payload.withdrawn_answer !== undefined;
+    if (event.type === "ask.answered" || takesBack) {
+      const latest = answers.get(event.payload.id);
+      if (latest === undefined || latest.seq < event.seq) answers.set(event.payload.id, event);
+    } else drawn.add(event);
   }
-  for (const answer of answers.values()) drawn.add(answer);
+  for (const answer of answers.values()) if (answer.type === "ask.answered") drawn.add(answer);
   return drawn;
 }
 

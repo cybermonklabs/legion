@@ -91,7 +91,12 @@ import { AskAnchorHeader } from "./AskAnchorLink";
 import { AskApprovalLink } from "./AskApprovalLink";
 import { AskAsker } from "./AskAsker";
 import { AskBlockLink } from "./AskBlockLink";
-import { AskCompletionCard, type AskFrame, OrphanedAnchorNotice } from "./AskCompletionCard";
+import {
+  AskAnswerHistory,
+  AskCompletionCard,
+  type AskFrame,
+  OrphanedAnchorNotice,
+} from "./AskCompletionCard";
 import { CardAskHeader } from "./AskHeader";
 import { AskChoiceRow } from "./AskOptionRow";
 import { AskTurnLine } from "./AskTurnLine";
@@ -106,6 +111,7 @@ import {
 } from "./ask-body-words";
 import type { AskPalette, AskTextRenderer, TextMarks } from "./ask-text";
 import { BlockQuestionSlot, useBlockQuestionPlacement } from "./block-question";
+import { ClearSelection } from "./ClearSelection";
 import { EarlierApproval } from "./EarlierApproval";
 import { HeldFoot, ReplySent, useReplySent } from "./held-foot";
 import { useQuestionHeading } from "./question-heading";
@@ -364,9 +370,11 @@ export function AskBody({
     sharedDraft,
     startChanging,
     submit,
+    takeBack,
     takeChangeFocus,
     takeChoiceFocus,
     takeFormRefusalFocus,
+    takeTakenBackFocus,
     toggleOther,
     submitGuard,
     threadQuery,
@@ -444,6 +452,12 @@ export function AskBody({
     const node = formRef.current;
     if (changing && node !== null && takeChangeFocus()) focusChangeForm(node);
   }, [changing, formRef, takeChangeFocus]);
+  useLayoutEffect(() => {
+    if (form.completed !== null || root === null || !takeTakenBackFocus()) return;
+    const first = root?.querySelector<HTMLInputElement>("fieldset input:not([disabled])");
+    if (first == null) focusAnswerField(answerFieldRef.current?.textarea());
+    else first.focus({ preventScroll: true });
+  });
   const tooltips = useTooltips();
   const focusedChoice = useRef<HTMLButtonElement | null>(null);
   const focusAskBackInstead = useCallback(
@@ -956,6 +970,15 @@ export function AskBody({
             palette={palette}
             quoteRef={quote?.record}
             renderText={renderText}
+            takeBack={
+              takeBack === undefined
+                ? undefined
+                : {
+                    failure: takeBack.failure?.message ?? null,
+                    pending: takeBack.pending,
+                    press: takeBack.press,
+                  }
+            }
           >
             {documentPanel === undefined ? null : <div className="mt-4">{documentPanel}</div>}
           </AskCompletionCard>
@@ -1043,6 +1066,15 @@ export function AskBody({
             quiet={outline}
             renderText={renderText}
             source={source}
+          />
+        )}
+        {displayedAsk.multiple ? null : (
+          <ClearSelection
+            held={refusing}
+            marks={marks}
+            onClear={clearChoice}
+            palette={palette}
+            picked={selected.length > 0 || otherSelected}
           />
         )}
       </fieldset>
@@ -1280,6 +1312,12 @@ export function AskBody({
           {options}
         </div>
       )}
+      <AskAnswerHistory
+        answers={answers}
+        ask={displayedAsk}
+        palette={palette}
+        renderText={renderText}
+      />
       {documentPanel === undefined ? null : (
         <div className="mt-4" data-ask-documents={framed ? "" : undefined}>
           {documentPanel}

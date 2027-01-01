@@ -325,6 +325,26 @@ test("an answer a later answer replaced is a line of the history, and only the q
   expect([...historyLines(events)]).toEqual([[first.id, listedIn(activity, first.id)]]);
 });
 
+test("a taken-back answer and its take-back are lines of the history, as the conversation draws the question open again", () => {
+  seq = 0;
+  const answer = { at: minute(2), selected: ["Ship"], text: "", user: "alice" };
+  const events = [
+    event("ask.opened", minute(1), QUESTION),
+    event("ask.answered", minute(2), { ...QUESTION, answer }, PERSON),
+    event("ask.opened", minute(3), { ...QUESTION, withdrawn_answer: answer }, PERSON),
+  ];
+  const activity = activityLines(events);
+  const [, answered, takenBack] = events;
+  if (answered === undefined || takenBack === undefined) {
+    throw new Error("the answer and its take-back were not seeded");
+  }
+
+  expect([...historyLines(events)]).toEqual([
+    [takenBack.id, listedIn(activity, takenBack.id)],
+    [answered.id, listedIn(activity, answered.id)],
+  ]);
+});
+
 test("a document's saved version and a person's edit of it are lines, an upload is one entry and a handoff is no line", () => {
   seq = 0;
   const spec = file("spec", "doc", "spec.md");

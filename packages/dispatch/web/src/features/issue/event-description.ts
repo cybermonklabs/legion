@@ -347,7 +347,10 @@ function describe(event: DispatchEvent): string | SentencePart[] {
     case "message.withdrawn":
       return "Message withdrawn from the session's queue";
     case "ask.opened":
-      return ["Ask opened: ", askQuestionProse(event)];
+      return [
+        event.payload.withdrawn_answer === undefined ? "Ask opened: " : "Answer taken back: ",
+        askQuestionProse(event),
+      ];
     case "ask.anchor_refreshed":
       return event.payload.anchor?.orphaned
         ? "Ask lost its quote"

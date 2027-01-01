@@ -635,3 +635,24 @@ test("an answer that replaced an earlier one reads as a change in the activity l
     } as DispatchEvent)
   ).toEqual(["changed the answer to “", question, "”"]);
 });
+
+test("an ask opened again by a take-back reads as taking back the answer, not a new question", () => {
+  const answer = { at: "2026-09-10T09:05:00Z", selected: ["Hold"], text: null, user: "bob" };
+  const question = {
+    prose: "Ship it?",
+    source: { document: undefined, id: "ask-1", issue: "CORE-1", kind: "ask" as const },
+    taskComments: WHOLE_TEXT,
+    tree: undefined,
+  };
+  const reopened = {
+    actor: session,
+    created_at: "2026-09-10T09:10:00Z",
+    id: 6,
+    issue_key: "CORE-1",
+    notify: false,
+    payload: { ...baseAsk, answer: null, state: "open", withdrawn_answer: answer },
+    seq: 6,
+    type: "ask.opened",
+  } as DispatchEvent;
+  expect(activityDescription(reopened)).toEqual(["took back the answer to “", question, "”"]);
+});

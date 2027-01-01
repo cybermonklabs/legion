@@ -1,7 +1,7 @@
 import { actorActText } from "@legion/contracts/actor-label";
 import { Fragment, type ReactNode } from "react";
 import { Link } from "react-router-dom";
-import type { DispatchEvent, DisplayTree } from "../../api/types";
+import type { AskAnswer, DispatchEvent, DisplayTree } from "../../api/types";
 import { Timestamp } from "../../components/list/age";
 import { textPrimaryOnSurface } from "../../theme/classes";
 import { linkText, textMutedOnSurface } from "../../theme/shell-classes";
@@ -16,7 +16,7 @@ import { buildIssuePath } from "../refs/page-routes";
 import { postDeletion } from "../refs/post-marks";
 import { buildReferencePath, itemRoute } from "../refs/routes";
 import { WHOLE_TEXT } from "../refs/task-comments";
-import { textSourceOf } from "../refs/text-references";
+import { type TextSource, textSourceOf } from "../refs/text-references";
 import { eventTextScope, SentenceParts } from "./SentenceParts";
 
 type AskEvent = Extract<DispatchEvent, { type: "ask.opened" | "ask.answered" | "ask.resolved" }>;
@@ -31,6 +31,61 @@ function payloadTree(event: DispatchEvent, path: string): DisplayTree | undefine
   return event.trees?.[path];
 }
 
+function EarlierAnswer({
+  answer,
+  event,
+  lead,
+  onRendered,
+  path,
+  source,
+}: {
+  answer: AskAnswer;
+  event: DispatchEvent;
+  lead: string;
+  onRendered?: () => void;
+  path: string;
+  source: TextSource | undefined;
+}): ReactNode {
+  const selected = answer.selected ?? [];
+  const text = answer.text ?? "";
+  return (
+    <p className={`mt-1 text-xs ${textMutedOnSurface}`}>
+      <s>
+        {lead}{" "}
+        {selected.map((label, index) => (
+          <Fragment key={label}>
+            {index === 0 ? null : ", "}
+            {}
+            <MarkdownBody
+              taskComments={WHOLE_TEXT}
+              markdown={label}
+              onRendered={onRendered}
+              source={source}
+              surface="earlier-chosen-option"
+              tree={payloadTree(event, `${path}.selected.${index}`)}
+              variant="inline"
+              wholeText
+            />
+          </Fragment>
+        ))}
+        {selected.length === 0 || text === "" ? null : " - "}
+        {text === "" ? null : (
+          <MarkdownBody
+            taskComments={WHOLE_TEXT}
+            markdown={text}
+            onRendered={onRendered}
+            source={source}
+            surface="activity-event-body"
+            tree={payloadTree(event, `${path}.text`)}
+            variant="inline"
+            wholeText
+          />
+        )}
+      </s>
+    </p>
+  );
+}
+
 function AskEventBody({
   event,
   onRendered,
@@ -41,9 +96,8 @@ function AskEventBody({
   const source = textSourceOf("ask", event.payload.id, event.issue_key, event.question_document);
   const { answer, question, options, resolution, created_at } = event.payload;
   const resolutionReason = resolution === undefined ? undefined : askResolutionReason(resolution);
+  const withdrawn = event.type === "ask.opened" ? event.payload.withdrawn_answer : undefined;
   const previous = event.type === "ask.answered" ? event.payload.previous_answer : undefined;
-  const wasSelected = previous?.selected ?? [];
-  const wasText = previous?.text ?? "";
   const optionsWithTrees = options.map((option, index) => ({
     ...option,
     description_tree: payloadTree(event, `payload.options.${index}.description`),
@@ -52,7 +106,11 @@ function AskEventBody({
   return (
     <>
       <p className={`text-sm font-medium ${textPrimaryOnSurface}`}>
-        {event.type === "ask.opened" ? "Ask opened:" : "Ask:"}
+        {event.type !== "ask.opened"
+          ? "Ask:"
+          : withdrawn === undefined
+            ? "Ask opened:"
+            : "Answer taken back:"}
       </p>
       <MarkdownBody
         taskComments={WHOLE_TEXT}
@@ -67,6 +125,16 @@ function AskEventBody({
       <p className={`mt-2 text-xs ${textMutedOnSurface}`}>
         Opened <Timestamp at={created_at} />
       </p>
+      {withdrawn === undefined ? null : (
+        <EarlierAnswer
+          answer={withdrawn}
+          event={event}
+          lead="taken back:"
+          onRendered={onRendered}
+          path="payload.withdrawn_answer"
+          source={source}
+        />
+      )}
       {answer === null ? null : (
         <>
           <p className={`mt-1 text-xs ${textMutedOnSurface}`}>
@@ -86,40 +154,14 @@ function AskEventBody({
             </div>
           )}
           {previous === undefined ? null : (
-            <p className={`mt-1 text-xs ${textMutedOnSurface}`}>
-              <s>
-                was:{" "}
-                {wasSelected.map((label, index) => (
-                  <Fragment key={label}>
-                    {index === 0 ? null : ", "}
-                    {}
-                    <MarkdownBody
-                      taskComments={WHOLE_TEXT}
-                      markdown={label}
-                      onRendered={onRendered}
-                      source={source}
-                      surface="earlier-chosen-option"
-                      tree={payloadTree(event, `payload.previous_answer.selected.${index}`)}
-                      variant="inline"
-                      wholeText
-                    />
-                  </Fragment>
-                ))}
-                {wasSelected.length === 0 || wasText === "" ? null : " - "}
-                {wasText === "" ? null : (
-                  <MarkdownBody
-                    taskComments={WHOLE_TEXT}
-                    markdown={wasText}
-                    onRendered={onRendered}
-                    source={source}
-                    surface="activity-event-body"
-                    tree={payloadTree(event, "payload.previous_answer.text")}
-                    variant="inline"
-                    wholeText
-                  />
-                )}
-              </s>
-            </p>
+            <EarlierAnswer
+              answer={previous}
+              event={event}
+              lead="was:"
+              onRendered={onRendered}
+              path="payload.previous_answer"
+              source={source}
+            />
           )}
         </>
       )}

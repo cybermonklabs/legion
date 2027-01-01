@@ -50,6 +50,12 @@ import { useQuestionHeading } from "./question-heading";
 
 export const ASK_CHANGE_ANSWER_SELECTOR = "[data-ask-change-answer]";
 
+export interface AnswerTakeBackControl {
+  readonly failure: string | null;
+  readonly pending: boolean;
+  readonly press: () => void;
+}
+
 const TONES = {
   main: {
     answered: `${calloutSuccessBorder} ${calloutSuccessBg} ${calloutSuccessText}`,
@@ -136,6 +142,14 @@ export function AskEditHistory({
   );
 }
 
+function lastTakenBack(answers: readonly AskAnswerWithTrees[]): string | undefined {
+  let last: string | undefined;
+  for (const { withdrawn_at: at } of answers) {
+    if (at != null && (last === undefined || at > last)) last = at;
+  }
+  return last;
+}
+
 export function AskAnswerHistory({
   answers,
   ask,
@@ -143,23 +157,33 @@ export function AskAnswerHistory({
   renderText,
 }: {
   answers: AskAnswerWithTrees[];
-  ask: Pick<Ask, "block_artifact" | "id" | "issue_key" | "question_document">;
+  ask: Pick<Ask, "block_artifact" | "id" | "issue_key" | "question_document"> &
+    Partial<Pick<Ask, "state">>;
   palette?: AskPalette;
   renderText: AskTextRenderer;
 }): ReactNode {
   const source = askTextSource(ask);
-  const earlier = answers.slice(0, -1);
+  const open = ask.state === "open";
+  const earlier = open ? answers : answers.slice(0, -1);
   const latest = answers.at(-1);
-  if (earlier.length === 0 || latest === undefined) return null;
+  const takenBackAt = open ? lastTakenBack(answers) : undefined;
+  if (earlier.length === 0 || latest === undefined || (open && takenBackAt === undefined)) {
+    return null;
+  }
   const tones = TONES[palette];
   return (
-    <div className={`mt-2 text-xs ${tones.answeredQuiet}`}>
+    <div
+      className={`mt-2 text-xs ${open ? tones.quiet : tones.answeredQuiet}`}
+      data-testid="ask-answer-history"
+    >
       <p>
-        {`${ASK_RECORD_WORDS.changed} `}
-        <Timestamp at={latest.at} />
+        {`${open ? ASK_RECORD_WORDS.taken_back : ASK_RECORD_WORDS.changed} `}
+        <Timestamp at={takenBackAt ?? latest.at} />
       </p>
       <details className="mt-1">
-        <summary className={`cursor-pointer font-medium underline ${tones.answeredInk}`}>
+        <summary
+          className={`cursor-pointer font-medium underline ${open ? tones.ink : tones.answeredInk}`}
+        >
           {earlier.length === 1
             ? ASK_RECORD_WORDS.earlier_answer
             : `${ASK_RECORD_WORDS.earlier_answers.before} ${earlier.length} ${ASK_RECORD_WORDS.earlier_answers.after}`}
@@ -168,7 +192,10 @@ export function AskAnswerHistory({
           {earlier.map((previous) => {
             const selected = previous.selected ?? [];
             return (
-              <div key={previous.at}>
+              <div
+                data-ask-answer-taken-back={previous.withdrawn_at == null ? undefined : ""}
+                key={previous.at}
+              >
                 {selected.length === 0 ? null : (
                   <p>
                     {selected.map((label, index) => (
@@ -196,6 +223,12 @@ export function AskAnswerHistory({
                     })}
                 <p className="mt-1">
                   {actorActText(previous.user, previous.act)} · <Timestamp at={previous.at} />
+                  {previous.withdrawn_at == null ? null : (
+                    <>
+                      {` · ${ASK_RECORD_WORDS.taken_back_on} `}
+                      <Timestamp at={previous.withdrawn_at} />
+                    </>
+                  )}
                 </p>
               </div>
             );
@@ -320,12 +353,14 @@ function AnsweredAsk({
   palette,
   quoteRef,
   renderText,
+  takeBack,
 }: AskRecordProps & {
   answers: AskAnswerWithTrees[];
   artifactSlug: string | undefined;
   ask: AskWithTrees;
   markRef?: DwellRef;
   onChangeAnswer?: () => void;
+  takeBack?: AnswerTakeBackControl;
 }): ReactNode {
   const recordRef = useCallback(
     (element: HTMLElement | null) => {
@@ -430,14 +465,33 @@ function AnsweredAsk({
           )}
         </RecordAskHeader>
         <AskAnswerHistory answers={answers} ask={ask} palette={palette} renderText={renderText} />
-        {onChangeAnswer === undefined ? null : (
-          <div className={`pt-2 ${pressClearanceAbove}`}>
+        {onChangeAnswer === undefined && takeBack === undefined ? null : (
+          <div
+            className={`flex flex-wrap items-center gap-x-4 gap-y-2 pt-2 ${pressClearanceAbove}`}
+          >
             <PaletteScope name={palette === "page" ? "page" : null}>
-              <Button data-ask-change-answer="" onClick={onChangeAnswer} variant="link">
-                {ASK_RECORD_WORDS.change_answer}
-              </Button>
+              {onChangeAnswer === undefined ? null : (
+                <Button data-ask-change-answer="" onClick={onChangeAnswer} variant="link">
+                  {ASK_RECORD_WORDS.change_answer}
+                </Button>
+              )}
+              {takeBack === undefined ? null : (
+                <Button
+                  data-ask-take-back=""
+                  onClick={takeBack.press}
+                  pending={takeBack.pending}
+                  variant="link"
+                >
+                  {takeBack.pending ? ASK_RECORD_WORDS.taking_back : ASK_RECORD_WORDS.take_back}
+                </Button>
+              )}
             </PaletteScope>
           </div>
+        )}
+        {takeBack?.failure == null ? null : (
+          <p className={`mt-2 text-sm ${tones.warning}`} role="alert">
+            {takeBack.failure}
+          </p>
         )}
         {children}
       </div>
@@ -533,6 +587,7 @@ type AskCompletionCardProps = Partial<AskRecordProps> &
     ask: AskWithTrees;
     markRef?: DwellRef;
     onChangeAnswer?: () => void;
+    takeBack?: AnswerTakeBackControl;
   };
 
 export function AskCompletionCard({
@@ -548,6 +603,7 @@ export function AskCompletionCard({
   owner,
   palette = "main",
   renderText = markdownText,
+  takeBack,
   ...shared
 }: AskCompletionCardProps): ReactNode {
   if (ask.state === "resolved" && ask.resolution === undefined) {
@@ -573,6 +629,7 @@ export function AskCompletionCard({
       artifactSlug={artifactSlug}
       markRef={markRef}
       onChangeAnswer={onChangeAnswer}
+      takeBack={takeBack}
     />
   );
 }

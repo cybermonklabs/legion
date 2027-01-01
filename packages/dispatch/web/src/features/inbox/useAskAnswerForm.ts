@@ -127,6 +127,7 @@ import {
   useAskSubmitGuard,
   useRefusedVersion,
 } from "./second-press";
+import { answerTakenBack, type TakeBack, useTakeBackAnswer } from "./take-back-answer";
 import { useAskThreadRead } from "./useAskThreadRead";
 import { editedAfter, heldForVersion, type VersionsRead } from "./version-hold";
 
@@ -231,9 +232,11 @@ export interface AskAnswerForm {
   readonly startChanging: () => void;
   readonly submit: (event: FormEvent<HTMLFormElement>, press?: Event) => void;
   readonly submitGuard: AskSubmitGuard;
+  readonly takeBack: TakeBack | undefined;
   readonly takeChangeFocus: () => boolean;
   readonly takeChoiceFocus: () => boolean;
   readonly takeFormRefusalFocus: (root: Element | null, restoreDisabled: boolean) => boolean;
+  readonly takeTakenBackFocus: () => boolean;
   readonly toggleOther: () => void;
   readonly threadQuery: UseQueryResult<AskRead, Error>;
   readonly unsettled: string | undefined;
@@ -373,11 +376,15 @@ export function useAskAnswerForm({
     initialThreadUpdatedAt,
   });
   const threadAsk = threadQuery.data?.ask;
+  const [takenBackAt, setTakenBackAt] = useState<string | undefined>(undefined);
+  const propTakenBack = answerTakenBack(ask.answer, threadQuery.data?.answers, takenBackAt);
   const displayedAsk =
     threadAsk !== undefined &&
-    (threadAsk.state !== "open" || editedAfter(threadAsk.edited_at, ask.edited_at))
+    (threadAsk.state !== "open" || editedAfter(threadAsk.edited_at, ask.edited_at) || propTakenBack)
       ? threadAsk
-      : ask;
+      : propTakenBack
+        ? { ...ask, answer: null, state: "open" }
+        : ask;
   const refusedVersion = useRefusedVersion(ask.id);
   const versionHold =
     refusedVersion !== undefined && refusedVersion === displayedAsk.edited_at
@@ -675,6 +682,34 @@ export function useAskAnswerForm({
   }, [ask.id, strandedReply, strandedReplyKept]);
   const recordedAsk = justAnswered ?? (displayedAsk.state === "open" ? null : displayedAsk);
   const canChangeAnswer = recordedAsk !== null && mayChangeAnswer(recordedAsk, viewer);
+  const takenBackFocus = useRef(false);
+  const takeTakenBackFocus = useCallback(() => {
+    const owed = takenBackFocus.current;
+    takenBackFocus.current = false;
+    return owed;
+  }, []);
+  const takeBack = useTakeBackAnswer({
+    answer: canChangeAnswer ? (recordedAsk?.answer ?? null) : null,
+    ask: displayedAsk,
+    onRefused: () => {
+      void queryClient.invalidateQueries({ queryKey: ["ask-thread", ask.id] });
+    },
+    onTakenBack: (taken) => {
+      setTakenBackAt(taken.at);
+      justAnsweredByReader.current = false;
+      setJustAnswered(null);
+      setLandedOn(undefined);
+      mutation.reset();
+      setDraftPick(NO_PICK);
+      const text = taken.text ?? "";
+      if (text.trim() !== "") {
+        draftWords.set((note) =>
+          note.trim() === text.trim() ? note : withStrandedReply(note, text)
+        );
+      }
+      takenBackFocus.current = true;
+    },
+  });
   const startChanging = (takeFocus?: () => boolean) => {
     if (!canChangeAnswer || recordedAsk?.answer === null || recordedAsk === null) return;
     changeFocus.current = takeFocus;
@@ -1057,9 +1092,11 @@ export function useAskAnswerForm({
     startChanging: () => startChanging(() => true),
     submitGuard,
     submit,
+    takeBack,
     takeChangeFocus,
     takeChoiceFocus: choiceFocus.take,
     takeFormRefusalFocus: takeRefusalFocus,
+    takeTakenBackFocus,
     toggleOther,
     threadQuery,
     unsettled: inInbox ? inboxHold?.unsettled : undefined,

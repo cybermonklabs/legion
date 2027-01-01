@@ -74,6 +74,7 @@ export const ASK_FORM_WORDS = Object.freeze({
   changed:
     "This question changed while you were answering. Review the latest wording and confirm your answer again; your draft text is still here.",
   clarification_failed: "Could not send your clarification.",
+  clear_selection: "Clear selection",
   options: "Answer options",
   other: "Other",
   placeholder: Object.freeze({
@@ -94,6 +95,7 @@ export const ASK_FORM_WORDS = Object.freeze({
       "Your question back may not have been sent. Ask back to send it again, or change the words to send them as your answer.",
   } as const),
   reason_required: "Reason (required)",
+  selection_cleared: "Selection cleared.",
   save_answer: "Save answer",
   saving: "Saving…",
   sending: "Sending…",
@@ -177,6 +179,12 @@ export const ASK_RECORD_WORDS = Object.freeze({
   previous_versions: Object.freeze({ after: "previous versions", before: "Show" } as const),
   reworded_by: "Reworded by",
   option_selected: "Selected",
+  take_back: "Take back answer",
+  take_back_failed: "Could not take back your answer.",
+  taken_back: "Answer taken back",
+  taken_back_on: "taken back",
+  taking_back: "Taking back…",
+  stopped: Object.freeze({ done: "taken back", what: "your answer" } as const),
 } as const);
 
 export const ASK_SHARED_WORDS = Object.freeze({

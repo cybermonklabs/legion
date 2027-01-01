@@ -1974,6 +1974,47 @@ test.each<[string, "open" | "resolved", string]>([
   }
 );
 
+test("an answer taken back reads taken back in the record, and the row says to answer again", async () => {
+  const widthWas = widenToReadingPane();
+  doneReads({
+    answers: () =>
+      answersPage([
+        answerEntry({
+          ask_state: "open",
+          current: false,
+          event_id: 101,
+          withdrawn_at: "2026-10-08T05:00:00Z",
+        }),
+      ]),
+  });
+  restores.push(
+    spyOn(api, "getAsk").mockResolvedValue(
+      askRead(answeredQuestion(SHIP_ANSWER, { answer: null, state: "open" }), [
+        { ...SHIP_ANSWER, withdrawn_at: "2026-10-08T05:00:00Z" },
+      ])
+    )
+  );
+  const { unmount } = renderInbox("/?show=done");
+  try {
+    const pane = await screen.findByTestId("inbox-pane");
+    const entry = await waitFor(() => {
+      const found = pane.querySelector<HTMLElement>(
+        'li[data-answer-row="ask-1"][data-done-entry="answer"]'
+      );
+      if (found === null) throw new Error("no answer in the record");
+      return found;
+    });
+    expect(within(entry).getByText("taken back")).toBeTruthy();
+    expect(entry.querySelector('[data-done-entry-state="current"]')).toBeNull();
+    expect(row("ask-1").querySelector("[data-done-unchangeable]")?.textContent).toBe(
+      "Taken back: answer it again from the Inbox"
+    );
+  } finally {
+    unmount();
+    widthWas();
+  }
+});
+
 test("below the split width `o` on a focused answered row opens the ask's own page, not its owner", async () => {
   const user = userEvent.setup();
   const assign = spyOn(window.location, "assign").mockImplementation(() => undefined);

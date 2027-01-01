@@ -29,6 +29,7 @@ export const DONE_WORDS = {
     changed: "Changed since",
     closed: "Closed, so it can't be changed",
     reopened: "Open again: answer it from the Inbox",
+    takenBack: "Taken back: answer it again from the Inbox",
   },
   answeredBy: {
     label: "Answered by",
@@ -43,6 +44,7 @@ export const DONE_WORDS = {
     changes: "You requested changes",
     replied: "You replied",
     current: "current",
+    takenBack: "taken back",
     agreed: "Agreed",
     loadingAsk: "Loading the ask",
     askFailed: "Could not load the ask:",

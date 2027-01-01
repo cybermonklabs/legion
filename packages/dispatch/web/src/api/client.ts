@@ -646,6 +646,15 @@ export function declineAskRequest(id: string, input: DeclineAskInput) {
   return writeRequest("post", "/api/v1/asks/{id}/decline", { id }, input);
 }
 
+export function takeBackAnswerRequest(id: string, expectedAnswerAt: string) {
+  return writeRequest(
+    "put",
+    "/api/v2/asks/{id}/state",
+    { id },
+    { expected_answer_at: expectedAnswerAt, state: "open" }
+  );
+}
+
 export function createArtifactReviewRequest(
   id: string,
   { version, ...input }: CreateArtifactReviewInput
@@ -1939,6 +1948,10 @@ export class DispatchApiClient {
 
   declineAsk(id: string, input: DeclineAskInput, bounds: WriteBounds) {
     return this.send(declineAskRequest(id, input), bounds);
+  }
+
+  takeBackAnswer(id: string, expectedAnswerAt: string, bounds: WriteBounds) {
+    return this.send(takeBackAnswerRequest(id, expectedAnswerAt), bounds);
   }
 
   rewriteAsk(id: string, bounds: WriteBounds, instructions?: string): Promise<AskRewriteAnswer> {

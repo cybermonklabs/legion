@@ -106,6 +106,7 @@ test("picked, written, then cleared: the words go as a reply on the ask and reco
       turn: "agent",
     } as never;
   });
+  const reads = spyOn(api, "getAsk").mockResolvedValue(thread(ask));
   const { view } = renderCard(<AskCard ask={ask} initialThread={thread(ask)} />);
   try {
     await user.click(await view.findByRole("radio", { name: /Ship/ }));
@@ -123,6 +124,7 @@ test("picked, written, then cleared: the words go as a reply on the ask and reco
     expect(answers).not.toHaveBeenCalled();
   } finally {
     view.unmount();
+    reads.mockRestore();
   }
 });
 
@@ -224,7 +226,12 @@ test("an open question shows an answer its answerer took back, marked taken back
 
 test("an answered question marks an earlier answer that was taken back", async () => {
   const user = userEvent.setup();
-  const second: AskAnswer = { at: "2026-10-08T02:00:00Z", selected: ["Hold"], text: null, user: "alice" };
+  const second: AskAnswer = {
+    at: "2026-10-08T02:00:00Z",
+    selected: ["Hold"],
+    text: null,
+    user: "alice",
+  };
   const ask = answeredAsk({ answer: second });
   const withdrawn = { ...firstAnswer, withdrawn_at: "2026-10-08T01:30:00Z" } as AskAnswer;
   const { view } = renderCard(

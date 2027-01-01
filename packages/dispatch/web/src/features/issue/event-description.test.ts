@@ -1192,3 +1192,24 @@ test("a node.changed that moved a question or a post says who moved which, as th
     )
   ).toEqual(["Moved a question and a post"]);
 });
+
+test("eventDescription says an answer was taken back when an ask opens again with it", () => {
+  const event = answeredAskEvent();
+  const question = {
+    prose: "Publish?",
+    source: ASK_SOURCE,
+    taskComments: WHOLE_TEXT,
+    tree: undefined,
+  };
+  const reopened = {
+    ...event,
+    payload: {
+      ...event.payload,
+      answer: null,
+      state: "open",
+      withdrawn_answer: event.payload.answer,
+    },
+    type: "ask.opened",
+  } as DispatchEvent;
+  expect(eventDescription(reopened)).toEqual(["Answer taken back: ", question]);
+});
