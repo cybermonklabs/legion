@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  After a restart or a `/resume`, the agent is woken once for the Envoy messages that it had no time to
+  read before the program stopped. Before, such a message stood in the conversation, and nothing started
+  a turn for it.
+time: 2027-01-01T23:30:00Z
+custom:
+  Issue: INFRA-8612

@@ -257,6 +257,35 @@ test.skipIf(skip)(
   }
 );
 
+test.skipIf(skip).each([undefined, "SIGTERM"] as const)(
+  "cards that wait as Oh My Pi stops (signal: %s) wake the agent once at the next start",
+  async (signal) => {
+    const session = await startSession();
+    await session.command({ type: "prompt", message: "Start case r." });
+    const first = await session.nextTurn("the first model request");
+    first.reply([text("Started.")]);
+    await session.settled();
+    await session.command({ type: "prompt", message: "Go on with case r." });
+    const cut = await session.nextTurn("the request that the stop cuts off");
+    const cards = [await session.card("r1"), await session.card("r2")];
+    await session.until("the plugin to hand both cards to Oh My Pi", async () =>
+      handOversIn(await session.journal()).length >= cards.length ? true : undefined
+    );
+    await session.restart(signal);
+
+    const woken = await session.nextTurn("the turn that the next start brings");
+    expect(woken.index).toBe(cut.index + 1);
+    expect(newestMessage(woken.request.body)).toMatch(WAKE_TEXT);
+    for (const card of cards) expect(conversation(woken.request)).toContain(card);
+    woken.reply([text("Read both cards.")]);
+    await session.settled();
+    const entries = await session.cardEntries();
+    for (const card of cards) {
+      expect(entries.filter((entry) => entry.includes(card))).toHaveLength(1);
+    }
+  }
+);
+
 test.skipIf(skip)(
   "a card that lands during a run's automatic compaction, in a session interrupted earlier, gets a turn",
   async () => {
