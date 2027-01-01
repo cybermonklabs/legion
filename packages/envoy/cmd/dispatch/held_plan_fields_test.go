@@ -29,7 +29,6 @@ func TestAServerCreatesTheHeldPlanFieldsOnlyWhereItsSettingIsOn(t *testing.T) {
 		{"staged-0.md", ":::plan_task{#placed workspace=\"worktree\"}\nShip it.\n:::\n"},
 		{"staged-1.md", ":::plan_task{#imported pull_request=\"acme/widgets#41\"}\nShip it.\n:::\n"},
 		{"staged-2.md", ":::component{#parser}\nReads the text.\n:::\n"},
-		{"staged-3.md", "Before [![A chart](chart.png)](https://example.com/chart) after.\n"},
 	}
 	type outcome struct {
 		status  int
@@ -108,5 +107,11 @@ func TestAServerCreatesTheHeldPlanFieldsOnlyWhereItsSettingIsOn(t *testing.T) {
 	}
 	if refusedAlike == 0 {
 		t.Error("no document without a held plan field was refused, so whether the setting opens only the held fields is unread")
+	}
+	const linked = "Before [![A chart](chart.png)](https://example.com/chart \"Chart\") after.\n"
+	for setting, post := range map[string]func(name, content string) outcome{"unset": off, "on": on} {
+		if got := post("linked.md", linked); got.status != http.StatusCreated || got.text != linked {
+			t.Errorf("%s: the post of a picture with a link answered %+v, want %d and a document that keeps the link", setting, got, http.StatusCreated)
+		}
 	}
 }

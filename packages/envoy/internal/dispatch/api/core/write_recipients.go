@@ -25,6 +25,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store/accessrule"
+	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -34,8 +35,14 @@ const canonicalWriteValueHeader = "Dispatch-Canonical-Write-Value"
 const StoredWriteRecipients = StoredSuccessorValue + "write recipients"
 
 const WriteRecipientAnswerDescription = "The optional write_recipients member names receiving people, sessions and addressed roles. " +
-	"It is a write-time routing snapshot, not a delivery receipt. For a limited member the snapshot names only people visible on items in the event's project. An inbox subscription alone does not make a person visible. " +
-	"An event-bearing write by a limited member never claims the audience is complete. A known empty audience means nobody. " +
+	"It is a write-time routing snapshot, not a delivery receipt. " +
+	"It leaves out the events of a project that the caller does not see. The report of an unsubscribe request is the exception: it names its own event. " +
+	"It leaves out each session, and each role of a project, that the caller does not see. " +
+	"One that the caller's own comment or message is addressed to stays, with the state of its delivery. " +
+	"No session_id names a session that the caller does not see, and a role on the route that such a session holds reads as one that nobody holds. " +
+	"For a limited member the snapshot names only people visible on items in the event's project. An inbox subscription alone does not make a person visible. " +
+	"An event-bearing write by a limited member never claims the audience is complete. " +
+	"An event or a recipient that is left out does not change known, so a known empty audience does not say that nobody receives the event. " +
 	"Unknown and absent audiences never mean nobody. Claims and routes can change before publication, whose record remains authoritative. " +
 	"For an array or bodiless success, Prefer: " + RecipientPreference + " requests an object with value holding the original answer and optional write_recipients beside it. " +
 	"A negotiated bodiless 204 becomes 200 with value null. Without that preference, the original array or 204 is unchanged. " +
@@ -280,14 +287,40 @@ func (s *Server) subjectInterests(envoy func() context.Context, selected []model
 	return answered
 }
 
-func (s *Server) WriteRecipients(ctx context.Context, ids []int64) *model.WriteRecipients {
-	answer := &model.WriteRecipients{Known: true, Items: []model.WriteRecipient{}, EventIDs: ids}
-	if answer.EventIDs == nil {
-		answer.EventIDs = []int64{}
+const writeEventProjects = `select e.id, coalesce(e.project_key, i.project_key, ar.project_key, '')` + eventFrom + ` where e.id = any($1)`
+
+func (s *Server) seenWriteEvents(ctx context.Context, ids []int64) ([]int64, error) {
+	if len(ids) == 0 || !ViewerHidesRows(ctx) {
+		return ids, nil
 	}
-	if len(ids) == 0 {
+	defer AuthTimeOf(ctx).Span()()
+	rows, err := s.Deps.Store.Pool.Query(ctx, writeEventProjects, ids)
+	if err != nil {
+		return nil, err
+	}
+	var id int64
+	var project string
+	sees, seen := ProjectSeen(ctx), make(map[int64]bool, len(ids))
+	if _, err := pgx.ForEachRow(rows, []any{&id, &project}, func() error {
+		seen[id] = sees(project)
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(slices.Clone(ids), func(id int64) bool { return !seen[id] }), nil
+}
+
+func (s *Server) WriteRecipients(ctx context.Context, ids []int64) *model.WriteRecipients {
+	answer := &model.WriteRecipients{Known: true, Items: []model.WriteRecipient{}, EventIDs: []int64{}}
+	visible, err := s.seenWriteEvents(ctx, ids)
+	if err != nil {
+		slog.Warn("dispatch: read which of a write's events its caller sees", "events", ids, "error", err)
+		answer.Known = false
+	}
+	if len(visible) == 0 {
 		return answer
 	}
+	ids, answer.EventIDs = visible, visible
 	if s.Deps.ResolveWriteDestinations == nil {
 		answer.Known = false
 		return answer
@@ -299,34 +332,25 @@ func (s *Server) WriteRecipients(ctx context.Context, ids []int64) *model.WriteR
 		slog.Warn("dispatch: read whom a write's events reach", "events", ids, "error", err)
 	}
 	subscribed := s.subjectInterests(envoy, selected)
-	viewer, limited := RestrictedPersonViewer(ctx)
+	viewer, unread := s.RequestViewer(ctx)
+	limited := unread != nil || !viewer.Open
 	answer.Known = err == nil && !limited
-	seen := map[string]int{}
-	add := func(item model.WriteRecipient) {
-		for _, attempt := range item.Attempts {
-			if item.Kind == "role" && attempt.SessionID == nil && !attempt.Kept {
-				answer.Known = false
-			}
-		}
-		key := item.Kind + ":" + item.ID
-		if index, exists := seen[key]; exists {
-			answer.Items[index].Attempts = mergeWriteRecipientAttempts(answer.Items[index].Attempts, item.Attempts)
-			return
-		}
-		seen[key] = len(answer.Items)
-		answer.Items = append(answer.Items, item)
-	}
+	var gathered []gatheredRecipient
 	filter := namedPeopleFilter{ctx: ctx, q: s.Deps.Store.Pool, viewer: viewer}
 	var pendingPeople []model.WriteRecipient
 	for _, event := range selected {
-		addRecipient := add
+		byCaller := event.Event.Actor.Kind != "system"
+		gather := func(item model.WriteRecipient) {
+			gathered = append(gathered, gatheredRecipient{WriteRecipient: item, addressed: byCaller && len(item.Attempts) != 0})
+		}
+		addRecipient := gather
 		if limited {
 			addRecipient = func(item model.WriteRecipient) {
 				if item.Kind == "person" {
 					pendingPeople = append(pendingPeople, item)
 					return
 				}
-				add(item)
+				gather(item)
 			}
 		}
 		for _, item := range event.Items {
@@ -343,7 +367,7 @@ func (s *Server) WriteRecipients(ctx context.Context, ids []int64) *model.WriteR
 					continue
 				}
 				if len(interest.Topics) > 0 {
-					add(model.WriteRecipient{Kind: "session", ID: interest.SessionID, State: "subscribed"})
+					gather(model.WriteRecipient{Kind: "session", ID: interest.SessionID, State: "subscribed"})
 				}
 			}
 		}
@@ -358,13 +382,33 @@ func (s *Server) WriteRecipients(ctx context.Context, ids []int64) *model.WriteR
 			} else {
 				for _, item := range pendingPeople {
 					if _, seen := slices.BinarySearch(names, item.ID); seen {
-						add(item)
+						gather(item)
 					}
 				}
 			}
 			clear(pendingPeople)
 			pendingPeople = pendingPeople[:0]
 		}
+	}
+	shown, err := s.recipientsShown(ctx, gathered)
+	if err != nil {
+		slog.Warn("dispatch: a write's recipients lack agents, since it could not be read which of them its caller sees", "events", ids, "error", err)
+		answer.Known = false
+	}
+	places := map[string]int{}
+	for _, item := range shown {
+		for _, attempt := range item.Attempts {
+			if item.Kind == "role" && attempt.SessionID == nil && !attempt.Kept {
+				answer.Known = false
+			}
+		}
+		key := item.Kind + ":" + item.ID
+		if index, exists := places[key]; exists {
+			answer.Items[index].Attempts = mergeWriteRecipientAttempts(answer.Items[index].Attempts, item.Attempts)
+			continue
+		}
+		places[key] = len(answer.Items)
+		answer.Items = append(answer.Items, item.WriteRecipient)
 	}
 	holders := map[string]int{}
 	for index, item := range answer.Items {
@@ -397,6 +441,65 @@ func (s *Server) WriteRecipients(ctx context.Context, ids []int64) *model.WriteR
 		return item.Kind == "session" && held
 	})
 	return answer
+}
+
+type gatheredRecipient struct {
+	model.WriteRecipient
+	addressed bool
+}
+
+func (s *Server) recipientsShown(ctx context.Context, gathered []gatheredRecipient) ([]gatheredRecipient, error) {
+	if len(gathered) == 0 {
+		return nil, nil
+	}
+	viewer, err := s.RequestViewer(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if access.SeesEveryRow(viewer) {
+		return gathered, nil
+	}
+	agent := func(id string) contracts.DispatchWorkflowActor {
+		return contracts.DispatchWorkflowActor{Kind: "session", ID: id}
+	}
+	var agents []contracts.DispatchWorkflowActor
+	for _, item := range gathered {
+		if item.Kind == "session" {
+			agents = append(agents, agent(item.ID))
+		}
+		if item.SessionID != nil {
+			agents = append(agents, agent(*item.SessionID))
+		}
+		for _, attempt := range item.Attempts {
+			if attempt.SessionID != nil {
+				agents = append(agents, agent(*attempt.SessionID))
+			}
+		}
+	}
+	hides, err := s.HiddenAgents(ctx, viewer, agents)
+	unread := func(project string) bool { return !viewer.Reads(project) }
+	shown := make([]gatheredRecipient, 0, len(gathered))
+	for _, item := range gathered {
+		hidden := item.Kind == "session" && hides(agent(item.ID)) ||
+			item.Kind == "role" && slices.ContainsFunc(legionclaim.RoleProjects(item.ID), unread)
+		if hidden && !item.addressed {
+			continue
+		}
+		unnamed := func(session *string) bool { return session != nil && (hidden || hides(agent(*session))) }
+		if unnamed(item.SessionID) {
+			item.SessionID = nil
+			if len(item.Attempts) == 0 {
+				item.State = "will_keep"
+			}
+		}
+		for index := range item.Attempts {
+			if attempt := &item.Attempts[index]; unnamed(attempt.SessionID) {
+				attempt.SessionID = nil
+			}
+		}
+		shown = append(shown, item)
+	}
+	return shown, err
 }
 
 var inboxRecipientPersonQuery = `select a.person from ` + askrows.Judged(askrows.ID, askrows.Person, askrows.Open, askrows.IssueOpen) + ` a
@@ -703,9 +806,13 @@ func (s *Server) addHumanWriteRecipients(ctx context.Context, event model.Event,
 	}
 	if event.IssueKey == nil && event.Actor.Kind == "session" && message {
 		rootFilter := strings.NewReplacer("$1", "lower(root.author->>'id')", "$3", "null").Replace(inboxsql.MyAgentRootFilter("root"))
-		rows, err := s.Deps.Store.Pool.Query(ctx, MessageThreadCTE+`
-			select lower(root.author->>'id') from messages root join thread on thread.id = root.id
-			where `+rootFilter+`
+		rows, err := s.Deps.Store.Pool.Query(ctx, MessageThreadCTE+`, asked as materialized (
+				select root.*, `+access.RecordedPersonSQL("lower(root.author->>'id')")+` as asker
+				from messages root join thread on thread.id = root.id
+				where `+rootFilter+`
+			)
+			select lower(asked.author->>'id') from asked join messages reply on reply.id = $1
+			where `+inboxsql.ReplyFound("asked", "reply", "asked.asker")+`
 		`, post.ID)
 		if err != nil {
 			return err

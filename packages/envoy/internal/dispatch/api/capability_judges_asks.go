@@ -13,6 +13,7 @@ import (
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/threads"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
 )
 
@@ -40,18 +41,18 @@ func (s *server) judgeAskEdit(ctx context.Context, q core.Queryer, caller core.R
 	if input.AskedOf != nil {
 		return nil, judgeAskHandOn(ctx, q, caller, step, id, *input.AskedOf)
 	}
-	return s.judgeAskReword(ctx, q, caller, step, id, input.EditAskInput)
+	return s.judgeAskReword(ctx, q, caller, step, id, input)
 }
 
-func (s *server) judgeAskReword(ctx context.Context, q core.Queryer, caller core.RuleCaller, step core.RuleStep, id string, input askroutes.EditAskInput) (*core.RuleAtCall, error) {
-	if err := askroutes.RefuseEmptyEdit(input); err != nil {
+func (s *server) judgeAskReword(ctx context.Context, q core.Queryer, caller core.RuleCaller, step core.RuleStep, id string, input askroutes.EditAskV2Input) (*core.RuleAtCall, error) {
+	if err := askroutes.RefuseEmptyEdit(input.EditAskInput); err != nil {
 		return nil, err
 	}
-	writer, err := core.IssueWriterOf(ctx, q, caller, input.Actor)
+	writer, err := core.WriterOrPersonOf(ctx, q, caller, input.Actor)
 	if err != nil {
 		return nil, err
 	}
-	edit, err := askroutes.EditOf(input)
+	edit, err := askroutes.EditOf(input.EditAskInput)
 	if err != nil {
 		return nil, err
 	}
@@ -76,6 +77,11 @@ func (s *server) judgeAskReword(ctx context.Context, q core.Queryer, caller core
 	}
 	if err := asking.RefuseRewording(stored, edit, editor); err != nil {
 		return nil, err
+	}
+	if input.WordsRevision != nil {
+		if err := refs.RefuseChangedWords(ctx, q, refs.ItemAsk, id, *input.WordsRevision); err != nil {
+			return nil, err
+		}
 	}
 	if stored.BlockID != nil {
 		return core.RuleAtCallOf(apicode.AskBlockText,
@@ -112,7 +118,7 @@ func (s *server) judgeAskUnderOwner(ctx context.Context, q core.Queryer, id stri
 }
 
 func (s *server) judgeAskResolve(ctx context.Context, q core.Queryer, caller core.RuleCaller, step core.RuleStep, ask asks.Ask, body askroutes.ResolveAskStateInput) (*core.RuleAtCall, error) {
-	writer, err := core.IssueWriterOf(ctx, q, caller, body.Actor)
+	writer, err := core.WriterOrPersonOf(ctx, q, caller, body.Actor)
 	if err != nil {
 		return nil, err
 	}
@@ -199,14 +205,15 @@ func (s *server) judgeAskDecline(ctx context.Context, q core.Queryer, caller cor
 	if _, err := core.ActSessionOf(ctx, q, person, body.Actor); err != nil {
 		return nil, err
 	}
-	if _, err := askroutes.DeclineNoteOf(body.Reason); err != nil {
+	decline, err := askroutes.DeclineOf(body.Reason, body.ExpectedEditedAt)
+	if err != nil {
 		return nil, err
 	}
 	stored, err := s.judgeAskUnderOwner(ctx, q, ask.ID, core.OwnerOf(ask.IssueKey, ask.ArtifactID))
 	if err != nil {
 		return nil, err
 	}
-	if err := asking.RefuseDeclining(stored); err != nil {
+	if err := asking.RefuseDeclining(stored, decline); err != nil {
 		return nil, err
 	}
 	return blockStateAtCall(stored), nil

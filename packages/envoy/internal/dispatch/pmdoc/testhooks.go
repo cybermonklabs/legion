@@ -33,19 +33,6 @@ func CreateStagedForTest() (restore func()) {
 // this build stages, which no number of the store can make creatable (Install).
 func SetCreateStagedForTest(on bool) { createStaged.Store(on) }
 
-var createImageLinks atomic.Bool
-
-func createsImageLinks() bool { return createImageLinks.Load() }
-
-// CreateImageLinksForTest sets whether this process stores the link around a new picture, which its
-// manifest stages for the next version, until restore is called. It is apart from
-// CreateStagedForTest, so a process whose tests are about pictures still refuses each other element
-// that the manifest stages. It changes what a write may create and nothing a reader is told.
-func CreateImageLinksForTest(on bool) (restore func()) {
-	previous := createImageLinks.Swap(on)
-	return func() { createImageLinks.Store(previous) }
-}
-
 // ForgetDisplayTreesForTest empties this process's cache of display trees (displayCache), so the
 // next read of each text looks for its tree as a process that holds no tree does. The cache is the
 // whole process's, so a test calls it only where no other test of its process runs beside it.

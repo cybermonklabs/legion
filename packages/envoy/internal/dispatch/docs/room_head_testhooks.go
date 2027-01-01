@@ -28,14 +28,11 @@ const readRoomHeadStatement = `
 //
 // Recorded says the row records the history this read saw: its head is the head the stored
 // history stands at (headVersion), so Generation and Head are the row's own pair, written by the
-// transaction that left the history there. It is false where the two disagree and where no row
-// stands at all, which is what a build before this one leaves behind - it appends, prunes,
-// rebuilds and deletes without writing the row - and then Head is the head the stored history
-// stands at now and Generation is the generation the row holds, which that build never raised.
-// One case it cannot tell: a build before this one that pruned and appended back to exactly the
-// head the row holds leaves a row that reads as recording the history, at a generation that is
-// no longer the history's. A prune, a rebuild or a history delete of this build raises the
-// generation and ends that case; an append keeps the generation and does not.
+// transaction that left the history there. It is false where no row stands, since doc_room_state
+// was made without a backfill and a document gets its row at the next write of its history. It is
+// also false where the two heads disagree: a process that takes the ownership of a document
+// without a row makes one, and that row's head is 0 until the next write of the history. In both
+// cases Head is the head the stored history stands at now.
 type RoomHead struct {
 	Generation int64
 	Head       int64
@@ -71,4 +68,19 @@ func ReadRoomHead(ctx context.Context, q store.Queryer, artifactID string) (Room
 	default:
 		return RoomHead{Generation: generation, Head: storedHead}, nil
 	}
+}
+
+// ResidentRoomHead is the latest stored head of artifactID that its room in this process has heard
+// of, and false where this process holds no room of it. Recorded and Removed are always false.
+func (s *Service) ResidentRoomHead(artifactID string) (RoomHead, bool) {
+	live := s.srv.GetDoc(artifactID)
+	if live == nil {
+		return RoomHead{}, false
+	}
+	instance := s.instanceOf(live)
+	if instance == nil {
+		return RoomHead{}, false
+	}
+	generation, head := instance.committed.read()
+	return RoomHead{Generation: generation, Head: head}, true
 }

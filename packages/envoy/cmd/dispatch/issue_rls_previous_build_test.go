@@ -120,29 +120,32 @@ func TestIssuePolicyKeepsOwnerConnectedPreviousBuildWorking(t *testing.T) {
 	previous.call(t, http.MethodPatch, "/api/v1/issues/"+otherIssue, jsonBody(t, map[string]any{"blocked_by": []string{root}}), http.StatusOK)
 	migrateSQL(t, builds.database, `update issues set rank = case key when $1 then 'z' when $2 then 'm' else 'a' end where key = any($3)`, root, child.Key, []string{root, child.Key, otherIssue})
 	migrateSQL(t, builds.database, `update projects set visibility = 'private' where key = any($1)`, []string{project, other})
-	const person = "issue-rank-unlisted@example.com"
-	migrateSQL(t, builds.database, `insert into people (email, member_kind) values ($1, 'full')`, person)
-	const token = "issue-rls-listed-rank"
-	broker.Says(token, ciphertoken.Introspection{
-		Active: true, Person: person, Session: "ses_issuerlsproof", ProjectScope: ciphertoken.ProjectScopeNamed,
-		Projects: []string{project}, Scope: "dispatch.write", ExpiresAt: time.Now().Add(time.Hour).Unix(),
-		ValidFor: new(int64(8)), ClientID: ciphertoken.ExchangeClientID, Thumbprint: caller.JKT(),
-	})
+	const listed, unlisted = "issue-rank-listed@example.com", "issue-rank-unlisted@example.com"
+	for _, person := range []string{listed, unlisted} {
+		migrateSQL(t, builds.database, `insert into people (email, member_kind) values ($1, 'full')`, person)
+		broker.Says("token-of-"+person, ciphertoken.Introspection{
+			Active: true, Person: person, Session: "ses_issuerlsproof", ProjectScope: ciphertoken.ProjectScopeNamed,
+			Projects: []string{project}, Scope: "dispatch.write", ExpiresAt: time.Now().Add(time.Hour).Unix(),
+			ValidFor: new(int64(8)), ClientID: ciphertoken.ExchangeClientID, Thumbprint: caller.JKT(),
+		})
+	}
+	migrateSQL(t, builds.database, `insert into project_access (project_key, principal_kind, principal, added_by)
+		values ($1, 'person', $2, '{"kind":"user","id":"alice"}'::jsonb)`, project, listed)
 	path := "/api/v2/projects/" + project + "/delivery-rank"
 	body := jsonBody(t, map[string]any{"returned": []string{}, "starting": []string{root, child.Key}, "holding": []string{root}, "waiting": []string{child.Key}})
-	proof := func() http.Header {
-		signed := caller.Signed(t, http.MethodPost, issueRLSProofOrigin+path, token)
+	proof := func(person string) http.Header {
+		signed := caller.Signed(t, http.MethodPost, issueRLSProofOrigin+path, "token-of-"+person)
 		return http.Header{"Authorization": {signed.Header.Get("Authorization")}, "Dpop": {signed.Header.Get("DPoP")}}
 	}
-	before := previous.send(t, http.MethodPost, path, body, proof())
-	got := current.send(t, http.MethodPost, path, body, proof())
+	before := previous.send(t, http.MethodPost, path, body, proof(listed))
+	got := current.send(t, http.MethodPost, path, body, proof(listed))
 	issueRLSRequireDecision(t, before, project, otherIssue, child.Key, root)
 	issueRLSRequireDecision(t, got, project, otherIssue, child.Key, root)
 	issueRLSCompareBodies(t, path, got, before, []string{"read_at"})
 	for _, key := range []string{otherIssue, project + "-999999"} {
 		invalid := jsonBody(t, map[string]any{"returned": []string{}, "starting": []string{key}})
-		old := previous.send(t, http.MethodPost, path, invalid, proof())
-		now := current.send(t, http.MethodPost, path, invalid, proof())
+		old := previous.send(t, http.MethodPost, path, invalid, proof(listed))
+		now := current.send(t, http.MethodPost, path, invalid, proof(listed))
 		for _, answer := range []httpAnswer{old, now} {
 			var unread struct {
 				Unread struct {
@@ -154,6 +157,13 @@ func TestIssuePolicyKeepsOwnerConnectedPreviousBuildWorking(t *testing.T) {
 			}
 		}
 		issueRLSCompareBodies(t, path, now, old, []string{"read_at"})
+	}
+	var refusal struct {
+		Code string `json:"code"`
+	}
+	refused := current.send(t, http.MethodPost, path, body, proof(unlisted))
+	if err := json.Unmarshal(refused.body, &refusal); err != nil || refused.status != http.StatusForbidden || refusal.Code != "PROJECT_SCOPE" {
+		t.Fatalf("a rank for a person who is not on the project's list = %s (%v), want 403 PROJECT_SCOPE", refused, err)
 	}
 	t.Logf("earlier executable %s and candidate %s agree on every field the earlier one answers for core issue/list/map/summary/tree/row and admitted rank on one migrated database; earlier SQL login %s is non-superuser, NOBYPASSRLS and owns issues", build.commit, candidate, owner)
 	stop(t, previous, current)

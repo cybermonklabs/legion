@@ -121,7 +121,7 @@ func TestPodUpdateTheControllerAsksForOpensTheRoundAndItsAskReachesEachReadyRole
 	rows := map[claim.Role]int{}
 	for _, ask := range rig.asks() {
 		rows[ask.Role]++
-		text := supervise.UpdateTask(podUpdateRound, requestedPodUpdateReasons, podUpdateStart.Add(podUpdateGrace))
+		text := supervise.UpdateTask(podUpdateRound, requestedPodUpdateReasons, podUpdateStart.Add(podUpdateGrace), false)
 		if ask.Round != podUpdateRound || ask.Pod != podUpdatePod || ask.Text != text {
 			t.Errorf("the ask to the %s = %+v, want round %s of pod %s with the text:\n%s", ask.Role, ask, podUpdateRound, podUpdatePod, text)
 		}
@@ -318,7 +318,7 @@ func keepPodUpdateCodexAdmission(t *testing.T, s *supervision, issue string) {
 	t.Helper()
 	ctx := t.Context()
 	if err := store.Transact(ctx, s.supervisor.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		_, err := record.NewStore().MarkProcessed(ctx, tx, codexAdmissionSource(s.cfg.Project), issue)
+		_, err := record.NewStore().MarkProcessed(ctx, tx, CodexAdmissionSource(s.cfg.Project), issue)
 		return err
 	}); err != nil {
 		t.Fatalf("record scoped Codex admission for %s: %v", issue, err)

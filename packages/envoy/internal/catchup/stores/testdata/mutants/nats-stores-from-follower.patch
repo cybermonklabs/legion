@@ -3,8 +3,9 @@
 # must fail: TestPrivateProjectsNeverUseAnAnswerFromAFollower
 --- a/packages/envoy/internal/bus/stream_values.go
 +++ b/packages/envoy/internal/bus/stream_values.go
-@@ -217,3 +217,3 @@
--	if answeredByLeader(page.Cluster, page.Config.Replicas) != nil {
+@@ -273,3 +273,3 @@
+-	if err := answeredByLeader(page.Cluster, page.Config.Replicas); err != nil {
+-		return leaderAnswer{}, err
 +	if page.Cluster == nil || page.Cluster.Leader == "" {
- 		return leaderAnswer{}, errNotLeader
++		return leaderAnswer{}, ErrNotFromLeader
  	}

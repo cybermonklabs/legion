@@ -26,11 +26,7 @@ var DecisionEntriesReadForTest = decisionEntriesRead
 
 type DecisionEntryForTest = decisionEntry
 
-type DeliveryRankDecisionForTest = deliveryRankDecision
-
 type DeliveryRankOrderRequestForTest = deliveryRankOrderRequest
-
-type DeliveryRankRequestForTest = deliveryRankRequest
 
 var EntryFactKindsForTest = entryFactKinds
 
@@ -96,6 +92,8 @@ var PriorityReadQueryForTest = priorityReadQuery
 const PriorityReadStatementTimeoutForTest = priorityReadStatementTimeout
 
 type ProjectRankOrderAnswerForTest = projectRankOrderAnswer
+
+type ProposedNodeForTest = proposedNode
 
 const ReferencesClosureBoundForTest = referencesClosureBound
 
