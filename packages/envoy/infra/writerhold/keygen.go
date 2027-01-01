@@ -34,6 +34,7 @@ const (
 // secret's PublicKeyAnnotation. It prints the public half alone. Where the served version, which
 // signingKey signs with, is the recorded half's key it writes nothing and succeeds, so a run whose add
 // had no answer is run again. Where it is not, or no half is recorded, it writes nothing and fails.
+// So it does where the secret serves nothing and has a version 1.
 //
 // Its first call alone is tried again while the store does not admit the identity
 // (seed.ErrNotAdmitted), as before a new grant applies.
@@ -74,6 +75,13 @@ func makeKey(ctx context.Context, store KeyStore, secret string, held seed.Annot
 	if !errors.Is(err, seed.ErrNotServed) {
 		return fmt.Errorf("read the served version of %s: %w; nothing was written", secret, err)
 	}
+	added, err := store.HoldsFirst(ctx, secret)
+	if err != nil {
+		return fmt.Errorf("look for version 1 of %s: %w; nothing was written", secret, err)
+	}
+	if added {
+		return fmt.Errorf("%s has a version 1 and does not serve it yet, which can take hours after its add; nothing was written; run hold keygen again", secret)
+	}
 	public, private, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		return err
@@ -91,9 +99,9 @@ func makeKey(ctx context.Context, store KeyStore, secret string, held seed.Annot
 		return err
 	}
 	version, err := store.Put(ctx, secret, value)
-	if err != nil && version != "" && version != "1" {
+	if errors.Is(err, seed.ErrOvertaken) {
 		// err advises `seed generate`, whose secret records no public half.
-		return fmt.Errorf("version %s of %s was written, not version 1: another hold keygen added its key first; %s", version, secret, keygenOnceMore)
+		return fmt.Errorf("version %s of %s was written, not version 1: %w; %s", version, secret, seed.ErrOvertaken, keygenOnceMore)
 	}
 	if err != nil {
 		return fmt.Errorf("add the signing key to %s: %w", secret, err)

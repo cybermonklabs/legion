@@ -87,7 +87,7 @@ func TestHoldKeygenWaitsForItsPodsNewIdentity(t *testing.T) {
 	require.Zero(t, code, stderr)
 	require.GreaterOrEqual(t, time.Since(began), 15*time.Second)
 	require.Contains(t, stderr, "failed: Unauthenticated; a new grant can take minutes to apply")
-	made := []string{"GetSecret", "AccessSecretVersion", "UpdateSecret", "AccessSecretVersion", "AddSecretVersion", "AccessSecretVersion", "GetSecret"}
+	made := []string{"GetSecret", "AccessSecretVersion", "AccessSecretVersion", "UpdateSecret", "AccessSecretVersion", "AddSecretVersion", "AccessSecretVersion", "GetSecret"}
 	require.Equal(t, made, fake.Called(), "the first is the admitted try's: Secret Manager gets no call without a token")
 	annotations, payloads := stored()
 	require.Len(t, payloads, 1)

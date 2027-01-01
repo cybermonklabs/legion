@@ -115,6 +115,12 @@ func (m *memoryKeys) Current(_ context.Context, name string) (string, []byte, er
 	return fmt.Sprint(len(v)), append([]byte(nil), v[len(v)-1]...), nil
 }
 
+func (m *memoryKeys) HoldsFirst(_ context.Context, name string) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return len(m.versions[name]) > 0, nil
+}
+
 func (m *memoryKeys) Annotations(_ context.Context, name string) (seed.Annotations, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

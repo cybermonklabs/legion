@@ -556,6 +556,28 @@ func DispatchLegionStateConsumer() nats.ConsumerConfig {
 	}
 }
 
+// DispatchPullRequestConsumer is the shape of Dispatch's pull request intake's durable, as
+// DispatchDeliveryConsumer is the delivery intake's: one push consumer over every repository's pull
+// request events, starting at new messages, acknowledged one message at a time.
+func DispatchPullRequestConsumer() nats.ConsumerConfig {
+	return nats.ConsumerConfig{
+		Durable:       DispatchPullRequestDurable,
+		FilterSubject: contracts.GithubFilter("*.*.pr.*"),
+		DeliverPolicy: nats.DeliverNewPolicy,
+		AckPolicy:     nats.AckExplicitPolicy,
+	}
+}
+
+// DispatchConsumers are the shapes of the push durables that Dispatch's builds hold on the stream.
+// Dispatch's grant takes their names from this list (natsgrant.DispatchDurables), and the operator's
+// census takes their shapes (packages/envoy/infra/streams): the census reports a durable that it
+// does not know, so a new durable of Dispatch belongs here.
+func DispatchConsumers() []nats.ConsumerConfig {
+	return []nats.ConsumerConfig{
+		DispatchDeliveryConsumer(), DispatchJobConsumer(), DispatchLegionStateConsumer(), DispatchPullRequestConsumer(),
+	}
+}
+
 // DispatchMergeBotRunnerDurable is the stream's durable consumer of a merge bot runner's run events.
 // This build binds it nowhere; Dispatch's grant and its reserved durables name it (package natsgrant).
 const DispatchMergeBotRunnerDurable = "merge-bot-runner-events"
@@ -823,15 +845,14 @@ func KeptRoleForSubjects(role string) string {
 	return KeptRoleForPrefix + "*.role." + role
 }
 
-// KeptDaemonPrefix begins the stored notices to each project's daemon (KeptDaemonSubject), which
-// the role service's storage identity alone writes, never a listener. It lies under
-// KeptTopicPrefix, so the stream carries it as one of the listener's own lanes
-// (listenerOwnStreamLanes): no consumer filter this package computes takes it, no session may
-// register an interest reaching it, the publish route refuses a topic under it, and the kept-role
-// sweep, which reads the whole kept prefix, passes over it: ParseKeptRoleSubject names no role copy
-// in it. The daemon of project <P> reads its own notices through a durable consumer it creates on
-// the stream itself, filtered to KeptDaemonPrefix + <P> + ".>", which no other project's notice
-// matches.
+// KeptDaemonPrefix begins the stored notices to each project's daemon (KeptDaemonSubject). Only the
+// role service's storage identity writes them, never a listener. It lies under KeptTopicPrefix, so
+// the stream carries it as one of the listener's own lanes (listenerOwnStreamLanes): no consumer
+// filter this package computes takes it, no session may register an interest reaching it, the
+// publish route refuses a topic under it, and the kept-role sweep, which reads the whole kept
+// prefix, passes over it: ParseKeptRoleSubject names no role copy in it. The daemon of project <P>
+// reads its own notices through a durable consumer it creates on the stream itself, filtered to
+// KeptDaemonPrefix + <P> + ".>", which no other project's notice matches.
 const KeptDaemonPrefix = KeptTopicPrefix + "daemon."
 
 // KeptDaemonSubject is the subject of a stored notice to project's daemon about a message for
@@ -912,13 +933,12 @@ func ListenerOwnLanes() []string {
 // of such a topic, so a lane added to listenerOwnStreamLanes is covered wherever the question is
 // asked, and no caller lists a lane of its own.
 func ListenerOwnLaneOf(topic string) string {
-	return laneOf(listenerOwnStreamLanes, topic)
-}
-
-// StreamFilterLaneOf is the lane of streamFilterLanes that topic lies under, spelled as
-// ListenerOwnLanes spells a lane, and "" for a topic under neither.
-func StreamFilterLaneOf(topic string) string {
-	return laneOf(streamFilterLanes, topic)
+	for _, lane := range listenerOwnStreamLanes {
+		if SubjectContains(lane, topic) {
+			return listenerOwnLanePrefix(lane)
+		}
+	}
+	return ""
 }
 
 func lanePrefixes(lanes []string) []string {
@@ -927,15 +947,6 @@ func lanePrefixes(lanes []string) []string {
 		prefixes[i] = listenerOwnLanePrefix(lane)
 	}
 	return prefixes
-}
-
-func laneOf(lanes []string, topic string) string {
-	for _, lane := range lanes {
-		if SubjectContains(lane, topic) {
-			return listenerOwnLanePrefix(lane)
-		}
-	}
-	return ""
 }
 
 func listenerOwnLanePrefix(lane string) string {

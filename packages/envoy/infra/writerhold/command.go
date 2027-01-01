@@ -94,6 +94,7 @@ type options struct {
 type KeyStore interface {
 	Put(ctx context.Context, name string, value []byte) (version string, err error)
 	Current(ctx context.Context, name string) (version string, value []byte, err error)
+	HoldsFirst(ctx context.Context, name string) (bool, error)
 	Annotations(ctx context.Context, name string) (seed.Annotations, error)
 	SetAnnotations(ctx context.Context, name string, a seed.Annotations) error
 }

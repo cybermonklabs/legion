@@ -392,13 +392,18 @@ func TestTheServiceTakesAHubRequestThatNamesNoTime(t *testing.T) {
 
 func withoutItsTime(t *testing.T, encoded string, issuer nkeys.KeyPair) string {
 	t.Helper()
+	return signedAgain(t, encoded, issuer, func(claims map[string]json.RawMessage) { delete(claims, "iat") })
+}
+
+func signedAgain(t *testing.T, encoded string, issuer nkeys.KeyPair, change func(claims map[string]json.RawMessage)) string {
+	t.Helper()
 	header, rest, _ := strings.Cut(encoded, ".")
 	body, _, _ := strings.Cut(rest, ".")
 	raw, err := base64.RawURLEncoding.DecodeString(body)
 	require.NoError(t, err)
 	var claims map[string]json.RawMessage
 	require.NoError(t, json.Unmarshal(raw, &claims))
-	delete(claims, "iat")
+	change(claims)
 	raw, err = json.Marshal(claims)
 	require.NoError(t, err)
 	signed := header + "." + base64.RawURLEncoding.EncodeToString(raw)

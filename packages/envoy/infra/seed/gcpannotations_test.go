@@ -74,6 +74,46 @@ func TestGCPCurrentTellsNoVersionFromOneItDoesNotServe(t *testing.T) {
 	}
 }
 
+func TestGCPHoldsFirstFindsAVersionThatTheSecretDoesNotServeYet(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		fake  func(*fakeGCP)
+		holds bool
+	}{
+		{"no version", func(*fakeGCP) {}, false},
+		{"a version just added", func(f *fakeGCP) {
+			f.with("example-first", enabled)
+			f.added, f.lagAccess = 1, 1
+		}, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			f := newFakeGCP(t)
+			row.fake(f)
+			serveGCP(t, f)
+			s := annotatedOn(t, f)
+			_, _, err := s.Current(context.Background(), gcpSecret)
+			require.ErrorIs(t, err, ErrNotServed)
+			holds, err := s.HoldsFirst(context.Background(), gcpSecret)
+			require.NoError(t, err)
+			require.Equal(t, row.holds, holds)
+			require.Equal(t, []string{"AccessSecretVersion", "AccessSecretVersion 1"}, f.recorded())
+		})
+	}
+}
+
+func TestGCPPutNamesARunThatAddedTheFirstVersionBeforeIt(t *testing.T) {
+	t.Parallel()
+	f := newFakeGCP(t)
+	f.earlyWriter = &gcpVersion{value: "example-first", state: enabled}
+	serveGCP(t, f)
+	s := annotatedOn(t, f)
+	f.setMode("generate")
+	version, err := s.Put(context.Background(), gcpSecret, []byte("example-second"))
+	require.ErrorIs(t, err, ErrOvertaken)
+	require.Equal(t, "2", version)
+}
+
 // refusingTokens refuses its first fetches, as GKE's metadata server refuses a pod whose IAM member
 // has not applied yet.
 type refusingTokens struct{ refusals int }

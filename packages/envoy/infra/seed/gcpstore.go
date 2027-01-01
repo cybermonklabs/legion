@@ -196,6 +196,13 @@ func (s *gcpStore) Versions(ctx context.Context, name string) (int, error) {
 	return 1, nil
 }
 
+func (s *gcpStore) HoldsFirst(ctx context.Context, name string) (bool, error) {
+	if err := gcpName(name); err != nil {
+		return false, err
+	}
+	return s.holds(ctx, name, "1")
+}
+
 func (s *gcpStore) holds(ctx context.Context, name, number string) (bool, error) {
 	version := name + "/versions/" + number
 	read, err := s.client.AccessSecretVersion(ctx, &secretmanagerpb.AccessSecretVersionRequest{Name: version})
@@ -291,7 +298,7 @@ func (s *gcpStore) SetAnnotations(ctx context.Context, name string, a Annotation
 func gcpOvertaken(name, number string) error {
 	mine := name + "/versions/" + number
 	first := name + "/versions/1"
-	return fmt.Errorf("version %[2]s was written, not version 1: another generate wrote version 1 of %[1]s between "+
+	return overtaken{fmt.Errorf("version %[2]s was written, not version 1: another generate wrote version 1 of %[1]s between "+
 		"this run's read of version 1 and its write, so this run's version %[2]s is now the newest, the one latest serves.\n"+
 		"The public key the other run printed does not derive the served seed, so a client given it is refused; the "+
 		"public key above does.\n"+
@@ -306,7 +313,7 @@ func gcpOvertaken(name, number string) error {
 		"Then check the secret, and verify the key you kept:\n"+
 		"  envoy-infra seed check --store %[5]s --name %[1]s\n"+
 		"  envoy-infra seed verify --store %[5]s --name %[1]s --public-key <the key you kept>",
-		name, number, first, mine, GCPSecretManager)
+		name, number, first, mine, GCPSecretManager)}
 }
 
 func (s *gcpStore) Current(ctx context.Context, name string) (string, []byte, error) {

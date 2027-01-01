@@ -52,6 +52,14 @@ type notServed struct{ error }
 
 func (notServed) Is(target error) bool { return target == ErrNotServed }
 
+// ErrOvertaken is a Put that added its value and is not the secret's first version, since another
+// run added one between this run's look for it and its add.
+var ErrOvertaken = errors.New("seed: another run added the secret's first version before this one")
+
+type overtaken struct{ error }
+
+func (overtaken) Is(target error) bool { return target == ErrOvertaken }
+
 // ErrNotAdmitted is a call that the store's access rules refused, or one never sent because the
 // platform gave this process no access token: what an identity reads until its new grant applies.
 var ErrNotAdmitted = errors.New("seed: the store does not admit this identity")
@@ -70,6 +78,10 @@ type Annotations struct {
 // to read a version's value.
 type AnnotatedStore interface {
 	Store
+	// HoldsFirst reports whether the secret has a version 1, in any state. Secret Manager answers it
+	// at once, where Current can answer ErrNotServed for hours after a version was added
+	// (https://docs.cloud.google.com/secret-manager/docs/reference/consistency).
+	HoldsFirst(ctx context.Context, name string) (bool, error)
 	// Annotations reads the secret's annotations, or answers ErrNotAdmitted.
 	Annotations(ctx context.Context, name string) (Annotations, error)
 	// SetAnnotations replaces every annotation of the secret with a.Values, and is refused when the
