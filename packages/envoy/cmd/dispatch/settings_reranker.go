@@ -62,8 +62,8 @@ func collectReranker(env settingValues, problems *settingProblems) core.SearchRe
 			problems.add(rerankerEndpointSetting, "required", errors.New("DISPATCH_AZURE_RERANK_ENDPOINT is required for the Azure reranker"))
 		} else if _, err := httpURLSetting(rerankerEndpointSetting, "the reranker endpoint", endpoint); err != nil {
 			problems.invalid(rerankerEndpointSetting, err)
-		} else if u, err := url.Parse(endpoint); err != nil || (u.Scheme != "https" && (u.Scheme != "http" || !clusterServiceName(u.Hostname()))) || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
-			problems.invalid(rerankerEndpointSetting, errors.New("DISPATCH_AZURE_RERANK_ENDPOINT needs HTTPS, or HTTP on a .svc.cluster.local host name that is not an IP address, with no query or fragment"))
+		} else if u, _ := url.Parse(endpoint); u.Scheme != "https" && (u.Scheme != "http" || !clusterServiceName(u.Hostname())) {
+			problems.invalid(rerankerEndpointSetting, errors.New("DISPATCH_AZURE_RERANK_ENDPOINT needs HTTPS, or HTTP on a .svc.cluster.local host name that is not an IP address"))
 		}
 		if deployment == "" {
 			problems.add(rerankerDeploymentSetting, "required", errors.New("DISPATCH_AZURE_RERANK_DEPLOYMENT is required for the Azure reranker"))
