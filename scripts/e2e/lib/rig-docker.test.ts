@@ -236,7 +236,7 @@ for (const [driver, evidenceVar, args] of [
     for (const member of [
       "packages/daemon/cmd/legion",
       "packages/daemon/cmd/legiond",
-      "packages/envoy/cmd/dispatch",
+      "packages/envoy/cmd/dispatchd",
       "packages/envoy/cmd/listener",
     ])
       mkdirSync(path.join(release, member), { recursive: true });

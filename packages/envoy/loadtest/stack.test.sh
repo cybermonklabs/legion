@@ -139,10 +139,10 @@ case_migrate_step() (
 
 write_fixture_record() {
   local tree=$ROOT/tree table_row=$2
-  mkdir -p -- "$tree/cmd/dispatch" "$tree/internal/dispatch/store/migrations"
+  mkdir -p -- "$tree/cmd/dispatchd" "$tree/internal/dispatch/store/migrations"
   : >"$tree/internal/dispatch/store/migrations/0001_first.up.sql"
   printf 'var other = []subcommand{\n\t{"migrate", unused},\n\t{name: "migrate", run: unused},\n}\nvar subcommands = []subcommand{\n\t%s\n}\n' \
-    "$table_row" >"$tree/cmd/dispatch/subcommands.go"
+    "$table_row" >"$tree/cmd/dispatchd/subcommands.go"
   go() { printf '%s: go1.27.3\n' "$2"; }
   write_build_json "$1" "$tree" head tree false '' '' false
 }
@@ -387,11 +387,11 @@ package main
 func main() { println("fixture nats-server v2.15.4") }
 EOF
   local package
-  for package in cmd/dispatch cmd/dispatch-seed cmd/listener cmd/dev-oidc-issuer internal/testnats/cmd/fixturebuckets loadtest; do
+  for package in cmd/dispatchd cmd/dispatch-seed cmd/listener cmd/dev-oidc-issuer internal/testnats/cmd/fixturebuckets loadtest; do
     mkdir -p "$repo/packages/envoy/$package"
     printf 'package main\n\nfunc main() {}\n' >"$repo/packages/envoy/$package/main.go"
   done
-  printf 'package main\n\nvar subcommands = []string{}\n' >"$repo/packages/envoy/cmd/dispatch/subcommands.go"
+  printf 'package main\n\nvar subcommands = []string{}\n' >"$repo/packages/envoy/cmd/dispatchd/subcommands.go"
   : >"$repo/packages/envoy/internal/dispatch/store/migrations/0001_first.up.sql"
   printf '#!/usr/bin/env bash\nprintf "postgres (PostgreSQL) 18.6\\n"\n' >"$repo/pgbin/postgres"
   chmod +x "$repo/pgbin/postgres"

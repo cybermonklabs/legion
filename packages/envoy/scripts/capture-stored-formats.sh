@@ -81,10 +81,10 @@ mkdir -- "$src" "$work/home" "$work/web"
 
 note "building $tag ($sha)"
 git -C "$root" archive "$sha" | tar -x -C "$src" || fail "the archive of $sha did not extract into $src."
-[[ -f "$envoy/cmd/dispatch/main.go" ]] || fail "$tag ($sha) has no packages/envoy/cmd/dispatch/main.go."
+[[ -f "$envoy/cmd/dispatchd/main.go" ]] || fail "$tag ($sha) has no packages/envoy/cmd/dispatchd/main.go."
 (cd -- "$envoy" &&
-  GOTOOLCHAIN=auto go build -ldflags "-X main.buildCommit=$sha" -o "$work/envoy-dispatch" ./cmd/dispatch) ||
-  fail "go build ./cmd/dispatch of $tag ($sha) failed."
+  GOTOOLCHAIN=auto go build -ldflags "-X main.buildCommit=$sha" -o "$work/envoy-dispatch" ./cmd/dispatchd) ||
+  fail "go build ./cmd/dispatchd of $tag ($sha) failed."
 
 base_document() {
   cat <<'EOF'
@@ -208,7 +208,7 @@ fi
 replacement="$document"$'\nThe replacement adds this paragraph.\n'
 
 server_has() {
-  grep -rqs --include='*.go' --exclude='*_test.go' -e "$1" -- "$envoy/cmd/dispatch"
+  grep -rqs --include='*.go' --exclude='*_test.go' -e "$1" -- "$envoy/cmd/dispatchd"
 }
 
 free_port() {

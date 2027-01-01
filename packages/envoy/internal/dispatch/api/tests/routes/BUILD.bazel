@@ -19,7 +19,7 @@ go_test(
         ],
         allow_empty = True,
     ) + API_DATA + [
-        "//packages/envoy/cmd/dispatch:files_all_any_go_but_all_any_test_go_all_testdata_all",
+        "//packages/envoy/cmd/dispatchd:files_all_any_go_but_all_any_test_go_all_testdata_all",
         "//packages/envoy/internal/dispatch/routes:v2_routes",
     ],  # keep
     deadline = 300,  # keep

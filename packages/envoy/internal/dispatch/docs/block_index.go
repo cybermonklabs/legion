@@ -56,7 +56,7 @@ const BlockIndexOwedWait = BlockIndexReconcileInterval + 2*defaultBlockPassRun
 // BlockIndexLease names the lease one block-index tick runs under. The index it writes is the
 // same whichever process writes it, so two processes indexing the same batch is work done twice
 // for one result. It is exported for the memory harness, which takes this lease itself for the
-// length of each measured window (cmd/dispatch's memoryServer.peakAboveIdle): a pass that ran
+// length of each measured window (cmd/dispatchd's memoryServer.peakAboveIdle): a pass that ran
 // inside such a window would read whole documents of its own, and the peak measured there would
 // be that pass's memory and not the request's.
 const BlockIndexLease = "block-index"

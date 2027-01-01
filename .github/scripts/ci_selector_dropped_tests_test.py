@@ -61,7 +61,7 @@ class DroppedRequiredTest(RequiredFixture):
                     self.assertNotIn(f'//{census}:other_small_test', labels)
 
     def test_a_change_below_the_stores_migrations_selects_the_tests_that_read_them(self):
-        store, server = 'packages/envoy/internal/dispatch/store', 'packages/envoy/cmd/dispatch'
+        store, server = 'packages/envoy/internal/dispatch/store', 'packages/envoy/cmd/dispatchd'
         issues = 'packages/envoy/internal/dispatch/api/tests/issues'
         readers = [f'//{server}:dispatch_previous_schema_test', f'//{issues}:source_guards_test']
         rules = {store: [['go_test', 'own_test', []]],
@@ -138,7 +138,7 @@ class DroppedRequiredTest(RequiredFixture):
                 self.assertEqual(expected, [label for label in labels if label.startswith(packages)])
 
     def test_renaming_the_test_of_the_previous_release_is_refused_even_when_no_migration_changed(self):
-        server = 'packages/envoy/cmd/dispatch'
+        server = 'packages/envoy/cmd/dispatchd'
         scripts = [['sh_test', 'broker_role_inputs_test', []], ['sh_test', 'proof_selection_test', []]]
         self.write(server + '/BUILD.bazel')
         self.query_bazel({'scripts': scripts, server: [['sh_test', 'dispatch_previous_schema_test', []]]})

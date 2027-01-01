@@ -42,10 +42,10 @@ hooked_bin=${DISPATCH_HOOKED_BIN:-}
 
 tester=TestUnreadableRowsLiveTester
 tester_files=()
-for file in "$root"/packages/envoy/cmd/dispatch/unreadable_rows_tester*_e2e_test.go; do
+for file in "$root"/packages/envoy/cmd/dispatchd/unreadable_rows_tester*_e2e_test.go; do
   if [ -f "$file" ]; then tester_files+=("${file#"$root"/}"); fi
 done
-[ "${#tester_files[@]}" -gt 0 ] || fail "found no unreadable_rows_tester*_e2e_test.go in $root/packages/envoy/cmd/dispatch"
+[ "${#tester_files[@]}" -gt 0 ] || fail "found no unreadable_rows_tester*_e2e_test.go in $root/packages/envoy/cmd/dispatchd"
 readers=(reader result-readers kept-readers approve-readers short-readers index)
 
 mapfile -t inherited < <(compgen -e)
@@ -96,16 +96,16 @@ take_tree() {
 stage=build
 if [ -z "$dispatch_bin" ]; then
   dispatch_bin=$work/bin/envoy-dispatch
-  go -C "$root/packages/envoy" build -o "$dispatch_bin" ./cmd/dispatch || fail "the head's ./cmd/dispatch did not build"
+  go -C "$root/packages/envoy" build -o "$dispatch_bin" ./cmd/dispatchd || fail "the head's ./cmd/dispatchd did not build"
   hooked_bin=$work/bin/envoy-dispatch-hooked
-  go -C "$root/packages/envoy" build -tags testhooks -o "$hooked_bin" ./cmd/dispatch || fail "the head's ./cmd/dispatch did not build with -tags testhooks"
+  go -C "$root/packages/envoy" build -tags testhooks -o "$hooked_bin" ./cmd/dispatchd || fail "the head's ./cmd/dispatchd did not build with -tags testhooks"
 else
   dispatch_bin=$(absolute_bin "$dispatch_bin")
   hooked_bin=$(absolute_bin "$hooked_bin")
 fi
 take_tree "$work/merge-base" "$merge_base"
 merge_base_bin=$work/bin/envoy-dispatch-merge-base
-go -C "$work/merge-base/packages/envoy" build -o "$merge_base_bin" ./cmd/dispatch || fail "the merge base's ./cmd/dispatch did not build"
+go -C "$work/merge-base/packages/envoy" build -o "$merge_base_bin" ./cmd/dispatchd || fail "the merge base's ./cmd/dispatchd did not build"
 
 live() {
   local name=$1 tree=$2 bin=$3 run=$4 test missing status=0 tests=()
@@ -119,7 +119,7 @@ live() {
       UNREADABLE_ROWS_READER_OUT="$work/out/$name.jsonl" \
       UNREADABLE_ROWS_INDEX_OUT="$work/out/$name-index.json" \
       TMPDIR="$work/tmp" \
-      go -C "$tree/packages/envoy" test $(nats_server_stamp "$tree/packages/envoy") -tags e2e,testhooks -count=1 -v -run "$run" -skip '' ./cmd/dispatch 2>&1 | tee "$log"
+      go -C "$tree/packages/envoy" test $(nats_server_stamp "$tree/packages/envoy") -tags e2e,testhooks -count=1 -v -run "$run" -skip '' ./cmd/dispatchd 2>&1 | tee "$log"
   ) || status=$?
   for test in "$@"; do
     [[ $test == */* ]] || tests+=("$test")

@@ -33,7 +33,7 @@ Each item below names an input and its default, then what it means.
 
 - `DISPATCH_BIN` — unset
 
-  a prebuilt `envoy-dispatch` to run; unset, the script builds `./cmd/dispatch` from this checkout's `packages/envoy`
+  a prebuilt `envoy-dispatch` to run; unset, the script builds `./cmd/dispatchd` from this checkout's `packages/envoy`
 
 - `CHECK_STATES_PUBLISH_E2E_CASES` — unset
 
@@ -115,7 +115,7 @@ Built from main at `c508a7cd4444f`, whose server withholds `check.state_changed`
 
 ```sh
 git -C <checkout> worktree add --detach "$TMPDIR/<withholding tree>" c508a7cd4444f
-go -C "$TMPDIR/<withholding tree>/packages/envoy" build -tags testhooks -o "$TMPDIR/envoy-dispatch-withholds" ./cmd/dispatch
+go -C "$TMPDIR/<withholding tree>/packages/envoy" build -tags testhooks -o "$TMPDIR/envoy-dispatch-withholds" ./cmd/dispatchd
 DATABASE_URL=… DISPATCH_BIN="$TMPDIR/envoy-dispatch-withholds" bash scripts/e2e/check-states-publish.sh
 # → FAIL open-head, FAIL former-head, FAIL new-result, FAIL test-handoff and
 #   FAIL test-handoff-unsettled, each on "0 check.state_changed envelope(s) of ACME-1 came after …";

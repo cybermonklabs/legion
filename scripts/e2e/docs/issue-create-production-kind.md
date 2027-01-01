@@ -53,7 +53,7 @@ Each arm also reads the architect's and the controller's pods by the locators th
 
 The negative control runs first, in the namespace `legion-control`.
 Its Dispatch is built from `54ed7d627a989ab343bead5a5b2dc527861b2267` with one patch, [`controls/issue-create/pre-scope-issue-list-continuation.patch`](../controls/issue-create/pre-scope-issue-list-continuation.patch).
-That commit is the parent of the commit that added `DISPATCH_ISSUE_CREATE_SCOPE` (`git log -S DISPATCH_ISSUE_CREATE_SCOPE -- packages/envoy/cmd/dispatch`).
+That commit is the parent of the commit that added `DISPATCH_ISSUE_CREATE_SCOPE` (`git log -S DISPATCH_ISSUE_CREATE_SCOPE -- packages/envoy/cmd/dispatchd`).
 It is the last build before the setting, and it serves the broker-token reads and the proof origins that this daemon calls.
 The daemon reads its issue lists from `GET /api/v2/issues` with `continuation=true`, a query key that this route does not declare at that commit: unpatched, it answers `400 QUERY_KEY_UNKNOWN`, and the daemon stops at boot.
 The patch only declares that key: the route still answers one offset page, and the daemon takes a page with no next link whose `total` equals its rows as the whole list, which the proof's few issues fit in.

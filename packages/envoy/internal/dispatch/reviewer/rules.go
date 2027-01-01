@@ -35,7 +35,7 @@ const (
 // AllRuleSets is every rule set, in the order DISPATCH_REVIEWER_RULES's description names them.
 var AllRuleSets = []RuleSet{RuleNoslop, RulePhrases, RuleReaderWords, RuleAskParts}
 
-// DefaultRules are the rule sets DISPATCH_REVIEWER_RULES names unset: cmd/dispatch's default.
+// DefaultRules are the rule sets DISPATCH_REVIEWER_RULES names unset: cmd/dispatchd's default.
 var DefaultRules = []RuleSet{RuleNoslop, RulePhrases, RuleReaderWords, RuleAskParts}
 
 // phrasesHeading is the heading of skills/plain-words' section of the six phrases.
@@ -175,7 +175,7 @@ func prepare(prompt string, rules []RuleSet, record Record, x extra) (prepared, 
 // of purposes (PurposeRewrite, PurposeDefine, each the name of its prompt) sends by rules, for any
 // kind of text (Kinds) and with no answer of the writer's, and 0 where purposes names none. Every
 // such call is charged at least modelpace.Charge of it and the call's reply bound, so
-// cmd/dispatch refuses a model group's minute's quota that is not more than that charge of the
+// cmd/dispatchd refuses a model group's minute's quota that is not more than that charge of the
 // calls the group makes.
 func LeastSystemPromptRunes(rules []RuleSet, purposes ...string) (int, error) {
 	least := -1

@@ -79,9 +79,9 @@ export interface DispatchServerBuild {
 export async function buildDispatchServer(build: DispatchServerBuild): Promise<string> {
   const named = {
     bin: build.bin,
-    packages: ["./cmd/dispatch"],
+    packages: ["./cmd/dispatchd"],
     stack: "Dispatch",
-    binaries: "./cmd/dispatch",
+    binaries: "./cmd/dispatchd",
     ...(build.signal === undefined ? {} : { signal: build.signal }),
   };
   if (build.checkout === undefined && build.buildEnv === undefined) {

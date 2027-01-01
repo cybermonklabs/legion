@@ -87,24 +87,24 @@ B=$W/e2e-bin
 mkdir -p "$B"
 if [ "$BS_STACK" = real ]; then
   t=$(date +%s)
-  cp "$W/plants/cover_control.go" "$tree/packages/envoy/cmd/dispatch/zz_browserselect_cover.go" || fail_setup "plant the Go socket"
+  cp "$W/plants/cover_control.go" "$tree/packages/envoy/cmd/dispatchd/zz_browserselect_cover.go" || fail_setup "plant the Go socket"
   cd "$tree/packages/envoy" || fail_setup "cd packages/envoy"
   dispatch_tags=(-tags testhooks)
-  coverpkg=$(go list "${dispatch_tags[@]}" -deps -f '{{if and .Module .Module.Main}}{{.ImportPath}}{{end}}' ./cmd/dispatch | paste -sd, -) || fail_setup "go list the server's packages"
+  coverpkg=$(go list "${dispatch_tags[@]}" -deps -f '{{if and .Module .Module.Main}}{{.ImportPath}}{{end}}' ./cmd/dispatchd | paste -sd, -) || fail_setup "go list the server's packages"
   say "the server's workspace packages: $(tr ',' '\n' <<< "$coverpkg" | wc -l)"
-  go build "${dispatch_tags[@]}" -cover -covermode=atomic -coverpkg="$coverpkg" -o "$B/dispatch" ./cmd/dispatch > "$W/go-build.log" 2>&1 || { tail -n 40 "$W/go-build.log"; fail_setup "go build -cover cmd/dispatch"; }
+  go build "${dispatch_tags[@]}" -cover -covermode=atomic -coverpkg="$coverpkg" -o "$B/dispatch" ./cmd/dispatchd > "$W/go-build.log" 2>&1 || { tail -n 40 "$W/go-build.log"; fail_setup "go build -cover cmd/dispatchd"; }
   for pair in cmd/cipherd:broker cmd/dev-oidc-issuer:dev-oidc-issuer internal/cipher/ciphertest/requestseed:requestseed \
     internal/dispatch/store/cmd/connections:connections; do
     go build -o "$B/${pair#*:}" "./${pair%%:*}" >> "$W/go-build.log" 2>&1 || { tail -n 40 "$W/go-build.log"; fail_setup "go build ${pair%%:*}"; }
   done
   go build $(scripts/nats-server-stamp.sh) -o "$B/natsd" ./internal/testnats/cmd/natsd >> "$W/go-build.log" 2>&1 || { tail -n 40 "$W/go-build.log"; fail_setup "go build internal/testnats/cmd/natsd"; }
-  rm -f "$tree/packages/envoy/cmd/dispatch/zz_browserselect_cover.go"
+  rm -f "$tree/packages/envoy/cmd/dispatchd/zz_browserselect_cover.go"
   if [ "$BS_SHARD" = 1 ]; then
     mkdir -p "$W/res/golist"
-    for pair in cmd/dispatch:dispatch cmd/cipherd:broker cmd/dev-oidc-issuer:dev-oidc-issuer internal/cipher/ciphertest/requestseed:requestseed \
+    for pair in cmd/dispatchd:dispatch cmd/cipherd:broker cmd/dev-oidc-issuer:dev-oidc-issuer internal/cipher/ciphertest/requestseed:requestseed \
       internal/dispatch/store/cmd/connections:connections internal/testnats/cmd/natsd:natsd; do
       tags=()
-      if [ "${pair%%:*}" = cmd/dispatch ]; then tags=("${dispatch_tags[@]}"); fi
+      if [ "${pair%%:*}" = cmd/dispatchd ]; then tags=("${dispatch_tags[@]}"); fi
       go list "${tags[@]}" -deps -f '{{if and .Module .Module.Main}}{{.Dir}}|{{join .GoFiles ","}},{{join .CgoFiles ","}},{{join .EmbedFiles ","}}{{end}}' "./${pair%%:*}" \
         | sed "s|^$tree/||" > "$W/res/golist/${pair#*:}" || fail_setup "go list ${pair%%:*}"
     done

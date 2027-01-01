@@ -57,7 +57,7 @@ part_module_archives() (
   root=$(cd -- "$root" && pwd -P)
   trap 'rm -rf -- "$root"' EXIT
   repo=$root/repo
-  mkdir -p "$repo/packages/envoy/cmd/dispatch" "$repo/packages/envoy/internal/identity" \
+  mkdir -p "$repo/packages/envoy/cmd/dispatchd" "$repo/packages/envoy/internal/identity" \
     "$repo/packages/envoy/internal/dispatch/store/migrations" "$repo/outside-sentinel" "$repo/tools" "$root/bin"
   export GOWORK=off GOTOOLCHAIN=local GOENV=off GOPROXY=off GOSUMDB=off GOFLAGS='-mod=readonly -buildvcs=false' CGO_ENABLED=0
   unset LOADTEST_DISPATCH_SRC LOADTEST_DISPATCH_COMMIT
@@ -71,15 +71,15 @@ part_module_archives() (
   printf 'module github.com/sjawhar/envoy\n\ngo 1.21\n' >"$repo/packages/envoy/go.mod"
   printf '\n' >"$repo/packages/envoy/go.sum"
   printf 'package identity\n\nconst Revision = "nested"\n' >"$repo/packages/envoy/internal/identity/identity.go"
-  cat >"$repo/packages/envoy/cmd/dispatch/main.go" <<'EOF'
+  cat >"$repo/packages/envoy/cmd/dispatchd/main.go" <<'EOF'
 package main
 
 import "github.com/sjawhar/envoy/internal/identity"
 
 func main() { println(identity.Revision) }
 EOF
-  printf 'package main\n' >"$repo/packages/envoy/cmd/dispatch/pprof.go"
-  printf 'package main\n\nvar subcommands = []string{}\n' >"$repo/packages/envoy/cmd/dispatch/subcommands.go"
+  printf 'package main\n' >"$repo/packages/envoy/cmd/dispatchd/pprof.go"
+  printf 'package main\n\nvar subcommands = []string{}\n' >"$repo/packages/envoy/cmd/dispatchd/subcommands.go"
   : >"$repo/packages/envoy/internal/dispatch/store/migrations/0001_first.up.sql"
   cp "$repo/packages/envoy/go.mod" "$root/nested.mod"
   cp "$repo/packages/envoy/go.sum" "$root/nested.sum"
@@ -91,7 +91,7 @@ EOF
   printf 'module github.com/cybermonklabs/legion\n\ngo 1.21\n' >"$repo/go.mod"
   printf '\n\n' >"$repo/go.sum"
   printf 'package identity\n\nconst Revision = "root"\n' >"$repo/packages/envoy/internal/identity/identity.go"
-  cat >"$repo/packages/envoy/cmd/dispatch/main.go" <<'EOF'
+  cat >"$repo/packages/envoy/cmd/dispatchd/main.go" <<'EOF'
 package main
 
 import "github.com/cybermonklabs/legion/packages/envoy/internal/identity"
@@ -150,10 +150,10 @@ EOF
         printf 'FAIL: the partial archive included files outside its source and module inputs\n' >&2
         return 1
       }
-      package_path=$(GOWORK=off "$real_go" list -f '{{.ImportPath}}' ./cmd/dispatch) || return 1
+      package_path=$(GOWORK=off "$real_go" list -f '{{.ImportPath}}' ./cmd/dispatchd) || return 1
       case $layout in
-        nested) [[ $package_path == github.com/sjawhar/envoy/cmd/dispatch ]] || return 1 ;;
-        *) [[ $package_path == github.com/cybermonklabs/legion/packages/envoy/cmd/dispatch ]] || return 1 ;;
+        nested) [[ $package_path == github.com/sjawhar/envoy/cmd/dispatchd ]] || return 1 ;;
+        *) [[ $package_path == github.com/cybermonklabs/legion/packages/envoy/cmd/dispatchd ]] || return 1 ;;
       esac
     fi
     "$real_go" "$@"
@@ -179,7 +179,7 @@ EOF
       (
         set -e
         if [[ $reader == cluster ]]; then
-          build_at_commit "$commit" ./cmd/dispatch "$root/bin/$reader-$layout"
+          build_at_commit "$commit" ./cmd/dispatchd "$root/bin/$reader-$layout"
         else
           build_dispatch_at "$commit" "$root/bin/$reader-$layout"
           jq -e --arg commit "$commit" --arg tree "$(git -C "$repo" rev-parse "$commit:packages/envoy")" \
@@ -218,7 +218,7 @@ EOF
       (
         set -e
         if [[ $reader == cluster ]]; then
-          build_at_commit "$commit" ./cmd/dispatch "$root/bin/$reader-$layout"
+          build_at_commit "$commit" ./cmd/dispatchd "$root/bin/$reader-$layout"
         else
           build_dispatch_at "$commit" "$root/bin/$reader-$layout"
         fi
@@ -277,14 +277,14 @@ part_stored_order_overlays() (
       entry=$'\t{"stored-order", func(args []string) {'
     fi
     mkdir -p "$tree/packages/envoy/internal/identity" "$tree/packages/envoy/internal/dispatch/docs" \
-      "$tree/packages/envoy/cmd/dispatch"
+      "$tree/packages/envoy/cmd/dispatchd"
     git -C "$tree" init -q
     git -C "$tree" config user.email reader-fixture@example.invalid
     git -C "$tree" config user.name reader-fixture
     git -C "$tree" config commit.gpgsign false
     printf 'module %s\n\ngo 1.21\n' "$selected_module" >"$tree/$metadata"
     printf 'package identity\n\nconst Tree = "selected-stored-order"\n' >"$tree/packages/envoy/internal/identity/identity.go"
-    cat >"$tree/packages/envoy/cmd/dispatch/main.go" <<'EOF'
+    cat >"$tree/packages/envoy/cmd/dispatchd/main.go" <<'EOF'
 package main
 
 import "os"
@@ -302,7 +302,7 @@ func main() {
 	os.Exit(2)
 }
 EOF
-    subcommand_table >"$tree/packages/envoy/cmd/dispatch/subcommands.go"
+    subcommand_table >"$tree/packages/envoy/cmd/dispatchd/subcommands.go"
     git -C "$tree" add -A
     git -C "$tree" commit -qm selected
     selected=$(git -C "$tree" rev-parse HEAD)
@@ -320,7 +320,7 @@ const Literal = "$source_prefix/internal/identity"
 
 func Selected() string { return m.Tree }
 EOF
-    cat >"$tree/packages/envoy/cmd/dispatch/storedorder.go" <<EOF
+    cat >"$tree/packages/envoy/cmd/dispatchd/storedorder.go" <<EOF
 package main
 
 import (
@@ -332,7 +332,7 @@ import (
 func storedOrder(_ []string) { fmt.Println(d.Selected(), d.Literal) }
 EOF
     subcommand_table "$entry" $'\t\tstoredOrder(args)' $'\t}},' \
-      >"$tree/packages/envoy/cmd/dispatch/subcommands.go"
+      >"$tree/packages/envoy/cmd/dispatchd/subcommands.go"
     git -C "$tree" add -A
     git -C "$tree" commit -qm overlay-source
     overlay=$(git -C "$tree" rev-parse HEAD)
@@ -342,7 +342,7 @@ EOF
     set +e
     (
       set -e
-      build_at_commit "$selected" ./cmd/dispatch "$output" "$overlay"
+      build_at_commit "$selected" ./cmd/dispatchd "$output" "$overlay"
     ) >"$root/build.log" 2>&1
     status=$?
     set -e
@@ -396,7 +396,7 @@ EOF
   set +e
   (
     set -e
-    build_at_commit "$selected" ./cmd/dispatch "$output" "$linked"
+    build_at_commit "$selected" ./cmd/dispatchd "$output" "$linked"
   ) >"$root/linked.log" 2>&1
   status=$?
   set -e
@@ -1251,7 +1251,7 @@ EOF
 cat >"$bin/go" <<'EOF'
 #!/usr/bin/env bash
 # The fake go: `go build -o PATH ./loadtest` writes a fake loadgen to PATH, `go build ... -o PATH
-# ./cmd/dispatch`, in a directory that holds cmd/dispatch/storedorder.go, a fake envoy-dispatch,
+# ./cmd/dispatchd`, in a directory that holds cmd/dispatchd/storedorder.go, a fake envoy-dispatch,
 # with GOWORK and CGO_ENABLED recorded in FAKE_DIR/go-dispatch.log, and
 # `go build ... -o PATH ./loadtest/browsertype`, in a directory that holds loadtest/browsertype, a
 # fake browsertype, recorded so in FAKE_DIR/go-browsertype.log.
@@ -1291,9 +1291,9 @@ FIXTUREBUCKETS
   chmod +x "$out"
   exit 0
 fi
-if [ "${*: -1}" = ./cmd/dispatch ]; then
-  [ -f cmd/dispatch/storedorder.go ] || {
-    echo "fake go: $PWD holds no cmd/dispatch/storedorder.go" >&2
+if [ "${*: -1}" = ./cmd/dispatchd ]; then
+  [ -f cmd/dispatchd/storedorder.go ] || {
+    echo "fake go: $PWD holds no cmd/dispatchd/storedorder.go" >&2
     exit 1
   }
   printf 'GOWORK=%s CGO_ENABLED=%s go %s\n' "${GOWORK:-}" "${CGO_ENABLED:-}" "$*" >>"$FAKE_DIR/go-dispatch.log"
@@ -1694,22 +1694,22 @@ echo fake-token >"$fake/token"
 
 readonly commit_ok=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 mkdir -p "$fake/git-trees"
-so_files=(packages/envoy/internal/dispatch/docs/storedorder.go packages/envoy/cmd/dispatch/storedorder.go)
-so_registry=packages/envoy/cmd/dispatch/subcommands.go
+so_files=(packages/envoy/internal/dispatch/docs/storedorder.go packages/envoy/cmd/dispatchd/storedorder.go)
+so_registry=packages/envoy/cmd/dispatchd/subcommands.go
 so_opener='var subcommands = []subcommand{'
 so_census=$'\t{"census", func(ctx context.Context, _ []string, env settingValues, stdout, stderr io.Writer) int {\n\t\treturn census(ctx, env.get("DATABASE_URL"), stdout, stderr)\n\t}},'
 so_entry=$'\t{"stored-order", func(ctx context.Context, args []string, env settingValues, stdout, _ io.Writer) int {\n\t\treturn storedOrder(ctx, args, env.get("DATABASE_URL"), stdout)\n\t}},'
 fake_tree() {
   local sha=$1 table=$2
   shift 2
-  printf '%s\n' packages/envoy/go.mod packages/envoy/cmd/dispatch/main.go packages/envoy/internal/dispatch/store/migrations/0121_old.up.sql \
+  printf '%s\n' packages/envoy/go.mod packages/envoy/cmd/dispatchd/main.go packages/envoy/internal/dispatch/store/migrations/0121_old.up.sql \
     packages/envoy/internal/dispatch/store/migrations/20261101182501_document_search_backfill.up.sql "$so_registry" "$@" >"$fake/git-trees/$sha"
   mkdir -p "$fake/git-files/$sha/${so_registry%/*}"
   printf 'package main\n\n%s\n' "$table" >"$fake/git-files/$sha/$so_registry"
 }
 fake_tree "$commit_ok" "$(printf '%s\n' "$so_opener" "$so_census" "$so_entry" '}')" "${so_files[@]}"
 readonly commit_bt=abababababababababababababababababababab
-printf '%s\n' packages/envoy/go.mod packages/envoy/cmd/dispatch/main.go packages/envoy/loadtest/browsertype/main.go >"$fake/git-trees/$commit_bt"
+printf '%s\n' packages/envoy/go.mod packages/envoy/cmd/dispatchd/main.go packages/envoy/loadtest/browsertype/main.go >"$fake/git-trees/$commit_bt"
 jq -n '{window_start: "2026-10-28T10:00:00Z", window_end: "2026-10-28T10:01:00Z"}' >"$fake/stepdir/meta.json"
 echo '{"config": {"step": "fake"}}' >"$fake/stepdir/summary.json"
 printf 'heap profile: fake\n# runtime.MemStats\n# HeapInuse = 1\n' >"$fake/stepdir/heap.txt"

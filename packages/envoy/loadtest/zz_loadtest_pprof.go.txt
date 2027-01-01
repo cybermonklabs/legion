@@ -1,5 +1,5 @@
 // zz_loadtest_pprof.go: added by packages/envoy/loadtest/stack.sh (build_dispatch_at) to a
-// Dispatch tree that has no cmd/dispatch/pprof.go of its own, so a build of an older commit can be
+// Dispatch tree that has no cmd/dispatchd/pprof.go of its own, so a build of an older commit can be
 // profiled like the checkout's. Not part of that commit: stack.sh records it as
 // dispatch_pprof_overlay in the binary's .json.
 //

@@ -611,7 +611,7 @@ proof_prerequisites() {
   [ -z "$(git -C "$release" status --porcelain --untracked-files=no)" ] ||
     fail "the release tree $release has changes to its tracked files, so a build of it is not its commit $release_commit's"
   release_tags=$(git -C "$release" tag --points-at HEAD | tr '\n' ' ')
-  for file in .omp-pin scripts/e2e/lib/install-plugin-profile.sh packages/daemon/cmd/legion packages/envoy/cmd/dispatch packages/envoy/cmd/listener; do
+  for file in .omp-pin scripts/e2e/lib/install-plugin-profile.sh packages/daemon/cmd/legion packages/envoy/cmd/dispatchd packages/envoy/cmd/listener; do
     [ -e "$release/$file" ] || fail "the release tree $release holds no $file, which the run builds or runs"
   done
   note "the release under test: $release at $release_commit${release_tags:+ (tags ${release_tags% })}; the harness: $root at $(git -C "$root" rev-parse HEAD)"
@@ -691,7 +691,7 @@ proof_rig() {
     legion_bins+=("$work/legiond")
   fi
   (cd "$release/packages/envoy" && env -u GOWORK go build -o "$work/envoy-listener" ./cmd/listener &&
-    env -u GOWORK go build -tags testhooks -o "$work/envoy-dispatch" ./cmd/dispatch &&
+    env -u GOWORK go build -tags testhooks -o "$work/envoy-dispatch" ./cmd/dispatchd &&
     env -u GOWORK go build $(nats_server_stamp .) -o "$work/fixturebuckets" ./internal/testnats/cmd/fixturebuckets) >>"$evidence/logs/build.log" 2>&1 ||
     fail "the release's listener, Dispatch or fixturebuckets did not build; see $evidence/logs/build.log"
   built=$(bash "$root/scripts/e2e/lib/built-from.sh" "$release" "${legion_bins[@]}" "$work/envoy-listener" "$work/envoy-dispatch") ||

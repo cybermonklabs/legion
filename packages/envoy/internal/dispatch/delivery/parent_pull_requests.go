@@ -48,7 +48,7 @@ func (r *Reconcile) parentReadPeriod() time.Duration {
 }
 
 // ReadParentPullRequests is runOnce's step, exported for the caller census
-// (cmd/dispatch/github_callers_test.go). It moves the parent rows stored under a fork
+// (cmd/dispatchd/github_callers_test.go). It moves the parent rows stored under a fork
 // (moveParentPullRequests), then reads each due one (listDueParentPullRequests) through
 // freshPullRequestHead on the pass's clock, at most reconcilePartialConcurrency at once
 // (boundedFanOut), on a context tagged ParentPullRequestsCaller. A rate limit stops the batch and is

@@ -221,7 +221,7 @@ class RequiredTest(RequiredFixture):
             ('packages/daemon/internal/daemon/test_parts.bzl', True),
             ('packages/daemon/internal/daemon/BUILD.bazel', True),
             ('packages/daemon/internal/runtime/tmux/shared_review_live_test.go', True),
-            ('packages/envoy/cmd/dispatch/issue-create.sh', True),
+            ('packages/envoy/cmd/dispatchd/issue-create.sh', True),
             ('scripts/e2e/lib/proofs.bzl', True),
             ('scripts/e2e/lib/unrelated.sh', False),
             ('packages/daemon/internal/daemon/daemon.go', False),
@@ -489,7 +489,7 @@ class RequiredTest(RequiredFixture):
                 self.assertEqual(expected, related({package}, {lean: '100644'}, set(), False))
 
     def test_a_change_of_the_server_selects_the_dead_code_and_import_checks(self):
-        server = 'packages/envoy/cmd/dispatch'
+        server = 'packages/envoy/cmd/dispatchd'
         dead_code = 'packages/envoy/checks/dead-code'
         order = 'packages/envoy/checks/subject-order'
         kinds = 'packages/envoy/checks/graph-kinds'
@@ -515,7 +515,7 @@ class RequiredTest(RequiredFixture):
         server = module | {'//packages/envoy/checks/dead-code:unused_test'}
         for changed, expected in (
             ('packages/envoy', module), ('packages/envoy/internal/bus', module), ('packages/envoy/cmd/dispatch-seed', module),
-            ('packages/envoy/cmd/dispatch', server), ('packages/envoy/cmd/dispatch/routes', server),
+            ('packages/envoy/cmd/dispatchd', server), ('packages/envoy/cmd/dispatchd/routes', server),
             ('packages/envoy/internal/dispatch', server), ('packages/envoy/internal/dispatch/api', server),
             ('packages/envoy/infra', set()), ('packages/envoy/infra/gcp', set()), ('packages/envoy-client', set()),
         ):
@@ -596,7 +596,7 @@ class RequiredTest(RequiredFixture):
 
     def test_a_change_of_an_api_handler_selects_the_two_tests_that_render_the_documents_from_it(self):
         handlers = 'packages/envoy/internal/dispatch/api/checks'
-        census, server = 'packages/envoy/internal/dispatch/api/tests/issues', 'packages/envoy/cmd/dispatch'
+        census, server = 'packages/envoy/internal/dispatch/api/tests/issues', 'packages/envoy/cmd/dispatchd'
         for package in (handlers, census, server, 'packages/envoy/cmd/merge-bot-check', 'packages/pi-legion',
                         'scripts/search-measure'):
             self.write(package + '/BUILD.bazel')
@@ -616,7 +616,7 @@ class RequiredTest(RequiredFixture):
     def test_what_the_server_renders_the_documents_from_selects_the_two_tests_that_compare_them(self):
         readers = runpy.run_path(str(SCRIPT))['PATH_READERS']
         api = 'packages/envoy/internal/dispatch/api'
-        rendered = {'packages/envoy/cmd/dispatch': {'openapi_check', 'openapi_hooks_check'}}
+        rendered = {'packages/envoy/cmd/dispatchd': {'openapi_check', 'openapi_hooks_check'}}
         for path, expected in (
             (api + '/routes_release.go', True), (api + '/core/requestkit/body.go', True),
             (api + '/tests/access/hidden.go', True), ('packages/envoy/go.mod', True),
@@ -636,7 +636,7 @@ class RequiredTest(RequiredFixture):
         for package, expected in (
             (api, True), (api + '/core', True), (api + '/issues', True), (api + '/legion', True), (routes, True),
             ('packages/envoy/internal/dispatch/routes', True), (api + 'refusal', False),
-            ('packages/envoy/internal/dispatch', False), ('packages/envoy/cmd/dispatch', True),
+            ('packages/envoy/internal/dispatch', False), ('packages/envoy/cmd/dispatchd', True),
             ('packages/envoy/internal/dispatch/app', True), ('packages/envoy/internal/dispatch/platform/routing', True),
             ('packages/envoy/internal/dispatch/platform', False),
             ('packages/envoy/cmd/dispatch-seed', False),

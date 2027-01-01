@@ -281,8 +281,8 @@ func TestEachChannelCarriesOnlyWhatItsEntryAllows(t *testing.T) {
 			"legion/store.go runs \"NOTIFY dispatch_{project}\": send with pg_notify"},
 		{"a channel that only an argument names", "delivery/window_facts.go", "`select pg_notify($1, '')`, MergeWindowRefreshChannel", "`select pg_notify(channel, '') from unnest($1::text[]) channel`, MergeWindowRefreshChannel",
 			"delivery/window_facts.go sends nothing on channel, a channel with no entry"},
-		{"a channel that only SetServing's caller names", "../../cmd/dispatch/ci_lane.go", "event, delivery.MergeWindowRefreshChannel,", `event, "dispatch_planted_wake",`,
-			"cmd/dispatch/ci_lane.go sends nothing on dispatch_planted_wake, a channel with no entry"},
+		{"a channel that only SetServing's caller names", "../../cmd/dispatchd/ci_lane.go", "event, delivery.MergeWindowRefreshChannel,", `event, "dispatch_planted_wake",`,
+			"cmd/dispatchd/ci_lane.go sends nothing on dispatch_planted_wake, a channel with no entry"},
 		{"an exemption that nothing needs", "cievents/serving.go", "pg_notify(channel, '') from unnest($1::text[]) channel", "pg_notify($1, '')",
 			"cievents/serving.go no longer sends as wakesOfTheLane says"},
 	} {

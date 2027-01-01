@@ -223,7 +223,7 @@ READINESS_REQUEST_SECONDS="${DEV_STACK_READINESS_REQUEST_SECONDS:-$DEFAULT_READI
 
 STACK_ENTRIES=(broker=./cmd/cipherd dev-oidc-issuer=./cmd/dev-oidc-issuer)
 if [ "$WITH_DISPATCH" = true ]; then
-  STACK_ENTRIES+=(dispatch=./cmd/dispatch)
+  STACK_ENTRIES+=(dispatch=./cmd/dispatchd)
 fi
 STACK_ENTRIES+=(listener=./cmd/listener agent-secrets=./cmd/cipher agent-secrets-helper=./cmd/cipher-helper
   natsd=./internal/testnats/cmd/natsd natsprobe=./cmd/natsprobe

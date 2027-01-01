@@ -17,7 +17,7 @@ cd "$work/src"
 tar -xf "$release/source.tar"
 export GOPROXY="file://$release/goproxy" GOSUMDB=off GOENV=off GOTOOLCHAIN=local CGO_ENABLED=0
 export GOPATH="$work/go" GOCACHE="$work/cache" TMPDIR="$work/tmp" HOME="$work/home" GOFLAGS='-trimpath -modcacherw'
-"$go" -C packages/envoy build -tags testhooks -o "$out/previous-dispatch" ./cmd/dispatch
+"$go" -C packages/envoy build -tags testhooks -o "$out/previous-dispatch" ./cmd/dispatchd
 cp "$overlay" packages/daemon/internal/dispatch/composed_previous_reader_test.go
 "$go" -C packages/daemon test -c -tags e2e -o "$out/previous-plan-reader.test" ./internal/dispatch
 # Only the previous CLI's code and frozen install are needed at test time.

@@ -1,7 +1,7 @@
 # Dispatch web app
 
 The React app for Dispatch (`web/`) and its Playwright suite (`e2e/`).
-The Go server's guide: `packages/envoy/cmd/dispatch/AGENTS.md`.
+The Go server's guide: `packages/envoy/cmd/dispatchd/AGENTS.md`.
 `README.md` has the commands, the local instance, and the accessibility and visual review.
 `UI.md` has the loop for changing a page against the shared fake, and how to check it against the real service.
 `e2e/README.md` has the end-to-end suite, its projects and its Playwright configuration.

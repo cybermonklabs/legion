@@ -79,7 +79,7 @@ bun_script_test(
         "//packages/dispatch:web_dist",
         "//packages/envoy:dispatch_e2e_binaries",
         "//packages/envoy-client:docs_reference_inputs",
-        "//packages/envoy/cmd/dispatch:go_files",
+        "//packages/envoy/cmd/dispatchd:go_files",
         "//packages/envoy/internal/dispatch/api:go_files",
         "//packages/envoy/internal/dispatch/api/apicode:go_files",
         "//packages/envoy/internal/dispatch/api/platform:go_files",
@@ -128,7 +128,7 @@ static_binaries(
         "//packages/envoy/cmd/cipher": "agent-secrets",
         "//packages/envoy/cmd/cipher-helper": "agent-secrets-helper",
         "//packages/envoy/cmd/cipherd": "envoy-broker",
-        "//packages/envoy/cmd/dispatch": "envoy-dispatch",
+        "//packages/envoy/cmd/dispatchd": "envoy-dispatch",
     },
 )
 

@@ -1108,7 +1108,7 @@ func countStoredWork(kind StoredWorkKind, bytes int) {
 	}
 }
 
-// ConnectionCapForTest is the service's connection cap (reserveConnection). cmd/dispatch's
+// ConnectionCapForTest is the service's connection cap (reserveConnection). cmd/dispatchd's
 // settings test reads it to see DISPATCH_MAX_DOC_CONNECTIONS reach the service through Deps.
 func (s *Service) ConnectionCapForTest() int {
 	return s.connectionCap

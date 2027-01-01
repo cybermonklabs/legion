@@ -18,7 +18,7 @@ var (
 func TestAnIssueKeyAndAUTF16UnitAreReadByTheSharedRulesAlone(t *testing.T) {
 	t.Parallel()
 	units16 := []string{"../dispatch/text", "../dispatch/text/units16cases"}
-	for _, root := range []string{"../dispatch", "../../cmd/dispatch", "../../going", "../codesurvival", "../../../dispatch/web/src"} {
+	for _, root := range []string{"../dispatch", "../../cmd/dispatchd", "../../going", "../codesurvival", "../../../dispatch/web/src"} {
 		read := 0
 		err := filepath.WalkDir(root, func(at string, entry fs.DirEntry, err error) error {
 			if err != nil {

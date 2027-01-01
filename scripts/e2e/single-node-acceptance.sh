@@ -1232,7 +1232,7 @@ if [ -z "$kit" ]; then
   if [ -d "$source_root/packages/daemon/cmd/legiond" ]; then
     (cd "$source_root/packages/daemon" && go build -o "$kit/legiond" ./cmd/legiond)
   fi
-  (cd "$source_root/packages/envoy" && go build -tags testhooks -o "$kit/envoy-dispatch" ./cmd/dispatch)
+  (cd "$source_root/packages/envoy" && go build -tags testhooks -o "$kit/envoy-dispatch" ./cmd/dispatchd)
 fi
 kit_binaries=(legion)
 [ ! -d "$source_root/packages/daemon/cmd/legiond" ] || kit_binaries+=(legiond)

@@ -1880,7 +1880,7 @@ const issueListAgentToken = "issue-list-agent-token-not-a-secret"
 
 func startIssueListDispatch(t *testing.T, databaseURL string, env ...string) string {
 	t.Helper()
-	binary := cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-dispatch", Target: "../cmd/dispatch"})
+	binary := cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-dispatch", Target: "../cmd/dispatchd"})
 	home := t.TempDir()
 	held := cmdtest.HoldPort(t)
 	cmd := exec.Command(binary)

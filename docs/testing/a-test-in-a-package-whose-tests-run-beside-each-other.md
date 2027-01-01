@@ -20,7 +20,7 @@ The existing `staticcheck` directives are excepted through `allow-no-explanation
 The directive belongs above the declaration because `paralleltest` reports a missing parallel call there.
 The convention applies in every build; lint reads the files selected by its build tags.
 
-The `cmd/dispatch` memory-build tests follow the same convention.
+The `cmd/dispatchd` memory-build tests follow the same convention.
 One top-level test runs alone:
 `TestBlockPathsOfTheHeaviestTablesStayWithinTheMemoryBound` reads the test process's `TotalAlloc`, which other tests would add to.
 A memory row opens every template another test can build before it reserves slots (`dispatchSlots.reserve`), so it waits for no other test to build a template while holding slots.

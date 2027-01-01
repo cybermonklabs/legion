@@ -29,7 +29,7 @@ Each item below names an input and its default, then what it means.
 
 - `DISPATCH_BIN` — unset
 
-  a prebuilt `envoy-dispatch` to run; unset, the script builds `./cmd/dispatch` from this checkout's `packages/envoy`
+  a prebuilt `envoy-dispatch` to run; unset, the script builds `./cmd/dispatchd` from this checkout's `packages/envoy`
 
 - `TYPED_BLOCK_PARITY_EVIDENCE_DIR` — unset
 
@@ -42,7 +42,7 @@ Each setting is given as a `--setting`, so the database password is in no proces
 cookie identity with dev sign-in and an insecure cookie (`DISPATCH_IDENTITY=cookie`, `DISPATCH_DEV_SIGNIN=1`, `DISPATCH_INSECURE_COOKIE=1`), no NATS, an empty web build, the work directory as `TMPDIR`, and `/nonexistent` as `HOME` and as each XDG directory.
 The driver sends a session cookie and never a bearer, so the server is given no agent token (`DISPATCH_AGENT_TOKEN` is optional).
 The one value on a command line is the dashboard origin, `DISPATCH_SERVER_URL=http://127.0.0.1:{port}`, an `--env` of `start_held` that `held-port.py` completes with the port it holds, and it names no secret.
-With dev sign-in the server's boot reads `DATABASE_URL` again with pgx and refuses a host that is not loopback (`loopbackDatabase` in `packages/envoy/cmd/dispatch/boot_config_features.go`), so the guard's libpq reading and the server's pgx reading both hold the run to this machine.
+With dev sign-in the server's boot reads `DATABASE_URL` again with pgx and refuses a host that is not loopback (`loopbackDatabase` in `packages/envoy/cmd/dispatchd/boot_config_features.go`), so the guard's libpq reading and the server's pgx reading both hold the run to this machine.
 The run waits up to 300 s for `/healthz`, since a fresh database migrates before the server answers.
 
 The driver, `typed-block-parity.ts`, signs the person `typed-block-parity@example.test` in through `GET /auth/_dev/signin` and sends that person's session cookie, with the dashboard origin every cookie write needs, on each request.
@@ -84,7 +84,7 @@ So each of the 136 rows prints `DISAGREE`, and the run exits 1:
 mkdir -p "$TMPDIR/base-src"
 git --git-dir=<the checkout's git directory> archive 8d2eb38266121b187acf5710b430b5fb2e18a838 packages/envoy |
   tar -x -C "$TMPDIR/base-src"
-go -C "$TMPDIR/base-src/packages/envoy" build -tags testhooks -o "$TMPDIR/envoy-dispatch-base" ./cmd/dispatch
+go -C "$TMPDIR/base-src/packages/envoy" build -tags testhooks -o "$TMPDIR/envoy-dispatch-base" ./cmd/dispatchd
 DATABASE_URL=… DISPATCH_BIN="$TMPDIR/envoy-dispatch-base" bash scripts/e2e/typed-block-parity.sh
 # → DISAGREE | R1: a typed opening then two spaces, as the document's first line, inside 0 typed
 #   blocks | server refuses (…): … | strict reader reads …

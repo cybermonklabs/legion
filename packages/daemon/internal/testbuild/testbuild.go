@@ -24,7 +24,7 @@ const RootEnv = "LEGION_E2E_REPO_ROOT"
 const PrebuiltEnv = "LEGION_E2E_PREBUILT_ENVOY"
 
 const (
-	dispatchCommand = "./cmd/dispatch"
+	dispatchCommand = "./cmd/dispatchd"
 	dispatchTestTag = "testhooks"
 )
 
@@ -191,7 +191,7 @@ func bazelBinary(command string, getenv func(string) string) (string, bool, erro
 	}
 	var variable string
 	switch command {
-	case "./cmd/dispatch":
+	case "./cmd/dispatchd":
 		variable = "LEGION_TEST_BUILD_DISPATCH"
 	case "./cmd/listener":
 		variable = "LEGION_TEST_BUILD_LISTENER"
@@ -263,7 +263,7 @@ func envoyModule() (string, error) {
 		for !envoyCheckout(dir) {
 			parent := filepath.Dir(dir)
 			if parent == dir {
-				return "", fmt.Errorf("no checkout of Envoy's sources (packages/envoy/go.mod, or a go.mod beside packages/envoy/cmd/dispatch) above the working directory; set %s to the checkout to build", RootEnv)
+				return "", fmt.Errorf("no checkout of Envoy's sources (packages/envoy/go.mod, or a go.mod beside packages/envoy/cmd/dispatchd) above the working directory; set %s to the checkout to build", RootEnv)
 			}
 			dir = parent
 		}

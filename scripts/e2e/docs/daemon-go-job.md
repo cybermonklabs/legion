@@ -411,7 +411,7 @@ A step whose tools are missing keeps its exit status 127, since its script never
 `--build-dispatch NAME=<commit>`, repeatable, builds `envoy-dispatch` from another commit, for a control that runs a script against that commit's server.
 `<commit>` is a whole 40-hex commit, and `NAME` an upper-case variable name that no other `--build-dispatch`, no `--env` and no runner-owned name takes.
 The client refuses it when no step is a script step.
-In the Job, before the first step, it fetches `<commit>` at depth 1 from the tested checkout's `origin` into a directory of its own, and builds it with `go -C <that directory>/packages/envoy build -tags testhooks -o <bin>/<NAME> ./cmd/dispatch` under `GOTOOLCHAIN=auto`, so that the Go that commit's `go.mod` selects builds it.
+In the Job, before the first step, it fetches `<commit>` at depth 1 from the tested checkout's `origin` into a directory of its own, and builds it with `go -C <that directory>/packages/envoy build -tags testhooks -o <bin>/<NAME> ./cmd/dispatchd` under `GOTOOLCHAIN=auto`, so that the Go that commit's `go.mod` selects builds it.
 It exports `NAME=<bin>/<NAME>` to every script step.
 A commit `origin` lacks, or a build that fails, stops the Job before the first step: `bootstrap.log`, which the client prints, names the commit, and the client exits 3.
 `config.json` names each commit in `build_dispatch`, `run.json` adds the binary's SHA-256 there, and the client prints `BUILD-DISPATCH <NAME> commit <commit> sha256 <sha256>`.

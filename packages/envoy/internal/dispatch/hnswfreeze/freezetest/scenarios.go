@@ -200,7 +200,7 @@ func (h Harness) expectedLockWait() time.Duration {
 // lockWaitOf refuses a freeze pass whose own session read a lock_timeout other than the wait this
 // harness gave its server. The field is the server's rendering of the lock_timeout the freeze set
 // immediately before its VACUUM, so a case reads the wait a deployment's whole wiring gives the
-// pass (cmd/dispatch's startup call site, its boot config and hnswfreeze.LockTimeout) without
+// pass (cmd/dispatchd's startup call site, its boot config and hnswfreeze.LockTimeout) without
 // waiting that wait out. Every case that starts its servers with no
 // DISPATCH_TEST_HNSW_FREEZE_LOCK_TIMEOUT therefore refuses a wiring that sends anything other
 // than productionLockWait, whatever the case is named for.

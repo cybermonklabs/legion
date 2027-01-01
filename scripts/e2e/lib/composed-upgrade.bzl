@@ -77,7 +77,7 @@ done
 jq --arg from "$work/src/packages/daemon/cmd/two-tree-seed/" \\
   '.templates |= map(.file |= "seed-source/" + ltrimstr($from))' "$out/seed-sources.json" >"$work/seed-sources.json"
 mv "$work/seed-sources.json" "$out/seed-sources.json"
-go -C "$work/src/packages/envoy" build -buildvcs=false -tags testhooks -o "$out/dispatch" ./cmd/dispatch
+go -C "$work/src/packages/envoy" build -buildvcs=false -tags testhooks -o "$out/dispatch" ./cmd/dispatchd
 mkdir -p "$out/root"
 (cd "$work/src" && cp --parents -- packages/daemon/internal/runtime/tmux/spawn.go packages/daemon/internal/supervise/plugin.go \\
   packages/daemon/internal/daemon/daemon_configuration.go packages/daemon/internal/daemon/daemon_supervision.go "$out/root/")

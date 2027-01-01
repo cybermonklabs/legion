@@ -44,7 +44,7 @@ LOADTEST_ENV = {
             "command": "envoy-dispatch",
             "binaries": [{
                 "flags": [],
-                "path": "$(rlocationpath //packages/envoy/cmd/dispatch)",
+                "path": "$(rlocationpath //packages/envoy/cmd/dispatchd)",
             }],
         },
         {
@@ -349,7 +349,7 @@ go_binary(
     name = "loadtest_without_attachment_check",
     testonly = True,
     embed = [":loadtest_without_attachment_check_lib"],
-    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
+    visibility = ["//packages/envoy/cmd/dispatchd:__pkg__"],
 )
 
 # keep
@@ -358,7 +358,7 @@ exports_files(
         "replay_fetch.go",
         "testdata/replay-fetch-without-attachment-check.patch",
     ],
-    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
+    visibility = ["//packages/envoy/cmd/dispatchd:__pkg__"],
 )
 
 # gazelle:exclude replay_due_date_test.go
@@ -556,7 +556,7 @@ go_test(
         ":common_scripts",  # keep
         "//bazel/postgres",  # keep
         "//bazel/postgres:bin_postgres",  # keep
-        "//packages/envoy/cmd/dispatch",  # keep
+        "//packages/envoy/cmd/dispatchd",  # keep
         "//packages/envoy/cmd/dispatch-seed",  # keep
         "//packages/envoy/cmd/listener",  # keep
         "//packages/envoy/cmd/listener:listener_test_identity_armed",  # keep
@@ -1203,7 +1203,7 @@ exports_files(
 # keep
 exports_files(
     ["cluster/manifests/dispatch.yaml"],
-    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
+    visibility = ["//packages/envoy/cmd/dispatchd:__pkg__"],
 )
 
 # gazelle:exclude cgroup_test.go

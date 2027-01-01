@@ -253,7 +253,7 @@ filegroup(
     srcs = glob(["fixtures/github/recorded/*"]),
     visibility = [
         "//packages/dispatch:__pkg__",
-        "//packages/envoy/cmd/dispatch:__pkg__",
+        "//packages/envoy/cmd/dispatchd:__pkg__",
         "//packages/envoy/cmd/listener:__pkg__",
         "//packages/envoy/contractshape:__pkg__",
         "//packages/envoy/githubbody:__pkg__",
@@ -400,7 +400,7 @@ _FORCED_ORDER_LINKED_SOURCES = [
 
 _FORCED_ORDER_DISPATCH = {
     "dispatch": [
-        "./cmd/dispatch",
+        "./cmd/dispatchd",
         "./internal/dispatch/legion",
     ],
     "listener": ["./cmd/listener"],
@@ -409,7 +409,7 @@ _FORCED_ORDER_DISPATCH = {
 _FORCED_ORDER_DISPATCH_SOURCES = [
     ":forced_order_dispatch_go_srcs",
     "//:go_work",
-    "//packages/envoy/cmd/dispatch:all_files",
+    "//packages/envoy/cmd/dispatchd:all_files",
     "//packages/envoy/cmd/listener:all_files",
     "//packages/envoy/internal/dispatch/legion:all_files",
     "//packages/envoy/internal/testnats:all_files",
@@ -449,7 +449,7 @@ go_module_seed(
     ],
     module = "packages/envoy",
     deps = [
-        "//packages/envoy/cmd/dispatch:dispatch_test_shard_1",
+        "//packages/envoy/cmd/dispatchd:dispatch_test_shard_1",
         "//packages/envoy/cmd/listener:listener_test_shard_1",
         "//packages/envoy/consumernames:consumernames_test_shard_1",
         "//packages/envoy/internal/bus:bus_test_shard_1",
@@ -664,7 +664,7 @@ go_srcs(
     name = "forced_order_dispatch_go_srcs",
     testonly = True,
     deps = [
-        "//packages/envoy/cmd/dispatch:dispatch_test_shard_1",
+        "//packages/envoy/cmd/dispatchd:dispatch_test_shard_1",
         "//packages/envoy/cmd/listener:listener_test_shard_1",
         "//packages/envoy/internal/dispatch/legion:legion_test_shard_1",
     ],
@@ -868,7 +868,7 @@ static_binaries(
         "//packages/envoy/cmd/cipher-helper": "agent-secrets-helper",
         "//packages/envoy/cmd/cipherd": "broker",
         "//packages/envoy/cmd/dev-oidc-issuer": "dev-oidc-issuer",
-        "//packages/envoy/cmd/dispatch": "dispatch",
+        "//packages/envoy/cmd/dispatchd": "dispatch",
         "//packages/envoy/cmd/listener": "listener",
         "//packages/envoy/cmd/natsprobe": "natsprobe",
         "//packages/envoy/internal/testnats/cmd/fixturebuckets": "fixturebuckets",
@@ -947,14 +947,14 @@ exports_files(
         "lib/dispatch-export.sh",
         "near-copy-replay.sh",
     ],
-    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
+    visibility = ["//packages/envoy/cmd/dispatchd:__pkg__"],
 )
 
 sh_binary(
     name = "require_each_go_test_pass",
     srcs = ["require-each-go-test-pass.sh"],
     data = ["//bazel/go:test2json"],
-    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
+    visibility = ["//packages/envoy/cmd/dispatchd:__pkg__"],
 )
 
 tool_harness_test(
@@ -1001,7 +1001,7 @@ filegroup(
         recipe = dispatch_release_recipe("dispatch_%s_release_source" % build),
         source = "@dispatch_%s_release_source//:release" % build,
         tags = ["manual"],
-        visibility = ["//packages/envoy/cmd/dispatch:__pkg__"] + (
+        visibility = ["//packages/envoy/cmd/dispatchd:__pkg__"] + (
             ["//packages/dispatch:__pkg__"] if build in ("earlier_page", "previous") else []
         ),
     )
@@ -1029,7 +1029,7 @@ dispatch_release_build(
     commit = "175e90fbc9c371544dd8a0ee3032ca1a0b3d7705",
     recipe = dispatch_release_recipe("dispatch_recipient_order_previous_source"),
     source = "@dispatch_recipient_order_previous_source//:release",
-    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
+    visibility = ["//packages/envoy/cmd/dispatchd:__pkg__"],
 )
 
 genrule(

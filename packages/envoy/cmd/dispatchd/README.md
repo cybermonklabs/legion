@@ -8,7 +8,7 @@ See the [HTTP API](https://cybermonklabs.github.io/legion/dispatch/reference/api
 
 ```sh
 cd packages/envoy
-go build -o envoy-dispatch ./cmd/dispatch
+go build -o envoy-dispatch ./cmd/dispatchd
 ./envoy-dispatch settings
 ```
 
@@ -22,4 +22,4 @@ bun run dispatch:local
 
 ## Tests
 
-Run `bazel test //packages/envoy/cmd/dispatch:dispatch_test` from the repository root for all shards of `dispatch_test` and every test target made from it, and `:dispatch_test_shard_<n>` for one shard.
+Run `bazel test //packages/envoy/cmd/dispatchd:dispatch_test` from the repository root for all shards of `dispatch_test` and every test target made from it, and `:dispatch_test_shard_<n>` for one shard.

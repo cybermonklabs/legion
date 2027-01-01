@@ -8,7 +8,7 @@ import (
 
 type PostsDepsInput struct {
 	// AgentPublisher queues a targeted message for a session no store of the listener's holds;
-	// nil queues none. See Deps.AgentPublisher; cmd/dispatch passes its NATS client.
+	// nil queues none. See Deps.AgentPublisher; cmd/dispatchd passes its NATS client.
 	AgentPublisher  core.AgentPublisher
 	SessionCopyForm subjectnames.SessionCopyForm
 	// RolesAtService is whether sends to roles go through the role service, and RoleSender sends them in a

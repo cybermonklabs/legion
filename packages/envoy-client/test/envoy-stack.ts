@@ -53,7 +53,7 @@ const STACK_COMMANDS: Readonly<Record<string, string>> = {
   natsd: "./internal/testnats/cmd/natsd",
   fixturebuckets: "./internal/testnats/cmd/fixturebuckets",
   listener: "./cmd/listener",
-  dispatch: "./cmd/dispatch",
+  dispatch: "./cmd/dispatchd",
   calloutd: "./internal/testnats/cmd/calloutd",
   cipherd: "./cmd/cipherd",
   "dev-oidc-issuer": "./cmd/dev-oidc-issuer",

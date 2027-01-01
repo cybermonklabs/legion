@@ -90,7 +90,7 @@ function run(args: string[]) {
 test("the Envoy guide and the Dispatch server README keep the layout", () => {
   const { exitCode, stdout, stderr } = run([
     "packages/envoy/AGENTS.md",
-    "packages/envoy/cmd/dispatch/README.md",
+    "packages/envoy/cmd/dispatchd/README.md",
   ]);
   expect(stdout).toBe("");
   expect(stderr).toBe("");

@@ -16,7 +16,7 @@ A repeat under any other key also arrives again where somebody deleted the copy 
 | `envoy-role-service` | `cmd/role-service` | the Envoy image |
 | `envoy-probe` | `cmd/envoy-probe` | the Envoy image |
 | `envoy-admin` | `cmd/envoy-admin` ([session mail](deploy/session-mail.md), [session move](deploy/session-move.md)) | the Envoy image |
-| `envoy-dispatch` | `cmd/dispatch` | the Envoy image |
+| `envoy-dispatch` | `cmd/dispatchd` | the Envoy image |
 | `envoy-broker` | `cmd/cipherd` | the Envoy image |
 | `agent-secrets` | `cmd/cipher` | the Envoy image, and the `agent-secrets` archives of each `legion-envoy-v` release |
 | `agent-secrets-helper` | `cmd/cipher-helper` | the Linux `agent-secrets` archives of each `legion-envoy-v` release |
@@ -37,7 +37,7 @@ Bazel uses `cmd/spec-check` and `cmd/architecture-check` to check the repository
 Run the Go commands from `packages/envoy`:
 
 ```bash
-go build ./cmd/dispatch ./cmd/listener
+go build ./cmd/dispatchd ./cmd/listener
 go test $(scripts/nats-server-stamp.sh) -tags testhooks -timeout 20m ./...
 go test $(scripts/nats-server-stamp.sh) -tags testhooks -count=1 -run '^TestName$' ./internal/bus/
 gofmt -l .

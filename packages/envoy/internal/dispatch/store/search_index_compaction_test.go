@@ -188,7 +188,7 @@ func asTableOwner(t *testing.T, s *Store) *Store {
 
 // A step on an index whose lock a VACUUM or an ANALYZE has, or waits for, joins nothing and does
 // not wait for that lock. These are started by hand, which PostgreSQL ends for no waiting session;
-// the automatic VACUUM is TestASearchIndexStepLetsAnAutomaticVacuumFinish (cmd/dispatch).
+// the automatic VACUUM is TestASearchIndexStepLetsAnAutomaticVacuumFinish (cmd/dispatchd).
 //
 // Negative controls: a step that does not look waits until its lock timeout beside all three; one
 // that looks for locks that are held alone waits beside the last.

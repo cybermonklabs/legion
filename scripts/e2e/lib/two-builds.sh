@@ -161,10 +161,10 @@ two_builds_build() {
   git -C "$root" archive "$base_sha" | tar -x -C "$work/base" ||
     fail "could not take the tree of $base_sha"
   [ "$head_source" != "$base_sha" ] || head_tree=$work/base
-  go -C "$work/base/packages/envoy" build -tags testhooks -ldflags "-X main.buildCommit=$base_sha" -o "$work/bin/dispatch-base" ./cmd/dispatch ||
-    fail "the base build's ./cmd/dispatch did not build"
-  go -C "$head_tree/packages/envoy" build -tags testhooks -ldflags "-X main.buildCommit=$head_source" -o "$work/bin/dispatch-head" ./cmd/dispatch ||
-    fail "the head build's ./cmd/dispatch, from $head_tree, did not build"
+  go -C "$work/base/packages/envoy" build -tags testhooks -ldflags "-X main.buildCommit=$base_sha" -o "$work/bin/dispatch-base" ./cmd/dispatchd ||
+    fail "the base build's ./cmd/dispatchd did not build"
+  go -C "$head_tree/packages/envoy" build -tags testhooks -ldflags "-X main.buildCommit=$head_source" -o "$work/bin/dispatch-head" ./cmd/dispatchd ||
+    fail "the head build's ./cmd/dispatchd, from $head_tree, did not build"
   note "built the base build from $base_sha and the head build from $head_tree, stamped $base_sha and $head_source"
   go -C "$root/packages/envoy" build $("$root/packages/envoy/scripts/nats-server-stamp.sh") -o "$work/bin/natsd" ./internal/testnats/cmd/natsd ||
     fail "./internal/testnats/cmd/natsd did not build"

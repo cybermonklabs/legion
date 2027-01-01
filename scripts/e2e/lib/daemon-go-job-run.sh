@@ -546,7 +546,7 @@ daemon_go_build_dispatch() {
     echo "--build-dispatch $name: the fetch of $commit checked out $(git -C "$tree" rev-parse HEAD)" >&2
     return 1
   }
-  if ! GOTOOLCHAIN=auto go -C "$tree/packages/envoy" build -tags testhooks -o "$bin" ./cmd/dispatch >&2; then
+  if ! GOTOOLCHAIN=auto go -C "$tree/packages/envoy" build -tags testhooks -o "$bin" ./cmd/dispatchd >&2; then
     echo "--build-dispatch $name: envoy-dispatch did not build from commit $commit" >&2
     return 1
   fi

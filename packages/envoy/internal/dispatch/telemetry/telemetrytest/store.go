@@ -420,7 +420,7 @@ func MigrateBefore(ctx context.Context, client *telemetry.Client, version int) (
 }
 
 // baseLacks is how many of the newest migrations MigrateBase leaves out where the change adds none, so
-// that one pass of the runner over its store applies several: cmd/dispatch's boot test applies one.
+// that one pass of the runner over its store applies several: cmd/dispatchd's boot test applies one.
 const baseLacks = 2
 
 // MigrateBase applies the embedded migrations whose versions the schema files named in base have, with

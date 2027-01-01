@@ -305,7 +305,7 @@ Runs too large for an issue pod run in a Job on the build cluster, from a pushed
   It exits 0 when every route meets the limits, 3 when one does not, 4 when the step was set aside or the harness or its log collection failed.
 
 - `job/issue-list-job.yaml` runs `job/issue-list-run.sh` in one mode a run: the issue list's load at the base or the head, its lists at ten times the data, its query plans and its other heavy checks; `job/v2-tenfold-start-state.sh` is a `--before-window` script.
-  No mode runs `TestTheSharedV1ReadsAnswerTheBaseBytes` (`cmd/dispatch`): its only proof input is `DISPATCH_BASE_SERVER`, an ordinary base build of `legion-envoy-v51.5.9` or later with `-tags testhooks`.
+  No mode runs `TestTheSharedV1ReadsAnswerTheBaseBytes` (`cmd/dispatchd`): its only proof input is `DISPATCH_BASE_SERVER`, an ordinary base build of `legion-envoy-v51.5.9` or later with `-tags testhooks`.
 
 - `job/continuation-job.yaml` runs `job/continuation-run.sh`: `loadgen continuation-cost` on a seed of 178,440 issues, on a build that the judge must fail, or on a restored copy of production's data.
   The script's `--help` gives its modes, its exits, and its commands `render` and `bed`.

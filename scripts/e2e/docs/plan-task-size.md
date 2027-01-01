@@ -55,7 +55,7 @@ scratch=$(mktemp -d "$TMPDIR/plan-task-size-build.XXXXXXXX")
 . scripts/e2e/lib/merge-base.sh
 fetch_base_commit "$PWD" 6cece6d2631cdcae657df24b08c873a9acc6e08d
 git worktree add --detach "$scratch/v16" 6cece6d2631cdcae657df24b08c873a9acc6e08d
-go -C "$scratch/v16/packages/envoy" build -tags testhooks -o "$scratch/v16-dispatch" ./cmd/dispatch
+go -C "$scratch/v16/packages/envoy" build -tags testhooks -o "$scratch/v16-dispatch" ./cmd/dispatchd
 git worktree remove --force "$scratch/v16"
 manifest="$PWD/packages/envoy/internal/dispatch/pmdoc/schema/blocks.json"
 for version in 18 19; do
@@ -76,7 +76,7 @@ for version in 18 19; do
   ' "$manifest" > "$scratch/blocks-$version.json"
   jq -n --arg source "$manifest" --arg replacement "$scratch/blocks-$version.json" \
     '{Replace: {($source): $replacement}}' > "$scratch/overlay-$version.json"
-  go -C packages/envoy build -tags testhooks -overlay "$scratch/overlay-$version.json" -o "$scratch/dispatch-$version" ./cmd/dispatch
+  go -C packages/envoy build -tags testhooks -overlay "$scratch/overlay-$version.json" -o "$scratch/dispatch-$version" ./cmd/dispatchd
 done
 go -C packages/daemon test -c $(packages/envoy/scripts/nats-server-stamp.sh) -tags e2e -o "$scratch/size.test" ./internal/daemon
 LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \

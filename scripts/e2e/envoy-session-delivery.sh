@@ -328,7 +328,7 @@
 #   SESSION_DELIVERY_FIXTUREBUCKETS_BIN a prebuilt fixturebuckets, which its caller builds from
 #                                 this checkout (packages/envoy, ./internal/testnats/cmd/fixturebuckets)
 #   SESSION_DELIVERY_DISPATCH_BIN a prebuilt envoy-dispatch, which its caller builds from this
-#                                 checkout (packages/envoy, ./cmd/dispatch)
+#                                 checkout (packages/envoy, ./cmd/dispatchd)
 #   SESSION_DELIVERY_OIDC_ISSUER_BIN a prebuilt dev-oidc-issuer, which its caller builds from this
 #                                 checkout (packages/envoy, ./cmd/dev-oidc-issuer)
 #   SESSION_DELIVERY_LISTENER_BIN a prebuilt envoy-listener, which its caller builds from the
@@ -962,7 +962,7 @@ if [[ -z "$prebuilt_natsd" || -z "$prebuilt_fixturebuckets" || -z "$prebuilt_dis
   (cd "$repo_root/packages/envoy" &&
     { [[ -n "$prebuilt_natsd" ]] || go build $(scripts/nats-server-stamp.sh) -o "$natsd_bin" ./internal/testnats/cmd/natsd; } &&
     { [[ -n "$prebuilt_fixturebuckets" ]] || go build $(scripts/nats-server-stamp.sh) -o "$fixturebuckets_bin" ./internal/testnats/cmd/fixturebuckets; } &&
-    { [[ -n "$prebuilt_dispatch" ]] || go build -tags testhooks -o "$dispatch_bin" ./cmd/dispatch; } &&
+    { [[ -n "$prebuilt_dispatch" ]] || go build -tags testhooks -o "$dispatch_bin" ./cmd/dispatchd; } &&
     { [[ -n "$prebuilt_oidc_issuer" ]] || go build -o "$oidc_issuer_bin" ./cmd/dev-oidc-issuer; }) >"$work/logs/build-head.log" 2>&1 ||
     fail "natsd, fixturebuckets, Dispatch or dev-oidc-issuer did not build; see $work/logs/build-head.log"
 fi

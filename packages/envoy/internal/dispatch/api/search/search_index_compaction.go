@@ -87,7 +87,7 @@ type SearchIndexUpkeep struct {
 // (store.LeaveSearchIndexJoinsToSteps). The option stays when a worker without upkeep.JoinsInSteps follows:
 // its steps then make every join, which is all that the option changes for it.
 //
-// Every process whose roles include worker runs it (cmd/dispatch/roles.go), with no lease for the
+// Every process whose roles include worker runs it (cmd/dispatchd/roles.go), with no lease for the
 // pass: each step tries the lease of the steps for its own transaction, and a process that finds it
 // held asks again at its next poll.
 //

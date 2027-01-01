@@ -438,7 +438,7 @@ static_server_build() {
 }
 
 static_dispatch() {
-  CGO_ENABLED=0 go build -tags testhooks -ldflags='-s -w' -o "$1" ./cmd/dispatch
+  CGO_ENABLED=0 go build -tags testhooks -ldflags='-s -w' -o "$1" ./cmd/dispatchd
 }
 
 verified_binaries() {
@@ -449,7 +449,7 @@ verified_binaries() {
   static_dispatch "$dgv_verified_dir/"
   static_build "$dgv_verified_dir/" ./cmd/dev-oidc-issuer
   static_server_build "$dgv_verified_dir/" ./internal/testnats/cmd/natsd
-  CGO_ENABLED=0 go test -c -tags testhooks "${stamp[@]}" -o "$dgv_verified_dir/dispatch-iap-e2e" ./cmd/dispatch
+  CGO_ENABLED=0 go test -c -tags testhooks "${stamp[@]}" -o "$dgv_verified_dir/dispatch-iap-e2e" ./cmd/dispatchd
   if [ -d ./internal/testnats/cmd/fixturebuckets ]; then
     static_server_build "$dgv_verified_dir/fixturebuckets" ./internal/testnats/cmd/fixturebuckets
   else
@@ -721,7 +721,7 @@ step go-api-read-class c-snippet "$envoy" go_tests -count=1 -v -run 'EveryRead|R
 step go-githuboauth c-github-account "$envoy" go_tests -count=1 -v ./internal/dispatch/githuboauth/
 step go-routes c-github-account "$envoy" go_tests -count=1 -v -run 'GitHubLink|BrowserPrincipal' ./internal/dispatch/routes/
 step go-cmd-dispatch c-github-account "$envoy" go_tests -count=1 -v -run 'Settings|README|GitHub' \
-  -skip '^TestLegionReaderReadsNoGitHubOrCIRowOfAPrivateProjectsRepository$' ./cmd/dispatch/
+  -skip '^TestLegionReaderReadsNoGitHubOrCIRowOfAPrivateProjectsRepository$' ./cmd/dispatchd/
 step go-github 'c-snippet, c-github-account, c-snippet-lifetimes' "$envoy" go_tests -count=1 -v "${github_tests[@]}"
 
 spec ui verified c-snippet e2e/github-line-snippets.e2e.ts

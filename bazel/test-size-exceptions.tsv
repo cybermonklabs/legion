@@ -541,48 +541,48 @@
 //packages/dispatch:typecheck_e2e	medium	moderate	-
 //packages/dispatch:typecheck_test	medium	moderate	-
 //packages/envoy/cmd/cipher:cipher_test_shard_1	small	short	-	//packages/envoy/cmd/cipher:cipher_test
-//packages/envoy/cmd/dispatch/nextrelease:nextrelease_test	medium	moderate	-
-//packages/envoy/cmd/dispatch:dispatch_alone_test	medium	moderate	120
-//packages/envoy/cmd/dispatch:dispatch_autovacuum_test	medium	moderate	120
-//packages/envoy/cmd/dispatch:dispatch_issue_list_test	medium	moderate	120	//packages/envoy/cmd/dispatch:dispatch_memory_decode_cap_test
-//packages/envoy/cmd/dispatch:dispatch_memory_history_test	medium	moderate	120
-//packages/envoy/cmd/dispatch:dispatch_memory_test	medium	moderate	300
-//packages/envoy/cmd/dispatch:dispatch_memory_write_limits_test	medium	moderate	120
-//packages/envoy/cmd/dispatch:dispatch_merge_bot_recovery_test	medium	moderate	120
-//packages/envoy/cmd/dispatch:dispatch_merge_bot_runtime_test	medium	moderate	120
-//packages/envoy/cmd/dispatch:dispatch_multiprocess_test	medium	moderate	300
-//packages/envoy/cmd/dispatch:dispatch_process_bounds_test	medium	moderate	120
-//packages/envoy/cmd/dispatch:dispatch_test_shard_1	medium	moderate	120	//packages/envoy/cmd/dispatch:dispatch_test
-//packages/envoy/cmd/dispatch:dispatch_test_shard_10	medium	moderate	120
-//packages/envoy/cmd/dispatch:dispatch_test_shard_11	medium	moderate	120
-//packages/envoy/cmd/dispatch:dispatch_test_shard_12	medium	moderate	120
-//packages/envoy/cmd/dispatch:dispatch_test_shard_13	medium	moderate	120
-//packages/envoy/cmd/dispatch:dispatch_test_shard_14	medium	moderate	120
-//packages/envoy/cmd/dispatch:dispatch_test_shard_15	medium	moderate	120
-//packages/envoy/cmd/dispatch:dispatch_test_shard_16	medium	moderate	120
-//packages/envoy/cmd/dispatch:dispatch_test_shard_17	medium	moderate	120
-//packages/envoy/cmd/dispatch:dispatch_test_shard_18	medium	moderate	120
-//packages/envoy/cmd/dispatch:dispatch_test_shard_19	medium	moderate	120
-//packages/envoy/cmd/dispatch:dispatch_test_shard_2	medium	moderate	120
-//packages/envoy/cmd/dispatch:dispatch_test_shard_20	medium	moderate	120
-//packages/envoy/cmd/dispatch:dispatch_test_shard_21	medium	moderate	120
-//packages/envoy/cmd/dispatch:dispatch_test_shard_22	medium	moderate	120
-//packages/envoy/cmd/dispatch:dispatch_test_shard_23	medium	moderate	120
-//packages/envoy/cmd/dispatch:dispatch_test_shard_24	medium	moderate	120
-//packages/envoy/cmd/dispatch:dispatch_test_shard_3	medium	moderate	120
-//packages/envoy/cmd/dispatch:dispatch_test_shard_4	medium	moderate	120
-//packages/envoy/cmd/dispatch:dispatch_test_shard_5	medium	moderate	120
-//packages/envoy/cmd/dispatch:dispatch_test_shard_6	medium	moderate	120
-//packages/envoy/cmd/dispatch:dispatch_test_shard_7	medium	moderate	120
-//packages/envoy/cmd/dispatch:dispatch_test_shard_8	medium	moderate	120
-//packages/envoy/cmd/dispatch:dispatch_test_shard_9	medium	moderate	120
-//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_documents_test	medium	moderate	120	//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test
-//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test	medium	moderate	120
-//packages/envoy/cmd/dispatch:dispatch_twobuild_same_documents_test	medium	moderate	120	//packages/envoy/cmd/dispatch:dispatch_twobuild_same_test
-//packages/envoy/cmd/dispatch:dispatch_twobuild_same_test	medium	moderate	120
-//packages/envoy/cmd/dispatch:dispatch_waiting_write_stop_test	medium	moderate	120	//packages/envoy/cmd/dispatch:dispatch_migrate_bounds_test
-//packages/envoy/cmd/dispatch:issue_create_clients_test	medium	moderate	180
-//packages/envoy/cmd/dispatch:issue_create_receiver_test	medium	moderate	180
+//packages/envoy/cmd/dispatchd/nextrelease:nextrelease_test	medium	moderate	-
+//packages/envoy/cmd/dispatchd:dispatch_alone_test	medium	moderate	120
+//packages/envoy/cmd/dispatchd:dispatch_autovacuum_test	medium	moderate	120
+//packages/envoy/cmd/dispatchd:dispatch_issue_list_test	medium	moderate	120	//packages/envoy/cmd/dispatchd:dispatch_memory_decode_cap_test
+//packages/envoy/cmd/dispatchd:dispatch_memory_history_test	medium	moderate	120
+//packages/envoy/cmd/dispatchd:dispatch_memory_test	medium	moderate	300
+//packages/envoy/cmd/dispatchd:dispatch_memory_write_limits_test	medium	moderate	120
+//packages/envoy/cmd/dispatchd:dispatch_merge_bot_recovery_test	medium	moderate	120
+//packages/envoy/cmd/dispatchd:dispatch_merge_bot_runtime_test	medium	moderate	120
+//packages/envoy/cmd/dispatchd:dispatch_multiprocess_test	medium	moderate	300
+//packages/envoy/cmd/dispatchd:dispatch_process_bounds_test	medium	moderate	120
+//packages/envoy/cmd/dispatchd:dispatch_test_shard_1	medium	moderate	120	//packages/envoy/cmd/dispatchd:dispatch_test
+//packages/envoy/cmd/dispatchd:dispatch_test_shard_10	medium	moderate	120
+//packages/envoy/cmd/dispatchd:dispatch_test_shard_11	medium	moderate	120
+//packages/envoy/cmd/dispatchd:dispatch_test_shard_12	medium	moderate	120
+//packages/envoy/cmd/dispatchd:dispatch_test_shard_13	medium	moderate	120
+//packages/envoy/cmd/dispatchd:dispatch_test_shard_14	medium	moderate	120
+//packages/envoy/cmd/dispatchd:dispatch_test_shard_15	medium	moderate	120
+//packages/envoy/cmd/dispatchd:dispatch_test_shard_16	medium	moderate	120
+//packages/envoy/cmd/dispatchd:dispatch_test_shard_17	medium	moderate	120
+//packages/envoy/cmd/dispatchd:dispatch_test_shard_18	medium	moderate	120
+//packages/envoy/cmd/dispatchd:dispatch_test_shard_19	medium	moderate	120
+//packages/envoy/cmd/dispatchd:dispatch_test_shard_2	medium	moderate	120
+//packages/envoy/cmd/dispatchd:dispatch_test_shard_20	medium	moderate	120
+//packages/envoy/cmd/dispatchd:dispatch_test_shard_21	medium	moderate	120
+//packages/envoy/cmd/dispatchd:dispatch_test_shard_22	medium	moderate	120
+//packages/envoy/cmd/dispatchd:dispatch_test_shard_23	medium	moderate	120
+//packages/envoy/cmd/dispatchd:dispatch_test_shard_24	medium	moderate	120
+//packages/envoy/cmd/dispatchd:dispatch_test_shard_3	medium	moderate	120
+//packages/envoy/cmd/dispatchd:dispatch_test_shard_4	medium	moderate	120
+//packages/envoy/cmd/dispatchd:dispatch_test_shard_5	medium	moderate	120
+//packages/envoy/cmd/dispatchd:dispatch_test_shard_6	medium	moderate	120
+//packages/envoy/cmd/dispatchd:dispatch_test_shard_7	medium	moderate	120
+//packages/envoy/cmd/dispatchd:dispatch_test_shard_8	medium	moderate	120
+//packages/envoy/cmd/dispatchd:dispatch_test_shard_9	medium	moderate	120
+//packages/envoy/cmd/dispatchd:dispatch_twobuild_previous_documents_test	medium	moderate	120	//packages/envoy/cmd/dispatchd:dispatch_twobuild_previous_test
+//packages/envoy/cmd/dispatchd:dispatch_twobuild_previous_test	medium	moderate	120
+//packages/envoy/cmd/dispatchd:dispatch_twobuild_same_documents_test	medium	moderate	120	//packages/envoy/cmd/dispatchd:dispatch_twobuild_same_test
+//packages/envoy/cmd/dispatchd:dispatch_twobuild_same_test	medium	moderate	120
+//packages/envoy/cmd/dispatchd:dispatch_waiting_write_stop_test	medium	moderate	120	//packages/envoy/cmd/dispatchd:dispatch_migrate_bounds_test
+//packages/envoy/cmd/dispatchd:issue_create_clients_test	medium	moderate	180
+//packages/envoy/cmd/dispatchd:issue_create_receiver_test	medium	moderate	180
 //packages/envoy/cmd/event-jobs:event_jobs_code_survival_containers_test	medium	moderate	120
 //packages/envoy/cmd/event-jobs:event_jobs_git_facts_containers_test	medium	moderate	120
 //packages/envoy/cmd/listener:listener_event_lines_test	medium	moderate	270	//packages/envoy/cmd/listener:listener_test_shard_21

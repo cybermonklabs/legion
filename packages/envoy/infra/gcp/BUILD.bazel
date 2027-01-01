@@ -6,7 +6,7 @@ _PROGRAMS_ENV = {"ENVOY_TEST_BINARIES": json.encode([
     {
         "binaries": [{
             "flags": [],
-            "path": "$(rlocationpath //packages/envoy/cmd/dispatch)",
+            "path": "$(rlocationpath //packages/envoy/cmd/dispatchd)",
         }],
         "command": "envoy-dispatch",
     },
@@ -269,8 +269,8 @@ go_test(
     ],  # keep
     check = "//packages/envoy/infra/scripts:component_inputs_check",  # keep
     data = glob(["testdata/**"]) + [
-        "//packages/envoy/cmd/dispatch",  # keep
-        "//packages/envoy/cmd/dispatch:testdata/signin-domain-vectors.json",  # keep
+        "//packages/envoy/cmd/dispatchd",  # keep
+        "//packages/envoy/cmd/dispatchd:testdata/signin-domain-vectors.json",  # keep
         "//packages/envoy/infra:docs/gcp-dispatch-inputs.md",  # keep
         "//packages/envoy/infra/cmd/envoy-infra",  # keep
     ],
@@ -388,7 +388,7 @@ go_tagged_test(
         anchored(_NATSLIVE_PARTS.values() + [_ROUTE_CHECK_PEERS] + [part[0] for part in _ROUTE_CHECK_SHARED_PARTS.values()]),
     ],
     data = glob(["testdata/**"]) + [
-        "//packages/envoy/cmd/dispatch:testdata/signin-domain-vectors.json",
+        "//packages/envoy/cmd/dispatchd:testdata/signin-domain-vectors.json",
         "//packages/envoy/cmd/listener",
         "//packages/envoy/cmd/listener:listener_test_identity_armed",
     ],
@@ -466,7 +466,7 @@ exports_files(
         "testdata/dispatch-pod.golden",
     ],
     visibility = [
-        "//packages/envoy/cmd/dispatch:__pkg__",
+        "//packages/envoy/cmd/dispatchd:__pkg__",
     ],
 )
 

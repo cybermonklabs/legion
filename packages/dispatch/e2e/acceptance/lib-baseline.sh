@@ -308,8 +308,8 @@ baseline_start() {
     git -C "$baseline_workspace" archive "$baseline_commit" | tar -x -C "$baseline_work/tree" ||
       baseline_fail "could not take the tree of $baseline_commit out of $baseline_workspace"
     go -C "$baseline_work/tree/packages/envoy" build -tags testhooks -ldflags "-X main.buildCommit=$baseline_commit" \
-      -o "$baseline_work/bin/dispatch-baseline" ./cmd/dispatch ||
-      baseline_fail "the ./cmd/dispatch of $baseline_commit did not build"
+      -o "$baseline_work/bin/dispatch-baseline" ./cmd/dispatchd ||
+      baseline_fail "the ./cmd/dispatchd of $baseline_commit did not build"
     baseline_binary="$baseline_work/bin/dispatch-baseline"
   fi
 
@@ -404,8 +404,8 @@ branch_commit="$(git -C "$baseline_workspace" rev-parse HEAD)" ||
   fail upgrade "read the commit this branch's server is stamped with" \
     "git rev-parse HEAD failed in $baseline_workspace"
 go -C "$baseline_workspace/packages/envoy" build -tags testhooks -ldflags "-X main.buildCommit=$branch_commit" \
-  -o "$baseline_work/bin/dispatch-branch" ./cmd/dispatch ||
-  fail upgrade "build this branch's ./cmd/dispatch" "go build exited non-zero"
+  -o "$baseline_work/bin/dispatch-branch" ./cmd/dispatchd ||
+  fail upgrade "build this branch's ./cmd/dispatchd" "go build exited non-zero"
 baseline_boot branch-server "$baseline_work/bin/dispatch-branch" "$baseline_database_url"
 branch_pid="$baseline_boot_pid"
 pass upgrade "this branch's server booted over the baseline's database at $baseline_boot_url"

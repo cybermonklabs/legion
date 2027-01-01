@@ -175,7 +175,7 @@ baseline_planted_line="$(wc -l <"$work/planted/$baseline_migration")"
 readonly go_step_path=packages/envoy/internal/dispatch/docs/decision_step.go
 mkdir -p "$work/planted/$(dirname -- "$go_step_path")"
 printf 'package docs\n\ntype DecisionStep struct{}\n' >"$work/planted/$go_step_path"
-readonly go_settings_path=packages/envoy/cmd/dispatch/planted_step_settings.go
+readonly go_settings_path=packages/envoy/cmd/dispatchd/planted_step_settings.go
 readonly -a go_settings=(
   'var HoldDecisionsStep = false'
   'var decisionsStepInterval = 0'

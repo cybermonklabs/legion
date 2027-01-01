@@ -384,7 +384,7 @@ fi
 
 if [ "$MODE" = loss ]; then
   echo "revocation-check: building dispatch and the listener from this checkout..." >&2
-  (cd "$ENVOY_DIR" && go build -o "$BIN/" ./cmd/dispatch ./cmd/listener) ||
+  (cd "$ENVOY_DIR" && go build -o "$BIN/" ./cmd/dispatchd ./cmd/listener) ||
     stack_failed "dispatch and the listener did not build from this checkout"
 fi
 

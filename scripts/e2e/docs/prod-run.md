@@ -12,7 +12,7 @@ A successful rehearsal reports that refusal; it does not report a passed accepta
 
 Use a build job to build the kit, not the local proof machine.
 Choose a main commit that still refuses joined steps, one before the joins lift, and use it for `--build-ref`.
-Use a clean checkout of that commit for `legion` (`packages/daemon`, `./cmd/legion`) and `dispatch` (`packages/envoy`, `./cmd/dispatch`).
+Use a clean checkout of that commit for `legion` (`packages/daemon`, `./cmd/legion`) and `dispatch` (`packages/envoy`, `./cmd/dispatchd`).
 Build those and `dev-oidc-issuer` with the Go version declared in the checkout and with Go build information enabled.
 Add only `packages/daemon/internal/daemon/prod_run_live_test.go` from the rig to that checkout and build `driver` with `go -C packages/daemon test -c -buildvcs=true -tags e2e -o "$KIT/driver" ./internal/daemon`.
 The driver build, unlike the two service builds, then has `vcs.modified=true`; the daemon code compiled into the driver comes from the specified main commit.

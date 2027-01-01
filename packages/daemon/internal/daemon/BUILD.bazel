@@ -145,7 +145,7 @@ go_library(
 _DAEMON_TEST_BINARIES = [
     "//packages/daemon/cmd/legion:legion_test_nonetwork",
     "//packages/envoy/cmd/dev-oidc-issuer:dev-oidc-issuer_test_plain",
-    "//packages/envoy/cmd/dispatch:dispatch_test_plain",
+    "//packages/envoy/cmd/dispatchd:dispatch_test_plain",
     "//packages/envoy/cmd/listener:listener_test_plain",
     "//packages/envoy/cmd/merge-window",
     "//packages/envoy/cmd/role-service:role-service_test_plain",
@@ -155,7 +155,7 @@ _DAEMON_TEST_BINARIES = [
 
 _DAEMON_TEST_ENV = {
     "LEGION_TEST_BUILD_BAZEL": "1",
-    "LEGION_TEST_BUILD_DISPATCH": "$(rlocationpath //packages/envoy/cmd/dispatch:dispatch_test_plain)",
+    "LEGION_TEST_BUILD_DISPATCH": "$(rlocationpath //packages/envoy/cmd/dispatchd:dispatch_test_plain)",
     "LEGION_TEST_BUILD_FIXTUREBUCKETS": "$(rlocationpath //packages/envoy/internal/testnats/cmd/fixturebuckets:fixturebuckets_test_plain)",
     "LEGION_TEST_BUILD_LEGION": "$(rlocationpath //packages/daemon/cmd/legion:legion_test_nonetwork)",
     "LEGION_TEST_BUILD_LISTENER": "$(rlocationpath //packages/envoy/cmd/listener:listener_test_plain)",

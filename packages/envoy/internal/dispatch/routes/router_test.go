@@ -1611,7 +1611,7 @@ func TestStaticHandlerRoutingRules(t *testing.T) {
 		{path: "/apix", want: "shell"},
 		// A missing static asset outside any reserved root.
 		{path: "/favicon.png", want: "404"},
-		// /healthz belongs to the process's outer mux (cmd/dispatch), mounted above this
+		// /healthz belongs to the process's outer mux (cmd/dispatchd), mounted above this
 		// router; the router has no health route of its own. The root stays reserved so a
 		// probe that reaches the fallback gets a JSON 404 rather than a dashboard shell
 		// that any 200-checking prober would read as healthy.

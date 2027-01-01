@@ -170,8 +170,8 @@ A store that the process needs and does not name fails the check, though the tes
    "$LEGION_REMOTE_TEST" --ref "$release" --class build-nosandbox-spot --out "$hashes" \
      --sh 'cd packages/envoy &&
        go build -buildvcs=false $(scripts/nats-server-stamp.sh) -o "$RUNNER_TEMP/envoy-listener" ./cmd/listener &&
-       go build -buildvcs=false $(scripts/nats-server-stamp.sh) -o "$RUNNER_TEMP/envoy-dispatch" ./cmd/dispatch &&
-       go build -buildvcs=false $(scripts/nats-server-stamp.sh) -o "$RUNNER_TEMP/envoy-dispatch-testhooks" -tags testhooks ./cmd/dispatch &&
+       go build -buildvcs=false $(scripts/nats-server-stamp.sh) -o "$RUNNER_TEMP/envoy-dispatch" ./cmd/dispatchd &&
+       go build -buildvcs=false $(scripts/nats-server-stamp.sh) -o "$RUNNER_TEMP/envoy-dispatch-testhooks" -tags testhooks ./cmd/dispatchd &&
        sha256sum "$RUNNER_TEMP"/envoy-*'
    sed -n 's/.*storeaudit report //p' "$log" | jq -r '.runs[] | "\(.program_sha256) \(.program_build_tags)"' | sort -u
    ```

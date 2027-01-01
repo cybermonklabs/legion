@@ -59,7 +59,7 @@ GAZELLE_TEST = '//:gazelle_test'
 
 GUIDES = {
     'AGENTS.md', 'CONTRIBUTING.md', 'docs/testing.md', 'scripts/e2e/README.md',
-    'packages/envoy/AGENTS.md', 'packages/envoy/cmd/dispatch/README.md',
+    'packages/envoy/AGENTS.md', 'packages/envoy/cmd/dispatchd/README.md',
 }
 GUIDE_DIRS = {'docs/kubernetes', 'docs/rollbacks', 'docs/testing', 'docs/site/src/content/docs/dispatch/server'}
 
@@ -69,7 +69,7 @@ DESIGN_CONFIGS = {'.gitignore', '.ignore', 'biome.json', 'biome.jsonc', 'biome.d
 BROKER_DECLARATION_PACKAGES = {
     '', 'bazel/bun', 'bazel/go', 'bazel/nats', 'bazel/patches', 'bazel/postgres', 'bazel/sh', 'bazel/tools',
     'packages/contracts', 'packages/daemon/internal/daemon', 'packages/daemon/internal/fixturegit',
-    'packages/daemon/internal/runtime/sandbox', 'packages/dispatch-client', 'packages/envoy/cmd/dispatch',
+    'packages/daemon/internal/runtime/sandbox', 'packages/dispatch-client', 'packages/envoy/cmd/dispatchd',
     'packages/envoy/internal/cipher/api', 'packages/envoy/scripts', 'packages/envoy/testcheckout',
     'plugins/pi-dispatch', 'scripts', 'scripts/e2e/lib',
 }
@@ -171,7 +171,7 @@ BROKER_REFERENCE_SOURCES = 'packages/envoy'
 BROKER_REFERENCE_PACKAGE = 'docs/site'
 GRANT = 'packages/envoy/natsgrant'
 ENVOY = 'packages/envoy'
-MOUNTS_ROUTES = (API, DISPATCH + '/routes', DISPATCH + '/app', DISPATCH + '/platform/routing', ENVOY + '/cmd/dispatch')
+MOUNTS_ROUTES = (API, DISPATCH + '/routes', DISPATCH + '/app', DISPATCH + '/platform/routing', ENVOY + '/cmd/dispatchd')
 DEAD_CODE = ENVOY + '/checks/dead-code'
 SUBJECT_ORDER = ENVOY + '/checks/subject-order'
 ENVOY_CHECKS = {ENVOY + '/checks/graph-kinds', SUBJECT_ORDER}
@@ -190,13 +190,13 @@ API_TARGETS = ('//packages/contracts:api_documents', '//packages/contracts:api_g
 API_LABELS = f'({"|".join(API_TARGETS)})'
 API_ROUTES = ':(glob)packages/contracts/schemas/dispatch-openapi*/paths/*'
 API_DOCUMENT_READERS = {
-    ENVOY + '/cmd/dispatch': {'openapi_check', 'openapi_hooks_check'},
+    ENVOY + '/cmd/dispatchd': {'openapi_check', 'openapi_hooks_check'},
     ENVOY + '/cmd/merge-bot-check': {'merge-bot-check_test'},
     'packages/pi-legion': {'bun_test_controller_p0_api_fields'},
     'scripts/search-measure': {'unittest_measure_test'},
 }
 MIGRATION = re.compile(DISPATCH + '/store/migrations/.+')
-MIGRATION_READERS = {ENVOY + '/cmd/dispatch': {'dispatch_previous_schema_test'}, CENSUS: {'source_guards_test'}}
+MIGRATION_READERS = {ENVOY + '/cmd/dispatchd': {'dispatch_previous_schema_test'}, CENSUS: {'source_guards_test'}}
 # Each of these reads Go files across the module. pgchannels_test also reads the functions that the migrations leave.
 CHANNEL_READERS = {DISPATCH + '/pgchannels': {'pgchannels_test'}}
 MODULE_READERS = {
@@ -214,8 +214,8 @@ PATH_READERS[re.compile(ENVOY + r'/.+\.go')] = MODULE_READERS
 PATH_READERS[re.compile(MIGRATION.pattern + r'\.sql')] = CHANNEL_READERS
 # What the server's operations are declared in, and the versions of the modules that render them.
 PATH_READERS[re.compile(ENVOY + r'/go\.mod|' + API + r'/.+(?<!_test)\.go')] = {
-    ENVOY + '/cmd/dispatch': API_DOCUMENT_READERS[ENVOY + '/cmd/dispatch']}
-REMOVED_ROUTE_READERS = {ENVOY + '/cmd/dispatch': {'dispatch_checkout_builds_test'}}
+    ENVOY + '/cmd/dispatchd': API_DOCUMENT_READERS[ENVOY + '/cmd/dispatchd']}
+REMOVED_ROUTE_READERS = {ENVOY + '/cmd/dispatchd': {'dispatch_checkout_builds_test'}}
 MUTANTS = ':(glob)packages/envoy/**/testdata/mutants/*.patch'
 # A pattern, so that the BUILD file alone holds the number of parts.
 MUTANT_READERS = {ENVOY + '/scripts': {'airlock_mutants_apply*_test'}}
@@ -236,7 +236,7 @@ RELATED_TESTS = {
     **API_DOCUMENT_READERS,
     **E2E_PROGRAM_READERS,
     **{plugin: SCHEMAS_AT_IMPORT | TYPECHECK | API_DOCUMENT_READERS.get(plugin, set()) for plugin in PLUGINS},
-    ENVOY + '/cmd/dispatch': set().union(*(readers[ENVOY + '/cmd/dispatch'] for readers in (
+    ENVOY + '/cmd/dispatchd': set().union(*(readers[ENVOY + '/cmd/dispatchd'] for readers in (
         API_DOCUMENT_READERS, MIGRATION_READERS, REMOVED_ROUTE_READERS))),
     BROKER_REFERENCE_PACKAGE: {'broker_reference_test', 'broker_refusals_test'},
     CLIENT: {'api_document_test'},
@@ -379,7 +379,7 @@ def is_broker_input(path):
 
 PROOF_SELECTION_PACKAGES = {
     'packages/daemon/internal/daemon', 'packages/daemon/internal/runtime/sandbox',
-    'packages/daemon/internal/runtime/tmux', 'packages/envoy/cmd/dispatch', 'scripts/e2e/lib',
+    'packages/daemon/internal/runtime/tmux', 'packages/envoy/cmd/dispatchd', 'scripts/e2e/lib',
 }
 
 
@@ -522,7 +522,7 @@ def changes_envoy_module(changed):
 def dead_code_targets(changed):
     if not changes_envoy_module(changed):
         return {}
-    server = any(within(name, tree) for name in changed for tree in (ENVOY + '/cmd/dispatch', DISPATCH))
+    server = any(within(name, tree) for name in changed for tree in (ENVOY + '/cmd/dispatchd', DISPATCH))
     return {DEAD_CODE: RELATED_TESTS[DEAD_CODE] if server else {'deadcode_test'}}
 
 

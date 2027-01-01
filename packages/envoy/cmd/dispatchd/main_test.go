@@ -2928,7 +2928,7 @@ func TestAKeywordFillTableReadEndsAtTheServerUnderADeploymentsBounds(t *testing.
 // from Bazel in the shell's environment (go_test_by_hand):
 //
 //	DISPATCH_TEST_DATABASE_URL=<postgres server> DISPATCH_BENCH_TIMING=1 \
-//	  bazel run //packages/envoy/cmd/dispatch:dispatch_measurements
+//	  bazel run //packages/envoy/cmd/dispatchd:dispatch_measurements
 //
 //nolint:paralleltest // it holds each read's time on the machine's clock to the client's deadline, which the load of the package's parallel tests could push past.
 func TestAKeywordFillTableReadEndsBeforeTheClientsDeadlineOnTheClock(t *testing.T) {

@@ -12,5 +12,5 @@ depends_on:
   dispatch-store: build
   dispatch-versions: build
   envoy: build
-paths: [packages/envoy/internal/dispatch/textversions, packages/envoy/cmd/dispatch/boot_config_textversions.go, packages/envoy/cmd/dispatch/settings_textversions.go, packages/envoy/cmd/dispatch/settings_textversions_test.go]
+paths: [packages/envoy/internal/dispatch/textversions, packages/envoy/cmd/dispatchd/boot_config_textversions.go, packages/envoy/cmd/dispatchd/settings_textversions.go, packages/envoy/cmd/dispatchd/settings_textversions_test.go]
 ---

@@ -23,7 +23,7 @@ cgo is on, with `CC=zig-cc.sh` (`<cc>`, first on `PATH`), `CGO_CFLAGS="-O2 -g0"`
 
 The daemon kind runs `go test -c -race -o daemon.test ./internal/daemon` in `packages/daemon`, with the flags of `packages/envoy/scripts/nats-server-stamp.sh` when the commit has that script.
 `go test -c` vets the package as `go test` does, so a vet failure fails the build.
-The dispatch kind runs `go build -tags testhooks -o dispatch ./cmd/dispatch` in `packages/envoy`, the arguments with which the pinned `testbuild` package builds Dispatch.
+The dispatch kind runs `go build -tags testhooks -o dispatch ./cmd/dispatchd` in `packages/envoy`, the arguments with which the pinned `testbuild` package builds Dispatch.
 A go command that fails fails the script, and the build log holds go's message.
 
 After the build, the script runs `git status --porcelain --untracked-files=all --ignored=matching -- '*.sum'` in the worktree.

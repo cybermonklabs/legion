@@ -28,10 +28,10 @@
 //packages/dispatch:e2e_full	ask-card-define-ends.e2e.ts > [chromium] Define ends (e): the insert sleeps for 200 seconds or until Dispatch ends it	300	never timed before #15149; cut at cause (plan line 90)
 //packages/dispatch:e2e_full	ask-card-define-ends.e2e.ts > [chromium] Define ends (h): a second press after 35 seconds joins the held Define	300	never timed before #15149; cut at cause (plan line 90)
 //packages/dispatch:e2e_full	inbox-dismissed-scale.e2e.ts > [chromium] the Dismissed view draws a window of its rows over thousands dismissed	300	never timed before #15149; cut at cause (plan line 90)
-//packages/envoy/cmd/dispatch:dispatch_issue_list_test	-	-	moved from //packages/envoy/cmd/dispatch:dispatch_memory_decode_cap_test
-//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_documents_test	-	-	moved from //packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test
-//packages/envoy/cmd/dispatch:dispatch_twobuild_same_documents_test	-	-	moved from //packages/envoy/cmd/dispatch:dispatch_twobuild_same_test
-//packages/envoy/cmd/dispatch:dispatch_waiting_write_stop_test	-	-	moved from //packages/envoy/cmd/dispatch:dispatch_migrate_bounds_test
+//packages/envoy/cmd/dispatchd:dispatch_issue_list_test	-	-	moved from //packages/envoy/cmd/dispatchd:dispatch_memory_decode_cap_test
+//packages/envoy/cmd/dispatchd:dispatch_twobuild_previous_documents_test	-	-	moved from //packages/envoy/cmd/dispatchd:dispatch_twobuild_previous_test
+//packages/envoy/cmd/dispatchd:dispatch_twobuild_same_documents_test	-	-	moved from //packages/envoy/cmd/dispatchd:dispatch_twobuild_same_test
+//packages/envoy/cmd/dispatchd:dispatch_waiting_write_stop_test	-	-	moved from //packages/envoy/cmd/dispatchd:dispatch_migrate_bounds_test
 //packages/envoy/cmd/listener:listener_event_lines_test	-	-	moved from //packages/envoy/cmd/listener:listener_test_shard_21
 //packages/envoy/cmd/listener:listener_expiry_runs_test	-	-	moved from //packages/envoy/cmd/listener:listener_test_shard_22
 //packages/envoy/infra/eventstore:eventstore_clickhouselive_test	TestABackupRestoresIntoANewStoreOfTwoReplicas	180	no repair named yet

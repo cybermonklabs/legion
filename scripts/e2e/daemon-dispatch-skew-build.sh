@@ -58,7 +58,7 @@ if [[ $kind == daemon ]]; then
   args=(test -c -race "${stamp[@]}" -o "$work/out/$name" ./internal/daemon)
 else
   name=dispatch module=packages/envoy
-  args=(build -tags testhooks -o "$work/out/$name" ./cmd/dispatch)
+  args=(build -tags testhooks -o "$work/out/$name" ./cmd/dispatchd)
 fi
 shown=${args[*]/"$work/out/"/}
 (cd "$work/src/$module" && "$go" "${args[@]}") || fail "go $shown in $module at $commit exited $?"

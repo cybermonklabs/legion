@@ -723,7 +723,7 @@ func (b *joinedUpgradeBoard) serve(t *testing.T, pool *store.Pool, project, issu
 		t.Fatal(err)
 	}
 	board := httputil.NewSingleHostReverseProxy(origin)
-	openAPI, err := exec.CommandContext(t.Context(), testbuild.EnvoyBinary(t, "./cmd/dispatch"),
+	openAPI, err := exec.CommandContext(t.Context(), testbuild.EnvoyBinary(t, "./cmd/dispatchd"),
 		"openapi", "--version", "2", "--out", "-").Output()
 	if err != nil {
 		t.Fatalf("render Dispatch's OpenAPI document: %v", err)

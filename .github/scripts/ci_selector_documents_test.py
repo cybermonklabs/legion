@@ -75,14 +75,14 @@ class ApiDocumentTest(RequiredFixture):
     v1_route = contracts + '/schemas/dispatch-openapi/paths/%2Fapi%2Fv1%2Fissues.json'
     documents, generated = '//packages/contracts:api_documents', '//packages/contracts:api_generated'
     readers = [
-        '//packages/envoy/cmd/dispatch:openapi_check',
-        '//packages/envoy/cmd/dispatch:openapi_hooks_check',
+        '//packages/envoy/cmd/dispatchd:openapi_check',
+        '//packages/envoy/cmd/dispatchd:openapi_hooks_check',
         '//packages/envoy/cmd/merge-bot-check:merge-bot-check_test',
         '//packages/pi-legion:bun_test_controller_p0_api_fields',
         '//scripts/search-measure:unittest_measure_test',
     ]
     schemas = '//packages/pi-legion:bun_test_schemas_at_import'
-    checkout = '//packages/envoy/cmd/dispatch:dispatch_checkout_builds_test'
+    checkout = '//packages/envoy/cmd/dispatchd:dispatch_checkout_builds_test'
     holders = ['//packages/envoy-client:data_test', '//packages/envoy-client:generated_test',
                '//packages/envoy-client:one_rule_away_test', '//packages/envoy-client:srcs_test']
 

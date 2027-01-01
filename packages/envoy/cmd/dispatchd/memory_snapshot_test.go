@@ -29,7 +29,7 @@ import (
 var seededMemoryIssue string
 
 var seededMemory = storetest.Built{
-	Key: "cmd/dispatch memory: project MEM and its issue",
+	Key: "cmd/dispatchd memory: project MEM and its issue",
 	Build: func(ctx context.Context, databaseURL string) error {
 		database, err := store.Open(ctx, databaseURL)
 		if err != nil {

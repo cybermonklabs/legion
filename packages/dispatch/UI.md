@@ -44,7 +44,7 @@ repeat the same steps against a real Dispatch with synthetic data:
 - `DISPATCH_API=<that address> bun run dev` draws the same working tree against it.
   On the Vite address it prints, open `/auth/_dev/signin?login=alice&next=/` to sign in as the synthetic user `alice`.
 - If `go` is available but the build exceeds this machine's resources, build the server elsewhere from the same commit
-  (`go build -tags testhooks -o <file> ./cmd/dispatch` in `packages/envoy`).
+  (`go build -tags testhooks -o <file> ./cmd/dispatchd` in `packages/envoy`).
   Start the local instance with `DISPATCH_E2E_SERVER_BIN=<file> bun run dispatch:local`
   (`e2e/README.md`). This command still needs `go` on PATH.
 

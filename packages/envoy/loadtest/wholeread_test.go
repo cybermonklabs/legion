@@ -659,8 +659,8 @@ func TestTheV1TenfoldModeRunsItsPartsAloneOrInTurn(t *testing.T) {
 	)
 	const (
 		load       = "load at 51;"
-		head       = "./cmd/dispatch of src/packages/envoy with testhooks"
-		both       = head + ", ./cmd/dispatch of base-tree/packages/envoy with testhooks, ./loadtest of src/packages/envoy"
+		head       = "./cmd/dispatchd of src/packages/envoy with testhooks"
+		both       = head + ", ./cmd/dispatchd of base-tree/packages/envoy with testhooks, ./loadtest of src/packages/envoy"
 		pairs      = "part-3 at 64 locks: " + both + ";"
 		statistics = "part-2 at 256 locks: " + head + ";"
 		tenfold    = "part-3-tenfold at 256 locks: " + both + ";"

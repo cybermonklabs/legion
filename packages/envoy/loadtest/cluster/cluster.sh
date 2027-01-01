@@ -226,10 +226,10 @@
 # The stored-order checker: up builds a static envoy-dispatch from --dispatch-commit's own tree
 # (git archive of this checkout's git store, built in a scratch directory), so the checker's
 # renderer is the one Dispatch runs. A dispatch tree without the stored-order command
-# (packages/envoy/cmd/dispatch/storedorder.go) needs --stored-order-source SHA, refused otherwise:
+# (packages/envoy/cmd/dispatchd/storedorder.go) needs --stored-order-source SHA, refused otherwise:
 # that commit's INFRA-707 files (internal/dispatch/docs/storedorder.go,
-# cmd/dispatch/storedorder.go) are copied into the scratch copy, and its stored-order entry of
-# cmd/dispatch/subcommands.go's table is inserted after the dispatch tree's table opener `var
+# cmd/dispatchd/storedorder.go) are copied into the scratch copy, and its stored-order entry of
+# cmd/dispatchd/subcommands.go's table is inserted after the dispatch tree's table opener `var
 # subcommands = []subcommand{` (refused when that line is not there exactly once). The escape
 # --stored-order-checker-commit SHA builds the checker wholly from SHA instead; up warns that its
 # renderer may differ from Dispatch's and records renderer_matches false. state.json stored_order
@@ -512,9 +512,9 @@ REPLAY_TEMPLATE=dispatch_replay
 REPLAY_POD_DUMP=/var/lib/postgresql/copy/replay-seed.dump
 OUTAGE_CORES=11.1,13.8
 OUTAGE_MEMORY_GIB=13.8
-STORED_ORDER_COMMAND=packages/envoy/cmd/dispatch/storedorder.go
+STORED_ORDER_COMMAND=packages/envoy/cmd/dispatchd/storedorder.go
 STORED_ORDER_FILES=(packages/envoy/internal/dispatch/docs/storedorder.go "$STORED_ORDER_COMMAND")
-STORED_ORDER_REGISTRY=packages/envoy/cmd/dispatch/subcommands.go
+STORED_ORDER_REGISTRY=packages/envoy/cmd/dispatchd/subcommands.go
 STORED_ORDER_ANCHOR='var subcommands = []subcommand{'
 CHECKER_TMP="" STORED_ORDER_STATE=""
 STORED_ORDER_SECONDS=${LOADTEST_STORED_ORDER_SECONDS:-7200}
@@ -2102,7 +2102,7 @@ stored_order_build() {
   else
     note "building the stored-order checker, envoy-dispatch (static) of $what"
   fi
-  if [ -z "${LOADTEST_CLUSTER_CHECKER:-}" ] && ! build_at_commit "$from" ./cmd/dispatch "$CHECKER_TMP/envoy-dispatch" "$source" 2>"$err"; then
+  if [ -z "${LOADTEST_CLUSTER_CHECKER:-}" ] && ! build_at_commit "$from" ./cmd/dispatchd "$CHECKER_TMP/envoy-dispatch" "$source" 2>"$err"; then
     cat -- "$err" >&2
     first=$(grep -v -m1 -e '^#' -e '^[[:space:]]*$' "$err") || first="go build failed with no error line"
     die "up: the stored-order checker does not build (dispatch commit $commit, source commit ${source:-none}${checker:+, checker commit $checker}): $first"

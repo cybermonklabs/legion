@@ -20,7 +20,7 @@ import (
 // row hands it a store whose connections the link carries (storetest.LinkedStore), and runs with
 // the link frozen at the rollback, as a database that stops answering while a deploy stops the
 // process, and with it carrying bytes. Register's wait runs on a fake clock the test never moves
-// (Instance.Clock), so only its context's end can end it, and cmd/dispatch reads a Register that
+// (Instance.Clock), so only its context's end can end it, and cmd/dispatchd reads a Register that
 // answers that context's cancellation as a clean stop. A rollback on a context the stop cannot end
 // waits at the freeze until the test ends, so the frozen row fails at the shared wait for Register,
 // and the carrying row fails on how the rollback ended: the database answers it, where the
@@ -73,7 +73,7 @@ func TestRegistersWaitEndsWithItsContextAtARefusedAdmissionsRollback(t *testing.
 		}
 		atRollback.require(t, "the admission's")
 		if !errors.Is(got.err, context.Canceled) {
-			t.Fatalf("Register answered %v; want its context's cancellation, which cmd/dispatch reads as a clean stop", got.err)
+			t.Fatalf("Register answered %v; want its context's cancellation, which cmd/dispatchd reads as a clean stop", got.err)
 		}
 		storetest.RequireUnsentRollback(t, database, gate, atRollback.conn, "the refused admission's rollback")
 	})
