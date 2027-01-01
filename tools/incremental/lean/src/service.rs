@@ -19,6 +19,7 @@ use crate::known::stayed_text;
 use crate::native::{Linked, Step, there};
 use crate::plug::Compiler;
 use crate::project::{Lib, Project};
+use incremental::message::Left;
 use incremental::{Error, On as _, Result};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -145,6 +146,11 @@ fn lost_again(error: &str, names: &BTreeSet<&str>) -> String {
     let names: Vec<&str> = names.iter().copied().collect();
     let what = if names.is_empty() { String::new() } else { format!("lost {} once more: ", names.join(", ")) };
     format!("{what}{}", error.trim())
+}
+
+/// The SHA-256 of a digest as the service names it (`SHA-256/size`), which is what the store names a file by.
+fn sha256_of(digest: &str) -> &str {
+    digest.split_once('/').map_or(digest, |(sha256, _)| sha256)
 }
 
 fn locked<T>(what: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -681,7 +687,15 @@ impl Compiler for Service {
                 stay.iter().filter_map(|(part, name)| Some((*part, (*digests.get(name)?).clone()))).collect();
             ready.leaves(stayed.clone());
             let module = ready.module;
-            let compiled = ready.take(&ran, used, false)?;
+            // What the run left at each file that came from there is the digest that the service's answer names for it, not
+            // what lies in the directory of the compile later: the client held the file against that digest as it put it there,
+            // and somebody can write into it after that. A file that stayed there has none here. The log of the compile is the
+            // one file of it that this program writes itself, from what the service said, so it is read as it goes to its place
+            // ([`Ready::take`]).
+            let known = come
+                .iter()
+                .filter_map(|(part, name)| Some((*part, Left::Digest(sha256_of(digests.get(name)?).to_owned()))));
+            let compiled = ready.take(&ran, used, false, known.collect())?;
             if compiled.failed.is_none() {
                 locked(&self.has).extend(made);
                 // What the service said of each file is what the compiles that import it are handed ([`crate::known`]).

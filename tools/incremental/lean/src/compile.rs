@@ -38,7 +38,8 @@ pub struct Compiled {
     /// it stayed on a build service, `there` says which ([`away`]).
     pub outputs: BTreeMap<String, Output>,
     /// What the compile left at each output that is here, by the same name: the digest of the bytes that it wrote, read before
-    /// they came to their place. The store keeps an output only where it reads those ([`incremental::message::Ran::left`]).
+    /// they came to their place, or, for a file that came from the build service, the digest that the service's answer names.
+    /// The store keeps an output only where it reads those ([`incremental::message::Ran::left`]).
     pub left: BTreeMap<String, Left>,
     /// What its read record says that it used besides its imports, its source and its own directory.
     pub asked: Vec<Asked>,
@@ -354,8 +355,16 @@ impl<'a> Ready<'a> {
     }
 
     /// Takes what a compile that did not fail left in its directory: says what it used, and puts its files in their places.
-    /// `used` is what its read record says.
-    pub(crate) fn take(self, ran: &Ran, used: Reads, is_full: bool) -> Result<Compiled> {
+    /// `used` is what its read record says. `known` is what the compile left at files of it where that is known before they go
+    /// to their places, by part: the digest that the build service's answer names for a file that came from there. The others
+    /// are read here, before each goes to its place ([`left_in`]).
+    pub(crate) fn take(
+        self,
+        ran: &Ran,
+        used: Reads,
+        is_full: bool,
+        mut known: BTreeMap<&str, Left>,
+    ) -> Result<Compiled> {
         let (project, lib, files, stage) = (self.project, self.lib, &self.files, &self.stage);
         let staged = |file: &Path| stage.file(file);
         let mut missing = Vec::new();
@@ -419,14 +428,17 @@ impl<'a> Ready<'a> {
         // before that ([`crate::lock`]).
         project.locks.wait(&crate::lock::of_module(lib, &self.module.name))?;
         files.clear()?;
-        // Each file is read before it goes to its place, where others can write into it: the store keeps it only where it reads
-        // these bytes there. It is looked at right after it came to its place, and the compiles that import it hold it against
-        // that look ([`Entries::is_foreign`]).
+        // What the compile left at each file is known before it goes to its place, where others can write into it: the store
+        // keeps it only where it reads these bytes there. It is looked at right after it came to its place, and the compiles that
+        // import it hold it against that look ([`Entries::is_foreign`]).
         let (mut placed, mut left) = (Vec::new(), BTreeMap::new());
         for part in &parts {
             let file = files.part(part);
             let new = staged(&file);
-            let digest = left_in(&new).map_err(|error| on(&new, error))?;
+            let digest = match known.remove(part) {
+                Some(digest) => digest,
+                None => left_in(&new).map_err(|error| on(&new, error))?,
+            };
             left.insert((*part).to_owned(), digest);
             match publish(project, &new, &file)? {
                 Some(meta) => self.setup.shared.made(look_of(&meta), meta.nlink()),
@@ -559,7 +571,7 @@ fn compile_once(project: &Project, graph: &Graph, node: usize, is_full: bool) ->
         entries: ready.setup.entries.clone(),
         libs: ready.setup.libs.iter().map(|load| load.file.display().to_string()).collect(),
     };
-    let compiled = ready.take(&ran, used, is_full)?;
+    let compiled = ready.take(&ran, used, is_full, BTreeMap::new())?;
     if compiled.failed.is_none() && !is_watched {
         shared.ran.lock().unwrap_or_else(PoisonError::into_inner).insert(node, to);
     }

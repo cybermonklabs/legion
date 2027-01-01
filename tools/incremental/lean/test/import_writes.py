@@ -22,7 +22,8 @@ A case is `[dep-|semantic-]TIME-HOW`:
           bounce          the same, and once it read that value, the bytes of before are put back, with the time of change of
                           before where HOW puts the time back, and else with a new one
           publish-before  T.B says `a + 4` now and compiles in the build: its new `.olean`, in its directory, before it goes
-                          to its place (a stop)
+                          to its place (a stop). Where that is not open (`open_cases`), the build in which the write came has
+                          to fail T.B and name its `.olean`, and nothing that imports T.B may compile in it
           publish-after   the same, once it is in its place and before the other files of T.B are (a stop)
           renamed         the same, right after it came to its place and before the plug-in looked at it there (a stop)
     HOW   cp              the bytes are written into the file, which stays the same file
@@ -233,9 +234,7 @@ run_cmd do
       IO.FS.writeBinFile (to.toString ++ ".hook") (← IO.FS.readBinFile ("alt-d" / name))
       IO.FS.rename (to.toString ++ ".hook") to
 """
-# The cases that the engine does not meet, each with why, and what fails. T.B compiles in the build, and another process writes
-# into its new `.olean` in the directory of its compile, before the file goes to its place: nothing looks at it there, and
-# nobody writes there in ordinary work. A write once it is in its place is seen (`publish-after`, `renamed`). And a write in
+# The cases that the engine does not meet (`OPEN`), each with why, and what fails. Not met either, and in no case: a write in
 # place into a file that a `lean` has mapped: it reads the new bytes, and writes down the file as it was when it loaded it, so
 # that nothing tells that it read others (Lake allows this too).
 #
@@ -248,12 +247,24 @@ WRONG_B = SAYS + ".lake/build/lib/lean/T/B.olean"
 WRONG_BC = SAYS + ".lake/build/ir/T/C.c, .lake/build/lib/lean/T/B.olean, .lake/build/lib/lean/T/C.olean, messages of T/C"
 WRONG_C = SAYS + ".lake/build/ir/T/C.c, .lake/build/lib/lean/T/C.olean, messages of T/C"
 STAGED = "a write into a new output of T.B in the directory of its compile is kept as T.B's output"
-OPEN = {
+OPEN = {}
+# Those that it does not meet where `lean` runs here: T.B compiles in the build, and another process writes into its new `.olean`
+# in the directory of its compile, before the file goes to its place. The plug-in reads the file there right before it goes, and
+# the write came before that read. On the build service the file comes with the digest that the service's answer names, which
+# the store holds the file at its place against: the build fails T.B and names its `.olean` (`publish-before`). A write once it is
+# in its place is seen (`publish-after`, `renamed`).
+OPEN_HERE = {
     "publish-before": (STAGED, (WRONG_B,)),
     "publish-before-cp": (STAGED, (WRONG_B,)),
-    # On the build service T.C is given T.B by the digest of what T.B's compile made there, so only T.B's file is wrong
     "semantic-publish-before": (STAGED, (WRONG_BC, WRONG_B)),
 }
+# What the engine says of an output that is not what the run left there: somebody wrote there after that was known
+LEFT_OTHER = "its output olean is not what its run left there"
+
+
+def open_cases(options):
+    """The cases of `OPEN` where this run builds, with those of `OPEN_HERE` where it builds without the build service."""
+    return OPEN if options.service.get("LAKE_REMOTE_EXEC") else OPEN | OPEN_HERE
 
 
 def rewrite_sources(value=2, e=0, slow=0, hook=""):
@@ -684,6 +695,8 @@ def one_case(case, name):
         case.known(f"the write ({how}) changes the bytes, or none where it may not", changed == (how not in SAME))
         return original, stat
 
+    # Whether the write came into T.B's new `.olean` in the directory of its compile
+    into_staged = False
     if time_ == "idle":
         write(victim)
         done = one.build()
@@ -716,7 +729,7 @@ def one_case(case, name):
         if time_ == "publish-before":
             staged = sorted((one.tree / at / ".lake/build/leanplug").glob("T.B.*.*/B.olean"))
             case.known("one staged .olean of T.B is there", len(staged) == 1, short(map(str, staged)))
-            path = staged[0] if staged else victim
+            path, into_staged = (staged[0], True) if len(staged) == 1 else (victim, False)
         if path.exists():
             original, stat = write(path)
             if time_ == "bounce":
@@ -744,6 +757,10 @@ def one_case(case, name):
         saw = next((value for value, message in values.items() if message == left.get(said)), "another value")
         case.say(f"T.C compiled in it against b := {saw}; its source says {PUBLISHED if time_ in PUBLISH else BASE}")
     case.check("it ends well, or names what failed", done.code == 0 or done.failed, done.text[-600:])
+    if into_staged and name not in open_cases(case.options):
+        # What the compile left there was known before the write, and the store finds other bytes at the file's place
+        case.check("it fails T.B, and names its .olean", done.code != 0 and "T.B" in done.failed and LEFT_OTHER in done.text, done.text[-900:])
+        case.check("nothing that imports T.B compiles in it", not {"T.C", "T"} & set(done.ran), done)
     if time_ == "idle":
         # Where the build service keeps the files, the build leaves them there, and they are brought first
         other = differ(one.outputs() if case.options.lazy else left, clean)
@@ -761,9 +778,10 @@ def one_case(case, name):
 def judge_open(case):
     """A case of `OPEN` passes while it fails in one of the ways that `OPEN` names, and fails otherwise. One that can not be
     made where it runs, with no failure, stays UNKNOWN."""
-    if case.name not in OPEN:
+    cases = open_cases(case.options)
+    if case.name not in cases:
         return
-    why, wrongs = OPEN[case.name]
+    why, wrongs = cases[case.name]
     fails = [line.split(": ", 1)[1] for line in case.lines if line.startswith("FAIL ")]
     if not fails and case.unknown:
         return
