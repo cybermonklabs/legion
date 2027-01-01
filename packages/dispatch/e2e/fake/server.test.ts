@@ -401,6 +401,21 @@ test("a refusal under /api/v2 is a problem in Go's form, and the report reads it
   expect(report.checked).toBe(2);
 });
 
+test("a refusal under a percent-escaped /api/v2 root takes the same problem form, and the report finds it on the contract", async () => {
+  const running = fake();
+
+  const refused = await fetch(`${running.url}/%61pi/v2/issues`, {
+    body: "{}",
+    headers: { "content-type": "application/json", origin: "http://other.test" },
+    method: "POST",
+  });
+
+  expect(refused.status).toBe(403);
+  expect(refused.headers.get("content-type")).toBe("application/problem+json");
+  expect(running.checked()).toBe(1);
+  expect(running.offContract).toEqual([]);
+});
+
 test("the report reads the bytes the page gets, not the value the endpoint returned", async () => {
   const project = {
     created_at: "2026-01-01T00:00:00.000Z",

@@ -97,7 +97,7 @@ function declaredRange(declared: readonly string[], media: string): string | und
   return lower.get(media) ?? lower.get(family) ?? lower.get("*/*");
 }
 
-function underRoot(path: string, root: string): boolean {
+export function underRoot(path: string, root: string): boolean {
   const given = path.split("/").map(segmentOf);
   const wanted = root.split("/");
   return given.length >= wanted.length && wanted.every((part, index) => given[index] === part);

@@ -53,7 +53,11 @@ function inbox(headers: Record<string, string>): Endpoint {
 
 function commentBody(headers: Record<string, string>): Endpoint {
   return {
-    answer: () => ({ body: { body: "a reply" }, headers, status: 200 }),
+    answer: () => ({
+      body: { blocks: null, body: "a reply", id: "c1", indexed: true },
+      headers,
+      status: 200,
+    }),
     method: "GET",
     path: "/api/v2/comments/{id}/body",
   };
@@ -86,7 +90,7 @@ test("an Inbox answer without Dispatch-As-Of is named with its route, its header
   expect(missingHeader("GET", "/api/v2/me/inbox/extra", 200, none)).toBeUndefined();
 });
 
-test("a comment body answer needs a strong ETag: present, quoted and not weak", () => {
+test("a comment body answer needs a strong ETag: present, quoted, not weak and of tag characters only", () => {
   const path = "/api/v2/comments/c1/body";
 
   expect(missingHeader("GET", path, 200, new Headers())).toBe(bodyWithout(path));
@@ -94,6 +98,7 @@ test("a comment body answer needs a strong ETag: present, quoted and not weak", 
   expect(missingHeader("GET", path, 200, new Headers({ etag: "not-a-tag" }))).toBe(
     bodyWithout(path)
   );
+  expect(missingHeader("GET", path, 200, new Headers({ etag: '"a b"' }))).toBe(bodyWithout(path));
   expect(missingHeader("GET", path, 200, new Headers({ etag: '"3-abc"' }))).toBeUndefined();
 });
 
@@ -144,9 +149,10 @@ test("the fake lists a comment body answer without a strong ETag, and not one wi
   const kept = await fetch(`${tagged.url}/api/v2/comments/c1/body`);
 
   expect(sent.status).toBe(200);
-  expect(bare.offContract).toContain(bodyWithout("/api/v2/comments/c1/body"));
+  expect(bare.offContract).toEqual([bodyWithout("/api/v2/comments/c1/body")]);
   expect([kept.status, kept.headers.get("etag")]).toEqual([200, '"1"']);
-  expect(tagged.offContract.filter((line) => line.includes("ETag"))).toEqual([]);
+  expect(tagged.offContract).toEqual([]);
+  expect(tagged.checked()).toBe(1);
 });
 
 test("an answer under a percent-escaped API root is read against the contract and the header rules", async () => {

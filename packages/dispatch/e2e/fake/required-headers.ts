@@ -12,7 +12,7 @@ export interface RequiredHeader {
   readonly fix: string;
 }
 
-const STRONG_ENTITY_TAG = /^"[^"]*"$/u;
+const STRONG_ENTITY_TAG = /^"[\x21\x23-\x7e\x80-\xff]*"$/u;
 
 export const REQUIRED_HEADERS: readonly RequiredHeader[] = [
   {

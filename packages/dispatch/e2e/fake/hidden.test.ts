@@ -88,6 +88,18 @@ test("a templated path hides a literal one listed after it; the reverse order, a
   expect(hiddenEndpoints([left, right])).toEqual([]);
 });
 
+test("a literal that equals no other value never hides a templated segment, and replacing keeps the template", () => {
+  const nul = marked("/api/v1/asks/\u0000", "nul");
+  const any = marked("/api/v1/asks/{id}", "any");
+  const endpoints = replacing([any], nul);
+
+  expect(hiddenEndpoints([nul, any])).toEqual([]);
+  expect(endpoints).toEqual([nul, any]);
+  expect(respond(endpoints, world(), ask("GET", "/api/v1/asks/other"))).toEqual(
+    answers({ mark: "any" })
+  );
+});
+
 test("the check agrees with how the fake picks an endpoint for a percent-escaped literal", () => {
   const escaped = marked("/api/v1/asks/%6Fpen", "escaped");
   const plain = marked("/api/v1/asks/open", "plain");
@@ -122,6 +134,9 @@ test("the advice names replacing only for a group the scenario spreads", () => {
   const direct = hiddenEndpoints([agentStates, ownStates], "states");
   const spread = hiddenEndpoints([...threadEndpoints, ownStates], "states");
 
+  expect(hiddenEndpoints([agentStates, ownStates, ...threadEndpoints], "states")[0]).toEndWith(
+    "comes before it and takes every request it would. Remove one of the two."
+  );
   expect(direct).toHaveLength(1);
   expect(direct[0]).toEndWith(
     "comes before it and takes every request it would. Remove one of the two."

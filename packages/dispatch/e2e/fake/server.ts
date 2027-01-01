@@ -3,7 +3,13 @@ import { DISPATCH_WEB_BUILD_HEADER } from "@legion/contracts/dispatch-api-limits
 import type { PageOfDashboardBuildV2 } from "@legion/contracts/dispatch-api-v2";
 import type { Server, ServerWebSocket } from "bun";
 
-import { coveredByContract, isJsonMediaType, mediaTypeOf, offContract } from "./contract";
+import {
+  coveredByContract,
+  isJsonMediaType,
+  mediaTypeOf,
+  offContract,
+  underRoot,
+} from "./contract";
 import { type Ask, type Endpoint, respond } from "./endpoint";
 import { hiddenEndpoints } from "./hidden";
 import { FAKE_TOKEN_HEADER } from "./launch";
@@ -48,7 +54,7 @@ const PROBLEM_ROOTS = ["/api/v2", "/api/internal"];
 const PROBLEM_TYPE_BASE = "https://cybermonklabs.github.io/legion/dispatch/reference/problems/";
 
 function refusalFor(path: string, code: string, error: string, status: number): Sending {
-  if (!PROBLEM_ROOTS.some((root) => path === root || path.startsWith(`${root}/`))) {
+  if (!PROBLEM_ROOTS.some((root) => underRoot(path, root))) {
     return { body: { code, error }, status };
   }
   return {

@@ -1,4 +1,3 @@
-import { readdirSync } from "node:fs";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 
@@ -26,8 +25,16 @@ function literalOf(part: string | undefined): string | undefined {
 }
 
 function takesEvery(first: Endpoint, second: Endpoint): boolean {
-  if (first.method !== second.method) return false;
+  const mine = first.path.split("/");
   const parts = second.path.split("/");
+  if (first.method !== second.method || mine.length !== parts.length) return false;
+  if (
+    parts.some(
+      (part, index) => literalOf(part) === undefined && literalOf(mine[index]) !== undefined
+    )
+  ) {
+    return false;
+  }
   return LITERAL_READS.some((read) => {
     const ask = askAt(
       second.method,
@@ -68,40 +75,39 @@ export function replacing(group: readonly Endpoint[], ...own: readonly Endpoint[
   return [...own, ...group.filter((shared) => !own.some((mine) => takesEvery(mine, shared)))];
 }
 
+function namesIn(file: string, exported: unknown, names: Map<Endpoint, SharedName[]>): void {
+  for (const [name, value] of Object.entries(exported as object)) {
+    const group = Array.isArray(value) ? (value as Endpoint[]) : undefined;
+    for (const member of group ?? [value]) {
+      if (typeof member !== "object" || member === null) continue;
+      const endpoint = member as Endpoint;
+      names.set(endpoint, [...(names.get(endpoint) ?? []), { file, group, name }]);
+    }
+  }
+}
+
 function sharedNames(): Map<Endpoint, SharedName[]> {
   const names = new Map<Endpoint, SharedName[]>();
-  let files: string[];
-  try {
-    files = readdirSync(SHARED)
-      .filter((file) => file.endsWith(".ts") && !file.endsWith(".test.ts"))
-      .sort();
-  } catch {
-    return names;
-  }
   const load = createRequire(import.meta.url);
-  for (const file of files) {
-    let exported: Record<string, unknown>;
+  const loaded = Object.keys(load.cache)
+    .filter((path) => path.startsWith(SHARED) && !path.slice(SHARED.length).includes("/"))
+    .filter((path) => path.endsWith(".ts") && !path.endsWith(".test.ts"))
+    .sort();
+  for (const path of loaded) {
     try {
-      exported = load(`${SHARED}${file}`) as Record<string, unknown>;
-    } catch {
-      continue;
-    }
-    for (const [name, value] of Object.entries(exported)) {
-      const group = Array.isArray(value) ? (value as Endpoint[]) : undefined;
-      for (const member of group ?? [value]) {
-        if (typeof member !== "object" || member === null) continue;
-        const endpoint = member as Endpoint;
-        names.set(endpoint, [...(names.get(endpoint) ?? []), { file, group, name }]);
-      }
-    }
+      namesIn(path.slice(SHARED.length), load(path), names);
+    } catch {}
   }
   return names;
 }
 
-function spreads(endpoints: readonly Endpoint[], group: readonly Endpoint[]): boolean {
+function spreadAround(endpoints: readonly Endpoint[], group: readonly Endpoint[], at: number) {
   return endpoints.some(
     (_, start) =>
-      group.length > 0 && group.every((member, index) => endpoints[start + index] === member)
+      group.length > 0 &&
+      start <= at &&
+      at < start + group.length &&
+      group.every((member, index) => endpoints[start + index] === member)
   );
 }
 
@@ -122,8 +128,10 @@ function hiddenMessage(
     return `${endpoint.method} ${endpoint.path} (entry ${at + 1} of the scenario's endpoints, ${origin})`;
   };
   const spread = [hiderAt, hiddenAt]
-    .flatMap((at) => names.get(endpoints[at] as Endpoint) ?? [])
-    .find(({ group }) => group !== undefined && spreads(endpoints, group))?.name;
+    .flatMap((at) => (names.get(endpoints[at] as Endpoint) ?? []).map((shared) => ({ at, shared })))
+    .find(
+      ({ at, shared }) => shared.group !== undefined && spreadAround(endpoints, shared.group, at)
+    )?.shared.name;
   const advice =
     spread === undefined
       ? "Remove one of the two."
