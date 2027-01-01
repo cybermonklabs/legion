@@ -370,6 +370,84 @@ test("a Board move the server refuses while the reader has scrolled away puts th
   await expect(moved).not.toBeInViewport();
 });
 
+const MIXED_TITLES = "'Card ' || n || repeat(' and the Board keeps its place', (n * 7 / 3) % 4)";
+const THREE_COLUMNS = "(array['triage', 'todo', 'in_progress'])[1 + (n - 1) / 150]";
+const COMPARED = ["triage", "todo"];
+
+const cardTops = (page: Page) =>
+  page.evaluate(
+    (statuses) =>
+      statuses.map((status) =>
+        Object.fromEntries(
+          [
+            ...document.querySelectorAll<HTMLElement>(
+              `[data-board-column="${status}"] [data-board-card]`
+            ),
+          ].flatMap((card) => {
+            const { bottom, top } = card.getBoundingClientRect();
+            return bottom > 0 && top < window.innerHeight
+              ? [[card.dataset.boardCard ?? "", Math.round(top)] as const]
+              : [];
+          })
+        )
+      ),
+    COMPARED
+  );
+
+test("scrolling up after a jump down the page moves the Board's cards on the screen with the page alone @webkit @firefox", async ({
+  page,
+}) => {
+  await page.setViewportSize(WINDOW_VIEWPORT);
+  const board = await openSeededBoard(page, "JUMP", 450, THREE_COLUMNS, MIXED_TITLES);
+  await page.evaluate(() => window.scrollTo(0, 4_000));
+  await viewAtRest(board);
+  const step = 120;
+  const steps = 25;
+  const compared = COMPARED.map(() => 0);
+  const astray: string[] = [];
+  for (let at = 0; at < steps; at += 1) {
+    const before = await cardTops(page);
+    await page.evaluate((by) => window.scrollBy(0, -by), step);
+    await viewAtRest(board);
+    const after = await cardTops(page);
+    for (const [column, cards] of before.entries()) {
+      for (const [card, top] of Object.entries(cards)) {
+        if (top + step >= WINDOW_VIEWPORT.height) continue;
+        compared[column] = (compared[column] ?? 0) + 1;
+        const now = after[column]?.[card];
+        if (now === undefined || Math.abs(now - top - step) > 2) {
+          astray.push(`${card} went from ${top} to ${now ?? "off the screen"}`);
+        }
+      }
+    }
+  }
+  expect(astray).toEqual([]);
+  for (const count of compared) expect(count, "a column was not compared").toBeGreaterThan(steps);
+});
+
+test("Back from an issue draws the cards of a scrolled Board where they were @webkit @firefox", async ({
+  page,
+}) => {
+  await page.setViewportSize(WINDOW_VIEWPORT);
+  const board = await openSeededBoard(page, "BACK", 450, THREE_COLUMNS, MIXED_TITLES);
+  for (let top = 400; top <= 4_000; top += 400) {
+    await page.evaluate((to) => window.scrollTo(0, to), top);
+    await viewAtRest(board);
+  }
+  const before = await cardTops(page);
+  for (const cards of before) {
+    expect(Object.keys(cards).length, "a column shows no card").toBeGreaterThan(1);
+  }
+  const opened = Object.entries(before[1] ?? {}).find(([, top]) => top > 200 && top < 500)?.[0];
+  expect(opened, "no Todo card is in the middle of the screen").toBeDefined();
+  await board.locator(`[data-board-card="${opened}"] [data-issue-link]`).click();
+  await expect(page).toHaveURL(new RegExp(`/issues/${opened}$`));
+  await expect(board).toHaveCount(0);
+  await page.goBack();
+  await expect(board).toBeVisible();
+  await expect.poll(() => cardTops(page)).toEqual(before);
+});
+
 test("a card that arrives above the reader leaves the Board's cards on the screen where they were", async ({
   page,
 }) => {

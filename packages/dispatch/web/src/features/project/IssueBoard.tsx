@@ -12,7 +12,7 @@ import {
   useSensors,
 } from "@dnd-kit/core";
 import { SortableContext, verticalListSortingStrategy } from "@dnd-kit/sortable";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { replaceEqualDeep, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ReactNode, RefObject } from "react";
 import {
   memo,
@@ -41,7 +41,7 @@ import { PRIORITY_TRIGGER_SELECTOR } from "../../components/list/priority";
 import { StatusPill } from "../../components/list/status";
 import { MultiSelect } from "../../components/MultiSelect";
 import { Pill } from "../../components/Pill";
-import { RowWindow, useWindowRow } from "../../components/RowWindow";
+import { type RowHeights, RowWindow, useWindowRow } from "../../components/RowWindow";
 import { useNestedPanels } from "../../components/useNestedPanels";
 import { copyText } from "../../lib/clipboard";
 import { firstLoadTrigger, startFirstLoad } from "../../lib/first-load";
@@ -182,6 +182,20 @@ function BoardRow({
   );
 }
 
+const measuredCards = new Map<string, { issue: IssueSummary; height: number }>();
+
+const cardHeights: RowHeights<IssueSummary> = {
+  get(issue) {
+    const measured = measuredCards.get(issue.key);
+    if (measured === undefined || replaceEqualDeep(measured.issue, issue) !== measured.issue) {
+      return undefined;
+    }
+    measured.issue = issue;
+    return measured.height;
+  },
+  set: (issue, height) => measuredCards.set(issue.key, { height, issue }),
+};
+
 const NO_CARDS: readonly string[] = [];
 
 function cardsIn(column: BoardColumn, keys: readonly string[]): readonly string[] {
@@ -276,7 +290,7 @@ const BoardColumnView = memo(function BoardColumnView({
             reads={onScreen}
             rowKey={(issue) => issue.key}
             rows={column.issues}
-            sharedScroll
+            sharedScroll={cardHeights}
             total={column.total}
           >
             {(issue) => (
@@ -442,7 +456,10 @@ export function IssueBoard({
   const [focused, setFocused] = useState<string | null>(null);
   const [wanted, setWanted] = useState<string | null>(null);
   const dragging = dragged !== null;
-  const kept = [dragged, focused, wanted].filter((key) => key !== null);
+  const kept = useMemo(
+    () => [dragged, focused, wanted].filter((key) => key !== null),
+    [dragged, focused, wanted]
+  );
   const onCardFocus = useCallback((key: string) => {
     setFocused(key);
     setWanted(null);
@@ -695,6 +712,7 @@ export function IssueBoard({
     return true;
   };
   const rove = (key: RoveKey) => {
+    nextFocus.current = null;
     const laneId = currentLaneId();
     const laneColumns = focusedLaneColumns(laneId);
     const active = currentFocus();
@@ -719,6 +737,7 @@ export function IssueBoard({
     else focusCard(issue.key);
   };
   const move = (direction: MoveDirection) => {
+    nextFocus.current = null;
     const pressed = cardAround(document.activeElement);
     const key = pressed?.dataset.boardCard;
     if (pressed === null || key === undefined) {
