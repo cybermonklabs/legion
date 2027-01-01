@@ -512,6 +512,29 @@ func checkReadsNotSent(t *testing.T, s *mixSetup) map[string]bool {
 	return notSent
 }
 
+func checkBlocksDrawnStand(t *testing.T, database *store.Store, s *mixSetup) {
+	t.Helper()
+	var documents, blocks []string
+	for _, pair := range s.pools.blockPairs {
+		documents, blocks = append(documents, pair[0]), append(blocks, pair[1])
+	}
+	var gone, removed int
+	if err := database.Pool.QueryRow(t.Context(), `
+		select (select count(*) from unnest($1::text[], $2::text[]) p (document, block)
+		        where not exists (select from document_blocks b where b.artifact_id::text = p.document and b.block_id = p.block)),
+		       (select count(*) from document_block_texts k
+		        where not exists (select from document_blocks b where b.artifact_id = k.artifact_id and b.block_id = k.block_id))
+	`, documents, blocks).Scan(&gone, &removed); err != nil {
+		t.Fatal(err)
+	}
+	if len(blocks) == 0 || removed == 0 {
+		t.Fatalf("UNKNOWN: the replay draws from %d blocks and the seed's documents removed %d, and the check needs both", len(blocks), removed)
+	}
+	if gone > 0 {
+		t.Errorf("%d of the %d blocks that the replay draws from were removed from their document, want none", gone, len(blocks))
+	}
+}
+
 func checkOneLiveSession(t *testing.T, s *mixSetup, base string) {
 	t.Helper()
 	url, err := liveSocketURL(base)
@@ -554,6 +577,7 @@ func TestTheServerAnswersEveryReadThatTheReplaySends(t *testing.T) {
 	}
 	t.Cleanup(s.edits.close)
 	notSent := checkReadsNotSent(t, s)
+	checkBlocksDrawnStand(t, database, s)
 	const embedKey = "read-test-key"
 	endpoint, embedClient, _ := serveStubEmbed(t, stubEmbedOptions{key: embedKey})
 	embeds := &countedCalls{next: embedClient.Transport}
