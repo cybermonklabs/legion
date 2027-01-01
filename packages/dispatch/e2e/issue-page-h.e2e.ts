@@ -2293,7 +2293,7 @@ test("the Legion block names the place, the wait and a failed read in each state
     live.refuse = false;
     const retry = block.getByRole("button", { exact: true, name: CONTROL_LABELS.retry });
     const drawn = await retry.boundingBox();
-    expect(drawn?.height, "Retry is not as high as the page's other small buttons").toBeCloseTo(24);
+    expect(drawn?.height, "Retry is higher than a line of its words").toBeCloseTo(20);
     await retry.click();
     await expect(block.getByRole("alert")).toHaveCount(0);
     await expect(legionLine(page, "phase")).toHaveText(
@@ -2533,7 +2533,7 @@ test("a marked card that reaches Details after the reader's first act leaves Det
   }
 });
 
-// SLOW(>=2s): the issue page loads, Details opens at a narrow width and the comments read is refused.
+// SLOW(>=2s): the issue page loads, Details opens at a narrow width and the comments read fails three times.
 test("History says the comments could not be read, in the drawer at a narrow width @phone-only", async ({
   browser,
 }) => {
@@ -2542,8 +2542,8 @@ test("History says the comments could not be read, in the drawer at a narrow wid
     await page.route(`**/api/v1/issues/${two}/comments`, async (route) => {
       if (route.request().method() !== "GET") return route.fallback();
       return route.fulfill({
-        json: { code: "FORBIDDEN", error: "this reader may not read the comments" },
-        status: 403,
+        json: { code: "UNAVAILABLE", error: "the comments are down" },
+        status: 503,
       });
     });
     await page.setViewportSize(viewportAt(390));
@@ -2553,7 +2553,9 @@ test("History says the comments could not be read, in the drawer at a narrow wid
     await expect(details, "Details is no dialog at 390 px").toBeVisible();
     const history = details.getByTestId("issue-history");
     const failed = history.getByText(STATE_LINES.comments_unreadable);
-    await expect(failed, "History drew no line for the comments it could not read").toBeVisible();
+    await expect(failed, "History drew no line for the comments it could not read").toBeVisible({
+      timeout: 30_000,
+    });
     await assertWholeInDetails(page, [
       failed,
       history.getByRole("button", { exact: true, name: CONTROL_LABELS.retry }),

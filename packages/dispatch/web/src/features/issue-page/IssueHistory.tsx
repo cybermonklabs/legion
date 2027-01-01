@@ -92,6 +92,7 @@ function HistoryReadLine({
   if (!neverRead && !failed) return null;
   return (
     <DetailsErrorLine
+      error={read.error}
       failure={read.errorUpdateCount}
       message={neverRead ? unread : notRefreshed}
       onRetry={retryRead(read)}
