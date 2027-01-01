@@ -1758,6 +1758,14 @@ func TestTheRunnerReadsEveryProjectWhereAWayBackOfOneProjectsRowsRunsCodeItCanno
 		{name: "a domain of a column", wayBack: setNote,
 			schema: "create domain review_checked_text as text check (review_moves());\nalter table review_scope_parent alter column note type review_checked_text;\n",
 			why:    "a change of review_scope_parent meets the domain review_checked_text, whose check constraint review_checked_text_check holds an expression" + cannotTell},
+		// The cast to a domain runs the domain's check, a call the check constraint's own text does
+		// not hold.
+		{name: "a check constraint that casts to a domain", wayBack: setNote,
+			schema: "create domain review_checked_text as text check (review_moves());\nalter table review_scope_parent add constraint review_scope_parent_casts check (note::review_checked_text is not null);\n",
+			why:    "the check constraint review_scope_parent_casts of review_scope_parent holds an expression" + cannotTell},
+		{name: "a domain of the elements of an array column", wayBack: `update review_scope_parent set notes = array['x'] where project = '<PROJECT>';`,
+			schema: "create domain review_checked_text as text check (review_moves());\nalter table review_scope_parent add column notes review_checked_text[];\n",
+			why:    "a change of review_scope_parent meets the domain review_checked_text, whose check constraint review_checked_text_check holds an expression" + cannotTell},
 		{name: "an index expression", wayBack: addOne,
 			schema: "create index review_scope_parent_moves on review_scope_parent (review_moves_pure(counter));\n",
 			why:    "the index review_scope_parent_moves of review_scope_parent holds an expression" + cannotTell},
