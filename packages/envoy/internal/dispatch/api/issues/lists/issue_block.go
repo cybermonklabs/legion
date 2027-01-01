@@ -1,4 +1,4 @@
-package issues
+package lists
 
 import (
 	"cmp"
@@ -10,7 +10,9 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/jackc/pgx/v5/pgtype"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -160,7 +162,7 @@ type issueRun struct {
 }
 
 func newIssueRun(ctx context.Context, keys []string) issueRun {
-	query, viewerArgument := textsForViewer(ctx, issueFactsQuery, issueFactsQueryLimited)
+	query, viewerArgument := apiissues.TextsForViewer(ctx, issueFactsQuery, issueFactsQueryLimited)
 	return issueRun{query: query, arguments: append([]any{keys}, viewerArgument...), keys: keys, parts: make([][issueFactCount]IssueFactRows, len(keys)/IssueRunPart+1), components: map[string]*issueOwnerComponents{}, repos: map[string]*string{}}
 }
 
