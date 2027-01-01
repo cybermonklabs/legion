@@ -306,6 +306,7 @@ func TestTaskMutationWakesDependentIssues(t *testing.T) {
 	assertChange(after, "issue.closed")
 }
 
+//nolint:paralleltest // The staged writer setting is process-wide.
 func TestSelectedTaskDependenciesWakeCurrentConsumer(t *testing.T) {
 	apitest.UseQualifiedPlanWriter(t)
 	tour := testserver.NewRouteTour(t)
