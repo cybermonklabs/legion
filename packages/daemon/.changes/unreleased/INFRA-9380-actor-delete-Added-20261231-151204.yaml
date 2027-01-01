@@ -1,0 +1,9 @@
+kind: Added
+body: >-
+  `legion actor delete --issue KEY --rescued` deletes an issue's Agent Substrate actor and its
+  volume once the issue's work is saved elsewhere. It refuses without `--rescued`, and the daemon
+  answers 409 while the actor holds a saved report with no final answer, and 404 for an issue it
+  runs no actor of.
+time: 2026-12-31T15:12:04Z
+custom:
+  Issue: INFRA-9380

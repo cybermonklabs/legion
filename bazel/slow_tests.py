@@ -43,7 +43,9 @@ limit by a deadline: tag. The row of a newly moved target covers its _shard_<n> 
 further slow target that the change removes or cuts.
 An added part of a family with a whole-target row at the change base needs its own moved allowance.
 Case limits always name the whole family. The first part of a split test is //pkg:name or
-//pkg:name_shard_1: this comparison, each row and each refusal name it //pkg:name.
+//pkg:name_shard_1: this comparison and each row name it //pkg:name, and a refusal of a target's own
+limits gives the label that the tree has. Where a tree has a test at both names, they are two tests,
+and each keeps its own label.
 
 targetless_rows(), which bazel/test-inventory.sh also runs, needs no change base: it refuses each row
 whose label is no test target of the tree. A row for //pkg:name also stays while a target
@@ -903,18 +905,19 @@ def check(graph, base_graph, head=None, base=None):
     deadlines, old_deadlines = deadline_limits(graph, now, problems), deadline_limits(base_graph, before, problems)
     shards, old_shards = shard_counts(graph, now, problems), shard_counts(base_graph, before, problems)
     names = split_names(now, before)
+    given = {names[label]: label for label in now}
     now, before, deadlines, old_deadlines, shards, old_shards = (
         {names[label]: value for label, value in found.items()}
         for found in (now, before, deadlines, old_deadlines, shards, old_shards))
     for label in sorted(now.keys() & before.keys()):
         (size, timeout, limit), (old_size, old_timeout, old_limit) = now[label], before[label]
         if SIZES.index(size) > SIZES.index(old_size):
-            problems.append(f"{label}: size rose from {old_size} to {size}")
+            problems.append(f"{given[label]}: size rose from {old_size} to {size}")
         if TIMEOUTS.index(timeout) > TIMEOUTS.index(old_timeout):
-            problems.append(f"{label}: timeout rose from {old_timeout} to {timeout}")
+            problems.append(f"{given[label]}: timeout rose from {old_timeout} to {timeout}")
     for label in sorted(deadlines.keys() & old_deadlines.keys()):
         if deadlines[label] > old_deadlines[label] and TIMEOUTS.index(now[label][1]) <= TIMEOUTS.index(before[label][1]):
-            problems.append(f"{label}: its limit rose from {old_deadlines[label]} s to {deadlines[label]} s (deadline: tag)")
+            problems.append(f"{given[label]}: its limit rose from {old_deadlines[label]} s to {deadlines[label]} s (deadline: tag)")
     moved_from, taken = {}, {}
     moved, base_by_path = set(), {(path_of(label), case): row for (label, case), row in base_rows.items()}
     for (label, case), (seconds, note) in sorted(rows.items()):
@@ -980,7 +983,7 @@ def check(graph, base_graph, head=None, base=None):
     for label, count in sorted(shards.items()):
         old = old_shards.get(moved_from.get(label, label), 1)
         if count > old:
-            problems.append(f"{label}: shard_count rose from {old} to {count}; each shard "
+            problems.append(f"{given[label]}: shard_count rose from {old} to {count}; each shard "
                             "gets the whole limit, so use no more shards than the change base")
     added = {label for label, case in rows.keys() - base_rows.keys() if case == TARGET}
     takers = {label for labels in taken.values() for label in labels}
@@ -994,7 +997,7 @@ def check(graph, base_graph, head=None, base=None):
             freed -= 1
         else:
             size, timeout, limit = now[label]
-            problems.append(f"{label}: a new test above {LIMIT} s ({size}, {timeout}, {limit} s): make it "
+            problems.append(f"{given[label]}: a new test above {LIMIT} s ({size}, {timeout}, {limit} s): make it "
                             f'size = "small" with timeout "short", or move a test\'s limit in {EXCEPTIONS}')
     return problems
 

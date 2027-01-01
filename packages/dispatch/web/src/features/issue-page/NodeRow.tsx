@@ -1,3 +1,4 @@
+import type { Artifact } from "@legion/contracts";
 import { replaceEqualDeep } from "@tanstack/react-query";
 import {
   type ReactNode,
@@ -10,7 +11,6 @@ import {
   useState,
 } from "react";
 import { Link } from "react-router-dom";
-import type { Artifact } from "../../api/types";
 import { useCopyFeedback } from "../../hooks/useCopyFeedback";
 import {
   pageFailedText,

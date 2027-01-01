@@ -637,6 +637,44 @@ func TestTheWindowNotifiesOnlyWhenARowChanges(t *testing.T) {
 	}
 }
 
+// A force push of a branch other than the default is recorded, and wakes the window where an open
+// pull request has that branch as its base, in a database that has no pull_request_window_files:
+// the record reads pull_request_heads alone to choose the wake. Such a branch that no open pull
+// request has as its base is recorded and wakes nothing.
+//
+// Fails where the record also reads pull_request_window_files: the statement fails, so the move is
+// not recorded and nothing wakes.
+func TestAForcePushIsRecordedAndWakesTheWindowWithNoFileListTable(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	seedWindowRepository(t, ctx, pool)
+	seedWindowHead(t, ctx, pool, "acme/widgets", 9, "release")
+	if _, err := pool.Exec(ctx, `drop table if exists pull_request_window_files cascade`); err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []struct {
+		name, branch string
+		woken        bool
+	}{
+		{"a force push of release, the base of open #9", "release", true},
+		{"a force push of stable, the base of no open pull request", "stable", false},
+	} {
+		conn := listenConn(t, ctx, pool, mergewindow.MergeWindowChannel)
+		recordWindowPayload(t, ctx, pool, map[string]any{"kind": "push", "ref": "refs/heads/" + row.branch,
+			"before": strings.Repeat("b", 40), "after": strings.Repeat("a", 40), contracts.GithubPushForcedField: "true",
+			"pushed_at": "2026-12-01T00:01:00Z"})
+		requireNotifiedBeforeMarker(t, ctx, pool, conn, mergewindow.MergeWindowChannel, row.name, row.woken)
+		var records int
+		if err := pool.QueryRow(ctx, `select count(*) from merge_window_base_force_pushes where repo = 'acme/widgets' and base_ref = $1`,
+			row.branch).Scan(&records); err != nil {
+			t.Fatal(err)
+		}
+		if records != 1 {
+			t.Fatalf("%s: %d force-push records of %s, want one", row.name, records, row.branch)
+		}
+	}
+}
+
 // If this test fails because it is brittle, delete it.
 func TestWindowSelectsOneInRepositoryLayer(t *testing.T) {
 	t.Parallel()

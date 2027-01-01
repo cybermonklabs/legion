@@ -1,8 +1,7 @@
+import type { Actor, AskResolution } from "@legion/contracts";
 import { actorActText } from "@legion/contracts/actor-label";
 import { PersonAvatar, type PersonAvatarProps } from "@legion/design/forms";
 import { Fragment, type ReactNode, useMemo } from "react";
-
-import type { Actor, AskResolution } from "../../api/types";
 import { Timestamp } from "../../components/list/age";
 import { type PageWords, usePageWords, useTooltips } from "../../components/tooltips";
 import { inlineWarningText, pageStateText } from "../../theme/classes";

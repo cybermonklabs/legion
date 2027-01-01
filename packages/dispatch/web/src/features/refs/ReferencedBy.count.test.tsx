@@ -1,14 +1,13 @@
 import { afterEach, beforeAll, expect, test } from "bun:test";
+import type { DispatchEvent } from "@legion/contracts";
 import type { InfiniteData, QueryClient } from "@tanstack/react-query";
 import { act, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-
 import { precedes } from "../../__tests__/document-order";
 import { referencedByPageAt } from "../../__tests__/graph-fixture";
 import { markCorrectedPost } from "../../api/corrected-post";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import { refreshQueries } from "../../api/query-refresh";
-import type { DispatchEvent } from "../../api/types";
 import { showMoreName } from "../issue-page/show-more-fixture";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import { POST_MARK_WORDS } from "./post-marks";

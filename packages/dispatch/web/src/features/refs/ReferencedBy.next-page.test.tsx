@@ -59,6 +59,27 @@ for (const form of FORMS) {
   });
 }
 
+for (const form of FORMS) {
+  test(`${form.name}: a press that finds no new row and ends the list moves the focus to its last row`, async () => {
+    const user = userEvent.setup();
+    const reads = stubReads(comments(1, 21));
+    openList(form, reads);
+    await waitFor(() => expect(rows()).toHaveLength(20));
+
+    reads.rows = comments(1, 20);
+    await user.click(controlOf(form));
+    if (form.page) {
+      await waitFor(() => expect(reads.offsets()).toEqual([0, 20]));
+      await waitFor(() => expect(controlOf(form)).not.toHaveAttribute("aria-disabled"));
+      expect(document.activeElement).toBe(controlOf(form));
+      await user.click(controlOf(form));
+    }
+    await waitFor(() => expect(control(form)).toBeNull());
+    expect(rows()).toHaveLength(20);
+    expect(document.activeElement).toBe(linkOfRow(19) ?? null);
+  });
+}
+
 for (const dialog of [false, true]) {
   for (const form of FORMS) {
     const surface = `${form.name}${dialog ? " in a dialog" : ""}`;

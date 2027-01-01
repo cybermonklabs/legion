@@ -9,6 +9,7 @@ import { signedCursor, signedCursorBody } from "./agent-stream-history";
 
 const IMAGE_CURSOR_MARK = "~";
 const BLOB_REFERENCE = "blob:";
+const SIZE_DIGEST = "size:";
 const PIECE_SLACK_BYTES = 1024;
 const IMAGE_PIECE_CHARS =
   Math.floor((AGENT_STREAM_LIMITS.historyBytes - PIECE_SLACK_BYTES) / 4) * 4;
@@ -126,14 +127,54 @@ function inlineImage(
 
 function dataOf(raw: unknown, digest: string): string | undefined {
   const checked = inlineImage(raw)?.checked;
-  return checked !== undefined && digestOf(checked) === digest ? checked.data : undefined;
+  if (checked === undefined) return undefined;
+  const found = digest.startsWith(SIZE_DIGEST)
+    ? `${SIZE_DIGEST}${Buffer.byteLength(checked.data, "base64")}`
+    : digestOf(checked);
+  return found === digest ? checked.data : undefined;
 }
 
-interface MadePicture {
+interface Picture {
   readonly bytes: number;
   readonly digest: string;
-  readonly index: number;
   readonly mimeType: string;
+}
+
+function recordedPicture(raw: unknown): Picture | undefined {
+  if (typeof raw !== "object" || raw === null || "data" in raw) return undefined;
+  const { bytes, mimeType, type } = raw as {
+    readonly bytes?: unknown;
+    readonly mimeType?: unknown;
+    readonly type?: unknown;
+  };
+  return type === "image" &&
+    typeof bytes === "number" &&
+    Number.isSafeInteger(bytes) &&
+    bytes >= 0 &&
+    typeof mimeType === "string" &&
+    mimeType !== "" &&
+    mimeType.length <= AGENT_STREAM_LIMITS.imageTypeChars
+    ? { bytes, digest: `${SIZE_DIGEST}${bytes}`, mimeType }
+    : undefined;
+}
+
+function pictureOf(raw: unknown, listed: number): Picture | null | undefined {
+  const recorded = recordedPicture(raw);
+  if (recorded === undefined && !isImagePart(raw)) return undefined;
+  if (listed === AGENT_STREAM_LIMITS.images) return null;
+  if (recorded !== undefined) return recorded;
+  const inline = inlineImage(raw);
+  return inline === null
+    ? null
+    : {
+        bytes: Buffer.byteLength(inline.checked.data, "base64"),
+        digest: digestOf(inline.checked),
+        mimeType: inline.mimeType,
+      };
+}
+
+interface MadePicture extends Picture {
+  readonly index: number;
 }
 
 interface MadePictures {
@@ -183,18 +224,13 @@ function summarised(parts: readonly unknown[]): MadePictures {
   const pictures: MadePicture[] = [];
   let omitted = 0;
   parts.forEach((raw, index) => {
-    if (!isImagePart(raw)) return;
-    const inline = pictures.length === AGENT_STREAM_LIMITS.images ? null : inlineImage(raw);
-    if (inline === null) {
+    const picture = pictureOf(raw, pictures.length);
+    if (picture === undefined) return;
+    if (picture === null) {
       omitted += 1;
       return;
     }
-    pictures.push({
-      bytes: Buffer.byteLength(inline.checked.data, "base64"),
-      digest: digestOf(inline.checked),
-      index,
-      mimeType: inline.mimeType,
-    });
+    pictures.push({ ...picture, index });
   });
   return { omitted, pictures };
 }
@@ -330,7 +366,7 @@ export function imageData(
 ): string | undefined {
   if (!Array.isArray(content)) return undefined;
   const placed = dataOf(content[part], digest);
-  if (placed !== undefined) return placed;
+  if (placed !== undefined || digest.startsWith(SIZE_DIGEST)) return placed;
   for (const [index, raw] of content.entries()) {
     const moved = index === part ? undefined : dataOf(raw, digest);
     if (moved !== undefined) return moved;
@@ -347,18 +383,14 @@ export function listImages(
   const images: AgentStreamImage[] = [];
   let omitted = 0;
   content.forEach((raw: unknown, part) => {
-    if (!isImagePart(raw)) return;
-    const inline = images.length === AGENT_STREAM_LIMITS.images ? null : inlineImage(raw);
-    const cursor = inline === null ? undefined : mint?.(tie, part, digestOf(inline.checked));
-    if (inline === null || cursor === undefined) {
+    const picture = pictureOf(raw, images.length);
+    if (picture === undefined) return;
+    const cursor = picture === null ? undefined : mint?.(tie, part, picture.digest);
+    if (picture === null || cursor === undefined) {
       omitted += 1;
       return;
     }
-    images.push({
-      bytes: Buffer.byteLength(inline.checked.data, "base64"),
-      cursor,
-      mimeType: inline.mimeType,
-    });
+    images.push({ bytes: picture.bytes, cursor, mimeType: picture.mimeType });
   });
   return {
     ...(images.length > 0 && { images }),

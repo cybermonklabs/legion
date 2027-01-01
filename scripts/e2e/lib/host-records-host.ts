@@ -126,6 +126,7 @@ export class Host {
   private launcherExit?: Json;
   legion?: string;
   private recordsEnding?: "ndjson" | "jsonl";
+  private podProofHook?: boolean;
   readonly launcherSockets = new Set<Socket>();
   active = false;
   opened = false;
@@ -709,6 +710,7 @@ export class Host {
         try {
           const state = await this.state();
           last = state;
+          if (typeof state.proofHook === "boolean") this.podProofHook = state.proofHook;
           return state.session === this.id ? true : undefined;
         } catch (error) {
           last = String(error);
@@ -816,10 +818,16 @@ export class Host {
     return join(this.rig.plugin, "dist", "envoy-channel.js");
   }
   requireProofHook(): void {
-    if (
-      this.placement === "local" &&
-      !readFileSync(this.bundle(), "utf8").includes("LEGION_HOST_RECORDS_PROOF_DIR")
-    )
+    if (this.placement === "pod") {
+      // The pod's agent reports whether the image's plugin has the hook once the pod runs.
+      // Before that, or when an agent does not report it, this check cannot tell.
+      if (this.podProofHook === false)
+        throw new Refusal(
+          "The pod's plugin holds and refuses no step; run the schedule on an image whose plugin is built with the patch of its host in scripts/e2e/controls/host-records"
+        );
+      return;
+    }
+    if (!readFileSync(this.bundle(), "utf8").includes("LEGION_HOST_RECORDS_PROOF_DIR"))
       throw new Refusal(
         "The packed plugin holds and refuses no step; apply the patch of its host in scripts/e2e/controls/host-records first"
       );
