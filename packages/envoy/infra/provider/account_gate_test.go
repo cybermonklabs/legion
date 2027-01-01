@@ -33,7 +33,11 @@ func object(values map[string]property.Value) property.Value {
 }
 
 func accountGateStores(hash property.Value) property.Value {
-	return object(map[string]property.Value{"namespace": property.New("example"), "name": property.New("example"), "hash": hash})
+	return accountGateStoresOf(accountgatetest.StoresImage, hash)
+}
+
+func accountGateStoresOf(image string, hash property.Value) property.Value {
+	return object(map[string]property.Value{"namespace": property.New("example"), "name": property.New("example"), "image": property.New(image), "hash": hash})
 }
 
 func accountGateInputs(kubeconfig, accounts, file string) property.Map {
@@ -132,6 +136,21 @@ func TestAccountGateCompareAsksInAnUpdateAndNeverInAPreview(t *testing.T) {
 	require.Zero(t, hub.Jobs())
 }
 
+// A stack that names the Job that makes its stores gets the look at the stores that this Job will make.
+func TestAccountGateReadersOfAStoreToComeFailTheUpdate(t *testing.T) {
+	t.Parallel()
+	hub, server := accountgatetest.Start(t), censusServer(t)
+	text := hub.File(accountgatetest.Accounts)
+	hub.AddReader("example-reader-of-project-7", "example-kept.machine-9")
+	inputs := accountGateInputs(hub.Kubeconfig, hub.Digest(text), hub.FileConfigMap(text))
+	created, err := server.Create(p.CreateRequest{Urn: accountGateURN, Properties: inputs})
+	require.NoError(t, err)
+	inputs = inputs.Set("storesJob", accountGateStores(property.New("example")))
+	_, err = server.Update(p.UpdateRequest{ID: created.ID, Urn: accountGateURN, State: created.Properties, Inputs: inputs, OldInputs: inputs})
+	require.ErrorContains(t, err, `store "EXAMPLE_KEPT" of account "EXAMPLE_USERS": 1`)
+	accountgatetest.RequireNoPrivate(t, err.Error())
+}
+
 // A preview in which the hub's file or the hash of the stores' Job is not known yet passes the check, and an input of another form does
 // not. The schema keeps the kubeconfig secret.
 func TestAccountGateCompareChecksItsInputs(t *testing.T) {
@@ -152,6 +171,7 @@ func TestAccountGateCompareChecksItsInputs(t *testing.T) {
 		{"storesJob", accountGateStores(property.New(property.Computed)), false},
 		{"storesJob", property.New(property.Computed), false},
 		{"storesJob", accountGateStores(property.New("")), true},
+		{"storesJob", accountGateStoresOf("example.invalid/envoy:example", property.New("example")), true},
 	} {
 		checked, err := server.Check(p.CheckRequest{Urn: accountGateURN, Inputs: accountGateInputs(kube.Kubeconfig, accountgate.NoAccounts, "example").Set(row.input, row.value)})
 		require.NoError(t, err)

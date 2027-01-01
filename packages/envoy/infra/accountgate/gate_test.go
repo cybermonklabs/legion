@@ -137,7 +137,7 @@ func TestAccountGateCompareRunsWhereTheProofOrTheServersHaveChanged(t *testing.T
 // nobody makes the ConfigMap, the deploy fails and names it.
 func TestAccountGateCompareLetsTheFirstDeployOfANewHubThrough(t *testing.T) {
 	t.Parallel()
-	stores := &accountgate.StoresJob{Namespace: accountgatetest.Namespace, Name: "example-stores", Hash: "first"}
+	stores := &accountgate.StoresJob{Namespace: accountgatetest.Namespace, Name: "example-stores", Image: accountgatetest.StoresImage, Hash: "first"}
 	for name, row := range map[string]struct {
 		made bool
 		with *accountgate.StoresJob
@@ -227,7 +227,7 @@ func TestAccountGateCompareRunsWhereTheJobThatMakesStoresHasNotSucceeded(t *test
 	t.Parallel()
 	s := newStack(t)
 	text := s.File(accountgatetest.Accounts)
-	s.stores = &accountgate.StoresJob{Namespace: accountgatetest.Namespace, Name: "example-stores", Hash: "first"}
+	s.stores = &accountgate.StoresJob{Namespace: accountgatetest.Namespace, Name: "example-stores", Image: accountgatetest.StoresImage, Hash: "first"}
 	s.requireCompared(text)
 	s.requireCompared(text)
 	s.storesJob("first", "")
@@ -262,7 +262,7 @@ func TestAccountGateCompareRunsAfterAPassThatNoStateHolds(t *testing.T) {
 	t.Parallel()
 	s := newStack(t)
 	text := s.File(accountgatetest.Accounts)
-	s.stores = &accountgate.StoresJob{Namespace: accountgatetest.Namespace, Name: "example-stores", Hash: "first"}
+	s.stores = &accountgate.StoresJob{Namespace: accountgatetest.Namespace, Name: "example-stores", Image: accountgatetest.StoresImage, Hash: "first"}
 	s.storesJob("first", batchv1.JobComplete)
 	s.requireCompared(text)
 	s.requireNothing(text)

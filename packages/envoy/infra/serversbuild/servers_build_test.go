@@ -134,6 +134,15 @@ func (h hub) signedIn(t *testing.T) (digest string, err error) {
 			}
 			return read, err
 		},
+	}, natsproof.Look{
+		Stores: []natscensus.Store{{Name: "EXAMPLE_KEPT", Subjects: []string{"example-kept.>"}}},
+		Read: func(ctx context.Context) ([]natscensus.JSZ, error) {
+			servers := make([]natscensus.MonitoredServer, len(accountgatetest.Members))
+			for i, name := range accountgatetest.Members {
+				servers[i] = natscensus.MonitoredServer{Name: name, URL: h.MonitorURL(i)}
+			}
+			return natscensus.ReadMonitoredStores(ctx, servers, 0)
+		},
 	})
 }
 

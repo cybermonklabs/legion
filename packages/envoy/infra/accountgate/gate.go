@@ -40,8 +40,10 @@ type Request struct {
 	Stores        *StoresJob
 }
 
-// StoresJob is the Job that makes the hub's stores. Hash changes with all that this Job is told to make.
-type StoresJob struct{ Namespace, Name, Hash string }
+// StoresJob is the Job that makes the hub's stores. Image is the one that it runs, pinned by digest: the
+// comparison asks its envoy-infra which subjects the stores will take. Hash changes with all that this Job is
+// told to make.
+type StoresJob struct{ Namespace, Name, Image, Hash string }
 
 // Passed is what the last comparison that passed was of: the hub's StatefulSet as it saw it, and
 // Request.Stores, zero where that was nil. Run is what natsproof.Remove gave its run, by which the next
@@ -89,6 +91,7 @@ func (r Request) Refusals() (refusals []Refusal) {
 		{r.RollPartition < 0, Refusal{"rollPartition", "it is 0 or more"}},
 		{!imageForm.MatchString(r.Job.Image), Refusal{"compareJob", "its image is pinned by digest, as <name>@sha256:<64 lowercase hex digits>"}},
 		{r.Stores != nil && r.Stores.Hash == "", Refusal{"storesJob", "its hash is empty, and it changes with all that the Job is told to make"}},
+		{r.Stores != nil && !imageForm.MatchString(r.Stores.Image), Refusal{"storesJob", "its image is the one that the Job runs, pinned by digest, as <name>@sha256:<64 lowercase hex digits>"}},
 	} {
 		if rule.wrong {
 			refusals = append(refusals, rule.Refusal)

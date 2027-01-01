@@ -27,6 +27,7 @@ func (*AccountGateJob) Annotate(annotation infer.Annotator) {
 type AccountGateStoresJob struct {
 	Namespace string `pulumi:"namespace"`
 	Name      string `pulumi:"name"`
+	Image     string `pulumi:"image"`
 	Hash      string `pulumi:"hash"`
 }
 
@@ -105,7 +106,7 @@ func requestOf(inputs AccountGateInputs) accountgate.Request {
 		Job: accountgate.Job{Namespace: job.Namespace, ServiceAccount: job.ServiceAccountName, Image: job.Image, PodLabels: job.PodLabels},
 	}
 	if stores := inputs.StoresJob; stores != nil {
-		request.Stores = &accountgate.StoresJob{Namespace: stores.Namespace, Name: stores.Name, Hash: stores.Hash}
+		request.Stores = &accountgate.StoresJob{Namespace: stores.Namespace, Name: stores.Name, Image: stores.Image, Hash: stores.Hash}
 	}
 	return request
 }

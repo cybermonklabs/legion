@@ -51,17 +51,8 @@ func ReadMonitoredAccounts(ctx context.Context, servers []MonitoredServer, wait 
 	if wait == 0 {
 		wait = bus.RequestTimeout
 	}
-	transport := &http.Transport{}
-	defer transport.CloseIdleConnections()
-	client := redirects.Refused(&http.Client{Transport: transport})
 	read, peers, errs := make([]ServerAccounts, len(servers)), make([][]peer, len(servers)), make([]error, len(servers))
-	var asks sync.WaitGroup
-	for i, server := range servers {
-		asks.Go(func() {
-			read[i], peers[i], errs[i] = monitor{server, client, wait}.read(ctx)
-		})
-	}
-	asks.Wait()
+	eachMonitor(servers, wait, monitorAnswerBound, func(i int, m monitor) { read[i], peers[i], errs[i] = m.read(ctx) })
 	for _, found := range slices.Compact(slices.SortedFunc(slices.Values(slices.Concat(peers...)), peer.compare)) {
 		i := slices.IndexFunc(servers, func(server MonitoredServer) bool { return server.Name == found.Name })
 		if i < 0 {
@@ -80,6 +71,18 @@ type monitor struct {
 	MonitoredServer
 	client *http.Client
 	wait   time.Duration
+	bound  int64
+}
+
+func eachMonitor(servers []MonitoredServer, wait time.Duration, bound int64, ask func(i int, m monitor)) {
+	transport := &http.Transport{}
+	defer transport.CloseIdleConnections()
+	client := redirects.Refused(&http.Client{Transport: transport})
+	var asks sync.WaitGroup
+	for i, server := range servers {
+		asks.Go(func() { ask(i, monitor{server, client, wait, bound}) })
+	}
+	asks.Wait()
 }
 
 type varz struct {
@@ -221,8 +224,8 @@ func (m monitor) get(ctx context.Context, path string, query url.Values) ([]byte
 		return nil, silent{fmt.Errorf("%w: %q did not answer %s: %w", ErrPartial, m.Name, path, err)}
 	case status != http.StatusOK:
 		return nil, fmt.Errorf("%w: %q answered %s with the status %d", ErrPartial, m.Name, path, status)
-	case len(body) > monitorAnswerBound:
-		return nil, fmt.Errorf("%w: %q answered %s with more than %d bytes", ErrPartial, m.Name, path, monitorAnswerBound)
+	case int64(len(body)) > m.bound:
+		return nil, fmt.Errorf("%w: %q answered %s with more than %d bytes", ErrPartial, m.Name, path, m.bound)
 	}
 	return body, nil
 }
@@ -237,6 +240,6 @@ func (m monitor) fetch(ctx context.Context, at string) (status int, body []byte,
 		return 0, nil, err
 	}
 	defer func() { _ = answer.Body.Close() }()
-	body, err = io.ReadAll(io.LimitReader(answer.Body, monitorAnswerBound+1))
+	body, err = io.ReadAll(io.LimitReader(answer.Body, m.bound+1))
 	return answer.StatusCode, body, err
 }
