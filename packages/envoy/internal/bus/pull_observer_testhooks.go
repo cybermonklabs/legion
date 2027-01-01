@@ -4,6 +4,16 @@ package bus
 
 import "context"
 
+// PullOrigin names the relay run whose pull sends a session consumer's pull requests: the session,
+// the relay and its run, and the binding the run's relay started under, "" where the caller knows
+// none. The caller puts it on the context it calls SessionConsumers.Pull with (WithPullOrigin).
+type PullOrigin struct {
+	SessionID string
+	RelayID   string
+	RunID     string
+	BindID    string
+}
+
 type pullOriginKey struct{}
 
 // WithPullOrigin is ctx carrying origin, which SessionConsumers.Pull reads from its context, once,
