@@ -90,7 +90,7 @@ func editWords(txn *crdt.Transaction, random *rand.Rand, texts []*crdt.YXmlText,
 		}
 		at := random.IntN(length - 12)
 		text.Delete(txn, at, 3+random.IntN(8))
-		text.Insert(txn, at, proseWords(random, 1), nil)
+		text.Insert(txn, at, proseWords(random, 2), nil)
 	}
 }
 
@@ -120,6 +120,9 @@ func editedHistory(t *testing.T, stored int) []byte {
 			continue
 		}
 		if state := crdt.EncodeStateAsUpdateV1(doc, nil); len(state) >= stored {
+			if err := decodeStoredState(newDocumentCopy(), state); err != nil {
+				t.Fatalf("a history of %d bytes in %d pieces does not load: %v", len(state), doc.StructCount(), err)
+			}
 			return state
 		}
 	}
