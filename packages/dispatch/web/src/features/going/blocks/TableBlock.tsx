@@ -142,7 +142,7 @@ export function TableBlock({
     <div className={`overflow-hidden rounded-lg border ${borderDefault}`}>
       <div data-testid="going-block-table">
         <TableShell
-          className={whole ? undefined : "max-h-80"}
+          className={whole ? "max-h-[calc(100dvh_-_var(--spacing)*48)]" : "max-h-80"}
           fadeTrailing
           holdsControls={holdsLinks}
           label={label}
