@@ -3947,6 +3947,38 @@ test("a Send the live session does not accept says so 30 seconds after it was se
   expect(within(row).queryByText(UNACCEPTED_SEND)).not.toBeInTheDocument();
 });
 
+test("a Send that failed and was sent again waits 30 seconds of its own before it says that no session accepted it", async () => {
+  const body = "Start an agent on the cache costs";
+  const storedAt = Date.parse("2026-09-27T21:16:16.100Z");
+  const failure = "No receipt from the session";
+  const attempt = { envelope_id: null, error: failure, state: "failed" } as const;
+  const { row, view } = await steerBeforeLater("failed-then-sent", body, attempt);
+  await onFakeClock(async () => {
+    const failed = sendRead("failed-then-sent", body, storedAt, attempt);
+    await view.storeThread([failed], storedAt + 1_000);
+    await tick(0);
+    expect(within(row).getByText(new RegExp(failure))).toBeInTheDocument();
+
+    const again = sendRead("failed-then-sent", body, storedAt, {
+      attempt: 2,
+      created_at: new Date(storedAt + 2_000).toISOString(),
+      envelope_id: "envelope-again",
+    });
+    const deliveries = [...(failed.message.deliveries ?? []), ...(again.message.deliveries ?? [])];
+    await view.storeThread(
+      [{ ...again, message: { ...again.message, deliveries } }],
+      storedAt + 3_000
+    );
+    await tick(0);
+    expect(within(row).queryByText(new RegExp(failure))).not.toBeInTheDocument();
+    expect(within(row).queryByText(UNACCEPTED_SEND, { exact: false })).not.toBeInTheDocument();
+    await jump(28_000);
+    expect(within(row).queryByText(UNACCEPTED_SEND, { exact: false })).not.toBeInTheDocument();
+    await jump(1_100);
+    expect(within(row).getByText(UNACCEPTED_SEND)).toBeInTheDocument();
+  });
+});
+
 test("a Send the session has not accepted says after 10 seconds in a running turn that the agent is busy, and keeps its line without the reason once the turn ends", async () => {
   const body = "Start an agent on the cache costs";
   const storedAt = Date.parse("2026-09-27T21:16:16.100Z");
@@ -3958,7 +3990,7 @@ test("a Send the session has not accepted says after 10 seconds in a running tur
     view.frame(RUNNING_TURN);
     await tick(0);
     await jump(4_000);
-    expect(within(row).queryByText(new RegExp(UNACCEPTED_SEND))).not.toBeInTheDocument();
+    expect(within(row).queryByText(UNACCEPTED_SEND, { exact: false })).not.toBeInTheDocument();
     await jump(1_100);
     expect(within(row).getByText(`${UNACCEPTED_SEND}. ${BUSY_TURN}`)).toBeInTheDocument();
 
