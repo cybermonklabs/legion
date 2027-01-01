@@ -617,6 +617,13 @@ func definiteRepeat[T any](ctx context.Context, owner *Client, err error, repeat
 	return answer, true, verdict
 }
 
+func askBeside[T any](parent context.Context, ask func(context.Context) T) (<-chan T, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(parent)
+	answer := make(chan T, 1)
+	go func() { answer <- ask(ctx) }()
+	return answer, cancel
+}
+
 func probedRefusal(ctx context.Context, owner *Client, write *nats.Msg, err error) error {
 	body, inert := inertProbeBody(write.Subject)
 	if !inert || owner == nil || !errors.Is(err, ErrPublishUncertain) {

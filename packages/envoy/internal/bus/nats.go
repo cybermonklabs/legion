@@ -2995,12 +2995,28 @@ func (f *PendingForward) Wait() (StoredAck, error) {
 		case <-replyCtx.Done():
 		}
 	}()
+	waitCtx := replyCtx
+	var definite <-chan forwardAnswer
+	stopDefinite := context.CancelFunc(func() {})
+	defer func() { stopDefinite() }()
 	for {
-		response, err := f.replies.NextMsgWithContext(replyCtx)
+		response, err := f.replies.NextMsgWithContext(waitCtx)
 		if err != nil && !errors.Is(err, nats.ErrNoResponders) {
-			if heard := f.sent.uncertain(); heard != nil && bounded.Err() == nil {
+			if definite != nil {
 				if response, err = readyReply(f.replies); response == nil && err == nil {
-					return f.definitely(deadlineCtx, heard)
+					got := <-definite
+					return got.ack, got.err
+				}
+			} else if heard := f.sent.uncertain(); heard != nil && bounded.Err() == nil {
+				if response, err = readyReply(f.replies); response == nil && err == nil {
+					var answered context.CancelFunc
+					waitCtx, answered = context.WithCancel(bounded)
+					definite, stopDefinite = askBeside(deadlineCtx, func(ctx context.Context) forwardAnswer {
+						defer answered()
+						ack, err := f.definitely(ctx, heard)
+						return forwardAnswer{ack: ack, err: err}
+					})
+					continue
 				}
 			} else if named, lost := f.watch.lossOf(deadlineCtx, bounded, err); lost {
 				if response, err = readyReply(f.replies); response == nil && err == nil {
@@ -3038,6 +3054,11 @@ func (f *PendingForward) Wait() (StoredAck, error) {
 		return StoredAck{}, fmt.Errorf("%w: %w", ErrForwardNotStored, f.unconfirmed)
 	}
 	return StoredAck{}, ErrForwardNotStored
+}
+
+type forwardAnswer struct {
+	ack StoredAck
+	err error
 }
 
 func (f *PendingForward) definitely(ctx context.Context, heard error) (StoredAck, error) {
