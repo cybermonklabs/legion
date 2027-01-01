@@ -65,7 +65,11 @@ function rowIn(tree: AssembledTree, id: string): TreeRow {
 
 type NodeWith = Partial<ConversationNode> & Pick<ConversationNode, "id" | "kind" | "text">;
 
-function statement(id: string, parent: ConversationNode | null, more: object = {}): ConversationNode {
+function statement(
+  id: string,
+  parent: ConversationNode | null,
+  more: object = {}
+): ConversationNode {
   return treeNode(
     {
       id,

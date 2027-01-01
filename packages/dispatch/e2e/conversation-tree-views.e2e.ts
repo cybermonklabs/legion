@@ -4,12 +4,14 @@
  *  otherwise; a node's link opens its row in the outline, selected, Back returns to the same place
  *  in the view by the page's own restore, with the browser's restore off, a view or tab press
  *  keeps the switch to the tree, words selected in a view stay selected when a session moves a row
- *  above them, and Spec draws a source beside or below the requirements it caused */
+ *  above them, Spec draws a source beside or below the requirements it caused, and each decision
+ *  of a statement stands beside it in Spec and as a quiet line under it in Conversation */
 
 import {
   answerAsk,
   baseUrl,
   createAsk,
+  createComment,
   createIssue,
   createProject,
   e2eAgentToken,
@@ -281,4 +283,143 @@ test("under Spec a source stands beside its requirements on a wide page and belo
   await expect
     .poll(gaps)
     .toMatchObject({ longBelowSecond: 8, secondBelowFirst: 12, thirdBelowLong: 33 });
+});
+
+interface FirstPlace {
+  readonly top: number;
+  readonly height: number;
+}
+
+/** From the first paint on, the page keeps where each row and statement was first drawn. */
+async function keepFirstPlaces(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    const first: Record<string, FirstPlace> = {};
+    (window as unknown as { __firstPlaces: Record<string, FirstPlace> }).__firstPlaces = first;
+    const read = () => {
+      for (const each of document.querySelectorAll<HTMLElement>(
+        "[data-tree-row], [data-view-requirement]"
+      )) {
+        const id = each.dataset.treeRow ?? each.dataset.viewRequirement ?? "";
+        if (id in first) continue;
+        const box = each.getBoundingClientRect();
+        first[id] = { height: Math.round(box.height), top: Math.round(box.top + window.scrollY) };
+      }
+    };
+    new MutationObserver(read).observe(document, { childList: true, subtree: true });
+  });
+}
+
+async function movedSinceFirst(page: Page, ids: readonly string[]): Promise<string[]> {
+  return page.evaluate((wanted) => {
+    const first = (window as unknown as { __firstPlaces: Record<string, FirstPlace> })
+      .__firstPlaces;
+    return wanted.flatMap((id) => {
+      const each = document.querySelector<HTMLElement>(
+        `[data-tree-row="${id}"], [data-view-requirement="${id}"]`
+      );
+      const was = first[id];
+      if (each === null || was === undefined) return [`${id} not drawn`];
+      const box = each.getBoundingClientRect();
+      const now = { height: Math.round(box.height), top: Math.round(box.top + window.scrollY) };
+      return now.top === was.top && now.height === was.height
+        ? []
+        : [`${id} from ${JSON.stringify(was)} to ${JSON.stringify(now)}`];
+    });
+  }, ids);
+}
+
+// SLOW(>=2s): one issue with an answered question, three posts and three proposals, and six page loads at three widths.
+test("each decision of a statement stands beside it in Spec and as a quiet line under it in Conversation, one press opens it, and nothing moves after the first paint @webkit", async ({
+  page,
+}) => {
+  await createProject({ key: "VWDB", name: "What decided each statement" });
+  const { key } = await createIssue({ project: "VWDB", title: "Read what decided each rule" });
+  const { id } = await createAsk(key, {
+    options: [{ label: "The log" }, { label: "The store" }],
+    question: "Where does a write go first?",
+  });
+  await answerAsk(id, { expected_edited_at: null, selected: ["The log"] });
+  const asked = `dispatch://${key}/ask/${id}`;
+  const week = await personPost(key, "Keep each write for a week.");
+  const failed = await personPost(key, "A write that fails must not be lost.");
+  const agent = await createComment(
+    key,
+    { body: "I read the log module before I wrote these." },
+    { actor: SESSION, as: "agent" }
+  );
+  const underAnswer = await propose(key, asked, "Each write goes to the log first.");
+  const informed = await operate(key, {
+    informed_by: [asked, `dispatch://${key}/comment/${failed}`],
+    kind: "requirement",
+    op: "create",
+    text: "The log keeps every write, a failed one too, for a week.",
+    under: `dispatch://${key}/comment/${week}`,
+  });
+  const underAgent = await propose(
+    key,
+    `dispatch://${key}/comment/${agent.id}`,
+    "The log is read before the store."
+  );
+  const answer = `ask/${id}/answer`;
+  const statements = [underAnswer, informed, underAgent];
+  await keepFirstPlaces(page);
+
+  for (const width of [1440, 800, 390]) {
+    await page.setViewportSize({ height: 900, width });
+    await page.goto(`/issues/${key}/spec?conversation=tree`);
+    const spec = page.locator('[data-tree-view="spec"]');
+    await expect(spec.locator("[data-view-requirement]")).toHaveCount(3);
+    const sources = () =>
+      spec
+        .locator("[data-view-source]")
+        .evaluateAll((drawn) => drawn.map((each) => each.getAttribute("data-view-source")));
+    await expect
+      .poll(sources, `the decisions beside each statement at ${width} px`)
+      .toEqual([answer, `comment/${week}`, answer, `comment/${failed}`, `comment/${agent.id}`]);
+    const full = spec.locator(`[data-view-source="${answer}"]`).nth(1);
+    await expect(full).toContainText("Where does a write go first?");
+    await expect(full.locator("[data-view-chosen]")).toHaveText("The log");
+    const place = await page.evaluate(
+      ([statement, source]) => {
+        const words = document.querySelector(`[data-view-requirement="${statement}"]`);
+        const beside = document.querySelector(`[data-view-source="${source}"]`);
+        const view = document.querySelector('[data-tree-view="spec"]');
+        if (words === null || beside === null || view === null) return undefined;
+        const a = words.getBoundingClientRect();
+        const b = beside.getBoundingClientRect();
+        return {
+          beside: b.left >= a.right,
+          below: b.top >= a.bottom,
+          wide: view.clientWidth >= 960,
+        };
+      },
+      [informed, `comment/${week}`]
+    );
+    expect(place, `the statement and its first decision at ${width} px`).toBeDefined();
+    expect(
+      place?.wide ? place.beside : place?.below,
+      `${JSON.stringify(place)} at ${width} px`
+    ).toBe(true);
+    await page.waitForLoadState("networkidle");
+    expect(await movedSinceFirst(page, statements), `Spec at ${width} px`).toEqual([]);
+
+    await page.goto(`/issues/${key}/conversation?conversation=tree`);
+    const lines = page.locator(`[data-tree-decided-by="${informed}"] [data-tree-decided]`);
+    await expect(lines).toHaveCount(2);
+    expect(
+      await lines.evaluateAll((drawn) =>
+        drawn.map((each) => each.getAttribute("data-tree-decided"))
+      )
+    ).toEqual([answer, `comment/${failed}`]);
+    await expect(lines.first()).toHaveText("Where does a write go first?");
+    await expect(page.locator(`[data-tree-decided-by="${underAnswer}"]`)).toHaveCount(0);
+    await expect(page.locator(`[data-tree-decided-by="${underAgent}"]`)).toHaveCount(0);
+    await page.waitForLoadState("networkidle");
+    expect(await movedSinceFirst(page, statements), `Conversation at ${width} px`).toEqual([]);
+    await lines.first().click();
+    await expect(page.locator(`[data-tree-row="${answer}"]`)).toHaveAttribute(
+      "aria-selected",
+      "true"
+    );
+  }
 });

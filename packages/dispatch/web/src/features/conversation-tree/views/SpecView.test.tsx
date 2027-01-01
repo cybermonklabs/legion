@@ -186,7 +186,7 @@ test("a statement under a rejected one stands beside the answer above both, not 
 
 function sourcesAnswer(nodes: ConversationNode[]): ConversationNode[] {
   return nodes.map((node) =>
-    node.id === VIEW_IDS.r2 ? { ...node, informed_by: [] } as ConversationNode : node
+    node.id === VIEW_IDS.r2 ? ({ ...node, informed_by: [] } as ConversationNode) : node
   );
 }
 
@@ -368,10 +368,10 @@ test("a further answer that informed a statement stands beside it in full: its q
     expect(words(beside)).toContain(
       "On a wide screen, should a requirement and its source stand side by side?"
     );
-    expect(words(beside.querySelector("[data-view-chosen]") ?? beside).trim()).toBe(
-      "Side by side"
+    expect(words(beside.querySelector("[data-view-chosen]") ?? beside).trim()).toBe("Side by side");
+    const link = beside.querySelector<HTMLAnchorElement>(
+      `a[data-view-open="${VIEW_ROWS.answer2}"]`
     );
-    const link = beside.querySelector<HTMLAnchorElement>(`a[data-view-open="${VIEW_ROWS.answer2}"]`);
     if (link === null) throw new Error("the decision has no link to its place");
     await userEvent.setup().click(link);
     expect(view.opened).toEqual([VIEW_ROWS.answer2]);

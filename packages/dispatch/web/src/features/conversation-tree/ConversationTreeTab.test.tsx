@@ -38,8 +38,8 @@ import {
   KEY,
   READER,
   sampleAsks,
-  samplePage,
   sampleNodes,
+  samplePage,
   treeNode,
 } from "./tree-fixtures";
 import { TREE_WORDS } from "./tree-words";
@@ -2828,7 +2828,10 @@ const decidedUnder = (row: HTMLElement): readonly string[] =>
     (each) => each.getAttribute("data-tree-decided") ?? ""
   );
 
-function informedBy(nodes: ConversationNode[], named: Record<string, string[]>): ConversationNode[] {
+function informedBy(
+  nodes: ConversationNode[],
+  named: Record<string, string[]>
+): ConversationNode[] {
   return nodes.map((node) =>
     named[node.id] === undefined
       ? node
