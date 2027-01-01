@@ -41,7 +41,6 @@ export interface Word {
   isHeldOpen: boolean;
   wasGranted: boolean;
   goesOn: boolean;
-  mayGoOnce: boolean;
   isForced: boolean;
   mustLook: boolean;
   claims: number;
@@ -294,7 +293,6 @@ export class RoleJudge {
       isHeldOpen: false,
       wasGranted: false,
       goesOn: false,
-      mayGoOnce: false,
       isForced: false,
       mustLook: false,
       claims: 0,
@@ -422,10 +420,10 @@ export class RoleJudge {
       this.fail("a claim goes before the library has asked who took the role");
     }
     if (word?.isEnded && this.told?.kind === "lost") {
-      if (word.goesOn || word.mayGoOnce) word.isEnded = false;
+      if (word.goesOn) word.isEnded = false;
       else this.fail("a claim goes for a role that the host knows as lost");
     }
-    if (word !== undefined) Object.assign(word, { goesOn: false, mayGoOnce: false });
+    if (word !== undefined) word.goesOn = false;
     const others = this.#calls.of("claim").filter(({ id }) => id !== flight.id);
     if (!this.isWish && !others.some(({ isSettled }) => !isSettled)) {
       this.fail("a claim goes for a role that the host has let go");
@@ -703,7 +701,12 @@ export class RoleJudge {
     }
     const { claims } = word ?? { claims: 0 };
     const isHidden = answer.result === "no_lease" && isOfWord && !saysWho && this.#isKept;
-    const isOpenByAge = isHidden && word?.isHeldOpen === true && !this.isClaimOut();
+    const isSettledByAge = isHidden && word?.isHeldOpen === true && !this.isClaimOut();
+    if (isSettledByAge) {
+      word.isHeldOpen = false;
+      if (told?.kind === "lost") word.isEnded = true;
+      else word.kind = "want";
+    }
     const isKnownFree = freeEpoch !== undefined || this.newest.who === NOBODY;
     const isFound =
       this.isBlind && isOfWord && word?.isEnded === false && isKnownFree && this.free?.at === now;
@@ -727,14 +730,10 @@ export class RoleJudge {
           this.fail(`after ${what} nothing asks at once who has the role`);
         }
         const isLossNew = this.told !== told && this.told?.kind === "lost";
-        const isEitherWay = isOpenByAge && this.told?.kind === "lost";
-        if (isEitherWay && word.claims === claims) {
-          Object.assign(word, { isEnded: true, isHeldOpen: false, mayGoOnce: !isLossNew });
-        }
         if (isLossNew && isEarlierTry) {
           this.fail("the refusal of an earlier try is told as a loss");
         }
-        if (isLossNew && verb === "read" && !saysWho && !isEitherWay) {
+        if (isLossNew && verb === "read" && !saysWho) {
           this.fail("a look is told that is older than what the library knows of the holder");
         }
         const last = told?.kind === "lost" ? told.holder : undefined;

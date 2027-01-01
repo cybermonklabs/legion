@@ -881,6 +881,13 @@ function heldOpenBy({ word, claims, shown }: Lease): SentClaim | undefined {
   return claims.filter((one) => !one.isOld && canStillWin([one], shown, HOLDS_OPEN_MS)).at(-1);
 }
 
+function isLeftToLook(lease: Lease): boolean {
+  const { word, known, said } = lease;
+  const hasHeardLost = said?.notice.kind === "lost" && said.word === word.number;
+  const isSettled = word.isLeftToKnown && isKept(lease, known) && heldOpenBy(lease) === undefined;
+  return isSettled && !hasHeardLost;
+}
+
 function later(one: SentRead, { call, at }: SentRead): SentRead {
   return call > one.call ? { call, at } : one;
 }
@@ -998,6 +1005,9 @@ export function readAnswered(
   const isUnproved = without.isUnproved && isOwn;
   const lease = { ...withoutOldRelease(without, call, said), isUnproved };
   const judgement = judged(lease, read, said);
+  if (said.known.kind === "nobody" && judgement.says === "nothing" && isLeftToLook(lease)) {
+    return claimsLater(heldByNobodyKnown(lease), now, random);
+  }
   const found = foundBy(lease, read, judgement, now);
   const change = applied(found, call, judgement, now, random, "look");
   const { word } = change.lease;
