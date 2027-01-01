@@ -186,11 +186,12 @@ type link struct {
 
 	early atomic.Bool
 
-	changing sync.Mutex
-	wanting  time.Time
-	mu       sync.Mutex
-	asked    asked
-	trouble  error
+	changing  sync.Mutex
+	wanting   time.Time
+	elsewhere time.Time
+	mu        sync.Mutex
+	asked     asked
+	trouble   error
 }
 
 func (l *link) connection(up bool, err error) {
@@ -237,8 +238,12 @@ func (l *link) register(ctx context.Context) error {
 	defer l.changing.Unlock()
 	own := l.wants()
 	if _, err := l.registerNow(ctx, nil); err != nil {
+		if l.cutOff(err) {
+			return nil
+		}
 		return err
 	}
+	l.served()
 	if err := l.keepRole(ctx, own); err != nil {
 		return fmt.Errorf("the session's role: %w", err)
 	}
