@@ -410,6 +410,13 @@ export const issueTimelineQuery = (key: string) =>
     meta: { discardOnAccessRefusal: true },
   });
 
+export const issueMilestonesQuery = (key: string) =>
+  queryOptions({
+    queryKey: ["issue", key, "milestones"],
+    queryFn: () => api.getIssueMilestones(key),
+    meta: { discardOnAccessRefusal: true },
+  });
+
 export const issueCommentsKey = (key: string) => ["comments", key] as const;
 
 export const issueAsksQuery = (key: string) =>

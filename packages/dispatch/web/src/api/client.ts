@@ -2373,6 +2373,16 @@ export class DispatchApiClient {
     return timeline;
   }
 
+  async getIssueMilestones(key: string) {
+    const { milestones } = await this.read(
+      "/api/v2/issues/{key}",
+      { key },
+      { exclude: ["artifacts"], include: ["milestones"] }
+    );
+    if (milestones === undefined) throw notOfferedYetError();
+    return milestones;
+  }
+
   getHandoff(id: string) {
     return this.read("/api/v1/handoffs/{id}", { id });
   }

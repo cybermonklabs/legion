@@ -1567,6 +1567,9 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
       },
       { exact: true, queryKey: ["issue", issue, "timeline"] },
       timelinesListing([issue]),
+      ...(event.type === "plan.recorded"
+        ? [{ exact: true, queryKey: ["issue", issue, "milestones"] }]
+        : []),
     ];
   }
   if (event.type === "milestone.recorded") {
@@ -1574,6 +1577,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     return [
       { exact: true, queryKey: ["issue", key] },
       { exact: true, queryKey: ["issue", key, "full"] },
+      { exact: true, queryKey: ["issue", key, "milestones"] },
     ];
   }
   if (event.type === "priority.updated") {

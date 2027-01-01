@@ -1,5 +1,6 @@
 import type {
   IssueTimeline,
+  MilestoneRead,
   TimelineChildIssue,
   TimelineOutput,
   TimelineTask,
@@ -18,7 +19,7 @@ import {
   useState,
 } from "react";
 import { flushSync } from "react-dom";
-import { issueTimelineQuery } from "../../../api/queries";
+import { issueMilestonesQuery, issueTimelineQuery } from "../../../api/queries";
 import { focusLost } from "../../../components/focus-place";
 import { LoadingLine } from "../../../components/LoadingLine";
 import { SegmentedControl } from "../../../components/SegmentedControl";
@@ -103,6 +104,8 @@ import {
   longInStatus,
   STATUS_LIMIT,
 } from "./timeline-children";
+import { type MilestoneItem, milestoneItems, outsideMilestones } from "./timeline-milestone-rows";
+import { milestoneParts } from "./timeline-milestones";
 import { TIMELINE_WORDS } from "./timeline-words";
 
 export interface TimelineProps {
@@ -139,6 +142,7 @@ function rowPlaces(row: HTMLElement): readonly HTMLElement[] {
 
 export function Timeline({ issueKey, ...shown }: TimelineProps): ReactNode {
   const read = useQuery(issueTimelineQuery(issueKey));
+  const milestones = useQuery(issueMilestonesQuery(issueKey));
   const readingAgain = read.data === undefined && read.isFetched && !read.isError;
   const section = useRef<HTMLElement | null>(null);
   const place = useRef<ChartPlace | undefined>(undefined);
@@ -218,6 +222,7 @@ export function Timeline({ issueKey, ...shown }: TimelineProps): ReactNode {
           <TimelineChart
             place={place}
             placing={placing}
+            milestones={milestones.data}
             read={read.data}
             section={section}
             {...shown}
@@ -345,7 +350,7 @@ interface OutputsItem {
   readonly key: string;
 }
 
-type Row = ChildFold | ChildItem | Fold | OutputsItem | TimelineTask;
+type Row = ChildFold | ChildItem | Fold | MilestoneItem | OutputsItem | TimelineTask;
 
 const OUTPUTS_ROW = "+outputs";
 
@@ -392,6 +397,7 @@ const MOST_TICKS = 12;
 function TimelineChart({
   holdsEscape = false,
   land,
+  milestones,
   onFocusRow,
   onLand,
   only,
@@ -402,6 +408,7 @@ function TimelineChart({
   section,
   taskText,
 }: Omit<TimelineProps, "issueKey"> & {
+  readonly milestones: readonly MilestoneRead[] | undefined;
   readonly place: RefObject<ChartPlace | undefined>;
   readonly placing: RefObject<boolean>;
   readonly read: IssueTimeline;
@@ -480,6 +487,20 @@ function TimelineChart({
   }, [all, only, order]);
   const outputs = only === undefined ? read.outputs : [];
   const own = useMemo(() => tasks.filter((task) => !isChild(task)), [tasks]);
+  const milestoneRows = useMemo(
+    () =>
+      milestoneItems(
+        only === undefined ? (milestones ?? []) : [],
+        all,
+        own,
+        planned,
+        now,
+        clock,
+        ratio
+      ),
+    [all, clock, milestones, now, only, own, planned, ratio]
+  );
+  const unmilestoned = useMemo(() => outsideMilestones(own, milestoneRows), [milestoneRows, own]);
   const children = useMemo(
     () => (only === undefined ? read.child_issues : []),
     [only, read.child_issues]
@@ -644,11 +665,13 @@ function TimelineChart({
     };
   });
   const [reveal, setReveal] = useState<string | undefined>(undefined);
-  const folds = useMemo(() => foldRuns(own, now), [now, own]);
+  const folds = useMemo(() => foldRuns(unmilestoned, now), [now, unmilestoned]);
   const landFold =
     land === undefined
       ? undefined
-      : folds.find((row) => "tasks" in row && row.tasks.some((task) => task.key === land))?.key;
+      : [...milestoneRows, ...folds].find(
+          (row) => "tasks" in row && row.tasks.some((task) => task.key === land)
+        )?.key;
   useLayoutEffect(() => {
     if (landFold === undefined) return;
     setOpened((held) => (held.has(landFold) ? held : new Set(held).add(landFold)));
@@ -666,6 +689,9 @@ function TimelineChart({
     ];
     const shown = (key: string) => !shut.has(key) && (opened.has(key) || key === landFold);
     return [
+      ...milestoneRows.flatMap((item): readonly Row[] =>
+        shown(item.key) ? [item, ...item.tasks] : [item]
+      ),
       ...folds.flatMap((row): readonly Row[] =>
         "tasks" in row && shown(row.key) ? [row, ...row.tasks] : [row]
       ),
@@ -675,7 +701,7 @@ function TimelineChart({
       ),
       ...(outputs.length === 0 ? [] : [{ bare: true as const, key: OUTPUTS_ROW }]),
     ];
-  }, [folds, groups, landFold, opened, outputs.length, shut]);
+  }, [folds, groups, landFold, milestoneRows, opened, outputs.length, shut]);
   const rowOf = useMemo(() => new Map(rows.map((row) => [row.key, row])), [rows]);
   useEffect(() => {
     const keyDown = (event: KeyboardEvent) => {
@@ -825,6 +851,14 @@ function TimelineChart({
         "data-timeline-fold": "",
       };
     }
+    if ("milestone" in row) {
+      return {
+        ...base,
+        "aria-expanded": String(unfolded(key)),
+        "data-timeline-fold": "",
+        "data-timeline-milestone": row.milestone.id,
+      };
+    }
     if ("tasks" in row) {
       return { ...base, "aria-expanded": String(unfolded(key)), "data-timeline-fold": "" };
     }
@@ -856,6 +890,15 @@ function TimelineChart({
                     ? undefined
                     : days(closes[0].from, (closes.at(-1) ?? closes[0]).from)
                 ),
+        });
+      }
+      if ("milestone" in row) {
+        return milestoneParts({
+          frame,
+          milestone: row.milestone,
+          onToggle: () => toggle(key),
+          open: unfolded(key),
+          standing: row.standing,
         });
       }
       if ("tasks" in row) {

@@ -103,6 +103,30 @@ export const TIMELINE_WORDS = {
     `, not counting the ${count} ${count === 1 ? "task" : "tasks"} left out`,
   finish_edge: (day: string) => `Finish ${day}`,
   finish_late: (due: string) => `Late: due ${due}.`,
+  milestone_late: (due: string) => `Late: due ${due}.`,
+  milestone_may_be_late: (due: string) => `May be late: due ${due}.`,
+  milestone_due: (due: string) => `Due ${due}.`,
+  milestone_no_due: "No due day.",
+  milestone_expected: (day: string) => ` Expected ${day}.`,
+  milestone_no_end: (unseen: number) =>
+    unseen > 0
+      ? ` No expected end: ${unseen} of its tasks ${unseen === 1 ? "is" : "are"} not on this timeline.`
+      : " No expected end: some of its tasks have no date.",
+  milestone_done: (day: string, late: number, due: string | undefined) =>
+    late > 0 && due !== undefined
+      ? `Done ${day}, ${late} ${late === 1 ? "day" : "days"} after the due day, ${due}.`
+      : `Done ${day}.`,
+  milestone_finished: "All tasks finished, not marked done.",
+  milestone_empty: "No tasks in the plan.",
+  milestone_tasks: (done: number, of: number) => `${done} of ${of} tasks finished`,
+  milestone_unseen: (count: number) => `, ${count} not on this timeline`,
+  milestone_missing: (count: number) => `, ${count} no longer in the plan`,
+  milestone_hours: (used: string, expected: string) => `${used} used of ${expected} expected`,
+  milestone_unestimated: (count: number) =>
+    `, ${count} ${count === 1 ? "task" : "tasks"} without an estimate`,
+  milestone_range: (early: string, last: string) => `Expected between ${early} and ${last}.`,
+  milestone_set_by: (who: string, day: string) => `Due day set by ${who} on ${day}.`,
+  milestone_diamond: (name: string, due: string) => `${name}: due ${due}`,
   finish_may_be_late: (due: string) => `It may be late: due ${due}.`,
   finish_estimates_only: "Hours as the agents wrote them.",
   finish_no_history: "Hours as the agents wrote them, no history yet.",
