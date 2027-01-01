@@ -1,0 +1,5 @@
+busy-in-a-hook|claude||2.1.355||handled/busy-in-a-hook|
+busy-in-a-compaction|claude||2.1.355||handled/busy-in-a-compaction|
+busy-in-a-typed-shell|claude||2.1.355||handled/busy-in-a-typed-shell|
+busy-in-a-dialog|claude||2.1.355||handled/busy-in-a-dialog|
+busy-in-a-tool|claude||2.1.355||handled/busy-in-a-tool|
