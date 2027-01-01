@@ -11,6 +11,7 @@ import { viewportAt } from "./issue-page";
 import { withIssuePage } from "./issue-page-option";
 import { highlightedRow, refPicker } from "./ref-picker";
 import { expect, type Locator, type Page } from "./test";
+import { ask } from "./tree-arrivals";
 import { chords, liveComposer, pressKey, type Reading, reading } from "./undo-reading";
 import { readIssue } from "./undo-reads";
 import { type ClaimedRun, type InputTimes, inputClock } from "./undo-timing";
@@ -176,9 +177,9 @@ export async function answerBoxIn(
       .locator(`[data-dispatch-ask-block="${OPEN_QUESTION_BLOCK_ID}"]`)
       .getByTestId(`ask-${asked}`);
   } else {
-    const ask = await createAsk(issue.key, { question: "Which way does it go?" }, asSession());
+    const placed = await ask(issue.key, `dispatch://${issue.key}`, "Which way does it go?");
     await page.goto(`/issues/${issue.key}/conversation?conversation=tree`);
-    question = page.locator(`[data-tree-row="ask/${ask.id}"]`);
+    question = page.locator(`[data-tree-row="ask/${placed}"]`);
   }
   const field = question.locator("[data-ask-answer]");
   await expect(field).toHaveValue("");

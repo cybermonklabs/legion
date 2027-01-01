@@ -55,8 +55,20 @@ function pathOverlaps(page: Page): Promise<string[]> {
       if (node.parentElement?.closest(".sr-only") != null) continue;
       const range = document.createRange();
       range.selectNodeContents(node);
-      const box = range.getBoundingClientRect();
-      if (box.width > 0) words.push({ box, text: node.textContent ?? "" });
+      const whole = range.getBoundingClientRect();
+      const holder = node.parentElement;
+      const cut =
+        holder !== null && getComputedStyle(holder).overflowX !== "visible"
+          ? holder.getBoundingClientRect()
+          : whole;
+      const left = Math.max(whole.left, cut.left);
+      const right = Math.min(whole.right, cut.right);
+      if (right > left) {
+        words.push({
+          box: new DOMRect(left, whole.top, right - left, whole.height),
+          text: node.textContent ?? "",
+        });
+      }
     }
     if (words.length < 2) return ["nothing read: the path draws fewer than two words"];
     return words.flatMap(({ box, text }, at) =>
@@ -87,6 +99,7 @@ test("on a touch screen Details stands whole in the head down to 280 px, also in
       await expect(details).toHaveCount(1);
       await assertWhole(details);
       expect(await pressFaults(details, HEAD_CONTROLS), `Details at ${width} px`).toEqual([]);
+      expect(await pathOverlaps(page), `the path at ${width} px`).toEqual([]);
       await assertPageFits(page);
     }
     await setDefaultFont(page, 32);

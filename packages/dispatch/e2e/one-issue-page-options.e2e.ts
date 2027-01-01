@@ -1,9 +1,9 @@
 /** @stack real Dispatch stores the question, and a real browser presses the line of its option in
  *  the Conversation of the one issue page. */
 
-import { createAsk, createIssue, createProject } from "./api";
-import { asSession } from "./inbox-threads";
+import { createIssue, createProject } from "./api";
 import { expect, test } from "./test";
+import { ask } from "./tree-arrivals";
 import { withAlice } from "./users";
 
 // SLOW(>=2s): a load of the tree at each of two widths.
@@ -12,11 +12,7 @@ test("with a mouse an open question's option takes a press at the end of its lin
 }) => {
   await createProject({ key: "OPTION", name: "Options" });
   const { key } = await createIssue({ project: "OPTION", title: "A question with two options" });
-  const ask = await createAsk(
-    key,
-    { options: [{ label: "Yes" }, { label: "No" }], question: "Does the list keep its pages?" },
-    asSession()
-  );
+  const question = await ask(key, `dispatch://${key}`, "Does the list keep its pages?");
   await withAlice(browser, async (page) => {
     for (const { label, width } of [
       { label: "Yes", width: 1280 },
@@ -25,7 +21,7 @@ test("with a mouse an open question's option takes a press at the end of its lin
       const at = `at ${width} px`;
       await page.setViewportSize({ height: 800, width });
       await page.goto(`/issues/${key}/conversation?conversation=tree&issue_page=new`);
-      const row = page.locator(`[data-tree-row="ask/${ask.id}"]`);
+      const row = page.locator(`[data-tree-row="ask/${question}"]`);
       const option = row.getByRole("radio", { exact: true, name: label });
       await expect(option, `an option is picked ${at} before a press`).not.toBeChecked();
       const line = row.locator("label", { has: option });

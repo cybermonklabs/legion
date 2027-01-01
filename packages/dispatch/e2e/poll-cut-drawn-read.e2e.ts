@@ -6,7 +6,6 @@ import { expectPane, openColumn, openRow, pane } from "./agent-workspace";
 import { boxSession, type FakeSession, setLiveSessions } from "./agents";
 import {
   claimIssue,
-  createAsk,
   createComment,
   createIssue,
   createProject,
@@ -19,6 +18,7 @@ import { threadsPath } from "./issue-page-threads";
 import { navigateInApp } from "./sends";
 import { settledState } from "./settled";
 import { expect, type Page, test } from "./test";
+import { ask, comment } from "./tree-arrivals";
 import { asUser } from "./users";
 import {
   AGENTS,
@@ -219,38 +219,28 @@ async function seedWalk() {
     claimIssue(p.key, { ...writer(pHolder.session_id, pHolder.title), token }),
     claimIssue(q.key, { ...writer(qHolder.session_id, qHolder.title), token }),
   ]);
-  const askE = await createAsk(
-    p.key,
-    { question: "Which rollout goes first?" },
-    writer(pHolder.session_id, pHolder.title)
-  );
-  const askF = await createAsk(
-    p.key,
-    { question: "Which ledger goes next?" },
-    writer(pHolder.session_id, pHolder.title)
-  );
-  const sLine = await createComment(p.key, {
-    ask_id: askE.id,
-    body: `dispatch://${cited.key}/comment/${sPost.id}`,
-  });
-  const tLine = await createComment(p.key, {
-    ask_id: askF.id,
-    body: `dispatch://${cited.key}/comment/${tPost.id}`,
-  });
+  const holder = writer(pHolder.session_id, pHolder.title).actor;
+  const top = `dispatch://${p.key}`;
+  const askE = await ask(p.key, top, "Which rollout goes first?", holder);
+  const askF = await ask(p.key, top, "Which ledger goes next?", holder);
+  const citing = (under: string, post: string) =>
+    comment(p.key, `${top}/ask/${under}`, `dispatch://${cited.key}/comment/${post}`, false);
+  const sLine = await citing(askE, sPost.id);
+  const tLine = await citing(askF, tPost.id);
   const moveTo = await createComment(
     p.key,
     { body: "Picking this up." },
     writer(pHolder.session_id, pHolder.title)
   );
   return {
-    askE: askE.id,
-    askF: askF.id,
+    askE,
+    askF,
     citedKey: cited.key,
     moveTo: moveTo.id,
     p: p.key,
     q: q.key,
-    sLine: sLine.id,
-    tLine: tLine.id,
+    sLine,
+    tLine,
   };
 }
 

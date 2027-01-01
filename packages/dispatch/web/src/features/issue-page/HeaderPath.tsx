@@ -35,7 +35,9 @@ function AncestorLink({
       to={buildIssuePath({ key: ancestor.key, kind: "issue" })}
       {...authorText}
     >
-      <span className="shrink-0 underline underline-offset-2">{ancestor.key}</span>
+      <span className="shrink-0 underline underline-offset-2 max-[761px]:min-w-0 max-[761px]:shrink max-[761px]:truncate">
+        {ancestor.key}
+      </span>
       {title === undefined ? null : (
         <>
           <span
@@ -76,7 +78,7 @@ export function HeaderPath({
       </span>
       {drawn.map((ancestor, index) => (
         <span
-          className={`flex items-center gap-x-1 ${index === drawn.length - 1 ? "min-w-0" : "shrink-0"}`}
+          className={`flex items-center gap-x-1 ${index === drawn.length - 1 ? "min-w-0" : "shrink-0 max-[761px]:min-w-0 max-[761px]:shrink"}`}
           key={ancestor.key}
         >
           <AncestorLink ancestor={ancestor} parent={index === drawn.length - 1} />

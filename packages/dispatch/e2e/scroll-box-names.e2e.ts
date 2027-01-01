@@ -1,4 +1,4 @@
-import { answerAsk, createComment, createHandoff, createIssue, createProject } from "./api";
+import { answerAsk, createHandoff, createIssue, createProject } from "./api";
 import { documentEditor, indexedBlockAsk, openSpec } from "./editor";
 import { expectTimeout } from "./expect-timeout";
 import { wideNoteTable } from "./issue-page-g";
@@ -15,6 +15,7 @@ import {
   walkTabStops,
 } from "./scroll-box-stops";
 import { expect, type Page, test } from "./test";
+import { comment } from "./tree-arrivals";
 import { withAlice } from "./users";
 
 const SWEEP_SIZES = [
@@ -69,13 +70,16 @@ test("on the pages of an issue's own words, every box that scrolls, found by com
     const refusals: string[] = [];
     await createProject({ key: OWN_PROJECT, name: "Sweep" });
     const issue = await createIssue({ project: OWN_PROJECT, title: "Wide code in a comment" });
-    const comment = await createComment(issue.key, {
-      body: `${COMMENT_WORDS}\n\n\`\`\`text\n${COMMENT_COMMAND}\n\`\`\`\n`,
-    });
+    const placed = await comment(
+      issue.key,
+      `dispatch://${issue.key}`,
+      `${COMMENT_WORDS}\n\n\`\`\`text\n${COMMENT_COMMAND}\n\`\`\`\n`,
+      false
+    );
     const unreadWords: string[] = [];
     for (const size of SWEEP_SIZES) {
       await page.setViewportSize(size);
-      for (const shown of conversationPages(issue.key, comment.id)) {
+      for (const shown of conversationPages(issue.key, placed)) {
         const where = `${shown.name} at ${size.width}`;
         await page.goto(shown.address);
         await expectRunsPast(
@@ -197,7 +201,12 @@ test("a wide table holding a link, a wide code block and a wide Mermaid preview,
   test.setTimeout(180_000);
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", spec: wideSpec(), title: "Wide blocks" });
-  const comment = await createComment(issue.key, { body: WIDE_BLOCKS.join("\n\n") });
+  const placed = await comment(
+    issue.key,
+    `dispatch://${issue.key}`,
+    WIDE_BLOCKS.join("\n\n"),
+    false
+  );
   const decision = await indexedBlockAsk(issue.key, "decision");
   await answerAsk(decision.id, {
     expected_edited_at: null,
@@ -234,7 +243,7 @@ test("a wide table holding a link, a wide code block and a wide Mermaid preview,
 
     expectNoUnnamedScrollStop(walks);
 
-    for (const shown of conversationPages(issue.key, comment.id)) {
+    for (const shown of conversationPages(issue.key, placed)) {
       await page.goto(shown.address);
       const words = page.locator(shown.words);
       await expectRunsPast(

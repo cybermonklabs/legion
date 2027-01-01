@@ -32,6 +32,10 @@ export async function openDetailsDrawer(page: Page): Promise<Locator> {
       "the page's dock does not hold Details"
     ).toHaveCount(1);
   }
+  await expect(
+    page.getByTestId("issue-details-control"),
+    "the head draws no Details control"
+  ).toBeVisible();
   if (!(await details.isVisible())) await page.keyboard.press("Shift+M");
   await expect(details, "Details is not open").toBeVisible();
   return details;

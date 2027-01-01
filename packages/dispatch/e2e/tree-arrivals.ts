@@ -46,10 +46,15 @@ async function ownedComment(
   return ((await response.json()) as { readonly id: string }).id;
 }
 
-async function ask(key: string, under: string, question: string): Promise<string> {
+export async function ask(
+  key: string,
+  under: string,
+  question: string,
+  actor: { readonly id: string; readonly kind: "session" } = SESSION
+): Promise<string> {
   const response = await fetch(new URL(`/api/v2/issues/${key}/asks`, baseUrl), {
     body: JSON.stringify({
-      actor: SESSION,
+      actor,
       options: [{ label: "Yes" }, { label: "No" }],
       question,
       under,
