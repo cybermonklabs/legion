@@ -669,6 +669,8 @@ func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause 
 		}
 	case record.PlanRecord:
 		told = r.recordDropped(row, "plan", value.ID, cause)
+	case record.RoleFailure:
+		told = r.recordDropped(row, "role failure", roleFailureKey(value), cause)
 	case record.AttestationRecord:
 		key := fmt.Sprintf("%d/%s/%s/%d", value.Generation, value.Task, value.Attester, value.Place)
 		if errors.Is(cause, errAttestationNoStep) {
@@ -940,6 +942,8 @@ func permanentRefusal(row record.OutboxRow, err error) bool {
 	case record.OutboxKindTaskLaunchExecution:
 		var refusal *dispatch.Error
 		return errors.As(err, &refusal) && (refusal.Status == http.StatusBadRequest || refusal.Status == http.StatusConflict)
+	case record.OutboxKindRoleFailure:
+		return roleFailureRefused(err)
 	case record.OutboxKindHookPrompt:
 		var undelivered *keptRoleMessageUndelivered
 		return errors.As(err, &undelivered)
@@ -1098,6 +1102,8 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 			return errors.New("Dispatch client cannot write task launch execution")
 		}
 		return client.PutTaskLaunchExecution(ctx, value.SourceIssue, value.Attempt, value.Launch, value.Execution)
+	case record.RoleFailure:
+		return r.publishRoleFailure(ctx, row, value)
 	case record.CheckWakeDue:
 		return r.checkWake(ctx, row, value)
 	case record.CheckBound:
@@ -2502,7 +2508,7 @@ func (r *outbox) roleMessage(ctx context.Context, row record.OutboxRow, payload 
 	if payload.Conflict != nil {
 		return r.conflictRoleMessage(ctx, row, payload)
 	}
-	var stopped int64
+	var heldBy int64
 	var recipientRole claim.Role
 	if r.supervisor != nil {
 		var older bool
@@ -2525,13 +2531,13 @@ func (r *outbox) roleMessage(ctx context.Context, row record.OutboxRow, payload 
 		if err := r.awaitsBootStart(ctx, held, row.Issue+"'s role message for "+payload.Role); err != nil {
 			return err
 		}
-		if stopped, err = r.heldMessageOwed(ctx, row, held); err != nil {
+		if heldBy, err = r.heldMessageOwed(ctx, row, held); err != nil {
 			return err
 		}
-		if stopped != 0 {
+		if heldBy != 0 {
 			if turn, parked := parkedLaunch(held); parked {
-				return r.parkedWait(turn, fmt.Sprintf("%s's role message for %s, owed to the role since pause %d stopped it, waits for the role's launch, which the wake pacing holds until %s",
-					row.Issue, payload.Role, stopped, turn.UTC().Format(time.RFC3339)))
+				return r.parkedWait(turn, fmt.Sprintf("%s's role message for %s, held by pause %d, waits for the role's launch, which the wake pacing holds until %s",
+					row.Issue, payload.Role, heldBy, turn.UTC().Format(time.RFC3339)))
 			}
 		}
 	}
@@ -2543,9 +2549,9 @@ func (r *outbox) roleMessage(ctx context.Context, row record.OutboxRow, payload 
 		return wait.Errorf("%s's role message for %s waits for its holder, whose session is %s: %w",
 			row.Issue, payload.Role, notify.StateUnresponsive, err)
 	}
-	if stopped != 0 && errors.Is(err, notify.ErrNoHolder) {
-		return wait.Routine(wait.Errorf("%s's role message for %s waits for the role's session to hold its topic: pause %d stopped the role, which is coming back or has not claimed its topic yet: %w",
-			row.Issue, payload.Role, stopped, err))
+	if heldBy != 0 && errors.Is(err, notify.ErrNoHolder) {
+		return wait.Routine(wait.Errorf("%s's role message for %s, held by pause %d, waits for the role's session to hold its topic: %w",
+			row.Issue, payload.Role, heldBy, err))
 	}
 	var refused notify.ErrRefusedByHolder
 	var denied notify.ErrPublishDenied
@@ -2570,27 +2576,35 @@ func (r *outbox) roleMessage(ctx context.Context, row record.OutboxRow, payload 
 }
 
 func (r *outbox) heldMessageOwed(ctx context.Context, row record.OutboxRow, view supervise.ClaimView) (int64, error) {
-	if row.HeldByPause == 0 || view.Issue == "" || view.Gone() {
+	if row.HeldByPause == 0 || view.Issue == "" || view.Gone() || view.Over || view.StopHolds() {
 		return 0, nil
 	}
 	pause, err := r.trees.StoppedByAPause(ctx, view.Token)
-	if err != nil || pause == 0 {
+	if err != nil {
 		return 0, err
 	}
-	if view.RunsNothing() {
+	starting := view.BootRelaunchOwed || view.WakeWaiting != nil && supervise.StartsProcess(view.WakeWaiting.Kind)
+	restartingTask := view.EndKeptTask && !view.ProcessEndedAt().IsZero()
+	if pause == 0 && view.RunsNothing() && !starting && !restartingTask {
+		return 0, nil
+	}
+	if pause == 0 || view.RunsNothing() {
 		if coming, err := r.issueInWorkflow(ctx, view.Issue); err != nil || !coming {
 			return 0, err
 		}
 	}
-	return pause, nil
+	if pause != 0 {
+		return pause, nil
+	}
+	return row.HeldByPause, nil
 }
 
 func (r *outbox) issueInWorkflow(ctx context.Context, key string) (bool, error) {
-	issue, err := r.issue(ctx, key)
-	if err != nil {
+	issue, err := r.recordedIssue(ctx, key)
+	if err != nil || issue == nil {
 		return false, err
 	}
-	root, err := r.root(ctx, issue)
+	root, err := r.root(ctx, *issue)
 	if err != nil || root == nil {
 		return false, err
 	}
@@ -2720,9 +2734,6 @@ func (r *outbox) updateAsk(ctx context.Context, row record.OutboxRow, payload re
 	}
 	topic := notify.RoleTopicPrefix + string(token)
 	fields := []any{"row", row.ID, "issue", row.Issue, "round", payload.Round, "pod", payload.Pod, "claim", string(token), "role", payload.Role, "topic", topic}
-	if hook := r.release.runningHook(); hook != nil && payload.Round == projectReleaseRound(hook.id) {
-		return r.publishReleaseAsk(ctx, row, payload, *hook, token, topic, fields)
-	}
 	machine, found := r.supervisor.Machine(token)
 	view, err := r.heldClaim(ctx, nil, token)
 	if err != nil {
@@ -2758,33 +2769,6 @@ func (r *outbox) updateAsk(ctx context.Context, row record.OutboxRow, payload re
 		r.log.Info("outbox update ask finished without a publish: the claim's session has ended", fields...)
 	case supervise.UpdateAskAnswered:
 		r.log.Info("outbox update ask finished without a publish: the role has answered its round", fields...)
-	}
-	return nil
-}
-
-func (r *outbox) publishReleaseAsk(ctx context.Context, row record.OutboxRow, payload record.UpdateAsk, asks releaseAskHook, token claim.Token, topic string, fields []any) error {
-	r.log.Info("outbox update ask of the running project release; it is published without the claim's round", fields...)
-	now := r.now
-	if asks.clockNow != nil {
-		now = asks.clockNow
-	}
-	waits := now().Before(asks.bound)
-	noHolder := "outbox update ask of the running project release finished undelivered: no live session held the role by the release's bound"
-	if waits {
-		noHolder = "outbox update ask of the running project release waits: no live session holds the role yet"
-	}
-	answer, err := r.publishToRole(ctx, row, topic, payload.Role, payload.Message(row.Issue), noHolder, fields...)
-	switch {
-	case err != nil:
-		return fmt.Errorf("publish the ask of round %s for %s to its %s: %w", payload.Round, row.Issue, payload.Role, err)
-	case answer == roleUnread:
-		return nil
-	case answer == roleReached:
-		asks.reached(token)
-		r.log.Info("outbox update ask published to the role topic", fields...)
-	case waits:
-		return wait.Errorf("the ask of round %s for %s waits for a session to hold its %s's topic, until the release's bound %s",
-			payload.Round, row.Issue, payload.Role, asks.bound.UTC().Format(time.RFC3339))
 	}
 	return nil
 }

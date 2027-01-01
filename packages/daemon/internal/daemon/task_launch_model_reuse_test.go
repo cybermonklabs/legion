@@ -64,7 +64,7 @@ func TestTypedTaskLaunchDoesNotBindAnIncompatibleReadyWorker(t *testing.T) {
 			r.sup.deps.SessionLost = func(c supervise.Claim, _ supervise.SessionLoss, detail string) {
 				loss <- replacementNotice{c.Token, c.Abandoned.Session, c.Generation, detail}
 			}
-			life, err := st.OpenTreeLifecycle(ctx, r.project, custodyTestIssue, treelifecycle.AuthorityWorkflow)
+			_, err := st.OpenTreeLifecycle(ctx, r.project, custodyTestIssue, treelifecycle.AuthorityWorkflow)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -74,7 +74,7 @@ func TestTypedTaskLaunchDoesNotBindAnIncompatibleReadyWorker(t *testing.T) {
 				t.Fatal(err)
 			}
 			prior, _, err := createPinnedForTest(t, r.sup, ctx, supervise.Claim{Token: worker, Project: r.project,
-				Issue: custodyTestIssue, Tree: custodyTestIssue, TreeEpoch: life.Epoch, Role: claim.RoleImplementer,
+				Issue: custodyTestIssue, Tree: custodyTestIssue, Role: claim.RoleImplementer,
 				State: supervise.StateQueued})
 			if err != nil {
 				t.Fatal(err)
@@ -268,7 +268,7 @@ func TestTheAskOfAKeyedAgentIsAnsweredItsNextTasksDelivery(t *testing.T) {
 	r.sup.store, r.sup.deps.Store = st, st
 	r.sup.deps.TaskClaim, r.sup.deps.TaskProcessHeld = st.HasTaskClaim, st.TaskProcessHeld
 	r.sup.deps.Specs = reuseModelSpecs{specs{models: []string{model}}}
-	life, err := st.OpenTreeLifecycle(ctx, r.project, custodyTestIssue, treelifecycle.AuthorityWorkflow)
+	_, err := st.OpenTreeLifecycle(ctx, r.project, custodyTestIssue, treelifecycle.AuthorityWorkflow)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -277,7 +277,7 @@ func TestTheAskOfAKeyedAgentIsAnsweredItsNextTasksDelivery(t *testing.T) {
 		t.Fatal(err)
 	}
 	m, _, err := createPinnedForTest(t, r.sup, ctx, supervise.Claim{Token: worker, Project: r.project, Issue: custodyTestIssue,
-		Tree: custodyTestIssue, TreeEpoch: life.Epoch, Role: claim.RoleImplementer, State: supervise.StateQueued})
+		Tree: custodyTestIssue, Role: claim.RoleImplementer, State: supervise.StateQueued})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -80,6 +80,11 @@ var ErrProjectReleased = errors.New("the project release holds every pod of the 
 
 var ErrScopedVolumeIncompatible = errors.New("the configured disk cannot reuse its existing claim")
 
+// ErrEvictionRefused is Kubernetes refusing the eviction of a pod that is still there, by a
+// disruption budget or by the daemon's permission. The pod stands, and a later try asks again for
+// the same pod UID.
+var ErrEvictionRefused = errors.New("kubernetes refused the eviction of the pod")
+
 var ErrPreviousTreeInUse = errors.New("the issue's previous tree still holds its Sandbox")
 
 var ErrAwaitingPodRound = errors.New("the launch waits for its pod's update round")
@@ -367,12 +372,6 @@ type IssueVolumeRecovery struct {
 	BlockedBy string
 }
 
-// IssueDiskReader reads whether an issue's disk is known to end with its pod: the runtime read
-// the issue's pod record and found no kept volume. It answers false where it could not read one.
-type IssueDiskReader interface {
-	IssueDiskEndsWithPod(issue string) bool
-}
-
 type GatewayClassWriter interface {
 	WriteGatewayClass(ctx context.Context, target GatewayClassTarget) (GatewayClassWrite, error)
 	SetGatewayClassBoot(bootID int64) error
@@ -433,10 +432,8 @@ type GatewayClassWrite struct {
 
 type ProjectPods interface {
 	IssueSuspender
-	PodWorkspaceReader
 	ProjectSandboxes(ctx context.Context) ([]ProjectSandbox, error)
 	ProjectSandboxesFromAPI(ctx context.Context) ([]ProjectSandbox, error)
-	ReadUnpushed(ctx context.Context, read UnpushedRead, token claim.Token) (UnpushedWork, error)
 	DeleteProjectSandbox(ctx context.Context, name string) error
 	ReleaseProjectController(ctx context.Context, token claim.Token) error
 }

@@ -452,7 +452,7 @@ func retireRows() []planRow {
 	return []planRow{
 		one("internal/store Store.RetireObsoleteWorkAtBoot 1", scans(byTokenScan(), byIssueScan(5)), func(ctx context.Context, f *planFixture) error {
 			return f.inTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-				queued, err := tx.Exec(ctx, queueSandboxCheckCloses, "legion")
+				queued, err := tx.Exec(ctx, queueSandboxCheckCloses, "legion", time.Now())
 				if err == nil && queued.RowsAffected() != 1 {
 					err = fmt.Errorf("the close queued %d rows, want its one issue suspension", queued.RowsAffected())
 				}
