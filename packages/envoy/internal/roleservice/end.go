@@ -161,9 +161,10 @@ func (e *ender) Tell(ctx context.Context, c rolemailbox.Copy, how rolemailbox.En
 	return e.stores.Notices.Store(ctx, notice.Subject, notice.ID, body)
 }
 
-// NoteGap puts the time of the end into the lease, where the next page shows it. Each call for one end
-// writes the same time, so the gap moves once. For a role that a listener serves it writes nothing: the
-// listener keeps the holders of its roles itself.
+// NoteGap puts the time of the note into the lease, where the next page shows it. The holder is told of a gap
+// for some minutes after that time, and an end can be finished long after it was decided. A gap that is not
+// older than the end covers it, so a second call for one end writes nothing and the gap moves once. For a role
+// that a listener serves it writes nothing: the listener keeps the holders of its roles itself.
 func (e *ender) NoteGap(ctx context.Context, _ rolemailbox.Copy, how rolemailbox.End) error {
 	if e.side == SideListener {
 		return nil
@@ -173,7 +174,10 @@ func (e *ender) NoteGap(ctx context.Context, _ rolemailbox.Copy, how rolemailbox
 		if err != nil {
 			return err
 		}
-		landed, err := e.writeLease(ctx, lease.WithGap(how.At), record.Revision)
+		if !how.At.After(lease.GapAt) {
+			return nil
+		}
+		landed, err := e.writeLease(ctx, lease.WithGap(rolelease.Latest(how.At, e.now())), record.Revision)
 		if err != nil || landed {
 			return err
 		}

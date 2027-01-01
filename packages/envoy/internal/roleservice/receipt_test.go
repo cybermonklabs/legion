@@ -61,6 +61,53 @@ func TestWhatAReceiptAndARefusalEnd(t *testing.T) {
 	}
 }
 
+// The holder's pages hide a notice of a delivery in another project once its token names that project no more.
+// Only the text of the second one names the project, and not the record of its copy.
+func TestAReceiptAndARefusalEndNoCopyThatThePagesHide(t *testing.T) {
+	events := map[string]string{
+		"role.undelivered": `{"event_id":7,"event_projects":["SECRET"],"role":"reviewer"}`,
+		"comment.delivery": `{"target":"role:SECRET.reviewer","state":"stored"}`,
+	}
+	for _, row := range []struct {
+		what   string
+		sees   []string
+		secret rolelease.Answer
+		want   string
+		stays  bool
+	}{
+		{"with the project", []string{"ACME", "SECRET"}, rolelease.No, "done", false},
+		{"without it", []string{"ACME"}, rolelease.No, "done", true},
+		{"without it, and nobody can say whether it is public", []string{"ACME"}, rolelease.Unknown, "unavailable", true},
+		{"without it, and it is public", []string{"ACME"}, rolelease.Yes, "done", false},
+	} {
+		for call, end := range map[string]func(*scene, rolelease.Caller) native.RoleEndAnswer{"receipt": (*scene).receipt, "refusal": (*scene).refuse} {
+			for kind, payload := range events {
+				t.Run(row.what+", "+call+" of "+kind, func(t *testing.T) {
+					s, by := plainScene(t), agent(sessionA)
+					by.Projects = []string{"ACME", "SECRET"}
+					s.holds(by)
+					s.world.Private("SECRET", rolelease.No)
+					s.send(dispatch, "m-1", eventIn(t, "m-1", "ACME-1", kind, payload))
+					if s.read(by); len(s.copies) != 1 {
+						t.Fatalf("the holder reads %+v, want the message", s.copies)
+					}
+					by.Projects = row.sees
+					s.world.Private("SECRET", row.secret)
+					if got := end(s, by); got.Result != row.want || (got.RetryAfterMs != 0) != (row.want == "unavailable") {
+						t.Errorf("the %s = %+v, want %s", call, got, row.want)
+					}
+					if left := waiting(t, s); (left == 1) != row.stays {
+						t.Errorf("%d copies are left", left)
+					}
+					if told := len(notices(s)); (told == 1) != (call == "refusal" && !row.stays) {
+						t.Errorf("the sender got %d notices", told)
+					}
+				})
+			}
+		}
+	}
+}
+
 func TestALogOfARefusalHoldsNoTextOfTheHolder(t *testing.T) {
 	for reason, want := range map[native.DeadLetterReason]string{
 		{Kind: "the payload said hello"}:                                          "reason=other",

@@ -660,7 +660,7 @@ func TestAReceiptOfAnOldCopyDecidesNothingForTheNextOne(t *testing.T) {
 }
 
 // Two passes end one copy at once: both record and tell its end before either deletes it. The copy counts
-// once, and the gap keeps the time of the end that was recorded.
+// once, and the gap moves once.
 func TestTwoPassesThatEndOneCopyCountItOnceAndNoteOneGap(t *testing.T) {
 	s := newPassScene(t)
 	a, held := s.holder()
@@ -687,7 +687,67 @@ func TestTwoPassesThatEndOneCopyCountItOnceAndNoteOneGap(t *testing.T) {
 		t.Errorf("the sender heard %d times that the message expired, want once", told)
 	}
 	if next := s.page(s.engine, a, held); gap == 0 || next.GapAt != gap {
-		t.Errorf("the gap moved from %d to %d, want it at the time of the end that was recorded", gap, next.GapAt)
+		t.Errorf("the gap moved from %d to %d, want it to stay", gap, next.GapAt)
+	}
+}
+
+// A pass records that the holder's only message expired, and the end is not finished for 10 minutes. The
+// pass that finishes it finds no mail left, and it still tells the holder that runs of the gap, and so do
+// the passes of the next 5 minutes.
+func TestTheHolderHearsOfAGapThatWasNotedLate(t *testing.T) {
+	for _, fails := range []string{"Notices.Store", "Leases.Write"} {
+		t.Run(fails, func(t *testing.T) {
+			s := newPassScene(t)
+			a, held := s.holder()
+			s.stores("reviewer", "m1")
+			s.world.Pass(rolelease.CopyAge)
+			broken := s.on(storetest.Around(s.world.Stores(), refuses(fails)))
+			for range 10 {
+				s.world.Seen(a.Session, "p")
+				if err := broken.Pass(t.Context()); err == nil {
+					t.Error("a pass that cannot finish an end is whole")
+				}
+				s.world.Pass(time.Minute)
+			}
+			s.engine = s.on(s.world.Stores())
+			before := len(s.world.Pushes())
+			s.passAt(0)
+			if got := len(s.world.Pushes()) - before; got != 1 || s.waiting("reviewer") != 0 {
+				t.Errorf("the pass that finishes the end leaves %d copies and tells the holder %d times, want none and once", s.waiting("reviewer"), got)
+			}
+			gap := s.page(s.engine, a, held).GapAt
+			for range 6 {
+				s.passAt(time.Minute)
+			}
+			if got := len(s.world.Pushes()) - before; got != 5 {
+				t.Errorf("the holder is told %d times, want once a minute for 5 minutes", got)
+			}
+			if next := s.page(s.engine, a, held).GapAt; gap == 0 || next != gap {
+				t.Errorf("the gap moved from %d to %d, want it to stay", gap, next)
+			}
+		})
+	}
+}
+
+// A pass notes the gap and cannot delete the copy. The pass that deletes it 10 minutes later moves no gap and
+// tells the holder nothing more.
+func TestAnEndThatIsFinishedLateMovesItsGapOnce(t *testing.T) {
+	s := newPassScene(t)
+	a, held := s.holder()
+	s.stores("reviewer", "m1")
+	s.world.Pass(rolelease.CopyAge)
+	s.world.Seen(a.Session, "p")
+	if err := s.on(storetest.Around(s.world.Stores(), refuses("Mail.End"))).Pass(t.Context()); err == nil {
+		t.Error("a pass that cannot delete a copy is whole")
+	}
+	gap, told := s.page(s.engine, a, held).GapAt, len(s.world.Pushes())
+	s.engine = s.on(s.world.Stores())
+	s.passAt(10 * time.Minute)
+	if got := len(s.world.Pushes()); told == 0 || got != told || s.waiting("reviewer") != 0 {
+		t.Errorf("%d copies are left, and the holder is told %d times and then %d, want none left, and nothing more", s.waiting("reviewer"), told, got-told)
+	}
+	if next := s.page(s.engine, a, held).GapAt; gap == 0 || next != gap {
+		t.Errorf("the gap moved from %d to %d, want it to stay", gap, next)
 	}
 }
 
