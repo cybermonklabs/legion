@@ -1,6 +1,7 @@
 package api_test
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -14,11 +15,16 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
+	"github.com/sjawhar/envoy/internal/cipher/ends"
+	"github.com/sjawhar/envoy/internal/cipher/identity"
+	"github.com/sjawhar/envoy/internal/cipher/natscallout"
+	"github.com/sjawhar/envoy/internal/cipher/natshold"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
+	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 )
 
 const (
@@ -210,6 +216,73 @@ func TestThePersonSignInRoutesRefuseWhatTheyCannot(t *testing.T) {
 	}
 	if grace := ts.personSignIns(t, signInGrace); len(grace) != 1 {
 		t.Fatalf("%s holds %+v after those refusals, want their sign-in untouched", signInGrace, grace)
+	}
+}
+
+func withOperator(t *testing.T, issuer string) func(*api.Deps) {
+	return func(d *api.Deps) {
+		t.Helper()
+		pool := d.Enroll.Store.Pool
+		var schema string
+		if err := pool.QueryRow(t.Context(), `select current_schema()`).Scan(&schema); err != nil {
+			t.Fatal(err)
+		}
+		tokens := natscallout.PlatformTokens{Verifiers: []identity.CallerVerifier{
+			kubernetesCaller(t, cmp.Or(issuer, d.Enroll.Issuers[0].URL), holdNATSAudience),
+		}}
+		d.NATSHold = api.NATSHold{Store: natshold.Store{Pool: pool, Schema: schema}, OperatorToken: tokens.Verify, OperatorAccount: inCluster(holdOperatorAccount)}
+		d.NATSEnds = api.NATSEnds{Store: ends.Store{Pool: pool, Schema: schema}, On: true, Account: parseEndedAccount}
+	}
+}
+
+func (ts *testServer) operatorToken(t *testing.T, podUID string) string {
+	t.Helper()
+	return ts.audienceToken(t, holdOperatorAccount, podUID, holdNATSAudience, 10*time.Minute)
+}
+
+func TestThePersonSignInRoutesJudgeEachTokenByWhatItNames(t *testing.T) {
+	t.Parallel()
+	plain, operated := newTestServer(t), newTestServerWith(t, withOperator(t, ""))
+	if status, body := operated.req(t, http.MethodPost, natsEndsRoute, map[string]string{"Authorization": "Bearer " + operated.operatorToken(t, "")},
+		map[string]any{"pod_uid": endedPodUID, "reason": "example"}); status != http.StatusOK {
+		t.Fatalf("the end of the operator's pod = %d %s, want 200", status, body)
+	}
+	away := oidctest.New(t)
+	awayKey := away.PublishKey(t, "operator-key")
+	away.FailKeys(http.StatusServiceUnavailable)
+	unread := newTestServerWith(t, withOperator(t, away.URL()))
+
+	for _, row := range []struct {
+		name         string
+		ts           *testServer
+		token        string
+		list, revoke string
+	}{
+		{"another service's token for the NATS audience", operated, operated.audienceToken(t, holdListenerAccount, "", holdNATSAudience, 10*time.Minute),
+			"401 ACCOUNT_TOKEN_INVALID", "401 ACCOUNT_TOKEN_INVALID"},
+		{"the operator's token where the broker names no operator", plain, plain.operatorToken(t, ""),
+			"401 ACCOUNT_TOKEN_INVALID", "401 ACCOUNT_TOKEN_INVALID"},
+		{"the token of a pod that the operator ended", operated, operated.operatorToken(t, endedPodUID),
+			"403 service_ended", "403 service_ended"},
+		{"the operator's token while its issuer cannot be read", unread, issuerToken(t, away, awayKey, holdOperatorAccount, "", holdNATSAudience),
+			"503 ISSUER_UNAVAILABLE", "503 ISSUER_UNAVAILABLE"},
+		{"Dispatch's token while the operator's issuer cannot be read", unread, unread.uiToken,
+			"200 ", "404 NOT_FOUND"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			bearer := map[string]string{"Authorization": "Bearer " + row.token}
+			answered := func(method, path string, body any) string {
+				status, answer := row.ts.req(t, method, path, bearer, body)
+				refusal := decode[wireError](t, answer)
+				return fmt.Sprintf("%d %s", status, cmp.Or(refusal.Code, refusal.Error))
+			}
+			if got := answered(http.MethodGet, "/v1/person-signins?person="+signInAda, nil); got != row.list {
+				t.Errorf("the list answered %q, want %q", got, row.list)
+			}
+			if got := answered(http.MethodPost, "/v1/person-signins/"+unknownSignInID+"/revoke", map[string]any{"person": signInAda}); got != row.revoke {
+				t.Errorf("the revoke of an id that nothing has answered %q, want %q", got, row.revoke)
+			}
+		})
 	}
 }
 
