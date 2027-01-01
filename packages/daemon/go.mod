@@ -295,3 +295,5 @@ replace github.com/nats-io/nats-server/v2 => github.com/sjawhar/nats-server/v2 v
 replace github.com/sjawhar/legion/atefake => ../atefake
 
 replace go.ate.dev/substrate => github.com/sjawhar/substrate v0.0.0-20261222091443-ef10c1dfc027
+
+// tester19718 edit
