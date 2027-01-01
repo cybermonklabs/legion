@@ -1,18 +1,24 @@
 package calls
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup/chains"
 	"github.com/sjawhar/envoy/internal/catchup/copies"
 	"github.com/sjawhar/envoy/internal/catchup/mailrules"
 	"github.com/sjawhar/envoy/internal/catchup/stores"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/internal/visible"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -54,7 +60,7 @@ func upTo(last uint64) (numbers []uint64) {
 
 func (p *paged) holds(entries ...copies.Entry) {
 	for _, entry := range entries {
-		p.stands[entry.Seq] = single{entry, chains.Here}
+		p.stands[entry.Seq] = chains.Single{Entry: entry, Found: chains.Here}
 	}
 }
 
@@ -98,7 +104,7 @@ func TestMailGivenAgainFillsOnlyWhatIsLeft(t *testing.T) {
 		hidden := linkedOn(replacer, "notifications.dispatch.issue.SECRET-1.comment", 4, 3)
 		p.private.Projects = []string{"SECRET"}
 		p.holds(old, removed, linkedOn(replacer, input, 3, 2), hidden, directTo(replacer, 6, 5))
-		p.stands[5] = single{found: chains.Below}
+		p.stands[5] = chains.Single{Found: chains.Below}
 		record := recordAt(8)
 		givesAgain(&record, 1, 8)
 		box := p.lists(replacer, record, rowOn(0, upTo(8)...), ofReplica())
@@ -108,12 +114,28 @@ func TestMailGivenAgainFillsOnlyWhatIsLeft(t *testing.T) {
 
 		p = newPage(t)
 		p.holds(old, removed)
-		p.stands[3] = single{found: chains.Nowhere}
+		p.stands[3] = chains.Single{Found: chains.Nowhere}
 		record = recordAt(3)
 		givesAgain(&record, 1, 3)
 		box = p.lists(replacer, record, rowOn(0, 1, 2, 3), ofReplica())
 		require.Empty(t, givenOf(p.reads()))
 		require.Nil(t, box.numbers.GivenAgain, "nothing of it is left")
+	})
+
+	t.Run("what_nobody_could_bring_ends_72_hours_after_its_marking", func(t *testing.T) {
+		t.Parallel()
+		p := newPage(t)
+		p.stands[2] = chains.Single{Found: chains.NoAnswer, Why: chains.ForOld}
+		record := recordAt(2)
+		givesAgain(&record, 2, 2)
+		box := p.lists(replacer, record, rowOn(0, 1, 2), ofReplica())
+		require.Empty(t, givenOf(p.reads()))
+		require.NotNil(t, box.numbers.GivenAgain)
+		p.now, p.boxes, p.asked = p.now+77, nil, nil
+		box = p.lists(replacer, record, rowOn(0, 1, 2), ofReplica())
+		require.Empty(t, givenOf(p.reads()))
+		require.Nil(t, box.numbers.GivenAgain)
+		require.Empty(t, p.asked)
 	})
 
 	t.Run("a_late_copy_stays_until_it_ends", func(t *testing.T) {
@@ -123,8 +145,8 @@ func TestMailGivenAgainFillsOnlyWhatIsLeft(t *testing.T) {
 			p.store = store
 			p.private.Projects = []string{"SECRET"}
 			p.holds(linkedOn(replacer, "notifications.dispatch.issue.SECRET-1.comment", 2, 1), directTo(replacer, 3, 2))
-			p.stands[1], p.stands[4], p.stands[5] = single{found: chains.Below}, single{found: chains.Absent}, single{found: chains.NoAnswer}
-			p.stands[6], p.stands[7], p.stands[8] = single{found: chains.Nowhere}, single{found: chains.Below}, single{found: chains.Unread}
+			p.stands[1], p.stands[4], p.stands[5] = chains.Single{Found: chains.Below}, chains.Single{Found: chains.Absent}, chains.Single{Found: chains.NoAnswer}
+			p.stands[6], p.stands[7], p.stands[8] = chains.Single{Found: chains.Nowhere}, chains.Single{Found: chains.Below}, chains.Single{Found: chains.Unread}
 			record, row := recordAt(9), rowOn(0, upTo(9)...)
 			record.Late = lateAt(upTo(8)...)
 			box := p.lists(replacer, record, row, ofReplica())
@@ -231,7 +253,7 @@ func TestMailGivenAgainFillsOnlyWhatIsLeft(t *testing.T) {
 		p := newPage(t)
 		p.private.Projects = []string{"SECRET"}
 		p.holds(linkedOn(replacer, "notifications.dispatch.issue.SECRET-1.comment", 2, 1), directTo(sleeper, 9, 0), directTo(replacer, 7, 5))
-		p.stands[5] = single{found: chains.NoAnswer}
+		p.stands[5] = chains.Single{Found: chains.NoAnswer}
 		own, others := recordAt(7), recordAt(9)
 		own.Late, others.Late = lateAt(2, 5), lateAt(9)
 		p.lists(replacer, own, rowOn(0, 2, 5, 7), ofReplica())
@@ -250,7 +272,7 @@ func TestMailGivenAgainFillsOnlyWhatIsLeft(t *testing.T) {
 		for _, found := range []chains.Found{chains.Absent, chains.Below, chains.NoAnswer} {
 			p := newPage(t)
 			for _, seq := range upTo(20) {
-				p.stands[seq] = single{found: found}
+				p.stands[seq] = chains.Single{Found: found}
 			}
 			p.holds(directTo(replacer, 21, 20))
 			record := recordAt(21)
@@ -278,7 +300,7 @@ func TestMailGivenAgainFillsOnlyWhatIsLeft(t *testing.T) {
 		p := newPage(t)
 		p.holds(directTo(replacer, 1, 0), directTo(replacer, 3, 2), directTo(replacer, 5, 3))
 		p.holds(directTo(sleeper, 12, 11))
-		p.stands[2], p.stands[11] = single{found: chains.NoAnswer}, single{found: chains.NoAnswer}
+		p.stands[2], p.stands[11] = chains.Single{Found: chains.NoAnswer}, chains.Single{Found: chains.NoAnswer}
 		others, record := recordAt(12), recordAt(5)
 		givesAgain(&others, 11, 12)
 		p.lists(sleeper, others, rowOn(0, 11, 12), ofReplica())
@@ -301,7 +323,7 @@ func TestMailGivenAgainFillsOnlyWhatIsLeft(t *testing.T) {
 			p.private.State = visible.ListPartial
 			p.holds(directTo(replacer, 1, 0), eventAt(2, 1), directTo(replacer, 3, 2))
 			if silent {
-				p.stands[2] = single{found: chains.NoAnswer}
+				p.stands[2] = chains.Single{Found: chains.NoAnswer}
 			}
 			record := recordAt(3)
 			givesAgain(&record, 1, 3)
@@ -311,6 +333,80 @@ func TestMailGivenAgainFillsOnlyWhatIsLeft(t *testing.T) {
 			require.Zero(t, page.RetryAfterMs, "it holds up nothing")
 			require.Equal(t, uint64(1), box.numbers.GivenAgain.Next)
 		}
+	})
+
+	t.Run("the_reader_of_old_copies_brings_what_the_row_does_not_list", func(t *testing.T) {
+		t.Parallel()
+		for _, row := range []struct {
+			name   string
+			older  chains.Run
+			stands map[uint64]chains.Found
+			given  []string
+			next   uint64
+		}{
+			{"a_part_of_it", chains.Run{Entries: []copies.Entry{directTo(replacer, 2, 0), directTo(replacer, 4, 2)}, Stop: chains.More, Lost: chains.Lost{First: 1}}, nil, []string{"ses_a 2 of 77", "ses_a 4 of 77"}, 1},
+			{"all_of_it_and_more", chains.Run{Entries: []copies.Entry{directTo(replacer, 2, 0), directTo(replacer, 9, 2)}, Stop: chains.More, Lost: chains.Lost{First: 1}}, nil, []string{"ses_a 2 of 77"}, 1},
+			{"what_has_ended_is_passed", chains.Run{Entries: []copies.Entry{directTo(replacer, 4, 3)}, Stop: chains.More, Lost: chains.Lost{Gone: 3, First: 4}}, nil, []string{"ses_a 4 of 77"}, 4},
+			{"what_no_server_has_is_passed", chains.Run{Entries: []copies.Entry{directTo(replacer, 4, 3)}, Stop: chains.More, Lost: chains.Lost{Gone: 3, First: 1}},
+				map[uint64]chains.Found{3: chains.Nowhere}, []string{"ses_a 4 of 77"}, 4},
+			{"a_loss_waits_for_a_silent_server", chains.Run{Entries: []copies.Entry{directTo(replacer, 4, 3)}, Stop: chains.More, Lost: chains.Lost{Gone: 3, First: 1}},
+				map[uint64]chains.Found{3: chains.NoAnswer}, nil, 1},
+			{"a_lower_number_of_a_loss_waits_for_a_silent_server", chains.Run{Entries: []copies.Entry{directTo(replacer, 4, 0), directTo(replacer, 8, 7)}, Stop: chains.More, Lost: chains.Lost{Gone: 7, Behind: 4, First: 1}},
+				map[uint64]chains.Found{6: chains.NoAnswer, 7: chains.Nowhere}, []string{"ses_a 4 of 77"}, 1},
+			{"a_loss_beyond_it_is_asked_for_no_further", chains.Run{Stop: chains.More, Lost: chains.Lost{Gone: 9, Behind: 5, First: 1}},
+				map[uint64]chains.Found{6: chains.Nowhere, 7: chains.Nowhere, 8: chains.Nowhere}, nil, 0},
+			{"its_last_number_ends_it", chains.Run{Stop: chains.More, Lost: chains.Lost{Gone: 8, First: 9}}, nil, nil, 0},
+			{"nothing_is_left_of_it", chains.Run{Stop: chains.Complete, Lost: chains.Lost{Gone: 9, First: 10}}, nil, nil, 0},
+			{"nothing_of_the_session_stands_there", chains.Run{Entries: []copies.Entry{directTo(replacer, 9, 0)}, Stop: chains.Complete}, nil, nil, 0},
+		} {
+			t.Run(row.name, func(t *testing.T) {
+				t.Parallel()
+				p := newPage(t)
+				p.older = func(context.Context) chains.Run { return row.older }
+				for seq, found := range row.stands {
+					p.stands[seq] = chains.Single{Found: found}
+				}
+				record := recordAt(8)
+				givesAgain(&record, 1, 8)
+				box := p.lists(replacer, record, rowOn(5, 6, 7, 8, 9), chains.Run{Stop: chains.Waits, Why: chains.ForCopy})
+				require.Equal(t, row.given, givenOf(p.reads()))
+				require.Equal(t, []uint64{0}, p.oldAfter)
+				require.ElementsMatch(t, slices.Collect(maps.Keys(row.stands)), p.asked, "the reader has read all others")
+				if row.next == 0 {
+					require.Nil(t, box.numbers.GivenAgain)
+				} else {
+					require.Equal(t, row.next, box.numbers.GivenAgain.Next)
+				}
+			})
+		}
+	})
+
+	t.Run("two_silent_mailboxes_cost_one_wait", func(t *testing.T) {
+		t.Parallel()
+		p, clock := newPage(t), clocktest.New(time.UnixMilli(lossNow))
+		p.older = func(ctx context.Context) chains.Run {
+			ctx, cancel := clock.WithTimeout(ctx, 3*time.Second)
+			defer cancel()
+			<-ctx.Done()
+			return chains.Run{Stop: chains.Waits, Why: chains.ForOld}
+		}
+		for _, session := range []string{sleeper, replacer} {
+			record := recordAt(8)
+			givesAgain(&record, 1, 8)
+			if session == replacer {
+				record.Late = lateAt(7)
+			}
+			p.lists(session, record, rowOn(5, 6, 7, 8), ofReplica())
+		}
+		p.holds(directTo(replacer, 7, 6))
+		answer := make(chan native.SessionMailPage, 1)
+		go func() { answer <- p.reads() }()
+		testwait.Until(t, "the reader is asked for both mailboxes at the same time", func() (int, bool) {
+			asked := len(clock.Armed())
+			return asked, asked == 2
+		})
+		clock.Advance(3 * time.Second)
+		require.Equal(t, []string{"ses_a 7 of 107"}, givenOf(<-answer), "the late copy still comes")
 	})
 
 	t.Run("a_stretch_that_the_row_does_not_list_waits", func(t *testing.T) {

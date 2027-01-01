@@ -4,7 +4,6 @@ package core
 
 import (
 	"context"
-
 	"sync/atomic"
 	"time"
 
@@ -100,6 +99,8 @@ type IssueWriterFieldsForTest struct {
 
 const KeptRefusalTextForTest = keptRefusalText
 
+func KeyedRouteReplayForTest(v *KeyedRoute) KeyedReplay { return v.Replay }
+
 type LegionBoardIssueFieldsForTest struct {
 	Key   string
 	State legion.IssueState
@@ -110,8 +111,6 @@ var LegionBoardPopulationCardForTest = (*legionBoardPopulation).card
 type LegionBoardPopulationForTest = legionBoardPopulation
 
 var LegionIssueStateOfForTest = legionIssueStateOf
-
-type LogPageForTest[T any] = LogPage[T]
 
 func NewIssueCommentForTest(f IssueCommentFieldsForTest) *IssueComment {
 	return &IssueComment{Author: f.Author, Words: f.Words}
@@ -131,6 +130,10 @@ func NewLegionBoardIssueForTest(f LegionBoardIssueFieldsForTest) *legionBoardIss
 	return &legionBoardIssue{key: f.Key, state: f.State}
 }
 
+func NewRecoverableWriteForTest(f RecoverableWriteFieldsForTest) *RecoverableWrite[StatusChangeRecovery] {
+	return &RecoverableWrite[StatusChangeRecovery]{Replay: f.Replay}
+}
+
 func NewRouteRosterForTest(f RouteRosterFieldsForTest) *RouteRoster {
 	return &RouteRoster{Reason: f.Reason}
 }
@@ -142,8 +145,6 @@ func NewServiceSubjectListForTest(f ServiceSubjectListFieldsForTest) *serviceSub
 func NewStreamOriginsForTest(viewer model.Viewer, seen map[string]bool) *StreamOrigins {
 	return &StreamOrigins{viewer: viewer, seen: seen}
 }
-
-func PageOfForTest[T any](items []T, query PageQuery) Page[T] { return PageOf[T](items, query) }
 
 var ParentDepthCapSQLForTest = ParentDepthCapSQL
 
@@ -165,6 +166,12 @@ func QueuedRouteRosterSentForTest(v *QueuedRouteRoster) time.Time { return v.sen
 func QueuedRouteRosterSetNowForTest(v *QueuedRouteRoster, now time.Time) { v.now = now }
 
 var ReadOutageItemForTest = ReadOutageItem
+
+var RecoveryHandleDecodeForTest = RecoveryHandle[StatusChangeRecovery].decode
+
+const RecoveryPointReadForTest = RecoveryPointRead
+
+func RecoveryRouteKeyedForTest(v *RecoveryRoute) *KeyedRoute { return &v.Keyed }
 
 type RepoScanForTest = RepoScan
 
@@ -273,17 +280,11 @@ type ServiceSubjectListFieldsForTest struct {
 
 type ServiceSubjectListsForTest = serviceSubjectLists
 
-var SettingsScopeForTest = SettingsScope
-
-type StatusChangeMoveForTest = StatusChangeMove
-
 var StatusGroupForTest = StatusGroup
 
 const StoreRouteRosterQueryForTest = storeRouteRosterQuery
 
 type UpdateIssueInputForTest = UpdateIssueInput
-
-var V2PersonScopeForTest = V2PersonScope
 
 // What the tests of issues alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.

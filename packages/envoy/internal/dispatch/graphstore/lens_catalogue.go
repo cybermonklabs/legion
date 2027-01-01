@@ -56,13 +56,13 @@ func AddLensKind(ctx context.Context, tx pgx.Tx, kind LensKind, at time.Time) (s
 	}
 	source := uuid.NewString()
 	constraint := Node{
-		Kind: KindConstraint, ID: source, Supertag: KindConstraint,
+		Type: TypeConstraint, ID: source,
 		Visibility: VisibilityProject, State: StateLive,
 		Attributes: ConstraintAttributes{Standard: kind.Source, Reference: kind.Reference},
 		MadeAt:     at, MadeBy: lensKindWriter, SourceEvent: NoEvent,
 	}
 	lensKind := Node{
-		Kind: KindLensKind, ID: kind.ID, Supertag: KindLensKind,
+		Type: TypeLensKind, ID: kind.ID,
 		Visibility: VisibilityProject, State: StateLive,
 		Attributes: LensKindAttributes{Words: kind.Words},
 		MadeAt:     at, MadeBy: lensKindWriter, SourceEvent: NoEvent,
@@ -76,7 +76,7 @@ func AddLensKind(ctx context.Context, tx pgx.Tx, kind LensKind, at time.Time) (s
 		tuples = append(tuples, stated...)
 	}
 	tuples = append(tuples, Tuple{
-		FromKind: KindLensKind, FromID: kind.ID, Kind: TupleConstrainedBy, ToKind: KindConstraint, ToID: source,
+		FromKind: KindLensKind, FromID: kind.ID, Kind: LinkConstrainedBy, ToKind: KindConstraint, ToID: source,
 		At: at, Who: lensKindWriter, SourceEvent: NoEvent, Asserted: true,
 	})
 	if err := Write(ctx, tx, []Node{constraint, lensKind}, tuples); err != nil {

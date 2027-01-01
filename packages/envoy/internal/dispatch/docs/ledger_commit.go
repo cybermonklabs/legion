@@ -157,7 +157,7 @@ func (l *Ledger) commitConsuming(ctx context.Context, commit func(context.Contex
 		l.inFlight = nil
 	}()
 	l.takeRoomCursors()
-	err := l.service.commitConsuming(ctx, l.stampingCommit(commit), captures, func(err error) []roomFailure {
+	err := l.service.commitConsuming(ctx, l.stampingCommit(l.service.hooks.loseAnswer(l.order, commit)), captures, func(err error) []roomFailure {
 		if store.CommitStoredNothing(err) || errors.Is(err, pgx.ErrTxCommitRollback) || IsTransactionSchemaChanged(err) {
 			l.forgetOwnerTakes()
 		}
@@ -250,9 +250,10 @@ func flushCapture(flush *RoomFlush) roomCapture {
 }
 
 type roomFailure struct {
-	room  string
-	state *roomState
-	cause error
+	attempt *store.Attempt
+	room    string
+	state   *roomState
+	cause   error
 }
 
 func (s *Service) commitConsuming(ctx context.Context, commit func(context.Context) error, captures []roomCapture, ended func(error) []roomFailure) error {
@@ -295,7 +296,7 @@ func (s *Service) commitConsuming(ctx context.Context, commit func(context.Conte
 				replaced = append(replaced, failure)
 				continue
 			}
-			s.failRoomLocked(failure.room, failure.state, failure.cause)
+			s.failRoomLockedOf(failure.attempt, failure.room, failure.state, failure.cause)
 		}
 	}
 	for _, held := range locked {
@@ -307,7 +308,7 @@ func (s *Service) commitConsuming(ctx context.Context, commit func(context.Conte
 		}
 	}
 	for _, failure := range replaced {
-		s.failRoom(failure.room, failure.cause)
+		s.failRoomOf(failure.attempt, failure.room, failure.cause)
 	}
 	for _, shadow := range dropped {
 		shadow.release()
@@ -361,12 +362,12 @@ func (l *Ledger) failures(cause error) []roomFailure {
 	var failures []roomFailure
 	for _, flush := range l.flushes {
 		if write := l.live[flush.room]; len(flush.versions) > 0 && (write == nil || len(write.updates) == 0) {
-			failures = append(failures, roomFailure{room: flush.room, state: flush.state, cause: fmt.Errorf("commit flushed document updates: %w", cause)})
+			failures = append(failures, roomFailure{attempt: l.attempt, room: flush.room, state: flush.state, cause: fmt.Errorf("commit flushed document updates: %w", cause)})
 		}
 	}
 	for _, artifactID := range l.order {
 		if write := l.live[artifactID]; len(write.updates) > 0 {
-			failures = append(failures, roomFailure{room: artifactID, state: write.state, cause: fmt.Errorf("commit live document write: %w", cause)})
+			failures = append(failures, roomFailure{attempt: l.attempt, room: artifactID, state: write.state, cause: fmt.Errorf("commit live document write: %w", cause)})
 		}
 	}
 	return failures

@@ -97,6 +97,9 @@ func (s *KnownSessions) ReadFullWithin(ctx context.Context, sessionID string, ad
 	return held.record, held.revision, held.origin, true, nil
 }
 
+// RecordRegistrationWithin writes record over the record that the registration was admitted with. A write since then
+// that changed only what the listener keeps of the session's mail and of its return (UpdateExpiry) does not refuse it,
+// and a return alone makes four of those, one after the other. Any other write does (ErrRecordWrittenSince).
 func (s *KnownSessions) RecordRegistrationWithin(ctx context.Context, admission Admission, record KnownSession, sent kvchunk.Sent) error {
 	if admission.notOpen {
 		return ErrKnownSessionsUnavailable
