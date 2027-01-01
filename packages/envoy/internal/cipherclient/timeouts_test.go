@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 type senderTimeouts struct {
@@ -79,7 +80,7 @@ func TestTheInjectedSenderBoundHoldsThroughTheResponseBody(t *testing.T) {
 			fake := clocktest.Held()
 			timers := &senderTimeouts{Fake: fake, requested: make(chan time.Duration, 1)}
 			body := &senderHeldBody{reading: make(chan context.Context, 1)}
-			transport := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			transport := roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 				if r.Body != nil {
 					_ = r.Body.Close()
 				}
@@ -134,7 +135,7 @@ func TestTheInjectedSenderReleasesOnTransportFailureAndParentCancellation(t *tes
 			timers := &senderTimeouts{Fake: fake, requested: make(chan time.Duration, 1)}
 			entered := make(chan context.Context, 1)
 			failed := errors.New("exchange transport failed")
-			transport := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			transport := roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 				_ = r.Body.Close()
 				entered <- r.Context()
 				if cancelParent {
@@ -175,7 +176,7 @@ func TestOrdinaryAndNilInjectedSendersKeepTheProductionDeadline(t *testing.T) {
 				var sent context.Context
 				var body *senderObservedBody
 				started := time.Now()
-				transport := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				transport := roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 					_ = r.Body.Close()
 					sent = r.Context()
 					deadline, ok := sent.Deadline()
@@ -212,7 +213,7 @@ func TestAnArmedTokenWaitingOnAHeldTradeReturnsWithItsCanceledParent(t *testing.
 	fake := clocktest.Held()
 	trading, release := make(chan context.Context, 1), make(chan struct{})
 	var trades atomic.Int64
-	transport := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+	transport := roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 		_ = r.Body.Close()
 		if trades.Add(1) == 1 {
 			trading <- r.Context()
