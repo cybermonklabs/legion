@@ -1,0 +1,18 @@
+# nats-stores-unknown-value-makes-the-list-unread: one key whose value has an unknown form makes the whole list unread, so the mail of every other public project waits.
+# package: ./internal/catchup/stores/
+# must fail: TestEachKeyIsAPrivateProjectWhateverItsValueSays/unknown_word
+# must fail: TestEachKeyIsAPrivateProjectWhateverItsValueSays/zero_revision
+# must fail: TestEachKeyIsAPrivateProjectWhateverItsValueSays/channels
+# must fail: TestEachKeyIsAPrivateProjectWhateverItsValueSays/nothing
+--- a/packages/envoy/internal/catchup/stores/auxiliary.go
++++ b/packages/envoy/internal/catchup/stores/auxiliary.go
+@@ -115,6 +115,9 @@
+ 				facts.value.Synced = value
+ 				continue
+ 			}
++			if revision, state, _ := strings.Cut(string(value.Data), " "); revision == "0" || state != "preparing" && state != "committed" {
++				return readFacts[PrivateProjects]{}, fmt.Errorf("stores: private project %s has an unknown value", key)
++			}
+ 			facts.value.Projects = append(facts.value.Projects, key)
+ 		}
+ 		if facts.value.Synced.Seq == 0 {

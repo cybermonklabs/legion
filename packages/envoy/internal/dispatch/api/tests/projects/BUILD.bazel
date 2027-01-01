@@ -31,6 +31,7 @@ go_test(
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
+        "//packages/envoy/dispatchwire/legion",
         "//packages/envoy/envoybus/envoybustest",
         "//packages/envoy/internal/cipher/dispatchread",
         "//packages/envoy/internal/cipher/projectrepos",
@@ -50,7 +51,6 @@ go_test(
         "//packages/envoy/internal/dispatch/api/documents",
         "//packages/envoy/internal/dispatch/api/inbox",
         "//packages/envoy/internal/dispatch/api/issues",
-        "//packages/envoy/internal/dispatch/api/legion",
         "//packages/envoy/internal/dispatch/apirefusal",
         "//packages/envoy/internal/dispatch/asks/routes",
         "//packages/envoy/internal/dispatch/asks/rows",
