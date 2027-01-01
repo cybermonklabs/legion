@@ -431,13 +431,12 @@ func (a *KeyAnswer) grants(member string) bool {
 //
 // Send places one probe of the registry's own right before s: the part's clock statement, select
 // clock_timestamp(), in a part with takes, and select 1 elsewhere. It goes out in the same pipeline
-// as s, so it costs no round trip of its own, save in pgx's default mode where the connection's
-// statement cache lacks the probe and nothing else in the part needs preparing: pgx then prepares it
-// in a round trip first. It takes no lock and waits for none, and it runs under the
-// statement_timeout in force. pgx hands a failure of a batch on to every read after it, so s's own
-// read cannot tell a statement that Postgres skipped from one that ran; the answer to a statement
-// in front of s in its pgx batch can. To a sender that keeps Send's rule, s answers as follows, and
-// a statement that answers ErrNotRun or ErrNotRead lists and was granted nothing:
+// as s, so it costs no round trip of its own, save where pgx first prepares the probe on its own.
+// It takes no lock and waits for none, and it runs under the statement_timeout in force. pgx hands
+// a failure of a batch on to every read after it, so s's own read cannot tell a statement that
+// Postgres skipped from one that ran; the answer to a statement in front of s in its pgx batch can.
+// To a sender that keeps Send's rule, s answers as follows, and a statement that answers ErrNotRun
+// or ErrNotRead lists and was granted nothing:
 //   - The probe answers no failure: s ran, and its answer is its own, a failure of the server's
 //     included. If pgx then does not read s, s answers ErrNotRead.
 //   - The probe answers a failure of the server's (*pgconn.PgError), its own or an earlier
@@ -448,17 +447,20 @@ func (a *KeyAnswer) grants(member string) bool {
 //     the results alone.
 //   - The probe answers a failure on a connection that pgx has closed: the session ended, and s
 //     answers ErrNotRun.
+//   - The probe answers a failure that pgx met before it sent anything of the pgx batch
+//     (pgconn.SafeToRetry), such as the part's context that ended before the send: pgx never sent
+//     that pgx batch, and s answers ErrNotRun. In pgx's modes that hand a failure on, all but
+//     QueryExecModeExec and QueryExecModeSimpleProtocol, pgx runs no callback of a pgx batch it
+//     never sent, so there such a failure counts only where no callback of the caller's before the
+//     probe met a failure, which pgx could have handed on.
 //   - The probe answers any other failure, such as one that a caller's callback met on the client,
 //     of whatever type, which pgx in its default mode hands on to the reads after it, or the part's
 //     ended context while pgx still reads results it holds: Postgres may have run s, and s answers
-//     ErrNotRead. So does s where, in QueryExecModeExec, the part's context ended before pgx sent
-//     the pgx batch that carries s: pgx sends nothing but still runs the callbacks of that pgx
-//     batch, the probe's among them, which read the ended context.
+//     ErrNotRead.
 //   - pgx's reading of the batch stops before the probe: where pgx ran no callback of the pgx batch
-//     that carries s, it never sent that pgx batch, as where it cannot encode an argument or, in its
-//     default mode, where the part's context ended before the send, or a statement of it with no
-//     callback failed first, and s answers ErrNotRun; elsewhere s answers by the failure that
-//     stopped the reading, as the probe would have.
+//     that carries s, it never sent that pgx batch, as where it cannot encode an argument, or a
+//     statement of it with no callback failed first, and s answers ErrNotRun; elsewhere s answers
+//     by the failure that stopped the reading, as the probe would have.
 //   - A sender that sends the part as several pgx batches can put the probe in an earlier one than
 //     s. s is then the first statement of its own pgx batch, which pgx hands no earlier failure, and
 //     its own result is its answer, a failure of the server's that is not fatal and leaves the
@@ -544,10 +546,18 @@ func (a *KeyAnswer) probe(results pgx.BatchResults) error {
 func (a *KeyAnswer) unrun(err error) {
 	var server *pgconn.PgError
 	a.outcome = keyNotRead
-	if a.conn == nil || a.conn.IsClosed() || a.part.calls == a.calls || (errors.As(err, &server) && !a.part.seen) {
+	switch {
+	case a.conn == nil, a.conn.IsClosed(), a.part.calls == a.calls,
+		errors.As(err, &server) && !a.part.seen,
+		pgconn.SafeToRetry(err) && (!a.part.seen || !handsOn(a.conn)):
 		a.outcome = keyNotRun
 	}
 	a.part.unrun(&a.attempt, a.state(), err)
+}
+
+func handsOn(conn *pgx.Conn) bool {
+	mode := conn.Config().DefaultQueryExecMode
+	return mode != pgx.QueryExecModeExec && mode != pgx.QueryExecModeSimpleProtocol
 }
 
 func (a *KeyAnswer) state() *connection {
