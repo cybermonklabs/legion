@@ -4,8 +4,18 @@ import { join, resolve } from "node:path"
 import { legacyAgentSubject } from "@legion/contracts"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
 import { acceptingCodexOwner } from "../src/codex/codex-owner"
+import { processStarted } from "../src/codex/codex-process-reads"
 import { dispatchCommandEnv, runDispatchCommand } from "../src/codex/codex-server"
-import { A, B, POD_SESSION, sharedCodexFixture, threadWhoami } from "./codex-shared-fixture"
+import { codexSessionRecordFile, sharedCodexRecordFile } from "../src/codex/codex-session-record"
+import { writeAtomicStateFile } from "../src/session-state"
+import {
+  A,
+  B,
+  POD_SESSION,
+  sharedCodexFixture,
+  sideCodex,
+  threadWhoami,
+} from "./codex-shared-fixture"
 
 const { makeDirectory, makePreloadDirectory, startSharedAppServer } = sharedCodexFixture()
 
@@ -195,27 +205,8 @@ test("the replacement pod owner keeps the previously registered thread", async (
 
 test("a pod side question forks the Codex thread, not the recorded session", async () => {
   const run = await startSharedAppServer(1, { podSession: POD_SESSION })
-  const fork = join(run.root, "fork.json")
-  const codex = join(run.root, "side-codex")
-  writeFileSync(
-    codex,
-    `#!${process.execPath}
-    import { renameSync, writeFileSync } from "node:fs"
-    import { createInterface } from "node:readline"
-    for await (const line of createInterface({ input: process.stdin })) {
-      const { id, method, params } = JSON.parse(line)
-      if (method === "initialize") console.log(JSON.stringify({ jsonrpc: "2.0", id, result: {} }))
-      if (method === "thread/fork") {
-        writeFileSync(${JSON.stringify(`${fork}.part`)}, JSON.stringify(params))
-        renameSync(${JSON.stringify(`${fork}.part`)}, ${JSON.stringify(fork)})
-        console.log(JSON.stringify({ jsonrpc: "2.0", id, error: { code: -32603, message: "probe stops at fork" } }))
-        break
-      }
-    }
-    `,
-    { mode: 0o755 },
-  )
-  await run.record(A, "alpha", "startup", null, codex)
+  const { codex, fork } = sideCodex(run.root)
+  await run.record(A, "alpha", "startup", undefined, codex)
   await run.until("the pod session to register", () => run.live(POD_SESSION))
   const topic = legacyAgentSubject(POD_SESSION)
   const messageId = "e5b5dd2b-14e5-4410-a477-0c3a133a211d"
@@ -255,6 +246,35 @@ test("a pod side question forks the Codex thread, not the recorded session", asy
   await run.until("the child Codex to receive thread/fork", () => existsSync(fork))
   expect(JSON.parse(readFileSync(fork, "utf8"))).toMatchObject({ threadId: A })
 })
+
+test.each([true, false])(
+  "a session file that names no rollout starts no session, and the log names it once (own process: %s)",
+  async (legacy) => {
+    const run = await startSharedAppServer(1, { legacy })
+    const state = join(run.root, "state")
+    const { pid } = run.app
+    await writeAtomicStateFile(
+      legacy ? codexSessionRecordFile(state, pid) : sharedCodexRecordFile(state, pid, A),
+      JSON.stringify({
+        codex_executable: null,
+        codex_home: join(run.root, "codex-home"),
+        codex_started: processStarted(pid),
+        cwd: run.root,
+        generation: "without-rollout",
+        session_id: A,
+        source: "startup",
+        transcript_path: null,
+      }),
+    )
+    const told = () =>
+      run.stderr().split(" names no rollout, so its session does not start").length - 1
+    await run.until("the log to name the session file", () => told() > 0)
+    expect(run.registrations).toEqual([])
+    await run.record(A, "alpha")
+    await run.until("the session to register from its rollout", () => run.live(A))
+    expect(told()).toBe(1)
+  },
+)
 
 test("the launched Codex can serve the pod through its embedded app server", async () => {
   const run = await startSharedAppServer(1, { podSession: POD_SESSION, legacy: true })

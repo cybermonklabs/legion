@@ -7,7 +7,6 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -17,8 +16,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
-	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -52,33 +51,25 @@ func TestAModuleDefaultSetsNoFactOnlyADeclarationStates(t *testing.T) {
 	}
 }
 
-// TestTheStatusChangeAndAnswersLatencyComeFromPolicy: the chain adds the status-change refusal
-// form and times the answers read by the route's policy, whatever the route is named. A made-up
-// row that states StatusChangeForm answers its handler's refusal with changed:[] as its last
-// member, and the same row without it answers the refusal as written; a made-up row that states
-// AnswersLatency is timed into the server's Latency, and the same row without it is not. The
-// status change states its form, both answers reads state their timing, and no other route of the
-// table states either.
-func TestTheStatusChangeAndAnswersLatencyComeFromPolicy(t *testing.T) {
+// TestTheStatusChangeComesFromPolicy: the chain adds the status-change refusal form by the route's
+// policy, whatever the route is named. A made-up row that states StatusChangeForm answers its
+// handler's refusal with changed:[] as its last member, and the same row without it answers the
+// refusal as written. The status change states its form, and no other route of the table does.
+func TestTheStatusChangeComesFromPolicy(t *testing.T) {
 	t.Parallel()
 	_, _, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Clock: clocktest.New(time.Date(2026, time.December, 19, 12, 0, 0, 0, time.UTC))})
-	var timed atomic.Int32
-	deps.AnswersLatency = sessionanswers.NewLatency(func() time.Time {
-		timed.Add(1)
-		return time.Date(2026, time.December, 19, 12, 0, 0, 0, time.UTC)
-	})
 	served := api.RegisterForTest(http.NewServeMux(), t.Context(), deps)
 	testcleanup.Add(t, func() { testserver.WaitBackgroundOf(t, served) })
 
-	refusingRow := func(statusChangeForm, answersLatency bool) core.ApiRouteForTest {
+	refusingRow := func(statusChangeForm bool) core.ApiRouteForTest {
 		row := testserver.MadeUpRow()
 		row.Caller = core.CallerRuleForTest{Kind: core.CallerNoneForTest}
 		row.Read = core.ReadEntryForTest{Writes: core.ReadWritesNothingForTest, AsOf: core.AsOfNoHistoryForTest}
-		row.StatusChangeForm, row.AnswersLatency = statusChangeForm, answersLatency
+		row.StatusChangeForm = statusChangeForm
 		row.Handler = func(w http.ResponseWriter, _ *http.Request) {
 			core.WriteJSON(w, http.StatusBadRequest, map[string]string{"code": "WIDGET_INPUT", "error": "the widget is not one"})
 		}
-		return api.MountRowForTest(row)[1]
+		return requestkit.MountRowForTest(row)[1]
 	}
 	answer := func(route core.ApiRouteForTest) *httptest.ResponseRecorder {
 		response := httptest.NewRecorder()
@@ -86,36 +77,21 @@ func TestTheStatusChangeAndAnswersLatencyComeFromPolicy(t *testing.T) {
 		return response
 	}
 	for _, form := range []bool{true, false} {
-		response := answer(refusingRow(form, false))
+		response := answer(refusingRow(form))
 		if carries := strings.HasSuffix(strings.TrimSpace(response.Body.String()), `"changed":[]}`); response.Code != http.StatusBadRequest || carries != form {
 			t.Errorf("a made-up row stating StatusChangeForm %v answered %d %s, want 400 with changed:[] %v",
 				form, response.Code, response.Body.String(), form)
 		}
 	}
-	for _, latency := range []bool{true, false} {
-		before := timed.Load()
-		answer(refusingRow(false, latency))
-		if read := timed.Load() != before; read != latency {
-			t.Errorf("a made-up row stating AnswersLatency %v was timed %v, want %v", latency, read, latency)
-		}
-	}
 
-	var forms, timedRoutes []string
+	var forms []string
 	for _, route := range api.ServerRoutesForTest(served) {
-		name := route.Method + " " + route.Pattern
 		if route.StatusChangeForm {
-			forms = append(forms, name)
-		}
-		if route.AnswersLatency {
-			timedRoutes = append(timedRoutes, name)
+			forms = append(forms, route.Method+" "+route.Pattern)
 		}
 	}
 	if want := []string{"POST /api/v1/issues/{key}/status-change"}; !slices.Equal(forms, want) {
 		t.Errorf("the routes stating StatusChangeForm are %q, want %q", forms, want)
-	}
-	slices.Sort(timedRoutes)
-	if want := []string{"GET /api/v1/agents/{session_id}/answers", "GET /api/v2/agents/{session_id}/answers"}; !slices.Equal(timedRoutes, want) {
-		t.Errorf("the routes stating AnswersLatency are %q, want %q", timedRoutes, want)
 	}
 }
 
@@ -138,7 +114,7 @@ func TestTheLiveSocketRefusesACutByItsPolicy(t *testing.T) {
 		row := testserver.MadeUpRow()
 		row.Read = core.ReadEntryForTest{Writes: core.ReadWritesNothingForTest, AsOf: core.AsOfAnswersForTest, AtACut: "At a cut the widgets answer what they were then."}
 		row.RefusesCut = refuses
-		route := api.MountRowForTest(row)[1]
+		route := requestkit.MountRowForTest(row)[1]
 		recorder := &apitest.CutRecorder{}
 		route.Handler = recorder.Handler
 		response := httptest.NewRecorder()

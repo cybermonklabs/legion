@@ -46,21 +46,14 @@
     "number": 1314,
     "parent": "ACME-2",
     "status": "backlog",
-    "changed": [
-      "status",
-      "blocked_by"
-    ],
+    "changed": ["status", "blocked_by"],
     "project": "ACME",
     "assignee": "bob@example.com",
     "last_seq": 54,
     "priority": null,
-    "ancestors": [
-      "ACME-2"
-    ],
+    "ancestors": ["ACME-2"],
     "closed_at": null,
-    "blocked_by": [
-      "ACME-3"
-    ],
+    "blocked_by": ["ACME-3"],
     "components": {
       "ids": [],
       "mode": "inherit",

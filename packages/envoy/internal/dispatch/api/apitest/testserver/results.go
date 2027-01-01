@@ -3,6 +3,7 @@
 package testserver
 
 import (
+	"cmp"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -15,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -37,13 +39,13 @@ func RecordResult(t *testing.T, handler http.Handler, issue string, body map[str
 
 func HoldRole(t *testing.T, handler http.Handler, issue, role, session string) {
 	t.Helper()
-	holders := []api.IssueRoleHolderForTest{{Role: role, Session: session}}
+	holders := []issues.IssueRoleHolderForTest{{Role: role, Session: session}}
 	for _, stored := range ReadRoleHolders(t, handler, issue).Holders {
 		if stored.Role == role && stored.Session == session {
 			return
 		}
 		if stored.Role != role && stored.Session != session {
-			holders = append(holders, api.IssueRoleHolderForTest{Role: stored.Role, Session: stored.Session})
+			holders = append(holders, issues.IssueRoleHolderForTest{Role: stored.Role, Session: stored.Session})
 		}
 	}
 	response := apitest.PutRoleHoldersAs(t, handler, issue, map[string]any{
@@ -61,12 +63,7 @@ func IssueInRepository(t *testing.T, handler http.Handler, project, repo, title 
 		t.Fatalf("create project %s: status=%d body=%s", project, response.Code, response.Body.String())
 	}
 	SetDefaultRepository(t, handler, project, repo)
-	response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
-		map[string]any{"project": project, "title": title, "spec": "A spec\n"}, "alice")
-	if response.Code != http.StatusCreated {
-		t.Fatalf("create issue of %s: status=%d body=%s", project, response.Code, response.Body.String())
-	}
-	return apitest.DecodeBody[model.Issue](t, response)
+	return apitest.CreateIssue(t, handler, map[string]any{"project": project, "title": title, "spec": "A spec\n"}, "alice")
 }
 
 func ResultsGitHub(t *testing.T, repos map[string]bool, compare func(base, head string) string) (http.Handler, *store.Store) {
@@ -302,7 +299,7 @@ func LinkedRepositoriesGitHubWith(t *testing.T, linked *apitest.LinkedGitHub, op
 			return
 		case slices.Contains(linked.Erroring, repo):
 			w.WriteHeader(http.StatusInternalServerError)
-			fmt.Fprint(w, `{"message":"Server Error"}`)
+			fmt.Fprintf(w, `{"message":%q}`, cmp.Or(linked.ErrorMessage, "Server Error"))
 			return
 		}
 		key := repo + "#" + number

@@ -93,7 +93,7 @@ func mpStartPodAt(t *testing.T, binary, natsURL, dial, instance string, env ...s
 	return pod
 }
 
-func mpReceiveConnection(instance string) string { return "envoy-listener " + instance }
+func mpReceiveConnection(instance string) string { return listenerConnectionName(instance, noSettings) }
 
 const mpSessionConsumerConnection = "envoy-session-consumers"
 
@@ -319,6 +319,7 @@ type mpNATSSession struct {
 	splits        map[string]*mpFrameSplit
 	before        map[string]func()
 	resumes       map[string]listenerwire.SubscribeResume
+	gaps          map[string][]listenerwire.GapKey
 	unexpected    []string
 }
 
@@ -332,7 +333,7 @@ func mpStartNATSSessions(t *testing.T, uri string) *mpNATSSession {
 	t.Helper()
 	serving := &mpNATSSession{journal: mpJournalOf(t), holds: map[string]chan struct{}{}, failing: map[string]bool{}, failed: map[string]int{},
 		firstRelay: map[string]string{}, refusingFirst: map[string]bool{}, splits: map[string]*mpFrameSplit{}, before: map[string]func(){},
-		resumes: map[string]listenerwire.SubscribeResume{}}
+		resumes: map[string]listenerwire.SubscribeResume{}, gaps: map[string][]listenerwire.GapKey{}}
 	conn, err := natsgo.Connect(uri, natsgo.Name("mp-sessions"))
 	if err != nil {
 		t.Fatalf("connect the row's sessions to NATS: %v", err)
@@ -416,9 +417,12 @@ func (s *mpNATSSession) receive(msg *natsgo.Msg) {
 		}
 		s.reply(msg, bus.RelayReplyReceived)
 		s.reply(msg, bus.RelayReplyDone)
-		s.answeredDone(sessionID, msg.Header)
+		seq := s.answeredDone(sessionID, msg.Header)
+		if key, told := mpFrameGap(msg.Header); told {
+			s.hearGap(sessionID, key)
+		}
 		taken := time.Now()
-		s.took(sessionID, event, taken)
+		s.took(sessionID, event, seq, taken)
 		s.journal.receipt(mpReceipt{session: sessionID, event: event, at: taken, answer: mpFrameTaken, relay: relay})
 	}
 	if nth == 1 {
@@ -426,19 +430,20 @@ func (s *mpNATSSession) receive(msg *natsgo.Msg) {
 	}
 }
 
-func (s *mpNATSSession) answeredDone(sessionID string, header natsgo.Header) {
+func (s *mpNATSSession) answeredDone(sessionID string, header natsgo.Header) uint64 {
 	streamID := header.Get(bus.RelayHeaderStreamID)
 	seq, err := strconv.ParseUint(header.Get(bus.RelayHeaderStreamSeq), 10, 64)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err != nil || streamID == "" {
 		s.unexpected = append(s.unexpected, fmt.Sprintf("a frame to %s that names no stream position: %v", sessionID, header))
-		return
+		return 0
 	}
 	if last, known := s.resumes[sessionID]; known && last.StreamID == streamID && *last.Seq > seq {
-		return
+		return seq
 	}
 	s.resumes[sessionID] = listenerwire.SubscribeResume{StreamID: streamID, Seq: &seq}
+	return seq
 }
 
 func (s *mpNATSSession) resumePoint(sessionID string) (listenerwire.SubscribeResume, bool) {
@@ -446,6 +451,35 @@ func (s *mpNATSSession) resumePoint(sessionID string) (listenerwire.SubscribeRes
 	defer s.mu.Unlock()
 	point, known := s.resumes[sessionID]
 	return point, known
+}
+
+func mpFrameGap(header natsgo.Header) (key *listenerwire.GapKey, told bool) {
+	if header.Get(bus.RelayHeaderGap) != "true" {
+		return nil, false
+	}
+	sequence, err := strconv.ParseUint(header.Get(bus.RelayHeaderGapStreamSeq), 10, 64)
+	if err != nil {
+		return nil, true
+	}
+	return &listenerwire.GapKey{StreamID: header.Get(bus.RelayHeaderGapStreamID), Sequence: sequence}, true
+}
+
+func (s *mpNATSSession) hearGap(sessionID string, key *listenerwire.GapKey) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	heard := listenerwire.GapKey{StreamID: "a notice with no key", Sequence: uint64(len(s.gaps[sessionID]))}
+	if key != nil {
+		heard = *key
+	}
+	if !slices.Contains(s.gaps[sessionID], heard) {
+		s.gaps[sessionID] = append(s.gaps[sessionID], heard)
+	}
+}
+
+func (s *mpNATSSession) gapsHeard(sessionID string) []listenerwire.GapKey {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.gaps[sessionID])
 }
 
 func mpRelayOf(reply, sessionID string) string {
@@ -646,6 +680,7 @@ type mpPublisher struct {
 	t        *testing.T
 	client   *bus.Client
 	consumer string
+	mark     string
 
 	mu   sync.Mutex
 	sent []mpMessage
@@ -678,7 +713,7 @@ func (p *mpPublisher) publish(sessionID string) (mpMessage, error) {
 func (p *mpPublisher) publishOn(target mpTarget) (mpMessage, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	event := fmt.Sprintf("evt-mp-%04d", len(p.sent)+1)
+	event := fmt.Sprintf("evt-mp-%s%04d", p.mark, len(p.sent)+1)
 	item := contracts.Envelope{
 		EventID:        event,
 		Source:         "agent",
@@ -768,27 +803,31 @@ func (p *mpPublisher) awaitPublishedThrough(t *testing.T, end time.Time) {
 
 func (p *mpPublisher) quiesce(t *testing.T, serving *mpNATSSession, fault func()) time.Time {
 	t.Helper()
+	return p.pause(t, "every message published so far delivered and acknowledged, by the durable and by each session's own consumer", func(sent []mpMessage) bool {
+		return serving.tookAll(sent) && p.ackPending() == 0 && p.sessionsSettled(sent)
+	}, fault)
+}
+
+func (p *mpPublisher) betweenMessages(t *testing.T, serving *mpNATSSession, fault func()) time.Time {
+	t.Helper()
+	return p.pause(t, "every message published so far delivered, and acknowledged by each session's own consumer", func(sent []mpMessage) bool {
+		return serving.tookAll(sent) && p.sessionsSettled(sent)
+	}, fault)
+}
+
+func (p *mpPublisher) pause(t *testing.T, what string, settled func(sent []mpMessage) bool, fault func()) time.Time {
+	t.Helper()
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	sent := slices.Clone(p.sent)
-	sessions := mpSessionsOf(sent)
-	mpEventually(t, 30*time.Second, "every message published so far delivered and acknowledged, by the durable and by each session's own consumer", func() bool {
-		if !serving.tookAll(sent) {
-			return false
-		}
-		if p.ackPending() != 0 {
-			return false
-		}
-		for _, sessionID := range sessions {
-			if p.sessionAckPending(sessionID) != 0 {
-				return false
-			}
-		}
-		return true
-	})
+	mpEventually(t, 30*time.Second, what, func() bool { return settled(sent) })
 	at := time.Now()
 	fault()
 	return at
+}
+
+func (p *mpPublisher) sessionsSettled(sent []mpMessage) bool {
+	return !slices.ContainsFunc(mpSessionsOf(sent), func(sessionID string) bool { return p.sessionAckPending(sessionID) != 0 })
 }
 
 func mpSessionsOf(messages []mpMessage) []string {

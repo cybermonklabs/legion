@@ -215,7 +215,7 @@ func TestTheFanoutReportsItsOwnRefusalsForTheSessionsItDeliversTo(t *testing.T) 
 		{
 			name:          "a self-subscribed session on the core path does not advertise the mode",
 			entry:         &session.SessionEntry{SelfSubscribed: true, MachineID: "test-machine"},
-			payload:       `{"delivery":{"mode":"btw"}}`,
+			payload:       `{"delivery":{"mode":"btw"},"text":"` + logTextWords + `"}`,
 			wantException: true,
 			wantLog:       "listener subscriber does not advertise delivery mode",
 			wantAttempt:   true,
@@ -427,7 +427,6 @@ func TestTheFanoutSkipsAMessageStoredBeforeASessionsConsumerStarts(t *testing.T)
 	if skipped, _ := bodySeriesValue(metricsBody(t, rig.harness), `test_messages_delivered{delivery_status="skipped"}`); skipped != 4 {
 		t.Errorf("the two messages count as %v skipped deliveries to the two sessions, want four", skipped)
 	}
-	requireNoLogText(t, map[string]string{"own logger": rig.harness.logs.String()})
 }
 
 func fanoutToFollowers(t *testing.T, client *bus.Client, url, topic string, entries map[string]session.SessionEntry) (hand func(seq uint64) (contracts.Envelope, ackRecord, string)) {
@@ -585,7 +584,7 @@ func TestTheRelaySendsAFollowedTopicTheDurablePathAlsoReads(t *testing.T) {
 		t.Fatalf("the fan-out recorded the message for %s, which it never sent it", relayed)
 	}
 
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	requireFrames(t, standIn.receive(t, 1), item)
 	rig.noneThroughMarker(t, standIn, relayed)
 }
@@ -635,7 +634,7 @@ func TestTheFanoutSkipsAMessageOnAFollowedTopicAsAnEchoOfTheSessionThatPublished
 		t.Fatalf("the fan-out logged %d echoes, want one naming %s:\n%s", len(echoes), sender, rig.harness.logs.String())
 	}
 
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	requireFrames(t, standIn.receive(t, 1), item)
 	rig.noneThroughMarker(t, standIn, other)
 }

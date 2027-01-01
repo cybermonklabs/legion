@@ -70,12 +70,14 @@ const (
 // interval reads nothing more. While any call of a grant runs longer, the grant costs one connection
 // read per interval, the three indexed reads AirlockConnection makes, whatever the count of its
 // calls, and beside it a read of the policy version and the clock to see whether the cached values
-// need refreshing.
+// need refreshing. Cached values spent by their time alone cost one check of the grant with no
+// value read each storedRecheck (carriedValues), which mints nothing.
 const watchInterval = 13 * time.Second
 
 // GrantSource is the reads of requests.Machine the proxy makes: one per connection, one per value
-// generation of a grant on each pod, and the policy version that says whether what a pod holds was
-// read under the policy in force now.
+// generation of a grant on each pod, a check with no value read where the watch of carried calls
+// holds values spent by their time alone, and the policy version that says whether what a pod holds
+// was read under the policy in force now.
 //
 // The airlock remains a port of cipherd. The methods below are the current
 // in-process grant source, not a remote API. Any future airlock process must
@@ -92,7 +94,9 @@ const watchInterval = 13 * time.Second
 type GrantSource interface {
 	// AirlockConnection is what one connection's password proves: the live grant behind it and
 	// every name it may carry. Its own two refusals are this port's 407s, and every other
-	// error of it is a read that did not happen (grantRefusal).
+	// error of it is a read that did not happen (grantRefusal). A requests.RequesterGroupUnread
+	// comes with the grant it paused, Paused set, which only the watch of that grant's carried
+	// calls reads on from (readCarried); a request is refused 503 for it.
 	AirlockConnection(ctx context.Context, placeholder string) (requests.AirlockConnection, error)
 	// AirlockValues runs the full release checks and answers the real value of every slot of
 	// every name, with when each name must be read or minted again, and the policy version it
@@ -100,6 +104,12 @@ type GrantSource interface {
 	// the grant's first request here, and each read after its held values stopped being usable -
 	// and keeps what it answered, that version with it (valuesFor).
 	AirlockValues(ctx context.Context, grantID string) (map[string]requests.AirlockSecret, string, error)
+	// AirlockCheck runs the release checks AirlockValues runs, with the same refusals and the
+	// same ends of the grant, and reads and mints nothing; it answers the policy version it ran
+	// under. The watch of carried calls runs it in place of AirlockValues where the values held
+	// for the grant are spent by their time alone (carriedValues), so a call that carries a token
+	// has no next token minted for it, and the grant is still checked.
+	AirlockCheck(ctx context.Context, grantID string) (string, error)
 	// PolicyVersion is the version of the policy the broker holds now. The values a pod holds
 	// are the ones a read made under one version, and a version that has moved since is what
 	// says they must be read again: the broker's periodic reload reaches this and reaches no
@@ -120,6 +130,8 @@ type GrantSource interface {
 	// whole, even where the name it holds is one its session's operator withheld. A command holds
 	// the placeholders of every grant its session has, so a host such a grant binds is read
 	// (sessionBinds), and a placeholder of such a grant is swapped on one connection (handledFor).
+	// A grant paused because its requesters group has no fresh read is answered with Paused set,
+	// not left out, and a request handled for it is refused 503 (serveBound).
 	// Every error of it is a read that did not happen, or a refusal of the whole enrollment
 	// (grantRefusal).
 	ProxyGrantsOfEnrollment(ctx context.Context, enrollmentID, exceptGrantID string, names []string) ([]requests.AirlockConnection, error)
@@ -736,6 +748,12 @@ const (
 //     session's person a restricted member (*projectaccess.MemberKindUncheckable) is 503 in its
 //     own fixed words under the code the API port answers it with: nothing is released while
 //     that cannot be told, and the call can be made again.
+//   - A grant one of whose names has a requesters group the broker has not read in the last two
+//     hours (requests.RequesterGroupUnread) is paused, not ended: 503 ROSTER_UNAVAILABLE, in words
+//     that name that name and its unread groups and end in "try again", so the command makes the
+//     call again and no call the grant carries ends (carryRead). A person's pod whose roster group has no fresh read
+//     (podperson.ErrRosterUnavailable) is 503 ROSTER_UNAVAILABLE as well, in fixed words that name
+//     nothing of the person.
 //   - A read of a broker process that could not use the committed policy revision, after the one
 //     catch-up load it may take (policy.ErrPolicyStale), is 503 POLICY_STALE, the API port's
 //     code, in fixed words, with the error in a WARN line: nothing about the grant was decided or
@@ -755,6 +773,7 @@ const (
 //     ERROR line.
 func (s *Server) grantRefusal(ctx context.Context, read string, err error) (int, string, string) {
 	var uncheckable *projectaccess.MemberKindUncheckable
+	var unread requests.RequesterGroupUnread
 	switch {
 	case errors.As(err, &uncheckable):
 		if uncheckable.CallerEnded() {
@@ -768,6 +787,8 @@ func (s *Server) grantRefusal(ctx context.Context, read string, err error) (int,
 	case errors.Is(err, policy.ErrPolicyStale):
 		s.log.Warn("airlock proxy: the broker's policy is behind the committed revision, so the grant was not read", "read", read, "error", err)
 		return http.StatusServiceUnavailable, codePolicyStale, policyStale
+	case errors.As(err, &unread):
+		return http.StatusServiceUnavailable, codeRosterUnavailable, unread.Error() + "; try again"
 	case errors.Is(err, podperson.ErrRosterUnavailable):
 		return http.StatusServiceUnavailable, codeRosterUnavailable, "the grant's session is a person's pod whose roster group has no fresh read; try again"
 	case errors.Is(err, requests.ErrGrantNotLive):

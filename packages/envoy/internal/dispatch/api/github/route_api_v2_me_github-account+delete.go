@@ -5,12 +5,15 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	dispatchgithub "github.com/sjawhar/envoy/internal/dispatch/github"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodDelete, Pattern: "/me/github-account", Caller: core.CallerRule{Kind: core.CallerBrowserForAPI},
-		Sight: core.SightOwnForAPI,
+		Method: http.MethodDelete, Pattern: "/me/github-account", Caller: core.CallerRule{Kind: core.CallerBrowserForAPI}, Versions: core.OnlyV2ForAPI,
+		Sight:      core.SightOwnForAPI,
+		OwnerRules: []store.OwnerRule{dispatchgithub.OwnerEndsReaderProofs},
 		Description: "Disconnect the GitHub account of the caller's verified browser principal. " +
 			"Ends that connection generation, clears its sealed tokens and deletes its reader proofs. " +
 			"Another principal's connection is unchanged. An already unlinked account stays unchanged. " +

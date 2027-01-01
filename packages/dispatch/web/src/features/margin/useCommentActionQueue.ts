@@ -8,8 +8,10 @@ import {
   type WriteMethod,
 } from "../../api/client";
 import type { ReadHold } from "../../api/query-client";
+import type { Comment } from "../../api/types";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
-import { stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
+import { writeFailure } from "../writes/keyed-write";
+import { useKeyedWrite, useRefusalOfSubject } from "../writes/useKeyedWrite";
 
 export type CommentAction = "accept" | "reject" | "resolve" | "reopen";
 
@@ -20,31 +22,56 @@ export interface CommentActionInput {
 
 export interface CommentActionFailure {
   id: string;
+  kind: CommentAction;
   message: string;
   retryable: boolean;
+  decided?: true;
 }
 
-const permanentRefusals = new Set([
-  "CAP_EXCEEDED",
-  "INVALID_ASK_BLOCK",
-  "INVALID_MARKDOWN",
-  "INVALID_OP",
-]);
+const decidedRefusals = new Set(["ALREADY_ACTIONED"]);
 
 function actionFailure(
-  id: string,
+  { id, kind }: CommentActionInput,
   action: { readonly error: Error; readonly method: WriteMethod | undefined }
 ): CommentActionFailure {
-  return {
-    id,
-    message:
-      stoppedNote(action, "this action", "saved") ??
-      apiErrorMessage(action.error, "Could not save this action."),
-    retryable: !apiErrorCodeIn(action.error, permanentRefusals),
-  };
+  const fail = (reason: string, final?: string) =>
+    writeFailure(action, "this action", "saved", reason, final);
+  if (apiErrorCodeIn(action.error, decidedRefusals)) {
+    const words = "This suggestion was already decided.";
+    return { decided: true, id, kind, ...fail(words, words) };
+  }
+  return { id, kind, ...fail(apiErrorMessage(action.error, "Could not save this action.")) };
 }
 
+const NO_ACTIONS: readonly CommentAction[] = [];
+
+export function offeredActions(
+  { anchor, resolved, suggestion }: Pick<Comment, "anchor" | "resolved" | "suggestion">,
+  failure: CommentActionFailure | undefined
+): readonly CommentAction[] {
+  if (suggestion?.accepted === null) {
+    if (failure?.decided === true) return NO_ACTIONS;
+    if (!resolved && anchor?.orphaned !== true) {
+      return anchor === null ? ["reject"] : ["accept", "reject"];
+    }
+  }
+  if (!resolved) return ["resolve"];
+  return typeof suggestion?.accepted === "boolean" ? NO_ACTIONS : ["reopen"];
+}
+
+type ActedComment = Pick<Comment, "id" | "resolved" | "suggestion">;
+
+const decided = ({ suggestion }: ActedComment) => typeof suggestion?.accepted === "boolean";
+
+const SETTLED: Record<CommentAction, (comment: ActedComment) => boolean> = {
+  accept: decided,
+  reject: decided,
+  reopen: ({ resolved }) => !resolved,
+  resolve: ({ resolved }) => resolved,
+};
+
 interface CommentActionQueueOptions<TContext> {
+  comments: readonly ActedComment[] | undefined;
   issue?: string;
   holds?(input: CommentActionInput): ReadHold;
   onError?(error: Error, input: CommentActionInput, context: TContext | undefined): void;
@@ -74,6 +101,7 @@ function submitCommentAction({ id, kind }: CommentActionInput, bounds: WriteBoun
 }
 
 export function useCommentActionQueue<TContext = undefined>({
+  comments,
   holds,
   issue,
   onError,
@@ -127,16 +155,21 @@ export function useCommentActionQueue<TContext = undefined>({
   const activeId = action.isPending ? action.variables?.id : undefined;
   const pendingActionIds =
     activeId === undefined ? queuedIds : new Set<string>([activeId, ...queuedIds]);
-  const failedId = action.isError ? action.variables?.id : undefined;
+  const stands = useRefusalOfSubject(action, ({ id, kind }) => {
+    if (apiErrorCodeIn(action.error, decidedRefusals)) return true;
+    const comment = comments?.find((one) => one.id === id);
+    return comment === undefined || !SETTLED[kind](comment);
+  });
+  const failedInput = stands ? action.variables : undefined;
   const { error, method } = action;
   const actionFailures = useMemo(() => {
     const failures = new Map<string, CommentActionFailure>();
     for (const id of lostIds)
-      failures.set(id, { id, message: LOST_ACCEPT_WORDS, retryable: false });
-    if (failedId !== undefined && error !== null)
-      failures.set(failedId, actionFailure(failedId, { error, method }));
+      failures.set(id, { id, kind: "accept", message: LOST_ACCEPT_WORDS, retryable: false });
+    if (failedInput !== undefined && error !== null)
+      failures.set(failedInput.id, actionFailure(failedInput, { error, method }));
     return failures;
-  }, [error, failedId, lostIds, method]);
+  }, [error, failedInput, lostIds, method]);
   const clearLost = () => {
     if (lostIds.size > 0) setLostIds(new Set());
   };

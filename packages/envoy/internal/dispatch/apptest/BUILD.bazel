@@ -6,12 +6,13 @@ go_library(
     name = "apptest",
     srcs = [
         "apptest.go",
-        "hooks_nohooks.go",
         "hooks_testhooks.go",
+        "modules_testhooks.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/apptest",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/api/core",
         "//packages/envoy/internal/dispatch/app",
         "//packages/envoy/internal/dispatch/auth",

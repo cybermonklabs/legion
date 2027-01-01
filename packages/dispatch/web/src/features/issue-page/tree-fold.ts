@@ -113,10 +113,6 @@ export function treeRows(
   return rows;
 }
 
-export function zoomBreadcrumb(root: TreeNode, zoom: string | undefined): TreeNode[] {
-  return (pathTo(root, zoom ?? root.id) ?? [root]).slice(0, -1);
-}
-
 export function pathTo(root: TreeNode, id: string): TreeNode[] | undefined {
   if (root.id === id) return [root];
   for (const child of root.children) {
@@ -124,4 +120,15 @@ export function pathTo(root: TreeNode, id: string): TreeNode[] | undefined {
     if (below !== undefined) return [root, ...below];
   }
   return undefined;
+}
+
+export function pathAlong(root: TreeNode, ids: readonly string[]): readonly TreeNode[] | undefined {
+  if (ids[0] !== root.id) return undefined;
+  const path = [root];
+  for (const id of ids.slice(1)) {
+    const next = path.at(-1)?.children.find((child) => child.id === id);
+    if (next === undefined) return undefined;
+    path.push(next);
+  }
+  return path;
 }

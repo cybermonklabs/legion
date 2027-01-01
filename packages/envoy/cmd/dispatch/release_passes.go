@@ -7,10 +7,9 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/dashboard"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/readiness"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -30,8 +29,6 @@ func (p releasePass) run(ctx context.Context, env releasePassEnv) error {
 type releasePassEnv struct {
 	Database             *store.Store
 	Build                string
-	HoldDecisionsStep    bool
-	DecisionStep         *docs.DecisionStep
 	ParentStatusDeps     core.Deps
 	ProjectOwnerFallback string
 	Events               *events.Broker
@@ -45,7 +42,7 @@ const (
 	versionCountsReleasePass
 	personAnswersReleasePass
 	workflowStepOrderReleasePass
-	decisionsReleasePass
+	workflowTaskAttemptKeysReleasePass
 	parentStatusReleasePass
 	projectOwnersReleasePass
 	dashboardReleasePass
@@ -97,16 +94,10 @@ var releasePasses = [...]releasePass{
 			return env.Database.FillWorkflowStepOrder(ctx)
 		},
 	},
-	decisionsReleasePass: {
-		Name: readiness.PassDecisionsPhase1,
+	workflowTaskAttemptKeysReleasePass: {
+		Name: readiness.PassWorkflowTaskAttemptKeysFill,
 		Run: func(ctx context.Context, env releasePassEnv) error {
-			if env.HoldDecisionsStep {
-				return nil
-			}
-			if err := env.DecisionStep.Boot(ctx); err != nil {
-				return err
-			}
-			return readiness.RecordPassReceipt(ctx, env.Database.Pool, readiness.PassDecisionsPhase1, env.Build)
+			return env.Database.FillWorkflowTaskAttemptKeys(ctx)
 		},
 	},
 	parentStatusReleasePass: {
@@ -115,7 +106,7 @@ var releasePasses = [...]releasePass{
 			if !env.ParentStatusDeps.ParentStatusRule.On() {
 				return nil
 			}
-			if err := api.RunParentStatusRepairAtBoot(poolguard.WithTransactionTracking(ctx), env.ParentStatusDeps); err != nil {
+			if err := usecases.RunParentStatusRepairAtBoot(poolguard.WithTransactionTracking(ctx), env.ParentStatusDeps); err != nil {
 				return err
 			}
 			return readiness.RecordPassReceipt(ctx, env.Database.Pool, readiness.PassParentStatusRepair, env.Build)

@@ -1,14 +1,14 @@
 import { readFile } from "node:fs/promises";
 import type { LedgerState } from "@legion/envoy-client/delivery-ledger";
-import type {
-  HostRecord,
-  HostRecordKind,
-  HostRecordPayloads,
+import {
+  type HostRecord,
+  type HostRecordKind,
+  type HostRecordPayloads,
+  hostRecord,
 } from "@legion/envoy-client/host/records";
 import { savedFollows } from "@legion/envoy-client/host/saved-follows";
 import { HOST_RECORD_ENTRY, hostRecordsFromEntry } from "@legion/pi-shared/dispatch-user-turn";
 import { completeLines } from "@legion/test-fixtures/transcript-lines";
-import { hostRecord } from "../src/host-records";
 
 interface StoredRecord {
   readonly kind: string;
@@ -54,11 +54,22 @@ export const positionsIn = (
   entries: readonly unknown[]
 ): readonly Readonly<Record<string, unknown>>[] => payloadsIn(entries, "relay-position");
 
+export const nativeNewsIn = (
+  entries: readonly unknown[]
+): readonly HostRecordPayloads["native-session"][] => payloadsIn(entries, "native-session");
+
+export const handOversIn = (
+  entries: readonly unknown[]
+): readonly HostRecordPayloads["hand-over"][] => payloadsIn(entries, "hand-over");
+
 const recordsIn = (entries: readonly unknown[]) =>
   entries.flatMap((entry) => (hostRecordsFromEntry(entry) ?? []) as readonly HostRecord[]);
 
 export const followChangesIn = (entries: readonly unknown[]): readonly unknown[] =>
   payloadsIn(entries, "follow-change");
+
+export const removalsIn = (entries: readonly unknown[]): readonly HostRecordPayloads["removal"][] =>
+  payloadsIn(entries, "removal");
 
 export const followsIn = (entries: readonly unknown[]): LedgerState | undefined =>
   savedFollows({ records: recordsIn(entries).map((record) => ({ raw: "", record })) }).state;

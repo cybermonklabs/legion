@@ -290,7 +290,7 @@ func issue(t *testing.T, pool *pgxpool.Pool, key string) record.Issue {
 }
 
 func withoutMovement(issue record.Issue) record.Issue {
-	issue.MovedAt = time.Time{}
+	issue.MovedAt, issue.RowVersion = time.Time{}, 0
 	return issue
 }
 
@@ -457,6 +457,13 @@ func reconcile(t *testing.T, pool *pgxpool.Pool, admission *Admission, summaries
 	reconcileWithPosition(t, pool, admission, summaries, 1, 0, false)
 }
 
+const heldSource = intake.DispatchSource("the Dispatch consumer")
+
+func consumerAt(admission *Admission, ackFloorStream int64, idle bool) intake.DispatchConsumerPosition {
+	version, _ := admission.HoldBarrier()
+	return intake.DispatchConsumerPosition{AckFloorStream: ackFloorStream, Idle: idle, HoldVersion: version, Source: heldSource}
+}
+
 func reconcileWithPosition(t *testing.T, pool *pgxpool.Pool, admission *Admission, summaries []dispatch.IssueSummary, target, ackFloorStream int64, idle bool) []string {
 	t.Helper()
 	listed := make([]intake.DispatchIssue, len(summaries))
@@ -472,9 +479,13 @@ func provenListing(summary dispatch.IssueSummary, moved int64) intake.DispatchIs
 	return fact
 }
 
+func handOverEvent(child, parent string, seq int64) intake.DispatchIssue {
+	return intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: seq, Type: "issue.updated", Status: "todo", StatusChanged: true,
+		Title: child, Parent: parent, Rank: "B", HandedOver: handed, DaemonActor: true}
+}
+
 func reconcileListed(t *testing.T, pool *pgxpool.Pool, admission *Admission, listed []intake.DispatchIssue, target, ackFloorStream int64, idle bool) []string {
 	t.Helper()
-	position := intake.DispatchConsumerPosition{AckFloorStream: ackFloorStream, Idle: idle}
 	var refused []string
 	if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), testpg.ForProject(pool), func(ctx context.Context, tx pgx.Tx) error {
 		if err := testpg.TakeExclusive(ctx, tx); err != nil {
@@ -482,7 +493,7 @@ func reconcileListed(t *testing.T, pool *pgxpool.Pool, admission *Admission, lis
 		}
 		ctx, settle := intake.OpenSettlers(ctx, admission)
 		var err error
-		if refused, err = admission.Reconcile(ctx, tx, listed, target, position); err != nil {
+		if refused, err = admission.Reconcile(ctx, tx, listed, intake.BarrierAt(heldSource, target), consumerAt(admission, ackFloorStream, idle)); err != nil {
 			return err
 		}
 		return settle(ctx, tx)

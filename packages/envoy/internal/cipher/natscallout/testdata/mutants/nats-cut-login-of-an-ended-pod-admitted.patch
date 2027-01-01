@@ -1,0 +1,14 @@
+# nats-cut-login-of-an-ended-pod-admitted: the login that ends connections is let in for a pod that has ended, so its token goes on listing and ending every connection.
+# package: ./internal/cipher/natscallout/
+# must fail: TestAnEndedServiceIsRefusedAndAnUnreadEndRefusesAllButTheOperatorAndTheCut/the_ended_pod_of_the_login_that_cuts
+--- a/packages/envoy/internal/cipher/natscallout/decide.go
++++ b/packages/envoy/internal/cipher/natscallout/decide.go
+@@ -598,7 +598,7 @@
+ 		return Decision{}, refuse(labelServiceNotListed, reason)
+ 	}
+ 	ended, unread := serviceEnded(ctx, deps, caller)
+-	if ended {
++	if ended && entry.Kind != config.NATSConnectionCut {
+ 		return Decision{}, refuse(labelServiceEnded, "service ended: the operator has ended this pod, or the tokens of this account up to this one")
+ 	}
+ 	records := serviceRecords(caller.Account.Address, caller.Pod)

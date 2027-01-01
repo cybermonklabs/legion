@@ -24,9 +24,11 @@ type RowSecurityMetadata struct {
 	Placement    RowSecurityPlacement
 	Source       bool
 	CopyColumns  []string
+	Policies     []RowSecurityPolicy
 }
 
-// RowSecurityMetadataFor returns the canonical stored-key, completeness, expected-key and provenance metadata for table.
+// RowSecurityMetadataFor returns the canonical stored-key, completeness, expected-key, provenance and policy metadata for
+// table.
 func RowSecurityMetadataFor(classes RowSecurityList, table string) (RowSecurityMetadata, error) {
 	entry, found := classes[table]
 	if !found {
@@ -41,12 +43,20 @@ func RowSecurityMetadataFor(classes RowSecurityList, table string) (RowSecurityM
 	if !entry.sourceRuled() && slices.ContainsFunc(entry.Parents, func(parent RowSecurityParent) bool { return parent.Table == "repo_projects" }) {
 		return RowSecurityMetadata{}, fmt.Errorf("row security: %s has unresolved repository ownership authority; legacy routing is not ownership evidence", table)
 	}
+	if table == "search_records" || table == "search_opened_hits" {
+		return searchRecordMetadata(classes, table), nil
+	}
 	if len(entry.CustomKeyColumns) != 0 {
 		return RowSecurityMetadata{}, fmt.Errorf("row security: %s lacks specialized metadata", table)
 	}
+	policies, err := rowSecurityPolicies(classes, table)
+	if err != nil {
+		return RowSecurityMetadata{}, err
+	}
 	metadata := RowSecurityMetadata{
-		Columns: RowSecurityColumns(classes, table),
-		Source:  entry.Source,
+		Columns:  RowSecurityColumns(classes, table),
+		Policies: policies,
+		Source:   entry.Source,
 	}
 	if entry.HasTargets() {
 		metadata.CopyColumns = []string{"copied_project_keys", "copied_owner_required", "copied_parties"}
@@ -102,4 +112,46 @@ func (l RowSecurityList) placementOfRow(name string) RowSecurityPlacement {
 		placement.RecipientProject = "t.recipient_project"
 	}
 	return placement
+}
+
+func searchRecordMetadata(classes RowSecurityList, table string) RowSecurityMetadata {
+	metadata := RowSecurityMetadata{
+		Columns:  RowSecurityColumns(classes, table),
+		Policies: searchRecordPolicies(table),
+		Complete: `filter_project_keys is not null and array_position(filter_project_keys, null) is null` +
+			` and not ('' = any(filter_project_keys)) and filter_projects_truncated is not null and names_project is not null` +
+			` and maker_key is not null and maker_key <> '' and (maker_project_key is null or maker_project_key <> '')`,
+		Placement: RowSecurityPlacement{
+			RowProject:         "null::text",
+			WriterDecides:      "false",
+			WriterProject:      "null::text",
+			WriterProjectKnown: "true",
+			WriterOrigin:       "'owner'",
+			RecipientProject:   "null::text",
+		},
+	}
+	if table == "search_opened_hits" {
+		metadata.ExpectedKeys = `select r.filter_project_keys as key_filter_project_keys,` +
+			` r.filter_projects_truncated as key_filter_projects_truncated, r.names_project as key_names_project,` +
+			` r.maker_key as key_maker_key, r.maker_project_key as key_maker_project_key` +
+			` from public.search_records r where r.id = t.search_id`
+		metadata.Placement.WriterOrigin = "case when exists (select from public.search_records r where r.id = t.search_id) then 'parent' else 'unknown' end"
+		return metadata
+	}
+	metadata.ExpectedKeys = `select` +
+		` array(select distinct key from (` +
+		` select jsonb_array_elements_text(coalesce(t.filters->'projects', '[]'::jsonb)) as key` +
+		` union all select t.filters->>'number_project' where t.filters ? 'number_project'` +
+		` ) named where key is not null order by key) as key_filter_project_keys,` +
+		` coalesce((t.filters->>'project_count')::integer, 0) > jsonb_array_length(coalesce(t.filters->'projects', '[]'::jsonb)) as key_filter_projects_truncated,` +
+		` jsonb_array_length(coalesce(t.filters->'projects', '[]'::jsonb)) > 0 as key_names_project,` +
+		` case when t.caller_kind = 'session' then 'session:' || t.caller_id` +
+		` when t.caller_kind in ('user', 'token') or (t.caller_kind = 'broker-token' and t.caller_id not like 'service:%' and t.caller_id not like 'ci-results:%')` +
+		` then 'person:' || public.user_threads_login(t.caller_id) else 'deployment' end as key_maker_key,` +
+		` case when t.caller_kind = 'session' then case` +
+		` when t.filter_project_keys is not null and t.filter_projects_truncated is not null and t.maker_key is not null then t.maker_project_key` +
+		` when exists (select from public.agent_sessions s where s.id = t.caller_id)` +
+		` then (select s.project_key from public.agent_sessions s where s.id = t.caller_id)` +
+		` else '` + EveryProjectTarget + `' end end as key_maker_project_key`
+	return metadata
 }

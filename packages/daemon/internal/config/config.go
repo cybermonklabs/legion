@@ -17,7 +17,6 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/natsurl"
 	"github.com/sjawhar/envoy/pgdsn"
 
@@ -37,6 +36,7 @@ type Runtime struct {
 	Name       string
 	Kubernetes *Kubernetes
 	Tmux       *Tmux
+	Actors     *Actors
 }
 
 type ControllerLaunch string
@@ -63,23 +63,22 @@ type Config struct {
 	ConfigFile              string
 	StateDir                string
 	Runtime                 Runtime
+	CallerRecords           *CallerRecordsConfig
 	AdmissionCap            int
 	AdmissionP0Bound        *int
 	FactScope               string
 
-	DaemonURL               string
-	OmpInvocation           string
-	OmpLaunchPrefix         []string
-	ProviderKeys            []ProviderKey
-	ModelKeyCommand         string
-	InstructionsPath        string
-	instructionsUnshaped    bool
-	PlanGuidancePath        string
-	planGuidanceUnshaped    bool
-	PrivateNameRulesFile    string
-	PrivateNameRulesNamedBy string
-	GitOrigin               workspace.GitOrigin
-	WorkerStreamPort        int
+	DaemonURL            string
+	OmpInvocation        string
+	OmpLaunchPrefix      []string
+	ProviderKeys         []ProviderKey
+	ModelKeyCommand      string
+	InstructionsPath     string
+	instructionsUnshaped bool
+	PlanGuidancePath     string
+	planGuidanceUnshaped bool
+	GitOrigin            workspace.GitOrigin
+	WorkerStreamPort     int
 
 	WorkerBootTimeout                       time.Duration
 	WorkerBootRegistrationDeadlineIntervals int
@@ -132,10 +131,9 @@ type Config struct {
 	RoleConfigFiles             map[claim.Role][]string
 	Models                      []string
 	RepositoryRenames           ghrepo.Renames
-	PrepushRepositories         []string
 	LeakCheck                   leakguard.Setting
-	ConsumerNames               consumernames.Mode
 	ScopedNATSIntake            bool
+	RoleService                 bool
 	Hooks                       []Hook
 	Warnings                    []string
 }
@@ -173,14 +171,17 @@ var tossedKeys = map[string]string{
 var warnedKeys = map[string]string{
 	"max_fix_attempts":           "nothing counts fix attempts any more, no CI verdict sends work back on its own (what a settlement names is told to the roles that work the issue), and the architect decides when to stop; remove max_fix_attempts from legion.yaml (dispatch://INFRA-956 R4)",
 	"review_round_cap":           "nothing counts review rounds any more, and no cap posts, notices or prompts on them: the role prompts carry what a task that keeps coming back needs, and the architect decides when to stop; remove review_round_cap from legion.yaml (INFRA-3570)",
-	"pod_update_retask_hours":    "no update round asks a worker again, since the round publishes its ask once to each role's topic rather than queueing it as a task, and the round ends at its bound whatever the roles answer; remove pod_update_retask_hours from legion.yaml, where pod_update_grace_minutes is the round's one bound (dispatch://INFRA-2981 R7)",
-	"pod_update_notice_hours":    "the controller is told of an update round that outlives its bound once that bound has passed, on no clock of its own; remove pod_update_notice_hours from legion.yaml, where pod_update_grace_minutes, measured from the round's opening, is that bound (dispatch://INFRA-2981 R6)",
+	"pod_update_retask_hours":    "no update round asks a worker anything; remove pod_update_retask_hours from legion.yaml",
+	"pod_update_notice_hours":    "no update round tells the controller that it is held; remove pod_update_notice_hours from legion.yaml",
 	"github_session_rest_budget": "legion gh no longer limits or refuses an agent session's REST calls to api.github.com for their number, since Legion sets no limit on an agent's GitHub calls; its ETag cache still revalidates each eligible read; remove github_session_rest_budget from legion.yaml",
 	"controller_only_exchange":   "under dispatch_token_broker, which a daemon with a dispatch_url needs to boot, every session trades for a Dispatch credential of its own, so a setting that gave one to the daemon-launched controller alone has nothing left to do; remove controller_only_exchange from legion.yaml",
 	"github_graphql_share":       "the daemon reads no pull request's merge state from GitHub, so no GraphQL query of it is paced; remove github_graphql_share from legion.yaml",
 	"blocker_merge_ends_wait":    "the daemon reads no blocker's pull requests from GitHub, so a blocked_by link waits for its blocker to be done; remove blocker_merge_ends_wait from legion.yaml",
-	"role_prompt_files":          "Legion ignores the setting and opens no listed files. Remove role_prompt_files from legion.yaml. Put instructions in the issue's repository: .legion/roles/<role>.md, such as .legion/roles/reviewer.md. https://github.com/cybermonklabs/legion/blob/main/docs/deployment.md#roles-beyond-legions-own",
+	"production_check_hours":     "a production check has no bound and no last look, so no look is held to any hours; remove production_check_hours from legion.yaml (SAMI-1)",
+	"role_prompt_files":          "Legion ignores the setting and opens no listed files. Remove role_prompt_files from legion.yaml. Put instructions in the issue's repository: .legion/roles/<role>.md, such as .legion/roles/reviewer.md.",
 	"roles":                      "Legion ignores the setting and defines no role from it. Remove roles from legion.yaml. A role comes from the issue's plan, each a plan_role block of it, and from the issue repository's role files, .legion/roles/<role>.md, each of which adds to or replaces one of Legion's roles in that repository's work or, for a name none of Legion's, defines a role of its own (INFRA-3570)",
+	"private_name_rules_file":    "the leak guard runs no private-name rules, so the daemon reads no file this key names and hands none to a launch; remove private_name_rules_file from legion.yaml",
+	"prepush_repositories":       "the key is retired and read by nothing, since a push from a pod runs no trusted-list step and the daemon hands no pod the list; remove prepush_repositories from legion.yaml",
 
 	"worker_stall_backstop_hours":   "the daemon ends no worker's turn for the time since its last step: a worker's status comes from its process, its turns and its transcript; remove worker_stall_backstop_hours from legion.yaml",
 	"controller_turn_bound_minutes": "the daemon ends no turn of the controller for its length: the controller's status comes from its process, its turns and its transcript; remove controller_turn_bound_minutes from legion.yaml",
@@ -211,6 +212,8 @@ type fileConfig struct {
 	FactScope        *string
 	Kubernetes       *Kubernetes
 	Tmux             *Tmux
+	CallerRecords    *CallerRecordsConfig
+	Actors           *Actors
 	DaemonURL        *string
 	TLSCertFile      *string
 	TLSKeyFile       *string
@@ -225,7 +228,6 @@ type fileConfig struct {
 	WorkerWakesPerMinute        *int
 	OperatorTokenFile           *string
 	StateTokenFile              *string
-	PrivateNameRulesFile        *string
 	EnvoyURL                    *string
 	NatsURLs                    []string
 	EnvoyTokenFile              *string
@@ -242,7 +244,6 @@ type fileConfig struct {
 	Gates                       *Gates
 	GitHubApps                  *GitHubApps
 	Linger                      *time.Duration
-	ProductionCheckBound        *time.Duration
 	PodUpdateGrace              *time.Duration
 	GoalCheckInterval           *time.Duration
 	StalledTreeNotice           *time.Duration
@@ -252,6 +253,7 @@ type fileConfig struct {
 	Controller                  *string
 	ConsumerNames               *string
 	ScopedNATSIntake            *bool
+	RoleService                 *bool
 	ControllerP0                *bool
 	Capabilities                *Capabilities
 	Durations                   map[string]int
@@ -266,7 +268,6 @@ type fileConfig struct {
 	RepositoryRenames           []ghrepo.Rename
 	LeakCheck                   *fileLeakCheck
 	Hooks                       *[]Hook
-	PrepushRepositories         []string
 	Warnings                    []string
 }
 
@@ -275,6 +276,7 @@ type loadPurpose uint8
 const (
 	loadRuntime loadPurpose = iota
 	loadValidation
+	loadConfigCheck
 	loadLookup
 )
 
@@ -284,6 +286,11 @@ func Load(path string, env func(string) string) (Config, error) {
 
 func LoadForValidation(path string, env func(string) string) (Config, error) {
 	return load(path, env, loadValidation)
+}
+
+// LoadForConfigCheck loads the configuration with the stricter checks for legion config check.
+func LoadForConfigCheck(path string, env func(string) string) (Config, error) {
+	return load(path, env, loadConfigCheck)
 }
 
 func LoadForLookup(path string, env func(string) string) (Config, error) {
@@ -316,12 +323,18 @@ func load(path string, env func(string) string, purpose loadPurpose) (Config, er
 	if err != nil {
 		return Config{}, err
 	}
+	if err := checkDefaultStepAttestations(&cfg, purpose); err != nil {
+		return Config{}, err
+	}
 	if file.PostgresDSN != nil || cfg.GitHubApps.Implement.PrivateKey != "" || cfg.GitHubApps.Review.PrivateKey != "" {
 		if cfg.ConfigFile, err = filepath.Abs(path); err != nil {
 			return Config{}, fmt.Errorf("resolve the path of %s: %w", path, err)
 		}
 	} else {
 		cfg.SourceDigest = sha256.Sum256(data)
+	}
+	if purpose == loadRuntime && cfg.Runtime.Name == RuntimeActors {
+		return Config{}, errActorsNotRun
 	}
 	if purpose != loadRuntime || file.GitHubApps == nil {
 		return cfg, nil
@@ -445,35 +458,43 @@ func memberField(key, name, place string) string {
 	return key + "." + name
 }
 
-func readRuntime(value *yaml.Node) (*Kubernetes, *Tmux, []string, error) {
+func readRuntime(value *yaml.Node) (*Kubernetes, *Tmux, *Actors, []string, error) {
 	if value.Tag == "!!null" {
-		return nil, nil, nil, nil
+		return nil, nil, nil, nil, nil
 	}
 	if value.Kind == yaml.ScalarNode {
 		switch value.Value {
 		case "tmux":
-			return nil, nil, nil, nil
+			return nil, nil, nil, nil, nil
 		case "kubernetes":
-			return nil, nil, nil, errors.New("runtime.kubernetes is required when runtime is kubernetes")
+			return nil, nil, nil, nil, errors.New("runtime.kubernetes is required when runtime is kubernetes")
+		case RuntimeActors:
+			return nil, nil, nil, nil, errors.New("runtime.actors is required when runtime is actors")
 		}
-		return nil, nil, nil, errors.New("runtime must be 'tmux' or 'kubernetes'")
+		return nil, nil, nil, nil, errors.New("runtime must be 'tmux', 'kubernetes' or 'actors'")
 	}
-	shape := errors.New("runtime accepts tmux, kubernetes, or a mapping with the single key kubernetes or tmux")
+	shape := errors.New("runtime accepts tmux, kubernetes, or a mapping with the single key kubernetes, tmux or actors")
 	if value.Kind != yaml.MappingNode || len(value.Content) != 2 {
-		return nil, nil, nil, shape
+		return nil, nil, nil, nil, shape
 	}
 	switch value.Content[0].Value {
 	case "kubernetes":
 		k, err := readKubernetes(value.Content[1])
 		if err != nil {
-			return nil, nil, nil, err
+			return nil, nil, nil, nil, err
 		}
-		return k, nil, retiredKubernetesWarnings(value.Content[1]), nil
+		return k, nil, nil, retiredKubernetesWarnings(value.Content[1]), nil
 	case "tmux":
 		t, err := readTmux(value.Content[1])
-		return nil, t, nil, err
+		return nil, t, nil, nil, err
+	case RuntimeActors:
+		a, err := readActors(value.Content[1])
+		if err != nil {
+			return nil, nil, nil, nil, err
+		}
+		return nil, nil, a, []string{actorsNotRunWarning}, nil
 	}
-	return nil, nil, nil, shape
+	return nil, nil, nil, nil, shape
 }
 
 func readString(value *yaml.Node, key string) (*string, error) {
@@ -624,11 +645,6 @@ func readNatsURLs(value *yaml.Node, key string) ([]string, error) {
 			urls = append(urls, raw)
 		}
 	}
-	for index := 1; index < len(read); index++ {
-		if websocketURL(read[index]) != websocketURL(read[0]) {
-			return nil, fmt.Errorf("%s entry %d cannot be read: the list mixes websocket (ws, wss) and other (nats, tls) schemes, which the NATS client refuses; list servers of one kind", key, index+1)
-		}
-	}
 	if _, position, why := natsurl.Check(read); why != "" {
 		return nil, fmt.Errorf("%s entry %d cannot be read: %s", key, position, why)
 	}
@@ -648,11 +664,6 @@ func dialableAuthority(parsed *url.URL) bool {
 	}
 	number, err := strconv.Atoi(port)
 	return err == nil && number >= 1 && number <= 65535
-}
-
-func websocketURL(raw string) bool {
-	parsed, err := url.Parse(raw)
-	return err == nil && (strings.EqualFold(parsed.Scheme, "ws") || strings.EqualFold(parsed.Scheme, "wss"))
 }
 
 func dispatchBase(value, key string) (string, error) {
@@ -932,7 +943,12 @@ func underConfig(path, configDir string) string {
 	return filepath.Join(configDir, path)
 }
 
+const retiredRulesFileVar = "LEGION_PRIVATE_NAME_RULES_FILE"
+
 func resolve(file fileConfig, env func(string) string, configDir string) (Config, error) {
+	if env(retiredRulesFileVar) != "" {
+		file.Warnings = append(file.Warnings, retiredRulesFileVar+" in the daemon's environment changes nothing: the leak guard runs no private-name rules, so the daemon reads no file it names and hands none to a launch; remove it, and the rule file it names, from the daemon's environment")
+	}
 	cfg := Config{
 		Port:                    defaultPort,
 		Bind:                    defaultBind,
@@ -984,12 +1000,6 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 		return Config{}, err
 	}
 
-	if named := env(leakguard.RulesFileVar); named != "" {
-		cfg.PrivateNameRulesFile, cfg.PrivateNameRulesNamedBy = named, leakguard.RulesFileVar
-	}
-	if file.PrivateNameRulesFile != nil {
-		cfg.PrivateNameRulesFile, cfg.PrivateNameRulesNamedBy = underConfig(*file.PrivateNameRulesFile, configDir), "private_name_rules_file"
-	}
 	if err := resolveGitOrigin(file, configDir, &cfg); err != nil {
 		return Config{}, err
 	}
@@ -1008,7 +1018,10 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 		return Config{}, errors.New("bind must not be empty")
 	}
 	if file.AdvertiseHost != nil {
-		if file.Kubernetes == nil {
+		switch {
+		case file.Actors != nil:
+			return Config{}, errors.New("advertise_host is not used when runtime is actors: an actor's launcher dials runtime.actors.worker_stream_host; remove advertise_host")
+		case file.Kubernetes == nil:
 			return Config{}, errors.New("advertise_host is not used when runtime is tmux: every pane dials the daemon's own unix socket; remove advertise_host")
 		}
 		cfg.AdvertiseHost = *file.AdvertiseHost
@@ -1022,9 +1035,13 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 			return Config{}, err
 		}
 	}
+	if file.Actors != nil {
+		cfg.Runtime = Runtime{Name: RuntimeActors, Actors: file.Actors}
+	}
 	if cfg.Runtime.Tmux, err = resolveTmux(file.Tmux, configDir); err != nil {
 		return Config{}, err
 	}
+	cfg.CallerRecords = resolveCallerRecords(file.CallerRecords, configDir)
 	if err := checkProviderKeyFiles(file); err != nil {
 		return Config{}, err
 	}
@@ -1102,15 +1119,22 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 	if err := checkRepositoryRenames(file, &cfg); err != nil {
 		return Config{}, err
 	}
-	cfg.PrepushRepositories = file.PrepushRepositories
 	if err := resolveLeakCheck(file, env, &cfg); err != nil {
 		return Config{}, err
 	}
-	if err := resolveConsumerNames(file, &cfg); err != nil {
+	if err := resolveConsumerNames(file); err != nil {
 		return Config{}, err
 	}
 	if file.ScopedNATSIntake != nil {
 		cfg.ScopedNATSIntake = *file.ScopedNATSIntake
+	}
+	if cfg.RoleService = file.RoleService != nil && *file.RoleService; cfg.RoleService {
+		if cfg.DispatchURL == "" {
+			return Config{}, errors.New("role_service: true needs dispatch_url: the daemon reaches the role service over the NATS connection of its workflow")
+		}
+		if !cfg.ScopedNATSIntake {
+			return Config{}, errors.New("role_service: true needs scoped_nats_intake: true: only a daemon/-/- entry of the auth service gives a daemon its rights to the role service, and such a daemon reads its consumers by that setting")
+		}
 	}
 	if err := checkCommitIssueTrailerRenames(&cfg); err != nil {
 		return Config{}, err
@@ -1129,11 +1153,11 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 		if err := checkPodReachable(cfg); err != nil {
 			return Config{}, err
 		}
-		if cfg.WorkerStopTimeout < shim.MinStopGrace {
-			return Config{}, fmt.Errorf("worker_stop_timeout_seconds must be at least %d when runtime is kubernetes: a role's stop gives its agent %s to exit, drains its output for %s and waits %s for the CodeGraph warm-up to release its lease (%s + %s + %s = %s)",
-				int(shim.MinStopGrace/time.Second), shim.DefaultGrace, shim.DrainTimeout, shim.MinWarmUpDrain,
-				shim.DefaultGrace, shim.DrainTimeout, shim.MinWarmUpDrain, shim.MinStopGrace)
-		}
+	}
+	if (cfg.Runtime.Name == "kubernetes" || cfg.Runtime.Name == RuntimeActors) && cfg.WorkerStopTimeout < shim.MinStopGrace {
+		return Config{}, fmt.Errorf("worker_stop_timeout_seconds must be at least %d when runtime is %s: a role's stop gives its agent %s to exit, drains its output for %s and waits %s for the CodeGraph warm-up to release its lease (%s + %s + %s = %s)",
+			int(shim.MinStopGrace/time.Second), cfg.Runtime.Name, shim.DefaultGrace, shim.DrainTimeout, shim.MinWarmUpDrain,
+			shim.DefaultGrace, shim.DrainTimeout, shim.MinWarmUpDrain, shim.MinStopGrace)
 	}
 	return cfg, nil
 }
@@ -1164,18 +1188,15 @@ func resolveControllerLaunch(file fileConfig, cfg *Config) error {
 	return nil
 }
 
-func resolveConsumerNames(file fileConfig, cfg *Config) error {
-	if file.ConsumerNames == nil {
-		cfg.ConsumerNames = consumernames.ModeFixed
+func resolveConsumerNames(file fileConfig) error {
+	if file.ConsumerNames == nil || *file.ConsumerNames == "fixed" {
 		return nil
 	}
 	raw := *file.ConsumerNames
-	mode, err := consumernames.ParseMode(raw)
-	if raw == "" || err != nil {
-		return fmt.Errorf("consumer_names must be 'fixed' or 'fresh' (got %q)", raw)
+	if raw == "fresh" {
+		return errors.New("consumer_names: fresh is not supported: the daemon's database pool refuses the statements outside a transaction that fresh names need. Write consumer_names: fixed, or remove the key")
 	}
-	cfg.ConsumerNames = mode
-	return nil
+	return fmt.Errorf("consumer_names must be 'fixed' (got %q)", raw)
 }
 
 const controllerP0WithoutBroker = "setting controller_p0 changes nothing while dispatch_token_broker is not true: Dispatch lets the controller make work P0 only with a broker credential that proves the controller's session, and the daemon publishes that session only under dispatch_token_broker"

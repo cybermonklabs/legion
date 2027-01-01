@@ -1,0 +1,24 @@
+# nats-role-listener-rights-given-to-the-host: the user that a host's sessions share gets a listener's rights at the role service, so each session of the host reads who serves a role and takes a question who holds one.
+# package: ./natsgrant/
+# must fail: TestOnlyACallersOwnGrantPublishesItsCalls
+# must fail: TestOnlyAListenersOwnGrantReadsTheRoleGroupsAndNoneWritesAStoreOfTheRoleService
+# must fail: TestOnlyRolePassListenerTakesTheHandOverAndOnlyInItsQueue
+# package: ./internal/cipher/natscallout/
+# must fail: TestNobodyElseHoldsAListenersRoleRights/as-answered/host
+# must fail: TestOnlyAnAllProjectListenerTakesAHandOver/as-answered/host
+--- a/packages/envoy/natsgrant/natsgrant.go
++++ b/packages/envoy/natsgrant/natsgrant.go
+@@ -892,9 +892,11 @@
+ 	outside := slices.DeleteFunc(agent.Subscribe, func(entry string) bool {
+ 		return strings.HasPrefix(entry, bus.NotificationTopicPrefix)
+ 	})
++	scope, _ := RoleListenerScope(machineID, true, nil)
++	calls, _ := RoleListener(machineID, scope)
+ 	return built(Permissions{
+-		Publish:       slices.DeleteFunc(union(listener.Publish, agent.Publish), configuresStream),
+-		Subscribe:     union(subscribe, outside),
++		Publish:       append(slices.DeleteFunc(union(listener.Publish, agent.Publish), configuresStream), calls.Publish...),
++		Subscribe:     append(union(subscribe, outside), native.RolePassReadSubject+" "+native.RolePassQueue),
+ 		PublishDeny:   append(union(listener.PublishDeny, agent.PublishDeny), contracts.LegionWakeSubject("*"), levelOnePrivateWakes, bus.PrivateLegionWakeSubjects()),
+ 		SubscribeDeny: listener.SubscribeDeny,
+ 	})

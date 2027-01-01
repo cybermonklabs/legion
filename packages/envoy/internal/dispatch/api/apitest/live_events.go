@@ -23,19 +23,18 @@ func EventHead(t *testing.T, database *store.Store) int64 {
 }
 
 type FeedEvent struct {
-	ID       int64           `json:"id"`
-	IssueKey *string         `json:"issue_key"`
-	Type     string          `json:"type"`
-	Payload  json.RawMessage `json:"payload"`
+	ID       int64                      `json:"id"`
+	IssueKey *string                    `json:"issue_key"`
+	Type     string                     `json:"type"`
+	Payload  json.RawMessage            `json:"payload"`
+	Trees    map[string]json.RawMessage `json:"trees"`
 }
 
 func RenameIssue(t *testing.T, handler http.Handler, key, title string) {
 	t.Helper()
-	if response := DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+key, map[string]string{
+	ChangeIssue(t, handler, key, map[string]string{
 		"title": title,
-	}, "alice"); response.Code != http.StatusOK {
-		t.Fatalf("rename %s to %q: status=%d body=%s", key, title, response.Code, response.Body.String())
-	}
+	}, "alice")
 }
 
 func SeedEvents(t *testing.T, database *store.Store, key string, count, pad int) int64 {
@@ -43,7 +42,7 @@ func SeedEvents(t *testing.T, database *store.Store, key string, count, pad int)
 	ctx := context.Background()
 	if _, err := database.Pool.Exec(ctx, `
 		insert into events (issue_key, seq, type, actor, payload, notify)
-		select $1, issues.last_seq + value, 'seeded', jsonb_build_object('kind', 'session', 'id', 'seed'),
+		select $1, issues.last_seq + value, 'decision.kept', jsonb_build_object('kind', 'session', 'id', 'seed'),
 			jsonb_build_object('seq', value, 'pad', repeat('x', $3::int)), false
 		from issues, generate_series(1, $2::int) as value
 		where issues.key = $1

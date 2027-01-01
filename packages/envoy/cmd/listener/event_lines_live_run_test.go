@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 const (
@@ -209,8 +210,33 @@ func newLinesRun(t *testing.T) *linesRun {
 }
 
 type apiErrorKind struct {
-	family string
-	code   int
+	family       string
+	code         int
+	reportedInfo string
+}
+
+var reportedInfoOf = map[string]string{
+	"leaderPage":                           bucketInfo(native.PresenceBucket),
+	"StopIf":                               bucketInfo(native.PresenceBucket),
+	"wholeListRequests.RequestWithContext": bucketInfo(native.TransfersBucket),
+}
+
+func bucketInfo(bucket string) string { return "$JS.API.STREAM.INFO.KV_" + bucket }
+
+func kindOfAnswer(subject string, code int) apiErrorKind {
+	kind := apiErrorKind{family: apiFamily(subject), code: code}
+	if slices.Contains(slices.Collect(maps.Values(reportedInfoOf)), subject) {
+		kind.reportedInfo = subject
+	}
+	return kind
+}
+
+func kindOfLine(family, caller string, code int) apiErrorKind {
+	kind := apiErrorKind{family: family, code: code}
+	if family == "STREAM.INFO" {
+		kind.reportedInfo = reportedInfoOf[caller]
+	}
+	return kind
 }
 
 type apiErrorAnswer struct {
@@ -264,7 +290,7 @@ func watchAPIErrors(t *testing.T, uri string) *apiErrorAnswers {
 			} `json:"error"`
 		}
 		if json.Unmarshal([]byte(audit.Response), &answer) == nil && answer.Error != nil {
-			w.answers = append(w.answers, apiErrorAnswer{apiErrorKind: apiErrorKind{family: apiFamily(audit.Subject), code: answer.Error.Code},
+			w.answers = append(w.answers, apiErrorAnswer{apiErrorKind: kindOfAnswer(audit.Subject, answer.Error.Code),
 				subject: audit.Subject, client: audit.Client.Name, at: audit.Time})
 		}
 	}); err != nil {
@@ -368,7 +394,7 @@ func (w *apiErrorAnswers) match(t *testing.T, lines []map[string]any) apiErrorMa
 		if !isListenerClient(answer.client) {
 			continue
 		}
-		if stream, kv := strings.CutPrefix(answer.subject, "$JS.API.STREAM.INFO."); kv && strings.HasPrefix(stream, "KV_") {
+		if stream, kv := strings.CutPrefix(answer.subject, "$JS.API.STREAM.INFO."); kv && strings.HasPrefix(stream, "KV_") && answer.reportedInfo == "" {
 			kvOut[answer.apiErrorKind] = append(kvOut[answer.apiErrorKind], kvAnswer{at: answer.at, stream: stream})
 			continue
 		}
@@ -383,12 +409,13 @@ func (w *apiErrorAnswers) match(t *testing.T, lines []map[string]any) apiErrorMa
 	byKind := map[apiErrorKind][]written{}
 	for _, line := range lines {
 		family, _ := line["family"].(string)
+		caller, _ := line["caller"].(string)
 		stamp, _ := line["time"].(string)
 		at, err := time.Parse(time.RFC3339Nano, stamp)
 		if err != nil {
 			t.Fatalf("the API-error line %v has no time: %v", line, err)
 		}
-		kind := apiErrorKind{family: family, code: int(number(line, "code"))}
+		kind := kindOfLine(family, caller, int(number(line, "code")))
 		byKind[kind] = append(byKind[kind], written{at: at, line: line})
 	}
 	for kind, ws := range byKind {

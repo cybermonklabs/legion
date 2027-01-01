@@ -217,15 +217,11 @@ func ageAttempts(t *testing.T, database *store.Store, commentIDs ...string) {
 	}
 }
 
-func asAnOlderBuildsAttempts(t *testing.T, database *store.Store, commentID string, age time.Duration) {
-	t.Helper()
-	apitest.AnOlderBuildsAttempts(t, database, commentID, 0, age)
-}
-
 // A person's Retry of a mention whose first attempt the relay has not sent opens the attempt that
 // is sent: of the pending intents of one mention the relay sends the newest, the one the Retry
-// added (D2's newest rule). The attempt the Retry overtook is settled
-// failed as superseded with its claim given back, and the recipient is handed one copy.
+// added (D2's newest rule). The attempt the Retry overtook is the comment's own, written with it;
+// the relay settles it failed as superseded with its claim given back, committing its
+// comment.delivery receipt with that settle, and the recipient is handed one copy.
 //
 // The relay's send of the comment before it is stalled at the listener, so the retried comment's
 // intents wait behind it on the recipient's key. The listener client's window is pastTheRun, so
@@ -249,7 +245,7 @@ func TestARetryWhileTheFirstAttemptIsQueuedLeavesTheRecipientOneCopy(t *testing.
 		t.Fatal("the attempt waiting behind the stalled send is not held by the claim its write committed")
 	}
 
-	retry := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+retried+"/deliveries",
+	retry := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/comments/"+retried+"/deliveries",
 		map[string]any{"delivery": "steer"}, "alice")
 	if retry.Code != http.StatusCreated {
 		t.Fatalf("retry the mention: status=%d body=%s", retry.Code, retry.Body.String())
@@ -269,6 +265,24 @@ func TestARetryWhileTheFirstAttemptIsQueuedLeavesTheRecipientOneCopy(t *testing.
 	}
 	if !apitest.UnclaimedSettled(t, database, retried, "session:s1", 1) {
 		t.Fatal("the superseded attempt kept the claim its queued send held")
+	}
+	if receipts, row := apitest.CommentDeliveryReceipts(t, database, retried, "session:s1", 1),
+		apitest.CommentAttemptRow(t, database, retried, "session:s1", 1); receipts != row {
+		t.Fatalf("the comment.delivery receipts of the attempt the Retry overtook = %q, want the one receipt %q its settle appended",
+			receipts, row)
+	}
+	var oneCommit bool
+	if err := database.Pool.QueryRow(context.Background(), `
+		select r.created_at = i.settled_at
+		from events r
+		join delivery_intents i on i.post_kind = 'comment' and i.post_id::text = $1 and i.target = 'session:s1' and i.attempt = 1
+		where r.type = 'comment.delivery' and r.payload ->> 'comment_id' = $1
+		  and r.payload ->> 'target' = 'session:s1' and (r.payload ->> 'attempt')::int = 1
+	`, retried).Scan(&oneCommit); err != nil {
+		t.Fatalf("read the overtaken attempt's receipt beside its intent: %v", err)
+	}
+	if !oneCommit {
+		t.Fatal("the overtaken attempt's receipt was not committed with the settle that moved it out of pending")
 	}
 	if sent := state.Sent(); len(sent) != 2 || sent[0].Body != "first" || sent[1].Body != "retried" {
 		t.Fatalf("sends = %#v, want the first comment's copy, stalled at the listener, and the Retry's one copy of the retried comment", sent)

@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"testing/fstest"
 
@@ -43,15 +44,14 @@ func TestTheMigrationsFunctionListIsTheMigrations(t *testing.T) {
 func TestTheFunctionListIsTheMigratedDatabases(t *testing.T) {
 	t.Parallel()
 	var parserCompile errgroup.Group
-	parserCompile.Go(func() error {
-		_, err := definitionClass("select 1", nil)
-		return err
-	})
+	parserCompile.Go(func() error { return eventidtest.Walk("select 1", eventidtest.Visitor{}) })
+	t.Cleanup(func() { _ = parserCompile.Wait() })
 	db := openMigratedTestStore(t, latestVersion)
+	list := migrationFunctions(t, "")
 	if err := parserCompile.Wait(); err != nil {
 		t.Fatal(err)
 	}
-	for _, difference := range functionListDifferences(t, db.Pool, migrationFunctions(t, "")) {
+	for _, difference := range functionListDifferences(t, db.Pool, list) {
 		t.Error(difference)
 	}
 }
@@ -87,7 +87,7 @@ func TestAFunctionMadeByAnExecuteDiffersFromTheList(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer tx.Rollback(t.Context())
-			if _, err := tx.Exec(t.Context(), fixture); err != nil {
+			if _, err := pgxConnOf(tx).Exec(t.Context(), fixture); err != nil {
 				t.Fatal(err)
 			}
 			if got := functionListDifferences(t, tx, migrationFunctions(t, fixture), row.function); !slices.Equal(got, []string{row.want}) {
@@ -112,11 +112,12 @@ func functionListDifferences(t *testing.T, db Queryer, list map[string]Class, on
 		t.Fatal(err)
 	}
 	classes := make([]Class, len(functions))
+	var nested sync.Map
 	var reading errgroup.Group
 	reading.SetLimit(runtime.GOMAXPROCS(0))
 	for i, function := range functions {
 		reading.Go(func() error {
-			class, err := definitionClass(function.Definition, list)
+			class, err := definitionClass(function.Definition, list, &nested)
 			if err != nil {
 				return fmt.Errorf("read %s: %w", function.Name, err)
 			}
@@ -150,10 +151,15 @@ func functionListDifferences(t *testing.T, db Queryer, list map[string]Class, on
 
 var errDefinitionWrites = errors.New("the definition writes")
 
-func definitionClass(definition string, list map[string]Class) (Class, error) {
+type nestedClass struct {
+	class Class
+	err   error
+}
+
+func definitionClass(definition string, list map[string]Class, nested *sync.Map) (Class, error) {
 	class := Read
 	err := eventidtest.Walk(definition, eventidtest.Visitor{
-		SQLNode: func(kind string, body json.RawMessage, _ string, _ int) error {
+		SQLNode: func(kind string, body json.RawMessage, _ string) error {
 			switch kind {
 			case "FuncCall":
 				fields, _ := eventidtest.ObjectFields(body)
@@ -170,19 +176,56 @@ func definitionClass(definition string, list map[string]Class) (Class, error) {
 			case "CreateFunctionStmt", "ReturnStmt", "SelectStmt", "VariableSetStmt", "VariableShowStmt":
 			default:
 				if strings.HasSuffix(kind, "Stmt") {
+					class = Write
 					return errDefinitionWrites
 				}
 			}
 			return nil
 		},
 		DynamicSQL: func(eventidtest.DynamicEvent) error {
+			class = Write
 			return errDefinitionWrites
+		},
+		NestedSQL: func(sql string, walk func() error) error {
+			read, held := nested.Load(sql)
+			if !held {
+				outer := class
+				class = Read
+				err := walk()
+				read, class = nestedClass{class, err}, outer
+				nested.Store(sql, read)
+			}
+			text := read.(nestedClass)
+			class = max(class, text.class)
+			return text.err
 		},
 	})
 	if errors.Is(err, errDefinitionWrites) {
 		return Write, nil
 	}
 	return class, err
+}
+
+func TestFunctionsThatHoldOneTextHaveItsClass(t *testing.T) {
+	t.Parallel()
+	var nested sync.Map
+	for _, row := range []struct {
+		body string
+		want Class
+	}{
+		{"delete from things;", Write},
+		{"execute 'delete from things';", Write},
+		{"perform pg_advisory_xact_lock(1);", Lock},
+		{"new.seen := exists (select from things for update);", Lock},
+		{"new.seen := exists (select from things);", Read},
+	} {
+		for _, name := range []string{"first", "second"} {
+			definition := "create function " + name + "() returns trigger language plpgsql as $f$ begin " + row.body + " return new; end $f$"
+			if class, err := definitionClass(definition, nil, &nested); err != nil || class != row.want {
+				t.Errorf("the %s function of %q: %v, %v, want %v", name, row.body, class, err, row.want)
+			}
+		}
+	}
 }
 
 func TestTheFunctionListReadsEveryDefinitionForm(t *testing.T) {

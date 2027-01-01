@@ -29,22 +29,6 @@ var repairIssueText = `cross join lateral (
 var pickIssuesToRepair = `select 'issue', i.key, s.hash from issues i ` + repairIssueText + repairIssueInputs + `
 	and ('issue', i.key) > ($3::text, $4::text) order by i.key limit $2`
 
-var satisfyIssueRepair = `with settled as (
-	delete from embedding_queue waiting using embeddings e, issues i ` + repairIssueText + `
-		where i.key = any($2) and (waiting.kind,waiting.id) = ('issue',i.key)
-		  and (e.kind,e.id,e.embedded_hash) = (waiting.kind,waiting.id,s.hash)
-		  and waiting.content_hash is distinct from s.hash
-		  and not exists (select from search_upkeep_marks m
-		    where m.source = any($1) and m.source = 'issue_text' and m.key = i.key)
-		returning i.key, i.project_key, s.body, s.hash
-), restored as (
-	update embeddings e set text_snapshot = settled.body, content_hash = settled.hash, covers = null,
-		project_key = settled.project_key, pending_since = now()
-		from settled where e.kind = 'issue' and e.id = settled.key
-		  and (e.text_snapshot, e.content_hash, e.covers) is distinct from (settled.body, settled.hash, null::text[])
-)
-select from settled`
-
 var enqueueIssueRepair = `insert into embedding_queue as waiting (kind, id, text_snapshot, content_hash, project_key)
 		select 'issue', i.key, s.body, s.hash, i.project_key
 		from (select * from issues where key = any($2)) i ` + repairIssueText + repairIssueInputs + `
@@ -57,18 +41,11 @@ var enqueueIssueRepair = `insert into embedding_queue as waiting (kind, id, text
 func coverIssues(ctx context.Context, deps Deps) (int64, bool, error) {
 	return coverMutation(ctx, deps, "repair issues", pickIssuesToRepair, []any{upkeep.OwnSources, coverageStatementRows},
 		func(tx pgx.Tx, kinds, ids, _ []string) (int64, error) {
-			if err := lockVectorRows(ctx, tx, kinds, ids); err != nil {
-				return 0, err
-			}
 			if err := lockQueueItemRows(ctx, tx, kinds, ids); err != nil {
 				return 0, err
 			}
-			settled, err := tx.Exec(ctx, satisfyIssueRepair, upkeep.OwnSources, ids)
-			if err != nil {
-				return 0, err
-			}
-			enqueued, err := tx.Exec(ctx, enqueueIssueRepair, upkeep.OwnSources, ids)
-			return settled.RowsAffected() + enqueued.RowsAffected(), err
+			repaired, err := tx.Exec(ctx, enqueueIssueRepair, upkeep.OwnSources, ids)
+			return repaired.RowsAffected(), err
 		})
 }
 
@@ -201,11 +178,9 @@ func coverMutation(ctx context.Context, deps Deps, step, pick string, args []any
 			}
 			selected, after = len(rows), rows[len(rows)-1]
 			kept, err := lockItems(ctx, tx, rows)
+			took = len(kept)
 			if err != nil {
 				return err
-			}
-			if took = len(kept); took == 0 {
-				return nil
 			}
 			kinds, ids, hashes := itemKeys(keepOnly(rows, kept))
 			changed, err = mutate(tx, kinds, ids, hashes)

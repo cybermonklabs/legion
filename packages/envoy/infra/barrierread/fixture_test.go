@@ -11,7 +11,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -20,7 +19,11 @@ import (
 
 	"github.com/sjawhar/envoy/infra/census"
 	"github.com/sjawhar/envoy/infra/core"
+	"github.com/sjawhar/envoy/infra/hubfile"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
+	"github.com/sjawhar/envoy/natslevel"
 )
 
 var (
@@ -191,18 +194,20 @@ func newRolledStack(t *testing.T, authConf, rolled, earlier string) *stack {
 	require.NoError(t, err)
 	expected := filepath.Join(t.TempDir(), "expected-auth.conf")
 	require.NoError(t, os.WriteFile(expected, []byte(stepRender(t)), 0600))
-	return &stack{t: t, cluster: cluster, source: source, rel: newFakeRelease(), in: Inputs{Namespace: "example-hub", HubConfigMap: hubConfigMap, HubStatefulSet: hubStatefulSet, RenderFloor: floor, RenderRelease: renderVersion, ExpectedRender: expected}, census: levelReading()}
+	return &stack{t: t, cluster: cluster, source: source, rel: newFakeRelease(), in: Inputs{Namespace: "example-hub", HubStatefulSet: hubStatefulSet, RenderFloor: floor, RenderRelease: renderVersion, ExpectedRender: expected}, census: levelReading()}
 }
 
 func kubeconfig(server string) string {
 	return fmt.Sprintf("apiVersion: v1\nkind: Config\ncurrent-context: example\ncontexts:\n- name: example\n  context: {cluster: example, user: example}\nclusters:\n- name: example\n  cluster: {server: %s}\nusers:\n- name: example\n  user: {token: example-token}\n", server)
 }
 
+var hubLevel, _ = natslevel.FirstDeny(bus.MailboxHoldBarrier)
+
 func levelReading() census.Reading {
 	r := census.Reading{Hub: census.Hub{Namespace: "example-hub", StatefulSet: hubStatefulSet, UID: "example-uid", Generation: 2}, StartedAt: "2026-12-23T11:59:58Z", FinishedAt: "2026-12-23T12:00:00Z", GuardLookbackNanos: "2000000000"}
 	for i := range 3 {
 		v := census.Varz{Version: "2.15.4", GitCommit: "abc1234", Now: "2026-12-23T12:00:00Z", Start: "2026-12-23T10:00:00Z", ConfigLoadTime: "2026-12-23T10:00:00Z", ConfigDigest: "sha256:example"}
-		r.Servers = append(r.Servers, census.ServerReading{Name: fmt.Sprintf("example-nats-%d", i), ID: fmt.Sprintf("SERVER%d", i), VarzBefore: &v, VarzAfter: &v, ClosedWindow: census.ClosedWindow{Complete: true, Since: v.Start}, Connections: []census.Connection{}, Login: &census.LoginReading{Level: 1, Services: []string{}, ServicesEnded: []string{}, Clients: []census.LoginClients{}}})
+		r.Servers = append(r.Servers, census.ServerReading{Name: fmt.Sprintf("example-nats-%d", i), ID: fmt.Sprintf("SERVER%d", i), VarzBefore: &v, VarzAfter: &v, ClosedWindow: census.ClosedWindow{Complete: true, Since: v.Start}, Connections: []census.Connection{}, Login: &census.LoginReading{Level: hubLevel, Services: []string{}, ServicesEnded: []string{}, Clients: []census.LoginClients{}}})
 	}
 	return r
 }
@@ -245,6 +250,22 @@ func (s *stack) copyOf(kind, name, rename string) map[string]any {
 }
 func (s *stack) setAuthConf(text string) {
 	set(s.object("configmap", hubConfigMap), text, "data", "auth.conf")
+}
+
+func (s *stack) mountOwnFile(text string) string {
+	s.t.Helper()
+	name, err := hubfile.ConfigMapName(hubStatefulSet, []byte(text))
+	require.NoError(s.t, err)
+	own := s.copyOf("configmap", hubConfigMap, name)
+	set(own, map[string]any{"auth.conf": text}, "data")
+	template := []any{"spec", "template"}
+	hub := s.object("statefulset", hubStatefulSet)
+	set(hub, "include ./auth.conf\n", append(template, "metadata", "annotations", "example.org/nats-conf")...)
+	set(hub, []any{map[string]any{"name": hubfile.OwnVolume, "projected": map[string]any{"sources": []any{
+		map[string]any{"configMap": map[string]any{"name": name, "items": []any{map[string]any{"key": "auth.conf", "path": "auth.conf"}}}},
+		map[string]any{"downwardAPI": map[string]any{"items": []any{map[string]any{"path": "nats.conf", "fieldRef": map[string]any{"fieldPath": "metadata.annotations['example.org/nats-conf']"}}}}},
+	}}}}, append(template, "spec", "volumes")...)
+	return name
 }
 
 type readFunc func(context.Context, Source, Release, census.Reading, Inputs) (Result, error)
@@ -325,6 +346,7 @@ func requireRefusal(t *testing.T, err error, want Refusal) {
 	t.Helper()
 	var refusal *Refusal
 	require.ErrorAs(t, err, &refusal)
+	require.ErrorContains(t, err, want.Object, "the sentence names the object, since the commands print it alone")
 	got := *refusal
 	if want.Err != nil {
 		require.ErrorIs(t, got.Err, want.Err)
@@ -365,7 +387,7 @@ func hubUsers(t *testing.T) []core.User {
 	}
 }
 func hubAuthorization(t *testing.T, users ...core.User) core.Authorization {
-	return core.Authorization{LoginLevel: new(1), Users: append(hubUsers(t), users...), NoAuthUser: "example-sessions", Callout: &core.AuthCallout{Issuer: "AB2TCXFBYSIN24KFPVJARBN5CHCL4ZCV5SBWSONTZ2WYXS3XTAEK6S3G", XKey: "XBVCTZK3PV5Y7TBIVYTDZBP3O2YGHUUL7MMENN4DTZIREJCPGLTAF6EL", ServiceUser: "example-auth"}}
+	return core.Authorization{LoginLevel: new(hubLevel), Users: append(hubUsers(t), users...), NoAuthUser: "example-sessions", Callout: &core.AuthCallout{Issuer: "AB2TCXFBYSIN24KFPVJARBN5CHCL4ZCV5SBWSONTZ2WYXS3XTAEK6S3G", XKey: "XBVCTZK3PV5Y7TBIVYTDZBP3O2YGHUUL7MMENN4DTZIREJCPGLTAF6EL", ServiceUser: "example-auth"}}
 }
 func render(t *testing.T, a core.Authorization) string {
 	t.Helper()
@@ -386,23 +408,33 @@ func mainRender(t *testing.T) string {
 	}
 	return render(t, a)
 }
+
+func fanoutDenies() []string {
+	var denies []string
+	for _, call := range natsgrant.FanoutCalls() {
+		denies = append(denies, call.Subject)
+	}
+	return denies
+}
+
 func stepRender(t *testing.T, users ...core.User) string {
 	t.Helper()
-	return stepRenderAt(t, new(1), users...)
+	return stepRenderAt(t, new(hubLevel), users...)
 }
 
 func stepRenderAt(t *testing.T, level *int, users ...core.User) string {
 	t.Helper()
 	a := hubAuthorization(t, users...)
-	a.Layout, a.LoginLevel = natslayout.StepFirstHold, level
+	a.Layout, a.LoginLevel, a.StaticPublishDeny = natslayout.StepFirstHold, level, fanoutDenies()
 	return render(t, a)
 }
 
 func raised(render string, level int) string {
-	n := strconv.Itoa(level)
-	return strings.NewReplacer("$SYS.REQ.USER.AUTH envoy-auth-1", "$SYS.REQ.USER.AUTH envoy-auth-"+n, "envoy-login-level-1", "envoy-login-level-"+n,
-		`"envoy-login-level": "1"`, `"envoy-login-level": "`+n+`"`).Replace(render)
+	return strings.NewReplacer(natslevel.Queue(hubLevel), natslevel.Queue(level), natslevel.UserName(hubLevel), natslevel.UserName(level),
+		levelMark(hubLevel), levelMark(level)).Replace(render)
 }
+
+func levelMark(level int) string { return fmt.Sprintf(`"%s": "%d"`, natslevel.MetadataKey, level) }
 
 func heldRender(t *testing.T) string {
 	t.Helper()
@@ -411,7 +443,7 @@ func heldRender(t *testing.T) string {
 	for i, u := range a.Users {
 		a.Users[i].Kind = kinds[u.Name]
 	}
-	a.Layout, a.Held = natslayout.StepFirstHold, true
+	a.Layout, a.Held, a.StaticPublishDeny = natslayout.StepFirstHold, true, fanoutDenies()
 	return render(t, a)
 }
 func noCalloutRender(t *testing.T, users ...core.User) string {

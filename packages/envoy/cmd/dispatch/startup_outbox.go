@@ -11,7 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
-	"github.com/sjawhar/envoy/internal/roles"
+	"github.com/sjawhar/envoy/roleresolution"
 )
 
 const owedCopiesTimeout = 5 * time.Second
@@ -42,7 +42,7 @@ func (startup *startupState) startOutbox(outboxPool *store.Pool) {
 	logCopiesOwedBeforeIntents(ctx, database)
 	outboxPublishFailures := met.NewCounter(
 		"envoy_dispatch_outbox_publish_failures_total",
-		"Destinations of an outbox publish attempt that were not reached, by reason: denied (the server refused the send under the connection's own publish permissions), refused (NATS refuses it however often it is retried), unanswered (NATS took the forward and the stream did not acknowledge the copy it stored, which is the whole of a forward's answer) or failed (every other failure)",
+		"Destinations of an outbox publish attempt that were not reached, by reason: denied (the server refused the send under the connection's own publish permissions), refused (NATS refuses it however often it is retried), unanswered (NATS took the forward and the stream did not acknowledge the copy it stored, which is the whole of a forward's answer), role_service (the role service did not take the copy, which waits and is sent again) or failed (every other failure)",
 	)
 	outboxRoleForwardsHeld := met.NewCounter(
 		"envoy_dispatch_outbox_role_forwards_held_total",
@@ -55,29 +55,31 @@ func (startup *startupState) startOutbox(outboxPool *store.Pool) {
 	outboxSendTimes := outbox.NewSendTimes(met)
 	outboxEventsPublished := met.NewCounter(outbox.EventsPublishedMetric,
 		"Events the outbox's batch records moved from unpublished to published: each unique Envoy message, whatever number of destinations it was sent to")
-	deps := outbox.Deps{Store: &store.Store{Pool: outboxPool}, Broker: broker, SessionCopyForm: startup.boot.SessionCopyForm}
+	deps := outbox.Deps{Store: &store.Store{Pool: outboxPool}, Instance: database.Pool.Identity(), Broker: broker,
+		SessionCopyForm: startup.boot.SessionCopyForm, Events: startup.wakes.outboxEvents}
 	deps.Listen = func(ctx context.Context) (*pgx.Conn, error) {
 		return database.Pool.Dedicated(ctx, store.OutboxListenerApplicationName)
 	}
 	deps.RunRankOrders = startup.background.RunRankOrders
 	deps.Intents, deps.IntentStore = startup.background.RelayIntent, database
-	deps.SendTimes = outboxSendTimes
+	deps.SendTimes, deps.RoundTrips = outboxSendTimes, startup.outboxRoundTrips
 	if replyPath != nil {
 		deps.UnsentReads = database.Pool
-		holders := roles.NewBuckets(replyPath, startup.boot.RoleHolderWindows)
+		holders := roleresolution.NewBuckets(replyPath, startup.boot.RoleHolderWindows)
 		deps.Publisher, deps.KeptLanes, deps.LaneWindow = replyPath, replyPath, startup.outboxLaneWindow
 		deps.RoleClaims, deps.Sessions = holders, holders
 		deps.WatchControllerClaims = func(ctx context.Context, wake func(project string)) error {
-			return roles.WatchControllerClaims(ctx, startup.natsClient, wake)
+			return roleresolution.WatchControllerClaims(ctx, startup.natsClient, wake)
 		}
-		deps.QueueUndelivered = startup.background.QueueUndelivered
-		deps.TaskPlanDependents = workflowstore.DependentTaskPlanIssueKeys
+		deps.Undelivered = startup.background.Undelivered
+		deps.TaskPlanDependents = workflowstore.DependentTaskPlanIssueKeysOfSources
 		deps.PostIssueMessage = startup.background.PostSystemMessage
 		deps.PublishFailures = outboxPublishFailures
 		deps.RoleForwardsHeld = outboxRoleForwardsHeld
 		deps.Windows = outboxWindows
 		deps.EventsPublished = outboxEventsPublished
 		deps.Metrics = met
+		deps.RoleSender = startup.roleSender
 	}
 	running := outbox.New(deps)
 	if replyPath != nil {
@@ -109,9 +111,9 @@ func logCopiesOwedBeforeIntents(ctx context.Context, database *store.Store) {
 }
 
 func (startup *startupState) roleHolderDeps(database *store.Store) outbox.Deps {
-	deps := outbox.Deps{Store: database}
+	deps := outbox.Deps{Store: database, RolesAtService: startup.boot.RoleDelivery == roleDeliveryService}
 	if startup.natsClient != nil {
-		holders := roles.NewBuckets(startup.natsClient, startup.boot.RoleHolderWindows)
+		holders := roleresolution.NewBuckets(startup.natsClient, startup.boot.RoleHolderWindows)
 		deps.RoleClaims, deps.Sessions = holders, holders
 	}
 	return deps

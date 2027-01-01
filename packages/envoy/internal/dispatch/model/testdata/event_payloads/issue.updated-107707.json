@@ -24,22 +24,16 @@
     "claim": null,
     "route": null,
     "title": "lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum ",
-    "labels": [
-      "lorem "
-    ],
+    "labels": ["lorem "],
     "number": 321,
     "parent": "ACME-2",
     "status": "todo",
-    "changed": [
-      "labels"
-    ],
+    "changed": ["labels"],
     "project": "ACME",
     "assignee": "alice@example.com",
     "last_seq": 32,
     "priority": null,
-    "ancestors": [
-      "ACME-2"
-    ],
+    "ancestors": ["ACME-2"],
     "closed_at": null,
     "blocked_by": [],
     "components": {

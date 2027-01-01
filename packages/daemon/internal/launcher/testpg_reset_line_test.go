@@ -15,7 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-const pgDiskFillRows = 1000
+const pgDiskFillRows = 10000
 
 func (r *pgDiskRig) fill(t *testing.T, name string, steps int) {
 	t.Helper()

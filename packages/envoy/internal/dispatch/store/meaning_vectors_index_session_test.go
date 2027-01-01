@@ -30,7 +30,7 @@ func TestMeaningVectorIndexBuildLeavesNoOtherOpenTransaction(t *testing.T) {
 		t.Fatal(err)
 	}
 	done := make(chan error, 1)
-	go func() { _, err := db.BuildMeaningVectorIndexes(ctx); done <- err }()
+	go func() { _, err := db.BuildMeaningVectorIndexes(ctx, GraphBuildBudget{}); done <- err }()
 	var builderPID int
 	testwait.Eventually(t, "concurrent index operation to reach the controlled pause", func() bool {
 		return db.Pool.QueryRow(ctx, `select pid from pg_stat_activity where datname=current_database()

@@ -10,7 +10,9 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -59,7 +61,7 @@ func TestPublisherSessionExcludesAnnouncersWithoutATransactionAndMarksOnItsOwnin
 			from pg_stat_activity a join pg_locks l using (pid)
 			where a.datname = current_database() and l.locktype = 'advisory' and l.granted and l.objsubid = 1
 			and l.classid::bigint = (($1::bigint >> 32) & 4294967295)
-			and l.objid::bigint = ($1::bigint & 4294967295)`, announceLock).
+			and l.objid::bigint = ($1::bigint & 4294967295)`, advisorystore.BuildAnnounceKey).
 			Scan(&owner, &state, &noTransaction); err != nil {
 			return err
 		}
@@ -100,11 +102,61 @@ func TestPublisherSessionExcludesAnnouncersWithoutATransactionAndMarksOnItsOwnin
 	}
 	defer func() { _ = blocker.Rollback(context.Background()) }()
 	var granted bool
-	if err := blocker.QueryRow(ctx, `select pg_try_advisory_xact_lock($1)`, announceLock).Scan(&granted); err != nil || !granted {
+	if err := blocker.QueryRow(ctx, `select pg_try_advisory_xact_lock($1)`, advisorystore.BuildAnnounceKey).Scan(&granted); err != nil || !granted {
 		t.Fatalf("take the announcement transaction key: %t, %v", granted, err)
 	}
 	if held, err := announcer.publish(ctx); err != nil || held || len(publisher.items) != 1 {
 		t.Fatalf("publish while another transaction holds the key: held %t, envelopes %d, %v", held, len(publisher.items), err)
+	}
+}
+
+func TestPublisherGivesItsConnectionBackAsNew(t *testing.T) {
+	t.Parallel()
+	for name, elsewhere := range map[string]bool{"with its lock": false, "while another process holds its lock": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx := testwait.Context(t)
+			database := storetest.Open(t)
+			if _, err := database.Pool.Exec(ctx, `insert into server_build_announcements (commit, tuple_kinds) values ($1, $2)`, c1, buildKinds[c1]); err != nil {
+				t.Fatal(err)
+			}
+			if elsewhere {
+				holder, err := database.Pool.Begin(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
+				if _, err := holder.Exec(ctx, `select pg_advisory_xact_lock($1)`, advisorystore.BuildAnnounceKey); err != nil {
+					t.Fatal(err)
+				}
+			}
+			pool := storetest.SingleConnection(t, database).Pool
+			announcer := New(serving(pool, &recordingPublisher{}, c1))
+			storetest.RequireSameConnections(t, pool, func() {
+				if held, err := announcer.publish(ctx); err != nil || held == elsewhere {
+					t.Fatalf("publish: held %t, %v; want held %t", held, err, !elsewhere)
+				}
+			})
+		})
+	}
+}
+
+//nolint:paralleltest // it installs the process's lock timers (advisorystore.Instrument), which every registry take of the test binary reaches.
+func TestPublisherEndsItsLocksHoldOnTheConnectionItGivesBack(t *testing.T) {
+	ctx := testwait.Context(t)
+	pool := storetest.SingleConnection(t, storetest.Open(t)).Pool
+	announcer := New(serving(pool, &recordingPublisher{}, c1))
+	registry := metrics.New()
+	advisorystore.Instrument(registry)
+	storetest.RequireSameConnections(t, pool, func() {
+		if held, err := announcer.publish(ctx); err != nil || !held {
+			t.Fatalf("publish: held %t, %v", held, err)
+		}
+	})
+	const metric = "envoy_dispatch_advisory_lock_hold_seconds"
+	want := metric + `_count{lock="build-announce"} 1`
+	if text := string(registry.Text(metric)); !strings.Contains(text, want+"\n") {
+		t.Errorf("%s has no line %q after one pass; it reads:\n%s", metric, want, text)
 	}
 }
 
@@ -160,7 +212,7 @@ func TestPublisherFailedUnlockDestroysItsSessionInsteadOfReusingIt(t *testing.T)
 	}
 	defer func() { _ = tx.Rollback(context.Background()) }()
 	var granted bool
-	if err := tx.QueryRow(ctx, `select pg_try_advisory_xact_lock($1)`, announceLock).Scan(&granted); err != nil || !granted {
+	if err := tx.QueryRow(ctx, `select pg_try_advisory_xact_lock($1)`, advisorystore.BuildAnnounceKey).Scan(&granted); err != nil || !granted {
 		t.Fatalf("the announcement key after destruction: %t, %v", granted, err)
 	}
 }
@@ -218,7 +270,7 @@ func TestPublisherFailedTryDestroysTheSessionThatMayHoldItsLock(t *testing.T) {
 		return alive, !alive
 	})
 	var granted bool
-	if err := database.Pool.QueryRow(ctx, `select pg_try_advisory_xact_lock($1)`, announceLock).Scan(&granted); err != nil || !granted {
+	if err := database.Pool.QueryRow(ctx, `select pg_try_advisory_xact_lock($1)`, advisorystore.BuildAnnounceKey).Scan(&granted); err != nil || !granted {
 		t.Fatalf("the announcement key after the failed try's destruction: %t, %v", granted, err)
 	}
 }

@@ -165,6 +165,15 @@ function composedRange(
 
 const authoredTrackerKey = new PluginKey("authored-tracker");
 
+export function marksPaste(state: EditorState, slice: Slice): boolean {
+  const authored = state.schema.marks.proofAuthored;
+  return (
+    authored !== undefined &&
+    authoredTrackerKey.get(state) !== undefined &&
+    !holdsMark(slice, authored)
+  );
+}
+
 export function markAsTyped(state: EditorState, tr: Transaction, from: number, to: number): void {
   const authored = state.schema.marks.proofAuthored;
   if (authored === undefined || authoredTrackerKey.get(state) === undefined) return;
@@ -254,8 +263,8 @@ export const authoredTrackerPlugin = $prose(() => {
         },
       },
       handlePaste(view, _event, slice) {
+        if (!marksPaste(view.state, slice)) return false;
         const authored = view.state.schema.marks.proofAuthored;
-        if (authored === undefined || holdsMark(slice, authored)) return false;
         const { from, to } = view.state.selection;
         const tr = view.state.tr.replaceSelection(slice);
         const start = tr.mapping.map(from, -1);

@@ -110,7 +110,8 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20261223223505_document_block_position": {
 			"document_blocks": {"AccessExclusiveLock"},
 		},
-		"20261116081010_block_pointer_targets_present": {},
+		"20261231101500_issues_search_spec_trigger_off": {},
+		"20261116081010_block_pointer_targets_present":  {},
 		"20261116172615_graph_nodes_proposed_index": {
 			"graph_nodes": {"ShareUpdateExclusiveLock"},
 		},
@@ -151,6 +152,12 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		},
 		"20261210232943_check_results_id_text": {
 			"check_results": {"ShareUpdateExclusiveLock"},
+		},
+		"20261227145205_asks_anchor_cleared": {
+			"asks": {"ShareUpdateExclusiveLock"},
+		},
+		"20261227145824_comments_anchor_cleared": {
+			"comments": {"ShareUpdateExclusiveLock"},
 		},
 		"20261211023000_refs_result_forms_owed": {},
 		"20261211023100_refs_forms_result_relay_trigger": {
@@ -214,6 +221,9 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20261223003600_github_rate_limits_shared_started_at": {
 			"github_rate_limits": {"AccessExclusiveLock"},
 		},
+		"20261223213700_issues_project_status": {
+			"issues": {"ShareUpdateExclusiveLock"},
+		},
 		"20261224024523_file_text": {
 			"artifacts": {"ShareRowExclusiveLock"},
 		},
@@ -235,8 +245,11 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20261225194950_issue_row_security": {
 			"issues": {"AccessExclusiveLock"},
 		},
-		"20261225194952_issue_inheritance_function":         {},
-		"20261225194953_issue_search_function":              {},
+		"20261225194952_issue_inheritance_function": {},
+		"20261225194953_issue_search_function":      {},
+		"20261229080401_issues_open_role": {
+			"issues": {"AccessExclusiveLock"},
+		},
 		"20261227193000_priority_members_lock_shared_grant": {},
 		"20261228185300_rank_revision_readers":              {},
 		// The qualified-need reader floor: create trigger on server_processes, which no read waits on.
@@ -257,7 +270,22 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20261229070231_artifact_reviews_parent_owner": {
 			"artifact_reviews": {"ShareUpdateExclusiveLock"},
 		},
+		"20261229101900_drop_issues_open_notify": {
+			"issues": {"AccessExclusiveLock"},
+		},
 		"20261229230807_workflow_step_aggregate_views": {},
+		// Only rights of functions change, so a writer of events waits for neither.
+		"20261230085000_delivery_trigger_functions_closed":  {},
+		"20261230085001_delivery_trigger_owners":            {},
+		"20261230225200_embedding_window_membership_repair": {},
+		"20261230232000_search_upkeep_switch_functions":     {},
+		"20261230225300_embedding_queue_by_owner":           {},
+		"20261230170000_comments_direct_posts": {
+			"comments": {"AccessExclusiveLock"},
+		},
+		"20261231110458_graph_tuples_person_nodes_in": {
+			"graph_tuples": {"ShareUpdateExclusiveLock"},
+		},
 	}
 
 	wantStems := make([]string, 0, len(wantAboveAccessRead))
@@ -383,7 +411,7 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		}
 		return locks, rows.Err()
 	}
-	controlLocks, err := readRelationLocks(int32(control.Conn().PgConn().PID()))
+	controlLocks, err := readRelationLocks(int32(BackendPID(control)))
 	if err != nil {
 		t.Fatal(err)
 	}

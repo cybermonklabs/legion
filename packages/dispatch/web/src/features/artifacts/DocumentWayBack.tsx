@@ -61,13 +61,19 @@ function stoppedCorrection(title: string): string {
 
 export function CorrectTitle({
   artifact,
+  draft,
+  menuOpener,
+  onDraftChange,
   refusal = null,
 }: {
   readonly artifact: Artifact;
+  readonly draft: string | undefined;
+  readonly menuOpener?: (() => HTMLElement | null) | undefined;
+  readonly onDraftChange: (draft: string | undefined) => void;
   readonly refusal?: string | null;
 }): ReactNode {
-  const [correcting, setCorrecting] = useState(false);
-  const [title, setTitle] = useState(artifact.name);
+  const title = draft ?? artifact.name;
+  const close = () => onDraftChange(undefined);
   const queryClient = useQueryClient();
   const submitGuard = useSubmitGuard();
   const rename = useKeyedWrite({
@@ -79,7 +85,7 @@ export function CorrectTitle({
       api.renameArtifact(corrected.id, { name }, bounds),
     onSettled: () => submitGuard.release(),
     onSuccess: (_result, { artifact: corrected }) => {
-      setCorrecting(false);
+      close();
       void refreshArtifact(queryClient, corrected);
     },
     onError: (error, { artifact: corrected }) => {
@@ -90,7 +96,7 @@ export function CorrectTitle({
     event.preventDefault();
     const name = title.trim();
     if (name === "" || name === artifact.name || refusal !== null) {
-      setCorrecting(false);
+      close();
       return;
     }
     submitGuard.guard(() => rename.mutate({ artifact, name }));
@@ -105,34 +111,28 @@ export function CorrectTitle({
     <TitleForm
       busyLabel="Saving…"
       formLabel="Correct title"
-      idle={
-        <Button
-          data-acts-at-once=""
-          onClick={
-            heldPress(false, () => {
-              setTitle(artifact.name);
-              setCorrecting(true);
-            }).onClick
-          }
-          refused={refusal ?? undefined}
-          variant="secondary-compact"
-        >
-          Correct title
-        </Button>
-      }
-      onCancel={() => {
-        setCorrecting(false);
-        setTitle(artifact.name);
-      }}
+      onCancel={close}
       onSubmit={submit}
-      onTitleChange={setTitle}
-      open={correcting}
+      onTitleChange={onDraftChange}
+      open={draft !== undefined}
+      opener={menuOpener}
       pending={rename.isPending}
       problem={problem}
       refusal={refusal}
       submitLabel="Save"
       title={title}
-    />
+    >
+      {menuOpener === undefined ? (
+        <Button
+          data-acts-at-once=""
+          onClick={heldPress(false, () => onDraftChange(artifact.name)).onClick}
+          refused={refusal ?? undefined}
+          variant="secondary-compact"
+        >
+          Correct title
+        </Button>
+      ) : null}
+    </TitleForm>
   );
 }
 
@@ -207,7 +207,6 @@ export function RemoveDocument({
       )}
       {confirming ? (
         <ConfirmDialog
-          body={REMOVAL_IS_PERMANENT}
           busyLabel={busy}
           confirmLabel="Delete"
           onCancel={() => setConfirming(false)}
@@ -216,7 +215,9 @@ export function RemoveDocument({
           }
           problem={problem}
           title={`Delete ${artifact.name}?`}
-        />
+        >
+          {REMOVAL_IS_PERMANENT}
+        </ConfirmDialog>
       ) : null}
     </div>
   );

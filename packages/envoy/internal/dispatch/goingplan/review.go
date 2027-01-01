@@ -33,7 +33,7 @@ func SameValue(a, b json.RawMessage) bool {
 
 func SameBefore(a, b Observation) bool {
 	return a.Item == b.Item && a.Issue == b.Issue && !b.Deleted &&
-		reflect.DeepEqual(a.Claim, b.Claim) && SameValue(a.Before, b.Before)
+		reflect.DeepEqual(a.Claim, b.Claim) && SameValue(inIssueFields(a.Before), inIssueFields(b.Before))
 }
 
 // SameSinceShown says whether a row's item still holds what its person approved. What the plan's
@@ -44,8 +44,8 @@ func SameSinceShown(row Row, now Observation, plan Plan, landings []Landing) boo
 		return true
 	}
 	var before, live map[string]json.RawMessage
-	_ = json.Unmarshal(shown.Before, &before)
-	_ = json.Unmarshal(now.Before, &live)
+	_ = json.Unmarshal(inIssueFields(shown.Before), &before)
+	_ = json.Unmarshal(inIssueFields(now.Before), &live)
 	for _, landing := range landings {
 		effect := landing.Effect
 		if landing.Plan != plan.Number || landing.Row >= row.Number || effect == nil {
@@ -62,8 +62,8 @@ func SameSinceShown(row Row, now Observation, plan Plan, landings []Landing) boo
 			continue
 		}
 		for _, field := range effect.Fields {
-			if _, holds := before[field]; holds {
-				before[field] = effect.After[field]
+			if _, holds := before[IssueField(field)]; holds {
+				before[IssueField(field)] = effect.After[field]
 			}
 			switch {
 			case field == "claim":
@@ -175,9 +175,14 @@ func editRow(row Row, values map[string]json.RawMessage, earlier []Row) (Row, er
 	if err != nil {
 		return Row{}, err
 	}
-	for key, raw := range values {
+	_, named := values[blockersField]
+	if _, kept := values[keptBlockersField]; named && kept {
+		return Row{}, refusal("%q and %q name one field of this row", blockersField, keptBlockersField)
+	}
+	for shown, raw := range values {
+		key := IssueField(shown)
 		if _, known := args[key]; !known {
-			return Row{}, refusal("%q is not shown on this row", key)
+			return Row{}, refusal("%q is not shown on this row", shown)
 		}
 		switch key {
 		case "issue", "ask", "project", "release", "force", "expected_sequence", "advances_revision":
@@ -236,7 +241,7 @@ func ResolveCreates(row Row, created map[int]string) (Row, error) {
 	if err != nil {
 		return Row{}, err
 	}
-	err = args.rewriteIssueRefs(row.Tool, func(create int) (string, error) {
+	err = rewriteIssueRefs(args, row.Tool, func(create int) (string, error) {
 		if key := created[create]; key != "" {
 			return key, nil
 		}

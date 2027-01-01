@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -73,8 +73,8 @@ func TestTheStartedOutboxStoresEachSessionsCopyWhereTheSettingPlacesIt(t *testin
 				t.Fatal(err)
 			}
 			_, url := testnats.Start(t)
-			bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
-			admin := bustest.Fixture(testnats.Connect(t, url))
+			envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+			admin := envoybustest.Fixture(testnats.Connect(t, url))
 			t.Cleanup(admin.Close)
 			seedRoleHolder(t, admin, holder, "form-host", role)
 			database := storetest.Open(t)
@@ -89,14 +89,13 @@ func TestTheStartedOutboxStoresEachSessionsCopyWhereTheSettingPlacesIt(t *testin
 			close(serving)
 			startup := &startupState{
 				ctx: ctx, cancel: cancel, runner: jobRunner{roles: workerRole}, env: envGetter(nil),
-				boot: bootConfig{MachineID: "session-form.example", SessionCopyForm: boot.SessionCopyForm, OutboxLaneWindow: boot.OutboxLaneWindow},
+				boot: bootConfig{MachineID: "session-form.example", SessionCopyForm: boot.SessionCopyForm, outboxBootConfig: outboxBootConfig{OutboxLaneWindow: boot.OutboxLaneWindow}},
 				met:  metrics.New(), database: database, broker: events.NewBroker(), serving: serving,
 				envoyConfig: &config.EnvoyConfig{Envoy: config.EnvoySection{NatsURLs: []string{url}}},
 			}
-			closeStream, closeNATS := startup.connectMessageBus()
+			closeNATS := startup.connectMessageBus()
 			t.Cleanup(func() {
 				cancel()
-				closeStream()
 				closeNATS()
 			})
 			testwait.Until(t, "the outbox's reply path confirmed", func() (bool, bool) {
@@ -112,7 +111,7 @@ func TestTheStartedOutboxStoresEachSessionsCopyWhereTheSettingPlacesIt(t *testin
 			written := make([]model.Event, 2)
 			for index, key := range []string{"T-1", "T-2"} {
 				written[index] = model.Event{IssueKey: new(key), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-					Payload: model.Message{ID: key + "-form", IssueKey: new(key), Body: "A message."}}
+					Payload: model.MessageEventPayload{Message: model.Message{ID: key + "-form", IssueKey: new(key), Body: "A message."}}}
 			}
 			appendEvents(t, database, startup.broker, written)
 			testwait.Until(t, "both events published", func() ([]int64, bool) {

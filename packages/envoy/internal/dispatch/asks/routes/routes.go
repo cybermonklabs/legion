@@ -5,7 +5,6 @@ package routes
 import (
 	"context"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -14,6 +13,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/draftstream"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
@@ -34,19 +35,26 @@ type Kit interface {
 	Decode(r *http.Request, input any) error
 	Answer(w http.ResponseWriter, status int, body any)
 	Refuse(w http.ResponseWriter, r *http.Request, err error)
+	// LogUnread logs why what could not be read, which the refusal with code leaves unsaid.
+	LogUnread(r *http.Request, what string, code apicode.Code, err error)
 
 	// Caller is who the server admitted.
 	Caller(r *http.Request) (Caller, error)
 	// Person is the person whom the caller acts for, with their credential.
 	Person(r *http.Request) (model.Actor, error)
-	// Writer is who writes, and the session to charge where the route goes on as them. It charges
-	// nothing, since a route may act as the caller's person instead. supplied is whom the body names.
+	// Writer is who writes, and the session to charge where the route goes on as them. It charges and
+	// records nothing, since a route may act as the caller's person instead. supplied is whom the body names.
 	Writer(r *http.Request, supplied *model.Actor) (writer model.Actor, session string, err error)
-	// ChargeWriter charges the request's database time to the session that Writer returned for supplied.
-	ChargeWriter(r *http.Request, session string, supplied *model.Actor)
-	// ChargeActing charges it to a session that the caller's person acts through, once MayNameSession
+	// WriterOrPerson is Writer for a route that decides later whether the caller's person writes instead.
+	// It leaves a session with too long an id to asking.RefuseRewording and asking.RefuseResolving,
+	// which know who writes.
+	WriterOrPerson(r *http.Request, supplied *model.Actor) (writer model.Actor, session string, err error)
+	// ChargeWriter charges the request's database time to the session that Writer returned for supplied,
+	// and records that this session is in use.
+	ChargeWriter(r *http.Request, session string, supplied *model.Actor) error
+	// ChargeActing does both for a session that the caller's person acts through, once MayNameSession
 	// has let them name it.
-	ChargeActing(r *http.Request, session string)
+	ChargeActing(r *http.Request, session string) error
 	UnderReader(r *http.Request) (model.Actor, error)
 	// MayNameSession refuses a session that person names and that acts for somebody else.
 	MayNameSession(ctx context.Context, person model.Actor, session string) error
@@ -76,9 +84,15 @@ type Kit interface {
 	// RewriteModel is the model that a request rewords an ask with, and false where the deployment
 	// has none.
 	RewriteModel(r *http.Request) (reviewer.Model, bool, error)
+	ReserveRewrite() (*duty.Reservation, error)
+
 	// RunRewrite records that a person asked for a rewording on a route, and starts the model where
 	// a run began.
-	RunRewrite(ctx context.Context, person model.Actor, route string, requested asking.RunRequested, with reviewer.Model)
+	RunRewrite(ctx context.Context, worker *duty.Reservation, person model.Actor, route string, requested asking.RunRequested, with reviewer.Model)
+
+	// Stream is the request and the source that answer r with a stream of what read finds. The time
+	// that r spent on who its caller is ends there, and the source fails once r's credential has ended.
+	Stream(r *http.Request, read draftstream.Source) (*http.Request, draftstream.Source)
 }
 
 // Caller is who sent a request. Credential is not nil: a caller without one holds nothing.
@@ -118,13 +132,16 @@ func (h *Routes) person(w http.ResponseWriter, r *http.Request) (model.Actor, bo
 }
 
 func (h *Routes) actingSession(w http.ResponseWriter, r *http.Request, person model.Actor, supplied *model.Actor) (model.Actor, bool) {
-	acting, err := apiform.ActingSession(r.Context(), person, supplied, h.Kit.MayNameSession)
+	acting, session, err := apiform.ActingSession(r.Context(), person, supplied, h.Kit.MayNameSession)
 	if err != nil {
 		h.Kit.Refuse(w, r, err)
 		return model.Actor{}, false
 	}
-	if named := apiform.NamedSession(supplied); acting.Act != nil && named != "" {
-		h.Kit.ChargeActing(r, named)
+	if session != "" {
+		if err := h.Kit.ChargeActing(r, session); err != nil {
+			h.Kit.Refuse(w, r, err)
+			return model.Actor{}, false
+		}
 	}
 	return acting, true
 }
@@ -133,12 +150,12 @@ func (h *Routes) actingSession(w http.ResponseWriter, r *http.Request, person mo
 // where person may not name that session.
 func (h *Routes) chargeUnchanged(w http.ResponseWriter, r *http.Request, person model.Actor, supplied *model.Actor) bool {
 	named, err := apiform.UnchangedActingSession(r.Context(), person, supplied, h.Kit.MayNameSession)
+	if err == nil && named != "" {
+		err = h.Kit.ChargeActing(r, named)
+	}
 	if err != nil {
 		h.Kit.Refuse(w, r, err)
 		return false
-	}
-	if named != "" {
-		h.Kit.ChargeActing(r, named)
 	}
 	return true
 }
@@ -156,7 +173,7 @@ func (h *Routes) personWithAgent(w http.ResponseWriter, r *http.Request, supplie
 // route that goes on as the writer then charges session itself. A second charge of the same session
 // changes nothing, so such a route need not know whether the first was made.
 func (h *Routes) writerOrPerson(w http.ResponseWriter, r *http.Request, supplied *model.Actor) (writer model.Actor, session string, ok bool) {
-	writer, session, err := h.Kit.Writer(r, supplied)
+	writer, session, err := h.Kit.WriterOrPerson(r, supplied)
 	if err != nil {
 		h.Kit.Refuse(w, r, err)
 		return model.Actor{}, "", false
@@ -167,10 +184,15 @@ func (h *Routes) writerOrPerson(w http.ResponseWriter, r *http.Request, supplied
 	}
 	switch {
 	case !caller.Credential.IsPerson() || caller.SessionParameter == "":
-		h.Kit.ChargeWriter(r, session, supplied)
-	case caller.SessionParameter == strings.TrimSpace(session):
-		h.Kit.ChargeWriter(r, session, supplied)
-		h.Kit.ChargeActing(r, caller.SessionParameter)
+		err = h.Kit.ChargeWriter(r, session, supplied)
+	case caller.SessionParameter == session:
+		if err = h.Kit.ChargeWriter(r, session, supplied); err == nil {
+			err = h.Kit.ChargeActing(r, caller.SessionParameter)
+		}
+	}
+	if err != nil {
+		h.Kit.Refuse(w, r, err)
+		return model.Actor{}, "", false
 	}
 	return writer, session, true
 }

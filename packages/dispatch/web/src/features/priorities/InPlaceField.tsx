@@ -1,35 +1,23 @@
-import { Button, Field, Input } from "@legion/design/ui";
+import { Button, Chip, Field, Input } from "@legion/design/ui";
 import {
-  type ChangeEvent,
   type KeyboardEvent,
   type ReactNode,
   useCallback,
   useEffect,
   useId,
-  useLayoutEffect,
   useRef,
   useState,
 } from "react";
 import { createPortal } from "react-dom";
+import { HeadingEditor, headingBox } from "../../components/HeadingEditor";
 import { armHeldClick } from "../../components/held-press";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
+import { borderStrongHover } from "../../theme/classes";
 import {
-  bgTransparent,
-  borderStrongHover,
-  focusBorder,
-  surfaceMutedStrongBg,
-  textPrimaryOnSurface,
-  textSecondaryHoverToPrimary,
-} from "../../theme/classes";
-import {
-  borderTransparent,
   calloutWarningBg,
   calloutWarningBorder,
   calloutWarningText,
-  focusVisibleRing,
-  textSecondaryOnSurface,
 } from "../../theme/shell-classes";
-import { useTextareaHistory } from "../conversation/textarea-history";
 import {
   answered,
   arrival,
@@ -132,15 +120,7 @@ function heldText(draft: string, base: string, required: boolean): string {
   return required && typed === "" ? base : typed;
 }
 
-function oneLine(text: string): string {
-  return text.replace(/[\r\n]/g, "");
-}
-
-const TITLE_TYPE = "text-[22px] leading-7 font-semibold tracking-tight";
-
-export const HEADING_BOX = `-mx-2 min-w-0 break-words rounded-lg border px-2 py-1 md:py-0 ${TITLE_TYPE} ${borderTransparent} ${textPrimaryOnSurface}`;
-
-export const FIELD_CHIP = `inline-flex min-h-11 max-w-full items-center gap-1 rounded-full px-3 py-1 text-left text-xs font-medium [overflow-wrap:anywhere] sm:min-h-7 sm:px-2 ${surfaceMutedStrongBg} ${textSecondaryOnSurface}`;
+export const HEADING_BOX = `-mx-2 ${headingBox}`;
 
 export function InPlaceField({
   closed,
@@ -183,7 +163,7 @@ export function InPlaceField({
   const noticeId = useId();
   const [opened, setOpened] = useState(false);
   const returningFocus = useRef(false);
-  const box = useRef<HTMLInputElement | HTMLTextAreaElement | null>(null);
+  const box = useRef<HTMLInputElement>(null);
   const base = useRef(value);
   const sent = useRef<readonly SentText[]>([]);
   const made = useRef(value);
@@ -245,14 +225,6 @@ export function InPlaceField({
     node.setSelectionRange(node.value.length, node.value.length);
   }, [opened]);
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `draft` and `opened` are the triggers: each commit of another draft, and the box's opening, fit the heading's box to its text, which the effect reads from the box itself
-  useLayoutEffect(() => {
-    const node = box.current;
-    if (closed !== "heading" || node === null) return;
-    node.style.height = "auto";
-    node.style.height = `${node.scrollHeight + node.offsetHeight - node.clientHeight}px`;
-  }, [closed, draft, opened]);
-
   const putBack = (text: string) => {
     stopTimer(timer);
     setKept(NOTHING_KEPT);
@@ -285,21 +257,13 @@ export function InPlaceField({
     returningFocus.current = false;
   };
   const took = (text: string) => {
-    changeDraft(oneLine(text));
+    changeDraft(text);
     stopTimer(timer);
     timer.current = window.setTimeout(save, SAVE_AFTER_MS);
   };
-  const headingBox = useTextareaHistory({
-    hostRef: box,
-    normalize: oneLine,
-    value: draft,
-    write: took,
-  });
   const typing = {
     maxLength,
     onBlur: saveAndClose,
-    onChange: (event: ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) =>
-      took(event.target.value),
     onKeyDown: (event: KeyboardEvent<HTMLInputElement | HTMLTextAreaElement>) => {
       if (event.key !== "Enter" || inputMethodKey(event)) return;
       event.preventDefault();
@@ -311,9 +275,6 @@ export function InPlaceField({
       }
     },
     placeholder,
-    ref: (node: HTMLInputElement | HTMLTextAreaElement | null) => {
-      box.current = node;
-    },
     value: draft,
   };
 
@@ -321,14 +282,12 @@ export function InPlaceField({
     return (
       <>
         {opened ? (
-          <h1 className={`-mx-2 min-w-0 ${TITLE_TYPE} ${textPrimaryOnSurface}`}>
-            <textarea
+          <h1 className="-mx-2 min-w-0">
+            <HeadingEditor
               {...typing}
               aria-describedby={describedBy}
-              aria-label={label}
-              className={`block w-full resize-none overflow-hidden rounded-lg border px-2 py-1 outline-none md:py-0 ${TITLE_TYPE} ${borderTransparent} ${bgTransparent} ${textPrimaryOnSurface} ${borderStrongHover} ${focusBorder}`}
-              ref={headingBox}
-              rows={1}
+              label={label}
+              onWrite={took}
             />
           </h1>
         ) : (
@@ -357,9 +316,16 @@ export function InPlaceField({
   }
 
   const listId = options === undefined ? undefined : `${label.replace(/\W+/g, "-")}-options`;
+  const shown = draft === "" ? placeholder : draft;
   const field = (
     <Field describedBy={describedBy} label={label} labelHidden>
-      <Input {...typing} list={listId} title={draft === "" ? undefined : draft} />
+      <Input
+        {...typing}
+        list={listId}
+        onChange={(event) => took(event.target.value)}
+        ref={box}
+        title={draft === "" ? undefined : draft}
+      />
     </Field>
   );
   return (
@@ -367,21 +333,20 @@ export function InPlaceField({
       {closed === undefined ? (
         field
       ) : opened ? (
-        <div className="inline-flex min-h-11 max-w-full items-center gap-2 text-sm sm:min-h-7">
+        <div className="inline-flex min-h-9 max-w-full items-center gap-2 text-sm md:min-h-7">
           <span aria-hidden="true">{label}</span>
           <div className="w-48 max-w-full">{field}</div>
         </div>
       ) : (
-        <button
+        <Chip
           aria-describedby={describedBy}
-          className={`${FIELD_CHIP} ${textSecondaryHoverToPrimary} outline-none focus-visible:ring-2 ${focusVisibleRing}`}
+          label={label}
           onClick={() => setOpened(true)}
           ref={focusClosed}
-          type="button"
-        >
-          <span className="shrink-0 font-normal">{label}</span>
-          <span>{draft === "" ? placeholder : draft}</span>
-        </button>
+          size="page"
+          value={shown === undefined ? undefined : { value: shown }}
+          wrap
+        />
       )}
       {listId === undefined || (closed !== undefined && !opened) ? null : (
         <datalist id={listId}>

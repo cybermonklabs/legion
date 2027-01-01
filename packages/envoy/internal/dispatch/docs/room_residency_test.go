@@ -19,6 +19,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/reearth/ygo/crdt"
 	ygws "github.com/reearth/ygo/provider/websocket"
+	ygsync "github.com/reearth/ygo/sync"
+
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -26,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -592,6 +595,47 @@ func TestAnEvictedRoomsLoadRecordGoesWithIt(t *testing.T) {
 	})
 }
 
+//nolint:paralleltest // it forces collections of the whole process (runtime.GC, in its wait for the closed document to be collected).
+func TestAClosedDocumentGoesWhileTheConnectionThatStoredItsLastEditStaysOpen(t *testing.T) {
+	for _, edit := range []struct {
+		name  string
+		waits bool
+	}{
+		{name: "an edit that builds on the document"},
+		{name: "an edit that waits for a missing one", waits: true},
+	} {
+		t.Run(edit.name, func(t *testing.T) {
+			service, room, writer, reader, history, _ := openGuardedPageRoom(t, false)
+			update := history.predecessor
+			if edit.waits {
+				update = history.update
+			}
+			writer.sendSync(ygsync.EncodeUpdate(update))
+			writer.readUntil("the edit's answer", func() bool { return len(writer.statuses) == 2 })
+			waitForLandedAppends(t, service, room)
+			if waiting := service.srv.GetDoc(room).PendingStats().Guarded > 0; waiting != edit.waits {
+				t.Fatalf("the document holds an edit that waits for a missing one: %t, want %t", waiting, edit.waits)
+			}
+			closed := weak.Make(service.srv.GetDoc(room))
+			_, _ = writer.connection.Close(), reader.connection.Close()
+			waitFor(t, roomWait(t), "the last page's settlement to end", func() bool { return !settlementUnderway(service, room) })
+			closeDocumentRoom(t, service, room)
+
+			waitFor(t, 30*time.Second, "the closed document to be collected while the connection that stored its last edit stays open", func() bool {
+				runtime.GC()
+				return closed.Value() == nil
+			})
+			appends, err := service.store.Pool.RoomAppends()
+			if err != nil {
+				t.Fatalf("read the pool of the append connections: %v", err)
+			}
+			if stat := appends.Stat(); stat.TotalConns() == 0 || int64(stat.TotalConns()) != stat.NewConnsCount() {
+				t.Fatalf("%d of the %d append connections are still open, want each one: a closed one may have stored the edit, and then this test says nothing about what it keeps", stat.TotalConns(), stat.NewConnsCount())
+			}
+		})
+	}
+}
+
 func TestEditingALiveReadsTreeChangesNoLaterRead(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -667,7 +711,7 @@ See [link](https://example.com/) for details.
 	if len(list) != 1 || list[0] != "carried after" {
 		t.Fatalf("the room holds futureList %v, want the value changed in place", list)
 	}
-	token, err := after.TokenJSON()
+	token, err := pmdoc.EncodeTokenJSON(after, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -984,7 +1028,7 @@ func TestAWriteSurvivesItsIssueClosingAsItPublishes(t *testing.T) {
 			}
 			if hungTrial >= 0 {
 				t.Errorf("trial %d of %d never returned from its commit once its issue closed as it published, and the loop stopped there (the commit returned within ten more seconds: %t; the close returned: %t; %d goroutine(s) in consumeSuppressedPersistence)",
-					hungTrial, trials, hungCommitReturned, hungCloseReturned, goroutinesIn("consumeSuppressedPersistence"))
+					hungTrial, trials, hungCommitReturned, hungCloseReturned, len(goroutinetest.Running("consumeSuppressedPersistence")))
 			}
 		})
 	}
@@ -1003,19 +1047,4 @@ func closeIssueUnderItsOwnerLock(ctx context.Context, conn *pgxpool.Conn, issueK
 		return err
 	}
 	return tx.Commit(ctx)
-}
-
-func goroutinesIn(functions ...string) int {
-	buffer := make([]byte, 1<<24)
-	count := 0
-	for _, stack := range strings.Split(string(buffer[:runtime.Stack(buffer, true)]), "\n\n") {
-		matches := true
-		for _, function := range functions {
-			matches = matches && strings.Contains(stack, function)
-		}
-		if matches {
-			count++
-		}
-	}
-	return count
 }

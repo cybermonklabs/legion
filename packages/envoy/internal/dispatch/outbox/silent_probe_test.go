@@ -103,7 +103,7 @@ func appendMessage(t *testing.T, database *store.Store, issue string) {
 	t.Helper()
 	appendEvent(t, database, events.NewBroker(), model.Event{
 		IssueKey: new(issue), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-		Payload: model.Message{ID: uuid.NewString(), IssueKey: new(issue), Body: "sent on a silent connection"},
+		Payload: model.MessageEventPayload{Message: model.Message{ID: uuid.NewString(), IssueKey: new(issue), Body: "sent on a silent connection"}},
 	})
 }
 
@@ -235,7 +235,11 @@ func TestAScanNamesNATSLostWhicheverOfItsLateProbesFails(t *testing.T) {
 			testwait.Receive(t, "one batch to ask for the connection of its record with its probe unanswered", tracer.later)
 			testwait.Receive(t, "the other batch to ask for the connection of its record with its probe unanswered", tracer.later)
 			ended := []chan error{first, second}
-			if records := tracer.matching(batchRecord); len(records) > 0 && !slices.Contains(records[0].args[2].([]int64), firstEvent) {
+			records := tracer.matching(batchRecord)
+			if len(records) == 0 && len(tracer.matching("event_record_hold")) != 0 {
+				t.Fatal("a record was sent but none matched the batch-record marker")
+			}
+			if len(records) > 0 && !slices.Contains(records[0].args[2].([]int64), firstEvent) {
 				slices.Reverse(ended)
 			}
 			ended[row.ended] <- publisher.silentConnection.Probe(0)

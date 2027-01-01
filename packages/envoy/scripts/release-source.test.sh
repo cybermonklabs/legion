@@ -33,6 +33,7 @@ cat >tools/bun <<'SH'
 #!/usr/bin/env bash
 [[ $1 == install ]] || exit 0
 printf '%s\n' "$*" >>"$CALLS/install"
+mkdir -p "$BUN_INSTALL_CACHE_DIR"
 [[ ! -e node_modules ]] || { echo 'a failed try left its node_modules' >&2; exit 9; }
 mkdir -p node_modules/package && echo code >node_modules/package/index.js
 if (($(wc -l <"$CALLS/install") <= ${INSTALL_STUCK:-0})); then
@@ -46,7 +47,9 @@ SH
 cat >tools/module-proxy.sh <<'SH'
 #!/usr/bin/env bash
 echo "$5 $6 $(cat "$3/go.sum")" >>"$CALLS/modules"
+ls "$3/.." | tr '\n' ' ' >"$CALLS/work-at-modules"
 echo 'a sum that go wrote' >>"$3/go.sum"
+[[ ! -e $4/module.zip ]] || { echo 'a failed try left its goproxy' >&2; exit 9; }
 mkdir -p "$4" && echo module >"$4/module.zip"
 (($(wc -l <"$CALLS/modules") > ${MODULES_FAILS:-0}))
 SH
@@ -75,6 +78,7 @@ check "goproxy holds the modules" "$(is "$(<out/goproxy/module.zip)" module)"
 check "each module try reads the commit's own sums" "$(is "$(sort -u calls/modules)" "dispatch_release_source released release")"
 check "pi-shared is left out unless asked for" "$(contains "$(<calls/install)" '!./packages/pi-shared')"
 check "the work directory is gone" "$([ ! -e out.work ] && echo true || echo false)"
+check "the Go modules step finds no Git copy and no Bun cache" "$(is "$(<calls/work-at-modules)" "bin home src tmp ")"
 
 run 1200 "$release" True
 check "a release with pi-shared installs it" "$(is "$status $(grep -c pi-shared calls/install)" "0 0")"

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"net/http"
 	"slices"
 	"testing"
 	"time"
@@ -20,11 +21,13 @@ import (
 )
 
 // nativeStopBoard is the Dispatch the native issue worker reads in these tests: the stored events by
-// id and the children of each issue, closed ones included, as ListChildren answers without a filter.
+// id, the children of each issue, closed ones included, as ListChildren answers without a filter, and
+// the current row of each issue it shows.
 type nativeStopBoard struct {
 	dispatch.Client
 	events   map[int64]json.RawMessage
 	children map[string][]dispatch.IssueSummary
+	rows     map[string]dispatch.Issue
 }
 
 func (b *nativeStopBoard) IssueEvent(_ context.Context, _ string, id int64) (json.RawMessage, bool, error) {
@@ -42,13 +45,21 @@ func (b *nativeStopBoard) ListChildren(_ context.Context, parent string) ([]disp
 	return b.children[parent], nil
 }
 
+func (b *nativeStopBoard) IssueRow(_ context.Context, key string) (dispatch.Issue, error) {
+	row, found := b.rows[key]
+	if !found {
+		return dispatch.Issue{}, &dispatch.Error{Status: http.StatusNotFound, Message: "the test board has no row of " + key}
+	}
+	return row, nil
+}
+
 // nativeStopQueue is the native issue worker with taskSynchronize's lifecycle handlers. A read it
 // wakes for another issue waits until the test ends, so only the lifecycle under test applies.
 func nativeStopQueue(t *testing.T, pool *store.Pool, records record.Store, board dispatch.Client, handlers ...intake.Handler) *taskIssueQueue {
 	t.Helper()
 	w := &workflowRuntime{pool: pool, dispatch: board, dispatchProject: "LEGION", projectID: "legion", records: records,
 		log: quietLogger(), now: time.Now}
-	queue, err := newTaskIssueQueue(w, nil, func(context.Context, dispatch.WorkflowSnapshot, intake.IssueHint) error { return nil })
+	queue, err := newTaskIssueQueue(w, nil, func(context.Context, dispatch.WorkflowSnapshot) error { return nil })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -113,13 +124,25 @@ func TestTheNativeRouteClearsAStopOnlyForTheCurrentPrimarySpecApproval(t *testin
 				}},
 				snapshots: map[string]*dispatch.WorkflowSnapshot{key: shown},
 			}
-			if _, err := nativeStopQueue(t, pool, records, board, engine).applyLifecycle(ctx, *shown, nativeLifecycleHint(key, 2)); err != nil {
+			if _, err := nativeStopQueue(t, pool, records, board, engine).applyLifecycle(ctx, *shown, nativeLifecycleHint(key, 2), board.IssueEvent); err != nil {
 				t.Fatal(err)
 			}
 			if got := readIssue(t, pool, key); got.StoppedBy != key {
 				t.Fatalf("premise: the person stopped %s but its record names %q", key, got.StoppedBy)
 			}
 			approvals := approvalBoard(key, spec, tc.reviewed, person, tc.moved)
+			// Dispatch's log of the root holds the approval and any later round trip too. The native
+			// worker reads the begun root's history through the daemon's todo that the person's approval
+			// asked for, as admission needs it, so the board serves those events as Dispatch would.
+			for _, raw := range approvals.events {
+				var event struct {
+					ID int64 `json:"id"`
+				}
+				if err := json.Unmarshal(raw, &event); err != nil {
+					t.Fatalf("decode an event of %s's approval board: %v", key, err)
+				}
+				board.events[event.ID] = raw
+			}
 			write := queuedHandover(t, pool, records, engine, key, spec, person)
 			if write.ApprovalSeq != 3 {
 				t.Fatalf("premise: the handover that the approval at sequence 3 queued carries approvalSeq %d, want 3", write.ApprovalSeq)
@@ -152,7 +175,7 @@ func TestTheNativeRouteClearsAStopOnlyForTheCurrentPrimarySpecApproval(t *testin
 			board.events[1000+seq] = nativeStatusMove(key, seq, dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(key)}, "todo", nil)
 			*shown = dispatch.WorkflowSnapshot{Issue: key, Project: "LEGION", Open: true, Labeled: true, Status: "todo", Revision: seq}
 			queue := nativeStopQueue(t, pool, records, board)
-			if _, err := queue.applyLifecycle(ctx, *shown, nativeLifecycleHint(key, seq)); err != nil {
+			if _, err := queue.applyLifecycle(ctx, *shown, nativeLifecycleHint(key, seq), queue.work.dispatch.IssueEvent); err != nil {
 				t.Fatal(err)
 			}
 			if got := readIssue(t, pool, key); (got.StoppedBy == "") != tc.clears {
@@ -201,7 +224,7 @@ func TestANativeControllersParkOfAVerifyingChildKeepsItsVerificationAndReleasesI
 	queue := nativeStopQueue(t, pool, records, board, engine)
 	snapshot := dispatch.WorkflowSnapshot{Issue: child, Project: "LEGION", Open: true, Status: "backlog", Revision: 2,
 		Parent: &dispatch.WorkflowTaskReference{Issue: root, TaskKey: "default/child"}}
-	if _, err := queue.applyLifecycle(ctx, snapshot, nativeLifecycleHint(child, 2)); err != nil {
+	if _, err := queue.applyLifecycle(ctx, snapshot, nativeLifecycleHint(child, 2), queue.work.dispatch.IssueEvent); err != nil {
 		t.Fatal(err)
 	}
 
@@ -253,7 +276,7 @@ func TestNativePremarkingPassesThroughAClosedChildToItsOpenGrandchild(t *testing
 	}
 	queue := nativeStopQueue(t, pool, records, board)
 	snapshot := dispatch.WorkflowSnapshot{Issue: root, Project: "LEGION", Open: true, Labeled: true, Status: "backlog", Revision: 2}
-	if _, err := queue.applyLifecycle(ctx, snapshot, nativeLifecycleHint(root, 2)); err != nil {
+	if _, err := queue.applyLifecycle(ctx, snapshot, nativeLifecycleHint(root, 2), queue.work.dispatch.IssueEvent); err != nil {
 		t.Fatal(err)
 	}
 	if got := readIssue(t, pool, root).StoppedBy; got != root {
