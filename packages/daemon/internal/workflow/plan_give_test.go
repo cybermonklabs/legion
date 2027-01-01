@@ -56,7 +56,7 @@ func TestAGiveIsJudgedOnTheRecordItsSecondDeliveryReads(t *testing.T) {
 				adoptInto(t, pool, engine, sub.Key, otherRoot(t, pool))
 			},
 			func(target record.Issue, given intake.PlanGiven) *intake.Refusal {
-				return intake.IssueOutsideTree(target.Key, given.GivenBy, "register_plan")
+				return intake.IssueOutsideTree(target.Key, given.GivenBy, "plan registration")
 			}},
 		{"the issue moved to a later generation",
 			func(t *testing.T, pool *pgxpool.Pool, engine *Engine, sub, target record.Issue) {

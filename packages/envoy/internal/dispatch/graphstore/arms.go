@@ -38,8 +38,8 @@ func WriteArmsWhere(first int, nodes []Node, tuples []Tuple, claims []Claim, con
 	return sql, params, err
 }
 
-func WriteArmsUncaused(first int, nodes []Node, tuples []Tuple, claims []Claim) (string, []any, Uncaused, error) {
-	return writeArms(first, nodes, tuples, claims, ConditionalTuples{}, false)
+func WriteArmsUncaused(first int, nodes []Node) (string, []any, Uncaused, error) {
+	return writeArms(first, nodes, nil, nil, ConditionalTuples{}, false)
 }
 
 func writeArms(first int, nodes []Node, tuples []Tuple, claims []Claim, conditional ConditionalTuples, states bool) (string, []any, Uncaused, error) {

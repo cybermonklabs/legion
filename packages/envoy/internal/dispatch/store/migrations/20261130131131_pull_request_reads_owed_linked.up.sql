@@ -1,3 +1,0 @@
--- replaces: 20261130131131_pull_request_reads_owed_linked.up.sql sha256:c946a8dac91b4c9c6a60140197c1cb92833ccf8060b883a93e7b69b9fd489bb6
--- replaces: 20261130131131_pull_request_reads_owed_linked.up.sql sha256:bed27b3285b0a419a0159b5b089a6342776b6081e6ca9e8b6492191bfdf680f0
-alter table pull_request_reads_owed add column linked_revision bigint;

@@ -53,13 +53,15 @@ func cutMachine(name string) string {
 
 type heldSignIn struct{ judged, goOn chan struct{} }
 
-// hubDoor is the one address of the hub's servers, as a Kubernetes Service is. It gives each connection a
+type doorServer struct{ name, url string }
+
+// hubDoor is the one address of a set's servers, as a Kubernetes Service is. It gives each connection a
 // server by chance, shows the auth processes the clock of one server ahead of the others, and can hold the
 // auth service's next answer to a sign-in and have each list of one server come late.
 type hubDoor struct {
-	url   string
-	hubs  []*testnats.HubProcess
-	ended chan struct{}
+	url     string
+	servers []doorServer
+	ended   chan struct{}
 
 	mu        sync.Mutex
 	next      *heldSignIn
@@ -69,13 +71,13 @@ type hubDoor struct {
 	conns     map[net.Conn]struct{}
 }
 
-func startHubDoor(t *testing.T, hubs []*testnats.HubProcess) *hubDoor {
+func startHubDoor(t *testing.T, servers ...doorServer) *hubDoor {
 	t.Helper()
 	listener, err := testport.ListenLoopback()
 	if err != nil {
 		t.Fatal(err)
 	}
-	d := &hubDoor{url: "nats://" + listener.Addr().String(), hubs: hubs, ended: make(chan struct{}), conns: map[net.Conn]struct{}{}}
+	d := &hubDoor{url: "nats://" + listener.Addr().String(), servers: servers, ended: make(chan struct{}), conns: map[net.Conn]struct{}{}}
 	var passing sync.WaitGroup
 	passing.Go(func() {
 		for {
@@ -121,8 +123,8 @@ func (d *hubDoor) opened(conns ...net.Conn) (closeAll func()) {
 }
 
 func (d *hubDoor) pass(client net.Conn) {
-	hub := d.hubs[rand.IntN(len(d.hubs))]
-	server, err := net.Dial("tcp", strings.TrimPrefix(hub.URL(), "nats://"))
+	to := d.servers[rand.IntN(len(d.servers))]
+	server, err := net.Dial("tcp", strings.TrimPrefix(to.url, "nats://"))
 	if err != nil {
 		_ = client.Close()
 		return
@@ -133,7 +135,7 @@ func (d *hubDoor) pass(client net.Conn) {
 	defer answers.Wait()
 	answers.Go(func() {
 		defer closeAll()
-		d.passAnswers(hub.Name(), server, client)
+		d.passAnswers(to.name, server, client)
 	})
 	defer closeAll()
 	var writing sync.Mutex
@@ -335,11 +337,15 @@ func newStoppedCutStand(t *testing.T, build cmdtest.Command, machines ...string)
 		routes.route(address)
 		return strings.TrimPrefix(routes.url, "http://")
 	}, testnats.StaticUser{NKey: mailKey, Publish: []string{">"}, Subscribe: []string{">"}})
+	var behind []doorServer
+	for _, hub := range hubs {
+		behind = append(behind, doorServer{hub.Name(), hub.URL()})
+	}
 	databaseURL := storetest.URL(t)
 	google, github := oidctest.New(t), oidctest.New(t)
 	googleKey := google.PublishKey(t, "google-key")
 	github.PublishKey(t, "github-key")
-	s := &cutStand{hubs: hubs, door: startHubDoor(t, hubs), routes: routes, google: google, googleKey: googleKey, login: 10 * time.Minute}
+	s := &cutStand{hubs: hubs, door: startHubDoor(t, behind...), routes: routes, google: google, googleKey: googleKey, login: 10 * time.Minute}
 	if slices.Equal(build.Flags, frozenBuild().Flags) {
 		s.login = frozenLogin
 	}
@@ -367,12 +373,17 @@ func newStoppedCutStand(t *testing.T, build cmdtest.Command, machines ...string)
 func (s *cutStand) startCutting(t *testing.T, settings ...[]string) {
 	t.Helper()
 	s.start(t, settings...)
+	for _, hub := range s.hubs {
+		s.awaitCutsAt(t, hub.Name())
+	}
+}
+
+func (s *cutStand) awaitCutsAt(t *testing.T, server string) {
+	t.Helper()
 	for _, broker := range s.brokers {
-		for _, hub := range s.hubs {
-			testwait.WithinPolling(t, time.Minute, 50*time.Millisecond, "an auth process to sign in at "+hub.Name()+" to cut connections", func() bool {
-				return len(recordsWith(broker.Log(), cutSignedIn, map[string]any{"server": hub.Name()})) > 0
-			})
-		}
+		testwait.WithinPolling(t, time.Minute, 50*time.Millisecond, "an auth process to sign in at "+server+" to cut connections", func() bool {
+			return len(recordsWith(broker.Log(), cutSignedIn, map[string]any{"server": server})) > 0
+		})
 	}
 }
 

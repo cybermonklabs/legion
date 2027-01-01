@@ -102,7 +102,6 @@ go_library(
         "target_texts.go",
         "testhooks.go",
         "testhooks_cache_counts.go",
-        "testhooks_stored_comments.go",
         "typed_facts.go",
         "version_nodes.go",
         "version_texts.go",

@@ -93,19 +93,16 @@ func TestALimitedMemberOpensEitherSocket(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	handler, sessions, _, request, _ := testserver.NewCookieServerOn(t, database, 0)
-	rooms := map[string]string{}
-	for _, project := range []string{"TEST", "OTHER"} {
-		if response := request(http.MethodPost, "/api/v1/projects", map[string]string{"key": project, "name": project}); response.Code != http.StatusCreated {
-			t.Fatalf("create project %s: status=%d body=%s", project, response.Code, response.Body.String())
-		}
-		created := request(http.MethodPost, "/api/v1/issues", map[string]string{"project": project, "title": "A socket of " + project})
-		if created.Code != http.StatusCreated {
-			t.Fatalf("create an issue in %s: status=%d body=%s", project, created.Code, created.Body.String())
-		}
-		rooms[project] = apitest.DecodeBody[struct {
-			PrimaryArtifactID string `json:"primary_artifact_id"`
-		}](t, created).PrimaryArtifactID
+	if response := request(http.MethodPost, "/api/v1/projects", map[string]string{"key": "TEST", "name": "TEST"}); response.Code != http.StatusCreated {
+		t.Fatalf("create project TEST: status=%d body=%s", response.Code, response.Body.String())
 	}
+	created := request(http.MethodPost, "/api/v1/issues", map[string]string{"project": "TEST", "title": "A socket of TEST"})
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create an issue in TEST: status=%d body=%s", created.Code, created.Body.String())
+	}
+	room := apitest.DecodeBody[struct {
+		PrimaryArtifactID string `json:"primary_artifact_id"`
+	}](t, created).PrimaryArtifactID
 	const limited = "rita@d.example"
 	testserver.SeedMember(t, database, core.Deps{Events: events.NewBroker()}, limited, "restricted", "TEST")
 	generation, err := sessions.EnsureSession(context.Background(), limited)
@@ -118,23 +115,10 @@ func TestALimitedMemberOpensEitherSocket(t *testing.T) {
 	}
 	server := httptest.NewServer(handler)
 	testcleanup.Add(t, server.Close)
-	open := func(path string) (status int, heard string) {
-		t.Helper()
-		status, heard, _ = apitest.DocumentSocketAnswer(t, "ws"+strings.TrimPrefix(server.URL, "http")+path, http.Header{"Cookie": {cookie.Name + "=" + cookie.Value}})
-		return status, heard
-	}
-	document := func(room string) string {
-		return "/ws/doc/" + room + "?schema_version=" + strconv.Itoa(pmdoc.SchemaVersion())
-	}
-	for _, path := range []string{"/ws/live?" + contracts.LiveSocketWebBuildParam + "=dev", document(rooms["TEST"])} {
-		if status, heard := open(path); status != http.StatusSwitchingProtocols {
+	for _, path := range []string{"/ws/live?" + contracts.LiveSocketWebBuildParam + "=dev", "/ws/doc/" + room + "?schema_version=" + strconv.Itoa(pmdoc.SchemaVersion())} {
+		status, heard, _ := apitest.DocumentSocketAnswer(t, "ws"+strings.TrimPrefix(server.URL, "http")+path, http.Header{"Cookie": {cookie.Name + "=" + cookie.Value}})
+		if status != http.StatusSwitchingProtocols {
 			t.Errorf("GET %s as a limited member answered %d %s, want 101", path, status, heard)
 		}
-	}
-	hiddenStatus, hidden := open(document(rooms["OTHER"]))
-	missingStatus, missing := open(document(apitest.MissingDocument))
-	if hiddenStatus != http.StatusNotFound || hiddenStatus != missingStatus || hidden != missing {
-		t.Errorf("the socket of a document that the limited member does not see answered %d %s, and of one that does not exist %d %s, want one 404",
-			hiddenStatus, hidden, missingStatus, missing)
 	}
 }

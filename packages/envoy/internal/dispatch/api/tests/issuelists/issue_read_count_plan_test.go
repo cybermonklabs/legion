@@ -177,7 +177,7 @@ func TestIssueReadCountKeepsItsCustomPlan(t *testing.T) {
 		t.Fatal(err)
 	}
 	batch := &pgx.Batch{}
-	if err := refs.QueueBacklinkCounts(ctx, batch, model.Actor{}, "issue", []string{fixture.Key}, nil, map[string]int{}); err != nil {
+	if err := refs.QueueBacklinkCounts(ctx, batch, model.Actor{}, "issue", []string{fixture.Key}, map[string]int{}); err != nil {
 		t.Fatal(err)
 	}
 	var queued *pgx.QueuedQuery

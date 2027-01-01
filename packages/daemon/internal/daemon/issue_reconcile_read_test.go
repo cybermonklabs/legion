@@ -603,6 +603,90 @@ func TestAReadTakesTheLinksOfTheEventsItPassed(t *testing.T) {
 	}
 }
 
+func TestAStandingStatusReadSettlesALinkedRoot(t *testing.T) {
+	t.Parallel()
+	rig := newIssueReconcileRig(t)
+	useStandingStatusWorker(t, rig)
+	parent := "CAPTURE-969"
+	tag, err := rig.w.pool.Exec(t.Context(), `update issues set parent = $2 where key = $1`, reconcileRunning, parent)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("record the root's Dispatch parent link: updated %d rows, error %v", tag.RowsAffected(), err)
+	}
+	rig.client.listed[0].Parent = &parent
+	move := rig.client.move(t, reconcileRunning, "status", func(issue *dispatch.IssueSummary) {
+		issue.Status = "needs_review"
+	})
+
+	left := rig.w.reconcileIssues(t.Context(), issueReconcileOnGap, nil)
+	owed := left.issues[reconcileRunning]
+	for range 2 {
+		if !left.issues[reconcileRunning] {
+			break
+		}
+		left = rig.w.reconcileIssues(t.Context(), issueReconcileOnGiveUp, []string{reconcileRunning})
+	}
+	rig.w.reconcileIssues(t.Context(), issueReconcileOnGap, nil)
+	_, rows, logs := rig.client.reads()
+	got := readIssue(t, rig.w.pool, reconcileRunning)
+	if owed || rows[reconcileRunning] != 2 || logs[reconcileRunning] != 1 ||
+		got.LastDispatchSeq != move.Seq || got.DispatchStatus != "needs_review" ||
+		got.Tree != reconcileRunning || got.Phase != phase.Implementing || got.Status != "in_progress" {
+		t.Fatalf("the linked root left revision %d, Dispatch status %q, tree %q, phase %s and status %q; retry owed=%t, row reads=%d, history reads=%d",
+			got.LastDispatchSeq, got.DispatchStatus, got.Tree, got.Phase, got.Status, owed, rows[reconcileRunning], logs[reconcileRunning])
+	}
+}
+
+func TestAStandingStatusReadDoesNotOweARootWithAHistoryGap(t *testing.T) {
+	t.Parallel()
+	rig := newIssueReconcileRig(t)
+	useStandingStatusWorker(t, rig)
+	rig.client.move(t, reconcileRunning, "title", func(issue *dispatch.IssueSummary) {
+		issue.Title = "Title at the missing revision"
+	})
+	rig.client.move(t, reconcileRunning, "status", func(issue *dispatch.IssueSummary) {
+		issue.Status = "needs_review"
+	})
+	rig.client.logs[reconcileRunning] = rig.client.logs[reconcileRunning][1:]
+
+	before := readIssue(t, rig.w.pool, reconcileRunning)
+	listed := intake.ListedIssue(rig.client.listed[0])
+	_, covered, err := rig.w.readStandingStatus(t.Context(), *before, listed, dispatch.Issue{})
+	if covered || err != nil {
+		t.Errorf("the history gap gave covered=%t and error %v, want false and no error", covered, err)
+	}
+	left := rig.w.reconcileIssues(t.Context(), issueReconcileOnGap, nil)
+	got := readIssue(t, rig.w.pool, reconcileRunning)
+	if left.issues[reconcileRunning] || rig.w.taskIssues.retryReads[reconcileRunning] != 0 ||
+		got.LastDispatchSeq != before.LastDispatchSeq || got.DispatchStatus != before.DispatchStatus || got.Title != before.Title {
+		t.Fatalf("the history gap changed the root to revision %d, status %q and title %q; listing retry owed=%t, reload revision=%d",
+			got.LastDispatchSeq, got.DispatchStatus, got.Title, left.issues[reconcileRunning], rig.w.taskIssues.retryReads[reconcileRunning])
+	}
+}
+
+func TestAStandingStatusReadQueuesAReloadWhenTheSnapshotMovesAhead(t *testing.T) {
+	t.Parallel()
+	rig := newIssueReconcileRig(t)
+	useStandingStatusWorker(t, rig)
+	rig.client.move(t, reconcileRunning, "status", func(issue *dispatch.IssueSummary) {
+		issue.Status = "needs_review"
+	})
+	board := rig.w.dispatch.(*standingStatusDispatch)
+	var latest int64
+	board.beforeSnapshot = func() {
+		latest = rig.client.move(t, reconcileRunning, "status", func(issue *dispatch.IssueSummary) {
+			issue.Status = "testing"
+		}).Seq
+	}
+
+	left := rig.w.reconcileIssues(t.Context(), issueReconcileOnGap, nil)
+	got := readIssue(t, rig.w.pool, reconcileRunning)
+	if reload := rig.w.taskIssues.retryReads[reconcileRunning]; latest == 0 || reload != latest ||
+		left.issues[reconcileRunning] || got.LastDispatchSeq != 1 || got.DispatchStatus != "in_progress" {
+		t.Fatalf("the snapshot moved to revision %d; reload revision=%d, listing retry owed=%t, recorded revision=%d and status=%q",
+			latest, reload, left.issues[reconcileRunning], got.LastDispatchSeq, got.DispatchStatus)
+	}
+}
+
 func TestAStandingStatusReadLeavesEventsItCannotApply(t *testing.T) {
 	t.Parallel()
 	t.Run("history is unavailable", func(t *testing.T) {
@@ -740,6 +824,7 @@ func TestAStandingStatusReadLeavesEventsItCannotApply(t *testing.T) {
 		useStandingStatusWorker(t, rig)
 		const child = "CAPTURE-964"
 		parent := reconcileRunning
+		rig.w.dispatch.(*standingStatusDispatch).taskBindings = map[string]string{child: "default/child"}
 		local := closedOnChecksRecord(2)
 		local.Key, local.Tree, local.Parent, local.Project = child, parent, &parent, "CAPTURE"
 		local.Title, local.Repo, local.DefaultBranch, local.GitHubRepo = child, "acme/widgets", "main", "acme/widgets"
@@ -770,9 +855,14 @@ func TestAStandingStatusReadLeavesEventsItCannotApply(t *testing.T) {
 			}
 			return applied[todoID]
 		}
-		rig.w.reconcileIssues(t.Context(), issueReconcileOnGiveUp, []string{child})
+		left := rig.w.reconcileIssues(t.Context(), issueReconcileOnGiveUp, []string{child})
 		if got := readIssue(t, rig.w.pool, child); got.LastDispatchSeq != 2 || got.Generation != 1 || receivedTodo() {
 			t.Fatalf("an incomplete event range changed the child at revision %d, generation %d", got.LastDispatchSeq, got.Generation)
+		}
+		_, _, logs := rig.client.reads()
+		if logs[child] != 2 || left.issues[child] || rig.w.taskIssues.retryReads[child] != 4 {
+			t.Errorf("the gap gave %d history reads, listing retry owed=%t, reload revision=%d; want a standing read and a child fold that queues revision 4",
+				logs[child], left.issues[child], rig.w.taskIssues.retryReads[child])
 		}
 
 		rig.client.logs[child] = []json.RawMessage{first, close, todo, current}
@@ -787,7 +877,9 @@ func TestAStandingStatusReadLeavesEventsItCannotApply(t *testing.T) {
 type standingStatusDispatch struct {
 	*droppingDispatch
 	dispatch.TaskIssueClient
-	detailProject string
+	detailProject  string
+	taskBindings   map[string]string
+	beforeSnapshot func()
 }
 
 func (d *standingStatusDispatch) IssueRow(ctx context.Context, key string) (dispatch.Issue, error) {
@@ -799,6 +891,10 @@ func (d *standingStatusDispatch) IssueRow(ctx context.Context, key string) (disp
 }
 
 func (d *standingStatusDispatch) WorkflowSnapshot(ctx context.Context, key string) (dispatch.WorkflowSnapshot, error) {
+	if before := d.beforeSnapshot; before != nil {
+		d.beforeSnapshot = nil
+		before()
+	}
 	row, err := d.droppingDispatch.IssueRow(ctx, key)
 	if err != nil {
 		return dispatch.WorkflowSnapshot{}, err
@@ -808,8 +904,8 @@ func (d *standingStatusDispatch) WorkflowSnapshot(ctx context.Context, key strin
 		Open: row.Status != record.DoneStatus, Labeled: row.HandedOver,
 		Admission: dispatch.WorkflowAdmission{Rank: &row.Rank, Eligible: row.HandedOver && !dispatch.Parked(row.Status)},
 	}
-	if row.Parent != nil {
-		snapshot.Parent = &dispatch.WorkflowTaskReference{Issue: *row.Parent, TaskKey: "default/child"}
+	if task := d.taskBindings[row.Key]; task != "" && row.Parent != nil {
+		snapshot.Parent = &dispatch.WorkflowTaskReference{Issue: *row.Parent, TaskKey: task}
 	}
 	return snapshot, nil
 }
