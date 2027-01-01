@@ -58,7 +58,7 @@ func (m *ownMail) nextForHost() func() {
 }
 
 func (m *ownMail) gives(g boxGive, now time.Time) {
-	i := m.core.box.items[slices.IndexFunc(m.core.box.items, func(i *boxItem) bool { return i.key == g.key })]
+	i := m.core.box.itemAt(g.key)
 	item, isMail := Item{Mail: itemOf(i), RecordOnly: i.recordOnly, PutOffs: m.taken}, i.gap == nil && i.fault == nil
 	m.watched.opens(g.key, now)
 	m.tellHost(hostCall{give: &g, change: m.signed, do: func() { m.givesItem(g, item, isMail) }})
@@ -74,7 +74,7 @@ func itemOf(i *boxItem) *SessionItem {
 		}}
 	}
 	envelope, _ := listenerwire.DecodeEnvelope([]byte(i.copy.Body))
-	return &SessionItem{Message: &SessionMessage{Mail: *i.copy, Envelope: envelope}}
+	return &SessionItem{Message: &SessionMessage{Mail: *i.copy, Envelope: envelope, GivenAt: i.givenAt, CIEvent: i.event}}
 }
 
 func (m *ownMail) givesItem(g boxGive, item Item, isMail bool) {
