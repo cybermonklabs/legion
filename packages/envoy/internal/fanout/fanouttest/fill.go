@@ -237,6 +237,9 @@ func (f *Filling) writeRows(ctx context.Context, states *state.State, rows []nat
 	for range fillWriters {
 		wg.Go(func() {
 			for i := range next {
+				if sending.Err() != nil {
+					continue
+				}
 				name := f.Sessions[i].Name
 				answer, err := states.WriteRow(ctx, topology.FanoutSliceOf(name), name, rows[i], revisions[i])
 				if err != nil || answer.Outcome != state.Stored {
@@ -248,9 +251,6 @@ func (f *Filling) writeRows(ctx context.Context, states *state.State, rows []nat
 		})
 	}
 	for _, i := range order {
-		if sending.Err() != nil {
-			break
-		}
 		select {
 		case next <- i:
 		case <-sending.Done():
