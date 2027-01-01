@@ -1208,6 +1208,9 @@ func (r *outbox) status(ctx context.Context, row record.OutboxRow, payload recor
 	if payload.Kind == record.CloseStatusRow {
 		return r.requestVerifiedClose(ctx, row, payload)
 	}
+	if payload.Kind == record.HandOverStatusRow {
+		return r.writeHandover(ctx, row, payload, read.issue)
+	}
 	issue, rule := read.issue, read.rule
 	var err error
 	var refused error
@@ -1775,9 +1778,9 @@ func (personHandoverRule) refused(r *outbox, row record.OutboxRow, payload recor
 
 type handOverRule struct{}
 
-func (handOverRule) firstAttempt(ctx context.Context, r *outbox, row record.OutboxRow, payload record.StatusWrite, issue dispatch.Issue) (_ bool, err error) {
+func (handOverRule) firstAttempt(ctx context.Context, r *outbox, row record.OutboxRow, payload record.StatusWrite, issue dispatch.Issue) (proceed bool, err error) {
 	defer func() {
-		if err == nil {
+		if err == nil && !proceed {
 			r.forgetHandoverRead(row.ID)
 		}
 	}()
@@ -1787,13 +1790,22 @@ func (handOverRule) firstAttempt(ctx context.Context, r *outbox, row record.Outb
 	if holds, err := r.handOverHolds(ctx, row, payload); err != nil || !holds {
 		return false, err
 	}
+	return true, nil
+}
+
+func (r *outbox) writeHandover(ctx context.Context, row record.OutboxRow, payload record.StatusWrite, issue dispatch.Issue) (err error) {
+	defer func() {
+		if err == nil {
+			r.forgetHandoverRead(row.ID)
+		}
+	}()
 	if issue.Status == payload.Status && issue.HandedOver {
-		return false, r.consumeHandover(ctx, row, payload, issue)
+		return r.consumeHandover(ctx, row, payload, issue)
 	}
 	if err := r.ownWrite(ctx, row, issue, payload.Status, "", dispatch.Unlanded, func(record.OwnWriteAsker) error { return r.dispatch.HandOver(ctx, issue, payload.Status) }); err != nil {
-		return false, fmt.Errorf("hand Dispatch issue %s to Legion as %s: %w", row.Issue, payload.Status, err)
+		return fmt.Errorf("hand Dispatch issue %s to Legion as %s: %w", row.Issue, payload.Status, err)
 	}
-	return false, r.consumeHandover(ctx, row, payload, issue)
+	return r.consumeHandover(ctx, row, payload, issue)
 }
 
 func (handOverRule) stillWanted(_ context.Context, _ *outbox, row record.OutboxRow, _ record.StatusWrite, _ dispatch.Issue) (bool, error) {
