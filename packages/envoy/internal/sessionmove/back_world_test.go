@@ -158,11 +158,12 @@ func (n *nativeSide) watch() {
 	record := n.record()
 	serves := n.raw != nil && record.State == native.TransferClosed && record.Change != nil && record.Change.Side == native.SideLegacy && n.Path != string(native.SideNative)
 	if !serves {
-		n.servesFrom, n.consumer = time.Time{}, false
+		n.servesFrom, n.consumer = time.Time{}, n.consumer && record.To == native.SideNative
 		return
 	}
 	if !n.servesFrom.IsZero() {
 		n.consumer = n.comesAfter >= 0 && n.clock.Now().Sub(n.servesFrom) >= n.comesAfter
+		n.stay = record.Change.Stay()
 		return
 	}
 	n.servesFrom = n.clock.Now()

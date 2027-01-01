@@ -41,13 +41,7 @@ func wentBack(record native.Transfer, why []Reason, now time.Time) Result {
 	if start.Reason != "" {
 		text += fmt.Sprintf("  place: unknown (%s), so messages may be missing\n", start.Reason)
 	}
-	for _, loss := range start.Lost {
-		orEarlier := ""
-		if loss.OpenStart {
-			orEarlier = " or earlier"
-		}
-		text += fmt.Sprintf("  messages may be missing since %s%s, and the agent is told\n", loss.Since.Format(time.RFC3339), orEarlier)
-	}
+	text += lossWords(start.Lost)
 	if start.Back == nil {
 		return Result{ExitDone, text}
 	}
@@ -69,6 +63,18 @@ func wentBack(record native.Transfer, why []Reason, now time.Time) Result {
 		text += fmt.Sprintf("  nobody could tell whether fan-out had read all, so the agent hears that messages since %s may be missing\n", places.Since.Format(time.RFC3339))
 	}
 	return Result{code, text}
+}
+
+func lossWords(lost []native.TransferLoss) string {
+	var text strings.Builder
+	for _, loss := range lost {
+		orEarlier := ""
+		if loss.OpenStart {
+			orEarlier = " or earlier"
+		}
+		fmt.Fprintf(&text, "  messages may be missing since %s%s, and the agent is told\n", loss.Since.Format(time.RFC3339), orEarlier)
+	}
+	return text.String()
 }
 
 func reasonLines(why []Reason) string {

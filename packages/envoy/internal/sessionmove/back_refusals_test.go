@@ -149,7 +149,7 @@ func TestACommandGoesOnOnlyWithAMoveToItsSide(t *testing.T) {
 		n.goBack()
 		raw := string(n.raw)
 		out := n.run(context.Background(), sessionmove.Command{})
-		if out.Code != sessionmove.ExitRefused || !strings.Contains(out.Text, laterVersion) || string(n.raw) != raw {
+		if out.Code != sessionmove.ExitRefused || !strings.Contains(out.Text, "  other_move: only a command to legacy goes on with it\n") || string(n.raw) != raw {
 			t.Errorf("to native at the step %s of a way back: it ended with %d and\n%s", step, out.Code, out.Text)
 		}
 		if out := n.goBack(); out.Code != sessionmove.ExitDone {

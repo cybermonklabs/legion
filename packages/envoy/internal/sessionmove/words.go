@@ -167,6 +167,7 @@ func handedOver(record native.Transfer, left []behind) Result {
 	if change.Start.Reason != "" {
 		text = fmt.Sprintf("handed over: native serves %s from the oldest kept message, change %d\n  place: unknown (%s), so messages may be missing\n", record.SessionID, change.Place, change.Start.Reason)
 	}
+	text += lossWords(change.Start.Lost)
 	for _, topic := range left {
 		text += fmt.Sprintf("  left behind: %s (%s)\n", shown(topic.topic), topic.code)
 	}
@@ -193,7 +194,10 @@ func endedOnOldSide(record native.Transfer, moved bool, why []Reason) Result {
 	default:
 		text += lines(why)
 	}
-	if !record.Kept {
+	switch from := stayOnOldSide(record); {
+	case from != nil && from.Start.Back != nil && (from.Start.Back.EndOwed != nil || from.Start.Back.Places != nil):
+		text += "  owed: what its way back before this move has left open. Run the command with --to legacy.\n"
+	case from == nil && !record.Kept:
 		text += "  place: unknown, so the listener starts at the oldest kept message, and messages may be missing\n"
 	}
 	return Result{ExitRefused, text}
@@ -262,6 +266,9 @@ func placeWords(start native.TransferStart) string {
 		return fmt.Sprintf("%d, the end of the log, since the old side owes nothing", start.Seq)
 	case native.StartSourceNote:
 		return fmt.Sprintf("%d, from the listener's note", start.Seq)
+	}
+	if !start.At.IsZero() && start.Reason == "" {
+		return fmt.Sprintf("%d, where legacy began, since no program of it has been connected to legacy from then on", start.Seq)
 	}
 	return fmt.Sprintf("unknown (%s), so native starts at the oldest kept message, after %d", start.Reason, start.Seq)
 }

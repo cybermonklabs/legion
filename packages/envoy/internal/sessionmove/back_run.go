@@ -43,14 +43,10 @@ type back struct {
 
 func (r *run) goBack(ctx context.Context, path Path, entry Entry) Result {
 	b := &back{run: r}
-	switch {
-	case r.record.State != native.TransferOpen:
-		return b.begin(ctx, path, entry)
-	case r.record.To != native.SideLegacy:
-		return Result{ExitRefused, fmt.Sprintf("refused: move %s of %s to %s is open. Nothing was written.\n%s", r.record.TransferID, r.Session, r.record.To,
-			Reason{"other_move", fmt.Sprintf("only a command to %s goes on with it", r.record.To)}.line())}
+	if r.record.State == native.TransferOpen {
+		return b.takeOver(ctx)
 	}
-	return b.takeOver(ctx)
+	return b.begin(ctx, path, entry)
 }
 
 func isSame(newest *Change, change *native.TransferChange) bool {
@@ -65,7 +61,7 @@ func (b *back) begin(ctx context.Context, path Path, entry Entry) Result {
 	isBack := change != nil && change.Side == native.SideLegacy
 	switch {
 	case !isSame(newest, change):
-		return b.refuse(ctx, Reason{"record_disagrees", fmt.Sprintf("the sign-in service names %s, and the record %s", changeWords(newest), changeWords(recorded(change)))})
+		return b.disagree(ctx, path, change)
 	case isOldPath(path.Path) && isBack:
 		b.hold(entry.Record, entry.Revision)
 		if b.Check {
@@ -95,6 +91,9 @@ func (b *back) begin(ctx context.Context, path Path, entry Entry) Result {
 	}
 	if len(against) > 0 {
 		return b.refuse(ctx, against...)
+	}
+	if end := b.checkTheRight(ctx); end != nil {
+		return *end
 	}
 	if b.Check {
 		return Result{ExitDone, fmt.Sprintf("could go back: %s serves %s. Nothing was written.\n%s", path.Path, b.Session, leftWords(left)+lines(unread))}
@@ -185,6 +184,9 @@ func (b *back) lookAtStores(ctx context.Context, found *reading) error {
 }
 
 func (b *back) takeOver(ctx context.Context) Result {
+	if end := b.checkTheRight(ctx); end != nil {
+		return *end
+	}
 	since := timeText(b.record.StepSince, b.Clock.Now())
 	if b.Check {
 		return Result{ExitDone, fmt.Sprintf("open: move %s waits for %s, since %s. Nothing was written.\n  %s %s The same command without --check goes on with it.\n",

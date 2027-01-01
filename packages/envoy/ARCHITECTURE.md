@@ -272,7 +272,7 @@ The four share one module, which pins their dependency versions, and one image; 
   The record permits the listener to delete the old consumer only after it holds the place and the topics, and from then on the move goes only forward.
   A record that holds a part of a way back to the old path has a version of its own (`native.Transfer.Version`).
   The read service takes both versions: it goes by where the new path begins, with which topics, and since when that place has been known.
-  The listener refuses that version until it acts on those parts, since it would serve from a wrong place, and so does a move to the native path, which would close the way back without its place.
+  The listener refuses that version until it acts on those parts, since it would serve from a wrong place.
   The command never takes silence for an answer: where the sign-in service has not said which path it stores, the output says so, and the move stays open.
   A run that ends without a result speaks from the stored record, which it reads once more: a later run can have ended the move, and a write without an answer can still go through.
   `internal/sessionmove` holds the steps and every word of the output, and imports no network package, so its tests cut a run at each call; `internal/sessionmove/live` reads the hub and asks the sign-in service.
@@ -306,6 +306,13 @@ The four share one module, which pins their dependency versions, and one image; 
   The log alone says whether that end stands, so a read service that is down holds no session whose end it has written.
   In every other case an end that the read service does not write within a minute stays owed in the closed record, and the same command asks for it again.
   Once the old consumer stands, the command compares what fan-out read last with the log: from then on that consumer brings each message, so no later look can find another gap.
+  Of the losses of the log's end only the last one is known, so a number that stands without the log's full name counts only if the log has lost nothing since: else the place is unknown.
+  When all else is done, and at each later run, the command looks whether the list has still ended: a log that has lost the end would give the session's mail to another session again, beside the old side.
+
+- A session that has gone back can move to the native path again, as often as the operator wants.
+  A move that turns round begins no new stay on the old side: its change names the stay that goes on, and the listener's consumer, its note and its letter to the agent count by that number (`native.TransferChange.Stay`).
+  Where neither the consumer nor the note bears that number, no program of the session has been connected since it went back, and what the listener holds is from an earlier stay: the place and the topics are then those of the record.
+  What the listener has not told the agent of the way back goes along as one loss, since nobody on the native path would tell it.
 
 - The native client (`nativeclient`) is a library: a Go program that contains it takes part in Envoy as an agent's session does, holds roles and gets their mail.
   Its fault runs are a file of `packages/contracts` (`fixtures/envoy-native/role-mail-runs.json`), so a library in another language can be held to the same rules.

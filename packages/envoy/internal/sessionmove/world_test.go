@@ -66,6 +66,8 @@ type world struct {
 	log               string
 	first, last       uint64
 	settled           uint64
+	stay              uint64
+	told              sessionmove.Told
 	consumer          bool
 	noted             bool
 	topics            []string
@@ -298,7 +300,7 @@ type oldSide struct{ *world }
 
 func (o oldSide) Look(_ context.Context, _ string) (state sessionmove.OldState, err error) {
 	lost := o.call("look at the old side", func() {
-		state = sessionmove.OldState{Log: o.log, First: o.first, PlaceErr: o.placeErr, ListErr: o.listErr, Topics: slices.Clone(o.topics), Lanes: o.lanes}
+		state = sessionmove.OldState{Log: o.log, First: o.first, PlaceErr: o.placeErr, ListErr: o.listErr, Topics: slices.Clone(o.topics), Lanes: o.lanes, Stay: o.stay, Told: o.told}
 		switch {
 		case o.placeErr != nil:
 		case o.changing:

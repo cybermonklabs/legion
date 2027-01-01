@@ -1,7 +1,6 @@
 package sessionmove
 
 import (
-	"cmp"
 	"errors"
 	"regexp"
 	"slices"
@@ -16,7 +15,7 @@ type Entry struct {
 	Record   native.Transfer
 	Damage   error
 
-	later, isBack, namesChange, noSide bool
+	later, namesChange, noSide bool
 }
 
 var (
@@ -25,10 +24,7 @@ var (
 	stateField   = regexp.MustCompile(`(?i)"state"\s*:\s*("[^"]*"?|[^\s,}]*)`)
 )
 
-var (
-	errOtherSession = errors.New("the record names another session")
-	errLaterVersion = errors.New("the record holds a part of a way back, which a move to native does not act on")
-)
+var errOtherSession = errors.New("the record names another session")
 
 // ReadEntry is the entry of raw, which stands at revision under the key of sessionID.
 func ReadEntry(sessionID string, raw []byte, revision uint64) Entry {
@@ -38,26 +34,18 @@ func ReadEntry(sessionID string, raw []byte, revision uint64) Entry {
 		e.Record, e.Damage = native.Transfer{}, errOtherSession
 	}
 	if e.Damage == nil {
-		e.isBack = e.Record.Version() == native.TransferBackVersion
 		return e
 	}
 	for _, found := range versionField.FindAllSubmatch(raw, -1) {
 		version, err := strconv.ParseUint(string(found[1]), 10, 64)
 		e.later = e.later || err != nil || version > native.TransferBackVersion
-		e.isBack = e.isBack || version == native.TransferBackVersion
+		e.namesChange = e.namesChange || version == native.TransferBackVersion
 	}
-	e.namesChange = changeField.Match(raw)
+	e.namesChange = e.namesChange || changeField.Match(raw)
 	e.noSide = slices.ContainsFunc(stateField.FindAllSubmatch(raw, -1), func(found [][]byte) bool {
 		state := string(found[1])
 		return state != strconv.Quote(string(native.TransferOpen)) && state != strconv.Quote(string(native.TransferClosed))
 	})
-	return e
-}
-
-func (e Entry) forMoveTo(side native.Side) Entry {
-	if e.isBack && side != native.SideLegacy {
-		e.Record, e.Damage, e.later = native.Transfer{}, cmp.Or(e.Damage, errLaterVersion), true
-	}
 	return e
 }
 
