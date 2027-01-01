@@ -1,6 +1,7 @@
 package telemetrytest
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -280,9 +281,9 @@ func serviceReplicaRequest(t testing.TB, name, action, signal string) {
 	var service string
 	switch name {
 	case "clickhouse-1":
-		service = "@@//bazel/clickhouse:replica_1"
+		service = cmp.Or(os.Getenv("TELEMETRY_REPLICA_SERVICE_1"), "@@//bazel/clickhouse:replica_1")
 	case "clickhouse-2":
-		service = "@@//bazel/clickhouse:replica_2"
+		service = cmp.Or(os.Getenv("TELEMETRY_REPLICA_SERVICE_2"), "@@//bazel/clickhouse:replica_2")
 	default:
 		t.Fatalf("no managed ClickHouse replica named %q", name)
 	}
@@ -318,6 +319,7 @@ func serviceRequest(ctx context.Context, endpoint string) error {
 	if err != nil {
 		return err
 	}
+	req.Close = true
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		return err

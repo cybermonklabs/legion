@@ -1066,10 +1066,13 @@ _CONTAINER_BINARY = "telemetry_containers_acceptance_edges_test"
             anchored(cases),
         ],
         case_caps = _PART_CASE_CAPS.get(name),
-        data = ["REFERENCE.md"],
+        data = [
+            "REFERENCE.md",
+            "//bazel/clickhouse:replicas_state_build",
+        ],
         deadline = 480 if name == "telemetry_containers_no_loss_controls_test" else 840,
         services = [
-            "clickhouse_replicas",
+            "clickhouse_replicas" if name == "telemetry_containers_two_replicas_test" else "clickhouse_replicas_restored",
             "nats_event_store",
         ],
         shared = True,
@@ -1085,4 +1088,11 @@ filegroup(
     name = "files_schema_all",
     srcs = glob(["schema/**"]),
     visibility = ["//packages/envoy:__pkg__"],
+)
+
+# keep
+filegroup(
+    name = "files_schema_up",
+    srcs = glob(["schema/*.up.sql"]),
+    visibility = ["//bazel/clickhouse:__pkg__"],
 )

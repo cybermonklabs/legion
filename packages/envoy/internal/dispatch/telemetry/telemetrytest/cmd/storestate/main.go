@@ -52,6 +52,15 @@ func run() error {
 	holdViews := flag.Bool("hold-views", false, "with -restore: the server holds its refreshable views from its start "+
 		"(stop_refreshable_materialized_views_on_startup); start none of them (telemetrytest.RestoreHeldFixture)")
 	endpoint := flag.String("url", "", "HTTP URL of the server receiving the fixture")
+	replicas := flag.String("replicas", "", replicasState+" builds the state two replicas hold once the migrations ran on both live replicas; "+replicasDigest+" writes the digest of such a pair")
+	keeperLauncher := flag.String("keeper-launcher", "", "bazel/clickhouse/run-keeper.sh, with -replicas")
+	fixtureReplica := flag.String("fixture-replica", "", "telemetrytest/clickhouse/replica.xml, with -replicas")
+	keeperConfig := flag.String("keeper-config", "", "telemetrytest/clickhouse/keeper.xml, with -replicas")
+	var migrations []string
+	flag.Func("migration", "a migration file of the schema, with -replicas; give each file", func(path string) error {
+		migrations = append(migrations, path)
+		return nil
+	})
 	flag.Parse()
 	if *holdViews && *restore == "" {
 		return errors.New("-hold-views needs -restore")
@@ -67,6 +76,27 @@ func run() error {
 			return telemetrytest.RestoreHeldFixture(context.Background(), *endpoint, *restore)
 		}
 		return telemetrytest.RestoreFixture(context.Background(), *endpoint, *restore)
+	}
+	if *replicas != "" {
+		files := replicaFiles{}
+		paths := map[string]struct{ from, to *string }{
+			"launcher": {launcher, &files.launcher}, "keeper-launcher": {keeperLauncher, &files.keeperLauncher},
+			"clickhouse": {clickhouse, &files.clickhouse}, "config": {config, &files.config}, "users": {users, &files.users},
+			"keeper-config": {keeperConfig, &files.keeperConfig}, "fixture-config": {fixtureConfig, &files.fixtureConfig},
+			"fixture-replica": {fixtureReplica, &files.fixtureReplica}, "fixture-users": {fixtureUsers, &files.fixtureUsers},
+			"out": {out, out},
+		}
+		for name, path := range paths {
+			if *path.from == "" {
+				return fmt.Errorf("-%s is required with -replicas", name)
+			}
+			absolute, err := filepath.Abs(*path.from)
+			if err != nil {
+				return err
+			}
+			*path.to = absolute
+		}
+		return buildReplicas(*replicas, files, migrations, *out)
 	}
 	if *memory <= 0 {
 		return errors.New("-memory is required: the max_server_memory_usage, in bytes, of the server that migrates and fills the store")
@@ -333,6 +363,11 @@ func await(parent context.Context, ended <-chan error, fact string, read func(co
 func reservePorts() ([7]string, [7]int, error) {
 	var ports [7]string
 	var held [7]int
+	err := reservePortSet(ports[:], held[:])
+	return ports, held, err
+}
+
+func reservePortSet(ports []string, held []int) error {
 	for i := range ports {
 		fd, port, err := telemetrytest.ReservePort(&syscall.SockaddrInet6{})
 		if errors.Is(err, syscall.EAFNOSUPPORT) {
@@ -340,12 +375,12 @@ func reservePorts() ([7]string, [7]int, error) {
 		}
 		if err != nil {
 			closePorts(held[:i])
-			return ports, held, err
+			return err
 		}
 		held[i] = fd
 		ports[i] = strconv.Itoa(port)
 	}
-	return ports, held, nil
+	return nil
 }
 
 func closePorts(held []int) {
