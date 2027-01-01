@@ -66,7 +66,7 @@ type TaskRelease struct {
 type LaunchEnd struct {
 	Attempt   string `json:"attempt" required:"true"`
 	Number    int64  `json:"number" required:"true" minimum:"1"`
-	Result    string `json:"result,omitempty" enum:"checkout_mismatch"`
+	Result    string `json:"result,omitempty" enum:"checkout_mismatch,repository_corrected"`
 	BindingID string `json:"binding_id,omitempty"`
 }
 
@@ -205,7 +205,7 @@ type AttemptLaunch struct {
 	Retired           bool              `json:"retired"`
 	Agent             string            `json:"agent_key,omitempty"`
 	Placement         *Placement        `json:"placement,omitempty"`
-	EndResult         string            `json:"result,omitempty" enum:"checkout_mismatch"`
+	EndResult         string            `json:"result,omitempty" enum:"checkout_mismatch,repository_corrected"`
 	ReadinessRevision int64             `json:"readiness_revision,omitempty"`
 	ExecutionModel    *string           `json:"execution_model" required:"true"`
 	EndedAt           *time.Time        `json:"ended_at" required:"true"`

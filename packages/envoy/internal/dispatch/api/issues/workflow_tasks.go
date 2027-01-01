@@ -811,7 +811,7 @@ func taskReportFor(write *runReportWrite, launch workflowstore.RunLaunch, facts 
 		return nil, err
 	}
 	a := workflow.Attempt(write.Run)
-	if a == nil || launch.Session == "" || launch.Placement == nil {
+	if a == nil || launch.Session == "" || launch.Placement == nil || launch.EndResult == report.RepositoryCorrected {
 		return nil, core.ErrReportStale
 	}
 	slot := workflow.Slot(a.TaskKey)
