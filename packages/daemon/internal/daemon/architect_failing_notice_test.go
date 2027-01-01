@@ -240,6 +240,30 @@ func TestTheControllerHearsOnceOfARootsArchitectThatCannotStart(t *testing.T) {
 	r.told(3, "after the architect was ready and then could not start")
 }
 
+func TestTheControllerHearsOnceWhenThePodAndTheArchitectFailAtTheSameMoment(t *testing.T) {
+	t.Parallel()
+	for name, podFirst := range map[string]bool{"the pod first": true, "the architect first": false} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newFailedPodRig(t)
+			r.updateFails()
+			r.updateFails()
+			r.told(0, "after two failed tries of an update")
+			c := supervise.Claim{Token: mustClaimToken(t, "LEGION-1", claim.RoleArchitect), Tree: "LEGION-1", Issue: "LEGION-1", Role: claim.RoleArchitect,
+				Budgets: supervise.Budgets{LaunchFailures: 3}, LastReady: r.now.Add(-time.Hour)}
+			r.exec(`update claims set last_ready = $1`, c.LastReady)
+			update := runtime.PodFailure{Issue: "LEGION-1", Claim: mustClaimToken(t, "LEGION-1", claim.RoleTester), PodUID: "uid-old", Update: true, At: r.now.Add(time.Minute)}
+			first := func(ctx context.Context, tx pgx.Tx) error { return r.w.recordPodFailure(ctx, tx, update) }
+			second := func(ctx context.Context, tx pgx.Tx) error { return r.w.tellRootArchitectCannotStart(ctx, tx, c) }
+			if !podFirst {
+				first, second = second, first
+			}
+			r.overlap(first, second)
+			r.told(1, "after the third failed try and the architect's failed starts")
+		})
+	}
+}
+
 func TestTheNoticeOfAnArchitectStandsWhenAPodFailureForgetsAnEarlierStop(t *testing.T) {
 	t.Parallel()
 	r := newFailedPodRig(t)
