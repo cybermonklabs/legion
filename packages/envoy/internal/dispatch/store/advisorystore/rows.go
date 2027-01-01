@@ -51,6 +51,8 @@ const (
 	ExtendedHashLiteral
 	// InputNumber is a bigint the caller supplies whole, as a storetest run's 64 random bits are.
 	InputNumber
+	// HashInputSlot is the last 8 bits of the hashtext of an input: one of 256 keys.
+	HashInputSlot
 )
 
 type InputTransform uint8
@@ -62,13 +64,10 @@ type Key struct {
 	First, Second KeyPart
 }
 
-func (k Key) hashesInput() bool {
-	return k.First.Form == HashInput || k.First.Form == ExtendedHashInput || k.Second.Form == HashInput
-}
-
 func literal(n int64) KeyPart              { return KeyPart{Form: Literal, Number: n} }
 func hashName(name string) KeyPart         { return KeyPart{Form: HashLiteral, Text: name} }
 func hashInput(prefix string) KeyPart      { return KeyPart{Form: HashInput, Text: prefix} }
+func hashInputSlot() KeyPart               { return KeyPart{Form: HashInputSlot} }
 func extendedHash(prefix string) KeyPart   { return KeyPart{Form: ExtendedHashInput, Text: prefix} }
 func extendedHashName(name string) KeyPart { return KeyPart{Form: ExtendedHashLiteral, Text: name} }
 func single(part KeyPart) Key              { return Key{First: part} }
@@ -274,10 +273,7 @@ const (
 	textTreePartitionUnlock  = `select pg_advisory_unlock($1)`
 	pullRequestLinkReadKey   = `hashtextextended('pull-request-link-read:' || lower($1) || '#' || number::text, 0)`
 	pullRequestLinkReadSQL   = `select pg_advisory_xact_lock(` + pullRequestLinkReadKey + `) from (values ($2::bigint)) pr(number)`
-	pullRequestLinkReadsSQL  = `
-	select pg_advisory_xact_lock(key)
-	from (select distinct ` + pullRequestLinkReadKey + ` as key
-		from unnest($2::bigint[]) as pr(number) order by key offset 0) keys`
+
 	pullRequestLinkReadPairsSQL = `
 	select pg_advisory_xact_lock(key)
 	from (select distinct hashtextextended('pull-request-link-read:' || lower(pr.repo) || '#' || number::text, 0) as key
@@ -340,6 +336,7 @@ const (
 const (
 	chance32 = "Distinct entity values can share a 32-bit hashtext key by chance."
 	chance64 = "Distinct entity values can share a 64-bit hashtextextended key by chance."
+	chance8  = "Distinct entity values share one of 256 keys, so two of them meet once in 256; a transaction takes its keys in ascending order, so a meeting is a wait and never a deadlock."
 )
 
 func ownerRow(kind, guards string) Row {
@@ -419,7 +416,8 @@ var (
 		KeyCapturedAt: "4a975a39f108",
 		Statements:    []Statement{{Exclusive, Transaction, dependencyTreeExclusive}, {Shared, Transaction, dependencyTreeShared}},
 	}
-	// A create and an ordinary move take one project's IssueRank key, waiting; a move between equal
+	// An ordinary move takes one project's IssueRank key, waiting. A create only tries that key, after
+	// its last owner lock (boardrank.LockLast). A move between equal
 	// neighbours, after its owner locks, tries the keys of the moved issue's project and of each
 	// project of the run it renumbers (boardrank.TryRankKeys), a try added after the row's keys
 	// were captured.
@@ -648,7 +646,7 @@ var (
 		Guards:        "A pull request's owed link read and its attribution against the write of its head: the head write, the park of owed link reads, the walk of stored merged pull requests (delivery.AttributePullRequests) and the binding of a plan's tasks to their pull requests each take it before they read the pull request's rows, so one commits before the other reads them.",
 		ChanceMeeting: chance64,
 		KeyCapturedAt: "7481eb71",
-		Statements:    []Statement{{Exclusive, Transaction, pullRequestLinkReadSQL}, {Exclusive, Transaction, pullRequestLinkReadsSQL}, {Exclusive, Transaction, pullRequestLinkReadPairsSQL}},
+		Statements:    []Statement{{Exclusive, Transaction, pullRequestLinkReadSQL}, {Exclusive, Transaction, pullRequestLinkReadPairsSQL}},
 	}
 	MergeWindowPostBudget = Row{
 		Name: "merge-window-post-budget", Key: pair(literal(int64(MergeWindowPostBudgetNamespace)), hashInput("")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
@@ -717,6 +715,20 @@ var (
 		KeyCapturedAt: "3dbd603c",
 		Statements:    []Statement{{Exclusive, Transaction, priorityMembersSQL}},
 		SQLModes:      []SQLMode{{Mode: Shared, Function: "priority_members_lock_shared", KeyCapturedAt: "dd5508d2"}},
+	}
+	PersonNodesSession = Row{
+		Name: "person-nodes-session", Key: pair(hashName("person-nodes-session"), hashInputSlot()), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
+		Guards:        "What reached one session, and the people it is tied to, as a commit reads them for person_nodes: a delivery to the session and a change of its ties to a person each read what the other committed, so neither leaves an entry out of that person's list.",
+		ChanceMeeting: chance8,
+		ReachedBy:     "The deferred trigger on person_node_notes (person_nodes_settle) takes it at the commit of a write that ties a node or a person to a session, for every session of the write at once.",
+		KeyCapturedAt: "c67bbc91ab6a",
+	}
+	PersonNodesPerson = Row{
+		Name: "person-nodes-person", Key: pair(hashName("person-nodes-person"), hashInputSlot()), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
+		Guards:        "One person's rows of person_nodes and person_node_hours: each writer takes it before it reads the graph, so the last to commit leaves what the graph says.",
+		ChanceMeeting: chance8,
+		ReachedBy:     "The deferred trigger on person_node_notes (person_nodes_settle) takes it at the commit through person_nodes_bring, for every person whose list the write changed at once; each batch of the fill (store.FillPersonNodes) takes it for one person through the same function.",
+		KeyCapturedAt: "c67bbc91ab6a",
 	}
 	MeaningVectorIndexBuild = Row{
 		Name: "meaning-vector-index-build", Key: single(literal(MeaningVectorsIndexLockKey)), Modes: Tried, Scopes: Session, Extent: Deployment,
@@ -857,6 +869,7 @@ var Rows = []*Row{
 	&ProcessRegistry, &BuildAnnounce, &Migration, &DeliveryChangeLog,
 	&WorkflowTaskAttemptKeysFill,
 	&LegionObservations, &SearchItems, &SearchIndexBuild, &RepositoryDefaultBranch, &PullRequestLinkRead, &MergeWindowPostBudget, &PriorityMembers,
+	&PersonNodesSession, &PersonNodesPerson,
 	&MeaningVectorIndexBuild, &MeaningVectorPartition, &TextTreePartition, &MeaningVectorsOwner, &CommandBarItem, &GitHubSnippetCache, &MergeBotStagingStart,
 	&SessionMoves, &CILaneControls, &CILoss, &MergeWindowBase, &MergeWindowReadinessCheck, &PushWaits, &HNSWFreezeWork, &ClickHouseMigration, &IndexRetirement, &OwedIndexBuild, &BacklinkCountsExpansion, &BacklinkCountsAsk,
 	&GitHubGraphQLSlot, &DeferredIndexBuild, &MigrationRun, &GoingAgent, &GoingRuns, &GoingPlanWrites, &ExternalLink, &ProvenSessions, &EventIDsRaise,
@@ -876,6 +889,7 @@ var SQLFunctions = map[string][]*Row{
 	"meaning_vectors_set_repeats":           {&MeaningVectorsOwner},
 	"meaning_vectors_sync":                  {&MeaningVectorsOwner},
 	"owner_lock":                            {&OwnerIssue, &OwnerArtifact, &OwnerProject},
+	"person_nodes_lock":                     {&PersonNodesSession, &PersonNodesPerson},
 	"priority_members_lock":                 {&PriorityMembers},
 	"priority_members_lock_shared":          {&PriorityMembers},
 	"qualified_need_reader_floor":           {&DeploymentIssueDependencies},

@@ -21,17 +21,18 @@ import (
 // MergedPullRequest is one merged pull request as pull_request_heads stores it: what a reader
 // needs to name the merge it made and to order it among others. HeadSHA is its final head, the
 // commit the merge commit merged. MergeCommitSHA is "" where no write has carried it yet, and
-// MergedAt nil where no write has carried the time, which a reader that orders two or more such
-// rows refreshes first (api's fillMergeTimes). AttributionRule is the rule that last judged the
-// row: the reconcile offers a row an older rule judged once more, and also, whatever its rule, one
-// that a write left unread (UpsertPullRequestHead, StalePullRequestHeads). RepositoryID is
-// GitHub's id of the pull request's own repository as the row carries it (pull_repository_id), with
-// a read-only request's answers laid on as a write of them would lay them (answeredHeadsRelation),
-// and 0 where none does: a rename keeps the id, so a reader tells by it whether a merge stored under
-// another name is in the issue's own repository (api/core's mergedIn). OtherName is whether the row,
-// or a pull request it merged through, is stored under another name than the source of the walk that
-// read it (store.RepositoryWalk), which a results read asks to learn whether a walk that crosses names
-// took a row under another name.
+// MergedAt nil where no write has carried the time. A reader that orders two or more such rows
+// refreshes one that an older rule judged, and answers no order while a time is missing
+// (checkkit's Server.fillMergeTimes). AttributionRule is the rule that last judged the row: the
+// reconcile offers a row an older rule judged once more, and also, whatever its rule, one that a
+// write left unread (UpsertPullRequestHead, StalePullRequestHeads). RepositoryID is GitHub's id
+// of the pull request's own repository as the row carries it (pull_repository_id), with a
+// read-only request's answers laid on as a write of them would lay them (answeredHeadsRelation),
+// and 0 where none does: a rename keeps the id, so a reader tells by it whether a merge stored
+// under another name is in the issue's own repository (checkkit's mergedIn). OtherName is
+// whether the row, or a pull request it merged through, is stored under another name than the
+// source of the walk that read it (store.RepositoryWalk), which a results read asks to learn
+// whether a walk that crosses names took a row under another name.
 type MergedPullRequest struct {
 	Repo            string
 	Number          int
@@ -55,7 +56,7 @@ type MergedPullRequest struct {
 }
 
 // MergeTime is pull's row as a read orders merged pull requests by when each merged
-// (api's fillMergeTimes), as AttributedHead.MergeTime is a head's.
+// (checkkit's Server.fillMergeTimes), as AttributedHead.MergeTime is a head's.
 func (pull MergedPullRequest) MergeTime() MergeTime {
 	return MergeTime{Repo: pull.Repo, Number: pull.Number, MergedAt: pull.MergedAt, AttributionRule: pull.AttributionRule}
 }

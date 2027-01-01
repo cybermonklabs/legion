@@ -187,6 +187,13 @@ linux_tool(
 )
 
 linux_tool(
+    name = "curl",
+    repository = "alpine_tools",
+    row = False,
+    target = "curl",
+)
+
+linux_tool(
     name = "zig",
     repository = "zig",
     row = False,
@@ -232,6 +239,12 @@ alias(
     name = "nats_server_2_15_4",
     actual = "@com_github_nats_io_nats_server_v2//:v2",
     visibility = ["//visibility:public"],
+)
+
+linux_tool(
+    name = "nats_server_2_15_4_published",
+    repository = "nats_server_2_15_4_published",
+    target = "nats-server",
 )
 
 linux_tool(
@@ -477,8 +490,6 @@ linux_tool(
     target = "yq",
 )
 
-# codegraph on a test's PATH (the codegraph tool of defs.bzl): codegraph-cli.sh with this launcher's
-# own runfiles path and the runfiles path of the CodeGraph CLI's declared install written in.
 genrule(
     name = "codegraph",
     srcs = [

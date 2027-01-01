@@ -20,7 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/lists"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/issuelistseed"
@@ -62,8 +62,10 @@ type keySetRead struct {
 // person-0 and as keySetCutReader. Each is made with pinned=true over issues every reader pinned,
 // when /api/v2 sends the walking terms, and without it, when it sends the stored texts. A page of
 // /api/v1's listing of the largest project and of every project, which reads the stored priority, is
-// read beside them. The two readers whose chains are cut are full members that most projects are
-// hidden from: a limited member reads no strategic priority, so advances=none tests no key set for one.
+// read beside them, once before any project is private and once after, since the listing has a text
+// for each (access.SeesEveryRow). The two readers whose chains are cut are full members that most
+// projects are hidden from: a limited member reads no strategic priority, so advances=none tests no
+// key set for one.
 //
 // Each statement is run under the plan made for its arguments, an /api/v2 text under the generic
 // plan too, and each again under the plan made for its arguments at the work_mem the server runs it
@@ -99,6 +101,25 @@ func priorityAndAdvancesReadEachKeySetOnce(t *testing.T, profile issuelistseed.P
 	database, corpus := openSeededCorpus(t, profile)
 	apitest.SeedExec(t, database, "two full members", `insert into people (email, member_kind) values ($1, 'full'), ($2, 'full')`,
 		keySetWalkReader, keySetCutReader)
+	resolve := func(login string) model.Viewer {
+		t.Helper()
+		viewer, err := access.Resolve(ctx, database.Pool, model.Actor{Kind: "user", ID: login, Credential: core.PersonCredentialForTest, Proven: true})
+		if err != nil {
+			t.Fatalf("resolve %s: %v", login, err)
+		}
+		return viewer
+	}
+	listings := []keySetRead{
+		{issuelistseed.Login(0), "/api/v1/issues?project=" + corpus.LargestProject + "&priority=none&limit=250", priorityKeySets},
+		{issuelistseed.Login(0), "/api/v1/issues?priority=none&limit=250", priorityKeySets},
+	}
+	if noneAlone {
+		if !access.SeesEveryRow(resolve(issuelistseed.Login(0))) {
+			t.Fatalf("%s reads the listing's text for a deployment with a private project", issuelistseed.Login(0))
+		}
+		vacuumV2PageCorpus(t, database)
+		t.Run("with no private project", func(t *testing.T) { eachKeySetReadOnce(t, database, corpus, listings) })
+	}
 	apitest.SeedExec(t, database, "every project but the largest as person-0's private one", `
 		update projects set owner = $1, visibility = 'private' where key <> $2`, issuelistseed.Login(0), corpus.LargestProject)
 	apitest.SeedExec(t, database, "the cut reader on every access list but the smallest project's", `
@@ -115,18 +136,18 @@ func priorityAndAdvancesReadEachKeySetOnce(t *testing.T, profile issuelistseed.P
 	vacuumV2PageCorpus(t, database)
 	for _, reader := range []struct {
 		login, clause string
-	}{{keySetWalkReader, issues.V2ReaderCutsForTest}, {keySetCutReader, issues.V2ReaderCutsForTest}} {
-		viewer, err := access.Resolve(ctx, database.Pool, model.Actor{Kind: "user", ID: reader.login, Credential: core.PersonCredentialForTest, Proven: true})
-		if err != nil {
-			t.Fatalf("resolve %s: %v", reader.login, err)
-		}
+	}{{keySetWalkReader, lists.V2ReaderCutsForTest}, {keySetCutReader, lists.V2ReaderCutsForTest}} {
+		viewer := resolve(reader.login)
 		var holds bool
 		if err := database.Pool.QueryRow(ctx, `select `+strings.ReplaceAll(reader.clause, "$19", "$1"), access.VisibilityArgument(viewer)).Scan(&holds); err != nil || !holds {
 			t.Fatalf("%s, who sees %v, reads as the clause the test reads it by: %t (%v), want true", reader.login, viewer.Sees, holds, err)
 		}
 	}
-	if viewer, err := access.Resolve(ctx, database.Pool, model.Actor{Kind: "user", ID: keySetWalkReader, Credential: core.PersonCredentialForTest, Proven: true}); err != nil || !slices.Equal(viewer.Sees, []string{corpus.LargestProject}) {
-		t.Fatalf("%s sees %v (%v), want %s alone", keySetWalkReader, viewer.Sees, err, corpus.LargestProject)
+	if viewer := resolve(keySetWalkReader); !slices.Equal(viewer.Sees, []string{corpus.LargestProject}) {
+		t.Fatalf("%s sees %v, want %s alone", keySetWalkReader, viewer.Sees, corpus.LargestProject)
+	}
+	if access.SeesEveryRow(resolve(issuelistseed.Login(0))) {
+		t.Fatalf("%s reads the listing's text for a deployment with no private project", issuelistseed.Login(0))
 	}
 
 	everyLevel := "priority=0&priority=1&priority=2&priority=3&priority=none"
@@ -147,16 +168,20 @@ func priorityAndAdvancesReadEachKeySetOnce(t *testing.T, profile issuelistseed.P
 		}
 	}
 	if noneAlone {
-		reads = append(reads,
-			keySetRead{issuelistseed.Login(0), "/api/v1/issues?project=" + corpus.LargestProject + "&priority=none&limit=250", priorityKeySets},
-			keySetRead{issuelistseed.Login(0), "/api/v1/issues?priority=none&limit=250", priorityKeySets},
-		)
+		reads = append(reads, listings...)
 	}
+	eachKeySetReadOnce(t, database, corpus, reads)
+}
+
+func eachKeySetReadOnce(t *testing.T, database *store.Store, corpus issuelistseed.Corpus, reads []keySetRead) {
+	t.Helper()
+	ctx := t.Context()
 	names := testserver.V2TextNames()
 	run, wait := apitest.SideBySide(t)
 	defer wait()
-	for server := range keySetServers {
-		run(fmt.Sprintf("server %d of %d", server+1, keySetServers), func(t *testing.T) {
+	servers := min(keySetServers, len(reads))
+	for server := range servers {
+		run(fmt.Sprintf("server %d of %d", server+1, servers), func(t *testing.T) {
 			trace := &testserver.SpeedTrace{}
 			handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: database, Tracer: trace, Identity: apitest.HeaderIdentity(database)})
 			var plainWorkMem int64

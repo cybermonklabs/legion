@@ -286,7 +286,7 @@ func waitForTheCensusOutbox(t *testing.T, server *dispatchProcess, databaseURL s
 		var delivered, published bool
 		if err := conn.QueryRow(ctx, `
 			select exists (select 1 from comment_deliveries where session_id = $1 and state = 'sent'),
-			       exists (select 1 from events where type = 'issue.updated'
+			       exists (select 1 from event_delivery where type = 'issue.updated'
 			               and payload->>'route' = $2 and published_at is not null)
 		`, censusReached, "role:"+censusRole).Scan(&delivered, &published); err != nil {
 			t.Fatalf("read the delivery to %s and the route to %s: %v", censusReached, censusRole, err)
@@ -507,7 +507,7 @@ func waitForTheRouteToPublish(t *testing.T, server *dispatchProcess, databaseURL
 		reads++
 		var published bool
 		if err := conn.QueryRow(reading, `
-			select exists (select 1 from events where type = 'issue.updated' and issue_key = $1
+			select exists (select 1 from event_delivery where type = 'issue.updated' and issue_key = $1
 			               and payload->>'route' = $2 and published_at is not null)
 		`, issue, route).Scan(&published); err != nil {
 			t.Fatalf("read the publication of the route of %s to %s: %v", issue, route, err)
@@ -769,7 +769,7 @@ func projectionRowsAgainstTheirTuples(t *testing.T, ctx context.Context, databas
 		}
 		compared[want.kind]++
 		if slices.ContainsFunc(current, func(tuple graphstore.Tuple) bool {
-			return tuple.Kind == want.tupleKind && tuple.ToKind == want.toKind && tuple.ToID == want.toID
+			return tuple.Name() == want.tupleKind && tuple.ToKind == want.toKind && tuple.ToID == want.toID
 		}) {
 			continue
 		}
@@ -855,7 +855,7 @@ func censusBlockTuples(t *testing.T, ctx context.Context, conn *pgx.Conn) []proj
 				tupleKind: kind, toKind: toKind, toID: toID,
 			})
 		}
-		states(refs.TupleInDocument, "artifact", document)
+		states(graphstore.TupleInDocument, "artifact", document)
 		if parent == "" {
 			states(graphstore.TuplePartOf, "artifact", document)
 			continue

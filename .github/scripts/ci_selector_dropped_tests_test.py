@@ -76,7 +76,7 @@ class DroppedRequiredTest(RequiredFixture):
             ('D', merged, readers),
             ('M', f'{store}/store.go', []),
             ('M', f'{store}/migrations_written_once_test.go', []),
-            ('M', f'{store}/testdata/older_migrations.txt', []),
+            ('M', f'{store}/testdata/lock_form_migrations.txt', []),
         )
         for package in rules:
             self.write(package + '/BUILD.bazel')
@@ -100,6 +100,43 @@ class DroppedRequiredTest(RequiredFixture):
                 self.assertEqual(expected, [label for label in labels if label.startswith((f'//{server}:', f'//{issues}:'))])
                 self.assertIn(f'//{store}:own_test', labels)
 
+    def test_a_change_of_envoys_go_files_selects_the_tests_that_read_the_whole_module(self):
+        envoy = 'packages/envoy'
+        readers = {
+            envoy + '/internal/dispatch/pgchannels': 'pgchannels_test',
+            envoy + '/internal/lastseqfault/window/faultcases': 'faultcases_test',
+            envoy + '/internal/orbitimports': 'orbitimports_test',
+            envoy + '/internal/textcheck': 'textcheck_test',
+            envoy + '/natslayout/verify': 'verify_test',
+        }
+        checks = [f'//{package}:{name}' for package, name in readers.items()]
+        processes, store = envoy + '/internal/dispatch/processes', envoy + '/internal/dispatch/store'
+        rules = {**{package: [['go_test', 'own_test', []], ['go_test', name, []]] for package, name in readers.items()},
+                 **{package: [['go_test', 'own_test', []]] for package in (processes, store, envoy + '/cmd/listener')}}
+        cases = {
+            f'{processes}/deregistration_testhooks.go': checks,
+            f'{processes}/deregistration_test.go': checks,
+            f'{envoy}/cmd/listener/main.go': checks,
+            f'{store}/migrations/0002_second.up.sql': checks[:1],
+            f'{store}/testdata/older_migrations.txt': [],
+        }
+        for package in rules:
+            self.write(package + '/BUILD.bazel')
+        self.query_bazel(rules)
+        self.base = self.commit()
+        heads = {}
+        for path in cases:
+            self.git('checkout', '-q', '--detach', self.base)
+            self.write(path, 'changed')
+            heads[path] = self.commit()
+        self.comparison('')
+        for path, expected in cases.items():
+            with self.subTest(path=path):
+                self.git('checkout', '-q', '--detach', heads[path])
+                labels = self.select(heads[path]).stdout.splitlines()
+                packages = tuple(f'//{package}:' for package in readers)
+                self.assertEqual(expected, [label for label in labels if label.startswith(packages)])
+
     def test_renaming_the_test_of_the_previous_release_is_refused_even_when_no_migration_changed(self):
         server = 'packages/envoy/cmd/dispatch'
         scripts = [['sh_test', 'broker_role_inputs_test', []], ['sh_test', 'proof_selection_test', []]]
@@ -115,9 +152,9 @@ class DroppedRequiredTest(RequiredFixture):
 
     def test_a_change_of_the_api_selects_each_part_of_the_sight_walk(self):
         api = 'packages/envoy/internal/dispatch/api'
-        access = api + '/tests/access'
-        names = [f'sight_walk_{part}_test' for part in range(1, 13)]
-        parts = sorted(f'//{access}:{name}' for name in names)
+        sight = api + '/tests/sight'
+        names = [f'{world}_walk_{part}_test' for world in ('sight', 'limited') for part in range(1, 13)]
+        parts = sorted(f'//{sight}:{name}' for name in names)
         probes = {
             f'{api}/graph/route_api_v2_references+get.go': parts,
             f'{api}/graph/reference_graph_reads.go': parts,
@@ -129,10 +166,10 @@ class DroppedRequiredTest(RequiredFixture):
         rules = {package: [['go_test', 'own_test', []]] for package in packages.values()}
         listed = [['go_test', name, []] for name in ('own_test', *names)]
         issues = api + '/tests/issues'
-        for path in (*probes, *(f'{package}/BUILD.bazel' for package in (*rules, access, issues))):
+        for path in (*probes, *(f'{package}/BUILD.bazel' for package in (*rules, sight, issues))):
             self.write(path)
         census = {issues: [['go_test', 'issue_key_census_test', []]]}
-        self.query_bazel(rules | census | {access: listed})
+        self.query_bazel(rules | census | {sight: listed})
         self.base = self.commit()
         heads = {}
         for path in probes:
@@ -140,7 +177,7 @@ class DroppedRequiredTest(RequiredFixture):
             self.write(path, 'changed')
             heads[path] = self.commit()
         self.git('checkout', '-q', '--detach', self.base)
-        self.query_bazel(rules | census | {access: [rule for rule in listed if rule[1] != names[6]]})
+        self.query_bazel(rules | census | {sight: [rule for rule in listed if rule[1] != names[6]]})
         lacks = self.commit()
         self.write(f'{api}/events.go', 'changed')
         lost = self.commit()
@@ -149,7 +186,7 @@ class DroppedRequiredTest(RequiredFixture):
             with self.subTest(path=path):
                 self.git('checkout', '-q', '--detach', heads[path])
                 labels = self.select(heads[path]).stdout.splitlines()
-                self.assertEqual(expected, [label for label in labels if label.startswith(f'//{access}:')])
+                self.assertEqual(expected, [label for label in labels if label.startswith(f'//{sight}:')])
                 self.assertIn(f'//{packages[path]}:own_test', labels)
         self.git('checkout', '-q', '--detach', lost)
         for base, message in ((self.base, 'Removed or renamed a required test that the selector names: '),
@@ -157,7 +194,7 @@ class DroppedRequiredTest(RequiredFixture):
             with self.subTest(part_missing=message):
                 self.git('-C', str(workspace), 'checkout', '-q', '--detach', base)
                 self.base = base
-                self.assertIn(f'{message}//{access}:{names[6]}\n', self.select(lost, fails=True).stderr)
+                self.assertIn(f'{message}//{sight}:{names[6]}\n', self.select(lost, fails=True).stderr)
 
     def test_a_change_of_an_api_package_takes_the_larger_tests_of_its_subject_in_a_larger_run_alone(self):
         api = 'packages/envoy/internal/dispatch/api'
