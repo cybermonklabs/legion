@@ -37,6 +37,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
+	"github.com/sjawhar/legion/daemon/internal/lookpath"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
@@ -178,7 +179,7 @@ func startDeliveryRig(t *testing.T, opts deliveryRigOptions) *deliveryRig {
 	}
 
 	r.tmux = deliveryTool(t, "tmux")
-	r.gh = deliveryTool(t, "gh")
+	r.gh = deliveryGH(t)
 	r.bun = deliveryTool(t, "bun")
 	for _, tool := range []string{"git", "jj", "go"} {
 		deliveryTool(t, tool)
@@ -260,6 +261,22 @@ func deliveryTool(t *testing.T, name string) string {
 		t.Fatalf("delivery rig requires %s: %v", name, err)
 	}
 	return path
+}
+
+// deliveryGH returns the compiled GitHub CLI, found as TestHubRealGitHubCLI finds it. A gh on PATH
+// can be a wrapper that hands the call to a token broker or a leak check; in the live Job that
+// wrapper exited 2 after the Hub had answered the staging runner's reads with 200.
+func deliveryGH(t *testing.T) string {
+	t.Helper()
+	gh := deliveryTool(t, "gh")
+	if compiled := lookpath.CompiledOn(os.Getenv("PATH"), "gh"); compiled != "" {
+		return compiled
+	}
+	if _, compiled, _ := lookpath.Kind("/usr/local/libexec/gh-real"); compiled {
+		return "/usr/local/libexec/gh-real"
+	}
+	t.Fatalf("gh at %s is a wrapper and its compiled CLI was not found", gh)
+	return ""
 }
 
 func deliverySecret(t *testing.T) string {
@@ -516,7 +533,16 @@ func (r *deliveryRig) prepareDeliveryDaemon(model deliveryModel) {
 	}
 	r.omp = deliveryTool(t, r.omp)
 	r.tmuxRoot = testtmp.Dir(t, filepath.Join("tmux-"+strconv.Itoa(os.Getuid()), r.tmuxServer()))
-	path := strings.Join([]string{workerbin.LauncherDir(r.stateDir), filepath.Dir(r.legion), os.Getenv("PATH")}, string(os.PathListSeparator))
+	// The compiled gh goes first on PATH, so the staging runner and the panes, which run "gh",
+	// use it and not a wrapper.
+	ghDir := filepath.Join(r.work, "gh-bin")
+	if err := os.MkdirAll(ghDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(r.gh, filepath.Join(ghDir, "gh")); err != nil {
+		t.Fatal(err)
+	}
+	path := strings.Join([]string{ghDir, workerbin.LauncherDir(r.stateDir), filepath.Dir(r.legion), os.Getenv("PATH")}, string(os.PathListSeparator))
 	r.env = append(r.env, "PATH="+path, "LEGION_OMP_PATH="+r.omp, "LEGION_BUN_PATH="+r.bun, "LEGION_GH_PATH="+r.gh,
 		"OMP_PROFILE="+r.profile, "TMUX=", "TMUX_TMPDIR="+r.tmuxRoot, "LEGION_E2E_RUN="+r.work)
 	for _, entry := range []string{"OMP_PROFILE=" + r.profile, rigRunEnv + "=" + r.work,
