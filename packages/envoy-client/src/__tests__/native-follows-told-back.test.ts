@@ -45,7 +45,7 @@ function backAgain(stay = 1n): Follows {
 
 describe("rule 10: a topic that a waiting save tells as on again, and that a later list lacks", () => {
   for (const stay of [1n, 2n]) {
-    test(`is told as gone, by a list of ${stay === 1n ? "the same" : "another"} stay`, () => {
+    test(`FO33: is told as gone, by a list of ${stay === 1n ? "the same" : "another"} stay`, () => {
       const state = answer(backAgain(), changed(inStay(stay, list(14))));
       expect(told(state).at(-1)).toEqual(["", "-T changed_elsewhere"]);
       const next = saved(state);
@@ -53,7 +53,7 @@ describe("rule 10: a topic that a waiting save tells as on again, and that a lat
       expect(nextList(next, 0)?.saved ?? []).toEqual([]);
     });
 
-    test(`is told as gone also where the host follows it, by a list of ${stay === 1n ? "the same" : "another"} stay`, () => {
+    test(`FO33: is told as gone also where the host follows it, by a list of ${stay === 1n ? "the same" : "another"} stay`, () => {
       const wish = { ...follow("f", "T"), wasFollowed: true } as const;
       const state = answer(change(backAgain(), [wish]), changed(inStay(stay, list(14))));
       expect(state.news.at(-1)?.news.takenOff).toEqual([GONE]);
