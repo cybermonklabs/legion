@@ -23,6 +23,16 @@ func ValidSubjectToken(token string) bool {
 	})
 }
 
+// RefusedSubjectPart returns the first part of subject between two dots that ValidSubjectToken refuses.
+func RefusedSubjectPart(subject string) (part string, refused bool) {
+	for part := range strings.SplitSeq(subject, ".") {
+		if !ValidSubjectToken(part) {
+			return part, true
+		}
+	}
+	return "", false
+}
+
 // ValidRole reports whether role is one subject token of at most RoleMaxBytes bytes, a role that
 // some project's mailbox subject can name.
 func ValidRole(role string) bool {
