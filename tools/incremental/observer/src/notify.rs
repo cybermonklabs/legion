@@ -10,8 +10,8 @@ use std::cell::RefCell;
 use std::io::Error;
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering::*};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
-use std::thread::{JoinHandle, Thread};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 const GET_NOTIF_SIZES: c_ulong = 3;
@@ -84,14 +84,16 @@ struct Threads {
     /// Each with its number, once it runs.
     all: Mutex<Vec<(Arc<AtomicI32>, JoinHandle<()>)>>,
     now: Mutex<Now>,
+    comes: Condvar,
 }
 
 #[derive(Default)]
 struct Now {
     /// How many more serve than are to.
     more: usize,
-    /// The last one of them serves first. What it needs is still near its processor then, and as few of them share the work as can.
-    asleep: Vec<Thread>,
+    asleep: usize,
+    /// How many of those that sleep are to serve again.
+    called: usize,
     is_over: bool,
 }
 
@@ -112,14 +114,14 @@ impl Threads {
     fn goes_on(&self) -> bool {
         let mut now = self.now();
         if now.more > 0 && !now.is_over {
-            let own = std::thread::current();
             now.more -= 1;
-            now.asleep.push(own.clone());
-            while now.asleep.iter().any(|one| one.id() == own.id()) && !now.is_over {
-                drop(now);
-                std::thread::park();
-                now = self.now();
-            }
+            now.asleep += 1;
+            now = self
+                .comes
+                .wait_while(now, |now| now.called == 0 && !now.is_over)
+                .unwrap_or_else(PoisonError::into_inner);
+            now.asleep -= 1;
+            now.called = now.called.saturating_sub(1);
         }
         !now.is_over
     }
@@ -131,9 +133,10 @@ impl Threads {
             now.more -= 1;
             return true;
         }
-        if let Some(one) = now.asleep.pop() {
+        if now.asleep > now.called {
+            now.called += 1;
             drop(now);
-            one.unpark();
+            self.comes.notify_one();
             return true;
         }
         drop(now);
@@ -161,9 +164,8 @@ impl Threads {
     }
 
     fn ends(&self) {
-        let mut now = self.now();
-        now.is_over = true;
-        now.asleep.iter().for_each(Thread::unpark);
+        self.now().is_over = true;
+        self.comes.notify_all();
     }
 }
 

@@ -384,7 +384,7 @@ impl Heard {
     /// Waits until the recorder has read so much of it, or it is over. Says whether that came in time. It needs no other thread to serve
     /// meanwhile, unless the one that reads it waits too. To wake one for each such wait would spread the work over ever more threads.
     fn until(&self, is_so: impl Fn() -> bool) -> bool {
-        const ALONE: Duration = Duration::from_millis(5);
+        const ALONE: Duration = Duration::from_micros(200);
         let (began, mut aside) = (Instant::now(), None);
         loop {
             {
