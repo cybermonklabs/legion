@@ -23,9 +23,9 @@ type RenderedDocument struct {
 // Layout.Splice takes it. Two blocks are one if they have the same id and stand in the same order
 // in both documents. That one is kept if nothing in it differs, ids included, and changed if
 // anything does. Each other block was deleted or inserted. So a block that moved is deleted and
-// inserted, and as few blocks as possible count as moved. A block without an id matches none. Of the
-// blocks that share an id, only the first can match, outside the blocks that both documents begin or
-// end with.
+// inserted, and as few blocks as possible count as moved. Outside the blocks that both documents begin
+// or end with, a block without an id matches none, and of the blocks that share an id only the first can
+// match.
 func (d *RenderedDocument) RunsTo(after *Node) []BlockRun {
 	return blockRuns(d.Tree.Children, after.Children)
 }
@@ -60,7 +60,7 @@ func blockRuns(before, after []*Node) (runs []BlockRun) {
 
 func sameEnds(before, after []*Node) (first, last int) {
 	same := func(before, after *Node) bool {
-		return before.ID() != "" && before.ID() == after.ID() && before.EqualWithBlockIDs(after)
+		return before.ID() == after.ID() && before.EqualWithBlockIDs(after)
 	}
 	both := min(len(before), len(after))
 	for first < both && same(before[first], after[first]) {
