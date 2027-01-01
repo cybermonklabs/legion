@@ -83,6 +83,9 @@ func TestAReaderHearsTheReportsOfEachAccountUnderTheGivenSubject(t *testing.T) {
 		why := r.ready()
 		return why + r.log.String(), why == ""
 	})
+	testwait.Until(t, "the other reader's connection", func() (string, bool) {
+		return unchanged.log.String(), strings.Contains(unchanged.log.String(), "connected to the hub")
+	})
 
 	type change struct {
 		verb, stream, answer string
@@ -124,9 +127,6 @@ func TestAReaderHearsTheReportsOfEachAccountUnderTheGivenSubject(t *testing.T) {
 
 	_, err := connect(forbidden).Request("$JS.API.STREAM.CREATE.STORE_STORE", []byte(`{"name":"STORE_STORE"}`), time.Second)
 	require.Error(t, err)
-	testwait.Until(t, "the other reader's connection", func() (string, bool) {
-		return unchanged.log.String(), strings.Contains(unchanged.log.String(), "connected to the hub")
-	})
 	unchanged.stop()
 	r.stop()
 	require.Len(t, r.out.lines(t, "write"), len(want), "%s", &r.out)
