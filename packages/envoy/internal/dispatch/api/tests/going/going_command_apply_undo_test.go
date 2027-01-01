@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
+	"github.com/sjawhar/envoy/internal/dispatch/goingagent"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -322,7 +323,7 @@ func TestSignedInCommandApprovalAndUndo(t *testing.T) {
 	})
 }
 
-func approvedSuggestions(t *testing.T, w testserver.CommandWitness, documents ...testserver.CommandDocumentFixture) (path string, client agentwire.Client, calls []agentwire.CallRequest) {
+func approvedSuggestions(t *testing.T, w testserver.CommandWitness, documents ...testserver.CommandDocumentFixture) (path string, client agentwire.Client, run agentwire.ClaimedRun) {
 	t.Helper()
 	var changes []agentwire.PlanChange
 	var ticks []apitest.CommandTick
@@ -334,15 +335,11 @@ func approvedSuggestions(t *testing.T, w testserver.CommandWitness, documents ..
 	path, client = w.Propose(t, testserver.CommandDocumentWords, changes...)
 	plan := w.ReadPlan(t, path)
 	apitest.RequireCommandStatus(t, "approve the suggestions", w.Review(t, path, plan, ticks...), http.StatusOK)
-	run, step := apitest.ClaimCommandRows(t, client, plan.Run, want)
-	for index, row := range run.Rows {
-		calls = append(calls, agentwire.CallRequest{Run: run.ID, LeaseToken: run.LeaseToken,
-			Step: step + index, Call: 1, Kind: agentwire.KindRoute, Row: &row.PlanRow, Tool: row.Tool, Arguments: row.Arguments})
-	}
-	if _, err := w.Db.Pool.Exec(t.Context(), `update going_runs set lease_ends_at = statement_timestamp() + interval '1 hour' where id = $1::uuid`, run.ID); err != nil {
+	claimed, _ := apitest.ClaimCommandRows(t, client, plan.Run, want)
+	if _, err := w.Db.Pool.Exec(t.Context(), `update going_runs set lease_ends_at = statement_timestamp() + interval '1 hour' where id = $1::uuid`, claimed.ID); err != nil {
 		t.Fatalf("keep the run's lease as its agent does by renewing it: %v", err)
 	}
-	return path, client, calls
+	return path, client, *claimed
 }
 
 func onAnotherIssue(t *testing.T, f testserver.CommandDocumentFixture) testserver.CommandDocumentFixture {
@@ -366,16 +363,15 @@ func documentBeside(t *testing.T, f testserver.CommandDocumentFixture, name stri
 	}](t, created).Artifact.ID}
 }
 
-type rowEnding struct {
-	answer agentwire.CallAnswer
-	err    error
-}
-
-func (e rowEnding) requireCarriedOut(t *testing.T) {
+func carryOutAside(t *testing.T, client agentwire.Client, run agentwire.ClaimedRun) <-chan struct{} {
 	t.Helper()
-	if e.err != nil || e.answer.Status != http.StatusCreated {
-		t.Fatalf("an approved row on a busy issue answered HTTP %d %s, %v; want it carried out", e.answer.Status, e.answer.Body, e.err)
-	}
+	agent := &goingagent.Agent{Wire: client, Instance: "command-apply-witness", RowTime: time.Hour}
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		agent.Work(t.Context(), run)
+	}()
+	return ended
 }
 
 func refusedTurns(t *testing.T, registry *metrics.Registry, outcome string) int {
@@ -425,8 +421,8 @@ func awaitConnections(t *testing.T, database *store.Store, what string, want int
 }
 
 // A busy issue refuses the write of an approved row by either limit, with nothing stored. The row
-// stays approved, tries again without a connection of its own in between, and is carried out once
-// when the issue is free.
+// stays approved, the agent tries it again without a connection of its own in between, and it is
+// carried out once when the issue is free.
 func TestABusyIssueNeverEndsAnApprovedRow(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -446,7 +442,7 @@ func TestABusyIssueNeverEndsAnApprovedRow(t *testing.T) {
 			w.Db.Pool.RegisterTurnMetrics(registry)
 			document := testserver.SeedCommandDocument(t, w)
 			issue := document.Issue
-			path, client, calls := approvedSuggestions(t, w, document)
+			path, client, run := approvedSuggestions(t, w, document)
 			limits := w.Db.Pool.TurnLimits()
 			test.limit(w, &limits)
 			w.Db.Pool.SetTurnLimitsForTest(limits)
@@ -467,15 +463,11 @@ func TestABusyIssueNeverEndsAnApprovedRow(t *testing.T) {
 					return waiting, waiting == test.waiting-1
 				})
 			}
-			ended := make(chan rowEnding, 1)
-			go func() {
-				answer, err := client.Call(t.Context(), calls[0])
-				ended <- rowEnding{answer, err}
-			}()
+			ended := carryOutAside(t, client, run)
 			still := func() {
 				select {
-				case early := <-ended:
-					t.Fatalf("the row ended while its issue was busy: HTTP %d %s, %v", early.answer.Status, early.answer.Body, early.err)
+				case <-ended:
+					t.Fatalf("the agent's turn ended while the row's issue was busy, with the row %q", w.ReadPlan(t, path).Rows[0].State)
 				default:
 				}
 			}
@@ -493,7 +485,7 @@ func TestABusyIssueNeverEndsAnApprovedRow(t *testing.T) {
 				t.Fatalf("the refused row stands as %q, want approved", state)
 			}
 			hold.Release()
-			testwait.Receive(t, "the approved row to end", ended).requireCarriedOut(t)
+			testwait.Receive(t, "the agent's turn to end", ended)
 			for range test.waiting {
 				if code := testwait.Receive(t, "a comment that waited", comments); code != http.StatusCreated {
 					t.Errorf("a comment that waited answered HTTP %d, want 201", code)
@@ -509,7 +501,7 @@ func TestABusyIssueNeverEndsAnApprovedRow(t *testing.T) {
 
 // A process carries out at most GoingCallSlots rows at once. Behind one busy issue each holds one
 // connection while its write waits, one more stands in line for the lock, and none is held once
-// every row waits for its next try.
+// every row waits for the agent's next try.
 func TestApprovedRowsBehindABusyIssueKeepToTheirConnections(t *testing.T) {
 	t.Parallel()
 	const rows, runsPerPerson = apiMoveGoing.GoingCallSlotsForTest + 4, 3
@@ -521,7 +513,7 @@ func TestApprovedRowsBehindABusyIssueKeepToTheirConnections(t *testing.T) {
 	var client agentwire.Client
 	var plans []func() string
 	var artifacts []string
-	var calls []agentwire.CallRequest
+	var runs []agentwire.ClaimedRun
 	for index := range rows {
 		author := w
 		author.Alice = w.Person(fmt.Sprintf("author-%d@d.example", index/runsPerPerson))
@@ -529,8 +521,8 @@ func TestApprovedRowsBehindABusyIssueKeepToTheirConnections(t *testing.T) {
 		if index > 0 {
 			document = documentBeside(t, first, fmt.Sprintf("harbour-%d.md", index))
 		}
-		path, agent, row := approvedSuggestions(t, author, document)
-		client, calls, artifacts = agent, append(calls, row...), append(artifacts, document.Artifact)
+		path, agent, run := approvedSuggestions(t, author, document)
+		client, runs, artifacts = agent, append(runs, run), append(artifacts, document.Artifact)
 		plans = append(plans, func() string { return author.ReadPlan(t, path).Rows[0].State })
 	}
 	limits := w.Db.Pool.TurnLimits()
@@ -539,12 +531,9 @@ func TestApprovedRowsBehindABusyIssueKeepToTheirConnections(t *testing.T) {
 
 	testserver.AwaitSettled(t, w.Db, artifacts...)
 	hold := apitest.HoldIssueElsewhere(t, storetest.SecondProcess(t, w.Db), first.Issue)
-	ended := make(chan rowEnding, rows)
-	for _, call := range calls {
-		go func() {
-			answer, err := client.Call(t.Context(), call)
-			ended <- rowEnding{answer, err}
-		}()
+	var ended []<-chan struct{}
+	for _, run := range runs {
+		ended = append(ended, carryOutAside(t, client, run))
 	}
 	type waitingRows struct {
 		InMemory    int
@@ -562,8 +551,8 @@ func TestApprovedRowsBehindABusyIssueKeepToTheirConnections(t *testing.T) {
 	})
 	awaitConnections(t, w.Db, "no row to hold a connection between two tries", 0)
 	hold.Release()
-	for range rows {
-		testwait.Receive(t, "an approved row to end", ended).requireCarriedOut(t)
+	for _, turn := range ended {
+		testwait.Receive(t, "an agent's turn to end", turn)
 	}
 	for index, plan := range plans {
 		if state := plan(); state != "done" {
@@ -573,8 +562,8 @@ func TestApprovedRowsBehindABusyIssueKeepToTheirConnections(t *testing.T) {
 	first.RequireSuggestions(t, rows, rows)
 }
 
-// While a busy issue refuses a row, a call for the next row of its run waits until the row has
-// ended, also between two tries, and is then carried out.
+// While a busy issue refuses a row, the agent does not send the next row of its run, also between
+// two tries of the row; once the issue is free both are carried out.
 func TestTheNextRowWaitsForARowThatABusyIssueRefuses(t *testing.T) {
 	t.Parallel()
 	w := newHeaderCommandWitness(t)
@@ -582,38 +571,26 @@ func TestTheNextRowWaitsForARowThatABusyIssueRefuses(t *testing.T) {
 	w.Db.Pool.RegisterTurnMetrics(registry)
 	first := testserver.SeedCommandDocument(t, w)
 	documents := []testserver.CommandDocumentFixture{first, onAnotherIssue(t, first)}
-	path, client, calls := approvedSuggestions(t, w, documents...)
+	path, client, run := approvedSuggestions(t, w, documents...)
 	limits := w.Db.Pool.TurnLimits()
 	limits.Wait = 200 * time.Millisecond
 	w.Db.Pool.SetTurnLimitsForTest(limits)
 	hold := apitest.HoldIssueElsewhere(t, storetest.SecondProcess(t, w.Db), documents[0].Issue)
-	ended := []chan rowEnding{make(chan rowEnding, 1), make(chan rowEnding, 1)}
-	refusedAgain := func(more int) {
-		t.Helper()
-		before := refusedTurns(t, registry, "expired")
-		testwait.Until(t, "the busy issue to refuse the first row", func() (int, bool) {
-			for index, row := range ended {
-				select {
-				case early := <-row:
-					t.Fatalf("row %d ended while the first row's issue was busy: HTTP %d %s, %v", index, early.answer.Status, early.answer.Body, early.err)
-				default:
-				}
-			}
-			refused := refusedTurns(t, registry, "expired") - before
-			return refused, refused >= more
-		})
-	}
-	for index, call := range calls {
-		go func() {
-			answer, err := client.Call(t.Context(), call)
-			ended[index] <- rowEnding{answer, err}
-		}()
-		refusedAgain(index + 1)
+	ended := carryOutAside(t, client, run)
+	testwait.Until(t, "the busy issue to refuse the first row twice", func() (int, bool) {
+		select {
+		case <-ended:
+			t.Fatal("the agent's turn ended while the first row's issue was busy")
+		default:
+		}
+		refused := refusedTurns(t, registry, "expired")
+		return refused, refused >= 2
+	})
+	if rows := w.ReadPlan(t, path).Rows; rows[0].State != "approved" || rows[1].State != "approved" {
+		t.Fatalf("while the first row's issue is busy the rows stand as %q and %q, want both approved", rows[0].State, rows[1].State)
 	}
 	hold.Release()
-	for _, row := range ended {
-		testwait.Receive(t, "a row to end", row).requireCarriedOut(t)
-	}
+	testwait.Receive(t, "the agent's turn to end", ended)
 	for index, row := range w.ReadPlan(t, path).Rows {
 		if row.State != "done" {
 			t.Errorf("row %d stands as %q, want done", index, row.State)

@@ -580,7 +580,7 @@ func TestE4PlanAuthorityRejectsGenericPlanFrames(t *testing.T) {
 	}
 	readEvents(&after)
 	var steps int
-	if err := db.Pool.QueryRow(ctx, `select count(*) from going_run_steps where run_id=$1`, id).Scan(&steps); err != nil || steps != 0 || after != before {
+	if err := db.Pool.QueryRow(ctx, `select count(*) from going_run_steps where run_id=$1 and step > 0`, id).Scan(&steps); err != nil || steps != 0 || after != before {
 		t.Errorf("generic step changed stored steps or events: steps=%d, events=%d (was %d), err=%v", steps, after, before, err)
 	}
 	e4RequirePlanCounts(t, db, id, e4PlanCounts{})

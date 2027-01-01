@@ -113,9 +113,10 @@ func TestAWorkerThatWritesWhatOnlyTheServerWritesGetsNothingFromIt(t *testing.T)
 			"call":   map[string]any{"tool": agentwire.ToolDispatch, "arguments": map[string]string{"method": http.MethodGet, "path": "/api/v2/issues/" + public}},
 			"result": "step 2, call 1: status 200\nnothing"}))})
 	var held int
-	if err := w.Db.Pool.QueryRow(ctx, `select count(*) from going_run_steps where run_id = $1::uuid and body ?| array['made_from', 'mentioned', 'read']`,
-		strings.TrimPrefix(path, apitest.CommandBarRuns+"/")).Scan(&held); err != nil || held != 0 {
-		t.Errorf("%d steps of the worker's run keep a field only the server writes (%v); want none", held, err)
+	if err := w.Db.Pool.QueryRow(ctx, `select count(*) from going_run_steps where run_id = $1::uuid
+		and (body ? 'read' or body->'made_from'->'project' ? $2)`,
+		strings.TrimPrefix(path, apitest.CommandBarRuns+"/"), apitest.CommandWitnessProject).Scan(&held); err != nil || held != 0 {
+		t.Errorf("%d steps of the worker's run keep the read or the source that the worker wrote in the fields only the server writes (%v); want none", held, err)
 	}
 	if _, said := runTells(t, w, path, true); strings.Contains(said, words) {
 		t.Errorf("a worker that wrote %s as a name it mentioned tells alice %s; want %q withheld", unseen, said, words)
@@ -236,23 +237,40 @@ func TestASecondWorkerOfARunKeepsWhatTheFirstOneRead(t *testing.T) {
 	}
 }
 
-func TestAWorkersReadIsNotAnsweredWhenItsRecordCannotBeKept(t *testing.T) {
+func TestAWorkersReplyIsNotKeptWhenItsRunsReadRecordCannotBeKept(t *testing.T) {
 	t.Parallel()
 	ctx, w := t.Context(), testserver.NewCommandWitness(t)
 	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry work")
+	private := w.VaultIssue(t)
 	path := w.Ask(t, apiMoveGoing.GoingRunInputForTest{Words: "what is the ferry work", Line: "do"})
 	id := strings.TrimPrefix(path, apitest.CommandBarRuns+"/")
 	client, lease := testserver.E4Lease(t, w.Server, id)
-	call := agentwire.CallRequest{Run: id, LeaseToken: lease.LeaseToken, Step: 1, Call: 1, Kind: agentwire.KindRoute, Tool: agentwire.ToolDispatch,
-		Arguments: apitest.ReadCall(t, "/api/v2/issues/"+issue)}
-	if answer, err := client.Call(ctx, call); err != nil || answer.Status != http.StatusOK {
-		t.Fatalf("control: the worker reads %s as HTTP %d, %v", issue, answer.Status, err)
+	read := func(step int, key string) {
+		t.Helper()
+		answer, err := client.Call(ctx, agentwire.CallRequest{Run: id, LeaseToken: lease.LeaseToken, Step: step, Call: 1, Kind: agentwire.KindRoute,
+			Tool: agentwire.ToolDispatch, Arguments: apitest.ReadCall(t, "/api/v2/issues/"+key)})
+		if err != nil || answer.Status != http.StatusOK {
+			t.Fatalf("the worker reads %s as HTTP %d, %v", key, answer.Status, err)
+		}
+	}
+	frame := func(name, field, text string) error {
+		_, err := client.Frames(ctx, agentwire.FramesRequest{Run: id, LeaseToken: lease.LeaseToken,
+			Frames: []agentwire.Frame{{Name: name, Data: apitest.CommandJSON(t, map[string]string{field: text})}}})
+		return err
+	}
+	read(1, issue)
+	if err := frame("call", "label", "Read "+issue); err != nil {
+		t.Fatalf("control: a frame after a read whose record is kept: %v", err)
+	}
+	if kept := testserver.RunCount(t, w, `select count(*) from going_run_steps where run_id = $1::uuid and step = 0`, id); kept != 1 {
+		t.Fatalf("control: the run's read record is kept in %d steps, want 1", kept)
 	}
 	apitest.SeedExec(t, w.Db, "spoil the record of the run's reads", `update going_run_steps set body = '{"made_from":"spoiled"}' where run_id = $1::uuid and step = 0`, id)
-	answer, err := client.Call(ctx, call)
-	apitest.RequireAgentCode(t, err, apicode.AgentCallFailed.FrameName())
-	if answer.Status != 0 || len(answer.Body) != 0 {
-		t.Errorf("a read whose record could not be kept answers HTTP %d %s; want no answer", answer.Status, answer.Body)
+	read(2, private)
+	const words = "The vault work waits"
+	apitest.RequireAgentCode(t, frame("reply", "text", words), apicode.AgentCallFailed.FrameName())
+	if shown := testserver.RunCount(t, w, `select count(*) from going_run_events where run_id = $1::uuid and data::text like '%' || $2 || '%'`, id, words); shown != 0 {
+		t.Errorf("a reply after a read whose record could not be kept is kept in %d events; want none", shown)
 	}
 }
 

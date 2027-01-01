@@ -657,23 +657,9 @@ func TestAgentSocketRechecksSavedEvidenceAndBoundsInlineBodies(t *testing.T) {
 	mux, db, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
 	var visible atomic.Bool
 	visible.Store(true)
-	var outage atomic.Bool
-	var pauseRefusal atomic.Bool
-	entered, released := make(chan struct{}), make(chan struct{})
-	defer close(released)
 	(*api.ServerAgentReadsForTest(served)) = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/api/v2/projects/DEMO/issues" {
 			http.NotFound(w, r)
-			return
-		}
-		if pauseRefusal.Swap(false) {
-			close(entered)
-			<-released
-			w.WriteHeader(http.StatusForbidden)
-			return
-		}
-		if outage.Load() {
-			w.WriteHeader(http.StatusServiceUnavailable)
 			return
 		}
 		if !visible.Load() {
@@ -714,7 +700,7 @@ func TestAgentSocketRechecksSavedEvidenceAndBoundsInlineBodies(t *testing.T) {
 			t.Fatal(err)
 		}
 		if _, err := client.Step(ctx, agentwire.StepRequest{Run: run, LeaseToken: held.LeaseToken,
-			Step: number, Kind: agentwire.StepTool, Body: body}); err != nil {
+			Step: number, Kind: agentwire.StepTool, Body: body, Note: "Read the issues of DEMO"}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -729,52 +715,18 @@ func TestAgentSocketRechecksSavedEvidenceAndBoundsInlineBodies(t *testing.T) {
 	if err != nil || !strings.Contains(string(answer.Body), `"count":0`) {
 		t.Fatalf("authorized zero-row block = %+v, %v", answer, err)
 	}
-	expire := func() {
-		t.Helper()
-		if _, err := db.Pool.Exec(ctx, `update going_runs set lease_ends_at = now() - interval '1 second', kills = 0 where id = $1`, run); err != nil {
-			t.Fatal(err)
-		}
+	if _, err := db.Pool.Exec(ctx, `update going_runs set lease_ends_at = now() - interval '1 second', kills = 0 where id = $1`, run); err != nil {
+		t.Fatal(err)
 	}
-	expire()
-	held, err = claim("authorized-takeover")
-	if err != nil || held == nil || len(held.History) != 1 || len(held.History[0].Body) == 0 {
-		t.Fatalf("authorized takeover failed to retain replay history: %+v %v", held, err)
+	held, err = claim("takeover")
+	if err != nil || held == nil || held.ID != run || len(held.History) != 1 || held.History[0].Step != 1 ||
+		len(held.History[0].Body) != 0 || held.History[0].Note != "" {
+		t.Fatalf("the takeover's claim = %+v, %v; want step 1 by its number and kind alone, with no body and no note", held, err)
 	}
 	visible.Store(false)
 	_, err = block(single)
 	apitest.RequireAgentCode(t, err, apicode.AgentCallRefused.FrameName())
 	visible.Store(true)
-	expire()
-	held, err = claim("restored-takeover")
-	if err != nil || held == nil {
-		t.Fatalf("restored takeover = %+v %v", held, err)
-	}
-	expire()
-	pauseRefusal.Store(true)
-	stale := make(chan error, 1)
-	go func() {
-		_, err := claim("overtaken-during-replay")
-		stale <- err
-	}()
-	select {
-	case <-entered:
-	case <-ctx.Done():
-		t.Fatal("claim did not reach the saved source")
-	}
-	expire()
-	held, err = claim("new-owner")
-	if err != nil || held == nil || held.ID != run {
-		t.Fatalf("new owner's takeover = %+v %v", held, err)
-	}
-	released <- struct{}{}
-	err = <-stale
-	t.Run("lost-token", func(t *testing.T) {
-		apitest.RequireAgentCode(t, err, apicode.AgentStaleLease.FrameName())
-	})
-	if _, err := client.Step(ctx, agentwire.StepRequest{Run: run, LeaseToken: held.LeaseToken,
-		Step: 4, Kind: agentwire.StepModel, Body: json.RawMessage(`{}`)}); err != nil {
-		t.Fatalf("the refusing claim changed the new owner's run: %v", err)
-	}
 	save(2, strings.Repeat("a", 600<<10))
 	save(3, strings.Repeat("b", 600<<10))
 	_, err = block(`[{"step":2,"call":1},{"step":3,"call":1}]`)
@@ -782,49 +734,6 @@ func TestAgentSocketRechecksSavedEvidenceAndBoundsInlineBodies(t *testing.T) {
 	if !strings.Contains(err.Error(), "saved step bodies and whole answers use") {
 		t.Fatalf("block did not refuse before reading oversized payloads: %v", err)
 	}
-	visible.Store(false)
-	expire()
-	rejected, err := claim("inaccessible-takeover")
-	apitest.RequireAgentCode(t, err, apicode.AgentCallRefused.FrameName())
-	if rejected != nil {
-		t.Fatal("inaccessible takeover returned history")
-	}
-	assertAgentClaimEnded(t, listener, run, "inaccessible-takeover", agentwire.StateFailed)
-	t.Run("transient-reread", func(t *testing.T) {
-		visible.Store(true)
-		run = apitest.StartCommandBarRun(t, mux, "alice")
-		held, err = claim("before-transient-takeover")
-		if err != nil || held == nil || held.ID != run {
-			t.Fatalf("claim before transient re-read = %+v, %v", held, err)
-		}
-		save(1, "")
-		expire()
-		outage.Store(true)
-		const instance = "transient-takeover"
-		rejected, err := claim(instance)
-		outage.Store(false)
-		if rejected != nil {
-			t.Error("a failed re-read returned saved evidence")
-		}
-		var state string
-		var unfinished, cleared bool
-		var ends int
-		if err := db.Pool.QueryRow(ctx, `
-			select state, finished_at is null, lease_token is null and lease_owner is null and lease_ends_at is null,
-			  (select count(*) from going_run_events where run_id = r.id and name = 'end')
-			from going_runs r where id = $1`, run).Scan(&state, &unfinished, &cleared, &ends); err != nil {
-			t.Fatal(err)
-		}
-		if state != "queued" || !unfinished || !cleared || ends != 0 {
-			t.Errorf("after transient refusal: state=%q unfinished=%t cleared=%t end frames=%d; want queued, unfinished, no lease and no end frame",
-				state, unfinished, cleared, ends)
-		}
-		apitest.RequireAgentCode(t, err, apicode.AgentCallFailed.FrameName())
-		recovered, err := claim(instance)
-		if err != nil || recovered == nil || recovered.ID != run || len(recovered.History) != 1 {
-			t.Fatalf("claim after the source recovered = %+v %v; want the same run and history", recovered, err)
-		}
-	})
 }
 
 func TestAgentSocketEndsClaimWithRevokedGrantAndFreesSlot(t *testing.T) {
