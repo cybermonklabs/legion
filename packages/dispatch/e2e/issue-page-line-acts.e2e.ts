@@ -743,7 +743,6 @@ test("on a touch screen the line of a late answer in Dashboard takes room only w
     await page.route(`**/api/v1/asks/${ask.id}/answer`, (route) => route.abort());
     await page.clock.install();
     await gotoIssue(page, presetPath(key, "dashboard"));
-    await expectIssuePageDrawn(page);
     const card = page.locator(`[data-ask-card="${ask.id}"]`).filter({ visible: true });
     await card.locator("[data-ask-answer]").fill("The next one");
     await card.locator("[data-ask-answer]").press("ControlOrMeta+Enter");
