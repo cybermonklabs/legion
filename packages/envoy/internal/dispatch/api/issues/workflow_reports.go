@@ -561,11 +561,14 @@ func (s *Server) retireReportLaunch(write *runReportWrite) (any, error) {
 	return report.Retirement{Result: query.Result, Retired: query.Downgrade}, nil
 }
 
+// settleEndedMergerCI settles the held CI of the issue when the launch of run ends: the retirement
+// or the recorded end of a merger's launch, or of a generated retrospective's, can release the
+// work that it held from a separate CI fix.
 func (s *Server) settleEndedMergerCI(ctx context.Context, tx pgx.Tx, issue, run string, callerProject core.ProjectTie, actor model.Actor) ([]model.Event, error) {
 	var key, role string
 	err := tx.QueryRow(ctx, `select task_key, coalesce(task->>'role', '') from workflow_task_attempts
 		where issue_key = $1 and id = $2::uuid`, issue, run).Scan(&key, &role)
-	if errors.Is(err, pgx.ErrNoRows) || err == nil && !workflowstore.GeneratedMerger(key) && role != "merger" {
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && !workflowstore.GeneratedMerger(key) && !workflowstore.GeneratedRetro(key) && role != "merger" {
 		return nil, nil
 	}
 	if err != nil {
@@ -1033,7 +1036,7 @@ func (s *Server) acceptRunReport(write *runReportWrite) (any, error) {
 		if err := taskReport.workflow.SettleProducerCI(ctx, write.tx, taskReport.attempt); err != nil {
 			return nil, legionkit.TaskWriteError(err)
 		}
-		if held {
+		if held || workflowstore.IsGeneratedRetro(taskReport.attempt) {
 			tasks, err := taskReport.workflow.SettleHeldCI(ctx, write.tx)
 			if err != nil {
 				return nil, legionkit.TaskWriteError(err)
