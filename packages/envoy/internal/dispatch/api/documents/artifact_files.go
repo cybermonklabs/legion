@@ -46,7 +46,7 @@ func (s *Server) putUploadedFile(w http.ResponseWriter, r *http.Request, kind, s
 
 // JudgeUploadDestination is where an upload named name of kind lands on target, or the refusal it
 // meets there, read as a check reads it: an issue that is not open refuses it first. planned holds
-// the uploads that the same preflight plans before this one.
+// the uploads that the same dry run plans before this one.
 func (s *Server) JudgeUploadDestination(ctx context.Context, q core.Queryer, target core.ArtifactTarget, name, kind string, planned documentkit.PlannedArtifacts) (documentkit.UploadDestination, error) {
 	if target.IssueKey != nil {
 		if err := core.OpenOwnerRefusal(ctx, q, core.IssueOwner(*target.IssueKey), core.RefusedWhenClosed); err != nil {
@@ -57,7 +57,7 @@ func (s *Server) JudgeUploadDestination(ctx context.Context, q core.Queryer, tar
 }
 
 // FileUploadDestination is where an upload of a file lands, or the refusal the upload meets before and
-// after it writes the file's object. planned holds the uploads that the same preflight plans before
+// after it writes the file's object. planned holds the uploads that the same dry run plans before
 // this one. The check before the object reads the stored artifacts alone: a name that an earlier
 // planned upload takes meets no refusal there that its first upload did not, and the destination
 // reads planned.

@@ -345,7 +345,7 @@ func (destination UploadDestination) Standing() model.Version {
 	return model.Version{}
 }
 
-// PlannedArtifacts holds, by slug, the artifacts that the earlier uploads a preflight plans would
+// PlannedArtifacts holds, by slug, the artifacts that the earlier uploads a dry run plans would
 // store: a later upload of the same request finds them as it would find a stored artifact.
 type PlannedArtifacts map[string]model.Artifact
 

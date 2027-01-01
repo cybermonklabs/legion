@@ -117,6 +117,20 @@ try {
         asks: await api("GET", `/api/v1/issues/${key}/asks?state=all`),
         artifacts: await api("GET", `/api/v1/issues/${key}/artifacts?include_deleted=true`),
       });
+      // A server takes the dry run of an ask edit when its route list names dry_run among the
+      // query keys of PATCH /api/v2/asks/{id}. The previous release lists no query keys.
+      const editTakesDryRun = async () => {
+        const { items } = (await api("GET", "/api/v2")) as {
+          items: { method: string; path: string; query?: unknown }[];
+        };
+        return items.some(
+          ({ method, path, query }) =>
+            method === "PATCH" &&
+            path === "/api/v2/asks/{id}" &&
+            Array.isArray(query) &&
+            query.includes("dry_run")
+        );
+      };
       async function check(name: string, probe: () => Promise<void>) {
         count++;
         try {
@@ -149,9 +163,9 @@ try {
           );
         }
       }
-      // The candidate CLI sends a server with no ask preflight no pictures, so on the previous
-      // server the previous CLI opens the pictured ask and the candidate CLI rewords it: the
-      // order that ships the CLI first.
+      // The candidate CLI sends no pictures to a server whose ask write takes no dry run, so on the
+      // previous server the previous CLI opens the pictured ask and the candidate CLI rewords it:
+      // the order that ships the CLI first.
       const combinations = previousServer
         ? [[previous, candidate]]
         : [
@@ -717,20 +731,16 @@ try {
               `${fenced}\n~~~\n\nRef: ${target}`
             );
             asks.push({ id, attachments: `\n\nRef: ${target}` });
-            const listsEditPreflight = async () =>
-              ((await api("GET", "/api/v2")).items as { path: string }[]).some(
-                (item) => item.path === "/api/v2/asks/{id}/preflight"
-              );
             assert.equal(
-              await listsEditPreflight(),
+              await editTakesDryRun(),
               false,
-              "the previous server lists the preflight"
+              "the previous server takes the edit's dry run"
             );
             await stack.upgrade(candidate);
             assert.equal(
-              await listsEditPreflight(),
+              await editTakesDryRun(),
               true,
-              "the upgraded server lists no preflight"
+              "the upgraded server takes no dry run of the edit"
             );
             console.log("UPGRADE", JSON.stringify({ from: previousSHA, to: candidateSHA }));
             const changed = join(work, `${key}-reword.md`);
@@ -750,11 +760,7 @@ try {
           async () => {
             assert.ok(shownThenDropped, "UNKNOWN: the case before the upgrade left no ask");
             const { id, key, attachments } = shownThenDropped;
-            const listed = (await api("GET", "/api/v2")).items as { path: string }[];
-            assert.ok(
-              listed.some((item) => item.path === "/api/v2/asks/{id}/preflight"),
-              "the server was not upgraded"
-            );
+            assert.ok(await editTakesDryRun(), "the server was not upgraded");
             const changed = join(work, `${key}-upgraded.md`);
             await Bun.write(changed, beforeWording);
             await good(candidate, "edit-ask", "--ask", id, "--question-file", changed);

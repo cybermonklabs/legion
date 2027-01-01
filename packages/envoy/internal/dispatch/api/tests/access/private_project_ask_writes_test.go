@@ -58,7 +58,6 @@ func askWrites() []apitest.AskWrite {
 		{Route: "POST /api/v2/asks/{id}/instructed-rewrites", Path: "/api/v2/asks/{id}/instructed-rewrites", Body: `{"instructions":"Say it in one line."}`},
 		{Route: "GET /api/v2/asks/{id}/rewrites/stream", Path: "/api/v2/asks/{id}/rewrites/stream"},
 		{Route: "PUT /api/v2/asks/{id}/state", Path: "/api/v2/asks/{id}/state", Body: `{"state":"resolved","reason":"Answered elsewhere."}`},
-		{Route: "POST /api/v2/asks/{id}/preflight", Path: "/api/v2/asks/{id}/preflight", Body: reword},
 		{Route: "PATCH /api/v2/me/marks/{kind}/{id}", Path: "/api/v2/me/marks/ask/{id}", Body: snooze},
 		{Route: "PATCH /api/v2/me/marks/{kind}/{id}", Path: "/api/v2/me/marks/ask/{id}", Body: `{"snoozed_until":null}`, Snoozed: true},
 		{Route: "PATCH /api/v2/me/marks/{kind}/{id}", Path: "/api/v2/me/marks/thread/{id}", Body: readThrough, Replied: true},

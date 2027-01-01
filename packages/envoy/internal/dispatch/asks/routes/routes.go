@@ -59,7 +59,7 @@ type Kit interface {
 	// MayNameSession refuses a session that person names and that acts for somebody else.
 	MayNameSession(ctx context.Context, person model.Actor, session string) error
 
-	// PlanPictures gives each image upload that a preflight plans on owner the picture its upload
+	// PlanPictures gives each image upload that a dry run plans on owner the picture its upload
 	// would store, in order, each as if the earlier ones were stored, or the refusal the upload would
 	// meet. It stores nothing.
 	PlanPictures(ctx context.Context, owner asking.Owner, uploads []AskPictureUpload) ([]AskPictureInput, error)

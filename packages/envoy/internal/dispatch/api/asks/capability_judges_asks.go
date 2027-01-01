@@ -87,7 +87,7 @@ func askPeopleRefusal(ctx context.Context, q core.Queryer, s *core.Server, owner
 	return err
 }
 
-// PicturePlanner gives each image upload that an ask preflight plans on owner, in order, the picture
+// PicturePlanner gives each image upload that an ask dry run plans on owner, in order, the picture
 // its upload would store, or the refusal the upload would meet.
 type PicturePlanner func(s *core.Server, ctx context.Context, q core.Queryer, owner core.Owner, uploads []askroutes.AskPictureUpload) ([]askroutes.AskPictureInput, error)
 
@@ -95,13 +95,13 @@ type PicturePlanner func(s *core.Server, ctx context.Context, q core.Queryer, ow
 // imports this package.
 var planPictures PicturePlanner
 
-// DeclarePicturePlanner gives the ask preflights the planner of their image uploads.
+// DeclarePicturePlanner gives the ask dry runs the planner of their image uploads.
 func DeclarePicturePlanner(plan PicturePlanner) bool {
 	planPictures = plan
 	return true
 }
 
-// PlanPictures gives each image upload that a preflight plans on owner the picture its upload would
+// PlanPictures gives each image upload that a dry run plans on owner the picture its upload would
 // store, without calling the writer.
 func (k AskKit) PlanPictures(ctx context.Context, owner asking.Owner, uploads []askroutes.AskPictureUpload) ([]askroutes.AskPictureInput, error) {
 	pool, err := k.ReadyPool()
@@ -201,7 +201,7 @@ func (k AskKit) PreflightHandOn(ctx context.Context, id string) error {
 	return asking.RefuseHandingOn(stored.Ask)
 }
 
-// preflightStoredAsk reads the ask that a preflight edits, and refuses it where its owner is not open.
+// preflightStoredAsk reads the ask that a dry run edits, and refuses it where its owner is not open.
 func (k AskKit) preflightStoredAsk(ctx context.Context, q core.Queryer, id string) (asks.Stored, core.Owner, error) {
 	stored, err := asks.StoredUnchecked(ctx, q, id)
 	if errors.Is(err, pgx.ErrNoRows) {

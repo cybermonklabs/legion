@@ -28,19 +28,21 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"search answered, other_projects: at most 2 answered question asks of other projects. 400 INVALID_ASK for " +
 			"a question it refuses or an under beside an anchor, 400 UNDER_INPUT for an under that names no node of the issue the caller can read, " +
 			"in the same words whatever the cause, 400 ASK_KIND_INPUT for any other kind, 400 CAP_EXCEEDED past a bound, 409 ISSUE_CLOSED on a closed issue, 404 " +
-			"ISSUE_NOT_FOUND.",
+			"ISSUE_NOT_FOUND. " + askDryRunText + "A dry run checks under, after and responds_to against the issue's conversation tree as the ask would read them.",
 		Handler:  (&Server{Server: s}).openIssueAskV2,
 		Resource: "asks", Kind: core.KindCollectionForAPI, Key: "{id}",
-		Body: core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: askroutes.CreateAskInput{}},
+		Query: askroutes.AskWriteQuery{},
+		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: askroutes.CreateAskV2Input{}},
 		Shape: core.RouteShape{
 			Status: http.StatusCreated, Response: displaymodel.AskCreatedV2{}, Advice: displaymodel.WriteAdvice{},
-			OtherAdvice: []any{displaymodel.SuggestionsOnlyAdvice{}}, Refusals: core.AnchorRefusalAnswers(),
+			OtherAdvice: []any{displaymodel.SuggestionsOnlyAdvice{}}, Refusals: core.AnchorRefusalAnswers(), Also: []core.RouteAnswer{askDryRunAnswer},
 		},
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
-		Replay: core.ReplayKeptOrRecovered(s, (&Server{Server: s}).replayIssueAskV2),
-		Refusals: AskOpenRefusals(
+		Replay:   core.ReplayKeptOrRecovered(s, (&Server{Server: s}).replayIssueAskV2),
+		KeyedFor: askDryRunKey,
+		Refusals: askDryRunRefusals(AskOpenRefusals(
 			documentkit.IssueMissingRefusal, core.IssueClosedRefusal, core.AnchorDocumentMissingRefusal, core.RetiredDecisionsWrittenRefusal,
 			conversationkit.UnderRefusal, conversationkit.AfterRefusal, conversationkit.RespondsToRefusal,
-		),
+		)),
 	}
 })

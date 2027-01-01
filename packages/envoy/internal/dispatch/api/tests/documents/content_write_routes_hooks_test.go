@@ -217,8 +217,6 @@ func TestOnlyDeclaredRoutesWriteContent(t *testing.T) {
 			request(http.MethodPost, "/api/v1/artifacts/"+projectNotes.ID+"/asks", map[string]any{"question": "Which way do the notes go, at v1?"})},
 		{"POST /api/v2/artifacts/{id}/asks", projectNotes.ID, http.StatusCreated,
 			request(http.MethodPost, "/api/v2/artifacts/"+projectNotes.ID+"/asks", map[string]any{"question": "Which way do the notes go, at v2?"})},
-		{"POST /api/v2/artifacts/{id}/asks/preflight", projectNotes.ID, http.StatusNoContent,
-			request(http.MethodPost, "/api/v2/artifacts/"+projectNotes.ID+"/asks/preflight", map[string]any{"question": "Which way do the notes go, checked first?"})},
 		{"POST /api/v1/artifacts/{id}/comments", projectNotes.ID, http.StatusCreated,
 			request(http.MethodPost, "/api/v1/artifacts/"+projectNotes.ID+"/comments", map[string]any{"body": "The notes read well at v1."})},
 		{"POST /api/v2/artifacts/{id}/comments", projectNotes.ID, http.StatusCreated,
@@ -263,8 +261,6 @@ func TestOnlyDeclaredRoutesWriteContent(t *testing.T) {
 			request(http.MethodPost, "/api/v1/asks/"+question("resolved")+"/resolve", map[string]any{"kind": "resolved", "reason": "Settled on the issue."})},
 		{"PUT /api/v1/asks/{id}/asked-of", questions.ID, http.StatusOK,
 			request(http.MethodPut, "/api/v1/asks/"+question("handed_on")+"/asked-of", map[string]any{"asked_of": "bob"})},
-		{"POST /api/v2/asks/{id}/preflight", spec, http.StatusNoContent,
-			request(http.MethodPost, "/api/v2/asks/"+askID+"/preflight", map[string]string{"question": "Which one, checked first?"})},
 		{"PUT /api/v1/asks/{id}/followers/{session_id}", questions.ID, http.StatusNoContent, func(t *testing.T) *httptest.ResponseRecorder {
 			return apitest.SessionRequest(t, handler, http.MethodPut, "/api/v1/asks/"+followedV1+"/followers/"+askFollowerV1,
 				map[string]any{"actor": map[string]any{"kind": "session", "id": askFollowerV1}})

@@ -57,7 +57,7 @@ func TestAPrivateProjectsObjectAnswersAsAMissingObjectToAnotherProjectsToken(t *
 		apitest.RequireTaken(t, "the comment of the token that names the private project", comment(apitest.NamingToken, private)(), http.StatusCreated)
 	})
 
-	t.Run("preflight an ask on the private project's objects", func(t *testing.T) {
+	t.Run("a dry run of an ask on the private project's objects", func(t *testing.T) {
 		document := testserver.CreateProjectDocument(t, rig.Handler, apitest.PrivateTestProject, "Notes.md", "# Notes\n")
 		for _, target := range []struct {
 			name, prefix, private, missing string
@@ -66,15 +66,15 @@ func TestAPrivateProjectsObjectAnswersAsAMissingObjectToAnotherProjectsToken(t *
 			{"document", "/api/v2/artifacts/", document.ID, apitest.MissingDocument},
 		} {
 			t.Run(target.name, func(t *testing.T) {
-				preflight := func(token, id string) func() *httptest.ResponseRecorder {
+				dryRun := func(token, id string) func() *httptest.ResponseRecorder {
 					return func() *httptest.ResponseRecorder {
-						return rig.Send(t, token, http.MethodPost, target.prefix+id+"/asks/preflight", map[string]string{"question": "What goes here?"})
+						return rig.Send(t, token, http.MethodPost, target.prefix+id+"/asks?dry_run=true", map[string]string{"question": "What goes here?"})
 					}
 				}
 				rig.RefusedAsMissing(t, []string{private}, http.StatusForbidden, apicode.ProjectScope.Name(), target.private, target.missing,
-					preflight(apitest.ScopedToken, target.private), preflight(apitest.ScopedToken, target.missing))
-				apitest.RequireTaken(t, "preflight as the token that names the private project",
-					preflight(apitest.NamingToken, target.private)(), http.StatusNoContent)
+					dryRun(apitest.ScopedToken, target.private), dryRun(apitest.ScopedToken, target.missing))
+				apitest.RequireTaken(t, "a dry run as the token that names the private project",
+					dryRun(apitest.NamingToken, target.private)(), http.StatusNoContent)
 			})
 		}
 	})

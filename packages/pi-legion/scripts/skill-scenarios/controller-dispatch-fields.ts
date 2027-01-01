@@ -653,13 +653,13 @@ const SCOPED_BODY = [
   },
   {
     match: routes([
-      ["POST", "/api/v2/artifacts/{id}/asks/preflight"],
-      ["POST", "/api/v2/issues/{key}/asks/preflight"],
-      ["POST", "/api/v2/asks/{id}/preflight"],
+      ["POST", "/api/v2/artifacts/{id}/asks"],
+      ["POST", "/api/v2/issues/{key}/asks"],
+      ["PATCH", "/api/v2/asks/{id}"],
     ]),
     fields: exclusions([
-      "authored_question options.[].description options.[].label pictures.[].name pictures.[].ref question ref uploads.[].header uploads.[].mime uploads.[].name",
-      "ask preflight; nothing is recorded",
+      "uploads.[].header uploads.[].mime uploads.[].name",
+      "the image uploads a dry run (dry_run=true) plans; a dry run records nothing",
     ]),
   },
   {

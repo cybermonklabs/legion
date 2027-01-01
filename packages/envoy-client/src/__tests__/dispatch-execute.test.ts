@@ -1166,10 +1166,15 @@ describe("executeDispatchTool", () => {
         const target = new URL(String(url));
         if (target.pathname === "/api/v2") {
           return response({
-            items: [{ method: "POST", path: "/api/v2/issues/{key}/asks/preflight" }],
+            items: [
+              { method: "POST", path: "/api/v2/issues/{key}/asks", query: ["dry_run", "session"] },
+            ],
           });
         }
-        if (target.pathname === "/api/v2/issues/DSP-41/asks/preflight") {
+        if (
+          target.pathname === "/api/v2/issues/DSP-41/asks" &&
+          target.searchParams.get("dry_run") === "true"
+        ) {
           return new Response(null, { status: 204 });
         }
         if (target.pathname === "/api/v1/issues/DSP-41") {

@@ -49,7 +49,7 @@ func (rig pictureRig) upload(t *testing.T, name string) picture {
 	return picture{Name: name, Ref: pictureAddress(rig.key, apitest.UploadImage(t, rig.handler, rig.key, name, name))}
 }
 
-// planned is the preflight's description of the upload that upload sends for name.
+// plannedUpload is a dry run's description of the upload that upload sends for name.
 func plannedUpload(name string) map[string]any {
 	content := apitest.PngBytes(name)
 	return map[string]any{"name": name, "size": len(content), "mime": "image/png", "header": base64.StdEncoding.EncodeToString(content)}
@@ -136,9 +136,9 @@ func storedQuestion(t *testing.T, database *store.Store, askID string) string {
 	return question
 }
 
-func (rig pictureRig) preflight(t *testing.T, body map[string]any) *httptest.ResponseRecorder {
+func (rig pictureRig) dryRun(t *testing.T, body map[string]any) *httptest.ResponseRecorder {
 	t.Helper()
-	return apitest.DispatchRequest(t, rig.handler, http.MethodPost, "/api/v2/issues/"+rig.key+"/asks/preflight", body, "alice")
+	return apitest.DispatchRequest(t, rig.handler, http.MethodPost, "/api/v2/issues/"+rig.key+"/asks?dry_run=true", body, "alice")
 }
 
 func (rig pictureRig) create(t *testing.T, body map[string]any) *httptest.ResponseRecorder {
@@ -174,16 +174,16 @@ func refusedAlike(t *testing.T, what string, got, want *httptest.ResponseRecorde
 	}
 }
 
-// A retired document keeps its slug taken. The preflight gives the planned upload the slug the
+// A retired document keeps its slug taken. The dry run gives the planned upload the slug the
 // upload then gets, so it passes, and the create that names the upload's address is taken.
-func TestACreatePreflightPlansTheSlugARetiredDocumentLeavesTaken(t *testing.T) {
+func TestACreateDryRunPlansTheSlugARetiredDocumentLeavesTaken(t *testing.T) {
 	t.Parallel()
 	rig := newPictureRig(t, "A retired slug before a picture")
 	retired := rig.retireDocument(t, "Ridge PNG")
 	const question = "Which ridge survey wins?"
 
-	requireNoContent(t, "the preflight of an upload whose slug a retired document holds",
-		rig.preflight(t, map[string]any{"question": question, "uploads": []any{plannedUpload("ridge.png")}}))
+	requireNoContent(t, "the dry run of an upload whose slug a retired document holds",
+		rig.dryRun(t, map[string]any{"question": question, "uploads": []any{plannedUpload("ridge.png")}}))
 
 	uploaded := apitest.UploadImage(t, rig.handler, rig.key, "ridge.png", "ridge.png")
 	if uploaded.Artifact.Slug != retired.Slug+"-2" || uploaded.Version.Number != 1 {
@@ -199,9 +199,9 @@ func TestACreatePreflightPlansTheSlugARetiredDocumentLeavesTaken(t *testing.T) {
 	}
 }
 
-// An upload name that the upload route refuses is refused by the preflight with the same answer,
+// An upload name that the upload route refuses is refused by the dry run with the same answer,
 // and neither stores an artifact.
-func TestACreatePreflightRefusesAnUploadNameAsTheUploadRouteDoes(t *testing.T) {
+func TestACreateDryRunRefusesAnUploadNameAsTheUploadRouteDoes(t *testing.T) {
 	t.Parallel()
 	rig := newPictureRig(t, "A retired name before a picture")
 	rig.retireDocument(t, "notes.md")
@@ -210,17 +210,17 @@ func TestACreatePreflightRefusesAnUploadNameAsTheUploadRouteDoes(t *testing.T) {
 	}
 	before := countArtifacts()
 
-	checked := rig.preflight(t, map[string]any{"question": "Which notes count?", "uploads": []any{plannedUpload("notes.md")}})
+	checked := rig.dryRun(t, map[string]any{"question": "Which notes count?", "uploads": []any{plannedUpload("notes.md")}})
 	uploaded := apitest.MultipartRequest(t, rig.handler, "/api/v2/issues/"+rig.key+"/artifacts",
 		map[string]string{"name": "notes.md"}, "notes.md", "image/png", apitest.PngBytes("notes.md"), "alice")
-	refusedAlike(t, "the preflight of an upload named as the retired notes.md", checked, uploaded)
+	refusedAlike(t, "the dry run of an upload named as the retired notes.md", checked, uploaded)
 	if after := countArtifacts(); after != before {
 		t.Fatalf("the issue holds %d artifacts after the refusals, want the %d it held", after, before)
 	}
 }
 
 // The wording is padded to the cap with the picture line of the retired document's slug. The upload
-// gets a longer slug, so only the picture line it gets crosses the cap: the preflight refuses the
+// gets a longer slug, so only the picture line it gets crosses the cap: the dry run refuses the
 // wording as the create naming the uploaded picture does, and with the padding shorter by the
 // difference both are taken.
 func TestTheCombinedWordingCapCountsThePictureLineTheUploadGets(t *testing.T) {
@@ -240,7 +240,7 @@ func TestTheCombinedWordingCapCountsThePictureLineTheUploadGets(t *testing.T) {
 
 	atTheCap := wording(description)
 	atTheCap["uploads"] = []any{plannedUpload("ridge.png")}
-	checked := rig.preflight(t, atTheCap)
+	checked := rig.dryRun(t, atTheCap)
 
 	ridge := rig.upload(t, "ridge.png")
 	assigned := rig.storedWith(t, question, ridge)
@@ -251,20 +251,20 @@ func TestTheCombinedWordingCapCountsThePictureLineTheUploadGets(t *testing.T) {
 	created := wording(description)
 	created["pictures"] = []picture{ridge}
 	refused := rig.create(t, created)
-	refusedAlike(t, "the preflight at the cap", checked, refused)
+	refusedAlike(t, "the dry run at the cap", checked, refused)
 
 	shorter := description[:len(description)-extra]
 	underTheCap := wording(shorter)
 	underTheCap["uploads"] = []any{plannedUpload("ridge.png")}
-	requireNoContent(t, "the preflight under the cap", rig.preflight(t, underTheCap))
+	requireNoContent(t, "the dry run under the cap", rig.dryRun(t, underTheCap))
 	taken := wording(shorter)
 	taken["pictures"] = []picture{ridge}
 	apitest.RequireTaken(t, "the create under the cap", rig.create(t, taken), http.StatusCreated)
 }
 
-// The edit preflight counts the picture line that a planned upload gets: the wording just under
+// The edit's dry run counts the picture line that a planned upload gets: the wording just under
 // the cap passes without the upload and is refused with it.
-func TestAnEditPreflightCountsThePictureLineAPlannedUploadGets(t *testing.T) {
+func TestAnEditDryRunCountsThePictureLineAPlannedUploadGets(t *testing.T) {
 	t.Parallel()
 	rig := newPictureRig(t, "An edit at the cap")
 	askID := rig.ask(t, "Which ridge?")
@@ -273,31 +273,31 @@ func TestAnEditPreflightCountsThePictureLineAPlannedUploadGets(t *testing.T) {
 	body := func() map[string]any {
 		return map[string]any{"question": question, "options": []map[string]string{{"label": label, "description": strings.Repeat("d", padding)}}, "actor": apitest.SessionActor()}
 	}
-	requireNoContent(t, "the edit preflight without the upload", rig.preflightEdit(t, askID, body()))
+	requireNoContent(t, "the edit's dry run without the upload", rig.dryRunEdit(t, askID, body()))
 	withUpload := body()
 	withUpload["uploads"] = []any{plannedUpload("ridge.png")}
-	got := rig.preflightEdit(t, askID, withUpload)
+	got := rig.dryRunEdit(t, askID, withUpload)
 	if code, _ := testserver.RefusalOf(t, got); got.Code != http.StatusBadRequest || code != apicode.CapExceeded.Name() {
-		t.Fatalf("the edit preflight with an upload whose line crosses the cap answered %d %s, want 400 %s", got.Code, got.Body.String(), apicode.CapExceeded.Name())
+		t.Fatalf("the edit's dry run with an upload whose line crosses the cap answered %d %s, want 400 %s", got.Code, got.Body.String(), apicode.CapExceeded.Name())
 	}
 }
 
-// An anchored create preflight refuses a quote that the document lacks as the create does, and
+// An anchored create's dry run refuses a quote that the document lacks as the create does, and
 // takes one that it holds.
-func TestAnAnchoredCreatePreflightRefusesAMissingQuoteAsTheCreateDoes(t *testing.T) {
+func TestAnAnchoredCreateDryRunRefusesAMissingQuoteAsTheCreateDoes(t *testing.T) {
 	t.Parallel()
-	rig := newPictureRig(t, "An anchored preflight")
+	rig := newPictureRig(t, "An anchored dry run")
 	body := func(quote string) map[string]any {
 		return map[string]any{"question": "Which words?", "anchor": map[string]any{"artifact": "spec", "quote": quote}}
 	}
-	requireNoContent(t, "the preflight of a quote the spec holds", rig.preflight(t, body("A spec")))
+	requireNoContent(t, "the dry run of a quote the spec holds", rig.dryRun(t, body("A spec")))
 	created := rig.create(t, body("words no spec holds"))
-	refusedAlike(t, "the preflight of a quote the spec lacks", rig.preflight(t, body("words no spec holds")), created)
+	refusedAlike(t, "the dry run of a quote the spec lacks", rig.dryRun(t, body("words no spec holds")), created)
 }
 
 // A planned upload that no upload could match is refused before anything is planned: a header that
 // is not base64, one longer than 512 bytes or than the file, and a file that is no image.
-func TestAPreflightRefusesAnUploadItCannotPlan(t *testing.T) {
+func TestADryRunRefusesAnUploadItCannotPlan(t *testing.T) {
 	t.Parallel()
 	rig := newPictureRig(t, "Uploads refused")
 	long := strings.Repeat("x", 600)
@@ -312,10 +312,10 @@ func TestAPreflightRefusesAnUploadItCannotPlan(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			requireNoContent(t, "the preflight of a picture it can plan", rig.preflight(t, map[string]any{"question": "Which ridge?", "uploads": []any{plannedUpload("ridge.png")}}))
-			got := rig.preflight(t, map[string]any{"question": "Which ridge?", "uploads": []any{row.upload}})
+			requireNoContent(t, "the dry run of a picture it can plan", rig.dryRun(t, map[string]any{"question": "Which ridge?", "uploads": []any{plannedUpload("ridge.png")}}))
+			got := rig.dryRun(t, map[string]any{"question": "Which ridge?", "uploads": []any{row.upload}})
 			if code, _ := testserver.RefusalOf(t, got); got.Code != http.StatusBadRequest || code != apicode.InvalidArtifact.Name() {
-				t.Fatalf("the preflight answered %d %s, want 400 %s", got.Code, got.Body.String(), apicode.InvalidArtifact.Name())
+				t.Fatalf("the dry run answered %d %s, want 400 %s", got.Code, got.Body.String(), apicode.InvalidArtifact.Name())
 			}
 		})
 	}
@@ -335,11 +335,11 @@ func atTheCap(t *testing.T, stored, question string) func(extra int) map[string]
 	}
 }
 
-// A preflight plans each upload after those before it in the same request: a second upload whose
+// A dry run plans each upload after those before it in the same request: a second upload whose
 // name has the first's slug gets the next slug, as the uploads made one after the other do. The
-// uploads are made on another issue whose key is as long, and the preflight on this one counts the
+// uploads are made on another issue whose key is as long, and the dry run on this one counts the
 // picture lines they got.
-func TestAPreflightPlansEachUploadAfterThoseBeforeIt(t *testing.T) {
+func TestADryRunPlansEachUploadAfterThoseBeforeIt(t *testing.T) {
 	t.Parallel()
 	rig := newPictureRig(t, "Two uploads in one plan")
 	other := rig.otherIssue(t, "Where the uploads are made")
@@ -366,17 +366,17 @@ func TestAPreflightPlansEachUploadAfterThoseBeforeIt(t *testing.T) {
 		return body
 	}
 
-	requireNoContent(t, "the preflight at the cap", rig.preflight(t, planned(0)))
+	requireNoContent(t, "the dry run at the cap", rig.dryRun(t, planned(0)))
 	over := wording(1)
 	over["pictures"] = pictures
 	refused := apitest.DispatchRequest(t, rig.handler, http.MethodPost, "/api/v2/issues/"+other+"/asks", over, "alice")
-	refusedAlike(t, "the preflight one unit past the cap", rig.preflight(t, planned(1)), refused)
+	refusedAlike(t, "the dry run one unit past the cap", rig.dryRun(t, planned(1)), refused)
 }
 
-// The preflight of an ask on a project document plans its pictures in the project: the wording at
+// The dry run of an ask on a project document plans its pictures in the project: the wording at
 // the cap with the picture line that an upload to the project gets passes, and one unit more is
 // refused as the create naming the uploaded picture is.
-func TestAProjectDocumentsPreflightPlansThePictureInItsProject(t *testing.T) {
+func TestAProjectDocumentsDryRunPlansThePictureInItsProject(t *testing.T) {
 	t.Parallel()
 	rig := newPictureRig(t, "A project document's picture")
 	document := testserver.CreateProjectDocument(t, rig.handler, "TEST", "notes.md", "# Notes\n")
@@ -401,12 +401,12 @@ func TestAProjectDocumentsPreflightPlansThePictureInItsProject(t *testing.T) {
 		body["uploads"] = []any{plannedUpload("ridge.png")}
 		return body
 	}
-	preflight := func(body map[string]any) *httptest.ResponseRecorder {
-		return apitest.DispatchRequest(t, rig.handler, http.MethodPost, asks+"/preflight", body, "alice")
+	dryRun := func(body map[string]any) *httptest.ResponseRecorder {
+		return apitest.DispatchRequest(t, rig.handler, http.MethodPost, asks+"?dry_run=true", body, "alice")
 	}
 
-	requireNoContent(t, "the preflight at the cap", preflight(planned(0)))
+	requireNoContent(t, "the dry run at the cap", dryRun(planned(0)))
 	over := wording(1)
 	over["pictures"] = []picture{ridge}
-	refusedAlike(t, "the preflight one unit past the cap", preflight(planned(1)), create(over))
+	refusedAlike(t, "the dry run one unit past the cap", dryRun(planned(1)), create(over))
 }

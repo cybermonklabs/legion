@@ -56,10 +56,17 @@ type AskPictureInput struct {
 	Ref  string `json:"ref" required:"true"`
 }
 
-// CreateAskPreflightInput describes an ask and the images that will be uploaded before it.
-type CreateAskPreflightInput struct {
+// CreateAskV2Input is the body of the /api/v2 ask creates: a new ask, and for a dry run the images
+// that will be uploaded before it.
+type CreateAskV2Input struct {
 	CreateAskInput
-	Uploads []AskPictureUpload `json:"uploads,omitempty" description:"Images to upload before the ask, each one more picture after pictures, in order. Dispatch gives each upload the address its upload would get once the earlier ones are stored, refuses an upload as the upload itself would be refused, and checks the question with every picture's line."`
+	Uploads []AskPictureUpload `json:"uploads,omitempty" description:"Only with the query dry_run=true: images to upload before the ask, each one more picture after pictures, in order. Dispatch gives each upload the address its upload would get once the earlier ones are stored, refuses an upload as the upload itself would be refused, and checks the question with every picture's line."`
+}
+
+// AskWriteQuery is the query of the /api/v2 ask writes. dry_run checks the write, with the image
+// uploads its body plans, as the write and the uploads would check them now, and stores nothing.
+type AskWriteQuery struct {
+	DryRun bool `query:"dry_run"`
 }
 
 // AskPictureUpload describes a planned image upload.
@@ -70,18 +77,20 @@ type AskPictureUpload struct {
 	Header string `json:"header" required:"true" format:"byte" description:"Base64-encoded leading bytes used to detect the image type."`
 }
 
-// Preflight checks a new ask and its planned uploads without storing any of them.
-func (h *Routes) Preflight(w http.ResponseWriter, r *http.Request, owner Owner, input CreateAskPreflightInput) {
-	if err := h.preflightOpen(r, owner, input); err != nil {
-		h.Kit.Refuse(w, r, err)
-		return
+// refuseUploadsToWrite refuses planned uploads in a write that is no dry run: an upload is its own
+// request, made before the write names its picture.
+func refuseUploadsToWrite(uploads []AskPictureUpload) error {
+	if len(uploads) > 0 {
+		return apicode.Refuse(apicode.InvalidAsk, "uploads plans images for a dry run (the query dry_run=true); a write names its uploaded images in pictures")
 	}
-	w.WriteHeader(http.StatusNoContent)
+	return nil
 }
 
-// preflightOpen checks what the request itself shows first, then gives each upload the address
-// Dispatch would give it, and then checks the ask that the uploads' pictures complete as open would.
-func (h *Routes) preflightOpen(r *http.Request, owner Owner, input CreateAskPreflightInput) error {
+// dryRunOpen checks a new ask and its planned uploads as CreateV2 and the uploads would, without
+// storing any of them. It checks what the request itself shows first, then gives each upload the
+// address Dispatch would give it, and then checks the ask that the uploads' pictures complete as
+// open would.
+func (h *Routes) dryRunOpen(r *http.Request, owner Owner, input CreateAskV2Input) error {
 	actor, _, err := h.Kit.Writer(r, input.Actor)
 	if err != nil {
 		return err
@@ -145,10 +154,24 @@ func (h *Routes) answerCreated(w http.ResponseWriter, r *http.Request, opened as
 	}, opened.Advice, suggestions))
 }
 
-// CreateV2 opens an ask on /api/v2.
-func (h *Routes) CreateV2(w http.ResponseWriter, r *http.Request, owner Owner, input CreateAskInput) {
+// CreateV2 opens an ask on /api/v2. With the query dry_run=true it checks the ask and the image
+// uploads it plans as the write and the uploads would, answers 204 when every check passes, and
+// stores nothing.
+func (h *Routes) CreateV2(w http.ResponseWriter, r *http.Request, owner Owner, input CreateAskV2Input, query AskWriteQuery) {
+	if query.DryRun {
+		if err := h.dryRunOpen(r, owner, input); err != nil {
+			h.Kit.Refuse(w, r, err)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	if err := refuseUploadsToWrite(input.Uploads); err != nil {
+		h.Kit.Refuse(w, r, err)
+		return
+	}
 	written := h.NewWritten(r)
-	opened, suggestions, ok := h.open(w, r, owner, input, written.ReadBack)
+	opened, suggestions, ok := h.open(w, r, owner, input.CreateAskInput, written.ReadBack)
 	if !ok {
 		return
 	}

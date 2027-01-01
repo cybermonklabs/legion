@@ -30,7 +30,6 @@ func (rig *PrivateProjectRig) AskCallers(t *testing.T) []apitest.AskCaller {
 			Control: rig.Presenting(t, rig.NamingTokenOf(apitest.ListedPerson)), Refuses: map[string]apicode.Code{
 				"PATCH /api/v1/asks/{id}":                         apicode.NotAuthor,
 				"PATCH /api/v2/asks/{id}":                         apicode.NotAuthor,
-				"POST /api/v2/asks/{id}/preflight":                apicode.NotAuthor,
 				"PUT /api/v1/asks/{id}/followers/{session_id}":    apicode.FollowerForbidden,
 				"DELETE /api/v1/asks/{id}/followers/{session_id}": apicode.FollowerForbidden,
 				"PUT /api/v2/asks/{id}/followers/{session_id}":    apicode.FollowerForbidden,

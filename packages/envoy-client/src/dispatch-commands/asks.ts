@@ -363,12 +363,13 @@ function legacyQuestionAttachments(stored: string) {
   return { ref, pictures: hasPictures ? final : [] };
 }
 
-// GET /api/v2 lists the routes a server serves. A server that has no such route predates the v2
-// route list, so it lists nothing. The ask preflight routes ship in the same release as attached
-// references and pictures, so a server that lists one stores both.
-async function serverListsRoute(
+// GET /api/v2 lists the routes a server serves, each with the query keys it takes in `query`. A
+// server that has no such route predates the v2 route list, so it lists nothing, and a server
+// that predates `query` names no query key. The ask write routes take `dry_run` from the same
+// release as attached references and pictures, so a server whose write route takes it stores both.
+async function serverTakesDryRun(
   client: DispatchClient,
-  method: string,
+  method: "POST" | "PATCH",
   path: string
 ): Promise<boolean> {
   const index = await client.readRoute("/api/v2").catch((error: unknown) => {
@@ -380,12 +381,17 @@ async function serverListsRoute(
   if (!Array.isArray(routes)) throw new Error("Dispatch did not return its v2 route list.");
   return routes.some((value) => {
     const route = asObject(value);
-    return route?.method === method && route.path === path;
+    return (
+      route?.method === method &&
+      route.path === path &&
+      Array.isArray(route.query) &&
+      route.query.includes("dry_run")
+    );
   });
 }
 
-// The planned uploads a preflight checks, in upload order. The server assigns each its address
-// as the upload will, so the CLI never guesses one for a server that lists a preflight.
+// The planned uploads a dry run checks, in upload order. The server assigns each its address
+// as the upload will, so the CLI never guesses one for a server that takes the dry run.
 function plannedUploads(photos: readonly LocalPicture[]) {
   return photos.map(({ name, size, file, head }) => ({
     name,
@@ -395,15 +401,22 @@ function plannedUploads(photos: readonly LocalPicture[]) {
   }));
 }
 
-async function preflight(client: DispatchClient, path: string, body: object): Promise<void> {
-  const answer = await client.sendRoute("POST", path, JSON.stringify(body));
+// The dry run of an ask write checks the request as the write would, stores nothing and answers
+// 204. It takes no request key.
+async function dryRunWrite(
+  client: DispatchClient,
+  method: "POST" | "PATCH",
+  path: string,
+  body: object
+): Promise<void> {
+  const answer = await client.sendRoute(method, `${path}?dry_run=true`, JSON.stringify(body));
   if (answer.status !== 204) {
-    throw new Error(`Dispatch ask preflight answered HTTP ${answer.status}, expected 204.`);
+    throw new Error(`Dispatch ask dry run answered HTTP ${answer.status}, expected 204.`);
   }
 }
 
-// An older server, one that lists no ask preflight, cannot check an ask with pictures before the
-// CLI uploads them, and refuses some such asks only after it has stored the uploads. So the CLI
+// An older server, one whose ask write takes no dry run, cannot check an ask with pictures before
+// the CLI uploads them, and refuses some such asks only after it has stored the uploads. So the CLI
 // sends it no pictures: a new ask with pictures, and an edit that changes an ask's pictures, wait
 // for the server update, during a rollout that ships the CLI first and after a server rollback.
 const ASK_PICTURES_NEED_NEWER_SERVER =
@@ -515,9 +528,9 @@ async function prepareAsk(
   if (dryRun || photos.length > 0 || askInput.question.length > DISPATCH_ASK_QUESTION_MAX_UNITS) {
     const scope = "artifact" in target ? "artifacts" : "issues";
     const placeholder = "artifact" in target ? "{id}" : "{key}";
-    if (await serverListsRoute(client, "POST", `/api/v2/${scope}/${placeholder}/asks/preflight`)) {
+    if (await serverTakesDryRun(client, "POST", `/api/v2/${scope}/${placeholder}/asks`)) {
       const routeOwner = encodeURIComponent("artifact" in target ? target.artifact : target.issue);
-      await preflight(client, `/api/v2/${scope}/${routeOwner}/asks/preflight`, {
+      await dryRunWrite(client, "POST", `/api/v2/${scope}/${routeOwner}/asks`, {
         ...askInput,
         ...(photos.length === 0 ? {} : { uploads: plannedUploads(photos) }),
       });
@@ -622,15 +635,15 @@ export async function askCommand(context: CommandContext): Promise<DispatchToolR
   );
 }
 
-const EDIT_PREFLIGHT_ROUTE = "/api/v2/asks/{id}/preflight";
+const EDIT_ROUTE = "/api/v2/asks/{id}";
 
 const REFERENCE_NEEDS_WORDING =
   "This Dispatch server changes an ask's reference only together with new wording: it would refuse an edit of the reference alone, and apply --option, --multiple or --urgency without the reference change. Send --question too, so the reference goes into the new wording, or retry after the server update. Nothing was changed.";
 
 // An edit asks which server it writes to when it changes pictures, or the reference with no new
-// wording: an older server, one that lists no edit preflight, cannot check a picture change
-// before the upload (PICTURE_CHANGE_NEEDS_NEWER_SERVER), and would refuse a reference change
-// alone as an empty edit, or drop it when other fields come with it.
+// wording: an older server, one whose edit takes no dry run, cannot check a picture change before
+// the upload (PICTURE_CHANGE_NEEDS_NEWER_SERVER), and would refuse a reference change alone as an
+// empty edit, or drop it when other fields come with it.
 function editAsksTheServer(args: ToolArguments): boolean {
   if (args.images !== undefined) return true;
   return (
@@ -693,7 +706,7 @@ async function prepareEdit(
     ]);
   }
   const attachmentServer = editAsksTheServer(args)
-    ? await serverListsRoute(client, "POST", EDIT_PREFLIGHT_ROUTE)
+    ? await serverTakesDryRun(client, "PATCH", EDIT_ROUTE)
     : undefined;
   if (attachmentServer === false && pictureChange !== undefined) {
     throw new ToolInputError(tool, [PICTURE_CHANGE_NEEDS_NEWER_SERVER], { aboutAFlag: false });
@@ -736,12 +749,12 @@ async function prepareEdit(
     };
   };
   if (attachmentServer === true && (pictureChange === "replace" || dryRun)) {
-    // The preflight stores nothing in a document, so it takes no delete_count.
+    // The dry run stores nothing in a document and does not check a delete_count, so it gets none.
     const { delete_count: _count, ...change } = editInput(
       [],
       pictureChange === "clear" ? [] : undefined
     );
-    await preflight(client, `/api/v2/asks/${encodeURIComponent(id)}/preflight`, {
+    await dryRunWrite(client, "PATCH", `/api/v2/asks/${encodeURIComponent(id)}`, {
       ...change,
       ...(pictureChange === "replace" ? { uploads: plannedUploads(photos) } : {}),
     });

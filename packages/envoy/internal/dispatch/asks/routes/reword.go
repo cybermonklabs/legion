@@ -42,8 +42,9 @@ type EditAskInput struct {
 // EditAskV2Input rewords an ask, or hands it to another person.
 type EditAskV2Input struct {
 	EditAskInput
-	AskedOf       *string `json:"asked_of"`
-	WordsRevision *string `json:"words_revision" description:"The revision of the ask's words that the reword was made over, as the conversation tree read's words_revision or the answer of the last reword gave it. A reword that names another one than the ask has now is refused 409 NODE_CHANGED and stores nothing; one that names none is written over whatever the ask holds. A hand-on takes none."`
+	AskedOf       *string            `json:"asked_of"`
+	WordsRevision *string            `json:"words_revision" description:"The revision of the ask's words that the reword was made over, as the conversation tree read's words_revision or the answer of the last reword gave it. A reword that names another one than the ask has now is refused 409 NODE_CHANGED and stores nothing; one that names none is written over whatever the ask holds. A hand-on takes none."`
+	Uploads       []AskPictureUpload `json:"uploads,omitempty" description:"Only with the query dry_run=true: images to upload before the edit, each one more picture after pictures, in order; without pictures, the uploads alone are the ask's pictures from now on. Dispatch gives each upload the address its upload would get once the earlier ones are stored."`
 }
 
 // RefuseTwoEdits refuses a request that both rewords an ask and hands it on, and one that hands it
@@ -73,32 +74,11 @@ func (h *Routes) Edit(w http.ResponseWriter, r *http.Request) {
 	h.Kit.Answer(w, http.StatusOK, h.shaped(r, ask))
 }
 
-// EditAskPreflightInput describes an edit of an ask and the images that will be uploaded before it.
-// It takes no delete_count and no words_revision: the preflight stores nothing, and the edit itself
-// checks the count of deletes and the revision of the words that it was made over as it writes.
-type EditAskPreflightInput struct {
-	EditAskChange
-	AskedOf *string            `json:"asked_of"`
-	Uploads []AskPictureUpload `json:"uploads,omitempty" description:"Images to upload before the edit, each one more picture after pictures, in order; without pictures, the uploads alone are the ask's pictures from now on. Dispatch gives each upload the address its upload would get once the earlier ones are stored."`
-}
-
-// PreflightEdit checks an edit of an ask, and the image uploads it plans, as the edit and the
-// uploads would, without storing any of them.
-func (h *Routes) PreflightEdit(w http.ResponseWriter, r *http.Request, input EditAskPreflightInput) {
-	id, ok := h.readableAsk(w, r)
-	if !ok {
-		return
-	}
-	if err := h.preflightEdit(r, id, input); err != nil {
-		h.Kit.Refuse(w, r, err)
-		return
-	}
-	w.WriteHeader(http.StatusNoContent)
-}
-
-// preflightEdit goes through the steps of EditV2 in its order, and stops before each write.
-func (h *Routes) preflightEdit(r *http.Request, id string, input EditAskPreflightInput) error {
-	edit := EditAskV2Input{EditAskInput: EditAskInput{EditAskChange: input.EditAskChange}, AskedOf: input.AskedOf}
+// dryRunEdit goes through the steps of EditV2 in its order, and stops before each write. The count
+// of deletes and the revision of the words that the edit was made over are the write's to check as
+// it writes, so a dry run does not check them.
+func (h *Routes) dryRunEdit(r *http.Request, id string, input EditAskV2Input) error {
+	edit := EditAskV2Input{EditAskInput: EditAskInput{EditAskChange: input.EditAskChange}, AskedOf: input.AskedOf, WordsRevision: input.WordsRevision}
 	if len(input.Uploads) > 0 && edit.Pictures == nil {
 		edit.Pictures = &[]AskPictureInput{}
 	}
@@ -106,12 +86,12 @@ func (h *Routes) preflightEdit(r *http.Request, id string, input EditAskPrefligh
 		return err
 	}
 	if edit.AskedOf != nil {
-		return h.preflightHandOn(r, id, *edit.AskedOf)
+		return h.dryRunHandOn(r, id, *edit.AskedOf)
 	}
 	if err := RefuseEmptyEdit(edit.EditAskInput); err != nil {
 		return err
 	}
-	// The writer is the PATCH's (writerOrPerson), without its charge: the preflight writes nothing.
+	// The writer is the PATCH's (writerOrPerson), without its charge: the dry run writes nothing.
 	who, _, err := h.Kit.WriterOrPerson(r, edit.Actor)
 	if err != nil {
 		return err
@@ -139,7 +119,7 @@ func (h *Routes) preflightEdit(r *http.Request, id string, input EditAskPrefligh
 	return h.Kit.PreflightReword(r.Context(), id, edit.EditAskInput, editor, input.Uploads)
 }
 
-func (h *Routes) preflightHandOn(r *http.Request, id, named string) error {
+func (h *Routes) dryRunHandOn(r *http.Request, id, named string) error {
 	if _, err := h.Kit.Person(r); err != nil {
 		return err
 	}
@@ -159,10 +139,24 @@ func (h *Routes) preflightHandOn(r *http.Request, id, named string) error {
 	return h.Kit.PreflightHandOn(r.Context(), id)
 }
 
-// EditV2 rewords an ask or hands it on, on /api/v2.
-func (h *Routes) EditV2(w http.ResponseWriter, r *http.Request, input EditAskV2Input) {
+// EditV2 rewords an ask or hands it on, on /api/v2. With the query dry_run=true it checks the edit
+// and the image uploads it plans as the write and the uploads would, answers 204 when every check
+// passes, and stores nothing.
+func (h *Routes) EditV2(w http.ResponseWriter, r *http.Request, input EditAskV2Input, query AskWriteQuery) {
 	id, ok := h.readableAsk(w, r)
 	if !ok {
+		return
+	}
+	if query.DryRun {
+		if err := h.dryRunEdit(r, id, input); err != nil {
+			h.Kit.Refuse(w, r, err)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	if err := refuseUploadsToWrite(input.Uploads); err != nil {
+		h.Kit.Refuse(w, r, err)
 		return
 	}
 	written := h.NewWritten(r)

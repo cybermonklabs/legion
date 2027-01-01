@@ -17,8 +17,6 @@ import (
 const (
 	GoingWriteNoToolYet = "no dispatch tool performs it yet"
 
-	GoingWriteReadAsPost = "a read sent as a POST, which writes nothing"
-
 	GoingWriteLeftOutToolCall = "the write of a tool goingToolsLeftOut names"
 )
 

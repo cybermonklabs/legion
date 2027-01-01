@@ -1015,21 +1015,6 @@ func issueKeyBodyRows() []issueKeyRow {
 				setting(map[string]any{"after": "dispatch://$"})),
 		)
 	}
-	// A create preflight reads under, after and responds_to as the create does, so it answers as the
-	// create answers.
-	for _, preflight := range []struct {
-		route, underCode string
-		base             func(*testing.T, *testserver.RouteTour, core.ApiRouteForTest) (string, testserver.TourRequest)
-	}{
-		{"POST /api/v2/issues/{key}/asks/preflight", "UNDER_INPUT", fromStep("", pathIssueProject)},
-		{"POST /api/v2/artifacts/{id}/asks/preflight", "INVALID_ASK", fromStep("", noProject)},
-	} {
-		rows = append(rows,
-			answered(preflight.route, "under", http.StatusBadRequest, preflight.underCode, preflight.base, setting(map[string]any{"under": "dispatch://$"})),
-			answered(preflight.route, "responds_to", http.StatusBadRequest, preflight.underCode, preflight.base, setting(map[string]any{"responds_to": "dispatch://$"})),
-			answered(preflight.route, "after", http.StatusBadRequest, "INVALID_ASK", preflight.base, setting(map[string]any{"after": "dispatch://$"})),
-		)
-	}
 	for _, route := range []string{"POST /api/v1/projects/{key}/related", "POST /api/v2/projects/{key}/related-searches"} {
 		rows = append(rows,
 			refused(route, "exclude_issue", http.StatusBadRequest, "EXCLUDE_ISSUE_INPUT", fromStep("", pathProject), setting(map[string]any{"exclude_issue": "$"})),

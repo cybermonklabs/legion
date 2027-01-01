@@ -779,7 +779,7 @@ export async function checkDispatchCall(input: DispatchCallCheckInput): Promise<
   const checkedArgs = parsed.success && !standIn ? (parsed.data as ToolArguments) : owner.args;
   // Before any picture is uploaded, the authored question and options must fit an event, since
   // Dispatch only adds to them. Whether a picture adds a line depends on whether the question
-  // already shows the address its upload gets, which the create or edit preflight works out.
+  // already shows the address its upload gets, which the create or edit's dry run works out.
   if (
     (tool === "dispatch_ask" || tool === "dispatch_edit_ask") &&
     typeof checkedArgs.question === "string" &&

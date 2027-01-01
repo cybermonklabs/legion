@@ -23,17 +23,20 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"the advice's suggestions say whether it found related items (outcome, with the reason in missing when not " +
 			"made), how it searched, and the three items most like it with each ask item's answer state. 400 INVALID_ASK or " +
 			"ASK_KIND_INPUT for a question it refuses, 400 CAP_EXCEEDED past a bound, 400 ARTIFACT_LINKED for an issue's " +
-			"document, 400 ARTIFACT_AGENT_OWNED for a conversation's file, 404 ARTIFACT_NOT_FOUND.",
+			"document, 400 ARTIFACT_AGENT_OWNED for a conversation's file, 404 ARTIFACT_NOT_FOUND. " + askDryRunText + "A dry run gives each " +
+			"upload the address its upload to the document's project would get.",
 		Handler:  (&Server{Server: s}).openDocumentAskV2,
 		Resource: "asks", Kind: core.KindCollectionForAPI, Key: "{id}",
-		Body: core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: askroutes.CreateAskInput{}},
+		Query: askroutes.AskWriteQuery{},
+		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: askroutes.CreateAskV2Input{}},
 		Shape: core.RouteShape{
 			Status: http.StatusCreated, Response: displaymodel.AskWriteV2{}, Advice: displaymodel.WriteAdvice{},
-			OtherAdvice: []any{displaymodel.SuggestionsOnlyAdvice{}}, Refusals: core.AnchorRefusalAnswers(),
+			OtherAdvice: []any{displaymodel.SuggestionsOnlyAdvice{}}, Refusals: core.AnchorRefusalAnswers(), Also: []core.RouteAnswer{askDryRunAnswer},
 		},
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathArtifactForAPI,
 		Replay:   core.ReplayKeptOrRecovered(s, (&Server{Server: s}).replayDocumentAskV2),
+		KeyedFor: askDryRunKey,
 		IDs:      documentkit.V2DocumentIDs(),
-		Refusals: AskOpenRefusals(core.ProjectDocumentRefusals()...),
+		Refusals: askDryRunRefusals(AskOpenRefusals(core.ProjectDocumentRefusals()...)),
 	}
 })

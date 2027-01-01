@@ -1,5 +1,7 @@
 package core
 
+import "slices"
+
 type RouteIndexV2Entry struct {
 	Method       string              `json:"method"`
 	Path         string              `json:"path"`
@@ -9,10 +11,25 @@ type RouteIndexV2Entry struct {
 	Resource     string              `json:"resource"`
 	Kind         string              `json:"kind"`
 	Key          string              `json:"key"`
+	Query        []string            `json:"query" description:"The query keys the route reads, in order, session among them where the route takes a session; the route refuses any other key, 400 QUERY_KEY_UNKNOWN."`
 	TimeFields   []string            `json:"time_fields"`
 	Position     *RouteIndexPosition `json:"position"`
 	List         *RouteIndexList     `json:"list"`
 	CrossProject bool                `json:"cross_project"`
+}
+
+// RouteIndexQueryOf lists the query keys that the route's decoder reads, in order: every key its
+// query declares, and session unless the route takes none (NoSession).
+func RouteIndexQueryOf(route ApiRoute) []string {
+	query, err := CompileV2Query(route.Query)
+	if err != nil {
+		return []string{}
+	}
+	keys := query.Declared()
+	if route.NoSession {
+		keys = slices.DeleteFunc(keys, func(key string) bool { return key == "session" })
+	}
+	return keys
 }
 
 type RouteIndexPosition struct {

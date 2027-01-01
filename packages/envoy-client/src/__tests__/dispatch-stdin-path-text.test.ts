@@ -499,9 +499,15 @@ const lookups: Record<string, unknown> = {
     answers: [],
     followers: [],
   },
-  // A server with no ask preflight: an ask's dry run reads the route list to learn which checks
-  // it can ask the server for.
-  "/api/v2": { items: [] },
+  // An older server: its route list names no query keys, so no ask write takes the dry run. An
+  // ask's dry run reads the list to learn which checks it can ask the server for.
+  "/api/v2": {
+    items: [
+      { method: "POST", path: "/api/v2/issues/{key}/asks" },
+      { method: "POST", path: "/api/v2/artifacts/{id}/asks" },
+      { method: "PATCH", path: "/api/v2/asks/{id}" },
+    ],
+  },
   "/api/v1/issues/INFRA-6037": {
     key: "INFRA-6037",
     primary_artifact_id: ARTIFACT_ID,

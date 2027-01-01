@@ -14,9 +14,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 )
 
-func (rig pictureRig) preflightEdit(t *testing.T, askID string, body map[string]any) *httptest.ResponseRecorder {
+// dryRunEdit checks an edit of the session's ask as PATCH /api/v2/asks/{id} would, with dry_run=true.
+func (rig pictureRig) dryRunEdit(t *testing.T, askID string, body map[string]any) *httptest.ResponseRecorder {
 	t.Helper()
-	return apitest.SessionRequest(t, rig.handler, http.MethodPost, "/api/v2/asks/"+askID+"/preflight", body)
+	return apitest.SessionRequest(t, rig.handler, http.MethodPatch, "/api/v2/asks/"+askID+"?dry_run=true", body)
 }
 
 func requireQuestion(t *testing.T, what string, rig pictureRig, askID, want string) {
@@ -101,7 +102,7 @@ func TestAPictureTheWordingShowsIsShownOnce(t *testing.T) {
 	}
 }
 
-// A block ask's pictures are its document's: each edit route and the edit preflight refuse
+// A block ask's pictures are its document's: each edit route and the edit's dry run refuse
 // pictures, and uploads alone, before anything is stored.
 func TestABlockAskRefusesPictures(t *testing.T) {
 	t.Parallel()
@@ -125,8 +126,8 @@ func TestABlockAskRefusesPictures(t *testing.T) {
 	}{
 		{"PATCH /api/v1/asks/{id}", http.MethodPatch, "/api/v1/asks/" + askID, map[string]any{"pictures": []picture{ridge}, "actor": actor}},
 		{"PATCH /api/v2/asks/{id}", http.MethodPatch, "/api/v2/asks/" + askID, map[string]any{"pictures": []picture{ridge}, "actor": actor}},
-		{"the edit preflight with pictures", http.MethodPost, "/api/v2/asks/" + askID + "/preflight", map[string]any{"pictures": []picture{ridge}, "actor": actor}},
-		{"the edit preflight with uploads alone", http.MethodPost, "/api/v2/asks/" + askID + "/preflight", map[string]any{"uploads": []any{plannedUpload("cliff.png")}, "actor": actor}},
+		{"the edit's dry run with pictures", http.MethodPatch, "/api/v2/asks/" + askID + "?dry_run=true", map[string]any{"pictures": []picture{ridge}, "actor": actor}},
+		{"the edit's dry run with uploads alone", http.MethodPatch, "/api/v2/asks/" + askID + "?dry_run=true", map[string]any{"uploads": []any{plannedUpload("cliff.png")}, "actor": actor}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			refused := apitest.SessionRequest(t, handler, row.method, row.path, row.body)
@@ -144,15 +145,15 @@ func TestABlockAskRefusesPictures(t *testing.T) {
 	}
 }
 
-// The edit preflight gives a planned upload the slug past a retired document's, as the upload then
+// The edit's dry run gives a planned upload the slug past a retired document's, as the upload then
 // does, and the edit naming that upload stores its address.
-func TestAnEditPreflightPlansTheSlugARetiredDocumentLeavesTaken(t *testing.T) {
+func TestAnEditDryRunPlansTheSlugARetiredDocumentLeavesTaken(t *testing.T) {
 	t.Parallel()
 	rig := newPictureRig(t, "A retired slug before an edit's picture")
 	retired := rig.retireDocument(t, "Ridge PNG")
 	askID := rig.ask(t, "Which ridge?")
 
-	requireNoContent(t, "the edit preflight of an upload whose slug a retired document holds", rig.preflightEdit(t, askID, map[string]any{
+	requireNoContent(t, "the edit's dry run of an upload whose slug a retired document holds", rig.dryRunEdit(t, askID, map[string]any{
 		"question": "Which ridge now?", "uploads": []any{plannedUpload("ridge.png")}, "actor": apitest.SessionActor(),
 	}))
 	uploaded := apitest.UploadImage(t, rig.handler, rig.key, "ridge.png", "ridge.png")
@@ -167,9 +168,9 @@ func TestAnEditPreflightPlansTheSlugARetiredDocumentLeavesTaken(t *testing.T) {
 	requireQuestion(t, "after the edit", rig, askID, "Which ridge now?\n\n"+rig.paragraphOf(t, ridge))
 }
 
-// The edit preflight refuses another session's ask, a resolved ask and an ask on a closed issue
+// The edit's dry run refuses another session's ask, a resolved ask and an ask on a closed issue
 // with the answer PATCH /api/v2/asks/{id} gives the same edit, with uploads or without.
-func TestAnEditPreflightRefusesAsThePatchDoes(t *testing.T) {
+func TestAnEditDryRunRefusesAsThePatchDoes(t *testing.T) {
 	t.Parallel()
 	rig := newPictureRig(t, "Edits refused alike")
 	resolved := rig.ask(t, "Which ridge, before it was settled?")
@@ -200,17 +201,17 @@ func TestAnEditPreflightRefusesAsThePatchDoes(t *testing.T) {
 			withUploads := edit()
 			withUploads["uploads"] = []any{plannedUpload("ridge.png")}
 			for name, body := range map[string]map[string]any{"without uploads": edit(), "with uploads": withUploads} {
-				refusedAlike(t, "the edit preflight "+name, rig.preflightEdit(t, row.askID, body), patched)
+				refusedAlike(t, "the edit's dry run "+name, rig.dryRunEdit(t, row.askID, body), patched)
 			}
 			requireQuestion(t, "after the refusals", rig, row.askID, before)
 		})
 	}
 }
 
-// The edit preflight takes a null urgency, as PATCH /api/v2/asks/{id} does, and the edit with that
+// The edit's dry run takes a null urgency, as PATCH /api/v2/asks/{id} does, and the edit with that
 // null keeps the ask's urgency: this is why the closed-set test lists null for both members. An
 // urgency outside the set is refused by both alike.
-func TestAnEditPreflightTakesANullUrgencyAsThePatchDoes(t *testing.T) {
+func TestAnEditDryRunTakesANullUrgencyAsThePatchDoes(t *testing.T) {
 	t.Parallel()
 	rig := newPictureRig(t, "A null urgency")
 	askID := rig.askOn(t, rig.key, map[string]any{"question": "Which ridge?", "urgency": "high"})
@@ -221,14 +222,14 @@ func TestAnEditPreflightTakesANullUrgencyAsThePatchDoes(t *testing.T) {
 		return apitest.SessionRequest(t, rig.handler, http.MethodPatch, "/api/v2/asks/"+askID, edit(urgency))
 	}
 
-	requireNoContent(t, "the edit preflight with a null urgency", rig.preflightEdit(t, askID, edit(nil)))
+	requireNoContent(t, "the edit's dry run with a null urgency", rig.dryRunEdit(t, askID, edit(nil)))
 	apitest.RequireTaken(t, "the edit with a null urgency", patch(nil), http.StatusOK)
 	var urgency string
 	if err := rig.database.Pool.QueryRow(t.Context(), `select urgency from asks where id = $1`, askID).Scan(&urgency); err != nil || urgency != "high" {
 		t.Fatalf("after the edit with a null urgency the ask's urgency is %q (%v), want high kept", urgency, err)
 	}
 	requireQuestion(t, "after the edit with a null urgency", rig, askID, "Which ridge now?")
-	refusedAlike(t, "the edit preflight with an urgency outside the set", rig.preflightEdit(t, askID, edit("whenever")), patch("whenever"))
+	refusedAlike(t, "the edit's dry run with an urgency outside the set", rig.dryRunEdit(t, askID, edit("whenever")), patch("whenever"))
 }
 
 // authoredAsk opens the session's ask as the current CLI does, with its authored wording and its
@@ -278,7 +279,7 @@ func TestClearingPicturesKeepsAPictureParagraphTheAuthorTyped(t *testing.T) {
 	requireQuestion(t, "after the reword", rig, askID, "Which ridge now?")
 }
 
-// A block ask's references are its document's: each edit route and the edit preflight refuse a
+// A block ask's references are its document's: each edit route and the edit's dry run refuse a
 // reference, and the question stays.
 func TestABlockAskRefusesAReference(t *testing.T) {
 	t.Parallel()
@@ -287,11 +288,8 @@ func TestABlockAskRefusesAReference(t *testing.T) {
 	apitest.AwaitNoSettlementOwed(t, database)
 	before := testserver.ReadBlockAsk(t, handler, askID).Question
 	target := "dispatch://" + issue.Key + "/spec"
-	for _, path := range []string{"/api/v1/asks/" + askID, "/api/v2/asks/" + askID, "/api/v2/asks/" + askID + "/preflight"} {
+	for _, path := range []string{"/api/v1/asks/" + askID, "/api/v2/asks/" + askID, "/api/v2/asks/" + askID + "?dry_run=true"} {
 		method := http.MethodPatch
-		if strings.HasSuffix(path, "/preflight") {
-			method = http.MethodPost
-		}
 		refused := apitest.SessionRequest(t, handler, method, path, map[string]any{"ref": target, "actor": apitest.SessionActor()})
 		if code, _ := testserver.RefusalOf(t, refused); refused.Code != http.StatusBadRequest || code != apicode.AskBlockText.Name() {
 			t.Errorf("%s %s: status=%d body=%s, want 400 %s", method, path, refused.Code, refused.Body.String(), apicode.AskBlockText.Name())

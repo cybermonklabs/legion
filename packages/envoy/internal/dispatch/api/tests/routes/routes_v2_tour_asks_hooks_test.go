@@ -3,6 +3,7 @@
 package routes_test
 
 import (
+	"encoding/base64"
 	"net/http"
 	"net/url"
 	"slices"
@@ -95,7 +96,16 @@ func TestTheAskListOfASourceAnswersItsQuestionMap(t *testing.T) {
 
 type questionRow struct{ block, ask, ref string }
 
-func TestAskPreflightDoesNotClaimOrReplayARequestKey(t *testing.T) {
+// dryRunQuery is the query of a dry run of an ask write.
+var dryRunQuery = url.Values{"dry_run": {"true"}}
+
+// planned is one image upload that a dry run plans, as the upload of the test image would send it.
+func planned() []map[string]any {
+	content := apitest.PngBytes("plan.png")
+	return []map[string]any{{"name": "plan.png", "size": len(content), "mime": "image/png", "header": base64.StdEncoding.EncodeToString(content)}}
+}
+
+func TestAnAskDryRunDoesNotClaimOrReplayARequestKey(t *testing.T) {
 	t.Parallel()
 	tour := testserver.NewRouteTour(t)
 	for _, owner := range []struct {
@@ -124,29 +134,39 @@ func TestAskPreflightDoesNotClaimOrReplayARequestKey(t *testing.T) {
 				t.Fatalf("the keyed create left %d asks on the %s, want one", count, owner.name)
 			}
 
-			preflight := tour.RequireMounted(t, http.MethodPost, owner.path+"/preflight")
-			request.Body = map[string]string{"question": "Which way should the next ask go?"}
+			dryRun := request
+			dryRun.Query = dryRunQuery
+			dryRun.Body = map[string]any{"question": "Which way should the next ask go?"}
+			planning := dryRun
+			planning.Body = map[string]any{"question": "Which way should the next ask go?", "uploads": planned()}
 			fresh := uuid.NewString()
-			for _, key := range []string{"", used, fresh} {
-				response := tour.Send(t, preflight, request, key)
-				if response.Code != http.StatusNoContent || response.Body.Len() != 0 ||
-					len(response.Header().Values(contracts.IdempotencyKeyHeader)) != 0 ||
-					len(response.Header().Values(contracts.IdempotencyReplayedHeader)) != 0 {
-					t.Errorf("preflight with key %q: status=%d headers=%v body=%s, want 204 without a body or request-key headers",
-						key, response.Code, response.Header(), response.Body.String())
+			for _, sent := range []testserver.TourRequest{dryRun, planning} {
+				for _, key := range []string{"", used, fresh} {
+					response := tour.Send(t, create, sent, key)
+					if response.Code != http.StatusNoContent || response.Body.Len() != 0 ||
+						len(response.Header().Values(contracts.IdempotencyKeyHeader)) != 0 ||
+						len(response.Header().Values(contracts.IdempotencyReplayedHeader)) != 0 {
+						t.Errorf("dry run %v with key %q: status=%d headers=%v body=%s, want 204 without a body or request-key headers",
+							sent.Body, key, response.Code, response.Header(), response.Body.String())
+					}
 				}
 			}
+			planning.Query = nil
+			written := tour.Send(t, create, planning, uuid.NewString())
+			if code, _ := testserver.RefusalOf(t, written); written.Code != http.StatusBadRequest || code != "INVALID_ASK" {
+				t.Errorf("a create with uploads and no dry run: %d %s, want 400 INVALID_ASK", written.Code, written.Body.String())
+			}
 			if keys := apitest.RequestKeysNaming(t, tour.Database, used, fresh); len(keys) != 1 || keys[used] != kept {
-				t.Errorf("preflight changed the request key store: rows=%v, want only the create's existing row", keys)
+				t.Errorf("the dry runs changed the request key store: rows=%v, want only the create's existing row", keys)
 			}
 			if count := countAsks(); count != 1 {
-				t.Errorf("preflight left %d asks on the %s, want only the existing ask", count, owner.name)
+				t.Errorf("the dry runs and the refused create left %d asks on the %s, want only the existing ask", count, owner.name)
 			}
 		})
 	}
 }
 
-func TestAskEditPreflightDoesNotClaimOrReplayARequestKey(t *testing.T) {
+func TestAnAskEditDryRunDoesNotClaimOrReplayARequestKey(t *testing.T) {
 	t.Parallel()
 	tour := testserver.NewRouteTour(t)
 	askID := tour.Ask(t, tour.Issue(t))
@@ -168,22 +188,32 @@ func TestAskEditPreflightDoesNotClaimOrReplayARequestKey(t *testing.T) {
 		t.Fatalf("the keyed reword left %d asks with its question, want one", count)
 	}
 
-	preflight := tour.RequireMounted(t, http.MethodPost, "/asks/{id}/preflight")
-	request.Body = map[string]string{"question": "Which way should the tour go next?"}
+	dryRun := request
+	dryRun.Query = dryRunQuery
+	dryRun.Body = map[string]any{"question": "Which way should the tour go next?"}
+	planning := dryRun
+	planning.Body = map[string]any{"question": "Which way should the tour go next?", "uploads": planned()}
 	fresh := uuid.NewString()
-	for _, key := range []string{"", used, fresh} {
-		response := tour.Send(t, preflight, request, key)
-		if response.Code != http.StatusNoContent || response.Body.Len() != 0 ||
-			len(response.Header().Values(contracts.IdempotencyKeyHeader)) != 0 ||
-			len(response.Header().Values(contracts.IdempotencyReplayedHeader)) != 0 {
-			t.Errorf("edit preflight with key %q: status=%d headers=%v body=%s, want 204 without a body or request-key headers",
-				key, response.Code, response.Header(), response.Body.String())
+	for _, sent := range []testserver.TourRequest{dryRun, planning} {
+		for _, key := range []string{"", used, fresh} {
+			response := tour.Send(t, edit, sent, key)
+			if response.Code != http.StatusNoContent || response.Body.Len() != 0 ||
+				len(response.Header().Values(contracts.IdempotencyKeyHeader)) != 0 ||
+				len(response.Header().Values(contracts.IdempotencyReplayedHeader)) != 0 {
+				t.Errorf("edit dry run %v with key %q: status=%d headers=%v body=%s, want 204 without a body or request-key headers",
+					sent.Body, key, response.Code, response.Header(), response.Body.String())
+			}
 		}
 	}
+	planning.Query = nil
+	written := tour.Send(t, edit, planning, uuid.NewString())
+	if code, _ := testserver.RefusalOf(t, written); written.Code != http.StatusBadRequest || code != "INVALID_ASK" {
+		t.Errorf("an edit with uploads and no dry run: %d %s, want 400 INVALID_ASK", written.Code, written.Body.String())
+	}
 	if keys := apitest.RequestKeysNaming(t, tour.Database, used, fresh); len(keys) != 1 || keys[used] != kept {
-		t.Errorf("the edit preflight changed the request key store: rows=%v, want only the reword's existing row", keys)
+		t.Errorf("the edit dry runs changed the request key store: rows=%v, want only the reword's existing row", keys)
 	}
 	if count := keptQuestion(); count != 1 {
-		t.Errorf("the edit preflight changed the ask: %d asks keep the reword's question, want one", count)
+		t.Errorf("the edit dry runs and the refused edit changed the ask: %d asks keep the reword's question, want one", count)
 	}
 }
