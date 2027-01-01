@@ -1080,7 +1080,7 @@ filegroup(
     visibility = ["//packages/dispatch:__pkg__"],
 )
 
-tool_harness_test(
+harness_test(
     name = "squawk_migrations_test",
     size = "small",
     src = "squawk-migrations.test.sh",
