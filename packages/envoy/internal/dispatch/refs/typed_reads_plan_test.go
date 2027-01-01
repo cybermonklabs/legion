@@ -69,11 +69,11 @@ func TestAnEditReadsNoOtherLinkOfItsDocumentForTheTypedNodes(t *testing.T) {
 		t.Fatalf("the read sent %d statements, want 1", len(recorder.statements))
 	}
 	statement := recorder.statements[0].sql
-	connection, err := database.Pool.Acquire(ctx)
+	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
-		t.Fatalf("take a connection: %v", err)
+		t.Fatalf("begin the plans' transaction: %v", err)
 	}
-	defer connection.Release()
+	defer tx.Rollback(ctx)
 
 	tables := []string{"block_refs", "graph_nodes", "graph_tuples", "document_blocks", "asks"}
 	var cleared []string
@@ -89,7 +89,7 @@ func TestAnEditReadsNoOtherLinkOfItsDocumentForTheTypedNodes(t *testing.T) {
 	}{{"fresh statistics", []string{"analyze " + strings.Join(tables, ", ")}}, {"no statistics", cleared}} {
 		t.Run(statistics.name, func(t *testing.T) {
 			planned := func(sql string) json.RawMessage {
-				return explaintest.AnalyzedGenericPlan(t, ctx, connection, "typed_read", sql,
+				return explaintest.AnalyzedGenericPlan(t, ctx, tx, "typed_read", sql,
 					[]string{"uuid", "text"}, []string{"'" + document.artifact + "'", "'" + document.refKey + "'"},
 					append([]string{"set local enable_seqscan = off"}, statistics.settings...)...)
 			}
