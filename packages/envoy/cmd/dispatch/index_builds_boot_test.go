@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"maps"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -542,13 +541,7 @@ func startPartialIndexScan(t *testing.T, database *store.Store, index, table str
 
 func runDispatchCommand(t *testing.T, binary, databaseURL string, args ...string) (int, string) {
 	t.Helper()
-	out, err := dispatchCommand(t, binary, map[string]string{"DATABASE_URL": databaseURL, "DISPATCH_NATS_DISABLED": "1"}, args...).CombinedOutput()
-	code := 0
-	var exit *exec.ExitError
-	if errors.As(err, &exit) && exit.ExitCode() >= 0 {
-		code = exit.ExitCode()
-	} else if err != nil {
-		t.Fatalf("run %s %s: %v\n%s", filepath.Base(binary), strings.Join(args, " "), err, out)
-	}
-	return code, strings.TrimRight(string(out), "\n")
+	cmd := dispatchCommand(t, binary, map[string]string{"DATABASE_URL": databaseURL, "DISPATCH_NATS_DISABLED": "1"}, args...)
+	out, err := cmd.CombinedOutput()
+	return exitCode(t, cmd, err, string(out)), strings.TrimRight(string(out), "\n")
 }

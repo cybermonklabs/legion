@@ -62,6 +62,13 @@ export function useInboxSendHold(
   };
 }
 
+export function useDrawnThroughOwnAnswer<T>(askId: string, value: T): T {
+  const held = useInboxSendHold(AskAnswerWritesContext, "answer", askId)?.pending === true;
+  const drawn = useRef({ askId, value });
+  if (!held || drawn.current.askId !== askId) drawn.current = { askId, value };
+  return drawn.current.value;
+}
+
 interface AskSendMark {
   readonly id: string;
   readonly press: AskPress | undefined;

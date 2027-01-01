@@ -86,9 +86,9 @@ func TestTheOriginsLayerAsksByTheReaderOfEachStatementOfAMessagesThread(t *testi
 func TestTheReasonOfAFailedRetryGoesByTheReaderWhoAsksForTheAttempts(t *testing.T) {
 	t.Parallel()
 	hook := &apitest.StatementHook{Request: "the retry of the message"}
-	var message string
+	var message, toRole string
 	w := newReasonWorld(t, hook, func(w *reasonWorld) {
-		message = w.addressed(t, apitest.SightHiddenSession)
+		message, toRole = w.addressed(t, apitest.SightHiddenSession), w.failedRoleMessage(t)
 		apitest.SeedExec(t, w.Rig.Database, "fail the message to retry", `update message_deliveries set state = 'failed' where message_id = $1::uuid`, message)
 	})
 	become := func(visibility string) func() {
@@ -105,20 +105,23 @@ func TestTheReasonOfAFailedRetryGoesByTheReaderWhoAsksForTheAttempts(t *testing.
 	w.Rig.Handler = hook.On(w.Rig.Handler)
 	rows := &reasonRows{reasonWorld: w}
 	rows.retry("POST /api/v2/messages/{id}/deliveries", message, apitest.SightHiddenSession, reasonsOnRetriedMessage, w.outsider)
-	retry := rows.rows[0]
+	rows.retry("POST /api/v2/messages/{id}/deliveries", toRole, "", reasonsOnRetriedRoleMessage, w.outsider)
+	for index, to := range []string{"the project's agent", "the project's role"} {
+		retry := rows.rows[index]
+		requireReasons(t, "the retry to "+to+" while the reader sees the project", retry.answer(t, w.outsider), retry.reasons(true))
 
-	requireReasons(t, "the retry while the reader sees the agent", retry.answer(t, w.outsider), retry.reasons(true))
-
-	sent := 0
-	hook.SQL = "select exists (select 1 from withheld)"
-	hook.Before = func() {
-		sent++
-		become(model.ProjectPrivate)()
-	}
-	hook.After = open
-	requireReasons(t, "the retry with the agent's project private for the length of the statement", retry.answer(t, w.outsider), retry.reasons(false))
-	if sent != 1 {
-		t.Fatalf("the retry sent the statement %d times, want once", sent)
+		sent := 0
+		hook.SQL = "select exists (select 1 from withheld)"
+		hook.Before = func() {
+			sent++
+			become(model.ProjectPrivate)()
+		}
+		hook.After = open
+		requireReasons(t, "the retry to "+to+" with the project private for the length of the statement", retry.answer(t, w.outsider), retry.reasons(false))
+		if sent != 1 {
+			t.Fatalf("the retry to %s sent the statement %d times, want once", to, sent)
+		}
+		hook.Before, hook.After = nil, nil
 	}
 }
 

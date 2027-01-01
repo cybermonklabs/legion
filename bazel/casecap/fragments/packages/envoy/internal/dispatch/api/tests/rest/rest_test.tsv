@@ -49,7 +49,7 @@
 ["TestAKeyedRequestThatWritesNothingLeavesItsKeyUncommitted"]	300
 ["TestAKeyedWriteItsClientClosedFinishesWithNoErrorLine"]	300
 ["TestALateIndexPublishesTheMentionsNoReadCouldHaveListed"]	300
-["TestALateIndexThatLeavesNoMentionUnpublishedAppendsNoEvent"]	300
+["TestALateIndexThatLeavesNoMentionUnpublishedAppendsOneEventThatMovesNone"]	300
 ["TestALensOnARemovedBlockOrARetiredDocumentNamesItsParent"]	300
 ["TestAListInsertedAfterAListTheSameEditDeletesIsKept"]	300
 ["TestAListOfAnOwnerNoRowHoldsKeepsNothing"]	300

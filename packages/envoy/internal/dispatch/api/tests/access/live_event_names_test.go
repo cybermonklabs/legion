@@ -161,6 +161,7 @@ func TestAFailedQuestionHidesWhatItAskedAboutAndTheEventGoesOut(t *testing.T) {
 		"about check results":     {"select r.id::text, r.role from check_results r", []string{result}},
 		"about answered messages": {"select m.id::text from messages m where m.id = any", []string{words}},
 		"about cited items":       {"select d.id::text from artifacts d where d.id = any", []string{question}},
+		"about runs of a step":    {"select t.to_id, n.id, n.attributes, n.made_by", nil},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -259,6 +260,37 @@ func TestAnAnswerInADirectConversationHidesTheTextThatItRepeats(t *testing.T) {
 			}
 			if payload := string(event.Payload.(json.RawMessage)); strings.Contains(payload, "The words") != tc.keeps || !strings.Contains(payload, "An answer") {
 				t.Errorf("the event holds %s, want the repeated text in it: %t", payload, tc.keeps)
+			}
+		})
+	}
+}
+
+// TestARunsAttemptIsThePlaceThatItsReaderCounts cuts the event of a run whose stored attempt is 3. Its reader gets the place that was
+// counted for them, and 1 where none was. Controls: a reader of every project gets the stored attempt, and so does everyone in an event of
+// another kind.
+func TestARunsAttemptIsThePlaceThatItsReaderCounts(t *testing.T) {
+	t.Parallel()
+	const run = "00000000-0000-4000-8000-000000000001"
+	counted := core.EventNames{Attempts: map[string]int{run: 2}}
+	for name, tc := range map[string]struct {
+		kind             string
+		names            core.EventNames
+		seesEveryProject bool
+		want             string
+	}{
+		"counted":                         {model.StepRecordedEventType, counted, false, `"attempt":2`},
+		"not counted":                     {model.StepRecordedEventType, core.EventNames{}, false, `"attempt":1`},
+		"to a reader of every project":    {model.StepRecordedEventType, counted, true, `"attempt":3`},
+		"an event of a mention's attempt": {"comment.delivery", counted, false, `"attempt":3`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			event := model.Event{Type: tc.kind, Payload: json.RawMessage(`{"id":"` + run + `","attempt":3}`)}
+			if _, err := (&core.Server{}).ProjectEventRelationships(t.Context(), &event, model.Viewer{Open: true, AnyPrivate: true}, func() bool { return tc.seesEveryProject }, tc.names); err != nil {
+				t.Fatal(err)
+			}
+			if payload := string(event.Payload.(json.RawMessage)); !strings.Contains(payload, tc.want) {
+				t.Errorf("the event holds %s, want %s", payload, tc.want)
 			}
 		})
 	}

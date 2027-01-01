@@ -459,7 +459,7 @@ func TestThePremortemRouteCountsItsRetirementsEventOnceItCommits(t *testing.T) {
 	rig := testserver.NewPremortemRigOn(t, testserver.TestServerOptions{Metrics: registry})
 	testserver.AwaitSettledDocuments(t, rig.Database)
 	path := "/api/v1/issues/" + rig.Issue + "/artifacts/" + rig.Slug + "/premortem-convert"
-	rig.Deps.Events.Count(registry)
+	t.Cleanup(rig.Deps.Events.Count(registry, rig.Database.Pool))
 	beforeRows := apitest.EventTypeRows(t, rig.Database)
 
 	previewed := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, path, map[string]any{"prevented_by": rig.PremortemMap(), "dry_run": true}, "alice")

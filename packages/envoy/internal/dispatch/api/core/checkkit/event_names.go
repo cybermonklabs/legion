@@ -9,9 +9,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// ReadEventNames lists the agents that the events of a page name beside their authors, for the caller to ask about, and reads which of
-// the check results, of the answered messages and of the cited items viewer may read. Where a part of that cannot be read, it answers
-// the rest and the failure.
+// ReadEventNames lists the agents that the events of a page name beside their authors, for the caller to ask about, reads which of
+// the check results, of the answered messages and of the cited items viewer may read, and counts the attempts of the runs that the
+// events tell of. Where a part of that cannot be read, it answers the rest and the failure.
 func (s *Server) ReadEventNames(ctx context.Context, viewer model.Viewer, events []model.Event) (sessions []string, names core.EventNames, err error) {
 	var failures []error
 	cuts := make([]core.EventCut, 0, len(events))

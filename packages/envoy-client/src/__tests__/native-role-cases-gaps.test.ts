@@ -29,9 +29,10 @@ const fromOne = (texts: readonly string[]) =>
 const readsFromStart = (bench: Bench) =>
   bench.asked("catchup").filter((text) => text.endsWith(" after 0"));
 
-async function untilReadFromStart(bench: Bench) {
-  for (let i = 0; i < 100 && readsFromStart(bench).length === 0; i += 1) await bench.run(0.05);
-  expect(readsFromStart(bench)).not.toEqual([]);
+async function untilReadFromStart(bench: Bench, reads = 1, seconds = 5) {
+  const until = bench.now + seconds;
+  while (bench.now < until && readsFromStart(bench).length < reads) await bench.run(0.05);
+  expect(readsFromStart(bench)).toHaveLength(reads);
 }
 
 async function heldWith(savedGap: number | null) {
@@ -207,6 +208,42 @@ describe("a page that shows a new gap", () => {
     });
   }
 
+  for (const word of ["open", "not-now"] as const) {
+    test(`G5, tenth run: the mailbox is restored twice, the second gap is put off, the connection breaks, the host ${word === "open" ? "still has the first gap open" : "then puts the first gap off"}, and all that it has not had comes in order`, async () => {
+      const bench = await heldWith(null);
+      const words = { "gap 100": "open", "gap 200": "not-now" } as const;
+      bench.host = (what) => (what === "gap 100" || what === "gap 200" ? words[what] : "handled");
+      mailboxLost(bench, 100, fromOne(names(1, 2)));
+      bench.service.push("reviewer");
+      await bench.run(1);
+      expect(bench.hears()).toEqual(["gap 100", ...names(1, 2)]);
+      mailboxLost(bench, 200, fromOne(names(3, 5)));
+      bench.service.push("reviewer");
+      await bench.run(1);
+      expect(bench.hears()).toEqual(["gap 200"]);
+      bench.program.loseConnection();
+      if (word === "not-now") bench.answer("gap 100", word);
+      bench.host = () => "handled";
+      await bench.run(MINUTE);
+      const again = word === "open" ? [] : ["gap 100"];
+      expect(bench.hears()).toEqual([...again, "gap 200", ...names(3, 5)]);
+      expect(bench.service.waiting()).toBe(0);
+    });
+  }
+
+  test("G5, eleventh run: one message is open at the host, the mailbox is restored, the connection breaks, and the gap and the new messages come beside that message", async () => {
+    const bench = await heldWith(null);
+    bench.host = (what) => (what === "old1" ? "open" : "handled");
+    stored(bench, ["old1"]);
+    bench.service.push("reviewer");
+    await bench.run(1);
+    mailboxLost(bench, 100, fromOne(names(1, 3)));
+    bench.program.loseConnection();
+    await bench.run(MINUTE);
+    expect(bench.hears()).toEqual(["old1", "gap 100", ...names(1, 3)]);
+    expect(bench.service.waiting()).toBe(0);
+  });
+
   test("G5, 6: page after page shows a new gap, the first read from the start goes at once, the next ones after pauses that double up to a minute, and at once again after a quiet minute", async () => {
     const bench = await held();
     bench.service.pageSize = 2;
@@ -220,7 +257,7 @@ describe("a page that shows a new gap", () => {
       bench.service.push("reviewer");
       await bench.run(0.3);
       roleOf(bench).gapAt = nth + 1;
-      while (readsFromStart(bench).length < 2) await bench.run(0.1);
+      await untilReadFromStart(bench, 2, 2 * MINUTE);
       await bench.run(1);
       const [, dropped = 0, again = 0] = bench.askedAt("catchup");
       expect([nth, again - dropped - 0.5]).toEqual([nth, expect.closeTo(pause, 1)]);

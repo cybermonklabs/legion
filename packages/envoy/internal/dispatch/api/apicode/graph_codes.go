@@ -5,7 +5,7 @@ import (
 )
 
 var (
-	// BlockIndexOwed's Retry-After is the reconciliation period, not an indexing deadline.
+	// BlockIndexOwed's Retry-After is the wait for the pass and for one run of it, not an indexing deadline.
 	// Retry a keyed refusal as a new request under a new key; the old key replays its refusal.
 	BlockIndexOwed = both("BLOCK_INDEX_OWED", http.StatusConflict, "The document's newest version is not indexed yet, so a block of it cannot be named now and nothing was written. Retry after the seconds Retry-After gives, as a new request: the same Idempotency-Key gets this answer again.")
 )

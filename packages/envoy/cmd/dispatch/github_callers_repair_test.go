@@ -13,7 +13,9 @@ import (
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 const ciRepairCensusRepo = "acme/repaired"
@@ -36,7 +38,8 @@ func (c *ciRepairCensus) drive(t *testing.T, natsClient *envoybustest.Client, da
 		t.Fatalf("provision the CI evidence streams: %v", err)
 	}
 	seedCIRepairReceipts(t, natsClient, database.Pool, sha)
-	step, err := ciRepairStep(natsClient, database, app, apiBase, counted, nil)
+	step, err := ciRepairStep(natsClient, database, app, apiBase, counted, nil,
+		cievents.DefaultWaits, metrics.New())
 	if err != nil || step == nil {
 		t.Fatalf("build the CI repair step: %v, %v", step, err)
 	}
