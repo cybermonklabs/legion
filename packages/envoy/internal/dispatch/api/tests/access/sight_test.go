@@ -88,7 +88,7 @@ func TestEveryRowHoldsAHiddenViewerByItsClass(t *testing.T) {
 	t.Parallel()
 	fixture := testserver.NewSightFixtureServing(t, apptest.RegisterModules)
 	table := testserver.ServedRoutes(fixture.Rig.Served)
-	mounted := len(api.ServerRouteIndexForTest(fixture.Rig.Served)) + len(api.ServerRouteIndexV2ForTest(fixture.Rig.Served))
+	mounted := api.ServerMountedRoutesForTest(fixture.Rig.Served)
 	walk := func(t *testing.T, hiddenPrivate bool) {
 		t.Helper()
 		walked, ran := 0, 0

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -85,7 +84,8 @@ var keptAnswers = map[string]keptAnswer{
 }
 
 func keptAnswerOf(route core.ApiRoute) keptAnswer {
-	names := keptAnswers[route.Method+" "+strings.TrimPrefix(route.Pattern, core.VersionPrefix(route.Version))]
+	row := route.RowAddress()
+	names := keptAnswers[row.Method+" "+row.Pattern]
 	if names == keptUnstated && apiaccess.SightHoldsNoRow(route.Sight) {
 		return keptNoProject
 	}

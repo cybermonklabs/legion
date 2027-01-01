@@ -212,6 +212,7 @@ var WithinHandlerScopeForTest = withinHandlerScope
 var ServerFenceDaemonWritesForTest = (*server).fenceDaemonWrites
 
 var (
+	KeptAnswerOfForTest          = keptAnswerOf
 	UnstatedKeptAnswersForTest   = unstatedKeptAnswers
 	RecoveredNamingWritesForTest = recoveredNamingWrites
 )

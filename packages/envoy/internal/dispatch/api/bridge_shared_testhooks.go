@@ -544,6 +544,10 @@ func ServerRouteIndexForTest(v *server) []core.RouteIndexEntry { return v.RouteI
 
 func ServerRouteIndexV2ForTest(v *server) []core.RouteIndexV2Entry { return v.RouteIndexV2 }
 
+func ServerMountedRoutesForTest(v *server) int {
+	return len(v.RouteIndex) + len(v.RouteIndexV2) + len(v.openAPIInternal.routes)
+}
+
 var ServerRouteRowsForTest = (*server).routeRows
 
 var ServerRoutesForTest = (*server).routes

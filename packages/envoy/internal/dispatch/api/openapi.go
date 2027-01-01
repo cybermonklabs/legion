@@ -1,7 +1,8 @@
 // openapi.go emits the OpenAPI 3.1 documents of the Dispatch HTTP API from the route table and the
-// Go types each of its routes takes and answers (INFRA-1406): one document per version of the API,
+// Go types each of its routes takes and answers: one document per version of the API,
 // /api/v1's from the route declarations and the Go types each states as its Shape, and /api/v2's
-// from the query, body and answer types each /api/v2 routeRow declares (dispatch://INFRA-4071, R6).
+// from the query, body and answer types each /api/v2 routeRow declares. The calls of /api/internal
+// have a document of their own, which the public two do not mention.
 // It is the one generator between the
 // server and its clients: the dashboard's and the CLI's TypeScript types are rendered from the
 // documents this file writes, so a route the table grows reaches them without anyone hand-writing
@@ -9,8 +10,8 @@
 //
 // Nothing here reads the database or opens a listener, as WriteRouteIndex needs neither: the table
 // with no test hook (routes() of a server with the hooks off) and reflection over the Go types its
-// routes name are the whole input of the two public documents, in both builds. The testhooks build
-// renders a third, the test hooks' own (openapi_testhooks.go), which the production build holds
+// routes name are the whole input of these three documents, in both builds. The testhooks build
+// renders a fourth, the test hooks' own (openapi_testhooks.go), which the production build holds
 // no line of.
 // `envoy-dispatch openapi` writes the ignored aggregates and their committed per-path/component
 // entries for the documents of its build; --check holds those entries to the emitter.
@@ -46,13 +47,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// OpenAPIDocumentPath and OpenAPIV2DocumentPath are the ignored aggregate outputs for /api/v1
-// and /api/v2, from the repository root. OpenAPITestHooksDocumentPath is the test hooks'
-// aggregate, which only the testhooks build renders (RenderOpenAPI). All three documents'
-// committed entries live in the directories with the same names without .json.
+// OpenAPIDocumentPath, OpenAPIV2DocumentPath and OpenAPIInternalDocumentPath are the ignored
+// aggregate outputs for /api/v1, /api/v2 and /api/internal, from the repository root.
+// OpenAPITestHooksDocumentPath is the test hooks' aggregate, which only the testhooks build renders
+// (RenderOpenAPI). Each document's committed entries live in the directory with the same name
+// without .json.
 const (
 	OpenAPIDocumentPath          = "packages/contracts/schemas/dispatch-openapi.json"
 	OpenAPIV2DocumentPath        = "packages/contracts/schemas/dispatch-openapi-v2.json"
+	OpenAPIInternalDocumentPath  = "packages/contracts/schemas/dispatch-openapi-internal.json"
 	OpenAPITestHooksDocumentPath = "packages/contracts/schemas/dispatch-openapi-test-hooks.json"
 )
 
@@ -63,7 +66,8 @@ const openAPISessionParameter = "the session the caller's credential acts for, w
 	"another (403 ACTOR_SESSION_MISMATCH)"
 
 // OpenAPIFile is one document `envoy-dispatch openapi` writes: the version of the API it
-// describes (0 for the test hooks of both versions), its aggregate output path, and its bytes.
+// describes (0 for /api/internal and for the test hooks of both versions), its aggregate output
+// path, and its bytes.
 type OpenAPIFile struct {
 	Version int
 	Path    string
@@ -71,24 +75,24 @@ type OpenAPIFile struct {
 }
 
 // RenderOpenAPI renders the OpenAPI 3.1 document of each version of the API, /api/v1's first,
-// each of every route that version mounts with no test hook, and after them, in the testhooks
-// build alone, the test hooks' own document (renderOpenAPIHooks), each two spaces to the level and
-// a newline at its end. So the two public documents are the same bytes in both builds. Two runs on
-// one tree write identical bytes: every map it walks is sorted and every list it writes is the
-// table's own order. The public documents are rendered in one call because the emitter's own
-// tables serve both, and a row of them is stale only when neither document reads it.
+// each of every route that version mounts with no test hook, then the document of /api/internal,
+// and after them, in the testhooks build alone, the test hooks' own document (renderOpenAPIHooks),
+// each two spaces to the level and a newline at its end. So the first three documents are the same
+// bytes in both builds. Two runs on one tree write identical bytes: every map it walks is sorted and
+// every list it writes is the table's own order. These three are rendered in one call because the
+// emitter's own tables serve them all, and a row of them is stale only when no document reads it.
 func RenderOpenAPI() ([]OpenAPIFile, error) {
 	documents, err := openAPIDocuments()
 	if err != nil {
 		return nil, err
 	}
 	files := make([]OpenAPIFile, 0, len(documents)+1)
-	for _, version := range []core.ApiVersion{core.ApiV1, core.ApiV2} {
-		rendered, err := encodeOpenAPISpec(version, documents[version].spec)
+	for _, document := range documents {
+		rendered, err := encodeOpenAPI(document.spec)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("write the %s document: %w", document.root, err)
 		}
-		files = append(files, OpenAPIFile{Version: int(version), Path: openAPIDocumentPathOf(version), Bytes: rendered})
+		files = append(files, OpenAPIFile{Version: document.version, Path: document.path, Bytes: rendered})
 	}
 	hooks, err := renderOpenAPIHooks()
 	if err != nil {
@@ -106,14 +110,6 @@ func encodeOpenAPI(spec *openapi31.Spec) ([]byte, error) {
 		return nil, err
 	}
 	return rendered.Bytes(), nil
-}
-
-func encodeOpenAPISpec(version core.ApiVersion, spec *openapi31.Spec) ([]byte, error) {
-	rendered, err := encodeOpenAPI(spec)
-	if err != nil {
-		return nil, fmt.Errorf("write the /api/v%d document: %w", version, err)
-	}
-	return rendered, nil
 }
 
 func openAPIDocumentPathOf(version core.ApiVersion) string {
@@ -788,6 +784,9 @@ func (e *openAPIEmitter) operation(route core.ApiRoute) (*openapi31.Operation, e
 	operation.WithDescription(route.Description)
 	facts := routeFactsOf(route)
 	operation.WithMapOfAnything(Extensions(mountedPolicy(route), facts))
+	if route.AtInternal() {
+		operation.WithMapOfAnythingItem("x-programs", route.Internal.Programs)
+	}
 
 	parameters, err := e.parameters(route, shape)
 	if err != nil {

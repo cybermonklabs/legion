@@ -303,7 +303,7 @@ func cliMemberOperations(t *testing.T, version core.ApiVersionForTest, routes []
 	if len(api.OpenAPIEmitterFailuresForTest(emitter)) > 0 {
 		t.Fatalf("emit /api/v%d: %v", version, api.OpenAPIEmitterFailuresForTest(emitter))
 	}
-	raw, err := api.EncodeOpenAPISpecForTest(version, spec)
+	raw, err := api.EncodeOpenAPIForTest(spec)
 	if err != nil {
 		t.Fatal(err)
 	}

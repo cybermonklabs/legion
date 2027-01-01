@@ -116,7 +116,7 @@ func TestEveryRouteLogsARequestItsClientClosedWithNoErrorLine(t *testing.T) {
 		walked++
 	}
 
-	if mounted := len(api.ServerRouteIndexForTest(served)) + len(api.ServerRouteIndexV2ForTest(served)); walked == 0 || walked != mounted {
+	if mounted := api.ServerMountedRoutesForTest(served); walked == 0 || walked != mounted {
 		t.Fatalf("walked %d rows, want every one of the %d the server mounts", walked, mounted)
 	}
 	if len(failures) > 0 {

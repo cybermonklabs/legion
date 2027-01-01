@@ -295,7 +295,7 @@ func holdSightWalkPart(t *testing.T) {
 	w.listSessions()
 	logRowSecurity(t, tour)
 	routes := testserver.ServedRoutes(f.Rig.Served)
-	mounted := len(api.ServerRouteIndexForTest(f.Rig.Served)) + len(api.ServerRouteIndexV2ForTest(f.Rig.Served))
+	mounted := api.ServerMountedRoutesForTest(f.Rig.Served)
 	names := make([]string, len(routes))
 	for at, route := range routes {
 		names[at] = sightRouteName(route)

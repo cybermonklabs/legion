@@ -5,7 +5,6 @@ import (
 
 	"net/http"
 	"slices"
-	"strings"
 
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -128,7 +127,7 @@ func sightClassRefusals(routes []core.ApiRoute) []string {
 			(route.Method != http.MethodGet || route.Version != core.ApiV2 || reachPath(route) != core.ExclusionRosterPattern):
 			refused = append(refused, name+": callerExclusionRosterReader lets a caller reach a project it does not see, "+
 				"and this route is not the read of a project's exclusion roster at v2")
-		case route.PrivacyStoresReach && (route.Caller.Kind != core.CallerPrivacyStoreForAPI || !rowHeld(privacyStoresReachRows, route.Method, reachPath(route))):
+		case route.PrivacyStoresReach && (route.Caller.Kind != core.CallerPrivacyStoreForAPI || !rowHeld(privacyStoresReachRows, route.RowAddress().Method, reachPath(route))):
 			refused = append(refused, name+": PrivacyStoresReach is permitted only on the read of a project's privacy state and the write of an acknowledgement "+
 				"(privacyStoresReachRows) whose caller kind is callerPrivacyStore")
 		}
@@ -148,8 +147,8 @@ func rowHeld(rows map[string]string, method, path string) bool {
 }
 
 func reachPath(route core.ApiRoute) string {
-	path, ok := strings.CutPrefix(route.Pattern, core.VersionPrefix(route.Version))
-	if !ok || route.Sight != core.SightPathForAPI || route.ProjectOf != core.ProjectPathProjectForAPI {
+	path := route.RowAddress().Pattern
+	if path == route.Pattern || route.Sight != core.SightPathForAPI || route.ProjectOf != core.ProjectPathProjectForAPI {
 		return ""
 	}
 	return path

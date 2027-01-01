@@ -444,7 +444,8 @@ func (s *server) prepareKeyedBody(
 		established, refusal = s.discardKeyedRequest(w, r, mounted, wildcards, prepared, inspect)
 	} else {
 		digest := sha256.New()
-		writeRequestFields(digest, r, mounted.Method, mounted.Pattern, wildcards)
+		method, pattern := mounted.KeyedAddress()
+		writeRequestFields(digest, r, method, pattern, wildcards)
 		prepared.body, prepared.err = readKeyedBody(r.Body, digest, r.Header.Get("Content-Type"), mounted.BodyLimit.Bytes)
 		prepared.digest, prepared.size = hex.EncodeToString(digest.Sum(nil)), prepared.body.Size
 	}
@@ -501,7 +502,8 @@ func (s *server) discardKeyedRequest(
 	w http.ResponseWriter, r *http.Request, mounted *core.ApiRoute, wildcards []string, prepared *preparedKeyedRequest, inspect keyedRequestInspector,
 ) (established bool, refusal error) {
 	digest := sha256.New()
-	writeRequestFields(digest, r, mounted.Method, mounted.Pattern, wildcards)
+	method, pattern := mounted.KeyedAddress()
+	writeRequestFields(digest, r, method, pattern, wildcards)
 	target, flush := bodyDigest(digest, r.Header.Get("Content-Type"))
 	read := &keyedDigestReader{Reader: io.TeeReader(io.LimitReader(r.Body, mounted.BodyLimit.Bytes+1), target)}
 	r.Body = io.NopCloser(read)

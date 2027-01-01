@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
@@ -99,7 +100,20 @@ func (refusal HeldV2Refusal) Compare(other HeldV2Refusal) int {
 func takeHeldV2Refusals() (report string, failed bool) {
 	HeldV2Refusals.Lock()
 	defer HeldV2Refusals.Unlock()
-	return HeldV2Report(HeldV2Refusals.Bodies, loadTourContract)
+	public, internal := map[HeldV2Refusal]int{}, map[HeldV2Refusal]int{}
+	for refusal, count := range HeldV2Refusals.Bodies {
+		if strings.HasPrefix(refusal.Pattern, core.InternalPrefix+"/") {
+			internal[refusal] = count
+		} else {
+			public[refusal] = count
+		}
+	}
+	report, failed = HeldV2Report(public, loadTourContract)
+	if len(internal) > 0 {
+		said, refused := HeldV2Report(internal, func() (*TourContract, error) { return loadTourContractAt(api.OpenAPIInternalDocumentPath) })
+		report, failed = report+said, failed || refused
+	}
+	return report, failed
 }
 
 func HeldV2Report(bodies map[HeldV2Refusal]int, load func() (*TourContract, error)) (report string, failed bool) {

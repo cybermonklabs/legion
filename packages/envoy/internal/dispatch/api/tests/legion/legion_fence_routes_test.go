@@ -30,7 +30,10 @@ const (
 	fenceTestDaemon  = core.LegionDaemonSessionPrefixForTest + fenceTestProject
 )
 
-const fenceRaiseRoute = "PUT /api/v2/projects/{key}/legion/fence"
+const (
+	fenceRaiseRoute         = "PUT /api/v2/projects/{key}/legion/fence"
+	internalFenceRaiseRoute = "PUT /api/internal/projects/{key}/fence"
+)
 
 func fenceOuterRefusal(route core.ApiRouteForTest) string {
 	facts := core.CallerKindFactsOfForTest(route.Caller.Kind)
@@ -110,7 +113,7 @@ func fenceWalkPath(route core.ApiRouteForTest, fixture apitest.ProjectFixture) s
 // Idempotency-Key, on the daemon's own broker token (FenceDaemonToken). Each answers 409
 // STALE_EPOCH, runs no handler and stores no request_keys row, but:
 //
-//   - the raise's row (fenceRaiseRoute), sent a raise to 3 and no key, whose handler runs:
+//   - the raise's row at each of its addresses, sent a raise to 3 and no key, whose handler runs:
 //     the comparison passes over it, and its caller check admits the project's daemon;
 //   - the rows no daemon credential passes (fenceOuterRefusal), each answering its outer layer's
 //     own code; the walk must meet each of the three codes at least once, or the derivation reads
@@ -134,7 +137,8 @@ func TestEveryWriteRouteIsBehindTheFence(t *testing.T) {
 	mounted := map[string]bool{}
 	rig.Served.Hooks.FenceMounted = func(name string) { mounted[name] = true }
 	keys := map[string]string{}
-	raises, writes, refusedOutside, fenced := 0, 0, 0, 0
+	var raises []string
+	writes, refusedOutside, fenced := 0, 0, 0
 	outside := map[string]int{}
 	for index, route := range routes {
 		if route.Method == http.MethodGet {
@@ -142,7 +146,7 @@ func TestEveryWriteRouteIsBehindTheFence(t *testing.T) {
 		}
 		writes++
 		name := route.Method + " " + route.Pattern
-		raise := name == fenceRaiseRoute
+		raise := core.CallerKindFactsOfForTest(route.Caller.Kind).FenceRefuses != nil
 		ran := 0
 		route.Handler = func(w http.ResponseWriter, _ *http.Request) {
 			ran++
@@ -171,7 +175,7 @@ func TestEveryWriteRouteIsBehindTheFence(t *testing.T) {
 		outer := fenceOuterRefusal(route)
 		switch {
 		case raise:
-			raises++
+			raises = append(raises, name)
 			if ran != 1 || response.Code != http.StatusNoContent {
 				t.Errorf("%s, the raise, answered %d %s and ran its handler %d times, want its handler once: the comparison passes over the raise",
 					name, response.Code, response.Body.String(), ran)
@@ -191,8 +195,8 @@ func TestEveryWriteRouteIsBehindTheFence(t *testing.T) {
 			fenced++
 		}
 	}
-	if raises != 1 {
-		t.Errorf("the walk met %d rows of the raise, want %s alone", raises, fenceRaiseRoute)
+	if want := []string{fenceRaiseRoute, internalFenceRaiseRoute}; !slices.Equal(raises, want) {
+		t.Errorf("the walk met the raise at %v, want %v", raises, want)
 	}
 	for _, code := range []string{apicode.BrowserSignInRequired.Name(), apicode.OAuthScopeRequired.Name(), apicode.ProjectScopeDeployment.Name()} {
 		if outside[code] == 0 {
@@ -214,7 +218,7 @@ func TestEveryWriteRouteIsBehindTheFence(t *testing.T) {
 	}
 
 	t.Logf("walked %d write routes: %d fenced, %d refused outside the wrapper %v, %d raise rows",
-		writes, fenced, refusedOutside, outside, raises)
+		writes, fenced, refusedOutside, outside, len(raises))
 	if missing := unmountedWrites(routes, mounted); len(missing) > 0 {
 		t.Errorf("routeHandler mounts the fence's wrapper on no chain of %v, want every write route's", missing)
 	}

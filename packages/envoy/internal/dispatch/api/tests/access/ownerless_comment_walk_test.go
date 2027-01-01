@@ -62,7 +62,7 @@ func newOwnerlessWalk(t *testing.T, thread ownerlessThread) *ownerlessWalk {
 		if route.IDs != nil && route.IDs.Kind == "comment" {
 			walk.kinded[name] = route
 		}
-		if rootedAtAComment(strings.TrimPrefix(route.Pattern, core.VersionPrefixForTest(route.Version))) {
+		if rootedAtAComment(route.RowAddress().Pattern) {
 			rooted[name] = route
 		}
 	}
@@ -97,7 +97,7 @@ func newOwnerlessWalk(t *testing.T, thread ownerlessThread) *ownerlessWalk {
 			walk.steps = append(walk.steps, ownerlessWalkStep{route: route, name: name, setup: setup})
 			continue
 		}
-		row := route.Method + " " + strings.TrimPrefix(route.Pattern, core.VersionPrefixForTest(route.Version))
+		row := route.RowAddress().Method + " " + route.RowAddress().Pattern
 		if len(steps[row]) == 0 {
 			t.Errorf("%s addresses a comment by its {id}, and the route tour has no step of it", name)
 			continue

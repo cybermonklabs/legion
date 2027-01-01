@@ -8,10 +8,13 @@ import (
 )
 
 func ServiceDescLink(next http.Handler) http.Handler {
-	const link = "<" + api.OpenAPIV2Path + `>; rel="service-desc"`
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if namesRoot(r.URL.EscapedPath(), apiV2Roots) {
-			header := w.Header()
+		if path := r.URL.EscapedPath(); namesRoot(path, apiV2Roots) {
+			document := api.OpenAPIV2Path
+			if namesRoot(path, internalRoots) {
+				document = api.OpenAPIInternalPath
+			}
+			header, link := w.Header(), "<"+document+`>; rel="service-desc"`
 			if !slices.Contains(header.Values("Link"), link) {
 				header.Add("Link", link)
 			}

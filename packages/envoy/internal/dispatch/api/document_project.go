@@ -16,7 +16,7 @@ import (
 )
 
 func documentRowOf(route core.ApiRoute) core.ProjectPathForAPI {
-	if route.IDs != nil && route.IDs.Kind == "artifact" || apiaccess.HoldsSegments(route.Pattern, "/artifacts/{id}") {
+	if route.IDs != nil && route.IDs.Kind == "artifact" || apiaccess.HoldsSegments(route.RowAddress().Pattern, "/artifacts/{id}") {
 		return core.ProjectPathArtifactForAPI
 	}
 	return core.ProjectPathNoneForAPI

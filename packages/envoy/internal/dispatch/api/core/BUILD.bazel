@@ -199,6 +199,7 @@ go_library(
         "inbox.go",
         "inbox_counts.go",
         "inbox_queries.go",
+        "internal_calls.go",
         "invocation_refusals.go",
         "issue_advances.go",
         "issue_answer_replay.go",

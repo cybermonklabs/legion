@@ -73,7 +73,7 @@ type DrainingWriterFieldsForTest struct {
 	Body           *drainedBody
 }
 
-var EncodeOpenAPISpecForTest = encodeOpenAPISpec
+var EncodeOpenAPIForTest = encodeOpenAPI
 
 const GapRouteNotChosenForTest = gapRouteNotChosen
 
