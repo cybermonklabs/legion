@@ -1,0 +1,20 @@
+kind: Added
+body: |-
+  Dispatch has one address for the lists of documents, files and images, and one for their upload:
+
+  - `GET /api/v2/artifacts` lists those of one issue (`issue=`), of one project (`project=`), of an
+    agent's conversation (`agent=`), or those that `ids=` names, at most 256. `project=` holds the specs
+    of the project's issues too; `issue_specs=false` leaves them out, and `issue=none` keeps what no
+    issue holds. `limit` is from 0 to 200, and 50 when it is not given, or at most 20 with
+    `include=text` or `include=blocks`. `limit=0` answers the count alone. The list has no second page.
+  - `POST /api/v2/artifacts` uploads to the one owner that its query names: `issue=`, `project=` or
+    `agent=`. `dry_run=true` writes nothing and answers what the upload would store. It needs no owner,
+    and then `new_document=true` judges the text as that of a new document.
+
+  They take the place of the lists and uploads under `/api/v2/issues/{key}/artifacts`,
+  `/api/v2/projects/{key}/artifacts` and `/api/v2/agents/{session_id}/artifacts`, and of
+  `POST /api/v2/markdown-round-trips` and `POST /api/v2/markdown-file-round-trips`, which still answer
+  as before.
+time: 2027-01-01T05:15:00Z
+custom:
+  Issue: INFRA-10464
