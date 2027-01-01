@@ -809,9 +809,6 @@ jobs:
             --jobs=100)
           # Diagnostic (INFRA-4651, do not merge): each command logs its build service calls.
           mkdir -p "$RUNNER_TEMP/remote-grpc"
-          # Diagnostic A/B: an even run attempt of the same commit compresses the build service's transfers.
-          if (( GITHUB_RUN_ATTEMPT % 2 == 0 )); then bazel_flags+=(--remote_cache_compression); fi
-          echo "Diagnostic: run attempt $GITHUB_RUN_ATTEMPT, compression $(( GITHUB_RUN_ATTEMPT % 2 == 0 ? 1 : 0 ))"
           selected="$RUNNER_TEMP/affected-targets.txt"
           # A selection that the selector step did not complete for this head may miss a test, and
           # "no eligible tests" from it would pass. Without a complete one, test every target.
@@ -938,6 +935,28 @@ jobs:
               check_results "$selected" "$BEP_DIR/bep.json" "${LEGION_PACKAGE_PART:-}"
             fi
           fi
+          # Diagnostic A/B (INFRA-4651, do not merge): the same tests of the same tree, each in a fresh output base
+          # after the runs above filled the cache, without and with --remote_cache_compression, twice.
+          if [[ -n ${ci_bazel_remote[*]-} && ${GITHUB_EVENT_NAME:-} == pull_request ]]; then
+            "$ci_bazel_binary" shutdown > /dev/null 2>&1 || :
+            mkdir -p "$RUNNER_TEMP/remote-grpc-ab" "$RUNNER_TEMP/ab"
+            printf 'run\tcompression\texit\tseconds\ttailscale0_rx\ttailscale0_tx\n' > "$RUNNER_TEMP/ab/summary.tsv"
+            for run in 1-off 2-on 3-off 4-on; do
+              extra=()
+              if [[ $run == *-on ]]; then extra=(--remote_cache_compression); fi
+              rx0=$(< /sys/class/net/tailscale0/statistics/rx_bytes) tx0=$(< /sys/class/net/tailscale0/statistics/tx_bytes)
+              started=$SECONDS ab_status=0
+              "$ci_bazel_binary" --host_jvm_args=-Xmx8g "--output_base=$RUNNER_TEMP/ab-output-$run" test "${bazel_flags[@]}" \
+                "${extra[@]}" "--remote_grpc_log=$RUNNER_TEMP/remote-grpc-ab/$run.log" "$patterns" --jobs=8 --build_tests_only \
+                --test_tag_filters=-manual --test_size_filters="$test_sizes" --test_timeout=60,300,900,4200 \
+                "--build_event_json_file=$RUNNER_TEMP/ab/$run.json" "${ci_bazel_remote[@]}" > "$RUNNER_TEMP/ab/$run.out" 2>&1 || ab_status=$?
+              rx1=$(< /sys/class/net/tailscale0/statistics/rx_bytes) tx1=$(< /sys/class/net/tailscale0/statistics/tx_bytes)
+              printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$run" "${run#*-}" "$ab_status" "$((SECONDS - started))" "$((rx1 - rx0))" "$((tx1 - tx0))" >> "$RUNNER_TEMP/ab/summary.tsv"
+              grep -E '^INFO: [0-9]+ processes|^Executed [0-9]+ out of|^INFO: Elapsed time' "$RUNNER_TEMP/ab/$run.out" || :
+              "$ci_bazel_binary" "--output_base=$RUNNER_TEMP/ab-output-$run" shutdown > /dev/null 2>&1 || :
+            done
+            cat "$RUNNER_TEMP/ab/summary.tsv"
+          fi
           ci_bazel_exit "$result" || exit "$result"
 
       - wait: inventory-beside-build
@@ -953,8 +972,7 @@ jobs:
           shopt -s nullglob
           logs=("$RUNNER_TEMP"/remote-grpc/*.log)
           # CI runs .github/scripts from the base branch, so the summary script is here.
-          (( ${#logs[@]} )) || { echo 'No remote gRPC log.'; exit 0; }
-          python3 -I - "${logs[@]}" <<'PY'
+          cat > "$RUNNER_TEMP/remote-grpc-summary.py" <<'PY'
           #!/usr/bin/env python3
           """Print what a job's Bazel commands received from the build service, from their --remote_grpc_log files.
 
@@ -1081,6 +1099,40 @@ jobs:
                   sys.exit(2)
               summarize(sys.argv[1:])
           PY
+          if (( ${#logs[@]} )); then python3 -I "$RUNNER_TEMP/remote-grpc-summary.py" "${logs[@]}"; else echo 'No remote gRPC log.'; fi
+          for log in "$RUNNER_TEMP"/remote-grpc-ab/*.log; do
+            echo "== A/B run ${log##*/}"
+            python3 -I "$RUNNER_TEMP/remote-grpc-summary.py" "$log"
+          done
+          if [[ -f "$RUNNER_TEMP/ab/summary.tsv" ]]; then
+            cat "$RUNNER_TEMP/ab/summary.tsv"
+            # Each run's test results, and whether each run has the same test.log and test.xml bytes as run 1-off.
+            python3 -I - "$RUNNER_TEMP" <<'PY'
+          import collections, hashlib, json, pathlib, sys
+          temp = pathlib.Path(sys.argv[1])
+          def results(run):
+              out = {}
+              for line in (temp / 'ab' / f'{run}.json').read_text().splitlines():
+                  event = json.loads(line)
+                  if 'testResult' in event:
+                      ident = event['id']['testResult']
+                      out[(ident['label'], ident.get('run', 1), ident.get('shard', 1), ident.get('attempt', 1))] = event['testResult'].get('status')
+              return out
+          def reports(run):
+              out = {}
+              for path in (temp / f'ab-output-{run}').glob('execroot/_main/bazel-out/*/testlogs/**/test.*'):
+                  if path.name in ('test.log', 'test.xml') and path.is_file():
+                      out[str(path).split('/testlogs/', 1)[1]] = hashlib.sha256(path.read_bytes()).hexdigest()
+              return out
+          runs = ['1-off', '2-on', '3-off', '4-on']
+          base_results, base_reports = results(runs[0]), reports(runs[0])
+          for run in runs:
+              r, f = results(run), reports(run)
+              same = sum(1 for k, v in f.items() if base_reports.get(k) == v)
+              print(f'{run}: results {dict(collections.Counter(r.values()))}, same results as 1-off: {r == base_results}, '
+                    f'reports {len(f)} ({sum(1 for k in f if k.endswith("test.log"))} logs), byte-identical to 1-off: {same}')
+          PY
+          fi
 
       - name: Release report disk reserve
         if: &report always() && steps.package-check.outcome != 'failure'
