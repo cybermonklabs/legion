@@ -27,9 +27,12 @@ const (
 // once all the same, toward the third loss of that work.
 const CancelledInFailedTargetsWork = "cancelled job (failed targets)"
 
+// StagingRun is a push run of a staging commit: its branch, and its check suite, which holds the
+// check runs of its jobs at each of its attempts (zero where GitHub did not say).
 type StagingRun struct {
 	GroupRun
 	Branch string
+	Suite  int64
 }
 type RunJob struct {
 	CheckRunID                        int64
@@ -639,7 +642,7 @@ func (githubGroupTester) step(ctx context.Context, b *Bot, s Staging, push Stagi
 	// outside is whether a listed check failed that is no job of the push's run, such as a job of
 	// another workflow: no cancelled or lost job of the push's run explains it, and the run's end with
 	// no result does not take it (spec R3). The group fails on it.
-	outside := state == RunRed && slices.ContainsFunc(checks.Failed, func(check StagingCheck) bool { return !jobOfRun(jobs, check) })
+	outside := state == RunRed && slices.ContainsFunc(checks.Failed, func(check StagingCheck) bool { return !jobOfRun(jobs, pushRun.Suite, check) })
 	if noResult && cievidence.Conclusion(pushRun.Conclusion) == cievidence.ConclusionCancelled && slices.ContainsFunc(jobs, func(job RunJob) bool { return cievidence.Conclusion(job.Conclusion).IsExactTimeout() }) {
 		if readable && !wait {
 			var timedOut []string
@@ -663,10 +666,17 @@ func (githubGroupTester) step(ctx context.Context, b *Bot, s Staging, push Stagi
 		return false, checksErr
 	}
 	evidenceRun := GroupRun{ID: push.Run, Attempt: 1, HeadSHA: s.SHA, BaseSHA: s.BaseSHA}
-	// recoverable is whether lost or cancelled work of the push's run can explain the listed
-	// failures: each is a job of the run. A listed check that still runs, or never started, waits for
-	// its own end, whatever job of the run no list names was cancelled.
-	recoverable := state == RunRed && !outside && !storedTimeout
+	// endedShort is whether the push's run ended short of success: GitHub lists it completed with
+	// another conclusion, or, where GitHub does not list it, each of its jobs completed.
+	endedShort := pushRun.Completed && cievidence.Conclusion(pushRun.Conclusion) != cievidence.ConclusionSuccess
+	if completionErr != nil || pushRun.ID == 0 {
+		endedShort = len(jobs) > 0 && !slices.ContainsFunc(jobs, func(job RunJob) bool { return job.Status != "completed" })
+	}
+	// recoverable is whether lost or cancelled work of the push's run can explain the push's result:
+	// each listed failure is a job of the run, or the run's own end fell short of success while no
+	// listed check runs. A listed check that still runs waits for its own end, whatever job no list
+	// names was cancelled.
+	recoverable := !outside && !storedTimeout && (state == RunRed || endedShort && !(readable && checks.Running))
 	var failedJobs []FailedJob
 	if recoverable && slices.ContainsFunc(jobs, func(job RunJob) bool {
 		return job.FailedInSetupStep
@@ -729,9 +739,13 @@ const (
 	unreadEvidenceWork = "the push run's failure evidence could not be read"
 )
 
-// jobOfRun is whether check is a job of the run whose jobs are jobs: by its check run where the job
-// names one, else by its name.
-func jobOfRun(jobs []RunJob, check StagingCheck) bool {
+// jobOfRun is whether check is a job of the push's run, whose jobs at its first attempt are jobs
+// and whose check suite is suite: by its check suite where both are known, which holds the run's
+// jobs at each attempt, else by the check run a job names, else by the job's name.
+func jobOfRun(jobs []RunJob, suite int64, check StagingCheck) bool {
+	if suite > 0 && check.Suite > 0 {
+		return check.Suite == suite
+	}
 	return slices.ContainsFunc(jobs, func(job RunJob) bool {
 		if job.CheckRunID > 0 {
 			return job.CheckRunID == check.ID

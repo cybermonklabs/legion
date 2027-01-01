@@ -17,7 +17,7 @@ import (
 const stagingStatusPages = 10
 
 func stagingRunOf(run delivery.FetchedRun) mergebot.StagingRun {
-	s := mergebot.StagingRun{GroupRun: mergebot.GroupRun{ID: run.RunID, Attempt: 1, Completed: run.Status == "completed"}}
+	s := mergebot.StagingRun{GroupRun: mergebot.GroupRun{ID: run.RunID, Attempt: 1, Completed: run.Status == "completed"}, Suite: run.CheckSuiteID}
 	if run.HeadBranch != nil {
 		s.Branch = *run.HeadBranch
 	}

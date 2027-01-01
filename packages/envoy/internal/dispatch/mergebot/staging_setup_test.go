@@ -28,8 +28,8 @@ type setupEvidenceReads struct {
 	active   int64
 	jobReads *atomic.Int64
 	// shown is the run whose checks ChecksAt last answered, and shownAt when they first showed: the
-	// checks at the commit are the active run's, completed once the test makes that run active, so
-	// a later push sent before then does not take them (readStagingChecks).
+	// checks at the commit are the active run's, in its check suite, completed once the test makes
+	// that run active, so a later push sent before then does not take them (pushChecks).
 	shown   int64
 	shownAt time.Time
 }
@@ -42,6 +42,9 @@ func (g *setupEvidenceReads) ChecksAt(ctx context.Context, repo, sha string, nam
 	for i := range checks {
 		if checks[i].Status == "completed" {
 			checks[i].CompletedAt = g.shownAt
+		}
+		if checks[i].App == actionsApp {
+			checks[i].Suite = g.active
 		}
 	}
 	return checks, statuses, err
