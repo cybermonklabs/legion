@@ -625,17 +625,17 @@ class LeaveOutGateTest(unittest.TestCase):
     def test_v3_gate_names_the_default_cases_pin_when_the_artifact_index_cannot_be_read(self):
         self.version_three()
         read = self.client.get
+        for status, why in ((503, "HTTP 503"), (200, "cut short")):
+            def get(path, status=status):
+                if urlsplit(path).path == RULING_INDEX:
+                    raise DispatchUnanswered(path, status, "unavailable")
+                return read(path)
 
-        def get(path):
-            if urlsplit(path).path == RULING_INDEX:
-                raise DispatchUnanswered(path, 503, "unavailable")
-            return read(path)
-
-        with patch.object(self.client, "get", side_effect=get):
-            out, err = self.gate(status=1)
-        self.assertEqual(out, "")
-        self.assertIn(f"{RULING_CASES}: required cases file (HTTP 503)", err)
-        self.assertEqual(self.records, {})
+            with self.subTest(status=status), patch.object(self.client, "get", side_effect=get):
+                out, err = self.gate(status=1)
+                self.assertEqual(out, "")
+                self.assertIn(f"{RULING_CASES}: required cases file ({why})", err)
+                self.assertEqual(self.records, {})
 
     def test_v3_gate_masks_artifact_lookup_input_and_response_before_loading_the_set(self):
         hidden = "SYNTHETIC-900"

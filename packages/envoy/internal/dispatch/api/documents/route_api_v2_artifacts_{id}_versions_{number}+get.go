@@ -6,13 +6,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/artifacts/{id}/versions/{number}", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
 		Sight: core.SightPathForAPI,
-		Read:  s.DeclaredRead("GET /api/v1/artifacts/{id}/versions/{number}"),
+		Read: core.AnswersAtACut(s.DeclaredRead("GET /api/v1/artifacts/{id}/versions/{number}"), "At a cut a version made after the cut is 404 VERSION_NOT_FOUND, "+
+			"as JSON and as a download. "+core.AsOfRemovedDocumentAtACut),
 		Description: "One version of a document, a file or an image, of any owner. A document version answers as JSON" +
 			"; a file or an image version answers " +
 			"its bytes under its own content type, or text/plain; charset=utf-8 where that type is a JavaScript type, " +
@@ -39,7 +41,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			Opaque:             "a file version answers that file's bytes under its own content type, or text/plain; charset=utf-8 where that type is a JavaScript type, named by Content-Disposition (serveFileVersion); with download=true a document version answers its Markdown as text/markdown; only a document version read without that parameter carries the JSON above",
 			OpaqueContentTypes: []string{"*/*", "text/markdown"},
 		},
-		IDs: documentkit.V2DocumentIDs(),
+		IDs:          documentkit.V2DocumentIDs(),
+		AbsentFields: []asof.AbsentField{},
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal, core.DocumentMissingRefusal, core.DocumentDeletedRefusal, documentkit.VersionMissingRefusal, FileStoreDownRefusal,
 			core.DocumentNewerContentRefusal, core.DocumentOutsideSchemaRefusal,

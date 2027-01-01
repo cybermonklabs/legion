@@ -239,9 +239,9 @@ func (s *Server) replayDocumentAskV2(w http.ResponseWriter, r *http.Request, poi
 }
 
 func (s *Server) listIssueAsksV2(w http.ResponseWriter, r *http.Request) {
-	owner := s.askIssue(r)
-	owner.Held = func(b *pgx.Batch) error { return queueIssueHeldV2(r.Context(), b, r.PathValue("key")) }
-	s.AskRoutes().ListOfOwnerV2(w, r, owner, core.V2Query[askroutes.IssueAsksV2Query](r))
+	key := r.PathValue("key")
+	held := func(b *pgx.Batch) error { return queueIssueHeldV2(r.Context(), b, key) }
+	s.AskRoutes().ListOfIssueV2(w, r, key, held, core.V2Query[askroutes.AsksOfIssueV2Query](r))
 }
 
 func (s *Server) rewriteAskWithInstructions(w http.ResponseWriter, r *http.Request) {

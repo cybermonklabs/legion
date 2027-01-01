@@ -30,13 +30,16 @@ func TestTheApprovePolicyRefusesAGrantItsRouteCannotHold(t *testing.T) {
 		change(&row)
 		return row
 	}
+	approvalAsks := with(state, func(row *core.RouteRowForTest) {
+		row.ApproveApprovalAsks, row.HidesRow = true, func(string) error { return nil }
+	})
 	stateless := with(state, func(row *core.RouteRowForTest) { row.ApproveStates = nil })
 	for _, test := range []struct {
 		name   string
 		rows   []core.RouteRowForTest
 		faults []string
 	}{
-		{"grants their routes hold", []core.RouteRowForTest{review, state, with(state, func(row *core.RouteRowForTest) { row.ApproveApprovalAsks = true })}, nil},
+		{"grants their routes hold", []core.RouteRowForTest{review, state, approvalAsks}, nil},
 		{"routes with no grant", []core.RouteRowForTest{
 			with(review, func(row *core.RouteRowForTest) { row.ApproveOnly = false }), with(stateless, func(row *core.RouteRowForTest) { row.ApproveOnly = false }),
 		}, nil},
@@ -46,6 +49,7 @@ func TestTheApprovePolicyRefusesAGrantItsRouteCannotHold(t *testing.T) {
 		{"a state the route does not declare", []core.RouteRowForTest{with(state, func(row *core.RouteRowForTest) { row.ApproveStates = []string{"approved", "settled"} })}, []string{stateRoute}},
 		{"states with no grant", []core.RouteRowForTest{with(state, func(row *core.RouteRowForTest) { row.ApproveOnly = false })}, []string{stateRoute}},
 		{"the approval asks alone with no grant", []core.RouteRowForTest{with(stateless, func(row *core.RouteRowForTest) { row.ApproveOnly, row.ApproveApprovalAsks = false, true })}, []string{stateRoute}},
+		{"the approval asks alone with no answer for a hidden ask", []core.RouteRowForTest{with(approvalAsks, func(row *core.RouteRowForTest) { row.HidesRow = nil })}, []string{stateRoute}},
 		{"every fault, sorted", []core.RouteRowForTest{stateless, with(review, func(row *core.RouteRowForTest) { row.ApproveStates = []string{"approved"} })}, []string{reviewRoute, stateRoute}},
 	} {
 		t.Run(test.name, func(t *testing.T) {

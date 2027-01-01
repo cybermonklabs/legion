@@ -362,6 +362,12 @@ func TestSessionAnswersAtACutRequiresPublicationByTheCut(t *testing.T) {
 	targetSince := target + sinceQuery(created)
 	response := read(targetSince, cut)
 	expectOmitted(response.Header(), response.Body.Bytes(), created)
+	paged := read("/api/v2/agents/"+apitest.AnswersSession+"/answers?"+url.Values{"from": {created.Format(time.RFC3339Nano)}, "limit": {"1"}}.Encode(), cut)
+	members := apitest.DecodeBody[map[string]json.RawMessage](t, paged)
+	if absent := paged.Header().Get(contracts.DispatchAsOfAbsentHeader); absent != "/items,/total" ||
+		members["items"] != nil || members["total"] != nil || string(members["limit"]) != "1" || string(members["to"]) != "null" {
+		t.Fatalf("GET /api/v2/agents/{session_id}/answers at %s names %q absent and answers %s, want its window with no items and no total", cut, absent, paged.Body)
+	}
 	partial := read(target+"?max_chars=1", cut)
 	expectOmitted(partial.Header(), partial.Body.Bytes(), cut.Time().Add(-conversations.SessionAnswersWindowForTest))
 	token := rig.CutCaller(t, cut)

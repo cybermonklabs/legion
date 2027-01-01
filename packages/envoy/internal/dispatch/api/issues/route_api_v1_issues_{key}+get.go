@@ -21,7 +21,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		(&Server{Server: apiMoveServer}).getIssue(arg0, arg1)
 	},
 	Successor: core.SuccessorIs(http.MethodGet, "/issues/{key}"),
-	Read:      core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfAnswersForAPI, AtACut: "At a cut the route reads the issue from its newest state event at or before the cut, with the asks, the documents and the children that existed then. progress.tasks counts the task items of the primary document's newest version at the cut. An issue made after the cut is 404."},
+	Read:      core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfAnswersForAPI, AtACut: "At a cut the route reads the issue from its newest state event at or before the cut, with the asks and the children that existed then, and the documents that existed then and have not been removed since. progress.tasks counts the task items of the primary document's newest version at the cut. An issue made after the cut is 404."},
 	Judge:     &core.JudgeAdmission{},
 	Shape:     core.RouteShape{Status: http.StatusOK, Response: IssueDetail{}, Params: issueReadQuery{}},
 	AbsentFields: slices.Concat([]asof.AbsentField{

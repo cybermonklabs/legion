@@ -281,19 +281,19 @@ func parseSessionAnswersSince(query url.Values, now time.Time, atCut bool) (time
 	if err != nil {
 		return time.Time{}, core.Errorf(apicode.InvalidQuery, "since must be an RFC3339 timestamp")
 	}
-	if atCut {
-		since = since.UTC()
-		if since.Before(now.Add(-sessionAnswersOldest)) {
-			return time.Time{}, core.Errorf(apicode.InvalidQuery, "since must be no more than 7 days before the cut")
-		}
-		return since, nil
-	}
-	return sessionAnswersStart("since", since, now)
+	return sessionAnswersStart("since", since, now, atCut)
 }
 
-func sessionAnswersStart(name string, start, now time.Time) (time.Time, error) {
+func sessionAnswersStart(name string, start, now time.Time, atCut bool) (time.Time, error) {
 	start = start.UTC()
-	if start.Before(now.Add(-sessionAnswersOldest)) {
+	oldest := now.Add(-sessionAnswersOldest)
+	if atCut {
+		if start.Before(oldest) {
+			return time.Time{}, core.Errorf(apicode.InvalidQuery, "%s must be no more than 7 days before the cut", name)
+		}
+		return start, nil
+	}
+	if start.Before(oldest) {
 		return time.Time{}, core.Errorf(apicode.InvalidQuery, "%s must be no more than 7 days ago", name)
 	}
 	if start.After(now) {

@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 
@@ -27,6 +28,7 @@ var (
 	searchCoverageFoldBehindRefusal = apicode.Refusal{Condition: apicode.SearchCoverageCountsBehind, Code: apicode.SearchCoverageFoldBehind}
 	searchTimedOutRefusal           = apicode.Refusal{Condition: apicode.SearchTimedOut, Code: apicode.SearchTimeout}
 	searchBusyRefusal               = apicode.Refusal{Condition: apicode.SearchAtCapacity, Code: apicode.SearchBusy}
+	searchNotFilledRefusal          = apicode.Refusal{Condition: apicode.SearchIndexNotFilledToCut, Code: apicode.AsOfSearchNotFilled}
 )
 
 var searchResultsV2Description = fmt.Sprintf("Full-text search q= across issues, documents, asks, comments and "+
@@ -81,10 +83,7 @@ var searchResultsV2Description = fmt.Sprintf("Full-text search q= across issues,
 	"keywords_only=true runs the keyword leg alone and makes no embedding call, and its answer is not stamped "+
 	"degraded for leaving meaning out. Only a search index that is still being built stamps it (indexes_building), and it can then "+
 	"miss items. Without it a search also runs its available meaning legs wherever an embedder is configured. %s %s "+
-	"For a search at a past time, use GET /api/v1/search/results with as_of. "+
-	"That search finds comments and documents by their words alone, without own-window meaning scores or block_id. "+
-	"A past-time search of those kinds alone takes no meaning slot, makes no embedding call and answers with no degraded marker. "+
-	"Issues, asks and messages at a past time still match by words and meaning. degraded names why a search that wanted meaning answered "+
+	"degraded names why a search that wanted meaning answered "+
 	"by keywords alone, or says that a search index is still being built. Ordered by score, then "+
 	"recency, then id. limit 1 to %d (default %d) and offset. "+
 	"A q under 2 characters that is not a digit, or a from not before to, is 400 INVALID_QUERY. A q over "+
@@ -94,6 +93,7 @@ var searchResultsV2Description = fmt.Sprintf("Full-text search q= across issues,
 	searchkit.SearchDefaultLimit, contracts.SearchQueryMax, searchRefusalDescription())
 
 type searchResultsV2Query struct {
+	core.AsOfQuery `dispatch:"private"`
 	core.PageQuery `dispatch:"private"`
 	Q              string     `query:"q"`
 	Project        []string   `query:"project"`
@@ -143,7 +143,17 @@ func (s *Server) searchResultsV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, problem)
 		return
 	}
-	parameters.Who, parameters.Viewer = who, viewer
+	if core.RefuseAtCut(w, r,
+		apiform.RefuseAtCut(r, "to", "a search at a past time reads each item as it stood then, and keeps those last written from a time on, not before one"),
+		apiform.RefuseFormAtCut(r.Context(), len(parameters.Projects) > 1, "second project",
+			"a search at a past time reads one project, or every project that the caller may read")) {
+		return
+	}
+	parameters.Who, parameters.Viewer, parameters.HitsPointer = who, viewer, "/items"
+	parameters, started := s.startSearchAtItsTime(w, r, parameters)
+	if !started {
+		return
+	}
 	parameters.LogKey = s.searchRequestKey(parameters)
 	response, err := s.searchAnswer(r, origin, parameters)
 	if err != nil {

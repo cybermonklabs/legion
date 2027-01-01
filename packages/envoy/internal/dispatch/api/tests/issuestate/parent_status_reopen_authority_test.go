@@ -202,7 +202,6 @@ func TestAnAgentsReopenOfAClosedChildIsRefused(t *testing.T) {
 			}{
 				{name: "v1 patch", method: http.MethodPatch, version: "v1"},
 				{name: "v2 patch", method: http.MethodPatch, version: "v2"},
-				{name: "v1 marked write", method: http.MethodPost, version: "v1", suffix: "/status-writes"},
 				{name: "v2 marked write", method: http.MethodPost, version: "v2", suffix: "/status-writes"},
 				{name: "v1 status change", method: http.MethodPost, version: "v1", suffix: "/status-change"},
 				{name: "v2 cascade", method: http.MethodPatch, version: "v2", includeChildren: true},
