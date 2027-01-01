@@ -4,8 +4,7 @@ import { createContext, type RefObject, useContext, useState } from "react";
 import { buttonLook } from "./Button";
 import {
   type DialogBackdrop,
-  type DialogPlacement,
-  type DialogWidth,
+  type DialogLook,
   dialogBackdropLook,
   dialogLook,
 } from "./dialog-look";
@@ -139,21 +138,22 @@ export function AlertDialogTrigger<Payload = unknown>({
   );
 }
 
-export type DialogPopupProps = Omit<BaseDialog.Popup.Props, "className" | "finalFocus"> & {
-  backdrop?: DialogBackdrop;
-  className?: string;
-  container?: PortalContainer;
-  keepMounted?: boolean;
-  placement?: DialogPlacement;
-  width?: DialogWidth;
-};
+export type DialogPopupProps = Omit<BaseDialog.Popup.Props, "className" | "finalFocus"> &
+  DialogLook & {
+    backdrop?: DialogBackdrop;
+    className?: string;
+    container?: PortalContainer;
+    keepMounted?: boolean;
+  };
 
 export function DialogPopup({
   backdrop,
   className,
   container,
   keepMounted,
+  padded,
   placement,
+  surface,
   width,
   children,
   onKeyDown,
@@ -179,7 +179,7 @@ export function DialogPopup({
           if (!modal) stopPopupKey(event);
         }}
         ref={popupRef}
-        className={`${dialogLook(placement, width)} ${className ?? ""}`}
+        className={`${dialogLook({ padded, placement, surface, width })} ${className ?? ""}`}
       >
         <ModalPortal.Provider value={{ container }}>{children}</ModalPortal.Provider>
       </BaseDialog.Popup>

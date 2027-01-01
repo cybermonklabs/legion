@@ -37,6 +37,21 @@ test("a full sheet covers the window, leaves the room at its edges to its parts,
   expect(classesOf({ placement: "right" })).toContain("p-4");
 });
 
+test("a narrow side sheet leaves some of the page beside it at every size", () => {
+  const sheet = classesOf({ placement: "right", width: "xs" });
+  expect(sheet).toContain("max-w-[min(var(--spacing)*80,100%_-_var(--spacing)*8)]");
+  expect(sheet.filter((name) => name.startsWith("md:"))).toEqual([]);
+});
+
+test("a popup without the package's surface or padding carries none of it", () => {
+  const own = classesOf({ className: "bg-page-pane", padded: false, surface: false });
+  expect(own).toContain("bg-page-pane");
+  for (const colour of ["bg-surface", "border-border", "p-4", "text-text"]) {
+    expect(own).not.toContain(colour);
+    expect(classesOf({})).toContain(colour);
+  }
+});
+
 test("a dialog whose owner draws again keeps its popup's ref", () => {
   const held: boolean[] = [];
   let drawn = 0;

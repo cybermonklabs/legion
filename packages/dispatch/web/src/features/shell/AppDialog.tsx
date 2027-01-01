@@ -14,8 +14,10 @@ export interface AppDialogProps
     | "onClickCapture"
     | "onFocus"
     | "onKeyDownCapture"
+    | "padded"
     | "placement"
     | "render"
+    | "surface"
     | "width"
   > {
   readonly "data-testid"?: string;
