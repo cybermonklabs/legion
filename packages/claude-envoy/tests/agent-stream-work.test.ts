@@ -346,11 +346,11 @@ async function wokenConfig(mainBefore: string, ownBefore: string) {
   return { configDir, own, second, woke }
 }
 
-function kidStates(nats: FakeNats): string[] {
+function kidStates(nats: FakeNats, kid = "Kid"): string[] {
   const seen: string[] = []
   for (const frame of workFrames(nats, SESSION)) {
     if (frame.kind !== "subagents") continue
-    const state = frame.subagents.find(({ title }) => title === "Kid")?.state ?? ""
+    const state = frame.subagents.find(({ title }) => title === kid)?.state ?? ""
     if (state !== seen.at(-1)) seen.push(state)
   }
   return seen
@@ -435,6 +435,92 @@ test("a Claude Code host stops each subagent follower when it follows another se
     live.mod.close()
   }
   expect(stopped).toEqual([path, path])
+})
+
+const NESTED = "claude/work-2.1.310-nested"
+const NESTED_AGENTS = ["a1086db7cc924ddaf", "a9fc88c7afdbdae4f"] as const
+
+async function nestedConfig(parentUntil: number, grandchildUntil: number) {
+  const configDir = await claudeConfig(
+    claudeRows((_line, index) => index < parentUntil, `${NESTED}.jsonl`),
+  )
+  const children = join(configDir, "projects", "-workspace", SESSION, "subagents")
+  await mkdir(children, { recursive: true })
+  const own = (agent: string): string => `${NESTED}/subagents/agent-${agent}`
+  for (const agent of NESTED_AGENTS) {
+    const until = agent === NESTED_AGENTS[1] ? grandchildUntil : Number.POSITIVE_INFINITY
+    await writeFile(
+      join(children, `agent-${agent}.jsonl`),
+      claudeRows((_line, index) => index < until, `${own(agent)}.jsonl`),
+    )
+    await writeFile(
+      join(children, `agent-${agent}.meta.json`),
+      readFileSync(join(FIXTURES, `${own(agent)}.meta.json`)),
+    )
+  }
+  return { children, configDir }
+}
+
+function nestedStates(nats: FakeNats): string[] {
+  const listed = shown(workFrames(nats, SESSION)).subagents ?? []
+  return listed.map(({ state, title }) => `${title} ${state}`)
+}
+
+test("a Claude Code host lists a subagent's own subagent while it runs, and its end", async () => {
+  const { children, configDir } = await nestedConfig(8, 1)
+  const live = running(undefined, SESSION, {
+    now: () => Date.parse("2026-12-19T18:00:00.000Z"),
+    transcript: { configDir, sessionId: SESSION },
+  })
+  try {
+    await live.control(SESSION, watchRequest)
+    await until("the subagent's own subagent", () =>
+      nestedStates(live.nats).includes("grandchild-g running"),
+    )
+    expect(nestedStates(live.nats)).toEqual(["child-g running", "grandchild-g running"])
+    await appendFile(
+      join(children, `agent-${NESTED_AGENTS[1]}.jsonl`),
+      claudeRows(
+        (_line, index) => index >= 1,
+        `${NESTED}/subagents/agent-${NESTED_AGENTS[1]}.jsonl`,
+      ),
+    )
+    await appendFile(
+      join(configDir, "projects", "-workspace", `${SESSION}.jsonl`),
+      claudeRows((_line, index) => index >= 8, `${NESTED}.jsonl`),
+    )
+    await until(
+      "the child's row leaving at the prompt after its notice",
+      () => nestedStates(live.nats).join() === "grandchild-g completed",
+    )
+    expect(kidStates(live.nats, "child-g")).toEqual(["", "running", "completed", ""])
+    expect(kidStates(live.nats, "grandchild-g")).toEqual(["", "running", "completed"])
+  } finally {
+    live.runner.stop()
+    live.mod.close()
+  }
+})
+
+test("a Claude Code host that reads the notice of a subagent's own subagent before the subagent's record lists it as ended", async () => {
+  const { configDir } = await nestedConfig(10, Number.POSITIVE_INFINITY)
+  const live = running(undefined, SESSION, {
+    now: () => Date.parse("2026-12-19T18:00:00.000Z"),
+    transcript: { configDir, sessionId: SESSION },
+  })
+  try {
+    await live.control(SESSION, watchRequest)
+    await until(
+      "the subagent's own subagent, with its own record read",
+      () =>
+        shown(workFrames(live.nats, SESSION)).subagents?.find(
+          ({ title }) => title === "grandchild-g",
+        )?.transcriptCursor,
+    )
+    expect(nestedStates(live.nats)).toEqual(["child-g completed", "grandchild-g completed"])
+  } finally {
+    live.runner.stop()
+    live.mod.close()
+  }
 })
 
 const CHILD_TASKS = "claude/work-2.1.311-child-tasks.jsonl"

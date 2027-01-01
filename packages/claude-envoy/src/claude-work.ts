@@ -38,6 +38,12 @@ interface Call {
   readonly input: Fields | undefined
 }
 
+interface NoticeEnd {
+  readonly state: AgentStreamSubagentState
+  readonly at: number | undefined
+  readonly toolCount: number | undefined
+}
+
 const WATCHED_TOOLS = new Set([
   "Agent",
   "SendMessage",
@@ -61,6 +67,7 @@ const NOTIFIED_TOOL_USE = /^<tool-use-id>([^<\n]+)<\/tool-use-id>$/m
 const NOTIFIED_TASK = /^<task-id>([^<\n]+)<\/task-id>$/m
 const NOTIFIED_STATUS = /^<status>([^<\n]+)<\/status>$/m
 const NOTIFIED_TOOL_USES = /<tool_uses>(\d+)<\/tool_uses>/g
+const AGENT_TASK = /^agentId: ([\w-]{1,128})/m
 const INTERRUPTION = /^\[Request interrupted by user[^\]\n]*\]$/
 const CLOSED_BY_CLAUDE =
   /^(\[(Request interrupted|Tool call (interrupted|did not complete|skipped|not completed|result not in this copy))|The user doesn't want to take this action right now)/
@@ -73,6 +80,11 @@ function taskStatus(value: unknown): TaskStatus | undefined {
 
 function count(value: unknown): number | undefined {
   return Number.isSafeInteger(value) && (value as number) >= 0 ? (value as number) : undefined
+}
+
+function notifiedToolCount(notification: string): number | undefined {
+  const toolUses = [...notification.matchAll(NOTIFIED_TOOL_USES)].at(-1)?.[1]
+  return toolUses === undefined ? undefined : count(Number(toolUses))
 }
 
 function ids(value: unknown): string[] {
@@ -266,6 +278,7 @@ export class ClaudeWork {
   readonly #planUpdates = new Map<string, PlanUpdate>()
   readonly #childCalls = new Map<string, Call>()
   readonly #childApplied = new Set<string>()
+  readonly #noticeEnds = new Map<string, NoticeEnd>()
   #stoppedAt: number | undefined
   #state = noTasks()
   #changes: LoggedChange[] = []
@@ -355,6 +368,7 @@ export class ClaudeWork {
     if (row === undefined) return
     const id = this.#agents.get(agentId)
     let changed = this.#childTasks(row)
+    this.#childAgents(row)
     if (row["agentId"] === agentId && !this.#recorded.has(agentId)) {
       rememberBounded(this.#recorded, agentId, WORK_ROWS_MAX)
       changed = id !== undefined
@@ -370,7 +384,10 @@ export class ClaudeWork {
         }
       }
     }
-    if (changed) this.publish()
+    if (changed || this.#changed) {
+      this.#changed = false
+      this.publish()
+    }
   }
 
   childTasks(raw: Fields): void {
@@ -395,6 +412,7 @@ export class ClaudeWork {
     this.#planUpdates.clear()
     this.#childCalls.clear()
     this.#childApplied.clear()
+    this.#noticeEnds.clear()
     this.#state = noTasks()
     this.#changes = []
     this.#subagents.clear(startedAt)
@@ -482,19 +500,43 @@ export class ClaudeWork {
     if (changed) this.#changed = true
   }
 
-  #assistant(row: Fields, at: number | undefined): void {
+  #childAgents(row: Fields): void {
+    const at = timeOf(row["timestamp"])
+    if (row["type"] === "assistant") this.#assistant(row, at, true)
+    const content = row["type"] === "user" ? fields(row["message"])?.["content"] : undefined
+    this.#notified(promptText(content) ?? "", at)
+    for (const block of Array.isArray(content) ? content : []) {
+      const result = fields(block)
+      const id = text(result?.["tool_use_id"])
+      const call = id === undefined ? undefined : this.#calls.get(id)
+      if (result?.["type"] !== "tool_result" || call === undefined) continue
+      const agentId = AGENT_TASK.exec(rowTexts(result["content"]).join("\n"))?.[1]
+      const outcome =
+        call.input?.["run_in_background"] === true ? { agentId } : { status: "completed" }
+      this.#result(result, outcome, text(row["toolDenialKind"]) !== undefined, at)
+    }
+  }
+
+  #assistant(row: Fields, at: number | undefined, child = false): void {
     for (const use of claudeResponseRow(row)?.blocks ?? []) {
       if (use["type"] !== "tool_use") continue
       const id = text(use["id"])
       const name = text(use["name"])
       if (id === undefined || name === undefined || !WATCHED_TOOLS.has(name)) continue
       const input = fields(use["input"])
+      const launch = name === "Agent" || (name === "Task" && typeof input?.["prompt"] === "string")
+      if (child && !launch) continue
       rememberBoundedEntry(this.#calls, id, { input, name }, WORK_ROWS_MAX)
-      if (name !== "Agent" && (name !== "Task" || typeof input?.["prompt"] !== "string")) continue
+      if (!launch) continue
       const agent = text(input?.["subagent_type"])
       const title = text(input?.["description"]) ?? text(input?.["name"]) ?? agent ?? id
       rememberBoundedEntry(this.#launches, id, { agent, title }, WORK_ROWS_MAX)
       this.#mark(this.#subagents.start(id, { agent, at, title }, { at }))
+      const end = this.#noticeEnds.get(id)
+      if (end !== undefined) {
+        this.#noticeEnds.delete(id)
+        this.#noticeEnd(id, end)
+      }
       for (const [agentId, useId] of this.#waiting) {
         if (useId === id && !this.#agents.has(agentId)) {
           this.#waiting.delete(agentId)
@@ -622,21 +664,28 @@ export class ClaudeWork {
             ? named
             : this.#resumes.get(named)
       const state = NOTIFIED_ENDS.get(NOTIFIED_STATUS.exec(notification)?.[1]?.trim() ?? "")
+      if (id === undefined && named !== undefined && state !== undefined) {
+        if (this.#noticeEnds.has(named)) continue
+        const end = { at, state, toolCount: notifiedToolCount(notification) }
+        rememberBoundedEntry(this.#noticeEnds, named, end, WORK_ROWS_MAX)
+      }
       if (id === undefined || state === undefined || !this.#subagents.has(id)) continue
       const element = notification.split(NOTIFICATION_CLOSE, 1)[0] ?? notification
       const notice = createHash("sha256").update(element).digest("base64")
       const news = named === undefined ? queued : !this.#notices.has(notice)
       if (news) {
         if (named !== undefined) rememberBounded(this.#notices, notice, WORK_ROWS_MAX)
-        const toolUses = [...notification.matchAll(NOTIFIED_TOOL_USES)].at(-1)?.[1]
-        const detail = { toolCount: toolUses === undefined ? undefined : count(Number(toolUses)) }
-        if (state === "incomplete") rememberBounded(this.#halted, id, WORK_ROWS_MAX)
-        const record = state === "incomplete" ? undefined : { at }
-        this.#mark(this.#subagents.end(id, state, at, detail, record))
+        this.#noticeEnd(id, { at, state, toolCount: notifiedToolCount(notification) })
       }
       if (queued) this.#subagents.queued(id)
       else this.#subagents.delivered(id)
     }
+  }
+
+  #noticeEnd(id: string, { at, state, toolCount }: NoticeEnd): void {
+    if (state === "incomplete") rememberBounded(this.#halted, id, WORK_ROWS_MAX)
+    const record = state === "incomplete" ? undefined : { at }
+    this.#mark(this.#subagents.end(id, state, at, { toolCount }, record))
   }
 
   #stopped(input: Fields | undefined, outcome: Fields | undefined, at: number | undefined): void {

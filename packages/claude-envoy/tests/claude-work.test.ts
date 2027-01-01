@@ -26,6 +26,8 @@ const restartQueued = rows("work-2.1.311-restart-queued.jsonl")
 const stopAll = rows("work-2.1.311-stop-all.jsonl")
 const nestedAgent = rows("work-2.1.311-nested-agent.jsonl")
 const stopAllOneEnded = rows("work-2.1.311-stop-all-one-ended.jsonl")
+const nestedParent = rows("work-2.1.310-nested.jsonl")
+const nestedChild = rows("work-2.1.310-nested/subagents/agent-a1086db7cc924ddaf.jsonl")
 
 const at = (time: string): number => Date.parse(`2026-12-28T${time}Z`)
 const BEFORE_ROWS = at("21:00:00.000")
@@ -803,6 +805,51 @@ test("a notice that names a Claude Code subagent only by its task id ends it", (
   expect(left.last().subagents.map(({ endedAt, state }) => [endedAt, state])).toEqual([
     [Date.parse("2026-12-29T05:43:32.491Z"), "completed"],
   ])
+})
+
+const GRANDCHILD_CALL = "toolu_017jFhwmbDzb4zew1yXNvFMJ"
+
+test.each([
+  ["answers", false, "completed"],
+  ["fails", true, "failed"],
+] as const)(
+  "a subagent's own subagent in the foreground shows running, and ends when its call %s",
+  (_label, failed, state) => {
+    const view = watching(Date.parse("2026-12-19T18:00:00.000Z"))
+    const launched = nestedParent.findIndex((row) => row["toolUseResult"] !== undefined)
+    view.feed(nestedParent.slice(0, launched + 1))
+    const [prompt, thinking, call, launch] = nestedChild
+    const foreground = JSON.parse(
+      JSON.stringify(call).replace('"run_in_background":true', '"run_in_background":false'),
+    ) as Row
+    for (const row of [prompt, thinking, foreground])
+      view.work.child("a1086db7cc924ddaf", row ?? {})
+    const states = () => view.last().subagents.map(({ title, state }) => `${title} ${state}`)
+    expect(states()).toEqual(["child-g running", "grandchild-g running"])
+    const answer = { content: "DONE-G", tool_use_id: GRANDCHILD_CALL, type: "tool_result" }
+    view.work.child("a1086db7cc924ddaf", {
+      ...launch,
+      message: { content: [{ ...answer, ...(failed && { is_error: true }) }], role: "user" },
+    })
+    expect(states()).toEqual(["child-g running", `grandchild-g ${state}`])
+  },
+)
+
+test("a subagent's own subagent in the background ends at the notice in the subagent's record", () => {
+  const view = watching(Date.parse("2026-12-19T18:00:00.000Z"))
+  const launched = nestedParent.findIndex((row) => row["toolUseResult"] !== undefined)
+  view.feed(nestedParent.slice(0, launched + 1))
+  for (const row of nestedChild) view.work.child("a1086db7cc924ddaf", row)
+  const states = () => view.last().subagents.map(({ title, state }) => `${title} ${state}`)
+  expect(states()).toEqual(["child-g running", "grandchild-g running"])
+  const notice = nestedParent.findLast((row) => says(row, GRANDCHILD_CALL))
+  view.work.child("a1086db7cc924ddaf", {
+    ...nestedChild[0],
+    isMeta: true,
+    message: notice?.["message"],
+    timestamp: notice?.["timestamp"],
+  })
+  expect(states()).toEqual(["child-g running", "grandchild-g completed"])
 })
 
 test("a queued notice that Claude Code removes counts as delivered, so its row leaves at the next turn", () => {

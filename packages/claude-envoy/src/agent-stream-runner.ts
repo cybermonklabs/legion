@@ -454,7 +454,9 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
             hold: () => (transcript === owner ? hold.hold() : () => undefined),
             path: record,
             row: (row) => {
-              if (current()) work.child(agentId, row)
+              if (!current()) return
+              work.child(agentId, row)
+              children?.follow(work.followed())
             },
             warn,
           })

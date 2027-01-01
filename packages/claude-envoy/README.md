@@ -1458,6 +1458,13 @@ joins the subagent to its call; the plugin reads the meta files it does not hold
 finds the session's transcript and on each watch or replay message. It writes nothing in a
 subagent record.
 
+A subagent's own Agent or Task call adds a row to the same list, read from that subagent's record.
+The row runs until Claude Code's notice of its end, in the session's record or in the subagent's,
+or, for a call that is not in the background, until the call's result in the subagent's record.
+Its agent id comes from the `agentId:` line of the launch result or from its meta file, and its
+own record then gives the row its running state and its cursor. A notice that the session reads
+before the subagent's record names the call still ends the row once that record names the call.
+
 The plugin keeps a private row-identity index at
 `<Claude config>/projects/.<native session id>.envoy-stream.jsonl`. It records row IDs, display
 timestamps, stream step IDs, visibility flags, whether a row is an Envoy card this session
