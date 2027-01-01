@@ -3,7 +3,7 @@
  *  tab keeps its address, Back returns to the tab before, and a written document stays readable
  *  beside the requirements of the tree. The bare address of an issue with nothing written opens
  *  the whole conversation. Back from another page returns to the line that was read. The row
- *  scrolls on one line at a phone's width and wraps with every tab in sight at a wide one. The
+ *  takes the lines it needs, so every tab is in sight at a phone's width and at a wide one. The
  *  first line of each document tab stands 8 px below the row, and when an answer takes the Threads
  *  count and the header's "Waiting on you" away, their room stays and nothing below moves. */
 
@@ -578,10 +578,8 @@ function readRow(page: Page) {
       hitsItsBottom: hits(tab.bottom - 1),
       hitsItsTop: hits(tab.top + 1),
       inSight: inRow(tab),
-      lines: new Set(tops).size,
       name: selected.textContent,
       onLastLine: Math.round(tab.top) === Math.max(...tops),
-      scrolledBy: Math.round(list.scrollLeft),
       scrolls: list.scrollWidth > list.clientWidth + 0.5,
       secondRow: list.scrollHeight > list.clientHeight + 0.5,
       sideways: Math.max(0, root.scrollWidth - root.clientWidth),
@@ -596,16 +594,13 @@ for (const { hasTouch, width } of [
   { hasTouch: false, width: 1440 },
 ] as const) {
   const how = `${width} px ${hasTouch ? "by touch" : "with a mouse"}`;
-  // Below 768 px the row scrolls on one line; from there it wraps, and every tab stays in sight.
-  const oneLine = width < 768;
-  const shape = oneLine
-    ? { lines: 1, scrolls: true, secondRow: false, sideways: 0 }
-    : { everyTabInSight: true, scrolls: false, secondRow: false, sideways: 0 };
+  // The row takes the lines it needs: INFRA-1196 R18 lets it scroll sideways at no width.
+  const shape = { everyTabInSight: true, scrolls: false, secondRow: false, sideways: 0 };
   test.describe(how, () => {
     test.use({ hasTouch, viewport: { height: 844, width } });
 
     // SLOW(>=2s): one issue, a page load, eleven presses and a deep link.
-    test(`views-one-row: at ${how} the eleven tabs of an issue ${oneLine ? "stand on one line that scrolls" : "all stand in sight with nothing to scroll"}, with no View pill; each opens its panel, the underlines of the last line lie on the row's line, the selected tab stands in sight after a deep link, and the page does not scroll sideways`, async ({
+    test(`views-one-row: at ${how} the eleven tabs of an issue all stand in sight with nothing to scroll, with no View pill; each opens its panel, the underlines of the last line lie on the row's line, the selected tab stands in sight after a deep link, and the page does not scroll sideways`, async ({
       page,
     }) => {
       const { key } = await createIssue({ project: PROJECT, spec: SPEC, title: "Keep the log" });
@@ -654,12 +649,6 @@ for (const { hasTouch, width } of [
       await expect
         .poll(() => readRow(page), "the row after a deep link to Collaborators")
         .toMatchObject({ ...shape, inSight: true, name: "Collaborators", onLastLine: true });
-      if (oneLine) {
-        expect(
-          (await readRow(page)).scrolledBy,
-          "the row scrolled to Collaborators"
-        ).toBeGreaterThan(0);
-      }
     });
   });
 }
