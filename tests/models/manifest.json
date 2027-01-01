@@ -976,6 +976,91 @@
       "inputs": []
     },
     {
+      "id": "owed-start",
+      "kind": "quint",
+      "protocol": "This model covers what starts a worker that the Legion daemon owes a start: the outbox's start rows, the task roster, the launch that a boot owes, and the update round of the issue's pod, through a pause, its resume, a restart, the end of a pod and an issue that leaves the workflow and comes back.",
+      "owner": "INFRA-6532",
+      "dir": "tests/models/owed-start",
+      "code": [
+        "packages/daemon/internal/daemon/boot_relaunch.go",
+        "packages/daemon/internal/daemon/outbox.go",
+        "packages/daemon/internal/daemon/pause.go",
+        "packages/daemon/internal/daemon/podupdate.go",
+        "packages/daemon/internal/daemon/task_launch.go",
+        "packages/daemon/internal/daemon/task_launch_observation.go",
+        "packages/daemon/internal/daemon/task_reconcile.go",
+        "packages/daemon/internal/store/claims.go",
+        "packages/daemon/internal/supervise/budgets.go",
+        "packages/daemon/internal/supervise/end.go",
+        "packages/daemon/internal/supervise/machine.go",
+        "packages/daemon/internal/supervise/pause.go",
+        "packages/daemon/internal/supervise/repoint.go",
+        "packages/daemon/internal/supervise/table.go",
+        "packages/daemon/internal/supervise/wake.go",
+        "packages/daemon/internal/workflow/linger.go"
+      ],
+      "quint": {
+        "main": "owed_start_checks.qnt",
+        "module": "owed_start_ci",
+        "tests": []
+      },
+      "properties": [
+        { "name": "owedStartHasAWaker", "kind": "hold" },
+        { "name": "oneDebtGivesOneStart", "kind": "hold" },
+        { "name": "owedStartComes", "kind": "hold", "temporal": true, "depths": ["deep"], "stage": "exhaustive" }
+      ],
+      "faults": [
+        {
+          "name": "resume-asks-no-roster",
+          "patch": "tests/models/owed-start/faults/resume-asks-no-roster.patch",
+          "violates": "owedStartHasAWaker",
+          "stage": "simulate"
+        },
+        {
+          "name": "requeue-marks-no-debt",
+          "patch": "tests/models/owed-start/faults/requeue-marks-no-debt.patch",
+          "violates": "owedStartHasAWaker",
+          "stage": "simulate"
+        },
+        {
+          "name": "left-pod-still-counts",
+          "patch": "tests/models/owed-start/faults/left-pod-still-counts.patch",
+          "violates": "owedStartHasAWaker",
+          "stage": "simulate"
+        },
+        {
+          "name": "pod-end-leaves-the-claim-running",
+          "patch": "tests/models/owed-start/faults/pod-end-leaves-the-claim-running.patch",
+          "violates": "owedStartHasAWaker",
+          "stage": "simulate"
+        },
+        {
+          "name": "stop-mark-outlives-the-return",
+          "patch": "tests/models/owed-start/faults/stop-mark-outlives-the-return.patch",
+          "violates": "owedStartHasAWaker",
+          "stage": "simulate"
+        },
+        {
+          "name": "launch-keeps-the-debt",
+          "patch": "tests/models/owed-start/faults/launch-keeps-the-debt.patch",
+          "violates": "oneDebtGivesOneStart",
+          "stage": "simulate"
+        }
+      ],
+      "depths": {
+        "ci": {
+          "limit": "55s",
+          "simulate": { "seed": "0x6532", "samples": 2000, "steps": 30 },
+          "exhaustive": { "workers": 1, "heap": "2G" }
+        },
+        "deep": {
+          "simulate": { "samples": 200000, "steps": 40, "module": "owed_start_deep" },
+          "exhaustive": { "workers": 4, "heap": "4G", "module": "owed_start_deep", "timeout": "20m", "timeouts": { "transpile": "2m" } }
+        }
+      },
+      "inputs": []
+    },
+    {
       "id": "role-service",
       "kind": "quint",
       "protocol": "This model covers how Envoy's role service gives a role one holder with a rising epoch, keeps the role's messages until the holder confirms them, tells the sender of each message that ends unread, and keeps a suspended session's role, also after one of its stores is lost.",

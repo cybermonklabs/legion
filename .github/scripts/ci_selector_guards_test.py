@@ -488,6 +488,18 @@ class RequiredTest(RequiredFixture):
             with self.subTest(package=package):
                 self.assertEqual(expected, related({package}, {lean: '100644'}, set(), False))
 
+    def test_the_owed_start_model_follows_each_package_it_models(self):
+        related = runpy.run_path(str(SCRIPT))['related_targets']
+        model = {'//tests/models:formal_model_owed_start'}
+        for package, expected in (
+            ('packages/daemon/internal/daemon', model), ('packages/daemon/internal/store', model),
+            ('packages/daemon/internal/supervise', model), ('packages/daemon/internal/workflow', model),
+            ('packages/daemon/internal/daemon/foreground', set()), ('packages/daemon/internal/intake', set()),
+            ('packages/daemon', set()), ('tests/models', set()),
+        ):
+            with self.subTest(package=package):
+                self.assertEqual(expected, related({package}, {'tests/models': '100644'}, set(), False))
+
     def test_a_change_of_the_server_selects_the_dead_code_and_import_checks(self):
         server = 'packages/envoy/cmd/dispatch'
         dead_code = 'packages/envoy/checks/dead-code'

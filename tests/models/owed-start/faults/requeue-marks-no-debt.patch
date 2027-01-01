@@ -1,0 +1,11 @@
+--- a/tests/models/owed-start/owed_start.qnt
++++ b/tests/models/owed-start/owed_start.qnt
+@@ -167,7 +167,7 @@
+     all {
+       c.booting,
+       c.state == LAUNCHING,
+-      claims' = claims.set(r, { ...c, state: QUEUED, bootOwes: true }),
++      claims' = claims.set(r, { ...c, state: QUEUED }),
+       keepAllButClaims,
+     }
+   }

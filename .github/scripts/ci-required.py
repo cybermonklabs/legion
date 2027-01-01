@@ -160,6 +160,8 @@ FENCE_INPUTS = {FENCE, 'tests/models', *(DISPATCH + '/' + name for name in (
     'legion', 'api', 'api/apicode', 'api/core', 'api/core/requestkit', 'api/legion', 'api/usecases', 'store', 'processes',
 ))}
 AGENT_SESSION = 'packages/daemon/internal/core/agentsession'
+MODELS = 'tests/models'
+OWED_START_CODE = {'packages/daemon/internal/' + name for name in ('daemon', 'store', 'supervise', 'workflow')}
 AGENT_SESSION_LEAN = AGENT_SESSION + '/lean'
 # legion-store-check refuses a migration that it would apply to a store with data when its reviewed.json does not list
 # it with the sha256 of its SQL, as store.Migrations gives it, without the lines that begin with --. The migrations
@@ -226,6 +228,7 @@ RELATED_TESTS = {
     FENCE: {'formal_model_dispatch_fence'},
     SERVED_ROUTES: {'no_database_test'},
     AGENT_SESSION_LEAN: {'step_agentsession_fixed_seed_test', 'step_agentsession_test'},
+    MODELS: {'formal_model_owed_start'},
     'packages/daemon': {'worker_omp_pin_test'},
     'packages/daemon/cmd/legiond': {'legiond_test'},
     'packages/envoy/infra/core': {'core_test'},
@@ -563,6 +566,8 @@ def related_targets(changed, definitions, script_tests, census):
         targets[SERVED_ROUTES] = RELATED_TESTS[SERVED_ROUTES]
     if any(within(name, AGENT_SESSION) for name in changed):
         targets[AGENT_SESSION_LEAN] = RELATED_TESTS[AGENT_SESSION_LEAN]
+    if changed & OWED_START_CODE:
+        targets[MODELS] = RELATED_TESTS[MODELS]
     if changed & {'', 'bazel/tools'}:
         targets['packages/daemon'] = RELATED_TESTS['packages/daemon']
     if GRANT in changed:

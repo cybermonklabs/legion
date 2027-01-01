@@ -1,0 +1,11 @@
+--- a/tests/models/owed-start/owed_start.qnt
++++ b/tests/models/owed-start/owed_start.qnt
+@@ -335,7 +335,7 @@
+     pod' = { id: pod.id + 1, slots: slots },
+     claims' = claims.keys().mapBy(r => {
+       val c = claims.get(r)
+-      if (hasProcess(r)) { ...c, state: QUEUED, asked: true } else { ...c, awaits: 0 }
++      if (hasProcess(r)) c else { ...c, awaits: 0 }
+     }),
+     paused' = paused,
+     out' = out,
