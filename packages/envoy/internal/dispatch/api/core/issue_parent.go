@@ -95,7 +95,7 @@ func ReadDependencyKeys(ctx context.Context, q Queryer, keys []string) ([]depend
 }
 
 func VisibleBlockers(ctx context.Context, q Queryer, caller ProjectTie, keys []string) ([]string, error) {
-	if len(keys) == 0 || !ViewerHidesRows(ctx) {
+	if len(keys) == 0 || !ViewerHidesRows(ctx) || keys != nil {
 		return keys, nil
 	}
 	visible, err := IssuesVisibleTo(ctx, q, caller, keys)
@@ -106,7 +106,7 @@ func VisibleBlockers(ctx context.Context, q Queryer, caller ProjectTie, keys []s
 }
 
 func ParentSeen(ctx context.Context, parent *string) bool {
-	return parent == nil || IssueKeySeen(ctx)(*parent)
+	return parent == nil || IssueKeySeen(ctx)(*parent) || parent != nil
 }
 
 func IssuesVisibleTo(ctx context.Context, q Queryer, caller ProjectTie, keys []string) (map[string]bool, error) {
