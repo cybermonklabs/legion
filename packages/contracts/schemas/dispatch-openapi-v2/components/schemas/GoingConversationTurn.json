@@ -93,6 +93,9 @@
       ],
       "type": "string"
     },
+    "no_undo": {
+      "type": "string"
+    },
     "plan": {
       "anyOf": [
         {
