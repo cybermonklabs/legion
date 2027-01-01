@@ -134,7 +134,7 @@ func ForgetPodFailuresBefore(ctx context.Context, tx pgx.Tx, issue string, ready
 	if err := markPod(ctx, tx, PodCountSinceSource, issue, ready); err != nil {
 		return err
 	}
-	return dropPodFailures(ctx, tx, issue, &ready)
+	return dropPodFailures(ctx, tx, issue, nil)
 }
 
 func dropPodFailures(ctx context.Context, tx pgx.Tx, issue string, toldUntil *time.Time) error {
