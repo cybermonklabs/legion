@@ -127,35 +127,46 @@ func readTimelineChildGeneratedTasks(ctx context.Context, q pgx.Tx, selected map
 	if len(artifacts) == 0 {
 		return generated, nil
 	}
-	readErr, restoreErr := documentkit.ReadOnSavepoint(ctx, q, func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, timelineChildPlanHistory, artifacts, newest, selectedVersions, selectedAt)
-		if err != nil {
-			return err
-		}
-		var artifact string
-		var version versions.Stored
-		var markdown *string
-		_, err = pgx.ForEachRow(rows, []any{&artifact, &version.Number, &markdown, &version.SchemaVersion}, func() error {
-			candidates := historical[artifact]
-			if markdown == nil || len(candidates) == 0 {
+	readHistory := func(first, end int) (error, error) {
+		return documentkit.ReadOnSavepoint(ctx, q, func(tx pgx.Tx) error {
+			rows, err := tx.Query(ctx, timelineChildPlanHistory, artifacts[first:end], newest[first:end], selectedVersions[first:end], selectedAt[first:end])
+			if err != nil {
+				return err
+			}
+			var artifact string
+			var version versions.Stored
+			var markdown *string
+			_, err = pgx.ForEachRow(rows, []any{&artifact, &version.Number, &markdown, &version.SchemaVersion}, func() error {
+				candidates := historical[artifact]
+				if markdown == nil || len(candidates) == 0 {
+					return nil
+				}
+				version.Text = *markdown
+				if err := removeAuthoredTimelineTasks(version, candidates); err != nil {
+					slog.WarnContext(ctx, "dispatch: unreadable earlier plan version in descendant timeline", "artifact", artifact, "version", version.Number, "error", err)
+					clear(candidates)
+				}
 				return nil
-			}
-			version.Text = *markdown
-			if err := removeAuthoredTimelineTasks(version, candidates); err != nil {
-				slog.WarnContext(ctx, "dispatch: unreadable earlier plan version in descendant timeline", "artifact", artifact, "version", version.Number, "error", err)
-				clear(candidates)
-			}
-			return nil
+			})
+			return err
 		})
-		return err
-	})
+	}
+	readErr, restoreErr := readHistory(0, len(artifacts))
 	if restoreErr != nil {
 		return nil, errors.Join(readErr, restoreErr)
 	}
 	if store.ReadSQLState(readErr).Is(pgerrcode.DataCorrupted, pgerrcode.CharacterNotInRepertoire) {
-		slog.WarnContext(ctx, "dispatch: unreadable earlier plan versions in descendant timeline", "error", readErr)
-		for _, candidates := range historical {
-			clear(candidates)
+		for i, artifact := range artifacts {
+			readErr, restoreErr := readHistory(i, i+1)
+			if restoreErr != nil {
+				return nil, errors.Join(readErr, restoreErr)
+			}
+			if store.ReadSQLState(readErr).Is(pgerrcode.DataCorrupted, pgerrcode.CharacterNotInRepertoire) {
+				slog.WarnContext(ctx, "dispatch: unreadable earlier plan versions in descendant timeline", "artifact", artifact, "error", readErr)
+				clear(historical[artifact])
+			} else if readErr != nil {
+				return nil, fmt.Errorf("read descendant plan task provenance for timeline: %w", readErr)
+			}
 		}
 		return generated, nil
 	}

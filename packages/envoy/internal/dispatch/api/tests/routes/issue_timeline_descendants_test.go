@@ -143,6 +143,40 @@ func TestIssueTimelineKeepsAuthoredDescendantTasksOutOfGeneratedFallback(t *test
 	}
 }
 
+func TestIssueTimelineKeepsHealthyDescendantAfterCorruptPlanHistory(t *testing.T) {
+	t.Parallel()
+	tour := testserver.NewRouteTour(t)
+	parent := tour.Issue(t)
+	project := tour.ProjectOf(t, parent)
+	child := func(title string) (string, string) {
+		t.Helper()
+		issue := apitest.TourIssue{Key: apitest.CreateIssue(t, tour.Handler,
+			map[string]string{"project": project, "parent": parent.Key, "title": title}, "alice").Key}
+		doc := tour.IssueDocument(t, issue.Key, "plan.md", "# Earlier plan\n")
+		tour.WritePlan(t, issue, uuid.NewString(), map[string]any{"source": "default", "generation": 1,
+			"tasks": []map[string]any{{"id": "default", "steps": []string{"implementer"}}}})
+		testserver.UploadIssueDocument(t, tour.Handler, issue.Key, "plan.md", "# Current plan\n")
+		return issue.Key, doc.ID
+	}
+	corrupt, artifact := child("Child with a corrupt earlier plan")
+	healthy, _ := child("Child with a healthy earlier plan")
+	tasks := func() []string {
+		t.Helper()
+		var keys []string
+		for _, task := range timelineAnswer(t, tour, parent.Key, "alice").Tasks {
+			keys = append(keys, task.IssueKey+"/"+task.Key)
+		}
+		return keys
+	}
+	if want, got := []string{corrupt + "/default", healthy + "/default"}, tasks(); !slices.Equal(got, want) {
+		t.Fatalf("before corruption, got tasks %v, want %v", got, want)
+	}
+	corruptTimelineFirstPlanVersion(t, tour, artifact)
+	if want, got := []string{healthy + "/default"}, tasks(); !slices.Equal(got, want) {
+		t.Fatalf("after corruption, got tasks %v, want %v", got, want)
+	}
+}
+
 func TestIssueTimelineStopsAtHiddenIntermediateIssue(t *testing.T) {
 	apitest.UseQualifiedPlanWriter(t)
 	tour := testserver.NewRouteTour(t)

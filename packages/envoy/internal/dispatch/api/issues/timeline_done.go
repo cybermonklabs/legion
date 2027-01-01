@@ -41,7 +41,7 @@ func timelineCompletion(pass workflowstore.RecordedStepPass, plan timelinePlanne
 		if pass.At != nil && slices.ContainsFunc(visibleRuns, func(step model.StepRecord) bool { return step.ID == pass.RunID }) {
 			return true, pass.At
 		}
-		return true, cmp.Or(lastVisiblePassingEnd(visibleRuns, pass.At), pass.ClosedAt, issueClosedAt)
+		return true, visibleTimelineDoneAt(visibleRuns, nil, cmp.Or(pass.ClosedAt, issueClosedAt))
 	}
 	if pulls.associated != pulls.settled || pulls.associated != 0 && !pulls.merged {
 		return false, nil
@@ -50,19 +50,21 @@ func timelineCompletion(pass workflowstore.RecordedStepPass, plan timelinePlanne
 	if passed == nil || timelineRunStartedAfter(allRuns, *passed) {
 		return false, nil
 	}
-	visibleAt := latestTimelineTime(lastVisiblePassingEnd(visibleRuns, passed), pulls.lastVisibleMerge)
-	return true, cmp.Or(visibleAt, issueClosedAt)
+	return true, visibleTimelineDoneAt(visibleRuns, pulls.lastVisibleMerge, issueClosedAt)
 }
 
-func lastVisiblePassingEnd(steps []model.StepRecord, through *time.Time) *time.Time {
-	var at *time.Time
+func visibleTimelineDoneAt(steps []model.StepRecord, mergedAt, closedAt *time.Time) *time.Time {
+	var startedAt, passedAt *time.Time
 	for _, step := range steps {
-		if step.Kind != workflowstore.StepKindRetro && step.Result == workflowstore.ResultPassed &&
-			step.EndedAt != nil && (through == nil || !step.EndedAt.After(*through)) {
-			at = latestTimelineTime(at, step.EndedAt)
+		if step.Kind == workflowstore.StepKindRetro {
+			continue
+		}
+		startedAt = latestTimelineTime(startedAt, step.StartedAt)
+		if step.Result == workflowstore.ResultPassed {
+			passedAt = latestTimelineTime(passedAt, step.EndedAt)
 		}
 	}
-	return at
+	return latestTimelineTime(startedAt, cmp.Or(latestTimelineTime(passedAt, mergedAt), closedAt))
 }
 
 type timelinePlannedTask struct {

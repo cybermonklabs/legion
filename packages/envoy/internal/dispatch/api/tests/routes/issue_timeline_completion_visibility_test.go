@@ -120,6 +120,64 @@ func TestIssueTimelineDatesOnlyVisiblePassingWork(t *testing.T) {
 	requireTimelineTaskCompletion(t, timelineTaskByKey(t, timelineAnswer(t, tour, issue.Key, "bob"), "work"), true, &closed)
 }
 
+func TestIssueTimelineCompletionDateIgnoresPrivatePassTime(t *testing.T) {
+	t.Parallel()
+	for _, fixture := range []struct {
+		name, result string
+		recorded     bool
+		wantMinute   int
+	}{
+		{"recorded pass", "passed", true, 12},
+		{"planned pass", "passed", false, 12},
+		{"visible work after the passing end", "failed", true, 8},
+	} {
+		t.Run(fixture.name, func(t *testing.T) {
+			t.Parallel()
+			tour := testserver.NewRouteTour(t)
+			project := tour.Project(t)
+			testserver.MakeDependencyNoticeProjectPrivate(t, tour, project)
+			start := apitest.DatabaseClock(t, tour.Database).Add(-time.Hour)
+			at := func(minute int) time.Time { return start.Add(time.Duration(minute) * time.Minute) }
+			want := at(fixture.wantMinute)
+			for _, privateMinute := range []int{10, 13} {
+				issue := tour.Issue(t)
+				steps := []string{"implementer", "reviewer"}
+				built := at(11)
+				if fixture.recorded {
+					steps = steps[:1]
+					built = at(1)
+				}
+				tour.WritePlan(t, issue, uuid.NewString(), map[string]any{"source": "default", "generation": 1,
+					"tasks": []map[string]any{{"id": "work", "steps": steps}}})
+				builder := timelineRun(t, tour, issue, "work", "builder", at(0), nil)
+				tour.WriteStep(t, issue, builder, map[string]any{"result": "passed", "ended_at": built})
+				public := timelineRun(t, tour, issue, "work", "public-reviewer", at(8), map[string]any{"step": 3, "role": "reviewer"})
+				tour.WriteStep(t, issue, public, map[string]any{"result": fixture.result, "ended_at": at(12)})
+				private := uuid.NewString()
+				privateFields := map[string]any{
+					"task": "work", "generation": 1, "step": 2, "kind": "step", "role": "reviewer",
+					"session": "private-worker", "started_at": at(9), "result": "passed", "ended_at": at(privateMinute),
+				}
+				if fixture.recorded {
+					privateFields["step"], privateFields["kind"], privateFields["role"] = 0, "merge", "merger"
+				}
+				tour.WriteStep(t, issue, private, privateFields)
+				setTimelineEstimateWriterProject(t, tour, private, project)
+				tour.WriteStep(t, issue, uuid.NewString(), apitest.WithFields(apitest.TourRetroStart(), map[string]any{
+					"task": "work", "started_at": at(20), "result": "passed", "ended_at": at(21),
+				}))
+
+				owner := timelineTaskByKey(t, timelineAnswer(t, tour, issue.Key, "alice"), "work")
+				outsider := timelineTaskByKey(t, timelineAnswer(t, tour, issue.Key, "bob"), "work")
+				if len(owner.Runs) != 4 || len(outsider.Runs) != 3 {
+					t.Fatalf("want four runs for the owner and three for the outsider, got %d and %d", len(owner.Runs), len(outsider.Runs))
+				}
+				requireTimelineTaskCompletion(t, outsider, true, &want)
+			}
+		})
+	}
+}
+
 func TestIssueTimelineKeepsPrivateNativePass(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewTaskWorkflowRig(t)

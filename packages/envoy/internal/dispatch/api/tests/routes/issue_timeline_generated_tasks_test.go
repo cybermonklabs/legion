@@ -175,19 +175,7 @@ func TestIssueTimelineOpensWithUnreadableOlderPlanVersion(t *testing.T) {
 		"tasks": []map[string]any{{"id": "default", "steps": []string{"implementer"}}}})
 	doc := tour.IssueDocument(t, issue.Key, "plan.md", "# Earlier plan\n")
 	testserver.UploadIssueDocument(t, tour.Handler, issue.Key, "plan.md", ":::plan_task{#notes}\nWrite the notes\n:::\n")
-	apitest.SeedExec(t, tour.Database, "keep a corrupt delta for version one", `
-		with form as (
-			insert into artifact_version_forms as f (version_id, text_form, delta_base, delta, text_sha256, text_length)
-			select v.id, 2, 2, '{}'::jsonb, decode(repeat('00', 32), 'hex'), 1
-			from artifact_versions v where v.artifact_id = $1 and v.number = 1
-			on conflict (version_id) do update set text_form = excluded.text_form, delta_base = excluded.delta_base,
-				delta = excluded.delta, text_sha256 = excluded.text_sha256, text_length = excluded.text_length
-			returning version_id
-		)
-		update artifact_versions v set markdown = null, content = null from form where v.id = form.version_id`, doc.ID)
-	if _, err := versions.Text(t.Context(), tour.Database.Pool, doc.ID, 1); !errors.Is(err, versions.ErrCorruptVersion) {
-		t.Fatalf("reading the version seeded with a corrupt delta returned %v", err)
-	}
+	corruptTimelineFirstPlanVersion(t, tour, doc.ID)
 	timelineRun(t, tour, issue, "default", "default-worker", apitest.DatabaseClock(t, tour.Database).Add(-time.Hour), nil)
 	logged := apitest.CaptureLog(t)
 	answer := timelineAnswer(t, tour, issue.Key, "alice")
@@ -197,6 +185,23 @@ func TestIssueTimelineOpensWithUnreadableOlderPlanVersion(t *testing.T) {
 	}
 	if log := logged.String(); !strings.Contains(log, `unreadable earlier plan version in timeline" artifact=`+doc.ID+" version=1 ") {
 		t.Fatalf("want a warning with an explicit version field, got %s", log)
+	}
+}
+
+func corruptTimelineFirstPlanVersion(t *testing.T, tour *testserver.RouteTour, artifact string) {
+	t.Helper()
+	apitest.SeedExec(t, tour.Database, "keep a corrupt delta for version one", `
+		with form as (
+			insert into artifact_version_forms as f (version_id, text_form, delta_base, delta, text_sha256, text_length)
+			select v.id, 2, 2, '{}'::jsonb, decode(repeat('00', 32), 'hex'), 1
+			from artifact_versions v where v.artifact_id = $1 and v.number = 1
+			on conflict (version_id) do update set text_form = excluded.text_form, delta_base = excluded.delta_base,
+				delta = excluded.delta, text_sha256 = excluded.text_sha256, text_length = excluded.text_length
+			returning version_id
+		)
+		update artifact_versions v set markdown = null, content = null from form where v.id = form.version_id`, artifact)
+	if _, err := versions.Text(t.Context(), tour.Database.Pool, artifact, 1); !errors.Is(err, versions.ErrCorruptVersion) {
+		t.Fatalf("reading the version seeded with a corrupt delta returned %v", err)
 	}
 }
 
