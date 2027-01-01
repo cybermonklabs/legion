@@ -526,7 +526,9 @@ func (w *TaskWorkflow) needsTaskDelivery(task, input PlanTask) bool {
 // written, when the gate would hold a merge for a check that waits for that merge. For the result of
 // a task that merges separately, whose pass stands and which has not merged, the gate asks for the
 // checks of the work that the result's recorded inputs hold (MergeEvidence). A plan version can drop
-// that work from the task's inputs, so the plan's own graph does not show those waits.
+// that work from the task's inputs, so the plan's own graph does not show those waits. An attempt of
+// that task that took its work and has not reported counts as such a result: once it reports, the
+// gate asks for the same checks.
 func (w *TaskWorkflow) ValidateRecordedMergeWaits() error {
 	if w.Plan == nil {
 		return nil
@@ -538,10 +540,17 @@ func (w *TaskWorkflow) ValidateRecordedMergeWaits() error {
 		}
 		slot := w.Slot(task.TaskKey())
 		result := w.TaskResultAttempt(slot)
-		if result == nil || !result.PassStands || result.Delivered || slot.DeliveryReady != nil && *slot.DeliveryReady {
+		if result == nil || result.Delivered || slot.DeliveryReady != nil && *slot.DeliveryReady {
 			continue
 		}
-		if checks := w.recordedMergeChecks(task, result); len(checks) != 0 {
+		var checks []PlanTask
+		switch {
+		case result.PassStands:
+			checks = w.recordedMergeChecks(task, result)
+		case result.Current && result.Report == nil:
+			checks = w.runningMergeChecks(task, result)
+		}
+		if len(checks) != 0 {
 			recorded[task.ID] = checks
 		}
 	}
