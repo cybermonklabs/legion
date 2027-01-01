@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A search by an author with only words to leave out, such as `-ferry`, reads that author's newest items and no longer every newer item of the others: on a database with 1.4 million items it took 1 to 4 seconds for an author whose items are old or few. With `updated_since`, it reads no item from before that time, and neither does the count of any search by an author where that saves work, which took up to 3 seconds for an author of 279,000 items. The index `search_items_author` now holds the time of writing after the author. Dispatch builds it again in the background after the upgrade, and the earlier one serves until the new one is ready.
+time: 2027-01-01T12:46:56Z
+custom:
+    Issue: INFRA-4896
