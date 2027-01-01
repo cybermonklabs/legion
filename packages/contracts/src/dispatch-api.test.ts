@@ -563,6 +563,12 @@ test("answer history and both personal ledger routes expose the optional withdra
   }
 });
 
+test("the session answers response exposes the optional withdrawal time", () => {
+  const schema = apiDocument.components.schemas.SessionAnswer;
+  expect(schema.properties).toHaveProperty("withdrawn_at");
+  expect(schema.required).not.toContain("withdrawn_at");
+});
+
 test("a credential row is a Dispatch sign-in exactly where its dispatch_scopes is a list", () => {
   expect([
     signInScopes({ dispatch_scopes: ["person", "p0"] }),
