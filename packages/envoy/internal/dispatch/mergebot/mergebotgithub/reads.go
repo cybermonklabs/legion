@@ -29,6 +29,10 @@ import (
 // cause.
 const FailedTargetsLimit = 32 << 20
 
+// CIWorkflow is the workflow file whose runs the bot reads: GitHub's ci.yaml, the file its runs
+// listings name.
+const CIWorkflow = ".github/workflows/ci.yaml"
+
 // Reads supplies the bot's narrow GitHub read interfaces on the same App client and caches.
 type Reads struct {
 	client   *githubapp.Client
@@ -36,10 +40,8 @@ type Reads struct {
 	clock    clock.Clock
 	attempts *completedAttempts
 	ownCI    *ownCIKept
-	gone     *goneRuns
 	staging  bool
 	log      *slog.Logger
-	stored   StoredRunsReader
 }
 
 type writerApp struct {
@@ -53,7 +55,7 @@ var _ mergebot.LandReads = Reads{}
 
 // New is the reads on client, waiting between a page's tries on the real clock.
 func New(client *githubapp.Client) Reads {
-	return Reads{client: client, clock: clock.Real(), attempts: &completedAttempts{runs: map[attemptKey]completedAttempt{}}, ownCI: &ownCIKept{}, gone: &goneRuns{}}
+	return Reads{client: client, clock: clock.Real(), attempts: &completedAttempts{runs: map[attemptKey]completedAttempt{}}, ownCI: &ownCIKept{}}
 }
 
 // ForStaging adds staging-only failure classification while preserving the
@@ -78,23 +80,8 @@ func (r Reads) writerSlug(ctx context.Context) (string, error) {
 	return slug, err
 }
 
-func (r Reads) logger() *slog.Logger {
-	if r.log == nil {
-		return slog.Default()
-	}
-	return r.log
-}
-
-func (r Reads) attemptJobs(ctx context.Context, owner, repo string, run int64, attempt int) ([]delivery.FetchedJob, error) {
-	jobs, err := delivery.ListWorkflowRunAttemptJobs(ctx, r.clock, r.client, owner, repo, run, attempt)
-	if errors.Is(err, delivery.ErrRunNotFound) {
-		r.gone.add(owner+"/"+repo, run)
-	}
-	return jobs, err
-}
-
 func (r Reads) listAttemptJobs(ctx context.Context, owner, repo string, run int64, attempt int) ([]delivery.FetchedJob, error) {
-	jobs, err := r.attemptJobs(ctx, owner, repo, run, attempt)
+	jobs, err := delivery.ListWorkflowRunAttemptJobs(ctx, r.clock, r.client, owner, repo, run, attempt)
 	if err != nil || !r.staging {
 		return jobs, err
 	}
@@ -113,7 +100,11 @@ func (r Reads) listAttemptJobs(ctx context.Context, owner, repo string, run int6
 			}
 		}
 		if err != nil {
-			r.logger().WarnContext(ctx, "dispatch: merge bot: unreadable job annotations; treating as outside cancellation",
+			log := r.log
+			if log == nil {
+				log = slog.Default()
+			}
+			log.WarnContext(ctx, "dispatch: merge bot: unreadable job annotations; treating as outside cancellation",
 				"repo", owner+"/"+repo, "run", run, "job", job.Name, "check_run", job.CheckRunID, "error", err)
 			continue
 		}
@@ -593,6 +584,20 @@ func (r Reads) CheckRunForPost(ctx context.Context, repo string, post githubapp.
 // A run another account's push started at the same commit is none of the bot's, whatever its
 // branch. The caller picks the run of its own branch.
 func (r Reads) EventRuns(ctx context.Context, repo, sha, event string) ([]mergebot.StagingRun, error) {
+	return r.eventRuns(ctx, repo, sha, event, 0)
+}
+
+// EventRun is the bot's run among EventRuns' answer whose id is run, as its first attempt. It reads
+// no other run's attempts, so another run of the bot at the same commit, such as one a retried
+// staging's older ref started, cannot fail it.
+func (r Reads) EventRun(ctx context.Context, repo, sha, event string, run int64) ([]mergebot.StagingRun, error) {
+	if run == 0 {
+		return nil, nil
+	}
+	return r.eventRuns(ctx, repo, sha, event, run)
+}
+
+func (r Reads) eventRuns(ctx context.Context, repo, sha, event string, only int64) ([]mergebot.StagingRun, error) {
 	ctx, owner, name, err := botRepo(ctx, repo)
 	if err != nil {
 		return nil, err
@@ -607,7 +612,7 @@ func (r Reads) EventRuns(ctx context.Context, repo, sha, event string) ([]mergeb
 	}
 	var out []mergebot.StagingRun
 	for _, run := range runs {
-		if run.HeadSHA != sha || run.Event == nil || *run.Event != event || !strings.EqualFold(run.Actor, slug+"[bot]") {
+		if only != 0 && run.RunID != only || run.HeadSHA != sha || run.Event == nil || *run.Event != event || !strings.EqualFold(run.Actor, slug+"[bot]") {
 			continue
 		}
 		if run.RunAttempt != nil && *run.RunAttempt > 1 {
