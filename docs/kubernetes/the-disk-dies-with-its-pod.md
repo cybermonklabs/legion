@@ -272,6 +272,8 @@ The replacement asks once more, under the pod's own launch turn and immediately 
 the daemon reads the issue's claims from the store again — which is how a claim created since the sweep read its list, such as the next phase's role launched into the kept pod, is counted — and checks the same holds, the project's pause among them, at the clock as it stands then.
 A hold found then, or a turn that a role of the issue started after the replacement began, aborts it:
 nothing is evicted, the round stays open, and the next sweep decides again.
+The last word then writes each member's hold for the replacement and ends the scope of each outside task in the pod, and those writes take time, so it reads the project's pause once more after the last of them (`replaceForRound`, `internal/daemon/podupdate.go`).
+A pause that landed during those writes aborts the replacement the same way and releases the members' holds; only the runtime's act on the pod follows that read.
 Then the daemon evicts the pod through the Kubernetes Eviction API, with the pod's UID as a precondition (`evictRoundPod`, `internal/runtime/sandbox/evict.go`), and it suspends the Sandbox only after Kubernetes has accepted the eviction, because Agent Sandbox at once makes a running Sandbox's pod again from its old template.
 A 404 or a 409 means the pod of that name is not the pod the round named, and the daemon does nothing to it.
 A 429, from a disruption budget, keeps the pod, and the next sweep asks again for the same pod.

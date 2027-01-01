@@ -396,10 +396,10 @@ func seedApprovedSeven(t *testing.T, ctx context.Context, pool *store.Pool, head
 	seedWindowObservation(t, ctx, pool, 7, head)
 }
 
-// seedWindowRepositoryRow records acme/widgets as a reconcile pass's first "record repository"
+// seedRecordedRepositoryRow records acme/widgets as a reconcile pass's first "record repository"
 // stage does, before any readiness read of its pull requests: storeReadinessSubject stores
 // nothing for a repository with no row (it holds that row against a ruleset wake).
-func seedWindowRepositoryRow(t *testing.T, ctx context.Context, pool *store.Pool, base string, readAt time.Time) {
+func seedRecordedRepositoryRow(t *testing.T, ctx context.Context, pool *store.Pool, base string, readAt time.Time) {
 	t.Helper()
 	if _, err := pool.Exec(ctx, `insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at, reviews_read)
 		values ('acme/widgets', 'main', $1, '{}', $2, false) on conflict (repo) do nothing`, base, readAt); err != nil {

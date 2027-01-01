@@ -4,10 +4,7 @@ import (
 	"fmt"
 	"math/rand"
 	randv2 "math/rand/v2"
-	"runtime"
 	"slices"
-	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -212,7 +209,6 @@ type capTrial struct {
 	numbers       []int
 	unread        []int
 	got, possible [23]capOutcome
-	judged        chan struct{}
 }
 
 func (d *capTrial) judge(answers mergewindow.Answers, out map[int]capOutcome) {
@@ -261,21 +257,6 @@ func (c *capChoices) next() bool {
 	return false
 }
 
-func capJudge(trials []capTrial) *sync.WaitGroup {
-	var next atomic.Int64
-	judges := new(sync.WaitGroup)
-	for range runtime.GOMAXPROCS(0) {
-		judges.Go(func() {
-			answers, out := make(mergewindow.Answers), make(map[int]capOutcome)
-			for k := next.Add(1) - 1; k < int64(len(trials)); k = next.Add(1) - 1 {
-				trials[k].judge(answers, out)
-				close(trials[k].judged)
-			}
-		})
-	}
-	return judges
-}
-
 func TestQueueCapCompletionInvariant(t *testing.T) {
 	t.Parallel()
 	t.Run("stacks and holders", func(t *testing.T) {
@@ -320,14 +301,16 @@ func TestQueueCapCompletionInvariant(t *testing.T) {
 			if len(unread) == 0 || len(unread) > 4 {
 				continue
 			}
-			trials = append(trials, capTrial{iter: iter, sample: c, read: s, numbers: numbers, unread: unread, judged: make(chan struct{})})
+			trials = append(trials, capTrial{iter: iter, sample: c, read: s, numbers: numbers, unread: unread})
 		}
-		judges := capJudge(trials)
+		inParallel(len(trials), func() func(int) {
+			answers, out := make(mergewindow.Answers), make(map[int]capOutcome)
+			return func(k int) { trials[k].judge(answers, out) }
+		})
 		var oracle capOracle
 		var evaluatedWorlds int
 		for k := range trials {
 			d := &trials[k]
-			<-d.judged
 			evaluatedWorlds += 1 << len(d.unread)
 			for n, kind := range d.got {
 				if kind == 0 {
@@ -339,7 +322,6 @@ func TestQueueCapCompletionInvariant(t *testing.T) {
 				oracle.check(t, d.iter, n, kind, d.possible[n], false)
 			}
 		}
-		judges.Wait()
 		oracle.report(t, true)
 		t.Logf("evaluated %d eligible partial inputs from %d draws and evaluated %d completions", len(trials), draws, evaluatedWorlds)
 	})
@@ -401,7 +383,12 @@ func capCompletionSnapshots(c *capChoices, scenario string) (mergewindow.Snapsho
 	low := func() bool { return c.intN(2) == 0 }
 	var rank int
 	drawRank := func() { rank = 15 + c.intN(50) }
-	known := func(n int) mergewindow.PullRequest { return pull(n, issueAt("ACME", rank)) }
+	known := func(n int) mergewindow.PullRequest {
+		if rank == 0 {
+			panic("queue cap fixture " + scenario + " builds a known pull request before it draws its rank")
+		}
+		return pull(n, issueAt("ACME", rank))
+	}
 	switch scenario {
 	case "equal ranks":
 		limit := 1 + c.intN(2)
