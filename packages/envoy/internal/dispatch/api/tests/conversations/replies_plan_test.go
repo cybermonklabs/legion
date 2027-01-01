@@ -245,7 +245,7 @@ func TestAPersonsDirectRootsAreReadThroughTheirIndex(t *testing.T) {
 		args      []any
 	}{
 		{"the Inbox's Agent rows", inbox.MyAgentInboxRowsQueryForTest, append(slices.Clone(person), nil)},
-		{"the unread count of the Agents badge", inbox.UserAgentStatesQueryForTest, person},
+		{"the unread count of the Agents badge", inbox.UserAgentStatesQueryForTest, []any{person[0], person[1], nil, nil, 0}},
 	} {
 		t.Run(read.name, func(t *testing.T) {
 			var planJSON []byte

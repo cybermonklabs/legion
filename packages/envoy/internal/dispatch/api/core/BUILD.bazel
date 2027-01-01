@@ -367,6 +367,7 @@ go_library(
         "text_trees.go",
         "thread_logins.go",
         "thread_logs.go",
+        "total_rows.go",
         "transaction_deadline.go",
         "transaction_schema.go",
         "undelivered_event.go",
