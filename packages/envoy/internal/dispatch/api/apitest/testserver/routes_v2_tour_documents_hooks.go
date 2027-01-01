@@ -166,7 +166,8 @@ func documentsTourSteps() []TourStep {
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
 				key, name := tour.Issue(t).Key, "Tour changes "+uuid.NewString()[:8]+".md"
 				document := tour.IssueDocument(t, key, name, "# Changes\n\n## Scope\n\nWhat the tour wrote first.\n")
-				tour.IssueDocument(t, key, name, "# Changes\n\n## Scope\n\nWhat the tour wrote next.\n")
+				apitest.UploadDocument(t, tour.Handler, "/api/v1/issues/"+key, name, "# Changes\n\n## Scope\n\nWhat the tour wrote next.\n")
+				AwaitSettled(t, tour.Database, document.ID)
 				return TourRequest{
 					Path: map[string]string{"id": document.ID}, Query: url.Values{"version_from": {"1"}, "version_to": {"2"}}, As: alice,
 				}
