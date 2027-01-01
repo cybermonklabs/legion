@@ -24,6 +24,7 @@ var copiedKinds = []string{"ask_part", "issue", "message_block"}
 type copiedSearch struct {
 	cutReadsCorpus
 	sql    string
+	scope  string
 	vector []float32
 }
 
@@ -37,9 +38,19 @@ func newCopiedSearch(t *testing.T) *copiedSearch {
 	return &copiedSearch{cutReadsCorpus: built, sql: sql, vector: apitest.QueryVector()}
 }
 
+// ofOneProject is the search of the corpus's largest project alone.
+func (s *copiedSearch) ofOneProject(t *testing.T) *copiedSearch {
+	t.Helper()
+	sql, err := asof.Bind(searchkit.SearchAsOfMeaningScopedQueryForTest(store.TextVersions{Cut: s.cut.Time()}, false, 0), s.cut)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &copiedSearch{cutReadsCorpus: s.cutReadsCorpus, sql: sql, scope: s.project, vector: s.vector}
+}
+
 func (s *copiedSearch) arguments(t *testing.T, limit int) []any {
 	t.Helper()
-	parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: searchAtCutQuery, Limit: limit,
+	parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: searchAtCutQuery, Project: s.scope, Limit: limit,
 		Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer})
 	return searchkit.SearchMeaningQueryArgumentsForTest(asof.WithCut(t.Context(), s.cut), parameters, s.vector, (&apitest.FakeEmbedder{}).Identity())
 }
@@ -133,6 +144,56 @@ func TestASearchAtACutByTheCopiesAnswersAsByEveryFullVector(t *testing.T) {
 		apitest.SeedExec(t, s.database, "the control", replacedOnce(t, function, fault.rule, fault.without))
 		if s.answersTheSame(t, s.sql, limit) {
 			t.Errorf("where %s, the control without %q answers the same rows, so the fault shows nothing", fault.name, fault.rule)
+		}
+		apitest.SeedExec(t, s.database, "the function again", function)
+	}
+}
+
+// TestASearchAtACutByTheCopiesAnswersTheSameWhileAProjectsVectorsMove: each project of the corpus has a
+// partition of its own. While the vectors of one move (store.EnsureMeaningVectorPartitions), a part of them
+// stands in the default partition and the rest in no partition. The control takes no vector of embeddings for
+// a text without a copy.
+func TestASearchAtACutByTheCopiesAnswersTheSameWhileAProjectsVectorsMove(t *testing.T) {
+	t.Parallel()
+	s := newCopiedSearch(t)
+	searches := []struct {
+		name string
+		*copiedSearch
+	}{{"every project", s}, {"the project", s.ofOneProject(t)}}
+	const limit = 200
+	for _, search := range searches {
+		if !search.answersTheSame(t, search.sql, limit) {
+			t.Errorf("where each project has its partition, a search of %s by the copies answers other rows", search.name)
+		}
+	}
+	apitest.SeedExec(t, s.database, "half of the project's vectors in the default partition, the rest in none", `
+		do $move$
+		declare
+		  part constant regclass := (select c.tableoid::regclass from public.meaning_vectors c where c.project_key = '`+s.project+`' limit 1);
+		  columns constant text := (select string_agg(quote_ident(a.attname), ', ') from pg_attribute a
+		                             where a.attrelid = part and a.attnum > 0 and not a.attisdropped and a.attgenerated = '');
+		begin
+		  execute format('alter table public.meaning_vectors detach partition %s', part);
+		  execute format('insert into public.meaning_vectors (%1$s) select %1$s from %2$s where hashtext(id) %% 2 = 0', columns, part);
+		end $move$`)
+	var moved, missing int
+	if err := s.database.Pool.QueryRow(t.Context(), `
+		select count(c.id) filter (where c.tableoid = 'public.meaning_vectors_default'::regclass), count(*) filter (where c.id is null)
+		  from public.embeddings e left join public.meaning_vectors c on c.project_key = e.project_key and c.kind = e.kind and c.id = e.id
+		 where e.project_key = $1 and e.kind = any($2)`, s.project, copiedKinds).Scan(&moved, &missing); err != nil {
+		t.Fatal(err)
+	}
+	if moved == 0 || missing == 0 {
+		t.Fatalf("%d copies of the project stand in the default partition and %d are missing, want some of each", moved, missing)
+	}
+	function := s.function(t)
+	for _, search := range searches {
+		if !search.answersTheSame(t, search.sql, limit) {
+			t.Errorf("while the project's vectors move, a search of %s by the copies answers other rows", search.name)
+		}
+		apitest.SeedExec(t, s.database, "the control", replacedOnce(t, function, `else (x.embedding <=> p_query) + 0 end`, `else 'NaN' end`))
+		if search.answersTheSame(t, search.sql, limit) {
+			t.Errorf("while the project's vectors move, the control of a search of %s answers the same rows, so the move shows nothing", search.name)
 		}
 		apitest.SeedExec(t, s.database, "the function again", function)
 	}
