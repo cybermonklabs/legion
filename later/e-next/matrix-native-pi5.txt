@@ -1,0 +1,3 @@
+native-begins|pi|||HOST_RECORDS_REAL_SERVICES=yes HOST_RECORDS_NATIVE_SERVERS=real HOST_RECORDS_PI_STORAGE=file|follows/native-begins|
+native-killed|pi|||HOST_RECORDS_REAL_SERVICES=yes HOST_RECORDS_NATIVE_SERVERS=real HOST_RECORDS_PI_STORAGE=file|follows/native-killed|
+native-moves|pi|||HOST_RECORDS_REAL_SERVICES=yes HOST_RECORDS_NATIVE_SERVERS=real HOST_RECORDS_PI_STORAGE=file|follows/native-moves|

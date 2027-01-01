@@ -63,9 +63,9 @@ s = s.replace(rm_stack, """            if [ "$HOST_KIND" = pi ] && [ -f "$d/stac
             fi
 """ + rm_stack)
 if os.environ.get('TESTER_LISTENER_LINES') == '1':
-    s = s.replace(rm_stack, """            for log in "$d"/stack/logs/*listener*.log; do
+    s = s.replace(rm_stack, """            for log in "$d"/stack/logs/*listener*.log "$d"/stack/logs/dispatch.log; do
               [ -f "$log" ] || continue
-              { grep -h -i -E 'session_id|missing|expir|consumer' "$log" || true; } | sed -E 's/eyJ[A-Za-z0-9_.-]+/<token>/g; s/([Bb]earer )[^" ]+/\\1<token>/g; s/(token|secret|password|credential)([a-z_]*"?[=:] ?"?)[^", ]+/\\1\\2<masked>/gi' > "$d/$(basename "$log").lines" || status=1
+              { grep -h -i -E 'session_id|missing|expir|consumer|deliver|intent|warn|error' "$log" || true; } | sed -E 's/eyJ[A-Za-z0-9_.-]+/<token>/g; s/([Bb]earer )[^" ]+/\\1<token>/g; s/(token|secret|password|credential)([a-z_]*"?[=:] ?"?)[^", ]+/\\1\\2<masked>/gi' > "$d/$(basename "$log").lines" || status=1
             done
 """ + rm_stack)
 qualifier = os.environ.get('TESTER_RUNNER_QUALIFIER')
