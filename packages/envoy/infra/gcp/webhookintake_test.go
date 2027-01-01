@@ -166,10 +166,10 @@ func TestWebhookIntakeCloudRunKeepsReceiverCapacityWarm(t *testing.T) {
 	require.True(t, template["maxInstanceRequestConcurrency"].IsNumber(), "the component must set the concurrency that its warm capacity requires")
 	slotsPerInstance := template["maxInstanceRequestConcurrency"].NumberValue()
 	const githubWorkSeconds, slackWorkSeconds = 6.5, 1.5
-	const designOfferRate, warmAdmissionSeconds = 1080, 0.5
+	const designOfferRate, warmAdmissionReserveSeconds = 1080, 1
 	warmSlots := scaling["minInstanceCount"].NumberValue() * slotsPerInstance
-	require.GreaterOrEqual(t, warmSlots, float64(designOfferRate*(githubWorkSeconds-warmAdmissionSeconds)),
-		"the warm fleet must serve the first design-rate refusal wave with room for Slack admission")
+	require.GreaterOrEqual(t, warmSlots, float64(designOfferRate*(githubWorkSeconds+warmAdmissionReserveSeconds)),
+		"the warm fleet must admit a full design-rate work window with one second of arrival headroom")
 
 	require.True(t, scaling["maxInstanceCount"].IsNumber(), "the component must set its receiver's scale-out limit")
 	const designOfferSlots = designOfferRate * max(githubWorkSeconds, slackWorkSeconds)

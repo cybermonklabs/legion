@@ -178,11 +178,15 @@ func newWebhookIntakeCloudRunReceiver(ctx *pulumi.Context, name, receiverName st
 		Template: &cloudrunv2.ServiceTemplateArgs{
 			ServiceAccount:                receiverEmail,
 			Timeout:                       pulumi.String("10s"),
-			MaxInstanceRequestConcurrency: pulumi.Int(80),
+			MaxInstanceRequestConcurrency: pulumi.Int(100),
 			Containers: cloudrunv2.ServiceTemplateContainerArray{cloudrunv2.ServiceTemplateContainerArgs{
 				Image: webhookIntakeImage("receiverImage", args.ReceiverImage),
 				Envs:  envs,
 				Ports: &cloudrunv2.ServiceTemplateContainerPortsArgs{ContainerPort: pulumi.Int(core.IntakeReceiverPort)},
+				Resources: &cloudrunv2.ServiceTemplateContainerResourcesArgs{
+					CpuIdle: pulumi.Bool(true),
+					Limits:  pulumi.StringMap{"cpu": pulumi.String("1000m"), "memory": pulumi.String("1Gi")},
+				},
 				StartupProbe: &cloudrunv2.ServiceTemplateContainerStartupProbeArgs{
 					HttpGet:          &cloudrunv2.ServiceTemplateContainerStartupProbeHttpGetArgs{Path: pulumi.String(core.IntakeReceiverReadyPath)},
 					PeriodSeconds:    pulumi.Int(1),
