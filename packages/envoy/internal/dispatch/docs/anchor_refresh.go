@@ -363,7 +363,7 @@ func anchorMarkIDs(tree *pmdoc.Node) []string {
 type anchorPlace struct {
 	marked, found          bool
 	blockStays, quoteStays bool
-	quote                  string
+	quote, tornParts       string
 	at                     pmdoc.RangeBlock
 }
 
@@ -391,6 +391,7 @@ func placesOfAnchors(tree *pmdoc.Node, marks []anchoredMark, settled *settledPla
 		if found {
 			places[index].found, places[index].quote = true, anchorQuote(place.Quote)
 			places[index].blockStays, places[index].quoteStays = len(place.Beside) > 0, place.Stays
+			places[index].tornParts = place.TornParts
 			ranges, at = append(ranges, place.Range), append(at, index)
 		}
 	}
@@ -408,6 +409,7 @@ type changedAnchor struct {
 	mark    anchoredMark
 	refresh model.AnchorRefresh
 	comment bool
+	quiet   bool
 	writes  RefreshWrites
 	build   func(model.AnchorRefresh) (model.Event, error)
 	ask     *asks.Event
@@ -462,8 +464,11 @@ func (s *Service) refreshAnchorsOf(ctx context.Context, tx pgx.Tx, artifactID st
 		}
 		if !mark.closed && !refreshing.decidedAlone {
 			refreshed.Orphaned = doubtful || !place.marked
-			if place.found && !place.quoteStays && !refreshing.quoteStays {
-				refreshed.Quote = place.quote
+			if place.found && !refreshing.quoteStays {
+				refreshed.TornParts = place.tornParts
+				if !place.quoteStays {
+					refreshed.Quote = place.quote
+				}
 			}
 		}
 		if mark.closed && (doubtful || place.found) {
@@ -476,10 +481,10 @@ func (s *Service) refreshAnchorsOf(ctx context.Context, tx pgx.Tx, artifactID st
 			refreshed.BlockID = anchorBlockAfter(record, mark.closed, refreshing.settled.blockNamedBy(mark), ids)
 		}
 		refresh, moved := model.AnchorRefreshOf(mark.anchor, refreshed)
-		if !moved {
+		if !moved && refreshed.TornParts == mark.anchor.TornParts {
 			continue
 		}
-		changed = append(changed, changedAnchor{mark: mark, refresh: refresh, comment: anchorTable(mark.markType) == "comments"})
+		changed = append(changed, changedAnchor{mark: mark, refresh: refresh, comment: anchorTable(mark.markType) == "comments", quiet: !moved})
 	}
 	s.serviceSeams.runAfterAnchorRefresh(artifactID, len(changed))
 	ledger := queueFor(ctx, tx)
@@ -494,7 +499,7 @@ func (s *Service) refreshAnchorsOf(ctx context.Context, tx pgx.Tx, artifactID st
 		}
 		switch row.Writes {
 		case RefreshWritesRowAndEvent:
-			if row.Event != nil {
+			if row.Event != nil && !anchor.quiet {
 				if anchor.build, err = row.Event(ctx, tx); err != nil {
 					return err
 				}
@@ -508,6 +513,9 @@ func (s *Service) refreshAnchorsOf(ctx context.Context, tx pgx.Tx, artifactID st
 		}
 		if row.Writes != RefreshWritesNothing {
 			anchor.writes = row.Writes
+			if anchor.quiet {
+				anchor.writes = RefreshWritesRow
+			}
 			written = append(written, anchor)
 		}
 	}
@@ -515,13 +523,15 @@ func (s *Service) refreshAnchorsOf(ctx context.Context, tx pgx.Tx, artifactID st
 		return nil
 	}
 	var quotes []asks.RefreshedAnchor
-	var commentIDs, commentQuotes, storedCommentIDs []string
+	var commentIDs, commentQuotes, commentTorn, storedCommentIDs []string
 	var commentOrphaned []bool
 	var commentBlocks, commentCleared []*string
 	for _, anchor := range written {
 		left := anchor.refresh.Anchor
 		if !anchor.comment {
-			quotes = append(quotes, asks.RefreshedAnchor{ID: anchor.mark.id, Quote: left.Quote, Orphaned: left.Orphaned, BlockID: left.BlockID})
+			quotes = append(quotes, asks.RefreshedAnchor{
+				ID: anchor.mark.id, Quote: left.Quote, Orphaned: left.Orphaned, BlockID: left.BlockID, TornParts: left.TornParts, Quiet: anchor.quiet,
+			})
 			continue
 		}
 		var cleared *string
@@ -529,7 +539,7 @@ func (s *Service) refreshAnchorsOf(ctx context.Context, tx pgx.Tx, artifactID st
 			cleared = &anchor.refresh.ClearedBlockID
 		}
 		commentIDs, commentQuotes = append(commentIDs, anchor.mark.id), append(commentQuotes, left.Quote)
-		commentOrphaned = append(commentOrphaned, left.Orphaned)
+		commentOrphaned, commentTorn = append(commentOrphaned, left.Orphaned), append(commentTorn, left.TornParts)
 		commentBlocks, commentCleared = append(commentBlocks, left.BlockID), append(commentCleared, cleared)
 		if anchor.writes == RefreshWritesRowAndEvent && anchor.build == nil {
 			storedCommentIDs = append(storedCommentIDs, anchor.mark.id)
@@ -562,16 +572,17 @@ func (s *Service) refreshAnchorsOf(ctx context.Context, tx pgx.Tx, artifactID st
 				set anchor = jsonb_set(
 					jsonb_set(
 						jsonb_set(
-							jsonb_set(target.anchor, '{quote}', to_jsonb(refreshed.quote)),
+							jsonb_set(target.anchor - 'torn_parts', '{quote}', to_jsonb(refreshed.quote)),
 							'{orphaned}', to_jsonb(refreshed.orphaned)),
 						'{block_id}', coalesce(to_jsonb(refreshed.block_id), 'null'::jsonb)),
 					'{cleared_block_id}',
 					coalesce(to_jsonb(refreshed.cleared), target.anchor->'cleared_block_id', 'null'::jsonb),
 					refreshed.cleared is not null)
-				from unnest($1::uuid[], $2::text[], $3::boolean[], $4::text[], $5::text[])
-					as refreshed(id, quote, orphaned, block_id, cleared)
+					|| case refreshed.torn when '' then '{}'::jsonb else jsonb_build_object('torn_parts', refreshed.torn::jsonb) end
+				from unnest($1::uuid[], $2::text[], $3::boolean[], $4::text[], $5::text[], $6::text[])
+					as refreshed(id, quote, orphaned, block_id, cleared, torn)
 				where target.id = refreshed.id
-			`, commentIDs, commentQuotes, commentOrphaned, commentBlocks, commentCleared)
+			`, commentIDs, commentQuotes, commentOrphaned, commentBlocks, commentCleared, commentTorn)
 		}
 		var refreshed []model.Event
 		queue := func() error {
