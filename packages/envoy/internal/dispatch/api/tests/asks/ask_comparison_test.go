@@ -804,13 +804,15 @@ func TestAskComparisonThatMeetsAnotherWriteAsksTheModelOnce(t *testing.T) {
 	t.Parallel()
 	for _, struck := range []struct {
 		name, statement string
+		more            map[string]any
 		runs            int
 		outcome, reason string
 		rows            int
 	}{
-		{"before the model", "and visibility = 'public'", 2, "refused", "", 1},
-		{"at the read of whom the question waits on", "as artifact_id) a", 1, "not_made", "search", 1},
-		{"at the row", "insert into near_copy_checks", 1, "not_made", "unrecorded", 0},
+		{"before the model", "and visibility = 'public'", nil, 2, "refused", "", 1},
+		{"before the model, at the refusal's read of whom the question waits on", "as artifact_id) a", nil, 2, "refused", "", 1},
+		{"at the comparison's read of whom the question waits on", "as artifact_id) a", map[string]any{"asked_of": "alice"}, 1, "not_made", "search", 1},
+		{"at the row", "insert into near_copy_checks", nil, 1, "not_made", "unrecorded", 0},
 	} {
 		t.Run(struck.name, func(t *testing.T) {
 			t.Parallel()
@@ -820,7 +822,7 @@ func TestAskComparisonThatMeetsAnotherWriteAsksTheModelOnce(t *testing.T) {
 			path := "/api/v2/issues/" + w.next + "/asks"
 			apitest.ArmConflict(t, w.handler, http.MethodPost, path, 1, store.BeforeStatement, struck.statement)
 
-			verdict := w.try(nil)
+			verdict := w.try(struck.more)
 			if verdict.Outcome != struck.outcome || verdict.Reason != struck.reason {
 				t.Errorf("the verdict is %+v, want %s %s", verdict, struck.outcome, struck.reason)
 			}
