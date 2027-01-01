@@ -4,6 +4,7 @@ title: Legacy CI reconcile
 
 Past the webhook redelivery window, GitHub never sends a missed webhook again: without the reconcile pass and the verify reads, a head whose completion was missed would wait, or settle without it, and a head that received no webhook would never settle.
 With `ENVOY_CI_VERIFY` off, the default, a head that other webhooks recorded can still settle without a run that GitHub never delivered, unless its record shows the gap.
+The reconcile pass runs only in legacy serving ([CI lane controls](/legion/dispatch/server/ci-lane/)); the verify loop, which answers the listener's verify and read requests, runs in both serving modes.
 
 - **A stopped head that is current again.**
   Dispatch's stored pull request row does not prove that a commit is still the pull request's head, because the row can lag GitHub.
@@ -148,7 +149,7 @@ With `ENVOY_CI_VERIFY` off, the default, a head that other webhooks recorded can
   The watcher backs off its rereads so it limits fresh scans while a NATS hub stalls.
   The CI bucket expires an old request with no delete marker, so the watch forgets any request older than the bucket's `MaxAge`.
 
-- Keep `ENVOY_CI_VERIFY=on` on the listener wherever legacy settlement must see required commit statuses, and set it on again after a return from the [CI lane](/legion/dispatch/server/ci-lane/#recovery) to legacy.
+- Keep `ENVOY_CI_VERIFY=on` on the listener wherever its settlement must see required commit statuses, in both serving modes.
   Except for a completed GitHub Actions suite whose run count the record still holds, a record cannot tell "no more checks" from "their webhooks never reached me".
   A commit status that a GitHub Actions job posts can land seconds before the job's last check run completes.
   The verify read brings a run that GitHub never delivered only where GitHub had created the run before that read.
