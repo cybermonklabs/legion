@@ -68,10 +68,19 @@ writeSync(1, JSON.stringify({ start, counted }));
 
 const RUN_FROM_STDIN = `
 import { closeSync, openSync, readFileSync, writeSync } from "node:fs";
-import { runDispatchCli } from ${JSON.stringify(join(import.meta.dir, "..", "dispatch-cli.ts"))};
 import { readFileText } from ${JSON.stringify(join(import.meta.dir, "..", "dispatch-file-text.ts"))};
 const cases = JSON.parse(readFileSync(process.argv[1], "utf8"));
 const requests = [];
+const pendingFetches = [];
+globalThis.fetch = new Proxy(globalThis.fetch, {
+  apply(send, receiver, args) {
+    const response = Reflect.apply(send, receiver, args);
+    pendingFetches.push(response);
+    return response;
+  },
+});
+// Dispatch modules must see the tracked fetch even if they retain it during import.
+const { runDispatchCli } = await import(${JSON.stringify(join(import.meta.dir, "..", "dispatch-cli.ts"))});
 const server = Bun.serve({
   hostname: "127.0.0.1",
   port: 0,
@@ -96,11 +105,18 @@ try {
         stdout: (text) => { stdout += text; },
         stderr: (text) => { stderr += text; },
       });
-      writeSync(1, JSON.stringify({ argv, code, stdout, stderr, requests: requests.slice(before) }) + "\\n");
+      let attempts = 0;
+      while (pendingFetches.length > 0) {
+        const started = pendingFetches.splice(0);
+        attempts += started.length;
+        await Promise.allSettled(started);
+      }
+      writeSync(1, JSON.stringify({ argv, code, stdout, stderr, attempts, requests: requests.slice(before) }) + "\\n");
     } finally {
       closeSync(stdin);
     }
   }
+  writeSync(1, JSON.stringify(requests) + "\\n");
 } finally {
   server.stop(true);
 }
@@ -118,6 +134,7 @@ interface StdinOutcome {
   readonly code: number;
   readonly stdout: string;
   readonly stderr: string;
+  readonly attempts: number;
   readonly requests: readonly string[];
 }
 
@@ -409,6 +426,7 @@ describe("the bytes the real reader takes from a longer input, counted exactly",
       try {
         const control = JSON.parse(await next()) as StdinOutcome;
         expect(control.argv).toEqual(argv);
+        expect(control.attempts).toBeGreaterThan(0);
         expect(control.requests).toContain("POST /api/v1/issues");
         for (const { argv, file, flag, bound } of rows) {
           const outcome = JSON.parse(await next()) as StdinOutcome;
@@ -421,7 +439,9 @@ describe("the bytes the real reader takes from a longer input, counted exactly",
           expect(problem, label).toContain(bound);
           expect(outcome.stderr, label).toBe("");
           expect(outcome.requests, label).toEqual([]);
+          expect(outcome.attempts, label).toBe(0);
         }
+        expect(JSON.parse(await next())).toEqual(control.requests);
         const [code, stderr] = await Promise.all([child.exited, errors]);
         expect(code, stderr).toBe(0);
         expect(stderr).toBe("");
