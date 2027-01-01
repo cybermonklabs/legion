@@ -635,6 +635,24 @@ test("a row drawn before its send is answered takes the focus as the answer come
     ).not.toHaveCount(0);
     const reply = "A reply drawn before its answer.";
     await sendAnsweredLate(reply, () => sendWithKeys(page, seeded.head, reply));
+
+    await page.setViewportSize({ height: 800, width: 360 });
+    const heightOfBox = async () => (await composer(page).boundingBox())?.height ?? 0;
+    const narrow = "A comment from a window 360 px wide.";
+    await sendAnsweredLate(narrow, async () => {
+      await field.click();
+      await field.fill(narrow);
+      await nextFrames(page);
+      const written = await heightOfBox();
+      await field.press("Enter");
+      await expect(
+        composer(page).getByRole("button", { exact: true, name: ANSWER_LINES.sending })
+      ).toBeVisible();
+      expect(
+        await heightOfBox(),
+        "the box 360 px wide grows when Send says that it sends"
+      ).toBeCloseTo(written, 0);
+    });
   });
 });
 
