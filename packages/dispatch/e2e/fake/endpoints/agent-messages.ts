@@ -1,18 +1,19 @@
-import type {
-  Actor,
-  AgentCommentRow,
-  CommentDelivery,
-  CommentWithTrees,
-} from "../../../web/src/api/types";
+import type { Result } from "../../../web/src/api/paths";
+import type { Actor } from "../../../web/src/api/types";
 import { type Endpoint, getEndpoint } from "../endpoint";
 import { tree } from "./threads";
 
 const PAGE_LIMIT = 50;
+const CONVERSATION = "/api/v2/agents/{session_id}/comments";
+
+type ConversationRow = NonNullable<Result<typeof CONVERSATION, "get">["items"]>[number];
+export type DirectPost = Omit<ConversationRow, "replies" | "unread">;
+type DirectPostAttempt = NonNullable<DirectPost["deliveries"]>[number];
 
 export interface DirectPostInput {
   readonly answers?: string;
   readonly at: string;
-  readonly attempts: readonly Partial<CommentDelivery>[];
+  readonly attempts: readonly Partial<DirectPostAttempt>[];
   readonly author: Actor;
   readonly body: string;
   readonly id: string;
@@ -20,7 +21,7 @@ export interface DirectPostInput {
   readonly session: string;
 }
 
-export function directPost(given: DirectPostInput): CommentWithTrees {
+export function directPost(given: DirectPostInput): DirectPost {
   return {
     anchor: null,
     answers: given.answers ?? null,
@@ -63,8 +64,8 @@ export function directPost(given: DirectPostInput): CommentWithTrees {
   };
 }
 
-export function agentConversation(rows: () => readonly AgentCommentRow[]): Endpoint {
-  return getEndpoint("/api/v2/agents/{session_id}/comments", () => {
+export function agentConversation(rows: () => readonly ConversationRow[]): Endpoint {
+  return getEndpoint(CONVERSATION, () => {
     const items = rows();
     return {
       items: items.slice(0, PAGE_LIMIT),

@@ -1,9 +1,9 @@
 import { DISPATCH_AS_OF_HEADER } from "@legion/contracts/dispatch-api-limits";
 import type { MeInbox } from "@legion/contracts/dispatch-api-v2";
 
-import type { CommentDelivery, MyReplyRow } from "../../../web/src/api/types";
+import type { MyReplyRow } from "../../../web/src/api/types";
 import { answers, type Endpoint, getEndpoint } from "../endpoint";
-import { agentConversation, directPost } from "../endpoints/agent-messages";
+import { agentConversation, type DirectPostInput, directPost } from "../endpoints/agent-messages";
 import { agentEndpoints, agentStates } from "../endpoints/agents";
 import { shellEndpoints } from "../endpoints/shell";
 import { tree } from "../endpoints/threads";
@@ -19,7 +19,7 @@ const PLANNER = agentSession({
 });
 const BUILDER = "01a2c0de-0000-7000-8000-000000000012";
 
-const SENDS: readonly (readonly [string, readonly Partial<CommentDelivery>[]])[] = [
+const SENDS: readonly (readonly [string, DirectPostInput["attempts"]])[] = [
   [
     "Accepted here, answered by another session",
     [{ accepted_as: "user_turn" }, { reply_id: "r-other", session_id: BUILDER }],

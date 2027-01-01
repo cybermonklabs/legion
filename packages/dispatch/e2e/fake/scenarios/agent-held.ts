@@ -1,6 +1,5 @@
-import type { CommentWithTrees } from "../../../web/src/api/types";
 import { answers, type Endpoint } from "../endpoint";
-import { agentConversation, directPost } from "../endpoints/agent-messages";
+import { agentConversation, type DirectPost, directPost } from "../endpoints/agent-messages";
 import { agentEndpoints, agentStates } from "../endpoints/agents";
 import { shellEndpoints } from "../endpoints/shell";
 import { agentSession, person, world } from "../world";
@@ -15,7 +14,7 @@ const PLANNER = agentSession({
 });
 
 export function agentHeldScenario(): Scenario {
-  const sent: CommentWithTrees[] = [];
+  const sent: DirectPost[] = [];
   const send: Endpoint = {
     answer: (_world, ask) => {
       const { body = "" } = JSON.parse(String(ask.body ?? "{}")) as { body?: string };
