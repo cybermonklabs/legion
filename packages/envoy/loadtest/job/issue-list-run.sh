@@ -848,7 +848,7 @@ v2_retain_visibility() {
 
 copy_logs() {
   [ -n "${bucket:-}" ] && [ -d "${work:-}" ] || return 0
-  v2_retain_visibility
+  v2_retain_visibility || note "the start state and the readings of the visibility map were not all kept"
   local dirs=() d
   for d in out root/logs root/pg/log testpg; do [ ! -d "$work/$d" ] || dirs+=("$d"); done
   ((${#dirs[@]} > 0)) || return 0

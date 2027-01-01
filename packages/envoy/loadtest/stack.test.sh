@@ -759,7 +759,7 @@ case_postgres_locks() (
   export LOADTEST_REPLAY_ISSUE=LT-1
   for command in cmd_seed cmd_reset 'cmd_reset --replay' cmd_start_dispatch cmd_restart_dispatch \
     'cmd_restart_dispatch cold-restart' 'cmd_pg_statements table' cmd_replay_prepare "cmd_replay_get --manifest $ROOT/replay.json" \
-    "cmd_replay_seed --bundle $ROOT"; do
+    "cmd_replay_seed --bundle $ROOT" 'cmd_loadgen run'; do
     # shellcheck disable=SC2086 # One word for each argument of the command.
     if ($command) 2>"$ROOT/notes"; then fail "$command took a Postgres that still ran with the lock limit of a seed"; fi
     grep -qF "max_locks_per_transaction '256', not 64" "$ROOT/notes" || fail "$command did not refuse a Postgres at 256 locks: $(<"$ROOT/notes")"
@@ -794,7 +794,9 @@ case_seed_record() (
   printf '#!/usr/bin/env bash\necho "postgres (PostgreSQL) 18.6"\n' >"$PGBIN/postgres"
   chmod +x -- "$PGBIN/postgres"
   running() { [ "$1" = postgres ]; }
-  stop_one() { [ "$1" != postgres ] || printf 'stop postgres\n' >>"$trace"; }
+  stop_one() {
+    if [ "$1" = postgres ]; then printf 'stop postgres\n' >>"$trace"; else [ ! -f "$ROOT/disk-full" ]; fi
+  }
   local checkpoints=taken refused_starts=0
   start_postgres() {
     printf 'postgres at %s locks\n' "${2:-the default}" >>"$trace"
@@ -807,6 +809,10 @@ case_seed_record() (
   loadgen() {
     [ "${2:-}" != -h ] || return 0
     printf 'loadgen %s\n' "$1" >>"$trace"
+    if [ "$broken:$1" = disk:seed-refs ]; then
+      : >"$ROOT/disk-full"
+      return 1
+    fi
     [ "$1" != "$broken" ]
   }
   sql() {
@@ -851,7 +857,11 @@ case_seed_record() (
     failed_seed "loadgen seed-refs, with its checkpoints $checkpoints,"
     expect_trace "$raised$lowered"
   done
-  broken=none checkpoints=taken refused_starts=1
+  broken=disk checkpoints=taken
+  failed_seed 'loadgen seed-refs, on a disk that it filled,'
+  expect_trace "$raised$lowered"
+  rm -- "$ROOT/disk-full"
+  broken=none refused_starts=1
   failed_seed 'the last start of Postgres'
   expect_trace "$raised$written$lowered$lowered"
   refused_starts=0

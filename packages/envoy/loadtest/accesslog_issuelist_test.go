@@ -1477,7 +1477,8 @@ func renderIssueListJob(mode, side string, env ...string) *exec.Cmd {
 	cmd.Env = append(append(os.Environ(), "OMP_SESSION_ID=01a239ae-0987-756b-8d82-d93665fcc664",
 		"ISSUE_LIST_IMAGE=registry.example/legion/worker@sha256:"+strings.Repeat("0", 64), "ISSUE_LIST_BUCKET=gs://render-test/out",
 		"ISSUE_LIST_COMMIT="+strings.Repeat("1", 40), "ISSUE_LIST_BASE_COMMIT="+strings.Repeat("2", 40),
-		"ISSUE_LIST_RUN="+mode+"-1", "ISSUE_LIST_SIDE="+side), env...)
+		"ISSUE_LIST_RUN="+mode+"-1", "ISSUE_LIST_SIDE="+side, "ISSUE_LIST_PROFILE=", "ISSUE_LIST_V1_PART=",
+		"ISSUE_LIST_QUALITY_REPORT=", "ISSUE_LIST_V2_START_STATE="), env...)
 	return cmd
 }
 

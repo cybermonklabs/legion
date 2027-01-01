@@ -2626,6 +2626,7 @@ func TestTheV2SetAsideRetainsVisibilityInputs(t *testing.T) {
 		{"set aside", "probe: PASS\nIS SET ASIDE\nstep issue-lists done in 1s", 0, "", "the step was set aside"},
 		{"step command failed", "probe: PASS\nruntime failed", 1, "", "run-step.sh failed (step.log)"},
 		{"step command failed and the bucket refused its log", "probe: PASS\nruntime failed", 1, "dispatch.log.gz", "run-step.sh failed (step.log)"},
+		{"step command failed and its start state did not copy", "probe: PASS\nruntime failed", 1, "start-state.json", "run-step.sh failed (step.log)"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			work := t.TempDir()
@@ -2645,6 +2646,7 @@ gcloud() {
   mkdir -p "$work/upload/$(dirname "$destination")"
   cp "$source" "$work/upload/$destination"
 }
+cp() { [[ " $* " != *"/$TEST_REFUSED "* ]] && command cp "$@"; }
 disk_watch_start() { :; }
 disk_watch_stop() { :; }
 cgroup_reading() { echo fixture; }
@@ -2677,9 +2679,6 @@ load_step
 			if !strings.Contains(string(output), "\nissue-list-run: v2-tenfold fail: "+tc.why) {
 				t.Errorf("a load that is %s does not end with %q:\n%s", tc.name, tc.why, output)
 			}
-			if _, err := os.Stat(filepath.Join(work, "upload", "start-state.json")); err != nil {
-				t.Fatalf("start state was lost on %s: %v\n%s", tc.name, err, output)
-			}
 			for _, name := range []string{"dispatch.log.gz", "step.tgz"} {
 				if name == tc.refused {
 					continue
@@ -2687,6 +2686,12 @@ load_step
 				if _, err := os.Stat(filepath.Join(work, "upload", name)); err != nil {
 					t.Errorf("a load that is %s lost its %s: %v\n%s", tc.name, name, err, output)
 				}
+			}
+			if tc.refused == "start-state.json" {
+				return
+			}
+			if _, err := os.Stat(filepath.Join(work, "upload", "start-state.json")); err != nil {
+				t.Fatalf("start state was lost on %s: %v\n%s", tc.name, err, output)
 			}
 			var rep issueListReport
 			if err := rep.withVisibility(filepath.Join(work, "upload", "visibility", "readings.jsonl")); err != nil {

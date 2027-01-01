@@ -1380,7 +1380,7 @@ cmd_seed() {
     "$ROOT/seed-ask-ids.json" "$ROOT/seed-readers.txt"
   trap 'stop_one dispatch' EXIT
   if [ -n "$locks" ]; then
-    trap 'stop_one dispatch; restart_postgres' EXIT
+    trap 'stop_one dispatch || note "Dispatch did not stop cleanly"; restart_postgres' EXIT
     restart_postgres "$locks"
   fi
   sql postgres 'create database dispatch' >/dev/null
@@ -1466,6 +1466,11 @@ cmd_restart_dispatch() {
   printf '\nstack.sh: %s: pid %s stopped at %s; starting again\n\n' "$command" "$old" "$(date -u +%FT%T.%3NZ)" >>"$log"
   launch_dispatch "$log" "$direct" "$rtt" "$binary" "$db" "$healthz" --append "$env_file"
   note "$command: pid $old -> $(pid_of dispatch) in $((SECONDS - started)) s"
+}
+
+cmd_loadgen() {
+  if [ "${1:-}" = run ] && running postgres; then postgres_locks_check 64; fi
+  exec_loadgen "$@"
 }
 
 cmd_pg_statements() {
@@ -1570,6 +1575,6 @@ case ${1:-} in
   replay-prepare) cmd_replay_prepare "${@:2}" ;;
   status) cmd_status ;;
   build-info) cmd_build_info ;;
-  loadgen) exec_loadgen "${@:2}" ;;
+  loadgen) cmd_loadgen "${@:2}" ;;
   *) usage ;;
 esac
