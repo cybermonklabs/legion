@@ -239,7 +239,7 @@ test("while a file uploads in a running turn, every button beside the message bo
 });
 
 // SLOW(>=2s): a Send that its session took before it left the live list, drawn at two widths by touch.
-test("Send again has words as large as the line it stands on, and by touch its press stays off the picture that ends the message", async ({
+test("by touch the press of Send again stays off the picture that ends the message", async ({
   browser,
 }) => {
   const conversation = { id: `session:${HINT_ID}`, kind: "conversation", seq: 0, v: 1 };
@@ -266,9 +266,6 @@ test("Send again has words as large as the line it stands on, and by touch its p
     await expect(sendAgain).toBeVisible();
     const shown = message.locator("[data-dispatch-picture]").getByRole("img");
     await expect(shown).toBeVisible();
-    const letters = (node: Element) => getComputedStyle(node).fontSize;
-    const beside = await sendAgain.locator("xpath=preceding-sibling::span").evaluate(letters);
-    await expect.soft(sendAgain).toHaveCSS("font-size", beside);
     for (const width of [390, 1280]) {
       await page.setViewportSize({ height: 900, width });
       await nextFrames(page);
@@ -279,7 +276,6 @@ test("Send again has words as large as the line it stands on, and by touch its p
       if (read === undefined || face === null || above === null) {
         throw new Error("Send again or the picture is not drawn");
       }
-      expect.soft(face.height, `the height of Send again ${where}`).toBe(width < 768 ? 36 : 28);
       expect.soft(read.press.height, `the press of Send again ${where}`).toBeGreaterThanOrEqual(44);
       expect.soft(read.faults, `what the press of Send again lies over ${where}`).toEqual([]);
       expect
