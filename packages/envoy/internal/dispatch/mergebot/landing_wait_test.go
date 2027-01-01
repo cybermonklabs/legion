@@ -491,6 +491,26 @@ func TestALandingKeepsASilentMemberWhenTheNextGroupTakesIt(t *testing.T) {
 	w.requireLeft(t, 1, "no merge for 10 minutes: "+reason)
 }
 
+func TestALandingKeepsGitHubSilenceAcrossARepositoryWait(t *testing.T) {
+	w := newWaitingLanding(t, 3)
+	w.pull(1).GitHubReadiness = nil
+	w.nextGroup(t, 2, 3)
+	w.step(t)
+
+	evaluation := &w.readiness.Evaluation
+	judged := evaluation.InputFingerprint
+	evaluation.InputFingerprint = "an earlier input"
+	w.stepAfter(t, mergebot.LandingWaitLimit/2)
+	if wait := w.first(t).LandingWait; wait == nil || wait.Member != 0 || !strings.Contains(wait.Reason, "the facts of the repository changed") {
+		t.Fatalf("at halfway the landing shows %+v, want a wait on the window input", wait)
+	}
+	evaluation.InputFingerprint = judged
+	w.stepAfter(t, mergebot.LandingWaitLimit/2-time.Second)
+	w.requireOpen(t, "one second before the GitHub wait limit")
+	w.stepAfter(t, time.Second)
+	w.requireLeft(t, 1, "no merge for 10 minutes: Dispatch holds no GitHub facts of #1")
+}
+
 func TestALandingTimesOutASilentLayerAndItsUpperLayers(t *testing.T) {
 	w := newWaitingLanding(t, 3, 1, 2)
 	delete(w.g.pulls, 1)
