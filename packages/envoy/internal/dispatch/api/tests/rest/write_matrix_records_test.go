@@ -902,7 +902,7 @@ var writeMatrixRecordsCases = []writeMatrixCase{
 	{tool: "dispatch_result", state: "carry-an-unapproved-unpinned-check",
 		targets:   map[string]string{"issue": matrixRecord(matrixCarryResults)},
 		arguments: map[string]any{"check": "k1", "commit": apitest.NewHeadCommit, "carried_from": apitest.FormerA, "reason": apitest.CarryReason},
-		want:      matrixRecordsWant(apitest.CallWant{Verdict: "at-call", Reason: "RULE_AT_CALL", Code: "CHECK_PROVED_BY_CI", Status: http.StatusCreated})},
+		want:      matrixRecordsWant(apitest.CallAnswers(http.StatusCreated, ""))},
 	{tool: "dispatch_result", state: "carry-a-pinned-ci-check",
 		targets: map[string]string{"issue": matrixRecord(matrixCIChecks)},
 		arguments: map[string]any{"check": "dispatch://" + matrixRecord(matrixCIChecks) + "/artifact/verification-md#b-c1@v1",

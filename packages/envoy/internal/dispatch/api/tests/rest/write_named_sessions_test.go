@@ -57,8 +57,8 @@ func TestAnIssueWriteHoldsItsSessionToItsPerson(t *testing.T) {
 	proveWriteSessions(t, base)
 	for _, named := range writeNamedSessions {
 		t.Run(named.state, func(t *testing.T) {
-			targets, arguments := titleUpdate(apitest.WriteIssueTitled, "Renamed naming "+named.state)
-			rig.runNaming(t, writeMatrixCase{tool: "dispatch_issue_update", targets: targets, arguments: arguments}, named)
+			rig.runNaming(t, writeMatrixCase{tool: "dispatch_issue_update", targets: map[string]string{"issue": apitest.WriteIssueTitled},
+				arguments: map[string]any{"title": "Renamed naming " + named.state}}, named)
 		})
 	}
 }

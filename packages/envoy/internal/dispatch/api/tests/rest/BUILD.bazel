@@ -59,7 +59,6 @@ go_test(
         "//packages/envoy/internal/ciphertoken/ciphertokentest",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",
-        "//packages/envoy/internal/cputest",
         "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/accesslog/accesslogtest",

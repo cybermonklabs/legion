@@ -276,7 +276,7 @@ var ServerCallerOfForTest = (*server).callerOf
 
 var ServerCallerStillResolvesForTest = (*server).CallerStillResolves
 
-func ServerCapabilityRoutesForTest(v *server) []core.ApiRoute { return v.CapabilityRoutes }
+func ServerV2RoutesForTest(v *server) []core.ApiRoute { return v.V2Routes }
 
 func ServerCiReadHoldForTest(v *server) *func(ctx context.Context) (context.Context, context.CancelFunc) {
 	return &v.CiReadHold

@@ -186,7 +186,7 @@ func (s *server) mayWriteConversation(r *http.Request, tx pgx.Tx, key string) (b
 		return false, false, err
 	}
 	call := routeCall{
-		route:  routeMountedAt(s.CapabilityRoutes, http.MethodPost, "/api/v2/issues/{key}/node-operations"),
+		route:  routeMountedAt(s.V2Routes, http.MethodPost, "/api/v2/issues/{key}/node-operations"),
 		path:   "/api/v2/issues/" + url.PathEscape(key) + "/node-operations",
 		values: core.StepPath{"key": key},
 		body:   conversationSettle,

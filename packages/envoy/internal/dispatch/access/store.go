@@ -230,7 +230,7 @@ func OwnerAllowed(ctx context.Context, q store.Queryer, owner string) (string, e
 }
 
 // OwnerAllowedRead answers what OwnerAllowed answers, reading the person's row without the lock, so a
-// capability check can ask it on its read-only transaction.
+// read-only transaction can ask it.
 func OwnerAllowedRead(ctx context.Context, q store.Queryer, owner string) (string, error) {
 	return ownerAllowed(ctx, q, owner, `select member_kind from people where email = $1`)
 }

@@ -113,8 +113,8 @@ func multipartUpload(t *testing.T, target string) *http.Request {
 // A session that a request names, and that the server accepts, is charged the request's database
 // time at the first call of a keyed write and at its replay, whether the run writes or is refused.
 // Where the path, the body and the session parameter name different sessions, the one that the server
-// takes as the actor is charged. A request that is refused before the server takes a session, a used
-// key sent with another body and a capability check are charged to their own token.
+// takes as the actor is charged. A request that is refused before the server takes a session, and a
+// used key sent with another body, are charged to their own token.
 //
 //nolint:paralleltest // it swaps the default logger (captureLog).
 func TestASessionThatARequestNamesIsChargedOnceTheServerAcceptsIt(t *testing.T) {

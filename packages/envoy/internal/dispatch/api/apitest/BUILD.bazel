@@ -112,11 +112,6 @@ go_library(
         "browser_peer.go",
         "caller_introspection.go",
         "caller_share.go",
-        "capability_check.go",
-        "capability_command_call.go",
-        "capability_hidden_targets.go",
-        "capability_matrix.go",
-        "capability_rig.go",
         "check_states.go",
         "check_states_ci.go",
         "check_states_ci_select.go",
@@ -618,6 +613,7 @@ go_library(
         "write_advice_approval.go",
         "write_advice_declined_asks.go",
         "write_answers.go",
+        "write_rig.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/api/apitest",
     visibility = [
@@ -759,11 +755,9 @@ go_library(
         "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
-        "@com_github_pganalyze_pg_query_go_v6//:pg_query_go",
         "@com_github_reearth_ygo//crdt",
         "@com_github_reearth_ygo//persistence",
         "@com_github_reearth_ygo//sync",
-        "@com_github_wasilibs_go_pgquery//:go-pgquery",
     ],
 )
 

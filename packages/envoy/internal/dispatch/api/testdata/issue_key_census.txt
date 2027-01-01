@@ -148,9 +148,6 @@ documents.blockCutInput block_id none
 documents.blockCutInput excerpt none
 documents.blockCutInput text none
 documents.blockCutInput text_gone none
-api.capabilityCheckRequest command none
-api.capabilityCheckRequest policy{} issue
-api.capabilityCheckRequest targets{} issue
 core.CarryCheckResultInput actor.act.agent none
 core.CarryCheckResultInput actor.act.run none
 core.CarryCheckResultInput actor.act.scopes[] none

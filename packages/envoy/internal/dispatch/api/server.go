@@ -671,7 +671,7 @@ func (s *server) mountRouteTable(mux RouteMux, routes []core.ApiRoute) {
 	v2Routes := servedAt(core.ApiV2, routes)
 	composedV2 := servedAt(core.ApiV2, composed)
 	s.RouteIndexV2 = routeIndexV2Entries(composedV2)
-	s.openAPI.routes, s.CapabilityRoutes = s.servedOpenAPIRoutes(v2Routes), composedV2
+	s.openAPI.routes, s.V2Routes = s.servedOpenAPIRoutes(v2Routes), composedV2
 	s.openAPI.invocationsDeclared = s.Deps.InvocationsDeclared
 	// The single reads GET /api/v2/reference-reads answers, each behind its own route's layers
 	// (reference_reads.go); a read it names that the table does not hold refuses the table.

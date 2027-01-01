@@ -74,7 +74,6 @@ func requestsThatNeedAMember(t *testing.T, rig testserver.WriteRig) []requestTha
 	}
 	issue := core.StepPathForTest{"key": apitest.WriteIssueTitled}
 	ask := core.StepPathForTest{"id": read(matrixAskBy(matrixAskReword)["ask"])}
-	document := core.StepPathForTest{"id": read(matrixProjectDocumentID)}
 	recorded := core.StepPathForTest{"key": matrixUnlinked(matrixUnlinkedChecks)}
 	upload := map[string]any{"name": "left-out.md", "content": ""}
 	return []requestThatNeedsAMember{
