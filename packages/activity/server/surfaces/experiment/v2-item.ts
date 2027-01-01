@@ -71,7 +71,7 @@ export function perCount(work: Known<Ms>, usd: Known, added: Added) {
   ): { value: number | null; reason: string | null } => {
     if (added.value === null) return { value: null, reason: added.reason };
     const beside = (reason: string) =>
-      added.reason === null ? reason : `${reason}; ${added.reason}`;
+      added.reason === null ? reason : `${reason.replace(/\.$/, "")}; ${added.reason}`;
     if (added.value <= 0)
       return {
         value: null,

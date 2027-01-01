@@ -60,7 +60,7 @@ Set `ACTIVITY_ASK_SCOPE_NAMES` to comma-separated names that Ask refuses as wide
 
 The Experiment page shows the record that each experiment writes of itself in MLflow.
 The two grader counts come from that record: the change in point theorems and in proved functions over the window.
-The work and cost per point theorem and per proved function, and the values of a comparison's proof rates, divide the agent work and model cost by those changes.
+The work and cost per point theorem and per proved function divide the agent work and model cost by those changes, and a comparison's proof rates divide those changes by the agent work and the model cost.
 Without the URL, the experiment name and one of the audience or the token file, the record and both counts read unknown, so those per-proof figures and rates read unknown too, and the page names the missing setting.
 
 - `ACTIVITY_MLFLOW_URL`: HTTPS address of the MLflow server, for example `https://mlflow.example.com`.
