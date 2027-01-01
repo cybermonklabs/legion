@@ -18,6 +18,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/multitracer"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -216,6 +217,9 @@ func Open(ctx context.Context, databaseURL string, opts ...OpenOption) (*Store, 
 	return s, nil
 }
 
+// MeasureTracer, where set, sees each statement of a store's pool.
+var MeasureTracer pgx.QueryTracer
+
 func open(ctx context.Context, databaseURL string, options openOptions, sizes effectivePoolSizes) (*Store, error) {
 	if err := pgdsn.Refusal(DSNSetting, databaseURL); err != nil {
 		return nil, err
@@ -256,6 +260,9 @@ func open(ctx context.Context, databaseURL string, options openOptions, sizes ef
 	config.ConnConfig.Tracer = withFailedPreparationCleanup(withArgumentRelease(withRequestTime(config.ConnConfig.Tracer)))
 	config.ConnConfig.OnNotice = pgmigrate.LogWarning
 	stampSearchWrites(config.ConnConfig)
+	if MeasureTracer != nil {
+		config.ConnConfig.Tracer = multitracer.New(config.ConnConfig.Tracer, MeasureTracer)
+	}
 	baseAppName := config.ConnConfig.RuntimeParams["application_name"]
 	if options.identity != uuid.Nil {
 		config.ConnConfig.RuntimeParams["application_name"] = SessionName(baseAppName, options.identity)

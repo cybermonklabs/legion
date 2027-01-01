@@ -786,6 +786,8 @@ func (l Locking) execWatched(ctx context.Context, conn *pgx.Conn, migration Migr
 			if _, fromPostgres := errors.AsType[*pgconn.PgError](err); answered != nil && (err == nil || fromPostgres) {
 				answered(err)
 			}
+		} else if migration.Baseline != nil && OnBaseline != nil {
+			err = OnBaseline(ctx, conn, migration.SQL)
 		} else {
 			_, err = conn.Exec(ctx, migration.SQL)
 		}
