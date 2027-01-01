@@ -826,10 +826,6 @@ func (m *manager) awaitHold(space *roleSpace) {
 		}
 		_ = m.endSpaces(space)
 	}
-	if c.signer != nil {
-		_ = c.signer.Close()
-		c.signer = nil
-	}
 }
 
 type manager struct {
@@ -1513,6 +1509,16 @@ func (m *manager) wait(cmd *exec.Cmd, active *child) {
 		m.endScopeUntilSeen(active.generation)
 		exit.ScopeEnded = seesScope
 	}
+	if active.isolated {
+		// Nothing of the generation is left, so the launcher lets go of the shim's namespace.
+		m.mu.Lock()
+		m.letGoLocked(active.space)
+		if active.signer != nil {
+			_ = active.signer.Close()
+			active.signer = nil
+		}
+		m.mu.Unlock()
+	}
 	active.login.Close()
 	m.endRoleCommands(active.generation)
 	m.mu.Lock()
@@ -1642,7 +1648,8 @@ func (m *manager) seesTheEnd() bool { return m.cfg.ReapOrphans || m.namespaced &
 // was looked for before that one began. After an error the launcher owes the end and goes on by itself,
 // so no caller has to ask again. In a pod's own namespaces outside a microVM the kernel ends each of
 // them with its first process, and only a command that outlived its end is left. In a microVM such a
-// command can stand outside the namespaces.
+// command can stand outside the namespaces. A microVM launcher that is not namespaced holds the
+// namespace of an isolated controller's shim, and ends it here too.
 func (m *manager) endScope(generation uint64) error {
 	if m.cfg.sweepFault != nil {
 		if err := m.cfg.sweepFault(generation); err != nil {
@@ -1662,7 +1669,10 @@ func (m *manager) endScopeLocked(generation uint64) error {
 	if m.namespaced && m.commandsLeft.Load() > 0 {
 		left = fmt.Errorf("%w: %w", errRoleMayRun, errCommandLeft)
 	}
-	if !m.seesTheEnd() || m.scope == 0 {
+	m.mu.Lock()
+	held := len(m.spaces) != 0
+	m.mu.Unlock()
+	if !m.seesTheEnd() && !held || m.scope == 0 {
 		return left
 	}
 	m.cancelRoleCommands(m.scope)

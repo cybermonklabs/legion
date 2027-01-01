@@ -127,6 +127,15 @@ func (r *isolationRig) running() *child {
 	return r.m.child
 }
 
+// heldSpaceLocked is the user namespace the launcher holds for active's shim as a role space, or nil.
+// r.m.mu is held.
+func (r *isolationRig) heldSpaceLocked(active *child) *os.File {
+	if active.space == nil || !r.m.spaces[active.space] {
+		return nil
+	}
+	return active.space.user
+}
+
 // requireClosed requires that the launcher made generation's report socket pair and holds neither end.
 func (r *isolationRig) requireClosed(generation uint64) {
 	r.t.Helper()
@@ -158,10 +167,10 @@ func (r *isolationRig) requireIsolated(active *child, probe reportProbe, auxilia
 	if probe.UserNS == 0 || probe.UserNS == own {
 		r.t.Fatalf("the shim's user namespace is %d, the launcher's %d: want one of its own", probe.UserNS, own)
 	}
-	active.userMu.Lock()
-	handle := active.user
+	r.m.mu.Lock()
+	handle := r.heldSpaceLocked(active)
 	if !r.m.cfg.MicroVM {
-		if active.user != nil {
+		if handle != nil {
 			r.t.Errorf("a gVisor generation holds a sweep namespace; its end is the PID 1 drain")
 		}
 		handle = active.signer
@@ -171,7 +180,7 @@ func (r *isolationRig) requireIsolated(active *child, probe reportProbe, auxilia
 	if handle != nil {
 		heldErr = unix.Fstat(int(handle.Fd()), &held)
 	}
-	active.userMu.Unlock()
+	r.m.mu.Unlock()
 	if heldErr != nil || held.Ino != probe.UserNS {
 		r.t.Fatalf("the launcher holds namespace inode %d (%v), want the shim's %d", held.Ino, heldErr, probe.UserNS)
 	}
@@ -418,9 +427,9 @@ func TestControllerLaunchIsolationGVisor(t *testing.T) {
 			t.Fatalf("the launcher's last exit is %+v, want generation 1's own exit 0", exit)
 		}
 		r.requireClosed(1)
-		active.userMu.Lock()
+		r.m.mu.Lock()
 		signer := active.signer
-		active.userMu.Unlock()
+		r.m.mu.Unlock()
 		if signer != nil {
 			t.Errorf("the launcher still holds generation 1's signer namespace after its end")
 		}
@@ -479,13 +488,13 @@ func TestControllerLaunchIsolationNative(t *testing.T) {
 		if !testwait.Holds(waitBound(t), testwait.Poll, func() bool { return r.refusedSweeps() >= 3 }) {
 			t.Fatalf("UNKNOWN: the launcher looked %d times for what generation 1 left, want it to look again", r.refusedSweeps())
 		}
-		active.userMu.Lock()
+		r.m.mu.Lock()
 		var held unix.Stat_t
 		heldErr := errors.New("no namespace is held")
-		if active.user != nil {
-			heldErr = unix.Fstat(int(active.user.Fd()), &held)
+		if user := r.heldSpaceLocked(active); user != nil {
+			heldErr = unix.Fstat(int(user.Fd()), &held)
 		}
-		active.userMu.Unlock()
+		r.m.mu.Unlock()
 		if heldErr != nil || held.Ino != probe.UserNS {
 			t.Fatalf("through the failed looks the launcher holds namespace %d (%v), want the shim's %d", held.Ino, heldErr, probe.UserNS)
 		}
@@ -517,9 +526,9 @@ func TestControllerLaunchIsolationNative(t *testing.T) {
 		requireGone(t, "the shim's detached descendant", descendant)
 		requireGone(t, "the shim's slot", slot)
 		requireAlive(t, "the foreign process", foreign)
-		active.userMu.Lock()
-		user := active.user
-		active.userMu.Unlock()
+		r.m.mu.Lock()
+		user := r.heldSpaceLocked(active)
+		r.m.mu.Unlock()
 		if user != nil {
 			t.Errorf("the launcher still holds generation 1's namespace after its end")
 		}
@@ -640,8 +649,8 @@ func legacyControllerStart(t *testing.T, microVM bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if active.isolated || active.signer != nil || active.user != nil {
-		t.Errorf("an old start is recorded as isolated: %t, signer %v, user %v", active.isolated, active.signer, active.user)
+	if active.isolated || active.signer != nil || active.space != nil {
+		t.Errorf("an old start is recorded as isolated: %t, signer %v, space %v", active.isolated, active.signer, active.space)
 	}
 	if own := nsInode("/proc/self/ns/user"); probe.UserNS != own {
 		t.Errorf("the old shim runs in user namespace %d, want the launcher's %d", probe.UserNS, own)

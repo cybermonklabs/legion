@@ -498,7 +498,13 @@ func (m *manager) holdControllerIsolation(active *child) error {
 		}
 		active.signer = user
 	} else {
-		active.user = user
+		// The launcher holds it as it holds a role-init's, until it has seen that nothing is left in it.
+		// The caller holds m.mu.
+		active.space = &roleSpace{init: active.pid, user: user}
+		if m.spaces == nil {
+			m.spaces = map[*roleSpace]bool{}
+		}
+		m.spaces[active.space] = true
 	}
 	active.isolated, keep = true, true
 	return nil
