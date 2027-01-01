@@ -1330,6 +1330,19 @@ func TestReads(t *testing.T) {
 	}
 }
 '''
+# Non-test code of testdb that reads a file of its own testdata, from its own directory.
+SEED_SOURCE = """package testdb
+
+import (
+	"path/filepath"
+	"runtime"
+)
+
+func seedPath() string {
+	_, file, _, _ := runtime.Caller(0)
+	return filepath.Join(filepath.Dir(file), "testdata", "seed.sql")
+}
+"""
 PG = "packages/daemon/internal/platform/pg/"
 PGDUMP = "packages/daemon/internal/platform/pgdump/dump.go"
 UNRELATED = "packages/daemon/internal/unrelated/unrelated.go"
@@ -1819,6 +1832,25 @@ class ReplayClosureTest(unittest.TestCase):
                 self.assertNotIn(helper, self.replay_build(base))
                 reasons = self.assertSelects(base, {data: "changed\n"})
                 self.assertIn(f"changes: {data}", reasons[-1])
+
+    def test_testdata_of_a_package_whose_tests_the_replay_does_not_run_selects_nothing(self):
+        # Tester19718's nit: testpg/pgplan/testdata/history-claims.sql selected, though the replay runs no
+        # testpg test. By go's convention only a package's tests read its testdata.
+        pgplan, testdb = "packages/daemon/internal/testpg/pgplan/", "packages/daemon/internal/testpg/testdb/"
+        base = self.tree_edit({pgplan + "plan.go": "package pgplan\n", pgplan + "testdata/history-claims.sql": "select 1;\n",
+                               pgplan + "include/plan.h": "#define PLAN 1\n", testdb + "testdata/seed.sql": "select 1;\n",
+                               testdb + "seed.go": SEED_SOURCE})
+        self.assertIn(pgplan + "plan.go", self.replay_build(base))
+        for path in (pgplan + "testdata/history-claims.sql", pgplan + "testdata/.gitattributes"):
+            with self.subTest(path=path):
+                self.assertSelectsNothing(base, {path: "changed\n"})
+        # Controls: pgplan's own directory, a directory below it that is not testdata, the testdata of a
+        # replayed package, and testdata that testdb's code names from its own directory.
+        for path in (pgplan + "plan.go", pgplan + "include/plan.h", pgplan + ".gitattributes", STORE + "testdata/golden.txt",
+                     testdb + "testdata/seed.sql"):
+            with self.subTest(path=path):
+                reasons = self.assertSelects(base, {path: "package pgplan\n\nvar _ = 1\n" if path.endswith(".go") else "changed\n"})
+                self.assertIn(f"changes: {path}", reasons[-1])
 
     def test_a_replace_in_another_workspace_module_selects_the_template_replay(self):
         # go builds a workspace with the replace lines of every module it uses: tools' go.mod chooses the
