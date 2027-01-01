@@ -169,7 +169,7 @@ The four share one module, which pins their dependency versions, and one image; 
   While a move is open nobody serves the session, and its mail is kept.
   The record permits the listener to delete the old consumer only after it holds the place and the topics, and from then on the move goes only forward.
   A record that holds a part of a way back to the old path has a version of its own (`native.Transfer.Version`).
-  The read service takes both versions: it acts on all that they say of the new path, which is where that path begins, with which topics, and since when this place has been known.
+  The read service takes both versions: it goes by where the new path begins, with which topics, and since when that place has been known.
   The listener and the command refuse that version until they act on those parts: the listener would serve from a wrong place, and the command would take the move over and close it without its place.
   The command never takes silence for an answer: where the sign-in service has not said which path it stores, the output says so, and the move stays open.
   A run that ends without a result speaks from the stored record, which it reads once more: a later run can have ended the move, and a write without an answer can still go through.

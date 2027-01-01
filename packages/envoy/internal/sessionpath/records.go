@@ -238,7 +238,7 @@ func (f found) unsettled() (state string, yes bool) {
 	case f.notReturned():
 		return "listed and not returned", true
 	case f.read.Found == Unread:
-		return "damaged", true
+		return "unreadable", true
 	case f.read.Found == SaysUnknown:
 		return "unknown", true
 	}
