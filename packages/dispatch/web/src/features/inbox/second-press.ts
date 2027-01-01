@@ -36,9 +36,35 @@ const NAMES_THE_VERSION: Record<PressAction, boolean> = {
   retry: false,
 };
 
-type Act =
+type Act = { readonly on?: Element | undefined } & (
   | { readonly ctrl: boolean; readonly key: string }
-  | { readonly touch: boolean; readonly x: number; readonly y: number };
+  | { readonly touch: boolean; readonly x: number; readonly y: number }
+);
+
+interface Spot {
+  readonly x: number;
+  readonly y: number;
+}
+
+const CONTROLS = "a[href], button, input, select, summary, textarea, [role='button']";
+
+function boxOf(on: Element | undefined): DOMRect | undefined {
+  const box = (on?.closest(CONTROLS) ?? on)?.getBoundingClientRect();
+  return box !== undefined && box.width > 0 && box.height > 0 ? box : undefined;
+}
+
+function spotOf(act: Act | undefined): Spot | undefined {
+  if (act === undefined) return undefined;
+  if ("x" in act) return { x: act.x, y: act.y };
+  const box = boxOf(act.on);
+  return box && { x: box.left + box.width / 2, y: box.top + box.height / 2 };
+}
+
+function standsOn(act: Act | undefined, spot: Spot | undefined): boolean {
+  const box = boxOf(act?.on);
+  if (box === undefined || spot === undefined) return false;
+  return spot.x >= box.left && spot.x <= box.right && spot.y >= box.top && spot.y <= box.bottom;
+}
 
 interface Run {
   acts: readonly [Act, ...Act[]];
@@ -63,6 +89,8 @@ interface Presses {
         heldFrom?: Act | undefined;
         readonly item: string;
         left?: Act | undefined;
+        readonly spot?: Spot | undefined;
+        startedBy: "draw" | "press";
         readonly version?: string | null | undefined;
       }
     | undefined;
@@ -117,18 +145,19 @@ function pressesIn(queryClient: QueryClient): Presses {
   window.addEventListener("keydown", settle);
   window.addEventListener(
     "pointerdown",
-    ({ clientX, clientY, isPrimary, pointerType }) => {
-      if (isPrimary) note({ touch: pointerType === "touch", x: clientX, y: clientY });
+    ({ clientX, clientY, isPrimary, pointerType, target }) => {
+      const on = target instanceof Element ? target : undefined;
+      if (isPrimary) note({ on, touch: pointerType === "touch", x: clientX, y: clientY });
     },
     true
   );
   window.addEventListener(
     "keydown",
-    ({ ctrlKey, key, metaKey, repeat }) => {
+    ({ ctrlKey, key, metaKey, repeat, target }) => {
       if (MODIFIER_KEYS[key] === true) return;
       const { run, sent } = presses;
       if (!repeat) {
-        note({ ctrl: ctrlKey || metaKey, key });
+        note({ ctrl: ctrlKey || metaKey, key, on: target instanceof Element ? target : undefined });
         return;
       }
       const last = run?.acts[0];
@@ -215,11 +244,13 @@ function useItemPresses(item: string, held = false, version?: string | null, doc
         at: performance.now(),
         documents: drawn.current,
         item,
+        spot: spotOf(run?.acts[0]),
+        startedBy: "press",
         version: named.current,
       };
       showHeld(presses, undefined);
     };
-    const heldBecause = (action?: PressAction): HeldPress["because"] | undefined => {
+    const heldBecause = (action?: PressAction): HeldPress["because"] | "own" | undefined => {
       const { run, sent } = presses;
       const now = performance.now();
       const namesIt = action !== undefined && NAMES_THE_VERSION[action];
@@ -239,13 +270,17 @@ function useItemPresses(item: string, held = false, version?: string | null, doc
         run !== undefined && run === by && now - at < SECOND_PRESS_MS;
       if (within(came.current) || within(freed.current)) return "came";
       if (sent === undefined || now - sent.at >= SECOND_PRESS_MS) return undefined;
-      if (!namesIt || sent.action === undefined || sent.item !== item) return "came";
-      if (sent.version === named.current) return "came";
-      return sent.documents === drawn.current ? "edited" : "version";
+      if (sent.startedBy === "draw") return "came";
+      if (sent.item !== item) return standsOn(run?.acts[0], sent.spot) ? "came" : "own";
+      if (action !== undefined && sent.action === action) {
+        return sent.documents === drawn.current ? "edited" : "version";
+      }
+      return "own";
     };
     const isSecond = (action?: PressAction): boolean => {
       const because = heldBecause(action);
-      if (because !== undefined && action !== undefined) {
+      if (because === "own") showHeld(presses, undefined);
+      else if (because !== undefined && action !== undefined) {
         showHeld(presses, { action, because, item });
       }
       return because !== undefined;
@@ -254,7 +289,7 @@ function useItemPresses(item: string, held = false, version?: string | null, doc
       const { run, sent } = presses;
       const at = performance.now();
       if (sent?.item === item && mark !== undefined && pressedSince(mark)) {
-        presses.sent = { at, item };
+        presses.sent = { at, item, startedBy: "draw" };
       }
       return { at, by: run };
     };
@@ -263,6 +298,7 @@ function useItemPresses(item: string, held = false, version?: string | null, doc
         const { sent } = presses;
         came.current = seen(sent?.heldFrom ?? sent?.left);
         if (sent?.item !== item) return;
+        if (sent.left !== undefined) sent.startedBy = "draw";
         sent.heldFrom = undefined;
         sent.left = undefined;
       },
@@ -283,7 +319,9 @@ function useItemPresses(item: string, held = false, version?: string | null, doc
         if (presses.held?.item === item) showHeld(presses, undefined);
         const { run, sent } = presses;
         if (sent?.item !== item) return;
-        sent.at = performance.now();
+        const now = performance.now();
+        if (now - sent.at >= SECOND_PRESS_MS) sent.startedBy = "draw";
+        sent.at = now;
         sent.left = run?.acts[0];
         if (heldBefore.current) sent.heldFrom = heldFrom.current;
       },
@@ -297,7 +335,10 @@ function useItemPresses(item: string, held = false, version?: string | null, doc
         fn();
       },
       restart: () => {
-        if (presses.sent?.item === item) presses.sent.at = performance.now();
+        const { sent } = presses;
+        if (sent?.item !== item) return;
+        sent.at = performance.now();
+        sent.startedBy = "press";
       },
       send: (action: PressAction, fn: () => void) => {
         start(action);

@@ -3,9 +3,9 @@
 # must fail: TestEachReaderAccountReadsItsStoreAccountOnly/mailboxes/direct-get
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -357,6 +357,9 @@
+@@ -419,6 +419,9 @@
  			if account == JetStreamAccount {
- 				reads = append(reads, natsgrant.StepDown().Publish...)
+ 				reads = append(reads, stepDowns...)
  			}
 +			if account == storeAccounts[1] {
 +				reads = append(reads, jsAPI+"DIRECT.GET.*")

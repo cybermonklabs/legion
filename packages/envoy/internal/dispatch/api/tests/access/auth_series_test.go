@@ -13,7 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
-	apiMoveAccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -214,7 +214,7 @@ func TestTimeAuthAndTimeSignInTimeNonTableMounts(t *testing.T) {
 	serve := func(signIn identity.Identity, r *http.Request) *httptest.ResponseRecorder {
 		response := httptest.NewRecorder()
 		background.TimeAuth(func(w http.ResponseWriter, req *http.Request) {
-			if _, err := apiMoveAccess.TimeSignIn(signIn, req); err != nil {
+			if _, err := access.TimeSignIn(signIn, req); err != nil {
 				identity.WriteError(w, req, apirefusal.V1, err)
 				return
 			}
@@ -256,7 +256,7 @@ func TestTimeAuthAndTimeSignInTimeNonTableMounts(t *testing.T) {
 
 	unwrapped := httptest.NewRequest(http.MethodGet, "/auth/whoami", nil)
 	unwrapped.AddCookie(cookie)
-	got, err := apiMoveAccess.TimeSignIn(cookieIdentity, unwrapped)
+	got, err := access.TimeSignIn(cookieIdentity, unwrapped)
 	if err != nil || got != person {
 		t.Fatalf("TimeSignIn on an unwrapped request = %q, %v; want %q, nil", got, err, person)
 	}
@@ -379,7 +379,7 @@ func TestSignInLoginTimesItsReadOnceWhereverItIsCalled(t *testing.T) {
 		}
 
 		mounted := &core.AuthTimeForTest{}
-		if login, err := apiMoveAccess.TimeSignIn(signIn, signedIn(mounted)); err != nil || login != person {
+		if login, err := access.TimeSignIn(signIn, signedIn(mounted)); err != nil || login != person {
 			t.Fatalf("TimeSignIn of a request with a fresh authTime = %q, %v; want %q", login, err, person)
 		}
 		if spent, open, credential := testserver.AuthSpent(mounted); spent != 2*time.Second || open != 0 || credential != core.AuthCookieForTest {
