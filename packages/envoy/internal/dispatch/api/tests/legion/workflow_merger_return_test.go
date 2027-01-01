@@ -26,6 +26,7 @@ const mergerReturnDefect = "forward-stage-health.txt"
 type boundMergerFixture struct {
 	testserver.TaskSettlementFixture
 	work, review, merger, binding string
+	workBinding                   string
 	mergerWorker                  testserver.TourCaller
 	publish                       func(state, reason, conclusion string)
 	publishHead                   func(head, state, reason, conclusion string)
@@ -48,10 +49,55 @@ func newBoundMergerFixtureAt(t *testing.T, launchHead, base string) boundMergerF
 
 func takeUnconfirmedMergerAt(t *testing.T, launchHead, base string) boundMergerFixture {
 	t.Helper()
+	m := reviewedWorkAt(t, launchHead, base)
+	ready := generatedRoleSlots(m.Workflow(t), "work", "review")
+	at := slices.IndexFunc(ready, func(slot workflowstore.TaskSlot) bool { return slot.Role == "merger" && slot.Ready })
+	if at < 0 {
+		t.Fatalf("the passing, reviewed head produced no ready merger: %+v", ready)
+	}
+	m.merger = testserver.TakeGeneratedRolesTask(t, m.TaskSettlementFixture, ready[at])
+	m.mergerWorker = m.Worker(t, "session-return-merger")
+	return m
+}
+
+// reviewedWorkAt makes passing, reviewed work on the settlement pull request whose required check
+// "CI / Startup" passed at launchHead. It takes no merger.
+func reviewedWorkAt(t *testing.T, launchHead, base string) boundMergerFixture {
+	t.Helper()
 	f := testserver.NewTaskSettlementFixture(t,
 		map[string]any{"id": "work", "role": "implementer", "merges": true},
 		map[string]any{"id": "review", "role": "reviewer", "attests": []string{"work"}})
 	testserver.SetDefaultRepository(t, f.Handler, core.LegionProjectOfForTest(f.Issue.Key), apitest.SettlementRepo)
+	m := checkedSettlement(t, f)
+	m.work = f.Take(t, "work", f.Team)
+	implementer := f.Worker(t, "session-return-implementer")
+	m.workBinding = f.ConfirmAt(t, m.work, implementer, apitest.TaskWorkflowHead)
+	work := f.ReportFor(t, m.work, m.workBinding, implementer,
+		report.Facts{Summary: "Print the service name at startup", Commit: apitest.TaskWorkflowHead, Body: "{}"})
+	m.review = f.Take(t, "review", f.Team)
+	reviewer := f.Worker(t, "session-return-reviewer")
+	review := f.ReportReview(t, m.review, f.ConfirmAt(t, m.review, reviewer, apitest.TaskWorkflowHead), reviewer, "pass")
+	m.publish("yes", "", "success")
+	if launchHead != apitest.TaskWorkflowHead {
+		apitest.SeedExec(t, f.Database, "record the base whose merge carried the work and review", `
+			insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
+			values ($1, 'main', $2, '{}', clock_timestamp())`, apitest.SettlementRepo, base)
+		for _, receipt := range []string{work.ID, review.ID} {
+			apitest.SeedExec(t, f.Database, "keep the receipt on the carried head", `
+				insert into workflow_task_carried_heads (issue_key, receipt_id, repository, pull_request, base_ref, base_sha, head_sha)
+				values ($1, $2::uuid, $3, $4, 'main', $5, $6)`, f.Issue.Key, receipt, apitest.SettlementRepo, apitest.SettlementPull, base, launchHead)
+		}
+		m.observeHead(t, launchHead)
+		m.publishHead(launchHead, "yes", "", "success")
+	}
+	return m
+}
+
+// checkedSettlement records the settlement pull's attribution and a verification whose required
+// check "startup" runs as "CI / Startup" on the pull's branch. The fixture's publish and
+// publishHead settle that check's state at the work's head or at another head.
+func checkedSettlement(t *testing.T, f testserver.TaskSettlementFixture) boundMergerFixture {
+	t.Helper()
 	apitest.SeedExec(t, f.Database, "record the fixture pull's applicability and attribution", `
 		update pull_request_heads set attribution_complete = true, head_ref = 'checked'
 		where repo = $1 and number = $2 and issue_key = $3`, apitest.SettlementRepo, apitest.SettlementPull, f.Issue.Key)
@@ -77,33 +123,6 @@ func takeUnconfirmedMergerAt(t *testing.T, launchHead, base string) boundMergerF
 			t.Fatal(err)
 		}
 	}
-	m.work = f.Take(t, "work", f.Team)
-	implementer := f.Worker(t, "session-return-implementer")
-	work := f.ReportFor(t, m.work, f.ConfirmAt(t, m.work, implementer, apitest.TaskWorkflowHead), implementer,
-		report.Facts{Summary: "Print the service name at startup", Commit: apitest.TaskWorkflowHead, Body: "{}"})
-	m.review = f.Take(t, "review", f.Team)
-	reviewer := f.Worker(t, "session-return-reviewer")
-	review := f.ReportReview(t, m.review, f.ConfirmAt(t, m.review, reviewer, apitest.TaskWorkflowHead), reviewer, "pass")
-	m.publish("yes", "", "success")
-	if launchHead != apitest.TaskWorkflowHead {
-		apitest.SeedExec(t, f.Database, "record the base whose merge carried the work and review", `
-			insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
-			values ($1, 'main', $2, '{}', clock_timestamp())`, apitest.SettlementRepo, base)
-		for _, receipt := range []string{work.ID, review.ID} {
-			apitest.SeedExec(t, f.Database, "keep the receipt on the carried head", `
-				insert into workflow_task_carried_heads (issue_key, receipt_id, repository, pull_request, base_ref, base_sha, head_sha)
-				values ($1, $2::uuid, $3, $4, 'main', $5, $6)`, f.Issue.Key, receipt, apitest.SettlementRepo, apitest.SettlementPull, base, launchHead)
-		}
-		m.observeHead(t, launchHead)
-		m.publishHead(launchHead, "yes", "", "success")
-	}
-	ready := generatedRoleSlots(f.Workflow(t), "work", "review")
-	at := slices.IndexFunc(ready, func(slot workflowstore.TaskSlot) bool { return slot.Role == "merger" && slot.Ready })
-	if at < 0 {
-		t.Fatalf("the passing, reviewed head produced no ready merger: %+v", ready)
-	}
-	m.merger = testserver.TakeGeneratedRolesTask(t, f, ready[at])
-	m.mergerWorker = f.Worker(t, "session-return-merger")
 	return m
 }
 
@@ -353,14 +372,133 @@ func TestARetiredMergerReleasesTheHeldCIFailure(t *testing.T) {
 
 // TestAMergersTaskClosedAndOpenedReleasesTheHeldCIFailure publishes a failed required check while a
 // generated merger's launch is live, so the merger holds the work it merges (R7a). The daemon then
-// closes the merger's task and opens it with the exact end proof of its launch. The open retires
-// the launch, so the held failure starts its one fix, as at the launch's own retirement.
+// closes the merger's task, and the check passes and fails again while the task is closed: no fix
+// starts, because the closed task's launch has no proven end. The daemon opens the task with the
+// exact end proof of its launch. The open retires the launch, so the held failure starts its one
+// fix, as at the launch's own retirement.
 func TestAMergersTaskClosedAndOpenedReleasesTheHeldCIFailure(t *testing.T) {
 	m := newBoundMergerFixture(t)
 	m.publish("no", "fail", "failure")
 	m.requireHeldFailure(t)
-	m.closeAndOpenTask(t)
+	closed := m.closeTask(t, m.merger)
+	m.publish("yes", "", "success")
+	m.publish("no", "fail", "failure")
+	m.requireHeldFailure(t)
+	m.openTask(t, closed)
 	m.requireOneFixStarted(t)
+}
+
+// TestAReleasedTasksFailedCheckMakesItReadyForItsFix publishes a failed required check at the head
+// of passing work on the settlement pull request, and the daemon releases the work's task: it
+// closes the task and opens it with the end proof of each launch, as at an ordinary stop of the
+// issue. The released task keeps the pass as its result, and its team holds no attempt. The failed
+// check still starts the work's one fix, which the release leaves to the next take: the task is
+// ready, the pass no longer stands, and the team takes the task again.
+//
+// A generated or a converted merger holds the failure while its launch is live (R7a). The daemon
+// releases the work's task and the merger's task in either order, or it releases the work's task
+// alone and then ends the merger's launch. With no merger, the check fails after the release, or
+// while the task is closed. The control is work whose team holds its task: the failure starts the
+// fix at once.
+func TestAReleasedTasksFailedCheckMakesItReadyForItsFix(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ merger, order string }{
+		{merger: "converted", order: "the work's task first"},
+		{merger: "converted", order: "the merger's task first"},
+		{merger: "converted", order: "the work's task alone, then the merger's launch ends"},
+		{merger: "generated", order: "the work's task first"},
+		{merger: "generated", order: "the merger's task first"},
+		{merger: "generated", order: "the work's task alone, then the merger's launch ends"},
+		{merger: "none", order: "released before the failure"},
+		{merger: "none", order: "closed at the failure"},
+		{merger: "none", order: "held by its team"},
+	} {
+		t.Run(tc.merger+"/"+tc.order, func(t *testing.T) {
+			t.Parallel()
+			var m boundMergerFixture
+			switch tc.merger {
+			case "converted":
+				m, _ = heldConvertedMerger(t, nil)
+			case "generated":
+				m = newBoundMergerFixture(t)
+			default:
+				m = reviewedWorkAt(t, apitest.TaskWorkflowHead, "")
+			}
+			if tc.merger != "none" {
+				m.publish("no", "fail", "failure")
+				m.requireHeldFailure(t)
+			}
+			switch tc.order {
+			case "the work's task first":
+				work := m.closeTask(t, m.work)
+				merger := m.closeTask(t, m.merger)
+				m.openTask(t, work)
+				m.openTask(t, merger)
+			case "the merger's task first":
+				merger := m.closeTask(t, m.merger)
+				work := m.closeTask(t, m.work)
+				m.openTask(t, merger)
+				m.openTask(t, work)
+			case "the work's task alone, then the merger's launch ends":
+				m.openTask(t, m.closeTask(t, m.work))
+				m.requireNoFix(t, "while the merger's launch is live")
+				apitest.WantStatus(t, "the daemon ends the merger's launch 1", m.Call(t, http.MethodDelete,
+					"/runs/"+m.merger+"/launches/1", m.Daemon, nil), http.StatusOK)
+			case "released before the failure":
+				m.openTask(t, m.closeTask(t, m.work))
+				m.publish("no", "fail", "failure")
+			case "closed at the failure":
+				closed := m.closeTask(t, m.work)
+				m.publish("no", "fail", "failure")
+				m.requireNoFix(t, "while the work's task is closed")
+				m.openTask(t, closed)
+			case "held by its team":
+				m.publish("no", "fail", "failure")
+				m.requireOneFixStarted(t)
+				return
+			}
+			m.requireReadyForOneFix(t)
+		})
+	}
+}
+
+// requireNoFix proves that no fix of the work has started, and no CI failure is recorded.
+func (m boundMergerFixture) requireNoFix(t *testing.T, when string) {
+	t.Helper()
+	w := m.Workflow(t)
+	if len(w.CIFailures) != 0 || slices.ContainsFunc(w.Attempts, func(a workflowstore.TaskAttempt) bool { return a.Previous == m.work }) {
+		t.Fatalf("a fix of the work started %s: failures=%+v", when, w.CIFailures)
+	}
+}
+
+// requireReadyForOneFix proves that the failed check at the head of the released work started one
+// fix of that check, which the release left to the next take: the work's task is ready, the work's
+// pass no longer stands, and its team takes the task again.
+func (m boundMergerFixture) requireReadyForOneFix(t *testing.T) {
+	t.Helper()
+	w := m.Workflow(t)
+	var fixes []workflowstore.TaskAttempt
+	for _, a := range w.Attempts {
+		if a.Previous == m.work {
+			fixes = append(fixes, a)
+		}
+	}
+	if len(fixes) != 1 || len(w.CIFailures) != 1 {
+		t.Fatalf("the failed check of the released work started %d fixes and %d CI failures, want one each: fixes=%+v failures=%+v",
+			len(fixes), len(w.CIFailures), fixes, w.CIFailures)
+	}
+	fix, failure := fixes[0], w.CIFailures[0]
+	if fix.FixCheck != "startup" || fix.Current || failure.Source != m.work || failure.Fix != fix.ID ||
+		failure.Check != "startup" || failure.Head != apitest.TaskWorkflowHead {
+		t.Fatalf("the fix %+v and failure %+v are not the released fix of startup at %s from %s", fix, failure, apitest.TaskWorkflowHead, m.work)
+	}
+	if slot := apitest.TaskSlotIn(t, w, "work"); slot.Attempt != "" || slot.ClosedAt != nil || !slot.Ready {
+		t.Fatalf("the released work's task is not ready for its fix: %+v", slot)
+	}
+	if apitest.TaskAttemptIn(t, w, m.work).PassStands {
+		t.Fatalf("the released work's pass still stands after its required check failed")
+	}
+	m.Take(t, "work", m.Team)
 }
 
 func TestCustody81BoundMergerReturnsAConflictAtTheCurrentBaseOnce(t *testing.T) {
