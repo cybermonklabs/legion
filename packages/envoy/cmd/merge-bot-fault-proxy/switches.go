@@ -159,22 +159,56 @@ type switchboard struct {
 	repos []string
 	out   io.Writer
 
+	outMu sync.Mutex
+
 	mu      sync.Mutex
 	next    int
 	armed   []*armedSwitch
 	entries [][]byte
+	written int
 }
 
 func newSwitchboard(c clock.Clock, repos []string, out io.Writer) *switchboard {
 	return &switchboard{clock: c, repos: repos, out: out, next: 1}
 }
 
-func (b *switchboard) plan(c call, method, path string) decision {
+func (b *switchboard) locked(f func()) {
+	b.mu.Lock()
+	before := len(b.entries)
+	f()
+	logged := len(b.entries) != before
+	b.mu.Unlock()
+	if logged {
+		b.flush()
+	}
+}
+
+func (b *switchboard) flush() [][]byte {
+	b.outMu.Lock()
+	defer b.outMu.Unlock()
+	b.mu.Lock()
+	lines := b.entries[b.written:]
+	b.written = len(b.entries)
+	all := b.entries[:b.written:b.written]
+	b.mu.Unlock()
+	if b.out != nil {
+		for _, line := range lines {
+			_, _ = fmt.Fprintf(b.out, "%s\n", line)
+		}
+	}
+	return all
+}
+
+func (b *switchboard) plan(c call, method, path string, released bool) decision {
 	if c.kind == callOther {
 		return decision{}
 	}
-	b.mu.Lock()
-	defer b.mu.Unlock()
+	var d decision
+	b.locked(func() { d = b.planLocked(c, method, path, released) })
+	return d
+}
+
+func (b *switchboard) planLocked(c call, method, path string, released bool) decision {
 	now := b.clock.Now()
 	var d decision
 	for _, s := range b.armed {
@@ -182,7 +216,7 @@ func (b *switchboard) plan(c call, method, path string) decision {
 			continue
 		}
 		switch {
-		case s.kind == kindWithhold && c.kind == callPullRead:
+		case s.kind == kindWithhold && c.kind == callPullRead && !released:
 			if s.windowEnd.IsZero() {
 				s.windowEnd = now.Add(s.window)
 				s.expiry = b.clock.AfterFunc(s.window, func() { b.expire(s) })
@@ -193,7 +227,7 @@ func (b *switchboard) plan(c call, method, path string) decision {
 			d.hold = s
 			e := b.changedLine(s, method, path, actionWithheld)
 			e.HeldUntil = s.windowEnd.UTC().Format(logTime)
-			b.writeLocked(e)
+			b.appendLocked(e)
 		case s.kind == kindUnknown && c.kind == callPullRead:
 			d.unknown = s
 		case s.kind == kindUnknown && c.kind == callMerge:
@@ -205,7 +239,7 @@ func (b *switchboard) plan(c call, method, path string) decision {
 			d.refused = true
 			e := b.changedLine(s, method, path, actionRefused)
 			e.Status = http.StatusMethodNotAllowed
-			b.writeLocked(e)
+			b.appendLocked(e)
 		}
 	}
 	if d.hold != nil {
@@ -215,21 +249,21 @@ func (b *switchboard) plan(c call, method, path string) decision {
 }
 
 func (b *switchboard) expire(s *armedSwitch) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	i := slices.Index(b.armed, s)
-	if i < 0 {
-		return
-	}
-	b.armed = slices.Delete(b.armed, i, i+1)
-	b.endLocked(s, reasonWindowEnded)
+	b.locked(func() {
+		i := slices.Index(b.armed, s)
+		if i < 0 {
+			return
+		}
+		b.armed = slices.Delete(b.armed, i, i+1)
+		b.endLocked(s, reasonWindowEnded)
+	})
 }
 
 func (b *switchboard) endLocked(s *armedSwitch, reason string) {
 	s.reason = reason
 	e := b.switchLine(s, eventEnded)
 	e.Reason = reason
-	b.writeLocked(e)
+	b.appendLocked(e)
 	close(s.ended)
 }
 
@@ -244,24 +278,21 @@ func (b *switchboard) changedLine(s *armedSwitch, method, path, action string) e
 }
 
 func (b *switchboard) callChanged(s *armedSwitch, method, path, action string, fill func(*entry)) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	e := b.changedLine(s, method, path, action)
-	if fill != nil {
-		fill(&e)
-	}
-	b.writeLocked(e)
+	b.locked(func() {
+		e := b.changedLine(s, method, path, action)
+		if fill != nil {
+			fill(&e)
+		}
+		b.appendLocked(e)
+	})
 }
 
-func (b *switchboard) writeLocked(e entry) {
+func (b *switchboard) appendLocked(e entry) {
 	line, err := json.Marshal(e)
 	if err != nil {
 		return
 	}
 	b.entries = append(b.entries, line)
-	if b.out != nil {
-		_, _ = fmt.Fprintf(b.out, "%s\n", line)
-	}
 }
 
 type arming struct {
@@ -333,28 +364,36 @@ func (b *switchboard) arm(a arming) (switchView, *refusal) {
 		}
 		window = parsed
 	}
-	repo := b.repos[allowed]
-	b.mu.Lock()
-	defer b.mu.Unlock()
+	var view switchView
+	var refused *refusal
+	b.locked(func() { view, refused = b.armLocked(a.Kind, b.repos[allowed], a.Number, window) })
+	return view, refused
+}
+
+func (b *switchboard) armLocked(kind, repo string, number int, window time.Duration) (switchView, *refusal) {
 	for _, s := range b.armed {
-		if s.kind == a.Kind && s.matches(call{repo: repo, number: a.Number}) {
+		if s.kind == kind && s.matches(call{repo: repo, number: number}) {
 			return switchView{}, &refusal{http.StatusConflict, fmt.Sprintf("switch %d already is a %s switch for %s#%d", s.id, s.kind, s.repo, s.number)}
 		}
 	}
-	s := &armedSwitch{id: b.next, kind: a.Kind, repo: repo, number: a.Number, window: window, armedAt: b.clock.Now(), ended: make(chan struct{})}
+	s := &armedSwitch{id: b.next, kind: kind, repo: repo, number: number, window: window, armedAt: b.clock.Now(), ended: make(chan struct{})}
 	b.next++
 	b.armed = append(b.armed, s)
 	e := b.switchLine(s, eventArmed)
 	if s.kind == kindWithhold {
 		e.Duration = s.window.String()
 	}
-	b.writeLocked(e)
+	b.appendLocked(e)
 	return s.view(), nil
 }
 
 func (b *switchboard) disarm(drop func(*armedSwitch) bool) []switchView {
-	b.mu.Lock()
-	defer b.mu.Unlock()
+	var dropped []switchView
+	b.locked(func() { dropped = b.disarmLocked(drop) })
+	return dropped
+}
+
+func (b *switchboard) disarmLocked(drop func(*armedSwitch) bool) []switchView {
 	dropped := []switchView{}
 	b.armed = slices.DeleteFunc(b.armed, func(s *armedSwitch) bool {
 		if !drop(s) {
@@ -381,9 +420,7 @@ func (b *switchboard) views() []switchView {
 }
 
 func (b *switchboard) log() [][]byte {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return slices.Clone(b.entries)
+	return slices.Clone(b.flush())
 }
 
 func (b *switchboard) control(caPEM []byte) http.Handler {
@@ -396,6 +433,10 @@ func (b *switchboard) control(caPEM []byte) http.Handler {
 		if err == nil {
 			if _, extra := decoder.Token(); !errors.Is(extra, io.EOF) {
 				err = errors.New("the body holds more than one JSON value")
+				var tooLarge *http.MaxBytesError
+				if errors.As(extra, &tooLarge) {
+					err = extra
+				}
 			}
 		}
 		if err != nil {

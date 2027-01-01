@@ -7,13 +7,20 @@
 // reaches when the worker runs in another pod). A CONNECT to api.github.com on port 443 is opened
 // with a leaf of the proxy's own CA, and each request on it is forwarded to api.github.com with
 // the switches applied. A CONNECT to any other host or port is a tunnel of bytes that the proxy
-// never reads. A direct CONNECT to a loopback or unspecified address is refused, so a caller
-// cannot reach the control listener through the proxy. A CONNECT that carries a
-// Proxy-Authorization, as the worker's writes through the secrets broker's airlock do, goes
-// through --upstream-proxy with that Proxy-Authorization unchanged, and the proxy trusts
-// --upstream-ca for what it answers; a CONNECT without one goes straight to its host. Where the
-// upstream proxy refuses a CONNECT, its answer reaches the caller: as the answer to the caller's
-// CONNECT, or, for a later connection of an open tunnel, as the answer to the request.
+// never reads. A direct CONNECT to a loopback or unspecified address, or to an address of the
+// proxy's own network interfaces, is refused, so a caller cannot reach the control listener
+// through the proxy. A CONNECT that carries a Proxy-Authorization, as the worker's writes through
+// the secrets broker's airlock do, goes through --upstream-proxy with that Proxy-Authorization
+// unchanged, and the proxy trusts --upstream-ca for what it answers; a CONNECT without one goes
+// straight to its host. Where the upstream proxy refuses a CONNECT, its answer reaches the caller:
+// as the answer to the caller's CONNECT, or, for a later connection of an open tunnel, as the
+// answer to the request; a refusal whose answer cannot be read whole, or passes 1 MiB, is answered
+// 502 and says so.
+//
+// A caller's CONNECT, with its Proxy-Authorization, reaches --listen in cleartext, as it reaches
+// an http:// airlock. Admit only the worker to --listen, over a route that protects the grant's
+// credential as well as the worker's route to the airlock does, and keep --control off every
+// network but the operator's: any caller that reaches --control can arm and disarm switches.
 //
 // --ca-dir holds the proxy's CA: ca.pem and ca-key.pem, made there on the first start (the
 // directory too, with mode 0700) and kept across restarts, and, with --upstream-ca,
@@ -38,14 +45,17 @@
 //
 // A withhold switch holds each read of its pull request (GET /repos/{owner}/{repo}/pulls/{number})
 // unanswered, from the first such read after its arming until its window ends (duration, 10m by
-// default) or it is disarmed, and then forwards the read and answers GitHub's answer. The switch
-// ends when its window ends. Dispatch's GitHub client gives up on a call after 20 seconds and
-// calls again, so each of its reads in the window is held until it leaves, and the read that
-// follows the window passes. An unknown switch answers each read of its pull request that GitHub
-// answers 200 with GitHub's body but "mergeable": null, and drops the read's If-None-Match and
-// If-Modified-Since and the answer's ETag and Last-Modified; it answers the first merge call of
-// its pull request (PUT /repos/{owner}/{repo}/pulls/{number}/merge) with 405 without sending it to
-// GitHub, and the second merge call and each later one pass. It ends when it is disarmed.
+// default) or it is disarmed, and then forwards the read and answers GitHub's answer; a read that
+// was held is never held again. The switch ends when its window ends. Dispatch's GitHub client
+// gives up on a call after 20 seconds and calls again, so each of its reads in the window is held
+// until it leaves, and the read that follows the window passes. An unknown switch drops the
+// If-None-Match and If-Modified-Since of each read of its pull request. Where GitHub answers such
+// a read 200 with one JSON object of at most 16 MiB, plain or gzip, that holds "mergeable" at most
+// once, the caller gets GitHub's body with "mergeable": null and without the answer's ETag and
+// Last-Modified; any other answer passes as GitHub wrote it. The switch answers the first merge
+// call of its pull request (PUT /repos/{owner}/{repo}/pulls/{number}/merge) with 405 without
+// sending it to GitHub, and the second merge call and each later one pass. It ends when it is
+// disarmed.
 //
 // # The log
 //
@@ -74,7 +84,8 @@
 //	                         GitHub's status, and "detail" says what changed
 //	not-rewritten            GitHub's answer to a read the unknown switch chose passed as GitHub
 //	                         wrote it (a status other than 200, or a body the proxy could not
-//	                         rewrite); "status" is GitHub's status, and "detail" says why
+//	                         rewrite); "status" is GitHub's status, and "detail" says why; where
+//	                         no answer came, no status and a "detail" that says so
 //	refused-405-not-sent     the first merge call was answered 405 and never sent; "status" is 405
 //	passed                   a later merge call was sent to GitHub; "status" is GitHub's status,
 //	                         or, where no answer came, no status and a "detail" that says so
@@ -197,6 +208,16 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, ready fun
 		return fail(2, err)
 	}
 	logger := slog.New(slog.NewJSONHandler(stderr, nil))
+	proxyLn, err := net.Listen("tcp", o.listen)
+	if err != nil {
+		return fail(1, err)
+	}
+	defer func() { _ = proxyLn.Close() }()
+	controlLn, err := net.Listen("tcp", o.control)
+	if err != nil {
+		return fail(1, err)
+	}
+	defer func() { _ = controlLn.Close() }()
 	ca, err := openAuthority(o.caDir, []string{githubAPIHost}, o.upstreamCA, clock.Real())
 	if err != nil {
 		return fail(1, err)
@@ -204,15 +225,6 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, ready fun
 	switches := newSwitchboard(clock.Real(), o.repos, stdout)
 	p := newProxy(config{host: githubAPIHost, upstream: o.upstream, upstreamRoots: o.upstreamRoots, log: logger}, ca, switches)
 	defer p.close()
-	proxyLn, err := net.Listen("tcp", o.listen)
-	if err != nil {
-		return fail(1, err)
-	}
-	controlLn, err := net.Listen("tcp", o.control)
-	if err != nil {
-		_ = proxyLn.Close()
-		return fail(1, err)
-	}
 	proxyServer := &http.Server{Handler: p, ReadHeaderTimeout: 30 * time.Second}
 	controlServer := &http.Server{Handler: switches.control(ca.certPEM), ReadHeaderTimeout: 30 * time.Second}
 	failed := make(chan error, 2)

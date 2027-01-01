@@ -9,6 +9,7 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -42,6 +43,10 @@ const (
 	proxyPassword    = "grant-password"
 	bigBodyHeader    = "X-Test-Big-Body"
 	answerStatus     = "X-Test-Answer-Status"
+	breakBodyHeader  = "X-Test-Break-Body"
+	hangUpHeader     = "X-Test-Hang-Up"
+	answerTrailer    = "X-Test-Answer-Trailer"
+	standinTrailer   = "X-Standin-Trailer"
 )
 
 var wantProxyAuthorization = "Basic " + base64.StdEncoding.EncodeToString([]byte(proxyUser+":"+proxyPassword))
@@ -86,7 +91,17 @@ func mustAuthority(t *testing.T) *authority {
 	return a
 }
 
+type rigOptions struct {
+	tlsAirlock       bool
+	untrustedAirlock bool
+}
+
 func newRig(t *testing.T) *rig {
+	t.Helper()
+	return newRigWith(t, rigOptions{})
+}
+
+func newRigWith(t *testing.T, o rigOptions) *rig {
 	t.Helper()
 	githubCA, airlockCA, proxyCA := mustAuthority(t), mustAuthority(t), mustAuthority(t)
 	github := &standinGitHub{}
@@ -113,7 +128,16 @@ func newRig(t *testing.T) *rig {
 		return (&net.Dialer{}).DialContext(ctx, network, addr)
 	}
 	airlock := newStandinAirlock(t, airlockCA, githubCA.pool(), dial)
-	airlockServer := httptest.NewServer(airlock)
+	airlockServer := httptest.NewUnstartedServer(airlock)
+	upstreamRoots := airlockCA.pool()
+	if o.tlsAirlock {
+		airlockServer.StartTLS()
+		if !o.untrustedAirlock {
+			upstreamRoots.AddCert(airlockServer.Certificate())
+		}
+	} else {
+		airlockServer.Start()
+	}
 	t.Cleanup(airlockServer.Close)
 	airlockURL, _ := url.Parse(airlockServer.URL)
 	start := time.Now().In(time.FixedZone("UTC+05:30", 5*3600+30*60)).Truncate(time.Second).Add(123456789)
@@ -123,7 +147,7 @@ func newRig(t *testing.T) *rig {
 	p := newProxy(config{
 		host:          apiHost,
 		upstream:      airlockURL,
-		upstreamRoots: airlockCA.pool(),
+		upstreamRoots: upstreamRoots,
 		githubRoots:   githubCA.pool(),
 		dialDirect:    dial,
 		dialUpstream:  dial,
@@ -177,13 +201,15 @@ type apiCall struct {
 	body    string
 	gzip    bool
 	headers map[string]string
+	trailer map[string]string
 }
 
 type answer struct {
-	status int
-	header http.Header
-	body   []byte
-	err    error
+	status  int
+	header  http.Header
+	body    []byte
+	trailer http.Header
+	err     error
 }
 
 func (r *rig) send(ctx context.Context, client *http.Client, c apiCall, token string) (string, answer) {
@@ -210,13 +236,20 @@ func (r *rig) send(ctx context.Context, client *http.Client, c apiCall, token st
 	for name, value := range c.headers {
 		req.Header.Set(name, value)
 	}
+	if c.trailer != nil {
+		req.ContentLength = -1
+		req.Trailer = http.Header{}
+		for name, value := range c.trailer {
+			req.Trailer.Set(name, value)
+		}
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		return id, answer{err: err}
 	}
 	defer resp.Body.Close()
 	read, err := io.ReadAll(resp.Body)
-	return id, answer{status: resp.StatusCode, header: resp.Header, body: read, err: err}
+	return id, answer{status: resp.StatusCode, header: resp.Header, body: read, trailer: resp.Trailer, err: err}
 }
 
 type sent struct {
@@ -254,9 +287,9 @@ func (r *rig) requirePassesUnchanged(t *testing.T, client *http.Client, c apiCal
 	if got.err != nil {
 		t.Fatalf("%s (%s %s) did not pass: %v", c.name, c.method, c.uri, got.err)
 	}
-	seen, ok := r.github.find(id)
-	if !ok {
-		t.Fatalf("%s (%s %s): the stand-in GitHub never received the call; the caller got %d %q", c.name, c.method, c.uri, got.status, got.body)
+	seen, n := r.github.calls(id)
+	if n != 1 {
+		t.Fatalf("%s (%s %s): the stand-in GitHub received the call %d times, want once; the caller got %d %q", c.name, c.method, c.uri, n, got.status, got.body)
 	}
 	wantAuthorization := "Bearer " + token
 	if viaAirlock {
@@ -289,6 +322,14 @@ func (r *rig) requirePassesUnchanged(t *testing.T, client *http.Client, c apiCal
 			t.Fatalf("%s: the stand-in GitHub received %s %q, want %q", c.name, name, got, value)
 		}
 	}
+	if len(seen.trailer) != len(c.trailer) {
+		t.Fatalf("%s: the stand-in GitHub received the trailer %v, want %v", c.name, seen.trailer, c.trailer)
+	}
+	for name, value := range c.trailer {
+		if got := seen.trailer.Values(name); len(got) != 1 || got[0] != value {
+			t.Fatalf("%s: the stand-in GitHub received the trailer %s %q, want %q", c.name, name, got, value)
+		}
+	}
 	requireGitHubsAnswer(t, c.name, got, seen)
 }
 
@@ -310,6 +351,9 @@ func requireGitHubsAnswer(t *testing.T, name string, got answer, seen seenCall) 
 		if !slices.Equal(got.header.Values(field), seen.answerHeader.Values(field)) {
 			t.Fatalf("%s: the caller received %s %q, the stand-in GitHub answered %q", name, field, got.header.Values(field), seen.answerHeader.Values(field))
 		}
+	}
+	if !maps.EqualFunc(got.trailer, seen.answerTrailer, func(a, b []string) bool { return slices.Equal(a, b) }) {
+		t.Fatalf("%s: the caller received the trailer %v, the stand-in GitHub answered %v", name, got.trailer, seen.answerTrailer)
 	}
 }
 
@@ -464,10 +508,12 @@ var (
 	thirdRepoRead = apiCall{name: "the same read for a third repository", method: http.MethodGet, uri: "/repos/theorem-labs/agent-infra/pulls/7"}
 	otherPathRead = apiCall{name: "another path of the same pull request", method: http.MethodGet, uri: "/repos/" + scratchRepo + "/pulls/7/files?per_page=100", gzip: true}
 	graphQLCall   = apiCall{name: "a GraphQL call", method: http.MethodPost, uri: "/graphql", body: `{"query":"query{repository(owner:\"cybermonklabs\",name:\"merge-queue-spike\"){pullRequest(number:7){mergeable}}}"}`}
+	trailerCall   = apiCall{name: "a call of the same pull request with a trailer each way", method: http.MethodPost, uri: "/repos/" + scratchRepo + "/pulls/7/reviews",
+		body: `{"event":"COMMENT","body":"a review"}`, headers: map[string]string{answerTrailer: "yes"}, trailer: map[string]string{"X-Test-Request-Trailer": "the caller's trailer"}}
 )
 
 func outOfScope() []apiCall {
-	return []apiCall{otherMemberRead, otherMemberNotModified, otherMemberRateLimited, otherRepoRead, otherRepoForbidden, thirdRepoRead, otherPathRead, graphQLCall}
+	return []apiCall{otherMemberRead, otherMemberNotModified, otherMemberRateLimited, otherRepoRead, otherRepoForbidden, thirdRepoRead, otherPathRead, graphQLCall, trailerCall}
 }
 
 func escapedCalls() []apiCall {
@@ -743,6 +789,220 @@ func TestUnknownPassesAnAnswerTooLargeToRewriteWhole(t *testing.T) {
 	})
 }
 
+func TestABreakInGitHubsAnswerReachesTheCaller(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	r.arm(t, `{"kind":"unknown","repo":"cybermonklabs/merge-queue-spike","number":7}`)
+	reads := r.readsClient()
+	for _, number := range []int{7, 8} {
+		broken := pullRead(scratchRepo, number)
+		broken.headers = map[string]string{breakBodyHeader: "yes"}
+		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+		_, got := r.send(ctx, reads, broken, directToken)
+		cancel()
+		if got.err == nil {
+			t.Fatalf("the read of #%d whose answer GitHub broke off answered %d %q as a whole answer; want the break to reach the caller", number, got.status, got.body)
+		}
+	}
+	requireCalls(t, r.log(t), []entry{
+		{Method: http.MethodGet, Path: "/repos/" + scratchRepo + "/pulls/7", Kind: kindUnknown, Number: 7, Action: actionNotRewritten, Status: http.StatusOK,
+			Detail: "GitHub's answer passes as GitHub wrote it: read GitHub's answer: "},
+	})
+}
+
+func TestUnknownLogsAChosenReadThatGitHubNeverAnswered(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	r.arm(t, `{"kind":"unknown","repo":"cybermonklabs/merge-queue-spike","number":7}`)
+	read := pullRead(scratchRepo, 7)
+	read.headers = map[string]string{hangUpHeader: "yes", "If-None-Match": `W/"stale"`}
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	_, got := r.send(ctx, r.readsClient(), read, directToken)
+	if got.err != nil || got.status != http.StatusBadGateway {
+		t.Fatalf("the chosen read that GitHub never answered answered %d %q, %v; want the proxy's 502", got.status, got.body, got.err)
+	}
+	if n := r.github.count(http.MethodGet, read.uri); n == 0 {
+		t.Fatal("the stand-in GitHub never received the chosen read")
+	}
+	entries := r.log(t)
+	requireCalls(t, entries, []entry{
+		{Method: http.MethodGet, Path: read.uri, Kind: kindUnknown, Number: 7, Action: actionNotRewritten, Detail: "GitHub sent no answer; the read may have reached it: "},
+	})
+	for _, e := range eventLines(entries, eventChanged) {
+		if !strings.HasSuffix(e.Detail, "; dropped the request's If-None-Match") {
+			t.Fatalf("the line of the read that GitHub never answered says %q; want it to name the If-None-Match the switch dropped", e.Detail)
+		}
+	}
+}
+
+func TestWritesGoThroughAnAirlockServedOverTLSOnlyWhenItsCertificateIsTrusted(t *testing.T) {
+	t.Parallel()
+	r := newRigWith(t, rigOptions{tlsAirlock: true})
+	r.arm(t, `{"kind":"unknown","repo":"cybermonklabs/merge-queue-spike","number":7}`)
+	writes := r.writesClient(proxyPassword, nil)
+	r.requirePassesUnchanged(t, writes, otherRepoRead, placeholderToken, true)
+	merge := mergeCall(scratchRepo, 7)
+	_, got := r.send(t.Context(), writes, merge, placeholderToken)
+	if got.err != nil || got.status != http.StatusMethodNotAllowed {
+		t.Fatalf("the first merge call of #7 through the TLS airlock answered %d %q, %v; want the 405", got.status, got.body, got.err)
+	}
+	if n := r.github.count(http.MethodPut, merge.uri); n != 0 {
+		t.Fatalf("the stand-in GitHub received the refused merge call %d times", n)
+	}
+	r.requirePassesUnchanged(t, writes, merge, placeholderToken, true)
+	connects := r.airlock.connectsSeen()
+	if len(connects) == 0 {
+		t.Fatal("no CONNECT reached the stand-in airlock over TLS")
+	}
+	for _, c := range connects {
+		if c.target != apiHost+":443" || !slices.Equal(c.authorization, []string{wantProxyAuthorization}) {
+			t.Fatalf("the TLS airlock received CONNECT %s with %q, want %s with %q", c.target, c.authorization, apiHost+":443", wantProxyAuthorization)
+		}
+	}
+
+	untrusted := newRigWith(t, rigOptions{tlsAirlock: true, untrustedAirlock: true})
+	var refusal http.Response
+	refused := mergeCall(scratchRepo, 8)
+	_, got = untrusted.send(t.Context(), untrusted.writesClient(proxyPassword, &refusal), refused, placeholderToken)
+	if got.err == nil || refusal.StatusCode != http.StatusBadGateway {
+		t.Fatalf("a write through an airlock whose certificate the proxy does not trust answered %d, %v, with a CONNECT answer %d; want the CONNECT answered 502", got.status, got.err, refusal.StatusCode)
+	}
+	if n := len(untrusted.airlock.connectsSeen()); n != 0 {
+		t.Fatalf("an airlock whose certificate the proxy does not trust received %d CONNECTs", n)
+	}
+	if n := untrusted.github.count(http.MethodPut, refused.uri); n != 0 {
+		t.Fatalf("the stand-in GitHub received %d merge calls through an airlock the proxy does not trust", n)
+	}
+}
+
+type blockedWriter struct {
+	started chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func (w *blockedWriter) Write(p []byte) (int, error) {
+	w.once.Do(func() { close(w.started) })
+	<-w.release
+	return len(p), nil
+}
+
+func TestABlockedStandardOutputHoldsNoCallOfAnotherPullRequest(t *testing.T) {
+	t.Parallel()
+	out := &blockedWriter{started: make(chan struct{}), release: make(chan struct{})}
+	released := false
+	release := func() {
+		if !released {
+			released = true
+			close(out.release)
+		}
+	}
+	t.Cleanup(release)
+	fake := clocktest.New(time.Now())
+	b := newSwitchboard(fake, []string{scratchRepo}, out)
+	armed := make(chan *refusal, 1)
+	go func() {
+		_, refused := b.arm(arming{Kind: kindWithhold, Repo: scratchRepo, Number: 7, Duration: "1m"})
+		armed <- refused
+	}()
+	receive(t, "the arming's line on standard output", out.started)
+	decided := make(chan decision, 3)
+	go func() {
+		for _, c := range []call{{kind: callPullRead, repo: "cybermonklabs/legion", number: 7}, {kind: callMerge, repo: "theorem-labs/agent-infra", number: 7},
+			{kind: callPullRead, repo: scratchRepo, number: 8}} {
+			decided <- b.plan(c, http.MethodGet, "/", false)
+		}
+	}()
+	for range 3 {
+		select {
+		case d := <-decided:
+			if d != (decision{}) {
+				t.Fatalf("a call of another pull request was decided %+v, want no change", d)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("a call of another pull request waited on the blocked standard output")
+		}
+	}
+	b.mu.Lock()
+	var s *armedSwitch
+	if len(b.armed) == 1 {
+		s = b.armed[0]
+	}
+	b.mu.Unlock()
+	if s == nil {
+		t.Fatal("the arming kept no switch")
+	}
+	held := make(chan decision, 1)
+	go func() {
+		held <- b.plan(call{kind: callPullRead, repo: scratchRepo, number: 7}, http.MethodGet, "/repos/"+scratchRepo+"/pulls/7", false)
+	}()
+	fake.AwaitArmed(t, "the window's end", 1)
+	fake.Advance(time.Minute)
+	select {
+	case <-s.ended:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the withhold window did not end while standard output was blocked")
+	}
+	release()
+	if refused := receive(t, "the arming", armed); refused != nil {
+		t.Fatal(refused.reason)
+	}
+	if d := receive(t, "the chosen read", held); d.hold != s {
+		t.Fatalf("the chosen read was decided %+v, want it held by the switch", d)
+	}
+	var events []string
+	for _, line := range b.log() {
+		var e entry
+		if err := json.Unmarshal(line, &e); err != nil {
+			t.Fatal(err)
+		}
+		events = append(events, e.Event+" "+e.Action)
+	}
+	if want := []string{eventArmed + " ", eventChanged + " " + actionWithheld, eventEnded + " "}; !slices.Equal(events, want) {
+		t.Fatalf("the log holds %q, want %q", events, want)
+	}
+}
+
+func TestAReadThatWasHeldIsNeverHeldAgain(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	first := r.arm(t, `{"kind":"withhold","repo":"cybermonklabs/merge-queue-spike","number":7,"duration":"1h"}`)
+	read := pullRead(scratchRepo, 7)
+	done := r.sendAsync(t, r.readsClient(), read, directToken)
+	r.awaitActions(t, actionWithheld, 1)
+	board := r.proxy.switches
+	board.mu.Lock()
+	board.disarmLocked(func(s *armedSwitch) bool { return s.id == first.ID })
+	second, refused := board.armLocked(kindWithhold, scratchRepo, 7, time.Hour)
+	board.mu.Unlock()
+	board.flush()
+	if refused != nil {
+		t.Fatal(refused.reason)
+	}
+	select {
+	case s := <-done:
+		if s.got.err != nil || s.got.status != http.StatusOK {
+			t.Fatalf("the read released at the disarming answered %d %v", s.got.status, s.got.err)
+		}
+		seen, ok := r.github.find(s.id)
+		if !ok {
+			t.Fatal("the stand-in GitHub did not receive the released read once")
+		}
+		requireGitHubsAnswer(t, "the read released at the disarming", s.got, seen)
+	case <-time.After(20 * time.Second):
+		t.Fatal("the read released at the disarming was held again by the switch armed in its place; a read that was held is never held again")
+	}
+	none := 0.0
+	requireCalls(t, r.log(t), []entry{
+		{Method: http.MethodGet, Path: read.uri, Kind: kindWithhold, Number: 7, Action: actionWithheld},
+		{Method: http.MethodGet, Path: read.uri, Kind: kindWithhold, Number: 7, Action: actionReleased, HeldFor: &none, Detail: "the switch was disarmed"},
+	})
+	if views := board.views(); len(views) != 1 || views[0].ID != second.ID || views[0].WindowEnds != nil {
+		t.Fatalf("the armed switches are %+v; want the second switch, with its window not started", views)
+	}
+}
+
 func requireNullMergeable(t *testing.T, name string, got []byte, github string, header http.Header) {
 	t.Helper()
 	want := strings.Replace(github, `"mergeable" : true`, `"mergeable" : null`, 1)
@@ -841,9 +1101,32 @@ func TestATunnelPassesTheServersHalfCloseOn(t *testing.T) {
 	}
 }
 
+func ownUnicastAddress(t *testing.T) string {
+	t.Helper()
+	addresses, err := net.InterfaceAddrs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sixes []string
+	for _, a := range addresses {
+		ipNet, ok := a.(*net.IPNet)
+		if !ok || ipNet.IP.IsLoopback() || ipNet.IP.IsLinkLocalUnicast() || ipNet.IP.IsUnspecified() {
+			continue
+		}
+		if ipNet.IP.To4() != nil {
+			return ipNet.IP.String()
+		}
+		sixes = append(sixes, ipNet.IP.String())
+	}
+	if len(sixes) > 0 {
+		return sixes[0]
+	}
+	return ""
+}
+
 func TestAProxyRefusesADirectTunnelIntoItsOwnPod(t *testing.T) {
 	t.Parallel()
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	listener, err := net.Listen("tcp", ":0")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -867,8 +1150,16 @@ func TestAProxyRefusesADirectTunnelIntoItsOwnPod(t *testing.T) {
 		t.Cleanup(server.Close)
 		return server.Listener.Addr().String()
 	}
+	refused := []string{"127.0.0.1:" + port, "localhost:" + port, "[::ffff:127.0.0.1]:" + port}
+	reached := []string{"127.0.0.1:" + port}
+	if own := ownUnicastAddress(t); own != "" {
+		refused = append(refused, net.JoinHostPort(own, port))
+		reached = append(reached, net.JoinHostPort(own, port))
+	} else {
+		t.Log("this host has no address but loopback and link-local ones, so no tunnel to a network address of the pod is tried here; TestTheOwnPodCheckRefusesEachAddressOfThePodAlone checks those")
+	}
 	refusing := start(nil)
-	for _, target := range []string{"127.0.0.1:" + port, "localhost:" + port, "[::ffff:127.0.0.1]:" + port} {
+	for _, target := range refused {
 		_, _, resp := connectRaw(t, refusing, target, "")
 		if resp.StatusCode != http.StatusBadGateway {
 			t.Fatalf("a CONNECT to %s answered %d, want 502: the proxy opens no tunnel into its own pod", target, resp.StatusCode)
@@ -878,15 +1169,43 @@ func TestAProxyRefusesADirectTunnelIntoItsOwnPod(t *testing.T) {
 		t.Fatalf("the pod's own listener accepted %d connections through the proxy", n)
 	}
 	permissive := start((&net.Dialer{}).DialContext)
-	if _, _, resp := connectRaw(t, permissive, "127.0.0.1:"+port, ""); resp.StatusCode != http.StatusOK {
-		t.Fatalf("control: a proxy that may dial its own pod answered %d", resp.StatusCode)
+	for _, target := range reached {
+		if _, _, resp := connectRaw(t, permissive, target, ""); resp.StatusCode != http.StatusOK {
+			t.Fatalf("control: a proxy that may dial its own pod answered %d for %s", resp.StatusCode, target)
+		}
 	}
 	deadline := time.Now().Add(time.Minute)
-	for accepted.Load() != 1 {
+	for accepted.Load() != int64(len(reached)) {
 		if time.Now().After(deadline) {
-			t.Fatal("control: the listener never saw the permitted tunnel, so the refusal above proves nothing")
+			t.Fatalf("control: the listener saw %d of the %d permitted tunnels, so the refusals above prove nothing", accepted.Load(), len(reached))
 		}
 		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func TestTheOwnPodCheckRefusesEachAddressOfThePodAlone(t *testing.T) {
+	t.Parallel()
+	check := refuseOwnPod(func() ([]net.Addr, error) {
+		return []net.Addr{
+			&net.IPNet{IP: net.ParseIP("127.0.0.1"), Mask: net.CIDRMask(8, 32)},
+			&net.IPNet{IP: net.ParseIP("10.8.3.17"), Mask: net.CIDRMask(24, 32)},
+			&net.IPNet{IP: net.ParseIP("fd00:8::17"), Mask: net.CIDRMask(64, 128)},
+			&net.IPAddr{IP: net.ParseIP("100.64.9.2")},
+		}, nil
+	})
+	for _, address := range []string{"10.8.3.17:8889", "[::ffff:10.8.3.17]:8889", "[fd00:8::17]:8889", "100.64.9.2:8889", "127.0.0.1:8889", "127.9.9.9:443", "[::1]:8889", "0.0.0.0:8889", "[::]:8889"} {
+		if err := check("tcp", address, nil); err == nil {
+			t.Errorf("a direct dial to %s, an address of the proxy's own pod, passed the check", address)
+		}
+	}
+	for _, address := range []string{"10.8.3.18:8889", "140.82.112.6:443", "[fd00:8::18]:443", "[2606:50c0:8000::154]:443"} {
+		if err := check("tcp", address, nil); err != nil {
+			t.Errorf("control: a direct dial to %s, no address of the pod, was refused: %v", address, err)
+		}
+	}
+	blind := refuseOwnPod(func() ([]net.Addr, error) { return nil, errors.New("netlink gave no answer") })
+	if err := blind("tcp", "140.82.112.6:443", nil); err == nil || !strings.Contains(err.Error(), "cannot list its own pod's addresses") {
+		t.Errorf("a check that cannot list the pod's addresses answered %v for a dial, want a refusal that says so", err)
 	}
 }
 
@@ -954,6 +1273,17 @@ func TestTheUpstreamRefusalOfACONNECTReachesTheCaller(t *testing.T) {
 	if n := r.github.count(http.MethodPut, "/repos/"+scratchRepo+"/pulls/7/merge"); n != 0 {
 		t.Fatalf("a call of a refused CONNECT reached the stand-in GitHub %d times", n)
 	}
+	_, _, raw := connectRaw(t, r.proxyURL.Host, apiHost+":443", wrong)
+	body, err := io.ReadAll(raw.Body)
+	if raw.StatusCode != http.StatusProxyAuthRequired || err != nil || string(body) != "the stand-in airlock refuses this proxy password\n" {
+		t.Fatalf("a raw CONNECT the airlock refuses answered %d %q, %v; want the airlock's 407 with its whole body", raw.StatusCode, body, err)
+	}
+	r.airlock.refuseHuge.Store(true)
+	_, _, raw = connectRaw(t, r.proxyURL.Host, apiHost+":443", wantProxyAuthorization)
+	body, err = io.ReadAll(raw.Body)
+	if raw.StatusCode != http.StatusBadGateway || err != nil || !strings.Contains(string(body), "the upstream proxy refused the CONNECT with 503 Service Unavailable, and its answer could not be read whole") {
+		t.Fatalf("a CONNECT whose refusal passes %d bytes answered %d %q, %v; want 502 that says the refusal could not be read whole", maxRefusalBody, raw.StatusCode, body, err)
+	}
 }
 
 func TestARefusedSecondCONNECTReachesTheCallerInsideItsTunnel(t *testing.T) {
@@ -1009,6 +1339,7 @@ func TestTheControlListenerRefusesArmingsItCannotKeep(t *testing.T) {
 		{`{"kind":"unknown","repo":"cybermonklabs/merge-queue-spike","number":9} trailing-junk`, http.StatusBadRequest},
 		{`{"kind":"unknown","repo":"cybermonklabs/merge-queue-spike","number":9}{"kind":"unknown"}`, http.StatusBadRequest},
 		{`{"kind":"unknown","repo":"cybermonklabs/merge-queue-spike","number":9,"duration":"` + strings.Repeat("x", 1<<16) + `"}`, http.StatusRequestEntityTooLarge},
+		{`{"kind":"unknown","repo":"cybermonklabs/merge-queue-spike","number":9}` + strings.Repeat(" ", 1<<16), http.StatusRequestEntityTooLarge},
 	} {
 		resp, err := http.Post(r.control+"/switches", "application/json", strings.NewReader(c.body))
 		if err != nil {
@@ -1181,14 +1512,16 @@ type standinGitHub struct {
 }
 
 type seenCall struct {
-	id           string
-	method       string
-	uri          string
-	header       http.Header
-	body         []byte
-	status       int
-	answerHeader http.Header
-	answered     []byte
+	id            string
+	method        string
+	uri           string
+	header        http.Header
+	body          []byte
+	trailer       http.Header
+	status        int
+	answerHeader  http.Header
+	answered      []byte
+	answerTrailer http.Header
 }
 
 func standinETag(path string) string { return `W/"etag-` + path + `"` }
@@ -1203,6 +1536,22 @@ func (g *standinGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	status, answer := http.StatusOK, ""
 	parts := strings.Split(r.URL.Path, "/")
 	h := w.Header()
+	id := r.Header.Get("X-Test-Call")
+	if r.Header.Get(hangUpHeader) != "" {
+		g.mu.Lock()
+		g.seen = append(g.seen, seenCall{id: id, method: r.Method, uri: r.RequestURI, header: r.Header.Clone(), body: body})
+		g.mu.Unlock()
+		if conn, _, err := w.(http.Hijacker).Hijack(); err == nil {
+			_ = conn.Close()
+		}
+		return
+	}
+	broken := r.Header.Get(breakBodyHeader) != ""
+	var trailer http.Header
+	if r.Header.Get(answerTrailer) != "" {
+		trailer = http.Header{standinTrailer: {"trailer-" + id}}
+		h.Set("Trailer", standinTrailer)
+	}
 	switch authorization := r.Header.Get("Authorization"); {
 	case authorization != "Bearer "+directToken && authorization != "Bearer "+realToken:
 		status, answer = http.StatusUnauthorized, `{"message":"Bad credentials","status":"401"}`
@@ -1235,7 +1584,6 @@ func (g *standinGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		answer = `[{"filename":"a.go","status":"modified"}]`
 		h.Set("Link", `<https://api.github.com/next>; rel="next"`)
 	}
-	id := r.Header.Get("X-Test-Call")
 	h.Set("X-GitHub-Request-Id", "standin-"+id)
 	if h.Get("X-RateLimit-Remaining") == "" {
 		h.Set("X-RateLimit-Remaining", "4999")
@@ -1253,24 +1601,45 @@ func (g *standinGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			written = packed.Bytes()
 			h.Set("Content-Encoding", "gzip")
 		}
-		h.Set("Content-Length", strconv.Itoa(len(written)))
+		if trailer == nil && !broken {
+			h.Set("Content-Length", strconv.Itoa(len(written)))
+		}
 	}
 	g.mu.Lock()
-	g.seen = append(g.seen, seenCall{id: id, method: r.Method, uri: r.RequestURI, header: r.Header.Clone(), body: body, status: status, answerHeader: h.Clone(), answered: written})
+	g.seen = append(g.seen, seenCall{id: id, method: r.Method, uri: r.RequestURI, header: r.Header.Clone(), body: body, trailer: r.Trailer.Clone(),
+		status: status, answerHeader: h.Clone(), answered: written, answerTrailer: trailer})
 	g.mu.Unlock()
 	w.WriteHeader(status)
+	if broken {
+		_, _ = w.Write(written[:len(written)/2])
+		w.(http.Flusher).Flush()
+		panic(http.ErrAbortHandler)
+	}
 	_, _ = w.Write(written)
+	for name, values := range trailer {
+		h[name] = values
+	}
 }
 
 func (g *standinGitHub) find(id string) (seenCall, bool) {
+	seen, n := g.calls(id)
+	return seen, n == 1
+}
+
+func (g *standinGitHub) calls(id string) (seenCall, int) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	var first seenCall
+	n := 0
 	for _, seen := range g.seen {
 		if seen.id == id {
-			return seen, true
+			if n == 0 {
+				first = seen
+			}
+			n++
 		}
 	}
-	return seenCall{}, false
+	return first, n
 }
 
 func (g *standinGitHub) last() seenCall {
@@ -1302,6 +1671,7 @@ type standinAirlock struct {
 	inner      *http.Server
 	innerLn    *chanListener
 	refuseNext atomic.Bool
+	refuseHuge atomic.Bool
 
 	mu       sync.Mutex
 	connects []seenConnect
@@ -1318,6 +1688,7 @@ func newStandinAirlock(t *testing.T, ca *authority, githubRoots *x509.CertPool, 
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.SetURL(&url.URL{Scheme: "https", Host: apiHost})
 			pr.Out.Host = pr.In.Host
+			pr.Out.Trailer = pr.In.Trailer
 			if pr.Out.Header.Get("Authorization") == "Bearer "+placeholderToken {
 				pr.Out.Header.Set("Authorization", "Bearer "+realToken)
 			}
@@ -1354,6 +1725,13 @@ func (a *standinAirlock) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		w.WriteHeader(http.StatusServiceUnavailable)
 		_, _ = io.WriteString(w, standinStaleBody)
+		return
+	}
+	if a.refuseHuge.CompareAndSwap(true, false) {
+		w.Header().Set("Cipher-Proxy-Code", "POLICY_STALE")
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = w.Write(bytes.Repeat([]byte("s"), maxRefusalBody+1))
 		return
 	}
 	var upstream net.Conn

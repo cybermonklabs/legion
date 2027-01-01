@@ -34,7 +34,8 @@ func TestSetMergeableNullChangesOnlyTheTopLevelValue(t *testing.T) {
 			t.Errorf("setMergeableNull(%q) = %q, %q, %v; want %q, %q", c.body, got, was, err, c.want, c.was)
 		}
 	}
-	for _, body := range []string{`[1]`, `"mergeable"`, `{"mergeable":`, ``} {
+	for _, body := range []string{`[1]`, `"mergeable"`, `{"mergeable":`, ``, `{"mergeable":true`, `{"a":1,"mergeable":true} trailing`, `{"a":1}{"mergeable":true}`,
+		`{"mergeable":true,"mergeable":false}`, `{"mergeable":true,"b":{},"mergeable":true}`} {
 		if got, _, err := setMergeableNull([]byte(body)); err == nil {
 			t.Errorf("setMergeableNull(%q) = %q, want an error", body, got)
 		}

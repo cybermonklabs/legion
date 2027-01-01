@@ -24,7 +24,7 @@ func nullMergeable(resp *http.Response) (string, error) {
 	body, err := io.ReadAll(io.LimitReader(original, maxRewrittenBody+1))
 	if err != nil {
 		_ = original.Close()
-		resp.Body = io.NopCloser(bytes.NewReader(body))
+		resp.Body = io.NopCloser(io.MultiReader(bytes.NewReader(body), failingReader{err}))
 		return "", fmt.Errorf("read GitHub's answer: %w", err)
 	}
 	if len(body) > maxRewrittenBody {
@@ -81,13 +81,21 @@ func nullMergeable(resp *http.Response) (string, error) {
 	return fmt.Sprintf(`set "mergeable" from %s to null and dropped the answer's ETag and Last-Modified`, was), nil
 }
 
+type failingReader struct{ err error }
+
+func (f failingReader) Read([]byte) (int, error) { return 0, f.err }
+
 func setMergeableNull(body []byte) (rewritten []byte, was string, err error) {
+	if !json.Valid(body) {
+		return nil, "", errors.New("GitHub's answer is no valid JSON")
+	}
 	decoder := json.NewDecoder(bytes.NewReader(body))
 	open, err := decoder.Token()
 	if err != nil || open != json.Delim('{') {
 		return nil, "", errors.New("GitHub's answer is no JSON object")
 	}
 	brace := int(decoder.InputOffset())
+	start, end := -1, -1
 	for decoder.More() {
 		key, err := decoder.Token()
 		if err != nil {
@@ -100,14 +108,20 @@ func setMergeableNull(body []byte) (rewritten []byte, was string, err error) {
 		if key != "mergeable" {
 			continue
 		}
-		end := int(decoder.InputOffset())
-		start := end - len(value)
+		if start >= 0 {
+			return nil, "", errors.New("GitHub's answer has \"mergeable\" more than once")
+		}
+		end = int(decoder.InputOffset())
+		start = end - len(value)
 		if start < 0 || !bytes.Equal(body[start:end], value) {
 			return nil, "", errors.New("read GitHub's answer: the value of \"mergeable\" is not where the decoder read it")
 		}
+		was = string(value)
+	}
+	if start >= 0 {
 		rewritten = make([]byte, 0, len(body))
 		rewritten = append(append(append(rewritten, body[:start]...), "null"...), body[end:]...)
-		return rewritten, string(value), nil
+		return rewritten, was, nil
 	}
 	member := `"mergeable":null`
 	if rest := bytes.TrimSpace(body[brace:]); !bytes.HasPrefix(rest, []byte("}")) {

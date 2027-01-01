@@ -61,19 +61,40 @@ type proxy struct {
 
 type tunnelKey struct{}
 
-func refuseOwnPod(_, address string, _ syscall.RawConn) error {
-	host, _, err := net.SplitHostPort(address)
-	if err != nil {
-		return err
+const maxRefusalBody = 1 << 20
+
+func refuseOwnPod(addresses func() ([]net.Addr, error)) func(network, address string, c syscall.RawConn) error {
+	return func(_, address string, _ syscall.RawConn) error {
+		host, _, err := net.SplitHostPort(address)
+		if err != nil {
+			return err
+		}
+		ip, err := netip.ParseAddr(host)
+		if err != nil {
+			return err
+		}
+		refusal := fmt.Errorf("the proxy opens no tunnel to %s, an address of its own pod", address)
+		if ip = ip.Unmap().WithZone(""); ip.IsLoopback() || ip.IsUnspecified() {
+			return refusal
+		}
+		own, err := addresses()
+		if err != nil {
+			return fmt.Errorf("the proxy opens no tunnel to %s: it cannot list its own pod's addresses: %w", address, err)
+		}
+		for _, a := range own {
+			var raw net.IP
+			switch a := a.(type) {
+			case *net.IPNet:
+				raw = a.IP
+			case *net.IPAddr:
+				raw = a.IP
+			}
+			if mine, ok := netip.AddrFromSlice(raw); ok && mine.Unmap() == ip {
+				return refusal
+			}
+		}
+		return nil
 	}
-	ip, err := netip.ParseAddr(host)
-	if err != nil {
-		return err
-	}
-	if ip = ip.Unmap(); ip.IsLoopback() || ip.IsUnspecified() {
-		return fmt.Errorf("the proxy opens no tunnel to %s, an address of its own pod", address)
-	}
-	return nil
 }
 
 func newProxy(cfg config, ca *authority, switches *switchboard) *proxy {
@@ -81,7 +102,7 @@ func newProxy(cfg config, ca *authority, switches *switchboard) *proxy {
 		cfg.host = githubAPIHost
 	}
 	if cfg.dialDirect == nil {
-		cfg.dialDirect = (&net.Dialer{Timeout: dialTimeout, KeepAlive: 30 * time.Second, Control: refuseOwnPod}).DialContext
+		cfg.dialDirect = (&net.Dialer{Timeout: dialTimeout, KeepAlive: 30 * time.Second, Control: refuseOwnPod(net.InterfaceAddrs)}).DialContext
 	}
 	if cfg.dialUpstream == nil {
 		cfg.dialUpstream = (&net.Dialer{Timeout: dialTimeout, KeepAlive: 30 * time.Second}).DialContext
@@ -299,8 +320,14 @@ func (t *tunnel) open(ctx context.Context) (net.Conn, http.Header, error) {
 		return nil, nil, fmt.Errorf("read the upstream proxy's answer to the CONNECT: %w", err)
 	}
 	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<16))
+		body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxRefusalBody+1))
 		_ = raw.Close()
+		if readErr == nil && len(body) > maxRefusalBody {
+			readErr = fmt.Errorf("it passes %d bytes", maxRefusalBody)
+		}
+		if readErr != nil {
+			return nil, nil, fmt.Errorf("the upstream proxy refused the CONNECT with %s, and its answer could not be read whole: %w", resp.Status, readErr)
+		}
 		resp.Body = io.NopCloser(bytes.NewReader(body))
 		return nil, nil, &connectRefused{answer: resp}
 	}
@@ -420,21 +447,14 @@ func (p *proxy) serveIntercepted(w http.ResponseWriter, r *http.Request) {
 	if t.names(r.Host) {
 		c = classify(r.Method, path)
 	}
+	d := p.switches.plan(c, r.Method, path, false)
+	if d.refused {
+		writeNotMergeable(w)
+		return
+	}
 	var held *heldRead
-	var heldSince time.Time
-	var d decision
-	for {
-		d = p.switches.plan(c, r.Method, path)
-		if d.refused {
-			writeNotMergeable(w)
-			return
-		}
-		if d.hold == nil {
-			break
-		}
-		if heldSince.IsZero() {
-			heldSince = p.cfg.clock.Now()
-		}
+	if d.hold != nil {
+		heldSince := p.cfg.clock.Now()
 		select {
 		case <-d.hold.ended:
 		case <-r.Context().Done():
@@ -444,6 +464,7 @@ func (p *proxy) serveIntercepted(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		held = &heldRead{s: d.hold, heldFor: p.cfg.clock.Now().Sub(heldSince).Seconds(), why: d.hold.release()}
+		d = p.switches.plan(c, r.Method, path, true)
 	}
 	out := outbound(r, t)
 	var dropped []string
@@ -465,7 +486,7 @@ func (p *proxy) serveIntercepted(w http.ResponseWriter, r *http.Request) {
 	out = out.WithContext(httptrace.WithClientTrace(out.Context(), trace))
 	resp, err := t.transport.RoundTrip(out)
 	if err != nil {
-		p.forwardFailed(w, r, path, err, wrote.Load(), held, d)
+		p.forwardFailed(w, r, path, err, wrote.Load(), held, d, dropped)
 		return
 	}
 	defer resp.Body.Close()
@@ -491,7 +512,7 @@ func (p *proxy) serveIntercepted(w http.ResponseWriter, r *http.Request) {
 	writeResponse(w, resp)
 }
 
-func (p *proxy) forwardFailed(w http.ResponseWriter, r *http.Request, path string, err error, wrote bool, held *heldRead, d decision) {
+func (p *proxy) forwardFailed(w http.ResponseWriter, r *http.Request, path string, err error, wrote bool, held *heldRead, d decision, dropped []string) {
 	status, detail := http.StatusBadGateway, err.Error()
 	var refused *connectRefused
 	if errors.As(err, &refused) {
@@ -507,6 +528,10 @@ func (p *proxy) forwardFailed(w http.ResponseWriter, r *http.Request, path strin
 	case d.pass != nil:
 		p.switches.callChanged(d.pass, r.Method, path, actionPassed, func(e *entry) {
 			e.Detail = "GitHub sent no answer; the call may have reached it: " + err.Error()
+		})
+	case d.unknown != nil:
+		p.switches.callChanged(d.unknown, r.Method, path, actionNotRewritten, func(e *entry) {
+			e.Detail = strings.Join(append([]string{"GitHub sent no answer; the read may have reached it: " + err.Error()}, dropped...), "; ")
 		})
 	}
 	p.cfg.log.Warn("merge-bot-fault-proxy: a forwarded call failed", "method", r.Method, "path", path, "error", err)
@@ -527,6 +552,7 @@ func (h *heldRead) switchOf() *armedSwitch {
 
 func outbound(r *http.Request, t *tunnel) *http.Request {
 	out := r.Clone(r.Context())
+	out.Trailer = r.Trailer
 	out.RequestURI = ""
 	out.URL.Scheme = "https"
 	out.URL.Host = t.target
@@ -555,6 +581,9 @@ func writeResponse(w http.ResponseWriter, resp *http.Response) {
 	w.WriteHeader(resp.StatusCode)
 	if _, err := io.Copy(w, resp.Body); err != nil {
 		panic(http.ErrAbortHandler)
+	}
+	for name, values := range resp.Trailer {
+		h[http.TrailerPrefix+name] = values
 	}
 }
 
