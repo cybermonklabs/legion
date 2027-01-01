@@ -135,6 +135,11 @@ func resolveSend(ctx context.Context, d *listenerDeps, logger *logging.Logger, r
 	unknown := func() (string, any, error) {
 		return answered(listenerwire.DispatchOutcomeUnknown, listenerwire.SendsResolveAnswer{Error: contracts.NoLiveSession + " " + request.SessionID})
 	}
+	if request.Project != nil {
+		if refusal := sendProjectRefusal(request.Envelope.Source, *request.Project); refusal != "" {
+			return "", nil, errBadEndpointRequest(refusal)
+		}
+	}
 	if err := taskSubagentRefusal(request.Envelope.SourceSession, request.SessionID, false); err != nil {
 		return "", nil, d.refusedSend(err)
 	}
@@ -148,11 +153,6 @@ func resolveSend(ctx context.Context, d *listenerDeps, logger *logging.Logger, r
 	}
 	if refusal := blankSenderRefusal(request.Envelope.SourceSession); refusal != "" {
 		return "", nil, errBadEndpointRequest(refusal)
-	}
-	if request.Project != nil {
-		if refusal := sendProjectRefusal(request.Envelope.Source, *request.Project); refusal != "" {
-			return "", nil, errBadEndpointRequest(refusal)
-		}
 	}
 	msgID := bus.KeyedMsgID(request.Envelope, contracts.LegacyAgentSubject(request.SessionID))
 	if err := sendRefusal(d, request.Envelope, request.Subject, msgID, nil); err != nil {
