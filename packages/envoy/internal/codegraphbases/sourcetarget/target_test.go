@@ -1,6 +1,7 @@
 package sourcetarget
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
@@ -265,8 +266,9 @@ func TestObjectNameIsOneObjectPerRun(t *testing.T) {
 
 // Read answers not found only when both buckets answer not found. A record in one bucket, or the
 // same record in both, is found. Two records with different commits, a non-404 answer from
-// either bucket (also beside a found record), a record of another run or repository ID, and a
-// record that does not decode are errors, and none of them reads as not found.
+// either bucket (also beside a found record; a transient answer once the client's retries end at
+// the caller's deadline), a record of another run or repository ID, and a record that does not
+// decode are errors, and none of them reads as not found.
 func TestReadIsNotFoundOnlyWhenBothBucketsSayNotFound(t *testing.T) {
 	t.Parallel()
 	first := attemptTarget(firstCommit, "cgb-full-1", "00000000-0000-4000-8000-000000000001")
@@ -310,7 +312,9 @@ func TestReadIsNotFoundOnlyWhenBothBucketsSayNotFound(t *testing.T) {
 			for bucket, status := range tc.readFail {
 				fake.readFail[bucket] = status
 			}
-			got, found, err := Read(t.Context(), store, targetBuckets, targetRepo, targetRepositoryID, targetEngine, targetRun)
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			got, found, err := Read(ctx, store, targetBuckets, targetRepo, targetRepositoryID, targetEngine, targetRun)
 			if tc.wantErr {
 				if err == nil || found {
 					t.Fatalf("Read = %+v, found %t, %v; want an error and not found", got, found, err)
