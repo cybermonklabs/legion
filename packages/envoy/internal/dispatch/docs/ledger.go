@@ -58,24 +58,22 @@ type Ledger struct {
 	flushes         []*RoomFlush
 	inFlight        []inFlightRun
 	removals        map[string]map[string]heldRemoval
-	// kept for one release: decisions-step
-	stepRebuilt  []RebuiltDocument
-	artifacts    map[string]refs.DocumentAddress
-	issues       map[string]struct{}
-	rooms        map[string]*pendingRoom
-	lockedRooms  map[string]*appendGateRead
-	numbers      map[string]int
-	latest       map[string]latestVersionRow
-	anchors      map[string][]*PendingAnchor
-	reviews      map[string]model.ArtifactReview
-	referenced   map[refs.Target][]refs.Target
-	blockIndexes map[string]refs.BlockIndex
-	owedAuthors  map[string]map[string]model.Actor
-	owedRows     map[string]queuedOwedRow
-	askAuthors   map[string]map[string]model.Actor
-	closing      []preparedClose
-	owners       map[string]artifactOwner
-	lockedOwners map[string]lockedOwner
+	artifacts       map[string]refs.DocumentAddress
+	issues          map[string]struct{}
+	rooms           map[string]*pendingRoom
+	lockedRooms     map[string]*appendGateRead
+	numbers         map[string]int
+	latest          map[string]latestVersionRow
+	anchors         map[string][]*PendingAnchor
+	reviews         map[string]model.ArtifactReview
+	referenced      map[refs.Target][]refs.Target
+	blockIndexes    map[string]refs.BlockIndex
+	owedAuthors     map[string]map[string]model.Actor
+	owedRows        map[string]queuedOwedRow
+	askAuthors      map[string]map[string]model.Actor
+	closing         []preparedClose
+	owners          map[string]artifactOwner
+	lockedOwners    map[string]lockedOwner
 }
 
 func (l *Ledger) logger() *slog.Logger {
@@ -615,13 +613,6 @@ func (s *Service) Join(ctx context.Context, tx pgx.Tx) (context.Context, *Ledger
 		Discarded:    ledger.release,
 	}))
 	return withLedger(ctx, ledger), ledger
-}
-
-// kept for one release: decisions-step
-func (s *Service) joinAtOnce(ctx context.Context, tx pgx.Tx) (context.Context, *Ledger) {
-	joined, ledger := s.Join(ctx, tx)
-	ledger.writes.Seal()
-	return joined, ledger
 }
 
 func (l *Ledger) inTransaction() bool {

@@ -109,7 +109,7 @@ func (c *heldResolutionClock) WithTimeout(ctx context.Context, d time.Duration) 
 func TestAReleaseTheBusRefusedUnsentIsSentAgainOnceTheConnectionIsBack(t *testing.T) {
 	t.Parallel()
 	rig := newUnsentWriteRig(t, "unsent-release", func(client *bus.Client, clk *clocktest.Fake) roleForwardStart {
-		return startRoleForward(client, clk)
+		return startRoleForward(client, clk, servesEachRole)
 	})
 	held := rig.hold.Hold(contracts.LegacyAgentSubject(rig.holder))
 	ended := startDrain(testwait.Context(t), rig.cfg, rig.role, time.Now)
@@ -171,7 +171,7 @@ func TestAnUnsentCursorWriteIsSentAgainBeforeTheGuardIsTakenAgain(t *testing.T) 
 	t.Run("sweep_release", func(t *testing.T) {
 		t.Parallel()
 		rig := newUnsentWriteRig(t, "unsent-release-swept", func(client *bus.Client, clk *clocktest.Fake) roleForwardStart {
-			return startRoleForward(client, clk)
+			return startRoleForward(client, clk, servesEachRole)
 		})
 		held := rig.hold.Hold(contracts.LegacyAgentSubject(rig.holder))
 		ended := rig.startSweptHandover(t)
@@ -236,7 +236,7 @@ func TestAnUnsentCursorWriteIsSentAgainBeforeTheGuardIsTakenAgain(t *testing.T) 
 func TestADeadLetterTheBusRefusedUnsentGivesItsClaimUp(t *testing.T) {
 	t.Parallel()
 	rig := newUnsentWriteRig(t, "unsent-dead-letter", func(client *bus.Client, clk *clocktest.Fake) roleForwardStart {
-		return startRoleForward(client, clk)
+		return startRoleForward(client, clk, servesEachRole)
 	})
 	paused := newPausedForward(t)
 	var letters atomic.Int32
@@ -279,7 +279,7 @@ func TestAKeptForwardMadeWhileTheConnectionIsDownLetsTheGuardGo(t *testing.T) {
 	t.Parallel()
 	paused := newPausedForward(t)
 	rig := newUnsentWriteRig(t, "forward-guard-down", func(client *bus.Client, clk *clocktest.Fake) roleForwardStart {
-		return forwardOncePaused(paused, startRoleForward(client, clk))
+		return forwardOncePaused(paused, startRoleForward(client, clk, servesEachRole))
 	})
 	ended := startDrain(testwait.Context(t), rig.cfg, rig.role, time.Now)
 	testwait.Receive(t, "the walk's forward of the copy, its claim of the copy written", paused.made)
@@ -312,7 +312,7 @@ func TestAKeptForwardWhoseConnectionStaysDownEndsTheWalkWithTheLoss(t *testing.T
 	t.Parallel()
 	paused := newPausedForward(t)
 	rig := newUnsentWriteRig(t, "forward-down-for-good", func(client *bus.Client, clk *clocktest.Fake) roleForwardStart {
-		return forwardOncePaused(paused, startRoleForward(client, clk))
+		return forwardOncePaused(paused, startRoleForward(client, clk, servesEachRole))
 	})
 	ctx := testwait.Context(t)
 	lane := keptLane{role: rig.role}
