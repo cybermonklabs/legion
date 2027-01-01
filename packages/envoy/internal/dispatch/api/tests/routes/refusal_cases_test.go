@@ -163,7 +163,7 @@ func refusalFaults(cases, layers []apicode.Refusal, beside []string, listed map[
 // and a call for our own programs alone promises no other client anything.
 func TestEachRefusalOfAV2RouteFollowsTheCases(t *testing.T) {
 	t.Parallel()
-	for _, fault := range refusalFaults(apicode.SharedRefusals(), sharedLayerRefusals, refusalLines(t, v2CodesBesideFile), listedRefusalFaults(t), apptest.Table(false)) {
+	for _, fault := range refusalFaults(apicode.SharedRefusals(), sharedLayerRefusals, refusalLines(t, v2CodesBesideFile), listedRefusalFaults(t), core.RoutesAndEntries(apptest.Table(false))) {
 		t.Error(fault)
 	}
 
