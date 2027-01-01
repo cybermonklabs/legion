@@ -4892,7 +4892,7 @@ function installRoleRecord(
     let thread: string | undefined = left
     while (thread !== undefined && !threads.includes(thread)) {
       threads.push(thread)
-      if (leftRoleHandoff === undefined || (await hasRoleRecord(thread))) break
+      if (leftRoleHandoff === undefined || thread === left) break
       thread = await readSessionHandoff(leftSessionFile(leftRoleHandoff, thread))
     }
     return threads
