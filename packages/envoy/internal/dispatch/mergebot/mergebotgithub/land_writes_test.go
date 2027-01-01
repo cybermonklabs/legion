@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"reflect"
@@ -240,6 +241,8 @@ func TestLandWritesClassifyAnEndedGrantsProxyRefusalAsNotSent(t *testing.T) {
 	merges := map[string]func() error{
 		"squash merge": func() error { _, err := writes.SquashMerge(t.Context(), repo, 7, head, "", false); return err },
 		"stack merge":  func() error { _, err := writes.MergeStack(t.Context(), repo, 8, head, "", false); return err },
+		"stack create": func() error { _, err := writes.CreateStack(t.Context(), repo, []int{7, 8}, false); return err },
+		"stack add":    func() error { return writes.AddToStack(t.Context(), repo, 9, []int{8}, false) },
 	}
 	for name, merge := range merges {
 		var refusal *mergebot.MergeRefusal
@@ -314,5 +317,77 @@ func TestLandWritesTakeAStackCallThatNeverReachedGitHubAsNotSent(t *testing.T) {
 	status = http.StatusBadGateway
 	if err := stack(writes); err == nil || errors.As(err, &refusal) || errors.As(err, &notSent) {
 		t.Fatalf("a 502 = %v; want an error of unknown outcome", err)
+	}
+}
+
+// TestLandWritesMakeAndReadAPullRequestsStack reads the open stack that holds a pull request, with
+// its open layers that have not merged, bottom first, and none where GitHub lists no open stack;
+// makes a stack and adds layers to one with GitHub's pull request numbers, bottom first; and takes
+// GitHub's refusal of either call as a refusal.
+func TestLandWritesMakeAndReadAPullRequestsStack(t *testing.T) {
+	var answer string
+	var bodies []string
+	status := http.StatusOK
+	client := landClient(t, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/repos/acme/widgets/stacks" && r.URL.Query().Get("pull_request") == "8":
+			_, _ = fmt.Fprint(w, answer)
+		case r.Method == http.MethodPost && (r.URL.Path == "/repos/acme/widgets/stacks" || r.URL.Path == "/repos/acme/widgets/stacks/12/add"):
+			var body strings.Builder
+			_, _ = io.Copy(&body, r.Body)
+			bodies = append(bodies, r.URL.Path+" "+body.String())
+			w.WriteHeader(status)
+			if status >= http.StatusBadRequest {
+				_, _ = fmt.Fprint(w, `{"message":"Pull request #8 is already part of a stack"}`)
+				return
+			}
+			_, _ = fmt.Fprint(w, `{"number":12,"base":{"ref":"main"},"open":true,"pull_requests":[]}`)
+		default:
+			t.Errorf("unexpected %s %s", r.Method, r.URL)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+	writes := mergebotgithub.NewLandWrites(client, nil, &brokerGrants{})
+	layer := func(n int, state, merged string) string {
+		return fmt.Sprintf(`{"number":%d,"state":%q,"merged_at":%s}`, n, state, merged)
+	}
+	for _, row := range []struct {
+		name, answer string
+		want         mergebot.GitHubStack
+	}{
+		{"no stack", `[]`, mergebot.GitHubStack{}},
+		{"an open stack whose lowest layer merged", `[{"number":12,"base":{"ref":"main"},"open":true,"pull_requests":[` +
+			layer(7, "closed", `"2027-01-01T00:00:00Z"`) + "," + layer(8, "open", "null") + "," + layer(9, "open", "null") + `]}]`,
+			mergebot.GitHubStack{Number: 12, Open: []int{8, 9}}},
+		{"a closed stack", `[{"number":12,"base":{"ref":"main"},"open":false,"pull_requests":[` + layer(8, "open", "null") + `]}]`,
+			mergebot.GitHubStack{}},
+	} {
+		answer = row.answer
+		if got, err := writes.StackOf(t.Context(), repo, 8); err != nil || !reflect.DeepEqual(got, row.want) {
+			t.Fatalf("%s: the stack of #8 = %+v, %v; want %+v", row.name, got, err, row.want)
+		}
+	}
+	answer = `[{"number":12,"base":{"ref":"main"},"open":true,"pull_requests":[` + layer(9, "open", "null") + `]}]`
+	if got, err := writes.StackOf(t.Context(), repo, 8); err == nil {
+		t.Fatalf("a stack that does not hold #8 = %+v; want an error", got)
+	}
+	status = http.StatusCreated
+	if stack, err := writes.CreateStack(t.Context(), repo, []int{7, 8}, false); err != nil || stack != 12 {
+		t.Fatalf("make a stack = %d, %v; want stack 12", stack, err)
+	}
+	status = http.StatusOK
+	if err := writes.AddToStack(t.Context(), repo, 12, []int{9}, false); err != nil {
+		t.Fatalf("add to stack 12: %v", err)
+	}
+	if want := []string{`/repos/acme/widgets/stacks {"pull_requests":[7,8]}`, `/repos/acme/widgets/stacks/12/add {"pull_requests":[9]}`}; !reflect.DeepEqual(bodies, want) {
+		t.Fatalf("the stack calls sent %q, want %q", bodies, want)
+	}
+	status = http.StatusUnprocessableEntity
+	var refusal *mergebot.MergeRefusal
+	if _, err := writes.CreateStack(t.Context(), repo, []int{7, 8}, false); !errors.As(err, &refusal) || !strings.Contains(refusal.Reason, "already part of a stack") {
+		t.Fatalf("a 422 to make a stack = %v; want GitHub's refusal", err)
+	}
+	if err := writes.AddToStack(t.Context(), repo, 12, []int{9}, false); !errors.As(err, &refusal) {
+		t.Fatalf("a 422 to add to a stack = %v; want GitHub's refusal", err)
 	}
 }

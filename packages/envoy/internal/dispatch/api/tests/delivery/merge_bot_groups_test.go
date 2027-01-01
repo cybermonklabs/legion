@@ -51,12 +51,18 @@ func TestTheMergeBotGroupsReadAnswersTheDaysGroupsInPassOrderToEachCallerAsItMay
 			t.Fatalf("record a group: %t, %v", recorded, err)
 		}
 	}
+	// A build from before the merge bot made each chain of pull requests a GitHub stack stored this
+	// row, with the retired reason and the own_readiness member that no build writes now.
+	apitest.SeedExec(t, database, "an earlier build's stack_not_proven row", `update merge_bot_groups set left_out = left_out || $1::jsonb where id = $2`,
+		`[{"number":12,"head":"head-12","rank":{"known":false,"has_issue":false},"reason":"stack_not_proven","own_readiness":"ready"}]`, earlier.ID)
+	contract, route := testserver.NewTourContract(t), testserver.TableRoute(t, "GET /api/v2/merge-bot/groups")
 	read := func(login, query string) ([]delivery.MergeBotGroupV2ForTest, string) {
 		t.Helper()
 		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/merge-bot/groups?"+query, nil, login)
 		if response.Code != http.StatusOK {
 			t.Fatalf("GET groups?%s as %s = %d %s; want 200", query, login, response.Code, response.Body.String())
 		}
+		contract.Hold(t, route, response)
 		var answer delivery.MergeBotGroupsV2ForTest
 		if err := json.Unmarshal(response.Body.Bytes(), &answer); err != nil {
 			t.Fatal(err)
@@ -78,6 +84,9 @@ func TestTheMergeBotGroupsReadAnswersTheDaysGroupsInPassOrderToEachCallerAsItMay
 	}
 	if rank := seen[0].Members[0].Rank; rank.IssueKey != "PRIV-7" || seen[0].LeftOut[0].Rank.IssueKey != "PRIV-7" || seen[0].LeftOut[0].Check != "e2e PRIV-10" || !seen[0].PassAt.Equal(earlier.PassAt) || seen[0].Judgement != earlier.Judgement {
 		t.Fatalf("alice, who sees PRIV, read %+v; want #7's issue PRIV-7, #10's issue PRIV-7, #10's check and judgement %d", seen[0], earlier.Judgement)
+	}
+	if got := seen[0].LeftOut; len(got) != 2 || got[1].Number != 12 || got[1].Head != "head-12" || got[1].Reason != "stack_not_proven" {
+		t.Fatalf("alice's earlier group left out %+v; want #12 as the earlier build recorded it, with the retired reason stack_not_proven", got)
 	}
 	if seen[0].Waits != nil || seen[1].Waits == nil || *seen[1].Waits != "ruleset_not_cut_over" {
 		t.Fatalf("the groups wait for %v and %v; want nothing and ruleset_not_cut_over", seen[0].Waits, seen[1].Waits)

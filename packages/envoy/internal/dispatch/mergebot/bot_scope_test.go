@@ -205,7 +205,7 @@ func stackedForkLeftOut(t *testing.T, mode string) {
 	fork.Stack, fork.StackKnown = &mergewindow.StackPlace{Number: 2, Trunk: botBranch}, true
 	g := mergebot.Build(scopeInput(mode, readyPull(1, 1), fork))
 	if !slices.Equal(botMembers(g), []int{1}) || len(g.LeftOut) != 1 || g.LeftOut[0].Number != 2 || g.LeftOut[0].Reason != mergebot.LeftOutFromFork {
-		t.Fatalf("%s: with stacks not proven, the group holds %v and leaves out\n%s\nwant #1, with the stacked #2 left out as from_fork",
+		t.Fatalf("%s: the group holds %v and leaves out\n%s\nwant #1, with the stacked #2 left out as from_fork",
 			mode, botMembers(g), leftOutText(g.LeftOut))
 	}
 }

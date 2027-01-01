@@ -38,11 +38,16 @@ type goalSighting struct {
 	rank *goalRank
 }
 
+// leftOutRetiredStackNotProven is a retired left-out reason. Builds recorded it before the merge bot
+// made each chain of pull requests a GitHub stack, and no current build records it. Such a row says
+// only that the layer's stack route was not proven, nothing of the layer's own readiness.
+const leftOutRetiredStackNotProven mergebot.LeftOutReason = "stack_not_proven"
+
 func goalLeftOutState(left goalLeftOut) goalState {
 	switch mergebot.LeftOutReason(left.Reason) {
 	case mergebot.LeftOutBeyondSize, mergebot.LeftOutCoolingDown:
 		return goalIsReady
-	case mergebot.LeftOutFactNotRead, mergebot.LeftOutNotJudged:
+	case mergebot.LeftOutFactNotRead, mergebot.LeftOutNotJudged, leftOutRetiredStackNotProven:
 		return goalReadyUnknown
 	}
 	return goalNotReady

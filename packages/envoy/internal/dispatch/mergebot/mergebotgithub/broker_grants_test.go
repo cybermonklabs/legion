@@ -48,6 +48,13 @@ func TestLandWritesTakeEachWritesProfile(t *testing.T) {
 			_, _ = fmt.Fprint(w, `{"status":"pending","uuid":"request-1"}`)
 		case r.Method == http.MethodGet && r.URL.Path == "/repos/acme/widgets/pulls/8/merge-async/request-1":
 			_, _ = fmt.Fprintf(w, `{"status":"merged","details":{"message":"Pull request was merged.","sha":%q}}`, other)
+		case r.Method == http.MethodGet && r.URL.Path == "/repos/acme/widgets/stacks" && r.URL.Query().Get("pull_request") == "8":
+			_, _ = fmt.Fprint(w, `[{"number":9,"base":{"ref":"main"},"open":true,"pull_requests":[{"number":7,"state":"open","merged_at":null},{"number":8,"state":"open","merged_at":null}]}]`)
+		case r.Method == http.MethodPost && r.URL.Path == "/repos/acme/widgets/stacks":
+			w.WriteHeader(http.StatusCreated)
+			_, _ = fmt.Fprint(w, `{"number":9,"base":{"ref":"main"},"open":true,"pull_requests":[]}`)
+		case r.Method == http.MethodPost && r.URL.Path == "/repos/acme/widgets/stacks/9/add":
+			_, _ = fmt.Fprint(w, `{"number":9,"base":{"ref":"main"},"open":true,"pull_requests":[]}`)
 		default:
 			t.Errorf("unexpected %s %s", r.Method, r.URL)
 			w.WriteHeader(http.StatusNotFound)
@@ -80,6 +87,24 @@ func TestLandWritesTakeEachWritesProfile(t *testing.T) {
 		{"read a stack merge", brokertokens.GITHUB_MERGE_BOT_LAND, func(w mergebotgithub.LandWrites) error {
 			_, err := w.StackMerge(t.Context(), repo, 8, "request-1")
 			return err
+		}},
+		{"read the stack that holds a pull request", brokertokens.GITHUB_MERGE_BOT_LAND, func(w mergebotgithub.LandWrites) error {
+			_, err := w.StackOf(t.Context(), repo, 8)
+			return err
+		}},
+		{"make a stack that changes no workflow", brokertokens.GITHUB_MERGE_BOT_LAND, func(w mergebotgithub.LandWrites) error {
+			_, err := w.CreateStack(t.Context(), repo, []int{7, 8}, false)
+			return err
+		}},
+		{"make a stack that changes a workflow", brokertokens.GITHUB_MERGE_BOT_LAND_WORKFLOWS, func(w mergebotgithub.LandWrites) error {
+			_, err := w.CreateStack(t.Context(), repo, []int{7, 8}, true)
+			return err
+		}},
+		{"add to a stack layers that change no workflow", brokertokens.GITHUB_MERGE_BOT_LAND, func(w mergebotgithub.LandWrites) error {
+			return w.AddToStack(t.Context(), repo, 9, []int{10}, false)
+		}},
+		{"add to a stack layers that change a workflow", brokertokens.GITHUB_MERGE_BOT_LAND_WORKFLOWS, func(w mergebotgithub.LandWrites) error {
+			return w.AddToStack(t.Context(), repo, 9, []int{10}, true)
 		}},
 	} {
 		t.Run(write.name, func(t *testing.T) {

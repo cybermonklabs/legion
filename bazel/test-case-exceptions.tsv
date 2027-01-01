@@ -9615,7 +9615,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestMergeBotProbesEachRepositoryOnItsOwn"]	120	-
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestMergeBotRefusesAModeWhoseProfilesAreMissing"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_3","go",["TestMergeBotRefusesAModeWhoseProfilesAreMissing"]]
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestMergeBotStackCallRefusedAtTheConnectIsNeverSent"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_4","go",["TestMergeBotStackCallRefusedAtTheConnectIsNeverSent"]]
-//packages/envoy/cmd/dispatch:dispatch_test	go	["TestMergeBotStacksSetting"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_12","go",["TestMergeBotStacksSetting"]]
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestMergeBotStagingSizeWorkerBoundAtBoot"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_11","go",["TestMergeBotStagingSizeWorkerBoundAtBoot"]]
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestMergeBotTokensComeFromTheBrokerProfiles"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_20","go",["TestMergeBotTokensComeFromTheBrokerProfiles"]]
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestMergeBotWithNoBrokerWritesNothingAsDispatchsApp"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_21","go",["TestMergeBotWithNoBrokerWritesNothingAsDispatchsApp"]]
@@ -19784,7 +19783,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestMergeBotLandsDirectJournalsAFoundFirstMergeOnTheCommitItRead"]	300	["//packages/envoy/internal/dispatch/mergebot:mergebot_test_shard_2","go",["TestMergeBotLandsDirectJournalsAFoundFirstMergeOnTheCommitItRead"]]
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestMergeBotLandsDirectJournalsNoMergeOutsideTheLandingAsItsOwn"]	300	-
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestMergeBotLandsDirectNeverWithoutTheWindowLease"]	300	["//packages/envoy/internal/dispatch/mergebot:mergebot_test_shard_2","go",["TestMergeBotLandsDirectNeverWithoutTheWindowLease"]]
-//packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestMergeBotLandsDirectNoStackOfAnUnprovenRepository"]	300	["//packages/envoy/internal/dispatch/mergebot:mergebot_test_shard_2","go",["TestMergeBotLandsDirectNoStackOfAnUnprovenRepository"]]
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestMergeBotLandsDirectNothingBeforeTheStagingPasses"]	300	-
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestMergeBotLandsDirectNothingFromADiscardedStaging"]	300	["//packages/envoy/internal/dispatch/mergebot:mergebot_test_shard_2","go",["TestMergeBotLandsDirectNothingFromADiscardedStaging"]]
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestMergeBotLandsDirectNothingOnceMainMoved"]	300	["//packages/envoy/internal/dispatch/mergebot:mergebot_test_shard_2","go",["TestMergeBotLandsDirectNothingOnceMainMoved"]]
@@ -19816,7 +19814,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestMergeBotReadsResultsForTheAdmittedPullRequest"]	300	-
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestMergeBotReadyDoesNotRestageAMemberItsDesignGateHolds"]	300	-
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestMergeBotReadyHoldsEveryReviewRule"]	300	-
-//packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestMergeBotReadyKeepsAChangeToAnUnprovenLayersOwnReadiness"]	300	["//packages/envoy/internal/dispatch/mergebot:mergebot_test_shard_2","go",["TestMergeBotReadyKeepsAChangeToAnUnprovenLayersOwnReadiness"]]
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestMergeBotReadyLeavesAQueuedPullRequestToTheQueue"]	300	-
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestMergeBotReadyLeavesOutAMemberWhoseDesignGateIsNotOpen"]	300	-
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestMergeBotReadyReadsTheDesignGateOnALegionBranchBeforeAnyDaemonRun"]	300	-
@@ -19891,14 +19888,10 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestMergeBotStackLandsSquashed"]	300	-
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestMergeBotStackLandsThroughItsTopLayerAlone"]	300	["//packages/envoy/internal/dispatch/mergebot:mergebot_test_shard_2","go",["TestMergeBotStackLandsThroughItsTopLayerAlone"]]
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestMergeBotStackLandsWithNoMergeQueueAction"]	300	-
-//packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestMergeBotStackLeavesEveryLayerOutInLandModeUntilItsRepositoryIsProven"]	300	["//packages/envoy/internal/dispatch/mergebot:mergebot_test_shard_2","go",["TestMergeBotStackLeavesEveryLayerOutInLandModeUntilItsRepositoryIsProven"]]
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestMergeBotStackLeavesNoRoomForALowerRankedUnit"]	300	-
-//packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestMergeBotStackSettingParses"]	300	["//packages/envoy/internal/dispatch/mergebot:mergebot_test_shard_2","go",["TestMergeBotStackSettingParses"]]
-//packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestMergeBotStackSettingReachesTheLandGroup"]	300	-
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestMergeBotStackTakesAPlainPullRequestOnlyWithinN"]	300	-
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestMergeBotStackTakesNoLayerAboveALayerThatIsNotReady"]	300	["//packages/envoy/internal/dispatch/mergebot:mergebot_test_shard_2","go",["TestMergeBotStackTakesNoLayerAboveALayerThatIsNotReady"]]
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestMergeBotStackTakesNoPullRequestWhoseTrunkIsAnotherBranch"]	300	["//packages/envoy/internal/dispatch/mergebot:mergebot_test_shard_2","go",["TestMergeBotStackTakesNoPullRequestWhoseTrunkIsAnotherBranch"]]
-//packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestMergeBotStacksCheckWithoutRepos"]	300	-
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestMergeBotStageReadsTheSeededSentPushsRun"]	300	["//packages/envoy/internal/dispatch/mergebot:mergebot_test_shard_2","go",["TestMergeBotStageReadsTheSeededSentPushsRun"]]
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestMergeBotStageWritesOnlyStagingRefs"]	300	-
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestMergeBotStagingACancelledJobIsNoPass"]	300	-

@@ -152,7 +152,7 @@ func (r *WindowReconcile) sweepGitHubReadinessRepository(ctx context.Context, re
 			if scope.candidate(p) {
 				cost.readinessCandidates++
 				// The batch keeps the rules read before its facts (githubReadiness).
-				r.readinessRules(ctx, scope, windowReadinessRulesRef(p), cost)
+				r.readinessRules(ctx, scope, scope.rulesRef(p), cost)
 				candidates = append(candidates, p.Number)
 				listed[p.Number] = scope.censusHead(p)
 				if len(candidates) == cap(candidates) {
@@ -325,10 +325,14 @@ func (r *WindowReconcile) readReadinessCensus(ctx context.Context, repo windowRe
 	}
 }
 
+// windowReadinessRepo is the repository a readiness read covers: its trunk, the pull requests whose
+// task owns them (taskSubjects), and the head branches of its open pull requests (chainHeads), so a
+// pull request based on one of them is read as a layer of a chain made by hand (rulesRef).
 type windowReadinessRepo struct {
 	windowRepo
 	trunk        string
 	taskSubjects map[int]windowReadinessTaskSubject
+	chainHeads   map[string]bool
 }
 
 type windowReadinessTaskSubject struct {
@@ -366,21 +370,54 @@ func (r *WindowReconcile) readinessRepo(ctx context.Context, repo windowRepo, tr
 		}
 		scope.taskSubjects[number] = subject
 	}
-	return scope, rows.Err()
+	if err := rows.Err(); err != nil {
+		return scope, err
+	}
+	rows.Close()
+	heads, err := r.pool.Query(ctx, `
+		select distinct h.head_ref from (
+			select distinct on (number) number, head_ref, state
+			from pull_request_heads where lower(repo) = $1
+			order by number, event_at desc nulls last, checked_at desc nulls last, repo collate "C"
+		) h
+		where h.state = 'open' and h.head_ref <> ''`, repo.full)
+	if err != nil {
+		return scope, err
+	}
+	defer heads.Close()
+	for heads.Next() {
+		var ref string
+		if err := heads.Scan(&ref); err != nil {
+			return scope, err
+		}
+		if scope.chainHeads == nil {
+			scope.chainHeads = make(map[string]bool)
+		}
+		scope.chainHeads[ref] = true
+	}
+	return scope, heads.Err()
 }
 
-func windowReadinessRulesRef(p windowGitHubPull) string {
-	if p.StackUnread {
+// rulesRef is the branch whose rules p is judged under: its GitHub stack's trunk; the repository's
+// trunk where p is based on the head branch of another of its open pull requests, as a layer of a
+// chain made by hand, which the merge bot makes a GitHub stack right before it merges it
+// (mergewindow.PullRequest.HandTrunk); or else its own base branch. It is empty where p's stack
+// was not read. The window takes the rules only where their branch is the trunk it gives p, so a
+// chain that lands elsewhere is not judged by them.
+func (repo windowReadinessRepo) rulesRef(p windowGitHubPull) string {
+	switch {
+	case p.StackUnread:
 		return ""
-	}
-	if p.Stack != nil {
+	case p.Stack != nil:
 		return p.Stack.BaseRef
+	case repo.trunk != "" && p.BaseRef != repo.trunk && repo.chainHeads[p.BaseRef]:
+		return repo.trunk
 	}
 	return p.BaseRef
 }
 
 func (repo windowReadinessRepo) candidate(p windowGitHubPull) bool {
-	review, ref := windowReviewDecision(p.ReviewDecision), windowReadinessRulesRef(p)
+	review, ref := windowReviewDecision(p.ReviewDecision), repo.rulesRef(p)
 	if p.State != "OPEN" || p.Draft || p.Mergeable == "CONFLICTING" ||
 		(review != "APPROVED" && review != "NONE") || ref == "" {
 		return false
@@ -482,7 +519,7 @@ func (r *WindowReconcile) readReadinessFacts(ctx context.Context, repo windowRea
 			missing[number] = fmt.Errorf("the batch did not answer the listed pull request, head and target branch of #%d", number)
 			continue
 		}
-		if ref := windowReadinessRulesRef(*p); p.State == "OPEN" && ref != "" && repo.candidate(*p) {
+		if ref := repo.rulesRef(*p); p.State == "OPEN" && ref != "" && repo.candidate(*p) {
 			if _, read := cost.readinessRules[windowReadinessRuleKey{repo.full, ref}]; !read {
 				r.readinessRules(ctx, repo, ref, cost)
 				late = append(late, number)
@@ -601,7 +638,7 @@ func (repo windowReadinessRepo) covered(p windowGitHubPull, o *mergewindow.GitHu
 	if p.Draft || o.Review == "CHANGES_REQUESTED" || o.Review == "REVIEW_REQUIRED" || o.Conflict == "CONFLICTING" {
 		return true
 	}
-	ref := windowReadinessRulesRef(p)
+	ref := repo.rulesRef(p)
 	if o.NonCandidate && ref != "" && repo.trunk != "" && ref != repo.trunk {
 		return true
 	}

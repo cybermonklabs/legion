@@ -78,7 +78,6 @@
 ["TestMergeBotLandsDirectJournalsAFoundFirstMergeOnTheCommitItRead"]	300
 ["TestMergeBotLandsDirectJournalsNoMergeOutsideTheLandingAsItsOwn"]	300
 ["TestMergeBotLandsDirectNeverWithoutTheWindowLease"]	300
-["TestMergeBotLandsDirectNoStackOfAnUnprovenRepository"]	300
 ["TestMergeBotLandsDirectNothingBeforeTheStagingPasses"]	300
 ["TestMergeBotLandsDirectNothingFromADiscardedStaging"]	300
 ["TestMergeBotLandsDirectNothingOnceMainMoved"]	300
@@ -110,7 +109,6 @@
 ["TestMergeBotReadsResultsForTheAdmittedPullRequest"]	300
 ["TestMergeBotReadyDoesNotRestageAMemberItsDesignGateHolds"]	300
 ["TestMergeBotReadyHoldsEveryReviewRule"]	300
-["TestMergeBotReadyKeepsAChangeToAnUnprovenLayersOwnReadiness"]	300
 ["TestMergeBotReadyLeavesAQueuedPullRequestToTheQueue"]	300
 ["TestMergeBotReadyLeavesOutAMemberWhoseDesignGateIsNotOpen"]	300
 ["TestMergeBotReadyReadsTheDesignGateOnALegionBranchBeforeAnyDaemonRun"]	300
@@ -185,14 +183,10 @@
 ["TestMergeBotStackLandsSquashed"]	300
 ["TestMergeBotStackLandsThroughItsTopLayerAlone"]	300
 ["TestMergeBotStackLandsWithNoMergeQueueAction"]	300
-["TestMergeBotStackLeavesEveryLayerOutInLandModeUntilItsRepositoryIsProven"]	300
 ["TestMergeBotStackLeavesNoRoomForALowerRankedUnit"]	300
-["TestMergeBotStackSettingParses"]	300
-["TestMergeBotStackSettingReachesTheLandGroup"]	300
 ["TestMergeBotStackTakesAPlainPullRequestOnlyWithinN"]	300
 ["TestMergeBotStackTakesNoLayerAboveALayerThatIsNotReady"]	300
 ["TestMergeBotStackTakesNoPullRequestWhoseTrunkIsAnotherBranch"]	300
-["TestMergeBotStacksCheckWithoutRepos"]	300
 ["TestMergeBotStageReadsTheSeededSentPushsRun"]	300
 ["TestMergeBotStageWritesOnlyStagingRefs"]	300
 ["TestMergeBotStagingACancelledJobIsNoPass"]	300

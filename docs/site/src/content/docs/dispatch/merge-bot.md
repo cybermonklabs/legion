@@ -49,21 +49,20 @@ The [configuration reference](/legion/dispatch/reference/configuration/) is gene
   worker's 64 members. An oversized stage, drain or land setting refuses
   startup without echoing its value. A blank setting is valid only when every repository is off.
   The bot takes ready units in delivery-rank order. A unit is one pull
-  request, or a GitHub stack's layers from the lowest unmerged one up to the highest layer that is
+  request, or the layers of a stack from the lowest unmerged one up to the highest layer that is
   ready with every layer below it ready, bottom first; each layer counts one place, and no group
-  boundary splits a unit. A plain pull request goes in while the group then holds at most N, a unit
-  of more layers while it then holds at most N plus half of N (12 at N = 8), and a larger unit is a
-  group of its own. The first unit that does not go in closes the group: no lower-ranked unit takes
-  the room it leaves. The bot reads each pull request's trunk and stack run as the merge window
-  does, so it takes a pull request whose trunk is the default branch; one whose trunk is another
-  branch is not the bot's and has no row in the group record.
-- `DISPATCH_MERGE_BOT_STACKS` accepts comma-separated `owner/name` entries. Names are trimmed,
-  lowercased, unique and present in `DISPATCH_MERGE_WINDOW_REPOS`; any other entry refuses startup,
-  naming the setting and the entry. A blank setting names none. Until a repository is named, land
-  mode leaves every layer of a GitHub stack, the lowest one included, out of its group as
-  `stack_not_proven`, and the other pull requests go as before; print and stage mode take stacks
-  either way. Name a repository only after a run in a scratch repository has proven the stack
-  route: one squash `merge-async` call on the top layer.
+  boundary splits a unit. A stack is a GitHub stack, or a chain made by hand: pull requests in no
+  GitHub stack, each based on the head branch of the one below, the lowest based on the default
+  branch or on a GitHub stack's layer. A plain pull request goes in while the group then holds at
+  most N, a unit of more layers while it then holds at most N plus half of N (12 at N = 8), and a
+  larger unit is a group of its own. The first unit that does not go in closes the group: no
+  lower-ranked unit takes the room it leaves. The bot reads each pull request's trunk and stack run
+  as the merge window does, so it takes a pull request whose trunk is the default branch; one whose
+  trunk is another branch, such as a chain on a branch no open pull request heads, is not the bot's
+  and has no row in the group record.
+- `DISPATCH_MERGE_BOT_STACKS` is retired: every mode takes stacks, and right before land mode
+  merges a chain made by hand it makes the chain a GitHub stack. Dispatch warns where it is set and
+  starts, and `config check` and `migrate` accept any value of it.
 - `DISPATCH_BROKER_URL`, `DISPATCH_BROKER_PROXY_URL` and `DISPATCH_BROKER_CA_FILE` name the secrets
   broker the bot writes to GitHub through, its airlock proxy and the proxy's authority, all three
   or none. `DISPATCH_BROKER_SERVICE_ACCOUNT` names the Google service account the broker serves as
@@ -138,7 +137,8 @@ the [Envoy infrastructure guide](https://github.com/cybermonklabs/legion/blob/ma
 A candidate needs GitHub's review decision, effective required checks, and conflict result at
 its current head and target base. After a push to the default branch the last read counts until a
 newer one replaces it. A queue entry alone does not satisfy this test. For a stacked
-layer, Dispatch reads the trunk's rules and checks the layer against its immediate base.
+layer, a layer of a chain made by hand included, Dispatch reads the trunk's rules and checks the
+layer against its immediate base.
 In Legion, `ci` tests the pull-request head merged into its base branch: the small tests that the comparison base's selector
 picks for the changed packages, and the checks that Legion's `CONTRIBUTING.md` says it adds to
 every pull request.
@@ -146,8 +146,8 @@ GitHub reports it on the head; it does not test the combined group.
 
 The bot takes only a pull request whose head branch is in the repository. A pull request from a
 fork stays out of every group, in every mode and under either tester, as `from_fork`: the bot
-stages no code from a fork. In land mode it stays `from_fork` for a layer of a stack, in place of
-`stack_not_proven`. The fact is GitHub's `isCrossRepository`, from the window's reconcile read or
+stages no code from a fork. It stays `from_fork` for a layer of a stack too. The fact is GitHub's
+`isCrossRepository`, from the window's reconcile read or
 a `pull_request` event's head repository. A staging in flight that holds such a pull request ends
 as `not_ready` before it builds or pushes again. In stage and land mode the bot records one
 `from_fork` departure for each head of such a pull request, naming the group that left it out,
@@ -823,9 +823,18 @@ each unit not merged yet it:
    stands at the call, so the bot reads its squash commit's parent. Where it differs from the
    commit the bot read and the squash carries the unit's trailers (below), the merge is still the
    bot's own, and the landing stops there. The bot records that merge and the stop together, also
-   after it lost the lease, so no later pass merges the next unit on that commit. A GitHub
-   stack's unit merges through one `PUT /repos/{owner}/{repo}/pulls/{top}/merge-async` call on its
-   top layer, squashed and pinned the same way, with no `merge_action`. The shared commit message
+   after it lost the lease, so no later pass merges the next unit on that commit. A stack's unit
+   merges through one `PUT /repos/{owner}/{repo}/pulls/{top}/merge-async` call on its top layer,
+   squashed and pinned the same way, with no `merge_action`. A chain made by hand becomes a GitHub
+   stack right before that call, after the bot posted `merge-bot` success on each layer: the bot
+   reads `GET /repos/{owner}/{repo}/stacks?pull_request={bottom}`, makes
+   `POST /repos/{owner}/{repo}/stacks` of the unit where no open stack holds its lowest layer, adds
+   the layers above through `POST /repos/{owner}/{repo}/stacks/{n}/add` where the stack's open
+   layers are the unit's lowest ones, and makes no call where the unit already is that stack's
+   lowest layers, as after a restart. It never makes a stack on another stack's branch. A stack
+   that holds other layers, or a read that fails, sends no merge call; GitHub's refusal of either
+   stack call is a refusal of the merge. Both end the landing as a merge refused or never sent
+   does, and rollback posts failure on the heads. The shared commit message
    carries one `Train-Run` line and one `Train-Member` line for each layer in stack order, and no
    `Release-Lane` line: every layer's squash takes that message, so a stack layer never takes the
    urgent release lane. GitHub lands one squash
@@ -841,8 +850,6 @@ each unit not merged yet it:
    outcome stays unknown on retry, the pending attempt still requires the exact trailers.
    [A merge found done](#a-merge-found-done) can have no Train trailers when the journal holds
    no unresolved direct attempt or recorded direct reply for that tested head in the staging.
-   A stack's unit in a repository that `DISPATCH_MERGE_BOT_STACKS` does not name stops the landing
-   as `stack_not_proven` before posting success on its heads. Rollback posts failure on them.
 
 The merges carry that grant's placeholder, and the check posts carry the grant of
 `GITHUB_DISPATCH_CHECKS`, each through the airlock proxy as App 5341240. After the last unit
@@ -1107,9 +1114,9 @@ UTC date in `YYYY-MM-DD` form.
 The [HTTP API reference](/legion/dispatch/reference/api/) describes each operation and its response.
 
 - `GET /api/v2/merge-bot/groups` reads proposals on that day, oldest first, including N and fixed
-  reasons for omitted pull requests. For `stack_not_proven`, `own_readiness` gives `ready` or a
-  readiness reason such as `ci_ok_not_passed`. Older rows omit the field. Issue rank and check
-  details require access to the linked project.
+  reasons for omitted pull requests. `stack_not_proven` is a retired reason that only groups
+  recorded by earlier builds hold; no current build records it. Issue rank and check details
+  require access to the linked project.
 - `GET /api/v2/merge-bot/shadow` compares proposals with actual merge-group runs and queue reads.
   A run's cause comes from its run-cause record. Agreement needs the same base and ordered member
   heads. Missing membership, entry evidence or tests does not imply agreement. A reader who does not

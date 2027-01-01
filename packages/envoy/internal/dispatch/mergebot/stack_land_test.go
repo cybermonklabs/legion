@@ -46,10 +46,11 @@ type stackGitHub struct {
 	t *testing.T
 	g *landingGitHub
 
-	mu     sync.Mutex
-	writes []string
-	bodies []map[string]any
-	atCall []map[string]string
+	mu          sync.Mutex
+	writes      []string
+	bodies      []map[string]any
+	atCall      []map[string]string
+	stackBodies []map[string]any
 }
 
 func (h *stackGitHub) serve(w http.ResponseWriter, r *http.Request) {
@@ -132,9 +133,84 @@ func (h *stackGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		stack, _ := strconv.Atoi(strings.TrimSuffix(strings.TrimPrefix(path, repo+"/stacks/"), "/unstack"))
 		h.g.unstack(stack)
 		w.WriteHeader(http.StatusNoContent)
+	case r.Method == http.MethodGet && path == repo+"/stacks":
+		number, _ := strconv.Atoi(r.URL.Query().Get("pull_request"))
+		stack, err := h.g.StackOf(r.Context(), stagingRepo, number)
+		if err != nil {
+			answer(http.StatusBadGateway, map[string]any{"message": err.Error()})
+			return
+		}
+		if stack.Number == 0 {
+			answer(http.StatusOK, []any{})
+			return
+		}
+		answer(http.StatusOK, []any{h.g.stackAnswer(stack.Number)})
+	case r.Method == http.MethodPost && (path == repo+"/stacks" || strings.HasPrefix(path, repo+"/stacks/") && strings.HasSuffix(path, "/add")):
+		var fields map[string]any
+		if err := json.Unmarshal(body, &fields); err != nil {
+			h.t.Errorf("decode the stack body %q: %v", body, err)
+		}
+		h.mu.Lock()
+		h.stackBodies = append(h.stackBodies, fields)
+		h.mu.Unlock()
+		var layers []int
+		raw, _ := fields["pull_requests"].([]any)
+		for _, n := range raw {
+			f, _ := n.(float64)
+			layers = append(layers, int(f))
+		}
+		status, stack := http.StatusCreated, 0
+		var err error
+		if path == repo+"/stacks" {
+			stack, err = h.g.CreateStack(r.Context(), stagingRepo, layers, false)
+		} else {
+			status = http.StatusOK
+			stack, _ = strconv.Atoi(strings.TrimSuffix(strings.TrimPrefix(path, repo+"/stacks/"), "/add"))
+			err = h.g.AddToStack(r.Context(), stagingRepo, stack, layers, false)
+		}
+		var refusal *mergebot.MergeRefusal
+		switch {
+		case errors.As(err, &refusal):
+			answer(http.StatusUnprocessableEntity, map[string]any{"message": refusal.Reason})
+		case err != nil:
+			answer(http.StatusBadGateway, map[string]any{"message": err.Error()})
+		default:
+			answer(status, h.g.stackAnswer(stack))
+		}
 	default:
 		githubtest.Unexpected(h.t, w, r)
 	}
+}
+
+// stackAnswer is GitHub's answer for the stack of g.stacks whose number is stack: its number, its
+// trunk, and each layer with its state and merge time.
+func (g *landingGitHub) stackAnswer(stack int) map[string]any {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	var layers []any
+	for _, held := range g.stacks {
+		if stackNumber(held) != stack {
+			continue
+		}
+		for _, n := range held {
+			p := g.pulls[n]
+			state, merged := "open", any(nil)
+			if p.merged || p.closed {
+				state = "closed"
+			}
+			if p.merged {
+				merged = "2027-01-01T00:00:00Z"
+			}
+			layers = append(layers, map[string]any{"number": n, "state": state, "merged_at": merged})
+		}
+	}
+	return map[string]any{"number": stack, "base": map[string]any{"ref": botBranch}, "open": len(layers) > 0, "pull_requests": layers}
+}
+
+func (h *stackGitHub) stackRequests() []map[string]any {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return slices.Clone(h.stackBodies)
 }
 
 func (g *landingGitHub) layerChecks(top int) map[string]string {
@@ -173,6 +249,14 @@ func (h *stackGitHub) record() (writes []string, bodies []map[string]any, atCall
 func newStackLandRig(t *testing.T) (*stagingRig, *landingGitHub, *stackGitHub) {
 	t.Helper()
 	r, g := newLandingRig(t, 2, 3)
+	return r, g, wireStackStandIn(t, r, g)
+}
+
+// wireStackStandIn makes r's landing write to GitHub through mergebotgithub.LandWrites and a
+// stand-in of GitHub's stack and merge endpoints over g, posting checks and merging plain pull
+// requests through g itself.
+func wireStackStandIn(t *testing.T, r *stagingRig, g *landingGitHub) *stackGitHub {
+	t.Helper()
 	h := &stackGitHub{t: t, g: g}
 	base := githubtest.Server(t, githubtest.Spec{Handle: h.serve})
 	_, pem := githubtest.Key(t)
@@ -181,7 +265,7 @@ func newStackLandRig(t *testing.T) (*stagingRig, *landingGitHub, *stackGitHub) {
 		t.Fatalf("the App client: %v", err)
 	}
 	r.b.Writes = stackWrites{LandWrites: mergebotgithub.NewLandWrites(client, r.p, stackGrants{}), g: g}
-	return r, g, h
+	return h
 }
 
 func landStack(t *testing.T, r *stagingRig, g *landingGitHub) {

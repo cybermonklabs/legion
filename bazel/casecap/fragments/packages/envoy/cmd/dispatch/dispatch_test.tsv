@@ -214,7 +214,6 @@
 ["TestMergeBotProbesEachRepositoryOnItsOwn"]	120
 ["TestMergeBotRefusesAModeWhoseProfilesAreMissing"]	120
 ["TestMergeBotStackCallRefusedAtTheConnectIsNeverSent"]	120
-["TestMergeBotStacksSetting"]	120
 ["TestMergeBotStagingSizeWorkerBoundAtBoot"]	120
 ["TestMergeBotTokensComeFromTheBrokerProfiles"]	120
 ["TestMergeBotWithNoBrokerWritesNothingAsDispatchsApp"]	120

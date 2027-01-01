@@ -78,7 +78,7 @@ type mergeBotLeftOutV2 struct {
 	Number int            `json:"number"`
 	Head   string         `json:"head"`
 	Rank   mergeBotRankV2 `json:"rank"`
-	Reason string         `json:"reason" enum:"not_approved,ci_ok_not_passed,check_not_passed,not_mergeable,held,draft,from_fork,dispatch_claim_unknown_issue,issue_results_not_passed,issue_acceptance_not_passed,design_gate_not_open,beyond_size,waits_for_layer,waits_for_cap,not_judged,fact_not_read,left_staging,cooling_down"`
+	Reason string         `json:"reason" enum:"not_approved,ci_ok_not_passed,check_not_passed,not_mergeable,held,draft,from_fork,dispatch_claim_unknown_issue,issue_results_not_passed,issue_acceptance_not_passed,design_gate_not_open,beyond_size,waits_for_layer,stack_not_proven,waits_for_cap,not_judged,fact_not_read,left_staging,cooling_down" description:"Why the group left the pull request out. stack_not_proven is a retired reason: builds recorded it before the merge bot made each chain of pull requests a GitHub stack, and no current build records it."`
 	Check  string         `json:"check"`
 	Behind int            `json:"behind"`
 	Fact   string         `json:"fact"`

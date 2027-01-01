@@ -875,8 +875,10 @@ func (l *landing) mergeStack(ctx, send context.Context, unit []Member, id int64,
 // the bottom layer, and makes a stack of the unit where none does, adds the layers above where the
 // stack's open layers are the unit's lowest ones, and does nothing where the unit's layers are the
 // stack's lowest ones. It never makes a stack on another stack's branch, which GitHub takes
-// (INFRA-7964 t-stack-conversion). Any other stack is a *MergeRefusal, and an error before GitHub
-// made or changed a stack is a *MergeNotSent, so the unit fails as a refused merge does.
+// (INFRA-7964 t-stack-conversion). A stack that holds other layers, or a failed read, sends no
+// call and is a *MergeNotSent; GitHub's refusal of a call is a *MergeRefusal, and any other error
+// of a call is a *MergeNotSent, since the merge call was not sent: the unit fails as a merge GitHub
+// refused or never received does, and the next landing reads the stack again.
 func (l *landing) makeStack(ctx context.Context, unit []Member, workflows bool) error {
 	numbers := make([]int, len(unit))
 	for i, m := range unit {
@@ -894,7 +896,7 @@ func (l *landing) makeStack(ctx context.Context, unit []Member, workflows bool) 
 	case len(open) < len(numbers) && slices.Equal(open, numbers[:len(open)]):
 		err = l.writes.AddToStack(ctx, l.s.Repo, stack.Number, numbers[len(open):], workflows)
 	default:
-		return &MergeRefusal{Reason: fmt.Sprintf("the GitHub stack %d of #%d holds %v, not the unit %v from its bottom", stack.Number, numbers[0], open, numbers)}
+		return &MergeNotSent{Reason: fmt.Sprintf("the GitHub stack %d of #%d holds %v, not the unit %v from its bottom, so the bot sent no call", stack.Number, numbers[0], open, numbers)}
 	}
 	var refusal *MergeRefusal
 	var notSent *MergeNotSent

@@ -269,20 +269,20 @@ func setKind(in *mergebot.Input, number int, kind mergewindow.VerdictKind) {
 
 func TestMergeBotStackTakesNoPullRequestWhoseTrunkIsAnotherBranch(t *testing.T) {
 	t.Parallel()
-	t.Run("based on another pull request's branch, in no stack", func(t *testing.T) {
+	t.Run("based on a branch no pull request heads, in no stack", func(t *testing.T) {
 		t.Parallel()
 		prs := plainPulls(1, 2)
-		prs[1].BaseRef = prs[0].HeadRef
+		prs[1].BaseRef = "feature-x"
 		in := windowPass(t, prs[:1])
 		in.Snapshot.PullRequests = prs
 		in.Evaluation.Admissions = append(in.Evaluation.Admissions, freeAdmission(prs[1]))
 		in.Results[2] = acceptedIssueResults()
 		requireGroup(t, mergebot.Build(in), []int{1}, nil)
 	})
-	t.Run("based on another pull request's branch, in no stack, in the window", func(t *testing.T) {
+	t.Run("a chain made by hand on a branch no pull request heads, in the window", func(t *testing.T) {
 		t.Parallel()
-		prs := plainPulls(1, 2)
-		prs[1].BaseRef = prs[0].HeadRef
+		prs := append(plainPulls(1, 1), handChain(2, 2)...)
+		prs[1].BaseRef = "feature-x"
 		requireGroup(t, mergebot.Build(windowRead(prs)), []int{1}, nil)
 	})
 	t.Run("a layer whose lower layer is read now in another stack", func(t *testing.T) {

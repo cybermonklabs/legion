@@ -308,7 +308,7 @@ func (r *WindowReconcile) githubReadiness(ctx context.Context, repo windowReadin
 	// their query ran. The facts keep rules read before that query (readReadinessBatch reads them
 	// first): rules read after it may be newer than the ones the facts answer, which would then
 	// pass as current, where older rules make the facts stale and owe them another read.
-	ref := windowReadinessRulesRef(p)
+	ref := repo.rulesRef(p)
 	result := r.readinessRules(ctx, repo, ref, cost)
 	if result.err != nil {
 		cost.leftUnreadError(repo.full, p.Number, "could not read the readiness rules", result.err, "github_readiness_rules")

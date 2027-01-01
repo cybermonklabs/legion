@@ -398,11 +398,16 @@ func TestGoalCountsALeftOutPullRequestReadyOnlyForItsReadyReasons(t *testing.T) 
 		{"waits_for_layer", "not ready"},
 		{"fact_not_read", "unknown"},
 		{"not_judged", "unknown"},
+		{"stack_not_proven", "unknown"},
 	} {
 		t.Run(tc.reason, func(t *testing.T) {
 			t.Parallel()
 			r := goalWeekRecord(t)
 			goalWaiting(r)
+			if tc.reason == string(leftOutRetiredStackNotProven) {
+				pr := &r.PullRequests[len(r.PullRequests)-1]
+				pr.Base, pr.Stack, pr.StackRead = "lower-layer", &goalStack{Number: 4, Trunk: "main"}, true
+			}
 			r.Groups[1].LeftOut[0].Reason = tc.reason
 			g := replayGoal(t, r, nil)
 			failures, unknowns := g.faults("FAIL: "), g.faults("UNKNOWN: ")

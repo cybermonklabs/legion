@@ -572,6 +572,14 @@ func landingRigOn(t *testing.T, r *stagingRig, layers ...int) (*stagingRig, *lan
 
 func startLandingRig(t *testing.T, r *stagingRig, layers ...int) (*stagingRig, *landingGitHub) {
 	t.Helper()
+	return chainLandingRig(t, r, true, layers...)
+}
+
+// chainLandingRig starts the landing of r's group with layers one unit, each layer based on the
+// head branch of the one below: a GitHub stack where native, else a chain made by hand, in no
+// GitHub stack, whose stacks were read.
+func chainLandingRig(t *testing.T, r *stagingRig, native bool, layers ...int) (*stagingRig, *landingGitHub) {
+	t.Helper()
 	var stacks [][]int
 	if len(layers) > 1 {
 		for i := range r.group.Members {
@@ -582,7 +590,10 @@ func startLandingRig(t *testing.T, r *stagingRig, layers ...int) (*stagingRig, *
 		base := r.group.BaseSHA
 		for i, n := range layers {
 			pr := &r.readiness.Snapshot.PullRequests[slices.IndexFunc(r.readiness.Snapshot.PullRequests, func(p mergewindow.PullRequest) bool { return p.Number == n })]
-			pr.Stack, pr.StackKnown = &mergewindow.StackPlace{Number: layers[0], Trunk: botBranch}, true
+			pr.Stack, pr.StackKnown = nil, true
+			if native {
+				pr.Stack = &mergewindow.StackPlace{Number: layers[0], Trunk: botBranch}
+			}
 			if i > 0 {
 				pr.BaseRef = fmt.Sprintf("branch-%d", layers[i-1])
 			}
@@ -590,7 +601,9 @@ func startLandingRig(t *testing.T, r *stagingRig, layers ...int) (*stagingRig, *
 			pr.GitHubReadiness.Rules.Ref = botBranch
 			base = pr.Head
 		}
-		stacks = append(stacks, layers)
+		if native {
+			stacks = append(stacks, layers)
+		}
 		r.recordGroup(t)
 	}
 	return passedLanding(t, r, stacks...)

@@ -7,7 +7,10 @@ body: |-
   server warns where it is set and starts, and `config check` and `migrate`
   accept any value of it. No group leaves a layer out with the reason
   `stack_not_proven`, and `GET /api/v2/merge-bot/groups` no longer answers a left-out
-  pull request's `own_readiness`.
+  pull request's `own_readiness`. `stack_not_proven` is now a retired reason: the
+  read still answers it for a group that an earlier build recorded, and
+  `merge-bot-check` judges the readiness of a pull request left out for it as
+  unknown.
 time: 2027-01-01T08:50:06Z
 custom:
   Issue: INFRA-7964

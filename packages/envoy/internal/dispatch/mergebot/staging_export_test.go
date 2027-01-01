@@ -15,9 +15,11 @@ import (
 
 func StagingStepForTest(ctx context.Context, b *Bot, repo string) { b.stageStep(ctx, repo) }
 
+// StagingEvaluationForTest keeps snapshot and evaluation as the bot's latest, as OnEvaluation
+// keeps them, with the trunk of each layer of a chain made by hand named (mergewindow.HandChains).
 func StagingEvaluationForTest(b *Bot, repo string, snapshot mergewindow.Snapshot, evaluation mergewindow.Evaluation) {
 	b.init()
-	b.latest[repo] = evaluated{snapshot: snapshot, evaluation: evaluation}
+	b.latest[repo] = evaluated{snapshot: mergewindow.HandChains(snapshot), evaluation: evaluation}
 }
 
 func RecordGroupForTest(ctx context.Context, b *Bot, repo string) bool {
