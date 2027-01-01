@@ -1,5 +1,5 @@
 -- Run it once no process of this release serves, and before the down file of
--- 20270101094306_pull_request_head_repo. It puts back check_states_owe_commit and
+-- 20270101170006_pull_request_head_repo. It puts back check_states_owe_commit and
 -- ci_check_map_heads_owe as 20261231191500_check_states_owed_ci made them: without the arms of a
 -- fork's head.
 create or replace function check_states_owe_commit(p_repo text, p_sha text) returns void language plpgsql as $$

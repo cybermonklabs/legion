@@ -1,9 +1,9 @@
--- 20270101094309_pull_request_head_in_repo_head_repository.up.sql
+-- 20270101170009_pull_request_head_in_repo_head_repository.up.sql
 --
 -- pull_request_head_in_repo (20261222072730) answers whether a pull request's head branch is in
 -- its own repository: a merge-bot claim's read, else the merge window's fact, else true. A pull
 -- request of a fork's parent whose head Dispatch records as the fork's
--- (pull_request_heads.head_repo, 20270101094306, or read_via) has neither a claim nor a window fact
+-- (pull_request_heads.head_repo, 20270101170006, or read_via) has neither a claim nor a window fact
 -- where the App is not installed on the parent, so it answered true, and a check's unqualified
 -- branch rule matched the fork's branch as if it were the parent's (INFRA-3663). The function
 -- gains, before the final true, the row's own answer: its head is in its repository where
@@ -16,7 +16,7 @@
 -- still answers true, so the release before, which calls it, reads a superset of the answers it
 -- gave for every head that is its own repository's. Rolling back past this migration is an image
 -- rollback alone (internal/dispatch/store/README.md, "Rolling releases"). Its down file puts back
--- 20261222072730's body, and runs before the down file of 20270101094306, whose function and column
+-- 20261222072730's body, and runs before the down file of 20270101170006, whose function and column
 -- this body reads.
 create or replace function pull_request_head_in_repo(p_repo text, p_number integer)
 returns boolean language sql stable as $$

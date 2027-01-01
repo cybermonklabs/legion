@@ -1,7 +1,7 @@
 -- Run it once no process of this release serves, after the down files of the migrations above it
--- that read head_repo or pull_request_head_repository: 20270101094310_pull_request_heads_cross_head
--- (by hand), 20270101094309_pull_request_head_in_repo_head_repository,
--- 20270101094308_check_states_owe_fork_heads and 20270101094307_ci_repair_needs_fork_heads.
+-- that read head_repo or pull_request_head_repository: 20270101170010_pull_request_heads_cross_head
+-- (by hand), 20270101170009_pull_request_head_in_repo_head_repository,
+-- 20270101170008_check_states_owe_fork_heads and 20270101170007_ci_repair_needs_fork_heads.
 -- The trigger watches the five columns it watched before, written as 20261206090020 wrote it: Postgres
 -- keeps the row comparison as the nested ORs that 20261229092756_baseline holds.
 drop trigger check_states_owe_head_update on pull_request_heads;

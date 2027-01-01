@@ -1,4 +1,4 @@
--- 20270101094306_pull_request_head_repo.up.sql
+-- 20270101170006_pull_request_head_repo.up.sql
 --
 -- The repository of a pull request's head, stored beside the row keyed by the pull request's own
 -- repository (INFRA-3663):
@@ -25,7 +25,7 @@
 -- check_states_owe_head_update (20261206090020) watches head_repo and read_via too: a rename or a
 -- fill of the head's repository changes its placement and its CI record. The arms that
 -- check_states_owe_commit and ci_check_map_heads_owe gain for such a head are
--- 20270101094308_check_states_owe_fork_heads, numbered after 20261231191500, which wrote both last.
+-- 20270101170008_check_states_owe_fork_heads, numbered after 20261231191500, which wrote both last.
 --
 -- Two nullable columns with no default are a change to the catalog alone; the function is new. The
 -- release before neither reads nor writes the columns, every insert of it names its columns, and its
@@ -34,7 +34,7 @@
 -- schema back once no process of this release serves.
 --
 -- Its number is above every migration of the set it was merged into, as the view and the functions
--- that read its columns (20270101094307, 20270101094308) are: the runner applies each file a database
+-- that read its columns (20270101170007, 20270101170008) are: the runner applies each file a database
 -- has not recorded in version order (pgmigrate.PlanRun), and no file of the branch carries a version
 -- below the newest of that set.
 --
