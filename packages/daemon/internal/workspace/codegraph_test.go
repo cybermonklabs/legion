@@ -267,7 +267,7 @@ esac
 func TestWarmCodegraphIndexInitializesAnUntrackedCodegraphDirectoryAgainstTheRealCli(t *testing.T) {
 	t.Parallel()
 	if _, err := exec.LookPath("codegraph"); err != nil {
-		t.Skip("no codegraph CLI on PATH")
+		t.Skip("the machine lacks the codegraph CLI: codegraph is not on PATH")
 	}
 	dir := t.TempDir()
 	if err := os.Mkdir(filepath.Join(dir, ".codegraph"), 0o700); err != nil {
