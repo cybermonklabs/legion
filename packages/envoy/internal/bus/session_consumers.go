@@ -674,19 +674,34 @@ func (s *SessionConsumers) requeueUnacked(ctx context.Context, name string, conf
 			err = clock.Real().Sleep(ctx, requeueWait)
 		}
 	}
-	restore, cancel := clock.WithShownTimeout(s.client.ownClock(), context.WithoutCancel(ctx), SessionConsumerCallTimeout)
-	defer cancel()
-	restored, restoreErr := s.info(restore, name)
-	if restoreErr == nil && (!landed || restored.Config.AckWait == short.AckWait) {
-		back := restored.Config
-		back.AckWait = config.AckWait
-		restored, restoreErr = s.sendUpdate(restore, name, back)
-	}
+	restored, restoreErr := s.restoreAckWait(ctx, name, config, short.AckWait, landed)
 	if err := errors.Join(namedOn(ctx, s.client.Connection(), err), restoreErr); err != nil {
 		return nil, err
 	}
 	restored.NumWaiting = max(info.NumWaiting, restored.NumWaiting)
 	return restored, nil
+}
+
+func (s *SessionConsumers) restoreAckWait(ctx context.Context, name string, config jetstream.ConsumerConfig, short time.Duration, landed bool) (*jetstream.ConsumerInfo, error) {
+	back := config
+	if ctx.Err() != nil {
+		read, cancel := clock.WithShownTimeout(s.client.ownClock(), context.WithoutCancel(ctx), SessionConsumerCallTimeout)
+		found, err := s.info(read, name)
+		cancel()
+		switch {
+		case errors.Is(err, ErrSessionConsumerNotFound):
+			return nil, err
+		case err != nil:
+		case landed && found.Config.AckWait != short:
+			return found, nil
+		default:
+			back = found.Config
+			back.AckWait = config.AckWait
+		}
+	}
+	write, cancel := clock.WithShownTimeout(s.client.ownClock(), context.WithoutCancel(ctx), SessionConsumerCallTimeout)
+	defer cancel()
+	return s.sendUpdate(write, name, back)
 }
 
 func (s *SessionConsumers) restartAtFloor(ctx context.Context, sessionID string, subjects []string, drops restartDrops) (SessionConsumerStart, error) {
@@ -762,7 +777,7 @@ func (s *SessionConsumers) restartFixedAtFloor(ctx context.Context, sessionID st
 		}
 		s.reportNarrowed(sessionID, dropped)
 	case errors.Is(err, ErrSessionConsumerNotFound):
-		pending, ok, openErr := s.pendingOrOpenStart(ctx, sessionID, name, stream.wait)
+		pending, _, ok, openErr := s.pendingOrOpenStart(ctx, sessionID, name, stream.wait)
 		if !ok {
 			return SessionConsumerStart{}, cmp.Or(openErr, err)
 		}
@@ -930,7 +945,7 @@ func (s *SessionConsumers) deleteSession(ctx context.Context, sessionID string, 
 		info = read
 	}
 	pastEnd := !s.forgetFormerEnd(sessionID, info.Created) && s.isPendingPastEnd(name)
-	floor, err := s.recordDeregisteredFloor(ctx, sessionID, ackFloor(info), handedOutOfConsumer(info), info.Created, pastEnd)
+	floor, err := s.recordDeregisteredFloor(ctx, sessionID, ackFloor(info), handedOutOfConsumer(info), info.Created, pastEnd, 0)
 	if err != nil {
 		return SessionConsumerDelete{}, err
 	}
@@ -946,11 +961,19 @@ func (s *SessionConsumers) deleteSession(ctx context.Context, sessionID string, 
 }
 
 func (s *SessionConsumers) recordDroppedStart(ctx context.Context, sessionID, name string) (uint64, error) {
-	pending, ok, err := s.pendingOrOpenStart(ctx, sessionID, name, s.streamState)
+	floor, err := s.closeDroppedStart(ctx, sessionID, name)
+	if errors.Is(err, errResumeRecordMoved) {
+		return s.closeDroppedStart(ctx, sessionID, name)
+	}
+	return floor, err
+}
+
+func (s *SessionConsumers) closeDroppedStart(ctx context.Context, sessionID, name string) (uint64, error) {
+	pending, read, ok, err := s.pendingOrOpenStart(ctx, sessionID, name, s.streamState)
 	if !ok {
 		return 0, err
 	}
-	floor, err := s.recordDeregisteredFloor(ctx, sessionID, pending-1, s.handedOutOf(name), time.Time{}, s.isPendingPastEnd(name))
+	floor, err := s.recordDeregisteredFloor(ctx, sessionID, pending-1, s.handedOutOf(name), time.Time{}, s.isPendingPastEnd(name), read)
 	if err != nil {
 		return 0, err
 	}

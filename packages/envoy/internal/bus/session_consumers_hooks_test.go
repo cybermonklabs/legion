@@ -150,35 +150,58 @@ func TestARestartLeavesNoShortAckWaitUnderAnotherRelaysPull(t *testing.T) {
 
 func TestARestartCutBetweenItsUpdatesKeepsTheFilterAnotherListenerWroteMeanwhile(t *testing.T) {
 	t.Parallel()
-	owner, ending := sessionConsumersOnStream(t)
-	following, err := ConnectSessionConsumers([]string{testnats.URL(t)}, 0, nil, answered(t)...)
-	if err != nil {
-		t.Fatalf("connect the second listener: %v", err)
-	}
-	t.Cleanup(following.Close)
-	ctx := testwait.Context(t)
-	const session, left, followed = "ses_cut_requeue_filter", "notifications.github.o.r.push", "notifications.github.o.r.issue"
-	agent := contracts.LegacyAgentSubject(session)
-	if _, err := ending.Ensure(ctx, session, []string{agent, left}, 0); err != nil {
-		t.Fatalf("ensure: %v", err)
-	}
-	holdOneUnderAWaitingPull(t, owner, ending, session, left)
-	term, end := context.WithCancel(ctx)
-	defer end()
-	ending.SetRequeueHold(func(call context.Context) error {
-		end()
-		if err := following.UpdateFilter(ctx, session, []string{agent, followed}); err != nil {
-			return fmt.Errorf("control: the second listener's filter update: %w", err)
-		}
-		return call.Err()
-	})
-	if start, err := ending.RestartAtFloor(term, session, []string{agent, left}); !errors.Is(err, context.Canceled) {
-		t.Fatalf("control: the restart whose term ended between its two updates = %+v, %v; want the term's cancellation", start, err)
-	}
-	config := consumerInfo(t, following, session).Config
-	if !slices.Contains(config.FilterSubjects, followed) || slices.Contains(config.FilterSubjects, left) || config.AckWait != following.ackWait {
-		t.Fatalf("after the cut restart the consumer filters %v with ack wait %s; want the second listener's filter, with %s and without %s, and its ack wait %s",
-			config.FilterSubjects, config.AckWait, followed, left, following.ackWait)
+	for i, row := range []struct {
+		name  string
+		short bool
+	}{
+		{name: "a filter update"},
+		{name: "another restart's update at the short ack wait", short: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			owner, ending := sessionConsumersOnStream(t)
+			following, err := ConnectSessionConsumers([]string{testnats.URL(t)}, 0, nil, answered(t)...)
+			if err != nil {
+				t.Fatalf("connect the second listener: %v", err)
+			}
+			t.Cleanup(following.Close)
+			ctx := testwait.Context(t)
+			session := fmt.Sprintf("ses_cut_requeue_filter_%d", i)
+			const left, followed = "notifications.github.o.r.push", "notifications.github.o.r.issue"
+			agent := contracts.LegacyAgentSubject(session)
+			if _, err := ending.Ensure(ctx, session, []string{agent, left}, 0); err != nil {
+				t.Fatalf("ensure: %v", err)
+			}
+			holdOneUnderAWaitingPull(t, owner, ending, session, left)
+			term, end := context.WithCancel(ctx)
+			defer end()
+			ending.SetRequeueHold(func(call context.Context) error {
+				end()
+				if !row.short {
+					if err := following.UpdateFilter(ctx, session, []string{agent, followed}); err != nil {
+						return fmt.Errorf("control: the second listener's filter update: %w", err)
+					}
+					return call.Err()
+				}
+				config := consumerInfo(t, following, session).Config
+				config.FilterSubjects, config.AckWait = []string{agent, followed}, requeueAckWait
+				if _, err := following.sendUpdate(ctx, fixedName(t, session), config); err != nil {
+					return fmt.Errorf("control: the second listener's update at the short ack wait: %w", err)
+				}
+				return call.Err()
+			})
+			if start, err := ending.RestartAtFloor(term, session, []string{agent, left}); !errors.Is(err, context.Canceled) {
+				t.Fatalf("control: the restart whose term ended between its two updates = %+v, %v; want the term's cancellation", start, err)
+			}
+			config, want := consumerInfo(t, following, session).Config, following.ackWait
+			if row.short {
+				want = ending.ackWait
+			}
+			if !slices.Contains(config.FilterSubjects, followed) || slices.Contains(config.FilterSubjects, left) || config.AckWait != want {
+				t.Fatalf("after the cut restart the consumer filters %v with ack wait %s; want the second listener's filter, with %s and without %s, and ack wait %s",
+					config.FilterSubjects, config.AckWait, followed, left, want)
+			}
+		})
 	}
 }
 
