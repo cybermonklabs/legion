@@ -15,7 +15,6 @@ import { errorWorthRetry } from "../../api/client";
 import {
   artifactQueryOptions,
   artifactRowQuery,
-  issueQuery,
   type SignedInUser,
   whoAmIQuery,
 } from "../../api/queries";
@@ -24,6 +23,7 @@ import { ARM_ON_PRESS, focusLost, focusNoScroll } from "../../components/focus-p
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { PANE_SCROLLER_SELECTOR } from "../../components/list-pane/ReadingView";
 import { QueryError } from "../../components/QueryError";
+import { usePageIssueQuery } from "../../hooks/usePageIssueQuery";
 import type { AskAnswered } from "../ask-body/ask-writes";
 import { BLOCK_ID_ATTRIBUTE, BLOCK_ID_SELECTOR } from "../doc/block-id";
 import { liveTextQueryOptions, useTextAgainOnFocus } from "../doc/live-text";
@@ -230,7 +230,7 @@ function useDocumentAtBlock({
 
   const user = useQuery(whoAmIQuery()).data;
   const issue = useQuery({
-    ...issueQuery(issueKey ?? undefined),
+    ...usePageIssueQuery(issueKey ?? undefined),
     enabled: issueKey !== null,
   });
   const queryClient = useQueryClient();

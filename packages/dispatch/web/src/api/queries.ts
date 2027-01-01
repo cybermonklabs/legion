@@ -279,6 +279,54 @@ export const issueQuery = (key: string | undefined, full = false) =>
     retryOnMount: (query) => !refusedJustNow(query),
   });
 
+const documentViews = new WeakMap<IssueDetails, IssueDetails>();
+
+/**
+ * The issue's documents as the read of documents alone answers them, taken from the read with
+ * every file: files and images are left out, each document says how many versions it holds, and
+ * the issue says how many artifacts it holds.
+ */
+export function documentsRead(issue: IssueDetails): IssueDetails {
+  const artifacts = issue.artifacts;
+  if (artifacts === null || artifacts === undefined) return issue;
+  const kept = documentViews.get(issue);
+  if (kept !== undefined) return kept;
+  const view = {
+    ...issue,
+    artifact_count: issue.artifact_count ?? artifacts.length,
+    artifacts: artifacts
+      .filter(({ kind }) => kind === "doc")
+      .map((artifact) => ({
+        ...artifact,
+        version_count: artifact.version_count ?? artifact.versions?.length ?? 0,
+      })),
+  };
+  documentViews.set(issue, view);
+  return view;
+}
+
+const sameIssue = (issue: IssueDetails): IssueDetails => issue;
+
+/**
+ * The read of the issue's documents, seen through `pick`: the page's one read seen through
+ * {@link documentsRead} where `whole` is true, else the read of documents alone.
+ */
+export function pageIssueRead<T>(
+  key: string | undefined,
+  whole: boolean,
+  pick: (issue: IssueDetails) => T
+) {
+  return queryOptions({
+    ...issueQuery(key, whole),
+    select: whole ? (issue: IssueDetails) => pick(documentsRead(issue)) : pick,
+  });
+}
+
+/** The read of the issue's documents: {@link pageIssueRead} seen whole. */
+export function pageIssueQuery(key: string | undefined, whole: boolean) {
+  return pageIssueRead(key, whole, sameIssue);
+}
+
 export function heldIssueQuery(client: QueryClient, key: string | undefined) {
   if (key === undefined) return issueQuery(key);
   const whole = client.getQueryState<IssueDetails>(issueQuery(key, true).queryKey);

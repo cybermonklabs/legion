@@ -11,13 +11,14 @@ import {
   useState,
 } from "react";
 
-import { askThreadQuery, issueQuery } from "../../api/queries";
+import { askThreadQuery } from "../../api/queries";
 import type { AskRead, MyAnswerRow, OpenAskOwner } from "../../api/types";
 import { CappedGroup } from "../../components/CappedGroup";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { Timestamp } from "../../components/list/age";
 import { LabelPill, Pill } from "../../components/Pill";
 import { QueryError } from "../../components/QueryError";
+import { usePageIssueQuery } from "../../hooks/usePageIssueQuery";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { borderDefault, linkText, textPrimaryOnCanvas } from "../../theme/shell-classes";
 import { ASK_CHANGE_ANSWER_SELECTOR } from "../ask-body/AskCompletionCard";
@@ -99,7 +100,7 @@ function DoneAskCard({
   const view = useContext(DoneViewContext);
   const thread = useQuery(askThreadQuery(answered.id));
   const issueKey = answered.entries[0].owner.issue?.key;
-  const issue = useQuery({ ...issueQuery(issueKey), enabled: issueKey !== undefined });
+  const issue = useQuery({ ...usePageIssueQuery(issueKey), enabled: issueKey !== undefined });
   const changing = view?.changing?.askId === answered.id ? view.changing : undefined;
   if (thread.isPending || (issueKey !== undefined && !issue.isFetched)) {
     return <LoadingSkeleton label={WORDS.loadingAsk} />;

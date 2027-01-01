@@ -17,7 +17,7 @@ import {
 import { flushSync } from "react-dom";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { api } from "../../api/client";
-import { issueQuery, userStateQuery, whoAmIQuery } from "../../api/queries";
+import { userStateQuery, whoAmIQuery } from "../../api/queries";
 import { JumpToLatest } from "../../components/JumpToLatest";
 import { PanelShown } from "../../components/KeptPanel";
 import { LoadingLine } from "../../components/LoadingLine";
@@ -51,6 +51,7 @@ import { SHOW_MORE_WORDS } from "../../components/show-more-words";
 import { useFloatEdges } from "../../hooks/useColumnEdges";
 import { useLeavingWatch } from "../../hooks/useFocusHandOff";
 import { footPassNow, useFootInset } from "../../hooks/useFootInset";
+import { usePageIssueQuery } from "../../hooks/usePageIssueQuery";
 import { FIRST_CARDS, type NearCards, useCardNear, useNearCards } from "../../lib/near-cards";
 import { compareTimestamps } from "../../lib/timestamps";
 import { textMutedOnCanvas } from "../../theme/classes";
@@ -689,7 +690,7 @@ export default function ThreadsTab({
   const record = openInLayout(named, columns, mark);
   const view = threadsViewOf(location.search);
   const viewer = useQuery(whoAmIQuery()).data?.login;
-  const artifacts = useQuery({ ...issueQuery(issueKey), enabled: false }).data?.artifacts;
+  const artifacts = useQuery({ ...usePageIssueQuery(issueKey), enabled: false }).data?.artifacts;
   const list = useIssueThreads(issue, view.section, viewer, record);
   const listed =
     record === undefined ? undefined : list.rows.find((entry) => entryRecord(entry) === record);

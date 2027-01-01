@@ -24,7 +24,7 @@ afterEach(() => {
   for (const spy of spies.splice(0)) spy.mockRestore();
 });
 
-function opened(path: string, answer: () => Promise<IssueDetails>) {
+function opened(path: string, answer: () => Promise<IssueDetails>, whole = false) {
   const getIssue = spyOn(api, "getIssue").mockImplementation(answer);
   const listIssueAsks = spyOn(api, "listIssueAsks").mockImplementation(() => Promise.resolve([]));
   spies.push(getIssue, listIssueAsks);
@@ -40,7 +40,7 @@ function opened(path: string, answer: () => Promise<IssueDetails>) {
   const { result } = renderHook(
     () => {
       useOpenedDocumentAsks();
-      return useQuery({ ...issueQuery("CORE-1"), enabled: path.startsWith("/issues/") });
+      return useQuery({ ...issueQuery("CORE-1", whole), enabled: path.startsWith("/issues/") });
     },
     { wrapper }
   );
@@ -61,10 +61,11 @@ test("the opened issue's spec has its questions read once the issue read names i
   expect(listIssueAsks).toHaveBeenCalledTimes(1);
 });
 
-test("the new page's reader has the opened spec's questions read too", async () => {
-  const { listIssueAsks } = opened("/issues/CORE-1?issue_page=new", withDocuments);
+test("the new page's reader has the opened spec's questions read too, from the page's one read of the issue", async () => {
+  const { getIssue, listIssueAsks } = opened("/issues/CORE-1?issue_page=new", withDocuments, true);
   await waitFor(() => expect(listIssueAsks).toHaveBeenCalledTimes(1));
   expect(listIssueAsks.mock.calls[0]).toEqual(["CORE-1", "all", specArtifact.id, true]);
+  expect(getIssue.mock.calls).toEqual([["CORE-1", { referenced_by_count: "none" }]]);
 });
 
 test("a document named in the address has its questions read, not the spec's", async () => {

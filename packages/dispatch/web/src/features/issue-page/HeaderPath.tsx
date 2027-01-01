@@ -15,11 +15,7 @@ export const PATH_TITLE_ATTRIBUTE = "data-path-title";
 
 function Chevron(): ReactNode {
   return (
-    <span
-      aria-hidden="true"
-      className="shrink-0 max-[761px]:min-w-0 max-[761px]:shrink max-[761px]:overflow-hidden"
-      {...pageChrome}
-    >
+    <span aria-hidden="true" className="shrink-0" {...pageChrome}>
       ›
     </span>
   );
@@ -35,13 +31,11 @@ function AncestorLink({
   const title = parent ? ancestor.title : undefined;
   return (
     <Link
-      className={`${CONTROL_TARGET} inline-flex min-w-0 items-baseline gap-1 max-[761px]:shrink-[99] ${linkHoverText}`}
+      className={`${CONTROL_TARGET} inline-flex min-w-0 items-baseline gap-1 ${linkHoverText}`}
       to={buildIssuePath({ key: ancestor.key, kind: "issue" })}
       {...authorText}
     >
-      <span className="shrink-0 underline underline-offset-2 max-[761px]:min-w-0 max-[761px]:shrink max-[761px]:truncate">
-        {ancestor.key}
-      </span>
+      <span className="shrink-0 underline underline-offset-2">{ancestor.key}</span>
       {title === undefined ? null : (
         <>
           <span
@@ -82,7 +76,7 @@ export function HeaderPath({
       </span>
       {drawn.map((ancestor, index) => (
         <span
-          className={`flex items-center gap-x-1 ${index === drawn.length - 1 ? "min-w-0" : "shrink-0 max-[761px]:min-w-0 max-[761px]:shrink"}`}
+          className={`flex items-center gap-x-1 ${index === drawn.length - 1 ? "min-w-0" : "shrink-0"}`}
           key={ancestor.key}
         >
           <AncestorLink ancestor={ancestor} parent={index === drawn.length - 1} />
@@ -103,7 +97,7 @@ export function HeaderPath({
         {issueKey}
       </span>
       <CopyRefButton
-        className={`${CONTROL_TARGET} size-6 min-h-6! min-w-6!`}
+        className={`${CONTROL_TARGET} size-6 min-h-6! min-w-6! max-[761px]:hidden`}
         primary={{ label: `issue key ${issueKey}`, value: issueKey }}
         route={{ key: issueKey, kind: "issue" }}
       />

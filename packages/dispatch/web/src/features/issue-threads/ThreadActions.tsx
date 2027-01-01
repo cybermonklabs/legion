@@ -11,12 +11,13 @@ import {
   useRef,
   useState,
 } from "react";
-import { issueQuery, myRepliesKey, userStateQuery } from "../../api/queries";
+import { myRepliesKey, userStateQuery } from "../../api/queries";
 import { useFailedRead } from "../../api/query-client";
 import { armHeldClick } from "../../components/held-press";
 import { PANE_SCROLLER_SELECTOR } from "../../components/list-pane/ReadingView";
 import { PinButton } from "../../components/PinButton";
 import { stopUnlessPressed, useFocusHandOff } from "../../hooks/useFocusHandOff";
+import { usePageIssueQuery } from "../../hooks/usePageIssueQuery";
 import { pageHairBorder, pagePaperBg } from "../../theme/classes";
 import { dangerText } from "../../theme/shell-classes";
 import { ComposerHeader } from "../conversation/ComposerHeader";
@@ -171,7 +172,7 @@ export function useThreadActions(
       : conversationItemId(pinKind, thread.thread_id);
   const [pinned, togglePin] = usePin(issueKey, pinId);
   const read = useQuery({ ...commentQuery(id), enabled: false });
-  const issue = useQuery({ ...issueQuery(issueKey), enabled: false });
+  const issue = useQuery({ ...usePageIssueQuery(issueKey), enabled: false });
   const unread = useFailedRead(commentQuery(id).queryKey) !== undefined;
   const closed = issue.data !== undefined && issue.data.closed_at !== null;
   const root = read.data?.comment;
@@ -270,7 +271,7 @@ export function NewThreadPane({
   readonly onSent: (threadId: string | undefined) => void;
 }): ReactNode {
   const queryClient = useQueryClient();
-  const issue = useQuery({ ...issueQuery(issueKey), enabled: false });
+  const issue = useQuery({ ...usePageIssueQuery(issueKey), enabled: false });
   const owner = useMemo(() => ({ issueKey, kind: "issue" as const }), [issueKey]);
   const mutationKey = useMemo(() => ["threads-new", issueKey], [issueKey]);
   const [kind, setKind] = useState<"comment" | "message">("comment");

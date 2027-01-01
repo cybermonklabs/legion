@@ -46,7 +46,8 @@ export function FittingTabs<Id extends string>({
   readonly activeTab: Id;
   readonly ariaLabel: string;
   readonly asMenu: boolean;
-  /** A control at the end of the line. Only `asMenu` leaves room for one. */
+  /** A control at the end of the line. Only `asMenu` leaves room for one, unless the control carries
+   *  {@link TABS_END_ATTRIBUTE}: the tabs then fit in the room it leaves. */
   readonly children?: ReactNode;
   readonly compact?: boolean;
   readonly idPrefix: string;
@@ -182,7 +183,12 @@ function useTabsThatFit<Id extends string>(
     if (box === null || typeof ResizeObserver === "undefined") return;
     // Drawn at once, so that no frame shows a row too wide for its place.
     const sizes = new ResizeObserver(() => flushSync(measure));
-    for (const element of [box, ...tabsIn(box), ...box.querySelectorAll(MENU_BUTTON)]) {
+    for (const element of [
+      box,
+      ...tabsIn(box),
+      ...box.querySelectorAll(MENU_BUTTON),
+      ...box.querySelectorAll(TABS_END),
+    ]) {
       sizes.observe(element);
     }
     return () => sizes.disconnect();
@@ -203,6 +209,17 @@ function tabsIn(row: HTMLElement): HTMLElement[] {
   return [...row.querySelectorAll<HTMLElement>('[role="tab"]')];
 }
 
+/** The mark of a control at the end of a row of tabs that the tabs leave room for. */
+export const TABS_END_ATTRIBUTE = "data-tabs-end";
+
+const TABS_END = `[${TABS_END_ATTRIBUTE}]`;
+
+function endWidth(row: HTMLElement, widthOf: (element: Element | null) => number): number {
+  const end = row.querySelector(TABS_END);
+  if (end === null) return 0;
+  return widthOf(end) + (Number.parseFloat(getComputedStyle(row).columnGap) || 0);
+}
+
 function widthsIn(row: HTMLElement, activeAt: number): Widths {
   const widthOf = (element: Element | null | undefined) =>
     element?.getBoundingClientRect().width ?? 0;
@@ -214,7 +231,7 @@ function widthsIn(row: HTMLElement, activeAt: number): Widths {
     gap: list == null ? 0 : Number.parseFloat(getComputedStyle(list).columnGap) || 0,
     more: bare + widthOf(row.querySelector("[data-tabs-menu-more]")),
     named: bare + widthOf(tabs[activeAt]),
-    room: widthOf(row),
+    room: widthOf(row) - endWidth(row, widthOf),
     tabs: tabs.map(widthOf),
   };
 }

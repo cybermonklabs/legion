@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useSyncExternalStore } from "react";
 
 import { primarySpec, roleDocument } from "../../api/issue-cache";
-import { issueQuery, whoAmIQuery } from "../../api/queries";
+import { pageIssueRead, whoAmIQuery } from "../../api/queries";
 import type { Artifact, AuthenticatedUser, IssueDetails } from "../../api/types";
 import { useUserPreference } from "../../hooks/userPreference";
 import { useIssuePageChoice } from "../issue-page/choice";
@@ -230,6 +230,7 @@ function treeHere(read: ConversationPages): TreeHere {
 interface DrawnHere extends ThreadsHere {
   readonly asked: ConversationAsked;
   readonly drawn: boolean;
+  readonly newPage: boolean;
   readonly route: IssueRoute;
   readonly works: boolean;
 }
@@ -239,7 +240,7 @@ function useDrawnHere(pathname: string, search: string): DrawnHere | undefined {
   const key = route?.key;
   const asked = useConversationAsked(search);
   const onEveryIssue = useThreadsOnEveryIssue();
-  const issue = useQuery({ ...issueQuery(key), enabled: false, select: issueHere }).data;
+  const issue = useQuery({ ...pageIssueRead(key, onEveryIssue, issueHere), enabled: false }).data;
   const tree = useQuery({
     ...conversationTreeQuery(key ?? ""),
     enabled: false,
@@ -258,6 +259,7 @@ function useDrawnHere(pathname: string, search: string): DrawnHere | undefined {
   return {
     asked,
     drawn,
+    newPage: onEveryIssue,
     route,
     threads,
     undecided:
@@ -281,7 +283,10 @@ export function useProjectHere(pathname: string, search: string): string | undef
 export function useConversationHere(pathname: string, search: string): ConversationHere {
   const here = useDrawnHere(pathname, search);
   const key = here?.route.key;
-  const written = useQuery({ ...issueQuery(key), enabled: false, select: writtenHere }).data;
+  const written = useQuery({
+    ...pageIssueRead(key, here?.newPage === true, writtenHere),
+    enabled: false,
+  }).data;
   const requirement = useQuery({
     ...conversationTreeQuery(key ?? ""),
     enabled: false,

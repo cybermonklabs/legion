@@ -1,9 +1,9 @@
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useContext } from "react";
 
-import { issueQuery } from "../../api/queries";
 import type { Ask, InboxRow, InboxThreadType, MyReplyRow } from "../../api/types";
 import { askUrgency } from "../../components/list/urgency-words";
+import { usePageIssueQuery } from "../../hooks/usePageIssueQuery";
 import { approvalDocuments } from "../doc/approval-documents";
 import { projectArtifactQuery } from "../document/useProjectArtifact";
 import { issuePriority } from "../issue/issue-priority";
@@ -175,7 +175,7 @@ export function AskFrameHead({
     ((head.priority === undefined && !hasRowPriority) ||
       (head.issue?.title === undefined && ask.issue?.title === undefined) ||
       rowStatus === undefined);
-  const issue = useQuery({ ...issueQuery(issueKey ?? undefined), enabled: needsIssue }).data;
+  const issue = useQuery({ ...usePageIssueQuery(issueKey ?? undefined), enabled: needsIssue }).data;
   const issueTitle = head.issue?.title ?? ask.issue?.title ?? issue?.title;
   const issueStatus = rowStatus ?? issue?.status;
   const issueClosed = issue === undefined ? issueStatus === "done" : issue.closed_at !== null;

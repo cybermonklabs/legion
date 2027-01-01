@@ -187,6 +187,12 @@ async function pressOutOfTheEdit(
   await page.mouse.up();
 }
 
+async function landAtTheTop(page: Page): Promise<void> {
+  await expectPageLanded(page);
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await nextFrames(page);
+}
+
 async function openInApp(page: Page, key: string): Promise<void> {
   await navigateInApp(page, `/issues/${key}`);
   await expect(
@@ -244,7 +250,14 @@ test("the header shows issue properties and opens its controls @phone", async ({
           band.getByTestId("issue-path").getByText(seeded.key, { exact: true }),
           seeded.key,
         ],
-        ["the copy control", header.getByRole("button", { name: /^Copy issue key / })],
+        ...(wide
+          ? [
+              [
+                "the copy control",
+                header.getByRole("button", { name: /^Copy issue key / }),
+              ] as const,
+            ]
+          : []),
         [
           "the actions menu",
           header.getByRole("button", { exact: true, name: CONTROL_LABELS.issue_actions }),
@@ -275,6 +288,7 @@ test("the header shows issue properties and opens its controls @phone", async ({
         for (const [name, at] of [
           ["the project", project],
           ["the parent's title", pathTitle],
+          ["the copy control", header.getByRole("button", { name: /^Copy issue key / })],
         ] as const) {
           await expect(at, `${name} is drawn in the header at ${width} px`).toBeHidden();
         }
@@ -1200,6 +1214,7 @@ for (const font of [16, 24]) {
       await gotoIssue(page, `/issues/${seeded.key}/conversation`);
       await expectHeaderDrawn(page);
       await setDefaultFont(page, font);
+      await landAtTheTop(page);
       const heading = issueHeader(page).getByRole("heading", { level: 1 });
       const title = await heading.innerText();
       const frame = await heading.boundingBox();
@@ -2569,7 +2584,7 @@ test("Details closed after a write removed the parent link while the palette was
     seedHeader,
     async (page, seeded) => {
       await gotoIssue(page, `/issues/${seeded.key}/conversation`);
-      await expectPageLanded(page);
+      await landAtTheTop(page);
       await expectHeaderDrawn(page);
       const parentTitle = (await getIssue(seeded.parentKey)).title;
       const parent = issueHeader(page).getByRole("link", {
@@ -2615,7 +2630,7 @@ test("Details closed after a write removed the parent link leaves the focus in t
     seedHeader,
     async (page, seeded) => {
       await gotoIssue(page, `/issues/${seeded.key}/conversation`);
-      await expectPageLanded(page);
+      await landAtTheTop(page);
       await expectHeaderDrawn(page);
       const parentTitle = (await getIssue(seeded.parentKey)).title;
       const parent = issueHeader(page).getByRole("link", {
@@ -3508,7 +3523,7 @@ test("Copy issue key pressed again by Enter while its write is out makes no seco
   await phase(browser, seedHeader, async (page, seeded) => {
     const clipboard = await holdClipboard(page);
     await gotoIssue(page, `/issues/${seeded.key}/conversation`);
-    await expectPageLanded(page);
+    await landAtTheTop(page);
     await expectHeaderDrawn(page);
     const header = issueHeader(page);
     const copy = header.getByRole("button", { name: new RegExp(`^Copy issue key ${seeded.key} `) });
@@ -3574,7 +3589,7 @@ test("a copy of the issue key that lands after a live update took away the contr
   await phase(browser, seedHeader, async (page, seeded) => {
     const clipboard = await holdClipboard(page);
     await gotoIssue(page, `/issues/${seeded.key}/conversation`);
-    await expectPageLanded(page);
+    await landAtTheTop(page);
     await expectHeaderDrawn(page);
     await openDetails(page);
     const header = issueHeader(page);
@@ -3610,7 +3625,7 @@ test("a copy of the issue key whose clipboard refuses after a live update took a
   await phase(browser, seedHeader, async (page, seeded) => {
     const clipboard = await holdClipboard(page);
     await gotoIssue(page, `/issues/${seeded.key}/conversation`);
-    await expectPageLanded(page);
+    await landAtTheTop(page);
     await expectHeaderDrawn(page);
     await openDetails(page);
     const header = issueHeader(page);
@@ -3663,7 +3678,7 @@ test("a pointer press of Copy issue key, as Safari makes it, whose clipboard ref
   await phase(browser, seedHeader, async (page, seeded) => {
     const clipboard = await holdClipboard(page);
     await gotoIssue(page, `/issues/${seeded.key}/conversation`);
-    await expectPageLanded(page);
+    await landAtTheTop(page);
     await expectHeaderDrawn(page);
     await openDetails(page);
     const header = issueHeader(page);

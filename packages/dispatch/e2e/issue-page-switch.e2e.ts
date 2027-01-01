@@ -84,7 +84,9 @@ async function expectNewPageAlone(page: Page, issue: Seeded, tab: string): Promi
   await expect(newPageHeading(page)).toHaveText(issue.title);
   await expect(newPage.locator("h1"), "the new page draws an h1 beside its title").toHaveCount(1);
   await expect(newPage.locator("[data-issue-header] [data-identity-block]")).toHaveCount(1);
-  await expect(newPage.locator("[data-filter-row], [data-testid=issue-column]")).toHaveCount(0);
+  await expect(
+    newPage.locator("[data-testid=issue-presets], [data-testid=issue-column]")
+  ).toHaveCount(0);
   await expectOpenTab(page, tab);
   await expect(newPage.getByRole("tabpanel", { name: tab })).toBeVisible();
 }

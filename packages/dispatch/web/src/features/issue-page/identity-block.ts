@@ -189,3 +189,30 @@ function stickyAncestor(element: Element | null): Element | null {
   }
   return null;
 }
+
+export const VIEW_ROW_HEIGHT_PROPERTY = "--issue-view-row-height";
+
+/** Publishes the row's height as `--issue-view-row-height` while the row sticks at the top. */
+export function useViewRowHeight(ref: RefObject<HTMLElement | null>): void {
+  useLayoutEffect(() => {
+    const row = ref.current;
+    if (row === null) return;
+    const narrow = window.matchMedia(HEADER_SCROLLS_QUERY);
+    const publish = () => {
+      const stays = getComputedStyle(row).position === "sticky";
+      document.documentElement.style.setProperty(
+        VIEW_ROW_HEIGHT_PROPERTY,
+        `${stays ? Math.round(row.getBoundingClientRect().height) : 0}px`
+      );
+    };
+    const sizes = new ResizeObserver(publish);
+    sizes.observe(row);
+    narrow.addEventListener("change", publish);
+    publish();
+    return () => {
+      sizes.disconnect();
+      narrow.removeEventListener("change", publish);
+      document.documentElement.style.removeProperty(VIEW_ROW_HEIGHT_PROPERTY);
+    };
+  }, [ref]);
+}

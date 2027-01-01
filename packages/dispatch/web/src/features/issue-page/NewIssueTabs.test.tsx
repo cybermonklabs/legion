@@ -27,8 +27,10 @@ import { issue, specArtifact } from "../margin/margin-fixture";
 import type { IssueTab } from "../refs/page-routes";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { useKeymapScope } from "../shell/keymap";
+import { FILTER_ROW_ATTRIBUTE } from "./identity-block";
 import { NewIssueTabs } from "./NewIssueTabs";
-import { DASHBOARD_WORDS } from "./page-words";
+import { CONTROL_LABELS, DASHBOARD_WORDS } from "./page-words";
+import { ShortcutHelpOpener } from "./shortcut-help-opener";
 
 const { happyDOM, innerWidth } = window as unknown as {
   happyDOM: { setViewport(size: { width: number }): void };
@@ -63,12 +65,14 @@ function drawRow(
     activeTab = "spec",
     at = `/issues/CORE-1/${activeTab}`,
     onSelect = () => {},
+    openKeys,
     tree = true,
     views = "tree",
   }: {
     activeTab?: IssueTab;
     at?: string;
     onSelect?: (tab: IssueTab) => void;
+    openKeys?: () => void;
     tree?: boolean;
     views?: TreeViewsDrawn;
   } = {}
@@ -104,34 +108,36 @@ function drawRow(
     <MemoryRouter initialEntries={[at]}>
       <QueryClientProvider client={client}>
         <KeymapProvider>
-          <IssueScope />
-          <button type="button">Outside</button>
-          <NewIssueTabs
-            activeTab={activeTab}
-            issue={planned}
-            onBeforeTabChange={() => {}}
-            onSelect={onSelect}
-            page={{
-              asked: undefined,
-              threads: true,
-              tree,
-              views,
-              works: true,
-              written: views !== "tree",
-            }}
-          />
-          <div role="tabpanel">
-            <a href="#row">A row</a>
-            <textarea aria-label="Words" />
-          </div>
-          <Tiles
-            asks={[]}
-            coverage={COVERAGE}
-            issue={planned}
-            results={RESULTS}
-            viewer="alice"
-            views={views}
-          />
+          <ShortcutHelpOpener.Provider value={openKeys}>
+            <IssueScope />
+            <button type="button">Outside</button>
+            <NewIssueTabs
+              activeTab={activeTab}
+              issue={planned}
+              onBeforeTabChange={() => {}}
+              onSelect={onSelect}
+              page={{
+                asked: undefined,
+                threads: true,
+                tree,
+                views,
+                works: true,
+                written: views !== "tree",
+              }}
+            />
+            <div role="tabpanel">
+              <a href="#row">A row</a>
+              <textarea aria-label="Words" />
+            </div>
+            <Tiles
+              asks={[]}
+              coverage={COVERAGE}
+              issue={planned}
+              results={RESULTS}
+              viewer="alice"
+              views={views}
+            />
+          </ShortcutHelpOpener.Provider>
         </KeymapProvider>
       </QueryClientProvider>
     </MemoryRouter>
@@ -240,3 +246,18 @@ test.each([
     expect(chosen).toEqual([...leads, ...leads]);
   }
 );
+
+test("above 1024 px the row ends in Keys, which opens the list of keys, and at 1024 px the row draws none", async () => {
+  const user = userEvent.setup();
+  const opened: string[] = [];
+  const { unmount } = drawRow(1440, { openKeys: () => opened.push("keys") });
+  const row = screen.getByTestId("issue-tabs");
+  expect(row.hasAttribute(FILTER_ROW_ATTRIBUTE)).toBe(true);
+  await user.click(screen.getByRole("button", { name: CONTROL_LABELS.keys }));
+  expect(opened).toEqual(["keys"]);
+  unmount();
+
+  drawRow(1024, { openKeys: () => opened.push("keys") });
+  expect(screen.getByTestId("issue-tabs").hasAttribute(FILTER_ROW_ATTRIBUTE)).toBe(true);
+  expect(screen.queryByRole("button", { name: CONTROL_LABELS.keys })).toBeNull();
+});
