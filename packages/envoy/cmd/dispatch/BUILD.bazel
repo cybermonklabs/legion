@@ -2006,6 +2006,7 @@ dispatch_build_test(
         DISPATCH_TWOBUILD_DEDICATED_TESTS = ",".join(_TWOBUILD_LONG_CASES + [
             "TestThePreviousReleasesCLIRequestsApprovalOverDecidedAsksOnceTheFleetIsOneBuild",
             "TestTwoBuildsAnswerQuestionsAfterTheNewerStopsAsTheOlderAlone",
+            "TestTwoBuildsKeepEachPostThroughTheMigrations",
             "TestTwoBuildsServeTheCommandBarAfterTheNewerStopsAsTheOlderAlone",
             "TestTwoBuildsWriteCommentsAfterTheNewerStopsAsTheOlderAlone",
         ]),
