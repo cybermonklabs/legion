@@ -24,9 +24,7 @@ type AfterMergeRig struct {
 	Database *store.Store
 	Served   *api.ServerForTest
 	Github   *apitest.AfterMergeGitHub
-	// linked is done once the rig's first issue has linked its project to the repository. Cases that
-	// run at once on one rig wait for it.
-	linked sync.Once
+	linked   sync.Once
 }
 
 func NewAfterMergeRig(t *testing.T) *AfterMergeRig {

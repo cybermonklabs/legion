@@ -127,9 +127,6 @@ type rigCase struct {
 	run  func(t *testing.T, rig *testserver.LegionStatusRig)
 }
 
-// requireManagementWrites sends each write as each writer. A writer that is refused leaves its tree
-// as it was, which each refusal checks, so the next writer takes the same tree. A write that is
-// taken uses its tree up.
 func requireManagementWrites(t *testing.T, project testserver.ManagementProject, writers func(*testing.T, *testserver.LegionStatusRig) []apitest.ManagementWriter, writes []managementWrite, also ...rigCase) {
 	t.Helper()
 	t.Run(project.Name, func(t *testing.T) {
