@@ -5,22 +5,12 @@ import type {
 } from "@legion/contracts/dispatch-api-v2";
 import { durationText } from "@legion/contracts/elapsed-text";
 import { LEGION_PLAN_RATING_MOST } from "@legion/contracts/legion-roles";
-import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, type RefObject, useEffect, useRef, useState } from "react";
+import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 
-import { ApiError } from "../../api/client";
-import { projectPlansQuery } from "../../api/queries";
-import {
-  focusLost,
-  focusOnHeldControlLanding,
-  focusOnMount,
-  pressOfWrite,
-  type WritePress,
-} from "../../components/focus-place";
 import { LoadingLine } from "../../components/LoadingLine";
 import { QueryError } from "../../components/QueryError";
-import { type ReadAgainFocus, useReadAgainFocus } from "../../components/read-again-focus";
+import type { ReadAgainFocus } from "../../components/read-again-focus";
 import { StepButton } from "../../components/StepButton";
 import {
   TableBody,
@@ -103,73 +93,6 @@ export interface FinishedIssuePage {
   focus: ReadAgainFocus;
   page: PageOfFinishedIssue | undefined;
   setOffset: (offset: number) => void;
-}
-
-interface FinishedRequest {
-  readonly id: string;
-  readonly offset: number;
-  readonly opened: boolean;
-  readonly project: string | undefined;
-}
-
-export function useFinishedIssues(
-  project: string | undefined,
-  heading: RefObject<HTMLElement | null>
-): {
-  readonly denied: boolean;
-  readonly opening: boolean;
-  readonly pages: FinishedIssuePage | undefined;
-} {
-  const [request, setRequest] = useState<FinishedRequest>(() => ({
-    id: crypto.randomUUID(),
-    offset: 0,
-    opened: false,
-    project,
-  }));
-  if (request.project !== project) {
-    setRequest({
-      id: crypto.randomUUID(),
-      offset: 0,
-      opened: request.project === undefined,
-      project,
-    });
-  }
-  const pageChange = useRef<{ press: WritePress } | null>(null);
-  const options = projectPlansQuery(project ?? "", request.offset);
-  const query = useQuery({
-    ...options,
-    enabled: project !== undefined,
-    gcTime: 0,
-    queryKey: [...options.queryKey, request.id],
-  });
-  const focus = useReadAgainFocus({ holder: heading, readingAgain: query.isFetched });
-  useEffect(() => {
-    const change = pageChange.current;
-    const title = heading.current;
-    if (!query.isFetched || change === null || title === null) return;
-    pageChange.current = null;
-    if (focusLost() || focusOnHeldControlLanding(change.press, title)) focusOnMount(title);
-  }, [heading, query.isFetched]);
-  if (project === undefined) {
-    return { denied: false, opening: false, pages: undefined };
-  }
-  const denied =
-    query.error instanceof ApiError && (query.error.status === 403 || query.error.status === 404);
-  return {
-    denied,
-    opening: !denied && !request.opened && !query.isFetched,
-    pages: {
-      failed: query.isError
-        ? { retry: () => void query.refetch(), retrying: query.isFetching }
-        : undefined,
-      focus,
-      page: query.data,
-      setOffset: (offset) => {
-        pageChange.current = { press: pressOfWrite() };
-        setRequest({ id: crypto.randomUUID(), offset, opened: true, project });
-      },
-    },
-  };
 }
 
 export function ProjectFinishedIssues({

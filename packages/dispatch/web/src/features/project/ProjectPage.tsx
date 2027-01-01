@@ -1,18 +1,28 @@
 import { Button, ToolbarButton } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
-import { lazy, type ReactNode, type RefObject, Suspense, useEffect, useRef, useState } from "react";
+import { lazy, type ReactNode, Suspense, useCallback, useEffect, useRef, useState } from "react";
 
 import { Link, useNavigate } from "react-router-dom";
 
+import { ApiError } from "../../api/client";
 import {
   projectArchitectureSourcesQuery,
   projectAsksWaitingCountQuery,
+  projectPlansQuery,
   projectsQuery,
 } from "../../api/queries";
 import { useReadAfterGap } from "../../api/read-after-gap";
-import { armAcceptedPress } from "../../components/focus-place";
+import {
+  armAcceptedPress,
+  focusLost,
+  focusOnHeldControlLanding,
+  focusOnMount,
+  pressOfWrite,
+  type WritePress,
+} from "../../components/focus-place";
 import { useReadPress } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
+import { useReadAgainFocus } from "../../components/read-again-focus";
 import { SegmentedControl, type SegmentedControlProps } from "../../components/SegmentedControl";
 import { type TabDefinition, Tabs } from "../../components/Tabs";
 import { useIsHuman } from "../../hooks/useIsHuman";
@@ -48,11 +58,7 @@ import { useUserPreference } from "../shell/userPreference";
 import { DocumentList } from "./DocumentList";
 import { IssueBoard } from "./IssueBoard";
 import { LateAccessPanel } from "./LateAccessPanel";
-import {
-  type FinishedIssuePage,
-  ProjectFinishedIssues,
-  useFinishedIssues,
-} from "./ProjectFinishedIssues";
+import { type FinishedIssuePage, ProjectFinishedIssues } from "./ProjectFinishedIssues";
 
 const IssuesTable = lazy(() =>
   importWhenOnline(() => import("./IssuesTable")).then((module) => ({
@@ -78,27 +84,62 @@ const ISSUE_VIEWS: SegmentedControlProps<IssueView>["parts"] = [
 export function ProjectPage(): ReactNode {
   const address = usePageAddress();
   const route = parseProjectPath(address.pathname, address.search);
-  const heading = useRef<HTMLHeadingElement>(null);
-  const finished = useFinishedIssues(
-    route?.kind === "finished" ? route.project : undefined,
-    heading
-  );
-  useDocumentTitle("Finished · Dispatch", finished.opening);
-  if (finished.denied) {
+  if (route?.kind === "finished") {
+    return <FinishedProjectPage key={route.project} project={route.project} />;
+  }
+  return <ProjectPageContent />;
+}
+
+function FinishedProjectPage({ project }: { project: string }): ReactNode {
+  const [request, setRequest] = useState(() => ({ id: crypto.randomUUID(), offset: 0 }));
+  const pageChange = useRef<{ press: WritePress } | null>(null);
+  const heading = useRef<HTMLHeadingElement | null>(null);
+  const focusHeading = useCallback((drawn: HTMLHeadingElement | null) => {
+    heading.current = drawn;
+    const change = pageChange.current;
+    if (drawn === null || change === null) return;
+    queueMicrotask(() => {
+      if (!drawn.isConnected || pageChange.current !== change) return;
+      pageChange.current = null;
+      if (focusLost() || focusOnHeldControlLanding(change.press, drawn)) focusOnMount(drawn);
+    });
+  }, []);
+  const options = projectPlansQuery(project, request.offset);
+  const query = useQuery({ ...options, queryKey: [...options.queryKey, request.id], gcTime: 0 });
+  const denied =
+    query.error instanceof ApiError && (query.error.status === 403 || query.error.status === 404);
+  const focus = useReadAgainFocus({ holder: heading, readingAgain: query.isFetched });
+  useDocumentTitle("Finished · Dispatch", !denied && !query.isFetched);
+  if (denied) {
     return <NotFoundPage />;
   }
-  if (finished.opening) {
+  if (!query.isFetched) {
     return <p className={textMutedOnCanvas}>Loading project…</p>;
   }
-  return <ProjectPageContent finishedPages={finished.pages} heading={heading} />;
+  return (
+    <ProjectPageContent
+      finishedPages={{
+        failed: query.isError
+          ? { retry: () => void query.refetch(), retrying: query.isFetching }
+          : undefined,
+        focus,
+        page: query.data,
+        setOffset: (offset) => {
+          pageChange.current = { press: pressOfWrite() };
+          setRequest({ id: crypto.randomUUID(), offset });
+        },
+      }}
+      focusHeading={focusHeading}
+    />
+  );
 }
 
 function ProjectPageContent({
   finishedPages,
-  heading,
+  focusHeading,
 }: {
-  finishedPages: FinishedIssuePage | undefined;
-  heading: RefObject<HTMLHeadingElement | null>;
+  finishedPages?: FinishedIssuePage;
+  focusHeading?: (heading: HTMLHeadingElement | null) => void;
 }): ReactNode {
   const address = usePageAddress();
   const navigate = useNavigate();
@@ -250,8 +291,8 @@ function ProjectPageContent({
         <div className="flex min-w-0 max-w-full items-center gap-2 md:max-w-[50%]">
           <h1
             className={`min-w-0 truncate text-[22px] font-semibold tracking-tight ${textPrimaryOnCanvas}`}
-            ref={heading}
-            tabIndex={finishedPages === undefined ? undefined : -1}
+            ref={focusHeading}
+            tabIndex={focusHeading === undefined ? undefined : -1}
             title={named ? project.name : route.project}
           >
             {named ? project.name : route.project}
