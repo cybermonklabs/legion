@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 type keepDecisionInput struct {
@@ -58,10 +59,10 @@ func (s *Server) keepDecisionFrom(w http.ResponseWriter, r *http.Request, actor 
 			"the decision changed since it was read; read it again and keep what it says now")
 		return
 	}
-	keep, err := issuekit.Of(s.Server).WriteDecisionKeep(r.Context(), actor, document, decision)
+	keep, err := issuekit.Of(s.Server).WriteDecisionKeep(r.Context(), actor, document, decision, nil)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, keep)
+	routing.WriteJSON(w, http.StatusOK, keep)
 }

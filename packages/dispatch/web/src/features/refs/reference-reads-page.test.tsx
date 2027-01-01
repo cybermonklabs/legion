@@ -1,15 +1,4 @@
 import { expect, jest, setSystemTime, spyOn, test } from "bun:test";
-import { type Query, QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
-import { act, type RenderResult, render, waitFor, within } from "@testing-library/react";
-import { memo, type ReactNode, StrictMode } from "react";
-
-import { realClock, tick } from "../../__tests__/fake-clock";
-import { graphNode } from "../../__tests__/graph-fixture";
-import { api } from "../../api/client";
-import { eventRefreshTargets } from "../../api/event-refresh";
-import { referenceTargetsQuery } from "../../api/queries";
-import { DispatchQueryClient } from "../../api/query-client";
-import { MIN_REFETCH_INTERVAL_MS, refreshQueries } from "../../api/query-refresh";
 import type {
   ArtifactWithTrees,
   Ask,
@@ -20,7 +9,17 @@ import type {
   IssueReferenceSummary,
   ReferenceQuestions,
   Version,
-} from "../../api/types";
+} from "@legion/contracts";
+import { type Query, QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
+import { act, type RenderResult, render, waitFor, within } from "@testing-library/react";
+import { memo, type ReactNode, StrictMode } from "react";
+import { realClock, tick } from "../../__tests__/fake-clock";
+import { graphNode } from "../../__tests__/graph-fixture";
+import { api } from "../../api/client";
+import { eventRefreshTargets } from "../../api/event-refresh";
+import { referenceTargetsQuery } from "../../api/queries";
+import { DispatchQueryClient } from "../../api/query-client";
+import { MIN_REFETCH_INTERVAL_MS, refreshQueries } from "../../api/query-refresh";
 import { getAskThread } from "../ask-body/ask-writes";
 import { useAskThreadRead } from "../inbox/useAskThreadRead";
 import {
@@ -336,7 +335,7 @@ test("a change of tab or record on one issue keeps that issue's reads together, 
 });
 
 for (const opened of [true, false]) {
-  test(`after the issue's Threads tab ${opened ? "with a thread open" : "with no thread open"}, its Spec view holds the reads that become ready in separate tasks and sends them together`, async () => {
+  test(`after the issue's Threads tab ${opened ? "with a thread open" : "with no thread open"}, its Spec tab holds the reads that become ready in separate tasks and sends them together`, async () => {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const reads = answerReads();
     const tree = (page: string, records: readonly string[], held: boolean) => (
@@ -369,7 +368,7 @@ for (const opened of [true, false]) {
         expect(client.getQueryState(["comment", "second"])?.fetchStatus).toBe("fetching")
       );
       await afterLoaderTurn();
-      expect(reads, "a read the Spec view holds").not.toHaveBeenCalled();
+      expect(reads, "a read the Spec tab holds").not.toHaveBeenCalled();
       view.rerender(tree("/issues/CORE-1/spec", ["first", "second"], false));
       await waitFor(() => expect(view.getByLabelText("second").textContent).toBe("second"));
       expect(reads.mock.calls).toEqual([[["/api/v1/comments/first", "/api/v1/comments/second"]]]);
@@ -475,7 +474,7 @@ test("an event's refetch of cached data goes through a reader's hold without rel
 const FACE_READ = "/api/v1/agents/ses-1/artifacts/face-png";
 
 function faceBytes(number: number): string {
-  return `${FACE_READ}/versions/${number}`;
+  return `/api/v2/artifacts/artifact-face/versions/${number}`;
 }
 
 function faceVersion(number: number): Version {

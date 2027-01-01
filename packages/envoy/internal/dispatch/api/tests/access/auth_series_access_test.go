@@ -18,10 +18,10 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/going/agentwire"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -36,6 +36,7 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 type refusingGrants struct {
@@ -112,7 +113,7 @@ func TestAReadOfACallersGrantsIsTimedByTheContextItIsGiven(t *testing.T) {
 //
 // Controls, each a planted edit: access.Resolve without its hook fails the three viewer rows;
 // callerReadsRoom without its span fails the room row; the live socket observing before its viewer
-// read (liveSocketViewer), or the document socket before its gate, fails that socket's access rows;
+// read (liveSocketViewer), or the document socket before its own (documentSocketViewer), fails that socket's access rows;
 // TimeAuth holding a span open over its handler fails the route's other row; a socket observed only
 // as it ends, with no observeAndClearAuthTime before it is served, fails its other row's count.
 func TestAnObservedAuthTimeHoldsTheAccessReadsAndNoOther(t *testing.T) {
@@ -510,7 +511,7 @@ func TestABrokerWritersFreshAuthorityIsInItsRequestsObservedAuthTime(t *testing.
 	let := func() { once.Do(func() { close(release) }) }
 	defer let()
 	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Metrics: registry}, func(options *ciphertoken.Options) {
-		options.HTTP = &http.Client{Transport: apitest.RoundTripFunc(func(r *http.Request) (*http.Response, error) {
+		options.HTTP = &http.Client{Transport: roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 			if holding.Load() && r.URL.Path == ciphertoken.IntrospectPath {
 				close(asked)
 				select {
@@ -532,7 +533,7 @@ func TestABrokerWritersFreshAuthorityIsInItsRequestsObservedAuthTime(t *testing.
 	}
 	handler := api.ServerTimeAuthForTest(rig.Served, func(w http.ResponseWriter, r *http.Request) {
 		core.AuthTimeNameForTest(core.AuthTimeOfForTest(r.Context()), core.CredentialBrokerTokenForTest, nil, r)
-		if err := api.ServerRecheckBrokerWriterForTest(rig.Served, r, rig.Database.Pool, prior); err != nil {
+		if err := api.ServerRecheckBrokerWriterForTest(rig.Served, r, prior); err != nil {
 			api.ServerWriteHandlerErrorForTest(rig.Served, w, r, err)
 			return
 		}

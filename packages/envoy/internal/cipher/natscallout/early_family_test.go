@@ -59,16 +59,12 @@ func TestEarlyFamilyCallout(t *testing.T) {
 				case config.NATSProofFrontier:
 					entry.AllProjects, entry.Projects = false, []string{"INFRA"}
 				}
-				req := Request{User: entry.User(), Password: "listed", Received: now}
-				if kind == config.NATSSessionWatch {
-					req.ServerTags = []string{firstHoldTag}
-				}
 				grant := issue(t, Deps{
 					Hold: protectedHold(t, phase),
 					ServiceToken: serviceTokens(map[string]platformToken{
 						"listed": {account: listenerAccount, issued: now, expiry: now.Add(time.Hour)},
 					}),
-				}, []config.NATSService{entry}, req)
+				}, []config.NATSService{entry}, Request{User: entry.User(), Password: "listed", Received: now})
 				switch kind {
 				case config.NATSEdgeListener:
 					for _, family := range slices.Concat(families, listenerWritten) {

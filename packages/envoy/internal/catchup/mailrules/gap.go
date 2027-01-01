@@ -133,6 +133,27 @@ func AddLoss(open []Gap, next Gap, joinedID string) []Gap {
 	return append(slices.Clone(open), next)
 }
 
+// AddWentBack is AddGap for a session that is on the old path again, and it always has room. An open gap that says so of
+// the same session is joined with next: it gets the earlier Since and joinedID. One with the same Since stays as it is,
+// since a repeat says nothing new.
+func AddWentBack(open []Gap, next Gap, joinedID string) []Gap {
+	at := slices.IndexFunc(open, func(gap Gap) bool { return gap.Kind == next.Kind && gap.Session == next.Session })
+	if at >= 0 && open[at].Since == next.Since {
+		return open
+	}
+	if at >= 0 {
+		next.ID, next.Since = joinedID, min(open[at].Since, next.Since)
+		return append(slices.Delete(slices.Clone(open), at, at+1), next)
+	}
+	return AddLoss(open, next, joinedID)
+}
+
+// WentBackNoted says that an open gap tells already that session is on the old path again, so that a repeat adds none. A
+// session that stands among the unfinished ones has come and gone once more since that gap.
+func WentBackNoted(open []Gap, unfinished []string, session string) bool {
+	return !slices.Contains(unfinished, session) && slices.ContainsFunc(open, func(gap Gap) bool { return gap.Kind == "went_back" && gap.Session == session })
+}
+
 // AddGap inserts next in noted order, using the fresh joinedID if overflow joins two losses.
 func AddGap(open []Gap, next Gap, joinedID string) GapDecision {
 	out := make([]Gap, len(open)+1)
@@ -206,7 +227,8 @@ func ConfirmGaps(open []Gap, saved []GapReceipt) []Gap {
 }
 
 // MailboxLoss keeps one discovery's gap and exact copy-number evidence together. Unseen marks a number of UnseenLosses:
-// its copy is there, and only the mark at that number says whether a reader has been told, never NotedLost.
+// its copy is there, and only the mark at that number says whether a reader has been told, never NotedLost. A loss that
+// names no copy has LostThrough 0, and leaves no range in NotedLost.
 type MailboxLoss struct {
 	Gap         Gap
 	Previous    uint64

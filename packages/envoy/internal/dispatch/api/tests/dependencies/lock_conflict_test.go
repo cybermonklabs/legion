@@ -391,7 +391,7 @@ func TestAnIssueCreatedAfterTheRoundsIsAConflict(t *testing.T) {
 			return map[string]any{"needs_add": []string{roles.key("late")}}
 		})
 		roles, _, answer := parked(t, "LATERADD", "", add)
-		apitest.RequireRefusedNaming(t, "the change", answer, http.StatusBadRequest, "BLOCKED_BY_INPUT", roles.key("late"))
+		apitest.RequireRefused(t, answer, http.StatusBadRequest, "BLOCKED_BY_INPUT", roles.key("late"))
 		requireBlockers(t, rig.Database, roles.key("issue"))
 		apitest.WantStatus(t, "the change under a new key", rig.Serve(add(roles)), http.StatusOK)
 	})

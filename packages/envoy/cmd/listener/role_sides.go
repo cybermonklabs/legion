@@ -130,6 +130,9 @@ type roleKey struct {
 
 	stop       roles.GroupStop
 	remembered uint64
+
+	doubted, ended time.Time
+	saidToGoOn     bool
 }
 
 type roleSides struct {
@@ -207,24 +210,33 @@ func (s *roleSides) note(key string, next roleKey, err error) {
 		return
 	}
 	stays := before.answer && (err != nil || why == roleKeyMissing || why == roleKeyOlder)
+	doubted := before.doubted
+	if next.doubts(err) && next.asked.After(doubted) {
+		doubted = next.asked
+	}
 	if err != nil || stays {
 		stores, remembered := next.stores, next.remembered
 		next = before
 		next.stores, next.why, next.remembered = stores, why, remembered
 	}
+	next.doubted, next.ended = doubted, s.clk.Now()
+	next.saidToGoOn = s.with(key, next).goesOn()
 	s.keys[key] = next
 	s.mu.Unlock()
 	switch {
-	case why != "" && before.why != why:
+	case why != "" && (before.why != why || before.saidToGoOn != next.saidToGoOn):
 		attrs := []slog.Attr{slog.String("group", key), slog.String("cause", string(why)), slog.Uint64("highest_number_read", next.remembered)}
 		if err != nil {
 			attrs = append(attrs, slog.String("error", err.Error()))
 		}
-		then := "it answers each call for such a role with \"try again\""
-		if stays {
+		level, then := slog.LevelError, "it answers each call for such a role with \"try again\""
+		switch {
+		case next.saidToGoOn:
+			level, then = slog.LevelWarn, "it goes on as on a hub without a role service, and asks again"
+		case stays && next.ended.Sub(next.asked) < roleKeyServes:
 			then = "it goes by what it read last for 10 seconds, and then answers each call for such a role with \"try again\""
 		}
-		s.logger.LogEvent(slog.LevelError, "listener has no record that says who serves a group of roles: "+then, attrs...)
+		s.logger.LogEvent(level, "listener has no record that says who serves a group of roles: "+then, attrs...)
 	case why == "" && (!before.answer || before.why != "" || before.none != next.none || before.group.Side != next.group.Side || before.group.Number != next.group.Number):
 		s.logger.Info("listener read who serves a group of roles",
 			slog.String("group", key), slog.String("side", string(next.group.Side)), slog.Uint64("number", next.group.Number),
@@ -317,6 +329,16 @@ func (s *roleSides) now() roleKeysNow {
 	return roleKeysNow{small: s.keys[bus.RoleGroupSmall], rest: s.keys[bus.RoleGroupRest], at: s.clk.Now()}
 }
 
+func (s *roleSides) with(key string, next roleKey) roleKeysNow {
+	now := roleKeysNow{small: s.keys[bus.RoleGroupSmall], rest: s.keys[bus.RoleGroupRest], at: next.ended}
+	if key == bus.RoleGroupSmall {
+		now.small = next
+	} else {
+		now.rest = next
+	}
+	return now
+}
+
 func (s *roleSides) of(role string) roleSide {
 	if s == nil {
 		return roleSide{side: roles.GroupListener}
@@ -329,19 +351,56 @@ func (s *roleSides) listenerServesAll() bool {
 		return true
 	}
 	now := s.now()
-	return now.small.none || now.small.unfit(now.at) == "" && now.rest.unfit(now.at) == "" &&
+	return now.small.none && !now.rest.read() || now.unfit(now.small) == "" && now.unfit(now.rest) == "" &&
 		now.small.group.Side == roles.GroupListener && now.rest.group.Side == roles.GroupListener
+}
+
+func (n roleKeysNow) goesOn() bool {
+	return n.small.none && n.small.onlySilence(n.at) && n.rest.onlySilence(n.at)
+}
+
+func (k roleKey) onlySilence(now time.Time) bool {
+	doubtful := !k.doubted.IsZero() && !k.doubted.Before(k.asked)
+	return !k.read() && !doubtful && now.Sub(k.ended) < roleKeyServes
+}
+
+func (n roleKeysNow) unfit(key roleKey) roleAway {
+	if n.goesOn() {
+		return ""
+	}
+	return key.unfitByAge(n.at)
+}
+
+func (k roleKey) read() bool { return k.answer && !k.none }
+
+func (k roleKey) doubts(err error) bool {
+	if k.remembered > 0 {
+		return true
+	}
+	if err == nil {
+		return !k.none || errors.Is(k.stores[0].Why, rolestore.ErrGroupsUnwritten)
+	}
+	missing := 0
+	for _, store := range k.stores {
+		switch {
+		case store.Said == roles.GroupUnread && bus.BucketMissing(store.Why):
+			missing++
+		case store.Said != roles.GroupUnread || !rolestore.Silent(store.Why):
+			return true
+		}
+	}
+	return missing == len(k.stores) && !rolestore.Silent(err)
 }
 
 func (n roleKeysNow) stated(small, rest native.RoleGroupState) bool {
 	same := func(key roleKey, state native.RoleGroupState) bool {
-		return !key.none && key.unfit(n.at) == "" && string(key.group.Side) == state.Side && key.group.Number == state.Number
+		return !key.none && key.unfitByAge(n.at) == "" && string(key.group.Side) == state.Side && key.group.Number == state.Number
 	}
 	return same(n.small, small) && same(n.rest, rest)
 }
 
 func (n roleKeysNow) side(role string) roleSide {
-	if why := n.small.unfit(n.at); why != "" {
+	if why := n.unfit(n.small); why != "" {
 		return roleSide{side: roles.GroupMoving, away: why}
 	}
 	if n.small.none {
@@ -350,7 +409,7 @@ func (n roleKeysNow) side(role string) roleSide {
 	group := n.small
 	if !slices.Contains(n.small.group.Roles, role) {
 		group = n.rest
-		why := n.rest.unfit(n.at)
+		why := n.rest.unfitByAge(n.at)
 		if why == "" && n.rest.none {
 			why = roleKeyMissing
 		}
@@ -368,7 +427,7 @@ func (n roleKeysNow) side(role string) roleSide {
 	return side
 }
 
-func (k roleKey) unfit(now time.Time) roleAway {
+func (k roleKey) unfitByAge(now time.Time) roleAway {
 	switch {
 	case !k.answer || now.Sub(k.asked) >= roleKeyServes:
 		return cmp.Or(k.why, roleKeyUnread)
@@ -446,21 +505,18 @@ func (s *roleSides) registerSeries(met *metrics.Registry) (tryAgain *metrics.Cou
 		groups(func(key roleKey, _ time.Time) int64 { return int64(cmp.Or(key.group.Number, key.remembered)) }))
 	met.NewGaugeSetFunc("envoy_listener_role_group_read_age_seconds", "How long ago the read was sent whose answer says who serves a group of roles, by group and side; from 10 seconds on, a call for such a role hears \"try again\"",
 		groups(func(key roleKey, now time.Time) int64 { return int64(now.Sub(key.asked) / time.Second) }))
-	met.NewGaugeSetFunc("envoy_listener_role_group_stopped", "1 while no record says to this listener who serves a group of roles, so that a call for such a role hears \"try again\", 0 while one does, also where it says that the group moves, and where the hub has no role service, by group", func() []metrics.GaugeSample {
+	met.NewGaugeSetFunc("envoy_listener_role_group_stopped", "1 while no record says to this listener who serves a group of roles, so that a call for such a role hears \"try again\", 0 while one does, also where it says that the group moves, and where the last answer was that the hub has no role service and nothing but silence has come since, by group", func() []metrics.GaugeSample {
 		if s == nil {
 			return nil
 		}
-		at := s.clk.Now()
-		s.mu.Lock()
-		defer s.mu.Unlock()
+		now := s.now()
 		var samples []metrics.GaugeSample
-		for _, group := range roleKeys {
-			key, looked := s.keys[group]
-			if !looked {
+		for i, key := range []roleKey{now.small, now.rest} {
+			if key.ended.IsZero() {
 				continue
 			}
-			sample := metrics.GaugeSample{Labels: [][2]string{{"group", group}}}
-			if key.unfit(at) != "" {
+			sample := metrics.GaugeSample{Labels: [][2]string{{"group", roleKeys[i]}}}
+			if now.unfit(key) != "" {
 				sample.Value = 1
 			}
 			samples = append(samples, sample)

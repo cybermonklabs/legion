@@ -154,7 +154,7 @@ export class Judge extends Sides {
       const goes = (heard: Facts): Facts => {
         const after = hearsElsewhere(before, heard, call, answer, seen.now);
         const next = forgets(movedBy(before, after, call, answer, seen.now), seen);
-        return mayEndRow(next, seen);
+        return mayEndRow(before, next, seen);
       };
       const [plain, ...rest] = heardIn(before, call, answer, reads, seen);
       return [goes(plain), ...rest.map(goes)];

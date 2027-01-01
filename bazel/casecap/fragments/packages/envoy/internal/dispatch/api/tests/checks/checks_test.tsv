@@ -83,7 +83,6 @@
 ["TestANameThatOnlyStartsWithAJobsNameIsNoLegOfIt"]	300
 ["TestANameThatReadsAsTwoCheckRunsSaysNoJob"]	300
 ["TestANamedCommitOnlyALinkedMergedPullRequestHeadsIsReadThere"]	300
-["TestANamedRoleThatTheSessionDoesNotHoldIsNotTaken"]	300
 ["TestAParentHeadsSettleReadsItsRowByItsOwnKey"]	300
 ["TestAParentReadThroughTheIssuesOwnRepositoryNamesItsOwnCommits"]	300
 ["TestAParentsResultsStandAtItsHeadThoughAChildRecordedOnTheSameCheck"]	300
@@ -138,7 +137,6 @@
 ["TestAResultDispatchsReadWroteIsReadWithItsRecorder"]	300
 ["TestAResultFromASessionThatHoldsARoleWithADigitIsRecorded"]	300
 ["TestAResultIsAppendedAndNeverEdited"]	300
-["TestAResultLineDropsAWordHoldingAServedOrFormerHost"]	300
 ["TestAResultNamesItsRunAndNoPerson"]	300
 ["TestAResultStandsAtItsCommitOnceAPullRequestOpensThere"]	300
 ["TestAResultStandsOnlyAtAHeadOfItsOwnRepository"]	300
@@ -310,8 +308,6 @@
 ["TestTermsMdItselfMayChangeADefinition"]	300
 ["TestTheAcceptanceCarryUsesOnlyARepositoryContentsToken"]	300
 ["TestTheAssigneeRecordsAnAcceptanceOfAPullRequest"]	300
-["TestTheCIPullRequestLineDropsIssueKeysFromTheChecksWords"]	300
-["TestTheCIPullRequestLineDropsIssueKeysFromTheRunName"]	300
 ["TestTheCIReadNamesItsHeadAndTheResultItDerived"]	300
 ["TestTheCIReadWithNoOpenHeadReadsTheLastToMerge"]	300
 ["TestTheCIVerdictLineNamesTheRunOnlyWhenItKeepsEveryWordOfIt"]	300
@@ -367,7 +363,6 @@
 ["TestThePlanRouteTakesEachTasksAttesters"]	300
 ["TestThePullRequestLineCarriesNoRunAndNoNegativeControl"]	300
 ["TestThePullRequestLineCarriesTheReading"]	300
-["TestThePullRequestLineDropsPrivateReferencesFromTheReading"]	300
 ["TestTheReadAnswersEachRecordedReadOfTheCommit"]	300
 ["TestTheReadIsInRecordOrderNewestFirst"]	300
 ["TestTheReadIsRefusedToAResultsToken"]	300

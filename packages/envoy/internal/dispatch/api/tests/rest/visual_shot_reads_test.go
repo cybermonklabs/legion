@@ -6,7 +6,7 @@
 // visual-guard.ts). What a page cannot stop is a write the server makes while it answers, so this
 // test sends each API read, each sign-in read and each live view those pages make
 // (testdata/visual-shot-reads.json, which a visual row fails without), and reads every statement
-// each one ran through read_only_token_test.go's tracer of a request's statements
+// each one ran through apitest/testserver/read_only_token.go's tracer of a request's statements
 // (markedStatements, writesOf). A write to any table its channel does not allow fails the test, by
 // the read or view and the table. It opens and closes a document's room as a page does too, and
 // holds the room to writing nothing.
@@ -175,16 +175,12 @@ type shotCorpus struct {
 }
 
 func shotReadPaths(c shotCorpus) map[string]string {
-	return map[string]string{
+	rows := map[string]string{
 		"/api/v1/agents":                              "/api/v1/agents",
-		"/api/v1/agents/pods":                         "/api/v1/agents/pods?id=planner",
-		"/api/v1/agents/states":                       "/api/v1/agents/states?id=planner",
 		"/api/v1/agents/{session_id}/messages":        "/api/v1/agents/planner/messages",
 		"/api/v1/artifacts/{id}":                      "/api/v1/artifacts/" + c.spec,
 		"/api/v1/artifacts/{id}/asks":                 "/api/v1/artifacts/" + c.runbook + "/asks",
-		"/api/v1/artifacts/{id}/blocks":               "/api/v1/artifacts/" + c.spec + "/blocks",
 		"/api/v1/artifacts/{id}/comments":             "/api/v1/artifacts/" + c.runbook + "/comments",
-		"/api/v1/artifacts/{id}/subscribers":          "/api/v1/artifacts/" + c.runbook + "/subscribers",
 		"/api/v1/artifacts/{id}/text":                 "/api/v1/artifacts/" + c.spec + "/text",
 		"/api/v1/asks/{id}":                           "/api/v1/asks/" + c.ask,
 		"/api/v1/credential-requests":                 "/api/v1/credential-requests?approver=me",
@@ -198,53 +194,29 @@ func shotReadPaths(c shotCorpus) map[string]string {
 		"/api/v1/issues/{key}/decisions":              "/api/v1/issues/" + c.issue + "/decisions",
 		"/api/v1/issues/{key}/events":                 "/api/v1/issues/" + c.issue + "/events",
 		"/api/v1/issues/{key}/handoffs":               "/api/v1/issues/" + c.issue + "/handoffs",
-		"/api/v1/issues/{key}/map":                    "/api/v1/issues/" + c.issue + "/map",
 		"/api/v1/issues/{key}/references":             "/api/v1/issues/" + c.issue + "/references?versions=latest",
 		"/api/v1/issues/{key}/results":                "/api/v1/issues/" + c.issue + "/results",
-		"/api/v1/issues/{key}/subscribers":            "/api/v1/issues/" + c.issue + "/subscribers",
 		"/api/v1/issues/{key}/summary":                "/api/v1/issues/" + c.issue + "/summary",
 		"/api/v1/me/agents/state":                     "/api/v1/me/agents/state",
 		"/api/v1/me/agreements":                       "/api/v1/me/agreements?limit=200",
 		"/api/v1/me/answers":                          "/api/v1/me/answers",
-		"/api/v1/me/asks/by-session":                  "/api/v1/me/asks/by-session",
 		"/api/v1/me/documents/{id}/read":              "/api/v1/me/documents/" + c.spec + "/read",
 		"/api/v1/me/replies":                          "/api/v1/me/replies",
 		"/api/v1/me/state":                            "/api/v1/me/state",
 		"/api/v1/projects":                            "/api/v1/projects",
 		"/api/v1/projects/{key}/architecture-sources": "/api/v1/projects/" + c.project + "/architecture-sources",
 		"/api/v1/projects/{key}/artifacts/{slug}":     "/api/v1/projects/" + c.project + "/artifacts/" + c.runbookSlug,
-		"/api/v1/projects/{key}/asks/waiting-count":   "/api/v1/projects/" + c.project + "/asks/waiting-count",
-		"/api/v1/projects/{key}/legion/daemon":        "/api/v1/projects/" + c.project + "/legion/daemon",
-		"/api/v1/reference-reads":                     shotReferenceReads(c),
 		"/api/v1/reference-targets":                   apitest.ReferenceTargetsOf(c.statements...),
 		"/api/v1/references":                          "/api/v1/references?to=dispatch://" + c.issue,
 		"/api/v1/whoami":                              "/api/v1/whoami",
-		"/api/v2/broadcasts":                          "/api/v2/broadcasts",
-		"/api/v2/broadcasts/{id}":                     "/api/v2/broadcasts/" + c.broadcast,
-		"/api/v2/credential-grants":                   "/api/v2/credential-grants?limit=200&offset=0",
-		"/api/v2/me":                                  "/api/v2/me",
-		"/api/v2/me/agent-tokens":                     "/api/v2/me/agent-tokens?limit=200&offset=0",
-		"/api/v2/me/inbox":                            "/api/v2/me/inbox",
-		"/api/v2/me/push":                             "/api/v2/me/push",
-		"/api/v2/me/signins":                          "/api/v2/me/signins",
-		"/api/v2/nodes":                               "/api/v2/nodes?person=" + shotPerson + "&limit=50&offset=0",
-		"/api/v2/priorities":                          "/api/v2/priorities?limit=200&offset=0",
-		"/api/v2/priorities/{id}/acts":                "/api/v2/priorities/" + c.priority + "/acts?limit=200&offset=0&sort=at",
-		"/api/v2/projects":                            "/api/v2/projects?include=default_assignee&limit=200&offset=0",
-		"/api/v2/projects/{key}/artifacts":            "/api/v2/projects/" + c.project + "/artifacts?issue=none&limit=200&offset=0",
-		"/api/v2/settings/credential-broker":          "/api/v2/settings/credential-broker",
 	}
+	for _, moduleRows := range shotReadPathsByModule.All() {
+		apitest.AddRows(rows, "shotReadPaths", moduleRows(c))
+	}
+	return rows
 }
 
-func shotReferenceReads(c shotCorpus) string {
-	return apitest.ReferenceReadsOf("v1",
-		"/api/v1/asks/"+c.ask,
-		"/api/v1/issues/"+c.issue+"/summary",
-		"/api/v1/references?to=dispatch://"+c.issue,
-		"/api/v1/references/questions?id="+c.spec+"&kind=artifact",
-		"/api/v1/projects/"+c.project+"/artifacts/"+c.runbookSlug+"/summary",
-	)
-}
+var shotReadPathsByModule apitest.ModuleRows[func(c shotCorpus) map[string]string]
 
 func shotRead(t *testing.T, handler http.Handler, served *api.ServerForTest, statements *shotStatements, cookie *http.Cookie, target string) (*httptest.ResponseRecorder, []string) {
 	t.Helper()
@@ -360,7 +332,7 @@ func buildShotCorpus(t *testing.T, handler http.Handler) shotCorpus {
 	}
 	corpus.broadcast = apitest.DecodeBody[apitest.BroadcastResponse](t, sent).ID
 
-	priority := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/priorities", map[string]any{
+	priority := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/priorities", map[string]any{
 		"title": "Local testing is one command",
 	}, "alice")
 	if priority.Code != http.StatusCreated && priority.Code != http.StatusOK {

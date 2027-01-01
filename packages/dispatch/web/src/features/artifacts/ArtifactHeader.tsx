@@ -17,7 +17,6 @@ import { highlightRing, textMutedOnCanvas, textPrimaryOnSurface } from "../../th
 import {
   card,
   dangerText,
-  inputClasses,
   linkHoverText,
   linkText,
   pressClearance,
@@ -97,8 +96,12 @@ function VersionFacts({
   );
 }
 
+// The quiet link at the top of the header that leads back to where the document lies.
+const WAY_BACK = `inline-flex min-h-11 items-center text-sm font-semibold ${linkText} ${linkHoverText}`;
+
 export function ArtifactHeader({
   artifact,
+  artifactsList,
   children,
   comparison,
   highlight,
@@ -111,6 +114,10 @@ export function ArtifactHeader({
   version,
 }: {
   artifact: Artifact;
+  /** The address of the issue's list of artifacts, when the document is open in the issue's
+   *  Artifacts tab: the header then leads back to that list, as a project's document leads
+   *  back to the project. */
+  artifactsList?: string;
   children: ReactNode;
   comparison?: Comparison;
   highlight: boolean;
@@ -222,40 +229,42 @@ export function ArtifactHeader({
     >
       <span aria-hidden="true">Version</span>
       {comparison === undefined ? (
-        <MultiSelect
-          afterOptions={afterOptions}
-          emptyMessage="No version matches that."
-          label="Version"
-          mode="single"
-          onOpenChange={setVersionsOpen}
-          onPick={(value) => openVersion(value === "" ? undefined : Number(value))}
-          onScrollEnd={onScrollEnd}
-          open={versionsOpen}
-          optionDetail={(value) =>
-            toolbar?.approvedVersion !== undefined && value === String(toolbar.approvedVersion)
-              ? "Approved"
-              : undefined
-          }
-          optionLabel={(value) =>
-            value === "" ? "Current" : (versionLabels.get(value) ?? `Version ${value}`)
-          }
-          options={["", ...versions.map((item) => String(item.number))]}
-          searchLabel="Search versions"
-          triggerClassName={`min-h-11 min-w-0 max-w-56 rounded-md border px-2 py-2 text-left font-normal ${inputClasses(true)}`}
-          value={shown}
-        />
+        <div className="flex min-w-0 max-w-56">
+          <MultiSelect
+            afterOptions={afterOptions}
+            emptyMessage="No version matches that."
+            label="Version"
+            mode="single"
+            onOpenChange={setVersionsOpen}
+            onPick={(value) => openVersion(value === "" ? undefined : Number(value))}
+            onScrollEnd={onScrollEnd}
+            open={versionsOpen}
+            optionDetail={(value) =>
+              toolbar?.approvedVersion !== undefined && value === String(toolbar.approvedVersion)
+                ? "Approved"
+                : undefined
+            }
+            optionLabel={(value) =>
+              value === "" ? "Current" : (versionLabels.get(value) ?? `Version ${value}`)
+            }
+            options={["", ...versions.map((item) => String(item.number))]}
+            searchLabel="Search versions"
+            value={shown}
+          />
+        </div>
       ) : (
-        <VersionMenu
-          approvedVersion={toolbar?.approvedVersion}
-          hasCurrent
-          label="Version"
-          onOpenChange={setVersionsOpen}
-          onPick={openVersion}
-          open={versionsOpen}
-          triggerClassName="max-w-48"
-          value={version}
-          versions={versions}
-        />
+        <div className="flex min-w-0 max-w-48">
+          <VersionMenu
+            approvedVersion={toolbar?.approvedVersion}
+            hasCurrent
+            label="Version"
+            onOpenChange={setVersionsOpen}
+            onPick={openVersion}
+            open={versionsOpen}
+            value={version}
+            versions={versions}
+          />
+        </div>
       )}
     </div>
   ) : null;
@@ -349,11 +358,15 @@ export function ArtifactHeader({
           ) : artifact.issue_key === null ? (
             <Link
               to={buildProjectPath({ kind: "documents", project: artifact.project })}
-              className={`inline-flex min-h-11 items-center text-sm font-semibold ${linkText} ${linkHoverText}`}
+              className={WAY_BACK}
             >
               Project {artifact.project}
             </Link>
-          ) : null}
+          ) : artifactsList === undefined ? null : (
+            <Link className={WAY_BACK} to={artifactsList}>
+              All artifacts
+            </Link>
+          )}
           {}
           <div className="flex min-w-0 items-start gap-1">
             <h2

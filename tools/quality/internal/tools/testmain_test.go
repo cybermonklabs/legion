@@ -39,9 +39,6 @@ func installTestNpmCache(key string) error {
 	return os.Setenv("BUN_INSTALL_CACHE_DIR", cache)
 }
 
-// refuseBuildMachineLinks fails on an absolute link in the cache. Such a link names a directory of the
-// machine that built the archive, so each build's archive has another digest, and Bazel's remote
-// cache answers none of the tests that read it.
 func refuseBuildMachineLinks(cache string) error {
 	return filepath.WalkDir(cache, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil || entry.Type()&fs.ModeSymlink == 0 {

@@ -836,6 +836,14 @@ func TestTheLauncherHelloSaysItsGuardActsAgainAfterAGiveUp(t *testing.T) {
 	}
 }
 
+func TestTheLauncherHelloSaysThatItTakesAStartThroughACP(t *testing.T) {
+	t.Parallel()
+	if hello := newRig(t).hello; !hello.SendsReports || !hello.DispatchTaskStart {
+		t.Errorf("the hello = %#v, want it to say that the launcher sends saved reports to Dispatch itself "+
+			"and that its image has dispatch task start, or the daemon gives it no start through ACP", hello)
+	}
+}
+
 func TestAStopOfOneRolesGenerationLeavesTheOtherRoleRunning(t *testing.T) {
 	t.Parallel()
 	requireRoleNamespaces(t)

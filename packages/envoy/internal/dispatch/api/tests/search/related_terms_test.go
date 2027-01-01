@@ -446,9 +446,9 @@ func TestRelatedTermsTokenizeATextAsADocumentVersionsVectorIsBuilt(t *testing.T)
 	t.Parallel()
 	handler, database, srv := relatedTermsServer(t)
 	apitest.CreateSuggestionProject(t, handler, "ORDER")
-	const inline = "al:::ask{#x} Which? :::pha_"
+	const ask = ":::ask{#x urgency=\"med\" multiple=\"false\"}\nWhich kittiwake?\n\n- REST: Plain HTTP\n- gRPC: Streaming\n:::"
 	document := testserver.CreateProjectDocument(t, handler, "ORDER", "run-notes.md",
-		strings.Repeat("alpha_", 8)+inline+strings.Repeat("alpha_", 7)+"beta.example.com\n")
+		strings.Repeat("alpha_", 16)+"beta.example.com\n\n"+ask+"\n")
 	var markdown string
 	var stored []string
 	var alphas int
@@ -459,12 +459,12 @@ func TestRelatedTermsTokenizeATextAsADocumentVersionsVectorIsBuilt(t *testing.T)
 		 where artifact_id = $1 order by number desc limit 1`, document.ID).Scan(&markdown, &stored, &alphas); err != nil {
 		t.Fatalf("read the document's version: %v", err)
 	}
-	if !strings.Contains(markdown, inline) {
-		t.Fatalf("stored markdown %q does not keep the inline block inside the run", markdown)
+	if !strings.Contains(markdown, "Which kittiwake?") {
+		t.Fatalf("stored markdown %q does not keep the ask", markdown)
 	}
 	const host = "beta.example.com"
-	if joined := strings.Repeat("alpha_", 16) + host; slices.Contains(stored, joined) || !slices.Contains(stored, host) || alphas != 16 {
-		t.Fatalf("stored vector %v of %q, %d positions of alpha: want 16 of alpha and %q, and not %q, the run broken after its sixteenth segment",
+	if joined := strings.Repeat("alpha_", 16) + host; slices.Contains(stored, joined) || !slices.Contains(stored, host) || alphas != 16 || slices.Contains(stored, "kittiwak") {
+		t.Fatalf("stored vector %v of %q, %d positions of alpha: want 16 of alpha and %q, and neither %q, the run broken after its sixteenth segment, nor a word of the ask",
 			stored, markdown, alphas, host, joined)
 	}
 
@@ -583,14 +583,7 @@ func TestRelatedTermsReadNothingOfAProjectTheReaderMayNotRead(t *testing.T) {
 	testserver.SeedMember(t, database, deps, "bob", "full", "")
 	apitest.CreateSearchIssue(t, handler, "VAULT", "Vault ledger audit", "")
 	apitest.CreateSearchIssue(t, handler, "VAULT", "Vault ledger rota", "")
-	apitest.AccessWrite(t, database, "give VAULT to alice and make it private", func(tx pgx.Tx) error {
-		by := model.Actor{Kind: "user", ID: "alice"}
-		if _, _, err := access.SetOwner(ctx, tx, deps.Events, "VAULT", "alice", by); err != nil {
-			return err
-		}
-		_, _, err := access.SetVisibility(ctx, tx, deps.Events, "VAULT", model.ProjectPrivate, by)
-		return err
-	})
+	testserver.MakeProjectPrivate(t, database, deps, "VAULT")
 	apitest.DrainSearchItems(t, ctx, database)
 	const text = "Vault ledger audit"
 	pick := func(login string, drop bool) searchkit.RelatedTermsForTest {

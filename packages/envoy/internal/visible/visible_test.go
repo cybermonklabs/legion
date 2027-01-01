@@ -90,6 +90,8 @@ func plain(t *testing.T, subject, source string) Copy {
 	return on(subject, envelope(t, subject, source, "a text"))
 }
 
+var longPreview = strings.Repeat("é", 160)
+
 func directMessage(t *testing.T, to string) []byte {
 	t.Helper()
 	return directDelivery(t, to, directMessageEvent(to))
@@ -100,8 +102,8 @@ func directMessageEvent(to string) model.Event {
 	person := model.Actor{Kind: "user", ID: "alice"}
 	return model.Event{Type: "message.created", Actor: person, Payload: model.MessageEventPayload{Message: model.Message{
 		ID: "5a660655-04ad-4ce0-8a9b-93dd03c412b7", Author: person, Body: "Look at the build.", Target: &target,
-		CreatedAt: created, Deliveries: []model.MessageDelivery{},
-	}}}
+		InReplyTo: new("0b0e0c4e-7f0a-4b51-9a4f-3f1f4d5e6a7b"), CreatedAt: created, Deliveries: []model.MessageDelivery{},
+	}, ReplyBody: longPreview}}
 }
 
 func directDelivery(t *testing.T, to string, event any) []byte {
@@ -268,7 +270,9 @@ func TestJudge(t *testing.T) {
 		{name: "direct-message-with-its-text-left-out", reader: full("INFRA"), list: listed,
 			copied: on(ownSubject, smallCopy(t, directMessage(t, reads))), want: Whole},
 		{name: "direct-post-with-its-text-left-out", reader: full("INFRA"), list: listed,
-			copied: on(ownSubject, smallCopy(t, directPost(t, reads, nil))), want: Whole},
+			copied: on(ownSubject, smallCopy(t, directPost(t, reads, map[string]any{"reply_to": other, "reply_block": model.ReplyBlock{Text: longPreview}}))), want: Whole},
+		{name: "direct-post-with-a-part-of-its-own-left-out", reader: full("INFRA"), list: listed,
+			copied: on(ownSubject, smallCopy(t, directPost(t, reads, map[string]any{"suggestion": model.Suggestion{ReplaceWith: strings.Repeat("a", 300)}}))), want: Whole},
 		{name: "direct-message-to-another-session", reader: full("INFRA"), list: listed,
 			copied: on(ownSubject, directMessage(t, other)), want: Withheld, err: frameprojects.ErrDispatchProjectUnread},
 		{name: "direct-message-to-another-session-list-unread", reader: full("INFRA"), list: unlisted,
@@ -649,6 +653,13 @@ func TestRecordedVisibility(t *testing.T) {
 		{"limited-uncuttable-no-project-private", limited("INFRA"), allPublic, RecordedFacts{Projects: []string{"INFRA"}, MentionErr: roleframe.ErrAmbiguousKey}, Withheld, roleframe.ErrAmbiguousKey},
 		{"limited-project-unread", limited("INFRA"), allPublic, RecordedFacts{ProjectErr: roleframe.ErrUnreadable}, Withheld, roleframe.ErrUnreadable},
 		{"limited-uncuttable-list-unread", limited("INFRA"), PrivateList{}, RecordedFacts{OriginFamily: OtherOrigin, Projects: []string{"INFRA"}, MentionErr: roleframe.ErrAmbiguousKey}, Withheld, roleframe.ErrAmbiguousKey},
+		{"login-names-the-project", limited("INFRA"), allPublic, RecordedFacts{Login: "login:INFRA"}, Whole, nil},
+		{"login-names-another-project", full("PRIV"), allPublic, RecordedFacts{Login: "login:INFRA"}, Withheld, nil},
+		{"login-not-read", rightsUnread(), allPublic, RecordedFacts{Login: "login:INFRA"}, NotNow, nil},
+		{"no-login-may-have-it-login-not-read", rightsUnread(), allPublic, RecordedFacts{Login: "login:"}, Withheld, nil},
+		{"login-entry-in-no-known-form", full("INFRA"), allPublic, RecordedFacts{Login: "INFRA"}, Withheld, nil},
+		{"login-names-the-private-name-alone", full("PRIV"), listed, RecordedFacts{Private: &PrivateName{Project: "PRIV"}, Login: "login:INFRA"}, Withheld, nil},
+		{"login-names-the-private-name-and-the-project", full("INFRA", "PRIV"), listed, RecordedFacts{Private: &PrivateName{Project: "PRIV"}, Login: "login:INFRA"}, Whole, nil},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -900,8 +911,10 @@ func protectedBy(t *testing.T, data []byte, list string) []byte {
 func TestADirectMessageReachesOnlyAnAgentThatSeesEachProjectThatProtectsIt(t *testing.T) {
 	t.Parallel()
 	private := PrivateList{State: ListWhole, Projects: []string{"HIDE", "PRIV", "SEAL"}}
+	nonePrivate := PrivateList{State: ListWhole}
 	unread := frameprojects.ErrProtectedProjectsUnread
 	const two, one, public, broken = `["HIDE","PRIV"]`, `["PRIV"]`, `["PUB"]`, `"HIDE"`
+	const login, loginOfTwo, nobody, loginAndHidden, brokenLogin = `["login:PUB"]`, `["login:OPEN,PUB"]`, `["login:"]`, `["PRIV","login:PUB"]`, `["login:pub"]`
 	for _, form := range []struct {
 		name string
 		data []byte
@@ -934,6 +947,23 @@ func TestADirectMessageReachesOnlyAnAgentThatSeesEachProjectThatProtectsIt(t *te
 			{"unreadable-list-rights-not-read", rightsUnread(), private, broken, Withheld, unread},
 			{"unreadable-list-limited", limited("HIDE", "PRIV", "SEAL"), private, broken, Withheld, unread},
 			{"unreadable-list-private-projects-not-read", full("HIDE", "PRIV", "SEAL"), listNotRead, broken, Withheld, unread},
+			{"login-names-the-project", full("PUB"), nonePrivate, login, Cut, nil},
+			{"login-names-the-project-private-projects-not-read", full("PUB"), listNotRead, login, Cut, nil},
+			{"login-names-the-project-limited", limited("PUB"), nonePrivate, login, Cut, nil},
+			{"login-names-another-project", full("OPEN"), nonePrivate, login, Withheld, nil},
+			{"login-names-another-project-limited", limited("OPEN"), nonePrivate, login, Withheld, nil},
+			{"login-names-no-project", full(), nonePrivate, login, Withheld, nil},
+			{"login-names-every-private-project-but-not-this-one", full("HIDE", "PRIV", "SEAL"), private, login, Withheld, nil},
+			{"login-not-read", rightsUnread(), nonePrivate, login, NotNow, nil},
+			{"login-names-one-of-two-projects", full("PUB"), nonePrivate, loginOfTwo, Cut, nil},
+			{"login-names-none-of-two-projects", full("HIDE"), nonePrivate, loginOfTwo, Withheld, nil},
+			{"no-login-may-have-it", full("HIDE", "OPEN", "PRIV", "PUB", "SEAL"), nonePrivate, nobody, Withheld, nil},
+			{"no-login-may-have-it-login-not-read", rightsUnread(), nonePrivate, nobody, Withheld, nil},
+			{"login-names-the-project-and-the-hidden-one", full("PRIV", "PUB"), private, loginAndHidden, Cut, nil},
+			{"login-names-the-project-but-not-the-hidden-one", full("PUB"), private, loginAndHidden, Withheld, nil},
+			{"login-names-the-hidden-project-alone", full("PRIV"), private, loginAndHidden, Withheld, nil},
+			{"unreadable-login-entry", full("PUB"), nonePrivate, brokenLogin, Withheld, unread},
+			{"unreadable-login-entry-login-not-read", rightsUnread(), nonePrivate, brokenLogin, Withheld, unread},
 		} {
 			t.Run(form.name+"/"+row.name, func(t *testing.T) {
 				t.Parallel()
@@ -947,15 +977,15 @@ func TestADirectMessageReachesOnlyAnAgentThatSeesEachProjectThatProtectsIt(t *te
 				if got.Data != nil && !bytes.Equal(got.Data, form.data) {
 					t.Errorf("the text is %s, want the message without the list: %s", got.Data, form.data)
 				}
-				facts := RecordedFacts{OriginFamily: copied.OriginFamily()}
+				facts := RecordedFacts{OriginFamily: copied.OriginFamily(), Login: copied.Login}
 				facts.Projects, facts.ProjectErr = copied.ProjectFacts(row.reader)
 				want := row.want
 				if want == Cut {
 					want = Whole
 				}
-				if row.protected == broken {
-					if answer, err := JudgeHandOff(reads, row.list, copied); answer != Withheld || !errors.Is(err, unread) {
-						t.Errorf("a daemon in the session's place gets answer %d, error %v, want %d, %v", answer, err, Withheld, unread)
+				if row.protected == broken || strings.Contains(row.protected, "login:") {
+					if answer, err := JudgeHandOff(reads, row.list, copied); answer != Withheld || !errors.Is(err, row.err) {
+						t.Errorf("a daemon in the session's place gets answer %d, error %v, want %d, %v", answer, err, Withheld, row.err)
 					}
 				}
 				if recorded, err := JudgeRecorded(row.reader, row.list, facts); recorded != want || !errors.Is(err, row.err) {
@@ -979,6 +1009,13 @@ func TestEachHolderOfARoleIsJudgedByTheProjectsThatProtectItsCopy(t *testing.T) 
 	requireShown(t, Judge(full("PUB"), privListed, copied), Withheld, nil, nil, nil)
 	unread := on(roleLane, envelope(t, roleLane, "dispatch", strings.Replace(listing, `["PRIV"]`, `{"projects":["PRIV"]}`, 1)))
 	requireShown(t, Judge(full("PUB", "PRIV"), PrivateList{State: ListWhole}, unread), Withheld, frameprojects.ErrProtectedProjectsUnread, nil, nil)
+	asking := on(roleLane, envelope(t, roleLane, "dispatch", strings.Replace(listing, `["PRIV"]`, `["login:CORE,OPEN"]`, 1)))
+	requireShown(t, Judge(full("PUB", "OPEN"), PrivateList{State: ListWhole}, asking), Cut, nil, []string{"a plain reply"}, []string{contracts.ProtectedProjectsField})
+	requireShown(t, Judge(full("PUB"), PrivateList{State: ListWhole}, asking), Withheld, nil, nil, nil)
+	record := strings.Replace(recordEvent("PRIV", "PRIV-1", "plan.recorded", `{}`), `{`, `{"`+contracts.ProtectedProjectsField+`":["login:OPEN"],`, 1)
+	named := on(planOfPriv, envelope(t, contracts.PublicForm(planOfPriv), "dispatch", record))
+	requireShown(t, Judge(full("PRIV", "OPEN"), privListed, named), Cut, nil, nil, []string{contracts.ProtectedProjectsField})
+	requireShown(t, Judge(full("PRIV"), privListed, named), Withheld, nil, nil, nil)
 }
 
 func TestADirectMessagesKeysAreTheOnesDispatchWrites(t *testing.T) {

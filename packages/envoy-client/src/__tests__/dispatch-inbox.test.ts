@@ -164,7 +164,7 @@ function meInboxBody(
   threads: readonly Record<string, unknown>[]
 ): Record<string, unknown> {
   const items = [
-    ...asks.map((ask) => ({ kind: "ask", type: ask.kind, at: ask.created_at, ask })),
+    ...asks.map((ask) => ({ kind: "ask", type: ask["kind"], at: ask["created_at"], ask })),
     ...threads.map((thread) => ({
       kind: "thread",
       type: "thread",
@@ -185,7 +185,7 @@ function meInboxBody(
 }
 
 function replyTime(thread: Record<string, unknown>): string {
-  const reply = thread.reply;
+  const reply = thread["reply"];
   return reply !== null &&
     typeof reply === "object" &&
     "created_at" in reply &&

@@ -108,7 +108,7 @@ func TestAnUnreachableNATSReleasesTheBatchAndSendsNothingAfterIt(t *testing.T) {
 				t.Fatalf("the holder rests with timers armed for %v on a connection that answers its probe, want one for %s", armed, retryAt)
 			}
 			topics := publisher.attempted()
-			firstHeads := []string{"notifications.dispatch.issue.T-1.comment.created", roleTopic, "notifications.agent.writer"}
+			firstHeads := []string{"notifications.dispatch.issue.TT.T-1.comment.created", roleTopic, "notifications.agent.writer"}
 			for index, topic := range topics {
 				if topic != firstHeads[index%len(firstHeads)] {
 					t.Fatalf("sent %v while NATS was unreachable, want only the first event's three chain heads at each scan", topics)
@@ -142,7 +142,7 @@ func TestABatchWhoseRecordWriteFailsIsLeftAsItWasRead(t *testing.T) {
 	if _, err := database.Pool.Exec(context.Background(), `
 		create function refuse_destination() returns trigger language plpgsql as $$
 		begin raise exception 'recording destinations is failing'; end $$;
-		create trigger refuse_destination before update of published_destinations on events
+		create trigger refuse_destination before update of published_destinations on event_delivery_state
 		for each row execute function refuse_destination();
 	`); err != nil {
 		t.Fatalf("make the record write fail: %v", err)
@@ -155,7 +155,7 @@ func TestABatchWhoseRecordWriteFailsIsLeftAsItWasRead(t *testing.T) {
 	stop, atRest := runResting(t, outbox, clocktest.New(time.Time{}))
 	defer stop()
 
-	waitFor(t, "the event's four destinations sent", func() bool { return len(publisher.attempted()) >= 4 })
+	waitFor(t, "the event's three destinations sent", func() bool { return len(publisher.attempted()) >= 3 })
 	atRest("the holder to rest after the failing record write")
 	const warning = `msg="dispatch outbox: invalid direct session destination"`
 	if strings.Contains(logs.String(), warning) {
@@ -165,7 +165,7 @@ func TestABatchWhoseRecordWriteFailsIsLeftAsItWasRead(t *testing.T) {
 		t.Fatalf("the failed record counted %v events published, want 0", count)
 	}
 	var rejected map[string]string
-	if err := database.Pool.QueryRow(t.Context(), `select refused_destinations from events where id = $1`, event.ID).Scan(&rejected); err != nil {
+	if err := database.Pool.QueryRow(t.Context(), `select refused_destinations from event_delivery where id = $1`, event.ID).Scan(&rejected); err != nil {
 		t.Fatal(err)
 	}
 	if len(rejected) != 0 {
@@ -178,25 +178,25 @@ func TestABatchWhoseRecordWriteFailsIsLeftAsItWasRead(t *testing.T) {
 	}
 	var nextAttempt *time.Time
 	if err := database.Pool.QueryRow(context.Background(),
-		`select next_attempt_at from events where id = $1`, event.ID).Scan(&nextAttempt); err != nil {
+		`select next_attempt_at from event_delivery where id = $1`, event.ID).Scan(&nextAttempt); err != nil {
 		t.Fatalf("read the event's next attempt: %v", err)
 	}
 	if nextAttempt != nil {
 		t.Fatalf("next_attempt_at = %v, though the record write failed", *nextAttempt)
 	}
 
-	if _, err := database.Pool.Exec(context.Background(), `drop trigger refuse_destination on events`); err != nil {
+	if _, err := database.Pool.Exec(context.Background(), `drop trigger refuse_destination on event_delivery_state`); err != nil {
 		t.Fatalf("let the record write succeed: %v", err)
 	}
 	broker.Publish(model.Event{})
 	waitFor(t, "the event published once the store records again", func() bool {
 		return publishedAt(t, database, event.ID) != nil
 	})
-	if destinations, attempts := publishedDestinations(t, database, event.ID); len(destinations) != 4 || attempts != 0 {
-		t.Fatalf("published_destinations = %v and attempt_count %d, want the four destinations and no attempt", destinations, attempts)
+	if destinations, attempts := publishedDestinations(t, database, event.ID); len(destinations) != 3 || attempts != 0 {
+		t.Fatalf("published_destinations = %v and attempt_count %d, want the three destinations and no attempt", destinations, attempts)
 	}
 	stop()
-	if err := database.Pool.QueryRow(t.Context(), `select refused_destinations from events where id = $1`, event.ID).Scan(&rejected); err != nil {
+	if err := database.Pool.QueryRow(t.Context(), `select refused_destinations from event_delivery where id = $1`, event.ID).Scan(&rejected); err != nil {
 		t.Fatal(err)
 	}
 	if rejected["notifications.agent.TT.victim"] == "" || strings.Count(logs.String(), warning) != 1 {
@@ -234,7 +234,7 @@ func TestAStaleBatchDoesNotLogAnAlreadyRecordedSessionRefusal(t *testing.T) {
 	var attempts int
 	var pending bool
 	if err := database.Pool.QueryRow(t.Context(), `
-		select refused_destinations, attempt_count, published_at is null from events where id = $1
+		select refused_destinations, attempt_count, published_at is null from event_delivery where id = $1
 	`, event.ID).Scan(&refused, &attempts, &pending); err != nil {
 		t.Fatal(err)
 	}
@@ -400,7 +400,7 @@ func TestARowOfABatchsAnswerNeedsTheHold(t *testing.T) {
 			}
 			sent.outcome.recipients = deps.lookupPathRecipients(sent)
 			var before string
-			if err := database.Pool.QueryRow(t.Context(), `select xmin::text from events where id = $1`, event.ID).Scan(&before); err != nil {
+			if err := database.Pool.QueryRow(t.Context(), `select xmin::text from event_delivery_state where id = $1`, event.ID).Scan(&before); err != nil {
 				t.Fatal(err)
 			}
 			if held, _, err := recordBatch(t.Context(), deps, []outcome{sent.outcome}, holder, graphWrite{}); err != nil || held == tc.lost {
@@ -420,7 +420,7 @@ func TestARowOfABatchsAnswerNeedsTheHold(t *testing.T) {
 			}
 			if tc.lost && tc.batched {
 				var after string
-				if err := database.Pool.QueryRow(t.Context(), `select xmin::text from events where id = $1`, event.ID).Scan(&after); err != nil {
+				if err := database.Pool.QueryRow(t.Context(), `select xmin::text from event_delivery_state where id = $1`, event.ID).Scan(&after); err != nil {
 					t.Fatal(err)
 				}
 				if after != before {

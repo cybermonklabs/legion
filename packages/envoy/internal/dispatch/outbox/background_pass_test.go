@@ -51,7 +51,7 @@ func TestAPassOverTheKeptMessagesLetsTheWritesGoFirstForOneTime(t *testing.T) {
 	rig := newRoleRig(t)
 	noticed := keptToTheLastNotice(t, rig, holding(t, rig.withIssueMessages(t, rig.deps())), endsByNotice)
 	kept := rig.routedEvent(t, second, endsByKeep, model.Actor{Kind: "user", ID: "alice"})
-	if _, err := rig.database.Pool.Exec(t.Context(), `update events set published_at = now() where published_at is null`); err != nil {
+	if _, err := rig.database.Pool.Exec(t.Context(), `update event_delivery_state set published_at = now() where published_at is null`); err != nil {
 		t.Fatal(err)
 	}
 	owedExpiry(t, rig.database, kept.ID, endsByKeep, 1, 999991, nil)

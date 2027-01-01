@@ -4,7 +4,11 @@
  *  where its layout changes */
 
 import { assigneeControlName } from "../web/src/features/issue/AssigneeControl";
-import { CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
+import {
+  ANSWER_LINES,
+  CONTROL_LABELS,
+  STATE_LINES,
+} from "../web/src/features/issue-page/page-words";
 import { PROPERTY_LABELS } from "../web/src/features/issue-page/property-labels";
 import { issueStatuses, statusLabel } from "../web/src/features/project/board-model";
 import { buildDispatchReference } from "../web/src/features/refs/routes";
@@ -24,6 +28,7 @@ import { countOf, waitingOf } from "./dashboard-support";
 import { listTrigger } from "./filters";
 import { nextFrames } from "./frames";
 import { closeDetails, gotoIssue, issuePage, openDetails, phase } from "./issue-page";
+import { expectOpeningLanded } from "./issue-page-g";
 import { detailsRow } from "./issue-page-h";
 import { withIssuePage } from "./issue-page-option";
 import {
@@ -198,6 +203,7 @@ async function settleHead(page: Page, seeded: HeaderSeed): Promise<void> {
 async function openSettled(page: Page, seeded: HeaderSeed, width: number): Promise<void> {
   await openHead(page, `/issues/${seeded.key}/conversation`, width);
   await settleHead(page, seeded);
+  await expectOpeningLanded(page);
 }
 
 interface Box {
@@ -957,7 +963,7 @@ test("Agents following in the head's menu shows no number until the agents are r
   await phase(browser, seedFollowedHead, async (page, seeded) => {
     const read = Promise.withResolvers<void>();
     await page.route(
-      (url) => url.pathname === `/api/v1/issues/${seeded.key}/subscribers`,
+      (url) => url.pathname === `/api/v2/issues/${seeded.key}/subscribers`,
       async (route) => {
         if (route.request().method() === "GET") await read.promise;
         await route.fallback();
@@ -1217,5 +1223,71 @@ test("with Details open at 1440 px each field has one editor on the page, l reac
         message: "the labels' +N did not move the focus to the drawer's labels editor",
       })
       .toBe(true);
+  });
+});
+
+const SAVED_BEFORE_CLOSE = "A title saved before the close";
+
+async function seedLoneIssue(): Promise<{ readonly key: string }> {
+  await createProject({ key: HEADER_PROJECT, name: "Header" });
+  const issue = await createIssue({
+    force: true,
+    project: HEADER_PROJECT,
+    title: "Close it while its title is saved",
+  });
+  return { key: issue.key };
+}
+
+// SLOW(>=2s): a load, a title save held at the server, a press of Close issue, then the read of the issue
+test("Close issue pressed while the title is being saved reads Closing…, and the close goes once that save has ended", async ({
+  browser,
+}) => {
+  await phase(browser, seedLoneIssue, async (page, { key }) => {
+    await openHead(page, `/issues/${key}/conversation`, 1440);
+    const patched: string[] = [];
+    const release = Promise.withResolvers<void>();
+    await page.route(`**/api/v1/issues/${key}`, async (route) => {
+      const request = route.request();
+      if (request.method() === "PATCH") {
+        const body = (request.postDataJSON() ?? {}) as Record<string, unknown>;
+        patched.push(Object.keys(body).join());
+        if ("title" in body) await release.promise;
+      }
+      await route.continue();
+    });
+
+    await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+    await page.keyboard.press("e");
+    await expect(titleEditor(page), "e did not open the title's editor").toBeFocused();
+    await titleEditor(page).fill(SAVED_BEFORE_CLOSE);
+    await page.keyboard.press("Enter");
+    await expect
+      .poll(() => patched, { message: "the title's save was not sent" })
+      .toEqual(["title"]);
+
+    await expect(
+      closeControl(page),
+      "Close issue refuses a press while the title is being saved"
+    ).not.toHaveAttribute("aria-disabled", "true");
+    await closeControl(page).click();
+    await expect(
+      closeControl(page),
+      "Close issue pressed during the title's save was not kept"
+    ).toHaveText(ANSWER_LINES.saving_close);
+    await nextFrames(page);
+    expect(patched, "the close left while the title's save was held").toEqual(["title"]);
+
+    release.resolve();
+    await expect
+      .poll(() => patched, { message: "the close did not go once the title's save had ended" })
+      .toEqual(["title", "status"]);
+    await expect
+      .poll(async () => {
+        const read = await getIssue(key);
+        return [read.title, read.status];
+      })
+      .toEqual([SAVED_BEFORE_CLOSE, "done"]);
+    await expect(issueHeader(page).getByText(STATE_LINES.closed)).toBeVisible();
+    await expect(heading(page)).toHaveText(SAVED_BEFORE_CLOSE);
   });
 });

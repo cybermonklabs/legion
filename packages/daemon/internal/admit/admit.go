@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -54,6 +55,7 @@ type Admission struct {
 	mu                             sync.Mutex
 	pending                        map[string]heldSummary
 	retainedListings               map[string]heldSummary
+	retainedFailures               map[string]int
 	stamps                         uint64
 	barrier                        intake.RecoveryBarrier
 	holds                          uint64
@@ -81,8 +83,9 @@ type Admission struct {
 
 	signalRead func(ctx context.Context, tx pgx.Tx, at time.Time) (signals.Snapshot, bool, error)
 
-	lingerWake func(pass uint64, deadline time.Time)
-	passes     atomic.Uint64
+	lingerWake     func(pass uint64, deadline time.Time)
+	listingDropped func(keys []string)
+	passes         atomic.Uint64
 }
 
 type operation struct {
@@ -101,6 +104,12 @@ func (a *Admission) UseStalledTreeNotice(bound time.Duration) {
 
 func (a *Admission) UseLingerWake(wake func(pass uint64, deadline time.Time)) {
 	a.lingerWake = wake
+}
+
+// UseRetainedListingDrop tells dropped, after the commit, the issues whose retained listings a pass dropped at
+// retainedListingTries failures in a row, so the daemon can list them again.
+func (a *Admission) UseRetainedListingDrop(dropped func(keys []string)) {
+	a.listingDropped = dropped
 }
 
 func (a *Admission) UseTaskReader(read func(string)) {
@@ -1143,13 +1152,13 @@ func listingMovesTodoChild(stored record.Issue, summary intake.DispatchIssue) bo
 	return stored.StrandedTodo() && stored.TodoMoveSeq == 0 || summary.HandedOver && !(stored.Status == "todo" && stored.HandedOver)
 }
 
-func (a *Admission) reconcileRetainedListings(ctx context.Context, tx pgx.Tx, listings map[string]heldSummary) ([]rankInput, error) {
+func (a *Admission) reconcileRetainedListings(ctx context.Context, tx pgx.Tx, listings map[string]heldSummary) ([]rankInput, map[string]error, error) {
 	if len(listings) == 0 {
-		return nil, nil
+		return nil, nil, nil
 	}
 	read, err := a.readPass(ctx, tx)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	live := record.LiveRoots(read.issues, read.facts)
 	summaries := make([]intake.DispatchIssue, 0, len(listings))
@@ -1158,16 +1167,29 @@ func (a *Admission) reconcileRetainedListings(ctx context.Context, tx pgx.Tx, li
 	}
 	slices.SortFunc(summaries, func(left, right intake.DispatchIssue) int { return cmp.Compare(left.Key, right.Key) })
 	inputs := make([]rankInput, 0, len(summaries))
+	failed := map[string]error{}
 	for _, summary := range parentsFirst(summaries) {
-		outcome, err := a.applySummary(ctx, tx, summary, live, false)
-		if err != nil {
-			return nil, err
+		var outcome summaryOutcome
+		if err := pg.Savepoint(ctx, tx, func(ctx context.Context, tx pgx.Tx) error {
+			ctx, settle := intake.OpenSettlers(ctx, a)
+			var err error
+			if outcome, err = a.applySummary(ctx, tx, summary, live, false); err != nil {
+				return err
+			}
+			return settle(ctx, tx)
+		}); err != nil {
+			var changed *treelock.IssueChangedError
+			if ctx.Err() != nil || errors.As(err, &changed) {
+				return nil, nil, err
+			}
+			failed[summary.Key] = err
+			continue
 		}
 		if outcome != summaryAwaitingReopen {
 			inputs = append(inputs, issueRankInput(summary.Key, summary.Seq, summary.RankRevision, summary.Status, summary.Blockers))
 		}
 	}
-	return inputs, nil
+	return inputs, failed, nil
 }
 
 func summaryLevel(stored record.Issue, summary intake.DispatchIssue) bool {
@@ -1536,7 +1558,7 @@ func (a *Admission) readmitLeaver(ctx context.Context, tx pgx.Tx, stored record.
 	o := observed{
 		Title: observation.Title, Parent: observation.Parent, Rank: observation.Rank, Priority: observation.Priority, Resolved: observation.Resolved,
 		Status: observation.Status, Shown: observation.Status, Ancestry: observation.Ancestry, HandedOver: observation.HandedOver, Seq: max(stored.LastDispatchSeq, observation.Seq),
-		ReadmittedSeq: observation.Seq, TodoMove: observation.TodoMove(),
+		ReadmittedSeq: observation.Seq, TodoMove: observation.TodoMove(), OnlyLeavesTree: true,
 	}
 	if err := a.readmitHanded(ctx, tx, stored, o); err != nil {
 		return err
@@ -1649,6 +1671,7 @@ type observed struct {
 	Seq                                int64
 	ReadmittedSeq                      int64
 	TodoMove                           int64
+	OnlyLeavesTree                     bool
 }
 
 func (a *Admission) recordObservation(ctx context.Context, tx pgx.Tx, stored record.Issue, o observed) error {
@@ -1772,6 +1795,11 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 	}
 	if err := a.engine.EndOpenRetro(ctx, tx, stored, record.RetroEndTodo); err != nil {
 		return fmt.Errorf("end the open retro of re-admitted %s: %w", stored.Key, err)
+	}
+	if !o.OnlyLeavesTree {
+		if err := record.ForgetPodFailures(ctx, tx, stored.Key); err != nil {
+			return fmt.Errorf("record re-admission %s: %w", stored.Key, err)
+		}
 	}
 	if err := a.store.MarkIssueMoved(ctx, tx, stored.Key, a.now()); err != nil {
 		return err
@@ -2413,6 +2441,9 @@ func (a *operation) settleRetainedTrees(ctx context.Context, tx pgx.Tx, respectH
 	return err
 }
 
+// ReconcileRetainedTrees settles the retained tree work under admission's facts: each retained listing as a fact of
+// its own (reconcileRetainedListings), then the retained trees as one more fact. A listing that failed stays retained
+// for the next owed pass, up to retainedListingTries failures in a row.
 func (a *Admission) ReconcileRetainedTrees(ctx context.Context, tx pgx.Tx) error {
 	if err := store.LockAdmission(ctx, tx); err != nil {
 		return err
@@ -2424,10 +2455,11 @@ func (a *Admission) ReconcileRetainedTrees(ctx context.Context, tx pgx.Tx) error
 	a.mu.Lock()
 	listings := maps.Clone(a.retainedListings)
 	a.mu.Unlock()
-	inputs, err := a.reconcileRetainedListings(ctx, tx, listings)
+	inputs, failed, err := a.reconcileRetainedListings(ctx, tx, listings)
 	if err != nil {
 		return err
 	}
+	ctx, settle := intake.OpenSettlers(ctx, a)
 	op := &operation{Admission: a}
 	if !paused {
 		if err := op.settleRetainedTrees(ctx, tx, true, func(key string) bool { return a.held(key) || a.catchingUpFor(key) }); err != nil {
@@ -2436,19 +2468,22 @@ func (a *Admission) ReconcileRetainedTrees(ctx context.Context, tx pgx.Tx) error
 	} else {
 		a.keepUnadopted(ctx, nil)
 	}
-	if len(listings) == 0 {
-		return nil
+	if len(listings) != 0 {
+		if err := op.observeRank(ctx, tx, inputs...); err != nil {
+			return err
+		}
+		afterCommitBeforeNextFact(ctx, func() { a.clearRetainedListings(listings, failed) })
 	}
-	if err := op.observeRank(ctx, tx, inputs...); err != nil {
-		return err
-	}
-	afterCommitBeforeNextFact(ctx, func() { a.clearRetainedListings(listings) })
-	return nil
+	return settle(ctx, tx)
 }
 
 type RetainedAdmissionWork struct {
 	Settle        bool
 	PromoteMember bool
+}
+
+func queuedRootOwesMembers(issue record.Issue) bool {
+	return issue.MembersOwed && issue.Status == "todo" && claim.IsTreeRoot(issue.Key, issue.Tree)
 }
 
 func (a *Admission) RetainedWork(ctx context.Context, tx pgx.Tx) (RetainedAdmissionWork, error) {
@@ -2467,7 +2502,7 @@ func (a *Admission) RetainedWork(ctx context.Context, tx pgx.Tx) (RetainedAdmiss
 		root := claim.IsTreeRoot(issue.Key, issue.Tree)
 		queuedRoot := issue.Status == "todo" && root
 		declaredWait := root && issue.Phase == phase.Admitted && issue.DeclaredSeq != 0
-		if queuedRoot && issue.MembersOwed {
+		if queuedRootOwesMembers(issue) {
 			return RetainedAdmissionWork{Settle: true, PromoteMember: true}, nil
 		}
 		settle = settle || declaredWait || issue.AwaitingPerson() || issue.WaitsOnChildren() || issue.MembersOwed ||
@@ -2589,6 +2624,9 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 		return 0, nil, err
 	}
 	issues, slots, facts := read.issues, read.slots, read.facts
+	if run != nil && store.InAdmission(ctx) {
+		run.report.DeferredMembers = slices.ContainsFunc(issues, queuedRootOwesMembers)
+	}
 	released, err = a.releaseSlots(ctx, tx, issues, facts, &moves)
 	if err != nil {
 		return 0, nil, err

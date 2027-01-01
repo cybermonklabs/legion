@@ -157,7 +157,7 @@ func (s *StoreSource) ResolveBranch(ctx context.Context, id string) (Position, e
 	return Position{Kind: kind, ID: id}, nil
 }
 
-var placedIssue = `select exists(select from issues i where i.key=$1 and ` + visibleIssue("i", "$2", "$3") + `)`
+var placedIssue = `select exists(select from issues i where i.key=$1 and ` + VisibleIssue("i", "$2", "$3") + `)`
 
 var placedOwners = `select p.kind,p.id from unnest($1::text[],$2::text[]) p(kind,id) where ` + visiblePlacement("p.kind", "p.id", "$3", "$4", "$5")
 
@@ -239,12 +239,13 @@ var treeIndexOwed = `with behind as materialized (
 	from artifacts a where a.issue_key=$1 and a.kind='doc' and ` + visibleDocumentWith("a", "$2", "$3") + ` and ` + refs.BlockIndexBehind("a.id") + `
 )
 select ` + refs.IndexOwed(`(
-	select * from behind where $4='issue' or behind.ref_key=split_part($5,'#',1) or `+refs.MayHoldBlocks("behind.id", "array['check']")+`
+	select * from behind where $4='issue' or behind.ref_key=split_part($5,'#',1) or `+refs.MayHoldBlocks("behind.id", "array['check','requirement']")+`
 )`)
 
 // IndexOwed names the documents that the branch at position draws blocks from, or their counts, and
 // whose newest version the block index does not hold yet. Beside the branch's own document those are
-// the documents with checks, because a check stands under the requirement that it serves.
+// the documents with checks or requirements, because a check stands under a requirement only
+// while it serves no other one.
 func (s *StoreSource) IndexOwed(ctx context.Context, position Position) (*displaymodel.IndexOwed, error) {
 	switch position.Kind {
 	case "issue", "artifact", "block":
@@ -278,7 +279,9 @@ func eligibleBlock(alias, actor string) string {
 		refs.VisibleKind("block", alias+".node_id", actor)
 }
 
-func visibleIssue(alias, actor, viewer string) string {
+// VisibleIssue is the SQL test that a reader may see the issue row alias: actor and viewer name the
+// parameters that hold the reader and the projects they see.
+func VisibleIssue(alias, actor, viewer string) string {
 	return refs.VisibleKind("issue", alias+".key", actor) + ` and ` + access.ProjectClause(alias+".project_key", viewer)
 }
 
@@ -287,7 +290,7 @@ func visibleTreePosition(position, issue, actor, viewer string) string {
 	return `(case ` + kind + `
 		when 'issue' then exists (
 			select from issues placement_issue where placement_issue.key=` + id + ` and placement_issue.key=` + issue + `
-			and ` + visibleIssue("placement_issue", actor, viewer) + `)
+			and ` + VisibleIssue("placement_issue", actor, viewer) + `)
 		when 'artifact' then exists (
 			select from artifacts placement_document
 			where placement_document.ref_key=` + id + ` and placement_document.issue_key=` + issue + `

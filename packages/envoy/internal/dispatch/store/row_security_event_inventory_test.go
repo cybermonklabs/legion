@@ -103,6 +103,8 @@ var dispatchEventInventory = []eventRepoInventoryRule{
 	{kind: "block.invalid", sample: model.BlockInvalidEventPayload{}},
 	{kind: "block.repaired", sample: model.BlockRepairedEventPayload{}},
 	{kind: "check.state_changed", sample: model.CheckStateChangedEventPayload{}, repoHandling: "owned by its issue (issue_key); the repository branch blanks hidden pull request numbers in pull_requests"},
+	{kind: "check_in.changed", sample: model.CheckInChangedPayload{}},
+	{kind: "check_in.reminded", sample: model.CheckInRemindedPayload{}},
 	{kind: "child.added", explicitFields: []string{"child_key"}},
 	{kind: "child.removed", explicitFields: []string{"child_key"}},
 	{kind: "child.status", explicitFields: []string{"child_key", "from", "to"}},

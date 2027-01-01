@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -134,6 +135,8 @@ type StreamValue struct {
 // the leader goes on listing a message that it does not return. A server can give one request the answer
 // of another, so each read here refuses an answer that names another stream, or a subject outside the one
 // it asked for. A message with a broken header comes together with ErrBrokenHeader, as from NextValue.
+// Under the header of a deleted key it gives Marker and no Data. Any client can set that header, also on a
+// message of a stream that holds no keys.
 func LastValue(ctx context.Context, api JetStreamAPI, stream, subject, writer string) (StreamValue, error) {
 	stored, err := lastStored(ctx, api, stream, subject)
 	if LeaderReturnedNoMessage(err) {
@@ -154,7 +157,7 @@ func onSubject(asked string, stored StreamValue, err error) (StreamValue, error)
 	if err != nil && !errors.Is(err, ErrBrokenHeader) {
 		return StreamValue{}, err
 	}
-	if outside := refuseOutside(asked, stored.Subject); outside != nil {
+	if outside := RefuseOutside(asked, stored.Subject); outside != nil {
 		return StreamValue{}, outside
 	}
 	return stored, err
@@ -162,15 +165,18 @@ func onSubject(asked string, stored StreamValue, err error) (StreamValue, error)
 
 // NextValue reads the first message at or after seq whose subject filter matches, from the leader of
 // stream. It answers ErrNoMessage where the leader returns none, which proves nothing: a value that the
-// server cannot read hides all behind it. A caller settles that by ListSubjects.
+// server cannot read hides all behind it. A caller settles that by ListSubjects. Like LastValue it gives no
+// Data under the header of a deleted key.
 func NextValue(ctx context.Context, api JetStreamAPI, stream, filter string, seq uint64) (StreamValue, error) {
 	stored, err := storedKey(ctx, api, stream, struct {
 		Seq     uint64 `json:"seq"`
 		NextFor string `json:"next_by_subj"`
 	}{seq, filter})
 	stored, err = onSubject(filter, stored, err)
-	if stored.Seq != 0 && stored.Seq < seq {
-		stored, err = StreamValue{}, fmt.Errorf("%w: the stream's answer is message %d", ErrOtherAnswer, stored.Seq)
+	if stored.Seq != 0 {
+		if before := refuseBefore(seq, stored.Seq); before != nil {
+			stored, err = StreamValue{}, before
+		}
 	}
 	if LeaderReturnedNoMessage(err) {
 		return StreamValue{}, fmt.Errorf("%w: stream %s, %s from sequence %d", ErrNoMessage, stream, filter, seq)
@@ -240,34 +246,81 @@ func subjectsInfo(ctx context.Context, api JetStreamAPI, stream, filter string, 
 		return leaderAnswer{}, err
 	}
 	for subject := range info.State.Subjects {
-		if err := refuseOutside(filter, subject); err != nil {
+		if err := RefuseOutside(filter, subject); err != nil {
 			return leaderAnswer{}, err
 		}
 	}
 	return info, nil
 }
 
-func refuseOutside(asked, answered string) error {
-	if !SubjectContains(asked, answered) {
+// RefuseOutside ends with ErrOtherAnswer where the answer to a question about the subjects asked names a subject
+// outside them. A client can publish on a literal `>` (ConcreteSubject), and the server finds such a subject under
+// `*`, so a `>` in the answered subject is a word as any other.
+func RefuseOutside(asked, answered string) error {
+	words := strings.Split(answered, ".")
+	for i, word := range words {
+		if word == ">" {
+			words[i] = "*"
+		}
+	}
+	if !TokensContain(strings.Split(asked, "."), words) {
 		return fmt.Errorf("%w: the stream's answer names subject %q, outside %q", ErrOtherAnswer, answered, asked)
 	}
 	return nil
 }
 
+// refuseBefore ends with ErrOtherAnswer where the answer to a question for the first message from a number on
+// names an earlier one.
+func refuseBefore(from, answered uint64) error {
+	if answered < from {
+		return fmt.Errorf("%w: the stream's answer is message %d, before %d", ErrOtherAnswer, answered, from)
+	}
+	return nil
+}
+
+// RefuseOtherStream ends with ErrOtherAnswer where the answer to a question about the stream asked names another
+// one.
+func RefuseOtherStream(asked, answered string) error {
+	if answered != asked {
+		return fmt.Errorf("%w: the question for stream %s was answered with stream %q", ErrOtherAnswer, asked, answered)
+	}
+	return nil
+}
+
+// RefuseOtherStreamInfo is RefuseOtherStream for an answer whose error its caller has not looked at yet. An error
+// names no stream, so only the type of such an answer says that it answers a STREAM.INFO.
+func RefuseOtherStreamInfo(asked, answeredType, answered string, failed bool) error {
+	if answeredType != "io.nats.jetstream.api.v1.stream_info_response" {
+		return fmt.Errorf("%w: the question for stream %s was answered with %q", ErrOtherAnswer, asked, answeredType)
+	}
+	if failed {
+		return nil
+	}
+	return RefuseOtherStream(asked, answered)
+}
+
 // HoldsSequence judges a read by number that found nothing, by the rule of StoredMessageAt: it reports
 // whether the leader of stream holds a message at seq, though it cannot read it.
 func HoldsSequence(ctx context.Context, api JetStreamAPI, stream string, seq uint64) (bool, error) {
-	held, err := holdsSequence(seq, func(removed removedRequest) (jetstream.StreamState, error) {
+	held, _, err := ReachedSequence(ctx, api, stream, seq)
+	return held, err
+}
+
+// ReachedSequence is HoldsSequence for a caller that knows that seq was stored: isReached is false where the
+// leader's last number is lower, so that a leader that lags says nothing about seq.
+func ReachedSequence(ctx context.Context, api JetStreamAPI, stream string, seq uint64) (held, isReached bool, err error) {
+	held, err = holdsSequence(seq, func(removed removedRequest) (jetstream.StreamState, error) {
 		info, err := leaderInfo(ctx, api, stream, removed)
+		isReached = info.State.LastSeq >= seq
 		return info.State, err
 	}, func() (uint64, error) {
 		first, err := NextValue(ctx, api, stream, ">", 1)
 		return first.Seq, err
 	})
 	if err != nil {
-		return false, fmt.Errorf("bus: judge sequence %d of stream %s: %w", seq, stream, err)
+		return false, false, fmt.Errorf("bus: judge sequence %d of stream %s: %w", seq, stream, err)
 	}
-	return held, nil
+	return held, isReached, nil
 }
 
 func (api JetStreamAPI) ask(ctx context.Context, subject string, body []byte) (*nats.Msg, error) {

@@ -4,6 +4,7 @@
 package lists
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"sync"
@@ -27,16 +28,19 @@ const (
 	StoreSettings     Case = "store_settings"
 	ValueTooLarge     Case = "value_too_large"
 	ListOld           Case = "list_old"
+	HandoverOld       Case = "handover_old"
 )
 
 // Did is a write that the service made by itself.
 type Did string
 
 const (
-	Renewed   Did = "renewed"
-	Repaired  Did = "repaired"
-	TakenOver Did = "taken_over"
-	Compared  Did = "compared"
+	Renewed    Did = "renewed"
+	Repaired   Did = "repaired"
+	TakenOver  Did = "taken_over"
+	Compared   Did = "compared"
+	HandedOver Did = "handed_over"
+	NamesKept  Did = "names_kept"
 )
 
 type Settings struct {
@@ -154,6 +158,29 @@ type Next struct {
 	Kind string
 	Why  Why
 	Base *mailrules.LogPosition
+	// TopicsGone leaves the topics out of a handover that is renewed.
+	TopicsGone bool
+}
+
+// Put writes one value of session among the records, in the version of at. ErrChanged says that another writer was
+// first.
+func (k *Keeper) Put(ctx context.Context, store *stores.Store, session string, at stores.Record, body []byte) (stores.Record, error) {
+	return k.put(ctx, &call{store: store}, session, at, body)
+}
+
+// Delete takes one value of session out of the records, in the version of at. ErrChanged says that another writer was
+// first.
+func (k *Keeper) Delete(ctx context.Context, store *stores.Store, session string, at stores.Record) error {
+	got, err := store.DeleteRecord(ctx, stores.WriteTimeout(ctx), at, false)
+	switch {
+	case err != nil:
+		return k.failed(session, "the session's "+at.Key+" was not deleted", err)
+	case got.Operation == stores.Stored:
+		return nil
+	case got.Current.Value.Seq != at.Value.Seq:
+		return ErrChanged
+	}
+	return k.failed(session, "the session's "+at.Key+" was not deleted", got.WriteError)
 }
 
 // Failed is the error of a store that a call reads by itself. It counts what an operator has to hear of.

@@ -41,7 +41,7 @@ func TestDecisionNodeCarriesItsTuplesAndItsCertainty(t *testing.T) {
 		"Which transport?\n\n- REST: Plain HTTP\n- gRPC: Streaming\n:::\n", "alice")
 	apitest.SettleIssue(t, documents, issue.Key)
 	askID := apitest.BlockAskID(t, handler, issue.Key, "a1")
-	askShaped, err := graphstore.CurrentOut(ctx, database.Pool, graphstore.KindAsk, askID, []string{refs.TupleShaped})
+	askShaped, err := graphstore.CurrentOut(ctx, database.Pool, graphstore.KindAsk, askID, []string{graphstore.TupleShaped})
 	if err != nil {
 		t.Fatalf("read the shaped of the ask %s: %v", askID, err)
 	}
@@ -69,7 +69,7 @@ func TestDecisionNodeCarriesItsTuplesAndItsCertainty(t *testing.T) {
 		t.Fatalf("the new ask's shaped has %d block_refs rows marked ('ask', %s), want one", marked, askID)
 	}
 	apitest.AnswerDecisionBlock(t, handler, askID, "alice", []string{"REST"}, "", nil)
-	apitest.ExpectRefusal(t, "uncertainty on the answered ask", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
+	apitest.RequireRefused(t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
 		"name": "asks.md", "content": ":::ask{#a1 urgency=\"med\" multiple=\"false\" uncertainty=\"low\"}\nWhich transport?\n\n- REST: Plain HTTP\n- gRPC: Streaming\n:::\n",
 		"precondition": apitest.UploadBaseNamed(t, handler, "/api/v1/issues/"+issue.Key+"/artifacts", "asks.md"),
 	}, "alice"), http.StatusBadRequest, "INVALID_MARKDOWN", `attribute "uncertainty"`)
@@ -93,7 +93,7 @@ func TestDecisionNodeCarriesItsTuplesAndItsCertainty(t *testing.T) {
 	d1 := decisions.Address("d1")
 	apitest.RequireSupertag(t, database, d1, "decision")
 	apitest.RequireSupertag(t, database, decisions.Address("g1"), "reading")
-	shapedTies := apitest.CurrentTies(t, database, d1, refs.TupleShaped)
+	shapedTies := apitest.CurrentTies(t, database, d1, graphstore.TupleShaped)
 	if len(shapedTies) != 3 {
 		t.Fatalf("d1 states %d shaped tuples, want one for each of the three requirements: %+v", len(shapedTies), shapedTies)
 	}
@@ -105,7 +105,7 @@ func TestDecisionNodeCarriesItsTuplesAndItsCertainty(t *testing.T) {
 	if parents := apitest.CurrentTies(t, database, d1, graphstore.TuplePartOf); len(parents) != 1 || parents[0].ToKind != "artifact" || parents[0].ToID != decisions.RefKey {
 		t.Errorf("d1 states the part_of %+v, want one, to its document %s: its placement and its shaped stay apart", parents, decisions.RefKey)
 	}
-	fromAsk := apitest.CurrentTies(t, database, d1, refs.TupleFromAsk)
+	fromAsk := apitest.CurrentTies(t, database, d1, graphstore.TupleFromAsk)
 	if len(fromAsk) != 1 || fromAsk[0].ToKind != graphstore.KindAsk || fromAsk[0].ToID != askID {
 		t.Fatalf("d1 states the from_ask %+v, want the ask %s", fromAsk, askID)
 	}
@@ -142,7 +142,7 @@ func TestDecisionNodeCarriesItsTuplesAndItsCertainty(t *testing.T) {
 		t.Fatalf("choices.md reads back as\n%s\nwant d1's shaped rendered as serves is, %q, and no decided_by", markdown, `shaped="`+shaped+`"`)
 	}
 	apitest.UploadAs(t, handler, issue.Key, "choices.md", markdown, "alice")
-	history, err := graphstore.History(ctx, database.Pool, refs.BlockNodeKind, d1, refs.TupleShaped)
+	history, err := graphstore.History(ctx, database.Pool, refs.BlockNodeKind, d1, graphstore.TupleShaped)
 	if err != nil {
 		t.Fatalf("read the history of d1's shaped: %v", err)
 	}
@@ -151,7 +151,7 @@ func TestDecisionNodeCarriesItsTuplesAndItsCertainty(t *testing.T) {
 			t.Errorf("uploading choices.md's own markdown retracted d1's shaped tuple to %s", tuple.ToID)
 		}
 	}
-	if len(history) != 3 || len(apitest.CurrentTies(t, database, d1, refs.TupleShaped)) != 3 {
+	if len(history) != 3 || len(apitest.CurrentTies(t, database, d1, graphstore.TupleShaped)) != 3 {
 		t.Errorf("d1's shaped history holds %d tuples, want the three its first write appended and no other", len(history))
 	}
 
@@ -181,7 +181,7 @@ func TestDecisionNodeCarriesItsTuplesAndItsCertainty(t *testing.T) {
 			tick, indexed, newest)
 	}
 	t.Logf("the index pass indexed %d document, choices.md at version %d, and left %d owed", tick.Documents, indexed, tick.OwedDocuments)
-	if held := apitest.CurrentTies(t, database, d1, refs.TupleFromAsk); len(held) != 1 || held[0].ToID != askID {
+	if held := apitest.CurrentTies(t, database, d1, graphstore.TupleFromAsk); len(held) != 1 || held[0].ToID != askID {
 		t.Errorf("after an index pass d1 states the from_ask %+v, want the ask %s still standing", held, askID)
 	}
 	requireDecidedBy(t, database, "an index pass", d1, "alice")

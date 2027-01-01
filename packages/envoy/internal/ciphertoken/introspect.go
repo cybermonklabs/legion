@@ -117,6 +117,7 @@ func callerOf(answer Introspection, shape tokenShape, run *oauthwire.Run, cut ti
 	} else if answer.Person != "" {
 		caller.BoxMachine = answer.Machine
 	}
+	caller.Instance = answer.Instance
 	caller.SessionHeldByAnother = answer.SessionHeldByAnother
 	if shape == shapeDelegated {
 		caller.Delegated, caller.ActingSession = true, answer.Act.Subject
@@ -240,6 +241,7 @@ func (v *Verifier) introspect(ctx context.Context, token string) (Introspection,
 	}
 	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	request.Header.Set("Authorization", "Bearer "+account)
+	request.Header[sendableAgain] = nil
 	sent := v.elapsed()
 	response, err := v.http.Do(request)
 	if err != nil {

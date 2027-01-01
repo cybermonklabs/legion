@@ -1,11 +1,11 @@
 diff --git a/packages/envoy/internal/fanout/route/id.go b/packages/envoy/internal/fanout/route/id.go
 --- a/packages/envoy/internal/fanout/route/id.go
 +++ b/packages/envoy/internal/fanout/route/id.go
-@@ -38,7 +38,6 @@
- 	w := newIDWriter(markerIDTag)
- 	w.text(KindGap)
- 	w.text(session)
--	w.text(gap.Reason)
- 	w.seq(gap.Since)
- 	w.text(logID)
- 	w.seq(change)
+@@ -11,7 +11,6 @@
+ 	w := copyform.NewIDWriter(markerIDTag)
+ 	w.Text(KindGap)
+ 	w.Text(session)
+-	w.Text(gap.Reason)
+ 	w.Number(gap.Since)
+ 	w.Text(logID)
+ 	w.Number(change)

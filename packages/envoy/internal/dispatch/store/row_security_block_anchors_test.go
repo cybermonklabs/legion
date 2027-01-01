@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -197,7 +199,7 @@ func TestOnlyARequestAndTheOwnerRunTheBlockAnchorFunctions(t *testing.T) {
 }
 
 func TestBlockAnchorMigrationMatchesItsGenerator(t *testing.T) {
-	up, err := RowSecurityBlockAnchorSQL(RowSecurityClasses)
+	up, err := RowSecurityBlockAnchorSQL(beforeDirectPosts(RowSecurityClasses))
 	if err != nil {
 		t.Fatal(err)
 	}

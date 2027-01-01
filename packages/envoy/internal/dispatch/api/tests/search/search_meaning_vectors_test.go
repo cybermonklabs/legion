@@ -75,7 +75,7 @@ func graphs(t testing.TB, database *store.Store) {
 func (w *vectorArmWorld) meaningItemOf(t *testing.T, parameters searchkit.SearchParameters, arm *searchkit.MeaningVectorArmKindForTest, kind core.MeaningItemKindForTest, project string) (explaintest.Statement, []string) {
 	t.Helper()
 	q := searchkit.ServerNewMeaningQueueForTest(w.served.Server, parameters, []*searchkit.MeaningVectorArmKindForTest{arm}, nil,
-		searchkit.SearchParametersBoundClockForTest(parameters).Now().Add(searchkit.SearchStatementBoundForAPI), w.embedder.Identity(), nil)
+		searchkit.SearchParametersBoundClockForTest(parameters).Now().Add(searchkit.SearchStatementBoundForAPI), w.embedder.Identity())
 	searchkit.MeaningQueueSetVectorForTest(q, t.Context(), apitest.QueryVector())
 	item := searchkit.NewMeaningItemForTest(searchkit.MeaningItemFieldsForTest{Kind: kind, Arm: arm, Project: project})
 	statement := searchkit.MeaningQueueStatementForTest(q, item)
@@ -111,7 +111,7 @@ func runMeaningItem(t *testing.T, database *store.Store, item explaintest.Statem
 
 func residentProjects(t *testing.T, database *store.Store) []string {
 	t.Helper()
-	indexes, err := store.ReadMeaningVectorIndexes(context.Background(), database.Pool, nil)
+	indexes, err := store.ReadMeaningVectorIndexes(context.Background(), database.Pool)
 	if err != nil {
 		t.Fatalf("read the meaning vector graphs: %v", err)
 	}
@@ -161,6 +161,13 @@ func searchShapeOf(t *testing.T, served *api.ServerForTest, database *store.Stor
 	t.Helper()
 	api.ServerDetachedForTest(served).Wait()
 	return oneSearchRecord(t, database, "id = $1::uuid", searchID).Shape
+}
+
+func requireVectorArms(t *testing.T, target, shape string, on bool) {
+	t.Helper()
+	if want := on && !strings.Contains(target, core.AsOfParameterForTest+"="); strings.HasSuffix(shape, searchkit.SearchShapeVectorsForTest) != want {
+		t.Errorf("GET %s ran as %q, want its arms over meaning_vectors run: %t, since a search of the present alone runs them", target, shape, want)
+	}
 }
 
 // TestAVectorArmFindsACommentAndADocumentByMeaningAlone holds the document and comment arms over
@@ -396,11 +403,16 @@ func TestAVectorArmLeavesOutAStaleAMovedAndAnUnreadableWindow(t *testing.T) {
 		}
 		defer func() { _ = tx.Rollback(context.Background()) }()
 		if err := graphseedtest.SeedAuthorOnly(t.Context(), tx,
-			graphstore.Node{Kind: graphstore.KindArtifact, ID: hiddenDocument.RefKey, Supertag: graphstore.SupertagDocument, State: graphstore.StateLive, MadeAt: at, MadeBy: alice, SourceEvent: graphstore.NoEvent},
-			graphstore.Node{Kind: graphstore.KindComment, ID: hiddenComment, Supertag: graphstore.KindComment, State: graphstore.StateLive, MadeAt: at, MadeBy: alice, SourceEvent: graphstore.NoEvent},
-			graphstore.Node{Kind: refs.StoredKindOf(refs.ItemComment.BlockKind()), ID: "comment/" + coveringComment + "#" + block, Supertag: "block", State: graphstore.StateLive, MadeAt: at, MadeBy: alice, SourceEvent: graphstore.NoEvent},
+			graphstore.Node{Type: graphstore.TypeDocument, ID: hiddenDocument.RefKey, State: graphstore.StateLive, MadeAt: at, MadeBy: alice, SourceEvent: graphstore.NoEvent},
+			graphstore.Node{Type: graphstore.TypeComment, ID: hiddenComment, State: graphstore.StateLive, MadeAt: at, MadeBy: alice, SourceEvent: graphstore.NoEvent},
 		); err != nil {
-			t.Fatalf("reserve the document, the comment and the block for alice: %v", err)
+			t.Fatalf("reserve the document and the comment for alice: %v", err)
+		}
+		if err := graphseedtest.SeedRow(t.Context(), tx, refs.StoredKindOf(refs.ItemComment.BlockKind()), "block", graphstore.Node{
+			ID: "comment/" + coveringComment + "#" + block, Visibility: graphstore.VisibilityAuthor, State: graphstore.StateLive,
+			MadeAt: at, MadeBy: alice, SourceEvent: graphstore.NoEvent,
+		}); err != nil {
+			t.Fatalf("reserve the block for alice: %v", err)
 		}
 		if err := tx.Commit(t.Context()); err != nil {
 			t.Fatal(err)
@@ -661,7 +673,7 @@ func TestAWindowOverABlockTheReaderMayNotSeeGivesThemNoVectorHit(t *testing.T) {
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	if err := graphseedtest.SeedAuthorOnly(ctx, tx, graphstore.Node{
-		Kind: "block", ID: refKey + "#" + hidden, Supertag: "block", State: graphstore.StateLive,
+		Type: graphstore.TypeBlock, ID: refKey + "#" + hidden, State: graphstore.StateLive,
 		MadeAt: time.Date(2026, 11, 9, 0, 0, 0, 0, time.UTC), MadeBy: model.Actor{Kind: "user", ID: "alice"}, SourceEvent: graphstore.NoEvent,
 	}); err != nil {
 		t.Fatalf("keep the hidden block to alice: %v", err)
@@ -689,17 +701,18 @@ func TestAWindowOverABlockTheReaderMayNotSeeGivesThemNoVectorHit(t *testing.T) {
 // and the dispatch_search tool, each say comments and documents are found by meaning where their
 // project's meaning vector graph is read, and none says they are found by their words alone until
 // those kinds have vector indexes of their own (c-coverage-restored). The control is the
-// related-item routes' description, which still says the related-item check finds them by their
+// related-item route's description, which still says the related-item check finds them by their
 // words, as its statement walks no graph.
 func TestNoPublishedSearchDescriptionSaysCommentsAndDocumentsAreFoundByWordsAlone(t *testing.T) {
 	t.Parallel()
 	const stale, arms = "vector indexes of their own", "meaning vector arms"
 	described := map[string]string{}
+	related := ""
 	for _, document := range []struct {
 		version core.ApiVersion
 		paths   []string
 	}{
-		{core.ApiV1, []string{"/api/v1/search", "/api/v1/search/results", "/api/v1/projects/{key}/related"}},
+		{core.ApiV1, []string{"/api/v1/search", "/api/v1/search/results"}},
 		{core.ApiV2, []string{"/api/v2/search-results"}},
 	} {
 		var read struct {
@@ -713,16 +726,18 @@ func TestNoPublishedSearchDescriptionSaysCommentsAndDocumentsAreFoundByWordsAlon
 		for _, path := range document.paths {
 			described["GET "+path] = read.Paths[path]["get"].Description
 		}
+		if document.version == core.ApiV2 {
+			related = read.Paths["/api/v2/projects/{key}/related-searches"]["post"].Description
+		}
 	}
 	for _, tool := range toolspec.DispatchTools {
 		if tool.Name == "dispatch_search" {
 			described["tool dispatch_search"] = tool.Description
 		}
 	}
-	if related := described["GET /api/v1/projects/{key}/related"]; !strings.Contains(related, core.RelatedVectorArmsLead) {
+	if !strings.Contains(related, core.RelatedVectorArmsLead) {
 		t.Fatalf("control: the related-item route's description does not say its check finds comments and documents by their words: %q", related)
 	}
-	delete(described, "GET /api/v1/projects/{key}/related")
 	if len(described) != 4 {
 		t.Fatalf("read the descriptions of %v, want four", slices.Sorted(maps.Keys(described)))
 	}

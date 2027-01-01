@@ -17,7 +17,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -164,7 +164,7 @@ func TestOnlyAVerdictIsStored(t *testing.T) {
 		t.Run(fmt.Sprint(status), func(t *testing.T) {
 			rig := testserver.NewKeyedRig(t, func(run int32, w http.ResponseWriter, r *http.Request) {
 				if run == 1 {
-					core.WriteJSON(w, status, core.ErrorBodyForTest{Code: "SOMETHING", Error: "this attempt"})
+					core.WriteJSON(w, status, apitest.RefusalAnswer{Code: "SOMETHING", Error: "this attempt"})
 					return
 				}
 				testserver.AnswerRun(run, w, r)
@@ -184,7 +184,7 @@ func TestOnlyAVerdictIsStored(t *testing.T) {
 	for _, status := range []int{http.StatusBadRequest, http.StatusForbidden, http.StatusNotFound, http.StatusConflict} {
 		t.Run(fmt.Sprint(status), func(t *testing.T) {
 			rig := testserver.NewKeyedRig(t, func(_ int32, w http.ResponseWriter, _ *http.Request) {
-				core.WriteJSON(w, status, core.ErrorBodyForTest{Code: "REFUSED", Error: "refused"})
+				core.WriteJSON(w, status, apitest.RefusalAnswer{Code: "REFUSED", Error: "refused"})
 			})
 			first := rig.Send(t, "a", nil, "alice", "k")
 			again := rig.Send(t, "a", nil, "alice", "k")
@@ -211,7 +211,7 @@ func TestTheKeyedLayerKeeps503CheckStatesUnsettledAndReleasesAnyOther503(t *test
 	} {
 		rig := testserver.NewKeyedRig(t, func(run int32, w http.ResponseWriter, r *http.Request) {
 			if run == 1 {
-				core.WriteJSON(w, http.StatusServiceUnavailable, core.ErrorBodyForTest{Code: row.code, Error: "the first attempt"})
+				core.WriteJSON(w, http.StatusServiceUnavailable, apitest.RefusalAnswer{Code: row.code, Error: "the first attempt"})
 				return
 			}
 			testserver.AnswerRun(run, w, r)
@@ -277,7 +277,7 @@ func TestAKeyBelongsToItsLogin(t *testing.T) {
 	}
 
 	owner, service := "Carol@example.com", "system:serviceaccount:legion:worker"
-	run := &oauthwire.Run{Repository: "example-org/example-repo", CheckRun: 97}
+	run := &cipheroauth.Run{Repository: "example-org/example-repo", CheckRun: 97}
 	for name, test := range map[string]struct {
 		actor model.Actor
 		human bool
@@ -358,7 +358,7 @@ func TestEveryKeyedAnswerNamesItsKey(t *testing.T) {
 	rig := testserver.NewKeyedRig(t, func(run int32, w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.PathValue("thing") == "broken":
-			core.WriteJSON(w, http.StatusInternalServerError, core.ErrorBodyForTest{Code: "BROKEN", Error: "the handler's own failure"})
+			core.WriteJSON(w, http.StatusInternalServerError, apitest.RefusalAnswer{Code: "BROKEN", Error: "the handler's own failure"})
 		case r.PathValue("thing") == "empty":
 			w.WriteHeader(http.StatusNoContent)
 		case r.PathValue("thing") == "large":
@@ -426,7 +426,7 @@ func TestV2KeyOutcomesEchoTheCurrentRequest(t *testing.T) {
 		if response.Code != status || response.Header().Get(contracts.IdempotencyKeyHeader) != key {
 			t.Errorf("%s: status=%d key=%q body=%s, want %d naming %q", name, response.Code, response.Header().Get(contracts.IdempotencyKeyHeader), response.Body.String(), status, key)
 		}
-		if code != "" && apitest.DecodeBody[core.ErrorBodyForTest](t, response).Code != code {
+		if code != "" && apitest.DecodeBody[apitest.RefusalAnswer](t, response).Code != code {
 			t.Errorf("%s: body=%s, want %s", name, response.Body.String(), code)
 		}
 	}
@@ -612,7 +612,7 @@ func TestAFailureAfterACommittedWriteIsAnsweredCommitted(t *testing.T) {
 		if err := write(r.Context(), nil); err != nil {
 			t.Errorf("write: %v", err)
 		}
-		core.WriteJSON(w, http.StatusInternalServerError, core.ErrorBodyForTest{Code: "AFTER_THE_WRITE", Error: "failed after the write"})
+		core.WriteJSON(w, http.StatusInternalServerError, apitest.RefusalAnswer{Code: "AFTER_THE_WRITE", Error: "failed after the write"})
 	})
 	if first := rig.Send(t, "a", nil, "alice", "half"); first.Code != http.StatusInternalServerError {
 		t.Fatalf("first: status=%d, want 500", first.Code)
@@ -665,8 +665,8 @@ func TestAHolderThatLostItsKeyCommitsNoWrite(t *testing.T) {
 	if err := testwait.Receive(t, "the old holder's commit result", slow); !errors.Is(err, core.ErrRequestKeyTakenOverForTest) {
 		t.Fatalf("the slow holder's commit = %v, want %v", err, core.ErrRequestKeyTakenOverForTest)
 	}
-	if first := apitest.AwaitResponse(t, answered); first.Code != http.StatusConflict {
-		t.Fatalf("the slow holder's answer: status=%d body=%s, want 409", first.Code, first.Body.String())
+	if first := apitest.AwaitResponse(t, answered); first.Code != http.StatusConflict || first.Header().Get("Retry-After") != "1" {
+		t.Fatalf("the slow holder's answer: status=%d retry-after=%q body=%s, want 409 with Retry-After: 1", first.Code, first.Header().Get("Retry-After"), first.Body.String())
 	}
 	if writes := rig.Writes(t); len(writes) != 1 || writes[0] != 2 {
 		t.Fatalf("the rig's writes = %v, want the takeover's alone", writes)
@@ -691,7 +691,7 @@ func TestAHolderWhoseKeyWasReleasedSinceLeavesTheNextHolderAlone(t *testing.T) {
 			api.ServerWriteHandlerErrorForTest(s, w, r, core.ErrRequestKeyTakenOverForTest)
 		}, http.StatusConflict},
 		{"it_answers_a_refusal_of_its_own", func(_ *api.ServerForTest, w http.ResponseWriter, _ *http.Request, _ testserver.RigWrite) {
-			core.WriteJSON(w, http.StatusBadRequest, core.ErrorBodyForTest{Code: "OF_THE_OLD_HOLDER", Error: "the old holder refuses"})
+			core.WriteJSON(w, http.StatusBadRequest, apitest.RefusalAnswer{Code: "OF_THE_OLD_HOLDER", Error: "the old holder refuses"})
 		}, http.StatusBadRequest},
 		{"it_fails", func(s *api.ServerForTest, w http.ResponseWriter, r *http.Request, _ testserver.RigWrite) {
 			api.ServerWriteHandlerErrorForTest(s, w, r, errors.New("the old holder fails"))
@@ -1195,7 +1195,7 @@ func TestAKeyedCloseCanRetryAfterDiscoveryAndAnUnreadableCheck(t *testing.T) {
 			} else {
 				checks.Set(apitest.HeadCommit, passed)
 			}
-			apitest.CloseCheckRefusal(t, close(key), http.StatusServiceUnavailable, apitest.CloseCheckUnreadable, "job (unknown, read_failed)")
+			apitest.RequireRefused(t, close(key), http.StatusServiceUnavailable, apitest.CloseCheckUnreadable, "job (unknown, read_failed)")
 			apitest.CloseCheckStatus(t, database, issue, "triage", false)
 			if got := apitest.CountRows(t, database, heldHead, apitest.CloseCheckRepo, issue); got != 1 {
 				t.Fatalf("refused close stored %d discovered heads, want one", got)
@@ -1211,7 +1211,7 @@ func TestAKeyedCloseCanRetryAfterDiscoveryAndAnUnreadableCheck(t *testing.T) {
 			if !unavailable {
 				apitest.SeedExec(t, database, "no whole-read request", `update pull_request_heads set ci_read_whole_sha = null where repo = $1 and number = 91`, apitest.CloseCheckRepo)
 				preview := apitest.DispatchRequest(t, handler, http.MethodPost, apitest.LegionStatusChangePath(issue), map[string]any{"status": "done", "dry_run": true}, "alice")
-				apitest.CloseCheckRefusal(t, preview, http.StatusServiceUnavailable, apitest.CloseCheckUnreadable, "job (unknown, read_failed)")
+				apitest.RequireRefused(t, preview, http.StatusServiceUnavailable, apitest.CloseCheckUnreadable, "job (unknown, read_failed)")
 				if asked := apitest.CiReadWholeSHA(t, database, apitest.CloseCheckRepo, 91); asked != "" {
 					t.Fatalf("the dry run asked for a whole read of %q, want none", asked)
 				}
@@ -1255,7 +1255,7 @@ func TestAReadErrorAfterCIDiscoveryKeepsTheRefresh(t *testing.T) {
 			ctx := t.Context()
 			switch route {
 			case "results":
-				_, _, err := api.ServerReadIssueChecksForTest(served, ctx, issue, checkkit.NoCommitNamedForTest, false, nil, nil)
+				_, _, err := api.ServerReadIssueChecksForTest(served, ctx, issue, checkkit.NoCommitNamedForTest, nil)
 				if !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "read recorded text of block") {
 					t.Fatalf("results read returned %v, want the original block-text query error", err)
 				}
@@ -1268,7 +1268,7 @@ func TestAReadErrorAfterCIDiscoveryKeepsTheRefresh(t *testing.T) {
 			case "keyed close":
 				const key = "close-after-answer-error"
 				close := apitest.KeyedSend(t, handler, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"status": "done"})
-				apitest.CloseCheckRefusal(t, close(key), http.StatusInternalServerError, "INTERNAL")
+				apitest.RequireRefused(t, close(key), http.StatusInternalServerError, "INTERNAL")
 				if got := apitest.CountRows(t, database, `select count(*) from request_keys where idempotency_key = $1 and committed_at is not null`, key); got != 0 {
 					t.Fatalf("the failed close marked %d action keys committed, want none", got)
 				}
@@ -1296,7 +1296,7 @@ func TestAKeyedCloseReplaysAConflict(t *testing.T) {
 		testserver.ForgetCommitPullReads(t, served)
 		close := apitest.KeyedSend(t, handler, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"status": "done"})
 		const key = "retry-close-after-check-conflict"
-		apitest.CloseCheckRefusal(t, close(key), http.StatusConflict, apitest.CloseCheckNotPassing, "k1 (no, no_result)")
+		apitest.RequireRefused(t, close(key), http.StatusConflict, apitest.CloseCheckNotPassing, "k1 (no, no_result)")
 		apitest.CloseCheckStatus(t, database, issue, "triage", false)
 		if got := apitest.CountRows(t, database, `select count(*) from pull_request_heads where repo = $1 and number = 91 and issue_key = $2`, apitest.CloseCheckRepo, issue); got != 1 {
 			t.Fatalf("conflict stored %d discovered heads, want one", got)
@@ -1305,7 +1305,7 @@ func TestAKeyedCloseReplaysAConflict(t *testing.T) {
 			t.Errorf("discovery marked %d request keys committed before the conflict, want none", got)
 		}
 		testserver.CloseCheckResult(t, handler, issue, "k1", "pass", apitest.HeadCommit)
-		apitest.CloseCheckRefusal(t, close(key), http.StatusConflict, apitest.CloseCheckNotPassing, "k1 (no, no_result)")
+		apitest.RequireRefused(t, close(key), http.StatusConflict, apitest.CloseCheckNotPassing, "k1 (no, no_result)")
 		apitest.RequireTaken(t, "new close after recording the check", close(key+"-new"), http.StatusOK)
 		apitest.CloseCheckStatus(t, database, issue, "done", true)
 	})
@@ -1319,11 +1319,11 @@ func TestAKeyedCloseReplaysAConflict(t *testing.T) {
 			"status": "done", "external_links": []map[string]string{{"url": url}},
 		})
 		const key = "retry-close-after-basis-conflict"
-		apitest.CloseCheckRefusal(t, close(key), http.StatusConflict, "ISSUE_CLOSE_BASIS_CHANGED", "save the links")
+		apitest.RequireRefused(t, close(key), http.StatusConflict, "ISSUE_CLOSE_BASIS_CHANGED", "save the links")
 		apitest.CloseCheckStatus(t, database, issue, "triage", false)
 		apitest.LinkPullRequests(t, handler, issue, url)
-		apitest.CloseCheckRefusal(t, close(key), http.StatusConflict, "ISSUE_CLOSE_BASIS_CHANGED", "save the links")
-		apitest.CloseCheckRefusal(t, close(key+"-new"), http.StatusConflict, apitest.CloseCheckNotPassing, "k1 (no, no_result)")
+		apitest.RequireRefused(t, close(key), http.StatusConflict, "ISSUE_CLOSE_BASIS_CHANGED", "save the links")
+		apitest.RequireRefused(t, close(key+"-new"), http.StatusConflict, apitest.CloseCheckNotPassing, "k1 (no, no_result)")
 		apitest.CloseCheckStatus(t, database, issue, "triage", false)
 	})
 }

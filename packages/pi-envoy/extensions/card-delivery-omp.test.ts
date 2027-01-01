@@ -317,13 +317,19 @@ const CardEntrySchema = z.object({
 });
 
 test.skipIf(skip).each([
-  { card: "a card that Oh My Pi still has at the next heartbeat", heartbeatMs: 200, then: [] },
+  {
+    card: "a card that Oh My Pi still has at the next heartbeat",
+    heartbeatMs: 200,
+    commands: [],
+    handOver: "run-active",
+  },
   {
     card: "a card that Oh My Pi drops with a cleared context",
     heartbeatMs: 1_000,
-    then: ["clear_context"],
+    commands: ["clear_context"],
+    handOver: "startup",
   },
-])("an RPC abort leaves $card in the conversation once", async ({ heartbeatMs, then }) => {
+])("an RPC abort leaves $card in the conversation once", async ({ heartbeatMs, commands, handOver }) => {
   const session = await startSession({ heartbeatMs });
   await session.command({ type: "prompt", message: "Start case h." });
   await session.nextTurn("the request that the abort cuts");
@@ -339,7 +345,7 @@ test.skipIf(skip).each([
     return handOversIn(await storedEntries(sessionFile)).length > 0 ? true : undefined;
   });
   await session.heartbeats(2);
-  for (const type of ["abort", ...then]) await session.command({ type });
+  for (const type of ["abort", ...commands]) await session.command({ type });
 
   const woken = await session.nextTurn("the turn that the card gets");
   expect(conversation(woken.request)).toContain(card);
@@ -347,12 +353,12 @@ test.skipIf(skip).each([
   await session.until("the session to settle or to ask the model again", async () =>
     session.turns.length > woken.index + 1 || (await session.state()).isSettled ? true : undefined
   );
-  expect((await lines()).map(({ details }) => details.handOver)).toEqual(["startup"]);
+  expect((await lines()).map(({ details }) => details.handOver)).toEqual([handOver]);
 
   await session.heartbeats(2);
   const last = await probe(session, woken.index + 1);
   const stored = await lines();
-  expect(stored.map(({ details }) => details.handOver)).toEqual(["startup"]);
+  expect(stored.map(({ details }) => details.handOver)).toEqual([handOver]);
   expect(copies(conversation(last))).toBe(copies(JSON.stringify(stored[0]?.content)));
 });
 

@@ -23,6 +23,7 @@ go_test(
     embed = [":actortoken"],
     deps = [
         "//packages/envoy/clock/clocktest",
+        "//packages/envoy/roundtrip",
         "@com_github_go_jose_go_jose_v4//:go-jose",
         "@com_github_go_jose_go_jose_v4//jwt",
     ],

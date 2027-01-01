@@ -5,13 +5,10 @@ import (
 	"slices"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
-func (s RouteShape) HasRequestBody() bool {
-	return s.Request != nil || s.Multipart || s.OpaqueRequest != ""
-}
-
-func (route ApiRoute) RichRefusals(shape RouteShape) []StatusBody {
+func (route ApiRoute) RichRefusals(shape RouteShape) []routing.StatusBody {
 	return WithLayerRefusals(shape.Refusals, route.Decoded(), route.AnswersAmbiguousID(), route.AnswersDeletedDocument())
 }
 
@@ -24,16 +21,16 @@ func (route ApiRoute) AnswersDeletedDocument() bool {
 	})
 }
 
-func WithLayerRefusals(refusals []StatusBody, decoded, ambiguousID, deletedDocument bool) []StatusBody {
+func WithLayerRefusals(refusals []routing.StatusBody, decoded, ambiguousID, deletedDocument bool) []routing.StatusBody {
 	refusals = slices.Clip(refusals)
 	if decoded {
-		refusals = append(refusals, StatusBody{Status: http.StatusBadRequest, Body: QueryKeyUnknownBody{}})
+		refusals = append(refusals, routing.StatusBody{Status: http.StatusBadRequest, Body: routing.QueryKeyUnknownBody{}})
 	}
 	if ambiguousID {
-		refusals = append(refusals, StatusBody{Status: http.StatusConflict, Body: ambiguousIDError{}})
+		refusals = append(refusals, routing.StatusBody{Status: http.StatusConflict, Body: ambiguousIDError{}})
 	}
 	if deletedDocument {
-		refusals = append(refusals, StatusBody{Status: http.StatusGone, Body: ArtifactDeletedBody{}})
+		refusals = append(refusals, routing.StatusBody{Status: http.StatusGone, Body: ArtifactDeletedBody{}})
 	}
 	return refusals
 }

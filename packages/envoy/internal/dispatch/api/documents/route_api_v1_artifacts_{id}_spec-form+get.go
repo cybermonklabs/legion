@@ -6,13 +6,14 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRoute(core.RouteDecl{
 	Method:  http.MethodGet,
 	Pattern: "/api/v1/artifacts/{id}/spec-form",
-	Caller:  core.CallerRule{Kind: core.CallerSignedInForAPI},
-	Sight:   core.SightPathForAPI,
+	Caller:  routing.Caller{Kind: routing.CallerSignedIn},
+	Sight:   routing.SightPath,
 	Description: "Read the form of The Spec in one version of a document, with no side effect: ?version=N, or the latest settled version. " + specFormText +
 		"The version parameter must be an integer from 1 to " + strconv.FormatInt(maxApprovalVersion, 10) +
 		". An invalid version " +
@@ -22,8 +23,8 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		(&Server{Server: s}).getArtifactSpecForm(arg0, arg1)
 	},
 	Successor: core.SuccessorIs(http.MethodGet, "/artifacts/{id}/spec-form"),
-	ID:        &core.IdRoute{Kind: "artifact", NotFound: apicode.ArtifactNotFound},
-	Read:      core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfNoHistoryForAPI},
+	ID:        &routing.IDRoute{Kind: "artifact", NotFound: apicode.ArtifactNotFound},
+	Read:      routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfNoHistory},
 	Shape: core.RouteShape{
 		Status: http.StatusOK, Response: specFormRead{}, Params: specFormQuery{},
 	},

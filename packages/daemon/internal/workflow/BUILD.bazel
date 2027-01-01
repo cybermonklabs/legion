@@ -134,7 +134,7 @@ go_srcs(
     name = "test_go_srcs",
     testonly = True,
     visibility = ["//packages/pi-legion:__pkg__"],
-    deps = [":workflow_test"],
+    deps = [":workflow_test_shard_1"],
 )
 
 # keep

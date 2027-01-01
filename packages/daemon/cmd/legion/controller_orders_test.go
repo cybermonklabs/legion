@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"log/slog"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -17,6 +18,8 @@ import (
 	legionclaim "github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/clicmd"
 	"github.com/sjawhar/legion/daemon/internal/credential"
+	"github.com/sjawhar/legion/daemon/internal/pause"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
@@ -40,7 +43,13 @@ func (o cliOrders) Compact(context.Context, legionclaim.Token, uint64, string) (
 func newControllersDaemon(t *testing.T, done bool) (*operatorDaemon, string) {
 	t.Helper()
 	d := newOperatorDaemon(t, func(opts *api.Options) {
-		opts.Controller, opts.Grants = testpg.CloneStore(t, "legion_cmd_controller"), credential.New(nil)
+		st := testpg.CloneStore(t, "legion_cmd_controller")
+		pauses, err := pause.New(pause.Options{Store: st, Records: record.NewStore(), Project: "LEGION", Log: slog.New(slog.DiscardHandler)})
+		if err != nil {
+			t.Fatalf("build the pause service: %v", err)
+		}
+		opts.Controller, opts.Grants, opts.Pause, opts.DispatchProject = st, credential.New(nil), pauses, "LEGION"
+		opts.State, opts.StateTransactions = pauseState{store: st, now: time.Now}, st.Pool()
 		opts.AgentRun = func(legionclaim.Token, uint64) bool { return true }
 		opts.AgentOrders = cliOrders{done: done}
 		opts.RequestPodUpdate = func(context.Context, string) (api.PodUpdateResponse, error) {
@@ -53,6 +62,7 @@ func newControllersDaemon(t *testing.T, done bool) (*operatorDaemon, string) {
 	d.ready(architectClaim)
 	started := d.startController()
 	t.Setenv("LEGION_DAEMON_URL", d.url)
+	t.Setenv("LEGION_PROJECT", claimsProject)
 	t.Setenv("LEGION_CONTROLLER_SECRET_FILE", writeFile(t, "controller-secret", started+"\n"))
 	return d, started
 }
@@ -99,6 +109,10 @@ func TestTheControllerGivesItsOrdersWithTheSecretItWasStartedWith(t *testing.T) 
 			map[string]string{"claim": string(architectClaim)}, "not compacted: the summary failed\n"},
 		{"a new conversation", true, append([]string{"new-conversation"}, agent...), "/legion/v1/claims/fresh-session",
 			map[string]string{"claim": string(architectClaim)}, "started the agent in a new conversation\n"},
+		{"a stop", true, append([]string{"stop"}, agent...), "/legion/v1/agents/stop",
+			map[string]string{"claim": string(architectClaim)}, "stopped the agent; its state is queued\n"},
+		{"a pause", true, []string{"pause", "--reason", "an outage"}, "/legion/v1/project/pause",
+			map[string]string{"reason": "an outage"}, "project paused: pause 1 since "},
 		{"a replacement of a pod", true, []string{"replace-pod", "--issue", "LEGION-208"}, "/legion/v1/issues/pod-update",
 			map[string]string{"issue": "LEGION-208"}, "opened round round-1: the controller asked for it. Legion replaces the pod once no agent in it is in a turn or has an unfinished task, and nothing else holds the round. Work that is not pushed by then is lost with the pod's disk, unless the new pod keeps the volume\n"},
 		{"a replacement that was asked for before", false, []string{"replace-pod", "--issue", "LEGION-208"}, "/legion/v1/issues/pod-update",
@@ -132,6 +146,76 @@ func TestTheControllerGivesItsOrdersWithTheSecretItWasStartedWith(t *testing.T) 
 	}
 }
 
+func TestTheControllerStartsTheAgentThatItStoppedAgain(t *testing.T) {
+	d, _ := newControllersDaemon(t, true)
+	if code, _, errb := runController(t, "retry", "--claim", string(architectClaim)); code != 1 || !strings.Contains(errb, "the claim is ready") {
+		t.Errorf("a retry of an agent that runs = %d, stderr %q; want 1 and the daemon's reason", code, errb)
+	}
+	if code, _, errb := runController(t, "stop", "--claim", string(architectClaim)); code != 0 {
+		t.Fatalf("legion controller stop = %d, stderr %q; want 0", code, errb)
+	}
+	launches := len(d.runtime.CallsOf("Spawn")) + len(d.runtime.CallsOf("Resume"))
+
+	code, out, errb := runController(t, "retry", "--claim", string(architectClaim))
+
+	if code != 0 || out != "asked for a start of the agent; its state is starting\n" {
+		t.Errorf("legion controller retry = %d, stdout %q, stderr %q; want 0 and an agent that starts", code, out, errb)
+	}
+	if got := len(d.runtime.CallsOf("Spawn")) + len(d.runtime.CallsOf("Resume")); got != launches+1 {
+		t.Errorf("the retry made %d launches, want one", got-launches)
+	}
+}
+
+func TestTheControllerReadsTheStateAndEndsItsOwnPause(t *testing.T) {
+	d, secret := newControllersDaemon(t, true)
+	if code, _, errb := runController(t, "pause", "--reason", "an outage"); code != 0 {
+		t.Fatalf("legion controller pause = %d, stderr %q; want 0", code, errb)
+	}
+
+	code, out, errb := runController(t, "state")
+	if code != 0 || len(stateLines(out, "paused: pause 1 ")) != 1 || !strings.Contains(out, "by the controller") {
+		t.Errorf("legion controller state = %d, stdout %q, stderr %q; want 0 and the controller's pause", code, out, errb)
+	}
+	code, asJSON, errb := runController(t, "state", "--json")
+	var served api.State
+	if err := json.Unmarshal([]byte(asJSON), &served); err != nil || code != 0 || served.Paused == nil {
+		t.Errorf("legion controller state --json = %d, stdout %q, stderr %q (%v); want the state as the daemon serves it", code, asJSON, errb, err)
+	}
+	if strings.Contains(out+asJSON, secret) {
+		t.Error("the state's output holds the controller's secret")
+	}
+
+	if code, out, errb := runController(t, "resume"); code != 0 || !strings.HasPrefix(out, "project resumed: pause 1 ") {
+		t.Errorf("legion controller resume = %d, stdout %q, stderr %q; want 0 and the pause that ended", code, out, errb)
+	}
+	if code, out, errb := runController(t, "state"); code != 0 || out == "" || len(stateLines(out, "paused: ")) != 0 {
+		t.Errorf("the state after the resume = %d, stdout %q, stderr %q; want 0 and no pause", code, out, errb)
+	}
+	d.startController()
+	if code, out, errb := runController(t, "state"); code != 1 || out != "" || !strings.Contains(errb, "403") || !strings.Contains(errb, "Stop its work") {
+		t.Errorf("the state for a controller that a later start replaced = %d, stdout %q, stderr %q; want 1, the daemon's 403 and what to do", code, out, errb)
+	}
+}
+
+// The daemon refuses the state also when it cannot read the controller's record.
+func TestAStateThatTheDaemonCannotGiveEndsNoControllersWork(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/legion/v1/grants" {
+			_ = json.NewEncoder(w).Encode(api.GrantResponse{GrantID: "grant-1"})
+			return
+		}
+		http.Error(w, "the state needs a credential", http.StatusForbidden)
+	}))
+	t.Cleanup(server.Close)
+	t.Setenv("LEGION_DAEMON_URL", server.URL)
+	t.Setenv("LEGION_PROJECT", claimsProject)
+	t.Setenv("LEGION_CONTROLLER_SECRET_FILE", writeFile(t, "controller-secret", "started"))
+
+	if code, out, errb := runController(t, "state"); code != 1 || out != "" || !strings.Contains(errb, "403") || strings.Contains(errb, "Stop its work") {
+		t.Errorf("legion controller state = %d, stdout %q, stderr %q; want 1 and the daemon's refusal alone", code, out, errb)
+	}
+}
+
 // newAnsweringDaemon gives each order the answer that order makes.
 func newAnsweringDaemon(t *testing.T, order func() any) {
 	t.Helper()
@@ -159,12 +243,56 @@ func TestACompactionIsAwaitedLongerThanTheOtherOrders(t *testing.T) {
 	})
 
 	code, _, errb := runController(t, "cancel-turn", "--claim", string(architectClaim), "--turn", "turn-7")
-	if code != 1 || !strings.Contains(errb, "not answered within the --wait bound of 1s") {
-		t.Errorf("a cancel that got no answer = %d, stderr %q; want 1 after the wait", code, errb)
+	if code != 1 || !strings.Contains(errb, "not answered within the --wait bound of 1s") || !strings.Contains(errb, "Read `legion controller state --json`") {
+		t.Errorf("a cancel that got no answer = %d, stderr %q; want 1 after the wait, and the controller's own command for the state", code, errb)
 	}
 	time.AfterFunc(2*time.Second, func() { close(ended) })
 	if code, out, errb := runController(t, "compact", "--claim", string(architectClaim)); code != 0 || out != "compacted the conversation\n" {
 		t.Errorf("a compaction that took longer = %d, stdout %q, stderr %q; want its answer", code, out, errb)
+	}
+}
+
+func TestAnOrderWhoseAnswerIsLostSaysThatItMayBeDone(t *testing.T) {
+	const mayBeDone = "the daemon may have done it all the same. Read `legion controller state --json` before you send it again"
+	for name, tc := range map[string]struct {
+		answer func(http.ResponseWriter)
+		said   bool
+	}{
+		"the connection breaks": {func(http.ResponseWriter) { panic(http.ErrAbortHandler) }, true},
+		"half an answer": {func(w http.ResponseWriter) {
+			w.Header().Set("Content-Length", "400")
+			_, _ = w.Write([]byte(`{"state":`))
+		}, true},
+		"a proxy's timeout":                       {func(w http.ResponseWriter) { http.Error(w, "upstream timed out", http.StatusGatewayTimeout) }, true},
+		"a field that this command does not know": {func(w http.ResponseWriter) { _, _ = w.Write([]byte(`{"later":1}`)) }, true},
+		"the daemon's own refusal": {func(w http.ResponseWriter) {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_ = json.NewEncoder(w).Encode(api.Failure{Code: "NOT_READY", Error: "the daemon starts"})
+		}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/legion/v1/grants" {
+					_ = json.NewEncoder(w).Encode(api.GrantResponse{GrantID: "grant-1"})
+					return
+				}
+				tc.answer(w)
+			}))
+			t.Cleanup(server.Close)
+			t.Setenv("LEGION_DAEMON_URL", server.URL)
+			t.Setenv("LEGION_CONTROLLER_SECRET_FILE", writeFile(t, "controller-secret", "started"))
+
+			for _, order := range [][]string{{"pause", "--reason", "an outage"}, {"resume"}, {"stop", "--claim", string(architectClaim)}} {
+				code, out, errb := runController(t, order...)
+				if code != 1 || out != "" || errb == "" || strings.Contains(errb, mayBeDone) != tc.said {
+					t.Errorf("legion controller %s = %d, stdout %q, stderr %q; want 1, and that the daemon may have done it: %t", order[0], code, out, errb, tc.said)
+				}
+			}
+			server.Close()
+			if code, _, errb := runController(t, "resume"); code != 1 || strings.Contains(errb, "may have done it") {
+				t.Errorf("an order to a daemon that is gone = %d, stderr %q; want 1 and no word that it may be done", code, errb)
+			}
+		})
 	}
 }
 
@@ -175,6 +303,33 @@ func TestANewConversationThatDidNotStartIsNotCalledStarted(t *testing.T) {
 
 	if code, out, errb := runController(t, "new-conversation", "--claim", string(architectClaim)); code != 0 || out != refused+"\n" {
 		t.Errorf("the order = %d, stdout %q, stderr %q; want 0 and the daemon's sentence alone, %q", code, out, errb, refused)
+	}
+}
+
+// A retry during a pause sets the work of the agent ready and starts nothing.
+func TestARetryThatStartedNothingSaysSo(t *testing.T) {
+	const notStarted = "the project is paused, so the agent was not started again"
+	newAnsweringDaemon(t, func() any { return api.AgentActionResponse{State: "stopped", PhaseNotRestarted: notStarted} })
+
+	if code, out, errb := runController(t, "retry", "--claim", string(architectClaim)); code != 0 || out != notStarted+"\n" {
+		t.Errorf("the retry = %d, stdout %q, stderr %q; want 0 and the daemon's sentence alone, %q", code, out, errb, notStarted)
+	}
+}
+
+// Only the refusal of its secret tells a controller that another one took its place.
+func TestALoginThatTheDaemonCannotServeEndsNoControllersWork(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+		_ = json.NewEncoder(w).Encode(api.Failure{Code: "GRANT_MINT_FAILED", Error: "the store does not answer"})
+	}))
+	t.Cleanup(server.Close)
+	t.Setenv("LEGION_DAEMON_URL", server.URL)
+	t.Setenv("LEGION_CONTROLLER_SECRET_FILE", writeFile(t, "controller-secret", "started"))
+
+	code, out, errb := runController(t, "stop", "--claim", string(architectClaim))
+
+	if code != 1 || out != "" || !strings.Contains(errb, "GRANT_MINT_FAILED") || strings.Contains(errb, "Stop its work") {
+		t.Errorf("the order = %d, stdout %q, stderr %q; want 1 and the daemon's refusal alone", code, out, errb)
 	}
 }
 
@@ -194,8 +349,8 @@ func TestAControllerThatWasReplacedGivesNoOrder(t *testing.T) {
 
 	code, _, errb := runController(t, "compact", "--claim", string(architectClaim))
 
-	if code != 1 || !strings.Contains(errb, "INVALID_CONTROLLER_CAPABILITY") {
-		t.Errorf("the replaced controller's order = %d, stderr %q; want 1 with INVALID_CONTROLLER_CAPABILITY", code, errb)
+	if code != 1 || !strings.Contains(errb, "INVALID_CONTROLLER_CAPABILITY") || !strings.Contains(errb, "Stop its work") || strings.Contains(errb, "may have done it") {
+		t.Errorf("the replaced controller's order = %d, stderr %q; want 1 with INVALID_CONTROLLER_CAPABILITY and what to do", code, errb)
 	}
 	if slices.ContainsFunc(d.requests(), func(seen legiontest.SeenRequest) bool { return seen.Path == "/legion/v1/claims/compact" }) {
 		t.Error("the order reached the daemon")

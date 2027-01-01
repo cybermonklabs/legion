@@ -63,6 +63,7 @@ type Event struct {
 // event's insert stores: a field of another JSON type reads as absent.
 type Payload struct {
 	ID, AskID, ReplyTo, InReplyTo, SessionID, ArtifactID, Target string
+	PreviousSessionID                                            string
 	// AnchorArtifactID is anchor.artifact_id.
 	AnchorArtifactID string
 	// NamedTargets are the strings of named_targets, in their order.
@@ -92,19 +93,20 @@ func DecodePayload(raw []byte) (Payload, error) {
 		return Payload{}, fmt.Errorf("decode an event's payload: %w", err)
 	}
 	payload := Payload{
-		ID:               stringOf(fields["id"]),
-		AskID:            stringOf(fields["ask_id"]),
-		ReplyTo:          stringOf(fields["reply_to"]),
-		InReplyTo:        stringOf(fields["in_reply_to"]),
-		SessionID:        stringOf(fields["session_id"]),
-		ArtifactID:       stringOf(fields["artifact_id"]),
-		Target:           stringOf(fields["target"]),
-		AnchorArtifactID: stringOf(objectOf(fields["anchor"])["artifact_id"]),
-		Quiet:            string(fields["quiet"]) == "true",
-		Pending:          string(fields["pending"]) == "true",
-		Mentions:         len(listOf(fields["mentions"])) > 0,
-		Under:            stringOf(fields["under"]),
-		AskedOf:          stringOf(fields["asked_of"]),
+		ID:                stringOf(fields["id"]),
+		AskID:             stringOf(fields["ask_id"]),
+		ReplyTo:           stringOf(fields["reply_to"]),
+		InReplyTo:         stringOf(fields["in_reply_to"]),
+		SessionID:         stringOf(fields["session_id"]),
+		PreviousSessionID: stringOf(fields["previous_session_id"]),
+		ArtifactID:        stringOf(fields["artifact_id"]),
+		Target:            stringOf(fields["target"]),
+		AnchorArtifactID:  stringOf(objectOf(fields["anchor"])["artifact_id"]),
+		Quiet:             string(fields["quiet"]) == "true",
+		Pending:           string(fields["pending"]) == "true",
+		Mentions:          len(listOf(fields["mentions"])) > 0,
+		Under:             stringOf(fields["under"]),
+		AskedOf:           stringOf(fields["asked_of"]),
 	}
 	for _, target := range listOf(fields["named_targets"]) {
 		if value, ok := stringValue(target); ok {
@@ -170,7 +172,7 @@ func listOf(raw json.RawMessage) []json.RawMessage {
 }
 
 // Arm is one arm of the write's statement: a row of the route table. Order is its place among the
-// arms, Route its number in the table ("1", "2", "3", "4a" … "4g", "5", "6", "7", "8", "9"), and Select a
+// arms, Route its number in the table ("1", "2", "3", "4a" … "4g", "5", "6", "7", "8", "9", "10"), and Select a
 // select of (reason, kind, addressee, rank) that may name the statement's CTEs e and owner. Where
 // Follows is set, Select also answers follows: whether the addressee is of the comment's thread
 // and has not left it. Where Undecided is set, Select answers undecided last: whether nothing but an
@@ -187,7 +189,7 @@ type Arm struct {
 // admit, in the table's order, each value an arm reads bound through bind, which answers the
 // statement's placeholder for it. A controller feed takes arm 8 alone, its project's controller
 // role, whether it notifies or not. Of every other event, arms 1 to 4g apply only to one that
-// notifies and is not a targeted message, and arms 5 to 7 and 9 to any, as eventDestinations
+// notifies and is not a targeted message, and arms 5 to 7, 9 and 10 to any, as eventDestinations
 // (internal/dispatch/outbox) applies them. The route, claimant and unrouted gates are SQL over
 // owner, so they read the routing at the commit, as arm 8 reads the event's project there, and
 // the leave, claim and mention rules are SQL inside each Select. A payload id that an arm reads as
@@ -213,13 +215,14 @@ func Arms(event Event, rules Rules, bind func(value any) string) ([]Arm, error) 
 	a.followers()
 	a.answerParties()
 	a.previousClaimant()
+	a.checkInSessions()
 	return a.arms, nil
 }
 
 // MayAdmitArm reports whether an event of eventType that notifies where notify can admit an arm
 // whatever its payload holds: arms 1 to 4g need it to notify, arms 5 to 7 apply only to the types
-// of an ask, a comment and a claim change, arm 8 to a controller feed and arm 9 to an unsubscribe
-// request. Arms admits no arm for any other event, so its writer need not decode its payload.
+// of an ask, a comment and a claim change, arm 8 to a controller feed, arm 9 to an unsubscribe
+// request and arm 10 to a check-in change. Arms admits no arm for any other quiet event.
 func MayAdmitArm(eventType string, notify bool) bool {
 	if notify {
 		return true
@@ -227,7 +230,7 @@ func MayAdmitArm(eventType string, notify bool) bool {
 	switch eventType {
 	case "ask.edited", "ask.resolved", "ask.answered", "ask.handed_back",
 		"comment.created", "comment.resolved", "comment.reopened", "comment.edited", "comment.deleted",
-		"issue.claimed", "issue.released", unsubscribeRequest, controllerFeed:
+		"issue.claimed", "issue.released", unsubscribeRequest, controllerFeed, "check_in.changed":
 		return true
 	}
 	return false
@@ -526,6 +529,17 @@ func (a *armBuilder) requestedSession() {
 	}
 	a.add(11, "9", `
 select 'author' as reason, 'session' as kind, `+a.text(session)+` as addressee, 0 as rank`)
+}
+
+func (a *armBuilder) checkInSessions() {
+	current, previous := a.event.Payload.SessionID, a.event.Payload.PreviousSessionID
+	if a.event.Type != "check_in.changed" || current == "" && previous == "" {
+		return
+	}
+	a.add(16, "10", `
+	select 'check-in-change' as reason, 'session' as kind, named.session_id as addressee, named.rank
+	from unnest(`+a.bind([]string{current, previous})+`::text[]) with ordinality as named (session_id, rank)
+	where named.session_id <> ''`)
 }
 
 func (a *armBuilder) followers() {

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"reflect"
 	"slices"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup/forms"
@@ -13,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/catchup/mailrules"
 	"github.com/sjawhar/envoy/internal/catchup/stores"
 	"github.com/sjawhar/envoy/internal/catchup/topics"
-	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -35,7 +35,8 @@ func (c *Calls) List(ctx context.Context, conns stores.Conns, caller Caller, req
 	}
 	call := &listCall{
 		Calls: c, store: store, conns: conns, caller: caller, request: request, change: changeOf(request), listID: newID(),
-		names: slices.DeleteFunc(slices.Clone(request.Replaces), tooLongForAKey), writePresence: writePresence,
+		names: slices.DeleteFunc(slices.Clone(request.Replaces), func(name string) bool { return name == caller.Session || tooLongForAKey(name) }),
+		began: c.settings.Clock.Now(), writePresence: writePresence,
 	}
 	if code := mailrules.CheckListRequestSize(call.change); code != "" {
 		return native.SessionListResult{}, &Refused{Code: code}
@@ -85,8 +86,6 @@ func (c *Calls) Queue(ctx context.Context, conns stores.Conns, session string) (
 	}
 }
 
-func tooLongForAKey(session string) bool { return len(session) > exchange.MaxSessionBytes }
-
 type listCall struct {
 	*Calls
 	store   *stores.Store
@@ -97,6 +96,8 @@ type listCall struct {
 	record  moveRecord
 	listID  string
 	names   []string
+	leftOut []string
+	began   time.Time
 
 	writePresence func(context.Context) error
 	present       bool
@@ -131,7 +132,11 @@ func (c *listCall) try(ctx context.Context) (native.SessionListResult, error) {
 	switch decision.Status {
 	case native.SessionListStatusStored:
 		return c.take(ctx, at, came, decision)
-	case native.SessionListStatusChanged, native.SessionListStatusNoList:
+	case native.SessionListStatusChanged:
+		kept, _ := c.namesOf(ctx, c.store, at.Session)
+		countLeftOut(&at.NewestList, kept)
+		return resultOf(decision, at, told{Scope: stated}), nil
+	case native.SessionListStatusNoList:
 		return resultOf(decision, at, told{Scope: stated}), nil
 	case native.SessionCallRefusalListTooLarge:
 		return native.SessionListResult{}, &Refused{Code: decision.Status}
@@ -149,7 +154,7 @@ func (c *listCall) decide(ctx context.Context, at lists.State, came stay, stated
 	var verdicts []mailrules.TopicVerdict
 	if named := slices.Concat(change.Add, came.old); len(named) != 0 {
 		private := c.settings.Private.List(ctx, c.conns)
-		verdicts = topics.Judge(at.Session, c.caller.Scope, c.settings.MayFollow, private, named)
+		verdicts = topics.Judge(at.Session, c.caller.Scope, c.settings.MayFollow, at.Log.Info.Config.Subjects, private, named)
 	}
 	return mailrules.ChangeList(mailrules.ListFacts{
 		Current: lastEntry(at, stated), LastWrite: mailrules.LastListWrite(at.Newest), LogID: at.Log.Name, NewListID: c.listID,
@@ -164,7 +169,8 @@ func unknownSession(at lists.State, numbers mailrules.MailboxNumbers) bool {
 }
 
 func (c *listCall) take(ctx context.Context, at lists.State, came stay, decision mailrules.ListDecision) (native.SessionListResult, error) {
-	if at.Newest != nil && at.Newest.Kind == kindHandover {
+	covers := at.Newest != nil && at.Newest.Kind == kindHandover
+	if covers && !c.request.Start {
 		return native.SessionListResult{}, &lists.TryAgain{Why: "another session reads the mail of this one"}
 	}
 	scope, err := native.EncodeTokenAnswer(c.caller.Scope)
@@ -177,13 +183,20 @@ func (c *listCall) take(ctx context.Context, at lists.State, came stay, decision
 		}
 		c.present = true
 	}
-	var replaced stores.Replaced
-	if len(c.names) != 0 {
-		if replaced, err = c.settings.Keeper.Replaces(ctx, c.store, at.Session, c.names, at.Record.Unfinished); err != nil {
+	kept, err := c.stateNames(ctx, at)
+	if err != nil && (c.request.Start || len(c.names) != 0) {
+		return native.SessionListResult{}, err
+	}
+	behind := c.names
+	if c.request.Start {
+		behind = append(namesIn(kept), c.names...)
+	}
+	if covers {
+		if at, err = c.wakes(ctx, at, behind); err != nil {
 			return native.SessionListResult{}, err
 		}
 	}
-	noted, err := c.note(ctx, at, came, decision, replaced)
+	noted, err := c.note(ctx, at, came, decision, behind)
 	if err != nil {
 		return native.SessionListResult{}, err
 	}
@@ -196,16 +209,43 @@ func (c *listCall) take(ctx context.Context, at lists.State, came stay, decision
 		by.RestsOn = mailrules.HeartbeatListSequence(lastEntry(at, mailrules.ListRights{}))
 	}
 	list := forms.Body(before(at), next, by)
-	if len(c.names) != 0 {
-		list.LeftOut, list.LeftOutSince = replaced.LeftOut, replaced.LeftOutSince
-	}
+	countLeftOut(&list, kept)
 	written, err := c.settings.Keeper.Write(ctx, c.store, noted, lists.Next{List: list, Kind: kindList, Why: lists.Change, Base: at.Base})
 	if err != nil {
 		return native.SessionListResult{}, err
 	}
 	endsMark := noted.Mark != nil && written.Mark == nil
 	decision.Gap = mailrules.ListAnswerGap(decision.Status, at.BaseLost, endsMark, written.Gap)
-	return resultOf(decision, written, told{Scope: c.caller.Scope, Replaces: c.request.Replaces, Saved: came.saved}), nil
+	beside := told{Scope: c.caller.Scope, Saved: came.saved}
+	switch {
+	case c.request.Replaces != nil:
+		beside.Replaced, kept = c.takeOver(ctx, c.store, asker{at: written, scope: c.caller.Scope, began: c.began}, c.request.Replaces)
+	case c.request.Start:
+		kept, _ = c.openNames(ctx, c.store, written, nil)
+	}
+	c.endLeftOut(ctx, c.store, written, at.Session, mailrules.LeftOutOf(kept, slices.Concat(c.leftOut, written.Record.Unfinished)))
+	countLeftOut(&written.NewestList, kept)
+	return resultOf(decision, written, beside), nil
+}
+
+func (c *listCall) stateNames(ctx context.Context, at lists.State) (mailrules.Names, error) {
+	if len(c.names) == 0 {
+		return c.namesOf(ctx, c.store, at.Session)
+	}
+	now := c.settings.Clock.Now().UnixMilli()
+	var stated mailrules.NamesTaken
+	err := c.changeNames(ctx, c.store, at.Session, func(held mailrules.Names) (mailrules.Names, bool) {
+		stated = mailrules.TakeNames(at.Session, held, mailrules.StatedNames(held, c.names, now), at.Record.Unfinished)
+		return stated.Names, stated.Write
+	})
+	c.leftOut = append(c.leftOut, stated.Out...)
+	return stated.Names, err
+}
+
+func countLeftOut(list *listentry.List, names mailrules.Names) {
+	if names.LeftOut != 0 {
+		list.LeftOut, list.LeftOutSince = names.LeftOut, &names.LeftOutSince
+	}
 }
 
 func before(at lists.State) *listentry.List {
@@ -215,9 +255,12 @@ func before(at lists.State) *listentry.List {
 	return &at.NewestList
 }
 
-func (c *listCall) note(ctx context.Context, at lists.State, came stay, decision mailrules.ListDecision, replaced stores.Replaced) (lists.State, error) {
+func (c *listCall) note(ctx context.Context, at lists.State, came stay, decision mailrules.ListDecision, behind []string) (lists.State, error) {
 	edit := func(record *stores.Session) error {
 		record.ContextID = c.caller.ContextID
+		if came.Gap || came.SetPlace {
+			record.MoveLost = came.moveLost
+		}
 		if came.SetPlace {
 			record.Place.Seq, record.Place.LogSeq, record.Place.LogID = came.Place.Seq, came.Place.LogSeq, ""
 			if came.Place.Seq != 0 && came.Place.LogID != at.Log.Name {
@@ -229,12 +272,7 @@ func (c *listCall) note(ctx context.Context, at lists.State, came stay, decision
 		if c.request.Start && (c.request.Replaces != nil || decision.NewSession) {
 			record.StatedRecordsID = at.RecordAt.StoreID
 		}
-		if len(c.names) != 0 {
-			forms.PutUnfinished(record, c.names)
-			if left := unfinished(at.Session, record.Unfinished, c.names, replaced); len(left) != len(record.Unfinished) {
-				record.Unfinished, record.Leaving = left, nil
-			}
-		}
+		forms.PutUnfinished(record, behind)
 		return nil
 	}
 	if gap := c.owedGap(at, came, decision); gap != nil {
@@ -251,27 +289,6 @@ func (c *listCall) note(ctx context.Context, at lists.State, came stay, decision
 		return at, nil
 	}
 	return c.settings.Keeper.Note(ctx, c.store, at, edit)
-}
-
-func unfinished(own string, standing, names []string, replaced stores.Replaced) []string {
-	left := make(map[string]bool, len(replaced.Sessions))
-	for _, each := range replaced.Sessions {
-		left[each.Session] = true
-	}
-	if replaced.ClosedAt != nil {
-		for _, name := range slices.Concat(standing, names) {
-			left[name] = true
-		}
-	}
-	delete(left, own)
-	var out []string
-	for _, name := range slices.Concat(standing, names) {
-		if left[name] {
-			delete(left, name)
-			out = append(out, name)
-		}
-	}
-	return out
 }
 
 func (c *listCall) owedGap(at lists.State, came stay, decision mailrules.ListDecision) *mailrules.Gap {

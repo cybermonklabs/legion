@@ -3,7 +3,6 @@ package prompts
 import (
 	"os"
 	"regexp"
-	"slices"
 	"strings"
 	"testing"
 
@@ -142,11 +141,17 @@ func TestOnlyTheFixAgentPushesToTheBranchDuringACIFix(t *testing.T) {
 
 // The reviewer sends `pass` or `fail` to Dispatch as its verdict. So no sentence of the reviewer's
 // composed text, in either review mode and with either backend's part, uses a form of the word
-// approve, or the words request changes or changes requested in any spelling
-// (dispatch://INFRA-4192/spec#b-r-reviewer-verdict). The one exception is a sentence about the
-// approvals that Dispatch records for a spec or a plan. The rule for a merge of the base keeps its
-// words until INFRA-4192's B rewrites it (R5: "Both branches of the forward-merge rule key on the
-// verdict that the reviewer sent at the earlier head"), and B deletes forwardMergeUntilB.
+// approve, or the words request changes or changes requested in any spelling, with any Unicode
+// White_Space or Dash character or format character between the two words
+// (dispatch://INFRA-4192/spec#b-r-reviewer-verdict). Before it searches, the test replaces listed
+// sentences with the marker [exempt]: every copy of each sentence about the approvals that Dispatch
+// records for a spec or a plan, which R5 exempts, and one copy of each sentence of the rule for a
+// merge of the base, which keeps its words until INFRA-4192's B rewrites it (R5: "Both branches of
+// the forward-merge rule key on the verdict that the reviewer sent at the earlier head"). A second
+// copy of a sentence of that rule stays in the text, and the search finds its word. No listed
+// sentence has to be in the text, so an edit can reword or remove one. No searched pattern matches
+// across the marker, and the marker cannot form a listed sentence with the text around it. Change B
+// deletes forwardMergeUntilB when it rewrites those lines.
 func TestTheReviewersTextUsesNoFormOfApproveAndNoRequestChanges(t *testing.T) {
 	t.Parallel()
 	specOrPlanApprovals := []string{
@@ -161,14 +166,13 @@ func TestTheReviewersTextUsesNoFormOfApproveAndNoRequestChanges(t *testing.T) {
 	}
 	forwardMergeUntilB := []string{
 		"A merge of the base under a standing approval.",
-		"Compare the pull request's own changes with the changes that the earlier approval covered.",
-		"A resolution that only combines the approved changes with the changes from the base adds no new pull request change.",
-		"If the merge introduces a defect, or loses required work from either parent, post `REQUEST_CHANGES`.",
-		"If `reviewDecision` is `APPROVED` and the earlier approval covers all of the pull request's own changes, post one `COMMENT` review that names the merge you read.",
-		"Do not post a new `APPROVE`.",
-		"This includes a repository that requires a fresh approval after a push.",
 	}
-	words := regexp.MustCompile(`(?i)approv\w*|\brequest(?:s|ed|ing)?[\s\pZ_*-]*(?:for[\s\pZ_*-]+)?changes\b|\bchanges[\s\pZ_*-]*request(?:s|ed|ing)?\b`)
+	// gap is what may stand between the two words: each character that Unicode 18's PropList.txt
+	// gives White_Space (\s, \pZ, U+000B and U+0085) or Dash (\p{Pd}, which holds the ASCII hyphen,
+	// and U+2053, U+207B, U+208B, U+2212 and U+10D6E), every format character (\p{Cf}, such as the
+	// soft hyphen), and the _ and * of `REQUEST_CHANGES` and Markdown.
+	gap := `[\s\x{0B}\x{85}\pZ\p{Pd}\x{2053}\x{207B}\x{208B}\x{2212}\x{10D6E}\p{Cf}_*]`
+	words := regexp.MustCompile(`(?i)approv\w*|\brequest(?:s|ed|ing)?` + gap + `*(?:for` + gap + `+)?changes\b|\bchanges` + gap + `*request(?:s|ed|ing)?\b`)
 	var modes []Options
 	for _, review := range reviews {
 		modes = append(modes, Options{Review: review}, Options{Review: review, TaskByCommand: true})
@@ -203,11 +207,11 @@ func TestTheReviewersTextUsesNoFormOfApproveAndNoRequestChanges(t *testing.T) {
 				}
 				text += "\n" + string(part)
 			}
-			for _, sentence := range slices.Concat(specOrPlanApprovals, forwardMergeUntilB) {
-				if count := strings.Count(text, sentence); count != 1 {
-					t.Errorf("the reviewer's text in %s mode holds %q %d times; want it once, the one copy the list exempts", mode, sentence, count)
-				}
-				text = strings.Replace(text, sentence, "", 1)
+			for _, sentence := range specOrPlanApprovals {
+				text = strings.ReplaceAll(text, sentence, "[exempt]")
+			}
+			for _, sentence := range forwardMergeUntilB {
+				text = strings.Replace(text, sentence, "[exempt]", 1)
 			}
 			lines := strings.Split(text, "\n")
 			for _, at := range words.FindAllStringIndex(text, -1) {

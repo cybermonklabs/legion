@@ -3,11 +3,11 @@
 # must fail: TestTheRenderCheckRefusesEachDeliveryFault/inputs-from-the-layout
 --- a/packages/envoy/infra/core/accounts.go
 +++ b/packages/envoy/infra/core/accounts.go
-@@ -182,15 +182,6 @@
+@@ -215,15 +215,6 @@
  	c := checkInputs{
  		Step:     in.Layout.Step,
  		Captures: map[string][]string{},
--		Families: reviewed.Families(),
+-		Families: reviewed.FamiliesAt(string(in.Layout.Step)),
 -	}
 -	for _, a := range in.Layout.Accounts {
 -		if a.JetStream == nil {

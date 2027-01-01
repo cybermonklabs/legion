@@ -12,10 +12,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/taskway"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -112,7 +110,7 @@ func TestProjectPauseKeepsTheRunningWorkerAndController(t *testing.T) {
 	}
 }
 
-func TestProjectPauseHoldsCommandTaskAndKeepsBacklogStoppedOnResume(t *testing.T) {
+func TestProjectPauseStartsNothingAndKeepsBacklogStoppedOnResume(t *testing.T) {
 	t.Parallel()
 	t.Run("operator", func(t *testing.T) { checkPauseAndBacklog(t, false) })
 	t.Run("controller", func(t *testing.T) { checkPauseAndBacklog(t, true) })
@@ -130,26 +128,7 @@ func checkPauseAndBacklog(t *testing.T, controllerActs bool) {
 	_, secret := r.controllerUpWithSecret()
 	controller := r.claim(r.controller())
 
-	launch := startTaskLaunchRow(worker.Token, worker.Session, worker.Generation)
-	launch.Issue = active
-	registry := taskway.NewRegistry()
-	registry.Ordered(worker.Token, taskway.Run{Generation: worker.Generation, PodUID: worker.Locator.Sandbox.PodUID})
-	runs := newTaskwayRuns()
-	runs.serve(taskway.NewAgents(), registry, func(claim.Token, supervise.Event) bool { return true },
-		&endRecorder{}, r.clock.Now, quietLogger())
-	authority := &startTaskAuthority{eligible: true, current: []store.SavedTaskLaunch{launch}}
 	w := &workflowRuntime{bootStore: r.st, dispatchProject: r.cfg.Project, projectID: r.project}
-	runs.decide(startTaskLaunches{rows: []store.SavedTaskLaunch{launch}}, func(token claim.Token) (supervise.Claim, bool) {
-		m, found := r.supervisor().Machine(token)
-		if !found {
-			return supervise.Claim{}, false
-		}
-		return m.Published(), true
-	}, w.taskWorkHold, authority)
-	ask := func(id string) shimwire.LauncherStartTaskAnswer {
-		return runs.StartTask(r.ctx, worker.Token, worker.Locator.Sandbox.PodUID,
-			shimwire.LauncherStartTask{ID: id, Generation: worker.Generation, Session: worker.Session})
-	}
 
 	beforePause := len(r.rt.launches())
 	pauseProject, resumeProject := r.pauseProject, r.resumeProject
@@ -200,9 +179,6 @@ func checkPauseAndBacklog(t *testing.T, controllerActs bool) {
 				before.Role, before.Generation, before.Session, after.State, after.Generation, after.Session)
 		}
 	}
-	if got := ask("while-paused"); got.State != shimwire.StartTaskWait || got.Launch != nil || authority.asked != 0 {
-		t.Errorf("during Pause the command task answered %+v and asked Dispatch %d times, want wait without authority read", got, authority.asked)
-	}
 	if allowed, err := w.taskLaunchAllowed(r.ctx, queued); allowed || err != nil {
 		t.Errorf("the task launch before Resume = %t, %v, want held", allowed, err)
 	}
@@ -236,10 +212,6 @@ func checkPauseAndBacklog(t *testing.T, controllerActs bool) {
 	if resumed := resumeProject().Pause; resumed.ID != held.ID || resumed.EndedAt == nil ||
 		resumed.EndedBy == nil || *resumed.EndedBy != actor {
 		t.Fatalf("Resume = %+v, want Pause %d ended by %+v", resumed, held.ID, actor)
-	}
-	if got := ask("after-resume"); got.State != shimwire.StartTaskMayStart || got.Launch == nil ||
-		got.Launch.TaskLaunch != launch.TaskLaunch || got.Launch.BindingID != launch.BindingID || authority.asked != 1 {
-		t.Errorf("after Resume the command task answered %+v and asked Dispatch %d times, want its original binding read once", got, authority.asked)
 	}
 	if allowed, err := w.taskLaunchAllowed(r.ctx, parked); allowed || err != nil {
 		t.Errorf("the Backlog task launch after Resume = %t, %v, want stopped", allowed, err)

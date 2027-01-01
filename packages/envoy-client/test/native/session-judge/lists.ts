@@ -104,6 +104,10 @@ export function replacesOlder(facts: Facts): Facts {
     : facts;
 }
 
+/** @internal The first list under other rights signs in as a start does. */
+const isSignIn = ({ rights, storedList }: Facts, request: ListRequest): boolean =>
+  ("start" in request && request.start) || storedList?.rights !== rights;
+
 export function listedFacts(
   facts: Facts,
   call: number,
@@ -161,6 +165,7 @@ export function listedFacts(
   next = {
     ...next,
     storedList: { call, rights, list: result.list },
+    signedInOn: isSignIn(facts, request) ? facts.link : facts.signedInOn,
     mayAsk: false,
     firstList:
       first === undefined || first.rights !== rights || first.list.log_id !== result.list.log_id

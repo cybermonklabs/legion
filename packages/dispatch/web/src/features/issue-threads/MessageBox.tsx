@@ -1,20 +1,20 @@
-import type { CreateMessageInput } from "@legion/contracts";
+import type { CreateMessageInput, DeliveryCapability, Message } from "@legion/contracts";
 import { Button, GrowingTextarea } from "@legion/design/ui";
 import { cancelListTabExit } from "@legion/proof-editor/list-tab-exit";
-import type { MutationKey } from "@tanstack/react-query";
+import { hashKey, type MutationKey } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useRef } from "react";
 
 import { ApiError, api } from "../../api/client";
-import type { DeliveryCapability, Message } from "../../api/types";
 import { heldField, heldPress, useHeldThroughAnswer } from "../../components/held-press";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
+import { resetTextareaHistory, useTextareaHistory } from "../../hooks/textarea-history";
 import { useSending } from "../../hooks/useSending";
+import { ownWords } from "../../lib/own-words";
 import { pageComposer, pageFailedText, pageLineField } from "../../theme/classes";
 import { composerNameOf } from "../conversation/composer-names";
-import { deliveryModesOf } from "../conversation/delivery";
+import { deliveryCapabilities, deliveryModesOf } from "../conversation/delivery";
 import { deliveryPlan } from "../conversation/send-request";
-import { resetTextareaHistory, useTextareaHistory } from "../conversation/textarea-history";
 import { textareaListNewline } from "../conversation/textarea-list-keys";
 import { textareaListKey } from "../conversation/textarea-list-tab";
 import { useUnsentDrafts } from "../conversation/unsent-drafts";
@@ -26,9 +26,11 @@ import {
 } from "../refs/agent-registry";
 import { partyOfAddress } from "../refs/party-mention";
 import { roleHolders } from "../refs/role-holders";
-import { ownWords, useQuoteIntake, useQuotePlacement } from "../threads/quote-reply";
+import { useQuoteIntake, useQuotePlacement } from "../threads/quote-reply";
 import { type ThreadMessage, threadMessageWrite } from "../threads/thread-message-write";
+import { retryCanHelp, stoppedNote } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
+import { REPLY_SEND_WORDS, SEND_KIND_WORDS } from "../writes/write-words";
 import { MESSAGE_WORDS } from "./message-words";
 
 export interface MessageAddress {
@@ -92,7 +94,7 @@ export function MessageBox({
   const { agents, current } = useAgentStates(addressNames([target]), false);
   const recipient = current && target !== undefined ? listedRecipient(agents, target) : undefined;
   const takesNoMessage =
-    recipient !== undefined && deliveryModesOf(recipient.capabilities ?? []).length === 0;
+    recipient !== undefined && deliveryModesOf(deliveryCapabilities(recipient)).length === 0;
   const write = useKeyedWrite<Message, MessagePress, unknown, ThreadMessage>({
     detail: (press) => ({ body: press.body, issueKey }),
     inline: true,
@@ -110,6 +112,9 @@ export function MessageBox({
     },
     write: (press, bounds) => api.createMessage(issueKey, press.input, bounds),
   });
+  const { made, what } =
+    write.variables?.input.in_reply_to === undefined ? SEND_KIND_WORDS.message : REPLY_SEND_WORDS;
+  const doubted = stoppedNote(write, what, made);
   useEffect(() => {
     if (autoFocus) field.current?.focus();
   }, [autoFocus]);
@@ -121,7 +126,9 @@ export function MessageBox({
   const empty = ownWords(body).trim() === "";
   const send = () => {
     if (empty || sendHeld() || address === undefined) return;
-    write.mutate({ body, input: messageInput(words, address) });
+    const press = { body, input: messageInput(words, address) };
+    if (write.isError && hashKey([press]) === hashKey([write.variables])) write.retry();
+    else write.mutate(press);
   };
   return (
     <form
@@ -133,7 +140,7 @@ export function MessageBox({
     >
       {}
       <div className="flex min-w-0 items-end gap-2">
-        <div className={`touch-floor:min-w-[44px] ${pageLineField}`}>
+        <div className={`touch-floor:min-w-[44px] touch-floor:pb-0 ${pageLineField}`}>
           <GrowingTextarea
             focusShownBy="container"
             label={label}
@@ -179,27 +186,30 @@ export function MessageBox({
       ) : null}
       {write.isError && !sending ? (
         <p className={`flex flex-wrap items-center gap-2 text-sm ${pageFailedText}`} role="alert">
-          {write.error instanceof ApiError ? (
+          {doubted === undefined && write.error instanceof ApiError ? (
             <span data-author-text="">{write.error.message}</span>
           ) : (
             <span data-page-chrome="">
-              {address?.inReplyTo === undefined
-                ? MESSAGE_WORDS.message_not_sent
-                : MESSAGE_WORDS.reply_not_sent}
+              {doubted ??
+                (address?.inReplyTo === undefined
+                  ? MESSAGE_WORDS.message_not_sent
+                  : MESSAGE_WORDS.reply_not_sent)}
             </span>
           )}
-          <Button
-            data-page-chrome=""
-            onClick={
-              heldPress(held, () => {
-                if (!sendingNow()) write.retry();
-              }).onClick
-            }
-            pending={held}
-            variant="link"
-          >
-            {MESSAGE_WORDS.retry}
-          </Button>
+          {retryCanHelp(write.error) ? (
+            <Button
+              data-page-chrome=""
+              onClick={
+                heldPress(held, () => {
+                  if (!sendingNow()) write.retry();
+                }).onClick
+              }
+              pending={held}
+              variant="link"
+            >
+              {MESSAGE_WORDS.retry}
+            </Button>
+          ) : null}
         </p>
       ) : null}
     </form>

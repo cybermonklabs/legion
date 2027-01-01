@@ -12,7 +12,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	deliverylog "github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/legionseed"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -285,15 +284,7 @@ func (r *seedRun) writeLegion(ctx context.Context) error {
 	if err := r.writeLegionFacts(ctx, project, tuples); err != nil {
 		return err
 	}
-	if err := r.writeLegionFilings(ctx, project); err != nil {
-		return err
-	}
-	drained, err := deliverylog.DrainPending(ctx, r.database.Pool)
-	if err != nil {
-		return fmt.Errorf("drain the changes the stored rows logged: %w", err)
-	}
-	fmt.Fprintf(r.out, "  delivery changes drained %d\n", drained)
-	return nil
+	return r.writeLegionFilings(ctx, project)
 }
 
 func (r *seedRun) writeLegionObservations(ctx context.Context, project string) error {

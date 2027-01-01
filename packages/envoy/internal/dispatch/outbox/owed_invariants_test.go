@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -101,19 +101,8 @@ func TestPlanMemoizationAnswersAFailedReadWithItsErrorAlone(t *testing.T) {
 
 func TestCountPagesReadOneSnapshotAndCountPendingRowsOnce(t *testing.T) {
 	t.Parallel()
-	for _, mode := range deliveryWriteModes() {
-		t.Run(mode, func(t *testing.T) {
-			t.Parallel()
-			requireOneSnapshotOfPagesAndPendingRows(t, mode)
-		})
-	}
-}
-
-func requireOneSnapshotOfPagesAndPendingRows(t *testing.T, mode string) {
-	t.Helper()
 	const events = 2*owedReadPage + 1
 	base := storetest.Open(t)
-	deliveryWriteActivate(t, base, mode)
 	seedCountPages(t, base, events)
 	oweDelivery(t, base, nil, "pending", time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC))
 	if _, err := base.Pool.Exec(t.Context(), `insert into outbox_role_copy_expiries
@@ -125,7 +114,7 @@ func requireOneSnapshotOfPagesAndPendingRows(t *testing.T, mode string) {
 	gate.Arm(func(data pgx.TraceQueryStartData) bool { return strings.HasPrefix(data.SQL, "fetch forward ") },
 		func(context.Context, *pgx.Conn) {
 			for _, query := range []string{
-				"update " + deliveryWriteRelation(mode) + " set published_at = now() where id in (select id from events where seq % 2 = 0)",
+				"update event_delivery_state set published_at = now() where id in (select id from event_delivery where seq % 2 = 0)",
 				"update issues set route = null where key = 'T-1'",
 				"update delivery_intents set state = 'sent'",
 				"update outbox_role_copy_expiries set settled_at = now(), outcome = 'skipped'",
@@ -158,8 +147,7 @@ func TestACountThatFailsAtItsLastReadServesNothing(t *testing.T) {
 		kinds, err = reader.kinds(ctx)
 		return err
 	})
-	var sqlErr *pgconn.PgError
-	if !errors.As(err, &sqlErr) || sqlErr.Code != "42P01" || !strings.Contains(err.Error(), "count the pending deliveries and expired role copies") || kinds != nil {
+	if !store.ReadSQLState(err).Is(pgerrcode.UndefinedTable) || !strings.Contains(err.Error(), "count the pending deliveries and expired role copies") || kinds != nil {
 		t.Fatalf("the failed last read lost its cause or returned kinds: %v, %v", err, kinds)
 	}
 	if held := database.Pool.Stat().AcquiredConns(); held != 0 {
@@ -172,18 +160,7 @@ func TestACountThatFailsAtItsLastReadServesNothing(t *testing.T) {
 
 func TestCountPagesKeepTheOldestAgeAndLeaveOutPendingEvents(t *testing.T) {
 	t.Parallel()
-	for _, mode := range deliveryWriteModes() {
-		t.Run(mode, func(t *testing.T) {
-			t.Parallel()
-			requireOldestAgeWithoutPendingEvents(t, mode)
-		})
-	}
-}
-
-func requireOldestAgeWithoutPendingEvents(t *testing.T, mode string) {
-	t.Helper()
 	database := storetest.Open(t)
-	deliveryWriteActivate(t, database, mode)
 	seedCountPages(t, database, 2*owedReadPage+1)
 	oldest := time.Date(2026, 11, 30, 0, 0, 0, 0, time.UTC)
 	for _, query := range []string{
@@ -207,29 +184,13 @@ func requireOldestAgeWithoutPendingEvents(t *testing.T, mode string) {
 
 func TestTheOwedCursorsAvoidPublishedHistoryScans(t *testing.T) {
 	t.Parallel()
-	for _, mode := range deliveryWriteModes() {
-		t.Run(mode, func(t *testing.T) {
-			t.Parallel()
-			requireOwedCursorsAvoidHistory(t, mode)
-		})
-	}
-}
-
-func requireOwedCursorsAvoidHistory(t *testing.T, mode string) {
-	t.Helper()
 	base := storetest.Open(t)
-	deliveryWriteActivate(t, base, mode)
 	seedIssue(t, base, "T-1", new("session:s1"))
-	inserted := "case when n between 2 and 20001 then now() end"
-	if mode == "state-only" {
-		inserted = "null::timestamptz"
-	}
 	for _, query := range []string{
-		`insert into events (issue_key, seq, type, actor, payload, notify, published_at, created_at)
+		`insert into events (issue_key, seq, type, actor, payload, notify, created_at)
 		 select 'T-1', n, 'message.created', '{"kind":"user","id":"alice"}',
 		        case when n = 20002 then '{"pending":true}'::jsonb else '{"body":"count"}'::jsonb end,
-		        true, ` + inserted + `,
-		        timestamptz '2026-12-01 00:00:00+00' + n * interval '1 millisecond'
+		        true, timestamptz '2026-12-01 00:00:00+00' + n * interval '1 millisecond'
 		 from generate_series(1, 21002) n`,
 		`update event_delivery_state set published_at = now()
 		 where published_at is null and id in (select id from events where seq between 2 and 20001)`,

@@ -31,6 +31,10 @@ func DispatchPayloadSummary(owner, kind, detail string) string {
 
 func IsDispatchIssueEvent(kind string) bool { return strings.HasPrefix(kind, "issue.") }
 
+// StrategicPriorityFields are the members of an issue, and of an event of one, that tell its strategic priorities. No message
+// that Dispatch publishes has one.
+func StrategicPriorityFields() []string { return []string{"advances", "advances_revision"} }
+
 const (
 	dispatchPlanRecorded    = "plan.recorded"
 	dispatchArtifactVersion = "artifact.version"

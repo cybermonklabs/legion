@@ -67,6 +67,7 @@ func deliveryRowPaused(t *testing.T) {
 	requireFrames(t, gone.receive(t, 1), e0)
 	awaitAcked(t, c.a.consumers, s.id, e0Seq)
 	c.register(t, s, "the heartbeat before the session falls silent", wantUnchangedPath)
+	awaitRelayPassEnd(t, c.a.relays)
 
 	gone.silent.Store(true)
 	e1, _ := c.a.storeEvent(t, agent)

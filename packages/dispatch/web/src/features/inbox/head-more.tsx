@@ -16,7 +16,7 @@ import type { DispatchReferenceRoute } from "../refs/routes";
 import { WorkspaceLink } from "../refs/WorkspaceLink";
 import { roveFocus } from "../shell/roving";
 import { type AssignFacts, HeadAssign } from "./AssignToMe";
-import { HeadActsContext } from "./head-acts";
+import { HeadActsContext, HeadMenuSectionContext } from "./head-acts";
 
 const ITEMS = '[role="menuitem"], [role="menuitemcheckbox"]';
 
@@ -60,6 +60,7 @@ export function AskMoreMenu({
   reference,
   refusalIn,
   reviews,
+  sectionOf,
   sessionAuthor,
 }: {
   acts?: { readonly className: string; readonly of: string } | undefined;
@@ -74,6 +75,7 @@ export function AskMoreMenu({
   reference: DispatchReferenceRoute | undefined;
   refusalIn?: HTMLElement | null;
   reviews?: { readonly artifactId: string; readonly issueKey: string | null } | undefined;
+  sectionOf?: string | undefined;
   sessionAuthor: { id: string; title?: string; tmux?: string } | undefined;
 }): ReactNode {
   const [open, setOpen] = useState(false);
@@ -85,12 +87,21 @@ export function AskMoreMenu({
   const [failureHost, setFailureHost] = useState<HTMLSpanElement | null>(null);
   const tooltips = useTooltips();
   const headActs = useContext(HeadActsContext);
+  const menuSection = useContext(HeadMenuSectionContext);
   const shutAndHandOn = (to: HTMLElement | undefined) => {
     setOpen(false);
     (to ?? trigger.current)?.focus({ preventScroll: true });
   };
+  const closeMenu = () => {
+    const menu = panel.current;
+    if (menu !== null && (!menu.hidden || menu.contains(menu.ownerDocument.activeElement))) {
+      shutAndHandOn(undefined);
+    }
+  };
+  const section = sectionOf === undefined ? null : menuSection(sectionOf, closeMenu);
   const empty =
     (acts === undefined || headActs(acts.of) === null) &&
+    section === null &&
     assign === undefined &&
     onNextChange === undefined &&
     onShowInDocument === undefined &&
@@ -179,6 +190,11 @@ export function AskMoreMenu({
         {acts === undefined ? null : (
           <span className={`flex flex-col empty:hidden ${acts.className}`}>
             {headActs(acts.of, () => shutAndHandOn(undefined))}
+          </span>
+        )}
+        {!open || section === null ? null : (
+          <span className="flex flex-col empty:hidden" data-head-menu-section="">
+            {section}
           </span>
         )}
         {onSkipToAnswer === undefined ? null : (
@@ -305,10 +321,8 @@ export function AskMoreMenu({
         <ReviewsDialog
           artifactId={reviews.artifactId}
           issueKey={reviews.issueKey}
-          onClose={() => {
-            setReviewsOpen(false);
-            trigger.current?.focus();
-          }}
+          onClose={() => setReviewsOpen(false)}
+          restoreFocusTo={() => trigger.current}
         />
       )}
     </span>

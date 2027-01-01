@@ -29,6 +29,7 @@ import {
   movementWithHeightTransition,
   observeAskHeight,
 } from "./ask-card-height";
+import { readsBlocks, readsTextWithBlocks } from "./document-reads";
 import { indexedBlockAsk, selectEditorQuote } from "./editor";
 import { releaseModelCalls, resetFakeModel, setModelRules } from "./fake-model-helpers";
 import { holdRequests } from "./held-press";
@@ -48,7 +49,7 @@ const REWRITTEN_PARAGRAPHS = [
   "So the choice is this: should the flip audit run before the ledger moves, or should the move go first and the audit check it once the export lets go of its lock? The second way keeps the export on its schedule, but it lets a bad move stand until the audit reaches that row, which on a busy night can be the next morning.",
 ] as const;
 
-const VIEWPORT = { height: 900, width: 1440 };
+const VIEWPORT = { height: 900, width: 1360 };
 const BLOCK_VIEWPORT = { ...VIEWPORT, height: 840 };
 const STEP_PX = 16;
 const STILL_PX = 1;
@@ -357,7 +358,7 @@ function movesInto(
     const px = to - from;
     const canFollowHeight = measure === "height" || measure === "answer" || measure === "options";
     const step =
-      measureTransition && canFollowHeight && after.heightMotion !== undefined
+      px !== 0 && measureTransition && canFollowHeight && after.heightMotion !== undefined
         ? movementWithHeightTransition(px, after.heightMotion)
         : px;
     return [{ at, measure, px: Math.round(step * 10) / 10 }];
@@ -524,7 +525,8 @@ async function holdDraftAt(page: Page, askId: string, marker: string): Promise<v
         const response = await networkFetch(...request);
         if (
           response.body === null ||
-          new URL(response.url, location.href).pathname !== `/api/v2/asks/${id}/rewrites/stream`
+          response.headers.get("content-type") !== "text/event-stream" ||
+          new URL(response.url, location.href).pathname !== `/api/v2/asks/${id}/rewrite`
         ) {
           return response;
         }
@@ -559,8 +561,8 @@ async function holdDraftAt(page: Page, askId: string, marker: string): Promise<v
 async function pressRewrite(page: Page, askId: string): Promise<string> {
   const answered = page.waitForResponse(
     (response) =>
-      response.request().method() === "POST" &&
-      new URL(response.url()).pathname === `/api/v2/asks/${askId}/rewrites`
+      response.request().method() === "PUT" &&
+      new URL(response.url()).pathname === `/api/v2/asks/${askId}/rewrite`
   );
   await page.keyboard.press("r");
   const response = await answered;
@@ -823,6 +825,13 @@ test("the placement check distinguishes jumps from easing across a gap", () => {
   );
   expect(() => expectNoJump(cancelled, 500, still)).toThrow(/largest movement/);
   expect(() => expectNoJump(transition, 500, still)).not.toThrow();
+
+  const stationaryAnswer = transition.map((sample) => ({ ...sample, answer: 600 }));
+  const jumpedAnswer = stationaryAnswer.map((sample, index) =>
+    index < 200 ? sample : { ...sample, answer: 633 }
+  );
+  expect(() => expectNoJump(jumpedAnswer, 500, still)).toThrow(/largest movement.*answer/);
+  expect(() => expectNoJump(stationaryAnswer, 500, still)).not.toThrow();
 });
 
 const PLAIN_BACKGROUND = PARAGRAPHS[0];
@@ -1026,7 +1035,8 @@ async function allowNullDraft(page: Page, askId: string): Promise<void> {
       const response = await networkFetch(...request);
       if (
         response.body === null ||
-        new URL(response.url, location.href).pathname !== `/api/v2/asks/${id}/rewrites/stream`
+        response.headers.get("content-type") !== "text/event-stream" ||
+        new URL(response.url, location.href).pathname !== `/api/v2/asks/${id}/rewrite`
       ) {
         return response;
       }
@@ -1063,9 +1073,7 @@ test("the original toggle works before the editor receives the saved Rewrite", a
     const opened = await openPlace(page, "document page", seeded);
     await placeBeforePress(page, opened, "document page");
     await page.route(
-      (url) =>
-        url.pathname === `/api/v1/artifacts/${seeded.artifactId}/text` &&
-        url.searchParams.has("blocks"),
+      (url) => readsTextWithBlocks(url, seeded.artifactId),
       (route) => route.fulfill({ status: 503 })
     );
     editor.hold();
@@ -1149,8 +1157,9 @@ for (const scenario of [
       let requestedStream = false;
       if (noDraft) {
         await page.route(
-          (url) => url.pathname === `/api/v2/asks/${seeded.askId}/rewrites/stream`,
+          (url) => url.pathname === `/api/v2/asks/${seeded.askId}/rewrite`,
           async (route) => {
+            if (route.request().method() !== "GET") return route.fallback();
             requestedStream = true;
             await resumeStream.promise;
             await route.continue().catch(() => undefined);
@@ -1588,8 +1597,9 @@ test("a mounted decision holds saved geometry through question DOM batches", asy
     const room = await holdEditorMessages(page, seeded.artifactId);
     let requestedStream = false;
     await page.route(
-      (url) => url.pathname === `/api/v2/asks/${seeded.askId}/rewrites/stream`,
+      (url) => url.pathname === `/api/v2/asks/${seeded.askId}/rewrite`,
       async (route) => {
+        if (route.request().method() !== "GET") return route.fallback();
         requestedStream = true;
         await resumeStream.promise;
         await route.continue().catch(() => undefined);
@@ -2003,7 +2013,8 @@ for (const refused of [false, true]) {
       const stale = await page.evaluate(
         async ({ askId, at }) => {
           const response = await fetch(
-            `/api/v2/asks/${askId}/rewrites/stream?at=${encodeURIComponent(at)}`
+            `/api/v2/asks/${askId}/rewrite?at=${encodeURIComponent(at)}`,
+            { headers: { Accept: "text/event-stream" } }
           );
           const reader = response.body?.getReader();
           if (!reader) throw new Error("the Rewrite stream has no body");
@@ -2558,7 +2569,7 @@ for (const { action, place, fits } of [
           );
         const [read, blocks, parts] = await Promise.all([
           afterReload((url) => url.pathname === readPath),
-          afterReload((url) => url.pathname === `/api/v1/artifacts/${seeded.artifactId}/blocks`),
+          afterReload((url) => readsBlocks(url, seeded.artifactId)),
           afterReload(
             (url) =>
               url.pathname === "/api/v1/references" &&

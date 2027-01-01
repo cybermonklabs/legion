@@ -153,7 +153,20 @@ func frameJSON(t *testing.T, v any) string {
 	return string(data)
 }
 
+type publishedIssueEvent struct{ model.IssueEventPayload }
+
+func (event publishedIssueEvent) MarshalJSON() ([]byte, error) {
+	stored, err := json.Marshal(event.IssueEventPayload)
+	if err != nil {
+		return nil, err
+	}
+	return contracts.WithoutMembers(stored, contracts.StrategicPriorityFields()...)
+}
+
 func frameIssueEvent(project, typ string, payload any) model.Event {
+	if issue, ok := payload.(model.IssueEventPayload); ok {
+		payload = publishedIssueEvent{IssueEventPayload: issue}
+	}
 	key := project + "-1"
 	return model.Event{ID: 41, IssueKey: &key, Project: project, Seq: 7, Type: typ, Actor: framePerson,
 		Notify: true, CreatedAt: frameCreated, Payload: payload}
@@ -556,22 +569,18 @@ func directPostFrames(t *testing.T) map[string]string {
 			payload["deliveries"] = []model.CommentDelivery{attempt(1, "steer", "failed"), attempt(2, "steer", "pending")}
 			delivery["attempt"] = 2
 		},
-	} {
-		frames["a direct post: "+name] = post(edit)
-		frames["a direct post: "+name+textLeftOut] = withTextLeftOut(t, post(edit, longBody))
-	}
-	for name, whole := range map[string]string{
-		"a long post to the session": post(longBody),
-		"a long post to another session": post(longBody, func(_ *model.Event, payload, delivery map[string]any) {
+		"a long post to the session": longBody,
+		"a long post to another session": func(event *model.Event, payload, delivery map[string]any) {
+			longBody(event, payload, delivery)
 			other, theirs := "ses_w", attempt(1, "steer", "sent")
 			theirs.Target, theirs.SessionID = "session:"+other, &other
 			payload["direct_session_id"], delivery["target"] = other, theirs.Target
 			payload["mentions"] = []model.Mention{{Target: theirs.Target, Delivery: "steer", SessionID: &other}}
 			payload["deliveries"] = []model.CommentDelivery{theirs}
-		}),
+		},
 	} {
-		frames["a direct post: "+name] = whole
-		frames["a direct post: "+name+textLeftOut] = withTextLeftOut(t, whole)
+		frames["a direct post: "+name] = post(edit)
+		frames["a direct post: "+name+textLeftOut] = withTextLeftOut(t, post(edit, longBody))
 	}
 	return frames
 }
@@ -619,7 +628,7 @@ func listenerEvents(t *testing.T) map[string]string {
 		}),
 		"dead letter: an issue's event": frameJSON(t, model.Event{
 			ID: 49, IssueKey: new("CORE-12"), Type: "issue.created", Actor: alice, Notify: true, CreatedAt: stored,
-			Payload: model.IssueEventPayload{Issue: model.Issue{Key: "CORE-12", Project: "CORE", Number: 12, Title: phrase, Status: "todo"}},
+			Payload: publishedIssueEvent{IssueEventPayload: model.IssueEventPayload{Issue: model.Issue{Key: "CORE-12", Project: "CORE", Number: 12, Title: phrase, Status: "todo"}}},
 		}),
 		"dead letter: a message event a raw role publish carries": frameJSON(t, model.Event{
 			ID: 47, IssueKey: new("CORE-12"), Type: "message.created", Actor: alice, CreatedAt: stored,

@@ -150,6 +150,7 @@ The reconcile pass runs only in legacy serving ([CI lane controls](/legion/dispa
   The CI bucket expires an old request with no delete marker, so the watch forgets any request older than the bucket's `MaxAge`.
 
 - Keep `ENVOY_CI_VERIFY=on` on the listener wherever its settlement must see required commit statuses, in both serving modes.
+  The exception is a listener older than its Dispatch: [the release order](#release-order) says when to keep it off there.
   Except for a completed GitHub Actions suite whose run count the record still holds, a record cannot tell "no more checks" from "their webhooks never reached me".
   A commit status that a GitHub Actions job posts can land seconds before the job's last check run completes.
   The verify read brings a run that GitHub never delivered only where GitHub had created the run before that read.
@@ -169,9 +170,13 @@ The reconcile pass runs only in legacy serving ([CI lane controls](/legion/dispa
 
 - An existing verify stop ends at its retry time, where it has one, or sooner when a new observation changes the snapshot, a guarded clear succeeds or the record expires.
 
-- Deploy Dispatch before the listener and roll the listener back first.
+- <a id="release-order"></a>Deploy Dispatch before the listener and roll the listener back first, with `ENVOY_CI_VERIFY` off while only Dispatch stores `ended_at`, as releases from 80.2.0 on do; where a release adds a later field of `listenerFirst` in `packages/envoy/internal/cistore/stored_fields_test.go`, deploy the listener first and roll Dispatch back first.
   With `ENVOY_CI_VERIFY=on`, beside a Dispatch that drops claim IDs, the listener settles no head that needs a verify read.
   Beside a Dispatch that writes a finished suite without GitHub's run count, a head whose record has no other count settles up to 6 hours late, once a newer Dispatch answers the listener's next request for a read.
+  A listener drops each stored field that it does not know, and for a field of `listenerFirst`, Dispatch's write that puts it back can void the listener's claim again and again.
+  So beside a listener that does not store the end of a workflow attempt (`ended_at`), a head with a second attempt can stay without a settlement while `ENVOY_CI_VERIFY` is on.
+  Turn it off at the listener before you deploy a Dispatch that stores `ended_at` beside such a listener, and before you roll the listener back to such a release.
+  While it is off, a head can settle without a run that GitHub never delivered or without a required commit status, so set it on again, wherever it was on, once the listener stores the field too, or Dispatch no longer does.
 
 - The `records` count on the `ci reconcile pass` line includes writes that are not repairs.
 

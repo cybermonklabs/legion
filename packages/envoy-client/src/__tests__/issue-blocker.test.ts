@@ -42,7 +42,7 @@ const server = Bun.serve({
       if (pathname === "/api/v2/issues/ACME-1" && request.method === "PATCH") {
         if (reply !== undefined) return reply();
         const issue = routeAnswer(ISSUE_ROUTE, { ...ISSUE, ...answer });
-        if (older) delete issue.needs;
+        if (older) delete issue["needs"];
         return Response.json(issue);
       }
       return Response.json({ error: `unexpected ${request.method} ${pathname}` }, { status: 500 });
@@ -134,7 +134,7 @@ describe("issue blocker add and remove", () => {
     expect(code, stdout).toBe(0);
     const body = patchBody();
     expect(Object.keys(body).sort()).toEqual(["actor", "needs_add"]);
-    expect(body.needs_add).toEqual(["ACME-2", "ACME-3"]);
+    expect(body["needs_add"]).toEqual(["ACME-2", "ACME-3"]);
     expect(stdout.split("\n")[0]).toBe(
       "ACME-1: blocked by ACME-2, ACME-3, ACME-4; added ACME-2; already blocked by ACME-3"
     );
@@ -158,7 +158,7 @@ describe("issue blocker add and remove", () => {
     expect(code, stdout).toBe(0);
     const body = patchBody();
     expect(Object.keys(body).sort()).toEqual(["actor", "needs_remove"]);
-    expect(body.needs_remove).toEqual(["ACME-3", "ACME-4"]);
+    expect(body["needs_remove"]).toEqual(["ACME-3", "ACME-4"]);
     expect(stdout.split("\n")[0]).toBe(
       "ACME-1: blocked by ACME-2; removed ACME-3; not blocked by ACME-4"
     );

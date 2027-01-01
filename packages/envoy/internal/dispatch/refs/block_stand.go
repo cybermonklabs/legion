@@ -33,6 +33,10 @@ func (s blockStand) stale() bool {
 	return *s.storeVersion != *s.latestIndexed
 }
 
+func (s blockStand) projectsTheStore() bool {
+	return s.version != nil && s.storeVersion != nil && *s.version == *s.storeVersion && !s.owed && !s.stale()
+}
+
 func (s blockStand) indexedAt(version, rule int) blockStand {
 	latest := version
 	if s.latestIndexed != nil && *s.latestIndexed > latest {
@@ -69,6 +73,8 @@ func (b BlockIndexing) queueStand(batch *store.WriteBatch) {
 			b.artifactID, b.version)
 	})
 }
+
+const RevisionFenceLock = `select 1 from document_block_versions where artifact_id = $1 for no key update`
 
 var RevisionFenceStatement = `
 		insert into document_block_versions (artifact_id, version, store_version, windows_owed_at) values ($1, $2, $2, now())

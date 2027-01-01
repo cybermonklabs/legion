@@ -19,12 +19,15 @@ import {
   reviewArtifact,
   rewriteAsk,
   snoozeAsk,
+  uploadIssueFile,
   withOpenedAsk,
 } from "./api";
 import { badgeOf, rewriteRule, rewriteText } from "./ask-card";
 import { CARD_PARTS, drawnParts, expectOnePlaceEach, settledParts, watchParts } from "./card-parts";
 import { recordClipboard } from "./clipboard";
+import { readsDocument } from "./document-reads";
 import { releaseModelCalls, setModelRules } from "./fake-model-helpers";
+import { versionPath } from "./file-kinds";
 import { listOf, listTrigger, pickFromList } from "./filters";
 import { expectNoteOverTheHead, expectWholeReason, headBand } from "./head-note";
 import { attachShot, drawer } from "./inbox-drawer";
@@ -862,7 +865,7 @@ test("the question and its options stay where they are first drawn while the car
   const { id, key } = await seedQuestion();
   const gate = Promise.withResolvers<void>();
   const held: string[] = [];
-  const ownReads = new RegExp(`^/api/v1/(asks/${id}|issues/${key})(/|$)`, "u");
+  const ownReads = new RegExp(`^/api/v[12]/(asks/${id}|issues/${key})(/|$)`, "u");
   await page.route(
     (url) => ownReads.test(url.pathname),
     async (route) => {
@@ -915,7 +918,7 @@ for (const { covers, width } of [
     const firstApproved = covers === "two documents, the first approved,";
     const { id } = await seedApproval({ specApproved: firstApproved, withVerification: two });
     const { promise: held, resolve: release } = Promise.withResolvers<void>();
-    await page.route("**/api/v1/artifacts/**", async (route) => {
+    await page.route(/\/api\/v[12]\/artifacts\//u, async (route) => {
       await held;
       await route.continue();
     });
@@ -1356,6 +1359,11 @@ test("at 1440 px nothing under a picture in the question moves when the picture 
     project: "CARD",
     title: "Lease mirror: hand a refused lease back",
   });
+  const { artifact } = await uploadIssueFile(issue.key, {
+    bytes: new TextEncoder().encode(LEASE_MAP),
+    contentType: "image/svg+xml",
+    name: "lease-map",
+  });
   const ask = await createAsk(
     issue.key,
     {
@@ -1366,11 +1374,14 @@ test("at 1440 px nothing under a picture in the question moves when the picture 
   );
   const gate = Promise.withResolvers<void>();
   let asked = 0;
-  await page.route(/\/artifacts\/lease-map\/versions\/1/u, async (route) => {
-    asked += 1;
-    await gate.promise;
-    await route.fulfill({ body: LEASE_MAP, contentType: "image/svg+xml" });
-  });
+  await page.route(
+    ({ pathname }) => pathname === versionPath(artifact),
+    async (route) => {
+      asked += 1;
+      await gate.promise;
+      await route.fulfill({ body: LEASE_MAP, contentType: "image/svg+xml" });
+    }
+  );
   const card = await openCard(page, 1440, ask.id);
   const picture = card.locator("[data-ask-question]").getByRole("img", { name: "Lease map" });
   await expect(picture, "the picture in the question").toHaveCount(1);
@@ -2175,7 +2186,7 @@ for (const width of [1440, 390]) {
     page,
   }) => {
     const seeded = await seedType("decision");
-    const refusedRead = "**/api/v1/artifacts/*";
+    const refusedRead = (url: URL) => readsDocument(url);
     await page.route(refusedRead, (route) =>
       route.fulfill({
         body: JSON.stringify({
@@ -2617,6 +2628,46 @@ for (const type of CARD_TYPES) {
 }
 
 for (const width of [1440, 390]) {
+  // SLOW(>=2s): one decision with six replies seeded, then read while its document still changes.
+  test(`a control the reader tabs to from a decision's foot at ${width} px stays in sight while the document still changes`, async ({
+    page,
+  }) => {
+    await page.addInitScript(() => {
+      const plain = window.setTimeout;
+      window.setTimeout = ((run: TimerHandler, ms?: number, ...rest: unknown[]) =>
+        plain(run, ms === 3_000 ? 60_000 : ms, ...rest)) as typeof window.setTimeout;
+      let changes = 0;
+      window.setInterval(() => {
+        const heading = document.querySelector("[data-ask-documents] h1");
+        if (heading === null) return;
+        changes += 1;
+        heading.setAttribute("data-test-change", String(changes));
+      }, 50);
+      Object.assign(window, { documentChanges: () => changes });
+    });
+    const changes = () => page.evaluate<number>("documentChanges()");
+    const card = await openType(page, width, await seedType("decision"));
+    await expect(
+      card
+        .locator("[data-ask-documents]")
+        .getByText(/^Step 24:/)
+        .first(),
+      "the document drawn"
+    ).toBeVisible();
+    await heldFoot(card).getByRole("textbox").first().focus();
+    await page.keyboard.press("Shift+Tab");
+    await expect
+      .poll(() => scroller(page).evaluate((column) => column.contains(document.activeElement)), {
+        message: "the focus moved from the foot into the column",
+      })
+      .toBe(true);
+    const seen = await changes();
+    await expect.poll(changes, { message: "later changes" }).toBeGreaterThan(seen + 4);
+    await expect(page.locator(":focus"), "the control with the focus").toBeInViewport();
+  });
+}
+
+for (const width of [1440, 390]) {
   // SLOW(>=2s): one thread to an agent seeded, then three replies sent from its foot.
   test(`at ${width} px a reply to an agent says Reply sent only once the agent's session took it, and else that it waits or why it failed`, async ({
     page,
@@ -2707,7 +2758,7 @@ test("at 1024 px Un-snooze hands its focus to Snooze, More copies the reference 
   );
 });
 
-// SLOW(>=2s): one question seeded, its card read at 1024 and 1440 px awake and snoozed, and its clock pressed at each.
+// SLOW(>=2s): one question seeded, its card read at 1024 and 1360 px awake and snoozed, and its clock pressed at each.
 test("in a head too narrow for Snooze's words, a snoozed question's clock wears the tint of a control that is on, in the box of the clock that snoozes, and one press takes the snooze back", async ({
   page,
 }) => {
@@ -2731,7 +2782,7 @@ test("in a head too narrow for Snooze's words, a snoozed question's clock wears 
       };
     });
   };
-  for (const width of [1024, 1440]) {
+  for (const width of [1024, 1360]) {
     const at = `at ${width} px`;
     await page.setViewportSize({ height: 900, width });
     await page.goto(`${INBOX}&item=${ask.id}`);

@@ -3,7 +3,7 @@ import { LATE_STARTS, LATER_STARTS, searchOrders } from "../../test/native/role-
 import { endTimes, hasEnded } from "../native/role";
 import { RoleActor } from "../native/role-actor";
 
-const DEPTH = Number(process.env.LEGION_TEST_ROLE_DEPTH ?? 1);
+const DEPTH = Number(process.env["LEGION_TEST_ROLE_DEPTH"] ?? 1);
 
 for (const [what, starts, atLeast] of [
   ["later start", LATER_STARTS, 300],

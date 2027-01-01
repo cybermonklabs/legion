@@ -1,3 +1,4 @@
+import type { DisplayTree } from "@legion/contracts";
 import { drawCellLineWidths, type ProseMirrorNode } from "@legion/proof-editor/display";
 import { OUTLINE_HIDDEN_ATTR } from "@legion/proof-editor/fold-anchor";
 import {
@@ -11,8 +12,6 @@ import {
   useState,
 } from "react";
 import { createPortal } from "react-dom";
-
-import type { DisplayTree } from "../../api/types";
 import { keepTheReadersPlace } from "../doc/readers-place";
 import type { AskBlockHost } from "../doc/typed-block-drawing";
 import { drawAgentTimestamps } from "./agent-timestamps";
@@ -769,6 +768,7 @@ export function MarkdownPortals({
           ) : (
             <DispatchPicture
               caption={picture.caption}
+              inText
               linked={picture.linked}
               linkRoute={picture.linkRoute}
               route={picture.route}

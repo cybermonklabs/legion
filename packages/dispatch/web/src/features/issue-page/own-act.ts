@@ -1,7 +1,6 @@
+import type { DisplayTree } from "@legion/contracts";
 import { replaceEqualDeep } from "@tanstack/react-query";
 import { createContext, useContext } from "react";
-
-import type { DisplayTree } from "../../api/types";
 import { compiledBlockSchema } from "../doc/schema";
 import { decisionBlockOf } from "../issue/decision-text";
 import { firstWordedBlock, wordsOf } from "../refs/tree-fragment";

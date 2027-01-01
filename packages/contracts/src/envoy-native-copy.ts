@@ -5,6 +5,7 @@ import {
   type Forms,
   type FormValue,
   formMaxBytes,
+  LOGIN_PROJECTS_PREFIX,
   listedWord,
   plainTextMaxBytes,
   readFormObject,
@@ -20,6 +21,7 @@ import {
 export const COPY_TEXT_MAX_BYTES = 1_000_000;
 export const COPY_MENTION_KEYS_MAX_BYTES = 16_384;
 export const COPY_PROTECTED_PROJECTS_MAX = 1_024;
+export const COPY_SOURCE_PROJECTS_MAX = 128;
 export const COPY_PUBLISHERS = [
   "agent",
   "dispatch",
@@ -207,7 +209,7 @@ export const FANOUT_GAP_HEADER_MAX_BYTES = headerBlockMaxBytes(SESSION_LIVE_GAP)
 const FIRST_AT = {
   name: "first_at",
   go: "FirstAt",
-  kind: "ms",
+  kind: "int",
   doc: "When the message was first published, in milliseconds since 1970.",
 } as const;
 
@@ -251,9 +253,17 @@ export const COPY_WIRE_FORMS = {
     {
       name: "protected_projects",
       go: "ProtectedProjects",
-      kind: "projects",
+      kind: "protected_projects",
       max: COPY_PROTECTED_PROJECTS_MAX,
-      doc: "The private projects, and those being prepared, that protect the message's item: sorted by their bytes, each once, and empty where none does. They stand here because the body is without them. Whoever gets the text must see each of them, and no session is shown the list.",
+      doc: `What the message asks of whoever gets its text, beside what its own project asks. Every entry has to hold. A project key is a private project, or one being prepared, that protects the message's item: the receiver must see it. One entry at most is "${LOGIN_PROJECTS_PREFIX}" with project keys behind it, sorted, each once, and with commas between them: the receiver's login must name at least one of them, public or private, and no login fulfils "${LOGIN_PROJECTS_PREFIX}" alone. The entries are sorted by their bytes, each once, with at most ${COPY_PROTECTED_PROJECTS_MAX} keys over all of them, and there are none where nothing is asked. They stand here because the body is without them, and no session is shown them.`,
+    },
+    {
+      name: "source_projects",
+      go: "SourceProjects",
+      kind: "project_keys",
+      max: COPY_SOURCE_PROJECTS_MAX,
+      optional: true,
+      doc: `The projects of what the text speaks of without naming a project: the results of a check, and changed references whose address shows none. Public projects stand here too, sorted by their bytes, each once. The field stands only where fan-out knew the project of every such result and reference that it left in the text. A receiver who sees every project here gets them all, and any other gets none of them. Without the field nobody knows the projects, so only a receiver from whom nothing is hidden gets them.`,
     },
     {
       name: "body",
@@ -307,7 +317,7 @@ export const COPY_WIRE_FORMS = {
     {
       name: "since",
       go: "Since",
-      kind: "ms",
+      kind: "int",
       doc: "Since when mail may be missing, in milliseconds since 1970: for row_lost, 72 hours before the gap is written (calls v77), and for copy_missing, when the log stored the message.",
     },
   ],

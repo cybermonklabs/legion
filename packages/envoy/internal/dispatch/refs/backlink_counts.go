@@ -37,27 +37,31 @@ const backlinkCountStatementTimeout = 170 * time.Second
 // decides what zero means.
 //
 // It is for a caller that counts beside its other reads instead of spending a round trip on it (the
-// issue read's own count, api.getIssue). No id queues nothing and leaves counts as it is, so a
+// issue read's own count, issues.getIssue). No id queues nothing and leaves counts as it is, so a
 // caller need not ask whether it has any. A kind the arm table does not declare is refused before
 // anything is queued.
 //
 // The statement runs under backlinkCountStatementTimeout, set by a statement queued before it and
 // given back by one queued after it (store.QueueStatementTimeout), so b's other statements keep
 // the bound they have.
-func QueueBacklinkCounts(ctx context.Context, b *pgx.Batch, who model.Actor, toKind string, ids, excludeKinds []string, counts map[string]int) error {
+func QueueBacklinkCounts(ctx context.Context, b *pgx.Batch, who model.Actor, toKind string, ids []string, counts map[string]int) error {
 	if len(ids) == 0 {
 		return nil
 	}
-	statement, args, err := backlinkCountStatement(ctx, who, toKind, ids, excludeKinds)
+	statement, args, err := backlinkCountStatement(ctx, who, toKind, ids, nil)
 	if err != nil {
 		return err
 	}
+	queueCountStatement(b, toKind, statement, args, counts)
+	return nil
+}
+
+func queueCountStatement(b *pgx.Batch, toKind, statement string, args []any, counts map[string]int) {
 	restore := store.QueueStatementTimeout(b, backlinkCountStatementTimeout)
 	b.Queue(statement, args...).Query(func(rows pgx.Rows) error {
 		return scanBacklinkCounts(rows, toKind, counts)
 	})
 	restore()
-	return nil
 }
 
 // backlinkCountStatement is the count's statement and its arguments. A kind that is no key of
@@ -247,7 +251,8 @@ const backlinkSeen = "$3"
 // an arm of this count answers exactly what the view's arm answers at every instant, including
 // for the rows a previous release wrote and for a block past the address bound, which name no
 // node and are answered by the table for as long as that is so, and for a row a previous release
-// deleted, which neither answers.
+// deleted, which neither answers. A document_blocks row alone holds its edge on both sides of that
+// moment, in the view and here (backlinkArm.named).
 func rowNamesNoNode(column string) string { return column + ` is null` }
 
 // projectionCarries is the join the store's reading of a moved kind makes to its projection row:
@@ -279,8 +284,9 @@ func blockRefCarries(fromKind, alias string) string {
 			and projected.to_id = ` + alias + `.to_id)`
 }
 
-// TupleKinds is every relation kind this build writes as tuples and graph_edges answers from
-// them, sorted: a block's in_document and mentions, the pointer kinds the installed block schema
+// TupleKinds is every relation kind this build writes as tuples and graph_edges answers, from
+// them but for in_document, sorted: a block's in_document, which the view answers from the block's
+// document_blocks row, and its mentions, the pointer kinds the installed block schema
 // declares (pmdoc.LinkKinds), a comment's and an ask's anchored_to and owned_by, an ask's
 // followed_by, and a decision block's from_ask and decided_by, which the
 // arm renders through the block_refs row of the pair as it renders a block's every other link, and
@@ -289,14 +295,14 @@ func blockRefCarries(fromKind, alias string) string {
 // (keyedStoreArm): storeArmPointers out of any node, and storeArmPlacements and authored_by out of
 // a node of the kinds cybermonklabs/legion#4193 adds (graphstore.KindInteraction and the three
 // beside it). It is the list the view's tuple arm renders (migrations 20261109215947,
-// 20261125163554 and 20261126050002) and
+// 20261125163554 and 20261126050002), in_document aside, and
 // the list the announcer writes into server_build_announcements.tuple_kinds (startup.Deps), which
 // is how the release that deletes an old arm of the view reads whether the release a rollback
 // would reach writes that arm's kinds as tuples too. A child that moves another relation into the
 // store adds its kinds here, so the arm and the announcement read one list; a relation the view
 // answers from the tuples alone goes into graphstore's pointerRules instead: a pointer there
-// alone, which storeArmPointers (graph.go) reads from graphstore.PointerKinds, and a placement
-// there and then in storeArmPlacements (graph.go). A kind with no pointer
+// alone, which storeArmPointers (edge_statement.go) reads from graphstore.PointerKinds, and a placement
+// there and then in storeArmPlacements (edge_statement.go). A kind with no pointer
 // rule, such as changed_by_run, goes into storeArmPointers itself.
 //
 // The announcement names a kind alone, and part_of in it is no claim about every part_of the store
@@ -305,8 +311,8 @@ func blockRefCarries(fromKind, alias string) string {
 // and a block's membership of its document stays in_document.
 func TupleKinds() []string {
 	kinds := slices.Concat([]string{
-		TupleInDocument, "mentions", graphstore.TupleAnchoredTo, graphstore.TupleOwnedBy,
-		graphstore.TupleFollowedBy, TupleFromAsk, graphstore.TupleDecidedBy, graphstore.TupleAuthoredBy,
+		graphstore.TupleInDocument, "mentions", graphstore.TupleAnchoredTo, graphstore.TupleOwnedBy,
+		graphstore.TupleFollowedBy, graphstore.TupleFromAsk, graphstore.TupleDecidedBy, graphstore.TupleAuthoredBy,
 	}, storeArmPointers, storeArmPlacements, pmdoc.LinkKinds())
 	slices.Sort(kinds)
 	return slices.Compact(kinds)
@@ -397,8 +403,9 @@ func liveVisibleNodeOf(kindExpr, address string) string {
 
 // liveNode is the one read of the node's row that liveVisibleNode and liveVisibleNodeOf make: the
 // row of the node kindExpr and address name, aliased live, whose state is not gone and which
-// visible, the predicate of the node over live, holds. It ends in `offset 0` for both, so it stays
-// a subplan probed by the node's primary key, for the reason liveVisibleNode gives.
+// visible, a predicate of the node, holds: one over live, or one that reads the node by its address.
+// It ends in `offset 0` for both, so it stays a subplan probed by the node's primary key, for the
+// reason liveVisibleNode gives.
 func liveNode(kindExpr, address, visible string) string {
 	return `exists (select 1 from graph_nodes live
 		where live.kind = ` + kindExpr + ` and live.id = ` + address + ` and live.state <> '` + graphstore.StateGone + `'
@@ -437,14 +444,16 @@ type backlinkArm struct {
 	toID      string
 	// projected and tupleKind are how the arm reads an edge the node and tuple store now
 	// writes: projected is the node_kind column of the arm's own row, which the arm answers
-	// only while it is null, and tupleKind the kind the store states the edge under, which is
-	// the view's kind except for a block's membership of its document, stated as in_document
-	// and rendered as part_of. projectedIn is the table that row is in, which the store's
-	// reading joins (projectionCarries). An arm that names none of them reads its own table
-	// alone, as every arm did before the store existed.
+	// only while it is null, and tupleKind the kind the store states the edge under.
+	// projectedIn is the table that row is in, which the store's reading joins
+	// (projectionCarries). An arm that names none of them reads its own table alone.
 	projected   string
 	tupleKind   string
 	projectedIn string
+	// named is the node_kind column of an arm whose own row holds the edge whether or not it names
+	// its node, as the view's two arms over that table do. A row that names one counts only while
+	// that node is not gone, tested with its visibility in one read (liveVisibleNode).
+	named string
 	// storedFrom makes the arm the store's alone: the current tuples of kind out of a node of one
 	// of these kinds, which graph_edges answers from the tuples with no projection row behind
 	// them (its tuple arm's store class, migration 20261126050002). Such an arm reads no table
@@ -478,8 +487,11 @@ func (a backlinkArm) sql(target backlinkTarget) string {
 	if where != "" {
 		where += ` and `
 	}
-	read := `select ` + counted + ` from ` + a.from + join + ` where ` + where + keyed +
-		` and ` + VisibleKind(a.fromKind, a.fromID, backlinkSeen)
+	visible := VisibleKind(a.fromKind, a.fromID, backlinkSeen)
+	if a.named != "" {
+		visible = `case when ` + rowNamesNoNode(a.named) + ` then ` + visible + ` else ` + liveVisibleNode(a.fromKind, a.fromID) + ` end`
+	}
+	read := `select ` + counted + ` from ` + a.from + join + ` where ` + where + keyed + ` and ` + visible
 	if a.tupleKind == "" {
 		return read
 	}
@@ -612,13 +624,12 @@ var backlinkArms = map[string][]backlinkArm{
 		// comments_artifact_id, and the comment's owned_by in the store.
 		{kind: "owned_by", from: `artifacts a join comments c on c.artifact_id = a.id`, alias: "c", toID: `a.ref_key`,
 			fromKind: graphstore.KindComment, fromID: `c.id::text`, projected: `c.node_kind`, tupleKind: graphstore.TupleOwnedBy, projectedIn: "comments"},
-		// The document_blocks primary key (artifact_id, block_id). The store states a block's
-		// membership of its document as in_document, which the view renders as this part_of,
-		// answered while the block's own row carries its node.
+		// The document_blocks primary key (artifact_id, block_id). The row holds the block's
+		// membership of its document, also for a block that states no in_document.
 		{kind: "part_of", from: `artifacts a join document_blocks d on d.artifact_id = a.id`, alias: "d", toID: `a.ref_key`,
-			fromKind: "block", fromID: `d.node_id`, projected: `d.node_kind`, tupleKind: TupleInDocument, projectedIn: "document_blocks"},
+			fromKind: "block", fromID: `d.node_id`, named: `d.node_kind`},
 		// graph_tuples_as_of_in: a lens invoked on the document, its part_of at the document's
-		// ref_key; a block's membership is in_document, so this arm counts none of it.
+		// ref_key, and no block's membership.
 		lensStandsOn,
 	},
 	"ask": {
@@ -788,16 +799,14 @@ func mentionBacklinkArms(target backlinkTarget, excludeKinds []string) []string 
 		arms = append(arms, askShapedArm(target, excludeKinds))
 	}
 	// One arm per item kind over the links its blocks hold: <kind>_block_refs_to
-	// (to_kind, to_id, (<item>::text)), then the blocks table's primary key for the join. The
-	// join keeps the view's position filter (itemBlockLinks, itemBlockCurrent): a link a block
-	// holds is listed while that block is one of the item's current ones, and the count copies
-	// the view's answer rather than correcting it.
+	// (to_kind, to_id, (<item>::text)).
 	for _, item := range itemKinds {
 		if target.kind == "issue" && target.blocks == "" && item == ItemComment {
 			arms = append(arms, issueCommentBlockArm(target, exclude))
 			continue
 		}
-		arms = append(arms, arm(itemBlockLinks(item), itemBlockCurrent,
+		tables, _ := item.tables()
+		arms = append(arms, arm(tables.refs+` r`, `true`,
 			VisibleKind(item.BlockKind(), `r.from_node`, backlinkSeen)))
 	}
 	return arms
@@ -850,7 +859,7 @@ func heldMentionsArm(target backlinkTarget, exclude string) string {
 // every tuple pointing at the node again for each block citing it.
 func blockTupleArm(target backlinkTarget, excludeKinds []string) string {
 	return carriedTupleArm(target, excludeKinds, BlockNodeKind,
-		`t.kind <> '`+TupleInDocument+`' and t.kind <> '`+graphstore.TuplePartOf+`'`,
+		`t.kind <> '`+graphstore.TupleInDocument+`' and t.kind <> '`+graphstore.TuplePartOf+`'`,
 		`(r.kind = 'mentions' or block_ref_listed(block_pointer_targets(r.from_id, r.kind), r.to_id))`)
 }
 
@@ -860,7 +869,7 @@ func blockTupleArm(target backlinkTarget, excludeKinds []string) string {
 // pair, marked with the ask's node, carries it (blockRefCarries), and while the ask's node is live
 // and the acting person may see it (liveVisibleNode).
 func askShapedArm(target backlinkTarget, excludeKinds []string) string {
-	return carriedTupleArm(target, excludeKinds, graphstore.KindAsk, `t.kind = '`+TupleShaped+`'`, "")
+	return carriedTupleArm(target, excludeKinds, graphstore.KindAsk, `t.kind = '`+graphstore.TupleShaped+`'`, "")
 }
 
 // carriedTupleArm is the arm blockTupleArm and askShapedArm share: the current relations out of a

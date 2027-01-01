@@ -42,12 +42,12 @@ func readBridgeGateChecks(t *testing.T, served *api.ServerForTest, repo string, 
 		Modes: mergebot.Modes{repo: mergebot.ModePrint},
 		Results: func(ctx context.Context, issue, head, _, _ string, _ int) (mergebot.IssueResults, error) {
 			called = true
-			body, _, readErr = api.ServerReadIssueChecksForTest(served, ctx, issue, head, false, apidelivery.NewCIGateForTest(repo, pr.Number), nil)
+			body, _, readErr = api.ServerReadIssueChecksForTest(served, ctx, issue, head, apidelivery.NewCIGateForTest(repo, pr.Number))
 			return mergebot.IssueResults{Read: true}, readErr
 		},
 	}}
-	snapshot := mergewindow.Snapshot{Repo: repo, DefaultBranch: "main", RequiredChecks: []string{mergebot.CIOKCheck}}
-	if got := view.WouldTake(t.Context(), snapshot, pr); !called {
+	snapshot := mergewindow.Snapshot{Repo: repo, DefaultBranch: "main", BaseSHA: "base", RequiredChecks: []string{mergebot.CIOKCheck}}
+	if got := view.WouldTake(t.Context(), snapshot, pr, mergewindow.BaseHeads(snapshot)[pr.BaseRef]); !called {
 		t.Fatalf("merge window did not read the issue checks: would take=%+v", got)
 	}
 	return body, readErr
@@ -280,12 +280,12 @@ func TestDispatchTakesAResultOnlyAfterTheListenerSettlesAnAbsentJob(t *testing.T
 	if response := post(); response.Code != http.StatusConflict {
 		t.Errorf("a verified absent former head revived a superseded fallback: %d", response.Code)
 	}
-	named, _, err := api.ServerReadIssueChecksForTest(served, t.Context(), issue.Key, apitest.HeadCommit, false, nil, nil)
+	named, _, err := api.ServerReadIssueChecksForTest(served, t.Context(), issue.Key, apitest.HeadCommit, nil)
 	if err != nil || len(named.Checks) != 2 || named.Checks[0].CI == nil || named.Checks[0].CI.State != model.CIStateUnread || named.Checks[0].PassStands.Answer == model.PassStandsYes {
 		t.Errorf("an absent former head must not recover a superseded verdict: %+v, err=%v", named, err)
 	}
 	f.Set(cirecord.State{}, false, nil)
-	named, _, err = api.ServerReadIssueChecksForTest(served, t.Context(), issue.Key, apitest.HeadCommit, false, nil, nil)
+	named, _, err = api.ServerReadIssueChecksForTest(served, t.Context(), issue.Key, apitest.HeadCommit, nil)
 	if err != nil || len(named.Checks) != 2 || named.Checks[0].CI == nil || named.Checks[0].CI.State != model.CIStateUnread || named.Checks[0].PassStands.Answer == model.PassStandsYes {
 		t.Errorf("expiry must not recover a verdict or revive the old fallback: %+v, err=%v", named, err)
 	}
@@ -304,7 +304,7 @@ func TestVerifiedCIAbsenceRecordsWithoutARolloutSetting(t *testing.T) {
 	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
 		apitest.CiCheckBlock("fixture", `negative_control="Make the fixture fail." ci_check="runme"`))
 	testserver.HoldRole(t, handler, issue.Key, "tester", "ses-tester")
-	response := testserver.RecordResult(t, handler, issue.Key, apitest.ResultBody("fixture", "pass", apitest.HeadCommit, map[string]any{"role": "tester"}))
+	response := testserver.RecordResultAsRole(t, handler, issue.Key, "tester", apitest.ResultBody("fixture", "pass", apitest.HeadCommit, nil))
 	if response.Code != http.StatusCreated {
 		t.Fatalf("settled absent job: %d %s; want 201 without an absence-specific rollout setting", response.Code, response.Body.String())
 	}
@@ -320,7 +320,7 @@ func TestVerifiedCIAbsenceRecordsWithoutARolloutSetting(t *testing.T) {
 			apitest.WriteHeadOf(t, database, repo, 70, issue.Key, apitest.PrEventOf("merged", apitest.HeadCommit, 2))
 		}
 		if state == "former" {
-			response := testserver.RecordResult(t, handler, issue.Key, apitest.ResultBody("fixture", "pass", apitest.HeadCommit, map[string]any{"role": "tester"}))
+			response := testserver.RecordResultAsRole(t, handler, issue.Key, "tester", apitest.ResultBody("fixture", "pass", apitest.HeadCommit, nil))
 			if response.Code != http.StatusCreated {
 				t.Fatalf("verified absence at a %s head refused the tester: %d %s", state, response.Code, response.Body.String())
 			}
@@ -403,7 +403,7 @@ func TestASettledCIRunSupersedesTheFallbackPastListenerEviction(t *testing.T) {
 			apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
 				apitest.CiCheckBlock("fixture", `negative_control="Make the fixture fail." ci_check="runme"`))
 			post := func() *httptest.ResponseRecorder {
-				return testserver.RecordResult(t, handler, issue.Key, apitest.ResultBody("fixture", "pass", apitest.HeadCommit, map[string]any{"role": row.role}))
+				return testserver.RecordResultAsRole(t, handler, issue.Key, row.role, apitest.ResultBody("fixture", "pass", apitest.HeadCommit, nil))
 			}
 			if response := post(); response.Code != http.StatusCreated {
 				t.Fatalf("record at an absent job: %d %s", response.Code, response.Body.String())
@@ -425,7 +425,7 @@ func TestASettledCIRunSupersedesTheFallbackPastListenerEviction(t *testing.T) {
 			}
 			namedAt := func() string {
 				t.Helper()
-				body, _, err := api.ServerReadIssueChecksForTest(served, t.Context(), issue.Key, apitest.HeadCommit, false, nil, nil)
+				body, _, err := api.ServerReadIssueChecksForTest(served, t.Context(), issue.Key, apitest.HeadCommit, nil)
 				if err != nil || len(body.Checks) != 1 {
 					t.Fatalf("named read of the tested head: %+v, err=%v", body, err)
 				}
@@ -525,7 +525,7 @@ func TestBranchOnlyEditPreservesFallbackAndItsCISupersession(t *testing.T) {
 	owner := "/api/v1/issues/" + issue.Key
 	apitest.UploadDocument(t, handler, owner, "verification.md", apitest.CiCheckBlock("fixture", attrs))
 	post := func() *httptest.ResponseRecorder {
-		return testserver.RecordResult(t, handler, issue.Key, apitest.ResultBody("fixture", "pass", apitest.HeadCommit, map[string]any{"role": "tester"}))
+		return testserver.RecordResultAsRole(t, handler, issue.Key, "tester", apitest.ResultBody("fixture", "pass", apitest.HeadCommit, nil))
 	}
 	response := post()
 	if response.Code != http.StatusCreated {
@@ -587,7 +587,7 @@ func TestAFreshFallbackReadFindsUnloadedHistoricalCIMarkers(t *testing.T) {
 			}
 			owner := "/api/v1/issues/" + issue.Key
 			apitest.UploadDocument(t, handler, owner, "verification.md", apitest.CiCheckBlock("fixture", attrs))
-			response := testserver.RecordResult(t, handler, issue.Key, apitest.ResultBody("fixture", "pass", apitest.HeadCommit, map[string]any{"role": "tester"}))
+			response := testserver.RecordResultAsRole(t, handler, issue.Key, "tester", apitest.ResultBody("fixture", "pass", apitest.HeadCommit, nil))
 			if response.Code != http.StatusCreated {
 				t.Fatalf("record initial fallback: %d %s", response.Code, response.Body.String())
 			}
@@ -654,7 +654,7 @@ func TestAFreshFallbackReadFindsUnloadedHistoricalCIMarkers(t *testing.T) {
 				t.Errorf("fresh historical marker did not veto the fallback: CI=%+v standing=%+v", check.CI, check.PassStands)
 			}
 			f.BeforeRead = func(context.Context) {}
-			response = testserver.RecordResult(t, handler, issue.Key, apitest.ResultBody("fixture", "pass", apitest.HeadCommit, map[string]any{"role": "tester"}))
+			response = testserver.RecordResultAsRole(t, handler, issue.Key, "tester", apitest.ResultBody("fixture", "pass", apitest.HeadCommit, nil))
 			if row.changed {
 				if response.Code != http.StatusCreated {
 					t.Errorf("different historical words refused a fresh fallback: %d %s", response.Code, response.Body.String())
@@ -811,7 +811,7 @@ func TestReadOnlyResultsReportAFailureWithoutStoringSupersession(t *testing.T) {
 			apitest.WriteHead(t, database, repo, 70, apitest.HeadCommit, "open", issue.Key)
 			apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
 				apitest.CiCheckBlock("fixture", `negative_control="Make the fixture fail." ci_check="runme"`))
-			response := testserver.RecordResult(t, handler, issue.Key, apitest.ResultBody("fixture", "pass", apitest.HeadCommit, map[string]any{"role": "tester"}))
+			response := testserver.RecordResultAsRole(t, handler, issue.Key, "tester", apitest.ResultBody("fixture", "pass", apitest.HeadCommit, nil))
 			if response.Code != http.StatusCreated {
 				t.Fatalf("record agent result: %d %s", response.Code, response.Body.String())
 			}
@@ -902,7 +902,7 @@ func TestCIAtAMergedHeadReadsUnreadOnceTheListenersRecordExpired(t *testing.T) {
 			apitest.WriteHead(t, database, repo, 70, apitest.HeadCommit, "open", issue.Key)
 			apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
 				apitest.CiCheckBlock("fixture", `negative_control="Make the fixture fail." ci_check="runme"`))
-			if response := testserver.RecordResult(t, handler, issue.Key, apitest.ResultBody("fixture", "pass", apitest.HeadCommit, map[string]any{"role": "tester"})); response.Code != http.StatusCreated {
+			if response := testserver.RecordResultAsRole(t, handler, issue.Key, "tester", apitest.ResultBody("fixture", "pass", apitest.HeadCommit, nil)); response.Code != http.StatusCreated {
 				t.Fatalf("record at an absent job: %d %s", response.Code, response.Body.String())
 			}
 			if row.marked != "" {
@@ -953,7 +953,7 @@ func TestFallbackReadsEveryPullRequestSharingTheCommit(t *testing.T) {
 	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
 		apitest.CiCheckBlock("fixture", `negative_control="Make the fixture fail." ci_check="runme"`)+
 			apitest.CiCheckBlock("ci-failed", `negative_control="Make the other fail." ci_check="other"`))
-	if response := testserver.RecordResult(t, handler, issue.Key, apitest.ResultBody("fixture", "pass", apitest.HeadCommit, map[string]any{"role": "tester"})); response.Code != http.StatusCreated {
+	if response := testserver.RecordResultAsRole(t, handler, issue.Key, "tester", apitest.ResultBody("fixture", "pass", apitest.HeadCommit, nil)); response.Code != http.StatusCreated {
 		t.Fatalf("record with both pull requests verified absent: %d %s", response.Code, response.Body.String())
 	}
 	before := apitest.CheckOf(t, readResultsAt(t, handler, issue.Key, apitest.HeadCommit), "fixture")
@@ -1183,7 +1183,7 @@ func TestLegacyListedRunSupersedesAnAbsentJobResult(t *testing.T) {
 			apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
 				apitest.CiCheckBlock("fixture", `negative_control="Make the fixture fail." ci_check="`+row.job+`"`)+
 					apitest.CiCheckBlock("ordinary", `negative_control="Make the other fail." ci_check="other"`))
-			if response := testserver.RecordResult(t, handler, issue.Key, apitest.ResultBody("fixture", "pass", apitest.HeadCommit, map[string]any{"role": "tester"})); response.Code != http.StatusCreated {
+			if response := testserver.RecordResultAsRole(t, handler, issue.Key, "tester", apitest.ResultBody("fixture", "pass", apitest.HeadCommit, nil)); response.Code != http.StatusCreated {
 				t.Fatalf("record against the verified listener absence: %d %s", response.Code, response.Body.String())
 			}
 			apitest.ReadResults(t, handler, issue.Key)

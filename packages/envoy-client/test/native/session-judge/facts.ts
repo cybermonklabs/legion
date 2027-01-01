@@ -78,6 +78,9 @@ export interface Slept {
   /** @internal Whether the item of each such gap says that they slept. `if given` is a gap that the library may drop with its page, up to
    * the next page that brings it. */
   readonly gaps: ReadonlyMap<string, "may" | "if given" | "has to" | "told">;
+  /** @internal The own losses that a page of a full record brought before a sign-in of its connection was stored. They say that the
+   * follows slept also where no ask for the list stands. */
+  readonly early: ReadonlySet<string>;
 }
 
 export interface Sent {
@@ -206,6 +209,8 @@ export interface Facts {
   readonly fullGaps: ReadonlySet<string>;
   /** @internal The connection of the newest page, where that came from a full record. Until a normal one comes, a read is owed. */
   readonly fullOn: number | undefined;
+  /** @internal The newest connection on which a sign-in has been stored. */
+  readonly signedInOn: number | undefined;
   readonly sent: ReadonlyMap<string, Sent>;
   /** @internal The read that has gone out last, whatever has become of it. */
   readonly newestRead: number;

@@ -6,13 +6,13 @@
 # must fail: TestACopyOfAClosedTopicIsWithheld
 --- a/packages/envoy/internal/visible/visible.go
 +++ b/packages/envoy/internal/visible/visible.go
-@@ -574,9 +574,6 @@
- // direct mail comes to it, to a subagent of either, or to a role. An instruction of the daemon is none.
- func (r Reader) IsAddressedBy(subject string) bool {
- 	session := contracts.SubjectSession(subject)
+@@ -604,9 +604,6 @@
+ // per-session form names, and for the topic of a subagent the session that the subagent belongs to. It is
+ // empty for every other subject, also for that of an instruction of the daemon.
+ func Addressee(subject string) string {
 -	if owner, ofSubagent := contracts.TaskSubagentTopicOwner(subject); ofSubagent {
--		session = owner
+-		return owner
 -	}
- 	return r.Is(session) || strings.HasPrefix(subject, contracts.RoleTopicPrefix)
+ 	return contracts.SubjectSession(subject)
  }
  

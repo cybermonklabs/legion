@@ -381,6 +381,43 @@ func TestTheLauncherOfAPaneSendsWithTheLoginOfItsPaneBeforeTheNextRun(t *testing
 	}
 }
 
+// v49LeftReport is the file of a report as a launcher of v49.2.0 saves it (tag legion-v49.2.0,
+// packages/contracts/fixtures/launcher/lines.json, "the file of a report"). That launcher gave the file to the daemon,
+// and a daemon that takes no report answers with an error, so the file stays on the disk.
+const v49LeftReport = `{"v":1,"key":"9d2f6b1a-7c3e-4d58-a1b2-c3d4e5f60718","kind":"report","method":"PUT",` +
+	`"path":"/api/v2/issues/LEGION-311/runs/3f1c0c9e-3d1d-4f35-9f63-7f1a5a1b2c3d/reports",` +
+	`"body":"{\"launch\": 2, \"summary\": \"Built <the> API & its tests\",\n  \"body\": \"\", \"saved_at\": \"2026-12-28T06:52:42.123Z\"}",` +
+	`"issue":"LEGION-311","attempt":"3f1c0c9e-3d1d-4f35-9f63-7f1a5a1b2c3d","launch":2,` +
+	`"binding_id":"c1d2e3f4-0516-4728-8394-a5b6c7d8e9f0","session":"f2a7a0a4-6c55-4f0e-8a3a-0f3b9f0e2d61",` +
+	`"saved_at":"2026-12-28T06:52:42.123Z"}`
+
+func TestTheNextLauncherOfAPaneSendsTheReportThatALauncherOfV49Kept(t *testing.T) {
+	t.Parallel()
+	board := newReportBoard(t)
+	board.login = func(http.ResponseWriter) { t.Error("the launcher of a pane asked for the login of a pod") }
+	m := managerWithReport(t, Config{StateHome: t.TempDir(), roleFixedRoot: t.TempDir(), PaneDispatch: func() (*dispatch.HTTPClient, error) {
+		return dispatch.New(board.URL, 1, dispatch.BearerTransport("pane", nil)), nil
+	}})
+	const key = "9d2f6b1a-7c3e-4d58-a1b2-c3d4e5f60718"
+	saved := filepath.Join(m.cfg.StateHome, m.role, agentSavedDir)
+	if err := errors.Join(os.Remove(filepath.Join(saved, "r1"+launcherwire.SavedRequestSuffix)),
+		os.WriteFile(filepath.Join(saved, key+launcherwire.SavedRequestSuffix), []byte(v49LeftReport), 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	var file struct{ Body string }
+	if err := json.Unmarshal([]byte(v49LeftReport), &file); err != nil {
+		t.Fatal(err)
+	}
+	_, command, _, _, _ := agentOrder(t)
+	command.Env = []string{"XDG_STATE_HOME=" + filepath.Join(m.cfg.StateHome, m.role)}
+	m.cfg.StateHome = t.TempDir()
+	m.start(t.Context(), command, startMark{})
+	want := strings.Join([]string{http.MethodPut, "/api/v2/issues/LEGION-311/runs/3f1c0c9e-3d1d-4f35-9f63-7f1a5a1b2c3d/reports", key, file.Body}, " ")
+	if got := board.reports(); !slices.Equal(got, []string{want}) {
+		t.Errorf("Dispatch got %q, want the report that the launcher of v49.2.0 kept in the pane's files, once", got)
+	}
+}
+
 func TestTheStateNamesAReportThatWaitsForThirtyMinutes(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
@@ -488,11 +525,9 @@ func leaveWait(t *testing.T, m *manager, key string) (body string) {
 	body = fmt.Sprintf(`{"task_wait":{"waiting_on":"<b> & CI","wake_at":%q}}`, time.Now().Add(24*time.Hour).UTC().Format(time.RFC3339))
 	wait, err := json.Marshal(launcherwire.SavedWait{Key: key, Method: http.MethodPut, Path: "/api/v2/issues/LEG-7/workflow/waits/" + key, Body: body,
 		Issue: launch.Issue, Attempt: launch.Attempt, Launch: launch.Number, BindingID: launch.BindingID, Session: "ses-1", SavedAt: time.Now(), Number: 1})
-	kept, unopened := journal.Open(filepath.Join(m.stateHome(), agentJournalDir), time.Now)
-	if err := errors.Join(err, unopened); err != nil {
-		t.Fatal(err)
-	}
-	if err := errors.Join(kept.SetLaunch(launch), kept.Close(),
+	task, unwritten := json.Marshal(launcherwire.TaskStarted{Issue: launch.Issue, TaskKey: launch.Task, Attempt: launch.Attempt, Launch: launch.Number,
+		BindingID: launch.BindingID, TeamRun: "t1", Session: "ses-1", At: time.Now()})
+	if err := errors.Join(err, unwritten, os.WriteFile(filepath.Join(m.stateHome(), agentSavedDir, launcherwire.TaskFile), task, 0o600),
 		os.WriteFile(filepath.Join(m.stateHome(), agentSavedDir, key+launcherwire.SavedRequestSuffix), wait, 0o600)); err != nil {
 		t.Fatal(err)
 	}

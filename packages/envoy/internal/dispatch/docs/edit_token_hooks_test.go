@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -154,10 +155,20 @@ func TestACallUsesTheTokenThatItsGuardMade(t *testing.T) {
 	ofBlock := model.EditPrecondition{Blocks: []model.EditBlockPrecondition{{ID: tree.Children[1].ID(), Token: block}}}
 	replace := []model.EditOp{{Op: "replace", Find: "Body", With: "Changed"}}
 	nothing := []model.EditOp{{Op: "replace", Find: "Body", With: "Body"}}
+	ofAnotherBlock := model.EditPrecondition{Blocks: []model.EditBlockPrecondition{{ID: tree.Children[1].ID(), Token: "sha256:another"}}}
+	var mismatches []model.EditPreconditionMismatch
+	orRefusal := func(token string, err error) (string, error) {
+		var refused *ErrPreconditionFailed
+		if errors.As(err, &refused) {
+			mismatches = refused.Mismatches
+			return refused.CurrentDocument, nil
+		}
+		return token, err
+	}
 	preview := func(guard model.EditPrecondition) func(context.Context) (string, error) {
 		return func(ctx context.Context) (string, error) {
 			_, _, token, err := service.PreviewEdit(ctx, artifactID, replace, guard)
-			return token, err
+			return orRefusal(token, err)
 		}
 	}
 	apply := func(ops []model.EditOp, guard model.EditPrecondition) func(context.Context) (string, error) {
@@ -166,31 +177,34 @@ func TestACallUsesTheTokenThatItsGuardMade(t *testing.T) {
 			if outcome.Changed {
 				return "", errors.New("the edit changed its document")
 			}
-			var refused *ErrPreconditionFailed
-			if errors.As(err, &refused) {
-				return refused.CurrentDocument, nil
-			}
-			return outcome.Token, err
+			return orRefusal(outcome.Token, err)
 		}
 	}
+	anotherBlock := []model.EditPreconditionMismatch{{Scope: "block", BlockID: tree.Children[1].ID(), Expected: "sha256:another", Current: &block}}
 	for _, row := range []struct {
-		name string
-		call func(context.Context) (string, error)
-		made int
+		name       string
+		call       func(context.Context) (string, error)
+		made       int
+		mismatched []model.EditPreconditionMismatch
 	}{
-		{"a preview under a guard that names the document", preview(ofDocument), 1},
-		{"a preview under a guard that names a block", preview(ofBlock), 1},
-		{"no operations under a guard that names the document", apply(nil, ofDocument), 1},
-		{"no operations under a guard that names a block", apply(nil, ofBlock), 1},
-		{"an edit that changes nothing, under a guard that names the document", apply(nothing, ofDocument), 2},
-		{"an edit that changes nothing, under a guard that names a block", apply(nothing, ofBlock), 2},
+		{"a preview under a guard that names the document", preview(ofDocument), 1, nil},
+		{"a preview under a guard that names a block", preview(ofBlock), 1, nil},
+		{"no operations under a guard that names the document", apply(nil, ofDocument), 1, nil},
+		{"no operations under a guard that names a block", apply(nil, ofBlock), 1, nil},
+		{"an edit that changes nothing, under a guard that names the document", apply(nothing, ofDocument), 2, nil},
+		{"an edit that changes nothing, under a guard that names a block", apply(nothing, ofBlock), 2, nil},
 		{"an edit of a reviewed document, under a guard that names the document", func(ctx context.Context) (string, error) {
 			return apply(nothing, ofDocument)(WithReviewedDocument(ctx, document))
-		}, 2},
-		{"an edit refused by its guard on the document", apply(replace, model.EditPrecondition{Document: "sha256:another"}), 1},
+		}, 2, nil},
+		{"an edit refused by its guard on the document", apply(replace, model.EditPrecondition{Document: "sha256:another"}), 1, []model.EditPreconditionMismatch{
+			{Scope: "document", Expected: "sha256:another", Current: &document},
+		}},
+		{"a preview refused by its guard on a block", preview(ofAnotherBlock), 1, anotherBlock},
+		{"no operations, refused by their guard on a block", apply(nil, ofAnotherBlock), 1, anotherBlock},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			made, token := 0, ""
+			mismatches = nil
 			testcleanup.Add(t, pmdoc.CountTokensForTest(func(int) { made++ }))
 
 			if err := joinedCommit(t, service, func(ctx context.Context, _ pgx.Tx) (err error) {
@@ -202,6 +216,9 @@ func TestACallUsesTheTokenThatItsGuardMade(t *testing.T) {
 
 			if token != document {
 				t.Errorf("the call answers the token %q, want its document's, %q", token, document)
+			}
+			if !reflect.DeepEqual(mismatches, row.mismatched) {
+				t.Errorf("the guard refuses the call over %+v, want %+v", mismatches, row.mismatched)
 			}
 			if made != row.made {
 				t.Errorf("the call made %d tokens, want %d", made, row.made)

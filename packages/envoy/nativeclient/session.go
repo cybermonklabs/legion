@@ -82,6 +82,7 @@ type Session struct {
 	shown       bool
 	leaving     bool
 	saidEnd     bool
+	lingering   bool
 	forGood     bool
 	openBeat    chan struct{}
 	openAtEnd   chan struct{}
@@ -134,6 +135,9 @@ func Start(cfg Config) (*Session, error) {
 		s.mail = newOwnMail(s, *cfg.Mail, mailHost)
 		s.work.Go(s.mail.run)
 		s.work.Go(s.mail.serve)
+		if before := cfg.Mail.HandledBefore; before != nil {
+			s.work.Go(func() { s.mail.takesOver(before) })
+		}
 	}
 	for _, role := range cfg.Roles {
 		_ = s.Claim(role, false)
@@ -350,8 +354,13 @@ func (s *Session) present() (Rights, int) {
 }
 
 func (s *Session) stayConnected() {
-	tries, given := 0, true
+	tries, slow, given := 0, 0, true
+	told := map[string]bool{}
 	for s.ctx.Err() == nil {
+		select {
+		case <-s.turn:
+		default:
+		}
 		rights, change := s.present()
 		if has := rights.Context != ""; has != given {
 			given = has
@@ -390,14 +399,29 @@ func (s *Session) stayConnected() {
 		ctx, cancel := s.clock.WithTimeout(s.ctx, s.times.Dial)
 		conn, err := s.cfg.Dial(ctx, rights, events)
 		cancel()
+		if errors.Is(err, ErrOldPath) {
+			s.leavesThePath()
+			return
+		}
 		if err != nil {
 			if s.ctx.Err() == nil {
 				s.log.Warn("the session cannot connect", "error", err)
+			}
+			if word, once := refusedBy(err); once != "" {
+				if !told[once] {
+					told[once] = true
+					s.tell(word)
+				}
+				s.await(nil, s.spread(doubled(s.times.Repeat, slow, s.times.RepeatMost)))
+				slow++
+				continue
 			}
 			s.await(nil, s.quickWait(tries))
 			tries++
 			continue
 		}
+		slow = 0
+		clear(told)
 		l.conn = conn
 		began, broken := s.clock.Now(), false
 		s.up(l)
@@ -420,6 +444,34 @@ func (s *Session) stayConnected() {
 			tries++
 		}
 	}
+}
+
+func refusedBy(err error) (word Word, once string) {
+	if held, is := errors.AsType[*ListHeldError](err); is {
+		return Word{Kind: WordSignInRefused, Reason: held.reason()}, string(WordSignInRefused)
+	}
+	if !errors.Is(err, ErrPathUnknown) {
+		return Word{}, ""
+	}
+	word.Kind = WordPathUnknown
+	if unknown, is := errors.AsType[*PathUnknownError](err); is {
+		word.Reason = unknown.Reason
+	}
+	return word, string(word.Kind) + " " + word.Reason
+}
+
+func (s *Session) leavesThePath() {
+	s.log.Info("the session is on the old path, so it opens no connection any more")
+	for _, h := range s.holders() {
+		h.post(func() { h.given(false) })
+	}
+	if s.mail != nil {
+		s.mail.post(func() {
+			s.mail.given(false)
+			s.mail.isOnOldPath = true
+		})
+	}
+	s.tell(Word{Kind: WordOldPath})
 }
 
 func (s *Session) await(lost <-chan error, d time.Duration) (err error, broken bool) {
@@ -552,7 +604,7 @@ func (s *Session) roleEnded(h *holder) {
 //
 // A second Stop or End waits for the first one, or cuts it off when its own ctx is cancelled. A sooner deadline of its
 // ctx shortens the first one, and the goodbye keeps its share of what is left. A later one changes nothing.
-func (s *Session) Stop(ctx context.Context) { s.ends(ctx, false) }
+func (s *Session) Stop(ctx context.Context) { s.ends(ctx, false, false) }
 
 // End ends the session for good: it does what Stop does, and ends the list of the session's topics too, so the
 // service keeps no mail for it any more. For a session without Config.Mail the two are the same. During and
@@ -562,7 +614,7 @@ func (s *Session) Stop(ctx context.Context) { s.ends(ctx, false) }
 // A nil does not say that the list has ended. It still stands where no try of its end was answered in time, for
 // example if no connection came, and the service then goes on keeping mail for it.
 func (s *Session) End(ctx context.Context) error {
-	s.ends(ctx, true)
+	s.ends(ctx, true, false)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.mail != nil && !s.forGood {
@@ -571,13 +623,18 @@ func (s *Session) End(ctx context.Context) error {
 	return nil
 }
 
-func (s *Session) ends(ctx context.Context, forGood bool) {
+func (s *Session) ends(ctx context.Context, forGood, handsOver bool) {
 	now, wait, farewell := s.clock.Now(), s.times.End, s.times.Farewell
+	if handsOver {
+		wait, farewell = min(wait, handOverWait), min(farewell, handOverEnds)
+	}
 	by, named := ctx.Deadline()
 	if named {
 		left := by.Sub(now)
 		farewell = min(farewell, left/2)
-		wait = left - farewell
+		if wait = left - farewell; handsOver {
+			wait = min(wait, handOverWait)
+		}
 	}
 	until := now.Add(wait)
 	by = until.Add(farewell)
@@ -595,7 +652,12 @@ func (s *Session) ends(ctx context.Context, forGood bool) {
 	}
 	none := len(s.roles) == 0
 	s.mu.Unlock()
-	defer s.Close()
+	isLate := false
+	defer func() {
+		if !isLate {
+			s.Close()
+		}
+	}()
 	if first || shorter {
 		bound := wait + farewell
 		for _, h := range s.holders() {
@@ -605,7 +667,7 @@ func (s *Session) ends(ctx context.Context, forGood bool) {
 	if s.mail != nil {
 		switch {
 		case first:
-			s.mail.finish(forGood, !none)
+			s.mail.finish(forGood, !none, handsOver)
 		case shorter:
 			s.mail.endsSooner()
 		}
@@ -627,11 +689,20 @@ func (s *Session) ends(ctx context.Context, forGood bool) {
 		s.waitForTheRoles(ctx)
 	}
 	if s.mail != nil {
-		farewell = s.endsTheMail(ctx, farewell, named)
+		farewell = s.endsTheMail(ctx, farewell, named && !handsOver)
 	}
-	s.farewell(ctx, farewell)
-	if s.mail != nil && forGood {
-		s.within(ctx, &s.endsBy, s.mail.over)
+	isGone := s.farewell(ctx, farewell)
+	if s.mail == nil || !forGood {
+		return
+	}
+	s.within(ctx, &s.endsBy, s.mail.over)
+	if !handsOver {
+		return
+	}
+	s.awaitsIDs(ctx, now)
+	if _, isOver := s.mail.lateLists(); s.ctx.Err() == nil && (!isGone || !isOver) {
+		isLate = true
+		go s.lingers(isGone)
 	}
 }
 
