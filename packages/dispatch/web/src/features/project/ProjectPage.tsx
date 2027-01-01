@@ -40,9 +40,9 @@ import {
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { ArchitecturePage } from "../architecture/ArchitecturePage";
-import { PlanDrawingPage, PlannedNewIssues } from "../going/page/Planned";
 import { BlockedOnYou } from "../inbox/BlockedOnYouLink";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { PlanDrawingPage, PlannedNewIssues } from "../refs/Planned";
 import {
   buildProjectPath,
   type ProjectTab,

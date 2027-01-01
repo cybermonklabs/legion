@@ -7,6 +7,7 @@ import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 import { holdStreams } from "../../../__tests__/held-streams";
 import { ApiError, api } from "../../../api/client";
 import { whoAmIQuery } from "../../../api/queries";
+import { PlanDrawingPage, PlannedChanges } from "../../refs/Planned";
 import { forgetOpenAsk, openGoingRun, openRunAsked } from "../open-ask";
 import { keepAtSide, resetPanel } from "../panel/panel-store";
 import { changePlan, changeRun, fieldRow, issueCall, planRow } from "../plan-card/plan-fixture";
@@ -15,7 +16,6 @@ import { APPROVAL_KEPT } from "../plan-card/result-words";
 import type { ChangePlan, ChangeRun } from "../plan-card/run-api";
 import { keepChoices, keepRun, keptRuns, resetKeptRun } from "../plan-card/run-store";
 import { GoingOnPage } from "./GoingOnPage";
-import { PlanDrawingPage, PlannedChanges } from "./Planned";
 import { resetPagePlan } from "./page-plan";
 
 const LOGIN = "ana@example.com";

@@ -39,7 +39,6 @@ import type { TreeViewName, ViewPlan } from "../conversation-tree/views/TreeView
 import type { EditorHandle } from "../doc/editor";
 import type { DocumentToolbar, ProofDocumentProps } from "../doc/ProofDocument";
 import { putTheBoxAt, whatScrolls, whereTheReaderIs } from "../doc/readers-place";
-import { PlanDrawingPage, PlannedChanges } from "../going/page/Planned";
 import { outsideAskCard } from "../inbox/ask-card";
 import { IssueLoadError } from "../issue-page/IssueLoadError";
 import { ContinuedRedirect, FollowingReaderActsProvider } from "../issue-page/reader-acts";
@@ -48,6 +47,7 @@ import { useThreadsLanding } from "../issue-threads/threads-landing";
 import { PlanTab } from "../plan/PlanTab";
 import { ServingSteps } from "../plan/ServingSteps";
 import { blockFragment } from "../refs/block-reference";
+import { PlanDrawingPage, PlannedChanges } from "../refs/Planned";
 import {
   buildIssuePath,
   type IssueRoute,

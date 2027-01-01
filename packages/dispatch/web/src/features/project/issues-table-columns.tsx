@@ -20,12 +20,12 @@ import {
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
-import { PlannedChanges } from "../going/page/Planned";
 import { issuePriority } from "../issue/issue-priority";
 import { ProgressChips } from "../issue/ProgressChips";
 import { UnreachableRouteMarker } from "../issue/RouteReach";
 import { PriorityChip } from "../priorities/PriorityChip";
 import { AgentName } from "../refs/AgentName";
+import { PlannedChanges } from "../refs/Planned";
 import { buildIssuePath } from "../refs/page-routes";
 import { referenceTriggerProps } from "../refs/reference-trigger";
 import { type IssueStatus, issueStatuses, statusLabel } from "./board-model";
