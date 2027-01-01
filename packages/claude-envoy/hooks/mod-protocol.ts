@@ -289,6 +289,7 @@ export type ModEvent =
       readonly uuids: readonly string[]
       readonly messageIds: readonly string[]
       readonly tokens?: readonly string[]
+      readonly mayBeSeen?: true
     }
   | {
       readonly kind: "append"
@@ -493,6 +494,7 @@ export interface ModCallArguments {
     readonly messageId?: string
     readonly recordName?: string
     readonly sessionId?: string
+    readonly forRepeat?: true
   }
   "composer.prepare": {
     readonly token: string
@@ -526,6 +528,7 @@ export interface ModCallResults {
     | {
         readonly as: "prompt"
         readonly waits?: true
+        readonly mayBeSeen?: true
         readonly uuid?: undefined
         readonly deny?: undefined
       }

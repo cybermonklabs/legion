@@ -1,4 +1,4 @@
-import { afterEach, expect, jest, test } from "bun:test"
+import { afterEach, expect, jest, spyOn, test } from "bun:test"
 import { EnvoyApiError, type SubscribeInput } from "@legion/envoy-client/transport"
 import { turnsUntil } from "@legion/test-fixtures/fake-clock"
 import { startChannelSession } from "../src/envoy-channel-server"
@@ -73,11 +73,16 @@ test("a heartbeat that runs after the session's shutdown closed its relay tells 
   }
 })
 
-test("control: a heartbeat that runs after the connection closed the relay with no shutdown begun tells the session its inbound is unavailable", async () => {
+test("control: a heartbeat that runs after the connection closed the relay with no shutdown begun logs the outage on stderr but tells the session nothing", async () => {
   jest.useFakeTimers()
   const directory = scratchState()
   const nats = new FakeNats()
   const notifier = heldNotifier()
+  const stderr: string[] = []
+  const written = spyOn(process.stderr, "write").mockImplementation((chunk) => {
+    stderr.push(String(chunk))
+    return true
+  })
   let hold: PromiseWithResolvers<void> | undefined
   const registrations: SubscribeInput[] = []
   const client = recordingClient([], {
@@ -112,15 +117,14 @@ test("control: a heartbeat that runs after the connection closed the relay with 
     await nats.closeForGood()
     hold.resolve()
     await following.catch(() => [])
-    await turnsUntil("the outage notice", () => {
+    await turnsUntil("the outage logged on stderr", () => {
       for (const write of notifier.pending) write.resolve()
-      return notices().length > 0
+      return stderr.some((line) => line.includes("this session receives nothing"))
     })
 
-    expect(notices().map((written) => written.content)).toEqual([
-      expect.stringContaining("Envoy inbound unavailable"),
-    ])
+    expect(notices()).toEqual([])
   } finally {
+    written.mockRestore()
     hold?.resolve()
     for (const write of notifier.pending) write.resolve()
     await session.shutdown()

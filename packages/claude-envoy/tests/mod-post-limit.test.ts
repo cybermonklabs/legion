@@ -233,6 +233,19 @@ test("a row with a picture too large to post arrives without its bytes, and the 
   expect(refused).toEqual([])
 })
 
+test("the size of a picture too large to post leaves out the line breaks of its base64", async () => {
+  const { toolResult, turnOf } = await startMod()
+  const data = Buffer.alloc(3_720_000, 1).toString("base64").replace(/.{76}/g, "$&\n")
+
+  const arrived = await turnOf("wrapped", async () => {
+    await toolResult("wrapped", [
+      { type: "image", source: { type: "base64", media_type: "image/png", data } },
+    ])
+  })
+
+  expect(pictureSource(arrived[1], 0)).toMatchObject({ bytes: 3_720_000 })
+})
+
 test("rows that Claude Code posts one at a time but not together arrive whole, in order", async () => {
   const { refused, toolResult, turnOf } = await startMod()
 

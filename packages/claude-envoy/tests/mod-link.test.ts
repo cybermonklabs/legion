@@ -474,6 +474,8 @@ test("a link with a mod goes to the socket of its present session only for a que
     expect(paths).toEqual([older, older])
     await Promise.all([asksToLeave(link.socketPath, left), asksToLeave(link.socketPath, left)])
     await until("the link at its next socket", () => link.socketPath === next)
+    await looksAgain()
+    expect(paths).toEqual([older, older, next])
     void outcome(call(next, "POST", MOD_ROUTE_REQUESTS, {}, "mod-one"))
     await until(
       "the older socket to be free",
@@ -558,6 +560,8 @@ async function linkBetweenSockets() {
     await asksToLeave(older, "another session")
     await until(look, () => reads > before)
   }
+  const early = await call(older, "POST", MOD_ROUTE_REQUESTS, {}, "mod-two")
+  expect(early.status).toBe(MOD_STATUS_TAKEN)
   passes(MOD_POLL_HOLD_MS)
   await asksToLeave(older, "s27")
   await until("the link at its next socket", () => link.socketPath !== older)
