@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime/pprof"
 	"slices"
 	"strings"
 	"testing"
@@ -50,6 +51,7 @@ type keptServers struct {
 	handlers     []http.Handler
 	workers      []*refs.KeptCounts
 	measureInbox bool
+	profile      *keptCaseProfile
 }
 
 func newKeptServers(t *testing.T) *keptServers {
@@ -70,6 +72,7 @@ func newKeptServers(t *testing.T) *keptServers {
 
 func (k *keptServers) Settle() {
 	k.t.Helper()
+	defer k.profile.begin("settle kept-count workers")()
 	for range 500 {
 		worked := false
 		for _, worker := range k.workers {
@@ -88,6 +91,7 @@ func (k *keptServers) Settle() {
 
 func (k *keptServers) asWorker(statement string, args ...any) {
 	k.t.Helper()
+	defer k.profile.begin("worker transaction")()
 	tx, err := k.database.Pool.Begin(k.t.Context())
 	if err != nil {
 		k.t.Fatal(err)
@@ -106,6 +110,7 @@ func (k *keptServers) asWorker(statement string, args ...any) {
 
 func (k *keptServers) Read(handler http.Handler, target, login string) []byte {
 	k.t.Helper()
+	defer k.profile.begin("request wrapper")()
 	response := apitest.DispatchRequest(k.t, handler, http.MethodGet, target, nil, login)
 	if response.Code != http.StatusOK {
 		k.t.Fatalf("GET %s as %s: status=%d body=%s", target, login, response.Code, response.Body.String())
@@ -118,6 +123,7 @@ func (k *keptServers) Read(handler http.Handler, target, login string) []byte {
 
 func (k *keptServers) expand() {
 	k.t.Helper()
+	defer k.profile.begin("expand pending changes")()
 	for range 500 {
 		var pending bool
 		if err := k.database.Pool.QueryRow(k.t.Context(), `select exists (select 1 from backlink_pending)`).Scan(&pending); err != nil {
@@ -135,13 +141,24 @@ func (k *keptServers) expand() {
 
 func (k *keptServers) requireAsLive(asks, lists []string, when string) {
 	k.t.Helper()
+	defer k.profile.begin("checkpoint")()
+	finish := k.profile.begin("open fresh store")
 	third, err := store.Open(k.t.Context(), k.database.Pool.Config().ConnString())
 	if err != nil {
 		k.t.Fatalf("open the third process's store: %v", err)
 	}
-	defer third.Pool.Close()
+	finish()
+	defer func() {
+		defer k.profile.begin("close fresh store")()
+		third.Pool.Close()
+	}()
+	finish = k.profile.begin("start fresh server")
 	started, _, _, stop := testserver.NewStoppableTestServer(k.t, testserver.TestServerOptions{Store: third})
-	defer stop()
+	finish()
+	defer func() {
+		defer k.profile.begin("stop fresh server")()
+		stop()
+	}()
 	targets := make([]string, 0, len(asks)+len(lists))
 	for _, ask := range asks {
 		targets = append(targets, "/api/v2/asks/"+ask)
@@ -149,10 +166,12 @@ func (k *keptServers) requireAsLive(asks, lists []string, when string) {
 	targets = append(targets, lists...)
 	servers := append(slices.Clone(k.handlers), started)
 	for _, login := range []string{"alice", "bob"} {
+		finish := k.profile.begin("write live probe")
 		var probe int64
 		if err := k.database.Pool.QueryRow(k.t.Context(), `insert into backlink_pending (kind, key) values ('everything', '') returning id`).Scan(&probe); err != nil {
 			k.t.Fatal(err)
 		}
+		finish()
 		live := make([][]byte, len(targets))
 		for index, target := range targets {
 			live[index] = k.Read(started, target, login)
@@ -161,7 +180,11 @@ func (k *keptServers) requireAsLive(asks, lists []string, when string) {
 		var differs []string
 		for server, handler := range servers {
 			for index, target := range targets {
-				if kept := k.Read(handler, target, login); !bytes.Equal(kept, live[index]) {
+				kept := k.Read(handler, target, login)
+				finish := k.profile.begin("compare response bytes")
+				equal := bytes.Equal(kept, live[index])
+				finish()
+				if !equal {
 					differs = append(differs, fmt.Sprintf("server %d's GET %s answers\n\t%s\nwhere the live read answers\n\t%s", server+1, target, kept, live[index]))
 				}
 			}
@@ -169,10 +192,12 @@ func (k *keptServers) requireAsLive(asks, lists []string, when string) {
 		if len(differs) > 0 {
 			k.t.Fatalf("%s, as %s (server 3 started after the write):\n%s", when, login, strings.Join(differs, "\n"))
 		}
+		finish = k.profile.begin("live count oracle")
 		counted, err := refs.BacklinkCounts(k.t.Context(), k.database.Pool, model.Actor{Kind: "user", ID: login}, "ask", asks, refs.AskBacklinkExclusions)
 		if err != nil {
 			k.t.Fatal(err)
 		}
+		finish()
 		for index, ask := range asks {
 			if count := askReadCount(k.t, live[index]); count == nil || *count != counted[ask] {
 				k.t.Fatalf("%s, GET /api/v2/asks/%s as %s counts %v, want the live statement's %d", when, ask, login, count, counted[ask])
@@ -208,6 +233,7 @@ func (k *keptServers) cite(issue string, asks ...string) string {
 
 func (k *keptServers) requireMixed(stored, marked, unfilled, another string) {
 	k.t.Helper()
+	defer k.profile.begin("verify mixed storage rows")()
 	var counted, markedAsks []string
 	var pending bool
 	var definition string
@@ -230,6 +256,7 @@ func (k *keptServers) requireMixed(stored, marked, unfilled, another string) {
 
 func (k *keptServers) requireListStored(stored string, asks, lists []string, when string) {
 	k.t.Helper()
+	defer k.profile.begin("stored list checks")()
 	k.asWorker(`update backlink_counts set count = count + 100 where target_kind = 'ask' and target_id = $1`, stored)
 	defer k.asWorker(`update backlink_counts set count = count - 100 where target_kind = 'ask' and target_id = $1`, stored)
 	var differs []string
@@ -258,6 +285,7 @@ func (k *keptServers) requireListStored(stored string, asks, lists []string, whe
 
 func (k *keptServers) requireStored(ask, when string) {
 	k.t.Helper()
+	defer k.profile.begin("stored single check")()
 	was := askReadCount(k.t, k.Read(k.handlers[0], "/api/v2/asks/"+ask, "alice"))
 	k.asWorker(`update backlink_counts set count = count + 100 where target_kind = 'ask' and target_id = $1`, ask)
 	defer k.asWorker(`update backlink_counts set count = count - 100 where target_kind = 'ask' and target_id = $1`, ask)
@@ -362,15 +390,30 @@ func (k *keptServers) requireNewStorage(kept string, since time.Time, when strin
 
 func TestTwoServersAnswerAnAsksKeptCountAsALiveReadAfterEachWrite(t *testing.T) {
 	t.Parallel()
+	profile := profileKeptCase(t)
+	defer profile.begin("test body")()
+	finish := profile.begin("initialize two servers and fixture database")
 	k := newKeptServers(t)
+	finish()
+	k.profile = profile
+	finish = profile.begin("start PostgreSQL profiling")
 	k.profileProtocol()
-	defer profileKeptCount(t, k.database)()
+	export := profileKeptCount(t, k.database)
+	finish()
+	defer func() {
+		defer profile.begin("export PostgreSQL counters")()
+		export()
+	}()
 	handler := k.handlers[0]
 	apitest.CreateReferenceAPIProject(t, handler, "KEEP")
 	issue := apitest.CreateSpecIssue(t, handler, "KEEP", ":::ask{#stored}\nWhich store?\n:::\n\n:::ask{#marked}\nWhich name?\n:::\n\n"+
 		":::ask{#unfilled}\nWhich port?\n:::\n\n:::ask{#another}\nWhich region?\n:::\n")
+	finish = profile.begin("wait for four questions")
 	waitForOpenQuestions(t, handler, issue.Key, 4)
+	finish()
+	finish = profile.begin("settle fixture documents")
 	testserver.AwaitSettledDocuments(t, k.database)
+	finish()
 	stored, marked := apitest.BlockAskID(t, handler, issue.Key, "stored"), apitest.BlockAskID(t, handler, issue.Key, "marked")
 	unfilled, another := apitest.BlockAskID(t, handler, issue.Key, "unfilled"), apitest.BlockAskID(t, handler, issue.Key, "another")
 	opened := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/asks", map[string]any{
@@ -423,7 +466,9 @@ func TestTwoServersAnswerAnAsksKeptCountAsALiveReadAfterEachWrite(t *testing.T) 
 	})
 	write("the comment deleted", http.MethodDelete, "/api/v1/comments/"+comment.ID, nil)
 
+	finish = profile.begin("construct mixed storage")
 	k.mix(issue.Key, stored, marked, unfilled, another)
+	finish()
 	spec := []string{stored, marked, unfilled, another}
 	const mixed = "with the spec's asks stored, marked, with no count and of another build"
 	k.requireAsLive(spec, append(slices.Clone(lists), "/api/v1/issues/"+issue.Key+"/events"), mixed)
@@ -670,4 +715,62 @@ func (k *keptServers) recordInboxShape(target string, body []byte) {
 		}
 	}
 	k.t.Logf("kept count inbox items: asks=%d threads=%d", asks, threads)
+}
+
+type keptCasePhase struct {
+	Name  string `json:"phase"`
+	Start int64  `json:"start_ns"`
+	End   int64  `json:"end_ns"`
+}
+
+type keptCaseProfile struct {
+	Start  int64           `json:"start_ns"`
+	End    int64           `json:"end_ns"`
+	Phases []keptCasePhase `json:"phases"`
+}
+
+func (p *keptCaseProfile) begin(name string) func() {
+	if p == nil {
+		return func() {}
+	}
+	start := time.Now().UnixNano()
+	return func() {
+		p.Phases = append(p.Phases, keptCasePhase{Name: name, Start: start, End: time.Now().UnixNano()})
+	}
+}
+
+func profileKeptCase(t *testing.T) *keptCaseProfile {
+	t.Helper()
+	p := &keptCaseProfile{Start: time.Now().UnixNano()}
+	endSetup := p.begin("Go profile setup")
+	out := os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR")
+	if out == "" {
+		t.Fatal("missing kept-count profile output directory")
+	}
+	cpu, err := os.Create(filepath.Join(out, "kept-count.cpu.pprof"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := pprof.StartCPUProfile(cpu); err != nil {
+		_ = cpu.Close()
+		t.Fatal(err)
+	}
+	pprof.SetGoroutineLabels(pprof.WithLabels(t.Context(), pprof.Labels("dispatch_case", "TestTwoServersAnswerAnAsksKeptCountAsALiveReadAfterEachWrite")))
+	endSetup()
+	t.Cleanup(func() {
+		p.End = time.Now().UnixNano()
+		pprof.StopCPUProfile()
+		pprof.SetGoroutineLabels(t.Context())
+		if err := cpu.Close(); err != nil {
+			t.Fatal(err)
+		}
+		data, err := json.Marshal(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(out, "kept-count-phases.json"), data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	})
+	return p
 }
