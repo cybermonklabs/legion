@@ -967,11 +967,11 @@ func windowListPassesOver(pull windowGitHubPull) bool {
 	return review == "CHANGES_REQUESTED" || review == "REVIEW_REQUIRED"
 }
 
-// markReviewsSeen records, for each of pulls whose read shows an approving, change-requesting or
-// dismissed review, that Dispatch has seen a review of it, on the facts row of each spelling the
-// timeline reads. A read of an approval that leaves the decision at REVIEW_REQUIRED and holds no
-// single opinions shows nothing. Only the timeline reads the mark, so a failure to write it is
-// logged and fails nothing of the pass.
+// markReviewsSeen records, for each of pulls whose read shows GitHub's review decision approved or
+// changes requested, that Dispatch has seen a review of it, on the facts row of each spelling the
+// timeline reads. The read holds no reviews (the window counts none), so a decision of
+// REVIEW_REQUIRED shows nothing; a webhook of a review marks it (markWindowReviewSeen). Only the
+// timeline reads the mark, so a failure to write it is logged and fails nothing of the pass.
 func (r *WindowReconcile) markReviewsSeen(ctx context.Context, repo string, pulls []windowGitHubPull) {
 	var numbers []int
 	for i := range pulls {
@@ -981,12 +981,6 @@ func (r *WindowReconcile) markReviewsSeen(ctx context.Context, repo string, pull
 		}
 		switch windowReviewDecision(p.ReviewDecision) {
 		case "APPROVED", "CHANGES_REQUESTED":
-			numbers = append(numbers, p.Number)
-			continue
-		}
-		if slices.ContainsFunc(p.Reviews.Nodes, func(v windowReview) bool {
-			return v.State == "APPROVED" || v.State == "CHANGES_REQUESTED" || v.State == "DISMISSED"
-		}) {
 			numbers = append(numbers, p.Number)
 		}
 	}

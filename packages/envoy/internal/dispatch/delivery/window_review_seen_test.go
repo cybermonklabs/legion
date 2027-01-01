@@ -128,9 +128,9 @@ func TestTheListMarksAReviewOfAPullItPassesOver(t *testing.T) {
 	}
 }
 
-// storeReadinessOf7 stores the readiness of #7 under a REVIEW_REQUIRED decision with reviews as its
-// single opinions, after it sets review_seen back to false.
-func storeReadinessOf7(t *testing.T, r *WindowReconcile, reviews []any) error {
+// storeReadinessOf7 stores the readiness of #7 under GitHub's review decision, after it sets
+// review_seen back to false.
+func storeReadinessOf7(t *testing.T, r *WindowReconcile, decision string) error {
 	t.Helper()
 	ctx := t.Context()
 	repo, err := settingRepo("acme/widgets")
@@ -141,8 +141,7 @@ func storeReadinessOf7(t *testing.T, r *WindowReconcile, reviews []any) error {
 		t.Fatal(err)
 	}
 	shape := readinessTestPull("MERGEABLE", "base")
-	shape["reviewDecision"] = "REVIEW_REQUIRED"
-	shape["latestOpinionatedReviews"] = map[string]any{"nodes": reviews}
+	shape["reviewDecision"] = decision
 	raw, err := json.Marshal(shape)
 	if err != nil {
 		t.Fatal(err)
@@ -160,20 +159,22 @@ func storeReadinessOf7(t *testing.T, r *WindowReconcile, reviews []any) error {
 	return err
 }
 
-var approvalOf7 = []any{map[string]any{"databaseId": 71, "state": "APPROVED", "submittedAt": "2026-09-03T12:02:00Z",
-	"author": map[string]any{"login": "bob", "id": "U_bob"}, "commit": map[string]any{"oid": "head-7"}}}
-
-func TestTheReadinessReadMarksASingleOpinionUnderAReviewRequiredDecision(t *testing.T) {
+func TestTheReadinessReadMarksAReviewOnlyWhereTheDecisionShowsOne(t *testing.T) {
 	t.Parallel()
 	r, _, _ := newPrimedReadinessIntake(t)
-	if err := storeReadinessOf7(t, r, []any{}); err != nil {
-		t.Fatalf("no single opinion: %v", err)
+	for _, row := range []struct {
+		decision string
+		seen     bool
+	}{
+		{"REVIEW_REQUIRED", false},
+		{"APPROVED", true},
+		{"CHANGES_REQUESTED", true},
+	} {
+		if err := storeReadinessOf7(t, r, row.decision); err != nil {
+			t.Fatalf("%s: %v", row.decision, err)
+		}
+		expectReviewSeen(t, r, "a read under the decision "+row.decision, row.seen, "")
 	}
-	expectReviewSeen(t, r, "a review-required read with no single opinion", false, "")
-	if err := storeReadinessOf7(t, r, approvalOf7); err != nil {
-		t.Fatalf("one approval: %v", err)
-	}
-	expectReviewSeen(t, r, "a review-required read with one approval", true, "")
 }
 
 // refuseReviewMarks makes the database refuse every write that marks a review of a pull request seen.
@@ -241,7 +242,7 @@ func TestARefusedReviewMarkFailsNoReadinessRead(t *testing.T) {
 	t.Parallel()
 	r, _, _ := newPrimedReadinessIntake(t)
 	refuseReviewMarks(t, r)
-	if err := storeReadinessOf7(t, r, approvalOf7); err != nil {
+	if err := storeReadinessOf7(t, r, "APPROVED"); err != nil {
 		t.Errorf("the readiness read failed with its review mark: %v", err)
 	}
 	expectReviewSeen(t, r, "the readiness read, its mark refused", false, "")
