@@ -186,6 +186,13 @@ function TreeLineView({
               : line.text}
           </span>
         )}
+        {line.options === undefined ? null : (
+          <ul className="basis-full list-disc pl-4 text-page-ink" data-tree-options="">
+            {line.options.map(({ description, label }) => (
+              <li key={label}>{description === undefined ? label : `${label}: ${description}`}</li>
+            ))}
+          </ul>
+        )}
         {typed.length === 0 ? null : (
           <span className="flex basis-full gap-1 pt-1" data-tree-kinds="">
             {typed.map((kind) => (

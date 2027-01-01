@@ -87,7 +87,6 @@ import {
   rowOfLineKey,
   type StoredNode,
   siblingPlaces,
-  storedAddress,
   storedRowId,
   underAddress,
   unsaved,
@@ -103,6 +102,7 @@ import { useConversationTree } from "./useConversationTree";
 import { type NodePlace, type Opening, openingBefore, useNodeActs } from "./useNodeActs";
 import { useTreeKeys } from "./useTreeKeys";
 import { useTreeLines } from "./useTreeLines";
+import { useTreePaste } from "./useTreePaste";
 
 const TAP_TWICE = "(max-width: 79.99rem)";
 const TOUCH_FIRST = "(pointer: coarse)";
@@ -170,22 +170,17 @@ function ReadersTree({
   const writeBack = useCallback((row: string, text: string) => wroteBack.current(row, text), []);
   const unsavedNow = useRef<(row: string) => LineWords | undefined>(() => undefined);
   const unsavedWords = useCallback((row: string) => unsavedNow.current(row), []);
+  const undoPaste = useRef<(id: string) => void>(() => undefined);
   const acts = useNodeActs({
     forget,
     issueKey,
     login: reader,
     onUndone: setCameBack,
+    onUndoPaste: (id) => undoPaste.current(id),
     treeNow,
     unsavedWords,
     writeBack,
   });
-  created.current = (key, stored) =>
-    acts.remember({
-      addresses: [storedAddress(issueKey, stored)],
-      created: { ...stored, line: key },
-      kind: "create",
-      rows: [storedRowId(stored)],
-    });
   const openings = useRef(new Map<string, readonly Opening[]>());
   const untyped = useRef(new Set<string>());
   const typesIn = useRef<(line: Line) => void>(() => undefined);
@@ -1040,6 +1035,9 @@ function ReadersTree({
 
   const linesNow = useRef({ itemOf, kindsAt, lineOf, lines, shown, zoom });
   linesNow.current = { itemOf, kindsAt, lineOf, lines, shown, zoom };
+  const paste = useTreePaste(linesNow, { acts, focusRowSoon, issueKey, setSelected, treeNow });
+  created.current = paste.made;
+  undoPaste.current = paste.undo;
 
   const lineHands = useMemo<LineHands>(() => {
     const previousOf = (key: string): string | undefined => {
@@ -1430,6 +1428,7 @@ function ReadersTree({
                     onClick={onClick}
                     onFocus={onFocus}
                     onPointerDown={onPointerDown}
+                    {...paste.hands}
                     className="[overflow-anchor:none]"
                     ref={setList}
                     role="tree"

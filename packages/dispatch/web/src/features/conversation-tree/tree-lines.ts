@@ -40,6 +40,11 @@ export interface Typed {
   readonly left?: true;
 }
 
+export interface LineOption {
+  readonly label: string;
+  readonly description?: string;
+}
+
 export interface Line {
   readonly key: string;
   readonly parent: string | null;
@@ -47,6 +52,9 @@ export interface Line {
   readonly kind: LineKind;
   readonly text: string;
   readonly negative?: string;
+  readonly options?: readonly LineOption[];
+  readonly multiple?: boolean;
+  readonly pasted?: string;
   readonly create?: FrozenWrite;
   readonly stored?: StoredNode;
   readonly edit?: FrozenEdit;
@@ -467,51 +475,6 @@ export function respondsToAddress(
   const level = (id: string | null) => (id === null ? null : nodeRowOf(id));
   if (level(named.parent) !== level(parent)) return undefined;
   return underAddress(issueKey, named.id, tree);
-}
-
-export function createRequest(
-  issueKey: string,
-  line: Line,
-  under: string,
-  after?: string,
-  respondsTo?: string
-): WriteRequest | undefined {
-  const text = line.text.trim();
-  const issue = encodeURIComponent(issueKey);
-  const place = after === undefined ? { under } : { after, under };
-  const responds = respondsTo === undefined ? {} : { responds_to: respondsTo };
-  switch (line.kind) {
-    case "post":
-      return {
-        body: { body: text, ...place, ...responds },
-        method: "POST",
-        path: `/api/v2/issues/${issue}/comments`,
-      };
-    case "question":
-      return {
-        body: { question: text, ...place, ...responds },
-        method: "POST",
-        path: `/api/v2/issues/${issue}/asks`,
-      };
-    case "requirement":
-      return nodeOperationsRequest(issueKey, [
-        { kind: "requirement", op: "create", text, ...place },
-      ]);
-    case "check": {
-      if (parseDispatchReference(under)?.kind !== "requirement") return undefined;
-      const negative = line.negative?.trim() ?? "";
-      return nodeOperationsRequest(issueKey, [
-        {
-          kind: "check",
-          op: "create",
-          serves: [under],
-          text,
-          ...(negative === "" ? {} : { fields: { negative_control: negative } }),
-          ...place,
-        },
-      ]);
-    }
-  }
 }
 
 export function editLineRequest(

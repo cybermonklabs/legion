@@ -595,7 +595,7 @@ const NAMED_ATTRIBUTE_REFERENCES: Readonly<Record<string, string>> = {
   quot: '"',
 };
 
-function attributeValue(raw: string): string {
+export function attributeValue(raw: string): string {
   return raw.replace(
     /&(?:#([xX][0-9a-fA-F]+|[0-9]+)|(amp|apos|gt|lt|quot));/g,
     (whole: string, number: string | undefined, name: string | undefined) => {

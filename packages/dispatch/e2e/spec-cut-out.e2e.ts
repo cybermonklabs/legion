@@ -125,14 +125,13 @@ test("spec-cut-out: the words cut out of a Spec come back with Undo after the sa
   const line = page.getByRole("textbox", { name: "Row words" });
   await expect(line).toBeFocused();
   await page.keyboard.press("ControlOrMeta+v");
-  await expect(line).toHaveValue(new RegExp(WORDS[3]));
-  await tab(page, "Spec").tap();
-  await expect.poll(async () => (await listComments(key)).length, "the post is saved").toBe(1);
+  const posts = async () => (await listComments(key)).map(({ body }) => body);
+  await expect.poll(posts, "each block is saved as a row").toEqual([...WORDS]);
 
   await page.goto(`/issues/${key}/conversation`);
   const row = page.locator("[data-tree-row]");
   for (const words of WORDS) await expect(row.getByText(words)).toBeVisible();
-  expect((await listComments(key)).length, "the words are posted once").toBe(1);
+  expect(await posts(), "the words are posted once").toEqual([...WORDS]);
 
   await tab(page, "Spec").tap();
   await page.reload();

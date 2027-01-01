@@ -1,10 +1,10 @@
 import { expect, test } from "bun:test";
 
 import { answerRowId, assembleTree, rowIdOf } from "./assemble";
+import { createRequest } from "./create-request";
 import { answered, IDS, KEY, READER, treeNode } from "./tree-fixtures";
 import {
   afterAddress,
-  createRequest,
   drawnItems,
   isLineKey,
   kindsReachable,
