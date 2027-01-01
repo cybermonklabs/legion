@@ -17,7 +17,7 @@ require (
 	github.com/bazelbuild/bazel-gazelle v0.54.0 // indirect
 	github.com/golang/protobuf v1.5.4 // indirect
 	github.com/inconshreveable/mousetrap v1.1.0 // indirect
-	github.com/spf13/pflag v1.0.10 // indirect
+	github.com/spf13/pflag v1.1.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect
 	golang.org/x/sys v0.51.0 // indirect
 	golang.org/x/telemetry v0.0.0-20261209163622-71384a4e5764 // indirect

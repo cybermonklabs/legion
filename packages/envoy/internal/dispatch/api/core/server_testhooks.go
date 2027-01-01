@@ -51,6 +51,9 @@ type TestHooks struct {
 	ListenerRosterUncached bool
 }
 
+// On is Enabled, for a file of both builds: the production build's TestHooks has no field.
+func (hooks TestHooks) On() bool { return hooks.Enabled }
+
 func (h TestHooks) skipsStoredRoster() bool { return h.ListenerRosterUncached }
 
 type serverTestHooks struct {

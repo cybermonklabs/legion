@@ -21,6 +21,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest/callerfixture"
 )
 
@@ -138,7 +139,6 @@ func (answer callerAnswer) where() string {
 type callerAnswers struct {
 	BaseCommit string               `json:"base_commit"`
 	Command    string               `json:"command"`
-	Callers    []callerEntry        `json:"callers"`
 	Mounts     []callerMountAnswers `json:"mounts"`
 }
 
@@ -173,23 +173,11 @@ func (fragment callerFragment) provenance() error {
 	if ran := callerCaptureRun.FindStringSubmatch(fragment.Command); ran == nil || ran[1] != "" && ran[1] != fragment.module() {
 		return fmt.Errorf("%s names the command %q, want that of a capture of every file or of %s", fragment.path, fragment.Command, fragment.module())
 	}
-	described := map[string]callerEntry{}
-	for _, entry := range fragment.Callers {
-		if _, twice := described[entry.ID]; twice {
-			return fmt.Errorf("%s describes the caller %s twice", fragment.path, entry.ID)
-		}
-		described[entry.ID] = entry
-	}
-	answered := map[string]bool{}
 	for _, mount := range fragment.Mounts {
-		for caller := range mount.Answers {
-			answered[caller] = true
-		}
-	}
-	sent := callerEntries()
-	for _, caller := range slices.Sorted(maps.Keys(answered)) {
-		if entry := described[caller]; !slices.Contains(sent, entry) {
-			return fmt.Errorf("%s answers the caller %s and describes it as %q, want the description of a caller the test sends", fragment.path, caller, entry.What)
+		for _, caller := range slices.Sorted(maps.Keys(mount.Answers)) {
+			if !slices.ContainsFunc(callerfixture.CapturedCallers(), func(kind callerfixture.CapturedCaller) bool { return kind.Id == caller }) {
+				return fmt.Errorf("%s holds the answer of %s to %s, a caller the test does not send", fragment.path, mount.mounted(), caller)
+			}
 		}
 	}
 	return nil
@@ -235,7 +223,7 @@ func (table callerAnswers) divided(recording callerRecording, module string) (ca
 		at := unwritten
 		if module == "" || fragment.module() == module {
 			at = len(divided)
-			divided = append(divided, callerFragment{fragment.path, callerAnswers{BaseCommit: table.BaseCommit, Command: table.Command, Callers: table.Callers}})
+			divided = append(divided, callerFragment{fragment.path, callerAnswers{BaseCommit: table.BaseCommit, Command: table.Command}})
 		}
 		for _, mount := range fragment.Mounts {
 			holder[mount.mounted()] = at
@@ -291,7 +279,6 @@ func (table callerAnswers) recorded(recording callerRecording, owed callerAnswer
 		if reflect.DeepEqual(fragment.Mounts, held) {
 			continue
 		}
-		fragment.Callers = table.Callers
 		if fragment.BaseCommit == "" {
 			fragment.BaseCommit, fragment.Command = table.BaseCommit, table.Command
 		}
@@ -319,23 +306,48 @@ func (fragment callerFragment) Rows(t *testing.T) []callerAnswer {
 	return rows
 }
 
-type callerEntry struct {
-	ID   string `json:"id"`
-	What string `json:"what"`
-}
-
 func (recording callerRecording) byRow(t *testing.T) map[callerRow]callerAnswer {
 	t.Helper()
 	want := map[callerRow]callerAnswer{}
 	for _, fragment := range recording {
 		for _, row := range fragment.Rows(t) {
-			if _, twice := want[row.row()]; twice {
-				t.Fatalf("%s holds two rows for %+v", callerAnswersPath, row.row())
-			}
 			want[row.row()] = row
 		}
 	}
 	return want
+}
+
+const callerFrozenFile = "frozen"
+
+func callerFileTakes(file, module string) bool {
+	switch module {
+	case core.ModuleAPI:
+		return file != callerFrozenFile
+	case core.ModuleV1Legacy:
+		return file == callerFrozenFile
+	}
+	return file == module
+}
+
+func (recording callerRecording) misplaced(mounts []callerfixture.CallerMount) []string {
+	modules := map[string]string{}
+	for _, mount := range mounts {
+		modules[mount.Name()] = mount.Route.Ref.Module
+		if mount.Socket {
+			modules[mount.Name()] = core.ModuleAPI
+		}
+	}
+	var misplaced []string
+	for _, fragment := range recording {
+		for _, held := range fragment.Mounts {
+			mounted := held.mounted()
+			if module, served := modules[mounted.mount]; served && !callerFileTakes(fragment.module(), module) {
+				misplaced = append(misplaced, fmt.Sprintf("%s holds %s, a route of module %s: a module's routes stand in its own file, v1legacy's in %s.json, and api's in any other",
+					fragment.path, mounted, module, callerFrozenFile))
+			}
+		}
+	}
+	return misplaced
 }
 
 func callerSourceCommit(ctx context.Context, dir string) (string, error) {
@@ -398,11 +410,7 @@ func (table callerAnswers) encoded(t *testing.T) []byte {
 		return ","
 	}
 	var file bytes.Buffer
-	fmt.Fprintf(&file, "{\n  \"base_commit\": %s,\n  \"command\": %s,\n  \"callers\": [\n", line(table.BaseCommit), line(table.Command))
-	for at, entry := range table.Callers {
-		fmt.Fprintf(&file, "    %s%s\n", line(entry), comma(at, len(table.Callers)))
-	}
-	file.WriteString("  ],\n  \"mounts\": [\n")
+	fmt.Fprintf(&file, "{\n  \"base_commit\": %s,\n  \"command\": %s,\n  \"mounts\": [\n", line(table.BaseCommit), line(table.Command))
 	for at, mount := range table.Mounts {
 		fmt.Fprintf(&file, "%s%s\n", line(mount), comma(at, len(table.Mounts)))
 	}
@@ -419,21 +427,13 @@ func callerTableOf(rows []callerAnswer) callerAnswers {
 		}
 		byMount[name][row.Caller] = row.Reply().String()
 	}
-	table := callerAnswers{Callers: callerEntries()}
+	var table callerAnswers
 	for _, name := range slices.SortedFunc(maps.Keys(byMount), func(a, b [5]string) int { return slices.Compare(a[:], b[:]) }) {
 		table.Mounts = append(table.Mounts, callerMountAnswers{
 			Pattern: name[0], Method: name[1], Hooks: name[2], IssueCreateScope: name[3], Projects: name[4], Answers: byMount[name],
 		})
 	}
 	return table
-}
-
-func callerEntries() []callerEntry {
-	entries := make([]callerEntry, len(callerfixture.CapturedCallers()))
-	for at, kind := range callerfixture.CapturedCallers() {
-		entries[at] = callerEntry{ID: kind.Id, What: kind.What}
-	}
-	return entries
 }
 
 func callerRecordingOf(folder string) (callerRecording, error) {

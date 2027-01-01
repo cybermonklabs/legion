@@ -78,16 +78,16 @@ type StandInQueryer struct {
 }
 
 func (q StandInQueryer) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
-	return standInReads{Queryer: q.Tx, names: q.names}.QueryRow(ctx, sql, args...)
+	return standInReads{Queryer: q.Tx, names: q.Names}.QueryRow(ctx, sql, args...)
 }
 
 func (q StandInQueryer) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
-	return standInReads{Queryer: q.Tx, names: q.names}.Query(ctx, sql, args...)
+	return standInReads{Queryer: q.Tx, names: q.Names}.Query(ctx, sql, args...)
 }
 
 func (q StandInQueryer) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
 	for _, queued := range batch.QueuedQueries {
-		if q.names(queued.Arguments) {
+		if q.Names(queued.Arguments) {
 			return core.RefusedBatch{Err: ErrStepReadsStandIn}
 		}
 	}
@@ -96,7 +96,7 @@ func (q StandInQueryer) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.Bat
 
 // WithOwnerReads reads on the transaction as the tables' owner, and refuses what the other reads refuse.
 func (q StandInQueryer) WithOwnerReads(ctx context.Context, rule store.OwnerRule, read func(store.Queryer) error) error {
-	return standInReads{Queryer: q.Tx, names: q.names}.WithOwnerReads(ctx, rule, read)
+	return standInReads{Queryer: q.Tx, names: q.Names}.WithOwnerReads(ctx, rule, read)
 }
 
 type standInReads struct {
@@ -124,7 +124,7 @@ func (r standInReads) WithOwnerReads(ctx context.Context, rule store.OwnerRule, 
 	})
 }
 
-func (q StandInQueryer) names(args []any) bool {
+func (q StandInQueryer) Names(args []any) bool {
 	return slices.ContainsFunc(args, func(arg any) bool {
 		if pointed, held := arg.(*string); held && pointed != nil {
 			arg = *pointed
