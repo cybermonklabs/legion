@@ -528,3 +528,25 @@ func TestTheCarrierFailsARunWhoseRecipientTookAControllerRoleDuringTheSend(t *te
 		t.Fatalf("the carrier read the recipient's roles %d times, want once before and once after the send", reads)
 	}
 }
+
+func TestTheCarrierResendsAKeptQuestionOnlyInsideItsDeadline(t *testing.T) {
+	t.Parallel()
+	rig := newCarrierRig(t)
+	rig.listener.mu.Lock()
+	rig.listener.kept = true
+	rig.listener.mu.Unlock()
+	rig.sendAsThisRelease(t)
+	rig.age(t, time.Hour)
+	rig.lapseAsRelease82(t)
+	if code, printed := rig.carry(t); code != 3 || !strings.Contains(printed, "definition "+rig.id+": session "+carriedWriter+": kept\n") {
+		t.Fatalf("the first run exited %d, want 3 with the question kept\n%s", code, printed)
+	}
+	rig.age(t, model.IntentMaxRetryAge+time.Second)
+	if code, printed := rig.carry(t); code != 0 || !strings.Contains(printed, "carry-side-questions: 0 side questions owed after the way back") {
+		t.Fatalf("the run past created_at + %s exited %d, want 0 with nothing sent: a resend past the question's deadline may store a second copy\n%s",
+			model.IntentMaxRetryAge, code, printed)
+	}
+	if sends, _ := rig.listener.taken(); len(sends) != 1 {
+		t.Fatalf("the listener took %d sends, want the one inside the question's deadline", len(sends))
+	}
+}
