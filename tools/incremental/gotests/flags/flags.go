@@ -64,9 +64,6 @@ type Tables struct {
 	Deaf string `json:"deaf,omitempty"`
 	// Root is the name by which the go command that builds the program has to know its Go.
 	Root string `json:"root,omitempty"`
-	// sources are the sources by the last two parts of the name of their copy, and uncopied are those that have none (Decided).
-	sources  map[string]string
-	uncopied []string
 }
 
 // Go is the go command that builds the program with the overlay, and the variables that it needs beside those of this process.
@@ -126,7 +123,7 @@ func Write(out string, b *analysis.Binary) (overlay string, tables *Tables, err 
 	}
 	fmt.Fprintln(maker, module)
 	used := map[string]bool{packageName: true, goCopies: true, overlayFile: true, tablesFile: true}
-	tables = &Tables{IDs: map[string][]string{}, sources: map[string]string{}}
+	tables = &Tables{IDs: map[string][]string{}}
 	if err := os.MkdirAll(filepath.Join(out, packageName), 0o755); err != nil {
 		return "", nil, err
 	}
@@ -163,13 +160,6 @@ func Write(out string, b *analysis.Binary) (overlay string, tables *Tables, err 
 			}
 			used[name] = true
 			maps.Copy(replace, c.Made)
-			for _, source := range files[g] {
-				if to, ok := c.Made[source]; ok {
-					tables.sources[lastTwo(to)] = source
-				} else {
-					tables.uncopied = append(tables.uncopied, source)
-				}
-			}
 			tables.IDs[fileOf(g, c.IDs)] = c.IDs
 			tables.Unmarked = append(tables.Unmarked, c.Unmarked...)
 		})

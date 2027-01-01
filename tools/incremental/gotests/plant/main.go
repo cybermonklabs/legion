@@ -182,7 +182,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	if b.program, err = groups.Of(b.was, started, tables.Decided(text)); err != nil {
+	if b.program, err = groups.Of(b.was, started, flags.Decided(text, b.trees[0])); err != nil {
 		return err
 	}
 	// The other checkouts are not built, so the compiler says nothing of them.
@@ -775,7 +775,7 @@ func (b *bench) try(ctx context.Context, tree, work string, c change, random *ra
 	r.Seconds[0] = time.Since(began).Seconds()
 	began = time.Now()
 	binary := filepath.Join(work, "changed.test")
-	tables, text, err := b.build(ctx, tree, now, filepath.Join(work, "flags"), binary)
+	_, text, err := b.build(ctx, tree, now, filepath.Join(work, "flags"), binary)
 	if err != nil {
 		r.Skipped = "it does not compile: " + cmp.Or(text, err.Error())[:min(300, len(cmp.Or(text, err.Error())))]
 		return r, nil
@@ -785,7 +785,7 @@ func (b *bench) try(ctx context.Context, tree, work string, c change, random *ra
 	if err != nil {
 		return r, err
 	}
-	program, err := groups.Of(now, started, tables.Decided(text))
+	program, err := groups.Of(now, started, flags.Decided(text, tree))
 	if err != nil {
 		r.Skipped = "it cannot be read: " + err.Error()
 		return r, nil

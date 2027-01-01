@@ -112,7 +112,7 @@ func (p *plugin) compile(ctx context.Context, of listed, source *analysis.Binary
 		}
 		return nil, unbuilt{err}
 	}
-	b.decided = tables.Decided(said)
+	b.decided = flags.Decided(said, p.root)
 	if b.content, err = contentOf(ctx, p.root, b.file); err != nil {
 		return nil, err
 	}

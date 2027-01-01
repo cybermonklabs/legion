@@ -14,9 +14,10 @@ import (
 // another one, can change with the code of a function that never runs, and a test can see it: it counts what a call allocates, or finds that two
 // slices share their memory. So this is a part of the code of the function in which it stands.
 type Decision struct {
-	// File is the whole name of the source, or empty where the message names a file that is not known.
-	File string
-	Line int
+	// File is the whole name of the source, and Named the name in the message: the go command names the source and not its copy, and shortens the
+	// name where it lies below the directory in which it runs. With -trimpath a file has the path of its package.
+	File, Named string
+	Line        int
 	// Text is what the compiler said, without the place.
 	Text string
 	// Inlines says that it is about a function that is built into another one, or that is called without its interface. The others are about the
@@ -49,8 +50,8 @@ var (
 	inlined = regexp.MustCompile(`^inlining call to |devirtualizing `)
 )
 
-// Decided reads what the go command printed while it built the program.
-func (t *Tables) Decided(said string) []Decision {
+// Decided reads what the go command printed while it built the program in the directory dir.
+func Decided(said, dir string) []Decision {
 	// A part is what the compiler said of one package. The go command prints them in any order.
 	var parts []string
 	for line := range strings.Lines(said) {
@@ -70,37 +71,13 @@ func (t *Tables) Decided(said string) []Decision {
 		if !inlines && !onHeap.MatchString(found[3]) {
 			continue
 		}
-		one := Decision{File: t.sourceOf(found[1]), Text: found[3], Inlines: inlines}
-		if n, err := strconv.Atoi(found[2]); err == nil && one.File != "" {
-			one.Line = n
+		one := Decision{File: found[1], Named: found[1], Text: found[3], Inlines: inlines}
+		if !filepath.IsAbs(one.File) {
+			one.File = filepath.Join(dir, one.File)
 		}
+		// It is a number, so it can only be too large. Then it is in no declaration.
+		one.Line, _ = strconv.Atoi(found[2])
 		all = append(all, one)
 	}
 	return all
-}
-
-// sourceOf finds the source to a name in a message. The message of a package from the cache can name the copy in the directory of another
-// run, but the last two parts of the name go by what the copy holds.
-func (t *Tables) sourceOf(name string) string {
-	if source, ok := t.sources[lastTwo(name)]; ok {
-		return source
-	}
-	// A file without a function has no copy, and the go command shortens its name.
-	for strings.HasPrefix(name, "../") || strings.HasPrefix(name, "./") {
-		_, name, _ = strings.Cut(name, "/")
-	}
-	var found string
-	for _, file := range t.uncopied {
-		if file == name || strings.HasSuffix(file, "/"+name) {
-			if found != "" {
-				return ""
-			}
-			found = file
-		}
-	}
-	return found
-}
-
-func lastTwo(name string) string {
-	return filepath.Join(filepath.Base(filepath.Dir(name)), filepath.Base(name))
 }

@@ -155,7 +155,11 @@ func (p *Program) decide(all []flags.Decision) {
 	var nowhere []string
 	for _, one := range all {
 		found := false
-		for _, s := range p.at[one.File] {
+		at, ok := p.at[one.File]
+		if !ok {
+			at = p.at[one.Named]
+		}
+		for _, s := range at {
 			if s.from <= one.Line && one.Line <= s.to {
 				said[s.id] = append(said[s.id], one.Text)
 				found = true
