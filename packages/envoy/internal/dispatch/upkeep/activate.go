@@ -297,7 +297,8 @@ func (r *runner) reconcileBatch(ctx context.Context, read func(pgx.Tx) ([]item, 
 			return nil
 		}
 		kinds, ids = pick(kinds, taken), pick(ids, taken)
-		if err := r.runBeforeReconcileWrite(ctx, lockReconcileVectors(ctx, tx, kinds, ids)); err != nil {
+		err = lockReconcileVectors(ctx, tx, kinds, ids)
+		if err = r.runBeforeReconcileWrite(ctx, err); err != nil {
 			return err
 		}
 		if err := r.requireActivation(ctx, tx, true); err != nil {

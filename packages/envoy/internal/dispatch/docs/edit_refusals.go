@@ -136,7 +136,7 @@ func blockHoldingText(tree *batchTree, quote string) (string, bool) {
 	if err != nil {
 		return "", false
 	}
-	matches, err := finder.NearestFirst(quote, 0)
+	matches, err := finder.Matches(quote)
 	if err != nil {
 		return "", false
 	}

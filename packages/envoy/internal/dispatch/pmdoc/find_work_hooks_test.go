@@ -19,7 +19,7 @@ func TestAnAmbiguousQuoteReadsTheTextOnceForAllItsPlaces(t *testing.T) {
 		t.Fatalf("Parse: %v", err)
 	}
 	before := findWork.Load()
-	_, err = NewQuoteFinder(doc).Find("a", nil, nil)
+	_, err = NewQuoteFinder(doc).Find("a", nil)
 	var ambiguous *ErrTargetAmbiguous
 	if !errors.As(err, &ambiguous) || len(ambiguous.Candidates) != runes {
 		t.Fatalf("a letter that the text holds %d times answers %v, want each place", runes, err)
@@ -62,7 +62,7 @@ func TestAQuoteWithALongSpaceIsReadOnceForAllItsPlaces(t *testing.T) {
 	finder := validOf(t, parseFixture(t, strings.Repeat("x y\n\n", paragraphs))).EditQuoteFinder()
 	var before, after runtime.MemStats
 	runtime.ReadMemStats(&before)
-	_, err := finder.Find("x"+strings.Repeat(" ", spaces)+"y", nil, nil)
+	_, err := finder.Find("x"+strings.Repeat(" ", spaces)+"y", nil)
 	runtime.ReadMemStats(&after)
 	var ambiguous *ErrTargetAmbiguous
 	if !errors.As(err, &ambiguous) || len(ambiguous.Candidates) != paragraphs {

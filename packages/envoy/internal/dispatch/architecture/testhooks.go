@@ -19,12 +19,6 @@ func RunFirstPass(ctx context.Context, importer *Importer, leases duty.Leases, i
 	}
 }
 
-// RunFromStart is RunFirstPass and then Run.
-func RunFromStart(ctx context.Context, importer *Importer, leases duty.Leases, interval time.Duration) {
-	RunFirstPass(ctx, importer, leases, interval)
-	Run(ctx, importer, leases, interval)
-}
-
 // AfterFlightTakenForTest has the importer call taken each time a sync holds a run, its own or one
 // that another caller started, and waits for its answer.
 func (i *Importer) AfterFlightTakenForTest(taken func()) { i.afterFlightTaken = taken }

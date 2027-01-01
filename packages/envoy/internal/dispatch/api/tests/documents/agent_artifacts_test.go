@@ -114,7 +114,7 @@ func TestEveryArtifactSlugReadsBackAsItsArtifact(t *testing.T) {
 			"![" + name + "](dispatch://CORE-1/artifact/" + slug + "@v1)",
 			"![" + name + "](dispatch://agent/" + apitest.AgentSession + "/artifact/" + slug + "@v1)",
 		} {
-			refs := text.Extract(reference, text.Origins{})
+			refs := text.Refs(text.ExtractAt(reference, text.Origins{}))
 			if len(refs) != 1 || refs[0].Kind != "artifact" || refs[0].ID != slug {
 				t.Errorf("model.ArtifactSlug(%q) = %q, and %s reads as %#v; want that artifact", name, slug, reference, refs)
 			}

@@ -84,7 +84,7 @@ func generateReplacement(t *testing.T, seed uint64) (replacement generatedReplac
 		return generatedReplacement{}, false
 	}
 	replaced := random.IntN(len(paragraphs))
-	r, err := FindQuote(before, TextContent(paragraphs[replaced]), nil, nil)
+	r, err := FindQuote(before, TextContent(paragraphs[replaced]), nil)
 	if err != nil {
 		t.Fatalf("seed %d: %v", seed, err)
 	}
