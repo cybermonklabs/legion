@@ -168,29 +168,29 @@ func oldCommand(row clikit.MigrationRow) string {
 	return words[1]
 }
 
+// retiresCommand says whether a row of the migration table retires or splits the old command.
+func retiresCommand(row clikit.MigrationRow, command string) bool {
+	return command != "" && oldCommand(row) == command && row.Class != unchanged
+}
+
 // retires says whether a row of the migration table retires or splits the old command.
 func (c formCheck) retires(command string) bool {
-	return command != "" && slices.ContainsFunc(c.table, func(row clikit.MigrationRow) bool {
-		return oldCommand(row) == command && row.Class != unchanged
-	})
+	return slices.ContainsFunc(c.table, func(row clikit.MigrationRow) bool { return retiresCommand(row, command) })
 }
 
 // tableRefusal gives the lines of the program's own refusal of args by its migration table, in the
 // order it prints them: refuseOldForm through Before, or, for a word that a group does not know,
-// groupRefusal through GroupError, which the program reaches only once the group's flags parse. It
-// gives nil where the program refuses nothing by the table.
-func (c formCheck) tableRefusal(args []string) []string {
+// groupRefusal through GroupError, which the program reaches only once the group's flags parse.
+// group is that group, where the words reach one and its flags parse, and words are the words that
+// the parse leaves after it; the check's problem has already made both. It gives nil where the
+// program refuses nothing by the table.
+func (c formCheck) tableRefusal(args []string, group *cobra.Command, words []string) []string {
 	if c.program == nil {
 		return nil
 	}
 	_, err := c.program.Before(args)
-	if err == nil && c.program.GroupError != nil {
-		if cmd, rest, found := c.root.Find(args); found == nil && cmd.HasSubCommands() {
-			flags := flagsOf(cmd)
-			if flags.Parse(rest) == nil && flags.NArg() > 0 {
-				err = c.program.GroupError(cmd, flags.Args())
-			}
-		}
+	if err == nil && c.program.GroupError != nil && group != nil && len(words) > 0 {
+		err = c.program.GroupError(group, words)
 	}
 	var refusal *clikit.CommandError
 	if !errors.As(err, &refusal) {
@@ -229,7 +229,7 @@ func (c formCheck) newPath(line string) bool {
 func (c formCheck) paths(command string) []string {
 	var paths []string
 	for _, row := range c.table {
-		if oldCommand(row) != command || row.Class == unchanged {
+		if !retiresCommand(row, command) {
 			continue
 		}
 		for _, form := range row.New {
@@ -251,15 +251,14 @@ func (c formCheck) executableRow() (clikit.MigrationRow, bool) {
 	return clikit.MigrationRow{}, false
 }
 
-// oldForm is what the check says of a call of an old command whose words after envoy are args: what
-// the program's own refusal of the same words says (tableRefusal). It names the new forms of the
-// rows that the program picks for those words, and calls the old command split when they are more
-// than one (a split row names each new form, a retired row its one). A refusal that names no new
-// form, such as that of a --source other than envoy, is quoted. Where the program refuses nothing
-// by the table, as envoy role --json with no ROLE, the check names the command path of each new
-// form of the command's rows.
-func (c formCheck) oldForm(command string, args []string) formVerdict {
-	lines := c.tableRefusal(args)
+// oldForm is what the check says of a call of an old command: what lines, the program's own refusal
+// of the same words (tableRefusal), says. It names the new forms of the rows that the program picks
+// for those words, and calls the old command split when they are more than one (a split row names
+// each new form, a retired row its one). A refusal that names no new form, such as that of a
+// --source other than envoy, is quoted. Where the program refuses nothing by the table, as envoy
+// role --json with no ROLE, the check names the command path of each new form of the command's
+// rows.
+func (c formCheck) oldForm(command string, lines []string) formVerdict {
 	forms := slices.DeleteFunc(slices.Clone(lines), func(line string) bool { return !c.newPath(line) })
 	switch {
 	case len(forms) == 0 && len(lines) > 0:
@@ -406,15 +405,25 @@ func (c formCheck) problem(words []word, p place) formVerdict {
 	}
 	// Find fails only at a root with no Args, such as the small tree of
 	// TestAValuedFlagTakesTheNextWord, and then for the word that the policy below judges.
-	cmd, rest, _ := c.root.Find(args)
+	cmd, rest, findErr := c.root.Find(args)
 	loose := flagsOf(cmd)
 	loose.ParseErrorsAllowlist.UnknownFlags = true
 	_ = loose.Parse(rest)
 	strict := flagsOf(cmd)
-	unknown := unknownFlagName(strict.Parse(rest))
+	strictErr := strict.Parse(rest)
+	unknown := unknownFlagName(strictErr)
+	// refusal is the program's own refusal of the same words (tableRefusal), asked at most once,
+	// with the group and the words after it from the Find and the strict parse above.
+	refusal := sync.OnceValue(func() []string {
+		var group *cobra.Command
+		if findErr == nil && cmd.HasSubCommands() && strictErr == nil {
+			group = cmd
+		}
+		return c.tableRefusal(args, group, strict.Args())
+	})
 	retiredGroup := func() (formVerdict, bool) {
 		if c.retires(cmd.Name()) && cmd.Parent() == c.root && cmd.HasSubCommands() {
-			return c.oldForm(cmd.Name(), args), true
+			return c.oldForm(cmd.Name(), refusal()), true
 		}
 		return formVerdict{}, false
 	}
@@ -436,7 +445,7 @@ func (c formCheck) problem(words []word, p place) formVerdict {
 			return formVerdict{}
 		case cmd == c.root:
 			if c.retires(next) {
-				return c.oldForm(next, args)
+				return c.oldForm(next, refusal())
 			}
 			if flagFirst {
 				return noFlag()
@@ -460,7 +469,7 @@ func (c formCheck) problem(words []word, p place) formVerdict {
 	// the `envoy role` group. Where a text shows a command, the program runs the call, and its
 	// migration table refuses the bare call of a retired group, as envoy role with no ROLE since
 	// base 2535d44: that call is the old command with no word.
-	if first && p != codeSpan && cmd != c.root && len(loose.Args()) == 0 && c.tableRefusal(args) != nil {
+	if first && p != codeSpan && cmd != c.root && len(loose.Args()) == 0 && refusal() != nil {
 		if v, ok := retiredGroup(); ok {
 			return v
 		}
@@ -1095,6 +1104,24 @@ func TestTheFormCheckNamesTheCommandPathsWhereTheProgramPicksNoRow(t *testing.T)
 	} {
 		if found := check.text(tc.path, []byte(tc.text)); len(found.forms) != 1 || found.forms[0].problem != tc.want {
 			t.Errorf("the check found %+v in %q, want one form: %s", found.forms, tc.text, tc.want)
+		}
+	}
+}
+
+// TestTheFormCheckAsksForTheProgramsRefusalOnce counts the check's calls of the program's Before
+// while it judges one old form: a bare envoy role in a shell command, an old form of the root, an
+// old group with an unknown flag and an old group with a word that the group does not know. The
+// check asks for the program's refusal of the words once for each.
+func TestTheFormCheckAsksForTheProgramsRefusalOnce(t *testing.T) {
+	for _, text := range []string{"envoy role", "envoy ps --json", "envoy role --json", "envoy role ops-lead"} {
+		check := newFormCheck(migration)
+		before, calls := check.program.Before, 0
+		check.program.Before = func(args []string) (*cobra.Command, error) {
+			calls++
+			return before(args)
+		}
+		if found := check.text("scripts/a.sh", []byte("#!/bin/sh\n"+text+"\n")); len(found.forms) != 1 || calls != 1 {
+			t.Errorf("%s: the check found %+v and called Before %d times, want one form and one call", text, found.forms, calls)
 		}
 	}
 }
