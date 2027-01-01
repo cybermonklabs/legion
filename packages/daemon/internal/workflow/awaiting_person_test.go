@@ -76,6 +76,21 @@ func TestTheNewestHandBackIsTheOneTheWaitBeginsAt(t *testing.T) {
 	}
 }
 
+func TestAnAnswerTakenBackHandsTheQuestionBackToThePerson(t *testing.T) {
+	t.Parallel()
+	pool, apply := askRig(t)
+	apply("asked", intake.DispatchAskOpened{Key: "LEGION-208", Ask: "ask-q", Kind: record.AskQuestion, AuthorSession: askArchitect.ID, Mark: askSeq(5)})
+	apply("answered", intake.DispatchAskClosed{Key: "LEGION-208", Ask: "ask-q", Kind: record.AskQuestion, State: "answered", Actor: askPerson, Mark: askSeq(6)})
+	apply("taken back", intake.DispatchAskOpened{Key: "LEGION-208", Ask: "ask-q", Kind: record.AskQuestion, AuthorSession: askArchitect.ID, Mark: askSeq(7)})
+	row := mirroredAsk(t, pool, "ask-q")
+	if !row.WithHuman() || row.Seq != 7 || row.WaitingOnSeq != 7 || row.PersonActSeq() >= 7 {
+		t.Fatalf("row after the take-back = %#v, want it open with the person from 7 and no act of theirs after it", *row)
+	}
+	if got := declaredSeq(t, pool); got != 7 {
+		t.Fatalf("declared_seq = %d, want the wait begun again at the take-back, 7", got)
+	}
+}
+
 func TestALateHandBackAtOrBelowTheHandoutDeclaresNothing(t *testing.T) {
 	t.Parallel()
 	pool, apply := askRig(t)
