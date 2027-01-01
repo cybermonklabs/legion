@@ -255,3 +255,5 @@ func TestNoLineHoldsANameThatAnAddressHolds(t *testing.T) {
 		}
 	}
 }
+
+var _ = plantedControl
