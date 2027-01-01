@@ -17,8 +17,7 @@ const (
 	searchIndexReportInterval = 5 * time.Minute
 	searchIndexReportTimeout  = 30 * time.Second
 	searchIndexSmallMost      = 100
-	searchIndexSmallFor       = 30 * time.Minute
-	searchIndexLargeLevel     = 3
+	searchIndexSmallFor       = 20 * time.Minute
 	searchIndexLargeMost      = 100
 	searchItemsUnwrittenMost  = 2000
 )
@@ -32,8 +31,6 @@ const (
 	searchIndexReportFailedLine = "dispatch: segments of the search indexes not reported"
 )
 
-// searchIndexRound is what one round of the report read. Unwritten is nil on a database that has no
-// bm25 index or no table of the rows that the indexes have not written out.
 type searchIndexRound struct {
 	Indexes   []store.SearchIndexLevels
 	Unwritten *int
@@ -44,28 +41,32 @@ type searchIndexRoundRead func(ctx context.Context) (searchIndexRound, error)
 
 // RunSearchIndexReport writes to log what makes searches slow or late without an error, at the start
 // and then every five minutes until ctx ends:
-//   - a line for each bm25 index of search_items with its segments, a warning once each round of
-//     searchIndexSmallFor found more than searchIndexSmallMost of them on the three lowest levels. So
-//     many can gather beside one large join without a fault, and go when it ends;
-//   - a warning for each index with more than searchIndexLargeMost segments above those levels, which
-//     no join makes few again;
+//   - a line for each bm25 index of search_items with its segments, a warning once each round
+//     that could read found more than searchIndexSmallMost of them on the levels that the steps join
+//     (store.SearchIndexStepLevels) for searchIndexSmallFor. So many can gather beside one large join
+//     without a fault, and go when it ends;
+//   - a warning for each index with more than searchIndexLargeMost segments above those levels, whose
+//     number no join brings down for good;
 //   - a line with the number of saved rows that the indexes have not written out, a warning where the
 //     last round found more than searchItemsUnwrittenMost too and upkeep.OneList says that searches
 //     read them;
 //   - a line with the search items queue, a warning where its first row that names no text file is that
-//     of the last round. The worker takes that row next, so none was taken since. An item that a limit
-//     of the server ends again and again is no such row: each try moves it to the queue's end, and the
-//     tries are a minute apart at most (RunSearchItemsWorker). Any other error leaves the rows of the
-//     batch first, and the queue stands;
+//     of the last round. The worker takes that row before any other but those of text files, so it has
+//     written none of the others since. One item that a limit of the server ends again and again does
+//     not do that: each try moves it to the queue's end, and the tries are a minute apart at most
+//     (RunSearchItemsWorker). Any other error leaves the rows of the batch first, and the queue stands;
 //   - a last line that says that the round is whole, and how many indexes it has.
 //
 // A database that ranks without these indexes (store.RankerBuiltin) has the last two lines alone. A
 // round that gets no answer in 30 seconds, or an error, says that alone, and the next one compares
 // itself with the last round that could read.
 //
-// Each process whose roles include worker reports for itself, with no lease. The report is a job
-// beside the joins (RunSearchIndexCompaction), so it goes on where nobody makes any: while one step
-// keeps that job busy for minutes, or while a session keeps the lease of the steps.
+// It is a job beside the joins (RunSearchIndexCompaction), so it goes on where nobody makes any: while
+// one step keeps that job busy for minutes, or while a session keeps the lease of the steps. Each
+// process whose roles include worker reports for itself, with no lease, because it compares a round
+// with its own last one: with a lease that moves between them, a count could begin anew at each round.
+// So it begins anew with each process, and searchIndexSmallFor has to fit into the life of a worker,
+// which the next release can end after half an hour.
 //
 // log takes the lines of a round in one Write, so a log that can lose a write loses all of them or
 // none, and the last line never vouches for a line that is gone. They have the form of the server's
@@ -127,9 +128,6 @@ func runSearchIndexReportOn(ctx context.Context, c clock.Clock, read searchIndex
 	}
 }
 
-// searchIndexRoundFound is what the next round compares itself with: since when each index has more
-// than searchIndexSmallMost small segments, whether the unwritten rows were more than
-// searchItemsUnwrittenMost, and the queue's first row.
 type searchIndexRoundFound struct {
 	smallSince    map[string]time.Time
 	unwrittenOver bool
@@ -178,7 +176,7 @@ func logSearchIndexRound(ctx context.Context, logger *slog.Logger, round searchI
 
 func searchIndexSegments(index store.SearchIndexLevels) (small, large int32) {
 	for level, segments := range index.Levels {
-		if level < searchIndexLargeLevel {
+		if level < store.SearchIndexStepLevels {
 			small += segments
 		} else {
 			large += segments

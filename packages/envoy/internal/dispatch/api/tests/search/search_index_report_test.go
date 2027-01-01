@@ -5,6 +5,7 @@ package search_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"regexp"
 	"slices"
 	"strings"
@@ -95,7 +96,7 @@ func warningsOf(round string) (warnings string) {
 // A round writes a line for each index with its segments, one for the rows that the indexes have not
 // written out, one for the queue, and then one that says that the round is whole. Four things make a
 // warning: an index that had more than 100 segments below the fourth level, on whichever levels they
-// are, in each round for 30 minutes; one with more than 100 on the fourth level or above, which has a
+// are, in each round for 20 minutes; one with more than 100 on the fourth level or above, which has a
 // line of its own; more than 2,000 rows in two rounds in a row; and a queue whose first row is the one
 // that the last round read. All lines of a round are one write, so none can be lost beside a last line
 // that vouches for it. A round that could not read says that alone. The next one comes all the same,
@@ -147,6 +148,10 @@ func TestTheSearchIndexReportSaysWhatMakesSearchesSlowOrLate(t *testing.T) {
 {"time":"2027-01-01T00:00:00Z","severity":"WARNING","message":"dispatch: the queue of changed search items","rows":7,"first":52,"stands":true}
 {"time":"2027-01-01T00:00:00Z","severity":"INFO","message":"dispatch: segments of the search indexes reported","indexes":4}
 `
+	overItFor := func(minutes int) string {
+		return fmt.Sprintf(`{"time":"2027-01-01T00:00:00Z","severity":"WARNING","message":"dispatch: segments of a search index","index":"over_it","joins":"steps","small":101,"over_small":true,"over_minutes":%d,"large":0,"levels":[5,94,2,0,0,0,0,0]}
+`, minutes)
+	}
 	want := []string{
 		first,
 		`{"time":"2027-01-01T00:00:00Z","severity":"ERROR","message":"dispatch: segments of the search indexes not reported","error":"the database is away"}
@@ -155,8 +160,8 @@ func TestTheSearchIndexReportSaysWhatMakesSearchesSlowOrLate(t *testing.T) {
 `,
 		`{"time":"2027-01-01T00:00:00Z","severity":"WARNING","message":"dispatch: saved rows that the search indexes have not written out","rows":2001,"over_most":true,"stands":true,"one_list":true}
 `,
-		"",
-		"",
+		overItFor(20),
+		overItFor(25),
 		last,
 	}
 	got := log.written()
@@ -242,18 +247,16 @@ func TestTheSearchIndexReportReadsARealDatabase(t *testing.T) {
 		insert into search_items_queue (id, kind, item_id) values (900, 'issue', 'NONE-2'),
 			(700, 'document', '00000000-0000-4000-8000-000000000001'), (800, 'document', '00000000-0000-4000-8000-000000000002')`
 	const queueLine = `"message":"dispatch: the queue of changed search items","rows":3,"first":800,"stands":false}`
+	const unwrittenLine = `"message":"dispatch: saved rows that the search indexes have not written out","rows":1,"over_most":false,"stands":false,"one_list":true}`
 	for _, row := range []struct {
 		name, setup string
 		lines       []string
-		indexes     int
+		bm25        bool
 	}{
 		{name: "with bm25 indexes", setup: `insert into search_items_unwritten (kind, id, written) values ('issue', 'NONE-1', pg_current_xact_id())`,
-			lines: []string{`"message":"dispatch: saved rows that the search indexes have not written out","rows":1,"over_most":false,"stands":false,"one_list":true}`, queueLine,
-				`"message":"dispatch: segments of the search indexes reported","indexes":9}`}, indexes: 9},
-		{name: "without the table of the rows", setup: `drop table search_items_unwritten cascade`,
-			lines: []string{queueLine, `"message":"dispatch: segments of the search indexes reported","indexes":9}`}, indexes: 9},
-		{name: "without bm25 indexes", setup: `drop extension pg_textsearch cascade`,
-			lines: []string{queueLine, `"message":"dispatch: segments of the search indexes reported","indexes":0}`}},
+			lines: []string{unwrittenLine, queueLine}, bm25: true},
+		{name: "without the table of the rows", setup: `drop table search_items_unwritten cascade`, lines: []string{queueLine}, bm25: true},
+		{name: "without bm25 indexes", setup: `drop extension pg_textsearch cascade`, lines: []string{queueLine}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -277,6 +280,16 @@ func TestTheSearchIndexReportReadsARealDatabase(t *testing.T) {
 			if err := seed.Commit(testwait.Context(t)); err != nil {
 				t.Fatal(err)
 			}
+			var indexes int
+			if err := database.Pool.QueryRow(testwait.Context(t), `
+				select count(*) from pg_index i join pg_class c on c.oid = i.indexrelid join pg_am a on a.oid = c.relam
+				where i.indrelid = 'search_items'::regclass and a.amname = 'bm25'`).Scan(&indexes); err != nil {
+				t.Fatal(err)
+			}
+			if row.bm25 != (indexes > 0) {
+				t.Fatalf("the database has %d bm25 indexes of search_items; want some: %t", indexes, row.bm25)
+			}
+			lines := append(row.lines, fmt.Sprintf(`"message":"dispatch: segments of the search indexes reported","indexes":%d}`, indexes))
 			ctx, stop := context.WithCancel(context.Background())
 			defer stop()
 			log, done := &writesLog{}, make(chan struct{})
@@ -288,16 +301,16 @@ func TestTheSearchIndexReportReadsARealDatabase(t *testing.T) {
 			stop()
 			testwait.Receive(t, "the report to end with its context", done)
 			round := strings.Split(strings.TrimSuffix(log.written()[0], "\n"), "\n")
-			if len(round) != row.indexes+len(row.lines) {
-				t.Fatalf("the round has %d lines, want %d indexes and %d others:\n%s", len(round), row.indexes, len(row.lines), strings.Join(round, "\n"))
+			if len(round) != indexes+len(lines) {
+				t.Fatalf("the round has %d lines, want %d indexes and %d others:\n%s", len(round), indexes, len(lines), strings.Join(round, "\n"))
 			}
-			for _, line := range round[:row.indexes] {
+			for _, line := range round[:indexes] {
 				if !strings.Contains(line, `"message":"dispatch: segments of a search index","index":"search_items_`) || !strings.Contains(line, `","joins":"writes","small":`) {
 					t.Errorf("%s names no index, or not that the writes make its joins", line)
 				}
 			}
-			for i, want := range row.lines {
-				if got := round[row.indexes+i]; !strings.HasSuffix(got, want) {
+			for i, want := range lines {
+				if got := round[indexes+i]; !strings.HasSuffix(got, want) {
 					t.Errorf("the line after the indexes is\n%s\nwant\n%s", got, want)
 				}
 			}

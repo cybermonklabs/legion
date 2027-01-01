@@ -3,7 +3,7 @@ body: |-
   Every five minutes each Dispatch `worker` process writes to its log what makes searches slow or late
   without an error, for an operator's alerts. The job is `search index report`. The line
   `dispatch: segments of a search index` has the segments of each keyword index, and is a warning once
-  an index had more than 100 small ones for 30 minutes. The line `dispatch: too many large segments of a
+  an index had more than 100 small ones for 20 minutes. The line `dispatch: too many large segments of a
   search index` warns of more than 100 large ones, which a build of the index anew makes few again. The
   line `dispatch: saved rows that the search indexes have not written out` is a warning where two
   reports in a row found more than 2,000 rows, which each search then scores itself with

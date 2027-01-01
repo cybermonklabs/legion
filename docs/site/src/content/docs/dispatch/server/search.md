@@ -360,16 +360,17 @@ Each `worker` process writes to its log every five minutes how many segments eac
 A search reads every segment of an index, so searches get slower where nobody joins them.
 A line `dispatch: segments of a search index` names the index, `joins` is the value of `DISPATCH_SEARCH_INDEX_JOINS`, and `small` counts its segments on the three lowest levels.
 `over_small=true` says that they are more than 100, and `over_minutes` for how long each report has found that.
-It is a warning from 30 minutes on: the joins do not keep up, or nobody makes any.
+It is a warning from 20 minutes on: the joins do not keep up, or nobody makes any.
+Each worker counts for itself, so a restart or a release begins the count anew.
 For a shorter time more than 100 can gather beside one large join without a fault.
 After a build of an index its large segments count as `small` too, until their first join.
 `large` counts the segments on the levels above.
-A line `dispatch: too many large segments of a search index` is a warning that an index has more than 100 of them: no join makes them few again, so build the index anew ([the rules](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#rolling-releases)).
+A line `dispatch: too many large segments of a search index` is a warning that an index has more than 100 of them: no join brings their number down for good, so build the index anew ([how](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#repacking-search_items-after-a-bm25-index-build)).
 A line `dispatch: saved rows that the search indexes have not written out` has the number of `rows`, up to 5,000, and is a warning where two reports in a row found more than 2,000 (`stands=true`) and `DISPATCH_SEARCH_KEYWORD_LIST` is `one`: each search then scores every one of them itself.
 With `kinds` no search reads these rows, and up to 5,000 are normal.
 No row leaves that number while `pg_repack` rebuilds `search_items`, or while a transaction that is older than its save stays open, so either can bring the warning although the worker does its work.
-A line `dispatch: the queue of changed search items` has the number of `rows` that wait in `search_items_queue` and the smallest id (`first`) that names no text file, and is a warning with `stands=true` where that id is the same as in the last round: the worker takes nothing, and search shows none of the changes that wait.
-An item that runs into a limit of the database server does not make the queue stand, since each try moves it to the queue's end, while any other error of an item does.
+A line `dispatch: the queue of changed search items` has the number of `rows` that wait in `search_items_queue` and the smallest id (`first`) that names no text file, and is a warning with `stands=true` where that id is the same as in the last round: of the changes that wait, the worker has written none since but those of text files, and search does not show the rest.
+One item that runs into a limit of the database server does not make the queue stand, since each try moves it to the queue's end, while any other error of an item does.
 The line says nothing of an uploaded text file that waits or cannot be written.
 The lines of a round reach the log together or not at all, so a round is whole when its last line, `dispatch: segments of the search indexes reported`, is written.
 On a database that ranks without `pg_textsearch` a round is the line of the queue and that last line, with `indexes=0`.

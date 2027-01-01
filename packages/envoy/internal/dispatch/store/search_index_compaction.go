@@ -215,15 +215,15 @@ func (s *Store) CompactSearchIndex(ctx context.Context, index string) (step Sear
 // by its size: 1 up to 64 MB, 2 up to 512 MB, 3 up to pg_textsearch's largest of 4,095 MB.
 const (
 	searchIndexStepSegments = 8
-	searchIndexStepLevels   = 3
+	SearchIndexStepLevels   = 3
 )
 
 // SearchIndexLevelFull is whether CompactFullSearchIndex joins segments of an index with these at its levels:
-// whether one of the first searchIndexStepLevels levels has enough for a step. The segments above them have
+// whether one of the first SearchIndexStepLevels levels has enough for a step. The segments above them have
 // more than 512 MB each, so a step there would read up to 32 GB, and some of them no step can join. So they stay
 // until the index is built anew, and each makes a search up to about 1.5 ms slower.
 func SearchIndexLevelFull(levels []int32) bool {
-	return slices.ContainsFunc(levels[:min(len(levels), searchIndexStepLevels)], func(segments int32) bool { return segments >= searchIndexStepSegments })
+	return slices.ContainsFunc(levels[:min(len(levels), SearchIndexStepLevels)], func(segments int32) bool { return segments >= searchIndexStepSegments })
 }
 
 // CompactFullSearchIndex is CompactSearchIndex for an index that leaves its joins to the steps. It joins
