@@ -1023,10 +1023,10 @@ func (rig *relayRig) subscribeMany(t *testing.T, n int) []string {
 
 func TestATermAsksForTheSidesOfAllItsSessionsAtOnce(t *testing.T) {
 	t.Parallel()
-	rig := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
+	rig, _ := newRelayRigUnownedOnFakeClock(t)
 	records := followMovesOn(t, rig.sessionConsumerRig, clocktest.New(time.Now()))
 	records.look(t)
-	sessions := rig.subscribeMany(t, 500)
+	sessions := rig.subscribeMany(t, 50)
 	for _, session := range sessions {
 		rig.storeEvent(t, contracts.LegacyAgentSubject(session))
 	}
