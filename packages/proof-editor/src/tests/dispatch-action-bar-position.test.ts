@@ -27,6 +27,20 @@ function withMockWindow<T>(
 
 type Listener = (event: Event) => void;
 
+const BAR_HEIGHT = "--dispatch-action-bar-height";
+
+function fakeStyle(): CSSStyleDeclaration {
+  const style: Record<string, unknown> = {
+    removeProperty: (name: string) => {
+      style[name] = "";
+    },
+    setProperty: (name: string, value: string) => {
+      style[name] = value;
+    },
+  };
+  return style as unknown as CSSStyleDeclaration;
+}
+
 class FakeElement {
   className = "";
   type = "";
@@ -36,7 +50,7 @@ class FakeElement {
   parentElement: FakeElement | null = null;
   readonly children: FakeElement[] = [];
   readonly dataset: Record<string, string> = {};
-  readonly style = {} as CSSStyleDeclaration;
+  readonly style = fakeStyle();
   private readonly listeners = new Map<string, Listener[]>();
 
   addEventListener(type: string, listener: Listener): void {
@@ -670,7 +684,7 @@ await test("a cancelled touch debounce cannot show a destroyed action bar", asyn
   }
 });
 
-await test("a touch bar the host docks above a sheet taller than the room over it comes down to the screen's top margin", async () => {
+await test("a touch bar gives the host its height, and one the host docks above the screen comes down to the screen's top margin", async () => {
   const fixture = installActionBarDom(true);
   try {
     const controller = await createActionBarController(fixture.view);
@@ -688,6 +702,8 @@ await test("a touch bar the host docks above a sheet taller than the room over i
 
     // Three rows of 44 px buttons over a phone's open review panel, 88 px from the screen's top.
     place(-62, 150);
+    const height = () => (bar.style as unknown as Record<string, string>)[BAR_HEIGHT];
+    assert(height() === "150px", `Expected the bar to give its height, got ${height()}`);
     assert(
       bar.style.bottom === `${900 - 12 - 150}px`,
       `Expected the bar's top at the 12 px margin, got bottom=${bar.style.bottom}`
@@ -695,10 +711,19 @@ await test("a touch bar the host docks above a sheet taller than the room over i
 
     // One row that fits over the panel keeps the place the host's rules give it.
     place(34, 54);
+    assert(height() === "54px", `Expected the bar to give its new height, got ${height()}`);
     assert(
       bar.style.bottom === "",
       `Expected no inline bottom on a bar inside the screen, got ${bar.style.bottom}`
     );
+
+    // A mouse selection is placed beside its words, and the bar gives no height for a host rule.
+    (fixture.view.dom as unknown as FakeElement).dispatch("pointerdown", {
+      pointerType: "mouse",
+    } as PointerEvent);
+    fixture.document.dispatch("pointerup");
+    controller.update(fixture.view);
+    assert(height() === "", `Expected a mouse selection's bar to give no height, got ${height()}`);
     controller.destroy();
   } finally {
     fixture.restore();
