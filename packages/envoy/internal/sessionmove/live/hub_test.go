@@ -150,6 +150,21 @@ func TestTheRecordsAtTheHub(t *testing.T) {
 		s := livetest.Start(t, "$KV."+native.TransfersBucket+".>")
 		refused(t, open(t, s.URL).Records(), 0, sessionmove.ErrDenied)
 	})
+	t.Run("are not written once the hub is closed", func(t *testing.T) {
+		t.Parallel()
+		s := livetest.Start(t, "")
+		hub := open(t, s.URL)
+		records := hub.Records()
+		first, err := records.Write(testwait.Context(t), openRecord(), 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		hub.Close()
+		refused(t, records, first, nats.ErrConnectionClosed)
+		if entry, err := s.Bucket(t, native.TransfersBucket).Get(moved); err != nil || entry.Revision() != first {
+			t.Errorf("the record after a write once the hub was closed: %v, %v, want revision %d", entry, err, first)
+		}
+	})
 }
 
 func TestTheOldSideAtTheHub(t *testing.T) {

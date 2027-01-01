@@ -146,6 +146,46 @@ func TestLiveACreateAnsweredOnlyOnAConnectionOfItsOwnOpensTheReaderOnThatConsume
 	}
 }
 
+// TestLiveARefusedLookupOfAConsumerThatOnlyARepeatConfirmedEndsOpen loses the answer to a reader's
+// create of its consumer on the reader's connection, passes the answer to the create's repeat on a
+// connection of its own, and loses the answer to the lookup of that consumer (CONSUMER.INFO) on the
+// reader's connection, while the grant refuses that lookup on a connection of its own. Open fails with
+// that refusal, and the stream holds no consumer once it returns. It catches a lookup that does not go
+// out again where the reader's connection leaves it unanswered, so that Open ends with a missing answer
+// where the grant refuses the lookup.
+func TestLiveARefusedLookupOfAConsumerThatOnlyARepeatConfirmedEndsOpen(t *testing.T) {
+	t.Parallel()
+	const apiInfo = "$JS.API.CONSUMER.INFO."
+	seed, user := testnats.User(t)
+	url := testnats.StartNkeyDenied(t, user, "standin.API.CONSUMER.INFO.>")
+	rig := rigOn(t, testnats.Connect(t, url))
+	dial := bus.DialWith(url, testnats.SeedOption(t, seed), nats.CustomInboxPrefix(againInbox))
+	var lookups atomic.Int32
+	conn := rig.conn
+	rig.takeRequests(t, func(target string, req *nats.Msg) bool {
+		switch {
+		case fromAgain(req):
+			return false
+		case strings.HasPrefix(target, apiCreate):
+			answerNobody(conn, target, req)
+			return true
+		case strings.HasPrefix(target, apiInfo):
+			lookups.Add(1)
+			return true
+		}
+		return false
+	})
+	if _, err := Open(testwait.Context(t), rig.js, "LOG", 1, WithDial(dial)); !errors.Is(err, bus.ErrPublishDenied) {
+		t.Fatalf("Open whose lookup of its consumer the grant refuses: %v, want that refusal", err)
+	}
+	if lookups.Load() == 0 {
+		t.Fatal("the reader sent no lookup on its connection, so the test proves nothing")
+	}
+	if names := consumersOf(t, rig); len(names) != 0 {
+		t.Fatalf("the stream holds consumers %v after an Open whose lookup was refused, want none", names)
+	}
+}
+
 // TestLiveACreateWhoseRepeatIsUnansweredTooKeepsItsName ends a reader's pull, and then loses the answers
 // to the create of its next consumer and to that create's repeat on a connection of its own, though the
 // server makes the consumer. The reader sends the create again under the same name, gets that consumer
