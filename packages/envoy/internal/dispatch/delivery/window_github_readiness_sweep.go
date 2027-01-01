@@ -224,7 +224,7 @@ func (r *WindowReconcile) readGitHubReadinessScope(ctx context.Context, scope wi
 	case !complete:
 		outcome = "UNKNOWN"
 	}
-	if _, notifyErr := r.pool.Exec(ctx, `select pg_notify($1, $2)`, MergeWindowRefreshChannel, repo.full); notifyErr != nil && ctx.Err() == nil {
+	if _, notifyErr := r.pool.Exec(ctx, `select pg_notify($1, '')`, MergeWindowRefreshChannel); notifyErr != nil && ctx.Err() == nil {
 		r.logger.Warn("dispatch: wake readiness repair after a listing", "repo", repo.full, "error", notifyErr)
 	}
 	end := r.clock.Now()

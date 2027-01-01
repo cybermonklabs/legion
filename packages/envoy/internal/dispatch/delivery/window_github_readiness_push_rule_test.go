@@ -196,17 +196,18 @@ func TestGitHubReadinessHeadRowWakesWindowReader(t *testing.T) {
 	invalidate("acme/other", 3, false)
 	invalidate("acme/widgets", 9, false)
 	write("acme/other", 3, "h1", "main", at)
+	wakes("a new open row with an unread invalidation of a repository the window does not watch")
 	write("acme/widgets", 9, "h1", "main", at)
-	wakes("a new open row with an unread invalidation, after one of a repository the window does not watch", "acme/widgets")
+	wakes("a new open row with an unread invalidation, after one of a repository the window does not watch", "")
 	write("acme/widgets", 9, "h1", "main", at)
 	wakes("a write that changes nothing")
 	write("acme/widgets", 9, "h2", "main", at.Add(time.Second))
-	wakes("a new head while the invalidation is unread", "acme/widgets")
+	wakes("a new head while the invalidation is unread", "")
 	write("acme/widgets", 9, "h2", "release", at.Add(2*time.Second))
-	wakes("a new base while the invalidation is unread", "acme/widgets")
+	wakes("a new base while the invalidation is unread", "")
 	invalidate("acme/gadgets", 8, false)
 	write("acme/gadgets", 8, "h1", "main", at)
-	wakes("a new open row of another watched repository with an unread invalidation", "acme/gadgets")
+	wakes("a new open row of another watched repository with an unread invalidation", "")
 	write("acme/widgets", 7, "h2", "main", at.Add(time.Second))
 	wakes("a new head with no window facts")
 }
@@ -256,8 +257,8 @@ func TestGitHubReadinessAttributedOpenedHeadWakesWindowReader(t *testing.T) {
 		values ('acme/widgets', 186, 'h0', clock_timestamp())`); err != nil {
 		t.Fatal(err)
 	}
-	if wakes := record(186); len(wakes) != 1 || wakes[0].Payload != "acme/widgets" {
-		t.Fatalf("the opened delivery of #186, whose invalidation is unread, woke the reader %d times, want once for acme/widgets", len(wakes))
+	if wakes := record(186); len(wakes) != 1 || wakes[0].Payload != "" {
+		t.Fatalf("the opened delivery of #186, whose invalidation is unread, woke the reader %d times, want once, naming no repository", len(wakes))
 	}
 }
 

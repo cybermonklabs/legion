@@ -55,7 +55,7 @@ func testPushCensusTraffic(t *testing.T, pushEveryMinutes int) {
 			f.push(t, "main", base, tip)
 			base = tip
 			if minute == 0 {
-				if got := notificationsBeforeMarker(t, t.Context(), f.r.pool, listener, MergeWindowReadinessBackstopChannel); len(got) == 0 || got[0].Payload != pushCensusRepo {
+				if got := notificationsBeforeMarker(t, t.Context(), f.r.pool, listener, MergeWindowReadinessBackstopChannel); len(got) == 0 || got[0].Payload != "" {
 					t.Errorf("the first push did not wake the readiness census: %v", got)
 				}
 			}
@@ -95,7 +95,7 @@ func TestGitHubReadinessPushCensusIdleTimer(t *testing.T) {
 	wakes := hub.Wake(MergeWindowReadinessBackstopChannel)
 	var notified atomic.Bool
 	hub.Handle(MergeWindowReadinessBackstopChannel, func(payload string) {
-		if payload == pushCensusRepo {
+		if payload == "" {
 			notified.Store(true)
 		}
 	})
@@ -146,7 +146,7 @@ func TestGitHubReadinessPushCensusOrdinaryDiscovery(t *testing.T) {
 	if err := f.r.pool.QueryRow(t.Context(), `select base_sha from merge_window_repositories where repo = $1`, pushCensusRepo).Scan(&base); err != nil || base != "discovered-base" {
 		t.Fatalf("control: the ordinary pass stored base %q, want discovered-base: %v", base, err)
 	}
-	if got := notificationsBeforeMarker(t, t.Context(), f.r.pool, listener, MergeWindowReadinessBackstopChannel); len(got) == 0 || got[0].Payload != pushCensusRepo {
+	if got := notificationsBeforeMarker(t, t.Context(), f.r.pool, listener, MergeWindowReadinessBackstopChannel); len(got) == 0 || got[0].Payload != "" {
 		t.Errorf("ordinary discovery did not wake the readiness census: %v", got)
 	}
 	f.requireBase(t, "base")
@@ -253,7 +253,7 @@ func TestGitHubReadinessPushCensusOwesPushDuringListing(t *testing.T) {
 	f.fake.mu.Unlock()
 	pushed := f.clock.Now()
 	f.push(t, "main", "first-base", "second-base")
-	if wakes := notificationsBeforeMarker(t, t.Context(), f.r.pool, listener, MergeWindowReadinessBackstopChannel); len(wakes) == 0 || wakes[0].Payload != pushCensusRepo {
+	if wakes := notificationsBeforeMarker(t, t.Context(), f.r.pool, listener, MergeWindowReadinessBackstopChannel); len(wakes) == 0 || wakes[0].Payload != "" {
 		t.Errorf("the initial push did not wake the census: %v", wakes)
 	}
 	close(release)
@@ -721,7 +721,7 @@ func TestGitHubReadinessPushCensusTargetBranch(t *testing.T) {
 	pushed := f.clock.Now()
 	f.answer("release-base")
 	f.push(t, "release", "base", "release-base")
-	if got := notificationsBeforeMarker(t, t.Context(), f.r.pool, listener, MergeWindowReadinessBackstopChannel); len(got) == 0 || got[0].Payload != pushCensusRepo {
+	if got := notificationsBeforeMarker(t, t.Context(), f.r.pool, listener, MergeWindowReadinessBackstopChannel); len(got) == 0 || got[0].Payload != "" {
 		t.Errorf("a push to the release branch with an open pull did not wake the census: %v", got)
 	}
 	f.advanceTo(t, pushed.Add(pushCensusBound))
@@ -1240,7 +1240,7 @@ func TestGitHubReadinessPushCensusRetriesInterruptedListing(t *testing.T) {
 			listener := listenConn(t, ctx, f.r.pool, MergeWindowRefreshChannel)
 			f.advanceTo(t, retry)
 			notice := nextNotification(t, listener, "the census coverage after retry")
-			if notice.Payload != pushCensusRepo || f.listings.Load()-before != 2 {
+			if notice.Payload != "" || f.listings.Load()-before != 2 {
 				t.Fatalf("the retry produced %v with %d listings including the interruption, want two", notice, f.listings.Load()-before)
 			}
 			f.requireBase(t, "new-base")
@@ -1502,7 +1502,7 @@ func (f *pushCensusFixture) requireTimerCoverage(t *testing.T, deadline, pushed 
 	before := f.listings.Load()
 	f.advanceTo(t, deadline)
 	notification := nextNotification(t, listener, "the census completion after the idle timer fires")
-	if notification.Payload != pushCensusRepo || f.listings.Load()-before != 1 {
+	if notification.Payload != "" || f.listings.Load()-before != 1 {
 		t.Fatalf("the idle timer produced notification %v and %d listings, want one census for %s", notification, f.listings.Load()-before, pushCensusRepo)
 	}
 	f.requireBase(t, base)

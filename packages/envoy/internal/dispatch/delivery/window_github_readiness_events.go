@@ -614,7 +614,7 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 	if !changed {
 		return nil
 	}
-	_, err = tx.Exec(ctx, `select pg_notify($1, $2), pg_notify($3, $2)`, MergeWindowRefreshChannel, source.repo, mergewindow.MergeWindowChannel)
+	_, err = tx.Exec(ctx, `select pg_notify($1, ''), pg_notify($2, '')`, MergeWindowRefreshChannel, mergewindow.MergeWindowChannel)
 	return err
 }
 
@@ -639,7 +639,7 @@ func resetWindowReadinessTarget(ctx context.Context, tx pgx.Tx, repo, branch, af
 			from locked where f.repo = $1 and f.number = locked.number
 			returning f.number
 		)
-		select pg_notify($4, $1) where exists (select from reset)`, repo, branch, after, mergewindow.MergeWindowChannel, priorSHA, priorAt)
+		select pg_notify($4, '') where exists (select from reset)`, repo, branch, after, mergewindow.MergeWindowChannel, priorSHA, priorAt)
 	return err
 }
 
@@ -654,9 +654,9 @@ func recordWindowReadinessPush(ctx context.Context, tx pgx.Tx, repo, branch stri
 			from target where w.repo = target.repo and w.github_readiness_push_at is null
 			returning w.repo
 		)
-		select pg_notify($3, repo) from owed
+		select pg_notify($3, '') from owed
 		union all
-		select pg_notify($4, repo) from target where exists (
+		select pg_notify($4, '') from target where exists (
 			select 1 `+windowReadinessLanding+` and st.repo = target.repo and
 				(target.default_branch = $2 or exists (
 					select from pull_request_heads h where lower(h.repo) = st.repo and h.state = 'open'

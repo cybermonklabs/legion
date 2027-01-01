@@ -58,7 +58,7 @@ func TestRunReadinessRepairsLandingPullAfterDefaultBranchPush(t *testing.T) {
 	listener := listenConn(t, t.Context(), rig.r.pool, MergeWindowRefreshChannel)
 	rig.answer("APPROVED", "base-2")
 	rig.pushBase(t, "readiness-base-push", "base", "base-2")
-	if got := notificationsBeforeMarker(t, t.Context(), rig.r.pool, listener, MergeWindowRefreshChannel); len(got) != 1 || got[0].Payload != "acme/widgets" {
+	if got := notificationsBeforeMarker(t, t.Context(), rig.r.pool, listener, MergeWindowRefreshChannel); len(got) != 1 || got[0].Payload != "" {
 		t.Fatalf("a push with an active landing pull should wake readiness once, got %v", got)
 	}
 	if got := rig.observation(t); got == nil || got.Base != "base" {
@@ -671,8 +671,8 @@ func TestReadinessWakesForLandingWhenOrdinaryPassDiscoversABase(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := notificationsBeforeMarker(t, ctx, r.pool, conn, MergeWindowRefreshChannel)
-	if len(got) != 1 || got[0].Payload != "acme/widgets" {
-		t.Fatalf("after storing a new base without a push delivery, got %v, want one wake for acme/widgets", got)
+	if len(got) != 1 || got[0].Payload != "" {
+		t.Fatalf("after storing a new base without a push delivery, got %v, want one wake that names no repository", got)
 	}
 }
 
