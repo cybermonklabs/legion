@@ -4,6 +4,7 @@ package store
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"testing"
 )
@@ -97,7 +98,11 @@ func TestTheKeyFillGivesTheEventOfAnOlderReplyTheKeysOfTheAnsweredMessage(t *tes
 	if err != nil {
 		t.Fatal(err)
 	}
-	before, err := eventsStampSQL("", beforeReplyPreviews(RowSecurityClasses))
+	classes := maps.Clone(RowSecurityClasses)
+	events := classes["events"]
+	events.Targets = slices.DeleteFunc(slices.Clone(events.Targets), isAnsweredMessage)
+	classes["events"] = events
+	before, err := eventsStampSQL("", classes)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -113,8 +118,8 @@ func TestTheKeyFillGivesTheEventOfAnOlderReplyTheKeysOfTheAnsweredMessage(t *tes
 		`insert into comments (id, author, direct_session_id, body, reply_to, answers, replies_to_quote, moved) values
 			('9e000000-0000-4000-8000-000000000002', '{"kind":"session","id":"neighbour","project":"SEEDA"}', 'answerer', 'quoting a hidden project',
 				'9e000000-0000-4000-8000-000000000001', '9e000000-0000-4000-8000-000000000001', 'hidden', true)`,
-		`insert into comments (id, issue_key, author, body, moved) values
-			('9e000000-0000-4000-8000-000000000005', 'KEYCASE-1', '{"kind":"system","id":"dispatch-reviewer"}', 'Write question ` + lostItem + ` again, so that a reader understands it.', true)`,
+		`insert into comments (id, direct_session_id, author, body, moved) values
+			('9e000000-0000-4000-8000-000000000005', 'answerer', '{"kind":"system","id":"dispatch-reviewer"}', 'Write question ` + lostItem + ` again, so that a reader understands it.', true)`,
 		`insert into comments (id, author, direct_session_id, body, moved)
 			select ('9f000000-0000-4000-8000-00000000000' || n)::uuid, '{"kind":"session","id":"answerer","project":"SEEDA"}', 'answerer', 'an answer', true from generate_series(1, 5) n`,
 	} {
