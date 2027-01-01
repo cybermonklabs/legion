@@ -3,6 +3,7 @@ package roleservice
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -49,7 +50,7 @@ func (e *ender) Decide(ctx context.Context, c rolemailbox.Copy, how rolemailbox.
 		return rolemailbox.End{}, err
 	}
 	for range writeTries {
-		before, revision, err := e.outcome(ctx, string(c.ID))
+		before, revision, err := e.outcomeOf(ctx, c.ID)
 		if err != nil {
 			return rolemailbox.End{}, err
 		}
@@ -85,7 +86,7 @@ func (e *ender) Stands(ctx context.Context, c rolemailbox.Ref) (rolemailbox.End,
 	if err != nil {
 		return rolemailbox.End{}, false, err
 	}
-	recorded, _, err := e.outcome(ctx, string(c.ID))
+	recorded, _, err := e.outcomeOf(ctx, c.ID)
 	if err != nil {
 		return rolemailbox.End{}, false, err
 	}
@@ -94,6 +95,14 @@ func (e *ender) Stands(ctx context.Context, c rolemailbox.Ref) (rolemailbox.End,
 		return endIn(recorded), true, nil
 	}
 	return rolemailbox.End{}, false, nil
+}
+
+func (e *ender) outcomeOf(ctx context.Context, id rolemailbox.ID) (*rolelease.Outcome, uint64, error) {
+	recorded, revision, err := e.outcome(ctx, string(id))
+	if errors.Is(err, rolelease.ErrUnreadable) {
+		err = fmt.Errorf("%w: the outcome of copy %s: %w", rolemailbox.ErrUnreadable, id, err)
+	}
+	return recorded, revision, err
 }
 
 func endIn(o *rolelease.Outcome) rolemailbox.End {

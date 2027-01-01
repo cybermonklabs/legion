@@ -4007,7 +4007,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The call whose delete removes the copy counts its end, once, and a delete whose answer is lost counts nothing.
   A read hands out no message that its age may end by another clock, 20 seconds before its 72 hours are over, and no message whose end stands.
   It judges the age again as it answers, and a replica whose clock is more than 10 seconds from the store's hands out nothing.
-  So no holder is handed a message whose sender hears that it expired.
+  So a read hands out a message only while no end stands for it, and at least 20 seconds before its age can end it.
   A holder delivers a message before it sends its receipt, so the promise ends at the write of the end: a receipt that comes after the end of the age belongs to a message that was delivered and whose sender hears that it expired.
   A sender that sends a confirmed message again within 72 hours of its end hears its first answer, or that it was stored where that answer was lost.
   A copy that such a send stored after the end goes without a second notice.
@@ -4028,6 +4028,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - Each release reads only outcomes with its own fields, and an outcome that another release wrote is unreadable to it.
   A repeat of such a send hears that nobody can say, and the copy cannot end until the outcome is 72 hours old.
+  A read passes over that copy, since nobody can say how it ended, and hands out the other messages of the role.
   So all replicas of the role service run releases with the same fields of the outcome.
   A move to a release that changes them, or back over such a release, takes that stall for each message whose outcome is still kept.
 

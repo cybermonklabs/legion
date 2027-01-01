@@ -315,6 +315,28 @@ func TestAReceiptThatLandsWhileThePassEndsItsCopyDecidesHowTheCopyEnds(t *testin
 	}
 }
 
+// Two copies wait, and the outcome of the first cannot be read: a release with other fields of the outcome
+// wrote it. A page passes over that copy, whose end nobody can know, and hands out the second one.
+func TestAnOutcomeThatCannotBeReadHidesOnlyItsOwnCopy(t *testing.T) {
+	s := newPassScene(t)
+	a := agent("ses_a")
+	s.stores("reviewer", "m1")
+	s.stores("reviewer", "m2")
+	first := rolelease.CopyID(storedSender, "m1", acme("reviewer"))
+	record, err := s.world.Outcomes.Read(t.Context(), first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.world.Outcomes.Write(t.Context(), first, []byte(`{"field_of_another_release":true}`), record.Revision); err != nil {
+		t.Fatal(err)
+	}
+	held := native.HeldRole{Role: "reviewer", Project: "ACME", HolderEpoch: s.claims("reviewer", a.Session, native.RoleClaimModeSoft)}
+	page := s.engine.Page(t.Context(), a, native.RoleCatchupRequest{HeldRole: held})
+	if second := rolelease.CopyID(storedSender, "m2", acme("reviewer")); len(page.Copies) != 1 || string(page.Copies[0].Copy) != second {
+		t.Fatalf("the page = %+v, want only the copy of m2", page)
+	}
+}
+
 // A send stores its copy and loses its outcome, so its sender hears that the service is unavailable. The
 // holder takes the copy and confirms it before the sender sends again. The repeat stores no second copy.
 func TestARepeatOfASendWhoseCopyWasConfirmedStoresNoSecondCopy(t *testing.T) {

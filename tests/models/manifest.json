@@ -983,7 +983,7 @@
       "dir": "tests/models/role-service",
       "code": ["packages/envoy/rolelease"],
       "quint": {
-        "main": "role_service_checks.qnt",
+        "main": "role_service_ci.qnt",
         "module": "role_service_ci",
         "tests": ["role_service_test.qnt"]
       },
@@ -1113,7 +1113,12 @@
           "exhaustive": { "workers": 4, "heap": "3G", "view": "view" }
         },
         "deep": {
-          "simulate": { "samples": 100000, "steps": 60, "module": "role_service_deep" }
+          "simulate": {
+            "samples": 100000,
+            "steps": 60,
+            "main": "role_service_checks.qnt",
+            "module": "role_service_deep"
+          }
         }
       },
       "inputs": []

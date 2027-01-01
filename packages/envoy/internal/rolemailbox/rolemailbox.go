@@ -279,7 +279,7 @@ func (b *Box) Find(ctx context.Context, of Name, id ID) (Copy, error) {
 // each copy that Expire may end now by another clock, MaxAge less twice Skew after it was stored: the age
 // decides that copy, and a reader that took it would take a copy whose sender is told that it expired. It
 // judges that age again as it answers, and it passes over each copy for which the Ender says that an end
-// stands.
+// stands, and each copy whose end the Ender cannot read (ErrUnreadable): nobody knows how that copy ended.
 func (b *Box) Page(ctx context.Context, of Name, r Reader, e Ender, after uint64) (Page, error) {
 	if err := r.MayAct(ctx); err != nil {
 		return Page{}, err
@@ -325,6 +325,8 @@ judge:
 		}
 		if answer == Yes {
 			switch _, ended, err := e.Stands(ctx, c.Ref); {
+			case errors.Is(err, ErrUnreadable):
+				answer = No
 			case err != nil:
 				return Page{}, fmt.Errorf("%w: the end of copy %s: %w", ErrTryAgain, c.ID, err)
 			case ended:

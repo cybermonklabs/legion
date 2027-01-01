@@ -73,17 +73,23 @@ Otherwise an owner can hear that none waits for a role whose key a half-done rel
 `BUDGETS` bounds the messages, the sends, the new holders, the suspensions and the lost stores of one behaviour. Calls, passes and crashes have no bound.
 Only a send stores a copy, so the sends also bound the copy numbers, the generations and the steps `age`.
 
-**`ci`** visits every state of three settings, each with one lost store:
+**`ci`** visits every state of three settings, the instance in `role_service_ci.qnt`:
 
-| Messages | Sends | New holders | Suspensions |
-| --- | --- | --- | --- |
-| One from a daemon | 2 | 2 | 0 |
-| One from a session | 1 | 2 | 1 |
-| None | 0 | 3 | 1 |
+| Messages | Sends | New holders | Suspensions | Lost stores |
+| --- | --- | --- | --- | --- |
+| One from a daemon | 2 | 2 | 0 | 1 |
+| One from a session | 1 | 2 | 1 | 0 |
+| None | 0 | 3 | 1 | 1 |
 
 So `ci` leaves out a third holder beside a message, and a second send or a daemon's message beside a suspension.
-It also leaves out two messages at once, and a second send of a session's message, which `deep` covers.
+It also leaves out two messages at once, a second send of a session's message, and a lost store beside a message and a suspension at once, which `deep` covers.
+A lost store meets a message in the first setting and a suspension in the third. In the second setting, a lost store makes 2.5 times the states, and nearly doubles those of `ci`.
 Each message has its own copies, outcome and end, so two messages meet only in the two acts that the replicas can have under way.
+
+`role_service_ci.qnt` holds no other instance, because each check at `ci` loads the whole file, and the planted faults run one after another.
+`role_service_checks.qnt` holds the instances of `deep` and of the replay.
+
+The simulator meets `keptThroughALoss` in about one run in 2,000 of the third setting, since it needs the one suspension and the one lost store in the right order. So at `ci`, TLC decides that witness.
 
 **`deep`** takes samples of one setting that holds them all, with up to 5 new holders, 4 sends, 2 suspensions and 2 lost stores. A role whose lease and key were both lost is an accepted loss there.
 

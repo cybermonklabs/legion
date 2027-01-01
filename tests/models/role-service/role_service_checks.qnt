@@ -1,28 +1,7 @@
 // -*- mode: Bluespec; -*-
-/// The instances of role_service that the checks run. The ci depth visits every state of three small
-/// settings: a daemon's message sent twice and no suspension, a session's message and a suspension, and
-/// a third holder with a suspension and no message. The deep depth samples a setting that holds them all.
-module role_service_ci {
-  import role_service(BUDGETS = Set(
-    { messages: Set("from a daemon"), sends: 2, holders: 2, suspends: 0, losses: 1 },
-    { messages: Set("from a session"), sends: 1, holders: 2, suspends: 1, losses: 1 },
-    { messages: Set(), sends: 0, holders: 3, suspends: 1, losses: 1 },
-  )) as M from "./role_service"
-  action init = M::init
-  action step = M::step
-  val view = M::view
-  val noMessageEndsUntold = M::noMessageEndsUntold
-  val theFirstEndDecides = M::theFirstEndDecides
-  val noEffectOfAFormerHolder = M::noEffectOfAFormerHolder
-  val noActOfAFormerHolder = M::noActOfAFormerHolder
-  val noSuspendedRoleLost = M::noSuspendedRoleLost
-  val noAgentShutOut = M::noAgentShutOut
-  observation delivered = M::delivered
-  observation endedByAge = M::endedByAge
-  observation keptThroughALoss = M::keptThroughALoss
-  observation changedHands = M::changedHands
-}
-
+/// The instances of role_service that the deep depth and the replay check. The deep depth samples a
+/// setting that holds those of role_service_ci.qnt all at once. The ci depth loads role_service_ci.qnt
+/// alone, so that its checks do not load these instances too.
 module role_service_deep {
   import role_service(BUDGETS = Set(
     { messages: Set("from a session", "from a daemon"), sends: 4, holders: 5, suspends: 2, losses: 2 },

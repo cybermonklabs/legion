@@ -323,6 +323,7 @@ type orders struct {
 
 	receipts, refusals, told map[copyAt]bool
 	ends                     map[copyAt]endSeen
+	heard                    map[copyAt][]noticeHeard
 	copies                   map[copyAt]storedCopy
 	noticeOf                 map[string]copyAt
 }
@@ -336,6 +337,12 @@ type copyAt struct {
 type endSeen struct {
 	how string
 	at  time.Time
+}
+
+type noticeHeard struct {
+	how  string
+	at   time.Time
+	lost bool
 }
 
 type storedCopy struct {
@@ -371,7 +378,7 @@ func newOrders(seed uint64, plant planted, sleep func(time.Duration)) *orders {
 	r := &orders{
 		sleep: sleep, rng: rand.New(rand.NewPCG(seed, 7348)), world: storetest.NewWorldOn(time.Now), pushed: map[string]bool{}, plant: plant,
 		receipts: map[copyAt]bool{}, refusals: map[copyAt]bool{}, told: map[copyAt]bool{}, ends: map[copyAt]endSeen{},
-		copies: map[copyAt]storedCopy{}, noticeOf: map[string]copyAt{},
+		heard: map[copyAt][]noticeHeard{}, copies: map[copyAt]storedCopy{}, noticeOf: map[string]copyAt{},
 	}
 	r.ctx, r.end = context.WithCancel(context.Background())
 	for i := range r.engines {
@@ -953,6 +960,11 @@ func (r *orders) hear() {
 		refused := strings.Contains(body, "refused")
 		if at, known := r.noticeOf[notice.ID]; known {
 			r.told[at] = true
+			how := rolelease.EndExpired
+			if refused {
+				how = rolelease.EndRefused
+			}
+			r.heard[at] = append(r.heard[at], noticeHeard{how, r.world.Now(), r.lost == "the outcomes"})
 			if age := r.world.Now().Sub(r.copies[at].first); !refused && age < 72*time.Hour-10*time.Second {
 				r.fail("copy %s at %d ended by its age %v after it was stored", at.id[:6], at.seq, age)
 			}
@@ -1095,6 +1107,11 @@ func (r *orders) checkMessages() {
 			r.fail("%s ended %s at copy %d, and its holder did not refuse that copy", m.id, how, at.seq)
 		case how != rolelease.EndConfirmed && !r.told[at] && !m.excused:
 			r.fail("%s ended %s at copy %d, and its sender heard no notice of that copy", m.id, how, at.seq)
+		}
+		for _, n := range r.heard[at] {
+			if m != nil && n.how != how && !n.lost && n.at.Sub(r.ends[at].at) < rolelease.CopyAge {
+				r.fail("%s ended %s at copy %d, and its sender heard that it ended %s", m.id, how, at.seq, n.how)
+			}
 		}
 	}
 	for _, at := range slices.SortedFunc(maps.Keys(r.copies), byCopy) {
