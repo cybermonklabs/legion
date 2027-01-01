@@ -18,7 +18,7 @@ go run ./cmd/merge-bot-check staging --repo OWNER/REPO --actions-config actions.
   --ref-prefix "$STAGING_REF_PREFIX" --since "$window_start" --until "$window_end" [--shared-cache required|none]
 go build -o "$TMPDIR/merge-bot-check" ./cmd/merge-bot-check && "$TMPDIR/merge-bot-check" rehearsal --repo OWNER/REPO \
   --since "$window_start" --until "$window_end" --log-project "$LOG_PROJECT" --log-cluster "$LOG_CLUSTER" \
-  --log-namespace "$LOG_NAMESPACE" --log-container "$LOG_CONTAINER" --log-app "$LOG_APP" --record rehearsal.json
+  --log-namespace "$LOG_NAMESPACE" --log-container "$LOG_CONTAINER" --log-app "$LOG_APP" --log-replicas "$LOG_REPLICAS" --record rehearsal.json
 go run ./cmd/merge-bot-check build-shadow --repo OWNER/REPO --since "$first_stage_group" --until "$cutover" \
   --objects "$OBJECTS" --query-dir queries \
   --cluster "$CLUSTER" --project "$PROJECT" --namespace "$NAMESPACE" --principal "$PRINCIPAL"
@@ -41,10 +41,10 @@ Each worker process with the merge window on tries the merge-window lease at lea
 A try that finds the process's own pass running logs nothing, and a pass logs only when it ends, so a pass that runs long, or a process that is killed before it logs its shutdown, can leave a process with no line in the window.
 So the check also counts pods: a rollout replaces each pod, and where more pods start during a landing than the log shows pods that ran when it began, a pod may be missing from the log, and the restart reads UNKNOWN.
 Where a process that ran when the landing began stopped, the count runs to the window's end, as a rollout can start its last pod after the landing.
-A pod that logs no line in the whole window, beside one that restarts in place, is not in the log at all, and the check does not read the deployment's replica count, so it cannot see that pod.
+A pod that logs no line in the whole window is not in the log at all, so where a process that ran when a landing began stopped, the log must show as many pods that ran when it began as `--log-replicas` gives, or the restart reads UNKNOWN; a record with no count reads it UNKNOWN too.
 A process runs the merge window only after it logs `dispatch: merge window on`: a process that started before the landing began and logged that line after it began counts as a process that started after it, and a process whose start the log holds and that never logged the line for the repository ran no landing.
 A replay reads only the lines of the bot's log that the live read returns: the bot's container in its project, cluster and namespace (resource type `k8s_container`), in the window, with the messages above.
-It checks each entry's source before it reads the entry: an entry that names no resource type, project, cluster, namespace or container makes the log unread, and an entry of another source is skipped, as the live read does not return it.
+It checks each entry's source before it reads the entry: an entry that names a resource type, project, cluster, namespace or container other than the bot's is skipped, as the live read does not return it, and an entry that names none of one of them, where the others are the bot's, makes the log unread.
 An alert that opened after the read (`read_at`) is skipped, as the live read asks only for alerts up to the read.
 The API pods share the bot's container: a process whose lines carry a pod label `app` (`k8s-pod/app` in Cloud Logging) other than the worker pods' `app` (`--log-app`) is not one of the bot's, and a process whose lines carry no `app` counts as the bot's.
 A journal row that two days give differently, or a staging that two of its lists give differently (two start days, two end days, or its start day and its end day), is left out, and the steps read UNKNOWN for it.
@@ -52,13 +52,13 @@ A staging's receipts and merge calls are judged where the journal of each day fr
 A staging that started before the window's first day reads UNKNOWN, as the check reads the journal from that day only, and Dispatch lists a row only on the days it is open.
 A merge call posted in the window and answered after it reads UNKNOWN: the call came between the two, so whether it came in the window is unknown.
 A refused call whose row names no refusal time was answered by its failure post; a row that names neither reads UNKNOWN.
-A departure comment must give the bot's words for the reason its staging records: the words of another reason FAIL, and words the bot writes for no reason read UNKNOWN.
+A departure comment must be on the Dispatch issue that the staging names for the member (a comment on another issue FAILs), and must give the bot's words for the reason its staging records: the words of another reason FAIL, and words the bot writes for no reason read UNKNOWN.
 A receipt found_done, where the bot found the merge done and made no call, does not show that the bot merged the member: `land`, `restart`, and the members that merged in `planted` and `silent` read it UNKNOWN.
 GitHub gives merge times in whole seconds: a merge in the second where the window starts or ends, or in the second of the restart, reads UNKNOWN.
 The repository is read without case, as GitHub and Dispatch read it.
 From Dispatch it reads the stagings by the day each started, from the day before the window, and by the day each ended (`by=ended`).
 From GitHub it reads each staging's chain of commits and their trees for the planted file, and each pull request's issue events (base branch changes) and comments.
-`--log-project`, `--log-cluster`, `--log-namespace` and `--log-container` name the bot's log, and `--log-app` the `app` label of its worker pods: a live run needs each of them, and none has a default.
+`--log-project`, `--log-cluster`, `--log-namespace` and `--log-container` name the bot's log, `--log-app` the `app` label of its worker pods, and `--log-replicas` the number of its worker pods: a live run needs each of them, and none has a default.
 The record holds them with `--repo`, `--since` and `--until`, and the replay rule below holds for each.
 Run `rehearsal` as a built binary: `go run` exits 1 where the binary exits 3, so it cannot tell UNKNOWN from FAIL.
 Where a live read stops before the steps ask for nothing new (its context ended, or after 64 rounds), `rehearsal` records the error (`read_error`) and still judges the reads it made: a FAIL exits 1, and otherwise the command exits 3.

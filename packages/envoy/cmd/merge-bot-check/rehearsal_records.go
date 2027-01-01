@@ -35,8 +35,14 @@ type rehearsalStaging struct {
 
 type rehearsalMember struct {
 	openObject
-	Number int    `json:"number"`
-	Head   string `json:"head"`
+	Number int                 `json:"number"`
+	Head   string              `json:"head"`
+	Rank   rehearsalMemberRank `json:"rank"`
+}
+
+type rehearsalMemberRank struct {
+	openObject
+	IssueKey string `json:"issue_key"`
 }
 
 type rehearsalPush struct {
@@ -905,24 +911,28 @@ func (v *rehearsalView) lines() ([]rehearsalLine, error) {
 }
 
 func (v *rehearsalView) botEntry(e rehearsalLogEntry) (bool, error) {
-	var missing []string
-	if e.Resource == nil || e.Resource.Type == "" {
-		missing = append(missing, "resource type")
-	}
+	var kind string
 	var labels map[string]string
 	if e.Resource != nil {
-		labels = e.Resource.Labels
+		kind, labels = e.Resource.Type, e.Resource.Labels
 	}
-	for _, label := range []string{"project_id", "cluster_name", "namespace_name", "container_name"} {
-		if labels[label] == "" {
-			missing = append(missing, label)
+	source := [][2]string{{"project_id", v.log.Project}, {"cluster_name", v.log.Cluster}, {"namespace_name", v.log.Namespace}, {"container_name", v.log.Container}}
+	if (kind != "" && kind != "k8s_container") || slices.ContainsFunc(source, func(label [2]string) bool { return labels[label[0]] != "" && labels[label[0]] != label[1] }) {
+		return false, nil
+	}
+	var missing []string
+	if kind == "" {
+		missing = append(missing, "resource type")
+	}
+	for _, label := range source {
+		if labels[label[0]] == "" {
+			missing = append(missing, label[0])
 		}
 	}
 	if len(missing) > 0 {
 		return false, fmt.Errorf("the entry at %s (insertId %s) names no %s, so whether it is a line of the bot's container is unknown", utcText(e.Timestamp), e.InsertID, strings.Join(missing, ", "))
 	}
-	return e.Resource.Type == "k8s_container" && labels["project_id"] == v.log.Project && labels["cluster_name"] == v.log.Cluster &&
-		labels["namespace_name"] == v.log.Namespace && labels["container_name"] == v.log.Container, nil
+	return true, nil
 }
 
 type rehearsalPage struct {

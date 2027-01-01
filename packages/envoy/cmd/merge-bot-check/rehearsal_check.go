@@ -345,7 +345,7 @@ func (v *rehearsalView) land(s rehearsalStep) {
 		if !confirmed {
 			continue
 		}
-		_, why, err := v.passedAttempt(st, first)
+		attempt, why, err := v.passedAttempt(st, first)
 		switch {
 		case err != nil:
 			unknown = fmt.Errorf("staging %s's run: %w", st.ID, err)
@@ -353,6 +353,19 @@ func (v *rehearsalView) land(s rehearsalStep) {
 		case why != "":
 			s.fail("staging %s of group %s merged the whole group, %s, from %s, and its run did not pass at its commit %s before the first merge: %s", st.ID, st.GroupID, numbers(st.Members), utcText(first), st.SHA, why)
 			return
+		}
+		passed, err := v.jobsEnded(attempt)
+		switch {
+		case err != nil:
+			unknown = fmt.Errorf("staging %s's run: %w", st.ID, err)
+			continue
+		case first.Before(passed):
+			s.fail("staging %s of group %s merged the whole group from %s, before its run passed: the jobs of run %d attempt %d ended at %s", st.ID, st.GroupID, utcText(first), attempt.ID, attempt.RunAttempt, utcText(passed))
+			return
+		case !first.After(attempt.UpdatedAt):
+			unknown = fmt.Errorf("staging %s of group %s merged the whole group from %s, after the jobs of run %d attempt %d ended at %s and before GitHub last updated the run at %s, so whether GitHub showed it as passed at the merge is unknown",
+				st.ID, st.GroupID, utcText(first), attempt.ID, attempt.RunAttempt, utcText(passed), utcText(attempt.UpdatedAt))
+			continue
 		}
 		s.note("staging %s of group %s merged the whole group in land mode: %s", st.ID, st.GroupID, numbers(st.Members))
 		return
@@ -910,7 +923,15 @@ func (v *rehearsalView) issueTold(l rehearsalLeft, from rehearsalStaging) depart
 	var failure string
 	var unknown error
 	words := strings.TrimSuffix(reason, ".")
+	key := ""
+	if i := slices.IndexFunc(from.Members, func(m rehearsalMember) bool { return m.Number == n }); i >= 0 {
+		key = from.Members[i].Rank.IssueKey
+	}
 	switch {
+	case key == "":
+		unknown = fmt.Errorf("staging %s names no Dispatch issue of #%d, so whether its departure comment %s is on #%d's issue is unknown", from.ID, n, l.Comment, n)
+	case !strings.EqualFold(key, issue):
+		failure = fmt.Sprintf("#%d's departure from staging %s names comment %s on Dispatch issue %s, not on #%d's issue %s", n, from.ID, l.Comment, issue, n, key)
 	case !ok:
 		failure = fmt.Sprintf("#%d left with no reason: its departure names comment %s, which Dispatch's issue %s does not hold", n, l.Comment, issue)
 	case c.Author.Kind != mergeBotKind || c.Author.ID != mergeBotID:
@@ -1916,6 +1937,14 @@ func (v *rehearsalView) restart(s rehearsalStep) {
 		if len(started) > len(ran) {
 			unsure = append(unsure, fmt.Sprintf("pods of the bot that started during the landing of staging %s, or after it where a process stopped, from %s to %s: %s; pods that the bot's log shows ran when it began: %s; a rollout replaces each pod, so a pod that ran the landing may be missing from the log, and whether the bot restarted during the landing is unknown",
 				st.ID, utcText(began), utcText(limit), podCount(started), podCount(ran)))
+		}
+		switch {
+		case !stopped:
+		case v.log.Replicas == 0:
+			unsure = append(unsure, fmt.Sprintf("the record holds no count of the bot's worker pods (--log-replicas), so whether the bot's log shows each pod that ran when the landing of staging %s began is unknown", st.ID))
+		case len(ran) < v.log.Replicas:
+			unsure = append(unsure, fmt.Sprintf("the bot's log shows %s of the bot's pods running when the landing of staging %s began at %s, and the bot runs %d worker pods (--log-replicas), so a pod that ran the landing may be missing from the log, and whether the bot restarted during the landing is unknown",
+				podCount(ran), st.ID, utcText(began), v.log.Replicas))
 		}
 		var ranOn []string
 		var last time.Time

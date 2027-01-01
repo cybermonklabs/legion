@@ -26,8 +26,9 @@ log (Cloud Logging); and the pages: Cloud Monitoring's alert policies and alerts
 failed notification deliveries.
 Each step prints FAIL or UNKNOWN lines that start with its name:
   land        one group merged whole in land mode, each member of the group from its staging by a call of
-              the bot's, after the staging's run passed at the staging's commit; a member whose only
-              receipt is a found_done row, which found the merge done and made no call, reads UNKNOWN
+              the bot's, after the staging's run passed at the staging's commit (its jobs ended before
+              the first merge); a member whose only receipt is a found_done row, which found the merge
+              done and made no call, reads UNKNOWN
   tree        after each merge in the window, main's tree is the tree of the member's staging commit, and
               the merge is on main; a file main and the staging both changed, a file both removed while
               each added others (two renames), a path that is a file on one side and a directory on the
@@ -36,7 +37,8 @@ Each step prints FAIL or UNKNOWN lines that start with its name:
               the staging did not change it below the member (the member's own head may hold it); the
               step judges each merge whose staging and journal rows it read, where other reads failed
   planted     the member whose staging commit adds fail-on-test-branch at the root left with its reason
-              in one comment of the bot's on its Dispatch issue, in the bot's words for the reason its
+              in one comment of the bot's on its Dispatch issue (the issue its staging names for it, and
+              a comment on another issue FAIL), in the bot's words for the reason its
               staging records (the words of another reason FAIL, and words the bot writes for no reason
               read UNKNOWN), and the others ran again at their heads
               and merged after their run at its staging commit passed, where a found_done row reads
@@ -72,7 +74,10 @@ Each step prints FAIL or UNKNOWN lines that start with its name:
               process's own pass running, a long pass, and a process killed before it logs can leave a
               process with no line; a rollout replaces each pod, so where more pods start during the
               landing (up to the window's end, where a process stopped) than the log shows pods that ran
-              when it began, a pod may be missing from the log, and the restart reads UNKNOWN; a process
+              when it began, a pod may be missing from the log, and the restart reads UNKNOWN; so does a
+              landing where a process stopped and the log shows fewer pods that ran when it began than
+              --log-replicas gives (a pod with no line in the window is not in the log), or a record
+              that holds no such count; a process
               that ran when the landing began and logged after
               the staging ended, with no line that it stopped, shows no restart; an intent written before
               one of those processes could last write the journal (its last line, and 30 seconds after its
@@ -103,8 +108,9 @@ page reached Slack past the channel's Pub/Sub topic (the alert sink's log).
 A live run reads what the steps ask for until they ask for nothing new: --record writes each read,
 answer or error, and --from-file judges that record again. A replay reads only the lines of the
 bot's log that the live read returns: the bot's container in its project, cluster and namespace, in
-the window, with the messages the steps read. A live run needs --repo, --since, --until
-and the five --log-* flags, none of which has a default. Beside --from-file, each of them that is
+the window, with the messages the steps read; an entry that names no resource type, project,
+cluster, namespace or container, where the fields it names are the bot's, makes the log unread.
+A live run needs --repo, --since, --until and the six --log-* flags, none of which has a default. Beside --from-file, each of them that is
 given must name the record's value, or the replay reads UNKNOWN and names the flag; an empty value,
 or a time that is not RFC 3339, exits 2; a record that holds no app takes --log-app, which --record
 does not write into the record. Where a live run stops before the steps ask for nothing new (its
