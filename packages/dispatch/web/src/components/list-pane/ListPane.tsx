@@ -30,7 +30,13 @@ import { PANE_SCROLLER_SELECTOR, type ReadingViewTarget } from "./ReadingView";
 import type { RowPaneKeys } from "./row-pane-keys";
 import type { ListRow, PlacedRow } from "./selection-place";
 import { useInboxHandOff } from "./useInboxHandOff";
-import { type InboxMode, useInboxLayout, usePhoneItem } from "./useInboxLayout";
+import {
+  type InboxMode,
+  type ListFoot,
+  useInboxLayout,
+  usePhoneItem,
+  useReadingViewPlace,
+} from "./useInboxLayout";
 import { focusedRow, type PhoneBarFocus, rowAround, useListFocus } from "./useListFocus";
 import { type RowFacts, useListKeys } from "./useListKeys";
 import { useListOpening } from "./useListOpening";
@@ -207,6 +213,7 @@ export interface ListPaneProps<Row extends ListRow, Bands> {
   readonly documentAddress?: (row: Row | undefined) => string | undefined;
   readonly drawn?: RefObject<readonly PlacedRow<Row>[]>;
   readonly facts: (row: Row) => RowFacts;
+  readonly foot?: ListFoot;
   readonly handle?: RefObject<ListPaneState<Row> | null>;
   readonly idOf: (row: Row) => string;
   // biome-ignore lint/plugin/free-element-prop: the head line, which the page draws from its controls and the handle
@@ -337,6 +344,7 @@ export function ListPane<Row extends ListRow, Bands = undefined>({
   documentAddress = noAddress,
   drawn: drawnGiven,
   facts,
+  foot,
   handle: handleGiven,
   idOf,
   head,
@@ -863,6 +871,7 @@ export function ListPane<Row extends ListRow, Bands = undefined>({
     shown: marks.shown,
     takeHandOff: paneSelection.takeHandOff,
   });
+  useReadingViewPlace({ foot, listScroller, open: barOpenRow, region: regionRef });
   const phoneItem = usePhoneItem(
     (delta) => paneSelection.neighbour(delta) !== undefined,
     move,

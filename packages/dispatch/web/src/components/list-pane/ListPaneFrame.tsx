@@ -97,7 +97,7 @@ export function ListPaneFrame<Row extends ListRow>({
           : readingView
             ? `flex min-h-0 flex-1 flex-col ${phonePage && bulkBarShown ? "" : "gap-4"}`
             : phonePage
-              ? ""
+              ? "flex min-h-0 flex-1 flex-col"
               : "space-y-4"
       }`}
       onFocus={noteFocus}
@@ -164,7 +164,12 @@ export function ListPaneFrame<Row extends ListRow>({
         </>
       ) : (
         <>
-          <div hidden={readingView}>{listColumn}</div>
+          <div
+            className={phonePage && !readingView ? "flex min-h-0 flex-1 flex-col" : undefined}
+            hidden={readingView}
+          >
+            {listColumn}
+          </div>
           {readingView ? (
             <div className="inbox-phone-item" ref={phoneItem.ref}>
               <PhoneReadingView

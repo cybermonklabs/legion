@@ -11,14 +11,15 @@
  * `PANE_MIN_WIDTH`: the grid holds both at every width from the split (`columnTemplate`).
  */
 
-import { useLayoutEffect, useRef, useState } from "react";
+import { type RefObject, useLayoutEffect, useRef, useState } from "react";
 
-import { putTheBoxAt } from "../../features/doc/readers-place";
+import { moveTheBox, putTheBoxAt, whereTheReaderIs } from "../../features/doc/readers-place";
 import {
   INBOX_PHONE_VIEWPORT_QUERY,
   INBOX_TIGHT_HEAD_QUERY,
   useMediaQuery,
 } from "../../features/shell/useDialog";
+import { footPassNow } from "../../hooks/useFootInset";
 import { useUserPreference } from "../../hooks/userPreference";
 import { type SwipeSteps, useSwipeBetweenItems } from "./swipe-between-items";
 
@@ -154,4 +155,135 @@ export function usePhoneItem(
   const steps: SwipeSteps = { next: stepTo(1), previous: stepTo(-1) };
   useSwipeBetweenItems(item, steps);
   return { ref: setItem, steps };
+}
+
+export interface ListFoot {
+  readonly away: number;
+  readonly ref: RefObject<HTMLElement | null>;
+  readonly shown: boolean;
+}
+
+interface ListPlace {
+  readonly offset: number;
+  readonly page: number;
+  readonly row: string | undefined;
+  readonly top: number;
+}
+
+function scrollsInItself(box: HTMLElement | null): box is HTMLElement {
+  if (box === null) return false;
+  const { overflowY } = getComputedStyle(box);
+  return overflowY === "auto" || overflowY === "scroll";
+}
+
+function rowIn(scroller: HTMLElement, id: string | undefined): HTMLElement | null {
+  return id === undefined
+    ? null
+    : scroller.querySelector<HTMLElement>(`[data-inbox-row="${CSS.escape(id)}"]`);
+}
+
+function offsetIn(scroller: HTMLElement, row: HTMLElement): number {
+  return row.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
+}
+
+function rowMove(row: HTMLElement, top: number, bottom: number): number {
+  const at = row.getBoundingClientRect();
+  if (at.top < top) return at.top - top;
+  return at.bottom > bottom ? Math.min(at.bottom - bottom, at.top - top) : 0;
+}
+
+function showTheRow(scroller: HTMLElement, row: HTMLElement, foot: ListFoot | undefined): boolean {
+  const jump = foot?.ref.current ?? null;
+  const awayAt = foot?.away ?? Number.POSITIVE_INFINITY;
+  for (let pass = 0; pass < 3; pass += 1) {
+    const client = document.documentElement.clientHeight;
+    const list = scroller.getBoundingClientRect();
+    const bottom = Math.min(jump?.getBoundingClientRect().top ?? client, list.bottom);
+    scroller.scrollTop += rowMove(row, Math.max(0, list.top), bottom);
+    if (jump === null && scroller.scrollTop > awayAt) return false;
+    const away = jump !== null && scroller.scrollTop > awayAt;
+    const moved = rowMove(row, 0, away ? jump.getBoundingClientRect().top : client);
+    moveTheBox(null, moved);
+    if (moved === 0 || !footPassNow()) return true;
+  }
+  return true;
+}
+
+export function useReadingViewPlace({
+  foot,
+  listScroller,
+  open,
+  region,
+}: {
+  readonly foot: ListFoot | undefined;
+  readonly listScroller: RefObject<HTMLElement | null>;
+  readonly open: string | undefined;
+  readonly region: RefObject<HTMLElement | null>;
+}): void {
+  const place = useRef<ListPlace | undefined>(undefined);
+  const left = useRef<string | undefined>(undefined);
+  const placed = useRef<string | undefined>(undefined);
+  const showing = useRef<HTMLElement | undefined>(undefined);
+  const footNow = useRef(foot);
+  useLayoutEffect(() => {
+    footNow.current = foot;
+  });
+  if (open !== undefined && left.current === undefined) {
+    const scroller = listScroller.current;
+    if (scrollsInItself(scroller) && scroller.getClientRects().length > 0) {
+      const row = rowIn(scroller, open);
+      place.current = {
+        offset: row === null ? 0 : offsetIn(scroller, row),
+        page: whereTheReaderIs(null),
+        row: row === null ? undefined : open,
+        top: scroller.scrollTop,
+      };
+    }
+  }
+  useLayoutEffect(() => {
+    const was = left.current;
+    left.current = open;
+    const box = region.current?.parentElement ?? null;
+    if (open !== undefined) {
+      if (box !== null && placed.current !== open && scrollsInItself(listScroller.current)) {
+        placed.current = open;
+        box.scrollIntoView({ block: "start" });
+      }
+      return;
+    }
+    if (was === undefined) return;
+    const covered = placed.current !== undefined && box !== null && box.getClientRects().length > 0;
+    placed.current = undefined;
+    const back = place.current;
+    place.current = undefined;
+    const scroller = listScroller.current;
+    if (!scrollsInItself(scroller)) return;
+    if (covered) putTheBoxAt(null, back?.page ?? 0);
+    if (back !== undefined) {
+      footPassNow();
+      scroller.scrollTop = back.top;
+      const kept = rowIn(scroller, back.row);
+      const moved = kept === null ? 0 : offsetIn(scroller, kept) - back.offset;
+      if (Math.abs(moved) >= 1) scroller.scrollTop += moved;
+    }
+    const row = rowIn(scroller, was);
+    const stepped = back !== undefined && back.row !== was;
+    if (row === null || !(covered || stepped)) return;
+    const look = () => {
+      if (showTheRow(scroller, row, footNow.current)) return;
+      showing.current = row;
+    };
+    look();
+    const frame = requestAnimationFrame(look);
+    return () => cancelAnimationFrame(frame);
+  }, [listScroller, open, region]);
+  const footShown = foot?.shown === true;
+  useLayoutEffect(() => {
+    const row = showing.current;
+    showing.current = undefined;
+    const scroller = listScroller.current;
+    if (row === undefined || scroller === null || !footShown) return;
+    footPassNow();
+    showTheRow(scroller, row, footNow.current);
+  }, [footShown, listScroller]);
 }

@@ -963,6 +963,7 @@ function ThreadsOfIssue({
               : undefined;
           }}
           facts={threadsRowFacts}
+          foot={{ away: AWAY_PX, ref: jumpRef, shown: jumpShown }}
           handle={handle}
           hold={{
             askWriteOut: askWrites.askWriteOut,
