@@ -7,6 +7,8 @@ import (
 
 	"authelia.com/provider/oauth2"
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/cipher/store/serviceends"
 )
 
 func (s *Store) ReadDelegationRegistration(ctx context.Context, session, registrar string) (evidence *PodEvidence, found bool, err error) {
@@ -50,10 +52,8 @@ func (s *Store) LockDelegationActor(ctx context.Context, signature string) error
 	if err != nil {
 		return err
 	}
-	var active bool
-	err = state.tx.QueryRow(ctx, `select active and expires_at > clock_timestamp() from oauth_access_tokens
-		where signature = $1 for share`, signature).Scan(&active)
-	if errors.Is(err, pgx.ErrNoRows) || err == nil && !active {
+	err = admitToken(ctx, state.tx, signature)
+	if errors.Is(err, pgx.ErrNoRows) || errors.Is(err, serviceends.ErrEnded) {
 		return oauth2.ErrNotFound
 	}
 	if err != nil {
