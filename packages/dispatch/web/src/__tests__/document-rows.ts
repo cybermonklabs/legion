@@ -1,3 +1,4 @@
+import type { IssueReferenceSummaryDocument } from "@legion/contracts";
 import { http, type RequestHandler } from "msw";
 
 import type { Artifact, ArtifactV2 } from "../api/types";
@@ -32,4 +33,15 @@ export function documentReadHandler(
       ...(include.includes("blocks") ? { blocks: [] } : {}),
     } satisfies ArtifactV2);
   });
+}
+
+export function pictureDocument(slug: string): IssueReferenceSummaryDocument {
+  return {
+    id: `artifact-${slug}`,
+    kind: "image",
+    latest_version: 1,
+    name: slug,
+    primary: false,
+    slug,
+  };
 }

@@ -14,6 +14,7 @@ import userEvent from "@testing-library/user-event";
 import type { ReactElement, ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { displayTree } from "../../../__tests__/display-trees";
+import { pictureDocument } from "../../../__tests__/document-rows";
 import { jump, onFakeClock } from "../../../__tests__/fake-clock";
 import { installIntersectionObserver } from "../../../__tests__/intersection-observer";
 import { api } from "../../../api/client";
@@ -21,6 +22,7 @@ import { shortCommit } from "../../../lib/commits";
 import { actorLabelText } from "../../refs/AgentName";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { type PublishedReferences, ReferenceNamesProvider } from "../../refs/reference-names";
+import { issueSummaryQuery } from "../../refs/reference-queries";
 import { KeymapProvider } from "../../shell/KeymapProvider";
 import { appKeymap } from "../../shell/keymap";
 import { measureNearWords } from "../clamp-fixtures";
@@ -599,7 +601,17 @@ test("a check's facts open where the reader's focus is: when as words, the run a
     pass_stands: { answer: "yes" },
     results: [result({ id: "result-one", screenshots: [shot] })],
   });
-  const view = drawBody([statementNode("r1", "The page draws it.", [checkNode(seeded)])], [seeded]);
+  const client = testClient();
+  client.setQueryData(issueSummaryQuery("CORE-1").queryKey, {
+    documents: [pictureDocument("screenshot-png")],
+    key: "CORE-1",
+    project: "CORE",
+    status: "in_progress",
+    title: "Core one",
+  });
+  const view = render(
+    bodyOf([statementNode("r1", "The page draws it.", [checkNode(seeded)])], [seeded], {}, client)
+  );
   try {
     expect(view.container.querySelectorAll("[data-node-body]")).toHaveLength(0);
     const card = view.container.querySelector("[data-verification-check]");

@@ -37,6 +37,20 @@ const issue: IssueReferenceSummary = {
   title: "Design decision",
 };
 
+const pictured: IssueReferenceSummary = {
+  ...issue,
+  documents: [
+    {
+      id: "artifact-shot",
+      kind: "image",
+      latest_version: 1,
+      name: "shot.png",
+      primary: false,
+      slug: "shot-png",
+    },
+  ],
+};
+
 type PreviewProps = Omit<ComponentProps<typeof MarkdownPreview>, "taskComments"> & {
   host?: ReferenceHost;
   taskComments?: TaskCommentScope;
@@ -274,6 +288,7 @@ test("a trail stands after the text as the app's own mark, and a preview given n
 });
 
 test("a Dispatch picture shows as its thumbnail beside its caption, a link only where its host links", async () => {
+  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(pictured);
   const testWindow = window as unknown as HappyDOMWindow;
   const pageBefore = window.location.href;
   testWindow.happyDOM.setURL("https://dispatch.test/issues/CORE-1/conversation");
@@ -282,9 +297,7 @@ test("a Dispatch picture shows as its thumbnail beside its caption, a link only 
   try {
     await waitFor(() => expect(preview().querySelector("img")).not.toBeNull());
     const thumbnail = preview().querySelector("img");
-    expect(thumbnail?.getAttribute("src")).toBe(
-      "/api/v1/issues/CORE-1/artifacts/shot-png/versions/1"
-    );
+    expect(thumbnail?.getAttribute("src")).toBe("/api/v2/artifacts/artifact-shot/versions/1");
     expect(thumbnail?.className.split(" ")).toEqual(
       expect.arrayContaining(["h-10", "w-10", "object-cover"])
     );
@@ -298,13 +311,14 @@ test("a Dispatch picture shows as its thumbnail beside its caption, a link only 
       "/issues/CORE-1/artifacts/shot-png?v=1"
     );
   } finally {
+    getIssueSummary.mockRestore();
     view.unmount();
     testWindow.happyDOM.setURL(pageBefore);
   }
 });
 
 test("a linked picture in a preview inside another control is inert, as a text link there is, and keeps its picture", async () => {
-  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(issue);
+  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(pictured);
   const testWindow = window as unknown as HappyDOMWindow;
   const pageBefore = window.location.href;
   testWindow.happyDOM.setURL("https://dispatch.test/issues/CORE-1/conversation");
@@ -323,7 +337,7 @@ test("a linked picture in a preview inside another control is inert, as a text l
   try {
     await waitFor(() =>
       expect(
-        preview().querySelector('img[src="/api/v1/issues/CORE-1/artifacts/shot-png/versions/1"]')
+        preview().querySelector('img[src="/api/v2/artifacts/artifact-shot/versions/1"]')
       ).not.toBeNull()
     );
     expect(preview().querySelector('img[src="https://example.com/a.png"]')).not.toBeNull();

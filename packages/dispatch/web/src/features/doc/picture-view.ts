@@ -7,7 +7,6 @@ import {
   TextSelection,
 } from "@legion/proof-editor";
 
-import { artifactVersionPath } from "../../api/client";
 import { pictureClassName } from "../refs/DispatchPicture";
 import { withDrawnAddress } from "../refs/file-address";
 import { isPlainClick, openPictureLightbox } from "../refs/picture-lightbox";
@@ -119,12 +118,8 @@ export function pictureView(
     img.setAttribute("src", src);
   };
   let stopWatching = () => {};
-  if (named === undefined) {
-    showLink();
-  } else if (named.version !== undefined) {
-    showPicture(artifactVersionPath(named.owner, named.slug, named.version));
-  } else {
-    showLink();
+  showLink();
+  if (named !== undefined) {
     stopWatching = watchPicture(route, (src) => {
       if (src === shown) return;
       if (src === undefined) showLink();

@@ -1,13 +1,17 @@
 import { expect, jest, type Mock, spyOn, test } from "bun:test";
+import type { IssueReferenceSummary } from "@legion/contracts";
+import { QueryClient } from "@tanstack/react-query";
 import { act, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
+import { pictureDocument } from "../../__tests__/document-rows";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { refusedBeforeKey } from "../../__tests__/refused-before-key";
 import { untilAttempted } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
-import { captureUploadBase } from "./ArtifactUpload";
+import { watchPicturePath } from "../refs/reference-target";
+import { captureUploadBase, refreshOwnerArtifacts } from "./ArtifactUpload";
 import { renderHarness, UPLOADED } from "./artifact-upload-fixture";
 
 test("choosing a file stages it behind a summary field instead of uploading immediately", async () => {
@@ -758,5 +762,36 @@ test("an upload refused with an empty reason still says that it failed", async (
     view.unmount();
     uploadArtifact.mockRestore();
     ownerArtifactText.mockRestore();
+  }
+});
+
+test("a picture that names the file of an upload has its address once the upload answers, also where the page read the issue before", async () => {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const issue: IssueReferenceSummary = {
+    documents: [],
+    key: "CORE-1",
+    project: "CORE",
+    status: "in_progress",
+    title: "Core one",
+  };
+  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(issue);
+  const reported: (string | undefined)[] = [];
+  const stop = watchPicturePath(
+    queryClient,
+    { key: "CORE-1", kind: "artifact", slug: "shot-png", version: 1 },
+    (path) => reported.push(path)
+  );
+  try {
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    expect(reported.at(-1)).toBeUndefined();
+    getIssueSummary.mockResolvedValue({ ...issue, documents: [pictureDocument("shot-png")] });
+
+    await refreshOwnerArtifacts(queryClient, { issue: "CORE-1" });
+
+    expect(reported.at(-1)).toBe("/api/v2/artifacts/artifact-shot-png/versions/1");
+  } finally {
+    stop();
+    queryClient.clear();
+    getIssueSummary.mockRestore();
   }
 });

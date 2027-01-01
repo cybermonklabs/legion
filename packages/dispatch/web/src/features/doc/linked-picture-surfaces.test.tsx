@@ -20,7 +20,22 @@ beforeAll(async () => {
 });
 
 function summary(key: string): IssueReferenceSummary {
-  return { documents: [], key, project: "CORE", status: "in_progress", title: `Issue ${key}` };
+  return {
+    documents: [
+      {
+        id: "artifact-shot",
+        kind: "image",
+        latest_version: 1,
+        name: "shot.png",
+        primary: false,
+        slug: "shot-png",
+      },
+    ],
+    key,
+    project: "CORE",
+    status: "in_progress",
+    title: `Issue ${key}`,
+  };
 }
 
 const testWindow = window as unknown as HappyDOMWindow;
@@ -59,7 +74,7 @@ const PICTURES: readonly Picture[] = [
     markdown: "![shot.png](dispatch://CORE-1/artifact/shot-png@v1)",
     name: "a Dispatch artifact picture",
     ownLink: (surface) => (surface.editor ? null : "/issues/CORE-1/artifacts/shot-png?v=1"),
-    src: "/api/v1/issues/CORE-1/artifacts/shot-png/versions/1",
+    src: "/api/v2/artifacts/artifact-shot/versions/1",
   },
 ];
 
@@ -81,8 +96,9 @@ function editorView(markdown: string, editable: boolean): HTMLElement {
   });
   view.setProps({
     nodeViews: {
-      image: pictureNodeView(view, () => {
-        throw new Error("a picture pinned to its version watches nothing");
+      image: pictureNodeView(view, (_route, onPicture) => {
+        onPicture("/api/v2/artifacts/artifact-shot/versions/1");
+        return () => {};
       }),
     },
   });

@@ -1,7 +1,6 @@
 import { expect, test } from "bun:test";
 import { DISPATCH_TEXT_REFERENCES } from "@legion/contracts/dispatch-text-references";
 
-import { artifactVersionPath } from "../../api/client";
 import { AGENT_WORKSPACE_PATH } from "../../lib/app-route-paths";
 import {
   buildAgentLivePath,
@@ -1072,12 +1071,6 @@ test("a picture and an explicit link naming a long-named document are that docum
     route: { key: "CORE-1", kind: "artifact", slug, version: 1 },
     source,
   });
-  const named = picture?.named;
-  expect(
-    named?.version === undefined
-      ? undefined
-      : artifactVersionPath(named.owner, named.slug, named.version)
-  ).toBe(`/api/v1/issues/CORE-1/artifacts/${slug}/versions/1`);
 
   const target = `dispatch://CORE-1/artifact/${slug}`;
   expect(parseDispatchReference(target)).toBeUndefined();

@@ -139,7 +139,7 @@ export function namedByR8(seed: DashboardSeed, method: string, sent: URL): boole
   }
   const own = /^\/api\/v1\/(?:comments|issues\/[^/]+\/messages)\/([^/]+)$/.exec(sent.pathname);
   if (own !== null) return threads.includes(own[1] ?? "");
-  return new RegExp(`^${literal(issue)}/artifacts/[^/]+/versions/\\d+$`).test(sent.pathname);
+  return /^\/api\/v2\/artifacts\/[^/]+\/versions\/\d+$/.test(sent.pathname);
 }
 
 function routeOf(sent: ApiRequest): string {
