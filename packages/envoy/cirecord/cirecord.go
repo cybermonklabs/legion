@@ -12,7 +12,6 @@ import (
 	nats "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -81,10 +80,6 @@ func SummaryOf(s State) Summary {
 
 func OpenReader(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, opts ...cistore.ReaderOption) (*Reader, error) {
 	return cistore.OpenReader(ctx, conn, js, opts...)
-}
-
-func NewClientReader(client *bus.Client, opts ...cistore.ReaderOption) *cistore.ClientReader {
-	return cistore.NewClientReader(client, opts...)
 }
 
 func WithReaderClock(c clock.Clock) cistore.ReaderOption {
