@@ -1452,8 +1452,8 @@ func TestAnEventStoresWhoCausedItBesideItsAuthor(t *testing.T) {
 	service := model.Actor{Kind: "system", ID: "service"}
 	carrier := issueUpdated("PP-1")
 	events := []model.Event{
-		model.IssueDeployed.New(carrier, service, model.IssueDeployedEventPayload{Repo: "first"}),
-		model.IssueDeployed.New(carrier, service.After(model.Actor{Kind: "user", ID: "bob"}, model.Actor{Kind: "user", ID: "alice"}), model.IssueDeployedEventPayload{Repo: "second"}),
+		model.IssuePullRequestClosed.New(carrier, service, model.IssuePullRequestClosedEventPayload{Repo: "first"}),
+		model.IssuePullRequestClosed.New(carrier, service.After(model.Actor{Kind: "user", ID: "bob"}, model.Actor{Kind: "user", ID: "alice"}), model.IssuePullRequestClosedEventPayload{Repo: "second"}),
 	}
 	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
 		return store.RunWrite(ctx, tx, func(batch *store.WriteBatch) error {

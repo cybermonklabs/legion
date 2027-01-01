@@ -52,6 +52,8 @@ const noRoleState = "/nonexistent/legion-test-names-no-role-state"
 
 const testRoleStateEnv = "LEGION_TEST_ROLE_STATE"
 
+const testPrivateCopyEnv = "LEGION_TEST_PRIVATE_COPY"
+
 const cmdTestParallelism = 8
 
 const testJJWordBoundEnv = "LEGION_TEST_JJ_WORD_BOUND"
@@ -163,6 +165,7 @@ func TestMain(m *testing.M) {
 		} else {
 			ghRoleStateBase = noRoleState
 		}
+		leakguardPrivateCopyBase = os.Getenv(testPrivateCopyEnv)
 		for name, bound := range map[string]*int{testJJWordBoundEnv: &jjWordBound, testJJArgMaxEnv: &jjArgMax} {
 			if value := os.Getenv(name); value != "" {
 				n, err := strconv.Atoi(value)

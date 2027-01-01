@@ -1,3 +1,4 @@
+import type { IssueDetails, MyRepliesResponse, MyReplyRow } from "@legion/contracts";
 import {
   type InfiniteData,
   type UseInfiniteQueryResult,
@@ -15,11 +16,9 @@ import {
   useRef,
   useState,
 } from "react";
-
 import { isNotOfferedYet } from "../../../api/client";
 import { userStateQuery, whoAmIQuery } from "../../../api/queries";
 import { backgroundRead, readContext, readingAs } from "../../../api/read-purpose";
-import type { IssueDetails, MyRepliesResponse, MyReplyRow } from "../../../api/types";
 import { pageMutedText } from "../../../theme/shell-classes";
 import { threadQuery } from "../../dashboard/ThreadItem";
 import { dashboardRepliesQuery, isDaemon } from "../../dashboard/unread-replies";

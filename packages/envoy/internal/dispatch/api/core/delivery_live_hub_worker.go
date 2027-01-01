@@ -210,15 +210,11 @@ func (h *DeliveryHub) read(g *hubGeneration, view *deliveryView) (deliveryViewRe
 }
 
 func (h *DeliveryHub) readLegionBoardView(ctx context.Context, spec deliveryLiveSpec, now time.Time, read *deliveryViewRead) (any, error) {
-	reader := model.ServerViewer
-	if spec.reader != nil {
-		reader = spec.reader.Viewer
-	}
-	ctx = WithHeldViewer(ctx, *reader)
-	if _, err := h.Server.LoadProject(ctx, h.Server.Deps.Store.Pool, spec.project); err != nil {
+	ctx, content := spec.heldTo(WithHeldViewer(ctx, *model.ServerViewer)), h.contentPool(spec)
+	if _, err := h.Server.LoadProject(ctx, content, spec.project); err != nil {
 		return nil, err
 	}
-	board, err := h.Server.ReadLegionBoard(ctx, spec.project, spec.visible, now)
+	board, err := h.Server.ReadLegionBoard(ctx, content, spec.project, spec.visible, now)
 	if err != nil {
 		return nil, err
 	}
@@ -232,7 +228,7 @@ func (h *DeliveryHub) readLegionBoardView(ctx context.Context, spec deliveryLive
 
 func (h *DeliveryHub) readLegionIssueView(ctx context.Context, spec deliveryLiveSpec, now time.Time, read *deliveryViewRead) (any, error) {
 	ctx = spec.heldTo(ctx)
-	answer, err := h.Server.ReadLegionIssue(ctx, spec.issue, nil)
+	answer, err := h.Server.ReadLegionIssue(ctx, h.contentPool(spec), spec.issue, nil)
 	if err != nil {
 		return nil, err
 	}
