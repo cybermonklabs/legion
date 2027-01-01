@@ -623,6 +623,50 @@ func TestReplayCostAtTwoHundredHeads(t *testing.T) {
 	}
 }
 
+// TestReplayCostAtQueuedHeadsWithUnreadRanks covers 128 queued heads under a cap of 256. Each queued
+// pull request has an unread rank and shares its head with a ready pull request at rank 30 that the
+// merge bot takes. Nothing conflicts and nothing is stacked, so each ready pull request is Free and
+// admitted as free. No pull request at a queued head has an open conflict question, so no rank
+// of a queued pull request can decide a hold there: the replay tries none, and the pass stays
+// inside its CPU time and memory limits.
+func TestReplayCostAtQueuedHeadsWithUnreadRanks(t *testing.T) {
+	const heads = 128
+	var prs []mergewindow.PullRequest
+	var queue, takes []int
+	for k := range heads {
+		n := 2*k + 1
+		q := pull(n, mergewindow.DeliveryRank{Unread: fmt.Sprintf("the Dispatch issue of #%d", n)}, queued)
+		prs = append(prs, q, pull(n+1, issueAt("ACME", 30), atHead(q.Head)))
+		queue, takes = append(queue, n), append(takes, n+1)
+	}
+	s := capped(2*heads, inQueue(queue...), prs...)
+	s.Bot = botTakes(takes...)
+	a := answer(s)
+	const limit, allocLimit = 200 * time.Millisecond, uint64(64 << 20)
+	best, allocated := time.Duration(1<<63-1), uint64(1<<63)
+	for range 3 {
+		var e mergewindow.Evaluation
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		took := cputest.OnThread(func() { e = mergewindow.Evaluate(s, a) })
+		runtime.ReadMemStats(&after)
+		best, allocated = min(best, took), min(allocated, after.TotalAlloc-before.TotalAlloc)
+		for _, n := range takes {
+			if _, v := verdictOf(t, e.Heads, n); v.Kind != mergewindow.Free || !admittedFree(e, n) {
+				t.Fatalf("#%d = kind %d on %q, admitted as free: %t; want Free and admitted as free", n, v.Kind, v.Unread, admittedFree(e, n))
+			}
+		}
+		if best < limit && allocated < allocLimit {
+			break
+		}
+	}
+	t.Logf("%d queued heads: Evaluate used %s of CPU time on its thread (limit %s) and allocated %d MiB (limit %d MiB)",
+		heads, best, limit, allocated>>20, allocLimit>>20)
+	if best >= limit || allocated >= allocLimit {
+		t.Errorf("evaluating %d queued heads uses %s or more of CPU time or %d MiB or more of memory", heads, limit, allocLimit>>20)
+	}
+}
+
 type capPlaceTrial struct {
 	snapshot           mergewindow.Snapshot
 	edges              []edge
