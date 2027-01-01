@@ -1517,6 +1517,17 @@ describe("a follow that waits for its answer", () => {
     expect([waiting.isOvertaken(TEAM), turns.isAwaited(TEAM)]).toEqual([false, true]);
   });
 
+  test("does not stand over a request that the clocks may have put before it", () => {
+    const turns = createTopicTurns();
+    const overtakenBy = (askedAt: number): boolean => {
+      const waiting = turns.wait([TEAM], ASKED);
+      turns.waitToRemove([TEAM], { named: [TEAM], askedAt }).end([TEAM]);
+      waiting.end();
+      return waiting.isOvertaken(TEAM);
+    };
+    expect([ASKED - 2_000, ASKED - 2_001].map(overtakenBy)).toEqual([true, false]);
+  });
+
   test("keeps its turn through what the session ends on its own, which still counts for the other topics", () => {
     const turns = createTopicTurns();
     turns.follow([topic, TEAM]);
