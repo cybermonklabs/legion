@@ -243,7 +243,9 @@ test("text in a table's cell is as wide as its words, however little room the ta
   page,
 }) => {
   await open(page, 1440);
-  const words = page.locator('[data-row="cell"] td:first-child > span > span');
+  const words = page
+    .getByRole("region", { exact: true, name: "page" })
+    .locator('[data-row="cell"] td:first-child > span > span');
   await expect(words).toHaveText("Awaiting approval");
   const [room, whole] = await words.evaluate((node) => [node.clientWidth, node.scrollWidth]);
   expect(whole).toBeGreaterThan(50);
