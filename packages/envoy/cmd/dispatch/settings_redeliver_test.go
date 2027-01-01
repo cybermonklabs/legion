@@ -2,12 +2,12 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -31,7 +31,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			if code := redeliverWebhooks(t.Context(), []string{"--since", "1h"}, envGetter(map[string]string{
 				"DATABASE_URL":             "postgres://dispatch@127.0.0.1:1/nonexistent",
 				"DISPATCH_REDELIVERY_HOOK": value,
-			}), &out); code != 2 || !strings.Contains(out.String(), "redeliver-webhooks: DISPATCH_REDELIVERY_HOOK: ") {
+			}), &out, nil); code != 2 || !strings.Contains(out.String(), "redeliver-webhooks: DISPATCH_REDELIVERY_HOOK: ") {
 				t.Errorf("redeliver-webhooks with DISPATCH_REDELIVERY_HOOK=%q: exit %d, %q; want 2 and the refusal naming the setting", value, code, out.String())
 			}
 		}
@@ -62,8 +62,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 		github := githubtest.NewWebhook(t, &key.PublicKey, "Iv1.hooked", nil)
 		var stdout logtest.Buffer
-		var stderr bytes.Buffer
-		code := runSubcommand(context.Background(), []string{"redeliver-webhooks", "--since", "1h", "--dry-run"}, envGetter(map[string]string{
+		code := redeliverWebhooks(t.Context(), []string{"--since", "1h", "--dry-run"}, envGetter(map[string]string{
 			"NATS_URLS":                url,
 			"DATABASE_URL":             database.Pool.Config().ConnString(),
 			"XDG_CONFIG_HOME":          t.TempDir(),
@@ -71,9 +70,9 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			"DISPATCH_APP_PEM_B64":     pemText,
 			"DISPATCH_GITHUB_API_BASE": github.URL(),
 			"DISPATCH_REDELIVERY_HOOK": "other-app",
-		}), &stdout, &stderr)
+		}), &stdout, envoybustest.Logger(t))
 		if code != 0 || !strings.Contains(stdout.String(), "guid-other") || strings.Contains(stdout.String(), "guid-app") {
-			t.Errorf("redeliver-webhooks over the hook other-app: exit %d, stdout %q, stderr %q; want 0 and guid-other decided alone", code, stdout.String(), stderr.String())
+			t.Errorf("redeliver-webhooks over the hook other-app: exit %d, output %q; want 0 and guid-other decided alone", code, stdout.String())
 		}
 	},
 })
