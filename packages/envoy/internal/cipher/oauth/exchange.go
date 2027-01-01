@@ -408,6 +408,7 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 		return
 	}
 	proved := session.GetDPoPJWKThumbprint()
+	var noWord string
 	var held error
 	var limited bool
 	var keyHolder, samePerson string
@@ -425,7 +426,7 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 			return err
 		}
 		if !placeholderTrade {
-			if decided.Member, err = p.memberWord(ctx, request.GetRequestForm(), decided, keyHolder); err != nil {
+			if decided.Member, noWord, err = p.memberWord(ctx, request.GetRequestForm(), decided, keyHolder); err != nil {
 				return err
 			}
 		}
@@ -614,6 +615,9 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 	}
 	committed = true
 	logSessionClaim(decided.Session, session.Principal, session.Registrar, decided.SandboxUID, taken, fixed)
+	if noWord != "" {
+		logNoWord(ctx, decided.Session, noWord)
+	}
 	if placeholderTrade {
 		writeOAuthJSON(w, http.StatusOK, placeholderAnswer)
 		return
