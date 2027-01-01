@@ -4,6 +4,7 @@ package access_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -60,5 +61,35 @@ func TestTheHandoffsOfAnIssueHiddenFromAPersonAnswerAsThoseOfAMissingOne(t *test
 	}
 	if shown := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v2/handoffs?issue="+hidden, nil, apitest.ListedPerson); shown.Code != http.StatusOK || !strings.Contains(shown.Body.String(), id) {
 		t.Errorf("a listed person reads %d %s, want the handoff %s", shown.Code, shown.Body.String(), id)
+	}
+}
+
+func TestAHandoffListAnswersByTheSnapshotThatItReads(t *testing.T) {
+	t.Parallel()
+	for _, path := range []string{"/api/v2/issues/%s/handoffs", "/api/v2/handoffs?issue=%s", "/api/v2/handoffs?issue=%s&limit=0"} {
+		t.Run(path, func(t *testing.T) {
+			t.Parallel()
+			hook := &apitest.AfterTheViewerRead{}
+			rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Tracer: hook})
+			apitest.SeedSnapshotReader(t, rig.Database)
+			issue := rig.Issue(t, apitest.PrivateTestProject, "An issue with one handoff", nil)
+			apitest.RecordedHandoff(t, rig.Handler, issue, "plan", `{}`)
+			read := func() *httptest.ResponseRecorder {
+				return rig.Serve(apitest.WithPerson(apitest.BrokerRequest(t, http.MethodGet, fmt.Sprintf(path, issue), nil, "", ""), apitest.SnapshotReader))
+			}
+			if before := apitest.WantStatus(t, "the list before the change", read(), http.StatusOK); !strings.Contains(before.Body.String(), `"total":1`) {
+				t.Fatalf("the list before the change answers %s, want the one handoff counted", before.Body.String())
+			}
+			testserver.AwaitBackgroundWrites(t, rig.Served)
+			hook.Act = func() { apitest.TakeProjectFromTheReader(t, rig.Database, rig.Deps.Events, apitest.PrivateTestProject) }
+			hook.Armed.Store(true)
+			answer := read()
+			if !hook.Ran.Load() {
+				t.Fatal("nothing changed between the first check of the issue and the list's snapshot")
+			}
+			if code, _ := testserver.RefusalOf(t, answer); answer.Code != http.StatusNotFound || code != "ISSUE_NOT_FOUND" {
+				t.Errorf("a change before the list's snapshot answers %d %s, want 404 ISSUE_NOT_FOUND", answer.Code, answer.Body.String())
+			}
+		})
 	}
 }
