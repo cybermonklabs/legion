@@ -232,8 +232,6 @@ def live_proofs():
     for part in OWNER_STEPS_CLIENT_PARTS:
         data = []
         env = {"OWNER_STEPS_CLIENT_DECLARED_PARTS": " ".join(OWNER_STEPS_CLIENT_PARTS)}
-
-        # The source tree tool copies every runfile. Only the older client needs these archives.
         if part == "older":
             data = [owner_archive, owner_install]
             env.update({
