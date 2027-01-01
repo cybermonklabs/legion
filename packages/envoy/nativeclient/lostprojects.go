@@ -27,6 +27,7 @@ type lostProjects struct {
 	asked    []string
 	signed   []string
 	signedBy uint64
+	isFirst  bool
 	freshAt  listNumber
 	standing []string
 	blocked  map[string]bool
@@ -198,7 +199,7 @@ func (c *coverage) asksForRights() { c.asked = c.unsigned() }
 
 func (c *coverage) hasRights(calls uint64) {
 	if len(c.asked) > 0 {
-		c.signed, c.asked, c.signedBy = append(c.signed, c.asked...), nil, calls
+		c.signed, c.asked, c.signedBy, c.isFirst = append(c.signed, c.asked...), nil, calls, true
 	}
 }
 
