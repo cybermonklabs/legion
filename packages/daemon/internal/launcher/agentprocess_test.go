@@ -175,10 +175,14 @@ func TestCodexGetsItsModelAndItsConversationFromTheOrder(t *testing.T) {
 }
 
 // A start that brought a Codex conversation from another home runs no agent while the conversation is not saved:
-// a running agent registers, and then its claim names no copy on the disk.
+// a running agent registers, and then its claim names no copy on the disk. No program starts beside it either: it
+// would run on without an agent. In this rig nothing can join an agent, which the launcher logs when it comes to
+// the programs beside one.
 func TestACodexStartThatCannotSaveTheConversationItBroughtRunsNoAgent(t *testing.T) {
 	t.Parallel()
 	m, command, env, dir, active := agentOrder(t)
+	var said lockedBuffer
+	m.stderr = &said
 	state := shimwire.EnvValue(env, "XDG_STATE_HOME")
 	old := filepath.Join(state, codexHomeDir, "claim", "1", "sessions", "2026", "12", "31", "rollout-2026-12-31T00-41-25-"+codexThread+".jsonl")
 	write(t, old, "{}\n", time.Now())
@@ -193,6 +197,9 @@ func TestACodexStartThatCannotSaveTheConversationItBroughtRunsNoAgent(t *testing
 	err := m.startAgentRun(t.Context(), command, env, dir, active, startMark{stopped: make(chan struct{})})
 	if err == nil || !strings.Contains(err.Error(), "save the conversation that this start brought from "+old) || ran {
 		t.Errorf("a start whose conversation no keeper saves: %v, and the agent ran: %t; want a refusal before the agent", err, ran)
+	}
+	if text := said.String(); strings.Contains(text, "none starts beside it") {
+		t.Errorf("the refused start came to the programs beside the agent:\n%s", text)
 	}
 }
 

@@ -160,6 +160,7 @@ func TestAConversationOfAnotherHomeIsCopiedUnlessThisHomeHasAllOfIt(t *testing.T
 		"a file that went with its pod":                      {},
 		"a copy that was interrupted":                        {old: "old\n", part: "ol", want: "old\n"},
 		"a copy from before the other home went on":          {old: "old\nlater\n", held: "old\n", want: "old\nlater\n"},
+		"a copy as long as the file, with another line":      {old: "old\nlater\n", held: "old\nother\n", want: "old\nlater\n"},
 		"a copy without the beginning":                       {old: "old\nlater\n", held: "later\n", want: "old\nlater\n"},
 		"a home that went on, with the keeper's empty lines": {old: "old\n", held: "\n\nold\n\nnew\n", want: "\n\nold\n\nnew\n"},
 		"a file that ends within a line":                     {old: "old\nla", want: "old\n"},
