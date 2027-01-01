@@ -984,7 +984,18 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	}
 	placementMatches := readyProcess && taskSessionPlacementMatches(snapshot, c, held, launch, attempt, binding.Repository)
 	retroCopy := retroWorktree(snapshot, attempt, issue, expected)
-	if placementMatches && podWorktrees && c.Locator.Sandbox != nil {
+	if retroCopy.Name != "" {
+		placementMatches = placementMatches && taskSessionOwnsLaunch(c, launch, attempt.TeamRun)
+	} else if placementMatches && c.Role == claim.RoleRetro {
+		placementMatches = !slices.ContainsFunc(held, func(previous store.SavedTaskLaunch) bool {
+			if previous.ProcessGeneration != c.Generation {
+				return false
+			}
+			prior, ok := taskAttemptOf(snapshot, previous.Attempt)
+			return ok && (taskLaunchSpec{Definition: prior.Definition}).generatedRetro(c.Role)
+		})
+	}
+	if placementMatches && retroCopy.Name == "" && podWorktrees && c.Locator.Sandbox != nil {
 		liveWorktree := ""
 		for _, previous := range held {
 			if previous.ProcessGeneration == c.Generation && previous.SandboxWorktree != "" {
@@ -993,10 +1004,6 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 			}
 		}
 		switch {
-		case retroCopy.Name != "":
-			placementMatches = liveWorktree == retroCopy.Name ||
-				liveWorktree == "" && sandboxWorktree != nil && *sandboxWorktree == "" &&
-					c.Session != "" && taskSessionOwnsLaunch(c, launch, attempt.TeamRun)
 		case expected.Workspace != "worktree":
 			placementMatches = liveWorktree == ""
 		case sandboxWorktree != nil:
@@ -1019,9 +1026,6 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 			if err := w.verifyTaskPane(ctx, tmuxRuntime, snapshot, attempt, c, expected); err != nil {
 				return err
 			}
-		}
-		if readyProcess && retroCopy.Name != "" && !taskSessionOwnsLaunch(c, launch, attempt.TeamRun) {
-			placementMatches = false
 		}
 	}
 	sessionOwed := readyProcess && launch.Session == ""
@@ -1370,7 +1374,11 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		launchSpec.taskWorktree(issue).Revision == "" && launchSpec.ImportedWorktree == "" {
 		return fmt.Errorf("task %s has no recorded worktree revision or matching imported workspace", slot.Key)
 	}
-	if podWorktrees && launchSpec.usesTaskWorktree() {
+	// Older daemons expect generated retros on Sandbox to have issue placement. Leave that
+	// marker alone so a rollback keeps an already-bound process; the new daemon reuses it
+	// only for its original launch. On tmux the marker distinguishes new and legacy panes.
+	if launchSpec.RetroWorktree.Name != "" && tmuxRuntime != nil ||
+		launchSpec.RetroWorktree.Name == "" && podWorktrees && launchSpec.usesTaskWorktree() {
 		launch.SandboxWorktree = launchSpec.taskWorktree(issue).Name
 	}
 	launchSpec.ReviewComparison = confirmed.ReviewComparison
@@ -1715,7 +1723,21 @@ func (w *workflowRuntime) verifyTaskDeliveryPlacement(ctx context.Context, clien
 		if worker.Locator == nil {
 			return store.ErrTaskCustodyChanged
 		}
-		return rt.VerifyTaskWorktree(ctx, *worker.Locator, repo, worker.Issue, copy.Name)
+		placementErr := rt.VerifyTaskWorktree(ctx, *worker.Locator, repo, worker.Issue, copy.Name)
+		if placementErr == nil || current.Placement.Workspace != "issue" {
+			return placementErr
+		}
+		// A daemon upgrade does not move an already-bound pane out of the shared issue copy.
+		saved, found, err := w.bootStore.LatestTaskLaunch(ctx, key.Issue, key.Task, key.Attempt)
+		if err != nil {
+			return errors.Join(placementErr, err)
+		}
+		if !found || saved.TaskLaunch != key || saved.TaskLaunchProof != proof || saved.EndedAt != nil ||
+			saved.SandboxWorktree != "" || saved.Session == "" || saved.Session != worker.Session ||
+			!taskSessionOwnsLaunch(worker, saved, attempt.TeamRun) {
+			return placementErr
+		}
+		return rt.VerifyIssueWorkspace(ctx, *worker.Locator, repo, worker.Issue)
 	}
 	switch current.Placement.Workspace {
 	case "issue":

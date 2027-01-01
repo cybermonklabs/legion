@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 )
 
 // A pod's later start of a task that names another revision opens the copy the task already has.
@@ -137,12 +139,17 @@ func TestRetroCheckoutRestoresTheReviewedParentBeforeAndAfterSquash(t *testing.T
 			ctx := t.Context()
 			run, req := newLocalRunner(t), provisionRequest(t)
 			const branch = "pull-source"
-			reviewed := pushRemoteBranch(t, run.remote, branch, "reviewed.txt")
 			d := t.TempDir()
 			git := []string{"git", "--git-dir", run.remote}
-			runSetup(t, d, append(git, "update-ref", "refs/pull/5/head", reviewed)...)
+			publishReview := func() string {
+				reviewed := pushRemoteBranch(t, run.remote, branch, "reviewed.txt")
+				runSetup(t, d, append(git, "update-ref", "refs/pull/5/head", reviewed)...)
+				return reviewed
+			}
+			var reviewed string
 			main := strings.TrimSpace(runSetup(t, d, append(git, "rev-parse", "refs/heads/main")...))
 			if afterSquash {
+				reviewed = publishReview()
 				tree := strings.TrimSpace(runSetup(t, d, append(git, "rev-parse", reviewed+"^{tree}")...))
 				main = strings.TrimSpace(runSetup(t, d, append(git, "commit-tree", tree, "-p", main, "-m", "Squash the reviewed work")...))
 				runSetup(t, d, append(git, "update-ref", "refs/heads/main", main)...)
@@ -153,6 +160,14 @@ func TestRetroCheckoutRestoresTheReviewedParentBeforeAndAfterSquash(t *testing.T
 			if err != nil {
 				t.Fatal(err)
 			}
+			if !afterSquash {
+				reviewed = publishReview()
+				if out, err := fixturegit.Isolated(t, d).Try(issue.Clone, "git", "cat-file", "-e", reviewed+"^{commit}"); err == nil || !strings.Contains(out, "Not a valid object name") {
+					t.Fatalf("the reviewed commit should be absent from the replacement clone before it is fetched: %q (%v)", out, err)
+				}
+			}
+			// A launcher without the checkout creator's per-repository config uses this default.
+			runSetup(t, issue.Clone, "jj", "config", "set", "--repo", "git.abandon-unreachable-commits", "true", "-R", issue.Clone)
 			if got := commitOf(t, issue.Dir, "@-"); got != main || main == reviewed {
 				t.Fatalf("the recreated issue copy is on %s, want main %s, not the review %s", got, main, reviewed)
 			}

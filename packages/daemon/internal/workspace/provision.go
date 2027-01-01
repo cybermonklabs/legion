@@ -801,7 +801,7 @@ func provisionTaskCopy(ctx, checkout context.Context, run Runner, issue Workspac
 		return Workspace{}, err
 	}
 	if start.requireBase {
-		_, err := RunChecked(ctx, run, []string{"git", "--no-replace-objects", "merge-base", "--is-ancestor", start.revision, "HEAD"}, nil, task.Dir)
+		_, err := RunChecked(ctx, run, []string{"git", "--no-lazy-fetch", "--no-replace-objects", "merge-base", "--is-ancestor", start.revision, "HEAD"}, nil, task.Dir)
 		if err != nil {
 			return Workspace{}, start.openError(ctx, fmt.Errorf("the retrospective workspace %s does not contain its reviewed parent %s: %w", task.Dir, start.revision, err))
 		}
@@ -843,6 +843,9 @@ func registerTaskAt(ctx context.Context, run Runner, task Workspace, revision st
 }
 
 func importTaskCommits(ctx context.Context, run Runner, clone string) error {
-	_, err := runCheckedOnClone(ctx, run, clone, "git", "import", "--config=git.auto-local-bookmark=false")
+	// The launcher may not have the checkout creator's per-repository config. Removing the
+	// temporary ref must not abandon the commit or rebase the workspace just opened at it.
+	_, err := runCheckedOnClone(ctx, run, clone, "git", "import", "--config=git.auto-local-bookmark=false",
+		"--config=git.abandon-unreachable-commits=false")
 	return err
 }
