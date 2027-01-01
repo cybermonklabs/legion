@@ -12788,9 +12788,13 @@ done < <(grep -F '/work/loadgen graph-walkable ' "$fake/graph-runs")
 grep -qF -- ' -image-migrated -timeout ' "$fake/runner-starts" ||
   fail "an image-migrated shape lost its schema-aware seed finish"
 pass "the measured and restarted graph waits read image mode from the reused copy record"
+}
 
+part_shape_image_unmeasured() {
+shape_setup
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-shape-image-unmeasured
+jq '.image_migrated = true' "$reuse" >"$reuse.tmp" && mv "$reuse.tmp" "$reuse"
 FAKE_GRAPH_UNMEASURED=shape run_cluster shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${shape_base[@]}" --drop-neighbours
 ((RC == 0)) && grep -qF 'no replay ran and no graph is recorded warm' "$tmp/out" ||
   fail "an image copy without residency did not finish as unmeasured: $(cat "$tmp/out")"
@@ -12798,6 +12802,7 @@ FAKE_GRAPH_UNMEASURED=shape run_cluster shape "${up_args[@]}" --dispatch-commit 
   fail "an image copy without residency started a measured replay"
 grep -qF '"gave_up": "unmeasured"' "$fake/runner/work/steps/shape/graphs-warm.json" ||
   fail "the unmeasured graph record was lost"
+pass "an image copy without residency finishes as unmeasured with no measured replay"
 }
 
 part_shape_prewarm_stop() {

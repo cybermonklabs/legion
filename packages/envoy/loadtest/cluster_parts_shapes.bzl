@@ -60,6 +60,7 @@ CLUSTER_TEST_PARTS_SHAPES = [
     "shape-prewarm-order",
     "shape-prewarm-restarts",
     "shape-image-restarts",
+    "shape-image-unmeasured",
     "shape-prewarm-stop",
     "shape-production-env",
     "shape-production-env-unlisted",
