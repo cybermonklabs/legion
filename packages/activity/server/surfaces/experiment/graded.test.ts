@@ -255,6 +255,10 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
   });
   // One workflow run for each fixture commit name, quoted as the store quotes a 64-bit integer.
   const runOf = (commit: string) => Bun.hash.crc32(commit) + 1;
+  // A fixture push's commit as the grade listing names it, and the revision the recorder writes
+  // for it (`sample.revision12`: its first 12 hex digits as a number), so the record finds the push.
+  const commitOf = (name: string) => new Bun.CryptoHasher("sha1").update(name).digest("hex");
+  const revisionOf = (name: string) => Number.parseInt(commitOf(name).slice(0, 12), 16);
   const grade = (commit: string, pushed: number, functions: number, points: number) =>
     coverage({
       kind: "grade",
@@ -423,15 +427,17 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
       using model = provedRouteModel();
       await publish(
         model.db,
-        standIn(listed(pushes.map(([commit, at, points]) => grade(commit, at, 100, points))))
+        standIn(
+          listed(pushes.map(([commit, at, points]) => grade(commitOf(commit), at, 100, points)))
+        )
       );
       recordStored(model, {
         experiment: `${project}/experiment:${launch}`,
         recordExperiment: launch,
-        readings: pushes.map(([, at, points], index) => ({
+        readings: pushes.map(([commit, at, points], index) => ({
           at,
           step: index + 1,
-          values: { "checked.points": points },
+          values: { "checked.points": points, "sample.revision12": revisionOf(commit) },
         })),
         observedAt: observe,
       });
@@ -472,7 +478,7 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
         standIn(
           listed(
             pushes.map(([commit, at, points]) => ({
-              ...grade(commit, at, 100, points),
+              ...grade(commitOf(commit), at, 100, points),
               ...(commit === ungraded ? { evidence: { build: "ok", collector: "missing" } } : {}),
             }))
           )
@@ -489,10 +495,12 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
               ? [
                   ["checked.built.functions", 100],
                   ["ci.not_graded", 1],
+                  ["sample.revision12", revisionOf(commit)],
                 ]
               : [
                   ["checked.points", points],
                   ["checked.built.functions", 100],
+                  ["sample.revision12", revisionOf(commit)],
                 ]
           ),
         })),
@@ -525,7 +533,7 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
         standIn(
           listed(
             pushes.map(([commit, at, points]) => ({
-              ...grade(commit, at, 100, points),
+              ...grade(commitOf(commit), at, 100, points),
               ...(commit === ungraded ? { evidence: { build: "ok", collector: "missing" } } : {}),
             }))
           )
@@ -542,10 +550,12 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
               ? [
                   ["checked.built.functions", 100],
                   ["ci.not_graded", 1],
+                  ["sample.revision12", revisionOf(commit)],
                 ]
               : [
                   ["checked.points", points],
                   ["checked.built.functions", 100],
+                  ["sample.revision12", revisionOf(commit)],
                 ]
           ),
         })),
@@ -575,15 +585,17 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
     using model = provedRouteModel();
     await publish(
       model.db,
-      standIn(listed(pushes.map(([commit, at, points]) => grade(commit, at, 100, points))))
+      standIn(
+        listed(pushes.map(([commit, at, points]) => grade(commitOf(commit), at, 100, points)))
+      )
     );
     recordStored(model, {
       experiment: `${project}/experiment:${launch}`,
       recordExperiment: launch,
-      readings: pushes.map(([, at, points], index) => ({
+      readings: pushes.map(([commit, at, points], index) => ({
         at,
         step: index + 1,
-        values: { "checked.points": points },
+        values: { "checked.points": points, "sample.revision12": revisionOf(commit) },
       })),
       observedAt: observe,
     });
@@ -593,6 +605,196 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
     const recorded = item?.proofs.points;
     expect([graded?.points, recorded?.added]).toEqual([expected, expected]);
     expect([graded?.covers_window, recorded?.covers_window]).toEqual([covers, covers]);
+  });
+
+  // The record counts between the pushes the grade listing names (`readGraded` gives them), each
+  // found by its revision, so the two stores agree on the point change, or the record says why not.
+  type Listed = {
+    name: string;
+    at: number;
+    points: number;
+    grade?: Record<string, unknown>;
+    reading?: Record<string, number> | null;
+    step?: number;
+  };
+  async function listedAndRecorded(
+    pushes: Listed[],
+    options: { loadedAt?: number; observedAt?: number; recordReadAt?: number } = {}
+  ) {
+    using model = provedRouteModel();
+    await publish(
+      model.db,
+      standIn(
+        listed(
+          pushes.map(({ name, at, points, grade: fields }) => ({
+            ...grade(commitOf(name), at, 100, points),
+            ...(options.loadedAt === undefined ? {} : { loaded_at: String(options.loadedAt) }),
+            ...fields,
+          }))
+        )
+      ),
+      "g",
+      options.observedAt ?? observe
+    );
+    recordStored(model, {
+      experiment: `${project}/experiment:${launch}`,
+      recordExperiment: launch,
+      readings: pushes.flatMap(({ name, at, points, reading, step }, index) =>
+        reading === null
+          ? []
+          : [
+              {
+                at,
+                step: step ?? index + 1,
+                values: reading ?? {
+                  "checked.points": points,
+                  "checked.built.functions": 100,
+                  "sample.revision12": revisionOf(name),
+                },
+              },
+            ]
+      ),
+      observedAt: options.recordReadAt ?? observe,
+    });
+    const { status, item, body } = await served(model);
+    expect([status, status === 200 ? "" : body.slice(0, 500)]).toEqual([200, ""]);
+    return { graded: item?.grades.measures[0], record: item?.proofs.points };
+  }
+  const resultMissing = {
+    state: "unknown",
+    reason: "result_missing",
+    result_count: 0,
+    graded_at: null,
+  };
+
+  test("a newest push whose grading saved no result gives no record count, as it gives no grade", async () => {
+    const pushes: Listed[] = [
+      { name: "standing", at: day.from - 6 * hour, points: 10 },
+      { name: "first-in", at: day.from + 2 * hour, points: 10 },
+      { name: "last-in", at: day.from + 9 * hour, points: 17, grade: resultMissing, reading: null },
+    ];
+    const { graded, record } = await listedAndRecorded(pushes);
+    expect([graded?.added?.points ?? null, record?.added]).toEqual([null, null]);
+    expect(record?.reason).toContain("the record holds no reading of the window's newest push");
+    // Control: graded and recorded, both stores give the same change.
+    const control = await listedAndRecorded(
+      pushes.map((push) => ({ ...push, grade: undefined, reading: undefined }))
+    );
+    expect([control.graded?.added?.points, control.record?.added]).toEqual([7, 7]);
+    expect(control.record?.reason).toBeNull();
+  });
+
+  test("a standing push whose grading saved no result gives no record count, and an older push does not stand in", async () => {
+    const pushes: Listed[] = [
+      { name: "older", at: day.from - 30 * hour, points: 8 },
+      {
+        name: "standing",
+        at: day.from - 6 * hour,
+        points: 10,
+        grade: resultMissing,
+        reading: null,
+      },
+      { name: "first-in", at: day.from + 2 * hour, points: 12 },
+      { name: "last-in", at: day.from + 9 * hour, points: 17 },
+    ];
+    const { graded, record } = await listedAndRecorded(pushes);
+    expect([graded?.added?.points ?? null, record?.added]).toEqual([null, null]);
+    expect(record?.reason).toContain(
+      "the record holds no reading of the newest push in the seven days before the window"
+    );
+  });
+
+  test("a push CI has not graded yet, in a window that ends before the record's read, gives no record count", async () => {
+    const pushes: Listed[] = [
+      { name: "standing", at: day.from - 6 * hour, points: 10 },
+      { name: "first-in", at: day.from + 2 * hour, points: 12 },
+      {
+        name: "pending",
+        at: day.to - hour,
+        points: 0,
+        grade: {
+          state: "pending",
+          graded_at: null,
+          grade_failed: null,
+          result_count: null,
+          checked: {},
+          evidence: {},
+        },
+        reading: null,
+      },
+    ];
+    const { graded, record } = await listedAndRecorded(pushes);
+    expect([graded?.added?.points ?? null, record?.added]).toEqual([null, null]);
+    expect(record?.reason).toContain(
+      `${commitOf("pending").slice(0, 12)} at ${new Date(day.to - hour).toISOString()}`
+    );
+    // Control: without the pending push, the two agree.
+    const control = await listedAndRecorded(pushes.slice(0, 2));
+    expect([control.graded?.added?.points, control.record?.added]).toEqual([2, 2]);
+  });
+
+  test("a push CI graded after the record's last read gives no record count, while the grades count it", async () => {
+    const { graded, record } = await listedAndRecorded(
+      [
+        { name: "standing", at: day.from - 6 * hour, points: 10 },
+        { name: "first-in", at: day.from + 2 * hour, points: 12 },
+        {
+          name: "late",
+          at: day.to - hour,
+          points: 17,
+          grade: { graded_at: String(day.to + 3 * hour) },
+          reading: null,
+        },
+      ],
+      {
+        loadedAt: day.to + 3.5 * hour,
+        observedAt: day.to + 4 * hour,
+        recordReadAt: day.to + 2 * hour,
+      }
+    );
+    expect([graded?.added?.points, record?.added]).toEqual([7, null]);
+    expect(record?.reason).toContain("the record holds no reading of the window's newest push");
+  });
+
+  test("of two pushes at one time, both stores end the count at the push the grades take, whatever the record's steps", async () => {
+    const { graded, record } = await listedAndRecorded([
+      { name: "standing", at: day.from - 6 * hour, points: 10, step: 1 },
+      {
+        name: "same-a",
+        at: day.from + 9 * hour,
+        points: 17,
+        step: 3,
+        grade: { graded_at: String(day.from + 10 * hour) },
+      },
+      {
+        name: "same-b",
+        at: day.from + 9 * hour,
+        points: 20,
+        step: 2,
+        grade: { graded_at: String(day.from + 11 * hour) },
+      },
+    ]);
+    expect([graded?.added?.points, record?.added]).toEqual([10, 10]);
+  });
+
+  test("two pushes at the window's only push time, with none before it, give a change from and through one time", async () => {
+    const { graded, record } = await listedAndRecorded([
+      {
+        name: "same-a",
+        at: day.from + 9 * hour,
+        points: 12,
+        grade: { graded_at: String(day.from + 10 * hour) },
+      },
+      {
+        name: "same-b",
+        at: day.from + 9 * hour,
+        points: 17,
+        grade: { graded_at: String(day.from + 11 * hour) },
+      },
+    ]);
+    const at = new Date(day.from + 9 * hour).toISOString();
+    expect([graded?.added?.points, record?.added]).toEqual([5, 5]);
+    expect([record?.from, record?.through, record?.covers_window]).toEqual([at, at, false]);
   });
 
   test("a stored push that holds only a push mark ends the record's count, and the record never shows a mark", async () => {

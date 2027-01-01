@@ -1268,7 +1268,11 @@ export function readExperimentWithCost(
       ? canonicalCost([...costs.values()].reduce((sum, value) => sum + value, 0))
       : { displayed: null, micros: null, reason: costReason };
 
-  const { graded, source: gradeSource } = readGraded(
+  const {
+    graded,
+    source: gradeSource,
+    pushes: gradePushes,
+  } = readGraded(
     db,
     facts.experiments,
     { from: read.from, to: read.to, firstPoint: read.from + Number(trims.fromTrimNs > 0) },
@@ -1337,7 +1341,8 @@ export function readExperimentWithCost(
     db,
     facts.experiments,
     read.from + Number(trims.fromTrimNs > 0),
-    read.to
+    read.to,
+    gradePushes
   );
   const showsCallValues =
     tools.state === "costed" || (callsRead.state === "costed" && unread.size < selectedHosts.size);

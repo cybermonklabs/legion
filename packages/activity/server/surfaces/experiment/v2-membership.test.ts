@@ -252,12 +252,17 @@ test("while membership is not proved, each role's top sessions are not ranked, w
 
 test("while membership is not proved, per_proof is null with the reason beside each known grader count; proved, it is known", async () => {
   const { unproved, proved } = await itemPair();
-  const unknown = { work_ms: null, work_ms_reason: notProved, usd: null, usd_reason: notProved };
+  // No grade listing is read here, so each count keeps the reason that none checks its pushes, and
+  // per_proof carries it beside each number.
+  const unchecked = proved.proofs.points.reason;
+  expect(unchecked).toContain("the CI grades do not name the window's pushes");
+  const beside = `${notProved}; ${unchecked}`;
+  const unknown = { work_ms: null, work_ms_reason: beside, usd: null, usd_reason: beside };
   expect(unproved.per_proof).toEqual({
     points: { ...unknown, added: 2 },
     functions: { ...unknown, added: 4 },
   });
-  const known = { work_ms: expect.any(Number), work_ms_reason: null, usd_reason: null };
+  const known = { work_ms: expect.any(Number), work_ms_reason: unchecked, usd_reason: unchecked };
   expect(proved.per_proof).toMatchObject({
     points: { ...known, usd: 0.5, added: 2 },
     functions: { ...known, usd: 0.25, added: 4 },
@@ -281,9 +286,10 @@ test("while membership is not proved, the session rows, merged pull requests, gr
   ]);
   expect(unproved.sessions[0].parts.work).toEqual(expect.any(Number));
   expect(unproved.merged_pulls).toMatchObject({ merges: 2, reason: null });
+  const unchecked = expect.stringContaining("the CI grades do not name the window's pushes");
   expect(unproved.proofs).toMatchObject({
-    points: { added: 2, reason: null },
-    functions: { added: 4, reason: null },
+    points: { added: 2, reason: unchecked },
+    functions: { added: 4, reason: unchecked },
   });
   expect(unproved.grades).toEqual({
     measures: [],

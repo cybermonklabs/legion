@@ -778,10 +778,10 @@ export const experimentItemSchema = itemMembers
         ["work_ms", "work_ms_reason"],
         ["usd", "usd_reason"],
       ] as const)
-        if (perCount[number] !== null && perCount[why] !== null && perCount[why] !== count.reason)
+        if (perCount[number] !== null && perCount[why] !== count.reason)
           refuse(
             ["per_proof", kind, why],
-            `a reason beside a known per_proof.${kind}.${number} is proofs.${kind}.reason`
+            `the reason beside a known per_proof.${kind}.${number} is proofs.${kind}.reason`
           );
       // The count's endpoints are readings of the record: `through` in the window, `from` in it or
       // in the seven days before it, and never after `through`.

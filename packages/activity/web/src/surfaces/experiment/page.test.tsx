@@ -305,6 +305,8 @@ test("a reason beside a known count is shown as the server words it, and does no
   const experiment = fixture();
   experiment.merged_pulls.reason = reason;
   experiment.proofs.points.reason = pastRead;
+  experiment.per_proof.points.work_ms_reason = pastRead;
+  experiment.per_proof.points.usd_reason = pastRead;
   const { figures, mergesNotes } = page(experiment);
   expect(figures.get("Point theorems added")?.value).toBe("+9");
   expect(figures.get("Point theorems added")?.lines).toContain(`${pastRead}.`);

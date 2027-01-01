@@ -51,6 +51,8 @@ import {
   verifyingStore,
 } from "./v2-tools.fixture";
 
+const unlisted = "this test reads no CI grade listing";
+
 const caller = { "Tailscale-User-Login": "operator@example.com" };
 const window = { from: "2026-12-26T00:00:00Z", to: "2026-12-27T00:00:00Z" };
 const collectionPath = "/api/v2/projects/ACME/activity/experiments";
@@ -237,7 +239,8 @@ test("the item's per_proof says what its count may miss, such as grades after th
   for (const [observedAt, inWindow, past] of [
     [day.from + 12 * hour, 9, true],
     [day.from + 12 * hour, 4, true],
-    // Control: read after the window's end, the count and its per_proof numbers have no reason.
+    // Control: read after the window's end, the count and its per_proof numbers do not say the
+    // record's read misses grades; no grade listing is read here, so they say only that.
     [day.to + hour, 9, false],
   ] as const) {
     using model = provedMeasuredDay();
@@ -255,7 +258,11 @@ test("the item's per_proof says what its count may miss, such as grades after th
     expect(experimentItemSchema.safeParse(served.body).success).toBe(true);
     const { reason, added } = served.body.proofs.points;
     const per = served.body.per_proof.points;
-    expect([reason === null, added]).toEqual([!past, inWindow - 4]);
+    expect([reason?.includes("the record was last read") ?? false, added]).toEqual([
+      past,
+      inWindow - 4,
+    ]);
+    expect(reason).toContain("the CI grades do not name the window's pushes");
     if (added > 0) {
       expect(per.work_ms).toEqual(expect.any(Number));
       expect(per.work_ms_reason).toBe(reason);
@@ -3596,7 +3603,7 @@ test("partial readings send the run's reason as readings_unknown, and none once 
     observedAt: lastRead,
     readings: [{ at: day.from + 6 * hour, step: 3, values: { "checked.points": 1 } }],
   });
-  const source = readExperimentRecord(model.db, [labelMember], day.from, day.to);
+  const source = readExperimentRecord(model.db, [labelMember], day.from, day.to, unlisted);
   const runReason = source.record.runs[0]?.reason ?? null;
   expect(runReason).toEqual(
     expect.stringContaining("so the window after that read is not read yet")
@@ -3640,7 +3647,8 @@ test("an empty run name, run ID or repository reaches the answer as null, on the
         ],
       });
     // The control: the source gives the run as stored, so an empty text reaches the mapping.
-    const [run] = readExperimentRecord(model.db, [labelMember], day.from, day.to).record.runs;
+    const [run] = readExperimentRecord(model.db, [labelMember], day.from, day.to, unlisted).record
+      .runs;
     expect([run?.runId, run?.runName, run?.repository]).toEqual([runId, runName, repository]);
     for (const [path, at] of [
       [liveItem, window],
@@ -3669,7 +3677,7 @@ test("a failed read with no good read before it sends its reason as record.reaso
     reason: missing,
     failure: "read",
   });
-  const source = readExperimentRecord(model.db, [labelMember], day.from, day.to);
+  const source = readExperimentRecord(model.db, [labelMember], day.from, day.to, unlisted);
   const served = await get(model, liveItem, window);
   expect(served.status).toBe(200);
   expect(served.body.record).toEqual({
@@ -3755,7 +3763,7 @@ test("an answer failure with no source reason gives the record's source the run'
     reason: noRun,
     failure: "answer",
   });
-  const source = readExperimentRecord(model.db, [labelMember], day.from, day.to);
+  const source = readExperimentRecord(model.db, [labelMember], day.from, day.to, unlisted);
   // The control: the source itself gives no reason, so the run's reason must be the one sent.
   expect([source.source.reason, source.source.version]).toEqual([null, null]);
   const served = await get(model, liveItem, window);
@@ -3777,7 +3785,8 @@ test("the item's record refuses a record of one experiment that gives no run or 
     model.db,
     [labelMember],
     day.from,
-    day.to
+    day.to,
+    unlisted
   );
   const [run] = record.runs;
   if (run === undefined) throw new Error("the stored record gave no run");

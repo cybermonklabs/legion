@@ -34,6 +34,23 @@ const outsideWindow = "the scoped grade read does not cover the window";
 const noMeasure = "the scoped grade read lists no measure for the selected experiment";
 const competingRuns = "the experiment's saved mapping names more than one run";
 
+/** A push of the CI grade listing, as the record finds it: by its commit. */
+export interface ListedPush {
+  commit: string | null;
+  at: number | null;
+}
+
+/**
+ * The pushes the CI grades' endpoint rule takes for the window (`readMeasure`): `prior`, the newest
+ * push of the 7 days before it, whatever it holds; with no prior push, `oldest`, the window's
+ * oldest graded push where the window lists two or more graded pushes; and `newest`, the window's
+ * newest push, whatever it holds. The record takes its counts at these same pushes
+ * (`graderCountsOf`). Where the listing cannot name them, a reason stands in their place.
+ */
+export type GradePushes =
+  | { prior: ListedPush | null; oldest: ListedPush | null; newest: ListedPush | null }
+  | string;
+
 function instant(value: number | null | undefined): string | null {
   return value == null ? null : iso(value);
 }
@@ -316,6 +333,7 @@ function change(from: Endpoint | null, through: Endpoint | null, coversWindow: b
 interface MeasureRead {
   item: MeasureGrades;
   problem: string | null;
+  pushes: GradePushes;
 }
 
 function readMeasure(
@@ -426,12 +444,24 @@ function readMeasure(
     added,
     reason: reasons(missingWindow, missingBaseline, missingStart, ...endpointReasons),
   };
-  return { item, problem: current.reason };
+  const listed = (run: Reading | undefined): ListedPush | null =>
+    run === undefined ? null : { commit: run.commit ?? null, at: run.pushed_at ?? null };
+  const pushes: GradePushes =
+    audited === null
+      ? (current.reason ?? replicaReason ?? "the grade listing of the window is not complete")
+      : (beforeProblem ?? {
+          prior: listed(newestPrior),
+          oldest: listed(oldest),
+          newest: listed(newest),
+        });
+  return { item, problem: current.reason, pushes };
 }
 
 interface GradeRead {
   graded: Graded;
   source: Experiment["sources"]["grades"];
+  /** The pushes the record takes its counts at, or why the listing cannot name them. */
+  pushes: GradePushes;
 }
 
 function gradeSource(
@@ -443,7 +473,7 @@ function gradeSource(
 }
 
 function unread(reason: string): GradeRead {
-  return { graded: { reason }, source: gradeSource(reason, null, null) };
+  return { graded: { reason }, source: gradeSource(reason, null, null), pushes: reason };
 }
 
 /** The selected experiment's scoped grade listing and last kept observation. */
@@ -518,6 +548,7 @@ export function readGraded(
     return {
       graded: { reason: reason ?? notRead },
       source: gradeSource(reason, observedAt, publishedAt),
+      pushes: reason ?? notRead,
     };
   }
   const measures = new Set<string>();
@@ -539,5 +570,9 @@ export function readGraded(
       observedAt,
       publishedAt
     ),
+    pushes:
+      results.length === 1 && results[0] !== undefined
+        ? results[0].pushes
+        : `the scoped grade read lists ${results.length} measures, so no one listing names the record's pushes`,
   };
 }

@@ -1044,7 +1044,8 @@ function windowRecord(db: Database, member: string, window: ExactWindow) {
     db,
     [member],
     ceilMs(window.fromNs),
-    ceilMs(window.toNs)
+    ceilMs(window.toNs),
+    "the window is outside the read model, so the CI grades are not read"
   );
   return itemRecord(record, proofs, source);
 }

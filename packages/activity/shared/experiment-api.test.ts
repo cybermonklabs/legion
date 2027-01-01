@@ -1315,7 +1315,8 @@ describe("the item's answer", () => {
         "The record was last read at 2026-12-26T23:05:00Z, so a later grade is not counted.";
       const divided = (why: string | null) => ({ work_ms_reason: why, usd_reason: why });
       expect(refused({ reason: missed }, divided(missed))).toBe(false);
-      expect(refused({ reason: missed }, divided(null))).toBe(false);
+      // The server always sends the count's reason there, so a known number with none is refused.
+      expect(refused({ reason: missed }, divided(null))).toBe(true);
       expect(refused({ reason: missed }, divided("Another reason."))).toBe(true);
       expect(refused({}, divided(missed))).toBe(true);
     });
