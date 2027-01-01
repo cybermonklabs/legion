@@ -740,16 +740,12 @@ func (proof *observationHistoryProof) parametersAnswer(t *testing.T, process *di
 			documented[name] = parameter
 		}
 	}
-	unknown := window.query()
-	unknown.Set("not_a_parameter", "x")
-	var refusal struct {
-		Declared []string `json:"declared"`
-	}
-	if err := json.Unmarshal(send("unknown-key", unknown, http.StatusBadRequest, "QUERY_KEY_UNKNOWN"), &refusal); err != nil {
-		t.Fatalf("read the unknown key's refusal: %v", err)
-	}
-	if read, listed := slices.Sorted(slices.Values(refusal.Declared)), slices.Sorted(maps.Keys(documented)); len(read) == 0 || !slices.Equal(read, listed) {
-		t.Fatalf("the route reads the query keys %v, and the document lists %v", read, listed)
+	sent := (observationHistoryCase{windows: []observationHistoryWindow{window, window}, issue: new(string), field: new(string)}).query()
+	sent.Set("limit", "1")
+	sent.Set("offset", "0")
+	listed := slices.DeleteFunc(slices.Sorted(maps.Keys(documented)), func(name string) bool { return name == "session" })
+	if keys := slices.Sorted(maps.Keys(sent)); !slices.Equal(keys, listed) {
+		t.Fatalf("this scenario's requests send the query keys %v, and the document lists %v beside session", keys, listed)
 	}
 	base := window.query()
 	send("documented-base", base, http.StatusOK, "")

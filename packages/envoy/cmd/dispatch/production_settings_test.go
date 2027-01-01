@@ -301,9 +301,8 @@ func gitHubLoopSettings(t *testing.T) map[string]string {
 }
 
 type settingsFile struct {
-	path     string
-	comments string
-	lines    []settingsLine
+	path  string
+	lines []settingsLine
 }
 
 type settingsLine struct {
@@ -320,16 +319,11 @@ func readSettingsFile(t testing.TB, path string) settingsFile {
 		t.Fatalf("read %s: %v", path, err)
 	}
 	file := settingsFile{path: path}
-	var comments []string
 	first := map[string]int{}
 	scanner := bufio.NewScanner(strings.NewReader(string(raw)))
 	for number := 1; scanner.Scan(); number++ {
 		text := scanner.Text()
-		switch trimmed := strings.TrimSpace(text); {
-		case trimmed == "":
-			continue
-		case strings.HasPrefix(trimmed, "#"):
-			comments = append(comments, trimmed)
+		if trimmed := strings.TrimSpace(text); trimmed == "" || strings.HasPrefix(trimmed, "#") {
 			continue
 		}
 		name, value, ok := strings.Cut(text, "=")
@@ -345,7 +339,6 @@ func readSettingsFile(t testing.TB, path string) settingsFile {
 	if err := scanner.Err(); err != nil {
 		t.Fatalf("read %s: %v", path, err)
 	}
-	file.comments = strings.Join(comments, "\n")
 	return file
 }
 

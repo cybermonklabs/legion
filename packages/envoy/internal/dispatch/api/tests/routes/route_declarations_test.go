@@ -1,6 +1,6 @@
 //go:build testhooks
 
-package main
+package routes_test
 
 import (
 	"encoding/json"
@@ -21,10 +21,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 )
 
-// TestRouteDeclarationsMarkWhatEachRouteAnswers serves each printed route through its own chain and reads each
-// mark from the answers: every limited token is let through on a caller-introspection route, a
-// malformed as_of is refused as malformed only where the route answers as_of, and a limited token's
-// refusal of a write names the invocation's steps only where the write takes a request key.
+// TestRouteDeclarationsMarkWhatEachRouteAnswers serves each route api.RouteDeclarations lists through its
+// own chain and reads each mark from the answers: every limited token is let through on a
+// caller-introspection route, a malformed as_of is refused as malformed only where the route
+// answers as_of, and a limited token's refusal of a write names the invocation's steps only where
+// the write takes a request key.
 func TestRouteDeclarationsMarkWhatEachRouteAnswers(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewBrokerTokenRig(t)
@@ -46,8 +47,8 @@ func TestRouteDeclarationsMarkWhatEachRouteAnswers(t *testing.T) {
 		served[route.Method+" "+route.Pattern] = route
 	}
 	kinds := map[string]string{}
-	for _, item := range v2RouteIndex(t) {
-		kinds[item.Method+" "+item.Path] = item.Kind
+	for _, entry := range api.ServerRouteIndexV2ForTest(rig.Served) {
+		kinds[entry.Method+" "+entry.Path] = entry.Kind
 	}
 	serve := func(route core.ApiRouteForTest, token, query string, header http.Header) (*httptest.ResponseRecorder, int) {
 		t.Helper()
@@ -69,13 +70,13 @@ func TestRouteDeclarationsMarkWhatEachRouteAnswers(t *testing.T) {
 	}
 	asOf := "?" + url.Values{core.AsOfParameterForTest: {apitest.MalformedAsOf}}.Encode()
 
-	declarations := routeDeclarations(t)
+	declarations := api.RouteDeclarations()
 	var introspecting, answering, gateAlone, keyed, unkeyed int
 	for index, row := range declarations {
 		name := row.Method + " " + row.Path
 		route, held := served[name]
 		if !held {
-			t.Errorf("route-declarations prints %s, which the server does not serve", name)
+			t.Errorf("api.RouteDeclarations lists %s, which the server does not serve", name)
 			continue
 		}
 		write := row.Method != http.MethodGet
@@ -105,8 +106,8 @@ func TestRouteDeclarationsMarkWhatEachRouteAnswers(t *testing.T) {
 				judged = true
 			}
 		}
-		if introspects := admitted == len(limited); introspects != *row.CallerIntrospection {
-			t.Errorf("%s let %d of the %d limited tokens through, and route-declarations prints caller_introspection=%t", name, admitted, len(limited), *row.CallerIntrospection)
+		if introspects := admitted == len(limited); introspects != row.CallerIntrospection {
+			t.Errorf("%s let %d of the %d limited tokens through, and api.RouteDeclarations marks caller_introspection=%t", name, admitted, len(limited), row.CallerIntrospection)
 		} else if introspects {
 			introspecting++
 		}
@@ -125,19 +126,19 @@ func TestRouteDeclarationsMarkWhatEachRouteAnswers(t *testing.T) {
 			}
 			gateAlone++
 		}
-		if answers != *row.AnswersAsOf {
-			t.Errorf("%s answered a malformed as_of %d %s, and route-declarations prints answers_as_of=%t", name, response.Code, strings.TrimSpace(response.Body.String()), *row.AnswersAsOf)
+		if answers != row.AnswersAsOf {
+			t.Errorf("%s answered a malformed as_of %d %s, and api.RouteDeclarations marks answers_as_of=%t", name, response.Code, strings.TrimSpace(response.Body.String()), row.AnswersAsOf)
 		} else if answers {
 			answering++
 		}
 
 		if !write {
-			if *row.NoRequestKey {
-				t.Errorf("%s is no write, and route-declarations prints no_request_key=true", name)
+			if row.NoRequestKey {
+				t.Errorf("%s is no write, and api.RouteDeclarations marks no_request_key=true", name)
 			}
 			continue
 		}
-		if kinds[name] == "" && !*row.NoRequestKey {
+		if kinds[name] == "" && !row.NoRequestKey {
 			continue
 		}
 		if !judged {
@@ -151,8 +152,8 @@ func TestRouteDeclarationsMarkWhatEachRouteAnswers(t *testing.T) {
 				continue
 			}
 		}
-		if takesKey == *row.NoRequestKey {
-			t.Errorf("%s takes a request key: %t, and route-declarations prints no_request_key=%t", name, takesKey, *row.NoRequestKey)
+		if takesKey == row.NoRequestKey {
+			t.Errorf("%s takes a request key: %t, and api.RouteDeclarations marks no_request_key=%t", name, takesKey, row.NoRequestKey)
 		} else if takesKey {
 			keyed++
 		} else {
@@ -160,9 +161,9 @@ func TestRouteDeclarationsMarkWhatEachRouteAnswers(t *testing.T) {
 		}
 	}
 	if introspecting == 0 || answering == 0 || keyed == 0 || unkeyed == 0 {
-		t.Fatalf("of %d printed routes, %d let every limited token through, %d answer as_of, %d writes take a key and %d take none; want some of each",
+		t.Fatalf("of %d declared routes, %d let every limited token through, %d answer as_of, %d writes take a key and %d take none; want some of each",
 			len(declarations), introspecting, answering, keyed, unkeyed)
 	}
-	t.Logf("%d printed routes: %d caller-introspection, %d answering as_of, %d whose chain refused the person before its as_of gate read as_of, %d keyed and %d unkeyed writes",
+	t.Logf("%d declared routes: %d caller-introspection, %d answering as_of, %d whose chain refused the person before its as_of gate read as_of, %d keyed and %d unkeyed writes",
 		len(declarations), introspecting, answering, gateAlone, keyed, unkeyed)
 }

@@ -36,20 +36,17 @@ func routeDeclarations(t *testing.T) []printedDeclaration {
 	return printed.Routes
 }
 
-type v2IndexItem struct {
-	Method string `json:"method"`
-	Path   string `json:"path"`
-	Kind   string `json:"kind"`
-}
-
-func v2RouteIndex(t *testing.T) []v2IndexItem {
-	t.Helper()
+func TestRouteDeclarationsListsTheRoutesOfGETAPIV2InItsOrder(t *testing.T) {
+	t.Parallel()
 	var stdout, stderr bytes.Buffer
 	if code := runSubcommand(t.Context(), []string{"routes", "--version", "2"}, envGetter(nil), &stdout, &stderr); code != 0 {
 		t.Fatalf("envoy-dispatch routes --version 2: exit %d, stderr %q", code, stderr.String())
 	}
 	var index struct {
-		Items []v2IndexItem `json:"items"`
+		Items []struct {
+			Method string `json:"method"`
+			Path   string `json:"path"`
+		} `json:"items"`
 	}
 	if err := json.Unmarshal(stdout.Bytes(), &index); err != nil {
 		t.Fatalf("read the /api/v2 route index: %v", err)
@@ -57,14 +54,8 @@ func v2RouteIndex(t *testing.T) []v2IndexItem {
 	if len(index.Items) == 0 {
 		t.Fatal("envoy-dispatch routes --version 2 lists no route")
 	}
-	return index.Items
-}
-
-func TestRouteDeclarationsListsTheRoutesOfGETAPIV2InItsOrder(t *testing.T) {
-	t.Parallel()
-	items := v2RouteIndex(t)
-	want := make([]string, len(items))
-	for i, item := range items {
+	want := make([]string, len(index.Items))
+	for i, item := range index.Items {
 		want[i] = item.Method + " " + item.Path
 	}
 	declarations := routeDeclarations(t)
