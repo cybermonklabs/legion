@@ -37,6 +37,10 @@ func newPinnedRoleRetryRig(t *testing.T) pinnedRoleRetryRig {
 	front := apitest.NewRoleHolderFront(t, listener, pinnedRetryRole, pinnedRetryHolder, "live")
 	handler, database, deps, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: front.URL})
 	apitest.SeedRestrictedCarol(t, handler, database, deps)
+	apitest.SeedExec(t, database, "the projects that the holder's logins named", `
+		insert into agent_sessions (id, target_project_keys) values ($1, $2::text[])
+		on conflict (id) do update set target_project_keys = excluded.target_project_keys`,
+		pinnedRetryHolder, []string{apitest.PrivateTestProject, "TEST"})
 	sends := func() int { return len(listener.Sent()) + len(listener.Published()) }
 	return pinnedRoleRetryRig{handler: handler, database: database, deps: deps, sends: sends, front: front}
 }
