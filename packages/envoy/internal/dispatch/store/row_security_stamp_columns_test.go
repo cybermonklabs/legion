@@ -431,7 +431,8 @@ const stampParts = 6
 
 func stampPart(part int) []string {
 	var tables []string
-	for i, name := range stampedTables() {
+	shared := slices.DeleteFunc(stampedTables(), func(name string) bool { return stampAloneTests[name] != nil })
+	for i, name := range shared {
 		if i%stampParts == part {
 			tables = append(tables, name)
 		}
@@ -446,6 +447,12 @@ var stampPartTests = [stampParts]func(*testing.T){
 	TestEveryWriteThatChangesARowsKeysStampsItInPartFour,
 	TestEveryWriteThatChangesARowsKeysStampsItInPartFive,
 	TestEveryWriteThatChangesARowsKeysStampsItInPartSix,
+}
+
+var stampAloneTests = map[string]func(*testing.T){
+	"events":       TestEveryWriteThatChangesARowsKeysStampsItInEvents,
+	"messages":     TestEveryWriteThatChangesARowsKeysStampsItInMessages,
+	"request_keys": TestEveryWriteThatChangesARowsKeysStampsItInRequestKeys,
 }
 
 // TestEveryWriteThatChangesARowsKeysStampsItInPartOne and the parts after it write one column at a time and compare the
@@ -482,6 +489,26 @@ func TestEveryWriteThatChangesARowsKeysStampsItInPartSix(t *testing.T) {
 	requireEveryWriteStamps(t, stampPart(5))
 }
 
+// TestEveryWriteThatChangesARowsKeysStampsItInEvents is the parts' check of events alone, one of
+// the tables whose writes take longest, so that no part holds two of them.
+func TestEveryWriteThatChangesARowsKeysStampsItInEvents(t *testing.T) {
+	t.Parallel()
+	requireEveryWriteStamps(t, []string{"events"})
+}
+
+// TestEveryWriteThatChangesARowsKeysStampsItInMessages is the parts' check of messages alone.
+func TestEveryWriteThatChangesARowsKeysStampsItInMessages(t *testing.T) {
+	t.Parallel()
+	requireEveryWriteStamps(t, []string{"messages"})
+}
+
+// TestEveryWriteThatChangesARowsKeysStampsItInRequestKeys is the parts' check of request_keys
+// alone.
+func TestEveryWriteThatChangesARowsKeysStampsItInRequestKeys(t *testing.T) {
+	t.Parallel()
+	requireEveryWriteStamps(t, []string{"request_keys"})
+}
+
 func TestTheStampPartsHoldEveryStampedTable(t *testing.T) {
 	t.Parallel()
 	var held []string
@@ -491,9 +518,12 @@ func TestTheStampPartsHoldEveryStampedTable(t *testing.T) {
 		}
 		held = append(held, stampPart(part)...)
 	}
+	for table := range stampAloneTests {
+		held = append(held, table)
+	}
 	slices.Sort(held)
 	if tables := stampedTables(); !slices.Equal(held, tables) {
-		t.Errorf("the parts hold %v, want each of %v once", held, tables)
+		t.Errorf("the parts and the tables written alone hold %v, want each of %v once", held, tables)
 	}
 	for name := range stampUnmoved {
 		if table, _, _ := strings.Cut(name, "."); !slices.Contains(held, table) {

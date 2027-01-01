@@ -19,8 +19,8 @@
       }
     },
     "changes": [
-      {"kind": "created", "issue": "ACME-1", "title": "Example renderer"},
-      {"kind": "membership", "issue": "ACME-1", "priority": "board"}
+      { "kind": "created", "issue": "ACME-1", "title": "Example renderer" },
+      { "kind": "membership", "issue": "ACME-1", "priority": "board" }
     ],
     "text": "Created ACME-1: Example renderer\nACME-1 now serves board"
   }

@@ -234,6 +234,9 @@ func TestUserThreadsCatchUpCountsAReplyTheSeedRaced(t *testing.T) {
 	}
 }
 
+// TestUserThreadsCountAnAnswerAsAWrite stores an answered ask before the user threads. Once the database is migrated
+// to the head, the asker's and the answerer's rows are read and the asker's row names the ask; a new answer makes the
+// asker's row unread, and the asker's own reply makes it read again.
 func TestUserThreadsCountAnAnswerAsAWrite(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -283,6 +286,10 @@ func TestUserThreadsCountAnAnswerAsAWrite(t *testing.T) {
 	}
 }
 
+// TestUserThreadsSeedStopsTheMessageWalkWhereTheTriggerDoes stores a root message, a chain of 64 replies below it and
+// alice's reply to the last of them before the user threads. Once the database is migrated to the head, alice's
+// seeded row is the message 64 steps up from her reply, where the trigger's walk stops too, and not the root; the
+// trigger's row of her later reply there is the same row.
 func TestUserThreadsSeedStopsTheMessageWalkWhereTheTriggerDoes(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
