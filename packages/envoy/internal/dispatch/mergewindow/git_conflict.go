@@ -171,12 +171,13 @@ func (w *window) baseAsks() ([]conflicts.Question, map[conflicts.Question][]int,
 	return questions, at, got
 }
 
-// staleStackAnswer is whether pull request i waits for the git worker's answer only because its
-// stack is not up to date at its head: the worker's stale landing of its head on the layer below
-// (staleLandings) is then a fact of its run, which judgeRun adds as the stack not up to date, and
-// not a fact of the pull request itself, so it moves no other member's admission at the head.
-func (w *window) staleStackAnswer(i int) bool {
-	r := w.readiness[i]
+// staleStackAnswer is whether r, a readiness of pull request i, waits for the git worker's answer
+// only because i's stack is not up to date at its head: the worker's stale landing of its head on
+// the layer below (staleLandings) is then a fact of its run, which judgeRun adds as the stack not
+// up to date, and not a fact of the pull request itself. So it moves no other member's admission
+// at the head: judgeRun does not add it to i's own unread facts, and completion replay does not
+// offer it as a fact that a read could make ready.
+func (w *window) staleStackAnswer(i int, r Readiness) bool {
 	if r.Fact != UnreadMergeability || r.Cause != gitCauseStaleStack {
 		return false
 	}

@@ -1278,7 +1278,7 @@ func (w *window) judgeRun(i int, a Answers, baseConflicts map[landingChange]bool
 	if !p.Rank.Known {
 		unread.add(UnreadRankFact(p), "", p.Number)
 	}
-	if !w.staleStackAnswer(i) {
+	if !w.staleStackAnswer(i, w.readiness[i]) {
 		unread.add(w.readiness[i].Unread, w.readiness[i].Cause, p.Number)
 	}
 	if p.Draft && slices.Contains(p.Unread, UnreadState) {
