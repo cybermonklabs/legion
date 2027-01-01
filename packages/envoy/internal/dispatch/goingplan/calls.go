@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/going/question"
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
 
@@ -138,12 +139,12 @@ func observeCall(ctx context.Context, lookups Lookups, row Row) (Observation, er
 		Undoable: operation.Undo.Made(), Leaves: leavesOf(operation),
 	}
 	showValues(&shown, lookups, operation, call, values, row.Needs)
-	nameMembers(ctx, &shown, lookups, operation)
 	if shown.After, err = json.Marshal(call.Body); err != nil {
 		return Observation{}, err
 	}
 	shown.Before = json.RawMessage("null")
 	if len(callRefs(call, row.Needs)) != 0 {
+		nameMembers(ctx, &shown, lookups, operation, values, row.Needs, "")
 		return shown, nil
 	}
 	if operation.Since.Kept() {
@@ -155,10 +156,12 @@ func observeCall(ctx context.Context, lookups Lookups, row Row) (Observation, er
 		}
 		_, pattern, _ := strings.Cut(operation.Since.Read, " ")
 		nameValues(&shown, lookups, operation, pattern, record)
+		nameMembers(ctx, &shown, lookups, operation, values, row.Needs, pattern)
 		return shown, err
 	}
 	pattern, record, err := callTarget(ctx, lookups, operation, values)
 	nameValues(&shown, lookups, operation, pattern, record)
+	nameMembers(ctx, &shown, lookups, operation, values, row.Needs, pattern)
 	if err == nil && lookups.Was != nil {
 		shown.Was = lookups.Was(ctx, call)
 	}
@@ -187,16 +190,21 @@ func nameValues(shown *Observation, lookups Lookups, operation goingapi.Operatio
 	shown.Says = goingapi.Said(operation, shown.Values)
 }
 
-func nameMembers(ctx context.Context, shown *Observation, lookups Lookups, operation goingapi.Operation) {
+func nameMembers(ctx context.Context, shown *Observation, lookups Lookups, operation goingapi.Operation, path map[string]string, needs []int, read string) {
 	named := false
 	for at, value := range shown.Values {
-		list, held := lookups.Catalogue.Named(operation.Records[value.Name])
 		var id string
-		if value.In != "body" || value.Shown != "" || !held || json.Unmarshal(value.Value, &id) != nil {
+		if value.In == "query" || value.Shown != "" || json.Unmarshal(value.Value, &id) != nil || id == "" || goingapi.Refers(id, needs) {
 			continue
 		}
+		if value.In == "path" && strings.HasSuffix(read, "/{"+value.Name+"}") {
+			continue
+		}
+		if unescaped, err := url.PathUnescape(id); value.In == "path" && err == nil {
+			id = unescaped
+		}
 		bare := strings.TrimPrefix(id, operation.Prefix[value.Name])
-		if called := calledMember(ctx, lookups, list, bare); called != "" {
+		if called := calledMember(ctx, lookups, operation, value, path, bare); called != "" {
 			shown.Values[at].Shown, named = called, true
 		} else if bare != id && bare != "" {
 			shown.Values[at].Shown, named = bare, true
@@ -207,21 +215,83 @@ func nameMembers(ctx context.Context, shown *Observation, lookups Lookups, opera
 	}
 }
 
-func calledMember(ctx context.Context, lookups Lookups, list goingapi.Operation, id string) string {
-	if list.Of == "" || lookups.Get == nil {
+func calledMember(ctx context.Context, lookups Lookups, operation goingapi.Operation, value goingapi.Value, path map[string]string, id string) string {
+	if lookups.Get == nil {
 		return ""
 	}
-	placeholder := strings.Trim(list.Of[strings.LastIndex(list.Of, "/")+1:], "{}")
-	path, err := goingapi.Path(list.Of, map[string]string{placeholder: url.PathEscape(id)})
-	if err != nil {
-		return ""
+	named, sent := goingapi.RecordRead(operation.Records[value.Name])
+	lists := slices.SortedStableFunc(slices.Values(lookups.Catalogue.ListsOf(operation.Words[value.Name])), func(a, b goingapi.Operation) int {
+		return strings.Count(a.Pattern, "{") - strings.Count(b.Pattern, "{")
+	})
+	if list, declared := lookups.Catalogue.Named(named); declared {
+		lists = []goingapi.Operation{list}
+	} else if segments := strings.Split(operation.Pattern, "/"); value.In == "path" {
+		if at := slices.Index(segments, "{"+value.Name+"}"); at > 0 && len(lookups.Catalogue.Lists(strings.Join(segments[:at+1], "/"))) != 0 {
+			lists = lookups.Catalogue.Lists(strings.Join(segments[:at+1], "/"))
+		}
 	}
-	var item map[string]any
-	status, record, _, err := lookups.Get(ctx, path)
-	if err != nil || status != http.StatusOK || json.Unmarshal(record, &item) != nil {
-		return ""
+	raw := map[string]string{}
+	maps.Copy(raw, path)
+	for _, list := range lists {
+		if one, readable := lookups.Catalogue.Named(http.MethodGet + " " + list.Of); list.Of != "" && readable {
+			raw[strings.Trim(list.Of[strings.LastIndex(list.Of, "/")+1:], "{}")] = url.PathEscape(id)
+			at, err := goingapi.Path(one.Pattern, raw)
+			var item map[string]any
+			if err != nil {
+				continue
+			}
+			if status, record, _, err := lookups.Get(ctx, at); err != nil || status != http.StatusOK || json.Unmarshal(record, &item) != nil {
+				return ""
+			}
+			return cmp.Or(lookups.Catalogue.CalledAt(list.Of, item), goingapi.RecordCalledBy(list, item, id))
+		}
+		query, known := goingapi.FillQuery(sent, path)
+		at, err := goingapi.Path(list.Pattern, raw)
+		if !known || err != nil {
+			continue
+		}
+		records, places, _, _ := listedRecords(ctx, lookups, list, at, query)
+		if called := goingapi.RecordNamed(list, records, places, id, issueOf(operation, path)); called != "" {
+			return called
+		}
 	}
-	return lookups.Catalogue.CalledAt(list.Of, item)
+	return ""
+}
+
+const (
+	recordsRead = 50
+	recordPages = 4
+)
+
+func listedRecords(ctx context.Context, lookups Lookups, list goingapi.Operation, path string, query url.Values) ([]map[string]any, map[string]goingapi.RecordPlace, bool, error) {
+	read := func(ctx context.Context, at string, into any) (bool, error) {
+		body, _, err := readTarget(ctx, lookups, at)
+		if err != nil {
+			return false, err
+		}
+		return true, json.Unmarshal(body, into)
+	}
+	takes := func(name string) bool {
+		return slices.ContainsFunc(list.Query, func(parameter goingapi.Parameter) bool { return parameter.Name == name })
+	}
+	if takes("limit") && takes("offset") {
+		records, whole, err := question.ReadList(ctx, read, question.PagedList[map[string]any]{
+			Path: path, Values: query, Limit: recordsRead, Pages: recordPages, Key: func(record map[string]any) string {
+				raw, _ := json.Marshal(record)
+				return string(raw)
+			},
+		})
+		return records, nil, whole, err
+	}
+	if len(query) != 0 {
+		path += "?" + query.Encode()
+	}
+	var raw json.RawMessage
+	if _, err := read(ctx, path, &raw); err != nil {
+		return nil, nil, false, err
+	}
+	records, places := goingapi.RecordsOf(raw)
+	return records, places, true, nil
 }
 
 func issueOf(operation goingapi.Operation, values map[string]string) string {
