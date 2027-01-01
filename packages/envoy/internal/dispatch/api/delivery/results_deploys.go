@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/keyset"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
@@ -61,7 +62,19 @@ type deploysQuery struct {
 
 type deploysV2Query struct {
 	core.PageQuery `dispatch:"private"`
-	Repo           string `query:"repo"`
+	PageToken      *string `query:"page_token"`
+	Repo           string  `query:"repo"`
+}
+
+type deploysV2Response struct {
+	core.Page[model.Deploy] `dispatch:"private"`
+	Next                    *string `json:"next" description:"The address of the next page, to be sent as it stands, or null on the last page and with limit=0."`
+}
+
+var deploysByProgram = keyset.Order{Name: "program", Fixed: true, Columns: []keyset.Column{{Type: keyset.Text}}}
+
+func placeOfDeploy(deploy model.Deploy) keyset.Place {
+	return keyset.Place{keyset.TextValue(deploy.Program)}
 }
 
 func deployWriterOf(actor model.Actor) model.Actor {
@@ -257,7 +270,8 @@ func (s *Server) listDeploysV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, core.PageOf(deploys, query.PageQuery))
+	page, next := core.SortedPage(r, query.PageQuery, deploys, placeOfDeploy)
+	core.WriteJSON(w, http.StatusOK, deploysV2Response{Page: page, Next: next})
 }
 
 func (s *Server) currentDeploysIn(ctx context.Context, value string) (string, []model.Deploy, error) {

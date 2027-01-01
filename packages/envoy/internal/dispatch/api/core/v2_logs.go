@@ -31,6 +31,15 @@ func ListRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	return append([]apicode.Refusal{UndeclaredKeyRefusal, LimitRefusal, OffsetRefusal}, more...)
 }
 
+// PagedListRefusals are the refusals of a list that declares its orders and still takes offset.
+func PagedListRefusals(more ...apicode.Refusal) []apicode.Refusal {
+	return append(ListRefusals(
+		apicode.Refusal{Condition: apicode.OffsetBesideContinuation, Code: apicode.PageTokenOffset},
+		apicode.Refusal{Condition: apicode.PageTokenUnreadable, Code: apicode.PageTokenInvalid},
+		apicode.Refusal{Condition: apicode.ContinuationOfOtherFilters, Code: apicode.PageTokenFilters},
+	), more...)
+}
+
 var (
 	SeqPosition = PositionFieldForAPI{Field: "seq", Type: PositionInteger}
 )

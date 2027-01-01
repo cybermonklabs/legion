@@ -3,6 +3,7 @@
 package rest_test
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -12,6 +13,7 @@ import (
 	"reflect"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -21,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/keyset"
 )
 
 type pagedList struct {
@@ -34,14 +37,27 @@ type pagedList struct {
 	join     func(first bool)
 	leave    func(id string)
 	change   map[string]func(id string, first bool)
+	steady   string
+	most     int
 }
 
 var pagedLists = map[string]func(t *testing.T) pagedList{
+	"/api/v2": func(t *testing.T) pagedList {
+		handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
+		send := func(target string) *httptest.ResponseRecorder {
+			return apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, "")
+		}
+		return pagedList{
+			target: "/api/v2", id: "path method", most: 1000, send: send, sendAll: send,
+			noHidden: "everyone reads every route", steady: "a build serves the same routes to its end",
+		}
+	},
 	"/api/v2/issues": func(t *testing.T) pagedList {
 		list := pagedIssues(t)
 		list.target, list.hidden = "/api/v2/issues?label=paged", "VAULT-1"
 		return list
 	},
+	"/api/v2/deploys": pagedDeploys,
 	"/api/v2/projects/{key}/issues": func(t *testing.T) pagedList {
 		list := pagedIssues(t)
 		list.target = "/api/v2/projects/PAGE/issues?label=paged"
@@ -57,7 +73,6 @@ var listsWithACursorOfTheirOwn = []string{"/api/v2/issues", "/api/v2/projects/{k
 var listsWhoseDefaultOrderMoves = []string{"/api/v2/issues", "/api/v2/projects/{key}/issues"}
 
 var listsPagedByOffsetAlone = []string{
-	"/api/v2",
 	"/api/v2/agents",
 	"/api/v2/agents/pods",
 	"/api/v2/agents/states",
@@ -81,7 +96,6 @@ var listsPagedByOffsetAlone = []string{
 	"/api/v2/credential-grants",
 	"/api/v2/credential-requests",
 	"/api/v2/dashboard-builds",
-	"/api/v2/deploys",
 	"/api/v2/events",
 	"/api/v2/going-actions",
 	"/api/v2/issues/{key}/artifacts",
@@ -174,9 +188,26 @@ func defaultOrderIsFixed(t *testing.T, route core.ApiRouteForTest) bool {
 	return named && order.Fixed
 }
 
+func sortsOf(t *testing.T, route core.ApiRouteForTest, order keyset.Order) []string {
+	t.Helper()
+	query, err := core.CompileV2Query(route.Query)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, sorts := query.Field("sort"); !sorts {
+		return []string{""}
+	}
+	return []string{order.Name, "-" + order.Name}
+}
+
 // TestEachDeclaredListIsReadWholeByItsNextPages holds each list of /api/v2, which is each GET whose
+<<<<<<< 874315aa814810457f32237bb193c69565f4338f
 // decoded query declares limit. A list that declares its orders is read in each of them, forwards and
 // backwards, one row to a page, by each page's next as it stands, while its rows join, leave and
+=======
+// query declares limit. A list that declares its orders is read in each of them, forwards and, where
+// its query takes a sort, backwards, one row to a page, by each page's next as it stands, while its rows join, leave and
+>>>>>>> HEAD
 // change between two pages (pageFaults). It offers an order that no change moves, and is read in such
 // an order where the query names none.
 //
@@ -232,9 +263,9 @@ func TestEachDeclaredListIsReadWholeByItsNextPages(t *testing.T) {
 			t.Parallel()
 			list := open(t)
 			for _, order := range route.Orders {
-				for _, sort := range []string{order.Name, "-" + order.Name} {
+				for _, sort := range sortsOf(t, route, order) {
 					for _, fault := range pageFaults(list, sort, order.Fixed) {
-						t.Errorf("GET %s, sort=%s: %s", pattern, sort, fault)
+						t.Errorf("GET %s, sort=%q: %s", pattern, sort, fault)
 					}
 				}
 			}
@@ -264,10 +295,13 @@ const readBeforeTheChange = 3
 func pageFaults(list pagedList, sort string, fixed bool) []string {
 	var faults []string
 	fault := func(format string, args ...any) { faults = append(faults, fmt.Sprintf(format, args...)) }
-	descending := sort[0] == '-'
+	descending := strings.HasPrefix(sort, "-")
 
-	list.seed()
-	whole, total, err := list.page(list.send, sort, 100)
+	if list.steady == "" {
+		list.seed()
+	}
+	most := cmp.Or(list.most, 100)
+	whole, total, err := list.page(list.send, sort, most)
 	if err != nil {
 		return []string{err.Error()}
 	}
@@ -281,7 +315,7 @@ func pageFaults(list pagedList, sort string, fixed bool) []string {
 		fault("the fixture holds no row that the reader may not see, and does not say why")
 	}
 	if list.hidden != "" {
-		every, _, err := list.page(list.sendAll, sort, 100)
+		every, _, err := list.page(list.sendAll, sort, most)
 		if err != nil {
 			return []string{err.Error()}
 		}
@@ -292,8 +326,10 @@ func pageFaults(list pagedList, sort string, fixed bool) []string {
 	}
 
 	walks := func(name string, disturb func(), want func(read []string) []string, wanted []string) []string {
-		list.seed()
-		read, err := list.follow(sort, disturb)
+		if list.steady == "" {
+			list.seed()
+		}
+		read, err := list.follow(sort, most, disturb)
 		if err != nil {
 			fault("%s: %v", name, err)
 			return nil
@@ -311,6 +347,9 @@ func pageFaults(list pagedList, sort string, fixed bool) []string {
 	}
 	read, unread := whole[1], whole[readBeforeTheChange+1]
 	walks("nothing changes", func() {}, all, whole)
+	if list.steady != "" {
+		return faults
+	}
 	walks("a row joins before the reader's place", func() { list.join(!descending) }, all, whole)
 	walks("a row that was read leaves", func() { list.leave(read) }, all, whole)
 	walks("a row that was not read leaves", func() { list.leave(unread) }, all, without(unread)(whole))
@@ -348,25 +387,37 @@ func (list pagedList) read(send func(string) *httptest.ResponseRecorder, target 
 	}
 	ids := make([]string, len(answer.Items))
 	for index, item := range answer.Items {
-		if err := json.Unmarshal(item[list.id], &ids[index]); err != nil {
-			return nil, answer, fmt.Errorf("GET %s: the %s of item %d: %w", target, list.id, index, err)
+		for _, key := range strings.Fields(list.id) {
+			var part string
+			if err := json.Unmarshal(item[key], &part); err != nil {
+				return nil, answer, fmt.Errorf("GET %s: the %s of item %d: %w", target, key, index, err)
+			}
+			ids[index] = strings.TrimSpace(ids[index] + " " + part)
 		}
 	}
 	return ids, answer, nil
 }
 
+func (list pagedList) first(sort string, limit int) string {
+	query := url.Values{"limit": {strconv.Itoa(limit)}}
+	if sort != "" {
+		query.Set("sort", sort)
+	}
+	return apitest.WithQuery(list.target, query.Encode())
+}
+
 func (list pagedList) page(send func(string) *httptest.ResponseRecorder, sort string, limit int) ([]string, *int, error) {
-	ids, answer, err := list.read(send, apitest.WithQuery(list.target, url.Values{"sort": {sort}, "limit": {strconv.Itoa(limit)}}.Encode()))
+	ids, answer, err := list.read(send, list.first(sort, limit))
 	if err == nil && answer.Next != nil {
 		err = fmt.Errorf("the fixture's list is longer than %d rows", limit)
 	}
 	return ids, answer.Total, err
 }
 
-func (list pagedList) follow(sort string, disturb func()) ([]string, error) {
+func (list pagedList) follow(sort string, most int, disturb func()) ([]string, error) {
 	var read []string
-	target := apitest.WithQuery(list.target, url.Values{"sort": {sort}, "limit": {"1"}}.Encode())
-	for pages := 1; pages <= 50; pages++ {
+	target := list.first(sort, 1)
+	for pages := 1; pages <= most; pages++ {
 		ids, answer, err := list.read(list.send, target)
 		if err != nil {
 			return read, err
@@ -383,7 +434,7 @@ func (list pagedList) follow(sort string, disturb func()) ([]string, error) {
 		}
 		target = *answer.Next
 	}
-	return read, fmt.Errorf("the list names a next page after 50 pages: %v", read)
+	return read, fmt.Errorf("the list names a next page after %d pages: %v", most, read)
 }
 
 func pagedIssues(t *testing.T) pagedList {
@@ -448,6 +499,51 @@ func pagedIssues(t *testing.T) pagedList {
 					status = model.IssueStatuses[0]
 				}
 				apitest.SeedExec(t, database, "the status of "+key, `update issues set status = $2 where key = $1`, key, status)
+			},
+		},
+	}
+}
+
+func pagedDeploys(t *testing.T) pagedList {
+	t.Helper()
+	handler, database, _, _ := testserver.NewInteractionServer(t, nil)
+	start := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+	deploy := func(program string, minute int) {
+		t.Helper()
+		apitest.SeedExec(t, database, "a deploy of "+program, `
+			insert into deploys (repo, program, commit_sha, deployed_at, source, recorded_by)
+			values ('acme/widgets', $1, repeat('a', 40), $2, 'route', '{"kind":"user","id":"alice"}'::jsonb)`,
+			program, start.Add(time.Duration(minute)*time.Minute))
+	}
+	send := func(target string) *httptest.ResponseRecorder {
+		return apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, "bob")
+	}
+	return pagedList{
+		target: "/api/v2/deploys?repo=acme/widgets", id: "program", send: send, sendAll: send,
+		noHidden: "who may read this list reads every deploy of the repository",
+		seed: func() {
+			apitest.SeedExec(t, database, "no deploy", `delete from deploys`)
+			for minute, program := range []string{"c", "b-2", "b", "f", "d", "e", "b2"} {
+				deploy(program, minute)
+			}
+		},
+		join: func(atStart bool) {
+			if atStart {
+				deploy("a", 20)
+			} else {
+				deploy("z", 20)
+			}
+		},
+		leave: func(program string) {
+			apitest.SeedExec(t, database, program+" leaves", `delete from deploys where program = $1`, program)
+		},
+		change: map[string]func(string, bool){
+			"time of the newest deploy": func(program string, toStart bool) {
+				minute := 30
+				if toStart {
+					minute = 31
+				}
+				deploy(program, minute)
 			},
 		},
 	}
