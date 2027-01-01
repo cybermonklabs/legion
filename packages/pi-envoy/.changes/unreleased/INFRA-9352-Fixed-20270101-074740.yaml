@@ -8,6 +8,7 @@ body: |-
   return it gets the messages from the time away, and in a fork it gets them as they come. A session
   that is opened while Envoy delivers no messages now says so. A session that an older plugin saved
   gets its topics, and the messages on them, also where Envoy did not answer at its first start.
+  While Envoy has not answered yet which topics a session follows, an unsubscribe says so.
 time: 2027-01-01T07:47:40Z
 custom:
   Issue: INFRA-9352

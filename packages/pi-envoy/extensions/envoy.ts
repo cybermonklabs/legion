@@ -12875,6 +12875,7 @@ function installEnvoyToolExecute(
     followAnew,
     dropFollow,
     isOpening,
+    isListUnread,
     savedWhileOpening,
     ledgerFollowedChanged,
     saveFollows,
@@ -13077,6 +13078,7 @@ function installEnvoyToolExecute(
               refuseFollow("envoy_unsubscribe");
               if (target !== vars.sessionID)
                 throw new LoggableError("the session changed before unsubscribing");
+              const isUnread = vars.relay !== undefined && isListUnread();
               const notices = new Set(registrationState.pluginRoleSubjects());
               const keeps = (subject: string): boolean =>
                 notices.has(subject) || roleTopicFollows.has(subject);
@@ -13147,6 +13149,10 @@ function installEnvoyToolExecute(
                   inbox,
                   role: held,
                   followedForRole,
+                  warnings:
+                    isUnread && (named === undefined || removed.length < ending.length)
+                      ? [FOLLOWED_TOPICS_NOT_READ]
+                      : [],
                   error,
                 }),
                 saves,
@@ -13445,18 +13451,22 @@ function subscribedTopics(answer: SubscribeAnswer, { isLate }: FollowSaves): Too
   return toolSuccess(lines.join("\n"), { ...answer, ...(isLate && { saved: false }) });
 }
 
+const FOLLOWED_TOPICS_NOT_READ =
+  "Envoy has not answered yet which topics this session follows, so a topic that is not listed here as unsubscribed can still be followed afterwards. Unsubscribe again later.";
+
 function unsubscribedTopics(
   answer: UnsubscribeAnswer,
   { isLate }: FollowSaves,
   keeps?: { readonly inbox: string; readonly lastsFor: string }
 ): ToolResult {
-  const { removed, kept, registration_error: error } = answer;
+  const { removed, kept, warnings = [], registration_error: error } = answer;
   const lines = [`Unsubscribed: ${removed.join(", ") || "(none)"}`];
   const forRole = kept.filter((topic) => topic !== keeps?.inbox);
   if (forRole.length < kept.length) lines.push(`Kept (this session's own inbox): ${keeps?.inbox}`);
   if (forRole.length > 0) {
     lines.push(`Kept (they last while this session ${keeps?.lastsFor}): ${forRole.join(", ")}`);
   }
+  if (warnings.length > 0) lines.push(`Warnings: ${warnings.join("; ")}`);
   if (error !== undefined) lines.push(`Could not register the removal: ${error}`);
   if (isLate) lines.push(FOLLOW_NOT_SAVED);
   return toolSuccess(lines.join("\n"), { ...answer, ...(isLate && { saved: false }) });

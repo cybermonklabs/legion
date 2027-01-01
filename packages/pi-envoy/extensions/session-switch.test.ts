@@ -427,6 +427,51 @@ describe("topics that only the listener's list names", () => {
     }
   );
 
+  test("a topic that the agent follows and leaves while the listener refuses each call does not come back in a session without saved topics", async () => {
+    const A = "ses_list_left_in_outage";
+    let isOut = true;
+    const w = await switchWorld(entry, A, {
+      entries: [{ type: "message", message: { role: "user", content: "from before" } }],
+      before(listener) {
+        listener.seedRow(A, [V, LISTED]);
+        listener.holdEvery(
+          () => isOut,
+          "before-apply",
+          ({ fail }) => fail(503)
+        );
+      },
+    });
+    await follows(w, V);
+    const isAsked = await w.follows(V);
+    await unfollows(w, V);
+    isOut = false;
+    await w.beat();
+    expect({
+      isAsked,
+      isFollowed: await w.follows(V),
+      isRegistered: w.listener.row(A)?.topics.includes(V),
+      listed: await w.follows(LISTED),
+    }).toEqual({ isAsked: true, isFollowed: false, isRegistered: false, listed: true });
+    await w.stop();
+  });
+
+  test.each([
+    ["only the list can name one", false, [V, LISTED], true],
+    ["it names none", false, undefined, true],
+    ["it ends each one that it names", false, [V], false],
+    ["the session's saved list has the mark", true, [LISTED], false],
+  ] as const)(
+    "an unsubscribe before the list is read says that a topic can still be followed afterwards, where %s",
+    async (why, isRowTaken, topics, isTold) => {
+      const { w } = await unreadListWorld(`ses_list_told_${why.length}`, 500, isRowTaken);
+      const answer = await w.does(w.host, "leave", () =>
+        w.host.tool("envoy_unsubscribe", topics === undefined ? {} : { topics })
+      );
+      expect(JSON.stringify(answer).includes("can still be followed afterwards")).toBe(isTold);
+      await w.stop();
+    }
+  );
+
   test("are followed at the return to a session with an empty file, whose first start asks for no list", async () => {
     const w = await switchWorld(entry, "ses_list_empty");
     const readsAtStart = w.listener.log().filter(reads).length;
