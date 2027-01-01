@@ -202,47 +202,71 @@ func TestAPinnedResultCannotMoveToNewWordsDuringAWrite(t *testing.T) {
 	})
 }
 
-func TestAPinnedPreviewRefusesAnEditDuringTheRequest(t *testing.T) {
+func TestAnEditDuringAPreviewMovesOnlyAPin(t *testing.T) {
 	t.Parallel()
-	const repo = "acme/widgets"
-	held := make(chan struct{})
-	release := make(chan struct{})
-	stop := t.Context().Done()
-	options := testserver.ResultsGitHubOptions(t, map[string]bool{repo: true}, nil, "main",
-		func(_, _ string) (int, string) { return http.StatusOK, "identical" }, apitest.GitHubRoute{
-			Pattern: "GET /repos/" + repo + "/commits/" + apitest.HeadCommit,
-			Handler: func(w http.ResponseWriter, _ *http.Request) {
-				if offerCheckRead(held, struct{}{}, stop) == nil && awaitCheckGate(release, stop) == nil {
-					fmt.Fprintf(w, `{"sha":%q}`, apitest.HeadCommit)
+	for _, row := range []struct {
+		name string
+		owed bool
+	}{
+		{name: "a pinned check"},
+		{name: "a check that the server pins while its index is owed", owed: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			const repo, blockBound = "acme/widgets", 20
+			held := make(chan struct{})
+			release := make(chan struct{})
+			stop := t.Context().Done()
+			options := testserver.ResultsGitHubOptions(t, map[string]bool{repo: true}, nil, "main",
+				func(_, _ string) (int, string) { return http.StatusOK, "identical" }, apitest.GitHubRoute{
+					Pattern: "GET /repos/" + repo + "/commits/" + apitest.HeadCommit,
+					Handler: func(w http.ResponseWriter, _ *http.Request) {
+						if offerCheckRead(held, struct{}{}, stop) == nil && awaitCheckGate(release, stop) == nil {
+							fmt.Fprintf(w, `{"sha":%q}`, apitest.HeadCommit)
+						}
+					},
+				})
+			options.DeferBlockIndexBlocks = blockBound
+			handler, database, _ := testserver.NewTestServer(t, options)
+			issue := testserver.IssueInRepository(t, handler, "RESP", repo, "Preview during an edit")
+			owner := "/api/v1/issues/" + issue.Key
+			document := apitest.UploadDocument(t, handler, owner, "verification.md", siblingChecks).Artifact.ID
+			body, items := apitest.ResultBody("k1", "pass", apitest.HeadCommit, nil), ""
+			if row.owed {
+				items = "\n" + strings.Repeat("- A list item.\n", blockBound)
+				apitest.UploadDocument(t, handler, owner, "verification.md", siblingChecks+items)
+				if indexed := apitest.BlockIndexVersion(t, database, document); indexed != nil {
+					t.Fatalf("the document is indexed at v%d, want its index owed", *indexed)
 				}
-			},
-		})
-	handler, database, _ := testserver.NewTestServer(t, options)
-	issue := testserver.IssueInRepository(t, handler, "RESP", repo, "Pinned preview during an edit")
-	owner := "/api/v1/issues/" + issue.Key
-	apitest.UploadDocument(t, handler, owner, "verification.md", siblingChecks)
-	ref := "dispatch://" + issue.Key + "/artifact/verification-md#b-k1@v1"
-	body := apitest.ResultBody(ref, "pass", apitest.HeadCommit, nil)
-	delete(body, "negative_control")
-	request := apitest.NewDispatchRequest(t, http.MethodPost, owner+"/results/dry-run", body, "alice").WithContext(t.Context())
-	done := make(chan *httptest.ResponseRecorder, 1)
-	go func() {
-		response := httptest.NewRecorder()
-		handler.ServeHTTP(response, request)
-		done <- response
-	}()
+			} else {
+				body = apitest.ResultBody("dispatch://"+issue.Key+"/artifact/verification-md#b-k1@v1", "pass", apitest.HeadCommit, nil)
+				delete(body, "negative_control")
+			}
+			request := apitest.NewDispatchRequest(t, http.MethodPost, owner+"/results/dry-run", body, "alice").WithContext(t.Context())
+			done := make(chan *httptest.ResponseRecorder, 1)
+			go func() {
+				response := httptest.NewRecorder()
+				handler.ServeHTTP(response, request)
+				done <- response
+			}()
 
-	testwait.Receive(t, "the preview to look up the commit after resolving the pin", held)
-	reworded := strings.Replace(siblingChecksReworded, "#k1 ", `#k1 when="after_merge" `, 1)
-	apitest.UploadDocument(t, handler, owner, "verification.md", reworded)
-	close(release)
-	response := testwait.Receive(t, "the pinned preview to answer", done)
-	if code, _ := testserver.RefusalOf(t, response); response.Code != http.StatusBadRequest || code != "UNKNOWN_CHECK" {
-		t.Errorf("preview after a reword: status=%d body=%s, want 400 UNKNOWN_CHECK", response.Code, response.Body)
-	}
-	var rows int
-	if err := database.Pool.QueryRow(t.Context(), `select count(*) from check_results where issue_key = $1`, issue.Key).Scan(&rows); err != nil || rows != 0 {
-		t.Errorf("pinned preview: %d result rows (%v), want none", rows, err)
+			testwait.Receive(t, "the preview to look up the commit after resolving the check", held)
+			reworded := strings.Replace(siblingChecksReworded, "#k1 ", `#k1 when="after_merge" `, 1)
+			apitest.UploadDocument(t, handler, owner, "verification.md", reworded+items)
+			close(release)
+			response := testwait.Receive(t, "the preview to answer", done)
+			if row.owed {
+				if response.Code != http.StatusOK {
+					t.Errorf("preview after a reword: status=%d body=%s, want 200", response.Code, response.Body)
+				}
+			} else if code, _ := testserver.RefusalOf(t, response); response.Code != http.StatusBadRequest || code != "UNKNOWN_CHECK" {
+				t.Errorf("preview after a reword: status=%d body=%s, want 400 UNKNOWN_CHECK", response.Code, response.Body)
+			}
+			var rows int
+			if err := database.Pool.QueryRow(t.Context(), `select count(*) from check_results where issue_key = $1`, issue.Key).Scan(&rows); err != nil || rows != 0 {
+				t.Errorf("preview: %d result rows (%v), want none", rows, err)
+			}
+		})
 	}
 }
 
@@ -336,6 +360,40 @@ func TestAPinnedResultWaitsAtMostOnceAcrossItsWriteAttempts(t *testing.T) {
 	var rows int
 	if err := database.Pool.QueryRow(t.Context(), `select count(*) from check_results where issue_key = $1`, issue.Key).Scan(&rows); err != nil || rows != 0 {
 		t.Errorf("a write that used its wait left %d rows (%v), want none", rows, err)
+	}
+}
+
+func TestAnUnpinnedResultOfAnOwedIndexIsContendedOnceItsCheckIsReworded(t *testing.T) {
+	t.Parallel()
+	const blockBound = 20
+	reads := &heldResultStatements{
+		stop: t.Context().Done(),
+		held: make(chan struct{}), release: make(chan struct{}, core.ResolutionAttemptsForTest),
+	}
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Tracer: reads, DeferBlockIndexBlocks: blockBound})
+	issue := apitest.CreateInteractionIssue(t, handler, "RESL", "A check reworded while its index is owed", "A spec\n")
+	owner := "/api/v1/issues/" + issue.Key
+	items := "\n" + strings.Repeat("- A list item.\n", blockBound)
+	document := apitest.UploadDocument(t, handler, owner, "verification.md", siblingChecks).Artifact.ID
+	apitest.UploadDocument(t, handler, owner, "verification.md", siblingChecks+items)
+	if indexed := apitest.BlockIndexVersion(t, database, document); indexed != nil {
+		t.Fatalf("the document is indexed at v%d, want its index owed", *indexed)
+	}
+
+	recorded := apitest.StartResultRequest(handler, apitest.NewDispatchRequest(t, http.MethodPost, owner+"/results",
+		apitest.ResultBody("k1", "pass", apitest.HeadCommit, nil), "alice").
+		WithContext(context.WithValue(t.Context(), heldCheckReadKey{}, true)))
+	testwait.Receive(t, "the write to reach its owner lock", reads.held)
+	apitest.UploadDocument(t, handler, owner, "verification.md", siblingChecksReworded+items)
+	reads.release <- struct{}{}
+	response := testwait.Receive(t, "the write to answer", recorded)
+	if code, _ := testserver.RefusalOf(t, response); response.Code != http.StatusConflict || code != apicode.CheckContended.V1Name() ||
+		response.Header().Get("Retry-After") != "1" {
+		t.Errorf("write after a reword: status=%d, Retry-After=%q, body=%s; want 409 CHECK_CONTENDED after a second",
+			response.Code, response.Header().Get("Retry-After"), response.Body)
+	}
+	if results := apitest.CheckOf(t, apitest.ReadResults(t, handler, issue.Key), "k1").Results; len(results) != 0 {
+		t.Errorf("the refused write left %d results, want none", len(results))
 	}
 }
 

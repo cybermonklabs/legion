@@ -40,6 +40,10 @@ func (w *changeWork) answer(ctx context.Context, path string, query url.Values) 
 	if refusal != nil {
 		return agentwire.CallAnswer{}, refusal
 	}
+	seen, err := w.a.S.ViewerOf(ctx, caller.Actor)
+	if err != nil {
+		return agentwire.CallAnswer{}, Of(w.a.S).GoingWorkerError(agentwire.CallCall, w.run.ID, err)
+	}
 	asked := path
 	if len(query) != 0 {
 		asked += "?" + query.Encode()
@@ -52,6 +56,10 @@ func (w *changeWork) answer(ctx context.Context, path string, query url.Values) 
 		return answer, nil
 	case answer.Status != http.StatusOK || answer.Cut:
 		return agentwire.CallAnswer{}, GoingAgentRefusal(apicode.AgentCallFailed, "read %s: status %d, cut %t", path, answer.Status, answer.Cut)
+	}
+	if err := goingrun.NoteSources(ctx, w.a.S.Deps.Store.Pool, w.run.ID, w.run.LeaseToken, caller.Actor, seen,
+		goingrun.Sources{Named: projectsNamedIn([]byte(asked), answer.Body)}); err != nil {
+		return agentwire.CallAnswer{}, Of(w.a.S).GoingWorkerError(agentwire.CallCall, w.run.ID, err)
 	}
 	return answer, nil
 }

@@ -16,8 +16,8 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"Only a daemon may write, as session legion-daemon:<PROJECT> using a broker token that proves that session and holds legion-status, even if the request changes nothing. If PROJECT is not the issue's project, the token must also name PROJECT. Among writers that the route's earlier checks admit, Dispatch refuses an unauthorized writer with 403 STEP_WRITER. " +
 		"Only a credential proving the same daemon session can add or change repo or pull_request on a run made by a proven daemon session (403 STEP_WRITER otherwise). " +
 		stepEventText + " Answers 200 with the record as it stands after the write and its attempt. A body naming neither, one naming one alone, and a name outside its form are 400 STEP_INPUT naming the field; an id whose record is a run of another issue is 409 STEP_OTHER_ISSUE, and an issue Dispatch does not know 403 PROJECT_SCOPE: the writer's broker token names its project, and the write resolves to none.",
-	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
-		(&Server{Server: apiMoveServer}).putIssueStepExperiment(arg0, arg1)
+	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&Server{Server: s}).putIssueStepExperiment(arg0, arg1)
 	},
 	GoingExempt: goingWriteLegionRecord,
 	Successor:   core.SuccessorIs(http.MethodPut, "/issues/{key}/steps/{id}/experiment"),

@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -53,16 +54,13 @@ func (f *composedOutside) admitWithApprovedSpec(r *personHandoverRig, issue scra
 	review := r.approve(issue.PrimaryArtifactID)
 	composedCapture(f.t, f.name+"-approved-spec-"+issue.Key+".json", review)
 	r.addLabel(issue.Key, asPerson, "legion")
-	grant := r.admit(issue.Key)
+	r.admit(issue.Key)
 	r.ready(issue.Key)
 	if issue.Parent != nil {
 		return
 	}
-	status, answer := r.d.request(http.MethodPost, "/legion/v1/gates/register", api.GateRegisterRequest{
-		GrantID: grant(), Issue: issue.Key, ArtifactID: issue.PrimaryArtifactID, Version: review.Version, Step: "spec",
-	}, false)
-	if status != http.StatusOK {
-		f.t.Fatalf("register the original approved spec on the root %s: HTTP %d %s", issue.Key, status, answer)
+	if err := registerGateFact(f.t.Context(), r.apply, r.baseURL, r.scratch.token, issue.Key, record.DesignStepSpec, issue.PrimaryArtifactID, review.Version); err != nil {
+		f.t.Fatalf("register the original approved spec on the root %s: %v", issue.Key, err)
 	}
 	testwait.WithinPolling(f.t, 30*time.Second, testwait.Poll, "the registered root design gate for "+issue.Key+" to open", r.d.stateMeets(func(s api.State) bool {
 		gate := s.Issues[issue.Key].DesignGate

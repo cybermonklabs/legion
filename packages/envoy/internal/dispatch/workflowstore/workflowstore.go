@@ -167,7 +167,6 @@ const (
 	AttributeVersion             = "version"
 	AttributeTasks               = "tasks"
 	AttributePlanGroup           = "plan_group"
-	AttributeProductionCheckRole = "production_check_role"
 	attributePlanTextEditReceipt = "text_edit_receipt"
 )
 
@@ -323,7 +322,6 @@ type Plan struct {
 	ID, Issue, Project, Source string
 	Group                      string
 	Generation                 int64
-	ProductionCheckRole        string
 	Document                   *PlanDocument
 	TextEditBaseVersion        *int
 	Tasks                      []PlanTask
@@ -349,7 +347,6 @@ type PlanWrite struct {
 	Group               string
 	Project, Source     *string
 	Generation          *int64
-	ProductionCheckRole *string
 	Document            PlanDocument
 	TextEditBaseVersion *int
 	Tasks               []PlanTask

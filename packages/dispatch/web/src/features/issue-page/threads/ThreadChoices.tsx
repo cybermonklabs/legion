@@ -26,7 +26,12 @@ export function ThreadChoices({
 }): ReactNode {
   return (
     <PaletteScope name="page">
-      <ChoiceChips choices={CHOICES} data-thread-choices="" onChange={onChoose} value={choice} />
+      <ChoiceChips
+        choices={CHOICES}
+        marks={{ "data-thread-choices": "" }}
+        onChange={onChoose}
+        value={choice}
+      />
     </PaletteScope>
   );
 }

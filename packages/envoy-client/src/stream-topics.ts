@@ -59,7 +59,7 @@ export function namedShortRegistryRemovals(
   return exact;
 }
 
-function isInboxOrRoleTopic(topic: string): boolean {
+export function isInboxOrRoleTopic(topic: string): boolean {
   return topic.startsWith(AGENT_TOPIC_PREFIX) || topic.startsWith(ROLE_TOPIC_PREFIX);
 }
 
