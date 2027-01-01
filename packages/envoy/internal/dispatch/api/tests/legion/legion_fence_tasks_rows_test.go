@@ -141,7 +141,7 @@ func fenceTaskRows(t *testing.T) (*fenceRig, *filestest.Memory, []fenceRouteWrit
 				t.Fatalf("the outside take did not store both custodians: %s", response.Body.String())
 			}
 		}},
-		{route: "PATCH /api/v1/issues/{key}", also: "a checked admission under an Idempotency-Key", key: admission,
+		{route: "PATCH /api/v2/issues/{key}", also: "a checked admission under an Idempotency-Key", key: admission,
 			before: func(t *testing.T) { rig.handOver(t, queued, "todo") }, request: func(t *testing.T) *http.Request {
 				return rig.admissionWrite(t, queued, 2, apitest.IssueLastSeq(t, rig.Database, queued), admission)
 			}, admitted: func(t *testing.T, response *httptest.ResponseRecorder) {
@@ -150,7 +150,7 @@ func fenceTaskRows(t *testing.T) (*fenceRig, *filestest.Memory, []fenceRouteWrit
 					t.Fatalf("the matching-epoch request did not admit the issue: %s", response.Body.String())
 				}
 			}},
-		{route: "PATCH /api/v1/issues/{key}", also: "an admission check without a key", reads: true, request: func(t *testing.T) *http.Request {
+		{route: "PATCH /api/v2/issues/{key}", also: "an admission check without a key", reads: true, request: func(t *testing.T) *http.Request {
 			return rig.admissionWrite(t, queued, 2, apitest.IssueLastSeq(t, rig.Database, queued), "")
 		}, admitted: func(t *testing.T, response *httptest.ResponseRecorder) {
 			if !apitest.DecodeBody[core.IssuePatchAnswer](t, response).AdmissionChecked {
@@ -172,7 +172,7 @@ func (rig *fenceRig) admissionWrite(t *testing.T, issue string, epoch int64, seq
 	if key != "" {
 		body["status"] = "in_progress"
 	}
-	request := rig.daemonWrite(t, http.MethodPatch, "/api/v1/issues/"+issue, epoch, body)
+	request := rig.daemonWrite(t, http.MethodPatch, "/api/v2/issues/"+issue, epoch, body)
 	if key != "" {
 		request.Header.Set(contracts.IdempotencyKeyHeader, key)
 	}
