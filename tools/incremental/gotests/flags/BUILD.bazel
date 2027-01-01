@@ -7,7 +7,11 @@ go_library(
         "flags.go",
         "read.go",
     ],
-    embedsrcs = ["//tools/incremental/gotests/flags/legionran:ran.go"],  # keep
+    embedsrcs = [  # keep
+        "//tools/incremental/gotests/flags/legionran:calls_linux_amd64.go",
+        "//tools/incremental/gotests/flags/legionran:calls_linux_arm64.go",
+        "//tools/incremental/gotests/flags/legionran:ran.go",
+    ],
     importpath = "github.com/sjawhar/legion/tools/incremental/gotests/flags",
     visibility = ["//visibility:public"],
     deps = ["//tools/incremental/gotests/testkeys/analysis"],

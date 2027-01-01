@@ -20,7 +20,8 @@ import (
 //
 // Refs are the declarations it mentions, and Vars those of them that are variables, by their place in the table.
 //
-// Local hashes its own source alone. Runs says that every process of the binary executes it before any test, and Quiet that
+// Local hashes its own source alone. Starts says that the compiler writes code for it that runs before any test, or may: for a variable whose
+// first value is a map literal, as an example, which runs no code of ours. Runs says that every process of the binary executes it before any test, and Quiet that
 // it is a variable whose first value does nothing else all the same, so that only a use of the variable can see it. Blocks says
 // what keeps another one from being Quiet, and Reads that the first value takes that of another variable. Var says that it is a variable. Place is where
 // a function, a method or a variable stands, and its File begins with the path of the package. Entry says that its own code
@@ -32,6 +33,7 @@ type Use struct {
 	Local  string   `json:"local"`
 	Refs   []int32  `json:"refs,omitempty"`
 	Vars   []int32  `json:"vars,omitempty"`
+	Starts bool     `json:"starts,omitempty"`
 	Runs   bool     `json:"runs,omitempty"`
 	Quiet  bool     `json:"quiet,omitempty"`
 	Blocks []string `json:"blocks,omitempty"`
@@ -70,7 +72,7 @@ func (g *Graph) Uses() []Use {
 	out := make([]Use, len(g.decls))
 	for i, d := range g.decls {
 		quiet := d.Runs && d.Kind == "var" && !strings.Contains(d.ID, "._#") && len(d.Blocks) == 0
-		u := Use{ID: d.ID, Kind: d.Kind, Local: d.Local, Blocks: d.Blocks, Reads: d.Reads, Quiet: quiet, Refs: g.refs[i], Runs: d.Runs, Var: d.Kind == "var", Entry: d.Entry}
+		u := Use{ID: d.ID, Kind: d.Kind, Local: d.Local, Blocks: d.Blocks, Reads: d.Reads, Quiet: quiet, Refs: g.refs[i], Starts: d.Task, Runs: d.Runs, Var: d.Kind == "var", Entry: d.Entry}
 		if d.Place != nil {
 			at := *d.Place
 			if !path.IsAbs(at.File) {

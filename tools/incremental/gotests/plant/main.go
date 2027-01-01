@@ -27,6 +27,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/sjawhar/legion/tools/incremental/gotests/flags"
@@ -64,6 +65,8 @@ type report struct {
 	Wrong    map[string][]string `json:"wrong,omitempty"`
 	Flaky    []string            `json:"flaky,omitempty"`
 	Seconds  [3]float64          `json:"seconds"`
+	// Still says of a change of the order that the rule sees no other order. Such a change tries that.
+	Still bool `json:"still,omitempty"`
 }
 
 // process is one recorded group of tests. local is the hash of each declaration's own source alone, and limit how long a run with a change
@@ -85,12 +88,15 @@ type bench struct {
 	// wanted are tests whose processes are recorded before others, where not all are.
 	wanted      []string
 	most, other int
-	options     analysis.Options
-	was         *analysis.Binary
-	program     *groups.Program
-	base        string
-	processes   []*process
-	users       users
+	// stills counts the changes of the order of the code as it stands that leave the order as it is, and still is how many of them run.
+	stills    atomic.Int64
+	still     int
+	options   analysis.Options
+	was       *analysis.Binary
+	program   *groups.Program
+	base      string
+	processes []*process
+	users     users
 }
 
 func main() {
@@ -165,7 +171,18 @@ func run() error {
 		ordered, b.wanted = p.changes, p.tests
 		fmt.Printf("prepared %d start-up variables, which %d tests use\n", len(ordered), len(b.wanted))
 	}
-	if b.program, err = groups.Of(b.was); err != nil {
+	loaded := time.Now()
+	b.base = filepath.Join(b.work, "base.test")
+	tables, text, err := b.build(ctx, b.trees[0], b.was, filepath.Join(b.work, "flags-base"), b.base)
+	if err != nil {
+		return fmt.Errorf("the unchanged program does not build: %w\n%s", err, text)
+	}
+	fmt.Printf("built with flags in %.0f s, %d declarations without a flag\n", time.Since(loaded).Seconds(), len(tables.Unmarked))
+	started, err := groups.Started(b.base)
+	if err != nil {
+		return err
+	}
+	if b.program, err = groups.Of(b.was, started); err != nil {
 		return err
 	}
 	if b.program.Unknown != "" {
@@ -176,7 +193,7 @@ func run() error {
 		if err != nil {
 			return err
 		}
-		p, err := groups.Of(now)
+		p, err := groups.Of(now, started)
 		if err != nil {
 			return err
 		}
@@ -184,14 +201,7 @@ func run() error {
 			return fmt.Errorf("%s is not the same program as %s, so nothing can be compared between them", tree, b.trees[0])
 		}
 	}
-	fmt.Printf("analysed %d checkouts in %.0f s: %d tests, %d declarations\n", len(b.trees), time.Since(began).Seconds(), len(b.was.Tests), len(b.was.Uses))
-	began = time.Now()
-	b.base = filepath.Join(b.work, "base.test")
-	tables, text, err := b.build(ctx, b.trees[0], b.was, filepath.Join(b.work, "flags-base"), b.base)
-	if err != nil {
-		return fmt.Errorf("the unchanged program does not build: %w\n%s", err, text)
-	}
-	fmt.Printf("built with flags in %.0f s, %d declarations without a flag\n", time.Since(began).Seconds(), len(tables.Unmarked))
+	fmt.Printf("analysed %d checkouts in %.0f s with the build: %d tests, %d declarations, %d packages with start-up code\n", len(b.trees), time.Since(began).Seconds(), len(b.was.Tests), len(b.was.Uses), len(started))
 	if err := b.recordAll(ctx, tables, size, many, skip, maker); err != nil {
 		return err
 	}
@@ -209,6 +219,7 @@ func run() error {
 	}
 	chosenOnes := len(picked)
 	if bare > 0 {
+		b.still = bare
 		others, err := orders(b.was, rand.New(rand.NewPCG(seed, 98)), bare)
 		if err != nil {
 			return err
@@ -272,7 +283,7 @@ func run() error {
 					failed = errors.Join(failed, err)
 					made = n
 				} else {
-					if r.Skipped == "" {
+					if r.Skipped == "" && !(c.bare && r.Still) {
 						made++
 					} else if c.bare {
 						bares--
@@ -754,7 +765,19 @@ func (b *bench) try(ctx context.Context, tree, work string, c change, random *ra
 		r.Skipped = "it does not compile: " + now.Unknown[:min(200, len(now.Unknown))]
 		return r, nil
 	}
-	program, err := groups.Of(now)
+	r.Seconds[0] = time.Since(began).Seconds()
+	began = time.Now()
+	binary := filepath.Join(work, "changed.test")
+	if _, text, err := b.build(ctx, tree, now, filepath.Join(work, "flags"), binary); err != nil {
+		r.Skipped = "it does not compile: " + cmp.Or(text, err.Error())[:min(300, len(cmp.Or(text, err.Error())))]
+		return r, nil
+	}
+	r.Seconds[1] = time.Since(began).Seconds()
+	started, err := groups.Started(binary)
+	if err != nil {
+		return r, err
+	}
+	program, err := groups.Of(now, started)
 	if err != nil {
 		r.Skipped = "it cannot be read: " + err.Error()
 		return r, nil
@@ -763,7 +786,8 @@ func (b *bench) try(ctx context.Context, tree, work string, c change, random *ra
 	for _, u := range now.Uses {
 		local[u.ID] = u.Local
 	}
-	if strings.HasPrefix(c.kind, orderKind) && program.Start == b.program.Start {
+	r.Still = strings.HasPrefix(c.kind, orderKind) && program.Start == b.program.Start
+	if r.Still && c.bare && b.stills.Add(1) > int64(b.still) {
 		r.Skipped = "it leaves everything that starts in its order"
 		return r, nil
 	}
@@ -776,17 +800,6 @@ func (b *bench) try(ctx context.Context, tree, work string, c change, random *ra
 			}
 		}
 	}
-	r.Seconds[0] = time.Since(began).Seconds()
-	began = time.Now()
-	binary := filepath.Join(work, "changed.test")
-	if text, err := func() (string, error) {
-		_, text, err := b.build(ctx, tree, now, filepath.Join(work, "flags"), binary)
-		return text, err
-	}(); err != nil {
-		r.Skipped = "it does not compile: " + cmp.Or(text, err.Error())[:min(300, len(cmp.Or(text, err.Error())))]
-		return r, nil
-	}
-	r.Seconds[1] = time.Since(began).Seconds()
 	began = time.Now()
 	defer func() { r.Seconds[2] = time.Since(began).Seconds() }()
 	var keep, rest []int

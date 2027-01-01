@@ -33,6 +33,7 @@ const baseGo = `package base
 import (
 	"errors"
 	"fmt"
+	"reflect"
 	"sort"
 	"strconv"
 )
@@ -71,8 +72,25 @@ func Show(v any) string {
 		sort.Strings(all)
 		return fmt.Sprint(all)
 	}
+	r := reflect.ValueOf(v)
+	if r.Kind() == reflect.Pointer && !r.IsNil() && r.Elem().Kind() == reflect.Struct {
+		r = r.Elem().Field(0)
+	}
+	if (r.Kind() == reflect.Slice || r.Kind() == reflect.Array) && r.Len() > 0 && r.Type().Elem().Kind() == reflect.Map {
+		r = r.Index(0)
+	}
+	switch r.Kind() {
+	case reflect.Chan, reflect.Map, reflect.Pointer, reflect.Slice:
+		if r.IsNil() {
+			return "unset"
+		}
+	}
 	return fmt.Sprintf("%T", v)
 }
+
+func Seen(v any) error { return errors.New(Show(v)) }
+
+func Clear[T any](p *T) { var none T; *p = none }
 
 func Deref(p *error) error {
 	if p == nil {
@@ -106,7 +124,8 @@ func Fire() error {
 `
 
 // startDecl is one declaration with what belongs to it. kind is V for an error, N for a number, L for a list, R for a map, P for a
-// pointer, F for a function, G for a variable that holds one, and I for an init function. Its text names only declarations with a lower
+// pointer, F for a function, G for a variable that holds one, I for an init function, and A for a variable of some other type, whose first
+// value the compiler makes at the start though it runs no code of the program. Its text names only declarations with a lower
 // number, as Go demands it of first values, but for what stands in a method that is called through an interface. The ones in a test file
 // have numbers from inTests on, so nothing outside of it names them.
 type startDecl struct {
@@ -122,12 +141,13 @@ type startFile struct {
 	decls []startDecl
 }
 
-// startPkg can import those that stand before it in the program.
+// startPkg can import those that stand before it in the program, and outside says that it imports a package that is none of them.
 type startPkg struct {
-	name   string
-	files  []startFile
-	blank  []string
-	number int
+	outside bool
+	name    string
+	files   []startFile
+	blank   []string
+	number  int
 }
 
 type startProgram struct {
@@ -184,6 +204,9 @@ func (p *startProgram) reads(random *rand.Rand, at, below int) string {
 	if name, ok := p.cell(random, at, below, "P"); ok && random.IntN(6) == 0 {
 		return "base.Deref(" + name + ")"
 	}
+	if name, ok := p.cell(random, at, below, "A"); ok && random.IntN(3) == 0 {
+		return "base.Seen(" + name + ")"
+	}
 	if name, ok := p.cell(random, at, below, "V"); ok {
 		return name
 	}
@@ -193,11 +216,13 @@ func (p *startProgram) reads(random *rand.Rand, at, below int) string {
 // body is what a function does: it reads something, or writes something first.
 func (p *startProgram) body(random *rand.Rand, at, below int, by string) string {
 	says := p.reads(random, at, below)
-	switch name, ok := p.cell(random, at, below, "VNLR"); {
+	switch name, ok := p.cell(random, at, below, "VNLRA"); {
 	case !ok || random.IntN(5) < 3:
 		return "return " + says
 	case strings.Contains(name, "V"):
 		return name + " = errors.New(" + strconv.Quote("by "+by) + "); return " + says
+	case strings.Contains(name, "A"):
+		return "base.Clear(&" + name + "); return " + says
 	case strings.Contains(name, "N"):
 		return name + "++; return " + says
 	case strings.Contains(name, "L"):
@@ -257,6 +282,9 @@ func (p *startProgram) text(random *rand.Rand, at int, kind byte, number int) st
 			return "var " + name + " = &" + other
 		}
 		return "var " + name + " = new(error)"
+	case 'A':
+		return "var " + name + " = " + oneOf(random, "new(int)", "make(map[int]int)", "make(chan int)", "map[int]int{1: 1}", `[]rune("a")`, "make([]int, 2)",
+			"make(map[int]int, 9)", "[]map[int]int{{1: 1}}", "[1]map[int]int{{1: 1}}", "&struct{ M map[int]int }{map[int]int{1: 1}}")
 	}
 	value := literal
 	switch f, ok := pick("FG"); random.IntN(15) {
@@ -288,7 +316,7 @@ func (p *startProgram) text(random *rand.Rand, at int, kind byte, number int) st
 	return "var " + name + " = " + value
 }
 
-var startKindsOf = []byte("VVVVVVVVNLRPFFGG")
+var startKindsOf = []byte("VVVVVVVVNLRPFFGGAAA")
 
 func newStartProgram(random *rand.Rand) startProgram {
 	p := startProgram{}
@@ -305,11 +333,21 @@ func newStartProgram(random *rand.Rand) startProgram {
 		p.pkgs = append(p.pkgs, k)
 		// The names come first, because a method may get to what stands behind it.
 		n := 4 + random.IntN(7)
-		for range n {
-			p.put(random, i, startKindsOf[random.IntN(len(startKindsOf))])
+		if name != "m" && random.IntN(4) == 0 {
+			// This one has no start-up code yet.
+			for range n {
+				p.put(random, i, 'F')
+			}
+		} else {
+			for range n {
+				p.put(random, i, startKindsOf[random.IntN(len(startKindsOf))])
+			}
+			for range random.IntN(3) {
+				p.put(random, i, 'I')
+			}
 		}
-		for range random.IntN(3) {
-			p.put(random, i, 'I')
+		if i > 0 && random.IntN(2) == 0 {
+			p.pkgs[i].blank = append(p.pkgs[i].blank, p.pkgs[random.IntN(i)].name)
 		}
 		for f := range p.pkgs[i].files {
 			for d := range p.pkgs[i].files[f].decls {
@@ -320,7 +358,7 @@ func newStartProgram(random *rand.Rand) startProgram {
 	}
 	last := len(p.pkgs) - 1
 	for range 8 {
-		name, _ := p.cell(random, last, everyNumber, "VVNLRPFG")
+		name, _ := p.cell(random, last, everyNumber, "VVNLRPFGA")
 		switch {
 		case random.IntN(10) == 0:
 			name = "base.Fire()"
@@ -376,6 +414,9 @@ func (p startProgram) sources() map[string]string {
 		out[filepath.Join(dir, name)] = "package " + k.name + "\n\n" + strings.Join(lines, "") + "\n" + body
 	}
 	for _, k := range p.pkgs {
+		if k.outside {
+			out[filepath.Join(map[bool]string{true: ".", false: k.name}[k.name == "m"], "outside.go")] = "package " + k.name + "\n\nimport _ \"os\"\n"
+		}
 		for i, f := range k.files {
 			var body strings.Builder
 			for _, d := range f.decls {
@@ -450,6 +491,12 @@ var startEdits = []struct {
 		p.pkgs[at].blank = append(p.pkgs[at].blank, name)
 		return true
 	}},
+	{"a package from outside imported newly", true, func(p *startProgram, random *rand.Rand) bool {
+		k := &p.pkgs[random.IntN(len(p.pkgs))]
+		was := k.outside
+		k.outside = true
+		return !was
+	}},
 	{"a new declaration", false, func(p *startProgram, random *rand.Rand) bool {
 		at := random.IntN(len(p.pkgs))
 		d := p.put(random, at, startKindsOf[random.IntN(len(startKindsOf))])
@@ -485,16 +532,18 @@ type startWorld struct {
 	dir   string
 	store string
 	held  []string
+	// blind gets, where it is there, the program as the two rules see it that are wrong on purpose (build).
+	blind []*groups.Program
 }
 
-func (w *startWorld) write(p startProgram) error {
+func (w *startWorld) write(sources map[string]string) error {
 	for _, name := range w.held {
 		if err := os.Remove(filepath.Join(w.dir, name)); err != nil {
 			return err
 		}
 	}
 	w.held = nil
-	for name, text := range p.sources() {
+	for name, text := range sources {
 		at := filepath.Join(w.dir, name)
 		if err := errors.Join(os.MkdirAll(filepath.Dir(at), 0o755), os.WriteFile(at, []byte(text), 0o644)); err != nil {
 			return err
@@ -510,12 +559,8 @@ func (w *startWorld) build() (*groups.Program, *flags.Tables, string, error) {
 	if err != nil {
 		return nil, nil, "", err
 	}
-	p, err := groups.Of(b)
-	if err != nil {
-		return nil, nil, "", err
-	}
-	if p.Unknown != "" {
-		return nil, nil, "", errors.New(p.Unknown)
+	if b.Unknown != "" {
+		return nil, nil, "", errors.New(b.Unknown)
 	}
 	out, err := os.MkdirTemp(filepath.Dir(w.dir), "flags")
 	if err != nil {
@@ -530,6 +575,32 @@ func (w *startWorld) build() (*groups.Program, *flags.Tables, string, error) {
 	cmd.Dir = w.dir
 	if text, err := cmd.CombinedOutput(); err != nil {
 		return nil, nil, "", fmt.Errorf("%w\n%s", err, text)
+	}
+	started, err := groups.Started(program)
+	if err != nil {
+		return nil, nil, "", err
+	}
+	p, err := groups.Of(b, started)
+	if err == nil && p.Unknown != "" {
+		err = errors.New(p.Unknown)
+	}
+	if err != nil || w.blind == nil {
+		return p, tables, program, err
+	}
+	// Two that are wrong on purpose: one does not know the variables of kind A, and the other not the order of the packages.
+	less := *b
+	less.Uses = slices.Clone(b.Uses)
+	for i := range less.Uses {
+		less.Uses[i].Starts = less.Uses[i].Runs
+	}
+	for i, one := range []struct {
+		source  *analysis.Binary
+		started []string
+	}{{&less, started}, {b, slices.Sorted(slices.Values(started))}} {
+		if w.blind[i], err = groups.Of(one.source, one.started); err != nil {
+			return nil, nil, "", err
+		}
+		w.blind[i].Unknown = ""
 	}
 	return p, tables, program, nil
 }
@@ -557,23 +628,26 @@ func (w *startWorld) sees(program, test string) (says, ran string, err error) {
 // startCount is what came of some edits, by the kind of edit.
 type startCount struct {
 	edits, tests, changed int
-	kept                  [3]int
+	kept                  [startRules]int
 }
 
-var startRules = []string{"every start-up variable counts for all", "a harmless one counts for its users", "blind to what starts"}
+// startRules counts the rules. The first is the one that counts, the second lets a harmless start-up variable count for its users alone, and
+// the others are wrong on purpose: blind to what starts, to variables whose first value runs no code of ours, and to the order of packages.
+const startRules = 5
 
 // tryStarts makes a program and its edits, and says what each rule got wrong.
 func tryStarts(dir, store string, seed uint64, edits int, count func(kind string, c startCount), wrong func(rule int, text string)) error {
 	random := rand.New(rand.NewPCG(seed, 9656))
-	w := &startWorld{dir: filepath.Join(dir, "s"), store: store}
+	w := &startWorld{dir: filepath.Join(dir, "s"), store: store, blind: make([]*groups.Program, 2)}
 	p := newStartProgram(random)
-	if err := w.write(p); err != nil {
+	if err := w.write(p.sources()); err != nil {
 		return err
 	}
 	was, tables, program, err := w.build()
 	if err != nil {
 		return fmt.Errorf("the program does not build: %w\n%s", err, differing(nil, p.sources()))
 	}
+	before := slices.Clone(w.blind)
 	records, saw := make([]*groups.Record, len(p.tests)), make([]string, len(p.tests))
 	for i := range p.tests {
 		test := "TestSees" + strconv.Itoa(i)
@@ -590,7 +664,7 @@ func tryStarts(dir, store string, seed uint64, edits int, count func(kind string
 		}
 		saw[i] = says
 	}
-	before := p.sources()
+	sources := p.sources()
 	for range edits {
 		q := p.clone()
 		var kinds []string
@@ -600,12 +674,12 @@ func tryStarts(dir, store string, seed uint64, edits int, count func(kind string
 				kinds = append(kinds, e.name)
 			}
 		}
-		if err := w.write(q); err != nil {
+		if err := w.write(q.sources()); err != nil {
 			return err
 		}
 		now, _, program, err := w.build()
 		if err != nil {
-			return fmt.Errorf("%v: %w\n%s", kinds, err, differing(before, q.sources()))
+			return fmt.Errorf("%v: %w\n%s", kinds, err, differing(sources, q.sources()))
 		}
 		c := startCount{edits: 1, tests: len(records)}
 		for i, r := range records {
@@ -619,16 +693,21 @@ func tryStarts(dir, store string, seed uint64, edits int, count func(kind string
 			}
 			blind := *r
 			blind.Start, blind.StartByUse = now.Start, now.StartByUse
-			var kept [3]bool
+			var kept [startRules]bool
 			kept[0], _ = r.Holds(now, groups.Rule{})
 			kept[1], _ = r.Holds(now, groups.Rule{StartByUse: true})
 			kept[2], _ = blind.Holds(now, groups.Rule{StartByUse: true})
+			for n, was := range before {
+				other := *r
+				other.Start = was.Start
+				kept[3+n], _ = other.Holds(w.blind[n], groups.Rule{})
+			}
 			for rule, k := range kept {
 				if k {
 					c.kept[rule]++
 				}
 				if k && says != saw[i] {
-					wrong(rule, fmt.Sprintf("seed %d, %s, %s: kept by the rule %q. It said %q and says %q now\n%s", seed, strings.Join(kinds, " and "), test, startRules[rule], saw[i], says, differing(before, q.sources())))
+					wrong(rule, fmt.Sprintf("seed %d, %s, %s: kept by rule %d. It said %q and says %q now\n%s", seed, strings.Join(kinds, " and "), test, rule, saw[i], says, differing(sources, q.sources())))
 				}
 			}
 		}
@@ -669,14 +748,14 @@ func numberFrom(t *testing.T, variable string, otherwise int) int {
 }
 
 // TestNoRuleKeepsATestThatSeesAnotherStart makes few programs in the suite. START_PROGRAMS, START_EDITS and START_SEED ask for more of them
-// and for others. The third rule does not look at what starts: it has to be wrong, or the programs show nothing.
+// and for others. The last three rules are wrong on purpose: each has to keep something wrongly, or the programs show nothing.
 func TestNoRuleKeepsATestThatSeesAnotherStart(t *testing.T) {
 	t.Setenv("GOWORK", "off")
 	t.Setenv("GOFLAGS", "-mod=mod")
 	programs, edits, seed := numberFrom(t, "START_PROGRAMS", 20), numberFrom(t, "START_EDITS", 10), numberFrom(t, "START_SEED", 1000)
 	store := t.TempDir()
 	var mu sync.Mutex
-	counts, wrongs, failed := map[string]*startCount{}, [3]int{}, 0
+	counts, wrongs, failed := map[string]*startCount{}, [startRules]int{}, 0
 	var wg sync.WaitGroup
 	slots := make(chan struct{}, max(1, runtime.GOMAXPROCS(0)/2))
 	for i := range programs {
@@ -720,10 +799,12 @@ func TestNoRuleKeepsATestThatSeesAnotherStart(t *testing.T) {
 	wg.Wait()
 	for _, kind := range slices.Sorted(maps.Keys(counts)) {
 		c := counts[kind]
-		t.Logf("%-70s %5d edits, %6d tests, %6d see something else; kept %d, %d and %d", kind, c.edits, c.tests, c.changed, c.kept[0], c.kept[1], c.kept[2])
+		t.Logf("%-70s %5d edits, %6d tests, %6d see something else; kept %v", kind, c.edits, c.tests, c.changed, c.kept)
 	}
-	t.Logf("%d programs, %d of them failed; wrong: %d, %d and %d", programs, failed, wrongs[0], wrongs[1], wrongs[2])
-	if wrongs[2] == 0 {
-		t.Error("a rule that is blind to what starts was never wrong, so these programs show nothing")
+	t.Logf("%d programs, %d of them failed; wrong: %v", programs, failed, wrongs)
+	for rule, n := range wrongs[2:] {
+		if n == 0 {
+			t.Errorf("rule %d is wrong on purpose and kept nothing wrongly, so these programs show nothing", 2+rule)
+		}
 	}
 }

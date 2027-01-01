@@ -121,7 +121,12 @@ func load(t *testing.T, dir string, o analysis.Options) (*analysis.Binary, *grou
 	if err != nil {
 		t.Fatal(err)
 	}
-	p, err := groups.Of(b)
+	program, _ := build(t, dir, b, o.Race)
+	started, err := groups.Started(program)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := groups.Of(b, started)
 	if err != nil {
 		t.Fatal(err)
 	}

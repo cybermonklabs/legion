@@ -10,7 +10,7 @@ import (
 	"bytes"
 	"cmp"
 	"crypto/sha256"
-	_ "embed"
+	"embed"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -31,8 +31,8 @@ import (
 // The package that the program calls. It is added to the module of the package under test, so that every own package can import it. It
 // holds Go alone: the go command takes no assembly for a directory that is only in the overlay.
 //
-//go:embed legionran/ran.go
-var ranGo []byte
+//go:embed legionran/*.go
+var ranGo embed.FS
 
 const (
 	packageName = "legionran"
@@ -95,11 +95,19 @@ func Write(out string, b *analysis.Binary) (overlay string, tables *Tables, err 
 	if err := os.MkdirAll(filepath.Join(out, packageName), 0o755); err != nil {
 		return "", nil, err
 	}
-	to := filepath.Join(out, packageName, "ran.go")
-	if err := os.WriteFile(to, ranGo, 0o644); err != nil {
+	replace := map[string]string{}
+	sources, err := ranGo.ReadDir(packageName)
+	if err != nil {
 		return "", nil, err
 	}
-	replace := map[string]string{filepath.Join(at, "ran.go"): to}
+	for _, source := range sources {
+		to := filepath.Join(out, packageName, source.Name())
+		text, err := ranGo.ReadFile(packageName + "/" + source.Name())
+		if err = errors.Join(err, os.WriteFile(to, text, 0o644)); err != nil {
+			return "", nil, err
+		}
+		replace[filepath.Join(at, source.Name())] = to
+	}
 	var mu sync.Mutex
 	var wg sync.WaitGroup
 	var failed error

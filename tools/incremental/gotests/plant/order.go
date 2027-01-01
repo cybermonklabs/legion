@@ -35,14 +35,16 @@ type preparation struct {
 	tests []string
 }
 
-// victim is a start-up variable of our own whose first value does nothing else, and which a test uses.
+// victim is a variable of our own whose first value does nothing else, and which a test uses.
 type victim struct {
 	id, path, clause, dir, file string
 	name                        string
 	// name stands at at, and its declaration, with others where they share one, from from to until.
 	at, from, until int
 	// typ is the type as the source spells it, or empty.
-	typ   string
+	typ string
+	// plain is a first value that the compiler makes at the start without code of ours, such as a map of constants.
+	plain bool
 	tests []string
 }
 
@@ -66,8 +68,9 @@ type form struct{ how, edit string }
 
 // The ways. In the first four the real variable copies another one, which start-up code clears afterwards: by its name, through a pointer,
 // by a function that a variable holds, or by a method of an interface. In inits both are init functions. In late the real variable is
-// given its value by code that gets to another one through an interface, which Go does not see as a dependency. In the last two, two new
-// packages do it.
+// given its value by code that gets to another one through an interface, which Go does not see as a dependency. In the last four, new
+// packages do it. In unset the real variable loses its value if start-up code finds another variable without one; that one's first value
+// is of a form for which the compiler writes start-up code, and there is a form for each of these.
 const (
 	byName      = "a copy of a variable that other start-up code clears by its name"
 	byPointer   = "a copy of a variable that other start-up code clears through a pointer"
@@ -77,12 +80,29 @@ const (
 	late        = "a variable that is read through an interface, perhaps before it has its value"
 	otherInit   = "a copy of a variable of another package that an init function of a third one sets"
 	otherVar    = "a copy of a variable of another package that a variable of a third one sets"
+	otherIdle   = "a copy of a variable of another package, which waits for a package without start-up code"
+	unset       = "a variable that start-up code may find before it has its value, "
 
 	swapped  = "two declarations swapped"
 	moved    = "a declaration in another file"
 	renamed  = "a file with another name"
 	imported = "a package imported newly, which so starts earlier"
+	started  = "the first import of a package without start-up code"
 )
+
+// madeAtStart are first values for which the compiler writes start-up code, and how to ask whether a variable lacks it yet.
+var madeAtStart = []struct{ value, lacks string }{
+	{"new(int)", "%s == nil"},
+	{"make(map[int]int)", "%s == nil"},
+	{"make(chan int)", "%s == nil"},
+	{"map[int]int{1: 1}", "%s == nil"},
+	{`[]rune("a")`, "%s == nil"},
+	{"make([]int, 3)", "%s == nil"},
+	{"make(map[int]int, 9)", "%s == nil"},
+	{"struct{ m map[int]int }{map[int]int{1: 1}}", "%s.m == nil"},
+	{"&struct{ m map[int]int }{map[int]int{1: 1}}", "%s.m == nil"},
+	{"[]map[int]int{{1: 1}}", "%s[0] == nil"},
+}
 
 func forms() (out []form) {
 	for _, how := range []string{byName, byPointer, byFunction, byInterface, inits, late} {
@@ -90,7 +110,10 @@ func forms() (out []form) {
 			out = append(out, form{how, edit})
 		}
 	}
-	return append(out, form{otherInit, imported}, form{otherVar, imported})
+	for i, made := range madeAtStart {
+		out = append(out, form{unset + made.value, []string{swapped, moved, renamed}[i%3]})
+	}
+	return append(out, form{otherInit, imported}, form{otherVar, imported}, form{otherIdle, imported}, form{otherIdle, started})
 }
 
 const plantedHelp = `
@@ -197,10 +220,11 @@ func victims(b *analysis.Binary) ([]victim, error) {
 					s := spec.(*ast.ValueSpec)
 					for i, n := range s.Names {
 						id := p.Path + "." + n.Name
-						if n.Name == "_" || i >= len(s.Values) || !uses[id].Quiet {
+						plain := uses[id].Starts && !uses[id].Runs
+						if n.Name == "_" || i >= len(s.Values) || uses[id].Runs && !uses[id].Quiet {
 							continue
 						}
-						v := victim{id: id, path: p.Path, clause: file.Name.Name, dir: p.Dir, file: name, name: n.Name, at: offset(n.Pos()), from: offset(from), until: offset(g.End())}
+						v := victim{plain: plain, id: id, path: p.Path, clause: file.Name.Name, dir: p.Dir, file: name, name: n.Name, at: offset(n.Pos()), from: offset(from), until: offset(g.End())}
 						switch value := ast.Unparen(s.Values[i]).(type) {
 						case *ast.CompositeLit:
 							if array, isArray := value.Type.(*ast.ArrayType); value.Type != nil && (!isArray || array.Len == nil) {
@@ -242,8 +266,6 @@ func prepare(b *analysis.Binary, random *rand.Rand, n int) (*preparation, error)
 		return nil, fmt.Errorf("only %d start-up variables can be prepared, and not %d", len(all), n)
 	}
 	random.Shuffle(len(all), func(i, j int) { all[i], all[j] = all[j], all[i] })
-	// A test seldom notices that an error is gone, where it asks whether one thing is the other. So every second variable is a map, as long as
-	// there are any.
 	spelled := func(v victim) bool { return v.typ != "" && !strings.Contains(v.typ, ".") }
 	isMap := func(v victim) bool { return strings.HasPrefix(v.typ, "map[") && !strings.Contains(v.typ, ".") }
 	kinds := forms()
@@ -260,6 +282,8 @@ func prepare(b *analysis.Binary, random *rand.Rand, n int) (*preparation, error)
 	inFile := map[string][]int{}
 	for i := range n {
 		f := kinds[i%len(kinds)]
+		// A test seldom notices that an error is gone, where it asks whether one thing is the other. So every second variable is a map, as
+		// long as there are any.
 		k := -1
 		if (i+i/len(kinds))%2 == 0 {
 			k = slices.IndexFunc(all, isMap)
@@ -287,8 +311,8 @@ func prepare(b *analysis.Binary, random *rand.Rand, n int) (*preparation, error)
 		if spelled(v) {
 			made = fmt.Sprintf("var %s = plantedBox[%s]{%s}.v\n", from, v.typ, first)
 		}
-		switch f.how {
-		case otherInit, otherVar:
+		switch {
+		case f.how == otherInit || f.how == otherVar || f.how == otherIdle:
 			dir, path := top(v.dir, v.path)
 			dir, path = filepath.Join(dir, "internal", "planted", "n"+id), path+"/internal/planted/n"+id
 			sets := "func init() { state.Bad = true }\n"
@@ -303,7 +327,43 @@ func prepare(b *analysis.Binary, random *rand.Rand, n int) (*preparation, error)
 			o.before[filepath.Join(dir, "zzset", "zzset.go")] = fmt.Sprintf("package zzset\n\nimport %q\n\n", path+"/state") + sets
 			at := filepath.Join(dir, "aacopy", "aacopy.go")
 			o.before[at], o.after[at] = copies(""), copies(fmt.Sprintf("\t_ %q\n", path+"/zzset"))
-		case late:
+			if f.how == otherIdle {
+				// The linker lets nothing wait for a package without start-up code, and so its name, which sorts last, means nothing.
+				idle, name := "package zzzidle\n", filepath.Join(dir, "zzzidle", "zzzidle.go")
+				o.before[name], o.before[at] = idle, copies(fmt.Sprintf("\t_ %q\n", path+"/zzzidle"))
+				o.after[at] = copies(fmt.Sprintf("\t_ %q\n\t_ %q\n", path+"/zzset", path+"/zzzidle"))
+				if f.edit == started {
+					delete(o.after, at)
+					o.after[name] = idle + "\nimport _ \"os\"\n"
+				}
+			}
+		case strings.HasPrefix(f.how, unset):
+			value := "plantedValue" + id
+			made := madeAtStart[slices.IndexFunc(madeAtStart, func(m struct{ value, lacks string }) bool { return unset+m.value == f.how })]
+			write(o.before, "planted"+id+".go", fmt.Sprintf("type plantedHolder%s struct{}\n\nfunc (plantedHolder%[1]s) get() any { return %[2]s }\n", id, fmt.Sprintf(made.lacks, value)))
+			shared := fmt.Sprintf("var %s = %s\n", value, made.value)
+			reader := fmt.Sprintf("var %s = plantedPick(plantedAs[bool](plantedGetter(plantedHolder%s{}).get()), %s)\n", v.name, id, first)
+			// The real first value has to be there before both, so they stand in files whose names sort last.
+			a, c, m := "zzz_planted"+id+"_a.go", "zzz_planted"+id+"_c.go", "zzz_planted"+id+"_m.go"
+			switch f.edit {
+			case swapped:
+				write(o.before, m, shared+"\n"+reader)
+				write(o.after, m, reader+"\n"+shared)
+			case moved:
+				write(o.before, c, shared)
+				write(o.before, m, reader)
+				write(o.after, c, reader+"\n"+shared)
+				write(o.after, m, "")
+			case renamed:
+				write(o.before, c, shared)
+				write(o.before, m, reader)
+				write(o.after, a, reader)
+				o.after[filepath.Join(v.dir, m)] = ""
+			}
+		case f.how == late:
+			if v.plain {
+				rename.text, made = from, ""
+			}
 			holder := fmt.Sprintf("type plantedHolder%s struct{}\n\nfunc (plantedHolder%[1]s) get() any { return %[2]s }\n", id, from)
 			reader := fmt.Sprintf("var %s = plantedAs[%s](plantedGetter(plantedHolder%s{}).get())\n", v.name, v.typ, id)
 			switch f.edit {
@@ -506,7 +566,7 @@ func orders(b *analysis.Binary, random *rand.Rand, n int) ([]change, error) {
 				for _, spec := range g.Specs {
 					s := spec.(*ast.ValueSpec)
 					id := p.Path + "." + s.Names[0].Name
-					if len(s.Values) == 0 || !uses[id].Runs || strings.Contains(s.Names[0].Name, "planted") {
+					if len(s.Values) == 0 || !uses[id].Runs && !uses[id].Starts || strings.Contains(s.Names[0].Name, "planted") {
 						continue
 					}
 					at, until := fset.Position(s.Pos()).Offset, fset.Position(s.End()).Offset

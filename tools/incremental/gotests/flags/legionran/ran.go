@@ -8,14 +8,14 @@
 // The race detector must see nothing of this: a lock or an atomic step that it saw would order two goroutines that nothing else
 // orders, and so hide a race of the program. So there is none. Whatever two goroutines can do here at once, they do in the same way
 // with the same values, and each can go on with what it did itself.
+//
+// It imports nothing that has start-up code. Every own package imports it, and would otherwise start only after that code, so the packages
+// could start in another order than in the program that go test builds. That is why it makes its system calls itself.
 package legionran
 
-import (
-	"syscall"
-	"unsafe"
-)
+import "unsafe"
 
-// Table is one package's bytes. It is data of the program and needs no code at its start, which could move the start of other packages.
+// Table is one package's bytes. It is data of the program and needs no code at its start.
 type Table struct {
 	Flags *byte
 	Len   int
@@ -77,27 +77,67 @@ func open(t *Table) *byte {
 	return file
 }
 
-// mapped gives a file's bytes in memory, or nil. It does not call syscall.Mmap, which takes a lock that the race detector sees.
+// The flags of openat and mmap have one value on every processor that the numbers of the calls are written down for.
+const (
+	here       = ^uintptr(99)
+	readWrite  = 0x2
+	create     = 0x40
+	closeOnRun = 0x80000
+	bothWays   = 0x3
+	shared     = 0x1
+	tryAgain   = 4
+)
+
+// The package syscall lets others take this one by its name. Its error is a number too.
+//
+//go:linkname rawSyscall6 syscall.RawSyscall6
+func rawSyscall6(number, a, b, c, d, e, f uintptr) (r, r2, failed uintptr)
+
+// held keeps what a call reads or writes in memory until it is over: the call gets a number, which the collector of garbage does not see.
+var held unsafe.Pointer
+
+//go:norace
+func call(number, a, b, c, d, e, f uintptr) (r uintptr, ok bool) {
+	for {
+		r, _, failed := rawSyscall6(number, a, b, c, d, e, f)
+		if failed != tryAgain {
+			return r, failed == 0
+		}
+	}
+}
+
+//go:norace
+func opened(name string, how uintptr) (fd uintptr, ok bool) {
+	path := make([]byte, len(name)+1)
+	for i := range len(name) {
+		path[i] = name[i]
+	}
+	held = unsafe.Pointer(&path[0])
+	fd, ok = call(callOpen, here, uintptr(unsafe.Pointer(&path[0])), how|closeOnRun, 0o644, 0, 0)
+	held = unsafe.Pointer(&path[0])
+	return fd, ok
+}
+
+// mapped gives a file's bytes in memory, or nil.
 //
 //go:norace
 func mapped(name string, size int) *byte {
-	fd, err := syscall.Open(name, syscall.O_RDWR|syscall.O_CREAT|syscall.O_CLOEXEC, 0o644)
-	if err != nil {
+	fd, ok := opened(name, readWrite|create)
+	if !ok {
 		return nil
 	}
-	defer syscall.Close(fd)
-	if syscall.Ftruncate(fd, int64(size)) != nil {
-		return nil
+	var at uintptr
+	if _, ok = call(callTruncate, fd, uintptr(size), 0, 0, 0, 0); ok {
+		at, ok = call(callMap, 0, uintptr(size), bothWays, shared, fd, 0)
 	}
-	at, _, failed := syscall.Syscall6(syscall.SYS_MMAP, 0, uintptr(size), syscall.PROT_READ|syscall.PROT_WRITE, syscall.MAP_SHARED, uintptr(fd), 0)
-	if failed != 0 {
+	call(callClose, fd, 0, 0, 0, 0, 0)
+	if !ok {
 		return nil
 	}
 	return *(**byte)(unsafe.Pointer(&at))
 }
 
-// directory gives the directory for the record, or nothing where there is to be none. It is read once, because a test can change the
-// variables of its process.
+// directory gives the directory for the record, or nothing where there is to be none. It is read once.
 //
 //go:norace
 func directory() string {
@@ -112,7 +152,7 @@ func directory() string {
 		}
 		name = append(name, c)
 	}
-	dir, _ := syscall.Getenv("LEGION_RAN_DIR")
+	dir := given("LEGION_RAN_DIR=")
 	if len(dir) >= len(place) {
 		dir = ""
 	}
@@ -121,4 +161,36 @@ func directory() string {
 	}
 	place[len(dir)] = '\n'
 	return dir
+}
+
+// given finds a variable among those that the process began with, whatever a test has made of them since.
+//
+//go:norace
+func given(variable string) string {
+	fd, ok := opened("/proc/self/environ", 0)
+	if !ok {
+		return ""
+	}
+	// One variable after another ends with a zero. Of each, line holds what has been read so far.
+	some, line, found := make([]byte, 4096), []byte(nil), ""
+	for {
+		held = unsafe.Pointer(&some[0])
+		n, ok := call(callRead, fd, uintptr(unsafe.Pointer(&some[0])), uintptr(len(some)), 0, 0, 0)
+		held = unsafe.Pointer(&some[0])
+		if !ok || n == 0 {
+			break
+		}
+		for _, c := range some[:n] {
+			if c != 0 {
+				line = append(line, c)
+				continue
+			}
+			if len(line) >= len(variable) && string(line[:len(variable)]) == variable {
+				found = string(line[len(variable):])
+			}
+			line = line[:0]
+		}
+	}
+	call(callClose, fd, 0, 0, 0, 0, 0)
+	return found
 }

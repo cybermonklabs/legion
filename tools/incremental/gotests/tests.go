@@ -67,6 +67,13 @@ func (p *plugin) build(ctx context.Context, of listed, a *program) (*binary, err
 	if b.content, err = contentOf(ctx, p.root, b.file); err != nil {
 		return nil, err
 	}
+	started, err := groups.Started(b.file)
+	if err != nil {
+		return nil, err
+	}
+	if a.code, err = groups.Of(a.source, started); err != nil {
+		return nil, err
+	}
 	// The unit of the program can have been kept, and then its record is from the files as they were when the engine looked, which is
 	// after this program began.
 	b.doubt = changedSince(a.source, p.began)

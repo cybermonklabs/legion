@@ -2,12 +2,12 @@
 // is what the process ran, as the program's own functions said it (package flags), and it holds for all of its tests together.
 //
 // A process is left out only where a run of it was recorded, where the program is built the same way and starts the same way, and
-// where everything that ran is the code it was. What the analysis of the source says is used for one thing: to tell what a
-// declaration is made of. It never says that something did not run.
+// where everything that ran is the code it was. What the analysis of the source says is used for two things: to tell what a
+// declaration is made of, and in which order the start-up code of one package runs. It never says that something did not run. Which
+// packages have start-up code, and in which order they start, the built program says (Started).
 package groups
 
 import (
-	"container/heap"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -33,7 +33,9 @@ type Program struct {
 	// Build covers the toolchain, its settings and the version of each module.
 	Build string
 	// Start covers what runs before the first test, in its order, and StartByUse the same without the variables that only
-	// their users can see. Of such a variable it has the place alone, where its value can depend on what ran before it.
+	// their users can see. Of such a variable it has the place alone, where its value can depend on what ran before it. Both have
+	// the place alone of a variable whose first value the compiler makes at the start without running code of ours, such as a map
+	// literal: only its users see what it holds, but code that gets to it before has found it empty.
 	Start, StartByUse string
 	// Code says of each declaration what it is to a process that ran it.
 	Code map[string]string
@@ -50,8 +52,8 @@ type Record struct {
 	Ran        map[string]string   `json:"ran"`
 }
 
-// Of makes a Program of the analysis of its source.
-func Of(b *analysis.Binary) (*Program, error) {
+// Of makes a Program of the analysis of its source and of the packages that start in the built one, in their order (Started).
+func Of(b *analysis.Binary, started []string) (*Program, error) {
 	p := &Program{Unknown: b.Unknown, Build: b.Build, Code: make(map[string]string, len(b.Uses)), Tests: map[string][]string{}}
 	runs, at := map[string]bool{}, make(map[string]int32, len(b.Uses))
 	for i, u := range b.Uses {
@@ -71,20 +73,30 @@ func Of(b *analysis.Binary) (*Program, error) {
 			return nil, fmt.Errorf("no declaration holds the test %s of %s", test, b.Path)
 		}
 	}
-	order, err := startOrder(b.Starts)
-	if err != nil {
-		return nil, err
+	own := map[string][]string{}
+	for _, s := range b.Starts {
+		if s.Own {
+			path, _, _ := strings.Cut(s.ID, " ")
+			own[path] = s.Decls
+		}
 	}
 	// A package from outside is in the order by its name alone: what it runs is fixed by its version, which Build covers.
-	every, used := []string{"go-start/v1"}, []string{"go-start-by-use/v2"}
+	every, used := []string{"go-start/v2"}, []string{"go-start-by-use/v3"}
 	before := reach{b.Uses, map[int32]bool{}}
-	for _, s := range order {
-		if !s.Own {
-			every, used = append(every, s.ID), append(used, s.ID)
+	for _, path := range started {
+		decls, isOwn := own[path]
+		every, used = append(every, path), append(used, path)
+		if !isOwn {
 			continue
 		}
-		for _, id := range s.Decls {
+		if !slices.ContainsFunc(decls, func(id string) bool { return b.Uses[at[id]].Starts }) && p.Unknown == "" {
+			p.Unknown = "the built program runs start-up code of " + path + ", and its source seems to have none"
+		}
+		for _, id := range decls {
 			if !runs[id] {
+				if b.Uses[at[id]].Starts {
+					every, used = append(every, id), append(used, id)
+				}
 				continue
 			}
 			delete(runs, id)
@@ -98,6 +110,7 @@ func Of(b *analysis.Binary) (*Program, error) {
 			}
 		}
 	}
+	// The compiler left these out, since it knows what they come to. So nothing can come between them.
 	for _, id := range slices.Sorted(maps.Keys(runs)) {
 		every = append(every, id, p.Code[id])
 		if !b.Uses[at[id]].Quiet {
@@ -204,65 +217,6 @@ func hash(parts []string) string {
 		fmt.Fprintf(h, "%d:%s", len(part), part)
 	}
 	return hex.EncodeToString(h.Sum(nil))
-}
-
-// startOrder puts the packages into the order in which Go's linker starts them: at each step, of the packages whose imports have all
-// started, the one whose name sorts first (cmd/link/internal/ld/inittask.go). The linker leaves out a package that has nothing to
-// start, which for a package from outside only the built program says. So two programs with one order here have one order there only
-// where they import the same, and a caller that wants more has to read the program.
-func startOrder(all []analysis.Start) ([]analysis.Start, error) {
-	at := make(map[string]int, len(all))
-	for i, s := range all {
-		at[s.ID] = i
-	}
-	left, users := make([]int, len(all)), make([][]int, len(all))
-	ready := &byName{all: all}
-	for i, s := range all {
-		seen := map[int]bool{}
-		for _, id := range s.Imports {
-			if j, ok := at[id]; ok && j != i && !seen[j] {
-				seen[j] = true
-				left[i]++
-				users[j] = append(users[j], i)
-			}
-		}
-		if left[i] == 0 {
-			ready.next = append(ready.next, i)
-		}
-	}
-	heap.Init(ready)
-	var out []analysis.Start
-	for ready.Len() > 0 {
-		i := heap.Pop(ready).(int)
-		out = append(out, all[i])
-		for _, j := range users[i] {
-			if left[j]--; left[j] == 0 {
-				heap.Push(ready, j)
-			}
-		}
-	}
-	if len(out) != len(all) {
-		return nil, fmt.Errorf("%d of %d packages of the program can start: some import each other in a circle", len(out), len(all))
-	}
-	return out, nil
-}
-
-// byName is a heap of packages by the names of their start-up tasks.
-type byName struct {
-	all  []analysis.Start
-	next []int
-}
-
-func (h *byName) Len() int { return len(h.next) }
-func (h *byName) Less(i, j int) bool {
-	return strings.Compare(h.all[h.next[i]].ID, h.all[h.next[j]].ID) < 0
-}
-func (h *byName) Swap(i, j int) { h.next[i], h.next[j] = h.next[j], h.next[i] }
-func (h *byName) Push(x any)    { h.next = append(h.next, x.(int)) }
-func (h *byName) Pop() any {
-	x := h.next[len(h.next)-1]
-	h.next = h.next[:len(h.next)-1]
-	return x
 }
 
 // Cut puts neighbouring tests into groups of about size. tests are in the order of the source.

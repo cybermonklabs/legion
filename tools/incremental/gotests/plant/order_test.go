@@ -24,7 +24,7 @@ func TestAChangeOfThePreparedOrderTakesOneValueAway(t *testing.T) {
 	t.Setenv("GOFLAGS", "-mod=mod")
 	dir := t.TempDir()
 	low, tests := "package low\n\nimport \"errors\"\n\ntype point struct{ X int }\n\n", "package s\n\nimport (\n\t\"fmt\"\n\t\"testing\"\n\n\t\"example.com/s/internal/low\"\n)\n\n"
-	for i := range len(forms()) {
+	for i := range len(forms()) / 2 {
 		low += fmt.Sprintf("var M%d = map[string]int{\"m\": %[1]d + 1}\n\nvar (\n\tE%[1]d = errors.New(\"e%[1]d\")\n\tS%[1]d = point{%[1]d + 1}\n\tP%[1]d = &point{%[1]d + 1}\n)\n\n", i)
 		for _, name := range []string{"M", "E", "S", "P"} {
 			tests += fmt.Sprintf("func Test%s%d(t *testing.T) { fmt.Println(\"says %[1]s%[2]d\", low.%[1]s%[2]d) }\n\n", name, i)
@@ -50,7 +50,7 @@ func TestAChangeOfThePreparedOrderTakesOneValueAway(t *testing.T) {
 		for _, m := range saysLine.FindAllStringSubmatch(string(out), -1) {
 			said[m[1]] = m[2]
 		}
-		if len(said) != 4*len(forms()) {
+		if len(said) != len(forms())/2*4 {
 			t.Fatalf("the program said %d things\n%s", len(said), out)
 		}
 		return said

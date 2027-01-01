@@ -23,7 +23,8 @@ import (
 // program is a test program as the source says it.
 type program struct {
 	source *analysis.Binary
-	code   *groups.Program
+	// code is there as soon as the program is built.
+	code *groups.Program
 	// settings are those of the go command that builds it, and dir the directory in which the tests run.
 	settings map[string]string
 	dir      string
@@ -60,9 +61,6 @@ func (p *plugin) analyse(ctx context.Context, of listed) (*program, error) {
 		return nil, err
 	}
 	if a.source, err = analysis.Load(ctx, p.root, of.Path, o); err != nil {
-		return nil, err
-	}
-	if a.code, err = groups.Of(a.source); err != nil {
 		return nil, err
 	}
 	rests, complete := restsOn(p.root, a.source, a.settings)
