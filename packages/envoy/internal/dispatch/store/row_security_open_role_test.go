@@ -17,7 +17,7 @@ import (
 // stillOpenToRequests names the relations whose class declares no request and on which requests hold rights until a
 // later migration takes them away.
 var stillOpenToRequests = []string{
-	"check_run_post_attempts", "check_run_verdicts", "ci_event_parked", "ci_receipt_uncovered",
+	"check_run_post_attempts", "check_run_verdicts", "ci_event_parked", "ci_receipt_uncovered", "ci_repair_outbox",
 	"delivery_owed_envelopes", "merge_bot_judgements", "merge_bot_marks", "merge_bot_outcome_claims", "merge_bot_runner_events",
 	"merge_bot_runner_events_parked", "merge_bot_staging_claims", "merge_bot_tree_claims", "merge_group_cancel_calls",
 	"merge_group_cancel_events", "merge_group_cancel_runs", "merge_window_base_moves_owed",
