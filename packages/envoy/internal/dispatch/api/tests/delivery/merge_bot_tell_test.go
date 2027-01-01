@@ -291,6 +291,66 @@ func TestMergeBotTellerTellsAnUntestedTreeOnce(t *testing.T) {
 	}
 }
 
+// A merge that did not give the tested change tells the issue that its pull request claimed when the
+// bot merged it (R6, "tells the member's owner"). A pull request linked to another issue after its
+// staging started merges under that issue, since the landing's guard reads the claim at the merge,
+// so that issue is the one told, not the claim that the staging started with.
+func TestMergeBotTellerTellsTheIssueThatAMergeLandedUnder(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := t.Context()
+	head := strings.Repeat("b", 40)
+	for _, sql := range []string{
+		`insert into projects(key,name,default_assignee,visibility,owner) values('HIDDEN','Hidden project','alice','private','alice')`,
+		`insert into issues(key,project_key,number,title,status,created_by,rank) values('HIDDEN-1','HIDDEN',1,'Hidden issue','todo','{"kind":"user","id":"alice"}','U')`,
+		`insert into projects(key,name,default_assignee) values('NEXT','Next project','alice')`,
+		`insert into issues(key,project_key,number,title,status,created_by,rank) values('NEXT-1','NEXT',1,'Next issue','todo','{"kind":"user","id":"alice"}','V')`,
+		`insert into pull_request_heads(repo,number,head_sha,head_ref,base_ref,state,url,checked_at) values('acme/widgets',2,'` + head + `','branch-2','main','open','https://github.com/acme/widgets/pull/2',now())`,
+		`insert into issue_external_links(issue_key,url,kind) values('NEXT-1','https://github.com/acme/widgets/pull/2','pull_request')`,
+	} {
+		if _, err := database.Pool.Exec(ctx, sql); err != nil {
+			t.Fatalf("%v\n%s", err, sql)
+		}
+	}
+	s := mergebotstore.New(database.Pool)
+	staging := mergebot.Staging{Repo: "acme/widgets", ID: uuid.Must(uuid.NewV7()), Group: uuid.Must(uuid.NewV7()), BaseSHA: "base", StartedMode: mergebot.ModeLand,
+		Members: []mergebot.Member{{Number: 2, Head: head, Rank: mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: "HIDDEN-1", Project: "HIDDEN"}}}}
+	if ok, err := s.StartStaging(ctx, staging, nil); !ok || err != nil {
+		t.Fatalf("StartStaging = %t %v", ok, err)
+	}
+	if ok, err := s.RecordStagingBuild(ctx, staging.Repo, staging.ID, "sha", "tree", []string{"sha"}); !ok || err != nil {
+		t.Fatalf("RecordStagingBuild = %t %v", ok, err)
+	}
+	if ok, err := s.IntendPush(ctx, staging.Repo, staging.ID, 0, 0, mergebot.StagingPush{N: 1, Ref: "automation/merge-bot/" + staging.ID.String() + "/1", Reason: mergebot.PushFirst}); !ok || err != nil {
+		t.Fatalf("IntendPush = %t %v", ok, err)
+	}
+	if ok, err := s.MarkPushSent(ctx, staging.Repo, staging.ID, 1); !ok || err != nil {
+		t.Fatalf("MarkPushSent = %t %v", ok, err)
+	}
+	if ok, err := s.RecordStagingRun(ctx, staging.Repo, staging.ID, 1, 101); !ok || err != nil {
+		t.Fatalf("RecordStagingRun = %t %v", ok, err)
+	}
+	if ok, err := s.EndStaging(ctx, staging.Repo, staging.ID, 1, 101, mergebot.StagingPassed, nil, nil, mergebot.ModeLand); !ok || err != nil {
+		t.Fatalf("EndStaging = %t %v", ok, err)
+	}
+	id, err := s.IntendMerge(ctx, staging.Repo, staging.ID, staging.Members, "base")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PostedSuccess(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	layers := []mergebot.MergeLayer{{Number: 2, Head: head, Commit: strings.Repeat("c", 40), Parent: "base", Tree: "merged-tree"}}
+	if err := s.ConfirmMerge(ctx, id, layers, false); err != nil {
+		t.Fatal(err)
+	}
+	recordTestedTree(t, s, id, layers, "tested-tree")
+	owed, err := s.UntoldMerges(ctx, staging.Repo, 10)
+	if err != nil || len(owed) != 1 || owed[0].IssueKey != "NEXT-1" {
+		t.Fatalf("owed notices = %+v (%v); want one to NEXT-1, the issue #2 merged under", owed, err)
+	}
+}
+
 func TestMergeBotTellerRollsBackAQueuedCommentFailure(t *testing.T) {
 	t.Parallel()
 	teller, database, left := newTellerCase(t, mergebot.ModeStage)
