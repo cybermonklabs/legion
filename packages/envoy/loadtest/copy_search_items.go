@@ -251,6 +251,10 @@ func copySearchIndexSet(opts copyOptions) copyIndexSet {
 	}
 }
 
+const copySearchNotesEmptySQL = `do $$ begin
+	if to_regclass('public.search_items_unwritten') is not null then truncate public.search_items_unwritten; end if;
+end $$`
+
 // writeSearchItems writes the row of every item of the copy, which the server's own worker writes
 // one batch at a time under one lock.
 func (mp *copyMultiplier) writeSearchItems(ctx context.Context, logger *log.Logger, opts copyOptions) (err error) {
@@ -301,6 +305,10 @@ func (mp *copyMultiplier) writeSearchItems(ctx context.Context, logger *log.Logg
 	_, err = mp.runStep(ctx, copyStepSearch, "", 0, func(tx pgx.Tx) error {
 		if err := mp.checkIndexesBuilt(ctx, tx, set); err != nil {
 			return err
+		}
+		// Each BM25 index is built from the rows that the notes name, and the copy writes none after it.
+		if _, err := tx.Exec(ctx, copySearchNotesEmptySQL); err != nil {
+			return fmt.Errorf("empty the notes of rows that no index holds on disk: %w", err)
 		}
 		_, err := tx.Exec(ctx, "drop schema if exists "+copyScratchSchema+" cascade")
 		return err

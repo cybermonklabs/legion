@@ -65,9 +65,7 @@ var copySearchFillWordSteps = []struct {
 		`insert into public.search_items_bm25_terms (kind, id, lexemes, counts, length, stamp) select t.kind, t.id, t.lexemes, t.counts, t.length, f.stamp
 			from loadtest_fills.search_terms t cross join (select public.search_items_bm25_fingerprint(public.search_items_bm25_config()) as stamp) f order by 1, 2`,
 		`drop table loadtest_fills.search_terms`,
-		`do $$ begin
-			if to_regclass('public.search_items_unwritten') is not null then truncate public.search_items_unwritten; end if;
-		end $$`,
+		copySearchNotesEmptySQL,
 		`alter table public.search_items enable trigger search_items_word_counts_insert, enable trigger search_items_bm25_terms_insert`,
 	}},
 }
