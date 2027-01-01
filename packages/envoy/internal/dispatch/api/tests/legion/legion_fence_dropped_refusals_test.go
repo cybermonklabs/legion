@@ -149,6 +149,7 @@ func TestACloseWhoseReadOfCITheFenceRefusedAnswersThatRefusal(t *testing.T) {
 	for _, row := range []struct {
 		name            string
 		closed, limited bool
+		refused         bool
 		write           func(issue string, sequence int) (method, path string, body map[string]any)
 	}{
 		{name: "another writer changed the issue", write: func(issue string, sequence int) (string, string, map[string]any) {
@@ -162,6 +163,9 @@ func TestACloseWhoseReadOfCITheFenceRefusedAnswersThatRefusal(t *testing.T) {
 		{name: "the daemon at the new epoch made the same verified close", closed: true, limited: true, write: func(issue string, sequence int) (string, string, map[string]any) {
 			return http.MethodPost, "/api/v2/issues/" + issue + "/close", map[string]any{"request_id": uuid.NewString(), "expected_revision": sequence}
 		}},
+		{name: "the daemon at the new epoch repeated a verified close that a check had refused", closed: true, limited: true, refused: true, write: func(issue string, sequence int) (string, string, map[string]any) {
+			return http.MethodPost, "/api/v2/issues/" + issue + "/close", map[string]any{"request_id": uuid.NewString(), "expected_revision": sequence}
+		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -171,7 +175,14 @@ func TestACloseWhoseReadOfCITheFenceRefusedAnswersThatRefusal(t *testing.T) {
 			}
 			requireFenceAnswer(t, "the raise to 2", ci.Serve(ci.raiseBy(t, fenceTestProject, 2)), fenceTestProject, 2)
 			method, path, body := row.write(ci.issue, apitest.IssueLastSeq(t, ci.Database, ci.issue))
-			ci.runs.Set(ci.head, ci.passed, apitest.CompletedRun(32, apitest.CiCheckRun, "success"))
+			if row.refused {
+				ci.mergePulls(t)
+				ci.rerun(t, apitest.CompletedRun(32, apitest.CiCheckRun, "failure"))
+				requireFenceRefusal(t, "the close that a failed check refuses", ci.Serve(ci.daemonWrite(t, method, path, 2, body)), http.StatusConflict, apicode.CloseCheckFailed.Name(), "")
+				ci.passed = apitest.CompletedRun(33, apitest.CiCheckRun, "success")
+				ci.rerun(t, ci.passed)
+			}
+			ci.runs.Set(ci.head, ci.passed, apitest.CompletedRun(34, apitest.CiCheckRun, "success"))
 			reached := make(chan struct{})
 			released, release := apitest.HeldUntilReleased(t)
 			ci.onList(func(w http.ResponseWriter, r *http.Request) {
@@ -195,7 +206,7 @@ func TestACloseWhoseReadOfCITheFenceRefusedAnswersThatRefusal(t *testing.T) {
 			requireFenceAnswer(t, "the raise to 3 while GitHub lists the runs", ci.Serve(ci.raiseBy(t, fenceTestProject, 3)), fenceTestProject, 3)
 			if row.closed {
 				ci.runs.Set(ci.head, ci.passed)
-				if row.limited {
+				if row.limited && !row.refused {
 					ci.mergePulls(t)
 				}
 				apitest.WantStatus(t, "the close by the daemon at FENCEA/3", ci.Serve(ci.daemonWrite(t, method, path, 3, body)), http.StatusOK)
@@ -208,6 +219,61 @@ func TestACloseWhoseReadOfCITheFenceRefusedAnswersThatRefusal(t *testing.T) {
 				t.Errorf("the refused read left a request for a whole read of %s, want none", asked)
 			}
 			ci.requireDone(t, ci.issue, row.closed)
+		})
+	}
+}
+
+// TestACloseWhoseStoreOfGitHubsAnswerTheFenceRefusedAnswersThatRefusal: a close by FENCEA's daemon
+// at FENCEA/2 asks GitHub for the pull requests of a commit and learns of one that no record holds.
+// A raise to 3 overtakes the transaction that stores it. Each way to close answers 409 STALE_EPOCH,
+// not 503 ISSUE_CHECKS_CHANGED, stores nothing that GitHub answered and leaves the issue open.
+func TestACloseWhoseStoreOfGitHubsAnswerTheFenceRefusedAnswersThatRefusal(t *testing.T) {
+	t.Parallel()
+	const learned = fenceCIPull + 1
+	for _, row := range []struct {
+		name  string
+		write func(issue string, sequence int) (method, path string, body map[string]any)
+	}{
+		{"the status of an issue edit", func(issue string, _ int) (string, string, map[string]any) {
+			return http.MethodPatch, "/api/v1/issues/" + issue, map[string]any{"status": "done", "actor": apitest.DaemonSessionOf(fenceTestProject)}
+		}},
+		{"a status change", func(issue string, _ int) (string, string, map[string]any) {
+			return http.MethodPost, "/api/v1/issues/" + issue + "/status-change", map[string]any{"status": "done", "actor": apitest.DaemonSessionOf(fenceTestProject)}
+		}},
+		{"an issue state write", func(issue string, _ int) (string, string, map[string]any) {
+			return http.MethodPut, "/api/v2/issues/" + issue + "/state", map[string]any{"state": "done"}
+		}},
+		{"a verified close", func(issue string, sequence int) (string, string, map[string]any) {
+			return http.MethodPost, "/api/v2/issues/" + issue + "/close", map[string]any{"request_id": uuid.NewString(), "expected_revision": sequence}
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ci := newFenceCIRig(t)
+			ci.approveChecks(t)
+			ci.mergePulls(t)
+			requireFenceAnswer(t, "the raise to 2", ci.Serve(ci.raiseBy(t, fenceTestProject, 2)), fenceTestProject, 2)
+			reached := make(chan struct{})
+			released, release := apitest.HeldUntilReleased(t)
+			ci.onPulls(func(w http.ResponseWriter, r *http.Request) {
+				close(reached)
+				<-released
+				_, _ = io.WriteString(w, apitest.OpenPullAt(learned, ci.issue)(fenceCIRepo, r.PathValue("sha")))
+			})
+			method, path, body := row.write(ci.issue, apitest.IssueLastSeq(t, ci.Database, ci.issue))
+			const key = "a-close-a-raise-overtook"
+			request := ci.daemonWrite(t, method, path, 2, body)
+			request.Header.Set(contracts.IdempotencyKeyHeader, key)
+			checks := ci.checkCounts(t)
+			answered := ci.sent(request)
+			testwait.Receive(t, "GitHub to be asked for a commit's pull requests", reached)
+			requireFenceAnswer(t, "the raise to 3 while GitHub answers", ci.Serve(ci.raiseBy(t, fenceTestProject, 3)), fenceTestProject, 3)
+			release()
+			ci.requireOvertaken(t, "the close whose store the fence refused", testwait.Receive(t, "the close", answered), checks, key)
+			if stored := apitest.CountRows(t, ci.Database, `select count(*) from pull_request_heads where repo = $1 and number = $2`, fenceCIRepo, learned); stored != 0 {
+				t.Errorf("the refused close stored %d heads of #%d, want none", stored, learned)
+			}
+			ci.requireDone(t, ci.issue, false)
 		})
 	}
 }
@@ -277,7 +343,7 @@ type fenceCIRig struct {
 	runs        *apitest.CheckRunsFake
 	issue, head string
 	passed      map[string]any
-	list        atomic.Pointer[http.HandlerFunc]
+	list, pulls atomic.Pointer[http.HandlerFunc]
 }
 
 func newFenceCIRig(t *testing.T) *fenceCIRig {
@@ -302,6 +368,16 @@ func newFenceCIRig(t *testing.T) *fenceCIRig {
 				}
 			}
 			ci.runs.Serve(w, r)
+		}},
+		apitest.GitHubRoute{Pattern: "GET /repos/{owner}/{repo}/commits/{sha}/pulls", Handler: func(w http.ResponseWriter, r *http.Request) {
+			if pulls := ci.pulls.Swap(nil); pulls != nil {
+				(*pulls)(w, r)
+				return
+			}
+			_, _ = io.WriteString(w, `[]`)
+		}},
+		apitest.GitHubRoute{Pattern: "GET /repos/{owner}/{repo}/pulls/{number}/commits", Handler: func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = io.WriteString(w, `[]`)
 		}})
 	serving.StagedCI, serving.CiRecords = true, ci.runs.Record.Reader
 	ci.fenceRig = newFenceRigOn(t, serving)
@@ -340,6 +416,14 @@ func (ci *fenceCIRig) mergePulls(t *testing.T) {
 }
 
 func (ci *fenceCIRig) onList(answer http.HandlerFunc) { ci.list.Store(&answer) }
+
+func (ci *fenceCIRig) onPulls(answer http.HandlerFunc) { ci.pulls.Store(&answer) }
+
+func (ci *fenceCIRig) rerun(t *testing.T, run map[string]any) {
+	t.Helper()
+	apitest.DeliverListenerCIRuns(t, ci.runs.Record, fenceCIRepo, fenceCIPull, ci.head, []map[string]any{run})
+	ci.runs.Set(ci.head, run)
+}
 
 func (rig *fenceRig) requireOvertaken(t *testing.T, what string, answer *httptest.ResponseRecorder, before map[string]int64, key string) {
 	t.Helper()
