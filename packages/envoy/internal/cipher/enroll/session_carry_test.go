@@ -283,7 +283,7 @@ func TestAPersonsRevokeTakesTheSessionsGrantAtOnce(t *testing.T) {
 			credential: func(string) Credential { return mintCredential(t, svc, str("ada@example.com"), nil, "signin-box") },
 			revoke: func(cred Credential) {
 				signIn := insertSignIn(t, svc, cred, "ada@example.com")
-				if _, err := svc.RevokePersonSignIn(ctx, signIn, "ada@example.com", "human:ada@example.com"); err != nil {
+				if _, err := svc.RevokePersonSignIn(ctx, signIn, "ada@example.com", ""); err != nil {
 					t.Fatalf("RevokePersonSignIn: %v", err)
 				}
 			},

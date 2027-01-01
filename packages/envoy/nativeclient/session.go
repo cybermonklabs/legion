@@ -193,7 +193,10 @@ func (s *Session) holders() []*holder {
 // word only another Claim brings it back, or one that had no answer yet: WordHeld can follow WordLost.
 // After a Release or HandBack that has gone out and has no answer yet, the claim waits for that answer.
 // A held answer still counts by its epoch after a repeat has gone out. It does not end a later Claim.
-// byForce takes the role from whoever holds it at that moment. Claim fails once End or Close was called.
+// byForce takes the role from the holder that the service names once it is asked. Where it names none, the
+// claim goes softly first: a session that has got the role by then keeps it, and the host hears WordLost with
+// it. One that this session may not see is the exception, and loses the role. Claim fails once End or Close
+// was called.
 func (s *Session) Claim(role Role, byForce bool) error {
 	if err := checkRole(role); err != nil {
 		return err

@@ -48,6 +48,7 @@ import {
   patchIssue,
   putAgentState,
   replyToMessageDelivery,
+  seedQueued,
 } from "./api";
 import { openCardRecipients } from "./ask-card";
 import { recordClipboard } from "./clipboard";
@@ -60,16 +61,17 @@ import {
   control,
   controlRow,
   displayChoice,
+  expectDisplayChosen,
   filterPicker,
   listOf,
   listTrigger,
   openDisplayMenu,
   openFilterPanel,
+  pickDisplay,
   pickFilterOption,
   pickFromList,
   shutDisplayMenu,
 } from "./filters";
-import { seedQueued } from "./foot-floats";
 import { nextFrames, settledScrollTop } from "./frames";
 import { drawer, peekTrigger } from "./inbox-drawer";
 import {
@@ -171,7 +173,7 @@ test("k-one-row: on a phone one 44px bar leads to one 44px reading strip, replac
 
 // SLOW(>=2s): asks and an unread thread seeded, then the list's New message and Options read.
 // If this test fails because it is brittle, delete it.
-test("k-bar: the phone Inbox puts its switch, Filter, View and Mark all read in Options, whose badge counts the narrowings @phone @phone-only", async ({
+test("k-bar: the phone Inbox puts its switch, its Filter and View rows and Mark all read in Options, whose badge counts the narrowings @phone @phone-only", async ({
   page,
 }) => {
   const scene = await seedPhoneBar(4);
@@ -193,7 +195,10 @@ test("k-bar: the phone Inbox puts its switch, Filter, View and Mark all read in 
   );
   const blocked = panel.getByRole("button", { name: `Blocked on you: ${scene.count} items` });
   await expect(blocked.getByText(String(scene.count), { exact: true })).toBeVisible();
-  for (const name of ["Filter", "Mark all read", "View"]) {
+  for (const name of ["Filter", "List", "Threads"]) {
+    await expect(panel.getByRole("group", { exact: true, name })).toBeVisible();
+  }
+  for (const name of ["Filter by type", "Sort by", "Thread order", "Mark all read"]) {
     await panel.getByRole("button", { exact: true, name }).click({ trial: true });
   }
   await expect(panel.getByRole("button", { exact: true, name: "New message" })).toHaveCount(0);
@@ -202,12 +207,13 @@ test("k-bar: the phone Inbox puts its switch, Filter, View and Mark all read in 
   await expect(rows).toHaveCount(scene.count);
   await expect(options).toHaveAccessibleDescription("3 active filters");
   await expect(options.getByText("3", { exact: true })).toBeVisible();
-  await options.click();
   const filter = await openFilterPanel(page);
-  const removes = filter.getByRole("button", { name: REMOVE_CHIP });
-  await expect(removes).toHaveCount(3);
-  for (const name of [/Priority.*P0/i, /Urgency.*High/i, /Type.*Question/i]) {
-    await expect(removes.filter({ hasText: name })).toBeVisible();
+  for (const [name, value] of [
+    ["Filter by priority", "PriorityP0"],
+    ["Filter by urgency", "UrgencyHigh"],
+    ["Filter by type", "TypeQuestion"],
+  ] as const) {
+    await expect(filter.getByRole("button", { exact: true, name })).toHaveText(value);
   }
 });
 
@@ -647,9 +653,9 @@ test("the three parameters this change adds ride in the address and survive a re
   await expect(control(peekBar, CONTROL.panelTrigger)).toHaveAccessibleName("Filter · 1");
   await expect(control(peekBar, CONTROL.chip), "a chip stands in the drawer's line").toHaveCount(0);
   await expect(
-    (await openFilterPanel(page, peek)).getByRole("button", { name: REMOVE_CHIP }),
+    (await openFilterPanel(page, peek)).getByRole("button", { name: "Filter by type" }),
     "the drawer's Filter panel does not list its narrowing"
-  ).toHaveCount(1);
+  ).toContainText("Question");
   await closeControlPanel(peek);
   expect(page.url(), "the drawer wrote its narrowing into the page's address").toBe(before);
 });
@@ -730,8 +736,14 @@ async function expectInboxFacetCounts(
         `with ${applied} narrowed: ${label} option ${name} has the wrong row count`
       ).toHaveAccessibleName(`${name}, ${detail}${counts.get(value) ?? 0} rows`);
     }
+    if (field === "assignee") {
+      await expect(
+        options.filter({ has: page.getByText("Everyone", { exact: true }) }),
+        `with ${applied} narrowed: Everyone is not the checked Assignee option while nobody is chosen`
+      ).toHaveAttribute("aria-selected", "true");
+    }
     await expect(options, `with ${applied} narrowed: all ${label} options`).toHaveCount(
-      INBOX_FIELD_OPTIONS[field].length
+      INBOX_FIELD_OPTIONS[field].length + (field === "assignee" ? 1 : 0)
     );
     await trigger.click();
     await expect(trigger).toHaveAttribute("aria-expanded", "false");
@@ -750,7 +762,7 @@ test("k-keep: the Inbox keeps every field, sort, grouping, view, Mark all read a
     at: await lastActivity(),
   }));
   const main = page.getByTestId("main-content");
-  const chips = control(controlRow(main), CONTROL.chip);
+  const filter = control(controlRow(main), CONTROL.panelTrigger);
   await page.goto("/?assignee=everyone");
   await expect(page.locator("[data-inbox-row]")).toHaveCount(rows.length);
   const allIds = rows.map((row) => row.id).sort();
@@ -769,7 +781,7 @@ test("k-keep: the Inbox keeps every field, sort, grouping, view, Mark all read a
       expectedIds.length
     );
     expect([...(await drawnIds(page))].sort(), `the ${field} field`).toEqual(expectedIds);
-    await expect(chips.filter({ hasText: new RegExp(`^${field}`, "i") })).not.toHaveCount(0);
+    await expect(filter, `the ${field} field's count`).toHaveAccessibleName("Filter · 2");
     await expectInboxFacetCounts(page, main, field, narrowed);
     await test.step(`main Inbox reset after ${field}`, async () => {
       await navigateInApp(page, "/?assignee=everyone");
@@ -786,12 +798,9 @@ test("k-keep: the Inbox keeps every field, sort, grouping, view, Mark all read a
   await expect(page.locator("[data-inbox-row]")).toHaveCount(rows.length);
   await pickAssignee(page, "bob");
   await closeAssigneeFilter(page);
-  await expect(
-    chips.and(
-      controlRow(main).getByRole("button", { exact: true, name: "Remove Assignee: bob filter" })
-    ),
-    "picking Bob draws no Assignee: bob chip in the Inbox bar"
-  ).toBeVisible();
+  await expect(filter, "picking Bob leaves the Inbox's Filter counting one").toHaveAccessibleName(
+    "Filter · 1"
+  );
   const bobs = rows.filter((row) => row.assignee === "bob");
   await expect(page.locator("[data-inbox-row]")).toHaveCount(bobs.length);
   expect([...(await drawnIds(page))].sort(), "the assignee control").toEqual(
@@ -802,7 +811,7 @@ test("k-keep: the Inbox keeps every field, sort, grouping, view, Mark all read a
   await page.goto("/?assignee=everyone&group=none");
   for (const sort of ["newest", "priority", "urgency", "type", "project", "assignee"] as const) {
     const menu = await openDisplayMenu(page, "View", main);
-    await displayChoice(menu, "Sort by", sort).click();
+    await pickDisplay(menu, "Sort by", sort);
     await expect(page.locator("[data-inbox-row]")).toHaveCount(rows.length);
     expect(await drawnIds(page), `the ${sort} sort`).toEqual(sortedIds(rows, sort, at));
   }
@@ -817,7 +826,7 @@ test("k-keep: the Inbox keeps every field, sort, grouping, view, Mark all read a
     "none",
   ] as const) {
     const menu = await openDisplayMenu(page, "View", main);
-    await displayChoice(menu, "Group by", group).click();
+    await pickDisplay(menu, "Group by", group);
     await expect(page.locator("[data-inbox-row]")).toHaveCount(rows.length);
     const expected =
       group === "none"
@@ -836,12 +845,8 @@ test("k-keep: the Inbox keeps every field, sort, grouping, view, Mark all read a
   await pressDone(page, "inbox");
   await expect(page).not.toHaveURL(/[?&]show=/);
   const menu = await openDisplayMenu(page, "View", main);
-  const lastOrder = menu
-    .getByRole("radiogroup", { name: "Thread order" })
-    .getByRole("radio")
-    .last();
-  await lastOrder.click();
-  await expect(lastOrder).toBeChecked();
+  await pickDisplay(menu, "Thread order", "newest");
+  await expectDisplayChosen(menu, "Thread order", "newest");
   await page.keyboard.press("Escape");
 
   await page.goto("/?assignee=everyone&group=type");
@@ -859,7 +864,9 @@ test("k-keep: the Inbox keeps every field, sort, grouping, view, Mark all read a
   await page.goto(
     `/?assignee=bob&type=question&priority=P0&urgency=blocking&project=CORE&agent=${encodeURIComponent(THREAD_SESSION.session_id)}&q=rule&sort=priority&group=type&show=done`
   );
-  await expect(controlRow(main).getByRole("button", { name: /^Remove Asks from / })).toBeVisible();
+  await expect(
+    controlRow(main).getByRole("button", { exact: true, name: "Filter · 6" })
+  ).toBeVisible();
   await controlRow(main).getByRole("button", { exact: true, name: "Clear filters" }).click();
   await expect(page).not.toHaveURL(/[?&]agent=/);
   const address = new URL(page.url());
@@ -1035,7 +1042,7 @@ test("k-keep: the project List keeps its grouping, columns, pager, layout and ke
   await expect(page).toHaveURL(/[?&]size=100/);
 
   const menu = await openDisplayMenu(page, "View", main);
-  await displayChoice(menu, "Group by", "status").click();
+  await pickDisplay(menu, "Group by", "status");
   await expect(page).toHaveURL(/[?&]group=status/);
   await page.keyboard.press("Escape");
 
@@ -1219,7 +1226,7 @@ test("k-keep: the priorities page keeps its search, column filter and chip, grou
   await expect(rows).toHaveCount(3);
 
   const menu = await openDisplayMenu(page, "View", table);
-  await displayChoice(menu, "Group by", "owner").click();
+  await pickDisplay(menu, "Group by", "owner");
   await expect(page).toHaveURL(/[?&]p\.group=owner/);
   await page.keyboard.press("Escape");
   await expect(
@@ -1268,7 +1275,7 @@ test("k-keep: the priorities page keeps its search, column filter and chip, grou
   await expect(statusChip).toHaveCount(0);
   await expect(workChips, "the Status filter's chip stayed in the bar").toHaveCount(0);
   const workMenu = await openDisplayMenu(page, "View", main);
-  await displayChoice(workMenu, "Group by", "status").click();
+  await pickDisplay(workMenu, "Group by", "status");
   await expect(page).toHaveURL(/[?&]w\.group=status/);
   await page.keyboard.press("Escape");
   await control(work, CONTROL.columnsMenu).click();
@@ -2107,9 +2114,8 @@ async function openSeededDrawer(page: Page, phone: boolean) {
   }));
   const peek = drawer(page);
   const listed = peek.locator("[data-inbox-row]");
-  const chips = page
-    .getByRole("dialog", { name: "Filter" })
-    .getByRole("button", { name: REMOVE_CHIP });
+  const fieldRow = (field: string) =>
+    page.getByRole("button", { exact: true, name: `Filter by ${field}` });
   const drawerTrigger = control(controlRow(peek), CONTROL.panelTrigger);
   const rowOf = (id: string) => peek.locator(`[data-inbox-row="${id}"]`);
   const idsOf = (match: (row: ViewRow) => boolean) =>
@@ -2151,9 +2157,16 @@ async function openSeededDrawer(page: Page, phone: boolean) {
     people.getByRole("option", { exact: true, name: "bob" }),
     "no count beside a person the reader's own list does not hold"
   ).toHaveCount(1);
-  await people
-    .getByRole("option", { exact: true, name: `alice, you, ${alices.length} rows` })
-    .click();
+  await expect(
+    people.getByRole("option", { exact: true, name: `alice, you, ${alices.length} rows` }),
+    "the reader, checked in the reader's own list"
+  ).toHaveAttribute("aria-selected", "true");
+  // Unchecking the last person goes back to the reader's own list: Clear assignee is everyone.
+  await page.getByRole("button", { exact: true, name: "Clear assignee" }).click();
+  await expect(
+    people.getByRole("option", { exact: true, name: "Everyone" }),
+    "Clear assignee checks Everyone"
+  ).toHaveAttribute("aria-selected", "true");
   await expect(
     people.getByRole("option", { exact: true, name: "bob, 1 rows" }),
     "the count beside a person"
@@ -2162,14 +2175,14 @@ async function openSeededDrawer(page: Page, phone: boolean) {
   await closeControlPanel(peek);
   await expect(listed, "the assignee control").toHaveCount(rows.length);
   await openFilterPanel(page, peek);
-  await expect(chips.filter({ hasText: "Assignee: everyone" })).toHaveCount(1);
+  await expect(fieldRow("assignee")).toHaveText("AssigneeEveryone");
   await closeControlPanel(peek);
   return {
     at,
     bar,
-    chips,
     copied,
     drawerTrigger,
+    fieldRow,
     idsOf,
     listed,
     peek,
@@ -2185,7 +2198,7 @@ async function openSeededDrawer(page: Page, phone: boolean) {
 test("k-keep: the Inbox drawer keeps every field, sort, grouping, count and key it had @phone", async ({
   page,
 }, testInfo) => {
-  const { at, bar, chips, copied, idsOf, listed, peek, rowOf, rows, search, seeded } =
+  const { at, bar, copied, fieldRow, idsOf, listed, peek, rowOf, rows, search, seeded } =
     await openSeededDrawer(page, isPhoneProject(testInfo));
 
   for (const [field, value, chip, matches] of [
@@ -2199,8 +2212,9 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count and key 
     await expect(listed, `the drawer's ${field} field`).toHaveCount(expected.length);
     expect((await drawnIds(peek)).sort(), `the drawer's ${field} field`).toEqual(expected);
     await openFilterPanel(page, peek);
-    await expect(chips.filter({ hasText: chip }), `the ${field} field's chip`).toHaveCount(1);
-    await chips.filter({ hasText: chip }).click();
+    await expect(fieldRow(field), `the ${field} field's row`).toHaveText(chip.replace(": ", ""));
+    await fieldRow(field).click();
+    await page.getByRole("button", { exact: true, name: `Clear ${field}` }).click();
     await closeControlPanel(peek);
     await expect(listed).toHaveCount(rows.length);
   }
@@ -2218,16 +2232,17 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count and key 
   await test.step("Inbox drawer reset after priority cross-count", async () => {
     await typeTrigger.click();
     await expect(page.getByRole("listbox", { name: "Type options" })).toHaveCount(0);
-    await chips.filter({ hasText: "Priority: P0" }).click();
+    await fieldRow("priority").click();
+    await page.getByRole("button", { exact: true, name: "Clear priority" }).click();
     await closeControlPanel(peek);
     await expect(listed).toHaveCount(rows.length);
   });
 
-  await displayChoice(await openDisplayMenu(page, "View", peek), "Group by", "none").click();
+  await pickDisplay(await openDisplayMenu(page, "View", peek), "Group by", "none");
   for (const sort of ["newest", "priority", "urgency", "type", "project", "assignee"] as const) {
     const menu = await openDisplayMenu(page, "View", peek);
-    await displayChoice(menu, "Sort by", sort).click();
-    await expect(displayChoice(menu, "Sort by", sort)).toBeChecked();
+    await pickDisplay(menu, "Sort by", sort);
+    await expectDisplayChosen(menu, "Sort by", sort);
     await expect
       .poll(() => drawnIds(peek), { message: `the drawer's ${sort} sort` })
       .toEqual(sortedIds(rows, sort, at));
@@ -2242,7 +2257,7 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count and key 
     "none",
   ] as const) {
     const menu = await openDisplayMenu(page, "View", peek);
-    await displayChoice(menu, "Group by", group).click();
+    await pickDisplay(menu, "Group by", group);
     const expected =
       group === "none"
         ? []
@@ -2255,7 +2270,7 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count and key 
       .poll(() => bandHeadings(peek), { message: `the drawer's ${group} grouping` })
       .toEqual(expected);
   }
-  await displayChoice(await openDisplayMenu(page, "View", peek), "Sort by", "newest").click();
+  await pickDisplay(await openDisplayMenu(page, "View", peek), "Sort by", "newest");
   await shutDisplay(peek);
   await expect.poll(() => drawnIds(peek)).toEqual(sortedIds(rows, "newest", at));
 
@@ -2328,12 +2343,10 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count and key 
 test("k-keep: the Inbox drawer keeps every view, bulk action, Blocked on you, Clear filters and stored choice it had, and its e and o keys @phone", async ({
   page,
 }, testInfo) => {
-  const { bar, chips, drawerTrigger, listed, peek, rowOf, search, seeded } = await openSeededDrawer(
-    page,
-    isPhoneProject(testInfo)
-  );
-  await displayChoice(await openDisplayMenu(page, "View", peek), "Group by", "none").click();
-  await displayChoice(await openDisplayMenu(page, "View", peek), "Sort by", "newest").click();
+  const { bar, drawerTrigger, fieldRow, listed, peek, rowOf, search, seeded } =
+    await openSeededDrawer(page, isPhoneProject(testInfo));
+  await pickDisplay(await openDisplayMenu(page, "View", peek), "Group by", "none");
+  await pickDisplay(await openDisplayMenu(page, "View", peek), "Sort by", "newest");
   await shutDisplay(peek);
 
   const more = controlRow(peek).getByRole("button", { exact: true, name: "More" });
@@ -2428,11 +2441,13 @@ test("k-keep: the Inbox drawer keeps every view, bulk action, Blocked on you, Cl
     ["Sort by", "priority"],
     ["Group by", "type"],
   ] as const) {
-    await displayChoice(menu, section, value).click();
+    await pickDisplay(menu, section, value);
   }
   await shutDisplay(peek);
   await openFilterPanel(page, peek);
-  await expect(chips, "the narrowing Clear filters is to take off").toHaveText([/Type: Question/]);
+  await expect(fieldRow("type"), "the narrowing Clear filters is to take off").toHaveText(
+    "TypeQuestion"
+  );
   await closeControlPanel(peek);
   await more.click();
   await page
@@ -2440,7 +2455,7 @@ test("k-keep: the Inbox drawer keeps every view, bulk action, Blocked on you, Cl
     .getByRole("menuitem", { exact: true, name: "Clear filters" })
     .click();
   await openFilterPanel(page, peek);
-  await expect(chips, "Clear filters left a narrowing on").toHaveCount(0);
+  await expect(fieldRow("type"), "Clear filters left a narrowing on").toHaveText("TypeAny");
   await closeControlPanel(peek);
   await expect(drawerTrigger, "Clear filters left a narrowing on").toHaveAccessibleName("Filter");
   await expect(search, "Clear filters took the words").toHaveValue("rule");
@@ -2459,17 +2474,14 @@ test("k-keep: the Inbox drawer keeps every view, bulk action, Blocked on you, Cl
     ["Sort by", "priority"],
     ["Group by", "type"],
   ] as const) {
-    await expect(
-      displayChoice(kept, section, value),
-      `Clear filters took the ${section}`
-    ).toBeChecked();
+    await expectDisplayChosen(kept, section, value);
   }
   await shutDisplay(peek);
 
   await pressDone(page, "inbox", peek);
   const view = await openDisplayMenu(page, "View", peek);
-  await displayChoice(view, "Group by", "priority").click();
-  await displayChoice(view, "Thread order", "newest").click();
+  await pickDisplay(view, "Group by", "priority");
+  await pickDisplay(view, "Thread order", "newest");
   await shutDisplay(peek);
   await search.fill("");
   const p0 = peek.getByTestId("inbox-list").locator("h2 button").filter({ hasText: /^P0 / });
@@ -2480,10 +2492,7 @@ test("k-keep: the Inbox drawer keeps every view, bulk action, Blocked on you, Cl
   await peekTrigger(page).click();
   await expect(listed.first()).toBeVisible();
   await expect(p0, "the folded band, after a reload").toHaveAttribute("aria-expanded", "false");
-  await expect(
-    displayChoice(await openDisplayMenu(page, "View", peek), "Thread order", "newest"),
-    "the thread order, after a reload"
-  ).toBeChecked();
+  await expectDisplayChosen(await openDisplayMenu(page, "View", peek), "Thread order", "newest");
   await shutDisplay(peek);
 
   const mirror = seeded((row) => row.type === "question" && row.priority === "P1");
