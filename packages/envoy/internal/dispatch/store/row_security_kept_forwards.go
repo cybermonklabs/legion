@@ -1,8 +1,8 @@
+//go:build testhooks
+
 package store
 
 import "strings"
-
-const keptDeliveryForwards = "kept_delivery_forwards"
 
 // keptDeliveryForwardsStamp is the stamp of kept_delivery_forwards, which 20261231201248_kept_delivery_forwards_keys makes
 // with onePlanSettings in its own text.

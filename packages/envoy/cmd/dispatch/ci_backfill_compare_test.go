@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"slices"
@@ -251,21 +252,132 @@ func TestTheComparisonFailsOnlyWhereItNamesSomething(t *testing.T) {
 
 			code, out := rig.run("--compare")
 
-			var named []string
-			for line := range strings.Lines(out) {
-				line = strings.TrimPrefix(strings.TrimSpace(line), "ci-backfill: ")
-				for _, finding := range []string{"difference: ", "head not read: ", "receipt without a result: ", "open gap: ", "dispatch-ci-receipts "} {
-					if strings.HasPrefix(line, finding) {
-						named = append(named, line)
-					}
+			requireNamed(t, code, out, test.want)
+		})
+	}
+}
+
+func requireNamed(t *testing.T, code int, out, want string) {
+	t.Helper()
+	var named []string
+	for line := range strings.Lines(out) {
+		line = strings.TrimPrefix(strings.TrimSpace(line), "ci-backfill: ")
+		for _, finding := range []string{"difference: ", "head not read: ", "receipt without a result: ", "open gap: ", "dispatch-ci-receipts "} {
+			if strings.HasPrefix(line, finding) {
+				named = append(named, line)
+			}
+		}
+	}
+	wantCode := 0
+	if want != "" {
+		wantCode = 1
+	}
+	if got := strings.Join(named, "\n"); code != wantCode || got != want {
+		t.Errorf("the comparison exited %d and named\n%.2000s\nwant %d and\n%s", code, got, wantCode, want)
+	}
+}
+
+func TestTheComparisonLeavesOutTheRunsStartedByHand(t *testing.T) {
+	t.Parallel()
+	rig := newCompareRig(t)
+	rig.github.installation("acme", 7, 15000)
+	rig.exec(`insert into ci_event_positions (durable, worker, last_applied_seq, last_applied_published_at, last_commit_at, stream_epoch,
+			behind_since, oldest_open_published_at, fetched_published_at)
+		values ('dispatch-ci-receipts', 0, 4, now() - interval '3 hours', now() - interval '3 hours', 1,
+			now(), now() - interval '3 hours', now() - interval '3 hours')`)
+	const inProgress, unresolved = `status = 'in_progress', conclusion = '', completed_at = null`, `unresolved = true`
+
+	for n, test := range []struct {
+		name                       string
+		first                      int64
+		event, status              string
+		suiteNotStored             bool
+		publish                    string
+		gitHubBuild, gitHubRelease string
+		left                       int
+		want                       []string
+	}{
+		{name: "one that completed", first: 1000, event: "workflow_dispatch", status: "completed", left: 2},
+		{
+			name: "one that still runs", first: 2000, event: "workflow_dispatch", status: "in_progress", suiteNotStored: true, publish: inProgress, left: 2,
+		},
+		{
+			name: "one whose suite's end the record lacks", first: 3000, event: "workflow_dispatch", status: "completed", suiteNotStored: true, left: 2,
+			want: []string{`check suite 3020: GitHub completed, record suite_missing`},
+		},
+		{
+			name: "one beside a real difference", first: 4000, event: "workflow_dispatch", status: "completed", gitHubBuild: "failure", left: 2,
+			want: []string{`check "build" of suite 4010: GitHub run 4001 completed/failure, record run 4001 completed/success`},
+		},
+		{
+			name: "one with a gap", first: 5000, event: "workflow_dispatch", status: "completed", publish: unresolved, left: 2,
+			want: []string{`check "publish" of suite 5020: GitHub nothing, record run 5003 completed/success, unresolved`},
+		},
+		{
+			name: "one with a check that the record never saw end", first: 6000, event: "workflow_dispatch", status: "completed", publish: inProgress, left: 1,
+			want: []string{`check "publish" of suite 6020: GitHub nothing, record run 6003 in_progress`},
+		},
+		{
+			name: "one with a check that GitHub lists", first: 7000, event: "workflow_dispatch", status: "completed", gitHubRelease: "failure", left: 1,
+			want: []string{`check "release" of suite 7020: GitHub run 7002 completed/failure, record run 7002 completed/success`},
+		},
+		{
+			name: "a pull request's run", first: 8000, event: "pull_request", status: "completed",
+			want: []string{
+				`check "publish" of suite 8020: GitHub nothing, record run 8003 completed/success`,
+				`check "release" of suite 8020: GitHub nothing, record run 8002 completed/success`,
+			},
+		},
+		{
+			name: "a suite with no workflow run", first: 9000, status: "completed",
+			want: []string{
+				`check "publish" of suite 9020: GitHub nothing, record run 9003 completed/success`,
+				`check "release" of suite 9020: GitHub nothing, record run 9002 completed/success`,
+			},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			sha, build, suite := backfillSHA(n+1), test.first+10, test.first+20
+			rig.storeRun(sha, test.first+1, build, "build", false)
+			for i, name := range []string{"release", "publish"} {
+				statements := wholeRun(sha, test.first+2+int64(i), suite, name)
+				if test.suiteNotStored {
+					statements = statements[:1]
+				}
+				for _, statement := range statements {
+					rig.exec(statement)
 				}
 			}
-			wantCode := 0
-			if test.want != "" {
-				wantCode = 1
+			if test.publish != "" {
+				rig.exec(`update ci_check_runs set `+test.publish+` where check_run_id = $1`, test.first+3)
 			}
-			if got := strings.Join(named, "\n"); code != wantCode || got != test.want {
-				t.Errorf("the comparison exited %d and named\n%.2000s\nwant %d and\n%s", code, got, wantCode, test.want)
+			if test.event != "" {
+				rig.exec(`insert into ci_workflow_runs (run_id, run_attempt, check_suite_id, repo, head_sha, path, event, status, run_started_at,
+						updated_at, first_stored_at, last_message_at, stream_seq, stream_epoch, delivery)
+					values ($1, 1, $1, $2, $3, '.github/workflows/release.yaml', $4, $5, now(), now(), now(), now(), 1, 1, $6)`,
+					suite, backfillRepo, sha, test.event, test.status, fmt.Sprintf("seeded-run-%d", suite))
+			}
+			answer := &fakeHead{
+				runs:   []map[string]any{fakeCheckRun(test.first+1, build, sha, "build", "completed", cmp.Or(test.gitHubBuild, "success"))},
+				suites: []map[string]any{{"id": suite, "status": test.status}},
+			}
+			if test.gitHubRelease != "" {
+				answer.runs = append(answer.runs, fakeCheckRun(test.first+2, suite, sha, "release", "completed", test.gitHubRelease))
+			}
+			rig.exec(`delete from pull_request_heads where number = 2`)
+			rig.openPR(2, sha)
+			rig.github.head(sha, answer)
+
+			code, out := rig.run("--compare")
+
+			var want []string
+			for _, difference := range test.want {
+				want = append(want, "difference: acme/widgets #2 "+sha+" "+difference)
+			}
+			requireNamed(t, code, out, strings.Join(want, "\n"))
+			ofHead := fmt.Sprintf("ci-backfill: not compared: acme/widgets #2 %s: %d checks of runs started by hand\n", sha, test.left)
+			if strings.Contains(out, ofHead) != (test.left > 0) || !strings.Contains(out, fmt.Sprintf(", %d checks of runs started by hand not compared, ", test.left)) {
+				t.Errorf("the comparison wrote\n%s\nwant %d checks of runs started by hand at the head and in its last line", out, test.left)
 			}
 		})
 	}

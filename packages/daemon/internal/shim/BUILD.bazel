@@ -40,6 +40,7 @@ go_test(
         "agentsecrets_test.go",
         "config_test.go",
         "drain_test.go",
+        "omp_exit_store_test.go",
         "outbox_test.go",
         "reap_linux_test.go",
         "redial_test.go",
@@ -66,6 +67,7 @@ go_test(
     tools = [
         "git",
         "jj",
+        "omp",
     ],  # keep
     deps = [
         "//packages/daemon/internal/claim",
@@ -75,11 +77,15 @@ go_test(
         "//packages/daemon/internal/ghrepo",
         "//packages/daemon/internal/leakguard",
         "//packages/daemon/internal/leakguard/leakguardtest",
+        "//packages/daemon/internal/modelfake",
+        "//packages/daemon/internal/ompsessions",
         "//packages/daemon/internal/procgroup",
         "//packages/daemon/internal/redact",
         "//packages/daemon/internal/shimwire",
+        "//packages/daemon/internal/testbin",
         "//packages/daemon/internal/testlog",
         "//packages/daemon/internal/testpg/testdb",
+        "//packages/daemon/internal/testport",
         "//packages/daemon/internal/testtmp",
         "//packages/daemon/internal/testwait",
         "//packages/daemon/internal/workspace",
