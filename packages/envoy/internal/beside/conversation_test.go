@@ -488,8 +488,8 @@ func TestAStopWithoutAStateForTheMessage(t *testing.T) {
 }
 
 // The launcher says that it dropped the message after the end of the turn, or only during the next one, or
-// nothing at all. No request may come before the next turn: the launcher would refuse it, and no count of
-// turns shows that.
+// nothing at all. After a turn that failed, the program offers the dropped message once, and the launcher answers
+// that it is held. No other request may come before the next turn, and no count of turns shows that.
 func TestAMessageOfATurnThatEndedBadlyGoesInWithTheNextTurn(t *testing.T) {
 	t.Parallel()
 	for _, reason := range []acp.StopReason{acp.StopReasonCancelled, acp.StopReasonRefusal, legionacp.StopReasonFailed, legionacp.StopReasonInterrupted} {

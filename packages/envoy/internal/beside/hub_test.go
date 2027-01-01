@@ -188,6 +188,8 @@ func (h *hub) answer(c *hubClient, method string, id, params json.RawMessage) {
 		case known:
 		case h.turn != "":
 			c.reply(id, nil, acp.NewRequestError(-32600, "busy", map[string]string{"reason": "session_busy", "turn": h.turn}))
+		case h.held[message]:
+			c.reply(id, nil, acp.NewInvalidRequest(map[string]string{"reason": legionacp.ReasonStopped}))
 		default:
 			c.prompts[message] = id
 			h.beginLocked(message)

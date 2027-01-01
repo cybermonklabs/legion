@@ -66,9 +66,9 @@ type Message struct {
 // Conversation puts messages into the agent's conversation, in the order of the calls of Put.
 //
 // Only the launcher knows whether a message may start a turn now: a person's stop can hold it back. It says so in
-// its answer. A message that it took goes to it again only after a new join, and in the next turn after "dropped"
-// or after a stop: the launcher itself repeats what the model did not read. While the launcher takes no message at
-// all, the first one asks again for all, so they keep their order.
+// its answer. A message that it took goes to it again only after a new join, after "dropped", and in the next turn
+// after a stop that this program saw: the launcher itself repeats what the model did not read. While the launcher
+// takes no message at all, the first one asks again for all, so they keep their order.
 //
 // The launcher says each message once, when it has it and before it answers. Of one that it has from an earlier
 // connection it says nothing again. The lines of the agent's subagents come on the same connection, each with the
