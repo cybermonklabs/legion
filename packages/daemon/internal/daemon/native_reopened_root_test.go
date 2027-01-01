@@ -81,7 +81,7 @@ func TestAPersonsReopenOfADoneChildReadmitsTheRootDispatchReopensWithItAndTheChi
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			r := newBusRig(t)
-			r.cfg.Gates.Design = config.DesignGateRootIssues.Steps()
+			r.cfg.Gates.Design = config.DesignGateOff.Steps()
 			if tc.missed {
 				r.board.parkedListing = false
 				r.board.listing()
