@@ -59,9 +59,11 @@ func names(projects []string, project string) bool {
 	return len(projects) == 0 || slices.Contains(projects, project)
 }
 
-func (c *coverage) isUnsettled(project string) bool {
-	for _, r := range c.removals {
-		if r.isOpen() && r.Project == project {
+func (c *coverage) isUnsettled(project string) bool { return c.hasNewer(project, nil) }
+
+func (c *coverage) hasNewer(project string, than []string) bool {
+	for id, r := range c.removals {
+		if r.isOpen() && r.Project == project && !slices.Contains(than, id) {
 			return true
 		}
 	}
@@ -199,11 +201,7 @@ func (c *coverage) settles(ids []string, projects []string, at time.Time) {
 	since := map[string]time.Time{}
 	for _, id := range ids {
 		r := c.removals[id]
-		hasLater := false
-		for other, o := range c.removals {
-			hasLater = hasLater || o.isOpen() && o.Project == r.Project && !slices.Contains(ids, other)
-		}
-		if !r.isOpen() || hasLater {
+		if !r.isOpen() || c.hasNewer(r.Project, ids) {
 			continue
 		}
 		if was, has := since[r.Project]; !has || time.UnixMilli(r.Since).Before(was) {
