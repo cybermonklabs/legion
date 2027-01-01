@@ -72,6 +72,8 @@ func newComparisonWorld(t *testing.T, reply modeltest.Reply, change ...func(*tes
 	return w
 }
 
+func withTestHooks(options *testserver.TestServerOptions) { options.TestHooks = true }
+
 func (w *comparisonWorld) answered(issue, question, words string) string {
 	w.Helper()
 	ask := apitest.CreateSearchAsk(w.T, w.handler, issue, question, "Yes, always", "No")
@@ -760,7 +762,7 @@ func TestAskComparisonThatMeetsAnotherWriteAsksTheModelOnce(t *testing.T) {
 	} {
 		t.Run(struck.name, func(t *testing.T) {
 			t.Parallel()
-			w := newComparisonWorld(t, modeltest.Reply{Text: settlesFirst})
+			w := newComparisonWorld(t, modeltest.Reply{Text: settlesFirst}, withTestHooks)
 			w.answered(w.earlier, "May I push the rebased branch to origin?", "Yes, each time.")
 			apitest.ExpectConflict(t)
 			path := "/api/v2/issues/" + w.next + "/asks"
@@ -786,7 +788,7 @@ func TestAskComparisonThatMeetsAnotherWriteAsksTheModelOnce(t *testing.T) {
 
 func TestAskComparisonIsTiedOnceByACreateThatRunsAgain(t *testing.T) {
 	t.Parallel()
-	w := newComparisonWorld(t, modeltest.Reply{Text: settlesNone})
+	w := newComparisonWorld(t, modeltest.Reply{Text: settlesNone}, withTestHooks)
 	w.answered(w.earlier, "May I push the rebased branch to origin?", "Yes, each time.")
 	tried := w.try(nil)
 	apitest.ExpectConflict(t)
