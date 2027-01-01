@@ -1377,3 +1377,35 @@ test("after an older writer's publish, the next publish rebuilds every observed 
     model.close();
   }
 });
+
+test("a model opened in memory starts from its own migrations, and not from another model's rows", () => {
+  const probe = "SELECT name FROM sqlite_schema WHERE name = 'memory_image_probe'";
+  const applied = (model: Model) =>
+    model.db.query<{ id: string }, []>("SELECT id FROM schema_migrations ORDER BY id").all();
+  const models: Model[] = [];
+  const open = (migrations?: Parameters<typeof openModel>[1]) => {
+    const model = openModel(":memory:", migrations);
+    models.push(model);
+    return model;
+  };
+  const withProbe = () =>
+    open([{ id: "test.memory-image", sql: "CREATE TABLE memory_image_probe (x INTEGER) STRICT" }]);
+  try {
+    // A list with one more migration first: a model of the package's own list must not take its
+    // table, as it would from a copy kept for the path alone.
+    const probed = withProbe();
+    expect(probed.db.query(probe).get()).toEqual({ name: "memory_image_probe" });
+    probed.db.run("INSERT INTO memory_image_probe VALUES (1)");
+    expect(withProbe().db.query("SELECT count(*) AS n FROM memory_image_probe").get()).toEqual({
+      n: 0,
+    });
+    const first = open();
+    expect(first.db.query(probe).get()).toBeNull();
+    first.db.run("INSERT INTO issues VALUES ('DEMO-1', 'DEMO', NULL, NULL)");
+    const second = open();
+    expect(second.db.query("SELECT count(*) AS n FROM issues").get()).toEqual({ n: 0 });
+    expect(applied(second)).toEqual(applied(first));
+  } finally {
+    for (const model of models) model.close();
+  }
+});

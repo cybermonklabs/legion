@@ -40,8 +40,23 @@ processRow(
     // Each store read holds its worker longer than the row runs, so only the pool's kill at the
     // deadline ends the comparison.
     const config = { directory, database, holdMs: 60_000 };
-    // The service's default ACTIVITY_READ_WORKERS: two reads of the read model at once.
-    const pool = await startReadPool({ size: 2, spawn: laneReader(config) });
+    // The service's default ACTIVITY_READ_WORKERS: two reads of the read model at once. Each
+    // worker's kill is timed where the pool sends it, not where a poll sees the process gone,
+    // which a loaded machine can put after the read beside it ends.
+    const spawn = laneReader(config);
+    const killedAt = new Map<number, number>();
+    const pool = await startReadPool({
+      size: 2,
+      spawn: (receive, lane) => {
+        const worker = spawn(receive, lane);
+        const kill = worker.kill.bind(worker);
+        worker.kill = (signal) => {
+          if (!killedAt.has(worker.pid)) killedAt.set(worker.pid, performance.now());
+          kill(signal);
+        };
+        return worker;
+      },
+    });
     try {
       await until("every worker to load", () => pool.health().state === "ready");
       const get = async (path: string, deadlineMs = 1_500) => {
@@ -77,10 +92,11 @@ processRow(
       expect(store.endedAt).toBeLessThan(answered.endedAt);
       expect(model.endedAt).toBeLessThan(answered.endedAt);
       await until("the comparison's worker to stop", () => !alive(Number(heldBy)));
-      const killedAt = performance.now();
+      const killed = killedAt.get(Number(heldBy));
+      if (killed === undefined) throw new Error("The pool did not kill the comparison's worker.");
       const stillServed = await across;
       expect(stillServed.status).toBe(200);
-      expect(stillServed.endedAt).toBeGreaterThan(killedAt);
+      expect(stillServed.endedAt).toBeGreaterThan(killed);
     } finally {
       await pool.close();
     }
