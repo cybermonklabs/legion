@@ -101,7 +101,7 @@ func runTests(m *testing.M, storeRun func(run func() int, from []storetest.From,
 		flag.Parse()
 	}
 	accesslog.SetOutput(io.Discard)
-	storetest.SetDefaultDecorators(asof.Decorate, apitest.PanicOnARefusalAtACut)
+	storetest.SetDefaultDecorators(apitest.KeepUnnamedBatches, asof.Decorate, apitest.PanicOnARefusalAtACut)
 	stopLogger, err := apitest.SendDefaultLoggerToFile()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "dispatch api tests: %v\n", err)
