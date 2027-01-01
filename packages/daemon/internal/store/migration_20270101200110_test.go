@@ -10,7 +10,7 @@ import (
 
 func TestAPauseKeepsItsTaskStartsThroughRepeatedReadsUntilWithdrawalOrResume(t *testing.T) {
 	t.Parallel()
-	const version = 20270101103643
+	const version = 20270101200110
 	const issue = "LEGION-208"
 	ctx := t.Context()
 	st := emptyStore(t)

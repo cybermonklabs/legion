@@ -36,9 +36,9 @@ type acceptedMigration struct {
 }
 
 var acceptedMigrations = []acceptedMigration{{
-	version:    20270101103643,
-	path:       daemon + "/internal/store/migrations/20270101103643_pause_task_starts.up.sql",
-	fileSHA256: "0faeb0794985c176822a3a226c60fd9f2bc028002130204ff73eab570b24f532",
+	version:    20270101200110,
+	path:       daemon + "/internal/store/migrations/20270101200110_pause_task_starts.up.sql",
+	fileSHA256: "8221409906d23625e0ffadf5ece511db4c44ba2cc31ff10ce05cf4e811556fa9",
 	previous: []string{"8325873f9578cd724c4afdf7feb85467ca7fabe2", "003ec7da509f0bca792a205ddff78df129ed8d1b", "65532ff19fe49e5c794f238bd8c5996eea9bdd86", "d32d78ca9f3f664c7cd670bc11b1073ee9bd46f7",
 		"c484c76059722b8d65d657d8e97d7cbfb7a779c3", "8bf5efed8e1919009ca3bda2808a1964f1dc4bb7", "b9da5401e8382ad02b64c423ffa7b825fe1b7d23", "13c555a106b192fde83bfe443486014220725edc"},
 	findings: []string{

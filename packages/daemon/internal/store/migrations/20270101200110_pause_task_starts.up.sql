@@ -7,7 +7,7 @@
 --
 -- begin;
 -- drop table project_pause_task_starts;
--- delete from schema_version where version = 20270101103643;
+-- delete from schema_version where version = 20270101200110;
 -- commit;
 create table project_pause_task_starts (
     id bigint primary key default nextval(pg_get_serial_sequence('outbox', 'id')::regclass),
