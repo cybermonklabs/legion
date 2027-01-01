@@ -107,7 +107,7 @@ func TestUncoveredBlocksIsWhatOfARemovalTheGuardDoesNotCover(t *testing.T) {
 				removed, err = valid.BlockRemoval(idOf(test.block), nil)
 			} else {
 				var r Range
-				if r, err = FindQuote(doc, test.find, nil, nil); err != nil {
+				if r, err = FindQuote(doc, test.find, nil); err != nil {
 					t.Fatal(err)
 				}
 				removed, err = valid.TextblockRemoval(r)

@@ -70,7 +70,7 @@ func TestEagerTemplatesAreMadeBesideEachOtherUpToTheBound(t *testing.T) {
 	for range atOnce + 1 {
 		filled = append(filled, Filled{Key: filledKey(t), Fill: fill})
 	}
-	makeEagerly(raw, atOnce, nil, filled, nil, madeBeforeTests)
+	makeEagerly(raw, atOnce, nil, filled, madeBeforeTests)
 	for _, each := range filled {
 		if err := eagerError(each); err != nil {
 			t.Errorf("template %q: %v", each.Key, err)
@@ -103,7 +103,7 @@ func TestAnEagerTemplateThatFailsKeepsItsOwnErrorAndTheOnesThatStandOnItHoldNoSl
 			return nil
 		}})
 	}
-	makeEagerly(raw, 2, nil, append(slices.Clone(filled), sound), nil, madeBeforeTests)
+	makeEagerly(raw, 2, nil, append(slices.Clone(filled), sound), madeBeforeTests)
 	const own = "fill template database: the base's own failure"
 	if err := eagerError(base); err == nil || err.Error() != own {
 		t.Errorf("the template that fails answers the error %v, want %q", err, own)
