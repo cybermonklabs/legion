@@ -233,7 +233,7 @@ function loggedLine(
   }
   return records(text).find(
     (record) =>
-      record.message === message &&
+      record["message"] === message &&
       Object.entries(fields).every(([name, value]) => record[name] === value)
   );
 }
@@ -563,13 +563,13 @@ export async function startCIResultsStack(options: CIResultsStackOptions): Promi
         ) {
           return false;
         }
-        const healthy = await fetch(`http://${String(api.addr)}/healthz`, {
+        const healthy = await fetch(`http://${String(api["addr"])}/healthz`, {
           signal: AbortSignal.any([signal, AbortSignal.timeout(2_000)]),
         });
         if (!healthy.ok) return false;
-        apiAddresses[i] = String(api.addr);
-        proxyAddresses[i] = String(proxy.addr);
-        thumbprints[i] = String(key.thumbprint);
+        apiAddresses[i] = String(api["addr"]);
+        proxyAddresses[i] = String(proxy["addr"]);
+        thumbprints[i] = String(key["thumbprint"]);
         return true;
       });
     }
@@ -611,7 +611,7 @@ export async function startCIResultsStack(options: CIResultsStackOptions): Promi
       );
       await until(
         "Dispatch's log to hold the line of the stack's own read, which it writes after each line of a request answered before",
-        () => accessLinesAfter(dispatchLog, 0).find((line) => line.user_agent === agent)
+        () => accessLinesAfter(dispatchLog, 0).find((line) => line["user_agent"] === agent)
       );
     };
 
@@ -684,7 +684,7 @@ export async function startCIResultsStack(options: CIResultsStackOptions): Promi
             records(linesAfter(log, mark.brokers[i] ?? 0).join("\n"))
           ),
           access: accessLinesAfter(dispatchLog, mark.dispatch).filter(
-            (line) => !String(line.user_agent).startsWith(LOG_READ_AGENT)
+            (line) => !String(line["user_agent"]).startsWith(LOG_READ_AGENT)
           ),
         };
       },
@@ -797,7 +797,7 @@ async function wholeStack(): Promise<void> {
       `${shellWord(stack.agentSecrets)} result-grant -- env NO_PROXY='*' no_proxy='*' ${CLI} result --project ${stack.project} --verdict pass --check ${PROBE_CHECK} --commit ${tested}   # around the proxy`
     );
     console.log(
-      `ACTIONS_ID_TOKEN_REQUEST_TOKEN=${shellWord(forged.ACTIONS_ID_TOKEN_REQUEST_TOKEN ?? "")} ${result} --check ${PROBE_CHECK} --commit ${tested}   # a forged token`
+      `ACTIONS_ID_TOKEN_REQUEST_TOKEN=${shellWord(forged["ACTIONS_ID_TOKEN_REQUEST_TOKEN"] ?? "")} ${result} --check ${PROBE_CHECK} --commit ${tested}   # a forged token`
     );
     console.error("ci-results-stack: ready; Ctrl-C stops the stack.");
     await untilInterrupted();

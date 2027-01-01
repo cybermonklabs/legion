@@ -156,6 +156,10 @@ func (f *follows) state() listState {
 	return state
 }
 
+func (f *follows) hasDueChange(now time.Time) bool {
+	return slices.ContainsFunc(f.changes, func(c *followChange) bool { return !now.Before(c.at) && !f.isHeld(c) })
+}
+
 func (f *follows) goes(now time.Time) bool {
 	switch f.state() {
 	case listEnds:
@@ -164,7 +168,7 @@ func (f *follows) goes(now time.Time) bool {
 		return true
 	case listRests:
 		return f.call.number != 0 || f.restate.is || f.reconcile.is || f.names.isDue || f.foreignRights() || len(f.savedTopics()) > 0 && !now.Before(f.savedPause.until) ||
-			slices.ContainsFunc(f.changes, func(c *followChange) bool { return !now.Before(c.at) && !f.isHeld(c) })
+			f.hasDueChange(now)
 	}
 	return false
 }

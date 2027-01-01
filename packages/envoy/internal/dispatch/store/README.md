@@ -744,8 +744,7 @@ Run each command where the server's `DATABASE_URL` is set, with the release that
 
 2. Check what it lists for turning row security on, and make sure of what must be live by then, since no command can see it:
 
-   - Every server runs a release that gives a kept answer for an idempotency key only to a caller who sees what the answer names (`seesKept`).
-     An older one gives it to whoever holds the key, and the policies do not reach the bytes of a kept answer.
+   - Every server runs a release that judges a kept answer for an idempotency key when it is repeated, because an older one repeats it as it was stored.
 
    - Every server runs a release whose lists of agents and issues do not read `session_projects` and `session_reached_projects`.
      `dispatch_app` may not read these tables, so an older server's lists would answer 500.
@@ -781,13 +780,11 @@ Run each command where the server's `DATABASE_URL` is set, with the release that
 4. Before the first limited person, read the status until Dispatch finds nothing open.
    An older transaction that it names has to end first.
    End one that does not end by itself with `select pg_terminate_backend(<process>);`.
+   With row security on, one complete pass of the check that reads every table with rules as a request has to report in production the row that was planted for it, and no other.
+   The times of one busy hour have to stand beside those of the same hour before.
 
-   Make sure of two more things, which no command checks:
-
-   - Every route meets its time limits with row security on.
-
-   - Every pod of Dispatch that ran when row security went on has ended, in each of its deployments.
-     A rollout of all of them does that.
+   Every pod of Dispatch that ran when row security went on has to have ended, in each of its deployments, which no command checks.
+   A rollout of all of them does that.
 
 5. Before the first limited person, and before the first private project too, whether or not row security is on, make sure of what must be live by then:
 

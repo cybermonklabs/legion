@@ -76,7 +76,7 @@ var (
 		"what \"Row security switch\" in packages/envoy/internal/dispatch/store/README.md asks of the releases that are live",
 	}
 	byHandBeforeALimitedPerson = []string{
-		"every route meets its time limits with row security on",
+		"with row security on, one complete pass of the check that reads every table with rules as a request reported in production the row that was planted for it, and no other, and the times of one busy hour stood beside those of the same hour before",
 		"every pod of Dispatch that ran when row security went on has ended, in each of its deployments",
 	}
 	byHandBeforeAPrivateProject = []string{

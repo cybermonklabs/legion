@@ -1,0 +1,234 @@
+/** @stack real a row's status follows a change that the server tells an open Inbox */
+import { setLiveSessions } from "./agents";
+import {
+  createArtifactAsk,
+  createAsk,
+  createIssue,
+  createProject,
+  createProjectDocument,
+  dismissInbox,
+  getIssue,
+  patchIssue,
+} from "./api";
+import { inboxList } from "./inbox-pane";
+import {
+  agentRowId,
+  asSession,
+  holdReadMarks,
+  replyRowId,
+  seedAgentThread,
+  seedAskThread,
+  seedCommentThread,
+  THREAD_SESSION,
+} from "./inbox-threads";
+import { readPresses } from "./press-areas";
+import { expect, type Locator, type Page, test } from "./test";
+import { asUser } from "./users";
+
+interface Seeded {
+  readonly ask: string;
+  readonly askIssue: string;
+  readonly thread: string;
+  readonly threadIssue: string;
+  readonly unowned: readonly string[];
+}
+
+async function seed(): Promise<Seeded> {
+  await setLiveSessions([THREAD_SESSION]);
+  await createProject({ key: "CORE", name: "Core" });
+  const asked = await createIssue({
+    priority: 1,
+    project: "CORE",
+    title: "Replay the corrected mirror checkpoint before the maintenance window",
+  });
+  const replied = await createIssue({
+    priority: 2,
+    project: "CORE",
+    title: "Restore the delayed billing export once every archive has been copied",
+  });
+  await patchIssue(asked.key, { status: "in_progress" });
+  const ask = await createAsk(
+    asked.key,
+    { question: "Which checkpoint should we keep?", urgency: "high" },
+    asSession()
+  );
+  const thread = await seedCommentThread(replied.key, "Is the mirror current?", "It is.");
+  const runbook = await createProjectDocument("CORE", {
+    content: "# Runbook\n\nRestart it.\n",
+    name: "Runbook",
+  });
+  const documentAsk = await createArtifactAsk(
+    runbook.artifact.id,
+    { question: "Keep the runbook in the repository?" },
+    asSession()
+  );
+  const message = await seedAgentThread({ body: "Check the runbook.", replies: ["Checked."] });
+  return {
+    ask: ask.id,
+    askIssue: asked.key,
+    thread: replyRowId(thread),
+    threadIssue: replied.key,
+    unowned: [documentAsk.id, agentRowId(message)],
+  };
+}
+
+function row(page: Page, id: string): Locator {
+  return inboxList(page).locator(`[data-inbox-row="${id}"]`);
+}
+
+async function expectStatus(
+  page: Page,
+  id: string,
+  issue: string,
+  status: string,
+  words: string
+): Promise<void> {
+  expect((await getIssue(issue)).status).toBe(status);
+  const mark = row(page, id).locator("[data-inbox-row-status]");
+  await expect(mark.locator("[data-status-glyph]")).toHaveAttribute("data-status-glyph", status);
+  await expect(mark).toHaveText(`Status: ${words}`);
+}
+
+for (const width of [1440, 390]) {
+  // SLOW(>=2s): seed four kinds of row, then change two issues while the Inbox is open.
+  test(`at ${width} px a row of the Inbox draws its issue's status, follows its change and reads nothing for it${width < 1024 ? " @phone" : ""}`, async ({
+    page,
+  }) => {
+    const seeded = await seed();
+    const issueReads: string[] = [];
+    page.on("request", (request) => {
+      const { pathname } = new URL(request.url());
+      if (/^\/api\/v1\/issues\/CORE-\d+$/.test(pathname)) issueReads.push(pathname);
+    });
+    await holdReadMarks(page);
+    await page.setViewportSize({ height: 900, width });
+    await page.goto("/");
+
+    await expectStatus(page, seeded.ask, seeded.askIssue, "in_progress", "In progress");
+    await expectStatus(page, seeded.thread, seeded.threadIssue, "triage", "Triage");
+    for (const id of seeded.unowned) {
+      await expect(row(page, id)).toBeVisible();
+      await expect(row(page, id).locator("[data-status-glyph]")).toHaveCount(0);
+    }
+
+    await patchIssue(seeded.askIssue, { status: "testing" });
+    await patchIssue(seeded.threadIssue, { status: "in_progress" });
+    await expectStatus(page, seeded.ask, seeded.askIssue, "testing", "Testing");
+    await expectStatus(page, seeded.thread, seeded.threadIssue, "in_progress", "In progress");
+
+    expect(issueReads).toEqual([]);
+    await page.evaluate((key) => fetch(`/api/v1/issues/${key}`), seeded.askIssue);
+    await expect.poll(() => issueReads).toEqual([`/api/v1/issues/${seeded.askIssue}`]);
+  });
+}
+
+// SLOW(>=2s): load the Inbox once and measure its rows at four widths and two font sizes.
+test("the status keeps each row's height and its one line, between the priority and the issue's key", async ({
+  page,
+}) => {
+  const seeded = await seed();
+  await holdReadMarks(page);
+  await page.goto("/");
+  for (const font of [16, 32]) {
+    for (const width of [1440, 1024, 800, 390]) {
+      await page.setViewportSize({ height: 900, width });
+      await page.evaluate((size) => {
+        document.documentElement.style.fontSize = `${size}px`;
+      }, font);
+      for (const [what, id] of [
+        ["the question", seeded.ask],
+        ["the thread", seeded.thread],
+      ] as const) {
+        const at = `${what} at ${width} px with a ${font} px font`;
+        await expect(row(page, id).locator("[data-inbox-row-status]"), at).toBeVisible();
+        const { besidePriority, ...drawn } = await row(page, id).evaluate((element) => {
+          const part = (selector: string): HTMLElement => {
+            const found = element.querySelector<HTMLElement>(
+              `[data-inbox-row-context] ${selector}`
+            );
+            if (found === null) throw new Error(`the row draws no ${selector}`);
+            return found;
+          };
+          const middleOf = (at: DOMRect): number => at.top + at.height / 2;
+          const rem = Number.parseFloat(getComputedStyle(document.documentElement).fontSize);
+          const status = part("[data-inbox-row-status]");
+          const box = status.getBoundingClientRect();
+          const glyph = part("[data-status-glyph]").getBoundingClientRect();
+          const priority = part("[data-inbox-priority]").getBoundingClientRect();
+          const key = part("a > span").getBoundingClientRect();
+          const height = element.getBoundingClientRect().height;
+          status.style.display = "none";
+          const without = element.getBoundingClientRect().height;
+          status.style.display = "";
+          return {
+            added: height - without,
+            toKey: Math.round(((key.left - box.right) * 16) / rem),
+            offKeyMiddle: Math.round(middleOf(glyph) - middleOf(key)),
+            besidePriority: box.left >= priority.right && middleOf(box) < priority.bottom,
+          };
+        });
+        expect.soft(drawn, at).toEqual({
+          added: 0,
+          toKey: 4,
+          offKeyMiddle: 0,
+        });
+        if (font === 16) expect.soft(besidePriority, `${at}, beside the priority`).toBe(true);
+      }
+    }
+  }
+});
+
+// SLOW(>=2s): an answered question, its thread dismissed, and one load of Done.
+test("in Done the status of an answered question stands directly before the issue's key, after how it was answered", async ({
+  page,
+}) => {
+  await setLiveSessions([THREAD_SESSION]);
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ priority: 1, project: "CORE", title: "Mirror rollout" });
+  await patchIssue(issue.key, { status: "testing" });
+  const ask = await seedAskThread(issue.key, "Ship the mirror tonight?", "Shipping it now.");
+  const { dismissed } = await dismissInbox({
+    dismiss_through: new Date().toISOString(),
+    issue: issue.key,
+  });
+  expect(dismissed).toBe(1);
+  await page.setViewportSize({ height: 900, width: 1440 });
+  await page.goto("/?show=done");
+  const id = replyRowId(ask);
+  await expectStatus(page, id, issue.key, "testing", "Testing");
+  const drawn = await row(page, id).evaluate((element) =>
+    ["[data-done-handled]", "[data-inbox-row-status]", "a > span"].map((selector) => {
+      const found = element.querySelector(`[data-inbox-row-context] ${selector}`);
+      if (found === null) throw new Error(`the row draws no ${selector}`);
+      const { left, right } = found.getBoundingClientRect();
+      return { left, right };
+    })
+  );
+  const [handled, status, key] = drawn;
+  expect(Math.round((status?.left ?? 0) - (handled?.right ?? 0)), "after Answered").toBe(8);
+  expect(Math.round((key?.left ?? 0) - (status?.right ?? 0)), "before the key").toBe(4);
+});
+
+// SLOW(>=2s): one load of the Inbox on a touch screen.
+test("on a phone the copy button's 44 px press lies over neither the issue's cut title nor Dismiss", async ({
+  browser,
+}) => {
+  const seeded = await seed();
+  const context = await asUser(browser, "alice", {
+    hasTouch: true,
+    viewport: { height: 844, width: 390 },
+  });
+  try {
+    const page = await context.newPage();
+    await page.goto("/");
+    const copy = row(page, seeded.thread)
+      .locator("[data-inbox-row-actions]")
+      .getByRole("button", { name: /^Copy/ });
+    await expect(copy).toBeVisible();
+    const [read] = await readPresses(copy);
+    expect(read?.press).toEqual({ height: 44, width: 44 });
+    expect(read?.faults.filter((fault) => /^(?:covers|meets) /.test(fault))).toEqual([]);
+  } finally {
+    await context.close();
+  }
+});

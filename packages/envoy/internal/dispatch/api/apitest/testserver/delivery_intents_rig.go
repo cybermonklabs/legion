@@ -199,7 +199,7 @@ func RelayOutOfItsRetriesStepping(t *testing.T, database *store.Store, step func
 			    next_attempt_at = now()
 			where post_id = any($1::uuid[]) and state = 'pending'
 			returning event_id)
-		update events set next_attempt_at = now()
+		update event_delivery_state set next_attempt_at = now()
 		where id in (select event_id from aged) and published_at is null
 	`, posts, contracts.NoLiveSession); err != nil {
 		t.Fatalf("age the pending delivery intents of %v past the relay's retries: %v", posts, err)
