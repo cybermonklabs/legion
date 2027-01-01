@@ -758,6 +758,9 @@ not discarded merely because its deadline passed. [stagingStallReason](https://g
 uses **30 database-time minutes** for the initial build/first-send budget from staging start,
 each later push's send budget from its own intent time, and a concluded-run verdict budget from
 its first persisted completion observation. Completed jobs alone do not start the last budget.
+A GitHub-tested push whose run is still unbound stalls **40 minutes** after its send: 30 minutes
+past the 10-minute start grace, so the grace and both waits for a listed check end first, and the
+run has no result and the commit is tested again before that deadline.
 
 The stalled writer compares the evaluated [StagingProgress](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging_progress.go):
 SHA, push number, run, send time, completion time, and the number of the push's stored lost works

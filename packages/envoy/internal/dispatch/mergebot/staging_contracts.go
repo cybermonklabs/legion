@@ -17,7 +17,7 @@ type CauseReads interface {
 type StagingReads interface {
 	CauseReads
 	PullRequest(context.Context, string, int) (PullRequestState, error)
-	EventRuns(context.Context, string, string, string) ([]StagingRun, error)
+	EventRuns(context.Context, string, string, string, string) ([]StagingRun, error)
 	EventRun(context.Context, string, string, string, int64) ([]StagingRun, error)
 	RunJobs(context.Context, string, int64) ([]RunJob, error)
 	// ChecksAt reads, at the commit sha of repo, every check run of each of names from each App,

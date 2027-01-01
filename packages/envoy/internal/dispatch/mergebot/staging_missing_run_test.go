@@ -20,11 +20,11 @@ type unreadableRunListing struct {
 	listingErr error
 }
 
-func (d *unreadableRunListing) EventRuns(ctx context.Context, repo, sha, event string) ([]mergebot.StagingRun, error) {
+func (d *unreadableRunListing) EventRuns(ctx context.Context, repo, sha, event, ref string) ([]mergebot.StagingRun, error) {
 	if d.listingErr != nil {
 		return nil, d.listingErr
 	}
-	return d.StagingReads.EventRuns(ctx, repo, sha, event)
+	return d.StagingReads.EventRuns(ctx, repo, sha, event, ref)
 }
 
 func (d *unreadableRunListing) EventRun(ctx context.Context, repo, sha, event string, run int64) ([]mergebot.StagingRun, error) {
@@ -235,6 +235,39 @@ func TestStagingASentPushWithNoCompletionHasNoResultAtItsLimit(t *testing.T) {
 	for _, row := range recoveryLeft(t, r) {
 		if row.Reason != mergebot.LeftCancelledThrice || row.Test != mergebot.CIOKCheck || row.Run != 300 {
 			t.Fatalf("departure = %+v; want each member left as cancelled three times on %s in run 300", row, mergebot.CIOKCheck)
+		}
+	}
+}
+
+// A push whose run listing stays unreadable before it binds a run waits while the read fails. It
+// does not stall StagingStallAfter after its send: the start grace and both waits for a check end
+// first (spec R21), and then the run has no result, so the bot tests the same commit again. The
+// unbound stall comes StagingStallAfter past the start grace. The control: at 29 minutes the same
+// failing read ends and cancels nothing.
+func TestStagingUnboundPushWithAnUnreadableListingHasNoResultBeforeItStalls(t *testing.T) {
+	t.Parallel()
+	r := newStagingRig(t)
+	r.g.noRuns = true
+	r.step(t)
+	s := r.first(t)
+	if len(s.Pushes) != 1 || s.Pushes[0].SentAt.IsZero() || s.Pushes[0].Run != 0 {
+		t.Fatalf("the push was not sent unbound: %+v", s)
+	}
+	r.b.StagingGitHub = &unreadableRunListing{StagingReads: r.g, listingErr: errors.New("listing unavailable")}
+	for _, row := range []struct {
+		age      string
+		noResult bool
+	}{{"29 minutes", false}, {"31 minutes", true}} {
+		if _, err := r.p.Exec(t.Context(), `update merge_bot_staging_pushes set sent_at=now()-$2::interval where staging=$1`, s.ID, row.age); err != nil {
+			t.Fatal(err)
+		}
+		r.step(t)
+		got := r.first(t)
+		if row.noResult && (got.Verdict != "" || len(got.Pushes) != 2 || got.Pushes[1].Reason != mergebot.PushOutsideCancel) {
+			t.Fatalf("an unbound push whose run listing stayed unreadable %s after its send ended or stalled, not the same commit tested again: %+v", row.age, got)
+		}
+		if !row.noResult && (got.Verdict != "" || len(got.Cancels) != 0 || len(got.Pushes) != 1) {
+			t.Fatalf("an unreadable run listing ended or cancelled the push %s after its send: %+v", row.age, got)
 		}
 	}
 }

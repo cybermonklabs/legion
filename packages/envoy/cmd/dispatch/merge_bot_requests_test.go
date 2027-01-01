@@ -47,7 +47,7 @@ var mainPassCounts = map[string][requestsPasses]passCount{
 	"outcome/store_lacks_run":               {mainPass(4, 4, 1, 1), mainPass(1, 0, 1, 0), mainPass(1, 0, 1, 0)},
 	"staging/store_lacks_run":               {mainPass(5, 5, 1, 0), mainPass(3, 0, 1, 0), mainPass(3, 0, 1, 0)},
 	"event_run/store_lacks_run":             {mainPass(4, 4, 1, 0), mainPass(2, 0, 1, 0), mainPass(2, 0, 1, 0)},
-	"staging_other_rerun/store_lacks_run":   {mainPass(6, 6, 1, 1), mainPass(4, 1, 1, 1), mainPass(4, 1, 1, 1)},
+	"staging_other_rerun/store_lacks_run":   {mainPass(5, 5, 1, 1), mainPass(3, 1, 1, 1), mainPass(3, 1, 1, 1)},
 	"event_run_other_rerun/store_lacks_run": {mainPass(5, 5, 1, 1), mainPass(3, 1, 1, 1), mainPass(3, 1, 1, 1)},
 }
 
@@ -282,8 +282,12 @@ func runRequestsCase(t *testing.T, kind, record string, planting plant) []passCo
 		if ok, err := stagings.RecordStagingBuild(t.Context(), requestsRepo, id, requestsStaged, strings.Repeat("b", 40), []string{requestsStaged}); err != nil || !ok {
 			t.Fatalf("seed the staging's build: %t, %v", ok, err)
 		}
-		exec(`insert into merge_bot_staging_pushes (repo, staging, n, ref, reason, sent_at, run) values ($1, $2, 1, $3, 'first', now() - interval '20 minutes', 501)`,
-			requestsRepo, requestsStagingID, requestsRef)
+		var bound any = int64(501)
+		if otherRerun {
+			bound = nil
+		}
+		exec(`insert into merge_bot_staging_pushes (repo, staging, n, ref, reason, sent_at, run) values ($1, $2, 1, $3, 'first', now() - interval '20 minutes', $4::bigint)`,
+			requestsRepo, requestsStagingID, requestsRef, bound)
 		if stored {
 			storeRun(501, 1, requestsStaged, "push", requestsRef, "in_progress", "")
 		}
@@ -302,9 +306,11 @@ func runRequestsCase(t *testing.T, kind, record string, planting plant) []passCo
 	}
 	if kind == "staging" {
 		var waiting bool
-		if err := database.Pool.QueryRow(t.Context(), `select s.ended_at is null and (select count(*) from merge_bot_staging_pushes p where p.repo = s.repo and p.staging = s.id) = 1
-			from merge_bot_stagings s where s.repo = $1 and s.id = $2`, requestsRepo, requestsStagingID).Scan(&waiting); err != nil || !waiting {
-			t.Errorf("the staging of the running push run ended or intended another push (waiting %t, %v), want it still waiting on run 501", waiting, err)
+		var run int64
+		if err := database.Pool.QueryRow(t.Context(), `select s.ended_at is null and (select count(*) from merge_bot_staging_pushes p where p.repo = s.repo and p.staging = s.id) = 1,
+			(select coalesce(p.run, 0) from merge_bot_staging_pushes p where p.repo = s.repo and p.staging = s.id and p.n = 1)
+			from merge_bot_stagings s where s.repo = $1 and s.id = $2`, requestsRepo, requestsStagingID).Scan(&waiting, &run); err != nil || !waiting || run != 501 {
+			t.Errorf("the staging ended, intended another push or did not bind its push to run 501 (waiting %t, run %d, %v), want it waiting on run 501", waiting, run, err)
 		}
 	}
 	return counts
@@ -343,21 +349,22 @@ func logPassCounts(t *testing.T, name string, counts []passCount) {
 }
 
 // Bot.OwnCI, Bot.GitHub.MergeGroupRuns, Bot.StagingGitHub.EventRun, and Bot.OnPass followed by
-// Bot.Step on an in-flight staging whose push run is bound and running send no more GitHub
-// requests per pass than main does, against a fake GitHub that answers 304 to a matching
-// If-None-Match. Each pass lists the runs once from GitHub whatever the CI record holds: the runs
-// whole while the CI lane serves (stored), none (store_lacks_run), or the runs while the lane is
-// active and not serving (lane_not_serving). Every record is bounded by main's store_lacks_run
-// counts, main's read of GitHub. The staging's push was sent past the run grace, so a Step that
-// does not find run 501 on its ref cancels the push, which ends the staging or intends push 2; the
-// staging must still wait on its one push. In the _other_rerun kinds GitHub also lists the bot's
-// run 401 at the same commit on another staging's ref, at its second attempt, and cannot read its
-// first attempt: the bound run's read answers run 501 all the same. Each Step pass
-// reads the run's jobs, so a Step that does nothing fails. A case with no recorded main count
-// fails. Two planted controls check the bound: a pass that sends its first request again without
-// If-None-Match (planted_excess) is over it, and a pass that sends one runs listing again with the
-// ETag GitHub answered (planted_not_modified) is over it in total and listings alone, its charged
-// count unchanged.
+// Bot.Step on an in-flight staging whose push run is running send no more GitHub requests per pass
+// than main does, against a fake GitHub that answers 304 to a matching If-None-Match. Each pass
+// lists the runs once from GitHub whatever the CI record holds: the runs whole while the CI lane
+// serves (stored), none (store_lacks_run), or the runs while the lane is active and not serving
+// (lane_not_serving). Every record is bounded by main's store_lacks_run counts, main's read of
+// GitHub. The staging's push was sent past the run grace, so a Step that does not find run 501 on
+// its ref cancels the push, which ends the staging or intends push 2; the staging must still wait
+// on its one push, bound to run 501. In the _other_rerun kinds GitHub also lists the bot's run 401
+// at the same commit on another staging's ref, at its second attempt, and cannot read its first
+// attempt: the bound run's read answers run 501 all the same, and the staging, whose push starts
+// unbound there, finds run 501 on its ref and binds it. Each Step pass reads the run's jobs, the
+// pass that binds the run included, so a Step that does nothing fails. A case with no recorded main
+// count fails. Two planted controls check the bound: a pass that sends its first request again
+// without If-None-Match (planted_excess) is over it, and a pass that sends one runs listing again
+// with the ETag GitHub answered (planted_not_modified) is over it in total and listings alone, its
+// charged count unchanged.
 func TestMergeBotPassesSendNoMoreGitHubRequestsThanMain(t *testing.T) {
 	t.Parallel()
 	for _, kind := range []string{"window", "outcome", "staging", "event_run", "staging_other_rerun", "event_run_other_rerun"} {

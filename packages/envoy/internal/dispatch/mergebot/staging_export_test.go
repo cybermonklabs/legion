@@ -36,6 +36,25 @@ func ExpireStagingRefusalLogForTest(b *Bot, repo, permission string) {
 // its last read of them failed, zero where none failed.
 func RulesRetryAtForTest(b *Bot, repo string) time.Time { return b.rulesFailures[repo].until }
 
+// A GitHub tester's push still unbound StagingStallAfter past the start grace after its send
+// stalls. The control: StagingStallAfter after the send it does not, since the start grace and both
+// waits for a listed check may not have ended, and then the run has no result (spec R21). A build
+// tester binds no GitHub run, so its sent push stays unbound while its build runs and must not stall.
+func TestStagingUnboundSendStallsOnlyAGitHubTester(t *testing.T) {
+	t.Parallel()
+	sent := time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC)
+	for _, tester := range []string{TesterGitHub, "", TesterBuild} {
+		s := Staging{SHA: "sha", Tester: tester, Pushes: []StagingPush{{N: 1, SentAt: sent}}}
+		if got := stagingStallReason(s, sent.Add(StagingStallAfter)); got != "" {
+			t.Errorf("tester %q: stall reason %q at StagingStallAfter after an unbound send, before the start grace and both check waits end", tester, got)
+		}
+		got := stagingStallReason(s, sent.Add(StagingRunGrace+StagingStallAfter))
+		if want := tester != TesterBuild; (got != "") != want {
+			t.Errorf("tester %q: stall reason %q at StagingStallAfter past the start grace after an unbound send, want a stall %t", tester, got, want)
+		}
+	}
+}
+
 func TestMergeBotStagingSplitsAtTheNearestWholeUnitBoundary(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
