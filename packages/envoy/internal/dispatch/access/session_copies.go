@@ -14,9 +14,23 @@ import (
 // member is limited or of a kind that this build does not know. A statement reads it for a caller that asks
 // nothing more of an event that everybody sees.
 func SomebodyMissesSQL(keyExpr string) string {
-	return Marker + `SomebodyMissesSQL */ (` + AnyPrivateProjectSQL + ` and exists (
-		select from public.projects named where named.key = ` + keyExpr + ` and named.visibility = 'private')
+	return Marker + `SomebodyMissesSQL */ (` + AnyPrivateProjectSQL + ` and ` + PrivateProjectSQL(keyExpr) + `
 	or exists (select from public.people where member_kind is distinct from 'full'))`
+}
+
+// PrivateProjectSQL says whether the project that keyExpr names is private. One that is not there is not.
+func PrivateProjectSQL(keyExpr string) string {
+	return Marker + `PrivateProjectSQL */ exists (
+		select from public.projects named where named.key = ` + keyExpr + ` and named.visibility = 'private')`
+}
+
+// ProjectIsPrivate reads PrivateProjectSQL of project.
+func ProjectIsPrivate(ctx context.Context, q store.Queryer, project string) (private bool, err error) {
+	err = q.QueryRow(ctx, `select `+PrivateProjectSQL("$1"), project).Scan(&private)
+	if err != nil {
+		return false, fmt.Errorf("read whether project %q is private: %w", project, err)
+	}
+	return private, nil
 }
 
 // SessionCopy is the copy of an event that goes to a session, and the project of that event.

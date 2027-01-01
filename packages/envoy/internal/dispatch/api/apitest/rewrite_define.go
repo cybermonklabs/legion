@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/agentloop"
 	_ "github.com/sjawhar/envoy/agentloop/protocols"
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modelpace"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
@@ -200,6 +201,7 @@ type RewriteRigOptions struct {
 	DocsTestOptions DocsTestOptions
 	Metrics         *metrics.Registry
 	Tracer          pgx.QueryTracer
+	EnvoyDirectory  func(*envoy.Client) envoy.Directory
 }
 
 func WaitAskRewrite(t *testing.T, database *store.Store, id, state string) string {
