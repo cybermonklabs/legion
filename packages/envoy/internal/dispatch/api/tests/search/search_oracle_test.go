@@ -233,11 +233,22 @@ func readSearchResultsFixture(t *testing.T, database *store.Store) searchResults
 	return fixture
 }
 
+func timeSearchOraclePhase(t testing.TB, phase string) func() {
+	started := time.Now()
+	return func() {
+		elapsed := time.Since(started)
+		t.Logf("row992 phase=%q start_ns=%d elapsed_ns=%d", phase, started.UnixNano(), elapsed.Nanoseconds())
+	}
+}
+
 func writeSearchResultsCorpus(t testing.TB, database *store.Store, embedder *apitest.FakeEmbedder) {
 	t.Helper()
+	defer timeSearchOraclePhase(t, "write-corpus")()
+	finishProjects := timeSearchOraclePhase(t, "server-and-projects")
 	handler, _, _, stop := testserver.NewStoppableTestServer(t, testserver.TestServerOptions{Store: database, Embedder: embedder})
 	defer stop()
 	apitest.CreateTestProject(t, handler, searchResultsProjects[:]...)
+	finishProjects()
 	ctx := context.Background()
 	items := []any{searchResultsProjects[0], searchResultsProjects[1], searchResultsBase, searchResultsItems}
 	type corpusStep struct {
@@ -247,7 +258,9 @@ func writeSearchResultsCorpus(t testing.TB, database *store.Store, embedder *api
 	}
 	write := func(steps []corpusStep, exec func(statement string, arguments ...any) (int64, error)) error {
 		for _, step := range steps {
+			finish := timeSearchOraclePhase(t, "sql/"+step.what)
 			written, err := exec(step.statement, step.arguments...)
+			finish()
 			if err != nil {
 				return fmt.Errorf("write %s: %w", step.what, err)
 			}
@@ -317,7 +330,9 @@ func writeSearchResultsCorpus(t testing.TB, database *store.Store, embedder *api
 	if err := errors.Join(err, <-messages); err != nil {
 		t.Fatal(err)
 	}
+	finishWindows := timeSearchOraclePhase(t, "windows-with-graph-rebuild")
 	withEmbeddingsGraphsBuiltAfter(t, ctx, database, func() {
+		defer timeSearchOraclePhase(t, "windows-transaction")()
 		tx, err := database.Pool.Begin(ctx)
 		if err != nil {
 			t.Fatalf("begin the windows' write: %v", err)
@@ -361,8 +376,14 @@ func writeSearchResultsCorpus(t testing.TB, database *store.Store, embedder *api
 			t.Fatalf("commit the windows' write: %v", err)
 		}
 	})
+	finishWindows()
+	finishStop := timeSearchOraclePhase(t, "stop-fixture-server")
 	stop()
+	finishStop()
+	finishFill := timeSearchOraclePhase(t, "fill-meaning-vectors")
 	apitest.FillMeaningVectors(t, ctx, database)
+	finishFill()
+	finishCount := timeSearchOraclePhase(t, "verify-window-copies")
 	var copies int64
 	if err := database.Pool.QueryRow(ctx, `select count(*) from meaning_vectors`).Scan(&copies); err != nil {
 		t.Fatalf("count the windows' copies: %v", err)
@@ -370,7 +391,10 @@ func writeSearchResultsCorpus(t testing.TB, database *store.Store, embedder *api
 	if copies != 5*searchResultsItems {
 		t.Fatalf("the fill copied %d windows into meaning_vectors, want %d", copies, 5*searchResultsItems)
 	}
+	finishCount()
+	finishAnalyze := timeSearchOraclePhase(t, "seed-drain-and-analyze")
 	apitest.DrainThenAnalyze(t, ctx, database, "analyze")
+	finishAnalyze()
 }
 
 type searchFilterTotal int
@@ -538,15 +562,23 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachableOnTheOneKeywordListForKeywo
 
 func drainedSearchResultsFixture(t *testing.T) searchResultsFixture {
 	t.Helper()
+	defer timeSearchOraclePhase(t, "fixture")()
+	finishOpen := timeSearchOraclePhase(t, "private-schema-clone")
 	database := storetest.Open(t)
+	finishOpen()
 	writeSearchResultsCorpus(t, database, searchResultsEmbedder())
+	finishOldest := timeSearchOraclePhase(t, "read-oldest")
 	fixture := readSearchResultsFixture(t, database)
+	finishOldest()
+	finishDrain := timeSearchOraclePhase(t, "post-seed-drain")
 	apitest.DrainSearchItems(t, t.Context(), fixture.database)
+	finishDrain()
 	return fixture
 }
 
 func searchAnswersMainsRowsOnTheOneKeywordList(t *testing.T, fixture searchResultsFixture, only string, meaningStatements bool) {
 	t.Helper()
+	defer timeSearchOraclePhase(t, "verify-search")()
 	ctx := context.Background()
 	for bit, kind := range searchResultsKinds {
 		if kind.kind != mainAt4975KindNames[bit] || kind.kind != searchkit.SearchIndexedKindsForTest[bit] {
@@ -634,7 +666,9 @@ func searchAnswersMainsRowsOnTheOneKeywordList(t *testing.T, fixture searchResul
 		t.Helper()
 		answer, read := candidates[at]
 		if !read {
+			finish := timeSearchOraclePhase(t, "read-keyword-candidates")
 			answer = searchKeywordCandidates(t, ctx, fixture.database, parametersOf(at.project, at.filter))
+			finish()
 			candidates[at] = answer
 		}
 		return answer
@@ -680,9 +714,11 @@ func searchAnswersMainsRowsOnTheOneKeywordList(t *testing.T, fixture searchResul
 				settings:  append(settingsOf(other.statement, other.project), "set local statement_timeout = 0"),
 			})
 		}
+		finish := timeSearchOraclePhase(t, "read-meaning-references")
 		for at, answer := range readMeaningReferences(t, ctx, fixture.database, kept, reads) {
 			meaning[group[at]] = answer
 		}
+		finish()
 		answer, read := meaning[key]
 		if !read {
 			t.Fatalf("no read of main's meaning statements answered %+v, so its subtests have no reference", key)
@@ -711,18 +747,26 @@ func searchAnswersMainsRowsOnTheOneKeywordList(t *testing.T, fixture searchResul
 				if !addedRead {
 					whole := parameters
 					(*searchkit.SearchParametersLimitForTest(&whole)) = 1 << 20
+					finishWhole := timeSearchOraclePhase(t, "read-whole-live-answer")
 					reachable := apitest.ReadStatementAnswer(t, ctx, fixture.database, live,
 						testserver.Bm25ReadAnswered(t, ctx, fixture.database, whole, bind(whole)), settings)
+					finishWhole()
+					finishMembership := timeSearchOraclePhase(t, "compare-added-issues")
 					requireWholeAnswer(t, reachable)
 					added = re9AddedIssues(t, ctx, fixture.database, reachable.Items, original.Items, (*searchkit.SearchParametersTextForTest(&parameters)))
+					finishMembership()
 					addedRead = true
 				}
 				want := original.Page(offset, (*searchkit.SearchParametersLimitForTest(&page)))
 				if !statement.meaning && *searchkit.SearchParametersKindsForTest(&page) == 0 && testserver.SearchPathOf(t, fixture.database, page) == searchkit.SearchBM25WideForTest {
 					want.Reachable = min(want.Total, searchkit.SearchKeywordListRows)
 				}
+				finishPage := timeSearchOraclePhase(t, "read-live-page")
 				got := apitest.ReadStatementAnswer(t, ctx, fixture.database, live, arguments, settings)
+				finishPage()
+				finishCompare := timeSearchOraclePhase(t, "compare-live-page")
 				testserver.RequirePresentAnswer(t, ctx, fixture.database, page, got, want, added, !statement.meaning)
+				finishCompare()
 				switch filter.total {
 				case totalEvery:
 					matches := int64(searchResultsItems)
