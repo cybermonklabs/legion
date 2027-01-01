@@ -8,23 +8,31 @@ The Go server's guide: `packages/envoy/cmd/dispatch/AGENTS.md`.
 `e2e/stub/README.md` has the stubbed layer.
 Read [ARCHITECTURE.md](ARCHITECTURE.md) for the shared modules, layout and page design, editor boundary, and build and release.
 
-## One version of each thing
+## Reuse what exists
 
-This section covers all Dispatch code: this app and the Go server (`packages/envoy/cmd/dispatch`, `packages/envoy/internal/dispatch`).
+Before you write a component, hook, helper or server handler, look for one that does the same job:
 
-Before you write a component, hook, helper, handler or test, look for the one that does this already: for this app in `web/src/components/`, `web/src/hooks/`, `web/src/lib/` and `packages/design`, and everywhere by a search for the words it shows or the request it sends.
-Use it, or extend it for your case.
-This holds for whole pages too: a redesign changes the page that exists and puts no second one beside it.
+- a button, menu, dialog, field, chip or icon: `packages/design/src/ui/index.ts`
+- a part that several pages show: `web/src/components/`
+- a hook or a plain function: `web/src/hooks/` and `web/src/lib/`
+- a server query or handler: `packages/envoy/internal/dispatch/`
+- anything else: `git grep` for the words on the screen, the route, or the data it reads
 
-Where the code you touch has two versions of one thing, leave one in the same pull request.
-Move the callers to the version that stays, make its tests cover what the other did, then delete the other with the tests and docs that described only it.
-Delete code there that nothing uses.
-A property that a page shows is not dead code: [Layout](ARCHITECTURE.md#layout) says who decides its removal.
-The pull request says which version stays and what it deleted.
+If one is close but lacks something, add that to it.
+Do not write a second one.
 
-Code that an older running build, an open browser tab or stored data still needs stays until nothing uses it.
-Routes and schema follow the removal steps in [The Dispatch server](../envoy/ARCHITECTURE.md#the-dispatch-server).
-The task that replaced that code stays open until it deletes it.
+To redesign a page, change that page's files.
+Do not build the new page beside the old one.
+
+If you edit code that exists twice, leave one copy in the same pull request:
+
+1. Keep the copy in the folders above, or else the one with more callers.
+2. Change every caller to it.
+3. Move over each test that only the other copy has.
+4. Delete the other copy.
+
+Do not delete a copy that a server of the previous release, a browser tab opened before the release, or stored data still uses.
+Say in the pull request what still uses it, and leave the issue open until it is deleted.
 
 ## Code (paths under `web/src/`)
 

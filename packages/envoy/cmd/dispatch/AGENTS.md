@@ -18,4 +18,4 @@ The [HTTP API reference](https://cybermonklabs.github.io/legion/dispatch/referen
 
 - A top-level two-build test whose first statement is not `t.Parallel()` goes in a dedicated shard group of both two-build suites, by the rule of `dispatch_build_test` in `packages/envoy/scripts/defs.bzl`; each shard of a suite runs no test while one such test is in no group, and the small `dispatch_twobuild_previous_groups_test` and `dispatch_twobuild_same_groups_test` fail the pull request, as they do when a group names a test that no two-build test file declares.
 
-- The rules in [One version of each thing](../../../dispatch/AGENTS.md#one-version-of-each-thing) cover this server too.
+- Before you add a handler, query or helper, follow [Reuse what exists](../../../dispatch/AGENTS.md#reuse-what-exists).
