@@ -8,11 +8,13 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"strconv"
@@ -63,6 +65,7 @@ type step3Run struct {
 	ms            float64
 	status        int
 	answer        string
+	members       map[string]any
 	total         int
 	read          int64
 	readMS        float64
@@ -71,14 +74,16 @@ type step3Run struct {
 }
 
 type step3Bench struct {
-	t       *testing.T
-	pool    *pgxpool.Pool
-	handler http.Handler
-	quick   bool
-	slow    bool
-	flood   string
-	out     *os.File
-	runs    []step3Run
+	t        *testing.T
+	pool     *pgxpool.Pool
+	handler  http.Handler
+	quick    bool
+	slow     bool
+	flood    string
+	out      *os.File
+	shown    map[string]int
+	unsteady int
+	runs     []step3Run
 }
 
 func (b *step3Bench) exec(what, sql string, args ...any) {
@@ -224,6 +229,7 @@ func (b *step3Bench) ask(search step3Search, form step3Form) step3Run {
 	if total, is := answer["total"].(float64); is {
 		run.total = int(total)
 	}
+	run.members = answer
 	same, _ := json.Marshal(answer)
 	sum := sha256.Sum256(same)
 	run.answer = fmt.Sprintf("%x", sum[:6])
@@ -360,6 +366,44 @@ func (b *step3Bench) together(searches []step3Search, form step3Form, turn int, 
 }
 
 // differing names the searches that answer otherwise in one of the forms than in today's.
+// step3Apart names the places where two answers differ, with the numbers there and never a text.
+func step3Apart(path string, one, other any) []string {
+	switch one := one.(type) {
+	case map[string]any:
+		if other, is := other.(map[string]any); is {
+			out := []string{}
+			for _, name := range slices.Sorted(maps.Keys(one)) {
+				out = append(out, step3Apart(path+"."+name, one[name], other[name])...)
+			}
+			for _, name := range slices.Sorted(maps.Keys(other)) {
+				if _, is := one[name]; !is {
+					out = append(out, path+"."+name+" is new")
+				}
+			}
+			return out
+		}
+	case []any:
+		if other, is := other.([]any); is {
+			out := []string{}
+			if len(one) != len(other) {
+				out = append(out, fmt.Sprintf("%s has %d and %d", path, len(one), len(other)))
+			}
+			for i := range min(len(one), len(other)) {
+				out = append(out, step3Apart(fmt.Sprintf("%s[%d]", path, i), one[i], other[i])...)
+			}
+			return out
+		}
+	case float64:
+		if other, is := other.(float64); is && one != other {
+			return []string{fmt.Sprintf("%s is %v and %v", path, one, other)}
+		}
+	}
+	if !reflect.DeepEqual(one, other) {
+		return []string{path}
+	}
+	return nil
+}
+
 func (b *step3Bench) differing(searches []step3Search, forms []step3Form) (different []int, answered int) {
 	b.t.Helper()
 	for _, search := range searches {
@@ -368,9 +412,19 @@ func (b *step3Bench) differing(searches []step3Search, forms []step3Form) (diffe
 		if today.status == http.StatusOK && today.total > 0 {
 			answered++
 		}
+		if again := b.ask(search, step3Forms[0]); again.answer != today.answer {
+			if b.unsteady++; b.unsteady <= 3 {
+				apart := step3Apart("", today.members, again.members)
+				b.t.Logf("search %d asked twice today answers otherwise in %d places: %v", search.n, len(apart), apart[:min(12, len(apart))])
+			}
+		}
 		for _, form := range forms {
 			searchkit.UseStep3Form(form.form)
 			if run := b.ask(search, form); run.status == http.StatusOK && today.status == http.StatusOK && run.answer != today.answer || run.status != http.StatusOK && today.status == http.StatusOK {
+				if b.shown[form.name]++; b.shown[form.name] <= 3 {
+					apart := step3Apart("", today.members, run.members)
+					b.t.Logf("search %d in %s, status %d, answers otherwise in %d places: %v", search.n, form.name, run.status, len(apart), apart[:min(12, len(apart))])
+				}
 				different = append(different, search.n)
 				break
 			}
@@ -690,7 +744,7 @@ func TestStep3(t *testing.T) {
 		}
 		return value
 	}
-	b, address := &step3Bench{t: t}, os.Getenv("STEP3_DSN")
+	b, address := &step3Bench{t: t, shown: map[string]int{}}, os.Getenv("STEP3_DSN")
 	var searches []step3Search
 	if address == "" {
 		handler, database, made := step3MadeUp(t)
@@ -772,6 +826,9 @@ func TestStep3(t *testing.T) {
 	}
 	if os.Getenv("STEP3_DSN") == "" {
 		b.controls(searches)
+		if t.Failed() {
+			return
+		}
 	}
 	b.warmThenCold(searches)
 	started := time.Now()
