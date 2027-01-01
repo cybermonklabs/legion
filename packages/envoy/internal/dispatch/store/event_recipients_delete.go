@@ -87,7 +87,7 @@ func unlistedRowsDeletion(which string) string {
 			select r.event_id, r.addressee_kind, r.addressee
 			  from event_recipients r
 			  join event_delivery e on e.id = r.event_id
-			 where r.comment_id is null and ` + which + `
+			 where ` + which + `
 			   and r.event_id <= (` + newestEventBeforeSQL + `)
 			   and e.created_at < $1
 			   and not exists (select from event_recipients_written w where w.event_id = r.event_id)
