@@ -34,12 +34,13 @@ func forEachEarlierBuild(t *testing.T, check func(*testing.T, *twoBuilds)) {
 	t.Run("rollback-floor", func(t *testing.T) { check(t, rollbackFloorPair(t)) })
 }
 
-// rollbackFloorPair is the rollback floor beside this tree's build, on a database that this tree
-// migrated first: one that the floor made lacks versions that this tree's baseline covers.
+// rollbackFloorPair is the rollback floor beside this tree's build, on a database that the previous
+// release migrated first: one that the floor made lacks versions that this tree's baseline covers,
+// and on one that this tree migrated the floor would serve only after its migrations.
 func rollbackFloorPair(t *testing.T) *twoBuilds {
 	t.Helper()
 	b := unmigratedPair(t, openRollbackFloorBuild(t))
-	b.migrateLane(t, b.executable)
+	b.migrateLane(t, openPreviousBuild(t).executable())
 	return b
 }
 
