@@ -57,7 +57,7 @@ func matchOtherPolicies(t *testing.T) {
 	t.Helper()
 	for path, tables := range map[string][]string{
 		"migrations/20261229080524_other_policies.up.sql":               otherPoliciesTables,
-		"migrations/20261230225800_file_text_search_owed_closed.up.sql": {"file_text_search_owed"},
+		"migrations/20261231050000_file_text_search_owed_closed.up.sql": {"file_text_search_owed"},
 		"migrations/20261231190000_worker_tables_closed.up.sql":         {"embedding_window_membership_owed", "embedding_window_membership_repair", "meaning_vectors_stale_sweep", "task_run_starts_fill_unreadable"},
 	} {
 		var policies strings.Builder
