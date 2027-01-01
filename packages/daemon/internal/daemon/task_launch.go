@@ -643,6 +643,39 @@ func (w *workflowRuntime) expectPlanAgents(snapshot dispatch.WorkflowSnapshot) {
 		agents[claim.Agent(taskSlotName(agent))] = taskRuntimeRole(cmp.Or(attempt.Definition.Role, slot.Role))
 	}
 	w.bootStore.ExpectPlanAgents(snapshot.Issue, agents)
+	w.bootStore.ExpectPlanRoles(snapshot.Issue, definedRoles(snapshot))
+}
+
+func definedRoles(snapshot dispatch.WorkflowSnapshot) []store.PlannedRole {
+	if !snapshot.Open {
+		return nil
+	}
+	var roles []store.PlannedRole
+	define := func(issue string, d dispatch.WorkflowTask) {
+		if d.RolePrompt != nil {
+			roles = append(roles, store.PlannedRole{Issue: issue, Role: claim.Role(d.Role), Type: d.Type, Model: d.Model, Prompt: *d.RolePrompt})
+		}
+	}
+	if snapshot.Plan != nil {
+		for _, task := range snapshot.Plan.Tasks {
+			define(snapshot.Issue, task)
+		}
+	}
+	for _, attempt := range snapshot.Attempts {
+		if attempt.Current && attempt.Report == nil || slices.ContainsFunc(attempt.Launches, launchRuns) {
+			define(cmp.Or(attempt.TeamIssue, snapshot.Issue), attempt.Definition)
+		}
+		for _, launch := range attempt.Launches {
+			if launchRuns(launch) && (launch.RoleType != "" || attempt.Definition.RolePrompt == nil) {
+				roles = append(roles, store.PlannedRole{Issue: cmp.Or(attempt.TeamIssue, snapshot.Issue), Role: claim.Role(attempt.Definition.Role), Type: launch.RoleType, TypeOnly: true})
+			}
+		}
+	}
+	return roles
+}
+
+func launchRuns(launch dispatch.WorkflowLaunch) bool {
+	return launch.Session != "" && !launch.Retired && launch.EndedAt == nil
 }
 
 func taskAgentKey(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt) string {

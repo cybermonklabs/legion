@@ -73,6 +73,7 @@ const (
 
 type outbox struct {
 	pool                  *store.Pool
+	planRole              planRoleReader
 	records               record.Store
 	dispatch              dispatch.Client
 	readRunReport         func(context.Context, string, record.RunReportRead) error
@@ -5722,7 +5723,11 @@ func (r *outbox) missingStartPodRole(ctx context.Context, issue record.Issue, sl
 	}
 	judged := role
 	if runtime.OtherSlot(slot, role) {
-		_, defined, err := planRoleOnPool(r.pool).of(ctx, issue.Key, role)
+		read := r.planRole
+		if read == nil {
+			read = planRoleOnPool(r.pool)
+		}
+		_, defined, err := read.of(ctx, issue.Key, role)
 		if err != nil {
 			return "", "", fmt.Errorf("start %s of %s: read whether its plan defines the role %s: %w", role, issue.Key, role, err)
 		}

@@ -113,7 +113,7 @@ func downloadPastVersion(t *testing.T, p *dispatchProcess, artifactID string, nu
 
 func storedVersionTree(t *testing.T, ctx context.Context, database *pgx.Conn, text string) ([]byte, bool) {
 	t.Helper()
-	sum := pmdoc.TextSum(text)
+	sum := pmdoc.ServedSchema().DisplaySum(pmdoc.TextSum(text))
 	var tree []byte
 	err := database.QueryRow(ctx, `select tree from text_trees where sum = $1 and mode = $2 and version = $3`,
 		sum[:], int16(pmdoc.DisplayVersion), pmdoc.DisplayTreeVersionNow()).Scan(&tree)
@@ -261,7 +261,7 @@ func TestAPastVersionKeepsItsBytesAndHashAndReadsTheSameIDsAcrossProcesses(t *te
 		rows[number] = awaitStoredVersionTree(t, ctx, database, before[number].bytes)
 	}
 	marked := withMarkerText(t, rows[3], "A second paragraph.", pastVersionMarker)
-	sum := pmdoc.TextSum(before[3].bytes)
+	sum := pmdoc.ServedSchema().DisplaySum(pmdoc.TextSum(before[3].bytes))
 	if tag, err := database.Exec(ctx, `update text_trees set tree = $1 where sum = $2 and mode = $3 and version = $4`,
 		marked, sum[:], int16(pmdoc.DisplayVersion), pmdoc.DisplayTreeVersionNow()); err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("write the marker into version 3's stored tree: %v, %d rows", err, tag.RowsAffected())
