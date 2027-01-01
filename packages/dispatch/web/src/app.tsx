@@ -54,8 +54,10 @@ import { classifyDocumentParagraph } from "./features/doc/document-paragraphs";
 import { TextAskBlockCard } from "./features/doc/TextAskBlockCard";
 import { HISTORY_PATH } from "./features/going/history/history-route";
 import { openGoingRun } from "./features/going/open-ask";
+import { resetFiling } from "./features/going/page/filing-store";
 import { GoingOnPage } from "./features/going/page/GoingOnPage";
 import { usePanelCovers } from "./features/going/panel/panel-covers";
+import { resetPanel } from "./features/going/panel/panel-store";
 import {
   LazySidePanel,
   PANEL_DOCKED_WIDTH,
@@ -110,6 +112,7 @@ import { ReferenceNamesProvider } from "./features/refs/reference-names";
 import { PageReadTogether, usePageReadsPending } from "./features/refs/reference-reads-together";
 import { StandaloneParagraphClassifier } from "./features/refs/standalone-paragraphs";
 import { AgentWorkspaceNavigation, useWorkspaceDocumentLinks } from "./features/refs/WorkspaceLink";
+import { forgetHeldSelection } from "./features/search/bar-scope";
 import { useRecordRecents } from "./features/search/recents";
 import { loadDialogParts } from "./features/shell/dialog-parts-store";
 import { ErrorBoundary } from "./features/shell/ErrorBoundary";
@@ -1357,6 +1360,12 @@ function followingSignIns(queryClient: QueryClient): (login: string | null) => v
   };
 }
 
+function forgetBarPlaces(): void {
+  resetPanel();
+  resetFiling();
+  forgetHeldSelection();
+}
+
 export function AuthGate(): ReactNode {
   const queryClient = useQueryClient();
   const whoAmI = useQuery(whoAmIQuery());
@@ -1366,6 +1375,7 @@ export function AuthGate(): ReactNode {
     if (!signedOut) return;
     setGitHubSnippetReader("");
     removeReaderReads(queryClient);
+    forgetBarPlaces();
   }, [queryClient, signedOut]);
   useEffect(
     () =>
@@ -1390,6 +1400,7 @@ export function AuthGate(): ReactNode {
     if (!known) return;
     if (login !== undefined && readsFor.current !== undefined && login !== readsFor.current) {
       removeReaderReads(queryClient);
+      forgetBarPlaces();
     }
     readsFor.current = login;
     writesOf(queryClient).signedIn(login);

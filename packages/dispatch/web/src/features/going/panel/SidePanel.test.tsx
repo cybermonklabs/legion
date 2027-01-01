@@ -1540,6 +1540,31 @@ test("after a reload the panel's conversation opens in the panel, not in a bar o
   }
 });
 
+test("after a reload as another person the panel stays closed and forgets the earlier person's conversation", async () => {
+  const first = openShell();
+  let stored: ReadonlyMap<string, string> = new Map();
+  try {
+    await askAtTheSide();
+    await answered(first, "run-1", "Two are open.");
+    stored = storedTab();
+  } finally {
+    first.restore();
+  }
+  const earlier = stored.get("dispatch.going-panel") ?? "";
+  expect(earlier).toContain(ASKER);
+  const shell = openShell({
+    saved: [changeRun({ id: "run-1", line: "ask", state: "done", words: ASKED })],
+    tab: new Map([["dispatch.going-panel", earlier.replaceAll(ASKER, "bo@example.com")]]),
+  });
+  try {
+    await flush();
+    expect(screen.queryByTestId("going-side-panel")).toBeNull();
+    expect(window.sessionStorage.getItem("dispatch.going-panel")).toBeNull();
+  } finally {
+    shell.restore();
+  }
+});
+
 test("Continue after a Stop goes on with the question as a question, not as a change", async () => {
   const shell = openShell();
   try {

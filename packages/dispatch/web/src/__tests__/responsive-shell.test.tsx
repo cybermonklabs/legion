@@ -5,6 +5,7 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
 import { ApiError, api } from "../api/client";
+import { whoAmIQuery } from "../api/queries";
 import type { Agent, InboxRow, IssueDetails, UserAgentState, UserAgentStates } from "../api/types";
 import { AuthGate } from "../app";
 import { CONTROL } from "../components/control-names";
@@ -25,10 +26,18 @@ import "../features/issue-page/IssuePage";
 import "../features/issue-page/IssueOutlinePage";
 import "../features/margin/Margin";
 import { conversationPage, IDS, treeNode } from "../features/conversation-tree/tree-fixtures";
-import { closePanel, newConversation, resetPanel } from "../features/going/panel/panel-store";
+import { BLOCK_ID_ATTRIBUTE } from "../features/doc/block-id";
+import {
+  askInPanel,
+  closePanel,
+  newConversation,
+  resetPanel,
+} from "../features/going/panel/panel-store";
+import { NO_PLACE } from "../features/going/plan-card/run-api";
 import { stubReads } from "../features/issue-page/slots/stage-fixtures";
 import { warmMarkdownRenderer } from "../features/refs/markdown-engine";
 import { treeRowPath } from "../features/refs/page-routes";
+import { notePageSelection, readHeldSelection } from "../features/search/bar-scope";
 import { FIRST_BACKOFF_MS } from "../features/writes/keyed-write";
 import { userPreferenceStorageKey } from "../hooks/userPreference";
 
@@ -1165,6 +1174,56 @@ test("on a screen the panel covers, the page under it is out of reach of the key
     act(() => closePanel());
     await waitFor(() => expect(main).not.toHaveAttribute("inert"));
   } finally {
+    act(() => resetPanel());
+  }
+});
+
+test("a sign-out closes the panel and forgets its place and the held selection, and the next sign-in asks nothing again", async () => {
+  const queryClient = renderShellAt(1440);
+  const started: string[] = [];
+  const send = spyOn(api, "send").mockImplementation((request) => {
+    if (request.path === "/api/v2/going-runs") started.push(request.path);
+    return new Promise(() => undefined);
+  });
+  const block = document.createElement("p");
+  block.setAttribute(BLOCK_ID_ATTRIBUTE, "r1");
+  block.textContent = "The sextant sights the horizon.";
+  document.body.append(block);
+  const whoAmI = () => act(() => queryClient.refetchQueries({ queryKey: whoAmIQuery().queryKey }));
+  try {
+    await screen.findByRole("button", { name: "Hide margin" });
+    act(() =>
+      askInPanel({ line: "ask", mode: undefined, place: NO_PLACE, words: "what is open on CORE-1" })
+    );
+    await screen.findByTestId("going-side-panel");
+    await waitFor(() => expect(started).toEqual(["/api/v2/going-runs"]));
+    await act(async () => {
+      const range = document.createRange();
+      range.selectNodeContents(block);
+      window.getSelection()?.removeAllRanges();
+      window.getSelection()?.addRange(range);
+      notePageSelection("/issues/CORE-1/children");
+      await nextFrame();
+    });
+    expect(readHeldSelection()).not.toBeUndefined();
+    expect(window.sessionStorage.getItem("dispatch.going-panel")).not.toBeNull();
+    api.whoAmI = async () => {
+      throw new ApiError(401, { code: "AUTH_NO_IDENTITY", error: "sign in again" });
+    };
+    await whoAmI();
+    await waitFor(() => expect(screen.queryByTestId("going-side-panel")).toBeNull());
+    expect(window.sessionStorage.getItem("dispatch.going-panel")).toBeNull();
+    expect(readHeldSelection()).toBeUndefined();
+    api.whoAmI = async () => ({ event_head: "0", kind: "user", login: "alice" });
+    await whoAmI();
+    await screen.findByRole("button", { name: "Hide margin" });
+    await act(() => nextFrame());
+    expect(screen.queryByTestId("going-side-panel")).toBeNull();
+    expect(started).toEqual(["/api/v2/going-runs"]);
+  } finally {
+    send.mockRestore();
+    block.remove();
+    window.getSelection()?.removeAllRanges();
     act(() => resetPanel());
   }
 });
