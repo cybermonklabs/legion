@@ -1,4 +1,4 @@
--- 20270101003800_near_copy_checks_of_asks.up.sql
+-- 20270101035456_near_copy_checks_of_asks.up.sql
 --
 -- near_copy_checks also holds the comparison of a new question with the questions that a person already answered. kind says
 -- of which check a row is: issue, or ask. One query over outcome counts both.
