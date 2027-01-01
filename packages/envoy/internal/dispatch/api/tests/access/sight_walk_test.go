@@ -3,12 +3,9 @@
 package access_test
 
 import (
-	"encoding/json"
-	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -25,8 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 )
 
-var sightEchoedProject = []string{"GET /api/v1/related-checks", "GET /api/v2/related-check-stats"}
-
 var sightBlindExempt = map[string]string{
 	"GET /api/v1":               "the list of the server's routes, no project's row",
 	"GET /api/v2":               "the list of the server's routes, no project's row",
@@ -37,9 +32,6 @@ var sightBlindExempt = map[string]string{
 	"GET /api/v1/asks/{id}/rewrites/stream":                    "it says something only while a model rewords a question; TestARunningRewriteStreamIsRefusedToACallerWhoCannotReadTheAsk shows that a hidden question's stream answers as a missing one then",
 	"GET /api/v2/asks/{id}/rewrites/stream":                    "it says something only while a model rewords a question; TestARunningRewriteStreamIsRefusedToACallerWhoCannotReadTheAsk shows that a hidden question's stream answers as a missing one then",
 	"GET /api/v2/block-schema":                                 "the kinds of block a document may hold, no project's row",
-	"GET /api/v2/ci-reconcile-passes":                          "what each pass over GitHub's CI counted, over all repositories: numbers and no project's row",
-	"GET /api/v2/ci-verification":                              "it repeats the commit that the call names; TestCIVerificationAuthorizesBeforeReadingCI holds a hidden issue as a missing one, with a naming token as its control",
-	"GET /api/v2/covered-repositories":                         "a service caller's alone: every person, the control viewer among them, is refused 403 SERVICE_CALLER_REQUIRED before anything is read",
 	"GET /api/v1/credential-grants":                            "the secrets broker's own list for the name that Dispatch asks with, relayed as it comes; TestListCredentialGrantsResolvesApproverMeToCallerCanonicalLogin holds that name to the caller's",
 	"GET /api/v2/credential-grants":                            "the secrets broker's own list for the name that Dispatch asks with, relayed as it comes; TestListCredentialGrantsResolvesApproverMeToCallerCanonicalLogin holds that name to the caller's",
 	"GET /api/v1/credential-requests":                          "the secrets broker's own list for the name that Dispatch asks with, relayed as it comes; TestListCredentialPendingResolvesApproverMeToCallerCanonicalLogin holds that name to the caller's",
@@ -49,7 +41,6 @@ var sightBlindExempt = map[string]string{
 	"GET /api/v1/dashboard/builds":                             "the builds of the page that the server hands out, no project's row",
 	"GET /api/v2/definitions/{id}/stream":                      "it says something only while a model looks up a word of the caller's own; its definitions stand in /me/definitions, which this walk reads",
 	"GET /api/v1/github/app-installation/{owner}/{repo}":       "the GitHub App's installation on a repository, no project's row",
-	"GET /api/v2/going-actions":                                "the tools of the command bar, no project's row",
 	"GET /api/v1/going/capability":                             "the server's own setup, the same for every caller: no project's row",
 	"GET /api/v1/issues/{key}/legion":                          "the state that the project's daemon gives the issue, which the walk's daemon gives none; TestTheLegionReadOfASeenIssueNamesNoHiddenIssue holds it",
 	"GET /api/v2/issues/{key}/runs/{run}/launches/{number}":    "whether a launch may go on, without a text; the walk reads it as HIDDEN's proven worker and as a proven outsider (WitnessRunReportRead)",
@@ -64,7 +55,6 @@ var sightBlindExempt = map[string]string{
 	"GET /api/v1/me/documents/{id}/read":                       "the caller's own mark, a version number and a time: no text and no id beyond the document the call names",
 	"GET /api/v1/me/github-account":                            "the caller's own GitHub account, no project's row",
 	"GET /api/v2/me/github-account":                            "the caller's own GitHub account, no project's row",
-	"GET /api/v2/me/invocations/{id}":                          "whether the caller's own earlier call ran and with what status, no project's row",
 	"GET /api/v2/me/push":                                      "whether the caller's own browser takes pushes, no project's row",
 	"GET /api/v2/me/signins":                                   "the caller's own sign-ins and devices, no project's row",
 	"GET /api/v2/members":                                      "an administrator's alone: every other person, the control viewer among them, is refused 403 ADMIN_REQUIRED before anything is read, and a member is a person, no project's row",
@@ -84,8 +74,6 @@ var sightBlindExempt = map[string]string{
 	"GET /api/v2/projects/{key}/outside-task-grants":           "the path project's own proven daemon's alone: every person, the control viewer among them, is refused 403 RUN_REPORT_FORBIDDEN before anything is read (gateRunReport); TestOutsideTaskRosterReturnsOnlyTheExecutingProjectGrants uses that daemon as the control and holds a grant withheld from it once the grant's source project is private",
 	"GET /api/v2/projects/{key}/privacy-state":                 "the control viewer is not a listed store; TestThePrivacyStateAnswersOnlyListedStores uses a listed store as the control",
 	"GET /api/v2/reference-row-count":                          "the number of rows of /reference-rows, which this walk reads; TestReferencedByRouteAnswersEachSurfacesPages holds the two together",
-	"GET /api/v2/related-check-stats":                          "how often the search for near work ran for the one project that the call names, in numbers",
-	"GET /api/v1/related-checks":                               "how often the search for near work ran for the one project that the call names, in numbers",
 	"GET /api/v2/repositories/{owner}/{repo}/app-installation": "the GitHub App's installation on a repository, no project's row",
 	"GET /api/v2/repositories/{owner}/{repo}/forward-merge":    "a repository's forward-merge state, read from GitHub, no project's row",
 	"GET /api/v1/request-keys/{key}/received":                  "how many bytes of the caller's own upload have arrived, no project's row",
@@ -500,30 +488,4 @@ func logRowSecurity(t *testing.T, tour *testserver.RouteTour) {
 		t.Fatalf("read the row security of the database: %v", err)
 	}
 	t.Logf("row security: %d of %d tables have it, and the server's pool runs as %s, which bypasses it: %t", held, tables, role, bypasses)
-}
-
-func pastSentProject(t *testing.T, name string, call apitest.SightCall, response *httptest.ResponseRecorder) string {
-	t.Helper()
-	body := response.Body.String()
-	if !slices.Contains(sightEchoedProject, name) || response.Code != http.StatusOK {
-		return body
-	}
-	target, err := url.Parse(call.Target)
-	if err != nil {
-		t.Fatalf("parse %s: %v", call.Target, err)
-	}
-	fields := apitest.DecodeBody[map[string]any](t, response)
-	project := fields["project"]
-	if single, held := project.(string); held {
-		project = []any{single}
-	}
-	if fmt.Sprint(project) != fmt.Sprint(target.Query()["project"]) {
-		return body
-	}
-	delete(fields, "project")
-	rest, err := json.Marshal(fields)
-	if err != nil {
-		t.Fatalf("write the rest of %s: %v", body, err)
-	}
-	return string(rest)
 }

@@ -12,10 +12,6 @@ import (
 // What the tests of delivery alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
 
-var CiPassesWithinForTest = ciPassesWithin
-
-type CoveredRepositoryForTest = coveredRepository
-
 type DeployResponseForTest = deployResponse
 
 type MergeBotGroupV2ForTest = mergeBotGroupV2

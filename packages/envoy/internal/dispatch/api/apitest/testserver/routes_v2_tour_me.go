@@ -78,14 +78,6 @@ func meTourSteps() []TourStep {
 	now := func() string { return apitest.DriveClock(0, time.RFC3339Nano) }
 	steps := []TourStep{
 		{
-			Method: http.MethodGet, Pattern: "/me/invocations/{id}", Status: http.StatusOK,
-			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
-				id := "invocation-" + uuid.NewString()
-				apitest.SeedInvocationReadOwner(t, tour.Database, "alice", id, strings.Repeat("a", 64))
-				return TourRequest{Path: map[string]string{"id": id}, Query: url.Values{"step_key": {"unsent"}}, As: alice}
-			},
-		},
-		{
 			Method: http.MethodGet, Pattern: "/me", Status: http.StatusOK,
 			Setup: func(*testing.T, *RouteTour) TourRequest { return TourRequest{As: alice} },
 		},

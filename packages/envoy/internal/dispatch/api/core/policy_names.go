@@ -85,8 +85,6 @@ const (
 	//go:fix inline
 	CallerAccessAccountForAPI = CallerAccessAccount
 	//go:fix inline
-	CallerServiceAloneForAPI = CallerServiceAlone
-	//go:fix inline
 	CallerSubscriptionRemoverForAPI = CallerSubscriptionRemover
 	//go:fix inline
 	CallerUnscopedForAPI = CallerUnscoped

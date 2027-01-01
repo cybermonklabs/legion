@@ -117,20 +117,12 @@ var tourRefusals = map[string][]testserver.TourRefusal{
 		{Name: "another person's search", Change: refusalAsBob, Code: apicode.SearchRecordNotYours},
 		{Name: "a hit the search did not answer at that rank", Change: refusalBody("id", "a-hit-the-search-never-answered"), Code: apicode.OpenedHitNotAtRank},
 	},
-	"GET /api/v2/related-check-stats": {
-		{Name: "a project that is no project key", Change: refusalQuery("project", "lower"), Code: apicode.InvalidProject},
-		{Name: "a from that is not before its to", Change: refusalReversedWindow, Code: apicode.InvalidQuery},
-	},
 	"GET /api/v2/repositories/{owner}/{repo}/app-installation": {
 		{Name: "an owner that is no GitHub owner", Change: refusalPath("owner", "bad owner"), Code: apicode.InvalidRepository},
 	},
 	"GET /api/v2/merge-bot/groups": {
 		{Name: "a day that is no date", Change: refusalQueryReplaced("day", "2026-13-07"), Code: apicode.InvalidQuery},
 		{Name: "a repo that is no owner/name", Change: refusalQueryReplaced("repo", "cybermonklabs"), Code: apicode.InvalidRepository},
-	},
-	"GET /api/v2/merge-window/tail": {
-		{Name: "a repo that is no owner/name", Change: refusalQueryReplaced("repo", "cybermonklabs"), Code: apicode.InvalidRepository},
-		{Name: "a repo the merge window does not serve", Change: refusalQueryReplaced("repo", "another/repo"), Code: apicode.NotFound},
 	},
 	"GET /api/v2/repositories/{owner}/{repo}/forward-merge": {
 		{Name: "an owner that is no GitHub owner", Change: refusalPath("owner", "bad owner"), Code: apicode.InvalidRepository},
@@ -384,9 +376,6 @@ var tourRefusals = map[string][]testserver.TourRefusal{
 		{Name: "an id that is no uuid", Change: refusalQueryReplaced("ids", "not-a-uuid"), Code: apicode.HandoffIDInput},
 	},
 	"GET /api/v2/projects/{key}/spec-check-results": {
-		{Name: "a commit that is no commit", Change: refusalQueryReplaced("commit", "main"), Code: apicode.InvalidQuery},
-	},
-	"GET /api/v2/projects/{key}/spec-check-run-reads": {
 		{Name: "a commit that is no commit", Change: refusalQueryReplaced("commit", "main"), Code: apicode.InvalidQuery},
 	},
 	"POST /api/v2/projects/{key}/spec-check-results": {

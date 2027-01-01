@@ -75,6 +75,8 @@ const (
 		  from pg_stat_user_tables where relid = 'public.issues'::regclass`
 )
 
+var continuationLeaseStatement = `select exists (select from pg_locks l where ` + duty.LeaseHeldCondition("l", "$1") + `)`
+
 type continuationDB struct{ conn *pgx.Conn }
 
 type costDatabase interface {
@@ -272,8 +274,10 @@ func (d continuationDB) counters(ctx context.Context, window string, try int, ph
 	if err := rows.Err(); err != nil {
 		return reading, err
 	}
-	reading.LeaseHeld, err = duty.LeaseHeld(ctx, d.conn, continuationLease)
-	return reading, err
+	if err := d.conn.QueryRow(ctx, continuationLeaseStatement, continuationLease).Scan(&reading.LeaseHeld); err != nil {
+		return reading, fmt.Errorf("read whether the lease %s is held: %w", continuationLease, err)
+	}
+	return reading, nil
 }
 
 func (d continuationDB) boundary(ctx context.Context) (int64, error) {

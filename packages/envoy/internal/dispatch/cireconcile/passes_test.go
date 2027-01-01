@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/duty/dutytest"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -390,7 +391,7 @@ func TestTheLivenessRuleEndsTheNewestPassOfAProcessThatStoppedHeartbeating(t *te
 	testwait.Receive(t, "the lease held by the stand-in process", taken)
 	defer release()
 
-	held, err := duty.LeaseHeld(t.Context(), h.pool, Lease)
+	held, err := dutytest.LeaseHeld(t.Context(), h.pool, Lease)
 	if err != nil {
 		t.Fatalf("read whether the lease is held: %v", err)
 	}

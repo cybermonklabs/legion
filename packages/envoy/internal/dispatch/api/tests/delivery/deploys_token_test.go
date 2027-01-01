@@ -33,7 +33,7 @@ import (
 const (
 	deploysRouteRefusal = "this request's credential is a deploys token, which may call only the routes Dispatch's deploys list names (" +
 		"POST /api/v1/deploys, GET /api/v1/whoami, POST /api/v2/deploys, GET /api/v2/me) and the caller-introspection routes (" +
-		"POST /api/v2/me/capability-checks, GET /api/v2/me/invocations/{id}, GET /api/v2/openapi): nothing ran"
+		"POST /api/v2/me/capability-checks, GET /api/v2/openapi): nothing ran"
 )
 
 func requireDeploysTokenRefusal(t *testing.T, method, path string, response *httptest.ResponseRecorder, message string) {
@@ -109,13 +109,12 @@ func deploysLimitedToken() testserver.LimitedToken {
 		Listed:  func(route core.ApiRouteForTest) bool { return route.DeploysScope || route.CallerIntrospection },
 		Refusal: apicode.DeploysOnlyToken.Name(),
 		ListAnswers: map[string]apitest.LimitedAnswer{
-			v1Deploy:                        {Status: http.StatusBadRequest, Code: "DEPLOY_INPUT"},
-			v2Deploy:                        {Status: http.StatusBadRequest, Code: "DEPLOY_INPUT"},
-			whoami:                          {Status: http.StatusOK, Code: ""},
-			me:                              {Status: http.StatusOK, Code: ""},
-			apitest.IntrospectionDocument:   {Status: http.StatusOK, Code: ""},
-			apitest.IntrospectionCheck:      {Status: http.StatusOK, Code: ""},
-			apitest.IntrospectionInvocation: {Status: http.StatusOK, Code: ""},
+			v1Deploy:                      {Status: http.StatusBadRequest, Code: "DEPLOY_INPUT"},
+			v2Deploy:                      {Status: http.StatusBadRequest, Code: "DEPLOY_INPUT"},
+			whoami:                        {Status: http.StatusOK, Code: ""},
+			me:                            {Status: http.StatusOK, Code: ""},
+			apitest.IntrospectionDocument: {Status: http.StatusOK, Code: ""},
+			apitest.IntrospectionCheck:    {Status: http.StatusOK, Code: ""},
 		},
 	}
 }

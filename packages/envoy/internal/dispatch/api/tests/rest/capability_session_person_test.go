@@ -104,7 +104,7 @@ func TestACheckRefusesAnotherPersonsSessionBeforeAMissingDocument(t *testing.T) 
 	rig := capabilityMatrixRig{CapabilityRig: base, class: base.Class(t, "writing-personal")}
 	leaveNoPrivateProject(t, base)
 	proveCapabilitySessions(t, base)
-	restore := capabilityMatrixCase{tool: "dispatch_artifact_restore", route: "POST /api/v2/artifacts/{id}/restores", targets: map[string]string{"artifact": capabilityMissingID}}
+	review := capabilityMatrixCase{tool: "dispatch_plan_approve", route: "POST /api/v2/artifacts/{id}/plan-reviews", targets: map[string]string{"artifact": capabilityMissingID}, policy: map[string]any{"version": 1}, withheld: map[string]any{"issue": apitest.CapabilityTitled}}
 	unread := wantTargetHidden()
 	unread.CallCode = "ARTIFACT_NOT_FOUND"
 	for _, named := range []capabilityNamedSession{
@@ -112,7 +112,7 @@ func TestACheckRefusesAnotherPersonsSessionBeforeAMissingDocument(t *testing.T) 
 		{"session-of-another-person", apitest.SessionPersonOtherSession, apitest.WantDenied("ACTOR_SESSION_MISMATCH")},
 	} {
 		t.Run(named.state, func(t *testing.T) {
-			rig.runNaming(t, restore, named)
+			rig.runNaming(t, review, named)
 		})
 	}
 }

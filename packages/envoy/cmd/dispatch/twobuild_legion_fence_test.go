@@ -9,16 +9,17 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func fenceOf(t *testing.T, p *dispatchProcess, project string) int64 {
+func fenceOf(t *testing.T, builds *twoBuilds, project string) int64 {
 	t.Helper()
-	var fence struct {
-		Epoch int64 `json:"epoch"`
+	fence, err := legion.ReadFence(t.Context(), builds.database.Pool, project)
+	if err != nil {
+		t.Fatalf("read the Legion fence of %s: %v", project, err)
 	}
-	getJSON(t, p, "/api/v2/projects/"+project+"/legion/fence", &fence)
 	return fence.Epoch
 }
 
@@ -60,7 +61,7 @@ func TestAnEarlierBuildNeverServesBesideAFence(t *testing.T) {
 		if err := json.Unmarshal(answer.body, &answered); err != nil || answer.status != http.StatusOK || answered.Epoch != 1 {
 			t.Fatalf("%s answered %s (%v), want 200 with the fence at 1", what, answer, err)
 		}
-		if epoch := fenceOf(t, current, servedFenceA); epoch != 1 {
+		if epoch := fenceOf(t, builds, servedFenceA); epoch != 1 {
 			t.Fatalf("after %s, FENCEA's fence reads %d, want 1", what, epoch)
 		}
 	}
@@ -70,7 +71,7 @@ func TestAnEarlierBuildNeverServesBesideAFence(t *testing.T) {
 		if answer := raise(t); answer.status != http.StatusServiceUnavailable || answer.code() != contracts.FenceNotCheckedCode {
 			t.Fatalf("the raise to 1 beside the %s answered %s, want 503 %s", builds.previousName(), answer, contracts.FenceNotCheckedCode)
 		}
-		if epoch := fenceOf(t, current, servedFenceA); epoch != 0 {
+		if epoch := fenceOf(t, builds, servedFenceA); epoch != 0 {
 			t.Fatalf("after the raise refused beside the %s, FENCEA's fence reads %d, want 0", builds.previousName(), epoch)
 		}
 		stop(t, previous)
@@ -112,7 +113,7 @@ func TestAnEarlierBuildNeverServesBesideAFence(t *testing.T) {
 		if health := current.send(t, http.MethodGet, "/healthz", "", nil); health.status != http.StatusOK {
 			t.Errorf("this tree's process answered /healthz %s after the %s's refused boot, want 200", health, builds.previousName())
 		}
-		if epoch := fenceOf(t, current, servedFenceA); epoch != 1 {
+		if epoch := fenceOf(t, builds, servedFenceA); epoch != 1 {
 			t.Errorf("after the %s's refused boot, FENCEA's fence reads %d, want 1", builds.previousName(), epoch)
 		}
 	case processes.FenceProtocol:
@@ -122,8 +123,8 @@ func TestAnEarlierBuildNeverServesBesideAFence(t *testing.T) {
 				t.Errorf("the %s answered /healthz %s after the raise, want 200", builds.buildName(process), health)
 			}
 		}
-		if epoch := fenceOf(t, previous, servedFenceA); epoch != 1 {
-			t.Errorf("the %s reads FENCEA's fence at %d after the raise, want 1", builds.previousName(), epoch)
+		if epoch := fenceOf(t, builds, servedFenceA); epoch != 1 {
+			t.Errorf("FENCEA's fence reads %d after the raise beside the %s, want 1", epoch, builds.previousName())
 		}
 	default:
 		t.Fatalf("the %s registered fence_protocol %d, which no case of this row states: 0, a build before the fence, or %d, this tree's",

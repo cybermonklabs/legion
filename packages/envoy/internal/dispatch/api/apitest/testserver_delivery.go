@@ -6,16 +6,14 @@ import (
 	"context"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
 
 type DeliveryTestOptions struct {
-	MergeWindowRepos     []string
-	MergeWindowQueueCaps mergewindow.QueueCaps
-	NoMergeBot           bool
-	ConflictWorker       *conflicts.Client
-	PageWaits            interface {
+	MergeWindowRepos []string
+	NoMergeBot       bool
+	ConflictWorker   *conflicts.Client
+	PageWaits        interface {
 		Sleep(ctx context.Context, d time.Duration) error
 	}
 }

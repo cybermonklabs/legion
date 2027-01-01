@@ -198,8 +198,6 @@ type CallerRuleForTest = CallerRule
 
 var CallerRuleRefusalCodeForTest = CallerRuleRefusalCode
 
-const CallerServiceAloneForTest = CallerServiceAloneForAPI
-
 const CallerSessionMoveConsumerForTest = CallerSessionMoveConsumerForAPI
 
 const CallerSettingsOrControllerForTest = CallerSettingsOrControllerForAPI
@@ -371,8 +369,6 @@ const EventSelectForTest = EventSelect
 var EveryReaderForTest = EveryReader
 
 var GitHubSnippetFilesInitForTest = (*GitHubSnippetFiles).init
-
-type GoingActionV2ForTest = GoingActionV2
 
 type GoingEventForTest = GoingEvent
 

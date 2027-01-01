@@ -9,7 +9,6 @@ import (
 )
 
 type ChecksDeps struct {
-	CIStamps CIStamps
 	// CIEvidence reads Dispatch's CI record, which only the CI-lane intake writes, for the check
 	// states settler (checkStatesCIAt), the results routes and the merge bot gate (readCIRecordAt).
 	// It writes nothing. Nil reads the record in Store (ciEvidence), as every deployment does; a test

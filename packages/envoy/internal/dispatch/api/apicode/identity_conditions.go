@@ -117,9 +117,7 @@ var (
 
 var (
 	// CallerProvesNoService is a read only a service may make, from an authenticated caller whose
-	// credential its rule does not admit: GET /api/v2/covered-repositories, whose set holds the
-	// repositories of private projects. The route's caller rule (callerServiceAlone) decides it
-	// in front of every layer that reads the request.
+	// credential its rule does not admit.
 	CallerProvesNoService = Condition{"caller proves no service"}
 )
 

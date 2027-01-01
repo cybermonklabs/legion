@@ -538,8 +538,6 @@
     "ReferencedBy": "type",
     "RelatedCheckForm": "type",
     "RelatedCheckInput": "type",
-    "RelatedCheckTiming": "type",
-    "RelatedChecksReport": "type",
     "ReplyBlock": "type",
     "ReplyBlockSchema": "schema:tolerant",
     "RepoProjectUpdatedEventPayload": "type",

@@ -44,7 +44,6 @@
 ["TestAPastTimeEventLogPageUnderTheFallbackHorizonPool"]	300
 ["TestAPastTimeReadStoresNoDisplayTrees"]	300
 ["TestAPastTimeThreadListRefusesAPageOfThreads"]	300
-["TestAPersonReadsTheirOwnWordsAloneAndAnAgentReadsAnyones"]	300
 ["TestAPersonsPodLoginNamesItsPersonOnV2"]	300
 ["TestAPostDeletedAfterTheCutAnswersItsOwnEventsWithNoBody"]	300
 ["TestAPostDeletedAfterTheCutReadsAsDeletedInEveryThread"]	300
@@ -257,13 +256,10 @@
 ["TestTheLiveSocketRefusesAReadOnlyPersonalToken"]	300
 ["TestTheNewTypesAreReadButNotWrittenBeforeTheirNodePass"]	300
 ["TestThePastTimeIssueListingRefusesAFilterWithNoHistory"]	300
-["TestTheReaderWordsArePaged"]	300
 ["TestTheSeveralProjectMeaningStatementsKeepTheProjectsNamed"]	300
 ["TestTheTwoINFRA979ReadsAnswerAnETagAndA304"]	300
 ["TestTheV1AskAnswersKeepTheirBytes"]	300
 ["TestTheV1StreamFlushesThroughItsSuccessorLink"]	300
-["TestTheV2CIReconcilePassesReadTheirWindowAndTheTablesNewestPass"]	300
-["TestTheV2CatalogueServesEachArgumentsBounds"]	300
 ["TestTheV2ExperimentWriteNamesTheVariantTheV2ReadsAnswer"]	300
 ["TestTheV2IssueReadNamesWhatItBlocksAndCountsItsComments"]	300
 ["TestTheV2MeSaysWhetherTheCredentialMustSignInToWrite"]	300
@@ -298,7 +294,6 @@
 ["TestV2LogPositions"]	300
 ["TestV2MarksAnswerWhatEachKindStores"]	300
 ["TestV2MultipartUploadNamesItsBaseInItsForm"]	300
-["TestV2NearCopyChecksPageAProjectsRowsWithinTheWindow"]	300
 ["TestV2PatchRefusesADefaultRepositoryThatIsNoRepository"]	300
 ["TestV2PatchRefusesAProjectScopedCredentialTheDefaultRepository"]	300
 ["TestV2PatchSetsAndClearsAProjectsDefaultRepository"]	300

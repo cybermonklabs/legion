@@ -3,7 +3,6 @@ package core
 import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -16,12 +15,8 @@ type DeliveryDeps struct {
 	// Attributor does.
 	Attributor *delivery.Attributor
 	// MergeWindowRepos is the repositories the merge window runs for in this process, as DepsInput
-	// names them, and none where it does not run; MergeWindowQueueCaps is each one's configured cap
-	// (DepsInput.MergeWindowQueueCaps). GET /api/v1/merge-window/repos/{owner}/{name}/tail plans
-	// the removal of a queue's tail for these repositories alone, with the effective cap: 0 unless
-	// the recorded base-branch required checks include merge-window.
-	MergeWindowRepos     []string
-	MergeWindowQueueCaps mergewindow.QueueCaps
+	// names them, and none where it does not run.
+	MergeWindowRepos []string
 	// MergeBot is the read-only record surface for all four merge-bot reports.
 	// It is nil without a Store; those reports then answer 404 FEATURE_OFF.
 	MergeBot MergeBotRecords

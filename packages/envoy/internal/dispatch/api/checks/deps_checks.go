@@ -1,13 +1,11 @@
 package checks
 
 import (
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 )
 
 type ChecksDepsInput struct {
-	CIStamps core.CIStamps
 	// CIEvidence is the reader of Dispatch's CI record; see Deps.CIEvidence.
 	CIEvidence cievents.HeadsReader
 	StagedCI   bool

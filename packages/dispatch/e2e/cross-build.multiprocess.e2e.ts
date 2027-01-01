@@ -1367,7 +1367,7 @@ test(`a rollback: with ${builds.b} serving alone, its page draws the Activity, t
       { project: "XB", spec: "# Rollback\n\nThe spec.\n", title: "Rolled back" },
       onA
     );
-    const notes = await createIssueArtifact(
+    await createIssueArtifact(
       issue.key,
       { content: "# Notes\n\nWritten before the rollback.\n", name: "Notes" },
       onA
@@ -1423,19 +1423,13 @@ test(`a rollback: with ${builds.b} serving alone, its page draws the Activity, t
       .toBe("no/no_result 0");
     const asAlice = { ...(await userHeaders("alice", "a")), ...pinnedTo("a") };
     const answers: string[] = [];
-    for (const [method, path] of [
-      ["DELETE", `/api/v1/artifacts/${spare.artifact.id}`],
-      ["POST", `/api/v1/artifacts/${spare.artifact.id}/restores`],
-      ["POST", `/api/v2/artifacts/${spare.artifact.id}/restores`],
-      ["POST", `/api/v1/artifacts/${notes.artifact.id}/restores`],
-      ["DELETE", `/api/v1/artifacts/${spare.artifact.id}`],
-    ] as const) {
+    const path = `/api/v1/artifacts/${spare.artifact.id}`;
+    for (let attempt = 0; attempt < 2; attempt++) {
       const answer = await fetch(new URL(path, baseUrl), {
-        body: method === "POST" ? "{}" : undefined,
         headers: { ...asAlice, "Content-Type": "application/json" },
-        method,
+        method: "DELETE",
       });
-      answers.push(`${method} ${path}: ${answer.status}`);
+      answers.push(`DELETE ${path}: ${answer.status}`);
     }
     test.info().annotations.push({ description: answers.join("; "), type: "A's answers" });
     const events = await getIssueEvents(issue.key, {}, onA);

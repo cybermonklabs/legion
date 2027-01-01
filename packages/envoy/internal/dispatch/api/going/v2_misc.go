@@ -17,14 +17,6 @@ var (
 	bodyProjectMalformedRefusal  = apicode.Refusal{Condition: apicode.BodyProjectMalformed, Code: apicode.InvalidProject}
 )
 
-type goingActionsV2Query struct {
-	core.PageQuery `dispatch:"private"`
-}
-
-func (s *Server) listGoingActionsV2(w http.ResponseWriter, r *http.Request) {
-	core.WriteJSON(w, http.StatusOK, core.PageOf(s.GoingV2.ActionsV2, core.V2Query[goingActionsV2Query](r).PageQuery))
-}
-
 func (s *Server) CreateGoingRequestV2(w http.ResponseWriter, r *http.Request) {
 	caller, _, ok := s.AdmittedCaller(w, r)
 	if !ok {

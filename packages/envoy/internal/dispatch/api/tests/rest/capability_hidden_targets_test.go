@@ -534,10 +534,6 @@ func judgedRouteTargetDrives(targets hiddenTargetFixtures) map[string]judgedRout
 			pathArgs: map[string]any{"version": 1},
 			refused:  otherActor,
 		},
-		"POST /api/v2/artifacts/{id}/restores": {
-			tool:    "dispatch_artifact_restore",
-			refused: otherActor,
-		},
 		"DELETE /api/v2/artifacts/{id}": {
 			tool:            "dispatch_artifact_delete",
 			noRefusedReason: "judgeDocumentRemoval checks routeScopeRefusal (person scope, tripped by project-scoped) and actingPersonOf before reading; dispatch_artifact_delete sends no body inputs",

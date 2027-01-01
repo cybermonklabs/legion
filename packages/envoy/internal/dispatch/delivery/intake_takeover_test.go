@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/duty/dutytest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -205,7 +206,7 @@ func TestATakeOverReadMadeWhileDisconnectedReleasesItsConsumerLease(t *testing.T
 	if subject := process.delivers(); subject != "" {
 		t.Fatalf("the disconnected take-over read bound deliver subject %s, want none", subject)
 	}
-	if held, err := duty.LeaseHeld(ctx, pool, consumerLease(intake.name)); err != nil || held {
+	if held, err := dutytest.LeaseHeld(ctx, pool, consumerLease(intake.name)); err != nil || held {
 		t.Fatalf("the disconnected take-over read left its consumer lease held=%t error=%v", held, err)
 	}
 	if sent := relay.Sent(); sent != 0 {
@@ -245,7 +246,7 @@ func TestATakeOverReadLostInFlightReleasesItsConsumerLeaseBeforeTheNextAttempt(t
 	waitFor(t, func() bool { return relay.Sent() >= 2 }, func() string {
 		return "the take-over never sent its consumer read under the lease"
 	})
-	if held, err := duty.LeaseHeld(ctx, pool, consumerLease(intake.name)); err != nil || !held {
+	if held, err := dutytest.LeaseHeld(ctx, pool, consumerLease(intake.name)); err != nil || !held {
 		t.Fatalf("control: the interrupted consumer read holds no lease: held=%t error=%v", held, err)
 	}
 	conn := process.client.Connection()
@@ -264,7 +265,7 @@ func TestATakeOverReadLostInFlightReleasesItsConsumerLeaseBeforeTheNextAttempt(t
 	if !loggedMessage(logs(), "dispatch delivery: look up NATS consumer") {
 		t.Fatal("the interrupted take-over did not log the consumer read it gave up")
 	}
-	if held, err := duty.LeaseHeld(ctx, pool, consumerLease(intake.name)); err != nil || held {
+	if held, err := dutytest.LeaseHeld(ctx, pool, consumerLease(intake.name)); err != nil || held {
 		t.Fatalf("the interrupted take-over left its consumer lease held=%t error=%v", held, err)
 	}
 	intake.attempt(ctx)

@@ -769,18 +769,15 @@ func TestADocumentByItsNameGetsTheVerdictOfItsID(t *testing.T) {
 	})
 }
 
-func TestADocumentByItsNameGetsTheVerdictOfItsIDInAThreadOrARestore(t *testing.T) {
-	fixture := fillCapabilityMatrixAlone(t, "asks", "comments", "uploads")
+func TestADocumentByItsNameGetsTheVerdictOfItsIDInAThread(t *testing.T) {
+	fixture := fillCapabilityMatrixAlone(t, "asks", "comments")
 	t.Parallel()
 	rig, person := newHiddenPairRig(t, fixture, "person-broker")
-	deletedOn := matrixUpload(matrixUploadDeleted)
 	requireDocumentJudgedByAnyName(t, rig, person, []documentForms{
 		{name: "a comment on a project's document", command: "dispatch_comment", owner: map[string]string{"project": matrixComments},
 			id: rig.RowID(t, matrixProjectDocumentID), named: documentNames("matrix-notes", matrixProjectDocumentName), policy: map[string]any{"body": "By any name."}},
 		{name: "an ask about a project's document", command: "dispatch_ask", owner: map[string]string{"project": matrixAsks},
 			id: rig.RowID(t, matrixAskedArtifact(matrixAskedDocument)["artifact"]), named: documentNames("matrix-asked-md", matrixAskedDocument), policy: map[string]any{"question": "By which name?"}},
-		{name: "a restore of an issue's document", command: "dispatch_artifact_restore", owner: map[string]string{"issue": deletedOn},
-			id: rig.RowID(t, matrixDocumentOf(deletedOn, matrixDeletedDocument)["artifact"]), named: documentNames("deleted-notes-md", matrixDeletedDocument)},
 	})
 }
 
@@ -841,7 +838,6 @@ func requireHiddenOwnersAnsweredAsMissing(t *testing.T, rig testserver.Capabilit
 		{command: "dispatch_request_approval", byPath: true, owners: []string{"issue", "project"}},
 		{command: "dispatch_plan_approve", policy: map[string]any{"version": 1}, byPath: true, owners: []string{"issue"}},
 		{command: "dispatch_artifact_delete", byPath: true, owners: []string{"issue", "project"}},
-		{command: "dispatch_artifact_restore", byPath: true, owners: []string{"issue", "project"}},
 		{command: "dispatch_comment", policy: map[string]any{"body": "On a passage.", "quote": "A passage"}, owners: []string{"issue", "project"}},
 		{command: "dispatch_ask", policy: map[string]any{"question": "Does the passage hold?"}, owners: []string{"issue", "project"}},
 		{command: "dispatch_suggest", policy: map[string]any{"quote": "A passage", "replace_with": "Another"}, owners: []string{"issue", "project"}},

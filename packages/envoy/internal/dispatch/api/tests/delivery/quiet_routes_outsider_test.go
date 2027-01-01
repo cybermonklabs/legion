@@ -11,14 +11,10 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
-
-	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -30,11 +26,11 @@ func withoutClock(body json.RawMessage) string {
 
 // TestAnOutsiderFindsNoWordOfAPrivateProjectOnTheQuietDeliveryRoutes: a deploy, a label write and the
 // decisions of the merge window belong to a pull request of VAULT's, those that a push and those that
-// a change of its issue in Dispatch caused; it stands past the cap of the merge queue, a CI reconcile
-// pass stopped at it, and the delivery settings' last error names its issue. Once VAULT is private,
-// alice, whom its list names, is answered on each route what she was answered before, byte for byte
-// but for the time of the read, and bob, whom it does not name, is answered no word of VAULT's: not
-// its key, nor the title of the issue or of the pull request. He still learns whether there is an error.
+// a change of its issue in Dispatch caused, and the delivery settings' last error names its issue.
+// Once VAULT is private, alice, whom its list names, is answered on each route what she was answered
+// before, byte for byte but for the time of the read, and bob, whom it does not name, is answered no
+// word of VAULT's: not its key, nor the title of the issue or of the pull request. He still learns
+// whether there is an error.
 // The number and the commit may stay. An agent of alice's whose token from the broker names HUB alone
 // is answered bob's bytes. While VAULT is public all are answered the same bytes. Alice is shown
 // VAULT's key in the last error alone: on the other routes the test guards against a later field that
@@ -46,7 +42,7 @@ func TestAnOutsiderFindsNoWordOfAPrivateProjectOnTheQuietDeliveryRoutes(t *testi
 		vaultPull, hubPull = 907101, 907102
 	)
 	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{
-		DeliveryTestOptions: apitest.DeliveryTestOptions{MergeWindowRepos: []string{repo}, MergeWindowQueueCaps: mergewindow.QueueCaps{repo: 1}},
+		DeliveryTestOptions: apitest.DeliveryTestOptions{MergeWindowRepos: []string{repo}},
 	})
 	apitest.SeedHubSettings(t, rig.Database)
 	apitest.SeedPeople(t, rig.Database, "alice", "bob")
@@ -82,24 +78,15 @@ func TestAnOutsiderFindsNoWordOfAPrivateProjectOnTheQuietDeliveryRoutes(t *testi
 	}
 	apitest.SeedExec(t, rig.Database, "the journal's pass over what changed in Dispatch", `select merge_window_journal_dispatch_changes()`)
 	apitest.SeedExec(t, rig.Database, "the day of those changes", `update merge_window_events set event_at = '2026-12-07T11:00:00Z' where source = 'dispatch'`)
-	pass := apitest.EndedCIPass(t, rig.Database, uuid.NewString(), time.Minute, "complete")
-	apitest.SeedExec(t, rig.Database, "the pull request the pass stopped at", `update ci_reconcile_passes set cursor_from = $1, cursor_number = $1 where id = $2`, vaultPull, pass)
-
 	apitest.SeedExec(t, rig.Database, "the last error and event of the deliveries", `update delivery_settings set last_error = $1, last_event_at = now()`,
 		fmt.Sprintf("record issue.deployed for %s#%d on VAULT-1: no such session", repo, vaultPull))
 
 	vaultCommit, hubCommit := fmt.Sprintf("%040d", vaultPull), fmt.Sprintf("%040d", hubPull)
-	apitest.SeedExec(t, rig.Database, "a merge queue past its cap", `insert into merge_window_queues (repo, read_at, entries) values ($1, now(), $2)`, repo,
-		fmt.Sprintf(`[{"number": %d, "head": %q, "group": "group-1", "position": 1, "state": "AWAITING_CHECKS"}, {"number": %d, "head": %q, "position": 2, "state": "QUEUED"}]`,
-			hubPull, hubCommit, vaultPull, vaultCommit))
-	passRow := fmt.Sprintf(`"id":%d,`, pass)
 	routes := map[string][]string{
 		"/api/v1/deploys?repo=" + repo:                                {vaultCommit, hubCommit},
 		"/api/v2/deploys?repo=" + repo:                                {vaultCommit, hubCommit},
 		"/api/v2/merge-window/decisions?repo=" + repo + "&day=" + day: {`"kind":"push"`, `"kind":"rank"`, `"kind":"issue_link"`, `"kind":"design_gate"`, vaultCommit, hubCommit},
 		"/api/v2/merge-window/labels?repo=" + repo + "&day=" + day:    {vaultCommit, hubCommit},
-		"/api/v1/merge-window/repos/" + repo + "/tail":                {`"remove":[{"place":2,`, vaultCommit, hubCommit},
-		"/api/v2/ci-reconcile-passes":                                 {passRow},
 		"/api/v1/settings/delivery":                                   {"on VAULT-1: no such session", `"last_event_at":"`, `"last_error":"`},
 		"/api/v2/settings/delivery":                                   {"on VAULT-1: no such session", `"last_event_at":"`, `"last_error":"`},
 	}

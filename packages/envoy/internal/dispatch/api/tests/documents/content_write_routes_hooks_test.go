@@ -239,10 +239,6 @@ func TestOnlyDeclaredRoutesWriteContent(t *testing.T) {
 			request(http.MethodPost, "/api/v1/artifacts/"+plan.ID+"/plan-reviews", map[string]any{"version": 1})},
 		{"POST /api/v2/artifacts/{id}/plan-reviews", plan.ID, http.StatusCreated,
 			request(http.MethodPost, "/api/v2/artifacts/"+plan.ID+"/plan-reviews", map[string]any{"version": 1})},
-		{"POST /api/v1/artifacts/{id}/restores", notes.ID, http.StatusConflict,
-			request(http.MethodPost, "/api/v1/artifacts/"+notes.ID+"/restores", nil)},
-		{"POST /api/v2/artifacts/{id}/restores", notes.ID, http.StatusConflict,
-			request(http.MethodPost, "/api/v2/artifacts/"+notes.ID+"/restores", nil)},
 		{"DELETE /api/v2/artifacts/{id}/subscribers/{session_id}", projectNotes.ID, http.StatusAccepted, func(t *testing.T) *httptest.ResponseRecorder {
 			return apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v2/artifacts/"+projectNotes.ID+"/subscribers/"+tour.SubscribeToDocument(t, projectNotes.ID), nil, "alice")
 		}},
