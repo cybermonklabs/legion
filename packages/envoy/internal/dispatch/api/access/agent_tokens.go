@@ -180,9 +180,9 @@ type createAgentTokenInput struct {
 }
 
 // createAgentTokenFrom mints the token input asks for as actor and answers it, the plaintext with
-// it: the work of POST /api/v2/me/agent-tokens once it has read its body. An expires_at that is not after the database's now, or that is more than 366 days
-// after it, is 400 AGENT_TOKEN_INPUT, and nothing is minted; the insert's own statement judges it
-// (agentTokenInsertNamingExpiry).
+// it: the work of POST /api/v2/me/agent-tokens once it has read its body. An expires_at that is not
+// after the database's now, or that is more than 366 days after it, is 400 AGENT_TOKEN_INPUT, and
+// nothing is minted; the insert's own statement judges it (agentTokenInsertNamingExpiry).
 func (s *Server) createAgentTokenFrom(w http.ResponseWriter, r *http.Request, actor model.Actor, input createAgentTokenInput) {
 	input.Name = strings.TrimSpace(pmdoc.LineFeeds(input.Name))
 	if input.Name == "" {
@@ -254,10 +254,10 @@ type updateAgentTokenScopesInput struct {
 }
 
 // updateAgentTokenScopesFrom gives the caller's token the path's {id} names the set input holds
-// and answers the token: the work of PATCH /api/v2/me/agent-tokens/{id} once it has read its body. It writes the scopes alone, so the
-// token keeps its expires_at: a change of scopes never extends a token. A token of another
-// person's, one out of the request's reach, or none, is 404 NOT_FOUND; the route has answered its
-// own 404 for one already.
+// and answers the token: the work of PATCH /api/v2/me/agent-tokens/{id} once it has read its body.
+// It writes the scopes alone, so the token keeps its expires_at: a change of scopes never extends a
+// token. A token of another person's, one out of the request's reach, or none, is 404 NOT_FOUND; the
+// route has answered its own 404 for one already.
 func (s *Server) updateAgentTokenScopesFrom(w http.ResponseWriter, r *http.Request, actor model.Actor, reach agentTokenReach, input updateAgentTokenScopesInput) {
 	if input.Scopes == nil {
 		core.WriteError(w, r, apicode.TokenScopesInput,
