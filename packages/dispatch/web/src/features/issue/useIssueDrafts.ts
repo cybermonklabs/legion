@@ -182,8 +182,9 @@ export function useIssueDrafts(issue: Issue, updateIssue: IssueUpdateMutation): 
     drawAgain();
   }, []);
 
-  function drainPendingSubmits(): void {
+  function drainPendingSubmits(held: readonly Field[] = []): void {
     for (const field of fields) {
+      if (held.includes(field)) continue;
       const value = states.current[field].queued;
       if (value === null) continue;
       updateIssueGuard.guard(() => {
@@ -218,9 +219,10 @@ export function useIssueDrafts(issue: Issue, updateIssue: IssueUpdateMutation): 
     }
   };
   const onIssueSettled = (error: unknown) => {
+    const ended = fields.filter((field) => states.current[field].out !== null);
     for (const field of fields) apply(field, { type: "settled", landed: error === null });
     updateIssueGuard.release();
-    drainPendingSubmits();
+    drainPendingSubmits(error === null ? [] : ended);
   };
   const retry = () => {
     const { variables } = updateIssue;

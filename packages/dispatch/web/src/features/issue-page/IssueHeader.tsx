@@ -123,11 +123,12 @@ export function IssueHeader({
     },
   ];
 
-  const fieldRefused = writes.fieldWrites.title.isError
-    ? { retry: drafts.requestTitleSubmit, write: writes.fieldWrites.title }
-    : writes.fieldWrites.route.isError
-      ? { retry: drafts.requestRouteSubmit, write: writes.fieldWrites.route }
-      : null;
+  const { route: routeWrite, title: titleWrite } = writes.fieldWrites;
+  const fieldRefused = titleWrite.isError ? titleWrite : routeWrite.isError ? routeWrite : null;
+  const retryRefused = () => {
+    if (titleWrite.isError) drafts.requestTitleSubmit();
+    else if (routeWrite.isError) drafts.requestRouteSubmit();
+  };
   const pinFailure = writeFailure(
     writes.pin,
     "the pin status",
@@ -277,13 +278,13 @@ export function IssueHeader({
         <RefusalLine
           failed={fieldRefused !== null && writes.titleRefusal === null}
           message={
-            fieldRefused?.write.error instanceof SendStoppedError
+            fieldRefused?.error instanceof SendStoppedError
               ? stoppedWriteNote("this change to the issue", "saved", {
                   anew: "Retry sends what the field holds now as a new write.",
                 })
               : "Could not update this issue."
           }
-          onRetry={fieldRefused?.retry}
+          onRetry={retryRefused}
           pending={updateIssue.isPending}
         />
         <IssueStatusNotes
