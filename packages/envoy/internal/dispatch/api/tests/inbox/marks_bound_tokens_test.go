@@ -1,0 +1,157 @@
+//go:build testhooks
+
+package inbox_test
+
+import (
+	"maps"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+)
+
+type projectToken struct {
+	name  string
+	acts  bool
+	actor map[string]any
+	send  func(method, path string, body any) *httptest.ResponseRecorder
+}
+
+func (rig seenRig) projectTokens(t *testing.T, project string) []projectToken {
+	t.Helper()
+	var tokens []projectToken
+	add := func(name string, acts bool, answer func(jkt string) ciphertoken.Introspection) {
+		caller := testserver.NewBrokerCaller(t)
+		said := answer(caller.Jkt)
+		said.Person, said.Projects = seenReader, []string{project}
+		rig.broker.Broker.Says(name, said)
+		tokens = append(tokens, projectToken{name, acts, nil, func(method, path string, body any) *httptest.ResponseRecorder {
+			t.Helper()
+			return rig.broker.Serve(caller.Presenting(t, method, path, name, body))
+		}})
+	}
+	add("a token bound to the project", false, apitest.LiveNamedToken)
+	add("a token bound to the project that asks for the person scope", false, func(jkt string) ciphertoken.Introspection {
+		answer := apitest.LiveNamedToken(jkt)
+		answer.Scope = model.ScopePerson
+		return answer
+	})
+	add("the token of the project's daemon", false, func(jkt string) ciphertoken.Introspection {
+		return testserver.LiveDaemonTokenOf(jkt, project)
+	})
+	add("a token that files the project's issues", false, func(jkt string) ciphertoken.Introspection {
+		return apitest.LiveIssueCreateToken(jkt, project, "ses-files")
+	})
+	add("a results token of the project", false, func(jkt string) ciphertoken.Introspection { return apitest.ResultsOnlyToken(jkt, project) })
+	delegated := testserver.NewBrokerCaller(t)
+	rig.broker.Broker.SaysRaw("a delegated token", strings.NewReplacer("ACME", project, `"alice"`, `"`+seenReader+`"`).Replace(
+		apitest.DelegationWireAnswer(t, delegated.Jkt, "ses-delegated")))
+	tokens = append(tokens, projectToken{"a delegated token of the project", false, nil, func(method, path string, body any) *httptest.ResponseRecorder {
+		t.Helper()
+		return rig.broker.Serve(delegated.Presenting(t, method, path, "a delegated token", body))
+	}})
+	add("a person's agent that lists the project", true, apitest.PersonScopedTokenAnswer)
+	add("a confirmed sign-in that lists the project", true, apitest.SignInApproveAnswer)
+	add("a consented token that lists the project", true, func(jkt string) ciphertoken.Introspection {
+		return apitest.ConsentedToken(jkt, model.ScopePerson)
+	})
+	personal := testserver.PersonalTokenOwnedBy(t, rig.database, seenReader, model.ScopePerson)
+	apitest.SeedExec(t, rig.database, "list one project on the reader's token", `update agent_tokens set projects = $1 where owner = $2`, []string{project}, seenReader)
+	return append(tokens, projectToken{"a personal token that lists the project", true, apitest.NamedSession("ses-personal"), func(method, path string, body any) *httptest.ResponseRecorder {
+		t.Helper()
+		return apitest.BearerTokenRequest(t, rig.handler, method, path, personal, body)
+	}})
+}
+
+// TestATokenOfOneProjectWritesNoMarkInAnotherThatItDoesNotReach names things of another project with each token that
+// names one. A token that is bound to its project acts for no person, so it writes no mark at all. One that lists its
+// project acts for its person, and its list closes no public project to it, as on every other write: a write of the
+// issue itself stands beside the marks to hold the two to one rule. It reaches no private project that it does not list,
+// and none at all beside its list where its person is a limited member, though that person reads the other project.
+func TestATokenOfOneProjectWritesNoMarkInAnotherThatItDoesNotReach(t *testing.T) {
+	t.Parallel()
+	rig := newSeenRig(t)
+	targets, other := rig.markTargets(t), rig.issue(t, countsPrivateProject)
+	question := apitest.CreateAnswerListAsk(t, rig.handler, other, "When do we light it?")
+	apitest.AnswerPartAsk(t, rig.handler, question, seenReader, nil, "At noon.")
+	answer := apitest.AnswerEventIDsOf(t, rig.database, question.ID)[0]
+	replied := apitest.DispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+targets["issue"].hidden+"/comments",
+		map[string]any{"body": "I light it.", "ask_id": targets["question"].hidden}, seenReader)
+	apitest.RequireTaken(t, "the reader's reply in the thread of the question", replied, http.StatusCreated)
+	forget := func() {
+		t.Helper()
+		for _, table := range []string{"user_agent_thread_dismissed", "user_ask_snooze", "user_document_reads", "user_issue_state", "user_agent_reply_read", "answer_agreements"} {
+			apitest.SeedExec(t, rig.database, "forget the reader's marks", `delete from `+table+` where login = $1`, seenReader)
+		}
+		apitest.SeedExec(t, rig.database, "forget the reader's threads", `update user_threads set read_through = '2000-01-01', dismissed_at = null where login = $1`, seenReader)
+	}
+	type request struct {
+		name string
+		send func(token projectToken) *httptest.ResponseRecorder
+	}
+	items, requests := []map[string]any{}, []request{}
+	for _, name := range slices.Sorted(maps.Keys(targets)) {
+		target := targets[name]
+		if name != "thread of a question" {
+			items = append(items, seenMark(target.kind, target.hidden, target.mark))
+		}
+		requests = append(requests, request{"PATCH one of the " + name, func(token projectToken) *httptest.ResponseRecorder {
+			return token.send(http.MethodPatch, "/api/v2/me/marks/"+target.kind+"/"+target.hidden, target.mark)
+		}}, request{"PATCH many of the " + name, func(token projectToken) *httptest.ResponseRecorder {
+			return token.send(http.MethodPatch, "/api/v2/me/marks", map[string]any{"items": []map[string]any{seenMark(target.kind, target.hidden, target.mark)}})
+		}})
+	}
+	agreement := seenMark("answer", strconv.FormatInt(answer, 10), map[string]any{"agreed": true})
+	items = append(items, agreement)
+	requests = append(requests, request{"PATCH many of the answer", func(token projectToken) *httptest.ResponseRecorder {
+		return token.send(http.MethodPatch, "/api/v2/me/marks", map[string]any{"items": []map[string]any{agreement}})
+	}}, request{"PATCH many of all", func(token projectToken) *httptest.ResponseRecorder {
+		return token.send(http.MethodPatch, "/api/v2/me/marks", map[string]any{"items": items})
+	}}, request{"PATCH by a filter", func(token projectToken) *httptest.ResponseRecorder {
+		return token.send(http.MethodPatch, "/api/v2/me/marks", map[string]any{"filter": map[string]any{"project": []string{countsPrivateProject}},
+			"set": map[string]any{"read_through": time.Now().UTC().Format(time.RFC3339Nano)}})
+	}}, request{"PUT /api/v1/asks/{id}/agreement", func(token projectToken) *httptest.ResponseRecorder {
+		return token.send(http.MethodPut, "/api/v1/asks/"+question.ID+"/agreement", map[string]any{"answer_event_id": answer, "agreed": true})
+	}})
+	tokens := rig.projectTokens(t, countsPublicProject)
+	require := func(state string, reaches bool) {
+		t.Helper()
+		for _, token := range tokens {
+			named := map[string]any{"title": "A title by " + token.name + ", " + state}
+			if token.actor != nil {
+				named["actor"] = token.actor
+			}
+			title := token.send(http.MethodPatch, "/api/v2/issues/"+other, named)
+			if token.acts && (title.Code == http.StatusOK) != reaches {
+				t.Errorf("%s, %s: a new title of the issue answers %d %s, want it taken: %t", state, token.name, title.Code, title.Body.String(), reaches)
+			}
+			for _, asked := range requests {
+				forget()
+				before := rig.storedMarks(t)
+				got := asked.send(token)
+				wrote := !maps.Equal(rig.storedMarks(t), before)
+				if want := token.acts && reaches; wrote != want {
+					t.Errorf("%s, %s: %s answers %d %s, written: %t, want %t", state, token.name, asked.name, got.Code, got.Body.String(), wrote, want)
+				}
+				if !token.acts && got.Code != http.StatusForbidden {
+					t.Errorf("%s, %s: %s answers %d %s, want 403", state, token.name, asked.name, got.Code, got.Body.String())
+				}
+			}
+		}
+	}
+	require("the other project is public", true)
+	rig.makePrivate(t)
+	require("the other project is private and the person is on its list", false)
+	for _, project := range []string{countsPublicProject, countsPrivateProject} {
+		testserver.SeedMember(t, rig.database, rig.deps, seenReader, "restricted", project)
+	}
+	require("the person is a limited member of both", false)
+}
