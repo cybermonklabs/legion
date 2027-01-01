@@ -96,7 +96,6 @@ type entry struct {
 	Message
 	settled []func(refused string)
 	state   entryState
-	freed   bool
 	stops   int
 	dropped bool
 	had     bool
@@ -379,7 +378,7 @@ func (c *Conversation) answered(ctx context.Context, e *entry, err error, at mom
 	case err == nil && e.state == sending && c.at.stops == at.stops && !e.dropped:
 		e.state = sent
 	case err == nil && e.state == sending:
-		c.forATurn(e)
+		c.again(e)
 	case err == nil:
 	case ctx.Err() != nil, errors.Is(err, acpclient.ErrLost):
 	case c.entry(e.ID) != e || e.state == held || e.state == toSend:
@@ -399,13 +398,11 @@ func (c *Conversation) answered(ctx context.Context, e *entry, err error, at mom
 	}
 }
 
-// forATurn offers the message in the turn that runs, else in the next one. The launcher can say "dropped" seconds
-// after a stop. When a turn has ended well by then, the stop holds nothing any more, and the message goes at once.
-func (c *Conversation) forATurn(e *entry) {
-	e.state = held
-	if c.runs || e.freed {
-		e.state = toSend
-	}
+// again offers a message that a stop took out of its turn. The launcher can say "dropped" seconds after the stop, and
+// turns can have ended since then that this program did not see. So the launcher's answer says whether the stop still
+// holds the message.
+func (c *Conversation) again(e *entry) {
+	e.state = toSend
 	c.change()
 }
 
@@ -508,7 +505,7 @@ func (h *handler) Update(u acpclient.Update) {
 		case line.Update.State == messageWaiting:
 			e.state = kept
 		case line.Update.State == legionacp.MessageDropped && (e.state == sent || e.state == kept):
-			h.c.forATurn(e)
+			h.c.again(e)
 		case line.Update.State == legionacp.MessageDropped && e.state == sending:
 			e.dropped = true
 		}
@@ -531,7 +528,6 @@ func (h *handler) Update(u acpclient.Update) {
 			h.c.at.stops++
 		}
 		for _, e := range h.c.open {
-			e.freed = !stop && (e.freed || line.Update.StopReason != legionacp.StopReasonFailed)
 			switch {
 			case e.state == held:
 				e.state = toSend
