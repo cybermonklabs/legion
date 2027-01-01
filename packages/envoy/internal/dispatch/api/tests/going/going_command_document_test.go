@@ -134,11 +134,29 @@ func TestTheUndoOfACommandBarSuggestionSomebodyDecidedKeepsItAndNamesWho(t *test
 func TestACommandBarBlockEditIsUndoneByTheEditItsRouteDeclares(t *testing.T) {
 	t.Parallel()
 	f := newCommandDocument(t)
-	before := f.Document(t)
-	plan := f.ApproveDocument(t, testserver.CommandDocumentWords, f.EditChange(t), 0)
-	if edited := f.Document(t); edited.Markdown == before.Markdown {
-		t.Fatalf("the approved block edit left the document as it was: %q", edited.Markdown)
+	note := f.Suggestion("Harbour access.", "")
+	delete(note, "suggestion")
+	anchored := []struct{ id, quote, block string }{
+		{f.PostComment(t, note), "Harbour access.", f.Blocks[0].ID},
+		{f.PostSuggestion(t, "Keep the tide notice here.", "Keep the tide notice by the gate."), "Keep the tide notice here.", f.Blocks[3].ID},
 	}
+	requireAnchored := func(stage string) {
+		t.Helper()
+		for _, held := range anchored {
+			if got := f.ReadSuggestion(t, held.id).Anchor; got == nil || got.Orphaned || got.Quote != held.quote || got.BlockID == nil || *got.BlockID != held.block {
+				t.Fatalf("%s: comment %s stands on %+v, want its words %q in block %s", stage, held.id, got, held.quote, held.block)
+			}
+		}
+	}
+	requireAnchored("before the plan")
+	before := f.Document(t)
+	plan := f.ApproveDocument(t, testserver.CommandDocumentWords, f.EditChange(t), 1)
+	f.RequireDocument(t, "after the approved block edit", testserver.CommandDocumentState{Markdown: testserver.CommandDocumentAfter, Version: 2, VersionCount: 2})
+	sameBlock := func(a, b apitest.DocumentPreconditionBlock) bool { return a.ID == b.ID }
+	if after := apitest.ReadDocumentPreconditionBlocks(t, f.Alice, f.Artifact); !slices.EqualFunc(after, f.Blocks, sameBlock) {
+		t.Fatalf("the approved block edit left the blocks %+v, want each block kept with its id %+v", after, f.Blocks)
+	}
+	requireAnchored("after the approved block edit")
 	path := apitest.CommandBarRuns + "/" + plan.Run
 	f.RequireRunOffersUndo(t, path)
 	res := apitest.ReverseCommand(f.Alice, path)
