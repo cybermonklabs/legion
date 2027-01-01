@@ -394,6 +394,28 @@ export function carriesTaskNotification(text: string): boolean {
   )
 }
 
+const UNNAMED_ORIGINS = new Set<unknown>([undefined, "engine", "unclassified"])
+
+function taskNotificationText(row: Record<string, unknown>, child: boolean): string | undefined {
+  const attachment = row["type"] === "attachment" ? fields(row["attachment"]) : undefined
+  if (attachment?.["type"] === "queued_command") {
+    const prompt = attachment["prompt"]
+    if (attachment["commandMode"] !== "task-notification") return undefined
+    return typeof prompt === "string" ? prompt : ""
+  }
+  const message = row["type"] === "user" ? fields(row["message"]) : undefined
+  const content = message?.["content"]
+  if (message?.["role"] !== "user" || typeof content !== "string") return undefined
+  const origin = fields(row["origin"])?.["kind"]
+  const system = row["promptSource"] === "system"
+  if (origin === "task-notification") {
+    return child || (system && row["turnOrigin"] === "task_notification") ? content : undefined
+  }
+  return system && UNNAMED_ORIGINS.has(origin) && carriesTaskNotification(content)
+    ? content
+    : undefined
+}
+
 const TEAMMATE_NAME = /^[A-Za-z0-9][A-Za-z0-9 ._@-]{0,63}$/
 const NO_TEAMMATE_NAME = "(sender not recorded)"
 
@@ -438,23 +460,16 @@ export function readClaudeTranscriptEvent(
 ): AgentStreamEvent | undefined {
   const base = { role: "event", id, timestamp: time, eventKind: "notice" } as const
 
-  if (row["type"] === "user") {
-    const message = fields(row["message"])
-    if (
-      fields(row["origin"])?.["kind"] === "task-notification" &&
-      (child || (row["promptSource"] === "system" && row["turnOrigin"] === "task_notification")) &&
-      message?.["role"] === "user" &&
-      typeof message["content"] === "string"
-    ) {
-      const summary = taskSummary(message["content"])
-      return {
-        ...base,
-        origin: "Claude Code task notification",
-        ...(summary !== undefined && { content: summary }),
-      }
+  const notification = taskNotificationText(row, child)
+  if (notification !== undefined) {
+    const summary = taskSummary(notification)
+    return {
+      ...base,
+      origin: "Claude Code task notification",
+      ...(summary !== undefined && { content: summary }),
     }
-    return undefined
   }
+  if (row["type"] === "user") return undefined
 
   if (row["type"] === "assistant") {
     if (row["isApiErrorMessage"] !== true) return undefined

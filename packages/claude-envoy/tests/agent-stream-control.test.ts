@@ -1725,6 +1725,45 @@ for (const [kind, delivery] of Object.entries(DELIVERIES)) {
   })
 }
 
+test("an engine task notification that Claude Code stores with no origin shows once as one, live and in a replay", async () => {
+  const configDir = await transcriptState()
+  const path = transcriptPath(configDir, SESSION)
+  await mkdir(dirname(path), { recursive: true })
+  await writeFile(path, "")
+  const live = running(undefined, SESSION, {
+    now: () => 90_000,
+    transcript: { configDir, sessionId: SESSION },
+  })
+  const text = taskNotification("bare")
+  try {
+    await watchThenWrite(live, path, contextLine("ready", null, 1_000), "e:ready")
+    live.mod.push({
+      ...prompt("bare", text),
+      at: 1_001,
+      door: "delivery",
+      origin: { kind: "engine" },
+    })
+    await settle()
+    const line = { message: { content: text, role: "user" }, promptSource: "system", type: "user" }
+    await appendFile(path, journalLine(SESSION, "bare", 1_001, line))
+    await waitFor(async () => placesById(live.frames(SESSION)).has("e:bare"), "the notice's row")
+    const replay = (await replayOf(live, "_INBOX.bare")).frames
+    for (const frames of [live.frames(SESSION), replay]) {
+      const rows = conversation(frames).filter((row) => row.id.endsWith(":bare"))
+      expect(rows.map((row) => row.id)).toEqual(["e:bare"])
+      expect(lastShown(frames, "e:bare")).toEqual([
+        "e:bare",
+        "Claude Code task notification:",
+        "The summary of bare.",
+      ])
+      expect(JSON.stringify(frames)).not.toContain(PRIVATE_WORDS)
+    }
+  } finally {
+    live.runner.stop()
+    live.mod.close()
+  }
+})
+
 test("the mod's copy of an engine attachment goes out without its words when no follower reads the transcript", async () => {
   const live = running(undefined, SESSION, { now: () => 1_001 })
   try {
