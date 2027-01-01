@@ -1201,54 +1201,58 @@ test("a report the daemon refuses still leaves the worker its reminder", async (
   }
 })
 
-// If this test fails because it is brittle, delete it.
-test(
-  "a Stop finishes inside its bound when the daemon answers no route",
-  async () => {
-    useRowGuard(OWED_READ_BOUND_MS + ACTIVITY_REPORT_BOUND_MS + 10_000)
-    const owed = answersNever()
-    const activity = answersNever()
-    const { endpoint, inbox, lines, close } = await harness({
-      record: recorded("active", 0),
-      claim: implementer,
-      owed: owed.route,
-      activity: activity.route,
-      env: { LEGION_STALL_REMINDER_MS: "600000" },
-    })
-    try {
-      const started = performance.now()
-      const answer = await endpoint.handle({ event: "Stop", lastAssistantMessage: "Pushed." })
-      const elapsed = performance.now() - started
-
-      expect(elapsed).toBeLessThan(7_000)
-      expect(answer).toEqual({})
-      expect(inbox).toEqual([])
-      expect(owed.signals).toHaveLength(1)
-      expect(owed.signals[0]?.aborted).toBe(true)
-      expect(activity.signals).toHaveLength(1)
-      expect(activity.signals[0]?.aborted).toBe(true)
-      expect(
-        lines.filter(
-          (line) =>
-            line.startsWith(
-              "warn: legion: the daemon did not say what this claim owes; no reminder is sent",
-            ) && line.includes(`"cause":"no answer within ${OWED_READ_BOUND_MS}ms"`),
-        ),
-      ).toHaveLength(1)
-      expect(
-        lines.filter(
-          (line) =>
-            line.startsWith(
-              "warn: legion: this session's activity report did not reach the daemon",
-            ) && line.includes(`"error":"no answer within ${ACTIVITY_REPORT_BOUND_MS}ms"`),
-        ),
-      ).toHaveLength(1)
-    } finally {
-      await close()
+test("a Stop finishes inside its bound when the daemon answers no route", async () => {
+  const owed = answersNever()
+  const activity = answersNever()
+  jest.useFakeTimers()
+  const { endpoint, inbox, lines, close } = await harness({
+    record: recorded("active", 0),
+    claim: implementer,
+    owed: owed.route,
+    activity: activity.route,
+    env: { LEGION_STALL_REMINDER_MS: "600000" },
+  })
+  try {
+    const started = performance.now()
+    const stopping = endpoint.handle({ event: "Stop", lastAssistantMessage: "Pushed." })
+    for (const [what, { signals }, boundMs] of [
+      ["what the claim owes", owed, OWED_READ_BOUND_MS],
+      ["for a place to report to", activity, ACTIVITY_REPORT_BOUND_MS],
+    ] as const) {
+      await turnsUntil(`the daemon to be asked ${what}`, () => signals.length === 1)
+      jest.advanceTimersByTime(boundMs - 1)
+      expect(signals[0]?.aborted).toBe(false)
+      jest.advanceTimersByTime(1)
+      expect(signals[0]?.aborted).toBe(true)
     }
-  },
-  OWED_READ_BOUND_MS + ACTIVITY_REPORT_BOUND_MS + 10_000,
-)
+    const answer = await settledInRealTime("the Stop to be answered", stopping)
+
+    expect(performance.now() - started).toBeLessThan(7_000)
+    expect(answer).toEqual({})
+    expect(inbox).toEqual([])
+    expect(owed.signals).toHaveLength(1)
+    expect(activity.signals).toHaveLength(1)
+    expect(
+      lines.filter(
+        (line) =>
+          line.startsWith(
+            "warn: legion: the daemon did not say what this claim owes; no reminder is sent",
+          ) && line.includes(`"cause":"no answer within ${OWED_READ_BOUND_MS}ms"`),
+      ),
+    ).toHaveLength(1)
+    expect(
+      lines.filter(
+        (line) =>
+          line.startsWith(
+            "warn: legion: this session's activity report did not reach the daemon",
+          ) && line.includes(`"error":"no answer within ${ACTIVITY_REPORT_BOUND_MS}ms"`),
+      ),
+    ).toHaveLength(1)
+  } finally {
+    await close()
+    jest.useRealTimers()
+  }
+})
 
 test("a session holding no claim reports nothing", async () => {
   const { endpoint, reports, close } = await harness({ record: recorded("active", 0) })

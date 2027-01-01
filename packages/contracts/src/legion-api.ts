@@ -28,14 +28,6 @@ const nonEmptyString = z.string().min(1);
 const issueKey = z.string().regex(DISPATCH_KEY_PATTERN);
 const timestamp = z.iso.datetime({ offset: true });
 
-export const LegionRepositoryVisibilityResponse = /* @__PURE__ */ lazySchema(
-  "LegionRepositoryVisibilityResponse",
-  () =>
-    z.object({
-      visibility: z.string(),
-      readAt: timestamp,
-    })
-);
 const dispatchPriority = /* @__PURE__ */ lazySchema("dispatchPriority", () =>
   z.number().int().min(0).max(3).nullable().optional()
 );
@@ -123,7 +115,13 @@ const legionLocator = /* @__PURE__ */ lazySchema("legionLocator", () =>
       claim: optionalNonEmptyString,
       incarnation: optionalNonEmptyString,
       outsideTask: optionalBoolean,
-      tmux: z.object({ window: optionalNonEmptyString, pane: optionalNonEmptyString }).optional(),
+      tmux: z
+        .object({
+          window: optionalNonEmptyString,
+          pane: optionalNonEmptyString,
+          generation: optionalPositiveInt,
+        })
+        .optional(),
     }),
     z.object({
       runtime: z.literal("sandbox"),
@@ -1227,6 +1225,14 @@ const legionPaused = /* @__PURE__ */ lazySchema("legionPaused", () =>
   })
 );
 
+const legionKeptVolumes = /* @__PURE__ */ lazySchema("legionKeptVolumes", () =>
+  z.object({
+    claims: z.number().int().nonnegative(),
+    limit: z.number().int().nonnegative().optional(),
+    refusals: z.number().int().nonnegative(),
+  })
+);
+
 export const LegionStateResponse = /* @__PURE__ */ lazySchema("LegionStateResponse", () =>
   z.object({
     daemon: daemonInfo.optional(),
@@ -1249,6 +1255,7 @@ export const LegionStateResponse = /* @__PURE__ */ lazySchema("LegionStateRespon
     lowestPluginContract: z.number().int().positive().optional(),
     intakeGiveUps: legionIntakeGiveUps.optional(),
     projectRelease: LegionProjectReleaseResponse.optional(),
+    keptVolumes: legionKeptVolumes.optional(),
   })
 );
 

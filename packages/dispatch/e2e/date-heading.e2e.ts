@@ -1,9 +1,10 @@
-/** @stack real the Decisions tab reads a stored question and the browser copies its Date */
+/** @stack real the Decisions view reads a stored question and the browser copies its Date */
 import { createAsk, createIssue, createProject } from "./api";
+import { viewPanel } from "./issue-views";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
-// SLOW(>=2s): Open the Decisions tab and copy the question in two signed-in browser contexts.
+// SLOW(>=2s): Open the Decisions view and copy the question in two signed-in browser contexts.
 test("an open question heading shows the reader's time and copies the written instant", async ({
   browser,
 }) => {
@@ -24,8 +25,7 @@ test("an open question heading shows the reader's time and copies the written in
       await context.grantPermissions(["clipboard-read", "clipboard-write"]);
       const page = await context.newPage();
       await page.goto(`/issues/${issue.key}/decisions`);
-      const heading = page
-        .locator("#issue-decisions-panel")
+      const heading = viewPanel(page, "Decisions")
         .getByRole("region", { name: "Open questions" })
         .getByRole("link", { name: /^Can the handoff start at /u });
       await expect(heading).toBeVisible();

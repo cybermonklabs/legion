@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"math"
 	"net/http"
 	"net/url"
@@ -125,6 +126,44 @@ func TestASessionAnswersFromItsOwnConversationAndARoleFromItsNewest(t *testing.T
 	}
 	if bySession["agent.ses_old.k1"] != "ses_old" || bySession["publish.k2"] != "ses_new" {
 		t.Fatalf("conversations chosen = %v; want ses_old for its own session, ses_new for the role", bySession)
+	}
+}
+
+func TestARoleHandoffInTheProjectFormAnswersFromTheRolesNewest(t *testing.T) {
+	r := newRig(t)
+	r.conversation("ses_old", testerToken, 0)
+	r.conversation("ses_new", testerToken, 10)
+	foreign := claim.Token("legion-other-other-9-tester")
+	if _, err := r.st.RegisterConversation(r.ctx, store.AgentConversation{
+		Session: "ses_foreign", Project: "other", Issue: "OTHER-9", Role: claim.RoleTester, Token: foreign,
+		Harness: runtime.BackendOmp, Location: "/none.jsonl", StartedAt: testNow, RecordedAt: testNow,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, topic, identity string
+		dropped               bool
+	}{
+		{"a role topic under this project", "notifications.role.LEGION." + string(testerToken), "publish.project", false},
+		{"a role topic in the old form", "notifications.role." + string(testerToken), "publish.old", false},
+		{"a role topic under another project", "notifications.role.OTHER." + string(testerToken), "publish.other", true},
+		{"a role topic under this project whose conversation is another project's", "notifications.role.LEGION." + string(foreign), "publish.foreign", true},
+	} {
+		h := envoyHandoff(tc.topic, "ses_old", "evt-"+tc.identity, tc.identity, "What did you test last?")
+		raw, err := json.Marshal(h)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if dropped, err := r.loop.Receive(r.ctx, h, raw); err != nil || dropped != tc.dropped {
+			t.Errorf("Receive of %s = dropped %t, %v; want dropped %t", tc.name, dropped, err, tc.dropped)
+		}
+	}
+	answering := map[string]string{}
+	for _, q := range r.questions() {
+		answering[q.Identity] = q.Session
+	}
+	if want := map[string]string{"publish.project": "ses_new", "publish.old": "ses_new"}; !maps.Equal(answering, want) {
+		t.Fatalf("questions by conversation = %v; want %v", answering, want)
 	}
 }
 
@@ -877,8 +916,8 @@ func TestAForwardIsHeldUntilTheRoleIsHeldAndReturnsWhenTheClaimStops(t *testing.
 	r.holder = "ses_tester"
 	r.receive(messageHandoff("ses_tester", "m-1", 1, "Why plum?"))
 	r.drain()
-	if q := r.only(); q.State != store.QuestionForwarded || q.ForwardDelivered || r.answerCount() != 0 {
-		t.Fatalf("question = %s, delivered %t; want a held forward, nothing answered", q.State, q.ForwardDelivered)
+	if q := r.only(); q.State != store.QuestionReceived || q.ForwardDelivered || r.answerCount() != 0 {
+		t.Fatalf("question = %s, delivered %t; want it taken back from the refused forward, nothing answered", q.State, q.ForwardDelivered)
 	}
 	forwards := func() []string {
 		var keys []string

@@ -11,5 +11,6 @@
     "noUnusedParameters": true,
     "verbatimModuleSyntax": true
   },
+  "include": ["src/**/*.ts"],
   "exclude": ["src/**/*.test.ts", "src/dispatch-api-owned.ts"]
 }

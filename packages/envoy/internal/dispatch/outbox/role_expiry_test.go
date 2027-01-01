@@ -23,23 +23,46 @@ import (
 	"github.com/sjawhar/envoy/roleresolution"
 )
 
-func keyedClient(t *testing.T, url string) *envoybustest.Client {
+func withMessageIDKey(t *testing.T) envoybustest.ConnectOption {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "public-message-id-key")
 	if err := os.WriteFile(path, []byte(strings.Repeat("19", 32)), 0o600); err != nil {
 		t.Fatalf("write the message id key: %v", err)
 	}
-	client, err := envoybustest.Connect([]string{url}, envoybustest.WithEnvironment(func(name string) (string, bool) {
+	return envoybustest.WithEnvironment(func(name string) (string, bool) {
 		if name == envoybustest.MessageIDKeyFileEnvVar {
 			return path, true
 		}
 		return "", false
-	}))
+	})
+}
+
+func keyedClient(t *testing.T, url string) *envoybustest.Client {
+	t.Helper()
+	client, err := envoybustest.Connect([]string{url}, withMessageIDKey(t), envoybustest.WithLogger(envoybustest.Logger(t)))
 	if err != nil {
 		t.Fatalf("connect a client that holds the message id key: %v", err)
 	}
 	t.Cleanup(func() { envoybustest.Close(t, client) })
 	return client
+}
+
+func holdKeptID(t *testing.T, client *envoybustest.Client, subject string, item contracts.Envelope, keyed bool) uint64 {
+	t.Helper()
+	msgID := envoybustest.KeptMsgID(envoybustest.MsgIDKey(item).String(), strings.TrimPrefix(item.Topic, contracts.RoleTopicPrefix))
+	if keyed {
+		msgID = envoybustest.StorageMsgID(msgID)
+	}
+	data, err := json.Marshal(item)
+	if err != nil {
+		t.Fatal(err)
+	}
+	planted := &natsgo.Msg{Subject: subject, Data: data, Header: natsgo.Header{natsgo.MsgIdHdr: {msgID}}}
+	ack, err := client.JS().PublishMsg(planted, natsgo.Context(testwait.Context(t)))
+	if err != nil || ack.Duplicate {
+		t.Fatalf("plant a message on %s: %+v, %v; want it stored", subject, ack, err)
+	}
+	return ack.Sequence
 }
 
 func keptLane(t *testing.T, client *envoybustest.Client, role string) []envoybustest.StoredMessage {

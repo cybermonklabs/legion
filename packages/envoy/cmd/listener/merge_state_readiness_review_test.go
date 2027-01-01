@@ -71,7 +71,7 @@ func TestRereviewReadinessGapMustRefreshStanding(t *testing.T) {
 			subs := &mergeStateSubscribers{}
 			subs.set(registry)
 			listener := &mergestate.Listener{Bucket: bucket, Subscribers: subs, Publisher: client, Now: func() time.Time { return now }}
-			gate := newMergeStateReadiness()
+			gate := newMergeStateReadiness(false)
 			open := func() {
 				gate.open(t.Context(), listener, func(context.Context) error { return nil }, slog.Default())
 			}
@@ -105,6 +105,9 @@ func TestRereviewReadinessGapMustRefreshStanding(t *testing.T) {
 				if err := gate.Observe(t.Context(), tc.event, body); err != nil {
 					t.Fatalf("webhook before or after readiness: %v", err)
 				}
+			}
+			if err := listener.WorkPushes(t.Context()); err != nil {
+				t.Fatalf("work off the pushes noted so far: %v", err)
 			}
 			if readyBeforeTrigger {
 				if after := retained().OwedSeq; after != before+1 {
@@ -170,9 +173,11 @@ func TestAStandbyRefreshesTheDeliveriesItTookBeforeItsStoreOpened(t *testing.T) 
 		name     string
 		delivery bool
 		opening  bool
+		intake   bool
 	}{
 		{name: "a delivery answered before the open", delivery: true},
 		{name: "a delivery answered while the store opens", delivery: true, opening: true},
+		{name: "an intake-mode push refused while the store opens", delivery: true, opening: true, intake: true},
 		{name: "no delivery before the open"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -225,7 +230,7 @@ func TestAStandbyRefreshesTheDeliveriesItTookBeforeItsStoreOpened(t *testing.T) 
 			subs := &mergeStateSubscribers{}
 			subs.set(registry)
 			listener := &mergestate.Listener{Bucket: bucket, Subscribers: subs, Publisher: client, Now: func() time.Time { return now }}
-			gate := newMergeStateReadiness()
+			gate := newMergeStateReadiness(row.intake)
 			logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 			body := map[string]any{
 				"ref": "refs/heads/main",
@@ -237,7 +242,11 @@ func TestAStandbyRefreshesTheDeliveriesItTookBeforeItsStoreOpened(t *testing.T) 
 			observe := func() {
 				t.Helper()
 				for range 2 {
-					if err := gate.Observe(t.Context(), "push", body); err != nil {
+					err := gate.Observe(t.Context(), "push", body)
+					if row.intake && err == nil {
+						t.Fatal("intake mode accepted a push while the store was opening")
+					}
+					if !row.intake && err != nil {
 						t.Fatalf("answer a push while the store is not open: %v", err)
 					}
 				}
@@ -275,9 +284,14 @@ func TestAStandbyRefreshesTheDeliveriesItTookBeforeItsStoreOpened(t *testing.T) 
 			if err := gate.Observe(t.Context(), "push", body); err != nil {
 				t.Fatalf("answer a push after the store opened: %v", err)
 			}
-			if record := retained(); !record.Owed || record.OwedSeq != wantSeq+1 {
-				t.Fatalf("the open store left owed=%v owed_seq=%d after a push, want owed=true owed_seq=%d", record.Owed, record.OwedSeq, wantSeq+1)
-			}
+			working, stop := context.WithCancel(t.Context())
+			worked := gate.startPushes(working, client)
+			testwait.Until(t, "a pod that holds no delivery lease to mark the pull request of the push it answered", func() (mergestate.Record, bool) {
+				record := retained()
+				return record, record.Owed && record.OwedSeq == wantSeq+1
+			})
+			stop()
+			testwait.Receive(t, "the work on pushes to end with its context", worked)
 		})
 	}
 }

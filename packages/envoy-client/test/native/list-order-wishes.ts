@@ -149,9 +149,9 @@ export class WishJudge {
   }
 
   carries(
-    { add, remove, whole }: ListCall,
+    { add, remove }: ListCall,
     last: Sent | undefined,
-    { given, saved }: { readonly given?: ReadonlySet<string>; readonly saved: readonly string[] }
+    given: ReadonlySet<string> | undefined
   ): Carried {
     const wishes = new Set<string>();
     const newer = new Set<string>();
@@ -164,10 +164,7 @@ export class WishJudge {
       const isRepeated = before?.includes(topic) === true;
       for (const { id } of own) (!isRepeated || last?.wishes.has(id) ? wishes : newer).add(id);
     };
-    const isRemembered = whole && given === undefined;
-    for (const topic of add)
-      if (!isRemembered || (this.known.includes(topic) && !saved.includes(topic)))
-        takes("follow", topic, last?.call.add);
+    for (const topic of add) takes("follow", topic, last?.call.add);
     for (const topic of remove) takes("unfollow", topic, last?.call.remove);
     return { wishes, newer };
   }
@@ -188,7 +185,7 @@ export class WishJudge {
     const isCarried = (topic: string): boolean =>
       this.waiting.some((wish) => wish.topic === topic && wishes.has(wish.id));
     const added = isRemembered ? call.add.filter(isCarried) : call.add;
-    for (const topic of added) if (!isRemembered || !waits.has(topic)) this.#waits.delete(topic);
+    for (const topic of added) if (!call.whole || !waits.has(topic)) this.#waits.delete(topic);
     for (const topic of waits) {
       explained.add(topic);
       const ms = named(later?.retry_after_ms ?? 0);

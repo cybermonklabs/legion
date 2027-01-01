@@ -3,6 +3,8 @@ package main
 import (
 	"fmt"
 
+	"github.com/sjawhar/envoy/internal/dispatch/config"
+	"github.com/sjawhar/envoy/internal/envconf"
 	"github.com/sjawhar/envoy/natsconn"
 	"github.com/sjawhar/envoy/natscred"
 )
@@ -13,6 +15,12 @@ var natsSettings = declareSettingGroup(settingGroup{
 		{Name: "NATS_URLS", Default: "`envoy.natsUrls` from `envoy.json`", Required: "no",
 			Description: "Comma-separated NATS server URLs; a URL after the first that carries a user name or password names its scheme (`nats://`, `tls://`, `ws://` or `wss://`), and a comma in a credential is written `%2C`. Set, it overrides `envoy.json`; set but empty, it refuses startup." +
 				" Dispatch refuses a malformed list and gives the position of the rejected URL."},
+		{Name: config.NativeNATSURLsVariable, Required: "no",
+			Description: "Comma-separated URLs, in the form of `NATS_URLS`, of a second set of NATS servers: the one that native agents connect to." +
+				" Dispatch's live view of an agent then listens and asks on both sets; every other connection stays on `NATS_URLS` alone." +
+				" The second set takes the same login, `ENVOY_NATS_SOCKS5_PROXY` and `ENVOY_ALLOW_REMOTE_NATS`." +
+				" Unset, the live view has the one connection to `NATS_URLS`; set but empty or malformed, it refuses startup, naming the position of the rejected URL." +
+				" Dispatch starts while the second set is down or refuses the login, and keeps trying it in the background."},
 		{Name: "ENVOY_ALLOW_REMOTE_NATS", Required: "no",
 			Description: "Set to `1` to let Dispatch reach a NATS server that is not on this machine; without it Dispatch refuses one." +
 				" If this setting disallows a URL, the refusal gives that URL's position in the list: `NATS server URL <n> of <m> names another machine`."},
@@ -32,7 +40,7 @@ var natsSettings = declareSettingGroup(settingGroup{
 				" The secrets broker uses the corresponding `BROKER_NATS_SERVICES` entry to grant Dispatch access. " +
 				fmt.Sprintf("The hub ends each NATS login at most %g minutes after it began, and no later than the token's expiry; a hub that draws the length of each login can end one as soon as %g minutes after it began, or sooner on a token with less than %g minutes left. ",
 					natscred.LoginLife.Minutes(), natscred.ShortestCalloutLife(natscred.LoginLife).Minutes(), natscred.LoginLife.Minutes()) +
-				fmt.Sprintf("Dispatch starts to log in again at a moment that it draws for each login, %g minutes before that shortest end at the latest, and an attempt that begins in the last %g minutes of the token it presented probes only a later token. Dispatch reconnects once the hub admits the probe, and the reconnect reads the file again. ",
+				fmt.Sprintf("Dispatch starts to log in again at a moment that it draws for each login, %g minutes before that shortest end at the latest. An attempt probes only a token that expires no sooner than the token Dispatch presented, and an attempt that begins in that token's last %g minutes only a later token. Dispatch reconnects once the hub admits the probe, and the reconnect reads the file again. ",
 					natscred.ServiceLoginRenewBefore.Minutes(), natscred.ServiceRenewBefore.Minutes()) +
 				"Dispatch refuses any other NATS credential variable set with this file and names both variables; this variable or a seed variable set to nothing but whitespace refuses startup naming only itself (`<NAME> is set but empty`)."},
 		{Name: "NATS_SERVICE_GOOGLE_AUDIENCE", Required: "no",
@@ -49,7 +57,7 @@ var natsSettings = declareSettingGroup(settingGroup{
 			Integer:     natsReplicasRule,
 			Description: "The replica count of the webhook redelivery bucket, a whole number from 1 to 5. Unless `ENVOY_STREAMS_OPERATOR_MADE=1`, a redelivery sweep creates its bucket at this count or raises one it finds with fewer copies when it opens the bucket. More than 1 needs a clustered NATS. `redeliver-webhooks` reads it too. Any other value refuses startup."},
 		{Name: "ENVOY_STREAMS_OPERATOR_MADE", Required: "no",
-			Description: "Set to `1` and Dispatch makes no stream or bucket: it opens the webhook redelivery bucket as the topology Job (`envoy-infra topology apply`) made it from its table, without creating it or raising its replicas. A missing bucket fails the sweep's open, naming the bucket and the topology Job; the next sweep tries again. `0` or unset lets the sweep create or raise the bucket. In either mode the writer of the private-projects bucket only opens the bucket the topology Job made; a missing one waits for it, and with `1` the wait names the bucket and the topology Job, at least once a minute. Dispatch never creates or changes `ENVOY_NOTIFICATIONS` and runs no stream keeper in either mode. In either mode, startup waits up to five seconds to connect and then up to five seconds to read the notification stream: a confirmed missing stream refuses startup before any port binds, naming a restart of the hub's session listener (`envoy-nats-listener`), whose start makes the stream; an unavailable connection or read is logged and Dispatch serves. Any other value refuses startup."},
+			Description: "Set to `1` and Dispatch makes no stream or bucket: it opens the webhook redelivery bucket as the topology Job (`envoy-infra topology apply`) made it from its table, without creating it or raising its replicas. A missing bucket fails the sweep's open, naming the bucket and the topology Job; the next sweep tries again. `0` or unset lets the sweep create or raise the bucket. In either mode the writer of the private-projects bucket only opens the bucket the topology Job made; a missing one waits for it, and with `1` the wait names the bucket and the topology Job, at least once a minute. Dispatch never creates or changes `ENVOY_NOTIFICATIONS` and runs no stream keeper in either mode. In either mode, startup reads the notification stream. It first tries each server of its NATS address list for up to five seconds, and begins no new try once 12 seconds have passed; with `NATS_SERVICE_GOOGLE_AUDIENCE`, reading the Google credential can add up to ten seconds to a try. It then waits up to five more seconds for the connection and the read together: a confirmed missing stream refuses startup before any port binds, naming a restart of the hub's session listener (`envoy-nats-listener`), whose start makes the stream; an unavailable connection or read is logged and Dispatch serves. Any other value refuses startup."},
 		{Name: "DISPATCH_NATS_DISABLED", Required: "no",
 			Description: "Set to `1` to run without NATS: no event is published, and the agent conversation relay, webhook redelivery and the writer of the private-projects bucket are off." +
 				" The database and live-socket paths still serve without a NATS connection." +
@@ -63,8 +71,20 @@ var natsSettings = declareSettingGroup(settingGroup{
 		{Name: machineIDSetting, Required: "no",
 			Description: "The machine id that keys Dispatch's NATS grant: the id of the secrets broker's `BROKER_NATS_SERVICES` entry `dispatch/<machine id>` or of the hub's static Dispatch user. The outbox's own NATS connection takes its inbox under `_INBOX_envoy.dispatch.<machine id>.outbox`, which that grant alone admits, so the id must be the grant's: under another, the server refuses the outbox's subscriptions and Dispatch reports itself not ready and sends no event." +
 				" Unset, the outbox's connection takes its answers under `_INBOX.`, which Dispatch's grant admits too and where a session can publish, so the outbox sends one publish at a time and no fast batch, whatever `" + outboxLaneWindowSetting + "` says; Dispatch logs one Warn line at startup, and `/healthz` reports `outbox_one_at_a_time` true." +
-				" A value that holds a wildcard, a space, a percent sign, a double quote, a character that does not print, such as a control character or U+200B, or a byte that is not UTF-8, or that makes a durable name `listener-<machine id>` over NATS's 255-byte limit, refuses startup."},
+				" A value that holds a wildcard, a space, a percent sign, a double quote, a character that does not print, such as a control character or U+200B, or a byte that is not UTF-8, refuses startup, and so does one whose durable name `listener-<machine id>` is over NATS's 255-byte limit or is `listener-ci-repairs`, which the CI repair reader owns." +
+				" At `" + roleDeliverySetting + "=" + roleDeliveryService + "` the id is required and is that of the broker's entry: Dispatch asks the role service on `envoy.roles.v1.send.dispatch.<machine id>` and takes the answers under `_INBOX_envoy.dispatch.<machine id>.roles`." +
+				" The role service takes no dot in it, so an unset id or one with a dot then refuses startup, `config check` and `migrate`."},
+		{Name: roleDeliverySetting, Default: "`" + roleDeliveryListener + "`", Required: "no",
+			Description: "How Dispatch sends a comment, a message or an event to a role: `listener` through the Envoy listener and the notification stream, or `service` through Envoy's role service, on a NATS connection of its own. `service` needs `ENVOY_MACHINE_ID`, and it refuses startup beside `DISPATCH_NATS_DISABLED=1`." +
+				" At `service` a message that the role service does not take waits and is tried again; it never goes to the listener instead. " +
+				"Dispatch then logs `dispatch outbox: role sends wait`, and at ERROR `dispatch outbox: role sends are not taken`, with its reason: for a right that the deployment lacks at once, and for a service that does not answer after five minutes. " +
+				"Any other value refuses startup, `config check` and `migrate`."},
 	},
 })
 
-const machineIDSetting = "ENVOY_MACHINE_ID"
+const (
+	machineIDSetting     = "ENVOY_MACHINE_ID"
+	roleDeliverySetting  = envconf.RoleDeliverySetting
+	roleDeliveryListener = envconf.RoleDeliveryListener
+	roleDeliveryService  = envconf.RoleDeliveryService
+)

@@ -13,12 +13,14 @@ const IdempotencyReplayedHeader = "Idempotency-Replayed"
 const IdempotencyKeyMax = 128
 
 // The codes of the keyed layer's own answers: a key used for another request (422), a key whose
-// first request still runs (409), and a key whose request committed and whose answer was lost
-// (409). Generated from IDEMPOTENCY_KEY_REUSED, IDEMPOTENCY_KEY_IN_FLIGHT and
-// IDEMPOTENCY_KEY_COMMITTED in packages/contracts.
+// first request still runs (409), a key whose request committed and whose answer was lost (409),
+// and a first answer that Dispatch gives no copy of. Generated from IDEMPOTENCY_KEY_REUSED,
+// IDEMPOTENCY_KEY_IN_FLIGHT, IDEMPOTENCY_KEY_COMMITTED and IDEMPOTENCY_ANSWER_NOT_KEPT in
+// packages/contracts.
 const IdempotencyKeyReused = "KEY_REUSED"
 const IdempotencyKeyInFlight = "KEY_IN_FLIGHT"
 const IdempotencyKeyCommitted = "KEY_COMMITTED"
+const IdempotencyAnswerNotKept = "ANSWER_NOT_KEPT"
 
 // StaleEpochCode is the code of the 409 a daemon write answers when its epoch is below its project's
 // fence. The keyed layer stores no answer for one refused at its commit, so where no part of the

@@ -7,6 +7,7 @@ import type {
   SessionTopicRefusal,
 } from "@legion/contracts/envoy-native";
 import type { ProjectRecord } from "./project-record";
+import type { LeftOutSessions, ReplacedAnswer } from "./replaced-names";
 
 export interface TopicChange {
   readonly id: string;
@@ -25,9 +26,12 @@ export interface ListAt {
   readonly listSeq: bigint;
   readonly write: string;
   readonly cameBy?: bigint;
+  /** Topics that came into the list before the service said whether the old path had them, so the agent has not heard of them yet. */
+  readonly untold?: readonly string[] | undefined;
 }
 
 export type SessionWord =
+  | { readonly kind: "project-lost"; readonly project: string; readonly since: number }
   | {
       readonly kind: "project-back";
       readonly project: string;
@@ -63,13 +67,17 @@ export interface SessionNews {
   readonly listAskIsOver?: true;
   readonly projectRecord?: ProjectRecord;
   readonly notices?: readonly SessionWord[];
+  /** What became of the mail of sessions that this one replaced, each where it differs from what the host gave at the start. */
+  readonly replaced?: readonly ReplacedAnswer[];
+  /** Comes once for each new count or time in one run of the library. */
+  readonly leftOut?: LeftOutSessions;
 }
 
 export interface NewsEntry {
   readonly id: number;
   readonly news: SessionNews;
-  readonly holds?: "host" | "list";
-  readonly endsAsk?: number;
+  readonly holds?: "host" | "list" | undefined;
+  readonly endsAsk?: number | undefined;
 }
 
 export interface SavedList {
@@ -174,6 +182,9 @@ export function wordsAfter(
     ? left.map(({ id, kind }) => ({ id, kind }))
     : left;
 }
+
+export const isMarkedAfter = (stands: boolean, news: SessionNews): boolean =>
+  news.listWasAsked ?? (stands && !endsMark(news));
 
 export function afterSave(before: SavedList | undefined, news: SessionNews): SavedList | undefined {
   const saved = news.list ?? before;

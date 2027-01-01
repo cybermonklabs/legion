@@ -38,9 +38,7 @@ running_images() {
 
 project_daemon() {
   local key=$1 pinned=$2 running what detail
-  judged_verb=pins
-  judge "$key" "$pinned"
-  judged_verb=runs
+  judge "$key" "$pinned" pins
   running="$key ($running_daemon in $(printable "$kube_context"))"
   if ! running_images; then
     printf 'UNKNOWN: %s: %s\n' "$running" "$running_error"

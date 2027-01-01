@@ -1,0 +1,20 @@
+# nats-loss-account-locks-tokens-before-logins: the end of an account locks the person's tokens before their logins, so it and the retiring of a login can wait for each other.
+# package: ./internal/cipher/enroll/
+# must fail: TestTheEndOfAnAccountAndAnotherEndNeverBlockEachOther/the_retiring_of_the_machine_login
+# must fail: TestTheEndOfAnAccountAndAnotherEndNeverBlockEachOther/the_revoke_of_the_machine_login
+# package: ./internal/cipher/api/
+# must fail: TestARefreshTokenAndAnEndOfItsLoginNeverBlockEachOther/a_refresh_behind_the_end_of_the_account
+# must fail: TestARefreshTokenAndAnEndOfItsLoginNeverBlockEachOther/a_revoked_token_behind_the_end_of_the_account
+--- a/packages/envoy/internal/cipher/enroll/person_subject.go
++++ b/packages/envoy/internal/cipher/enroll/person_subject.go
+@@ -79,6 +79,10 @@
+ // so without it they and a loss, which locks a person's tokens by signature, could wait for each other.
+ // The logins come before the tokens, as in RevokeCredential and RetireCredential.
+ func lockSubjectLogins(ctx context.Context, tx pgx.Tx, person string, account store.IssuerSubject, signIns []string) error {
++	if _, err := tx.Exec(ctx, oauthstore.LockTokensSQL(`(request #>> '{session,extra,person}' = $1
++			or credential_id in (select id from launcher_credentials where operator = $1))`), person); err != nil {
++		return err
++	}
+ 	rows, err := tx.Query(ctx, `select id::text from launcher_credentials where revoked_at is null
+ 			and key_thumbprint = any(array(select thumbprint from person_signins where id = any($1::uuid[])))
+ 		order by id for no key update`, signIns)

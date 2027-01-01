@@ -1,5 +1,3 @@
-//go:build e2e
-
 package main
 
 import (
@@ -22,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/githubtest"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const bootReadsOwner = "cybermonklabs"
@@ -45,13 +42,26 @@ const bootReadsBaseSHA = "0123456789abcdef0123456789abcdef01234567"
 
 var bootReadsH1 = strings.Repeat("a1", 20)
 var bootReadsH2 = strings.Repeat("b2", 20)
+var bootReadsH3 = strings.Repeat("c3", 20)
 
 const bootReadsMarked = "ci/marked"
 const bootReadsGapped = "ci/gapped"
+const bootReadsRequired = "ci/required"
 
 var bootReadsMergeGroupHead = strings.Repeat("e5", 20)
 
 const bootReadsMergeGrouped = "ci/merge-group"
+
+type bootReadsContext struct {
+	head, name string
+}
+
+var bootReadsMarkedAtH1 = bootReadsContext{bootReadsH1, bootReadsMarked}
+var bootReadsGappedAtH1 = bootReadsContext{bootReadsH1, bootReadsGapped}
+var bootReadsRequiredAtH3 = bootReadsContext{bootReadsH3, bootReadsRequired}
+var bootReadsMergeGroupedAtM = bootReadsContext{bootReadsMergeGroupHead, bootReadsMergeGrouped}
+
+var bootReadsScheduledHead = strings.Repeat("f6", 20)
 
 const bootReadsSuiteA int64 = 61001
 const bootReadsWorkflowA int64 = 62001
@@ -63,6 +73,8 @@ const bootReadsSuiteW int64 = 61006
 const bootReadsWorkflowW int64 = 62006
 const bootReadsRunR3 int64 = 63006
 const bootReadsRunW2 int64 = 63007
+const bootReadsSuiteScheduled int64 = 61007
+const bootReadsWorkflowScheduled int64 = 62007
 const bootReadsBaseS int64 = 71_000_000
 const bootReadsBaseP int64 = 73_000_000
 const bootReadsBaseN int64 = 75_000_000
@@ -92,6 +104,7 @@ type bootReadsPull struct {
 var bootReadsPulls = []bootReadsPull{
 	{number: 101, head: bootReadsH1, branch: "feature-h1", issue: "LGN-1", title: "The head the lane reaches", eventAgo: 11 * time.Minute},
 	{number: 102, head: bootReadsH2, branch: "feature-h2", issue: "LGN-2", title: "The head nothing reaches"},
+	{number: 103, head: bootReadsH3, branch: "feature-h3", issue: "LGN-3", title: "The approved head whose required status is old"},
 }
 
 type bootReadsAnswer struct {
@@ -107,19 +120,20 @@ func (a bootReadsAnswer) write(w http.ResponseWriter) {
 type bootReadsGitHub struct {
 	t             *testing.T
 	counter       *githubtest.Counter
-	held          chan bootReadsAnswer
+	held          map[bootReadsContext]chan bootReadsAnswer
 	mu            sync.Mutex
 	answers       map[string]bootReadsAnswer
-	statusReads   int
 	statusQueries []bootReadsStatusQuery
-	queries       []string
 	created       map[int64]map[string]any
 	nextRun       int64
 }
 
 func newBootReadsGitHub(t *testing.T) *bootReadsGitHub {
-	g := &bootReadsGitHub{t: t, held: make(chan bootReadsAnswer, 1), answers: map[string]bootReadsAnswer{}, created: map[int64]map[string]any{},
+	g := &bootReadsGitHub{t: t, held: map[bootReadsContext]chan bootReadsAnswer{}, answers: map[string]bootReadsAnswer{}, created: map[int64]map[string]any{},
 		nextRun: 990_000_001}
+	for _, at := range []bootReadsContext{bootReadsMarkedAtH1, bootReadsGappedAtH1, bootReadsRequiredAtH3} {
+		g.held[at] = make(chan bootReadsAnswer, 1)
+	}
 	g.counter = githubtest.NewCounter(t, githubtest.Spec{Handle: g.serve})
 	return g
 }
@@ -134,22 +148,14 @@ func (g *bootReadsGitHub) set(path string, value any) {
 	g.answers[path] = bootReadsAnswer{status: http.StatusOK, body: string(body)}
 }
 
-func (g *bootReadsGitHub) awaitStatusRead(n int) {
+func (g *bootReadsGitHub) answerStatus(at bootReadsContext, status int, value any) {
 	g.t.Helper()
-	testwait.Until(g.t, fmt.Sprintf("GraphQL read %d of %s at H1", n, bootReadsMarked), func() (string, bool) {
-		g.mu.Lock()
-		defer g.mu.Unlock()
-		return fmt.Sprintf("%d reads", g.statusReads), g.statusReads >= n
-	})
-}
-
-func (g *bootReadsGitHub) answerStatus(status int, value any) {
-	g.t.Helper()
-	g.held <- bootReadsAnswer{status: status, body: bootReadsJSON(g.t, value)}
+	g.held[at] <- bootReadsAnswer{status: status, body: bootReadsJSON(g.t, value)}
 }
 
 type bootReadsStatusQuery struct {
-	oid, context, userAgent string
+	bootReadsContext
+	userAgent string
 }
 
 func (g *bootReadsGitHub) statusContextQueries() []bootReadsStatusQuery {
@@ -161,29 +167,27 @@ func (g *bootReadsGitHub) statusContextQueries() []bootReadsStatusQuery {
 func (g *bootReadsGitHub) statusContext(w http.ResponseWriter, r *http.Request, variables map[string]any) {
 	oid, _ := variables["oid"].(string)
 	name, _ := variables["context"].(string)
-	held := oid == bootReadsH1 && name == bootReadsMarked
+	at := bootReadsContext{oid, name}
 	g.mu.Lock()
-	g.statusQueries = append(g.statusQueries, bootReadsStatusQuery{oid: oid, context: name, userAgent: r.UserAgent()})
-	if held {
-		g.statusReads++
-	}
+	g.statusQueries = append(g.statusQueries, bootReadsStatusQuery{bootReadsContext: at, userAgent: r.UserAgent()})
 	g.mu.Unlock()
-	if !held {
-		bootReadsWrite(w, http.StatusOK, bootReadsStatusContextAnswer("", time.Time{}, nil))
+	held, answered := g.held[at]
+	if !answered {
+		bootReadsWrite(w, http.StatusOK, bootReadsStatusContextAnswer(name, "", time.Time{}, nil))
 		return
 	}
 	select {
-	case answer := <-g.held:
+	case answer := <-held:
 		answer.write(w)
 	case <-r.Context().Done():
 	}
 }
 
-func bootReadsStatusContextAnswer(state string, createdAt time.Time, creator map[string]any) map[string]any {
+func bootReadsStatusContextAnswer(name, state string, createdAt time.Time, creator map[string]any) map[string]any {
 	var found any
 	if state != "" {
-		found = map[string]any{"context": bootReadsMarked, "state": strings.ToUpper(state), "description": state + " " + bootReadsMarked,
-			"targetUrl": "https://ci.example/" + bootReadsMarked, "createdAt": bootReadsGitHubTime(createdAt), "creator": creator}
+		found = map[string]any{"context": name, "state": strings.ToUpper(state), "description": state + " " + name,
+			"targetUrl": "https://ci.example/" + name, "createdAt": bootReadsGitHubTime(createdAt), "creator": creator}
 	}
 	return map[string]any{"data": map[string]any{"repository": map[string]any{"object": map[string]any{"status": map[string]any{"context": found}}}}}
 }
@@ -197,18 +201,31 @@ func bootReadsJSON(t *testing.T, value any) string {
 	return string(body)
 }
 
-func (g *bootReadsGitHub) approvalQueries() (lists, suites int) {
+func (g *bootReadsGitHub) ownCheckWrite(r githubtest.Request) bool {
+	_, rest, ok := bootReadsSplitRepoPath(r.Path)
+	if !ok || r.UserAgent == ciRepairUserAgent {
+		return false
+	}
+	if r.Method == http.MethodPost {
+		return rest == "/check-runs"
+	}
+	id, one := strings.CutPrefix(rest, "/check-runs/")
+	n, err := strconv.ParseInt(id, 10, 64)
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	for _, query := range g.queries {
-		if strings.Contains(query, "pullRequests(states:OPEN") && strings.Contains(query, "approvalCheck:") {
-			lists++
-		}
-		if strings.Contains(query, "checkSuites") {
-			suites++
-		}
+	_, made := g.created[n]
+	return r.Method == http.MethodPatch && one && err == nil && made
+}
+
+func (g *bootReadsGitHub) madeRuns() map[string]bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	own := map[string]bool{}
+	for _, run := range g.created {
+		name, _ := run["name"].(string)
+		own[fmt.Sprintf("%q at %v", name, run["head_sha"])] = mergewindow.IsMergeOutputCheck(name)
 	}
-	return lists, suites
+	return own
 }
 
 func (g *bootReadsGitHub) ownCheckRead(r githubtest.Request) bool {
@@ -274,7 +291,12 @@ func (g *bootReadsGitHub) repository(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodGet && rest == "":
 		bootReadsWrite(w, http.StatusOK, bootReadsRepositoryObject(repo))
 	case r.Method == http.MethodGet && strings.HasPrefix(rest, "/rules/branches/"):
-		bootReadsWrite(w, http.StatusOK, []any{})
+		rules := []any{map[string]any{"type": "pull_request", "parameters": map[string]any{"required_approving_review_count": 1}}}
+		if repo == bootReadsRepo {
+			rules = append(rules, map[string]any{"type": "required_status_checks", "parameters": map[string]any{
+				"required_status_checks": []any{map[string]any{"context": bootReadsRequired}}}})
+		}
+		bootReadsWrite(w, http.StatusOK, rules)
 	case r.Method == http.MethodGet && strings.HasPrefix(rest, "/actions/workflows") && strings.HasSuffix(rest, "/runs"):
 		bootReadsWrite(w, http.StatusOK, map[string]any{"total_count": 0, "workflow_runs": []any{}})
 	case r.Method == http.MethodGet && strings.HasPrefix(rest, "/actions/workflows"):
@@ -383,9 +405,6 @@ func (g *bootReadsGitHub) graphQL(w http.ResponseWriter, r *http.Request) {
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		g.t.Errorf("decode a GraphQL request: %v", err)
 	}
-	g.mu.Lock()
-	g.queries = append(g.queries, body.Query)
-	g.mu.Unlock()
 	if strings.Contains(body.Query, "context(name:") {
 		g.statusContext(w, r, body.Variables)
 		return
@@ -406,9 +425,9 @@ func (g *bootReadsGitHub) graphQL(w http.ResponseWriter, r *http.Request) {
 	case strings.Contains(body.Query, "pullRequests(states:OPEN"):
 		nodes := []any{}
 		for _, pull := range pulls {
-			nodes = append(nodes, bootReadsPullNode(pull, repo, body.Query))
+			nodes = append(nodes, bootReadsPullNode(pull))
 		}
-		data["repository"] = map[string]any{"nameWithOwner": repo, "pullRequests": map[string]any{"pageInfo": page, "nodes": nodes}}
+		data["repository"] = map[string]any{"nameWithOwner": repo, "pullRequests": map[string]any{"pageInfo": page, "totalCount": len(nodes), "nodes": nodes}}
 	default:
 		repository := map[string]any{"nameWithOwner": repo}
 		for i := 0; ; i++ {
@@ -420,7 +439,7 @@ func (g *bootReadsGitHub) graphQL(w http.ResponseWriter, r *http.Request) {
 			repository[alias] = nil
 			for _, pull := range pulls {
 				if float64(pull.number) == n {
-					repository[alias] = bootReadsPullNode(pull, repo, body.Query)
+					repository[alias] = bootReadsPullNode(pull)
 				}
 			}
 		}
@@ -429,18 +448,11 @@ func (g *bootReadsGitHub) graphQL(w http.ResponseWriter, r *http.Request) {
 	bootReadsWrite(w, http.StatusOK, map[string]any{"data": data})
 }
 
-func bootReadsPullNode(pull bootReadsPull, repo, query string) map[string]any {
-	node := map[string]any{"number": pull.number, "state": "OPEN", "headRefOid": pull.head, "headRefName": pull.branch, "baseRefName": "main"}
+func bootReadsPullNode(pull bootReadsPull) map[string]any {
+	node := map[string]any{"number": pull.number, "state": "OPEN", "headRefOid": pull.head, "headRefName": pull.branch, "baseRefName": "main",
+		"baseRef": map[string]any{"target": map[string]any{"oid": bootReadsBaseSHA}}, "reviewDecision": "REVIEW_REQUIRED", "mergeable": "MERGEABLE"}
 	node["isCrossRepository"], node["isDraft"], node["isInMergeQueue"], node["stack"] = false, false, false, nil
 	node["title"], node["labels"] = pull.issue+": "+pull.title, map[string]any{"nodes": []any{}}
-	if strings.Contains(query, "latestOpinionatedReviews(") {
-		node["latestOpinionatedReviews"] = map[string]any{"pageInfo": map[string]any{"hasNextPage": false, "endCursor": ""}, "nodes": []any{}}
-	}
-	if strings.Contains(query, "approvalCheck:") {
-		suites := map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": []any{}}
-		node["approvalCheck"] = map[string]any{"nodes": []any{map[string]any{"commit": map[string]any{"oid": pull.head, "checkSuites": suites}}}}
-	}
-	_ = repo
 	return node
 }
 

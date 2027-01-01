@@ -2,29 +2,35 @@ package issues
 
 import (
 	"context"
-
-	"strings"
+	"errors"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 func projectIssueSummaries(ctx context.Context, issues []displaymodel.IssueSummary) {
 	if !core.ViewerHidesRows(ctx) {
 		return
 	}
-	sees := core.ProjectSeen(ctx)
-	hidden := func(key string) bool {
-		project, _, _ := strings.Cut(key, "-")
-		return !sees(project)
-	}
+	sees := core.IssueKeySeen(ctx)
+	issueSummaryKeys(issues).Withhold(func(key string) bool { return !sees(key) })
+}
+
+func issueSummaryKeys(issues []displaymodel.IssueSummary) core.IssueKeyProjection {
+	projection := core.IssueKeyProjection{Fields: make([]**string, 0, 2*len(issues)), Lists: make([]*[]string, 0, 2*len(issues))}
 	for i := range issues {
 		issue := &issues[i]
-		if issue.Parent != nil && hidden(*issue.Parent) {
-			issue.Parent = nil
-		}
-		if issue.PriorityFrom != nil && hidden(*issue.PriorityFrom) {
-			issue.PriorityFrom = nil
-		}
+		projection.Fields = append(projection.Fields, &issue.Parent, &issue.PriorityFrom)
+		projection.Lists = append(projection.Lists, &issue.BlockedBy, &issue.Needs)
 	}
+	return projection
+}
+
+func otherIssueText(ctx context.Context, refused error) string {
+	var other *workflowstore.OtherIssueError
+	if errors.As(refused, &other) && !core.IssueKeySeen(ctx)(other.Issue) {
+		return other.Naming("another issue")
+	}
+	return refused.Error()
 }

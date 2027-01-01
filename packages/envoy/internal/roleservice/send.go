@@ -55,18 +55,18 @@ func (e *Engine) send(ctx context.Context, by rolelease.Caller, ask SendRequest)
 	}
 	defer end()
 	public := e.public(ctx)
-	m, err := e.message(by, role, public, ask)
+	m, err := newMessage(by, role, public, ask, e.now())
 	if err != nil {
 		return SendAnswer{}, err
 	}
-	if by.Kind == rolelease.CallerSession && e.charge != nil {
+	if by.Kind == rolelease.CallerSession && e.charge != nil && by.Reaches(role.Project) {
 		if wait := e.charge(by.Session); wait > 0 {
 			return SendAnswer{SendAnswer: rolelease.SendAnswer{
 				Result: rolelease.SendUnavailable, Reason: SendRateLimited, RetryAfterMs: uint64(max(wait.Milliseconds(), 1)),
 			}}, nil
 		}
 	}
-	in := rolelease.SendInput{By: by, Copy: m.record, Mode: ask.Mode, KnowsStored: ask.KnowsStored, Public: public}
+	in := rolelease.SendInput{By: by, Copy: m.record, Mode: ask.Mode, Delivery: m.asks, KnowsStored: ask.KnowsStored, Public: public}
 	if in.Mailbox, err = e.mail.Identity(ctx); err != nil {
 		return SendAnswer{}, err
 	}

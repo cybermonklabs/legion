@@ -18,8 +18,10 @@ import {
   free,
   held,
   heldWithOpen,
+  hiddenHolder,
   isFree,
   isKept,
+  LOST,
   newBench,
   runTo,
   THIRD_SESSION,
@@ -28,7 +30,6 @@ import {
 } from "../../test/native/role-cases";
 
 const HOUR = 60 * MINUTE;
-const LOST = "reviewer lost to ";
 const UNAVAILABLE = '{"protocol":1,"result":"unavailable","retry_after_ms":60000}';
 describe("claims", () => {
   test("K1: three roles stand alone and a refusal names the holder when known", async () => {
@@ -522,6 +523,42 @@ describe("claims", () => {
     ]);
   });
 
+  for (const [what, isTold] of [
+    ["none of its repeats is answered", false],
+    ["its repeat is told to wait an hour", true],
+  ] as const) {
+    test(`K23, 8: a claim has won and its answer is lost, ${what}, no look is answered for half an hour, and the host hears held and no lost once one names this session`, async () => {
+      const bench = newBench();
+      const raw = '{"protocol":1,"result":"unavailable","retry_after_ms":3600000}';
+      bench.service.plan("claim", { answer: "lost" }, ...(isTold ? [{ answer: { raw } }] : []));
+      const isRepeat = () => !isTold && bench.asked("claim").length > 1;
+      bench.service.isSilentTo = (text) =>
+        text.startsWith("read") || (text.startsWith("claim") && isRepeat());
+      bench.start();
+      await bench.run(30 * MINUTE);
+      expect(isKept(bench)).toBe(true);
+      bench.service.isSilentTo = (text) => text.startsWith("claim");
+      await bench.run(2 * MINUTE);
+      expect(bench.hears()).toEqual(["reviewer silent", "reviewer held"]);
+    });
+  }
+
+  test("K23, 8: a claim has won and its answer is lost, its repeat is told to wait an hour, no look is answered for half an hour, then one names another session, and the host hears of its loss with it", async () => {
+    const bench = newBench();
+    const raw = '{"protocol":1,"result":"unavailable","retry_after_ms":3600000}';
+    bench.service.plan("claim", { answer: "lost" }, { answer: { raw } });
+    bench.service.isSilentTo = (text) => text.startsWith("read");
+    bench.start();
+    await bench.run(30 * MINUTE);
+    bench.service.give("reviewer", OTHER_SESSION);
+    bench.service.isSilentTo = () => false;
+    await bench.run(2 * MINUTE);
+    const lost = `reviewer lost to ${OTHER_SESSION}`;
+    expect(bench.hears()).toEqual(["reviewer silent", lost, "reviewer answers"]);
+    await bench.run(HOUR);
+    expect(bench.asked("claim")).toHaveLength(2);
+  });
+
   test("K9: a claim that arrives in an outage which outlasts the 12 minutes", async () => {
     for (const isUnavailable of [false, true]) {
       const bench = newBench();
@@ -535,9 +572,11 @@ describe("claims", () => {
       expect(isFree(bench)).toBe(false);
       if (isUnavailable) bench.service.plan("read", { answer: { raw: UNAVAILABLE } });
       bench.forgetAsked().program.comeBack();
-      await bench.run(HOUR);
+      await bench.run(5 * MINUTE);
       expect(isFree(bench)).toBe(true);
       expect(bench.asked("read").length).toBeLessThan(isUnavailable ? 4 : 3);
+      await bench.forgetAsked().run(HOUR);
+      expect(Math.min(...waits(bench.askedAt("read")))).toBeGreaterThanOrEqual(5 * MINUTE);
     }
   });
 
@@ -918,7 +957,8 @@ describe("claims", () => {
   test("K16: a soft wish replaces a hard wish without stealing another holder", async () => {
     for (const names of [true, false]) {
       const bench = newBench();
-      bench.service.plan("claim", { request: "lost" });
+      if (!names) hiddenHolder(bench);
+      bench.service.plan("claim", ...(names ? [] : [{}]), { request: "lost" });
       bench.start({ roles: [] });
       await bench.run(1);
       if (!names) bench.program.mail.take(REVIEWER);
@@ -929,9 +969,9 @@ describe("claims", () => {
       void bench.program.mail.release(REVIEWER, "release");
       bench.program.mail.want(REVIEWER);
       await bench.run(2 * MINUTE);
-      const [first, ...rest] = bench.asked("claim");
-      expect(first).toContain(" hard");
-      expect(rest).toEqual(["claim reviewer soft"]);
+      const claims = bench.asked("claim").slice(names ? 0 : 1);
+      const forced = `claim reviewer hard${names ? ` seen ${other.epoch}` : ""}`;
+      expect(claims).toEqual([forced, "claim reviewer soft"]);
       expect(bench.service.role("reviewer").hold).toBe(other);
       expect(bench.hears()).toEqual([`reviewer lost to ${OTHER_SESSION}`]);
     }
@@ -1014,6 +1054,27 @@ describe("claims", () => {
     await bench.run(HOUR);
     expect(bench.asked("claim")).toEqual([]);
     expect(bench.hears()).toEqual([]);
+  });
+
+  test("K21, 8: the host claims, releases and claims by force without an epoch, the look names another session, and the host hears of that one, and then of its hold by that epoch", async () => {
+    const bench = await held();
+    void bench.program.mail.release(REVIEWER, "release");
+    await bench.run(1);
+    bench.program.mail.want(REVIEWER);
+    void bench.program.mail.release(REVIEWER, "release");
+    await bench.run(1);
+    bench.hears();
+    bench.forgetAsked();
+    const { epoch } = bench.service.give("reviewer", OTHER_SESSION);
+    bench.program.mail.take(REVIEWER);
+    await bench.run(MINUTE);
+    expect(bench.hears()).toEqual([`reviewer lost to ${OTHER_SESSION}`]);
+    expect(bench.asked("claim")).toEqual([]);
+    expect(bench.service.role("reviewer").hold?.session).toBe(OTHER_SESSION);
+    bench.program.mail.take(REVIEWER, epoch);
+    await bench.run(1);
+    expect(bench.hears()).toEqual(["reviewer held"]);
+    expect(epochOf(bench)).toBeGreaterThan(epoch);
   });
 
   test("K21, 8: a look from before a claim by force names this session, and another session has the role by then", async () => {

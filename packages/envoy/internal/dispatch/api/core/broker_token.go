@@ -5,9 +5,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
+
 	"net/http"
-	"slices"
+
+	"reflect"
 
 	"sync"
 	"time"
@@ -16,12 +17,57 @@ import (
 
 	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/ciphertoken"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 )
+
+type borrowedTokenKey struct{}
+
+type borrowedToken struct{ verified *ciphertoken.Verified }
+
+// WithBorrowedToken marks a request to a route that writes, so that BrokerTokenActor leaves two
+// records of a token that a Legion daemon borrowed to RecordBorrowedSession: the use of the session
+// that the token proves, and whose session it is.
+func WithBorrowedToken(r *http.Request) *http.Request {
+	if route, mounted := MountedRoute(r.Context()); !mounted || route.Method == http.MethodGet {
+		return r
+	}
+	return r.WithContext(context.WithValue(r.Context(), borrowedTokenKey{}, &borrowedToken{}))
+}
+
+// RecordBorrowedSession records, before handler runs, the use of the session that the token a Legion
+// daemon borrowed for this write proves, and then whose session it is. Last, it has the broker check
+// the token again where its earlier answer has run out. It runs once the daemon's fence has let the
+// write through, on the context whose transactions check that fence again. Its refusal of a
+// token that has ended says nothing about the caller (ForgetEndedCaller). A stale epoch and an
+// outage of the broker end no token, so their answers still name it.
+func (s *Server) RecordBorrowedSession(handler http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		borrowed, _ := r.Context().Value(borrowedTokenKey{}).(*borrowedToken)
+		if borrowed == nil || borrowed.verified == nil {
+			handler(w, r)
+			return
+		}
+		stop := AuthTimeOf(r.Context()).Span()
+		actor, err := s.recordBrokerSession(r, *borrowed.verified)
+		if err == nil {
+			judged, _ := resolvedActor(r.Context())
+			err = CheckBrokerAuthority(actor, judged)
+		}
+		stop()
+		if err != nil {
+			ForgetEndedCaller(r.Context(), w.Header(), err)
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+		handler(w, r)
+	}
+}
 
 func isDispatchJudge(actor model.Actor) bool {
 	return actor.Kind == "session" && actor.Service != nil && *actor.Service == cipheroauth.DispatchJudge
@@ -40,45 +86,35 @@ func hasDispatchJudgeShape(credential *model.Credential) bool {
 		credential.ProjectScope == cipheroauth.ProjectScopeNone && len(credential.Projects) == 0
 }
 
-func judgeAdmits(admission *JudgeAdmission, method string, path PathValues) bool {
+func judgeAdmits(admission *routing.JudgeAdmission, method string, path PathValues) bool {
 	if admission == nil || method != http.MethodGet {
 		return false
 	}
 	return admission.Slug == "" || path.PathValue("slug") == admission.Slug
 }
 
-func judgeRefusal() *apicode.Refused {
+func JudgeRefusal() *apicode.Refused {
 	return Errorf(apicode.Unauthorized, "invalid bearer token")
-}
-
-// HoldJudgeToQueries refuses a request of the Dispatch judge whose query is none of admission's
-// Queries, or is one that decode refuses. decode is the route's own /api/v2 decoder, so the query
-// is judged as the handler reads it.
-func (s *Server) HoldJudgeToQueries(admission *JudgeAdmission, decode func(*http.Request) (*http.Request, error), next http.HandlerFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		if !JudgeCalls(r.Context()) {
-			next(w, r)
-			return
-		}
-		timed := AuthTimeOf(r.Context())
-		timed.Start()
-		decoded, err := decode(r)
-		admitted := err == nil && slices.Contains(admission.Queries, V2QueryValues(decoded).Encode())
-		timed.Stop()
-		if !admitted {
-			noteLimitedCaller(r)
-			s.WriteHandlerError(w, r, judgeRefusal())
-			return
-		}
-		next(w, r)
-	}
 }
 
 type BrokerSocketKeptKey struct{}
 
 type BrokerSocketKept struct {
-	mu    sync.Mutex
-	until time.Time
+	mu       sync.Mutex
+	until    time.Time
+	admitted model.Actor
+}
+
+func (k *BrokerSocketKept) Admit(actor model.Actor, until time.Time) {
+	k.mu.Lock()
+	k.admitted, k.until = actor, until
+	k.mu.Unlock()
+}
+
+func (k *BrokerSocketKept) Admitted() model.Actor {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return k.admitted
 }
 
 func (k *BrokerSocketKept) Get() time.Time {
@@ -120,8 +156,6 @@ var daemonTokenScopes = []string{model.ScopeLegionStatus}
 
 var issueCreateScopes = []string{model.ScopeIssueCreate}
 
-// (model.Credential.Cut), and refuseLimitedToken answers it 403 READ_ONLY_TOKEN on every route
-// refuseLimitedToken answers it 403 RESULTS_ONLY_TOKEN on every route that states neither
 func (s *Server) BrokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 	if s.Deps.BrokerTokens == nil {
 		return model.Actor{}, false, ErrNoBrokerConfigured()
@@ -130,26 +164,41 @@ func (s *Server) BrokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 	if err != nil {
 		return model.Actor{}, false, s.VerifyRefusal(r, err)
 	}
-	if err := CheckBrokerSessionAssignment(r.Context(), s.Deps.Store.Pool, verified.Caller); err != nil {
+	if err := CheckBrokerSessionAssignment(store.WithSystemWork(r.Context()), s.Deps.Store.Pool, verified.Caller); err != nil {
 		return model.Actor{}, false, err
 	}
-	if err := s.recordProvenSession(r.Context(), verified.Caller); err != nil {
-		return model.Actor{}, false, err
+	if borrowed, writes := r.Context().Value(borrowedTokenKey{}).(*borrowedToken); writes && verified.Caller.Delegated {
+		actor := BrokerSessionActor(verified.Caller)
+		if _, daemon := DaemonWriteProject(actor); daemon {
+			borrowed.verified = &verified
+			noteBrokerCaller(r.Context(), verified.Caller, actor.Credential)
+			return actor, false, nil
+		}
 	}
-	if err := s.recordSessionToken(r.Context(), verified.Caller); err != nil {
-		return model.Actor{}, false, err
-	}
+	actor, err := s.recordBrokerSession(r, verified)
+	return actor, false, err
+}
 
+func (s *Server) recordBrokerSession(r *http.Request, verified ciphertoken.Verified) (model.Actor, error) {
+	if err := s.recordProvenSession(r.Context(), verified.Caller); err != nil {
+		return model.Actor{}, err
+	}
+	if err := s.recordSessionToken(r, verified.Caller); err != nil {
+		return model.Actor{}, err
+	}
 	caller, keptUntil, err := s.Deps.BrokerTokens.Recheck(r.Context(), r, verified)
 	if err != nil {
-		return model.Actor{}, false, s.VerifyRefusal(r, err)
+		return model.Actor{}, s.VerifyRefusal(r, err)
 	}
-
-	if kept, ok := r.Context().Value(BrokerSocketKeptKey{}).(*BrokerSocketKept); ok {
-		kept.Set(keptUntil)
-	}
-
 	actor := BrokerSessionActor(caller)
+	if kept, ok := r.Context().Value(BrokerSocketKeptKey{}).(*BrokerSocketKept); ok {
+		kept.Admit(actor, keptUntil)
+	}
+	noteBrokerCaller(r.Context(), caller, actor.Credential)
+	return actor, nil
+}
+
+func noteBrokerCaller(ctx context.Context, caller ciphertoken.Caller, credential *model.Credential) {
 	writer := caller.Person
 	switch {
 	case caller.ResultsOnly:
@@ -157,8 +206,10 @@ func (s *Server) BrokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 	case writer == "":
 		writer = ServiceLoginPrefix + caller.Service
 	}
-	accesslog.NoteBrokerToken(r.Context(), writer, caller.Session, notedSession(caller.Session, actor.Credential))
-	return actor, false, nil
+	accesslog.NoteBrokerToken(ctx, writer, caller.Session, notedSession(caller.Session, credential))
+	if _, daemon := access.DaemonProject(credential); daemon {
+		accesslog.Note(ctx, accesslog.KindSession, caller.Session)
+	}
 }
 
 // BrokerCallerStands asks whether r's access token is still live, under asking, and whether its
@@ -178,19 +229,58 @@ func (s *Server) BrokerCallerStands(ctx, asking context.Context, q Queryer, r *h
 	return nil
 }
 
+// CheckBrokerSessionAssignment refuses a workload's token whose session a move has assigned to
+// another workload or another person: the session's current session_moves row names the workload
+// the session runs in and its person, and the caller must be both. The workload is a person's pod,
+// by the Sandbox the broker attested its token to (ciphertoken.Caller.SandboxUID), or an OIDC
+// issuer's instance, by the instance the broker registered the session for
+// (ciphertoken.Caller.Instance). An instance's token of a session no move has assigned is refused
+// too: Dispatch admits an instance only on its own record that the session runs there, so it does
+// not admit the new instance of a move it has not recorded. Every other token, and a person's
+// pod's token of a session no move has assigned, passes. BrokerTokenActor and BrokerCallerStands
+// both hold a token to this check.
+// It decides who the caller is, so no caller's sight can admit its read: on a pool, ctx is the server's own work.
 func CheckBrokerSessionAssignment(ctx context.Context, q Queryer, caller ciphertoken.Caller) error {
-	if !caller.PersonPod || caller.Session == "" {
+	workload := caller.SandboxUID
+	if !caller.PersonPod {
+		workload = caller.Instance
+	}
+	if caller.Session == "" || (!caller.PersonPod && workload == "") {
 		return nil
 	}
-	current, err := CurrentSessionMove(ctx, q, caller.Session)
-	if err != nil {
+	var current sessionMoveCurrent
+	if err := store.AsOwnerIn(ctx, q, store.OwnerReadsAccess, func(q store.Queryer) (err error) {
+		current, err = CurrentSessionMove(ctx, q, caller.Session)
+		return err
+	}); err != nil {
 		return fmt.Errorf("read the session's current Sandbox assignment: %w", err)
 	}
-	if current.Sandbox != "" && (caller.SandboxUID != current.Sandbox || model.CanonicalLogin(caller.Person) != current.Person) {
+	if current.Sandbox == "" && !caller.PersonPod {
+		return Errorf(apicode.BrokerTokenNotASession,
+			"no session move assigns this session to the instance the secrets broker registered this token for")
+	}
+	if current.Sandbox == "" || (workload == current.Sandbox && model.CanonicalLogin(caller.Person) == current.Person) {
+		return nil
+	}
+	if caller.PersonPod {
 		return Errorf(apicode.BrokerTokenNotASession,
 			"the secrets broker did not attest this pod's token to the session's current owner and Sandbox")
 	}
+	return Errorf(apicode.BrokerTokenNotASession,
+		"the secrets broker did not register this instance's token for the session's current owner and workload")
+}
+
+// CheckBrokerAuthority refuses a token whose fresh answer from the broker attests another authority
+// than the one that the request was judged on.
+func CheckBrokerAuthority(fresh, judged model.Actor) error {
+	if !reflect.DeepEqual(fresh, judged) {
+		return Errorf(apicode.BrokerTokenNotASession, "the secrets broker no longer attests the same session authority")
+	}
 	return nil
+}
+
+func RequireSameBrokerActor(caller ciphertoken.Caller, admitted model.Actor) error {
+	return CheckBrokerAuthority(BrokerSessionActor(caller), admitted)
 }
 
 func BrokerSessionActor(caller ciphertoken.Caller) model.Actor {
@@ -206,15 +296,14 @@ func BrokerSessionActor(caller ciphertoken.Caller) model.Actor {
 		scopes = caller.Consented
 	case caller.Person != "" && caller.ProjectScope == cipheroauth.ProjectScopePerson:
 		scopes = brokerPersonScopes
-	case caller.LegionStatus && oneProject:
+	case caller.LegionStatus && !caller.IssueCreate && oneProject:
 		scopes = daemonTokenScopes
-	case caller.IssueCreate && oneProject:
+	case caller.IssueCreate && !caller.LegionStatus && oneProject:
 		scopes = issueCreateScopes
 	}
 	actor := model.Actor{
 		Kind: "session",
 		ID:   caller.Session,
-		// its run, and an approve-only token as one, which are what refuseLimitedToken reads and
 		Credential: &model.Credential{
 			Scopes:        scopes,
 			Session:       caller.Session,
@@ -225,7 +314,8 @@ func BrokerSessionActor(caller ciphertoken.Caller) model.Actor {
 			SignInApprove: caller.Approve,
 			Cut:           caller.Cut,
 			ProjectScope:  caller.ProjectScope,
-			Projects:      caller.Projects,
+			Projects:      append([]string(nil), caller.Projects...),
+			LostProjects:  caller.RefusedProjects(),
 			ResultsOnly:   caller.ResultsOnly,
 			CI:            caller.CI,
 			DeploysOnly:   caller.DeploysOnly,
@@ -245,7 +335,6 @@ func BrokerSessionActor(caller ciphertoken.Caller) model.Actor {
 	if caller.Service != "" {
 		actor.Service = &caller.Service
 	}
-	// refused it (withinProjectScope). A named token naming none (the shared public-session
 	if oneProject {
 		project := caller.Projects[0]
 		actor.Project = &project
@@ -272,14 +361,15 @@ func (s *Server) BrokerTokenRefusal(r *http.Request, err error) (*apicode.Refuse
 		return Errorf(apicode.BrokerTokenNotASession,
 			"this access token is not a session's credential: the secrets broker names no session for it"), true
 	case errors.Is(err, ciphertoken.ErrBrokerUnreachable):
-		s.Log().WarnContext(r.Context(), "dispatch: the secrets broker could not be reached to check an access token",
-			RefusalConversionFields(r, err, apicode.BrokerUnavailable.Name(), apicode.BrokerUnavailable.Status())...)
 		refusal := Errorf(apicode.BrokerUnavailable,
 			"the secrets broker cannot be reached; try again in a minute")
 		if wait, named := ciphertoken.RetryAfter(err); named {
 			refusal.RetryAfter = ratelimit.RetryAfterSeconds(wait)
 		}
-		return refusal, true
+		return DependencyRefusal(r.Context(), err, refusal, func() {
+			s.Log().WarnContext(r.Context(), "dispatch: the secrets broker could not be reached to check an access token",
+				RefusalConversionFields(r, err, apicode.BrokerUnavailable.Name(), apicode.BrokerUnavailable.Status())...)
+		}), true
 	}
 	return nil, false
 }
@@ -295,11 +385,12 @@ func (s *Server) VerifyRefusal(r *http.Request, err error) error {
 		refusal.RetryAfter = ratelimit.RetryAfterSeconds(wait)
 		return refusal
 	}
-	slog.Warn("dispatch: the DPoP proof store could not record a proof", "reason", proofStoreFault(r.Context(), err))
 	refusal := Errorf(apicode.ProofStoreUnavailable,
 		"Dispatch's DPoP proof store could not record this request's proof, so the request did nothing; try again in a second")
 	refusal.RetryAfter = 1
-	return refusal
+	return DependencyRefusal(r.Context(), err, refusal, func() {
+		s.Log().WarnContext(r.Context(), "dispatch: the DPoP proof store could not record a proof", "reason", proofStoreFault(r.Context(), err))
+	})
 }
 
 const sessionRecordsLimit = 4096
@@ -310,12 +401,6 @@ type sessionRecord struct {
 	use     store.SessionUse
 }
 
-// sessionRecords is the sessions this process tied (recordSessionToken), each with the person it
-// tied it to, so that a session's later requests write nothing. Another process can tie the
-// session to another person since (the newest tie decides, access.SessionOfAnotherPerson), so a
-// tie any process announces on events.SessionAccessChannel, and a reconnect of the notice hub,
-// which may have missed one, forget them all (forget). forgotten counts those, so that a tie
-// written before a forget and remembered after it is not remembered.
 type sessionRecords struct {
 	mu        sync.Mutex
 	order     list.List
@@ -324,7 +409,7 @@ type sessionRecords struct {
 	missed    map[missedRecord]int
 }
 
-func (s *Server) recordSessionToken(ctx context.Context, caller ciphertoken.Caller) error {
+func (s *Server) recordSessionToken(r *http.Request, caller ciphertoken.Caller) error {
 	if s.Deps.Store == nil || caller.Person == "" || caller.ResultsOnly {
 		return nil
 	}
@@ -341,8 +426,9 @@ func (s *Server) recordSessionToken(ctx context.Context, caller ciphertoken.Call
 	if tied == person {
 		return nil
 	}
-	if err := s.tieSession(ctx, s.Deps.Store.Pool, session, person); err != nil {
-		return fmt.Errorf("record the person of the session a broker-issued token proved: %w", err)
+	newest, err := s.tieSessionToken(r, caller)
+	if err != nil || !newest {
+		return err
 	}
 	records.mu.Lock()
 	defer records.mu.Unlock()
@@ -350,6 +436,28 @@ func (s *Server) recordSessionToken(ctx context.Context, caller ciphertoken.Call
 		records.remember(session).person = person
 	}
 	return nil
+}
+
+func (s *Server) tieSessionToken(r *http.Request, caller ciphertoken.Caller) (bool, error) {
+	tie := func(proof access.SessionProof) (bool, error) {
+		return s.tieSession(r.Context(), s.Deps.Store.Pool, caller.Session, caller.Person, proof)
+	}
+	newest, err := tie(access.ProofUnasked)
+	if errors.Is(err, access.ErrSessionHolderUnasked) {
+		current, asked := s.Deps.BrokerTokens.RecheckCurrent(r.Context(), r, caller.KeyThumbprint)
+		if asked != nil {
+			return false, s.VerifyRefusal(r, asked)
+		}
+		proof := access.ProofHeld
+		if current.SessionHeldByAnother {
+			proof = access.ProofHeldByAnother
+		}
+		newest, err = tie(proof)
+	}
+	if err != nil {
+		return false, fmt.Errorf("record the person of the session a broker-issued token proved: %w", err)
+	}
+	return newest, nil
 }
 
 func (records *sessionRecords) remember(session string) *sessionRecord {
@@ -379,7 +487,7 @@ func (records *sessionRecords) Forget() {
 }
 
 func proofStoreFault(ctx context.Context, err error) string {
-	var refused *pgconn.PgError
+	refused := store.ReadSQLState(err).PgError()
 	var unconnected *pgconn.ConnectError
 	switch {
 	case store.ClientLeft(ctx, err):
@@ -388,8 +496,18 @@ func proofStoreFault(ctx context.Context, err error) string {
 		return "timeout"
 	case errors.As(err, &unconnected):
 		return "unreachable"
-	case errors.As(err, &refused):
+	case refused != nil:
 		return "sqlstate " + refused.Code
 	}
 	return "failed"
+}
+
+func (s *Server) CallerResolvesAgain(r *http.Request) error {
+	if _, presented := ciphertoken.Presented(r); !presented {
+		return s.CallerStillResolves(r)
+	}
+	defer AuthTimeOf(r.Context()).Span()()
+	return s.AskCredential(r, func() error {
+		return s.BrokerCallerStands(store.WithSystemWork(r.Context()), r.Context(), s.Deps.Store.Pool, r)
+	})
 }

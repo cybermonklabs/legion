@@ -25,9 +25,10 @@ import (
 	"github.com/sjawhar/envoy/cipherclient"
 )
 
-// The broker's profiles of App 5341240 on cybermonklabs/legion that name dispatch-writer as their
-// requester, by the names its profiles file gives them. The *_WORKFLOWS profiles add workflows
-// write, which GitHub requires of a push or a merge that changes a workflow file.
+// The broker's profiles of App 5341240 that name dispatch-writer as their requester, by the names
+// its profiles file gives them. The *_WORKFLOWS profiles add workflows write, which GitHub requires
+// of a push or a merge that changes a workflow file. The four GITHUB_MERGE_BOT_* names are those of
+// a repository that MergeBotProfiles names no prefix for.
 const (
 	GITHUB_MERGE_BOT_STAGE           = "GITHUB_MERGE_BOT_STAGE"
 	GITHUB_MERGE_BOT_STAGE_WORKFLOWS = "GITHUB_MERGE_BOT_STAGE_WORKFLOWS"
@@ -37,11 +38,38 @@ const (
 	GITHUB_MERGE_WINDOW_LABEL        = "GITHUB_MERGE_WINDOW_LABEL"
 )
 
-// Profiles is every profile above: the one list of the names Dispatch asks the broker for.
+// Profiles is every profile above: the names Dispatch asks the broker for, where a repository's
+// stage and land profiles take the names MergeBotProfiles.Of gives them.
 var Profiles = []string{
 	GITHUB_MERGE_BOT_STAGE, GITHUB_MERGE_BOT_STAGE_WORKFLOWS,
 	GITHUB_MERGE_BOT_LAND, GITHUB_MERGE_BOT_LAND_WORKFLOWS,
 	GITHUB_DISPATCH_CHECKS, GITHUB_MERGE_WINDOW_LABEL,
+}
+
+// MergeBotPrefix begins the names of the stage and land profiles of a repository that
+// MergeBotProfiles names no prefix for.
+const MergeBotPrefix = "GITHUB_MERGE_BOT"
+
+// MergeBotProfiles is the prefix of each repository's stage and land profiles, by its lowercased
+// owner/name, as DISPATCH_MERGE_BOT_PROFILES sets it: repository R with prefix P stages with
+// P_STAGE and P_STAGE_WORKFLOWS and merges with P_LAND and P_LAND_WORKFLOWS, so each repository can
+// hold its own grants. A repository it does not name takes MergeBotPrefix. GITHUB_DISPATCH_CHECKS
+// and GITHUB_MERGE_WINDOW_LABEL serve every repository.
+type MergeBotProfiles map[string]string
+
+// Of is repo's name of profile: one of the four GITHUB_MERGE_BOT_* profiles with repo's prefix in
+// place of MergeBotPrefix, and any other profile as it is.
+func (p MergeBotProfiles) Of(repo, profile string) string {
+	switch profile {
+	case GITHUB_MERGE_BOT_STAGE, GITHUB_MERGE_BOT_STAGE_WORKFLOWS, GITHUB_MERGE_BOT_LAND, GITHUB_MERGE_BOT_LAND_WORKFLOWS:
+	default:
+		return profile
+	}
+	prefix, ok := p[strings.ToLower(repo)]
+	if !ok {
+		return profile
+	}
+	return prefix + strings.TrimPrefix(profile, MergeBotPrefix)
 }
 
 // SessionName is the session every trade of Dispatch's names. The broker's entry for a VM service

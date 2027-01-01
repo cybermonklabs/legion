@@ -1,0 +1,8 @@
+kind: Removed
+body: |-
+  The Issues list and the pages under Priorities offer no epics. The Epic column, its filter, **Group by** epic, **Move to epic**, **Take out of epic**, **New epic from these**, an epic's **Rename** and **Merge**, and the count of epics are gone. An issue with children does that job.
+
+  An issue labelled `epic` stands in the list as each other issue does. An address that filters, groups or sorts the list by epic opens the list without that part and with the rest.
+time: 2027-01-01T06:00:00Z
+custom:
+  Issue: INFRA-10521

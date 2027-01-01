@@ -4,7 +4,7 @@ import type { ReactNode } from "react";
 import { StatusMark } from "../../components/list/status";
 import { textPrimaryOnSurface } from "../../theme/classes";
 import { borderDefault, surfaceMutedBg, textSecondaryOnSurface } from "../../theme/shell-classes";
-import { issueSummaryQuery } from "./reference-target";
+import { issueSummaryQuery } from "./reference-queries";
 
 export function ItemChip({
   hover,
