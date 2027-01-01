@@ -100,7 +100,9 @@ func newDoneIssueRig(t *testing.T, tasks ...retroWorkerTestTask) *retroWorkerRig
 	ctx := t.Context()
 	st := taskCustodyTestStore(t)
 	r := newIssueRig(t)
-	r.sup.store, r.sup.deps.Store = st, st
+	// The supervisor reads the task custody as the daemon's does (daemon_supervision.go), so the death of a worker's
+	// process takes the task process's path (supervise's taskProcessDied), not a relaunch.
+	r.sup.store, r.sup.deps.Store, r.sup.deps.TaskClaim = st, st, st.HasTaskClaim
 	logs := &syncBuffer{}
 	rig := &retroWorkerRig{t: t, st: st, r: r, logs: logs, launched: map[string]retroWorkerLaunch{}}
 	var team string
