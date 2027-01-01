@@ -59,6 +59,7 @@ import { TreeMap } from "./TreeMap";
 import { TreeRefreshLine } from "./TreeRefreshLine";
 import { READING_PAPER, type RowAct, type RowHands, rowDomId, TreeRowItem } from "./TreeRow";
 import { withAnswered } from "./tree-answered";
+import { withoutRows } from "./tree-cut";
 import {
   drawnItems,
   editedRow,
@@ -95,6 +96,7 @@ import { useConversationTree } from "./useConversationTree";
 import { type Opening, openingBefore, useNodeActs } from "./useNodeActs";
 import { useTreeKeys } from "./useTreeKeys";
 import { useTreeLines } from "./useTreeLines";
+import { useWordsCut } from "./useWordsCut";
 
 const TAP_TWICE = "(max-width: 79.99rem)";
 const TOUCH_FIRST = "(pointer: coarse)";
@@ -159,6 +161,7 @@ function ReadersTree({
     treeNow,
   });
   const { drop, holdDatePicker, leave: leaveLine, reopen: reopenLine, write: writeLine } = lines;
+  const cut = useWordsCut({ issueKey, lines, readAgain, readAt: read.readAt, reader, treeNow });
   const forget = useCallback((key: string) => drop([key]), [drop]);
   const [cameBack, setCameBack] = useState<string | null>(null);
   const wroteBack = useRef<(row: string, text: string) => boolean>(() => false);
@@ -175,6 +178,7 @@ function ReadersTree({
     writeBack,
   });
   created.current = (key, stored) =>
+    cut.made(key) ||
     acts.remember({
       addresses: [storedAddress(issueKey, stored)],
       created: { ...stored, line: key },
@@ -187,6 +191,7 @@ function ReadersTree({
   edited.current = (line, edit, answer) => {
     const { stored } = line;
     if (stored === undefined || editedRow(line) === undefined) return;
+    if (cut.quiet(line.key)) openings.current.set(line.key, []);
     const held = openings.current.get(line.key);
     const of = held === undefined ? [openingBefore(edit)] : held;
     if (held === undefined) openings.current.set(line.key, of);
@@ -207,7 +212,10 @@ function ReadersTree({
   standing.current = nodes;
   const readTree = useMemo(() => assembleTree(nodes), [nodes]);
   treeNow.current = readTree;
-  const tree = useMemo(() => withAnswered(readTree, lines.answered), [lines.answered, readTree]);
+  const tree = useMemo(
+    () => withoutRows(withAnswered(readTree, lines.answered), cut.gone),
+    [cut.gone, lines.answered, readTree]
+  );
   const [selected, setSelected] = useState<string | null>(null);
   const [folded, setFolded] = useState<ReadonlySet<string>>(() => new Set());
   const [answering, setAnswering] = useState<string | null>(null);
@@ -979,6 +987,17 @@ function ReadersTree({
     ]
   );
 
+  cut.page.current = {
+    acts,
+    cameBack: setCameBack,
+    items,
+    kindsAt,
+    leaveRow,
+    mayDelete,
+    mayEdit,
+    select: setSelected,
+    startEdit,
+  };
   const linesNow = useRef({ itemOf, kindsAt, lineOf, lines, shown, zoom });
   linesNow.current = { itemOf, kindsAt, lineOf, lines, shown, zoom };
 
@@ -1015,6 +1034,7 @@ function ReadersTree({
           pick(key, typed[0], "");
           return;
         }
+        if (cut.keyDown(event)) return;
         if (event.key === "Enter" && !event.shiftKey) {
           event.preventDefault();
           if (line.text.trim() === "") return;
@@ -1095,10 +1115,11 @@ function ReadersTree({
         else held.type(key, text.replace(/^\s+/u, ""));
       },
     };
-  }, [focusRowSoon]);
+  }, [cut, focusRowSoon]);
 
   useTreeKeys({
     acts,
+    cut: cut.keyDown,
     moveRow,
     zoom,
     zoomTo,

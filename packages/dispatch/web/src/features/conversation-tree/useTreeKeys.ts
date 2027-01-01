@@ -17,6 +17,7 @@ const LETTERS: readonly string[] = [..."abcdefghijklmnopqrstuvwxyz"].flatMap((le
 
 export interface TreeKeys {
   readonly acts: Pick<NodeActs, "accept" | "reject" | "say" | "undo" | "undoSteps">;
+  readonly cut: (event: KeyboardEvent) => boolean;
   readonly unsaved: ReadonlySet<string>;
   readonly editing: false | "proposal" | "own";
   readonly enter: () => void;
@@ -49,6 +50,11 @@ function onOwnControl(): boolean {
 
 function inAnswer(): boolean {
   return document.activeElement?.closest(IN_ANSWER) != null;
+}
+
+function caretAtStart(): boolean {
+  const box = document.activeElement;
+  return box instanceof HTMLTextAreaElement && box.selectionStart === 0 && box.selectionEnd === 0;
 }
 
 export function treeBindings(keys: () => TreeKeys): KeyBinding[] {
@@ -313,9 +319,25 @@ function rowBindings(keys: () => TreeKeys): KeyBinding[] {
       id: "tree-save-enter",
       inEditable: true,
       keys: "Enter",
-      label: "Save the words; after your own row, start the next row",
-      run: () => (keys().editing === "proposal" ? keys().leave() : keys().next()),
+      label:
+        "Save the words, or cut them in two at the caret; after your own row, start the next row",
+      run: (event) => {
+        if (keys().cut(event)) return;
+        if (keys().editing === "proposal") keys().leave();
+        else keys().next();
+      },
       when: () => keys().editing !== false,
+    },
+    {
+      effect: "moves nothing",
+      id: "tree-join-up",
+      inEditable: true,
+      keys: "Backspace",
+      label: "At the start of the words, give them to the row above",
+      run: (event) => {
+        keys().cut(event);
+      },
+      when: () => keys().editing !== false && caretAtStart(),
     },
   ];
 }

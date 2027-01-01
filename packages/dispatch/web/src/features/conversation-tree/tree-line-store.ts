@@ -18,6 +18,7 @@ import {
   onKeptLinesSignedOut,
 } from "./kept-lines";
 import { withAnswered } from "./tree-answered";
+import { waitsForItsHalf } from "./tree-cut";
 import { placedFirst, withOpened, withoutLine } from "./tree-line-order";
 import {
   afterAddress,
@@ -771,7 +772,7 @@ function createStore(login: string, issueKey: string): HeldStore {
     if (ended || holdsDatePicker(key)) return;
     sync();
     const line = lineOf(key);
-    if (line === undefined || putAway.has(key)) return;
+    if (line === undefined || putAway.has(key) || waitsForItsHalf(line, lines())) return;
     const holder = heldBy(line);
     const waitMs = waitOf(line);
     const frozen = line.stored === undefined ? line.create : line.edit;
@@ -879,9 +880,11 @@ function createStore(login: string, issueKey: string): HeldStore {
       (each) =>
         (each.parent === key || each.after === key) &&
         each.stored === undefined &&
-        !isLive(each.key)
+        (!isLive(each.key) || each.takenFrom === key)
     );
     for (const each of waiting) save(each.key);
+    const from = lineOf(key)?.takenFrom;
+    if (from !== undefined) save(from);
   };
 
   const goOn = (key: string, askedAgain: boolean) => {

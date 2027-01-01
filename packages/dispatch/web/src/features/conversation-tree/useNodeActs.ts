@@ -56,6 +56,7 @@ export interface UndoStep {
   readonly request?: WriteRequest;
   readonly remakes?: LineKind;
   readonly shown?: readonly (LineWords | undefined)[];
+  readonly back?: () => boolean;
 }
 
 interface Press {
@@ -420,6 +421,10 @@ export function useNodeActs({
     });
     if (showsOther) return;
     setUndoSteps(rest);
+    if (step.back !== undefined) {
+      if (!step.back()) note(step.rows, TREE_WORDS.notes.undoChanged);
+      return;
+    }
     const created = step.created;
     if (step.kind === "create" && created !== undefined) {
       forget(created.line);

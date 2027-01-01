@@ -63,6 +63,7 @@ export interface Line {
   readonly respondsTo?: string;
   readonly refusedOver?: readonly LineWords[];
   readonly secondTry?: true;
+  readonly takenFrom?: string;
 }
 
 export function isLineKey(id: string): boolean {
