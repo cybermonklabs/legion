@@ -135,8 +135,11 @@ The daemon probes a pod by reading it and consulting the worker stream's live re
 `unknown` never marks anything dead by itself.
 A graceful stop of a role sends that role's launcher a stop frame for the recorded generation, with the runtime's stop grace (`Suspend`, `internal/runtime/sandbox/sandbox.go`).
 The launcher sends SIGTERM to that role's process, and SIGKILL once the stop grace passes (`endGeneration`, `launcher/process.go`).
-Where the launcher runs the agent's program itself (a role in `acp_roles`), it kills every process of that agent at once, without the stop grace.
+Where the launcher runs the agent's program itself (a role in `acp_roles`), Oh My Pi has up to 12 seconds (`ompEnds`, `launcher/agentrun.go`), and never more than the stop grace, to store its conversation and to give its lease back.
+The launcher kills every process of that agent as soon as Oh My Pi has ended, and at the latest when that time is over.
+It kills every process of an agent on Claude Code or Codex at once, without the stop grace.
 It ends that role's process alone: the issue's other roles run on in the pod, which stays.
+When the launcher itself ends, on the SIGTERM of its container, it ends every role of the pod in the same way, with its own `--stop-grace` as the stop grace.
 Before a new generation of a role starts, the daemon sends the same stop to a launcher still running an earlier generation of it.
 Two generations of a role never run side by side (`relaunch`, `internal/runtime/sandbox/relaunch.go`).
 That role's next generation runs in the same issue pod, unless that pod is gone or must be replaced first, and works in the working copy its step names: its task's, which that task's other roles share.
