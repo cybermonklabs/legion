@@ -208,7 +208,7 @@ func (basis protectedTestEvidence) checkRepository() string {
 }
 
 func (w *TaskWorkflow) protectedTestChecksStand(basis protectedTestEvidence, pull *TaskPull, set *TaskCheckSet) bool {
-	if set == nil || set.Serial != basis.Serial {
+	if set == nil || set.Serial < basis.Serial {
 		return false
 	}
 	facts := w.checkFacts(set)
@@ -216,11 +216,12 @@ func (w *TaskWorkflow) protectedTestChecksStand(basis protectedTestEvidence, pul
 		(facts.checkArtifact != w.verificationArtifact || scope.VerificationVersion != w.verificationVersion) {
 		return false
 	}
-	// The pruning wake does not replace the verdicts. The publication stamp,
-	// current Verification version and exact pull scope must still match.
-	pruning := facts
-	pruning.scopePending = false
-	ids, known := w.taskPullChecks(set, pruning, pull, basis.Delivery.Number)
+	// The pruning wake does not replace the verdicts, and a settle that stopped can
+	// have taken the set's stamp. The current Verification version and exact pull
+	// scope must still match.
+	pruning, stored := facts, *set
+	pruning.scopePending, stored.Current = false, !facts.basisOwed
+	ids, known := w.taskPullChecks(&stored, pruning, pull, basis.Delivery.Number)
 	if !known {
 		return false
 	}
@@ -563,16 +564,57 @@ func (w *TaskWorkflow) readReviewChecks(ctx context.Context, q store.Queryer, a 
 			if err != nil {
 				return nil, err
 			}
-			if !held.Known && saved != report.TaskWaiting {
+			required, hasRequiredResult := w.unfinishedReviewChecks(pull, head, held)
+			if !held.Known && saved != report.TaskWaiting && len(required) == 0 && !hasRequiredResult {
 				continue
 			}
 			read.Reason, read.Checks = reviewCheckReason(held)
+			if len(required) != 0 {
+				if read.Reason != "checks_pending" {
+					read.Reason, read.Checks = "checks_unread", nil
+				}
+				read.Checks = append(read.Checks, required...)
+				slices.Sort(read.Checks)
+				read.Checks = slices.Compact(read.Checks)
+			} else if hasRequiredResult && (!held.Known || pull.State == "merged") {
+				read.Reason, read.Checks = "checks_complete", nil
+			}
 		default:
 			continue
 		}
 		reads = append(reads, read)
 	}
 	return reads, nil
+}
+
+func (w *TaskWorkflow) unfinishedReviewChecks(pull *TaskPull, head string, held ReviewCIEvidence) ([]string, bool) {
+	policy := w.pullFacts(pull).reviewCheckPolicy
+	if policy == nil || policy.Head != head {
+		return nil, false
+	}
+	var rollup []taskPullCheck
+	if policy.HeadChecks != nil && policy.HeadChecks.Commit == head {
+		rollup = policy.HeadChecks.Contexts
+	}
+	observed := make([]taskPullCheck, 0, len(held.Runs)+len(held.Statuses))
+	for _, run := range held.Runs {
+		state := strings.ToUpper(string(run.Status))
+		if run.Unresolved || run.Held {
+			state = "PENDING"
+		} else if pull.State == "merged" && slices.ContainsFunc(rollup, func(check taskPullCheck) bool {
+			return check.Run == run.ID && check.App == run.AppID && check.Name == run.Name && check.State == "COMPLETED"
+		}) {
+			state = "COMPLETED"
+		}
+		observed = append(observed, taskPullCheck{Name: run.Name, App: run.AppID, Run: run.ID, State: state})
+	}
+	for _, status := range held.Statuses {
+		observed = append(observed, taskPullCheck{Name: status.Context, State: strings.ToUpper(string(status.State)), At: status.CreatedAt})
+	}
+	hasRequiredResult := slices.ContainsFunc(rollup, func(check taskPullCheck) bool {
+		return !checknames.DispatchWritten(check.Name) && slices.Contains(policy.Rules.Required, check.Name)
+	})
+	return policy.unfinishedRequiredChecks(observed), hasRequiredResult
 }
 
 func reviewCheckReason(held ReviewCIEvidence) (string, []string) {

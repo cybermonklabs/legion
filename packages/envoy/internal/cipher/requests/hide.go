@@ -193,14 +193,7 @@ func (m *Machine) hideUnseenRow(ctx context.Context, login string, facts rowFact
 	if login = record.CanonicalLogin(login); login == record.AnyoneApprover {
 		login = ""
 	}
-	secrets, may, err := m.seenSecrets(ctx, login, facts.names, facts.sessionProjects, facts.reason)
-	switch {
-	case err != nil:
-		return nil, err
-	case !may:
-		return nil, pgx.ErrNoRows
-	}
-	return secrets, nil
+	return m.seenSecrets(ctx, login, facts.names, facts.sessionProjects, facts.reason)
 }
 
 // hideUnseenGrant is the person rule over grant grantID for login, read on the pool before
@@ -340,10 +333,10 @@ func (m *Machine) hideFromSession(ctx context.Context, enrollmentID string, fact
 	ctx = m.expectRow(ctx, person, facts.names, facts.sessionProjects, facts.reason)
 	read, cancel := projectaccess.ReadContext(ctx, 0, sessionRuleReserve)
 	defer cancel()
-	may, err := atDecision(read, m.Projects, func(ctx context.Context) (bool, time.Time, error) {
+	_, err := atDecision(read, m.Projects, func(ctx context.Context) (struct{}, time.Time, error) {
 		tagged, asked, err := m.secretProjects(ctx, facts.names)
 		if err != nil {
-			return false, time.Time{}, err
+			return struct{}{}, time.Time{}, err
 		}
 		var its, others []string
 		for _, project := range slices.Concat(privateProjects(tagged), facts.sessionProjects, record.ReasonProjects(facts.reason)) {
@@ -353,21 +346,20 @@ func (m *Machine) hideFromSession(ctx context.Context, enrollmentID string, fact
 				others = append(others, project)
 			}
 		}
-		mayIts, seenIts, err := m.maySee(ctx, person, its, "")
-		if err != nil || !mayIts {
-			return false, time.Time{}, err
+		for _, seen := range []struct {
+			by       string
+			projects []string
+		}{{person, its}, {"", others}} {
+			may, at, err := m.maySee(ctx, seen.by, seen.projects, "")
+			switch {
+			case err != nil:
+				return struct{}{}, time.Time{}, err
+			case !may:
+				return struct{}{}, time.Time{}, pgx.ErrNoRows
+			}
+			asked = projectaccess.Oldest(asked, at)
 		}
-		mayOthers, seenOthers, err := m.maySee(ctx, "", others, "")
-		if err != nil || !mayOthers {
-			return false, time.Time{}, err
-		}
-		return true, projectaccess.Oldest(asked, projectaccess.Oldest(seenIts, seenOthers)), nil
+		return struct{}{}, asked, nil
 	})
-	switch {
-	case err != nil:
-		return err
-	case !may:
-		return pgx.ErrNoRows
-	}
-	return nil
+	return err
 }

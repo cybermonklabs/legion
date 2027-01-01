@@ -93,7 +93,7 @@ func (s *Service) indexDeferredVersion(ctx context.Context, tx pgx.Tx, artifactI
 type indexPart int
 
 const (
-	// indexWhole is for a step that reads the index next.
+	// indexWhole is for a rebuild of the document.
 	indexWhole indexPart = iota
 	// indexUnlessLarge is for an upload or a settlement, which leaves the index of every large document.
 	indexUnlessLarge
@@ -582,7 +582,11 @@ func (s *Service) runReferenceExcerptReconciliation(ctx context.Context, leases 
 			if !marked {
 				marked = s.markStaleExcerpts(ctx)
 			}
-			return s.reconcileExcerptPass(ctx, schedule)
+			next := s.reconcileExcerptPass(ctx, schedule)
+			if retry := s.clock.Now().Add(schedule.retryBase); !marked && (next.IsZero() || retry.Before(next)) {
+				return retry
+			}
+			return next
 		},
 	})
 }

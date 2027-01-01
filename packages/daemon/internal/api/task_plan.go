@@ -64,11 +64,10 @@ func (s *server) registerTaskPlan(w http.ResponseWriter, r *http.Request, req Pl
 	selected, ok := s.putRegisteredTaskPlan(w, r, client, issue, id, dispatch.TaskPlanWrite{
 		PlanAttempt: attempt, ArchitectSession: session,
 		Generation: generation, Source: "owner", Group: group, Tasks: tasks,
-		ProductionCheckRole: s.productionCheckRole,
-		Cancellations:       req.Cancellations,
-		Transfers:           req.Transfers,
-		Archives:            req.Archives,
-		PlanDocument:        &dispatch.PlanDocument{ArtifactID: given.ArtifactID, Version: given.Version},
+		Cancellations: req.Cancellations,
+		Transfers:     req.Transfers,
+		Archives:      req.Archives,
+		PlanDocument:  &dispatch.PlanDocument{ArtifactID: given.ArtifactID, Version: given.Version},
 	})
 	if !ok {
 		return

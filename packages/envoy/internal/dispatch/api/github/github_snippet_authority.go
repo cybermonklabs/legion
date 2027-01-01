@@ -12,11 +12,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	dispatchgithub "github.com/sjawhar/envoy/internal/dispatch/github"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
+	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func (s *Server) snippetReader(r *http.Request, caller model.Actor, human bool) (dispatchgithub.Reader, githubapp.Credential, error) {
+func (s *Server) snippetReader(w http.ResponseWriter, r *http.Request, caller model.Actor, human bool) (dispatchgithub.Reader, githubapp.Credential, error) {
 	var reader dispatchgithub.Reader
 	if !human || s.Deps.GitHubConnections == nil {
 		return reader, githubapp.Credential{}, nil
@@ -26,8 +28,9 @@ func (s *Server) snippetReader(r *http.Request, caller model.Actor, human bool) 
 		return reader, githubapp.Credential{}, err
 	}
 	if c.State == dispatchgithub.Connected && accessExpired(c) && s.Deps.GitHubOAuth != nil {
+		httpanswer.DeclareReadBound(w, snippetRefreshReadBound)
 		endWait := s.TimeGitHubSnippetWait(snippetWaitRefresh)
-		c, err = s.Deps.GitHubConnections.Refresh(r.Context(), c, s.Deps.GitHubOAuth)
+		c, err = s.Deps.GitHubConnections.Refresh(r.Context(), c, declaringProvider{s.Deps.GitHubOAuth, w})
 		endWait()
 		if err != nil {
 			slog.Warn("dispatch: a linked GitHub account's token was not refreshed",
@@ -46,6 +49,16 @@ func (s *Server) snippetReader(r *http.Request, caller model.Actor, human bool) 
 	}
 	reader.Linked = true
 	return reader, githubapp.UserCredential(token, c.GitHubUserID), nil
+}
+
+type declaringProvider struct {
+	dispatchgithub.Provider
+	w http.ResponseWriter
+}
+
+func (p declaringProvider) Refresh(ctx context.Context, refreshToken string) (githuboauth.Tokens, error) {
+	httpanswer.DeclareReadBound(p.w, snippetRefreshReadBound)
+	return p.Provider.Refresh(ctx, refreshToken)
 }
 
 func snippetAuthority(ctx context.Context, pool *store.Pool, repository string, reader dispatchgithub.Reader) (dispatchgithub.RepositoryAuthority, error) {

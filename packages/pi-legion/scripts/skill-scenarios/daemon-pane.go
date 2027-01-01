@@ -178,30 +178,6 @@ func deploymentRolesLine() string {
 	return "Legion's built-in step roles and their types: planner (planning), implementer (implementation), tester (testing), reviewer (review), acceptance (review); and a file .legion/roles/<role>.md of the issue's repository defines a role of its own."
 }
 
-const rigProductionCheck = claim.RoleTester
-
-func checksProduction() bool {
-	for _, key := range config.ConfigReference() {
-		if key.Name != "projects" {
-			continue
-		}
-		for _, nested := range key.Nested {
-			if nested.Path == "projects.<KEY>" && nested.Name == "production_check" {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-func productionCheckLine(check claim.Role) string {
-	word := string(check)
-	if word == "" {
-		word = "off"
-	}
-	return "Production check: " + word + "."
-}
-
 type paneRequest struct {
 	Project       string   `json:"project"`
 	Issue         string   `json:"issue"`
@@ -378,9 +354,6 @@ func promptAddressing(project string, c supervise.Claim, repository ghrepo.Repos
 	}
 	if claim.IsTreeArchitect(c.Role, c.Issue, c.Tree) {
 		addressing += " " + daemon.DesignGateFragment(gates.Steps())
-	}
-	if c.Role == claim.RoleArchitect && checksProduction() {
-		addressing += " " + productionCheckLine(rigProductionCheck)
 	}
 	return addressing, nil
 }
