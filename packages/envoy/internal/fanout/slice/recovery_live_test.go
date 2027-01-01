@@ -129,6 +129,8 @@ func TestTheLowerResumePointOfTheTwoKeysWins(t *testing.T) {
 	}
 	if start := rig.taken("second"); start.Place.LogSeq != mails[0] {
 		t.Fatalf("the slice goes on from message %d, want the log's own point %d below the mailboxes' one", start.Place.LogSeq, mails[0])
+	} else if at := ends[native.FanoutLossStoreLog].Truncate(time.Millisecond).UnixNano(); start.Place.LookSeq != mails[0] || start.Place.LookAt != at {
+		t.Fatalf("the slice's start is message %d of %d, want the log's own point %d with its time %d", start.Place.LookSeq, start.Place.LookAt, mails[0], at)
 	}
 }
 

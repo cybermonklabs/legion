@@ -5,6 +5,7 @@ package slice
 import (
 	"context"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -27,6 +28,7 @@ import (
 
 func TestACopyThatLandsAfterTheTakeoversReadingIsNotWrittenAgain(t *testing.T) {
 	rig := newRig(t)
+	rig.begun()
 	known, fresh := rig.name(0), rig.name(1)
 	rig.list(known)
 	first := rig.runner(rig.take("first"), nil)
@@ -82,6 +84,7 @@ func (h sendHook) Send(c route.Copy, m route.Message, done func(copywrite.Result
 
 func TestACopyUnderAnEarlierLogServesItsMessageUnderThePresentOne(t *testing.T) {
 	rig := newRig(t)
+	rig.begun()
 	session := rig.name(0)
 	rig.list(session)
 	var next atomic.Bool
@@ -177,6 +180,7 @@ func TestTheNextOwnerFindsTheCopyBelowAGap(t *testing.T) {
 
 func TestAWrongAnswerHidesNoEntryOfAMailbox(t *testing.T) {
 	rig := newRig(t)
+	rig.begun()
 	session, other := rig.name(0), rig.name(1)
 	rig.list(session)
 	first := rig.runner(rig.take("first"), nil)
@@ -409,8 +413,9 @@ func TestALostRowTakesTheNumberOfACopyThatLandedLate(t *testing.T) {
 	}
 }
 
-func TestAMessageMissingBelowALateCopyHoldsItsSessionAndThePlace(t *testing.T) {
+func TestAMessageMissingBelowALateCopyIsToldOnceInItsPlace(t *testing.T) {
 	rig := newRig(t)
+	rig.begun()
 	session, other := rig.name(0), rig.name(1)
 	rig.list(session)
 	rig.list(other)
@@ -438,26 +443,32 @@ func TestAMessageMissingBelowALateCopyHoldsItsSessionAndThePlace(t *testing.T) {
 		held := first.Counts().HeldBack
 		return held, held == 1
 	})
-	rig.mail(other, "in the window")
-	last := rig.mail(other, "the last of the window")
-	testwait.Until(t, "the other session's row", func() (uint64, bool) {
-		row, _ := rig.row(other)
-		return row.LogSeq, row.LogSeq == last
-	})
-	time.Sleep(5 * first.cfg.PlaceEvery)
-	if place := rig.place(); place.LogSeq >= missing || place.MailboxSeq >= late {
-		t.Errorf("message %d has no copy, and the place passed to message %d and entry %d, want it below that message and below the late copy %d", missing, place.LogSeq, place.MailboxSeq, late)
+	last := rig.mail(other, "above it")
+	rig.passed(last)
+	want := native.FanoutGap{Reason: native.FanoutGapCopyMissing, LogSeq: missing, LogTime: rig.storedAt(bus.Stream, missing).UnixNano()}
+	want.Since = millis(want.LogTime)
+	told := func() []native.FanoutGap { return gapsOf(t, rig, session) }
+	if gaps := told(); !reflect.DeepEqual(gaps, []native.FanoutGap{want}) {
+		t.Fatalf("message %d has no copy under the late copy %d of message %d, and its session has the gaps %+v, want %+v", missing, late, later, gaps, want)
 	}
-	if got := sourcesOf(rig.copies(session)); !slices.Equal(got, []uint64{one, later}) || rig.hasMark(session) {
-		t.Errorf("the held session has copies of %v and a mark: %t, want nothing behind the late copy of %d and no mark", got, rig.hasMark(session), later)
+	if got := sourcesOf(rig.copies(session)); !slices.Equal(got, []uint64{one, later, 0}) || rig.hasMark(session) {
+		t.Errorf("the session has entries of %v and a mark: %t, want the gap behind the late copy of %d and no mark", got, rig.hasMark(session), later)
 	}
-	if row, _ := rig.row(session); row.LogSeq != one {
-		t.Fatalf("the row of the held session is at message %d, want %d", row.LogSeq, one)
+	if row, _ := rig.row(session); row.LogSeq != later || first.Counts().CopiesMissing != 1 {
+		t.Errorf("the session's row is at message %d, and %d copies count as missing, want %d and one", row.LogSeq, first.Counts().CopiesMissing, later)
+	}
+	first.stop()
+	second := rig.runner(rig.take("second"), nil)
+	second.begin()
+	rig.passed(rig.mail(session, "under the next owner"))
+	if gaps := told(); !reflect.DeepEqual(gaps, []native.FanoutGap{want}) {
+		t.Fatalf("the next owner left the gaps %+v, want the one that told of message %d", gaps, missing)
 	}
 }
 
 func TestTheMailboxPlaceStaysAtWhatTheNewOwnerHasRead(t *testing.T) {
 	rig := newRig(t)
+	rig.begun()
 	active, absent := rig.name(0), rig.name(1)
 	rig.list(active)
 	rig.list(absent)

@@ -44,6 +44,7 @@ func (r *rig) standsAt(seq uint64) {
 
 func TestARowOfTheLogBeforeHidesNoneOfTheNewMessagesAtItsNumbers(t *testing.T) {
 	rig := newRig(t)
+	rig.begun()
 	reached, moved := rig.name(0), rig.name(1)
 	list := rig.list(reached)
 	through := rig.mail(rig.foreign(), "the last message that both logs have")
@@ -148,6 +149,7 @@ func rowOf(r *rig, session string) native.FanoutRow {
 
 func TestMailOfAQuietSessionWaitsForNoRowThatAStartStores(t *testing.T) {
 	rig := newRig(t)
+	rig.begun()
 	changed, waits := rig.name(0), rig.name(1)
 	lists := []uint64{rig.list(changed), rig.list(waits)}
 	through := rig.mail(rig.foreign(), "the last message that both logs have")

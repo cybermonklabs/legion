@@ -1,6 +1,6 @@
 --- a/packages/envoy/internal/visible/visible.go
 +++ b/packages/envoy/internal/visible/visible.go
-@@ -138,7 +138,7 @@
+@@ -140,7 +140,7 @@
  }
  
  func (p PrivateList) sightOf(origin OriginFamily) sight {

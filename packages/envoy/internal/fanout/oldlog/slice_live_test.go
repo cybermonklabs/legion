@@ -42,6 +42,15 @@ type endedMark struct {
 	last    uint64
 }
 
+// settledLeader gives the lead of the log as older than it is, since a test's servers have only just chosen it.
+type settledLeader struct{ *look.StreamLeader }
+
+func (l settledLeader) Leader(ctx context.Context) (look.Leadership, error) {
+	lead, err := l.StreamLeader.Leader(ctx)
+	lead.Since -= int64(2 * look.LeadSettles)
+	return lead, err
+}
+
 type watchedRun struct {
 	*state.State
 	*slice.Runner
@@ -84,6 +93,39 @@ func newWatchedRun(r *liveRig, n, marks int) *watchedRun {
 	return w
 }
 
+// standsAt has the run begin at a place that stands at message seq, as an owner leaves it: the marks stand no
+// higher, and each session has the row of its list.
+func (w *watchedRun) standsAt(r *liveRig, n int, seq uint64) {
+	r.t.Helper()
+	at := func(seq uint64) int64 {
+		stored, err := r.storedAt(r.ctx, seq)
+		if err != nil {
+			r.t.Fatal(err)
+		}
+		return stored.UnixNano()
+	}
+	w.start.Place.LogSeq, w.start.Place.LogAt, w.start.Rows = seq, at(seq), map[string]slice.Row{}
+	for name, mark := range w.start.Behind {
+		entry, err := fanouttest.FixtureLists{}.DecodeList(name, map[string][]string{fanouttest.FixtureListWriteHeader: {mark.ListWriteID}}, mark.List)
+		if err != nil {
+			r.t.Fatal(err)
+		}
+		entry.Seq, entry.StoredAt = mark.ListLogSeq, at(mark.ListLogSeq)
+		w.start.Lists = append(w.start.Lists, slice.StoredList{Entry: entry, Raw: mark.List})
+		row := native.FanoutRow{}
+		state.ApplyList(&row, native.FanoutListEntry{
+			LogSeq: entry.Seq, WriteID: entry.WriteID, FirstSeq: entry.Seq, StoredAt: entry.StoredAt, LogID: r.logID, RecordsID: fanouttest.FixtureRecordsID,
+		})
+		answer, err := w.State.WriteRow(r.ctx, n, name, row, 0)
+		if err != nil || answer.Outcome != state.Stored {
+			r.t.Fatalf("row of %s: %+v %v", name, answer, err)
+		}
+		w.start.Rows[name] = slice.Row{Row: row, Revision: answer.Seq}
+	}
+}
+
+func (w *watchedRun) PlaceWritten(context.Context, int) (time.Time, error) { return time.Now(), nil }
+
 func (w *watchedRun) markStands(r *liveRig, session string, mark native.FanoutBehind) {
 	r.t.Helper()
 	w.start.Behind[session] = mark
@@ -111,7 +153,7 @@ func (w *watchedRun) passes(r *liveRig, cfg Config, window int) *Pass {
 		cancel()
 		_ = writer.Close(ended)
 	})
-	leader, copies := look.NewStreamLeader(r.js, bus.Stream), look.NewStreamLeader(r.js, native.MailboxStream)
+	leader, copies := settledLeader{look.NewStreamLeader(r.js, bus.Stream)}, look.NewStreamLeader(r.js, native.MailboxStream)
 	w.Runner = slice.New(slice.Config{Slice: cfg.Slice, RecordsID: fanouttest.FixtureRecordsID}, slice.Dependencies{
 		Log: r.js, Mailboxes: r.js, State: w, Writer: watchedWriter{writer, w}, Lists: originLists{}, Visible: fanouttest.FixtureVisibility{},
 		OwnCopies: look.NewMailboxes(copies, copies, look.Config{Loss: w.stores.Mailboxes.Now.Loss}),
@@ -255,11 +297,10 @@ func TestLiveNearJoinsAndFarGetsItsOwnPass(t *testing.T) {
 	first, near, far := sessionOf(n, 0), sessionOf(n, 1), sessionOf(n, 2)
 	names := []string{first, near, far}
 	w := newWatchedRun(r, n, len(names))
-	start := w.start
 	for name, reason := range map[string]string{
 		first: native.FanoutBehindMailWaited, near: native.FanoutBehindCopiesInLine, far: native.FanoutBehindMailWaited,
 	} {
-		start.Behind[name] = r.list(name, reason)
+		w.start.Behind[name] = r.list(name, reason)
 	}
 	mail := func(name string) { w.owes(name, r.mail(name, fmt.Sprintf("mail %d of %s", len(w.want(name)), name))) }
 	for _, name := range []string{first, first, near, near} {
@@ -271,11 +312,11 @@ func TestLiveNearJoinsAndFarGetsItsOwnPass(t *testing.T) {
 	for _, name := range []string{far, far, near, far, first} {
 		mail(name)
 	}
-	for name, mark := range start.Behind {
+	for name, mark := range w.start.Behind {
 		mark.LogSeq = w.want(name)[0]
 		w.markStands(r, name, mark)
 	}
-	stored := int64(r.stream(bus.Stream).State.LastSeq)
+	w.standsAt(r, n, r.stream(bus.Stream).State.LastSeq)
 	pass := w.passes(r, Config{Slice: n, JoinDistance: 10, Clock: clock}, 100)
 	ctx, cancel := context.WithCancel(t.Context())
 	var running sync.WaitGroup
@@ -288,8 +329,8 @@ func TestLiveNearJoinsAndFarGetsItsOwnPass(t *testing.T) {
 			}
 		})
 	}
-	begin("slice", func() error { return w.Run(ctx, start) })
-	testwait.Eventually(t, "the slice to have read the log", func() bool { return w.Counts().Read == stored && pass.Values().Behind == 3 })
+	begin("slice", func() error { return w.Run(ctx, w.start) })
+	testwait.Eventually(t, "the marks to reach the passes", func() bool { return pass.Values().Behind == 3 })
 	begin("passes", func() error { return pass.Run(ctx) })
 	drive(t, clock, "the first pass to hand its sessions over with their copies unwritten", func() bool {
 		return w.noted("live "+first) && w.noted("live "+near)

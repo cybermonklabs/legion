@@ -55,6 +55,7 @@ The replicated bucket refuses each write whose condition names a key while anoth
 
 `ReadRow`, `ReadPlace`, `ReadOwner`, `ReadBehind`, `ReadSign` and `ReadLoss` read the bucket's stream leader, never a direct-get replica.
 A missing key is returned as `nats.ErrKeyNotFound`.
+`PlaceWritten` gives the time at which the leader stored a slice's place, and the zero time for a missing one or one that does not decode.
 `ReadOwner` returns a released key's marker revision beside that error, and `TakeOwner` takes the slice on it.
 A place without a readable `began` is returned without an error and with `Began` nil, and a row that names no list entry with `List` nil, so neither looks like a missing key.
 

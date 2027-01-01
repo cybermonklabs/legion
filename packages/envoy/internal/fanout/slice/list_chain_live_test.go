@@ -20,6 +20,7 @@ import (
 
 func TestOneOwnerTellsABrokenChainBeforeTheNewListsCopies(t *testing.T) {
 	rig := newRig(t)
+	rig.begun()
 	broken, back, other := rig.name(0), rig.name(1), rig.name(2)
 	for _, session := range []string{broken, back, other} {
 		rig.list(session)
@@ -51,6 +52,7 @@ func TestOneOwnerTellsABrokenChainBeforeTheNewListsCopies(t *testing.T) {
 
 func TestThePlaceWaitsForTheGapOfABrokenChain(t *testing.T) {
 	rig := newRig(t)
+	rig.begun()
 	broken, other := rig.name(0), rig.name(1)
 	rig.list(broken)
 	rig.list(other)
@@ -90,6 +92,7 @@ func TestThePlaceWaitsForTheGapOfABrokenChain(t *testing.T) {
 
 func TestTheNextOwnerFindsWhatStandsBelowALateWord(t *testing.T) {
 	rig := newRig(t)
+	rig.begun()
 	session := rig.name(0)
 	rig.list(session)
 	first := rig.runner(rig.take("first"), nil)
@@ -128,6 +131,7 @@ func TestTheNextOwnerFindsWhatStandsBelowALateWord(t *testing.T) {
 
 func TestALostRowThatStandsBelowAWordOrAnotherGapIsToldOnce(t *testing.T) {
 	rig := newRig(t)
+	rig.begun()
 	names := []string{rig.name(0), rig.name(1)}
 	for _, name := range names {
 		rig.list(name)
@@ -176,6 +180,7 @@ func (r recordWithout) Entries(_ context.Context, _ int, _ string, place uint64)
 
 func TestThePlaceWaitsForTheRowThatNamesAList(t *testing.T) {
 	rig := newRig(t)
+	rig.begun()
 	session, other := rig.name(0), rig.name(1)
 	rig.list(session, topic)
 	rig.list(other)
@@ -213,6 +218,7 @@ func TestThePlaceWaitsForTheRowThatNamesAList(t *testing.T) {
 
 func TestARowsListThatNobodyHoldsStopsTheTakeover(t *testing.T) {
 	rig := newRig(t)
+	rig.begun()
 	session := rig.name(0)
 	rig.list(session)
 	first := rig.runner(rig.take("first"), nil)
@@ -235,7 +241,7 @@ func TestARowsListThatNobodyHoldsStopsTheTakeover(t *testing.T) {
 	}
 	row, _ := rig.row(session)
 	stood := row.List.StoredAt
-	row.List.StoredAt--
+	row.List.StoredAt -= 1e6
 	rig.put(rig.rowKey(session), row)
 	ctx, cancel := context.WithCancel(rig.ctx)
 	defer cancel()
@@ -256,7 +262,7 @@ func TestARowsListThatNobodyHoldsStopsTheTakeover(t *testing.T) {
 		return place, place.Stopped != nil && place.Stopped.Cause == native.FanoutStopSignNote
 	})
 	note, revision, err := rig.states.ReadSign(rig.ctx, rig.slice)
-	if err != nil || note.Store != rig.logID || note.Seq != list || note.WriteID != row.List.WriteID || note.StoredAt != row.List.StoredAt {
+	if err != nil || note.Store != rig.logID || note.Seq != list || note.WriteID != row.List.WriteID || note.StoredAt != millis(row.List.StoredAt) {
 		t.Fatalf("a row whose list neither the record nor the log holds left the note %+v (%v), want the list at %d that was stored at %d, not at %d", note, err, list, row.List.StoredAt, stood)
 	}
 	cancel()
@@ -317,6 +323,7 @@ func TestAListWrittenBackCountsFromItsNewNumber(t *testing.T) {
 
 func TestAReplacementOlderByItsFirstWritingLeadsOn(t *testing.T) {
 	rig := newRig(t)
+	rig.begun()
 	a, b, c := rig.name(0), rig.name(1), rig.name(2)
 	for _, session := range []string{a, b, c} {
 		rig.list(session)
@@ -351,15 +358,15 @@ func TestALostPlaceStillTellsWhatALostListAndEarlySubagentMailMean(t *testing.T)
 	run.begin()
 	rig.passed(toParent)
 	for session, want := range map[string][]string{
-		rests:  {native.FanoutGapListMissing, jsonNumber(toRests)},
-		parent: {native.FanoutGapSubagentMailBeforeList, jsonNumber(toParent)},
+		rests:  {native.FanoutGapStoodStill, native.FanoutGapListMissing, jsonNumber(toRests)},
+		parent: {native.FanoutGapStoodStill, native.FanoutGapSubagentMailBeforeList, jsonNumber(toParent)},
 	} {
 		if got := rig.entriesOf(session); !slices.Equal(got, want) {
 			t.Errorf("a slice that lost its place gave %s the mailbox %v, want %v", session, got, want)
 		}
 	}
-	if gaps := gapsOf(t, rig, rests); len(gaps) == 1 && gaps[0].LastLostLogSeq != above-1 {
-		t.Errorf("the missing list is told through %d, want %d", gaps[0].LastLostLogSeq, above-1)
+	if gaps := gapsOf(t, rig, rests); len(gaps) == 2 && gaps[1].LastLostLogSeq != above-1 {
+		t.Errorf("the missing list is told through %d, want %d", gaps[1].LastLostLogSeq, above-1)
 	}
 }
 
@@ -381,6 +388,7 @@ func (n notRead) Unread() []string { return n }
 
 func TestAChainThatCannotBeReadIsToldAtTheStart(t *testing.T) {
 	rig := newRig(t)
+	rig.begun()
 	unread, other := rig.name(0), rig.name(1)
 	rig.list(unread)
 	rig.list(other)

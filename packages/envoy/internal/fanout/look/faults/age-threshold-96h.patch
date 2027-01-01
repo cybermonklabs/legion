@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/look/judge.go b/packages/envoy/internal/fanout/look/judge.go
 --- a/packages/envoy/internal/fanout/look/judge.go
 +++ b/packages/envoy/internal/fanout/look/judge.go
-@@ -43,7 +43,7 @@
+@@ -44,7 +44,7 @@
  type Judge struct{ Ended, Kept time.Duration }
  
  // NewJudge judges stores that keep every message for 72 hours, with an hour for the clocks.

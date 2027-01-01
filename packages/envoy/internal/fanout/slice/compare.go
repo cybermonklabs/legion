@@ -12,7 +12,6 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/fanout/copywrite"
 	"github.com/sjawhar/envoy/internal/fanout/look"
 	"github.com/sjawhar/envoy/internal/fanout/route"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -68,16 +67,23 @@ func (s *Start) begin(ctx context.Context, cfg Config, d Takeover, judge Look) e
 		return err
 	}
 	at := began.Place
+	s.fresh = true
 	s.Place = native.FanoutPlace{
 		LogID: s.Stores.Log.ID(), LogSeq: at.Seq, LogAt: at.StoredAt, EmptyAt: at.EmptyAt, MailboxID: s.Stores.Mailboxes.ID(),
 		Began: &native.FanoutBegan{LogID: s.Stores.Log.ID()},
 	}
 	if began.Lost {
+		s.lost = true
 		slog.ErrorContext(ctx, "fanout: a slice's place was lost, so it starts at the log's first message", "slice", cfg.Slice, "log_seq", at.Seq, "log_last", began.LogLast)
 		return nil
 	}
 	s.Place.Began.LogSeq = at.Seq
-	return nil
+	stands, err := messageAt(ctx, d, at.Seq)
+	if err != nil {
+		return err
+	}
+	s.Place.LookSum, s.Place.LookSeq, s.Place.LookAt = sumOf(nil, 0), at.Seq, stands.StoredAt
+	return s.writeAtOnce(ctx, cfg, d, s.Place)
 }
 
 func (s *Start) readCopies(ctx context.Context, slice int, d Takeover) error {
@@ -87,7 +93,7 @@ func (s *Start) readCopies(ctx context.Context, slice int, d Takeover) error {
 		return err
 	case store.id != s.Stores.Mailboxes.Now.Stream:
 		return ErrStoreChanged
-	case !s.placed && s.copiesRead == 0:
+	case s.fresh && s.copiesRead == 0:
 		if err := s.readNewestCopies(ctx, slice); err != nil {
 			return err
 		}
@@ -158,7 +164,7 @@ func (s *Start) namedByNewest(ctx context.Context, session string) ([]readMessag
 	if named := namedBy(r, raw.Data, s.Stores.Log.ID()); len(named) > 0 {
 		return named, nil
 	}
-	floor, _, err := copywrite.Floor(raw, func(seq uint64) (*nats.RawStreamMsg, error) { return s.entries.at(ctx, seq) })
+	floor, _, err := s.entries.floor(ctx, raw, nil)
 	if err != nil || floor == nil {
 		return nil, err
 	}
@@ -166,7 +172,8 @@ func (s *Start) namedByNewest(ctx context.Context, session string) ([]readMessag
 }
 
 func (s *Start) named() []readMessage {
-	id, above := s.Stores.Log.ID(), s.Place.LogSeq
+	id, start := s.Stores.Log.ID(), lookStart(s.Place)
+	above := start.Seq
 	of := make(map[look.Known]readMessage)
 	add := func(m readMessage) {
 		if known, stands := of[m.Known]; m.LogID == id && m.Seq > 0 && (!stands || known.digest == "" && known.write == "") {
@@ -185,7 +192,10 @@ func (s *Start) named() []readMessage {
 		add(readMessage{Known: *s.limit})
 	}
 	if s.Place.LogAt > 0 {
-		add(readMessage{Known: look.Known{LogID: s.Place.LogID, Seq: above, StoredAt: s.Place.LogAt}})
+		add(readMessage{Known: look.Known{LogID: s.Place.LogID, Seq: s.Place.LogSeq, StoredAt: s.Place.LogAt}})
+	}
+	if start.StoredAt > 0 && start.Seq != s.Stores.Log.LossThrough {
+		add(readMessage{Known: start})
 	}
 	if s.Place.NamedAt > 0 {
 		addAbove(readMessage{Known: look.Known{LogID: s.Place.NamedLogID, Seq: s.Place.NamedSeq, StoredAt: s.Place.NamedAt}})

@@ -1,10 +1,10 @@
 diff --git a/packages/envoy/internal/fanout/slice/core.go b/packages/envoy/internal/fanout/slice/core.go
 --- a/packages/envoy/internal/fanout/slice/core.go
 +++ b/packages/envoy/internal/fanout/slice/core.go
-@@ -356,6 +356,9 @@
- 			s.entry, s.judged = &list, false
+@@ -407,6 +407,9 @@
+ 		if c.isNewer(s.row.List, list) {
+ 			state.ApplyList(&s.row, c.accepted(list))
  		}
- 		applyList(&s.row, c.accepted(list))
 +		if len(verdict.Copies) > 0 {
 +			s.row.RemovalSeq = m.Seq
 +		}

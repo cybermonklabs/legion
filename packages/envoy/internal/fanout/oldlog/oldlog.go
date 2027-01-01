@@ -76,7 +76,8 @@ type Slice interface {
 	// Read takes each message that the pass reads, before any copy of it, and must not block: the slice
 	// compares its number and stored time with the log again.
 	Read(m route.Message)
-	// Owed queues every copy that one message owes a session and must not block. The calls for a session
+	// Owed queues every copy that one message owes a session, and must not block. It gets none for a message of
+	// which no copy can be made, in whose place the slice tells the session. The calls for a session
 	// come in the log's order. done runs once: with nil when each of those copies has its stored row, and
 	// with an error when the slice gave the message back, after which only a Join of a later turn counts.
 	Owed(session string, turn uint64, m route.Message, copies []route.Copy, done func(error))

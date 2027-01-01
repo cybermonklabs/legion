@@ -1,6 +1,6 @@
 --- a/packages/envoy/internal/fanout/copywrite/copywrite.go
 +++ b/packages/envoy/internal/fanout/copywrite/copywrite.go
-@@ -475,7 +475,7 @@
+@@ -480,7 +480,7 @@
  			return nil, nil, err
  		}
  		if !strings.HasPrefix(raw.Subject, session) {

@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -42,7 +43,7 @@ func (r *running) reads(seq uint64) {
 	r.r.t.Helper()
 	testwait.Until(r.r.t, fmt.Sprintf("the slice to read message %d", seq), func() (int64, bool) {
 		read := r.Counts().Read
-		return read, r.from.Place.LogSeq+uint64(read) >= seq
+		return read, lookStart(r.from.Place).Seq+uint64(read) >= seq
 	})
 }
 
@@ -53,6 +54,19 @@ func (r *rig) lastOf(stream string) uint64 {
 		r.t.Fatal(err)
 	}
 	return info.last
+}
+
+func (r *rig) stretchOf(from, through uint64, other map[uint64]time.Time) string {
+	r.t.Helper()
+	var above []look.Known
+	for seq := from + 1; seq <= through; seq++ {
+		at, told := other[seq]
+		if !told {
+			at = r.storedAt(bus.Stream, seq)
+		}
+		above = append(above, look.Known{Seq: seq, StoredAt: at.UnixNano()})
+	}
+	return sumOf(above, through)
 }
 
 func (r *rig) placeAt(seq uint64) native.FanoutPlace {
@@ -104,6 +118,43 @@ func (r *rig) servedOnce(sessions int) {
 	first.stop()
 }
 
+func (r *rig) owns(process string, last uint64) *running {
+	r.t.Helper()
+	run := r.runner(r.take(process), nil)
+	run.begin()
+	r.passed(last)
+	return run
+}
+
+func (r *rig) untilStart(at uint64) native.FanoutPlace {
+	r.t.Helper()
+	return testwait.Until(r.t, "the start of the look to come to its message", func() (native.FanoutPlace, bool) {
+		place := r.place()
+		return place, place.LookSum != "" && place.LookSeq >= at
+	})
+}
+
+func (r *rig) otherSlice() int { return (r.slice + 1) % native.FanoutSlices }
+
+func (r *rig) otherWritten(at time.Time) { r.states.set.Store(r.otherSlice(), at) }
+
+func stoodSince(at time.Time, last uint64) native.FanoutGap {
+	return native.FanoutGap{Reason: native.FanoutGapStoodStill, LastLostLogSeq: last, Since: uint64(at.UnixMilli())}
+}
+
+func (r *rig) untilGaps(session string, want ...native.FanoutGap) {
+	r.t.Helper()
+	testwait.Until(r.t, "the gaps of "+session, func() ([]native.FanoutGap, bool) {
+		gaps := gapsOf(r.t, r, session)
+		if len(gaps) >= len(want) && !reflect.DeepEqual(gaps, want) {
+			r.t.Fatalf("%s has the gaps %+v, want %+v", session, gaps, want)
+		}
+		return gaps, len(gaps) == len(want)
+	})
+}
+
+func readsAgesOften(cfg *Config, _ *Dependencies) { cfg.AgesEvery = 40 * time.Millisecond }
+
 func (r *rig) intercepted(name string, take func(target string, req *nats.Msg) bool) jetstream.JetStream {
 	r.t.Helper()
 	prefix := "standin." + name + ".API"
@@ -122,8 +173,6 @@ func (r *rig) intercepted(name string, take func(target string, req *nats.Msg) b
 	}
 	return js
 }
-
-const settled = 2 * look.LeadSettles
 
 type toldLog struct {
 	*look.StreamLeader

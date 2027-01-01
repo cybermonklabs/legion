@@ -41,10 +41,10 @@ type Presences interface {
 	Newest(ctx context.Context, session string) (time.Time, error)
 }
 
-// Slice is the owner of the sessions. Project names the project whose daemon runs session and says
-// whether it is private now; it fails while either is not known. From WakeOwed to WakeDone the cause of
-// a wake holds the slice's place: each WakeOwed gets one WakeDone, once the wake is accepted or nothing
-// waits for the session any more, unless Run ends first. ReadyAccepted says that the row of session no
+// Slice is the owner of the sessions. Project names the project whose daemon runs session, "" where it has
+// none, and says whether it is private now; it fails while either is not known. From WakeOwed to WakeDone
+// the cause of a wake holds the slice's place: each WakeOwed gets one WakeDone, once each lane of the wake
+// has accepted it or nothing waits for the session any more, unless Run ends first. ReadyAccepted says that the row of session no
 // longer owes list. Failed is told of each read or send that failed. Run calls these from several
 // goroutines at once, with no lock of Notices held.
 type Slice interface {

@@ -21,6 +21,7 @@ const slackChannel = "notifications.slack.t1.c1.message"
 
 func TestOnlyMailThatNeedsTheListOfPrivateProjectsWaitsForIt(t *testing.T) {
 	rig := newRig(t)
+	rig.begun()
 	outside, quoting, slack, public := rig.name(0), rig.name(1), rig.name(2), rig.name(3)
 	for session, topics := range map[string][]string{
 		outside: {"notifications.dispatch.issue.BETA.>", "notifications.dispatch.issue.GAMMA.>"},

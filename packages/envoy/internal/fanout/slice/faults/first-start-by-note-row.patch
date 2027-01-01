@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/slice/compare.go b/packages/envoy/internal/fanout/slice/compare.go
 --- a/packages/envoy/internal/fanout/slice/compare.go
 +++ b/packages/envoy/internal/fanout/slice/compare.go
-@@ -56,7 +56,7 @@
+@@ -55,7 +55,7 @@
  		case err != nil:
  			return false, err
  		}
