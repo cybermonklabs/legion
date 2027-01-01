@@ -12,11 +12,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/roundtrip"
 )
-
-type nativeTransport func(*http.Request) (*http.Response, error)
-
-func (f nativeTransport) RoundTrip(request *http.Request) (*http.Response, error) { return f(request) }
 
 type nativePanickingHandler struct {
 	slog.Handler
@@ -47,7 +44,7 @@ func TestNativeReceiptAnswerPanicReleasesStreamLock(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			transport := counter.Transport("", nativeTransport(func(*http.Request) (*http.Response, error) {
+			transport := counter.Transport("", roundtrip.Func(func(*http.Request) (*http.Response, error) {
 				if kind == "unanswered" {
 					return nil, io.ErrUnexpectedEOF
 				}
@@ -102,7 +99,7 @@ func TestNativeReceiptGraphQLClassificationRequiresPOST(t *testing.T) {
 				t.Fatal(err)
 			}
 			const answer = `{"data":{"rateLimit":{"cost":7}}}`
-			response, err := counter.Transport("", nativeTransport(func(*http.Request) (*http.Response, error) {
+			response, err := counter.Transport("", roundtrip.Func(func(*http.Request) (*http.Response, error) {
 				return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(answer))}, nil
 			})).RoundTrip(request)
 			if err != nil {
