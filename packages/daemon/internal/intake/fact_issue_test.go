@@ -26,6 +26,7 @@ func TestIssueOfAnswersEachFactThatNamesOneIssue(t *testing.T) {
 		"GateRegistered":        GateRegistered{Issue: issue},
 		"CloseRoot":             CloseRoot{Issue: issue},
 		"ClaimFailed":           ClaimFailed{Issue: issue},
+		"ChildArchitectStopped": ChildArchitectStopped{Issue: issue},
 		"SessionLost":           SessionLost{Issue: issue},
 		"SessionStoreFault":     SessionStoreFault{Issue: issue},
 		"ClaimWriteRefused":     ClaimWriteRefused{Issue: issue},

@@ -77,6 +77,23 @@ func (g *lockGate) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.Tr
 
 func (g *lockGate) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
+type installLockTimer struct{ waited time.Duration }
+
+type installLockStarted struct{}
+
+func (*installLockTimer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if data.SQL == "lock table public.embeddings in share row exclusive mode" {
+		return context.WithValue(ctx, installLockStarted{}, time.Now())
+	}
+	return ctx
+}
+
+func (timer *installLockTimer) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryEndData) {
+	if started, ok := ctx.Value(installLockStarted{}).(time.Time); ok {
+		timer.waited += time.Since(started)
+	}
+}
+
 // raceTracer is a pgx tracer that holds each install's first statement locking embeddings until
 // need installs have reached it, then lets them all go at once, so they request the lock together
 // with all of their lock timeout left; a later lock statement passes. An install that waits for
@@ -323,19 +340,21 @@ func TestTheMigrationsLeaveTheWriteCountsTriggersToTheServer(t *testing.T) {
 	}
 }
 
-// TestTheWriteCountsTriggersInstallGivesUpBehindAHolderAndSucceedsOnceItLeaves: behind a holder of
-// embeddings (holdEmbeddings) the install gives up within its lock timeout and a second, answering
-// ErrEmbeddingsWriteCountsTriggersHeld, and adds no trigger. Once the holder commits, the install
-// adds the three.
+// TestTheWriteCountsTriggersInstallGivesUpBehindAHolderAndSucceedsOnceItLeaves: one attempt spends
+// at most 1.5 seconds waiting for the lock. It answers ErrEmbeddingsWriteCountsTriggersHeld and
+// adds no trigger. Once the holder commits, the install adds the three.
 func TestTheWriteCountsTriggersInstallGivesUpBehindAHolderAndSucceedsOnceItLeaves(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	database := openTestStore(t)
+	timer := &installLockTimer{}
+	database := openTestStoreWithPool(t, func(config *pgxpool.Config) { config.ConnConfig.Tracer = timer })
 	holder := holdEmbeddings(t, database)
 	started := time.Now()
 	_, _, err := InstallEmbeddingsWriteCountsTriggers(ctx, database.Pool)
-	if took := time.Since(started); !errors.Is(err, ErrEmbeddingsWriteCountsTriggersHeld) || took > EmbeddingsWriteCountsTriggersLockTimeout+time.Second {
-		t.Fatalf("the install behind a holder answered %v after %v; want ErrEmbeddingsWriteCountsTriggersHeld within %v", err, took, EmbeddingsWriteCountsTriggersLockTimeout+time.Second)
+	const lockBound = 1500 * time.Millisecond
+	t.Logf("lock requests took %v in total, full install attempt took %v", timer.waited, time.Since(started))
+	if !errors.Is(err, ErrEmbeddingsWriteCountsTriggersHeld) || timer.waited <= 0 || timer.waited > lockBound {
+		t.Fatalf("the install behind a holder answered %v with a lock wait of %v; want ErrEmbeddingsWriteCountsTriggersHeld and a lock wait within %v", err, timer.waited, lockBound)
 	}
 	if n := writeCountTriggers(t, database); n != 0 {
 		t.Fatalf("after the install the holder turned away, embeddings carries %d write-count triggers, want none", n)

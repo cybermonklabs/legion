@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/logging"
 )
 
 const stopGrace = 30 * time.Second
@@ -64,7 +65,17 @@ const documentShutdownTimeout = docs.ShutdownDrainBudget + documentShutdownReser
 
 const documentShutdownReserve = 5 * time.Second
 
-const httpDrainBeforeDocuments = stopGrace - shutdownExitReserve - documentShutdownTimeout
+const shutdownAfterDrain = documentShutdownTimeout + shutdownExitReserve
+
+const httpDrainBeforeDocuments = stopGrace - shutdownAfterDrain
+
+func shutdownGrace(configured time.Duration) time.Duration {
+	return cmp.Or(configured, stopGrace)
+}
+
+func httpDrainWithin(grace time.Duration) time.Duration {
+	return grace - shutdownAfterDrain
+}
 
 const silentProbes = 3
 
@@ -109,8 +120,11 @@ func (s *switchedLines) Write(lines []byte) (int, error) {
 
 func (state *startupState) startLogLines() func() {
 	outcomes := accesslog.NewLineCounter(state.met, diagnosticLinesMetric, diagnosticLinesHelp)
-	state.diagnostics = accesslog.NewLines(os.Stderr, outcomes, queuedWriteCap, queuedByteCap)
-	state.stopReport = accesslog.NewLines(os.Stderr, outcomes, queuedWriteCap, queuedByteCap)
+	queueNamed := func(name string) *accesslog.Lines {
+		warn := logging.NewCloudHandler(os.Stderr).WithAttrs([]slog.Attr{slog.String("queue", name)})
+		return accesslog.NewLines(os.Stderr, warn, outcomes, queuedWriteCap, queuedByteCap)
+	}
+	state.diagnostics, state.stopReport = queueNamed("diagnostic"), queueNamed("stop-report")
 	state.log.queue.Store(state.diagnostics)
 	if state.signals.Err() != nil {
 		state.stopWork()
@@ -217,9 +231,16 @@ type shutdownPlan struct {
 	running       func() map[string]int
 	deregister    func()
 	outboxStopped <-chan struct{}
+	grace         time.Duration
 	httpDrain     time.Duration
 	probes        silenceBounds
 	lines         *accesslog.Lines
+}
+
+func (plan shutdownPlan) withTimingDefaults() shutdownPlan {
+	plan.grace = shutdownGrace(plan.grace)
+	plan.httpDrain = cmp.Or(plan.httpDrain, httpDrainWithin(plan.grace))
+	return plan
 }
 
 func serveUntilStopped(ctx context.Context, cancel context.CancelFunc, serveErr, lost <-chan error, beginStop func(exitDeadline time.Time), plan shutdownPlan) (time.Time, error) {
@@ -230,12 +251,13 @@ func serveUntilStopped(ctx context.Context, cancel context.CancelFunc, serveErr,
 		slog.Error("dispatch: this server process no longer shares its signing keys with a live server process", "error", refused)
 		cancel()
 	}
-	exitDeadline := time.Now().Add(stopGrace - shutdownExitReserve)
+	plan = plan.withTimingDefaults()
+	exitDeadline := plan.progress.clock.Now().Add(plan.grace - shutdownExitReserve)
 	beginStop(exitDeadline)
 	plan.pool.ArmLeaseExit(exitDeadline)
 	slog.Info("dispatch: shutting down")
 	shutdown(plan, exitDeadline)
-	closeAccessLines(plan.lines, max(0, min(accessDrainBound, time.Until(exitDeadline))))
+	closeAccessLines(plan.lines, max(0, min(accessDrainBound, exitDeadline.Sub(plan.progress.clock.Now()))))
 	select {
 	case err := <-serveErr:
 		return exitDeadline, err

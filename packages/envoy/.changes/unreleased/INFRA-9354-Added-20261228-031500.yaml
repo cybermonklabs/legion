@@ -6,8 +6,7 @@ body: |-
   `ENVOY_MACHINE_ID`, Dispatch's id in the NATS auth service, one word with no dot. Without that id, or
   with `DISPATCH_NATS_DISABLED=1`, the server, `config check` and `migrate` stop and name the setting. At
   `service`, a message that the role service does not take waits and is sent again. It never goes to the
-  listener instead. A comment or a direct message that is too large for the role service is not delivered,
-  and a comment on its issue says so, where at `listener` it arrives without its text. To go back, set `listener`: the waiting messages then go out that way. The comment on
+  listener instead. To go back, set `listener`: the waiting messages then go out that way. The comment on
   an undelivered event that was first sent at `service` can then say that it did not arrive when it did.
   Where a comment mentions a session that also holds the role, and the setting changes in between, that
   session can see the comment twice. Where the answer to a message is lost at `service`, its reader leaves

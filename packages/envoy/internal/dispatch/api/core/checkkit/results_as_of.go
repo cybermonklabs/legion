@@ -38,14 +38,6 @@ func (s *Server) checkBlocksAtTheCut(ctx context.Context, artifact model.Artifac
 	return checks, nil
 }
 
-func checkBlocksOfRendering(artifactID, markdown string, texts map[string]string, trees *texttrees.Reader) ([]displaymodel.CheckBlock, error) {
-	tree, err := documentkit.ParseTypedBlocks(artifactID, "check", markdown)
-	if err != nil {
-		return nil, err
-	}
-	return documentkit.CheckBlocksOfTree(artifactID, tree, texts, trees), nil
-}
-
 // checkAtTheCut leaves out, at place in the answer, what no record gives of check at the cut.
 func checkAtTheCut(ctx context.Context, check *displaymodel.CheckBlock, place string, ci bool) {
 	asof.LeaveOut(ctx, place+"/version", place+"/sha256")

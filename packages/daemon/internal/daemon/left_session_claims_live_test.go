@@ -253,13 +253,10 @@ func (r *leftSessionClaimsLive) rootInPlanning(root scratchIssue, session string
 	settled(t, r.d, "admit "+root.Key+" into a slot", func(s api.State) bool { return slices.Contains(s.Admission.Active, root.Key) })
 	architect := r.architectToken(root.Key)
 	testwait.Eventually(t, "the daemon to launch the architect of "+root.Key, func() bool { return r.launches(string(architect)) > 0 })
-	secret := r.bringUp(lastLaunch(t, r.rt, architect), session)
+	r.bringUp(lastLaunch(t, r.rt, architect), session)
 	awaitDispatchStatus(t, r.baseURL, root.Key, "in_progress")
-	grant := sessionGrants(t, r.d, session, secret, root.Key)
-	if status, answer := r.d.request(http.MethodPost, "/legion/v1/gates/register", api.GateRegisterRequest{
-		GrantID: grant(), Issue: root.Key, ArtifactID: root.PrimaryArtifactID, Version: 1,
-	}, false); status != http.StatusOK {
-		t.Fatalf("the architect's design-gate registration on %s = %d; body %s", root.Key, status, answer)
+	if err := registerGateFact(t.Context(), r.apply, r.baseURL, r.scratch.token, root.Key, record.DesignStepSpec, root.PrimaryArtifactID, 1); err != nil {
+		t.Fatalf("the design-gate registration on %s: %v", root.Key, err)
 	}
 	settled(t, r.d, "start the planning of "+root.Key+" once its architect registered its design", func(s api.State) bool {
 		return s.Issues[root.Key].Phase == phase.Planning

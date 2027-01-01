@@ -25,7 +25,7 @@ type hubInbox struct {
 	mu       sync.Mutex
 	heard    hubHeard
 	filled   chan struct{}
-	retrying map[string]struct{}
+	retrying map[*bool]struct{}
 }
 
 type hubHeard struct {
@@ -41,29 +41,29 @@ func (b *hubInbox) put(add func(*hubHeard)) {
 	Signal(b.filled)
 }
 
-func (b *hubInbox) retry(clock HubClock, source string, add func(*hubHeard)) bool {
-	if !b.firstToRetry(source) {
+func (b *hubInbox) retry(clock HubClock, read *bool) bool {
+	if !b.firstToRetry(read) {
 		return false
 	}
 	clock.At(clock.Now().Add(hubReadRetry), func() {
-		b.put(func(heard *hubHeard) {
-			delete(b.retrying, source)
-			add(heard)
+		b.put(func(*hubHeard) {
+			delete(b.retrying, read)
+			*read = true
 		})
 	})
 	return true
 }
 
-func (b *hubInbox) firstToRetry(source string) bool {
+func (b *hubInbox) firstToRetry(read *bool) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if _, waits := b.retrying[source]; waits {
+	if _, waits := b.retrying[read]; waits {
 		return false
 	}
 	if b.retrying == nil {
-		b.retrying = map[string]struct{}{}
+		b.retrying = map[*bool]struct{}{}
 	}
-	b.retrying[source] = struct{}{}
+	b.retrying[read] = struct{}{}
 	return true
 }
 
@@ -171,8 +171,8 @@ func (h *DeliveryHub) markLegion(g *hubGeneration, states, runs []string) {
 	}
 }
 
-func (h *DeliveryHub) retryRead(g *hubGeneration, failed string, err error, again func(*hubHeard)) {
-	if g.ctx.Err() == nil && g.inbox.retry(h.Clock, failed, again) {
+func (h *DeliveryHub) retryRead(g *hubGeneration, failed string, err error, read *bool) {
+	if g.ctx.Err() == nil && g.inbox.retry(h.Clock, read) {
 		slog.Warn(failed, "error", err)
 	}
 }
@@ -222,7 +222,7 @@ func (h *DeliveryHub) readChangeCursor(g *hubGeneration) bool {
 
 func (h *DeliveryHub) catchUp(g *hubGeneration) {
 	if err := h.catchUpChanges(g); err != nil {
-		h.retryRead(g, "dispatch: delivery live hub could not read the delivery changes; retrying", err, func(heard *hubHeard) { heard.changes = true })
+		h.retryRead(g, "dispatch: delivery live hub could not read the delivery changes; retrying", err, &g.inbox.heard.changes)
 	}
 }
 

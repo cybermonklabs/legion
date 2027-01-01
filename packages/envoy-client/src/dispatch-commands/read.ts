@@ -339,7 +339,7 @@ export async function readCommand(
   if (ownerArguments.ref?.kind === "block") {
     const ref = ownerArguments.ref;
     const blockRef = stringArg(args, "ref");
-    const holder = blockRef.slice(0, blockRef.indexOf("#"));
+    const holder = blockRef.slice(0, blockRef.indexOf("#b-"));
     if (cut !== undefined) return blockAtCut(context, ref, holder, cut);
     const askOfPart =
       ref.item?.kind === "ask" ? client.getAsk(ref.item.id).catch(() => undefined) : undefined;

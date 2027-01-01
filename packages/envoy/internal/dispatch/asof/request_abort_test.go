@@ -8,7 +8,6 @@ import (
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -103,8 +102,7 @@ func TestAnAbortedReadAtACutKeepsItsPooledConnection(t *testing.T) {
 
 			request.End()
 			answer := request.Answer(t, "the aborted read")
-			var refused *pgconn.PgError
-			if !errors.As(answer, &refused) || refused.Code != pgerrcode.QueryCanceled {
+			if !store.ReadSQLState(answer).Is(pgerrcode.QueryCanceled) {
 				t.Errorf("the aborted read answered %v, want the 57014 of the server's cancel", answer)
 			}
 			var next uint32

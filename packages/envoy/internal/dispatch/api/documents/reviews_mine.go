@@ -83,7 +83,6 @@ func (s *Server) listMyReviewsV2(w http.ResponseWriter, r *http.Request) {
 	core.WriteJSON(w, http.StatusOK, core.NewPage(reviews.Rows, reviews.Total, query.PageQuery))
 }
 
-// shapeMyReviews makes rows what the viewer that ctx holds may see of them.
 func (s *Server) shapeMyReviews(ctx context.Context, r *http.Request, rows []MyReviewRead) {
 	reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
 	for index := range rows {

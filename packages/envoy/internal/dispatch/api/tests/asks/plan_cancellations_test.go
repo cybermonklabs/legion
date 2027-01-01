@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -221,6 +222,133 @@ func TestTaskPlanCancellationNotifiesOnlyTheCancelledLaunch(t *testing.T) {
 	}
 }
 
+func TestRestoredTaskKeepsItsCancellationReason(t *testing.T) {
+	t.Parallel()
+	for _, branch := range []string{"finish and close", "cancel again"} {
+		t.Run(branch, func(t *testing.T) {
+			t.Parallel()
+			keep := apitest.CloseTask("notes", map[string]any{"merges": false})
+			work := apitest.CloseTask("work", map[string]any{"merges": true})
+			tasks := []map[string]any{keep, work}
+			rig := testserver.NewTaskWorkflowRig(t)
+			rig.HoldSettlementRepository(t)
+			rig.SetPlan(t, tasks...)
+			f := testserver.TaskSettlementFixture{TaskWorkflowRig: rig, Team: uuid.NewString()}
+			worker := f.Worker(t, "session-original-work")
+			old := f.Take(t, "work", f.Team)
+			binding := f.Confirm(t, old, f.Team, worker)
+			selectPlan := func(generation int, tasks []map[string]any, reason string) {
+				t.Helper()
+				body := map[string]any{"source": "default", "generation": generation, "tasks": tasks}
+				if reason != "" {
+					body["cancellations"] = []report.PlanTaskCancellation{{Task: "work", Reason: reason}}
+				}
+				apitest.WantStatus(t, "select the next plan", f.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), f.Daemon, body), http.StatusOK)
+			}
+			checkSlot := func(step string, cancelled bool, reason string) workflowstore.TaskSlot {
+				t.Helper()
+				slot := apitest.TaskSlotIn(t, f.Workflow(t), "work")
+				if got := slot.CancelReason; slot.Key != "default/work" || slot.Cancelled != cancelled || got == nil || *got != reason {
+					t.Fatalf("%s: slot %q cancelled=%t cancel_reason=%v, want default/work cancelled=%t cancel_reason=%q",
+						step, slot.Key, slot.Cancelled, got, cancelled, reason)
+				}
+				return slot
+			}
+			const reasonA = "The work has moved to another change."
+			const reasonB = "The new work is no longer needed."
+			noticeIDs := func() []string {
+				t.Helper()
+				var ids []string
+				if err := f.Database.Pool.QueryRow(t.Context(), `select array(
+					select id::text from messages where strpos(body, $1) > 0 or strpos(body, $2) > 0)`, reasonA, reasonB).Scan(&ids); err != nil {
+					t.Fatal(err)
+				}
+				return ids
+			}
+			readNotice := func(id string, recipient testserver.TourCaller, reason string) {
+				t.Helper()
+				route := f.RequireMounted(t, http.MethodGet, "/messages/{id}")
+				response := f.Serve(f.Request(t, route, testserver.TourRequest{
+					Path: map[string]string{"id": id}, Query: url.Values{"session": {recipient.Token}}, As: recipient,
+				}, ""))
+				message := apitest.DecodeBody[model.Message](t, apitest.WantStatus(t, "read the notice as its recipient", response, http.StatusOK))
+				if message.Target == nil || *message.Target != "session:"+recipient.Token ||
+					message.Body != "Task `work` was cancelled. Reason: "+reason {
+					t.Fatalf("cancellation notice = %+v, want %q sent to %s", message, reason, recipient.Token)
+				}
+			}
+			selectPlan(2, tasks[:1], reasonA)
+			checkSlot("first cancellation", true, reasonA)
+			first := noticeIDs()
+			if len(first) != 1 {
+				t.Fatalf("first cancellation wrote %d notices, want one", len(first))
+			}
+			readNotice(first[0], worker, reasonA)
+
+			apitest.WantStatus(t, "record the original launch's end", f.Call(t, http.MethodPut, "/runs/"+old+"/launches/1/execution", f.Daemon,
+				report.LaunchExecution{BindingID: binding, TeamRun: f.Team, EndedAt: new(time.Now().UTC())}), http.StatusOK)
+			selectPlan(3, tasks, "")
+			restored := checkSlot("restored task", false, reasonA)
+			if !restored.Ready || restored.Attempt != "" {
+				t.Fatalf("restored task = %+v, want ready for fresh custody", restored)
+			}
+			fresh := f.Take(t, "work", f.Team)
+			if fresh == old {
+				t.Fatalf("restored task reused attempt %s", old)
+			}
+			nextWorker := f.Worker(t, "session-restored-work")
+			nextBinding := f.Confirm(t, fresh, f.Team, nextWorker)
+			if ids := noticeIDs(); !slices.Equal(ids, first) {
+				t.Fatalf("restoring and launching the task left notices %v, want %v", ids, first)
+			}
+
+			if branch == "cancel again" {
+				selectPlan(4, tasks[:1], reasonB)
+				checkSlot("second cancellation", true, reasonB)
+				ids := noticeIDs()
+				if len(ids) != 2 || !slices.Contains(ids, first[0]) {
+					t.Fatalf("second cancellation left notices %v, want %s and one more", ids, first[0])
+				}
+				for _, id := range ids {
+					if id != first[0] {
+						readNotice(id, nextWorker, reasonB)
+					}
+				}
+				return
+			}
+
+			close := testserver.CloseRig{RouteTour: f.RouteTour, Issue: f.Issue.Key, Daemon: f.Daemon}
+			testserver.WantCloseRefused(t, close.Close(t, f.Daemon, uuid.NewString(), close.Revision(t)), apicode.CloseDeliveryMissing)
+			if blockers := close.CloseState(t, f.Daemon).Blockers; len(blockers) != 1 ||
+				blockers[0].Rule != apicode.CloseDeliveryMissing.Name() || !slices.Equal(blockers[0].Keys, []string{"work"}) {
+				t.Fatalf("before delivery the close has blockers %+v, want the restored task to hold it", blockers)
+			}
+			apitest.SeedExec(t, f.Database, "record the default branch", `insert into merge_window_repositories
+				(repo, default_branch, base_sha, required_checks, read_at) values ($1, 'main', $2, '{}', now())`,
+				apitest.SettlementRepo, apitest.TaskWorkflowHead)
+			apitest.WriteHead(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull, apitest.TaskWorkflowHead, "open", f.Issue.Key)
+			apitest.VerifyFixturePullRepository(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull)
+			apitest.SeedExec(t, f.Database, "complete the pull request's attribution", `update pull_request_heads
+				set attribution_complete = true where repo = $1 and number = $2`, apitest.SettlementRepo, apitest.SettlementPull)
+			f.ReportFor(t, fresh, nextBinding, nextWorker, report.Facts{
+				Summary: "Finished the restored work", Body: "{}", Commit: apitest.TaskWorkflowHead,
+				PullRequest: &report.ResultPullRequest{Repository: apitest.SettlementRepo, Number: apitest.SettlementPull},
+			})
+			apitest.WriteKnownMergeOnBase(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull, apitest.TaskWorkflowHead,
+				f.Issue.Key, "main", apitest.MergeCommit)
+			apitest.VerifyFixturePullRepository(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull)
+			testserver.WantClosed(t, close.Close(t, f.Daemon, uuid.NewString(), close.Revision(t)), core.CloseOutcomeClosedForTest)
+			if state := close.CloseState(t, f.Daemon); state.Disposition == nil || *state.Disposition != model.IssueCloseVerified {
+				t.Fatalf("restored task's issue closed with %+v, want verified delivery", state)
+			}
+			checkSlot("verified close", false, reasonA)
+			if ids := noticeIDs(); !slices.Equal(ids, first) {
+				t.Fatalf("completing and closing left notices %v, want %v", ids, first)
+			}
+		})
+	}
+}
+
 // TestOnlyThePlanHolderCancelsTheLastTaskAndAnEarlierVersionKeepsTheEmptySelection holds Dispatch's
 // half of the stale write: an earlier version answers the newer empty selection unchanged, and the
 // daemon refuses that mismatch with 409 (TestRegisterPlanNamesTheTasksItsVersionAdds).
@@ -229,6 +357,11 @@ func TestOnlyThePlanHolderCancelsTheLastTaskAndAnEarlierVersionKeepsTheEmptySele
 	rig := testserver.NewTaskWorkflowRig(t)
 	document := apitest.UploadVersionsTo(t, rig.Handler, rig.Issue.Key, "plan.md",
 		":::plan_task{#work}\nImplement the obsolete guard.\n:::\n", "No task is left.\n")
+	plan := uuid.NewString()
+	work := map[string]any{"id": "work", "role": "implementer"}
+	initial := map[string]any{"source": "owner", "generation": 1, "artifact_id": document, "version": 1, "tasks": []any{work}}
+	apitest.WantStatus(t, "the daemon records the one authored task before the plan is taken",
+		rig.Call(t, http.MethodPut, "/plans/"+plan, rig.Daemon, initial), http.StatusOK)
 	testserver.ActivateTaskTeam(t, rig)
 	read := func(label string) legionkit.IssueWorkflowSnapshotForTest {
 		t.Helper()
@@ -240,8 +373,6 @@ func TestOnlyThePlanHolderCancelsTheLastTaskAndAnEarlierVersionKeepsTheEmptySele
 		t.Fatalf("fixture must hold a plan attempt: %+v", custody)
 	}
 	const holder, reason = "session-architect", "The guard is no longer needed."
-	plan := uuid.NewString()
-	work := map[string]any{"id": "work", "role": "implementer"}
 	relay := func(session string, version int, tasks []any, cancellations any) map[string]any {
 		body := map[string]any{"source": "owner", "generation": 1, "artifact_id": document, "version": version,
 			"plan_attempt": custody.Attempt, "architect_session": session, "tasks": tasks}
@@ -250,7 +381,7 @@ func TestOnlyThePlanHolderCancelsTheLastTaskAndAnEarlierVersionKeepsTheEmptySele
 		}
 		return body
 	}
-	apitest.WantStatus(t, "the holder selects the one authored task", rig.Call(t, http.MethodPut, "/plans/"+plan, rig.Daemon,
+	apitest.WantStatus(t, "the holder replays the selected single-task plan", rig.Call(t, http.MethodPut, "/plans/"+plan, rig.Daemon,
 		relay(holder, 1, []any{work}, nil)), http.StatusOK)
 	selected := read("read the selected task")
 	cancellation := []map[string]string{{"task": "work", "reason": reason}}

@@ -46,12 +46,14 @@ import { captureControl } from "./held-press";
 import { focusRow, rowWords } from "./issue-page-g";
 import { openView } from "./issue-views";
 import { drawnLiveViews } from "./live-views";
+import { readPresses } from "./press-areas";
 import { expectRailAgents, openAgentFromRail, railAgentRow } from "./rail";
 import { expandedComment } from "./reference-surfaces";
 import { settingsDrawn } from "./settings-drawn";
 import { settledState, settledValue } from "./settled";
 import { expect, type Locator, type Page, test } from "./test";
 import { centerOf, touchDrag } from "./touch";
+import { withAlice } from "./users";
 
 test.use({ viewport: { width: 1440, height: 900 } });
 
@@ -204,6 +206,31 @@ test("c1 the open column is separate from pins, resizes, and collapses", async (
   await expect.poll(async () => (await area.boundingBox())?.width ?? 0).toBeGreaterThan(807);
   await rail.getByRole("button", { name: "Expand open agents" }).click();
   await expectWidth(column, 240);
+});
+
+// SLOW(>=2s): a sign-in on a touch screen and a load of the live view.
+test("by touch at 1280 px each button of a pane takes a whole 44 px press that lies over nothing", async ({
+  browser,
+}) => {
+  const [first] = await seedWorkspaceAgents(2);
+  await withAlice(
+    browser,
+    async (page) => {
+      await page.goto(liveAddress(first));
+      const header = pane(page, "left").getByTestId("agent-view-header");
+      const buttons = header.getByRole("button", {
+        name: /^(?:Close left pane|Open next agent to the side)$/,
+      });
+      await expect(buttons).toHaveCount(2);
+      for (const { faults, name, press } of await readPresses(buttons)) {
+        expect
+          .soft(Math.min(press.height, press.width), `the press of ${name}`)
+          .toBeGreaterThanOrEqual(44);
+        expect.soft(faults, `what the press of ${name} lies over`).toEqual([]);
+      }
+    },
+    { hasTouch: true, viewport: { height: 900, width: 1280 } }
+  );
 });
 
 // SLOW(>=2s): navigate four agents, drag a row and the divider, then load a second page and reload the first.

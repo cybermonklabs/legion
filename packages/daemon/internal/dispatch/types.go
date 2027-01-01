@@ -71,6 +71,20 @@ type RoleHolder struct {
 	WorksStep bool   `json:"works_step,omitempty"`
 }
 
+// StepEnd identifies an original step record and its stored time boundary.
+type StepEnd struct {
+	ID         string     `json:"id"`
+	Task       string     `json:"task"`
+	Step       int        `json:"step"`
+	Kind       string     `json:"kind"`
+	Role       string     `json:"role"`
+	Type       string     `json:"type"`
+	Agent      string     `json:"agent"`
+	Generation uint64     `json:"generation"`
+	StartedAt  *time.Time `json:"started_at"`
+	EndedAt    *time.Time `json:"ended_at"`
+}
+
 type PlanDocument struct {
 	ArtifactID string `json:"artifact_id"`
 	Version    int    `json:"version"`
@@ -565,6 +579,23 @@ type Error struct {
 func Missing(err error) bool {
 	var refusal *Error
 	return errors.As(err, &refusal) && refusal.Status == http.StatusNotFound
+}
+
+const reportMissing = "RUN_REPORT_NOT_FOUND"
+
+// ReportMissing reports Dispatch's answer that it holds no such launch or report. Missing also holds for the
+// 404 of a route, a proxy or a resource of another kind.
+func ReportMissing(err error) bool {
+	var refusal *Error
+	return errors.As(err, &refusal) && refusal.Status == http.StatusNotFound && refusal.Code == reportMissing
+}
+
+const reportConflict = "RUN_REPORT_CONFLICT"
+
+// ReportConflict reports Dispatch's answer that a run or a launch is not current, or does not fit the request.
+func ReportConflict(err error) bool {
+	var refusal *Error
+	return errors.As(err, &refusal) && refusal.Status == http.StatusConflict && refusal.Code == reportConflict
 }
 
 func Claimed(err error) bool {

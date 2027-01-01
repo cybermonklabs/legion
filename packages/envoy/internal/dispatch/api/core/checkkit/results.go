@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
@@ -163,6 +164,7 @@ func (s *Server) DiscoverIssueChecks(
 		if gate != nil {
 			reader.gateHeads = gate.Heads
 		}
+		ctx = store.WithBackgroundPass(ctx)
 		reader.Learn(ctx, checks)
 		finishLearning()
 		headCI, err := s.DeriveCIResults(ctx, reader, issueKey, checks, gate)
