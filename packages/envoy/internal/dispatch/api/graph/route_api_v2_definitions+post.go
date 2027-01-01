@@ -27,8 +27,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"ARTIFACT_NOT_FOUND, and a version the document does not have is 404 VERSION_NOT_FOUND. A deleted document, the " +
 			"one document names or the one the ask is held in, anchored to or owned by, is 410 ARTIFACT_DELETED, naming who " +
 			"deleted it and when, before any model call, and no definition is stored. Answers 201 once the definition " +
-			"and its use are stored, without waiting for the model. The initial read has state defining; read its " +
-			"draft with GET /definitions/{id}/stream and its final result (defined or failed) with GET /definitions/{id}. " +
+			"and its use are stored, without waiting for the model. The initial read has state defining; GET " +
+			"/definitions/{id} streams its draft and reads its final result (defined or failed). " +
 			"The selections the ask's own text holds also send the session that asked it one " +
 			"side question, what it means by those words, when Envoy reads that session live and its host advertises btw. " +
 			"That text is the ask's question and options, and a rewrite's original question and options, each as stored and " +

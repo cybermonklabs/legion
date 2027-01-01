@@ -403,7 +403,7 @@ func TestDefineReadsAStatusCommentsThreadAsThePersonAskingSeesIt(t *testing.T) {
 				defined := apitest.DecodeBody[graphkit.DefinitionReadForTest](t, read)
 				return defined, defined.State != graphkit.DefinitionDefiningForTest
 			})
-			rewrite := as(http.MethodPost, "/api/v2/asks/"+ask+"/rewrites", nil)
+			rewrite := as(http.MethodPut, "/api/v2/asks/"+ask+"/rewrite", nil)
 			apitest.RequireTaken(t, "rewrite the ask", rewrite, http.StatusAccepted)
 			apitest.WaitAskRewrite(t, rig.Database, ask, "rewritten")
 			calls := stand.Requests()[before:]

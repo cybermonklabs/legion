@@ -110,6 +110,7 @@ func init() {
 	read("/asks/{id}", "/asks/$ask?include=thread", `\bfrom\s+ask_followers\s+f\s+where\s+f\.ask_id\s*=\s*any\b`)
 	read("/ci-reconcile-passes", "/ci-reconcile-passes", `\bci_reconcile_passes\b`)
 	read("/ci-verification", "/ci-verification?issue=$issue&owner=$githubOwner&repo=$githubRepo&number=17&sha="+strings.Repeat("a", 40), `\brepo_chain\b`)
+	read("/definitions", "/definitions", `\bfrom\s+definitions\s+where\s+person\b`)
 	read("/definitions/{id}", "/definitions/$definition", `\bfrom\s+definitions\s+where\s+id\b`)
 	read("/definitions/{id}/stream", "/definitions/$definition/stream", `\bfrom\s+definitions\s+where\s+id\b`)
 	read("/events/pages", "/events/pages?issue=$issue", `\bfrom\s+events\s+e\b`)
