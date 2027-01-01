@@ -1,6 +1,7 @@
 kind: Fixed
 body: |-
-  The list of what a person wrote and received (`GET /api/v2/nodes?person=`) answers again for a person with thousands of agent sessions, where it
+  The list of what a person wrote and received (`GET /api/v1/people/{login}/nodes` and
+  `GET /api/v2/nodes?person=`) answers again for a person with thousands of agent sessions, where it
   ran past the database's 30-second limit. It no longer reads each repeated tie of a session to its
   person, and its answers are the same as before. A new partial index on the tuple log,
   `graph_tuples_person_nodes_in` (migration 20261231110458), holds the deliveries to sessions, what

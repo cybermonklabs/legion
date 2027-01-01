@@ -174,7 +174,7 @@ var storedTextRegistry = []apitest.StoredTextField{
 	{Row: issues.ReferenceLinkReadForTest{}, Field: "Name", Form: apitest.TreeSibling, Mode: rowNodeMode, Reads: "GET /api/v1/issues/{key}/references", Only: nil},
 	{Row: displaymodel.MyReplyRow{}, Field: "Subject", Form: apitest.TreeSibling, Mode: replyRowMode, Reads: "the caller's replies read", Only: nil},
 	{Row: displaymodel.MyReplyReply{}, Field: "FirstLine", Form: apitest.TreeSibling, Mode: replyLineMode, Reads: "the caller's replies read", Only: nil},
-	{Row: graph.PersonNodeForTest{}, Field: "Title", Form: apitest.TreeSibling, Mode: kindMode, Reads: "GET /api/v2/nodes", Only: nil},
+	{Row: graph.PersonNodeForTest{}, Field: "Title", Form: apitest.TreeSibling, Mode: kindMode, Reads: "GET /api/v1/people/{login}/nodes and GET /api/v2/nodes", Only: nil},
 	{Row: displaymodel.SearchResult{}, Field: "Snippet", Form: apitest.TreeSibling, Mode: kindMode, Reads: "the search reads", Only: nil},
 	{Row: displaymodel.WriteSuggestion{}, Field: "Snippet", Form: apitest.TreeSibling, Mode: kindMode, Reads: "the related reads", Only: nil},
 	{Row: issues.ConstraintReadForTest{}, Field: "Standard", Form: apitest.TreeSibling, Mode: nil, Reads: "the constraints read and its write", Only: nil},

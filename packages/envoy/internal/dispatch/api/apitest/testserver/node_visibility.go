@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -21,8 +20,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-func PersonNodeOn(page core.PageForTest[graph.PersonNodeForTest], id string) bool {
-	return slices.ContainsFunc(page.Items, func(row graph.PersonNodeForTest) bool { return row.ID == id })
+func PersonNodeOn(page graph.PersonNodesForTest, id string) bool {
+	return slices.ContainsFunc(page.Rows, func(row graph.PersonNodeForTest) bool { return row.ID == id })
 }
 
 func SeedPrivateNode(t *testing.T, private bool) apitest.PrivateNodeFixture {

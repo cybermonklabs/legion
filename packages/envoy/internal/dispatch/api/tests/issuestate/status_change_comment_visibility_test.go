@@ -430,6 +430,7 @@ func TestStoredStatusRepairCommentsConcealPrivateIssue(t *testing.T) {
 			{"/api/v2/me/threads", http.StatusOK},
 			{"/api/v2/me/inbox", http.StatusOK},
 			{"/api/v1/comments/" + id[:8], http.StatusConflict},
+			{"/api/v1/people/" + apitest.UnlistedPerson + "/nodes", http.StatusOK},
 			{"/api/v2/nodes?person=" + apitest.UnlistedPerson, http.StatusOK},
 		} {
 			inside := rig.AsPerson(t, http.MethodGet, read.path, nil)

@@ -11,7 +11,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/nodes", Caller: core.CallerRule{Kind: core.CallerPersonForAPI}, Versions: core.OnlyV2ForAPI,
 		Sight: core.SightOpenOnlyForAPI,
-		Read:  core.ReadNoHistory,
+		Read:  s.DeclaredRead("GET /api/v1/people/{login}/nodes"),
 		Description: "The nodes of one person, newest first, read from the node and tuple store across projects: " +
 			"what they wrote and what reached a session of theirs, but for a session that the reader may not see. person=<login> names the person and is required " +
 			"(400 INVALID_QUERY without it). Each row carries the node's kind and id, the relations that put it on " +
@@ -24,7 +24,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"keeps every project's (400 INVALID_PROJECT for a value that is no project key). {items, total, limit, " +
 			"offset}, limit 1 to 200 (default 50). Needs the person scope. A person none of whose nodes the reader " +
 			"may see, a login nobody holds among them, lists no row, so the answer never says whether that person " +
-			"exists; the reader's own login lists the rows they may see.",
+			"exists; the reader's own login lists the rows they may see. GET /api/v1/people/{login}/nodes answers " +
+			"the same rows under rows, and a 404 where this lists none for another login.",
 		Handler:  (&Server{Server: s}).listPersonNodesV2,
 		Resource: "nodes", Kind: core.KindCollectionForAPI, CrossProject: true,
 		Query:    personNodesV2Query{},

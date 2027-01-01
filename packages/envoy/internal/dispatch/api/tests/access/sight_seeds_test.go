@@ -220,6 +220,7 @@ func (p sightPlanter) plantMarks() {
 	seedHiddenLabel(t, tour, f)
 	seedHiddenNearCopyCheck(t, f)
 	seedHiddenWorkflowChange(t, tour, f)
+	f.WalkValues["GET /api/v1/people/{login}/nodes {login}"] = apitest.BrokerTestPerson
 	f.WalkValues["GET /api/v2/nodes ?"] = "person=" + apitest.BrokerTestPerson
 	seedHiddenLiveSession(t, tour)
 	seedHiddenDocumentMark(t, tour, f)

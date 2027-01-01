@@ -17,12 +17,14 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/ownhistory"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
@@ -152,38 +154,38 @@ func replacedPersonNodesShowing(hides bool) string {
 	order by page.created_at desc, page.kind, page.id desc`
 }
 
-func replacedReadPersonNodes(s *api.ServerForTest, ctx context.Context, credential model.Actor, rawLogin string, projects []string, limit, offset int) ([]graph.PersonNodeForTest, int, error) {
+func replacedReadPersonNodes(s *api.ServerForTest, ctx context.Context, caller, credential model.Actor, rawLogin string, projects []string, limit, offset int) (graph.PersonNodesForTest, bool, error) {
 	login := model.CanonicalLogin(rawLogin)
 	reader, err := api.ServerGraphReaderForTest(s, ctx, credential)
 	if err != nil {
-		return nil, 0, err
+		return graph.PersonNodesForTest{}, false, err
 	}
 	viewer, err := refs.ViewerArg(reader)
 	if err != nil {
-		return nil, 0, err
+		return graph.PersonNodesForTest{}, false, err
 	}
 	seen := refs.VisibilityArg(credential)
+	response := graph.PersonNodesForTest{Person: login, Rows: []graph.PersonNodeForTest{}, Limit: limit, Offset: offset}
 	var shown bool
 	if err := api.ServerDepsForTest(s).Store.Pool.QueryRow(ctx, replacedPersonPageShownQuery, login, seen).Scan(&shown); err != nil {
-		return nil, 0, err
+		return graph.PersonNodesForTest{}, false, err
 	}
 	if !shown {
-		return []graph.PersonNodeForTest{}, 0, nil
+		return response, login == caller.ID, nil
 	}
 	query := replacedPersonNodesShowing(!access.SeesEveryRow(*reader.Viewer))
 	rows, err := api.ServerDepsForTest(s).Store.Pool.Query(ctx, query, login, seen, limit, offset, projects, viewer)
 	if err != nil {
-		return nil, 0, err
+		return graph.PersonNodesForTest{}, false, err
 	}
-	total := 0
-	nodes, err := pgx.CollectRows(rows, func(scanned pgx.CollectableRow) (graph.PersonNodeForTest, error) {
+	response.Rows, err = pgx.CollectRows(rows, func(scanned pgx.CollectableRow) (graph.PersonNodeForTest, error) {
 		var row graph.PersonNodeForTest
 		var body string
 		var stored refs.StoredNode
 		var deletedAt *time.Time
 		var deletedBy []byte
 		var scope *string
-		if err := scanned.Scan(&total, &row.Kind, &row.ID, &row.Relations, &body, &row.CreatedAt, &row.Href,
+		if err := scanned.Scan(&response.Total, &row.Kind, &row.ID, &row.Relations, &body, &row.CreatedAt, &row.Href,
 			&stored.State, &stored.Visibility, &row.EditedAt, &deletedAt, &deletedBy, &scope); err != nil {
 			return graph.PersonNodeForTest{}, err
 		}
@@ -202,39 +204,62 @@ func replacedReadPersonNodes(s *api.ServerForTest, ctx context.Context, credenti
 		}
 		return row, err
 	})
-	return nodes, total, err
+	return response, true, err
 }
 
 func replacedPersonNodesHandler(t *testing.T, served *api.ServerForTest) http.Handler {
 	t.Helper()
-	answer := func(w http.ResponseWriter, r *http.Request) {
+	answer := func(w http.ResponseWriter, r *http.Request, login string, projects []string, page core.PageQueryForTest, enveloped bool) {
 		credential, _, ok := api.ServerAdmittedCallerForTest(served, w, r)
 		if !ok {
 			return
 		}
-		if _, ok := api.ServerActingPersonForTest(served, w, r); !ok {
+		caller, ok := api.ServerActingPersonForTest(served, w, r)
+		if !ok {
 			return
 		}
-		query := core.V2QueryForTest[graph.PersonNodesV2QueryForTest](r)
-		page := graph.PersonNodesV2QueryPageQueryForTest(&query)
-		nodes, total, err := replacedReadPersonNodes(served, r.Context(), credential, *query.Person, append([]string{}, query.Project...), page.Limit, page.Offset)
+		read, shown, err := replacedReadPersonNodes(served, r.Context(), caller, credential, login, projects, page.Limit, page.Offset)
 		if err != nil {
 			api.ServerWriteHandlerErrorForTest(served, w, r, err)
 			return
 		}
-		graph.PersonNodeTitleTreesForTest(nodes, texttrees.Wanted(r))
-		core.WriteJSON(w, http.StatusOK, core.NewPageForTest(nodes, total, page))
+		if !shown && !enveloped {
+			core.WriteErrorForTest(w, r, apicode.NotFound, "not found")
+			return
+		}
+		graph.PersonNodeTitleTreesForTest(read.Rows, texttrees.Wanted(r))
+		if enveloped {
+			core.WriteJSON(w, http.StatusOK, core.NewPageForTest(read.Rows, read.Total, page))
+			return
+		}
+		core.WriteJSON(w, http.StatusOK, read)
+	}
+	handlers := map[string]http.HandlerFunc{
+		"/api/v1/people/{login}/nodes": func(w http.ResponseWriter, r *http.Request) {
+			limit, offset, err := ownhistory.Page(r)
+			if err != nil {
+				api.ServerWriteHandlerErrorForTest(served, w, r, err)
+				return
+			}
+			answer(w, r, r.PathValue("login"), []string{}, core.PageQueryForTest{Limit: limit, Offset: offset}, false)
+		},
+		"/api/v2/nodes": func(w http.ResponseWriter, r *http.Request) {
+			query := core.V2QueryForTest[graph.PersonNodesV2QueryForTest](r)
+			answer(w, r, *query.Person, append([]string{}, query.Project...), graph.PersonNodesV2QueryPageQueryForTest(&query), true)
+		},
 	}
 	mux := http.NewServeMux()
 	for _, route := range api.ServerRoutesForTest(served) {
-		if route.Method == http.MethodGet && route.Pattern == "/api/v2/nodes" {
-			route.Handler = answer
+		if handler, replaced := handlers[route.Pattern]; replaced && route.Method == http.MethodGet {
+			route.Handler = handler
 			mux.Handle(route.Method+" "+route.Pattern, api.ServerRouteHandlerForTest(served, route))
-			return mux
+			delete(handlers, route.Pattern)
 		}
 	}
-	t.Fatal("the server mounts no GET /api/v2/nodes")
-	return nil
+	if len(handlers) != 0 {
+		t.Fatalf("the server mounts none of %v", handlers)
+	}
+	return mux
 }
 
 const (
@@ -428,20 +453,24 @@ func TestThePersonNodesAnswerAsTheStatementTheyReplaced(t *testing.T) {
 		totals := map[string]int{}
 		for _, reader := range readers {
 			for _, person := range persons {
-				lists := []string{"/api/v2/nodes?person=" + person + "&"}
+				lists := []string{"/api/v1/people/" + person + "/nodes?", "/api/v2/nodes?person=" + person + "&"}
 				if person == "bob" && pages {
 					for _, projects := range []string{"project=" + replacedOpenProject, "project=" + replacedHiddenProject,
 						"project=" + replacedOpenProject + "&project=" + replacedHiddenProject, "project=NONE"} {
-						lists = append(lists, lists[0]+projects+"&")
+						lists = append(lists, lists[1]+projects+"&")
 					}
 				}
 				for _, list := range lists {
 					whole := same(reader, list+"limit=200", false)
 					if whole.Code != http.StatusOK {
-						t.Fatalf("GET %slimit=200 as %s: status=%d, want 200", list, reader, whole.Code)
+						seen[fmt.Sprintf("%s reads %s: %d", reader, person, whole.Code)] = true
+						continue
 					}
-					read := apitest.DecodeBody[core.PageForTest[graph.PersonNodeForTest]](t, whole)
-					rows := read.Items
+					read := apitest.DecodeBody[struct {
+						graph.PersonNodesForTest
+						Items []graph.PersonNodeForTest `json:"items"`
+					}](t, whole)
+					rows := slices.Concat(read.Rows, read.Items)
 					if len(rows) != read.Total {
 						t.Fatalf("GET %slimit=200 as %s holds %d rows of %d, so the comparison leaves rows out", list, reader, len(rows), read.Total)
 					}
@@ -464,13 +493,15 @@ func TestThePersonNodesAnswerAsTheStatementTheyReplaced(t *testing.T) {
 			}
 		}
 		if pages {
-			if last := same("carol", fmt.Sprintf("/api/v2/nodes?person=bob&limit=20&offset=%d", math.MaxInt), false); last.Code != http.StatusOK {
-				t.Errorf("bob's nodes at the largest offset: status=%d, want an empty page", last.Code)
+			for _, list := range []string{"/api/v1/people/bob/nodes?", "/api/v2/nodes?person=bob&"} {
+				if last := same("carol", fmt.Sprintf("%slimit=20&offset=%d", list, math.MaxInt), false); last.Code != http.StatusOK {
+					t.Errorf("GET %s at the largest offset: status=%d, want an empty page", list, last.Code)
+				}
 			}
 		}
 		return totals
 	}
-	const bobs, daves, franks = " /api/v2/nodes?person=bob&", " /api/v2/nodes?person=dave&", " /api/v2/nodes?person=frank&"
+	const bobs, daves, franks = " /api/v1/people/bob/nodes?", " /api/v1/people/dave/nodes?", " /api/v1/people/frank/nodes?"
 	readers, everyone := []string{"alice", "carol", "bob"}, []string{"bob", "dave", "erin", "frank", "nobody-at-all"}
 
 	public := compare(readers, everyone, true)
@@ -484,8 +515,8 @@ func TestThePersonNodesAnswerAsTheStatementTheyReplaced(t *testing.T) {
 		t.Errorf("bob reads %d of his own nodes and carol %d, want more for him: he alone sees the ones he keeps to himself", private["bob"+bobs], private["carol"+bobs])
 	}
 	for _, reader := range readers {
-		if total := private[reader+daves]; total != 0 {
-			t.Errorf("%s reads %d of dave's nodes, want none: each of his nodes is of a kind the list never shows", reader, total)
+		if total, shown := private[reader+daves]; !shown || total != 0 {
+			t.Errorf("%s reads %d of dave's nodes (page shown: %t), want his page with no row: each of his nodes is of a kind the list never shows", reader, total, shown)
 		}
 		if private[reader+franks] == 0 {
 			t.Errorf("%s reads none of frank's nodes, want the ones that reached his session, though he wrote none", reader)
@@ -541,6 +572,7 @@ func TestThePersonNodesAnswerAsTheStatementTheyReplaced(t *testing.T) {
 		"visibility " + graphstore.VisibilityProject, "visibility " + graphstore.VisibilityAuthor,
 		"relations authored_by", "relations delivered_to", "relations authored_by delivered_to",
 		"on a document", "on an issue", "edited", "deleted",
+		"alice reads erin: 404", "alice reads nobody-at-all: 404",
 	} {
 		if !seen[want] {
 			t.Errorf("the generated database shows no case %q, so the comparison does not cover it: %v", want, seen)

@@ -13,7 +13,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -91,7 +90,18 @@ func TestTheV2PersonNodesAreACrossProjectListInTheEnvelope(t *testing.T) {
 		}
 	}
 	if nobody := read("/api/v2/nodes?person=nobody-at-all"); nobody.Total != 0 || len(nobody.Items) != 0 {
-		t.Fatalf("a login nobody holds = %+v, want the empty page", nobody)
+		t.Fatalf("a login nobody holds on /api/v2 = %+v, want the empty page", nobody)
+	}
+	missingV1 := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/people/nobody-at-all/nodes", nil, "alice")
+	if missingV1.Code != http.StatusNotFound || apitest.ResponseCode(t, missingV1) != "NOT_FOUND" {
+		t.Fatalf("a login nobody holds on /api/v1: status=%d body=%s, want 404 NOT_FOUND", missingV1.Code, missingV1.Body.String())
+	}
+	v1 := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/people/bob/nodes", nil, "alice")
+	if v1.Code != http.StatusOK || !strings.Contains(v1.Body.String(), `"rows"`) || strings.Contains(v1.Body.String(), `"items"`) {
+		t.Fatalf("bob's page on /api/v1: status=%d body=%s, want main's answer under rows", v1.Code, v1.Body.String())
+	}
+	if answer := apitest.DecodeBody[graph.PersonNodesForTest](t, v1); answer.Person != "bob" || answer.Total != 2 || len(answer.Rows) != 2 {
+		t.Fatalf("bob's page on /api/v1 = %+v, want his two comments", answer)
 	}
 
 	requirePersonNodesFollowTheGraph(t, handler, database, first.Key, first.PrimaryArtifactID)
@@ -213,27 +223,32 @@ func requirePersonNodesFollowTheGraph(t *testing.T, handler http.Handler, databa
 		{"dave", "PAGE", "alice", slices.Concat(comments[1:], ofOneTime)},
 		{"erin", "", "alice", nil},
 	} {
-		target := "/api/v2/nodes?person=" + page.person
-		if page.project != "" {
-			target += "&project=" + page.project
+		targets := []string{"/api/v2/nodes?person=" + page.person + "&project=" + page.project}
+		if page.project == "" {
+			targets = []string{"/api/v1/people/" + page.person + "/nodes", "/api/v2/nodes?person=" + page.person}
 		}
-		response := apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, page.reader)
-		if response.Code != http.StatusOK {
-			t.Fatalf("GET %s as %s: status=%d body=%s, want 200", target, page.reader, response.Code, response.Body.String())
-		}
-		answer := apitest.DecodeBody[core.PageForTest[graph.PersonNodeForTest]](t, response)
-		var got []row
-		for _, item := range answer.Items {
-			got = append(got, row{item.Kind, item.ID, strings.Join(item.Relations, " ")})
-			if item.State != graphstore.StateLive {
-				t.Errorf("GET %s as %s shows the %s %s as %q, want it live", target, page.reader, item.Kind, item.ID, item.State)
+		for _, target := range targets {
+			response := apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, page.reader)
+			if response.Code != http.StatusOK {
+				t.Fatalf("GET %s as %s: status=%d body=%s, want 200", target, page.reader, response.Code, response.Body.String())
 			}
-			if want := "/projects/OTHER/documents/" + document.Slug + "?comment=" + onDocument; item.ID == onDocument && item.Href != want {
-				t.Errorf("GET %s as %s opens the comment on a document at %q, want %q", target, page.reader, item.Href, want)
+			answer := apitest.DecodeBody[struct {
+				graph.PersonNodesForTest
+				Items []graph.PersonNodeForTest `json:"items"`
+			}](t, response)
+			var got []row
+			for _, item := range slices.Concat(answer.Rows, answer.Items) {
+				got = append(got, row{item.Kind, item.ID, strings.Join(item.Relations, " ")})
+				if item.State != graphstore.StateLive {
+					t.Errorf("GET %s as %s shows the %s %s as %q, want it live", target, page.reader, item.Kind, item.ID, item.State)
+				}
+				if want := "/projects/OTHER/documents/" + document.Slug + "?comment=" + onDocument; item.ID == onDocument && item.Href != want {
+					t.Errorf("GET %s as %s opens the comment on a document at %q, want %q", target, page.reader, item.Href, want)
+				}
 			}
-		}
-		if !slices.Equal(got, page.want) || answer.Total != len(page.want) {
-			t.Errorf("GET %s as %s lists %d rows of %d:\n%v\nwant:\n%v", target, page.reader, len(got), answer.Total, got, page.want)
+			if !slices.Equal(got, page.want) || answer.Total != len(page.want) {
+				t.Errorf("GET %s as %s lists %d rows of %d:\n%v\nwant:\n%v", target, page.reader, len(got), answer.Total, got, page.want)
+			}
 		}
 	}
 }

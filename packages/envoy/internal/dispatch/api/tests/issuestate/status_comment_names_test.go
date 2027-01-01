@@ -276,6 +276,7 @@ func TestAStatusCommentsReadsShowWhatTheirReaderSees(t *testing.T) {
 			{"replies", http.MethodGet, "/api/v1/me/replies", nil, http.StatusOK, firstLine, 3},
 			{"threads", http.MethodGet, "/api/v2/me/threads?state=inbox", nil, http.StatusOK, firstLine, 3},
 			{"Inbox", http.MethodGet, "/api/v2/me/inbox", nil, http.StatusOK, firstLine, 3},
+			{"person", http.MethodGet, "/api/v1/people/" + reader + "/nodes", nil, http.StatusOK, title, 3},
 			{"person nodes", http.MethodGet, "/api/v2/nodes?person=" + reader, nil, http.StatusOK, title, 3},
 			{"short id", http.MethodGet, "/api/v1/comments/" + shortID, nil, http.StatusConflict, firstLine, 2},
 		} {

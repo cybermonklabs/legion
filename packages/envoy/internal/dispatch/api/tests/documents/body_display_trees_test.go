@@ -261,6 +261,7 @@ func TestFirstLineTreesRespectTheTextStart(t *testing.T) {
 			}{
 				{"/api/v1/me/replies?kind=reply,agent", "rows", "thread_id", "subject", []string{root.ID, agent.ID}},
 				{"/api/v2/me/threads?kind=reply,agent", "items", "thread_id", "subject", []string{root.ID, agent.ID}},
+				{"/api/v1/people/alice/nodes", "rows", "id", "title", []string{root.ID}},
 				{"/api/v2/nodes?person=alice", "items", "id", "title", []string{root.ID}},
 			} {
 				for _, trees := range []bool{false, true} {
@@ -355,9 +356,11 @@ func TestFirstLineTreesAreChosenPastTheMarkTheirTextStartsWith(t *testing.T) {
 				requireParagraph("thread "+id, json.RawMessage(thread.SubjectTree))
 			}
 
-			nodes := apitest.DecodeBody[core.PageForTest[graph.PersonNodeForTest]](t, apitest.TreesRequest(t, handler, "/api/v2/nodes?person=alice", true))
+			nodes := apitest.DecodeBody[struct {
+				Rows []graph.PersonNodeForTest `json:"rows"`
+			}](t, apitest.TreesRequest(t, handler, "/api/v1/people/alice/nodes", true))
 			found := false
-			for _, node := range nodes.Items {
+			for _, node := range nodes.Rows {
 				if node.ID != root.ID {
 					continue
 				}

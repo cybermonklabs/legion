@@ -56,6 +56,8 @@ read-my-answers	200	GET /api/v1/me/answers
 read-my-answers-trees	200	GET /api/v1/me/answers
 read-my-replies	200	GET /api/v1/me/replies
 read-my-replies-trees	200	GET /api/v1/me/replies
+read-person-nodes	200	GET /api/v1/people/{login}/nodes
+read-person-nodes-trees	200	GET /api/v1/people/{login}/nodes
 read-references	200	GET /api/v1/references
 read-references-block-parent	200	GET /api/v1/references
 read-references-block-parent-trees	200	GET /api/v1/references

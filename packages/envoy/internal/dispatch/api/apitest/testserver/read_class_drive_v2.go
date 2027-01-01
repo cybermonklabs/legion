@@ -68,6 +68,7 @@ func init() {
 	copyRead("/me/threads", "/me/replies", "/me/threads?state=inbox")
 	copyRead("/messages/{id}", "/messages/{id}", "/messages/$message?include=blocks")
 	copyRead("/messages/{id}/corrections", "/messages/{id}/history", "/messages/$correctedMessage/corrections")
+	copyRead("/nodes", "/people/{login}/nodes", "/nodes?person=$person")
 	copyRead("/priorities/{id}/acts", "/priorities/{id}/history", "/priorities/$priority/acts")
 	copyRead("/search-coverage", "/search/coverage", "/search-coverage")
 	copyRead("/references", "/references", "/references?to=$issueRef&after=0")

@@ -106,7 +106,6 @@ func TestAnAPIV1AddressNoRouteServesSaysWhereToGo(t *testing.T) {
 		{"the revoke of an agent token", http.MethodDelete, "/api/v1/me/agent-tokens/5a660655-04ad-4ce0-8a9b-93dd03c412b7"},
 		{"the list of people with their names", http.MethodGet, "/api/v1/people"},
 		{"the list of people by login", http.MethodGet, "/api/v1/users"},
-		{"what a person wrote and received", http.MethodGet, "/api/v1/people/alice/nodes"},
 		{"lines of a file on GitHub", http.MethodGet, "/api/v1/repositories/acme/widgets/snippet"},
 		{"the list of every project's architecture sources", http.MethodGet, "/api/v1/settings/architecture-sources"},
 		{"an ask's rewrite", http.MethodPost, "/api/v1/asks/5a660655-04ad-4ce0-8a9b-93dd03c412b7/rewrites"},

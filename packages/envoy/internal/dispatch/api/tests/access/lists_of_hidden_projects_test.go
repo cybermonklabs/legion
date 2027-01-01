@@ -201,12 +201,14 @@ func TestTheseListsGiveAPrivateProjectToItsMembersAlone(t *testing.T) {
 		{sourcesOf(apitest.SightSeen), []string{"acme/seen"}, []string{"At work in HIDDEN"}},
 		{"/api/v1/settings/new-issue", []string{"filed-by-hand"}, []string{apitest.SightHiddenSession}},
 		{"/api/v2/settings/new-issue", []string{"filed-by-hand"}, []string{apitest.SightHiddenSession}},
+		{"/api/v1/people/" + apitest.BrokerTestPerson + "/nodes", written(apitest.SightSeen), append(written(apitest.SightHidden), "At work in HIDDEN")},
 		{"/api/v2/nodes?person=" + apitest.BrokerTestPerson, written(apitest.SightSeen), append(written(apitest.SightHidden), "At work in HIDDEN")},
+		{"/api/v1/people/" + apitest.SightControl + "/nodes", []string{"A remark on SEEN.", graphstore.TupleDeliveredTo}, []string{"A remark on HIDDEN.", reachesAPrivateAgent}},
 		{"/api/v2/nodes?person=" + apitest.SightControl, []string{"A remark on SEEN.", graphstore.TupleDeliveredTo}, []string{"A remark on HIDDEN.", reachesAPrivateAgent}},
 		{"/api/v2/nodes?project=" + apitest.SightSeen + "&person=" + apitest.BrokerTestPerson, []string{"A remark on SEEN."}, nil},
 		{"/api/v2/users", []string{apitest.SightControl}, nil},
 	}
-	const personPage = "/api/v2/nodes?person="
+	personPages := []string{"/api/v1/people/%s/nodes", "/api/v2/nodes?person=%s"}
 	require := func(when string, reader listReader, target string, want, without []string) {
 		t.Helper()
 		response := reader.get(t, target)
@@ -226,13 +228,15 @@ func TestTheseListsGiveAPrivateProjectToItsMembersAlone(t *testing.T) {
 			}
 		}
 	}
-	for login, sees := range map[string]bool{apitest.SightControl: true, apitest.SightOutsider: false} {
-		request := apitest.NewDispatchRequest(t, http.MethodGet, "/api/v2/nodes?person="+apitest.BrokerTestPerson, nil, login)
-		request.Header.Set("Dispatch-Trees", "1")
-		response := rig.Serve(request)
-		answer := response.Body.String()
-		if response.Code != http.StatusOK || !strings.Contains(answer, `"title_tree"`) || !strings.Contains(answer, "A remark on SEEN.") || strings.Contains(answer, apitest.SightHidden) != sees {
-			t.Errorf("a person's nodes with trees as %s: %d %s, want 200 with the trees of SEEN's titles, and HIDDEN's: %t", login, response.Code, answer, sees)
+	for _, version := range []string{"/api/v1/people/" + apitest.BrokerTestPerson + "/nodes", "/api/v2/nodes?person=" + apitest.BrokerTestPerson} {
+		for login, sees := range map[string]bool{apitest.SightControl: true, apitest.SightOutsider: false} {
+			request := apitest.NewDispatchRequest(t, http.MethodGet, version, nil, login)
+			request.Header.Set("Dispatch-Trees", "1")
+			response := rig.Serve(request)
+			answer := response.Body.String()
+			if response.Code != http.StatusOK || !strings.Contains(answer, `"title_tree"`) || !strings.Contains(answer, "A remark on SEEN.") || strings.Contains(answer, apitest.SightHidden) != sees {
+				t.Errorf("%s with trees as %s: %d %s, want 200 with the trees of SEEN's titles, and HIDDEN's: %t", version, login, response.Code, answer, sees)
+			}
 		}
 	}
 	hiddenSources := []string{"acme/hidden", "At work in HIDDEN"}
@@ -254,35 +258,40 @@ func TestTheseListsGiveAPrivateProjectToItsMembersAlone(t *testing.T) {
 				t.Errorf("the %s of HIDDEN as %s: %s, want what a project that doesn't exist answers: %s", what, reader.name, hidden, missing)
 			}
 		}
-		ofPerson := func(login string) string {
-			response := reader.get(t, personPage+login)
-			return strings.ReplaceAll(fmt.Sprintf("%d %s", response.Code, response.Body.String()), login, "THE-LOGIN")
-		}
-		if reached, nobody := ofPerson(reachedPerson), ofPerson("nobody-at-all"); reached != nobody {
-			t.Errorf("the nodes of who was reached through a hidden agent alone, as %s: %s, want what a login that nobody holds answers: %s", reader.name, reached, nobody)
+		for _, page := range personPages {
+			of := func(login string) string {
+				response := reader.get(t, fmt.Sprintf(page, login))
+				return strings.ReplaceAll(fmt.Sprintf("%d %s", response.Code, response.Body.String()), login, "THE-LOGIN")
+			}
+			if reached, nobody := of(reachedPerson), of("nobody-at-all"); reached != nobody {
+				t.Errorf("%s of who was reached through a hidden agent alone, as %s: %s, want what a login that nobody holds answers: %s", page, reader.name, reached, nobody)
+			}
 		}
 	}
 	type node struct {
 		ID        string
 		Relations []string
 	}
-	for _, reader := range members {
-		require("while HIDDEN is private", reader, personPage+reachedPerson, []string{reachesAPrivateAgent, graphstore.TupleDeliveredTo}, nil)
-	}
-	for _, reader := range slices.Concat(members, others) {
-		want := []string{graphstore.TupleAuthoredBy}
-		if slices.ContainsFunc(members, func(member listReader) bool { return member.name == reader.name }) {
-			want = append(want, graphstore.TupleDeliveredTo)
+	for _, page := range personPages {
+		for _, reader := range members {
+			require("while HIDDEN is private", reader, fmt.Sprintf(page, reachedPerson), []string{reachesAPrivateAgent, graphstore.TupleDeliveredTo}, nil)
 		}
-		response := reader.get(t, personPage+apitest.SightControl)
-		answer := apitest.DecodeBody[struct {
-			Total int
-			Items []node
-		}](t, response)
-		at := slices.IndexFunc(answer.Items, func(row node) bool { return row.ID == ownRemark })
-		if at < 0 || !slices.Equal(answer.Items[at].Relations, want) || answer.Total != len(answer.Items) {
-			t.Errorf("the nodes of %s as %s: %s, want the remark %s with %q, and the number of its rows as the total",
-				apitest.SightControl, reader.name, response.Body, ownRemark, want)
+		for _, reader := range slices.Concat(members, others) {
+			want := []string{graphstore.TupleAuthoredBy}
+			if slices.ContainsFunc(members, func(member listReader) bool { return member.name == reader.name }) {
+				want = append(want, graphstore.TupleDeliveredTo)
+			}
+			response := reader.get(t, fmt.Sprintf(page, apitest.SightControl))
+			answer := apitest.DecodeBody[struct {
+				Total       int
+				Rows, Items []node
+			}](t, response)
+			nodes := append(answer.Rows, answer.Items...)
+			at := slices.IndexFunc(nodes, func(row node) bool { return row.ID == ownRemark })
+			if at < 0 || !slices.Equal(nodes[at].Relations, want) || answer.Total != len(nodes) {
+				t.Errorf("%s of %s as %s: %s, want the remark %s with %q, and the number of its rows as the total",
+					page, apitest.SightControl, reader.name, response.Body, ownRemark, want)
+			}
 		}
 	}
 	for _, row := range rows {
@@ -372,20 +381,21 @@ func TestAQuestionAskedOutsideAnyProjectIsHeldToWhoAskedIt(t *testing.T) {
 		{otherSession, nil, nil},
 		{unlistedSession, nil, nil},
 	} {
-		const target = "/api/v2/nodes?limit=200&person=" + person
-		answer := reader.get(t, target)
-		if answer.Code != http.StatusOK || !strings.Contains(answer.Body.String(), "A remark on SEEN.") {
-			t.Errorf("%s as %s: %d %s, want 200 with a public remark", target, reader.name, answer.Code, answer.Body.String())
-		}
-		if reader.session && !strings.Contains(answer.Body.String(), kept) {
-			t.Errorf("%s as %s lacks the lens that its person kept on an issue: %s", target, reader.name, answer.Body.String())
-		}
-		for _, id := range append([]string{run}, asked...) {
-			if holds := strings.Contains(answer.Body.String(), id); holds != slices.Contains(reader.lists, id) {
-				t.Errorf("%s as %s holds the question %s: %t, want %t", target, reader.name, id, holds, !holds)
+		for _, target := range []string{"/api/v1/people/" + person + "/nodes?limit=200", "/api/v2/nodes?limit=200&person=" + person} {
+			answer := reader.get(t, target)
+			if answer.Code != http.StatusOK || !strings.Contains(answer.Body.String(), "A remark on SEEN.") {
+				t.Errorf("%s as %s: %d %s, want 200 with a public remark", target, reader.name, answer.Code, answer.Body.String())
+			}
+			if reader.session && !strings.Contains(answer.Body.String(), kept) {
+				t.Errorf("%s as %s lacks the lens that its person kept on an issue: %s", target, reader.name, answer.Body.String())
+			}
+			for _, id := range append([]string{run}, asked...) {
+				if holds := strings.Contains(answer.Body.String(), id); holds != slices.Contains(reader.lists, id) {
+					t.Errorf("%s as %s holds the question %s: %t, want %t", target, reader.name, id, holds, !holds)
+				}
 			}
 		}
-		answer = reader.get(t, "/api/v2/reference-targets?"+named.Encode())
+		answer := reader.get(t, "/api/v2/reference-targets?"+named.Encode())
 		if answer.Code != http.StatusOK {
 			t.Fatalf("the questions by their addresses as %s: %d %s", reader.name, answer.Code, answer.Body.String())
 		}
@@ -538,6 +548,7 @@ func TestTheseListsReadAsBeforeWhileNoProjectIsPrivate(t *testing.T) {
 	}{
 		{"/api/v1/settings/project-default-assignees", ofAProject, 1, 0},
 		{"/api/v2/words?reader=" + url.QueryEscape(apitest.SightOutsider), ofAProject, 1, 0},
+		{"/api/v1/people/" + apitest.BrokerTestPerson + "/nodes", ofANode, 2, 2},
 		{"/api/v2/nodes?person=" + apitest.BrokerTestPerson, ofANode, 2, 2},
 	}
 	private := map[string]int{}
@@ -585,29 +596,38 @@ func TestAPersonWhoWroteOnlyInAHiddenProjectAnswersAsNobody(t *testing.T) {
 	outsider := signedIn(rig, apitest.SightOutsider)
 	others := []listReader{outsider, agentReading(t, rig, "an outsider's agent", apitest.SightOutsider),
 		agentReading(t, rig, "a member's agent with a token for another project", apitest.SightControl, apitest.SightSeen)}
-	page := func(reader listReader, person, query string) string {
+	page := func(reader listReader, person, query string) (v1, v2 string) {
 		t.Helper()
-		answer := reader.get(t, "/api/v2/nodes?person="+person+"&"+query)
-		return strings.ReplaceAll(fmt.Sprintf("%d %s", answer.Code, answer.Body.String()), person, "THE-LOGIN")
+		said := func(target string) string {
+			answer := reader.get(t, target)
+			return strings.ReplaceAll(fmt.Sprintf("%d %s", answer.Code, answer.Body.String()), person, "THE-LOGIN")
+		}
+		return said("/api/v1/people/" + person + "/nodes?" + query), said("/api/v2/nodes?person=" + person + "&" + query)
 	}
 	for _, query := range []string{"limit=20", "limit=20&offset=50"} {
 		for _, reader := range others {
-			want := page(reader, nobody, query)
-			if !strings.HasPrefix(want, "200 ") {
-				t.Fatalf("the nodes of nobody as %s: %s, want 200", reader.name, want)
+			wantV1, wantV2 := page(reader, nobody, query)
+			if !strings.HasPrefix(wantV1, "404 ") || !strings.HasPrefix(wantV2, "200 ") {
+				t.Fatalf("the nodes of nobody as %s: %s and %s, want 404 and 200", reader.name, wantV1, wantV2)
 			}
 			for _, person := range append([]string{idle}, hidden...) {
-				if got := page(reader, person, query); got != want {
-					t.Errorf("the nodes of %s (%s) as %s: %s, want what nobody's answer: %s", person, query, reader.name, got, want)
+				if v1, v2 := page(reader, person, query); v1 != wantV1 || v2 != wantV2 {
+					t.Errorf("the nodes of %s (%s) as %s: %s and %s, want what nobody's answer: %s and %s", person, query, reader.name, v1, v2, wantV1, wantV2)
 				}
 			}
 		}
 	}
 	member := signedIn(rig, apitest.SightControl)
 	for _, person := range writers {
-		if got := page(member, person, "limit=20"); !strings.Contains(got, "HIDDEN") {
-			t.Errorf("the nodes of %s as a member: %s, want what they wrote", person, got)
+		if v1, v2 := page(member, person, "limit=20"); !strings.HasPrefix(v1, "200 ") || !strings.Contains(v1, "HIDDEN") || !strings.Contains(v2, "HIDDEN") {
+			t.Errorf("the nodes of %s as a member: %s and %s, want what they wrote", person, v1, v2)
 		}
+		if v1, _ := page(member, person, "limit=20&offset=50"); !strings.HasPrefix(v1, "200 ") {
+			t.Errorf("a page behind the last node of %s as a member: %s, want 200", person, v1)
+		}
+	}
+	if v1, _ := page(member, hears, "limit=20"); !strings.HasPrefix(v1, "200 ") {
+		t.Errorf("the nodes of %s, whose agent got a message that the member may read, as a member: %s, want 200", hears, v1)
 	}
 	token := testserver.PersonalTokenOwnedBy(t, rig.Database, remarks, model.ScopePerson)
 	for _, reader := range []listReader{
@@ -620,12 +640,12 @@ func TestAPersonWhoWroteOnlyInAHiddenProjectAnswersAsNobody(t *testing.T) {
 			return rig.Serve(request)
 		}},
 	} {
-		if got := page(reader, remarks, "limit=20"); !strings.HasPrefix(got, "200 ") || strings.Contains(got, "HIDDEN") {
-			t.Errorf("the page of the writer, who isn't in HIDDEN, as %s: %s, want 200 without the remark", reader.name, got)
+		if v1, v2 := page(reader, remarks, "limit=20"); !strings.HasPrefix(v1, "200 ") || !strings.HasPrefix(v2, "200 ") || strings.Contains(v1+v2, "HIDDEN") {
+			t.Errorf("the page of the writer, who isn't in HIDDEN, as %s: %s and %s, want 200 without the remark", reader.name, v1, v2)
 		}
 	}
 	f.HiddenNoLonger(t)
-	if got := page(outsider, remarks, "limit=20"); !strings.Contains(got, remark) {
-		t.Errorf("the writer's nodes as an outsider while every project is public: %s, want the remark", got)
+	if v1, v2 := page(outsider, remarks, "limit=20"); !strings.HasPrefix(v1, "200 ") || !strings.Contains(v1, remark) || !strings.Contains(v2, remark) {
+		t.Errorf("the writer's nodes as an outsider while every project is public: %s and %s, want the remark", v1, v2)
 	}
 }

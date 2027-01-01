@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -117,13 +116,13 @@ func (r *IdentityRig) StoredAuthor(t *testing.T, comment string) model.Actor {
 	}](t, response).Comment.Author
 }
 
-func (r *IdentityRig) Page(t *testing.T, person, login string) core.PageForTest[graph.PersonNodeForTest] {
+func (r *IdentityRig) Page(t *testing.T, person, login string) graph.PersonNodesForTest {
 	t.Helper()
-	response := apitest.DispatchRequest(t, r.Handler, http.MethodGet, "/api/v2/nodes?person="+url.QueryEscape(person), nil, login)
+	response := apitest.DispatchRequest(t, r.Handler, http.MethodGet, "/api/v1/people/"+url.PathEscape(person)+"/nodes", nil, login)
 	if response.Code != http.StatusOK {
 		t.Fatalf("read the page of %q as %s: status=%d body=%s", person, login, response.Code, response.Body.String())
 	}
-	return apitest.DecodeBody[core.PageForTest[graph.PersonNodeForTest]](t, response)
+	return apitest.DecodeBody[graph.PersonNodesForTest](t, response)
 }
 
 func (r *IdentityRig) AliasOf(t *testing.T, session string) string {

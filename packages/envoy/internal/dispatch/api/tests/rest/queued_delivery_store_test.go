@@ -76,11 +76,11 @@ func TestAMentionQueuedForAStoppedSessionReachesItsPerson(t *testing.T) {
 	rig.Publish(t, issue)
 
 	page := rig.Page(t, apitest.BrokerTestPerson, apitest.BrokerTestPerson)
-	if !slices.ContainsFunc(page.Items, func(row graph.PersonNodeForTest) bool {
+	if !slices.ContainsFunc(page.Rows, func(row graph.PersonNodeForTest) bool {
 		return row.ID == mention.ID && slices.Contains(row.Relations, graphstore.TupleDeliveredTo)
 	}) {
 		t.Errorf("the page of %s after a mention queued for their proved session holds %+v, want the comment as delivered_to",
-			apitest.BrokerTestPerson, page.Items)
+			apitest.BrokerTestPerson, page.Rows)
 	}
 }
 

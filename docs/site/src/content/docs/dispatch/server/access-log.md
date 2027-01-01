@@ -282,7 +282,7 @@ So does `GET /api/v2/issues/{key}/close`, which compares the issue's checks with
 | `GET /api/v1/issues` at a past time | 77 s |
 | `GET /api/v1/issues/{key}/comments` at a past time | 118 s |
 | `GET /api/v1/issues/{key}/results`, `GET /api/v2/issues/{key}/checks` and `GET /api/v2/issues/{key}/close` | 208 s |
-| `GET /api/v2/nodes` | 80 s |
+| `GET /api/v1/people/{login}/nodes` and `GET /api/v2/nodes` | 80 s |
 | `GET /api/v1/references` and `GET /api/v2/references` | 80 s |
 | `GET /api/v2/merge-bot/shadow` | 130 s |
 | `GET /api/v1/artifacts/{id}/text` and `GET /api/v2/artifacts/{id}` at a past time | 80 s |

@@ -9,7 +9,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -69,8 +68,8 @@ func (p tiedPerson) plans(t *testing.T, reader string, settings ...string) []jso
 	t.Helper()
 	apitest.VacuumUntilAllVisible(t, p.database, "graph_tuples")
 	before := len(p.recorder.Matching("graph_tuples"))
-	listed := apitest.DispatchRequest(t, p.handler, http.MethodGet, "/api/v2/nodes?person=bob", nil, reader)
-	if page := apitest.DecodeBody[core.PageForTest[graph.PersonNodeForTest]](t, listed); listed.Code != http.StatusOK || page.Total != p.comments {
+	listed := apitest.DispatchRequest(t, p.handler, http.MethodGet, "/api/v1/people/bob/nodes", nil, reader)
+	if page := apitest.DecodeBody[graph.PersonNodesForTest](t, listed); listed.Code != http.StatusOK || page.Total != p.comments {
 		t.Fatalf("%s reads bob's list: status=%d total=%d, want %d", reader, listed.Code, page.Total, p.comments)
 	}
 	statements := p.recorder.Matching("graph_tuples")[before:]
