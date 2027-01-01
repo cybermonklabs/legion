@@ -153,11 +153,11 @@ func TestAPauseWhoseCommitReplyIsLostKeepsItsSuccessWork(t *testing.T) {
 			}
 		}
 		wantCounts(t, r.pauseWork(t), each(1), "after two Refreshes")
-		if calls := r.effects.pausedCalls(); len(calls) == 1 &&
-			(!slices.Equal(tokens(calls[0].asked), []claim.Token{claim.ControllerToken("legion"), implementer, tester}) || calls[0].flag != r.openPause(t)) {
-			t.Errorf("the Refresh's Effects.Paused asked %v with the flag at %d, want the claims the pause's transaction asked and the flag set",
-				tokens(calls[0].asked), calls[0].flag)
+		if calls := r.effects.pausedCalls(); len(calls) == 1 && (len(calls[0].asked) != 0 || calls[0].flag != r.openPause(t)) {
+			t.Errorf("the Refresh's Effects.Paused asked %v with the flag at %d, want no stops and the flag set",
+				calls[0].asked, calls[0].flag)
 		}
+		wantNoPauseStops(t, r.direct)
 		var standing *store.AlreadyPausedError
 		if _, err := r.svc.Pause(ctx, operator, "again"); !errors.As(err, &standing) {
 			t.Fatalf("the retry after the pause the store answered = %v, want an AlreadyPausedError", err)

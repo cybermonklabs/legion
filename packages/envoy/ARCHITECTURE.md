@@ -33,6 +33,73 @@ The four share one module, which pins their dependency versions, and one image; 
   The record is this process's own.
   Where two pods share a machine id and a message's exception and its acknowledgement both failed, the pod that takes over judges the message again, so its sender can get the kept exception beside a delivery or beside a second exception.
 
+- CI settlements separate a run-level census from name-level compatibility fields, because distinct workflows can use the same check name.
+  One conservative current-run projection supplies reporting, readiness, waiting, and semantic publication identity.
+  Known members of an incomplete newest Actions attempt are current and other recorded runs of its suite are unresolved; publication waits for completion and complete membership, including copied jobs, whose attempt only a read of the rerun's jobs gives.
+  A run of no recorded attempt counts as replaced only where its recorded time, a queued run's included, is before the newest attempt's start, since a later one can be of a rerun whose facts have not arrived.
+  That an earlier unfinished run is over rests on GitHub starting no attempt before the last ended.
+  A later attempt is complete only once its workflow run's end is on record and the suite's completion is not older, since that completion names no attempt and an earlier one's can arrive late.
+  A completion up to 2 seconds older counts as its own where the end before is on record and differs (`completionMargin`), so that a small difference between GitHub's messages costs no read; it is not measured.
+  A check run that a workflow posts belongs to no attempt, so no rerun replaces it.
+  A renamed check run counts under its last name wherever the times of its stored copies show which one that is.
+  Where they do not, because it stands under two names with one time and one state, a completed copy lacks its end or a copy has no time, a report says only what holds for each name that can be the last.
+  A name that the times show to be earlier than another is not one of them.
+  A run that an App or a workflow posted then replaces no run, and is replaced once a newer run whose name is known stands under each of those names, of the same App and, for a run that a workflow posted, in the same suite.
+  A job that no rerun of its own workflow run replaced counts in the group of each of those names, with the start of its copy under that name: a group needs a job whose name is known to replace another, every start and every skip in it counts, and the job is replaced once its group is, under each name.
+  Such a run is unresolved where its results differ at one time, where a result other than its newest has no completion time and differs, and where a copy under another name has no time at all and another result or none, since that one can have come last.
+  The run-level view takes the App, the suite, the link, the attempt and the start of a run from all its stored copies together, since one copy can lack what another has, and they decide whether the run is a job or was posted.
+  A run whose App no copy has is a job where the record holds its attempt or its link is a job's.
+  A GitHub Actions run with no recorded link or attempt can be either, so it is unresolved, replaces no run and is not replaced, and no job of its suite and name replaces a job of another workflow run; a posted run whose suite no copy has replaces no run and is not replaced either.
+  Jobs whose suite no copy has share no attempt, since nothing says that they belong to one workflow run.
+  Across workflow runs, a whole group replaces one of its name, file, and event if its newest attempt and jobs all started later, none is skipped or neutral, and neither suite lacks an attempt.
+  A group beside a count of zero can be replaced too, once that count is its attempt's own end.
+  Workflow run ids never order execution, and missing workflow facts alone ask for no GitHub read.
+  A settlement names the ids of the runs that these rules replaced (`superseded_run_ids`), since the projection alone holds the membership and starts that prove a replacement and no consumer can repeat it.
+
+- The listener sends a saved settlement only while the record still reports the same, the runs of the merge window and of the merge bot apart; otherwise the listener releases the claim and makes the event again under a new generation, since a consumer drops a changed event that keeps its dedupe key.
+  A new run of the merge window lets the saved settlement go out and is reported in a second one, with no further GitHub read.
+
+- Publication of a settlement also needs the membership of a first attempt: GitHub's own run count of its completed suite, where an absent count is not known and holds the head, and a supplied zero is complete, at any attempt, where the record holds no job of that attempt; beside a job, it needs the attempt's end, and a zero later than that end leaves the suite's jobs unresolved.
+  A workflow run with no job holds it until the run or its suite ends, while nothing failed.
+  A head held for its suites' membership, with the webhook mark or without it, asks for a read through the held-head backoff below; nothing answers it once `ci-lane serve` stops the polling.
+  Dispatch's record watch marks each write that this rule does not settle (`SettlementReady`).
+  Label-only facts, unchanged redelivery, and later news of a superseded run that the record already holds, in retained history alone, do not rearm settlement.
+  A run recorded late that was already replaced, and a current one that a rename shows as replaced, settle the head once more, so a consumer that holds it learns that it was replaced; so does a replaced one that a late copy of another run makes current again.
+  A superseded run that a name-level field still shows refreshes that field in one more settlement, whose current runs are unchanged.
+  Existing record and payload bounds refuse overflow instead of truncating structured details; the payload bound is held on the encoded event at the publication alone, since no run of a name counts as replaced while one workflow run of that name has no recorded start, and a write refused for the event of that moment would lose a result.
+  A refused event leaves the hash of its snapshot in the record (`refused_hash`), which stops a second try and settles nothing until what the event reports changes, as when the run list becomes whole or the merge window's result moves, neither of which the hash holds; the record takes each later write, and while it lacks a workflow run's start or attempt the listener asks for a read through the held-head backoff.
+  `check_runs`, the status groups, `check_runs_by_app`, and `concluded_runs` retain their name-level policy, while `check_run_details` and derived `run_counts` report distinct runs.
+  In the published event, a name whose newest run has no end on record under it, because the run was replaced or renamed, stands in the group of a finished run of that name, a failure first, or in `skipped`, because an earlier daemon reads a run in no failed, cancelled or skipped group as a success; `check_runs` keeps the run, since the merge window never takes a run without a conclusion as a pass, and with a lower id there a late older event would read as newer.
+  Empty or unreadable run evidence proves neither zero failures nor all passed, and unreadable supplied counts do not discard readable details.
+
+- An unfinished run of the newest rerun stops holding its head once that rerun's end, its suite's own completion and every member are on record, since the run's own end can be lost.
+  It stays current with the status it last had and counts as running or queued, so the replacement rules apply to its group, and where a webhook has written the record the listener asks for a read of its result also after the settlement; an unfinished run of a first attempt still holds.
+  In the published event's status groups and `check_runs` no pass of its name stands for it, whichever run has the higher id: the name leaves `passed` and its `check_runs` entry omits the conclusion, because an earlier daemon would read either as its result.
+
+- A record past its bound stores its whole run list compressed (`packed_runs`) and chooses no run to drop, since a further re-run, a skipped job, a higher count or a missing source can make a replaced run current again, with its own result and link.
+  A list that takes more than 4 MiB unpacked is never packed or read, so that one record cannot take a reader's memory: its record is refused at the bound.
+  It then says `runs_whole` false and holds a suite that never completes, so an earlier listener settles nothing and an earlier Dispatch takes no CI result from a list they cannot read; it is not marked overflowed, since a listener refuses each delivery to such a record and answers it as taken.
+  Two readers are the exception, since such a record still holds the newest run of each check name: the merge window, where CI events do not serve Dispatch, and the copy that Dispatch keeps of a merged commit's runs.
+  A record that an earlier listener wrote back without the list, or dropped runs from, keeps that suite until a listing brings the runs, since otherwise the next write here would let that listener settle what is left.
+  Every write is held to the record's bound, a settlement's claim and Dispatch's hold too: one that would pass it marks the record overflowed, since a refusal that left no mark would be tried again at each pass, and only a write that adds nothing to a record past its bound still lands.
+
+- An incomplete CI run census, which an earlier build's write leaves, proves no run of any App current: its settlement reports each surviving run as unresolved and names none as replaced, also under a claim taken while the census was whole, and says that the result is incomplete before any count.
+  Those runs include the ones only a per-App row or the concluded run below a check still holds, and a queued or running one holds settlement unless the recorded facts show it replaced or its rerun ended, as in a whole census, though its settlement still names no run as replaced.
+  A record marked whole that holds a run, or a newer result of one, outside its run list, as an earlier build's listing can leave it, is read as incomplete too; the stored mark stays, since Dispatch decides required checks by it, and no write of this build makes a record so.
+
+- A settlement reports one record, from that record's content alone.
+  A head can have a second record, under another name of its repository, and nothing that happens to it writes to the first, wakes it, settles it or changes whether its run list is whole: a copy of another record's runs would have to stay right against every listing, claim, mark, expiry and earlier build, and no transaction spans two records.
+  So one can lack a failure that the other holds, after a rename, a move or a change of letter case between two results.
+  A full listing reaches every record of the head under a name that differs in letter case, in one write each, and carries only what GitHub listed.
+  A run that a record holds and a full listing leaves out is kept, one that only a per-App row or a concluded run held included, since a listing that leaves it out proves no replacement.
+  An incomplete record carries no head by itself; an existing full-head reconciler listing brings the head's completed suites and the runs the verdict rule leaves out, which their suites still count.
+  A webhook-owned head with an incomplete census requests that listing through the existing held-head backoff, even after a prior settlement.
+  Dispatch's legacy CI polling answers that request; after `ci-lane serve` stops the polling, nothing restores the listing, and the head's settlements stay incomplete.
+  Complete heads and unmarked records owe no completeness read; verification stops and retry deadlines still apply.
+  Recovery advances the publication generation and restarts the quiet period even when run evidence is unchanged, while canonical hashes and matching verified-settlement evidence remain compatible.
+  A settlement verified under the earlier name-level snapshot keeps its standing until its record changes, so an upgrade withdraws no verified result.
+  A verified settlement keeps the name-level hash as well, the one form an earlier reader of the record checks, so the run-level hash beside it adds no deployment order of its own.
+
 - The read service (`cmd/catchup`, `internal/catchup`) takes the heartbeats of the sessions of the native path, which store nothing themselves, and writes each process's presence.
   It also takes the call `list`, by which a session says what it follows, and tells a heartbeat that carries a `mail` part how the session's list and its newest copy stand.
   Several replicas share the heartbeats through one queue group.
@@ -181,6 +248,12 @@ The four share one module, which pins their dependency versions, and one image; 
   A fixture can select one semantic access-lifecycle clock across those owners without moving proof time, unrelated grant lifetimes, database maintenance or I/O cancellation.
   Existing policy, acting-machine admission and subject-token bounds remain separate and apply before the token is stored.
   A listener fixture advances its selected lifecycle clock only between completed signed calls and socket checks, with instance-qualified observations; an abandoned check makes further advancement unsafe.
+  The ordinary Linux grade reader admits an installation from the installer's authenticated request and the exact GitHub facts it reads through the broker's own App installation, and keeps that App's credential on the broker side.
+  Its other evidence is its own PostgreSQL records: admissions, retirements, observations, the producers they verified, and the writer's import receipts.
+  It reserves each forwarded GitHub read, each roster tip read, each admission read and each artifact download before sending it.
+  It binds each read and continuation to the current installation and the durable observation.
+  The broker mints the scoped credential before it reserves a forward.
+  The initial quota check supplies the rate window before the broker can reserve a read.
 
 - `envoy-admin` reports session mail, asks the read service to give handled mail again, and moves a session to the native path.
   For session mail it reaches no store and changes no rights: the read service answers, and the hub's grant for the operator bounds what it may ask.
@@ -718,7 +791,8 @@ The four share one module, which pins their dependency versions, and one image; 
   The edit loads and renders the stored document, or copies the open one, and reads its tree.
   An edit waits in the one queue of its issue or document from its arrival, and loads once it may go.
   Two edits of one document never load at one time in a process: the later one waits until the earlier one's turn has ended.
-  While an edit loads, neither it nor a write that waits for its document holds up any other write of the issue, so a message can pass them; after the load the edit goes on in its old place.
+  While an edit loads, neither it nor a write that waits for its document holds up a later write of the issue that needs none of their documents, so a message can pass them; after the load the edit goes on in its old place.
+  A write that waits for one document and needs another keeps its place at both, so a later edit of either waits behind it.
   Each other write that changes the document waits for the load too, such as an upload, a removal, a comment that quotes the document or a reply in its thread.
   A load is no wait, so no limit ends it, and the wait's measure leaves it out.
   A load error ends the turn and is the edit's answer; an open document that cannot be copied yet is copied under the lock.
@@ -812,6 +886,7 @@ The four share one module, which pins their dependency versions, and one image; 
 
 - Cursors and presence use only the room bus while it is connected, except when answering another process's marked outage.
   A disconnected process sends awareness only on Postgres with the outage mark, through the shared pool.
+  Every login that can connect to the database can listen and send there, so each message is sealed under the room bus's keys (`docs/awareness_seal.go`).
   A connected process that hears the mark sends the states and awareness queries of every room on both paths, without the mark, for 25 seconds after the last marked message, so its replies do not extend the outage.
   A disconnected process renews the mark for each open room every 15 seconds, asking available rooms before retrying rooms whose state is locked.
   Each process sends its Postgres awareness one message at a time, so it takes at most one shared-pool connection for that work.
@@ -896,7 +971,8 @@ The four share one module, which pins their dependency versions, and one image; 
   `internal/dispatch/api/testdata/v2-routes/` holds one empty file for each `/api/v2` route, so a pull request that adds a route shows it as a new file.
   `internal/dispatch/api/testdata/v2-address-faults/` names in the same form the routes that break a rule for addresses, such as the rule against action words, and a test refuses any other.
   An `/api/v1` address that no route serves answers `410 API_V1_ENDED`, which gives the shell command that installs the newest `dispatch` into a new directory under `/tmp` and leaves the installed plugin as it is, because a session keeps the `dispatch` command it started with long after a deploy.
-  A request that names a page build gets those words in `hint`, and in `error` words for the person at the page, which hold for a page that was open during a deploy and for one that still keeps a write of an earlier build after a reload.
+  An `/api/v2` route that goes leaves a file in `internal/dispatch/routes/v2/ended/` that names what took its place, and its address answers `410 API_ROUTE_ENDED` with that name.
+  For both answers, a request that names a page build gets those words in `hint`, and in `error` words for the person at the page, which hold for a page that was open during a deploy and for one that still keeps a write of an earlier build after a reload.
   `routes.AwaitedAPIV1Routes` names the addresses that a released client calls before their route is deployed: they keep the `404` on which that client tries again.
 
 - One list, `store.RowSecurityClasses` (`internal/dispatch/store/row_security_classes.go`), says of every table, partition and view of Dispatch whose rows it holds, and which row gives each of its rows a project or an owner.
@@ -1044,7 +1120,7 @@ The four share one module, which pins their dependency versions, and one image; 
   A publish pass ends at the first failure so announcements reach the stream in their order.
   A process that freezes while publishing keeps the session lock until its connection ends; the idle-transaction limit does not release it.
 
-- A route that returns a credential declares `AnswerHoldsSecret` (`internal/dispatch/api/core/policy.go`), so the keyed-write layer keeps the credential out of the cached answer (`internal/dispatch/api/core/requestkit/request_keys.go`).
+- A route that returns a credential declares `AnswerHoldsSecret` (`internal/dispatch/api/core/policy.go`), so the keyed-write layer keeps the credential out of the cached answer (`internal/dispatch/api/usecases/request_keys.go`).
 
 - Package `api`'s refusals write through `internal/dispatch/apirefusal`: as an RFC 9457 problem on every row the rules of `/api/v2` bind (`ApiRoute.V2Bound`), and as `{code, error}` on `/api/v1`, on the rows that `OfINFRA979` marks and on the test hooks.
   The router's refusals that write through `apirefusal` follow the version of the path.
@@ -1474,8 +1550,10 @@ The four share one module, which pins their dependency versions, and one image; 
   So its message is empty, a fixed word, or the number or random id of a row, and the server that hears it reads the row.
   A number names nothing to a login that read the table before, because one counter for all projects gives it and each write makes a new row.
   `TestEachChannelCarriesOnlyWhatItsEntryAllows` (`internal/dispatch/pgchannels`) holds an entry for each channel, with the reason for each message that says more.
-  `dispatch_doc_awareness` is the exception: while a server has lost NATS, and for about 25 seconds after, its message names a document and who has it open.
-  A server also takes the message that the build before sends, which can hold a key.
+  `delivery_freshness` says more: two times and a fixed sentence.
+  `dispatch_doc_awareness` carries who has which document open while a server has lost NATS, under the seal of the room bus.
+  A server drops a message there that has no seal.
+  On the other channels it also takes the message that the build before sends, which can hold a key.
 
 - A process's live event readers and relay share one safe horizon and one set of observation marks, so they can reuse proof that earlier event writers have ended.
   The API supplies that shared state to the relay in `internal/dispatch/events`.
@@ -1551,6 +1629,7 @@ The four share one module, which pins their dependency versions, and one image; 
 - A review's decision reads a commit's CI record as of one moment, since results that are committed between two statements can hide a check that was pending all the time.
   Its transaction stays `READ COMMITTED`, because it waits for locks after that read and must then see what was committed meanwhile, so it reads with `cievents.ReadEvidence`, which is one statement.
   `cievents.ReadHeads` sends several, so it refuses a transaction that does not keep one snapshot.
+  The merge bot reads a head's GitHub Actions runs with `cievents.WorkflowRunsAt`, which reads in one snapshot and answers whole only where no rule shows that the record may lack a run; for any other answer the bot reads GitHub.
 
 - Dispatch's outbox writes a role's kept lane but runs no drain of it: the lane's cursor, its walk claims and the order of its copies stay the listener's, because two owners of them would drift apart.
 
@@ -1728,6 +1807,9 @@ The four share one module, which pins their dependency versions, and one image; 
   A change that is already on its way to the listener can still take such a new follow out of the record: the program puts it back with its next heartbeat, at most 90 seconds later, and most messages published in between do not reach it.
   A request has no time limit, and only the program's report ends it, a `subscription.removed` event with `reported: true`; no page or route says "unsubscribed" before that.
   The events are the only record of a request: no table, setting or sweep holds a second copy, and `UnsubscribeRequests` (`internal/dispatch/api/core/unsubscribe_requests.go`) is the one definition of an open request, which the list, the removal, the program's question and its report all use.
+  The lists hold only the sessions that their reader may see, by the rule of the agents list, and the removal answers for any other as for one that follows nothing (`internal/dispatch/api/core/conversationkit/subscribers.go`).
+  The removal asks the listener first and its caller's sight after that, so that a failure of the listener looks the same for a hidden and an unknown id.
+  A person's own agent is no exception while it works in a project that the person may not see, as in the agents list; the agent's program can still end its subscriptions, since its own open requests and their report go by the agent's own credential.
 
 - A Dispatch process whose roles include `worker` runs the push sender, under one renewable hold, woken by event commits and a timer.
   It records waiting asks and their deliveries together, then reads what waits for the person again before sending to a device.
@@ -1756,7 +1838,14 @@ The four share one module, which pins their dependency versions, and one image; 
   A process whose attempts mostly fail leaves the verify lease free for a healthy peer to take, even when the failed pass ends before its admission bound.
   No-read cleanup and shared rate-limit refusals establish no health of that process's GitHub path.
   Leader-entry comparisons precede revision-CAS deletes, which do not atomically guard against a stream replacement between comparison and write.
-  A head's read observations keep their individual ordering against webhooks even when suites and statuses share a compare-and-swap; a group too large to store writes nothing before the per-item refusal path runs.
+  A head's read observations keep their individual ordering against webhooks even when suites and statuses share a compare-and-swap; where that group is too large to store, the same write keeps the items that still fit, suites before statuses, and marks the record overflowed where a suite is refused for its size.
+  After a won write of a head's record, the listener's store records its next observations of that head only after a gap of three times the length of the won try, at most half a write's retry budget.
+  A try wins only where no other writer puts the record between its read and its put, so a listener that wrote again at once would leave a writer with a longer try no turn, and the deliveries of that one would fail.
+  The gap ends early enough to leave the delivery that leads the next write its whole retry budget.
+  Dispatch's store leaves no gap: it writes a head's record a few times and ends, and each gap would lengthen a verify read, of which a burst has to end within ten minutes.
+  The listener folds the repair answers of one pull commit by commit, so that it decodes the records of one commit at a time, and those of one commit side by side, so that they share a write.
+  One after another, each would wait out the gap of the one before it, and the pull could outlast the durable's acknowledgement wait.
+  Answers for one object keep their order, because the later one can be the one that counts.
 
 - Where `DISPATCH_CLICKHOUSE_URL` is set, each Dispatch process whose roles include `worker` applies Legion's event store schema to that ClickHouse at boot (`internal/dispatch/telemetry`, whose `REFERENCE.md` lists each table), in the background and under a Postgres advisory key of its own, so a ClickHouse that is down holds neither the boot nor the Postgres migrations.
   Only `worker` needs the schema login and writes migration versions and each project's visibility, which the public views use to hide private projects' rows.
@@ -1936,6 +2025,15 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A shared read filter must not erase a role or session the caller already knows: the caller carries that identity to the single persistent-miss ERROR and count boundary.
   Identity belongs in the ERROR, never in metric labels; listener writer values remain bounded to `listener_session` and `listener_role`, and caller identity cannot change another service's configured writer.
 
+- A relay remembers settled messages only so that a late answer still counts, and forgetting one never decides delivery, acknowledgement, retry or authorization.
+  It keeps at most 1,024 messages of a session that it acknowledged without a counted completion, and past that forgets the one with the lowest stream sequence and counts it in `envoy_session_delivery_history_evicted_total`.
+  A late completion of a forgotten message counts nothing and sends no role receipt: the price of a window that no session can grow, where an admission limit would stall the session's mail.
+  A forgotten message's done sequence stays under the ack floor's rule, so a later copy counts no second receipt; the limit bounds neither those sequences nor the record's bytes.
+  `docs/architecture.md`, "What the record holds", has the rules.
+
+- A role receipt a relay owes outlives its message's place in that memory: until the receipt is stored, refused or given up, any acknowledgement of the message reaches it, after the relay's end too, and the listener's shutdown waits for each acknowledgement and the receipt it starts.
+  A read of the event stream that began before a relay started on a stream decides nothing about that stream's messages.
+
 - For a moment after a durable's create is sent, and again as its leader is elected, no NATS server answers a request about that durable.
   So a listener sends an unanswered read of the ClickHouse or retention durable again, within the limit of the step that asks.
   It also sends an unanswered create of either durable again, because with `action=create` the server changes no durable that exists.
@@ -2001,15 +2099,28 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Postgres cannot see a cycle that is half in memory, so a writer in memory holds no lock, and the writers at a lock in Postgres take their locks in one order.
   A write's opening, the part up to its last lock, runs again after each wait, so it changes nothing outside its transaction.
   A write that publishes to an open document, or closes the room of one that it removed, keeps its turn until that is over (`store.HoldTurn`).
-  A step that the server starts by itself waits in `store.Pool.InBackground`: it lets each write of its process go first for 5 s, or for half of the time that its caller leaves it if that is less, then takes its place behind them, and its work is stopped when it keeps its locks for as long as it may.
-  When it gives its locks back, each other turn that waits for one of them, and that only this step holds up, goes before it takes them again.
+
+- A step that the server starts by itself waits in `store.Pool.InBackground`: it lets each write of its process go first for 5 s, or for half of the time that its caller leaves it if that is less, then takes its place behind them, and its work is stopped when it keeps its locks for as long as it may.
+  Five steps have no such limit: `check-states`, `delivery-sweep`, `issue-ask-repair`, `edit-notices` and `tester-wait-notices`.
+  A stopped step saves nothing and its next try does the same work again, so with a limit an issue with much to write would never be done.
+  Their work waits for nothing outside the database, and as for each step, Dispatch logs and counts it when they have kept their locks for more than 5 s.
+  A pass that runs one step after another lets the writes go first for 5 s in all, not at each step (`store.WithBackgroundPass`), so an item behind several busy ones waits for them only once.
+  The settle of an issue's check states gives way once, before its first part, and takes its place at once for each later part and round, since the issues behind it wait for its end.
+  A sweep of deliveries still ends at its cutoff after one minute, a pass of tester notices after one minute, and a pass of the repair of asks after five.
+  A step holds back in the same way for a lock that another process holds: until its time to give way is over it stands in no line for that lock, and tries again every 10 to 30 ms.
+  That is the usual case in production, where these steps run in the `worker` process and people's writes in the `api` process.
+  When the step gives its locks back, each other turn that waits for one of them, and that only this step holds up, goes before it takes them again.
   A write that finds a row busy lets those turns go first too if they had their place before it, since it cannot stand in line for a row and tries again from time to time.
   A turn that takes its place behind such a write waits for as long as the row is busy.
   The queue keeps no note of who waits for what: each change of a turn reads it anew for all turns (`turnOrder`), since a note goes stale when a third turn comes or goes.
-  After an edit and its events are out, Dispatch reads the document again to answer whether the edit's text is still there, and another read of that document can make this take seconds.
+  What follows from something that has already happened, such as the outcome of a send, lets no write go first: it takes its place in the order when it comes, and no limit applies to it.
+
+- After an edit and its events are out, Dispatch reads the document again to answer whether the edit's text is still there, and another read of that document can make this take seconds.
   The write has given its issue back by then, and keeps only its claim on the document (`store.ClaimDocument`, `store.LeaveOwners`), so the next write of the issue does not wait for a check.
   The claim is in the process's memory alone, and each write that changes a document takes it in its opening: the next one of the same document waits for the check without a connection, and cannot change what the check finds.
-  `internal/dispatch/store/storetest/outside_turn.txt` lists the functions that still open a transaction of their own and wait in it; a test fails when it sees one that is missing there, and when a listed one uses `BeginInTurn`.
+  A write of several documents claims them in one call, so that it has its place at each from its first try on.
+
+- `internal/dispatch/store/storetest/outside_turn.txt` lists the functions that still open a transaction of their own and wait in it; a test fails when it sees one that is missing there, and when a listed one uses `BeginInTurn`.
 
 - A task subagent has an exact private agent subject on its parent's consumer, not a separate login.
   For a direct send, the listener checks the parent's credential and the child's exact registered subject.
@@ -2063,7 +2174,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Dispatch leaves that header its room: each message that it addresses to one session, or keeps for a role, leaves 8 KiB of the max payload free (`native.OriginHeaderRoomBytes`), and one that does not fit goes out as its stand-in, with the payload left out (`model.StandInFrame`), under the same id and key.
   A copy that Dispatch makes of a message it stored already, as the forward behind a keep, may use that room.
   A missing header or line permits nothing: a reader judges such a copy by the subject it is stored on, so a Dispatch direct message of no project that is handed over without either reaches no successor that a project rule limits.
-  No reader takes an origin that is malformed or holds a wildcard (`bus.ConcreteSubject`), so the publish route refuses such a role topic, the send route refuses a target that is no session id, and no path copies a role message that a client published by hand on such a subject, which nats-server allows for a literal `*` or `>`: the role lane, the durable path and the relay end it.
+  No reader takes an origin that is malformed or holds a wildcard (`bus.ConcreteSubject`), so the send route refuses a target that is no session id, and no path copies a role message that a client published by hand on such a subject, which nats-server allows for a literal `*` or `>`: the role lane, the durable path and the relay end it.
+  The publish route refuses each topic with a part that is no subject token (`native.ValidSubjectToken`), since the native services write no copy that names such an origin.
+  `contracts.SanitizeSubjectSegment` writes each character that this rule refuses as `_`, so a topic built from an owner, a repository, a ref or a workflow's file name passes it.
 
 - With `ENVOY_LISTENER_FINISHED_BODY_LIMIT=1` (off by default) the send and publish routes also judge a message by its finished body (`copyrules.FinishedBody`, `finishedBodyTooLarge` in `cmd/listener/finished_body_limit.go`).
   A message over 1,000,000 bytes in that form is refused `413`, recorded `too_large` and counted once in `envoy_listener_finished_body_refused_total`, separately from a refusal of the server's payload limit.
@@ -2711,6 +2824,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Of a `check.state_changed` that does not say where its results were recorded (`result_sources`) it then keeps no result, and a `role.undelivered` without `event_projects` is withheld; an edge listener passes both whole.
   A panic of the code that cuts an event costs that event and not the listener: the session does not get it, and the listener logs its id and type at ERROR.
 
+- The layer that shapes the agents of an answer (`hideAgentOrigins`) asks by the reader that the gate read and by each one that the request keeps (`access.KeepReader`).
+  Code that reads rows keeps the reader of their statement once.
+
 - Dispatch's event lists cut an event for their reader by the listener's projection (`cutEventPayloads`, `internal/dispatch/api/core/event_names.go`), agents included, and keep each event's authors.
   Legion's daemon starts or ends a child only where the event and the workflow answer give the same actor, so a list that hides an actor alone starts no child.
   The daemon also reads every revision of an issue's history, and refuses a gap and a retraction that names no result.
@@ -3126,7 +3242,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Otherwise the presence is unknown, since the service may have been away itself.
 
 - `tests/models/way-a` is the model of fan-out, which copies each message of the log into the mailbox of every session that it is for: it holds the order of fan-out's writes, the takeover of a slice, and what each loss leaves behind.
-  `modelreplay/waya` reads a trace of that model's module `wayA` into Go values, and gives each step to the part of the code that is attached for it; none is attached yet.
+  `modelreplay/waya` reads a trace of that model's module `wayA` into Go values, and gives each step to the part of the code that is attached for it.
+  The live tests of `internal/catchup/calls` attach the read service's call `list` and its renewals; fan-out is not attached.
 
 - `internal/rolemailruns` plays the shared fault runs for role mail (`packages/contracts/fixtures/envoy-native/role-mail-runs.json`) on any client that implements its `Client`, against a model of the role service and of the host, on a virtual clock.
   Its own tests play a third of them on a sample client.
@@ -3751,10 +3868,15 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   So every statement on them needs a fitting index, since without one PostgreSQL still reads the whole table and gives no error.
   The deletes of the login's expired rows keep no plan, for the same reason.
 
-- Four ends take the connections with them within 10 seconds, where a stack names its hub's servers (`BROKER_NATS_SERVER_NAMES`): a session's path that changes or gets a new link, a pod and an account that the operator ends, and a token that ends with a loss of access.
-  Any other end, such as that of a credential, a sign-in, a binding, a registration or a token for another reason, leaves its connections until their logins end.
+- These ends take the connections with them within 10 seconds, where a stack names its hub's servers (`BROKER_NATS_SERVER_NAMES`): a session's path that changes or gets a new link, a pod and an account that the operator ends, a token that ends with a loss of access, and a token, a credential, a person's sign-in or an agent's binding that is revoked, a machine login that a new one replaces included.
+  A registration that is released leaves its connections until their logins end.
   The transaction that ends a record writes a row that names it (`internal/cipher/ends`), and each auth process looks every 2 seconds for open rows.
-  Only a lost token gets its row from the next look, since tokens stand in the broker's own database and the rows in the login's.
+  A token, a credential and a binding get their row from the next look, since they stand in the broker's own database and the rows in the login's.
+  The transaction that ends them leaves their names beside them, those of a loss in `access_losses` and those of a revoked right in `ended_rights`, so a broker that serves no hub can end a right too.
+  The look forgets a name only after it has written the row.
+  A credential's or a binding's one name stands for all its tokens, and it also finds the connection of a token that had ended before.
+  A sign-in has no name of its own: each of its tokens carries the sign-in's credential, which ends in the same transaction.
+  The access token that a login's renewal replaces leaves no name, since no connection was made with it and the login goes on.
   A look finds a row's connections by its record, since the hub shows each connection's records as labels.
   It takes each connection of a session or a service without a label too, since nothing tells whose that is.
   A path's row also names the session: a path can have had several links, and a move has ended it only once the connections by each of them are gone.
