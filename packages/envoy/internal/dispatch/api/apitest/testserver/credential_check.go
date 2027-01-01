@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -29,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 type checkProcess struct {
@@ -64,19 +66,26 @@ func NewCheckProcessOn(t *testing.T, database *store.Store, check time.Duration,
 		tracer = multitracer.New(append([]pgx.QueryTracer{counter}, queryTracers...)...)
 	}
 	traced := storetest.TracedStore(t, database, tracer)
+	process := buildCheckProcess(t, t.Context(), traced, check, mux, apitest.CleanupsOf(t))
+	process.Counter = counter
+	return process
+}
+
+func buildCheckProcess(t *testing.T, lifetime context.Context, database *store.Store, check time.Duration, mux checkMux, atEnd func(func())) *checkProcess {
+	t.Helper()
 	fake := clocktest.New(time.Now())
 	reads := &apitest.VerifierClock{Fake: fake}
 	cache := identity.NewCache(apitest.CacheClock{Fake: fake, Reads: reads})
-	sessions := peoplestore.NewPgSessionStore(traced.Pool)
-	people := peoplestore.NewPgPeopleStore(traced.Pool, apitest.TestSigningKey, nil)
+	sessions := peoplestore.NewPgSessionStore(database.Pool)
+	people := peoplestore.NewPgPeopleStore(database.Pool, apitest.TestSigningKey, nil)
 	person := identity.CookieIdentity{SigningKey: apitest.TestSigningKey, Sessions: sessions, Cache: cache, Membership: &identity.Membership{
 		People: people, SignIn: apitest.EndedIssuer{}, Rule: identity.GroupRule{Group: "dispatch-members"}, Cache: cache,
 	}}
 	broker := events.NewBroker()
-	documents := docs.New(docs.Deps{Store: traced, Events: broker, Identity: person, Settle: time.Hour})
-	testcleanup.Add(t, func() { _ = documents.Shutdown(context.Background()) })
+	documents := docs.New(docs.Deps{Store: database, Events: broker, Identity: person, Settle: time.Hour})
+	atEnd(func() { _ = documents.Shutdown(context.Background()) })
 	deps, err := api.NewDeps(api.DepsInput{
-		Store: traced, Identity: person, IdentityCache: cache, AgentTokens: apitest.SharedAgentTokens(t, "agent-token"),
+		Store: database, Identity: person, IdentityCache: cache, AgentTokens: apitest.SharedAgentTokens(t, "agent-token"),
 		ServerURL: apitest.TestServerURL, Docs: documents, Events: broker, CredentialCheck: check, Clock: fake,
 	})
 	if err != nil {
@@ -84,13 +93,13 @@ func NewCheckProcessOn(t *testing.T, database *store.Store, check time.Duration,
 	}
 	deps.LiveSocketClock = clocktest.Held()
 	deps.LiveSocketPingClock = clocktest.Held()
-	served := api.RegisterForTest(mux, t.Context(), deps)
-	testcleanup.Add(t, func() { WaitBackgroundOf(t, served) })
+	served := api.RegisterForTest(mux, lifetime, deps)
+	atEnd(func() { WaitBackgroundOf(t, served) })
 	sockets := &apitest.ServedSockets{Finished: make(map[string]chan struct{})}
 	server := httptest.NewServer(sockets.Serve(mux.ServeHTTP))
-	testcleanup.Add(t, server.Close)
+	atEnd(server.Close)
 	return &checkProcess{
-		Database: traced, Counter: counter, sessions: sessions, people: people, Cache: cache, Clock: fake, Reads: reads,
+		Database: database, sessions: sessions, people: people, Cache: cache, Clock: fake, Reads: reads,
 		Documents: documents, Handler: mux, server: server, sockets: sockets, Served: served,
 	}
 }
@@ -160,9 +169,23 @@ func NewCheckPair(t *testing.T, check time.Duration) *CheckPair {
 
 func NewCheckPairOn(t *testing.T, database, b *store.Store, check time.Duration, queryTracers ...pgx.QueryTracer) *CheckPair {
 	t.Helper()
+	pair := checkPairOn(t, database, b, check, queryTracers...)
+	pair.Cookie = apitest.SeedCheckCookie(t, database)
+	return pair
+}
+
+// NewCheckPairFromSeed opens two fresh processes on a private copy of a signed-in spec fixture.
+func NewCheckPairFromSeed(t *testing.T, database *store.Store, cookie http.Header) *CheckPair {
+	t.Helper()
+	pair := checkPairOn(t, database, database, 0)
+	pair.Cookie = cookie.Clone()
+	return pair
+}
+
+func checkPairOn(t *testing.T, database, b *store.Store, check time.Duration, queryTracers ...pgx.QueryTracer) *CheckPair {
+	t.Helper()
 	return &CheckPair{
 		A: NewCheckProcess(t, database, check), B: NewCheckProcessOn(t, b, check, http.NewServeMux(), queryTracers...), Database: database,
-		Cookie: apitest.SeedCheckCookie(t, database),
 	}
 }
 
@@ -188,6 +211,37 @@ func (p *CheckPair) CreateSpec(t *testing.T) string {
 	return apitest.DecodeBody[struct {
 		PrimaryArtifactID string `json:"primary_artifact_id"`
 	}](t, created).PrimaryArtifactID
+}
+
+// SeedCheckSpec serves the same sign-in, project and spec setup as a check pair.
+// The caller stops the seed process before its database can be copied.
+func SeedCheckSpec(t *testing.T, database *store.Store) (string, http.Header, func()) {
+	t.Helper()
+	lifetime, cancel := context.WithCancel(t.Context())
+	var cleanups []func()
+	stop := sync.OnceFunc(func() {
+		cancel()
+		for i := len(cleanups) - 1; i >= 0; i-- {
+			cleanups[i]()
+		}
+	})
+	built := false
+	defer func() {
+		if !built {
+			stop()
+		}
+	}()
+	process := buildCheckProcess(t, lifetime, database, 0, http.NewServeMux(), func(cleanup func()) {
+		cleanups = append(cleanups, cleanup)
+	})
+	cookie := apitest.SeedCheckCookie(t, database)
+	pair := &CheckPair{A: process, Database: database, Cookie: cookie}
+	document := pair.CreateSpec(t)
+	if mark := api.ServerBootMarkForTest(process.Served); mark != nil {
+		testwait.Receive(t, "the sign-in fixture server's boot mark", mark)
+	}
+	built = true
+	return document, cookie, stop
 }
 
 func (p *CheckPair) EndSignInAsMembershipDoes(t *testing.T) {
