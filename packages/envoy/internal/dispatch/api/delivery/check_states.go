@@ -373,7 +373,7 @@ func (c *checkStatesSettler) settle(ctx context.Context, issue string) (ran, fai
 		var giveWay time.Duration
 		for range c.schedule.Rounds {
 			more, err := c.settleRound(ctx, issue, giveWay)
-			if errors.Is(err, docs.ErrSchemaChangedDuringWrite) || docs.IsTransactionSchemaChanged(err) {
+			if docs.IsTransactionSchemaChanged(err) {
 				owed = true
 				return
 			}
@@ -497,6 +497,9 @@ func (c *checkStatesSettler) settleRoundUnderSchema(ctx, outsideSchema context.C
 }
 
 func (c *checkStatesSettler) dropRefused(ctx context.Context, issue string, marks []int64, refusal *checkStateRefusal) (more bool, err error) {
+	if err := docs.CheckTransactionSchema(ctx); err != nil {
+		return false, err
+	}
 	if _, err := duty.ExecFenced(ctx, c.pool, `delete from check_states_owed where id = any($1)`, marks); err != nil {
 		return false, fmt.Errorf("delete the marks of %s, whose check states Postgres refused: %w", issue, err)
 	}
