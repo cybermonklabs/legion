@@ -522,6 +522,7 @@ FAKE_LISTS_SECONDS=1000000 run_cluster_override "$override" replay-mix --namespa
 grep -qF "replay-mix pk: the pre-window phase's replay was still making its lists from the copy after 3600 s (REPLAY_LISTS_SECONDS), so it was stopped and no load was sent" "$tmp/out" ||
   fail "the failed phase does not name its lists, their limit and that no load was sent: $(tail -n 5 "$tmp/out")"
 grep -qx phase-pk "$fake/runner-stops" || fail "the phase's replay got no SIGTERM at its lists' limit: $(cat "$fake/runner-stops" 2>/dev/null)"
+! grep -F "the runner job phase-pk, which is sent its SIGTERM" "$tmp/out" || fail "the run's end stops the phase's replay a second time, after its lists' limit stopped it"
 ! grep -E '^(webhooks-phase|replay-mix)-pk ' "$fake/runner-starts" || fail "a phase that sent no load started its webhook sender or the window"
 ! grep -F ' phase&' "$tmp/phase-helpers" || fail "a phase that sent no load had the Legion stand-in publish its copies"
 FAKE_LISTS_SECONDS=1000000 FAKE_RC_FAIL_JOB=phase-pj run_cluster_override "$override" replay-mix --namespace "$ns" pj "${args[@]}"
