@@ -128,7 +128,13 @@ fn pass(engine: &mut Engine, wanted: &[String], jobs: usize) -> Result<BTreeMap<
         engine.got_inputs()?;
         engine.alone.does("looks whether something changed during the run that it rests on");
         let is_old = engine.takes_old();
-        if !is_old && engine.confirm_load()? && is_confirmed && engine.store().withdrawn()?.number == number {
+        let is_disturbed = engine.starts_disturbed()?;
+        if !is_old
+            && !is_disturbed
+            && engine.confirm_load()?
+            && is_confirmed
+            && engine.store().withdrawn()?.number == number
+        {
             match engine.made_anew() {
                 None => {
                     let wrote =

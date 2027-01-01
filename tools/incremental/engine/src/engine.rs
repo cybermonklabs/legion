@@ -322,6 +322,12 @@ pub struct Engine<'a> {
     made_now: HashMap<String, Rc<Record>>,
     /// Every record that this run made of each unit, by its [`Record::first`].
     made_in_run: HashMap<String, BTreeSet<String>>,
+    /// The units that the plug-in said were disturbed ([`Plugin::disturbed`]), and that did not start again for that, with why.
+    disturbed: BTreeMap<String, String>,
+    /// Those that did in this run.
+    was_disturbed: HashSet<String>,
+    /// Those of them that start again in this run, whatever their record of it says ([`Engine::starts_disturbed`]).
+    starts_anew: HashSet<String>,
     /// The newest answer to the units of the project, and to those that each unit makes, each with the units of that answer.
     listed: BTreeMap<Option<String>, (Answer, Rc<[Unit]>)>,
     /// Of each listed unit, the paths at which it keeps files beside its results that no result need name ([`Unit::leaves`]),
@@ -901,6 +907,9 @@ impl<'a> Engine<'a> {
             waits: Cell::new(0),
             made_now: HashMap::new(),
             made_in_run: HashMap::new(),
+            disturbed: BTreeMap::new(),
+            was_disturbed: HashSet::new(),
+            starts_anew: HashSet::new(),
             listed: BTreeMap::new(),
             leaves: HashMap::new(),
             named: RefCell::new(Vec::new()),
@@ -1183,6 +1192,9 @@ impl<'a> Engine<'a> {
         self.made_otherwise.clear();
         self.later.clear();
         self.once_more.clear();
+        self.disturbed.clear();
+        self.was_disturbed.clear();
+        self.starts_anew.clear();
         self.lists.begin_run();
         self.struck.clear();
         self.raced.clear();
@@ -1287,6 +1299,22 @@ impl<'a> Engine<'a> {
         all
     }
 
+    /// Lets each unit start again that the plug-in said was disturbed ([`Plugin::disturbed`]) as its last record was written.
+    /// Whether there is one. An error where one of them did so before in this run: it ends with something that nobody vouches for.
+    pub(crate) fn starts_disturbed(&mut self) -> Result<bool> {
+        let disturbed = std::mem::take(&mut self.disturbed);
+        if let Some((unit, why)) = disturbed.iter().find(|(unit, _)| self.was_disturbed.contains(*unit)) {
+            let again = "for the second time in this run, and its result is not used: run it once more";
+            return Err(Error::new(format!("{unit}: {why}, {again}")));
+        }
+        let is_one = !disturbed.is_empty();
+        for unit in disturbed.into_keys() {
+            self.was_disturbed.insert(unit.clone());
+            self.starts_anew.insert(unit);
+        }
+        Ok(is_one)
+    }
+
     /// Begins a pass of a run ([`Engine::look_back`]).
     pub(crate) fn begin_pass(&mut self) {
         self.stay_failed.clear();
@@ -1371,11 +1399,16 @@ impl<'a> Engine<'a> {
     /// what the plug-in or somebody else writes beside an output as the plug-in hears that it comes back counts as a part of
     /// it ([`Engine::place`]), so no look of the run names anybody else for it.
     ///
+    /// So it is where the plug-in said that somebody disturbed it ([`Engine::starts_disturbed`]).
+    ///
     /// For all else that is wrong with its record, from before its end or after, the unit stays as it ended, and the run says
     /// so ([`Engine::note_later`]). So it does where the unit had its second start already, as two units that read what the
     /// other makes would start each other for ever. The next run decides by the record as it is.
     fn ran_already(&mut self, unit: &str, withdrawn: &Withdrawn) -> Option<Rc<Record>> {
         let (_, record) = self.ran_in_this(unit)?;
+        if self.starts_anew.contains(unit) {
+            return None;
+        }
         if self.forbidden(&record, withdrawn).is_some() {
             // Somebody took back what it made, or no result may be used at all, which is no fault of this run.
             return None;
@@ -8095,11 +8128,16 @@ impl<'a> Engine<'a> {
             let _span = profile::Span::new(profile::Class::Look);
             let asked = Instant::now();
             let refused = plugin.vouch(&ended);
+            let disturbed: HashMap<String, String> = plugin.disturbed(&ended).into_iter().collect();
             self.vouched_in = asked.elapsed();
-            if let Some(why) = refused {
-                for record in records.iter_mut().filter(|one| is_of_run(one)) {
+            for record in records.iter_mut().filter(|one| is_of_run(one)) {
+                if let Some(why) = refused.as_ref().or_else(|| disturbed.get(&record.unit)) {
                     (record.complete, record.sees) = (Complete::No(why.as_str().into()), None);
                 }
+            }
+            for (unit, why) in disturbed {
+                crate::aside::tell(&format!("{unit}: {why}: its result is not used"));
+                self.disturbed.insert(unit, why);
             }
         }
         self.look_at_seen(&mut records)?;
@@ -8130,6 +8168,7 @@ impl<'a> Engine<'a> {
                 self.made_now.insert(unit.clone(), record.clone());
             }
         }
+        self.starts_anew.retain(|unit| !ran.contains(unit));
         // Not before: a run that finds a unit free has to find its record too.
         self.let_go(&ran.iter().map(String::as_str).collect::<Vec<_>>())?;
         self.tell_taken()

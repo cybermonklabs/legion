@@ -185,6 +185,15 @@ pub trait Plugin {
     }
     /// Ends all that runs. The plug-in is then as new.
     fn restart(&mut self) -> Result<()>;
+    /// Of these units that ran, each whose run may have read something else than it was given, with why, where only a look after
+    /// its end shows that: as where somebody wrote into a file that it had open. The engine asks right before it writes the
+    /// records of these units, so the store has none of a unit before the plug-in looked, whatever ends this run. The record of
+    /// one that is named here is not used, and the unit starts again in this run. Where it is named a second time in a run, the run
+    /// ends with an error that names it: units that need it may have run on what it made. So a plug-in that can looks itself
+    /// before such a unit ends again, and lets it fail where that goes on.
+    fn disturbed(&mut self, _ended: &[&str]) -> Vec<(String, String)> {
+        Vec::new()
+    }
     /// Why the results of these units may not be used by a later run, where there is a reason, as where somebody wrote to the
     /// compiler while they ran. The engine asks before it writes the records of units that ended. The run goes on after a
     /// reason. A later one runs these units again.
