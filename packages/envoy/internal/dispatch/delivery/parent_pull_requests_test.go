@@ -1841,12 +1841,12 @@ func TestAParentPullRequestReadThroughTheForkIsJudgedByTheParentsCheck(t *testin
 	}
 }
 
-// storeParentPullUnderTheFork stores the parent's open pull request number, whose branch names
-// issue, as a read-through of the fork's commit stores it where the App is installed on the parent
-// (readThroughRowKey): under the fork's key, with the parent's url and no read_via, the row the
-// parent pull requests' move checks (pull_request_heads_moves_to). GitHub has no pull request of
-// that number in the fork.
-func storeParentPullUnderTheFork(t *testing.T, ctx context.Context, pool *store.Pool, number int, issue string) {
+// storeParentPullReadThroughTheFork stores the parent's open pull request number, whose branch
+// names issue, as a read-through of the fork's commit stores it where the App is installed on the
+// parent (readThroughRowKey): on this branch under the parent's key, with the parent's url and no
+// read_via, a row no parent pull request move checks (pull_request_heads_moves_to). main keyed it
+// under the fork. GitHub has no pull request of that number in the fork.
+func storeParentPullReadThroughTheFork(t *testing.T, ctx context.Context, pool *store.Pool, number int, issue string) {
 	t.Helper()
 	head := fmt.Sprintf("%040x", number)
 	fake := newFakeGitHub(t)
@@ -1858,14 +1858,17 @@ func storeParentPullUnderTheFork(t *testing.T, ctx context.Context, pool *store.
 	if written, _, err := NewAttributor().ReadThroughCommitPulls(ctx, pool, fake.newTestClient(), nil, forkRepo, head, time.Now()); err != nil || written != 1 {
 		t.Fatalf("the read-through wrote %d rows, %v; want 1 and no error", written, err)
 	}
-	row, stored := readParentRow(t, ctx, pool, forkRepo, number)
+	row, stored := readParentRow(t, ctx, pool, parentRepo, number)
 	if !stored || row.readViaText() != "" || row.url != parentURL(number) || row.state != "open" {
-		t.Fatalf("setup: (%s, %d) = %+v (stored %v), want the parent's open pull request keyed under the fork with no read_via", forkRepo, number, row, stored)
+		t.Fatalf("setup: (%s, %d) = %+v (stored %v), want the parent's open pull request keyed under the parent with no read_via", parentRepo, number, row, stored)
+	}
+	if _, underFork := readParentRow(t, ctx, pool, forkRepo, number); underFork {
+		t.Fatalf("setup: (%s, %d) is stored, want the parent's pull request under the parent's key alone", forkRepo, number)
 	}
 	var movesTo *string
 	if err := pool.QueryRow(ctx, `select pull_request_heads_moves_to(repo, number, url, read_via) from pull_request_heads where repo = $1 and number = $2`,
-		forkRepo, number).Scan(&movesTo); err != nil || movesTo == nil || *movesTo != parentRepo {
-		t.Fatalf("setup: the move checks (%s, %d) for %v (%v), want %s", forkRepo, number, movesTo, err, parentRepo)
+		parentRepo, number).Scan(&movesTo); err != nil || movesTo != nil {
+		t.Fatalf("setup: the move checks (%s, %d) for %v (%v), want no move", parentRepo, number, movesTo, err)
 	}
 }
 
@@ -1885,9 +1888,10 @@ func storeForksOwnPull(t *testing.T, ctx context.Context, pool *store.Pool, numb
 
 // TestAReadOfTheForksWindowOwesNoReadOfItsParentsPullRequestKeyedUnderIt shows a read of the
 // fork's merge window repository owing no read of the parent's pull request #76 that a
-// read-through keyed under the fork, where the App is installed on the parent
-// (hiddenCreditReadsOwed). The window's read of that row asks GitHub for the fork's own #76, which
-// is none: GitHub answers 404, and a read owed it would be retried without end. The fork's own #77
+// read-through stored, where the App is installed on the parent (hiddenCreditReadsOwed). main keyed
+// that row under the fork, and the window's read of it asked GitHub for the fork's own #76, which
+// is none: GitHub answers 404, and a read owed it would be retried without end. This branch keys it
+// under the parent, and the fork's window owes it no read under either key. The fork's own #77
 // is owed its read: by a read that turns the fork's check, and by one with no turn where its
 // credit is one the public check hides, PRIV-1, an issue of the private project PRIV that
 // resolves to another repository.
@@ -1907,7 +1911,7 @@ func TestAReadOfTheForksWindowOwesNoReadOfItsParentsPullRequestKeyedUnderIt(t *t
 			issue := seedHeadIssue(t, ctx, pool, 3)
 			seedWindowRepositoryRow(t, ctx, pool, forkRepo, &public)
 			const parents, own = 76, 77
-			storeParentPullUnderTheFork(t, ctx, pool, parents, issue)
+			storeParentPullReadThroughTheFork(t, ctx, pool, parents, issue)
 			storeForksOwnPull(t, ctx, pool, own, issue)
 			if !tc.turned {
 				seedProjectRepository(t, ctx, pool, "PRIV", "Private", "acme/tools")
@@ -1919,8 +1923,9 @@ func TestAReadOfTheForksWindowOwesNoReadOfItsParentsPullRequestKeyedUnderIt(t *t
 				if _, err := pool.Exec(ctx, `update projects set visibility = 'private' where key = 'PRIV'`); err != nil {
 					t.Fatalf("make PRIV private: %v", err)
 				}
-				if _, err := pool.Exec(ctx, `update pull_request_heads set issue_key = 'PRIV-1' where repo = $1 and number in ($2, $3)`, forkRepo, parents, own); err != nil {
-					t.Fatalf("credit (%s, %d) and (%s, %d) to PRIV-1: %v", forkRepo, parents, forkRepo, own, err)
+				if _, err := pool.Exec(ctx, `update pull_request_heads set issue_key = 'PRIV-1' where (repo = $1 and number = $2) or (repo = $3 and number = $4)`,
+					parentRepo, parents, forkRepo, own); err != nil {
+					t.Fatalf("credit (%s, %d) and (%s, %d) to PRIV-1: %v", parentRepo, parents, forkRepo, own, err)
 				}
 			}
 			if _, err := pool.Exec(ctx, hiddenCreditReadsOwed, forkRepo, tc.turned, MergeWindowRefreshChannel, "dispatch_test_window"); err != nil {
@@ -1928,6 +1933,9 @@ func TestAReadOfTheForksWindowOwesNoReadOfItsParentsPullRequestKeyedUnderIt(t *t
 			}
 			if linkReadOwed(t, ctx, pool, forkRepo, parents) {
 				t.Errorf("the read of %s owes (%s, %d) a read, want none: the row is the parent's pull request, and the window's read of it asks GitHub for the fork's", forkRepo, forkRepo, parents)
+			}
+			if linkReadOwed(t, ctx, pool, parentRepo, parents) {
+				t.Errorf("the read of %s owes (%s, %d) a read, want none: the window is the fork's, and main's read of it owes none", forkRepo, parentRepo, parents)
 			}
 			if !linkReadOwed(t, ctx, pool, forkRepo, own) {
 				t.Errorf("control: the read of %s owes its own (%s, %d) no read", forkRepo, forkRepo, own)
