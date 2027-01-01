@@ -79,12 +79,15 @@ func markOutsidePrivateProjects(ctx context.Context, q store.Queryer, asked []ju
 	for index, judged := range asked {
 		ids[index], viewers[index] = judged.id, judged.viewer
 	}
-	rows, err := q.Query(ctx, agentsOutsidePrivateProjectsSQL, ids, viewers)
-	if err != nil {
-		return fmt.Errorf("query the agents that work in no private project: %w", err)
-	}
-	places, err := pgx.CollectRows(rows, pgx.RowTo[int64])
-	if err != nil {
+	var places []int64
+	if err := store.AsOwnerIn(ctx, q, store.OwnerReadsAccess, func(q store.Queryer) error {
+		rows, err := q.Query(ctx, agentsOutsidePrivateProjectsSQL, ids, viewers)
+		if err != nil {
+			return err
+		}
+		places, err = pgx.CollectRows(rows, pgx.RowTo[int64])
+		return err
+	}); err != nil {
 		return fmt.Errorf("query the agents that work in no private project: %w", err)
 	}
 	for _, place := range places {

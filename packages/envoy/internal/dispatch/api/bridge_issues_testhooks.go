@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/lists"
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -23,18 +24,12 @@ import (
 // names has a package of its own.
 
 type IssueStreamFieldsForTest struct {
-	Reader *apiissues.IssueBlock
+	Reader *lists.IssueBlock
 	S      *server
 }
 
-func NewIssueStreamForTest(f IssueStreamFieldsForTest) *apiissues.IssueStream {
-	return &apiissues.IssueStream{Reader: f.Reader, S: f.S.Server}
-}
-
-func ReplayRecoveredForTest[T core.RecoveryPoint](
-	s *server, replay func(w http.ResponseWriter, r *http.Request, point T, stored []byte),
-) core.KeyedReplay {
-	return core.ReplayRecovered[T](s.Server, replay)
+func NewIssueStreamForTest(f IssueStreamFieldsForTest) *lists.IssueStream {
+	return &lists.IssueStream{Reader: f.Reader, S: f.S.Server}
 }
 
 func ServerConfiguredNewIssueForTest(v *server, r *http.Request) (core.NewIssueSettings, error) {
@@ -46,7 +41,7 @@ func ServerDeleteNewIssueSettingsFuncForTest(v *server) func(w http.ResponseWrit
 }
 
 var ServerFinishIssueListingForTest = func(s *server, arg0 http.ResponseWriter, arg1 *http.Request, arg2 []displaymodel.IssueSummary, arg3 bool, arg4 *core.RouteRoster) bool {
-	return (&apiissues.Server{Server: s.Server}).FinishIssueListing(arg0, arg1, arg2, arg3, arg4)
+	return lists.Of(s.Server).FinishIssueListing(arg0, arg1, arg2, arg3, arg4)
 }
 
 func ServerGetNewIssueSettingsFuncForTest(v *server) func(w http.ResponseWriter, r *http.Request) {
@@ -54,7 +49,7 @@ func ServerGetNewIssueSettingsFuncForTest(v *server) func(w http.ResponseWriter,
 }
 
 var ServerInPlainReadSnapshotForTest = func(s *server, ctx context.Context, read func(pgx.Tx) error) error {
-	return apiissues.Of(s.Server).InPlainReadSnapshot(ctx, read)
+	return lists.Of(s.Server).InPlainReadSnapshot(ctx, read)
 }
 
 func ServerIssueStreamBeforeFetchForTest(v *server) *func(ctx context.Context, fetch int, tx pgx.Tx) error {
@@ -72,6 +67,10 @@ func ServerIssueStreamStatementTimeoutForTest(v *server) *time.Duration {
 }
 
 var ServerListRouteRosterForTest = (*server).ListRouteRoster
+
+var ServerLoadIssueForTest = func(s *server, ctx context.Context, q core.Queryer, key string) (model.Issue, error) {
+	return issuekit.Of(s.Server).LoadIssue(ctx, q, key)
+}
 
 var ServerLoadIssueWithProgressForTest = func(s *server, ctx context.Context, q core.Queryer, key string) (model.Issue, model.IssueProgress, error) {
 	return issuekit.Of(s.Server).LoadIssueWithProgress(ctx, q, key)
@@ -92,7 +91,7 @@ func ServerPutNewIssueSettingsFuncForTest(v *server) func(w http.ResponseWriter,
 }
 
 var ServerQueryListingAtCutForTest = func(s *server, arg0 context.Context, arg1 string, arg2 []any, arg3 func(pgx.Rows) error) error {
-	return (&apiissues.Server{Server: s.Server}).QueryListingAtCut(arg0, arg1, arg2, arg3)
+	return lists.Of(s.Server).QueryListingAtCut(arg0, arg1, arg2, arg3)
 }
 
 var ServerReadIssueForTest = func(s *server, arg0 context.Context, arg1 model.Actor, arg2 string, arg3 bool, arg4 apiissues.IssueReadParts) (apiissues.IssueDetail, error) {
@@ -100,11 +99,11 @@ var ServerReadIssueForTest = func(s *server, arg0 context.Context, arg1 model.Ac
 }
 
 var ServerReadIssuePageByKeysForTest = func(s *server, arg0 context.Context, arg1 string, arg2 []any, arg3 bool, arg4 func(batch *pgx.Batch, keys []string) []string) ([]displaymodel.IssueSummary, error) {
-	return (&apiissues.Server{Server: s.Server}).ReadIssuePageByKeys(arg0, arg1, arg2, arg3, arg4)
+	return lists.Of(s.Server).ReadIssuePageByKeys(arg0, arg1, arg2, arg3, arg4)
 }
 
-var ServerReadIssuePageForTest = func(s *server, arg0 context.Context, arg1 apiissues.ListingText, arg2 []any, arg3 *apiissues.IssuePage, arg4 bool) ([]displaymodel.IssueSummary, int, error) {
-	return (&apiissues.Server{Server: s.Server}).ReadIssuePage(arg0, arg1, arg2, arg3, arg4)
+var ServerReadIssuePageForTest = func(s *server, arg0 context.Context, arg1 lists.ListingText, arg2 []any, arg3 *lists.IssuePage, arg4 bool) ([]displaymodel.IssueSummary, int, error) {
+	return lists.Of(s.Server).ReadIssuePage(arg0, arg1, arg2, arg3, arg4)
 }
 
 var ServerReadRouteRosterForTest = (*server).ReadRouteRoster
@@ -120,15 +119,15 @@ func ServerReplayStatusChangeFuncForTest(v *server) func(w http.ResponseWriter, 
 var ServerRouteRosterOrUnknownForTest = (*server).RouteRosterOrUnknown
 
 var ServerScanIssuePageForTest = func(s *server, arg0 context.Context, arg1 string, arg2 []any) ([]displaymodel.IssueSummary, int, error) {
-	return (&apiissues.Server{Server: s.Server}).ScanIssuePage(arg0, arg1, arg2)
+	return lists.Of(s.Server).ScanIssuePage(arg0, arg1, arg2)
 }
 
 var ServerScanIssueSummariesForTest = func(s *server, arg0 context.Context, arg1 string, arg2 []any) ([]displaymodel.IssueSummary, error) {
-	return (&apiissues.Server{Server: s.Server}).ScanIssueSummaries(arg0, arg1, arg2)
+	return lists.Of(s.Server).ScanIssueSummaries(arg0, arg1, arg2)
 }
 
 var ServerShapeComponentsReasonsForTest = func(s *server, arg0 *http.Request, arg1 []displaymodel.IssueSummary) {
-	(&apiissues.Server{Server: s.Server}).ShapeComponentsReasons(arg0, arg1)
+	lists.Of(s.Server).ShapeComponentsReasons(arg0, arg1)
 }
 
 var ServerWriteIssueForTest = func(s *server, ctx context.Context, call core.IssueWriteCall) (issuekit.IssueWriteResult, error) {

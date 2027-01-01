@@ -652,6 +652,8 @@ for (const { label, press, recorded, refusal, stopped } of [
         );
         if (way === "its Retry") {
           network.end();
+          await expect(card.getByRole("combobox", { name: "Version 2" })).toBeVisible();
+          await page.clock.fastForward(AFTER_A_NEW_VERSION_MS);
           await card.getByRole("button", { exact: true, name: "Retry" }).click();
         } else {
           await page.reload();

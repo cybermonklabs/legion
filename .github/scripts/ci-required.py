@@ -82,15 +82,13 @@ GAZELLE_INPUTS = (
     )),
 )
 
-DEMOTION_EXCEPTIONS = {
-    f'//packages/envoy/internal/dispatch/api/tests/access:sight_walk_{part}_test' for part in range(1, 13)
-} | {'//packages/dispatch:lint'}
+DEMOTION_EXCEPTIONS = {'//packages/dispatch:lint'}
 
 DISPATCH = 'packages/envoy/internal/dispatch'
 DISPATCH_API = DISPATCH + '/api'
 CENSUS = DISPATCH_API + '/tests/issues'
 CENSUS_INPUTS = DISPATCH_API + '/testdata/issue_key_census_inputs.txt'
-SIGHT_WALK = DISPATCH_API + '/tests/access'
+SIGHT_WALK = DISPATCH_API + '/tests/sight'
 CLIENT = 'packages/daemon/internal/dispatch'
 CLIENT_INPUTS = {'packages/contracts', 'packages/envoy/internal/contracts', 'packages/envoy/steprecord'}
 CLIENT_INPUT_TREES = ('packages/daemon', 'packages/envoy/dispatchwire')
@@ -175,6 +173,7 @@ ENVOY = 'packages/envoy'
 MOUNTS_ROUTES = (API, DISPATCH + '/routes', DISPATCH + '/app', DISPATCH + '/platform/routing', ENVOY + '/cmd/dispatch')
 DEAD_CODE = ENVOY + '/checks/dead-code'
 SUBJECT_ORDER = ENVOY + '/checks/subject-order'
+ENVOY_CHECKS = {ENVOY + '/checks/graph-kinds', SUBJECT_ORDER}
 RELEASE_LISTS = {'.github/agent-secrets-client-targets.json', '.github/go-release-targets.json'}
 PLUGINS = ('packages/pi-envoy', 'packages/pi-legion')
 BUNDLED_BY_PLUGINS = ('packages/contracts', 'packages/envoy-client', 'packages/pi-shared')
@@ -197,10 +196,21 @@ API_DOCUMENT_READERS = {
 }
 MIGRATION = re.compile(DISPATCH + '/store/migrations/.+')
 MIGRATION_READERS = {ENVOY + '/cmd/dispatch': {'dispatch_previous_schema_test'}, CENSUS: {'source_guards_test'}}
+# Each of these reads Go files across the module. pgchannels_test also reads the functions that the migrations leave.
+CHANNEL_READERS = {DISPATCH + '/pgchannels': {'pgchannels_test'}}
+MODULE_READERS = {
+    **CHANNEL_READERS,
+    ENVOY + '/internal/lastseqfault/window/faultcases': {'faultcases_test'},
+    ENVOY + '/internal/orbitimports': {'orbitimports_test'},
+    ENVOY + '/internal/textcheck': {'textcheck_test'},
+    ENVOY + '/natslayout/verify': {'verify_test'},
+}
 # scripts/e2e has no BUILD file of its own, and the type check one package below compiles its files.
 E2E_PROGRAM = re.compile(r'scripts/e2e/[^/]+\.ts')
 E2E_PROGRAM_READERS = {'scripts/e2e/lib': TYPECHECK}
 PATH_READERS = {API_DOCUMENT: API_DOCUMENT_READERS, MIGRATION: MIGRATION_READERS, E2E_PROGRAM: E2E_PROGRAM_READERS}
+PATH_READERS[re.compile(ENVOY + r'/.+\.go')] = MODULE_READERS
+PATH_READERS[re.compile(MIGRATION.pattern + r'\.sql')] = CHANNEL_READERS
 # What the server's operations are declared in, and the versions of the modules that render them.
 PATH_READERS[re.compile(ENVOY + r'/go\.mod|' + API + r'/.+(?<!_test)\.go')] = {
     ENVOY + '/cmd/dispatch': API_DOCUMENT_READERS[ENVOY + '/cmd/dispatch']}
@@ -217,10 +227,11 @@ RELATED_TESTS = {
     'packages/daemon': {'worker_omp_pin_test'},
     'packages/daemon/cmd/legiond': {'legiond_test'},
     'packages/envoy/infra/core': {'core_test'},
-    'packages/envoy/infra/gcp': {'gcp_test', 'gcp_test_shard_2', 'gcp_test_shard_3', 'gcp_test_shard_4'},
+    'packages/envoy/infra/gcp': {'gcp_test'},
     CENSUS: {'issue_key_census_test'} | MIGRATION_READERS[CENSUS],
     SIGHT_WALK: {f'sight_walk_{part}_test' for part in range(1, 13)},
     DEAD_CODE: {'deadcode_test', 'unused_test'},
+    **MODULE_READERS,
     **API_DOCUMENT_READERS,
     **E2E_PROGRAM_READERS,
     **{plugin: SCHEMAS_AT_IMPORT | TYPECHECK | API_DOCUMENT_READERS.get(plugin, set()) for plugin in PLUGINS},
@@ -800,13 +811,13 @@ def query_labels(packages, mode, *, cwd=None, related=(), extra_tests=(), go_sui
             attributes = {attr['name']: attr.get('stringListValue', []) for attr in rule.get('attribute', [])}
             members = attributes.get('tests', [])
             tags = attributes.get('tags', [])
-            shards = members if tags == ['manual'] else []
+            shards = members if tags == ['manual'] and len(members) >= 2 else []
             if not members and set(tags) == {'manual', f'part-of:{target}'}:
                 members = attributes.get('$implicit_tests', [])
                 prefix = f'{label}_shard_'
                 shards = [member for member in members if member.startswith(prefix) and member[len(prefix):].isdigit()]
             numbered = {f'{label}_shard_{index}' for index in range(1, len(shards) + 1)}
-            suites[label] = set(members) if len(shards) >= 2 and set(shards) == numbered else set()
+            suites[label] = set(members) if shards and set(shards) == numbered else set()
         elif entry['type'] == 'RULE' and rule['ruleClass'].endswith('_test'):
             tags = {tag for attr in rule.get('attribute', []) if attr['name'] == 'tags'
                     for tag in attr.get('stringListValue', [])}
@@ -1477,7 +1488,7 @@ def select(base, head, mode='required'):
      notes_changed, path_patterns, dispatch_inputs, script_tests) = changed_inputs(
          base, head, exclude_docs=mode == 'medium')
     related, previous, guarded, whole, reached = set(), set(), set(), set(), set()
-    order = {SUBJECT_ORDER} if mode == 'required' and changes_envoy_module(before | packages) else set()
+    order = ENVOY_CHECKS if mode == 'required' and changes_envoy_module(before | packages) else set()
     extra_tests = set()
     if mode == 'larger':
         whole = api_subject_tests(before | packages, new_tree)

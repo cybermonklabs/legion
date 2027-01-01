@@ -293,6 +293,34 @@ class RequiredTest(RequiredFixture):
                              implicit_members={family: [zero, *shards, tagged]}, fails=True)
         self.assertIn(f'Required test is no longer small and nonmanual: {family}', result.stderr.splitlines())
 
+    def test_a_related_implicit_go_suite_selects_its_single_shard_and_tagged_part(self):
+        grant, package = 'packages/envoy/natsgrant', 'packages/envoy/infra/core'
+        family = f'//{package}:core_test'
+        shard, tagged = f'{family}_shard_1', f'//{package}:core_natslive_test'
+        for directory in (grant, package):
+            self.write(f'{directory}/BUILD.bazel')
+        self.write(f'{grant}/fixture')
+        self.base = self.commit()
+        self.write(f'{grant}/fixture', 'changed')
+        head = self.commit()
+        rows = '\n'.join([
+            *(f'source file //{directory}:BUILD.bazel' for directory in (grant, package)),
+            f'test_suite rule {family}',
+            f'sh_test rule {shard}',
+            f'sh_test rule {tagged}',
+        ])
+        part = 'part-of:core_test'
+        tags = {family: ['manual', part], shard: ['go-case-cap', part], tagged: ['go-case-cap', part]}
+        members = {family: [shard, tagged]}
+        workspace = self.comparison('')
+        self.results(rows, tags, path=workspace / 'results', implicit_members=members)
+        result = self.select(head, rows, tags=tags, implicit_members=members)
+        self.assertEqual([tagged, shard, *self.ENVOY_VETS], result.stdout.splitlines())
+
+        result = self.select(head, rows, tags=tags | {shard: ['go-case-cap']},
+                             implicit_members={family: [tagged]}, fails=True)
+        self.assertIn(f'Required test is no longer small and nonmanual: {family}', result.stderr.splitlines())
+
     def test_the_first_shards_of_a_small_test_preserve_its_required_coverage(self):
         family = '//pkg:fixture_test'
         numbered = [f'{family}_shard_{index}' for index in (1, 2)]
@@ -677,14 +705,16 @@ class RequiredTest(RequiredFixture):
         server = 'packages/envoy/cmd/dispatch'
         dead_code = 'packages/envoy/checks/dead-code'
         order = 'packages/envoy/checks/subject-order'
-        for package in (server, dead_code, order):
+        kinds = 'packages/envoy/checks/graph-kinds'
+        for package in (server, dead_code, order, kinds):
             self.write(package + '/BUILD.bazel')
         self.base = self.commit()
         self.write(server + '/main.go')
         head = self.commit()
-        tests = [f'//{dead_code}:deadcode_test', f'//{dead_code}:unused_test', f'//{order}:subject_order_test']
+        tests = [f'//{dead_code}:deadcode_test', f'//{dead_code}:unused_test', f'//{kinds}:graph-kinds_test',
+                 f'//{order}:subject_order_test']
         added = f'//{order}:a_run_that_the_base_lacks_test'
-        rows = ''.join(f'source file //{package}:BUILD.bazel\n' for package in (server, dead_code, order))
+        rows = ''.join(f'source file //{package}:BUILD.bazel\n' for package in (server, dead_code, order, kinds))
         rows += ''.join(f'sh_test rule {label}\n' for label in tests)
         self.comparison(rows)
         result = self.select(head, rows + f'sh_test rule {added}\n')
@@ -809,7 +839,8 @@ class RequiredTest(RequiredFixture):
         ):
             with self.subTest(path=path):
                 self.assertEqual([rendered] * expected,
-                                 [tests for pattern, tests in readers.items() if pattern.fullmatch(path)])
+                                 [tests for pattern, tests in readers.items()
+                                  if rendered.keys() & tests.keys() and pattern.fullmatch(path)])
 
     def test_a_change_of_dispatchs_routes_selects_the_test_of_the_served_ones(self):
         related = runpy.run_path(str(SCRIPT))['related_targets']

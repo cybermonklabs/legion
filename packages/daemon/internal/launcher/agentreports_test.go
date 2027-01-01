@@ -525,11 +525,9 @@ func leaveWait(t *testing.T, m *manager, key string) (body string) {
 	body = fmt.Sprintf(`{"task_wait":{"waiting_on":"<b> & CI","wake_at":%q}}`, time.Now().Add(24*time.Hour).UTC().Format(time.RFC3339))
 	wait, err := json.Marshal(launcherwire.SavedWait{Key: key, Method: http.MethodPut, Path: "/api/v2/issues/LEG-7/workflow/waits/" + key, Body: body,
 		Issue: launch.Issue, Attempt: launch.Attempt, Launch: launch.Number, BindingID: launch.BindingID, Session: "ses-1", SavedAt: time.Now(), Number: 1})
-	kept, unopened := journal.Open(filepath.Join(m.stateHome(), agentJournalDir), time.Now)
-	if err := errors.Join(err, unopened); err != nil {
-		t.Fatal(err)
-	}
-	if err := errors.Join(kept.SetLaunch(launch), kept.Close(),
+	task, unwritten := json.Marshal(launcherwire.TaskStarted{Issue: launch.Issue, TaskKey: launch.Task, Attempt: launch.Attempt, Launch: launch.Number,
+		BindingID: launch.BindingID, TeamRun: "t1", Session: "ses-1", At: time.Now()})
+	if err := errors.Join(err, unwritten, os.WriteFile(filepath.Join(m.stateHome(), agentSavedDir, launcherwire.TaskFile), task, 0o600),
 		os.WriteFile(filepath.Join(m.stateHome(), agentSavedDir, key+launcherwire.SavedRequestSuffix), wait, 0o600)); err != nil {
 		t.Fatal(err)
 	}
