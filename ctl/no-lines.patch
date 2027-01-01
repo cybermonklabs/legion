@@ -1,0 +1,12 @@
+diff --git a/packages/envoy-client/src/host/session-mail-host.ts b/packages/envoy-client/src/host/session-mail-host.ts
+--- a/packages/envoy-client/src/host/session-mail-host.ts
++++ b/packages/envoy-client/src/host/session-mail-host.ts
+@@ -148,7 +148,7 @@
+   readonly startsTurn: boolean;
+ }
+ 
+-const QUIET_CARDS_MAX = 4;
++const QUIET_CARDS_MAX = 99;
+ 
+ export interface HandedOn {
+   readonly showsHere: boolean;
