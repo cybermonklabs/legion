@@ -31,9 +31,9 @@ import {
   type PiHost,
   savedIn,
   savedListsIn,
+  takeEveryFrame,
   takenRemovalsIn,
   useSimProcesses,
-  takeEveryFrame,
 } from "../test/process-scope";
 import type { ToolResult } from "../test/stand-in-host";
 
@@ -308,6 +308,11 @@ function openRun(run: number): ExploreRun {
     return await host.visit(sessionID, "resume");
   };
 
+  const fork = async (host: PiHost): Promise<unknown> => {
+    await host.fork(`${sessionID}_fork_${steps}`);
+    return await host.visit(sessionID, "resume");
+  };
+
   const stop = async (host: PiHost): Promise<void> => {
     const { name } = host.process;
     stopping.add(name);
@@ -335,6 +340,7 @@ function openRun(run: number): ExploreRun {
     `${name}:mail`,
     `${name}:mail:old`,
     `${name}:visit`,
+    `${name}:fork`,
     `${name}:reconnect`,
     `${name}:hold-read`,
     `${name}:claim`,
@@ -369,6 +375,7 @@ function openRun(run: number): ExploreRun {
       }
       if (verb === "mail") return await delivery(host, topic === "old");
       if (verb === "visit") return await step(host, "visit", () => visit(host));
+      if (verb === "fork") return await step(host, "visit", () => fork(host));
       if (verb === "reconnect") {
         return await inject(host, "reconnect", async () => host.process.nats.reconnect());
       }
@@ -442,6 +449,7 @@ const ALPHABET: readonly (readonly string[])[] = [
   ["p1:mail"],
   ["p1:mail:old"],
   ["p1:visit"],
+  ["p1:fork"],
   ["p1:reconnect"],
   ["p1:hold-read", "p1:visit"],
   ["p1:claim", "p1:stop"],
