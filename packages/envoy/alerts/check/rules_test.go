@@ -31,21 +31,27 @@ var (
 	listenerSeries = filepath.Join("..", "..", "cmd", "listener", "testdata", "served-series.txt")
 	probeSeries    = filepath.Join("..", "..", "cmd", "envoy-probe", "testdata", "served-series.txt")
 	catchupSeries  = filepath.Join("..", "..", "cmd", "catchup", "testdata", "served-series.txt")
+	fanoutSeries   = filepath.Join("..", "..", "cmd", "fanout", "testdata", "served-series.txt")
 	roleSeries     = filepath.Join("..", "..", "internal", "roleservice", "server", "testdata", "served-series.txt")
 	ciTools        = filepath.Join("..", "..", "..", "..", ".github", "ci-tools.yaml")
 )
 
-const deploymentSeries = "kube_deployment_spec_replicas"
+var deploymentSeries = []string{"kube_deployment_spec_replicas", "kube_deployment_status_replicas_available"}
+
+const kubeStateMetrics = "kube-state-metrics"
 
 const renderedFile = "delivery.rules.rendered.yaml"
 
-const (
-	evaluationInterval = 30 * time.Second
-	probeInterval      = 10 * time.Second
-	listenerInterval   = time.Minute
-	catchupInterval    = 30 * time.Second
-	roleInterval       = time.Minute
-)
+const evaluationInterval = 30 * time.Second
+
+var scrapeIntervals = map[string]time.Duration{
+	"listener":       time.Minute,
+	"probe":          10 * time.Second,
+	"read service":   30 * time.Second,
+	"fan-out":        30 * time.Second,
+	"role service":   time.Minute,
+	kubeStateMetrics: 30 * time.Second,
+}
 
 var targetLabels = []string{"pod", "instance"}
 
@@ -92,8 +98,15 @@ func (by *servedBy) carries(label, value string) bool {
 
 func servedSeries(t *testing.T) map[string]*servedBy {
 	t.Helper()
-	series := map[string]*servedBy{deploymentSeries: {program: "read service"}}
-	for _, list := range []servedBy{{program: "listener", file: listenerSeries}, {program: "probe", file: probeSeries}, {program: "read service", file: catchupSeries}, {program: "role service", file: roleSeries}} {
+	series := map[string]*servedBy{}
+	for _, name := range deploymentSeries {
+		series[name] = &servedBy{program: kubeStateMetrics}
+	}
+	for _, list := range []servedBy{
+		{program: "listener", file: listenerSeries}, {program: "probe", file: probeSeries},
+		{program: "read service", file: catchupSeries}, {program: "fan-out", file: fanoutSeries},
+		{program: "role service", file: roleSeries},
+	} {
 		raw, err := os.ReadFile(list.file)
 		if err != nil {
 			t.Fatalf("read %s: %v", list.file, err)
@@ -159,18 +172,18 @@ func selectorProblems(rule string, vs *parser.VectorSelector, served map[string]
 	case !named:
 		return []string{fmt.Sprintf("%s: the selector %s names its series by other than exactly one %s matcher, an equality", rule, vs, labels.MetricName)}
 	case !ok:
-		return []string{fmt.Sprintf("%s: it names the series %s, which none of the listener (%s), the probe (%s), the read service (%s) and the role service (%s) serves", rule, name, listenerSeries, probeSeries, catchupSeries, roleSeries)}
-	case name == deploymentSeries:
-		return deploymentProblems(rule, vs)
+		return []string{fmt.Sprintf("%s: it names the series %s, which none of the listener (%s), the probe (%s), the read service (%s), fan-out (%s) and the role service (%s) serves", rule, name, listenerSeries, probeSeries, catchupSeries, fanoutSeries, roleSeries)}
+	case slices.Contains(deploymentSeries, name):
+		return deploymentProblems(rule, vs, name)
 	}
 	return matcherProblems(rule, vs, name, by)
 }
 
-func deploymentProblems(rule string, vs *parser.VectorSelector) []string {
+func deploymentProblems(rule string, vs *parser.VectorSelector, name string) []string {
 	var problems []string
 	for _, m := range vs.LabelMatchers {
 		if m.Name != labels.MetricName && m.Name != deploymentLabel && !slices.Contains(labelsTheScrapeAdds, m.Name) {
-			problems = append(problems, fmt.Sprintf("%s: its matcher %s reads the label %s of %s, whose labels no list holds: a rule selects that series by %s and the labels the scrape adds alone", rule, m, m.Name, deploymentSeries, deploymentLabel))
+			problems = append(problems, fmt.Sprintf("%s: its matcher %s reads the label %s of %s, whose labels no list holds: a rule selects that series by %s and the labels the scrape adds alone", rule, m, m.Name, name, deploymentLabel))
 		}
 	}
 	return problems
@@ -199,8 +212,8 @@ func matcherProblems(rule string, vs *parser.VectorSelector, name string, by *se
 }
 
 // Each series a rule's expression names, by exactly one __name__ matcher of its selector, an
-// equality, is one the listener, the probe, the read service or the role service
-// serves, or the one that kube-state-metrics serves of the read service's Deployment. Each value a label matcher
+// equality, is one the listener, the probe, the read service, fan-out or the role service serves, or
+// one that kube-state-metrics serves of a Deployment (deploymentSeries). Each value a label matcher
 // of it selects or excludes is that label's value on a sample the program's list holds for the series,
 // from its scrape, where a sample without the label reads "", and each rule's thresholds are its
 // parameters, each compared at its production value. A matcher on a label the scrape adds, not the process
@@ -231,7 +244,7 @@ func TestEveryRuleNamesOnlyServedSeriesAndItsThresholdAsAParameter(t *testing.T)
 			{selector: fmt.Sprintf("{__name__=%q,__name__=~\".+\"}", name), fails: true},
 			{selector: fmt.Sprintf("{__name__=%q,%s=\"no-sample-carries-this\"}", labelled, label), fails: true},
 			{selector: fmt.Sprintf("{__name__=%q,%s=~\".+\"}", labelled, label), fails: true},
-			{selector: fmt.Sprintf("{__name__=%q,%s=\"unavailable\"}", deploymentSeries, outcomeLabel), fails: true},
+			{selector: fmt.Sprintf("{__name__=%q,%s=\"unavailable\"}", deploymentSeries[0], outcomeLabel), fails: true},
 		} {
 			expr, err := promql.ParseExpr(control.selector)
 			if err != nil {
@@ -297,13 +310,12 @@ func TestEveryRuleAggregatesAwayTargetLabels(t *testing.T) {
 	}
 }
 
-// The rule tests name the committed render and evaluate every 30 s, each group gives the listener's
-// or the role service's series every 60 s, the probe's every 10 s, or the read service's
-// every 30 s, and each rule has a group whose input passes its production threshold, where its alert
-// fires after an empty alert list at every evaluation before, and a group whose input stands at that
-// threshold, where its alert list is empty. A group shows where its input stands by a
-// promql_expr_test of the expression the rule compares with its threshold, at the evaluation its
-// alert_rule_test names.
+// The rule tests name the committed render and evaluate every 30 s, each group gives one program's
+// series at that program's scrape interval (scrapeIntervals), and each rule has a
+// group whose input passes its production threshold, where its alert fires after an empty alert
+// list at every evaluation before, and a group whose input stands at that threshold, where its
+// alert list is empty. A group shows where its input stands by a promql_expr_test of the expression
+// the rule compares with its threshold, at the evaluation its alert_rule_test names.
 func TestEveryRuleHasARuleTestThatFiresAndOneThatDoesNot(t *testing.T) {
 	t.Parallel()
 	file, rules := freshRender(t)
@@ -654,20 +666,17 @@ func readGroup(g ruleTestGroup, served map[string]*servedBy, ruleNames map[strin
 		}
 		programs[by.program] = true
 	}
+	if len(programs) > 1 {
+		delete(programs, kubeStateMetrics)
+	}
 	interval, err := duration(g.Interval)
-	switch {
+	switch scraped := slices.Sorted(maps.Keys(programs)); {
 	case err != nil:
 		problems = append(problems, fmt.Sprintf("group %q: its interval %q is no duration: %v", g.Name, g.Interval, err))
-	case len(programs) != 1:
-		problems = append(problems, fmt.Sprintf("group %q: its input series are those of %q, and a group gives one program's series, at that program's scrape interval", g.Name, slices.Sorted(maps.Keys(programs))))
-	case programs["probe"] && interval != probeInterval:
-		problems = append(problems, fmt.Sprintf("group %q: it gives the probe's series every %s, and the probe is scraped every %s", g.Name, model.Duration(interval), model.Duration(probeInterval)))
-	case programs["listener"] && interval != listenerInterval:
-		problems = append(problems, fmt.Sprintf("group %q: it gives the listener's series every %s, and the listener is scraped every %s", g.Name, model.Duration(interval), model.Duration(listenerInterval)))
-	case programs["read service"] && interval != catchupInterval:
-		problems = append(problems, fmt.Sprintf("group %q: it gives the read service's series every %s, and the read service is scraped every %s", g.Name, model.Duration(interval), model.Duration(catchupInterval)))
-	case programs["role service"] && interval != roleInterval:
-		problems = append(problems, fmt.Sprintf("group %q: it gives the role service's series every %s, and the role service is scraped every %s", g.Name, model.Duration(interval), model.Duration(roleInterval)))
+	case len(scraped) != 1:
+		problems = append(problems, fmt.Sprintf("group %q: its input series are those of %q, and a group gives one program's series, at that program's scrape interval", g.Name, scraped))
+	case interval != scrapeIntervals[scraped[0]]:
+		problems = append(problems, fmt.Sprintf("group %q: it gives the series of %s every %s, and they are scraped every %s", g.Name, scraped[0], model.Duration(interval), model.Duration(scrapeIntervals[scraped[0]])))
 	}
 	for _, a := range g.AlertRuleTests {
 		at, err := duration(a.EvalTime)

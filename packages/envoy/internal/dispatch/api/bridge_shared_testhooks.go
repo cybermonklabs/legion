@@ -9,6 +9,7 @@ import (
 
 	"log/slog"
 	"net/http"
+	"reflect"
 
 	"sync"
 	"sync/atomic"
@@ -141,6 +142,16 @@ func NewServerForTest(f core.ServerFieldsForTest) *server {
 var OpenAPIDocumentPathOfForTest = openAPIDocumentPathOf
 
 func OpenAPIEmitterFailuresForTest(v *openAPIEmitter) []string { return v.failures }
+
+// RawFieldGoTypeForTest gives the Go type that rawFieldSchemas names for the member name of owner,
+// where a row names one.
+func RawFieldGoTypeForTest(owner reflect.Type, name string) (reflect.Type, bool) {
+	row, named := rawFieldSchemas[rawFieldKeyOf{Owner: owner, Field: name}]
+	if !named || row.GoType == nil {
+		return nil, false
+	}
+	return reflect.TypeOf(row.GoType), true
+}
 
 var ReadClassRefusalsForTest = readClassRefusals
 
@@ -585,7 +596,9 @@ var ServerWaitBackgroundForTest = (*server).waitBackground
 
 func ServerWaitBackgroundFuncForTest(v *server) func() { return v.waitBackground }
 
-func ServerWriteAttemptWaitForTest(v *server) *func() time.Duration { return &v.Hooks.WriteAttemptWait }
+func SetServerWriteAttemptWaitForTest(v *server, wait func() time.Duration) {
+	v.Hooks.SetWriteAttemptWait(wait)
+}
 
 var ServerWriteAttemptsForTest = (*server).writeAttempts
 
