@@ -1,0 +1,19 @@
+kind: Fixed
+body: |-
+  The credential detector (`internal/redact/credentials`), which the pull-request body line of a
+  recorded result and the secrets broker's release log read, now also hides these spellings,
+  which it printed before:
+  - Each `--cookie` on a line with no curl, also a second one after a quoted value, and one at the
+    start of a later line of the text (the line after `curl … \`).
+  - The value of a curl option whose cluster of short options holds a digit or `#` (`-4b`,
+    `-sS4u`, `-#u`).
+  - A curl value with a blank after a backslash (`-b a=1\;\ sid=…`), whole.
+  - The first letters of a value attached to `-u` (`-u<token>:`) where those letters hold a `b`
+    or an `x`: the cluster ends at its first letter that takes a value, as curl reads it.
+  - A value assigned to a name that holds a secret, before a `,` or a `&` and the next name
+    (`auth=…,mode=fast`).
+  - The second of two Azure client secrets with one blank between them.
+  - A Telegram bot token in a URL of the Bot API (`https://api.telegram.org/bot<token>/…`).
+time: 2027-01-01T22:20:22Z
+custom:
+  Issue: INFRA-7964

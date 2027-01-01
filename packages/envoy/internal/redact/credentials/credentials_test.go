@@ -211,8 +211,9 @@ func TestSpansFindsATokenThatAnUnderscoreGluesToAWord(t *testing.T) {
 // a backslash, which a shell keeps in the word; a cluster that holds a digit or a # (-4b, -sS4u);
 // a value attached to the first letter of a cluster that takes one, as curl and the broker's
 // reader of an argument vector read it (-u<token>:, whose letters may hold b or x); and each
-// --cookie of a line with no curl, after a quoted one and at the start of a later line of the
-// text. The control: a -b after another command is no cookie.
+// --cookie of a line with no curl, after a quoted one, at the start of a later line of the text,
+// and whole where its value holds the word curl. The control: a -b after another command is no
+// cookie.
 func TestSpansFindsEachCurlOptionOfALine(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -231,6 +232,7 @@ func TestSpansFindsEachCurlOptionOfALine(t *testing.T) {
 		{`curl -u me:pw1 -U joe:"my pass" h`, []string{"me:pw1", `joe:"my pass"`}},
 		{"--cookie 'a=1' --cookie sid=c00k1e", []string{"a=1", "sid=c00k1e"}},
 		{"curl -s https://h \\\n--cookie sid=c00k1e", []string{"sid=c00k1e"}},
+		{"--cookie sid=a1-curl-z9 https://h", []string{"sid=a1-curl-z9"}},
 		{"curl -4b sid=c00k1e https://h", []string{"sid=c00k1e"}},
 		{"curl -sS4u me:pw1 https://h", []string{"me:pw1"}},
 		{"curl -#u me:pw1 https://h", []string{"me:pw1"}},
