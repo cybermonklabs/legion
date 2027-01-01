@@ -25,7 +25,7 @@ const (
 
 const (
 	waitsForClient = `(wait_event_type is not distinct from 'Client'
-		or coalesce(state, '') in ('idle in transaction', 'idle in transaction (aborted)'))`
+		or wait_event_type is null and coalesce(state, '') in ('idle in transaction', 'idle in transaction (aborted)'))`
 	endSessionsStatement = `
 		select coalesce(array_agg(pid) filter (where case when ` + waitsForClient + ` then pg_terminate_backend(pid) end), '{}'),
 			count(*) filter (where not ` + waitsForClient + `)
