@@ -734,7 +734,7 @@ func TestAReadThatGetsATestMergeOfAnOlderBaseKeepsNoGitHubConflictResult(t *test
 			if p, got := readinessSnapshotOfSevenGit(t, ctx, r, clean); p.ReadinessBeforePush || !got.Ready {
 				t.Fatalf("a landing's member with its read at the tip = %+v (counted as before a push: %t); want it ready", got, p.ReadinessBeforePush)
 			}
-			conflict := map[string]conflicts.Verdict{"base": conflicts.VerdictConflict}
+			conflict := map[string]conflicts.Verdict{"base": conflicts.VerdictChangeConflictsBase}
 			if _, got := readinessSnapshotOfSevenGit(t, ctx, r, conflict); got.Ready || got.Unread != "" {
 				t.Fatalf("a landing's member that git answers conflicts with the tip = %+v; want it out", got)
 			}
