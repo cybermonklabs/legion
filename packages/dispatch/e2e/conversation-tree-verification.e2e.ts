@@ -126,6 +126,7 @@ async function frames(page: Page): Promise<readonly string[]> {
 test("Spec's check count opens Verification at its statement, Verification draws states, results, gaps and a filter, and nothing moves", async ({
   page,
 }) => {
+  test.setTimeout(120_000);
   await page.addInitScript(() => {
     history.scrollRestoration = "manual";
     const seen: string[] = [];
@@ -208,6 +209,16 @@ test("Spec's check count opens Verification at its statement, Verification draws
     await page.waitForTimeout(1000);
     await verification.screenshot({ path: join(place, `verification-${width}.png`) });
   }
+  await page.setViewportSize({ height: 900, width: 1440 });
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.goto(`/issues/${key}/spec?conversation=tree`);
+  await expect(spec.locator("[data-view-requirement]")).toHaveCount(4);
+  await spec.screenshot({ path: join(place, "spec-1440-dark.png") });
+  await page.goto(`/issues/${key}/verification?conversation=tree`);
+  await expect(verification.locator("[data-view-requirement]")).toHaveCount(4);
+  await page.waitForTimeout(1000);
+  await verification.screenshot({ path: join(place, "verification-1440-dark.png") });
+  await page.emulateMedia({ colorScheme: "light" });
 
   const soft = expect.configure({ soft: true });
   for (const width of WIDTHS) {
