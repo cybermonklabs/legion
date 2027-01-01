@@ -182,7 +182,7 @@ func pipelined(conn *pgx.Conn) bool {
 	pipeline, read := data[pipelinedKey].(bool)
 	if !read {
 		mode := conn.Config().DefaultQueryExecMode
-		pipeline = mode != pgx.QueryExecModeExec && mode != pgx.QueryExecModeSimpleProtocol
+		pipeline = mode != pgx.QueryExecModeExec
 		data[pipelinedKey] = pipeline
 	}
 	return pipeline
