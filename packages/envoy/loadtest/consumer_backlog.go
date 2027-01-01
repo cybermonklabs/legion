@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"log"
 	"slices"
 	"sync"
@@ -71,8 +70,6 @@ func (w *backlogWatch) read(ctx context.Context, spy *pullSpy, edge map[string]b
 			if edge != nil {
 				edge[c.durable] = r
 			}
-		case errors.Is(err, nats.ErrConsumerNotFound) || errors.Is(err, nats.ErrStreamNotFound):
-			w.absent[c.durable]++
 		case ctx.Err() == nil:
 			w.failed[c.durable]++
 			w.why[c.durable] = err.Error()
