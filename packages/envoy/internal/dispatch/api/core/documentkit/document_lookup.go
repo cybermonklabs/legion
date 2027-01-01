@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/fold"
 )
 
@@ -44,7 +45,7 @@ func (s *Server) artifactForRequest(
 	if r.PathValue("session_id") != "" {
 		return s.loadAgentArtifact(ctx, q, r, bySlug)
 	}
-	var owner core.DocumentOwnerKindForAPI
+	var owner routing.DocumentOwnerKind
 	if route, mounted := core.MountedRoute(r.Context()); mounted {
 		owner = route.DocumentOwner
 	}
@@ -55,7 +56,7 @@ func (s *Server) DocumentOfPath(
 	ctx context.Context,
 	q core.Queryer,
 	path core.PathValues,
-	owner core.DocumentOwnerKindForAPI,
+	owner routing.DocumentOwnerKind,
 	pattern string,
 	bySlug artifactSlugLookup,
 	byID artifactLookup,
@@ -67,9 +68,9 @@ func (s *Server) DocumentOfPath(
 	}
 	var target core.ArtifactTarget
 	switch owner {
-	case core.DocumentOwnerIssueForAPI:
+	case routing.DocumentOwnerIssue:
 		target = core.ArtifactTarget{IssueKey: &key}
-	case core.DocumentOwnerProjectForAPI:
+	case routing.DocumentOwnerProject:
 		target = core.ArtifactTarget{Project: key}
 	default:
 		return model.Artifact{}, fmt.Errorf("%s reads a document by its path's {key} and the row names no owner of its documents (routeRow.DocumentOwner)", pattern)
