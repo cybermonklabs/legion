@@ -266,7 +266,7 @@ test("each filter on the Agents page is a multi-select with a text box, a count 
 
     await page.getByRole("option", { exact: true, name: "Idle" }).click();
     await page.getByRole("option", { exact: true, name: "Quiet" }).click();
-    await expect(agentFilter(page, "group")).toHaveText("Group · 2");
+    await expect(agentFilter(page, "group")).toHaveText("GroupIdle, Quiet");
     await page.keyboard.press("Escape");
     await expect(shownAgentRows(page).locator("h2")).toHaveText([
       "Dozing",
@@ -277,12 +277,12 @@ test("each filter on the Agents page is a multi-select with a text box, a count 
 
     await pickAgentFilter(page, "group", "Quiet");
     await openAgentFilters(page);
-    await expect(agentFilter(page, "group")).toHaveText("Group · 1");
+    await expect(agentFilter(page, "group")).toHaveText("GroupIdle");
     await expect(shownAgentRows(page).locator("h2")).toHaveText(["Dozing", "Silent"]);
 
     await openFilter(page, "group");
     await page.getByRole("button", { exact: true, name: "Clear group" }).click();
-    await expect(agentFilter(page, "group")).toHaveText("Group");
+    await expect(agentFilter(page, "group")).toHaveText("GroupAny");
     await page.keyboard.press("Escape");
     await expect(shownAgentRows(page)).toHaveCount(4);
 
@@ -291,7 +291,7 @@ test("each filter on the Agents page is a multi-select with a text box, a count 
     await roleSearch.fill("doz");
     await expect(filterOptions(page)).toHaveText(["dozing"]);
     await page.getByRole("option", { exact: true, name: "dozing" }).click();
-    await expect(agentFilter(page, "role")).toHaveText("Role · 1");
+    await expect(agentFilter(page, "role")).toHaveText("Roledozing");
     await page.keyboard.press("Escape");
     await expect(shownAgentRows(page).locator("h2")).toHaveText(["Dozing"]);
     await openFilter(page, "role");
@@ -335,7 +335,7 @@ test("the machine filter narrows forty machines to the ones typed, and two picks
 
     await page.getByRole("option", { exact: true, name: "relay-10" }).click();
     await page.getByRole("option", { exact: true, name: "relay-30" }).click();
-    await expect(agentFilter(page, "machine")).toHaveText("Machine · 2");
+    await expect(agentFilter(page, "machine")).toHaveText("Machinerelay-10, relay-30");
     await page.keyboard.press("Escape");
     await expect(shownAgentRows(page).locator("h2")).toHaveText(["Worker 10", "Worker 30"]);
     await expect(agentGroupToggle(page, "idle")).toHaveAccessibleName("Idle (2)");

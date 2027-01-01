@@ -60,6 +60,7 @@ import {
 import { useListKeys } from "../../components/list-pane/useListKeys";
 import { useListOpening } from "../../components/list-pane/useListOpening";
 import type { ListMarks } from "../../components/MultiSelect";
+import { PeopleReads } from "../../components/people-read";
 import { QueryError } from "../../components/QueryError";
 import { SearchBox, type SearchBoxProps } from "../../components/SearchBox";
 import type { SegmentedControlProps } from "../../components/SegmentedControl";
@@ -109,6 +110,7 @@ import {
 } from "../refs/routes";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
+import { usePeopleRead } from "../refs/use-people-read";
 import {
   DIALOG_SCOPE,
   type KeyBinding,
@@ -859,27 +861,31 @@ export function Inbox({
   const [composing, setComposing] = useState(false);
   const opener = useRef<HTMLElement | null>(null);
   return (
-    <InboxAskWrites>
-      <InboxBody
-        composing={composing}
-        filter={filter}
-        header={header}
-        keymapScope={keymapScope}
-        onCompose={(from) => {
-          opener.current = from ?? null;
-          setComposing(true);
-        }}
-        onFilterChange={onFilterChange}
-        pane={pane}
-        scroller={scroller}
-      />
-      {composing ? (
-        <ComposeDialog
-          onClose={() => setComposing(false)}
-          restoreFocusTo={() => (opener.current?.isConnected === true ? opener.current : undefined)}
+    <PeopleReads.Provider value={usePeopleRead}>
+      <InboxAskWrites>
+        <InboxBody
+          composing={composing}
+          filter={filter}
+          header={header}
+          keymapScope={keymapScope}
+          onCompose={(from) => {
+            opener.current = from ?? null;
+            setComposing(true);
+          }}
+          onFilterChange={onFilterChange}
+          pane={pane}
+          scroller={scroller}
         />
-      ) : null}
-    </InboxAskWrites>
+        {composing ? (
+          <ComposeDialog
+            onClose={() => setComposing(false)}
+            restoreFocusTo={() =>
+              opener.current?.isConnected === true ? opener.current : undefined
+            }
+          />
+        ) : null}
+      </InboxAskWrites>
+    </PeopleReads.Provider>
   );
 }
 

@@ -1,17 +1,13 @@
 import { ListboxAction } from "@legion/design/ui";
-import { useQuery } from "@tanstack/react-query";
 import {
   type KeyboardEvent,
   type ReactNode,
   useContext,
-  useEffect,
   useLayoutEffect,
   useRef,
   useState,
 } from "react";
 
-import { usersQuery } from "../api/queries";
-import { ReferenceReadsHeld } from "../features/refs/reference-reads-held";
 import { inputMethodKey } from "../hooks/inputMethodKey";
 import { foldPerson } from "../lib/fold-person";
 import { textMutedOnSurfaceMuted } from "../theme/shell-classes";
@@ -24,6 +20,7 @@ import {
   useKeptFoot,
 } from "./field-list";
 import type { PickManyField, PickOneField } from "./field-menu";
+import { PeopleReads } from "./people-read";
 
 function fold(value: string): string {
   return value.trim().toLocaleLowerCase();
@@ -39,15 +36,8 @@ interface Listed {
 
 function useListed(field: PickManyField | PickOneField): Listed {
   const rows = field.kind === "many" ? field.people : undefined;
-  const people = useQuery({
-    ...usersQuery(),
-    enabled: rows !== undefined,
-    subscribed: !useContext(ReferenceReadsHeld),
-  });
-  const { refetch } = people;
-  useEffect(() => {
-    if (rows !== undefined) void refetch({ cancelRefetch: false });
-  }, [refetch, rows]);
+  const usePeople = useContext(PeopleReads);
+  const people = usePeople(rows !== undefined);
   if (field.kind === "one") {
     return {
       error: null,
@@ -67,11 +57,11 @@ function useListed(field: PickManyField | PickOneField): Listed {
     };
   }
   return {
-    error: people.isError ? "Could not load the people list." : null,
-    loading: people.isPending ? "Loading people…" : undefined,
+    error: people.failed ? "Could not load the people list." : null,
+    loading: people.logins === undefined && !people.failed ? "Loading people…" : undefined,
     normalize: foldPerson,
-    options: rows((people.data ?? []).map(({ login }) => login)),
-    retry: () => void refetch(),
+    options: rows(people.logins ?? []),
+    retry: people.retry,
   };
 }
 
@@ -187,6 +177,7 @@ export function FieldChoices({
             onChange: (event) => {
               setQuery(event.target.value);
               setActiveValue(undefined);
+              if (field.kind === "many") field.onQueryChange?.(event.target.value);
             },
             onKeyDown: keys,
             placeholder: field.searchLabel,
