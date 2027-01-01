@@ -216,6 +216,8 @@ graph_copies_run duty | how far the one run is that takes the stored project and
 graph_nodes node | every thing that has a name and a state in the graph, such as a comment, a question, a decision or a session
 graph_tuples link | every link from a thing of the graph to another, and every value that a thing was given, with who set it, when, and its history
 handoffs text | each version of what one phase of an issue's work hands to the next
+hosted_ci_census_requests event | each request of a GitHub-hosted job to be counted in a census of one workflow's runs on a branch and event, and the census that took it in | nearest ci_workflow_runs: it holds the runs as GitHub reported them, not which job asked to be counted with them
+hosted_ci_censuses observation | each census of the runs of one workflow on a branch and event: the listing of those runs that its producing job sent once, which every job counted in it reads in place of its own | nearest ci_workflow_runs: it holds each attempt of a run as the copy lane took it, not one job's listing of many runs at one moment
 index_build_declarations duty | each index that was given to a build in the background, also when it is built, and since when it was owed
 issue_close_requests event | each request to close an issue and the answer that a repeat of it gets
 issue_component_members link | which components an issue is about | until graph_tuples holds its rows, then INFRA-10511 deletes it | into graph_tuples
