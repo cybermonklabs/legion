@@ -5,8 +5,6 @@ BLOCKED_BY_INPUT blocked_by invalid
 COMPONENTS_INPUT components invalid
 DUE_DATE_INPUT due_date invalid
 INVALID_ISSUE issue input invalid
-INVALID_MARKDOWN document's block pointer breaks a rule
-INVALID_MARKDOWN the selected plan version is no valid document
 INVALID_PRIORITY priority invalid
 INVALID_STATUS issue status invalid
 INVALID_URL external url invalid

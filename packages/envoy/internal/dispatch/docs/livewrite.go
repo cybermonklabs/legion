@@ -762,7 +762,7 @@ func (s *Service) docTreeAndRoom(ctx context.Context, artifactID string) (*pmdoc
 		return nil, nil, treeErr
 	}
 	if err != nil && !errors.Is(err, websocket.ErrNoChanges) {
-		return nil, nil, err
+		return nil, nil, editLoadError(err)
 	}
 	if stale {
 		tree, err = s.storedTree(ctx, artifactID)
