@@ -209,9 +209,9 @@ type unreadableRights struct {
 	session string
 }
 
-func (v unreadableRights) Judge(j route.Judgement) (route.Answer, []byte, error) {
+func (v unreadableRights) Judge(j route.Judgement) (route.Answer, route.Shown, error) {
 	if j.Session == v.session {
-		return route.NotNow, nil, nil
+		return route.NotNow, route.Shown{}, nil
 	}
 	return v.Visibility.Judge(j)
 }
