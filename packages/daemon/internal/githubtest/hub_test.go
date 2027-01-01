@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -127,6 +128,60 @@ func TestTrustClientProcess(t *testing.T) {
 	}
 }
 
+func TestHubGraphBlockStringToken(t *testing.T) {
+	t.Parallel()
+	for _, text := range []string{`"""plain"""`, `"""say "@ok" here"""`, `"""two ""quotes"" inside"""`} {
+		if got := hubGraphToken.FindString(text); got != text {
+			t.Errorf("block string %s tokenized as %s", text, got)
+		}
+	}
+}
+
+func TestHubAnswersCarryRateHeaders(t *testing.T) {
+	t.Parallel()
+	h := NewHub(t, HubSpec{})
+	h.Repository("acme", "widgets", "main")
+	client := hubTestClient(t, h)
+	send := func(method, target, body string, want int) (http.Header, []byte) {
+		t.Helper()
+		r, err := http.NewRequestWithContext(t.Context(), method, target, strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.Header.Set("Authorization", "Bearer hub-user")
+		res, err := client.Do(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		out, err := io.ReadAll(res.Body)
+		if err != nil || res.StatusCode != want {
+			t.Fatalf("%s %s: HTTP %d, want %d: %s (%v)", method, target, res.StatusCode, want, out, err)
+		}
+		return res.Header, out
+	}
+	now := time.Now()
+	for i, row := range []struct {
+		method, target, body, resource string
+		status, used, limit            int
+	}{
+		{"GET", hubTestAPI + "/actions/workflows?per_page=1", "", "core", 200, 1, hubCoreLimit},
+		{"GET", hubTestAPI + "/not-an-endpoint", "", "core", 404, 2, hubCoreLimit},
+		{"POST", "https://api.github.com/graphql", `{"query":"{viewer{login}}"}`, "graphql", 200, 1, hubGraphQLLimit},
+	} {
+		header, body := send(row.method, row.target, row.body, row.status)
+		reset, err := strconv.ParseInt(header.Get("X-RateLimit-Reset"), 10, 64)
+		if header.Get("X-RateLimit-Resource") != row.resource || header.Get("X-RateLimit-Used") != strconv.Itoa(row.used) ||
+			header.Get("X-RateLimit-Limit") != strconv.Itoa(row.limit) || header.Get("X-RateLimit-Remaining") != strconv.Itoa(row.limit-row.used) ||
+			err != nil || reset <= now.Unix() || reset > now.Add(time.Hour).Unix()+1 {
+			t.Errorf("answer %d (%s %s) rate headers: %v", i, row.method, row.target, header)
+		}
+		if i == 0 && !bytes.Contains(body, []byte(`"total_count":1`)) {
+			t.Errorf("workflow list: %s", body)
+		}
+	}
+}
+
 func TestHubGitPullGateAndWebhooks(t *testing.T) {
 	t.Parallel()
 	const secret = "fixture-hook-secret"
@@ -188,12 +243,14 @@ func TestHubGitPullGateAndWebhooks(t *testing.T) {
 	}
 	merge(before, 409)
 	merge(blocked, 405)
+	// sha is optional on GitHub: without it the gate still decides, then the current head merges.
+	hubCall(t, client, "PUT", hubTestAPI+"/pulls/1/merge", `{"merge_method":"merge"}`, 405)
 	git("rm", ".fail-me")
 	git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-m", "Remove failing check")
 	git("push", "origin", "patch")
 	final := strings.TrimSpace(git("rev-parse", "HEAD"))
 	hubCall(t, client, "POST", hubTestAPI+"/pulls/1/reviews", `{"event":"APPROVE","body":"Approved"}`, 200)
-	merge(final, 200)
+	hubCall(t, client, "PUT", hubTestAPI+"/pulls/1/merge", `{"merge_method":"merge"}`, 200)
 	git("push", "origin", "--delete", "patch")
 	body := hubCall(t, client, "GET", hubTestAPI+"/pulls/1", "", 200)
 	if got := repo.Head(t, "main"); got == before || got == final || !bytes.Contains(body, []byte(`"merged":true`)) || !bytes.Contains(body, []byte(final)) {

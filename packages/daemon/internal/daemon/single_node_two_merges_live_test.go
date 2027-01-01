@@ -113,7 +113,11 @@ func TestSingleNodeTwoMergesLive(t *testing.T) {
 	ended := time.Now().UTC()
 	run.evidence("ended-at", []byte(ended.Format(time.RFC3339Nano)+"\n"))
 	capture := run.capture()
-	_, _ = singleNodeCount(r, dsn, "two-merges", r.repository, run.issue, started, ended, "--steps-file", filepath.Join(capture, "steps.json"))
+	// The script only noted this count (its count_writes ended in || true), so a failed count
+	// is logged here, not fatal; the counter-control scenario is the one that judges counts.
+	if _, err := singleNodeCount(r, dsn, "two-merges", r.repository, run.issue, started, ended, "--steps-file", filepath.Join(capture, "steps.json")); err != nil {
+		t.Logf("the daemon's writes in the run: %v", err)
+	}
 	if !positive {
 		if !refused || !strings.Contains(answer, "tasks that merge") {
 			t.Fatalf("register_plan did not refuse the two merging tasks: %s", answer)

@@ -13,6 +13,7 @@ go_library(
         "hub_graphql_parse.go",
         "hub_guard.go",
         "hub_pulls.go",
+        "hub_rate.go",
         "hub_repo.go",
         "hub_webhook.go",
         "lost.go",

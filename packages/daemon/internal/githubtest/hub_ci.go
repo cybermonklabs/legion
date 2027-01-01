@@ -201,6 +201,10 @@ func (h *Hub) serveActions(w http.ResponseWriter, r *http.Request, g *hubReposit
 		hubJSON(w, 200, map[string]any{"total_count": len(rows), "workflow_runs": hubPage(w, r, rows)})
 		return true
 	}
+	if route == "workflows" {
+		hubJSON(w, 200, map[string]any{"total_count": 1, "workflows": hubPage(w, r, []map[string]any{hubWorkflow()})})
+		return true
+	}
 	if route == "workflows/ci.yaml" || route == "workflows/1" {
 		hubJSON(w, 200, hubWorkflow())
 		return true

@@ -47,26 +47,26 @@ func (h *Hub) graphQL(w http.ResponseWriter, r *http.Request, auth hubCredential
 			value = hubGraphUser(hubString(field.args["login"]))
 		case "repository":
 			key := strings.ToLower(hubString(field.args["owner"]) + "/" + hubString(field.args["name"]))
-			if g := h.repos[key]; g != nil {
+			if g := h.repos[key]; g != nil && auth.allows(g) {
 				value = g.graphRepository(field.fields)
 			}
 		case "node":
-			value = h.graphNode(hubString(field.args["id"]), field.fields)
+			value = h.graphNode(auth, hubString(field.args["id"]), field.fields)
 		case "nodes":
 			ids, _ := field.args["ids"].([]any)
 			nodes := make([]any, 0, len(ids))
 			for _, id := range ids {
-				nodes = append(nodes, h.graphNode(hubString(id), field.fields))
+				nodes = append(nodes, h.graphNode(auth, hubString(id), field.fields))
 			}
 			value = nodes
 		case "search":
-			value = h.graphSearch(field)
+			value = h.graphSearch(auth, field)
 		case "__type":
 			value = hubGraphType(hubString(field.args["name"]))
 		case "rateLimit":
 			value = map[string]any{"limit": 5000, "remaining": 4999, "used": 1, "cost": 1}
 		default:
-			value, err = h.graphMutation(r, field, auth.actor)
+			value, err = h.graphMutation(r, field, auth)
 			if err != nil {
 				return hubGraphError(w, err.Error(), true)
 			}
@@ -303,12 +303,12 @@ func hubGraphNodeFields(field hubGraphField) []hubGraphField {
 	return fields
 }
 
-func (h *Hub) graphSearch(field hubGraphField) map[string]any {
+func (h *Hub) graphSearch(auth hubCredential, field hubGraphField) map[string]any {
 	query := hubString(field.args["query"])
 	rows := []any{}
 	for _, key := range slices.Sorted(maps.Keys(h.repos)) {
 		g := h.repos[key]
-		if strings.Contains(query, "repo:") && !strings.Contains(strings.ToLower(query), "repo:"+key) {
+		if !auth.allows(g) || (strings.Contains(query, "repo:") && !strings.Contains(strings.ToLower(query), "repo:"+key)) {
 			continue
 		}
 		g.mu.Lock()
@@ -324,8 +324,13 @@ func (h *Hub) graphSearch(field hubGraphField) map[string]any {
 	return hubConnection(rows, field.args)
 }
 
-func (h *Hub) graphNode(id string, fields []hubGraphField) any {
+// graphNode answers nil, as GitHub's NOT_FOUND does, for a node in a repository the
+// credential cannot read.
+func (h *Hub) graphNode(auth hubCredential, id string, fields []hubGraphField) any {
 	for _, g := range h.repos {
+		if !auth.allows(g) {
+			continue
+		}
 		if id == g.nodeID() {
 			return g.graphRepository(fields)
 		}
@@ -505,7 +510,8 @@ func (g *hubRepository) graphChecks(sha string, fields []hubGraphField) map[stri
 	return nil
 }
 
-func (h *Hub) graphMutation(r *http.Request, field hubGraphField, actor string) (any, error) {
+func (h *Hub) graphMutation(r *http.Request, field hubGraphField, auth hubCredential) (any, error) {
+	actor := auth.actor
 	input, _ := field.args["input"].(map[string]any)
 	if input == nil {
 		return nil, fmt.Errorf("missing input for %s", field.name)
@@ -526,7 +532,7 @@ func (h *Hub) graphMutation(r *http.Request, field hubGraphField, actor string) 
 			break
 		}
 	}
-	if repo == nil {
+	if repo == nil || !auth.allows(repo) {
 		return nil, fmt.Errorf("could not resolve the repository or pull request for %s", field.name)
 	}
 	var method, path string

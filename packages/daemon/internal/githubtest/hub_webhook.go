@@ -44,6 +44,26 @@ func (h *Hub) Deliveries() []HubDelivery {
 	return out
 }
 
+// WebhookState reports the first delivery the receiver never accepted, without its
+// payload, and how many deliveries are queued or being sent. A failed delivery stops
+// the queue, so no later delivery is sent.
+func (h *Hub) WebhookState() (failed *HubDelivery, unsent int) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, delivery := range h.deliveries {
+		if delivery.Status < 200 || delivery.Status >= 300 || delivery.Error != "" {
+			delivery.Payload = nil
+			failed = &delivery
+			break
+		}
+	}
+	unsent = len(h.pending)
+	if h.sending {
+		unsent++
+	}
+	return failed, unsent
+}
+
 func (h *Hub) pullHook(g *hubRepository, pull PullRequest, action, actor, before string) {
 	extra := map[string]any{}
 	if before != "" {
@@ -97,10 +117,12 @@ func (h *Hub) sendWebhooks() {
 		next := h.pending[0]
 		h.pending[0] = hubPendingDelivery{}
 		h.pending = h.pending[1:]
+		h.sending = true
 		h.mu.Unlock()
 		accepted := next.deliverWithRetry(client)
 		h.mu.Lock()
 		h.deliveries = append(h.deliveries, next.HubDelivery)
+		h.sending = false
 		h.mu.Unlock()
 		if !accepted {
 			return

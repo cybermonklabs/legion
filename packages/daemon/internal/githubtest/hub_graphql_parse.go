@@ -7,7 +7,7 @@ import (
 	"strings"
 )
 
-var hubGraphToken = regexp.MustCompile(`^(?:[\s,]+|#[^\r\n]*|"""(?:[^"\\]|\\.|"[^"@]|""[^"])*?"""|"(?:[^"\\]|\\.)*"|\.\.\.|[_A-Za-z][_0-9A-Za-z]*|-?[0-9]+(?:\.[0-9]+)?|[!$():={}\[\]@|&])`)
+var hubGraphToken = regexp.MustCompile(`^(?:[\s,]+|#[^\r\n]*|"""(?:[^"\\]|\\.|"[^"]|""[^"])*?"""|"(?:[^"\\]|\\.)*"|\.\.\.|[_A-Za-z][_0-9A-Za-z]*|-?[0-9]+(?:\.[0-9]+)?|[!$():={}\[\]@|&])`)
 
 type hubGraphField struct {
 	name, key, fragment string

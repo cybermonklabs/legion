@@ -10,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -27,42 +26,27 @@ func TestSingleNodeRelayControlLive(t *testing.T) {
 	fixtureenv.Live(t)
 	singleNodeVerdict(t, "relay-control")
 	singleNodeTestInputs(t, "relay-control")
-	s := startSingleNodeServices(t, true)
+	const owner, repository, branch = "acme", "relay-probe", "legion/relay-control"
+	hub := newDeliveryHub(t, owner+"/"+repository, true)
+	r := &deliveryRig{t: t, hub: hub, repository: owner + "/" + repository, evidence: singleNodeEvidence(t),
+		secretFiles: []string{hub.AppKeyFile(deliveryImplementApp), hub.AppKeyFile(deliveryReviewApp)}}
+	r.githubClient = r.githubHTTPClient()
+	r.env = append(fixtureenv.Isolated(t.TempDir()), hub.Env()...)
+	r.env = append(r.env, "GIT_ALLOW_PROTOCOL=file:https", "CURL_CA_BUNDLE="+hub.CAFile(), "ALL_PROXY=", "all_proxy=")
+	r.repo = hub.Repository(owner, repository, "main")
+	if os.Getenv("LEGION_E2E_PLANT_GITHUB_REQUEST") == "1" {
+		t.Cleanup(r.collectDeliveryEvidence)
+		r.plantGitHubRequest()
+	}
 	if os.Getenv("LEGION_TEST_PG_DSN") == "" {
 		t.Skip("relay-control UNKNOWN: LEGION_TEST_PG_DSN is missing for the isolated Dispatch database")
 	}
-	const owner, repository, branch = "acme", "relay-probe", "legion/relay-control"
-	hub := githubtest.NewHub(t, githubtest.HubSpec{
-		CI: true, Installations: map[string]int64{owner: 77},
-		Apps: []githubtest.HubApp{{Slug: deliveryImplementApp, ID: 1}, {Slug: deliveryReviewApp, ID: 2}},
-	})
-	for _, endpoint := range []string{s.listenerURL, s.natsURL} {
-		u, err := url.Parse(endpoint)
-		if err != nil {
-			t.Fatal(err)
-		}
-		hub.AllowDirect(u.Hostname())
-	}
-	hub.SetWebhook(s.webhookURL, s.webhookSecret)
-	r := &deliveryRig{t: t, hub: hub, repository: owner + "/" + repository,
-		envoyToken: s.envoyToken, webhookSecret: s.webhookSecret, evidence: singleNodeEvidence(t),
-		secretFiles: []string{hub.AppKeyFile(deliveryImplementApp), hub.AppKeyFile(deliveryReviewApp), s.accountFile}}
-	r.githubClient = r.githubHTTPClient()
-	r.env = append(fixtureenv.Isolated(t.TempDir()), hub.Env()...)
-	r.env = append(r.env, "GIT_ALLOW_PROTOCOL=file:https", "ALL_PROXY=", "all_proxy=")
-	r.repo = hub.Repository(owner, repository, "main")
+	s := startSingleNodeServices(t, true, hub)
 	t.Cleanup(r.collectDeliveryEvidence)
-	dispatchEnv := append(hub.Env(), singleNodeDispatchAppEnv(t, hub)...)
-	dispatchEnv = append(dispatchEnv, "ENVOY_URL="+s.listenerURL, "ENVOY_TOKEN="+s.envoyToken,
-		"ENVOY_ACCOUNT_TOKEN_FILE="+s.accountFile, "ALL_PROXY=", "all_proxy=")
-	r.dispatch = startScratchDispatchOn(t, scratchDispatchOptions{
-		root: s.source, binary: singleNodeEnvoyBinary(t, s.source, "dispatch"), natsURL: s.natsURL, env: dispatchEnv,
-		log: r.openLog("dispatch.log", nil),
-	})
-	if os.Getenv("LEGION_E2E_PLANT_GITHUB_REQUEST") == "1" {
-		r.plantGitHubRequest()
-	}
-	defer func() {
+	t.Cleanup(func() {
+		if s.stopListener != nil {
+			s.stopListener()
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		if log, err := s.listenerLog(ctx); err != nil {
@@ -70,7 +54,18 @@ func TestSingleNodeRelayControlLive(t *testing.T) {
 		} else {
 			r.writeEvidence("logs/listener.log", log)
 		}
-	}()
+	})
+	r.env = append(r.env, hub.Env()...)
+	r.envoyToken, r.webhookSecret = s.envoyToken, s.webhookSecret
+	r.secretFiles = append(r.secretFiles, s.accountFile)
+	hub.SetWebhook(s.webhookURL, s.webhookSecret)
+	dispatchEnv := append(hub.Env(), singleNodeDispatchAppEnv(t, hub)...)
+	dispatchEnv = append(dispatchEnv, "ENVOY_URL="+s.listenerURL, "ENVOY_TOKEN="+s.envoyToken,
+		"ENVOY_ACCOUNT_TOKEN_FILE="+s.accountFile, "ALL_PROXY=", "all_proxy=")
+	r.dispatch = startScratchDispatchOn(t, scratchDispatchOptions{
+		root: s.source, binary: singleNodeEnvoyBinary(t, s.source, "dispatch", hub), natsURL: s.natsURL, env: dispatchEnv,
+		log: r.openLog("dispatch.log", nil),
+	})
 	singleNodeRepositoryCleanup(t, r)
 	conn := singleNodePostgres(t, r.dispatch.database)
 	before, err := s.js.ConsumerInfo("ENVOY_CI_RECEIPTS", "dispatch-ci-receipts")

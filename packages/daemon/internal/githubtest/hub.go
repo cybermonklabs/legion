@@ -65,8 +65,11 @@ type Hub struct {
 	requests, unserved []HubRequest
 	webhookCond        *sync.Cond
 	pending            []hubPendingDelivery
+	sending            bool
 	deliveries         []HubDelivery
 	closed             bool
+	rateWindow         time.Time
+	rateUsed           map[string]int
 
 	guardMu     sync.Mutex
 	allow       []string
@@ -210,6 +213,7 @@ func (h *Hub) serve(writer http.ResponseWriter, r *http.Request) {
 		handled = h.serveGit(w, r, auth)
 	case "api.github.com":
 		w.Header().Set("Content-Type", "application/json")
+		h.rateHeaders(w.Header(), r, auth, at)
 		handled = h.serveAPI(w, r, auth)
 	}
 	if w.status == 0 {

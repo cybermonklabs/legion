@@ -1,11 +1,14 @@
 package daemon
 
 import (
+	"bytes"
 	"cmp"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io/fs"
+	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -192,4 +195,68 @@ func singleNodeClaimFixture(t *testing.T) []api.OperatorClaim {
 		t.Fatal(err)
 	}
 	return claims
+}
+
+var deliverySecretShapes = regexp.MustCompile(`(?:ghs_[-A-Za-z0-9_]+_[0-9]+|scratch-broker-token-[A-Z2-7]+|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+|-----BEGIN (?:RSA )?PRIVATE KEY-----[\s\S]*?-----END (?:RSA )?PRIVATE KEY-----)`)
+
+func scanEvidenceSecrets(root string, secrets []string) ([]string, error) {
+	var leaks []string
+	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil || !entry.Type().IsRegular() {
+			return err
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		clean := deliverySecretShapes.ReplaceAll(data, []byte("[credential removed]"))
+		for _, secret := range secrets {
+			if secret != "" {
+				clean = bytes.ReplaceAll(clean, []byte(secret), []byte("[credential removed]"))
+			}
+		}
+		if !bytes.Equal(data, clean) {
+			leaks = append(leaks, path)
+			return os.WriteFile(path, clean, 0o600)
+		}
+		return nil
+	})
+	return leaks, err
+}
+
+func TestSingleNodeScanEvidenceSecrets(t *testing.T) {
+	t.Parallel()
+	const secret = "fixture-model-key"
+	for _, test := range []struct {
+		name, body, want string
+		leak             bool
+	}{
+		{"planted", "model=fixture-model-key app=ghs_fixture_123\n", "model=[credential removed] app=[credential removed]\n", true},
+		{"clean", "model=redacted app=redacted\n", "model=redacted app=redacted\n", false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			root := t.TempDir()
+			dir := filepath.Join(root, "logs")
+			if err := os.Mkdir(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(dir, "worker.log")
+			if err := os.WriteFile(path, []byte(test.body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			var wantLeaks []string
+			if test.leak {
+				wantLeaks = []string{path}
+			}
+			leaks, err := scanEvidenceSecrets(root, []string{secret, ""})
+			if err != nil || !slices.Equal(leaks, wantLeaks) {
+				t.Fatalf("scan found %v, %v, want %v", leaks, err, wantLeaks)
+			}
+			body, err := os.ReadFile(path)
+			if err != nil || string(body) != test.want {
+				t.Fatalf("scanned file contents %q, %v, want %q", body, err, test.want)
+			}
+		})
+	}
 }

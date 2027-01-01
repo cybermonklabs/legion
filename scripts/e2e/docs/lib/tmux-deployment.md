@@ -7,7 +7,7 @@ The scratch Legion deployment a stage proof on tmux runs its daemon in, which [`
 drop_role_environment
 ```
 
-Sourcing it sources [`lib/airlock.sh`](./airlock.md#libairlocksh), the daemon's airlock run.
+Sourcing it sources [`lib/airlock.sh`](./airlock.md#libairlocksh), the daemon's airlock run and the guard on its grant.
 Its other functions call [`lib/rig.sh`](./rig.md#librigsh), `lib/dispatch-identity.sh`, [`lib/dispatch-broker.sh`](./dispatch-broker.md#libdispatch-brokersh), [`lib/workflow.sh`](./workflow.md#libworkflowsh) and `lib/nats-server.sh`, which the proof sources before it calls them.
 A proof keeps its own `legion.yaml` (`write_legion_config`) and its own `agent_descendant`, the pane's agent the watcher reads, since the Claude Code proof puts its implementer on Claude Code.
 

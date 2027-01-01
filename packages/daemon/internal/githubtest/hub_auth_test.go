@@ -17,7 +17,8 @@ func TestHubVerifiesAppJWTAndAttributesReview(t *testing.T) {
 	const api = "https://api.github.com"
 	h := NewHub(t, HubSpec{Apps: []HubApp{{Slug: "legion-review", ID: 17}, {Slug: "legion-implement", ID: 18}}, Installations: map[string]int64{"acme": 42}})
 	g := h.Repository("acme", "widgets", "main")
-	h.Repository("acme", "other", "main")
+	other := h.Repository("acme", "other", "main")
+	other.Commit(t, "app-patch", map[string]string{"patch": "other file"}, "Patch other")
 	g.Commit(t, "app-patch", map[string]string{"patch": "new file"}, "Patch")
 	client := hubTestClient(t, h)
 	jwt := func(slug string) string {
@@ -57,6 +58,42 @@ func TestHubVerifiesAppJWTAndAttributesReview(t *testing.T) {
 	graphql := hubCallAs(t, client, lease.Token, "POST", api+"/graphql", `{"query":"{viewer{login}}"}`, 200)
 	if !bytes.Contains(graphql, []byte(`"login":"legion-review[bot]"`)) {
 		t.Fatalf("unexpected viewer: %s", graphql)
+	}
+	// GraphQL keeps the token's repository scope: the other repository reads as missing
+	// and refuses writes, while the granted repository still answers (the control).
+	graphID := func(token, name string) string {
+		t.Helper()
+		answer := hubCallAs(t, client, token, "POST", api+"/graphql", `{"query":"{repository(owner:\"acme\",name:\"`+name+`\"){id}}"}`, 200)
+		var out struct {
+			Data struct{ Repository *struct{ ID string } }
+		}
+		if err := json.Unmarshal(answer, &out); err != nil {
+			t.Fatalf("unexpected repository answer: %s (%v)", answer, err)
+		}
+		if out.Data.Repository == nil {
+			return ""
+		}
+		return out.Data.Repository.ID
+	}
+	otherID, widgetsID := graphID(valid, "other"), graphID(lease.Token, "widgets")
+	if otherID == "" || widgetsID == "" {
+		t.Fatalf("control: the app reads acme/other (%q) and the token reads acme/widgets (%q)", otherID, widgetsID)
+	}
+	if id := graphID(lease.Token, "other"); id != "" {
+		t.Fatalf("a token scoped to widgets read acme/other over GraphQL: %s", id)
+	}
+	node := func(id string) []byte {
+		return hubCallAs(t, client, lease.Token, "POST", api+"/graphql", `{"query":"{node(id:\"`+id+`\"){id}}"}`, 200)
+	}
+	if answer := node(otherID); !bytes.Contains(answer, []byte(`"node":null`)) {
+		t.Fatalf("a token scoped to widgets read acme/other's node: %s", answer)
+	}
+	if answer := node(widgetsID); !bytes.Contains(answer, []byte(widgetsID)) {
+		t.Fatalf("control: the token cannot read its own repository's node: %s", answer)
+	}
+	create := `{"query":"mutation{createPullRequest(input:{repositoryId:\"` + otherID + `\",headRefName:\"app-patch\",baseRefName:\"main\",title:\"X\"}){pullRequest{number}}}"}`
+	if answer := hubCallAs(t, client, lease.Token, "POST", api+"/graphql", create, 200); !bytes.Contains(answer, []byte(`"errors"`)) {
+		t.Fatalf("a token scoped to widgets opened a pull request in acme/other over GraphQL: %s", answer)
 	}
 	if !slices.ContainsFunc(h.Requests(), func(req HubRequest) bool {
 		return strings.HasSuffix(req.Path, "/reviews") && req.Actor == "legion-review[bot]" && req.TokenKind == "installation" && req.Status == 200

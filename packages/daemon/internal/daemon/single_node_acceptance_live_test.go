@@ -82,7 +82,8 @@ func singleNodeRig(t *testing.T, ci bool, options deliveryRigOptions) (*delivery
 	t.Setenv("RUSTUP_HOME", homes["RUSTUP_HOME"])
 	t.Setenv("CARGO_HOME", homes["CARGO_HOME"])
 	options.WithoutDesignGate = true
-	s := startSingleNodeServices(t, ci)
+	options.Hub = newDeliveryHub(t, options.Repository, ci)
+	s := startSingleNodeServices(t, ci, options.Hub)
 	options.Source, options.NATSURL, options.ListenerURL, options.WebhookURL = s.source, s.natsURL, s.listenerURL, s.webhookURL
 	options.EnvoyToken, options.WebhookSecret = s.envoyToken, s.webhookSecret
 	options.EnvoyAccountTokenFile = s.accountFile
