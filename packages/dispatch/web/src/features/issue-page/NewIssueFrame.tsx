@@ -13,6 +13,7 @@ import { DetailsSlot } from "./slots/details";
 import { HeaderSlot } from "./slots/header";
 import { IssueWritesProvider } from "./useIssueHeaderWrites";
 
+export { DecisionsPartsPanel } from "./DecisionsPartsPanel";
 export { ChildrenSection } from "./IssueChildrenSection";
 export { NewIssueTabs } from "./NewIssueTabs";
 export { PAGE_WORDS } from "./NoTooltips";

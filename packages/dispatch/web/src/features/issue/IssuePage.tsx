@@ -325,6 +325,7 @@ function useBodyUnderDetails(address: IssueRoute, detailsHoldHistory: boolean): 
 }
 
 function IssueDetail({
+  Decisions,
   Frame,
   OverPanels,
   TabRow,
@@ -767,12 +768,23 @@ function IssueDetail({
       >
         {decisionsInTree}
         {activatedTabs.decisions && treeViews !== "wait" ? (
-          <DecisionsPanel
-            besideTree={treeViews !== "today"}
-            artifacts={issue.data?.artifacts ?? []}
-            isClosed={isClosed}
-            issueKey={issueKey}
-          />
+          Decisions === undefined ? (
+            <DecisionsPanel
+              besideTree={treeViews !== "today"}
+              artifacts={issue.data?.artifacts ?? []}
+              isClosed={isClosed}
+              issueKey={issueKey}
+            />
+          ) : (
+            <React.Suspense fallback={null}>
+              <Decisions
+                besideTree={treeViews !== "today"}
+                artifacts={issue.data?.artifacts ?? []}
+                isClosed={isClosed}
+                issueKey={issueKey}
+              />
+            </React.Suspense>
+          )
         ) : null}
       </KeptPanel>
       {activatedTabs.threads ? (

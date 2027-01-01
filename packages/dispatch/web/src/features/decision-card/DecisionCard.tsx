@@ -110,6 +110,7 @@ export interface CardDecision {
   readonly change?: CardDecisionChange;
   readonly changed_at: string | null;
   readonly decided_by?: Actor;
+  readonly declined_by?: Actor;
   readonly heading: string;
   readonly kept_by?: Actor;
   readonly kind: "agent" | "person";
@@ -245,13 +246,15 @@ export function DecisionCard({
   const authorMark = decision.decided_by === undefined ? marks?.pageChrome : marks?.authorText;
   const state = decision.replaced
     ? { words: DECISION_STATE_WORDS.replaced }
-    : authorLine && decision.change !== undefined
-      ? { name: agentText.author(decision.change.author), words: DECISION_STATE_WORDS.changed_by }
-      : decision.waiting_review
-        ? { words: DECISION_STATE_WORDS.waiting_review }
-        : decision.kept_by === undefined
-          ? undefined
-          : { name: agentText.author(decision.kept_by), words: DECISION_STATE_WORDS.kept_by };
+    : decision.declined_by !== undefined
+      ? { name: agentText.author(decision.declined_by), words: DECISION_STATE_WORDS.declined_by }
+      : authorLine && decision.change !== undefined
+        ? { name: agentText.author(decision.change.author), words: DECISION_STATE_WORDS.changed_by }
+        : decision.waiting_review
+          ? { words: DECISION_STATE_WORDS.waiting_review }
+          : decision.kept_by === undefined
+            ? undefined
+            : { name: agentText.author(decision.kept_by), words: DECISION_STATE_WORDS.kept_by };
   const text: DecisionText =
     decision.kind === "person" && decision.answer !== undefined
       ? { markdown: decision.answer, wholeText: decision.whole_text }
@@ -386,6 +389,7 @@ export function DecisionCard({
 }
 
 interface CardButtonProps {
+  readonly act?: "change" | "keep";
   readonly children: string;
   readonly expanded?: boolean;
   readonly look: keyof typeof PAGE_BUTTONS;
@@ -399,6 +403,7 @@ interface CardButtonProps {
 }
 
 function CardButton({
+  act,
   children,
   expanded,
   look,
@@ -415,6 +420,7 @@ function CardButton({
     return (
       <Button
         aria-expanded={expanded}
+        data-decision-act={act}
         onClick={onClick}
         pending={pending}
         ref={ref}
@@ -433,6 +439,7 @@ function CardButton({
       aria-busy={pending || undefined}
       aria-disabled={pending || undefined}
       aria-expanded={expanded}
+      data-decision-act={act}
       className={PAGE_BUTTONS[look]}
       disabled={!pending && refused !== undefined}
       onClick={pending ? undefined : onClick}
@@ -486,6 +493,7 @@ function DecisionActs({
       <div className="flex gap-2">
         {keep === undefined ? null : (
           <CardButton
+            act="keep"
             look="secondary-compact"
             marks={marks}
             onClick={(event) => {
@@ -500,6 +508,7 @@ function DecisionActs({
         )}
         {change === undefined ? null : (
           <CardButton
+            act="change"
             expanded={changing}
             look="secondary-compact"
             marks={marks}

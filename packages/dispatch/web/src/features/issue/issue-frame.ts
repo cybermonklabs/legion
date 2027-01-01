@@ -2,6 +2,7 @@ import type { Artifact, IssueDetails, UserIssueState } from "@legion/contracts";
 import type { ComponentType } from "react";
 import type { DashboardPage } from "../dashboard/WaitingList";
 import type { IssueRoute, IssueTab } from "../refs/page-routes";
+import type { DecisionsPanelProps } from "./DecisionsPanel";
 import type { IssueTabRowProps } from "./issue-tab-list";
 
 export interface IssueHead {
@@ -31,6 +32,7 @@ export interface IssueFrameProps {
  * page gives it, and holds no panel, so a change of frame leaves the panels mounted.
  */
 export interface IssuePageFrame {
+  readonly Decisions?: ComponentType<DecisionsPanelProps>;
   readonly Frame: ComponentType<IssueFrameProps>;
   /** What stands between the tabs and the panels. */
   readonly OverPanels?: ComponentType<IssueOverPanelsProps>;

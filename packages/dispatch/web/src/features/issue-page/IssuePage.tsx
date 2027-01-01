@@ -20,6 +20,9 @@ function importNewFrame() {
 
 const FRAMES: Readonly<Record<IssuePageChoice, IssuePageFrame>> = {
   outline: {
+    Decisions: lazy(() =>
+      importNewFrame().then((frame) => ({ default: frame.DecisionsPartsPanel }))
+    ),
     Frame: lazy(importNewFrame),
     TabRow: lazy(() => importNewFrame().then((frame) => ({ default: frame.NewIssueTabs }))),
     OverPanels: lazy(() => importNewFrame().then((frame) => ({ default: frame.ChildrenSection }))),
