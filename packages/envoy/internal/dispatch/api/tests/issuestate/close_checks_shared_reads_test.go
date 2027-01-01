@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
@@ -19,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -433,16 +433,17 @@ func TestAStateWriteReadsGitHubAgainOnceItsDocumentHasSettled(t *testing.T) {
 
 func TestACloseReadsACheckThatIsStoredAndNotYetInTheOpenDocument(t *testing.T) {
 	t.Parallel()
-	byRoute := func(route closeRoute) func(*testing.T, testserver.CloseRig) *httptest.ResponseRecorder {
-		return func(t *testing.T, rig testserver.CloseRig) *httptest.ResponseRecorder {
-			return route.send(t, rig.Handler, rig.Issue, "done")
+	const unpassed = "d1 (no, no_result)"
+	refusedOn := func(route closeRoute) func(*testing.T, testserver.CloseRig) {
+		return func(t *testing.T, rig testserver.CloseRig) {
+			apitest.RequireRefused(t, route.send(t, rig.Handler, rig.Issue, "done"), http.StatusConflict, apitest.CloseCheckNotPassing, unpassed)
 		}
 	}
-	for name, sendClose := range map[string]func(*testing.T, testserver.CloseRig) *httptest.ResponseRecorder{
-		"PATCH":           byRoute(patchRoute),
-		"the state route": byRoute(stateRoute),
-		"the close route": func(t *testing.T, rig testserver.CloseRig) *httptest.ResponseRecorder {
-			return rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t))
+	for name, closeRefused := range map[string]func(*testing.T, testserver.CloseRig){
+		"PATCH":           refusedOn(patchRoute),
+		"the state route": refusedOn(stateRoute),
+		"the close route": func(t *testing.T, rig testserver.CloseRig) {
+			testserver.WantCloseRefused(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), apicode.CloseCheckPending, unpassed)
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -458,10 +459,7 @@ func TestACloseReadsACheckThatIsStoredAndNotYetInTheOpenDocument(t *testing.T) {
 				database: rig.Database, handler: rig.Handler, closing: documents, cases: map[string]string{"verification.md": verification},
 			}
 			parked.parkAWrite(t, "verification.md", apitest.CloseDocumentCheck)
-			response := sendClose(t, rig)
-			if response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), "d1") {
-				t.Errorf("the close answered %d %s, want %d and d1 named", response.Code, response.Body.String(), http.StatusConflict)
-			}
+			closeRefused(t, rig)
 			if now := rig.Status(t); now != before {
 				t.Errorf("the issue is %s after the close, want %s", now, before)
 			}

@@ -1085,9 +1085,6 @@ func (s *Service) scheduleSettleAfterLocked(room string, state *roomState, delay
 			s.releaseIfUnused(room)
 			s.retireSettlementRoom(room)
 		}()
-		if s.stopping.Load() {
-			return
-		}
 		leave, err := s.takeSettleLine(room)
 		if err != nil {
 			if s.serving.Err() == nil {
@@ -1139,6 +1136,12 @@ func (s *Service) stopSettleTimer(timer clock.Timer) bool {
 func (s *Service) takeOverSettlementLocked(state *roomState) bool {
 	stopped := s.stopSettleTimer(state.settle)
 	return stopped || s.isSettleTimerArmed(state.settle) || state.settling > 0
+}
+
+func (s *Service) supersedeSettlementLocked(state *roomState) bool {
+	state.roomGeneration = s.nextRoomGeneration()
+	state.settleFailures = 0
+	return s.takeOverSettlementLocked(state)
 }
 
 func (s *Service) takeSettleTimer(timer clock.Timer) bool {
@@ -1571,13 +1574,11 @@ func (s *Service) reserveRoomCloseLocked(room string, state *roomState, live *cr
 	}
 	state.reloading = true
 	state.reservedFor = live
-	state.roomGeneration = s.nextRoomGeneration()
-	state.settleFailures = 0
 	return roomCloseReservation{
 		room:           room,
 		state:          state,
 		live:           live,
-		owesSettlement: s.takeOverSettlementLocked(state),
+		owesSettlement: s.supersedeSettlementLocked(state),
 	}, true
 }
 
@@ -1948,9 +1949,7 @@ func (s *Service) recordIssueChangeLocked(state *roomState, read issueRead) issu
 		}
 	}
 	if change.changed && !change.open {
-		state.roomGeneration = s.nextRoomGeneration()
-		state.settleFailures = 0
-		change.owes = s.takeOverSettlementLocked(state)
+		change.owes = s.supersedeSettlementLocked(state)
 	}
 	return change
 }
@@ -2064,9 +2063,7 @@ func (s *Service) evictFailed(room string, state *roomState) error {
 func (s *Service) invalidateForEviction(room string) *roomState {
 	state := s.lockExistingState(room)
 	if state != nil {
-		state.roomGeneration = s.nextRoomGeneration()
-		state.settleFailures = 0
-		s.stopSettleTimer(state.settle)
+		s.supersedeSettlementLocked(state)
 		s.unlockState(room, state)
 	}
 	return state
