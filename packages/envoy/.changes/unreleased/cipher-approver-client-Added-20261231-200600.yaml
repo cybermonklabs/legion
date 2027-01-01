@@ -6,6 +6,8 @@ body: |-
   Each answer carries its typed body and the broker's own bytes, and each refusal its status, code
   and `Retry-After`. `Approver.Capabilities` reads from the broker's OAuth metadata whether it serves
   the device grant and the Dispatch sign-in, and keeps the last good answer while a read fails.
+  `Approver.TellLosses` tells the broker who lost access: it waits up to 20 seconds, follows no
+  redirect, and takes only the broker's 204 as a yes.
   `cipherwire` gains the request bodies of these routes. `cipher-devrelay` uses the client.
 time: 2026-12-31T20:06:00Z
 custom:

@@ -1,6 +1,7 @@
 package ciphercontrol_test
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -10,6 +11,7 @@ import (
 	"reflect"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/ciphercontrol"
 	"github.com/sjawhar/envoy/cipherwire"
@@ -71,6 +73,7 @@ func TestEachCallSendsItsRouteAndItsWireBody(t *testing.T) {
 		method, path string
 		body         string
 		browser      []string
+		status       int
 		answer       string
 		read         any
 	}{
@@ -172,9 +175,19 @@ func TestEachCallSendsItsRouteAndItsWireBody(t *testing.T) {
 			method: http.MethodPost, path: "/v1/person-signins/s1/revoke", body: `{"person":"ada@example.com"}`,
 			answer: `{"state":"revoked","tokens_ended":2}`, read: cipherwire.PersonSignInRevokedResponse{State: "revoked", TokensEnded: 2},
 		},
+		"tell of losses": {
+			call: func(ctx context.Context, a *ciphercontrol.Approver) outcome {
+				return outcome{err: a.TellLosses(ctx, cipherwire.AccessLosses{Losses: []cipherwire.AccessLoss{{
+					ID: "l1", Person: "ada@example.com", Project: "PRIV", RecordedAt: time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC),
+				}}})}
+			},
+			method: http.MethodPost, path: "/v1/access-losses",
+			body:   `{"losses":[{"id":"l1","person":"ada@example.com","project":"PRIV","recorded_at":"2026-12-31T12:00:00Z"}]}`,
+			status: http.StatusNoContent,
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			approver, got := broker(t, answering(http.StatusOK, row.answer))
+			approver, got := broker(t, answering(cmp.Or(row.status, http.StatusOK), row.answer))
 			answer := row.call(t.Context(), approver)
 			if answer.err != nil {
 				t.Fatal(answer.err)

@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -301,6 +302,10 @@ func shape(name string, value any) string {
 const (
 	unknownRecord = "0000000000000000000000000000000000000000000000000000000000000000"
 	unknownUUID   = "00000000-0000-4000-8000-000000000000"
+
+	accessLosses = "/v1/access-losses"
+	oneLoss      = `{"losses":[{"id":"` + unknownUUID + `","person":"loser-4@example.com","project":"LOST","recorded_at":"2026-09-27T00:00:00Z"}]}`
+	mostBytes    = 1 << 20
 )
 
 func decision(approver, code string, scopes ...string) cipherwire.DecideRequest {
@@ -369,6 +374,27 @@ func signIns(t *testing.T, b half, person string) reply {
 func revokeSignIn(t *testing.T, b half, signInID, person string) reply {
 	t.Helper()
 	return said[cipherwire.PersonSignInRevokedResponse](t)(b.base().approver().RevokeSignIn(t.Context(), signInID, person))
+}
+
+func loss(person, project string) cipherwire.AccessLoss {
+	return cipherwire.AccessLoss{ID: uuid.NewString(), Person: person, Project: project, RecordedAt: time.Now()}
+}
+
+func manyLosses(count int) []cipherwire.AccessLoss {
+	many := make([]cipherwire.AccessLoss, count)
+	for i := range many {
+		many[i] = loss("loser-3@example.com", "LOST")
+	}
+	return many
+}
+
+func tell(t *testing.T, b half, losses ...cipherwire.AccessLoss) reply {
+	t.Helper()
+	encoded, err := json.Marshal(cipherwire.AccessLosses{Losses: losses})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b.base().post(t, accessLosses, string(encoded))
 }
 
 func workerTrade(t *testing.T, b half) url.Values {
@@ -880,6 +906,49 @@ var conformance = []struct {
 	}},
 	{"revoke a sign-in: no person", "400 PERSON_REQUIRED", func(t *testing.T, b half) reply {
 		return revokeSignIn(t, b, unknownUUID, "")
+	}},
+
+	{"losses: a person's in a project, a limited person's and a project's", "204 null", func(t *testing.T, b half) reply {
+		limited := loss("loser-1@example.com", "")
+		limited.Limited = true
+		return tell(t, b, loss("loser-1@example.com", "LOST"), limited, loss("", "LOST"))
+	}},
+	{"losses: told a second time", "204 null", func(t *testing.T, b half) reply {
+		one := loss("loser-2@example.com", "LOST")
+		tell(t, b, one)
+		return tell(t, b, one)
+	}},
+	{"losses: one that names nobody, under an id that is no UUID", "204 null", func(t *testing.T, b half) reply {
+		odd := loss("", "")
+		odd.ID = "odd"
+		return tell(t, b, odd)
+	}},
+	{"losses: the most that one request tells", "204 null", func(t *testing.T, b half) reply {
+		return tell(t, b, manyLosses(cipherwire.MaxAccessLosses)...)
+	}},
+	{"losses: one more than the most", "400 INVALID_LOSSES", func(t *testing.T, b half) reply {
+		return tell(t, b, manyLosses(cipherwire.MaxAccessLosses+1)...)
+	}},
+	{"losses: none", "400 INVALID_LOSSES", func(t *testing.T, b half) reply {
+		return tell(t, b)
+	}},
+	{"losses: a member that no loss has", "400 INVALID_LOSSES", func(t *testing.T, b half) reply {
+		return b.base().post(t, accessLosses, `{"losses":[{"team":"LOST"}]}`)
+	}},
+	{"losses: a body that is a list", "400 INVALID_LOSSES", func(t *testing.T, b half) reply {
+		return b.base().post(t, accessLosses, `[]`)
+	}},
+	{"losses: two bodies", "400 INVALID_LOSSES", func(t *testing.T, b half) reply {
+		return b.base().post(t, accessLosses, oneLoss+oneLoss)
+	}},
+	{"losses: a body of the most bytes", "204 null", func(t *testing.T, b half) reply {
+		return b.base().post(t, accessLosses, oneLoss+strings.Repeat(" ", mostBytes-len(oneLoss)))
+	}},
+	{"losses: a body of one byte more", "413 REQUEST_TOO_LARGE", func(t *testing.T, b half) reply {
+		return b.base().post(t, accessLosses, oneLoss+strings.Repeat(" ", mostBytes+1-len(oneLoss)))
+	}},
+	{"losses: no bearer", "401 ACCOUNT_TOKEN_INVALID", func(t *testing.T, b half) reply {
+		return server{url: b.base().url}.post(t, accessLosses, oneLoss)
 	}},
 
 	{"metadata", "200 {device_authorization_endpoint:string dpop_signing_alg_values_supported:[ES256] " +

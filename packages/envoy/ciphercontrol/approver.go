@@ -12,12 +12,18 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/sjawhar/envoy/cipherwire"
 )
 
-// Approver reads and decides what waits on a person. The broker takes the person's login on the
-// caller's word, so a caller names only a person it has authenticated itself.
+// LossesTimeout is TellLosses's own limit, in place of the client's. The broker can wait for a lock
+// before it ends anything, and a request that is cut off starts from the beginning.
+const LossesTimeout = 20 * time.Second
+
+// Approver reads and decides what waits on a person, and tells the broker who lost access. The
+// broker takes the person's login on the caller's word, so a caller names only a person it has
+// authenticated itself.
 type Approver struct {
 	url      string
 	token    func() (string, error)
@@ -45,7 +51,8 @@ func (a Answer[T]) Read() (T, error) {
 	return read, nil
 }
 
-// RefusedError is an answer that is not 2xx.
+// RefusedError is an answer that is not 2xx. TellLosses also answers it, with Status alone, for a
+// 2xx that is no 204.
 type RefusedError struct {
 	Status int
 	// Refusal is empty where the body is no refusal of the broker's, such as a proxy's page.
@@ -138,6 +145,25 @@ func (a *Approver) RevokeSignIn(ctx context.Context, signInID, person string) (A
 	return post[cipherwire.PersonSignInRevokedResponse](ctx, a, "/v1/person-signins/"+url.PathEscape(signInID)+"/revoke", cipherwire.RevokePersonSignInRequest{Person: person}, false)
 }
 
+// TellLosses tells the broker of losses. A nil error is the broker's yes to each of them, which is a
+// 204 from the broker's own address alone: something else can answer any other success in its place,
+// and a redirect would take the losses and the account token there.
+func (a *Approver) TellLosses(ctx context.Context, losses cipherwire.AccessLosses) error {
+	const path = "/v1/access-losses"
+	encoded, err := json.Marshal(losses)
+	if err != nil {
+		return fmt.Errorf("encode the body of POST %s: %w", path, err)
+	}
+	patient := *a.http
+	patient.Timeout = LossesTimeout
+	patient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	status, _, err := a.exchange(ctx, &patient, http.MethodPost, path, encoded, false)
+	if err == nil && status != http.StatusNoContent {
+		return &RefusedError{Status: status}
+	}
+	return err
+}
+
 func recordPath(recordID, action string) string {
 	return "/v1/credential-requests/" + url.PathEscape(recordID) + "/" + action
 }
@@ -157,13 +183,18 @@ func post[T any](ctx context.Context, a *Approver, path string, request any, bro
 }
 
 func (a *Approver) call(ctx context.Context, method, target string, body []byte, browser bool) (json.RawMessage, error) {
+	_, answer, err := a.exchange(ctx, a.http, method, target, body, browser)
+	return answer, err
+}
+
+func (a *Approver) exchange(ctx context.Context, client *http.Client, method, target string, body []byte, browser bool) (status int, answer json.RawMessage, err error) {
 	token, err := a.token()
 	if err != nil {
-		return nil, err
+		return 0, nil, err
 	}
 	request, err := http.NewRequestWithContext(ctx, method, a.url+target, bytes.NewReader(body))
 	if err != nil {
-		return nil, err
+		return 0, nil, err
 	}
 	request.Header.Set("Authorization", "Bearer "+token)
 	if body != nil {
@@ -172,19 +203,19 @@ func (a *Approver) call(ctx context.Context, method, target string, body []byte,
 	if browser {
 		request.Header.Set(cipherwire.HeaderApproverBrowser, "true")
 	}
-	response, err := a.http.Do(request)
+	response, err := client.Do(request)
 	if err != nil {
-		return nil, err
+		return 0, nil, err
 	}
 	defer response.Body.Close()
-	answer, err := io.ReadAll(response.Body)
+	answer, err = io.ReadAll(response.Body)
 	if err != nil {
-		return nil, fmt.Errorf("read the broker's answer to %s %s: %w", method, target, err)
+		return 0, nil, fmt.Errorf("read the broker's answer to %s %s: %w", method, target, err)
 	}
 	if response.StatusCode/100 != 2 {
 		// A body that is no refusal leaves Refusal empty, and Body still carries it.
 		refusal, _ := cipherwire.DecodeRefusal(answer)
-		return nil, &RefusedError{Status: response.StatusCode, Refusal: refusal, Body: answer, RetryAfter: response.Header.Get("Retry-After")}
+		return 0, nil, &RefusedError{Status: response.StatusCode, Refusal: refusal, Body: answer, RetryAfter: response.Header.Get("Retry-After")}
 	}
-	return answer, nil
+	return response.StatusCode, answer, nil
 }

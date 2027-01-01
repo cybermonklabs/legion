@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -537,4 +538,16 @@ func (b *Broker) revokeSignIn(r *http.Request) (any, error) {
 		}
 	}
 	return answer, nil
+}
+
+func (b *Broker) tellLosses(r *http.Request) (any, error) {
+	body, err := readBody[cipherwire.AccessLosses](r, "INVALID_LOSSES")
+	if err != nil {
+		return nil, err
+	}
+	if count := len(body.Losses); count == 0 || count > cipherwire.MaxAccessLosses {
+		return nil, refuse(http.StatusBadRequest, "INVALID_LOSSES", fmt.Sprintf("losses holds %d losses, and a request tells 1 to %d", count, cipherwire.MaxAccessLosses))
+	}
+	b.losses = append(b.losses, body.Losses...)
+	return nil, nil
 }

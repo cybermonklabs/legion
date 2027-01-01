@@ -256,6 +256,22 @@ func TestDecisionsAreReadBackRefusedOnesIncluded(t *testing.T) {
 	}
 }
 
+func TestLossesAreReadBackWhereTheBrokerTookThem(t *testing.T) {
+	t.Parallel()
+	b := openFake(t)(t).(*fakeHalf)
+	recorded := time.Date(2026, 9, 27, 8, 30, 0, 0, time.UTC)
+	inProject := cipherwire.AccessLoss{ID: "loss-1", Person: "ada@example.com", Project: "ACME", RecordedAt: recorded}
+	limited := cipherwire.AccessLoss{ID: "loss-2", Person: "ada@example.com", Limited: true, RecordedAt: recorded}
+	everybodys := cipherwire.AccessLoss{ID: "loss-3", Project: "ACME", RecordedAt: recorded}
+	tell(t, b, inProject, limited)
+	tell(t, b, manyLosses(cipherwire.MaxAccessLosses+1)...)
+	tell(t, b, everybodys)
+	tell(t, b, inProject)
+	if told, want := b.Losses(), []cipherwire.AccessLoss{inProject, limited, everybodys, inProject}; !slices.Equal(told, want) {
+		t.Errorf("the broker was told\n\t%+v\nwant\n\t%+v", told, want)
+	}
+}
+
 func TestARequestThatWaitsOnAnyoneIsInItsOperatorsInboxAndAnyoneDismissesIt(t *testing.T) {
 	t.Parallel()
 	broker, at := serve(t)
@@ -296,6 +312,7 @@ func TestResetDropsWhatWasPutInAndKeepsTokens(t *testing.T) {
 	b.Hold(owner, true)
 	b.ServeDeviceGrant(false)
 	deny(t, b, login.recordID, decision("eve@example.com", login.code), false)
+	tell(t, b, loss(owner, "ACME"))
 
 	b.Reset()
 
@@ -312,6 +329,9 @@ func TestResetDropsWhatWasPutInAndKeepsTokens(t *testing.T) {
 	}
 	if sent := b.Decisions(); len(sent) != 0 {
 		t.Errorf("after a reset the decisions are %+v, want none", sent)
+	}
+	if told := b.Losses(); len(told) != 0 {
+		t.Errorf("after a reset the losses are %+v, want none", told)
 	}
 	if capabilities, err := b.at.approver().Capabilities(t.Context()); err != nil || !capabilities.DeviceGrant || capabilities.DispatchSignIn {
 		t.Errorf("after a reset the client reads %+v, %v; want the device grant alone", capabilities, err)
