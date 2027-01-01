@@ -349,13 +349,13 @@ export function DefinePopover({
             ))}
           </div>
         ) : (
-          <div aria-label={defining} className="space-y-1.5 py-0.5" role="status">
+          <div aria-label={defining} className="space-y-2" role="status">
             <p className={prose}>{defining}</p>
             <div
-              className={`h-3 w-full animate-pulse rounded ${tooltips ? skeletonBg : ON_PAGE.skeleton}`}
+              className={`h-3 w-full animate-pulse rounded-md ${tooltips ? skeletonBg : ON_PAGE.skeleton}`}
             />
             <div
-              className={`h-3 w-4/5 animate-pulse rounded ${tooltips ? skeletonBg : ON_PAGE.skeleton}`}
+              className={`h-3 w-4/5 animate-pulse rounded-md ${tooltips ? skeletonBg : ON_PAGE.skeleton}`}
             />
           </div>
         )
@@ -380,12 +380,12 @@ export function DefinePopover({
       )}
       {!agentShown || agent?.session === undefined ? null : (
         <div
-          className={`mt-2.5 border-t pt-2.5 ${tooltips ? borderDefault : ON_PAGE.agentRule}`}
+          className={`mt-2 border-t pt-2 ${tooltips ? borderDefault : ON_PAGE.agentRule}`}
           data-define-agent={agent.state}
         >
           {}
           <p
-            className={`flex items-center gap-1.5 text-xs font-medium ${tooltips ? textMutedOnSurface : ON_PAGE.quiet}`}
+            className={`flex items-center gap-1 text-xs font-medium ${tooltips ? textMutedOnSurface : ON_PAGE.quiet}`}
           >
             <span
               aria-hidden="true"
