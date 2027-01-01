@@ -110,7 +110,7 @@ A hub can hold a stream `KV_envoy_waiting_items`, which the declared table does 
 Until then its limit of 4 GiB counts toward each server's `maxFileStoreGb`, and `fileStore` in the output of `envoy-infra topology list --json` leaves it out.
 
 The operator that [Purging the CI copy stream](#purging-the-ci-copy-stream) describes may list the streams and delete this one only while the hold row reads `held`, and only on a hub with no layout step.
-On a hub whose step moved the stream, only the operator user of the account that holds it may (`natsgrant.OperatorHeldIn`).
+On a hub with a layout step, only the operator user of the account that holds the stream may (`natsgrant.OperatorHeldIn`).
 There, put that user in the place of `service` in both commands: `operator-notifications` at `first-hold`, where the stream stands in `JETSTREAM`, and `operator-store` at `containment`, where it stands in `STORE` (`natslayout.OperatorUser`).
 
 1. List the streams:
@@ -1966,8 +1966,8 @@ The checks that compare a hub with the declared stores do not see it:
   The table never held this store, so `check` reports no difference for it, `apply` leaves it as it is, and `list` does not name it.
 
 - The layout steps placed it in `JETSTREAM` at the first hold and in `STORE` at the containment cut.
-  They place it nowhere now, so neither step moves it, and the render refuses no hub over it.
-  It stays in the account that holds it when the step is applied, and the operator's user gets no row to move it.
+  They place it nowhere now, and the render refuses no hub over it.
+  On a hub with a layout step it stays in the account that holds it, and the operator's user gets no row for it.
 
 The two flow-control denies of the store stay, and so do the four denies that every static user needs ([The hub's users](#the-hubs-users)).
 From login level 4 on, a grant also denies the two subjects of the store's hold barrier, `$KV.envoy_context_records.hold.barrier` and `$KV.envoy_context_records.hold.barrier.*`, and these denies stay too.
