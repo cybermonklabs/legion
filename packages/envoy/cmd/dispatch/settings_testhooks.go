@@ -33,6 +33,7 @@ const testSettingsTaken = true
 
 type bootTestSettings struct {
 	BlockIndexTestWake        bool
+	ApplicationName           *string
 	ExtraLeaseCaller          string
 	MigrateTestRetryBudget    time.Duration
 	DeliveryShortHolds        bool
@@ -70,6 +71,8 @@ var testSettingRows = []setting{
 			" Each process with test hooks uses a separate PostgreSQL connection to receive test requests from " +
 			"its peers. A hook has a v1 path and a v2 path. For v2, remove `/api/v1` and `/_test` from its v1 " +
 			"path, then prefix `/api/v2/_test`."},
+	{Name: "DISPATCH_TEST_APPLICATION_NAME", Default: "the supplied DSN, service and PostgreSQL environment", Required: "no",
+		Description: "Root PostgreSQL application name for a test process, selected after connection settings expand without rewriting `DATABASE_URL` or `options`. A present empty value clears the root name; unset preserves the supplied configuration. Each separate pool puts the root name before its own (`<name>/dispatch-rooms`), and goes by its own name alone when the root name is empty; direct connections and transactions that name themselves keep their names, and a server's sessions end each name with its process identity. Never set it in a deployment."},
 	{Name: "DISPATCH_TEST_EXTRA_LEASE_CALLER", Required: "no",
 		Description: "Reserve one more lease caller with this name to test that startup refuses an undeclared caller."},
 	{Name: "DISPATCH_TEST_SETTLE_DELAY", Default: "`2s`", Required: "no",
@@ -160,8 +163,6 @@ var testSettingRows = []setting{
 		Description: "Paces leased background loops in a test process, including their first tick and lease retries, except loops with their own interval setting. A positive Go duration."},
 	{Name: "DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY", Default: "`1h`", Required: "no",
 		Description: "How long a test process's delivery reconcile leaves an open pull request of a fork's parent, which Dispatch learned from the fork's commit and no event reaches, after its last read before it reads it again, in place of the hour a deployment leaves it; a positive Go duration, for an end-to-end test only and never a real deployment."},
-	{Name: "DISPATCH_TEST_DELIVERY_RECONCILE_PASS_DEADLINE", Default: "the delivery reconcile's interval after each pass's start: `5m`, or `DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL`", Required: "no",
-		Description: "When each delivery reconcile pass of a test process ends, instead of the interval after its start; the CI-results repair keeps a fifth of the interval measured from the pass's start. Accepts an RFC 3339 moment or `none` for no end. A test that waits for a complete pass sets its own give-up moment, so a short interval does not interrupt the pass. The interval stays the loop's period. For an end-to-end test only and never a real deployment."},
 	{Name: "DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL", Default: "`1m`", Required: "no",
 		Description: "How often a test process runs the maintenance sweep and the separate delivery resume loop, in place of the production interval of one minute. A positive Go duration."},
 	{Name: "DISPATCH_TEST_SUGGESTION_OUTCOME_PERIOD", Default: "`1m`", Required: "no",
@@ -265,6 +266,9 @@ const searchFillTableLockTimeoutFloor = time.Millisecond
 func collectBootTestSettings(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {
 	boot.SafeDeleteHooks = &safedeletehooks.Switches{}
 	boot.ExtraLeaseCaller = env.get("DISPATCH_TEST_EXTRA_LEASE_CALLER")
+	if application, set := env.lookup("DISPATCH_TEST_APPLICATION_NAME"); set {
+		boot.ApplicationName = &application
+	}
 	for _, setting := range []struct {
 		name   string
 		target *time.Duration
@@ -330,7 +334,6 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 	threshold, _, err := integerSetting(env, "DISPATCH_TEST_HNSW_FREEZE_THRESHOLD")
 	problems.invalid("DISPATCH_TEST_HNSW_FREEZE_THRESHOLD", err)
 	boot.HNSWFreezeThreshold = threshold
-	problems.invalid("DISPATCH_TEST_DELIVERY_RECONCILE_PASS_DEADLINE", testHookDeadline(env, "DISPATCH_TEST_DELIVERY_RECONCILE_PASS_DEADLINE", &boot.DeliveryReconcilePassDeadline))
 	problems.invalid("DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE", testHookDeadline(env, "DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE", &boot.CIReconcilePassDeadline))
 	problems.invalid("DISPATCH_TEST_INTAKE_TAKE_DEADLINE", testHookDeadline(env, "DISPATCH_TEST_INTAKE_TAKE_DEADLINE", &boot.IntakeTakeDeadline))
 	problems.invalid("DISPATCH_TEST_ROOM_QUERY_DEADLINE", testHookDeadline(env, "DISPATCH_TEST_ROOM_QUERY_DEADLINE", &boot.RoomQueryDeadline))

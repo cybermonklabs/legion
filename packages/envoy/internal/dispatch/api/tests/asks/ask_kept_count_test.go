@@ -139,7 +139,7 @@ func (k *keptServers) requireAsLive(asks, lists []string, when string) {
 	defer stop()
 	targets := make([]string, 0, len(asks)+len(lists))
 	for _, ask := range asks {
-		targets = append(targets, "/api/v1/asks/"+ask)
+		targets = append(targets, "/api/v2/asks/"+ask)
 	}
 	targets = append(targets, lists...)
 	servers := append(slices.Clone(k.handlers), started)
@@ -170,7 +170,7 @@ func (k *keptServers) requireAsLive(asks, lists []string, when string) {
 		}
 		for index, ask := range asks {
 			if count := askReadCount(k.t, live[index]); count == nil || *count != counted[ask] {
-				k.t.Fatalf("%s, GET /api/v1/asks/%s as %s counts %v, want the live statement's %d", when, ask, login, count, counted[ask])
+				k.t.Fatalf("%s, GET /api/v2/asks/%s as %s counts %v, want the live statement's %d", when, ask, login, count, counted[ask])
 			}
 		}
 	}
@@ -253,11 +253,11 @@ func (k *keptServers) requireListStored(stored string, asks, lists []string, whe
 
 func (k *keptServers) requireStored(ask, when string) {
 	k.t.Helper()
-	was := askReadCount(k.t, k.Read(k.handlers[0], "/api/v1/asks/"+ask, "alice"))
+	was := askReadCount(k.t, k.Read(k.handlers[0], "/api/v2/asks/"+ask, "alice"))
 	k.asWorker(`update backlink_counts set count = count + 100 where target_kind = 'ask' and target_id = $1`, ask)
 	defer k.asWorker(`update backlink_counts set count = count - 100 where target_kind = 'ask' and target_id = $1`, ask)
 	for server, handler := range k.handlers {
-		if count := askReadCount(k.t, k.Read(handler, "/api/v1/asks/"+ask, "alice")); count == nil || *count != *was+100 {
+		if count := askReadCount(k.t, k.Read(handler, "/api/v2/asks/"+ask, "alice")); count == nil || *count != *was+100 {
 			k.t.Fatalf("%s, server %d's ask read does not answer the stored count: it counts %v with the count set 100 above %d",
 				when, server+1, count, *was)
 		}
@@ -266,13 +266,11 @@ func (k *keptServers) requireStored(ask, when string) {
 
 func askReadCount(t *testing.T, body []byte) *int {
 	t.Helper()
-	var read struct {
-		Ask apitest.AskBacklinkCount `json:"ask"`
-	}
+	var read apitest.AskBacklinkCount
 	if err := json.Unmarshal(body, &read); err != nil {
 		t.Fatalf("decode the ask read %s: %v", body, err)
 	}
-	return read.Ask.ReferencedByCount
+	return read.ReferencedByCount
 }
 
 type keptCountRow struct {
@@ -368,7 +366,7 @@ func TestTwoServersAnswerAnAsksKeptCountAsALiveReadAfterEachWrite(t *testing.T) 
 	testserver.AwaitSettledDocuments(t, k.database)
 	stored, marked := apitest.BlockAskID(t, handler, issue.Key, "stored"), apitest.BlockAskID(t, handler, issue.Key, "marked")
 	unfilled, another := apitest.BlockAskID(t, handler, issue.Key, "unfilled"), apitest.BlockAskID(t, handler, issue.Key, "another")
-	opened := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
+	opened := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/asks", map[string]any{
 		"question": "Which release ships first?",
 	}, "alice")
 	if opened.Code != http.StatusCreated {
@@ -377,10 +375,10 @@ func TestTwoServersAnswerAnAsksKeptCountAsALiveReadAfterEachWrite(t *testing.T) 
 	ask := apitest.DecodeBody[apitest.WrittenRecord](t, opened).ID
 	address := func(id string) string { return "dispatch://" + issue.Key + "/ask/" + id }
 	cited := address(ask)
-	lists := []string{
-		"/api/v1/issues/" + issue.Key + "/asks", "/api/v1/inbox", "/api/v1/issues/" + issue.Key,
-		"/api/v2/issues/" + issue.Key + "/decisions?include=open_questions", "/api/v2/issues/" + issue.Key + "/asks",
+	issueReads := []string{
+		"/api/v1/issues/" + issue.Key, "/api/v2/issues/" + issue.Key + "/decisions?include=open_questions", "/api/v2/issues/" + issue.Key + "/asks",
 	}
+	lists := append([]string{"/api/v2/me/inbox?waiting_on=anyone"}, issueReads...)
 	k.Settle()
 	k.requireAsLive([]string{ask}, lists, "after the ask opened")
 	k.requireStored(ask, "after the ask opened")
@@ -407,8 +405,8 @@ func TestTwoServersAnswerAnAsksKeptCountAsALiveReadAfterEachWrite(t *testing.T) 
 		"body": "Waiting on " + address(stored) + ", " + address(marked) + ", " + address(unfilled) + " and " + address(another) + ".",
 	})
 	write("a message citing the ask", http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages", map[string]any{"body": "See " + cited + "."})
-	citing := write("another ask citing the ask", http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{"question": "Does " + cited + " hold?"})
-	write("the citing ask reworded away", http.MethodPatch, "/api/v1/asks/"+citing.ID, map[string]any{"question": "Does anything hold?"})
+	citing := write("another ask citing the ask", http.MethodPost, "/api/v2/issues/"+issue.Key+"/asks", map[string]any{"question": "Does " + cited + " hold?"})
+	write("the citing ask reworded away", http.MethodPatch, "/api/v2/asks/"+citing.ID, map[string]any{"question": "Does anything hold?"})
 	document := testserver.CreateProjectDocument(t, handler, "KEEP", "Rollout notes", "# Rollout notes\n\nWaiting on "+cited+".\n")
 	k.requireAsLive([]string{ask}, lists, "before the workers count a document citing the ask")
 	k.Settle()
@@ -422,10 +420,12 @@ func TestTwoServersAnswerAnAsksKeptCountAsALiveReadAfterEachWrite(t *testing.T) 
 	spec := []string{stored, marked, unfilled, another}
 	const mixed = "with the spec's asks stored, marked, with no count and of another build"
 	k.requireAsLive(spec, append(slices.Clone(lists), "/api/v1/issues/"+issue.Key+"/events"), mixed)
-	k.requireListStored(stored, spec, lists, mixed)
+	k.requireListStored(stored, spec, append(issueReads, "/api/v1/inbox"), mixed)
 
 	cut := time.Now().UTC().Add(-time.Second).Format(time.RFC3339Nano)
-	if count := askReadCount(t, k.Read(handler, "/api/v1/asks/"+ask+"?as_of="+cut, "alice")); count != nil {
+	if count := apitest.DecodeAnswer[struct {
+		Ask apitest.AskBacklinkCount `json:"ask"`
+	}](t, k.Read(handler, "/api/v1/asks/"+ask+"?as_of="+cut, "alice")).Ask.ReferencedByCount; count != nil {
 		t.Fatalf("a read of the ask at a cut counts %d, want no count", *count)
 	}
 }
@@ -514,7 +514,7 @@ func TestTwoServersAnswerAnAsksKeptCountAfterARestore(t *testing.T) {
 	testserver.CreateProjectDocument(t, handler, "KEEP", "Rollout notes", "# Rollout notes\n\nWaiting on "+cited+".\n")
 	testserver.AwaitSettledDocuments(t, k.database)
 	lists := []string{
-		"/api/v1/issues/" + issue.Key + "/asks", "/api/v1/inbox", "/api/v1/issues/" + issue.Key,
+		"/api/v2/me/inbox?waiting_on=anyone", "/api/v1/issues/" + issue.Key,
 		"/api/v2/issues/" + issue.Key + "/decisions?include=open_questions", "/api/v2/issues/" + issue.Key + "/asks",
 	}
 	asks := []string{ask}

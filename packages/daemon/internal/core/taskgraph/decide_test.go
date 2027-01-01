@@ -69,6 +69,15 @@ func TestAnOwnerAloneDefaultAssignsBothTasksToTheArchitect(t *testing.T) {
 	}
 }
 
+func TestAnOwnerAloneDefaultForAnOpeningPullRequestIsTheArchitectsAcceptanceOfIt(t *testing.T) {
+	t.Parallel()
+	got := DefaultGraph([]Role{{Name: "reviewer", Type: "review"}}, true, true)
+	want := []Task{{ID: "acceptance", Role: Role{Name: "acceptance", Agent: "owner"}, MergeOpeningPull: true}}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("owner-alone tasks for an opening pull request = %+v, want the architect's acceptance, which merges it", got)
+	}
+}
+
 func TestGeneratedRolesUseTheirCanonicalSlots(t *testing.T) {
 	t.Parallel()
 	slots := []Slot{

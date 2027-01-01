@@ -183,6 +183,24 @@ func TestAClientWithoutTheRetentionDurableLeavesALowerInterestStreamAsItIs(t *te
 	}
 }
 
+func TestHoldRetentionOverADeletedStreamMakesTheStreamAndItsDurable(t *testing.T) {
+	t.Parallel()
+	url, _, js := ownServer(t)
+	_, held := heldKeeper()
+	client := startOwning(t, url, held, WithInterestRetention(true))
+	if err := js.DeleteStream(Stream); err != nil {
+		t.Fatalf("delete the stream under its running client: %v", err)
+	}
+	client.HoldRetention()
+	info := readStream(t, js, Stream)
+	if generation := MetadataGeneration(info.Config.Metadata, streamGenerationKey); generation != streamConfigGeneration || info.Config.Retention != nats.InterestPolicy {
+		t.Fatalf("HoldRetention made the stream at generation %d with %s retention, want generation %d with %s", generation, info.Config.Retention, streamConfigGeneration, nats.InterestPolicy)
+	}
+	if _, err := js.ConsumerInfo(Stream, RetentionDurable); err != nil {
+		t.Fatalf("the retention durable of the stream that HoldRetention made: %v", err)
+	}
+}
+
 func ownerBeforeItsRetention(t *testing.T, url string, fake *clocktest.Fake) (*Client, *capturedLogs) {
 	t.Helper()
 	return ownerBeforeItsRetentionWith(t, url, answered(t, WithClock(fake))...)

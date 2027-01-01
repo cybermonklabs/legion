@@ -1,5 +1,6 @@
 load("//bazel:controls.bzl", "go_control_test")  # keep
 load("//bazel/bun:defs.bzl", "bun_build")  # keep
+load("//bazel/go:by_hand.bzl", "go_test_by_hand")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_case_cap", "go_library", "go_tagged_inner", "go_tagged_test", "go_test", "go_test_part")
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")  # keep
@@ -33,6 +34,9 @@ workspace_sources(
 # gazelle:exclude proof_failover_test.go
 # gazelle:exclude version_size_test.go
 # gazelle:exclude versions_repack_check_test.go
+
+# keep
+_MEASUREMENTS = ["TestAKeywordFillTableReadEndsBeforeTheClientsDeadlineOnTheClock"]
 
 # keep
 _EVENT_STORE_PARTS = [
@@ -173,6 +177,7 @@ go_library(
         "//packages/envoy/cievidence",
         "//packages/envoy/cipheraddr",
         "//packages/envoy/cipherclient",
+        "//packages/envoy/cipheroauth",
         "//packages/envoy/ciphertoken",
         "//packages/envoy/clock",
         "//packages/envoy/envoybus",
@@ -186,6 +191,7 @@ go_library(
         "//packages/envoy/internal/cistore",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/access",
+        "//packages/envoy/internal/dispatch/access/lossnotes",
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/agentstream",
         "//packages/envoy/internal/dispatch/api",
@@ -1035,7 +1041,7 @@ go_test(
     ),  # keep
     args = [
         "-test.skip",
-        anchored([case for _, case, _, _ in _EVENT_STORE_PARTS] + [case for part in _DISPATCH_TEST_PARTS for case in part["cases"]]),
+        anchored([case for _, case, _, _ in _EVENT_STORE_PARTS] + [case for part in _DISPATCH_TEST_PARTS for case in part["cases"]] + _MEASUREMENTS),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_test.tsv",
     data = _DISPATCH_TEST_DATA + [":go_files"],  # keep
@@ -1066,6 +1072,7 @@ go_test(
         "//packages/envoy/ciphertest",
         "//packages/envoy/ciphertoken",
         "//packages/envoy/ciphertoken/ciphertokentest",
+        "//packages/envoy/cipherwire",
         "//packages/envoy/cirecord",
         "//packages/envoy/cirecord/cirecordtest",
         "//packages/envoy/clock",
@@ -1188,13 +1195,13 @@ go_test(
         "//packages/envoy/internal/dispatch/reviewer",
         "//packages/envoy/internal/dispatch/roles",
         "//packages/envoy/internal/dispatch/routes",
-        "//packages/envoy/internal/dispatch/specresults",
         "//packages/envoy/internal/dispatch/startup",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/advisorystore",
         "//packages/envoy/internal/dispatch/store/dpopreplay",
         "//packages/envoy/internal/dispatch/store/kepttriggers",
         "//packages/envoy/internal/dispatch/store/peoplestore",
+        "//packages/envoy/internal/dispatch/store/sqlstate/sqlstatetest",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/store/storetest/aborttest",
         "//packages/envoy/internal/dispatch/store/storetest/facts",
@@ -1274,6 +1281,13 @@ go_test(
         "@in_gopkg_yaml_v3//:yaml_v3",
         "@org_golang_x_sys//unix",
     ],
+)
+
+# keep
+go_test_by_hand(
+    name = "dispatch_measurements",
+    of = "dispatch_test",
+    tests = _MEASUREMENTS,
 )
 
 # keep
@@ -1793,6 +1807,7 @@ dispatch_planted_migration_builds(
 _TWOBUILD_LONG_CASES = [
     "TestEveryVersionThePreviousReleaseWroteReadsBackAfterRestore",
     "TestEveryVersionThePreviousReleaseWroteReadsBackTheSame",
+    "TestThePagesOfBothBuildsWriteBesideEachOtherAndAfterEitherHasGone",
     "TestTheReleaseBeforeBootsOverTheLaneDatabaseOfAPullRequestThatEditsAShippedMigration",
     "TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll",
     "TestTwoBuildsPassMessagesBothWays",
@@ -1857,9 +1872,13 @@ dispatch_build_test(
     name = "dispatch_basebuild_test",
     size = "small",
     base = "//packages/envoy/scripts:dispatch_base_release",
-    data = [":dispatch_test_basebuild_head"],
+    data = [
+        ":dispatch_test_basebuild_head",
+        "//plugins/pi-dispatch:dispatch_cli_bundle",
+    ],
     deadline = 60,
     env = {
+        "DISPATCH_TEST_CLI": "$(rlocationpath //plugins/pi-dispatch:dispatch_cli_bundle)",
         "DISPATCH_TEST_LAZY_TEMPLATES": "1",
         "ENVOY_TEST_BINARIES": json.encode({
             "binaries": [{
@@ -1882,7 +1901,10 @@ dispatch_build_test(
         "x86_64",
     ],
     test = "TestNoReadReachesTheDecisionsDocument",
-    tools = ["jq"],
+    tools = [
+        "bun",
+        "jq",
+    ],
 )
 
 # keep

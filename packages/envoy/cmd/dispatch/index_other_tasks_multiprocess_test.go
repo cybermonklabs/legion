@@ -182,7 +182,7 @@ func TestIndexOtherTasksBM25NamesItsBuildAndDefersTheNextToTheWaitingRun(t *test
 		return taken, taken
 	})
 	holdsSecond := holdOlderSnapshot(t, rig.database)
-	deferral := logLineStarting("dispatch: the background build of the search indexes waits for another session's index build").holding("why", "a migration run holds its key or waits for search_items, so no bm25 build starts")
+	deferral := logLineStarting("dispatch: the background build of the search indexes waits").holding("why", "a migration run holds its key or waits for search_items, so no bm25 build starts")
 	deferrals := len(process.linesMatching(deferral))
 	release()
 	if early := testwait.UntilBeforeAnswer(t, "the search task's decision on "+second+" once "+first+" has ended", "migrate", ended, func() (string, bool) {
@@ -265,7 +265,7 @@ func TestIndexOtherTasksOverdueStartsAtTheFirstTryAcrossProcesses(t *testing.T) 
 			second.waitHealthy(t)
 			held := logLineStarting("dispatch: another session holds the search index build's advisory lock")
 			if task == "meaning-vector" {
-				held = logLineStarting("dispatch: the meaning vector index build waits for another session's index build")
+				held = logLineStarting("dispatch: the meaning vector index build waits")
 			}
 			testwait.Until(t, "the later process's build pass to find its advisory key held", func() (withOutput[[]dispatchlog.Line], bool) {
 				lines := second.linesMatching(held)

@@ -788,14 +788,15 @@ class RecorderTest(LocalBuildStep):
         cls.both, ran = cls.build_and_test("both", **BOTH)
         cls.both_exit = ran.returncode
 
-    def test_only_required_stops_on_the_first_build_or_test_failure(self):
+    def test_only_required_stops_on_the_first_build_failure(self):
+        # A failed test stops no other test of any run: Bazel's --test_keep_going stays on.
         for mode in ("required", "larger", ""):
             with self.subTest(mode=mode):
                 runner, ran = self.build_and_test(f"stop-{mode}", LEGION_PACKAGE_TESTS=mode, BAZEL_EXIT_test="3")
                 self.assertEqual(ran.returncode, 3, ran.stderr)
                 arguments = (runner / "test.args").read_text().splitlines()
-                for flag in ("--nokeep_going", "--notest_keep_going"):
-                    self.assertEqual(mode == "required", flag in arguments, flag)
+                self.assertEqual(mode == "required", "--nokeep_going" in arguments, arguments)
+                self.assertEqual([], [flag for flag in arguments if "test_keep_going" in flag])
 
     def test_required_runs_only_tests_and_preserves_their_exit(self):
         for status in (0, 1, 3, 4):
