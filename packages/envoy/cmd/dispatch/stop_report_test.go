@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -192,6 +193,50 @@ func holdRegistryEntry(t *testing.T, stop *heldStop) (awaitHeld, letGo func()) {
 		storetest.WaitForLockWaiters(t, entry, 1)
 	}
 	return awaitHeld, sync.OnceFunc(func() { _ = entry.Rollback(context.Background()) })
+}
+
+type neverClosed struct{ released <-chan struct{} }
+
+func (c neverClosed) Close() { <-c.released }
+
+func (c neverClosed) CaptureClose() (closeIt, release, joinTransport func()) {
+	return c.Close, func() {}, func() {}
+}
+
+//nolint:paralleltest // it swaps the process-wide default logger (logtest.SetDefault).
+func TestAConnectionThatNeverClosesIsNamedAndTheProcessStillEndsBeforeTheKill(t *testing.T) {
+	const held = "NATS connection of private-projects"
+	stop := newHeldStop(t)
+	released := make(chan struct{})
+	defer close(released)
+	exit := &clientExit{clk: stop.clock, name: "private-projects", client: neverClosed{released}}
+	state := &startupState{privateProjectsCaptured: exit.closeCaptured, closePrivateProjects: exit.close}
+	stop.plan.continuation = state.normalIdleContinuation()
+	lastWaits := make(chan struct{})
+	stop.after = func() {
+		close(lastWaits)
+		stop.plan.progress.wait("NATS connections", func() { state.closeExitClients(func() {}) })
+	}
+	stop.start()
+	closeBound := stop.heldSince.Add(natsExitCloseBound)
+	stop.clock.AwaitArmedAt(t, "the bound of the connection's close", closeBound)
+	stop.clock.Set(closeBound)
+	logtest.AwaitLogged(t, &stop.logged, "the close to pass its bound", "dispatch: NATS close timed out at exit")
+	stop.requireReport(t, held, "")
+	passed := stop.exitDeadline().Add(2 * natsExitCloseBound)
+	stop.clock.AwaitArmedAt(t, "the bound of the connections' work", passed)
+	stop.clock.Set(passed)
+	testwait.Receive(t, "the shutdown to go on past the held connection", lastWaits)
+	if line := stop.logged.Lines(exitUnfinishedWarning); !strings.Contains(line, `"waiting_for":["`+held+`"]`) {
+		t.Errorf("the shutdown logged %q, want a WARN that names %q", line, held)
+	}
+	last := stop.exitDeadline().Add(lastWaitAfterExit)
+	stop.clock.AwaitArmedAt(t, "the last wait for the held connection", last)
+	stop.clock.Set(last)
+	testwait.Receive(t, "the process to end with the connection still held", stop.done)
+	if kill := stopBegan.Add(stopGrace); !stop.clock.Now().Before(kill) {
+		t.Errorf("the process ended at %s, want it gone before the kill at %s", stop.clock.Now(), kill)
+	}
 }
 
 func (s *heldStop) holdRequest(t *testing.T) (letGo func()) {

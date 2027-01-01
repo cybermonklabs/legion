@@ -16,7 +16,12 @@ func (c *Client) StreamExists(ctx context.Context) (bool, error) {
 		return false, err
 	}
 	answer := make(chan error, 1)
+	reading := retainRequest(ctx, c.severableConn())
+	if reading.refused {
+		return false, nats.ErrConnectionClosed
+	}
 	go func() {
+		defer reading.returned()
 		c.streamReadStepForTest(beforeStreamJS)
 		c.mu.Lock()
 		conn, js := c.Conn, c.js
@@ -25,7 +30,7 @@ func (c *Client) StreamExists(ctx context.Context) (bool, error) {
 			answer <- err
 			return
 		}
-		answer <- c.streamReadWatch(ctx, conn, js)
+		answer <- c.streamReadWatch(reading.context(ctx), conn, js)
 	}()
 	select {
 	case <-ctx.Done():
@@ -55,14 +60,32 @@ func (c *Client) streamReadWatch(ctx context.Context, conn *nats.Conn, js nats.J
 		eventline.APIError("Client.streamReadWatch", "STREAM.INFO", err)
 		return err
 	}
-	reports := conn.StatusChanged(nats.RECONNECTING, nats.DISCONNECTED, nats.CLOSED)
-	defer func() { go conn.RemoveStatusListener(reports) }()
+	reports, err := conn.StatusChangedWithContext(ctx, nats.RECONNECTING, nats.DISCONNECTED, nats.CLOSED)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		retiring := retainRequest(ctx, conn)
+		if retiring.refused {
+			conn.RemoveStatusListener(reports)
+			return
+		}
+		go func() {
+			defer retiring.returned()
+			conn.RemoveStatusListener(reports)
+		}()
+	}()
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	answered := make(chan error, 1)
+	reading := retainRequest(ctx, conn)
+	if reading.refused {
+		return nats.ErrConnectionClosed
+	}
 	go func() {
-		err := read(context.WithValue(ctx, watchedRequestKey{}, true))
+		defer reading.returned()
+		err := read(reading.context(context.WithValue(ctx, watchedRequestKey{}, true)))
 		c.streamReadStepForTest(beforeStreamAnswerSent)
 		answered <- err
 		c.streamReadStepForTest(streamAnswered)
@@ -123,7 +146,9 @@ func (c *Client) AwaitConnected(ctx context.Context) bool {
 		return false
 	}
 	connected := make(chan struct{}, 1)
+	waiting := retainRequest(ctx, nil)
 	go func() {
+		defer waiting.returned()
 		for ctx.Err() == nil {
 			c.streamReadStepForTest(beforeConnectionChanged)
 			changed := c.ConnectionChanged()

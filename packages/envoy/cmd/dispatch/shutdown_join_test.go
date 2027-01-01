@@ -28,6 +28,18 @@ import (
 
 const joinHeldAfterTheWrite = time.Second
 
+type heldInterruptStream struct {
+	agentstream.Source
+	entered, release, returned chan struct{}
+}
+
+func (s heldInterruptStream) Interrupt(context.Context, context.Context, string, string) (agentstream.Frame, error) {
+	close(s.entered)
+	defer close(s.returned)
+	<-s.release
+	return nil, agentstream.ErrNoAnswer
+}
+
 // The test holds, through public routes alone: a keyed write whose body arrives once the HTTP
 // drain bound has passed, which only the one stop of admission ends, since once admitted it
 // waits on the issue's lock the test holds; a keyed write admitted before shutdown and held on

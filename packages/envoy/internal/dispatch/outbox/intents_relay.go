@@ -46,7 +46,7 @@ func relayIntentDestination(
 		deps.holdDeadline = hold.Deadline
 	}
 	answer := make(chan error, 1)
-	go func() {
+	if !deps.RelayWork.Go(func() {
 		if hold != nil && !time.Now().Before(hold.Deadline()) {
 			turn.Release(false)
 			answer <- errIntentFenced
@@ -78,7 +78,17 @@ func relayIntentDestination(
 			failure = model.RelayUnsent(failure)
 		}
 		answer <- failure
-	}()
+	}) {
+		turn.Release(false)
+		switch {
+		case ctx.Err() != nil:
+			answer <- ctx.Err()
+		case hold != nil && !time.Now().Before(hold.Deadline()):
+			answer <- errIntentFenced
+		default:
+			answer <- model.RelayUnsent(errRelayStopped)
+		}
+	}
 	return answer
 }
 

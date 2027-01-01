@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -66,7 +68,7 @@ func testConsumers(t *testing.T, ctx context.Context, kv bus.KeyValue) []string 
 func TestEndEndsAWatcherArmedAfterTheStop(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
-	_, kv := bucket(t, uri)
+	kv := unownedBucket(t, uri)
 	held := holdWatch(kv)
 	logger, records := jsonLogger(t)
 	w := kvwatch.New("test cache", held.handle(), newSeen(), kvwatch.WithLogger(logger))
@@ -91,10 +93,32 @@ func TestEndEndsAWatcherArmedAfterTheStop(t *testing.T) {
 	}
 }
 
-func TestAWatchStillStartingAtEndsDeadlineIsAnError(t *testing.T) {
+func endPastItsDeadline(t *testing.T, end func(), what string) <-chan struct{} {
+	t.Helper()
+	ids, ended := make(chan uint64, 1), make(chan struct{})
+	go func() {
+		ids <- goroutinetest.ID()
+		end()
+		close(ended)
+	}()
+	id := testwait.Receive(t, "End's goroutine to start", ids)
+	testwait.Until(t, "End to wait past its deadline for "+what, func() (string, bool) {
+		select {
+		case <-ended:
+			t.Fatalf("End returned at its deadline while %s had not returned", what)
+		default:
+		}
+		trace, live := goroutinetest.Trace(id)
+		header, _, _ := strings.Cut(trace, "\n")
+		return trace, live && strings.Contains(header, "[chan receive") && strings.Contains(trace, "kvwatch.(*Watcher).awaitReturn(")
+	})
+	return ended
+}
+
+func TestEndWaitsPastItsDeadlineForAWatchStillStarting(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
-	_, kv := bucket(t, uri)
+	kv := unownedBucket(t, uri)
 	held := holdWatch(kv)
 	logger, records := jsonLogger(t)
 	w := kvwatch.New("test cache", held.handle(), newSeen(), kvwatch.WithLogger(logger))
@@ -102,18 +126,23 @@ func TestAWatchStillStartingAtEndsDeadlineIsAnError(t *testing.T) {
 	armedWatch(t, held, "the watch to arm its watcher")
 	ctx, cancel := context.WithDeadline(context.Background(), time.Time{})
 	defer cancel()
-	w.End(ctx)
+	ended := endPastItsDeadline(t, func() { w.End(ctx) }, "the watch it found still starting")
 	close(held.release)
+	testwait.Receive(t, "End to return once the watch it waited for returned", ended)
 	listCtx := testwait.Context(t)
-	testwait.Until(t, "the late watch to delete its consumer", func() ([]string, bool) {
+	testwait.Until(t, "the late watch's consumer to be deleted", func() ([]string, bool) {
 		consumers := testConsumers(t, listCtx, kv)
 		return consumers, len(consumers) == 0
 	})
-	if got, want := strings.Join(warnings(records()), ", "), "ERROR test cache watcher end found a watch still starting: context deadline exceeded"; got != want {
+	want := strings.Join([]string{
+		"ERROR test cache watcher end found a watch or its callback still running: context deadline exceeded",
+		"ERROR test cache watcher end failed: delete its consumer: context deadline exceeded",
+	}, ", ")
+	if got := strings.Join(warnings(records()), ", "); got != want {
 		t.Fatalf("End logged %q, want %q", got, want)
 	}
 	if got := endedLines(records(), "test cache"); got != 0 {
-		t.Fatalf("End logged %d lines saying the watcher ended after it gave up on a watch, want none", got)
+		t.Fatalf("End logged %d lines saying the watcher ended after its deadline passed, want none", got)
 	}
 }
 
@@ -145,7 +174,7 @@ func (w failingStop) Stop() error {
 func TestALateWatchAfterALostConnectionIsAWarning(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
-	_, kv := bucket(t, uri)
+	kv := unownedBucket(t, uri)
 	held := failingStopKV{heldWatchKV: holdWatch(kv), stopErr: natsgo.ErrConnectionDraining}
 	logger, records := jsonLogger(t)
 	w := kvwatch.New("test cache", held.handle(), newSeen(), kvwatch.WithLogger(logger))
@@ -153,17 +182,14 @@ func TestALateWatchAfterALostConnectionIsAWarning(t *testing.T) {
 	armedWatch(t, held.heldWatchKV, "the watch to arm its watcher")
 	ctx, cancel := context.WithCancelCause(context.Background())
 	cancel(bus.ErrConnectionLost)
-	w.End(ctx)
+	ended := endPastItsDeadline(t, func() { w.End(ctx) }, "the watch it found still starting")
 	close(held.release)
-	testwait.Until(t, "the late watch's stop to be logged", func() ([]string, bool) {
-		logged := warnings(records())
-		return logged, len(logged) == 2
-	})
-	lost := "WARN test cache watcher end found a watch still starting: " + bus.ErrConnectionLost.Error()
-	late := "WARN test cache watcher's consumer was left to the server: the connection was lost before its delete: " +
-		bus.ErrConnectionLost.Error() + ": " + natsgo.ErrConnectionDraining.Error()
-	if got, want := strings.Join(warnings(records()), ", "), lost+", "+late; got != want {
-		t.Fatalf("End and the late watch logged %q, want %q", got, want)
+	testwait.Receive(t, "End to return once the watch it waited for returned", ended)
+	lost := "WARN test cache watcher end found a watch or its callback still running: " + bus.ErrConnectionLost.Error()
+	left := "WARN test cache watcher's consumer was left to the server: the connection was lost before its delete: " +
+		bus.Reconnecting(fmt.Errorf("delete its consumer: %w", bus.ErrConnectionLost)).Error()
+	if got, want := strings.Join(warnings(records()), ", "), lost+", "+left; got != want {
+		t.Fatalf("End logged %q, want %q", got, want)
 	}
 }
 
@@ -240,7 +266,7 @@ func endsWaiting(ids []uint64) int {
 func TestEndCalledTwiceAtOnceReturnsForBoth(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
-	_, kv := bucket(t, uri)
+	kv := unownedBucket(t, uri)
 	held := holdWatch(kv)
 	logger, records := jsonLogger(t)
 	w := kvwatch.New("test cache", held.handle(), newSeen(), kvwatch.WithLogger(logger))
@@ -260,6 +286,11 @@ func TestEndCalledTwiceAtOnceReturnsForBoth(t *testing.T) {
 		ids = append(ids, testwait.Receive(t, "an End caller's goroutine id", calling))
 	}
 	testwait.Until(t, "both Ends to wait for the watch", func() (int, bool) {
+		select {
+		case <-ended:
+			t.Fatal("an End returned while the watch it found still starting had not returned")
+		default:
+		}
 		n := endsWaiting(ids)
 		return n, n == len(ids)
 	})
@@ -273,6 +304,75 @@ func TestEndCalledTwiceAtOnceReturnsForBoth(t *testing.T) {
 	if got := warnings(records()); len(got) != 0 {
 		t.Fatalf("End logged %q, want nothing", got)
 	}
+}
+
+func endWithAHeldWatchCreate(t *testing.T) (*bus.Client, bus.KeyValue, func()) {
+	t.Helper()
+	client, kv := clientBucket(t, testnats.URL(t))
+	held := holdWatch(kv)
+	release := sync.OnceFunc(func() { close(held.release) })
+	t.Cleanup(release)
+	w := kvwatch.New("test cache", held.handle(), newSeen(), kvwatchtest.WithoutStreamProbe())
+	w.Start()
+	testwait.Receive(t, "the watch's create to be held", held.watched)
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		w.End(t.Context())
+	}()
+	t.Cleanup(func() {
+		release()
+		testwait.ReceiveInCleanup(t, "End at cleanup", ended)
+	})
+	wait(t, ended, "End to return while the watch's create is still held")
+	return client, kv, release
+}
+
+func TestEndOnAnOwnedBucketReturnsWhileItsWatchCreateIsHeld(t *testing.T) {
+	t.Parallel()
+	t.Run("no consumer is left after the create's release", func(t *testing.T) {
+		t.Parallel()
+		_, kv, release := endWithAHeldWatchCreate(t)
+		release()
+		listCtx := testwait.Context(t)
+		testwait.Until(t, "the late watch's consumer to be deleted", func() ([]string, bool) {
+			consumers := testConsumers(t, listCtx, kv)
+			return consumers, len(consumers) == 0
+		})
+	})
+	t.Run("the capture's join waits for the held create", func(t *testing.T) {
+		t.Parallel()
+		client, _, release := endWithAHeldWatchCreate(t)
+		closeIt, _, joinTransport := client.CaptureClose()
+		closeIt()
+		if !client.Connection().IsClosed() {
+			t.Fatal("the capture's close returned with the client's connection still open")
+		}
+		ids, joined := make(chan uint64, 1), make(chan struct{})
+		go func() {
+			defer close(joined)
+			ids <- goroutinetest.ID()
+			joinTransport()
+		}()
+		t.Cleanup(func() {
+			release()
+			testwait.ReceiveInCleanup(t, "the transport join at cleanup", joined)
+		})
+		joiner := testwait.Receive(t, "the transport join's goroutine to start", ids)
+		testwait.Until(t, "the connection's transport join to wait for the held watch create", func() (string, bool) {
+			select {
+			case <-joined:
+				t.Fatal("the connection's transport join returned while the watch's create was still held")
+			default:
+			}
+			trace, live := goroutinetest.Trace(joiner)
+			header, _, _ := strings.Cut(trace, "\n")
+			parked := live && !strings.Contains(header, "[running") && !strings.Contains(header, "[runnable")
+			return trace, parked && strings.Contains(trace, ".(*transportTails).join(")
+		})
+		release()
+		wait(t, joined, "the connection's transport join to return once the watch's create was released")
+	})
 }
 
 func TestAFailedConsumerDeleteAtTheEndIsAnError(t *testing.T) {
@@ -340,7 +440,35 @@ func TestEndIsBoundedByItsContext(t *testing.T) {
 
 func probeHeldInFlight(t *testing.T, uri string) (*kvwatch.Watcher, *kvwatchtest.HeldStreamRead, func() []map[string]any, <-chan struct{}) {
 	t.Helper()
-	_, kv := bucket(t, uri)
+	return probeHeld(t, unownedBucket(t, uri))
+}
+
+func unownedBucket(t *testing.T, uri string) bus.KeyValue {
+	t.Helper()
+	_, owned := bucket(t, uri)
+	conn := testnats.Connect(t, uri)
+	t.Cleanup(conn.Close)
+	legacyStreams, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("jetstream on a connection no client owns: %v", err)
+	}
+	legacy, err := legacyStreams.KeyValue(owned.Bucket())
+	if err != nil {
+		t.Fatalf("the bucket on a connection no client owns: %v", err)
+	}
+	streams, err := jetstream.New(conn, testnats.RequestTimeout(t))
+	if err != nil {
+		t.Fatalf("jetstream on a connection no client owns: %v", err)
+	}
+	watch, err := streams.KeyValue(t.Context(), owned.Bucket())
+	if err != nil {
+		t.Fatalf("the bucket's watch handle on a connection no client owns: %v", err)
+	}
+	return bus.NewKeyValue(legacy, watch, streams)
+}
+
+func probeHeld(t *testing.T, kv bus.KeyValue) (*kvwatch.Watcher, *kvwatchtest.HeldStreamRead, func() []map[string]any, <-chan struct{}) {
+	t.Helper()
 	held := kvwatchtest.NewHeldStreamRead(t, kv.Streams())
 	logger, records := jsonLogger(t)
 	timers := &pending{}
@@ -407,19 +535,22 @@ func TestEndWaitsForAReadOfTheStreamAlreadySent(t *testing.T) {
 	}
 }
 
-func TestAReadOfTheStreamStillInFlightAtEndsDeadlineIsAnError(t *testing.T) {
+//nolint:paralleltest // it holds a probe's read, and findHeldProbeRead of another test takes the first held read among the process's goroutines.
+func TestEndWaitsPastItsDeadlineForAReadOfTheStreamStillInFlight(t *testing.T) {
 	srv, uri := testnats.Start(t)
-	w, _, records, _ := probeHeldInFlight(t, uri)
+	w, held, records, _ := probeHeldInFlight(t, uri)
 
 	thaw := srv.Freeze(t)
 	t.Cleanup(thaw)
 
 	ctx, cancel := context.WithDeadline(t.Context(), time.Time{})
 	defer cancel()
-	w.End(ctx)
+	ended := endPastItsDeadline(t, func() { w.End(ctx) }, "the read of its bucket's stream")
+	held.Let()
+	testwait.Receive(t, "End to return once the read of the stream returned", ended)
 	want := strings.Join([]string{
+		"ERROR test cache watcher end found a watch or its callback still running: context deadline exceeded",
 		"ERROR test cache watcher end failed: delete its consumer: context deadline exceeded",
-		"ERROR test cache watcher end found a read of its bucket's stream still in flight: context deadline exceeded",
 	}, ", ")
 	if got := strings.Join(warnings(records()), ", "); got != want {
 		t.Fatalf("End logged %q, want %q", got, want)
@@ -427,4 +558,109 @@ func TestAReadOfTheStreamStillInFlightAtEndsDeadlineIsAnError(t *testing.T) {
 	if got := endedLines(records(), "test cache"); got != 0 {
 		t.Fatalf("End logged %d lines saying the watcher ended while its consumer's delete and a read of the stream were unanswered, want none", got)
 	}
+}
+
+type heldProbeRead struct{ leaf, waiter uint64 }
+
+func creatorOf(trace string) (uint64, bool) {
+	at := strings.LastIndex(trace, " in goroutine ")
+	if at < 0 {
+		return 0, false
+	}
+	number, _, _ := strings.Cut(trace[at+len(" in goroutine "):], "\n")
+	id, err := strconv.ParseUint(strings.TrimSpace(number), 10, 64)
+	return id, err == nil
+}
+
+func findHeldProbeRead(t *testing.T) heldProbeRead {
+	t.Helper()
+	return testwait.Until(t, "the probe's held read of the stream and the goroutine waiting for it", func() (heldProbeRead, bool) {
+		for _, leaf := range goroutinetest.Running("kvwatchtest.(*HeldStreamRead).Stream(") {
+			leafTrace, _ := goroutinetest.Trace(leaf)
+			waiter, ok := creatorOf(leafTrace)
+			if !ok {
+				continue
+			}
+			waiterTrace, live := goroutinetest.Trace(waiter)
+			if !live {
+				continue
+			}
+			probe, ok := creatorOf(waiterTrace)
+			if !ok {
+				continue
+			}
+			if probeTrace, live := goroutinetest.Trace(probe); live && strings.Contains(probeTrace, ".probeHeld.func") {
+				return heldProbeRead{leaf: leaf, waiter: waiter}, true
+			}
+		}
+		return heldProbeRead{}, false
+	})
+}
+
+func TestEndOnAnOwnedBucketEndsTheProbeAtItsHaltAndLeavesTheHeldReadToItsConnection(t *testing.T) {
+	t.Parallel()
+	client, kv := clientBucket(t, testnats.URL(t))
+	w, held, _, probed := probeHeld(t, kv)
+	read := findHeldProbeRead(t)
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		w.End(t.Context())
+	}()
+	t.Cleanup(func() {
+		held.Let()
+		testwait.ReceiveInCleanup(t, "End at cleanup", ended)
+	})
+	wait(t, ended, "End to return while the probe's read of the stream is still held")
+	wait(t, probed, "the probe's body to end at the watcher's halt")
+	select {
+	case <-held.Returned():
+		t.Fatal("the probe's read of the stream returned before its release; want End to end the probe's body at the halt and leave the held read on its connection")
+	default:
+	}
+	closeIt, _, joinTransport := client.CaptureClose()
+	closeIt()
+	if !client.Connection().IsClosed() {
+		t.Fatal("the capture's close returned with the client's connection still open")
+	}
+	leafHeader := fmt.Sprintf("goroutine %d ", read.leaf)
+	testwait.Until(t, "the held read's waiter, and every other goroutine it started, to leave once the connection closed", func() ([]string, bool) {
+		var others []string
+		for _, trace := range startedIn(read.waiter, "") {
+			if !strings.HasPrefix(trace, leafHeader) {
+				others = append(others, trace)
+			}
+		}
+		return others, !goroutinetest.Live(read.waiter) && len(others) == 0
+	})
+	select {
+	case <-held.Returned():
+		t.Fatal("the probe's read of the stream returned before its release, after the connection closed")
+	default:
+	}
+	ids, joined := make(chan uint64, 1), make(chan struct{})
+	go func() {
+		defer close(joined)
+		ids <- goroutinetest.ID()
+		joinTransport()
+	}()
+	t.Cleanup(func() {
+		held.Let()
+		testwait.ReceiveInCleanup(t, "the transport join at cleanup", joined)
+	})
+	joiner := testwait.Receive(t, "the transport join's goroutine to start", ids)
+	testwait.Until(t, "the connection's transport join to wait for the held read of the stream", func() (string, bool) {
+		select {
+		case <-joined:
+			t.Fatal("the connection's transport join returned while the probe's read of the stream was still held")
+		default:
+		}
+		trace, live := goroutinetest.Trace(joiner)
+		header, _, _ := strings.Cut(trace, "\n")
+		parked := live && !strings.Contains(header, "[running") && !strings.Contains(header, "[runnable")
+		return trace, parked && strings.Contains(trace, ".(*transportTails).join(")
+	})
+	held.Let()
+	wait(t, held.Returned(), "the held read of the stream to return after its release")
+	wait(t, joined, "the connection's transport join to return once the held read returned")
 }

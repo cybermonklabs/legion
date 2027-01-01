@@ -48,29 +48,53 @@ var connLives struct {
 }
 
 func lifeOf(conn *nats.Conn) *connLife {
-	connLives.mu.Lock()
-	life := connLives.of[conn]
-	if life != nil {
-		life.afterFollowedForTest()
-	}
-	connLives.mu.Unlock()
-	if life != nil {
+	if life := existingLife(conn); life != nil {
 		return life
 	}
 	reports := conn.StatusChanged(nats.CONNECTING, nats.CONNECTED, nats.RECONNECTING, nats.DISCONNECTED, nats.CLOSED)
 	states := conn.StatusChanged(nats.CONNECTING, nats.CONNECTED, nats.RECONNECTING, nats.DISCONNECTED, nats.CLOSED)
+	return installLife(conn, reports, states)
+}
+
+func lifeOfWithin(ctx context.Context, conn *nats.Conn) (*connLife, bool) {
+	if life := existingLife(conn); life != nil {
+		return life, true
+	}
+	reports, ok := statusChangedWithin(ctx, conn, nats.CONNECTING, nats.CONNECTED, nats.RECONNECTING, nats.DISCONNECTED, nats.CLOSED)
+	if !ok {
+		return nil, false
+	}
+	states, ok := statusChangedWithin(ctx, conn, nats.CONNECTING, nats.CONNECTED, nats.RECONNECTING, nats.DISCONNECTED, nats.CLOSED)
+	if !ok {
+		conn.RemoveStatusListener(reports)
+		return nil, false
+	}
+	return installLife(conn, reports, states), true
+}
+
+func existingLife(conn *nats.Conn) *connLife {
+	connLives.mu.Lock()
+	defer connLives.mu.Unlock()
+	life := connLives.of[conn]
+	if life != nil {
+		life.afterFollowedForTest()
+	}
+	return life
+}
+
+func installLife(conn *nats.Conn, reports, states chan nats.Status) *connLife {
 	connLives.mu.Lock()
 	if existing := connLives.of[conn]; existing != nil {
 		existing.afterFollowedForTest()
 		connLives.mu.Unlock()
-		go conn.RemoveStatusListener(reports)
-		go conn.RemoveStatusListener(states)
+		conn.RemoveStatusListener(reports)
+		conn.RemoveStatusListener(states)
 		return existing
 	}
 	if connLives.of == nil {
 		connLives.of = map[*nats.Conn]*connLife{}
 	}
-	life = &connLife{conn: conn, reports: reports, states: states, checks: make(chan reconnectRead), settles: make(chan chan struct{}), quit: make(chan struct{}), life: make(chan struct{})}
+	life := &connLife{conn: conn, reports: reports, states: states, checks: make(chan reconnectRead), settles: make(chan chan struct{}), quit: make(chan struct{}), life: make(chan struct{})}
 	life.afterFollowedForTest()
 	connLives.of[conn] = life
 	connLives.mu.Unlock()
@@ -131,9 +155,26 @@ func followStatus(conn *nats.Conn) {
 
 func followStatusWithin(ctx context.Context, conn *nats.Conn) {
 	done := make(chan struct{})
+	following := retainRequest(ctx, conn)
+	if following.refused {
+		return
+	}
 	go func() {
+		defer following.returned()
 		defer close(done)
-		followStatus(conn)
+		status, answered := readStatusWithin(following.context(ctx), conn)
+		if !answered || status == nats.CLOSED {
+			return
+		}
+		life, ok := lifeOfWithin(ctx, conn)
+		if !ok {
+			return
+		}
+		mark := life.statusMark()
+		status, answered = readStatusWithin(ctx, conn)
+		if answered {
+			life.observed(mark, status)
+		}
 	}()
 	select {
 	case <-done:

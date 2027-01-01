@@ -2,13 +2,13 @@ package core
 
 import (
 	"context"
-
 	"errors"
-
+	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/sjawhar/envoy/dispatchwire"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 )
 
 var errLiveSocketClosed = errors.New("dispatch: the live socket closed")
@@ -21,19 +21,74 @@ type LiveStreamer interface {
 }
 
 type NatsExitWait struct {
-	Ctx    context.Context    `json:"-" dispatch:"private"`
-	Expire context.CancelFunc `json:"-" dispatch:"private"`
+	Ctx                   context.Context    `json:"-" dispatch:"private"`
+	Expire                context.CancelFunc `json:"-" dispatch:"private"`
+	DeferredSubscriptions atomic.Int64       `json:"-" dispatch:"private"`
+	mu                    sync.Mutex
+	timer                 *natsExitTimer
+	timerWork             duty.Work
+	waited                bool
+}
+
+type natsExitTimer struct {
+	timer    *time.Timer
+	deadline time.Time
+	stopped  chan bool
+}
+
+func (timer *natsExitTimer) stop() {
+	if timer.timer.Stop() {
+		timer.stopped <- !time.Now().Before(timer.deadline)
+	}
+}
+
+func (timer *natsExitTimer) run(expire context.CancelFunc) {
+	select {
+	case <-timer.timer.C:
+	case due := <-timer.stopped:
+		if !due {
+			return
+		}
+	}
+	expire()
 }
 
 func (exit *NatsExitWait) Arm(deadline time.Time) {
 	if deadline.IsZero() {
 		return
 	}
+	exit.mu.Lock()
+	defer exit.mu.Unlock()
+	if exit.waited {
+		return
+	}
+	if exit.timer != nil {
+		exit.timer.stop()
+	}
 	if left := time.Until(deadline); left > 0 {
-		time.AfterFunc(left, exit.Expire)
+		timer := &natsExitTimer{
+			timer:    time.NewTimer(left),
+			deadline: deadline,
+			stopped:  make(chan bool, 1),
+		}
+		exit.timer = timer
+		if !exit.timerWork.Go(func() { timer.run(exit.Expire) }) {
+			timer.timer.Stop()
+		}
 		return
 	}
 	exit.Expire()
+}
+
+func (exit *NatsExitWait) Wait() {
+	exit.mu.Lock()
+	exit.waited = true
+	exit.timerWork.Stop()
+	if exit.timer != nil {
+		exit.timer.stop()
+	}
+	exit.mu.Unlock()
+	exit.timerWork.Wait()
 }
 
 type LiveKind struct {

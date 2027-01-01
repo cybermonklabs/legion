@@ -165,6 +165,7 @@ func (s *roleSends) end(send roleSend, verdictRead bool) (alone bool) {
 // dials another one.
 type EndpointRequester struct {
 	dial        func() (*nats.Conn, error)
+	admission   clientDialAdmission
 	inboxPrefix string
 	clock       clock.Clock
 	running     context.Context
@@ -190,16 +191,18 @@ func ConnectEndpointRequester(name string, urls []string, environment func(strin
 		return nil, fmt.Errorf("reply prefix %q refused: Envoy answers Dispatch under its own reply prefix alone, so the connection needs that one", inboxPrefix)
 	}
 	options = append([]DialOption{WithConnectInBackground(), WithSilentCutDetection(), WithWriteDeadline(roleWriteDeadline), WithInboxPrefix(inboxPrefix), WithPublishRefusalsUnlogged()}, options...)
-	dial := func() (*nats.Conn, error) { return Dial(name, urls, environment, options...) }
-	conn, err := dial()
-	if err != nil {
-		return nil, err
-	}
 	ctx, stop := context.WithCancel(context.Background())
 	r := &EndpointRequester{
-		dial: dial, inboxPrefix: inboxPrefix, clock: parseConnectOptions(options).clock,
+		inboxPrefix: inboxPrefix, clock: parseConnectOptions(options).clock,
 		running: ctx, stop: stop, ended: make(chan struct{}),
 		replies: roleReplies{state: RepliesNotConnected, changed: make(chan struct{})},
+	}
+	admitted := r.admission.within(context.Background())
+	r.dial = func() (*nats.Conn, error) { return DialContext(admitted, name, urls, environment, options...) }
+	conn, err := r.dial()
+	if err != nil {
+		stop()
+		return nil, err
 	}
 	go r.keepConnection(ctx, conn)
 	return r, nil
@@ -212,6 +215,15 @@ func ConnectEndpointRequester(name string, urls []string, environment func(strin
 func (r *EndpointRequester) Close() {
 	r.stop()
 	<-r.ended
+}
+
+// CaptureClose ends each waiting call as Close does and captures the requester's connections as
+// Client.CaptureClose captures one: no later dial opens a socket, and closeIt, release and
+// joinTransport are what that answers, with Close for closeIt. It waits for no lock of nats.go's.
+func (r *EndpointRequester) CaptureClose() (closeIt, release, joinTransport func()) {
+	r.stop()
+	release, joinTransport = r.admission.capture()
+	return r.Close, release, joinTransport
 }
 
 // ReplyState is the state of the replies and, where the server refuses them, its own words. A lost
@@ -445,7 +457,7 @@ func (r *EndpointRequester) requestUntilClose(ctx context.Context, watch connWat
 	asking, stopAsking := context.WithCancel(ctx)
 	defer stopAsking()
 	defer context.AfterFunc(r.running, stopAsking)()
-	answer, _, err := Bounded(asking, nil, func() (*nats.Msg, error) {
+	answer, _, err := boundedFor(asking, nil, watch.conn, func() (*nats.Msg, error) {
 		return r.requestOnItsReply(asking, watch, request, limitPassed, doubt)
 	})
 	return answer, err
@@ -513,7 +525,7 @@ func (r *EndpointRequester) PresenceConnection(ctx context.Context) (EndpointCon
 // leaves a connection that had replaced c when it looked alone, whose rights nobody has tried. One that
 // replaces c just after that is cut once more.
 func (c EndpointConnection) Reopen(ctx context.Context) error {
-	_, _, err := Bounded(ctx, nil, func() (struct{}, error) {
+	_, _, err := boundedFor(ctx, nil, c.watch.conn, func() (struct{}, error) {
 		current := c.requester.readReplies().probed
 		if current.conn != c.watch.conn || current.life != c.watch.life || !lifeCurrent(c.watch.life) {
 			return struct{}{}, nil

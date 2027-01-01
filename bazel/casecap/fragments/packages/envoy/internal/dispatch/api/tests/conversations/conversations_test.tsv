@@ -348,7 +348,7 @@
 ["TestDirectMessagesNameTheThreadRootsAuthor"]	300
 ["TestDirectSendTelemetryMatchesAcceptAndCountsOnlyTheCommit"]	300
 ["TestDirectSendTelemetryOmitsKeyedReplayIDs"]	300
-["TestDispatchAgentSubscriptionsStopWaitingAtExitDeadline"]	300
+["TestDispatchAgentSubscriptionsJoinTerminatedTransportAtExitDeadline"]	300
 ["TestDispatchHealthyAgentSubscriptionsFinishBeforeShutdownContinues"]	300
 ["TestDispatchQueuedPublishCutoffRecordsTheReceiptOwedByAReply"]	300
 ["TestDocumentEditExtendsTableAfterCellAnchor"]	300

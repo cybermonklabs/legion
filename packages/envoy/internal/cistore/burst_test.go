@@ -353,7 +353,7 @@ func TestAFailedBatchWriteReachesEveryCallerAndTheNextBatchIsWritten(t *testing.
 		injected := natsgo.ErrMaxPayload
 		enteredFirst, enteredSecond := make(chan struct{}), make(chan struct{})
 		releaseFirst, releaseSecond := make(chan struct{}), make(chan struct{})
-		kv.onWrite(func(call int) error {
+		kv.onWrite(func(_ context.Context, call int) error {
 			switch call {
 			case 1:
 				close(enteredFirst)
@@ -402,7 +402,7 @@ func TestAFailedBatchWriteReachesEveryCallerAndTheNextBatchIsWritten(t *testing.
 		s, kv := wrapStore(t, conn, 0)
 		onStandingFake(s)
 		entered, release := make(chan struct{}), make(chan struct{})
-		kv.onWrite(func(call int) error {
+		kv.onWrite(func(_ context.Context, call int) error {
 			if call == 1 {
 				close(entered)
 				<-release
@@ -442,7 +442,7 @@ func TestALostCompareAndSwapRetriesTheWholeBatch(t *testing.T) {
 		t.Fatalf("seed the record: %v", err)
 	}
 	entered, release := make(chan struct{}), make(chan struct{})
-	kv.onWrite(func(call int) error {
+	kv.onWrite(func(_ context.Context, call int) error {
 		switch call {
 		case 1:
 			close(entered)
@@ -494,7 +494,7 @@ func TestAWriteThatRunsOutOfItsBudgetLogsTheHeadAndItsAttempts(t *testing.T) {
 	var logs logtest.Buffer
 	s.logger = logging.NewWithWriter("test", &logs)
 	entered, release := make(chan struct{}), make(chan struct{})
-	kv.onWrite(func(call int) error {
+	kv.onWrite(func(_ context.Context, call int) error {
 		if call == 1 {
 			close(entered)
 			<-release
@@ -801,10 +801,14 @@ func (k *writeKV) writeCalls() int {
 func (k *writeKV) holdNextWrite() (entered <-chan struct{}, release func()) {
 	reached := make(chan struct{})
 	gate := make(chan struct{})
-	k.onWrite(func(call int) error {
+	k.onWrite(func(ctx context.Context, call int) error {
 		if call == 1 {
 			close(reached)
-			<-gate
+			select {
+			case <-gate:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
 		}
 		return nil
 	})
@@ -882,7 +886,7 @@ func newGapRig(t *testing.T, took time.Duration) *gapRig {
 }
 
 func (r *gapRig) takes(took time.Duration) {
-	r.kv.onWrite(func(int) error {
+	r.kv.onWrite(func(context.Context, int) error {
 		r.fake.Advance(took)
 		return nil
 	})
@@ -1078,7 +1082,7 @@ func TestAStoreLeavesOtherWritersATurnAfterAWonWrite(t *testing.T) {
 		write := r.check(t.Context(), "check-0", 500)
 		r.mustWait(write)
 		other, ctx := r.s.watcher.KV().WatchHandle(), testnats.Context(t)
-		r.kv.onWrite(func(call int) error {
+		r.kv.onWrite(func(_ context.Context, call int) error {
 			if call > 1 {
 				r.fake.Advance(wonTry)
 				return nil
@@ -1142,7 +1146,7 @@ func TestAStoreLeavesOtherWritersATurnAfterAWonWrite(t *testing.T) {
 	t.Run("a write that fails leaves no gap", func(t *testing.T) {
 		t.Parallel()
 		r := newGapRig(t, 0)
-		r.kv.onWrite(func(int) error {
+		r.kv.onWrite(func(context.Context, int) error {
 			r.fake.Advance(wonTry)
 			return natsgo.ErrMaxPayload
 		})

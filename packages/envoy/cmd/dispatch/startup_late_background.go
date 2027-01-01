@@ -21,25 +21,27 @@ func (state *startupState) startLateBackgroundLoops() {
 	background := state.background
 	wakes, leases, runner := state.wakes, state.leases, &state.runner
 	eventsWake, checkStatesWake := wakes.events, wakes.checkStates
+	bodies := &state.nonGitHubBodies
 	if wakes.gitHubAuthority != nil {
-		runner.startJob(jobGitHubSnippetEvictions, func() { background.RunGitHubSnippetEvictions(ctx, wakes.gitHubAuthority) })
+		runner.startJobOn(bodies, jobGitHubSnippetEvictions, func() { background.RunGitHubSnippetEvictions(ctx, wakes.gitHubAuthority) })
 	}
-	runner.startJob(jobSuggestionOutcomeSweep, func() {
+	runner.startJobOn(bodies, jobSuggestionOutcomeSweep, func() {
 		asks.RunSuggestionOutcomeSweep(ctx, database.Pool, background.EventHorizon(), eventsWake, boot.SuggestionOutcomePeriod)
 	})
-	runner.startJob(jobCheckStates, func() {
+	runner.startJobOn(&state.publisherProducers, jobCheckStates, func() {
 		background.RunCheckStates(ctx, leases.jobs[jobCheckStates], checkStatesWake)
 	})
-	runner.startJob(jobDeliveryChangesAge, func() { delivery.RunWaitingAge(ctx, database.Pool, state.met, clock.Real()) })
+	runner.startJobOn(bodies, jobDeliveryChangesAge, func() { delivery.RunWaitingAge(ctx, database.Pool, state.met, clock.Real()) })
 	maintenanceInterval := cmp.Or(boot.MaintenanceSweepInterval, usecases.MaintenanceSweepInterval)
 	maintenanceCtx := goingrun.WithRecordLogger(ctx, nil, processBuild())
-	runner.startJob(jobMaintenanceSweep, func() {
+	runner.startJobOn(bodies, jobMaintenanceSweep, func() {
 		usecases.RunMaintenanceSweep(maintenanceCtx, database.Pool, maintenanceInterval, leases.jobs[jobMaintenanceSweep])
 	})
-	runner.startJob(jobDeliveryResume, func() {
+	resumeStopped := runner.startTrackedJob(jobDeliveryResume, func() {
 		conversations.RunDeliveryResume(ctx, maintenanceInterval, leases.jobs[jobDeliveryResume], background.SettleDeliveries)
 	})
-	runner.startJob(jobKeptCounts, func() {
+	state.waitMaintenance = func() { waitForJob(resumeStopped) }
+	runner.startJobOn(bodies, jobKeptCounts, func() {
 		(&refs.KeptCounts{Pool: database.Pool}).Run(ctx, wakes.keptCounts)
 	})
 	runner.startJob(jobAccessLosses, func() {
@@ -74,5 +76,5 @@ func (state *startupState) startEventStoreMigrations() {
 		return
 	}
 	slog.Info("dispatch: starting the event store migrations")
-	state.runner.startJob(jobEventStoreMigrations, func() { runEventStore(state.ctx, state.boot.ClickHouse, state.database, state.wakes.eventStore) })
+	state.runner.startJobOn(&state.nonGitHubBodies, jobEventStoreMigrations, func() { runEventStore(state.ctx, state.boot.ClickHouse, state.database, state.wakes.eventStore) })
 }

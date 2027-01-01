@@ -35,6 +35,11 @@ func (running *RunningSubscription) Stop() {
 	select {
 	case <-running.done:
 	case <-running.agentExit.Ctx.Done():
+		select {
+		case <-running.done:
+		default:
+			running.agentExit.DeferredSubscriptions.Add(1)
+		}
 	}
 }
 

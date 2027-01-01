@@ -52,6 +52,7 @@ var requestHelpers = []helper{
 	{pkg: busPackage, recv: "KeyValue", name: "DeleteWithin", label: "KeyValue.DeleteWithin", place: true},
 	{pkg: busPackage, recv: "KeyValue", name: "tooLarge", label: "KeyValue.tooLarge", place: true},
 	{pkg: busPackage, recv: "KeyWatcher", name: "Stop", label: "KeyWatcher.Stop", place: true, stands: keyOf(natsModule+"/jetstream", "KeyWatcher", "Stop")},
+	{pkg: busPackage, recv: "KeyWatcher", name: "StopWithin", label: "KeyWatcher.StopWithin", place: true},
 	{pkg: busPackage, recv: "Client", name: "StartRequestStoredTo", label: "Client.StartRequestStoredTo", place: true},
 	{pkg: busPackage, recv: "Client", name: "StartRequestStoredWithin", label: "Client.StartRequestStoredWithin", place: true},
 	{pkg: busPackage, recv: "PendingForward", name: "Wait", label: "PendingForward.Wait", place: true},

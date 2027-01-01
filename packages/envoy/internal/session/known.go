@@ -947,7 +947,7 @@ func (s *KnownSessions) EndWatch(ctx context.Context) {
 	}
 	s.stopSweep()
 	if watcher := s.watch(); watcher != nil {
-		watcher.End(ctx)
+		watcher.EndWithin(ctx)
 	}
 }
 

@@ -96,13 +96,13 @@ func (startup *startupState) startSearchIndexBuild() {
 		go search.ClearSearchIndexFirstTries(startup.ctx, slog.Default(), startup.database)
 		return
 	}
-	startup.runner.startJob(jobSearchIndexBuild, func() {
+	startup.runner.startJobOn(&startup.nonGitHubBodies, jobSearchIndexBuild, func() {
 		search.RunSearchIndexBuild(startup.ctx, startup.database, startup.searchIndexBuildRetry())
 	})
 }
 
 func (startup *startupState) startSearchIndexBuildOnceReady() {
-	startup.runner.startJob(jobSearchIndexBuild, func() {
+	startup.runner.startJobOn(&startup.nonGitHubBodies, jobSearchIndexBuild, func() {
 		ready, err := startup.database.SearchIndexesReady(startup.ctx)
 		switch {
 		case startup.ctx.Err() != nil:

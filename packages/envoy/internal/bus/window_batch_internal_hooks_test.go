@@ -3,6 +3,7 @@
 package bus
 
 import (
+	"context"
 	"errors"
 	"testing"
 	"time"
@@ -56,7 +57,7 @@ func TestAWindowChecksItsSizesAgainstTheConnectionItPins(t *testing.T) {
 				}
 				t.Cleanup(client.Close)
 				setStreamAllowsBatches(t, client.Conn, true)
-				if limit := client.payloadLimit(); limit != 65536 {
+				if limit := client.payloadLimit(context.Background()); limit != 65536 {
 					t.Fatalf("control: the client reads a max payload of %d before the pin, want 65536", limit)
 				}
 				w := client.WindowUntil(nil).(*window)

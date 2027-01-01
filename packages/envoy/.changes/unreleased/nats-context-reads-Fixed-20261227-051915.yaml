@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  Scoped NATS payload and status reads can return after cancellation while a
+  transport writer holds the connection lock, without leaving an abandoned lock
+  waiter. Payload checks still read live server limits within their existing
+  lookup window and retain cached physical-size refusal precedence. Status
+  listener registration and removal no longer wait for the transport writer.
+  Unanswered request inbox cleanup remains counted through its actual return.
+  Envoy, Envoy-infra and standalone daemon builds select the same immutable
+  NATS client fork.
+time: 2026-12-27T05:19:15Z
+custom:
+  Issue: INFRA-7368

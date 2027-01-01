@@ -67,7 +67,7 @@ func (state *startupState) exit(code int) {
 	if receipts := state.gitHubCalls.ReceiptStream(); receipts != nil {
 		receipts.Close()
 	}
-	state.stopping.wait("log lines", state.closeLogLines)
+	state.stopping.drain("log lines", state.closeLogLines)
 	state.lines.StopLog()
 	os.Exit(code)
 }
@@ -81,20 +81,21 @@ func (state *startupState) killAfter(arrived time.Time) time.Time {
 
 func runDispatch(startup *startupState) {
 	defer startup.stopping.end()
-	defer startup.stopping.wait("log lines", startup.startLogLines())
+	defer startup.stopping.drain("log lines", startup.startLogLines())
 	defer startup.holds.stopEnded()
 	defer startup.stopSignals()
 	defer startup.cancel()
 	defer startup.stopping.wait("access lines", startup.startAccessLines())
-	closeNATS := startup.connectMessageBus()
-	defer startup.stopping.wait("NATS connections", closeNATS)
+	closeStream, closeNATS := startup.connectMessageBus()
+	defer startup.stopping.wait("NATS connections", func() { startup.closeExitClients(closeNATS) })
+	defer startup.stopping.wait("NATS connection of the agent stream", closeStream)
 	startup.listenWhileStarting()
 	defer startup.stopEarlyHTTP()
 	startup.openDatabase()
 	startup.prepareServices()
 	startup.prepareServiceTokens()
 	startup.configureRuntime()
-	defer startup.gitHubCalls.ReceiptStream().Close()
+	defer startup.stopping.wait("receipts of the GitHub calls", startup.closeReceipts)
 	if !startup.buildAppContext() {
 		return
 	}
@@ -105,10 +106,7 @@ func runDispatch(startup *startupState) {
 	outboxPool := startup.openOutboxPools()
 	startup.configureWakes()
 	startup.startStoreLoops()
-	closePrivateProjects := startup.startPrivateProjects()
-	defer startup.stopping.wait("NATS connections of the rooms and the private projects", func() {
-		closeTogether(closePrivateProjects, startup.closeRooms)
-	})
+	startup.startPrivateProjects()
 	stopGitHubLoops := startup.startGitHubLoops()
 	defer func() {
 		startup.cancel()

@@ -221,7 +221,7 @@ func TestAWindowWhoseConnectionWasLostHoldsNoMessageToItsOldMaxPayload(t *testin
 	setStreamAllowsBatches(t, client.Conn, true)
 	sends := sizedSends(batchesPast16384())
 	w := client.WindowUntil(nil).(*window)
-	if err := w.pinToSend(); err != nil {
+	if err := w.pinToSend(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	for _, row := range sends {
@@ -265,7 +265,7 @@ func TestASendRefusedForSizeOnceItsConnectionEndedAnswersTheLoss(t *testing.T) {
 			t.Cleanup(client.Close)
 			setStreamAllowsBatches(t, client.Conn, true)
 			w := client.WindowUntil(nil).(*window)
-			if err := w.pinToSend(); err != nil {
+			if err := w.pinToSend(context.Background()); err != nil {
 				t.Fatal(err)
 			}
 			w.payloadMu.Lock()
@@ -454,7 +454,7 @@ func pinnedThroughProxy(t *testing.T, options ...ConnectOption) (*window, *testn
 	}
 	t.Cleanup(client.Close)
 	w := client.WindowUntil(nil).(*window)
-	if err := w.pinToSend(); err != nil {
+	if err := w.pinToSend(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	return w, proxy
@@ -604,7 +604,7 @@ func TestAFastBatchTakesItsCommitsOrderAsItReadsTheCommit(t *testing.T) {
 	sends := first.PublishBatchAsync(t.Context(), AsPublished(internalBatchItems()[:2]))
 	testwait.Receive(t, "the first window's observer of its commit to be called", observing)
 	second := client.WindowUntil(nil).(*window)
-	if err := second.pinToSend(); err != nil {
+	if err := second.pinToSend(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	read, err := second.batchGate(t.Context())
@@ -719,7 +719,7 @@ func TestAFastBatchCountsAMessageNatsGoRefusesAsUnsent(t *testing.T) {
 			items := internalBatchItems()
 			items[oversized].Payload = strings.Repeat("p", 20000)
 			w := client.WindowUntil(nil).(*window)
-			if err := w.pinToSend(); err != nil {
+			if err := w.pinToSend(context.Background()); err != nil {
 				t.Fatal(err)
 			}
 			w.payloadMax, w.payloadKnown = 1<<20, true
@@ -868,7 +868,7 @@ func TestAFastBatchReadsTheServerOncePerPinnedLife(t *testing.T) {
 		t.Fatalf("same life's version read %d times, want once", got)
 	}
 	old := client.WindowUntil(nil).(*window)
-	if err := old.pinToSend(); err != nil {
+	if err := old.pinToSend(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	server.Restart(t, "jetstream {}\n")
@@ -917,7 +917,7 @@ func TestASendWhoseSubscriptionIsRefusedSendsNothing(t *testing.T) {
 	testwait.Receive(t, "a callback to hold subscription drain open", entered)
 
 	w := client.WindowUntil(nil).(*window)
-	if err := w.pinToSend(); err != nil {
+	if err := w.pinToSend(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := w.batchGate(t.Context()); err != nil {
@@ -1015,7 +1015,7 @@ func TestAFastBatchWhoseFirstAnswerFailsCountsItsHandOff(t *testing.T) {
 			t.Cleanup(client.Close)
 			setStreamAllowsBatches(t, client.Conn, true)
 			w := client.WindowUntil(nil).(*window)
-			if err := w.pinToSend(); err != nil {
+			if err := w.pinToSend(context.Background()); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := w.batchGate(t.Context()); err != nil {

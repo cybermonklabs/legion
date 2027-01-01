@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/config"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
@@ -78,11 +79,16 @@ type startupState struct {
 
 	natsTries        bus.StartTries
 	natsClient       *bus.Client
+	publisherExit    *publisherExit
+	outboxExit       *clientExit
+	roleServiceExit  *clientExit
 	replyPath        *bus.ReplyPath
 	outboxLaneWindow int
 	presence         *streamPresence
 	agentStream      agentstream.Source
 	agentPublisher   core.AgentPublisher
+	armAgentStream   func(time.Time)
+	closeAgentStream func()
 	natsAccess       natsAccesses
 	roleSender       rolesend.Sender
 
@@ -128,6 +134,16 @@ type startupState struct {
 
 	outboxPublisher *outbox.Outbox
 	outboxStopped   <-chan struct{}
+	relayWork       duty.Work
+
+	publisherProducers duty.Work
+	nonGitHubBodies    duty.Work
+	announcerRequests  duty.Work
+
+	privateProjectsStopped  <-chan struct{}
+	privateProjectsCaptured func()
+	closePrivateProjects    func()
+	closeReceipts           func()
 
 	listenerHub             *pglisten.Hub
 	logWaker                *events.LogWaker
@@ -148,6 +164,7 @@ type startupState struct {
 	windowReconcileRecords delivery.CIRecords
 	reconcile              *delivery.Reconcile
 
+	waitMaintenance    func()
 	intakes            *intakeJoin
 	waitFill           func()
 	countStops         []stopStep
@@ -160,6 +177,7 @@ type startupState struct {
 	testerWaitsStopped <-chan struct{}
 	embeddingStopped   <-chan struct{}
 	stopGitHubRate     func()
+	stopCIPolling      func()
 	exitAfterIntakes   func()
 	announcer          *startup.Announcer
 	background         api.Background

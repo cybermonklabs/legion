@@ -372,8 +372,11 @@ type RouteMux interface {
 // shutting down (server.lifetime says what else it ends).
 // With Deps.TestHooks on and a Store, the server also holds the test hooks' listening
 // connection (test_hooks_fanout.go), started here, also on lifetime. The returned Background's
-// Stop and Wait are shutdown's one stop and one join of the work the server counts (Background
-// says when shutdown calls each).
+// Stop refuses admission to every counted kind after HTTP drains or its drain bound passes.
+// WaitConsumers joins those kinds without stopping queued-publish admission or its exit cutoff.
+// Wait then joins queued publishes and their retained requests and stops the cutoff timer.
+// Every external queued-publish producer must return before Wait and before the publisher's
+// captured Close; Wait finishes before agent-stream cleanup and pool close.
 //
 // Register panics when lifetime is nil: the hub, the relay and the test hooks' listener would run
 // on no context that ever ends, so they would outlive the process's shutdown, or the test that
@@ -387,6 +390,7 @@ func Register(mux RouteMux, lifetime context.Context, deps core.Deps) Background
 func (s *server) background() Background {
 	return Background{
 		Wait:                      s.waitBackground,
+		WaitConsumers:             s.waitBackgroundConsumers,
 		Stop:                      s.stopAdmission,
 		Running:                   s.running,
 		ListenAgent:               (&apigoing.Server{Server: s.Server}).ListenAgentAtItsDirectory,
@@ -422,9 +426,10 @@ func (s *server) background() Background {
 // that serves it to drive. Shutdown calls ArmExit first, lets HTTP drain, then calls Stop, which
 // refuses new work, then Wait, which joins the work in flight, and closes the pools last.
 type Background struct {
-	Wait    func()
-	Stop    func()
-	Running func() map[string]int
+	Wait          func()
+	WaitConsumers func()
+	Stop          func()
+	Running       func() map[string]int
 	// ListenAgent binds the private socket the worker supervisor uses.
 	ListenAgent func(runtime string) (*apigoing.AgentListener, error)
 	ArmExit     func(time.Time)
@@ -528,33 +533,26 @@ func (s *server) stopAdmission() {
 func (s *server) joinRelay() { s.RelayJoin.Go(s.EventRelay.Wait) }
 
 func (s *server) waitBackground() {
-	s.joinRelay()
-	kinds := s.backgroundKinds()
-	var passed []any
-	for _, counted := range kinds {
-		if !counted.passable || counted.work.WaitContext(s.NatsExit.Ctx) == nil {
-			continue
-		}
-		if count := counted.work.Running(); count != 0 {
-			passed = append(passed, counted.kind, count)
-		}
-	}
-	if len(passed) != 0 {
-		s.Log().Warn(backgroundExitWarning, passed...)
-	}
-	for _, counted := range kinds {
-		if !counted.passable {
-			counted.work.Wait()
-		}
-	}
+	s.waitBackgroundConsumers()
+	s.QueuedPublishes.Close()
+	s.NatsExit.Wait()
 }
 
-const backgroundExitWarning = "dispatch: stopped waiting for agent-stream work at the exit deadline"
+func (s *server) waitBackgroundConsumers() {
+	s.consumersOnce.Do(func() {
+		s.joinRelay()
+		for _, counted := range s.backgroundKinds() {
+			counted.work.Wait()
+		}
+		if count := s.NatsExit.DeferredSubscriptions.Swap(0); count != 0 {
+			s.Log().Info("dispatch: joined agent-stream subscriptions after the socket stop deadline", "subscriptions", count)
+		}
+	})
+}
 
 type countedWork struct {
-	kind     string
-	work     *duty.Work
-	passable bool
+	kind string
+	work *duty.Work
 }
 
 func (s *server) backgroundKinds() []countedWork {
@@ -564,8 +562,8 @@ func (s *server) backgroundKinds() []countedWork {
 		{kind: "sockets", work: &s.LiveSockets.Serving},
 		{kind: "socket_handlers", work: &s.SocketHandlers},
 		{kind: "subscriptions", work: &s.Subscriptions},
-		{kind: "agent_subscriptions", work: &s.AgentSubscriptions, passable: true},
-		{kind: "interrupts", work: &s.AgentInterrupts, passable: true},
+		{kind: "agent_subscriptions", work: &s.AgentSubscriptions},
+		{kind: "interrupts", work: &s.AgentInterrupts},
 		{kind: "hub", work: &s.DeliveryHub.Running},
 		{kind: "relay", work: &s.RelayJoin},
 		{kind: "delivery_changes", work: s.DeliveryChanges.Work()},

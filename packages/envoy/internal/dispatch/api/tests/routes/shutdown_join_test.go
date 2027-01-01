@@ -33,22 +33,20 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const joinTestFrame = 10 * time.Millisecond
+const (
+	joinTestFrame      = 10 * time.Millisecond
+	abandonedAgentWork = "stopped waiting for agent-stream"
+)
 
 var joinedKinds = []string{
 	"sockets", "listeners", "detached", "subscriptions", "agent_subscriptions", "socket_handlers", "interrupts",
 	"hub", "relay", "delivery_changes", "fetches", "test_hooks", "workers", "horizon", "socket_access",
 }
 
-var passableKinds = []string{"agent_subscriptions", "interrupts"}
-
 func TestShutdownJoinsEveryKindBeforeThePoolsClose(t *testing.T) {
 	t.Parallel()
 	for _, outlivesExit := range []bool{false, true} {
 		for _, last := range joinedKinds {
-			if outlivesExit && slices.Contains(passableKinds, last) {
-				continue
-			}
 			name := last + " released last"
 			if outlivesExit {
 				name = "past the exit deadline, " + name
@@ -236,19 +234,16 @@ func joinEveryKind(t testing.TB, outlivesExit bool, last string) {
 		api.ServerNatsExitForTest(served).Arm(deadline)
 		time.Sleep(time.Until(deadline))
 		synctest.Wait()
-		warning := logged.Lines(api.BackgroundExitWarningForTest)
-		if strings.Count(warning, api.BackgroundExitWarningForTest) != 1 || !strings.Contains(warning, "level=WARN") {
-			t.Fatalf("at the exit deadline shutdown logged %q, want one WARN that names the kinds it passes:\n%s", warning, logged.String())
+		if warning := logged.Lines(abandonedAgentWork); warning != "" {
+			t.Fatalf("at the exit deadline shutdown reported abandoned agent work: %s", warning)
 		}
-		for _, kind := range joinedKinds {
-			passable := slices.Contains(passableKinds, kind)
-			if named := strings.Contains(warning, " "+kind+"=1"); named != passable {
-				t.Fatalf("the exit deadline's WARN names %s: %t, want %t: it passes only the agent subscriptions and the agent interrupts, "+
-					"each with its count, and waits for every other kind:\n%s", kind, named, passable, warning)
+		running := api.ServerBackgroundForTest(served).Running()
+		for kind := range want {
+			if count := running[kind]; count == 0 {
+				t.Fatalf("past the exit deadline the server no longer counts the held %s body", kind)
 			}
 		}
-		requireJoinHolds(t, joined, "every kind but the two it passed still held past the exit deadline")
-		order = slices.DeleteFunc(order, func(kind string) bool { return slices.Contains(passableKinds, kind) })
+		requireJoinHolds(t, joined, "every kind still held past the exit deadline")
 	}
 	for index, kind := range order {
 		releases[kind]()
@@ -277,15 +272,8 @@ func joinEveryKind(t testing.TB, outlivesExit bool, last string) {
 			t.Fatalf("the join returned before the held goroutine of %s ended, so the pools would close while it ran (in the order they ended: %v)", kind, got)
 		}
 	}
-	if outlivesExit {
-		for _, kind := range passableKinds {
-			if slices.Contains(got, kind) {
-				t.Fatalf("the passed %s goroutine ended before the join returned, so the test held nothing past the exit deadline (in the order they ended: %v)", kind, got)
-			}
-			releases[kind]()
-		}
-	} else if warning := logged.Lines(api.BackgroundExitWarningForTest); warning != "" {
-		t.Fatalf("the join logged %q with no exit deadline armed", warning)
+	if warning := logged.Lines(abandonedAgentWork); warning != "" {
+		t.Fatalf("the join reported abandoned agent work: %s", warning)
 	}
 	synctest.Wait()
 	if left := api.ServerBackgroundForTest(served).Running(); len(left) != 0 {

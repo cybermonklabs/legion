@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  Standalone daemon builds use the same NATS client fork as Envoy, including
+  context-bounded live payload and status reads and status-listener retirement
+  independent of a stalled connection writer.
+time: 2026-12-27T05:19:15Z
+custom:
+  Issue: INFRA-7368

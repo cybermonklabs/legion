@@ -49,7 +49,7 @@ func (startup *startupState) startVersionPass() {
 		slog.Info(versionPassDeferredLine, "setting", "DISPATCH_VERSION_PASS", "value", "off")
 		return
 	}
-	startup.runner.startJob(jobVersionPass, func() {
+	startup.runner.startJobOn(&startup.nonGitHubBodies, jobVersionPass, func() {
 		runVersionPass(poolguard.WithTransactionTracking(startup.ctx), startup.database.Pool, versionPassWaitsOf(startup.boot), slog.Default())
 	})
 }

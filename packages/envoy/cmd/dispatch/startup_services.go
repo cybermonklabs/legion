@@ -144,7 +144,13 @@ func (startup *startupState) configureRuntime() {
 	gitHubCalls := startup.countGitHubCalls()
 	startup.gitHubCalls = gitHubCalls
 	gitHubCalls.SetAccumulator(githubrate.NewAccumulator(dispatchGitHubCallers...), false)
-	startup.runner.startJob(jobGitHubCallReceipts, func() { gitHubCalls.ReceiptStream().Run(ctx) })
+	receipts := gitHubCalls.ReceiptStream()
+	receiptsStopped := startup.runner.startTrackedJob(jobGitHubCallReceipts, func() { receipts.Run(ctx) })
+	startup.closeReceipts = func() {
+		startup.cancel()
+		waitForJob(receiptsStopped)
+		receipts.Close()
+	}
 	gitHubConditional := githubapp.NewConditionalReads()
 
 	built := routes.AppContextOptions{

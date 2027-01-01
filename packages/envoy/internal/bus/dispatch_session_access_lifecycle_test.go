@@ -61,7 +61,7 @@ func TestASessionAccessServiceWhoseStartFailedTakesNoRequestAfterAReconnect(t *t
 	testwait.Eventually(t, "the client to replace its closed connection", func() bool { return client.Connection() != closed })
 	release()
 	testwait.Receive(t, "the failed start to reach registration cleanup", releasing)
-	pending, err := client.restoreSubscriptions()
+	pending, err := client.restoreSubscriptions(t.Context())
 	require.NoError(t, err)
 	require.False(t, pending)
 	require.NoError(t, client.Connection().Flush())
@@ -88,7 +88,7 @@ func TestASessionAccessServiceWhoseStartFailedTakesNoRequestAfterAReconnect(t *t
 	before := conn.Stats().Reconnects
 	require.NoError(t, conn.ForceReconnect())
 	waitForReconnect(t, conn, before)
-	testwait.Eventually(t, "the client to hold each subscription that it registered", client.subscriptionsHealthy)
+	testwait.Eventually(t, "the client to hold each subscription that it registered", func() bool { return client.subscriptionsHealthy(t.Context()) })
 	require.NoError(t, conn.Flush())
 	_, err = askSessionAccess(t, asker)
 	require.ErrorIs(t, err, nats.ErrNoResponders, "the service whose start failed took %d request(s)", failed.Load())

@@ -268,7 +268,7 @@ func (o *Outbox) keepExpiredCopiesAgain(ctx context.Context, hold fence) (full, 
 		return []any{"event_id", held.eventID, "role", held.role, "next_attempt", held.attempt + 1}
 	}
 	deps.holdDeadline = hold.Deadline
-	sender := deps.Publisher.WindowUntil(hold.Deadline)
+	sender := bus.SenderWithin(ctx, deps.Publisher.WindowUntil(hold.Deadline))
 	handed := newKeptHandovers()
 	sendStandIn := func(keep *sentKeep) {
 		keep.standIn, keep.answer = true, keep.forward.send(ctx, deps, sender, standInEnvelope(keep.item), handed)
@@ -380,6 +380,7 @@ func (o *Outbox) keepExpiredCopiesAgain(ctx context.Context, hold fence) (full, 
 			fail(item.held, item.forward.answerLost())
 		}
 	}
+	handed.wait()
 	return full, false
 }
 

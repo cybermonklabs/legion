@@ -215,6 +215,58 @@ func shutdownPassesAHeldStep(t *testing.T, requestInFlight bool) {
 }
 
 //nolint:paralleltest // it swaps the process-wide default logger (logtest.SetDefault).
+func TestShutdownPassesAHeldIdleExitAfterTheReserveForNATS(t *testing.T) {
+	database := storetest.Open(t)
+	documentService := docs.New(docs.Deps{Store: database, Events: events.NewBroker()})
+	server := httptest.NewServer(http.NotFoundHandler())
+	defer server.Close()
+	var logged logtest.Buffer
+	logtest.SetDefault(t, slog.NewJSONHandler(&logged, nil))
+	entered, release, finished := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	defer func() {
+		close(release)
+		<-finished
+	}()
+	began := time.Date(2026, time.December, 30, 9, 0, 0, 0, time.UTC)
+	fake := clocktest.New(began)
+	exitDeadline := began.Add(stopGrace - shutdownExitReserve)
+	deregistered := false
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		shutdown(shutdownPlan{
+			progress: stopProgressOn(t, fake),
+			server:   server.Config, documents: documentService, pool: database.Pool,
+			stopAdmission: func() {}, running: noneRunning, deregister: func() { deregistered = true },
+			httpDrain: httpDrainBeforeDocuments, probes: shutdownProbes(0),
+			continuation: shutdownContinuation{finishBackground: func() {
+				defer close(finished)
+				close(entered)
+				<-release
+			}},
+		}, exitDeadline)
+	}()
+	testwait.Receive(t, "the idle exit to begin", entered)
+	by := exitDeadline.Add(2 * natsExitCloseBound)
+	fake.AwaitArmedAt(t, "shutdown's wait for the idle exit", by)
+	fake.Set(by.Add(-time.Nanosecond))
+	if _, returned := testwait.Within(done, 2*drainPollInterval); returned {
+		t.Fatal("shutdown passed the held idle exit before its bound")
+	}
+	fake.Set(by)
+	testwait.Receive(t, "shutdown to return with the idle exit still held", done)
+	if line := logged.Lines(exitUnfinishedWarning); strings.Count(line, `"level":"WARN"`) != 1 || !strings.Contains(line, `"waiting_for":["`+natsExit+`"]`) {
+		t.Errorf("shutdown logged %q, want one WARN naming the held idle exit:\n%s", line, logged.String())
+	}
+	if !deregistered {
+		t.Error("shutdown passed the held idle exit without deregistering the process")
+	}
+	if _, err := database.Pool.Exec(context.Background(), "select 1"); err != nil {
+		t.Errorf("shutdown closed the pool the held idle exit can still use: %v", err)
+	}
+}
+
+//nolint:paralleltest // it swaps the process-wide default logger (logtest.SetDefault).
 func TestShutdownEndsWithAWarningWhileDetachedWorkIsHeldInAStatementOnASilentDatabase(t *testing.T) {
 	pool, documentService := silentDatabase(t)
 	var detached duty.Work

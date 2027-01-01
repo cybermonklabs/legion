@@ -39,7 +39,7 @@ func TestCopiedBucketRefusalClearsOnAnyServerAnswer(t *testing.T) {
 				c.logBucketRefusal(key)
 				c.backOffBucketRefusal(grantRefusalOf(subject))
 			}
-			_, err := refusedBy(c, []string{info}, func() (struct{}, error) { return struct{}{}, row.err })
+			_, err := refusedBy(t.Context(), c, nil, []string{info}, func() (struct{}, error) { return struct{}{}, row.err })
 			if err != row.err {
 				t.Fatalf("read error = %v, want %v", err, row.err)
 			}

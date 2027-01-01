@@ -121,11 +121,8 @@ func endCIVerifyWatch(clk clock.Clock, end func(context.Context), exitDeadline t
 	}
 	ctx, cancel := clk.WithDeadline(context.Background(), deadline)
 	defer cancel()
-	_, answered, err := bus.Bounded(ctx, nil, func() (struct{}, error) {
-		end(ctx)
-		return struct{}{}, nil
-	})
-	if !answered {
+	end(ctx)
+	if err := ctx.Err(); err != nil {
 		slog.Warn("dispatch: CI verify watch end timed out at exit", "error", err)
 	}
 }

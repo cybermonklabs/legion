@@ -966,7 +966,7 @@ func TestACallOnAHandleThatARewatchReplacedIsNotSent(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		rewatched, sent := make(chan struct{}), false
 		close(rewatched)
-		_, err := kvCall(t.Context(), logging.New("test"), rewatched, func() (uint64, error) {
+		_, err := kvCall(t.Context(), rewatched, func(context.Context) (uint64, error) {
 			sent = true
 			return 1, nil
 		})

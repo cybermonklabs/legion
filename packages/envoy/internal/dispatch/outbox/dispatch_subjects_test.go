@@ -98,7 +98,9 @@ func TestEveryDispatchSubjectParsesUnderAContractsRow(t *testing.T) {
 	}
 	item := contracts.MessageEnvelope(contracts.Message{Source: "dispatch", Text: "m"}, contracts.RoleTopicPrefix+role, "dispatch-1")
 	forwarded, kept := &subjectsSent{}, &subjectsSent{}
-	(&roleForward{holder: session, resolvedAt: Deps{}.now()}).forward(Deps{}, forwarded, item)
+	if err := <-(&roleForward{holder: session, resolvedAt: Deps{}.now()}).forward(context.Background(), Deps{}, forwarded, item, newKeptHandovers()); err == nil {
+		t.Fatal("the role route's forward answered no error, want the one its sender answers each request with")
+	}
 	for _, attempt := range []int{1, 2} {
 		(&roleForward{keptFor: role, keepAttempt: attempt}).keep(context.Background(), Deps{}, kept, item, newKeptHandovers())
 	}
@@ -192,7 +194,7 @@ func TestPublishedSubjectsKeepTheirRecordedNames(t *testing.T) {
 	}
 	item := contracts.MessageEnvelope(contracts.Message{Source: "dispatch", Text: "m"}, contracts.RoleTopic("legion-acme-controller"), "dispatch-1")
 	forwarded, kept := &subjectsSent{}, &subjectsSent{}
-	(&roleForward{holder: "s-subjects", resolvedAt: Deps{}.now()}).forward(Deps{}, forwarded, item)
+	(&roleForward{holder: "s-subjects", resolvedAt: Deps{}.now()}).forward(context.Background(), Deps{}, forwarded, item, newKeptHandovers())
 	(&roleForward{keptFor: "legion-acme-controller", keepAttempt: 1}).keep(context.Background(), Deps{}, kept, item, newKeptHandovers())
 	if !slices.Equal(forwarded.subjects, []string{"notifications.agent.s-subjects"}) {
 		t.Errorf("role forward = %q, recorded notifications.agent.s-subjects", forwarded.subjects)

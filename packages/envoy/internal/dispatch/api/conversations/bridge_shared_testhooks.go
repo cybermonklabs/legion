@@ -126,6 +126,8 @@ type SendOutcomeForTest = SendOutcome
 
 func SendOutcomeQueuedForTest(v *SendOutcome) bool { return v.queued }
 
+var ServerPublishQueuedMessageForTest = (*Server).publishQueuedMessage
+
 const SessionAnswersOldestForTest = sessionAnswersOldest
 
 type SessionAnswersV2ForTest = sessionAnswersV2

@@ -675,7 +675,7 @@ func (r *SessionRegistry) StopWatch() {
 }
 
 func (r *SessionRegistry) EndWatch(ctx context.Context) {
-	r.watcher.End(ctx)
+	r.watcher.EndWithin(ctx)
 }
 
 func (r *SessionRegistry) WaitForCacheReady(ctx context.Context) error {

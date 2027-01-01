@@ -1296,7 +1296,7 @@ The four share one module, which pins their dependency versions, and one image; 
   A search that no search route started reserves its record only when it stores it, and drops that record with a WARN once the stop has refused it.
   A display-tree store takes no reservation, and the stop can drop it, since the next read builds the trees again.
   The one join then waits for every kind, and the pools close after it returns.
-  Agent subscriptions, counted apart from the event-feed subscriptions, and agent interrupts wait on the agent stream's NATS connection, which nothing in this process can cut, so the join waits for them until the exit deadline and then passes them with one WARN that names each with its count; it waits for every other kind until shutdown itself passes the join (below).
+  Agent subscriptions, counted apart from the event-feed subscriptions, and agent interrupts are joined as every other kind is: shutdown cuts the agent stream's dedicated transport one NATS close bound before the exit deadline, so their bodies return before shutdown itself passes the join (below).
   A socket's handler enters its count before the upgrade and leaves it once its credential checks have ended, because net/http stops tracking a connection at its upgrade, so HTTP's drain does not wait for it.
   Each check of an open socket starts beside its handler's place (`duty.Work.GoHeld`), which the stop does not refuse, so an editor stays open while its document settles and a credential that ends still closes its socket.
   Both sockets bound the write of their 101, which an upgrade makes after net/http's deadlines are gone, by `docs.UpgradeWriteWait`, so a page that stops reading cannot hold its handler, and the join, in that write.
@@ -1309,6 +1309,26 @@ The four share one module, which pins their dependency versions, and one image; 
   Shutdown joins the merge bot before closing the pools.
   Its CI record reads, including a cold reader's bind, end on the caller's context; an abandoned read-only NATS invocation may finish later, but cannot install its reader or run database work.
   No test refuses a bare `go` statement in these packages, so a reviewer checks each new goroutine for its owner.
+
+- An agent conversation's in-memory subscription closes delivery admission before unsubscribe joins its admitted callbacks.
+  Registry removal alone cannot fence a callback a publisher already copied.
+  Delivery and its final join run outside the registry mutex.
+
+- The agent-stream source hands each NATS subscription's sequential callbacks to one counted delivery loop without another buffered queue.
+  Its final close joins that loop only after NATS reports the last callback returned; local unsubscribe alone is not that join.
+  Pre-pool and deferred cleanup share one transport-Close observation and actual join.
+  Expiry of that observation is not transport or source completion.
+
+- Dispatch's normal idle exit returns each body that it counts before it captures a NATS connection: every producer, the loops that use the database, and the finalizers.
+  Four loops that use the database are not counted, and the pool can close under them: the access-loss notes (`jobAccessLosses`), the overdue check of index builds (`jobIndexBuildOverdueCheck`), the readiness gate's poll (`gate.poll`) and the clearing of settled first tries of the search indexes (`ClearSearchIndexFirstTries`).
+  The stop cancels their context first, none of them sends on NATS, and each does unfinished work again in the next process, so the exit loses nothing of theirs.
+  A lower call that may remain belongs to that exact connection's transport owner from admission to its actual return, reads no database and starts no producer.
+  Capture fences redial and replacement, keeps the original bounded Close observation, and releases only that connection's captured raw sockets, without a reset, after the observation expires.
+  Close, the transport join and Background.Wait return before agent-stream cleanup, deregistration and pool close.
+  Cancellation, release and an expired observation are not returns.
+  Those returns have until two NATS close bounds after the exit deadline: past that, shutdown logs one WARN that names each step still held, deregisters and exits without closing the pool.
+  Each wait after the exit deadline, also one in `main`'s deferred cleanup, ends at the latest half a second before the kill, so the process exits by itself.
+  An outbox that has not stopped by the exit deadline ends the idle exit: shutdown captures no connection, deregisters and closes the pool.
 
 - Each read that decides what a request's caller sees or what its credential covers runs on that request's timer (`internal/dispatch/api/core/auth_series.go`), but for the reads that the description of `envoy_dispatch_auth_duration_seconds` in `docs/site/src/content/docs/dispatch/running-dispatch.md` leaves out.
   No other work runs on it.
@@ -4234,6 +4254,20 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   If the hub wrongly answers that there is none, the service counts anew, and absences are unknown for 300 seconds; if the hub refuses the write, the record gets older and the alert `envoy_catchup_away` fires.
   nats.go keeps no `git_commit`, so the bus's dialer keeps the first INFO line of every socket it dials, and a connection the bus did not dial cannot be checked.
   The rule lives in `natsversion`, a root package, so the daemon's module can read it too.
+
+- Envoy's NATS client is a bounded fork, `github.com/cybermonklabs/nats.go`: `packages/envoy`, `packages/daemon` and `packages/envoy/infra`, the modules whose `go.sum` holds `nats.go`, carry one identical `replace` of `github.com/nats-io/nats.go` with it, and the root `go.work` holds no override of it.
+  The fork adds reads of a connection's payload limit and status and a status-listener registration that each end with their context (`Conn.MaxPayloadWithContext`, `Conn.StatusWithContext`, `Conn.StatusChangedWithContext`), and its `Conn.RemoveStatusListener` does not wait for a connection writer.
+  `internal/bus`, `internal/kvwatch`, the outbox and Dispatch's shutdown rely on them, so no owner they join waits on the lock of a writer stalled on its socket.
+  INFRA's Legion team owns it, as part of the `envoy-listener` component.
+  Its upstream base is the version `packages/envoy/go.mod` requires (`v1.56.1-0.20261214110948-3817e088bf1f`, upstream commit `3817e088bf1f`); the fork's version stands in the `replace` lines alone.
+  The fork may change only `nats.go`, `payload.go`, `payload_test.go`, `js_test.go`, `jetstream/jetstream_test.go`, its root `NOTICE`, which names every file it changes, `README.md`, `CONTRIBUTING.md` and `CLAUDE.md`.
+  In `.github/workflows/ci.yaml` it may change only the runner's name, since the fork has no `ubuntu-latest-8-cores` runner, and the condition that keeps the Coveralls upload to the upstream repository.
+  A pull request that moves the pin posts the file list of `gh api repos/cybermonklabs/nats.go/compare/<upstream base commit>...<pin commit>` and checks it against that list.
+  The deployment's scheduled check fails when the three modules pin different versions or none, when a `nats-io/nats.go` release is newer than the fork's base, or when OSV names an advisory for the upstream base.
+  On such a failure the operator files an `INFRA` issue on `envoy-listener`, at P1 for an advisory or for a release whose notes name security fixes.
+  The owning team then merges the upstream release into the fork's branch without rewriting its history, qualifies it, and moves the three modules' `replace` and `require`, the sums and the notices in one pull request that shows the `compare` file list.
+  When the check fails because a source does not answer, the operator runs it once more, then files an `INFRA` issue.
+  Once an upstream release passes every consumer test that proves the fork's methods, the team removes the `replace` lines, this record and the scheduled check, and keeps those tests.
 
 - One value stamps nats-server's `gitCommit` in every Go binary and test that links the nats-server `go.mod` names: `NATS_SERVER_GIT_COMMIT` in `bazel/go/nats_server_stamp.bzl`, which Bazel's build of the server takes through `//patches:nats-server-stamp.patch` and a build outside Bazel through `scripts/nats-server-stamp.sh`.
   The stamp check requires all three module files to name a replacement whose commit starts with that value, or all three to omit the replacement and require the stock release whose commit starts with it.

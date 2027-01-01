@@ -320,14 +320,18 @@ func clockOwning(conn *nats.Conn) clock.Clock {
 	return clientOwning(conn).ownClock()
 }
 
-func refusedBy[T any](owner *Client, subjects []string, send func() (T, error)) (T, error) {
-	if owner == nil {
-		return send()
-	}
-	return refusedByRecord(owner, func(sentAt time.Time) error { return owner.deniedPublishOf(subjects, sentAt) }, send, nil, subjects...)
+func refusedBy[T any](ctx context.Context, owner *Client, conn *nats.Conn, subjects []string, send func() (T, error)) (T, error) {
+	return refusedWithin(ctx, owner, conn, subjects, func(context.Context) (T, error) { return send() })
 }
 
-func refusedByRecord[T any](owner *Client, denied func(sentAt time.Time) error, send func() (T, error), release func(T), subjects ...string) (T, error) {
+func refusedWithin[T any](ctx context.Context, owner *Client, conn *nats.Conn, subjects []string, send func(context.Context) (T, error)) (T, error) {
+	if owner == nil {
+		return send(context.Background())
+	}
+	return refusedByRecord(ctx, owner, conn, func(sentAt time.Time) error { return owner.deniedPublishOf(subjects, sentAt) }, send, nil, subjects...)
+}
+
+func refusedByRecord[T any](ctx context.Context, owner *Client, conn *nats.Conn, denied func(sentAt time.Time) error, send func(context.Context) (T, error), release func(context.Context, T), subjects ...string) (T, error) {
 	signal := owner.refusalSignal()
 	sentAt := time.Now()
 	type answer struct {
@@ -335,38 +339,69 @@ func refusedByRecord[T any](owner *Client, denied func(sentAt time.Time) error, 
 		err   error
 	}
 	answered := make(chan answer, 1)
+	sending := retainRequest(ctx, conn)
+	if sending.refused {
+		var zero T
+		return zero, nats.ErrConnectionClosed
+	}
 	go func() {
-		value, err := send()
+		defer sending.returned()
+		value, err := send(sending.context(context.Background()))
 		answered <- answer{value: value, err: err}
 	}()
+	settle := func(got answer) (T, error) {
+		if unanswered(got.err) {
+			if denial := denied(sentAt); denial != nil {
+				owner.backOffBucketRefusal(denial)
+				return got.value, denial
+			}
+		} else if len(subjects) != 0 && (got.err == nil || serverAnswered(got.err) || errors.Is(got.err, nats.ErrBucketNotFound)) {
+			owner.clearBucketRefusals(subjects)
+		}
+		return got.value, got.err
+	}
+	retire := func() {
+		if release == nil {
+			return
+		}
+		retiring := retainRequest(sending.context(ctx), conn)
+		if retiring.refused {
+			return
+		}
+		go func() {
+			defer retiring.returned()
+			if got := <-answered; got.err == nil {
+				release(retiring.context(context.Background()), got.value)
+			}
+		}()
+	}
+	var ended <-chan struct{}
+	if ctx != nil {
+		ended = ctx.Done()
+	}
 	for {
 		select {
 		case got := <-answered:
-			if unanswered(got.err) {
-				if denial := denied(sentAt); denial != nil {
-					owner.backOffBucketRefusal(denial)
-					return got.value, denial
-				}
-			} else if len(subjects) != 0 && (got.err == nil || serverAnswered(got.err) || errors.Is(got.err, nats.ErrBucketNotFound)) {
-				owner.clearBucketRefusals(subjects)
-			}
-			return got.value, got.err
+			return settle(got)
 		case <-signal:
 			signal = owner.refusalSignal()
 			denial := denied(sentAt)
 			owner.signalledRecordReadForTest(denial)
 			if denial != nil {
 				owner.backOffBucketRefusal(denial)
-				if release != nil {
-					go func() {
-						if got := <-answered; got.err == nil {
-							release(got.value)
-						}
-					}()
-				}
+				retire()
 				var none T
 				return none, denial
 			}
+		case <-ended:
+			select {
+			case got := <-answered:
+				return settle(got)
+			default:
+			}
+			retire()
+			var none T
+			return none, namedOn(ctx, conn, ctx.Err())
 		}
 	}
 }

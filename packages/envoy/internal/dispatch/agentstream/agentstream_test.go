@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream/agentstreamtest"
@@ -358,5 +359,330 @@ func TestANATSSourceSignalsEachLossOfItsConnection(t *testing.T) {
 	case <-agentstream.NewNATS(direct).Disconnected():
 	default:
 		t.Fatal("the loss signal of a source over a closed connection is open, want it closed: the connection has no life left")
+	}
+}
+
+//nolint:paralleltest // HoldStalledWrite inspects every goroutine's stack to find the stalled transport write.
+func TestANATSSourceCloseJoinsAStalledReplay(t *testing.T) {
+	testnats.RequireSocketQueues(t)
+	_, server := testnats.Start(t)
+	hold := testnats.StartHandshakeHold(t, server)
+	conn, err := bus.Dial(t.Name(), []string{hold.URL()}, func(string) (string, bool) { return "", false })
+	if err != nil {
+		t.Fatalf("connect the dedicated stream transport: %v", err)
+	}
+	t.Cleanup(conn.Close)
+	t.Cleanup(hold.Release)
+	source := agentstream.NewNATS(conn)
+	thaw := hold.HoldStalledWrite(t, conn)
+	defer thaw()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	replayed := make(chan error, 1)
+	go func() {
+		_, err := source.Replay(ctx, "ses_stalled")
+		replayed <- err
+	}()
+	cancel()
+	if err := testwait.Receive(t, "Replay to return while its transport is held", replayed); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Replay with a canceled caller = %v, want context.Canceled", err)
+	}
+	testnats.RequireLockHeld(t, conn)
+	source.ArmExit(time.Time{})
+	source.ArmExit(time.Now().Add(100 * time.Millisecond))
+	closed := make(chan struct{})
+	go func() {
+		source.Close()
+		close(closed)
+	}()
+	select {
+	case <-closed:
+	case <-time.After(time.Second):
+		t.Error("closing the dedicated stream transport waited behind its stalled NATS write")
+		thaw()
+		testwait.Receive(t, "the blocked close to return after the link moves", closed)
+		return
+	}
+	if !conn.IsClosed() {
+		t.Fatalf("the dedicated stream transport is %v after Close, want CLOSED", conn.Status())
+	}
+	if conn.Stats().Reconnects != 0 {
+		t.Fatalf("terminal shutdown reconnected %d times", conn.Stats().Reconnects)
+	}
+	if _, err := source.Replay(t.Context(), "ses_stalled"); !errors.Is(err, natsgo.ErrConnectionClosed) {
+		t.Fatalf("Replay after Close = %v, want nats.ErrConnectionClosed", err)
+	}
+}
+
+//nolint:paralleltest // HoldStalledWrite inspects every goroutine's stack to find the stalled transport write.
+func TestANATSSourceCloseJoinsInterruptCleanup(t *testing.T) {
+	testnats.RequireSocketQueues(t)
+	const sessionID = "ses_cleanup"
+	_, server := testnats.Start(t)
+	responder := testnats.Connect(t, server)
+	requests, err := responder.SubscribeSync(contracts.AgentStreamControlSubject(sessionID))
+	if err != nil {
+		t.Fatalf("subscribe to interrupt requests: %v", err)
+	}
+	if err := responder.FlushWithContext(testwait.Context(t)); err != nil {
+		t.Fatalf("flush the interrupt subscription: %v", err)
+	}
+	hold := testnats.StartHandshakeHold(t, server)
+	conn, err := bus.Dial(t.Name(), []string{hold.URL()}, func(string) (string, bool) { return "", false })
+	if err != nil {
+		t.Fatalf("connect the dedicated stream transport: %v", err)
+	}
+	t.Cleanup(conn.Close)
+	t.Cleanup(hold.Release)
+	source := agentstream.NewNATS(conn)
+	reply, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	interrupted := make(chan error, 1)
+	go func() {
+		_, err := source.Interrupt(t.Context(), reply, sessionID, "turn-cleanup")
+		interrupted <- err
+	}()
+	if _, err := requests.NextMsgWithContext(testwait.Context(t)); err != nil {
+		t.Fatalf("receive the interrupt before holding its cleanup: %v", err)
+	}
+	thaw := hold.HoldStalledWrite(t, conn)
+	defer thaw()
+	cancel()
+	if err := testwait.Receive(t, "Interrupt to return while its unsubscribe is held", interrupted); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Interrupt with a canceled reply = %v, want context.Canceled", err)
+	}
+	testnats.RequireLockHeld(t, conn)
+	source.ArmExit(time.Time{})
+	source.ArmExit(time.Now().Add(100 * time.Millisecond))
+	closed := make(chan struct{})
+	go func() {
+		source.Close()
+		close(closed)
+	}()
+	select {
+	case <-closed:
+	case <-time.After(time.Second):
+		t.Error("closing the source did not release and join the stalled interrupt cleanup")
+		thaw()
+		testwait.Receive(t, "the blocked close to return after the link moves", closed)
+		return
+	}
+	if !conn.IsClosed() {
+		t.Fatalf("the dedicated stream transport is %v after Close, want CLOSED", conn.Status())
+	}
+	if conn.Stats().Reconnects != 0 {
+		t.Fatalf("terminal shutdown reconnected %d times", conn.Stats().Reconnects)
+	}
+}
+
+func TestANATSSourceCloseFlushesHealthyWorkAndJoinsDelivery(t *testing.T) {
+	t.Parallel()
+	_, server := testnats.Start(t)
+	responder := testnats.Connect(t, server)
+	const sessionID = "ses_healthy_close"
+	requests, err := responder.SubscribeSync(contracts.AgentStreamControlSubject(sessionID))
+	if err != nil {
+		t.Fatalf("subscribe to control requests: %v", err)
+	}
+	if err := responder.FlushWithContext(testwait.Context(t)); err != nil {
+		t.Fatalf("flush the control subscription: %v", err)
+	}
+	conn, err := bus.Dial(t.Name(), []string{server}, func(string) (string, bool) { return "", false })
+	if err != nil {
+		t.Fatalf("connect the dedicated stream transport: %v", err)
+	}
+	t.Cleanup(conn.Close)
+	source := agentstream.NewNATS(conn)
+	entered, release := make(chan struct{}), make(chan struct{})
+	finish := sync.OnceFunc(func() { close(release) })
+	defer finish()
+	stop, err := source.Subscribe(sessionID, func(frame agentstream.Frame) {
+		if string(frame) != "held-frame" {
+			t.Errorf("delivered frame = %q, want held-frame", frame)
+		}
+		close(entered)
+		<-release
+	})
+	if err != nil {
+		t.Fatalf("subscribe to live frames: %v", err)
+	}
+	defer stop()
+	if err := conn.FlushWithContext(testwait.Context(t)); err != nil {
+		t.Fatalf("flush the live subscription: %v", err)
+	}
+	if err := responder.Publish(contracts.AgentStreamFramesSubject(sessionID), []byte("held-frame")); err != nil {
+		t.Fatalf("publish the held frame: %v", err)
+	}
+	testwait.Receive(t, "the delivery callback to start", entered)
+	if err := source.Watch(sessionID); err != nil {
+		t.Fatalf("queue a healthy watch before Close: %v", err)
+	}
+	transportClosed := conn.StatusChanged(natsgo.CLOSED)
+	defer conn.RemoveStatusListener(transportClosed)
+	source.ArmExit(time.Time{})
+	source.ArmExit(time.Now().Add(time.Hour))
+	closed := make(chan struct{})
+	go func() {
+		source.Close()
+		close(closed)
+	}()
+	testwait.Receive(t, "the healthy transport to close", transportClosed)
+	concurrentClose := make(chan struct{})
+	go func() {
+		source.Close()
+		close(concurrentClose)
+	}()
+	request, err := requests.NextMsgWithContext(testwait.Context(t))
+	if err != nil || string(request.Data) != `{"v":1,"type":"watch"}` {
+		t.Fatalf("healthy watch at Close = %v, %v, want the queued watch", request, err)
+	}
+	select {
+	case <-closed:
+		t.Fatal("Close returned while an agent frame delivery callback was still running")
+	default:
+	}
+	finish()
+	testwait.Receive(t, "Close to join the completed delivery callback", closed)
+	testwait.Receive(t, "the concurrent Close to join the same delivery callback", concurrentClose)
+	source.Close()
+	source.ArmExit(time.Now())
+	if _, err := source.Subscribe(sessionID, func(agentstream.Frame) {}); !errors.Is(err, natsgo.ErrConnectionClosed) {
+		t.Fatalf("Subscribe after Close = %v, want nats.ErrConnectionClosed", err)
+	}
+	if err := source.Watch(sessionID); !errors.Is(err, natsgo.ErrConnectionClosed) {
+		t.Fatalf("Watch after Close = %v, want nats.ErrConnectionClosed", err)
+	}
+}
+
+func TestANATSSourceCloseRacesSubscriptionAdmission(t *testing.T) {
+	t.Parallel()
+	_, server := testnats.Start(t)
+	for range 16 {
+		conn, err := bus.Dial(t.Name(), []string{server}, func(string) (string, bool) { return "", false })
+		if err != nil {
+			t.Fatalf("connect the dedicated stream transport: %v", err)
+		}
+		t.Cleanup(conn.Close)
+		source := agentstream.NewNATS(conn)
+		start := make(chan struct{})
+		subscribed, closed := make(chan error, 1), make(chan struct{})
+		go func() {
+			<-start
+			stop, err := source.Subscribe("ses_racing_close", func(agentstream.Frame) {})
+			if err == nil {
+				stop()
+			}
+			subscribed <- err
+		}()
+		go func() {
+			<-start
+			source.Close()
+			close(closed)
+		}()
+		close(start)
+		if err := testwait.Receive(t, "the racing subscription to finish", subscribed); err != nil && !errors.Is(err, natsgo.ErrConnectionClosed) {
+			t.Fatalf("Subscribe racing Close = %v, want success or nats.ErrConnectionClosed", err)
+		}
+		testwait.Receive(t, "Close to join the racing subscription", closed)
+		if conn.NumSubscriptions() != 0 {
+			t.Fatalf("Close left %d transport subscriptions", conn.NumSubscriptions())
+		}
+	}
+}
+
+//nolint:paralleltest // HoldStalledWrite inspects every goroutine's stack to find the stalled transport write.
+func TestANATSSourceArmExitReleasesTransportBeforeClose(t *testing.T) {
+	testnats.RequireSocketQueues(t)
+	_, server := testnats.Start(t)
+	responder := testnats.Connect(t, server)
+	const sessionID = "ses_armed_exit"
+	requests, err := responder.SubscribeSync(contracts.AgentStreamControlSubject(sessionID))
+	if err != nil {
+		t.Fatalf("subscribe to interrupt requests: %v", err)
+	}
+	if err := responder.FlushWithContext(testwait.Context(t)); err != nil {
+		t.Fatalf("flush the interrupt subscription: %v", err)
+	}
+	hold := testnats.StartHandshakeHold(t, server)
+	conn, err := bus.Dial(t.Name(), []string{hold.URL()}, func(string) (string, bool) { return "", false })
+	if err != nil {
+		t.Fatalf("connect the dedicated stream transport: %v", err)
+	}
+	t.Cleanup(conn.Close)
+	t.Cleanup(hold.Release)
+	source := agentstream.NewNATS(conn)
+	replied := make(chan error, 1)
+	go func() {
+		_, err := source.Interrupt(t.Context(), t.Context(), sessionID, "turn-exit")
+		replied <- err
+	}()
+	if _, err := requests.NextMsgWithContext(testwait.Context(t)); err != nil {
+		t.Fatalf("receive the interrupt before arming exit: %v", err)
+	}
+	thaw := hold.HoldStalledWrite(t, conn)
+	defer thaw()
+	source.ArmExit(time.Time{})
+	source.ArmExit(time.Now().Add(100 * time.Millisecond))
+	source.ArmExit(time.Now().Add(time.Hour))
+	select {
+	case err := <-replied:
+		if !errors.Is(err, natsgo.ErrConnectionClosed) {
+			t.Fatalf("Interrupt at terminal exit = %v, want nats.ErrConnectionClosed", err)
+		}
+	case <-time.After(time.Second):
+		t.Error("the armed exit did not end the actual interrupt before Close")
+		thaw()
+		source.Close()
+		_ = testwait.Receive(t, "the interrupt to end after Close", replied)
+		return
+	}
+	source.Close()
+	source.Close()
+	if conn.NumSubscriptions() != 0 {
+		t.Fatalf("Close left %d reply subscriptions", conn.NumSubscriptions())
+	}
+}
+
+func TestANATSSourceFailedSubscriptionReleasesItsDeliveryOwner(t *testing.T) {
+	t.Parallel()
+	_, server := testnats.Start(t)
+	for _, row := range []struct {
+		name, session string
+		closed        bool
+		want          error
+	}{
+		{name: "invalid subject", session: "not a subject", want: natsgo.ErrBadSubject},
+		{name: "closed transport", session: "ses_closed", closed: true, want: natsgo.ErrConnectionClosed},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			conn, err := bus.Dial(t.Name(), []string{server}, func(string) (string, bool) { return "", false })
+			if err != nil {
+				t.Fatalf("connect the dedicated stream transport: %v", err)
+			}
+			t.Cleanup(conn.Close)
+			source := agentstream.NewNATS(conn)
+			if row.closed {
+				conn.Close()
+			}
+			answered := make(chan error, 1)
+			go func() {
+				stop, err := source.Subscribe(row.session, func(agentstream.Frame) { t.Error("failed subscription delivered a frame") })
+				if stop != nil {
+					stop()
+				}
+				answered <- err
+			}()
+			if err := testwait.Receive(t, "the failed registration to release its admitted loop", answered); !errors.Is(err, row.want) {
+				t.Fatalf("Subscribe = %v, want %v", err, row.want)
+			}
+			closed := make(chan struct{})
+			go func() { source.Close(); close(closed) }()
+			if _, returned := testwait.Within(closed, time.Second); !returned {
+				t.Fatal("Close retained the failed subscription's delivery owner")
+			}
+			if conn.NumSubscriptions() != 0 {
+				t.Fatalf("failed registration left %d transport subscriptions", conn.NumSubscriptions())
+			}
+		})
 	}
 }

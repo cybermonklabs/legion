@@ -3,6 +3,7 @@
 package cistore
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"sort"
@@ -182,7 +183,7 @@ func TestHeadNotesKeepOnlyCompletedContributionsBeforeAnError(t *testing.T) {
 				if repeated {
 					failAt = 1
 				}
-				kv.onWrite(func(call int) error {
+				kv.onWrite(func(_ context.Context, call int) error {
 					if call == failAt {
 						return injected
 					}

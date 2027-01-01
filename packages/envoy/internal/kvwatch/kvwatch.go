@@ -62,6 +62,9 @@ type Watcher struct {
 	probeAfter AfterFunc
 	hooks      watcherHooks
 
+	halt   context.Context
+	halted context.CancelFunc
+
 	mu              sync.RWMutex
 	kv              bus.KeyValue
 	watcher         *subscription
@@ -102,8 +105,6 @@ type Watcher struct {
 	idle     chan struct{}
 	retired  []*subscription
 	stopping map[*subscription]chan error
-	ended    bool
-	endCause error
 	endOnce  sync.Once
 }
 
@@ -125,6 +126,7 @@ func New(name string, kv bus.KeyValue, cache Cache, options ...Option) *Watcher 
 		kv:              kv,
 		after:           func(d time.Duration, f func()) Timer { return time.AfterFunc(d, f) },
 	}
+	w.halt, w.halted = context.WithCancel(context.Background())
 	for _, option := range options {
 		option(w)
 	}
@@ -268,6 +270,10 @@ func (w *Watcher) watch(run context.Context, kv bus.KeyValue, expect uint64) err
 		return nil
 	}
 	defer w.watchDone()
+	run, stopRun := context.WithCancel(run)
+	defer stopRun()
+	stopHalt := context.AfterFunc(w.haltContext(), stopRun)
+	defer stopHalt()
 	started := time.Now()
 	sent := w.now()
 	state, err := kv.ReadStreamState(run)
@@ -282,6 +288,9 @@ func (w *Watcher) watch(run context.Context, kv bus.KeyValue, expect uint64) err
 	if !abandon() {
 		if err == nil {
 			sub := &subscription{watcher: watcher, cancel: cancel}
+			if w.retireStopped(sub) {
+				return fmt.Errorf("create the %s watcher: %w", w.name, run.Err())
+			}
 			sub.retireWithin(run, w.after)
 		}
 		cancel()
@@ -296,16 +305,10 @@ func (w *Watcher) watch(run context.Context, kv bus.KeyValue, expect uint64) err
 	w.mu.Lock()
 	if w.stopped {
 		w.kv = kv
-		ended, endCause := w.ended, w.endCause
-		if !ended {
-			w.retired = append(w.retired, sub)
-		}
+		w.retired = append(w.retired, sub)
 		w.mu.Unlock()
 		w.applyMu.Unlock()
-		go sub.discard()
-		if ended {
-			w.logEnd(lateStop(sub.stop(), endCause))
-		}
+		sub.discard()
 		return nil
 	}
 	older := expect == 0 && w.err == nil && w.watcher != nil && stream.Before(w.stream)
@@ -357,16 +360,18 @@ func (w *Watcher) watch(run context.Context, kv bus.KeyValue, expect uint64) err
 	}
 	if previous != nil {
 		stopped := make(chan struct{})
-		go func() {
-			_ = previous.stop()
+		if !previous.stop(context.Background(), func(error) { close(stopped) }) {
+			previous.cancel()
 			close(stopped)
-		}()
+		}
 		select {
 		case <-stopped:
 		case <-run.Done():
 		}
 	}
-	go w.consume(sub, generation, read, started, idle, idleSince)
+	if !bus.GoOnConnection(context.Background(), sub.watcher.Conn(), func(context.Context) { w.consume(sub, generation, read, started, idle, idleSince) }) {
+		w.closed(sub, generation)
+	}
 	return nil
 }
 
@@ -376,16 +381,9 @@ func (w *Watcher) consume(sub *subscription, generation uint64, read Read, start
 	waits := false
 	got := newDeliveries(since)
 	updates := sub.watcher.Updates()
-	for {
-		var delivered jetstream.KeyValueEntry
-		select {
-		case entry, open := <-updates:
-			if !open {
-				w.closed(sub, generation)
-				return
-			}
-			delivered = entry
-		case <-idle:
+	step := func(delivered jetstream.KeyValueEntry, open, idled bool) bool {
+		switch {
+		case idled:
 			switch {
 			case scanning && w.idleExpired(generation, got.heard, idle):
 				scanning = false
@@ -395,14 +393,16 @@ func (w *Watcher) consume(sub *subscription, generation uint64, read Read, start
 				w.expireWait(generation, read, got)
 				w.readEnded(generation, got)
 			}
-			continue
-		}
-		if delivered == nil {
+			return true
+		case !open:
+			w.closed(sub, generation)
+			return false
+		case delivered == nil:
 			if scanning {
 				scanning = false
 				waits = w.endScan(generation, read, scan, started, false, idle, got)
 			}
-			continue
+			return true
 		}
 		entry := JetStreamEntry(delivered)
 		if scanning {
@@ -413,13 +413,46 @@ func (w *Watcher) consume(sub *subscription, generation uint64, read Read, start
 		w.applyCurrent(entry, generation, read)
 		got.take(entry)
 		if !waits {
-			continue
+			return true
 		}
 		got.heard = w.now()
 		if waits = w.advanceWait(generation, read, idle, got); !waits {
 			w.readEnded(generation, got)
 		}
+		return true
 	}
+	for {
+		var delivered jetstream.KeyValueEntry
+		open, idled := true, false
+		select {
+		case delivered, open = <-updates:
+		case <-idle:
+			idled = true
+		}
+		if !w.enterCurrent(generation) {
+			if open {
+				for range updates {
+				}
+			}
+			sub.cancel()
+			return
+		}
+		more := step(delivered, open, idled)
+		w.watchDone()
+		if !more {
+			return
+		}
+	}
+}
+
+func (w *Watcher) enterCurrent(generation uint64) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if generation != w.generation || w.stopped {
+		return false
+	}
+	w.watching++
+	return true
 }
 
 func (w *Watcher) endScan(generation uint64, read Read, scan KeyScan, started time.Time, timedOut bool, idle chan<- struct{}, got *deliveries) (waits bool) {

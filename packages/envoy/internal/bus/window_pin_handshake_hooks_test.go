@@ -3,6 +3,7 @@
 package bus
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"sync/atomic"
@@ -25,7 +26,7 @@ func TestAWindowsPinIsNotHeldAcrossAHeldHandshake(t *testing.T) {
 		if err := firstSend(t, w, "control: a new window's first send to pin the connection once the client heard of its reconnect"); err != nil {
 			t.Fatalf("control: send 1 of a new window, once the client heard of its reconnect, answered %v, want nil", err)
 		}
-		if err := w.pinToSend(); err != nil {
+		if err := w.pinToSend(context.Background()); err != nil {
 			t.Fatalf("control: send 2 of a new window, once the client heard of its reconnect, answered %v, want nil", err)
 		}
 	}
@@ -38,7 +39,8 @@ func TestAWindowsPinIsNotHeldAcrossAHeldHandshake(t *testing.T) {
 		}
 		hold.HoldReconnectUntilEnded(t, w.conn)
 		probe := func() error { return w.Probe(time.Second) }
-		answers := hold.AnswersWithinAttempt(t, w.conn, "a send or probe of the pinned window", w.pinToSend, w.pinToSend, probe)
+		send := func() error { return w.pinToSend(context.Background()) }
+		answers := hold.AnswersWithinAttempt(t, w.conn, "a send or probe of the pinned window", send, send, probe)
 		for i, err := range answers {
 			if !errors.Is(err, ErrUnavailable) {
 				t.Errorf("a send or probe of the pinned window %d answered %v while the handshake was held, want ErrUnavailable", i+1, err)
@@ -60,7 +62,7 @@ func TestAWindowsPinIsNotHeldAcrossAHeldHandshake(t *testing.T) {
 		w.connectionWaitEntered.Store(&count)
 		answers := make(chan error, 2)
 		for range 2 {
-			go func() { answers <- w.pin(time.Minute) }()
+			go func() { answers <- w.pin(context.Background(), time.Minute) }()
 		}
 		testwait.Until(t, "both first sends to reach their wait for a connection (pinFirst) while the handshake is held, so they wait side by side", func() (string, bool) {
 			select {

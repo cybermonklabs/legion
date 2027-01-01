@@ -608,6 +608,7 @@ func TestShutdownGivesUpOnAnOutboxThatNeverStopsByTheExitDeadline(t *testing.T) 
 			progress: stopProgressOn(t, fake),
 			server:   server.Config, documents: documentService, pool: database.Pool, stopAdmission: func() {}, running: noneRunning,
 			deregister: func() {}, outboxStopped: outboxStopped, httpDrain: httpDrainBeforeDocuments, probes: shutdownProbes(0),
+			continuation: shutdownContinuation{normalIdle: func() { t.Error("shutdown began the idle exit with the outbox still running") }},
 		}, exitDeadline)
 	}()
 	fake.AwaitArmedAt(t, "shutdown's wait for the outbox at the earlier exit deadline", exitDeadline)
@@ -1030,6 +1031,7 @@ func shutdownOnASilentDatabase(t *testing.T, plan shutdownPlan, held string, req
 	plan.progress = stopProgressOn(t, fake)
 	plan.probes = shutdownProbes(0)
 	plan.probes.clock = fake
+	plan.continuation.normalIdle = func() { t.Error("normal-only continuation ran after the database-silence branch") }
 	done := make(chan struct{})
 	go func() {
 		defer close(done)

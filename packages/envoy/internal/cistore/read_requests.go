@@ -60,7 +60,7 @@ func (s *Store) requestRead(ctx context.Context, head contracts.CIHead) (bool, e
 	}
 	rewatched, kv := s.currentHandle()
 	key := readKey(head.Owner, head.Repo, head.Number, head.SHA)
-	_, err = kvCall(ctx, s.logger, rewatched, func() (uint64, error) { return kv.CreateWithin(ctx, key, buf) })
+	_, err = kvCall(ctx, rewatched, func(ctx context.Context) (uint64, error) { return kv.CreateWithin(ctx, key, buf) })
 	err = kv.ExpectedEmptyRefusal(key, err)
 	if bus.IsCASConflict(err) {
 		return false, nil
@@ -80,7 +80,7 @@ func (w *Writer) DoneReading(ctx context.Context, request contracts.CIReadReques
 	kv := w.store.kv()
 	head := request.Head
 	key := readKey(head.Owner, head.Repo, head.Number, head.SHA)
-	entry, err := kvCall(ctx, w.store.logger, w.store.nextRewatch(), func() (nats.KeyValueEntry, error) {
+	entry, err := kvCall(ctx, w.store.nextRewatch(), func(ctx context.Context) (nats.KeyValueEntry, error) {
 		return kv.GetFromLeader(ctx, key)
 	})
 	if errors.Is(err, nats.ErrKeyNotFound) {
@@ -95,7 +95,7 @@ func (w *Writer) DoneReading(ctx context.Context, request contracts.CIReadReques
 		json.Unmarshal(entry.Value(), &held) != nil || held != want {
 		return nil
 	}
-	_, err = kvCall(ctx, w.store.logger, w.store.nextRewatch(), func() (struct{}, error) {
+	_, err = kvCall(ctx, w.store.nextRewatch(), func(ctx context.Context) (struct{}, error) {
 		return struct{}{}, kv.DeleteWithin(ctx, key, jetstream.LastRevision(request.Revision))
 	})
 	if err == nil || bus.IsCASConflict(err) || errors.Is(err, nats.ErrKeyNotFound) {

@@ -87,6 +87,14 @@ func (p *PrivateProjects) Connected() bool { return p.writer.Connected() }
 
 func (p *PrivateProjects) Close() { p.writer.Close() }
 
+// CaptureClose ends the client's callback work before capturing its connection. It returns
+// handles only: the caller runs closeIt under its original Close observer, calls release only
+// if that observer expires, then joins closeIt's actual return and calls joinTransport to wait
+// until every admitted lower call on that connection and its descendants have returned.
+func (p *PrivateProjects) CaptureClose() (closeIt, release, joinTransport func()) {
+	return p.writer.CaptureClose()
+}
+
 // AwaitConnected waits until the connection is up, and answers false where ctx ended first.
 func (p *PrivateProjects) AwaitConnected(ctx context.Context) bool {
 	return p.writer.AwaitConnected(ctx)

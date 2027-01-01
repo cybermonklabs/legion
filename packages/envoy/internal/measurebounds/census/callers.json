@@ -745,6 +745,18 @@
   },
   {
     "Package": "internal/bus",
+    "Function": "stopAside",
+    "Helper": "KeyWatcher.StopWithin",
+    "Calls": 1,
+    "RecoversIn": "firstDelivery, retireRead and retireWatcher (watchRefused, watchWithin); the read keeps its result, and drainAfterStop drains the stopped watcher within its bound",
+    "Kind": "write-twice-safe",
+    "OnLoss": "answers-loss",
+    "Holds": "none",
+    "Test": "internal/bus.TestEveryKeyValueAndStreamReadWhoseReplyTheDropLostAnswersTheLoss",
+    "Source": "INFRA-8447"
+  },
+  {
+    "Package": "internal/bus",
     "Function": "streamMessageReads.read",
     "Helper": "bus.namedRequests",
     "Calls": 2,
@@ -814,6 +826,18 @@
     "Holds": "none",
     "Test": "internal/cistore.TestTheCASAndTheAgeReadLostWithTheirConnectionAnswerTheLoss",
     "Source": "INFRA-8447"
+  },
+  {
+    "Package": "internal/cistore",
+    "Function": "Store.write",
+    "Helper": "BoundedOn",
+    "Calls": 1,
+    "RecoversIn": "Store.write; releases its writer role before Reconnected, then reads again",
+    "Kind": "read",
+    "OnLoss": "sends-again",
+    "Holds": "none",
+    "Test": "internal/cistore.TestAWriteLostWithItsConnectionWaitsForReconnectAndRetries",
+    "Source": "INFRA-7368"
   },
   {
     "Package": "internal/cistore",
@@ -1142,7 +1166,7 @@
   {
     "Package": "internal/kvwatch",
     "Function": "scanFirstDelivery",
-    "Helper": "KeyWatcher.Stop",
+    "Helper": "KeyWatcher.StopWithin",
     "Calls": 1,
     "RecoversIn": "scanFirstDelivery's retirement; warns about the failed stop unless the caller's ctx ended, and the scan keeps its complete result",
     "Kind": "write-twice-safe",
@@ -1154,7 +1178,7 @@
   {
     "Package": "internal/kvwatch",
     "Function": "subscription.stop",
-    "Helper": "KeyWatcher.Stop",
+    "Helper": "KeyWatcher.StopWithin",
     "Calls": 1,
     "RecoversIn": "End, retire or lateStop; reports the lost stop at WARN as left to the server",
     "Kind": "write-twice-safe",

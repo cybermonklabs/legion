@@ -69,5 +69,5 @@ func renewOn(ctx context.Context, nc *nats.Conn, connected <-chan nats.Status) b
 	held.pending.Add(1)
 	held.began.Add(1)
 	defer held.pending.Add(-1)
-	return nc.ForceReconnect() == nil && awaitLogin(ctx, connected)
+	return (keeperReconnect{ctx: ctx, conn: nc}).ForceReconnect() == nil && awaitLogin(ctx, connected)
 }

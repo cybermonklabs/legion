@@ -47,11 +47,20 @@ func (m *Memory) Subscribe(sessionID string, deliver func(Frame)) (func(), error
 		session = make(map[int]func(Frame))
 		m.viewers[sessionID] = session
 	}
-	session[id] = deliver
+	var delivering admittedWork
+	session[id] = func(frame Frame) {
+		if !delivering.begin() {
+			return
+		}
+		defer delivering.running.Done()
+		deliver(frame)
+	}
 	return func() {
 		m.mu.Lock()
-		defer m.mu.Unlock()
 		delete(m.viewers[sessionID], id)
+		delivering.stop()
+		m.mu.Unlock()
+		delivering.wait()
 	}, nil
 }
 

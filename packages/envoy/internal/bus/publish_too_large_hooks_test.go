@@ -54,7 +54,7 @@ func TestASessionCopyLeavesRoomWhenItsConnectionLearnsASmallerLimit(t *testing.T
 			}
 			t.Cleanup(client.Close)
 			if background {
-				if limit := client.payloadLimit(); limit != 0 {
+				if limit := client.payloadLimit(t.Context()); limit != 0 {
 					t.Fatalf("unconnected client knows limit %d", limit)
 				}
 			} else {

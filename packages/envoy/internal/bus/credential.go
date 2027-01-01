@@ -35,7 +35,11 @@ func keepAlongside(keeper natscred.Keeper) nats.Option {
 	return func(o *nats.Options) error {
 		connected := o.ConnectedCB
 		o.ConnectedCB = func(nc *nats.Conn) {
-			go keeper.Keep(context.Background(), nc)
+			ctx := context.Background()
+			if dialer, ok := nc.Opts.CustomDialer.(*severableDialer); ok {
+				ctx = dialer.severing
+			}
+			go keeper.Keep(ctx, nc)
 			if connected != nil {
 				connected(nc)
 			}

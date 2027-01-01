@@ -62,6 +62,7 @@ func (startup *startupState) startOutbox(outboxPool *store.Pool) {
 	}
 	deps.RunRankOrders = startup.background.RunRankOrders
 	deps.Intents, deps.IntentStore = startup.background.RelayIntent, database
+	deps.RelayWork = &startup.relayWork
 	deps.SendTimes = outboxSendTimes
 	if replyPath != nil {
 		deps.UnsentReads = database.Pool

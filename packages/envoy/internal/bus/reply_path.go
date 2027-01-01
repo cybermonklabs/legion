@@ -307,6 +307,19 @@ func (rp *ReplyPath) Close() {
 	rp.running.Wait()
 }
 
+// CaptureClose ends the reply path's loop and the client's callback work (Client.EndEvents), then
+// captures its connection (Client.CaptureClose) and answers what CaptureClose answers. The join
+// also waits for the loop, which can be in a probe that only the connection's close ends.
+func (rp *ReplyPath) CaptureClose() (closeIt, release, joinTransport func()) {
+	rp.cancel()
+	rp.client.EndEvents()
+	closeIt, release, joinConnection := rp.client.CaptureClose()
+	return closeIt, release, func() {
+		joinConnection()
+		rp.running.Wait()
+	}
+}
+
 func (rp *ReplyPath) refused(nc *nats.Conn, subject, reason string) {
 	if !strings.HasPrefix(subject, rp.inbox+".") {
 		return

@@ -199,7 +199,7 @@ func (w *Watcher) NeedsRead() bool {
 	if !w.reading && w.rereadTimer == nil {
 		return true
 	}
-	return w.err == nil && w.watcher == nil && w.rereadTimer != nil && connectionClosed(w.kv, nil)
+	return w.err == nil && w.watcher == nil && w.rereadTimer != nil && connectionClosed(w.haltContext(), w.kv, nil)
 }
 
 func (w *Watcher) stopFollowing() {

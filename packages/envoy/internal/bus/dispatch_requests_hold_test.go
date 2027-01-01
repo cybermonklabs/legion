@@ -14,6 +14,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -52,9 +53,9 @@ func hearHeldRoles(t *testing.T, uri string) <-chan string {
 	return heard
 }
 
-func connectHeldRoles(t *testing.T, hold *testnats.HandshakeHold) *EndpointRequester {
+func connectHeldRoles(t *testing.T, hold *testnats.HandshakeHold, options ...DialOption) *EndpointRequester {
 	t.Helper()
-	requester, err := ConnectEndpointRequester(t.Name(), []string{hold.URL()}, func(string) (string, bool) { return "", false }, "_INBOX_held")
+	requester, err := ConnectEndpointRequester(t.Name(), []string{hold.URL()}, func(string) (string, bool) { return "", false }, "_INBOX_held", options...)
 	if err != nil {
 		t.Fatalf("connect the requester: %v", err)
 	}
@@ -66,9 +67,9 @@ func connectHeldRoles(t *testing.T, hold *testnats.HandshakeHold) *EndpointReque
 	return requester
 }
 
-func confirmedHeldRoles(t *testing.T, hold *testnats.HandshakeHold) *EndpointRequester {
+func confirmedHeldRoles(t *testing.T, hold *testnats.HandshakeHold, options ...DialOption) *EndpointRequester {
 	t.Helper()
-	requester := connectHeldRoles(t, hold)
+	requester := connectHeldRoles(t, hold, options...)
 	if err := requester.AwaitReplies(testwait.Context(t)); err != nil {
 		t.Fatalf("wait for the replies: %v", err)
 	}
@@ -188,6 +189,86 @@ func TestARoleRequestWhoseWriteStallsEndsAtItsDeadlineAsMaybeSent(t *testing.T) 
 	}
 	requireRoleRequestsEnded(t, requester)
 	requireRoleAnswer(t, requester, heard, "after the thaw")
+}
+
+//nolint:paralleltest // the abandoned request has a wall-clock bound, heldBound and heldMargin.
+func TestACapturedRoleRequesterJoinsARequestThatIsHeldOnItsStalledConnection(t *testing.T) {
+	testnats.RequireSocketQueues(t)
+	hold := testnats.StartHandshakeHold(t, testnats.URL(t))
+	requester := confirmedHeldRoles(t, hold, WithWriteDeadline(time.Hour))
+	conn := requester.readReplies().probed.conn
+	socket := recordExitCloseSocket(t, conn)
+	thaw := hold.HoldStalledWrite(t, conn)
+	defer thaw()
+	if t.Failed() {
+		return
+	}
+	testnats.AnswersWithin(t, heldBound+heldMargin, "a request beside the stalled write", func() error {
+		ctx, cancel := context.WithTimeout(context.Background(), heldBound)
+		defer cancel()
+		_, _, err := requester.Request(ctx, heldRoleEndpoint, []byte("silence"), nil)
+		return err
+	})
+	if len(goroutinetest.Running("requestOnItsReply")) == 0 {
+		t.Fatal("control: the request that ended left no call on the stalled connection")
+	}
+
+	var closeIt, release, joinTransport func()
+	testwait.Returns(t, "the capture to return while the connection's lock is held", func() {
+		closeIt, release, joinTransport = requester.CaptureClose()
+	})
+	closing, closed := callExitClose(t, closeIt)
+	joining, joined := callExitClose(t, joinTransport)
+	awaitExitCloseFrame(t, closing, ".(*EndpointRequester).Close(", closed)
+	awaitExitCloseFrame(t, joining, ".(*transportTails).join(", joined)
+	if got := socket.closes.Load(); got != 0 {
+		t.Fatalf("the capture closed its live socket %d times before the release", got)
+	}
+	testnats.RequireLockHeld(t, conn)
+	testwait.Returns(t, "the release to return while the proxy stays frozen", release)
+	if closes, lingers := socket.closes.Load(), socket.lingers.Load(); closes != 1 || lingers != 0 {
+		t.Fatalf("the release closed the captured socket %d times and set its linger %d times, want once and never", closes, lingers)
+	}
+	testwait.Receive(t, "the close to return without a thaw", closed)
+	testwait.Receive(t, "the join to return once the held request has", joined)
+	if left := goroutinetest.Running("requestOnItsReply"); len(left) != 0 {
+		t.Errorf("the transport join returned while %d calls were still on the connection", len(left))
+	}
+}
+
+func TestACapturedRoleRequesterReleasesItsOwnDialUnderWay(t *testing.T) {
+	t.Parallel()
+	hold := testnats.StartHandshakeHold(t, testnats.URL(t))
+	fake := clocktest.New(time.Now())
+	requester := confirmedHeldRoles(t, hold, WithClock(fake))
+	due := fake.Now().Add(connectRetryWait)
+	requester.readReplies().probed.conn.Close()
+	fake.AwaitArmedAt(t, "the requester's wait before its next dial", due)
+	hold.Hold()
+	before := hold.Attempts()
+	fake.Set(due)
+	testwait.Eventually(t, "the requester's own dial to reach the hold", func() bool { return hold.Attempts() > before })
+	requester.admission.mu.Lock()
+	dialling := requester.admission.pending[len(requester.admission.pending)-1].Value()
+	requester.admission.mu.Unlock()
+	socket := recordDialerSocket(t, dialling)
+	dials := hold.Dials()
+
+	closeIt, release, joinTransport := requester.CaptureClose()
+	closing, closed := callExitClose(t, closeIt)
+	awaitExitCloseFrame(t, closing, ".(*EndpointRequester).Close(", closed)
+	release()
+	if closes, lingers := socket.closes.Load(), socket.lingers.Load(); closes != 1 || lingers != 0 {
+		t.Fatalf("the release closed the dial's socket %d times and set its linger %d times, want once and never", closes, lingers)
+	}
+	testwait.Receive(t, "the close to return while the proxy holds each handshake", closed)
+	testwait.Returns(t, "the transport join", joinTransport)
+	if more := hold.Dials() - dials; more != 0 {
+		t.Errorf("the requester dialled %d more times after its capture, want none", more)
+	}
+	if _, _, err := requester.Request(testwait.Context(t), heldRoleEndpoint, []byte("after the close"), nil); !errors.Is(err, ErrRoomsClosed) {
+		t.Errorf("a request after the captured close ended with %v, want %v", err, ErrRoomsClosed)
+	}
 }
 
 // A write of another request can hold nats.go's connection lock for up to roleWriteDeadline.

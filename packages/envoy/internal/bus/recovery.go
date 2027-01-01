@@ -31,7 +31,7 @@ func (c *Client) callbacks() connectCallbacks {
 
 func (c *Client) queueReconnect(nc *nats.Conn) {
 	c.heard.reconnected(nc)
-	c.connectionChanged()
+	c.heardConnectionChange()
 	c.countConnectionEvent(nc)
 	c.reconnectQueueMu.Lock()
 	c.reconnectQueue = append(c.reconnectQueue, nc)
@@ -41,7 +41,13 @@ func (c *Client) queueReconnect(nc *nats.Conn) {
 	if running {
 		return
 	}
-	c.runEventWork(c.workThroughReconnects)
+	if !c.runEventWork(c.workThroughReconnects) {
+		c.reconnectQueueMu.Lock()
+		clear(c.reconnectQueue)
+		c.reconnectQueue = nil
+		c.reconnectRunning = false
+		c.reconnectQueueMu.Unlock()
+	}
 }
 
 func (c *Client) countConnectionEvent(nc *nats.Conn) {
@@ -64,9 +70,16 @@ func (c *Client) countConnectionEvent(nc *nats.Conn) {
 	c.subscriptionsMu.Unlock()
 }
 
-func (c *Client) workThroughReconnects() {
+func (c *Client) workThroughReconnects(ctx context.Context) {
 	for {
 		c.reconnectQueueMu.Lock()
+		if ctx.Err() != nil {
+			clear(c.reconnectQueue)
+			c.reconnectQueue = nil
+			c.reconnectRunning = false
+			c.reconnectQueueMu.Unlock()
+			return
+		}
 		if len(c.reconnectQueue) == 0 {
 			c.reconnectRunning = false
 			c.reconnectQueueMu.Unlock()
@@ -76,15 +89,15 @@ func (c *Client) workThroughReconnects() {
 		c.reconnectQueue[0] = nil
 		c.reconnectQueue = c.reconnectQueue[1:]
 		c.reconnectQueueMu.Unlock()
-		c.onReconnect(nc)
+		c.onReconnect(ctx, nc)
 	}
 }
 
 func (c *Client) onClosed(nc *nats.Conn, written <-chan struct{}) {
 	c.closedHookForTest()
 	c.heard.forget(nc)
-	c.connectionChanged()
-	c.runEventWork(c.recover)
+	c.heardConnectionChange()
+	c.runEventWork(c.recoverWithin)
 	c.closeHandled(nc, written)
 }
 
@@ -97,25 +110,28 @@ func (c *Client) onConnect(nc *nats.Conn) {
 	c.queueReconnect(nc)
 }
 
-func (c *Client) onReconnect(nc *nats.Conn) {
+func (c *Client) onReconnect(ctx context.Context, nc *nats.Conn) {
+	if ctx.Err() != nil {
+		return
+	}
 	if c.stopped() {
-		c.closeStopped(nc)
+		c.closeStopped(ctx, nc)
 		return
 	}
-	pending, restoreErr := c.restoreSubscriptions()
+	pending, restoreErr := c.restoreSubscriptions(ctx)
 	if errors.Is(restoreErr, errStopped) {
-		c.closeStopped(nc)
+		c.closeStopped(ctx, nc)
 		return
 	}
-	if restoreErr != nil {
+	if restoreErr != nil && ctx.Err() == nil {
 		c.log().Error("envoy nats resubscribe failed", slog.String("name", c.name), slog.String("error", restoreErr.Error()))
 	}
-	if c.stopped() {
+	if c.stopped() || ctx.Err() != nil {
 		return
 	}
-	hookErr := c.rewatch()
+	hookErr := c.rewatchWithin(ctx)
 	if hookErr != nil {
-		if c.stopped() {
+		if c.stopped() || ctx.Err() != nil {
 			c.log().Info("envoy nats reconnect hooks cancelled", slog.String("name", c.name), slog.String("error", hookErr.Error()))
 			return
 		}
@@ -126,16 +142,29 @@ func (c *Client) onReconnect(nc *nats.Conn) {
 			c.reportHookFailure(hookErr)
 		}
 	}
+	if ctx.Err() != nil {
+		return
+	}
 	if pending || restoreErr != nil || hookErr != nil {
-		c.runEventWork(c.recover)
+		c.runEventWork(c.recoverWithin)
 	}
 }
 
-func (c *Client) closeStopped(nc *nats.Conn) {
+func (c *Client) closeStopped(ctx context.Context, nc *nats.Conn) {
+	if ctx.Err() != nil {
+		return
+	}
 	c.mu.Lock()
 	current, drained := nc == c.Conn, c.drainedReconnects
 	c.mu.Unlock()
-	if !current || nc.Stats().Reconnects != drained {
+	if current {
+		reconnects, answered := readWithin(ctx, nc, func() uint64 { return nc.Stats().Reconnects })
+		if !answered {
+			return
+		}
+		current = reconnects == drained
+	}
+	if !current {
 		markClosing(nc)
 		nc.Close()
 	}
@@ -166,7 +195,7 @@ func (c *Client) AddDisconnectHook(hook func()) {
 }
 
 func (c *Client) onDisconnect(nc *nats.Conn) {
-	c.connectionChanged()
+	c.heardConnectionChange()
 	if nc != c.Connection() {
 		return
 	}
@@ -224,17 +253,21 @@ func (c *Client) runDrainHooks(conn *nats.Conn, deadline time.Time) {
 }
 
 func (c *Client) rewatch() error {
+	return c.rewatchWithin(c.eventContext())
+}
+
+func (c *Client) rewatchWithin(events context.Context) error {
 	c.rewatchMu.Lock()
 	defer c.rewatchMu.Unlock()
 	c.mu.Lock()
-	conn, events := c.Conn, c.connEvents
-	due := events != c.hookedEvents
+	conn, eventsCount := c.Conn, c.connEvents
+	due := eventsCount != c.hookedEvents
 	c.mu.Unlock()
-	if !due {
+	if !due || events.Err() != nil {
 		return nil
 	}
 	defer c.endHookRun()
-	if err := c.runReconnectHooks(conn, events); err != nil {
+	if err := c.runReconnectHooksWithin(events, conn, eventsCount); err != nil {
 		if errors.Is(err, errRunSuperseded) {
 			return err
 		}
@@ -244,9 +277,9 @@ func (c *Client) rewatch() error {
 		return err
 	}
 	c.mu.Lock()
-	c.hookedEvents = events
+	c.hookedEvents = eventsCount
 	c.lastHookErr = nil
-	if c.connEvents == events {
+	if c.connEvents == eventsCount {
 		c.hooksDueSince = time.Time{}
 	} else {
 		c.hooksDueSince = c.now()
@@ -281,11 +314,15 @@ func (c *Client) reportSuperseded(err error) {
 	c.log().Info("envoy nats reconnect hooks superseded by a newer connection event", slog.String("name", c.name), slog.String("error", err.Error()))
 }
 
-func (c *Client) runReconnectHooks(conn *nats.Conn, events uint64) error {
+func (c *Client) runReconnectHooks(conn *nats.Conn, event uint64) error {
+	return c.runReconnectHooksWithin(c.eventContext(), conn, event)
+}
+
+func (c *Client) runReconnectHooksWithin(events context.Context, conn *nats.Conn, event uint64) error {
 	c.reconnectHooksMu.Lock()
 	hooks := slices.Clone(c.reconnectHooks)
 	c.reconnectHooksMu.Unlock()
-	ctx, cancel := c.whileConnected(conn)
+	ctx, cancel := c.whileConnectedWithin(events, conn)
 	defer cancel()
 	var hookErrs []error
 	var succeeded []*reconnectHook
@@ -293,7 +330,7 @@ func (c *Client) runReconnectHooks(conn *nats.Conn, events uint64) error {
 		if RunEnded(ctx, conn) {
 			break
 		}
-		if hook.succeededOn == conn && hook.succeededEvent == events {
+		if hook.succeededOn == conn && hook.succeededEvent == event {
 			continue
 		}
 		if err := hook.run(ctx, conn); err != nil {
@@ -307,13 +344,17 @@ func (c *Client) runReconnectHooks(conn *nats.Conn, events uint64) error {
 		return errors.Join(err, hookErr)
 	}
 	for _, hook := range succeeded {
-		hook.succeededOn, hook.succeededEvent = conn, events
+		hook.succeededOn, hook.succeededEvent = conn, event
 	}
 	return hookErr
 }
 
 func RunEnded(ctx context.Context, conn *nats.Conn) bool {
-	return ctx.Err() != nil || conn == nil || conn.Status() != nats.CONNECTED
+	if ctx.Err() != nil || conn == nil {
+		return true
+	}
+	status, answered := readStatusWithin(ctx, conn)
+	return !answered || status != nats.CONNECTED
 }
 
 func runSuperseded(ctx context.Context, conn *nats.Conn) error {
@@ -333,16 +374,35 @@ var (
 )
 
 func (c *Client) whileConnected(conn *nats.Conn) (context.Context, context.CancelFunc) {
+	return c.whileConnectedWithin(c.eventContext(), conn)
+}
+
+func (c *Client) whileConnectedWithin(events context.Context, conn *nats.Conn) (context.Context, context.CancelFunc) {
 	ctx, cancel := context.WithCancelCause(context.WithValue(context.Background(), hookRunKey{}, true))
 	if conn == nil {
 		cancel(errRunConnectionLost)
 		return ctx, func() {}
 	}
-	lost := conn.StatusChanged(nats.DISCONNECTED, nats.RECONNECTING, nats.CLOSED, nats.DRAINING_SUBS, nats.DRAINING_PUBS)
-	if conn.Status() != nats.CONNECTED {
+	stopEvents := context.AfterFunc(events, func() { cancel(errRunStopped) })
+	ended := func() error {
+		if events.Err() != nil {
+			return errRunStopped
+		}
+		return errRunConnectionLost
+	}
+	lost, listening := statusChangedWithin(events, conn, nats.DISCONNECTED, nats.RECONNECTING, nats.CLOSED, nats.DRAINING_SUBS, nats.DRAINING_PUBS)
+	if !listening {
+		cancel(ended())
+		return ctx, func() { stopEvents() }
+	}
+	if status, answered := readStatusWithin(events, conn); !answered {
+		cancel(ended())
+	} else if status != nats.CONNECTED {
 		cancel(errRunConnectionLost)
 	}
+	done := make(chan struct{})
 	go func() {
+		defer close(done)
 		defer conn.RemoveStatusListener(lost)
 		select {
 		case _, ok := <-lost:
@@ -354,14 +414,22 @@ func (c *Client) whileConnected(conn *nats.Conn) (context.Context, context.Cance
 		case <-ctx.Done():
 		}
 	}()
-	return ctx, func() { cancel(nil) }
+	return ctx, func() {
+		cancel(nil)
+		stopEvents()
+		<-done
+	}
 }
 
 func (c *Client) recover() {
+	c.recoverWithin(c.eventContext())
+}
+
+func (c *Client) recoverWithin(events context.Context) {
 	for atomic.CompareAndSwapInt32(&c.recovering, 0, 1) {
-		c.recoverUntilHealthy()
+		c.recoverUntilHealthy(events)
 		atomic.StoreInt32(&c.recovering, 0)
-		if c.stopped() || (c.subscriptionsHealthy() && !c.hooksDue()) {
+		if c.stopped() || events.Err() != nil || (c.subscriptionsHealthy(events) && !c.hooksDue()) {
 			return
 		}
 	}
@@ -372,24 +440,29 @@ const (
 	recoveryMaxBackoff   = 30 * time.Second
 )
 
-func (c *Client) recoverUntilHealthy() {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+func (c *Client) recoverUntilHealthy(events context.Context) {
+	ctx, cancel := context.WithCancel(events)
+	stopped := make(chan struct{})
 	go func() {
+		defer close(stopped)
 		select {
 		case <-c.stopCh:
 			cancel()
 		case <-ctx.Done():
 		}
 	}()
+	defer func() {
+		cancel()
+		<-stopped
+	}()
 
 	backoff := recoveryFirstBackoff
 	for attempt := 1; ; attempt++ {
-		if c.stopped() {
+		if c.stopped() || ctx.Err() != nil {
 			c.log().Info("envoy nats recovery cancelled", slog.String("name", c.name))
 			return
 		}
-		if c.subscriptionsHealthy() && !c.hooksDue() {
+		if c.subscriptionsHealthy(ctx) && !c.hooksDue() {
 			c.log().Info("envoy nats recovery: already healthy", slog.String("name", c.name))
 			return
 		}
@@ -400,13 +473,13 @@ func (c *Client) recoverUntilHealthy() {
 		err := c.ensureConnWithContext(ctx)
 		if err == nil {
 			failure = "envoy nats recovery resubscribe failed"
-			pending, err = c.restoreSubscriptions()
-			if !c.stopped() {
-				hookErr = c.rewatch()
+			pending, err = c.restoreSubscriptions(ctx)
+			if !c.stopped() && ctx.Err() == nil {
+				hookErr = c.rewatchWithin(events)
 			}
 		}
 		attemptErr := errors.Join(err, hookErr)
-		if c.stopped() {
+		if c.stopped() || ctx.Err() != nil {
 			if attemptErr != nil {
 				c.log().Info("envoy nats recovery cancelled", slog.String("name", c.name), slog.String("error", attemptErr.Error()))
 			} else {
@@ -434,14 +507,22 @@ func (c *Client) recoverUntilHealthy() {
 			backoffEnded.Stop()
 			c.log().Info("envoy nats recovery cancelled", slog.String("name", c.name))
 			return
+		case <-ctx.Done():
+			backoffEnded.Stop()
+			c.log().Info("envoy nats recovery cancelled", slog.String("name", c.name))
+			return
 		case <-backoffEnded.C():
 		}
 		backoff = min(backoff*2, recoveryMaxBackoff)
 	}
 }
 
-func (c *Client) subscriptionsHealthy() bool {
-	connOK := c.connOpen()
+func (c *Client) subscriptionsHealthy(ctx context.Context) bool {
+	connOK := false
+	if conn := c.Connection(); conn != nil {
+		status, answered := readStatusWithin(ctx, conn)
+		connOK = answered && status != nats.CLOSED
+	}
 	c.subscriptionsMu.Lock()
 	defer c.subscriptionsMu.Unlock()
 	for subscription := range c.subscriptions {
@@ -452,10 +533,14 @@ func (c *Client) subscriptionsHealthy() bool {
 	return connOK
 }
 
-func (c *Client) restoreSubscriptions() (pending bool, err error) {
+func (c *Client) restoreSubscriptions(ctx context.Context) (pending bool, err error) {
 	c.mu.Lock()
 	conn, js := c.Conn, c.js
 	c.mu.Unlock()
+	reconnects, answered := readWithin(ctx, conn, func() uint64 { return reconnectsOf(conn) })
+	if !answered {
+		return false, unansweredEnd(ctx)
+	}
 	c.subscriptionsMu.Lock()
 	if c.stopped() {
 		c.subscriptionsMu.Unlock()
@@ -474,7 +559,7 @@ func (c *Client) restoreSubscriptions() (pending bool, err error) {
 		}
 		subscription.binding = make(chan struct{})
 		subscription.refused = false
-		subscription.sentOn, subscription.sentReconnects = conn, reconnectsOf(conn)
+		subscription.sentOn, subscription.sentReconnects = conn, reconnects
 		restoring = append(restoring, subscription)
 	}
 	registrations := make([]recoverableSubscription, len(restoring))
@@ -486,11 +571,33 @@ func (c *Client) restoreSubscriptions() (pending bool, err error) {
 		c.log().Info("envoy nats resubscribe left to the bind in flight", slog.String("name", c.name), slog.String("subject", subject))
 	}
 	for index, subscription := range restoring {
+		if ctx.Err() != nil {
+			errs = append(errs, c.endBind(subscription, nil, ctx.Err(), false))
+			continue
+		}
 		c.log().Info("envoy nats resubscribing", slog.String("name", c.name), slog.String("subject", registrations[index].subject))
-		sub, err := bind(registrations[index], conn, js)
-		if err := c.endBind(subscription, sub, err, false); err != nil {
+		if err := c.bindOn(ctx, conn, js, registrations[index], subscription); err != nil {
 			errs = append(errs, err)
 		}
 	}
 	return len(pendingSubjects) > 0, errors.Join(errs...)
+}
+
+func (c *Client) bindOn(ctx context.Context, conn *nats.Conn, js servedJetStream, registration recoverableSubscription, subscription *recoverableSubscription) error {
+	binding := retainRequest(ctx, conn)
+	if binding.refused {
+		return c.endBind(subscription, nil, nats.ErrConnectionClosed, false)
+	}
+	bound := make(chan error, 1)
+	go func() {
+		defer binding.returned()
+		sub, err := bind(registration, conn, js)
+		bound <- c.endBind(subscription, sub, err, false)
+	}()
+	select {
+	case err := <-bound:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }

@@ -1,6 +1,8 @@
 package bus
 
 import (
+	"context"
+	"errors"
 	"io"
 	"net"
 	"runtime"
@@ -14,8 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// If this test fails because it is brittle, delete it.
-//
 //nolint:paralleltest // it reads back something the whole process shares, every goroutine's stack, which HoldStalledWrite reads to find its stalled write.
 func TestASeverDoesNotWaitForACallerHoldingTheClientsLock(t *testing.T) {
 	testnats.RequireSocketQueues(t)
@@ -125,4 +125,74 @@ func TestASeverableDialerClosesEachSocketItsClientDropped(t *testing.T) {
 		}
 	}
 	runtime.KeepAlive(conns)
+}
+
+//nolint:paralleltest // HoldStalledWrite inspects every goroutine's stack to find the stalled transport write.
+func TestSeverTerminatesADialedConnectionWithAStalledWrite(t *testing.T) {
+	testnats.RequireSocketQueues(t)
+	hold := testnats.StartHandshakeHold(t, testnats.URL(t))
+	conn, err := Dial(t.Name(), []string{hold.URL()}, func(string) (string, bool) { return "", false })
+	if err != nil {
+		t.Fatalf("dial the dedicated transport: %v", err)
+	}
+	t.Cleanup(conn.Close)
+	t.Cleanup(hold.Release)
+	address := conn.ConnectedAddr()
+	thaw := hold.HoldStalledWrite(t, conn)
+	defer thaw()
+	testnats.RequireLockHeld(t, conn)
+	severed := make(chan struct{})
+	go func() {
+		Sever(conn)
+		close(severed)
+	}()
+	select {
+	case <-severed:
+	case <-time.After(time.Second):
+		t.Error("Sever waited behind the dedicated connection's stalled write")
+		thaw()
+		testwait.Receive(t, "Sever to return after the link moves", severed)
+		return
+	}
+	if !conn.IsClosed() {
+		t.Fatalf("the severed transport is %v, want CLOSED", conn.Status())
+	}
+	if err := conn.Publish("testbus.sever.terminal", nil); !errors.Is(err, nats.ErrConnectionClosed) {
+		t.Fatalf("publish after Sever = %v, want nats.ErrConnectionClosed", err)
+	}
+	if replacement, err := conn.Opts.CustomDialer.Dial("tcp", address); err == nil {
+		_ = replacement.Close()
+		t.Fatal("the severed dialer admitted another connection")
+	} else if !errors.Is(err, context.Canceled) && !errors.Is(err, errSevered) {
+		t.Fatalf("dial after Sever = %v, want terminal cancellation", err)
+	}
+	Sever(conn)
+}
+
+func TestSeverClosesAHealthyDialedConnection(t *testing.T) {
+	t.Parallel()
+	const subject = "testbus.sever.healthy"
+	subscriber, received := markerSubscriber(t, subject)
+	conn, err := Dial(t.Name(), []string{testnats.URL(t)}, func(string) (string, bool) { return "", false })
+	if err != nil {
+		t.Fatalf("dial the dedicated transport: %v", err)
+	}
+	t.Cleanup(conn.Close)
+	if err := conn.Publish(subject, []byte("healthy")); err != nil {
+		t.Fatalf("publish before terminal shutdown: %v", err)
+	}
+	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
+		t.Fatalf("confirm healthy publication: %v", err)
+	}
+	if err := subscriber.FlushWithContext(testnats.Context(t)); err != nil {
+		t.Fatalf("flush the healthy subscriber: %v", err)
+	}
+	if message := testwait.Receive(t, "the healthy publication", received); string(message.Data) != "healthy" {
+		t.Fatalf("received %q, want healthy", message.Data)
+	}
+	Sever(conn)
+	Sever(conn)
+	if !conn.IsClosed() {
+		t.Fatalf("the severed healthy transport is %v, want CLOSED", conn.Status())
+	}
 }

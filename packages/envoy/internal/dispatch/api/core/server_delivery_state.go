@@ -17,6 +17,7 @@ type ServerDeliveryState struct {
 	DeliveryAcceptLatency *metrics.Histogram       `json:"-" dispatch:"private"`
 	EventRelay            *events.EventStreamRelay `json:"-" dispatch:"private"`
 	RelayJoin             duty.Work                `json:"-" dispatch:"private"`
+	QueuedPublishes       duty.Work                `json:"-" dispatch:"private"`
 	Detached              duty.Work                `json:"-" dispatch:"private"`
 	ForwardMergeReadBound time.Duration            `json:"-" dispatch:"private"`
 }

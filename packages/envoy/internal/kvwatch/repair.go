@@ -95,28 +95,35 @@ func (w *Watcher) retire() {
 		w.stopping = map[*subscription]chan error{}
 	}
 	w.stopping[sub] = done
-	go func() {
-		err := sub.stop()
+	if !sub.stop(context.Background(), func(err error) {
 		w.mu.Lock()
 		delete(w.stopping, sub)
 		w.mu.Unlock()
 		done <- err
-	}()
+	}) {
+		sub.cancel()
+		delete(w.stopping, sub)
+		done <- nats.ErrConnectionClosed
+	}
 }
 
 func (w *Watcher) reread(generation uint64, cause string) {
-	w.mu.RLock()
+	w.mu.Lock()
 	due := generation == w.generation && !w.stopped
 	kv := w.kv
-	w.mu.RUnlock()
+	if due {
+		w.watching++
+	}
+	w.mu.Unlock()
 	if !due {
 		return
 	}
+	defer w.watchDone()
 	err := w.watch(context.Background(), kv, generation)
 	if err == nil {
 		return
 	}
-	if connectionClosed(kv, err) {
+	if connectionClosed(w.haltContext(), kv, err) {
 		w.mu.Lock()
 		if generation != w.generation || w.stopped {
 			w.mu.Unlock()
@@ -143,12 +150,16 @@ func (w *Watcher) reread(generation uint64, cause string) {
 	}
 }
 
-func connectionClosed(kv bus.KeyValue, err error) bool {
+func connectionClosed(ctx context.Context, kv bus.KeyValue, err error) bool {
 	if errors.Is(err, nats.ErrConnectionClosed) {
 		return true
 	}
 	conn := kv.Conn()
-	return conn != nil && conn.IsClosed()
+	if conn == nil {
+		return false
+	}
+	status, readErr := conn.StatusWithContext(ctx)
+	return readErr == nil && status == nats.CLOSED
 }
 
 func (w *Watcher) clearRereadArm() {

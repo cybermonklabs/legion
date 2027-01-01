@@ -750,7 +750,7 @@ func TestAClientThatHasNotConnectedRefusesNoMessageForItsSize(t *testing.T) {
 	if err := client.TooLargeToPublish(big); err != nil {
 		t.Errorf("TooLargeToPublish on a client that knows no max payload = %v, want nil", err)
 	}
-	if err := client.checkSend(&nats.Msg{Subject: topic, Data: []byte(payload)}); err != nil {
+	if err := client.checkSend(context.Background(), &nats.Msg{Subject: topic, Data: []byte(payload)}); err != nil {
 		t.Errorf("checkSend on a client that knows no max payload = %v, want nil", err)
 	}
 	spent, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))

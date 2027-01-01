@@ -638,7 +638,7 @@ func TestOutboxSendTimeIsTakenWhenItsAnswerIsRead(t *testing.T) {
 		event := eventCreated(1, begin)
 		sender := newHeldSender()
 		forward := &roleForward{holder: roleHolder, resolvedAt: begin}
-		answer := forward.forward(rig.deps, sender, event.item)
+		answer := forward.forward(t.Context(), rig.deps, sender, event.item, newKeptHandovers())
 		subject := testwait.Receive(t, "the holder's forward to be sent", sender.sent)
 		fake.StepWall(roleresolution.ForwardFenceAge + roleForwardAckTimeout + time.Minute)
 		sender.answer(t, subject, nil)

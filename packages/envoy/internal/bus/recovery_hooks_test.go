@@ -172,9 +172,12 @@ func TestReconnectHooksRunOneAtATimeOnceForEachEventBetweenRuns(t *testing.T) {
 	clock.Set(backoff)
 	header := fmt.Sprintf("goroutine %d [sync.Mutex.Lock", recovery)
 	testwait.Until(t, "the recovery's next attempt to wait in rewatch for the reconnect's run (the last read is its goroutine)", func() (string, bool) {
+		if most := mostAtOnce.Load(); most > 1 {
+			t.Fatalf("the recovery's attempt ran the hooks beside the reconnect's run: %d runs at once, want one at a time", most)
+		}
 		for _, trace := range goroutinetest.Traces() {
 			if strings.HasPrefix(trace, fmt.Sprintf("goroutine %d ", recovery)) {
-				return trace, strings.HasPrefix(trace, header) && strings.Contains(trace, "/internal/bus.(*Client).rewatch(")
+				return trace, strings.HasPrefix(trace, header) && strings.Contains(trace, "/internal/bus.(*Client).rewatchWithin(")
 			}
 		}
 		return "the recovery's goroutine has returned", false

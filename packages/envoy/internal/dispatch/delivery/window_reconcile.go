@@ -313,11 +313,16 @@ func (r *WindowReconcile) Run(ctx context.Context, leases, repairLeases, sweepLe
 	if len(r.readiness) != 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithCancel(ctx)
-		defer cancel()
+		var readiness sync.WaitGroup
+		defer func() {
+			cancel()
+			readiness.Wait()
+		}()
 		if r.events != nil && wake != nil {
-			wake = r.splitReadinessWake(ctx, repairLeases, wake)
+			wake = r.splitReadinessWake(ctx, repairLeases, wake, &readiness)
 		}
-		go r.runGitHubReadinessSweep(ctx, sweepLeases, r.clock.Now().Add(windowReadinessSweepInterval))
+		firstSweep := r.clock.Now().Add(windowReadinessSweepInterval)
+		readiness.Go(func() { r.runGitHubReadinessSweep(ctx, sweepLeases, firstSweep) })
 	}
 	var refreshAfterPass bool
 	pass := func(ctx context.Context) {

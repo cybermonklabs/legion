@@ -239,7 +239,7 @@ func TestAClientsWaitForItsConnectionAnswersAtItsBoundDuringAHeldHandshake(t *te
 func TestAClientsStateReadsHoldNoLockOfItsOwnDuringAHeldHandshake(t *testing.T) {
 	client, hold := heldHandshakeClient(t, answered(t)...)
 	conn := client.Connection()
-	if !client.Connected() || !client.subscriptionsHealthy() {
+	if !client.Connected() || !client.subscriptionsHealthy(context.Background()) {
 		t.Fatal("control: before the hold the client reads its connection as not live")
 	}
 
@@ -249,7 +249,7 @@ func TestAClientsStateReadsHoldNoLockOfItsOwnDuringAHeldHandshake(t *testing.T) 
 		read func() bool
 	}{
 		{what: "SubOKForTest", read: func() bool { return streamSubscriptionOK(client) }},
-		{what: "subscriptionsHealthy", read: client.subscriptionsHealthy},
+		{what: "subscriptionsHealthy", read: func() bool { return client.subscriptionsHealthy(context.Background()) }},
 	}
 	readAnswers := make(chan string, len(reads))
 	for _, r := range reads {

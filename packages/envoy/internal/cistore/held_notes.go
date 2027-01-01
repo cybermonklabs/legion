@@ -68,7 +68,7 @@ func (s *Store) NoteJobAttempt(ctx context.Context, job contracts.JobAttempt) (D
 	}
 	if len(heads) == 0 {
 		reads := s.newBucketReads()
-		state, err := readAcrossRewatches(ctx, reads, func(kv bus.KeyValue) (bus.StreamState, error) { return kv.ReadLeadersState(ctx) })
+		state, err := readAcrossRewatches(ctx, reads, func(ctx context.Context, kv bus.KeyValue) (bus.StreamState, error) { return kv.ReadLeadersState(ctx) })
 		if err != nil {
 			return "", err
 		}

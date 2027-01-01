@@ -180,11 +180,11 @@ func TestAwaitConnectedAnswersFalseWhenItsContextEnds(t *testing.T) {
 		step streamReadStep
 		hold func(*testing.T) (*Client, func())
 	}{
-		{"client mutex", beforeConnectionChanged, func(t *testing.T) (*Client, func()) {
+		{"connection changed mutex", beforeConnectionChanged, func(t *testing.T) (*Client, func()) {
 			_, url := testnats.Start(t)
 			client := connectForStreamRead(t, url)
-			client.mu.Lock()
-			return client, client.mu.Unlock
+			client.connChangedMu.Lock()
+			return client, client.connChangedMu.Unlock
 		}},
 		{"connection status", beforeConnected, func(t *testing.T) (*Client, func()) {
 			_, url := testnats.Start(t)

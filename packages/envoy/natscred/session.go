@@ -21,22 +21,22 @@ type Keeper interface {
 }
 
 func untilClosed(ctx context.Context, nc *nats.Conn) (context.Context, func()) {
-	ctx, cancel := context.WithCancel(ctx)
+	ctx, cancel := context.WithCancelCause(ctx)
 	closed := nc.StatusChanged(nats.CLOSED)
 	watched := make(chan struct{})
 	go func() {
 		defer close(watched)
 		select {
 		case <-closed:
-			cancel()
+			cancel(nats.ErrConnectionClosed)
 		case <-ctx.Done():
 		}
 	}()
 	if nc.IsClosed() {
-		cancel()
+		cancel(nats.ErrConnectionClosed)
 	}
 	return ctx, func() {
-		cancel()
+		cancel(nil)
 		<-watched
 		nc.RemoveStatusListener(closed)
 	}
@@ -210,7 +210,7 @@ func (c *sessionCredential) presentedToken() (string, time.Time) {
 func (c *sessionCredential) Keep(ctx context.Context, nc *nats.Conn) {
 	ctx, stop := untilClosed(ctx, nc)
 	defer stop()
-	_ = c.run(ctx, c.onToken(nc))
+	_ = c.run(ctx, c.onToken(keeperReconnect{ctx: ctx, conn: nc}))
 }
 
 type reconnector interface {

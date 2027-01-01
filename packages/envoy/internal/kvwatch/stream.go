@@ -55,7 +55,7 @@ func (w *Watcher) confirmStream(generation uint64) (streamCheck, bus.StreamState
 	w.confirming++
 	w.mu.Unlock()
 	sent := w.now()
-	state, err := kv.ReadStreamState(context.Background())
+	state, err := kv.ReadStreamState(w.haltContext())
 	eventline.APIError("Watcher.confirmStream", "STREAM.INFO", err)
 	gone := errors.Is(err, nats.ErrStreamNotFound)
 	w.mu.Lock()
@@ -124,6 +124,10 @@ func (w *Watcher) armProbe(generation uint64) {
 }
 
 func (w *Watcher) probe(generation uint64) {
+	if !w.enterCurrent(generation) {
+		return
+	}
+	defer w.watchDone()
 	w.mu.RLock()
 	inflight := w.confirmDone
 	w.mu.RUnlock()

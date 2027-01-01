@@ -34,7 +34,7 @@ func (c *Client) watchConnectionOn(changed <-chan struct{}, conn *nats.Conn) con
 
 func (c *Client) watchConnectionWithin(ctx context.Context) (connWatch, error) {
 	if !c.lockHeld(ctx) {
-		watch, read := readWithin(ctx, c.watchConnection)
+		watch, read := readWithin(ctx, c.severableConn(), c.watchConnection)
 		if !read {
 			return connWatch{}, reconnectWaitEnded(ctx)
 		}
@@ -74,7 +74,7 @@ func (w *connWatch) lost() bool {
 			return false
 		}
 		w.changed = w.client.ConnectionChanged()
-		if w.lostAtEvent(nil) {
+		if w.lostAtEvent(context.Background(), nil) {
 			return true
 		}
 	}
@@ -85,10 +85,17 @@ func (w *connWatch) lostRequest() bool {
 		w.conn.Stats().Reconnects != w.reconnects
 }
 
-func (w *connWatch) lostAtEvent(done <-chan struct{}) bool {
+func (w *connWatch) lostAtEvent(ctx context.Context, done <-chan struct{}) bool {
 	watch := *w
 	read := make(chan bool, 1)
-	go func() { read <- watch.lostRequest() }()
+	reading := retainRequest(ctx, watch.conn)
+	if reading.refused {
+		return true
+	}
+	go func() {
+		defer reading.returned()
+		read <- watch.lostRequest()
+	}()
 	select {
 	case lost := <-read:
 		return lost
@@ -101,7 +108,12 @@ func (w *connWatch) lostAtEvent(done <-chan struct{}) bool {
 
 func (w connWatch) bound(ctx context.Context) (context.Context, context.CancelFunc) {
 	bounded, cancel := context.WithCancelCause(ctx)
+	watching := retainRequest(ctx, w.conn)
+	if watching.refused {
+		return bounded, func() { cancel(nil) }
+	}
 	go func() {
+		defer watching.returned()
 		for {
 			select {
 			case <-bounded.Done():
@@ -113,7 +125,7 @@ func (w connWatch) bound(ctx context.Context) (context.Context, context.CancelFu
 			case <-w.changed:
 			}
 			w.changed = w.client.ConnectionChanged()
-			if w.lostAtEvent(bounded.Done()) {
+			if w.lostAtEvent(watching.context(bounded), bounded.Done()) {
 				w.client.lifeEndGateForTest()
 				cancel(ErrRequestLostWithConnection)
 				return
@@ -253,10 +265,17 @@ func (c *Client) lockHeld(ctx context.Context) bool {
 
 func readHeldWithin[T any](ctx context.Context, held bool, conn *nats.Conn, read func() T) (value T, answered bool) {
 	if !held {
-		return readWithin(ctx, read)
+		return readWithin(ctx, conn, read)
 	}
 	answer := make(chan T, 1)
-	go func() { answer <- read() }()
+	reading := retainRequest(ctx, conn)
+	if reading.refused {
+		return value, false
+	}
+	go func() {
+		defer reading.returned()
+		answer <- read()
+	}()
 	budget := time.NewTimer(ConnLockWait)
 	defer budget.Stop()
 	for {
@@ -305,7 +324,7 @@ func upWithinLockWait(conn *nats.Conn) bool {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), ConnLockWait)
 	defer cancel()
-	status, answered := readWithin(ctx, conn.Status)
+	status, answered := readStatusWithin(ctx, conn)
 	if !answered {
 		return life != nil && life.reportsUp()
 	}
@@ -325,7 +344,7 @@ func closeAnswer(err error) bool {
 		errors.Is(err, nats.ErrDisconnected)
 }
 
-func (w connWatch) closedUnder(err error) bool {
+func (w connWatch) closedUnder(ctx context.Context, err error) bool {
 	if w.conn == nil || !closeAnswer(err) {
 		return false
 	}
@@ -334,7 +353,14 @@ func (w connWatch) closedUnder(err error) bool {
 	}
 	conn, reconnects := w.conn, w.reconnects
 	up := make(chan bool, 1)
-	go func() { up <- conn.IsConnected() && conn.Stats().Reconnects == reconnects }()
+	reading := retainRequest(ctx, conn)
+	if reading.refused {
+		return true
+	}
+	go func() {
+		defer reading.returned()
+		up <- conn.IsConnected() && conn.Stats().Reconnects == reconnects
+	}()
 	budget := time.NewTimer(ConnLockWait)
 	defer budget.Stop()
 	select {
@@ -355,7 +381,7 @@ func (w connWatch) lossOf(ctx, bounded context.Context, err error) (error, bool)
 	if lostWithConnection(bounded) {
 		return w.client.lostOrClosed(nil, false), true
 	}
-	if w.closedUnder(err) {
+	if w.closedUnder(ctx, err) {
 		return w.client.lostOrClosed(err, false), true
 	}
 	return err, false

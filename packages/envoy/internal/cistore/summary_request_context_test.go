@@ -141,6 +141,7 @@ func (r *requestContextRig) endLoopWhileHeld(cancel context.CancelFunc, done <-c
 	r.t.Helper()
 	held := testwait.Receive(r.t, "the summary loop's "+r.hold.op+" of "+r.hold.key+" to be held", r.hold.reached)
 	cancel()
+	testwait.Receive(r.t, "the held "+r.hold.op+" of "+r.hold.key+" to see the summary loop's context end", held.Done())
 	sampled := held.Err()
 	r.hold.let()
 	testwait.Receive(r.t, "the held "+r.hold.op+" of "+r.hold.key+" to return", r.hold.returned)

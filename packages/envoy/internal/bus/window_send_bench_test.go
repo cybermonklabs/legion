@@ -1,6 +1,7 @@
 package bus
 
 import (
+	"context"
 	"io"
 	"log/slog"
 	"strconv"
@@ -35,7 +36,7 @@ const windowBenchPayload = `{"id":4711,"type":"comment.created","issue_key":"INF
 // goroutine that issues it, to the call's return and not to the stream's answer, while
 // publishersBeside other windows of the same client publish without pause. Its rows split that
 // work: the whole send (window.send), the send's own steps without its size check against the
-// limit the window keeps (window.sendMessage, then window.writeMessage), and the read of the
+// limit the window keeps (window.sendMessage, then window.writeMessageWithin), and the read of the
 // connection's max payload a window makes once (Client.PayloadLimit).
 //
 // A row's ns/op is the time spent inside the timed call alone, read around each call: the
@@ -65,10 +66,10 @@ func BenchmarkAWindowSendBesideConcurrentPublishes(b *testing.B) {
 			if err != nil {
 				return nil, err
 			}
-			if err := w.pinToSend(); err != nil {
+			if err := w.pinToSend(context.Background()); err != nil {
 				return nil, err
 			}
-			return w.writeMessage(msg)
+			return w.writeMessageWithin(context.Background(), msg)
 		})
 	})
 	b.Run("the max-payload read alone", func(b *testing.B) {
@@ -95,7 +96,7 @@ func timeWindowSends(b *testing.B, client *Client, next func() contracts.Envelop
 	stop := besidePublishes(b, client, next)
 	defer stop()
 	w := client.WindowUntil(nil).(*window)
-	if err := w.pinToSend(); err != nil {
+	if err := w.pinToSend(context.Background()); err != nil {
 		b.Fatalf("pin the timed window: %v", err)
 	}
 	answers := make(chan sendOutcome, timedInFlight)

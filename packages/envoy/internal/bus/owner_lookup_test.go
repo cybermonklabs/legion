@@ -1,6 +1,7 @@
 package bus
 
 import (
+	"context"
 	"fmt"
 	"sync"
 	"testing"
@@ -43,7 +44,7 @@ func TestAClientsOwnerIsFoundWhileAnotherClientHoldsItsLock(t *testing.T) {
 	w := second.WindowUntil(nil).(*window)
 	var pinned error
 	testwait.Returns(t, "the first window pin of the second client while the row holds the first client's lock", func() {
-		pinned = w.pinToSend()
+		pinned = w.pinToSend(context.Background())
 	})
 	if pinned != nil {
 		t.Errorf("the first window pin of the second client answered %v, want nil", pinned)

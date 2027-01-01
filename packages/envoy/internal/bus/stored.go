@@ -1302,7 +1302,7 @@ func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, msg *n
 	requestCtx, stopWatching := watch.bound(ctx)
 	defer stopWatching()
 	inbox := conn.NewInbox()
-	replies, subscribed, err := subscribedWithin(requestCtx, func() (*nats.Subscription, error) { return conn.SubscribeSync(inbox) })
+	replies, subscribed, err := subscribedWithin(requestCtx, conn, func() (*nats.Subscription, error) { return conn.SubscribeSync(inbox) })
 	if !subscribed {
 		return nil, c.endedBeforeSend(ctx, conn, msg.Subject)
 	}
@@ -1310,7 +1310,7 @@ func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, msg *n
 		return nil, c.refusedAtSend(msg.Subject, err)
 	}
 	replied := false
-	defer func() { endReplies(replies, replied && lifeCurrent(life)) }()
+	defer func() { endReplies(ctx, conn, replies, replied && lifeCurrent(life)) }()
 	request := &nats.Msg{Subject: msg.Subject, Reply: inbox, Header: msg.Header, Data: msg.Data}
 	for wait := again; ; wait *= 2 {
 		var wentOut bool
@@ -1414,7 +1414,7 @@ func (c *Client) requestCoreOn(ctx context.Context, watch connWatch, request *na
 	requestCtx, stopWatching := watch.bound(ctx)
 	defer stopWatching()
 	replies := make(chan *nats.Msg, nats.RequestChanLen)
-	subscription, subscribed, err := subscribedWithin(requestCtx, func() (*nats.Subscription, error) { return conn.ChanSubscribe(request.Reply, replies) })
+	subscription, subscribed, err := subscribedWithin(requestCtx, conn, func() (*nats.Subscription, error) { return conn.ChanSubscribe(request.Reply, replies) })
 	if !subscribed {
 		return nil, c.endedBeforeSend(ctx, conn, subject)
 	}
@@ -1423,7 +1423,7 @@ func (c *Client) requestCoreOn(ctx context.Context, watch connWatch, request *na
 	}
 	// The unsubscribe needs nats.go's connection lock, which another write can hold for seconds, and an
 	// answer that has arrived does not wait for it.
-	defer endReplies(subscription, false)
+	defer endReplies(ctx, conn, subscription, false)
 	err = publish(requestCtx, request)
 	if err != nil && !errors.Is(err, ErrPublishUnconfirmed) {
 		if errors.Is(err, ErrRequestLostWithConnection) {

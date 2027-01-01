@@ -562,7 +562,7 @@ func TestASendWhoseWriteFailedIsNotUnsent(t *testing.T) {
 			t.Cleanup(client.Close)
 			t.Cleanup(proxy.Restore)
 			w := client.WindowUntil(nil).(*window)
-			if err := w.pinToSend(); err != nil {
+			if err := w.pinToSend(context.Background()); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := w.batchGate(t.Context()); err != nil {

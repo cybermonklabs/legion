@@ -1,6 +1,7 @@
 package bus
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"sync"
@@ -57,14 +58,16 @@ func (s *RoomSubscription) PeakRetained() RoomRetained {
 
 func (s *RoomSubscription) Done() <-chan struct{} { return s.done }
 
-func (s *RoomSubscription) Close() error {
+func (s *RoomSubscription) Close() error { return s.closeUnder(context.Background()) }
+
+func (s *RoomSubscription) closeUnder(ctx context.Context) error {
 	s.rooms.mu.Lock()
 	defer s.rooms.mu.Unlock()
 	delete(s.rooms.subs, s)
-	return s.close()
+	return s.close(ctx)
 }
 
-func (s *RoomSubscription) close() error {
+func (s *RoomSubscription) close(ctx context.Context) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
@@ -79,7 +82,7 @@ func (s *RoomSubscription) close() error {
 		if s.requestSubject == "" {
 			err = s.active.Unsubscribe()
 		} else {
-			endReplies(s.active, false)
+			endReplies(ctx, s.conn, s.active, false)
 		}
 		s.active, s.conn = nil, nil
 		if errors.Is(err, nats.ErrConnectionClosed) || errors.Is(err, nats.ErrBadSubscription) {

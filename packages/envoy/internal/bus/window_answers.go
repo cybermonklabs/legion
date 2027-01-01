@@ -13,6 +13,14 @@ type answerBook struct {
 	halted  context.CancelCauseFunc
 	batches sync.WaitGroup
 	writes  sync.WaitGroup
+	runs    map[*batchRun]struct{}
+}
+
+type batchRun struct {
+	sender    context.Context
+	slots     []*answerSlot
+	handedOff int
+	finish    func(BatchOutcome)
 }
 
 type answerSlot struct {
@@ -148,6 +156,41 @@ func (b *answerBook) haltingLocked() context.Context {
 	return b.halt
 }
 
+func (b *answerBook) startRun(run *batchRun) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.runs == nil {
+		b.runs = make(map[*batchRun]struct{})
+	}
+	b.runs[run] = struct{}{}
+}
+
+func (b *answerBook) endRun(run *batchRun) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	delete(b.runs, run)
+}
+
+func (b *answerBook) handOff(run *batchRun) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.stopped {
+		return false
+	}
+	run.handedOff++
+	return true
+}
+
+func (b *answerBook) leaveLocked(run *batchRun) (stay func() bool) {
+	outcome := BatchOutcome{Sent: run.handedOff, Err: ErrWindowStopped}
+	for _, s := range run.slots {
+		if _, empty := b.empty[s]; !empty {
+			outcome.Stored++
+		}
+	}
+	return context.AfterFunc(run.sender, func() { run.finish(outcome) })
+}
+
 func (b *answerBook) stop() {
 	b.mu.Lock()
 	if !b.stopped {
@@ -156,9 +199,16 @@ func (b *answerBook) stop() {
 			b.halted(ErrWindowStopped)
 		}
 	}
+	stays := make([]func() bool, 0, len(b.runs))
+	for run := range b.runs {
+		stays = append(stays, b.leaveLocked(run))
+	}
 	b.mu.Unlock()
 	b.writes.Wait()
 	b.batches.Wait()
+	for _, stay := range stays {
+		stay()
+	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	for s := range b.empty {

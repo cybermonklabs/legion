@@ -1,0 +1,22 @@
+kind: Fixed
+body: |-
+  Dispatch's normal idle exit waits for its producing and database-using work,
+  then closes each NATS connection it captured. A lower NATS call that is still
+  writing or waiting for an answer stays counted on that exact connection until
+  it returns. Dispatch releases only that connection's sockets, without a reset,
+  after the original two-second Close wait expires. An outbox send stopped during
+  its write stays owed and is retried under the same message ID, whether it went
+  alone or in a fast batch. Shutdown now
+  waits for every agent-stream subscription and interrupt to return, with no
+  warning at the exit deadline, because the agent stream's own exit deadline
+  closes its connection. Each captured close begins with an INFO line,
+  `dispatch: capturing the NATS connection at exit`, that names its client.
+  A serving-error or registration-loss shutdown also joins its producing work
+  before the API wait and pool close, without running the normal-only captured
+  closes or finalizers. Work that is still held four seconds after the exit
+  deadline is named in the WARN `dispatch: stopped waiting for the NATS
+  connections' work after the exit deadline`, and the process then exits by
+  itself before the stop grace ends.
+time: 2026-12-27T12:07:00Z
+custom:
+  Issue: INFRA-7368

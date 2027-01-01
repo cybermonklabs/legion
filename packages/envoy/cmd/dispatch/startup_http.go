@@ -1,3 +1,4 @@
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7368
 package main
 
 import (
@@ -17,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -195,8 +197,8 @@ func (state *startupState) prepareServer() {
 	} else if moved > 0 || refused {
 		slog.Info("dispatch: moved the delivery changes left pending into the change log", "moved", moved, "rest_waits_for_the_lock", refused)
 	}
-	runner.startJob(jobListenerHub, func() { state.listenerHub.Run(ctx) })
-	runner.startJob(jobEventWakes, func() { state.logWaker.Run(ctx) })
+	runner.startJobOn(&state.nonGitHubBodies, jobListenerHub, func() { state.listenerHub.Run(ctx) })
+	runner.startJobOn(&state.nonGitHubBodies, jobEventWakes, func() { state.logWaker.Run(ctx) })
 	serving := state.serving
 	var fillStopped <-chan struct{}
 	if runner.allows(jobKeywordFill) {
@@ -332,14 +334,14 @@ func (state *startupState) serve() {
 	registerPoolMetrics(met, database.Pool, registration)
 	ciInstance.set(registration.ID)
 	state.embeddingStopped = state.startEmbeddingQueue()
-	runner.startJob(jobSearchCoverageReport, func() {
+	runner.startJobOn(&state.nonGitHubBodies, jobSearchCoverageReport, func() {
 		embedqueue.RunReport(ctx, embedqueue.ReportDeps{
 			Store: database, Leases: leases.jobs[jobSearchCoverageReport], Identity: state.embedderIdentity(),
 			Window: boot.SearchCoverageWindow, Interval: cmp.Or(boot.LeaseInterval, embedqueue.ReportInterval),
 			Log: state.log,
 		})
 	})
-	runner.startJob(jobRegistryPrune, func() {
+	runner.startJobOn(&state.nonGitHubBodies, jobRegistryPrune, func() {
 		processes.RunPrune(ctx, database.Pool, leases.jobs[jobRegistryPrune], boot.LeaseInterval)
 	})
 	if !boot.MigrateStep {
@@ -384,9 +386,8 @@ func (state *startupState) serve() {
 	if !boot.MigrateStep {
 		state.serveErr = startServing(ctx, cancel, state.server, state.listener)
 	}
-	exitDeadline, err := serveUntilStopped(ctx, cancel, state.serveErr, registration.Lost(), state.beginStop,
+	_, err := serveUntilStopped(ctx, cancel, state.serveErr, registration.Lost(), state.beginStop,
 		state.planShutdown(&repairWorkers, deregisterAfterDrain(registration)))
-	state.exitDeadline = exitDeadline
 	if err != nil {
 		slog.Error("dispatch: serve", "error", err)
 		state.stopping.wait(jobs[jobGitHubRatePublisher].name, state.stopGitHubRate)
@@ -398,27 +399,35 @@ func (state *startupState) planShutdown(repairWorkers *sync.WaitGroup, deregiste
 	background := state.background
 	return shutdownPlan{
 		progress: &state.stopping, server: state.server, documents: state.documentService, pool: state.database.Pool,
-		background: slices.Concat([]stopStep{
-			{"background work of the API", background.Wait},
-			{jobs[jobIssueAskRepair].name + ", " + jobs[jobBootRepairs].name, repairWorkers.Wait},
-			{jobs[jobArchitectureImport].name, state.appCtx.Architecture().Close},
-			{jobs[jobKeywordFill].name, state.waitFill},
-		}, state.countStops, []stopStep{
-			{jobs[jobEmbedderKeepWarm].name, state.waitKeepWarm},
-			{jobs[jobMergeGroupCancel].name, state.waitCancel},
-			{jobs[jobMergeStateReads].name, state.waitMergeReads},
-			{jobs[jobMergeBot].name, state.waitMergeBot},
-			{jobs[jobSearchUpkeep].name, func() { waitForJob(state.upkeepStopped) }},
-			{jobs[jobTesterWaitNotices].name, func() { waitForJob(state.testerWaitsStopped) }},
-			{jobs[jobEmbeddingQueue].name, func() { waitForJob(state.embeddingStopped) }},
-			{jobs[jobPushSender].name, state.waitPush},
-			{"count of committed events", state.stopCount},
-		}),
-		intakes: state.intakes, stopAdmission: background.Stop, running: background.Running,
-		deregister: deregister, outboxStopped: state.outboxStopped,
+		background: state.backgroundSteps(repairWorkers, state.appCtx.Architecture().Close),
+		intakes:    state.intakes, stopAdmission: background.Stop, running: background.Running,
+		deregister: deregister, outboxStopped: state.outboxStopped, stopCount: state.stopCount,
 		grace: state.boot.StopGrace, httpDrain: state.boot.HTTPDrain,
-		probes: shutdownProbes(state.boot.ShutdownProbe), lines: state.accessLines,
+		probes: shutdownProbes(state.boot.ShutdownProbe), lines: state.accessLines, continuation: state.normalIdleContinuation(),
 	}
+}
+
+func (state *startupState) backgroundSteps(repairWorkers *sync.WaitGroup, closeArchitecture func()) []stopStep {
+	return slices.Concat([]stopStep{
+		{jobs[jobDeliveryResume].name, func() {
+			if state.waitMaintenance != nil {
+				state.waitMaintenance()
+			}
+		}},
+		{"background work of the API", state.background.WaitConsumers},
+		{jobs[jobIssueAskRepair].name + ", " + jobs[jobBootRepairs].name, repairWorkers.Wait},
+		{jobs[jobArchitectureImport].name, closeArchitecture},
+		{jobs[jobKeywordFill].name, state.waitFill},
+	}, state.countStops, []stopStep{
+		{jobs[jobEmbedderKeepWarm].name, state.waitKeepWarm},
+		{jobs[jobMergeGroupCancel].name, state.waitCancel},
+		{jobs[jobMergeStateReads].name, state.waitMergeReads},
+		{jobs[jobMergeBot].name, state.waitMergeBot},
+		{jobs[jobSearchUpkeep].name, func() { waitForJob(state.upkeepStopped) }},
+		{jobs[jobTesterWaitNotices].name, func() { waitForJob(state.testerWaitsStopped) }},
+		{jobs[jobEmbeddingQueue].name, func() { waitForJob(state.embeddingStopped) }},
+		{jobs[jobPushSender].name, state.waitPush},
+	})
 }
 
 func (state *startupState) startEmbeddingQueue() <-chan struct{} {
@@ -462,5 +471,19 @@ const announcerStartLine = "dispatch: starting the build announcer"
 
 func (state *startupState) startAnnouncer() {
 	slog.Info(announcerStartLine)
-	state.runner.startJob(jobStartupAnnouncer, func() { state.announcer.Run(state.ctx) })
+	if !state.runner.recordJob(jobStartupAnnouncer) {
+		return
+	}
+	announcer, ctx, body := state.announcer, state.ctx, &state.publisherProducers
+	if !body.Begin(1) {
+		return
+	}
+	if !state.announcerRequests.Go(func() {
+		bus.RetainRequests(ctx, func(ctx context.Context) {
+			defer body.Done()
+			announcer.Run(ctx)
+		})
+	}) {
+		body.Done()
+	}
 }

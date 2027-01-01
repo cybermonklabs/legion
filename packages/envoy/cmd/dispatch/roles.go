@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/hnswfreeze"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
@@ -293,6 +294,12 @@ func (r *jobRunner) recordJob(id jobID) bool {
 func (r *jobRunner) startJob(id jobID, fn func()) {
 	if r.recordJob(id) {
 		go fn()
+	}
+}
+
+func (r *jobRunner) startJobOn(work *duty.Work, id jobID, fn func()) {
+	if r.recordJob(id) {
+		work.Go(fn)
 	}
 }
 

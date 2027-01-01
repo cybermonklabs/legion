@@ -106,7 +106,7 @@ func (c *Client) publishConfirmedNoting(ctx, requestCtx context.Context, watch c
 	if unsent {
 		return wentOut, c.unsentAtLoss(ctx, watch.conn, msg.Subject)
 	}
-	if !lost && !watch.closedUnder(err) {
+	if !lost && !watch.closedUnder(ctx, err) {
 		return wentOut, err
 	}
 	return wentOut, fmt.Errorf("bus: request to %q: %w", msg.Subject, c.lostOrClosed(err, !flushed))
@@ -161,18 +161,18 @@ func flushWithin(ctx context.Context, timeouts clock.Timeouts, conn *nats.Conn, 
 func flushUnder(ctx context.Context, conn *nats.Conn) error {
 	// nats.go's flush waits for its connection lock once more after ctx has ended, and a reconnect
 	// holds that lock through its dial and its handshake.
-	err, answered := readWithin(ctx, func() error { return conn.FlushWithContext(ctx) })
+	err, answered := readWithin(ctx, conn, func() error { return conn.FlushWithContext(ctx) })
 	if !answered {
-		return ctx.Err()
+		return unansweredEnd(ctx)
 	}
 	return err
 }
 
 func publishUnder(ctx context.Context, conn *nats.Conn, msg *nats.Msg) error {
-	err, answered := readWithin(ctx, func() error { return conn.PublishMsg(msg) })
+	err, answered := readWithin(ctx, conn, func() error { return conn.PublishMsg(msg) })
 	if !answered {
 		// The publish that is left behind can still go out once nats.go's connection lock is free.
-		return flushFailed{subject: msg.Subject, err: ctx.Err()}
+		return flushFailed{subject: msg.Subject, err: unansweredEnd(ctx)}
 	}
 	return err
 }
@@ -200,7 +200,7 @@ func observe(conn *nats.Conn) connState {
 }
 
 func observeWithin(ctx context.Context, conn *nats.Conn) (connState, bool) {
-	return readWithin(ctx, func() connState { return observe(conn) })
+	return readWithin(ctx, conn, func() connState { return observe(conn) })
 }
 
 func confirmPublished(ctx context.Context, conn *nats.Conn, subject string, before connState) error {

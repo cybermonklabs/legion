@@ -26,7 +26,6 @@ import (
 )
 
 // If this test fails because it is brittle, delete it.
-// If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it swaps the process-wide default logger (captureLog, logtest.SetDefault).
 func TestDispatchQueuedPublishesStopWaitingAtExitDeadline(t *testing.T) {
@@ -52,7 +51,8 @@ func TestDispatchQueuedPublishesStopWaitingAtExitDeadline(t *testing.T) {
 				return publisher.HookedConnectionEvents() != 0
 			})
 			conn := publisher.Connection()
-			hold.HoldStalledWrite(t, conn)
+			releaseWrite := hold.HoldStalledWrite(t, conn)
+			defer releaseWrite()
 			if t.Failed() {
 				return
 			}
@@ -100,7 +100,7 @@ func TestDispatchQueuedPublishesStopWaitingAtExitDeadline(t *testing.T) {
 			go func() {
 				waiting <- goroutinetest.ID()
 				core.NatsExitWaitArmForTest(api.ServerNatsExitForTest(served), deadline)
-				api.ServerWaitBackgroundForTest(served)
+				api.ServerBackgroundForTest(served).WaitConsumers()
 				continued <- time.Now()
 			}()
 			if row.detached {
@@ -155,6 +155,8 @@ func TestDispatchQueuedPublishesStopWaitingAtExitDeadline(t *testing.T) {
 			if row.detached {
 				testwait.Receive(t, "shutdown to continue when the detached delivery finishes", continued)
 			}
+			releaseWrite()
+			testwait.Returns(t, "the final API owner wait after the publish invocation returns", api.ServerWaitBackgroundFuncForTest(served))
 		})
 	}
 }

@@ -1,6 +1,7 @@
 package bus
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"testing"
@@ -22,7 +23,7 @@ func TestAStoppedClientsReconnectCallbackLetsItsLockGoBeforeItReadsTheReconnectC
 	returned := make(chan struct{})
 	go func() {
 		ids <- goroutinetest.ID()
-		client.closeStopped(conn)
+		client.closeStopped(context.Background(), conn)
 		close(returned)
 	}()
 	id := testwait.Receive(t, "closeStopped's goroutine to start", ids)

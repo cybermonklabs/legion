@@ -16,13 +16,16 @@ import (
 )
 
 type StallRelay struct {
-	listener net.Listener
-	target   string
-	url      string
+	listener   net.Listener
+	target     string
+	url        string
+	readBuffer int
 
-	mu       sync.Mutex
-	conns    []*stallConn
-	accepted int
+	mu          sync.Mutex
+	conns       []*stallConn
+	accepted    int
+	untilFreeze int
+	frozen      chan struct{}
 }
 
 type stallConn struct {
@@ -36,7 +39,22 @@ type stallConn struct {
 	ended          chan struct{}
 }
 
+const smallestReadBuffer = 1
+
 func StartStallRelay(t testing.TB, target string) *StallRelay {
+	t.Helper()
+	return startStallRelay(t, target, smallestReadBuffer)
+}
+
+// StartBulkStallRelay is StartStallRelay for a test that sends messages of hundreds of KiB before
+// the stall. Through the least receive buffer one such message can take longer to pass than a
+// client waits for its pings' answers, and the client then gives the connection up before the stall.
+func StartBulkStallRelay(t testing.TB, target string) *StallRelay {
+	t.Helper()
+	return startStallRelay(t, target, 256<<10)
+}
+
+func startStallRelay(t testing.TB, target string, readBuffer int) *StallRelay {
 	t.Helper()
 	server, err := url.Parse(target)
 	if err != nil || server.Host == "" {
@@ -45,7 +63,7 @@ func StartStallRelay(t testing.TB, target string) *StallRelay {
 	config := net.ListenConfig{Control: func(_, _ string, raw syscall.RawConn) error {
 		var set error
 		if err := raw.Control(func(fd uintptr) {
-			set = syscall.SetsockoptInt(int(fd), syscall.SOL_SOCKET, syscall.SO_RCVBUF, 1)
+			set = syscall.SetsockoptInt(int(fd), syscall.SOL_SOCKET, syscall.SO_RCVBUF, readBuffer)
 		}); err != nil {
 			return err
 		}
@@ -57,7 +75,7 @@ func StartStallRelay(t testing.TB, target string) *StallRelay {
 	}
 	relayed := *server
 	relayed.Host = listener.Addr().String()
-	r := &StallRelay{listener: listener, target: server.Host, url: relayed.String()}
+	r := &StallRelay{listener: listener, target: server.Host, url: relayed.String(), readBuffer: readBuffer}
 	t.Cleanup(r.close)
 	go r.serve()
 	return r
@@ -75,9 +93,34 @@ func (r *StallRelay) Stall() { r.stall(true) }
 
 func (r *StallRelay) Freeze() { r.stall(false) }
 
+// FreezeOnceRead freezes the relay (Freeze) once its clients have sent it n more bytes in all, and
+// closes the channel it returns then. It freezes a client inside a transfer longer than n. A Freeze
+// before the transfer can land in another request of the client's instead, whose missing answer makes
+// the client give the frozen connection up for one that is not frozen.
+func (r *StallRelay) FreezeOnceRead(n int) <-chan struct{} {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.untilFreeze, r.frozen = n, make(chan struct{})
+	return r.frozen
+}
+
+func (r *StallRelay) countLocked(n int) {
+	if r.untilFreeze <= 0 {
+		return
+	}
+	if r.untilFreeze -= n; r.untilFreeze <= 0 {
+		r.stallLocked(false)
+		close(r.frozen)
+	}
+}
+
 func (r *StallRelay) stall(dropServer bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.stallLocked(dropServer)
+}
+
+func (r *StallRelay) stallLocked(dropServer bool) {
 	for _, c := range r.conns {
 		if c.gate == nil {
 			c.gate, c.parked, c.parkOnce = make(chan struct{}), make(chan struct{}), new(sync.Once)
@@ -171,7 +214,7 @@ func (r *StallRelay) serve() {
 		if err != nil {
 			return
 		}
-		if err := client.(*net.TCPConn).SetReadBuffer(1); err != nil {
+		if err := client.(*net.TCPConn).SetReadBuffer(r.readBuffer); err != nil {
 			_ = client.Close()
 			continue
 		}
@@ -212,6 +255,7 @@ func (r *StallRelay) toServer(c *stallConn) {
 			if c.stalled {
 				c.readSince.Write(kept[start:])
 			}
+			r.countLocked(n)
 			r.mu.Unlock()
 			if whole := wholeOperations(&read, kept, start); whole > 0 {
 				if _, err := c.server.Write(kept[:whole]); err != nil {

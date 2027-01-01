@@ -140,7 +140,7 @@ func TestACopyStoredBeforeTheSwitchTurnedIsNotStoredAgain(t *testing.T) {
 				} else {
 					item.Topic = subjectnamestest.RoleTopic(s.role)
 					first := &roleForward{project: "TT", holder: s.holder, resolvedAt: deps.now()}
-					if err := <-first.forward(deps, sender, item); err != nil {
+					if err := <-first.forward(t.Context(), deps, sender, item, newKeptHandovers()); err != nil {
 						t.Fatalf("store the first forward: %v", err)
 					}
 				}

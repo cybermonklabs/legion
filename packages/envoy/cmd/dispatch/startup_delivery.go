@@ -57,12 +57,12 @@ func (state *startupState) startDelivery() {
 			reconcile.WithCIRepair(repair)
 		}
 		reconcile.RetireJobConsumer(state.natsClient)
-		runner.startJob(jobDeliveryReconcile, func() {
+		runner.startJobOn(&state.publisherProducers, jobDeliveryReconcile, func() {
 			boot.beforeDeliveryReconcile(ctx, reconcile, leases.jobs[jobDeliveryReconcile])
 			reconcile.Run(ctx, leases.jobs[jobDeliveryReconcile])
 		})
 	}
-	runner.startJob(jobDeployFanOut, func() {
+	runner.startJobOn(&state.nonGitHubBodies, jobDeployFanOut, func() {
 		delivery.RunDeployFanOut(ctx, database.Pool, broker, deployFanOutWake)
 	})
 	if hasIntakes {

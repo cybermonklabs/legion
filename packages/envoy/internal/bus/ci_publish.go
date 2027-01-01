@@ -20,7 +20,7 @@ func (c *Client) PublishCI(ctx context.Context, item contracts.Envelope) (Stored
 func (c *Client) publishOnOwnID(ctx context.Context, item contracts.Envelope, stream string, bound time.Duration) (StoredAck, error) {
 	ctx, cancel := c.publishAcknowledgementClock.WithTimeout(ctx, bound)
 	defer cancel()
-	if maxPayload := c.payloadLimit(); maxPayload > 0 && int64(len(item.Payload)) > maxPayload {
+	if maxPayload := c.payloadLimit(ctx); maxPayload > 0 && int64(len(item.Payload)) > maxPayload {
 		return StoredAck{}, fmt.Errorf("%w: a payload of %d bytes against the server's max payload of %d bytes",
 			ErrTooLarge, len(item.Payload), maxPayload)
 	}

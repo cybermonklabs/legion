@@ -84,6 +84,7 @@ go_test(
     embed = [":kvwatch"],
     race = "on",  # keep
     deps = [
+        "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/eventline",
         "//packages/envoy/eventline/eventlinetest",

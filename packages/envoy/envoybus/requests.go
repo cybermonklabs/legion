@@ -171,3 +171,9 @@ func (s *RoleService) AwaitReplies(ctx context.Context) error { return s.request
 // bound of its own: it waits for a dial, a handshake or a stalled write of the NATS client, 5 seconds
 // each, so a caller at its exit bounds it.
 func (s *RoleService) Close() { s.requester.Close() }
+
+// CaptureClose ends each waiting call as Close does and captures the connection. It returns what
+// PrivateProjects.CaptureClose returns, and its caller runs them in the same order.
+func (s *RoleService) CaptureClose() (closeIt, release, joinTransport func()) {
+	return s.requester.CaptureClose()
+}

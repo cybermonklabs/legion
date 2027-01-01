@@ -20,6 +20,7 @@ import (
 	pgx "github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/going"
+	"github.com/sjawhar/envoy/internal/contracts"
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	apiasks "github.com/sjawhar/envoy/internal/dispatch/api/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
@@ -62,8 +63,6 @@ import (
 
 // What the tests of several subjects borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
-
-const BackgroundExitWarningForTest = backgroundExitWarning
 
 type CommentRelayFieldsForTest struct {
 	Actor   model.Actor
@@ -295,6 +294,10 @@ func ServerEventRelayForTest(v *server) **events.EventStreamRelay { return &v.Ev
 type ServerForTest = server
 
 func ServerEmbedBudgetForTest(v *ServerForTest) *time.Duration { return &v.EmbedBudget }
+
+func ServerPublishQueuedMessageForTest(v *ServerForTest, ctx context.Context, subject string, envelope contracts.Envelope, msgID string) (bool, error) {
+	return conversations.ServerPublishQueuedMessageForTest(&conversations.Server{Server: v.Server}, ctx, subject, envelope, msgID)
+}
 
 func ServerWriteSearchBudgetForTest(v *ServerForTest) *time.Duration { return &v.WriteSearchBudget }
 

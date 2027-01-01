@@ -426,7 +426,8 @@ func TestRecordedPrivateVisibilityUsesTheStoredProjectionError(t *testing.T) {
 	t.Parallel()
 	subject := contracts.DispatchIssueSubject("INFRA", "INFRA-1", "issue.updated")
 	rules := newRulesBothWays(t, payloadSession)
-	if err := rules.sessions.Put(payloadSession, session.SessionEntry{MachineID: "test-machine", Projects: []string{"INFRA"}, BrokerToken: true, ProjectsCheckedAt: time.Now().UnixMilli()}); err != nil {
+	checked := time.Now()
+	if err := rules.sessions.Put(payloadSession, session.SessionEntry{MachineID: "test-machine", Projects: []string{"INFRA"}, BrokerToken: true, ProjectsCheckedAt: checked.UnixMilli()}); err != nil {
 		t.Fatal(err)
 	}
 	for _, row := range []struct {
@@ -448,6 +449,7 @@ func TestRecordedPrivateVisibilityUsesTheStoredProjectionError(t *testing.T) {
 				data = []byte(strings.TrimSuffix(string(data), "}") + `,"x":1,"X":2}`)
 			}
 			relays := &sessionRelays{sessions: rules.sessions, private: newPrivateProjects(nil, nil)}
+			relays.private.now = func() time.Time { return checked }
 			if row.list == visible.ListWhole {
 				relays.private.view.Store(&privateProjectsView{known: true, readAt: relays.private.now()})
 			}

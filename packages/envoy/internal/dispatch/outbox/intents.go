@@ -48,6 +48,8 @@ func (e intentRetryError) Error() string { return e.text }
 // transaction found the hold lost while fencing its write.
 var errIntentFenced = errors.New("delivery intent relay: publisher hold lost")
 
+var errRelayStopped = errors.New("delivery intent relay admission stopped")
+
 // intentSubject is the unique destination subject of intent in an event's destination list.
 func intentSubject(intentID string) string {
 	return intentSubjectPrefix + intentID
@@ -546,6 +548,8 @@ func (o *Outbox) relayIntentLane(
 		case errors.Is(answer.err, model.ErrSendTurnStopped):
 			// An intent before it did not settle, which stopped the lane already: this one made
 			// no send and left its intent as it found it.
+		case errors.Is(answer.err, errRelayStopped):
+			stopped = true
 		case errors.Is(answer.err, errIntentFenced):
 			fenced, stopped = true, true
 		case answer.err != nil:
@@ -574,10 +578,13 @@ type laneAnswer struct {
 // order.
 func (o *Outbox) relayLaneIntent(ctx context.Context, deps Deps, intent model.DeliveryIntent, turn *model.SendTurn) <-chan laneAnswer {
 	answer := make(chan laneAnswer, 1)
-	go func() {
+	if !o.deps.RelayWork.Go(func() {
 		outcome, err := relayWithTurn(ctx, deps, o.instance, intent, turn)
 		answer <- laneAnswer{intent: intent, outcome: outcome, err: err}
-	}()
+	}) {
+		turn.Release(false)
+		answer <- laneAnswer{intent: intent, err: errRelayStopped}
+	}
 	return answer
 }
 
@@ -811,6 +818,9 @@ func (o *Outbox) intentPasses(ctx context.Context, hold *duty.Hold, lost chan<- 
 			}
 			if fenced {
 				close(lost)
+				return
+			}
+			if o.deps.RelayWork.Stopped() {
 				return
 			}
 			switch {

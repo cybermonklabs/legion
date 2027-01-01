@@ -20,7 +20,7 @@ type batchSend struct {
 	cancel    context.CancelCauseFunc
 	life      <-chan struct{}
 	messages  []*nats.Msg
-	answers   []*answerSlot
+	run       *batchRun
 	covered   int
 	js        *writeReporter
 	publisher fastPublisher
@@ -40,10 +40,10 @@ type batchReport struct {
 	gate uint64
 }
 
-func (w *window) publishBatch(parent context.Context, messages []*nats.Msg, answers []*answerSlot) BatchOutcome {
+func (w *window) publishBatch(parent context.Context, messages []*nats.Msg, run *batchRun) BatchOutcome {
 	ctx, cancel := context.WithCancelCause(parent)
 	defer cancel(nil)
-	b := &batchSend{w: w, ctx: ctx, cancel: cancel, life: w.lifeEnded(), messages: messages, answers: answers}
+	b := &batchSend{w: w, ctx: ctx, cancel: cancel, life: w.lifeEnded(), messages: messages, run: run}
 	defer w.keepOldServersOut()()
 	if followedLife(w.conn) != b.life {
 		b.outcome.Err = b.lost()
@@ -64,7 +64,7 @@ func (w *window) publishBatch(parent context.Context, messages []*nats.Msg, answ
 func (b *batchSend) watch() {
 	signal := b.w.client.refusalSignal()
 	sentAt := time.Now()
-	go func() {
+	goRetainedOn(b.ctx, b.w.conn, func(context.Context) {
 		for {
 			select {
 			case <-b.ctx.Done():
@@ -82,7 +82,7 @@ func (b *batchSend) watch() {
 				}
 			}
 		}
-	}()
+	})
 }
 
 func (b *batchSend) check() error {
@@ -161,6 +161,10 @@ func (b *batchSend) handOff() error {
 		if b.publisher.IsClosed() {
 			return jetstreamext.ErrBatchClosed
 		}
+		if !b.w.answers.handOff(b.run) {
+			b.outcome.Err = ErrWindowStopped
+			return nil
+		}
 		b.outcome.Sent++
 		var err error
 		switch i {
@@ -196,10 +200,10 @@ func (b *batchSend) first(msg *nats.Msg) error {
 
 func (b *batchSend) firstAnswer(msg *nats.Msg) (*jetstreamext.FastPubAck, error) {
 	answered := make(chan firstAnswer, 1)
-	go func() {
+	goRetainedOn(b.ctx, b.w.conn, func(context.Context) {
 		ack, err := b.publisher.AddMsg(msg)
 		answered <- firstAnswer{ack, err}
-	}()
+	})
 	ctx, cancel := b.w.client.publishAcknowledgementClock.WithTimeout(b.ctx, publishAcknowledgementTimeout)
 	defer cancel()
 	var due <-chan time.Time
@@ -235,10 +239,10 @@ func (b *batchSend) giveUp(answered <-chan firstAnswer, ended error) (*jetstream
 		return got.ack, got.err
 	}
 	b.givenUp = true
-	go func() {
+	goRetainedOn(b.ctx, b.w.conn, func(context.Context) {
 		<-answered
 		b.w.finishClose(b.publisher, b.life, publishAcknowledgementTimeout)
-	}()
+	})
 	b.outcome.Err = ended
 	if ended == nil {
 		return nil, fmt.Errorf("the batch's first message: %w", context.DeadlineExceeded)
@@ -276,8 +280,8 @@ func (b *batchSend) commit(msg *nats.Msg) error {
 
 func (b *batchSend) store(stored int) {
 	b.outcome.Stored = max(b.outcome.Stored, stored)
-	if covered := min(b.outcome.Stored, len(b.answers)); covered > b.covered {
-		b.w.answers.cover(b.answers[b.covered:covered])
+	if covered := min(b.outcome.Stored, len(b.run.slots)); covered > b.covered {
+		b.w.answers.cover(b.run.slots[b.covered:covered])
 		b.covered = covered
 	}
 }
@@ -330,14 +334,14 @@ func (b *batchSend) end() {
 		return
 	}
 	if b.w.answers.isStopped() {
-		go b.w.finishClose(b.publisher, b.life, publishAcknowledgementTimeout)
+		b.w.finishCloseAside(b.ctx, b.publisher, b.life, publishAcknowledgementTimeout)
 		return
 	}
 	if ack := b.w.closeBatch(b.w.answers.halting(), b.publisher, b.life, publishAcknowledgementTimeout); ack != nil {
 		b.store(min(len(b.messages), int(ack.BatchSize)))
 	}
 	if !b.publisher.IsClosed() {
-		go b.w.finishClose(b.publisher, b.life, publishAcknowledgementTimeout)
+		b.w.finishCloseAside(b.ctx, b.publisher, b.life, publishAcknowledgementTimeout)
 	}
 }
 
@@ -355,8 +359,13 @@ func (w *window) closeBatch(parent context.Context, publisher fastPublisher, lif
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(parent, wait)
-	defer cancel()
+	watched := make(chan struct{})
+	defer func() {
+		cancel()
+		<-watched
+	}()
 	go func() {
+		defer close(watched)
 		select {
 		case <-life:
 			cancel()
@@ -365,6 +374,10 @@ func (w *window) closeBatch(parent context.Context, publisher fastPublisher, lif
 	}()
 	ack, _ := publisher.Close(ctx)
 	return ack
+}
+
+func (w *window) finishCloseAside(ctx context.Context, publisher fastPublisher, original <-chan struct{}, wait time.Duration) {
+	goRetainedOn(ctx, w.conn, func(context.Context) { w.finishClose(publisher, original, wait) })
 }
 
 func (w *window) finishClose(publisher fastPublisher, original <-chan struct{}, wait time.Duration) {

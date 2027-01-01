@@ -169,6 +169,9 @@ func New(deps Deps) *Outbox {
 	if deps.relaying == nil {
 		deps.relaying = &relayingIntents{}
 	}
+	if deps.Intents != nil && deps.RelayWork == nil {
+		deps.RelayWork = &duty.Work{}
+	}
 	if deps.batches == nil {
 		deps.batches = &batchCapability{}
 	}

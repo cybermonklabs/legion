@@ -36,11 +36,11 @@ type writeJS struct {
 }
 
 func (j *writeJS) Create(ctx context.Context, key string, value []byte, opts ...jetstream.KVCreateOpt) (uint64, error) {
-	return j.kv.write(key, value, func() (uint64, error) { return j.KeyValue.Create(ctx, key, value, opts...) })
+	return j.kv.write(ctx, key, value, func() (uint64, error) { return j.KeyValue.Create(ctx, key, value, opts...) })
 }
 
 func (j *writeJS) Update(ctx context.Context, key string, value []byte, last uint64) (uint64, error) {
-	return j.kv.write(key, value, func() (uint64, error) { return j.KeyValue.Update(ctx, key, value, last) })
+	return j.kv.write(ctx, key, value, func() (uint64, error) { return j.KeyValue.Update(ctx, key, value, last) })
 }
 
 func (kv *interleavingKV) watching(inner jetstream.KeyValue) jetstream.KeyValue {

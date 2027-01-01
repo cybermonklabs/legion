@@ -56,11 +56,14 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 		}
 		began := s.clock.Now()
 		rewatched, kv := s.currentHandle()
-		read := kv.Get
-		if fromLeader {
-			read = func(key string) (nats.KeyValueEntry, error) { return kv.GetListedFromLeader(ctx, key) }
-		}
-		entry, err := kvCall(ctx, s.logger, rewatched, func() (nats.KeyValueEntry, error) { return read(key) })
+		leader := fromLeader
+		entry, err := kvCall(ctx, rewatched, func(ctx context.Context) (nats.KeyValueEntry, error) {
+			if leader {
+				return kv.GetListedFromLeader(ctx, key)
+			}
+			entry, _, err := bus.BoundedOn(ctx, kv, func() (nats.KeyValueEntry, error) { return kv.Get(key) })
+			return entry, err
+		})
 		if !fromLeader {
 			eventline.APIError("Store.write", "DIRECT.GET", err)
 		}
@@ -138,7 +141,7 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 			return err
 		}
 		if rev == 0 {
-			_, err := kvCall(ctx, s.logger, rewatched, func() (nats.KeyValueEntry, error) {
+			_, err := kvCall(ctx, rewatched, func(ctx context.Context) (nats.KeyValueEntry, error) {
 				return kv.GetListedFromLeader(ctx, pendingJobsKey(identity.Owner, identity.Repo, identity.SHA))
 			})
 			if errors.Is(err, bus.ErrUnreadableSubject) {
@@ -147,7 +150,7 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 		}
 		s.beforeSwap(key)
 		var revision uint64
-		revision, err = kvCall(ctx, s.logger, rewatched, func() (uint64, error) {
+		revision, err = kvCall(ctx, rewatched, func(ctx context.Context) (uint64, error) {
 			if rev == 0 {
 				return kv.CreateWithin(ctx, key, buf)
 			}
@@ -469,7 +472,7 @@ var errKVRewatched = errors.New("cistore: store rewatched before the KV call was
 
 var errKVUnanswered = errors.New("cistore: the KV call did not answer")
 
-func kvCall[T any](ctx context.Context, logger *logging.Logger, rewatched <-chan struct{}, call func() (T, error)) (T, error) {
+func kvCall[T any](ctx context.Context, rewatched <-chan struct{}, call func(context.Context) (T, error)) (T, error) {
 	var zero T
 	if err := ctx.Err(); err != nil {
 		return zero, fmt.Errorf("%w: %w", errKVUnanswered, err)
@@ -480,42 +483,31 @@ func kvCall[T any](ctx context.Context, logger *logging.Logger, rewatched <-chan
 		return zero, errKVRewatched
 	default:
 	}
-	type answer struct {
-		value    T
-		err      error
-		panicked any
-	}
-	answered := make(chan answer, 1)
+	callCtx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	watching, watched := make(chan struct{}), make(chan struct{})
 	go func() {
-		var a answer
-		defer func() {
-			if p := recover(); p != nil {
-				a = answer{panicked: p}
-			}
-			answered <- a
-		}()
-		a.value, a.err = call()
-	}()
-	giveUp := func(at string) {
-		go func() {
-			if a := <-answered; a.panicked != nil {
-				logger.Error("cistore: a KV call given up on at "+at+" panicked", slog.String("panic", fmt.Sprint(a.panicked)))
-			}
-		}()
-	}
-	select {
-	case a := <-answered:
-		if a.panicked != nil {
-			panic(a.panicked)
+		defer close(watched)
+		select {
+		case <-rewatched:
+			cancel(errKVRewatched)
+		case <-watching:
 		}
-		return a.value, a.err
-	case <-rewatched:
-		giveUp("a rewatch")
+	}()
+	defer func() {
+		close(watching)
+		<-watched
+	}()
+	value, err := call(callCtx)
+	switch {
+	case err == nil:
+		return value, nil
+	case errors.Is(context.Cause(callCtx), errKVRewatched):
 		return zero, errKVRewatched
-	case <-ctx.Done():
-		giveUp("its context's end")
+	case ctx.Err() != nil:
 		return zero, fmt.Errorf("%w: %w", errKVUnanswered, ctx.Err())
 	}
+	return value, err
 }
 
 func (s *Store) nextRewatch() <-chan struct{} {
@@ -542,10 +534,10 @@ func (s *Store) newBucketReads() *bucketReads {
 	return &bucketReads{store: s, rewatched: rewatched, kv: kv}
 }
 
-func readAcrossRewatches[T any](ctx context.Context, reads *bucketReads, read func(kv bus.KeyValue) (T, error)) (T, error) {
+func readAcrossRewatches[T any](ctx context.Context, reads *bucketReads, read func(ctx context.Context, kv bus.KeyValue) (T, error)) (T, error) {
 	for {
 		kv := reads.kv
-		answer, err := kvCall(ctx, reads.store.logger, reads.rewatched, func() (T, error) { return read(kv) })
+		answer, err := kvCall(ctx, reads.rewatched, func(ctx context.Context) (T, error) { return read(ctx, kv) })
 		if !errors.Is(err, errKVRewatched) {
 			return answer, err
 		}
@@ -561,7 +553,7 @@ func (r *bucketReads) takeNewHandle(ctx context.Context) error {
 		return nil
 	}
 	kv := r.kv
-	state, err := kvCall(ctx, r.store.logger, r.rewatched, func() (bus.StreamState, error) { return kv.ReadLeadersState(ctx) })
+	state, err := kvCall(ctx, r.rewatched, func(ctx context.Context) (bus.StreamState, error) { return kv.ReadLeadersState(ctx) })
 	// What the caller listed or wrote before is not in a bucket that was made anew, so going on would lose it unseen.
 	if err != nil || !state.Created.Equal(r.made) {
 		return errKVRewatched

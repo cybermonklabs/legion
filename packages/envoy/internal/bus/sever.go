@@ -31,10 +31,13 @@ type severableDialer struct {
 	mu        sync.Mutex
 	open      []weak.Pointer[severableConn]
 	severed   bool
+	closing   bool
 	marks     uint64
 	unwritten int
 	marking   bool
 	batches   int
+
+	tails transportTails
 }
 
 func newSeverableDialer(dial func(ctx context.Context, network, address string) (net.Conn, error)) *severableDialer {
@@ -46,6 +49,76 @@ func newSeverableDialer(dial func(ctx context.Context, network, address string) 
 
 type socketSlot struct{}
 
+type clientDialAdmissionKey struct{}
+
+type clientDialAdmission struct {
+	mu      sync.Mutex
+	closing bool
+	pending []weak.Pointer[severableDialer]
+	closeIt func()
+	release func()
+	join    func()
+}
+
+func (a *clientDialAdmission) admit(dialer *severableDialer) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.closing {
+		dialer.refuseDials()
+		return false
+	}
+	pending := a.pending[:0]
+	for _, ref := range a.pending {
+		if ref.Value() != nil {
+			pending = append(pending, ref)
+		}
+	}
+	a.pending = append(pending, weak.Make(dialer))
+	return true
+}
+
+func (a *clientDialAdmission) closed() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.closing
+}
+
+func (a *clientDialAdmission) within(ctx context.Context) context.Context {
+	return context.WithValue(ctx, clientDialAdmissionKey{}, a)
+}
+
+func (a *clientDialAdmission) capture() (release, join func()) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.release != nil {
+		return a.release, a.join
+	}
+	a.closing = true
+	var releases, joins []func()
+	for _, ref := range a.pending {
+		if dialer := ref.Value(); dialer != nil {
+			dialer.tails.stop()
+			releases = append(releases, dialer.captureClose())
+			joins = append(joins, dialer.tails.join)
+		}
+	}
+	a.pending = nil
+	a.release, a.join = inTurn(releases), inTurn(joins)
+	return a.release, a.join
+}
+
+func inTurn(calls []func()) func() {
+	return func() {
+		for _, call := range calls {
+			call()
+		}
+	}
+}
+
+func (c *Client) dialAdmissionContext(ctx context.Context) context.Context {
+	return c.dialAdmission.within(ctx)
+}
+
 func recordSocket(ctx context.Context, conn net.Conn) {
 	if slot, ok := ctx.Value(socketSlot{}).(*net.Conn); ok && *slot == nil {
 		*slot = conn
@@ -53,6 +126,12 @@ func recordSocket(ctx context.Context, conn net.Conn) {
 }
 
 func (d *severableDialer) connect(_ context.Context, network, address string) (net.Conn, error) {
+	d.mu.Lock()
+	closing := d.closing
+	d.mu.Unlock()
+	if closing {
+		return nil, errStopped
+	}
 	var socket net.Conn
 	conn, err := d.dial(context.WithValue(d.severing, socketSlot{}, &socket), network, address)
 	if err != nil {
@@ -63,9 +142,14 @@ func (d *severableDialer) connect(_ context.Context, network, address string) (n
 	}
 	kept := &severableConn{Conn: conn, socket: socket, dialer: d}
 	d.mu.Lock()
-	defer d.mu.Unlock()
 	kept.marked = d.marking
+	if d.closing {
+		d.mu.Unlock()
+		_ = socket.Close()
+		return nil, errStopped
+	}
 	if d.severed {
+		d.mu.Unlock()
 		reset(socket)
 		return nil, errSevered
 	}
@@ -76,7 +160,44 @@ func (d *severableDialer) connect(_ context.Context, network, address string) (n
 		}
 	}
 	d.open = append(live, weak.Make(kept))
+	d.mu.Unlock()
 	return kept, nil
+}
+
+// ProbeDialer dials as Dial does but keeps no socket among the connection's
+// transports, so a credential probe's socket is neither released nor reset
+// with the connection whose dialer it borrows.
+func (d *severableDialer) ProbeDialer() nats.CustomDialer {
+	return probeDialer{d}
+}
+
+type probeDialer struct{ d *severableDialer }
+
+func (p probeDialer) Dial(network, address string) (net.Conn, error) {
+	p.d.mu.Lock()
+	closing := p.d.closing
+	p.d.mu.Unlock()
+	if closing {
+		return nil, errStopped
+	}
+	return p.d.dial(p.d.severing, network, address)
+}
+
+// Reconnect replaces nc's socket for a credential renewal only before capture or
+// severing, and keeps the replacement on nc's transport owner until it returns.
+func (d *severableDialer) Reconnect(nc *nats.Conn) error {
+	d.mu.Lock()
+	if d.closing || d.severed {
+		d.mu.Unlock()
+		return errStopped
+	}
+	tail := d.tails.admit(context.Background())
+	d.mu.Unlock()
+	if tail == nil {
+		return errStopped
+	}
+	defer tail.release()
+	return nc.ForceReconnect()
 }
 
 func (d *severableDialer) sever() {
@@ -111,6 +232,34 @@ func (d *severableDialer) admits(server *serverINFO) error {
 		return errOlderServer
 	}
 	return nil
+}
+
+func (d *severableDialer) refuseDials() {
+	d.mu.Lock()
+	d.closing = true
+	d.mu.Unlock()
+	d.cancel()
+}
+
+func (d *severableDialer) captureClose() func() {
+	d.mu.Lock()
+	d.closing = true
+	connections := make([]*severableConn, 0, len(d.open))
+	for _, ref := range d.open {
+		if conn := ref.Value(); conn != nil {
+			connections = append(connections, conn)
+		}
+	}
+	d.mu.Unlock()
+	d.cancel()
+	return sync.OnceFunc(func() {
+		for _, conn := range connections {
+			conn.mu.Lock()
+			conn.plainClose = true
+			conn.mu.Unlock()
+			_ = conn.socket.Close()
+		}
+	})
 }
 
 func (d *severableDialer) mark() (written func()) {
@@ -168,14 +317,13 @@ type severableConn struct {
 	socket net.Conn
 	dialer *severableDialer
 
-	// first is read only by Read, which nats.go calls from one goroutine at a time; info is
-	// written once, from first, and read by a HubGate.
 	first firstLine
 	info  atomic.Pointer[serverINFO]
 
 	mu          sync.Mutex
 	writeFailed bool
 	marked      bool
+	plainClose  bool
 	connected   bool
 }
 
@@ -252,7 +400,7 @@ func (c *severableConn) setMarked(marked bool) {
 
 func (c *severableConn) Close() error {
 	c.mu.Lock()
-	resetting := c.writeFailed || c.marked
+	resetting := !c.plainClose && (c.writeFailed || c.marked)
 	c.mu.Unlock()
 	if resetting {
 		reset(c.socket)
@@ -275,6 +423,67 @@ type severableConnection struct {
 func (c *Client) noteSeverable(nc *nats.Conn) {
 	dialer, _ := nc.Opts.CustomDialer.(*severableDialer)
 	c.severable.Store(&severableConnection{conn: nc, dialer: dialer})
+}
+
+func (c *Client) severableConn() *nats.Conn {
+	if current := c.severable.Load(); current != nil {
+		return current.conn
+	}
+	return nil
+}
+
+// CaptureClose fences replacement and redial and stops new lower-call admission
+// on the current connection. Only descendants carrying an open reservation of
+// that exact connection's transport owner may enter after capture. It returns
+// Client.Close bound to that connection, an idempotent release of its raw
+// transports without resetting them, and joinTransport, which waits for every
+// admitted lower call and its descendants to return. Release is permitted only
+// after the caller's original Close observer expires. Release is not a join;
+// the caller must still observe the actual Close and call joinTransport.
+func (c *Client) CaptureClose() (closeIt, release, joinTransport func()) {
+	c.dialAdmission.mu.Lock()
+	if c.dialAdmission.release != nil {
+		closeIt, release, joinTransport = c.dialAdmission.closeIt, c.dialAdmission.release, c.dialAdmission.join
+		c.dialAdmission.mu.Unlock()
+		return closeIt, release, joinTransport
+	}
+	c.fenceDialsLocked()
+	current := c.severable.Load()
+	if current == nil {
+		current = &severableConnection{}
+	}
+	closeIt = func() { c.closeOn(current) }
+	release, joinTransport = func() {}, func() {}
+	if current.dialer != nil {
+		current.dialer.tails.stop()
+		release, joinTransport = current.dialer.captureClose(), current.dialer.tails.join
+	}
+	c.dialAdmission.closeIt = closeIt
+	c.dialAdmission.release = release
+	c.dialAdmission.join = joinTransport
+	c.dialAdmission.mu.Unlock()
+	return closeIt, release, joinTransport
+}
+
+func (c *Client) fenceDialsLocked() {
+	c.dialAdmission.closing = true
+	for _, ref := range c.dialAdmission.pending {
+		if dialer := ref.Value(); dialer != nil {
+			dialer.refuseDials()
+		}
+	}
+	c.dialAdmission.pending = nil
+}
+
+// Sever terminally closes a connection from Dial, resetting its raw sockets before
+// taking the NATS connection lock and refusing subsequent reconnect dials.
+// It is an exit-only operation, not a graceful flush or a join of its callers.
+func Sever(conn *nats.Conn) {
+	if dialer, ok := conn.Opts.CustomDialer.(*severableDialer); ok {
+		dialer.sever()
+	}
+	markClosing(conn)
+	conn.Close()
 }
 
 func (c *Client) Sever() {

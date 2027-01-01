@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -37,7 +38,7 @@ type natsExitClient struct {
 	close func()
 }
 
-func closeNATSOnExit(clk clock.Clock, clients ...natsExitClient) {
+func closeNATSOnExit(clk clock.Clock, clients ...natsExitClient) (late []<-chan struct{}) {
 	bound, cancel := clk.WithTimeout(context.Background(), natsExitCloseBound)
 	defer cancel()
 	closed := make([]chan struct{}, len(clients))
@@ -56,9 +57,11 @@ func closeNATSOnExit(clk clock.Clock, clients ...natsExitClient) {
 			case <-closed[i]:
 			default:
 				slog.Warn("dispatch: NATS close timed out at exit", "client", client.name, "bound", natsExitCloseBound)
+				late = append(late, closed[i])
 			}
 		}
 	}
+	return late
 }
 
 const documentShutdownTimeout = docs.ShutdownDrainBudget + documentShutdownReserve
@@ -150,10 +153,14 @@ func (state *startupState) closeLogLines() {
 }
 
 func (state *startupState) beginStop(exitDeadline time.Time) {
+	state.exitDeadline = exitDeadline
 	if err := serveMetricsUntilExit(state.listener, state.met.Handler()); err != nil {
 		slog.Warn("dispatch: /metrics ends with the server's listener", "error", err)
 	}
 	state.background.ArmExit(exitDeadline)
+	if state.armAgentStream != nil {
+		state.armAgentStream(exitDeadline.Add(-natsExitCloseBound))
+	}
 }
 
 func serveMetricsUntilExit(listener net.Listener, metrics http.Handler) error {
@@ -207,9 +214,11 @@ func startServing(ctx context.Context, cancel context.CancelFunc, server *http.S
 	serveErr := make(chan error, 1)
 	if ctx.Err() != nil {
 		_ = listener.Close()
+		close(serveErr)
 		return serveErr
 	}
 	go func() {
+		defer close(serveErr)
 		slog.Info("dispatch: listening", "addr", listener.Addr().String(), "since_start_ms", time.Since(processStarted).Milliseconds())
 		if err := server.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			slog.Error("dispatch: serve", "error", err)
@@ -231,10 +240,68 @@ type shutdownPlan struct {
 	running       func() map[string]int
 	deregister    func()
 	outboxStopped <-chan struct{}
+	stopCount     func()
 	grace         time.Duration
 	httpDrain     time.Duration
 	probes        silenceBounds
 	lines         *accesslog.Lines
+	continuation  shutdownContinuation
+}
+
+type shutdownContinuation struct {
+	steps            *heldSteps
+	waitServing      func() error
+	normalIdle       func()
+	finishBackground func()
+}
+
+func (state *startupState) normalIdleContinuation() shutdownContinuation {
+	background, closeSource := state.background, state.closeAgentStream
+	outboxStopped, relay, producers, bodies := state.outboxStopped, &state.relayWork, &state.publisherProducers, &state.nonGitHubBodies
+	stopCIPolling, stopGitHubRate, closeReceipts := state.stopCIPolling, state.stopGitHubRate, state.closeReceipts
+	publisher, outbox, roleService, announcerRequests := state.publisherExit, state.outboxExit, state.roleServiceExit, &state.announcerRequests
+	privateProjectsStopped, privateProjectsCaptured := state.privateProjectsStopped, state.privateProjectsCaptured
+	steps := &heldSteps{}
+	return shutdownContinuation{
+		steps: steps,
+		normalIdle: func() {
+			steps.end("CI polling", stopCIPolling)
+			steps.await("events outbox", outboxStopped)
+			steps.end("relays of the events outbox", relay.Close)
+			steps.end("producers of the NATS publisher", producers.Close)
+			steps.end("GitHub rate publisher", stopGitHubRate)
+			steps.end("receipts of the GitHub calls", closeReceipts)
+			steps.await("private-projects writer", privateProjectsStopped)
+			steps.end("background loops", bodies.Close)
+			var captures []func()
+			capture := func(client string, end func()) {
+				captures = append(captures, func() { steps.end("NATS connection of "+client, end) })
+			}
+			capture("rooms", state.closeRooms)
+			capture("private-projects", privateProjectsCaptured)
+			if publisher != nil {
+				capture("publisher", publisher.closeCaptured)
+			}
+			if outbox != nil {
+				capture("outbox", outbox.closeCaptured)
+			}
+			if roleService != nil {
+				capture("role-service", roleService.closeCaptured)
+			}
+			closeTogether(captures...)
+			steps.end("requests of the startup announcer", announcerRequests.Close)
+		},
+		finishBackground: func() {
+			steps.await("events outbox", outboxStopped)
+			steps.end("relays of the events outbox", relay.Close)
+			steps.end("producers of the NATS publisher", producers.Close)
+			steps.await("private-projects writer", privateProjectsStopped)
+			steps.end("background loops", bodies.Close)
+			steps.end("requests of the startup announcer", announcerRequests.Close)
+			steps.end("work and queued publishes of the API", background.Wait)
+			steps.end("NATS connection of agent-stream", closeSource)
+		},
+	}
 }
 
 func (plan shutdownPlan) withTimingDefaults() shutdownPlan {
@@ -256,14 +323,19 @@ func serveUntilStopped(ctx context.Context, cancel context.CancelFunc, serveErr,
 	beginStop(exitDeadline)
 	plan.pool.ArmLeaseExit(exitDeadline)
 	slog.Info("dispatch: shutting down")
+	var ended error
+	plan.continuation.waitServing = func() error {
+		for err := range serveErr {
+			ended = err
+		}
+		if ended == nil {
+			ended = refused
+		}
+		return ended
+	}
 	shutdown(plan, exitDeadline)
 	closeAccessLines(plan.lines, max(0, min(accessDrainBound, exitDeadline.Sub(plan.progress.clock.Now()))))
-	select {
-	case err := <-serveErr:
-		return exitDeadline, err
-	default:
-		return exitDeadline, refused
-	}
+	return exitDeadline, ended
 }
 
 func shutdown(plan shutdownPlan, exitDeadline time.Time) {
@@ -296,16 +368,37 @@ func shutdown(plan shutdownPlan, exitDeadline time.Time) {
 	}
 	joins := startJoins(c, drained, steps)
 	progress.follow(func() (string, time.Time) { return joins.waitsFor(plan.pool) })
-	switch waitUntilIdle(c, joins, plan, exitDeadline.Add(drainPollInterval)) {
-	case poolIdle:
+	end := waitUntilIdle(c, joins, plan, exitDeadline.Add(drainPollInterval))
+	outboxDone := false
+	if end == poolIdle {
 		progress.begin("events outbox")
-		waitForOutbox(c, plan.outboxStopped, exitDeadline)
-		progress.wait("registry entry", plan.deregister)
+		outboxDone = waitForOutbox(c, plan.outboxStopped, exitDeadline)
+	}
+	served := true
+	if plan.continuation.waitServing != nil {
+		progress.begin("HTTP server")
+		served = plan.continuation.waitServing() == nil
+	}
+	if end == databaseSilent {
+		return
+	}
+	if outboxDone {
+		began := c.Now()
+		progress.follow(func() (string, time.Time) {
+			return strings.Join(plan.continuation.waitingFor(), ", "), began
+		})
+		if !plan.continuation.finishBy(c, served, exitDeadline.Add(2*natsExitCloseBound)) {
+			slog.Warn(exitUnfinishedWarning, stillJoining(plan.continuation.waitingFor(), plan.running())...)
+			end = exitDeadlinePassed
+		}
+	}
+	progress.wait("registry entry", plan.deregister)
+	if end == poolIdle {
+		if plan.stopCount != nil {
+			progress.wait("count of committed events", plan.stopCount)
+		}
 		progress.begin("close of the connection pools")
 		closePool(plan.pool, plan.probes)
-	case exitDeadlinePassed:
-		progress.wait("registry entry", plan.deregister)
-	case databaseSilent:
 	}
 }
 
@@ -320,22 +413,49 @@ func waitAll(steps []stopStep) {
 	}
 }
 
-func waitForOutbox(c clock.Clock, outboxStopped <-chan struct{}, by time.Time) {
-	if outboxStopped == nil {
-		return
+const (
+	natsExit              = "NATS connections and their work"
+	exitUnfinishedWarning = "dispatch: stopped waiting for the NATS connections' work after the exit deadline"
+)
+
+func (p shutdownContinuation) waitingFor() []string {
+	if p.steps == nil {
+		return []string{natsExit}
 	}
+	return p.steps.waiting()
+}
+
+func (p shutdownContinuation) finishBy(c clock.Clock, served bool, by time.Time) bool {
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		if served && p.normalIdle != nil {
+			p.normalIdle()
+		}
+		if p.finishBackground != nil {
+			p.finishBackground()
+		}
+	}()
+	return closedBy(c, finished, by)
+}
+
+func closedBy(c clock.Clock, done <-chan struct{}, by time.Time) bool {
 	deadline, cancel := c.WithDeadline(context.Background(), by)
 	defer cancel()
 	select {
-	case <-outboxStopped:
+	case <-done:
+		return true
 	case <-deadline.Done():
-		select {
-		case <-outboxStopped:
-			return
-		default:
-		}
-		slog.Warn("dispatch: close the pool with the events outbox still stopping", "deadline", by)
+		return isClosed(done)
 	}
+}
+
+func waitForOutbox(c clock.Clock, outboxStopped <-chan struct{}, by time.Time) bool {
+	if outboxStopped == nil || closedBy(c, outboxStopped, by) {
+		return true
+	}
+	slog.Warn("dispatch: close the pool with the events outbox still stopping", "deadline", by)
+	return false
 }
 
 type shutdownJoins struct {

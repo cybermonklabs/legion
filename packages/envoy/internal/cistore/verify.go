@@ -75,14 +75,14 @@ func (s *Store) requestVerify(ctx context.Context, head contracts.CIHead, genera
 	}
 	rewatched, kv := s.currentHandle()
 	key := verifyKey(head.Owner, head.Repo, head.Number, head.SHA)
-	return kvCall(ctx, s.logger, rewatched, func() (uint64, error) { return kv.PutWithin(ctx, key, buf) })
+	return kvCall(ctx, rewatched, func(ctx context.Context) (uint64, error) { return kv.PutWithin(ctx, key, buf) })
 }
 
 func (s *Store) dropRequest(ctx context.Context, key string, revision uint64) {
 	ctx, cancel := s.clock.WithTimeout(ctx, RecordWait)
 	defer cancel()
 	rewatched, kv := s.currentHandle()
-	_, err := kvCall(ctx, s.logger, rewatched, func() (struct{}, error) {
+	_, err := kvCall(ctx, rewatched, func(ctx context.Context) (struct{}, error) {
 		return struct{}{}, kv.DeleteWithin(ctx, verifyKeyPrefix+"."+key, jetstream.LastRevision(revision))
 	})
 	if err != nil && !bus.IsCASConflict(err) && !errors.Is(err, nats.ErrKeyNotFound) {
@@ -92,7 +92,7 @@ func (s *Store) dropRequest(ctx context.Context, key string, revision uint64) {
 
 func (s *Store) leaderRequest(ctx context.Context, key string) (nats.KeyValueEntry, error) {
 	rewatched, kv := s.currentHandle()
-	return kvCall(ctx, s.logger, rewatched, func() (nats.KeyValueEntry, error) {
+	return kvCall(ctx, rewatched, func(ctx context.Context) (nats.KeyValueEntry, error) {
 		return kv.GetFromLeader(ctx, verifyKeyPrefix+"."+key)
 	})
 }
@@ -293,7 +293,7 @@ func (w *Writer) DoneVerifying(ctx context.Context, request contracts.CIVerifyRe
 	}
 	head := request.Head
 	key := verifyKey(head.Owner, head.Repo, head.Number, head.SHA)
-	entry, err := kvCall(ctx, w.store.logger, w.store.nextRewatch(), func() (nats.KeyValueEntry, error) {
+	entry, err := kvCall(ctx, w.store.nextRewatch(), func(ctx context.Context) (nats.KeyValueEntry, error) {
 		return kv.GetFromLeader(ctx, key)
 	})
 	if err != nil && !errors.Is(err, nats.ErrKeyNotFound) {
@@ -312,7 +312,7 @@ func (w *Writer) DoneVerifying(ctx context.Context, request contracts.CIVerifyRe
 			w.requests.drop(request)
 			return nil
 		}
-		_, err = kvCall(ctx, w.store.logger, w.store.nextRewatch(), func() (struct{}, error) {
+		_, err = kvCall(ctx, w.store.nextRewatch(), func(ctx context.Context) (struct{}, error) {
 			return struct{}{}, kv.DeleteWithin(ctx, key, jetstream.LastRevision(request.Revision))
 		})
 		if err != nil && !bus.IsCASConflict(err) && !errors.Is(err, nats.ErrKeyNotFound) {

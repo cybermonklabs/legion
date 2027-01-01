@@ -28,7 +28,7 @@ func TestAHeldStateReadEndsAtTheEarlierOfTheRequestsAndTheWindowsDeadline(t *tes
 			conn := client.Connection()
 			windowEnds := time.Now().Add(time.Hour)
 			w := client.WindowUntil(func() time.Time { return windowEnds }).(*window)
-			if err := w.pinToSend(); err != nil {
+			if err := w.pinToSend(context.Background()); err != nil {
 				t.Fatalf("pin the window: %v", err)
 			}
 			release := hold.HoldWriteLockUnfrozen(t, conn)
@@ -83,7 +83,7 @@ func TestABatchGateOnAConnectionThatReportsNoVersionRefusesWithoutAWait(t *testi
 	}
 	t.Cleanup(client.Close)
 	w := client.WindowUntil(nil).(*window)
-	if err := w.pinToSend(); err != nil {
+	if err := w.pinToSend(context.Background()); err != nil {
 		t.Fatalf("pin the window: %v", err)
 	}
 	server.Stop(t)

@@ -40,6 +40,28 @@ func TestOnlyAStartWithoutNATSReadsAnOwnerAsGone(t *testing.T) {
 	}
 }
 
+func TestEachExitClosesTheRooms(t *testing.T) {
+	t.Parallel()
+	for name, end := range map[string]func(*startupState){
+		"an idle stop":   func(state *startupState) { state.normalIdleContinuation().normalIdle() },
+		"any other exit": func(state *startupState) { state.closeExitClients(func() {}) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			state := &startupState{
+				env:         bootEnvironment(nil),
+				envoyConfig: &config.EnvoyConfig{Envoy: config.EnvoySection{NatsURLs: []string{localNATS}}},
+			}
+			state.connectRooms(auth.SingleSigningKey(multiprocessSigningKey))
+			t.Cleanup(state.closeRooms)
+			end(state)
+			if err := state.rooms.Publish("dispatch.rooms.doc-1.relay", nil); !errors.Is(err, envoybus.ErrClosed) {
+				t.Errorf("a publish on the rooms after the exit ended with %v, want %v", err, envoybus.ErrClosed)
+			}
+		})
+	}
+}
+
 func TestTheRoomsCloseInThePrivateProjectsWindow(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(time.Time{})

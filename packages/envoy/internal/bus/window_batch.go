@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
@@ -129,24 +130,24 @@ func (w *window) payloadLimit() int64 {
 	defer w.payloadMu.Unlock()
 	life := w.lifeEnded()
 	if life == nil || !lifeCurrent(life) {
-		return w.client.payloadLimit()
+		return w.client.payloadLimit(context.Background())
 	}
 	if w.payloadKnown {
 		return w.payloadMax
 	}
-	limit, answered := w.client.payloadLimitOf(w.conn)
+	limit, answered := w.client.payloadLimitOf(context.Background(), w.conn)
 	if answered && limit > 0 && lifeCurrent(life) {
 		w.payloadMax, w.payloadKnown = limit, true
 	}
 	return limit
 }
 
-func (w *window) pinFitting(msg *nats.Msg, laterCopy bool) error {
+func (w *window) pinFitting(stop context.Context, msg *nats.Msg, laterCopy bool) error {
 	limit := w.payloadLimit()
 	if err := w.checkSend(msg, laterCopy, limit); err != nil {
 		return err
 	}
-	if err := w.pinToSend(); err != nil {
+	if err := w.pinToSend(stop); err != nil {
 		return unsentBy(err)
 	}
 	if pinned := w.payloadLimit(); pinned != limit {
@@ -201,13 +202,13 @@ func (w *window) BatchRefusals(items []BatchItem) ([]error, error) {
 		}
 		return nil, unsentBy(err)
 	}
-	if w.answers.isStopped() {
-		return refuse(ErrWindowStopped)
+	if err := w.refusedAfterStop(); err != nil {
+		return refuse(err)
 	}
 	if err := w.expired(); err != nil {
 		return refuse(err)
 	}
-	if err := w.pinToSend(); err != nil {
+	if err := w.pinToSend(context.Background()); err != nil {
 		return refuse(err)
 	}
 	if err := w.closed(); err != nil {
@@ -252,6 +253,10 @@ func (w *window) BatchRefusals(items []BatchItem) ([]error, error) {
 // wrapping ErrUnavailable so. The publisher's AckTimeout is a second longer than the bound of the
 // two waits, so a lost answer ends on that bound and not on orbit.go's unexported timeout.
 func (w *window) PublishBatchAsync(ctx context.Context, items []BatchItem) BatchSends {
+	return w.publishBatchWithin(context.Background(), ctx, items)
+}
+
+func (w *window) publishBatchWithin(stop, ctx context.Context, items []BatchItem) BatchSends {
 	sends, answers, give := w.batchAnswers(len(items))
 	refuse := func(err error) BatchSends {
 		give(BatchOutcome{Err: err})
@@ -263,8 +268,8 @@ func (w *window) PublishBatchAsync(ctx context.Context, items []BatchItem) Batch
 		}
 		return refuse(&BatchStopError{Cause: err})
 	}
-	if w.answers.isStopped() {
-		return refuse(ErrWindowStopped)
+	if err := w.refusedAfterStop(); err != nil {
+		return refuse(err)
 	}
 	if w.sharedInbox {
 		return refuse(&BatchStopError{Cause: ErrSharedInboxTakesNoBatch})
@@ -290,7 +295,7 @@ func (w *window) PublishBatchAsync(ctx context.Context, items []BatchItem) Batch
 		}
 		messages[i] = msg
 	}
-	if err := w.pinToSend(); err != nil {
+	if err := w.pinToSend(ctx); err != nil {
 		return refuse(err)
 	}
 	if pinned := w.payloadLimit(); pinned != limit {
@@ -300,13 +305,28 @@ func (w *window) PublishBatchAsync(ctx context.Context, items []BatchItem) Batch
 			}
 		}
 	}
+	sending := retainRequest(ctx, w.conn)
+	if sending.refused {
+		return refuse(w.publishRefusal(nats.ErrConnectionClosed, messages[0]))
+	}
 	batchCtx, end, started := w.answers.batch(ctx)
 	if !started {
+		sending.returned()
 		return refuse(ErrWindowStopped)
 	}
+	run := &batchRun{sender: stop, slots: answers}
+	var finished sync.Once
+	run.finish = func(outcome BatchOutcome) {
+		finished.Do(func() {
+			defer end()
+			w.answers.endRun(run)
+			give(outcome)
+		})
+	}
+	w.answers.startRun(run)
 	go func() {
-		defer end()
-		give(w.publishBatch(batchCtx, messages, answers))
+		defer sending.returned()
+		run.finish(w.publishBatch(sending.context(batchCtx), messages, run))
 	}()
 	return sends
 }
@@ -316,7 +336,7 @@ func (w *window) batchGate(ctx context.Context) (uint64, error) {
 	c.batchVersionMu.Lock()
 	if c.batchVersionLife != w.lifeEnded() || c.batchVersion == "" {
 		readCtx, cancel := context.WithTimeout(ctx, ConnLockWait)
-		got, answered := readWithin(readCtx, func() string { return c.batchGateVersion(readCtx, w.conn) })
+		got, answered := readWithin(readCtx, w.conn, func() string { return c.batchGateVersion(readCtx, w.conn) })
 		cancel()
 		if !answered || got == "" {
 			c.batchVersionMu.Unlock()

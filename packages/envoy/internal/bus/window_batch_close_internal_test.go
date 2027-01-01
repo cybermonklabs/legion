@@ -54,7 +54,7 @@ func TestAFastBatchCutAgainBeforeItsCloseLeavesNoSubscription(t *testing.T) {
 	}
 	t.Cleanup(client.Close)
 	w := client.WindowUntil(nil).(*window)
-	if err := w.pinToSend(); err != nil {
+	if err := w.pinToSend(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	js, err := jetstream.New(w.conn)
@@ -149,7 +149,7 @@ func TestAStoppedWindowsFastBatchIsClosedOnItsLiveConnection(t *testing.T) {
 	t.Parallel()
 	client := fenceClient(t)
 	w := client.WindowUntil(nil).(*window)
-	if err := w.pinToSend(); err != nil {
+	if err := w.pinToSend(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := w.batchGate(t.Context()); err != nil {
@@ -248,7 +248,7 @@ func TestALostFastBatchIsEndedWithNoWriteOnItsSubject(t *testing.T) {
 			t.Cleanup(rp.Close)
 			requireConfirmed(t, rp, "once DialReplyPath returned")
 			w := rp.WindowUntil(nil).(*window)
-			if err := w.pinToSend(); err != nil {
+			if err := w.pinToSend(context.Background()); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := w.batchGate(t.Context()); err != nil {
@@ -400,7 +400,7 @@ func TestABatchMeetsNoServerBefore214WhenItsConnectionReturns(t *testing.T) {
 			}
 			t.Cleanup(client.Close)
 			w := client.WindowUntil(nil).(*window)
-			if err := w.pinToSend(); err != nil {
+			if err := w.pinToSend(context.Background()); err != nil {
 				t.Fatal(err)
 			}
 			conn, life := w.conn, w.lifeEnded()
@@ -478,7 +478,7 @@ func (p *refusedClose) Close(ctx context.Context) (*jetstreamext.BatchAck, error
 func TestAFastBatchWhoseCloseIsRefusedOnItsLiveConnectionLeavesNoSubscription(t *testing.T) {
 	t.Parallel()
 	w := fenceClient(t).WindowUntil(nil).(*window)
-	if err := w.pinToSend(); err != nil {
+	if err := w.pinToSend(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := w.batchGate(t.Context()); err != nil {
@@ -532,7 +532,7 @@ func TestALostFastBatchsRefusedEndIsPacedWithinOneLife(t *testing.T) {
 	start := time.Now()
 	fake := clocktest.New(start)
 	w := testServerClient(t, WithClock(fake)).WindowUntil(nil).(*window)
-	if err := w.pinToSend(); err != nil {
+	if err := w.pinToSend(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	refusals := []error{fmt.Errorf("batch commit failed: %w", nats.ErrConnectionDraining), errors.New("batch commit failed: broken pipe")}

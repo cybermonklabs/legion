@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
@@ -13,13 +14,13 @@ import (
 
 const privateProjectsWait = 5 * time.Second
 
-func (state *startupState) startPrivateProjects() (closeBucket func()) {
-	if state.natsClient == nil {
-		return func() {}
+func (state *startupState) startPrivateProjects() {
+	if state.natsClient == nil || !state.runner.allows(jobPrivateProjects) {
+		return
 	}
 	if state.boot.NATSCredential.StaticUser() {
 		slog.Info("dispatch: the private-projects bucket is not written: Dispatch connects as a static NATS user, whose grant holds none of the bucket's calls")
-		return func() {}
+		return
 	}
 	bucket, err := state.connectPrivateProjects()
 	if err != nil {
@@ -32,10 +33,36 @@ func (state *startupState) startPrivateProjects() (closeBucket func()) {
 		Bucket: bucket, DB: state.database.Pool, Events: state.broker, Admins: state.boot.Admins,
 		Wake: state.wakes.privateProjects, Compared: compared,
 	}
-	state.runner.startJob(jobPrivateProjects, func() {
-		state.privateProjects.Run(state.ctx)
-	})
-	return func() { closeNATSOnExit(clock.Real(), natsExitClient{"private-projects", bucket.Close}) }
+	state.privateProjectsStopped = state.runner.startTrackedJob(jobPrivateProjects, func() { state.privateProjects.Run(state.ctx) })
+	exit := &clientExit{clk: clock.Real(), name: "private-projects", client: bucket}
+	state.privateProjectsCaptured = exit.closeCaptured
+	state.closePrivateProjects = exit.close
+}
+
+func (state *startupState) closeExitClients(closeNATS func()) {
+	closes := []func(){closeNATS, state.closeRooms}
+	if state.closePrivateProjects != nil {
+		closes = append(closes, state.closePrivateProjects)
+	}
+	closeTogether(closes...)
+}
+
+type clientExit struct {
+	once   sync.Once
+	clk    clock.Clock
+	name   string
+	client interface {
+		Close()
+		CaptureClose() (closeIt, release, joinTransport func())
+	}
+}
+
+func (e *clientExit) close() {
+	e.once.Do(func() { closeNATSOnExit(e.clk, natsExitClient{e.name, e.client.Close}) })
+}
+
+func (e *clientExit) closeCaptured() {
+	e.once.Do(func() { closeCapturedOnExit(e.clk, e.name, e.client.CaptureClose) })
 }
 
 func (state *startupState) awaitPrivateListed(ctx context.Context, project string) (visibility string, err error) {

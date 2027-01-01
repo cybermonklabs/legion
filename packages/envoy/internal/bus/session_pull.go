@@ -205,7 +205,7 @@ func (s *SessionConsumers) Pull(ctx context.Context, sessionID, name string, bou
 		option(p)
 	}
 	p.own = natsconn.NewOwnDeliveries(Stream, name, s.logger.With(slog.String("session_id", sessionID)), p.clock)
-	inbox, subscribed, err := subscribedWithin(ctx, func() (*nats.Subscription, error) { return conn.Subscribe(p.inbox, p.receive) })
+	inbox, subscribed, err := subscribedWithin(ctx, conn, func() (*nats.Subscription, error) { return conn.Subscribe(p.inbox, p.receive) })
 	if !subscribed {
 		return nil, s.client.unreadBeforeSend(ctx, conn)
 	}
@@ -750,7 +750,7 @@ func (p *SessionPull) Lost() error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), ConnLockWait)
 	defer cancel()
-	if closed, answered := readWithin(ctx, p.watch.conn.IsClosed); answered && closed {
+	if closed, answered := readWithin(ctx, p.watch.conn, p.watch.conn.IsClosed); answered && closed {
 		return nil
 	}
 	return p.lostErr()
@@ -771,7 +771,7 @@ func (p *SessionPull) Detach(ctx context.Context) error {
 	p.detachMu.Unlock()
 	drained := false
 	if begins {
-		_, drained = readWithin(ctx, func() struct{} {
+		_, drained = readWithin(ctx, p.watch.conn, func() struct{} {
 			p.beginDetach(initiated)
 			return struct{}{}
 		})

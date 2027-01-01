@@ -63,7 +63,7 @@ func consumerNamesOn(owner *Client, conn *nats.Conn) consumerNamesPages {
 		}
 		ctx, cancel := context.WithTimeout(ctx, wait)
 		defer cancel()
-		answer, err := refusedBy(owner, []string{StreamConsumerNamesSubject}, func() (*nats.Msg, error) {
+		answer, err := refusedBy(ctx, owner, conn, []string{StreamConsumerNamesSubject}, func() (*nats.Msg, error) {
 			return conn.RequestWithContext(ctx, StreamConsumerNamesSubject, request)
 		})
 		if err != nil {

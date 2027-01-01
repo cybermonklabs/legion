@@ -42,12 +42,6 @@ func requireCreatedMessage(t *testing.T, response *httptest.ResponseRecorder) mo
 	return apitest.DecodeBody[model.Message](t, response)
 }
 
-type agentPublisherFunc func(context.Context, contracts.Envelope) (bool, error)
-
-func (p agentPublisherFunc) PublishSessionCopy(ctx context.Context, _ string, envelope contracts.Envelope, _ string) (bool, error) {
-	return p(ctx, envelope)
-}
-
 type listenerSendBody struct {
 	TargetSession  string          `json:"target_session"`
 	Source         string          `json:"source"`
@@ -143,7 +137,7 @@ func newQueuedPublishRig(t *testing.T, takeover time.Duration, stored bool, unan
 	rig := &queuedPublishRig{clock: clocktest.Held()}
 	rig.handler, rig.database, rig.deps, rig.served = testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
 		EnvoyURL: apitest.StoppedAndLive(t).Url, Clock: rig.clock, TakeoverWindow: takeover,
-		AgentPublisher: agentPublisherFunc(func(_ context.Context, envelope contracts.Envelope) (bool, error) {
+		AgentPublisher: apitest.AgentPublisherFunc(func(_ context.Context, envelope contracts.Envelope) (bool, error) {
 			rig.published = append(rig.published, envelope)
 			if try := len(rig.published) - 1; try < len(unanswered) {
 				return false, fmt.Errorf("queue publish: %w", unanswered[try])
@@ -457,7 +451,7 @@ func TestAQueueFallbackThatEndsItsPostSaysWhetherItMayHaveBeenSent(t *testing.T)
 			fake, publishes := apitest.NewFixedStartFake(), 0
 			handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
 				EnvoyURL: listener.URL, Clock: fake, TakeoverWindow: shortTakeoverWindow,
-				AgentPublisher: agentPublisherFunc(func(context.Context, contracts.Envelope) (bool, error) {
+				AgentPublisher: apitest.AgentPublisherFunc(func(context.Context, contracts.Envelope) (bool, error) {
 					publishes++
 					return false, row.answer
 				}),
@@ -517,7 +511,7 @@ func TestDispatchQueuedPublishCutoffRecordsTheReceiptOwedByAReply(t *testing.T) 
 			defer releasePublish()
 			handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{
 				EnvoyURL: listener.Url, Clock: clocktest.Held(), TakeoverWindow: shortTakeoverWindow, Relay: true,
-				AgentPublisher: agentPublisherFunc(func(_ context.Context, envelope contracts.Envelope) (bool, error) {
+				AgentPublisher: apitest.AgentPublisherFunc(func(_ context.Context, envelope contracts.Envelope) (bool, error) {
 					publishing <- envelope
 					<-released
 					return false, fmt.Errorf("queue publish: %w", row.unanswered)

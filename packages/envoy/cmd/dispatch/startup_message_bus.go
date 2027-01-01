@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"log/slog"
+	"sync"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
@@ -29,13 +30,15 @@ var outboxSendBuckets = func() []float64 {
 	return append(bounds, 0.05, 0.075, 0.1, 0.25, 0.5, 1, 2.5, 5)
 }()
 
-func (state *startupState) connectMessageBus() (closeNATS func()) {
-	var clients []natsExitClient
-	closeNATS = func() { closeNATSOnExit(clock.Real(), clients...) }
+func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
+	var closes []func()
+	closeStream = func() {}
+	closeNATS = func() { closeTogether(closes...) }
 	returned := false
 	defer func() {
 		if !returned {
-			closeNATS()
+			defer closeNATS()
+			defer closeStream()
 		}
 	}()
 
@@ -64,9 +67,12 @@ func (state *startupState) connectMessageBus() (closeNATS func()) {
 			natsClient.Close()
 			state.exitBoot()
 		}
-		clients = append(clients, natsExitClient{"publisher", natsClient.Close})
+		exit := &publisherExit{clk: clk, client: natsClient}
+		closes = append(closes, exit.close)
+		state.publisherExit = exit
 		presence = newStreamPresence(streamState, bus.MissingStore(bus.Stream, natsClient.StreamsOperatorMade(), false, natsgo.ErrStreamNotFound))
-		runner.startJob(jobNATSStreamPresence, func() { presence.follow(state.ctx, natsClient, clk, logger) })
+		runner.recordJob(jobNATSStreamPresence)
+		state.followStreamPresence(natsClient, presence, clk, logger)
 		if outboxDialed != nil {
 			outbox := <-outboxDialed
 			if outbox.err != nil {
@@ -75,7 +81,9 @@ func (state *startupState) connectMessageBus() (closeNATS func()) {
 				state.exitBoot()
 			}
 			replyPath = outbox.path
-			clients = append(clients, natsExitClient{"outbox", replyPath.Close})
+			outboxExit := &clientExit{clk: clk, name: "outbox", client: replyPath}
+			closes = append(closes, outboxExit.close)
+			state.outboxExit = outboxExit
 		}
 	}
 
@@ -95,13 +103,19 @@ func (state *startupState) connectMessageBus() (closeNATS func()) {
 				slog.Info("dispatch: agent conversation relay off: it needs NATS")
 			}
 		} else {
-			source, closeConnection, err := state.openAgentStream(natsClient)
+			relay, err := state.openAgentStream(natsClient)
 			if err != nil {
 				slog.Error("dispatch: connect the agent conversation relay", "error", err)
 				state.exitBoot()
 			}
-			clients = append(clients, natsExitClient{"agent-stream", closeConnection})
-			agentStream = source
+			closeAgentStream := closeAgentStreamOnExit(clock.Real(), relay)
+			closeStream = func() {
+				relay.ArmExit(time.Now().Add(natsExitCloseBound))
+				closeAgentStream()
+			}
+			agentStream = relay
+			state.armAgentStream = relay.ArmExit
+			state.closeAgentStream = closeAgentStream
 		}
 	}
 
@@ -111,8 +125,10 @@ func (state *startupState) connectMessageBus() (closeNATS func()) {
 			slog.Error("dispatch: connect the role service", "error", err)
 			state.exitBoot()
 		}
-		clients = append(clients, natsExitClient{"role-service", client.Close})
 		clk, logger := clock.Real(), slog.Default()
+		exit := &clientExit{clk: clk, name: "role-service", client: client}
+		closes = append(closes, exit.close)
+		state.roleServiceExit = exit
 		access := natsAccesses{{name: roleServiceReplies, right: client}}
 		access.awaitStart(state.ctx, clk)
 		runner.startJob(jobNATSAccess, func() { access.follow(state.ctx, clk, logger) })
@@ -135,15 +151,54 @@ func (state *startupState) connectMessageBus() (closeNATS func()) {
 	state.agentStream = agentStream
 	state.agentPublisher = agentPublisher
 	returned = true
-	return closeNATS
+	return closeStream, closeNATS
 }
 
-func (state *startupState) openAgentStream(publisher *bus.Client) (source *agentstream.NATS, closeConnection func(), err error) {
+func (state *startupState) followStreamPresence(publisher *bus.Client, presence *streamPresence, clk clock.Clock, log *slog.Logger) {
+	ctx := state.ctx
+	state.publisherProducers.Go(func() { presence.follow(ctx, publisher, clk, log) })
+}
+
+type publisherExit struct {
+	once   sync.Once
+	clk    clock.Clock
+	client *bus.Client
+}
+
+func (p *publisherExit) close() {
+	p.once.Do(func() { closeNATSOnExit(p.clk, natsExitClient{"publisher", p.client.Close}) })
+}
+
+func (p *publisherExit) closeCaptured() {
+	p.once.Do(func() {
+		p.client.EndEvents()
+		closeCapturedOnExit(p.clk, "publisher", p.client.CaptureClose)
+	})
+}
+
+func closeCapturedOnExit(clk clock.Clock, client string, capture func() (closeIt, release, joinTransport func())) {
+	slog.Info("dispatch: capturing the NATS connection at exit", "client", client)
+	closeIt, release, joinTransport := capture()
+	for _, closed := range closeNATSOnExit(clk, natsExitClient{client, closeIt}) {
+		release()
+		<-closed
+	}
+	joinTransport()
+}
+
+func closeAgentStreamOnExit(clk clock.Clock, source *agentstream.NATS) func() {
+	return sync.OnceFunc(func() {
+		closeNATSOnExit(clk, natsExitClient{"agent-stream", source.CloseTransport})
+		source.Close()
+	})
+}
+
+func (state *startupState) openAgentStream(publisher *bus.Client) (*agentstream.NATS, error) {
 	conn, err := dialAgentStream(state.envoyConfig.Envoy.NatsURLs, state.env.lookup, state.boot.NATSCredential, state.natsTries.After(publisher))
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	return agentstream.NewNATS(conn), conn.Close, nil
+	return agentstream.NewNATS(conn), nil
 }
 
 type outboxDial struct {

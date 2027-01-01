@@ -177,6 +177,16 @@ func (s *Server) Name() string { return s.name }
 
 func (s *Server) StoreDir() string { return s.store }
 
+// RouteURL returns the address another server can use to join this server.
+func (s *Server) RouteURL(t testing.TB) string {
+	t.Helper()
+	address, err := s.clusterAddress()
+	if err != nil {
+		t.Fatalf("read the server's route address: %v", err)
+	}
+	return "nats-route://" + address
+}
+
 func (s *Server) MonitorURL() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()

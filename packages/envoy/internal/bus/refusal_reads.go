@@ -51,12 +51,14 @@ type refusalReads struct {
 	conn           *nats.Conn
 	unwatched      bool
 	createsMissing bool
+	ctx            context.Context
 	heard          *errorWatch
 }
 
 func refusalCall[T any](r refusalReads, ctx context.Context, send func(refusalReads) (T, error)) (T, error) {
 	return watchedRequest(namedRequests{conn: r.conn, unwatched: r.unwatched}, ctx, func() (T, error) {
 		r.unwatched = true
+		r.ctx = ctx
 		r.servedJetStream = unwatchedJetStream(r.servedJetStream)
 		return send(r)
 	})
@@ -64,9 +66,10 @@ func refusalCall[T any](r refusalReads, ctx context.Context, send func(refusalRe
 
 func refusedVia[T any](r refusalReads, subjects []string, send func() (T, error)) (T, error) {
 	if r.owner == nil || r.heard == nil {
-		return refusedBy(r.owner, subjects, send)
+		return refusedBy(r.ctx, r.owner, r.conn, subjects, send)
 	}
-	return refusedByRecord(r.owner, func(time.Time) error { return r.owner.deniedSend(subjects[0], r.heard) }, send, nil, subjects...)
+	denied := func(time.Time) error { return r.owner.deniedSend(subjects[0], r.heard) }
+	return refusedByRecord(r.ctx, r.owner, r.conn, denied, func(context.Context) (T, error) { return send() }, nil, subjects...)
 }
 
 func (r refusalReads) StreamInfo(stream string, opts ...nats.JSOpt) (*nats.StreamInfo, error) {

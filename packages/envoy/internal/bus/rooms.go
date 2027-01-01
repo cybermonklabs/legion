@@ -229,7 +229,7 @@ func (r *Rooms) Close() error {
 	r.mu.Lock()
 	var err error
 	for sub := range r.subs {
-		err = errors.Join(err, sub.close())
+		err = errors.Join(err, sub.close(context.Background()))
 	}
 	clear(r.subs)
 	r.mu.Unlock()
@@ -284,7 +284,7 @@ func (r *Rooms) prepareSend(ctx context.Context, conn *nats.Conn, subject, reply
 	if conn == nil {
 		return nil, Reconnecting(nats.ErrConnectionReconnecting)
 	}
-	report, answered := readWithin(ctx, func() connectionReport {
+	report, answered := readWithin(ctx, conn, func() connectionReport {
 		return connectionReport{up: conn.IsConnected(), maxPayload: conn.MaxPayload()}
 	})
 	if !answered {
@@ -379,7 +379,7 @@ func (r *Rooms) Request(ctx context.Context, subject string, data []byte, bound 
 		return replies, roomSendError(conn, err, len(data))
 	}
 	defer func() {
-		_ = sub.Close()
+		_ = sub.closeUnder(ctx)
 		replies.Dropped = sub.Dropped()
 		if (err == context.DeadlineExceeded || err == context.Canceled) &&
 			(replies.Dropped.Queue != 0 || replies.Dropped.Channel != 0) {

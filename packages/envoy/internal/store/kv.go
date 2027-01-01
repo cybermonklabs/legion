@@ -383,8 +383,8 @@ func (r *Registry) StopWatch() {
 
 func (r *Registry) EndWatch(ctx context.Context) {
 	var ended sync.WaitGroup
-	ended.Go(func() { r.watcher.End(ctx) })
-	ended.Go(func() { r.roleWatcher.End(ctx) })
+	ended.Go(func() { r.watcher.EndWithin(ctx) })
+	ended.Go(func() { r.roleWatcher.EndWithin(ctx) })
 	ended.Wait()
 }
 
@@ -505,7 +505,7 @@ func (c WatcherCache) Disconnected() { c.watcher().Disconnected() }
 
 func (c WatcherCache) StopWatch() { c.watcher().Stop() }
 
-func (c WatcherCache) EndWatch(ctx context.Context) { c.watcher().End(ctx) }
+func (c WatcherCache) EndWatch(ctx context.Context) { c.watcher().EndWithin(ctx) }
 
 func (c WatcherCache) Rewatch(ctx context.Context, conn *nats.Conn) error {
 	c.r.rewatchMu.Lock()

@@ -384,7 +384,7 @@ func sendRead[T any](waiting context.Context, answers chan<- sentRead[T], over <
 	log := func() *slog.Logger { return logger }
 	var run *boundedRun[T]
 	if each == nil {
-		run = startBounded(read)
+		run = startBounded(waiting, read)
 	}
 	go func() {
 		var got boundedAnswer[T]
@@ -395,7 +395,7 @@ func sendRead[T any](waiting context.Context, answers chan<- sentRead[T], over <
 				if waiting.Err() != nil {
 					return none, context.Cause(waiting)
 				}
-				run = startBounded(read)
+				run = startBounded(waiting, read)
 				select {
 				case got = <-run.answers:
 					run = nil

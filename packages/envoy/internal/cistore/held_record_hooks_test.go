@@ -3,6 +3,7 @@
 package cistore
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"slices"
@@ -166,7 +167,7 @@ func TestHeldSuiteAndStatusKeepOnlyCompletedRecordsBeforeAnError(t *testing.T) {
 				putRecord(t, s, h, func(*State) {})
 			}
 			before := getRecord(t, s, second.key())
-			kv.onWrite(func(call int) error {
+			kv.onWrite(func(_ context.Context, call int) error {
 				if call == 2 {
 					return natsgo.ErrAuthorization
 				}

@@ -507,8 +507,10 @@ func TestAReadinessRepairASiblingHoldsRunsOnceTheLeaseIsFree(t *testing.T) {
 	var buffer lockedBuffer
 	r.logger = slog.New(slog.NewJSONHandler(&buffer, nil))
 	release := holdWindowLeaseElsewhere(t, r, windowReadinessRepairLease)
+	var readinessWorkers sync.WaitGroup
+	t.Cleanup(readinessWorkers.Wait)
 	clock := startReadinessLoop(t, r, windowReadinessRepairLease, func(ctx context.Context, leases duty.Leases) {
-		r.splitReadinessWake(ctx, leases, make(chan struct{}))
+		r.splitReadinessWake(ctx, leases, make(chan struct{}), &readinessWorkers)
 	})
 	awaitLeaseLine(t, &buffer, "dispatch duty: leased pass skipped", windowReadinessRepairLease)
 	if !owed() {

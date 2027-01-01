@@ -316,7 +316,7 @@ func TestAReadRequestThatWasNotWrittenIsAskedForAgainAfterAMinute(t *testing.T) 
 			}
 			r.pass(due - 1)
 			none("a millisecond before the ask")
-			kv.onWrite(func(call int) error {
+			kv.onWrite(func(_ context.Context, call int) error {
 				if call == 1 {
 					return errors.New("the write is refused")
 				}

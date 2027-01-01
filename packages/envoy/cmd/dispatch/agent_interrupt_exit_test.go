@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -19,6 +20,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/app"
@@ -29,23 +31,28 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/natscred"
 )
 
 const agentStreamExitWarning = "dispatch: stopped waiting for agent-stream work at the exit deadline"
 
 const interruptExitSession = "01a2a068-fd3e-7a8e-8ad8-a783afc75a24"
 
-type heldInterruptStream struct {
+type exitedInterruptStream struct {
 	agentstream.Source
-	entered, release, returned chan struct{}
+	entered  chan struct{}
+	returned chan time.Time
+	release  chan struct{}
 }
 
-func (s heldInterruptStream) Interrupt(context.Context, context.Context, string, string) (agentstream.Frame, error) {
+func (s exitedInterruptStream) Interrupt(send, reply context.Context, sessionID, turnID string) (agentstream.Frame, error) {
 	close(s.entered)
-	defer close(s.returned)
+	frame, err := s.Source.Interrupt(send, reply, sessionID, turnID)
+	s.returned <- time.Now()
 	<-s.release
-	return nil, agentstream.ErrNoAnswer
+	return frame, err
 }
 
 type interruptRouter struct {
@@ -78,16 +85,35 @@ func newInterruptRouter(t *testing.T, source agentstream.Source) interruptRouter
 	return interruptRouter{handler: handler, background: background, appCtx: appCtx, documents: documentService, database: database, stop: stop}
 }
 
-//nolint:paralleltest // it swaps the process-wide default logger (logtest.SetDefault).
-func TestShutdownPassesAHeldAgentInterruptAtTheExitDeadlineThenClosesThePool(t *testing.T) {
+//nolint:paralleltest // HoldStalledWrite inspects every goroutine's stack, and the test swaps the default logger.
+func TestShutdownJoinsAnAgentInterruptItsTransportExitReleasedBeforeClosingThePool(t *testing.T) {
+	testnats.RequireSocketQueues(t)
+	_, url := testnats.Start(t)
+	hold := testnats.StartHandshakeHold(t, url)
+	conn, err := dialAgentStream([]string{hold.URL()}, bootEnvironment(nil).lookup, natscred.Credential{},
+		envoybustest.WithLogger(slog.New(slog.NewTextHandler(io.Discard, nil))))
+	if err != nil {
+		t.Fatalf("dial Dispatch's agent-stream connection: %v", err)
+	}
+	t.Cleanup(conn.Close)
+	t.Cleanup(hold.Release)
+	testwait.Eventually(t, "Dispatch's agent-stream connection to connect", conn.IsConnected)
+	transport := agentstream.NewNATS(conn)
+	t.Cleanup(transport.Close)
 	var logged logtest.Buffer
 	logtest.SetDefault(t, slog.NewJSONHandler(&logged, nil))
-	source := heldInterruptStream{Source: agentstream.NewMemory(), entered: make(chan struct{}), release: make(chan struct{}), returned: make(chan struct{})}
-	t.Cleanup(sync.OnceFunc(func() { close(source.release) }))
+	source := exitedInterruptStream{Source: transport, entered: make(chan struct{}), returned: make(chan time.Time, 1), release: make(chan struct{})}
+	release := sync.OnceFunc(func() { close(source.release) })
+	t.Cleanup(release)
 	router := newInterruptRouter(t, source)
 	database := router.database
 	server := httptest.NewServer(http.NotFoundHandler())
 	t.Cleanup(server.Close)
+	thaw := hold.HoldStalledWrite(t, conn)
+	defer thaw()
+	if t.Failed() {
+		return
+	}
 
 	request := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/api/v2/agents/"+interruptExitSession+"/interrupts", strings.NewReader(`{"turn_id":"held"}`))
 	request.Header.Set("Content-Type", "application/json")
@@ -98,16 +124,18 @@ func TestShutdownPassesAHeldAgentInterruptAtTheExitDeadlineThenClosesThePool(t *
 		router.handler.ServeHTTP(reply, request)
 		answered <- reply
 	}()
-	testwait.Receive(t, "the interrupt's transport call to reach the held agent stream", source.entered)
+	testwait.Receive(t, "the interrupt's transport call to reach the agent stream whose writer is stalled", source.entered)
 	if reply := testwait.Receive(t, "the interrupt route's answer at its stop wait", answered); reply.Code != http.StatusConflict {
 		t.Fatalf("the held interrupt answered %d %s, want 409 AGENT_NO_ANSWER", reply.Code, reply.Body.String())
 	}
 
 	router.stop()
-	exitDeadline := time.Now().Add(2 * time.Second)
+	cut := time.Now().Add(2 * time.Second)
+	exitDeadline := cut.Add(stopGrace - shutdownExitReserve)
 	router.background.ArmExit(exitDeadline)
-	passed := make(chan time.Time, 1)
-	openAfterPass := make(chan error, 1)
+	transport.ArmExit(cut)
+	joined := make(chan time.Time, 1)
+	openAfterJoin := make(chan error, 1)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -115,48 +143,49 @@ func TestShutdownPassesAHeldAgentInterruptAtTheExitDeadlineThenClosesThePool(t *
 			progress: stopProgressOn(t, clocktest.New(exitDeadline)),
 			server:   server.Config, documents: router.documents, pool: database.Pool,
 			background: []stopStep{{"api", func() {
-				router.background.Wait()
-				passed <- time.Now()
+				router.background.WaitConsumers()
+				joined <- time.Now()
 				_, err := database.Pool.Exec(context.Background(), "select 1")
-				openAfterPass <- err
+				openAfterJoin <- err
 			}}},
 			stopAdmission: router.background.Stop,
 			running:       router.background.Running, deregister: func() {}, httpDrain: httpDrainBeforeDocuments, probes: shutdownProbes(0),
+			continuation: shutdownContinuation{finishBackground: router.background.Wait},
 		}, exitDeadline)
 	}()
 
-	passedAt := testwait.Receive(t, "the join to pass the held interrupt at the exit deadline", passed)
-	if late := passedAt.Sub(exitDeadline); late < 0 || late > time.Second {
-		t.Fatalf("the join passed the held interrupt %s after the exit deadline, want between 0 and 1s", late)
+	transportAt := testwait.Receive(t, "the interrupt's transport call to return once the agent stream's exit cut its stalled writer", source.returned)
+	if late := transportAt.Sub(cut); late < 0 || late > time.Second {
+		t.Fatalf("the interrupt's transport call returned %s after the agent stream's exit, want between 0 and 1s: only that exit releases its stalled writer", late)
 	}
-	line := logged.Lines(agentStreamExitWarning)
-	var warning struct {
-		Time       time.Time `json:"time"`
-		Level      string    `json:"level"`
-		Interrupts int       `json:"interrupts"`
-	}
-	if strings.Count(line, agentStreamExitWarning) != 1 || json.Unmarshal([]byte(line), &warning) != nil ||
-		warning.Level != "WARN" || warning.Interrupts != 1 {
-		t.Fatalf("shutdown logged %q, want one WARN naming one agent-stream interrupt:\n%s", line, logged.String())
-	}
-	if warning.Time.Before(exitDeadline) || warning.Time.After(passedAt) {
-		t.Fatalf("the interrupt warning was logged at %s, want at or after the exit deadline %s and before the pass at %s", warning.Time, exitDeadline, passedAt)
-	}
-	if err := testwait.Receive(t, "the pool read right after the pass", openAfterPass); err != nil {
-		t.Fatalf("the pool was closed before the join passed the interrupt: %v", err)
+	testwait.Quiet(t, "the API join's return while the interrupt its transport returned to still runs", joined, 500*time.Millisecond,
+		"the test holds the interrupt's body after its transport returned at the agent stream's exit, and a full join of agent interrupts waits for that body")
+	if _, err := database.Pool.Exec(context.Background(), "select 1"); err != nil {
+		t.Fatalf("the pool closed with the agent interrupt still running: %v", err)
 	}
 
+	released := time.Now()
+	release()
+	if joinedAt := testwait.Receive(t, "the API join to return once the agent interrupt returned", joined); joinedAt.Before(released) {
+		t.Fatalf("the API join returned at %s, before the agent interrupt it joins was released at %s", joinedAt, released)
+	}
+	if !conn.IsClosed() {
+		t.Fatalf("the joined agent-stream transport is %v, want CLOSED", conn.Status())
+	}
+	if err := testwait.Receive(t, "the pool read right after the join", openAfterJoin); err != nil {
+		t.Fatalf("the pool was closed before the API joined the interrupt: %v", err)
+	}
 	testwait.Receive(t, "shutdown to return once it closed the pool", done)
 	if line := logged.Lines(joinsPastDeadlineWarning); line != "" {
 		t.Fatalf("shutdown also warned of the interrupt that the API's join passed: %s", line)
 	}
 	if _, err := database.Pool.Exec(context.Background(), "select 1"); err == nil {
-		t.Fatal("shutdown left the pool open after it passed the held interrupt")
+		t.Fatal("shutdown left the pool open after it joined the agent interrupt")
 	}
-	select {
-	case <-source.returned:
-		t.Fatal("the interrupt returned before the pool closed, so the test did not hold it past the exit deadline")
-	default:
+	for _, warning := range []string{agentStreamExitWarning, stillJoiningWarning, joinsPastDeadlineWarning} {
+		if line := logged.Lines(warning); line != "" {
+			t.Fatalf("shutdown logged %q for an agent interrupt it joins whole:\n%s", line, logged.String())
+		}
 	}
 }
 

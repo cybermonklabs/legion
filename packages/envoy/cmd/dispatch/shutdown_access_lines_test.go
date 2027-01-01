@@ -379,6 +379,48 @@ func TestASignalMovesTheLogToTheStopQueueBeforeItEndsTheWork(t *testing.T) {
 	}
 }
 
+type slowWriter struct {
+	log   *logtest.Buffer
+	takes time.Duration
+}
+
+func (w slowWriter) Write(p []byte) (int, error) {
+	time.Sleep(w.takes)
+	return w.log.Write(p)
+}
+
+//nolint:paralleltest // it swaps the process-wide default logger (logtest.SetDefault).
+func TestTheExitWritesTheWarnOfAStepThatItsLastWaitLeftHeld(t *testing.T) {
+	log := &switchedLines{}
+	logtest.SetDefault(t, slog.NewJSONHandler(log, nil))
+	synctest.Test(t, func(t *testing.T) {
+		written := &logtest.Buffer{}
+		stderr := slowWriter{log: written, takes: 100 * time.Millisecond}
+		outcomes := accesslog.NewLineCounter(metrics.New(), diagnosticLinesMetric, diagnosticLinesHelp)
+		warn := slog.NewTextHandler(stderr, nil)
+		exitDeadline := time.Now()
+		state := &startupState{
+			log:          log,
+			stopping:     stopProgress{clock: clock.Real(), lastWait: exitDeadline.Add(lastWaitAfterExit)},
+			diagnostics:  accesslog.NewLines(stderr, warn, outcomes, queuedWriteCap, queuedByteCap),
+			stopReport:   accesslog.NewLines(stderr, warn, outcomes, queuedWriteCap, queuedByteCap),
+			exitDeadline: exitDeadline,
+		}
+		log.queue.Store(state.stopReport)
+		released := make(chan struct{})
+		defer close(released)
+		state.stopping.wait("the held step", func() { <-released })
+		state.stopping.drain("log lines", state.closeLogLines)
+		const held = "dispatch: exit before the kill with a step still held"
+		if line := written.Lines(held); !strings.Contains(line, `"waits_for":"the held step"`) {
+			t.Errorf("the exit wrote %q, want the WARN that names the held step", line)
+		}
+		if waited := time.Since(exitDeadline); waited > shutdownExitReserve-logExitMargin {
+			t.Errorf("the exit ended %s after its deadline, want it within %s", waited, shutdownExitReserve-logExitMargin)
+		}
+	})
+}
+
 func TestAStopPastItsExitBudgetWaitsForNoBlockedLogLine(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

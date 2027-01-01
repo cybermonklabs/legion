@@ -229,7 +229,7 @@ func TestAQueuedCopyWithNoAnswerAndTheListenersLaterSendAreStoredOnce(t *testing
 	testcleanup.Add(t, listener.Close)
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
 		EnvoyURL: listener.URL, Clock: clocktest.Held(), TakeoverWindow: shortTakeoverWindow,
-		AgentPublisher: agentPublisherFunc(func(ctx context.Context, envelope contracts.Envelope) (bool, error) {
+		AgentPublisher: apitest.AgentPublisherFunc(func(ctx context.Context, envelope contracts.Envelope) (bool, error) {
 			publishes.Add(1)
 			if _, err := client.PublishReportingDuplicateWithin(ctx, envelope); err != nil {
 				t.Errorf("store Dispatch's own copy: %v", err)
@@ -658,7 +658,7 @@ func TestRelayIntentReportsEachSuccessfulSend(t *testing.T) {
 			testcleanup.Add(t, listener.Close)
 			answered := 0
 			published := make(chan contracts.Envelope, 1)
-			publisher := agentPublisherFunc(func(_ context.Context, envelope contracts.Envelope) (bool, error) {
+			publisher := apitest.AgentPublisherFunc(func(_ context.Context, envelope contracts.Envelope) (bool, error) {
 				if answered != 1 {
 					t.Errorf("secondary publish started with OnAnswered count %d, want 1", answered)
 				}
@@ -852,7 +852,7 @@ func TestAQueuedMessageRefusedForItsSizeIsQueuedWithoutItsPayload(t *testing.T) 
 			copies := make(chan contracts.Envelope, 3)
 			handler, database, _ := testserver.NewTakeOverWindowServer(t, testserver.TestServerOptions{
 				EnvoyURL: listener.Url,
-				AgentPublisher: agentPublisherFunc(func(_ context.Context, envelope contracts.Envelope) (bool, error) {
+				AgentPublisher: apitest.AgentPublisherFunc(func(_ context.Context, envelope contracts.Envelope) (bool, error) {
 					copies <- envelope
 					if len(copies) <= tc.refusals {
 						return false, fmt.Errorf("a queued copy: %w", envoybustest.ErrTooLarge)
@@ -974,7 +974,7 @@ func TestAQueueStandInPastTheIntentBoundIsNotPublished(t *testing.T) {
 	testcleanup.Add(t, listener.Close)
 	var calls atomic.Int64
 	var bound time.Time
-	publisher := agentPublisherFunc(func(context.Context, contracts.Envelope) (bool, error) {
+	publisher := apitest.AgentPublisherFunc(func(context.Context, contracts.Envelope) (bool, error) {
 		calls.Add(1)
 		fake.Set(bound.Add(time.Second))
 		return false, envoybustest.ErrTooLarge

@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 )
@@ -395,6 +396,9 @@ type chain struct {
 // holder (keptHandovers, handOverKept), made here because it is this batch's: a handover writes
 // no cursor, and keptHandovers' doc holds what the record is for.
 func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, sender bus.Sender, chains []*chain, settled func(owner string)) {
+	if deps.Intents != nil && deps.RelayWork == nil {
+		deps.RelayWork = &duty.Work{}
+	}
 	if hold != nil {
 		deps.holdDeadline = hold.Deadline
 	}
@@ -670,6 +674,8 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 			send.state = lost
 			send.connection = errors.Is(err, bus.ErrUnavailable)
 			stopped = true
+		case errors.Is(err, errRelayStopped):
+			send.state, stopped = unsent, true
 		case errors.Is(err, errNoRunningController):
 			send.state = waiting
 		default:
@@ -777,6 +783,7 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 			}
 		}
 	}
+	handed.wait()
 	sender.Stop()
 	for _, outcome := range outcomes {
 		answered := <-outcome

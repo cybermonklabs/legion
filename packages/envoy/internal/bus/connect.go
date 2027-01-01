@@ -548,6 +548,7 @@ func connectTrying(ctx context.Context, tries int, wait time.Duration, dialClock
 	}
 	oneByOne := len(pools) > 1
 	var lastErr error
+	admission, _ := ctx.Value(clientDialAdmissionKey{}).(*clientDialAdmission)
 	for try := range tries * len(pools) {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -572,6 +573,9 @@ func connectTrying(ctx context.Context, tries int, wait time.Duration, dialClock
 		}
 		dial, endFirstRound := boundFirstRound(&next, callbacks, urls, dialClock, dial)
 		attempt := newSeverableDialer(natsconn.WithHandshakeDeadline(dial, next.Timeout))
+		if admission != nil && !admission.admit(attempt) {
+			return nil, errStopped
+		}
 		next.CustomDialer = attempt
 		next.SkipHostLookup = true
 		type connectionResult struct {
@@ -579,7 +583,12 @@ func connectTrying(ctx context.Context, tries int, wait time.Duration, dialClock
 			err  error
 		}
 		result := make(chan connectionResult, 1)
+		dialling := retainRequest(ctx, nil)
+		if dialling.refused {
+			return nil, errStopped
+		}
 		go func() {
+			defer dialling.returned()
 			conn, err := next.Connect()
 			endFirstRound()
 			result <- connectionResult{conn: conn, err: err}
@@ -599,13 +608,18 @@ func connectTrying(ctx context.Context, tries int, wait time.Duration, dialClock
 			}
 		case <-ctx.Done():
 			attempt.sever()
+			retiring := retainRequest(ctx, nil)
 			go func() {
+				defer retiring.returned()
 				connected := <-result
 				if connected.conn != nil {
 					connected.conn.Close()
 				}
 			}()
 			return nil, ctx.Err()
+		}
+		if admission != nil && admission.closed() {
+			return nil, errStopped
 		}
 		if wait > 0 && (try+1)%len(pools) == 0 {
 			if err := dialClock.Sleep(ctx, wait); err != nil {

@@ -135,8 +135,8 @@ func wrapKeyValue(ctx context.Context, conn *nats.Conn, kv nats.KeyValue, create
 	open := func() (jetstream.KeyValue, error) {
 		ctx, cancel := clock.WithShownTimeout(owner.ownClock(), ctx, owner.ownBucketReadTimeout())
 		defer cancel()
-		return refusedBy(owner, []string{jsAPI("STREAM.INFO", "KV_"+kv.Bucket())}, func() (jetstream.KeyValue, error) {
-			return watchedOn(context.Background(), owner, conn, func() (jetstream.KeyValue, error) { return js.KeyValue(ctx, kv.Bucket()) })
+		return refusedWithin(ctx, owner, conn, []string{jsAPI("STREAM.INFO", "KV_"+kv.Bucket())}, func(retained context.Context) (jetstream.KeyValue, error) {
+			return watchedOn(retained, owner, conn, func() (jetstream.KeyValue, error) { return js.KeyValue(ctx, kv.Bucket()) })
 		})
 	}
 	if sendAgain {
@@ -238,7 +238,7 @@ func (kv KeyValue) watchWithin(ctx context.Context, create func(context.Context)
 	end()
 	switch {
 	case err == nil:
-		go kv.retireWatcher(watcher)
+		goRetainedOn(context.Background(), kv.Conn(), func(retained context.Context) { kv.retireWatcher(retained, watcher) })
 	case !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded):
 		return nil, err
 	case ctx.Err() != nil:
@@ -511,16 +511,16 @@ func (kv KeyValue) newestMarker(key string) (uint64, error) {
 // client has since replaced, which is closed, so nats.go fails a call on it at once - is waited
 // for as Bounded waits. The watch is taken as BoundedOnConnection takes its own (boundedBeside),
 // on a goroutine of its own beside call, which starts at once, so the wait ends at ctx's end
-// whatever taking the watch costs: the owner's watch reads its connection's reconnect count, and
-// the first watch of a connection registers its life's status listener, each of which waits for
-// nats.go's connection lock, and nats.go holds that lock through a reconnect's dial and
-// handshake. Two things keep a read off another client's held handshake, and either one is
+// whatever taking the watch costs: the owner's watch reads its connection's reconnect count under
+// nats.go's connection lock, which nats.go holds through a reconnect's dial and handshake.
+// The first watch registers status listeners under their separate lock.
+// Two things keep a read off another client's held handshake, and either one is
 // enough: the watch beside call, and finding the owner (clientOwning), which takes no client's
 // lock and reads each live client's copy of its connection. Client.ResendRefusedCore, the send the
 // listener's self-health probe makes of its role lane when it finds the lane inactive
 // (cmd/listener's checkRoleLane), holds its client's lock while it reads the connection's status
 // through nats.go's connection lock; Client.CoreSubOK, which /healthz asks of that lane, and the
-// recovery's subscriptionsHealthy read that status with the lock released (connOpen). A lookup
+// recovery's subscriptionsHealthy read that status with the lock released (connOpen, readStatusWithin). A lookup
 // that took each live client's lock in turn, with the watch taken on the caller's goroutine, would
 // keep call from starting until that client's held handshake ended, up to its connect timeout
 // (connectTimeout, 5 s), past the caller's bound: the listener's role lane reads a claim within
@@ -528,6 +528,7 @@ func (kv KeyValue) newestMarker(key string) (uint64, error) {
 // request is seen however late that watch is taken (boundedBeside).
 func BoundedOn[T any](ctx context.Context, kv KeyValue, call func() (T, error)) (T, bool, error) {
 	conn := kv.Conn()
+	ctx = transportContext(ctx, conn)
 	if conn == nil {
 		return Bounded(ctx, nil, call)
 	}
@@ -579,7 +580,7 @@ func awaitConnectedFor(ctx context.Context, conn *nats.Conn) error {
 // own (awaitConnected). A replacement that fails answers false with its own error: ctx's error when
 // ctx ends during the dial (connectTrying), or the dial's error. On a stopped client whose
 // connection is no longer live it answers false with errStopped and nats.ErrConnectionClosed
-// (closedIfStopped). The wait reads the connection's state within ctx (readWithin), and that read
+// (closedIfStopped). The wait reads the connection's state within ctx (readStatusWithin), and that read
 // waits for nats.go's connection lock, which nats.go holds through a reconnect's dial and
 // handshake: a roles.Buckets read made during a held handshake begins no bucket's open and answers
 // its caller at its own bound
@@ -597,6 +598,7 @@ func awaitConnectedFor(ctx context.Context, conn *nats.Conn) error {
 // on another (connWatch.bound), and the wait ends at ctx's end however long nats.go holds that
 // lock (boundedBeside).
 func BoundedOnConnection[T any](ctx context.Context, client *Client, call func() (T, error)) (T, bool, error) {
+	ctx = transportContext(ctx, client.Connection())
 	if ctx.Done() != nil && client.Connection() != nil {
 		if err := client.connForRequest(ctx); err != nil {
 			var zero T
@@ -614,10 +616,16 @@ func boundedBeside[T any](ctx context.Context, log func() *slog.Logger, first co
 	if err := ctx.Err(); err != nil {
 		return zero, false, err
 	}
-	watches := make(chan connWatch, 1)
-	go func() { watches <- watch() }()
-	pending := (<-chan connWatch)(watches)
-	run := startBounded(call)
+	var pending <-chan connWatch
+	if watching := retainRequest(ctx, first.conn); !watching.refused {
+		watches := make(chan connWatch, 1)
+		pending = watches
+		go func() {
+			defer watching.returned()
+			watches <- watch()
+		}()
+	}
+	run := startBounded(ctx, call)
 	var followed connWatch
 	var lost <-chan struct{}
 	stop := func() {}
@@ -649,7 +657,7 @@ func boundedBeside[T any](ctx context.Context, log func() *slog.Logger, first co
 			}
 			pending = nil
 		}
-		if ctx.Err() == nil && followed.closedUnder(got.err) {
+		if ctx.Err() == nil && followed.closedUnder(ctx, got.err) {
 			if named := followed.client.lostOrClosed(got.err, false); !errors.Is(named, ErrRequestLostWithConnection) {
 				return got.value, true, named
 			}
@@ -768,8 +776,15 @@ func RequestOnConnectionWithoutWait[T any](ctx context.Context, client *Client, 
 		err   error
 	}
 	answers := make(chan answer, 1)
+	calling := retainRequest(requestCtx, watch.conn)
 	go func() {
-		value, err := request(requestCtx)
+		if calling.refused {
+			calling.returned()
+			answers <- answer{err: nats.ErrConnectionClosed}
+			return
+		}
+		defer calling.returned()
+		value, err := request(calling.context(requestCtx))
 		answers <- answer{value: value, err: err}
 	}()
 	answered := func(got answer) (T, error) {
@@ -831,7 +846,7 @@ func watchedOn[T any](ctx context.Context, owner *Client, conn *nats.Conn, call 
 		return value, reconnectingOn(conn, err)
 	}
 	current := clientOwning(conn)
-	value, err := watchedBy(namedRequests{conn: conn}, ctx, current, call)
+	value, err := watchedBy(namedRequests{conn: conn}, transportContext(ctx, conn), current, call)
 	if closeAnswer(err) && (current != owner || clientOwning(conn) != owner) {
 		err = owner.lostIfClosed(err, conn, current != owner)
 	}
@@ -852,6 +867,12 @@ func guardedWrite[T any](ctx context.Context, kv KeyValue, key string, send func
 			return send()
 		})
 	}
+}
+
+func refusedWatched[T any](ctx context.Context, kv KeyValue, subjects []string, call func() (T, error)) (T, error) {
+	return refusedWithin(ctx, kv.owner, kv.Conn(), subjects, func(retained context.Context) (T, error) {
+		return watchedOn(retained, kv.owner, kv.Conn(), call)
+	})
 }
 
 func (kv KeyValue) RefusesRead(key string) error {
@@ -1257,7 +1278,7 @@ func (kv KeyValue) Purge(key string, opts ...nats.DeleteOpt) error {
 }
 
 func (kv KeyValue) Status() (nats.KeyValueStatus, error) {
-	return refusedOn(kv, []string{jsAPI("STREAM.INFO", "KV_"+kv.Bucket())}, watched(kv, kv.legacy.Status))
+	return refusedWatched(context.Background(), kv, []string{jsAPI("STREAM.INFO", "KV_"+kv.Bucket())}, kv.legacy.Status)
 }
 
 // Bounded is call, a bucket call on conn that takes no context, as a caller holding ctx waits for
@@ -1276,14 +1297,13 @@ func (kv KeyValue) Status() (nats.KeyValueStatus, error) {
 // connection that drops again after the wait refuses the call itself, which a KeyValue call names
 // ErrReconnecting (kvAnswer).
 //
-// The wait and endedUnsent read conn's state, and each read waits for nats.go's connection lock,
-// which nats.go holds through a reconnect's dial and handshake. So each read is made on a goroutine
-// of its own and waited for within ctx (readWithin). A call made during a handshake waits for the
-// connection as a call made between two attempts does: when ctx ends first, it starts no call, and
-// its err is the same ErrReconnecting, at ctx's end. Each read is given ConnLockWait however soon
-// ctx ends, so a connection whose lock is free gives the answers above under any ctx, and a call
-// made during a handshake under a ctx that ends sooner answers once ConnLockWait has passed. A read
-// left running when Bounded returns ends when nats.go lets the lock go, and changes nothing.
+// The connection wait runs on a helper within ctx (readWithin), and its state reads use
+// StatusWithContext (readStatusWithin), because nats.go holds its connection lock through a
+// reconnect's dial and handshake. A call made during a handshake waits as one made between two
+// attempts does: when ctx ends first, it starts no call and answers ErrReconnecting. Both the wait
+// and endedUnsent give a state read ConnLockWait however soon ctx ends, so a free connection gives
+// the answers above under any ctx. The connection-wait helper may outlive Bounded's answer while
+// its remaining read opportunity ends; an invocation owner retains it through actual return.
 //
 // A start's waits on the cluster pass a nil conn (sentAgain, limitedRead, updateStream and the
 // stream ensure's migrate and purge): their requests go through a JetStream context that names a
@@ -1322,29 +1342,23 @@ func (kv KeyValue) Status() (nats.KeyValueStatus, error) {
 // has ended without call's answer has no caller left to reach and ends the process from call's
 // goroutine. Under a ctx that can never end, call's panic is already the caller's.
 func Bounded[T any](ctx context.Context, conn *nats.Conn, call func() (T, error)) (value T, answered bool, err error) {
+	return boundedFor(ctx, conn, conn, call)
+}
+
+func boundedFor[T any](ctx context.Context, await, owned *nats.Conn, call func() (T, error)) (value T, answered bool, err error) {
+	ctx = transportContext(ctx, owned)
 	if ctx.Done() == nil {
 		value, err = call()
 		return value, true, err
 	}
-	if err := awaitConnectedFor(ctx, conn); err != nil {
+	if err := awaitConnectedFor(ctx, await); err != nil {
 		return value, false, err
 	}
 	if ctx.Err() != nil {
-		return value, false, endedUnsent(ctx, conn)
+		return value, false, endedUnsent(ctx, await)
 	}
-	log := func() *slog.Logger { return loggerOwning(conn) }
-	run := startBounded(call)
-	select {
-	case got := <-run.answers:
-		got.raise(log)
-		return got.value, true, got.err
-	case <-ctx.Done():
-		if got, ok := run.ready(); ok {
-			got.raise(log)
-			return got.value, true, got.err
-		}
-		return value, false, run.leave(log, ctx.Err())
-	}
+	log := func() *slog.Logger { return loggerOwning(owned) }
+	return startBounded(ctx, call).wait(ctx, log)
 }
 
 type boundedRun[T any] struct {
@@ -1360,29 +1374,54 @@ type boundedAnswer[T any] struct {
 	stack    []byte
 }
 
-func startBounded[T any](call func() (T, error)) *boundedRun[T] {
+func startBounded[T any](ctx context.Context, call func() (T, error)) *boundedRun[T] {
 	run := &boundedRun[T]{answers: make(chan boundedAnswer[T], 1)}
+	calling := retainRequest(ctx, nil)
+	if calling.refused {
+		calling.returned()
+		run.answers <- boundedAnswer[T]{err: nats.ErrConnectionClosed}
+		return run
+	}
 	go func() {
-		defer func() {
-			panicked := recover()
-			if panicked == nil {
-				return
-			}
-			stack := debug.Stack()
-			run.mu.Lock()
-			gone := run.left
-			if !gone {
-				run.answers <- boundedAnswer[T]{panicked: panicked, stack: stack}
-			}
-			run.mu.Unlock()
-			if gone {
-				panic(panicked)
-			}
-		}()
-		value, err := call()
-		run.answers <- boundedAnswer[T]{value: value, err: err}
+		defer calling.returned()
+		run.invoke(call)
 	}()
 	return run
+}
+
+func (run *boundedRun[T]) invoke(call func() (T, error)) {
+	defer func() {
+		panicked := recover()
+		if panicked == nil {
+			return
+		}
+		stack := debug.Stack()
+		run.mu.Lock()
+		gone := run.left
+		if !gone {
+			run.answers <- boundedAnswer[T]{panicked: panicked, stack: stack}
+		}
+		run.mu.Unlock()
+		if gone {
+			panic(panicked)
+		}
+	}()
+	value, err := call()
+	run.answers <- boundedAnswer[T]{value: value, err: err}
+}
+
+func (run *boundedRun[T]) wait(ctx context.Context, log func() *slog.Logger) (value T, answered bool, err error) {
+	select {
+	case got := <-run.answers:
+		got.raise(log)
+		return got.value, true, got.err
+	case <-ctx.Done():
+		if got, ok := run.ready(); ok {
+			got.raise(log)
+			return got.value, true, got.err
+		}
+		return value, false, run.leave(log, ctx.Err())
+	}
 }
 
 func (run *boundedRun[T]) ready() (boundedAnswer[T], bool) {
@@ -1434,9 +1473,9 @@ func (s StreamState) Unchanged(other StreamState) bool {
 func (kv KeyValue) ReadStreamState(ctx context.Context) (StreamState, error) {
 	ctx, cancel := clock.WithShownTimeout(kv.owner.ownClock(), ctx, kv.owner.ownBucketReadTimeout())
 	defer cancel()
-	stream, err := refusedOn(kv, []string{jsAPI("STREAM.INFO", "KV_"+kv.Bucket())}, watched(kv, func() (jetstream.Stream, error) {
+	stream, err := refusedWatched(ctx, kv, []string{jsAPI("STREAM.INFO", "KV_"+kv.Bucket())}, func() (jetstream.Stream, error) {
 		return kv.streams.Stream(ctx, "KV_"+kv.Bucket())
-	}))
+	})
 	if errors.Is(err, jetstream.ErrStreamNotFound) {
 		answer, name := fmt.Errorf("%w: %w", nats.ErrStreamNotFound, err), "KV_"+kv.Bucket()
 		if own, operatorMade := operatorMadeOn(kv.Conn()); operatorMade && MissingStoreRepair(name) != RepairBucketsCreate {
@@ -1520,7 +1559,7 @@ func (kv KeyValue) firstDelivery(ctx context.Context, keys string, take func(jet
 	for {
 		select {
 		case <-ctx.Done():
-			go kv.retireRead(watcher, updates)
+			goRetainedOn(context.Background(), kv.Conn(), func(retained context.Context) { kv.retireRead(retained, watcher, updates) })
 			return false, nil
 		case entry, open := <-updates:
 			switch {
@@ -1529,8 +1568,8 @@ func (kv KeyValue) firstDelivery(ctx context.Context, keys string, take func(jet
 			case entry != nil:
 				take(entry)
 			default:
-				stopped := stopAside(watcher)
-				go kv.drainAfterStop(updates, stopped)
+				stopped := stopAside(context.Background(), kv.Conn(), watcher)
+				goRetainedOn(context.Background(), kv.Conn(), func(context.Context) { kv.drainAfterStop(updates, stopped) })
 				select {
 				case <-stopped:
 				case <-ctx.Done():
@@ -1548,20 +1587,28 @@ func DrainWatcher(watcher jetstream.KeyWatcher) {
 
 const AbandonedWatcherDrain = time.Second
 
-func (kv KeyValue) retireWatcher(watcher jetstream.KeyWatcher) {
-	kv.retireRead(watcher, watcher.Updates())
+func (kv KeyValue) retireWatcher(ctx context.Context, watcher jetstream.KeyWatcher) {
+	kv.retireRead(ctx, watcher, watcher.Updates())
 }
 
-func (kv KeyValue) retireRead(watcher jetstream.KeyWatcher, updates <-chan jetstream.KeyValueEntry) {
-	kv.drainAfterStop(updates, stopAside(watcher))
+func (kv KeyValue) retireRead(ctx context.Context, watcher jetstream.KeyWatcher, updates <-chan jetstream.KeyValueEntry) {
+	kv.drainAfterStop(updates, stopAside(ctx, kv.Conn(), watcher))
 }
 
-func stopAside(watcher jetstream.KeyWatcher) <-chan struct{} {
+func stopAside(ctx context.Context, conn *nats.Conn, watcher jetstream.KeyWatcher) <-chan struct{} {
 	stopped := make(chan struct{})
-	go func() {
+	if !goRetainedOn(ctx, conn, func(retained context.Context) {
 		defer close(stopped)
-		eventline.APIError("stopAside", "CONSUMER.DELETE", watcher.Stop())
-	}()
+		var err error
+		if wrapped, ok := watcher.(*KeyWatcher); ok {
+			err = wrapped.StopWithin(retained)
+		} else {
+			err = watcher.Stop()
+		}
+		eventline.APIError("stopAside", "CONSUMER.DELETE", err)
+	}) {
+		close(stopped)
+	}
 	return stopped
 }
 

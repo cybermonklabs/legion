@@ -31,7 +31,7 @@ func heldHandshakeClient(t *testing.T, options ...ConnectOption) (*Client, *test
 
 func firstSend(t *testing.T, w *window, what string) (err error) {
 	t.Helper()
-	testwait.Returns(t, what, func() { err = w.pinToSend() })
+	testwait.Returns(t, what, func() { err = w.pinToSend(context.Background()) })
 	return err
 }
 
@@ -82,7 +82,7 @@ func TestAWindowPinnedBeforeTheClientHearsOfAReconnectKeepsIt(t *testing.T) {
 		t.Fatal("control: the client heard of the drop while the row held its lock, so the first gap was not held")
 	default:
 	}
-	if err := old.pinToSend(); !errors.Is(err, ErrUnavailable) {
+	if err := old.pinToSend(context.Background()); !errors.Is(err, ErrUnavailable) {
 		t.Errorf("the old window's send on the reconnected connection, before the client heard of the drop, answered %v, want ErrUnavailable", err)
 	}
 	unlock()
@@ -92,7 +92,7 @@ func TestAWindowPinnedBeforeTheClientHearsOfAReconnectKeepsIt(t *testing.T) {
 		t.Fatal("control: the client heard of the reconnect while its disconnect hook held nats.go's callbacks, so the second gap was not held")
 	default:
 	}
-	if err := old.pinToSend(); !errors.Is(err, ErrUnavailable) {
+	if err := old.pinToSend(context.Background()); !errors.Is(err, ErrUnavailable) {
 		t.Errorf("the old window's send on the reconnected connection, before the client heard of the reconnect, answered %v, want ErrUnavailable", err)
 	}
 	w := client.WindowUntil(nil).(*window)
@@ -101,10 +101,10 @@ func TestAWindowPinnedBeforeTheClientHearsOfAReconnectKeepsIt(t *testing.T) {
 	}
 	open()
 	testwait.Receive(t, "control: the client to hear of the reconnect once the disconnect hook is released", heard)
-	if err := w.pinToSend(); err != nil {
+	if err := w.pinToSend(context.Background()); err != nil {
 		t.Errorf("the new window's next send, once the client heard of the reconnect its pin already counted, answered %v, want nil", err)
 	}
-	if err := old.pinToSend(); !errors.Is(err, ErrUnavailable) {
+	if err := old.pinToSend(context.Background()); !errors.Is(err, ErrUnavailable) {
 		t.Errorf("the old window's send on the reconnected connection, once the client heard of the reconnect, answered %v, want ErrUnavailable", err)
 	}
 	if err := firstSend(t, client.WindowUntil(nil).(*window), "control: the first send of a window made once the client heard of the reconnect to pin the connection"); err != nil {

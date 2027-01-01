@@ -75,8 +75,11 @@ func TestACopyNoSessionTookEndsWithItsCommentOnDispatchsOwnWiring(t *testing.T) 
 	state := &startupState{ctx: ctx, cancel: cancel, runner: jobRunner{roles: workerRole}, env: envGetter(nil), boot: bootConfig{MachineID: "undelivered.example"},
 		met: metrics.New(), database: database, broker: broker, serving: serving, background: registeredBackground(t, database, broker),
 		envoyConfig: &config.EnvoyConfig{Envoy: config.EnvoySection{NatsURLs: []string{url}}}}
-	closeNATS := state.connectMessageBus()
-	t.Cleanup(closeNATS)
+	closeStream, closeNATS := state.connectMessageBus()
+	t.Cleanup(func() {
+		closeStream()
+		closeNATS()
+	})
 	state.startOutbox(state.openOutboxPools())
 	t.Cleanup(func() {
 		cancel()

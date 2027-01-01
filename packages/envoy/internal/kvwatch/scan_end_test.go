@@ -65,8 +65,27 @@ func TestASubscriptionEndingMidScanDisarmsTheIdleWaitAndReleasesItsContext(t *te
 			release()
 		}},
 		{name: "End stops it at shutdown", end: func(t *testing.T, w *kvwatch.Watcher, _ *bus.Client, _ string, release func()) {
-			w.End(testwait.Context(t))
+			ids, ended := make(chan uint64, 1), make(chan struct{})
+			go func() {
+				defer close(ended)
+				ids <- goroutinetest.ID()
+				w.End(testwait.Context(t))
+			}()
+			t.Cleanup(func() {
+				release()
+				testwait.ReceiveInCleanup(t, "End at cleanup", ended)
+			})
+			ending := testwait.Receive(t, "End's goroutine to start", ids)
+			eventually(t, "End to wait for the scan's held apply", func() bool {
+				select {
+				case <-ended:
+					t.Fatal("End returned while the scan's held apply had not returned")
+				default:
+				}
+				return parkedInEnd(ending)
+			})
 			release()
+			testwait.Receive(t, "End to return once the scan's held apply returned", ended)
 		}},
 	} {
 		t.Run(test.name, func(t *testing.T) {

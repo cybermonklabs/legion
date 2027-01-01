@@ -1687,7 +1687,7 @@ func (s *Store) StopWatch() {
 // EndWatch ends the cache's watchers at shutdown, within ctx, while the connection still carries
 // requests (kvwatch.Watcher.End).
 func (s *Store) EndWatch(ctx context.Context) {
-	s.watcher.End(ctx)
+	s.watcher.EndWithin(ctx)
 }
 
 // WaitForCacheReady blocks until the watcher has delivered every existing key, or until ctx is

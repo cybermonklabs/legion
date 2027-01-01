@@ -14,8 +14,8 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-func (c *Client) checkSend(msg *nats.Msg) error {
-	return copyPayloadTooLarge(int64(len(msg.Data)), msg.Header, c.payloadLimit())
+func (c *Client) checkSend(ctx context.Context, msg *nats.Msg) error {
+	return copyPayloadTooLarge(int64(len(msg.Data)), msg.Header, c.payloadLimit(ctx))
 }
 
 func windowSendTooLarge(msg *nats.Msg, laterCopy bool, limit int64) error {
@@ -31,13 +31,13 @@ func leavesOriginRoom(subject string) bool {
 	return perSession || strings.HasPrefix(subject, contracts.AgentTopicPrefix) || strings.HasPrefix(subject, KeptRoleSubjectPrefix)
 }
 
-func (c *Client) payloadLimit() int64 {
-	limit, _ := c.payloadLimitOf(c.Connection())
+func (c *Client) payloadLimit(ctx context.Context) int64 {
+	limit, _ := c.payloadLimitOf(ctx, c.Connection())
 	return limit
 }
 
-func (c *Client) payloadLimitOf(conn *nats.Conn) (limit int64, answered bool) {
-	limit, answered = readPayloadLimit(context.Background(), conn)
+func (c *Client) payloadLimitOf(ctx context.Context, conn *nats.Conn) (limit int64, answered bool) {
+	limit, answered = readPayloadLimit(retainedBackground(ctx), conn)
 	if !answered {
 		limit = c.maxPayload.Load()
 	}
@@ -47,7 +47,7 @@ func (c *Client) payloadLimitOf(conn *nats.Conn) (limit int64, answered bool) {
 	return limit, answered
 }
 
-func (c *Client) PayloadLimit() int64 { return c.payloadLimit() }
+func (c *Client) PayloadLimit() int64 { return c.payloadLimit(context.Background()) }
 
 func WithMaxPayloadCap(n int64) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.maxPayloadCap = n })
@@ -57,9 +57,10 @@ func readPayloadLimit(ctx context.Context, conn *nats.Conn) (int64, bool) {
 	if conn == nil {
 		return 0, false
 	}
-	ctx, cancel := context.WithTimeout(ctx, ConnLockWait)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), ConnLockWait)
 	defer cancel()
-	return readWithin(ctx, conn.MaxPayload)
+	limit, err := conn.MaxPayloadWithContext(ctx)
+	return limit, err == nil
 }
 
 func (c *Client) TooLargeToPublish(item contracts.Envelope) error {
@@ -146,7 +147,7 @@ func (c *Client) KeyedKeptCopyTooLarge(subject string, item contracts.Envelope, 
 }
 
 func (c *Client) measured(item contracts.Envelope) (size, maxPayload int64, ok bool) {
-	maxPayload = c.payloadLimit()
+	maxPayload = c.payloadLimit(context.Background())
 	if maxPayload <= 0 {
 		return 0, 0, false
 	}

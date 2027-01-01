@@ -336,7 +336,7 @@ func joinParkedOnTheAgentInterrupts(t *testing.T, served *api.ServerForTest, sti
 		api.ServerWaitBackgroundForTest(served)
 	}()
 	id := testwait.Receive(t, "shutdown's join's goroutine to start", ids)
-	apitest.AwaitParked(t, "shutdown's join", id, "select", "duty.(*Work).WaitContext", func() string {
+	apitest.AwaitParked(t, "shutdown's join", id, apitest.WorkWaitState, "duty.(*Work).Wait", func() string {
 		select {
 		case <-joined:
 			return "shutdown's join returned while " + still

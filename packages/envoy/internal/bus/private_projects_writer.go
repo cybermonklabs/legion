@@ -152,6 +152,13 @@ func (p *PrivateProjects) AwaitConnected(ctx context.Context) bool {
 
 func (p *PrivateProjects) Close() { p.client.Close() }
 
+// CaptureClose ends the client's callback work (Client.EndEvents) and captures its connection
+// (Client.CaptureClose), answering what CaptureClose answers.
+func (p *PrivateProjects) CaptureClose() (closeIt, release, joinTransport func()) {
+	p.client.EndEvents()
+	return p.client.CaptureClose()
+}
+
 // Sync compares the bucket's project keys with what read answers, writes each key a switch in the
 // database explains and deletes each key a cancelled one ends, and answers the projects neither
 // explains, also where a write failed. It never deletes the key of one of those. The completion

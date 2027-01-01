@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sync"
+	"time"
 	"unicode/utf8"
 
 	"github.com/nats-io/nats.go"
@@ -101,15 +103,115 @@ func ParseInterruptAnswer(frame Frame) (InterruptAnswer, bool) {
 	return answer, true
 }
 
+type admittedWork struct {
+	mu      sync.Mutex
+	stopped bool
+	running sync.WaitGroup
+}
+
+func (w *admittedWork) begin() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.stopped {
+		return false
+	}
+	w.running.Add(1)
+	return true
+}
+
+func (w *admittedWork) start(work func()) bool {
+	if !w.begin() {
+		return false
+	}
+	go func() {
+		defer w.running.Done()
+		work()
+	}()
+	return true
+}
+
+func (w *admittedWork) stop() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.stopped = true
+}
+
+func (w *admittedWork) wait() { w.running.Wait() }
+
 type NATS struct {
-	conn *nats.Conn
+	conn          *nats.Conn
+	work          admittedWork
+	cleanup       sync.WaitGroup
+	closeOnce     sync.Once
+	transportOnce sync.Once
+	stopOnce      sync.Once
+	closed        chan struct{}
+
+	exitMu       sync.Mutex
+	exitTimer    *time.Timer
+	exitDone     chan struct{}
+	exitFinished bool
 }
 
 // NewNATS returns before it follows conn's life: nats.go holds a connection's lock while it dials, so a
 // server that answers nothing would hold the caller for the whole connect timeout.
 func NewNATS(conn *nats.Conn) *NATS {
-	go bus.CurrentLife(conn)
-	return &NATS{conn: conn}
+	n := &NATS{conn: conn, closed: make(chan struct{})}
+	n.work.start(func() { bus.CurrentLife(conn) })
+	return n
+}
+
+// ArmExit schedules terminal transport shutdown at the first nonzero deadline.
+// Until that deadline, requests and healthy closure retain their ordinary behavior.
+func (n *NATS) ArmExit(by time.Time) {
+	if by.IsZero() {
+		return
+	}
+	n.exitMu.Lock()
+	defer n.exitMu.Unlock()
+	if n.exitFinished || n.exitTimer != nil {
+		return
+	}
+	done := make(chan struct{})
+	n.exitDone = done
+	n.exitTimer = time.AfterFunc(time.Until(by), func() {
+		defer close(done)
+		n.stop()
+		bus.Sever(n.conn)
+	})
+}
+
+// CloseTransport stops new source work and closes its dedicated connection.
+// Close must still join the source-owned work and cleanup.
+func (n *NATS) CloseTransport() {
+	n.transportOnce.Do(func() {
+		n.stop()
+		n.conn.Close()
+	})
+}
+
+// Close gracefully closes the dedicated connection and joins its source-owned work.
+// ArmExit must precede Close when a stalled transport needs a bounded exit.
+func (n *NATS) Close() {
+	n.closeOnce.Do(func() {
+		n.CloseTransport()
+		n.work.wait()
+		n.cleanup.Wait()
+		n.exitMu.Lock()
+		n.exitFinished = true
+		timer, done := n.exitTimer, n.exitDone
+		n.exitMu.Unlock()
+		if timer != nil && !timer.Stop() {
+			<-done
+		}
+	})
+}
+
+func (n *NATS) stop() {
+	n.stopOnce.Do(func() {
+		n.work.stop()
+		close(n.closed)
+	})
 }
 
 func (n *NATS) Disconnected() <-chan struct{} {
@@ -117,14 +219,36 @@ func (n *NATS) Disconnected() <-chan struct{} {
 }
 
 func (n *NATS) Subscribe(sessionID string, deliver func(Frame)) (func(), error) {
+	frames := make(chan Frame)
+	delivered := make(chan struct{})
+	closed := make(chan struct{})
+	finished := make(chan struct{})
+	if !n.work.start(func() {
+		defer close(finished)
+		for {
+			select {
+			case frame := <-frames:
+				deliver(frame)
+				delivered <- struct{}{}
+			case <-closed:
+				return
+			}
+		}
+	}) {
+		return nil, nats.ErrConnectionClosed
+	}
 	subscription, err := n.conn.Subscribe(contracts.AgentStreamFramesSubject(sessionID), func(message *nats.Msg) {
 		frame := make(Frame, len(message.Data))
 		copy(frame, message.Data)
-		deliver(frame)
+		frames <- frame
+		<-delivered
 	})
 	if err != nil {
+		close(closed)
+		<-finished
 		return nil, fmt.Errorf("subscribe to agent stream: %w", err)
 	}
+	subscription.SetClosedHandler(func(string) { close(closed) })
 	return func() { _ = subscription.Unsubscribe() }, nil
 }
 
@@ -158,10 +282,12 @@ func (n *NATS) controlReply(ctx context.Context, sessionID string, body []byte, 
 		err   error
 	}
 	answers := make(chan result, 1)
-	go func() {
+	if !n.work.start(func() {
 		frame, err := n.requestControl(ctx, ctx, sessionID, body, requireConnected)
 		answers <- result{frame, err}
-	}()
+	}) {
+		return nil, nats.ErrConnectionClosed
+	}
 	select {
 	case answer := <-answers:
 		return answer.frame, answer.err
@@ -171,6 +297,10 @@ func (n *NATS) controlReply(ctx context.Context, sessionID string, body []byte, 
 }
 
 func (n *NATS) Interrupt(send, reply context.Context, sessionID, turnID string) (Frame, error) {
+	if !n.work.begin() {
+		return nil, nats.ErrConnectionClosed
+	}
+	defer n.work.running.Done()
 	body, err := json.Marshal(struct {
 		Version int    `json:"v"`
 		Type    string `json:"type"`
@@ -212,7 +342,9 @@ func (n *NATS) requestControl(send, receive context.Context, sessionID string, b
 	if err != nil {
 		return nil, err
 	}
-	defer func() { go func() { _ = subscription.Unsubscribe() }() }()
+	defer func() {
+		n.cleanup.Go(func() { _ = subscription.Unsubscribe() })
+	}()
 	if err := send.Err(); err != nil {
 		return nil, err
 	}
@@ -230,10 +362,16 @@ func (n *NATS) requestControl(send, receive context.Context, sessionID string, b
 		return answer.Data, nil
 	case <-receive.Done():
 		return nil, receive.Err()
+	case <-n.closed:
+		return nil, nats.ErrConnectionClosed
 	}
 }
 
 func (n *NATS) Watch(sessionID string) error {
+	if !n.work.begin() {
+		return nats.ErrConnectionClosed
+	}
+	defer n.work.running.Done()
 	if err := n.conn.Publish(contracts.AgentStreamControlSubject(sessionID), []byte(controlWatch)); err != nil {
 		return fmt.Errorf("publish agent stream watch: %w", err)
 	}
