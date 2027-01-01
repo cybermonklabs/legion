@@ -405,6 +405,9 @@ The four share one module, which pins their dependency versions, and one image; 
 - Project and issue key grammar is authored in the TypeScript contracts and generated into the import-free `internal/contracts/keyshape` leaf.
   The pull-request text reader and Dispatch's text and SQL readers compose their existing matching boundaries from that leaf without importing contracts normalization.
 
+- Dispatch's Go and web code writes no issue-key pattern and no UTF-16 arithmetic of its own, so a key or an offset means the same on every surface.
+  The shared forms are `internal/contracts/keyshape`, `internal/dispatch/text` and `@legion/contracts`, and `internal/textcheck` refuses a copy outside them in each written form that its test lists.
+
 - `dispatchlog` reads the log lines of Dispatch's server in each form that a build of it writes: slog's text, slog's JSON and the JSON that Cloud Logging reads.
   The daemon's tests and the tools of this module share it, so it sits at the module's root too, and it imports no package of this module.
 
