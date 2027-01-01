@@ -1,0 +1,143 @@
+{
+  "get": {
+    "description": "The order in which the issues of the project start, read from one snapshot. An issue's own rank is its board rank in byte order, then its creation time, then its key; no priority and no project orders it. Its rank is the highest of its own and the rank of each issue that it blocks through unfinished blocked_by links of any project, and two issues of one rank order by their own ranks. Where the order can be read, the answer is {project, revision, keys}: keys holds each issue whose status is not done, triage, icebox or backlog, in its order, and revision is the revision of the order. Where it cannot be read, because of a cycle or of too many dependencies, the answer is {project, revision, unread, ranks}. unread gives the code and the reason. ranks.order holds each issue of the project that is not done and whose own rank can be read, in the order in which they start, each with rank, its place by rank alone, 1 the highest. An issue is below another where its rank is the greater number. At one rank, an issue that is started comes before one that waits, so order can differ from the order of rank. ranks.unread names each other issue that is not done, with its code and reason. ranks.read_set and ranks.rank_revisions say what the ranks were read from, as POST /api/v2/projects/{key}/delivery-rank does. Only an issue that the caller sees lends its rank. ranks is absent for a caller that the delivery-rank address refuses: a token of another project, a read-only token, and a service that acts for no person. 404 PROJECT_NOT_FOUND for a project that does not exist or that the caller does not see.",
+    "operationId": "getApiInternalProjectsByKeyWork",
+    "parameters": [
+      {
+        "name": "key",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "session",
+        "in": "query",
+        "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+        "schema": {
+          "type": "string"
+        }
+      }
+    ],
+    "responses": {
+      "default": {
+        "description": "A refusal: an RFC 9457 problem of its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
+            }
+          }
+        }
+      },
+      "200": {
+        "description": "OK",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "oneOf": [
+                {
+                  "$ref": "#/components/schemas/ProjectRankOrderAnswer"
+                },
+                {
+                  "$ref": "#/components/schemas/ProjectWorkUnread"
+                }
+              ]
+            }
+          }
+        }
+      },
+      "304": {
+        "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body.",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "400": {
+        "description": "Bad Request",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/QueryKeyUnknownBodyProblem"
+                },
+                {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    "x-auth": "any",
+    "x-programs": [
+      "the Legion daemon",
+      "legion rank-readers"
+    ],
+    "x-refusal-codes": {
+      "APPROVE_ONLY_TOKEN": 403,
+      "AS_OF_TOKEN_NOT_SERVED": 403,
+      "BROKER_TOKEN_KEY_MISMATCH": 401,
+      "BROKER_TOKEN_NOT_ACTIVE": 401,
+      "BROKER_TOKEN_NOT_A_SESSION": 401,
+      "BROKER_TOKEN_PROOF_INVALID": 401,
+      "BROKER_TOKEN_RATE_LIMITED": 429,
+      "BROKER_UNAVAILABLE": 503,
+      "DEPLOYS_ONLY_TOKEN": 403,
+      "IDENTITY_ERROR": 500,
+      "INTERNAL": 500,
+      "INVALID_QUERY": 400,
+      "INVALID_UTF8": 400,
+      "NO_IDENTITY": 401,
+      "NUL_CHARACTER": 400,
+      "OIDC_ISSUER_UNAVAILABLE": 503,
+      "OIDC_TOKEN_INVALID": 401,
+      "PROJECT_NOT_FOUND": 404,
+      "PROOF_STORE_UNAVAILABLE": 503,
+      "QUERY_KEY_UNKNOWN": 400,
+      "READ_ONLY_TOKEN": 403,
+      "RESULTS_ONLY_TOKEN": 403,
+      "SIGNIN_UNAVAILABLE": 503,
+      "TOKEN_EXPIRED": 401,
+      "TOKEN_REVOKED": 401,
+      "TRANSACTION_TIMEOUT": 503,
+      "UNAUTHORIZED": 401
+    }
+  }
+}

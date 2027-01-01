@@ -115,6 +115,12 @@ var tourRefusals = map[string][]testserver.TourRefusal{
 		{Name: "no window", Change: refusalWithoutWindow, Code: apicode.SearchRecordsWindowOver24Hours},
 		{Name: "a window of 24 hours and one second", Change: refusalWindowOverADay, Code: apicode.SearchRecordsWindowOver24Hours},
 	},
+	"GET /api/internal/search-records": {
+		{Name: "an after that is no time and id", Change: refusalQuery("after", "yesterday"), Code: apicode.PositionInvalid},
+		{Name: "no window", Change: refusalWithoutWindow, Code: apicode.SearchRecordsWindowOver24Hours},
+		{Name: "a window of 24 hours and one second", Change: refusalWindowOverADay, Code: apicode.SearchRecordsWindowOver24Hours},
+		{Name: "an include that is not coverage", Change: refusalQuery("include", "everything"), Code: apicode.InvalidQuery},
+	},
 	"POST /api/v2/search-records/{id}/opened-hits": {
 		{Name: "an id that is no uuid", Change: refusalPath("id", "not-a-uuid"), Code: apicode.SearchRecordNotFound},
 		{Name: "another person's search", Change: refusalAsBob, Code: apicode.SearchRecordNotYours},
@@ -462,7 +468,7 @@ func v2RouteTourRefusalsAreListedOnTheirOperations(t *testing.T, table []core.Ap
 		tour := testserver.NewRouteTourServing(t, apptest.RegisterModules).Walking(table)
 		contract := testserver.NewTourContract(t)
 		tour.WalkRefusals(t, "tourRefusals", refusalGroup(tourRefusals, group, tourWalkGroups), first, tour.StepRoute, func(t *testing.T, tour *testserver.RouteTour, route core.ApiRouteForTest, request testserver.TourRequest, refusal testserver.TourRefusal) {
-			if refusal.ExplicitResponse && apitest.OpenAPIAt(contract.Document, "paths", route.Pattern,
+			if refusal.ExplicitResponse && apitest.OpenAPIAt(contract.At(route.Pattern).Document, "paths", route.Pattern,
 				strings.ToLower(route.Method), "responses", strconv.Itoa(refusal.Code.Status())) == nil {
 				t.Errorf("%s %s does not declare a response at %d", route.Method, route.Pattern, refusal.Code.Status())
 			}

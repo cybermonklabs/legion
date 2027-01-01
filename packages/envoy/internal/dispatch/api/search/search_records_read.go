@@ -217,42 +217,44 @@ func (s *Server) listSearchRecords(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	query := core.V2Query[searchRecordsQuery](r)
-	if err := searchRecordsWindowFits(query); err != nil {
+	page, err := s.searchRecordsAnswer(r, caller, core.V2Query[searchRecordsQuery](r))
+	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
+	}
+	core.WriteJSON(w, http.StatusOK, page)
+}
+
+func (s *Server) searchRecordsAnswer(r *http.Request, caller model.Actor, query searchRecordsQuery) (core.Page[searchRecordRead], error) {
+	none := core.Page[searchRecordRead]{}
+	if err := searchRecordsWindowFits(query); err != nil {
+		return none, err
 	}
 	after, err := readSearchedPosition(r, "after", query.After)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return none, err
 	}
 	before, err := readSearchedPosition(r, "before", query.Before)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return none, err
 	}
 	viewer, err := s.ViewerAt(r.Context(), caller)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return none, err
 	}
 	if after != nil {
 		if err := s.searchRecordsReach(r, *query.After, *after, viewer); err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
+			return none, err
 		}
 	}
 	records, total, err := s.pageOfSearchRecords(r.Context(), query, after, before, viewer)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return none, err
 	}
 	if err := s.readSearchRecordItems(r.Context(), caller, viewer, records); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return none, err
 	}
-	core.WriteJSON(w, http.StatusOK, core.NewPage(records, total, query.PageQuery))
+	return core.NewPage(records, total, query.PageQuery), nil
 }
 
 func (s *Server) searchRecordsReach(r *http.Request, raw string, after searchedPosition, viewer model.Viewer) error {

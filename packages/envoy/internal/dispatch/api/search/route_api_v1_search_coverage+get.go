@@ -34,7 +34,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"no kept schema is available. SEARCH_COVERAGE_FOLD_BEHIND returns no counts until the relevant unapplied marks or unfolded deltas are within the bound.",
 		embedqueue.CoverageDeltaBound()),
 	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
-		(&Server{Server: apiMoveServer}).searchCoverage(arg0, arg1)
+		(&Server{Server: apiMoveServer}).getSearchCoverage(arg0, arg1)
 	},
 	Successor: core.SuccessorIs(http.MethodGet, "/search-coverage"),
 	Read:      core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfNoHistoryForAPI},

@@ -45,6 +45,8 @@ func TestARowsPolicyKeepsEachGate(t *testing.T) {
 		"RefuseKey":              "a keyed hook that takes the server",
 		"KeyedFor":               "a keyed hook of the row",
 		"Successor":              "where the route moves, which the mount decides",
+		"Internal":               "the row's address under /api/internal, which the mount reads and no layer reads",
+		"OfRow":                  "the address that the row declares, which the mount stamps",
 		"StoresNothing":          "computed by routes() across rows",
 		"Columns":                "which kind of declaration mounted the route",
 		"TestHook":               "stamped by testHookRoutes",
@@ -146,7 +148,7 @@ func routeFromPolicy(method, pattern string, p core.Policy, query any, body core
 	}
 	row.BodyLimit = row.BodyLimitForAPI()
 	version := core.ApiV1
-	if strings.HasPrefix(pattern, core.VersionPrefix(core.ApiV2)+"/") || pattern == core.VersionPrefix(core.ApiV2) {
+	if strings.HasPrefix(pattern+"/", core.VersionPrefix(core.ApiV2)+"/") || strings.HasPrefix(pattern, core.InternalPrefix+"/") {
 		version = core.ApiV2
 	}
 	return core.ApiRoute{RouteRow: row, Version: version}

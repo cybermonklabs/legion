@@ -12,8 +12,13 @@ type Program string
 
 // The programs that call /api/internal.
 const (
-	AnyProgram   Program = "any program"
-	LegionDaemon Program = "the Legion daemon"
+	AnyProgram    Program = "any program"
+	LegionDaemon  Program = "the Legion daemon"
+	WebPage       Program = "the web page"
+	PrivacyStore  Program = "a store that holds a copy"
+	RankReaders   Program = "legion rank-readers"
+	SearchMeasure Program = "scripts/search-measure"
+	Operators     Program = "the operators"
 )
 
 // InternalAddress is the address of a row under InternalPrefix. An empty Method or Pattern is the
@@ -48,7 +53,7 @@ func (route ApiRoute) RowAddress() RowAddress {
 // public address and an internal one gives its public address at both, so a write that got no answer
 // at one of them gets its first answer at the other.
 func (route ApiRoute) KeyedAddress() (method, pattern string) {
-	if route.AtInternal() && route.Versions != OnlyInternal {
+	if route.AtSecondAddress() {
 		row := route.RowAddress()
 		return row.Method, VersionPrefix(route.Version) + row.Pattern
 	}
@@ -58,4 +63,9 @@ func (route ApiRoute) KeyedAddress() (method, pattern string) {
 // AtInternal says that the route is its row's mount under InternalPrefix.
 func (route ApiRoute) AtInternal() bool {
 	return strings.HasPrefix(route.Pattern, InternalPrefix+"/")
+}
+
+// AtSecondAddress says that the route is the internal address of a row that has a public one too.
+func (route ApiRoute) AtSecondAddress() bool {
+	return route.AtInternal() && route.Versions != OnlyInternal
 }
