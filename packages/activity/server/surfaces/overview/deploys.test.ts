@@ -166,15 +166,16 @@ const systemMirrorRead: Git = (args, signal, input) =>
 
 /**
  * A git for the step's rows: each mirror holds the history `build` wrote and nothing else, so the
- * walk the step asks for is answered from that history, with no process. Any other command runs
- * the real git. The `readAncestry` rows check the real git's walk against the same history.
+ * walk the step asks for is answered from that history, with no process. It throws on any other
+ * command, so a changed walk fails its rows instead of running the real git. The `readAncestry`
+ * rows check the real git's walk against the same history.
  */
 const walkWrittenHistory: Git = async (args, signal, input) => {
   signal.throwIfAborted();
   const [option, directory = "", ...command] = args;
   const parents = option === "-C" ? histories.get(directory) : undefined;
   if (parents === undefined || command.join(" ") !== "rev-list --parents --ignore-missing --stdin")
-    return systemMirrorRead(args, signal, input);
+    throw new Error(`the written history answers only the step's walk, not: git ${args.join(" ")}`);
   const listed = new Set<string>();
   const next = (input ?? "").split("\n").filter((id) => parents.has(id));
   for (let id = next.pop(); id !== undefined; id = next.pop())
@@ -846,7 +847,7 @@ test("a git that exits with an error leaves every merge of the repository not kn
   ).toEqual({
     deployed: null,
     affected: null,
-    reason: "the mirror does not hold the running build of a program",
+    reason: "git could not walk the repository's history in the mirror",
   });
   db.close();
 });
@@ -910,10 +911,52 @@ test("a walk that reaches a commit whose parent the mirror lacks leaves the repo
   const root = commit([], "root");
   const build = commit([root], "build");
   // Only a merge's own history reaches the missing parent; the real git still fails the walk.
-  const broken = commit(["d".repeat(40)], "a merge whose parent the mirror lacks");
-  const real = recorded(systemMirrorRead);
+  const missing = "d".repeat(40);
+  const broken = commit([missing], "a merge whose parent the mirror lacks");
+  const answers: { code: number; stderr: string }[] = [];
+  const real = recorded(async (args, rowSignal, input) => {
+    const answer = await systemMirrorRead(args, rowSignal, input);
+    answers.push(answer);
+    return answer;
+  });
   expect(await readAncestry(real.git, directory, [build], [root, broken], signal)).toBeNull();
   expect(real.calls).toHaveLength(1);
+  // The walk failed on the missing parent, not on an unreadable repository.
+  expect(answers[0]?.code).not.toBe(0);
+  expect(answers[0]?.stderr).toContain(missing);
+});
+
+test("a running build contains a commit it reaches only through a merge's second parent", async () => {
+  const directory = join(rowDirectory("second-parent"), "second-parent.git");
+  const commit = looseRepository(directory);
+  const root = commit([], "root");
+  // The merge the step asks about lies behind the build's second parent, and only there, so a
+  // walk that follows first parents alone does not reach it.
+  const merge = commit([root], "side work");
+  const side = commit([merge], "more side work");
+  const main = commit([root], "main work");
+  const build = commit([main, side], "merge side work into main");
+  histories.set(
+    directory,
+    new Map([
+      [root, []],
+      [merge, [root]],
+      [side, [merge]],
+      [main, [root]],
+      [build, [main, side]],
+    ])
+  );
+  const real = recorded(systemMirrorRead);
+  const answer = await readAncestry(real.git, directory, [build], [merge], signal);
+  expect(real.calls).toHaveLength(1);
+  expect(answer).toEqual({
+    reach: new Map([[build, new Set([build, main, side, merge, root])]]),
+    held: new Set([merge]),
+  });
+  // The written history the other rows walk follows second parents as the real git does.
+  expect(await readAncestry(walkWrittenHistory, directory, [build], [merge], signal)).toEqual(
+    answer
+  );
 });
 
 test("the step reads the running builds and merges of a repository with one git command", async () => {

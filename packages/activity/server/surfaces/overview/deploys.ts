@@ -100,6 +100,7 @@ export const notKnownReasons = {
   noMirror: "the mirror holds no copy of the repository",
   mirrorLacksMerge: "the mirror does not hold the merge commit",
   mirrorLacksBuild: "the mirror does not hold the running build of a program",
+  historyUnread: "git could not walk the repository's history in the mirror",
   noFolder: "a program of the repository is in no folder of it",
   foldersUnread: "the program folders could not be read at the deploy commit",
   outside: "a changed path lies outside every program folder",
@@ -273,9 +274,8 @@ function history(parents: ReadonlyMap<string, readonly string[]>, build: string)
  * `--ignore-missing` leaves out an ID the mirror does not hold, and the walk lists no ID of a
  * tree, blob or tag, so neither is a build or a held merge. Only commit IDs go to the command: a
  * ref name or a line such as `--not` on its `--stdin` would change what it walks. The walk fails
- * when a commit it reaches lacks a parent in the mirror, which only a damaged mirror can hold,
- * since a fetch stores connected history; the repository is then not known, as it was when the
- * walk of one build failed.
+ * when a commit it reaches lacks a parent in the mirror or cannot be read, which only a damaged
+ * mirror can hold, since a fetch stores connected history; the repository is then not known.
  */
 export async function readAncestry(
   git: Git,
@@ -471,7 +471,8 @@ export function deploysStep({
           mine.map(({ commit }) => commit),
           signal
         );
-        if (!builds.every((build) => ancestry?.reach.has(build)))
+        if (ancestry === null) state.reason ??= notKnownReasons.historyUnread;
+        else if (!builds.every((build) => ancestry.reach.has(build)))
           state.reason ??= notKnownReasons.mirrorLacksBuild;
         const reach = ancestry?.reach ?? new Map<string, Set<string>>();
         for (const merge of mine) {
