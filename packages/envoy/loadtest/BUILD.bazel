@@ -876,6 +876,29 @@ go_test(
     tools = ["jq"],
 )
 
+# gazelle:exclude copy_fill_rules_test.go
+# keep
+go_test(
+    name = "loadtest_copy_fill_rules_test",
+    size = "small",
+    srcs = [
+        "copy_fill_rules_test.go",
+        "testmain_test.go",
+    ],
+    data = ["common.sh"] + glob([
+        "cluster/*.sh",
+        "cluster/*.sql",
+    ]),
+    embed = [":loadtest_lib"],
+    services = ["postgres"],
+    tools = ["jq"],
+    deps = [
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/store/storetest",
+    ],
+)
+
 # gazelle:exclude copy_fill_compat_test.go
 # gazelle:exclude copy_fill_fixture_test.go
 # gazelle:exclude copy_fill_resume_test.go
