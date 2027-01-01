@@ -509,18 +509,48 @@ func TestKV_ARecordCarryingAnUnknownFieldStillDecodes(t *testing.T) {
 }
 
 // Every age is the KV timestamp's, the server's clock every pod shares, never the time a writer
-// put in the value: a record whose value claims to be an hour old still holds when the bucket wrote
-// it just now.
+// put in the value: a record an older build dated an hour back or an hour ahead holds, and stops a
+// delivery or answers, for as long as its age since the bucket wrote it says.
 func TestKV_AgesAreReadFromTheEntrysKVTimestamp(t *testing.T) {
 	kv := openTestBucket(t)
 	clock := newTestClock()
 	b := newTestKV(kv, "boot-b", clock)
-	key := b.Key("publish.abc", "ses_target")
-	value, _ := json.Marshal(map[string]any{"state": stateAttempted, "boot": "boot-a", "at": clock.Now().Add(-time.Hour).UnixMilli()})
-	if _, err := kv.Put(key, value); err != nil {
-		t.Fatalf("write boot-a's record: %v", err)
+	olderBuild := func(dedupeKey, state string, at time.Time) {
+		t.Helper()
+		value, _ := json.Marshal(map[string]any{"state": state, "boot": "boot-a", "at": at.UnixMilli()})
+		if _, err := kv.Put(b.Key(dedupeKey, "ses_target"), value); err != nil {
+			t.Fatalf("write boot-a's record of %s: %v", dedupeKey, err)
+		}
 	}
+	olderBuild("publish.abc", stateAttempted, clock.Now().Add(-time.Hour))
 	mustAttempt(t, b, "publish.abc", "ses_target", Deferred)
+
+	rows := []struct {
+		at                string
+		offset            time.Duration
+		delivered, answer string
+	}{
+		{"an hour back", -time.Hour, "publish.delivered-an-hour-back", "relay.stream.21"},
+		{"an hour ahead", time.Hour, "publish.delivered-an-hour-ahead", "relay.stream.22"},
+	}
+	for _, row := range rows {
+		olderBuild(row.delivered, stateDelivered, clock.Now().Add(row.offset))
+		olderBuild(row.answer, stateDelivered, clock.Now().Add(row.offset))
+	}
+	judged := func(when string, verdict Verdict, answered bool) {
+		t.Helper()
+		for _, row := range rows {
+			if attempt, err := b.Attempt(row.delivered, "ses_target"); err != nil || attempt.Verdict != verdict {
+				t.Errorf("Attempt of a delivered record dated %s, %s = %s, %v; want %s", row.at, when, attempt.Verdict, err, verdict)
+			}
+			if got, err := b.WasAnswered(row.answer, "ses_target"); err != nil || got != answered {
+				t.Errorf("WasAnswered of an answer dated %s, %s = %v, %v; want %v", row.at, when, got, err, answered)
+			}
+		}
+	}
+	judged("just written", Delivered, true)
+	clock.Advance(DeliveredAge + 5*time.Second)
+	judged("DeliveredAge and 5 s after its write", Proceed, false)
 }
 
 func TestKV_AWritersClockMinutesAheadOrBehindMovesNoTakeOverAndNoAnswersEnd(t *testing.T) {

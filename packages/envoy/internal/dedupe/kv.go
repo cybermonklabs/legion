@@ -111,15 +111,17 @@ func (l *KV) value(state string) []byte {
 }
 
 // Attempt writes an attempted record for the pair with Create. When the key holds a record it
-// reads it, aged from the server's timestamp of its last write (the entry's Created) on this
-// process's clock: delivered within DeliveredAge is Delivered; attempted by this boot is InFlight
-// while this process holds the attempt that wrote it (unsettled and younger than TakeoverAfter,
-// or kept and younger than AttemptedAge), and taken over otherwise; attempted by a boot GoneBoot
-// reports gone is taken over at once when that boot can settle nothing more, and Deferred for as
-// long as GoneBoot says it is still settling; attempted by another boot (or a record this build
-// cannot read) younger than TakeoverAfter is Deferred until it reaches that age; anything older
-// is taken over with Update at its revision, which is Proceed. Two Attempts of this process for
-// one pair run one after the other.
+// reads it: delivered within DeliveredAge is Delivered; attempted by this boot is InFlight while
+// this process holds the attempt that wrote it (unsettled and younger than TakeoverAfter, or
+// kept and younger than AttemptedAge, aged on this process's clock from when it made the
+// attempt), and taken over otherwise; attempted by a boot GoneBoot reports gone is taken over at
+// once when that boot can settle nothing more, and Deferred for as long as GoneBoot says it is
+// still settling; attempted by another boot (or a record this build cannot read) younger than
+// TakeoverAfter is Deferred until it reaches that age; anything older is taken over with Update
+// at its revision, which is Proceed. A delivered record, another boot's attempt and a record this
+// build cannot read are aged from the server's timestamp of the record's last write (the entry's
+// Created), on this process's clock. Two Attempts of this process for one pair run one after the
+// other.
 func (l *KV) Attempt(dedupeKey, sessionID string) (Attempt, error) {
 	pair := Key{DedupeKey: dedupeKey, SessionID: sessionID}
 	writing := l.claim(pair)
