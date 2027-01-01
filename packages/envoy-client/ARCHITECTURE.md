@@ -949,7 +949,10 @@ A `changed` that needs the host is taken in only once the host has answered, so 
 Until then it settles only the question about another list number, and takes back an end of the mark that is not yet being written: that end goes behind the `save` of the list, since the host's answer rests on the mark.
 The wait of a topic in `later` belongs to the topic: whichever follow of it is the newest keeps it, and an end goes at once and ends it.
 The first list after a move can put off or refuse a topic of the old path that no call of the library named: the one is saved as a follow without an answer, and the other is told.
-A topic in `added` is told only where the saved list lacks it, and `saved` does not name it for that.
+A topic in `added` is told only where the saved list lacks it or has it without a word to the agent, and `saved` does not name it for that.
+Where the agent has ended such a topic, the end goes out in `remove` behind that word.
+An answer that was lost is made up for by a `changed` first, which does not say what came from the old path.
+So the topics that a list brings without a word are saved with its place (`untold` in `at`), and the next `stored` to a `start` that has the word of the move ends that: what its `added` names of them is told.
 A removal that a newer answer has named outlasts such an answer: the topic is not told as added, its list is saved without it, and `saved` names the removal.
 
 A list is known by its log, its number and its `write`, since a log that lost its end gives the same number to another list.
@@ -1309,6 +1312,16 @@ A host with token functions of its own therefore hands on the client's token its
 A request without an answer ends after 20 seconds and goes again: where the host selects the path, none comes while the broker names no path.
 A token with the same rights leaves the connection as it is, and one with other rights replaces it before the caller hears of it.
 A connection that is lost while its replacement is being dialled brings no dial of its own.
+
+Session mail needs the new path, and role mail runs on both, so `openSessionMail` alone has the sign-in look at the path of a token (`need` in `mail-connection.ts`, `mail-path.ts`).
+A token that names neither a path nor a reason names the old one, and one with a reason alone names none that is known.
+Neither opens a connection, and neither is handed to a connection that stands or says anything about its rights: the connection goes on until it ends.
+Once it is down, such a token closes the client, which would else dial by itself with the token of before (`#closeOnOtherPath` in `mail-links.ts`).
+Where the path is not known, that token is dropped, and another is asked for after 5, 10, 20 and every 30 seconds.
+The host hears each reason once until a connection stands, and after two minutes that its mail stands still.
+On the old path the session is over for this object: it asks for nothing more, tells no standstill, and lets each `save` that waits go on.
+`old-path` names the changes without an answer in the order in which the host said them (`session-unanswered.ts`), and none whose answer is being saved.
+Across topics that order can differ for words that the library made itself, since a word of a topic never comes before an older one of the same topic.
 
 `handledBefore` can be a promise, so that a session that takes the place of another in one program opens before that one has ended.
 The session is present and claims its roles meanwhile, and its first list waits, so no message comes before the ids of those that the earlier session has handled.

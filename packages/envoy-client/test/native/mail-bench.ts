@@ -4,7 +4,7 @@ import {
   type NativeHeaders,
   tokenAnswerContextId,
 } from "@legion/contracts/envoy-native";
-import { headers, type NatsConnection } from "@nats-io/nats-core";
+import { errors, headers, type NatsConnection } from "@nats-io/nats-core";
 import type {
   HostWord,
   SessionMailHost,
@@ -43,6 +43,7 @@ export class Bench {
   presence: Partial<EnvoyPresence> = {};
   saved: Partial<SessionMailOptions> = {};
   save: (news: SessionNews) => Promise<void> = async () => {};
+  wholeList: SessionMailHost["wholeList"] = async () => [];
   onGive: () => void = () => {};
   beforeSignIn: () => Promise<void> = async () => {};
   refresh: (signal: AbortSignal) => Promise<boolean> = async () => true;
@@ -106,7 +107,7 @@ export class Bench {
         this.news.push(news);
         await this.save(news);
       },
-      wholeList: async () => [],
+      wholeList: () => this.wholeList(),
     };
     return {
       session: SESSION,
@@ -119,9 +120,7 @@ export class Bench {
       presence: () => this.#presence(),
       signIn: async () => {
         await this.beforeSignIn();
-        const connection = this.hub.connect();
-        this.#connection = connection;
-        this.#listen(this.#rights);
+        const connection = this.dial();
         const rights = this.#rights;
         return {
           connection,
@@ -135,6 +134,13 @@ export class Bench {
         };
       },
     };
+  }
+
+  dial(): NatsConnection {
+    const connection = this.hub.connect();
+    this.#connection = connection;
+    this.#listen(this.#rights);
+    return connection;
   }
 
   session(): SessionMail {
@@ -199,6 +205,10 @@ export class Bench {
     if (answer === undefined) throw new Error(`no open ${text}`);
     this.open.delete(text);
     answer(word);
+  }
+
+  refuse(): void {
+    this.#connection?.report(new errors.AuthorizationError("'Authorization Violation'"));
   }
 
   break(): void {
