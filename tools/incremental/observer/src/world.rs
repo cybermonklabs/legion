@@ -24,7 +24,7 @@ use crate::mem::{Through, Whose};
 use crate::name::{Place, There, Turn};
 use crate::opens::{self, Opens};
 use crate::order::{self, Done, Heard, Order, Places};
-use crate::own::{Before, Doer, Owned, Owner, below, join, number_of, split, ups};
+use crate::own::{Before, Doer, Found, Owned, Owner, below, join, number_of, split, ups};
 use crate::races::{self, Look as Looked};
 use crate::span::{By, FILE, GONE, Gap, Item, LINK, Mark, NAMES, READ, RUN, SHARED, Spans, UNKNOWN, WRITE, right};
 use crate::{Ask, Digest, Fact, Got, Raced, Seen, Settings, Way, mem, net};
@@ -2774,8 +2774,9 @@ impl World {
         }
     }
 
-    /// The same for a call that was to make what the recorder did not find there. What its thread gets must be what it would have made.
-    fn made(&self, asks: &Asks, path: &[u8], refuses: bool, gave: Option<i64>) {
+    /// The same for a call that was to make what the recorder did not find there. What its thread gets must be what it would have made. `found`
+    /// is what another call of the work found there since, before it did anything itself: it can have emptied the file by now.
+    fn made(&self, asks: &Asks, path: &[u8], refuses: bool, found: Option<Found>, gave: Option<i64>) {
         let what = match gave {
             None => "nobody could see whether the kernel made it for this call",
             Some(gave) if refuses && [-i64::from(EEXIST), -i64::from(EADDRINUSE)].contains(&gave) => {
@@ -2790,16 +2791,16 @@ impl World {
             Some(gave) if gave < 0 && answer::stat(path, true).is_err() => return,
             // An empty file is what the call would have made, whoever made it. Its thread has not gone on, so it wrote nothing yet. What is
             // at the path can be another file by now than the one that the thread got.
-            Some(gave) => match (mem::held_file(asks.call.tid, gave), answer::stat(path, true)) {
-                (Ok(its), Ok(there))
-                    if its.st_mode & S_IFMT == S_IFREG
-                        && its.st_size == 0
-                        && (its.st_dev, its.st_ino) == (there.st_dev, there.st_ino) =>
-                {
+            Some(gave) => {
+                let there = found.or_else(|| answer::stat(path, true).ok().map(Found::from));
+                let is_its = |there: &Found| {
+                    mem::held_file(asks.call.tid, gave).is_ok_and(|its| Found::from(its).number == there.number)
+                };
+                if there.is_some_and(|there| there.is_empty_file && is_its(&there)) {
                     return;
                 }
-                _ => "somebody else made it or changed it right at a call that was to make it",
-            },
+                "somebody else made it or changed it right at a call that was to make it"
+            }
         };
         self.state().spans.gap(asks.by, "moved", path, what.to_owned());
     }
@@ -2835,8 +2836,9 @@ impl World {
                 What::Stays { path, errors } => self.stayed(asks.by, path, errors, gave),
                 What::Changes { path, change, were } => self.changed(asks.by, path, *change, were, gave),
                 What::Makes { path, refuses, change } => {
+                    let found = self.state().owned.found(*change);
                     self.hears(asks.by, path, *change, gave);
-                    self.made(asks, path, *refuses, gave);
+                    self.made(asks, path, *refuses, found, gave);
                 }
             }
         });

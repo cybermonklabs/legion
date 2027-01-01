@@ -222,7 +222,7 @@ lacked something, it can have missed more than that one look. So then it is the 
 
 | Way | Where | What it costs |
 | --- | --- | --- |
-| seccomp user notification | Linux 5.19 and later, unless a container refuses `close_range`: this pod and a native build Job | 5.5 µs a stopped call on Linux 6.6 and later, 13 µs before |
+| seccomp user notification | Linux 5.19 and later, unless a container refuses `close_range` | 5.5 µs a stopped call on Linux 6.6 and later, 13 µs before |
 | `ptrace` with the same filter | also an older Linux, and gVisor, where notification is refused | 13 µs, 21 µs on gVisor |
 
 That is the stop alone. What the recorder does in it comes on top: 20 to 30 µs of its processor time for a call on average, and about as
@@ -252,6 +252,12 @@ work, and not how long the work is**. The aim is at most 10 % by the clock for e
   the time. More threads do not help: two serve all units of one plug-in, from four units at once on they are busy all the time, and more of them wait
   for each other (4 threads 82 s, 8 threads 88 s, 16 threads 108 s). So such work is to be kept by what its own language says of it,
   as the plug-in for Go tests does.
+
+Where the kernel can refuse a call that changes something, its thread stops once more behind it. Against the recorder that did this for
+fewer calls, the 153 Go tests have 7,008 more stops of 3.19 million, and the Lean module 27. By the clock the module takes between 1 % less
+and 2.5 % more than with that recorder, and for the Go tests eight rounds by turns gave no verdict. Where such a call is refused and another
+thread used the same place meanwhile, the record has a gap. That never came in these Go tests, in the Lean module and in the 95 files under
+Bun.
 
 Nobody has the recorder on who does not ask for it.
 
@@ -362,10 +368,10 @@ goes on. Six looks (a stat, a read, a listing, a link on the way, a directory ab
 recorder's yes and the kernel's answer until the other unit has made its change. `PAIRS=20000 PAIRS_FROM=1 cargo test --test
 pairs by_chance` takes other pairs than the 400 of each run, and says for each one that fails how to run it again.
 
-`src/refused.rs` does the same for what the kernel refuses: two or three calls of a unit for one name, each with each answer of the
+`src/refused.rs` does the same for what the kernel refuses or gives: two or three calls of a unit for one name, each with each answer of the
 kernel, and somebody else who writes there at each moment. What is right it asks of the kernel: the same calls, alone, at each start at
 which the record holds. A run takes the orders in which a planted fault was found, and a fixed share of the others.
-`REFUSED_PART=1/48 cargo test --lib refused::` takes all orders of the first of 48 parts.
+`REFUSED_PART=1/48 cargo test --lib refused::` takes the first of 48 parts of all orders, and of forty for each group of three calls.
 
 ## What it does not do
 

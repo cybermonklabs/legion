@@ -85,6 +85,32 @@ struct Open {
     before: Before,
     /// Whether another call of the work used what counts since it, or changed something there.
     is_used: Cell<bool>,
+    /// What the first such call found at the first of its names. The kernel was through with this one by then ([`crate::order`]), and that one
+    /// had done nothing yet.
+    found: Cell<Option<Found>>,
+}
+
+/// Which file is at a place, by its device and its inode, and whether that is an empty one.
+#[derive(Clone, Copy)]
+pub struct Found {
+    pub number: (u64, u64),
+    pub is_empty_file: bool,
+}
+
+impl From<stat64> for Found {
+    fn from(there: stat64) -> Self {
+        let is_empty_file = there.st_mode & S_IFMT == S_IFREG && there.st_size == 0;
+        Self { number: (there.st_dev, there.st_ino), is_empty_file }
+    }
+}
+
+impl Open {
+    fn comes_another(&self) {
+        self.is_used.set(true);
+        if self.found.get().is_none() {
+            self.found.set(answer::stat(&self.before.at[0], true).ok().map(Found::from));
+        }
+    }
 }
 
 impl Made {
@@ -756,8 +782,13 @@ impl Owned {
             moments[1] = self.moment(at, before.by);
         }
         let number = self.tick();
-        self.open.push(Open { number, before, is_used: Cell::new(false) });
+        self.open.push(Open { number, before, is_used: Cell::new(false), found: Cell::new(None) });
         number
+    }
+
+    /// What was at the place of the call with this number before any other call of the work did something there, where one came.
+    pub fn found(&self, number: usize) -> Option<Found> {
+        self.open.iter().find(|one| one.number == number)?.found.get()
     }
 
     /// Whether the kernel made the call with this number. If it did not, nothing of that counts any more: else what somebody else puts
@@ -801,7 +832,7 @@ impl Owned {
     fn uses(&self, name: &[u8]) {
         for one in &self.open {
             if one.before.at.iter().any(|at| below(name, at)) {
-                one.is_used.set(true);
+                one.comes_another();
             }
         }
     }
@@ -811,7 +842,7 @@ impl Owned {
         self.uses(name);
         for one in &self.open {
             if one.before.at.iter().any(|at| below(at, name)) {
-                one.is_used.set(true);
+                one.comes_another();
             }
         }
     }

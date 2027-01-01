@@ -292,6 +292,8 @@ impl Shared {
         if self.is_hasty && (waits || does.is_some() || told.is_some()) {
             self.hold_fast(call.id);
         }
+        #[cfg(test)]
+        crate::killed::kills(&taken);
         crate::span::answers();
         self.hand_over.answers();
         // ENOENT here: the caller died in the meantime, or a signal ended its wait, so its call never ran.
