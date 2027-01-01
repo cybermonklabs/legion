@@ -1,6 +1,6 @@
 {
   "post": {
-    "description": "Take a task at its saved readiness revision. Use @plan for the issue's plan task. The proven executing daemon supplies the durable request ID. For another issue's work it names its active team issue and confirms capability for the source repository and role. An exact retry returns the current grant.",
+    "description": "Take a task at its saved readiness revision. Use @plan for the issue's plan task. The proven executing daemon supplies the durable request ID. For another issue's work it names its active team issue and confirms capability for the source repository and role. An exact retry returns the current grant. A limited member, including one using a personal agent token, gets 403 RESTRICTED_MEMBER before a row is read, unless an earlier check refuses them.",
     "operationId": "postApiV2IssuesByKeyTasksByTaskTake",
     "parameters": [
       {
@@ -145,6 +145,7 @@
       "REQUEST_BODIES_BUSY": 503,
       "REQUEST_BODY_UNREADABLE": 400,
       "REQUEST_TOO_LARGE": 413,
+      "RESTRICTED_MEMBER": 403,
       "RESULTS_ONLY_TOKEN": 403,
       "RUN_REPORT_CONFLICT": 409,
       "RUN_REPORT_FORBIDDEN": 403,

@@ -651,7 +651,9 @@ var documentedCalls = map[string]documentedCall{
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
 			return errorOf(c.TaskLaunchText(ctx, callLaunch, "session", callProof))
 		},
-		routes: []string{"GET /api/v2/issues/{key}/runs/{run}/launches/{number}"},
+		answer:   map[string]any{"task_text.text": "Build the change."},
+		routes:   []string{"GET /api/v2/issues/{key}/runs/{run}/launches/{number}"},
+		refusals: []string{"RUN_REPORT_CONFLICT", "RUN_REPORT_FORBIDDEN", "RUN_REPORT_NOT_FOUND"},
 	},
 	"CloseTaskRelease": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, d *apiDocument) error {
@@ -784,7 +786,8 @@ var fieldExceptions = map[exception]map[string][]string{
 			"Actor owner proven",
 			"ArtifactApprovalWithTrees ask_id at by kind reason seq version waiting_on",
 			"ArtifactBlock attributes block_id",
-			"ArtifactV2 approval role",
+			"ArtifactReadV2 approval role",
+			"ArtifactV2 role",
 			"AskV2 resolution",
 			"AskAnswerWithTrees id",
 			"AttemptLaunch agent_key binding_id placement report_write_route result role_type scope_ended_at session",
@@ -905,6 +908,7 @@ var ownStructs = map[string][]string{
 		"dispatch.versionBlocksResponse",
 		"unnamed ActorInput",
 		"unnamed ArtifactUploadV2WithWriteAdviceOrDocumentWriteAdvice",
+		"unnamed ArtifactReadV2",
 		"unnamed ArtifactV2",
 		"unnamed ArtifactVersionText",
 		"unnamed AskResolutionWithTrees",

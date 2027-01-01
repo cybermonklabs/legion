@@ -135,6 +135,9 @@ func TestARecordThatCannotBeReadIsNotAbsent(t *testing.T) {
 	if record, err := stores.Leases.Read(testwait.Context(t), "nobody"); err != nil || record.Found {
 		t.Errorf("a key that nobody wrote is read as %+v (%v), want none", record, err)
 	}
+	if record, err := stores.Leases.Read(testwait.Context(t), "ACME.reviewer"); !errors.Is(err, rolelease.ErrUnreadable) {
+		t.Errorf("a record in a block that does not open is read as %+v (%v), want %v", record, err, rolelease.ErrUnreadable)
+	}
 	world := storetest.NewWorldOn(time.Now)
 	mine := world.Stores()
 	mine.Leases = stores.Leases
@@ -301,7 +304,6 @@ func TestAStreamWithoutALeader(t *testing.T) {
 		if _, fails := calls[got.what]; fails && got.err == nil {
 			t.Errorf("%s: it worked without a leader", got.what)
 		}
-		// A call without an answer returns just after its five seconds, and one more try would end just after six.
 		if got.took > 6*time.Second {
 			t.Errorf("%s: without a leader it took %s", got.what, got.took)
 		}

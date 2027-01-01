@@ -1,6 +1,12 @@
-import { AGENT_TOPIC_PREFIX, ROLE_TOPIC_PREFIX, topicForms } from "@legion/contracts";
+import {
+  AGENT_TOPIC_PREFIX,
+  perSessionForm,
+  ROLE_TOPIC_PREFIX,
+  topicForms,
+} from "@legion/contracts";
 import {
   DISPATCH_AGENT_PREFIX,
+  ENVOY_NOTICE_PREFIX,
   GITHUB_MERGE_STATE_PREFIX,
   type SessionCallRefusal,
   type SessionListChange,
@@ -46,6 +52,9 @@ export const isClosedLane = (topic: string): boolean =>
   !topic.startsWith(OPEN_LANE) && CLOSED_LANES.some((lane) => topic.startsWith(lane));
 
 function isOwnName(session: string, topic: string): boolean {
+  if (topic.startsWith(`${GITHUB_MERGE_STATE_PREFIX}${session}.`)) return true;
+  const lanes = [`${DISPATCH_AGENT_PREFIX}*.${session}`, `${ENVOY_NOTICE_PREFIX}*.${session}`];
+  if (perSessionForm(topic)?.session === session || lanes.includes(topic)) return true;
   return topicForms(topic)
     .filter((form) => form.startsWith(AGENT_TOPIC_PREFIX))
     .map((form) => form.slice(AGENT_TOPIC_PREFIX.length))
@@ -58,7 +67,6 @@ function reasonOf(
   topic: string
 ): SessionTopicRefusal | "own" | undefined {
   const tokens = topic.split(".");
-  if (isOwnName(session, topic)) return "own";
   if (
     /\s|\p{Cc}/u.test(topic) ||
     tokens.some(
@@ -69,10 +77,12 @@ function reasonOf(
     )
   )
     return { topic, reason: "not_a_topic" };
+  if (isOwnName(session, topic)) return "own";
   const [name = "*", ...before] = tokens.slice(2).reverse();
   if (topic.startsWith(AGENT_TOPIC_PREFIX) && before.length <= 1 && !["*", ">"].includes(name))
     return { topic, reason: "name_of_another_session" };
-  if (isClosedLane(topic)) return { topic, reason: "private_lane" };
+  if (topic.startsWith(AGENT_TOPIC_PREFIX) || isClosedLane(topic))
+    return { topic, reason: "private_lane" };
   const rule = topicRules.get(topic);
   return rule !== undefined && "refused" in rule
     ? {

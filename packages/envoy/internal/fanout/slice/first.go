@@ -123,7 +123,7 @@ func (c *core) judge(s *session, newest storedEntry, err error) {
 		c.doubt(s)
 	default:
 		if newest.damaged {
-			c.tellDamaged(s)
+			c.tellDamaged(s, due{})
 		}
 		c.judged(s, newest)
 	}
@@ -194,22 +194,23 @@ func (l StoredList) asEntry() look.Entry {
 }
 
 func (c *core) oweRowLost(s *session) bool {
-	if s.owesRowLost() {
-		return true
-	}
-	next := route.Message{LogID: c.logID, Seq: c.front.p.LogSeq + 1}
-	if len(s.open) > 0 {
-		next = s.open[0].m
-	}
-	list, ok := s.listAt(max(next.Seq, c.applied))
-	if !ok {
-		return false
-	}
-	gap := c.ownGap(s, list, native.FanoutGap{Reason: native.FanoutGapRowLost, Since: look.NewJudge().RowLostSince(c.now())}, next, nil)
+	gap := s.rowLostGap()
 	if gap == nil {
-		return false
+		next := route.Message{LogID: c.logID, Seq: c.front.p.LogSeq + 1}
+		if len(s.open) > 0 {
+			next = s.open[0].m
+		}
+		list, ok := s.listAt(max(next.Seq, c.applied))
+		if !ok {
+			return false
+		}
+		gap = c.ownGap(s, list, native.FanoutGap{Reason: native.FanoutGapRowLost, Since: look.NewJudge().RowLostSince(c.now())}, next, nil)
+		if gap == nil {
+			return false
+		}
+		gap.byID = true
+		s.open = slices.Insert(s.open, 0, gap)
 	}
-	gap.byID = true
 	var replaced []*openCopy
 	s.open = slices.DeleteFunc(s.open, func(o *openCopy) bool {
 		broken := o.gap().Reason == native.FanoutGapListChainBroken
@@ -218,14 +219,13 @@ func (c *core) oweRowLost(s *session) bool {
 		}
 		return broken
 	})
-	for i, o := range replaced {
-		if i == 0 {
+	for _, o := range replaced {
+		if gap.work == nil && gap.owed == nil {
 			gap.work, gap.owed = o.work, o.owed
 		} else {
 			c.complete(s, due{work: o.work, owed: o.owed})
 		}
 	}
-	s.open = slices.Insert(s.open, 0, gap)
 	return true
 }
 

@@ -678,6 +678,25 @@ func TestTheRoutersNoRouteAnswerReadsTheSameInEitherForm(t *testing.T) {
 	}
 }
 
+func TestTheProjectReadKeepsTheCodeAndTheTextOfAProblem(t *testing.T) {
+	t.Parallel()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/problem+json")
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = io.WriteString(w, `{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#project_not_found",`+
+			`"title":"Not Found","status":404,"detail":"project not found","code":"PROJECT_NOT_FOUND","error":"project not found"}`)
+	}))
+	defer server.Close()
+	client := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil))
+
+	err := client.CheckProjectRead(t.Context(), "ACME")
+	var refusal *Error
+	if !errors.As(err, &refusal) || refusal.Status != http.StatusNotFound ||
+		refusal.Code != ProjectNotFound || refusal.Message != "project not found" {
+		t.Fatalf("the read of a project answered as a problem = %v, want 404 %s: project not found", err, ProjectNotFound)
+	}
+}
+
 // A report in the workflow snapshot names the time Dispatch received it only from a Dispatch that
 // sends received_at: the snapshot of an older Dispatch has no such key, and the daemon reads the time
 // as absent, never as a zero time. A receipt without the time, such as the daemon builds for an

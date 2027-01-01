@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/slice/starting.go b/packages/envoy/internal/fanout/slice/starting.go
 --- a/packages/envoy/internal/fanout/slice/starting.go
 +++ b/packages/envoy/internal/fanout/slice/starting.go
-@@ -230,7 +230,6 @@
+@@ -231,7 +231,6 @@
  		c.endStart(s)
  		return
  	}

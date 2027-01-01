@@ -27,7 +27,6 @@ func TestDeliveryStateTaskResolutionUsesOnlyItsReadOnlySnapshot(t *testing.T) {
 	}
 	source := appendEvent(t, database, events.NewBroker(), model.Event{IssueKey: new("T-1"), Project: "TT", Type: report.TaskChangedEvent,
 		Actor: model.Actor{Kind: "system", ID: "source"}, Payload: report.TaskChanged{Task: "work"}})
-	activateStateOnly(t, database)
 	fingerprint := func() string {
 		t.Helper()
 		var value string
