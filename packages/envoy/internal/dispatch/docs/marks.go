@@ -120,7 +120,7 @@ func (s *Service) MarkQuote(ctx context.Context, artifactID string, mark MarkSpe
 	if mark.Kind == MarkComment {
 		ctx = commentMarkOperation(ctx)
 	}
-	err := s.applyLive(ctx, artifactID, mark.By, func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error {
+	err := s.applyLiveOperation(ctx, artifactID, mark.By, liveWriteOptions{marksAlone: new(true)}, withoutPrevious(func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error {
 		fragment := doc.GetXmlFragment(fragmentName)
 		valid, err := startTree(current, doc)
 		if err != nil {
@@ -144,7 +144,7 @@ func (s *Service) MarkQuote(ctx context.Context, artifactID string, mark MarkSpe
 			_, markErr = markQuoteInTxn(txn, fragment, tree, quote, occurrence, nil, mark)
 		})
 		return markErr
-	})
+	}))
 	if err != nil {
 		return Anchored{}, err
 	}
@@ -364,7 +364,8 @@ func (s *Service) RejectDeletedCommentSuggestion(ctx context.Context, artifactID
 
 func (s *Service) applySuggestion(ctx context.Context, artifactID, commentID, id, replaceWith string, actor model.Actor, accept bool) (string, error) {
 	var kind string
-	err := s.applyLiveOperation(ctx, artifactID, actor, liveWriteOptions{decidedComment: commentID}, withoutPrevious(func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error {
+	var marksAlone bool
+	err := s.applyLiveOperation(ctx, artifactID, actor, liveWriteOptions{decidedComment: commentID, marksAlone: &marksAlone}, withoutPrevious(func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error {
 		fragment := doc.GetXmlFragment(fragmentName)
 		since := authoredClock(ctx, artifactID, doc)
 		valid, err := startTree(current, doc)
@@ -383,6 +384,7 @@ func (s *Service) applySuggestion(ctx context.Context, artifactID, commentID, id
 		}
 
 		splice := (accept && (kind == "replace" || kind == "delete")) || (!accept && kind == "insert")
+		marksAlone = !splice
 		if !splice {
 			var unmarkErr error
 			transact(func(txn *crdt.Transaction) {

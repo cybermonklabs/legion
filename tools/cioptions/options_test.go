@@ -192,28 +192,22 @@ func workflowInvocations(script string) ([]workflowInvocation, error) {
 	}
 
 	source := func(node syntax.Node) string { return script[node.Pos().Offset():node.End().Offset()] }
-	keepsNoAnalysis := []string{"shutdown", "info", "version", "help", "clean", "license"}
-	analyses := func(call *syntax.CallExpr) bool {
-		args := call.Args
-		for len(args) > 0 && (shellWord(args[0]) == "command" || shellWord(args[0]) == "--") {
-			args = args[1:]
+	isBazel := func(word *syntax.Word) bool {
+		executable := filepath.Base(shellWord(word))
+		return executable == "bazel" || executable == "bazelisk"
+	}
+	bazelArgs := func(call *syntax.CallExpr) ([]*syntax.Word, error) {
+		i := slices.IndexFunc(call.Args, isBazel)
+		if i < 0 {
+			return nil, nil
 		}
-		if len(args) > 0 && shellWord(args[0]) == "timeout" {
-			args = args[1:]
-			for len(args) > 0 && strings.HasPrefix(shellWord(args[0]), "-") {
-				args = args[1:]
-			}
-			if len(args) > 0 {
-				args = args[1:]
-			}
+		switch prefix := call.Args[:i]; {
+		case len(prefix) == 0,
+			len(prefix) == 1 && shellWord(prefix[0]) == "command",
+			len(prefix) == 2 && shellWord(prefix[0]) == "command" && shellWord(prefix[1]) == "--":
+			return call.Args[i:], nil
 		}
-		if len(args) == 0 {
-			return false
-		}
-		if executable := filepath.Base(shellWord(args[0])); executable != "bazel" && executable != "bazelisk" {
-			return false
-		}
-		return len(args) < 2 || !slices.Contains(keepsNoAnalysis, shellWord(args[1]))
+		return nil, fmt.Errorf("cannot read the Bazel command at %s", call.Args[i].Pos())
 	}
 	phasesLoop := func(loop *syntax.ForClause) bool {
 		iter, ok := loop.Loop.(*syntax.WordIter)
@@ -242,7 +236,7 @@ func workflowInvocations(script string) ([]workflowInvocation, error) {
 						alone = false
 					}
 				case *syntax.CallExpr:
-					if n.Pos().After(call.Pos()) && analyses(n) {
+					if n.Pos().After(call.Pos()) && slices.ContainsFunc(n.Args, isBazel) {
 						alone = false
 					}
 				case *syntax.ForClause:
@@ -279,21 +273,11 @@ func workflowInvocations(script string) ([]workflowInvocation, error) {
 				err = fmt.Errorf("cannot account for use of %s at %s", n.Value, n.Pos())
 			}
 		case *syntax.CallExpr:
-			// These flags affect execution. A Bash declaration can shadow the array instead.
 			if appendsOnlyExecutionFlags(n, testAlone[n]) {
 				return false
 			}
-			args := n.Args
-			if len(args) > 0 && shellWord(args[0]) == "command" {
-				args = args[1:]
-				if len(args) > 0 && shellWord(args[0]) == "--" {
-					args = args[1:]
-				}
-			}
-			if len(args) == 0 {
-				break
-			}
-			if executable := filepath.Base(shellWord(args[0])); executable != "bazel" && executable != "bazelisk" {
+			var args []*syntax.Word
+			if args, err = bazelArgs(n); err != nil || args == nil {
 				break
 			}
 			var verb string
@@ -795,12 +779,15 @@ func TestFlagsThatDropTheAnalysisStandOnlyWhereBazelTestRunsAlone(t *testing.T) 
 	const before = "phases=(test-build test build)\n"
 	const dropping = "bazel_flags+=(--notrack_incremental_state --discard_analysis_cache --nokeep_state_after_build)"
 	const afterLoop = "if [[ $result == 0 && -n ${LEGION_PACKAGE_TESTS:-} ]]; then\n"
+	const loop = "for phase in \"${phases[@]}\"; do\n"
+	const ownBuild = `bazel build "${bazel_flags[@]}" "$patterns" --build_tag_filters=-manual`
+	const ownBuildEnd = "|| status=$?"
 	for _, workflow := range ciWorkflows {
 		files := readCIFiles(t)
 		text := files[workflow]
 		if strings.Count(text, alone) != 1 || strings.Count(text, before) != 1 || strings.Count(text, dropping) != 1 ||
-			strings.Count(text, afterLoop) != 1 {
-			t.Fatalf("%s: could not find the phases, the flags that drop the analysis and the end of the loop over the phases", workflow)
+			strings.Count(text, afterLoop) != 1 || strings.Count(text, loop) != 1 || strings.Count(text, ownBuild) != 1 {
+			t.Fatalf("%s: could not find the phases, the flags that drop the analysis, the loop over the phases and its build", workflow)
 		}
 		indentOf := func(line string) string {
 			return text[strings.LastIndex(text[:strings.Index(text, line)], "\n")+1 : strings.Index(text, line)]
@@ -809,6 +796,8 @@ func TestFlagsThatDropTheAnalysisStandOnlyWhereBazelTestRunsAlone(t *testing.T) 
 		after := func(command string) string {
 			return strings.Replace(text, afterLoop, command+"\n"+indentOf(afterLoop)+afterLoop, 1)
 		}
+		build := text[strings.Index(text, ownBuild):]
+		build = build[:strings.Index(build, ownBuildEnd)+len(ownBuildEnd)]
 		for _, example := range []struct {
 			name, text string
 			wantError  bool
@@ -821,9 +810,13 @@ func TestFlagsThatDropTheAnalysisStandOnlyWhereBazelTestRunsAlone(t *testing.T) 
 			{"after phases=(test test)", strings.Replace(text, alone, "phases=(test test)\n", 1), true},
 			{"before phases+=(build)", strings.Replace(text, dropping, dropping+"\n"+indent+"phases+=(build)", 1), true},
 			{"before phases[1]=build", strings.Replace(text, dropping, dropping+"\n"+indent+"phases[1]=build", 1), true},
-			{"before a bazel build after the loop", after(`bazel build "${bazel_flags[@]}" "$patterns"`), true},
+			{"before a copy of the loop's build after the loop", after(build), true},
 			{"before a timed bazel build after the loop", after("timeout 600s bazel build //..."), true},
-			{"before a timed bazel info after the loop", after("timeout 30s bazel info release"), false},
+			{"before a bazel build with a kill delay after the loop", after("timeout -k 5s 600s bazel build //..."), true},
+			{"before a bazel build under env after the loop", after("env X=1 bazel build //..."), true},
+			{"before a wrapped bazel build after the loop", after("retry bazel build //..."), true},
+			{"before a timed bazel info after the loop", after("timeout 30s bazel info release"), true},
+			{"with a timed bazel build in the loop", strings.Replace(text, loop, loop+indentOf(loop)+"  timeout 600s bazel build //...\n", 1), true},
 		} {
 			files[workflow] = example.text
 			if found := analysisDifferences(files, workflow); (len(found) > 0) != example.wantError {
