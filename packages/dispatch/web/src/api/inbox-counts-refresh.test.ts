@@ -1,13 +1,12 @@
 import { expect, spyOn, test } from "bun:test";
+import type { DispatchEvent } from "@legion/contracts";
 import { focusManager, hashKey, QueryClient, QueryObserver } from "@tanstack/react-query";
-
 import { appQueryClient } from "../__tests__/app-query-client";
 import { settle } from "../__tests__/fake-clock";
 import { api } from "./client";
 import { eventRefreshTargets } from "./event-refresh";
 import { myRepliesKey, projectAsksWaitingCountQuery, sessionAskCountsQuery } from "./queries";
 import { refreshQueries } from "./query-refresh";
-import type { DispatchEvent } from "./types";
 
 const COUNT_KEYS = [
   projectAsksWaitingCountQuery("CORE").queryKey,

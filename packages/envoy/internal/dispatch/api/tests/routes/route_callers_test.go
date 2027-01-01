@@ -16,8 +16,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/access"
@@ -182,7 +181,7 @@ func TestRegisterRefusesARouteWithNoCallerRule(t *testing.T) {
 		versions []string
 		change   func(*core.RouteRowForTest)
 	}{
-		{"a row file's row with no rule", "POST /search-records/{id}/opened-hits", []string{"/api/v1", "/api/v2"}, func(row *core.RouteRowForTest) { row.Caller = core.CallerRuleForTest{} }},
+		{"a row file's row with no rule", "POST /delivery-rank", []string{"/api/v1", "/api/v2"}, func(row *core.RouteRowForTest) { row.Caller = core.CallerRuleForTest{} }},
 		{"a keyed write that admits no credential", "POST /going-requests", []string{"/api/v2"}, func(row *core.RouteRowForTest) {
 			row.Caller = core.CallerRuleForTest{Kind: core.CallerNoneForTest}
 		}},
@@ -318,15 +317,15 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 	session := func(id string) core.ResolvedCallerForTest {
 		return *core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{Actor: model.Actor{Kind: "session", ID: id, Credential: &model.Credential{Session: id}, Proven: true}})
 	}
-	results := *core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{Actor: model.Actor{Owner: new("alice@example.com"), Credential: &model.Credential{ResultsOnly: true, CI: &oauthwire.Run{Repository: "example-org/example-repo", CheckRun: 1}}}})
+	results := *core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{Actor: model.Actor{Owner: new("alice@example.com"), Credential: &model.Credential{ResultsOnly: true, CI: &cipheroauth.Run{Repository: "example-org/example-repo", CheckRun: 1}}}})
 	serviceAccountOf := func(subject string, owner *string) core.ResolvedCallerForTest {
 		return *core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{Actor: model.Actor{Service: new(subject), Owner: owner, Credential: &model.Credential{ServiceAccount: true}}})
 	}
 	serviceAccount := func(subject string) core.ResolvedCallerForTest { return serviceAccountOf(subject, nil) }
 	jobToken := *core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{Actor: model.Actor{Kind: "session", ID: "s-job", Service: new("example/job"), Project: new("ACME"),
-		Credential: &model.Credential{Session: "s-job", ProjectScope: ciphertoken.ProjectScopeNamed, Projects: []string{"ACME"}}}})
+		Credential: &model.Credential{Session: "s-job", ProjectScope: cipheroauth.ProjectScopeNamed, Projects: []string{"ACME"}}}})
 	daemonToken := func(project string, holdsStatus bool) core.ResolvedCallerForTest {
-		credential := &model.Credential{Session: core.LegionDaemonSessionPrefixForTest + project, ProjectScope: ciphertoken.ProjectScopeNamed, Projects: []string{project}}
+		credential := &model.Credential{Session: core.LegionDaemonSessionPrefixForTest + project, ProjectScope: cipheroauth.ProjectScopeNamed, Projects: []string{project}}
 		if holdsStatus {
 			credential.Scopes = []string{model.ScopeLegionStatus}
 		}
@@ -351,7 +350,7 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 	longStrangerUpload := `{"actor":{"kind":"session","id":"someone-else"},"name":"notes.md","content":"` +
 		strings.Repeat("x", int(core.MaxJSONRequestBytesForTest)) + `"}`
 	accountEntry := *core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{Actor: model.Actor{Kind: "session", ID: "s-account", Service: new("example/account"),
-		Credential: &model.Credential{Session: "s-account", ProjectScope: ciphertoken.ProjectScopeNamed}}})
+		Credential: &model.Credential{Session: "s-account", ProjectScope: cipheroauth.ProjectScopeNamed}}})
 	personChallenge := core.InsufficientScopeChallengeForTest(model.ScopePerson)
 	issueCreateChallenge := core.InsufficientScopeChallengeForTest(model.ScopeIssueCreate)
 	approveChallenge := core.InsufficientScopeChallengeForTest(model.ScopeApprove)
@@ -363,7 +362,7 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 	email := map[string]string{"email": "bob@example.com"}
 	issueCreateToken := *core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{Actor: model.Actor{Owner: new("alice@example.com"), Credential: &model.Credential{Scopes: []string{model.ScopeIssueCreate}, TokenID: "t"}}})
 	controllerToken := *core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{Actor: model.Actor{Kind: "session", ID: "s-controller", Owner: new("alice@example.com"), Project: new("ACME"), Proven: true,
-		Credential: &model.Credential{Session: "s-controller", ProjectScope: ciphertoken.ProjectScopeNamed, Projects: []string{"ACME"}, Scopes: []string{model.ScopeIssueCreate}}}})
+		Credential: &model.Credential{Session: "s-controller", ProjectScope: cipheroauth.ProjectScopeNamed, Projects: []string{"ACME"}, Scopes: []string{model.ScopeIssueCreate}}}})
 	const (
 		hiddenAsk             = "0f16f503-1cb8-4776-85ac-d20c96c54c95"
 		followedDocument      = "00000000-0000-0000-0000-000000000001"
@@ -373,7 +372,7 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 	)
 	rosterReader := func(service string) core.ResolvedCallerForTest {
 		return *core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{Actor: model.Actor{Service: new(service),
-			Credential: &model.Credential{ReadOnly: true, ProjectScope: ciphertoken.ProjectScopeNone, Session: service}}})
+			Credential: &model.Credential{ReadOnly: true, ProjectScope: cipheroauth.ProjectScopeNone, Session: service}}})
 	}
 
 	reportCases := func(daemonAlone bool) []callerCase {

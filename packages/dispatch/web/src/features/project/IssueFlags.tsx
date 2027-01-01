@@ -1,29 +1,29 @@
+import { type BarSize, Chip } from "@legion/design/ui";
 import type { ReactNode } from "react";
 
 import { AGENT_LIST_REFILLING } from "../../api/client";
-import { Chip } from "../../components/Chip";
-import type { ControlSize } from "../../components/control-names";
+import { CONTROL } from "../../components/control-names";
 import { textSecondaryOnCanvas } from "../../theme/shell-classes";
 import { useIssueFilters } from "./issue-filters";
 
-export function IssueFlagChips({ size = "comfortable" }: { size?: ControlSize }): ReactNode {
+export function IssueFlagChips({ size = "comfortable" }: { size?: BarSize }): ReactNode {
   const filters = useIssueFilters();
   return (
     <>
       <Chip
+        data-control={CONTROL.chip}
+        label="Needs you"
         onClick={() => filters.setNeedsYou(!filters.needsYou)}
         selected={filters.needsYou}
         size={size}
-      >
-        Needs you
-      </Chip>
+      />
       <Chip
+        data-control={CONTROL.chip}
+        label="Unread"
         onClick={() => filters.setUnread(!filters.unread)}
         selected={filters.unread}
         size={size}
-      >
-        Unread
-      </Chip>
+      />
     </>
   );
 }

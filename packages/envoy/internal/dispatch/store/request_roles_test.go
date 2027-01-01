@@ -46,12 +46,16 @@ func TestNoOwnerRunFunctionIsOpenToTheReadLogin(t *testing.T) {
 		{"public.dispatch_privacy_active()", true},
 		{"public.dispatch_viewer_projects()", true},
 		{"public.dispatch_event_actor(bigint)", true},
+		{"public.dispatch_conversation_first(text,uuid)", true},
+		{"public.dispatch_session_of_another(text,text)", true},
+		{"public.dispatch_session_hidden(text,jsonb)", true},
 		{"public.embedding_windows_enqueue(text,text,jsonb)", true},
 		{"public.embedding_windows_dequeue(text,text,text[])", true},
 		{"public.search_upkeep_touch_slots(integer[])", true},
 		{"public.search_upkeep_slot(text,text)", true},
 		{"public.search_upkeep_issue_classes(text[])", true},
 		{"public.search_upkeep_kept_triggers_stand()", true},
+		{"public.document_version_words_may_wait()", true},
 		{"public.events_session_title()", false},
 	} {
 		var public, reader, request bool

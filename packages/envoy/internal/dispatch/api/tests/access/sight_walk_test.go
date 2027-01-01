@@ -29,14 +29,12 @@ var sightEchoedProject = []string{"GET /api/v1/related-checks", "GET /api/v2/rel
 
 var sightBlindExempt = map[string]string{
 	"GET /api/v1":                                        "the list of the server's routes, no project's row",
-	"GET /api/v1/asks/{id}/rewrites/stream":              "it says something only while a model rewords a question; TestARequestForAPrivateProjectsAskAnswersAsAMissingOne shows that a hidden question's stream answers as a missing one",
 	"GET /api/v1/credential-grants":                      "the secrets broker's own list for the name that Dispatch asks with, relayed as it comes; TestListCredentialGrantsResolvesApproverMeToCallerCanonicalLogin holds that name to the caller's",
 	"GET /api/v1/credential-requests":                    "the secrets broker's own list for the name that Dispatch asks with, relayed as it comes; TestListCredentialPendingResolvesApproverMeToCallerCanonicalLogin holds that name to the caller's",
 	"GET /api/v1/credentials/capabilities":               "the server's own setup, the same for every caller: no project's row",
 	"GET /api/v1/dashboard/builds":                       "the builds of the page that the server hands out, no project's row",
 	"GET /api/v1/github/app-installation/{owner}/{repo}": "the GitHub App's installation on a repository, no project's row",
 	"GET /api/v1/going/capability":                       "the server's own setup, the same for every caller: no project's row",
-	"GET /api/v1/issues/{key}/legion":                    "the state that the project's daemon gives the issue, which the walk's daemon gives none; TestTheLegionReadOfASeenIssueNamesNoHiddenIssue holds it",
 	"GET /api/v1/limits":                                 "the server's own setup, the same for every caller: no project's row",
 	"GET /api/v1/me/agent-tokens":                        "the caller's own tokens alone, which name a project by its key",
 	"GET /api/v1/me/documents/{id}/read":                 "the caller's own mark, a version number and a time: no text and no id beyond the document the call names",
@@ -44,7 +42,6 @@ var sightBlindExempt = map[string]string{
 	"GET /api/v1/projects/{key}/asks/waiting-count":      "a number of the one project that the call names; TestTheCountReadsAgreeWithTheInbox holds it to the Inbox, which this walk reads",
 	"GET /api/v1/related-checks":                         "how often the search for near work ran for the one project that the call names, in numbers",
 	"GET /api/v1/request-keys/{key}/received":            "how many bytes of the caller's own upload have arrived, no project's row",
-	"GET /api/v1/search/coverage":                        "the number of searchable items of every project: whoever may not read every project is refused 404 before anything is read",
 }
 
 func seedEmptyProject(t *testing.T, rig *testserver.BrokerTokenRig) apitest.ProjectFixture {
