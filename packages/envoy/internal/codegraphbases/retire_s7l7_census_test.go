@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"slices"
 	"strings"
@@ -53,13 +54,16 @@ func (n *s7l7CensusNative) kinds() []string {
 		kind := "first"
 		if string(request["finalPass"]) == "true" {
 			kind = "final:"
-			if cursor, ok := request["cursor"]; ok {
-				var value string
-				if err := json.Unmarshal(cursor, &value); err != nil {
-					kind += string(cursor)
-				} else {
-					kind += value
-				}
+		}
+		if cursor, ok := request["cursor"]; ok {
+			if kind == "first" {
+				kind += ":"
+			}
+			var value string
+			if err := json.Unmarshal(cursor, &value); err != nil {
+				kind += string(cursor)
+			} else {
+				kind += value
 			}
 		}
 		kinds = append(kinds, kind)
@@ -372,4 +376,168 @@ func TestRetirementRouteKeepsTheCheckpointWhenAResumedFinalPassIsTimeCapped(t *t
 	}
 	assertLegacyIndex(t, index, false)
 	lifecycleExists(t, retirePendingFile(c, checkout), false)
+}
+
+func s7l7SandboxCursors(t *testing.T, evidence string) []string {
+	t.Helper()
+	var cursors []string
+	for _, request := range retirementRouteRequests(t, evidence) {
+		if request.FinalPass || request.Route != retirementRouteSandbox {
+			t.Fatalf("in-sandbox request %+v, want a sandbox read", request)
+		}
+		cursors = append(cursors, request.Cursor)
+	}
+	return cursors
+}
+
+func s7l7CheckpointKept(t *testing.T, c Consumer, checkout, index, evidence string, before json.RawMessage) {
+	t.Helper()
+	assertLegacyIndex(t, index, true)
+	lifecycleExists(t, retirePendingFile(c, checkout), true)
+	after, _ := s7l7SavedCheckpoint(t, c, checkout)
+	if after == nil {
+		t.Fatalf("a time cap before any file cleared the saved checkpoint %s\n%s", before, retirementRouteLog(t, evidence))
+	}
+	if string(after) != string(before) {
+		t.Fatalf("saved checkpoint after a time cap before any file = %s, want it unchanged: %s", after, before)
+	}
+}
+
+func s7l7TimeCap(cursor string, checkedFiles int) string {
+	return fmt.Sprintf(`,"verificationCheckpoint":{"cursor":%q,"checkedFiles":%d,"reason":"time-cap"}`, cursor, checkedFiles)
+}
+
+func TestRetirementRouteKeepsTheCheckpointWhenAResumedReadIsTimeCapped(t *testing.T) {
+	publication := retirementRoutePublicationJSON(t, retirementRoutePublication(7, retirementRouteScope))
+	for _, tc := range []struct {
+		name, phase, cursor     string
+		wantNative, wantSandbox []string
+	}{
+		{name: "in-sandbox", phase: "sandbox", cursor: "4", wantNative: []string{"first", "final:"}, wantSandbox: []string{"", "4", "4"}},
+		{name: "single-reader", cursor: "7", wantSandbox: []string{"", "7", "7"}},
+		{name: "native-first", phase: "native-first", cursor: "3", wantNative: []string{"first", "first:3", "first:3", "final:"}, wantSandbox: []string{""}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var c Consumer
+			var checkout, index, evidence string
+			native := &s7l7CensusNative{}
+			if tc.name == "single-reader" {
+				c, checkout, index, evidence = retirementRouteFixture(t, "match", publication)
+			} else {
+				c, checkout, index, evidence, native = s7l7CensusRoute(t, "match", publication)
+			}
+			native.mu.Lock()
+			firstPass := native.first
+			native.mu.Unlock()
+			stage := func(timeCap string) {
+				if tc.name == "native-first" {
+					native.mu.Lock()
+					defer native.mu.Unlock()
+					native.first = firstPass
+					if timeCap != "" {
+						native.first = s7l7Reply(t, index, "unknown", timeCap)
+					}
+					return
+				}
+				t.Setenv("ROUTE_CHECK", "match")
+				t.Setenv("ROUTE_EXTRA", publication)
+				if timeCap != "" {
+					t.Setenv("ROUTE_CHECK", "unknown")
+					t.Setenv("ROUTE_EXTRA", publication+timeCap)
+				}
+			}
+
+			stage(s7l7TimeCap(tc.cursor, 1))
+			retirementRouteRetire(t, c, checkout)
+			before, saved := s7l7SavedCheckpoint(t, c, checkout)
+			wantPhase := ""
+			if tc.phase != "" {
+				wantPhase = `"` + tc.phase + `"`
+			}
+			if saved == nil || string(saved["phase"]) != wantPhase || string(saved["cursor"]) != `"`+tc.cursor+`"` {
+				t.Fatalf("saved checkpoint = %s, want phase %q at cursor %q", before, tc.phase, tc.cursor)
+			}
+
+			stage(s7l7TimeCap(tc.cursor, 0))
+			retirementRouteRetire(t, c, checkout)
+			s7l7CheckpointKept(t, c, checkout, index, evidence, before)
+
+			stage("")
+			retirementRouteRetire(t, c, checkout)
+			if got := native.kinds(); !slices.Equal(got, tc.wantNative) {
+				t.Fatalf("native requests = %q, want %q", got, tc.wantNative)
+			}
+			if got := s7l7SandboxCursors(t, evidence); !slices.Equal(got, tc.wantSandbox) {
+				t.Fatalf("in-sandbox cursors = %q, want %q", got, tc.wantSandbox)
+			}
+			assertLegacyIndex(t, index, false)
+			lifecycleExists(t, retirePendingFile(c, checkout), false)
+		})
+	}
+}
+
+func TestRetirementRouteSavesTheEarlierPassesWhenAReadIsTimeCappedBeforeAnyFile(t *testing.T) {
+	publication := retirementRoutePublicationJSON(t, retirementRoutePublication(7, retirementRouteScope))
+	for _, tc := range []struct {
+		name, phase, sandboxVerdict string
+		wantNative, wantSandbox     []string
+	}{
+		{name: "native-final", phase: "native-final", sandboxVerdict: `"match"`,
+			wantNative: []string{"first", "final:", "final:0", "final:0"}, wantSandbox: []string{""}},
+		{name: "in-sandbox", phase: "sandbox",
+			wantNative: []string{"first", "final:"}, wantSandbox: []string{"", "0", "0"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, checkout, index, evidence, native := s7l7CensusRoute(t, "match", publication)
+			stall := func(on bool) {
+				if tc.name == "native-final" {
+					native.mu.Lock()
+					defer native.mu.Unlock()
+					native.final = s7l7Reply(t, index, "match", `,"verificationStats":{"finalPathStats":1}`)
+					if on {
+						native.final = s7l7Reply(t, index, "unknown", s7l7TimeCap("0", 0))
+					}
+					return
+				}
+				t.Setenv("ROUTE_CHECK", "match")
+				t.Setenv("ROUTE_EXTRA", publication)
+				if on {
+					t.Setenv("ROUTE_CHECK", "unknown")
+					t.Setenv("ROUTE_EXTRA", publication+s7l7TimeCap("0", 0))
+				}
+			}
+
+			stall(true)
+			retirementRouteRetire(t, c, checkout)
+			assertLegacyIndex(t, index, true)
+			before, saved := s7l7SavedCheckpoint(t, c, checkout)
+			if saved == nil {
+				t.Fatalf("no checkpoint was saved after a %s time cap before any file\n%s", tc.name, retirementRouteLog(t, evidence))
+			}
+			if string(saved["phase"]) != `"`+tc.phase+`"` || string(saved["cursor"]) != `"0"` || string(saved["checkedFiles"]) != "0" ||
+				string(saved["sandboxVerdict"]) != tc.sandboxVerdict {
+				t.Fatalf("saved checkpoint = %s, want phase %q at cursor 0 with sandbox verdict %s", before, tc.phase, tc.sandboxVerdict)
+			}
+			if got := s7l7SavedCensus(t, saved); got != s7l7Census {
+				t.Fatalf("saved first-pass census = %q, want %q", got, s7l7Census)
+			}
+
+			retirementRouteRetire(t, c, checkout)
+			s7l7CheckpointKept(t, c, checkout, index, evidence, before)
+
+			stall(false)
+			retirementRouteRetire(t, c, checkout)
+			if got := native.kinds(); !slices.Equal(got, tc.wantNative) {
+				t.Fatalf("native requests = %q, want %q", got, tc.wantNative)
+			}
+			if got := s7l7SandboxCursors(t, evidence); !slices.Equal(got, tc.wantSandbox) {
+				t.Fatalf("in-sandbox cursors = %q, want %q", got, tc.wantSandbox)
+			}
+			if final := native.last(t); string(final["census"]) != s7l7Census || string(final["records"]) != `[`+retirementRouteRecord+`]` {
+				t.Fatalf("final-pass request census %s records %s, want the saved first pass's", final["census"], final["records"])
+			}
+			assertLegacyIndex(t, index, false)
+			lifecycleExists(t, retirePendingFile(c, checkout), false)
+		})
+	}
 }
