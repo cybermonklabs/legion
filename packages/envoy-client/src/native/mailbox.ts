@@ -482,25 +482,30 @@ function reasonToReadOn(state: Mailbox, gaps = false): ReadReason | undefined {
   return isAhead || state.reach > state.number.seq ? "reach" : undefined;
 }
 
-export function readWanted(
-  state: Mailbox,
-  options: {
-    readonly now: number;
-    readonly isFree: boolean;
-    readonly hasWaiting?: boolean;
-    readonly listDue?: boolean;
-    readonly until?: number;
-    readonly gaps?: boolean;
-  }
-): ReadCall | undefined {
+export interface ReadWish {
+  readonly now: number;
+  readonly isFree: boolean;
+  readonly hasWaiting?: boolean;
+  readonly listDue?: boolean;
+  readonly until?: number;
+  readonly gaps?: boolean;
+  /** @internal Another mailbox comes first and is being read, so a mailbox without a reading asks for no read before the host has room. */
+  readonly isBehind?: boolean;
+}
+
+export function whyRead(state: Mailbox, options: ReadWish): ReadReason | undefined {
   const canWait = !state.isReadOwed && state.otherStores === undefined;
   if (options.listDue || (canWait && options.now < (options.until ?? 0))) return undefined;
   if (isWaiting(state, options.now)) return undefined;
+  const fromPlace = reasonToStartOver(state);
+  const isOnward = fromPlace === undefined || options.isBehind === true;
+  if (isOnward && !state.isReadOwed && (!options.isFree || options.hasWaiting)) return undefined;
+  return fromPlace ?? reasonToReadOn(state, options.gaps);
+}
+
+export function readCall(state: Mailbox, why: ReadReason): ReadCall {
   const checkingStore = state.otherStores !== undefined;
   const fromPlace = reasonToStartOver(state);
-  if (!fromPlace && !state.isReadOwed && (!options.isFree || options.hasWaiting)) return undefined;
-  const why = fromPlace ?? reasonToReadOn(state, options.gaps);
-  if (why === undefined) return undefined;
   const reach = reachOf(state);
   return {
     why,
@@ -510,6 +515,11 @@ export function readWanted(
     after: new Map(fromPlace ? [] : [[state.session, state.number.seq]]),
     ...(!checkingStore && reach > 0n ? { reach } : {}),
   };
+}
+
+export function readWanted(state: Mailbox, options: ReadWish): ReadCall | undefined {
+  const why = whyRead(state, options);
+  return why && readCall(state, why);
 }
 
 export function readSent(state: Mailbox, call: ReadCall, now: number): Mailbox {
@@ -566,7 +576,8 @@ export function takePage(
   answer: SessionMailPage,
   keep: ReadonlySet<string>,
   now: number,
-  random: () => number
+  random: () => number,
+  isFurtherElsewhere = false
 ): {
   readonly kind: "page" | "doubted" | "stale" | "unreadable";
   readonly state: Mailbox;
@@ -587,12 +598,9 @@ export function takePage(
     through.seq < (after.reach ?? 0n);
   const goesOn = page.more || isShort;
   const isOfOther = after.mailbox_id !== undefined && after.mailbox_id !== page.mailbox_id;
-  if (
-    isOfOther ||
-    (goesOn
-      ? through === undefined || through.seq <= (from ?? -1n)
-      : through === undefined && page.retry_after_ms === undefined)
-  )
+  const goesFurther = isFurtherElsewhere || (through !== undefined && through.seq > (from ?? -1n));
+  const isNamed = through !== undefined || page.retry_after_ms !== undefined;
+  if (isOfOther || (!goesFurther && (goesOn || !isNamed)))
     return { kind: "unreadable", state: ended, gaps: [], copies: [] };
   const isOther = state.store !== undefined && state.store !== page.mailbox_id;
   const isLate = after.moment <= state.readsFrom || (isOther && after.isFirst === true);
@@ -627,14 +635,19 @@ export function takePage(
   }
   let current = ended;
   if (isOther) current = move(ended, page.mailbox_id);
-  else if (through !== undefined) current = otherMailbox(ended, page.mailbox_id);
+  else if (page.through.size > 0) current = otherMailbox(ended, page.mailbox_id);
   if (current.store !== state.store) current = { ...current, storeFrom: after.moment };
   current = heldBack(renewGaps(current, page), after, page, now, random);
   const hasMore = page.more || isFull || page.retry_after_ms !== undefined;
   if (through === undefined) {
     return {
       kind: "page",
-      state: { ...current, ...endReads(state), pagedFrom: state.reads, hasMore },
+      state: {
+        ...(page.through.size > 0 ? behindOthers(current, after, page) : current),
+        ...endReads(state),
+        pagedFrom: state.reads,
+        hasMore,
+      },
       gaps: newGaps(current, page),
       copies: [],
     };
@@ -691,6 +704,12 @@ export function takePage(
       (from !== undefined && through.seq > from) ||
       !(hasMore || isShort),
   };
+}
+
+/** @internal A page names other mailboxes and not this one, so this one is read again from its place once it is named. */
+function behindOthers(state: Mailbox, read: ReadCall, page: SessionMailPage): Mailbox {
+  const { isReadOwed, otherStores, ...rest } = reread(state);
+  return { ...rest, ...unanswered(otherStores, page.mailbox_id, read.moment) };
 }
 
 function freshCopies(
@@ -820,17 +839,6 @@ export function bring(state: Mailbox, ids: readonly string[]): Mailbox {
   for (const id of ids)
     identities.set(id, { numbers: new Map(), completed: "before", ...identities.get(id) });
   return { ...state, identities };
-}
-
-export function uncovered({ store = "", answered, identities }: Mailbox): readonly string[] {
-  const isCovered = (seq: bigint | undefined): boolean =>
-    seq !== undefined && answered !== undefined && seq <= answered.seq;
-  return [...identities]
-    .filter(
-      ([, { completed, numbers }]) =>
-        (completed === "host" || completed === "before") && !isCovered(numbers.get(store))
-    )
-    .map(([id]) => id);
 }
 
 export function isComplete(state: Mailbox, id: string): boolean {

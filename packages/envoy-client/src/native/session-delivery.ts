@@ -11,20 +11,26 @@ import { withOwnStart } from "./list-row";
 import {
   complete,
   completeByHost,
-  endWait,
   hasPassed,
   hasSavedGap,
   isComplete,
   isNext,
   leavePassedNumbers,
-  otherMailbox,
   reread,
   saveGap,
   shownAt,
 } from "./mailbox";
-import { readSessionCopy } from "./read-session-copy";
 import {
-  forget,
+  boxOfCopy,
+  inEach,
+  isAnyRead,
+  isBehindOthers,
+  mailboxOf,
+  takenSlots,
+} from "./other-mailboxes";
+import { readSessionCopy, type SessionCopyReading } from "./read-session-copy";
+import { ownMailHeldUntil } from "./replaced-names";
+import {
   forgetFrom,
   giveNext,
   holdBack,
@@ -37,13 +43,25 @@ import {
   reached,
   takeWord,
 } from "./row";
+import { changedStore, forgetOwnMail, isOwnMail, othersFirst } from "./session-moves";
 import { isGapBeingSaved } from "./session-news";
 import { refusalOf, remember, restore as restoreRefusals, seen } from "./session-refusals";
-import { later, outdate, type Queued, type Session, type Turn, update } from "./session-state";
+import {
+  later,
+  type Queued,
+  type Session,
+  type SessionItem,
+  type Turn,
+  update,
+} from "./session-state";
 
 export function free(state: Session): boolean {
-  const open = state.row.entries.filter(({ place }) => place.kind === "open");
-  return open.length < state.limits.hostCalls;
+  const { entries } = state.row;
+  const open = entries.filter(({ place }) => place.kind === "open");
+  const waiting = entries.flatMap(({ item, place }) =>
+    "mail" in item && place.kind !== "open" ? [{ store: item.store, seq: item.mail.seq }] : []
+  );
+  return open.length + takenSlots(state, waiting) < state.limits.hostCalls;
 }
 
 export function hasWaiting(state: Session): boolean {
@@ -55,37 +73,29 @@ function gapsFirst(row: Row<Queued>): Row<Queued> {
   return first === -1 ? row : putBefore(row, first, (item) => "gap" in item);
 }
 
-export const forgetMail = (row: Row<Queued>): Row<Queued> => forget(row, (item) => "mail" in item);
-
-export function movedStore(turn: Turn): void {
-  update(turn, {
-    refusals: restoreRefusals(turn.state.refusals, turn.state.mailbox.store ?? "", turn.now),
-    row: forgetMail(turn.state.row),
-    atHost: 0n,
-    handledAnswered: null,
-    gapDemand: undefined,
-    hostPause: undefined,
-  });
-  outdate(turn, ({ kind }) => kind === "refuse");
-}
-
 export function countAtHost(
   turn: Turn,
-  copies: readonly { readonly message_id?: string; readonly seq: bigint }[]
+  copies: readonly {
+    readonly message_id?: string;
+    readonly session?: string;
+    readonly seq: bigint;
+  }[]
 ): void {
-  const { mailbox, putAside, row } = turn.state;
+  const { mailbox, name, others, putAside, row } = turn.state;
   const isAtHost = (id: string): boolean =>
     mailbox.identities.get(id)?.completed === "host" ||
     putAside.has(id) ||
     row.entries.some(({ key, since }) => key === id && since !== undefined);
-  for (const { message_id: id, seq } of copies)
-    if (seq > turn.state.atHost && id !== undefined && isAtHost(id)) update(turn, { atHost: seq });
-}
-
-export function restore(turn: Turn, store: string, pages: number): void {
-  const before = turn.state.mailbox.store;
-  update(turn, { mailbox: otherMailbox(endWait(turn.state.mailbox, store, pages), store) });
-  if (before !== turn.state.mailbox.store) movedStore(turn);
+  const atHost = new Map(turn.state.atHost);
+  for (const { message_id: id, seq, session = name } of copies)
+    if (
+      (session === name || others.read.has(session)) &&
+      seq > (atHost.get(session) ?? 0n) &&
+      id !== undefined &&
+      isAtHost(id)
+    )
+      atHost.set(session, seq);
+  update(turn, { atHost });
 }
 
 function refuse(
@@ -96,14 +106,15 @@ function refuse(
 ): void {
   const { mailbox } = turn.state;
   let refusals = remember(turn.state.refusals, mail.message_id, store, reason, turn.now);
-  if (store !== mailbox.store) {
+  if (mailboxOf(turn.state, store) === undefined) {
     refusals = restoreRefusals(refusals, mailbox.store ?? "", turn.now);
     if (shownAt(mailbox, mail.message_id) !== undefined && mailbox.store !== undefined)
       refusals = seen(refusals, mail.message_id, mailbox.store, turn.now);
   }
+  const isRefused = (id: string): boolean => id === mail.message_id;
   update(turn, {
     refusals,
-    mailbox: leavePassedNumbers(mailbox, (id) => id === mail.message_id),
+    ...inEach(turn.state, (one) => leavePassedNumbers(one, isRefused)),
   });
 }
 
@@ -134,6 +145,7 @@ function queue(turn: Turn, items: readonly Extract<Queued, { readonly mail: unkn
     if (since !== undefined && turn.now < since + PUT_OFF_MS) row = holdBack(row, key, since);
   }
   update(turn, { row });
+  othersFirst(turn);
 }
 
 export function queueGaps(
@@ -211,31 +223,57 @@ export function ingestPage(
   ingest(turn, copies, page.mailbox_id, "any");
 }
 
+/** @internal What the host hears beside a message that lay in the mailbox of a replaced session. */
+function markedItem(
+  turn: Turn,
+  mail: SessionMailCopy,
+  item: Exclude<SessionCopyReading, { readonly kind: "refused" }>
+): Exclude<SessionItem, { kind: "gap" }> {
+  if (item.kind !== "message") return item;
+  const { handled_elsewhere: word = "no" } = "handled_elsewhere" in mail ? mail : {};
+  return {
+    ...item,
+    ...(mail.session === turn.state.name ? {} : { from: mail.session }),
+    ...(word === "no" ? {} : { handledElsewhere: word }),
+  };
+}
+
 function ingest(
   turn: Turn,
   copies: readonly SessionMailCopy[],
-  store: string,
+  storeId: string,
   modes: readonly string[] | "any"
 ): void {
   const items: Extract<Queued, { readonly mail: unknown }>[] = [];
   for (const mail of copies) {
+    const store = boxOfCopy(turn.state, storeId, mail);
     if (turn.state.refusals.reasons.has(mail.message_id)) {
       reapply(turn, mail, store);
       continue;
     }
     if (mail.kind === "project_removed") {
-      update(turn, { mailbox: complete(turn.state.mailbox, mail.message_id, false) });
-      turn.acts.push({
-        kind: "project-removed",
-        messageId: mail.message_id,
-        project: mail.origin_project,
-      });
+      update(
+        turn,
+        inEach(turn.state, (one) => complete(one, mail.message_id, false))
+      );
+      if (mail.session === turn.state.name)
+        turn.acts.push({
+          kind: "project-removed",
+          messageId: mail.message_id,
+          project: mail.origin_project,
+        });
       continue;
     }
     const item = readSessionCopy(turn.state.name, mail, modes);
     if (item.kind === "refused") {
       turnAway(turn, mail, store, item.reason);
-    } else items.push({ store, mail, item, ...(modes === "any" ? {} : { isOnlyLive: true }) });
+    } else
+      items.push({
+        store,
+        mail,
+        item: markedItem(turn, mail, item),
+        ...(modes === "any" ? {} : { isOnlyLive: true }),
+      });
   }
   if (turn.state.end === undefined) queue(turn, items);
 }
@@ -251,7 +289,7 @@ function hearLive(turn: Turn, copy: Parameters<typeof isNext>[1], isKnown: boole
     now: turn.now,
     isFree: free(turn.state),
     isKnown,
-    hasWaiting: hasWaiting(turn.state),
+    hasWaiting: hasWaiting(turn.state) || turn.now < ownMailAt(turn),
   });
   update(turn, { mailbox: next.state });
   if ("log_id" in copy.copy) {
@@ -259,9 +297,13 @@ function hearLive(turn: Turn, copy: Parameters<typeof isNext>[1], isKnown: boole
     const listRow = withOwnStart(turn.state.listRow, follows.debts, named.debts);
     update(turn, { follows: named, listRow });
   }
-  if (mailbox.store !== next.state.store) movedStore(turn);
+  changedStore(turn, mailbox.store);
   return next;
 }
+
+/** @internal The own mail waits for a replaced session whose mail would come before it, and of which the service cannot say so yet. */
+const ownMailAt = ({ state: { follows } }: Turn): number =>
+  ownMailHeldUntil(follows.names) ?? -Infinity;
 
 export function liveUnreadable(
   turn: Turn,
@@ -339,7 +381,10 @@ export function word(turn: Turn, call: number, answer: HostWord): void {
     else if (item.item.kind === "unreadable")
       refuse(turn, item.mail, item.store, refusalOf(item.item.reason));
     else if (answer === "handled" || answer === "handled-before")
-      update(turn, { mailbox: completeByHost(turn.state.mailbox, item.mail) });
+      update(
+        turn,
+        inEach(turn.state, (one) => completeByHost(one, item.mail))
+      );
     else
       refuse(
         turn,
@@ -351,7 +396,9 @@ export function word(turn: Turn, call: number, answer: HostWord): void {
       );
   } else if ("gap" in item) update(turn, { row: gapsFirst(turn.state.row) });
   else if (!turnsAway(turn, item)) {
-    const { mailbox, putAside, hostPause } = turn.state;
+    const { mailbox: own, putAside, hostPause } = turn.state;
+    const present = mailboxOf(turn.state, item.store);
+    const mailbox = present ?? own;
     const id = item.mail.message_id;
     const isUnfinished = (key: string): boolean => {
       const known = mailbox.identities.get(key);
@@ -365,13 +412,18 @@ export function word(turn: Turn, call: number, answer: HostWord): void {
       row: putBefore(result.row, result.taken.index, (other) => "gap" in other),
     });
     if (goes === "from memory" && mailbox.reading === "stands") return;
-    const isOfPresent = item.store === mailbox.store;
+    const isOfPresent = present !== undefined;
     if (!isOfPresent && !hasPassed(mailbox, id)) {
       update(turn, { row: leave(row, call) });
       return;
     }
+    if (present === own && isBehindOthers(turn.state)) {
+      forgetOwnMail(turn);
+      othersFirst(turn);
+      return;
+    }
     update(turn, {
-      mailbox: reread(mailbox),
+      ...inEach(turn.state, reread),
       hostPause: isOfPresent ? turn.now + PUT_OFF_MS : hostPause,
       row: forgetFrom(turn.state.row, 0, (entry) => "mail" in entry),
     });
@@ -380,9 +432,14 @@ export function word(turn: Turn, call: number, answer: HostWord): void {
 }
 
 export function give(turn: Turn): void {
-  if (turn.state.mailbox.reading === "none" || turn.state.end !== undefined || !free(turn.state))
-    return;
-  const result = giveNext(turn.state.row, turn.now);
+  if (!isAnyRead(turn.state) || turn.state.end !== undefined || !free(turn.state)) return;
+  const { entries } = turn.state.row;
+  const isHeld = turn.now < ownMailAt(turn);
+  const own = entries.findIndex(
+    ({ item, place }) => isHeld && isOwnMail(turn.state, item) && place.kind !== "open"
+  );
+  if (own !== -1) later(turn, ownMailAt(turn));
+  const result = giveNext(turn.state.row, turn.now, own === -1 ? entries.length : own);
   update(turn, { row: result.row });
   later(turn, result.at);
   if (result.give === undefined) return;
@@ -397,9 +454,10 @@ export function give(turn: Turn): void {
   });
   if ("mail" in item) {
     const { message_id: id } = item.mail;
+    const { passed = [] } = mailboxOf(turn.state, item.store) ?? {};
     countAtHost(
       turn,
-      turn.state.mailbox.passed.filter(({ message_id }) => message_id === id)
+      passed.filter(({ message_id }) => message_id === id)
     );
   }
 }

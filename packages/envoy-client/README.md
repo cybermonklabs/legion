@@ -170,6 +170,58 @@ function read(item: RoleGiven | SessionGiven): { readonly id: string; readonly t
 
 `opening.signIn` is what `brokerSignIn` returns.
 `change` follows a topic and ends one, `want` asks for a role, `close` stops the program, and `end` ends the session.
+
+### At `/clear`
+
+The next conversation is a session of its own, and it gets what the one before has not read.
+This is what the host does, with a record for the new session:
+
+```ts
+import type { SessionMail, SessionMailOpening } from "@legion/envoy-client/session-mail";
+import { openMail, type Store } from "./readme-session-mail";
+
+export interface OldSession {
+  readonly session: string;
+  readonly mail: SessionMail;
+  /** From here on `give` answers "not-now". It resolves once each open call has its answer, and after five seconds in any case. */
+  stop(): Promise<void>;
+}
+
+export interface NextStore extends Store {
+  /** Puts the name first in the `replaced` that `start` returns. */
+  replaces(session: string): Promise<void>;
+}
+
+export async function clear(
+  old: OldSession,
+  opening: Omit<SessionMailOpening, "host" | "start">,
+  store: NextStore,
+  show: (text: string) => Promise<void>
+): Promise<SessionMail> {
+  await store.replaces(old.session);
+  const handledBefore = old
+    .stop()
+    .then(() => old.mail.end(5_000, "replaced"))
+    .then(({ handled }) => handled);
+  const start = () => ({ ...store.start(), handledBefore });
+  return openMail(opening, { ...store, start }, show);
+}
+```
+
+- **The name is on disk before anything else happens.**
+  A program that crashes here starts the new session with it, and then every unread message comes.
+- **The new session's first list waits for `handledBefore`.**
+  The ids are those that the old session has handled and that no answered receipt covers, so none of them shows a second time.
+  After a crash and in another program there are none, and a message can come that the old session has already shown.
+- **`stop` answers each open call**: "handled" for what the old conversation was shown, and "not-now" for the rest, which then comes to the new one.
+  With "replaced" the end waits for no call that still has no answer.
+- **A role that moves along** is wanted by the new session at once, as `want(role, old.session)`.
+  `stop` then waits until the new session has had a word on each of them, for the same five seconds at most.
+- **`save` brings `replaced`**: what became of each name.
+  `start` returns each answer with its name, and the service is asked again for a name without one.
+  It also brings `leftOut` where more than 1,000 sessions were replaced, since the mail of the oldest does not come any more.
+- A message from a replaced session has `from`, the session to which it was sent, and `handledElsewhere` where another session has or may have handled it.
+
 The interface stands in `src/native/mail-open.ts`, `src/native/mail-options.ts` and `src/native/host.ts`.
 What the host has to save is in [`ARCHITECTURE.md`](ARCHITECTURE.md#what-a-host-relies-on).
 
