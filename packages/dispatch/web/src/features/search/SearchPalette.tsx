@@ -1484,9 +1484,7 @@ function PaletteDialog({
               <div className="shrink-0 p-3" data-testid="search-capability-failed">
                 <QueryError
                   message="Could not check whether the bar can ask or change things, so it only searches."
-                  onRetry={() => {
-                    void capabilityRead.refetch();
-                  }}
+                  onRetry={() => capabilityRead.refetch()}
                   retrying={capabilityRead.isFetching}
                 />
               </div>
@@ -1504,9 +1502,7 @@ function PaletteDialog({
               <div className="shrink-0 p-3">
                 <QueryError
                   message="Search failed."
-                  onRetry={() => {
-                    void search.refetch();
-                  }}
+                  onRetry={() => search.refetch()}
                   retrying={search.isFetching}
                 />
               </div>
@@ -1522,9 +1518,7 @@ function PaletteDialog({
               <div className="shrink-0 p-3">
                 <QueryError
                   message="Could not load projects."
-                  onRetry={() => {
-                    void projects.refetch();
-                  }}
+                  onRetry={() => projects.refetch()}
                   retrying={projects.isFetching}
                 />
               </div>

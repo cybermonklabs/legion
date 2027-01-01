@@ -32,6 +32,5 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			{Condition: apicode.ParentLockContended, Code: apicode.ParentContended},
 			{Condition: apicode.RankPlacementContended, Code: apicode.RankContended},
 			issues.ParentStatusConflictRefusal, core.DocumentServiceDownRefusal},
-		RefusalForm: core.RefusalProblem,
 	}
 })

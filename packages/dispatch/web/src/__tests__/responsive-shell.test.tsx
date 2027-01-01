@@ -250,12 +250,7 @@ test("the compact header holds the counts and no Search control of its own", asy
 
 test("the outline issue page on a phone holds no Search control in its header", async () => {
   renderShellAt(390, 0, 0, [], "/issues/CORE-1?issue_page=new");
-  const outlineReads = [
-    ...stubReads(),
-    spyOn(api, "getIssueEvents").mockResolvedValue([]),
-    spyOn(api, "listSteps").mockResolvedValue({ issue: issue.key, tasks: [] }),
-    spyOn(api, "listHandoffs").mockResolvedValue([]),
-  ];
+  const outlineReads = stubOutlineReads();
   try {
     const row = (await screen.findByTestId("issue-header")).querySelector("[data-identity-block]");
     expect(row?.querySelector('[aria-label="Open navigation"]')).not.toBeNull();
@@ -267,12 +262,7 @@ test("the outline issue page on a phone holds no Search control in its header", 
 
 test("the issue page beside the rail starts its header row with the project, not a Search control", async () => {
   renderShellAt(1440, 0, 0, [], "/issues/CORE-1?issue_page=new");
-  const outlineReads = [
-    ...stubReads(),
-    spyOn(api, "getIssueEvents").mockResolvedValue([]),
-    spyOn(api, "listSteps").mockResolvedValue({ issue: issue.key, tasks: [] }),
-    spyOn(api, "listHandoffs").mockResolvedValue([]),
-  ];
+  const outlineReads = stubOutlineReads();
   try {
     const row = (await screen.findByTestId("issue-header")).querySelector("[data-identity-block]");
     expect(row?.querySelector('[aria-label="Search and actions"]')).toBeNull();
@@ -286,12 +276,7 @@ test("the issue page beside the rail starts its header row with the project, not
 test("beside the new issue page the icon rail's Search opens the bar in one press, with no tooltip", async () => {
   const user = userEvent.setup();
   renderShellAt(1024, 0, 0, [], "/issues/CORE-1?issue_page=new");
-  const outlineReads = [
-    ...stubReads(),
-    spyOn(api, "getIssueEvents").mockResolvedValue([]),
-    spyOn(api, "listSteps").mockResolvedValue({ issue: issue.key, tasks: [] }),
-    spyOn(api, "listHandoffs").mockResolvedValue([]),
-  ];
+  const outlineReads = stubOutlineReads();
   try {
     const rail = await screen.findByTestId("icon-rail");
     const search = within(rail).getByRole("button", { name: "Search and actions" });

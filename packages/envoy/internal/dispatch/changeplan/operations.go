@@ -436,19 +436,7 @@ func (c chooser) named(chosen []string) []string {
 }
 
 func (c chooser) decide(questions map[string]agentloop.Question) (answers, error) {
-	for try := 1; ; try++ {
-		found, err := c.source.Decide(c.ctx, c.state, questions)
-		if err != nil {
-			return nil, err
-		}
-		id := misanswered(questions, found)
-		if id == "" {
-			return found, nil
-		}
-		if try == decisionTries {
-			return nil, ModelFault{Fault: agentloop.FaultMalformed, Detail: "a typed decision left " + id + " without an answer it offered"}
-		}
-	}
+	return decided(c.ctx, c.source, c.state, questions)
 }
 
 func (c chooser) weighed(answer agentloop.Decision) []string {
