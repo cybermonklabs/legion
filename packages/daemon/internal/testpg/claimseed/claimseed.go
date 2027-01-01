@@ -60,3 +60,5 @@ select format('legion-%%s-bulk-%%s-planner', p, n), p, 'BULK-' || n, 'BULK-' || 
 from generate_series(1, %[1]d) as n,
 	lateral (select case when n <= %[2]d then '%[3]s' else 'bulk' end as p) as o`, count, own, project)
 }
+
+// tester19718 edit
