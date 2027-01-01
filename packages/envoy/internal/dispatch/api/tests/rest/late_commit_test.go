@@ -149,6 +149,10 @@ func openSignInLockFixture(t *testing.T) (*testserver.CheckPair, string) {
 		},
 	})
 	seed.checked.Do(func() {
+		if _, err := database.Pool.Exec(t.Context(), `alter sequence public.events_id_seq increment by 2`); err != nil {
+			seed.err = err
+			return
+		}
 		seed.err = checkSignInFixtureRows(t.Context(), database, seed.rows)
 	})
 	if seed.err != nil {
