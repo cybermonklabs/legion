@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/copywrite/copywrite.go b/packages/envoy/internal/fanout/copywrite/copywrite.go
+--- a/packages/envoy/internal/fanout/copywrite/copywrite.go
++++ b/packages/envoy/internal/fanout/copywrite/copywrite.go
+@@ -405,7 +405,7 @@
+ 	if req.copy.Kind == native.SessionLiveGap {
+ 		return e
+ 	}
+-	return slices.DeleteFunc(e, func(r Result) bool { return r.Header.Change < req.copy.Change && !r.isRemoval() })
++	return slices.DeleteFunc(e, func(r Result) bool { return r.Header.Change != req.copy.Change && !r.laterStay(req) && !r.isRemoval() })
+ }
+ 
+ func (e entries) pruned(req request) entries {

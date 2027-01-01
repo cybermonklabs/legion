@@ -5,7 +5,7 @@
 # must fail: TestTheSizeRuleDropsNoOriginThatAReaderWithholdsACopyFor
 --- a/packages/envoy/internal/bus/origin_fit.go
 +++ b/packages/envoy/internal/bus/origin_fit.go
-@@ -70,9 +70,6 @@
+@@ -113,9 +113,6 @@
  	if form, ok := contracts.PerSessionFormOf(origin); ok && form.Kind == contracts.PerSessionFormMergeState {
  		return true
  	}

@@ -4,7 +4,7 @@
 # must fail: TestJudge/limited-inherited-agent-message
 --- a/packages/envoy/internal/visible/visible.go
 +++ b/packages/envoy/internal/visible/visible.go
-@@ -425,5 +425,5 @@
+@@ -601,5 +601,5 @@
  }
  
  func (r Reader) is(session string) bool {
