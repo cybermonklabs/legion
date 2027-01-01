@@ -35,6 +35,7 @@ type core struct {
 	owner            state.Owner
 	logID, mailboxID string
 	route            *route.State
+	asked            judgements
 	sessions         map[string]*session
 	front            *frontier
 
@@ -117,6 +118,18 @@ func newCore(r *Runner) *core {
 	return c
 }
 
+// judgements keeps what route asks about the message that it judges, since route itself goes on to later lists and
+// chains, and a copy that waits can have to be judged once more by those of its own message.
+type judgements struct {
+	route.Visibility
+	of map[string]route.Judgement
+}
+
+func (j judgements) Judge(asked route.Judgement) (route.Answer, []byte, error) {
+	j.of[asked.Session] = asked
+	return j.Visibility.Judge(asked)
+}
+
 func (c *core) run(parent context.Context, start Start) error {
 	c.ctx, c.stop = context.WithCancelCause(parent)
 	defer c.workers.Wait()
@@ -181,7 +194,8 @@ func (c *core) load(start Start) {
 	c.reads, c.compared, c.stoodAt = newReads(from.Seq, start.compared), start.copiesRead, start.stoodAt
 	c.reads.add(readMessage{Known: from})
 	c.reads.add(readMessage{Known: c.placedAt().Known})
-	c.route = route.New(c.d.Lists, c.d.Visible, append(slices.Clone(c.d.Routing), route.TopicsOf(c.owns))...)
+	c.asked = judgements{Visibility: c.d.Visible, of: make(map[string]route.Judgement)}
+	c.route = route.New(c.d.Lists, c.asked, append(slices.Clone(c.d.Routing), route.TopicsOf(c.owns))...)
 	c.route.Owns(c.owns)
 	for name, row := range start.Rows {
 		s := c.session(name)
@@ -427,6 +441,7 @@ func (c *core) message(m route.Message) error {
 			return err
 		}
 	}
+	clear(c.asked.of)
 	verdict, err := c.route.Apply(m)
 	if err != nil {
 		return err
@@ -470,6 +485,9 @@ func (c *core) message(m route.Message) error {
 		}
 	}
 	for name, copies := range bySession(m, verdict.Copies) {
+		for _, o := range copies {
+			o.rights, o.replaced = c.asked.of[name].Rights, c.asked.of[name].Replaced
+		}
 		c.takeLive(c.session(name), work, copies)
 	}
 	var impossible error

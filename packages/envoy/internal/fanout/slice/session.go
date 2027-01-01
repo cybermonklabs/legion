@@ -71,6 +71,8 @@ type openCopy struct {
 	work       *logWork
 	flight     *copyWork
 	owed       *owing
+	rights     route.Rights
+	replaced   []string
 }
 
 type due struct {
