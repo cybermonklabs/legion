@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 const (
@@ -59,6 +61,7 @@ func TestAnOlderBuildsWriteLeavesTheItemOwed(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := openMigratedTestStore(t, latestVersion)
+	facts.LetRowsDiffer(t, store.Pool)
 	seedCoreWithADefaultAssignee(t, store)
 	seedBlockIndexIssue(t, store)
 
@@ -144,6 +147,8 @@ func TestAnOlderBuildsWriteLeavesTheItemOwed(t *testing.T) {
 	}
 }
 
+// TestTheItemBlockMigrationsOweEveryStoredItem stores comments and messages before 0142 and between 0142 and its
+// trigger, and reads each of them owed once the database is migrated to the head.
 func TestTheItemBlockMigrationsOweEveryStoredItem(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

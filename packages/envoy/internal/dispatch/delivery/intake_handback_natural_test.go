@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package delivery
 
 import (
@@ -11,7 +13,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -43,7 +45,7 @@ func TestALostHoldSeversTwoPendingHandBacksBehindALiveWrite(t *testing.T) {
 	row.recorded = watchDurableEvents(t, natsURL)
 
 	const inFlight = 100
-	row.holderAndStandby = startHolderAndStandby(t, pool, publisher, link.URL(), natsURL, inFlight, bus.WithWriteDeadline(stalledWriteDeadline))
+	row.holderAndStandby = startHolderAndStandby(t, pool, publisher, link.URL(), natsURL, inFlight, envoybustest.WithWriteDeadline(stalledWriteDeadline))
 	holder := row.holder
 	holderConn := holder.client.Connection()
 	requireStalledWriteDeadline(t, holderConn)
@@ -90,7 +92,7 @@ func TestALostHoldSeversTwoPendingHandBacksBehindALiveWrite(t *testing.T) {
 	testwait.Receive(t, "the stop's hand-back to reach its publish (control)", held)
 	stopping := testwait.Receive(t, "the stop's goroutine id, sent before held closed", stopID)
 	row.thaw = testwait.Receive(t, "the hook's stalled write, sent before held closed", thawed)
-	passCallWaitOnceParked(t, row.callClock, stopping, "the first hand-back's publish", handBackPublish...)
+	passCallWaitOnceParked(t, row.callClock, stopping, "the first hand-back's publish", 1, handBackPublish...)
 	testwait.Until(t, "the second hand-back to pass its connection check while the live write is held", func() (string, bool) {
 		row.delivery.mu.Lock()
 		pending, allowed := row.delivery.publishing, row.delivery.handBackAllowed
@@ -101,10 +103,9 @@ func TestALostHoldSeversTwoPendingHandBacksBehindALiveWrite(t *testing.T) {
 		if pending == 2 {
 			return "both hand-backs admitted", true
 		}
-		passNextWait(row.callClock, callWait(t))
 		return fmt.Sprintf("%d hand-back publish(es) pending, want 2", pending), false
 	})
-	passCallWaitOnceParked(t, row.callClock, stopping, "the second hand-back's publish", handBackPublish...)
+	passCallWaitOnceParked(t, row.callClock, stopping, "the second hand-back's publish", 2, handBackPublish...)
 	row.passStop(t)
 	if !row.handBackPending() {
 		t.Fatal("control: the stop's hand-back reached NATS while the write was held")
@@ -147,7 +148,7 @@ func TestALostHoldSeversAnUnconfirmedHandBackWhileTheFinalizersFlushWaits(t *tes
 	recorded := watchDurableEvents(t, natsURL)
 
 	const inFlight = 100
-	started := startHolderAndStandby(t, pool, publisher, link.URL(), natsURL, inFlight, bus.WithWriteDeadline(stalledWriteDeadline))
+	started := startHolderAndStandby(t, pool, publisher, link.URL(), natsURL, inFlight, envoybustest.WithWriteDeadline(stalledWriteDeadline))
 	holder, stopClock, holdClock, standby := started.holder, started.stopClock, started.holdClock, started.standby
 	holderConn := holder.client.Connection()
 	requireStalledWriteDeadline(t, holderConn)

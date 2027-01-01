@@ -1,0 +1,5 @@
+kind: Fixed
+body: The daemon refreshes the displayed blockers for an admitted native issue after its last blocker clears and keeps the issue's slot. If the display read fails, the daemon retries that issue while continuing independent task reconciliation.
+time: 2026-12-31T11:03:29Z
+custom:
+  Issue: INFRA-3570

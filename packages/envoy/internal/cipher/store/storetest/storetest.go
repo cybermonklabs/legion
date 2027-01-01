@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/cipher/logindb"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
@@ -87,7 +88,11 @@ func loginKey(login string) string {
 }
 
 func makeTemplate(raw string) (string, error) {
-	digest, err := store.MigrationsDigest()
+	brokerDigest, err := store.MigrationsDigest()
+	if err != nil {
+		return "", err
+	}
+	loginDigest, err := logindb.Migrations().Digest()
 	if err != nil {
 		return "", err
 	}
@@ -111,7 +116,7 @@ func makeTemplate(raw string) (string, error) {
 		return "", fmt.Errorf("read the login of the template's server: %w", err)
 	}
 	key := loginKey(login)
-	name := "broker_template_" + digest[:16] + "_" + key
+	name := "broker_template_" + brokerDigest[:8] + loginDigest[:8] + "_" + key
 	builds := "broker_template_build_" + key
 	find := func() (string, error) {
 		var exists bool
@@ -240,6 +245,9 @@ func migrateTemplate(ctx context.Context, server *url.URL, build string) error {
 	if err := st.Migrate(ctx); err != nil {
 		return fmt.Errorf("migrate the template build: %w", err)
 	}
+	if err := logindb.In(st, testSchema).Migrate(ctx); err != nil {
+		return fmt.Errorf("migrate the template build: %w", err)
+	}
 	return nil
 }
 
@@ -304,6 +312,33 @@ func AwaitLockWaiters(t *testing.T, q Querier, holder pgx.Tx, n int) []uint32 {
 		pids[i] = uint32(w)
 	}
 	return pids
+}
+
+// InTurn locks rows with the statement hold, starts first, and once first waits for a row, starts second.
+// Once second waits too, or has ended, it lets the rows go. It answers what first and second returned.
+func InTurn(t *testing.T, pool *pgxpool.Pool, first, second func() error, hold string, args ...any) (error, error) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	held, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Rollback(ctx)
+	if tag, err := held.Exec(ctx, hold, args...); err != nil || tag.RowsAffected() == 0 {
+		t.Fatalf("hold %q: %d rows, %v; want at least one", hold, tag.RowsAffected(), err)
+	}
+	firstEnded, secondEnded := make(chan error, 1), make(chan error, 1)
+	go func() { firstEnded <- first() }()
+	AwaitLockWaiters(t, pool, held, 1)
+	go func() { secondEnded <- second() }()
+	testwait.Until(t, "the second to wait too, or to end", func() (int, bool) {
+		waiting := len(LockWaitersBehind(t, pool, held.Conn().PgConn().PID()))
+		return waiting, waiting > 1 || len(secondEnded) > 0
+	})
+	if err := held.Rollback(ctx); err != nil {
+		t.Fatalf("let go of %q: %v", hold, err)
+	}
+	return testwait.Receive(t, "the first to end", firstEnded), testwait.Receive(t, "the second to end", secondEnded)
 }
 
 func LockWaitersBehind(t testing.TB, q Querier, pid uint32) []int32 {

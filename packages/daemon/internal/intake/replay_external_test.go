@@ -16,9 +16,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
-	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
@@ -48,11 +48,8 @@ func TestAReplayOfAnUnrecordedChildsOldEventRecordsItAsDispatchShowsItNow(t *tes
 		StreamSeq: 40, StoredAt: time.Now().Add(-100 * time.Hour), Payload: envelope, EventSource: "dispatch", EventID: "dispatch-30"}
 	var given record.IntakeFailure
 	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-		failure, err := records.NoteFailure(ctx, tx, message, 21, "the handler failed", time.Now().Add(-99*time.Hour))
-		if err != nil {
-			return err
-		}
-		given, _, err = records.GiveUpIntakeMessage(ctx, tx, project, failure.ID, record.GiveUpBound, "the handler failed", time.Now().Add(-98*time.Hour))
+		var err error
+		given, err = recordtest.SeedKeptGiveUp(ctx, tx, message, 21, record.GiveUpBound, "the handler failed", time.Now().Add(-98*time.Hour))
 		return err
 	}); err != nil {
 		t.Fatalf("give up %s's old event: %v", child, err)
@@ -60,7 +57,7 @@ func TestAReplayOfAnUnrecordedChildsOldEventRecordsItAsDispatchShowsItNow(t *tes
 
 	var prepared atomic.Int32
 	rootKey := root
-	spec := intake.ConsumerSpec{Project: project, Repositories: []ghrepo.Repository{ghrepo.MustParse(repo)}, Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+	spec := intake.ConsumerSpec{Project: project, Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
 		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the child replay's spec"),
 		ReadDispatchEvent: func(_ context.Context, key string, id int64) (json.RawMessage, bool, error) {
 			if key != child || id != 30 {
@@ -77,7 +74,7 @@ func TestAReplayOfAnUnrecordedChildsOldEventRecordsItAsDispatchShowsItNow(t *tes
 		}}
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	engine := workflow.New(records, workflow.Config{Project: project, Repositories: redeliveredRepositories{}, Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
-	giveUps, err := intake.NewGiveUps(intake.Records{Pool: testpg.ForProject(pool), Spec: spec, Repositories: func() []ghrepo.Repository { return spec.Repositories }},
+	giveUps, err := intake.NewGiveUps(intake.Records{Pool: testpg.ForProject(pool), Spec: spec},
 		blockers.NewMirror(records, project), engine, admit.New(records, engine, 10, project, log))
 	if err != nil {
 		t.Fatalf("NewGiveUps: %v", err)

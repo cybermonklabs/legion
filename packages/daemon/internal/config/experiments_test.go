@@ -2,6 +2,7 @@ package config
 
 import (
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -271,7 +272,8 @@ func TestProjectExperimentsRefusals(t *testing.T) {
 const planningBlock = "planning: {mode: random, unit: issue, variants: [{name: a, plan: owner}, {name: b, plan: default}]}"
 
 func TestAVariantNamesHowItsIssuesAreDone(t *testing.T) {
-	cfg, err := Load(writeConfigFile(t, experimentsFile("{"+planningBlock+"}", "")), noEnv)
+	block := "{planning: {mode: random, unit: issue, variants: [{name: a, weight: 2, plan: owner}, {name: b, plan: default}, {name: c, weight: 1, plan: owner-alone}]}}"
+	cfg, err := Load(writeConfigFile(t, experimentsFile(block, "")), noEnv)
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
@@ -286,6 +288,12 @@ func TestAVariantNamesHowItsIssuesAreDone(t *testing.T) {
 	if got := planning.Variants[1].Plan; got != PlanGroupDefault {
 		t.Errorf("variant b's plan = %q, want %q", got, PlanGroupDefault)
 	}
+	if got := planning.Variants[2].Plan; got != PlanGroupOwnerAlone {
+		t.Errorf("variant c's plan = %q, want %q", got, PlanGroupOwnerAlone)
+	}
+	if got := []int{planning.Variants[0].Weight, planning.Variants[1].Weight, planning.Variants[2].Weight}; !slices.Equal(got, []int{2, 1, 1}) {
+		t.Errorf("the variants' weights = %v, want [2 1 1]: half the issues to owner, a quarter each to default and owner-alone", got)
+	}
 	if !planning.SetsPlan() {
 		t.Error("planning.SetsPlan() = false, want true: its arms name plan")
 	}
@@ -294,12 +302,36 @@ func TestAVariantNamesHowItsIssuesAreDone(t *testing.T) {
 	}
 }
 
+func referenceRow(t *testing.T, path, name string) ConfigNestedKey {
+	t.Helper()
+	for _, entry := range ConfigReference() {
+		for _, nested := range entry.Nested {
+			if nested.Path == path && nested.Name == name {
+				return nested
+			}
+		}
+	}
+	t.Fatalf("the config reference has no row for %s.%s", path, name)
+	return ConfigNestedKey{}
+}
+
+func TestTheReferenceOfAVariantsPlanNamesEachPlanTheLoaderTakes(t *testing.T) {
+	t.Parallel()
+	const path, name = "projects.<KEY>.experiments.<NAME>.variants[]", "plan"
+	row := referenceRow(t, path, name)
+	for _, group := range planGroups {
+		if !strings.Contains(row.Description, "`"+string(group)+"`") {
+			t.Errorf("the config reference describes %s.%s as %q, which names no `%s`, a plan the loader takes", path, name, row.Description, group)
+		}
+	}
+}
+
 func TestThePlanOfAVariantIsRefused(t *testing.T) {
 	cases := []struct{ name, block, fixed, want string }{
 		{name: "a word that is none of the three",
 			block: "{planning: {mode: random, unit: issue, variants: [{name: a, plan: alone}, {name: b, plan: default}]}}",
 			fixed: "{planning: {mode: random, unit: issue, variants: [{name: a, plan: owner}, {name: b, plan: default}]}}",
-			want:  `projects.DEMO.experiments.planning.variants.a.plan must be owner or default (got "alone")`},
+			want:  `projects.DEMO.experiments.planning.variants.a.plan must be owner, default or owner-alone (got "alone")`},
 		{name: "an arm that names no plan beside one that does",
 			block: "{planning: {mode: random, unit: issue, variants: [{name: a, plan: owner}, {name: b}]}}",
 			fixed: "{planning: {mode: random, unit: issue, variants: [{name: a, plan: owner}, {name: b, plan: default}]}}",
@@ -312,10 +344,6 @@ func TestThePlanOfAVariantIsRefused(t *testing.T) {
 			block: "{" + planningBlock + ", steps: {mode: random, unit: issue, variants: [{name: x, plan: owner}, {name: y, plan: default}]}}",
 			fixed: "{" + planningBlock + ", steps: {mode: random, unit: issue, variants: [{name: x}, {name: y}]}}",
 			want:  "projects.DEMO.experiments.planning and projects.DEMO.experiments.steps both set plan: one experiment sets how an issue is done"},
-		{name: "the owner alone",
-			block: "{planning: {mode: random, unit: issue, variants: [{name: a, plan: owner}, {name: b, plan: owner-alone}]}}",
-			fixed: "{planning: {mode: random, unit: issue, variants: [{name: a, plan: owner}, {name: b, plan: default}]}}",
-			want:  "projects.DEMO.experiments.planning.variants.b.plan is owner-alone: the owner doing the whole issue itself in one step. This release of Legion does not carry it out yet."},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

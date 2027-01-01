@@ -3,6 +3,7 @@ import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isSessionMoveAPIPath } from "@legion/contracts/dispatch-tools";
 import { goTrimSpace } from "@legion/contracts/go-blank";
+import { cutText } from "@legion/contracts/text-cut";
 import { askInputProblem } from "./dispatch-ask-input";
 import {
   commandHelp,
@@ -11,10 +12,11 @@ import {
   commandsHelp,
   type ParsedCommand,
   parseCommand,
+  retiredCommandRefusal,
 } from "./dispatch-command";
 import { sendApiCall } from "./dispatch-commands/api";
 import { printsJson } from "./dispatch-commands/as-of";
-import { askOnceWithinDryRun, DRY_RUN_DEADLINE_MS, defined } from "./dispatch-commands/context";
+import { askOnceWithin, DRY_RUN_DEADLINE_MS, defined } from "./dispatch-commands/context";
 import { envoyCredentialCommand } from "./dispatch-commands/envoy-credential";
 import { OK, REFUSED, USAGE } from "./dispatch-commands/exit-codes";
 import { parentStatusConflictLines } from "./dispatch-commands/failures";
@@ -206,7 +208,7 @@ export function fitOutput(
     ...kept,
   ].join("\n");
   const room = limit - after.length - 1;
-  return room >= 0 ? `${text.slice(0, room)}\n${after}` : after.slice(0, limit);
+  return room >= 0 ? `${cutText(text, room)}\n${after}` : cutText(after, limit);
 }
 
 function commandHost(
@@ -305,7 +307,9 @@ async function runProxyCommand(
  */
 function answeredStatus(error: unknown): number | undefined {
   const held = (value: unknown): unknown =>
-    typeof value === "object" && value !== null ? (value as { status?: unknown }).status : undefined;
+    typeof value === "object" && value !== null
+      ? (value as { status?: unknown }).status
+      : undefined;
   const nested =
     typeof error === "object" && error !== null
       ? (error as { details?: unknown }).details
@@ -370,6 +374,11 @@ export async function runDispatchCli(
     ledgerRefusal(text, tool);
     return code;
   };
+  const refuseUnset = (text: string, tool?: string): number => {
+    io.stderr(text.endsWith("\n") ? text : `${text}\n`);
+    ledgerRefusal(text, tool);
+    return USAGE;
+  };
 
   if (argv[0] === PROXY_COMMAND) {
     return await runProxyCommand(argv.slice(1), env, rawEnv, io, ledgerHost);
@@ -393,6 +402,12 @@ export async function runDispatchCli(
   if (parsed.kind === "help") {
     print(parsed.tool === undefined ? commandsHelp(hostlessTools) : commandHelp(parsed.tool));
     return OK;
+  }
+  if (parsed.kind === "retired") {
+    const session = callSession(ledgerHost() === undefined, ledgerHost(), env);
+    const id = "problem" in session ? undefined : session.sessionId;
+    const named = id === undefined || goTrimSpace(id) === "" ? undefined : id;
+    return refuse(retiredCommandRefusal(parsed.command, named), USAGE);
   }
   if (parsed.kind === "refused") {
     const problems = job ? parsed.problems.map(printable) : parsed.problems;
@@ -446,7 +461,7 @@ export async function runDispatchCli(
     if (read.kind === "passed") pathBytes = read.bytes;
   }
 
-  if (job) return await jobResultCommand(parsed, env, io, print, refuse);
+  if (job) return await jobResultCommand(parsed, env, io, print, refuse, refuseUnset);
 
   /** State on standard error the status of an answer `dispatch api` could not use.
    *
@@ -483,7 +498,7 @@ export async function runDispatchCli(
       return OK;
     }
     const resolved = await unhostedDispatch(env, commandName(parsed.tool));
-    if ("problem" in resolved) return refuse(resolved.problem, USAGE, parsed.tool);
+    if ("problem" in resolved) return refuseUnset(resolved.problem, parsed.tool);
     const { url, credential } = resolved.config;
     try {
       const client = new DispatchClient(url, credential, dispatchFetch(credential), {
@@ -504,16 +519,15 @@ export async function runDispatchCli(
   }
 
   const session = callSession(hostless, ledgerHost(), env);
-  if ("problem" in session) return refuse(session.problem, USAGE, parsed.tool);
+  if ("problem" in session) return refuseUnset(session.problem, parsed.tool);
   const { host, sessionId, dir } = session;
   if (
     hostless &&
     command?.hostless === "named session" &&
     (sessionId === undefined || goTrimSpace(sessionId) === "")
   ) {
-    return refuse(
+    return refuseUnset(
       `dispatch ${commandName(parsed.tool)} was not called: DISPATCH_SESSION_ID names no session. With no host, a write acts as the session DISPATCH_SESSION_ID names.`,
-      USAGE,
       parsed.tool
     );
   }
@@ -557,7 +571,7 @@ export async function runDispatchCli(
           const { url, credential } = resolved.config;
           return new DispatchClient(url, credential, dispatchFetch(credential), {
             signal: deadline,
-            ...askOnceWithinDryRun(deadlineMs),
+            ...askOnceWithin(deadlineMs),
             userAgent: io.userAgent,
           });
         },
@@ -578,14 +592,25 @@ export async function runDispatchCli(
     command: commandName(parsed.tool),
   });
   const wholeJson = WHOLE_JSON_TOOLS.has(parsed.tool) || printsJson(parsed.args);
+  const machineReadable = wholeJson || parsed.tool === "dispatch_api";
+  // A machine-readable answer is never cut: a reader of `dispatch api` takes its standard
+  // output as one JSON value, and a cut body with a notice after it is neither the answer
+  // nor an error. Only a person's view is bounded.
+  const outputMax =
+    (host === "claude" || host === "codex") && !machineReadable
+      ? CLAUDE_OUTPUT_MAX
+      : Number.POSITIVE_INFINITY;
   const note = (line: string): void => {
     // `dispatch api` writes one machine-readable answer, so every word of ours goes to standard
     // error: a reader of its standard output must not have to tell an answer from a note.
-    if (wholeJson || parsed.tool === "dispatch_api") io.stderr(`${line}\n`);
+    if (machineReadable) io.stderr(`${line}\n`);
     else print(line);
   };
+  if ("problem" in resolved) {
+    for (const line of resolved.warnings) io.stderr(`${line}\n`);
+    return refuseUnset(resolved.problem, parsed.tool);
+  }
   for (const line of resolved.warnings) note(line);
-  if ("problem" in resolved) return refuse(resolved.problem, USAGE, parsed.tool);
   const { config } = resolved;
   const fetchImpl = dispatchFetch(config.credential);
   const callFields = (): Pick<
@@ -623,6 +648,7 @@ export async function runDispatchCli(
     }
   }
 
+  let writtenLine = "";
   let topics: Promise<readonly string[] | null> | undefined;
   const readTopics = async (): Promise<readonly string[] | null> => {
     if (session.file === undefined) return null;
@@ -632,11 +658,11 @@ export async function runDispatchCli(
         nats: false,
         session: session.sessionId,
       });
-      if (!envoy.enabled) return null;
+      if (!envoy.enabled || envoy.credential === undefined) return null;
       const listener = createEnvoyClient({
         baseUrl: envoy.url,
         fetch: io.fetchImpl ?? fetch,
-        credential: envoy.credential,
+        credential: { ...envoy.credential, allowAnonymousFallback: false },
         timeoutMs: SUBSCRIPTIONS_TIMEOUT_MS,
         retry: false,
       });
@@ -656,7 +682,7 @@ export async function runDispatchCli(
       pruneSessions(sessionStateRoot(env), Date.now());
       follows = loadSessionMemory(session.dir, session.sessionId);
     } catch (error) {
-      return refuse(`dispatch: ${messageFor(error)}`, USAGE, parsed.tool);
+      return refuseUnset(`dispatch: ${messageFor(error)}`, parsed.tool);
     }
   }
   const { tool, args } = parsed;
@@ -674,6 +700,11 @@ export async function runDispatchCli(
       args,
       ...defined("uploadBytes", pathBytes),
       subscriptions,
+      onWritten: (line) => {
+        if (line.length > outputMax / 2) return;
+        print(line);
+        writtenLine = `${line}\n`;
+      },
       onRunWait: ({ key, withinMs, toldRunning }) => {
         const seconds = Math.ceil(withinMs / 1_000);
         const minutes = Math.floor(seconds / 60);
@@ -746,21 +777,8 @@ export async function runDispatchCli(
       return `not written, ${messageFor(error)}`;
     }
   };
-  const machineReadable = wholeJson || parsed.tool === "dispatch_api";
   if (machineReadable) for (const line of kept) io.stderr(`${line}\n`);
-  print(
-    fitOutput(
-      text,
-      pictures,
-      machineReadable ? [] : kept,
-      // A machine-readable answer is never cut: a reader of `dispatch api` takes its standard
-      // output as one JSON value, and a cut body with a notice after it is neither the answer
-      // nor an error. Only a person's view is bounded.
-      (host === "claude" || host === "codex") && !machineReadable
-        ? CLAUDE_OUTPUT_MAX
-        : Number.POSITIVE_INFINITY,
-      writeFull
-    )
-  );
+  const output = fitOutput(text, pictures, machineReadable ? [] : kept, outputMax, writeFull);
+  print(output.startsWith(writtenLine) ? output.slice(writtenLine.length) : output);
   return code;
 }

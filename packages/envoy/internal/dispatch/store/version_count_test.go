@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -139,6 +140,7 @@ func TestTheVersionCountEqualsTheLiveCountAfterEveryWriter(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	s := openMigratedTestStore(t, latestVersion)
+	facts.LoadHandWrittenRows(t, s.Pool)
 	const project = "VCNT"
 	const issueKey = "VCNT-1"
 	seedVersionCountIssue(t, ctx, s, project, issueKey, 1)
@@ -189,33 +191,10 @@ func TestTheVersionCountEqualsTheLiveCountAfterEveryWriter(t *testing.T) {
 	}
 	startFill := func(t *testing.T, what string) chan error {
 		t.Helper()
-		fillCtx, cancel := context.WithCancel(testwait.Context(t))
-		var wg sync.WaitGroup
-		t.Cleanup(func() {
-			cancel()
-			wg.Wait()
+		return startBlockedFill(t, s, what, func(ctx context.Context) error {
+			_, err := FillVersionCounts(ctx, s.Pool)
+			return err
 		})
-		filled := make(chan error, 1)
-		wg.Go(func() {
-			_, err := FillVersionCounts(fillCtx, s.Pool)
-			filled <- err
-		})
-		if ended := testwait.Until(t, "the fill's insert to wait on "+what, func() (bool, bool) {
-			if len(filled) == 1 {
-				return true, true
-			}
-			var waits bool
-			if err := s.Pool.QueryRow(ctx, `
-				select exists (select 1 from pg_locks l join pg_stat_activity a on a.pid = l.pid
-				               where not l.granted and a.datname = current_database())
-			`).Scan(&waits); err != nil {
-				t.Fatalf("read whether a backend waits for a lock: %v", err)
-			}
-			return false, waits
-		}); ended {
-			t.Fatalf("FillVersionCounts ended before it waited on %s: %v", what, <-filled)
-		}
-		return filled
 	}
 	endWrite := func(t *testing.T, tx pgx.Tx, what string, commit bool) {
 		t.Helper()

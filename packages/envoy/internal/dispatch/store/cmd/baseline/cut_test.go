@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"errors"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -9,18 +11,16 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/dbcompare"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/pgdsn"
 )
 
 const cutVersion = 20261210000000
 
-// cutSet is the crafted set the cut's bytes are read over: a table whose row a later file updates,
-// so its heap holds its rows out of key order, with a NOT VALID check, a trigger and a table whose
-// foreign key names it, entries the post-data writes after its indexes; a partitioned table with
-// a primary key and its rows out of key order in its default partition, so the rewrite in key
-// order and the clearing of its marks run on a partition; btree_gin, whose comment and member
-// objects the refusals pass; a temporary table, whose pg_temp schemas they pass too; and a row of
-// each kind of replay-varying value.
 func cutSet(t *testing.T) crafted {
 	return editedFixtureFile().with(crafted{
 		"0001_tables.up.sql": "create extension if not exists btree_gin;\n" +
@@ -35,63 +35,24 @@ func cutSet(t *testing.T) crafted {
 			"create table part_t_a partition of part_t for values in ('a');\n" +
 			"create table part_t_rest partition of part_t default;\n" +
 			"insert into part_t (id, kind) values (2, 'z'), (1, 'z');\n" +
-			"create temporary table scratch_rows (id integer) on commit drop;\n",
+			"create temporary table scratch_rows (id integer) on commit drop;\n" +
+			"create table session_text (id integer primary key, body text);\n" +
+			"insert into session_text values (1, 'first\nSET lock_timeout = 5;\nSELECT pg_catalog.set_config(''search_path'', '''', false);\n-- Dumped by pg_dump version preserved\n\\restrict dispatchtest\nlast');\n" +
+			"create function session_body() returns text language plpgsql as $body$\nbegin\nSET lock_timeout = '5s';\nreturn current_setting('lock_timeout');\nend\n$body$;\n" +
+			"create table \"quoted\nSET lock_timeout = 5;\nidentifier\" (id integer primary key);\n" +
+			"insert into \"quoted\nSET lock_timeout = 5;\nidentifier\" values (1);\n" +
+			"do $do$ begin create rule session_text_keep as on delete to session_text do instead insert into session_text values (2, 'rule\nSET lock_timeout = 5;\nlast'); end $do$;\n",
 		"0002_seeds.up.sql": "create table seeded (id integer primary key, made_at timestamptz not null default now(), xid xid8 not null default pg_current_xact_id());\n" +
 			"insert into seeded (id) values (2), (1);\n" +
 			"update plain_t set label = 'c' where id = 1;\n",
 	})
 }
 
-// afterTheIndexes puts the statements after the run of index entries, whatever stands before
-// the run, and refuses a text in which they could come before an index or after a trigger.
-func TestTheRecomputeStatementsFollowTheRunOfIndexes(t *testing.T) {
-	t.Parallel()
-	entry := func(name, kind, sql string) string {
-		return "--\n-- Name: " + name + "; Type: " + kind + "; Schema: public; Owner: -\n--\n\n" + sql + "\n\n\n"
-	}
-	open, end := "--\n-- PostgreSQL database dump\n--\n\n", "--\n-- PostgreSQL database dump complete\n--\n\n"
-	check := entry("t t_n_check", "CHECK CONSTRAINT", "ALTER TABLE public.t ADD CONSTRAINT t_n_check CHECK ((n > 0)) NOT VALID;")
-	key := entry("t t_pkey", "CONSTRAINT", "ALTER TABLE ONLY public.t ADD CONSTRAINT t_pkey PRIMARY KEY (id);")
-	index := entry("t_n", "INDEX", "CREATE INDEX t_n ON public.t USING btree (n);")
-	trigger := entry("t t_touch", "TRIGGER", "CREATE TRIGGER t_touch BEFORE UPDATE ON public.t FOR EACH ROW EXECUTE FUNCTION public.touch();")
-	foreign := entry("u u_t_fkey", "FK CONSTRAINT", "ALTER TABLE ONLY public.u ADD CONSTRAINT u_t_fkey FOREIGN KEY (t) REFERENCES public.t(id);")
-	update := "UPDATE public.t SET at = now() WHERE id IN ('1'::integer);"
-	for _, row := range []struct {
-		name    string
-		entries []string
-		indexes int
-		want    []string // the entries with the update placed, or none where the text is refused
-	}{
-		{"before the trigger that follows the indexes", []string{key, index, trigger, foreign}, 2, []string{key, index, update + "\n", trigger, foreign}},
-		{"after a check that stands before the indexes", []string{check, key, index, trigger}, 2, []string{check, key, index, update + "\n", trigger}},
-		{"before the closing comment where no entry follows", []string{key, index}, 2, []string{key, index, update + "\n"}},
-		{"before the first entry where no index stands", []string{trigger}, 0, []string{update + "\n", trigger}},
-		{"a trigger before the indexes", []string{trigger, key, index}, 2, nil},
-		{"an index apart from the others", []string{key, trigger, index}, 2, nil},
-		{"more index entries than the list moved", []string{key, index}, 1, nil},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			post := open + strings.Join(row.entries, "") + end
-			got, err := afterTheIndexes(post, row.indexes, []string{update})
-			switch {
-			case row.want == nil && err == nil:
-				t.Errorf("afterTheIndexes placed the statement in a text it should refuse:\n%s", got)
-			case row.want != nil && err != nil:
-				t.Errorf("afterTheIndexes refuses: %v", err)
-			case row.want != nil && got != open+strings.Join(row.want, "")+end:
-				t.Errorf("afterTheIndexes wrote:\n%s\nwant:\n%s", got, open+strings.Join(row.want, "")+end)
-			}
-			if unchanged, err := afterTheIndexes(post, row.indexes, nil); err != nil || unchanged != post {
-				t.Errorf("afterTheIndexes with no statement changed the text or refused it: %v", err)
-			}
-		})
-	}
-}
-
-func cutArgs(server, repo, from, release string, cut, version int, out string) []string {
-	return []string{"cut", "--database-url", server, "--repo", repo, "--from", from, "--release", release,
-		"--cut", strconv.Itoa(cut), "--version", strconv.Itoa(version), "--out", out}
+func cutOf(t *testing.T, server, repo, from, release string, cut, version int) (string, error) {
+	t.Helper()
+	text, err := cutBaseline(context.Background(), &testLog{t: t}, cutInputs{server: server, repo: repo, from: from, release: release, cut: cut, version: version, guards: guards, dumped: dumpedBlocks})
+	t.Logf("the cut of %s through %d ended with %v", from, cut, err)
+	return text, err
 }
 
 func TestTheCutWritesTheSameBytesTwice(t *testing.T) {
@@ -104,26 +65,19 @@ func TestTheCutWritesTheSameBytesTwice(t *testing.T) {
 	repo.setMain(from)
 	side := repo.sideCommit(from, set)
 	const cut = 10
-	dir := t.TempDir()
-	first, second := filepath.Join(dir, "first.sql"), filepath.Join(dir, "second.sql")
-	for _, out := range []string{first, second} {
-		if code, _, _ := runCommand(t, cutArgs(server, repo.dir, from, release, cut, cutVersion, out)...); code != exitDone {
-			t.Fatalf("cut exited %d; want %d", code, exitDone)
-		}
-	}
-	firstText, err := os.ReadFile(first)
+	firstText, err := cutOf(t, server, repo.dir, from, release, cut, cutVersion)
 	if err != nil {
 		t.Fatal(err)
 	}
-	secondText, err := os.ReadFile(second)
+	secondText, err := cutOf(t, server, repo.dir, from, release, cut, cutVersion)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(firstText) != string(secondText) {
-		t.Fatalf("two cuts of one input wrote different bytes:\n%s", schemaDiffOf(string(firstText), string(secondText)))
+	if firstText != secondText {
+		t.Fatalf("two cuts of one input gave different bytes:\n%s", schemaDiffOf(firstText, secondText))
 	}
 	name := strconv.Itoa(cutVersion) + "_baseline.up.sql"
-	loaded, err := pgmigrate.Load(set.with(crafted{name: string(firstText)}).fs(), "migrations")
+	loaded, err := pgmigrate.Load(set.with(crafted{name: firstText}).fs(), "migrations")
 	if err != nil {
 		t.Fatalf("Load refuses the cut's baseline beside its set: %v", err)
 	}
@@ -168,6 +122,44 @@ func TestTheCutWritesTheSameBytesTwice(t *testing.T) {
 		}
 	}
 
+	t.Run("session-looking SQL survives the cut", func(t *testing.T) {
+		database := migrated(t, server, set.with(crafted{name: text}))
+		var log strings.Builder
+		o, err := compareHistory(context.Background(), &log, migrated(t, server, set).URL(), migrated(t, server, set).URL(), database.URL(), nil, source, baseline)
+		if err != nil || len(o.findings) > 0 {
+			t.Fatalf("the cut's history comparison answered %v with findings:%s\n%s", err, findingsOf(o.findings), log.String())
+		}
+		ctx := context.Background()
+		conn, err := testdb.Connect(ctx, urlFlag, database.URL())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = conn.Close(ctx) }()
+		var body, timeout string
+		if err := conn.QueryRow(ctx, "select body, session_body() from session_text where id = 1").Scan(&body, &timeout); err != nil {
+			t.Fatal(err)
+		}
+		if want := "first\nSET lock_timeout = 5;\nSELECT pg_catalog.set_config('search_path', '', false);\n-- Dumped by pg_dump version preserved\n\\restrict dispatchtest\nlast"; body != want {
+			t.Errorf("the baseline's seed row is %q; want %q", body, want)
+		}
+		if timeout != "5s" {
+			t.Errorf("the baseline's function sets lock_timeout to %q; want 5s", timeout)
+		}
+		var id int
+		if err := conn.QueryRow(ctx, "select id from \"quoted\nSET lock_timeout = 5;\nidentifier\"").Scan(&id); err != nil || id != 1 {
+			t.Errorf("the multiline identifier's row is %d, %v; want 1", id, err)
+		}
+		if _, err := conn.Exec(ctx, "delete from session_text where id = 1"); err != nil {
+			t.Fatal(err)
+		}
+		if err := conn.QueryRow(ctx, "select body from session_text where id = 2").Scan(&body); err != nil {
+			t.Fatal(err)
+		}
+		if want := "rule\nSET lock_timeout = 5;\nlast"; body != want {
+			t.Errorf("the baseline's rule writes %q; want %q", body, want)
+		}
+	})
+
 	// seeded holds two rows on one page with room and an index on no column the UPDATE statements
 	// set, so they are HOT where they run before the index is built.
 	t.Run("the UPDATE statements follow the indexes", func(t *testing.T) {
@@ -185,84 +177,189 @@ func TestTheCutWritesTheSameBytesTwice(t *testing.T) {
 				t.Errorf("the baseline writes an entry of type %s before its last UPDATE", kind)
 			}
 		}
-		if held := indexesWithCheckXmin(t, migrated(t, server, set.with(crafted{name: text})).url); len(held) > 0 {
+		if held := indexesWithCheckXmin(t, migrated(t, server, set.with(crafted{name: text})).URL()); len(held) > 0 {
 			t.Errorf("a database the baseline built holds indexes with indcheckxmin: %v", held)
 		}
-		if held := indexesWithCheckXmin(t, migrated(t, server, set.with(crafted{name: updatesBeforeThePostData(t, text)})).url); !slices.Contains(held, "seeded_pkey") {
+		if held := indexesWithCheckXmin(t, migrated(t, server, set.with(crafted{name: updatesBeforeThePostData(t, text)})).URL()); !slices.Contains(held, "seeded_pkey") {
 			t.Errorf("a database the baseline built with its UPDATE statements before its indexes holds indexes with indcheckxmin %v; want seeded_pkey among them", held)
 		}
 	})
 
 	t.Run("refusals", func(t *testing.T) {
 		t.Parallel()
-		out := filepath.Join(t.TempDir(), "refused.sql")
 		for _, row := range []struct {
 			name          string
 			from, release string
 			cut, version  int
 			want          []string
 		}{
-			{"a cut that is no file's version", from, release, 3, cutVersion, []string{"--cut 3", "no ordinary file"}},
-			{"a version not above the set", from, release, cut, 10, []string{"--version 10", "not above"}},
-			{"an invalid timestamp above the set", from, release, cut, 20261340000000, []string{"--version", "14-digit UTC timestamp"}},
-			{"a --from main does not hold", side, release, cut, cutVersion, []string{side, "git fetch origin main"}},
-			{"a --release main does not hold", from, side, cut, cutVersion, []string{side, "git fetch origin main"}},
-			{"a --release that is not an ancestor of --from", release, from, 2, cutVersion, []string{from, "not an ancestor of " + release}},
+			{"a cut that is no file's version", from, release, 3, cutVersion, []string{"the cut 3", "no ordinary file"}},
+			{"a version not above the set", from, release, cut, 10, []string{"the version 10", "not above"}},
+			{"an invalid timestamp above the set", from, release, cut, 20261340000000, []string{"the version", "14-digit UTC timestamp"}},
+			{"a source commit main does not hold", side, release, cut, cutVersion, []string{"the source commit", side, fetchOfMain}},
+			{"a release main does not hold", from, side, cut, cutVersion, []string{"the release", side, fetchOfMain}},
+			{"a release that is not an ancestor of the source commit", release, from, 2, cutVersion, []string{from, "not an ancestor of " + release}},
 		} {
-			code, _, stderr := runCommand(t, cutArgs(server, repo.dir, row.from, row.release, row.cut, row.version, out)...)
-			if code != exitNoAnswer {
-				t.Errorf("%s: cut exited %d; want %d", row.name, code, exitNoAnswer)
-			}
+			_, err := cutOf(t, server, repo.dir, row.from, row.release, row.cut, row.version)
 			for _, word := range row.want {
-				if !strings.Contains(stderr, word) {
-					t.Errorf("%s: the refusal names no %q", row.name, word)
+				if err == nil || !strings.Contains(err.Error(), word) {
+					t.Errorf("%s: the cut is not refused with %q", row.name, word)
 				}
-			}
-			if _, err := os.Stat(out); !os.IsNotExist(err) {
-				t.Errorf("%s: the cut wrote %s (%v)", row.name, out, err)
 			}
 		}
 	})
 
 	login := loginOf(t, server)
+	const afterReplay = "the replay made what no baseline carries"
 	for _, row := range []struct {
 		name, statement string
 		want            []string
 	}{
 		{"a varying column of no kind", "create table rolled (id integer primary key, n double precision);\ninsert into rolled (id, n) values (1, random());\n", []string{"rolled.n", "0002_extra.up.sql:2", "random"}},
-		{"a comment on a table", "comment on table t is 'a table';\n", []string{"comment on table t"}},
-		{"a comment on a trigger", "comment on trigger trg on t is 'a trigger';\n", []string{"comment on trigger trg on table t"}},
-		{"a grant on a table", "grant select on t to public;\n", []string{"privileges of table t"}},
-		{"a grant on a column", "grant select (c) on t to public;\n", []string{"privileges of column c of table t"}},
-		{"default privileges", "alter default privileges in schema public grant select on tables to public;\n", []string{"default privileges"}},
-		{"a table of another owner", "alter table t owner to pg_database_owner;\n", []string{"owner of table t is pg_database_owner"}},
-		{"a revoke on a function", "revoke execute on function f() from public;\n", []string{"privileges of function f()"}},
-		{"a revoke on a type", "revoke usage on type ty from public;\n", []string{"privileges of type ty"}},
-		{"a grant on a schema", "grant usage on schema s to public;\n", []string{"privileges of schema s"}},
-		{"a function of another owner", "alter function f() owner to pg_database_owner;\n", []string{"owner of function f() is pg_database_owner"}},
-		{"a type of another owner", "alter type ty owner to pg_database_owner;\n", []string{"owner of type ty is pg_database_owner"}},
-		{"a schema of another owner", "alter schema s owner to pg_database_owner;\n", []string{"owner of schema s is pg_database_owner"}},
-		{"a comment on schema public", "comment on schema public is 'another comment';\n", []string{"schema public", "another comment"}},
-		{"a grant on schema public", "grant create on schema public to public;\n", []string{"schema public"}},
-		{"schema public's owner", "alter schema public owner to " + login + ";\n", []string{"schema public", login}},
+		{"a comment on a table", "do $do$ begin comment on table t is 'a table'; end $do$;\n", []string{afterReplay, "comment on table t"}},
+		{"a comment on a trigger", "do $do$ begin comment on trigger trg on t is 'a trigger'; end $do$;\n", []string{afterReplay, "comment on trigger trg on table t"}},
+		{"a grant on a table to another role", "do $do$ begin execute 'gr' || 'ant select on t to pg_monitor'; end $do$;\n", []string{afterReplay, "table t", "pg_monitor"}},
+		{"a grant on a column to another role", "do $do$ begin execute 'gr' || 'ant select (c) on t to pg_monitor'; end $do$;\n", []string{afterReplay, "column c of table t", "pg_monitor"}},
+		{"a grant on a function to another role", "do $do$ begin execute 'gr' || 'ant execute on function f() to pg_monitor'; end $do$;\n", []string{afterReplay, "function f()", "pg_monitor"}},
+		{"a policy for another role", "create policy p on t to pg_monitor using (true);\n", []string{afterReplay, "policy p on table t", "pg_monitor"}},
+		{"a policy on schema_migrations", "create policy p on schema_migrations to public using (true);\n", []string{afterReplay, "CREATE POLICY p ON public.schema_migrations"}},
+		{"a policy on index_build_declarations", "create policy p on index_build_declarations to public using (true);\n", []string{afterReplay, "index_build_declarations, which the dump leaves out, has what the runner does not make: CREATE POLICY p ON public.index_build_declarations"}},
+		{"an index on index_build_declarations", "create index owed on index_build_declarations (owed_since);\n", []string{afterReplay, "index_build_declarations, which the dump leaves out, has what the runner does not make: CREATE INDEX owed ON public.index_build_declarations"}},
+		{"another default on index_build_declarations", "alter table index_build_declarations alter column unique_build set default true;\n", []string{afterReplay, "index_build_declarations, which the dump leaves out, has what the runner does not make: unique_build boolean DEFAULT true"}},
+		{"a trigger on schema_migrations", "create trigger recorded before insert on schema_migrations for each row execute function trg_f();\n", []string{afterReplay, "CREATE TRIGGER recorded BEFORE INSERT ON public.schema_migrations"}},
+		{"a statistics object on schema_migrations", "do $do$ begin create statistics named on name, checksum from schema_migrations; end $do$;\n", []string{afterReplay, "CREATE STATISTICS public.named ON name, checksum FROM public.schema_migrations"}},
+		{"a policy on schema_migrations that a block makes", "do $do$ begin execute 'create pol' || 'icy p on schema_migrations to public using (true)'; end $do$;\n", []string{afterReplay, "CREATE POLICY p ON public.schema_migrations"}},
+		{"row security on schema_migrations", "alter table schema_migrations enable row level security;\n", []string{afterReplay, "ALTER TABLE public.schema_migrations ENABLE ROW LEVEL SECURITY"}},
+		{"forced row security on schema_migrations", "alter table schema_migrations force row level security;\n", []string{afterReplay, "ALTER TABLE ONLY public.schema_migrations FORCE ROW LEVEL SECURITY"}},
+		{"a check constraint on schema_migrations", "alter table schema_migrations add constraint named check (name <> '');\n", []string{afterReplay, "CONSTRAINT named CHECK ((name <> ''::text))"}},
+		{"a storage option of schema_migrations", "alter table schema_migrations set (fillfactor = 50);\n", []string{afterReplay, "fillfactor"}},
+		{"another default on schema_migrations", "alter table schema_migrations alter column applied_at set default clock_timestamp();\n", []string{afterReplay, "has what the runner does not make: applied_at timestamp with time zone DEFAULT clock_timestamp() NOT NULL", "lacks what the runner makes: applied_at timestamp with time zone DEFAULT now() NOT NULL"}},
+		{"a grant on a type to another role", "do $do$ begin execute 'gr' || 'ant usage on type ty to pg_monitor'; end $do$;\n", []string{afterReplay, "type ty", "pg_monitor"}},
+		{"a grant on a schema to another role", "do $do$ begin execute 'gr' || 'ant usage on schema s to pg_monitor'; end $do$;\n", []string{afterReplay, "schema s", "pg_monitor"}},
+		{"a grant on schema public to another role", "do $do$ begin execute 'gr' || 'ant create on schema public to pg_monitor'; end $do$;\n", []string{afterReplay, "schema public", "pg_monitor"}},
+		{"the owner's own right revoked by a text that a block builds", "do $do$ begin execute 'rev' || 'oke insert on t from current_user'; end $do$;\n", []string{afterReplay, "table t", login}},
+		{"default privileges by a text that a block builds", "do $do$ begin execute 'alter default priv' || 'ileges in schema public gr' || 'ant select on tables to public'; end $do$;\n", []string{"the replay's default privileges are not the ones that the statements in guards give", "=r/", "the statements give none"}},
+		{"a table of another owner", "alter table t owner to pg_database_owner;\n", []string{afterReplay, "owner of table t is pg_database_owner"}},
+		{"a function of another owner", "do $do$ begin alter function f() owner to pg_database_owner; end $do$;\n", []string{afterReplay, "owner of function f() is pg_database_owner"}},
+		{"a type of another owner", "do $do$ begin alter type ty owner to pg_database_owner; end $do$;\n", []string{afterReplay, "owner of type ty is pg_database_owner"}},
+		{"a schema of another owner", "do $do$ begin alter schema s owner to pg_database_owner; end $do$;\n", []string{afterReplay, "owner of schema s is pg_database_owner"}},
+		{"a comment on schema public", "do $do$ begin comment on schema public is 'another comment'; end $do$;\n", []string{afterReplay, "schema public", "another comment"}},
+		{"schema public's owner", "do $do$ begin alter schema public owner to " + login + "; end $do$;\n", []string{afterReplay, "schema public", login}},
+		{"a grant on a function to the login that cuts", "revoke execute on function f() from public;\ngrant execute on function f() to " + login + ";\n", []string{"0002_extra.up.sql: grant execute on function f() to " + login, "a role that the baseline does not make"}},
+		{"a grant on a table to the login that cuts", "grant select on t to " + login + ";\n", []string{"0002_extra.up.sql: grant select on t to " + login, "a role that the baseline does not make"}},
+		{"a grant on a schema to the login that cuts", "grant usage on schema s to " + login + ";\n", []string{"0002_extra.up.sql: grant usage on schema s to " + login, "a role that the baseline does not make"}},
+		{"a kind of statement that no file holds", "drop owned by absent_reader;\n", []string{"0002_extra.up.sql: drop owned by absent_reader", "no baseline is known to carry"}},
+		{"a right on the database by a text that a block builds", "do $$ begin execute format('gr' || 'ant connect on database %I to public', current_database()); end $$;\n", []string{afterReplay, "rights on the database: {"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			repo := newScratchRepo(t)
 			commit := repo.commit(refusalSet(t).with(crafted{"0002_extra.up.sql": row.statement}))
 			repo.setMain(commit)
-			out := filepath.Join(t.TempDir(), "refused.sql")
-			code, _, stderr := runCommand(t, cutArgs(server, repo.dir, commit, commit, 2, cutVersion, out)...)
-			if code != exitNoAnswer {
-				t.Errorf("cut exited %d; want %d", code, exitNoAnswer)
-			}
+			_, err := cutOf(t, server, repo.dir, commit, commit, 2, cutVersion)
 			for _, word := range row.want {
-				if !strings.Contains(stderr, word) {
-					t.Errorf("the refusal names no %q", word)
+				if err == nil || !strings.Contains(err.Error(), word) {
+					t.Errorf("the cut is not refused with %q", word)
 				}
 			}
-			if _, err := os.Stat(out); !os.IsNotExist(err) {
-				t.Errorf("the cut wrote %s (%v)", out, err)
+		})
+	}
+}
+
+func TestTheCutPreservesQuotedRoleOwnershipChecks(t *testing.T) {
+	t.Parallel()
+	server := testServer(t)
+	ctx := context.Background()
+	database := testDatabase(t, server)
+	role := database.Name + ` Pro "be`
+	quotedRole := pgx.Identifier{role}.Sanitize()
+	execOn(t, server, "create role "+quotedRole+" superuser nologin")
+	t.Cleanup(func() { execOn(t, server, "drop role "+quotedRole) })
+	admin, err := testdb.Connect(ctx, urlFlag, database.URL())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = admin.Close(ctx) }()
+	var login string
+	if err := admin.QueryRow(ctx, "select session_user").Scan(&login); err != nil {
+		t.Fatal(err)
+	}
+	parsed, err := testdb.ServerOf(urlFlag, server)
+	if err != nil {
+		t.Fatal(err)
+	}
+	options := "-c role=" + strings.ReplaceAll(strings.ReplaceAll(role, `\`, `\\`), " ", `\ `)
+	if prior := pgdsn.Setting(server, "options"); prior != "" {
+		options = prior + " " + options
+	}
+	asRole := testdb.DatabaseURL(parsed, database.Name, "options="+strings.ReplaceAll(url.QueryEscape(options), "+", "%20"))
+	conn, err := testdb.Connect(ctx, urlFlag, asRole)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close(ctx) }()
+	var currentUser, sessionUser string
+	var superuser, canLogin, noPassword bool
+	if err := conn.QueryRow(ctx, `select current_user, session_user, rolsuper, rolcanlogin, rolpassword is null
+		from pg_authid where rolname = current_user`).Scan(&currentUser, &sessionUser, &superuser, &canLogin, &noPassword); err != nil {
+		t.Fatal(err)
+	}
+	if currentUser != role || sessionUser != login {
+		t.Fatalf("fresh connection current_user = %q, session_user = %q; want %q, %q", currentUser, sessionUser, role, login)
+	}
+	if !superuser || canLogin || !noPassword {
+		t.Fatalf("quoted role superuser = %t, can log in = %t, has no password = %t; want true, false, true", superuser, canLogin, noPassword)
+	}
+	tx, err := conn.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if err := pgmigrate.Pin(ctx, tx); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.QueryRow(ctx, "select current_user, session_user").Scan(&currentUser, &sessionUser); err != nil {
+		t.Fatal(err)
+	}
+	if currentUser != role || sessionUser != login {
+		t.Fatalf("pinned migration current_user = %q, session_user = %q; want %q, %q", currentUser, sessionUser, role, login)
+	}
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	identities, err := dbcompare.Client(ctx, dbcompare.Command{
+		Program: "psql", Shown: "read the quoted role's connection identities", DatabaseURL: asRole,
+		Args: []string{"--no-psqlrc", "--tuples-only", "--no-align", "--command=select current_user; select session_user"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := role + "\n" + login + "\n"; identities != want {
+		t.Fatalf("libpq connection identities = %q; want %q", identities, want)
+	}
+	set := refusalSet(t)
+	repo := newScratchRepo(t)
+	commit := repo.commit(set)
+	repo.setMain(commit)
+	text, err := cutBaseline(ctx, &testLog{t: t}, cutInputs{server: asRole, repo: repo.dir, from: commit, release: commit, cut: 10, version: cutVersion})
+	if err != nil {
+		t.Fatalf("cut as the quoted role: %v", err)
+	}
+	migrated(t, asRole, set.with(crafted{baselineName(cutVersion): text}))
+	for _, row := range []struct {
+		name, statement, want string
+	}{
+		{"table", "alter table t owner to pg_database_owner", "owner of table t is pg_database_owner"},
+		{"function", "do $do$ begin alter function f() owner to pg_database_owner; end $do$", "owner of function f() is pg_database_owner"},
+		{"type", "do $do$ begin alter type ty owner to pg_database_owner; end $do$", "owner of type ty is pg_database_owner"},
+		{"schema", "do $do$ begin alter schema s owner to pg_database_owner; end $do$", "owner of schema s is pg_database_owner"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			changed := set.with(crafted{"0002_owner.up.sql": row.statement + ";\n"})
+			from := repo.commit(changed)
+			repo.setMain(from)
+			if _, err := cutBaseline(ctx, &testLog{t: t}, cutInputs{server: asRole, repo: repo.dir, from: from, release: from, cut: 10, version: cutVersion}); !errors.As(err, new(undecided)) || !strings.Contains(err.Error(), row.want) {
+				t.Fatalf("cut as the quoted role with another %s owner answered %v; want %q", row.name, err, row.want)
 			}
 		})
 	}
@@ -274,15 +371,14 @@ func refusalSet(t *testing.T) crafted {
 			"create function trg_f() returns trigger language plpgsql as $$ begin return new; end $$;\n" +
 			"create trigger trg before insert on t for each row execute function trg_f();\n" +
 			"create function f() returns integer language sql as $$ select 1 $$;\n" +
-			"create type ty as (a integer);\n" +
-			"create schema s;\n",
+			"do $do$ begin create type ty as (a integer); create schema s; end $do$;\n",
 	})
 }
 
 func loginOf(t *testing.T, server string) string {
 	t.Helper()
 	database := testDatabase(t, server)
-	conn, err := connect(context.Background(), database.url)
+	conn, err := testdb.Connect(context.Background(), urlFlag, database.URL())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -292,6 +388,79 @@ func loginOf(t *testing.T, server string) string {
 		t.Fatal(err)
 	}
 	return login
+}
+
+func TestTheCutRefusesADatabaseThatHoldsAnObject(t *testing.T) {
+	t.Parallel()
+	server := testServer(t)
+	ctx := context.Background()
+	if err := refuseHeldObjects(ctx, copyOf(t, server, "template0").URL()); err != nil {
+		t.Errorf("refuseHeldObjects refuses a copy of template0: %v", err)
+	}
+	held := copyOf(t, server, "template0")
+	execOn(t, held.URL(), "create extension btree_gin")
+	execOn(t, held.URL(), "create table public.stray (x int)")
+	err := refuseHeldObjects(ctx, held.URL())
+	if err == nil {
+		t.Fatal("refuseHeldObjects passes a database that holds btree_gin and the table stray")
+	}
+	for _, name := range []string{"extension btree_gin", "table stray"} {
+		if !strings.Contains(err.Error(), name) {
+			t.Errorf("the refusal names no %s: %v", name, err)
+		}
+	}
+}
+
+func TestTheCutRefusesACutNoFileHoldsBeforeItBuildsTheSourceDriver(t *testing.T) {
+	t.Parallel()
+	repo := newScratchRepo(t)
+	broken := filepath.Join(repo.dir, "packages", "envoy", "internal", "dispatch", "store", "store.go")
+	if err := os.WriteFile(broken, []byte("package store\n\nthis does not compile\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	from := repo.commit(cutSet(t))
+	repo.setMain(from)
+	_, err := cutBaseline(context.Background(), &testLog{t: t}, cutInputs{repo: repo.dir, from: from, release: from, cut: 7, version: cutVersion})
+	if err == nil || errors.As(err, new(undecided)) || !strings.Contains(err.Error(), "the cut 7 is no ordinary file's version") {
+		t.Fatalf("the cut through version 7, which no file holds, answered %v; want the refusal of the cut before any build", err)
+	}
+}
+
+func TestTheCutTakesSchemaFactsThatEachReplayNumbersInAnotherOrder(t *testing.T) {
+	t.Parallel()
+	server := testServer(t)
+	ctx := context.Background()
+	set := crafted{
+		"0001_facts.up.sql": graphFacts + "('attribute', 'first', 'since', 'value', '24');\n",
+		"0002_more.up.sql": "insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at)\n" +
+			"select 'attribute', case when n % 2 = 0 then 'stamped-' else 'dated-' end || n, 'since', 'value', '24', case when n % 2 = 0 then now() else '2026-01-01' end\n" +
+			"from generate_series(1, 40) n order by random();\n",
+	}
+	repo := newScratchRepo(t)
+	commit := repo.commit(set)
+	repo.setMain(commit)
+	text, err := cutOf(t, server, repo.dir, commit, commit, 2, cutVersion)
+	if err != nil {
+		t.Fatal(err)
+	}
+	loaded := testDatabase(t, server)
+	if err := migrateWithTexts(t, loaded.URL(), set.with(crafted{baselineName(cutVersion): text})); err != nil {
+		t.Fatal(err)
+	}
+	conn, err := testdb.Connect(ctx, urlFlag, loaded.URL())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close(ctx) }()
+	var stamped, dated int
+	if err := conn.QueryRow(ctx, `select count(*) filter (where from_id like 'stamped-%' and at = (select applied_at from schema_migrations where version = $1)),
+			count(*) filter (where from_id not like 'stamped-%' and at = '2026-01-01')
+		from graph_tuples`, cutVersion).Scan(&stamped, &dated); err != nil {
+		t.Fatal(err)
+	}
+	if stamped != 20 || dated != 21 {
+		t.Errorf("the baseline gives %d of 20 stamped facts its own time, and leaves %d of 21 dated facts at theirs", stamped, dated)
+	}
 }
 
 func equalCovers(a, b []pgmigrate.Covered) bool {

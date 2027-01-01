@@ -16,7 +16,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipherclient"
+	"github.com/sjawhar/envoy/cipherclient"
 	"github.com/sjawhar/envoy/internal/serverwait"
 )
 
@@ -113,6 +113,34 @@ func Call(ctx context.Context, grants Granter, client TokenRegistrar, owner, pro
 
 var errNoGrant = errors.New("brokertokens: a GitHub call through the airlock proxy carries no grant")
 
+func keepToHTTP1(transport *http.Transport) {
+	transport.Protocols = new(http.Protocols)
+	transport.Protocols.SetHTTP1(true)
+	transport.TLSNextProto = map[string]func(string, *tls.Conn) http.RoundTripper{}
+	if transport.TLSClientConfig != nil {
+		transport.TLSClientConfig.NextProtos = nil
+	}
+}
+
+func overHTTP1(client *http.Client) *http.Client {
+	if client == nil {
+		client = http.DefaultClient
+	}
+	base := client.Transport
+	if base == nil {
+		base = http.DefaultTransport
+	}
+	transport, ok := base.(*http.Transport)
+	if !ok {
+		return client
+	}
+	transport = transport.Clone()
+	keepToHTTP1(transport)
+	kept := *client
+	kept.Transport = transport
+	return &kept
+}
+
 func (c *Client) HTTPClient() *http.Client {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.Proxy = func(req *http.Request) (*url.URL, error) {
@@ -123,9 +151,7 @@ func (c *Client) HTTPClient() *http.Client {
 		return g.proxy, nil
 	}
 	transport.TLSClientConfig = &tls.Config{RootCAs: c.roots, MinVersion: tls.VersionTLS12}
-	transport.Protocols = new(http.Protocols)
-	transport.Protocols.SetHTTP1(true)
-	transport.TLSNextProto = map[string]func(string, *tls.Conn) http.RoundTripper{}
+	keepToHTTP1(transport)
 	transport.OnProxyConnectResponse = func(_ context.Context, _ *url.URL, _ *http.Request, answer *http.Response) error {
 		if answer.StatusCode == http.StatusOK {
 			return nil

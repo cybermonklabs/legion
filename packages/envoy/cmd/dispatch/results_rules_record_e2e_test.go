@@ -1,5 +1,3 @@
-//go:build e2e
-
 package main
 
 import (
@@ -24,11 +22,14 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/cievidence"
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/cirecord"
+	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 const rulesWebhookSecretEvent = "results-rules-webhook-secret"
@@ -42,7 +43,7 @@ var rulesDeliveriesEvent atomic.Int64
 type rulesListenerEvent struct {
 	process  *cmdtest.Process
 	port     int
-	ci       *bus.Client
+	ci       *envoybustest.Client
 	ciStream string
 }
 
@@ -55,13 +56,13 @@ func startRulesListenerOnEvent(t *testing.T, natsURL, binary, machineID, stream 
 	if binary == "" {
 		binary = cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-listener", Dir: "../listener"})
 	}
-	ci, err := bus.Connect([]string{natsURL}, bus.WithName("results-rules-ci-barrier-"+machineID))
+	ci, err := envoybustest.Connect([]string{natsURL}, envoybustest.WithName("results-rules-ci-barrier-"+machineID))
 	if err != nil {
 		t.Fatalf("connect the CI barrier's client: %v", err)
 	}
 	t.Cleanup(ci.Close)
-	testwait.Until(t, "the CI consumer "+bus.DispatchCIDurable+" on "+stream, func() (string, bool) {
-		_, err := ci.JS().ConsumerInfo(stream, bus.DispatchCIDurable)
+	testwait.Until(t, "the CI consumer "+envoybustest.DispatchCIDurable+" on "+stream, func() (string, bool) {
+		_, err := ci.JS().ConsumerInfo(stream, envoybustest.DispatchCIDurable)
 		return fmt.Sprint(err), err == nil
 	})
 	held := cmdtest.HoldPort(t)
@@ -140,14 +141,7 @@ func (l *rulesListenerEvent) sendGitHubWebhook(t *testing.T, event string, paylo
 
 func (l *rulesListenerEvent) awaitCIApplied(t *testing.T) {
 	t.Helper()
-	testwait.Until(t, "Dispatch's CI intake to apply every CI copy the stream holds", func() (string, bool) {
-		info, err := l.ci.JS().ConsumerInfo(l.ciStream, bus.DispatchCIDurable)
-		if err != nil {
-			return err.Error(), false
-		}
-		return fmt.Sprintf("%s holds %d copies to deliver and %d awaiting acknowledgement", bus.DispatchCIDurable, info.NumPending, info.NumAckPending),
-			info.NumPending == 0 && info.NumAckPending == 0
-	})
+	testnats.AwaitConsumed(t, l.ci.JS(), l.ciStream, envoybustest.DispatchCIDurable, "Dispatch's CI intake to apply every CI copy the stream holds")
 }
 
 func (l *rulesListenerEvent) send(ctx context.Context, event string, payload any) (int, []byte, error) {
@@ -193,7 +187,7 @@ func rulesPullRequestsEvent(repo, head string, number int) (branch string, pullR
 
 func rulesRepositoryEvent(repo string) map[string]any {
 	owner, name, _ := strings.Cut(repo, "/")
-	return map[string]any{"id": rulesInstallationsEvent[repo], "name": name, "full_name": repo, "owner": map[string]any{"login": owner}}
+	return map[string]any{"id": rulesRepositoryIDsEvent[repo], "name": name, "full_name": repo, "owner": map[string]any{"login": owner}}
 }
 
 func rulesWorkflowRunWebhookEvent(repo, head string, pullRequest int, action string, run rulesWorkflowRunEvent) map[string]any {
@@ -432,26 +426,19 @@ func (s *rulesServerEvent) serveHead(t *testing.T, repo, head string, number int
 func (s *rulesServerEvent) ciSettled(t *testing.T, issue string, number int, head string) {
 	t.Helper()
 	records := ciStateBucket(t, s.natsURL)
-	key := cistore.Key(rulesOwnerEvent, rulesNameEvent, strconv.Itoa(number), head)
+	key := cirecord.Key(rulesOwnerEvent, rulesNameEvent, strconv.Itoa(number), head)
 	testwait.Until(t, fmt.Sprintf("the listener to publish its settlement of #%d at %s", number, head), func() (string, bool) {
 		entry, err := records.Get(key)
 		if err != nil {
 			return fmt.Sprintf("read %s: %v", key, err), false
 		}
-		var state cistore.State
+		var state cirecord.State
 		if err := json.Unmarshal(entry.Value(), &state); err != nil {
 			return fmt.Sprintf("decode %s: %v", key, err), false
 		}
 		return fmt.Sprintf("settled_emitted %t, emitted_count %d", state.SettledEmitted, state.EmittedCount), state.SettledEmitted
 	})
-	testwait.Until(t, "Dispatch's delivery intake to take every envelope", func() (string, bool) {
-		info, err := s.publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
-		if err != nil {
-			return err.Error(), false
-		}
-		return fmt.Sprintf("%s holds %d envelopes to deliver and %d awaiting acknowledgement", bus.DispatchDeliveryDurable, info.NumPending, info.NumAckPending),
-			info.NumPending == 0 && info.NumAckPending == 0
-	})
+	testnats.AwaitConsumed(t, s.publisher.JS(), testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable, "Dispatch's delivery intake to take every envelope")
 	s.listener.awaitCIApplied(t)
 	s.awaitMarksTaken(t, issue)
 }

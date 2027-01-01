@@ -1,9 +1,6 @@
 import type { AgentStreamResponder } from "@legion/contracts";
 import { LIVE_SOCKET_MAX_AGE_CLOSE } from "@legion/contracts/dispatch-api-constants";
-import {
-  LIVE_SOCKET_BUILD_RETIRED_CLOSE,
-  LIVE_SOCKET_WEB_BUILD_PARAM,
-} from "@legion/contracts/dispatch-api-limits";
+import { LIVE_SOCKET_BUILD_RETIRED_CLOSE } from "@legion/contracts/dispatch-api-limits";
 import { utf8Bytes } from "@legion/contracts/dispatch-text-rules";
 import { hashKey, type QueryClient, type QueryKey, useQueryClient } from "@tanstack/react-query";
 import { useSyncExternalStore } from "react";
@@ -11,11 +8,12 @@ import { useSyncExternalStore } from "react";
 import { applyDelta, applyRevs } from "../features/delivery/lib/applyDelta";
 import { noteLiveFrame } from "../lib/read-observation";
 import type { SocketRoundTrip } from "../lib/timing-contract";
-import { runningBuild } from "./build";
 import { ApiError } from "./client";
 import { requireBuildReload } from "./event-compatibility";
 import { askSignInAgain } from "./query-client";
 import { reachable, unreachable } from "./reachability";
+import { backgroundRead, readingAs } from "./read-purpose";
+import { webSocketParameters } from "./request-context";
 import type {
   DeliveryLiveBody,
   DeliveryLiveDelta,
@@ -58,6 +56,8 @@ const ERROR_STATUS: Readonly<Partial<Record<string, number>>> = {
   INVALID_QUERY: 400,
 };
 
+const HIDDEN_CODES: ReadonlySet<string> = new Set(["NOT_FOUND", "PROJECT_NOT_FOUND"]);
+
 const BUILD_RETIRED: LiveError = {
   type: "error",
   code: "BUILD_RETIRED",
@@ -74,6 +74,8 @@ export interface LiveSocketState {
 
 export interface EventsHandlers {
   since(): string | null;
+  /** Called once when the feed loses continuity, before a replacement feed starts. */
+  onGap?(): void;
   onStart(since: string, afterGap: boolean, replayComplete: boolean): void;
   onEvent(id: string, event: unknown): void;
 }
@@ -129,6 +131,7 @@ export interface LiveSocket {
   subscribe(queryKey: QueryKey, view: DeliveryLiveView): Promise<DeliveryLiveBody>;
   subscribeEvents(handlers: EventsHandlers): () => void;
   subscribeAgent(sessionId: string, handlers: AgentHandlers): () => void;
+  resubscribeHidden(): void;
   state(): LiveSocketState;
   eventsUp(): boolean;
   onState(listener: (state: LiveSocketState) => void): () => void;
@@ -149,6 +152,7 @@ interface DeliverySubscription {
   readonly view: DeliveryLiveView;
   seq: string | null;
   revs: DeliveryLiveRevs | null;
+  refusal: string | null;
   pending: PendingLoad | null;
 }
 
@@ -173,10 +177,7 @@ type Subscription = DeliverySubscription | EventsSubscription | AgentSubscriptio
 
 function liveSocketUrl(): string {
   const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
-  const build = runningBuild();
-  const query =
-    build === "" ? "" : `?${new URLSearchParams({ [LIVE_SOCKET_WEB_BUILD_PARAM]: build })}`;
-  return `${protocol}//${window.location.host}/ws/live${query}`;
+  return `${protocol}//${window.location.host}/ws/live?${new URLSearchParams(webSocketParameters())}`;
 }
 
 function after(ms: number, fn: () => void): () => void {
@@ -224,7 +225,7 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
   const subscribeFrame = (sub: Subscription): LiveSubscribe => {
     switch (sub.kind) {
       case "delivery":
-        return sub.seq !== null && sub.revs !== null
+        return sub.seq !== null && sub.revs !== null && sub.refusal === null
           ? {
               type: "subscribe",
               sub: sub.id,
@@ -283,6 +284,7 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
     if (sub === undefined) return;
     sub.seq = frame.seq;
     sub.revs = frame.revs;
+    sub.refusal = null;
     queryClient.setQueryData(sub.queryKey, frame.body);
     sub.pending?.resolve(frame.body);
     sub.pending = null;
@@ -301,6 +303,7 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
     );
     sub.seq = frame.seq;
     sub.revs = applyRevs(sub.revs, frame.revs);
+    sub.refusal = null;
   };
 
   const onAgent = (frame: LiveAgentFrame, receivedAt: number, roundTrip: SocketRoundTrip) => {
@@ -318,11 +321,17 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
     }
   };
 
+  const markEventGap = (sub: EventsSubscription) => {
+    if (sub.gap) return;
+    sub.gap = true;
+    sub.handlers.onGap?.();
+  };
+
   const onEnded = (frame: LiveEnded) => {
     const sub = subs.get(frame.sub);
     if (sub === undefined) return;
     if (sub.kind === "events") {
-      sub.gap = true;
+      markEventGap(sub);
       if (!sub.started) return resendLater(sub);
     }
     if (sub.kind === "agent") sub.handlers.onEnded(frame.reason);
@@ -330,16 +339,18 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
   };
 
   const failDelivery = (sub: DeliverySubscription, frame: LiveError) => {
+    sub.refusal = frame.code;
     const failure = new ApiError(ERROR_STATUS[frame.code] ?? 500, {
       code: frame.code,
       error: frame.message,
     });
+    const query = cache.find({ exact: true, queryKey: sub.queryKey });
+    if (HIDDEN_CODES.has(frame.code)) query?.setState({ ...query.state, data: undefined });
     if (sub.pending !== null) {
       sub.pending.reject(failure);
       sub.pending = null;
       return;
     }
-    const query = cache.find({ exact: true, queryKey: sub.queryKey });
     query?.setState({
       ...query.state,
       error: failure,
@@ -375,7 +386,7 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
         break;
       case "events":
         console.error("live socket: Dispatch refused the event feed", frame);
-        sub.gap = true;
+        markEventGap(sub);
         resendLater(sub);
         break;
     }
@@ -438,14 +449,14 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
   };
 
   const markGap = () => {
-    for (const sub of subs.values()) if (sub.kind === "events") sub.gap = true;
+    for (const sub of subs.values()) if (sub.kind === "events") markEventGap(sub);
   };
 
   const checkSignIn = () => {
     const now = Date.now();
     if (now - signInCheckedAt < SIGN_IN_CHECK_MS) return;
     signInCheckedAt = now;
-    void askSignInAgain(queryClient);
+    void readingAs(backgroundRead(), () => askSignInAgain(queryClient));
   };
 
   const reconnecting = () => {
@@ -638,6 +649,7 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
       const pending = Promise.withResolvers<DeliveryLiveBody>();
       const sub: DeliverySubscription = {
         kind: "delivery",
+        refusal: null,
         hash,
         id: newId(),
         pending,
@@ -667,6 +679,13 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
       const sub: AgentSubscription = { kind: "agent", id: newId(), sessionId, handlers };
       add(sub);
       return () => remove(sub, true);
+    },
+    resubscribeHidden() {
+      for (const sub of subs.values()) {
+        if (sub.kind === "delivery" && sub.refusal !== null && HIDDEN_CODES.has(sub.refusal)) {
+          sendSubscribe(sub);
+        }
+      }
     },
     state: () => current,
     eventsUp() {

@@ -223,7 +223,8 @@ must lose their secrets now. Dispatch's machine-login page (`/credentials/machin
 logins**: every machine logged in as you, the login of each pod that acts for you (one whose account
 the broker's `BROKER_POD_OPERATORS` maps to you, or a person's pod of a role namespace whose owner
 label named you when it logged in), and every service's login, such as the Legion daemon's,
-shown as `legion-daemon on <host>`, each with its **Credential** id, who approved it (`No one:`
+shown as `<service> on <host>` (`legion-daemon on <host>` for a daemon that sets no
+`launcher_service`), each with its **Credential** id, who approved it (`No one:`
 and the ServiceAccount that logged in, for a daemon's token login), when its login was issued and
 when it expires. The host is the name its machine reported, so two logins can share it; the
 credential id is the one every enrollment the login made names, and it tells them apart. A login
@@ -378,19 +379,19 @@ when that box last used the sign-in. Click **Revoke** on a row and confirm.
 Revoking ends three things at once: the sign-in, so the box key it was made with trades no token
 for you again; every access token it already minted, so the sessions running there lose Dispatch
 within seconds; and the machine login that sign-in held, so every session it enrolled ends as
-[ending a session](#end-a-session) does. Dispatch serves a revoked access token for up to eight
-seconds: it asks the broker whether a token is live and reuses that answer for as long as the
-answer's `valid_for` says, at most eight seconds, rather than asking once per request. The eight
-seconds start when Dispatch sent the question, on its own clock, so an answer that took long to
+[ending a session](#end-a-session) does. Dispatch serves a revoked access token for up to six
+seconds: it asks the broker whether a token is live and reuses that answer for
+`min(valid_for, 6 seconds)`, rather than asking once per request.
+Those six seconds start when Dispatch sent the question, on its own clock, so an answer that took long to
 arrive is kept that much less. A live socket (`/ws/live`) or a document socket
-(`/ws/doc/{room}`) the token already opened is checked every second (`defaultCredentialCheck`,
-`packages/envoy/internal/dispatch/api/server.go`) against the answer Dispatch reuses for requests.
+(`/ws/doc/{room}`) the token already opened is checked every second (`DefaultCredentialCheck`,
+`packages/envoy/internal/dispatch/api/access/server.go`) against the answer Dispatch reuses for requests.
 When that answer runs out, the check asks the
 broker again and waits at most one second more for it: if the broker says the token is no longer
 live, the socket closes as revoked, and if the broker has not answered by then, the socket closes
 with the code on which its client reopens it at once, and Dispatch asks the broker afresh when it
-does. So the socket closes within about eight seconds of a revoke when the broker answers at once,
-and at most about nine seconds after it. Your sign-ins on
+does. So the socket closes within about six seconds of a revoke when the broker answers at once,
+and at most about seven seconds after it. Your sign-ins on
 other machines, and the fleet's own machine login, are untouched — the machine goes on reading what
 its service owns. Nobody sees or revokes anyone else's sign-ins: Dispatch names the person from its
 own session, so another person's id is an id the broker does not have.

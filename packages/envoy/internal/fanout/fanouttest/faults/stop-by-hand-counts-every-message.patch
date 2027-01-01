@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/fanouttest/measure.go b/packages/envoy/internal/fanout/fanouttest/measure.go
+--- a/packages/envoy/internal/fanout/fanouttest/measure.go
++++ b/packages/envoy/internal/fanout/fanouttest/measure.go
+@@ -883,7 +883,7 @@
+ 	reads, copies := o.Reads.Messages, by.judged
+ 	lateReads, lateCopies := o.Reads.Late, o.Judged.Late+o.Waiting
+ 	switch {
+-	case byHand:
++	case byHand && itself:
+ 		reads, copies, lateReads, lateCopies = o.UpToStop.Messages, o.UpToStop.Copies, o.UpToStop.MessagesLate, o.UpToStop.CopiesLate
+ 	case itself:
+ 		reads, copies = 0, by.due

@@ -192,7 +192,7 @@ type cache struct {
 	streams          chan struct{}
 	inFlight         atomic.Int64
 	listed           atomic.Pointer[listedSet]
-	store            *bucket
+	store            bucketStore
 	digests          map[string]packDigest
 	absent           map[string]absence
 	foreign          map[string]bool
@@ -403,10 +403,12 @@ func (c *cache) fetch(ctx context.Context) (time.Time, bool, error) {
 			return time.Time{}, first, err
 		}
 	}
+	resumed := ""
 	fetchErr := workspace.Fetch(ctx, c.opts.Run, workspace.FetchRequest{
 		Repo: c.opts.Repo, Origin: c.opts.Origin, CredentialDir: c.opts.CredentialDir, Root: c.opts.Root,
 		Token: func() (string, error) { return config.ReadSecretPointer(tokenFileEnv, c.opts.TokenFile) },
 		Log:   c.opts.Log, Clock: clock.Real(), Bound: bound,
+		Resumed: func(tip string) { resumed = tip },
 	})
 	present, err := pathExists(c.dir)
 	if err != nil {
@@ -415,6 +417,9 @@ func (c *cache) fetch(ctx context.Context) (time.Time, bool, error) {
 	if present {
 		c.removeKept(c.dropUnreachedLocked(ctx))
 		rewritten := headMissing
+		if previous == "" {
+			previous = resumed
+		}
 		if previous != "" {
 			changed, err := c.defaultBranchRewritten(ctx, previous)
 			if err != nil {
@@ -528,7 +533,7 @@ func reapExited() (int, error) {
 		return 0, err
 	}
 	reaped := 0
-	for _, entry := range entries {
+	for _, entry := range fault.ProcEntries(entries) {
 		pid, err := strconv.Atoi(entry.Name())
 		if err != nil || pid <= 1 || pid == os.Getpid() {
 			continue

@@ -1,10 +1,12 @@
 package routes
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -15,12 +17,18 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapi"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const authSeriesMetric = "envoy_dispatch_auth_duration_seconds"
@@ -52,6 +60,26 @@ func authSeriesCounts(t *testing.T, registry *metrics.Registry) map[string]int64
 	return counts
 }
 
+func authSeriesSum(t *testing.T, registry *metrics.Registry, label string) float64 {
+	t.Helper()
+	response := httptest.NewRecorder()
+	registry.Handler().ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	if response.Code != http.StatusOK {
+		t.Fatalf("GET /metrics: status %d body=%s", response.Code, response.Body.String())
+	}
+	prefix := authSeriesMetric + `_sum{credential="` + label + `"} `
+	for line := range strings.Lines(response.Body.String()) {
+		if value, ok := strings.CutPrefix(strings.TrimSpace(line), prefix); ok {
+			sum, err := strconv.ParseFloat(value, 64)
+			if err != nil {
+				t.Fatalf("parse sum line %q: %v", line, err)
+			}
+			return sum
+		}
+	}
+	return 0
+}
+
 func requireAuthSeriesMoved(t *testing.T, registry *metrics.Registry, what string, want map[string]int64, act func()) {
 	t.Helper()
 	before := authSeriesCounts(t, registry)
@@ -66,6 +94,12 @@ func requireAuthSeriesMoved(t *testing.T, registry *metrics.Registry, what strin
 	if !maps.Equal(moved, want) {
 		t.Errorf("%s moved %s's counts by %v, want %v", what, authSeriesMetric, moved, want)
 	}
+}
+
+type noServiceToken struct{}
+
+func (noServiceToken) VerifyClaims(context.Context, string, ...any) (string, oidc.Claims, error) {
+	return "", oidc.Claims{}, errors.New("no service account's token is good here")
 }
 
 func startAuthSeriesGitHub(t *testing.T) (*auth.AppConfig, string) {
@@ -115,13 +149,15 @@ func TestAuthRoutesAndGitHubProxyAreTimedOnceUnderTheirCredential(t *testing.T) 
 		options := rig.options
 		options.Metrics = registry
 		options.App = app
+		options.AgentTokens = sharedAgentTokens(t, "the-shared-token")
+		options.OIDC = noServiceToken{}
 		options.GitHubAPIBase = githubURL
 		ctx, err := BuildAppContext(withDocuments(t, options))
 		if err != nil {
 			t.Fatalf("build cookie router context: %v", err)
 		}
 		standInEventLog(ctx, 0)
-		handler, background := New(ctx, roles.All)
+		handler, background := New(ctx, api.Register, roles.All)
 		cleanupRouterBackground(t, background)
 		rig.handler = handler
 
@@ -175,6 +211,22 @@ func TestAuthRoutesAndGitHubProxyAreTimedOnceUnderTheirCredential(t *testing.T) 
 		requireAuthSeriesMoved(t, registry, "POST "+rumForwardPath+" with no cookie", map[string]int64{"none": 1}, func() {
 			send(http.MethodPost, rumForwardPath, false, true, http.StatusUnauthorized)
 		})
+		for _, target := range []string{githubLinkStartPath, githubLinkCompletePath} {
+			for credential, bearer := range map[string]string{"personal_token": "not-a-token", "shared_token": "the-shared-token", "service_token": "header.payload.signature"} {
+				requireAuthSeriesMoved(t, registry, "POST "+target+" with a "+credential+", which it refuses", map[string]int64{credential: 1}, func() {
+					req := httptest.NewRequest(http.MethodPost, "http://dispatch.test"+target, nil)
+					req.Header.Set("Authorization", "Bearer "+bearer)
+					response := httptest.NewRecorder()
+					handler.ServeHTTP(response, req)
+					if response.Code != apicode.BrowserSignInRequired.Status() {
+						t.Errorf("POST %s with a %s: status %d body=%s, want %d", target, credential, response.Code, response.Body.String(), apicode.BrowserSignInRequired.Status())
+					}
+				})
+			}
+			requireAuthSeriesMoved(t, registry, "POST "+target+" with a sign-in cookie, where linking is not configured", map[string]int64{"cookie": 1}, func() {
+				send(http.MethodPost, target, true, true, http.StatusServiceUnavailable)
+			})
+		}
 		requireAuthSeriesMoved(t, registry, "POST /auth/logout with a sign-in cookie", map[string]int64{"cookie": 1}, func() {
 			send(http.MethodPost, "/auth/logout", true, true, http.StatusOK)
 		})
@@ -203,7 +255,7 @@ func TestAuthRoutesAndGitHubProxyAreTimedOnceUnderTheirCredential(t *testing.T) 
 			t.Fatalf("build header router context: %v", err)
 		}
 		standInEventLog(ctx, 0)
-		handler, background := New(ctx, roles.All)
+		handler, background := New(ctx, api.Register, roles.All)
 		cleanupRouterBackground(t, background)
 
 		send := func(method, target, login string, wantStatus int) {
@@ -252,7 +304,7 @@ func TestAuthRoutesAndGitHubProxyAreTimedOnceUnderTheirCredential(t *testing.T) 
 			t.Fatalf("build dev sign-in router context: %v", err)
 		}
 		standInEventLog(ctx, 0)
-		handler, background := New(ctx, roles.All)
+		handler, background := New(ctx, api.Register, roles.All)
 		cleanupRouterBackground(t, background)
 
 		requireAuthSeriesMoved(t, registry, "GET /auth/_dev/signin", map[string]int64{}, func() {
@@ -264,3 +316,87 @@ func TestAuthRoutesAndGitHubProxyAreTimedOnceUnderTheirCredential(t *testing.T) 
 		})
 	})
 }
+
+// A read beside the API route table that decides about its request's caller is in that request's one
+// observation: the GitHub proxy's read of what its caller sees (api.ReadGitHubReader),
+// and whoami's read of whether the browser's sign-in still stands (core.TimePrincipal). Each read
+// waits for as long as the test holds the table it reads. The sign-in is a stub that reads nothing:
+// production's reads people too, so its own wait there would be observed whether or not the read is.
+//
+// Control: either read without its span is observed under the hold, and still once.
+func TestAReadBesideTheRouteTableIsInItsRequestsObservedAuthTime(t *testing.T) {
+	t.Parallel()
+	const hold = 500 * time.Millisecond
+	for _, row := range []struct {
+		name, table, label string
+		status             int
+		request            func(*testing.T, *peoplestore.PgPeopleStore) *http.Request
+	}{
+		{"the GitHub proxy's member read", "people", "none", http.StatusServiceUnavailable, func(*testing.T, *peoplestore.PgPeopleStore) *http.Request {
+			return httptest.NewRequest(http.MethodGet, gitHubProxyRead, nil)
+		}},
+		{"whoami's read of the browser's sign-in", "browser_principals", "cookie", http.StatusOK, func(t *testing.T, people *peoplestore.PgPeopleStore) *http.Request {
+			run, err := people.SignInPrincipal(t.Context(), signedInLogin, "fixture-refresh-token", "Inside", linkPrincipal)
+			if err != nil {
+				t.Fatalf("sign in: %v", err)
+			}
+			request := httptest.NewRequest(http.MethodGet, "http://dispatch.test/auth/whoami", nil)
+			session, binding := auth.IssuePrincipalSession(signedInLogin, 1, run, testSigningKey, false)
+			for _, header := range []string{session, binding} {
+				cookie, err := http.ParseSetCookie(header)
+				if err != nil {
+					t.Fatalf("read a sign-in cookie: %v", err)
+				}
+				request.AddCookie(cookie)
+			}
+			return request
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			registry := metrics.New()
+			database := storetest.Open(t)
+			handler := storeRouterWith(t, database, func(people *peoplestore.PgPeopleStore) identity.Identity {
+				return principalStub{
+					signInStub:     func(*http.Request) (string, error) { return signedInLogin, nil },
+					CookieIdentity: identity.CookieIdentity{SigningKey: testSigningKey, Principals: people},
+				}
+			}, func(options *AppContextOptions) { options.Metrics = registry })
+			request := row.request(t, peoplestore.NewPgPeopleStore(database.Pool, testSigningKey, nil))
+			holder, err := database.Pool.Begin(t.Context())
+			if err != nil {
+				t.Fatalf("begin the holding transaction: %v", err)
+			}
+			t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
+			if _, err := holder.Exec(t.Context(), `lock table `+row.table+` in access exclusive mode`); err != nil {
+				t.Fatalf("lock %s: %v", row.table, err)
+			}
+			requireAuthSeriesMoved(t, registry, row.name, map[string]int64{row.label: 1}, func() {
+				answered := make(chan *httptest.ResponseRecorder, 1)
+				go func() {
+					response := httptest.NewRecorder()
+					handler.ServeHTTP(response, request)
+					answered <- response
+				}()
+				storetest.WaitForLockWaiters(t, holder, 1)
+				testwait.Span(t, hold, "the series reads the real clock, which no fake clock moves, so the test holds the read that long on it for the observation to show the read")
+				if err := holder.Rollback(t.Context()); err != nil {
+					t.Fatalf("release %s: %v", row.table, err)
+				}
+				if response := testwait.Receive(t, "the answer once "+row.table+" was released", answered); response.Code != row.status {
+					t.Fatalf("%s: %d %s, want %d", row.name, response.Code, response.Body.String(), row.status)
+				}
+			})
+			if observed := authSeriesSum(t, registry, row.label); observed < hold.Seconds() {
+				t.Errorf("%s: the request was observed with %.3f s, want at least the %s the test held the read", row.name, observed, hold)
+			}
+		})
+	}
+}
+
+type principalStub struct {
+	signInStub
+	identity.CookieIdentity
+}
+
+func (s principalStub) Login(r *http.Request) (string, error) { return s.signInStub.Login(r) }

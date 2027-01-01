@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub"
@@ -46,7 +47,7 @@ func parseCauseMembers(value string) ([]causeMember, error) {
 	for word := range strings.SplitSeq(value, ",") {
 		n, head, found := strings.Cut(word, "@")
 		number, err := strconv.Atoi(n)
-		if !found || err != nil || number <= 0 || len(head) != 40 || strings.Trim(head, "0123456789abcdef") != "" || seen[number] {
+		if !found || err != nil || number <= 0 || !commitid.Valid(head) || seen[number] {
 			return nil, fmt.Errorf("--members must list distinct pull requests as number@full-commit-SHA")
 		}
 		seen[number] = true
@@ -128,7 +129,9 @@ func collectCause(ctx context.Context, c *apiClient, o options, record *causeRec
 		return err
 	}
 	reads := mergebotgithub.New(client).ForStaging(nil)
-	failures, err := reads.FailedTargets(ctx, o.repo, mergebot.GroupRun{ID: o.run, Attempt: o.attempt, Completed: true, Conclusion: run.Conclusion})
+	failures, err := reads.FailedTargets(ctx, o.repo, mergebot.GroupRun{
+		ID: o.run, Attempt: o.attempt, HeadSHA: staging.SHA, BaseSHA: staging.BaseSHA, Completed: true, Conclusion: run.Conclusion,
+	})
 	if err != nil {
 		return err
 	}
@@ -216,6 +219,9 @@ func checkCause(record *causeRecord, _ options) result {
 			members = listed(target.Members)
 		}
 		out.summary = append(out.summary, fmt.Sprintf("%s (%s): %s", target.Label, target.Status, members))
+	}
+	for _, job := range cause.NoResult {
+		out.summary = append(out.summary, fmt.Sprintf("failed job %s has no result: its Bazel ended for a fault of the build service", job))
 	}
 	if cause.Unknown != "" {
 		out.unread("%s", cause.Unknown)

@@ -6,8 +6,8 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -20,7 +20,7 @@ func TestATakeOverStartsAtTheFloorRuleOrTheTip(t *testing.T) {
 		name     string
 		deployed *natsgo.ConsumerInfo
 		recorded uint64
-		ends     streamEnds
+		last     uint64
 		want     startPlan
 	}{
 		{
@@ -28,8 +28,8 @@ func TestATakeOverStartsAtTheFloorRuleOrTheTip(t *testing.T) {
 			deployed: &natsgo.ConsumerInfo{
 				AckFloor: natsgo.SequenceInfo{Stream: 49}, Delivered: natsgo.SequenceInfo{Stream: 49},
 			},
-			ends: streamEnds{first: 50, last: 100},
-			want: startPlan{start: 101},
+			last: 100,
+			want: startPlan{start: 101, handed: 100},
 		},
 		{
 			name:     "a durable with no start of its own whose own counts are 0, on an empty stream, starts at 1",
@@ -42,8 +42,8 @@ func TestATakeOverStartsAtTheFloorRuleOrTheTip(t *testing.T) {
 				Config:   natsgo.ConsumerConfig{DeliverPolicy: natsgo.DeliverNewPolicy},
 				AckFloor: natsgo.SequenceInfo{Stream: 41}, Delivered: natsgo.SequenceInfo{Stream: 41},
 			},
-			ends: streamEnds{first: 1, last: 100},
-			want: startPlan{start: 42},
+			last: 100,
+			want: startPlan{start: 42, handed: 41},
 		},
 		{
 			name: "a durable created at start 42 that was never delivered a message starts at 42",
@@ -51,8 +51,8 @@ func TestATakeOverStartsAtTheFloorRuleOrTheTip(t *testing.T) {
 				Config:   natsgo.ConsumerConfig{OptStartSeq: 42},
 				AckFloor: natsgo.SequenceInfo{Stream: 41}, Delivered: natsgo.SequenceInfo{Stream: 41},
 			},
-			ends: streamEnds{first: 1, last: 100},
-			want: startPlan{start: 42},
+			last: 100,
+			want: startPlan{start: 42, handed: 41},
 		},
 		{
 			name: "a durable that reports no ack floor and was delivered up to the sequence before its start 42 starts at 42",
@@ -60,13 +60,13 @@ func TestATakeOverStartsAtTheFloorRuleOrTheTip(t *testing.T) {
 				Config:    natsgo.ConsumerConfig{OptStartSeq: 42},
 				Delivered: natsgo.SequenceInfo{Stream: 41},
 			},
-			ends: streamEnds{first: 1, last: 100},
-			want: startPlan{start: 42},
+			last: 100,
+			want: startPlan{start: 42, handed: 41},
 		},
 		{
 			name:     "a durable created at start 1 that was never delivered a message starts at 1",
 			deployed: &natsgo.ConsumerInfo{Config: natsgo.ConsumerConfig{OptStartSeq: 1}},
-			ends:     streamEnds{first: 1, last: 12},
+			last:     12,
 			want:     startPlan{start: 1},
 		},
 		{
@@ -74,8 +74,8 @@ func TestATakeOverStartsAtTheFloorRuleOrTheTip(t *testing.T) {
 			deployed: &natsgo.ConsumerInfo{
 				Delivered: natsgo.SequenceInfo{Stream: 3, Consumer: 3}, NumAckPending: 3,
 			},
-			ends: streamEnds{first: 1, last: 12},
-			want: startPlan{start: 1},
+			last: 12,
+			want: startPlan{start: 1, handed: 3},
 		},
 		{
 			name: "a durable with an ack floor and messages awaiting an ack starts right after the floor",
@@ -84,8 +84,8 @@ func TestATakeOverStartsAtTheFloorRuleOrTheTip(t *testing.T) {
 				AckFloor: natsgo.SequenceInfo{Stream: 30, Consumer: 10}, Delivered: natsgo.SequenceInfo{Stream: 33, Consumer: 13},
 				NumAckPending: 3,
 			},
-			ends: streamEnds{first: 1, last: 100},
-			want: startPlan{start: 31},
+			last: 100,
+			want: startPlan{start: 31, handed: 33},
 		},
 		{
 			name: "a durable whose stream lost data starts right after the floor it reports, below its start",
@@ -93,52 +93,72 @@ func TestATakeOverStartsAtTheFloorRuleOrTheTip(t *testing.T) {
 				Config:   natsgo.ConsumerConfig{OptStartSeq: 42},
 				AckFloor: natsgo.SequenceInfo{Stream: 20, Consumer: 5}, Delivered: natsgo.SequenceInfo{Stream: 20, Consumer: 5},
 			},
-			ends: streamEnds{first: 1, last: 20},
-			want: startPlan{start: 21},
+			last: 20,
+			want: startPlan{start: 21, handed: 20},
 		},
 		{
-			name: "a durable whose floor lies past the stream's end starts at the first message the stream holds",
+			name:     "a durable whose answer shows its start and no delivery yet, neither in its delivered count nor in its floor, starts at its start",
+			deployed: &natsgo.ConsumerInfo{Config: natsgo.ConsumerConfig{OptStartSeq: 42}},
+			last:     100,
+			want:     startPlan{start: 42, handed: 41},
+		},
+		{
+			name: "a durable with more messages handed out past its open one than the window holds is kept",
 			deployed: &natsgo.ConsumerInfo{
-				Config:   natsgo.ConsumerConfig{OptStartSeq: 21},
-				AckFloor: natsgo.SequenceInfo{Stream: 20}, Delivered: natsgo.SequenceInfo{Stream: 20},
+				Config:   natsgo.ConsumerConfig{OptStartSeq: 2},
+				AckFloor: natsgo.SequenceInfo{Stream: 30, Consumer: 10}, Delivered: natsgo.SequenceInfo{Stream: 31 + intakeMaxAckPending, Consumer: 16},
+				NumAckPending: 1,
 			},
-			ends: streamEnds{first: 1, last: 2},
-			want: startPlan{start: 1, pastEnd: 21},
+			last: 100,
+			want: startPlan{start: 31, handed: 31 + intakeMaxAckPending, keep: true},
 		},
 		{
-			name:     "a recorded start past the stream's end moves back to the first message the stream holds",
-			recorded: 501,
-			ends:     streamEnds{first: 1, last: 20},
-			want:     startPlan{start: 1, pastEnd: 501},
+			name: "a durable that stands with a start after the recorded one, whose delete never landed, starts at the recorded one",
+			deployed: &natsgo.ConsumerInfo{
+				Config:   natsgo.ConsumerConfig{OptStartSeq: 42},
+				AckFloor: natsgo.SequenceInfo{Stream: 60, Consumer: 19}, Delivered: natsgo.SequenceInfo{Stream: 60, Consumer: 19},
+			},
+			recorded: 1,
+			last:     100,
+			want:     startPlan{start: 1},
 		},
 		{
-			name:     "a recorded start within the stream is kept",
+			name: "a durable that stands with the recorded start as its own starts right after its floor",
+			deployed: &natsgo.ConsumerInfo{
+				Config:   natsgo.ConsumerConfig{OptStartSeq: 42},
+				AckFloor: natsgo.SequenceInfo{Stream: 60, Consumer: 19}, Delivered: natsgo.SequenceInfo{Stream: 60, Consumer: 19},
+			},
+			recorded: 42,
+			last:     100,
+			want:     startPlan{start: 61, handed: 60},
+		},
+		{
+			name:     "a recorded start is kept",
 			recorded: 7,
-			ends:     streamEnds{first: 1, last: 20},
-			want:     startPlan{start: 7},
+			last:     20,
+			want:     startPlan{start: 7, handed: 6},
 		},
 		{
 			name: "a durable that does not exist, with no recorded start, is created after the stream's last message",
-			ends: streamEnds{first: 1, last: 20},
-			want: startPlan{start: 21},
+			last: 20,
+			want: startPlan{start: 21, handed: 20},
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			var got startPlan
 			if row.deployed != nil {
-				got = takeOverStart(row.deployed, row.ends)
+				got = takeOverStart(row.deployed, row.recorded, row.last)
 				created := takeOverConfig(row.deployed, deliveryConsumerConfig(tuningFor(t)), got.start)
 				if created.DeliverPolicy != natsgo.DeliverByStartSequencePolicy || created.OptStartSeq != got.start {
 					t.Fatalf("the take-over creates the durable with deliver policy %v at start %d, want an explicit start at %d",
 						created.DeliverPolicy, created.OptStartSeq, got.start)
 				}
 			} else {
-				got = createStart(row.recorded, row.ends)
+				got = createStart(row.recorded, row.last)
 			}
 			if got != row.want {
-				t.Fatalf("the take-over starts the durable at %d (moved back from %d), want %d (moved back from %d)",
-					got.start, got.pastEnd, row.want.start, row.want.pastEnd)
+				t.Fatalf("the take-over plans %+v, want %+v", got, row.want)
 			}
 		})
 	}
@@ -152,12 +172,12 @@ func TestATakeOverOfADurableThatDeliveredNothingStartsAfterTheStreamsLastMessage
 
 	const agedOut, beforeCreate, afterCreate, afterTakeOver = 6200, 6201, 6202, 6203
 	purged := publishPullRequestEnvelope(t, natsClient, "acme", "widgets", agedOut, openedForKey(agedOut, key, "6200620062006200620062006200620062006200"))
-	if err := natsClient.JS().PurgeStream(bus.Stream, &natsgo.StreamPurgeRequest{Sequence: purged + 1}); err != nil {
+	if err := natsClient.JS().PurgeStream(testnatsstream.NotificationsStream, &natsgo.StreamPurgeRequest{Sequence: purged + 1}); err != nil {
 		t.Fatalf("purge the stream's first message: %v", err)
 	}
 	first := publishPullRequestEnvelope(t, natsClient, "acme", "widgets", beforeCreate, openedForKey(beforeCreate, key, "6201620162016201620162016201620162016201"))
-	old, err := natsClient.JS().AddConsumer(bus.Stream, &natsgo.ConsumerConfig{
-		Durable:        bus.DispatchDeliveryDurable,
+	old, err := natsClient.JS().AddConsumer(testnatsstream.NotificationsStream, &natsgo.ConsumerConfig{
+		Durable:        consumernames.DispatchDeliveryDurable,
 		DeliverSubject: natsgo.NewInbox(),
 		FilterSubject:  previousGitHubIntakeSubject,
 		AckPolicy:      natsgo.AckExplicitPolicy,
@@ -195,16 +215,16 @@ func TestATakeOverOfADurableWhoseFloorLiesPastTheStreamsEndStartsAtItsFirstMessa
 	pool, ctx := deliveryTestPool(t)
 	key := seedHeadIssue(t, ctx, pool, 63)
 	srv, uri := testnats.Start(t)
-	bustest.ProvisionStream(t, []string{uri}, testnatsstream.Settings{})
-	connect := func(options ...bus.ConnectOption) *bus.Client {
-		client, err := bus.Connect([]string{uri}, options...)
+	envoybustest.ProvisionStream(t, []string{uri}, testnatsstream.Settings{})
+	connect := func(options ...envoybustest.ConnectOption) *envoybustest.Client {
+		client, err := envoybustest.Connect([]string{uri}, options...)
 		if err != nil {
 			t.Fatalf("connect NATS: %v", err)
 		}
 		t.Cleanup(client.Close)
 		return client
 	}
-	publisher := connect(bus.WithPromptReconnect())
+	publisher := connect(envoybustest.WithPromptReconnect())
 
 	const before = 20
 	for i := range before {
@@ -217,11 +237,11 @@ func TestATakeOverOfADurableWhoseFloorLiesPastTheStreamsEndStartsAtItsFirstMessa
 	}
 	stopFirst()
 
-	srv.CutStream(t, bus.Stream, func(int64) int64 { return 0 })
+	srv.CutStream(t, testnatsstream.NotificationsStream, func(int64) int64 { return 0 })
 	testwait.Eventually(t, "the publisher to reconnect", publisher.Connected)
 	var stored uint64
 	testwait.Until(t, "the stream to answer a state read after the cut and the restart", func() (string, bool) {
-		stream, err := publisher.JS().StreamInfo(bus.Stream)
+		stream, err := publisher.JS().StreamInfo(testnatsstream.NotificationsStream)
 		if err == nil {
 			stored = stream.State.LastSeq
 		}
@@ -233,7 +253,7 @@ func TestATakeOverOfADurableWhoseFloorLiesPastTheStreamsEndStartsAtItsFirstMessa
 	const firstAfter, secondAfter = 6321, 6322
 	publishPullRequestEnvelope(t, publisher, "acme", "widgets", firstAfter, openedForKey(firstAfter, key, "6321632163216321632163216321632163216321"))
 	publishPullRequestEnvelope(t, publisher, "acme", "widgets", secondAfter, openedForKey(secondAfter, key, "6322632263226322632263226322632263226322"))
-	cut, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
+	cut, err := publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable)
 	if err != nil {
 		t.Fatalf("read the durable after the cut: %v", err)
 	}
@@ -254,7 +274,7 @@ func TestATakeOverOfADurableWhoseFloorLiesPastTheStreamsEndStartsAtItsFirstMessa
 	}
 	said := false
 	for _, record := range logs() {
-		if record["level"] == "ERROR" && record["name"] == bus.DispatchDeliveryDurable && record["created_at"] == float64(1) {
+		if record["level"] == "ERROR" && record["name"] == consumernames.DispatchDeliveryDurable && record["created_at"] == float64(1) {
 			said = true
 		}
 	}

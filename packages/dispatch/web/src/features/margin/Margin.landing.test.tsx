@@ -1,4 +1,5 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
+import { Dialog, DialogPopup } from "@legion/design/ui";
 import { turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -23,16 +24,19 @@ import {
 } from "react-router-dom";
 
 import { quietConsoleError } from "../../__tests__/act-warnings";
+import { comeBackFromAnotherPage } from "../../__tests__/came-back";
 import { commentThreadPage } from "../../__tests__/comment-fixture";
 import { nextFrame as oneFrame } from "../../__tests__/frames";
+import { sentRequest } from "../../__tests__/stop-late-write";
 import { ApiError, api } from "../../api/client";
+import { requireEventReload } from "../../api/event-compatibility";
 import { issueDocumentAsksQuery, whoAmIQuery } from "../../api/queries";
 import type { Artifact, Ask, Comment } from "../../api/types";
 import { DISCARD_DRAFT_LABEL } from "../conversation/composer-words";
 import { heldSends } from "../conversation/held-sends";
 import { useIssuePageChoice } from "../issue-page/choice";
+import { DetailsControl } from "../issue-page/DetailsControl";
 import { useDrawerPage } from "../issue-page/drawer-page";
-import { IssueIdentityRow } from "../issue-page/IssueIdentityRow";
 import {
   type MarginDrawer,
   type MarginDrawerPage,
@@ -44,6 +48,7 @@ import {
 } from "../issue-page/margin-slot";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath } from "../refs/page-routes";
+import { DeploymentResilience } from "../shell/DeploymentResilience";
 import { ErrorBoundary } from "../shell/ErrorBoundary";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { type KeyBindingDescription, useKeymap } from "../shell/keymap";
@@ -612,6 +617,62 @@ for (const { linked, site, title } of lateLandings) {
   });
 }
 
+test.each([
+  { by: "a link", linked: comment, lands: ["mark m-1"], what: "a comment" },
+  { by: "Back from another page", linked: comment, lands: [], what: "a comment" },
+  {
+    by: "a link",
+    linked: orphanedComment,
+    lands: ["block block-1", "mark m-1"],
+    what: "a comment whose words are gone",
+  },
+  {
+    by: "Back from another page",
+    linked: orphanedComment,
+    lands: [],
+    what: "a comment whose words are gone",
+  },
+])(
+  "the address of $what, reached by $by, selects its card and brings $lands into the document's view",
+  async ({ by, lands, linked }) => {
+    const leave = by === "a link" ? undefined : comeBackFromAnotherPage();
+    const getIssueDecisions = spyOn(api, "getIssueDecisions").mockResolvedValue({
+      decisions: [],
+      document: null,
+      entries: [],
+      open_questions: [],
+    });
+    const restoreViewport = stubViewport(DESKTOP_WIDTH);
+    const asked: string[] = [];
+    const report: { current: (() => void) | undefined } = { current: undefined };
+    const path = `${buildIssuePath({ key: issue.key, kind: "spec" })}?comment=${linked.id}`;
+    const view = render(
+      <MemoryRouter initialEntries={[path]}>
+        <QueryClientProvider client={landingClient([linked])}>
+          <MarginProvider>
+            <RecordingDocument asked={asked} report={report} />
+            <SelectedItemLabel />
+            <Margin />
+          </MarginProvider>
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+    try {
+      await waitFor(() =>
+        expect(screen.getByLabelText("Selected margin item").textContent).toBe(linked.id)
+      );
+      await act(async () => report.current?.());
+      await marginSettled();
+      expect([...new Set(asked)]).toEqual([...lands]);
+    } finally {
+      view.unmount();
+      restoreViewport();
+      getIssueDecisions.mockRestore();
+      leave?.();
+    }
+  }
+);
+
 test("a project document read that answers after the reader's first act leaves the phone's review panel closed", async () => {
   const user = userEvent.setup();
   const artifact = { ...specArtifact, issue_key: null, primary: false };
@@ -810,6 +871,60 @@ test("with the list of keys over Details, Escape closes the list alone, the focu
     await user.keyboard("{Escape}");
     expect(list(), "Escape with the focus on the page left the list open").toBeNull();
     expect(details.hasAttribute("hidden"), "that Escape closed Details under the list").toBe(false);
+  } finally {
+    view.unmount();
+    restoreMatchMedia();
+  }
+});
+
+test("with a dialog of the design package over Details, Escape from the update notice closes the dialog alone", async () => {
+  const user = userEvent.setup();
+  const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
+  const closed: string[] = [];
+  function Rename(): ReactNode {
+    const [open, setOpen] = useState(true);
+    return (
+      <Dialog
+        onOpenChange={(next) => {
+          if (!next) closed.push("Rename");
+          setOpen(next);
+        }}
+        open={open}
+      >
+        <DialogPopup aria-label="Rename">
+          <button type="button">Save</button>
+        </DialogPopup>
+      </Dialog>
+    );
+  }
+  const view = render(
+    <MemoryRouter initialEntries={[buildIssuePath({ key: issue.key, kind: "issue" })]}>
+      <QueryClientProvider client={landingClient([])}>
+        <KeymapProvider>
+          <MarginProvider>
+            <Details open>
+              <Margin />
+            </Details>
+            <Rename />
+            <DeploymentResilience />
+          </MarginProvider>
+        </KeymapProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    const details = await screen.findByTestId("desktop-margin-shell");
+    const rename = await screen.findByRole("dialog", { name: "Rename" });
+    await waitFor(() => expect(rename.contains(document.activeElement)).toBe(true));
+    act(() => requireEventReload());
+    const reload = screen.getByRole("button", { name: "Reload" });
+    act(() => reload.focus());
+    expect(document.activeElement, "the setup did not reach Reload").toBe(reload);
+    await user.keyboard("{Escape}");
+    expect(closed, "Escape from the notice left the dialog open").toEqual(["Rename"]);
+    expect(details.hasAttribute("hidden"), "that Escape closed Details under the dialog").toBe(
+      false
+    );
   } finally {
     view.unmount();
     restoreMatchMedia();
@@ -1210,7 +1325,7 @@ function CloseHosts({ controls }: { controls: CloseControls }): ReactNode {
       <MarginSlotProvider drawer={choice === "outline" ? drawer : undefined} drawsSlot>
         <button type="button">Persistent opener</button>
         <Link to="/issues/CORE-2/spec">Reader navigation</Link>
-        <IssueIdentityRow actions={[]} issueKey={issue.key} parent={null} project={issue.project} />
+        <DetailsControl variant="secondary" />
         {authenticated ? (
           <ErrorBoundary region="the margin">
             {choice === "outline" ? <NewPageRoot fills /> : null}
@@ -1304,6 +1419,14 @@ async function closeFixture(
     projectDocument = false,
     automaticOpen = false,
     path = "/issues/CORE-1/spec",
+    pressLeaves = "outside",
+  }: {
+    inDetails?: boolean;
+    filtered?: boolean;
+    projectDocument?: boolean;
+    automaticOpen?: boolean;
+    path?: string;
+    pressLeaves?: "outside" | "panel" | "card" | "nothing" | "Details";
   } = {}
 ) {
   const details = site === "Details" || inDetails;
@@ -1359,7 +1482,12 @@ async function closeFixture(
     const card = await screen.findByTestId(`margin-comment-${comment.id}`);
     const toggle = within(card).getByRole("button", { expanded: false });
     act(() => {
-      persistentOpener.focus();
+      if (pressLeaves === "panel") {
+        screen.getByRole("button", { name: /^Close review panel/ }).focus();
+      } else persistentOpener.focus();
+      if (pressLeaves === "card") toggle.focus();
+      else if (pressLeaves === "nothing") persistentOpener.blur();
+      else if (pressLeaves === "Details") screen.getByTestId("desktop-margin-shell").focus();
       toggle.click();
     });
   }
@@ -1588,26 +1716,124 @@ for (const close of ["Close", "backdrop", "drag", "Escape"] as const) {
   });
 }
 
-for (const close of ["Back", "Escape", "Cancel reply"] as const) {
-  test(`the reader's Thread ${close} keeps its return`, async () => {
-    const fixture = await closeFixture("Thread");
-    try {
-      if (close === "Escape") await fixture.user.keyboard("{Escape}");
-      else {
-        await fixture.user.click(within(fixture.dialog).getByRole("button", { name: close }));
+function cardButton(): HTMLElement {
+  return within(screen.getByTestId(`margin-comment-${comment.id}`)).getByRole("button", {
+    expanded: false,
+  });
+}
+
+const panelButton = () => screen.getByRole("button", { name: /^Close review panel/ });
+
+for (const [pressLeaves, returnsTo, target] of [
+  ["card", "that card", cardButton],
+  ["panel", "its card", cardButton],
+  ["outside", "the open panel", panelButton],
+] as const) {
+  for (const close of ["Back", "Escape", "Cancel reply"] as const) {
+    test(`${close} in a Thread opened with the focus on the ${pressLeaves} gives the focus to ${returnsTo}`, async () => {
+      const fixture = await closeFixture("Thread", { pressLeaves });
+      try {
+        if (close === "Escape") await fixture.user.keyboard("{Escape}");
+        else {
+          await fixture.user.click(within(fixture.dialog).getByRole("button", { name: close }));
+        }
+        expect(
+          screen.queryByRole("dialog", { name: "Thread" }),
+          `${close} left the Thread open`
+        ).toBeNull();
+        expect(target(), `${close} lost the return`).toHaveFocus();
+      } finally {
+        fixture.restore();
       }
-      expect(
-        screen.queryByRole("dialog", { name: "Thread" }),
-        `${close} left the Thread open`
-      ).toBeNull();
-      expect(document.activeElement, `the reader's ${close} lost the Thread return`).toBe(
-        fixture.opener
-      );
+    });
+  }
+}
+
+for (const pressLeaves of ["nothing", "Details"] as const) {
+  test(`Back gives the focus to the card where its press left the focus on ${pressLeaves}, as Safari does`, async () => {
+    const fixture = await closeFixture("Thread", {
+      inDetails: pressLeaves === "Details",
+      pressLeaves,
+    });
+    try {
+      await fixture.user.click(within(fixture.dialog).getByRole("button", { name: "Back" }));
+      expect(cardButton(), "Back lost the card").toHaveFocus();
     } finally {
       fixture.restore();
     }
   });
 }
+
+test("Back in a Thread resolved while it was open gives the focus to the Comments tab, its card folded away", async () => {
+  const fixture = await closeFixture("Thread", { pressLeaves: "card" });
+  try {
+    act(() =>
+      fixture.client.setQueryData(issueMarginCommentsKey(issue.key, issue.primary_artifact_id), [
+        {
+          ...comment,
+          resolved: true,
+          resolved_at: "2026-09-10T00:00:00Z",
+          resolved_by: { id: "alice", kind: "user" },
+        },
+      ])
+    );
+    await fixture.user.click(within(fixture.dialog).getByRole("button", { name: "Back" }));
+    expect(
+      screen.queryByTestId(`margin-comment-${comment.id}`),
+      "the resolved card stayed in the list"
+    ).toBeNull();
+    expect(screen.getByRole("tab", { name: "Comments" })).toHaveFocus();
+  } finally {
+    fixture.restore();
+  }
+});
+
+test("Back in a Thread opened by a press on its card's text does not go to a card pressed earlier", async () => {
+  const fixture = await closeFixture("Thread", { pressLeaves: "card" });
+  try {
+    await fixture.user.click(within(fixture.dialog).getByRole("button", { name: "Back" }));
+    const other = { ...comment, id: "comment-other" };
+    act(() =>
+      fixture.client.setQueryData(issueMarginCommentsKey(issue.key, issue.primary_artifact_id), [
+        comment,
+        other,
+      ])
+    );
+    await fixture.user.click(await screen.findByTestId(`margin-comment-${other.id}`));
+    const thread = screen.getByRole("dialog", { name: "Thread" });
+    const cards: (string | undefined)[] = [];
+    const listening = new AbortController();
+    document.addEventListener(
+      "focusin",
+      ({ target }) => {
+        const card = target instanceof Element ? target.closest<HTMLElement>("article") : null;
+        cards.push(card?.dataset.marginItem);
+      },
+      { signal: listening.signal }
+    );
+    await fixture.user.click(within(thread).getByRole("button", { name: "Back" }));
+    listening.abort();
+    expect(
+      screen.queryByRole("dialog", { name: "Thread" }),
+      "Back left the Thread open"
+    ).toBeNull();
+    expect(cards, "no card took the focus").toContain(other.id);
+    expect(cards, "Back went to the card pressed earlier").not.toContain(comment.id);
+  } finally {
+    fixture.restore();
+  }
+});
+
+test("closing the Review panel under a Thread opened from its card gives the focus to the panel's own opener", async () => {
+  const fixture = await closeFixture("Thread", { pressLeaves: "card" });
+  try {
+    await fixture.user.click(screen.getByRole("button", { name: /^Close review panel/ }));
+    expect(screen.queryByRole("dialog"), "the panel or its Thread stayed open").toBeNull();
+    expect(document.activeElement).toBe(fixture.opener);
+  } finally {
+    fixture.restore();
+  }
+});
 
 for (const site of ["Review panel", "Thread"] as const) {
   test(`a project document owner read closes ${site} without returning focus`, async () => {
@@ -1638,7 +1864,7 @@ for (const site of ["Review panel", "Thread"] as const) {
 
 for (const site of ["Review panel", "Thread", "Details"] as const) {
   test(`a real viewport crossing keeps ${site}'s return`, async () => {
-    const fixture = await closeFixture(site);
+    const fixture = await closeFixture(site, { pressLeaves: "panel" });
     try {
       act(() => {
         fixture.field.blur();
@@ -1649,7 +1875,7 @@ for (const site of ["Review panel", "Thread", "Details"] as const) {
         "the breakpoint left modal behavior active"
       ).toBeNull();
       expect(document.activeElement, `the viewport crossing lost ${site}'s return`).toBe(
-        fixture.opener
+        site === "Thread" ? cardButton() : fixture.opener
       );
     } finally {
       fixture.restore();
@@ -1686,7 +1912,7 @@ test("a reader link in Details' portal closes the phone dialog and keeps its ret
 });
 
 test("the reader's Discard draft closes the phone Thread and keeps its return", async () => {
-  const fixture = await closeFixture("Thread");
+  const fixture = await closeFixture("Thread", { pressLeaves: "panel" });
   const send = spyOn(api, "createComment").mockRejectedValue(
     new ApiError(409, { code: "UNAVAILABLE", error: "the server is down" })
   );
@@ -1702,7 +1928,7 @@ test("the reader's Discard draft closes the phone Thread and keeps its return", 
       "Discard left the Thread open"
     ).toBeNull();
     expect(document.activeElement, "the reader's Discard draft lost the Thread return").toBe(
-      fixture.opener
+      cardButton()
     );
   } finally {
     fixture.restore();
@@ -1856,3 +2082,112 @@ for (const { title, transition } of [
     }
   });
 }
+
+const specPath = buildIssuePath({ key: issue.key, kind: "artifact", slug: "spec" });
+const requirementPath = `${specPath}#b-r3`;
+const refusedReplyWords = "Keep this refused reply";
+
+async function specWithRefusedReply(path: string, read: Promise<Comment[]> | undefined) {
+  const storageKey = "dispatch.issue.page:alice";
+  const stored = window.localStorage.getItem(storageKey);
+  window.localStorage.setItem(storageKey, "outline");
+  const restoreViewport = stubViewport(DESKTOP_WIDTH);
+  const scrollTo = stubScrollTo();
+  const createComment = spyOn(api, "createComment").mockRejectedValue(
+    new ApiError(409, { code: "UNAVAILABLE", error: "the server is down" })
+  );
+  const listComments = spyOn(api, "listComments").mockImplementation(async () =>
+    read === undefined ? [comment] : read
+  );
+  const client = landingClient([comment]);
+  if (read !== undefined) client.removeQueries({ queryKey: ["comments", issue.key] });
+  client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
+  const replyKey = marginReplySendKey(comment.id);
+  act(() => {
+    heldSends(client).send(
+      replyKey,
+      sentRequest(refusedReplyWords, {
+        actor: comment.author,
+        excerpt: "",
+        id: comment.id,
+        parentKind: "comment",
+      })
+    );
+  });
+  await waitFor(() => expect(heldSends(client).get(replyKey)?.status).toBe("refused"));
+  const controls: CloseControls = {};
+  const view = render(
+    <MemoryRouter initialEntries={[path]}>
+      <QueryClientProvider client={client}>
+        <KeymapProvider>
+          <CloseHosts controls={controls} />
+        </KeymapProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  const details = screen.getByTestId("desktop-margin-shell");
+  return {
+    details,
+    goTo: (to: string) => act(async () => controls.navigate?.(to)),
+    openDetails: () => act(() => controls.drawer?.setOpen(true, "reader")),
+    reply: () =>
+      within(details).findByRole<HTMLTextAreaElement>("textbox", {
+        name: "Reply",
+      }),
+    restore: () => {
+      view.unmount();
+      restoreViewport();
+      scrollTo.mockRestore();
+      createComment.mockRestore();
+      listComments.mockRestore();
+      if (stored === null) window.localStorage.removeItem(storageKey);
+      else window.localStorage.setItem(storageKey, stored);
+    },
+  };
+}
+
+test("a refused reply opens Details when its document is shown", async () => {
+  const spec = await specWithRefusedReply(specPath, undefined);
+  try {
+    await waitFor(() => expect(spec.details).not.toHaveAttribute("hidden"));
+    expect((await spec.reply()).value).toBe(refusedReplyWords);
+  } finally {
+    spec.restore();
+  }
+});
+
+test("Details that a comment's address opened stays closed at another requirement while a refused reply waits", async () => {
+  const user = userEvent.setup();
+  const spec = await specWithRefusedReply(markedCommentPath(comment.id), undefined);
+  try {
+    await waitFor(() => expect(spec.details).not.toHaveAttribute("hidden"));
+    await marginSettled();
+    await user.click(screen.getByTestId("details-close"));
+    expect(spec.details).toHaveAttribute("hidden");
+    await spec.goTo(requirementPath);
+    await marginSettled();
+    expect(spec.details, "Details opened again at another requirement").toHaveAttribute("hidden");
+  } finally {
+    spec.restore();
+  }
+});
+
+test("Details closed before its comments arrive stays closed at another requirement, with the refused reply in it", async () => {
+  const user = userEvent.setup();
+  const read = Promise.withResolvers<Comment[]>();
+  const spec = await specWithRefusedReply(specPath, read.promise);
+  try {
+    spec.openDetails();
+    await user.click(screen.getByTestId("details-close"));
+    expect(spec.details).toHaveAttribute("hidden");
+    await spec.goTo(requirementPath);
+    await act(async () => read.resolve([comment]));
+    await within(spec.details).findByTestId(`margin-comment-${comment.id}`);
+    await marginSettled();
+    expect(spec.details, "the comments' arrival opened Details again").toHaveAttribute("hidden");
+    spec.openDetails();
+    expect((await spec.reply()).value).toBe(refusedReplyWords);
+  } finally {
+    spec.restore();
+  }
+});

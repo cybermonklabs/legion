@@ -44,9 +44,8 @@ implementer, tester, reviewer, merger) and each other agent the issue's plan in 
      A `/tar` that then fails fails the provision after the `source=/tar` line, and no summary line
      is written.
 
-   The tester's production check reads these lines: the `source=` line of each new issue pod, and
-   one pod's `bucket object=` lines, each of whose name and size it compares with the bucket's own
-   listing of the repository's prefix.
+   To verify which source a pod used, read its `source=` line.
+   For a pod that used the bucket, compare the name and size on each `bucket object=` line with the bucket's listing of the repository's prefix.
    No line names a signed address, its query, a token, or a ref's contents.
    Once the fill may start — at once, or once the cache is ready — the bucket attempt has 15
    minutes (`workspace.BucketFetchTimeout`), `/tar`'s verification 30 (`workspace.FetchTimeout`),
@@ -57,7 +56,7 @@ implementer, tester, reviewer, merger) and each other agent the issue's plan in 
    branches `legion/<KEY>.*` when GitHub has them, and no tag.
    Its `remote.origin.fetch` names the current default branch exactly, then the issue's
    `legion/<KEY>*` branches with ten negative refspecs excluding `legion/<KEY>0*` through
-   `legion/<KEY>9*`.
+   `legion/<KEY>9*`, and in most clones `legion/<KEY>-kept-*` ([Kept branches](#kept-branches)).
    `remote.origin.tagOpt` is `--no-tags`, every provisioning fetch passes `--no-tags`, and the jj
    repository configuration sets `remotes.origin.fetch-tags = '~*'`.
    Setup suppresses Git's automatic maintenance for the commands it starts.
@@ -71,11 +70,6 @@ implementer, tester, reviewer, merger) and each other agent the issue's plan in 
    `jj git fetch --branch <name>`, `jj git fetch --tag <name>`, or
    `git fetch origin <ref>:refs/remotes/origin/<ref>`.
    Until then, a revision expression that names the other remote branch or tag can have no match.
-
-   - The leak guard counts a commit as published only where an advertised tip or the update's remote commit reaches it in the clone ([The deployment's private-name rules](the-deployments-private-name-rules.md#the-deployments-private-name-rules)).
-     For a fork, commits reached by a branch tip of its public parent also count, as do commits reached by a parent tag tip the clone has.
-     The guard reads the parent with no credential and fetches the commits of missing branch tips, not missing tag tips.
-     A push built on a destination branch the clone lacks can scan more commits, unless those commits count as published through the parent.
 
    The init container takes no lock and waits on no other issue pod.
    A kubelet retry finds a clone already in place and fetches its GitHub delta, after removing the
@@ -108,19 +102,18 @@ implementer, tester, reviewer, merger) and each other agent the issue's plan in 
    - It sweeps the clone's stale git locks, and packs the loose refs under the clone's `refs/jj/` (items 3 and 4): a pass keeps a lock that a process of the container holds open and may remove one that none holds, and only PID 1 sees every role's processes.
      A launcher started any other way, by hand inside a role among them, sees that role's processes alone, or in a microVM pod is refused each other role's open files by its user namespace, and would remove a lock another role's git or jj holds, so it writes one `launcher: git lock sweep: off reason=the launcher is pid <n>, …` line and sweeps nothing (`serveGitLockSweep`).
 
-   A generation whose role-init fails before it starts the shim, setting up the role's namespaces, exits 71 (`launcher.RoleInitSetupFailedExit`, a status role-init uses for nothing else) and is reported with the exit code `-2` (`shimwire.LauncherExitSetupFailed`), which no shim exits with, and the daemon's detail for it quotes the role's last lines, role-init's reason among them;
-   a role-init that ends any other way without reporting its shim's status (a panic's
-   2) is reported with that exit as it is.
+   A generation whose role-init fails in any setup step before its shim runs (namespaces, workspace, a reviewer's review commits, shim start) exits 71 (`launcher.RoleInitSetupFailedExit`, used for nothing else), reported as exit `-2` (`shimwire.LauncherExitSetupFailed`), which no shim exits with.
+   That exit names no step: the daemon's detail says the role was not prepared before its agent started, and quotes the role's last lines, role-init's reason and step in them; a role-init that ends any other way without reporting its shim's status (a panic's 2) is reported with that exit as it is.
    Where the setup failed once the role's namespace was built, readying the workspace or starting the shim, role-init first ends every process of the role, as after a shim's exit, and writes the line that counts them before its reason, so its reason stays the last line (`endFailedSetup`, `internal/launcher/roleinit_linux.go`).
 
    - In a microVM pod, a generation counts as ended only when its role-init or the launcher has looked for the role's processes and found none:
 
      - Role-init exits 0 when it has seen that, and 1 (`launcher.RoleLeftExit`) when it could not look or could not end what it found.
 
-     - After any exit the launcher looks for itself, by the role's user namespace (`sweepUserNamespace`).
-       Where that look fails too and role-init did not exit 0, the launcher reports the generation's exit and keeps the generation as its running child.
+     - After any exit the launcher looks for itself, by the user namespaces of the role and of each command it ran for the role, until two looks in a row find nothing (`endSpaces`).
+       Where that look fails too, and the role-init of the role or of one of those commands did not exit 0, the launcher reports the generation's exit and keeps the generation as its running child.
        It then answers a stop with an error that says it cannot yet tell, and starts no other generation of the role.
-       It looks again every second until a look finds nothing left (`sweepUntilEnded`, `internal/launcher/launcher.go`).
+       It looks again every second until it has seen that nothing is left (`endScopeUntilSeen`, `internal/launcher/launcher.go`).
 
      - Where the launcher cannot open a new role-init's user namespace, it stops that role-init with SIGSTOP, refuses the start and tries to open the namespace again.
        Until it can, it keeps the generation in the same way.
@@ -184,7 +177,7 @@ implementer, tester, reviewer, merger) and each other agent the issue's plan in 
      The init passes the stop's SIGTERM on to git once and reports git's own end to the launcher, which reads how git ended from that report (`packEnd`).
      A git that was the init itself would not die by the SIGTERM it re-raises from its handler, and the cleanup after the stop reads ownership from that death.
      The launcher starts the init through its `pidGuard`, so the orphan reaper leaves its exit to the pack's own wait, and the memory guard does not choose it.
-     In a microVM pod the init is cloned as a microVM role-init is, with `--microvm`: its own user, mount and IPC namespaces and no PID namespace of its own, keeping the container's `/proc`; the launcher holds its user namespace from its start, ends an init whose namespace it cannot open with what that init started (`endUnheldRoleInit`), and once the init has ended kills every process left in that namespace or one nested under it (`sweepUserNamespace`), git among them, before it reads how git ended and which files the pack left ([Pods in microVMs](pods-in-microvms.md#pods-in-microvms)).
+     In a microVM pod the init is cloned as a microVM role-init is, with `--microvm`: its own user, mount and IPC namespaces and no PID namespace of its own, keeping the container's `/proc`; the launcher holds its user namespace from its start, ends an init whose namespace it cannot open with what that init started (`endUnheldRoleInit`), and once the init has ended kills every process left in that namespace or one nested under it (`endNamespace`), git among them, before it reads how git ended and which files the pack left ([Pods in microVMs](pods-in-microvms.md#pods-in-microvms)).
 
    - What stops the pack before it starts.
      The pack does not start while a path that git resolves for a write or a removal leads outside the clone's git directory: a symlink at `.git`, `.git/refs`, `.git/refs/jj` or any entry under `.git/refs/jj`; a `packed-refs` that is there and is not a regular file; a `commondir` of any kind; or a configuration that names a ref storage other than `files`.
@@ -241,6 +234,7 @@ Kubernetes creates its claim when the pod starts, names it `<pod>-issue` after t
 the claim carries no label, since the Sandbox CRD prunes whatever an ephemeral template's `metadata` sets, so an operator finds it by that name and owner and by no selector ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)).
 An issue's Sandbox owns no `volumeClaimTemplates` entry at all (`issuePod.disk`), and no Oh My Pi role's session is on the disk: every Oh My Pi session is a row in the session database ([Selecting the store](selecting-the-store.md#selecting-the-store)), which is what such a role carries from one pod of its issue to the next, while a Claude Code role's transcript and phase record are files on the disk that its launcher also keeps as rows.
 A non-virtual microVM issue pod under `keep_volume` or of an issue admitted under `codex_issues` is the exception: its Sandbox owns the one `issue` claim template, and the pod mounts the claim `issue-<sandbox name>` that Agent Sandbox makes from it ([A kept volume on a microVM pod](a-kept-volume-on-a-microvm-pod.md#a-kept-volume-on-a-microvm-pod)).
+A Sandbox that `keep_volume_limit` refused a kept claim is no exception: it owns no claim template, and its disk dies with its pod.
 On such a volume a provision is not always the issue's first: `workspace-init` keeps the clone and the workspace that an earlier pod left, and removes the stale git locks and the `packed-refs.new` that a process killed in an earlier pod left there.
 `workspace-init` and the `roles` container mount the disk at `/legion`.
 The clone is under `/legion/repos/github.com/<owner>/<repo>`, and every container mounts the issue
@@ -277,7 +271,7 @@ A role can reach only its own directory, and the directory stays until the pod i
 Credential refresh sends only the current GitHub files over each slot's authenticated worker stream in a pod with this projection.
 The launcher replaces those files in the directory for the slot that owns that stream.
 The role's read-only mount keeps the same directory while its files change.
-One disk `emptyDir`, `role-homes`, is at `/var/run/legion/roles/.homes`.
+One disk `emptyDir`, `role-homes`, is at `/var/run/legion/roles/.homes`, for each role's config home and stage, and for each role's home layer in a microVM pod; outside a microVM each role's home layer, `/tmp` and `/var/tmp` are on the issue volume instead ("Each role in namespaces of its own" below).
 A microVM issue pod whose deployment sets `runtime.kubernetes.sandbox.microvm.metadata` also mounts the projected token volume `workload-identity-token`, read-only, at `/var/run/legion/roles/workload-identity`, where no role's namespace shows it ([The pod-local metadata endpoint](the-pod-local-metadata-endpoint.md#the-pod-local-metadata-endpoint)).
 An issue pod whose `session_database` names a `writer_audience` also mounts the projected token volume `session-writer-token`, read-only, at `/var/run/legion/roles/session-writer`, where no role's namespace shows it ([What `cloudsql-iam` puts in a pod](what-cloudsql-iam-puts-in-a-pod.md#what-cloudsql-iam-puts-in-a-pod)).
 The pod's shared mounts appear once: the issue volume at `/legion`, the config home, the providers Secret's configured keys when there are any (with its `NATS_NKEY_SEED` key when the daemon has a NATS nkey seed), the broker's token when the pod enrolls, its exchange token at `/var/run/legion/agent-secrets-exchange` where `agent_secrets.exchange_audience` is set, and the operator's volumes and mounts.
@@ -300,13 +294,14 @@ An install gives the roles of that App its token for the account, and the contro
 The account joins the owners later launches are told in their addressing.
 An issue pod that lacks the account's projected directory keeps running until replaced; the controller's pod picks up its new directory at its next launch.
 An uninstall opens no round and replaces no pod:
-the next bundle holds no directory for the account, and a running pod keeps the directory, whose token the refresh writes no more.
+the next bundle built from a read of the installations holds no directory for the account, and a running pod keeps the directory, whose token the refresh writes no more.
+The daemon reads them again at most five minutes after its last read, whether it mints with its own App key or through `token_command`, so that bundle comes within about six minutes of the uninstall.
 The one exception is the account that holds the role's own issue repository:
 that directory cannot be left out, and its token is that owner's cached lease, which stays in use until its expiry is no more than `refreshWindow` (20 minutes, `internal/appauth`) away.
 Until then every bundle built for that role succeeds and the refresh keeps writing the role's Secret, that directory holding a token GitHub would no longer mint.
 The first build that mints that owner for real fails, naming the owner;
 from then every bundle built for that role fails, the refresh writes none of the role's Secret, and the pod keeps its last tokens until they expire.
-The controller's default owner is refused at once instead, because `ControllerCredential` reads the installations before it mints anything.
+The controller's default owner is refused once `ControllerCredential` reads the installations without it: within about six minutes, when the kept list ends.
 A daemon that takes its tokens from the secrets broker through `token_command` is bounded by the broker, which releases a token only for the accounts the profile its command names lists, each an account of the secret's `github-owners` tag, so an install by any other account gives nothing there.
 The issue's provisioning Secret, `<sandbox>-boot`, holds the provisioning token and the repository cache's bearer token, both kept current by the gh refresher's minute, projected into `workspace-init` alone.
 
@@ -317,14 +312,22 @@ Run by hand, role-init refuses before it mounts anything: in a gVisor pod unless
 Inside them `/var/run/legion/roles` is covered by an empty memory filesystem, and the role's own gh, private, state and agent-secrets directories are bound back at the fixed paths `/var/run/legion/gh`, `/var/run/legion/private`, `/var/run/legion/state` and `/var/run/legion/agent-secrets`;
 its launcher token is bound nowhere, so no role's process reads it, and no role sees a sibling's directories.
 The one file from under the covered directory a role reads is the pod's test server log, which role-init binds read-only at `/var/run/legion/testpg.log` where the pod serves a test database ([A test database in the pod](a-test-database-in-the-pod.md#a-test-database-in-the-pod) says why the file and not its directory).
-`/home/legion` is an overlay whose lower is the image's and whose upper and work directories are the role's on `role-homes` (a work directory of each generation's own), with every mount the container holds under `/var/run/legion/home` bound back on top at its own path under `/home/legion`, and `/var/run/legion/home` itself then covered.
+`/home/legion` is an overlay whose lower is the image's and whose upper and work directories are the role's on the issue volume, under its pod's own directory there, `/legion/.role-homes/<pod UID>/<role>/upper` and `/legion/.role-homes/<pod UID>/<role>/work/<generation>` (a work directory of each generation's own), which role-init makes before it mounts the overlay and refuses where one of them, or a directory above it under `/legion`, is a link or no directory (`makeUnlinked`, `prepareRoleNamespace`, `roleinit_linux.go`), with every mount the container holds under `/var/run/legion/home` bound back on top at its own path under `/home/legion`, and `/var/run/legion/home` itself then covered.
+`/legion/.role-homes` is then covered by an empty memory filesystem, as `/legion/.role-tmp` is, so no role sees a sibling's home layer or one an earlier pod left; the launcher's deleter, workspace read, pack and watchman cover it too (`containCovered`).
+The pod's UID keys the layers because a kept volume and the controller's volume outlive their pod: a layer of the last pod's, mounted over a newer image's home, would shadow every file the newer image ships where the last pod's roles wrote, so each pod's roles start on layers of their own, and the launcher, beside the roles as they start, removes every other pod's directory there through its contained deleter and logs each removal; the removal ends when the launcher's context does, and the launcher waits for it before it exits (`serveHomeLayersClear`, `clearOtherPods`, `homelayers.go`).
+On a volume too full to make `/legion/.role-homes`, the deleter and a microVM role leave it absent and uncovered, since an absent directory holds nothing to hide; a role outside a microVM needs room there for its layer, as it does for its `/tmp`, and its role-init exits 71 (`containCovered`, `prepareRoleNamespace`).
+So what a role writes under its home, outside its config home, counts against the issue volume, where a full disk gives `ENOSPC`, and not against the pod's ephemeral-storage limit; a pod of a worker image from before this move keeps its layers on `role-homes`.
 The mount carries `userxattr`, so gVisor writes a renamed directory's opaque mark in the `user.overlay.` attribute namespace, which the role's own upper layer keeps and the role may write (`homeOverlayOptions`, `roleinit_linux.go`);
 without it the mark goes to `trusted.overlay.opaque`, which a task in the role's nested user namespace may not write, and gVisor panics when that write is refused, which ends the pod's whole sandbox.
 The lower layer has no mount under it because Linux refuses an overlay over one with mounts locked under it from a more privileged namespace, which every container mount is inside a role's user namespace;
 gVisor allows it today, and the layout does not lean on that.
 In a microVM pod the `role-homes` volume is a virtiofs share, on which the overlay's upper and work directories fail `EACCES`, so role-init mounts a memory filesystem of the role's own, `size=256m`, on the role's directory of that volume, behind the cover over the roles directory, and puts both directories on it, under the same `userxattr` overlay (`homeLayerOptions`, `privateHome`).
 What such a role writes under its home, outside its own config home, then lasts one generation and counts against the pod's memory, and a write past the 256 MiB fails `ENOSPC`.
-`/tmp` and `/var/tmp` are binds of the role's own directories on `role-homes`;
+`/tmp` and `/var/tmp` are binds of the role's own directories on the issue volume, `/legion/.role-tmp/<role>/tmp` and `/legion/.role-tmp/<role>/var-tmp`, which role-init makes before it binds them and refuses where one of them, or `/legion/.role-tmp` itself, is a link or no directory (`makeUnlinked`, `roleinit_linux.go`);
+`/legion/.role-tmp` is then covered by an empty memory filesystem, as the roles directory is, so no role sees a sibling's temporary files; the launcher's deleter, workspace read, pack and watchman cover it too, and each makes it first where no role has yet, since watchman starts before any role and keeps its namespace for the pod's life (`containCovered`, `roleinit_linux.go`).
+So what a role writes in `/tmp` or `/var/tmp` counts against the issue volume, where a full disk gives `ENOSPC`, and not against the pod's ephemeral-storage limit, whose breach evicts the pod with every role in it.
+On a kept volume, which outlives its pod, a role's temporary directories outlive it too, as `$TMPDIR` does.
+The controller's volume outlives its pods as well, but each of its pods has temporary directories of its own, `/legion/.role-tmp/<pod UID>/controller/tmp` and `/legion/.role-tmp/<pod UID>/controller/var-tmp`, and the next pod's launcher removes those of the pods before it (`serveHomeLayersClear`, `homelayers.go`).
 `/run/lock`, `/var/lock` and `/dev/shm` are private small memory filesystems;
 `/dev/pts` is a new devpts instance holding only the terminals the role opens (`newinstance`, `ptmxmode=0666`, with `/dev/ptmx` bound to it where the image's is a node), and `/dev/mqueue` is mounted from the role's own IPC namespace, so it shows only that namespace's message queues (`privateTerminals` and `privateQueues`, `roleinit_linux.go`); `/proc` is the role's own in a gVisor pod, and the container's in a microVM pod (below).
 role-init follows no link on the way to a mount point in the role's own layers:
@@ -334,8 +337,9 @@ point's place`, and anything else in the way that is neither a link nor a direct
 role-init then starts the shim's argv unchanged as its child, cloned into a nested user namespace that maps uid and gid 1000 with no capabilities, and in a gVisor pod stays the PID namespace's init, so when a generation ends every process it started ends with it and a role's `kill -9 -1` reaches none of its siblings'.
 A microVM pod's role-init makes itself the child subreaper of the role's processes before it starts the shim (`PR_SET_CHILD_SUBREAPER`), so every orphan of the role comes to it, one that called `setsid` or `setpgid` included, and no process of the role leaves its subtree.
 Its stop sends SIGTERM once to each of its descendants, each process before its children, through a pidfd opened on it; after a shim that exited on its own it waits up to 2 s for them to go; and then it sends SIGKILL to each one left until it has no descendant, and sends no `kill(-1)`, which there would reach every process of the pod (`signalDescendants` and `killDescendants`, `process_linux.go`).
-The launcher holds role-init's user namespace from its start, and at the end of a stop's grace, and again once role-init has exited, it sends SIGKILL to every process of that user namespace and of those nested under it, which no process of the role can leave (`sweepUserNamespace`); its wait for role-init's output gives up 2 s after role-init has exited, so a process that outlived role-init and holds its pipes holds up no next generation (`newRoleProcess`, `manager.wait`).
-A start whose role-init's user namespace the launcher cannot open, so no sweep could end the role's processes, does not run: the launcher stops role-init, sends SIGKILL to each of its descendants until none is left live and then to role-init, reaps role-init, and refuses the start with the open's error (`endUnheldRoleInit`, `manager.start`).
+The launcher holds role-init's user namespace from its start, and at the end of a stop's grace, and again once role-init has exited, it sends SIGKILL to every process of that user namespace and of those nested under it, which no process of the role can leave (`endSpaces`); its wait for role-init's output gives up 2 s after role-init has exited, so a process that outlived role-init and holds its pipes holds up no next generation (`newRoleProcess`, `manager.wait`).
+A start whose role-init's user namespace the launcher cannot open, so no look could find the role's processes, does not run: the launcher stops role-init with SIGSTOP (`holdLocked`), ends it as a stop does, and refuses the start with the open's error.
+It keeps that generation as its running child until it has opened the namespace and seen that nothing is left (`manager.start`, `endScopeUntilSeen`).
 What keeps a microVM role from another role's processes, and from the launcher's, is its user namespace: Linux opens a process's `/proc/<pid>/root`, `cwd`, `fd`, `environ` and `mem`, and lets a process attach to it with `ptrace`, only from inside its user namespace or with `CAP_SYS_PTRACE` there (`cap_ptrace_access_check` in Linux's `security/commoncap.c`), and the launcher, which owns every role's namespaces, still reads them all.
 What it does not keep is the cost of a role with no PID namespace of its own: every role and the launcher run as one uid outside their namespaces, so a role can signal every process of the pod, its `pkill`, `killall` or `kill -9 -1` reaches every other role and the launcher, and a SIGTERM to the launcher stops the whole pod.
 A role there also reads the `cmdline`, `stat`, `status`, `mountinfo` and `mounts` of every other role's processes and of the launcher's, the last two with no ptrace check at all (`mounts_open_common` in Linux's `fs/proc_namespace.c`), so a credential a role puts on a command line is readable by every other role of the pod, and so is every other role's mount layout and the launcher's.
@@ -367,7 +371,7 @@ A mount under `/home/legion` is allowed, and reaches the role at its own path.
 
 What a role writes without being told where is not on the node's disk:
 the issue's temporary directory, its cache and data homes and bun's install cache are one set on the issue's volume, every role of the pod told the same four, and the two Go caches are one pair on that volume shared by the issue's roles (below).
-The one directory of that scratch named for an agent is its state home, `XDG_STATE_HOME=/legion/scratch/state/<agent>` (`roleStateHome`, `manifest.go`), which every role of the issue can still write (below), and its shim makes Oh My Pi's profile directory under it, `omp/profiles/legion`, before Oh My Pi starts (`podsafety.EnsureStateHome`;
+The one directory of that scratch named for an agent is its state home, `XDG_STATE_HOME=/legion/scratch/state/<agent>` (`StateHome`, `packages/daemon/internal/runtime/rolestart/env.go`), which every role of the issue can still write (below), and its shim makes Oh My Pi's profile directory under it, `omp/profiles/legion`, before Oh My Pi starts (`podsafety.EnsureStateHome`;
 Oh My Pi reads the variable only where that directory already exists, falling back to the profile's config root otherwise).
 The roles share the pod's network namespace, the workspace path and the Oh My Pi profile path, and Oh My Pi's browser broker lock is an abstract unix socket named from the lock path under its state root
 — with one state root that name would be the same for every role, the first role's lock would block every other role's broker, and their `browser.open` would fail (`Shared browser daemon unavailable`).
@@ -394,7 +398,8 @@ A death the daemon charges for memory, or for the pod's own disk, is told in pla
 Each size is in GiB or MiB, to two decimals with the zeros that end them dropped, so `9437188Ki` reads `9 GiB` and `16082620Ki` reads `15.34 GiB`.
 The role's next task carries the sentence where it says why its process ended, as `Your process ended because <sentence>. The runtime's detail: "<detail>".`, and for either disk eviction a note stands between the sentence and the detail.
 After an eviction over the pod's ephemeral-storage request the note is `Keep large files under $TMPDIR, on the issue's volume.` (`diskTask`), since what the kubelet's message counts there is the container's own layer and its logs alone.
-After an eviction for the pod's disk limit the note first says what that limit counts and then where large files go (`diskLimitTask`): `That limit counts each role's home, /tmp and /var/tmp, the container's logs and what is written in the container's own layer. Keep large files under $TMPDIR, on the issue's volume.`
+After an eviction for the pod's disk limit the note first says what that limit counts and then where large files go (`diskLimitTask`): `That limit counts the container's logs, what is written in the container's own layer and each role's ~/.config, and a role's home layer, /tmp and /var/tmp only in a pod whose worker image predates their move to the issue's volume. Keep large files under $TMPDIR, on the issue's volume.`
+The daemon cannot read from an ended pod where its image kept a role's home layer and `/tmp`, so the note names both layouts.
 Where the pod that ended kept its test database in the `testpg` `emptyDir`, which that limit counts, the note also names the test database, between those two sentences: `It also counts the pod's test database, which fills up with the databases test runs make and never drop. Drop each database a test run makes when the run ends.`
 The daemon reads that from the ended pod's own spec (`testDatabaseCounted`, `end_reading.go`) and not from the setting, so a pod made before `runtime.kubernetes.test_postgres_disk` was set is told what its own limit counted, and a pod whose test database is on a disk of its own ([A test database in the pod](a-test-database-in-the-pod.md#a-test-database-in-the-pod), "A disk of its own"), or that runs none, is told of no database.
 For a `roles` container killed for memory that sentence is the task's one statement that the pod ran out of memory: the note behind it keeps its guidance, that the work can be another role's and the pointer to the worker guide, and drops its own `Your pod ran out of memory.` and the sentence after it (`outOfMemoryNote`), which it still carries whole where the daemon names no limit.
@@ -413,7 +418,7 @@ the `roles` container's own spec carries a single variable, `POD_UID` from the d
 `launchEnvironment` (`manifest.go`) splits the rendered environment in two
 — the kubelet-resolved entries go on the container, and the plain `NAME=value` pairs travel in the daemon's start command for that role to `legion launcher`, which hands them to that role's `legion worker-shim` and so to its agent (`launcherCommand`, `launcher.go`).
 So a `printenv` run by `kubectl exec` into the container finds none of them but `PATH`, which the worker image's own `ENV` sets (`packages/daemon/docker/worker.Dockerfile`) to the value the row below documents, so every process of the container carries it however it was started;
-one the role's own agent runs prints each of them the runtime sets, and exits 1 for the four it never sets and for `LEGION_PRIVATE_NAME_RULES_FILE` in a deployment that names no private-name rule file.
+one the role's own agent runs prints each of them the runtime sets, and exits 1 for the four it never sets.
 They are an issue pod's role's; `<generation>` is the role's own generation counter, which differs between the roles of one pod and rises on each relaunch of that role in it, and every path under `/var/run/legion` is the role's own directory, bound there in its namespaces.
 `ENVOY_TOKEN_FILE` is stated where the daemon has an Envoy bearer, which configuration load requires of a `runtime: kubernetes` daemon unless `runtime.kubernetes.agent_secrets.exchange_audience` is set (`checkKubernetesKeys`, `packages/daemon/internal/config/kubernetes.go`; [The daemon's own Envoy credential](the-daemons-own-envoy-credential-no-envoy_token_file.md#the-daemons-own-envoy-credential-no-envoy_token_file)), and `DISPATCH_TOKEN_FILE` is stated only for a launch that carries the transition token into a pod built before `dispatch_token_broker`, since the daemon's boot refuses a configured `dispatch_url` without that setting (`readBoot`, `packages/daemon/internal/daemon/bootreads.go`).
 Under that setting a role in a pod that carries the exchange identity is told `DISPATCH_TOKEN_BROKER=1` and no `DISPATCH_TOKEN_FILE` ([The daemon's own Dispatch credential](the-daemons-own-dispatch-credential-dispatch_token_broker.md#the-daemons-own-dispatch-credential-dispatch_token_broker)).
@@ -434,7 +439,6 @@ Under that setting a role in a pod that carries the exchange identity is told `D
 | `LEGION_BOOT_TOKEN_FILE` | `/var/run/legion/private/g<generation>/LEGION_BOOT_TOKEN` | `launcherCommand`, `launcher.go` |
 | `LEGION_TERMINATION_GRACE_SECONDS` | the runtime sets it in no container; the pod's grace reaches the shim as its `--stop-grace` argument | `launcherCommand`, `launcher.go` |
 | `ENVOY_TOKEN_FILE` (when the daemon has an Envoy bearer) | `/var/run/legion/private/g<generation>/ENVOY_TOKEN` | `manifest.go` |
-| `LEGION_PRIVATE_NAME_RULES_FILE` | `/var/run/legion/private/g<generation>/LEGION_PRIVATE_NAME_RULES` where the deployment names a private-name rule file, and in no container where it names none ([The deployment's private-name rules](the-deployments-private-name-rules.md#the-deployments-private-name-rules)) | `manifest.go`, over `launchSecrets`, `internal/daemon/launchsecrets.go` |
 
 `<owner>`, `<repo>`, `<key-lower>` and `<generation>` are the pod's own:
 the owner and repository of the issue's repository, the issue key in lower case, and the role's generation counter.
@@ -451,10 +455,11 @@ Under `dispatch_token_broker: true` this holds only for a launch into a live pod
 Every other launch carries no Dispatch token, and its role trades its pod's exchange identity for a token of its own session ([The daemon's own Dispatch credential](the-daemons-own-dispatch-credential-dispatch_token_broker.md#the-daemons-own-dispatch-credential-dispatch_token_broker)).
 
 When `dispatch_token_file` holds one of the deployment's shared agent tokens (`DISPATCH_AGENT_TOKEN`), Dispatch matches the bytes against them (`MatchesSharedAgentToken`, `packages/envoy/internal/dispatch/auth/agent_token.go`) and reads no person, no service and no project from them.
-Whatever the bearer, the acting session is the one the request body names (`bearerSessionActor`, `packages/envoy/internal/dispatch/api/server.go`), which for the daemon's own writes is `legion-daemon:<PROJECT>`, PROJECT being the project of the issue that the write is on (`DaemonSession`, `packages/daemon/internal/dispatch/client.go`), so a shared agent token names nobody.
-Dispatch takes any other bearer as a service token or a personal token (`optionalActor`, `server.go`), and every role's session then carries that token's service or owner as well.
+Whatever the bearer, the acting session is the one the request body names (`BearerSessionActor`, `packages/envoy/internal/dispatch/api/core/server.go`), which for the daemon's own writes is `legion-daemon:<PROJECT>`, PROJECT being the project of the issue that the write is on (`DaemonSession`, `packages/daemon/internal/dispatch/client.go`), so a shared agent token names nobody.
+Dispatch takes any other bearer as a service token or a personal token (`OptionalActor`, `server.go`), and every role's session then carries that token's service or owner as well.
 `dispatch whoami` in a role tells the two apart:
 for a shared agent token it answers `Session <id> runs under the shared token: no owner, …` (`packages/envoy-client/src/dispatch-commands/session.ts`).
+A personal token in `dispatch_token_file` names no session that now acts for another person, as Dispatch records it from the broker tokens of the session: Dispatch answers `403 ACTOR_SESSION_MISMATCH` (`refuseSessionOfAnotherPerson`, `server.go`), so the roles' sessions must act for the token's owner or for no person.
 
 Under `dispatch_token_broker: true` the daemon's token proves the session of the daemon's own project, `legion-daemon:<PROJECT>`, and Dispatch refuses a write whose actor names another session (`403 ACTOR_SESSION_MISMATCH`).
 So every write of the daemon's names that session, on an issue of another project too (`daemonDispatchClient`, `packages/daemon/internal/daemon/daemon_credentials.go`).
@@ -463,11 +468,10 @@ The Kubernetes service-account tokens this runtime projects for a role are the b
 Each reaches the secrets broker and nothing else.
 A microVM pod whose deployment sets `runtime.kubernetes.sandbox.microvm.metadata`, an issue pod or the controller's, carries another projected token, `workload-identity-token`, for the Workload Identity pool's audience.
 The pod's launcher exchanges it at Google's Security Token Service for the token its metadata endpoint hands out ([The pod-local metadata endpoint](the-pod-local-metadata-endpoint.md#the-pod-local-metadata-endpoint)).
-In an issue pod no role's namespace shows it, nor in the controller's pod where its launcher runs the roles-dir form under a `writer_audience`.
-In the controller's single-role form the controller's agent can read it, which gives the agent no identity that the endpoint does not already serve it.
+No role's namespace shows it.
 A pod whose `session_database` names a `writer_audience` carries another projected token, `session-writer-token`, for that audience.
 No role's namespace shows it, and the launcher's session proxy exchanges it at Google's Security Token Service to impersonate the session database's service account ([What `cloudsql-iam` puts in a pod](what-cloudsql-iam-puts-in-a-pod.md#what-cloudsql-iam-puts-in-a-pod)).
-Dispatch can verify a projected token minted for its own audience (`DISPATCH_OIDC_AUDIENCE` in `packages/envoy/cmd/dispatch/settings_auth.go`, checked by `serviceTokenActor` in `packages/envoy/internal/dispatch/api/server.go`), and the runtime projects none.
+Dispatch can verify a projected token minted for its own audience (`DISPATCH_OIDC_AUDIENCE` in `packages/envoy/cmd/dispatch/settings_auth.go`, checked by `ServiceTokenActor` in `packages/envoy/internal/dispatch/api/core/server.go`), and the runtime projects none.
 The operator's own pod volumes are outside this statement: the operator controls them.
 An operator-launched controller can differ:
 `legion controller start` points `DISPATCH_TOKEN_FILE` at the controller file's own `dispatch_token_file` (`controllerEnvironment`, `packages/daemon/internal/app/admincmd/controller.go`), so it presents the token that file holds, which need not be the daemon's; under `dispatch_token_broker: true` in its place, the session is handed no bearer at all and trades this machine's identity at the broker for a DPoP-bound token of its own, and the start drops an inherited `DISPATCH_TOKEN` and `DISPATCH_TOKEN_FILE`, which it would otherwise present instead.
@@ -515,6 +519,9 @@ The launcher keeps the container's numbered Git configuration (`GIT_CONFIG_COUNT
 These select the GitHub helper with the repository path, pin `core.fsmonitor` and `core.hooksPath`, and bound pack memory.
 The operator can supply an `include.path` pair for Git routing without changing the repository's stored origin.
 The same includes reach the task-branch fetch when a role's shim creates its working copy.
+When curl reports that git could not connect to a host, or could not resolve its name, and such an include sends a URL to that host, Legion runs that `git fetch`, `git clone` or `git ls-remote`, or `jj git fetch` or `jj git clone`, once more at once and within the command's own time limit, without the `include.path` pairs whose files rewrite a URL to that host (`git config --show-origin` names them), so it reads the original URL, GitHub, with the same credential helpers (`execRunner.Run`, and `workspace.RunPastUnreachedRoutes` for `legion working-copy`).
+Other includes stay, and the pod's network egress rules still decide whether that run connects; this covers the issue clone too, whose init container names no includes of its own.
+The fetch's retries then wait only on a failure of that direct attempt.
 For pushes, the worker's Git wrapper omits the container's includes so the pre-push checks see the original destination.
 This preserves both a repository's own push rewrites and an explicit `remote.<name>.pushurl`.
 `legion gh` still ignores that include: it uses the GitHub remote to select an owner and starts its own Git with restricted configuration.
@@ -593,13 +600,13 @@ The `appauth` lease re-mints 20 minutes before its token expires, so a new token
 A `task` subagent inherits its agent's environment, so its `gh` acts as the same App.
 
 Every role is told where to put what it writes without being told where, and every one of those values names a path on the issue's volume.
-Four of them are the issue's, one directory each that every role of it is told the same, under the issue's scratch `/legion/scratch` (`scratchRoot`, `manifest.go`):
-`TMPDIR=/legion/scratch/tmp`, `XDG_CACHE_HOME=/legion/scratch/cache`, `XDG_DATA_HOME=/legion/scratch/data` and `BUN_INSTALL_CACHE_DIR=/legion/scratch/bun/install/cache` (`roleEnvironment`, `manifest.go`).
+Four of them are the issue's, one directory each that every role of it is told the same, under the issue's scratch `/legion/scratch` (`ScratchRoot`, `packages/daemon/internal/runtime/rolestart/env.go`):
+`TMPDIR=/legion/scratch/tmp`, `XDG_CACHE_HOME=/legion/scratch/cache`, `XDG_DATA_HOME=/legion/scratch/data` and `BUN_INSTALL_CACHE_DIR=/legion/scratch/bun/install/cache` (`RoleEnvironment`, `packages/daemon/internal/runtime/rolestart/env.go`).
 A directory per role is what those four replace:
 the issue's roles already share the pod, the pod's disk whole, the one workspace they all work in, uv's Pythons and cache and the two Go caches, and each can read and write what the others write, so a cache per role bought an isolation the pod does not have and cost a copy of every cache per role.
 `XDG_STATE_HOME=/legion/scratch/state/<agent>` is the one directory of the scratch named for an agent (the state home above), and a sibling can write it too.
 The two Go caches are the issue's as they already were, one pair every role of the issue is told:
-`GOCACHE=/legion/go/build` and `GOMODCACHE=/legion/go/mod` (`goBuildCache` and `goModCache`, `manifest.go`), beside the workspaces rather than under the scratch, on the same volume beside uv's cache.
+`GOCACHE=/legion/go/build` and `GOMODCACHE=/legion/go/mod` (`goBuildCache` and `goModCache`, `packages/daemon/internal/runtime/rolestart/env.go`), beside the workspaces rather than under the scratch, on the same volume beside uv's cache.
 Both are empty on a new disk, which every fresh pod gets unless its volume is kept ([A kept volume on a microVM pod](a-kept-volume-on-a-microvm-pod.md#a-kept-volume-on-a-microvm-pod)), and the module cache fills from the image rather than from `proxy.golang.org`:
 `/opt/go/go.env` names the image's own copy of this repository's modules first in `GOPROXY` ([Worker image](worker-image.md#worker-image)).
 Both hold content addressed by its hash, and the roles of one issue may fill them at once:
@@ -642,8 +649,8 @@ Sharing `BUN_INSTALL_CACHE_DIR` gives them one bun install cache, which no lock 
 filling a cold entry of it from several roles at once races.
 Six concurrent `bun add --backend=copyfile --exact chalk@5.3.0 lodash@4.17.21` into six separate directories against one empty cache left one exit 0 and five exit 1 with `ENOENT: failed copying files from cache to destination`, measured twice in this issue's own container on bun 1.3.14, where the same six against the cache they had just filled all exited 0
 — the race is the cold fill of an entry, not the install out of it, and `--backend=copyfile` governs only how files leave the cache.
-The install Legion renders for an installing launch takes `/usr/bin/flock` on the cache directory, after a `mkdir -p` of it so the lock's inode exists before anything fills the cache, and retries the install once (`installBlock`, `packages/daemon/internal/runtime/sandbox/plugins.go`), so a plugin-version bump, which makes the pair cold for every role of a kept pod at once, does not fail their launches.
-That wait is bounded (`installLockWait`), since `flock` otherwise waits forever and one stalled install would be charged to every role of the pod:
+The install Legion renders for an installing launch takes `/usr/bin/flock` on the cache directory, after a `mkdir -p` of it so the lock's inode exists before anything fills the cache, and retries the install once (`installBlock`, `packages/daemon/internal/runtime/rolestart/argv.go`), so a plugin-version bump, which makes the pair cold for every role of a kept pod at once, does not fail their launches.
+That wait is bounded (`InstallLockWait`), since `flock` otherwise waits forever and one stalled install would be charged to every role of the pod:
 the bound is a third of the registration deadline that configuration gives
 — `worker_boot_timeout_seconds` times `worker_boot_registration_deadline_intervals`, so 120 seconds at the defaults
 — floored at one second, since a wait that rounded down to zero would render `-w 0`, which is `-n`: no wait at all, and the cold-fill race back.
@@ -670,6 +677,7 @@ The roles of an issue share one scratch, the state homes under its `state` direc
 — the four the issue's roles share, plus the shared Go pair
 — before Oh My Pi starts (`podsafety.EnsureScratch`), since a role told a temporary directory nothing created cannot run;
 `podsafety.EnsureStateHome` makes Oh My Pi's profile directory under the state home.
+A program that the launcher starts itself has no shim, so there the role makes the same six directories, and the links to the image's `gh` extensions, by a command (`podsafety.VolumeCommand`), before any other command of the role runs.
 A review role's role-init, the reviewer's or that of each role of type `review` that the issue's plan defines, makes none of them: its fill of the launch commits makes its own Git directory under the role's own `/tmp`, never under `TMPDIR`, so a review role that is the first role a new issue pod starts needs no scratch before its shim starts (`roleWorkspace`, `internal/launcher/roleinit_linux.go`).
 The volume's directories carry the set-group-ID bit, which the kubelet sets with the pod's `fsGroup`, and Linux gives that bit to every directory made under one:
 so `podsafety.EnsureScratch` clears it on `TMPDIR`, one it makes and one it finds on a retained volume, and a directory a role's tool makes `0700` in its temporary directory is exactly `0700`.
@@ -681,7 +689,12 @@ this repository's Go build cache 751 MiB and its Go module cache 375 MiB (the me
 A pod past its ephemeral-storage limit is evicted whole by the kubelet, and every role of an issue runs in its one container, so one role's overrun takes every role of that issue down with it
 — which is what those caches did on GKE Autopilot.
 The disk is the pod's alone and dies with it, so what a pod downloads and builds serves that pod's roles and no later one, except on a kept volume, where it serves each later pod of the issue ([A kept volume on a microVM pod](a-kept-volume-on-a-microvm-pod.md#a-kept-volume-on-a-microvm-pod)).
-The role's `$HOME` stays off the disk: it is an overlay of the image's own content (`~/.omp`, its profile's plugins, natives and agent directory), which every pod must keep reading, with the role's writes on the pod's `role-homes` volume: outside a microVM pod those writes are on its disk `emptyDir`, so a recipe that writes somewhere else under the home directory is still bounded by the pod's ephemeral-storage limit; in a microVM pod those writes are on a 256 MiB memory filesystem that counts against the pod's memory.
+The role's `$HOME` is an overlay of the image's own content (`~/.omp`, its profile's plugins, natives and agent directory), which every pod must keep reading, with the role's writes on a layer of its own: outside a microVM pod that layer is on this disk, under `/legion/.role-homes/<pod UID>/<role>`, so a recipe that writes somewhere else under the home directory counts against the issue volume and not against the pod's ephemeral-storage limit, and a later pod on a kept volume starts on a layer of its own; in a microVM pod those writes are on a 256 MiB memory filesystem that counts against the pod's memory.
+Bazel's server is a JVM, which reads no `TMPDIR`, and Bazel's client unsets `JAVA_TOOL_OPTIONS` before it starts the server, so the image's system rc, `/etc/bazel.bazelrc` (`packages/daemon/docker/bazel.bazelrc`), which every Bazel command reads unless told `--nosystem_rc`, sets `startup --host_jvm_args=-Djava.io.tmpdir=/legion/scratch/tmp`: the server's temporary files go to the issue's `TMPDIR` and not to the role's `/tmp`.
+
+A role the runtime launches on Claude Code is told `XDG_RUNTIME_DIR=/var/run/legion/state/claude-run`, the base its plugin binds the live view's mod socket in, and the start wrapper makes that directory `0700` before the agent starts.
+The directory is the role's own state directory under the fixed root, which `role-init` binds per role from the pod's memory volume, so it is off the issue volume: that volume's 9p reports two links for every socket, and Claude Code binds a mod socket and holds to one link, so a socket there leaves the role without its live view and `btw` (`packages/claude-envoy/ARCHITECTURE.md`).
+The name is the runtime's own, so an operator's `runtime.kubernetes.pod.env` cannot move the socket back onto the issue volume.
 
 Every role is told `UV_PYTHON_INSTALL_DIR=/legion/uv/python/<issue>` (the issue key as a DNS label), `UV_CACHE_DIR=/legion/uv/cache` and `UV_LINK_MODE=copy`.
 uv keeps the Pythons it installs and its cache on the pod's own disk beside the workspace, so a project's `.venv`, which links to its interpreter there, runs as it is for every role of the pod that made it;
@@ -698,9 +711,18 @@ once its Oh My Pi has written its first frame
 — its extensions loaded, its RPC loop serving
 — the shim builds the workspace's CodeGraph index in the background (`codegraph init`, or `codegraph index` to repair one an earlier build left partial or one another CLI version built, as `codegraph status --json` decides from `index.state` and from `index.builtWithVersion` against the CLI's own `version`).
 Nothing waits on it: not the launch, not the role's registration, not a prompt.
+
+A role that the launcher runs itself has no shim.
+The start of each such role but the project controller carries `LEGION_WARM_CODEGRAPH=1`:
+once the agent's conversation is open, the launcher runs the same warm-up as a command of the role beside the agent (`legion worker-shim host warm-codegraph-pod-run <workspace>`).
+The agent's environment has `LEGION_AGENT_RUN`, a name of this run of the agent with that process of the launcher in it (`<process of the launcher>/<role>/<generation>`), which goes into the record of each build that ends with the agent: that one, and those of the working copies of its tasks.
+What follows about the shim's warm-up holds for that command too, but for how a stop ends it, which "A stop of a role that the launcher runs" below says.
+
 The role shims of an issue, one for each of its roles, share one workspace, so the warm-up holds a lease at `.codegraph/legion-warm.lock` for its run
 — an exclusive create whose holder refreshes its mtime every 10 s, taken over once it is 60 s stale, the takeover itself under a second exclusive create beside it so two shims that both read one stale lease never both build
 — and a shim that finds the lease held leaves the build to its holder.
+A warm-up first looks at a held lease each second until the holder refreshes it, which shows that the holder lives, or until the lease is free or stale:
+so the warm-up after a killed build waits for at most 60 s and then builds, and does not leave the workspace to a holder that is gone.
 When a build finishes, the shim's warm-up logs one line in the `roles` container's log, prefixed `<role>: `, `codegraph warm-up for <workspace> built the index: codegraph init took
 <duration>, done <duration> after launch` — the build's own duration and the time since the role's launch (`codegraph index` in place of `init` for a repair).
 A stop mid-build — role-init's one SIGTERM to every process of the role, then its `kill(-1)` as a gVisor role's PID 1, or its SIGKILL to each process left in a microVM pod —
@@ -710,6 +732,23 @@ The whole stop fits inside the grace from 9 s up, so the daemon refuses a smalle
 A relaunch runs the warm-up again, and `status` on the index that stop left on the pod's disk answers complete, so nothing runs, or reports it partial, which `codegraph index` repairs.
 The release of an issue's role is the one stop that gives less: the daemon gives it at most 3 s, so that what the role started stops writing soon, and the pod and the issue's other roles run on.
 When that stop ends the shim before the warm-up releases its lease, the next warm-up takes the lease over once it is 60 s stale.
+A lease that is a symbolic link to nothing, or a directory with a file in it, is never taken over: no warm-up of that workspace builds the index until someone removes the lease.
+Only a process that can write to the workspace can make such a lease.
+A stop of a role that the launcher runs gives the build no grace: the launcher sends SIGKILL to the warm-up and its build with everything else of that agent.
+Once no process of that agent is left, and before it answers the stop, the launcher removes what the build of the workspace left: the record that says `running`, the lease and the build's own locks.
+A lock is the build's own when it names the process that the record names and was written after the build began.
+The lease of such a warm-up names the run of the agent, so the launcher removes it also after a stop that came before the record, during `codegraph status`.
+So the next warm-up begins at once and builds the index again: with `codegraph init` where the stop came before CodeGraph had made the index, and with `codegraph index` otherwise.
+The stop is no failed build, also when the pod itself is stopped in order.
+The launcher leaves the record and the locks where the record names no build of that run of the agent, and it leaves a lease that names another run or none.
+A build that dies with its container or its pod leaves the lease, the record and the locks behind, and so does the build of a task's working copy at a stop.
+The next warm-up waits for the lease as above and removes the locks that nobody holds, also when it then builds nothing.
+CodeGraph has three locks in `.codegraph/`, each with the process ID of its holder: `codegraph.lock` and, for `codegraph index`, `rebuild.pid` and `writer.pid`.
+Another process soon has the ID of a dead build, since each role of a gVisor pod and each warm-up beside an agent has process IDs of its own that start at 1; CodeGraph then takes that build for a live one and refuses the next one with exit 1.
+So each warm-up in a pod that has the lease first removes every lock that nobody holds, as below.
+A lock that a running CodeGraph holds stays where the warm-up sees that process, whatever the age of the lease, and the warm-up builds nothing while the process that `codegraph.lock` names holds it.
+A warm-up beside an agent does not see a CodeGraph that the agent or another role runs itself in a gVisor pod, and can remove its lock.
+When its own build ends in any way, the warm-up removes that build's locks, since `codegraph index` leaves `rebuild.pid` and `writer.pid` at a non-zero exit (CodeGraph 1.6.4).
 A relaunch in a new pod finds no index and builds one, as the issue's first pod did, except on [a kept volume](a-kept-volume-on-a-microvm-pod.md#a-kept-volume-on-a-microvm-pod), where it finds the index that the earlier pod left.
 An index that another CLI version built on a kept volume is rebuilt once, by the first warm-up that finds a version in its `index.builtWithVersion` other than the CLI's own `version`, and by no later one; an index with no version there, which a build that indexed no file leaves, counts as current.
 
@@ -731,19 +770,32 @@ The warm-up records a build the guard ended as `killed`, ended by a signal, and 
 Each build, and every other process of the pod, runs with `CODEGRAPH_NO_WAL_DEFER=1`, which the worker image sets and the warm-up's minimal environment carries: CodeGraph then keeps SQLite's own checkpoint interval during `sync` and an `index` over an existing index.
 Without it, a `sync` of 500 changed files of cybermonklabs/legion grew `.codegraph/codegraph.db-wal` to 1,190 MiB on CodeGraph 1.6.4 and past 1 GiB in 9 s on 1.5.0; with it, to 165 MiB, in 254 s against 137 s.
 
-Beside the lease, the warm-up keeps the record of its last build at `.codegraph/legion-warm.build`, one JSON line: the subcommand, its start, how it ended, and the CodeGraph version (read from `/opt/codegraph/package.json`) and the cap it ran under.
-It is written, and synced, before the build starts, and removed when the build exits 0, when a stop of the role ended the build, when the build never started, and when a warm-up finds the index current.
+Beside the lease, the warm-up keeps the record of its last build at `.codegraph/legion-warm.build`, one JSON line: the subcommand, its start, how it ended, the CodeGraph version (read from `/opt/codegraph/package.json`) and the cap it ran under, the process ID of the build, and, for a role that the launcher runs, the name of the agent's run.
+It is written, and synced, before the build starts and once more with the process ID when the build runs, and removed when the build exits 0, when a stop ended the build (by the warm-up at a stop of its shim, and by the launcher at a stop of an agent that it runs), when the build never started, and when a warm-up finds the index current.
 A stop's SIGTERM can reach the build before the warm-up's own stop, so the warm-up waits up to 2 s for that stop before it reads a signal or a non-zero exit as the build's own end.
-A build that died otherwise — at the cap, on a signal no stop of the role sent (the kernel's out-of-memory kill, the memory guard), at the 30-minute timeout, or with its pod, which leaves the record saying `running` — holds every later warm-up of that workspace on that disk, each of which runs `status` alone and logs `codegraph warm-up for <workspace> skipped: its last build, codegraph <subcommand> started <instant>, ended "<outcome>", …`.
+A build that died otherwise — at the cap, on a signal no stop of the role sent (the kernel's out-of-memory kill, the memory guard) or at the 30-minute timeout — holds every later warm-up of that workspace on that disk, each of which runs `status` alone and logs `codegraph warm-up for <workspace> skipped: its last build, codegraph <subcommand> started <instant>, ended "<outcome>", …`.
 A build that exited non-zero holds only after a second such exit in a row: the record counts them, and the first allows one more build at the next warm-up, since an exit can be one that does not repeat, such as the `database is locked` below.
+An exit while a lock of another CodeGraph that still holds it is there counts as none, since CodeGraph then refused to build.
+A lock holds while the process that it names runs and started before the lock was written; a process that started later only has the number again.
+The start comes from `/proc`, so a process that seems to have started up to 1 s after the write still counts as the holder.
+A step of the wall clock deceives this check: after a step forward of more than 1 s plus the time from the start of a CodeGraph to its lock, that lock seems to be older than its holder, and a warm-up removes it while the CodeGraph runs.
+A lock that names no process holds while it is younger than 5 s.
+An exit beside a lock that nobody holds counts: otherwise a build that cannot succeed would run at every start.
+A build whose record still says `running` died with its container or its pod, and counts as such an exit: one more build runs, and a second death in a row holds.
+It counts as none where the record names another run under the launcher that runs now: that launcher ended the build of a task's working copy at a stop of the agent.
+The record cannot tell such a stop from the death of a build of another role that still runs, so that build is made once more and does not count.
+One of the very run that asks counts: its agent lives, so no stop ended the build, as when the memory guard ends the build of a task's working copy.
 A warm-up that finds the index current removes the record, whoever built it.
 A new workspace (`.jj/legion-created` after the recorded build's start), or another CodeGraph version or cap in the image, allows one new attempt; an agent's own `codegraph index` is never held by the record.
 The cap, the parse-worker count and the record are the issue pod's: the daemon's warm-up of a tmux host's workspace keeps its build in the daemon's process group, lets CodeGraph pick its parse pool and keeps no record, since a host's workspace never gets a new disk.
 
 The roles' CodeGraph queries (`impact`, `callers`, `affected`, `explore`) answer once `codegraph status --json` reports `index.state: "complete"`;
 before that, or when an answer is empty, a role reads the source itself, as its prompt says.
-Before its first query and before each `status`, a role checks the lease with `find <workspace>/.codegraph/legion-warm.lock -mmin -1 2>/dev/null`, and while that prints the path it reads the source and makes no `codegraph` call: a `status` during a whole-repository `init` or `index` made that build fail with `database is locked` (measured on CodeGraph 1.6.4).
+Before each `codegraph` call, a role checks the lease of the working copy that it queries, with `find <directory>/.codegraph/legion-warm.lock -mmin -1 2>/dev/null`, and while that prints the path it reads the source and makes no `codegraph` call: a `status` during a whole-repository `init` or `index` made that build fail with `database is locked` (measured on CodeGraph 1.6.4).
 A role runs no `init`, `index`, `sync` or `unlock` itself: only the warm-up builds the index, under its lease, so the lease check sees every build.
+CodeGraph's own lock is no help between roles of a gVisor pod: it knows its holder by a process ID, and there each role, and each warm-up that the launcher runs beside an agent, has process IDs of its own.
+The warm-up has the same limit: it can remove the lock of a CodeGraph that runs in another role, and it can take a process of its own role for the holder of such a lock and build nothing at that start.
+The lease keeps the warm-ups of all roles apart while its holder touches it, so this concerns only a CodeGraph that a role runs by itself against the rule above, and the build of a warm-up that itself stood still for more than 60 s.
 The `codegraph` tool says the same to every session, a task subagent's included: the worker image's patch of `@bopstack/pi-codegraph` replaces each line of the tool, and of the CLI's advice that the tool passes on, that tells a session to build, sync or repair the index, keeps each fact of that advice, and keeps every action, and `packages/daemon/docker/omp-plugins/codegraph-text.test.ts`, which `//packages/daemon:codegraph_text_test` runs against the plugin and CLI installed from the image's lockfiles, holds each such line of the pinned CLI.
 The init container never calls `codegraph`.
 
@@ -790,10 +842,20 @@ Every pod runs:
 The project controller's Sandbox under `controller: daemon`, `legion-<project>-controller`, is the same pod with a one-role list:
 it carries `legion.dev/project` and `legion.dev/role=controller` and no tree or issue label, runs no init container and one launcher container, `controller`, carrying the controller's reservation, and owns a volume of its own the same way, `issue-legion-<project>-controller` ([Daemon-launched controller](daemon-launched-controller.md#daemon-launched-controller)).
 Where `runtime.kubernetes.sandbox.type` is `microvm` it runs in a microVM, placed and labelled as a microVM issue pod is ([Pods in microVMs](pods-in-microvms.md#pods-in-microvms)).
-Its launcher's command then adds `--microvm`, and, where the deployment sets `runtime.kubernetes.sandbox.microvm.metadata`, `--metadata-workload-pool <pool> --metadata-identity-provider <provider>` after it, all before `--stop-grace`, and its container mounts the projected token volume `workload-identity-token`, read-only, at `/var/run/legion/workload-identity` ([The pod-local metadata endpoint](the-pod-local-metadata-endpoint.md#the-pod-local-metadata-endpoint)).
+Its launcher's command then adds `--microvm`, and, where the deployment sets `runtime.kubernetes.sandbox.microvm.metadata`, `--metadata-workload-pool <pool> --metadata-identity-provider <provider>` after it, all before `--stop-grace`, and its container mounts the projected token volume `workload-identity-token`, read-only, at `/var/run/legion/roles/workload-identity` ([The pod-local metadata endpoint](the-pod-local-metadata-endpoint.md#the-pod-local-metadata-endpoint)).
 
 The image probe runs as a Sandbox of its own, `legion-probe-<project>-<digest12>`, with `shutdownPolicy: Delete`, its one container carrying the probe's own fixed reservation
 — 500m and 1Gi, over a 5Gi disk bound and a 1Gi disk request (`probeReservation`, `internal/daemon/kubernetes.go`), none of an issue pod's, since `legion probe-image` starts one Oh My Pi at a time and runs no lane, and a probe sized as an issue pod could keep the daemon from booting on a full pool ([The image is probed before it publishes](the-image-is-probed-before-it-publishes.md#the-image-is-probed-before-it-publishes), [Issue sizing](issue-sizing-one-reservation-per-pod.md#issue-sizing-one-reservation-per-pod)).
+
+## Kept branches
+
+A controller pushes copies of a pod's unpushed commits as `legion/<KEY>-kept-*` branches.
+When a provision starts with no `refs/remotes/origin/legion/<KEY>-kept-*` ref in the clone, and neither GitHub's default branch nor a recorded default branch that GitHub still has is named `legion/<KEY>-kept-*`, its fetch and the clone's `remote.origin.fetch` include one more negative refspec, excluding `legion/<KEY>-kept-*`, after the ten that exclude `legion/<KEY>0*` through `legion/<KEY>9*`.
+A clone that holds a `refs/remotes/origin/legion/<KEY>-kept-*` ref when a provision starts uses the list without the kept exclusion, as before it was added, in the provision's fetch and in its `remote.origin.fetch`: its kept refs follow GitHub, and `--prune` deletes one that GitHub deleted.
+So does a clone whose default branch or recorded default branch is named `legion/<KEY>-kept-*`, since git would not fetch a default branch that the exclusion matches.
+The next provision that starts with no kept ref in the clone and no such default writes the kept exclusion.
+A new clone therefore fetches no kept branch unless a default branch is named like one; the git cache can fill such a recorded default into the clone before its first provision chooses a list.
+A kept ref that a role writes into a clone with the kept exclusion, by a fetch by name, `jj git fetch --branch` or a push to a kept name, stays until the next provision: `git fetch --prune` and `jj git fetch` with that list neither move nor delete it, so until then the pod's work reads count the commits under it as pushed, even after GitHub deletes the branch.
 
 ## The gateway-class mark
 
@@ -851,7 +913,7 @@ done
 
 A roll forward puts the marks back at its boot without needing any manual step.
 Where templates kept their counters across a rollback and roll forward (so every record starts at `1` again, below those kept counters), the boot queues a write for each such Sandbox whose run raises the record's counter past the template's so the mark follows the record again.
-To roll back the store migration as well, run the way back in the last paragraph of the header of `packages/daemon/internal/store/migrations/20261204093820_gateway_class.up.sql` in its place among [the ways back a rollback runs](the-ways-back-a-rollback-runs.md#the-ways-back-a-rollback-runs), with every daemon of the database stopped ([Rolling back the release that marks controller and P0 issue pods for the model gateway](../rollbacks/20261204093820_gateway_class.md#rolling-back-the-release-that-marks-controller-and-p0-issue-pods-for-the-model-gateway)).
+To roll back the store migration as well, run the way back in the last paragraph of the header of `packages/daemon/internal/store/migrations/20261204093820_gateway_class.up.sql`, with every daemon of the database stopped.
 
 ## Provision step times
 
@@ -894,6 +956,10 @@ A new clone runs these steps, in this order:
 - `jj-fsmonitor`, the clone's jj setting that makes the pod's watchman jj's file monitor (`fsmonitor.backend = "watchman"`), the provision's last jj command ([Watchman in the pod](watchman-in-the-pod.md#watchman-in-the-pod)).
 
 On a clone that is already there, the provision runs `workspace-delete` after `stale-locks` where a directory is left aside, as on a new clone, and `update-stale` (`jj workspace update-stale`) where the issue's workspace is there, and then `jj-configuration`, `github-delta`, `ref-pruning`, `jj-import` (`jj git import`) and `jj-track`; then, for a workspace that was there, `checkout-check`, whether its checkout finished, and `workspace-reset` where it did not and the workspace still carries the checkout marker (below); then `workspace-registration`, which restores the workspace's git worktree where the workspace is there and adds it where not; then `configuration`; then, after a `workspace-reset`, `workspace-delete`, the delete of the old workspace's directory; where the workspace is new or holds no sparse pattern, `checkout`; and last `jj-fsmonitor`.
+
+Where `update-stale` fails, the provision logs `workspace-init: update-stale failed; …` with jj's error, runs `jj-configuration` to `jj-track`, and then runs `update-stale` once more.
+It fails only where a step between or the second `update-stale` fails, and its error then names both failures; where the shared clone is not there, the first failure ends it.
+Where jj's error names an object the clone lacks, that `github-delta` fetches the whole history of its branches again (`git fetch --refetch`), within the delta's own 30 minutes (`workspace.FetchTimeout`): a plain fetch asks for nothing behind a branch tip the clone holds, so it leaves the gap.
 
 Within `workspace-registration`, right after `jj workspace add` registers a fresh workspace and before any later step of the provision, `Provision` writes `.jj/legion-checkout` without following a link, and the marker stays until a `jj sparse reset` succeeds, after which `Provision` removes it.
 A stop between the checkout's end and that removal leaves the marker on a whole workspace, which `checkout-check` removes at the next pod start, before any role starts; a tmux launch likewise provisions a whole workspace that still carries the marker before its pane starts.

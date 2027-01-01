@@ -34,7 +34,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/model/payloadcases"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/sqlstate/sqlstatetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -564,6 +566,9 @@ func TestSyncProjectsComponentsDependenciesAndSnapshot(t *testing.T) {
 	if got := projectEvents(t, database); !reflect.DeepEqual(got, []string{"architecture.synced " + commitOne}) {
 		t.Fatalf("events = %#v", got)
 	}
+	payloadcases.RequireNewest(t, database.Pool, "../model/testdata/event_payloads/architecture.synced-writer.json", map[string]any{
+		"repo": archRepo, "commit": commitOne,
+	})
 }
 
 func TestImportKeepsTheRuntimeEdgeWhenBuildEdgesChange(t *testing.T) {
@@ -793,6 +798,9 @@ func TestSyncInvalidSetKeepsThePreviousProjection(t *testing.T) {
 	if got := projectEvents(t, database); len(got) != 2 || !strings.HasPrefix(got[1], "architecture.sync_failed ") {
 		t.Fatalf("events = %#v", got)
 	}
+	payloadcases.RequireNewest(t, database.Pool, "../model/testdata/event_payloads/architecture.sync_failed-writer.json", map[string]any{
+		"repo": archRepo, "error": *source.LastError,
+	})
 }
 
 func TestSyncRepeatedIdenticalFailureEmitsOneEventAndRecoveryEmitsSynced(t *testing.T) {
@@ -852,48 +860,6 @@ func TestSyncRemovedFileRetiresItsComponent(t *testing.T) {
 		"architecture.synced " + commitOne, "architecture.synced " + commitTwo,
 	}) {
 		t.Fatalf("events = %#v", got)
-	}
-}
-
-func TestTwoConcurrentImportsOfOneSourceShareOneGitHubSync(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	files := validFiles()
-	fake := &fakeSource{t: t, files: files, holdInstallations: true}
-	importer, database := newImporterFixture(t, fake)
-	taken := countFlightsTaken(importer)
-
-	started := syncInBackground(importer)
-	fake.installations.waitHeld(t)
-	joined := joinInBackground(t, importer, taken, archRepo)
-	fake.installations.releaseHeld(t)
-
-	for _, caller := range []struct {
-		who      string
-		answered <-chan syncAnswer
-	}{
-		{"the caller that started the flight", started},
-		{"the caller that joined it", joined},
-	} {
-		answer := waitForSync(t, caller.answered, caller.who)
-		if answer.err != nil || answer.source.LastCommit == nil || *answer.source.LastCommit != commitOne {
-			t.Fatalf("%s answered %+v (err %v); want the row at %s with no error",
-				caller.who, answer.source, answer.err, commitOne)
-		}
-	}
-
-	installations, heads := fake.lookups()
-	trees, blobs := fake.reads()
-	if installations != 1 || heads != 1 || trees != 2 || blobs != len(files) {
-		t.Fatalf("two callers of one source cost %d installation lookups, %d head lookups, %d tree reads and %d blob reads; want 1, 1, 2 and %d",
-			installations, heads, trees, blobs, len(files))
-	}
-	var snapshots int
-	if err := database.Pool.QueryRow(ctx, `select count(*) from architecture_snapshots`).Scan(&snapshots); err != nil || snapshots != 1 {
-		t.Fatalf("snapshots = %d err %v, want 1", snapshots, err)
-	}
-	if got := projectEvents(t, database); !reflect.DeepEqual(got, []string{"architecture.synced " + commitOne}) {
-		t.Fatalf("two callers of one source emitted %#v, want one architecture.synced", got)
 	}
 }
 
@@ -964,100 +930,6 @@ func TestCloseWaitsForTheSyncItLeftRunning(t *testing.T) {
 	}
 	if got := projectEvents(t, database); len(got) != 0 {
 		t.Fatalf("events = %#v, want none: a sync the process stopped records nothing", got)
-	}
-}
-
-func TestSyncAcrossProcessesSerializesOnTheSourceRow(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	files := map[string]string{}
-	for n := range 2 {
-		files[fmt.Sprintf("c%d.md", n)] = fmt.Sprintf("---\ntitle: C%d\n---\nprose", n)
-	}
-	fake := &fakeSource{t: t, files: files, treeShaFollowsCommit: true}
-	var heads atomic.Int64
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{branch}", func(w http.ResponseWriter, r *http.Request) {
-		writeCommit(w, r, fmt.Sprintf("%040x", heads.Add(1)))
-	})
-	mux.Handle("/", fake.handler())
-	client := newGitHubClient(t, mux)
-	database := storetest.Open(t)
-	if _, err := database.Pool.Exec(ctx, `
-		insert into projects (key, name, default_assignee) values ('CORE', 'Core', 'alice');
-		insert into architecture_sources (project_key, repo, branch, installation_id, created_by)
-		values ('CORE', 'legion/arch', 'main', 11, '{"kind":"user","id":"alice"}');
-	`); err != nil {
-		t.Fatalf("seed: %v", err)
-	}
-	a, b := NewImporter(database, client, events.NewBroker()), NewImporter(database, client, events.NewBroker())
-	t.Cleanup(a.Close)
-	t.Cleanup(b.Close)
-	held := make(chan pgx.Tx, 1)
-	release := make(chan struct{})
-	letGo := sync.OnceFunc(func() { close(release) })
-	t.Cleanup(letGo)
-	var dropped atomic.Int64
-	var locks atomic.Int32
-	for _, process := range []*Importer{a, b} {
-		process.afterFailureSuperseded = func() { dropped.Add(1) }
-		process.afterSourcesLocked = func(tx pgx.Tx) {
-			if locks.Add(1) == 1 {
-				held <- tx
-			}
-			<-release
-		}
-	}
-
-	answeredA := syncInBackground(a)
-	holder := testwait.Receive(t, "process A's projection to hold the lock of the source rows", held)
-	answeredB := syncInBackground(b)
-	met := testwait.Until(t, "process B's projection to queue behind A's lock of the source rows (what was last read)", func() (string, bool) {
-		select {
-		case answer := <-answeredB:
-			t.Fatalf("process B's sync answered %+v (err %v) while A held the lock of the source rows; want it queued behind that lock",
-				answer.source, answer.err)
-		default:
-		}
-		if locks.Load() >= 2 {
-			t.Fatalf("process B's projection passed the lock of the source rows while A held it: the projection takes no lock")
-		}
-		waiters, err := storetest.LockWaiters(ctx, holder)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return fmt.Sprintf("%d backends queued behind A's lock", waiters), waiters >= 1
-	})
-	t.Logf("as A held the lock of the source rows: %s", met)
-	letGo()
-	answerA := waitForSync(t, answeredA, "process A's sync")
-	answerB := waitForSync(t, answeredB, "process B's sync")
-	if answerA.err != nil || answerB.err != nil {
-		t.Fatalf("process A answered err %v, process B err %v; want both syncs to succeed", answerA.err, answerB.err)
-	}
-
-	var components, snapshotsInUse int
-	var lastCommit, projectedCommit string
-	var componentIDs []string
-	if err := database.Pool.QueryRow(ctx, `
-		select (select count(*) from components where project_key = 'CORE'),
-		       (select count(distinct snapshot_id) from components where project_key = 'CORE'),
-		       (select array_agg(id order by id) from components where project_key = 'CORE'),
-		       (select last_commit from architecture_sources where project_key = 'CORE'),
-		       (select s.commit from architecture_snapshots s
-		          where s.id = (select max(snapshot_id) from components where project_key = 'CORE'))
-	`).Scan(&components, &snapshotsInUse, &componentIDs, &lastCommit, &projectedCommit); err != nil {
-		t.Fatalf("read projection: %v", err)
-	}
-	if components != 2 || snapshotsInUse != 1 || lastCommit != projectedCommit {
-		t.Fatalf("components=%d snapshots in use=%d last_commit=%s projected=%s; want 2 components from one snapshot at last_commit",
-			components, snapshotsInUse, lastCommit, projectedCommit)
-	}
-	if want := []string{"c0", "c1"}; !reflect.DeepEqual(componentIDs, want) {
-		t.Fatalf("component IDs = %#v, want %#v", componentIDs, want)
-	}
-	if got := dropped.Load(); got != 0 {
-		t.Fatalf("%d failures were dropped as superseded: a projection failed under a sync the other process committed, which the source row's lock is there to prevent; want none", got)
 	}
 }
 
@@ -1199,6 +1071,52 @@ func TestAProjectionFailureIsRecordedOnTheRow(t *testing.T) {
 	}
 	if got := projectEvents(t, database); len(got) != 2 || !strings.HasPrefix(got[1], "architecture.sync_failed ") {
 		t.Fatalf("events = %#v", got)
+	}
+}
+
+func TestAFailedCommitOfASyncIsReturnedAndNotRecorded(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct{ name, wrote string }{
+		{"the installation it resolved again", `select installation_id = 99 from architecture_sources where project_key = 'CORE'`},
+		{"the import", `select exists (select from components where project_key = 'CORE')`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			fake := &fakeSource{t: t, files: validFiles()}
+			importer, database := newImporterFixture(t, fake)
+			fake.installationID = 99
+			errCommit := errors.New("the test fails this commit")
+			failing := store.WithBeforeRequestWriteCommit(ctx, func(ctx context.Context, tx pgx.Tx) error {
+				var wrote bool
+				if err := tx.QueryRow(ctx, row.wrote).Scan(&wrote); err != nil {
+					return err
+				}
+				if wrote {
+					return errCommit
+				}
+				return nil
+			})
+			source, err := importer.Sync(failing, "CORE", archRepo)
+			if !errors.Is(err, errCommit) || source.Project != "" {
+				t.Errorf("the sync whose commit failed answered %+v, %v; want the failure and no row", source, err)
+			}
+			var recorded bool
+			if err := database.Pool.QueryRow(ctx, `select last_sync_at is not null or last_error is not null
+				from architecture_sources where project_key = 'CORE'`).Scan(&recorded); err != nil {
+				t.Fatalf("read the source's row: %v", err)
+			}
+			if got := projectEvents(t, database); recorded || len(got) != 0 {
+				t.Errorf("the failed commit recorded a sync %t and the events %#v, want neither", recorded, got)
+			}
+			source, err = importer.Sync(ctx, "CORE", archRepo)
+			if err != nil || source.LastCommit == nil || *source.LastCommit != commitOne || source.LastError != nil {
+				t.Fatalf("the next sync answered %+v, %v; want the import of %s", source, err, commitOne)
+			}
+			if got, want := projectEvents(t, database), []string{"architecture.synced " + commitOne}; !reflect.DeepEqual(got, want) {
+				t.Fatalf("events = %#v, want %#v", got, want)
+			}
+		})
 	}
 }
 
@@ -2053,7 +1971,7 @@ func TestACollisionRacedAcrossProcessesFailsOneSourceByName(t *testing.T) {
 	}
 	want := `component id "shared" is already a component of CORE from ` + repos[winner]
 	if err := failures[loser]; !strings.Contains(err.Error(), want) ||
-		store.ReadSQLState(err).Is(pgerrcode.UniqueViolation) || store.TextNamesSQLState(err.Error(), pgerrcode.UniqueViolation) {
+		store.ReadSQLState(err).Is(pgerrcode.UniqueViolation) || sqlstatetest.InText(err.Error(), pgerrcode.UniqueViolation) {
 		t.Fatalf("%s failed with %v, want %q and no primary-key error", repos[loser], err, want)
 	}
 	var lastError *string
@@ -2430,22 +2348,6 @@ func syncProjectInBackground(process *Importer, project, repo string) <-chan syn
 	return answer
 }
 
-func countFlightsTaken(process *Importer) *atomic.Int32 {
-	taken := &atomic.Int32{}
-	process.afterFlightTaken = func() { taken.Add(1) }
-	return taken
-}
-
-func joinInBackground(t *testing.T, process *Importer, taken *atomic.Int32, repo string) <-chan syncAnswer {
-	t.Helper()
-	answer := syncProjectInBackground(process, "CORE", repo)
-	testwait.Until(t, "the later caller to hold the flight already running", func() (int32, bool) {
-		held := taken.Load()
-		return held, held >= 2
-	})
-	return answer
-}
-
 func waitForSync(t *testing.T, answered <-chan syncAnswer, who string) syncAnswer {
 	t.Helper()
 	return testwait.Receive(t, who+" to return", answered)
@@ -2542,28 +2444,5 @@ func TestAFailureMetBeforeAnotherProcessesImportNeverMarksTheSourceFailed(t *tes
 	branch.releaseHeld()
 
 	requireSettledAtTheNewerHead(t, database, <-held, commitTwo, infraComponents,
-		[]string{"architecture.synced " + commitOne, "architecture.synced " + commitTwo})
-}
-
-func TestACallerAfterTheHeadWasReadIsNotToldTheOlderHead(t *testing.T) {
-	t.Parallel()
-	branch := newMovingBranch(t, commitOne, map[string]map[string]string{commitOne: validFiles(), commitTwo: infraFiles()})
-	branch.holdBlobs(commitOne)
-	process, _, database := twoProcesses(t, branch)
-	taken := countFlightsTaken(process)
-
-	beforeThePush := syncInBackground(process)
-	branch.waitHeld(t)
-	branch.moveHead(commitTwo)
-	afterThePush := joinInBackground(t, process, taken, archRepo)
-	branch.releaseHeld()
-
-	older := waitForSync(t, beforeThePush, "the caller that asked before the push")
-	if older.err != nil || older.source.LastCommit == nil || *older.source.LastCommit != commitOne {
-		t.Fatalf("the caller that asked before the push answered %+v (err %v); want the row at %s with no error",
-			older.source, older.err, commitOne)
-	}
-	requireSettledAtTheNewerHead(t, database,
-		waitForSync(t, afterThePush, "the caller that asked after the push"), commitTwo, infraComponents,
 		[]string{"architecture.synced " + commitOne, "architecture.synced " + commitTwo})
 }

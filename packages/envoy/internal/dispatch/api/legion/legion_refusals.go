@@ -1,0 +1,9 @@
+package legion
+
+import "github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+
+var (
+	legionUnconfiguredRefusal    = apicode.Refusal{Condition: apicode.LegionUnconfigured, Code: apicode.LegionNotConfigured}
+	legionStateURLInvalidRefusal = apicode.Refusal{Condition: apicode.LegionStateURLInvalid, Code: apicode.LegionSettingInput}
+	legionDaemonUnsetRefusal     = apicode.Refusal{Condition: apicode.LegionDaemonUnset, Code: apicode.NotFound}
+)

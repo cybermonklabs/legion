@@ -36,6 +36,13 @@ func readPatches(ctx context.Context, r *gitx.Repo, m Manifest) error {
 	if len(m.Patches) == 0 {
 		return nil
 	}
+	held, err := r.Exists(ctx, m.PatchesBase+"^{commit}")
+	if err != nil {
+		return fmt.Errorf("patches_base %s: %w", m.PatchesBase, err)
+	}
+	if !held {
+		return notOnMain(m.PatchesBase)
+	}
 	base, err := r.Commit(ctx, m.PatchesBase)
 	if err != nil {
 		return fmt.Errorf("patches_base %s: %w", m.PatchesBase, err)
@@ -52,7 +59,7 @@ func readPatches(ctx context.Context, r *gitx.Repo, m Manifest) error {
 		for line := range bytes.SplitSeq(data, []byte{'\n'}) {
 			if bytes.HasPrefix(line, []byte("diff --git ")) {
 				if section && !indexed {
-					return fmt.Errorf("patches %s: each diff requires a full index line; create it with git diff --full-index", refuse.Path(p))
+					return fmt.Errorf("patches %s: each diff requires a full index line; create it with git diff --full-index --binary", refuse.Path(p))
 				}
 				section, indexed = true, false
 			}
@@ -64,13 +71,31 @@ func readPatches(ctx context.Context, r *gitx.Repo, m Manifest) error {
 			}
 			ids := fullIndex.FindSubmatch(line)
 			if ids == nil || len(ids[1]) != len(base) || len(ids[2]) != len(base) {
-				return fmt.Errorf("patches %s: each index line must name full object IDs; create the diff with git diff --full-index", refuse.Path(p))
+				return fmt.Errorf("patches %s: each index line must name full object IDs; create the diff with git diff --full-index --binary", refuse.Path(p))
 			}
 			indexed = true
 		}
 		if !section || !indexed {
-			return fmt.Errorf("patches %s: each diff requires a full index line; create it with git diff --full-index", refuse.Path(p))
+			return fmt.Errorf("patches %s: each diff requires a full index line; create it with git diff --full-index --binary", refuse.Path(p))
 		}
 	}
 	return nil
+}
+
+func onMain(ctx context.Context, r *gitx.Repo, m Loaded, main string) error {
+	if len(m.Patches) == 0 {
+		return nil
+	}
+	reached, err := r.IsAncestor(ctx, m.PatchesBase, main)
+	if err != nil {
+		return fmt.Errorf("patches_base %s: %w", m.PatchesBase, err)
+	}
+	if !reached {
+		return badMap(m.Dir+"/manifest.json", notOnMain(m.PatchesBase))
+	}
+	return nil
+}
+
+func notOnMain(patchesBase string) error {
+	return fmt.Errorf("patches_base %s is not a commit of main: a squash merge leaves a commit of the move's own branch out of main", patchesBase)
 }

@@ -11,9 +11,10 @@ import type { PagerOptions } from "../../components/Pager";
 import { useTableLayout } from "../../components/table-layout";
 import { useTableAddress } from "../../lib/page-address";
 import { ALL_ROWS, PAGE_SIZES } from "../project/issues-table-model";
+import { TOUCH_QUERY, useMediaQuery } from "../shell/useDialog";
 import { NOTHING_KEPT, usedOn } from "./field-arrival";
 import { ChangedMeanwhile } from "./InPlaceField";
-import { newPriorityActionIn, useNewPriority } from "./NewPriority";
+import { NewPriorityForm, newPriorityActionIn, useNewPriority } from "./NewPriority";
 import { PRIORITY_COLUMN_DEFS, PriorityRowActionsContext } from "./priorities-columns";
 import {
   buildPriorityItems,
@@ -26,6 +27,7 @@ import {
   PRIORITY_PHONE_HIDDEN,
   PRIORITY_ROW_ATTRIBUTE,
   PRIORITY_SORTING,
+  PRIORITY_TOUCH_LAYOUT,
   type PriorityItem,
   rankMove,
 } from "./priorities-model";
@@ -33,7 +35,8 @@ import { TableToolbar } from "./priority-table-controls";
 import { compareHeadings, facetCounts, headingOf } from "./priority-table-model";
 import { TableBodyRow } from "./priority-table-rows";
 import { priorityTableGrammar } from "./priority-table-view";
-import { type EditedText, textWriteLabel, usePriorityWrites } from "./priority-writes";
+import type { EditedText } from "./priority-write-kinds";
+import { textWriteLabel, usePriorityWrites } from "./priority-writes";
 
 const EMPTY_FACETS: ReadonlyMap<string, number> = new Map();
 const NOUN: RowNoun = {
@@ -74,7 +77,8 @@ export function PrioritiesTable({
 }): ReactNode {
   const { params, view, setFilters, setGrouping, setPagination, setSearch, setSorting } =
     useTableAddress(VIEW_ADDRESS);
-  const stored = useTableLayout(LAYOUT_KEY, PRIORITY_LAYOUT);
+  const touch = useMediaQuery(TOUCH_QUERY);
+  const stored = useTableLayout(LAYOUT_KEY, touch ? PRIORITY_TOUCH_LAYOUT : PRIORITY_LAYOUT);
   const { compact } = stored.responsive;
   const visibility = useMemo(
     () => (compact ? { ...stored.visibility, ...PRIORITY_PHONE_HIDDEN } : stored.visibility),
@@ -248,7 +252,7 @@ export function PrioritiesTable({
           table={table}
         />
         {}
-        {newPriority.form}
+        {newPriority.form === undefined ? null : <NewPriorityForm {...newPriority.form} />}
         {undrawn.map(({ item, mine }) => (
           <ChangedMeanwhile
             key={item.priority.id}
@@ -276,9 +280,30 @@ export function PrioritiesTable({
           pager={PAGER}
           onOpenFilterChange={setOpenFilter}
           openFilter={openFilter}
-          renderGroup={({ entry: { continued, row, shown }, index, measure }) => {
-            const heading = String(row.groupingValue ?? "");
-            const leaves = row.getLeafRows().filter((leaf) => !leaf.getIsGrouped()).length;
+          scrollTestId="priorities-table-scroll"
+          size="compact"
+          sortOnlyOnPhone="order"
+        >
+          {({ group, index, measure, row }) => {
+            if (row !== undefined) {
+              return (
+                <TableBodyRow
+                  dragging={dragging}
+                  index={index}
+                  measure={measure}
+                  onDrop={(onto) => {
+                    const item = items.find((candidate) => candidate.priority.id === dragging);
+                    setDragging(undefined);
+                    if (item !== undefined) move(item, onto);
+                  }}
+                  label={`${row.original.order} ${row.original.priority.title}`}
+                  row={row}
+                />
+              );
+            }
+            const { continued, row: grouped, shown } = group;
+            const heading = String(grouped.groupingValue ?? "");
+            const leaves = grouped.getLeafRows().filter((leaf) => !leaf.getIsGrouped()).length;
             const counted = `${leaves} ${leaves === 1 ? NOUN.one : NOUN.many}`;
             const count = (shown ?? leaves) === leaves ? counted : `${shown} of ${counted}`;
             return (
@@ -286,35 +311,18 @@ export function PrioritiesTable({
                 columns={visibleColumns}
                 continued={continued === true}
                 count={count}
-                expanded={row.getIsExpanded()}
+                expanded={grouped.getIsExpanded()}
                 form="table"
                 index={index}
-                label={`${row.getIsExpanded() ? "Collapse" : "Expand"} ${heading}, ${count}${continued ? ", continued" : ""}`}
+                label={`${grouped.getIsExpanded() ? "Collapse" : "Expand"} ${heading}, ${count}${continued ? ", continued" : ""}`}
                 measure={measure}
-                onToggle={row.getToggleExpandedHandler()}
+                onToggle={grouped.getToggleExpandedHandler()}
                 title={heading}
                 width={Math.max(180, boxWidth - 20)}
               />
             );
           }}
-          renderRow={({ row, index, measure }) => (
-            <TableBodyRow
-              dragging={dragging}
-              index={index}
-              measure={measure}
-              onDrop={(onto) => {
-                const item = items.find((candidate) => candidate.priority.id === dragging);
-                setDragging(undefined);
-                if (item !== undefined) move(item, onto);
-              }}
-              label={`${row.original.order} ${row.original.priority.title}`}
-              row={row}
-            />
-          )}
-          scrollTestId="priorities-table-scroll"
-          size="compact"
-          sortOnlyOnPhone="order"
-        />
+        </DataTable>
       </PriorityRowActionsContext.Provider>
     </section>
   );

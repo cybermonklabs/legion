@@ -1,4 +1,4 @@
-//go:build memory
+//go:build memory && testhooks
 
 package main
 
@@ -199,6 +199,10 @@ func TestTheHeaviestStoredDocumentsStayWithinTheMemoryBound(t *testing.T) {
 				if peak > requestMemoryBound {
 					t.Errorf("%s read of %s held %d MiB above idle, want at most %d MiB", read.name, shape.name, peak>>20, requestMemoryBound>>20)
 				}
+			}
+			if shape.name == coldReadShapeName {
+				seedDB, _ := stored.open(t)
+				requireSeededCopyIsTheUpload(t, seedDB, artifactID, withSentinelWord(t, shape.markdown))
 			}
 		})
 	}

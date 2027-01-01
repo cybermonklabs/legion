@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package main
 
 import (
@@ -35,7 +37,7 @@ func newClockedCase(t *testing.T, url string, sessionOptions ...session.SessionR
 	start := time.Now().Add(10 * time.Minute).Truncate(time.Millisecond)
 	fake, timers := clocktest.New(start), clocktest.New(start)
 	var sessions atomic.Pointer[session.SessionRegistry]
-	touches := session.KnownSessionTouches{Sessions: func() []session.ListedSession {
+	touches := session.KnownSessionTouches{Sessions: func() []session.ListEntry {
 		if registry := sessions.Load(); registry != nil {
 			return knownTouchSessions(registry, "test-machine").Sessions()
 		}
@@ -79,9 +81,11 @@ func (c *clockedCase) reap(t *testing.T, s *causeSession) {
 	t.Helper()
 	delivery := c.a.deps.consumers
 	c.a.harness.sessions.ReapSessions(testwait.Context(t), session.SessionReaper{
-		Known:          c.a.known,
-		KnownWrites:    c.a.deps.checkCounters.KnownSessionReapWrites,
-		DeleteConsumer: func(ctx context.Context, sessionID string) { delivery.deleteConsumer(ctx, c.a.deps, sessionID, nil) },
+		Known:       c.a.known,
+		KnownWrites: c.a.deps.checkCounters.KnownSessionReapWrites,
+		DeleteConsumer: func(ctx context.Context, sessionID string) {
+			delivery.deleteConsumer(ctx, c.a.deps, sessionID, nil, nil)
+		},
 	})
 	if _, err := c.a.harness.sessions.Get(s.id); !errors.Is(err, natsgo.ErrKeyNotFound) {
 		t.Fatalf("the session reaper left the entry of %s: %v", s.id, err)
@@ -283,5 +287,19 @@ func lastSeenRowLaterKept(t *testing.T) {
 	}
 	if record.LastSeen != changed.UnixMilli() {
 		t.Errorf("after the sweep's touch the known-session record of %s names last_seen %d, want %d, the later of its own and the session's last heartbeat %d", s.id, record.LastSeen, changed.UnixMilli(), heartbeat.UnixMilli())
+	}
+}
+
+func TestTheFirstRegistrationPastTheRefreshAgeWritesTheRow(t *testing.T) {
+	t.Parallel()
+	const topic = "notifications.team.refresh-age"
+	c := newClockedCase(t, testnats.URL(t))
+	s := newCauseSession(t, "refresh_age", topic)
+	c.keep(t, s)
+	before := c.requireRowHolds(t, s, topic, "after the first registration")
+	c.clock.Advance(store.InterestRefreshAge + time.Millisecond)
+	c.register(t, s, "the first registration past the row's InterestRefreshAge", wantFullPath)
+	if after := c.requireRowHolds(t, s, topic, "after that registration"); after == before {
+		t.Errorf("the first registration past InterestRefreshAge left the row of %s at revision %d, want it written: the registry forgets a removal that got no answer at that age", s.id, after)
 	}
 }

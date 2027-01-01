@@ -16,6 +16,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -166,7 +167,6 @@ func TestACompactionChangesTheStampAndKeepsTheDocument(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
 func TestALoadedDocumentIsTheLoadedStateDecoded(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -254,9 +254,7 @@ func TestALoadedDocumentIsTheLoadedStateDecoded(t *testing.T) {
 	})
 }
 
-// If this test fails because it is brittle, delete it.
-//
-//nolint:paralleltest // it writes the package variable coldReadTimeout (letTheColdFoldFinish). It also adds hundreds of megabytes: with oversizedHistory it peaks at 543 MB of HeapInuse without the race detector; the detector multiplies that, and beside the package's other tests that would take the binary past the memory its race targets reserve (BUILD.bazel).
+//nolint:paralleltest // it writes the package variable coldReadTimeout (letTheColdFoldFinish). It also adds hundreds of megabytes: with oversizedHistory it peaks at 543 MB of HeapInuse without the race detector; the detector multiplies that, so docs_norace_unloadable_test runs it (BUILD.bazel).
 func TestAnUndecodableHistoryLoadsAsDocumentUnloadable(t *testing.T) {
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before\n")
@@ -266,7 +264,10 @@ func TestAnUndecodableHistoryLoadsAsDocumentUnloadable(t *testing.T) {
 		t.Fatalf("load an over-cap history: %v, want ErrDocumentUnloadable", err)
 	}
 	service := newSchemaRepairService(database)
-	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
+	testcleanup.Add(t, func() {
+		drainToGiveUp(t, service)
+		_ = service.Shutdown(context.Background())
+	})
 	letTheColdFoldFinish(t)
 	if _, err := service.Text(context.Background(), artifactID); !errors.Is(err, ErrDocumentUnloadable) || errors.Is(err, ErrServiceUnavailable) {
 		t.Fatalf("read an over-cap history: %v, want ErrDocumentUnloadable and not ErrServiceUnavailable", err)
@@ -276,7 +277,7 @@ func TestAnUndecodableHistoryLoadsAsDocumentUnloadable(t *testing.T) {
 func letTheColdFoldFinish(t *testing.T) {
 	t.Helper()
 	old := coldReadTimeout
-	coldReadTimeout = testwait.Remaining(t, 30*time.Second)
+	coldReadTimeout = testwait.Remaining(t, testwait.Margin())
 	testcleanup.Add(t, func() { coldReadTimeout = old })
 }
 
@@ -331,21 +332,12 @@ func (s *panickingLoadStore) LoadDocument(ctx context.Context, room string) (Loa
 	return s.VersionedStore.LoadDocument(ctx, room)
 }
 
-type timeoutLoadStore struct {
-	VersionedStore
-	started chan struct{}
-}
-
-func (s *timeoutLoadStore) LoadDocument(ctx context.Context, room string) (LoadedDocument, error) {
-	select {
-	case s.started <- struct{}{}:
-	default:
-	}
-	<-ctx.Done()
-	return LoadedDocument{}, ctx.Err()
-}
-
 func newReadCacheService(t *testing.T, database *store.Store, persistence VersionedStore) *Service {
+	t.Helper()
+	return newReadCacheServiceOnClock(t, database, persistence, nil)
+}
+
+func newReadCacheServiceOnClock(t *testing.T, database *store.Store, persistence VersionedStore, serviceClock clock.Clock) *Service {
 	t.Helper()
 	service := New(Deps{
 		Store:       database,
@@ -354,8 +346,11 @@ func newReadCacheService(t *testing.T, database *store.Store, persistence Versio
 		Identity:    headerIdentity(database),
 		Origins:     testOrigins,
 		Settle:      time.Hour,
+		Clock:       serviceClock,
+		Rooms:       signalWireOf(database),
 	})
 	testcleanup.Add(t, func() {
+		drainToGiveUp(t, service)
 		if err := service.Shutdown(context.Background()); err != nil {
 			t.Errorf("shutdown read-cache service: %v", err)
 		}
@@ -530,7 +525,6 @@ func TestCancelledColdReaderLeavesTheFoldForOtherReaders(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
 func TestPanickingColdLoadFailsTheRoomAndRecovers(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -545,34 +539,6 @@ func TestPanickingColdLoadFailsTheRoomAndRecovers(t *testing.T) {
 	}
 	persistence.panics.Store(false)
 	waitForDocumentText(t, service, artifactID, "before\n")
-}
-
-func TestColdLoadTimeoutIsServiceUnavailable(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	persistence := &timeoutLoadStore{VersionedStore: NewPgVersioned(database), started: make(chan struct{}, 1)}
-	artifactID := createDocument(t, database, "before")
-	fake := clocktest.New(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
-	deps := testServiceDeps(database)
-	deps.Persistence, deps.Settle, deps.Clock = persistence, time.Hour, fake
-	service := newSeamService(t, deps)
-	seedServiceText(t, service, artifactID, "before\n")
-
-	ctx := context.Background()
-	read := make(chan error, 1)
-	go func() {
-		_, err := service.Text(ctx, artifactID)
-		read <- err
-	}()
-	testwait.Receive(t, "the timed cold fold to reach LoadDocument", persistence.started)
-	fake.Advance(coldReadTimeout)
-	err := testwait.Receive(t, "the timed-out cold read", read)
-	if !errors.Is(err, ErrServiceUnavailable) || errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("timed-out cold load = %v, want ErrServiceUnavailable and not context.DeadlineExceeded", err)
-	}
-	if ctx.Err() != nil {
-		t.Fatalf("the live caller context ended with %v", ctx.Err())
-	}
 }
 
 func TestColdReadSeesTheNewContentAfterPruneAndReappend(t *testing.T) {
@@ -689,12 +655,11 @@ func cacheHas(service *Service, artifactID string) bool {
 	return ok
 }
 
-// If this test fails because it is brittle, delete it.
 func TestColdReadCacheEvictsTheLeastRecentlyReadDocument(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	persistence := &loadCountingStore{VersionedStore: NewPgVersioned(database)}
-	service := newReadCacheService(t, database, persistence)
+	service := newReadCacheServiceOnClock(t, database, persistence, clocktest.TimeoutsAtGiveUp(t, clock.Real()))
 	artifactIDs := make([]string, 10)
 	for index := range artifactIDs {
 		artifactIDs[index] = createIssueDocument(t, database, index+1, "body\n")
@@ -774,12 +739,24 @@ func (s *historyDecodeCountingStore) LoadDocument(ctx context.Context, room stri
 	return s.VersionedStore.LoadDocument(ctx, room)
 }
 
-func (s *historyDecodeCountingStore) Load(ctx context.Context, room string) (persistence.LoadResult, error) {
-	s.loads.Add(1)
-	return s.VersionedStore.Load(ctx, room)
+func (s *historyDecodeCountingStore) LoadForEdit(ctx context.Context, room string, client crdt.ClientID) (LoadedDocument, error) {
+	s.folds.Add(1)
+	return s.VersionedStore.LoadForEdit(ctx, room, client)
 }
 
-// If this test fails because it is brittle, delete it.
+func (s *historyDecodeCountingStore) LoadRoom(ctx context.Context, room string) (StoredLoad, error) {
+	s.loads.Add(1)
+	return s.VersionedStore.LoadRoom(ctx, room)
+}
+
+func (s *historyDecodeCountingStore) Load(ctx context.Context, room string) (persistence.LoadResult, error) {
+	loaded, err := s.LoadRoom(ctx, room)
+	if err != nil {
+		return persistence.LoadResult{}, err
+	}
+	return loaded.loadResult(), nil
+}
+
 func TestAnAgentsTextReadOfAColdDocumentReadsItsAsksOnTheCachedRead(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

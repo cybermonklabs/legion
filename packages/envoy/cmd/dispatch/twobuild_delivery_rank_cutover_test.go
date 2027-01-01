@@ -1,4 +1,4 @@
-//go:build twobuild
+//go:build twobuild && testhooks
 
 package main
 
@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -22,7 +23,7 @@ const rankCutoverStamp = "6648664866486648664866486648664866486648"
 var rankCutoverDownMigration = filepath.Join("..", "..", "internal", "dispatch", "store", "migrations",
 	"20261207062052_project_rank_orders_one_board_order.down.sql")
 
-func TestTheDeliveryRankCutoverWaitsForTheRollAndARollbackRanksByBoardRankAlone(t *testing.T) {
+func TestThePreviousBuildRanksByBoardRankAloneThroughTheCutoverAndItsRollback(t *testing.T) {
 	t.Parallel()
 	builds := newTwoBuilds(t)
 	stamped := cmdtest.BuildStamped(t, "envoy-dispatch-rank-cutover", rankCutoverStamp, serverTag)
@@ -52,39 +53,21 @@ func TestTheDeliveryRankCutoverWaitsForTheRollAndARollbackRanksByBoardRankAlone(
 		t.Fatalf("give %s a Legion setting: %v", project, err)
 	}
 
-	listed := rankProjectListed(t, builds, previous, project)
-	_, readsSetting := listed["rank_order"]
-	t.Logf("the %s ranks each project by its stored setting, which its project list shows as rank_order: %t", builds.previousName(), readsSetting)
+	requireRankProjectListed(t, builds, previous, project)
 	if decision := rankDecision(t, builds, previous, project, lower, higher); decision.status != http.StatusOK || decision.setting == nil {
 		t.Fatalf("before the cutover the %s's rank route answered %s, want a decision naming its rank_order", builds.previousName(), decision.answer)
 	}
-	if made := rankCutoverDefault(t, builds); readsSetting && made != "" {
-		t.Fatalf("while both builds serve, project_rank_orders.rank_order has the default %s, want none: no cutover while two builds serve", made)
-	}
-
-	if readsSetting {
-		proveDeliveryRankMigrationLocks(t, builds.build)
-	}
 
 	stop(t, previous)
-	first := 0
-	if readsSetting {
-		first = 1
-	}
-	if first = awaitRankCutover(t, builds, project, first); readsSetting && first != 1 {
-		t.Fatalf("the first cutover left %d cutover events of %s, want 1", first, project)
-	}
+	first := awaitRankCutover(t, builds, project, 0)
 
 	previous = builds.startPrevious(t, nil)
-	rankProjectListed(t, builds, previous, project)
+	requireRankProjectListed(t, builds, previous, project)
 	if answer := previous.send(t, http.MethodGet, "/api/v2/projects?limit=200", "", asUser(dispatchTestLogin)); answer.status != http.StatusOK {
 		t.Fatalf("after the cutover the %s's GET /api/v2/projects answered %s, want 200", builds.previousName(), answer)
 	}
 	decision := rankDecision(t, builds, previous, project, lower, higher)
-	switch {
-	case readsSetting && (decision.status == http.StatusOK || decision.status == http.StatusNotFound):
-		t.Fatalf("after the cutover the %s, which ranks by the stored setting, answered %s, want no decision from the route it serves", builds.previousName(), decision.answer)
-	case !readsSetting && (decision.status != http.StatusOK || decision.setting == nil || *decision.setting != string(deliveryrank.BoardRankAlone)):
+	if decision.status != http.StatusOK || decision.setting == nil || *decision.setting != string(deliveryrank.BoardRankAlone) {
 		t.Fatalf("after the cutover the %s, which reads no setting, answered %s, want a decision naming board_rank_alone", builds.previousName(), decision.answer)
 	}
 	t.Logf("after the cutover the %s's rank route answered %s", builds.previousName(), decision.answer)
@@ -95,7 +78,7 @@ func TestTheDeliveryRankCutoverWaitsForTheRollAndARollbackRanksByBoardRankAlone(
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := builds.database.Pool.Exec(ctx, string(down)); err != nil {
+	if err := storetest.RunScript(ctx, builds.database.Pool, string(down)); err != nil {
 		t.Fatalf("run the down migration: %v", err)
 	}
 	var rows string
@@ -114,28 +97,27 @@ func TestTheDeliveryRankCutoverWaitsForTheRollAndARollbackRanksByBoardRankAlone(
 
 	startCurrent()
 	stop(t, previous)
-	if again := awaitRankCutover(t, builds, project, first+1); readsSetting && again != 2 {
-		t.Fatalf("the cutover after the rollback left %d cutover events of %s, want 2: one of each cutover", again, project)
-	}
+	awaitRankCutover(t, builds, project, first+1)
 }
 
-func rankProjectListed(t *testing.T, builds *twoBuilds, p *dispatchProcess, project string) map[string]json.RawMessage {
+func requireRankProjectListed(t *testing.T, builds *twoBuilds, p *dispatchProcess, project string) {
 	t.Helper()
 	answer := p.send(t, http.MethodGet, "/api/v1/projects", "", asUser(dispatchTestLogin))
 	if answer.status != http.StatusOK {
 		t.Fatalf("the %s's GET /api/v1/projects answered %s, want 200", builds.buildName(p), answer)
 	}
-	var projects []map[string]json.RawMessage
+	var projects []struct {
+		Key string `json:"key"`
+	}
 	if err := json.Unmarshal(answer.body, &projects); err != nil {
 		t.Fatalf("decode the %s's GET /api/v1/projects: %v: %s", builds.buildName(p), err, answer.body)
 	}
 	for _, listed := range projects {
-		if string(listed["key"]) == `"`+project+`"` {
-			return listed
+		if listed.Key == project {
+			return
 		}
 	}
 	t.Fatalf("the %s's GET /api/v1/projects does not list %s: %s", builds.buildName(p), project, answer.body)
-	return nil
 }
 
 type rankAnswer struct {

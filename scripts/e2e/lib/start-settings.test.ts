@@ -112,8 +112,8 @@ function cmdlines(pid: number): string[] {
   return seen;
 }
 
-/** What the recorders run, read before any row puts a directory of its own first on PATH
- *  (docs/testing/bun-tests.md). The rows that drive them run only where hostGate finds both. */
+/** What the recorders run, read before any row puts a directory of its own first on PATH.
+ *  The rows that drive them run only where hostGate finds both. */
 const realPython = hostTool("python3");
 const realEnv = hostTool("env");
 
@@ -2474,6 +2474,12 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
+        why: "kind_sandbox_deadline in lib/kind-sandbox.sh runs the command its callers give after the limit, under timeout. The words that read as a shell are arguments of docker: sh in kind_sandbox_create's probe of the Docker host's /dev and in kind_sandbox_install_gvisor's docker exec, and /bin/bash in first-message-pod-kind.sh's driver docker run. Each runs fixed program text inside a container, not on this host. The driver takes its database DSN through --env-file, a file only its user reads, not through its arguments.",
+        refused: [
+          'scripts/e2e/lib/kind-sandbox.sh:24: ""$@"": a command word whose value may name a shell, eval, trap, mapfile or xargs, whose text this reader does not read',
+        ],
+      },
+      {
         why: "The shared review's run takes a label and a command. Its callers in proof.sh's observe run git, python3 and cat on the fixture's own files.",
         refused: [
           'scripts/e2e/testdata/shared-review/proof.sh:26: ""$@"": a command word whose value may name a shell, eval, trap, mapfile or xargs, whose text this reader does not read',
@@ -2493,6 +2499,12 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
+        why: "hub-file-restart-kind.sh's fetch_pinned names the checkout's .github/scripts/ci-tools.sh under $root as argument 0, which the scan reads. Its other arguments are the name of a row of .github/ci-tools.yaml and the file that the download goes to.",
+        refused: [
+          'scripts/e2e/hub-file-restart-kind.sh:34: . "$0": a source in text another shell runs, whose file this reader cannot name',
+        ],
+      },
+      {
         why: "process-tree.sh's procs_naming assigns local batch fixed single-quoted shell text. Its xargs bash -pc command takes procs_naming as argv[0], then -e patterns and environment-file paths as positional inputs, not shell source. NAMING_MOVED holds the fixed local moved awk program or nothing. No caller text is interpolated into shell or awk source. These settings hold programs, not credentials.",
         refused: [
           'scripts/e2e/lib/process-tree.sh:908: bash "$batch": a command string that is not literal text, which this reader does not read',
@@ -2508,29 +2520,6 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
           'scripts/e2e/multi-repo-acceptance.sh:145: "${!name:-}": an expansion whose variable this reader cannot name',
           'scripts/e2e/nats-callout-sessions.sh:478: "${!required:-}": an expansion whose variable this reader cannot name',
           'scripts/e2e/repository-cache-burst-probe.sh:1103: "${BASH_REMATCH[2]}": an expansion whose variable this reader cannot name',
-        ],
-      },
-      {
-        why: "dispatch-cosine-retirement-two-releases.sh keeps each build's process ID and registry instance in variables named for the build. start_process's printf -v in rig.sh sets base_pid, reader_pid and head_pid. identify's printf -v sets the _instance variables. identify, terminate and require_terminated read them through pid_var and instance_var. kill and wait take the process ID, grep matches both in the run's terminations.txt, and note and fail print them. Neither is a credential.",
-        refused: [
-          ...[234, 235, 236, 238].map(
-            (line) =>
-              "scripts/e2e/dispatch-cosine-retirement-two-releases.sh:" +
-              line +
-              ': "$pid": an array whose words come at run time, from "${!pid_var}"'
-          ),
-          ...[238, 245, 246, 248].map(
-            (line) =>
-              "scripts/e2e/dispatch-cosine-retirement-two-releases.sh:" +
-              line +
-              ': "${!instance_var}": an expansion whose variable this reader cannot name'
-          ),
-          ...[148, 245, 246, 247, 248].map(
-            (line) =>
-              "scripts/e2e/dispatch-cosine-retirement-two-releases.sh:" +
-              line +
-              ': "${!pid_var}": an expansion whose variable this reader cannot name'
-          ),
         ],
       },
       {
@@ -2601,7 +2590,7 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
           ),
           'scripts/e2e/issue-pod-start-kind.sh:159: sh "$role_enter_sh": a command string that is not literal text, which this reader does not read',
           'scripts/e2e/lib/github-apps.sh:489: sh "$command": a command string that is not literal text, which this reader does not read',
-          'scripts/e2e/lib/pane-rig.sh:336: /bin/sh "$command": a command string that is not literal text, which this reader does not read',
+          'scripts/e2e/lib/pane-rig.sh:339: /bin/sh "$command": a command string that is not literal text, which this reader does not read',
           'scripts/e2e/multi-repo-acceptance.sh:263: trap "rm -f $quoted_tmp; cleanup; exit 130": a command string that is not literal text, which this reader does not read',
           'scripts/e2e/multi-repo-acceptance.sh:265: trap "rm -f $quoted_tmp; cleanup; exit 143": a command string that is not literal text, which this reader does not read',
           'scripts/e2e/multi-repo-acceptance.sh:554: sh "$role_enter_sh": a command string that is not literal text, which this reader does not read',
@@ -2632,9 +2621,8 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
-        why: "These messages name a build input and its executable path or digest, not a credential. dispatch-served-addresses.sh splits each NAME:path override at its first colon and reports paths that are not executable.",
+        why: "This message names a build input and its executable path or digest, not a credential.",
         refused: [
-          'scripts/e2e/dispatch-served-addresses.sh:145: fail "${input%%:*}=$value is not an executable file": a setting whose name is a variable, known only at run time',
           'scripts/e2e/envoy-session-delivery.sh:965: note "$1 is the caller\'s build, not built here: $2=$3, sha256 $4": a setting whose name is a variable, known only at run time',
         ],
       },
@@ -2666,64 +2654,62 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
-        why: "The dev OIDC issuer's --token receives AUDIENCE=PRINCIPAL=TOKEN_FILE. dispatch-identity.sh's dispatch_identity_audience, dispatch_identity_principal and dispatch_identity_start's token_file supply an audience, a service-account name and the output token-file path. start_process in rig.sh runs these command words.",
+        why: "The dev OIDC issuer's --token receives AUDIENCE=PRINCIPAL=TOKEN_FILE. dispatch-identity.sh's dispatch_identity_audience, dispatch_identity_principal and dispatch_identity_start's token_file supply an audience, a service-account name and the output token-file path. dispatch-delivery-intents.sh gives dispatch_identity_start three more in that form, for the listener, Dispatch and the role service at NATS. start_process in rig.sh runs these command words.",
         refused: [
           'scripts/e2e/envoy-session-delivery.sh:1150: isolated_exec "${dispatch_identity_audience}=${dispatch_identity_principal}=${identity_token_file}": a setting whose name is a variable, known only at run time',
-          'scripts/e2e/lib/dispatch-identity.sh:37: start_process "$dispatch_identity_audience=$dispatch_identity_principal=$token_file": a setting whose name is a variable, known only at run time',
-          'scripts/e2e/lib/rig.sh:438: "$@": an array whose words come at run time, from "$dispatch_identity_audience=$dispatch_identity_principal=$token_file"',
+          ...[
+            "$dispatch_identity_principal=$work/dispatch-nats-token",
+            "$listener_account=$work/listener-nats-token",
+            "$role_service_account=$work/role-service-nats-token",
+          ].map(
+            (token) =>
+              `scripts/e2e/dispatch-delivery-intents.sh:325: dispatch_identity_start "$nats_audience=${token}": a setting whose name is a variable, known only at run time`
+          ),
+          'scripts/e2e/lib/dispatch-identity.sh:18: start_process "$dispatch_identity_audience=$dispatch_identity_principal=$token_file": a setting whose name is a variable, known only at run time',
+          'scripts/e2e/lib/dispatch-identity.sh:18: "$@": an array whose words come at run time, from "$nats_audience=$dispatch_identity_principal=$work/dispatch-nats-token" "$nats_audience=$listener_account=$work/listener-nats-token" "$nats_audience=$role_service_account=$work/role-service-nats-token"',
+          'scripts/e2e/lib/rig.sh:299: "$@": an array whose words come at run time, from "$dispatch_identity_audience=$dispatch_identity_principal=$token_file" "$nats_audience=$dispatch_identity_principal=$work/dispatch-nats-token" "$nats_audience=$listener_account=$work/listener-nats-token" "$nats_audience=$role_service_account=$work/role-service-nats-token"',
         ],
       },
       {
-        why: "Each reason, fail or refuse carries diagnostic text through the shared namespace: a jj version, build-input names and paths, an owner/name repository, a port, a DSN variable's name, and a build's process ID and registry instance. envoy-session-states.sh's unchanged_heartbeats_window gathers failed waits' and reads' reasons into failed and joins them into one refusal. Its Claude Code registration refusal and watch_entry_writes add to a wait's reason: session ids, counts, and the tail of Claude Code's stderr or the entry watcher's log. The messages carry no secret-named setting.",
+        why: "Each reason, fail or refuse carries diagnostic text through the shared namespace: a jj version, build-input names and paths, an owner/name repository, a port and a DSN variable's name. envoy-session-states.sh's unchanged_heartbeats_window gathers failed waits' and reads' reasons into failed and joins them into one refusal. Its Claude Code registration refusal and watch_entry_writes add to a wait's reason: session ids, counts, and the tail of Claude Code's stderr or the entry watcher's log. The messages carry no secret-named setting.",
         refused: [
           ...[2047, 2316].map(
             (line) =>
               "scripts/e2e/envoy-session-states.sh:" +
               line +
-              ': "$reason": an array whose words come at run time, from "$name=$path" "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${input%%:*}=$value is not an executable file" "${!name}" "$*" "${!2}" "${!pid_var}" "${!instance_var}"'
+              ': "$reason": an array whose words come at run time, from "$name=$path" "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${!name}" "$*" "${!2}"'
           ),
           ...[2079, 2167].map(
             (line) =>
               "scripts/e2e/envoy-session-states.sh:" +
               line +
-              ': "${joined%; }": an array whose words come at run time, from "$name=$path" "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${input%%:*}=$value is not an executable file" "${!name}" "$*" "${!2}" "${!pid_var}" "${!instance_var}"'
+              ': "${joined%; }": an array whose words come at run time, from "$name=$path" "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${!name}" "$*" "${!2}"'
           ),
-          'scripts/e2e/forward-count.sh:107: "${reason:-lib/operator-dispatch.ts failed}": an array whose words come at run time, from "$name=$path" "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${input%%:*}=$value is not an executable file" "${!name}" "$*" "${!2}" "${!pid_var}" "${!instance_var}"',
-          'scripts/e2e/lib/install-key-file-model-route.sh:255: "${reason:-$key_command exited $status and said nothing}": an array whose words come at run time, from "$name=$path" "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${input%%:*}=$value is not an executable file" "${!name}" "$*" "${!2}" "${!pid_var}" "${!instance_var}"',
-          'scripts/e2e/lib/install-model-gateway.sh:327: "$reason": an array whose words come at run time, from "$name=$path" "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${input%%:*}=$value is not an executable file" "${!name}" "$*" "${!2}" "${!pid_var}" "${!instance_var}"',
-          'scripts/e2e/lib/install-model-gateway.sh:329: "${reason:-$key_command exited $status and said nothing}": an array whose words come at run time, from "$name=$path" "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${input%%:*}=$value is not an executable file" "${!name}" "$*" "${!2}" "${!pid_var}" "${!instance_var}"',
-          'scripts/e2e/nats-callout-sessions.sh:236: "$*": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${input%%:*}=$value is not an executable file" "${!name}" "$name=$path" "${!2}" "$*" "${!pid_var}" "${!instance_var}"',
+          'scripts/e2e/forward-count.sh:107: "${reason:-lib/operator-dispatch.ts failed}": an array whose words come at run time, from "$name=$path" "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${!name}" "$*" "${!2}"',
+          'scripts/e2e/lib/install-key-file-model-route.sh:255: "${reason:-$key_command exited $status and said nothing}": an array whose words come at run time, from "$name=$path" "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${!name}" "$*" "${!2}"',
+          'scripts/e2e/lib/install-model-gateway.sh:327: "$reason": an array whose words come at run time, from "$name=$path" "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${!name}" "$*" "${!2}"',
+          'scripts/e2e/lib/install-model-gateway.sh:329: "${reason:-$key_command exited $status and said nothing}": an array whose words come at run time, from "$name=$path" "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${!name}" "$*" "${!2}"',
+          'scripts/e2e/nats-callout-sessions.sh:236: "$*": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${!name}" "$name=$path" "${!2}" "$*"',
         ],
       },
       {
         why: "fail's jq reason and substitution, and mset's JSON value, write diagnostic JSON to manifest.json in relay-too-large-sessions.sh, not service settings. The reader merges callers by function name across scripts, so shared fail diagnostic taint reaches the jq words and mset's second argument. Its first argument is a JSON path read separately by position.",
         refused: [
-          'scripts/e2e/relay-too-large-sessions.sh:154: "$(jq -nc --arg step \\"$step\\" --arg reason \\"$1\\" \'{step: $step, reason: $reason}\')": a substitution whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${!pid_var}" "${input%%:*}=$value is not an executable file" "${!name}" "$name=$path" "${!2}" "${!instance_var}" "$*"',
-          'scripts/e2e/relay-too-large-sessions.sh:154: "$1": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${input%%:*}=$value is not an executable file" "${!name}" "$name=$path" "${!2}" "$*" "${!pid_var}" "${!instance_var}"',
-          'scripts/e2e/relay-too-large-sessions.sh:356: "$2": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${input%%:*}=$value is not an executable file" "${!name}" "$name=$path" "${!2}" "$*" "${!pid_var}" "${!instance_var}"',
-        ],
-      },
-      {
-        why: "push_env's unread words join the name LEGION_PRIVATE_NAME_RULES_FILE, held in rules_var, to one of three rule-file paths; the seven case-arm writes and the plain write give no credential.",
-        refused: [
-          ...[430, 431, 432, 433, 434, 435, 436, 437, 438].map(
-            (line) =>
-              "scripts/e2e/leak-guard-image-probe.sh:" +
-              line +
-              ': "${push_env[@]}": an array whose words come at run time, from "$rules_var=$rule_file" "$rules_var=$missing_rule_file" "$rules_var=$unparseable_rule_file"'
-          ),
+          'scripts/e2e/relay-too-large-sessions.sh:154: "$(jq -nc --arg step \\"$step\\" --arg reason \\"$1\\" \'{step: $step, reason: $reason}\')": a substitution whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${!name}" "$name=$path" "${!2}" "$*"',
+          'scripts/e2e/relay-too-large-sessions.sh:154: "$1": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${!name}" "$name=$path" "${!2}" "$*"',
+          'scripts/e2e/relay-too-large-sessions.sh:356: "$2": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${!name}" "$name=$path" "${!2}" "$*"',
         ],
       },
       {
         why: "jj --named receives BRANCH=@-: a bookmark name and a revision, not a credential.",
         refused: [
-          ...[434, 438].map(
+          ...[297, 301].map(
             (line) =>
               "scripts/e2e/leak-guard-image-probe.sh:" +
               line +
               ': env "$4=@-": a setting whose name is a variable, known only at run time'
           ),
-          'scripts/e2e/leak-guard-image-probe.sh:460: jj "$3=@-": a setting whose name is a variable, known only at run time',
+          'scripts/e2e/leak-guard-image-probe.sh:318: jj "$3=@-": a setting whose name is a variable, known only at run time',
         ],
       },
       {
@@ -2929,6 +2915,15 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
+        why: "there in agent-stop.sh runs one of three texts of the script itself where the agents run: the list of an issue's processes, tail and date. Its arguments are the issue key and the path of a file. None is a secret-named setting.",
+        refused: [67, 68].map(
+          (line) =>
+            "scripts/e2e/agent-stop.sh:" +
+            line +
+            ': sh "$1": a command string that is not literal text, which this reader does not read'
+        ),
+      },
+      {
         why: "kept is a nameref to head_dirs or base_dirs in plan-pointer-drive.sh's summary loop, the run's kept directories.",
         refused: [
           'scripts/e2e/plan-pointer-drive.sh:554: "${kept[@]}": an array whose words come at run time, from $kept',
@@ -2970,6 +2965,31 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
       );
     }
   );
+
+  test("an exiting branch cannot change the library the continuing branch sources", () => {
+    inTree(
+      [
+        {
+          path: "scripts/e2e/relay-branch.sh",
+          text: `${bindRoot}
+if check_scenario; then
+  root="$root/absent-checkout"
+  exit 0
+fi
+. "$root/packages/fixture/relay-settings.sh"`,
+        },
+        { path: "packages/fixture/relay-settings.sh", text: "relay_setting() { :; }" },
+      ],
+      (tree) => {
+        const result = scanSources(tree, [join(tree, "scripts/e2e/relay-branch.sh")]);
+        expect(result.refused).toEqual([]);
+        expect(result.read.map((file) => relative(tree, file))).toEqual([
+          "scripts/e2e/relay-branch.sh",
+          "packages/fixture/relay-settings.sh",
+        ]);
+      }
+    );
+  });
 
   // The first direction: a library sourced by a path the scan resolves is read, so a start that
   // leaks inside it is named.

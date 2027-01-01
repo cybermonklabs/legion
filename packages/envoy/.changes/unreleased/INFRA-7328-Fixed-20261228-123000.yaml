@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  The purge of old interest markers purges nothing while the NATS server lists a row and cannot read it.
+  Before, it could delete that row on every server.
+time: 2026-12-28T12:30:00Z
+custom:
+  Issue: INFRA-7328

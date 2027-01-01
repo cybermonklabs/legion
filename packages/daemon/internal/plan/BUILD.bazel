@@ -9,7 +9,6 @@ go_library(
         "plan.go",
         "slug.go",
         "validate.go",
-        "validate_steps.go",
         "words.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/plan",
@@ -20,6 +19,7 @@ go_library(
         "//packages/daemon/internal/phase",
         "//packages/daemon/internal/redact",
         "//packages/envoy/steprecord",
+        "@com_github_google_uuid//:uuid",
     ],
 )
 
@@ -33,7 +33,6 @@ go_test(
         "merging_test.go",
         "needs_read_linux_test.go",
         "needs_test.go",
-        "ownership_test.go",
         "place_test.go",
         "plan_test.go",
         "rig_refusals_test.go",

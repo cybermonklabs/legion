@@ -1,4 +1,4 @@
-import { type CSSProperties, memo, type ReactNode, useMemo } from "react";
+import { type CSSProperties, memo, type ReactNode } from "react";
 
 import {
   pageGanttNow,
@@ -10,7 +10,7 @@ import {
 import { pageInkText, pageQuietText } from "../../../theme/shell-classes";
 import { authorText, pageChrome } from "../page-structure";
 import { PLAN_WORDS } from "../page-words";
-import type { GanttAxis } from "./gantt-time";
+import type { GanttAxis, GanttTick } from "./gantt-time";
 import type { GanttSpan } from "./plan-order";
 
 /**
@@ -51,12 +51,8 @@ export function spanStyle(axis: GanttAxis, span: GanttSpan): CSSProperties {
     : { left: `${left}%`, minWidth: SHAPE_MIN_WIDTH, width };
 }
 
-/** A line one pixel wide at `at` on `axis`: one at the axis's end is drawn against the column's
- *  right edge, so every line stands inside the column; at `left: 100%` it would be one pixel past
- *  it. */
 function lineStyle(axis: GanttAxis, at: number): CSSProperties {
-  const left = placeOn(axis, at);
-  return left >= 100 ? { right: 0 } : { left: `${left}%` };
+  return { left: `min(${placeOn(axis, at)}%, calc(100% - 1px))` };
 }
 
 /** Words that end at `at` on `axis`, so two of them stand apart wherever their lines do. */
@@ -84,41 +80,39 @@ export const AxisGrid = memo(function AxisGrid({ axis }: { axis: GanttAxis }): R
  *  the start of a day by its date (`Nov 25`) and each other by its hour (`12:00`) in the reader's
  *  zone, along its foot; the due mark's words, "Due" and the date of the day it ends, along its
  *  top; and "Now" under them. Each of the three is a line of its own, and each word ends at its
- *  line, so no two words stand on one another: the caller allows one tick for each 48 px. A date
- *  and an hour are values the browser writes in the reader's locale, not the page's own words, so
- *  they carry `authorText`, and "Due" and "Now" `pageChrome`. */
+ *  line, so no two words stand on one another: the caller lays the ticks as far apart as the words
+ *  (`wordsOf`) need. A date and an hour are values the browser writes in the reader's locale, not
+ *  the page's own words, so they carry `authorText`, and "Due" and "Now" `pageChrome`. */
 export const AxisHead = memo(function AxisHead({
   axis,
   due,
   dueDate,
   now,
-  timeZone,
+  wordsOf,
 }: {
   axis: GanttAxis;
   due: number | undefined;
   /** The date of the day the due mark ends, which `GanttChart` writes once for every row too. */
   dueDate: string | undefined;
   now: number;
-  timeZone: string;
+  wordsOf: (tick: GanttTick) => string;
 }): ReactNode {
-  const date = useMemo(
-    () => new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short", timeZone }),
-    [timeZone]
-  );
-  const hour = useMemo(
-    () =>
-      new Intl.DateTimeFormat(undefined, {
-        hour: "2-digit",
-        hourCycle: "h23",
-        minute: "2-digit",
-        timeZone,
-      }),
-    [timeZone]
-  );
-  const words = `absolute z-10 pr-1 text-[11px] leading-4 whitespace-nowrap ${pagePaperBg}`;
+  const words = `absolute pr-1 text-xs whitespace-nowrap ${pagePaperBg}`;
   return (
     <span className="absolute inset-0 block">
       <AxisGrid axis={axis} />
+      {due === undefined ? null : (
+        <i
+          aria-hidden="true"
+          className={`absolute inset-y-0 w-0 border-l border-dashed ${pageInkBorder}`}
+          style={lineStyle(axis, due)}
+        />
+      )}
+      <i
+        aria-hidden="true"
+        className={`absolute inset-y-0 w-px ${pageGanttNow}`}
+        style={lineStyle(axis, now)}
+      />
       <span aria-hidden="true" className="absolute inset-0 block">
         {axis.ticks.map((tick) => (
           <span
@@ -129,34 +123,22 @@ export const AxisHead = memo(function AxisHead({
             style={endsAt(axis, tick.at)}
             {...authorText}
           >
-            {(tick.day ? date : hour).format(tick.at)}
+            {wordsOf(tick)}
           </span>
         ))}
       </span>
       {due === undefined ? null : (
-        <>
-          <i
-            aria-hidden="true"
-            className={`absolute inset-y-0 w-0 border-l border-dashed ${pageInkBorder}`}
-            style={lineStyle(axis, due)}
-          />
-          <span
-            className={`${words} top-0.5 font-semibold ${pageInkText}`}
-            data-at={iso(due)}
-            data-plan-due=""
-            style={endsAt(axis, due)}
-          >
-            <span {...pageChrome}>{PLAN_WORDS.due}</span> <span {...authorText}>{dueDate}</span>
-          </span>
-        </>
+        <span
+          className={`${words} top-0.5 font-semibold ${pageInkText}`}
+          data-at={iso(due)}
+          data-plan-due=""
+          style={endsAt(axis, due)}
+        >
+          <span {...pageChrome}>{PLAN_WORDS.due}</span> <span {...authorText}>{dueDate}</span>
+        </span>
       )}
-      <i
-        aria-hidden="true"
-        className={`absolute inset-y-0 w-px ${pageGanttNow}`}
-        style={lineStyle(axis, now)}
-      />
       <span
-        className={`${words} top-[19px] font-semibold ${pageInkText}`}
+        className={`${words} top-[calc(1lh+0.1875rem)] font-semibold ${pageInkText}`}
         data-at={iso(now)}
         data-plan-now=""
         style={endsAt(axis, now)}
@@ -201,7 +183,7 @@ export function TimeMarks({
             style={lineStyle(axis, due)}
           />
           <span
-            className={`relative hidden pt-7 pb-0.5 text-[11px] leading-4 ${pageInkText} max-[761px]:grid`}
+            className={`relative hidden pt-8 text-xs ${pageInkText} max-[761px]:grid`}
             style={{ gridTemplateColumns: `${duePosition}% minmax(0, 1fr)` }}
           >
             <span

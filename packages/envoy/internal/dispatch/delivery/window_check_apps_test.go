@@ -3,12 +3,14 @@ package delivery
 import (
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"testing"
 
 	"github.com/sjawhar/envoy/cievidence"
-	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -32,7 +34,7 @@ func recordWindowApps(t *testing.T, ctx context.Context, pool *store.Pool, head 
 	}
 }
 
-func legacyWindowAppsRecord(t *testing.T, sha string, edit func(map[string]any)) cistore.State {
+func legacyWindowAppsRecord(t *testing.T, sha string, edit func(map[string]any)) cirecord.State {
 	t.Helper()
 	wire := map[string]any{
 		"owner": "acme", "repo": "widgets", "number": "7", "sha": sha, "generation": 2,
@@ -48,7 +50,7 @@ func legacyWindowAppsRecord(t *testing.T, sha string, edit func(map[string]any))
 	if err != nil {
 		t.Fatal(err)
 	}
-	var st cistore.State
+	var st cirecord.State
 	if err := json.Unmarshal(raw, &st); err != nil {
 		t.Fatalf("decode the record %s: %v", raw, err)
 	}
@@ -112,7 +114,7 @@ func TestTheWindowReadsTheNamedAppsRunBesideANewerRunOfAnotherApp(t *testing.T) 
 		t.Parallel()
 		pool, ctx := deliveryTestPool(t)
 		seedApprovedSeven(t, ctx, pool, "h1")
-		recordWindowSettlement(t, ctx, pool, cistore.SummaryOf(legacyWindowAppsRecord(t, "h1", nil)))
+		recordWindowSettlement(t, ctx, pool, cirecord.SummaryOf(legacyWindowAppsRecord(t, "h1", nil)))
 		judge(t, ctx, pool, "h1")
 	})
 	actions := legacyWindowAppsRecord(t, "h1", func(wire map[string]any) {
@@ -124,7 +126,7 @@ func TestTheWindowReadsTheNamedAppsRunBesideANewerRunOfAnotherApp(t *testing.T) 
 	other := legacyWindowAppsRecord(t, "h1", func(wire map[string]any) { delete(wire, "checks_by_app") })
 	for _, order := range []struct {
 		name          string
-		first, second cistore.State
+		first, second cirecord.State
 	}{
 		{"two settlements, the named App's run first", actions, other},
 		{"two settlements, the other App's newer run first", other, actions},
@@ -133,8 +135,8 @@ func TestTheWindowReadsTheNamedAppsRunBesideANewerRunOfAnotherApp(t *testing.T) 
 			t.Parallel()
 			pool, ctx := deliveryTestPool(t)
 			seedApprovedSeven(t, ctx, pool, "h1")
-			recordWindowSettlement(t, ctx, pool, cistore.SummaryOf(order.first))
-			recordWindowSettlement(t, ctx, pool, cistore.SummaryOf(order.second))
+			recordWindowSettlement(t, ctx, pool, cirecord.SummaryOf(order.first))
+			recordWindowSettlement(t, ctx, pool, cirecord.SummaryOf(order.second))
 			judge(t, ctx, pool, "h1")
 		})
 	}
@@ -152,7 +154,7 @@ func TestTheWindowFailsAnUnpinnedCheckByAnotherAppsFailedRun(t *testing.T) {
 			pool, ctx := deliveryTestPool(t)
 			seedApprovedSeven(t, ctx, pool, "h1")
 			if legacy {
-				recordWindowSettlement(t, ctx, pool, cistore.SummaryOf(legacyWindowAppsRecord(t, "h1", func(wire map[string]any) {
+				recordWindowSettlement(t, ctx, pool, cirecord.SummaryOf(legacyWindowAppsRecord(t, "h1", func(wire map[string]any) {
 					wire["checks"].(map[string]any)["ci-ok"].(map[string]any)["conclusion"] = "success"
 					wire["checks_by_app"].(map[string]any)["ci-ok"].(map[string]any)["15368"].(map[string]any)["conclusion"] = "failure"
 				})))
@@ -174,7 +176,7 @@ func TestTheWindowFailsAnUnpinnedCheckByAnotherAppsFailedRun(t *testing.T) {
 
 func TestTheWindowKeepsARunOnceWhenItsAppIsRestored(t *testing.T) {
 	t.Parallel()
-	run := func(generation, id int, app, conclusion string) cistore.State {
+	run := func(generation, id int, app, conclusion string) cirecord.State {
 		return legacyWindowAppsRecord(t, "h1", func(wire map[string]any) {
 			delete(wire, "checks_by_app")
 			wire["generation"] = generation
@@ -185,18 +187,18 @@ func TestTheWindowKeepsARunOnceWhenItsAppIsRestored(t *testing.T) {
 	actions150, actions100, unknown100 := run(3, 150, "15368", "success"), run(2, 100, "15368", "failure"), run(1, 100, "", "failure")
 	for _, order := range []struct {
 		name         string
-		observations []cistore.State
+		observations []cirecord.State
 	}{
-		{"run 100 with no App, then with its App, then run 150", []cistore.State{unknown100, actions100, actions150}},
-		{"run 150, then run 100 with its App, then with no App", []cistore.State{actions150, actions100, unknown100}},
-		{"run 100 with its App, then run 150, then run 100 with no App", []cistore.State{actions100, actions150, unknown100}},
+		{"run 100 with no App, then with its App, then run 150", []cirecord.State{unknown100, actions100, actions150}},
+		{"run 150, then run 100 with its App, then with no App", []cirecord.State{actions150, actions100, unknown100}},
+		{"run 100 with its App, then run 150, then run 100 with no App", []cirecord.State{actions100, actions150, unknown100}},
 	} {
 		t.Run(order.name, func(t *testing.T) {
 			t.Parallel()
 			pool, ctx := deliveryTestPool(t)
 			seedApprovedSeven(t, ctx, pool, "h1")
 			for _, observation := range order.observations {
-				recordWindowSettlement(t, ctx, pool, cistore.SummaryOf(observation))
+				recordWindowSettlement(t, ctx, pool, cirecord.SummaryOf(observation))
 			}
 			facts := windowAppsFacts(t, ctx, pool, "h1")
 			if want := []mergewindow.CheckRun{{Name: "ci-ok", Conclusion: "success", App: 15368}}; !reflect.DeepEqual(facts.CheckRuns, want) || slices.Contains(facts.FailedChecks, "ci-ok") {
@@ -214,7 +216,7 @@ func TestTheWindowTakesTheNewerReportOfARunNamedByNoApp(t *testing.T) {
 		generation              int
 		app, status, conclusion string
 	}{{1, "15368", "in_progress", ""}, {2, "", "completed", "success"}} {
-		recordWindowSettlement(t, ctx, pool, cistore.SummaryOf(legacyWindowAppsRecord(t, "h1", func(wire map[string]any) {
+		recordWindowSettlement(t, ctx, pool, cirecord.SummaryOf(legacyWindowAppsRecord(t, "h1", func(wire map[string]any) {
 			delete(wire, "checks_by_app")
 			wire["generation"] = report.generation
 			wire["checks"] = map[string]any{"ci-ok": map[string]any{"name": "ci-ok", "check_run_id": 100, "url": "", "status": report.status,
@@ -234,12 +236,12 @@ func TestTheWindowKeepsItsNewerCopyOfARunAnOlderReportNamesTheAppOf(t *testing.T
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	seedApprovedSeven(t, ctx, pool, "h1")
-	recordWindowSettlement(t, ctx, pool, cistore.SummaryOf(legacyWindowAppsRecord(t, "h1", func(wire map[string]any) {
+	recordWindowSettlement(t, ctx, pool, cirecord.SummaryOf(legacyWindowAppsRecord(t, "h1", func(wire map[string]any) {
 		wire["checks"].(map[string]any)["ci-ok"].(map[string]any)["conclusion"] = "success"
 		wire["checks"].(map[string]any)["ci-ok"].(map[string]any)["app_id"] = ""
 		wire["checks_by_app"].(map[string]any)["ci-ok"].(map[string]any)["15368"].(map[string]any)["conclusion"] = "failure"
 	})))
-	recordWindowSettlement(t, ctx, pool, cistore.SummaryOf(legacyWindowAppsRecord(t, "h1", func(wire map[string]any) {
+	recordWindowSettlement(t, ctx, pool, cirecord.SummaryOf(legacyWindowAppsRecord(t, "h1", func(wire map[string]any) {
 		delete(wire, "checks_by_app")
 		wire["generation"] = 1
 		wire["checks"] = map[string]any{"ci-ok": map[string]any{"name": "ci-ok", "check_run_id": 200, "url": "", "status": "in_progress",
@@ -247,5 +249,80 @@ func TestTheWindowKeepsItsNewerCopyOfARunAnOlderReportNamesTheAppOf(t *testing.T
 	})))
 	if runs, want := windowAppsCheckRuns(t, ctx, pool, "h1"), []mergewindow.CheckRun{{Name: "ci-ok", Conclusion: "success", App: 15368}}; !reflect.DeepEqual(runs, want) {
 		t.Fatalf("the window's facts of #7 hold the check runs %+v, want Actions' run 200 as the newer copy says it, passed: %+v", runs, want)
+	}
+}
+
+func TestLegacyWindowPolicyIgnoresDistinctRunReporting(t *testing.T) {
+	t.Parallel()
+	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "contracts", "fixtures", "checks-settlement", "distinct-workflow-runs.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fixture struct {
+		Settlement map[string]json.RawMessage `json:"settlement"`
+	}
+	if err := json.Unmarshal(raw, &fixture); err != nil {
+		t.Fatal(err)
+	}
+	var details []struct {
+		ID         uint64 `json:"id"`
+		Conclusion string `json:"conclusion"`
+	}
+	if err := json.Unmarshal(fixture.Settlement["check_run_details"], &details); err != nil {
+		t.Fatal(err)
+	}
+	if len(details) != 2 || details[0].ID != 101 || details[0].Conclusion != "failure" ||
+		details[1].ID != 102 || details[1].Conclusion != "success" {
+		t.Fatalf("emitted fixture lacks the contradictory pair: %+v", details)
+	}
+	settlement, err := decodeLegacyWindowSettlement(fixture.Settlement)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(settlement.CheckRuns) != 1 || settlement.CheckRuns[0].Name != "test" || settlement.CheckRuns[0].ID != 102 {
+		t.Fatalf("legacy decoder did not retain the one-name projection: %+v", settlement.CheckRuns)
+	}
+	failed, passed, running, strict := windowCheckResults(reduceWindowChecks(nil, settlement))
+	if len(failed) != 0 || len(running) != 0 || !slices.Equal(passed, []string{"test"}) || !slices.Equal(strict, []string{"test"}) {
+		t.Fatalf("run reporting changed legacy policy: failed=%v passed=%v running=%v successful=%v", failed, passed, running, strict)
+	}
+	settlement.Failed.Count, settlement.Failed.Checks = 1, []string{"test"}
+	failed, passed, _, _ = windowCheckResults(reduceWindowChecks(nil, settlement))
+	if !slices.Equal(failed, []string{"test"}) || len(passed) != 0 {
+		t.Fatalf("legacy failed-group control did not change the verdict: failed=%v passed=%v", failed, passed)
+	}
+}
+
+func TestAnUnfinishedRunIsNoPassForTheWindowInAnyGroup(t *testing.T) {
+	t.Parallel()
+	earlier, err := decodeLegacyWindowSettlement(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unfinished := earlier
+	if err := json.Unmarshal([]byte(`{"kind":"checks","generation":1,"snapshot":"older","check_runs":[{"name":"test","id":101,"conclusion":"success","app_id":15368}]}`), &earlier); err != nil {
+		t.Fatal(err)
+	}
+	if _, passed, _, _ := windowCheckResults(earlier); !slices.Equal(passed, []string{"test"}) {
+		t.Fatalf("the earlier event passes %v, want test, or this test proves nothing", passed)
+	}
+	for _, group := range []string{"failed", "cancelled", "skipped", "passed"} {
+		in := unfinished
+		if err := json.Unmarshal([]byte(`{"kind":"checks","generation":2,"snapshot":"newer","check_runs":[{"name":"test","id":110,"app_id":15368}],"`+group+`":{"count":1,"checks":["test"]}}`), &in); err != nil {
+			t.Fatal(err)
+		}
+		if in.Failed.Count+in.Cancelled.Count+in.Skipped.Count+in.Passed.Count != 1 {
+			t.Fatalf("the newer event holds %+v, want one check in the group %s, or this test proves nothing", in, group)
+		}
+		for _, afterAPass := range []bool{false, true} {
+			held := &earlier
+			if !afterAPass {
+				held = nil
+			}
+			_, passed, _, strict := windowCheckResults(reduceWindowChecks(held, in))
+			if len(passed) != 0 || len(strict) != 0 {
+				t.Errorf("in the group %s, after a pass of run 101 %t: the window passes %v and %v, want neither: run 110 has no conclusion", group, afterAPass, passed, strict)
+			}
+		}
 	}
 }

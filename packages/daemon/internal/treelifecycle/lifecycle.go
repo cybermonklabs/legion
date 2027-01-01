@@ -33,20 +33,8 @@ var (
 	ErrCleanupReserved = wait.New("tree cleanup is reserved")
 	ErrLifecycleAbsent = errors.New("tree lifecycle is absent")
 	ErrLifecycleClosed = errors.New("tree cleanup is confirmed")
-	ErrEpochStale      = errors.New("tree lifecycle epoch is stale")
 	ErrAuthorityHeld   = errors.New("tree lifecycle is open under another authority")
 )
-
-type staleEpochError struct {
-	tree           string
-	epoch, current uint64
-}
-
-func (e staleEpochError) Error() string {
-	return fmt.Sprintf("check work of tree %s: bound epoch %d is stale; current is %d", e.tree, e.epoch, e.current)
-}
-
-func (staleEpochError) Unwrap() error { return ErrEpochStale }
 
 func scan(row pgx.Row) (Lifecycle, error) {
 	var lifecycle Lifecycle
@@ -119,16 +107,17 @@ func Open(ctx context.Context, tx pgx.Tx, project, tree string, authority Author
 	if authority != AuthorityWorkflow && authority != AuthorityOperator {
 		return Lifecycle{}, fmt.Errorf("open tree lifecycle %s: invalid authority %q", tree, authority)
 	}
-	if err := treelock.RequireTrees(ctx, tx, tree); err != nil {
-		return Lifecycle{}, fmt.Errorf("open tree lifecycle %s: %w", tree, err)
-	}
 	lifecycle, err := read(ctx, tx, project, tree)
 	if errors.Is(err, pgx.ErrNoRows) {
-		_, err := tx.Exec(ctx, `insert into tree_lifecycles (project, tree, epoch, authority) values ($1, $2, 1, $3)`, project, tree, string(authority))
-		if err != nil {
-			return Lifecycle{}, fmt.Errorf("create tree lifecycle %s: %w", tree, err)
+		created, insertErr := tx.Exec(ctx, `insert into tree_lifecycles (project, tree, epoch, authority)
+			values ($1, $2, 1, $3) on conflict (project, tree) do nothing`, project, tree, string(authority))
+		if insertErr != nil {
+			return Lifecycle{}, fmt.Errorf("create tree lifecycle %s: %w", tree, insertErr)
 		}
-		return Lifecycle{Project: project, Tree: tree, Epoch: 1, Authority: authority, Created: true}, nil
+		if created.RowsAffected() != 0 {
+			return Lifecycle{Project: project, Tree: tree, Epoch: 1, Authority: authority, Created: true}, nil
+		}
+		lifecycle, err = read(ctx, tx, project, tree)
 	}
 	if err != nil {
 		return Lifecycle{}, fmt.Errorf("read tree lifecycle %s: %w", tree, err)
@@ -147,6 +136,10 @@ func Open(ctx context.Context, tx pgx.Tx, project, tree string, authority Author
 		if err != nil {
 			return Lifecycle{}, fmt.Errorf("open next tree lifecycle %s: %w", tree, err)
 		}
+		// Each claim still in the tree joined an earlier lifetime; its admission clears the mark.
+		if _, err := tx.Exec(ctx, `update claims set tree_left = true where project = $1 and tree = $2`, project, tree); err != nil {
+			return Lifecycle{}, fmt.Errorf("mark the claims of the earlier lifetime of tree %s: %w", tree, err)
+		}
 		return lifecycle, nil
 	}
 	if lifecycle.Authority != authority {
@@ -155,36 +148,36 @@ func Open(ctx context.Context, tx pgx.Tx, project, tree string, authority Author
 	return lifecycle, nil
 }
 
-func BindWork(ctx context.Context, tx pgx.Tx, project, tree string) (uint64, error) {
-	if err := treelock.RequireTrees(ctx, tx, tree); err != nil {
-		return 0, fmt.Errorf("bind work of tree %s: %w", tree, err)
-	}
+// BindWork reads the open lifecycle that work of tree joins. Its authority says whether the
+// operator holds the tree, which the claim keeps (supervise.Claim.OperatorTree).
+func BindWork(ctx context.Context, tx pgx.Tx, project, tree string) (Lifecycle, error) {
+	// Binding and cleanup both lock this lifecycle row before changing custody.
 	lifecycle, err := read(ctx, tx, project, tree)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return 0, fmt.Errorf("bind work of tree %s: %w", tree, ErrLifecycleAbsent)
+		return Lifecycle{}, fmt.Errorf("bind work of tree %s: %w", tree, ErrLifecycleAbsent)
 	}
 	if err != nil {
-		return 0, fmt.Errorf("bind work of tree %s: %w", tree, err)
+		return Lifecycle{}, fmt.Errorf("bind work of tree %s: %w", tree, err)
 	}
 	if lifecycle.CleanupStarted {
 		if lifecycle.CleanupConfirmedAt.IsZero() {
-			return 0, fmt.Errorf("bind work of tree %s: %w", tree, ErrCleanupReserved)
+			return Lifecycle{}, fmt.Errorf("bind work of tree %s: %w", tree, ErrCleanupReserved)
 		}
-		return 0, fmt.Errorf("bind work of tree %s: %w", tree, ErrLifecycleClosed)
+		return Lifecycle{}, fmt.Errorf("bind work of tree %s: %w", tree, ErrLifecycleClosed)
 	}
-	return lifecycle.Epoch, nil
+	return lifecycle, nil
 }
 
-func CheckWork(ctx context.Context, tx pgx.Tx, project, tree string, epoch uint64) error {
-	if epoch == 0 {
-		return fmt.Errorf("check work of tree %s: unbound lifecycle epoch", tree)
-	}
-	bound, err := BindWork(ctx, tx, project, tree)
+// CheckWork refuses work of a claim that joined tree under the other authority: the tree it joined
+// was cleaned up and the tree is open again for someone else.
+func CheckWork(ctx context.Context, tx pgx.Tx, project, tree string, operator bool) error {
+	lifecycle, err := BindWork(ctx, tx, project, tree)
 	if err != nil {
 		return err
 	}
-	if bound != epoch {
-		return staleEpochError{tree: tree, epoch: epoch, current: bound}
+	if (lifecycle.Authority == AuthorityOperator) != operator {
+		return fmt.Errorf("check work of tree %s: the claim joined it under the other authority, and it is now open under %s: %w",
+			tree, lifecycle.Authority, ErrLifecycleClosed)
 	}
 	return nil
 }

@@ -2,19 +2,26 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
@@ -91,6 +98,127 @@ func TestGatedStepsPublishWithoutADispatchClientIsRefused(t *testing.T) {
 	}
 }
 
+// rosterOfOne is a Dispatch whose project lists one open issue handed to the daemon, and no
+// outside grant.
+type rosterOfOne struct {
+	*dispatch.HTTPClient
+	listed dispatch.IssueSummary
+}
+
+func (c rosterOfOne) ListIssues(context.Context, string, []string) ([]dispatch.IssueSummary, error) {
+	return []dispatch.IssueSummary{c.listed}, nil
+}
+
+func (rosterOfOne) OutsideTaskGrants(context.Context, string) ([]dispatch.OutsideTaskGrant, error) {
+	return nil, &dispatch.Error{Status: http.StatusNotFound}
+}
+
+// Dispatch refuses the close of an issue whose selected tasks are finished with 409
+// CLOSE_CHECK_PENDING while the project's gated steps make a check after the merge count. The
+// daemon's publish of its configured gated steps can end that hold, and Dispatch's write of them
+// changes no issue's revision and publishes no event of the issue (project.updated alone). So once
+// Dispatch takes the publish, the daemon asks for a read of the task roster, and the pass that read
+// gives the issue sends the refused close again, at the same revision, which Dispatch now closes.
+func TestAGatedStepsPublishSendsTheCloseItsOldStepsHeldAgain(t *testing.T) {
+	t.Parallel()
+	const project, issue = "LEGION", "LEGION-208"
+	const path = "/api/v2/issues/" + issue
+	var mu sync.Mutex
+	snapshot := settledTaskSnapshot(project, issue)
+	snapshot.Revision = 15
+	var closeRequests []dispatch.CloseRequest
+	var published [][]string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case req.Method == http.MethodGet && req.URL.Path == path+"/workflow":
+			_ = json.NewEncoder(w).Encode(snapshot)
+		case req.Method == http.MethodPatch && req.URL.Path == "/api/v2/projects/"+project:
+			var patch struct {
+				GatedSteps []string `json:"gated_steps"`
+			}
+			if err := json.NewDecoder(req.Body).Decode(&patch); err != nil {
+				t.Errorf("read the gated steps' publish: %v", err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			published = append(published, patch.GatedSteps)
+			_ = json.NewEncoder(w).Encode(map[string]string{"key": project})
+		case req.Method == http.MethodPost && req.URL.Path == path+"/close":
+			var request dispatch.CloseRequest
+			if err := json.NewDecoder(req.Body).Decode(&request); err != nil {
+				t.Errorf("read the close request: %v", err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			closeRequests = append(closeRequests, request)
+			if len(published) == 0 {
+				w.WriteHeader(http.StatusConflict)
+				_ = json.NewEncoder(w).Encode(map[string]string{"code": "CLOSE_CHECK_PENDING", "error": "d1 has no standing pass"})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(dispatch.CloseRecord{Issue: issue, RequestID: request.RequestID,
+				ExpectedRevision: request.ExpectedRevision, Outcome: "closed", Revision: request.ExpectedRevision + 1})
+		default:
+			t.Errorf("unexpected Dispatch request %s %s", req.Method, req.URL.String())
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(server.Close)
+	client := dispatch.New(server.URL, api.DaemonAPIVersion(), nil)
+	roster := rosterOfOne{HTTPClient: client, listed: dispatch.IssueSummary{Key: issue, Status: "in_progress", HandedOver: true, LastSeq: 15}}
+	st := openOutboxStore(t, isolatedOutboxPool(t))
+	work := &workflowRuntime{pool: st.Pool(), bootStore: st, records: record.NewStore(), dispatch: roster, dispatchProject: project,
+		log: quietLogger(), requestClose: client.RequestClose}
+	queue, err := newTaskIssueQueue(work, roster, func(ctx context.Context, current dispatch.WorkflowSnapshot) error {
+		return work.applyTaskSnapshot(ctx, current, client, nil)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	requests := func() []dispatch.CloseRequest {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]dispatch.CloseRequest(nil), closeRequests...)
+	}
+
+	if err := queue.reconcile(t.Context(), intake.IssueHint{Issue: issue, Revision: 15, Reload: true}); err != nil {
+		t.Fatalf("the pass whose close Dispatch refused: %v", err)
+	}
+	if got := requests(); len(got) != 1 || got[0].ExpectedRevision != 15 {
+		t.Fatalf("the premise: close requests %+v, want one at revision 15", got)
+	}
+
+	runner := &outbox{dispatch: roster, requestRoster: queue.requestRoster,
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
+	row := mustOutboxRow(t, project, record.GatedStepsPublish{Project: project, Steps: []record.DesignStep{record.DesignStepCriteria}}, time.Now())
+	if err := runner.execute(t.Context(), row); err != nil {
+		t.Fatalf("the gated steps' publish: %v", err)
+	}
+	mu.Lock()
+	sent := slices.Clone(published)
+	mu.Unlock()
+	if want := [][]string{{"criteria"}}; !reflect.DeepEqual(sent, want) {
+		t.Fatalf("the premise: Dispatch was sent the gated steps %v, want %v", sent, want)
+	}
+	select {
+	case <-queue.roster:
+	default:
+		t.Fatal("Dispatch took the gated steps' publish and the daemon asked no read of the task roster: no pass sends the close " +
+			"Dispatch refused for a check the old steps counted, and the issue stays open until its next event")
+	}
+
+	if err := queue.readRoster(t.Context()); err != nil {
+		t.Fatalf("the roster read the publish asked: %v", err)
+	}
+	testwait.Eventually(t, "the roster pass's close request", func() bool { return len(requests()) == 2 })
+	if got := requests(); got[1].ExpectedRevision != 15 || got[1].RequestID != got[0].RequestID {
+		t.Fatalf("close requests %+v, want the refused request sent again at revision 15 under its own request id", got)
+	}
+}
+
 func TestTheRoutersNotFoundIsAWaitOnlyForAKindThatWaitsForItsRoute(t *testing.T) {
 	t.Parallel()
 	now := time.Now()
@@ -99,20 +227,21 @@ func TestTheRoutersNotFoundIsAWaitOnlyForAKindThatWaitsForItsRoute(t *testing.T)
 		name  string
 		row   record.OutboxRow
 		route string
+		code  string
 		waits bool
 	}{
-		{name: "a step record", waits: true, route: "PUT /api/v1/issues/LEGION-208/steps/1f2e3d4c-5b6a-5978-8a9b-0c1d2e3f4a5b",
+		{name: "a step record", waits: true, code: "NO_ROUTE", route: "PUT /api/v2/issues/LEGION-208/steps/1f2e3d4c-5b6a-5978-8a9b-0c1d2e3f4a5b",
 			row: mustOutboxRow(t, "LEGION-208", record.StepRecord{ID: "1f2e3d4c-5b6a-5978-8a9b-0c1d2e3f4a5b", Task: "default", Step: 2,
 				Kind: "step", Role: "implementer", Type: "implementation", Agent: "legion-legion-legion-208-implementer", Generation: 1,
 				StartedAt: &started}, now)},
-		{name: "a plan record", waits: true, route: "PUT /api/v1/issues/LEGION-208/plans/5d6e7f80-91a2-5b3c-8d4e-5f6a7b8c9d0e",
+		{name: "a plan record", waits: true, code: "NO_ROUTE", route: "PUT /api/v2/issues/LEGION-208/plans/5d6e7f80-91a2-5b3c-8d4e-5f6a7b8c9d0e",
 			row: mustOutboxRow(t, "LEGION-208", record.PlanRecord{ID: "5d6e7f80-91a2-5b3c-8d4e-5f6a7b8c9d0e", Generation: 1, Source: "default",
 				Tasks: []record.PlanRecordTask{{ID: "default", Steps: []string{"implementer"}}}}, now)},
-		{name: "the gated steps' publication", route: "PUT /api/v1/projects/LEGION/gated-steps",
+		{name: "the gated steps' publication", code: "NO_ROUTE", route: "PATCH /api/v2/projects/LEGION",
 			row: mustOutboxRow(t, "LEGION", record.GatedStepsPublish{Project: "LEGION", Steps: []record.DesignStep{record.DesignStepSpec}}, now)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			noRoute := &dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "no route for " + tc.route}
+			noRoute := &dispatch.Error{Status: http.StatusNotFound, Code: tc.code, Message: "no route for " + tc.route}
 			err := (&outbox{dispatch: &outboxDispatch{gatedStepsErr: noRoute, recordErr: noRoute}, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}).execute(context.Background(), tc.row)
 			var refusal *dispatch.Error
 			switch {

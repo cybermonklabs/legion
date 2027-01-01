@@ -1,4 +1,4 @@
-//go:build memory
+//go:build memory && testhooks
 
 package main
 
@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
@@ -71,7 +72,7 @@ func mediumMemorySeed(t *testing.T) *storetest.Built {
 			if err := database.EnsureMeaningVectorPartitions(ctx); err != nil {
 				return err
 			}
-			built, err := database.BuildMeaningVectorIndexes(ctx)
+			built, err := database.BuildMeaningVectorIndexes(ctx, store.GraphBuildBudget{})
 			if err != nil {
 				return err
 			}
@@ -126,14 +127,14 @@ func withMemorySeedRouter(database *store.Store, seed func(http.Handler) error) 
 		}
 	}()
 
-	app, err := routes.BuildAppContext(appContextOptions(boot, routes.AppContextOptions{
+	appCtx, err := routes.BuildAppContext(appContextOptions(boot, routes.AppContextOptions{
 		Store: database, People: people, Sessions: sessions, SigningKey: signingKey,
 		Identity: identity, Events: broker, Docs: documents, Lifetime: lifetime,
 	}))
 	if err != nil {
 		return fmt.Errorf("build the memory seed router: %w", err)
 	}
-	handler, background := routes.New(app, roles.All)
+	handler, background := routes.New(appCtx, app.MountAPI, roles.All)
 	waitBackground = background.Wait
 	return seed(handler)
 }
@@ -164,16 +165,9 @@ func (h *memoryHarness) buildSnapshotFixture(t *testing.T, documentIndexSlot cha
 		return
 	}
 	began := time.Now()
-	drained := 0
-	for {
-		taken, err := h.database.DrainSearchItemsQueue(ctx, dispatchversions.HeadForm)
-		if err != nil {
-			t.Fatalf("project the snapshot's search items: %v", err)
-		}
-		drained += taken
-		if taken < store.SearchItemsQueueBatch {
-			break
-		}
+	drained, err := h.database.DrainSearchItemsQueue(ctx, dispatchversions.HeadForm)
+	if err != nil {
+		t.Fatalf("project the snapshot's search items: %v", err)
 	}
 	t.Logf("search items after a snapshot build: drained %d queued writes in %s", drained, time.Since(began))
 }

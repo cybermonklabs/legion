@@ -135,7 +135,7 @@ var legionCommands = [][]string{
 	{"version"},
 	{"config"}, {"config", "check"}, {"config", "reference"},
 	{"start"}, {"stop"}, {"state"}, {"rank-readers"}, {"legions"}, {"status"},
-	{"issue"}, {"issue", "status"}, {"issue", "confirm-pod-release"}, {"issue", "pod-release-records"},
+	{"issue"},
 	{"restart"},
 	{"claims"}, {"claims", "spawn"}, {"claims", "deliver"},
 	{"claims", "stop"}, {"claims", "retry"}, {"claims", "compact"},
@@ -146,7 +146,8 @@ var legionCommands = [][]string{
 	{"controller"}, {"controller", "start"},
 	{"intake"}, {"intake", "replay"}, {"intake", "discard"},
 	{"review-read"}, {"review-read", "file"}, {"review-read", "diff"}, {"review-read", "ls"},
-	{"merge-history-report"}, {"reopened-report"},
+	{"ci-history"},
+	{"reopened-report"},
 	{"tree-waits"},
 	{"working-copy"},
 }
@@ -232,6 +233,22 @@ func TestCobraBuiltinsRefuseAWordTheyDoNotKnow(t *testing.T) {
 		code, stdout, stderr := legionRun(t, tc.args...)
 		if code != tc.code || !strings.Contains(stderr, tc.stderr) || (code == 0 && (stdout == "" || stderr != "")) {
 			t.Errorf("legion %s = %d, stdout %.80q, stderr %q; want %d and stderr holding %q", strings.Join(tc.args, " "), code, stdout, stderr, tc.code, tc.stderr)
+		}
+	}
+}
+
+func TestIssueStatusFormsAreRefused(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"issue", "status", "DEMO-1", "todo"}, "legion issue: unknown command \"status\" for \"legion issue\"\nRun 'legion issue --help' for usage.\n"},
+		{[]string{"status", "DEMO-1", "todo"}, "legion status: name one team (got 2 words)\nRun 'legion status --help' for usage.\n"},
+	} {
+		code, stdout, stderr := legionRun(t, tc.args...)
+		if code != 2 || stdout != "" || stderr != tc.want {
+			t.Errorf("legion %s = %d, stdout %q, stderr %q; want 2 and %q", strings.Join(tc.args, " "), code, stdout, stderr, tc.want)
 		}
 	}
 }

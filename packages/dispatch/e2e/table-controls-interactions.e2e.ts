@@ -4,7 +4,7 @@
  *  @stack real seeds enough live rows to fill and scroll the lists and their pickers, then checks
  *  focus and layout as writes, held reads, and live updates change the rows and controls the
  *  reader can reach */
-import { IDEMPOTENCY_KEY_COMMITTED, ISSUE_STATUSES } from "@legion/contracts";
+import { ISSUE_STATUSES } from "@legion/contracts";
 import type { JSHandle, Locator, Request, Route } from "@playwright/test";
 import { CONTROL, NARROW_BELOW } from "../web/src/components/control-names";
 import { presetPath } from "../web/src/features/issue-page/issue-address";
@@ -27,7 +27,7 @@ import {
   resolveAsk,
   resolveComment,
 } from "./api";
-import { openAskRecipients, pressMenuItem } from "./ask-card";
+import { openCardRecipients, pressMenuItem } from "./ask-card";
 import { seedDeliverySettings } from "./delivery-seed";
 import { connectedDot, documentEditor } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
@@ -43,7 +43,8 @@ import {
   rowControls,
 } from "./filters";
 import { focusHolder } from "./focus";
-import { nextFrames, settledScrollTop } from "./frames";
+import { discardPending, refuseChanges, seedQueued } from "./foot-floats";
+import { nextFrames, resizeTo, settledScrollTop } from "./frames";
 import { functionInPage } from "./function-in-page";
 import { drawer, peekTrigger, seedAsk } from "./inbox-drawer";
 import { hidePhoneOptions, showPhoneOptions } from "./inbox-filter";
@@ -67,6 +68,7 @@ import { gotoIssue, presetChooser, presetMenu } from "./issue-page";
 import { withIssuePage } from "./issue-page-option";
 import { rowSnooze } from "./keyboard-inbox";
 import { modKey } from "./keyboard-palette";
+import { inboxRead } from "./pick-writes";
 import { hasReadingPane, isPhone } from "./reading-pane";
 import { navigateInApp } from "./sends";
 import { expandedState, settledState, settledValue } from "./settled";
@@ -95,6 +97,7 @@ import {
   WHEEL_STILL_FRAMES,
 } from "./table-controls-real";
 import { expect, type Page, test } from "./test";
+import { asUser } from "./users";
 
 async function seedLongInbox(): Promise<void> {
   await createProject({ key: "CORE", name: "Core" });
@@ -247,7 +250,7 @@ async function chipsLeaveLine(row: Locator, where: string): Promise<boolean> {
   // The trigger's count was waited for above, so the bar is drawn, and it takes its layout from
   // its own width before it first paints: the width read here is the one it chose by.
   const width = await row.evaluate((node) => node.getBoundingClientRect().width);
-  if (width >= NARROW_BELOW) return false;
+  if (!isPhone(page) && width >= NARROW_BELOW) return false;
   await expect(
     control(row, CONTROL.chip),
     `${where}: chips stand in the narrow bar's line`
@@ -846,7 +849,11 @@ test("no press in the shared controls drops the keyboard focus onto the page, at
     let where = `Inbox at ${at}`;
     const thread = await createIssue({ project: "CORE", title: `Nightly mirror at ${at}` });
     await seedCommentThread(thread.key, "Is the nightly job still at 02:00?", "It moved to 03:00.");
-    await page.goto("/");
+    await page.goto("/?show=inbox");
+    await expect(
+      main.locator('[data-inbox-row^="reply:"]').filter({ hasText: thread.title }),
+      `${where}: the fresh view does not list its unread thread`
+    ).toHaveCount(1);
     const moreOfBar = row.getByRole("button", { exact: true, name: "More" });
     const options = row.getByRole("button", { exact: true, name: "Inbox options" });
     const phone = isPhone(page);
@@ -910,6 +917,21 @@ test("no press in the shared controls drops the keyboard focus onto the page, at
         firstInPanel,
         "the panel's chip now at its place"
       );
+      // Taking a chip off is the reader choosing a view, and the Inbox keeps the view each
+      // reader chooses for their browser (`web/src/features/inbox/remembered-view.ts`), so the
+      // plain address every width here opens would open narrowed by the width before it. Clear
+      // filters is the reader's own way back, and its press belongs in this sweep as much as
+      // the rest.
+      await page.keyboard.press("Escape");
+      await expect(
+        morePanel,
+        `${where}: Escape left the panel of +N more open after the chip went`
+      ).toHaveCount(0);
+      const clearChips = row.getByRole("button", { exact: true, name: "Clear filters" });
+      await clearChips.focus();
+      await page.keyboard.press("Enter");
+      await expect(more, `${where}: Clear filters left +N more up`).toHaveCount(0);
+      await focusOn(where, "Enter on Clear filters", control(row, CONTROL.panelTrigger), "Filter");
     }
 
     where = `project List at ${at}`;
@@ -940,29 +962,29 @@ test("no press in the shared controls drops the keyboard focus onto the page, at
       await expect(button, `${where}: ${step} on page ${last} is still pressable`).toBeDisabled();
     }
 
-    const first = await page.locator("[data-issue-row]").first().getAttribute("data-issue-row");
-    const box = page.getByRole("checkbox", { exact: true, name: `Select ${first}` });
+    const second = await page.locator("[data-issue-row]").nth(1).getAttribute("data-issue-row");
+    const box = page.getByRole("checkbox", { exact: true, name: `Select ${second}` });
     await box.focus();
     await page.keyboard.press("Space");
-    await expect(box, `${where}: Space did not mark ${first}`).toBeChecked();
+    await expect(box, `${where}: Space did not mark ${second}`).toBeChecked();
     const bar = page.getByRole("toolbar", { name: "Selected issues" });
-    const takeOut = bar.getByRole("button", { exact: true, name: "Take out of epic" });
+    const startMarked = bar.getByRole("button", { exact: true, name: "Start next" });
     const writes = await holdIssueWrites();
-    await takeOut.focus();
+    await startMarked.focus();
     await page.keyboard.press("Enter");
     await expect(
-      takeOut,
-      `${where}: Take out of epic is pressable while its write is out`
+      startMarked,
+      `${where}: the bar's Start next is pressable while its write is out`
     ).toBeDisabled();
     await focusOn(
       where,
-      "Enter on Take out of epic, while its write is out",
-      takeOut,
-      `"Take out of epic"`
+      "Enter on the bar's Start next, while its write is out",
+      startMarked,
+      `the bar's "Start next"`
     );
     writes.release();
     await expect(bar, `${where}: the write landed and left the bar up`).toHaveCount(0);
-    await focusOn(where, "Take out of epic's write landed", box, `"Select ${first}"`);
+    await focusOn(where, "the write of the bar's Start next landed", box, `"Select ${second}"`);
     await writes.stop();
 
     const offering = page
@@ -1007,7 +1029,6 @@ test("no press in the shared controls drops the keyboard focus onto the page, at
     await page.keyboard.press("Enter");
     const filters = page.getByRole("dialog", { name: "Filter" });
     await expect(filters, `${where}: Enter on Filter opened no panel`).toBeVisible();
-    const author = filters.getByRole("searchbox", { name: "Author" });
     const lastChip = filters.getByRole("button", { name: REMOVE_CHIP }).last();
     const panelSteps = [
       {
@@ -1016,7 +1037,13 @@ test("no press in the shared controls drops the keyboard focus onto the page, at
         next: filters.getByRole("button", { exact: true, name: "Status" }),
         nextName: "the Status menu",
       },
-      { menu: "Status", option: "Todo", next: lastChip, nextName: "the panel's last chip" },
+      {
+        menu: "Status",
+        option: "Todo",
+        next: filters.getByRole("button", { exact: true, name: "Author" }),
+        nextName: "the Author menu",
+      },
+      { menu: "Author", option: "alice", next: lastChip, nextName: "the panel's last chip" },
     ] as const;
     for (const { menu, option, next, nextName } of panelSteps) {
       const opener = filters.getByRole("button", { exact: true, name: menu });
@@ -1033,10 +1060,6 @@ test("no press in the shared controls drops the keyboard focus onto the page, at
       ).toHaveCount(0);
       await focusOn(where, `Enter on the ${menu} menu's ${option}`, next, nextName);
     }
-    await author.fill("alice");
-    await page.keyboard.press("Enter");
-    await expect(author, `${where}: Enter on the Author box left it drawn`).toHaveCount(0);
-    await focusOn(where, "Enter on the Author box", lastChip, "the panel's last chip");
   }
   expect(wrong, wrong.join("; ")).toEqual([]);
 });
@@ -1053,8 +1076,9 @@ test("no page-own press on the project List, the Artifacts tab or the Inbox's re
     content: "# plan.md\n\nThe rollout plan.\n",
     name: "plan.md",
   });
-  const listFirst = await createIssue({ project: "CORE", title: "Epic member one" });
-  const listSecond = await createIssue({ project: "CORE", title: "Epic member two" });
+  await seedQueued("CORE", "First in the queue");
+  const refused = await seedQueued("CORE", "Second in the queue");
+  await refuseChanges(page, refused.key);
   const main = page.getByTestId("main-content");
   const lost: string[] = [];
   const after = async (where: string, press: string) => {
@@ -1096,34 +1120,23 @@ test("no page-own press on the project List, the Artifacts tab or the Inbox's re
       await snooze.focus();
       await pickFromList(snooze, "Later today");
       await expect(inboxRow(page, snoozed), `${inbox}: the snooze kept its row`).toHaveCount(0);
-      await after(inbox, "a Snooze pick in the reading column's head");
+      await after(inbox, "a Snooze pick in the open card's head");
     }
 
     let where = `project List at ${at}`;
-    const keyCommitted = async (route: Route) => {
-      if (route.request().method() !== "POST") return route.fallback();
-      return route.fulfill({
-        json: { code: IDEMPOTENCY_KEY_COMMITTED, error: "the key's write was made" },
-        status: 409,
-      });
-    };
-    await page.route("**/api/v1/issues", keyCommitted);
     await openIssuesTab(page, "CORE", "List");
-    await main.getByRole("checkbox", { exact: true, name: `Select ${listFirst.key}` }).check();
-    await main.getByRole("checkbox", { exact: true, name: `Select ${listSecond.key}` }).check();
-    await page.getByRole("button", { exact: true, name: "New epic from these" }).click();
+    await main.getByRole("checkbox", { exact: true, name: `Select ${refused.key}` }).check();
     await page
-      .getByRole("dialog", { name: "Name the new epic" })
-      .getByRole("textbox", { name: "Name" })
-      .fill(`The unanswered epic at ${at}`);
-    await page.getByRole("button", { exact: true, name: "Create epic" }).click();
-    const epicNotice = main.getByText(/The selected issues have not been moved/);
-    await expect(epicNotice, `${where}: no unanswered-epic notice`).toBeVisible();
-    await epicNotice.getByRole("button", { exact: true, name: "Dismiss" }).focus();
+      .getByRole("toolbar", { name: "Selected issues" })
+      .getByRole("button", { exact: true, name: "Start next" })
+      .click();
+    const interrupted = main.getByRole("region", { exact: true, name: "Interrupted table action" });
+    await expect(interrupted, `${where}: no interrupted Start next`).toBeVisible();
+    await interrupted.getByRole("button", { exact: true, name: "Dismiss" }).focus();
     await page.keyboard.press("Enter");
-    await expect(epicNotice).toHaveCount(0);
-    await after(where, "Enter on the unanswered epic's Dismiss");
-    await page.unroute("**/api/v1/issues", keyCommitted);
+    await expect(interrupted).toHaveCount(0);
+    await after(where, "Enter on the interrupted Start next's Dismiss");
+    await discardPending(page);
 
     where = `Artifacts tab at ${at}`;
     await page.goto(`/issues/${issue}/artifacts`);
@@ -1181,7 +1194,7 @@ test("Tab and Escape never leave a panel for the page behind it, in a dialog or 
   await viewTrigger.click();
   const viewMenu = page.getByRole("dialog", { name: "View" });
   await expect(viewMenu).toHaveCount(1);
-  const lastChoice = viewMenu.getByRole("group").last().locator('input[type="radio"]:checked');
+  const lastChoice = viewMenu.getByRole("radiogroup").last().getByRole("radio", { checked: true });
   await tabOutOf(lastChoice);
   await expect(
     viewMenu,
@@ -1292,7 +1305,7 @@ test("the search bar's key over an open shared panel closes the panel first, and
 test("a filter panel cut to a short window scrolls to its last control @firefox @webkit", async ({
   page,
 }) => {
-  await page.setViewportSize({ height: 340, width: 1440 });
+  await page.setViewportSize({ height: 300, width: 1440 });
   await seedAsk("Which lease holds?");
   await page.goto("/");
   const main = page.getByTestId("main-content");
@@ -1300,14 +1313,15 @@ test("a filter panel cut to a short window scrolls to its last control @firefox 
   const panel = await openFilterPanel(page, main);
   const measured = await panel.evaluate((node) => ({
     client: node.clientHeight,
-    cut: (node as HTMLElement).style.maxHeight,
     holds: node.scrollHeight,
   }));
   const under = await trigger.boundingBox();
   console.log(
-    `Filter panel at 1440x340, under a trigger at ${under?.y}-${(under?.y ?? 0) + (under?.height ?? 0)} px: cut to ${measured.cut || "nothing"}, ${measured.client} px shown of ${measured.holds}`
+    `Filter panel at 1440x300, under a trigger at ${under?.y}-${(under?.y ?? 0) + (under?.height ?? 0)} px: ${measured.client} px shown of ${measured.holds}`
   );
-  expect(measured.cut, "the window is not short enough to cut the Filter panel").not.toBe("");
+  expect(measured.holds, "the window is not short enough to cut the Filter panel").toBeGreaterThan(
+    measured.client
+  );
   const wrong: string[] = [];
 
   await panel.scrollIntoViewIfNeeded();
@@ -1345,6 +1359,189 @@ test("a filter panel cut to a short window scrolls to its last control @firefox 
     wrong.push(`the focused Assignee filter is out of sight: ${shown.place}`);
   await last.dispose();
   expect(wrong, wrong.join("; ")).toEqual([]);
+});
+
+// SLOW(>=2s): a column's filter on the List and the search bar's, each opened in a window cut low.
+// If this test fails because it is brittle, delete it.
+test("a panel with no room under its trigger opens over it, and one with room on neither side is cut to the roomier side, never laid on its trigger @firefox @webkit", async ({
+  page,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  await createIssue({ project: "CORE", title: "Row of the table" });
+  const shortenUnder = async (trigger: Locator) => {
+    const at = await trigger.boundingBox();
+    if (at === null) throw new Error("the trigger is not on screen");
+    await resizeTo(page, { height: Math.ceil(at.y + at.height + 40), width: 1440 });
+  };
+  const place = (trigger: Locator, panel: Locator) => async () => {
+    const at = await trigger.boundingBox();
+    const box = await panel.boundingBox();
+    if (at === null || box === null) return "not drawn";
+    const over = box.y + box.height <= at.y ? "over its trigger" : "not over its trigger";
+    const cut = await panel.evaluate((node) => node.scrollHeight > node.clientHeight);
+    return `${over}, ${cut ? "cut" : "whole"}, ${box.y >= 7 ? "in" : "past the top of"} the window`;
+  };
+
+  await page.setViewportSize({ height: 900, width: 1440 });
+  await page.goto("/projects/CORE/issues");
+  const funnel = page.getByRole("button", { exact: true, name: "Filter Title" });
+  await shortenUnder(funnel);
+  await funnel.click();
+  const words = page.getByRole("dialog", { exact: true, name: "Filter Title" });
+  await expect.poll(place(funnel, words)).toBe("over its trigger, whole, in the window");
+  await funnel.click();
+  await expect(words, "a press on the open panel's trigger left it open").toHaveCount(0);
+
+  await resizeTo(page, { height: 900, width: 1440 });
+  await page.keyboard.press(`${await modKey(page)}+k`);
+  const palette = page.getByRole("dialog", { name: "Search" });
+  await expect(palette).toBeVisible();
+  const filter = control(controlRow(palette), CONTROL.panelTrigger);
+  await shortenUnder(filter);
+  const filterPanel = await openFilterPanel(page, palette);
+  await expect.poll(place(filter, filterPanel)).toBe("over its trigger, cut, in the window");
+});
+
+async function projectListDrawn(page: Page, rows: number): Promise<void> {
+  const main = page.getByTestId("main-content");
+  await expect(main.getByTestId("issues-table-status")).toContainText("in Legion's queue");
+  await expect(
+    main.getByRole("table", { exact: true, name: "Project issues table" })
+  ).toHaveAttribute("aria-rowcount", String(rows + 1));
+  await expect(main.locator("[data-issue-row]").first()).toBeVisible();
+  await expect(main.getByText("Checking for an architecture…")).toHaveCount(0);
+  await settledValue(
+    "the place of the list's filter button and the height of the page",
+    async () => {
+      await nextFrames(page);
+      return control(controlRow(main), CONTROL.panelTrigger).evaluate((node) => [
+        node.getBoundingClientRect().top,
+        document.documentElement.scrollHeight,
+      ]);
+    },
+    { intervals: [0] }
+  );
+}
+
+// SLOW(>=2s): twenty issues seeded, and a panel opened in a window too low for one of its rows.
+// If this test fails because it is brittle, delete it.
+test("a panel with room for no row on either side of its trigger opens with its first control whole, as the page scrolls to give it that, at 390 @firefox @webkit", async ({
+  page,
+}) => {
+  await page.setViewportSize({ height: 664, width: 390 });
+  await createProject({ key: "CORE", name: "Core" });
+  for (let row = 0; row < 20; row++) await createIssue({ project: "CORE", title: `Row ${row}` });
+  await page.goto("/projects/CORE/issues");
+  await projectListDrawn(page, 20);
+  const main = page.getByTestId("main-content");
+  const trigger = control(controlRow(main), CONTROL.panelTrigger);
+  const at = await trigger.boundingBox();
+  if (at === null) throw new Error("the trigger is not on screen");
+  await page.evaluate((by) => window.scrollBy(0, by), Math.floor(at.y - 40));
+  const height = Math.ceil(at.height + 80);
+  await resizeTo(page, { height, width: 390 });
+  await trigger.evaluate((node: HTMLElement) => node.focus({ preventScroll: true }));
+  const before = await trigger.boundingBox();
+  if (before === null) throw new Error("the trigger is not on screen");
+  const rooms = [before.y, height - before.y - before.height].map(Math.round);
+  expect(Math.max(...rooms), "UNKNOWN: a side of the trigger has room for a row").toBeLessThan(48);
+  await page.keyboard.press("Enter");
+  const panel = page.getByRole("dialog", { name: /^Filter$/ });
+  await expect(panel).toBeVisible();
+  await expect
+    .poll(async () => {
+      const [box, first, button] = await Promise.all([
+        panel.boundingBox(),
+        panel.getByRole("button").first().boundingBox(),
+        trigger.boundingBox(),
+      ]);
+      if (box === null || first === null || button === null) return "not drawn";
+      const whole = first.y >= box.y && first.y + first.height <= box.y + box.height + 1;
+      const inWindow = box.y >= 7 && box.y + box.height <= height - 7;
+      const clear = box.y >= button.y + button.height || box.y + box.height <= button.y;
+      return `${whole ? "whole" : "cut"}, ${inWindow ? "in" : "past"} the window, ${clear ? "beside" : "over"} its trigger`;
+    })
+    .toBe("whole, in the window, beside its trigger");
+});
+
+// SLOW(>=2s): a person signs in first, and a list opens before the page has its people.
+test("a list whose rows come after it opens in a low window shows the first one whole, as the page scrolls to give it that, at 390 @firefox @webkit", async ({
+  browser,
+  page,
+}) => {
+  await (await asUser(browser, "bea@example.com")).close();
+  await page.setViewportSize({ height: 664, width: 390 });
+  await createProject({ key: "CORE", name: "Core" });
+  const people = Promise.withResolvers<void>();
+  await page.route(/\/api\/v2\/users(?:\?|$)/u, async (route) => {
+    await people.promise;
+    await route.continue();
+  });
+  await page.goto("/projects/CORE/access");
+  const button = page.getByRole("button", { exact: true, name: "Add people" });
+  const drawn = await button.boundingBox();
+  if (drawn === null) throw new Error("the button is not on screen");
+  const side = 65;
+  const height = Math.ceil(drawn.height + 2 * side);
+  await resizeTo(page, { height, width: 390 });
+  await button.evaluate(async (node: HTMLElement, above) => {
+    const from = window.scrollY;
+    const scrolled = new Promise((settled) =>
+      window.addEventListener("scroll", settled, { once: true })
+    );
+    window.scrollBy(0, node.getBoundingClientRect().top - above);
+    if (window.scrollY !== from) await scrolled;
+    node.focus({ preventScroll: true });
+  }, side);
+  await expect.poll(async () => Math.round((await button.boundingBox())?.y ?? 0)).toBe(side);
+  await page.keyboard.press("Enter");
+  const search = page.getByRole("combobox", { name: "Search people" });
+  await expect(search).toBeFocused();
+  const row = page.getByRole("option", { name: "bea@example.com" });
+  await expect(row).toHaveCount(0);
+
+  people.resolve();
+  await expect(row).toHaveCount(1);
+  await expect
+    .poll(() =>
+      page
+        .getByRole("option")
+        .first()
+        .evaluate((first) => {
+          const panel = first.closest("[data-anchored-panel]");
+          const head = panel?.querySelector("label");
+          if (panel === null || head === null || head === undefined) return "not drawn";
+          const [line, box] = [first.getBoundingClientRect(), panel.getBoundingClientRect()];
+          const whole =
+            line.top >= head.getBoundingClientRect().bottom - 1 && line.bottom <= box.bottom + 1;
+          const inWindow = box.top >= 7 && box.bottom <= window.innerHeight - 7;
+          return `${whole ? "whole" : "cut"}, ${inWindow ? "in" : "past"} the window`;
+        })
+    )
+    .toBe("whole, in the window");
+});
+
+// SLOW(>=2s): twenty issues seeded, and a panel opened, scrolled past its trigger and closed.
+test("a panel stays in the window with the focus when the page scrolls its trigger out of it, and closes when its trigger is hidden, at 390 @firefox @webkit", async ({
+  page,
+}) => {
+  await page.setViewportSize({ height: 664, width: 390 });
+  await createProject({ key: "CORE", name: "Core" });
+  for (let row = 0; row < 20; row++) await createIssue({ project: "CORE", title: `Row ${row}` });
+  await page.goto("/projects/CORE/issues");
+  await projectListDrawn(page, 20);
+  const main = page.getByTestId("main-content");
+  const trigger = control(controlRow(main), CONTROL.panelTrigger);
+  const panel = await openFilterPanel(page, main);
+  const bottom = await trigger.evaluate((node) => node.getBoundingClientRect().bottom);
+  await page.evaluate((by) => window.scrollBy(0, by), bottom + 20);
+  await expect(trigger, "UNKNOWN: the page did not scroll the trigger out").not.toBeInViewport();
+  await expect(panel).toBeInViewport({ ratio: 1 });
+  await expect(panel.locator(":focus")).toHaveCount(1);
+  await controlRow(main).evaluate((row) => {
+    row.style.display = "none";
+  });
+  await expect(panel).toHaveCount(0);
 });
 
 // SLOW(>=2s): two surfaces, each with three questions seeded and one withdrawn by its asker.
@@ -1392,9 +1589,10 @@ test("an ask withdrawn while the reader types its answer in the Inbox's list tak
       .poll(() =>
         page.evaluate((id) => {
           const shown = document.querySelector(`[data-testid="ask-${id}"]`);
-          return (
-            shown === null || shown.querySelector('[data-testid="ask-resolution-badge"]') !== null
-          );
+          const head = shown
+            ?.closest(`[data-ask-card="${id}"]`)
+            ?.querySelector("[data-ask-card-head]");
+          return shown === null || head?.querySelector("[data-ask-state]") != null;
         }, withdrawn)
       )
       .toBe(true);
@@ -1556,9 +1754,9 @@ test("a pinned card unpinned on another device while its Unpin holds the focus h
   expect(wrong, wrong.join("; ")).toEqual([]);
 });
 
-// SLOW(>=2s): two free-text questions seeded and one snoozed from the reading column's head.
+// SLOW(>=2s): two free-text questions seeded and one snoozed from the open card's head.
 // If this test fails because it is brittle, delete it.
-test("a Snooze pick in the reading column's head takes none of the reader's next keys as text @webkit", async ({
+test("a Snooze pick in the open card's head takes none of the reader's next keys as text @webkit", async ({
   page,
 }) => {
   test.setTimeout(180_000);
@@ -1669,8 +1867,8 @@ const TEXT_BOXES = [
 ].join(", ");
 
 const PICK_LIST_GROUPS = [
-  ["Search", 2, false],
-  ["Issues and Inbox", 8, false],
+  ["Search", 3, false],
+  ["Issues and Inbox", 6, false],
   ["Agents", 2, false],
   ["Documents", 4, false],
   ["Issue properties and Settings", 6, true],
@@ -1684,13 +1882,14 @@ interface PickList {
   readonly value: () => Promise<string>;
   readonly word: string;
   readonly left: readonly (string | RegExp)[];
+  readonly key?: string;
   readonly picked: RegExp;
   readonly focusAfterPick?: Locator | null;
   readonly focusAfterEscape?: Locator;
+  readonly leave?: () => Promise<void>;
 }
 
 interface PickListSeed {
-  readonly member: string;
   readonly documented: string;
   readonly header: string;
   readonly snoozes: readonly {
@@ -1705,7 +1904,6 @@ async function seedPickLists(group: (typeof PICK_LIST_GROUPS)[number][0]): Promi
   const seed: PickListSeed = {
     documented: "",
     header: "",
-    member: "",
     priorities: [],
     snoozes: [],
   };
@@ -1756,17 +1954,6 @@ async function seedPickLists(group: (typeof PICK_LIST_GROUPS)[number][0]): Promi
     }
     case "Issues and Inbox": {
       await createProject({ key: "CORE", name: "Core" });
-      const epics: string[] = [];
-      for (const title of ["Lease epic", "Mirror epic", "Ledger epic"]) {
-        const epic = await createIssue({ project: "CORE", title });
-        await patchIssue(epic.key, { labels: ["epic"] });
-        epics.push(epic.key);
-      }
-      const member = await createIssue({
-        project: "CORE",
-        parent: epics[0],
-        title: "Handover step",
-      });
       const priorities: { ask: string; issue: string }[] = [];
       for (const width of [1440, 390]) {
         const owner = await createIssue({
@@ -1792,7 +1979,7 @@ async function seedPickLists(group: (typeof PICK_LIST_GROUPS)[number][0]): Promi
         const [after = "", bulk = "", row = ""] = ids;
         snoozes.push({ after, bulk, row });
       }
-      return { ...seed, member: member.key, priorities, snoozes };
+      return { ...seed, priorities, snoozes };
     }
   }
 }
@@ -1813,8 +2000,7 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
       .join("; ");
   const project = listTrigger(filters, "Project");
   const status = listTrigger(filters, "Status");
-  const moveTo = listTrigger(page, "Move to epic");
-  const mergeInto = listTrigger(page, "Merge into another epic");
+  const author = listTrigger(filters, "Author");
   const agent = agentRow(page, plannerSession.session_id);
   const issue = listTrigger(agent, "Choose issue");
   const version = listTrigger(page, "Version");
@@ -1838,7 +2024,7 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
   const [personWord, person] = step === 0 ? ["bo", "bob"] : ["car", "carol"];
   const [repositoryWord, repositoryLeft, repositoryPicked] =
     step === 0 ? ["acme/gadgets", [], /^acme\/gadgets$/] : ["inh", ["Inherit"], /^acme\/widgets$/];
-  const paneHead = inboxPane(page).or(readingView(page).locator("[data-inbox-more-menu]"));
+  const paneHead = inboxPane(page).or(readingView(page).locator("[data-ask-more-menu]"));
   const snoozed = seed.snoozes[step] ?? { after: "", bulk: "", row: "" };
   const rowSnooze = listTrigger(paneHead, /^Snooze /);
   const bulkSnooze = listTrigger(
@@ -1900,40 +2086,20 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
       word: "prog",
       left: ["In progress"],
       picked: /^Remove Status In progress filter$/,
+      focusAfterPick: author,
+    },
+    {
+      group: "Search",
+      name: "the search bar's Author",
+      trigger: author,
+      value: chip("Author"),
+      word: personWord,
+      left: [person],
+      picked: new RegExp(`^Remove Author ${person} filter$`),
       focusAfterPick: filters.getByRole("button", {
         exact: true,
-        name: "Remove Status In progress filter",
+        name: `Remove Author ${person} filter`,
       }),
-    },
-    {
-      group: "Issues and Inbox",
-      name: "the List's Move to epic",
-      reach: async () => {
-        await openIssuesTab(page, "CORE", "List");
-        await main.getByRole("checkbox", { exact: true, name: `Select ${seed.member}` }).check();
-      },
-      trigger: moveTo,
-      value: shown(moveTo),
-      word: "mirr",
-      left: ["Mirror epic"],
-      picked: /^Mirror epic$/,
-    },
-    {
-      group: "Issues and Inbox",
-      name: "an epic's Merge into another epic",
-      reach: async () => {
-        await navigateInApp(page, "/projects/CORE/issues?group=epic");
-        await page
-          .getByRole("row")
-          .filter({ has: page.getByRole("button", { name: /Lease epic/ }) })
-          .getByRole("button", { name: "Epic actions ▾" })
-          .click();
-      },
-      trigger: mergeInto,
-      value: shown(mergeInto),
-      word: "ledg",
-      left: ["Ledger epic"],
-      picked: /^Ledger epic$/,
     },
     {
       group: "Issues and Inbox",
@@ -1952,8 +2118,9 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
       name: "the List's Priority of a row",
       trigger: listPriority,
       value: shown(listPriority),
-      word: "p1",
-      left: ["P1"],
+      word: "p",
+      left: ["P00", "P11", "P22", "P33"],
+      key: "1",
       picked: /^P1$/,
     },
     {
@@ -1965,8 +2132,9 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
       },
       trigger: cardPriority,
       value: shown(cardPriority),
-      word: "p2",
-      left: ["P2"],
+      word: "p",
+      left: ["P00", "P11", "P22", "P33"],
+      key: "2",
       picked: /^P2$/,
     },
     {
@@ -1998,6 +2166,9 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
       left: ["Next week"],
       picked: laterAfter(2),
       focusAfterPick: inboxRow(page, snoozed.after),
+      leave: async () => {
+        await inboxRow(page, snoozed.bulk).getByRole("checkbox").first().uncheck();
+      },
     },
     {
       group: "Issues and Inbox",
@@ -2010,8 +2181,9 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
       },
       trigger: inboxPriority,
       value: shown(inboxPriority),
-      word: "p0",
-      left: ["P0"],
+      word: "p",
+      left: ["P00", "P11", "P22", "P33"],
+      key: "0",
       picked: /^P0$/,
     },
     {
@@ -2049,7 +2221,7 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
     },
     {
       group: "Documents",
-      name: "the Spec tab's Version",
+      name: "the Spec view's Version",
       reach: async () => {
         await navigateInApp(page, `/issues/${seed.documented}/spec`);
       },
@@ -2171,6 +2343,7 @@ for (const [group, singlePickCount, multiPick] of PICK_LIST_GROUPS) {
   // SLOW(>=2s): a seeded group of lists, each opened repeatedly at 1440x900 and 390x664.
   // If this test fails because it is brittle, delete it.
   test(`every list of options a reader picks from holds a text box that narrows it, at 1440 and 390: ${group} @webkit`, async ({
+    browser,
     page,
   }) => {
     test.setTimeout(360_000);
@@ -2178,6 +2351,10 @@ for (const [group, singlePickCount, multiPick] of PICK_LIST_GROUPS) {
     const missing: string[] = [];
     const keyed: string[] = [];
     const shortcuts = page.getByRole("dialog", { name: "Keyboard shortcuts" });
+    expect(
+      await page.evaluate(() => matchMedia("(any-pointer: coarse)").matches),
+      "the row's own context, read with a mouse, reports a finger"
+    ).toBe(false);
     const open = async (
       list: Pick<PickList, "trigger">,
       at: string
@@ -2204,8 +2381,8 @@ for (const [group, singlePickCount, multiPick] of PICK_LIST_GROUPS) {
           if ((page.viewportSize()?.width ?? Number.POSITIVE_INFINITY) < 1280) {
             expect(
               await box.evaluate((node) => `${node.tagName} ${getComputedStyle(node).fontSize}`),
-              `${at}: the list's text box is not an input of 16 px`
-            ).toBe("INPUT 16px");
+              `${at}: the list's text box under a mouse is not an input of 14 px, its own size`
+            ).toBe("INPUT 14px");
           }
           return panel.getByRole("option").filter({ hasNotText: /^\+/ });
         }
@@ -2217,10 +2394,71 @@ for (const [group, singlePickCount, multiPick] of PICK_LIST_GROUPS) {
       return undefined;
     };
 
+    const fingerPass = async (): Promise<void> => {
+      const fingerContext = await asUser(browser, "alice", {
+        hasTouch: true,
+        isMobile: true,
+        viewport: { height: 664, width: 390 },
+      });
+      try {
+        const finger = await fingerContext.newPage();
+        await finger.goto("/");
+        expect(
+          await finger.evaluate(() => matchMedia("(any-pointer: coarse)").matches),
+          "the context with a finger reports no coarse pointer"
+        ).toBe(true);
+        const fingerBox = async (trigger: Locator, at: string): Promise<void> => {
+          await trigger.click();
+          const panel = listOf(trigger);
+          await expect(panel, `${at} with a finger: the list is not drawn`).toBeVisible();
+          const box = panel.locator(TEXT_BOXES);
+          await expect(box, `${at} with a finger: the list holds no one text box`).toHaveCount(1);
+          expect(
+            await box.evaluate((node) => `${node.tagName} ${getComputedStyle(node).fontSize}`),
+            `${at} with a finger: the list's text box is not an input of 16 px`
+          ).toBe("INPUT 16px");
+          await box.focus();
+          await finger.keyboard.press("Escape");
+          await expect(trigger, `${at} with a finger: Escape left the list open`).toHaveAttribute(
+            "aria-expanded",
+            "false"
+          );
+        };
+        const fingerLists = pickLists(finger, seed, 1).filter(
+          (candidate) => candidate.group === group
+        );
+        for (const list of fingerLists) {
+          const at = `${list.name} at 390x664`;
+          await list.reach?.();
+          await expect(
+            list.trigger,
+            `${at} with a finger: no control opens the list`
+          ).toBeVisible();
+          await expect
+            .poll(() => list.value(), { message: `${at} with a finger: the options never loaded` })
+            .not.toMatch(/^Loading/);
+          await fingerBox(list.trigger, at);
+          await list.leave?.();
+        }
+        if (multiPick) {
+          await navigateInApp(finger, `/issues/${seed.header}`);
+          await openIssueDetails(finger);
+          const editPriorities = finger
+            .getByTestId("issue-header")
+            .getByRole("button", { exact: true, name: "Edit priorities" });
+          await expect(editPriorities).toBeVisible();
+          await fingerBox(editPriorities, "the issue header's Edit priorities at 390x664");
+        }
+      } finally {
+        await fingerContext.close();
+      }
+    };
+
     for (const [step, size] of [
       { height: 900, width: 1440 },
       { height: 664, width: 390 },
     ].entries()) {
+      if (step === 1) await fingerPass();
       await page.setViewportSize(size);
       await page.goto("/");
       const lists = pickLists(page, seed, step).filter((candidate) => candidate.group === group);
@@ -2316,9 +2554,12 @@ for (const [group, singlePickCount, multiPick] of PICK_LIST_GROUPS) {
         await expect(entered, `${at}: "${list.word}" left other options than its own`).toHaveText(
           list.left
         );
-        await page.keyboard.press("Enter");
+        const pick = list.key ?? "Enter";
+        await page.keyboard.press(pick);
         await expect
-          .poll(list.value, { message: `${at}: Enter did not pick the option "${list.word}" left` })
+          .poll(list.value, {
+            message: `${at}: ${pick} did not pick an option "${list.word}" left`,
+          })
           .toMatch(list.picked);
         if (list.focusAfterPick !== null) {
           await expect(
@@ -2735,33 +2976,32 @@ function nearestEdgeTop(top: number, height: number, viewTop: number, viewBottom
   return top < viewTop === fits ? viewTop : viewBottom - height;
 }
 
-// SLOW(>=2s): at each of two widths, an epic of 32 issues and an epic of two seeded, each merged
+// SLOW(>=2s): seventy-five issues seeded, and a group that continues on page 2 folded at two widths.
 // If this test fails because it is brittle, delete it.
-test("an epic group's Merge hands the focus from its Epic actions to the Epic actions of the heading line now at their place once its line goes, or of the line before it where the group was drawn last, never the column head or the body, at 1440 and 390 @webkit", async ({
+test("folding a group that continues from the page before hands the focus from its fold toggle to the fold toggle of the heading line now at its place, never the column head or the body, at 1440 and 390 @webkit", async ({
   page,
 }) => {
-  test.setTimeout(240_000);
-  let holding = "";
-  const held: Route[] = [];
-  await page.route(/\/api\/v1\/issues\/[^/?]+$/, async (route) => {
-    const request = route.request();
-    if (
-      request.method() !== "PATCH" ||
-      holding === "" ||
-      new URL(request.url()).pathname !== `/api/v1/issues/${holding}`
-    ) {
-      return route.fallback();
-    }
-    held.push(route);
-  });
+  await createProject({ key: "CORE", name: "Core" });
+  const seeds = [
+    ...Array.from({ length: 45 }, () => 1 as const),
+    ...Array.from({ length: 30 }, () => 2 as const),
+  ];
+  for (let batch = 0; batch < seeds.length; batch += 10) {
+    await Promise.all(
+      seeds
+        .slice(batch, batch + 10)
+        .map((priority, offset) =>
+          createIssue({ priority, project: "CORE", title: `Row ${batch + offset}` })
+        )
+    );
+  }
   const headings = page.getByTestId("issues-table-scroll").locator("[data-hand-off-container]");
-  const lineOf = (name: string) =>
-    page.locator("tr", { has: page.getByRole("link", { exact: true, name }) });
+  const toggle = (name: string) => headings.getByRole("button", { exact: true, name });
   const landing = () =>
     page.evaluate(() => {
       const focused = document.activeElement;
       if (!(focused instanceof HTMLElement) || focused === document.body) {
-        return { inHead: false, line: null, name: "the body", whole: false };
+        return { inHead: false, name: "the body", onToggle: false, whole: false };
       }
       const scroller = document.querySelector('[data-testid="issues-table-scroll"]');
       const frame = scroller?.getBoundingClientRect();
@@ -2773,15 +3013,11 @@ test("an epic group's Merge hands the focus from its Epic actions to the Epic ac
       const right = Math.min(window.innerWidth, frame?.right ?? window.innerWidth);
       return {
         inHead: focused.closest("thead") !== null,
-        line:
-          focused
-            .closest("[data-hand-off-container]")
-            ?.querySelector("a[href]")
-            ?.textContent?.trim() ?? null,
         name:
           focused.getAttribute("aria-label") ||
           focused.textContent?.trim().slice(0, 40) ||
           focused.tagName.toLowerCase(),
+        onToggle: focused.hasAttribute("data-list-group-toggle"),
         whole:
           own.top >= top - 1 &&
           own.bottom <= bottom + 1 &&
@@ -2790,90 +3026,34 @@ test("an epic group's Merge hands the focus from its Epic actions to the Epic ac
       };
     });
   const wrong: string[] = [];
-  for (const [step, size] of [
+  for (const size of [
     { height: 900, width: 1440 },
     { height: 664, width: 390 },
-  ].entries()) {
-    for (const merge of [
-      { drawn: "first", issues: 32, prefix: "MF" },
-      { drawn: "last", issues: 2, prefix: "ML" },
-    ] as const) {
-      const where = `project List at ${size.width}x${size.height}, the source drawn ${merge.drawn}`;
-      const key = `${merge.prefix}${step === 0 ? "A" : "B"}`;
-      await createProject({ key, name: `Merge ${merge.drawn} ${size.width}` });
-      const keys: Record<string, string> = {};
-      for (const title of merge.drawn === "first"
-        ? ["Table epic", "Other epic"]
-        : ["Other epic", "Table epic"]) {
-        const epic = await createIssue({ labels: ["epic"], project: key, title });
-        keys[title] = epic.key;
-      }
-      const source = keys["Table epic"] ?? "";
-      const target = keys["Other epic"] ?? "";
-      for (let batch = 0; batch < merge.issues; batch += 10) {
-        await Promise.all(
-          Array.from({ length: Math.min(10, merge.issues - batch) }, (_, offset) =>
-            createIssue({ parent: source, project: key, title: `Merged row ${batch + offset}` })
-          )
-        );
-      }
-      const sourceName = `${source} · Table epic`;
-      const targetName = `${target} · Other epic`;
-      const sourceLine = lineOf(sourceName);
-      const sourceActions = sourceLine.getByRole("button", { name: "Epic actions ▾" });
-      await page.setViewportSize(size);
-      await page.goto(`/projects/${key}/issues?group=epic`);
-      if (merge.drawn === "first") {
-        await expect(sourceActions).toBeVisible();
-        const startsBelow = await page
-          .getByTestId("issues-table-scroll")
-          .evaluate((table, title) => {
-            const targetHeading = Array.from(
-              table.querySelectorAll("[data-hand-off-container]")
-            ).find((line) => line.querySelector("a[href]")?.textContent?.trim() === title);
-            const bottom = Math.min(window.innerHeight, table.getBoundingClientRect().bottom);
-            return targetHeading === undefined
-              ? table.scrollHeight > table.clientHeight && table.clientHeight > 0
-              : targetHeading.getBoundingClientRect().top >= bottom;
-          }, targetName);
-        expect(startsBelow, `${where}: the target starts within the reader's sight`).toBe(true);
-      }
-      await sourceActions.click();
-      await pickFromList(listTrigger(page, "Merge into another epic"), "Other epic");
-      await page.getByRole("button", { name: "Merge…" }).click();
-      holding = source;
-      await page
-        .getByRole("dialog", { name: "Merge this epic?" })
-        .getByRole("button", { exact: true, name: "Merge" })
-        .click();
-      await expect(sourceActions, `${where}: the confirm kept no focus there`).toBeFocused();
-      await expect(page.locator(`[data-issue-row="${source}"]`)).toBeAttached({ timeout: 60_000 });
-      await expect(headings).toHaveCount(2);
-      await expect(headings.nth(merge.drawn === "first" ? 0 : 1)).toContainText(sourceName);
-      await expect(headings.nth(merge.drawn === "first" ? 1 : 0)).toContainText(targetName);
-      await expect(sourceActions, `${where}: the focus left before the close`).toBeFocused();
-      await expect
-        .poll(() => held.length, { message: `${where}: the source's close was never sent` })
-        .toBeGreaterThan(0);
-      holding = "";
-      for (const route of held.splice(0)) await route.continue().catch(() => undefined);
-      await expect(sourceLine).toHaveCount(0, { timeout: 30_000 });
-      await expect(
-        page.getByRole("region", { name: "Project issues" }).getByRole("status")
-      ).toContainText("Merged “Table epic” into “Other epic”.");
-      await expect(
-        lineOf(targetName).getByRole("button", { name: "Epic actions ▾" })
-      ).not.toHaveAttribute("aria-disabled", "true");
-      await nextFrames(page);
-      await nextFrames(page);
-      // One read is the answer: the merge and the read after it are over, and nothing moves now.
-      const now = await landing();
-      const said = `the focus is on ${now.name}${now.line === null ? "" : ` in the heading line of ${now.line}`}`;
-      if (now.inHead || now.name !== "Epic actions ▾" || now.line !== targetName) {
-        wrong.push(`${where}: ${said}, not on the Epic actions of ${targetName}`);
-      } else if (!now.whole) {
-        wrong.push(`${where}: ${said}, not wholly in sight`);
-      }
+  ]) {
+    const where = `project List at ${size.width}x${size.height}`;
+    await page.setViewportSize(size);
+    await page.goto("/projects/CORE/issues?group=priority&size=25&page=2");
+    const folded = toggle("Collapse P1, 21 of 45 issues, continued");
+    await expect(folded).toBeVisible();
+    const startsBelow = await page.getByTestId("issues-table-scroll").evaluate((table) => {
+      const next = table.querySelectorAll("[data-hand-off-container]")[1];
+      const bottom = Math.min(window.innerHeight, table.getBoundingClientRect().bottom);
+      return next === undefined
+        ? table.scrollHeight > table.clientHeight && table.clientHeight > 0
+        : next.getBoundingClientRect().top >= bottom;
+    });
+    expect(startsBelow, `${where}: the next group starts within the reader's sight`).toBe(true);
+    await folded.press("Enter");
+    await expect(folded).toHaveCount(0);
+    const next = "Collapse P2, 7 of 30 issues, continued";
+    await expect(toggle(next)).toBeVisible();
+    await nextFrames(page);
+    await nextFrames(page);
+    const now = await landing();
+    if (now.inHead || !now.onToggle || now.name !== next) {
+      wrong.push(`${where}: the focus is on ${now.name}, not on ${next}`);
+    } else if (!now.whole) {
+      wrong.push(`${where}: the focus is on ${now.name}, not wholly in sight`);
     }
   }
   expect(wrong, wrong.join("; ")).toEqual([]);
@@ -2919,13 +3099,17 @@ test("at 390 px narrowings over one line scroll nothing in the bar sideways and 
   ] as const) {
     const at = `${name} at 390x664 with narrowings over one line`;
     const firstRow = page.locator(rows).first();
+    const drawn = async () => {
+      await expect(firstRow).toBeVisible();
+      await expect(page.getByText("Checking for an architecture…")).toHaveCount(0);
+    };
     await page.goto(address);
-    await expect(firstRow).toBeVisible();
+    await drawn();
     await resetScroll(page, firstRow);
     // One read is the measure: the list is drawn with no narrowing, scrolled to its top.
     const plain = await topOf(firstRow);
     await page.goto(narrowed);
-    await expect(firstRow).toBeVisible();
+    await drawn();
     if (name === "Inbox") {
       const options = page.getByRole("button", { exact: true, name: "Inbox options" });
       await expect(options).toHaveAccessibleDescription("16 active filters");
@@ -3367,13 +3551,13 @@ test("Unfollow and Unsubscribe on an Inbox card's recipients keep the keyboard f
       writes.path =
         label === "Unfollow"
           ? `/api/v1/asks/${ask.id}/followers/${replier.id}`
-          : `/api/v1/issues/${issue.key}/subscribers/${watcher}`;
+          : `/api/v2/issues/${issue.key}/subscribers/${watcher}`;
       await page.goto("/");
       await expect(inboxRow(page, ask.id)).toBeVisible();
       const card = await askCard(page, ask.id);
-      const inCard = `[data-testid="ask-${ask.id}"], [role="dialog"]:has([aria-label="Recipients"])`;
-      const recipients = await openAskRecipients(card);
-      await expect(recipients.getByRole("heading", { name: /^Reaches/ })).toHaveText(/^Reaches 3/);
+      const inCard = `[data-testid="ask-${ask.id}"]`;
+      const recipients = await openCardRecipients(card);
+      await expect(recipients.getByRole("button", { name: /^Reaches/ })).toHaveText(/^Reaches 3/);
       const chip = recipients
         .getByRole("listitem")
         .filter({ has: page.locator(`[title="${who}"]`) });
@@ -3396,7 +3580,7 @@ test("Unfollow and Unsubscribe on an Inbox card's recipients keep the keyboard f
         );
       }
       for (const route of writes.held.splice(0)) await route.continue();
-      await expect(chip).toHaveCount(0);
+      await expect(opener).toHaveCount(0);
     }
   }
   expect(wrong, wrong.join("; ")).toEqual([]);
@@ -3435,9 +3619,9 @@ test("Change answer opens the answer form with its first choice whole in the win
       } else {
         await change.click();
       }
-      const form = turn.locator("form").filter({ has: page.getByRole("radio", { name: "Ship" }) });
+      const form = turn.locator(`[data-ask-answer-form="${ask.id}"]`);
       await expect(form, `${at}: Change answer opened no answer form`).toBeVisible();
-      const ship = form.getByRole("radio", { name: "Ship" });
+      const ship = turn.getByRole("radio", { name: "Ship" });
       const whole = await expect
         .poll(() =>
           ship.evaluate((node) => {
@@ -3560,8 +3744,8 @@ test("a second Enter on the held Snooze selected asks leaves the focus where the
   await createProject({ key: "CORE", name: "Core" });
   let holding = false;
   const held: Route[] = [];
-  await page.route("**/api/v1/me/asks/*/snooze", async (route) => {
-    if (route.request().method() !== "PUT" || !holding) return route.fallback();
+  await page.route("**/api/v2/me/marks/ask/*", async (route) => {
+    if (route.request().method() !== "PATCH" || !holding) return route.fallback();
     held.push(route);
   });
   const landingOf = (slots: Record<string, string>) =>
@@ -3577,7 +3761,7 @@ test("a second Enter on the held Snooze selected asks leaves the focus where the
       const name = `${focused.tagName.toLowerCase()} "${words}"`;
       const row = focused.closest<HTMLElement>("[data-inbox-row]")?.dataset.inboxRow;
       if (row === undefined) return { body: false, name, place: name };
-      const what = focused.matches('input[type="checkbox"]')
+      const what = focused.matches('[role="checkbox"]')
         ? "the checkbox"
         : `a ${focused.tagName.toLowerCase()}`;
       return { body: false, name, place: `${what} of ${slots[row] ?? "a row no pick seeded"}` };
@@ -3927,7 +4111,8 @@ test("the shared list keeps the option it marks active wholly inside its box whe
       name: "the issue header's Status",
       listbox: "Status options",
       options: 8,
-      downs: 5,
+      downs: 7,
+      fitsUnderMouse: true,
       word: "e",
       narrowed: 6,
       reach: async () => {
@@ -3940,6 +4125,7 @@ test("the shared list keeps the option it marks active wholly inside its box whe
       listbox: "Labels options",
       options: 20,
       downs: 19,
+      fitsUnderMouse: false,
       word: "1",
       narrowed: 11,
       reach: async () => {
@@ -3967,11 +4153,23 @@ test("the shared list keeps the option it marks active wholly inside its box whe
         await page.keyboard.press("ArrowDown");
         await nextFrames(page);
       }
-      await expect
-        .poll(() => listbox.evaluate((node) => node.parentElement?.scrollTop ?? 0), {
-          message: `${where}: ${list.downs} ArrowDown scrolled the list's box nothing`,
-        })
-        .toBeGreaterThan(0);
+      const box = await listbox.evaluate((node) => ({
+        client: node.parentElement?.clientHeight ?? 0,
+        content: node.parentElement?.scrollHeight ?? 0,
+        finger: matchMedia("(any-pointer: coarse)").matches,
+      }));
+      if (box.content > box.client) {
+        await expect
+          .poll(() => listbox.evaluate((node) => node.parentElement?.scrollTop ?? 0), {
+            message: `${where}: ${list.downs} ArrowDown scrolled the list's box nothing`,
+          })
+          .toBeGreaterThan(0);
+      } else {
+        expect(
+          list.fitsUnderMouse && !box.finger,
+          `${where}: the list's box shows all ${box.content} px of its content in its ${box.client} px, so ${list.downs} ArrowDown cannot take it off its top`
+        ).toBe(true);
+      }
       for (const { change, key, count } of [
         { change: `typing "${list.word}"`, key: list.word, count: list.narrowed },
         { change: "clearing the word", key: "Backspace", count: list.options },
@@ -4083,7 +4281,7 @@ test("at 390 the selection bar's return to the row marked last, with its checkbo
   await clearAndRead(
     "project List with the checkbox cut by the window's bottom edge",
     issueBar,
-    `[data-issue-row="${issue}"] input[type="checkbox"]`,
+    `[data-issue-row="${issue}"] [role="checkbox"]`,
     "bottom"
   );
 
@@ -4114,7 +4312,7 @@ test("at 390 the selection bar's return to the row marked last, with its checkbo
     await clearAndRead(
       `Inbox with the checkbox cut by the window's ${edge} edge`,
       rowBar,
-      `[data-inbox-row="${upper}"] input[type="checkbox"]`,
+      `[data-inbox-row="${upper}"] [role="checkbox"]`,
       edge
     );
   }
@@ -4181,7 +4379,7 @@ test("the Inbox bar's Dismiss with the row marked last cut by 30% at the bottom 
   const checkboxRect = (id: string) =>
     page.evaluate((id) => {
       const own = document
-        .querySelector(`[data-inbox-row="${id}"] input[type="checkbox"]`)
+        .querySelector(`[data-inbox-row="${id}"] [role="checkbox"]`)
         ?.getBoundingClientRect();
       return {
         bottom: own?.bottom ?? Number.NaN,
@@ -4293,7 +4491,7 @@ test("the Inbox bar's Snooze with the row marked last cut by 70% at the list's b
   const checkboxRect = (id: string) =>
     page.evaluate((id) => {
       const own = document
-        .querySelector(`[data-inbox-row="${id}"] input[type="checkbox"]`)
+        .querySelector(`[data-inbox-row="${id}"] [role="checkbox"]`)
         ?.getBoundingClientRect();
       return {
         bottom: own?.bottom ?? Number.NaN,
@@ -4392,7 +4590,7 @@ test("the Inbox bar's Snooze with the Inbox's own read held lands while the read
   const held = Promise.withResolvers<void>();
   page.on("requestfinished", (request) => unanswered.delete(request));
   page.on("requestfailed", (request) => unanswered.delete(request));
-  await page.route(/\/api\/v1\/inbox(?:\?|$)/u, async (route) => {
+  await page.route(inboxRead, async (route) => {
     unanswered.add(route.request());
     heldNow += 1;
     await held.promise;
@@ -4412,7 +4610,7 @@ test("the Inbox bar's Snooze with the Inbox's own read held lands while the read
   await expect(page.locator(`[data-inbox-row="${lower}"]`)).toHaveCount(0);
   held.resolve();
   await expect.poll(() => heldNow, { timeout: 15_000 }).toBe(0);
-  await page.unroute(/\/api\/v1\/inbox(?:\?|$)/u);
+  await page.unroute(inboxRead);
   await expect.poll(() => unanswered.size, { timeout: 15_000 }).toBe(0);
   await nextFrames(page);
   await expect(landing).toBeFocused();
@@ -4442,7 +4640,7 @@ test("the Inbox bar's Dismiss with the row marked last cut by 70% at the list's 
   const checkboxRect = (id: string) =>
     page.evaluate((id) => {
       const own = document
-        .querySelector(`[data-inbox-row="${id}"] input[type="checkbox"]`)
+        .querySelector(`[data-inbox-row="${id}"] [role="checkbox"]`)
         ?.getBoundingClientRect();
       return {
         bottom: own?.bottom ?? Number.NaN,
@@ -4522,7 +4720,7 @@ test("at 390 the Inbox selection bar replaces the reading strip and preserves it
   const bar = page.getByRole("toolbar", { name: "Selected rows" });
   const item = (surface: Locator, name: string) =>
     surface.getByRole("button", { exact: true, name });
-  for (const name of ["Next item", "Previous item", "More", "Back to the Inbox list"]) {
+  for (const name of ["Next item", "Previous item", "Back to the Inbox list"]) {
     const control = item(strip, name);
     const state = await settledState(`${name} in the reading strip`, [
       ["enabled", control.and(page.locator(":enabled"))],
@@ -4536,9 +4734,19 @@ test("at 390 the Inbox selection bar replaces the reading strip and preserves it
     await expect(control, `${name} back in the reading strip`).toBeFocused();
   }
 
+  await expect(item(strip, "Next item")).toBeVisible();
+  await expect(strip.getByRole("button", { name: /^More/ }), "the strip draws no More").toHaveCount(
+    0
+  );
   await strip.getByRole("link", { name: new RegExp(scene.issue) }).focus();
   await page.keyboard.press("x");
   await expect(paneScroller(page), "the selection bar has no matching title link").toBeFocused();
+  await expect(item(bar, "Next item")).toBeVisible();
+  await expect(item(bar, "More"), "the selection bar draws no item More").toHaveCount(0);
+  await expect(
+    readingView(page).locator("[data-ask-card-head] [data-ask-more]"),
+    "the item's More stays in its card head while the bar replaces the strip"
+  ).toBeVisible();
 });
 
 // SLOW(>=2s): seeded asks and a thread, then a mark that does not itself take focus.
@@ -4556,7 +4764,7 @@ test("at 390 marking while Inbox options holds focus moves it into the list sele
   await expect(options).toBeFocused();
   await inboxRow(page, scene.id)
     .getByRole("checkbox")
-    .evaluate((mark: HTMLInputElement) => mark.click());
+    .evaluate((mark: HTMLElement) => mark.click());
   await expect(bar.getByRole("button", { name: "Snooze selected asks" })).toBeFocused();
 });
 
@@ -4624,7 +4832,7 @@ test("at 390 the Inbox selection bar replaces the reading strip, and clearing it
   await expect(strip).toBeHidden();
   await expect.poll(async () => (await bar.boundingBox())?.height).toBe(44);
   await expect(bar.getByRole("button", { name: "Back to the Inbox list" })).toBeVisible();
-  const openMark = inboxRow(page, open).locator('input[type="checkbox"]').first();
+  const openMark = inboxRow(page, open).locator('[role="checkbox"]').first();
   const scroller = paneScroller(page);
   await expect(openMark).not.toBeChecked();
   await expect(bar).toContainText("1 selected");
@@ -4676,7 +4884,7 @@ test("at 390 the Inbox selection bar replaces the reading strip, and clearing it
   ).toBe(true);
   await scroller.evaluate((box) => box.blur());
   await expect(scroller).not.toBeFocused();
-  await scroller.click({ position: { x: 4, y: 60 } });
+  await scroller.click({ position: { x: 4, y: sight.bottom - sight.top - 4 } });
   await expect(scroller).toBeFocused();
   expect(
     await scroller.evaluate((box) => box.matches(":focus-visible")),
@@ -4891,7 +5099,7 @@ test("a j while the selection bar's landing is owed leaves the focus on a contro
       const lower = kindRows[9] ?? "";
       for (const id of [lower, upper]) {
         const mark = inboxRow(page, id).getByRole("checkbox").first();
-        await mark.evaluate((node) => (node as HTMLInputElement).click());
+        await mark.evaluate((node: HTMLElement) => node.click());
         await expect(mark).toBeChecked();
       }
       await expect(bar).toBeVisible();
@@ -4970,12 +5178,12 @@ test("after the Inbox bar's Snooze lands with the pointer travelling over the li
   const reader = ids[17] ?? "";
   for (const id of [lower, upper]) {
     const mark = inboxRow(page, id).getByRole("checkbox").first();
-    await mark.evaluate((node) => (node as HTMLInputElement).click());
+    await mark.evaluate((node: HTMLElement) => node.click());
     await expect(mark).toBeChecked();
   }
   await expect(bar).toBeVisible();
   await list.evaluate((box, id) => {
-    const mark = box.querySelector(`[data-inbox-row="${id}"] input[type="checkbox"]`);
+    const mark = box.querySelector(`[data-inbox-row="${id}"] [role="checkbox"]`);
     if (mark === null) return;
     const frame = box.getBoundingClientRect();
     box.scrollTop += mark.getBoundingClientRect().top - (frame.top + frame.height * 0.2);
@@ -5040,8 +5248,8 @@ test("after the Inbox bar's Snooze lands with the pointer travelling over the li
       [upper, lower].map((id) =>
         page.waitForResponse(
           (response) =>
-            response.request().method() === "PUT" &&
-            new URL(response.url()).pathname === `/api/v1/me/asks/${id}/snooze`
+            response.request().method() === "PATCH" &&
+            new URL(response.url()).pathname === `/api/v2/me/marks/ask/${id}`
         )
       )
     ),
@@ -5178,17 +5386,17 @@ test("with rows of the project List marked, a landing of the Inbox drawer's sele
       asSession()
     );
   }
-  const listBar = page.getByRole("toolbar", { name: "Selected issues" });
+  const listBar = page.getByRole("toolbar", { includeHidden: true, name: "Selected issues" });
   const drawerBar = page.getByRole("toolbar", { name: "Selected rows" });
   const aside = page.getByTestId("inbox-drawer");
-  const markOf = (id: string) => aside.locator(`[data-inbox-row="${id}"] input[type="checkbox"]`);
+  const markOf = (id: string) => aside.locator(`[data-inbox-row="${id}"] [role="checkbox"]`);
   const clearLanding = async (): Promise<{ focused: boolean; moved: number }> => {
     await peekTrigger(page).click();
     await expect(drawer(page)).toBeVisible();
     await expect.poll(() => aside.locator("[data-inbox-row]").count()).toBeGreaterThanOrEqual(10);
     const ids = await aside.evaluate((node) =>
       [...node.querySelectorAll<HTMLElement>("[data-inbox-row]")]
-        .filter((row) => row.querySelector('input[type="checkbox"]') !== null)
+        .filter((row) => row.querySelector('[role="checkbox"]') !== null)
         .map((row) => row.getAttribute("data-inbox-row") ?? "")
     );
     const last = ids[7] ?? "";
@@ -5375,7 +5583,7 @@ test("Save delivery settings keeps the keyboard focus through a save whose re-re
   await expect(save).toBeEnabled();
   await page.getByLabel("Deploy workflow").fill(".github/workflows/deploy-two.yml");
   const context = page.context();
-  await page.route("**/api/v1/settings/delivery", async (route) => {
+  await page.route("**/api/v2/settings/delivery", async (route) => {
     if (route.request().method() !== "PUT") return route.fallback();
     const response = await route.fetch();
     await context.setOffline(true);

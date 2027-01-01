@@ -32,6 +32,7 @@ usage() {
 Usage: dev-stack.sh [--database-url <postgres url>] [--binaries <dir>] [--callout]
                     [--project-access] [--approve [--approve-allow-all]]
                     [--no-private-projects-bucket] [--broker-bin <file>] [--dispatch-bin <file>] [--help]
+       dev-stack.sh --build-only <dir>
 
 Boot dev-oidc-issuer, the secrets broker, a throwaway NATS, the Envoy listener and the Dispatch
 server on one machine, each on a port the kernel chooses, and print the exports a second shell
@@ -48,8 +49,11 @@ that is not an executable file, is refused, naming each, before anything is crea
 Build them from this revision: a natsd built before -claim-for existed refuses it, and this run
 passes it at the first start, then -a and -p at each restart.
 
+With --build-only, build those binaries into <dir> and stop. It needs no Postgres URL.
+
 With --callout, run the hub behind the NATS auth service in two brokers, and the listener and
-Dispatch with NATS service tokens rather than no credential.
+Dispatch with NATS service tokens rather than no credential. The hub then takes WebSocket clients
+over TLS too, at DEV_STACK_NATS_WSS_URL, by a certificate that DEV_STACK_NATS_WSS_CA trusts.
 
 With --no-private-projects-bucket, leave the private-projects topology bucket absent for a
 cold-start test. Otherwise fixturebuckets provisions it before Dispatch and the listener start.
@@ -82,6 +86,10 @@ each process after its SIGTERM before it kills it, and DEV_STACK_READINESS_REQUE
 answer. Each is a whole number of seconds from 1 to 9999, written without a leading zero; any
 other value, an empty one among them, is refused with exit 2 before anything is created or
 started.
+
+DEV_STACK_LOG_DIR (the work directory's logs/ unless set) is the directory each process writes
+its log in while it runs, created if missing; the run's tokens, keys and secrets stay in the work
+directory.
 EOF
 }
 
@@ -89,6 +97,7 @@ CALLOUT=false
 PRIVATE_PROJECTS_BUCKET=true
 DATABASE_URL_OPTION=""
 BINARIES_OPTION=""
+BUILD_ONLY=""
 PROJECT_ACCESS=false
 APPROVE=false
 APPROVE_ALLOW_ALL=false
@@ -131,6 +140,14 @@ while [ "$#" -gt 0 ]; do
         exit 2
       fi
       shift
+      ;;
+    --build-only)
+      if [ "$#" -lt 2 ] || [ -z "$2" ]; then
+        echo "dev-stack: --build-only needs the directory to build the stack's binaries in" >&2
+        exit 2
+      fi
+      BUILD_ONLY="$2"
+      shift 2
       ;;
     --project-access)
       PROJECT_ACCESS=true
@@ -185,6 +202,44 @@ for bound in DEV_STACK_STOP_GRACE_SECONDS DEV_STACK_READINESS_REQUEST_SECONDS; d
 done
 READINESS_REQUEST_SECONDS="${DEV_STACK_READINESS_REQUEST_SECONDS:-$DEFAULT_READINESS_REQUEST_SECONDS}"
 
+STACK_ENTRIES=(broker=./cmd/cipherd dev-oidc-issuer=./cmd/dev-oidc-issuer dispatch=./cmd/dispatch
+  listener=./cmd/listener agent-secrets=./cmd/cipher agent-secrets-helper=./cmd/cipher-helper
+  natsd=./internal/testnats/cmd/natsd natsprobe=./cmd/natsprobe
+  fixturebuckets=./internal/testnats/cmd/fixturebuckets)
+if [ "$PROJECT_ACCESS" = true ]; then
+  STACK_ENTRIES+=(dev-airlock-stands=./cmd/dev-proxy-stands)
+fi
+STACK_PACKAGES=()
+STACK_SERVER_PACKAGES=()
+STACK_BINARIES=()
+for stack_entry in "${STACK_ENTRIES[@]}"; do
+  STACK_BINARIES+=("${stack_entry%%=*}")
+  case "${stack_entry%%=*}" in
+    natsd | fixturebuckets) STACK_SERVER_PACKAGES+=("${stack_entry#*=}") ;;
+    *) STACK_PACKAGES+=("${stack_entry#*=}") ;;
+  esac
+done
+
+build_binaries() {
+  local out="$1" stack_entry built
+  echo "dev-stack: building ${STACK_BINARIES[*]}..." >&2
+  (
+    cd "$ENVOY_DIR"
+    GOTOOLCHAIN=auto go build -o "$out/" "${STACK_PACKAGES[@]}"
+    GOTOOLCHAIN=auto go build $(scripts/nats-server-stamp.sh) -o "$out/" "${STACK_SERVER_PACKAGES[@]}"
+  )
+  for stack_entry in "${STACK_ENTRIES[@]}"; do
+    built="${stack_entry#*=}"
+    built="${built##*/}"
+    [ "$built" = "${stack_entry%%=*}" ] || mv "$out/$built" "$out/${stack_entry%%=*}"
+  done
+}
+if [ -n "$BUILD_ONLY" ]; then
+  mkdir -p "$BUILD_ONLY"
+  build_binaries "$(cd "$BUILD_ONLY" && pwd)"
+  exit 0
+fi
+
 ADMIN_URL="${DATABASE_URL_OPTION:-${LEGION_TEST_PG_DSN:-${DATABASE_URL:-}}}"
 if [ -z "$ADMIN_URL" ]; then
   cat >&2 <<'EOF'
@@ -207,20 +262,6 @@ if ! [[ "$ADMIN_URL" =~ ^(postgres(ql)?://[^/?]+)/[^/?]*(\?.*)?$ ]]; then
 fi
 POSTGRES_SERVER="${BASH_REMATCH[1]}"
 POSTGRES_QUERY="${BASH_REMATCH[3]:-}"
-
-STACK_ENTRIES=(broker=./cmd/cipherd dev-oidc-issuer=./cmd/dev-oidc-issuer dispatch=./cmd/dispatch
-  listener=./cmd/listener agent-secrets=./cmd/cipher agent-secrets-helper=./cmd/cipher-helper
-  natsd=./internal/testnats/cmd/natsd natsprobe=./cmd/natsprobe
-  fixturebuckets=./internal/testnats/cmd/fixturebuckets)
-if [ "$PROJECT_ACCESS" = true ]; then
-  STACK_ENTRIES+=(dev-airlock-stands=./cmd/dev-proxy-stands)
-fi
-STACK_PACKAGES=()
-STACK_BINARIES=()
-for stack_entry in "${STACK_ENTRIES[@]}"; do
-  STACK_BINARIES+=("${stack_entry%%=*}")
-  STACK_PACKAGES+=("${stack_entry#*=}")
-done
 
 if [ -n "$BINARIES_OPTION" ]; then
   unusable=()
@@ -260,7 +301,7 @@ PYTHON3_BIN="$(host_tool python3)" || exit 1
 WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/dev-stack.XXXXXX")"
 RUN_SUFFIX="$(printf '%s' "${WORK_DIR##*.}" | tr '[:upper:]' '[:lower:]')"
 BIN_DIR="$WORK_DIR/bin"
-LOG_DIR="$WORK_DIR/logs"
+LOG_DIR="${DEV_STACK_LOG_DIR:-$WORK_DIR/logs}"
 mkdir -p "$BIN_DIR" "$LOG_DIR" "$WORK_DIR/keys" "$WORK_DIR/dispatch-home"
 
 ISSUER_LOG="$LOG_DIR/dev-oidc-issuer.log"
@@ -459,16 +500,7 @@ if [ -n "$BINARIES_OPTION" ]; then
     cp "$BINARIES_OPTION/$binary" "$BIN_DIR/$binary"
   done
 else
-  echo "dev-stack: building ${STACK_BINARIES[*]}..." >&2
-  (
-    cd "$ENVOY_DIR"
-    GOTOOLCHAIN=auto go build -o "$BIN_DIR/" "${STACK_PACKAGES[@]}"
-  )
-  for stack_entry in "${STACK_ENTRIES[@]}"; do
-    built="${stack_entry#*=}"
-    built="${built##*/}"
-    [ "$built" = "${stack_entry%%=*}" ] || mv "$BIN_DIR/$built" "$BIN_DIR/${stack_entry%%=*}"
-  done
+  build_binaries "$BIN_DIR"
 fi
 if [ -n "$BROKER_BIN_OPTION" ]; then
   echo "dev-stack: running $BROKER_BIN_OPTION as the broker" >&2
@@ -513,7 +545,10 @@ nats_address_in() {
   sed -n 's/.*Listening for client connections on \([^ ]*:[0-9][0-9]*\)$/\1/p' "$1" | head -n1
 }
 listener_addr_in() { jq -Rnr '[inputs | fromjson? | objects | select(.msg == "envoy-listener listening") | .addr][0] // empty' "$1"; }
-dispatch_addr_in() { sed -n 's/.*msg="dispatch: listening" addr=\([^ ]*\).*/\1/p' "$1" | head -n1; }
+entry_fields=$(<"$REPO_ROOT/packages/dispatch/e2e/acceptance/dispatch-lines.jq")
+dispatch_addr_in() {
+  jq -Rnr "$entry_fields"'[inputs | line_fields | select(.message == "dispatch: listening") | .addr | strings][0] // empty' "$1"
+}
 kept_port_in() { grep -o '^[0-9][0-9]*$' "$1" | head -n1; }
 
 echo "dev-stack: holding a port for Dispatch..." >&2
@@ -552,13 +587,11 @@ echo "dev-stack: dev-oidc-issuer $ISSUER_URL" >&2
 
 NATS_HOST=""
 start_natsd() {
-  local natsd_args=("${callout_natsd_args[@]}") at address_args=(-claim-for "$$")
-  for at in "${!natsd_args[@]}"; do
-    [ "${natsd_args[$at]}" != -m ] || natsd_args[at + 1]=$2
-  done
+  local natsd_args=("${callout_natsd_args[@]}") address_args=(-claim-for "$$")
+  [ "$CALLOUT" = false ] || natsd_args+=(-m "$2" -callout-wss-port "$3")
   [ -z "$NATS_HOST" ] || address_args=(-a "$NATS_HOST")
   : >"$NATS_LOG"
-  env -i PATH="$PATH" "$BIN_DIR/natsd" "${address_args[@]}" -p "$1" -store_dir "$WORK_DIR/nats-store" \
+  env -i PATH="$PATH" TZ=UTC "$BIN_DIR/natsd" "${address_args[@]}" -p "$1" -store_dir "$WORK_DIR/nats-store" \
     "${natsd_args[@]}" >"$NATS_LOG" 2>&1 &
   NATS_PID=$!
   await natsd "$NATS_PID" "$NATS_LOG" "$NATS_LOG" 'its client address' nats_address_in
@@ -568,7 +601,7 @@ start_natsd() {
 provision_buckets() {
   local -a private_args=()
   [ "$PRIVATE_PROJECTS_BUCKET" != true ] || private_args=(-private-projects)
-  if ! env -i PATH="$PATH" "$BIN_DIR/fixturebuckets" -url "$1" "${private_args[@]}" >"$FIXTUREBUCKETS_LOG" 2>&1; then
+  if ! env -i PATH="$PATH" "$BIN_DIR/fixturebuckets" -url "$1" -ci-evidence "${private_args[@]}" >"$FIXTUREBUCKETS_LOG" 2>&1; then
     echo "dev-stack: fixturebuckets could not provision $1; see $FIXTUREBUCKETS_LOG" >&2
     exit 1
   fi
@@ -583,7 +616,7 @@ if [ "$CALLOUT" = true ]; then
   provision_buckets "nats://$awaited"
   stop_bounded natsd "$NATS_PID"
 fi
-start_natsd -1 -1
+start_natsd -1 -1 -1
 NATS_URL="nats://$NATS_HOST:$NATS_PORT"
 echo "dev-stack: natsd $NATS_URL" >&2
 callout_after_natsd
@@ -730,6 +763,7 @@ dispatch_settings=(PATH="$PATH"
   ENVOY_TOKEN="$LISTENER_API_TOKEN"
   ENVOY_ACCOUNT_TOKEN_FILE="$DISPATCH_LISTENER_TOKEN_FILE"
   NATS_URLS="$NATS_URL"
+  ENVOY_MACHINE_ID="$DISPATCH_MACHINE_ID"
   "${DISPATCH_ACCESS_ENV[@]}"
   "${callout_dispatch_env[@]}")
 dispatch_passed=()
@@ -741,7 +775,7 @@ start_with_only "$DISPATCH_LOG" "${dispatch_settings[@]}" -- \
 DISPATCH_PID=$started_pid
 await dispatch "$DISPATCH_PID" "$DISPATCH_LOG" "$DISPATCH_LOG" 'the address it serves on' dispatch_addr_in
 DISPATCH_URL="http://$awaited"
-await dispatch "$DISPATCH_PID" "$DISPATCH_LOG" "$DISPATCH_URL/api/v1" 'its route index answering' answered_at
+await dispatch "$DISPATCH_PID" "$DISPATCH_LOG" "$DISPATCH_URL/healthz" 'a healthy /healthz' answered_at
 echo "dev-stack: dispatch $DISPATCH_URL" >&2
 
 cat >"$METADATA_SCRIPT" <<PY
@@ -1004,17 +1038,19 @@ stop_process() {
 natsd_restarts=0
 restart_natsd() {
   local old="$NATS_PID" host="$NATS_HOST" port="$NATS_PORT" monitor="${callout_monitor_url:-}" came_back
+  local wss="${callout_wss_url:-}"
   monitor="${monitor##*:}"
   natsd_restarts=$((natsd_restarts + 1))
   echo "dev-stack: restarting natsd (pid $old) on $host:$port..." >&2
   stop_process "$old"
   mv "$NATS_LOG" "$NATS_LOG.$natsd_restarts"
-  start_natsd "$port" "$monitor"
+  start_natsd "$port" "$monitor" "${wss##*:}"
   callout_after_natsd
   came_back="${callout_monitor_url:-}"
   came_back="${came_back##*:}"
-  if [ "$NATS_HOST" != "$host" ] || [ "$NATS_PORT" != "$port" ] || [ "$came_back" != "$monitor" ]; then
-    echo "dev-stack: natsd came back on $NATS_HOST:$NATS_PORT (monitor ${came_back:-none}), not $host:$port (monitor ${monitor:-none}) it served before the restart; stopping" >&2
+  if [ "$NATS_HOST" != "$host" ] || [ "$NATS_PORT" != "$port" ] || [ "$came_back" != "$monitor" ] ||
+    [ "${callout_wss_url:-}" != "$wss" ]; then
+    echo "dev-stack: natsd came back on $NATS_HOST:$NATS_PORT (monitor ${came_back:-none}, WebSocket ${callout_wss_url:-none}), not $host:$port (monitor ${monitor:-none}, WebSocket ${wss:-none}) it served before the restart; stopping" >&2
     return 1
   fi
   echo "dev-stack: natsd restarted (pid $old -> $NATS_PID) $NATS_URL" >&2

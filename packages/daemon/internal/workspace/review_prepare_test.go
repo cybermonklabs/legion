@@ -9,8 +9,19 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/testport"
 )
 
+func PrepareReviewObjects(ctx context.Context, run Runner, dir, base, head string, origin ReviewOrigin) error {
+	store, err := openReviewPreparation(ctx, run, dir, base, head)
+	if err != nil {
+		return err
+	}
+	defer store.close()
+	_, err = store.prepare(ctx, base, head, origin, true)
+	return err
+}
 func reviewStoredObjectCount(t *testing.T, h reviewHistoryFixture) int {
 	t.Helper()
 	total := 0
@@ -353,6 +364,98 @@ func TestReviewPreparationRepairsHolesLeftByAnEarlierDepthLimitedFetch(t *testin
 	}
 }
 
+func TestReviewLaunchFetchesOnlyItsRecordedSnapshotsBeforeTheReaderRepairsHistory(t *testing.T) {
+	t.Parallel()
+	h := newReviewHistoryFixture(t, 20, 1)
+	const reviewRef = "refs/heads/review-snapshots"
+	common := addReviewOriginCommit(t, h, reviewRef, h.base, "fork", 30)
+	baseParent := addReviewOriginCommit(t, h, "refs/heads/main", common, "base-parent", 31)
+	base := addReviewOriginCommit(t, h, "refs/heads/main", baseParent, "new-base", 32)
+	middle := addReviewOriginCommit(t, h, reviewRef, common, "middle", 33)
+	head := addReviewOriginCommit(t, h, reviewRef, middle, "new-head", 34)
+	if err := PrepareReviewSnapshots(t.Context(), h.run, h.ws.Dir, baseParent, middle, h.originRead()); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{baseParent, middle} {
+		h.fixture.Run(h.ws.Clone, h.git, "cat-file", "-e", id)
+	}
+	launch := &reviewCommandLog{Runner: h.run}
+	if err := PrepareReviewSnapshots(t.Context(), launch, h.ws.Dir, base, head, h.originRead()); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range launch.argv {
+		if slices.Contains(args, "rev-list") && !slices.Contains(args, "--no-walk") ||
+			slices.Contains(args, "fetch") && !slices.Contains(args, "--depth=1") {
+			t.Fatalf("launch entered history: %v", args)
+		}
+	}
+	for _, row := range []struct{ id, name string }{{base, "new-base"}, {head, "new-head"}} {
+		if got := h.fixture.Run(h.ws.Clone, h.git, "show", row.id+":probe/"+row.name+".txt"); got != row.name {
+			t.Fatalf("file at %s = %q, want %s", row.id, got, row.name)
+		}
+	}
+	if _, err := h.fixture.Try(h.ws.Clone, h.git, "cat-file", "-e", common); err == nil {
+		t.Fatalf("launch fetched the deeper common ancestor %s", common)
+	}
+
+	read := &reviewCommandLog{Runner: h.run}
+	listings := &reviewRangeListings{Runner: read}
+	store, err := openReviewObjectStore(t.Context(), listings, h.ws.Dir, reviewSHA1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.close()
+	diff, err := store.pullDiff(t.Context(), base, head, "", h.originRead())
+	if err != nil || diff.From != common || !strings.Contains(string(diff.Patch), "+new-head") {
+		t.Fatalf("diff after reader repair: %+v, %v, want the change from %s", diff, err, common)
+	}
+	repaired := false
+	for _, args := range read.argv {
+		if slices.Contains(args, "fetch") {
+			repaired = repaired || slices.ContainsFunc(args, func(arg string) bool { return strings.HasPrefix(arg, "--depth=") })
+		}
+		if slices.Contains(args, "--ancestry-path") {
+			t.Errorf("the reader ran a speculative listing after the launcher fetched shallow tips: %v", args)
+		}
+	}
+	if !repaired {
+		t.Fatal("the reader did not fetch the missing review history")
+	}
+	if len(listings.commits) != 1 {
+		t.Fatalf("reader listed %d ranges, want exactly one after the shallow repair", len(listings.commits))
+	}
+	want := strings.Fields(h.fixture.Run(h.origin, h.git, "--git-dir="+h.origin, "rev-list", head, "^"+common))
+	if len(want) != 2 {
+		t.Fatalf("Git listed %v, want the two commits added to the reviewer side", want)
+	}
+	got := listings.commits[0]
+	if !slices.Equal(slices.Sorted(slices.Values(got)), slices.Sorted(slices.Values(want))) {
+		t.Errorf("reader listed %v, want Git's exact %d review commits %v", got, len(want), want)
+	}
+	for _, id := range want {
+		if _, ok := store.commits[id]; !ok {
+			t.Errorf("the read did not verify commit %s, which Git listed in the review range", id)
+		}
+	}
+}
+
+type reviewRangeListings struct {
+	Runner
+	commits [][]string
+}
+
+func (r *reviewRangeListings) Run(ctx context.Context, command Command) (Result, error) {
+	result, err := r.Runner.Run(ctx, command)
+	if slices.Contains(command.Argv, "--boundary") && !slices.Contains(command.Argv, "--ancestry-path") {
+		entries := strings.Fields(string(result.stdoutBytes))
+		commits := slices.DeleteFunc(entries, func(id string) bool {
+			return strings.HasPrefix(id, "-") || strings.HasPrefix(id, "?")
+		})
+		r.commits = append(r.commits, commits)
+	}
+	return result, err
+}
+
 type reviewSlowSnapshot struct {
 	Runner
 	tip     string
@@ -380,5 +483,177 @@ func TestReviewPreparationAllowsALargerBudgetForFinalSnapshotVerification(t *tes
 	}
 	if run.short != 1 || len(run.budgets) < 2 {
 		t.Fatalf("snapshot check budgets = %v (%d timed out), want a timed-out negotiation check and successful verification", run.budgets, run.short)
+	}
+}
+
+type reviewCutFetches struct {
+	Runner
+	cut     string
+	cuts    int
+	fetches int
+}
+
+func (r *reviewCutFetches) Run(ctx context.Context, command Command) (Result, error) {
+	if slices.Contains(command.Argv, "fetch") {
+		r.fetches++
+		if r.fetches <= r.cuts {
+			command.Env = append(slices.Clone(command.Env), r.cut)
+		}
+	}
+	return r.Runner.Run(ctx, command)
+}
+
+func prepareReviewSnapshotsOn(ctx context.Context, run Runner, clock Clock, log func(string), dir, base, head string, origin ReviewOrigin) error {
+	store, err := openReviewPreparation(ctx, run, dir, base, head)
+	if err != nil {
+		return err
+	}
+	defer store.close()
+	store.clock, store.log = clock, log
+	_, err = store.prepare(ctx, base, head, origin, false)
+	return err
+}
+
+func TestReviewPreparationRetriesAFetchGitCutShort(t *testing.T) {
+	t.Parallel()
+	h := newReviewHistoryFixture(t, 3, 1)
+	run := &reviewCutFetches{Runner: h.run, cut: cutPackGitConfig(t), cuts: 1}
+	clock := newTestClock()
+	var logged []string
+
+	err := prepareReviewSnapshotsOn(t.Context(), run, clock, func(line string) { logged = append(logged, line) }, h.ws.Dir, h.base, h.head, h.originRead())
+	if err != nil {
+		t.Fatalf("prepare after one fetch cut short: %v", err)
+	}
+	if run.fetches != 2 || !slices.Equal(clock.waits, fetchBackoff[:1]) {
+		t.Fatalf("the preparation fetched %d times and waited %v, want 2 fetches and one wait of %s", run.fetches, clock.waits, fetchBackoff[0])
+	}
+	if len(logged) != 1 || !strings.Contains(logged[0], "review fetch attempt 1 failed; retrying in 5s") || !strings.Contains(logged[0], "fatal: early EOF") {
+		t.Fatalf("the preparation logged %q, want one retry of the review fetch that names git's early EOF", logged)
+	}
+	if _, err := h.fixture.Try(h.ws.Clone, h.git, "cat-file", "-e", h.head); err != nil {
+		t.Fatalf("the shared clone lacks the head %s after the retried fetch: %v", h.head, err)
+	}
+}
+
+func TestReviewPreparationFailsTheFetchOfAHeadOriginLacksAtOnce(t *testing.T) {
+	t.Parallel()
+	h := newReviewHistoryFixture(t, 3, 1)
+	run := &reviewCutFetches{Runner: h.run}
+	clock := newTestClock()
+	var logged []string
+	gone := strings.Repeat("cd", 20)
+
+	err := prepareReviewSnapshotsOn(t.Context(), run, clock, func(line string) { logged = append(logged, line) }, h.ws.Dir, h.base, gone, h.originRead())
+	if err == nil || !strings.Contains(err.Error(), gone) {
+		t.Fatalf("prepare a head origin lacks = %v, want a failure naming %s", err, gone)
+	}
+	if run.fetches != 1 || len(clock.waits) != 0 || len(logged) != 0 {
+		t.Fatalf("the preparation fetched %d times, waited %v and logged %q; want one fetch, no wait, nothing logged", run.fetches, clock.waits, logged)
+	}
+}
+
+func TestARefusedReviewFetchRetriesWithItsOriginalNegotiationTip(t *testing.T) {
+	t.Parallel()
+	h := newReviewHistoryFixture(t, 3, 1)
+	run := &reviewCommandLog{Runner: h.run}
+	ctx := t.Context()
+	store, err := openReviewPreparation(ctx, run, h.ws.Dir, h.base, h.head)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.close()
+	clock := newTestClock()
+	var logged []string
+	store.clock = clock
+	store.log = func(line string) { logged = append(logged, line) }
+	origin := ReviewOrigin{
+		URL: "https://" + testport.Refused(t) + "/example/review.git",
+		credential: func() (remote, error) {
+			return remote{env: []string{"NO_PROXY=127.0.0.1", "no_proxy=127.0.0.1"}}, nil
+		},
+	}
+
+	_, err = store.prepare(ctx, h.base, h.head, origin, true)
+
+	var fetches [][]string
+	for _, argv := range run.argv {
+		if slices.Contains(argv, "fetch") {
+			fetches = append(fetches, argv)
+		}
+	}
+	if len(fetches) != 5 {
+		t.Fatalf("review preparation fetched %d times, want 5 attempts with the original tip and none without: %v", len(fetches), err)
+	}
+	for i, argv := range fetches {
+		tipIndex := slices.IndexFunc(argv, func(arg string) bool { return strings.HasPrefix(arg, "--negotiation-tip=") })
+		if !slices.Contains(argv, h.head) || tipIndex < 0 || argv[tipIndex] != "--negotiation-tip="+h.base {
+			t.Errorf("fetch %d = %q, want head %s and original negotiation tip %s", i+1, argv, h.head, h.base)
+		}
+	}
+	wantWaits := []time.Duration{5 * time.Second, 15 * time.Second, 30 * time.Second, time.Minute}
+	if !slices.Equal(clock.waits, wantWaits) {
+		t.Errorf("review fetch waited %v, want %v", clock.waits, wantWaits)
+	}
+	if len(logged) != len(wantWaits) {
+		t.Fatalf("review fetch logged %q, want 4 retry diagnostics", logged)
+	}
+	for i, line := range logged {
+		want := fmt.Sprintf("review fetch attempt %d failed; retrying in %s: ", i+1, wantWaits[i])
+		if !strings.HasPrefix(line, want) || !strings.Contains(line, "Failed to connect to") {
+			t.Errorf("retry diagnostic %d = %q, want %q followed by Git's connection failure", i+1, line, want)
+		}
+	}
+	const exhausted = "review fetch attempt 5 failed, and a review fetch is retried at most 4 times"
+	if err == nil || !strings.Contains(err.Error(), "Failed to connect to") ||
+		strings.Count(err.Error(), exhausted) != 1 || !strings.Contains(err.Error(), "--negotiation-tip="+h.base) {
+		t.Errorf("review preparation returned %v, want the last refusal from the fetch with the original tip", err)
+	}
+}
+
+func TestARejectedReviewNegotiationTipIsRetriedWithoutTheTip(t *testing.T) {
+	t.Parallel()
+	h := newReviewHistoryFixture(t, 3, 1)
+	tip := "--negotiation-tip=" + h.base
+	const rejection = "fatal: the offered object is not available for negotiation\n"
+	run := &reviewCommandLog{Runner: answeringRunner{
+		Runner: h.run,
+		answer: func(command Command) (Result, bool) {
+			if slices.Contains(command.Argv, "fetch") && slices.Contains(command.Argv, tip) {
+				return Result{ExitCode: gitFatalExit, Stderr: rejection}, true
+			}
+			return Result{}, false
+		},
+	}}
+	ctx := t.Context()
+	store, err := openReviewPreparation(ctx, run, h.ws.Dir, h.base, h.head)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.close()
+	clock := newTestClock()
+	var logged []string
+	store.clock = clock
+	store.log = func(line string) { logged = append(logged, line) }
+
+	if _, err := store.prepare(ctx, h.base, h.head, h.originRead(), true); err != nil {
+		t.Fatalf("prepare after a rejected tip: %v", err)
+	}
+	var fetches [][]string
+	for _, argv := range run.argv {
+		if slices.Contains(argv, "fetch") {
+			fetches = append(fetches, argv)
+		}
+	}
+	if len(fetches) != 2 || !slices.Contains(fetches[0], h.head) || !slices.Contains(fetches[0], tip) ||
+		!slices.Contains(fetches[1], h.head) || !slices.Contains(fetches[1], "fetch.negotiationAlgorithm=noop") ||
+		slices.ContainsFunc(fetches[1], func(arg string) bool { return strings.HasPrefix(arg, "--negotiation-tip=") }) {
+		t.Fatalf("fetches = %q, want one fetch of %s with tip %s and one without a tip", fetches, h.head, h.base)
+	}
+	if len(clock.waits) != 0 || len(logged) != 0 {
+		t.Fatalf("nontransport rejection waited %v and logged %q, want immediate tipless fetch", clock.waits, logged)
+	}
+	if _, err := h.fixture.Try(h.ws.Clone, h.git, "cat-file", "-e", h.head); err != nil {
+		t.Fatalf("tipless fetch left no head %s: %v", h.head, err)
 	}
 }

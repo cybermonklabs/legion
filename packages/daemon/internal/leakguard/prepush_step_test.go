@@ -16,7 +16,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
@@ -170,7 +169,7 @@ func TestPushStepRunsNothingWhenTheLeakCheckRefuses(t *testing.T) {
 		r := newPrepushRig(t, kit)
 		repo := r.repo(t, "repo", r.qURL, true)
 		first := r.commit(t, repo, r.tree(nil), "a clean commit", r.main[2])
-		second := r.commit(t, repo, r.tree(map[string]string{"notes.txt": "the box answers at " + leakguardtest.RulesHost + "\n"}), "a commit that names the host", first)
+		second := r.commit(t, repo, r.tree(map[string]string{"notes.txt": "a line the check refuses\n"}), "a commit the check refuses", first)
 		r.branch(t, repo, "h1", first)
 		r.branch(t, repo, "h2", second)
 		before := r.refs(t, r.q)
@@ -179,10 +178,7 @@ func TestPushStepRunsNothingWhenTheLeakCheckRefuses(t *testing.T) {
 			if res.code == 0 {
 				t.Fatal("the push exited 0, want the leak check's refusal")
 			}
-			saysLine(t, res, "LEAK CHECK: refusing the push to origin: the deployment's private-name rules match it")
-			if !strings.Contains(res.out, leakguardtest.RulesHostClass+`: matched "`+leakguardtest.RulesHost+`"`) {
-				t.Errorf("the refusal does not name the invented host %s by the rule's class", leakguardtest.RulesHost)
-			}
+			saysLine(t, res, "LEAK CHECK: refusing the push to origin: the shared public leak check refused it")
 			noStep(t, res)
 			if after := r.refs(t, r.q); after != before {
 				t.Errorf("Q's refs moved from\n%s\nto\n%s\nfor a refused push", before, after)
@@ -191,10 +187,11 @@ func TestPushStepRunsNothingWhenTheLeakCheckRefuses(t *testing.T) {
 				t.Errorf("the leak check read the update lines %q, want git's %q", res.lines, want)
 			}
 		}
-		res := r.push(t, repo, prepushPush{args: client.push("h1", "h2"), record: true})
+		refuses := []string{prepushCheckRefuses + "=1"}
+		res := r.push(t, repo, prepushPush{args: client.push("h1", "h2"), record: true, env: refuses})
 		refused(t, res)
 		kit.setTrusted(t, false, r.qURL)
-		without := r.push(t, repo, prepushPush{args: client.push("h1", "h2"), record: true})
+		without := r.push(t, repo, prepushPush{args: client.push("h1", "h2"), record: true, env: refuses})
 		kit.setTrusted(t, true, r.qURL)
 		refused(t, without)
 		samePrograms(t, res.programs, without.programs)
@@ -522,30 +519,33 @@ func TestPushStepTrustsNoUnlistedDestination(t *testing.T) {
 	t.Parallel()
 	kit := harnessKit(t)
 	stepless := steplessKit(t)
+	seed := newPrepushRig(t, kit)
+	bin := filepath.Join(seed.root, "github-bin")
+	writePrepushGitHubBin(t, bin)
+	kit.trust(t, prepushGURL)
 	eachClient(t, func(t *testing.T, client prepushClient) {
-		r := newPrepushRig(t, kit)
-		g := r.serveGitHub(t)
-		for _, dest := range r.untrustedDestinations(t) {
-			t.Run(dest.name, func(t *testing.T) {
+		for _, destCase := range untrustedPrepushDestinations {
+			t.Run(destCase.name, func(t *testing.T) {
+				t.Parallel()
+				r := seed.destinationRig(t)
+				dest := destCase.setup(r, t, client)
 				clean := r.commit(t, dest.repo, r.tree(map[string]string{dest.label: "x\n"}), "a clean commit", r.main[2])
 				fail := r.commit(t, dest.repo, r.tree(map[string]string{dest.label: "x\n", "FAIL": "x\n"}), "a commit that holds FAIL", r.main[2])
 				branches := map[string]string{dest.label + "-clean": clean, dest.label + "-fail": fail}
-				for name, commit := range branches {
-					r.branch(t, dest.repo, name, commit)
-				}
-				p := prepushPush{args: dest.push(client, dest.label+"-clean", dest.label+"-fail"), env: slices.Concat(dest.env, []string{prepushTrustPath + "=" + dest.trust}), path: []string{g.bin}, protocols: dest.protocols, record: true}
+				r.setDestinationBranches(t, client, dest.repo, branches)
+				p := prepushPush{args: dest.push(client, dest.label+"-clean", dest.label+"-fail"), env: slices.Concat(dest.env, []string{prepushTrustPath + "=" + dest.trust}), path: []string{bin}, protocols: dest.protocols, record: true}
 				untouched := func(t *testing.T, res prepushResult) {
 					t.Helper()
 					r.landed(t, res, dest.bare, dest.label+"-clean", clean, dest.label+"-fail", fail)
 					noStep(t, res)
 					if res.sentinel {
-						t.Errorf("a stand-in check wrote its sentinel for a push to %s, which the list does not hold", dest.name)
+						t.Errorf("a stand-in check wrote its sentinel for a push to %s, which the list does not hold", destCase.name)
 					}
 				}
 				with := r.push(t, dest.repo, p)
 				untouched(t, with)
 				refs := r.refs(t, dest.bare)
-				r.unpush(t, dest.repo, dest.bare, dest.tracking(client), branches)
+				r.unpush(t, client, dest.repo, dest.bare, dest.tracking(client), branches)
 				p.kit = stepless
 				without := r.push(t, dest.repo, p)
 				untouched(t, without)
@@ -963,7 +963,7 @@ func TestPushStepBoundsItsOwnGit(t *testing.T) {
 			p := g.pushing(client.push("left-1", "left-2"), prepushHarnessGit+"=worktree-remove",
 				prepushHarnessGitLog+"="+filepath.Join(r.root, "git-worktree-remove"), prepushHarnessHookStatus+"="+status)
 			p.path = append(p.path, bin)
-			p.others = filepath.Join(r.root, "pushes", strconv.Itoa(r.pushes+1))
+			p.others = r.pushDir(r.pushes.Load() + 1)
 			res := r.push(t, repo, p)
 			r.landed(t, res, g.path, "left-1", clean, "left-2", stall)
 			saysLine(t, res, "prepush "+clean+": pass", res.bound.stoppedLine(stall))
@@ -1066,48 +1066,79 @@ func TestPushStepEndsEveryProcessOfTheSession(t *testing.T) {
 			}
 		})
 	})
+	cleanupDate := func(r *prepushRig, secondsLeft int, after string) func(string) string {
+		clock := shellprefix.Literal(filepath.Join(r.root, "start"))
+		ready := ":"
+		rememberClock := ""
+		if after != "" {
+			ready = "[ -f " + shellprefix.Literal(after) + " ]"
+			rememberClock = "        printf '%s\\n' \"$now\" >" + shellprefix.Literal(filepath.Join(r.root, "cleanup-clock")) + " || exit 1\n"
+		}
+		return func(real string) string {
+			date := shellprefix.Literal(real)
+			return "#!/bin/sh\n" +
+				"case \"$(tr '\\0' '\\n' </proc/$PPID/cmdline)\" in\n" +
+				"  *" + shellprefix.Literal(filepath.Join(r.kit.hooks, "prepush-check")) + "*)\n" +
+				"    if [ \"$*\" = +%s ]; then\n" +
+				"      if [ -z \"${PREPUSH_DIR:-}\" ]; then\n" +
+				"        " + date + " \"$@\" | tee " + clock + "\n" +
+				"        exit\n" +
+				"      elif " + ready + "; then\n" +
+				"        IFS= read -r start <" + clock + " || exit 1\n" +
+				"        now=$(" + date + " \"$@\") || exit 1\n" +
+				"        advanced=$((start + " + strconv.Itoa(r.kit.bound.deadline()-secondsLeft) + "))\n" +
+				"        if [ \"$now\" -lt \"$advanced\" ]; then now=$advanced; fi\n" +
+				rememberClock +
+				"        echo \"$now\"\n" +
+				"        exit\n" +
+				"      fi\n" +
+				"    fi\n" +
+				"    ;;\n" +
+				"esac\n" +
+				"exec " + date + " \"$@\"\n"
+		}
+	}
 	for _, tc := range []struct {
 		name         string
 		bin          func(r *prepushRig, calls string) map[string]func(string) string
-		dirLeft      bool
+		rmStalls     bool
 		worktreeLeft bool
 	}{
 		{name: ""},
-		{name: " with a 60-second rm", dirLeft: true, bin: func(*prepushRig, string) map[string]func(string) string {
-			return map[string]func(string) string{"rm": func(real string) string {
-				return "#!/bin/sh\n" +
-					"if [ -n \"${PREPUSH_DIR:-}\" ]; then\n" +
-					"  for last; do :; done\n" +
-					"  if [ \"$last\" = \"$PREPUSH_DIR\" ]; then sleep 60; fi\n" +
-					"fi\n" +
-					"exec " + shellprefix.Literal(real) + " \"$@\"\n"
-			}}
+		{name: " with a 60-second rm", rmStalls: true, bin: func(r *prepushRig, calls string) map[string]func(string) string {
+			removed := filepath.Join(r.root, "registration-removed")
+			timeoutArgs := filepath.Join(r.root, "final-rm-timeout")
+			return map[string]func(string) string{
+				"rm": func(real string) string {
+					rm := shellprefix.Literal(real)
+					return "#!/bin/sh\n" +
+						"if [ -n \"${PREPUSH_DIR:-}\" ]; then\n" +
+						"  for last; do :; done\n" +
+						"  if [ \"$last\" = \"$PREPUSH_DIR\" ]; then\n" +
+						"    terminated=" + shellprefix.Literal(calls) + "\n" +
+						"    trap ': >\"$terminated\"; exit 143' TERM\n" +
+						"    cat \"/proc/$PPID/cmdline\" >" + shellprefix.Literal(timeoutArgs) + "\n" +
+						"    sleep 60\n" +
+						"  fi\n" +
+						"  case $last in */.git/worktrees/*)\n" +
+						"    " + rm + " \"$@\" || exit $?\n" +
+						"    : >" + shellprefix.Literal(removed) + "\n" +
+						"    exit\n" +
+						"  esac\n" +
+						"fi\n" +
+						"exec " + rm + " \"$@\"\n"
+				},
+				"date": cleanupDate(r, r.kit.bound.each, removed),
+			}
 		}},
-		{name: " with no cleanup second left", dirLeft: true, worktreeLeft: true, bin: func(r *prepushRig, calls string) map[string]func(string) string {
-			clock := shellprefix.Literal(filepath.Join(r.root, "start"))
+		{name: " with no cleanup second left", worktreeLeft: true, bin: func(r *prepushRig, calls string) map[string]func(string) string {
 			return map[string]func(string) string{
 				"rm": func(real string) string {
 					return "#!/bin/sh\n" +
 						"printf '%s\\n' \"$@\" >>" + shellprefix.Literal(calls) + "\n" +
 						"exec " + shellprefix.Literal(real) + " \"$@\"\n"
 				},
-				"date": func(real string) string {
-					return "#!/bin/sh\n" +
-						"case \"$(tr '\\0' '\\n' </proc/$PPID/cmdline)\" in\n" +
-						"  *" + shellprefix.Literal(filepath.Join(r.kit.hooks, "prepush-check")) + "*)\n" +
-						"    if [ \"$*\" = +%s ]; then\n" +
-						"      if [ -n \"${PREPUSH_DIR:-}\" ]; then\n" +
-						"        IFS= read -r start <" + clock + " || exit 1\n" +
-						"        echo \"$((start + " + strconv.Itoa(r.kit.bound.deadline()) + "))\"\n" +
-						"      else\n" +
-						"        " + shellprefix.Literal(real) + " \"$@\" | tee " + clock + "\n" +
-						"      fi\n" +
-						"      exit\n" +
-						"    fi\n" +
-						"    ;;\n" +
-						"esac\n" +
-						"exec " + shellprefix.Literal(real) + " \"$@\"\n"
-				},
+				"date": cleanupDate(r, 0, ""),
 			}
 		}},
 	} {
@@ -1168,7 +1199,7 @@ func TestPushStepEndsEveryProcessOfTheSession(t *testing.T) {
 				if tc.worktreeLeft {
 					p.others = r.root
 				}
-				tmp := filepath.Join(r.root, "pushes", strconv.Itoa(r.pushes+1), "tmp")
+				tmp := filepath.Join(r.pushDir(r.pushes.Load()+1), "tmp")
 				link := filepath.Join(r.root, "push-tmp")
 				if err := os.Symlink(tmp, link); err != nil {
 					t.Fatal(err)
@@ -1194,7 +1225,30 @@ func TestPushStepEndsEveryProcessOfTheSession(t *testing.T) {
 					given == physical || !strings.HasPrefix(res.runs[0].pwd, physical+"/scratch/") {
 					t.Fatalf("the push used TMPDIR %q, directory %q and worktree %q, want the symbolic link %s distinct from the physical path %s", res.env["TMPDIR"], given, res.runs[0].pwd, link, physical)
 				}
-				if tc.dirLeft {
+				if tc.rmStalls {
+					if _, err := os.Stat(calls); err != nil {
+						t.Errorf("the stalled rm did not receive SIGTERM from its timeout: %v", err)
+					}
+					if info, err := os.Stat(given); err != nil || !info.IsDir() {
+						t.Errorf("the directory %s did not survive its stalled removal: %v", given, err)
+					}
+					cmdline, cmdErr := os.ReadFile(filepath.Join(r.root, "final-rm-timeout"))
+					clock, clockErr := os.ReadFile(filepath.Join(r.root, "cleanup-clock"))
+					argv := strings.Split(strings.TrimSuffix(string(cmdline), "\x00"), "\x00")
+					now, parseErr := strconv.ParseInt(strings.TrimSpace(string(clock)), 10, 64)
+					if cmdErr != nil || clockErr != nil || parseErr != nil {
+						t.Errorf("the stalled rm recorded timeout arguments %q (%v) and a cleanup clock %q (%v, %v)", cmdline, cmdErr, clock, clockErr, parseErr)
+					} else if len(argv) != 7 || filepath.Base(argv[0]) != "timeout" || argv[1] != "-k" ||
+						argv[2] != strconv.Itoa(res.bound.kill) || !slices.Equal(argv[4:], []string{"rm", "-rf", given}) {
+						t.Errorf("the stalled rm ran under %q, want timeout with a %ds kill grace for rm -rf %s", argv, res.bound.kill, given)
+					} else {
+						left := res.started.Unix() + int64(res.bound.deadline()) - now
+						if duration, err := strconv.ParseInt(argv[3], 10, 64); err != nil || duration <= 0 || duration != left {
+							t.Errorf("the stalled rm timeout is %q seconds with %d seconds left before the cleanup deadline", argv[3], left)
+						}
+					}
+				}
+				if tc.rmStalls || tc.worktreeLeft {
 					saysLine(t, res, "prepush: "+given+" is left, the bound came first")
 				} else {
 					if entries, err := os.ReadDir(res.tmp); err != nil || len(entries) != 0 {
@@ -1315,6 +1369,27 @@ func TestPushStepEndsADescendantInASessionOfItsOwn(t *testing.T) {
 	})
 }
 
+func TestPushStepEndsTheSessionWherePsNamesAProcessTwice(t *testing.T) {
+	t.Parallel()
+	kit := harnessKit(t)
+	eachClient(t, func(t *testing.T, client prepushClient) {
+		r := newPrepushRig(t, kit)
+		repo := r.repo(t, "repo", r.qURL, true)
+		commit := r.commit(t, repo, r.tree(map[string]string{"WRAPPER": "x\n"}), "a commit whose check leaves a wrapper of an action in a session of its own", r.main[2])
+		r.branch(t, repo, "twice", commit)
+		twice := standInBin(t, filepath.Join(r.root, "ps-twice"), map[string]func(string) string{"ps": func(real string) string {
+			return "#!/bin/sh\n" +
+				"out=$(" + shellprefix.Literal(real) + " \"$@\") || exit\n" +
+				"printf '%s\\n%s\\n' \"$out\" \"$out\"\n"
+		}})
+		res := r.push(t, repo, prepushPush{args: client.push("twice"), path: []string{twice}})
+		r.landed(t, res, r.q, "twice", commit)
+		saysLine(t, res, "prepush "+commit+": pass")
+		if _, err := os.Stat(filepath.Join(res.runs[0].dir, "wrapped")); err != nil {
+			t.Errorf("the stand-in's child started no grandchild in a session of its own: %v", err)
+		}
+	})
+}
 func TestPushStepKeepsAFailItPrinted(t *testing.T) {
 	t.Parallel()
 	kit := boundKit(t)

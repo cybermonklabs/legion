@@ -3,74 +3,37 @@ package receiver_test
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"os"
-	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
 
-	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/intake/delivery"
 	"github.com/sjawhar/envoy/internal/intake/intaketest"
+	"github.com/sjawhar/envoy/internal/intake/queue"
 	"github.com/sjawhar/envoy/internal/intake/receiver"
-	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func TestMain(m *testing.M) { os.Exit(testnats.Main(m)) }
+func TestMain(m *testing.M) { os.Exit(testwait.Run(m)) }
 
-type storeOps struct {
-	receiver.Store
-	put     func(context.Context, string, []byte) error
-	publish func(context.Context, *nats.Msg) (bool, error)
-	deleted func(string)
+type putQueue struct {
+	queue.Queue
+	put func(context.Context, delivery.Message) error
 }
 
-func (s storeOps) PutBody(ctx context.Context, name string, body []byte) error {
-	if s.put != nil {
-		return s.put(ctx, name, body)
-	}
-	return s.Store.PutBody(ctx, name, body)
-}
-func (s storeOps) Publish(ctx context.Context, msg *nats.Msg) (bool, error) {
-	if s.publish != nil {
-		return s.publish(ctx, msg)
-	}
-	return s.Store.Publish(ctx, msg)
-}
-func (s storeOps) DeleteBody(ctx context.Context, name string) error {
-	if s.deleted != nil {
-		s.deleted(name)
-	}
-	return s.Store.DeleteBody(ctx, name)
-}
-
-func realReceiver(t *testing.T, change func(*receiver.Config), options ...intaketest.Option) (*intaketest.Rig, *routeRig) {
-	t.Helper()
-	rig := intaketest.NewRig(t, options...)
-	store, err := receiver.NATSStore(rig.JS)
-	require.NoError(t, err)
-	served := newRouteRig(t, func(c *receiver.Config) {
-		c.Store = store
-		if change != nil {
-			change(c)
-		}
-	})
-	return rig, served
+func (q putQueue) Put(ctx context.Context, msg delivery.Message) error {
+	return q.put(ctx, msg)
 }
 
 func paddedBody(size int) []byte {
@@ -84,35 +47,25 @@ func TestA2MiBAndA25MiBBodyReadBackWholeBeforeThe2xx(t *testing.T) {
 		t.Run(fmt.Sprint(size), func(t *testing.T) {
 			body := paddedBody(size)
 			var readBack atomic.Bool
-			rig, _ := realReceiver(t, nil, intaketest.BodiesLimit(64<<20))
-			store, err := receiver.NATSStore(rig.JS)
-			require.NoError(t, err)
 			served := newRouteRig(t, func(c *receiver.Config) {
-				c.Store = storeOps{Store: store, publish: func(ctx context.Context, msg *nats.Msg) (bool, error) {
-					duplicate, err := store.Publish(ctx, msg)
+				out := c.Other
+				c.Other = putQueue{Queue: out, put: func(ctx context.Context, msg delivery.Message) error {
+					stored, err := delivery.Read(msg)
 					if err != nil {
-						return false, err
+						return err
 					}
-					bodies, err := rig.JS.ObjectStore(bus.IntakeBodiesBucket)
-					if err != nil {
-						return false, err
+					if !bytes.Equal(body, stored.Body) {
+						return errors.New("body read back incomplete")
 					}
-					d, err := delivery.Read(ctx, msg, bodies)
-					if err != nil {
-						return false, err
-					}
-					if !bytes.Equal(body, d.Body) {
-						return false, errors.New("body read back incomplete")
-					}
-					readBack.Store(true)
-					return duplicate, nil
+					err = out.Put(ctx, msg)
+					readBack.Store(err == nil)
+					return err
 				}}
 			})
 			answer, readBackFirst := served.serveAfter(intaketest.GitHubRequest(t, "/webhook/github", "push", fmt.Sprint(size), body, nil), &readBack)
 			require.Equal(t, http.StatusOK, answer.Code, answer.Body.String())
 			require.True(t, readBackFirst, "2xx before the entire acknowledged body read back")
-			require.Len(t, rig.Objects(t), 1)
-			require.Equal(t, uint64(1), rig.Stored(t))
+			require.Len(t, served.store.Calls(), 1)
 		})
 	}
 }
@@ -123,30 +76,51 @@ func TestADeliveryNotStoredWithinTheBoundGets503(t *testing.T) {
 		t.Run(string(route.Route), func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				served := newRouteRig(t, func(c *receiver.Config) {
-					c.Store = &recordingStore{publish: func(context.Context, *nats.Msg) (bool, error) {
-						time.Sleep(8 * time.Second)
-						return false, nil
+					c.Other = &recordingQueue{put: func(context.Context, delivery.Message) error {
+						time.Sleep(9 * time.Second)
+						return nil
 					}}
 				})
 				before := time.Now()
 				answer := served.serve(signedRequest(t, route.Route, route.Path, eventBody(t, route.Route)))
-				bound := 7 * time.Second
+				bound := 8 * time.Second
 				if route.Route == delivery.Slack {
-					bound = 2 * time.Second
+					bound = 2500 * time.Millisecond
 				}
 				require.Equal(t, http.StatusServiceUnavailable, answer.Code)
-				require.Equal(t, bound, time.Since(before))
-				time.Sleep(8 * time.Second)
+				require.Less(t, time.Since(before), bound)
+				require.GreaterOrEqual(t, time.Since(before), bound-250*time.Millisecond)
+				time.Sleep(9 * time.Second)
 				require.Equal(t, http.StatusServiceUnavailable, answer.Code, "a late acknowledgement changed the answer")
+				require.Empty(t, intaketest.LinesOf(t, served.logs, "intake stored"), "a late acknowledgement produced a stored observation")
 			})
 		})
 	}
 }
 
+func TestAQueueRefusalIsRetriedBeforeAnswering(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		var attempts atomic.Int32
+		rig := newRouteRig(t, func(c *receiver.Config) {
+			c.Other = &recordingQueue{put: func(context.Context, delivery.Message) error {
+				if attempts.Add(1) == 1 {
+					return errors.New("write refused")
+				}
+				return nil
+			}}
+		})
+		request := intaketest.GitHubRequest(t, "/webhook/github", "push", "retry", []byte(`{}`), nil)
+		answer := rig.serve(request)
+		require.Equal(t, http.StatusOK, answer.Code, answer.Body.String())
+		require.EqualValues(t, 2, attempts.Load())
+	})
+}
+
 func TestABodyNotReadWithin7SecondsGets503(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
-		rig := newRouteRig(t, nil)
+		rig := newRouteRig(t, func(c *receiver.Config) { c.GitHubBound = 7 * time.Second })
 		reader, writer := io.Pipe()
 		defer writer.Close()
 		request := intaketest.GitHubRequest(t, "/webhook/github", "push", "slow-body", []byte(`{}`), nil)
@@ -167,12 +141,12 @@ func TestASlackEventIsAnsweredWhileGitHubHoldsTheBodyBudget(t *testing.T) {
 		entered, release := make(chan struct{}, 8), make(chan struct{})
 		rig := newRouteRig(t, func(c *receiver.Config) {
 			c.BodyBudget, c.RoomWait = 4<<20, 10*time.Millisecond
-			c.Store = &recordingStore{publish: func(_ context.Context, msg *nats.Msg) (bool, error) {
-				if strings.Contains(msg.Subject, ".github.") {
+			c.Other = &recordingQueue{put: func(_ context.Context, msg delivery.Message) error {
+				if msg.Attributes[delivery.AttrRoute] == string(delivery.GitHub) {
 					entered <- struct{}{}
 					<-release
 				}
-				return false, nil
+				return nil
 			}}
 		})
 		answered := make(chan int, 8)
@@ -220,75 +194,6 @@ func TestSlacksURLVerificationIsAnsweredWithItsChallengeAndStoresNothing(t *test
 	}
 }
 
-func TestTheReceiverDeletesItsObjectWhenTheStreamRefuses(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct {
-		name            string
-		err             error
-		duplicate, keep bool
-	}{
-		{name: "full store", err: receiver.ErrStoreFull}, {name: "duplicate", duplicate: true},
-		{name: "late acknowledgement", err: context.DeadlineExceeded, keep: true},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			rig, served := realReceiver(t, nil)
-			store, err := receiver.NATSStore(rig.JS)
-			require.NoError(t, err)
-			var deleted []string
-			served = newRouteRig(t, func(c *receiver.Config) {
-				c.Store = storeOps{Store: store, deleted: func(name string) { deleted = append(deleted, name) }, publish: func(ctx context.Context, msg *nats.Msg) (bool, error) {
-					if row.keep {
-						_, err := store.Publish(ctx, msg)
-						if err != nil {
-							return false, err
-						}
-					}
-					return row.duplicate, row.err
-				}}
-			})
-			answer := served.serve(signedRequest(t, delivery.GitHub, "/webhook/github", paddedBody(600<<10)))
-			if row.duplicate {
-				require.Equal(t, http.StatusOK, answer.Code)
-			} else {
-				require.Equal(t, http.StatusServiceUnavailable, answer.Code)
-			}
-			if row.keep {
-				require.Empty(t, deleted)
-				require.Len(t, rig.Objects(t), 1)
-				require.Equal(t, uint64(1), rig.Stored(t))
-			} else {
-				require.Len(t, deleted, 1)
-				require.Empty(t, rig.Objects(t))
-			}
-		})
-	}
-}
-
-func TestAPublishLostToAReconnectKeepsTheObjectOfTheStoredDelivery(t *testing.T) {
-	t.Parallel()
-	rig := intaketest.NewRig(t)
-	proxy := testnats.StartProxy(t, rig.URL)
-	conn := testnats.Connect(t, proxy.URL())
-	t.Cleanup(conn.Close)
-	js, err := conn.JetStream(testnats.MaxWait(t))
-	require.NoError(t, err)
-	store, err := receiver.NATSStore(js)
-	require.NoError(t, err)
-	served := newRouteRig(t, func(c *receiver.Config) { c.Store = store })
-	held := proxy.WithholdPublishAck(bus.IntakeDeliveriesStream, 1)
-	defer held.Release()
-	request := signedRequest(t, delivery.GitHub, "/webhook/github", paddedBody(600<<10))
-	answered := make(chan *httptest.ResponseRecorder, 1)
-	go func() { answered <- served.serve(request) }()
-	testwait.Receive(t, "the stream's acknowledgement to be held", held.Held())
-	require.NoError(t, conn.ForceReconnect())
-	answer := testwait.Receive(t, "the receiver's answer", answered)
-	require.Equal(t, http.StatusServiceUnavailable, answer.Code, answer.Body.String())
-	require.Contains(t, answer.Body.String(), string(receiver.StoreTimeout))
-	require.Equal(t, uint64(1), rig.Stored(t), "the stream did not store the delivery")
-	require.Len(t, rig.Objects(t), 1, "the receiver deleted the object of a stored delivery")
-}
-
 //nolint:paralleltest // GitHub's row holds a 25 MiB body.
 func TestABodyOfUnknownLengthPastItsRouteCapGets413(t *testing.T) {
 	for _, route := range receiver.Routes() {
@@ -307,270 +212,12 @@ func TestABodyOfUnknownLengthPastItsRouteCapGets413(t *testing.T) {
 	}
 }
 
-func refuseEveryDelivery(t *testing.T, rig *intaketest.Rig) {
-	t.Helper()
-	info, err := rig.JS.StreamInfo(bus.IntakeDeliveriesStream)
-	require.NoError(t, err)
-	config := info.Config
-	config.MaxMsgSize = 64
-	_, err = rig.JS.UpdateStream(&config)
-	require.NoError(t, err)
-}
-
-func TestARefusalFromTheStreamDeletesTheObjectAndAnswersStoreError(t *testing.T) {
-	t.Parallel()
-	rig, served := realReceiver(t, nil)
-	refuseEveryDelivery(t, rig)
-	answer := served.serve(signedRequest(t, delivery.GitHub, "/webhook/github", paddedBody(600<<10)))
-	require.Equal(t, http.StatusServiceUnavailable, answer.Code, answer.Body.String())
-	require.Contains(t, answer.Body.String(), string(receiver.StoreError))
-	require.Zero(t, rig.Stored(t))
-	require.Empty(t, rig.Objects(t), "the receiver kept the object of a delivery the stream refused")
-}
-
 type fixedClock struct {
 	clock.Clock
 	at time.Time
 }
 
 func (c fixedClock) Now() time.Time { return c.at }
-
-func wireHeaderBlock(header nats.Header) int {
-	n := len("NATS/1.0\r\n") + len("\r\n")
-	for name, values := range header {
-		for _, value := range values {
-			n += headerLine(name, value)
-		}
-	}
-	return n
-}
-
-func headerLine(name, value string) int { return len(name) + len(": ") + len(value) + len("\r\n") }
-
-func TestASlackObjectAtTheHeaderBlockCapKeepsItsEventAndOneByteMoreIsStoredWithout(t *testing.T) {
-	t.Parallel()
-	at := time.Now().UTC().Truncate(time.Second).Add(time.Second + 123456789)
-	for _, row := range []struct {
-		name  string
-		pad   int
-		block int
-	}{
-		{name: "inline at the cap", block: 65_535},
-		{name: "inline one byte past the cap", block: 65_536},
-		{name: "object at the cap", pad: delivery.InlineLimit - 64_000, block: 65_535},
-		{name: "object one byte past the cap", pad: delivery.InlineLimit - 64_000, block: 65_536},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			const sender = "EvLimit"
-			body := func(n int) []byte {
-				b := fmt.Sprintf(`{"type":%q,"event_id":%q`, strings.Repeat("t", n), sender)
-				if row.pad > 0 {
-					b += `,"pad":"` + strings.Repeat("p", row.pad) + `"`
-				}
-				return []byte(b + "}")
-			}
-			published := func(n int) int {
-				b := body(n)
-				digest := sha256.Sum256(b)
-				block := len("NATS/1.0\r\n") + len("\r\n") +
-					headerLine("Nats-Msg-Id", "slack."+bus.SenderToken(sender)) +
-					headerLine("Nats-Expected-Stream", bus.IntakeDeliveriesStream) +
-					headerLine("Envoy-Intake-Event", strings.Repeat("t", n)) +
-					headerLine("Envoy-Intake-Received", at.Format(time.RFC3339Nano)) +
-					headerLine("Envoy-Intake-Digest", hex.EncodeToString(digest[:])) +
-					headerLine("Envoy-Intake-Size", strconv.Itoa(len(b)))
-				if len(b) > delivery.InlineLimit {
-					block += headerLine("Envoy-Intake-Object", "slack."+bus.SenderToken(sender)+"."+hex.EncodeToString(digest[:])+"."+strings.Repeat("a", 22))
-				}
-				return block
-			}
-			n := 65_000
-			for published(n) != row.block {
-				n += row.block - published(n)
-			}
-			require.Equal(t, row.pad > 0, len(body(n)) > delivery.InlineLimit)
-
-			rig, served := realReceiver(t, func(c *receiver.Config) { c.Clock = fixedClock{Clock: clock.Real(), at: at} }, intaketest.BodiesLimit(4<<20))
-			answer := served.serve(intaketest.SlackRequest(t, "/webhook/slack", body(n), time.Now()))
-			require.Equal(t, http.StatusOK, answer.Code, "a type of %d bytes: %s", n, answer.Body.String())
-			msg := intaketest.Take(t, rig.JS, delivery.Slack, 1)[0]
-			bodies, err := rig.JS.ObjectStore(bus.IntakeBodiesBucket)
-			require.NoError(t, err)
-			d, err := delivery.Read(testnats.Context(t), msg, bodies)
-			require.NoError(t, err)
-			require.Equal(t, body(n), d.Body)
-			require.True(t, at.Equal(d.Received), "received %s, the clock read %s", d.Received, at)
-			if row.block == 65_535 {
-				require.Equal(t, strings.Repeat("t", n), d.Event, "the event was cleared from a block that fits")
-				require.Equal(t, 65_535, wireHeaderBlock(msg.Header))
-			} else {
-				require.Empty(t, d.Event, "the event was kept in a block past the cap")
-				require.Equal(t, 65_536-headerLine("Envoy-Intake-Event", strings.Repeat("t", n)), wireHeaderBlock(msg.Header))
-			}
-		})
-	}
-}
-
-func TestASlackDeliveryAtTheLargestMessageIsStoredAndOneByteMoreIsRefusedBeforeItsObject(t *testing.T) {
-	t.Parallel()
-	at := time.Now().UTC().Truncate(time.Second).Add(time.Second + 123456789)
-	for _, row := range []struct {
-		name    string
-		object  bool
-		message int
-	}{
-		{name: "inline at the largest message", message: delivery.LargestMessage},
-		{name: "inline one byte past", message: delivery.LargestMessage + 1},
-		{name: "object at the largest message", object: true, message: delivery.LargestMessage},
-		{name: "object one byte past", object: true, message: delivery.LargestMessage + 1},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			body := func(id, pad int) []byte {
-				return []byte(fmt.Sprintf(`{"type":"e","event_id":%q,"pad":%q}`, strings.Repeat("E", id), strings.Repeat("p", pad)))
-			}
-			stored := func(b []byte, id int) int {
-				sender := strings.Repeat("E", id)
-				digest := sha256.Sum256(b)
-				size := len("NATS/1.0\r\n") + len("\r\n") +
-					headerLine("Nats-Msg-Id", "slack."+bus.SenderToken(sender)) +
-					headerLine("Nats-Expected-Stream", bus.IntakeDeliveriesStream) +
-					headerLine("Envoy-Intake-Event", "e") +
-					headerLine("Envoy-Intake-Received", at.Format(time.RFC3339Nano)) +
-					headerLine("Envoy-Intake-Digest", hex.EncodeToString(digest[:])) +
-					headerLine("Envoy-Intake-Size", strconv.Itoa(len(b))) +
-					len(strconv.Itoa(id)) + len(":") + id
-				if len(b) > delivery.InlineLimit {
-					return size + headerLine("Envoy-Intake-Object", "slack."+bus.SenderToken(sender)+"."+hex.EncodeToString(digest[:])+"."+strings.Repeat("a", 22))
-				}
-				return size + len(b)
-			}
-			id, perByte := 500_000, 2
-			if row.object {
-				id, perByte = 1_000_000, 1
-			}
-			for step := (row.message - stored(body(id, 0), id)) / perByte; step != 0; step = (row.message - stored(body(id, 0), id)) / perByte {
-				id += step
-			}
-			for stored(body(id, 0), id) > row.message {
-				id--
-			}
-			pad := 0
-			if !row.object {
-				pad = row.message - stored(body(id, 0), id)
-			}
-			b := body(id, pad)
-			require.Equal(t, row.message, stored(b, id), "the test sized no body to its row")
-			require.Equal(t, row.object, len(b) > delivery.InlineLimit)
-
-			rig, _ := realReceiver(t, nil, intaketest.BodiesLimit(4<<20))
-			store, err := receiver.NATSStore(rig.JS)
-			require.NoError(t, err)
-			var puts atomic.Int32
-			served := newRouteRig(t, func(c *receiver.Config) {
-				c.Clock = fixedClock{Clock: clock.Real(), at: at}
-				c.SlackBound = 7 * time.Second
-				c.Store = storeOps{Store: store, put: func(ctx context.Context, name string, body []byte) error {
-					puts.Add(1)
-					return store.PutBody(ctx, name, body)
-				}}
-			})
-			answer := served.serve(intaketest.SlackRequest(t, "/webhook/slack", b, time.Now()))
-			if row.message <= delivery.LargestMessage {
-				require.Equal(t, http.StatusOK, answer.Code, "an event_id of %d bytes: %s", id, answer.Body.String())
-				msg := intaketest.Take(t, rig.JS, delivery.Slack, 1)[0]
-				require.Equal(t, row.message, wireHeaderBlock(msg.Header)+len(msg.Data))
-				return
-			}
-			require.Equal(t, http.StatusServiceUnavailable, answer.Code, "an event_id of %d bytes: %s", id, answer.Body.String())
-			require.Contains(t, answer.Body.String(), string(receiver.StoreError))
-			require.Zero(t, puts.Load(), "the receiver put the object of a delivery whose message the stream cannot store")
-			require.Zero(t, rig.Stored(t))
-			require.Empty(t, rig.Objects(t))
-		})
-	}
-}
-
-func TestABodyPutTheStoreRefusedDeletesItsObjectAndAnyOtherFailureKeepsIt(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct {
-		name   string
-		err    error
-		reason receiver.Reason
-		delete bool
-	}{
-		{name: "refused before sending", err: errors.Join(receiver.ErrRefused, nats.ErrMaxPayload), reason: receiver.StoreError, delete: true},
-		{name: "full store", err: errors.Join(receiver.ErrStoreFull, errors.New("insufficient resources")), reason: receiver.FullStore, delete: true},
-		{name: "lost connection", err: nats.ErrDisconnected, reason: receiver.StoreTimeout},
-		{name: "unreadable acknowledgement", err: nats.ErrInvalidJSAck, reason: receiver.StoreTimeout},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			served := newRouteRig(t, func(c *receiver.Config) {
-				c.Store = storeOps{Store: c.Store, put: func(context.Context, string, []byte) error { return row.err }}
-			})
-			answer := served.serve(signedRequest(t, delivery.GitHub, "/webhook/github", paddedBody(600<<10)))
-			require.Equal(t, http.StatusServiceUnavailable, answer.Code, answer.Body.String())
-			require.Contains(t, answer.Body.String(), string(row.reason))
-			var deletes, publishes int
-			for _, call := range served.store.Calls() {
-				switch {
-				case strings.HasPrefix(call, "delete "):
-					deletes++
-				case strings.HasPrefix(call, "publish "):
-					publishes++
-				}
-			}
-			require.Zero(t, publishes, "the receiver published a delivery whose body put failed")
-			if row.delete {
-				require.Equal(t, 1, deletes, "the receiver kept the object of a put the store refused")
-			} else {
-				require.Zero(t, deletes, "the receiver deleted an object the store may hold")
-			}
-		})
-	}
-}
-
-func TestTheNATSStoreMarksAsRefusedOnlyAWriteNothingOfWhichCanBeStored(t *testing.T) {
-	t.Parallel()
-	rig := intaketest.NewRig(t)
-	store, err := receiver.NATSStore(rig.JS)
-	require.NoError(t, err)
-	message := func(t *testing.T) *nats.Msg {
-		t.Helper()
-		msg, err := intaketest.Delivery(delivery.Slack, "EvClass", []byte(`{}`)).Message()
-		require.NoError(t, err)
-		return msg
-	}
-	t.Run("above max_payload", func(t *testing.T) {
-		msg := message(t)
-		msg.Data = make([]byte, rig.Conn.MaxPayload()+1)
-		_, err := store.Publish(testnats.Context(t), msg)
-		require.ErrorIs(t, err, nats.ErrMaxPayload)
-		require.ErrorIs(t, err, receiver.ErrRefused)
-	})
-	t.Run("no stream answers", func(t *testing.T) {
-		msg := message(t)
-		msg.Subject = "intake-test.no-stream"
-		_, err := store.Publish(testnats.Context(t), msg)
-		require.ErrorIs(t, err, nats.ErrNoStreamResponse)
-		require.ErrorIs(t, err, receiver.ErrRefused)
-	})
-	t.Run("a name with no attempt id", func(t *testing.T) {
-		err := store.PutBody(testnats.Context(t), "noattempt", []byte("x"))
-		require.ErrorIs(t, err, receiver.ErrRefused)
-	})
-	t.Run("a context's end", func(t *testing.T) {
-		ctx, cancel := context.WithCancel(testnats.Context(t))
-		cancel()
-		_, err := store.Publish(ctx, message(t))
-		require.Error(t, err)
-		require.NotErrorIs(t, err, receiver.ErrRefused)
-		require.NotErrorIs(t, err, receiver.ErrStoreFull)
-	})
-	require.Zero(t, rig.Stored(t))
-}
 
 func TestAnUnsignedRequestAddsNoHookLabel(t *testing.T) {
 	t.Parallel()
@@ -590,7 +237,7 @@ func TestAnUnsignedRequestAddsNoHookLabel(t *testing.T) {
 
 func TestEachStoredGitHubDeliveryIsLoggedWithItsHook(t *testing.T) {
 	t.Parallel()
-	rig, served := realReceiver(t, nil)
+	served := newRouteRig(t, nil)
 	for _, kind := range []string{"repository", "organization", "integration"} {
 		for range 2 {
 			request := intaketest.GitHubRequest(t, "/webhook/github", "push", kind, []byte(`{}`), map[string]string{"X-GitHub-Hook-ID": "hook-" + kind, "X-GitHub-Hook-Installation-Target-Type": kind, "X-GitHub-Hook-Installation-Target-ID": "314159"})
@@ -606,13 +253,35 @@ func TestEachStoredGitHubDeliveryIsLoggedWithItsHook(t *testing.T) {
 		require.Equal(t, kind, line["X-GitHub-Hook-Installation-Target-Type"])
 		require.Equal(t, "314159", line["X-GitHub-Hook-Installation-Target-ID"])
 		require.NotEmpty(t, line["time"])
-		want := "stored"
-		if i%2 == 1 {
-			want = "duplicate"
-		}
-		require.Equal(t, want, line["outcome"])
+		require.Equal(t, "stored", line["outcome"])
 	}
-	require.Equal(t, uint64(3), rig.Stored(t))
+	require.Len(t, served.store.Calls(), 6)
+}
+
+func TestEachStoredSlackDeliveryIsLoggedWithItsID(t *testing.T) {
+	t.Parallel()
+	served := newRouteRig(t, nil)
+	const bodyWithID = `{"type":"event_callback","event_id":"EvStoredSlack","event":{"type":"app_mention","text":"private-slack-event-text"}}`
+	const bodyWithoutID = `{"type":"app_rate_limited","team_id":"private-slack-team-id"}`
+	for _, body := range []string{bodyWithID, bodyWithoutID} {
+		request := intaketest.SlackRequest(t, "/webhook/slack", []byte(body), time.Now())
+		require.Equal(t, http.StatusOK, served.serve(request).Code)
+	}
+
+	wantIDs := []string{"EvStoredSlack", expectedBodyToken([]byte(bodyWithoutID))}
+	messages := served.store.Calls()
+	require.Len(t, messages, len(wantIDs))
+	lines := intaketest.LinesOf(t, served.logs, "intake stored")
+	require.Len(t, lines, len(wantIDs))
+	for i, id := range wantIDs {
+		require.Equal(t, id, messages[i].Attributes[delivery.AttrID])
+		require.Equal(t, id, lines[i]["sender_id"])
+		require.Equal(t, "stored", lines[i]["outcome"])
+		require.NotContains(t, lines[i], "body")
+		require.NotContains(t, lines[i], "payload")
+	}
+	require.NotContains(t, served.logs.String(), "private-slack-event-text")
+	require.NotContains(t, served.logs.String(), "private-slack-team-id")
 }
 
 func TestEveryIntakeMetricHasTheNameAndLabelsTheSpecGives(t *testing.T) {
@@ -625,73 +294,6 @@ func TestEveryIntakeMetricHasTheNameAndLabelsTheSpecGives(t *testing.T) {
 	require.Contains(t, text, `envoy_intake_refusals_total{route="slack",hook="unverified",reason="bad_signature"} 1`)
 	require.Contains(t, text, `envoy_intake_answer_seconds_count{route="github"} 1`)
 	require.Contains(t, text, `envoy_intake_answer_seconds_count{route="slack"} 1`)
-}
-
-func TestTheReceiverAnswers503AtEachLiveStoreLimit(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct {
-		name   string
-		option intaketest.Option
-		body   []byte
-	}{
-		{"bytes", intaketest.DeliveriesLimit(2 << 10), paddedBody(400)},
-		{"messages", intaketest.DeliveriesMessages(2), []byte(`{}`)},
-		{"objects", intaketest.BodiesLimit(2 << 20), paddedBody(600 << 10)},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			rig, served := realReceiver(t, nil, row.option)
-			var accepted [][]byte
-			for n := 0; ; n++ {
-				require.Less(t, n, 30, "store never filled")
-				request := intaketest.GitHubRequest(t, "/webhook/github", "push", fmt.Sprint(n), row.body, nil)
-				answer := served.serve(request)
-				if answer.Code == http.StatusServiceUnavailable {
-					break
-				}
-				require.Equal(t, http.StatusOK, answer.Code, answer.Body.String())
-				accepted = append(accepted, row.body)
-			}
-			require.NotEmpty(t, accepted)
-			require.Equal(t, uint64(len(accepted)), rig.Stored(t))
-			bodies, err := rig.JS.ObjectStore(bus.IntakeBodiesBucket)
-			require.NoError(t, err)
-			for i, msg := range intaketest.Take(t, rig.JS, delivery.GitHub, len(accepted)) {
-				d, err := delivery.Read(testnats.Context(t), msg, bodies)
-				require.NoError(t, err)
-				require.Equal(t, accepted[i], d.Body)
-			}
-			require.Contains(t, served.logs.String(), `"reason":"full_store"`)
-		})
-	}
-}
-
-func TestTheReceiverStoresDuplicateAndArbitraryIDs(t *testing.T) {
-	t.Parallel()
-	rig, served := realReceiver(t, nil)
-	ids := []string{"same", "same ", "a.b", "a b", "*", ">", strings.Repeat("x", 300), strings.Repeat("L", 70<<10), "a\nline\rbreak"}
-	for _, id := range ids {
-		for range 2 {
-			body, err := json.Marshal(map[string]any{"type": "event_callback", "event_id": id, "event": map[string]string{"type": "app_mention"}})
-			require.NoError(t, err)
-			answer := served.serve(intaketest.SlackRequest(t, "/webhook/slack", body, time.Now()))
-			require.Equal(t, http.StatusOK, answer.Code, answer.Body.String())
-		}
-	}
-	require.Equal(t, http.StatusOK, served.serve(intaketest.GitHubRequest(t, "/webhook/github", "push", "same", []byte(`{}`), nil)).Code)
-	require.Equal(t, uint64(len(ids)+1), rig.Stored(t))
-	for i, msg := range intaketest.Take(t, rig.JS, delivery.Slack, len(ids)) {
-		token := bus.SenderToken(ids[i])
-		require.Equal(t, "slack."+token, msg.Header.Get(nats.MsgIdHdr))
-		require.True(t, strings.HasPrefix(msg.Subject, "envoy.intake.deliveries.slack."+token+"."))
-		d, err := delivery.Read(testnats.Context(t), msg, nil)
-		require.NoError(t, err)
-		require.Equal(t, ids[i], d.SenderID)
-		for _, values := range msg.Header {
-			for _, value := range values {
-				require.NotEqual(t, ids[i], value)
-			}
-		}
-	}
 }
 
 func TestAnUnverifiedDeliveryIDIsCutTo128BytesInItsRefusalLine(t *testing.T) {

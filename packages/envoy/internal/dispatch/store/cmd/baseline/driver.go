@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"context"
+	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,6 +16,8 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+
+	"github.com/sjawhar/envoy/pgdsn"
 )
 
 const migrationsPath = "packages/envoy/internal/dispatch/store/migrations"
@@ -23,98 +26,23 @@ const mainRef = "refs/remotes/origin/main"
 
 const driverPath = "packages/envoy/internal/dispatch/store/cmd/baselinedriver"
 
-const driverMain = `// Command baselinedriver migrates, with this commit's runner, the database whose URL is the first
-// line of its standard input.
-package main
+//go:embed release-driver.go.txt
+var driverMain string
 
-import (
-	"bufio"
-	"context"
-	"fmt"
-	"os"
-	"strings"
-
-	"github.com/sjawhar/envoy/internal/dispatch/store"
-)
-
-func main() {
-	line, err := bufio.NewReader(os.Stdin).ReadString('\n')
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "baselinedriver: read the database's URL from standard input:", err)
-		os.Exit(2)
-	}
-	ctx := context.Background()
-	database, err := store.Open(ctx, strings.TrimSuffix(line, "\n"))
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "baselinedriver:", err)
-		os.Exit(1)
-	}
-	if err := database.Migrate(ctx); err != nil {
-		fmt.Fprintln(os.Stderr, "baselinedriver:", err)
-		os.Exit(1)
-	}
-}
-`
-
-const sourceDriverMain = `package main
-
-import (
-	"bufio"
-	"context"
-	"encoding/json"
-	"fmt"
-	"os"
-	"strings"
-
-	"github.com/sjawhar/envoy/internal/dispatch/store"
-)
-
-func main() {
-	if len(os.Args) == 2 && os.Args[1] == "--applied-texts" {
-		set, err := store.EmbeddedMigrations()
-		if err != nil {
-			fmt.Fprintln(os.Stderr, "baselinedriver:", err)
-			os.Exit(1)
-		}
-		applied := make(map[int]string, len(set))
-		for _, m := range set {
-			applied[m.Version] = m.AppliedChecksum()
-		}
-		if err := json.NewEncoder(os.Stdout).Encode(applied); err != nil {
-			fmt.Fprintln(os.Stderr, "baselinedriver:", err)
-			os.Exit(1)
-		}
-		return
-	}
-	line, err := bufio.NewReader(os.Stdin).ReadString('\n')
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "baselinedriver: read the database's URL from standard input:", err)
-		os.Exit(2)
-	}
-	ctx := context.Background()
-	database, err := store.Open(ctx, strings.TrimSuffix(line, "\n"))
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "baselinedriver:", err)
-		os.Exit(1)
-	}
-	if err := database.Migrate(ctx); err != nil {
-		fmt.Fprintln(os.Stderr, "baselinedriver:", err)
-		os.Exit(1)
-	}
-}
-`
+//go:embed source-driver.go.txt
+var sourceDriverMain string
 
 var driverBuildMu sync.Mutex
 
 func buildDriver(ctx context.Context, repo, commit, dir string) (string, error) {
-	return buildDriverMain(ctx, repo, commit, dir, driverMain, "auto")
+	return buildDriverMain(ctx, repo, commit, dir, driverMain)
 }
 
 func buildSourceDriver(ctx context.Context, repo, commit, dir string) (string, error) {
-	return buildDriverMain(ctx, repo, commit, dir, sourceDriverMain, "auto")
+	return buildDriverMain(ctx, repo, commit, dir, sourceDriverMain)
 }
 
-func buildDriverMain(ctx context.Context, repo, commit, dir, main, toolchain string) (string, error) {
+func buildDriverMain(ctx context.Context, repo, commit, dir, main string) (string, error) {
 	driverBuildMu.Lock()
 	defer driverBuildMu.Unlock()
 	src := filepath.Join(dir, "src")
@@ -132,10 +60,7 @@ func buildDriverMain(ctx context.Context, repo, commit, dir, main, toolchain str
 	binary := filepath.Join(dir, "baselinedriver")
 	build := exec.CommandContext(ctx, "go", "build", "-o", binary, "./"+strings.TrimPrefix(driverPath, "packages/envoy/"))
 	build.Dir = filepath.Join(src, "packages", "envoy")
-	if toolchain == "" {
-		toolchain = "auto"
-	}
-	build.Env = append(build.Environ(), "GOTOOLCHAIN="+toolchain, "GOWORK=off")
+	build.Env = append(build.Environ(), "GOTOOLCHAIN=auto", "GOWORK=off")
 	if out, err := build.CombinedOutput(); err != nil {
 		return "", fmt.Errorf("go build of the driver of %s: %w\n%s", commit, err, out)
 	}
@@ -143,8 +68,21 @@ func buildDriverMain(ctx context.Context, repo, commit, dir, main, toolchain str
 }
 
 func runDriver(ctx context.Context, driver, databaseURL string) error {
+	bare, password, given, err := pgdsn.WithoutPassword(databaseURL)
+	if err != nil {
+		return err
+	}
 	cmd := exec.CommandContext(ctx, driver)
-	cmd.Stdin = strings.NewReader(databaseURL + "\n")
+	if given {
+		env := cmd.Environ()
+		for _, entry := range env {
+			if strings.HasPrefix(entry, "PGSERVICE=") {
+				return errors.New("the driver refused a URL password with PGSERVICE set (the URL is not printed)")
+			}
+		}
+		cmd.Env = append(env, "PGPASSWORD="+password)
+	}
+	cmd.Stdin = strings.NewReader(bare + "\n")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("the driver did not migrate the database: %w\n%s", err, out)
 	}
@@ -251,7 +189,7 @@ func writeEntry(target string, r io.Reader) error {
 func resolveCommit(ctx context.Context, repo, flag, commit string) (string, error) {
 	out, err := exec.CommandContext(ctx, "git", "-C", repo, "rev-parse", "--verify", "--quiet", commit+"^{commit}").Output()
 	if err != nil {
-		return "", fmt.Errorf("%s %s is no commit of the checkout %s; fetch main (git fetch origin main) and run again", flag, commit, repo)
+		return "", fmt.Errorf("%s %s is no commit of the checkout %s; fetch main (%s) and run again", flag, commit, repo, fetchOfMain)
 	}
 	return strings.TrimSpace(string(out)), nil
 }
@@ -259,10 +197,10 @@ func resolveCommit(ctx context.Context, repo, flag, commit string) (string, erro
 func onMain(ctx context.Context, repo, commit string) error {
 	ancestor, err := isAncestor(ctx, repo, commit, mainRef)
 	if err != nil {
-		return fmt.Errorf("read whether main holds %s: %w; fetch main (git fetch origin main) and run again", commit, err)
+		return fmt.Errorf("read whether main holds %s: %w; fetch main (%s) and run again", commit, err, fetchOfMain)
 	}
 	if !ancestor {
-		return fmt.Errorf("%s is not a commit of main: %s does not hold it; fetch main (git fetch origin main) and run again, or name a commit of main", commit, mainRef)
+		return fmt.Errorf("%s is not a commit of main: %s does not hold it; fetch main (%s) and run again, or name a commit of main", commit, mainRef, fetchOfMain)
 	}
 	return nil
 }

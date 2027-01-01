@@ -10,6 +10,7 @@ import (
 	"github.com/reearth/ygo/provider/websocket"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // Every condition unusedLocked names keeps an otherwise detached document state until that holder
@@ -40,10 +41,6 @@ func TestEveryRoomStateHolderKeepsADetachedState(t *testing.T) {
 				service.attachSettleTimer(timerID, timer)
 				state.settle = timer
 			},
-		},
-		{
-			name: "unsettled latest edit source",
-			hold: func(_ *Service, state *roomState) { state.unsettled = true },
 		},
 		{
 			name: "failure recovery",
@@ -92,16 +89,18 @@ func TestLiveWriterKeepsOneWriterSlotAfterItsRoomHasGone(t *testing.T) {
 	t.Parallel()
 	service, _ := newRoomReleaseService(t)
 	const id = "00000000-0000-4000-8000-000000000516"
-	first, err := service.openLiveWrite(context.Background(), &Ledger{}, id)
-	if err != nil {
-		t.Fatalf("take the first writer slot: %v", err)
-	}
-	defer service.finishLiveWrite(first)
-	wait, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
-	defer cancel()
-	if _, err := service.openLiveWrite(wait, &Ledger{}, id); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("take a second writer slot while the first is open: %v, want context deadline exceeded", err)
-	}
+	testwait.Bubble(t, func(t testing.TB) {
+		first, err := service.openLiveWrite(context.Background(), &Ledger{}, id)
+		if err != nil {
+			t.Fatalf("take the first writer slot: %v", err)
+		}
+		defer service.finishLiveWrite(first)
+		wait, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		if _, err := service.openLiveWrite(wait, &Ledger{}, id); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("take a second writer slot while the first is open: %v, want it to wait until its context's deadline, %v", err, context.DeadlineExceeded)
+		}
+	})
 }
 
 // A room ygo has published but not finished loading is still live: releaseIfUnusedLocked must see

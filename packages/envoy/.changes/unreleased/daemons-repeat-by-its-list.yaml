@@ -1,0 +1,6 @@
+kind: Fixed
+body: >-
+  A private project's daemon gets the kept answer when it sends a question about its project again under the same
+  `Idempotency-Key` (`POST /api/v2/going-requests`), also when the person of its token does not see the project. The
+  question was taken by its token's list, and the repeat answered `404`. Another project's daemon still gets `404`.
+time: 2026-12-31T16:10:00Z

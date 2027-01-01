@@ -1,6 +1,6 @@
 import type { EditorView } from "@milkdown/kit/prose/view";
-import type { MarkRange } from "proof-sdk-upstream/src/editor/plugins/marks";
 import { dispatchActionBarPlugin, positionBar, setAccess } from "../dispatch-action-bar.js";
+import type { TextRanges } from "../selected-text.js";
 import { test } from "./harness.js";
 
 function assert(condition: boolean, message: string): void {
@@ -62,6 +62,13 @@ class FakeElement {
     child.parentElement = this;
     this.children.push(child);
     return child;
+  }
+
+  append(...nodes: (FakeElement | string)[]): void {
+    for (const node of nodes) {
+      if (typeof node === "string") this.textContent += node;
+      else this.appendChild(node);
+    }
   }
 
   contains(node: unknown): boolean {
@@ -256,10 +263,10 @@ await test("centers the bar on the selection, above it, on a wide viewport with 
   const selection: Box = { top: 200, bottom: 220, left: 379, right: 600 };
   const view = makeView({ from: selection, to: selection });
   const bar = makeBar({ width: 120, height: 40 });
-  const range: MarkRange = { from: 0, to: 1 };
+  const ranges: TextRanges = [{ from: 0, to: 1 }];
 
   withMockWindow({ innerWidth: 1600, innerHeight: 900 }, () => {
-    positionBar(bar, view, range);
+    positionBar(bar, view, ranges);
   });
 
   const barLeft = parseFloat(bar.style.left);
@@ -283,10 +290,10 @@ await test("never docks in the gutter even when there is ample room past where a
   const selection: Box = { top: 300, bottom: 320, left: 40, right: 90 };
   const view = makeView({ from: selection, to: selection });
   const bar = makeBar({ width: 100, height: 32 });
-  const range: MarkRange = { from: 0, to: 1 };
+  const ranges: TextRanges = [{ from: 0, to: 1 }];
 
   withMockWindow({ innerWidth: 1600, innerHeight: 900 }, () => {
-    positionBar(bar, view, range);
+    positionBar(bar, view, ranges);
   });
 
   assert(
@@ -301,14 +308,38 @@ await test("never docks in the gutter even when there is ample room past where a
   );
 });
 
+await test("stands over the box of every range, not of the first and the last alone", () => {
+  const line = (top: number, left: number, right: number): [Box, Box] => [
+    { top, bottom: top + 20, left, right: left },
+    { top, bottom: top + 20, left: right, right },
+  ];
+  const edges = [...line(300, 400, 420), ...line(330, 400, 800), ...line(360, 400, 430)];
+  const view = makeView({ from: edges[0], to: edges[1] });
+  view.coordsAtPos = (pos) => edges[pos];
+  const bar = makeBar({ width: 120, height: 40 });
+
+  withMockWindow({ innerWidth: 1600, innerHeight: 900 }, () => {
+    positionBar(bar, view, [
+      { from: 0, to: 1 },
+      { from: 2, to: 3 },
+      { from: 4, to: 5 },
+    ]);
+  });
+
+  const center = Number.parseFloat(bar.style.left) + 60;
+  assert(center === 600, `Expected the bar centered on the widest range, got center x=${center}`);
+  const bottom = Number.parseFloat(bar.style.top) + 40;
+  assert(bottom <= 300, `Expected the bar above the first range, got bottom=${bottom}`);
+});
+
 await test("falls back to below the selection when there is no room above", () => {
   const selection: Box = { top: 5, bottom: 25, left: 700, right: 900 };
   const view = makeView({ from: selection, to: selection });
   const bar = makeBar({ width: 120, height: 40 });
-  const range: MarkRange = { from: 0, to: 1 };
+  const ranges: TextRanges = [{ from: 0, to: 1 }];
 
   withMockWindow({ innerWidth: 1600, innerHeight: 900 }, () => {
-    positionBar(bar, view, range);
+    positionBar(bar, view, ranges);
   });
 
   const barTop = parseFloat(bar.style.top);
@@ -320,10 +351,10 @@ await test("never rises above the editor: a first-line selection puts the bar be
   const editor: Box = { top: 230, bottom: 900, left: 344, right: 1192 };
   const view = makeView({ from: selection, to: selection }, editor);
   const bar = makeBar({ width: 195, height: 36 });
-  const range: MarkRange = { from: 0, to: 1 };
+  const ranges: TextRanges = [{ from: 0, to: 1 }];
 
   withMockWindow({ innerWidth: 1280, innerHeight: 720 }, () => {
-    positionBar(bar, view, range);
+    positionBar(bar, view, ranges);
   });
 
   const barTop = parseFloat(bar.style.top);
@@ -369,7 +400,7 @@ await test("several updates read the current view and range once in the next fra
     assert(oldViewReads === 0, "Expected the frame not to read the previous view");
     assert(positions.join() === "2,3", `Expected one read of the current range, got ${positions}`);
     const expected = makeBar({ width: 120, height: 40 });
-    positionBar(expected, makeView({ from, to }), { from: 0, to: 1 });
+    positionBar(expected, makeView({ from, to }), [{ from: 0, to: 1 }]);
     assert(
       bar.style.top === expected.style.top && bar.style.left === expected.style.left,
       "Expected the frame to position the bar as positionBar does for the current range"
@@ -383,7 +414,7 @@ await test("several updates read the current view and range once in the next fra
     assert(positions.length === 2, "Expected the next update to defer its coordinate read too");
     fixture.runFrame();
     assert(positions.join() === "2,3,2,3", "Expected a fresh range read in the later frame");
-    positionBar(expected, makeView({ from, to }), { from: 0, to: 1 });
+    positionBar(expected, makeView({ from, to }), [{ from: 0, to: 1 }]);
     assert(
       bar.style.top === expected.style.top && bar.style.left === expected.style.left,
       "Expected the later frame to use fresh coordinates rather than the previous frame's rect"

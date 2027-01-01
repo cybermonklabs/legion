@@ -2,6 +2,7 @@ package pmdoc
 
 import (
 	"sort"
+	"strings"
 
 	"github.com/reearth/ygo/crdt"
 )
@@ -136,6 +137,9 @@ func BlocksGainingText(prior map[string]string, after *Node) (ids []string, text
 			}
 			return
 		}
+		if was == own {
+			return
+		}
 		if _, _, insert := simpleDiff(was, own); insert != "" {
 			ids = append(ids, id)
 		}
@@ -157,6 +161,7 @@ func forEachBlockText(tree *Node, visit func(id, text string)) {
 	if tree == nil {
 		return
 	}
+	countTreeWork(1)
 	if tree.Type != "doc" && !isInlineNodeType(tree.Type) {
 		visit(tree.ID(), ownInlineText(tree))
 	}
@@ -169,16 +174,11 @@ func forEachBlockText(tree *Node, visit func(id, text string)) {
 }
 
 func ownInlineText(node *Node) string {
-	own := ""
+	texts := make([]string, 0, len(node.Children))
 	for _, child := range node.Children {
-		if child.Type != "text" {
-			continue
+		if child.Type == "text" {
+			texts = append(texts, child.Text)
 		}
-		if own == "" {
-			own = child.Text
-			continue
-		}
-		own += child.Text
 	}
-	return own
+	return strings.Join(texts, "")
 }

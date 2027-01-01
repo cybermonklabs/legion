@@ -2,6 +2,7 @@ import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import { Plugin, PluginKey } from "@milkdown/kit/prose/state";
 import type { EditorView, NodeView, ViewMutationRecord } from "@milkdown/kit/prose/view";
 import { $prose } from "@milkdown/kit/utils";
+import { BLOCK_ID_DOM_ATTR, blockIdOf } from "./editor/schema/block-ids";
 import { type MermaidDrawer, type MermaidDrawing, showMermaidSvg } from "./mermaid-svg";
 import { overflows, resizeObserverOf, type ScrollerLabels } from "./scroller-names";
 
@@ -88,6 +89,12 @@ class MermaidCodeBlockView implements NodeView {
 
   update(node: ProseMirrorNode): boolean {
     if (node.type.name !== "code_block") return false;
+
+    const blockId = blockIdOf(node);
+    if (this.dom.getAttribute(BLOCK_ID_DOM_ATTR) !== blockId) {
+      if (blockId === null) this.dom.removeAttribute(BLOCK_ID_DOM_ATTR);
+      else this.dom.setAttribute(BLOCK_ID_DOM_ATTR, blockId);
+    }
 
     const language: unknown = node.attrs.language;
     const nextLanguage = typeof language === "string" ? language.trim().toLowerCase() : "";

@@ -3,8 +3,14 @@ import { Dialog as BaseDialog } from "@base-ui/react/dialog";
 import { createContext, type RefObject, useContext, useState } from "react";
 import { buttonLook } from "./Button";
 import {
+  type DialogBackdrop,
+  type DialogPlacement,
+  type DialogWidth,
+  dialogBackdropLook,
+  dialogLook,
+} from "./dialog-look";
+import {
   isInputMethodKey,
-  MODAL_LAYER,
   ModalPortal,
   PANEL_MARKER,
   type PortalContainer,
@@ -12,11 +18,13 @@ import {
   stopPopupKey,
   usePopupFinalFocus,
 } from "./layers";
+import { useModalElement } from "./modals";
 
 const DialogContext = createContext<{
   modal: boolean;
+  open: boolean;
   finalFocus?: BaseDialog.Popup.Props["finalFocus"];
-}>({ modal: true });
+}>({ modal: true, open: false });
 
 export type DialogProps<Payload = unknown> = BaseDialog.Root.Props<Payload> & {
   restoreFocusTo?: RestoreFocus;
@@ -34,7 +42,7 @@ export function Dialog<Payload = unknown>({
   const open = controlledOpen ?? uncontrolledOpen;
   const finalFocus = usePopupFinalFocus(open, restoreFocusTo);
   return (
-    <DialogContext.Provider value={{ modal: modal === true, finalFocus }}>
+    <DialogContext.Provider value={{ modal: modal === true, open, finalFocus }}>
       <BaseDialog.Root
         {...props}
         modal={modal}
@@ -68,7 +76,7 @@ export function AlertDialog<Payload = unknown>({
   const open = controlledOpen ?? uncontrolledOpen;
   const finalFocus = usePopupFinalFocus(open, restoreFocusTo);
   return (
-    <DialogContext.Provider value={{ modal: true, finalFocus }}>
+    <DialogContext.Provider value={{ modal: true, open, finalFocus }}>
       <BaseAlertDialog.Root
         {...props}
         open={open}
@@ -126,37 +134,32 @@ export function AlertDialogTrigger<Payload = unknown>({
   );
 }
 
-export type DialogPlacement = "center" | "left" | "right" | "bottom";
-const PLACEMENTS: Record<DialogPlacement, string> = {
-  center:
-    "left-1/2 top-1/2 w-[calc(100%_-_var(--spacing)*8)] max-w-md -translate-x-1/2 -translate-y-1/2",
-  left: "inset-y-0 left-0 w-full max-w-md rounded-none",
-  right: "inset-y-0 right-0 w-full max-w-md rounded-none",
-  bottom: "inset-x-0 bottom-0 rounded-b-none",
-};
-
 export type DialogPopupProps = Omit<BaseDialog.Popup.Props, "className" | "finalFocus"> & {
+  backdrop?: DialogBackdrop;
   className?: string;
   container?: PortalContainer;
   keepMounted?: boolean;
   placement?: DialogPlacement;
+  width?: DialogWidth;
 };
 
 export function DialogPopup({
+  backdrop,
   className,
   container,
   keepMounted,
-  placement = "center",
+  placement,
+  width,
   children,
   onKeyDown,
+  ref,
   ...props
 }: DialogPopupProps) {
-  const { modal, finalFocus } = useContext(DialogContext);
+  const { modal, open, finalFocus } = useContext(DialogContext);
+  const popupRef = useModalElement(modal && open, ref);
   return (
     <BaseDialog.Portal container={container} keepMounted={keepMounted}>
-      {modal && (
-        <BaseDialog.Backdrop className={`fixed inset-0 ${MODAL_LAYER} bg-text/25 dark:bg-bg/50`} />
-      )}
+      {modal && <BaseDialog.Backdrop className={dialogBackdropLook(backdrop)} forceRender />}
       <BaseDialog.Popup
         {...props}
         {...PANEL_MARKER}
@@ -164,9 +167,10 @@ export function DialogPopup({
         finalFocus={finalFocus}
         onKeyDown={(event) => {
           onKeyDown?.(event);
-          stopPopupKey(event);
+          if (!modal) stopPopupKey(event);
         }}
-        className={`fixed ${MODAL_LAYER} ${PLACEMENTS[placement]} max-h-dvh overflow-y-auto rounded-lg border border-border bg-surface p-4 text-text shadow-lg ${className ?? ""}`}
+        ref={popupRef}
+        className={`${dialogLook(placement, width)} ${className ?? ""}`}
       >
         <ModalPortal.Provider value={{ container }}>{children}</ModalPortal.Provider>
       </BaseDialog.Popup>

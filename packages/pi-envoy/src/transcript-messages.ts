@@ -1,4 +1,10 @@
 import { AGENT_STREAM_LIMITS, capAgentStreamText } from "@legion/contracts";
+import {
+  type AgentStreamBackgroundJob,
+  type AgentStreamEventKind,
+  type AgentStreamFailure,
+  readAgentStreamBackgroundJob,
+} from "@legion/contracts/agent-stream";
 import type { AgentStreamEvent } from "@legion/pi-shared/agent-stream";
 import { readOnce, STORED_SOURCE, storedFacts, storedTag } from "@legion/pi-shared/read-once";
 import { CONTROLLER_START_TAG } from "@legion/pi-shared/startup-turn";
@@ -34,7 +40,7 @@ export function fields(value: unknown): Record<string, unknown> | undefined {
 
 type ConversationPart =
   | { readonly type: "text"; readonly text: string }
-  | { readonly type: "image" };
+  | { readonly type: "image"; readonly data?: string; readonly mimeType?: string };
 type ConversationContent = string | ConversationPart[] | undefined;
 
 function text(value: unknown): string | undefined {
@@ -46,11 +52,32 @@ function addText(parts: ConversationPart[], value: unknown): void {
   if (words !== undefined) parts.push({ type: "text", text: words });
 }
 
+function imagePart(value: unknown): ConversationPart | undefined {
+  const part = fields(value);
+  if (part?.type !== "image") return undefined;
+  const { data } = part;
+  return typeof data === "string" && data !== ""
+    ? (part as unknown as ConversationPart)
+    : { type: "image" };
+}
+
 function addImages(parts: ConversationPart[], value: unknown): void {
   if (!Array.isArray(value)) return;
-  for (const part of value) {
-    if (fields(part)?.type === "image") parts.push({ type: "image" });
+  for (const raw of value) {
+    const part = imagePart(raw);
+    if (part !== undefined) parts.push(part);
   }
+}
+
+const typedSkillParts = new WeakMap<object, { command: string; parts: ConversationPart[] }>();
+
+function typedSkillContent(content: readonly unknown[], command: string): ConversationPart[] {
+  const kept = typedSkillParts.get(content);
+  if (kept?.command === command) return kept.parts;
+  const parts: ConversationPart[] = [{ type: "text", text: command }];
+  addImages(parts, content);
+  typedSkillParts.set(content, { command, parts });
+  return parts;
 }
 
 function conversationContent(content: unknown): ConversationContent {
@@ -59,7 +86,7 @@ function conversationContent(content: unknown): ConversationContent {
   for (const raw of content) {
     const part = fields(raw);
     if (part?.type === "text") addText(parts, part.text);
-    else if (part?.type === "image") parts.push({ type: "image" });
+    else if (part?.type === "image") parts.push(imagePart(part) ?? { type: "image" });
   }
   return parts;
 }
@@ -82,7 +109,8 @@ function fileMentionContent(files: unknown): ConversationPart[] {
       const path = text(file.path);
       if (path !== undefined) addText(parts, `@${path}`);
       addText(parts, file.content);
-      if (fields(file.image)?.type === "image") parts.push({ type: "image" });
+      const image = imagePart(file.image);
+      if (image !== undefined) parts.push(image);
     }
   }
   if (parts.length === 0) addText(parts, "[file]");
@@ -492,6 +520,8 @@ function customEventOrigin(message: Record<string, unknown>): string | undefined
       return "Oh My Pi workflowz keyword";
     case "xdev-mount-notice":
       return "Oh My Pi xdev mount notice";
+    case "tool-command-mount-notice":
+      return "Oh My Pi tool command mount notice";
     case "legion-phase-reminder":
       return "Legion phase reminder";
     case "legion-cyber-policy-retry":
@@ -576,20 +606,47 @@ function typedSkillMessage(entry: Record<string, unknown>, message: Record<strin
     ...(tag !== undefined && { tag }),
     get content(): ConversationContent {
       const content = message.content;
-      if (!Array.isArray(content)) return command;
-      const parts: ConversationPart[] = [{ type: "text", text: command }];
-      addImages(parts, content);
-      return parts;
+      return Array.isArray(content) ? typedSkillContent(content, command) : command;
     },
   };
 }
 
-function transcriptEvent(entry: Record<string, unknown>): AgentStreamEvent | undefined {
+const asyncResultJobs = readOnce((stored: object): AgentStreamBackgroundJob[] => {
+  const entry = fields(stored);
+  const custom = entry?.type === "message" ? fields(entry.message) : entry;
+  const jobs = fields(custom?.details)?.jobs;
+  if (!Array.isArray(jobs)) return [];
+  return jobs.flatMap((value) => {
+    const job = fields(value);
+    if (job === undefined) return [];
+    return (
+      readAgentStreamBackgroundJob({
+        durationMs: job.durationMs,
+        jobId: job.jobId,
+        status: job.status,
+        toolName: job.type,
+      }) ?? []
+    );
+  });
+});
+
+const CARD_CUSTOM_TYPES = new Set([
+  "advisor",
+  "async-result",
+  "collab-prompt",
+  "irc:incoming",
+  "live-delegation",
+]);
+
+function transcriptEvent(
+  entry: Record<string, unknown>,
+  message: Record<string, unknown> | undefined
+): AgentStreamEvent | undefined {
   let origin: string;
   let readContent: () => ConversationContent;
+  let eventKind: AgentStreamEventKind | undefined = "notice";
   switch (entry.type) {
     case "message": {
-      const message = fields(entry.message);
       if (message === undefined) return undefined;
       switch (message.role) {
         case "developer":
@@ -605,11 +662,13 @@ function transcriptEvent(entry: Record<string, unknown>): AgentStreamEvent | und
           if (source === undefined) return undefined;
           origin = source;
           readContent = () => customMessageContent(message);
+          if (CARD_CUSTOM_TYPES.has(String(message.customType))) eventKind = undefined;
           break;
         }
         case "user":
           origin = "Oh My Pi generated input";
           readContent = () => conversationContent(message.content);
+          eventKind = undefined;
           break;
         case "bashExecution":
         case "pythonExecution":
@@ -619,6 +678,7 @@ function transcriptEvent(entry: Record<string, unknown>): AgentStreamEvent | und
               ? "Oh My Pi shell execution"
               : "Oh My Pi Python execution";
           readContent = () => executionContent(message);
+          eventKind = undefined;
           break;
         case "fileMention":
           origin = "Oh My Pi file mention";
@@ -634,6 +694,7 @@ function transcriptEvent(entry: Record<string, unknown>): AgentStreamEvent | und
       if (source === undefined) return undefined;
       origin = source;
       readContent = () => customMessageContent(entry);
+      if (CARD_CUSTOM_TYPES.has(String(entry.customType))) eventKind = undefined;
       break;
     }
     case "branch_summary":
@@ -644,6 +705,7 @@ function transcriptEvent(entry: Record<string, unknown>): AgentStreamEvent | und
     case "compaction":
       origin = "Oh My Pi compaction summary";
       readContent = () => text(entry.summary);
+      eventKind = "compaction";
       break;
     case "custom":
       switch (entry.customType) {
@@ -691,9 +753,15 @@ function transcriptEvent(entry: Record<string, unknown>): AgentStreamEvent | und
     origin,
     role: "event",
     timestamp,
+    ...(eventKind !== undefined && { eventKind }),
   } as const;
+  const custom =
+    entry.type === "custom_message" ? entry : message?.role === "custom" ? message : undefined;
   return {
     ...event,
+    ...(custom?.customType === "async-result" && {
+      readBackgroundJobs: () => asyncResultJobs(entry) ?? [],
+    }),
     get content(): ConversationContent {
       return readContent();
     },
@@ -708,7 +776,7 @@ const projections = new WeakMap<
 export function transcriptMessage(raw: unknown, legionOrigin?: LegionTurnOrigin): unknown {
   const entry = fields(raw);
   if (entry === undefined) return undefined;
-  const message = entry.type === "message" ? entry.message : undefined;
+  const message = entry.type === "message" ? fields(entry.message) : undefined;
   if (ordinaryStreamMessage(message) && (legionOrigin === undefined || !nativeUserTurn(message))) {
     return message;
   }
@@ -753,7 +821,17 @@ function projectEntry(
     Object.defineProperty(card, STORED_SOURCE, { value: entry });
     return card;
   }
-  return transcriptEvent(entry);
+  return transcriptEvent(entry, fields(message));
+}
+
+export function replyFailure(raw: unknown): AgentStreamFailure | undefined {
+  const reply = fields(raw);
+  if (reply?.role !== "assistant" || reply.stopReason !== "error") return undefined;
+  const words = text(reply.errorDisplayMessage) ?? text(reply.errorMessage);
+  return {
+    title: "Oh My Pi reply failed",
+    ...(words !== undefined && { words: capAgentStreamText(words, AGENT_STREAM_LIMITS.partChars) }),
+  };
 }
 
 export function placedByWholeBranch(entry: unknown): boolean {
@@ -776,7 +854,7 @@ export function* transcriptMessageStream(
     const entry = fields(branch[index]);
     if (entry?.type === "reset_boundary") break;
     if (entry?.type !== "custom" || entry.customType !== DISPATCH_FIRST_ENTRY) continue;
-    const marker = transcriptEvent(entry);
+    const marker = transcriptEvent(entry, undefined);
     if (marker === undefined) continue;
     if (index < branch.length - live.length) yield marker;
     hasDispatchFirst = true;

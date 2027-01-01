@@ -2,6 +2,7 @@ package docs
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -20,34 +21,207 @@ const planTaskBlockType = "plan_task"
 // AddVersionTaskIdentities sets BlockID on the plan tasks listed by VersionBlocks for selected.
 // The graph address may be reused after removal, so an identity also needs the first version of
 // this uninterrupted run.
+// q is the read snapshot that supplied the requested version's blocks.
 func AddVersionTaskIdentities(ctx context.Context, q store.Queryer, artifactID, refKey string, selected int, blocks []model.ArtifactBlock) error {
+	var savedStarts map[string]int
+	loaded := selected <= 1
+	for i := range blocks {
+		block := &blocks[i]
+		if block.Type != planTaskBlockType {
+			continue
+		}
+		if !loaded {
+			var err error
+			savedStarts, err = readVersionTaskRunStarts(ctx, q, artifactID, selected, blocks)
+			if err != nil {
+				return fmt.Errorf("read task identities for document %s at version %d: %w", artifactID, selected, err)
+			}
+			loaded = true
+		}
+		start := savedStarts[block.ID]
+		if start == 0 {
+			start = selected
+		}
+		block.BlockID = refs.BlockAddress(refKey, block.ID) + "@" + strconv.Itoa(start)
+	}
+	return nil
+}
+
+func readVersionTaskRunStarts(ctx context.Context, q store.Queryer, artifactID string, selected int, blocks []model.ArtifactBlock) (map[string]int, error) {
+	saved, _, err := versions.ReadTaskRunStarts(ctx, q, artifactID, selected)
+	if err != nil {
+		return nil, err
+	}
 	starts := make(map[string]int)
 	for _, block := range blocks {
 		if block.Type == planTaskBlockType {
 			starts[block.ID] = selected
 		}
 	}
-	if selected > 1 && len(starts) > 0 {
-		read, err := extendTaskRunsFromBlockIndex(ctx, q, artifactID, selected, starts)
-		if err == nil && !read {
-			err = extendTaskRunsFromStoredVersions(ctx, q, artifactID, selected, starts)
-		}
-		if err != nil {
-			return fmt.Errorf("read task identities for document %s at version %d: %w", artifactID, selected, err)
+	indexed := maps.Clone(starts)
+	whole, err := extendTaskRunsFromBlockIndex(ctx, q, artifactID, selected, indexed)
+	if err != nil {
+		return nil, err
+	}
+	candidate := saved
+	switch {
+	case !whole:
+		indexed = nil
+	case saved == nil:
+		candidate = indexed
+	}
+	if candidate != nil {
+		valid, err := admitsTaskRuns(ctx, q, artifactID, selected, starts, candidate, indexed, saved != nil)
+		if err != nil || valid {
+			return candidate, err
 		}
 	}
-	for i := range blocks {
-		if block := &blocks[i]; block.Type == planTaskBlockType {
-			block.BlockID = refs.BlockAddress(refKey, block.ID) + "@" + strconv.Itoa(starts[block.ID])
-		}
-	}
-	return nil
+	return starts, extendTaskRunsFromStoredVersions(ctx, q, artifactID, selected, starts)
 }
 
-// taskOpenerFence is how many bytes of a nesting fence the read allows before a recorded text's
-// type name. A plan task holds paragraphs alone, so its own fence is three colons; the slack costs
-// only the bytes the read takes of each recorded text.
-const taskOpenerFence = 16
+func admitsTaskRuns(ctx context.Context, q store.Queryer, artifactID string, selected int, requested, candidate, indexed map[string]int, verifyMaps bool) (bool, error) {
+	confirmed := verifyMaps && indexed != nil
+	oldest := selected
+	var ids []string
+	var starts []int
+	if verifyMaps {
+		ids = make([]string, 0, len(requested))
+		starts = make([]int, 0, len(requested))
+	}
+	var disputed []int
+	var boundaries map[int][]string
+	for id := range requested {
+		start := candidate[id]
+		if start < 1 || start > selected {
+			return false, nil
+		}
+		oldest = min(oldest, start)
+		if indexed != nil && indexed[id] != start {
+			confirmed = false
+			disputed = append(disputed, max(indexed[id], start)-1)
+		}
+		if verifyMaps {
+			ids = append(ids, id)
+			starts = append(starts, start)
+		}
+		if start > 1 {
+			if boundaries == nil {
+				boundaries = make(map[int][]string)
+			}
+			boundaries[start-1] = append(boundaries[start-1], id)
+		}
+	}
+	var covered bool
+	var unstamped, unread []int
+	if err := q.QueryRow(ctx, `
+		with task as materialized (
+			select id, run_start from unnest($5::text[], $6::integer[]) as task(id, run_start)
+		), held as materialized (
+			select since.run_start as since,
+				(select jsonb_object_agg(task.id, task.run_start) from task where task.run_start <= since.run_start) as starts
+			from (select distinct run_start from task) as since
+		)
+		select count(*) filter (where v.number >= $2) = ($3::integer - $2::integer + 1) and coalesce(bool_and(
+			(v.markdown is not null or f.text_form is not null) and
+			coalesce(f.task_run_starts @> expected.starts, expected.starts is null)
+		) filter (where v.number >= $2), false),
+		array_agg(v.number) filter (
+			where v.number >= $2 and v.number < $3 and (
+				v.renderer_version is null or v.document_token is null or f.schema_version > $4
+			)
+		),
+		array_agg(v.number) filter (
+			where v.number < $3 and (f.schema_version > $4 or exists (
+				select from task
+				where task.run_start = v.number + 1
+				and (jsonb_typeof(f.task_run_starts) is distinct from 'object' or f.task_run_starts ? task.id)
+			))
+		)
+		from artifact_versions v
+		left join public.artifact_version_forms f on f.version_id = v.id
+		left join lateral (
+			select held.starts from held where held.since <= v.number order by held.since desc limit 1
+		) as expected on true
+		where v.artifact_id = $1 and v.number >= $2::integer - 1 and v.number <= $3
+	`, artifactID, oldest, selected, pmdoc.SchemaVersion(), ids, starts).Scan(&covered, &unstamped, &unread); err != nil || !covered {
+		return false, err
+	}
+	numbers := unread
+	if !confirmed {
+		if oldest == 1 && len(unstamped) > 0 && len(unstamped) == selected-oldest {
+			return false, nil
+		}
+		numbers = slices.AppendSeq(slices.Concat(unstamped, disputed), maps.Keys(boundaries))
+	}
+	slices.Sort(numbers)
+	for batch := range slices.Chunk(slices.Compact(numbers), firstHistoryPage) {
+		history, err := versions.Texts(ctx, q, artifactID, batch)
+		if err != nil {
+			return false, err
+		}
+		for _, number := range batch {
+			checkRun := number >= oldest
+			version, found := history[number]
+			if !found || version.File {
+				if checkRun {
+					return false, nil
+				}
+				continue
+			}
+			valid, err := checkTaskRunText(ctx, q, artifactID, version, requested, candidate, boundaries[number], checkRun, verifyMaps)
+			if err != nil || !valid {
+				return false, err
+			}
+		}
+	}
+	return true, nil
+}
+
+func checkTaskRunText(ctx context.Context, q store.Queryer, artifactID string, version versions.Stored, requested, candidate map[string]int, boundary []string, checkRun, verifyMaps bool) (bool, error) {
+	if err := version.Admit(); err != nil {
+		return false, nil
+	}
+	blocks, err := pmdoc.VersionSource(version.Text)
+	if err != nil {
+		if checkRun || !verifyMaps || !errors.Is(documentSchemaError(err), ErrDocOutsideSchema) {
+			return false, nil
+		}
+		if !strings.Contains(version.Text, versions.PlanTaskBlockType) {
+			return true, nil
+		}
+		// The fill can leave an unreadable predecessor without a map
+		// and begin a new run on the next version. The failed parse
+		// establishes unreadability and the absent map permits a restart.
+		var mapless bool
+		err := q.QueryRow(ctx, `
+			select f.task_run_starts is null
+			from artifact_versions v
+			left join public.artifact_version_forms f on f.version_id = v.id
+			where v.artifact_id = $1 and v.number = $2
+		`, artifactID, version.Number).Scan(&mapless)
+		return mapless, err
+	}
+
+	tasks := make(map[string]struct{})
+	for _, block := range blocks {
+		if block.Type == planTaskBlockType {
+			tasks[block.SavedID] = struct{}{}
+		}
+	}
+	for _, id := range boundary {
+		if _, exists := tasks[id]; exists {
+			return false, nil
+		}
+	}
+	if checkRun {
+		for id := range requested {
+			if _, exists := tasks[id]; !exists && candidate[id] <= version.Number {
+				return false, nil
+			}
+		}
+	}
+	return true, nil
+}
 
 // extendTaskRunsFromBlockIndex lowers each run in starts to the version it began at, read from the
 // block index, and reports whether it settled every one of them. The index records a block at each
@@ -58,9 +232,9 @@ const taskOpenerFence = 16
 // index holds every version up to the one read: a version no pass indexed records no change of its
 // own, and a run that crossed it would read as unbroken. It also settles nothing where a recorded
 // text opens as no plan task of that id, which the id naming a block of another type, a fence
-// deeper than taskOpenerFence and a text another writer cut each make. The walk over the stored
-// versions answers each of them, so this read moves nothing into starts until it has settled
-// every run.
+// so long that the history's opening cuts the id off and a text another writer cut each make. The
+// walk over the stored versions answers each of them, so this read moves nothing into starts until
+// it has settled every run.
 func extendTaskRunsFromBlockIndex(ctx context.Context, q store.Queryer, artifactID string, selected int, starts map[string]int) (bool, error) {
 	var indexed int
 	if err := q.QueryRow(ctx, `
@@ -73,16 +247,14 @@ func extendTaskRunsFromBlockIndex(ctx context.Context, q store.Queryer, artifact
 	}
 	ids := slices.Sorted(maps.Keys(starts))
 	openers := make(map[string]string, len(ids))
-	opener := 0
 	for _, id := range ids {
 		openers[id] = planTaskBlockType + "{" + pmdoc.TypedBlockIDAttribute(id)
-		opener = max(opener, taskOpenerFence+len(openers[id])+1)
 	}
 	rows, err := q.Query(ctx, `
-		select block_id, version, left(text, $4) from document_block_texts
+		select block_id, version, opening from document_block_history
 		where artifact_id = $1 and block_id = any($2) and version <= $3
 		order by block_id, version
-	`, artifactID, ids, selected, opener)
+	`, artifactID, ids, selected)
 	if err != nil {
 		return false, err
 	}

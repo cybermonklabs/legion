@@ -150,7 +150,7 @@ The one Bun package that does not is the fixture package itself, which holds no 
   the build cluster's gVisor has no mask line at all.
   It prints one `kernel probe:` line either way, as `requireKernel` in `packages/envoy/cmd/cipher` does, then skips the row where the kernel lacks the masks, and fails it under `GITHUB_ACTIONS`.
   A row whose claim a shell can show by behaviour makes that read in the test itself and the mask read in a subtest, so the test still proves its claim on gVisor:
-  a non-interactive shell can set no trap for a signal it was started ignoring (`startsIgnoring` in `packages/daemon/internal/daemon/foreground_test.go`), and a shell started ignoring SIGHUP survives the hangup it sends itself (`ghHangupProbe` in `packages/daemon/cmd/legion/gh_test.go`).
+  a non-interactive shell can set no trap for a signal it was started ignoring (`startsIgnoring` in `packages/daemon/internal/daemon/foreground/foreground_test.go`), and a shell started ignoring SIGHUP survives the hangup it sends itself (`ghHangupProbe` in `packages/daemon/cmd/legion/gh_test.go`).
   A row that cannot run because the test process itself was started with its signal ignored is a machine the row cannot run on too:
   it prints one `signal probe:` line either way, skips outside CI and fails under `GITHUB_ACTIONS`, whose runner starts `go test` with every signal at its default (`requireStartedAtDefault` in the same file).
   A skip there would leave `go test` green with nothing proved.
@@ -169,7 +169,7 @@ The one Bun package that does not is the fixture package itself, which holds no 
 
 - A server a suite or a rig script starts never binds a port the caller found free and let go of:
   any other program on the machine can take that port first, and the server then fails to start or another program answers in its place.
-  The server binds port 0 and the caller reads the port from what the server reports (natsd's `-p -1 -m -1`, the listener's `PORT=0`, a broker's `*_LISTEN_ADDR` of `127.0.0.1:0`, `moto_server -p 0`, `python3 -u -m http.server 0`, `Bun.serve({ port: 0 })`), or takes a socket the caller holds (`start_held` in `scripts/e2e/lib/rig.sh`), or listens on a unix socket in a directory of the run's own and on no TCP port, as the Dispatch e2e harness's Postgres does in both providers (`packages/dispatch/e2e/harness-postgres.ts`).
+  The server binds port 0 and the caller reads the port from what the server reports (natsd's `-p -1 -m -1`, the listener's `PORT=0`, a broker's `*_LISTEN_ADDR` of `127.0.0.1:0`, `python3 -u -m http.server 0`, `Bun.serve({ port: 0 })`), or takes a socket the caller holds (`start_held` in `scripts/e2e/lib/rig.sh`), or listens on a unix socket in a directory of the run's own and on no TCP port, as the Dispatch e2e harness's Postgres does in both providers (`packages/dispatch/e2e/harness-postgres.ts`).
   A URL a server must hold before it binds names a front bound first and pointed at the port the server reports (`dev-airlock-stands front`, as `packages/envoy/scripts/dev-broker.sh` and `lib/project-access-stack.sh` run it).
   A port a process names as closed for its whole life is held bound and never listening (`holdRefusedPort` in `@legion/test-fixtures/refused-port`), and a broker that must refuse and later answer at one address is a listener the row holds from its start, which drops each connection until it relays to the broker (`heldBrokerAddress` in `packages/claude-envoy/tests/channel-nats.test.ts`).
   A row that needs a port every connection to is refused holds one the same way, bound and never listening, for as long as the row dials it (`refusingOrigin` in `@legion/test-fixtures/refused-port`, called inside the row, so a hold that fails fails that row alone):
@@ -222,3 +222,9 @@ The one Bun package that does not is the fixture package itself, which holds no 
   A check that reads the order of a pane's requests takes them from `inSendOrder` (`packages/pi-shared/test/standin-send-order.ts`).
   `inSendOrder` refuses a request that it selects and that came with no number.
   It also refuses a launch whose requests came from two threads: a subagent of Oh My Pi can run in a thread of its own, and no number orders its requests among its parent's.
+
+- Prove the repair of a race by forcing each order, not by running the row many times.
+  Delay one side, then the other, and run the old and the new text in both orders: the old text fails in one of them, and the new text passes in both.
+  Print the order that came, since a delay does not always change it: one in a handler of `agent_start` holds no model request back, and one in `before_provider_request` does.
+  Keep the delay shorter than the turn, where the plugin drops a read that is late, or the row waits for a read that never comes.
+  What the stand-in has received is not yet what the plugin has noted: a row that rests on the plugin's own state waits for that state.

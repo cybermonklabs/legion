@@ -1,6 +1,7 @@
 package hnswfreeze
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -18,23 +19,37 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
 const (
 	Interval                = time.Hour
 	Margin            int64 = 50_000_000
 	Lease                   = "hnsw-freeze"
-	WorkNamespace     int32 = 0x46525A45
 	ApplicationName         = "dispatch-hnsw-freeze"
 	connectionTimeout       = 5 * time.Second
+	// LockTimeout is the lock_timeout of the freeze's VACUUM: how long it waits behind another
+	// session's lock on a heap, such as a wraparound autovacuum's, before it logs lock_not_taken
+	// and leaves the heap to a later pass.
+	LockTimeout = 30 * time.Second
 )
 
 type Worker struct {
-	Pool        *store.Pool
-	Threshold   int64
-	Every       time.Duration
+	Pool      *store.Pool
+	Threshold int64
+	Every     time.Duration
+	// LockWait, when positive, is the VACUUM's lock_timeout in place of LockTimeout, in whole
+	// milliseconds. Production leaves it zero; only a test process sets it, shorter than
+	// LockTimeout (DISPATCH_TEST_HNSW_FREEZE_LOCK_TIMEOUT).
+	LockWait    time.Duration
 	Logger      *slog.Logger
 	inventoried bool
+}
+
+// lockTimeout is the VACUUM's lock_timeout: LockWait when a test set it, else LockTimeout.
+func (w *Worker) lockTimeout() time.Duration {
+	return cmp.Or(w.LockWait, LockTimeout)
 }
 
 func (w *Worker) log() *slog.Logger {
@@ -76,8 +91,8 @@ const catalog = `select c.oid, n.nspname, c.relname,
 func (w *Worker) Pass(ctx context.Context) {
 	var report string
 	var target string
-	config := w.Pool.Config().ConnConfig
-	config.RuntimeParams["application_name"] = ApplicationName
+	config := w.Pool.ConfigNamed("HNSW freeze").ConnConfig
+	config.RuntimeParams["application_name"] = w.Pool.SessionName(ApplicationName)
 	config.OnNotice = func(_ *pgconn.PgConn, notice *pgconn.Notice) {
 		if target != "" && strings.HasPrefix(notice.Message, "finished vacuuming \""+target+"\": index scans: ") {
 			report = notice.Message
@@ -91,12 +106,12 @@ func (w *Worker) Pass(ctx context.Context) {
 		return
 	}
 	ordinary := false
+	work := advisorystore.LockHNSWFreezeWork(advisorystore.Tried)
 	defer func() {
 		cleanup, cancel := context.WithTimeout(context.Background(), connectionTimeout)
 		defer cancel()
 		if ordinary && ctx.Err() == nil {
-			var unlocked bool
-			if err := conn.QueryRow(cleanup, `select pg_advisory_unlock($1, 0)`, WorkNamespace).Scan(&unlocked); err != nil {
+			if unlocked, err := work.Unlock().Try(cleanup, conn); err != nil {
 				w.log().Error("dispatch: HNSW freeze work unlock", "error", err)
 			} else if !unlocked {
 				w.log().Error("dispatch: HNSW freeze work unlock", "error", errors.New("the unlock reports this session did not hold the work lock"))
@@ -105,9 +120,10 @@ func (w *Worker) Pass(ctx context.Context) {
 		if err := conn.Close(cleanup); err != nil {
 			w.log().Error("dispatch: HNSW freeze connection close", "error", err)
 		}
+		advisorystore.ReportClosed(conn)
 	}()
-	var held bool
-	if err := conn.QueryRow(ctx, `select pg_try_advisory_lock($1, 0)`, WorkNamespace).Scan(&held); err != nil {
+	held, err := work.Try(ctx, conn)
+	if err != nil {
 		w.log().Error("dispatch: HNSW freeze pass", "error", err)
 		return
 	}
@@ -152,8 +168,9 @@ func (w *Worker) Pass(ctx context.Context) {
 		}
 		target, report = database+"."+t.Schema+"."+t.Name, ""
 		started := time.Now()
-		result, err := vacuum(ctx, conn, t)
-		fields := []any{"table", t.Table, "age_before", t.Age, "duration", time.Since(started), "verbose", report}
+		result, err := vacuum(ctx, conn, t, w.lockTimeout())
+		fields := []any{"table", t.Table, "age_before", t.Age, "duration", time.Since(started),
+			"lock_timeout", result.lockTimeout, "verbose", report}
 		if err != nil {
 			ordinary = false
 			outcome := "error"
@@ -190,9 +207,14 @@ func (w *Worker) Pass(ctx context.Context) {
 type frozen struct {
 	xid string
 	age int64
+	// lockTimeout is the lock_timeout the freeze's own session reported when it set it, just before
+	// the VACUUM: set_config's own result, in the server's own rendering ("30s" for a deployment). It
+	// is logged, so a test of a running Dispatch reads the wait that deployment's wiring gave this
+	// pass without waiting it out. A failure before or at the set_config leaves it empty.
+	lockTimeout string
 }
 
-func vacuum(ctx context.Context, conn *pgx.Conn, t table) (result frozen, err error) {
+func vacuum(ctx context.Context, conn *pgx.Conn, t table, wait time.Duration) (result frozen, err error) {
 	if err = ctx.Err(); err != nil {
 		return
 	}
@@ -202,9 +224,9 @@ func vacuum(ctx context.Context, conn *pgx.Conn, t table) (result frozen, err er
 		current_setting('transaction_timeout', true)`).Scan(&lock, &statement, &transaction); err != nil {
 		return
 	}
-	if _, err = conn.Exec(ctx, `select set_config('lock_timeout', '30s', false), set_config('statement_timeout', '0', false),
-		case when current_setting('transaction_timeout', true) is null then null
-		     else set_config('transaction_timeout', '0', false) end`); err != nil {
+	// set_config returns the value it set, so this one statement both changes the session's timeouts
+	// and reports its lock_timeout: no statement runs between that change and the VACUUM.
+	if err = conn.QueryRow(ctx, "select set_config('lock_timeout', $1, false), "+pgmigrate.ClearTimeoutsSQL, lockTimeoutSetting(wait)).Scan(&result.lockTimeout, nil, nil); err != nil {
 		return
 	}
 	_, err = conn.Exec(ctx, `VACUUM (FREEZE, INDEX_CLEANUP OFF, VERBOSE) `+pgx.Identifier{t.Schema, t.Name}.Sanitize())
@@ -232,6 +254,11 @@ func vacuum(ctx context.Context, conn *pgx.Conn, t table) (result frozen, err er
 	}
 	err = conn.QueryRow(ctx, `select relfrozenxid::text, age(relfrozenxid)::bigint from pg_catalog.pg_class where oid = $1`, t.OID).Scan(&result.xid, &result.age)
 	return
+}
+
+// lockTimeoutSetting is wait as a lock_timeout value, in whole milliseconds.
+func lockTimeoutSetting(wait time.Duration) string {
+	return strconv.FormatInt(wait.Milliseconds(), 10) + "ms"
 }
 
 var (

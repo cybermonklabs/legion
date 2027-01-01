@@ -19,12 +19,10 @@
 ["TestAnOrphanedDocumentNodeIsStatedGoneUnderItsRemoval"]	300
 ["TestAnOrphanedNodesLineNamesItsAddressWhole"]	300
 ["TestCensusCountsEveryNodeThatIsNotGone"]	300
-["TestConcurrentReparentAndAncestorAssertLeavePriorityMembersEqualToTheWalk"]	300
 ["TestConcurrentWritesLeaveIssueResolvedEqualToTheWalk"]	300
 ["TestDelegatedCommentOwnerCensusAndSizing"]	300
 ["TestEachIncompleteLineNamesItsCureAndTheBackfillCuresAnUnscopedNode"]	300
 ["TestEveryBackfillBatchTakesTheStoreLockOrder"]	300
-["TestEveryColumnTheCensusComparesIsOneTheProjectionScanHolds"]	300
 ["TestIssueResolvedEqualsTheWalkAfterEveryWriteKind"]	300
 ["TestObjectRowStandsReadsTheRowsOfAnAskAndAMessage"]	300
 ["TestPriorityMembersEqualsTheWalkAfterEveryWriteKind"]	300
@@ -32,8 +30,6 @@
 ["TestRowsNoPassCanWriteNeitherSpendTheBudgetNorKeepMore"]	300
 ["TestRowsWhoseNodeIsGoneInAnotherProjectOpenNoTransaction"]	300
 ["TestSizingKeepsSizesAndProjectionsWithoutAMigrationGate"]	300
-["TestTheAskBatchReadsEachAsksEventsByOneProbe"]	300
-["TestTheAskBatchesTakeEveryOwnerRowBeforeTheirRows"]	300
 ["TestTheAskCopyCensusCountsCopiesBeforeTheWaitingTypeMigration"]	300
 ["TestTheAskCopyCensusCountsTheStoresWaitingTypes"]	300
 ["TestTheBackfillAnalyzesTheColumnsItsWalksReadBy"]	300
@@ -76,7 +72,6 @@
 ["TestTheCensusResolvesADocumentsMoveToItsLens"]	300
 ["TestTheCensusResolvesAMovedToIntoAnAskOnlyToAnAskNodeNotGone"]	300
 ["TestTheCommentBatchLeavesTheCallersBatch"]	300
-["TestTheDanglingCounterReadsBothSetsAroundAMove"]	300
 ["TestTheHeldBlockRefReadProbesEachRowsBlockNode"]	300
 ["TestTheObjectBackfillWritesNoNodeForARowRemovedWhileItRead"]	300
 ["TestTheObjectBackfillWritesNoNodeForARowReplacedWhileItRead"]	300

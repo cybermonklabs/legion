@@ -15,6 +15,8 @@ import {
   armHeldControl,
   holdHandOff,
   pressIsArmedOwn,
+  pressOfWrite,
+  pressWriteOut,
   type WritePress,
 } from "./focus-place";
 
@@ -31,16 +33,37 @@ export function armHeldClick(event: MouseEvent<HTMLElement>): void {
 
 export function heldPress(
   held: boolean,
-  press: () => void
+  press: (control?: HTMLElement) => void
 ): { "aria-disabled": true | undefined; onClick: (event: MouseEvent<HTMLElement>) => void } {
   return {
     "aria-disabled": held || undefined,
     onClick: (event) => {
       if (held) return;
       armHeldClick(event);
-      press();
+      press(event.currentTarget);
     },
   };
+}
+
+export function useReadPress(reading: boolean, read: () => unknown): ReturnType<typeof heldPress> {
+  const press = useRef<WritePress>(null);
+  const left = useRef<ReturnType<typeof Promise.withResolvers<void>>>(undefined);
+  useEffect(() => (reading ? pressWriteOut(press.current) : undefined), [reading]);
+  useEffect(
+    () => () => {
+      left.current?.resolve();
+      left.current = undefined;
+    },
+    []
+  );
+  return heldPress(reading, () => {
+    press.current = pressOfWrite();
+    const own = read();
+    if (!(own instanceof Promise)) return;
+    left.current ??= Promise.withResolvers<void>();
+    const readOut = pressWriteOut(press.current);
+    void Promise.race([own, left.current.promise]).then(readOut, readOut);
+  });
 }
 
 export function heldOrDisabled(
@@ -56,6 +79,13 @@ export function heldOrDisabled(
     disabled: !held && idle,
     onClickCapture: held || idle ? undefined : armHeldClick,
   };
+}
+
+export function refusedFor<Reason>(reason: Reason | undefined): {
+  refused: Reason | undefined;
+  tabIndex: -1 | undefined;
+} {
+  return { refused: reason, tabIndex: reason === undefined ? undefined : -1 };
 }
 
 export function heldChoice(
@@ -95,6 +125,12 @@ export function heldField(held: boolean): {
         },
     readOnly: held,
   };
+}
+
+export function closedField(
+  isClosed: boolean
+): ReturnType<typeof heldField> & { tabIndex: -1 | undefined } {
+  return { ...heldField(isClosed), tabIndex: isClosed ? -1 : undefined };
 }
 
 export function useHeldThroughAnswer(pending: boolean, press?: WritePress): boolean {

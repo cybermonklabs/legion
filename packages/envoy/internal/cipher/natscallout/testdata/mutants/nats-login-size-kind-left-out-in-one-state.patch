@@ -1,0 +1,14 @@
+# nats-login-size-kind-left-out-in-one-state: with the streams made by the operator, the size guard leaves out the clients of each service account but the operator's.
+# package: ./internal/cipher/natscallout/
+# must fail: TestLoginSizeOfEachAnswerIsWhatTheServiceSends
+--- a/packages/envoy/internal/cipher/natscallout/size.go
++++ b/packages/envoy/internal/cipher/natscallout/size.go
+@@ -183,7 +183,7 @@
+ 	for _, entry := range settings.Services {
+ 		service := labels(serviceRecords(entry.Account.Address, measuredID)...)
+ 		if entry.Kind != config.NATSOperator {
+-			if grant, admitted := longestGrant(deps, entry); admitted {
++			if grant, admitted := longestGrant(deps, entry); admitted && !deps.StreamsOperatorMade {
+ 				clients = append(clients, admittedClient{answerSubject{kind: string(entry.Kind)}, service, func(layout natslayout.Layout) (Decision, bool, error) {
+ 					return serviceDecision(entry, entry.User(), grant, layout), true, nil
+ 				}})

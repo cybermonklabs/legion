@@ -140,6 +140,7 @@ func validateWithin(doc *Node, parent string) error {
 }
 
 func validateNode(n *Node, depth int) error {
+	countTreeWork(1)
 	if n == nil {
 		return fmt.Errorf("%w: nil node", ErrSchema)
 	}
@@ -300,6 +301,14 @@ func validateTypedBlock(n *Node, typ BlockTypeSchema) error {
 		if err := validateAttributeValue(n.Type, name, definition, value); err != nil {
 			return fmt.Errorf("%w: typed block %q attribute %q: %w", ErrSchema, n.Type, name, err)
 		}
+		if planNeedAttribute(n.Type, name, definition) && !rolePlanTask(n) {
+			values, _ := stringSlice(value)
+			for _, need := range values {
+				if _, issue := issuePlanNeedTarget(need); issue {
+					return fmt.Errorf("%w: %w: plan_task needs %q require a task that declares a role without steps or an owner", ErrSchema, ErrBlockPointer, need)
+				}
+			}
+		}
 	}
 	return nil
 }
@@ -311,6 +320,14 @@ func keepsAnyOrder(name string) bool {
 func admitsBlocksAfterContent(name string) bool {
 	return len(active.Load().admitted[name]) > 0
 }
+
+type typedParagraphsError struct {
+	block *Node
+	err   error
+}
+
+func (e *typedParagraphsError) Error() string { return e.err.Error() }
+func (e *typedParagraphsError) Unwrap() error { return e.err }
 
 func typedContentError(n *Node, typ BlockTypeSchema) error {
 	var requires string
@@ -331,7 +348,11 @@ func typedContentError(n *Node, typ BlockTypeSchema) error {
 	if err := misplacedBlock(content); err != nil {
 		return err
 	}
-	return fmt.Errorf("%w: typed block %q content %q requires %s", ErrSchema, n.Type, typ.Content, requires)
+	err := fmt.Errorf("%w: typed block %q content %q requires %s", ErrSchema, n.Type, typ.Content, requires)
+	if typ.Content == BlockContentParagraphs {
+		return &typedParagraphsError{block: n, err: err}
+	}
+	return err
 }
 
 func writtenContentError(doc *Node) error {
@@ -683,19 +704,24 @@ func attrsEqualButServerState(a, b Attrs, fields BlockAttributes, ignoreID bool)
 }
 
 func equalNode(n, o *Node, attrs func(a, b *Node) bool) bool {
-	if n == nil || o == nil {
+	return equalNodeMarks(n, o, attrs, sameMark)
+}
+
+func equalNodeMarks(n, o *Node, attrs func(a, b *Node) bool, marks func(a, b Mark) bool) bool {
+	if n == nil || o == nil || n == o {
 		return n == o
 	}
+	countTreeWork(1)
 	if n.Type != o.Type || n.Text != o.Text || !attrs(n, o) || len(n.Marks) != len(o.Marks) || len(n.Children) != len(o.Children) {
 		return false
 	}
 	for i := range n.Marks {
-		if !sameMark(n.Marks[i], o.Marks[i]) {
+		if !marks(n.Marks[i], o.Marks[i]) {
 			return false
 		}
 	}
 	for i := range n.Children {
-		if !equalNode(n.Children[i], o.Children[i], attrs) {
+		if !equalNodeMarks(n.Children[i], o.Children[i], attrs, marks) {
 			return false
 		}
 	}

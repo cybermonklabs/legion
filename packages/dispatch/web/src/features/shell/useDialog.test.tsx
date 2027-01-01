@@ -6,6 +6,7 @@ import { type ReactNode, StrictMode, useEffect, useRef, useState } from "react";
 
 import { disarm } from "../../__tests__/armed-press";
 import { afterFrameAndTasks } from "../../__tests__/frames";
+import { AnchoredPanel } from "../../components/AnchoredPanel";
 import { heldPress } from "../../components/held-press";
 import { PanelTrigger } from "../../components/PanelTrigger";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
@@ -121,6 +122,53 @@ test("Escape pressed outside an open dialog still closes it", async () => {
     view.unmount();
   }
 });
+
+function Notice(): ReactNode {
+  return (
+    <section className="z-(--layer-notice)">
+      <button type="button">Reload</button>
+      <button type="button">Dismiss</button>
+    </section>
+  );
+}
+
+const focusedName = () => document.activeElement?.textContent;
+
+for (const nested of [false, true]) {
+  test(`Tab leads from ${nested ? "a dialog inside another" : "an open dialog"} through each control of the notice above it and back`, async () => {
+    const user = userEvent.setup();
+    const rename = (
+      <Dialog label="Rename" onClose={() => undefined} open>
+        <button type="button">Save</button>
+      </Dialog>
+    );
+    const view = render(
+      <KeymapProvider>
+        <button type="button">Behind</button>
+        {nested ? (
+          <Dialog label="Move" onClose={() => undefined} open>
+            {rename}
+          </Dialog>
+        ) : (
+          rename
+        )}
+        <Notice />
+      </KeymapProvider>
+    );
+    try {
+      act(() => view.getByRole("button", { name: "Save" }).focus());
+      const walked: unknown[] = [];
+      for (const shift of [false, false, false, true, true, true]) {
+        await user.tab({ shift });
+        walked.push(focusedName());
+      }
+      const first = "First control of Rename";
+      expect(walked).toEqual(["Reload", "Dismiss", first, "Dismiss", "Reload", "Save"]);
+    } finally {
+      view.unmount();
+    }
+  });
+}
 
 test("Escape closes only the innermost of two nested open dialogs", async () => {
   const user = userEvent.setup();
@@ -453,6 +501,33 @@ test("Tab wraps from a dialog's last stop the keyboard reaches, past a control w
   }
 });
 
+test("Tab and Shift+Tab from a pressed control out of the Tab order stay in the dialog", async () => {
+  const user = userEvent.setup();
+  const view = render(
+    <KeymapProvider>
+      <button type="button">Before the dialog</button>
+      <Dialog label="Rename" onClose={() => {}} open>
+        <button aria-disabled="true" tabIndex={-1} type="button">
+          Save
+        </button>
+      </Dialog>
+      <button type="button">Behind the dialog</button>
+    </KeymapProvider>
+  );
+  try {
+    const first = view.getByRole("button", { name: "First control of Rename" });
+    const save = view.getByRole("button", { name: "Save" });
+    for (const shift of [false, true]) {
+      await user.click(save);
+      expect(save).toHaveFocus();
+      await user.tab({ shift });
+      expect(first).toHaveFocus();
+    }
+  } finally {
+    view.unmount();
+  }
+});
+
 function ConfirmOverAControl({ onConfirm }: { onConfirm: () => void }): ReactNode {
   const [open, setOpen] = useState(false);
   const confirm = useRef<HTMLButtonElement>(null);
@@ -505,6 +580,50 @@ test("an Enter or a Space typed in the first frame of a dialog that names its Co
   }
 });
 
+function NamesAListOpener({ held, onSend }: { held: boolean; onSend: () => void }): ReactNode {
+  const opener = useRef<HTMLButtonElement>(null);
+  const dialog = useDialog<HTMLDivElement>({
+    initialFocusRef: opener,
+    onClose: () => {},
+    open: true,
+  });
+  return (
+    <div aria-label="New message" ref={dialog.containerRef} role="dialog">
+      <button onClick={onSend} type="button">
+        Send
+      </button>
+      <button aria-haspopup="listbox" disabled={held} ref={opener} type="button">
+        Recipients
+      </button>
+    </div>
+  );
+}
+
+for (const held of [false, true]) {
+  test(`a dialog that names a control which opens a list gives the focus ${held ? "to its first control with the frame where that one is disabled" : "to it as the dialog opens"}`, () => {
+    let sent = 0;
+    const frames = holdFrames();
+    const view = render(
+      <KeymapProvider>
+        <NamesAListOpener held={held} onSend={() => (sent += 1)} />
+      </KeymapProvider>
+    );
+    try {
+      const atOnce = held
+        ? view.getByRole("dialog")
+        : view.getByRole("button", { name: "Recipients" });
+      expect(document.activeElement).toBe(atOnce);
+      frames.run();
+      const after = view.getByRole("button", { name: held ? "Send" : "Recipients" });
+      expect(document.activeElement).toBe(after);
+      expect(sent).toBe(0);
+    } finally {
+      frames.restore();
+      view.unmount();
+    }
+  });
+}
+
 test("a focus moved off a dialog's named text field to the body before its first frame stays on the body", async () => {
   const user = userEvent.setup();
   const view = render(
@@ -536,7 +655,7 @@ test("a focus a dialog inside gives back to a dialog's element before its first 
     <KeymapProvider>
       <ApproveOrRequestChanges onApprove={() => {}}>
         <ChildDialog label="Inner" opener="Pick a status">
-          <AutofocusedStatusList />
+          <StatusListOfTheSameCommit />
         </ChildDialog>
       </ApproveOrRequestChanges>
     </KeymapProvider>
@@ -575,6 +694,40 @@ test("a focus a dialog inside gives back to a dialog's element before its first 
       outer.getAttribute("tabindex"),
       "the dialog's element stayed focusable after its first frame"
     ).toBeNull();
+  } finally {
+    frames.restore();
+    view.unmount();
+  }
+});
+
+test("a dialog opened with the design package's panel, before the first frame of the dialog around it, gives the focus back to its opener, which keeps it", async () => {
+  const user = userEvent.setup();
+  const view = render(
+    <KeymapProvider>
+      <ApproveOrRequestChanges onApprove={() => {}}>
+        <ChildDialog label="Inner" opener="Pick a status">
+          <AutofocusedStatusList />
+        </ChildDialog>
+      </ApproveOrRequestChanges>
+    </KeymapProvider>
+  );
+  const frames = holdFrames();
+  try {
+    act(() => view.getByRole("button", { name: "Approve" }).focus());
+    await user.keyboard("{Shift>}R{/Shift}");
+    const opener = view.getByRole("button", { name: "Pick a status" });
+    await user.click(opener);
+    expect(document.activeElement, "the list's box took no focus as it mounted").toBe(
+      view.getByRole("textbox", { name: "Status words" })
+    );
+    await user.keyboard("{Escape}{Escape}");
+    expect(
+      view.queryByRole("dialog", { name: "Inner" }),
+      "the second Escape left the inner dialog open"
+    ).toBeNull();
+    expect(document.activeElement, "the inner dialog gave its opener no focus").toBe(opener);
+    frames.run();
+    expect(document.activeElement, "the outer dialog's frame took the focus from it").toBe(opener);
   } finally {
     frames.restore();
     view.unmount();
@@ -1254,7 +1407,34 @@ function AutofocusedStatusList() {
   );
 }
 
-function SheetWithAnAutofocusedList() {
+function StatusListOfTheSameCommit() {
+  const [open, setOpen] = useState(true);
+  const trigger = useRef<HTMLButtonElement>(null);
+  return (
+    <>
+      <button onClick={() => setOpen(true)} ref={trigger} type="button">
+        Status
+      </button>
+      {open ? (
+        <AnchoredPanel
+          anchorRef={trigger}
+          className=""
+          label="Status"
+          onDismiss={() => setOpen(false)}
+          role="dialog"
+        >
+          <input
+            aria-label="Status words"
+            // biome-ignore lint/a11y/noAutofocus: the box this row is about, which takes the focus as it mounts
+            autoFocus
+          />
+        </AnchoredPanel>
+      ) : null}
+    </>
+  );
+}
+
+function SheetWithAnAutofocusedList({ list = <AutofocusedStatusList /> }: { list?: ReactNode }) {
   const [open, setOpen] = useState(false);
   const sheet = useDialog<HTMLDivElement>({ onClose: () => setOpen(false), open });
   return (
@@ -1265,44 +1445,55 @@ function SheetWithAnAutofocusedList() {
       {open ? (
         <div aria-label="Sheet" ref={sheet.containerRef} role="dialog">
           <input aria-label="Sheet words" />
-          <AutofocusedStatusList />
+          {list}
         </div>
       ) : null}
     </>
   );
 }
 
-test("a dialog opened with its own panel in one commit leaves the focus on the panel's box that took it as it mounted", async () => {
-  const user = userEvent.setup();
-  const view = render(
-    <KeymapProvider>
-      <SheetWithAnAutofocusedList />
-    </KeymapProvider>
-  );
-  const frames = holdFrames();
-  try {
-    await user.click(view.getByRole("button", { name: "Edit" }));
-    const sheet = view.getByRole("dialog", { name: "Sheet" });
-    const box = view.getByRole("textbox", { name: "Status words" });
-    expect(sheet.contains(box), "the list's box is inside the sheet's element").toBe(false);
-    expect(
-      document.activeElement,
-      "the sheet took the focus from its list's box as it opened"
-    ).toBe(box);
-    expect(
-      sheet.getAttribute("tabindex"),
-      "the sheet made itself focusable as it opened"
-    ).toBeNull();
-    expect(frames.pending(), "the sheet asked for no frame").toBeGreaterThan(0);
-    frames.run();
-    expect(document.activeElement, "the sheet's frame took the focus from its list's box").toBe(
-      box
+for (const { drawn, list, sameCommit } of [
+  { drawn: "by hand", list: <StatusListOfTheSameCommit />, sameCommit: true },
+  { drawn: "by the design package", list: <AutofocusedStatusList />, sameCommit: false },
+]) {
+  test(`a dialog opened with its own panel, drawn ${drawn}, in one commit leaves the focus on the panel's box that took it as it mounted`, async () => {
+    const user = userEvent.setup();
+    const view = render(
+      <KeymapProvider>
+        <SheetWithAnAutofocusedList list={list} />
+      </KeymapProvider>
     );
-  } finally {
-    view.unmount();
-    frames.restore();
-  }
-});
+    const frames = holdFrames();
+    try {
+      await user.click(view.getByRole("button", { name: "Edit" }));
+      const sheet = view.getByRole("dialog", { name: "Sheet" });
+      const box = view.getByRole("textbox", { name: "Status words" });
+      expect(sheet.contains(box), "the list's box is inside the sheet's element").toBe(false);
+      expect(
+        document.activeElement,
+        "the sheet took the focus from its list's box as it opened"
+      ).toBe(box);
+      if (sameCommit) {
+        expect(
+          sheet.getAttribute("tabindex"),
+          "the sheet made itself focusable as it opened"
+        ).toBeNull();
+      }
+      expect(frames.pending(), "the sheet asked for no frame").toBeGreaterThan(0);
+      frames.run();
+      expect(document.activeElement, "the sheet's frame took the focus from its list's box").toBe(
+        box
+      );
+      expect(
+        sheet.getAttribute("tabindex"),
+        "the sheet stayed focusable after its first frame"
+      ).toBeNull();
+    } finally {
+      view.unmount();
+      frames.restore();
+    }
+  });
+}
 
 for (const { afterInitialFrames, oneComponent } of [
   { afterInitialFrames: false, oneComponent: false },

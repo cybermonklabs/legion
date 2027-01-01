@@ -1,5 +1,9 @@
+import { PANE_SCROLLER_SELECTOR } from "../../components/list-pane/ReadingView";
 import { type KeyBinding, type KeymapScope, useKeymap } from "../shell/keymap";
 import { quoteReplyKey, quoteSelection } from "../threads/quote-reply";
+import { focusAnswerField } from "./answer-place";
+import { sendsFromFocus } from "./ask-card";
+import { ASK_OPTION_KEYS, allInOwnCard, askOptionForKey, inOwnCard } from "./option-digits";
 
 export interface AskCardActions {
   rewrite?: () => void;
@@ -19,6 +23,15 @@ const cards = new WeakMap<Element, AskCardActions>();
 
 const ANSWERING = "[data-ask-answering]";
 
+function answeringBody(element: Element | null): Element | null {
+  if (element === null) return null;
+  if (element.matches("[data-ask-card]")) {
+    const body = element.querySelector(ANSWERING);
+    return body?.closest("[data-ask-card]") === element ? body : null;
+  }
+  return element.closest(ANSWERING) ?? element.querySelector(ANSWERING);
+}
+
 export function registerAskCard(element: Element, actions: AskCardActions): () => void {
   cards.set(element, actions);
   return () => {
@@ -27,8 +40,8 @@ export function registerAskCard(element: Element, actions: AskCardActions): () =
 }
 
 export function askCardActions(element: Element | null): AskCardActions | undefined {
-  const body = element?.closest(ANSWERING) ?? element?.querySelector(ANSWERING);
-  return body === null || body === undefined ? undefined : cards.get(body);
+  const body = answeringBody(element);
+  return body === null ? undefined : cards.get(body);
 }
 
 export function askCardLeadKeys(card: () => Element | null): KeyBinding[] {
@@ -36,23 +49,30 @@ export function askCardLeadKeys(card: () => Element | null): KeyBinding[] {
     {
       effect: "moves nothing",
       id: "option",
-      keys: ["1", "2", "3", "4", "5", "6", "7", "8", "9"],
+      keys: ASK_OPTION_KEYS,
       label: "Pick an option",
-      run: (event) => {
-        const options = card()?.querySelectorAll<HTMLElement>("[data-ask-option]");
-        options?.[Number(event.key) - 1]?.click();
-      },
-      when: () => card()?.querySelector("[data-ask-option]") != null,
+      suppressRepeat: true,
+      run: (event) => askOptionForKey(card(), event.key)?.click(),
+      when: () => inOwnCard(card(), "[data-ask-option]") !== null,
     },
     {
       effect: "moves the reader",
       id: "answer",
       keys: "Enter",
       label: "Put the cursor in the answer box",
-      run: () => card()?.querySelector<HTMLElement>("[data-ask-answer]")?.focus(),
+      suppressRepeat: true,
+      run: () => focusAnswerField(inOwnCard(card(), "[data-ask-answer]")),
       when: () => {
         const held = card();
-        return held !== null && document.activeElement === held;
+        const focus = document.activeElement;
+        return (
+          held !== null &&
+          (focus === held ||
+            (focus?.matches(PANE_SCROLLER_SELECTOR) === true &&
+              focus.closest("[data-ask-card]") === held) ||
+            (focus?.matches("[data-ask-option], [data-ask-option-key]") === true &&
+              held.contains(focus)))
+        );
       },
     },
   ];
@@ -66,7 +86,7 @@ export function useAskCardKeys(
   scope: KeymapScope = "ask"
 ): void {
   const actions = () => askCardActions(card());
-  const options = () => card()?.querySelectorAll<HTMLElement>("[data-ask-option]");
+  const realOptions = () => allInOwnCard(card(), "[data-ask-option]");
   useKeymap(scope, [
     ...lead,
     ...OPTION_PLACES.map(
@@ -75,8 +95,8 @@ export function useAskCardKeys(
         id: `option-${place}`,
         keys: [],
         label: `Pick option ${place}`,
-        run: () => options()?.[place - 1]?.click(),
-        when: () => (options()?.length ?? 0) >= place,
+        run: () => realOptions()[place - 1]?.click(),
+        when: () => realOptions().length >= place,
       })
     ),
     {
@@ -148,7 +168,7 @@ export function useAskCardKeys(
       label: "Send the answer, or the question back",
       palette: false,
       run: () => actions()?.send(),
-      when: () => actions() !== undefined && card()?.contains(document.activeElement) === true,
+      when: () => actions() !== undefined && sendsFromFocus(card(), document.activeElement),
     },
     {
       effect: "moves nothing",

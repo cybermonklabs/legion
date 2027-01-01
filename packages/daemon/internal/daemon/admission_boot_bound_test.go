@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -27,15 +28,27 @@ func admissionReconcileSleeping(t *testing.T, seconds int) (config.Config, *pgxp
 			if servedBootCall(t, w, r, project) {
 				return
 			}
-			if r.Method != http.MethodGet || r.URL.Path != "/api/v1/issues" {
+			key := project + "-1"
+			if r.Method == http.MethodGet && r.URL.Path == "/api/v2/issues/"+key+"/workflow" {
+				w.Header().Set("Content-Type", "application/json")
+				if err := json.NewEncoder(w).Encode(map[string]any{
+					"issue": key, "project": project, "revision": 2, "open": true, "labeled": true,
+					"status": "todo", "admission": map[string]bool{"eligible": false},
+				}); err != nil {
+					t.Errorf("write Dispatch workflow: %v", err)
+				}
+				return
+			}
+			if r.Method != http.MethodGet || r.URL.Path != "/api/v2/issues" {
 				t.Errorf("Dispatch request = %s %s", r.Method, r.URL.Path)
 				http.NotFound(w, r)
 				return
 			}
 			w.Header().Set("Content-Type", "application/json")
-			if err := json.NewEncoder(w).Encode([]map[string]any{{
-				"key": project + "-1", "project": project, "title": "Listed issue", "status": "backlog", "last_seq": 2,
-			}}); err != nil {
+			if err := json.NewEncoder(w).Encode(dispatchtest.Page(r.URL.Query(), []map[string]any{{
+				"key": key, "project": project, "title": "Listed issue", "status": "todo", "last_seq": 2,
+				"labels": []string{"legion"}, "resolved_repo": "acme/widgets",
+			}})); err != nil {
 				t.Errorf("write Dispatch listing: %v", err)
 			}
 		})
@@ -68,15 +81,20 @@ func TestBootServesAfterAdmissionReconcileOutlastsTheBootBudget(t *testing.T) {
 	ctx := testwait.Context(t)
 	o := fakeRuntime(fake.NewRuntime(), &built{})
 	o.workflowTokens = &workflowTokenRecorder{}
+	o.githubAPI = repositoriesGitHub(t)
 	o.bootTimeout = budget
+	started := time.Now()
 	startDaemon(t, cfg, o)
+	if elapsed := time.Since(started); elapsed < budget {
+		t.Fatalf("the daemon served after %s, before the held admission exceeded %s", elapsed, budget)
+	}
 
 	var status string
 	if err := pool.QueryRow(ctx, `select status from dispatch_issues where key = $1`, cfg.Project+"-1").Scan(&status); err != nil {
 		t.Fatalf("read the committed listing: %v", err)
 	}
-	if status != "backlog" {
-		t.Fatalf("the committed issue's status = %q, want backlog", status)
+	if status != "todo" {
+		t.Fatalf("the committed issue's status = %q, want todo", status)
 	}
 }
 
@@ -126,7 +144,7 @@ func TestBootRefusesAProjectTheBrokerPersonCannotRead(t *testing.T) {
 			key := project + "-1"
 			w.Header().Set("Content-Type", "application/json")
 			switch {
-			case r.Method == http.MethodGet && r.URL.Path == "/api/v1/projects/"+project+"/legion/daemon":
+			case r.Method == http.MethodGet && r.URL.Path == "/api/v2/projects/"+project+"/legion/daemon":
 				caller, minted := sharedScratchBroker().presented(r)
 				if !minted || caller.Person != scratchBrokerOperator {
 					t.Error("project read did not carry the daemon's broker credential")
@@ -134,13 +152,13 @@ func TestBootRefusesAProjectTheBrokerPersonCannotRead(t *testing.T) {
 				projectReads.Add(1)
 				w.WriteHeader(http.StatusNotFound)
 				_, _ = w.Write([]byte(`{"code":"PROJECT_NOT_FOUND","error":"project not found"}`))
-			case r.Method == http.MethodGet && r.URL.Path == "/api/v1/issues" && r.URL.Query().Get("project") == project:
+			case r.Method == http.MethodGet && r.URL.Path == "/api/v2/issues" && r.URL.Query().Get("project") == project:
 				issueReads.Add(1)
-				_ = json.NewEncoder(w).Encode([]map[string]any{{
+				_ = json.NewEncoder(w).Encode(dispatchtest.Page(r.URL.Query(), []map[string]any{{
 					"key": key, "title": "Labelled triage root", "status": "triage", "last_seq": 1,
 					"labels": []string{"legion"},
-				}})
-			case r.Method == http.MethodGet && r.URL.Path == "/api/v1/issues/"+key+"/events":
+				}}))
+			case r.Method == http.MethodGet && r.URL.Path == "/api/v2/issues/"+key+"/events":
 				w.WriteHeader(http.StatusNotFound)
 				_, _ = w.Write([]byte(`{"code":"ISSUE_NOT_FOUND","error":"issue not found"}`))
 			case servedBootCall(t, w, r, project):
@@ -193,7 +211,7 @@ func TestBootChecksDispatchProjectResponseBeforeListingIssues(t *testing.T) {
 			cfg := workflowConfigOn(t, workflowNATS(t), func(t *testing.T, project string) string {
 				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					switch {
-					case r.Method == http.MethodGet && r.URL.Path == "/api/v1/projects/"+project+"/legion/daemon":
+					case r.Method == http.MethodGet && r.URL.Path == "/api/v2/projects/"+project+"/legion/daemon":
 						w.Header().Set("Content-Type", "application/json")
 						if projectReads.Add(1) <= tc.unavailable {
 							w.WriteHeader(http.StatusServiceUnavailable)
@@ -211,13 +229,13 @@ func TestBootChecksDispatchProjectResponseBeforeListingIssues(t *testing.T) {
 							w.WriteHeader(tc.status)
 						}
 						_, _ = w.Write([]byte(body))
-					case r.Method == http.MethodGet && r.URL.Path == "/api/v1/issues" && r.URL.Query().Get("project") == project:
+					case r.Method == http.MethodGet && r.URL.Path == "/api/v2/issues" && r.URL.Query().Get("project") == project:
 						issueReads.Add(1)
 						if got := projectReads.Load(); got != wantReads {
 							t.Errorf("issue listing followed %d project reads, want %d", got, wantReads)
 						}
 						w.Header().Set("Content-Type", "application/json")
-						_, _ = w.Write([]byte("[]"))
+						_ = json.NewEncoder(w).Encode(dispatchtest.Page(r.URL.Query(), []any{}))
 					case servedBootCall(t, w, r, project):
 					default:
 						t.Errorf("unexpected Dispatch request: %s %s", r.Method, r.URL)

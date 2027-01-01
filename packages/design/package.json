@@ -4,9 +4,13 @@
   "private": true,
   "license": "Apache-2.0",
   "type": "module",
+  "sideEffects": [
+    "**/*.css"
+  ],
   "exports": {
     "./checks": "./checks/index.ts",
     "./compositions": "./src/compositions/index.ts",
+    "./dom": "./src/dom/index.ts",
     "./forms": "./src/forms/index.ts",
     "./theme.css": "./src/theme.css",
     "./ui": "./src/ui/index.ts",
@@ -29,7 +33,7 @@
   },
   "devDependencies": {
     "@axe-core/playwright": "^4.14.0",
-    "@happy-dom/global-registrator": "^20.14.0",
+    "@happy-dom/global-registrator": "^20.14.6",
     "@playwright/test": "^1.64.1",
     "@tailwindcss/vite": "^4.3.3",
     "@testing-library/react": "^16.3.3",

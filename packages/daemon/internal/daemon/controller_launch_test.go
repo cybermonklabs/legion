@@ -156,7 +156,7 @@ func (reviewAppInstalledNowhere) InstalledOwners(_ context.Context, role appauth
 
 func TestADaemonLaunchedControllerWhoseReviewAppIsInstalledOnNoAccountIsToldItHasNoGitHubOwner(t *testing.T) {
 	t.Parallel()
-	const told = "Your role's GitHub App is installed on no owner, so you have no GitHub owner and its token reaches no repository."
+	told := RepositoriesSentence(nil)
 	for _, tc := range []struct {
 		name    string
 		runtime func(t *testing.T) config.Runtime
@@ -245,7 +245,7 @@ func (h keeperSawFailure) Handle(ctx context.Context, r slog.Record) error {
 			}
 			return true
 		})
-		if token == string(h.token) && state == string(supervise.StateFailed) {
+		if token == string(h.token) && state == string(supervise.StateExhausted) {
 			if h.failedAt.CompareAndSwap(-1, int64(h.spawns())) && h.failed != nil {
 				h.failed()
 			}

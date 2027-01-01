@@ -21,6 +21,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/sjawhar/envoy/internal/kvwatch/kvwatchtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -225,7 +226,7 @@ func TestAStalledVerifyReadMakesNoConsumerUntilItsReread(t *testing.T) {
 	creates := testnats.FollowConsumerCreates(t, conn, "KV_"+bus.CIStateBucket)
 	verifyFilter := ".$KV." + bus.CIStateBucket + "." + verifyRequestKeys
 
-	relayed := testnats.Connect(t, droppingDeliveries(t, serverURL(t)))
+	relayed := testnats.Connect(t, droppingDeliveries(t, testnats.URL(t)))
 	t.Cleanup(relayed.Close)
 	base := dispatchWriter(t, relayed).store.kv()
 	watches := &watchCount{KeyValue: base.WatchHandle()}
@@ -238,7 +239,7 @@ func TestAStalledVerifyReadMakesNoConsumerUntilItsReread(t *testing.T) {
 		repaired.Store(true)
 		return clock.Now()
 	}
-	requests.options = append(waits.options(), kvwatch.WithNow(clock.Now), kvwatch.WithStreamProbeInterval(0))
+	requests.options = append(waits.options(), kvwatch.WithNow(clock.Now), kvwatchtest.WithoutStreamProbe())
 
 	var seen []testnats.ConsumerCreate
 	takeCreates := func() int {
@@ -345,12 +346,12 @@ func TestAListingRepairsAWatchWhoseConnectionClosedWhileItsRereadWaited(t *testi
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	writeVerifyRequest(t, openVerifyingStore(t, conn, verifyFake()), stalledRequestSHA)
-	relayed := testnats.Connect(t, droppingDeliveries(t, serverURL(t)))
+	relayed := testnats.Connect(t, droppingDeliveries(t, testnats.URL(t)))
 	t.Cleanup(relayed.Close)
 	waits := &fakeWaits{}
 	clock := &fakeClock{now: time.Unix(1_800_000_000, 0)}
 	requests := newVerifyWatch(t)
-	requests.options = append(waits.options(), kvwatch.WithNow(clock.Now), kvwatch.WithStreamProbeInterval(0))
+	requests.options = append(waits.options(), kvwatch.WithNow(clock.Now), kvwatchtest.WithoutStreamProbe())
 
 	timedOut := listWhileStalled(t, requests, dispatchWriter(t, relayed).store.kv(), waits)
 	clock.advance(timedOut.d)

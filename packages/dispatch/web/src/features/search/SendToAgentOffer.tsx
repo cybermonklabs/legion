@@ -42,6 +42,11 @@ type OfferState =
     }
   | UnconfirmedPress;
 
+interface SendToAgentSaidProps {
+  readonly issue: string;
+  readonly state: OfferState | undefined;
+}
+
 function liveHolderOf(
   issue: IssueDetails | undefined,
   registry: Pick<AgentRegistry, "lastSeen" | "state" | "titles">
@@ -59,20 +64,26 @@ function liveHolderOf(
 export function useSendToAgentOffer({
   block,
   issue,
+  offered,
   send = sendToAgent,
   words,
 }: {
   readonly block: string | undefined;
   readonly issue: string | undefined;
+  readonly offered: boolean;
   readonly send?: SendToAgent;
   readonly words: string;
-}): Offer | undefined {
+}): Offer<SendToAgentSaidProps> | undefined {
   const writes = useWrites();
-  const detail = useQuery({ ...issueQuery(issue), enabled: issue !== undefined && words !== "" });
-  const claim = detail.data?.claim;
-  const registry = useAgentRegistry({
-    sessions: claim?.actor.kind === "session" ? [claim.actor.id] : [],
+  const detail = useQuery({
+    ...issueQuery(issue),
+    enabled: offered && issue !== undefined && words !== "",
   });
+  const claim = detail.data?.claim;
+  const registry = useAgentRegistry(
+    { sessions: offered && claim?.actor.kind === "session" ? [claim.actor.id] : [] },
+    offered
+  );
   const text = useCachedAgentText();
   const [here, setState] = useWordsState<OfferState>(words);
   const pending = here?.kind === "pending" ? here : undefined;
@@ -86,7 +97,7 @@ export function useSendToAgentOffer({
           words
         )
       : here;
-  const holder = liveHolderOf(detail.data, registry);
+  const holder = offered ? liveHolderOf(detail.data, registry) : undefined;
   if (issue === undefined || words === "" || (holder === undefined && here === undefined)) {
     return undefined;
   }
@@ -115,7 +126,7 @@ export function useSendToAgentOffer({
             label: `Send this to the agent on ${issue}`,
             select: () => approve(sendable),
           },
-    said: <SendToAgentSaid issue={issue} state={observed} />,
+    said: { issue, state: observed },
   };
 }
 
@@ -135,13 +146,7 @@ function offerOutcome(
   }
 }
 
-function SendToAgentSaid({
-  issue,
-  state,
-}: {
-  readonly issue: string;
-  readonly state: OfferState | undefined;
-}): ReactNode {
+export function SendToAgentSaid({ issue, state }: SendToAgentSaidProps): ReactNode {
   if (state === undefined) {
     return null;
   }
@@ -161,7 +166,11 @@ function SendToAgentSaid({
   }
   if (state.kind === "refused") {
     return (
-      <p className={barNoteClassName} data-testid="search-send-to-agent-said" role="alert">
+      <p
+        className={`${barNoteClassName} [overflow-wrap:anywhere]`}
+        data-testid="search-send-to-agent-said"
+        role="alert"
+      >
         Could not send it to the agent on {issue}: {state.refusal}
       </p>
     );

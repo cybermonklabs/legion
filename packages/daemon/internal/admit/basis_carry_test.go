@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -21,7 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/projection"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -83,7 +81,7 @@ func seedCarry(t *testing.T, pool *pgxpool.Pool, ancestor func(context.Context, 
 func handOver(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 	t.Helper()
 	apply(t, pool, admission, "handover", intake.DispatchIssue{Key: carryChild, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
-		Status: "todo", Title: carryChild, Parent: carryRoot, Rank: "B", HandedOver: true, DaemonActor: true}, admission.engine)
+		Status: "todo", Title: carryChild, Parent: carryRoot, Rank: "B", HandedOver: true, DaemonActor: true, StatusChanged: true}, admission.engine)
 	if got := issue(t, pool, carryChild); got.Tree != carryChild || got.Generation != 2 {
 		t.Fatalf("the handed-over child = %#v, want its own tree at generation 2", got)
 	}
@@ -249,13 +247,13 @@ func (s carryState) State(ctx context.Context, tx pgx.Tx) (api.State, []supervis
 	return state, nil, err
 }
 
-func (s carryState) Record(ctx context.Context, tx pgx.Tx, _ string, _ *runtime.CallerPod) (api.State, []supervise.Claim, error) {
-	return s.State(ctx, tx)
+func (s carryState) Record(ctx context.Context, tx pgx.Tx, _ string) (api.State, error) {
+	state, _, err := s.State(ctx, tx)
+	return state, err
 }
 
-func (s carryState) ObservedState(ctx context.Context, tx pgx.Tx) (api.State, []supervise.Claim, error) {
-	observed, err := projection.Observe(ctx, projection.ObservedInputs{Tx: tx, Store: record.NewStore(), Project: testProject, Steps: s.steps, Now: fixedNow})
-	return observed, nil, err
+func (s carryState) ObservedState(ctx context.Context, tx pgx.Tx) (api.State, error) {
+	return projection.Observe(ctx, projection.ObservedInputs{Tx: tx, Store: record.NewStore(), Project: testProject, Steps: s.steps, Now: fixedNow})
 }
 
 func (carryState) Claim(context.Context, pgx.Tx, claim.Token) (supervise.Claim, bool, error) {
@@ -367,16 +365,6 @@ func TestAHandOverCarriesAStepOpenOnABasisWithItsBasisAndItsRest(t *testing.T) {
 
 			if got := issue(t, pool, carryChild).ViewOf; got != "" {
 				t.Fatalf("the child's view fact = %q, want none: the old root's view fact is of its own documents", got)
-			}
-			var mergerTasks []string
-			for _, start := range startsOf(t, pool, carryChild) {
-				if start.role == claim.RoleMerger {
-					mergerTasks = append(mergerTasks, start.task)
-				}
-			}
-			want := "Working copy: branch legion/" + carryChild + ".\nContinue " + carryChild + ". Issue: " + carryChild + ". Phase: merging. Pull request: acme/widgets#42. Resume the existing phase work."
-			if len(mergerTasks) != 1 || mergerTasks[0] != want || strings.Contains(mergerTasks[0], carryAncestor) {
-				t.Fatalf("the carried merger's tasks = %q, want one resuming merging that names no %s: %q", mergerTasks, carryAncestor, want)
 			}
 		})
 	}

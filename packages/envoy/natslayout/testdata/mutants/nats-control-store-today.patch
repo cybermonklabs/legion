@@ -5,12 +5,13 @@
 # must fail: TestEachStepRendersItsGolden
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -83,7 +83,7 @@
- 	bucket(bus.RefusalsBucket, StoreAccount, true)
- 	bucket(consumernames.SessionBucket, StoreAccount, true)
- 	bucket(bus.ConsumerRepairsBucket, StoreAccount, true)
--	rows = append(rows, store{topology.ControlStream, StoreAccount, false})
-+	rows = append(rows, store{topology.ControlStream, StoreAccount, true})
- 	bucket(native.MarksBucket, StoreAccount, false)
- 	bucket(native.EndsBucket, StoreAccount, false)
- 	deliveries, bodies, _ := intakeStores()
+@@ -98,8 +98,8 @@
+ 	bucket(bus.RefusalsBucket, StoreAccount, todaysCalls)
+ 	bucket(consumernames.SessionBucket, StoreAccount, todaysCalls)
+ 	bucket(bus.ConsumerRepairsBucket, StoreAccount, todaysCalls)
+ 	bucket(topology.WebhookHandledBucket, StoreAccount, noCalls)
+-	rows = append(rows, store{topology.ControlStream, StoreAccount, noCalls})
++	rows = append(rows, store{topology.ControlStream, StoreAccount, todaysCalls})
+ 	bucket(native.TransfersBucket, StoreAccount, noCalls)
+ 	bucket(native.FanoutBucket, StoreAccount, flowReplies)
+ 	bucket(topology.FanoutLivenessBucket, StoreAccount, flowReplies)

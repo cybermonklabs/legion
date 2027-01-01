@@ -3,14 +3,32 @@
 bun_test: one `bun test` run of a workspace package (or of one test directory outside a
   workspace). The package's main run is named bun_test; a second run a job reports on its own is
   bun_test_<lane>. Its srcs are the test files it runs. The macro puts them in the test or
-  service runner's data, where bazel/test-inventory.sh finds them.
+  service runner's data. bazel/test-inventory.sh counts as run the files of that data that the
+  command picks as Bun 1.4.4 reads it (files_run in bazel/casecap/bun_timeouts.py): its preloads,
+  and, less its ignore patterns, the file that each of its words names, or the test files that
+  Bun's scan of the directory it names finds, where one word starts with `./`, `../` or `/`; or
+  else the test files that its scan of its directory finds whose path holds a word, or all of
+  them where it has no word. The scan passes over each directory named node_modules or whose
+  name starts with `.`, and each one Bun has read before it: the run's directory and those above
+  it, and those that an earlier word's scan read (bun_scan). So a word that names a directory
+  above the run's directory does not run the test files of the one that holds it. A file in
+  bun_args but not in srcs or data is not in the target's sandbox, so the inventory does not
+  count it as run by that target. Where the inventory cannot tell which files the command runs, it
+  fails and names the target (held_files): a word that Bun 1.4.4's `bun test` does not read,
+  --shard, --changed, --cwd, --test-worker, -h or --help, or a word that names no declared file
+  and no directory that holds one, before a word whose scan depends on what that word's scan met.
+  A capped run (bazel/bun/case-timeout.sh) refuses a word that Bun 1.4.4's `bun test` does not
+  read.
   The runner passes Bun's JUnit reporter, so Bazel's test.xml holds each test file's results; a
   check (an executable given as `check`) runs over that report once the run has passed.
   A run whose tests start containers is tagged requires-docker and names the images they start
   (bazel/sh/defs.bzl): it runs the runner under with-tools.sh (bazel/tools/defs.bzl), which
   loads them into the test's Docker first.
 bun_script_test: one other step of a package that a job runs (typecheck, build, lint, pack, ...),
-  as `bun run <script>` or as its own command, named after the step.
+  as `bun run <script>` or as its own command, named after the step. It is no test run: where its
+  command's first word is `bun` and it is no `bun test`, bazel/test-inventory.sh counts as run only
+  the declared files the command names; where its first word is another program, such as a shell
+  script, the test files of its data count.
 bun_build: a package script that writes a directory (a web app's bundle), as a build action whose
   output is that directory, so the targets that read it hold its bytes and the remote cache holds
   the build.
@@ -80,24 +98,12 @@ _MANIFESTS = {
     "packages/pi-shared": "//packages/pi-shared:package.json",
     "packages/proof-editor": "//packages/proof-editor:package.json",
     "packages/test-fixtures": "//packages/test-fixtures:package.json",
+    "plugins/pi-dispatch": "//plugins/pi-dispatch:package.json",
 }
 
 BUILD_CONTRACTS = "(cd packages/contracts && bun run build)"
 
 API_GENERATED = "//packages/contracts:api_generated"
-
-def same_test_script(package, want):
-    """A `before` for each lane of a package whose `test` script is several `bun run`s, each a
-    target of its BUILD file: it holds the script of package (its directory from the root) to want,
-    the commands those targets run between them, so a command the script gains fails every lane
-    rather than running in no target. The target holds the package's package.json."""
-    return """
-got=$(jq -r .scripts.test {package}/package.json)
-if [ "$got" != '{want}' ]; then
-  echo "{package}/package.json's test script is '$got', and {package}/BUILD.bazel's lanes run '{want}': write the lanes from the script again" >&2
-  exit 1
-fi
-""".format(package = package, want = want)
 
 def _tracked_paths_impl(ctx):
     """The list of the main repository's source files among srcs and their runfiles, one path from
@@ -454,9 +460,9 @@ def bun_script_test(
       data: every file the step reads.
       script: the package.json script; the target's name when None.
       bun_args: arguments after the script's name.
-      command: the step's own command, in place of `bun run <script>`: `bun x tsc ...` for a step
-        that is no script of a manifest, `bash <script>` for one of several commands. A first
-        word `bun` runs the pinned Bun.
+      command: the step's own command, in place of `bun run <script>`: `bun x --no-install tsgo ...`
+        for a step that is no script of a manifest, `bash <script>` for one of several commands. A
+        first word `bun` runs the pinned Bun.
       install: False for a step that runs with no node_modules.
       directory: the directory, from the root, the step runs in; this package's when None.
       before: a bash script that runs from the copy's root before the step.
@@ -481,15 +487,11 @@ def bun_script_test(
 def _bun_build_memory_2300(_os, _inputs_size):
     return {"cpu": 1, "memory": 2300}
 
-def _bun_build_memory_2700(_os, _inputs_size):
-    return {"cpu": 1, "memory": 2700}
-
 def _bun_build_memory_5600(_os, _inputs_size):
     return {"cpu": 1, "memory": 5600}
 
 _BUN_BUILD_MEMORY = {
     2300: _bun_build_memory_2300,
-    2700: _bun_build_memory_2700,
     5600: _bun_build_memory_5600,
 }
 

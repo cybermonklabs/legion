@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 
@@ -17,9 +18,12 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 const PoolPing = "-- ping"
+
+const writeOracleMark = "/* dispatch write oracle */"
 
 type SentStatements struct {
 	mu             sync.Mutex
@@ -62,6 +66,9 @@ type RefusedStatement struct {
 	Code  string
 }
 
+// SentStatement records a completed or failed execution. Rows counts its DataRow messages,
+// MaxColumnBytes is the largest non-null column in bytes, and ResultBytes includes each
+// DataRow's framing and column lengths. These counters exclude other backend messages.
 type SentStatement struct {
 	SQL             string
 	Failed          bool
@@ -73,6 +80,13 @@ type SentStatement struct {
 	formats         []int16
 	values          [][]byte
 	ConnectionFirst bool
+}
+
+// ConnectHook reports whether s is the connect hook's record of the session's default
+// statement_timeout (store.RecordDefaultStatementTimeoutQuery), the first statement of each
+// connection a pool opens and none of a read's own.
+func (s SentStatement) ConnectHook() bool {
+	return s.ConnectionFirst && s.SQL == store.RecordDefaultStatementTimeoutQuery
 }
 
 func (s SentStatement) Text(index int) (string, bool) {
@@ -210,6 +224,17 @@ func (r *SentStatements) RoundTripsSince(from int) []RoundTrip {
 	return trips
 }
 
+// Savepoints is the name of each savepoint that a statement of its own opened, in the order sent.
+func (r *SentStatements) Savepoints() []string {
+	var names []string
+	for _, statement := range r.Statements() {
+		if name, opened := strings.CutPrefix(statement.SQL, "savepoint "); opened {
+			names = append(names, name)
+		}
+	}
+	return names
+}
+
 func (r *SentStatements) Blind() []string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -240,18 +265,11 @@ func SentStoreWithMaxConns(maxConns int32) SentStoreOption {
 
 func SentStore(t testing.TB, database *store.Store, sent *SentStatements, options ...SentStoreOption) *store.Store {
 	t.Helper()
-	sending := &store.Store{Pool: reopenedPool(t, database.Pool, func(config *pgxpool.Config) {
+	return Reopened(t, database, func(config *pgxpool.Config) {
 		for _, option := range options {
 			option(config)
 		}
-		config.ConnConfig.TLSConfig = nil
-		for _, fallback := range config.ConnConfig.Fallbacks {
-			fallback.TLSConfig = nil
-		}
-		dial := config.ConnConfig.DialFunc
-		if dial == nil {
-			dial = (&net.Dialer{}).DialContext
-		}
+		dial := testdb.PlaintextObserverDial(&config.ConnConfig.Config)
 		config.ConnConfig.DialFunc = func(ctx context.Context, network, address string) (net.Conn, error) {
 			conn, err := dial(ctx, network, address)
 			if err != nil {
@@ -259,8 +277,7 @@ func SentStore(t testing.TB, database *store.Store, sent *SentStatements, option
 			}
 			return newSendingConn(conn, sent), nil
 		}
-	})}
-	return withTestDeadline(t, sending)
+	})
 }
 
 const (
@@ -318,6 +335,7 @@ type sendingConn struct {
 	nextPreparedID uint64
 	listedPrepared []uint64
 	ran            bool
+	unlisted       bool
 }
 
 func newSendingConn(conn net.Conn, recorder *SentStatements) *sendingConn {
@@ -601,6 +619,10 @@ func (c *sendingConn) answer(kind byte, body []byte) {
 		c.record(portal.SentStatement)
 		c.done()
 	case (kind == 'C' || kind == 'I') && head.kind == 'Q':
+		if strings.HasPrefix(head.query, writeOracleMark) {
+			c.rows, c.maxColumn, c.resultBytes, c.unlisted = 0, 0, 0, true
+			return
+		}
 		c.record(SentStatement{SQL: head.query})
 	case kind == 'V' && head.kind == 'F':
 		c.record(SentStatement{SQL: functionCallSQL(head.function)})
@@ -670,6 +692,10 @@ func (c *sendingConn) record(statement SentStatement) {
 }
 
 func (c *sendingConn) endTrip(kind RoundTripKind) {
+	if c.unlisted {
+		c.unlisted = false
+		return
+	}
 	c.trip.Kind = kind
 	c.recorder.mu.Lock()
 	c.recorder.trips = append(c.recorder.trips, c.trip)

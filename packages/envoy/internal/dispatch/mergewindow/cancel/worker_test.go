@@ -1,11 +1,16 @@
 package cancel_test
 
 import (
+	"context"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/hubtest"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/mergegroupcancel"
 	"github.com/sjawhar/envoy/mergegroupcancel/mergegroupcanceltest"
 )
@@ -119,4 +124,38 @@ func TestMergeGroupCancelCases(t *testing.T) {
 			r.requireEveryRequestLogged()
 		})
 	}
+}
+
+func TestAGroupsEventReachesTheWorkerOnItsNotification(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	older, asking := groupRun(101, 7, 1, 101, ago(10)), groupRun(103, 7, 2, 103, ago(5))
+	r.gh.add(older, asking)
+	statements := &storetest.StatementRecorder{}
+	w := r.worker("woken", storetest.Traced(t, r.db.Pool, statements, nil))
+	w.Wake = hubtest.Wakes(t, r.db, cancel.Channel)[0]
+	testwait.Receive(t, "the wake that follows the hub's LISTEN", w.Wake)
+	running, stop := context.WithCancel(context.Background())
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		w.Run(running)
+	}()
+	t.Cleanup(func() {
+		stop()
+		testwait.Receive(t, "the worker to return", stopped)
+	})
+	testwait.Until(t, "the first pass to look for the next due event, which it does once it can claim none", func() (int, bool) {
+		sent := statements.Statements()
+		return len(sent), slices.ContainsFunc(sent, func(sql string) bool { return strings.Contains(sql, "select min(case when owner_token is null") })
+	})
+
+	r.record(startedOf("guid-woken", asking))
+	due := r.clock.Now().Add(cancel.PassGap)
+	r.clock.AwaitArmedAt(t, "the pass that the event's notification asks for", due)
+	r.clock.Set(due)
+	testwait.Until(t, "the worker to ask GitHub about the event's group", func() (string, bool) {
+		sent := r.sentText()
+		return sent, sent != ""
+	})
 }

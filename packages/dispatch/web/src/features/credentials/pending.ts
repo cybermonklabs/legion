@@ -7,6 +7,7 @@ import {
 } from "@tanstack/react-query";
 
 import { api } from "../../api/client";
+import { backgroundRead, readingAs } from "../../api/read-purpose";
 import type { CredentialPendingResponse, CredentialPendingRow } from "../../api/types";
 
 export const CREDENTIAL_POLL_INTERVAL_MS = 15_000;
@@ -21,12 +22,13 @@ export const credentialPendingQuery = () =>
     queryKey: ["credential-pending"],
     queryFn: () => api.getCredentialPending(),
     refetchInterval: (query) => (holdsList(query) ? CREDENTIAL_POLL_INTERVAL_MS : false),
+    refetchOnWindowFocus: "always",
   });
 
 export function reaskHeldCredentialList(queryClient: QueryClient): void {
   const query = credentialPendingQuery();
   if (queryClient.getQueryData(query.queryKey) !== null) return;
-  void queryClient.prefetchQuery({ ...query, staleTime: 0 });
+  void readingAs(backgroundRead(), () => queryClient.prefetchQuery({ ...query, staleTime: 0 }));
 }
 
 export interface CredentialRequests {

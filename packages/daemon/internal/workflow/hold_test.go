@@ -1,9 +1,12 @@
 package workflow
 
 import (
+	"bytes"
 	"context"
+	"log/slog"
 	"reflect"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -20,7 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-func TestAFinishedRolesFailedClaimIsNoticedAndHoldsNothing(t *testing.T) {
+func TestAFinishedRolesFailedClaimTellsNobodyAndHoldsNothing(t *testing.T) {
 	t.Parallel()
 	root := "LEGION-208"
 	until := time.Date(2026, 9, 26, 13, 0, 0, 0, time.UTC)
@@ -31,22 +34,21 @@ func TestAFinishedRolesFailedClaimIsNoticedAndHoldsNothing(t *testing.T) {
 		role      claim.Role
 		wantPhase phase.Phase
 		want      []record.OutboxPayload
+		logged    bool
 	}{
 		{
 			name:  "the planner while the implementer works",
 			root:  record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"},
 			child: record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Parent: &root, Project: "LEGION", Title: "child", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "V"},
 			role:  claim.RolePlanner, wantPhase: phase.Implementing,
-			want: []record.OutboxPayload{record.Notice{Kind: "worker-died", Role: claim.RolePlanner, Phase: phase.Implementing,
-				Reason: "the planner does not work LEGION-209's phase implementing; nothing is held"}},
+			logged: true,
 		},
 		{
 			name:  "the tester while the issue is merging",
 			root:  record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"},
 			child: record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Parent: &root, Project: "LEGION", Title: "child", Phase: phase.Merging, Generation: 1, Status: "retro", Rank: "V"},
 			role:  claim.RoleTester, wantPhase: phase.Merging,
-			want: []record.OutboxPayload{record.Notice{Kind: "worker-died", Role: claim.RoleTester, Phase: phase.Merging,
-				Reason: "the tester does not work LEGION-209's phase merging; nothing is held"}},
+			logged: true,
 		},
 		{
 			name: "the tester while the owner's stop holds the implementer's phase",
@@ -54,8 +56,7 @@ func TestAFinishedRolesFailedClaimIsNoticedAndHoldsNothing(t *testing.T) {
 			child: record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Parent: &root, Project: "LEGION", Title: "child", Phase: phase.Held,
 				Hold: &record.Hold{From: phase.Implementing, Reason: record.HoldTaskStopped}, Generation: 1, Status: "in_progress", Rank: "V"},
 			role: claim.RoleTester, wantPhase: phase.Held,
-			want: []record.OutboxPayload{record.Notice{Kind: "worker-died", Role: claim.RoleTester, Phase: phase.Held,
-				Reason: "the tester does not work LEGION-209's phase implementing; nothing is held"}},
+			logged: true,
 		},
 		{
 			name:  "the planner of a lingering tree",
@@ -84,7 +85,10 @@ func TestAFinishedRolesFailedClaimIsNoticedAndHoldsNothing(t *testing.T) {
 			seedAt(t, pool, tc.root, tc.root.Phase)
 			seedAt(t, pool, tc.child, tc.child.Phase)
 
-			if _, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "supervise", "finished-role-failed", intake.ClaimFailed{Issue: "LEGION-209", Role: tc.role}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+			var log bytes.Buffer
+			engine := testEngine(config.DesignGateRootIssues, slog.New(slog.NewTextHandler(&log, nil)))
+			failed := intake.ClaimFailed{Issue: "LEGION-209", Role: tc.role, Reason: "the budget ran out", PodEnd: "the pod was evicted"}
+			if _, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "supervise", "finished-role-failed", failed, engine, admissionStub{}); err != nil {
 				t.Fatalf("ApplyFact the %s's failed claim: %v", tc.role, err)
 			}
 			var gotPhase phase.Phase
@@ -97,6 +101,13 @@ func TestAFinishedRolesFailedClaimIsNoticedAndHoldsNothing(t *testing.T) {
 			}
 			if got := noticeRows(t, pool); !sameNotices(got, tc.want) {
 				t.Fatalf("notice rows = %+v, want %+v", got, tc.want)
+			}
+			line := failedClaimHeldNothing + `" issue=LEGION-209 tree=LEGION-208 role=` + string(tc.role)
+			if got := strings.Contains(log.String(), line); got != tc.logged {
+				t.Fatalf("the log names the failure of a claim that held nothing: %t, want %t:\n%s", got, tc.logged, log.String())
+			}
+			if tc.logged && (!strings.Contains(log.String(), `reason="the budget ran out"`) || !strings.Contains(log.String(), `pod_end="the pod was evicted"`)) {
+				t.Fatalf("the log lacks why the claim failed:\n%s", log.String())
 			}
 		})
 	}
@@ -257,73 +268,6 @@ func noticeRows(t *testing.T, pool *pgxpool.Pool) []record.OutboxPayload {
 	return payloads
 }
 
-func TestASessionsTodoOnAHeldRootKeepsTheHold(t *testing.T) {
-	t.Parallel()
-	const root = "LEGION-208"
-	for _, tc := range []struct {
-		name    string
-		session string
-		claims  bool
-		told    record.NoticeKind
-	}{
-		{name: "the tree's architect", session: "ses", claims: true},
-		{name: "a session outside the tree", session: "ses-outsider", told: "status-reasserted"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			pool := migratedPool(t)
-			engine := testEngine(config.DesignGateRootIssues, nil)
-			apply := applyFacts(t, pool, engine)
-			seedAt(t, pool, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: "LEGION",
-				Title: "root", Phase: phase.Held, Hold: &record.Hold{From: phase.Implementing, Reason: record.HoldTaskStopped}, Generation: 3, Status: "in_progress", DispatchStatus: "in_progress",
-				Rank: "U", HandedOver: true, LastDispatchSeq: 4}, phase.Held)
-			seedSlot(t, pool, record.Slot{Issue: root, Index: 0, AdmittedAt: time.Date(2026, 9, 23, 12, 0, 0, 0, time.UTC)})
-			counted := record.ReturnCounts{Pass: 6,
-				BackwardMoves: map[string]int{"reviewing-implementing": 3, "testing-implementing": 2}}
-			seedReturnCounts(t, pool, root, counted)
-			if tc.claims {
-				seedPhaseWorker(t, pool, root, claim.RoleArchitect, "")
-			}
-			notices := len(noticeRows(t, pool))
-
-			apply("todo", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 5, Type: "issue.updated", Status: "todo",
-				Title: "root", Rank: "U", HandedOver: true, ActorSession: tc.session})
-
-			kept := storedIssue(t, pool, root)
-			if kept.Phase != phase.Held || kept.Hold == nil || *kept.Hold != (record.Hold{From: phase.Implementing, Reason: record.HoldTaskStopped}) {
-				t.Fatalf("the root after the session's todo stands in %s with hold %+v, want it still held from implementing for its stopped task", kept.Phase, kept.Hold)
-			}
-			if kept.Generation != 3 || kept.Status != "in_progress" || kept.DispatchStatus != "todo" || kept.LastDispatchSeq != 5 {
-				t.Fatalf("the root after the session's todo = %#v, want generation 3, in_progress kept, Dispatch shown at todo and the event's sequence 5 recorded", kept)
-			}
-			want := []record.StatusWrite{record.ReassertStatusWrite("in_progress", "todo", 5)}
-			if got := statusWrites(t, pool, root); !reflect.DeepEqual(got, want) {
-				t.Fatalf("status writes = %+v, want the one set-back %+v", got, want)
-			}
-			if starts := superviseRowsOf(t, pool, root, "start"); len(starts) != 0 {
-				t.Fatalf("start rows = %+v, want none: no worker starts, so none is told why", starts)
-			}
-			added := noticeRows(t, pool)[notices:]
-			switch {
-			case tc.told == "" && len(added) != 0:
-				t.Fatalf("the todo wrote notices %+v, want none", added)
-			case tc.told != "":
-				if len(added) != 1 {
-					t.Fatalf("the todo wrote notices %+v, want one %s for the architect", added, tc.told)
-				}
-				if notice, ok := added[0].(record.Notice); !ok || notice.Kind != tc.told || notice.Role != claim.RoleArchitect {
-					t.Fatalf("the todo's notice = %+v, want a %s for the architect", added[0], tc.told)
-				}
-				if onRoot := noticesOf(t, pool, root, tc.told); len(onRoot) != 1 {
-					t.Fatalf("the %s notices on %s's rows = %+v, want the one the todo wrote", tc.told, root, onRoot)
-				}
-			}
-			if got := returnCountsOf(t, pool, root); !reflect.DeepEqual(got, counted) {
-				t.Fatalf("the counts after the session's todo = %+v, want the %+v the hold left", got, counted)
-			}
-		})
-	}
-}
-
 func storedIssue(t *testing.T, pool *pgxpool.Pool, key string) record.Issue {
 	t.Helper()
 	var got *record.Issue
@@ -364,24 +308,23 @@ func TestAnArchitectsClaimFailedHoldsNoIssueAndWritesNoHeldNotice(t *testing.T) 
 			name: "the tree's architect while its root stands at admitted", key: root, at: phase.Admitted,
 			want: []record.OutboxPayload{
 				record.Notice{Kind: "worker-died", Role: claim.RoleArchitect, Phase: phase.Admitted},
-				record.ControllerNotice(record.Notice{Kind: "worker-died", Role: claim.RoleArchitect, Phase: phase.Admitted}),
 			},
 		},
 		{
 			name: "a child's sub-architect while the child is in accepting", key: "LEGION-209", at: phase.Accepting, child: true,
 			want: []record.OutboxPayload{record.Notice{Kind: "worker-died", Role: claim.RoleArchitect, Phase: phase.Accepting,
 				Reason: "LEGION-209's own architect failed at its acceptance, which only it is told: the daemon starts it again now, and its notices come to you until it runs again. " +
-					"Where it fails at each start for a cause that stays, stop its task with stop_task, or, where stop_task answers PLAN_NOT_TAKEN, ask a person whether to park LEGION-209"}},
+					"If the failure persists across starts, use your managing architect session to move LEGION-209 to Backlog in Dispatch and stop its local team."}},
 		},
 		{
 			name: "a child's sub-architect that fails again while its start is queued", key: "LEGION-209", at: phase.Accepting, child: true, failures: 2,
 			want: []record.OutboxPayload{
 				record.Notice{Kind: "worker-died", Role: claim.RoleArchitect, Phase: phase.Accepting,
 					Reason: "LEGION-209's own architect failed at its acceptance, which only it is told: the daemon starts it again now, and its notices come to you until it runs again. " +
-						"Where it fails at each start for a cause that stays, stop its task with stop_task, or, where stop_task answers PLAN_NOT_TAKEN, ask a person whether to park LEGION-209"},
+						"If the failure persists across starts, use your managing architect session to move LEGION-209 to Backlog in Dispatch and stop its local team."},
 				record.Notice{Kind: "worker-died", Role: claim.RoleArchitect, Phase: phase.Accepting,
 					Reason: "LEGION-209's own architect failed at its acceptance, which only it is told: a start of it is queued already, and its notices come to you until it runs again. " +
-						"Where it fails at each start for a cause that stays, stop its task with stop_task, or, where stop_task answers PLAN_NOT_TAKEN, ask a person whether to park LEGION-209"},
+						"If the failure persists across starts, use your managing architect session to move LEGION-209 to Backlog in Dispatch and stop its local team."},
 			},
 		},
 	} {

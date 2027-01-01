@@ -56,7 +56,6 @@ import {
   itemsOf,
   LINKED_STEPS,
   literal,
-  mainOfThisRun,
   namedByR8,
   newestOf,
   nextFive,
@@ -77,20 +76,9 @@ import { focusThePage } from "./issue-page-g";
 import { openPreset } from "./issue-page-i";
 import { withIssuePage } from "./issue-page-option";
 import { verificationCard } from "./issue-page-v";
+import { expectView, viewButton } from "./issue-views";
 import { expect, type Locator, type Page, test } from "./test";
 import { expectNothingLater, watchLoad } from "./traffic";
-
-const TODAYS_TABS: readonly (string | RegExp)[] = [
-  "Spec",
-  "Verification",
-  "Plan",
-  "Conversation",
-  "Children",
-  /^Artifacts( \d+)?$/,
-  "Activity",
-  "Decisions",
-  "Collaborators",
-];
 
 const PHASE_LINES = [
   "Waiting on a person",
@@ -99,8 +87,6 @@ const PHASE_LINES = [
   "Held",
   "In another phase",
 ] as const;
-
-const thisMain = mainOfThisRun();
 
 async function openDashboard(page: Page, key: string): Promise<Locator> {
   await page.goto(`/issues/${key}/dashboard`);
@@ -130,13 +116,15 @@ test("Dashboard is today's first tab, opens at /dashboard and loads its chunk on
 
   await page.goto(`/issues/${key}`);
   const tabs = page.getByRole("tablist", { name: "Issue detail" }).getByRole("tab");
-  await expect(tabs).toHaveText(["Dashboard", ...TODAYS_TABS]);
-  await expectNothingLater(page, reads, () =>
-    expect(page.getByRole("tab", { exact: true, name: "Spec" })).toHaveAttribute(
-      "aria-selected",
-      "true"
-    )
-  );
+  await expect(tabs.first()).toHaveAccessibleName("Dashboard");
+  await expect(viewButton(page, "Plan")).toBeVisible();
+  await expect(
+    page
+      .getByRole("group", { exact: true, name: "View" })
+      .getByRole("button", { exact: true, name: "Steps" })
+  ).toHaveCount(0);
+  await expect(page.getByRole("tab", { name: /^Artifacts( \d+)?$/ })).toBeVisible();
+  await expectNothingLater(page, reads, () => expectView(page, "Spec"));
   expect(chunks, "today's page fetched Dashboard's chunk before the tab opened").toEqual([]);
 
   await page.getByRole("tab", { exact: true, name: "Dashboard" }).click();
@@ -149,10 +137,7 @@ test("Dashboard is today's first tab, opens at /dashboard and loads its chunk on
   await openDashboard(page, key);
 
   await page.goto(`/issues/${key}`);
-  await expect(page.getByRole("tab", { exact: true, name: "Spec" })).toHaveAttribute(
-    "aria-selected",
-    "true"
-  );
+  await expectView(page, "Spec");
   await focusThePage(page);
   await page.keyboard.press("t");
   const chord = page.getByTestId("chord-indicator");
@@ -160,10 +145,7 @@ test("Dashboard is today's first tab, opens at /dashboard and loads its chunk on
   await page.keyboard.press("w");
   await expect(chord).toHaveCount(0);
   await expect(page).toHaveURL(new RegExp(`/issues/${key}$`));
-  await expect(page.getByRole("tab", { exact: true, name: "Spec" })).toHaveAttribute(
-    "aria-selected",
-    "true"
-  );
+  await expectView(page, "Spec");
   await expect(page.getByRole("tab", { exact: true, name: "Dashboard" })).toHaveAttribute(
     "aria-selected",
     "false"
@@ -368,7 +350,7 @@ test("an issue Legion does not run draws no track, no agents and the nothing-wai
 test("what waits on the person lists each item once, newest first, five at a time", async ({
   page,
 }) => {
-  const seed = await seedDashboard(thisMain());
+  const seed = await seedDashboard();
   const unread = ((await listMyReplies({ issue: seed.key, state: "unread" })).rows ?? []).map(
     (row) => row.thread_id
   );
@@ -414,7 +396,7 @@ test("what waits on the person lists each item once, newest first, five at a tim
 
 // SLOW(>=2s): the whole Dashboard seed, then seven acts in place, each read back from the server.
 test("each item is acted on in place and leaves the list and the count", async ({ page }) => {
-  const seed = await seedDashboard(thisMain());
+  const seed = await seedDashboard();
   const waiting = waitingOf(await openDashboard(page, seed.key));
   await expect(waiting, "Dashboard draws no list of what waits").toBeVisible();
   await expect(countOf(waiting)).toHaveText(String(seed.items.length));
@@ -479,17 +461,6 @@ test("each item is acted on in place and leaves the list and the count", async (
     .getByRole("button", { exact: true, name: "Keep" })
     .click();
   await gone(kept);
-  if (!thisMain().decisionsAreNodes) {
-    await expect
-      .poll(async () => {
-        const decision = ((await getIssueDecisions(seed.key)).decisions ?? []).find(
-          (one) => one.block_id === seed.decisions.first.id
-        );
-        return [decision?.kept?.kept_by, decision?.waiting_review];
-      })
-      .toEqual([READER, false]);
-  }
-
   const byOption: WaitingItem = { id: seed.asks.byOption.id, kind: "question" };
   await itemOf(waiting, byOption).getByRole("radio", { name: seed.asks.byOption.option }).check();
   await itemOf(waiting, byOption).getByRole("button", { exact: true, name: "Answer" }).click();
@@ -502,7 +473,9 @@ test("each item is acted on in place and leaves the list and the count", async (
     .toEqual(["answered", [seed.asks.byOption.option]]);
 
   const inWords: WaitingItem = { id: seed.asks.inWords, kind: "question" };
-  await itemOf(waiting, inWords).locator("[data-ask-answer]").fill("Nothing waits on you.");
+  await itemOf(waiting, inWords)
+    .locator("[data-ask-answer]")
+    .pressSequentially("Nothing waits on you.");
   await itemOf(waiting, inWords).getByRole("button", { exact: true, name: "Answer" }).click();
   await gone(inWords);
   await expect
@@ -577,7 +550,7 @@ async function countedTiles(key: string): Promise<Record<keyof typeof TILES, Til
 
 // SLOW(>=2s): the whole Dashboard seed, then four presses, each opening the list under its tile.
 test("the four tiles count what the reads hold and open their lists", async ({ page }) => {
-  const seed = await seedDashboard(thisMain());
+  const seed = await seedDashboard();
   const panel = await openDashboard(page, seed.key);
   const progress = panel.getByRole("region", { exact: true, name: "Progress" });
   await expect(progress, "Dashboard draws no tiles").toBeVisible();
@@ -705,7 +678,7 @@ test("the agents at work are the roles that hold a claim, in the role words", as
 
 // SLOW(>=2s): the whole Dashboard seed, two loads of today's page and a press of the tab, each
 test("Dashboard sends only the reads R8 names", async ({ context, page }) => {
-  const seed = await seedDashboard(thisMain());
+  const seed = await seedDashboard();
   const reads = await watchLoad(page);
   await page.goto(`/issues/${seed.key}`);
   const tab = page.getByRole("tab", { exact: true, name: "Dashboard" });
@@ -801,7 +774,7 @@ async function recordTexts(seed: DashboardSeed): Promise<readonly string[]> {
 test("every text node of Dashboard is a number, a name, a time, a declared word or a record's text", async ({
   page,
 }) => {
-  const seed = await seedDashboard(thisMain());
+  const seed = await seedDashboard();
   const panel = await openDashboard(page, seed.key);
   const waiting = waitingOf(panel);
   await expect(waiting, "Dashboard draws no list of what waits").toBeVisible();
@@ -842,7 +815,7 @@ test("every text node of Dashboard is a number, a name, a time, a declared word 
 
 // SLOW(>=2s): the whole Dashboard seed before one load of the tab and one press of the control.
 test("the decision card on Dashboard draws the author from the read it makes", async ({ page }) => {
-  const seed = await seedDashboard(thisMain());
+  const seed = await seedDashboard();
   const waiting = waitingOf(await openDashboard(page, seed.key));
   await expect(waiting, "Dashboard draws no list of what waits").toBeVisible();
   await drawEveryItem(waiting, seed);
@@ -854,6 +827,6 @@ test("the decision card on Dashboard draws the author from the read it makes", a
     );
     await expect(card).toContainText(decision.heading);
     await expect(card).toContainText(seed.decisions.author);
-    if (thisMain().decisionsAreNodes) await expect(card).not.toContainText("Author unknown");
+    await expect(card).not.toContainText("Author unknown");
   }
 });

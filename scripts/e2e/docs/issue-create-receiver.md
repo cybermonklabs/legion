@@ -65,7 +65,7 @@ All person create probes use this consented credential, never the browser's comp
 Safe `whoami` reads record the browser, consented CLI, p0-only personal token, issue-pod and controller identities and scope sets.
 They must identify the same person, and the consented CLI credential must hold exactly `person` and `p0`.
 
-The same person's real OIDC browser session mints the personal tokens through `POST /api/v1/me/agent-tokens` on the older server.
+The same person's real OIDC browser session mints the personal tokens through `POST /api/v2/me/agent-tokens` on the older server.
 This is intentional: that API requires `person` and `approve`, whereas a consented CLI sign-in cannot hold `approve`.
 The API creates all five old writing-token scope sets: empty, `person`, `person` plus `approve`, `p0` alone, and all three old scopes.
 The p0-only token is the personal-token create probe.

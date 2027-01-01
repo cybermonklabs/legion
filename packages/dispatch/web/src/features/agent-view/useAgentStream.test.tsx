@@ -173,6 +173,23 @@ test("rotation counts each replay and keeps turns and metadata that the new repl
   expect(result.current.replays).toBe(4);
 });
 
+test("a replayed and a live turn that hold a part of an unknown type show their known parts", () => {
+  const { result } = renderStream(PLANNER);
+  const socket = sockets.latest();
+  act(() => socket.open());
+  const withImage = (frame: Extract<AgentStreamFrame, { kind: "message" }>) => ({
+    ...frame,
+    message: { ...frame.message, parts: [...frame.message.parts, { type: "image" }] },
+  });
+  replay(socket, PLANNER, { earlier: null, frames: [withImage(turn("replayed", 1, 1))] });
+  liveFrame(socket, PLANNER, withImage(turn("live", 2, 2)));
+  expect(result.current.conversation.messages).toEqual([
+    turn("replayed", 1, 1).message,
+    turn("live", 2, 2).message,
+  ]);
+  expect([...result.current.replayedIds]).toEqual(["replayed"]);
+});
+
 test("a queued notice from a discarded branch does not restart the replacement's replay", () => {
   const { result } = renderStream(PLANNER);
   const socket = sockets.latest();
@@ -413,6 +430,96 @@ test("another session id unsubscribes the old view, subscribes the new one, and 
   expect(result.current).toMatchObject({ replays: 0, status: "connecting" });
 });
 
+test("another session id starts with none of the subagents the old view remembered", () => {
+  const { rerender, result } = renderStream(PLANNER);
+  const socket = sockets.latest();
+  act(() => socket.open());
+  replay(socket, PLANNER);
+  liveFrame(socket, PLANNER, {
+    kind: "subagents",
+    seq: 3,
+    subagents: [{ id: "Scout", state: "completed", title: "Map the relay", toolCallId: "c1" }],
+    v: 1,
+  });
+  expect(result.current.conversation.rememberedSubagents?.size).toBe(1);
+
+  rerender({ id: REVIEWER });
+  expect(result.current.conversation.rememberedSubagents).toBeUndefined();
+});
+
+test.each(["an earlier page", "the first replay", "a later replay"])(
+  "an end that the list shows and drops while %s is on its way stands against the older state it brings",
+  async (answer) => {
+    const call: AgentStreamFrame = {
+      kind: "message",
+      message: {
+        at: 1,
+        id: "a1",
+        parts: [{ argsText: "{}", toolCallId: "c1", toolName: "task", type: "tool-call" }],
+        role: "assistant",
+        streaming: false,
+      },
+      seq: 1,
+      v: 1,
+    };
+    const started: AgentStreamFrame = {
+      kind: "tool-result",
+      result: {
+        at: 2,
+        isError: false,
+        output: "",
+        toolCallId: "c1",
+        toolName: "task",
+        view: {
+          children: [{ id: "Scout", seq: 10, state: "running", title: "Map the relay" }],
+          kind: "subagent",
+        },
+      },
+      seq: 2,
+      v: 1,
+    };
+    const asked = Promise.withResolvers<HistoryAnswer>();
+    const read = spyOn(api, "getAgentStreamHistory").mockReturnValueOnce(asked.promise);
+    try {
+      const { result } = renderStream(PLANNER);
+      const socket = sockets.latest();
+      act(() => socket.open());
+      const listed = (seq: number, subagents: readonly object[]) =>
+        liveFrame(socket, PLANNER, { kind: "subagents", seq, subagents, v: 1 });
+      const scout = { id: "Scout", state: "completed", title: "Map the relay", toolCallId: "c1" };
+      if (answer !== "the first replay") {
+        replay(socket, PLANNER, { earlier: "before t3", frames: [turn("t3", 3, 3)] });
+      }
+      let loaded: Promise<void> | undefined;
+      if (answer === "an earlier page") {
+        act(() => {
+          loaded = pressEarlier(result.current);
+        });
+      } else {
+        responder(socket, PLANNER, false);
+      }
+      listed(20, [scout]);
+      listed(21, []);
+      if (answer === "an earlier page") {
+        await act(async () => {
+          asked.resolve(historyPage("before a1", [call, started]));
+          await loaded;
+        });
+      } else {
+        responder(socket, PLANNER, true);
+        replay(socket, PLANNER, { earlier: null, frames: [call, started] });
+      }
+      const states = () =>
+        [...(result.current.conversation.rememberedSubagents ?? [])].flatMap(([id, call]) =>
+          Array.from(call.children.values(), ({ subagent }) => [id, subagent.id, subagent.state])
+        );
+      expect(states()).toEqual([["c1", "Scout", "completed"]]);
+    } finally {
+      read.mockRestore();
+    }
+  }
+);
+
 test("a session nobody answers reads not-answering until it speaks, under a lost socket and a refusal", async () => {
   const { result } = renderStream(PLANNER);
   const first = sockets.latest();
@@ -461,7 +568,8 @@ test("a settled replay can probe history without treating a relay failure as an 
     const socket = sockets.latest();
     act(() => socket.open());
     expect(read).not.toHaveBeenCalled();
-    await act(async () => replay(socket, PLANNER, {}));
+    const commands = { commands: [], kind: "commands", seq: 1, v: 1 } as const;
+    await act(async () => replay(socket, PLANNER, { frames: [commands] }));
     expect(read).toHaveBeenCalledWith(PLANNER, "probe", expect.any(AbortSignal));
     expect(result.current.history.control).toBeUndefined();
     expect(result.current.status).toBe("live");
@@ -469,6 +577,33 @@ test("a settled replay can probe history without treating a relay failure as an 
     read.mockRestore();
   }
 });
+
+test.each<[string, Partial<AgentStreamReplay>]>([
+  ["the start of its transcript", { earlier: null }],
+  ["its conversation", { conversation: chain("same chain", 1) }],
+  ["its sequence", { seq: 1 }],
+])(
+  "an empty replay is no answer and starts no history probe until one names %s",
+  async (_place, placed) => {
+    const read = spyOn(api, "getAgentStreamHistory").mockRejectedValue(
+      new ApiError(503, { code: "STREAM_UNAVAILABLE" })
+    );
+    try {
+      const { result } = renderStream(PLANNER);
+      const socket = sockets.latest();
+      act(() => socket.open());
+      responder(socket, PLANNER, true);
+      await act(async () => replay(socket, PLANNER, {}));
+      expect(result.current.replays).toBe(0);
+      expect(read).not.toHaveBeenCalled();
+
+      await act(async () => replay(socket, PLANNER, placed));
+      expect(result.current.replays).toBe(1);
+    } finally {
+      read.mockRestore();
+    }
+  }
+);
 
 test.each(["an unsupported answer", "an older Dispatch's refusal", "a page with no supported"])(
   "a history support probe sends its header and reads %s",
@@ -507,9 +642,7 @@ test.each(["an unsupported answer", "an older Dispatch's refusal", "a page with 
       ]);
       expect(result.current.history).toEqual({
         control:
-          answer === "a page with no supported"
-            ? { disabled: true, kind: "waiting" }
-            : { kind: "unavailable" },
+          answer === "a page with no supported" ? { kind: "checking" } : { kind: "unavailable" },
         gaps: [],
         pages: 0,
       });
@@ -554,7 +687,7 @@ test.each([undefined, true])(
       await act(async () => replay(socket, PLANNER, { frames: [turn("kept", 1, 1)] }));
       expect(read).toHaveBeenCalledTimes(2);
       expect(result.current.history).toEqual({
-        control: { disabled: true, kind: "waiting" },
+        control: { kind: "checking" },
         gaps: [],
         pages: 0,
       });

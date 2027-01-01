@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -15,15 +14,15 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/legiontest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// The normalized SQL texts of this change's four rewritten statements. Both oracle and plan tests
-// match traced statements against these exact texts.
+// The normalized SQL texts of the four reads that main's frozen statements are compared with. Both
+// oracle and plan tests match traced statements against these exact texts.
 const (
 	headReadSessionIssuesSQL = `select issue_key, session_id from issue_sessions where issue_key = any($1::text[])`
 	headReadRoleEventsSQL    = `select issue_key, session_id, first_at from issue_sessions where issue_key = any($1::text[])`
@@ -31,16 +30,12 @@ const (
 	headReadStatusMarksSQL   = `select issue_key, created_at, payload->>'status' from events where issue_key = any($1::text[]) and type like 'issue.%' and payload->>'status' is not null order by created_at, id`
 )
 
-// mainStatementsDir holds main's eight frozen statements at commit 6fe28d84 of cybermonklabs/legion,
+// mainStatementsDir holds four statements of cybermonklabs/legion's main at commit 6fe28d84, frozen,
 // one file each.
 var mainStatementsDir = filepath.Join("testdata", "main-6fe28d84")
 
-// firstIssueSessionsMigration is the first of this change's five migrations,
-// 20261204124950_issue_sessions.up.sql through 20261204124954_events_issue_status_marks.up.sql.
-const firstIssueSessionsMigration = 20261204124950
-
-// dropNewPartialIndexes drops the two partial indexes added by this change inside a rolled-back
-// transaction so main's frozen statements run as they run on main's schema.
+// dropNewPartialIndexes drops the two partial indexes that main's schema at 6fe28d84 does not have,
+// inside a rolled-back transaction, so main's frozen statements run as they run on that schema.
 var dropNewPartialIndexes = []string{
 	`drop index if exists events_issue_ask_turns`,
 	`drop index if exists events_issue_status_marks`,
@@ -93,71 +88,6 @@ func (r *metricsStatementTracer) find(t *testing.T, caller, wantNormalized strin
 	}
 	t.Fatalf("%s did not send statement %q (recorded %d statements)", caller, wantNormalized, len(r.statements))
 	return tracedStatement{}
-}
-
-// versionBeforeIssueSessions is the version of the migration that sorts immediately before
-// firstIssueSessionsMigration.
-func versionBeforeIssueSessions(t *testing.T) int {
-	t.Helper()
-	before, err := migrationBeforeIssueSessions()
-	if err != nil {
-		t.Fatal(err)
-	}
-	return before
-}
-
-// migrationBeforeIssueSessions is the lookup used both by TestMain's From and tests that apply
-// these migrations themselves.
-func migrationBeforeIssueSessions() (int, error) {
-	entries, err := os.ReadDir(filepath.Join("..", "..", "store", "migrations"))
-	if err != nil {
-		return 0, fmt.Errorf("read the migrations directory: %w", err)
-	}
-	before := 0
-	for _, entry := range entries {
-		digits, _, _ := strings.Cut(entry.Name(), "_")
-		number, err := strconv.Atoi(digits)
-		if err != nil {
-			return 0, fmt.Errorf("%s: %w", entry.Name(), err)
-		}
-		if number < firstIssueSessionsMigration && number > before {
-			before = number
-		}
-	}
-	if before == 0 {
-		return 0, fmt.Errorf("no migration sorts before %d", firstIssueSessionsMigration)
-	}
-	return before, nil
-}
-
-// beforeIssueSessionsFrom is the pre-trigger schema that TestMain makes once. Its clones still
-// run this change's real migrations after writing pre-trigger events.
-func beforeIssueSessionsFrom() storetest.From {
-	return storetest.From{
-		Key: "this tree's runner before issue_sessions (openBeforeIssueSessions)",
-		Migrate: func(databaseURL string) error {
-			before, err := migrationBeforeIssueSessions()
-			if err != nil {
-				return err
-			}
-			ctx := context.Background()
-			database, err := store.Open(ctx, databaseURL)
-			if err != nil {
-				return fmt.Errorf("open the database: %w", err)
-			}
-			storetest.WithBuildDeadline(database)
-			defer database.Pool.Close()
-			return database.MigrateThrough(ctx, before)
-		},
-	}
-}
-
-// openBeforeIssueSessions opens a clone of the schema before this change's first migration, so a
-// test can write pre-trigger events before issue_sessions exists and apply the real migrations.
-func openBeforeIssueSessions(t *testing.T) *store.Store {
-	t.Helper()
-	from := beforeIssueSessionsFrom()
-	return storetest.OpenFrom(t, from.Key, from.Migrate)
 }
 
 // rowsQueryer runs a statement with args on a transaction or a pool.
@@ -358,14 +288,13 @@ func runOnMainSchema(t *testing.T, ctx context.Context, pool *store.Pool, fn fun
 	fn(tx)
 }
 
-// TestEachFactsReadAnswersMainsRows (R2, ca-same-reads): each of the four rewritten statements
-// answers the exact rows main's frozen statement (testdata/main-6fe28d84/) answers, for every
-// caller and key set — a narrow pass (ReadIssues: P = placedKeys(scope) and Q = scope), every key
-// of the project (ReadProject), and the board's keys (legion.PhaseWorkOf over the issues the
-// daemon reports nothing of, api/legion_board.go:861-879) — over pairs the triggers on events write:
-// those of the fixture's history, of four events beside it, of WriteOneTreeCases, of updates of
-// created_at, actor and issue_key, and of deferred-constraint transactions combining inserts and
-// updates.
+// TestEachFactsReadAnswersMainsRows: each of the four reads answers the exact rows main's frozen
+// statement (testdata/main-6fe28d84/) answers, for every caller and key set: ReadIssues
+// (P = placedKeys(scope) and Q = scope), ReadProject (every key of the project), and the board's keys
+// (legion.PhaseWorkOf over the issues the daemon reports nothing of). It compares them over pairs the
+// triggers on events write: those of the fixture's history, of four events beside it, of
+// WriteOneTreeCases, of updates of created_at, actor and issue_key, and of deferred-constraint
+// transactions combining inserts and updates.
 //
 // Controls (each required to fail): for each of the four reads, dropping one row, adding a fresh
 // extra row, and repeating an existing row (proving duplicates fail the multiset check); plus a
@@ -427,7 +356,7 @@ func TestEachFactsReadAnswersMainsRows(t *testing.T) {
 	}
 
 	appendPoolEvent(u0, "comment.created", `{"kind":"session","id":""}`, `{}`, now.Add(-12*time.Hour))
-	daemonActor := fmt.Sprintf(`{"kind":"session","id":%q}`, ciphertoken.LegionDaemonSessionPrefix+fixture.Project)
+	daemonActor := fmt.Sprintf(`{"kind":"session","id":%q}`, cipheroauth.LegionDaemonSessionPrefix+fixture.Project)
 	appendPoolEvent(u0, "comment.created", daemonActor, `{}`, now.Add(-11*time.Hour))
 	// The later event carries an earlier created_at, so the pair must keep that earlier time.
 	loweredActor := `{"kind":"session","id":"s-lowered-first-at"}`
@@ -648,7 +577,7 @@ func TestEachFactsReadAnswersMainsRows(t *testing.T) {
 		t.Logf("%s: matched %d status-mark rows in order", label, len(got))
 	}
 
-	// 1. Narrow pass (ReadIssues: P = placedKeys(scope) for readSessionIssues, Q = scope for the other three).
+	// 1. ReadIssues (P = placedKeys(scope) for readSessionIssues, Q = scope for the other three).
 	compareSessionIssues("ReadIssues/readSessionIssues (P)", narrowSessionIssues, narrowAnswers.sessionIssues)
 	compareRoleEvents("ReadIssues/readRoleEvents (Q)", narrowRoleEvents, narrowAnswers.roleEvents)
 	compareAskTurns("ReadIssues/readAskTurns (Q)", narrowAskTurns, narrowAnswers.askTurns)

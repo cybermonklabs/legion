@@ -1,4 +1,5 @@
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
+import { SearchField } from "@legion/design/ui";
 import type { KeyboardEvent, ReactNode, Ref } from "react";
 
 import { bgTransparent, focusWithinBorder, hasFocusVisibleRing, pageField } from "../theme/classes";
@@ -7,6 +8,7 @@ import { CONTROL, type ControlSize, controlPadding, controlSidePadding } from ".
 import { useTooltips } from "./tooltips";
 
 export interface SearchBoxProps {
+  readonly beside?: boolean;
   readonly className?: string;
   readonly combobox?: {
     readonly activeId?: string;
@@ -31,6 +33,7 @@ export interface SearchBoxProps {
 export const SEARCH_HINT_ROOM = "pr-8";
 
 export function SearchBox({
+  beside = false,
   className,
   combobox,
   "data-testid": testId,
@@ -65,9 +68,29 @@ export function SearchBox({
     ? `bar-search-input block border ${borderTransparent} ${bgTransparent} text-sm text-ellipsis outline-none ${controlSidePadding[size]}${hintRoom}`
     : wrapped
       ? `${own} w-full${hintRoom}`
-      : `${own}${className === undefined ? "" : ` ${className}`}`;
+      : `${own} ${className ?? (beside ? "flex-1" : "w-full")}`;
   const cap = !tooltips || maxLength === null ? undefined : `At most ${maxLength} characters`;
   const title = !tooltips || value === "" ? cap : cap === undefined ? value : `${value}\n${cap}`;
+  if (tooltips && !wrapped && className === undefined && size === "comfortable") {
+    return (
+      <SearchField
+        beside={beside}
+        data-control={CONTROL.searchBox}
+        data-testid={testId}
+        hidden={hidden}
+        label={label}
+        maxLength={maxLength === null ? undefined : maxLength}
+        onBlur={onBlur}
+        onChange={(event) => onChange(event.target.value)}
+        onKeyDown={onKeyDown}
+        placeholder={placeholder}
+        ref={ref}
+        title={title}
+        value={value}
+        {...drives}
+      />
+    );
+  }
   const box = (
     <input
       aria-keyshortcuts={hint}
@@ -99,7 +122,7 @@ export function SearchBox({
       {hint === undefined ? null : (
         <span
           aria-hidden="true"
-          className={`pointer-events-none absolute top-1/2 right-2 -translate-y-1/2 rounded px-1.5 text-xs font-medium ${kbdHint}`}
+          className={`pointer-events-none absolute top-1/2 right-2 -translate-y-1/2 rounded-md px-1 text-xs font-medium ${kbdHint}`}
         >
           <kbd className="font-sans">{hint}</kbd>
         </span>

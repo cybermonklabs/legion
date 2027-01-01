@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -25,5 +26,6 @@ func TestARelayHandsOverALapsedSessionsMessagesToTheConsumerThatStands(t *testin
 	returned := startSessionStandIn(t, rig.url, sessionID, answerDone)
 	awaitSessionConsumerStored(t, rig.harness.client.Conn, sessionID)
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-2"))
-	waitForRelayEvent(t, returned, stored)
+	requireFrames(t, returned.collect(t, 1, 20*time.Second), stored)
+	rig.noneThroughMarker(t, returned, sessionID)
 }

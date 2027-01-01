@@ -3,7 +3,7 @@ import { type UseQueryResult, useQuery } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 
 import { api } from "../../api/client";
-import type { SearchResponse } from "../../api/types";
+import type { SearchResultsV2 } from "../../api/types";
 import type { SearchRequest } from "./search-filters";
 
 export const KEYSTROKE_DEBOUNCE_MS = 150;
@@ -11,7 +11,7 @@ export const MEANING_PAUSE_MS = 500;
 
 export interface TieredSearch {
   readonly asked: string;
-  readonly search: UseQueryResult<SearchResponse>;
+  readonly search: UseQueryResult<SearchResultsV2>;
   readonly wholeError: Error | null;
   readonly pausedAt: number | undefined;
   readonly waiting: boolean;
@@ -65,7 +65,7 @@ export function useTieredSearch({
     askedIn.current.words.add(words);
   }, [asksKeywords, holdWithin, words]);
   const keywordRequest: SearchRequest = { ...request, keywords_only: true };
-  const keywords = useQuery<SearchResponse>({
+  const keywords = useQuery<SearchResultsV2>({
     enabled: asksKeywords,
     placeholderData:
       holdWithin === undefined

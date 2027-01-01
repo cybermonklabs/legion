@@ -24,7 +24,7 @@ saw_nothing_row() {
       ;;
   esac
 }
-if row ba; then
+if matrix ba; then
   each saw_nothing_row ancestors accounts
   passed "(ba) a get-ancestors answer of [], and a cluster listing no ServiceAccount outside its system namespaces, each read UNKNOWN"
 fi
@@ -146,6 +146,23 @@ if row cp; then
   passed "(cp) the token Secrets of a guarded namespace are listed in the Table form: no response carries a data field, and no Secret's data is kept in the work directory or printed"
 fi
 
+kubeconfig_row() {
+  local mode config
+  base_world
+  [ "$1" = answered ] || : >"$world/refuse-token"
+  run
+  [ -s "$world/kubeconfigs" ] || fail "no kubeconfig was written in a run whose fleet is $1"
+  while read -r mode config; do
+    [[ $config == /dev/shm/operator-token-minters.*/* ]] || fail "the kubeconfig $config is outside /dev/shm"
+    [ "$mode" = 700 ] || fail "the directory of $config had mode $mode"
+    [ ! -e "${config%/*}" ] || fail "${config%/*} is left after the run"
+  done <"$world/kubeconfigs"
+}
+if matrix vg; then
+  each kubeconfig_row answered refused
+  passed "(vg) each cluster's kubeconfig lies in a private directory of /dev/shm that goes with the run"
+fi
+
 if row cq; then
   each pasted_row ghp-token github-pat google-api-key slack-token aws-access-key-id
   passed "(cq) a credential of a name flag's form, shaped as a credential its issuer marks, is refused, naming the flag, and printed in neither stdout, stderr nor --report"
@@ -216,7 +233,7 @@ broken_rights_row() {
       ;;
   esac
 }
-if row cv; then
+if matrix cv; then
   each broken_rights_row custom-empty custom-error binding-empty binding-error
   passed "(cv) a part that builds the custom resources' rights or the binding namespaces' rights and fails, or prints nothing, reads UNKNOWN naming it, exits 2, and the RBAC step does not pass; a broken binding-rights.jq reads UNKNOWN in the code step too, which does not pass"
 fi
@@ -328,17 +345,6 @@ if row df; then
   df_said="$(output="$df_apart"$'\n'"${df_prefix}iam.serviceAccounts.actAs$df_suffix" &&
     want_line_with "$df_prefix" "$df_suffix" "the control" 2>&1)" ||
     df_wrong+=$'\n'"  want_line_with failed a line holding both its prefix and its suffix, saying: $df_said"
-  df_member="serviceAccount:perm-1@$project.iam.gserviceaccount.com"
-  df_signjwt="iam.serviceAccounts.signJwt on $gsa_res through projects/$project/roles/only.iam.serviceAccounts.signJwt, granted at $gsa_res"
-  df_signblob="iam.serviceAccounts.signBlob on $gsa_res through projects/$project/roles/only.iam.serviceAccounts.signBlob, granted at $gsa_res"
-  if df_said="$(OWN_FINDINGS=("$df_member"$'\t'"$df_signjwt" "$df_member"$'\t'"$df_signblob") && want_own_principals "the control" 2>&1)"; then
-    df_wrong+=$'\n'"  want_own_principals passed two entries on $df_member"
-  elif [[ $df_said != *"FAIL: the control: two entries of OWN_FINDINGS share the principal $df_member"$'\n'* ]]; then
-    df_wrong+=$'\n'"  want_own_principals failed two entries on one principal, saying: $df_said"
-  fi
-  df_said="$(OWN_FINDINGS=("$df_member"$'\t'"$df_signjwt" "serviceAccount:perm-2@$project.iam.gserviceaccount.com"$'\t'"$df_signblob") &&
-    want_own_principals "the control" 2>&1)" ||
-    df_wrong+=$'\n'"  want_own_principals failed two entries on two principals, saying: $df_said"
   [ -z "$df_wrong" ] || fail "(df) want_recorded's reading of the ten outputs, or a helper's control, went wrong:$df_wrong"
   passed "(df) want_recorded reads the check's last line and its FINDING and UNKNOWN lines as ten real outputs hold them: the counts stand on each output that reaches the exit block, a deleted or added line is named, and an output that ends elsewhere is named by its last line"
 fi

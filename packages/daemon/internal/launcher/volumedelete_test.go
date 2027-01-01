@@ -62,6 +62,13 @@ func launchTestDeleter(t *testing.T, plan trimDeleteHelperPlan) trimDeleteLaunch
 	if err != nil {
 		t.Fatal(err)
 	}
+	return launchTestDeleterFrom(t, self, plan)
+}
+
+// launchTestDeleterFrom starts the test's deleter from self: a stage that mounts over the test
+// binary's own path gives stageSelf.
+func launchTestDeleterFrom(t *testing.T, self string, plan trimDeleteHelperPlan) trimDeleteLauncher {
+	t.Helper()
 	return func(cover RoleCover, microVM bool) ([]string, []string, error) {
 		each := plan
 		each.Cover, each.MicroVM, each.SystemRoot = cover, microVM, cover.systemRoot

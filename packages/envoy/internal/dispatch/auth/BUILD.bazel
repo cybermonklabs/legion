@@ -16,9 +16,12 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/auth",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
-        "//packages/envoy/internal/cipher/netaddr",
+        "//packages/envoy/cipheraddr",
+        "//packages/envoy/internal/credentialform",
+        "//packages/envoy/internal/dispatch/text/logform",
         "//packages/envoy/internal/githubappjwt",
         "//packages/envoy/internal/oidc",
+        "//packages/envoy/internal/redact",
     ],
 )
 
@@ -36,7 +39,8 @@ go_test(
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/auth/auth_test.tsv",
     embed = [":auth"],
     deps = [
-        "//packages/envoy/internal/cipher/netaddr",
+        "//packages/envoy/cipheraddr",
+        "//packages/envoy/internal/credentialform/credentialformtest",
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/logtest",
     ],

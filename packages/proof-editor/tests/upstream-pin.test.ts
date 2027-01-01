@@ -1,4 +1,4 @@
-import { beforeAll, expect, test } from "bun:test";
+import { beforeAll, expect, spyOn, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -11,6 +11,7 @@ import {
   applyRemoteMarks,
   comment,
   deleteMark,
+  getMarks,
   marksPlugin,
   marksPluginKey,
   reject,
@@ -20,6 +21,7 @@ import type { StoredMark } from "proof-sdk-upstream/src/formats/marks";
 import { createHeadlessProof } from "../src/lib-headless.js";
 import { withDomWindow } from "./dom-window";
 import { markedText } from "./mark-text";
+import { typeText, withMarksEditor } from "./marks-editor";
 import { viewDouble } from "./view-double";
 
 const packageDir = join(import.meta.dir, "..");
@@ -238,4 +240,28 @@ test("every exports entry in the committed tarball resolves to existing types (.
     })
   );
   expect(unresolved).toEqual([]);
+});
+
+test("the pinned dependency reads the document as often for many authored texts as for few", async () => {
+  const readsOfAKey = async (paragraphs: number): Promise<number> => {
+    const text = Array.from(
+      { length: paragraphs },
+      (_, index) => `<span data-proof="authored" data-by="human:alice">Entry ${index}.</span>`
+    ).join("\n\n");
+    let reads = 0;
+    await withMarksEditor(`${text}\n`, ({ view }) => {
+      expect(getMarks(view.state)).toHaveLength(paragraphs);
+      const textBetween = spyOn(Object.getPrototypeOf(view.state.doc), "textBetween");
+      try {
+        typeText(view, "x");
+        reads = textBetween.mock.calls.length;
+      } finally {
+        textBetween.mockRestore();
+      }
+      expect(view.state.doc.textContent).toContain("x");
+    });
+    return reads;
+  };
+
+  expect(await readsOfAKey(60)).toBe(await readsOfAKey(3));
 });

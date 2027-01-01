@@ -4,11 +4,22 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cipherclient/accountsessiontest"
-	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
 )
 
-type AccountSessionRig = accountsessiontest.Rig
+type (
+	AccountSessionRig    = accountsessiontest.Rig
+	AccountSessionTunnel = accountsessiontest.Tunnel
+)
 
-func NewMergeBotAccountSessionRig(t testing.TB) *AccountSessionRig {
-	return accountsessiontest.NewProcessRig(t, brokertokens.Account)
+const (
+	AccountSessionWriterService = accountsessiontest.WriterService
+	AccountSessionWriterAccount = accountsessiontest.WriterAccount
+)
+
+func NewAccountSessionRig(t testing.TB, account string) *AccountSessionRig {
+	return accountsessiontest.NewRig(t, account)
+}
+
+func NewProcessAccountSessionRig(t testing.TB, account string) *AccountSessionRig {
+	return accountsessiontest.NewProcessRig(t, account)
 }

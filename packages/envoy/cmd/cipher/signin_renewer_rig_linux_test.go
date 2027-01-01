@@ -22,11 +22,11 @@ import (
 	"github.com/jackc/pgx/v5"
 	"golang.org/x/sys/unix"
 
+	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/enroll/enrolltest"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
-	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -39,13 +39,15 @@ type renewalRig struct {
 	executable   string
 	enrollmentID string
 	lease        time.Duration
+	renewalPath  string
 	reaped       reapedChildren
 	reapers      []*renewalReaper
+	fixtures     []uuid.UUID
 }
 
 func newRenewalRig(t *testing.T, lease time.Duration, options ...ciphertest.Option) *renewalRig {
 	t.Helper()
-	broker := ciphertest.NewRig(t, append([]ciphertest.Option{ciphertest.WithLease(lease)}, options...)...)
+	broker := ciphertest.NewRig(t, append([]ciphertest.Option{ciphertest.WithLease(storedLease), ciphertest.WithRenewalAnswer(lease)}, options...)...)
 	machine := newChainRig(t, chainBinary(t), nil)
 	machine.env["AGENT_SECRETS_URL"] = broker.URL
 	executable, err := filepath.EvalSymlinks(machine.binary)
@@ -54,16 +56,26 @@ func newRenewalRig(t *testing.T, lease time.Duration, options ...ciphertest.Opti
 	}
 	enrollmentID, key := broker.NewSession(t, broker.Operator)
 	rig := &renewalRig{t: t, ctx: testwait.Context(t), broker: broker, machine: machine, executable: executable, enrollmentID: enrollmentID, lease: lease}
-	rig.setEnrollmentLease(enrollmentID, setupLease)
 	thumbprint, err := proof.Thumbprint(&key.PublicKey)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := cipherclient.SignIns(machine.getenv).Write(cipherclient.SignInRecord{
+	store := cipherclient.SignIns(machine.getenv)
+	if err := store.Write(cipherclient.SignInRecord{
 		Person: broker.Operator, Issuer: "https://accounts.google.com", ClientID: "device-client", RefreshToken: "not-a-secret-refresh-token",
 		BoxKey: string(keyPEM(key)), Thumbprint: thumbprint, EnrollmentID: enrollmentID, SignedInAt: time.Now().UTC(),
 	}); err != nil {
 		t.Fatal(err)
+	}
+	record, err := store.Choose(broker.Operator)
+	if err != nil {
+		t.Fatal(err)
+	}
+	person := bindingFixtureDigest(strings.ToLower(strings.TrimSpace(broker.Operator)))
+	scope := bindingFixtureDigest(broker.URL + "\x00" + record.Binding().Lineage)
+	rig.renewalPath = filepath.Join(machine.state, "agent-secrets", "signins", person+".renewal", scope)
+	if got := renewalFor(store, record, cipheraddr.New(broker.URL)).dir; got != rig.renewalPath {
+		t.Fatalf("sign-in renewal directory = %q, want %q", got, rig.renewalPath)
 	}
 	t.Cleanup(rig.stopRenewers)
 	return rig
@@ -78,25 +90,11 @@ func (r *renewalRig) setEnrollmentLease(enrollmentID string, lease time.Duration
 	}
 }
 
-func (r *renewalRig) sweep() {
+func (r *renewalRig) waitKeptWithoutUse() {
 	r.t.Helper()
-	enrollments, err := enroll.New(&enroll.Service{Store: r.broker.Store}, requests.PendingEnder{})
-	if err != nil {
-		r.t.Fatalf("enroll.New: %v", err)
-	}
-	if _, err := enrollments.EndLapsed(r.ctx); err != nil {
-		r.t.Fatalf("the broker's sweep: %v", err)
-	}
-}
-
-func (r *renewalRig) waitLeases(n float64) {
-	r.t.Helper()
-	const why = "the test checks that an enrollment lives through real leases of a child process against Postgres now(); no test state can advance the child's clock or the database's"
-	end := time.Now().Add(time.Duration(n * float64(r.lease)))
-	for remaining := time.Until(end); remaining > 0; remaining = time.Until(end) {
-		testwait.Span(r.t, min(r.lease/2, remaining), why)
-		r.sweep()
-	}
+	unused := time.Now().Add(r.lease + storedLease)
+	r.waitFor("a renewal more than a lease from now", func() bool { return r.leaseExpiry().After(unused) })
+	r.waitRenewed(r.leaseExpiry())
 }
 
 func (r *renewalRig) enrollmentLive() bool {
@@ -131,7 +129,7 @@ type requestRow struct {
 func (r *renewalRig) requests() []requestRow {
 	r.t.Helper()
 	rows, err := r.broker.Store.Pool.Query(r.ctx,
-		`select id::text, state, coalesce(record_id, ''), coalesce(decision_detail, '') from requests where enrollment_id = $1 order by created_at`, r.enrollmentID)
+		`select id::text, state, coalesce(record_id, ''), coalesce(decision_detail, '') from requests where enrollment_id = $1 and id not in (select request_id from grants where id = any($2)) order by created_at`, r.enrollmentID, r.fixtures)
 	if err != nil {
 		r.t.Fatal(err)
 	}
@@ -173,7 +171,7 @@ func (r *renewalRig) holdGrant() {
 
 func (r *renewalRig) grantNow() {
 	r.t.Helper()
-	enrolltest.InsertLiveGrant(r.t, &enroll.Service{Store: r.broker.Store}, uuid.MustParse(r.enrollmentID))
+	r.fixtures = append(r.fixtures, enrolltest.InsertLiveGrant(r.t, &enroll.Service{Store: r.broker.Store}, uuid.MustParse(r.enrollmentID)))
 }
 
 func (r *renewalRig) endGrants() {
@@ -423,7 +421,7 @@ func (r *renewalRig) waitFor(what string, condition func() bool) {
 }
 
 func (r *renewalRig) renewalDir() string {
-	return cipherclient.SignIns(r.machine.getenv).RenewalDir(r.broker.Operator)
+	return r.renewalPath
 }
 
 func (r *renewalRig) renewerLog() string {
@@ -446,7 +444,7 @@ func (r *renewalRig) rewriteRecord(edit func(*cipherclient.SignInRecord)) {
 
 func (r *renewalRig) assertRenewalModes() {
 	r.t.Helper()
-	for name, want := range map[string]os.FileMode{"": 0o700 | os.ModeDir, "pending": 0o700 | os.ModeDir, "renewers": 0o700 | os.ModeDir, "used": 0o600, "lock": 0o600, "renewer.log": 0o600} {
+	for name, want := range map[string]os.FileMode{"..": 0o700 | os.ModeDir, "": 0o700 | os.ModeDir, "pending": 0o700 | os.ModeDir, "renewers": 0o700 | os.ModeDir, "used": 0o600, "lock": 0o600, "renewer.log": 0o600} {
 		info, err := os.Stat(filepath.Join(r.renewalDir(), name))
 		if err != nil {
 			r.t.Fatalf("the renewal directory's %q: %v", name, err)
@@ -474,17 +472,18 @@ func (r *renewalRig) killRenewer(pid int) (setup time.Time) {
 		}
 		return ready > 0
 	})
-	r.setEnrollmentLease(r.enrollmentID, setupLease)
 	return r.leaseExpiry()
 }
 
 func (r *renewalRig) killRenewerWhileAUseWaits(from time.Time, startUse func() (requestRow, *exec.Cmd), polls *testwait.Stream[string]) requestRow {
 	r.t.Helper()
+	r.grantNow()
 	if code, stdout, stderr := r.runReaped("self"); code != 0 {
 		r.t.Fatalf("self before the waiting use command: exit %d, stdout %q, stderr %q; want 0", code, stdout, stderr)
 	}
 	initialRenewer := r.renewerAfter(from)
 	r.holdReaped(initialRenewer)
+	r.endGrants()
 	unlock, held, err := tryRenewerLock(filepath.Join(r.renewalDir(), renewalLockFile), false)
 	if unlock != nil {
 		unlock()
@@ -492,7 +491,6 @@ func (r *renewalRig) killRenewerWhileAUseWaits(from time.Time, startUse func() (
 	if err != nil || !held {
 		r.t.Fatalf("the stopped renewer %d holds its lock: %v (%v); want the lock held before the use command starts", initialRenewer, held, err)
 	}
-	r.setEnrollmentLease(r.enrollmentID, setupLease)
 	pending, waiting := startUse()
 	r.waitFor("the use command to record request "+pending.ID+" as pending", func() bool {
 		_, err := os.Stat(filepath.Join(r.renewalDir(), "pending", pending.ID))
@@ -513,11 +511,10 @@ func (r *renewalRig) killRenewerWhileAUseWaits(from time.Time, startUse func() (
 	})
 	release()
 	r.waitRenewed(setup)
-
-	r.waitLeases(4)
-
-	if pids := r.renewerPIDs(); len(pids) != 1 || pids[0] == initialRenewer {
-		r.t.Fatalf("four leases after renewer %d was killed, renewers %v; want one the waiting command started again (renewer log %q)", initialRenewer, pids, r.renewerLog())
+	renewer := r.oneRenewer()
+	r.waitKeptWithoutUse()
+	if pids := r.renewerPIDs(); len(pids) != 1 || pids[0] != renewer {
+		r.t.Fatalf("more than a lease after renewer %d was killed, renewers %v; want %d, which the waiting command started and its pending request keeps (renewer log %q)", initialRenewer, pids, renewer, r.renewerLog())
 	}
 	return pending
 }
@@ -528,6 +525,7 @@ func (r *renewalRig) renewerProcesses() []int {
 	if err != nil {
 		r.t.Fatal(err)
 	}
+	entries = slices.CompactFunc(entries, func(a, b os.DirEntry) bool { return a.Name() == b.Name() })
 	var pids []int
 	for _, entry := range entries {
 		pid, err := strconv.Atoi(entry.Name())
@@ -548,6 +546,7 @@ func firstOr(rows []requestRow) requestRow {
 
 func (r *renewalRig) useAutoSecret() int {
 	r.t.Helper()
+	r.grantNow()
 	setup := r.leaseExpiry()
 	code, stdout, stderr := r.runReaped("TEST_AUTO_SECRET", "--ttl", "1m", "--wait", "0s", "--", "true")
 	if code != 0 {
@@ -565,20 +564,17 @@ func (r *renewalRig) usedAt() time.Time {
 	return info.ModTime()
 }
 
-func (r *renewalRig) holdLeasesLive() {
+func (r *renewalRig) setUsedAt(at time.Time) {
 	r.t.Helper()
-	clock := &enroll.ServingClock{Enrollments: &enroll.Service{Store: r.broker.Store, Lease: r.lease}, Interval: r.lease}
-	if err := clock.Beat(r.ctx); err != nil {
-		r.t.Fatalf("write the broker_serving row: %v", err)
+	if err := os.Chtimes(filepath.Join(r.renewalDir(), renewalUsedFile), at, at); err != nil {
+		r.t.Fatal(err)
 	}
 }
 
 func (r *renewalRig) requireRenewalEnds(want string) {
 	r.t.Helper()
 	r.waitFor("the sign-in's renewer to stop", func() bool { return len(r.renewerPIDs()) == 0 })
-	if _, err := r.broker.Store.Pool.Exec(r.ctx, `delete from broker_serving`); err != nil {
-		r.t.Fatalf("delete the broker_serving row: %v", err)
-	}
+	r.setEnrollmentLease(r.enrollmentID, time.Second)
 	ends := r.leaseExpiry()
 	r.waitFor("the enrollment's lease to lapse at "+ends.Format(time.RFC3339Nano), func() bool {
 		var live bool
@@ -589,7 +585,7 @@ func (r *renewalRig) requireRenewalEnds(want string) {
 			r.t.Fatal(err)
 		}
 		if live && (!expires.Equal(ends) || !now.Before(ends)) {
-			r.t.Fatalf("the enrollment is live at %s on Postgres's clock, its lease ending %s; once the renewer stopped, the broker's record of its last lease ended %s (renewer log %q)",
+			r.t.Fatalf("the enrollment is live at %s on Postgres's clock, its lease ending %s; once the renewer stopped, the test ended its lease at %s (renewer log %q)",
 				now, expires, ends, r.renewerLog())
 		}
 		return !live

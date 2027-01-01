@@ -1,0 +1,254 @@
+{
+  "base": "pass.json",
+  "edits": [
+    {
+      "path": ["decisions"],
+      "splice": [0, 0],
+      "value": [
+        {
+          "changed": false,
+          "decided_at": "2026-12-07T00:00:00.7Z",
+          "event_at": "2026-12-07T00:00:00Z",
+          "head": "h12a",
+          "holders": [{ "head": "h7", "number": 7 }],
+          "kind": "labeled",
+          "mergeable": "MERGEABLE",
+          "number": 12,
+          "source": "github",
+          "source_id": "",
+          "verdict": "held"
+        },
+        {
+          "changed": false,
+          "decided_at": "2026-12-07T00:00:00.7Z",
+          "event_at": "2026-12-07T00:00:00Z",
+          "head": "h12a",
+          "holders": [{ "head": "h7", "number": 7 }],
+          "kind": "unlabeled",
+          "mergeable": "MERGEABLE",
+          "number": 12,
+          "source": "github",
+          "source_id": "",
+          "verdict": "held"
+        }
+      ]
+    },
+    {
+      "path": ["label_writes"],
+      "splice": [0, 0],
+      "value": [
+        {
+          "action": "add",
+          "head": "h12a",
+          "number": 12,
+          "outcome": "written",
+          "written_at": "2026-12-07T00:00:00.8Z"
+        },
+        {
+          "action": "add",
+          "head": "h12a",
+          "number": 12,
+          "outcome": "failed",
+          "written_at": "2026-12-07T00:00:00.9Z"
+        }
+      ]
+    },
+    {
+      "path": [
+        "rulesets",
+        0,
+        "versions",
+        0,
+        "state",
+        "rules",
+        1,
+        "parameters",
+        "required_status_checks",
+        0
+      ],
+      "value": { "context": "ci", "integration_id": 15368 }
+    },
+    {
+      "path": ["pull_requests", 0, "issue_events"],
+      "splice": [0, 0],
+      "value": [
+        {
+          "created_at": "2026-12-07T00:00:00Z",
+          "event": "labeled",
+          "id": 5990,
+          "label": { "name": "merge-window:held" },
+          "performed_via_github_app": { "id": 5341240 }
+        },
+        {
+          "created_at": "2026-12-07T00:00:00Z",
+          "event": "unlabeled",
+          "id": 5991,
+          "label": { "name": "merge-window:held" }
+        }
+      ]
+    },
+    { "path": ["pull_requests", 0, "check_runs", 0, "name"], "value": "ci" },
+    { "path": ["pull_requests", 0, "check_runs", 1, "name"], "value": "ci" },
+    {
+      "path": ["source_manifest"],
+      "value": [
+        {
+          "at": "2026-12-07T09:00:00Z",
+          "head": "h13a",
+          "kind": "push",
+          "number": 13,
+          "source": "github",
+          "source_id": "h13a"
+        },
+        {
+          "at": "2026-12-07T09:10:00Z",
+          "head": "h13a",
+          "kind": "convert_to_draft",
+          "number": 13,
+          "source": "github"
+        },
+        {
+          "at": "2026-12-07T10:00:00Z",
+          "head": "h12b",
+          "kind": "push",
+          "number": 12,
+          "source": "github",
+          "source_id": "h12b"
+        },
+        {
+          "at": "2026-12-07T10:00:06Z",
+          "head": "h12b",
+          "kind": "labeled",
+          "number": 12,
+          "source": "github"
+        },
+        {
+          "at": "2026-12-07T10:30:00Z",
+          "head": "h12b",
+          "kind": "approved",
+          "number": 12,
+          "source": "github",
+          "source_id": "501"
+        },
+        {
+          "at": "2026-12-07T10:40:00Z",
+          "head": "h12b",
+          "kind": "check_run",
+          "number": 12,
+          "source": "github",
+          "source_id": "901"
+        },
+        {
+          "at": "2026-12-07T11:00:00Z",
+          "head": "m2",
+          "kind": "main_push",
+          "number": 0,
+          "source": "github",
+          "source_id": "m2"
+        },
+        {
+          "at": "2026-12-07T12:00:00Z",
+          "head": "h12b",
+          "kind": "base_ref_changed",
+          "number": 12,
+          "source": "github"
+        },
+        {
+          "at": "2026-12-07T13:00:00Z",
+          "head": "h14b",
+          "kind": "push",
+          "number": 14,
+          "source": "github",
+          "source_id": "h14b"
+        },
+        {
+          "at": "2026-12-07T13:10:00Z",
+          "head": "h14b",
+          "kind": "changes_requested",
+          "number": 14,
+          "source": "github",
+          "source_id": "503"
+        },
+        {
+          "at": "2026-12-07T14:00:00.123456Z",
+          "head": "h12b",
+          "kind": "rank",
+          "number": 12,
+          "source": "dispatch",
+          "source_id": "7001"
+        },
+        {
+          "at": "2026-12-07T15:00:00.5Z",
+          "head": "h12b",
+          "kind": "design_gate",
+          "number": 12,
+          "source": "dispatch",
+          "source_id": "31"
+        },
+        {
+          "at": "2026-12-07T15:30:00.25Z",
+          "head": "h12b",
+          "kind": "result",
+          "number": 12,
+          "source": "dispatch",
+          "source_id": "0193b2c4-0000-7000-8000-00000000a012"
+        },
+        {
+          "at": "2026-12-07T16:00:00Z",
+          "head": "h12b",
+          "kind": "result",
+          "number": 12,
+          "source": "dispatch",
+          "source_id": "7002"
+        },
+        {
+          "at": "2026-12-07T16:45:00.5Z",
+          "head": "h12b",
+          "kind": "result",
+          "number": 12,
+          "source": "dispatch",
+          "source_id": "0193b2c4-0000-7000-8000-00000000b012"
+        },
+        {
+          "at": "2026-12-07T17:00:00Z",
+          "head": "h12b",
+          "kind": "group_started",
+          "number": 12,
+          "source": "dispatch",
+          "source_id": "0193a6f0-0000-7000-8000-000000000001"
+        },
+        {
+          "at": "2026-12-07T17:20:00Z",
+          "head": "h12b",
+          "kind": "group_ended",
+          "number": 12,
+          "source": "dispatch",
+          "source_id": "0193a6f0-0000-7000-8000-000000000001"
+        },
+        {
+          "at": "2026-12-07T17:20:05Z",
+          "head": "h12b",
+          "kind": "unlabeled",
+          "number": 12,
+          "source": "github"
+        },
+        {
+          "at": "2026-12-07T00:00:00Z",
+          "head": "h12a",
+          "kind": "labeled",
+          "number": 12,
+          "source": "github",
+          "source_id": ""
+        },
+        {
+          "at": "2026-12-07T00:00:00Z",
+          "head": "h12a",
+          "kind": "unlabeled",
+          "number": 12,
+          "source": "github",
+          "source_id": ""
+        }
+      ]
+    }
+  ]
+}

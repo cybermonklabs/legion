@@ -10,13 +10,10 @@ import {
 import type { ArtifactApproval } from "../api/types";
 import {
   approvalPill,
-  pageFailedText,
   pageHairBorder,
   pageLabelChip,
   pageMarkBg,
   pagePaperBg,
-  pageStatusDoneText,
-  pageWaitingChip,
   statusPill,
   surfaceMutedStrongBg,
 } from "../theme/classes";
@@ -133,19 +130,19 @@ function approvalTone(state: string): keyof typeof approvalPill {
   return isApprovalTone(state) ? state : "draft";
 }
 
-const pageApprovalPill: Record<keyof typeof approvalPill, string> = {
-  approved: `border-page-passed ${pagePaperBg} ${pageStatusDoneText}`,
-  awaiting: pageWaitingChip,
-  changes_requested: `border-page-failed ${pagePaperBg} ${pageFailedText}`,
-  draft: `border-dashed ${pageHairBorder} ${pagePaperBg} ${pageMutedText}`,
-  stale: pageWaitingChip,
-};
+type ApprovalPillSize = "compact" | "default";
+
+function approvalPillShape(size: ApprovalPillSize): string {
+  return `inline-flex min-w-0 items-center rounded-full border px-2 ${size === "compact" ? "min-h-6 py-0" : "py-1"} text-center text-xs font-medium [overflow-wrap:anywhere]`;
+}
 
 export function approvalPillClassName(
   state: ArtifactApproval["state"],
-  size: "compact" | "default" = "default",
-  onPage = false
+  size: ApprovalPillSize = "default"
 ): string {
-  const height = size === "compact" ? "min-h-6 py-0 leading-[18px]" : "py-1";
-  return `inline-flex min-w-0 items-center rounded-full border px-2 ${height} text-center text-xs font-medium [overflow-wrap:anywhere] ${(onPage ? pageApprovalPill : approvalPill)[approvalTone(state)]}`;
+  return `${approvalPillShape(size)} ${approvalPill[approvalTone(state)]}`;
+}
+
+export function pageDraftPillClassName(size: ApprovalPillSize): string {
+  return `${approvalPillShape(size)} border-dashed ${pageHairBorder} ${pagePaperBg} ${pageMutedText}`;
 }

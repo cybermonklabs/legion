@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -41,6 +42,7 @@ func seedAttributionIssues(t *testing.T, ctx context.Context, pool *store.Pool, 
 func resolvedKey(t *testing.T, ctx context.Context, pool *store.Pool, facts attributionFacts) (string, attributionSource) {
 	t.Helper()
 	attributor := NewAttributor()
+	facts = withTestFactIDs(facts)
 	candidates, err := attributor.resolveAttributionCandidates(ctx, pool, facts.Repo, facts.URL, attributionInputsFrom(facts))
 	if err != nil {
 		t.Fatalf("resolve the candidates of %+v: %v", facts, err)
@@ -200,6 +202,7 @@ func TestTwoIssuesLinkingOnePullRequestRankByKeyWhateverOrderTheirLinksWereStore
 		}); err != nil {
 			t.Fatalf("seed #%d: %v", pull.Number, err)
 		}
+		seedHeadRowIDs(t, ctx, pool, pull.Repo, pull.Number, "")
 	}
 	if _, err := NewAttributor().AttributePullRequests(ctx, pool, nil, AttributionResolveBatch); err != nil {
 		t.Fatalf("attribute the stored rows: %v", err)
@@ -247,6 +250,7 @@ func TestReconcileBackfillsAttributionInputsOnce(t *testing.T) {
 			number, "https://github.com/acme/widgets/pull/"+strconv.Itoa(number), merged); err != nil {
 			t.Fatalf("seed stored row #%d: %v", number, err)
 		}
+		seedHeadRowIDs(t, ctx, pool, "acme/widgets", number, "")
 	}
 	if _, err := pool.Exec(ctx, `
 		update delivery_pull_requests
@@ -319,6 +323,7 @@ func TestCompletingAPullRequestWhoseCommitsFailLeavesItPartial(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("seed partial #180: %v", err)
 	}
+	seedHeadRowIDs(t, ctx, pool, "acme/widgets", 180, "")
 
 	var commitsFailing atomic.Bool
 	commitsFailing.Store(true)
@@ -346,6 +351,8 @@ func TestCompletingAPullRequestWhoseCommitsFailLeavesItPartial(t *testing.T) {
 	noRuns(t, fake)
 
 	reconcile := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor())
+	passes := clocktest.New(time.Date(2026, 12, 31, 0, 0, 0, 0, time.UTC))
+	reconcile.clock = passes
 	reconcile.runOnce(ctx)
 	first, err := ScanPullRequest(pool.QueryRow(ctx, `select `+PullRequestColumns+` from delivery_pull_requests where number = 180`))
 	if err != nil {
@@ -357,6 +364,7 @@ func TestCompletingAPullRequestWhoseCommitsFailLeavesItPartial(t *testing.T) {
 	}
 
 	commitsFailing.Store(false)
+	passes.Advance(15 * time.Minute)
 	reconcile.runOnce(ctx)
 	second, err := ScanPullRequest(pool.QueryRow(ctx, `select `+PullRequestColumns+` from delivery_pull_requests where number = 180`))
 	if err != nil {
@@ -380,6 +388,7 @@ func TestAttributingStoredPullRequestsWalksTheTableInBatches(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("seed #%d: %v", number, err)
 		}
+		seedHeadRowIDs(t, ctx, pool, "acme/widgets", number, "")
 	}
 	checked := func() int {
 		var n int
@@ -429,6 +438,7 @@ func TestReconcileCreditsAPullRequestAnIssueLinksLater(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("seed #170: %v", err)
 	}
+	seedHeadRowIDs(t, ctx, pool, "acme/widgets", 170, "")
 
 	var pullFetches atomic.Int32
 	fake := newFakeGitHub(t)
@@ -469,5 +479,38 @@ func noRuns(t *testing.T, fake *fakeGitHub) {
 		fake.handle("GET /repos/acme/widgets/actions/workflows/.github%2Fworkflows%2F"+workflow+"/runs", func(w http.ResponseWriter, r *http.Request) {
 			mustEncode(t, w, map[string]any{"total_count": 0, "workflow_runs": []any{}})
 		})
+	}
+}
+
+// TestARefusedPartialRowIsReadAtMostOnceADay checks the cap of a partial row's back-off: a row
+// refused at its first read and again 32 hours later is due again a day after that, not 32 hours
+// after it.
+func TestARefusedPartialRowIsReadAtMostOnceADay(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	merged := time.Date(2024, 1, 1, 1, 0, 0, 0, time.UTC)
+	if err := UpsertPullRequest(ctx, pool, DeliveryPullRequest{
+		Repo: "acme/widgets", Number: 702, Title: "feat: refused", URL: "https://github.com/acme/widgets/pull/702",
+		Author: "octocat", CreatedAt: &merged, Partial: true,
+	}); err != nil {
+		t.Fatalf("seed partial #702: %v", err)
+	}
+	start := time.Date(2026, 12, 31, 0, 0, 0, 0, time.UTC)
+	for _, refused := range []time.Duration{0, 32 * time.Hour} {
+		if err := backOffPartialPullRequest(ctx, pool, "acme/widgets", 702, start.Add(refused)); err != nil {
+			t.Fatalf("back off #702 at +%s: %v", refused, err)
+		}
+	}
+	for _, check := range []struct {
+		at  time.Duration
+		due bool
+	}{{56*time.Hour - time.Second, false}, {56 * time.Hour, true}} {
+		listed, err := ListPartialPullRequests(ctx, pool, start.Add(check.at))
+		if err != nil {
+			t.Fatalf("list partial pull requests at +%s: %v", check.at, err)
+		}
+		if due := len(listed) == 1; due != check.due {
+			t.Fatalf("at +%s #702 is due %v (%d rows listed), want %v", check.at, due, len(listed), check.due)
+		}
 	}
 }

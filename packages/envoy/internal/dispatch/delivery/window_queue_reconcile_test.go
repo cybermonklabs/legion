@@ -331,7 +331,6 @@ func TestAHeadRowWriteOfAHolderThatLostItsLeaseWritesNothing(t *testing.T) {
 	t.Parallel()
 	const repo, number = "acme/widgets", 7
 	later := windowTestStart.Add(time.Hour)
-	overtaken := "ACME-99"
 	for name, write := range map[string]func(context.Context, *WindowReconcile) error{
 		"the head": func(ctx context.Context, r *WindowReconcile) error {
 			return UpsertPullRequestHead(ctx, r.pool, r.broker, PullRequestHead{
@@ -339,15 +338,10 @@ func TestAHeadRowWriteOfAHolderThatLostItsLeaseWritesNothing(t *testing.T) {
 			})
 		},
 		"the checked stamp": func(ctx context.Context, r *WindowReconcile) error {
-			return MarkPullRequestHeadChecked(ctx, r.pool, repo, number, later)
+			return MarkPullRequestHeadChecked(ctx, r.pool, repo, number, 0, later)
 		},
 		"the refused read's stamp": func(ctx context.Context, r *WindowReconcile) error {
-			return stampRefusedWindowHead(ctx, r.pool, repo, number, later)
-		},
-		"the unread mark of an overtaken read": func(ctx context.Context, r *WindowReconcile) error {
-			return r.attributor.leaveUnreadIfOvertaken(ctx, r.pool, &headRead{
-				head: PullRequestHead{Repo: repo, Number: number, IssueKey: &overtaken}, headRepo: repo,
-			})
+			return stampRefusedWindowHead(ctx, r.pool, repo, number, 0, later)
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -844,17 +838,17 @@ func TestAQueueReadRecordsTheQueueInOrder(t *testing.T) {
 	if s := snapshot("before any read"); s.QueueUnread != "the merge queue of acme/widgets" || len(s.Queue) != 0 {
 		t.Fatalf("before any read the queue is %+v, unread %q; want it not read", s.Queue, s.QueueUnread)
 	}
-	posted := func(head, conclusion string) {
+	posted := func(head, conclusion, title string) {
 		t.Helper()
 		if _, err := r.pool.Exec(t.Context(), `
 			insert into merge_window_verdicts (repo, head_sha, check_run_id, conclusion, title, summary_sha256, posted_at)
-			values ('acme/widgets', $1, 1, $2, '', '', now())
-			on conflict (repo, head_sha) do update set conclusion = excluded.conclusion`, head, conclusion); err != nil {
+			values ('acme/widgets', $1, 1, $2, $3, '', now())
+			on conflict (repo, head_sha) do update set conclusion = excluded.conclusion, title = excluded.title`, head, conclusion, title); err != nil {
 			t.Fatal(err)
 		}
 	}
-	posted("head-7", "success")
-	posted("head-8", "failure")
+	posted("head-7", "success", "No ready pull request of higher delivery rank conflicts with #7")
+	posted("head-8", "failure", "Held by #7")
 	read := func(step string, entries ...any) []mergewindow.QueueEntry {
 		t.Helper()
 		fake.mu.Lock()
@@ -886,14 +880,28 @@ func TestAQueueReadRecordsTheQueueInOrder(t *testing.T) {
 	if !slices.Equal(first, want) {
 		t.Fatalf("the first read recorded %+v, want %+v", first, want)
 	}
-	posted("head-8", "success")
+	posted("head-8", "success", "In the merge queue: #8 lands")
 	if again := read("a read after the window posts #8's queued success",
 		entry(map[string]any{"oid": "group-7"}, 7, "head-7", "AWAITING_CHECKS", 1), entry(map[string]any{"oid": "group-8"}, 8, "head-8", "AWAITING_CHECKS", 2)); !slices.Equal(again,
 		[]mergewindow.QueueEntry{{Number: 7, Position: 1, Head: "head-7", Group: "group-7", State: "AWAITING_CHECKS"}, {Number: 8, Position: 2, Head: "head-8", Group: "group-8", State: "AWAITING_CHECKS", AgainstHeld: true}}) {
 		t.Fatalf("a later read recorded %+v; want #8 still put in against a held verdict, its group built", again)
 	}
-	if moved := read("a read of #8 at another head", entry(nil, 8, "head-9", "QUEUED", 1)); !slices.Equal(moved, []mergewindow.QueueEntry{{Number: 8, Position: 1, Head: "head-9", State: "QUEUED"}}) {
-		t.Fatalf("#8 at a head whose check was no failure recorded %+v, want it put in against no held verdict", moved)
+	for _, row := range []struct {
+		head, conclusion, title string
+		againstHeld             bool
+	}{
+		{"head-9", "action_required", "Not judged: the checks of #8", false},
+		{"head-10", "failure", "Not judged: the code owners of #8", false},
+		{"head-11", "failure", "Could not judge: the merge queue", false},
+		{"head-12", "success", "Could not judge, holds nothing: GitHub is unread", false},
+		{"head-13", "failure", "Waiting for the queue cap: #8 waits for a place in a queue capped at 1", true},
+	} {
+		posted(row.head, row.conclusion, row.title)
+		got := read("a read of #8 at a new head", entry(nil, 8, row.head, "QUEUED", 1))
+		want := []mergewindow.QueueEntry{{Number: 8, Position: 1, Head: row.head, State: "QUEUED", AgainstHeld: row.againstHeld}}
+		if !slices.Equal(got, want) {
+			t.Errorf("#8 entered at %s with %s %q: recorded %+v, want %+v", row.head, row.conclusion, row.title, got, want)
+		}
 	}
 	if empty := read("a read of an empty queue"); len(empty) != 0 {
 		t.Fatalf("an empty queue recorded %+v", empty)
@@ -950,7 +958,7 @@ type tornRead struct {
 }
 
 func (r *tornRead) before(sql string) {
-	if strings.Contains(sql, "from merge_window_queues") {
+	if strings.Contains(sql, "from merge_bot_queue_reads") {
 		r.once.Do(r.torn)
 	}
 }
@@ -965,8 +973,8 @@ func (r *tornRead) QueryRow(ctx context.Context, sql string, args ...any) pgx.Ro
 	return r.Pool.QueryRow(ctx, sql, args...)
 }
 
-func (r *tornRead) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error) {
-	tx, err := r.Pool.BeginTx(ctx, options)
+func (r *tornRead) Snapshot(ctx context.Context) (pgx.Tx, error) {
+	tx, err := r.Pool.Snapshot(ctx)
 	if err != nil {
 		return nil, err
 	}

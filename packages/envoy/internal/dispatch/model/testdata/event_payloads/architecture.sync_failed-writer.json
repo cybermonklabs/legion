@@ -1,0 +1,8 @@
+{
+  "type": "architecture.sync_failed",
+  "payload": {
+    "repo": "example/widgets",
+    "branch": "main",
+    "error": "Architecture document could not be parsed."
+  }
+}

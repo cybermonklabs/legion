@@ -180,7 +180,7 @@ function statusOf(
 ): string | undefined {
   if (ended === "limit") return SHELL_COMMAND_REPORT_TEXT.timeout(limitMs);
   if (ended === "stop") return SHELL_COMMAND_REPORT_TEXT.stopped;
-  if (child.signalCode !== null) return SHELL_COMMAND_REPORT_TEXT.signal(child.signalCode);
+  if (child.signalCode !== null) return SHELL_COMMAND_REPORT_TEXT.signal(String(child.signalCode));
   if (child.exitCode !== 0) return SHELL_COMMAND_REPORT_TEXT.exitStatus(child.exitCode);
   return undefined;
 }
@@ -224,5 +224,6 @@ export function shellCommandMovedReport(line: string): string {
   return shellCommandRefusal(line, MOVED_SESSION_REASON);
 }
 
-export const SHELL_COMMAND_LATE_REPLY =
-  "The command was not run: it did not return to this session before the 60-second deadline.";
+export function shellCommandStoppedReport(line: string): string {
+  return shellCommandRefusal(line, "the session was stopped before the command started.");
+}

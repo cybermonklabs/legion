@@ -19,8 +19,9 @@ import { pressMenuItem } from "./ask-card";
 import { paragraphsOf } from "./bodies";
 import { documentEditor, indexedBlockAsk } from "./editor";
 import { askCard, inboxPane, inboxRow, selectRow } from "./inbox-pane";
+import { openView } from "./issue-views";
 import { pressOnceTheShellListens } from "./keyboard";
-import { READING_PANE_WIDTH } from "./reading-pane";
+import { SPLIT_WIDTH } from "./reading-pane";
 import { resetDatabase } from "./reset";
 import { signIn } from "./users";
 
@@ -120,7 +121,7 @@ test("the Inbox's reading pane declines a question with no note at all", async (
     session
   );
 
-  await page.setViewportSize({ height: 900, width: READING_PANE_WIDTH });
+  await page.setViewportSize({ height: 900, width: SPLIT_WIDTH });
   await page.goto("/");
   await selectRow(page, ask.id);
   const pane = inboxPane(page);
@@ -280,7 +281,7 @@ test("the margin folds a declined ask away with a retracted one and keeps the an
   await decline(page, await askCard(page, declined.id), "The lease owner decides this one.");
 
   await page.goto(`/issues/${issue.key}`);
-  await page.getByRole("tab", { name: "Spec" }).click();
+  await openView(page, "Spec");
   const margin = page.getByTestId("margin-sheet");
 
   await expect(margin.getByTestId(`ask-${answered.id}`)).toBeVisible();

@@ -2,6 +2,7 @@ package storetest
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"slices"
@@ -13,6 +14,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestMain(m *testing.M) {
@@ -202,5 +205,78 @@ func TestCopyOfCopiesOnlyATestsDatabaseOfThisServer(t *testing.T) {
 		if !strings.Contains(stopped, source.named) {
 			t.Errorf("CopyOf of %s stopped with %q, want a stop that names %s", source.what, stopped, source.named)
 		}
+	}
+}
+
+// TestAServerTemplateDroppedAfterItsHoldWasLostIsMadeAgain ends the session that holds the template
+// and drops the template, as a sweep of another migration set may once the hold is gone.
+func TestAServerTemplateDroppedAfterItsHoldWasLostIsMadeAgain(t *testing.T) {
+	// Not parallel: the session that it ends is the one of every template of this process.
+	ready(t)
+	ctx := testwait.Context(t)
+	server := databaseURL(shared.server, "postgres")
+	admin, err := pgx.Connect(ctx, server)
+	if err != nil {
+		t.Fatalf("connect to the server: %v", err)
+	}
+	testcleanup.Add(t, func() { _ = admin.Close(context.Background()) })
+
+	prefix := randomName(t, "lost_")[:len("lost_")+8] + "_"
+	builds := 0
+	ask := func() string {
+		return ServerTemplate(t, prefix, "one table", func(databaseURL string) error {
+			builds++
+			return execOnBuild(ctx, databaseURL, "create table held_rows (n integer)", "insert into held_rows values (1)")
+		})
+	}
+	testcleanup.Add(t, func() {
+		ctx, cancel := testdb.DropContext(t)
+		defer cancel()
+		conn, err := pgx.Connect(ctx, server)
+		if err != nil {
+			t.Errorf("connect to drop the databases named %s…: %v", prefix, err)
+			return
+		}
+		defer conn.Close(ctx)
+		// A build that failed is there under a name of its own.
+		rows, _ := conn.Query(ctx, "select datname from pg_database where starts_with(datname, $1)", prefix)
+		left, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		for _, name := range left {
+			err = errors.Join(err, testdb.Drop(ctx, conn, name))
+		}
+		if err != nil {
+			t.Errorf("drop the databases named %s…: %v", prefix, err)
+		}
+	})
+	name := ask()
+	if again := ask(); again != name || builds != 1 {
+		t.Fatalf("a second call answered %s after %d builds; want %s, which the first made", again, builds, name)
+	}
+
+	// The session holds Open's template too, for the tests that run after this one.
+	testcleanup.Add(t, func() {
+		end, bounded := testdb.ConnectEnd(t)
+		if _, err := resolveOpen(end, bounded); err != nil {
+			t.Errorf("hold Open's template again: %v", err)
+		}
+	})
+	c := openConn.conn
+	var ended bool
+	c.mu.Lock()
+	err = admin.QueryRow(ctx, "select pg_terminate_backend($1, 10000)", int32(c.conn.PgConn().PID())).Scan(&ended)
+	c.mu.Unlock()
+	if err != nil || !ended {
+		t.Fatalf("end the session that holds the template: ended %t, %v", ended, err)
+	}
+	if _, err := admin.Exec(ctx, "drop database "+pgx.Identifier{name}.Sanitize()); err != nil {
+		t.Fatalf("drop the template as a sweep does: %v", err)
+	}
+
+	if again := ask(); again != name || builds != 2 {
+		t.Fatalf("after the drop the call answered %s after %d builds; want %s, made a second time", again, builds, name)
+	}
+	var free bool
+	if err := admin.QueryRow(ctx, "select pg_try_advisory_lock(hashtext($1), hashtext($2))", prefix+" hold", name).Scan(&free); err != nil || free {
+		t.Errorf("a sweep could take the lock of the template that was made again: %t, %v; want it held", free, err)
 	}
 }

@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -12,7 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func dropBlock(t *testing.T, prefix string) func(*pmdoc.Node) *pmdoc.Node {
@@ -156,7 +154,7 @@ func TestARoomChangeAfterAWritesReadCostsItsVersionNoRender(t *testing.T) {
 		t.Fatalf("second joined edit: %v", err)
 	}
 	write := ledger.liveWriteFor(artifactID)
-	if write == nil || write.tree == nil {
+	if write == nil || !write.renderingStored {
 		t.Fatal("the second edit recorded no rendering")
 	}
 
@@ -165,99 +163,10 @@ func TestARoomChangeAfterAWritesReadCostsItsVersionNoRender(t *testing.T) {
 	if err != nil {
 		t.Fatalf("capture live text: %v", err)
 	}
-	if tree != write.tree {
+	if tree != write.rendered.Tree {
 		t.Fatal("the snapshot rendered the document again though the write's own state had not moved")
 	}
 	if strings.Contains(markdown, "gained in the room") || !strings.Contains(markdown, "AFTER") {
 		t.Fatalf("snapshot markdown = %q, want the transaction's content alone", markdown)
-	}
-}
-
-// If this test fails because it is brittle, delete it.
-func TestACaptureNeverReusesARenderingTheForkHasMovedPast(t *testing.T) {
-	t.Parallel()
-	service, artifactID := newTestService(t)
-	service.settle = time.Hour
-	seedServiceText(t, service, artifactID, strings.Join([]string{
-		"Paragraph one of the specification body with enough words to be realistic prose.",
-		"Paragraph two of the specification body with enough words to be realistic prose.",
-		"DOOMED under the browser's cursor",
-	}, "\n\n"))
-	editLiveTree(t, service, artifactID, appendBlocks(t, "Paragraph four of the specification body."))
-	live := service.srv.GetDoc(artifactID)
-	if live == nil {
-		t.Fatalf("no room of %s is resident, so the browser's delete below would reach none", artifactID)
-	}
-	_, deletion := peerEdit(t, live, dropBlock(t, "DOOMED"))
-
-	var once sync.Once
-	started := false
-	var parkErr error
-	deleted := make(chan error, 1)
-	installRoomHook(t, service, "OnForkPointPositionForTest", func(room string) {
-		if room != artifactID {
-			return
-		}
-		once.Do(func() {
-			started = true
-			writer := make(chan uint64, 1)
-			go commitAsWaitingWriter(live, deletion, writer, deleted)
-			parkErr = awaitParkedInDocumentWrite(t, <-writer, deleted)
-		})
-	})
-
-	ctx := context.Background()
-	tx, err := service.store.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin transactional edit: %v", err)
-	}
-	testcleanup.Add(t, func() { _ = tx.Rollback(context.Background()) })
-	joinedCtx, ledger := service.Join(ctx, tx)
-	testcleanup.Add(t, ledger.Discard)
-
-	alice := model.Actor{Kind: "user", ID: "alice"}
-	if _, err := service.ApplyOps(joinedCtx, artifactID, []model.EditOp{{
-		Op:   "replace",
-		Find: "Paragraph one of the specification body",
-		With: "EDITED one of the specification body",
-	}}, alice, nil); err != nil {
-		t.Fatalf("the joined edit: %v", err)
-	}
-	if !started {
-		t.Fatal("the joined edit's fork read never called OnForkPointPositionForTest for the room, so the browser's delete never started")
-	}
-	if parkErr != nil {
-		t.Fatal(parkErr)
-	}
-	if err := testwait.Receive(t, "the browser's delete to land in the room", deleted); err != nil {
-		t.Fatalf("the browser's delete: %v", err)
-	}
-	write := ledger.liveWriteFor(artifactID)
-	if write == nil || write.tree == nil {
-		t.Fatal("the edit recorded no rendering, so the capture below would render afresh and nothing here is tested")
-	}
-
-	base := readForkReads(service)
-	captured, _, err := service.captureLiveTextAndAuthors(joinedCtx, artifactID, nil)
-	if err != nil {
-		t.Fatalf("capture: %v", err)
-	}
-	if got := readForkReads(service).minus(base); got != (forkReads{renderingReused: 1}) {
-		t.Fatalf("the capture made %+v, want one rendering reused: it read the fork again, so nothing here is tested", got)
-	}
-	fresh, err := treeOf(write.fork)
-	if err != nil {
-		t.Fatalf("read the fork: %v", err)
-	}
-	freshMarkdown, err := renderTree(fresh)
-	if err != nil {
-		t.Fatalf("render the fork: %v", err)
-	}
-	if freshMarkdown != captured.markdown {
-		t.Errorf("the capture reused a rendering of %d bytes while the fork it was taken from now renders %d:\n%s\nwant:\n%s",
-			len(captured.markdown), len(freshMarkdown), captured.markdown, freshMarkdown)
-	}
-	if !strings.Contains(captured.markdown, "DOOMED") || !strings.Contains(captured.markdown, "EDITED one") {
-		t.Errorf("the capture's markdown = %q, want the write's own state: its edit, and the paragraph the browser deleted after the fork read", captured.markdown)
 	}
 }

@@ -16,14 +16,7 @@ import {
 } from "@legion/contracts/dispatch-api-limits";
 import { Y } from "@legion/proof-editor/sync-wire";
 
-import {
-  createIssue,
-  createIssueArtifact,
-  createProject,
-  getArtifactText,
-  patchIssue,
-  quiesceDocuments,
-} from "./api";
+import { createIssueArtifact, getArtifactText, patchIssue, quiesceDocuments } from "./api";
 import { connectedDot, documentEditor, documentTransport } from "./editor";
 import {
   admissionMeets,
@@ -49,21 +42,24 @@ import {
   removeDocumentRow,
   rowName,
   rowsNotStored,
+  rowsOnALostHistory,
   rowsStay,
   type SavedEditDocument,
+  SHOWS,
   type StoredEditRow,
+  savedEditDocument,
   seedRows,
   storedDocument,
   storedRows,
   storedTree,
   typedOffline,
   typeRows,
+  unparked,
 } from "./kept-edits";
 import { sql } from "./psql";
 import {
   type DocumentApi,
   deleteDocument,
-  type IssueDocument,
   newestVersionMarkdown,
   restoreAnnounced,
   restoreDocument,
@@ -73,41 +69,9 @@ import { type BrowserContext, expect, type Page, test } from "./test";
 import { asUser } from "./users";
 import { holdDocumentLock, type StoreGate } from "./witness/store-gate";
 
-const SHOWS = "Written before the edits.";
-
 const stack: DocumentApi = { process: "a" };
 
 const WATCH_MS = 3000;
-
-async function savedEditDocument(name: string): Promise<SavedEditDocument & IssueDocument> {
-  await createProject({ key: "KEPT", name: "Kept edits" });
-  const issue = await createIssue({ project: "KEPT", title: "Kept edits" });
-  const { artifact } = await createIssueArtifact(issue.key, {
-    content: `# ${name}\n\n${SHOWS}\n`,
-    name,
-  });
-  return {
-    artifact,
-    id: artifact.id,
-    key: issue.key,
-    path: `/issues/${issue.key}/artifacts/${artifact.slug}`,
-    shows: SHOWS,
-  };
-}
-
-async function unparked(
-  page: Page,
-  id: string,
-  rows: readonly StoredEditRow[]
-): Promise<{ missing: string[]; notParked: string[] }> {
-  const names = new Set(rows.map(rowName));
-  return {
-    missing: await missingRows(page, id, rows),
-    notParked: (await storedRows(page, id))
-      .filter((row) => names.has(rowName(row)) && row.parked !== true)
-      .map(rowName),
-  };
-}
 
 async function storedTextStays(id: string, text: string, why: string): Promise<void> {
   for (const deadline = Date.now() + WATCH_MS; Date.now() < deadline; ) {
@@ -620,44 +584,24 @@ test("safe delete: rows: a row below the delete count is kept and never sent", a
   }
 });
 
-function rowOnALostHistory(id: string, text: string): StoredEditRow {
-  const doc = new Y.Doc();
-  doc.clientID = 4_000_000_011;
-  const paragraph = new Y.XmlElement("paragraph");
-  doc.getXmlFragment("prosemirror").insert(0, [paragraph]);
-  const line = new Y.XmlText();
-  paragraph.insert(0, [line]);
-  line.insert(0, "A history no store holds. ");
-  const lost = Y.encodeStateVector(doc);
-  line.insert(line.length, text);
-  return {
-    artifactId: keptKey(id),
-    at: Date.now(),
-    clientId: doc.clientID,
-    login: "alice",
-    seq: 1,
-    update: [...Y.encodeStateAsUpdate(doc, lost)],
-  };
-}
-
 // SLOW(>=2s): a tab's writable admission restores a row that parks, and the store is watched.
 test("safe delete: rows: a row that parks is kept and never sent", async ({ browser }) => {
   test.setTimeout(120_000);
   const document = await savedEditDocument("Rows parked notes");
   const typed = "Typed on a lost history.";
-  const row = rowOnALostHistory(document.id, typed);
+  const rows = rowsOnALostHistory(document.id, [typed]);
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
     await page.goto("/favicon.svg");
-    await seedRows(page, [row]);
+    await seedRows(page, rows);
     await openWritable(page, document);
     await expect
-      .poll(() => unparked(page, document.id, [row]), {
+      .poll(() => unparked(page, document.id, rows), {
         message: "the admission parked the row, and it is still stored",
       })
       .toEqual({ missing: [], notParked: [] });
-    await rowsStay(page, document.id, [row], "the row stays");
+    await rowsStay(page, document.id, rows, "the row stays");
     await neverStored(document.id, typed, "a row that parks is never sent");
   } finally {
     await alice.close();

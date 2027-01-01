@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
@@ -29,6 +30,12 @@ const observationEventsWaitMax = 30 * time.Second
 var listenerObservation = newObservation()
 
 var observationClock = clocktest.New(time.Now())
+
+var observationTokenClock, observationSocketClock *clocktest.Fake
+
+var observedSocketIDs atomic.Uint64
+
+var observationClockMoves sync.Mutex
 
 var observedRuns struct {
 	sync.Mutex
@@ -61,28 +68,61 @@ func init() {
 	observeBeforeBind = observeBeforeBindControl
 	observeBeforeHealthCheck = observeBeforeHealthCheckControl
 	observeBeforeOwnershipDrain = observeBeforeOwnershipDrainControl
+	observeBeforePresenceExit = observeBeforePresenceExitControl
+	observeBeforeKVLoopsWait = observeBeforeKVLoopsWaitControl
+	observeBeforeDrain = observeBeforeDrainControl
 	observeLoopPass = observeLoopPassControl
 	observeStopAll = observeStopAllControl
 	observeGainStart = observeGainStartControl
 	presenceClock = presenceClockControl
+	relayTokenNow = func() func() time.Time {
+		if observationTokenClock == nil {
+			return nil
+		}
+		return observationTokenClock.Now
+	}
+	configureRelaySocketObservation = func(s *relaySockets) {
+		if observationTokenClock != nil {
+			s.now = observationTokenClock.Now
+			s.newExpiryTimer = observationTokenClock.NewTimer
+			s.clock = observationSocketClock
+		}
+	}
+	newRelaySocketObservation = func(socket *relaySocket) *relaySocketObservation {
+		if observationTokenClock == nil {
+			return nil
+		}
+		return &relaySocketObservation{
+			point:  observationPoint{SessionID: socket.session, SocketID: observedSocketIDs.Add(1)},
+			record: listenerObservation.record,
+		}
+	}
 }
 
 func startObservationControl(lookup func(string) (string, bool), logger *logging.Logger) error {
+	if err := initializeObservationClocks(lookup); err != nil {
+		return err
+	}
 	value, _ := lookup(observationHoldSetting)
 	var holds []string
+	held := false
 	for _, barrier := range strings.Split(value, ",") {
 		if barrier = strings.TrimSpace(barrier); barrier == "" {
 			continue
 		}
+		if barrier == eventLogWriterHold {
+			held = true
+			continue
+		}
 		if !processBarrier(barrier) {
-			return fmt.Errorf("%s names %q, which is no process barrier: it holds %s, %s and %s",
-				observationHoldSetting, barrier, barrierListenerBeforeBind, barrierListenerBeforeHealthCheck, barrierListenerBeforeOwnershipDrain)
+			return fmt.Errorf("%s names %q, which is no process barrier: it holds %s, %s, %s and %s",
+				observationHoldSetting, barrier, barrierListenerBeforeBind, barrierListenerBeforeHealthCheck, barrierListenerBeforeOwnershipDrain, eventLogWriterHold)
 		}
 		holds = append(holds, barrier)
 	}
 	addr, set := lookup(observationAddrSetting)
 	if !set {
-		if len(holds) > 0 {
+		if len(holds) > 0 || held {
 			return fmt.Errorf("%s names holds and %s is unset, so no control server could release them", observationHoldSetting, observationAddrSetting)
 		}
 		return nil
@@ -107,6 +147,48 @@ func startObservationControl(lookup func(string) (string, bool), logger *logging
 	go func() { _ = server.Serve(listener) }()
 	logger.Info(observationListeningLine, slog.String("addr", listener.Addr().String()))
 	return nil
+}
+
+func initializeObservationClocks(lookup func(string) (string, bool)) error {
+	origin, set := lookup(observationClockStartSetting)
+	switch relayLifecycleBuild {
+	case "":
+		if set {
+			return fmt.Errorf("%s requires main.relayLifecycleBuild=controlled", observationClockStartSetting)
+		}
+		return nil
+	case "controlled":
+	default:
+		return fmt.Errorf("main.relayLifecycleBuild=%q is not controlled", relayLifecycleBuild)
+	}
+	if !set {
+		return fmt.Errorf("main.relayLifecycleBuild=controlled requires %s", observationClockStartSetting)
+	}
+	if _, present := lookup(observationAddrSetting); !present {
+		return fmt.Errorf("main.relayLifecycleBuild=controlled requires %s", observationAddrSetting)
+	}
+	at, err := time.Parse(time.RFC3339, origin)
+	if err != nil || at.IsZero() || at.Nanosecond() != 0 {
+		return fmt.Errorf("%s must be an RFC 3339 whole-second moment", observationClockStartSetting)
+	}
+	observationTokenClock, observationSocketClock = clocktest.New(at), clocktest.New(at)
+	return nil
+}
+
+func namedObservationClock(name string) (*clocktest.Fake, error) {
+	switch name {
+	case "", "presence":
+		return observationClock, nil
+	case "token-lifecycle":
+		if observationTokenClock != nil {
+			return observationTokenClock, nil
+		}
+	case "socket-check":
+		if observationSocketClock != nil {
+			return observationSocketClock, nil
+		}
+	}
+	return nil, fmt.Errorf("clock %q is not enabled in this observation build", name)
 }
 
 func observationStopsWithControl(stopping context.Context) {
@@ -204,6 +286,18 @@ func observeBeforeOwnershipDrainControl(ctx context.Context) {
 	listenerObservation.wait(ctx, barrierListenerBeforeOwnershipDrain, observationPoint{}, nil)
 }
 
+func observeBeforePresenceExitControl() {
+	listenerObservation.wait(context.Background(), barrierPresenceObserverBeforeExit, observationPoint{}, nil)
+}
+
+func observeBeforeKVLoopsWaitControl() {
+	listenerObservation.record(observationEvent{Kind: observationKVLoopsWait})
+}
+
+func observeBeforeDrainControl() {
+	listenerObservation.wait(context.Background(), barrierListenerBeforeDrain, observationPoint{}, nil)
+}
+
 func observeLoopPassControl(owned bool) {
 	listenerObservation.record(observationEvent{Kind: observationLoopPass, Owned: &owned})
 }
@@ -278,6 +372,8 @@ func awaitMoveRelease(reach *observationReach, sessionID string) bool {
 
 func observationRoutes(o *observation) http.Handler {
 	mux := http.NewServeMux()
+	censusRecordHookRoutes(mux)
+	eventLogRoutes(mux)
 	mux.HandleFunc("POST /test/holds", func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
 			Barrier string `json:"barrier"`
@@ -343,11 +439,17 @@ func observationRoutes(o *observation) http.Handler {
 		}
 		writeObservationJSON(w, http.StatusOK, map[string]any{"events": events})
 	})
-	mux.HandleFunc("GET /test/clock", func(w http.ResponseWriter, _ *http.Request) {
-		writeObservationClock(w)
+	mux.HandleFunc("GET /test/clock", func(w http.ResponseWriter, r *http.Request) {
+		selected, err := namedObservationClock(r.URL.Query().Get("name"))
+		if err != nil {
+			writeObservationError(w, http.StatusBadRequest, err)
+			return
+		}
+		writeObservationClock(w, selected)
 	})
 	mux.HandleFunc("POST /test/clock", func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
+			Name    string     `json:"name"`
 			Advance string     `json:"advance"`
 			Set     *time.Time `json:"set"`
 		}
@@ -355,30 +457,44 @@ func observationRoutes(o *observation) http.Handler {
 			writeObservationError(w, http.StatusBadRequest, fmt.Errorf("decode the move: %w", err))
 			return
 		}
+		observationClockMoves.Lock()
+		defer observationClockMoves.Unlock()
+		selected, err := namedObservationClock(body.Name)
+		if err != nil {
+			writeObservationError(w, http.StatusBadRequest, err)
+			return
+		}
 		switch {
 		case body.Advance != "" && body.Set != nil:
 			writeObservationError(w, http.StatusBadRequest, errors.New("name advance or set, not both"))
 			return
 		case body.Set != nil:
-			observationClock.Set(*body.Set)
+			if body.Name == "" {
+				selected.Set(*body.Set)
+			} else if _, moved := selected.SetWhen(func(now time.Time, _ []time.Time) (time.Time, bool) {
+				return *body.Set, !body.Set.Before(now)
+			}); !moved {
+				writeObservationError(w, http.StatusBadRequest, errors.New("a named clock cannot move backward"))
+				return
+			}
 		case body.Advance != "":
 			d, err := time.ParseDuration(body.Advance)
 			if err != nil || d < 0 {
 				writeObservationError(w, http.StatusBadRequest, fmt.Errorf("advance=%q is no duration of zero or more", body.Advance))
 				return
 			}
-			observationClock.Advance(d)
+			selected.Advance(d)
 		default:
 			writeObservationError(w, http.StatusBadRequest, errors.New("name advance or set"))
 			return
 		}
-		writeObservationClock(w)
+		writeObservationClock(w, selected)
 	})
 	return mux
 }
 
-func writeObservationClock(w http.ResponseWriter) {
-	writeObservationJSON(w, http.StatusOK, map[string]any{"now": observationClock.Now(), "armed": observationClock.Armed()})
+func writeObservationClock(w http.ResponseWriter, selected *clocktest.Fake) {
+	writeObservationJSON(w, http.StatusOK, map[string]any{"now": selected.Now(), "armed": selected.Armed()})
 }
 
 func writeObservationJSON(w http.ResponseWriter, status int, body any) {

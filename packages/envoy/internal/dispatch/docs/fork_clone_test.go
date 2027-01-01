@@ -93,9 +93,9 @@ func compareForkReads(t *testing.T, at corpusRoom) int {
 	if gotRead.mark != wantMark {
 		t.Fatalf("%s: the fork read found the room at %+v, want %+v", at.stage, gotRead.mark, wantMark)
 	}
-	if describeMarkdown(gotRead.markdown) != describeMarkdown(read.markdown) {
+	if describeMarkdown(markdownOf(gotRead)) != describeMarkdown(markdownOf(read)) {
 		t.Fatalf("%s: the fork read's rendering is %s, want the read point's %s",
-			at.stage, describeMarkdown(gotRead.markdown), describeMarkdown(read.markdown))
+			at.stage, describeMarkdown(markdownOf(gotRead)), describeMarkdown(markdownOf(read)))
 	}
 	compareForks(t, got, want, at.stage+": the fork as it was read")
 	writes := 0
@@ -135,6 +135,13 @@ func compareForks(t *testing.T, got, want *crdt.Doc, stage string) {
 	}
 }
 
+func markdownOf(read pointRead) *string {
+	if read.rendering == nil {
+		return nil
+	}
+	return &read.rendering.markdown
+}
+
 func describeMarkdown(markdown *string) string {
 	if markdown == nil {
 		return "no rendering"
@@ -142,7 +149,6 @@ func describeMarkdown(markdown *string) string {
 	return fmt.Sprintf("a %d-byte rendering: %q", len(*markdown), *markdown)
 }
 
-// If this test fails because it is brittle, delete it.
 func TestTheClonedForkMatchesTheReadPointsForkAcrossTheCorpus(t *testing.T) {
 	t.Parallel()
 	writes := 0
@@ -221,7 +227,7 @@ func TestEveryForkLeavesTheWriteAuthoringUnderItsForksClientID(t *testing.T) {
 	rendering.observe()
 
 	write := &liveWrite{artifactID: "room", clientID: live.ClientID(), state: newRoomState()}
-	fork, err := service.warmFork(write, live)
+	fork, err := service.warmFork(context.Background(), write, live)
 	if err != nil {
 		t.Fatalf("fork the room: %v", err)
 	}
@@ -238,7 +244,7 @@ func TestEveryForkLeavesTheWriteAuthoringUnderItsForksClientID(t *testing.T) {
 		t.Fatal("the fork holds no paragraph to write into")
 	}
 	write.updates = append(write.updates, typed(t, fork))
-	rebuilt, err := service.rebuildFork(context.Background(), write)
+	rebuilt, err := service.rebuildFork(context.Background(), write, nil)
 	if err != nil {
 		t.Fatalf("rebuild the write's fork: %v", err)
 	}

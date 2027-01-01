@@ -1,0 +1,14 @@
+# nats-session-path-client-replaces-after-admission: a trade after the admission still names the replaced sessions.
+# package: ./internal/cipherclient/
+# must fail: TestReplacedSessionsGoWithEachTradeUntilAnAdmission
+--- a/packages/envoy/internal/cipherclient/brokerclient.go
++++ b/packages/envoy/internal/cipherclient/brokerclient.go
+@@ -683,7 +683,7 @@
+ 		form.Set(oauthwire.FormPaths, c.paths)
+ 		form.Set(oauthwire.FormMember, "true")
+ 	}
+-	if c.replaces != "" && !c.admitted.Load() {
++	if c.replaces != "" {
+ 		form.Set(oauthwire.FormReplaces, c.replaces)
+ 	}
+ 	if c.noLauncherCredential {

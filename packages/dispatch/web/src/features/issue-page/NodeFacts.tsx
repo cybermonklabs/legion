@@ -1,3 +1,4 @@
+import { Button, PaletteScope } from "@legion/design/ui";
 import { type ReactNode, useRef } from "react";
 
 import { useCopyFeedback } from "../../hooks/useCopyFeedback";
@@ -6,7 +7,7 @@ import { pageMutedText, pageQuietText } from "../../theme/shell-classes";
 import { DispatchPicture } from "../refs/DispatchPicture";
 import { parseNodeReference } from "../refs/routes";
 import type { NodeFact } from "./issue-tree";
-import { authorText, pageChrome } from "./page-structure";
+import { authorText, pageChrome, pressLine } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS, nodeFactLabel } from "./page-words";
 import { useOutOfTabOrder } from "./RowText";
 
@@ -21,10 +22,7 @@ export function NodeFacts({
   useOutOfTabOrder(list, !tabStops && facts.length > 0);
   if (facts.length === 0) return null;
   return (
-    <dl
-      className="grid min-w-0 grid-cols-[auto_minmax(0,1fr)] gap-x-2 gap-y-0.5 text-xs"
-      ref={list}
-    >
+    <dl className="grid min-w-0 grid-cols-[auto_minmax(0,1fr)] gap-x-2 gap-y-1 text-xs" ref={list}>
       {facts.map((fact, index) => (
         <Fact
           fact={fact}
@@ -38,12 +36,13 @@ export function NodeFacts({
 }
 
 function Fact({ fact, tabStops }: { fact: NodeFact; tabStops: boolean }): ReactNode {
+  const firstLine = fact.draw === "command" ? "xl:any-pointer-coarse:self-baseline" : "";
   return (
     <>
-      <dt className={`min-w-0 break-words ${pageQuietText}`} {...pageChrome}>
+      <dt className={`min-w-0 break-words ${pageQuietText} ${firstLine}`} {...pageChrome}>
         {nodeFactLabel(fact.name)}
       </dt>
-      <dd className="m-0 min-w-0">
+      <dd className={`m-0 min-w-0 ${firstLine}`}>
         <FactValue fact={fact} tabStops={tabStops} />
       </dd>
     </>
@@ -77,24 +76,27 @@ function FactValue({ fact, tabStops }: { fact: NodeFact; tabStops: boolean }): R
 function Command({ command, tabStops }: { command: string; tabStops: boolean }): ReactNode {
   const { copy, status } = useCopyFeedback();
   return (
-    <span className="flex min-w-0 items-start gap-1">
+    <span className="flex min-w-0 items-start gap-1 xl:any-pointer-coarse:items-baseline">
       <code
-        className={`min-w-0 flex-1 rounded px-1 font-mono break-all whitespace-pre-wrap ${pageMarkBg} ${pageMutedText}`}
+        className={`min-w-0 flex-1 rounded-md px-1 font-mono break-all whitespace-pre-wrap ${pageMarkBg} ${pageMutedText}`}
         data-node-command=""
         {...authorText}
       >
         {command}
       </code>
-      <button
-        aria-label={CONTROL_LABELS.copy_command}
-        className={`shrink-0 underline ${pageQuietText}`}
-        onClick={() => copy(command)}
-        tabIndex={tabStops ? undefined : -1}
-        type="button"
-        {...pageChrome}
-      >
-        {CONTROL_LABELS.copy}
-      </button>
+      <PaletteScope name="page">
+        <span className={pressLine}>
+          <Button
+            aria-label={CONTROL_LABELS.copy_command}
+            onClick={() => copy(command)}
+            tabIndex={tabStops ? undefined : -1}
+            variant="link"
+            {...pageChrome}
+          >
+            {CONTROL_LABELS.copy}
+          </Button>
+        </span>
+      </PaletteScope>
       {status === "idle" ? null : (
         <span
           aria-live="polite"

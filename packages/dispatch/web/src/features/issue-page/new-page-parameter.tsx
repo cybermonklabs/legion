@@ -10,6 +10,7 @@ import {
 } from "react-router-dom";
 
 import { dispatchOrigins } from "../../api/origins";
+import { downloadsFile } from "../refs/file-address";
 import { parseIssuePath } from "../refs/page-routes";
 import { isPlainClick } from "../refs/picture-lightbox";
 import { DETAILS_ATTRIBUTE } from "./margin-slot";
@@ -20,46 +21,72 @@ const NEW_PAGE = "new";
 
 const MODAL_DIALOG = `[aria-modal="true"]:not([${DETAILS_ATTRIBUTE}]), [role="dialog"]:not([${DETAILS_ATTRIBUTE}])`;
 
-export function newPageIssue(pathname: string, search: string): string | undefined {
-  if (new URLSearchParams(search).get(PARAMETER) !== NEW_PAGE) return undefined;
+interface IssueParameter {
+  readonly name: string;
+  readonly value: string;
+}
+
+function parameterIssue(
+  { name, value }: IssueParameter,
+  pathname: string,
+  search: string
+): string | undefined {
+  if (new URLSearchParams(search).get(name) !== value) return undefined;
   return parseIssuePath(pathname, search)?.key;
 }
 
-function keeps(key: string, pathname: string, search: string): boolean {
-  return parseIssuePath(pathname)?.key === key && !new URLSearchParams(search).has(PARAMETER);
+export function newPageIssue(pathname: string, search: string): string | undefined {
+  return parameterIssue({ name: PARAMETER, value: NEW_PAGE }, pathname, search);
 }
 
-function keepNewPage(key: string, to: To): Partial<Path> {
+function keeps(name: string, key: string, pathname: string, search: string): boolean {
+  return parseIssuePath(pathname)?.key === key && !new URLSearchParams(search).has(name);
+}
+
+function keepParameter({ name, value }: IssueParameter, key: string, to: To): Partial<Path> {
   const path = typeof to === "string" ? parsePath(to) : to;
   const search = path.search ?? "";
-  if (!keeps(key, path.pathname ?? "", search)) return path;
+  if (!keeps(name, key, path.pathname ?? "", search)) return path;
   const query = new URLSearchParams(search);
-  query.set(PARAMETER, NEW_PAGE);
+  query.set(name, value);
   return { ...path, search: `?${query}` };
 }
 
 export function KeepNewIssuePage({ children }: { children: ReactNode }): ReactNode {
+  return (
+    <KeepIssueParameter name={PARAMETER} value={NEW_PAGE}>
+      {children}
+    </KeepIssueParameter>
+  );
+}
+
+export function KeepIssueParameter({
+  children,
+  name,
+  value,
+}: IssueParameter & { children: ReactNode }): ReactNode {
   const outer = useContext(UNSAFE_NavigationContext);
   const location = useLocation();
-  const key = newPageIssue(location.pathname, location.search);
+  const key = parameterIssue({ name, value }, location.pathname, location.search);
   const here = useRef<Path>(location);
   here.current = location;
   const context = useMemo(() => {
     if (key === undefined) return outer;
     const { navigator } = outer;
     const keeping: Navigator = {
-      createHref: (to) => navigator.createHref(keepNewPage(key, to)),
+      createHref: (to) => navigator.createHref(keepParameter({ name, value }, key, to)),
       encodeLocation: navigator.encodeLocation,
       go: (delta) => navigator.go(delta),
       push: (to, state, options) => {
-        const kept = keepNewPage(key, to);
+        const kept = keepParameter({ name, value }, key, to);
         if (createPath(kept) === createPath(here.current)) navigator.replace(kept, state, options);
         else navigator.push(kept, state, options);
       },
-      replace: (to, state, options) => navigator.replace(keepNewPage(key, to), state, options),
+      replace: (to, state, options) =>
+        navigator.replace(keepParameter({ name, value }, key, to), state, options),
     };
     return { ...outer, navigator: keeping };
-  }, [key, outer]);
+  }, [key, name, outer, value]);
   const { navigator: handedOn } = context;
   useEffect(() => {
     if (key === undefined) return;
@@ -70,9 +97,10 @@ export function KeepNewIssuePage({ children }: { children: ReactNode }): ReactNo
         .find((node) => node instanceof Element && node.matches("a[href]"));
       if (!(anchor instanceof HTMLAnchorElement) || anchor.isContentEditable) return;
       if (anchor.hasAttribute("download") || anchor.hasAttribute("target")) return;
+      if (downloadsFile(anchor)) return;
       const url = new URL(anchor.href, window.location.href);
       if (!dispatchOrigins().includes(url.origin)) return;
-      if (!keeps(key, url.pathname, url.search)) return;
+      if (!keeps(name, key, url.pathname, url.search)) return;
       event.preventDefault();
       const to = { hash: url.hash, pathname: url.pathname, search: url.search };
       if (anchor.closest(MODAL_DIALOG) === null) {
@@ -90,7 +118,7 @@ export function KeepNewIssuePage({ children }: { children: ReactNode }): ReactNo
     };
     document.addEventListener("click", follow);
     return () => document.removeEventListener("click", follow);
-  }, [key, handedOn]);
+  }, [key, handedOn, name]);
   return (
     <UNSAFE_NavigationContext.Provider value={context}>
       {children}
