@@ -292,7 +292,7 @@ test("a credential whose failure quotes a setting's value names it withheld, in 
     ["proxy", "--socket", path.join(tempDir(), "d.sock"), "--", "true"],
     {
       ...env,
-      PATH: process.env.PATH,
+      PATH: process.env["PATH"],
       DISPATCH_HOST: "omp",
       DISPATCH_SESSION_ID: SESSION,
       ENVOY_CONFIG_FILE: path.join(tempDir(), "envoy.json"),

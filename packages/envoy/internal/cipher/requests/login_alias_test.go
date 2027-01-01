@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 const (
@@ -185,7 +186,7 @@ func TestSlackLoginAliasKeepsTheExistingGrantAndRefreshChain(t *testing.T) {
 			}
 			return context.WithTimeout(ctx, bound)
 		},
-		HTTP: &http.Client{Transport: fixtureSlackTransport(func(req *http.Request) (*http.Response, error) {
+		HTTP: &http.Client{Transport: roundtrip.Func(func(req *http.Request) (*http.Response, error) {
 			var body string
 			switch req.URL.Path {
 			case "/api/oauth.v2.user.access":
@@ -276,7 +277,7 @@ func TestSlackLoginAliasThatReplacesItsSourceKeepsTheOneRefreshChain(t *testing.
 	slack := &secrets.SlackLogin{
 		Chains: m.Store.SecretStoreDatabase(),
 		Sealer: fixtureSlackSealer{},
-		HTTP: &http.Client{Transport: fixtureSlackTransport(func(req *http.Request) (*http.Response, error) {
+		HTTP: &http.Client{Transport: roundtrip.Func(func(req *http.Request) (*http.Response, error) {
 			var body string
 			switch req.URL.Path {
 			case "/api/oauth.v2.user.access":
@@ -348,10 +349,6 @@ func TestSlackLoginAliasThatReplacesItsSourceKeepsTheOneRefreshChain(t *testing.
 		t.Fatalf("chains=%d, source=%q, saves=%d, provider refreshes=%d, want one refresh under the original source", chains, sourceName, writes, refreshes.Load())
 	}
 }
-
-type fixtureSlackTransport func(*http.Request) (*http.Response, error)
-
-func (f fixtureSlackTransport) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
 
 type fixtureSlackSealer struct{}
 

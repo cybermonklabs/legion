@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -1761,7 +1762,7 @@ func TestARouteSearchRecordsTheHandlersTimeAndStatus(t *testing.T) {
 		ended := apitest.ServeSearch(handler, apitest.SearchAs(keywords("lighthouse tide"), "alice", agent))
 		after := time.Now()
 		release()
-		if ended.Code != http.StatusServiceUnavailable || !strings.Contains(ended.Body.String(), "SEARCH_TIMEOUT") {
+		if code, _ := testserver.RefusalOf(t, ended); ended.Code != http.StatusServiceUnavailable || code != apicode.SearchTimeout.V1Name() {
 			t.Fatalf("the search its bound ended answered %d %s, want 503 SEARCH_TIMEOUT", ended.Code, ended.Body.String())
 		}
 		record := requireRecord(t, "lighthouse tide", core.SearchOutcomeTimedOutForTest, http.StatusServiceUnavailable)
