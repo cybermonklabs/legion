@@ -129,7 +129,7 @@ test("unticking Other on a multiple-choice ask keeps the words for Ask back", as
   }
 });
 
-test("picked, written, then cleared: the words go as a reply on the ask and record no answer", async () => {
+test("picked, written, then cleared: the words go as a reply on the ask, record no answer, and leave no Selection cleared announcement", async () => {
   const user = userEvent.setup();
   const ask = openAsk();
   const replies: CreateCommentInput[] = [];
@@ -161,6 +161,11 @@ test("picked, written, then cleared: the words go as a reply on the ask and reco
     await user.click(box);
     await user.keyboard("I need the numbers before I choose.");
     await user.click(view.getByRole("button", { name: "Clear selection" }));
+    const live = view
+      .getByRole("radio", { name: /Ship/ })
+      .closest("fieldset")
+      ?.querySelector('[aria-live="polite"]');
+    expect(live).toHaveTextContent("Selection cleared.");
     await user.click(view.getByRole("button", { name: "Ask back" }));
 
     await waitFor(() => expect(replies).toHaveLength(1));
@@ -169,6 +174,10 @@ test("picked, written, then cleared: the words go as a reply on the ask and reco
       body: "I need the numbers before I choose.",
     });
     expect(answers).not.toHaveBeenCalled();
+    await waitFor(() =>
+      expect(view.getByRole("textbox", { name: /Ask a question back|Your answer/ })).toHaveValue("")
+    );
+    expect(live).toBeEmptyDOMElement();
   } finally {
     view.unmount();
     reads.mockRestore();

@@ -17,14 +17,21 @@ export function ClearSelection({
   onClear,
   palette,
   picked,
+  replied,
 }: {
   readonly held: boolean;
   readonly marks: TextMarks | undefined;
   readonly onClear: () => void;
   readonly palette: AskPalette;
   readonly picked: boolean;
+  readonly replied: number;
 }): ReactNode {
   const [cleared, setCleared] = useState(false);
+  const [repliedSeen, setRepliedSeen] = useState(replied);
+  if (replied !== repliedSeen) {
+    setRepliedSeen(replied);
+    setCleared(false);
+  }
   if (picked && cleared) setCleared(false);
   const clear = (event: MouseEvent<HTMLButtonElement>) => {
     focusFirstOption(event.currentTarget.closest("fieldset"));

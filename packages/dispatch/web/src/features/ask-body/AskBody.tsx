@@ -1087,6 +1087,7 @@ export function AskBody({
             onClear={clearChoice}
             palette={palette}
             picked={selected.length > 0 || otherSelected}
+            replied={clarification.isSuccess ? clarification.submittedAt : 0}
           />
         )}
       </fieldset>
