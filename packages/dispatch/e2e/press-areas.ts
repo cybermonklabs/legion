@@ -1,7 +1,7 @@
 import { expect, type Locator } from "@playwright/test";
 
 export async function expectClearPresses(controls: Locator, where: string): Promise<void> {
-  const read = await readPresses(controls);
+  const read = await readPresses(controls, { free: false });
   expect(read, `the controls read ${where}`).not.toHaveLength(0);
   for (const { face, faults, name, press } of read) {
     const size = `"${name}", ${face.width}x${face.height} px, ${where}`;
@@ -30,11 +30,16 @@ export function readPresses(
   controls: Locator,
   asked: {
     readonly cover?: string | undefined;
+    readonly free?: boolean;
     readonly least?: { readonly height: number; readonly width: number };
   } = {}
 ): Promise<PressRead[]> {
-  const reading = { cover: asked.cover, least: asked.least ?? TOUCH_PRESS };
-  return controls.evaluateAll((all, { cover, least }) => {
+  const reading = {
+    cover: asked.cover,
+    free: asked.free ?? true,
+    least: asked.least ?? TOUCH_PRESS,
+  };
+  return controls.evaluateAll((all, { cover, free: readsFree, least }) => {
     interface Area {
       readonly bottom: number;
       readonly left: number;
@@ -114,7 +119,6 @@ export function readPresses(
           above[x] = hit !== null && control.contains(hit) ? (above[x] ?? 0) + 1 : 0;
         }
         for (let from = 0; from < across; from += 1) {
-          if ((above[from - 1] ?? 0) >= (above[from] ?? 0)) continue;
           let height = Number.POSITIVE_INFINITY;
           for (let to = from; to < across && height > 0; to += 1) {
             height = Math.min(height, above[to] ?? 0);
@@ -180,7 +184,7 @@ export function readPresses(
       return {
         face: { height: Math.round(face.height), width: Math.round(face.width) },
         faults: [...faults],
-        free: freeOf(control, area),
+        free: readsFree ? freeOf(control, area) : { height: 0, width: 0 },
         name: nameOf(control),
         press: {
           height: Math.round(area.bottom - area.top),
