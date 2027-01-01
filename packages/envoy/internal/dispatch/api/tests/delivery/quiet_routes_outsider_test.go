@@ -52,7 +52,7 @@ func TestAnOutsiderFindsNoWordOfAPrivateProjectOnTheQuietDeliveryRoutes(t *testi
 	apitest.SeedPeople(t, rig.Database, "alice", "bob")
 	apitest.CreateTestProject(t, rig.Handler, "HUB", "VAULT")
 	apitest.SeedExec(t, rig.Database, "the repository the merge window serves", `insert into merge_window_repositories
-		(repo, default_branch, base_sha, required_checks, read_at) values ($1, 'main', 'base', $2, now())`, repo, []string{checknames.MergeWindowCheck})
+		(repo, default_branch, base_sha, required_checks, read_at, github_readiness_complete_at) values ($1, 'main', 'base', $2, now(), now())`, repo, []string{checknames.MergeWindowCheck})
 	for _, pull := range []struct {
 		number                int
 		project, issue, title string

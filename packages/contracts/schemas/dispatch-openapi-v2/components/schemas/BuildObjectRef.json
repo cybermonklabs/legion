@@ -1,0 +1,26 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "generation": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "name": {
+      "type": "string"
+    },
+    "sha256": {
+      "type": "string"
+    },
+    "size": {
+      "format": "int64",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "name",
+    "generation",
+    "size",
+    "sha256"
+  ],
+  "type": "object"
+}

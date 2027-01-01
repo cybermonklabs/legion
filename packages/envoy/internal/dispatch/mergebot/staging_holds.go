@@ -1,19 +1,22 @@
 package mergebot
 
-import "context"
+import (
+	"context"
+	"slices"
+)
 
 type StagingHoldReader interface {
 	StagingHold(context.Context, string, []Member) (StagingHold, error)
 	StagingUnitHold(context.Context, string, []Member) (StagingHold, error)
-	StagingCooldown(context.Context, string, []Member) (StagingCooldown, error)
-	StagingUnitCooldown(context.Context, string, []Member) (StagingCooldown, error)
+	StagingMemberCooldowns(context.Context, string, []Member) (map[int]StagingCooldown, error)
 }
 
 type StagingMemberHold struct {
-	Members  []Member
-	History  StagingHold
-	Whole    bool
-	Cooldown StagingCooldown
+	Members   []Member
+	History   StagingHold
+	Whole     bool
+	OneMember bool
+	Cooldown  StagingCooldown
 }
 
 func (h StagingMemberHold) blocks(base string, cooldowns bool) bool {
@@ -44,12 +47,8 @@ func ReadStagingHolds(ctx context.Context, source StagingHoldReader, repo string
 		return nil, err
 	}
 	var holds []StagingMemberHold
-	cooldown, err := source.StagingCooldown(ctx, repo, members)
-	if err != nil {
-		return nil, err
-	}
-	if whole.Count > 0 || cooldown.Active {
-		holds = append(holds, StagingMemberHold{Members: members, History: whole, Cooldown: cooldown, Whole: true})
+	if whole.Count > 0 {
+		holds = append(holds, StagingMemberHold{Members: members, History: whole, Whole: true})
 	}
 	for _, unit := range StagingUnits(members) {
 		for n := range len(unit) {
@@ -58,13 +57,18 @@ func ReadStagingHolds(ctx context.Context, source StagingHoldReader, repo string
 			if err != nil {
 				return nil, err
 			}
-			cooldown, err := source.StagingUnitCooldown(ctx, repo, prefix)
-			if err != nil {
-				return nil, err
+			if h.Count > 0 {
+				holds = append(holds, StagingMemberHold{Members: prefix, History: h})
 			}
-			if h.Count > 0 || cooldown.Active {
-				holds = append(holds, StagingMemberHold{Members: prefix, History: h, Cooldown: cooldown})
-			}
+		}
+	}
+	cooldowns, err := source.StagingMemberCooldowns(ctx, repo, members)
+	if err != nil {
+		return nil, err
+	}
+	for _, m := range members {
+		if cooldown := cooldowns[m.Number]; cooldown.Active {
+			holds = append(holds, StagingMemberHold{Members: []Member{m}, Cooldown: cooldown, OneMember: true})
 		}
 	}
 	return holds, nil
@@ -92,19 +96,29 @@ func splitByStagingHolds(members []Member, base string, holds []StagingMemberHol
 			return nil, blocked
 		}
 	}
-	var blocked map[int]StagingMemberHold
+	blocked := map[int]StagingMemberHold{}
 	for _, unit := range StagingUnits(members) {
 		for _, h := range holds {
-			if h.Whole || !h.blocks(base, cooldowns) || len(h.Members) > len(unit) || !sameStagingMembers(h.Members, unit[:len(h.Members)]) {
+			if h.Whole || h.OneMember || !h.blocks(base, cooldowns) || len(h.Members) > len(unit) || !sameStagingMembers(h.Members, unit[:len(h.Members)]) {
 				continue
-			}
-			if blocked == nil {
-				blocked = map[int]StagingMemberHold{}
 			}
 			for _, m := range unit {
 				blocked[m.Number] = h
 			}
 			break
+		}
+	}
+	for _, m := range members {
+		if _, held := blocked[m.Number]; held {
+			continue
+		}
+		i := slices.IndexFunc(holds, func(h StagingMemberHold) bool {
+			return h.OneMember && h.blocks(base, cooldowns) && sameStagingMembers(h.Members, []Member{m})
+		})
+		if i >= 0 {
+			blocked[m.Number] = holds[i]
+		} else if h, held := blocked[m.Lower]; held {
+			blocked[m.Number] = h
 		}
 	}
 	if len(blocked) == 0 {

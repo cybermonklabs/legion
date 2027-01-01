@@ -238,6 +238,7 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20261225163003_delivery_views_security_invoker":                     {},
 		"20261225163004_request_projection_owners":                           {},
 		"20261225163005_role_for_build_function":                             {},
+		"20261230110130_merge_bot_staging_departure_issues":                  {},
 		"20261225163012_ci_repair_needs_security_invoker":                    {},
 		"20261225163013_ci_lane_serving_security_invoker":                    {},
 		"20261225163014_pull_request_serving_window_checks_security_invoker": {},
@@ -280,6 +281,7 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20261230170000_comments_direct_posts": {
 			"comments": {"AccessExclusiveLock"},
 		},
+		"20261230231800_merge_window_repairs_read_owed": {},
 		"20261231110458_graph_tuples_person_nodes_in": {
 			"graph_tuples": {"ShareUpdateExclusiveLock"},
 		},
