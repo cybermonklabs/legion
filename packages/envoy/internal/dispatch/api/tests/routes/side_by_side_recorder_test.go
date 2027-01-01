@@ -304,7 +304,7 @@ func TestTheRecordingNamesThePartsItsServerIsBuiltWithout(t *testing.T) {
 			t.Errorf("a server without %s names %q as unset", part, bare)
 		}
 	}
-	for _, held := range []string{"Admins", "Docs", "Store", "Clock", "SearchHedgeAfter"} {
+	for _, held := range []string{"Admins", "Docs", "Store", "Clock", "EmbedKeepWarmInterval"} {
 		if slices.Contains(bare, held) {
 			t.Errorf("a server names %s among what it has unset, %q", held, bare)
 		}

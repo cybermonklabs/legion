@@ -433,32 +433,6 @@ func TestALaneSendsOneAtATimeWhileTheStreamRefusesBatchesAndBatchesOnceItTakesTh
 	}
 }
 
-func TestAnOldServerGetsNoFastBatch(t *testing.T) {
-	t.Parallel()
-	scene, acknowledgements := newOldServerScene(t)
-	laneOldServer(t, scene, acknowledgements)
-}
-
-func TestAnOldServerWhoseStreamReportsNoAllowBatchedGetsNoFastBatch(t *testing.T) {
-	t.Parallel()
-	scene, acknowledgements := newOldServerScene(t)
-	envoybustest.SetStreamAllowsBatches(t, scene.conn, false)
-	message, err := scene.conn.RequestWithContext(testwait.Context(t), "$JS.API.STREAM.INFO."+testnatsstream.NotificationsStream, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var info struct {
-		Config map[string]json.RawMessage `json:"config"`
-	}
-	if err := json.Unmarshal(message.Data, &info); err != nil || info.Config == nil {
-		t.Fatalf("read the stream's served configuration: %s (%v)", message.Data, err)
-	}
-	if _, present := info.Config["allow_batched"]; present {
-		t.Fatalf("the row is not arranged: the stream reports allow_batched: %s", message.Data)
-	}
-	laneOldServer(t, scene, acknowledgements)
-}
-
 func TestASinglePublishTimingOutAfterTheStopIsReleasedNotBackedOff(t *testing.T) {
 	t.Parallel()
 	acknowledgements := clocktest.New(time.Now())

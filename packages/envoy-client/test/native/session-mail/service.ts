@@ -91,6 +91,7 @@ export class SessionService {
             replacedWords: new Map(),
             emptyLooks: new Map(),
             holds: {},
+            reading: new Map(),
             serial: 0,
             connectionSerial: 0,
             noticeSerial: 0,
