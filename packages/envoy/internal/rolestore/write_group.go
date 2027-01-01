@@ -137,8 +137,10 @@ func (w groupWriter) change(ctx context.Context, key string, change GroupChange)
 	}
 	record.LeasesLostAt, record.RestoredAt = change.LeasesLostAt, change.RestoredAt
 	for _, stored := range state.read {
-		record.LeasesLostAt = rolelease.Latest(record.LeasesLostAt, stored.Group.LeasesLostAt)
-		record.RestoredAt = rolelease.Latest(record.RestoredAt, stored.Group.RestoredAt)
+		for _, had := range [...]roles.Group{stored.Group, stored.Read} {
+			record.LeasesLostAt = rolelease.Latest(record.LeasesLostAt, had.LeasesLostAt)
+			record.RestoredAt = rolelease.Latest(record.RestoredAt, had.RestoredAt)
+		}
 	}
 	return w.write(ctx, state, record, change.Number)
 }
@@ -165,7 +167,7 @@ func (s groupState) anew(change GroupChange) (roles.Group, error) {
 		return roles.Group{}, err
 	}
 	for _, stored := range s.read {
-		if !stored.Group.StartedAt.IsZero() {
+		if !stored.Group.StartedAt.IsZero() || !stored.Read.StartedAt.IsZero() {
 			return roles.Group{}, fmt.Errorf("one of the two records of %s comes from a move, and the next start of the program that moves the group repairs it", s.key)
 		}
 	}
@@ -233,7 +235,7 @@ func (w groupWriter) look(ctx context.Context, key string) (groupState, error) {
 func (w groupWriter) write(ctx context.Context, state groupState, record roles.Group, number uint64) (GroupWrite, error) {
 	record.Number = uint64(w.now().Unix())
 	for _, stored := range state.read {
-		record.Number = max(record.Number, stored.Group.Number+1)
+		record.Number = max(record.Number, stored.Group.Number+1, stored.Read.Number+1)
 	}
 	if number != 0 && number < record.Number {
 		return GroupWrite{}, fmt.Errorf("number %d is too low for the record of %s, which gets %d without it", number, state.key, record.Number)

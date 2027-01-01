@@ -91,6 +91,9 @@ func open(ctx context.Context, conn, calls *nats.Conn, seen *Seen, signals *role
 // (topology.RoleGroupKeysMetadataKey).
 var ErrGroupsUnwritten = errors.New("has no records of the groups yet")
 
+// ErrGroupCovered says that a value that is no record lies over the last good record of a group, which still counts.
+var ErrGroupCovered = errors.New("a value that is no record lies over the last good one")
+
 func unfit(bucket string, config jetstream.StreamConfig) error {
 	if bucket == bus.RoleGroupsBucket && config.Metadata[topology.RoleGroupKeysMetadataKey] == topology.RoleGroupKeysUnwritten {
 		return fmt.Errorf("bucket %s %w, and whoever installs it still has to write them (%s is %s)",

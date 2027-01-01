@@ -240,6 +240,10 @@ func serviceGrant(entry config.NATSService) natsgrant.Permissions {
 		return natsgrant.CatchupStore()
 	case config.NATSCatchupAnswer:
 		return natsgrant.CatchupAnswer()
+	case config.NATSFanout:
+		return natsgrant.Fanout()
+	case config.NATSFanoutAnswer:
+		return natsgrant.FanoutAnswer()
 	case config.NATSCaptureRead:
 		return natsgrant.CaptureRead()
 	case config.NATSRoleStorage:
@@ -289,6 +293,8 @@ func ownerOf(entry config.NATSService) natsgrant.ConsumerOwner {
 		return natsgrant.OSSVFindConsumersOwner()
 	case config.NATSTopology:
 		return natsgrant.TopologyOwner()
+	case config.NATSFanout:
+		return natsgrant.FanoutOwner()
 	default:
 		return natsgrant.ConsumerOwner{}
 	}
@@ -318,6 +324,8 @@ func familiesOf(kind config.NATSServiceKind) natsgrant.FamilyGrant {
 func longestLogin(kind config.NATSServiceKind) time.Duration {
 	switch kind {
 	case config.NATSRoleService, config.NATSRoleStorage, config.NATSCatchupStore, config.NATSCatchupAnswer:
+		return natsgrant.MailLoginLife
+	case config.NATSFanout, config.NATSFanoutAnswer:
 		return natsgrant.MailLoginLife
 	default:
 		return longestServiceToken
@@ -504,7 +512,7 @@ func guard(account string, d Decision) *Refusal {
 	if system && natsgrant.IsConnectionCut(d.Grant) {
 		return nil
 	}
-	if entry, named := natsgrant.NamesSystemSubject(d.Grant); named && !(census && system) {
+	if entry, named := natsgrant.NamesSystemSubject(d.Grant); named && !(census && system) && !natsgrant.IsTopology(d.Grant) {
 		return refuse(labelSystemSubject, "grant names a system subject: "+entry)
 	}
 	if system && !census {
