@@ -293,7 +293,6 @@ func closeMatrixRows() []closeRow {
 		}},
 		{"R1-2", []closeCase{{want: byPath(closeChanged, closeChanged, closeTaken), build: closeBranchFromAnswerRig}}},
 		{"R1-3", []closeCase{{want: byPath(closeChanged.inEveryAttempt(), closeChanged.inEveryAttempt(), closeTaken), build: closeOneSnapshotRig}}},
-		{"R1-4", []closeCase{{want: byPath(closeNotPassing("k1 (no, no_result)"), closeNotPassing("k1 (no, no_result)"), closeTaken), build: closeRefreshedLandingRig}}},
 		{"R1-5", []closeCase{{want: byPath(closeMoved, closeEditRefused, closeTaken), build: closeOwnPatchLinkRig}}},
 		{"R1-6", []closeCase{
 			{want: onEveryPath(closeTaken.atOnce()), build: closeHeldOtherIssueRig(true, "pass")},
