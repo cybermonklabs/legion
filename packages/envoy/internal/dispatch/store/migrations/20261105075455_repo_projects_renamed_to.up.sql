@@ -1,8 +1,0 @@
--- replaces: 20261105075455_repo_projects_renamed_to.up.sql sha256:dc96d18c7ec520c14cb571208d6ff778dd8f7df85dfe70db0ef408770f07cde5
--- replaces: 20261105075455_repo_projects_renamed_to.up.sql sha256:ce73196de02cd3b41c0f57ab1a89c9d03b80145ce7d39b617df9c040faa7fc24
--- replaces: 20261105075455_repo_projects_renamed_to.up.sql sha256:575309776e727e9b35e8991025c3de96cf2914f4a67d7ea0d1820f0a9383450d
--- replaces: 20261105075455_repo_projects_renamed_to.up.sql sha256:9bc0d7b08e6532862f013e0b38c7950b84cd4940846c881fca776d92c7812ab3
--- replaces: 20261105075455_repo_projects_renamed_to.up.sql sha256:cd20a6de65d35b156e94b1996f1364a29067bf3cd86f51f9aa8de3dd7cc145ab
-alter table repo_projects
-  add column renamed_to text
-  check (renamed_to is null or renamed_to <> repo);

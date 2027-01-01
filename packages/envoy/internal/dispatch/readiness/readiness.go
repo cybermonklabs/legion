@@ -4,15 +4,18 @@ package readiness
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 	"sync"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
 const (
+	PassMovedPostWritersCopy        = "moved-post-writers-copy"
 	PassWorkflowStepOrderFill       = "workflow-step-order-fill"
 	PassWorkflowTaskAttemptKeysFill = "workflow-task-attempt-keys-fill"
 	PassParentStatusRepair          = "parent-status-repair"
@@ -32,7 +35,7 @@ type Build struct {
 	ParentStatusRepair bool
 }
 
-// Report lists every missing prerequisite in migration and pass order.
+// Report lists every missing prerequisite: the migrations of the build, those that its baseline covers, then the passes.
 type Report struct{ Missing []string }
 
 func (r Report) Ready() bool { return len(r.Missing) == 0 }
@@ -107,10 +110,13 @@ func Check(ctx context.Context, pool *store.Pool, build Build) (Report, error) {
 	}
 	var report Report
 	for _, migration := range migrations {
-		if _, ok := recorded[migration.Version]; !ok {
+		if !recorded[migration.Version] {
 			// Name already includes the version, including the leading zeros of numbered files.
 			report.Missing = append(report.Missing, "migration "+strings.TrimSuffix(migration.Name, ".up.sql"))
 		}
+	}
+	for _, version := range pgmigrate.MissingCovers(migrations, recorded) {
+		report.Missing = append(report.Missing, "migration "+strconv.Itoa(version))
 	}
 
 	for _, pass := range [...]struct {
@@ -118,6 +124,11 @@ func Check(ctx context.Context, pool *store.Pool, build Build) (Report, error) {
 		args               []any
 		skip               bool
 	}{
+		// The pass that met a time limit leaves its row open and no receipt. Nothing that the server does needs what is left.
+		{name: PassMovedPostWritersCopy, table: "release_pass_receipts",
+			query: `select exists (select 1 from public.release_pass_receipts where pass = $1 and build = $2)
+				or exists (select 1 from public.key_fills where table_name = $3 and done_at is null)`,
+			args: []any{PassMovedPostWritersCopy, build.ReleaseBuild, store.MovedPostWritersStep}},
 		{name: PassWorkflowStepOrderFill, table: "workflow_step_fill",
 			query: `select exists (select 1 from public.workflow_step_fill where singleton and done)`},
 		{name: PassWorkflowTaskAttemptKeysFill, table: "workflow_task_attempt_keys_fill",
@@ -158,7 +169,7 @@ func Check(ctx context.Context, pool *store.Pool, build Build) (Report, error) {
 	return report, nil
 }
 
-func recordedVersions(ctx context.Context, q store.Queryer) (map[int]struct{}, error) {
+func recordedVersions(ctx context.Context, q store.Queryer) (map[int]bool, error) {
 	if exists, err := tableExists(ctx, q, "schema_migrations"); err != nil || !exists {
 		return nil, err
 	}
@@ -166,10 +177,10 @@ func recordedVersions(ctx context.Context, q store.Queryer) (map[int]struct{}, e
 	if err != nil {
 		return nil, fmt.Errorf("read recorded migration versions: %w", err)
 	}
-	recorded := make(map[int]struct{})
+	recorded := make(map[int]bool)
 	var version int
 	if _, err := pgx.ForEachRow(rows, []any{&version}, func() error {
-		recorded[version] = struct{}{}
+		recorded[version] = true
 		return nil
 	}); err != nil {
 		return nil, fmt.Errorf("read recorded migration versions: %w", err)

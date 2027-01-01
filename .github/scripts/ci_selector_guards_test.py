@@ -520,6 +520,21 @@ class RequiredTest(RequiredFixture):
             with self.subTest(changed=changed):
                 self.assertEqual(expected, selector['related_targets']({changed}, definitions, set(), False))
                 self.assertEqual(bool(expected), selector['changes_envoy_module']({changed}))
+        order = {'packages/envoy/checks/subject-order'}
+        self.assertEqual(set(), selector['related_targets'](order, definitions, set(), False))
+        self.assertTrue(selector['changes_envoy_module'](order))
+
+    def test_a_change_of_a_release_list_selects_the_import_checks_alone(self):
+        order = 'packages/envoy/checks/subject-order'
+        for package in ('packages/envoy/checks/dead-code', order, 'docs/site'):
+            self.write(package + '/BUILD.bazel')
+        self.base = self.commit()
+        self.write('.github/go-release-targets.json')
+        head = self.commit()
+        check = f'//{order}:subject_order_test'
+        rows = f'source file //:BUILD.bazel\nsource file //{order}:BUILD.bazel\nsh_test rule {check}\n'
+        self.comparison(rows)
+        self.assertEqual([check], self.select(head, rows).stdout.splitlines())
 
     def test_a_change_of_dispatchs_document_or_of_the_daemon_selects_the_document_test(self):
         related = runpy.run_path(str(SCRIPT))['related_targets']
@@ -549,6 +564,33 @@ class RequiredTest(RequiredFixture):
         ):
             with self.subTest(package=package):
                 self.assertEqual(expected, related({package}, definitions, set(), False))
+
+    def test_a_program_of_scripts_e2e_selects_the_type_check_that_compiles_it(self):
+        self.write('.git/info/exclude', '/base\n/query\n/results\n')
+        self.write('scripts/e2e/lib/BUILD.bazel')
+        for name in ('program.ts', 'program.sh', 'testdata/program.ts'):
+            self.write('scripts/e2e/' + name)
+        self.base = self.commit()
+        own = 'source file //scripts:BUILD\nsh_test rule //scripts:bun_test\n'
+        compiled = own + 'source file //scripts/e2e/lib:BUILD.bazel\n'
+        compiled += ''.join(f'sh_test rule //scripts/e2e/lib:{name}\n' for name in ('bun_test', 'typecheck'))
+        workspace = self.comparison('')
+        for name, text, rows, checks in (
+            ('program.ts', 'changed', compiled, ['//scripts/e2e/lib:typecheck']),
+            ('program.ts', None, compiled, ['//scripts/e2e/lib:typecheck']),
+            ('added.ts', 'new', compiled, ['//scripts/e2e/lib:typecheck']),
+            ('program.sh', 'changed', own, []),
+            ('testdata/program.ts', 'changed', own, []),
+        ):
+            with self.subTest(name=name, text=text):
+                self.git('checkout', '-q', '--detach', self.base)
+                if text is None:
+                    (self.root / 'scripts/e2e' / name).unlink()
+                else:
+                    self.write('scripts/e2e/' + name, text)
+                self.results(rows, path=workspace / 'results')
+                self.assertEqual(checks + ['//scripts:bun_test'],
+                                 self.select(self.commit(), rows).stdout.splitlines())
 
     def test_a_change_of_an_api_handler_selects_the_two_tests_that_render_the_documents_from_it(self):
         handlers = 'packages/envoy/internal/dispatch/api/checks'

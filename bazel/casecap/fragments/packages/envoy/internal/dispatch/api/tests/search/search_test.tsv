@@ -14,10 +14,6 @@
 ["TestAFilteredProjectScopedSearchFindsItsMessagesPastThatCrowd"]	300
 ["TestAFullSearchReadsItsKeywordCandidatesWhileItsQueryIsEmbedded"]	300
 ["TestAFullSearchWhoseEmbeddingFailsAfterItsReadAnswersByKeywordsFromThatRead"]	300
-["TestAHedgedSearchGivesItsKeywordStatementTheSecondsTheFallbackAfterTheBoundCutsOff"]	300
-["TestAHedgedSearchWhoseMeaningAnswersAfterTheHedgeAnswersInFullAndCancelsItsKeywordRead"]	300
-["TestAHedgedSearchWhoseMeaningStatementAnswersFirstRunsNoSecondStatement"]	300
-["TestAHedgedSearchWhoseMeaningStatementRunsOutAnswersItsKeywordHitsWithinItsBound"]	300
 ["TestAKeywordDocumentAndCommentRankWhereMainRanksThemAboveMessagesNearInMeaning"]	300
 ["TestAKeywordDocumentHitNamesItsNearestWindowsBlock"]	300
 ["TestALongBlocksTailIsFoundByMeaning"]	300
@@ -47,11 +43,11 @@
 ["TestASearchAnswersWhenItsRecordCannotBeStored"]	300
 ["TestASearchAtACutAnswersAParagraphWhosePhraseNoItemHeldWithNothing"]	300
 ["TestASearchAtACutGivesItsKeywordFallbackTheSecondsOneSecondCutsOff"]	300
-["TestASearchAtACutKeepsItsSplitOnAServerThatHedges"]	300
 ["TestASearchAtACutReadsALowercaseOrAsAWord"]	300
 ["TestASearchAtACutReadsEachItemAsItStoodThen"]	300
 ["TestASearchAtACutTheFillHasNotReachedIsRefused"]	300
 ["TestASearchAtACutWhoseMeaningStatementEndsAnswersItsKeywordHitsAtTheCutWithinItsBound"]	300
+["TestASearchFallsBackToItsKeywordsAfterItsBound"]	300
 ["TestASearchHitIsReadWithTheLastFreeSentinelPairAndAloneWhereNoneIsFree"]	300
 ["TestASearchItsClientLeavesDuringItsBM25ReadNamesItsShape"]	300
 ["TestASearchNarrowedByMoreThanItsProjectsReadsNarrow"]	300
@@ -79,7 +75,6 @@
 ["TestASearchWhoseEmbeddingOutlastsItsBoundAnswersByKeywordsFromItsReadWithinTheBound"]	300
 ["TestASearchWhoseMeaningStatementTimedOutRecordsItsKeywordFallback"]	300
 ["TestASearchWithNoConditionRunsTheReadBefore"]	300
-["TestASearchWithNoHedgeFallsBackAfterTheBound"]	300
 ["TestASnippetKeepsASourceTheSplitWouldReadAsATag"]	300
 ["TestASnippetMarksAWordInsideAJoinedName"]	300
 ["TestASnippetThatMarksAWordIsNotCutAgain"]	300
