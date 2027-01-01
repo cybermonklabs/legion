@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -13,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sjawhar/envoy/cipherclient"
 	"github.com/sjawhar/legion/daemon/internal/lookpath"
 	"github.com/sjawhar/legion/daemon/internal/rolefile"
 	"github.com/sjawhar/legion/daemon/internal/shim"
@@ -30,6 +32,8 @@ const (
 	agentSecretsTokenDirName   = "agent-secrets-token"
 	agentSecretsBinary         = "agent-secrets"
 	agentSecretsEnrollmentFile = "enrollment"
+	dispatchURLVariable        = "DISPATCH_URL"
+	besideKeyBytes             = 64 * 1024
 	agentSecretsKeygenBound    = 30 * time.Second
 	agentSecretsRenewDelay     = 5 * time.Second
 	agentSecretsRefusedExit    = 76
@@ -48,8 +52,9 @@ const (
 // run and knows that run's generation. A run of today's way has none, and every method of a login
 // that is nil answers as the run that gives none.
 //
-// Open comes before the program starts. It runs agent-secrets keygen as the role, reads the pod's
-// projected token, and answers the environment that the program is started with.
+// Open comes before the program starts. It writes the addresses that the launcher sends the run's
+// reports with (dispatchLogin), runs agent-secrets keygen as the role, reads the pod's projected token,
+// and answers the environment that the program is started with.
 //
 // Identity is what the launcher tells the daemon in the child's state, with the pod's token read
 // anew. It is nil before Open and in a pod that is not enrolled.
@@ -69,6 +74,7 @@ type AgentLogin struct {
 	roleKeyDir string
 	keyDir     string
 	tokenFile  string
+	login      dispatchLogin
 	providers  string
 	env        []string
 	commands   roleCommands
@@ -98,12 +104,16 @@ func NewAgentLogin(m *manager, command shimwire.LauncherStart) *AgentLogin {
 		generation: command.Generation,
 		binary:     agentSecretsOn(path),
 		roleKeyDir: shimwire.EnvValue(command.Env, agentSecretsKeyDirVariable),
-		keyDir:     onRealRoot(cmp.Or(m.cfg.RolesDir, m.cfg.fixedRoot()), roleKeyDirOf(m.cfg, m.role)),
+		keyDir:     roleKeyDirHere(m.cfg, m.role),
 		tokenFile:  podTokenFileOf(m.cfg),
-		providers:  command.Agent.ProviderEnvDir,
-		commands:   m,
-		logf:       m.logf,
-		after:      time.After,
+		login: dispatchLogin{
+			Dispatch:     shimwire.EnvValue(command.Env, dispatchURLVariable),
+			AgentSecrets: shimwire.EnvValue(command.Env, cipherclient.BrokerURLVar),
+		},
+		providers: command.Agent.ProviderEnvDir,
+		commands:  m,
+		logf:      m.logf,
+		after:     time.After,
 	}
 }
 
@@ -117,6 +127,10 @@ func roleKeyDirOf(cfg Config, role string) string {
 		return filepath.Join(cfg.fixedRoot(), RoleAgentSecretsDir)
 	}
 	return brokerKeysForSlot(cfg.RolesDir, role)
+}
+
+func roleKeyDirHere(cfg Config, role string) string {
+	return onRealRoot(cmp.Or(cfg.RolesDir, cfg.fixedRoot()), roleKeyDirOf(cfg, role))
 }
 
 func podTokenFileOf(cfg Config) string {
@@ -138,6 +152,9 @@ func (l *AgentLogin) Open(ctx context.Context, env []string) ([]string, error) {
 		return nil, err
 	}
 	if l.roleKeyDir != "" {
+		if err := l.writeDispatchLogin(); err != nil {
+			return nil, err
+		}
 		if err := l.keygen(run); err != nil {
 			return nil, err
 		}
@@ -162,6 +179,15 @@ func (l *AgentLogin) opening(ctx context.Context, env []string) (context.Context
 	l.env = env
 	l.ended.Add(1)
 	return l.run, nil
+}
+
+func (l *AgentLogin) writeDispatchLogin() error {
+	l.login.Made = time.Now().UTC().Truncate(time.Millisecond) // As the saved_at of a report has it.
+	login, err := json.Marshal(l.login)
+	if err != nil {
+		return err
+	}
+	return writeBesideKey(l.keyDir, dispatchLoginFile, string(login))
 }
 
 func (l *AgentLogin) keygen(ctx context.Context) error {
@@ -246,7 +272,7 @@ func (l *AgentLogin) enrol(enrollmentID string, generation uint64) error {
 	if err := l.held(generation); err != nil {
 		return err
 	}
-	if err := writeAgentSecretsEnrollment(l.keyDir, enrollmentID); err != nil {
+	if err := writeBesideKey(l.keyDir, agentSecretsEnrollmentFile, enrollmentID); err != nil {
 		return err
 	}
 	if l.enrollment == enrollmentID {
@@ -337,26 +363,40 @@ func (l *AgentLogin) held(generation uint64) error {
 	return nil
 }
 
-func writeAgentSecretsEnrollment(dir, id string) error {
-	written := filepath.Join(dir, agentSecretsEnrollmentFile)
+func readBesideKey(dir, file string) ([]byte, error) {
+	directory, err := rolefile.OpenDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	defer directory.Close()
+	opened, err := rolefile.OpenRegular(int(directory.Fd()), file, filepath.Join(dir, file), unix.O_RDONLY, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer opened.Close()
+	return rolefile.ReadBounded(opened, opened.Name(), besideKeyBytes)
+}
+
+func writeBesideKey(dir, file, content string) error {
+	written := filepath.Join(dir, file)
 	directory, err := rolefile.OpenDir(dir)
 	if err != nil {
 		return fmt.Errorf("write %s: %w", written, err)
 	}
 	defer directory.Close()
 	dirfd := int(directory.Fd())
-	temporary, err := rolefile.CreateTemp(dirfd, dir, agentSecretsEnrollmentFile+".tmp.")
+	temporary, err := rolefile.CreateTemp(dirfd, dir, file+".tmp.")
 	if err != nil {
 		return fmt.Errorf("write %s: %w", written, err)
 	}
 	name := filepath.Base(temporary.Name())
-	_, writeErr := temporary.WriteString(id + "\n")
+	_, writeErr := temporary.WriteString(content + "\n")
 	closeErr := temporary.Close()
 	if err := errors.Join(writeErr, closeErr); err != nil {
 		_ = rolefile.Unlinkat(dirfd, name, 0)
 		return fmt.Errorf("write %s: %w", written, err)
 	}
-	if err := unix.Renameat(dirfd, name, dirfd, agentSecretsEnrollmentFile); err != nil {
+	if err := unix.Renameat(dirfd, name, dirfd, file); err != nil {
 		_ = rolefile.Unlinkat(dirfd, name, 0)
 		return fmt.Errorf("write %s: %w", written, &os.LinkError{Op: "rename", Old: temporary.Name(), New: written, Err: err})
 	}
