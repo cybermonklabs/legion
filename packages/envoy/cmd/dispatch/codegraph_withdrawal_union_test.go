@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -69,6 +70,7 @@ type unionRig struct {
 	indexes    map[string][]byte
 	denied     map[string]bool // buckets whose index read the fake storage refuses before any byte
 	indexReads map[string]int
+	gitHub     []string // every request the fake GitHub received; it refuses each one
 }
 
 func unionEntry(generation, commit string, sequence int64, withdrawn bool) map[string]any {
@@ -199,27 +201,15 @@ func newUnionRig(t *testing.T, west, central []byte) *unionRig {
 	}
 	t.Cleanup(func() { _ = client.Close() })
 
-	// GitHub's branch activity: the branch was created at unionOldCommit two hours ago, and
-	// the head was pushed unionPushAge ago. A base at the head has no lag; a base at
-	// unionOldCommit lags by unionPushAge.
+	// The scheduler reads nothing from GitHub (ruling 213 item 9): the fake GitHub records each
+	// request and refuses it.
 	gitHub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rig.mu.Lock()
+		rig.gitHub = append(rig.gitHub, r.Method+" "+r.URL.Path)
+		rig.mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
-		const repository = "/repos/example/private-repo/"
-		switch {
-		case r.URL.Path == repository+"activity":
-			asOf := time.Now().UTC()
-			_ = json.NewEncoder(w).Encode([]map[string]string{
-				{"ref": "refs/heads/main", "activity_type": "push", "before": unionOldCommit, "after": receiptCommit, "timestamp": asOf.Add(-unionPushAge).Format(time.RFC3339)},
-				{"ref": "refs/heads/main", "activity_type": "branch_creation", "before": strings.Repeat("0", 40), "after": unionOldCommit, "timestamp": asOf.Add(-2 * time.Hour).Format(time.RFC3339)},
-			})
-		case r.URL.Path == repository+"compare/"+unionOldCommit+"..."+receiptCommit:
-			_, _ = fmt.Fprint(w, `{"status":"ahead"}`)
-		case r.URL.Path == repository+"compare/"+receiptCommit+"..."+unionOldCommit:
-			_, _ = fmt.Fprint(w, `{"status":"behind"}`)
-		default:
-			t.Errorf("unexpected GitHub request %s", r.URL)
-			http.NotFound(w, r)
-		}
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = fmt.Fprint(w, `{"message":"the fixture refuses every GitHub request"}`)
 	}))
 	t.Cleanup(gitHub.Close)
 	reader, err := githubapp.NewRepositoryReader(gitHub.URL, func(context.Context, string, string) (string, int64, time.Time, error) {
@@ -315,6 +305,13 @@ func (rig *unionRig) takeReads() (west, central, observations int) {
 	observations, rig.ports.observations = rig.ports.observations, 0
 	rig.ports.mu.Unlock()
 	return west, central, observations
+}
+
+// gitHubRequests is every request the fake GitHub has received.
+func (rig *unionRig) gitHubRequests() []string {
+	rig.mu.Lock()
+	defer rig.mu.Unlock()
+	return slices.Clone(rig.gitHub)
 }
 
 // Ruling 196: Central's index withdraws the generation that West lists as its newest. The

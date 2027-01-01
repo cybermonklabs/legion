@@ -35,9 +35,11 @@ func TestFetchProbeSealsBeforeCreateAndReusesAfterRestart(t *testing.T) {
 		}
 		var stored JobRequest
 		requireOK(t, f.db.QueryRow(f.ctx, `select request from codegraph_attempts where job_name = $1`, request.Name).Scan(&stored))
-		if stored.Name != job || stored.RunID != runID || stored.ChainID != chainID || stored.Target != commitA ||
+		// The probe reads no head: it sends no commit and fetches the default branch, as a
+		// direct-route first attempt does (ruling 213 item 9).
+		if stored.Name != job || stored.RunID != runID || stored.ChainID != chainID || stored.Target != "" ||
 			stored.Worker != "worker-1" || stored.ComputeClass != "pinned-class" || stored.ExpectedCluster != "pinned-cluster" ||
-			request.Target != stored.Target || request.ComputeClass != stored.ComputeClass || request.ExpectedCluster != stored.ExpectedCluster {
+			request.Target != "" || request.Source.DefaultBranch != "main" || request.ComputeClass != stored.ComputeClass || request.ExpectedCluster != stored.ExpectedCluster {
 			t.Fatalf("manager received an unsealed or different Job: request=%+v stored=%+v", request, stored)
 		}
 	}
@@ -62,8 +64,8 @@ func TestFetchProbeSealsBeforeCreateAndReusesAfterRestart(t *testing.T) {
 	f.restart()
 	f.tick()
 	jobs := jobsOf(f.ports, KindFetchProbe, "")
-	if len(jobs) != 1 || jobs[0].Name != job || jobs[0].RunID != runID || jobs[0].Target != commitA || f.ports.probePrepareCalls != 2 {
-		t.Fatalf("restart did not reuse the committed seal: jobs=%+v preparation calls=%d", jobs, f.ports.probePrepareCalls)
+	if len(jobs) != 1 || jobs[0].Name != job || jobs[0].RunID != runID || jobs[0].Target != commitB || f.ports.probePrepareCalls != 2 {
+		t.Fatalf("restart did not reuse the committed seal, or the Job did not fetch the tip: jobs=%+v preparation calls=%d", jobs, f.ports.probePrepareCalls)
 	}
 	result := regionalSuccess()
 	result.Cluster = "pinned-cluster"
@@ -73,8 +75,9 @@ func TestFetchProbeSealsBeforeCreateAndReusesAfterRestart(t *testing.T) {
 	f.tick()
 	status, err = f.admin.FetchProbe(f.ctx, job)
 	requireOK(t, err)
-	if status.State != "done" || status.Outcome != "ok" || status.Result == nil || status.Result.Cluster != "pinned-cluster" || status.Result.GoogleAccount != "builder@example.invalid" {
-		t.Fatalf("receipt did not return the finished probe evidence: %+v", status)
+	if status.State != "done" || status.Outcome != "ok" || status.Result == nil || status.Result.Cluster != "pinned-cluster" || status.Result.GoogleAccount != "builder@example.invalid" ||
+		status.Result.Target != commitB || f.runTarget(job) != commitB {
+		t.Fatalf("receipt did not return the finished probe evidence and the commit its Job fetched: %+v run target %q", status, f.runTarget(job))
 	}
 	fresh, err := f.admin.EnqueueFetchProbe(f.ctx, testRepo, "worker-1")
 	requireOK(t, err)
@@ -121,7 +124,7 @@ func TestFetchProbeChecksSourceAgainAfterPreparation(t *testing.T) {
 			f.add(true, engineA)
 			job, err := f.admin.EnqueueFetchProbe(f.ctx, testRepo, "worker-1")
 			requireOK(t, err)
-			f.ports.onHead = func() {
+			f.ports.onProbePrepare = func() {
 				if change == "source disabled" {
 					requireOK(t, f.admin.RemoveSource(f.ctx, testRepo, true))
 					return

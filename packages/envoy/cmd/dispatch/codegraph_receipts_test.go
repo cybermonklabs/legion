@@ -448,10 +448,6 @@ type initializerReceiptPorts struct {
 	initializers []codegraphsched.JobRequest
 }
 
-func (*initializerReceiptPorts) Head(context.Context, codegraphsched.Source) (string, error) {
-	return receiptCommit, nil
-}
-
 func (*initializerReceiptPorts) RenderJob(codegraphsched.JobRequest) (json.RawMessage, error) {
 	return json.RawMessage(`{}`), nil
 }
@@ -516,7 +512,7 @@ func TestCodegraphMissingIndexDoesNotProveRetirementOrFreshness(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return f.backend.ObserveLag(t.Context(), chain, receiptCommit, states)
+		return f.backend.ObserveLag(t.Context(), chain, states)
 	}
 	if err := freshness(); err != nil || len(f.backend.metrics.lagSamples(true)) != 2 {
 		t.Fatalf("complete inventory did not produce two known eligibility samples: %v", err)

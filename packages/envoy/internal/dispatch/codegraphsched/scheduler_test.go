@@ -37,8 +37,10 @@ var (
 )
 
 type fakePorts struct {
-	head              string
-	onHead            func()
+	// head is the default branch's tip, as a builder Job's own fetch or the bundle fetch finds it.
+	head string
+	// onProbePrepare runs once, inside the next fetch probe preparation.
+	onProbePrepare func()
 	jobs              map[string]Job
 	results           map[string]*Result
 	indexes           map[string]*[2][]Entry
@@ -93,15 +95,6 @@ func (f *fakePorts) ReadSourceTarget(_ context.Context, request JobRequest) (Sou
 	return record, found, nil
 }
 
-func (f *fakePorts) Head(_ context.Context, _ Source) (string, error) {
-	head := f.head
-	if f.onHead != nil {
-		onHead := f.onHead
-		f.onHead = nil
-		onHead()
-	}
-	return head, nil
-}
 
 func (f *fakePorts) ReadSeedReceipts(context.Context, Chain) (SeedReceipts, error) {
 	if f.duringSeedRead != nil {
@@ -200,8 +193,13 @@ func (f *fakePorts) AdoptJob(_ context.Context, request JobRequest, _ func() err
 	return job, f.adoptErr
 }
 
-func (f *fakePorts) PrepareProbe(ctx context.Context, request JobRequest) (JobRequest, error) {
+func (f *fakePorts) PrepareProbe(_ context.Context, request JobRequest) (JobRequest, error) {
 	f.probePrepareCalls++
+	if f.onProbePrepare != nil {
+		prepare := f.onProbePrepare
+		f.onProbePrepare = nil
+		prepare()
+	}
 	if f.probePrepareErr != nil {
 		return JobRequest{}, f.probePrepareErr
 	}
@@ -210,9 +208,7 @@ func (f *fakePorts) PrepareProbe(ctx context.Context, request JobRequest) (JobRe
 	}
 	request.ComputeClass = "pinned-class"
 	request.ExpectedCluster = "pinned-cluster"
-	head, err := f.Head(ctx, request.Source)
-	request.Target = head
-	return request, err
+	return request, nil
 }
 
 func (f *fakePorts) RenderJob(request JobRequest) (json.RawMessage, error) {
@@ -243,9 +239,9 @@ func (f *fakePorts) CreateJob(ctx context.Context, request JobRequest, ownsLease
 	}
 	if buildKind(request.Kind) {
 		f.sent = append(f.sent, request)
-		if request.Bundle == nil && request.Target == "" {
-			request.Target = f.fetchSourceTarget(request)
-		}
+	}
+	if (buildKind(request.Kind) || request.Kind == KindFetchProbe) && request.Bundle == nil && request.Target == "" {
+		request.Target = f.fetchSourceTarget(request)
 	}
 	f.created = append(f.created, request)
 	job := Job{UID: request.Name + "-uid"}
@@ -546,7 +542,7 @@ func (f *fakePorts) RunResult(ctx context.Context, job JobRequest) (*Result, err
 		return nil, errors.New("bucket result read did not finish")
 	}
 	if result == nil || job.Kind != KindInitializeIndex {
-		if result != nil && buildKind(job.Kind) && job.Target == "" {
+		if result != nil && (buildKind(job.Kind) || job.Kind == KindFetchProbe) && job.Target == "" {
 			if record, found := f.sourceTargets[job.RunID]; found {
 				copied := *result
 				copied.Target = record.Commit
