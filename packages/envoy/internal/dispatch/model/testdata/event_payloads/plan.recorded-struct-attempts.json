@@ -16,8 +16,6 @@
         "state": "running"
       }
     ],
-    "changed": [
-      "tasks"
-    ]
+    "changed": ["tasks"]
   }
 }
