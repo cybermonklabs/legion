@@ -13,35 +13,19 @@ import (
 	"time"
 )
 
-// The rules of c-rehearsal-proof. Each step judges one part of rehearsal (1) from the records it
-// names, and a FAIL stands only on records that were read: an absence over a record that was not
-// read is UNKNOWN, and so is a fact whose only record the check text does not name.
-
 const (
-	// plantedFile is the file at the repository's root whose presence fails the proof repository's
-	// tests (t-test-repo (2)).
-	plantedFile = "fail-on-test-branch"
-	// landingWaitLimit is the bot's LandingWaitLimit: a member whose facts GitHub leaves unanswered
-	// leaves after it.
-	landingWaitLimit = 10 * time.Minute
-	// landingWaitSlack is the bot's one-minute ask cadence (MergeCallWait) and one more minute for
-	// the pass of the landing that finds the limit reached.
-	landingWaitSlack = 2 * time.Minute
-	// mergeCallWait is the least time between a merge call GitHub refused with 405 and the next.
-	mergeCallWait = time.Minute
-	// pageWait is the longest time from a line that pages to the alert Cloud Monitoring opens for it.
-	pageWait = 5 * time.Minute
-	// warnSkew bounds the difference between a WARN line's time and the bot's clock reading, which
-	// the line's waited field rounds to the second.
-	warnSkew = 2 * time.Second
-	// unansweredRead opens the reason of a member whose facts GitHub does not answer.
-	unansweredRead = "GitHub does not answer the merge bot's read of "
-	// mergeBot is the actor of the bot's comments in Dispatch.
+	plantedFile              = "fail-on-test-branch"
+	landingWaitLimit         = 10 * time.Minute
+	landingWaitSlack         = 2 * time.Minute
+	mergeCallWait            = time.Minute
+	landingPassLimit         = time.Minute
+	pageWait                 = 5 * time.Minute
+	pageLate                 = 10 * time.Minute
+	warnSkew                 = 2 * time.Second
+	unansweredRead           = "GitHub does not answer the merge bot's read of "
 	mergeBotKind, mergeBotID = "system", "merge-bot"
 )
 
-// The facts of rehearsal (1) that only the fault proxy's log holds. The check text names the bot's
-// journal, GitHub and the bot's log as its sources, so these read UNKNOWN until it names that log.
 const (
 	faultProxyUnknownAnswer = "whether GitHub's answer to the merge was unknown when the bot's call was refused with 405 is only in the fault proxy's log, which the check text does not name as a source"
 	faultProxyAnswered      = "how long GitHub left #%d's read unanswered, and whether it answered the other members' reads meanwhile, is only in the fault proxy's log, which the check text does not name as a source (the WARN line's since is when the landing began to wait)"
@@ -50,8 +34,6 @@ const (
 
 var unansweredMember = regexp.MustCompile(`GitHub does not answer the merge bot's read of (?:the merge of )?#(\d+)`)
 
-// checkRehearsal judges a record. A record of another repository than the one --repo names is no
-// record of that repository: it reads UNKNOWN, and no step judges it.
 func checkRehearsal(r *rehearsalRecord, o options) result {
 	if o.repo != "" && !strings.EqualFold(o.repo, r.Repo) {
 		var out result
@@ -62,7 +44,6 @@ func checkRehearsal(r *rehearsalRecord, o options) result {
 	return out
 }
 
-// judgeRehearsal judges the record, and lists the reads a step asked for that the record lacks.
 func judgeRehearsal(r *rehearsalRecord) (result, []string) {
 	var out result
 	reads := &rehearsalReads{record: r, asked: map[string]bool{}, cache: map[string]any{}}
@@ -104,14 +85,10 @@ func (s rehearsalStep) note(format string, args ...any) {
 	s.out.summary = append(s.out.summary, s.name+": "+fmt.Sprintf(format, args...))
 }
 
-// failed counts the step's FAIL lines so far, so a step can tell whether a judgement added one.
 func (s rehearsalStep) failed() int {
 	return len(s.out.failures)
 }
 
-// receiptOf finds the journal's record of a member's merge from one staging: a layer GitHub merged
-// in the window that is the member at its head. A row of the staging whose record of the member's
-// merge is unknown makes the answer unknown where no other row records the merge.
 func (v *rehearsalView) receiptOf(journal []rehearsalEntry, staging string, m rehearsalMember) (rehearsalEntry, rehearsalLayer, bool, error) {
 	var unknown error
 	for _, e := range journal {
@@ -129,15 +106,11 @@ func (v *rehearsalView) receiptOf(journal []rehearsalEntry, staging string, m re
 	return rehearsalEntry{}, rehearsalLayer{}, false, unknown
 }
 
-// journalMerge is one merge the journal records: the first row that records it, and its layer.
 type journalMerge struct {
 	row   rehearsalEntry
 	layer rehearsalLayer
 }
 
-// mergesFrom lists, for each pull request, the distinct merge commits the journal records GitHub
-// made of it from one staging in the window. A row that confirms a merge another row recorded is the
-// same merge. A row whose record of a layer's merge is unknown makes that pull request unknown.
 func (v *rehearsalView) mergesFrom(journal []rehearsalEntry, staging string) (map[int][]journalMerge, map[int]error) {
 	merges := map[int][]journalMerge{}
 	unknown := map[int]error{}
@@ -184,7 +157,6 @@ func numbers(members []rehearsalMember) string {
 	return strings.Join(out, ", ")
 }
 
-// sameMemberHeads reports whether two member lists hold the same pull requests at the same heads.
 func sameMemberHeads(a, b []rehearsalMember) bool {
 	key := func(m rehearsalMember) string { return strconv.Itoa(m.Number) + "@" + m.Head }
 	x, y := make([]string, 0, len(a)), make([]string, 0, len(b))
@@ -199,7 +171,6 @@ func sameMemberHeads(a, b []rehearsalMember) bool {
 	return slices.Equal(x, y)
 }
 
-// distinct keeps the first of each repeated line: steps that read one unreadable record name it once.
 func distinct(lines []string) []string {
 	seen := map[string]bool{}
 	var out []string
@@ -214,9 +185,6 @@ func distinct(lines []string) []string {
 
 func utcText(t time.Time) string { return t.UTC().Format(time.RFC3339) }
 
-// jobsEnded is when a run's attempt passed: the last completion of its jobs. GitHub updates a run
-// after its jobs end, so the run's update time is no end. An attempt lists the jobs it ran and
-// those of earlier attempts it kept; a job listed twice, or of a later attempt, is no record of it.
 func (v *rehearsalView) jobsEnded(run rehearsalRun) (time.Time, error) {
 	if run.RunAttempt < 1 {
 		return time.Time{}, fmt.Errorf("run %d names no attempt, so when it passed is unknown", run.ID)
@@ -248,8 +216,6 @@ func (v *rehearsalView) jobsEnded(run rehearsalRun) (time.Time, error) {
 	return ended, nil
 }
 
-// merged checks a receipt against GitHub: the pull request merged in the window, with the receipt's
-// commit. It gives the merge time GitHub records.
 func (v *rehearsalView) merged(number int, commit string) (time.Time, bool, string, error) {
 	if commit == "" {
 		return time.Time{}, false, "", fmt.Errorf("the journal's receipt of #%d names no merge commit", number)
@@ -277,9 +243,6 @@ func (v *rehearsalView) merged(number int, commit string) (time.Time, bool, stri
 	return *p.MergedAt, true, "", nil
 }
 
-// lacks reports that the rehearsal lacks a step's part in the stagings Dispatch's staging routes
-// list. Where the journal or the bot's log names a staging in the window that those routes do not
-// list, that staging could hold the part: the lack is UNKNOWN, and names it.
 func (v *rehearsalView) lacks(s rehearsalStep, format string, args ...any) {
 	text := fmt.Sprintf(format, args...)
 	ids, err := v.unlisted()
@@ -293,9 +256,6 @@ func (v *rehearsalView) lacks(s rehearsalStep, format string, args ...any) {
 	}
 }
 
-// land: one whole group merged in land mode: a staging with no half and two or more members, none
-// of which left, that holds each member of its group at its head, each with a receipt from the
-// staging that GitHub confirms.
 func (v *rehearsalView) land(s rehearsalStep) {
 	stagings, err := v.stagings()
 	if err != nil {
@@ -372,7 +332,6 @@ func (v *rehearsalView) land(s rehearsalStep) {
 	v.lacks(s, "the rehearsal lacks a group that merged whole: no staging with two or more members in land mode merged each member of its group%s", detail)
 }
 
-// chainLink is a member's commit in its staging's chain, and the commit below it.
 type chainLink struct {
 	place        int
 	commit, prev string
@@ -380,8 +339,6 @@ type chainLink struct {
 
 var stagingMessage = regexp.MustCompile(`^merge bot staging: ([0-9a-f]{40,64}) \(#(\d+)\)\n?$`)
 
-// chain walks a staging commit down its first parents to its base: one commit for each member,
-// each with the message conflicts.stage writes.
 func (v *rehearsalView) chain(st rehearsalStaging) (map[int]chainLink, error) {
 	var walked []rehearsalCommit
 	for sha := st.SHA; sha != st.BaseSHA; {
@@ -419,12 +376,7 @@ func (v *rehearsalView) chain(st rehearsalStaging) (map[int]chainLink, error) {
 	return links, nil
 }
 
-// tree: after each merge in the window, main's tree is the tree of the member's staging commit,
-// and the merge is on the default branch. Where main moved under the staging, the merge's tree is
-// main's tree as it stood, with the change the staging commit tested applied.
 func (v *rehearsalView) tree(s rehearsalStep) {
-	// An UNKNOWN line this step adds, before or after the merges are listed, is a merge it could not
-	// judge: the step lacks a merge only where it adds none.
 	judged, unread := 0, len(s.out.unknown)
 	stagings, err := v.stagings()
 	if err != nil {
@@ -441,7 +393,9 @@ func (v *rehearsalView) tree(s rehearsalStep) {
 		byID[st.ID] = st
 	}
 	type merge struct {
+		row     int64
 		staging string
+		listed  bool
 		unit    []rehearsalLayer
 	}
 	var merges []merge
@@ -456,21 +410,18 @@ func (v *rehearsalView) tree(s rehearsalStep) {
 		if len(layers) == 0 {
 			continue
 		}
-		if _, ok := byID[e.Staging]; !ok {
-			s.unread(fmt.Errorf("journal row %d records a merge from staging %s, which Dispatch's staging route does not list in the window", e.ID, e.Staging))
-			continue
-		}
+		_, listed := byID[e.Staging]
 		for _, unit := range sameCommit(layers) {
 			if !seen[unit[0].Commit] {
 				seen[unit[0].Commit] = true
-				merges = append(merges, merge{staging: e.Staging, unit: unit})
+				merges = append(merges, merge{row: e.ID, staging: e.Staging, listed: listed, unit: unit})
 			}
 		}
 	}
 	links := map[string]map[int]chainLink{}
 	broken := map[string]bool{}
+	unlisted := map[int64]bool{}
 	for _, m := range merges {
-		// Whether the merge is on the default branch needs only its commit.
 		number, commit := m.unit[len(m.unit)-1].Number, m.unit[0].Commit
 		onMain, why, err := v.onDefaultBranch(commit)
 		switch {
@@ -478,6 +429,13 @@ func (v *rehearsalView) tree(s rehearsalStep) {
 			s.unread(fmt.Errorf("#%d's merge: %w", number, err))
 		case !onMain:
 			s.fail("#%d's merge commit %s %s", number, commit, why)
+		}
+		if !m.listed {
+			if !unlisted[m.row] {
+				unlisted[m.row] = true
+				s.unread(fmt.Errorf("journal row %d records a merge from staging %s, which Dispatch's staging route does not list in the window", m.row, m.staging))
+			}
+			continue
 		}
 		st := byID[m.staging]
 		if broken[st.ID] {
@@ -504,7 +462,6 @@ func (v *rehearsalView) tree(s rehearsalStep) {
 	}
 }
 
-// sameCommit splits a journal row's layers into the runs of layers that one merge commit holds.
 func sameCommit(layers []rehearsalLayer) [][]rehearsalLayer {
 	var out [][]rehearsalLayer
 	for _, layer := range layers {
@@ -517,9 +474,6 @@ func sameCommit(layers []rehearsalLayer) [][]rehearsalLayer {
 	return out
 }
 
-// mergeTree judges one merge commit against the staging commits of the layers it holds, and
-// reports whether it judged its tree. Whether the merge is on the default branch is judged also
-// where its tree is unknown.
 func (v *rehearsalView) mergeTree(s rehearsalStep, st rehearsalStaging, links map[int]chainLink, unit []rehearsalLayer) bool {
 	first, last := -1, -1
 	var lo, hi chainLink
@@ -575,13 +529,6 @@ func (v *rehearsalView) mergeTree(s rehearsalStep, st rehearsalStaging, links ma
 	return judged
 }
 
-// treeDifference lists the paths where a merge's tree differs from the tree the staging tested,
-// moved onto the merge's parent, as git merge-tree --merge-base=<below> gives it: the parent's
-// files, with each file the staging commit changed from the commit below it set as the staging
-// commit holds it, mode and type included. A file both main and the staging changed, each its own
-// way, needs a three-way merge of its text, which the check does not make, and a path that one side
-// holds as a file and the other as a directory is a conflict git settles its own way: both are
-// unknown.
 func (v *rehearsalView) treeDifference(parent, below, tested, merge rehearsalCommit) ([]string, error) {
 	var first error
 	read := func(c rehearsalCommit) map[string]treeEntry {
@@ -615,8 +562,6 @@ func (v *rehearsalView) treeDifference(parent, below, tested, merge rehearsalCom
 	if len(both) > 0 {
 		return nil, fmt.Errorf("main and the staging each changed %s since commit %s, so the merge's text needs a three-way merge, which the check does not make", strings.Join(both, ", "), below.SHA)
 	}
-	// A file both sides removed, where each side added other files, may be a rename on each side,
-	// which git reads as two renames that conflict. The check does not detect renames.
 	var removed []string
 	for path := range b {
 		_, inP := p[path]
@@ -662,8 +607,6 @@ func (v *rehearsalView) treeDifference(parent, below, tested, merge rehearsalCom
 	return out, nil
 }
 
-// addedInRemovedDir finds a path one side added since below under a directory that below holds and
-// the other side holds nothing under.
 func addedInRemovedDir(below, added, other map[string]treeEntry) (string, string, bool) {
 	dirs := func(files map[string]treeEntry) map[string]bool {
 		out := map[string]bool{}
@@ -690,7 +633,6 @@ func addedInRemovedDir(below, added, other map[string]treeEntry) (string, string
 	return "", "", false
 }
 
-// addedApart lists the paths one side added since below that the other side does not hold the same.
 func addedApart(side, below, other map[string]treeEntry) []string {
 	var out []string
 	for path, entry := range side {
@@ -705,7 +647,6 @@ func addedApart(side, below, other map[string]treeEntry) []string {
 	return out
 }
 
-// mapUnion holds the keys of both maps.
 func mapUnion[V any](a, b map[string]V) map[string]bool {
 	out := map[string]bool{}
 	for key := range a {
@@ -717,8 +658,6 @@ func mapUnion[V any](a, b map[string]V) map[string]bool {
 	return out
 }
 
-// untestedLogged says whether the bot logged ERROR for a merge with an untested tree, and whether
-// Cloud Monitoring opened an alert for it.
 func (v *rehearsalView) untestedLogged(st rehearsalStaging, number int, commit string) string {
 	lines, err := v.lines()
 	if err != nil {
@@ -744,20 +683,11 @@ func (v *rehearsalView) untestedLogged(st rehearsalStaging, number int, commit s
 	return fmt.Sprintf("the bot logged ERROR for it at %s, and it has no page: %s", utcText(logged.at), p.none)
 }
 
-// plantedMember is a member whose staging commit adds the planted file, and the first staging whose
-// commit for it at that head adds it.
 type plantedMember struct {
 	member rehearsalMember
 	first  rehearsalStaging
 }
 
-// findPlanted finds the members whose staging commit adds the planted file at the repository's
-// root: the tree of the member's commit in its staging's chain holds it, and the tree of the commit
-// below it does not. A member whose head holds the file because a layer below it added it adds
-// nothing. A member counts from the first staging whose commit for it adds the file. Each staging
-// of a member is judged on its own chain, since the commit below the member's can differ between
-// stagings; a member whose chain or trees are unread in a staging is UNKNOWN from that staging on,
-// since which staging first added the file is then unknown.
 func (v *rehearsalView) findPlanted() ([]plantedMember, error) {
 	stagings, err := v.stagings()
 	if err != nil {
@@ -798,9 +728,6 @@ func (v *rehearsalView) findPlanted() ([]plantedMember, error) {
 	return out, nil
 }
 
-// planted: the planted member left with its reason, in one comment of the bot's on its Dispatch
-// issue, and did not merge; the others of its first staging ran again at their heads at a new
-// staging commit and merged from it once its run passed.
 func (v *rehearsalView) planted(s rehearsalStep) []plantedMember {
 	planted, err := v.findPlanted()
 	if err != nil {
@@ -820,12 +747,6 @@ func (v *rehearsalView) planted(s rehearsalStep) []plantedMember {
 	return planted
 }
 
-// plantedLeft judges the planted member's departure: it left its group at its staged head, in the
-// window, did not merge in the window, and the bot told the departure with its reason in one
-// comment on its Dispatch issue. A departure whose bounds may lie after the window is unknown. The
-// bot writes no comment on a pull request, so a comment there that tells the departure is of a
-// writer the check cannot name: that reads UNKNOWN, once two of the bot's comments on the issue are
-// ruled out.
 func (v *rehearsalView) plantedLeft(s rehearsalStep, p plantedMember, stagings []rehearsalStaging) {
 	n := p.member.Number
 	pull, err := v.pull(n)
@@ -834,8 +755,6 @@ func (v *rehearsalView) plantedLeft(s rehearsalStep, p plantedMember, stagings [
 		return
 	}
 	if pull.Merged {
-		// A merge after the window is no merge of the rehearsal; one before it is no planted
-		// member of the rehearsal's.
 		switch {
 		case pull.MergedAt == nil:
 			s.unread(fmt.Errorf("GitHub's pull request #%d is merged and names no merge time", n))
@@ -875,7 +794,7 @@ func (v *rehearsalView) plantedLeft(s rehearsalStep, p plantedMember, stagings [
 	}
 	header := fmt.Sprintf("#%d at %.12s left merge bot staging %s on %s.\n", n, l.Head, from.ID, v.repo)
 	told := v.issueTold(l, from, header)
-	if told.err == nil && told.failure == "" && told.count > 1 {
+	if told.err == nil && told.count > 1 {
 		s.fail("#%d left with its reason in %d comments on Dispatch's issue %s, not one", n, told.count, told.issue)
 		return
 	}
@@ -884,7 +803,10 @@ func (v *rehearsalView) plantedLeft(s rehearsalStep, p plantedMember, stagings [
 		s.unread(err)
 		return
 	}
-	if i := slices.IndexFunc(comments, func(c rehearsalGitHubComment) bool { return strings.HasPrefix(c.Body, header) }); i >= 0 {
+	if i := slices.IndexFunc(comments, func(c rehearsalGitHubComment) bool {
+		reason, _, _ := strings.Cut(strings.TrimPrefix(c.Body, header+"Reason: "), "\n")
+		return v.inWindow(c.CreatedAt) && strings.HasPrefix(c.Body, header+"Reason: ") && strings.TrimSpace(reason) != ""
+	}); i >= 0 {
 		s.unread(fmt.Errorf("#%d's departure from staging %s is told in comment %d on its pull request, by %s; no merge bot code writes a comment on a pull request, so whether it is the bot's is unknown",
 			n, from.ID, comments[i].ID, comments[i].User.Login))
 		return
@@ -899,9 +821,6 @@ func (v *rehearsalView) plantedLeft(s rehearsalStep, p plantedMember, stagings [
 	}
 }
 
-// departureTold is the judgement of the Dispatch comment a departure links: the count of the
-// bot's comments on the issue that tell the departure, and the FAIL or the unread record that
-// stops the judgement.
 type departureTold struct {
 	count   int
 	issue   string
@@ -909,37 +828,14 @@ type departureTold struct {
 	err     error
 }
 
-// issueTold judges the Dispatch comment a departure links: the bot wrote it in the window, it tells
-// the departure with a reason, and the issue is read. It counts the comments on the issue that tell
-// the departure.
 func (v *rehearsalView) issueTold(l rehearsalLeft, from rehearsalStaging, header string) departureTold {
 	n := l.Number
 	if !l.Told || l.Comment == "" {
 		return departureTold{failure: fmt.Sprintf("#%d left with no reason: no comment on its Dispatch issue tells its departure from staging %s (%s), and the bot writes none on its pull request", n, from.ID, l.Reason)}
 	}
 	c, issue, ok, err := v.departureComment(l)
-	switch {
-	case err != nil:
+	if err != nil {
 		return departureTold{issue: issue, err: err}
-	case !ok:
-		return departureTold{issue: issue, failure: fmt.Sprintf("#%d left with no reason: its departure names comment %s, which Dispatch's issue %s does not hold", n, l.Comment, issue)}
-	}
-	reason, _, _ := strings.Cut(strings.TrimPrefix(c.Body, header+"Reason: "), "\n")
-	var failure string
-	switch {
-	case c.Author.Kind != mergeBotKind || c.Author.ID != mergeBotID:
-		failure = fmt.Sprintf("#%d's departure names comment %s, which %s/%s wrote, not the merge bot", n, l.Comment, c.Author.Kind, c.Author.ID)
-	case c.DeletedAt != nil:
-		failure = fmt.Sprintf("#%d's departure names comment %s, which was deleted at %s", n, l.Comment, utcText(*c.DeletedAt))
-	case !v.inWindow(c.CreatedAt):
-		failure = fmt.Sprintf("#%d's departure comment %s was written at %s, outside the window", n, l.Comment, utcText(c.CreatedAt))
-	case !strings.HasPrefix(c.Body, header+"Reason: "):
-		failure = fmt.Sprintf("#%d's departure comment %s does not tell its departure from staging %s at %.12s with a reason", n, l.Comment, from.ID, l.Head)
-	case strings.TrimSpace(reason) == "":
-		failure = fmt.Sprintf("#%d left with no reason: in its departure comment %s, the Reason line holds no words", n, l.Comment)
-	}
-	if failure != "" {
-		return departureTold{issue: issue, failure: failure}
 	}
 	comments, err := v.dispatchComments(issue)
 	if err != nil {
@@ -951,12 +847,25 @@ func (v *rehearsalView) issueTold(l rehearsalLeft, from rehearsalStaging, header
 			told++
 		}
 	}
-	return departureTold{count: told, issue: issue}
+	reason, _, _ := strings.Cut(strings.TrimPrefix(c.Body, header+"Reason: "), "\n")
+	var failure string
+	switch {
+	case !ok:
+		failure = fmt.Sprintf("#%d left with no reason: its departure names comment %s, which Dispatch's issue %s does not hold", n, l.Comment, issue)
+	case c.Author.Kind != mergeBotKind || c.Author.ID != mergeBotID:
+		failure = fmt.Sprintf("#%d's departure names comment %s, which %s/%s wrote, not the merge bot", n, l.Comment, c.Author.Kind, c.Author.ID)
+	case c.DeletedAt != nil:
+		failure = fmt.Sprintf("#%d's departure names comment %s, which was deleted at %s", n, l.Comment, utcText(*c.DeletedAt))
+	case !v.inWindow(c.CreatedAt):
+		failure = fmt.Sprintf("#%d's departure comment %s was written at %s, outside the window", n, l.Comment, utcText(c.CreatedAt))
+	case !strings.HasPrefix(c.Body, header+"Reason: "):
+		failure = fmt.Sprintf("#%d's departure comment %s does not tell its departure from staging %s at %.12s with a reason", n, l.Comment, from.ID, l.Head)
+	case strings.TrimSpace(reason) == "":
+		failure = fmt.Sprintf("#%d left with no reason: in its departure comment %s, the Reason line holds no words", n, l.Comment)
+	}
+	return departureTold{count: told, issue: issue, failure: failure}
 }
 
-// othersRanAgain judges the others of the planted member's first staging: each ran again at its
-// head, in a staging of its group or of the split that started after the first staging ended, and
-// merged from it.
 func (v *rehearsalView) othersRanAgain(s rehearsalStep, p plantedMember, stagings []rehearsalStaging) {
 	if p.first.EndedAt == nil {
 		s.unread(fmt.Errorf("staging %s, the first of #%d's group, has not ended, so when the group failed is unknown", p.first.ID, p.member.Number))
@@ -1023,15 +932,11 @@ func (v *rehearsalView) othersRanAgain(s rehearsalStep, p plantedMember, staging
 		case unknown != nil:
 			s.unread(unknown)
 		default:
-			s.fail("#%d did not merge after it ran again", o.Number)
+			v.lacks(s, "#%d did not merge after it ran again", o.Number)
 		}
 	}
 }
 
-// mergedAfterPass judges a member that ran again: GitHub merged the receipt's commit at the staged
-// head, and after the attempt of its staging's run that governs the merge passed. That attempt is
-// the last one that started at or before the merge; it passed at the staging's commit once its jobs
-// ended, and GitHub showed it as passed by its last update. A merge between those two is unknown.
 func (v *rehearsalView) mergedAfterPass(s rehearsalStep, o rehearsalMember, st rehearsalStaging, layer rehearsalLayer) {
 	mergedAt, ok, why, err := v.merged(o.Number, layer.Commit)
 	switch {
@@ -1074,10 +979,6 @@ func (v *rehearsalView) mergedAfterPass(s rehearsalStep, o rehearsalMember, st r
 	}
 }
 
-// passedAttempt reads the attempt of the staging's last run that governs a time: the last attempt
-// that started at or before it. An attempt that did not pass at the staging's commit says why. GitHub
-// gives times to the second, so a later attempt that started in the same second leaves the order
-// unknown.
 func (v *rehearsalView) passedAttempt(st rehearsalStaging, at time.Time) (rehearsalRun, string, error) {
 	if len(st.Pushes) == 0 || st.Pushes[len(st.Pushes)-1].Run == 0 {
 		return rehearsalRun{}, "it has no run", nil
@@ -1097,7 +998,7 @@ func (v *rehearsalView) passedAttempt(st rehearsalStaging, at time.Time) (rehear
 		}
 		run = earlier
 	}
-	if run.RunAttempt > 1 && run.RunStartedAt.Equal(at) {
+	if run.RunAttempt > 1 && run.RunStartedAt.Equal(at.Truncate(time.Second)) {
 		return rehearsalRun{}, "", fmt.Errorf("run %d attempt %d started at %s, the same second as %s, so which attempt governs it is unknown", id, run.RunAttempt, utcText(run.RunStartedAt), utcText(at))
 	}
 	conclusion := "none"
@@ -1115,9 +1016,6 @@ func (v *rehearsalView) passedAttempt(st rehearsalStaging, at time.Time) (rehear
 	return run, "", nil
 }
 
-// secondRun: the failed run of the planted member's first staging ran its failed job once more at
-// the same staging commit, and that attempt ended before the group split. The bot's record of both
-// runs is t-second-run's, which no bot code writes yet: that part reads UNKNOWN.
 func (v *rehearsalView) secondRun(s rehearsalStep, planted []plantedMember) {
 	if len(planted) == 0 {
 		s.unread(errors.New("no planted member is known, so the failed group is not known"))
@@ -1163,9 +1061,6 @@ func (v *rehearsalView) secondRunOf(s rehearsalStep, first rehearsalStaging, sta
 		return
 	}
 	runID := first.Pushes[0].Run
-	// The split: the end of this staging, where the bot split it, or the start of its first half, or
-	// of the first half of a staging that ran the same members again, or of the first later staging
-	// of the group that holds fewer of them, where that is earlier.
 	ids := []string{first.ID}
 	var split time.Time
 	for _, st := range stagings {
@@ -1184,7 +1079,7 @@ func (v *rehearsalView) secondRunOf(s rehearsalStep, first rehearsalStaging, sta
 		}
 	}
 	if split.IsZero() {
-		s.fail("the planted group did not split: no later staging of group %s holds part of staging %s", first.GroupID, first.ID)
+		v.lacks(s, "the planted group did not split: no later staging of group %s holds part of staging %s", first.GroupID, first.ID)
 		return
 	}
 	if first.EndedAt != nil && first.EndedAt.Before(split) {
@@ -1194,10 +1089,6 @@ func (v *rehearsalView) secondRunOf(s rehearsalStep, first rehearsalStaging, sta
 	s.unread(fmt.Errorf(secondRunRecord, runID, first.SHA))
 }
 
-// retried judges GitHub's record of the failed run: two attempts, both at the staging commit; the
-// first failed, and the second ran each failed job of the first again, each rerun completing before
-// the split. A run's update time is no end: GitHub updates a run after its jobs end. A job name
-// that two failed jobs of the first attempt share names no one job, so its rerun is unknown.
 func (v *rehearsalView) retried(s rehearsalStep, first rehearsalStaging, runID int64, split time.Time) {
 	run, err := v.run(runID)
 	if err != nil {
@@ -1305,15 +1196,6 @@ func (v *rehearsalView) retried(s rehearsalStep, first rehearsalStaging, runID i
 	}
 }
 
-// merge405: a merge call GitHub refused with 405 in the window was made once more, 1 minute or
-// more after the refusal, and that call merged; there was no third call. After the 405, a call is a
-// journal row GitHub answered with a refusal, with or without its time, or a merge the bot confirmed
-// after its status post. A row that found the merge done, a post the bot revoked with no answer, a
-// post not yet confirmed, and a merge the bot refused as outside the landing after its status post
-// may or may not be a call, so the count is unknown where one comes before the second call or
-// after it. The bot sends a merge call only after its status post, so a row with no
-// post, and no refusal GitHub answered, is no call; and a row intended after the window is none of
-// the rehearsal's.
 func (v *rehearsalView) merge405(s rehearsalStep) {
 	stagings, err := v.stagings()
 	if err != nil {
@@ -1361,7 +1243,7 @@ func (v *rehearsalView) merge405(s rehearsalStep) {
 		unsureFirst := false
 		for _, e := range journal {
 			other, ok := unitOf(e)
-			if !ok || other != u || e.ID <= first.ID || e.IntendedAt.After(v.until) {
+			if !ok || other != u || e.ID <= first.ID || e.sent().After(v.until) {
 				continue
 			}
 			refused := e.RefusedKind == "github_refused" || e.RefusedKind == "stack_merge_failed"
@@ -1412,9 +1294,6 @@ func unsureCall(number int, e rehearsalEntry) error {
 	return fmt.Errorf("#%d's journal row %d after the 405 is %s with no answer: the journal cannot tell whether it sent a merge call, so the count of calls is unknown", number, e.ID, e.Action)
 }
 
-// secondCall judges the call after the 405. The call lies between its status post (or its intent)
-// and GitHub's answer: the refusal, or the merge GitHub records. It came too soon where the answer
-// came less than 1 minute after the 405, and it is unknown whether it did where only the post did.
 func (v *rehearsalView) secondCall(s rehearsalStep, number int, refused time.Time, second rehearsalEntry) {
 	lower := second.IntendedAt
 	if second.PostedAt != nil {
@@ -1447,10 +1326,6 @@ func (v *rehearsalView) secondCall(s rehearsalStep, number int, refused time.Tim
 	}
 }
 
-// silent: the member whose facts GitHub left unanswered left 10 minutes after its landing could
-// first wait for it, with the stack layers above it, a WARN line and a page; the others merged
-// from the same staging after it left. That GitHub answered the others during the wait is only in
-// the fault proxy's log: that part reads UNKNOWN.
 func (v *rehearsalView) silent(s rehearsalStep) {
 	stagings, err := v.stagings()
 	if err != nil {
@@ -1477,9 +1352,6 @@ func (v *rehearsalView) silentMember(s rehearsalStep, st rehearsalStaging, l reh
 	n := l.Number
 	journal, journalErr := v.journal()
 	v.silentNotMerged(s, st, l, journal, journalErr)
-	// The layers above: members of the staging whose base branch is the member's head branch, and
-	// so on up. Dispatch's staging route serves no lower layer of a member (MergeBotMemberV2's rank
-	// holds none), so the stack is read from the pull requests' branches.
 	above, aboveErr := v.layersAbove(st, n)
 	if aboveErr != nil {
 		s.unread(aboveErr)
@@ -1489,7 +1361,6 @@ func (v *rehearsalView) silentMember(s rehearsalStep, st rehearsalStaging, l reh
 	for _, upper := range above {
 		v.upperLeft(s, st, n, upper, journal, journalErr)
 	}
-	// The WARN line of the departure.
 	lines, linesErr := v.lines()
 	var leave *rehearsalLine
 	if linesErr != nil {
@@ -1500,8 +1371,6 @@ func (v *rehearsalView) silentMember(s rehearsalStep, st rehearsalStaging, l reh
 	}); i >= 0 {
 		leave = &lines[i]
 	}
-	// The others: members outside the stack, which merge from this staging after the member left.
-	// With the stack unread, which members are the others is unknown.
 	if aboveErr == nil {
 		v.othersMerged(s, st, l, above, leave, journal, journalErr)
 	}
@@ -1536,12 +1405,6 @@ func (v *rehearsalView) silentMember(s rehearsalStep, st rehearsalStaging, l reh
 	v.waited(s, st, n, leave.at, since, waited)
 }
 
-// othersUnanswered reads the other members whose reads GitHub left unanswered in the staging. A
-// WARN line names the landing's wait, from since to the line, and the bot counts each member's
-// silence on a clock it does not log: a WARN line that names another member's unanswered read, over
-// a wait that overlaps the member's, does not show that GitHub left both unanswered at once, which
-// only the fault proxy's log holds. It reads UNKNOWN, as does a departure for another unanswered
-// read with no such line.
 func (v *rehearsalView) othersUnanswered(s rehearsalStep, st rehearsalStaging, n int, lines []rehearsalLine, leave rehearsalLine, since time.Time, sinceErr error) {
 	logged := map[string]bool{}
 	for _, line := range lines {
@@ -1569,8 +1432,6 @@ func (v *rehearsalView) othersUnanswered(s rehearsalStep, st rehearsalStaging, n
 	}
 }
 
-// silentNotMerged: the member GitHub left unanswered did not merge from its staging, and GitHub did
-// not merge it before it left.
 func (v *rehearsalView) silentNotMerged(s rehearsalStep, st rehearsalStaging, l rehearsalLeft, journal []rehearsalEntry, journalErr error) {
 	n := l.Number
 	if journalErr != nil {
@@ -1611,8 +1472,6 @@ func (v *rehearsalView) silentNotMerged(s rehearsalStep, st rehearsalStaging, l 
 	}
 }
 
-// upperLeft judges a stack layer above the member: it left the staging with the member, as the
-// layer whose lower layer left, in the window, and did not merge from it.
 func (v *rehearsalView) upperLeft(s rehearsalStep, st rehearsalStaging, n int, upper stackLayer, journal []rehearsalEntry, journalErr error) {
 	u := upper.member.Number
 	ul, ok := departure(st, u)
@@ -1642,9 +1501,6 @@ func (v *rehearsalView) upperLeft(s rehearsalStep, st rehearsalStaging, n int, u
 	}
 }
 
-// warnWait reads the wait a WARN departure line names: since, when its landing began to wait, and
-// waited, which the bot logs as Go's text of a duration rounded to the second (JSON's nanoseconds
-// are read too).
 func warnWait(line rehearsalLine) (time.Time, time.Duration, error) {
 	since, err := time.Parse(time.RFC3339Nano, line.fields["since"])
 	if err != nil {
@@ -1662,10 +1518,6 @@ func warnWait(line rehearsalLine) (time.Time, time.Duration, error) {
 	return since, waited, nil
 }
 
-// othersMerged judges the members outside the silent member's stack: each merged from the same
-// staging, and GitHub merged it after the member left. departedAt bounds the departure; the WARN
-// line, which the bot logs before the member leaves, also bounds it from below. A merge between the
-// bounds is unknown.
 func (v *rehearsalView) othersMerged(s rehearsalStep, st rehearsalStaging, l rehearsalLeft, above []stackLayer, leave *rehearsalLine, journal []rehearsalEntry, journalErr error) {
 	n := l.Number
 	stack := map[int]bool{n: true}
@@ -1730,13 +1582,6 @@ func (v *rehearsalView) othersMerged(s rehearsalStep, st rehearsalStaging, l reh
 	}
 }
 
-// waited judges the time the member's landing waited for it, as the bot's WARN line names it: from
-// since, when the landing began to wait, to the line. The bot lands a staging only after its run
-// passed, so the attempt of the staging's run that governs since passed, and its jobs ended by
-// since. The line's time less since is the time it names, and that time is not less than the
-// 10-minute limit. The bot leaves a member once its silence reaches the limit, and counts that
-// silence on a clock it does not log, so a wait past the limit and the slack of the bot's cadence
-// may be a silence that began late: that is unknown.
 func (v *rehearsalView) waited(s rehearsalStep, st rehearsalStaging, n int, leave, since time.Time, waited time.Duration) {
 	attempt, why, err := v.passedAttempt(st, since)
 	switch {
@@ -1771,17 +1616,11 @@ func (v *rehearsalView) waited(s rehearsalStep, st rehearsalStaging, n int, leav
 	}
 }
 
-// stackLayer is a member stacked on another member of the staging, the layer below it.
 type stackLayer struct {
 	member rehearsalMember
 	below  int
 }
 
-// layersAbove lists the members of the staging stacked on the member: a pull request whose base
-// branch is the head branch of the member or of a layer above it. A pull request's branches are the
-// staged stack's only at the staged head, and only where its base branch did not change after the
-// staging started, which GitHub's issue events record; a member at another head, or whose base
-// changed, is unknown.
 func (v *rehearsalView) layersAbove(st rehearsalStaging, number int) ([]stackLayer, error) {
 	pulls := map[int]rehearsalPull{}
 	var unknown error
@@ -1826,22 +1665,6 @@ func (v *rehearsalView) layersAbove(st rehearsalStaging, number int) ([]stackLay
 	return out, nil
 }
 
-// restart: the bot restarted during a landing, and then merged each remaining member once, at its
-// tested head. The bot runs as a rolling update of its pods, and a landing runs in the merge
-// window's passes, which one process at a time holds. A landing is a staging with journal rows: it
-// began at the earliest intent of its rows. A process is the lines of one pod of the bot's container
-// from a "dispatch: starting" line, or from the first line where the window holds no start, to the
-// next start. The old processes are those that started at or before the landing began and logged
-// at or after it; one that logged only before it, and no line that it stopped before it, may have
-// run the landing: that is unknown. The bot restarted during the landing where each old process
-// stopped, with a "dispatch: shutting down" line or a later start of its pod, while the staging was
-// active, a member remained when the last of them logged, and a process that started after the
-// landing began logged "dispatch: merge window on" for the repository by the first merge of a
-// remaining member, and held the merge window's lease for a pass that ended at or after that merge.
-// An old process that logged after the staging ended, with no line that it stopped, ran on: no
-// restart; one that did neither may have stopped or not: that is unknown. An old process that
-// logged no shutdown ran until its pod's next start, so a remaining member's merge before that start
-// may be its merge: that is unknown too.
 func (v *rehearsalView) restart(s rehearsalStep) {
 	lines, err := v.lines()
 	if err != nil {
@@ -1882,8 +1705,11 @@ func (v *rehearsalView) restart(s rehearsalStep) {
 			if !p.started.IsZero() && p.started.After(began) {
 				continue
 			}
-			last := p.lines[len(p.lines)-1].at
+			first, last := p.lines[0].at, p.lines[len(p.lines)-1].at
 			switch {
+			case p.started.IsZero() && !first.Before(began):
+				unsure = append(unsure, fmt.Sprintf("the process of pod %s logged first at %s, after the landing of staging %s began at %s, and the bot's log holds no start of it, so whether it ran when the landing began is unknown",
+					p.pod, utcText(first), st.ID, utcText(began)))
 			case !last.Before(began):
 				old = append(old, p)
 				stopped = stopped || p.stopped
@@ -1970,11 +1796,12 @@ func (v *rehearsalView) restart(s rehearsalStep) {
 		judged = true
 		if !firstMerge.IsZero() && !slices.ContainsFunc(on, func(p rehearsalProcess) bool {
 			return slices.ContainsFunc(p.lines, func(l rehearsalLine) bool {
-				return l.fields["lease"] == rehearsalWindowLease && l.message != rehearsalPassSkipped && slices.Contains(rehearsalPassLines, l.message) && !l.at.Before(firstMerge)
+				return l.fields["lease"] == rehearsalWindowLease && l.message != rehearsalPassSkipped && slices.Contains(rehearsalPassLines, l.message) &&
+					!l.at.Before(firstMerge) && !l.at.After(firstMerge.Add(landingPassLimit))
 			})
 		}) {
-			s.unread(fmt.Errorf("no process that started after the landing of staging %s began at %s and logged %q for %s logged a merge-window pass that ran at or after %s, when #%d merged, so whether a new process ran the landing is unknown",
-				st.ID, utcText(began), rehearsalWindowOn, v.repo, utcText(firstMerge), first))
+			s.unread(fmt.Errorf("no process that started after the landing of staging %s began at %s and logged %q for %s logged the end of a merge-window pass that ran from %s to %s, the %s a landing pass may last, when #%d merged, so whether a new process ran the landing is unknown",
+				st.ID, utcText(began), rehearsalWindowOn, v.repo, utcText(firstMerge), utcText(firstMerge.Add(landingPassLimit)), landingPassLimit, first))
 			continue
 		}
 		v.restartedLanding(s, st, last, journal, remaining)
@@ -1989,10 +1816,6 @@ func (v *rehearsalView) restart(s rehearsalStep) {
 	v.lacks(s, "the rehearsal lacks a restart during a landing: %s", strings.Join(details, "; "))
 }
 
-// rehearsalProcess is one Dispatch process of the bot's container, as its lines show it: one pod's
-// lines from a "dispatch: starting" line to the next, or from the first line of the window where
-// the window holds no start (started is zero). It stopped where it logged "dispatch: shutting
-// down" (shutdown), or a later start of its pod follows it (next is that start).
 type rehearsalProcess struct {
 	pod      string
 	started  time.Time
@@ -2002,7 +1825,6 @@ type rehearsalProcess struct {
 	shutdown bool
 }
 
-// processes splits the bot's lines into its processes, in the order each first logged.
 func (v *rehearsalView) processes(lines []rehearsalLine) []rehearsalProcess {
 	var out []rehearsalProcess
 	current := map[string]int{}
@@ -2034,8 +1856,6 @@ func (v *rehearsalView) processes(lines []rehearsalLine) []rehearsalProcess {
 	return out
 }
 
-// windowRepositories reads the repositories a "dispatch: merge window on" line names: a JSON list,
-// or slog's text of a list, [a b].
 func windowRepositories(text string) []string {
 	var repos []string
 	if json.Unmarshal([]byte(text), &repos) == nil {
@@ -2049,8 +1869,6 @@ func windowRepositories(text string) []string {
 	return strings.Fields(inner)
 }
 
-// remainingAt lists the members of a staging that GitHub had not merged and that had not left at
-// the restart. A departure whose bounds hold the restart makes the list unknown.
 func (v *rehearsalView) remainingAt(st rehearsalStaging, restart time.Time) ([]rehearsalMember, error) {
 	var out []rehearsalMember
 	for _, m := range st.Members {
@@ -2075,13 +1893,6 @@ func (v *rehearsalView) remainingAt(st rehearsalStaging, restart time.Time) ([]r
 	return out, nil
 }
 
-// restartedLanding judges a landing the bot restarted in, from the journal rows of its staging: no
-// member merged twice or had a merge call after it merged, and each member that remained at the
-// restart merged once, at its tested head. A row that confirms a merge another row recorded is the
-// same merge. After a member merged, a refusal is a call; a status post GitHub did not answer, a
-// post the bot revoked, and a merge the bot refused as outside the landing after its post may be
-// one; a row that found the merge done, or holds only an intent, is none, and so is a row intended
-// after the window.
 func (v *rehearsalView) restartedLanding(s rehearsalStep, st rehearsalStaging, restart time.Time, journal []rehearsalEntry, remaining []rehearsalMember) {
 	merges, unknown := v.mergesFrom(journal, st.ID)
 	for _, m := range st.Members {
@@ -2094,7 +1905,7 @@ func (v *rehearsalView) restartedLanding(s rehearsalStep, st rehearsalStaging, r
 		}
 		landed := *found[0].layer.LandedAt
 		for _, e := range journal {
-			if e.Staging != st.ID || !e.IntendedAt.After(landed) || e.IntendedAt.After(v.until) || !slices.ContainsFunc(e.Layers, func(l rehearsalLayer) bool { return l.Number == m.Number }) {
+			if e.Staging != st.ID || !e.IntendedAt.After(landed) || e.sent().After(v.until) || !slices.ContainsFunc(e.Layers, func(l rehearsalLayer) bool { return l.Number == m.Number }) {
 				continue
 			}
 			switch {

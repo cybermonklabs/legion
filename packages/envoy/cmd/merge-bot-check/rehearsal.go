@@ -32,18 +32,22 @@ Each step prints FAIL or UNKNOWN lines that start with its name:
               other, and a path one side added in a directory the other removed whole read UNKNOWN
   planted     the member whose staging commit adds fail-on-test-branch at the root left with its reason
               in one comment of the bot's on its Dispatch issue, and the others ran again at their heads
-              and merged after their run at its staging commit passed; a comment on the pull request
-              reads UNKNOWN, as no merge bot code writes one
+              and merged after their run at its staging commit passed; a comment in the window on the pull
+              request that tells the departure with a reason reads UNKNOWN, as no merge bot code writes one
   second-run  the failed job ran once more at the same staging commit and its rerun ended before the split;
               the bot's record of both runs is t-second-run's, so that part reads UNKNOWN
   merge-405   a merge call refused with 405 was made once more, 1 minute or more later, and merged, and
-              the bot made no third call
+              the bot made no third call; a call is in the window where its status post is
   silent      the member whose read GitHub left unanswered left after 10 minutes with the layers above it,
               with a WARN line for which Cloud Monitoring opened an alert of the production policy from
-              the line's pod, and the others merged from the same staging after it left
+              the line's pod in 5 minutes, and the others merged from the same staging after it left; an
+              alert 5 to 10 minutes after the line, or one that does not name the bot's container and the
+              line's pod, reads UNKNOWN
   restart     the bot restarted during a landing: each process that ran the merge window when the
               landing began stopped, and a process that started after it started the merge bot for the
-              repository and held the merge window's lease after the next merge; no member had a merge
+              repository and ended a merge-window pass in the minute after the next merge; a process
+              whose start the log does not hold and whose first line is after the landing began reads
+              UNKNOWN; no member had a merge
               call after it merged, no member merged twice, and each member that remained then merged
               once, at its tested head
 A step that lacks its part of the rehearsal reads UNKNOWN where the journal or the bot's log names a
@@ -58,22 +62,14 @@ must name the record's repository. A live run needs DISPATCH_URL and DISPATCH_TO
 Google token for the logs, the alert policies and the alerts.
 Build the command and run the binary: "go run" does not pass on its exit status 3.`
 
-// rehearsalRounds bounds the live reads: each round reads the keys the steps asked for and did not
-// find, and a staging chain takes one round for each commit it walks.
 const rehearsalRounds = 64
 
-// googlePageLimit bounds a Cloud Logging or Cloud Monitoring list walk.
 const googlePageLimit = 1000
 
-// dispatchCommentPages bounds the walk of one issue's comments, 200 to a page.
 const dispatchCommentPages = 100
 
-// rehearsalWindowLimit bounds the window, so a live run reads a bounded number of Dispatch days.
 const rehearsalWindowLimit = 7 * 24 * time.Hour
 
-// A rehearsal record holds each read the check made, keyed as the rehearsalKey functions name it:
-// the answer as the source gave it, or the error that stopped the read. A key the check needs that
-// the record lacks reads UNKNOWN.
 type rehearsalRecord struct {
 	closedObject
 	Note  string                   `json:"note,omitempty"`
@@ -84,8 +80,6 @@ type rehearsalRecord struct {
 	Reads map[string]rehearsalRead `json:"reads"`
 }
 
-// rehearsalLogSource names the bot's log: its Google Cloud project, and the cluster, namespace and
-// container of the Dispatch process whose lines count.
 type rehearsalLogSource struct {
 	closedObject
 	Project   string `json:"project"`
@@ -100,7 +94,6 @@ type rehearsalRead struct {
 	Error  string          `json:"error,omitempty"`
 }
 
-// rehearsalFile is a record as --record writes it: a live run that stopped adds read_error.
 type rehearsalFile struct {
 	rehearsalRecord
 	ReadError string `json:"read_error,omitempty"`
@@ -164,9 +157,6 @@ func rehearsalWindow(since, until string) (time.Time, time.Time, error) {
 	return start.UTC(), end.UTC(), nil
 }
 
-// collectRehearsal reads what the steps ask for. The steps are the one list of what to read: each
-// round judges the record so far and reads each key a step asked for that the record lacks, until
-// no step asks for a new key.
 func collectRehearsal(ctx context.Context, c *apiClient, o options, r *rehearsalRecord) error {
 	since, until, err := rehearsalWindow(o.since, o.until)
 	if err != nil {
@@ -198,7 +188,6 @@ func collectRehearsal(ctx context.Context, c *apiClient, o options, r *rehearsal
 	}
 }
 
-// Read keys. Each names one read, and readRehearsalKey maps it to its request.
 func rehearsalDispatchKey(route, day string) string    { return "dispatch " + route + " " + day }
 func rehearsalDispatchCommentsKey(issue string) string { return "dispatch comments " + issue }
 func rehearsalPullKey(n int) string                    { return fmt.Sprintf("github pull %d", n) }
@@ -225,8 +214,6 @@ const (
 	rehearsalDeliveriesKey = "notification events"
 )
 
-// rehearsalStagingEnded names, in a read key, Dispatch's staging route by the day each staging
-// ended (by=ended), where the staging key lists them by the day each started.
 const rehearsalStagingEnded = "staging-ended"
 
 var (
@@ -234,8 +221,6 @@ var (
 	rehearsalCommentsKeys = regexp.MustCompile(`^dispatch comments ([A-Za-z][A-Za-z0-9]*-\d+)$`)
 )
 
-// A GitHub route: the read a key names. A list route walks GitHub's pages; a trimmed route keeps
-// only the fields the steps read, so a large answer does not fill the record.
 type rehearsalGitHubRoute struct {
 	key     *regexp.Regexp
 	path    string
@@ -265,7 +250,7 @@ func readRehearsalKey(ctx context.Context, c *apiClient, g *googleClient, r *reh
 		return g.alertPolicies(ctx)
 	case rehearsalAlertsKey:
 		asked := time.Now().UTC()
-		answer, err := g.alerts(ctx, r.Since.Add(-(landingWaitLimit + landingWaitSlack)), r.Until.Add(pageWait))
+		answer, err := g.alerts(ctx, r.Since.Add(-(landingWaitLimit + landingWaitSlack)), r.Until.Add(pageLate))
 		return alertsReadAt(answer, err, asked)
 	case rehearsalDeliveriesKey:
 		return g.logEntries(ctx, rehearsalDeliveriesFilter(r.Log.Project, r.Since.Add(-(landingWaitLimit+landingWaitSlack)), r.Until.Add(deliveryLogWait)))
@@ -314,7 +299,6 @@ func readRehearsalKey(ctx context.Context, c *apiClient, g *googleClient, r *reh
 	return nil, fmt.Errorf("no read answers the key %q", key)
 }
 
-// keepFields keeps the named fields of a JSON object, each as GitHub gave it.
 func keepFields(path string, b []byte, fields ...string) (map[string]json.RawMessage, error) {
 	var answer map[string]json.RawMessage
 	if err := json.Unmarshal(b, &answer); err != nil || answer == nil {
@@ -329,7 +313,6 @@ func keepFields(path string, b []byte, fields ...string) (map[string]json.RawMes
 	return kept, nil
 }
 
-// compareStatus keeps a comparison's status and counts: its commits and files are not read.
 func compareStatus(path string, b []byte) (json.RawMessage, error) {
 	kept, err := keepFields(path, b, "status", "ahead_by", "behind_by")
 	if err != nil {
@@ -338,8 +321,6 @@ func compareStatus(path string, b []byte) (json.RawMessage, error) {
 	return json.Marshal(kept)
 }
 
-// treeEntries keeps a recursive tree's SHA, whether GitHub truncated it, and each entry's path,
-// mode, type and object.
 func treeEntries(path string, b []byte) (json.RawMessage, error) {
 	kept, err := keepFields(path, b, "sha", "truncated", "tree")
 	if err != nil {
@@ -368,9 +349,6 @@ func treeEntries(path string, b []byte) (json.RawMessage, error) {
 	return json.Marshal(out)
 }
 
-// readDispatchComments reads all of an issue's comments, 200 to a page, and keeps them as one page:
-// every item, and the total Dispatch gave. Each page must answer for the offset asked, and no
-// comment may come on two pages, so the pages are one list.
 func readDispatchComments(ctx context.Context, c *apiClient, issue string) (json.RawMessage, error) {
 	source := "Dispatch issues/" + issue + "/comments"
 	items := []json.RawMessage{}
@@ -427,10 +405,6 @@ func readDispatchComments(ctx context.Context, c *apiClient, issue string) (json
 	return json.Marshal(map[string]any{"items": items, "total": total, "limit": 200, "offset": 0})
 }
 
-// The bot's log lines the steps read: the start of a Dispatch process, the start of its merge
-// window with the merge bot (which a start logs once the bot's writer is open), the end of each of
-// the merge window's passes, which the landing runs in, and a process's shutdown; the two lines that
-// page; and a member's departure from its landing.
 const (
 	rehearsalStarting     = "dispatch: starting"
 	rehearsalWindowOn     = "dispatch: merge window on"
@@ -440,9 +414,6 @@ const (
 	rehearsalLeaves       = "dispatch: merge bot: a member leaves its landing"
 )
 
-// rehearsalWindowLease is the lease of the merge window's passes, and rehearsalPassLines are the
-// lines that end each pass a process tries: each of the merge window's passes logs one of them. A
-// process held the lease for each pass but one it skipped.
 const (
 	rehearsalWindowLease = "merge-window"
 	rehearsalPassSkipped = "dispatch duty: leased pass skipped"
@@ -455,12 +426,8 @@ var rehearsalPassLines = []string{
 	"dispatch duty: leased pass ended by a later holder of its lease; its period is left unserved",
 }
 
-// deliveryLogWait is how long after the window the read of Cloud Monitoring's failed deliveries
-// reaches: a notification that fails is logged after its alert opens, and its retries later.
 const deliveryLogWait = time.Hour
 
-// rehearsalLogFilter selects the bot's lines in the window from its Dispatch container, in its JSON
-// form and in slog's text form: the pass lines only of the merge window's lease.
 func rehearsalLogFilter(source rehearsalLogSource, since, until time.Time) string {
 	var messages []string
 	for _, message := range []string{rehearsalStarting, rehearsalWindowOn, rehearsalShuttingDown, rehearsalStandstill, rehearsalUntested, rehearsalLeaves} {
@@ -476,8 +443,6 @@ func rehearsalLogFilter(source rehearsalLogSource, since, until time.Time) strin
 		strings.Join(messages, " OR "))
 }
 
-// alertsReadAt adds to the alerts read the time the check asked for them: an alert may still open
-// for a line until pageWait after it, so an absence counts only in a read asked after that.
 func alertsReadAt(answer json.RawMessage, err error, asked time.Time) (json.RawMessage, error) {
 	if err != nil {
 		return nil, err
@@ -490,7 +455,6 @@ func alertsReadAt(answer json.RawMessage, err error, asked time.Time) (json.RawM
 	return json.Marshal(alerts)
 }
 
-// googleClient reads Cloud Logging and Cloud Monitoring with a token from tokenCommand.
 type googleClient struct {
 	http                                       *http.Client
 	tokenCommand, logging, monitoring, project string
@@ -550,12 +514,6 @@ func (g *googleClient) call(ctx context.Context, name, method, target string, bo
 	return b, nil
 }
 
-// googlePages walks a Google list: each page's list key and nextPageToken. An empty page may still
-// name a next page, as Cloud Logging's does while it searches a long range; a page may omit the
-// list key for no rows, and a list key that holds null is no list. Cloud Monitoring's pages name
-// totalSize, which its API documents as an estimate that may change from page to page: a list whose
-// pages hold fewer rows than a page estimated may be partial, and an absence read from it would be
-// no evidence, so it is refused. More rows than the estimate is a whole list by its page tokens.
 func googlePages(name, key string, page func(token string) ([]byte, error)) (json.RawMessage, error) {
 	rows := []json.RawMessage{}
 	seen := map[string]bool{}
@@ -618,8 +576,6 @@ func (g *googleClient) logEntries(ctx context.Context, filter string) (json.RawM
 	})
 }
 
-// rehearsalDeliveriesFilter selects Cloud Monitoring's log of notification deliveries in a project,
-// which holds a line for each delivery that failed and none for one that succeeded.
 func rehearsalDeliveriesFilter(project string, since, until time.Time) string {
 	return fmt.Sprintf(`logName=%q AND timestamp>=%q AND timestamp<=%q`, "projects/"+project+"/logs/monitoring.googleapis.com%2Fnotification_channel_events",
 		since.UTC().Format(time.RFC3339Nano), until.UTC().Format(time.RFC3339Nano))
@@ -642,14 +598,11 @@ func (g *googleClient) alertPolicies(ctx context.Context) (json.RawMessage, erro
 	return g.monitoringList(ctx, "Cloud Monitoring alertPolicies.list", "alertPolicies", "alertPolicies", "")
 }
 
-// alerts lists the alerts Cloud Monitoring opened from since to until: each with its policy, the
-// resource of the line that opened it, and the labels its policy extracted from that line.
 func (g *googleClient) alerts(ctx context.Context, since, until time.Time) (json.RawMessage, error) {
 	filter := fmt.Sprintf(`open_time >= %q AND open_time <= %q`, since.UTC().Format(time.RFC3339Nano), until.UTC().Format(time.RFC3339Nano))
 	return g.monitoringList(ctx, "Cloud Monitoring alerts.list", "alerts", "alerts", filter)
 }
 
-// gapError names the first gap of a strict decode, and how many more there are.
 func gapError(g gaps) error {
 	x := g[0]
 	more := ""
@@ -662,7 +615,6 @@ func gapError(g gaps) error {
 	return fmt.Errorf("%s: %s %s%s", x.source, x.path, x.reason, more)
 }
 
-// rehearsalDays lists the UTC days from since to until, the days Dispatch's merge-bot routes serve.
 func rehearsalDays(since, until time.Time) []string {
 	var days []string
 	for day := since.UTC().Truncate(24 * time.Hour); !day.After(until.UTC()); day = day.AddDate(0, 0, 1) {
