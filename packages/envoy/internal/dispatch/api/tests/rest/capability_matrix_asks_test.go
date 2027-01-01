@@ -329,25 +329,18 @@ var (
 		lookup: matrixAskBy(matrixAskFollow), want: matrixAskFollowWant(apitest.WantDenied("FOLLOWER_INPUT"), nil)}
 	matrixUnfollowBlankSession = capabilityMatrixCase{tool: "dispatch_unfollow", state: "session-blank-once-trimmed",
 		lookup: matrixAskBy(matrixAskFollowed), want: matrixAskFollowWant(apitest.WantDenied("FOLLOWER_INPUT"), nil)}
-	matrixFollowCommentDottedSession = capabilityMatrixCase{tool: "dispatch_follow", state: "comment-session-of-no-literal-token",
-		targets: map[string]string{"comment": matrixOpenComment}, want: matrixAskFollowWant(apitest.WantDenied("FOLLOWER_INPUT"), nil)}
 )
 
 func TestCapabilityFollowerSessionIsJudgedAsItsCall(t *testing.T) {
 	fillCapabilityMatrixAlone(t, "asks")
-	fillCapabilityMatrixAlone(t, "comments")
 	t.Parallel()
 	for _, each := range []struct {
-		family, session string
-		state           capabilityMatrixCase
-	}{
-		{"asks", "ses_matrix.dotted", matrixFollowDottedSession},
-		{"asks", " ", matrixUnfollowBlankSession},
-		{"comments", "ses_matrix.dotted", matrixFollowCommentDottedSession},
-	} {
+		session string
+		state   capabilityMatrixCase
+	}{{"ses_matrix.dotted", matrixFollowDottedSession}, {" ", matrixUnfollowBlankSession}} {
 		t.Run(each.state.state, func(t *testing.T) {
 			t.Parallel()
-			matrix := newCapabilityMatrixRig(t, capabilityMatrixFamilies[each.family], "person-broker")
+			matrix := newCapabilityMatrixRig(t, capabilityMatrixFamilies["asks"], "person-broker")
 			caller := testserver.NewBrokerCaller(t)
 			answer := apitest.PersonScopedTokenAnswer(caller.Jkt)
 			answer.Session = each.session

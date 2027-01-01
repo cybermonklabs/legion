@@ -42,7 +42,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"to a clean path and a 304 included, beside a handler's own Link; no /api/v1 answer carries it. " +
 			"A route row can state its command bindings, the reason it has no command, and its data checks, " +
 			"which the document writes on the row's /api/v2 operation as x-cli ({\"bindings\": [...]} or " +
-			"{\"no_command\": \"<reason>\"}) and x-data-checks, and never on a /api/v1 operation.",
+			"{\"no_command\": \"<reason>\"}) and x-data-checks, and never on a /api/v1 operation; no row " +
+			"states them yet.",
 		Handler: func(w http.ResponseWriter, r *http.Request) {
 			s.OpenAPIV2Handler(w, r)
 		},
