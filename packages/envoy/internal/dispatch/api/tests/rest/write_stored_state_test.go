@@ -67,17 +67,14 @@ func writeWithNoPeopleRow(t *testing.T, name string, runs func(tool string) bool
 	leaveNoPrivateProject(t, rig.WriteRig)
 	var cases []writeMatrixCase
 	for _, each := range family.cases {
-		// These cases rest on a private project or on the people row.
 		want := matrixWantOf(each, rig.class)
 		if !runs(each.tool) || strings.Contains(each.state, "private") || each.state == "no-default-assignee" || want == targetHidden {
 			continue
 		}
 		if _, onIssue := each.targets["issue"]; onIssue && name == "uploads" {
-			// The gate that refuses an upload to a closed issue reads the project by its name alone.
 			each.want = matrixIssuesWant(apitest.CallAnswers(http.StatusNotFound, "ISSUE_NOT_FOUND"), nil)
 		}
-		if each.state == "near-copy" {
-			// The near-copy gate compares the issues that its caller may see, and this caller sees none.
+		if seesNoIssueItCopies := each.state == "near-copy"; seesNoIssueItCopies {
 			each.want = matrixCreateWant(apitest.CallTaken(), nil)
 		}
 		cases = append(cases, each)
@@ -252,8 +249,6 @@ func TestAValueTooLongForAnIndexIsRefused(t *testing.T) {
 		}
 		return string(text)
 	}
-	// PostgreSQL's lower() makes three bytes of each of these letters of two. With many more of them
-	// it compresses the value, and the index holds it.
 	growing := func(length int) string {
 		const letters = 350
 		text := []rune(noise(length - 2*letters))
@@ -275,7 +270,6 @@ func TestAValueTooLongForAnIndexIsRefused(t *testing.T) {
 	mentioning := func(target string) map[string]any {
 		return map[string]any{"body": "To each of these.", "mentions": []any{target}}
 	}
-	// PostgreSQL names the index of a row of 6,000 bytes, and none for one of 20,000.
 	for _, row := range []struct {
 		name, command string
 		class         apitest.CredentialClass
@@ -330,7 +324,6 @@ func TestAValueTooLongForAnIndexIsRefused(t *testing.T) {
 		}
 		apitest.RequireCall(t, row.name, call, row.want)
 	}
-	// No command sends the target of an issue's message.
 	for _, target := range []struct {
 		length, status int
 		code           string

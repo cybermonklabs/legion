@@ -25,14 +25,12 @@ import (
 )
 
 type writeMatrixFamily struct {
-	name    string
-	private string
-	public  string
-	options func(t *testing.T) testserver.TestServerOptions
-	fill    func(t *testing.T, fill writeMatrixFill) error
-	cases   []writeMatrixCase
-	// tests share the family's cells, each a tool as one class, and unreadableTests share its states
-	// whose row a caller may not read. Each test runs its lane alone, so that none lasts long.
+	name                   string
+	private                string
+	public                 string
+	options                func(t *testing.T) testserver.TestServerOptions
+	fill                   func(t *testing.T, fill writeMatrixFill) error
+	cases                  []writeMatrixCase
 	tests, unreadableTests []func(*testing.T)
 }
 
@@ -91,16 +89,12 @@ func (fill writeMatrixFill) listOnWritingPersonalToken(projects ...string) error
 	return nil
 }
 
-// writeMatrixFixture holds the rows of the named families alone, since the first test of a
-// key pays for its fill. The key names the families because one template serves each key.
 func writeMatrixFixture(t *testing.T, families ...string) storetest.Filled {
 	t.Helper()
 	base := testserver.WriteFixture(t)
 	names := slices.Sorted(slices.Values(families))
 	return storetest.Filled{Key: "api write matrix (" + strings.Join(names, ", ") + ")", From: &base, Fill: func(ctx context.Context, database *store.Store) error {
 		fill := writeMatrixFill{ctx: ctx, database: database}
-		// The token lists the same projects whichever families the fixture holds, so that its rows in
-		// each family are of a token that lists projects.
 		if err := fill.listOnWritingPersonalToken(matrixIssueCreatesPrivate, matrixIssuesPrivate); err != nil {
 			return err
 		}
@@ -121,9 +115,6 @@ func writeMatrixFixture(t *testing.T, families ...string) storetest.Filled {
 
 var filledWriteMatrices sync.Map
 
-// fillWriteMatrixAlone fills the fixture of the named families for the tests that share it,
-// where no test did. Call it before t.Parallel(), while no other test of the shard runs: beside
-// seven of them a fill gets so little CPU that it takes a third of the cap of the first test's case.
 func fillWriteMatrixAlone(t *testing.T, families ...string) storetest.Filled {
 	t.Helper()
 	fixture := writeMatrixFixture(t, families...)
@@ -139,9 +130,6 @@ var writeMatrixClasses = []string{
 	"project-scoped-unseen", "project-scoped-restricted",
 }
 
-// walkedRefusals are the limited tokens that a test of their own sends to every route, each with the
-// refusal that the token gets there before a handler. The matrix leaves out the rows that want it, and
-// keeps each row where such a token is let through or is refused otherwise.
 var walkedRefusals = map[string]string{
 	"results-only": "RESULTS_ONLY_TOKEN", "approve-only": "APPROVE_ONLY_TOKEN",
 	"read-only-broker": "READ_ONLY_TOKEN", "cut": "READ_ONLY_TOKEN", "read-only-personal": "READ_ONLY_TOKEN",
@@ -283,8 +271,6 @@ func runWriteMatrix(t *testing.T, family string) {
 	}
 }
 
-// laneOf is the running test's place in tests, which share their cases: each runs the cases whose
-// index leaves its place as the remainder of len(tests).
 func laneOf(t *testing.T, tests []func(*testing.T)) int {
 	t.Helper()
 	lane := -1
@@ -357,8 +343,6 @@ func (rig writeMatrixRig) targets(t *testing.T, each writeMatrixCase) map[string
 
 var matrixRowName = regexp.MustCompile(`[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|\bMX[A-Z]*(?:-[0-9]+)?\b`)
 
-// matrixRowsNamed are the rows that a case names and that must be stored. A project create names the
-// key it takes, and a case of a missing row says so in its state.
 func matrixRowsNamed(t *testing.T, each writeMatrixCase, targets map[string]string) []string {
 	t.Helper()
 	if each.tool == "dispatch_project" || strings.Contains(each.state, "missing") {

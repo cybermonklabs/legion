@@ -816,8 +816,6 @@ func usesCallerSession(route core.GoingRoute) bool {
 	return false
 }
 
-// sendPlannedWrite sends what the command makes of args, without the tool's own check of them: a
-// command sends no body that its tool refuses, and the route must refuse one for either target.
 func sendPlannedWrite(t *testing.T, rig testserver.WriteRig, class apitest.CredentialClass, tool string, route *core.ApiRouteForTest, args map[string]any) apitest.CallResult {
 	t.Helper()
 	catalogue := api.ServerGoingV2ForTest(rig.Served)

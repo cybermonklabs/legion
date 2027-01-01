@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-// refused is the code of the whole request, where it is refused: its refusal then differs from that of
-// the request that leaves the member out.
 type requestThatNeedsAMember struct {
 	route   string
 	class   string

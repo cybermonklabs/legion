@@ -15,8 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
 )
 
-// commandRequest is a request as packages/envoy-client's dispatch command sends it, written out by
-// hand, so a mistake of the catalogue that plans calls cannot hide in it.
 type commandRequest struct {
 	method, path string
 	body         map[string]any
