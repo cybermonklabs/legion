@@ -779,7 +779,7 @@ var fieldExceptions = map[exception]map[string][]string{
 	},
 	brought: {
 		"blocks": {"ArtifactVersionText blocks"},
-		"thread": {"AskV2 thread"},
+		"thread": {"AskReadV2 thread"},
 	},
 	leftOut: {
 		"Dispatch leaves out an empty value": {
@@ -787,7 +787,7 @@ var fieldExceptions = map[exception]map[string][]string{
 			"ArtifactApprovalWithTrees ask_id at by kind reason seq version waiting_on",
 			"ArtifactBlock attributes block_id",
 			"ArtifactV2 approval role",
-			"AskV2 resolution",
+			"AskReadV2 resolution",
 			"AskAnswerWithTrees id",
 			"AttemptLaunch agent_key binding_id placement report_write_route result role_type scope_ended_at session",
 			"AttemptPlanTaskWithTrees agent attests block_id child_issue dependency_inputs fixes_defect merges model needs pull_request qualified_needs repository role text type workspace",
@@ -909,9 +909,9 @@ var ownStructs = map[string][]string{
 		"unnamed ArtifactUploadV2WithWriteAdviceOrDocumentWriteAdvice",
 		"unnamed ArtifactV2",
 		"unnamed ArtifactVersionText",
+		"unnamed AskReadV2",
 		"unnamed AskResolutionWithTrees",
 		"unnamed AskThread",
-		"unnamed AskV2",
 		"unnamed AttestationInput",
 		"unnamed CommentReadV2",
 		"unnamed CommentReplyInput",

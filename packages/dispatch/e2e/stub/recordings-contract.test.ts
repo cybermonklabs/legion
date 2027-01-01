@@ -148,6 +148,7 @@ const V2_ONLY_TREE_PAIRS: readonly string[] = [
   "AskCreatedV2.question",
   "AskCreatedV2WithWriteAdviceOrSuggestionsOnlyAdvice.question",
   "AskEditV2.question",
+  "AskReadV2.question",
   "AskThreadV2.question",
   "AskV2.question",
   "AskWriteV2.question",

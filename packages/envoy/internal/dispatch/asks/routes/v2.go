@@ -16,12 +16,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
@@ -243,11 +241,9 @@ func (h *Routes) GetV2(w http.ResponseWriter, r *http.Request, query AskReadV2Qu
 	if !ok {
 		return
 	}
-	id, show, movedTo := r.PathValue("id"), include.showing(), ""
-	show.Beside = func(b *store.ReadBatch, _ *asks.Answer) {
-		graphstore.QueueItemMovedTo(b, graphstore.KindAsk, id, &movedTo)
-	}
-	found, err := h.one(r.Context(), include.reader(caller.Actor), id, show)
+	show := include.showing()
+	show.MovedTo = true
+	found, err := h.one(r.Context(), include.reader(caller.Actor), r.PathValue("id"), show)
 	if err != nil {
 		h.Kit.Refuse(w, r, err)
 		return
@@ -263,7 +259,7 @@ func (h *Routes) GetV2(w http.ResponseWriter, r *http.Request, query AskReadV2Qu
 		h.Kit.Refuse(w, r, err)
 		return
 	}
-	h.Kit.Answer(w, http.StatusOK, displaymodel.AskReadV2{AskV2: rows[0], MovedTo: movedTo})
+	h.Kit.Answer(w, http.StatusOK, displaymodel.AskReadV2{AskV2: rows[0], MovedTo: found.MovedTo[found.Asks[0].ID]})
 }
 
 func (h *Routes) one(ctx context.Context, reader asks.Reader, id string, showing asking.Showing) (asking.Shown, error) {
