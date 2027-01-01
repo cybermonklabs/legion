@@ -291,7 +291,7 @@ test.each([
     resized: "scroller",
   },
 ] as const)(
-  "an element in sight that $change dwells once a scroll leaves it three-quarters of its scroller",
+  "an element in sight that $change dwells a whole second after a scroll leaves it three-quarters of its scroller, and the change alone starts no second",
   async ({ after, before, resized }) => {
     jest.useFakeTimers();
     const screen = installIntersectionObserver();
@@ -317,10 +317,19 @@ test.each([
         screen.frame(element, { ...shown, height: after.height });
         sizes.resize(resized === "element" ? element : scroller);
       });
+      act(() => screen.frame(element, { ...shown, height: after.height }));
       await jump(1_000);
       expectSameElements(dwelled, []);
       act(() => screen.frame(element, { ...shown, height: after.height, visible: 244 }));
-      await jump(1_000);
+      act(() => {
+        jest.advanceTimersByTime(999);
+      });
+      await Promise.resolve();
+      expectSameElements(dwelled, []);
+      act(() => {
+        jest.advanceTimersByTime(1);
+      });
+      await Promise.resolve();
       expectSameElements(dwelled, [element]);
     } finally {
       view.unmount();
