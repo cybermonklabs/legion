@@ -90,6 +90,10 @@ var ServerLoadIssueWithProgressForTest = func(s *server, ctx context.Context, q 
 
 func ServerPriorityPageOffForTest(v *server) *bool { return &v.Hooks.PriorityPageOff }
 
+func ServerPublishPendingRankOrdersForTest(v *server, ctx context.Context) {
+	apiissues.ServerPublishPendingRankOrdersForTest(&apiissues.Server{Server: v.Server}, ctx)
+}
+
 func ServerPublishPendingRankOrderForTest(v *server, ctx context.Context) (bool, error) {
 	return apiissues.ServerPublishPendingRankOrderForTest(&apiissues.Server{Server: v.Server}, ctx)
 }

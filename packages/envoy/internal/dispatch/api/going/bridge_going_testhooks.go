@@ -154,3 +154,5 @@ var PlanBackendAskForTest = (*PlanBackend).ask
 type GoingToolRouteForTest = goingToolRoute
 
 var GoingToolRoutesForTest = goingToolRoutes
+
+var ServerKeepUnchangedGoingUndoForTest = (*Server).keepUnchangedGoingUndo

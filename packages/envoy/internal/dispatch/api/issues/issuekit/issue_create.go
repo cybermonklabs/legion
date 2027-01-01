@@ -856,20 +856,17 @@ func (s *Server) respondWithExistingExternalIssue(
 	actor model.Actor,
 	opening *model.OpeningGitHubReference,
 ) {
-	adviceReadTx, err := s.Begin(r.Context())
+	var existingStatus string
+	adviceReadTx, err := s.BeginInTurn(r.Context(), func(ctx context.Context, tx pgx.Tx) error {
+		return store.LockOwnerAndRead(ctx, tx, store.IssueOwner(existingKey), `
+			select status from issues where key = $1
+		`, []any{existingKey}, &existingStatus)
+	})
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	defer adviceReadTx.Rollback(r.Context())
-	var existingStatus string
-	// The owner lock, then the read in a statement of its own (store.LockOwnerAndRead).
-	if err := store.LockOwnerAndRead(r.Context(), adviceReadTx, store.IssueOwner(existingKey), `
-		select status from issues where key = $1
-	`, []any{existingKey}, &existingStatus); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
 	existing, err := s.LoadIssue(r.Context(), adviceReadTx, existingKey)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
