@@ -31,7 +31,7 @@ func (b *Bot) evaluatedDepartureIssue(repo string, member Member, head string) s
 	return member.Rank.IssueKey
 }
 
-func (b *Bot) notReadyAtConclusion(ctx context.Context, s Staging, run int64) (notReady []StagingLeft, ready, judged, pending bool) {
+func (b *Bot) notReadyAtConclusion(ctx context.Context, s Staging, run int64, passed bool) (notReady []StagingLeft, ready, judged, pending bool) {
 	seen, found := b.latest[s.Repo]
 	if !found || seen.evaluation.Judgement <= 0 || seen.evaluation.PassAt.IsZero() ||
 		seen.evaluation.InputFingerprint == "" || !seen.readinessCurrent() {
@@ -75,6 +75,7 @@ func (b *Bot) notReadyAtConclusion(ctx context.Context, s Staging, run int64) (n
 			continue
 		}
 		r, _, err := b.readStagedMember(ctx, s, &seen, pr, member, bases[pr.BaseRef], deferConflict)
+		o := pr.GitHubReadiness
 		switch {
 		case err == errPeerReadPending:
 			wait = true
@@ -83,6 +84,10 @@ func (b *Bot) notReadyAtConclusion(ctx context.Context, s Staging, run int64) (n
 		case err != nil:
 			b.log().Warn("dispatch: merge bot: read readiness at staging conclusion", "repo", s.Repo, "number", member.Number, "head", member.Head, "error", err)
 			leaves("issue facts unreadable", []int{})
+		case passed && deferConflict && r.Reason == LeftOutFactNotRead && r.Fact == mergewindow.UnreadChecks &&
+			o != nil && o.MergeCommit != "" && o.HeadChecks != nil && o.HeadChecks.Commit == pr.Head &&
+			(o.MergeChecks == nil || o.MergeChecks.Commit == ""):
+			// The landing can wait for the test merge's checks before using this result.
 		case !r.Ready:
 			fact, named := readinessFact(r)
 			leaves(fact, named)
