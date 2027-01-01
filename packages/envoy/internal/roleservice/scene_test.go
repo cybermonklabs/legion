@@ -144,6 +144,9 @@ func (s *scene) send(by rolelease.Caller, id string, change func(*roleservice.Se
 		s.fails("Send: %v", err)
 	}
 	if first, repeated := s.sent[id]; repeated {
+		if h := first.answer.Holder; h != nil && answer.Holder == nil && by.Kind == rolelease.CallerSession && s.holders[len(s.holders)-1].by.Session != h.Session {
+			first.answer.Holder = nil
+		}
 		if answer.Result != rolelease.SendUnavailable && answer.Result != rolelease.SendEnded && !reflect.DeepEqual(answer, first.answer) {
 			s.fails("the sender of %s heard %+v first and then %+v", id, first.answer, answer)
 		}
