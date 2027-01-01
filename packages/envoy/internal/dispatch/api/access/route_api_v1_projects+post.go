@@ -30,8 +30,8 @@ var RoutePostV1Projects = core.DeclareRoute(core.RouteDecl{
 		"ASSIGNEE_NOT_ALLOWED too, with the one message a login nobody has signed in with gets, which names nobody.",
 		contracts.ProjectNameMax,
 	),
-	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
-		(&Server{Server: apiMoveServer}).createProject(arg0, arg1)
+	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&Server{Server: s}).createProject(arg0, arg1)
 	},
 	Successor:  core.SuccessorIs(http.MethodPost, "/projects"),
 	WriteClass: core.ScopeDeploymentForAPI,

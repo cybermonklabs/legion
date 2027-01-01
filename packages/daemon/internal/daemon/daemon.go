@@ -343,6 +343,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		workflow.refreshClock = o.refreshClock
 		workflow.controllerTicks = o.controllerTicks
 		workflow.totalsClock, workflow.totalsRead, workflow.finalsWaitBegan = plan.totalsClock, o.totalsRead, o.finalsWaitBegan
+		workflow.modelTotalsJoined = o.modelTotalsJoined
 		workflow.taskConfirmedApplied, workflow.beforeAdmissionMove = o.taskConfirmedApplied, o.beforeAdmissionMove
 		plan.identityAs = workflow.identityAs
 		plan.knownIdentity = workflow.knownIdentity
@@ -492,8 +493,10 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	}
 	s.reportCapabilities()
 	if workflow != nil {
+		workflow.taskIssues.beforeSnapshot = o.beforeTaskSnapshot
 		workflow.logCapabilities = func() { s.reportCapabilities() }
 		workflow.renameAtBoot(pg.Track(ctx, pg.ClassBoot), s.runtime)
+		workflow.noteRepositoryCachesOf(s.runtime)
 		plan.nats.log(log, cfg.ScopedNATSIntake)
 		probing := pg.Track(ctx, pg.ClassBoot)
 		err := bootprobe.Run(probing, "connect Envoy NATS", readinessRetry, log,

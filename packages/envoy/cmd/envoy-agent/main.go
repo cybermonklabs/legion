@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"errors"
+	"flag"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -23,17 +24,19 @@ import (
 
 func main() {
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
-	err := run(log)
+	role := flag.String("role", "", "the role that Legion gave this agent, as Envoy names it")
+	flag.Parse()
+	err := run(log, *role)
 	if err != nil && !errors.Is(err, beside.ErrSessionEnded) {
 		log.Error("envoy-agent ends", "error", err)
 		os.Exit(1)
 	}
 }
 
-func run(log *slog.Logger) error {
+func run(log *slog.Logger, role string) error {
 	settings := beside.Settings{
-		Socket: os.Getenv(legionacp.SocketVariable), ListenerURL: address("ENVOY_URL"), DispatchURL: address("DISPATCH_URL"),
-		Title: os.Getenv("ENVOY_SESSION_TITLE"), StateDir: os.Getenv("AGENT_ACP_STATE_DIR"), Version: buildversion.String(), Login: login, Log: log,
+		Socket: os.Getenv(legionacp.SocketVariable), AgentSocket: os.Getenv("ENVOY_AGENT_SOCKET"), ListenerURL: address("ENVOY_URL"), DispatchURL: address("DISPATCH_URL"),
+		Title: os.Getenv("ENVOY_SESSION_TITLE"), StateDir: os.Getenv("AGENT_ACP_STATE_DIR"), Version: buildversion.String(), Login: login, Log: log, Role: role,
 	}
 	hub := os.Getenv("ENVOY_NATS_URL")
 	for name, value := range map[string]string{legionacp.SocketVariable: settings.Socket, "ENVOY_URL": settings.ListenerURL, "ENVOY_NATS_URL": hub} {

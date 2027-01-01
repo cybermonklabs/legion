@@ -110,6 +110,7 @@ go_library(
         "//packages/envoy/internal/dispatch/store/advisorystore",
         "//packages/envoy/internal/dispatch/store/internal/sqlclass",
         "//packages/envoy/internal/dispatch/store/sqlstate",
+        "//packages/envoy/internal/dispatch/subjectnames",
         "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/pgmigrate",
@@ -392,7 +393,7 @@ filegroup(
 # keep
 filegroup(
     name = "reads_scripts_search_measure",
-    srcs = glob(["migrations/*_baseline.up.sql"]),
+    srcs = ["keyset_step.go"] + glob(["migrations/*_baseline.up.sql"]),
     visibility = ["//scripts/search-measure:__pkg__"],
 )
 

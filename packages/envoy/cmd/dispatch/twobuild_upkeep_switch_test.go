@@ -43,7 +43,7 @@ func newUpkeepSwitchBuilds(t *testing.T, title string) *upkeepSwitchBuilds {
 	previous := openUpkeepBuild(t, upkeepExpandedBuildVariable, upkeepExpandedCommit, "the supported complete-A rollback build")
 	current := twoBuildCurrentBeside(t, previous)
 	database := storetest.OpenFrom(t, "upkeep switch before activation, migrated by "+current.path, func(url string) error {
-		finishLaneMigrate(t, startLaneMigrate(t, current, url, lanePage(t)), 0)
+		finishLaneMigrate(t, startLaneMigrate(t, current, url, lanePage(t), nil), 0)
 		return nil
 	})
 	if !upkeepSQLBool(t, database, `select to_regclass('public.embedding_queue') is not null
@@ -99,7 +99,7 @@ func seedUpkeepSwitchVectors(t *testing.T, run *upkeepSwitchBuilds) {
 func migrateUpkeepSwitchBesideEarlier(t *testing.T, run *upkeepSwitchBuilds) {
 	t.Helper()
 	_, activated := readUpkeepState(t, run.database)
-	migration := startLaneMigrate(t, run.executable, run.databaseURL(t), lanePage(t))
+	migration := startLaneMigrate(t, run.executable, run.databaseURL(t), lanePage(t), nil)
 	finishLaneMigrate(t, migration, 0)
 	run.head = run.startCurrent(t, switchWithoutEmbedder())
 	requireUpkeepSwitchState(t, run.database, activated)
