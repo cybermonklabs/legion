@@ -30,7 +30,10 @@ export function HeaderActs({
   const closeWords = closing ? ANSWER_LINES.saving_close : CONTROL_LABELS.close_issue;
   return (
     <PaletteScope name="page">
-      <span className="flex shrink-0 items-center gap-1" data-issue-acts="">
+      <span
+        className="ml-auto flex shrink-0 items-center gap-1 any-pointer-coarse:gap-2"
+        data-issue-acts=""
+      >
         {phone ? (
           <IconButton
             data-issue-action="pin"

@@ -1,21 +1,25 @@
 package core
 
-import "slices"
+import (
+	"slices"
+
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+)
 
 type RouteIndexV2Entry struct {
-	Method       string              `json:"method"`
-	Path         string              `json:"path"`
-	Auth         string              `json:"auth"`
-	Scopes       []string            `json:"scopes"`
-	Description  string              `json:"description"`
-	Resource     string              `json:"resource"`
-	Kind         string              `json:"kind"`
-	Key          string              `json:"key"`
-	Query        []string            `json:"query" description:"The query keys the route reads, in order, session among them where the route takes a session; the route refuses any other key, 400 QUERY_KEY_UNKNOWN."`
-	TimeFields   []string            `json:"time_fields"`
-	Position     *RouteIndexPosition `json:"position"`
-	List         *RouteIndexList     `json:"list"`
-	CrossProject bool                `json:"cross_project"`
+	Method       string                      `json:"method"`
+	Path         string                      `json:"path"`
+	Auth         string                      `json:"auth"`
+	Scopes       []string                    `json:"scopes"`
+	Description  string                      `json:"description"`
+	Resource     string                      `json:"resource"`
+	Kind         string                      `json:"kind"`
+	Key          string                      `json:"key"`
+	Query        []string                    `json:"query" description:"The query keys the route reads, in order, session among them where the route takes a session; the route refuses any other key, 400 QUERY_KEY_UNKNOWN."`
+	TimeFields   []string                    `json:"time_fields"`
+	Position     *routing.RouteIndexPosition `json:"position"`
+	List         *RouteIndexList             `json:"list"`
+	CrossProject bool                        `json:"cross_project"`
 }
 
 // RouteIndexQueryOf lists the query keys that the route's decoder reads, in order: every key its
@@ -32,22 +36,17 @@ func RouteIndexQueryOf(route ApiRoute) []string {
 	return keys
 }
 
-type RouteIndexPosition struct {
-	Field string `json:"field"`
-	Type  string `json:"type"`
-}
-
 type RouteIndexList struct {
 	DefaultLimit *int `json:"default_limit"`
 	MaxLimit     *int `json:"max_limit"`
 	MinLimit     int  `json:"min_limit"`
 }
 
-func RouteIndexPositionOf(route ApiRoute) *RouteIndexPosition {
-	if route.Position == (PositionField{}) {
+func RouteIndexPositionOf(route ApiRoute) *routing.RouteIndexPosition {
+	if route.Position == (routing.PositionField{}) {
 		return nil
 	}
-	return &RouteIndexPosition{Field: route.Position.Field, Type: string(route.Position.Type)}
+	return &routing.RouteIndexPosition{Field: route.Position.Field, Type: string(route.Position.Type)}
 }
 
 func RouteIndexListOf(route ApiRoute) *RouteIndexList {
