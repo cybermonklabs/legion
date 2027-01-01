@@ -61,8 +61,6 @@ func (r *Runtime) addressName(a handedAddress) string {
 	switch a.name {
 	case "ENVOY_NATS_URL":
 		return namedNATSURLs(r.natsURLs)
-	case "ENVOY_NATIVE_NATS_URL":
-		return namedNATSURLs(r.nativeNATSURLs)
 	case runtime.RoleProfileVariable:
 		if a.value == "" {
 			return "(none)"

@@ -250,7 +250,6 @@ func tmuxOptions(cfg config.Config, project string, launchers map[runtime.Backen
 		DaemonURL:               cfg.DaemonURL,
 		EnvoyURL:                cfg.EnvoyURL,
 		NatsURLs:                cfg.NatsURLs,
-		NativeNatsURLs:          cfg.NativeNatsURLs,
 		DispatchURL:             cfg.DispatchURL,
 		DispatchTokenFile:       dispatchTokenFile,
 		DispatchTokenBroker:     cfg.DispatchTokenBroker,

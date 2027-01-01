@@ -291,7 +291,6 @@ export function createTransportPath<Context>(
 
   function tell({ kind, reason }: Extract<Choice, { readonly reason: string }>): void {
     const text = `No messages arrive now: ${reason}. The session asks again by itself.`;
-    if (told.has(text)) return;
     told.add(text);
     options.tell({ kind, text });
   }
