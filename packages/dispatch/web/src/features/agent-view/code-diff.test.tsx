@@ -2,9 +2,9 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import type { AgentStreamDiffFile } from "@legion/contracts/agent-stream-tools";
 import { act, cleanup, render, screen } from "@testing-library/react";
 
-import { FakeHighlightWorker } from "../../../__tests__/fake-highlight-worker";
-import { resetCodeHighlighting } from "../../refs/code-highlighting";
-import { CodeDiff } from "./code-diff";
+import { FakeHighlightWorker } from "../../__tests__/fake-highlight-worker";
+import { resetCodeHighlighting } from "../refs/code-highlighting";
+import { CodeDiff } from "./assistant-ui/code-diff";
 
 const pageWorker = globalThis.Worker;
 
