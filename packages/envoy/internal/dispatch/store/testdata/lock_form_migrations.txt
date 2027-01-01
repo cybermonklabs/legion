@@ -153,3 +153,4 @@
 20261231190000_worker_tables_closed.up.sql
 20261231204200_request_tables_closed.up.sql
 20270101032400_drop_merge_bot_staging_prefix_index.up.sql
+20270101090844_asks_attached.up.sql

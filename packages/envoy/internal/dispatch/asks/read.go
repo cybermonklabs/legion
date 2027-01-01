@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -65,17 +66,30 @@ func knownStatement(ctx context.Context, opened bool, columns, joins, where stri
 	if opened {
 		event = events.AskOpenedEventIDSQL(ctx)
 	}
-	return `select ` + placedColumns + `, ` + refs.AskScopeColumn("a", "sp") + `::text, ` + refs.AskBlockHeldSQL("a") + `, ` + event + columns + `
+	return `select ` + placedColumns + `, ` + refs.AskScopeColumn("a", "sp") + `::text, ` + refs.AskBlockHeldSQL("a") + `, ` + event + `,
+		a.attached_ref, a.attached_ref_at, a.attached_pictures, a.attached_pictures_at, a.attached_question_sha256` + columns + `
 		` + placedFrom + `
 		` + refs.AskScopeJoin("a", "sp") + joins + `
 		where ` + where
 }
 
+// scanKnown reads what knownStatement selects. The record of an ask's attachments holds only for the
+// question that it was written for: a build without the record that edits the ask, during a rolling
+// release or after a rollback, writes the question and leaves the record as it was, and the trigger
+// asks_attached_question sets the record to null. Where attached_question_sha256 is null or names
+// another question, as in a row written with that trigger off, the ask reads as one with no record,
+// and its next edit infers what it attached from the question.
 func scanKnown(row pgx.Row, extra ...any) (known, error) {
 	var ask known
 	var scope *string
+	var ref, questionSHA256 *string
+	var footerAt, picturesAt *int
+	var pictures []string
 	var err error
-	ask.ask, err = scanPlaced(row, append([]any{&scope, &ask.blockHeld, &ask.opened}, extra...)...)
+	ask.ask, err = scanPlaced(row, append([]any{&scope, &ask.blockHeld, &ask.opened, &ref, &footerAt, &pictures, &picturesAt, &questionSHA256}, extra...)...)
+	if ref != nil && questionSHA256 != nil && *questionSHA256 == QuestionSHA256(ask.ask.Question) {
+		ask.ask.Attachments = &model.AskAttachments{Ref: *ref, FooterAt: footerAt, Pictures: pictures, PicturesAt: picturesAt}
+	}
 	if scope != nil {
 		ask.scope = *scope
 	}

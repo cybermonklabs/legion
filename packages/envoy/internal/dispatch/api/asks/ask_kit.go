@@ -203,15 +203,46 @@ func (s *Server) openDocumentAsk(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) openIssueAskV2(w http.ResponseWriter, r *http.Request) {
 	if s.RequireIssueV2(w, r, r.PathValue("key")) {
-		s.AskRoutes().CreateV2(w, r, s.askIssue(r), core.V2Body[askroutes.CreateAskInput](r))
+		s.AskRoutes().CreateV2(w, r, s.askIssue(r), core.V2Body[askroutes.CreateAskV2Input](r), core.V2Query[askroutes.AskWriteQuery](r))
 	}
 }
 
 func (s *Server) openDocumentAskV2(w http.ResponseWriter, r *http.Request) {
 	if owner, ok := documentkit.Of(s.Server).DocumentOwnerForHandler(w, r, core.RefusesDeleted); ok {
-		s.AskRoutes().CreateV2(w, r, conversationkit.Of(s.Server).AskOwner(owner), core.V2Body[askroutes.CreateAskInput](r))
+		s.AskRoutes().CreateV2(w, r, conversationkit.Of(s.Server).AskOwner(owner), core.V2Body[askroutes.CreateAskV2Input](r), core.V2Query[askroutes.AskWriteQuery](r))
 	}
 }
+
+// askDryRunKey keeps no request key for a dry run of an ask write, which stores nothing to repeat,
+// also under invocation headers.
+func askDryRunKey(r *http.Request) (core.KeyedRoute, bool) {
+	return core.KeyedRoute{Unkeyed: true, DryRun: true}, core.V2Query[askroutes.AskWriteQuery](r).DryRun
+}
+
+// askDryRunRefusals are the refusals that a dry run of an ask write adds to the write's: those of
+// the image uploads it plans.
+func askDryRunRefusals(write []apicode.Refusal) []apicode.Refusal {
+	return append(write,
+		apicode.Refusal{Condition: apicode.UploadInvalid, Code: apicode.InvalidArtifact},
+		apicode.Refusal{Condition: apicode.UploadKindMismatch, Code: apicode.ArtifactKindMismatch},
+		apicode.Refusal{Condition: apicode.UploadRetired, Code: apicode.DocumentRetired},
+		apicode.Refusal{Condition: apicode.DecisionsName, Code: apicode.DecisionsAreNodes},
+		core.RoleDocumentNameRefusal,
+	)
+}
+
+// askDryRunAnswer is the answer of a dry run of an ask write whose checks all pass.
+var askDryRunAnswer = core.RouteAnswer{Status: http.StatusNoContent}
+
+// askDryRunText says what the query dry_run=true does on an ask write.
+const askDryRunText = "With the query dry_run=true the route checks the write as it would check it now, with " +
+	"image uploads planned before it in uploads, each {name, size, mime, header} and one more picture after pictures, " +
+	"in order: Dispatch gives each upload the address its upload would get once the earlier ones are stored, refuses it " +
+	"as the upload would be refused, and checks the question with every picture's line. It answers the refusal the " +
+	"write or an upload would meet, or 204 with no body when every check passes, and stores nothing. A dry run " +
+	"holds no Idempotency-Key or invocation step and names no write recipients: a repeat checks again, and a " +
+	"Prefer for recipients leaves its answer 204. A write whose uploads names any upload, without dry_run=true, " +
+	"is 400 INVALID_ASK. "
 
 func (s *Server) replayIssueAsk(w http.ResponseWriter, r *http.Request, point core.AskRecovery, _ []byte) {
 	if missing := s.askIssue(r).Missing; missing != nil {

@@ -109,6 +109,19 @@ func commandCallOf(command string, given goingtools.Arguments) CommandCall {
 		}
 	}
 	switch command {
+	case "dispatch_ask":
+		call.uploadedPictures()
+	case "dispatch_edit_ask":
+		// --clear-images (images null) sends an empty list of pictures, and --clear-ref (ref null) an
+		// empty reference: on the route a null keeps either.
+		if images, given := call.Arguments["images"]; given && goingtools.ArgumentKind(images) == jsontext.KindNull {
+			call.Arguments["pictures"] = goingtools.ArgumentArray()
+			delete(call.Arguments, "images")
+		}
+		if ref, given := call.Arguments["ref"]; given && goingtools.ArgumentKind(ref) == jsontext.KindNull {
+			call.send("ref", "")
+		}
+		call.uploadedPictures()
 	case "dispatch_issue_update":
 		for _, name := range []string{"parent", "repo", "due_date"} {
 			if string(call.Arguments[name]) == `""` {
@@ -212,6 +225,9 @@ func (call *CommandCall) document(argument, name, role string, acts bool) string
 // owner that ref does not name from the session it runs in. A reply to a bare message id has no
 // owner, and one to a link has.
 func (call *CommandCall) takeOwner(command string) {
+	if command == "dispatch_edit_ask" {
+		return
+	}
 	ref := call.text("ref")
 	owned := call.text("issue") != "" || call.text("project") != ""
 	if owned && (command != "dispatch_doc_edit" || ref == "") {
@@ -234,8 +250,10 @@ func (call *CommandCall) takeOwner(command string) {
 	if call.text(named) != "" {
 		return
 	}
-	for _, read := range []string{"ref", "issue", "project"} {
-		delete(call.Arguments, read)
+	delete(call.Arguments, "issue")
+	delete(call.Arguments, "project")
+	if command != "dispatch_ask" {
+		delete(call.Arguments, "ref")
 	}
 	call.send(named, call.unresolved("ref",
 		"the command reads the issue, the project and the document of the call from ref: name them themselves"))
@@ -259,9 +277,9 @@ func ownerNotNamedStep() core.CapabilityStepAnswer {
 	return InputNotResolvedStep("issue", "the command takes the issue or project of a call that names neither from the session it runs in: name one")
 }
 
-// addedTo names the text that a command adds lines to: one for each picture, and one for an ask's
-// reference.
-var addedTo = map[string]string{"dispatch_comment": "body", "dispatch_message": "body", "dispatch_ask": "question"}
+// addedTo names the text that a command adds lines to: one for each picture. An ask's pictures and
+// reference are members of their own (uploadedPictures).
+var addedTo = map[string]string{"dispatch_comment": "body", "dispatch_message": "body"}
 
 // addLines gives a text the lines that the command adds to it, which a rule on its length counts
 // and a rule on a blank text does not meet. A picture's line names the upload the command makes.
@@ -270,11 +288,8 @@ func (call *CommandCall) addLines(command string) {
 	if goingtools.ArgumentKind(call.Arguments[member]) != jsontext.KindString {
 		return
 	}
-	given := call.text(member)
 	if images, _ := goingtools.ArgumentList[json.RawMessage](call.Arguments["images"]); len(images) > 0 {
 		call.send(member, call.unresolved("images", "the command adds a line to the text for each picture, once it has uploaded it"))
-	} else if ref := call.text("ref"); command == "dispatch_ask" && !strings.Contains(given, ref) {
-		call.send(member, given+"\n\nRef: "+ref)
 	}
 }
 
@@ -324,6 +339,18 @@ func (call *CommandCall) text(argument string) string {
 
 func (call *CommandCall) send(argument, value string) {
 	call.Arguments[argument] = goingtools.ArgumentString(value)
+}
+
+// uploadedPictures stands in for the pictures that a call's images become: the command uploads each
+// image and sends the artifact versions that the uploads answered.
+func (call *CommandCall) uploadedPictures() {
+	if images, _ := goingtools.ArgumentList[json.RawMessage](call.Arguments["images"]); len(images) > 0 {
+		ref := "dispatch://PIC-1/artifact/" + call.unresolved("images", "the command needs the artifact versions returned by the image uploads") + "@v1"
+		picture := goingtools.Arguments{"name": goingtools.ArgumentString("picture"), "ref": goingtools.ArgumentString(ref)}
+		call.Arguments["pictures"] = goingtools.ArgumentArray(picture.JSON())
+		call.Ignored = append(call.Ignored, "images")
+		delete(call.Arguments, "images")
+	}
 }
 
 func (call *CommandCall) standIn(held core.StandIn) string {

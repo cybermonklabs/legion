@@ -92,6 +92,7 @@ export interface SentRequest {
     readonly options: readonly AskOption[];
     readonly urgency: AskUrgency;
   };
+  readonly authoredQuestion?: true;
   readonly draft: SentDraft;
   readonly edit: SentEdit | undefined;
   readonly kind: ComposerKind;
@@ -329,11 +330,13 @@ async function attempt(
   const { body, replacement } = draft;
   const selection = anchorInputOf(anchor, statement);
   if (kind === "ask") {
+    const question = sentBody(sent);
     const input = {
       anchor: selection,
+      ...(sent.authoredQuestion === true ? { authored_question: question } : {}),
       multiple: ask.multiple,
       options: [...ask.options],
-      question: sentBody(sent),
+      question,
       urgency: ask.urgency,
     };
     return owner.kind === "issue"

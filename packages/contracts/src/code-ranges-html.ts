@@ -32,6 +32,11 @@ const INSTRUCTION_CLOSER = 1;
 const CDATA_CLOSER = 2;
 const DECLARATION_CLOSER = 3;
 export const HTML_CLOSERS = ["-->", "?>", "]]>", ">"] as const;
+type CloserKind =
+  | typeof COMMENT_CLOSER
+  | typeof INSTRUCTION_CLOSER
+  | typeof CDATA_CLOSER
+  | typeof DECLARATION_CLOSER;
 
 const EMAIL_SYMBOLS = new Set(Array.from(".!#$%&'*+/=?^_`{|}~-", (symbol) => symbol.charCodeAt(0)));
 
@@ -167,15 +172,16 @@ function tagSpaceEnd(html: HTMLReader, from: number, to: number): number {
   return at;
 }
 
-function closerEnd(html: HTMLReader, kind: number, from: number, to: number): number {
+function closerEnd(html: HTMLReader, kind: CloserKind, from: number, to: number): number {
   const found = closer(html, kind, from);
   const end = found + HTML_CLOSERS[kind].length;
   return found < 0 || end > to ? -1 : end;
 }
 
-function closer(html: HTMLReader, kind: number, from: number): number {
-  const searched = html.searchedFrom[kind];
-  const previous = html.found[kind];
+function closer(html: HTMLReader, kind: CloserKind, from: number): number {
+  // Each kind starts at -1, so a missing entry reads as a kind not searched yet.
+  const searched = html.searchedFrom[kind] ?? -1;
+  const previous = html.found[kind] ?? -1;
   if (searched >= 0 && searched <= from && (previous < 0 || from <= previous)) {
     return previous;
   }
@@ -201,7 +207,8 @@ function quotedLineFrom(quoted: readonly QuotedLine[], offset: number): number {
   let high = quoted.length;
   while (low < high) {
     const middle = (low + high) >> 1;
-    if (quoted[middle].start < offset) {
+    const line = quoted[middle];
+    if (line !== undefined && line.start < offset) {
       low = middle + 1;
     } else {
       high = middle;
@@ -221,7 +228,8 @@ function isQuoteMarker(html: HTMLReader, offset: number): boolean {
   if (html.quoted[index]?.start !== offset) {
     index -= 1;
   }
-  return index >= 0 && offset < html.quoted[index].text;
+  const line = html.quoted[index];
+  return line !== undefined && offset < line.text;
 }
 
 function autolinkEnd(text: string, at: number, to: number): number {

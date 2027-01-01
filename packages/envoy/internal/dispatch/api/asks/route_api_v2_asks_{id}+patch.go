@@ -34,21 +34,27 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"request's wording 409 ASK_KIND_FIXED, an ask on a closed issue 409 ISSUE_CLOSED. 404 ASK_NOT_FOUND for an " +
 			"id no ask has and, before every rule over what the stored ask holds, for an ask the caller may not read: " +
 			"one of a project it does not read, or of an agent's conversation that the conversation's rule does not " +
-			"let it read.",
+			"let it read. " + askDryRunText + "In a dry run of a reword, delete_count and words_revision are " +
+			"not checked, since the write checks them as it writes; without pictures, the uploads alone are the ask's " +
+			"pictures from now on, each with the address its upload to the ask's issue or project would get. A block " +
+			"ask refuses ref, pictures and uploads.",
 		Handler: func(w http.ResponseWriter, r *http.Request) {
-			(&Server{Server: s}).AskRoutes().EditV2(w, r, core.V2Body[askroutes.EditAskV2Input](r))
+			(&Server{Server: s}).AskRoutes().EditV2(w, r, core.V2Body[askroutes.EditAskV2Input](r), core.V2Query[askroutes.AskWriteQuery](r))
 		},
 		Resource: "asks", Kind: core.KindItemForAPI, Key: "{id}",
-		Body: core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: askroutes.EditAskV2Input{}},
+		Query: askroutes.AskWriteQuery{},
+		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: askroutes.EditAskV2Input{}},
 		Shape: core.RouteShape{
 			Status: http.StatusOK, Response: displaymodel.AskEditV2{},
 			Refusals: []core.RouteAnswer{{Status: http.StatusConflict, Body: core.WordsChangedBody{}}},
+			Also:     []core.RouteAnswer{askDryRunAnswer},
 		},
 		Authorities: []core.AuthorityRuleForAPI{askAskedOfAuthority},
 		Scope:       core.ScopeProjectForAPI, ProjectOf: core.ProjectPathAskForAPI, HidesRow: missingAskV2,
 		WritesContent: true,
 		IDs:           v2AskIDs(),
-		Refusals: core.DocumentWriteRefusals(
+		KeyedFor:      askDryRunKey,
+		Refusals: askDryRunRefusals(core.DocumentWriteRefusals(
 			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, core.AskMissingRefusal, core.NotAuthorRefusal, core.AssigneeNotSignedInRefusal, core.ValuePastBoundRefusal,
 			core.IssueClosedRefusal, core.DocumentDeletedRefusal, askBlockMissingRefusal, core.DocumentPastSizeBoundRefusal, core.AskInvalidRefusal,
 			core.EarlierPageRefusedRefusal, core.DeletedSinceReadRefusal, core.DeleteCountNotReadRefusal, core.WordsChangedRefusal,
@@ -56,6 +62,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			apicode.Refusal{Condition: apicode.AskKindChange, Code: apicode.AskKindFixed},
 			apicode.Refusal{Condition: apicode.AskBlockUnrepresentable, Code: apicode.AskBlockText},
 			apicode.Refusal{Condition: apicode.PersonPodDecision, Code: apicode.PersonPodToken},
-		),
+		)),
 	}
 })

@@ -34,6 +34,10 @@
         "string"
       ]
     },
+    "authored_question": {
+      "description": "Authored text, at most 1,000 UTF-16 code units, when question carries the rendered text for older servers. Dispatch adds the supplied reference and pictures to this text.",
+      "type": "string"
+    },
     "kind": {
       "type": "string"
     },
@@ -52,8 +56,19 @@
         "null"
       ]
     },
+    "pictures": {
+      "description": "Images uploaded before the ask, each named by its artifact version reference.",
+      "items": {
+        "$ref": "#/components/schemas/AskPictureInput"
+      },
+      "type": "array"
+    },
     "question": {
-      "description": "The question, at most 1,000 UTF-16 code units. Put supporting facts in the issue or in a document it links to.",
+      "description": "Authored text, at most 1,000 UTF-16 code units. When authored_question is supplied, question carries the rendered text for older servers.",
+      "type": "string"
+    },
+    "ref": {
+      "description": "A Dispatch reference to attach to the question.",
       "type": "string"
     },
     "responds_to": {
@@ -69,6 +84,13 @@
         "null",
         "string"
       ]
+    },
+    "uploads": {
+      "description": "Images to upload before the ask, for a dry run (the query dry_run=true): each one more picture after pictures, in order. Dispatch gives each upload the address its upload would get once the earlier ones are stored, refuses an upload as the upload itself would be refused, and checks the question with every picture's line. A write that names any upload here is 400 INVALID_ASK.",
+      "items": {
+        "$ref": "#/components/schemas/AskPictureUpload"
+      },
+      "type": "array"
     },
     "urgency": {
       "enum": [

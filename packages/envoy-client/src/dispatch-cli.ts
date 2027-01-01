@@ -16,6 +16,7 @@ import {
 } from "./dispatch-command";
 import { sendApiCall } from "./dispatch-commands/api";
 import { printsJson } from "./dispatch-commands/as-of";
+import { toolActor } from "./dispatch-commands/command-context";
 import {
   askOnceWithin,
   type DispatchToolResult,
@@ -548,6 +549,8 @@ export async function runDispatchCli(
       parsed.tool
     );
   }
+  const sessionTitle = () =>
+    env["DISPATCH_SESSION_TITLE"] ?? (dir === undefined ? undefined : readSessionTitle(dir));
 
   if (parsed.dryRun && !dryRunAsksDispatch(parsed.tool, parsed.args)) {
     const resolved = await dryRunDispatch(session, env, {
@@ -579,9 +582,12 @@ export async function runDispatchCli(
         tool: parsed.tool,
         args: checked.args,
         cwd: io.cwd,
+        owner: checked.owner,
+        pictures: checked.pictures,
         ...defined("uploadBytes", pathBytes),
         deadline,
         deadlineMs,
+        actor: () => toolActor({ cwd: io.cwd, env, host, sessionId, sessionTitle: sessionTitle() }),
         client: () => {
           for (const warning of resolved.warnings) io.stderr(`${warning}\n`);
           if ("off" in resolved) throw new Error(resolved.off);
@@ -637,8 +643,7 @@ export async function runDispatchCli(
     cwd: io.cwd,
     host,
     sessionId,
-    sessionTitle:
-      env["DISPATCH_SESSION_TITLE"] ?? (dir === undefined ? undefined : readSessionTitle(dir)),
+    sessionTitle: sessionTitle(),
     config,
     env,
     fetchImpl,

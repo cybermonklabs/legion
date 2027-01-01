@@ -432,7 +432,13 @@ const server = Bun.serve({
     }
     const text = await request.text();
     const body = text === "" ? undefined : JSON.parse(text);
-    requests.push({ method: request.method, path: pathname, body });
+    // The dry run of an ask write is recorded with its query, so it counts as no write.
+    const dryRun = searchParams.get("dry_run") === "true";
+    requests.push({
+      method: request.method,
+      path: dryRun ? `${pathname}${search}` : pathname,
+      body,
+    });
     if (pathname === ROUND_TRIP && request.method === "POST") {
       return roundTrip(body.markdown, body);
     }
@@ -462,7 +468,17 @@ const server = Bun.serve({
     if (pathname === "/api/v1/issues/DSP-5/comments") {
       return Response.json([]);
     }
+    // This Dispatch's ask write takes the dry run, so the ask command measures the authored
+    // question alone and lets Dispatch judge the rendered one.
+    if (pathname === "/api/v2" && request.method === "GET") {
+      return Response.json({
+        items: [
+          { method: "POST", path: "/api/v2/issues/{key}/asks", query: ["dry_run", "session"] },
+        ],
+      });
+    }
     if (pathname === "/api/v2/issues/DSP-1/asks" && request.method === "POST") {
+      if (dryRun) return new Response(null, { status: 204 });
       return Response.json({
         id: "ask-a",
         issue_key: "DSP-1",
@@ -2804,15 +2820,22 @@ describe("the dispatch CLI", () => {
     ]);
   });
 
-  test("ask preflight measures UTF-16 units of the submitted question alone", async () => {
+  test("ask's dry run on Dispatch measures UTF-16 units of the submitted question alone", async () => {
     const exact = `${"x".repeat(985)}😀What changed?`;
     const ref = "dispatch://DSP-1/spec";
     const args = [...askOnIssue, "--ref", ref, "--option", `Review: ${"a".repeat(1001)}`];
     const atLimit = await run([...args, "--question", exact], omp);
     expect(atLimit.code, atLimit.stdout).toBe(0);
+    expect(requests).toContainEqual(
+      expect.objectContaining({ method: "POST", path: "/api/v2/issues/DSP-1/asks?dry_run=true" })
+    );
     expect(postedAsks()).toEqual([
       expect.objectContaining({
-        body: expect.objectContaining({ question: `${exact}\n\nRef: ${ref}` }),
+        body: expect.objectContaining({
+          question: `${exact}\n\nRef: ${ref}`,
+          authored_question: exact,
+          ref,
+        }),
       }),
     ]);
     requests.length = 0;

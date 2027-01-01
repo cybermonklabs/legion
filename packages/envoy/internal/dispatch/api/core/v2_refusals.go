@@ -30,6 +30,7 @@ var (
 	EarlierPageRefusedRefusal    = apicode.Refusal{Condition: apicode.EarlierPageWrite, Code: apicode.EarlierPageRefused}
 	DeletedSinceReadRefusal      = apicode.Refusal{Condition: apicode.DeletedSinceRead, Code: apicode.DocumentDeletedSinceRead}
 	DeleteCountNotReadRefusal    = apicode.Refusal{Condition: apicode.DeleteCountAboveDocument, Code: apicode.DeleteCountNotRead}
+	RoleDocumentNameRefusal      = apicode.Refusal{Condition: apicode.RoleDocumentName, Code: apicode.ArtifactRoleName}
 )
 
 func EnvoyListenerRefusals(more ...apicode.Refusal) []apicode.Refusal {

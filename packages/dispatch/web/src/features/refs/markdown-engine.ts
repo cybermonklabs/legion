@@ -1,3 +1,4 @@
+import type { TextExtent } from "@legion/contracts/code-ranges";
 import {
   HARD_BREAK_PIECE,
   referenceReading,
@@ -22,7 +23,6 @@ import type { DisplayTree } from "../../api/types";
 import { compiledBlockSchema } from "../doc/schema";
 import { renderAskBlockShell, renderTypedBlock } from "../doc/typed-block-drawing";
 import { isTimestampProse, readAgentTimestamps, type TimestampMatch } from "./agent-timestamps";
-import type { TextExtent } from "./code-ranges";
 import { loadMarkdownEngineCode } from "./markdown-engine-code";
 import type { ParsedBody, ParseRequest } from "./markdown-parse.worker";
 import { markdownWorkerThreshold } from "./markdown-worker-threshold";
