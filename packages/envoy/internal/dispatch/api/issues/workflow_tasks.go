@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 
@@ -192,26 +191,33 @@ func (s *Server) prepareTaskLaunchHead(write *runReportWrite) error {
 	if err != nil || repository == "" {
 		return err
 	}
+	write.readGitHub = true
+	type defaultHeadOf struct{ repository string }
+	write.defaultHead, err = core.FirstAnswer(ctx, defaultHeadOf{repository}, func() (taskLaunchHead, error) {
+		return s.readTaskLaunchHead(ctx, repository)
+	})
+	return err
+}
+
+func (s *Server) readTaskLaunchHead(ctx context.Context, repository string) (taskLaunchHead, error) {
 	owner, name, err := refs.SplitGitHubRepo(repository)
 	if err != nil {
-		return core.Errorf(apicode.RunReportInput, "the placement repository must name a GitHub repository")
+		return taskLaunchHead{}, core.Errorf(apicode.RunReportInput, "the placement repository must name a GitHub repository")
 	}
 	client := s.Deps.GitHub
-	write.readGitHub = true
 	token, err := client.RepositoryToken(ctx, owner, name)
 	if err != nil {
-		return core.Errorf(apicode.RunReportInput, "cannot read the default branch of %s", repository)
+		return taskLaunchHead{}, core.Errorf(apicode.RunReportInput, "cannot read the default branch of %s", repository)
 	}
 	repo, err := client.Repository(ctx, token, owner, name)
 	if err != nil {
-		return core.Errorf(apicode.RunReportInput, "cannot read the default branch of %s", repository)
+		return taskLaunchHead{}, core.Errorf(apicode.RunReportInput, "cannot read the default branch of %s", repository)
 	}
 	revision, err := client.Branch(ctx, token, owner, name, repo.DefaultBranch)
 	if err != nil {
-		return core.Errorf(apicode.RunReportInput, "cannot read the head of %s's default branch", repository)
+		return taskLaunchHead{}, core.Errorf(apicode.RunReportInput, "cannot read the head of %s's default branch", repository)
 	}
-	write.defaultHead = taskLaunchHead{repository: repository, repositoryID: repo.ID, revision: revision}
-	return nil
+	return taskLaunchHead{repository: repository, repositoryID: repo.ID, revision: revision}, nil
 }
 
 func taskLaunchOpeningPull(workflow *workflowstore.TaskWorkflow, attempt *workflowstore.TaskAttempt) *report.ResultPullRequest {
@@ -284,7 +290,7 @@ func importedTaskWorktreePlacement(ctx context.Context, tx pgx.Tx, issue, attemp
 		cross join lateral (
 			select imported.attempt
 			from workflow_task_imports i
-			cross join lateral jsonb_array_elements(i.contents->'attempts') imported(attempt)
+			cross join lateral jsonb_array_elements(nullif(i.contents->'attempts', 'null'::jsonb)) imported(attempt)
 			where i.issue_key = a.issue_key and i.plan_id::text = a.plan_id
 			union all
 			select c.contents->'attempt'
@@ -432,7 +438,7 @@ func bindTaskLaunch(write *runReportWrite, input report.Binding, number int64, b
 	launch := workflowstore.RunLaunch{Run: a.ID, Number: number, BindingID: binding, Session: input.Session, AgentKey: agent,
 		Placement: placement, ReadinessRevision: slot.ReadinessRevision,
 		DurableReports: core.V2Query[runLaunchBindingQuery](write.request).ReportWriteRoute != nil}
-	confirmation, err := workflow.ConfirmTaskLaunch(ctx, write.tx, a, launch, write.reviewComparison, write.reviewComparisonSupported)
+	confirmation, err := workflow.ConfirmTaskLaunch(ctx, write.tx, a, launch, write.review.comparison, write.review.comparisonSupported)
 	if err != nil {
 		return nil, legionkit.TaskWriteError(err)
 	}
@@ -791,10 +797,10 @@ func validateMergerReturn(workflow *workflowstore.TaskWorkflow, attempt *workflo
 }
 
 type taskReportWrite struct {
-	apiMoveCore.TaskDecision `dispatch:"private"`
-	workflow                 *workflowstore.TaskWorkflow
-	attempt                  *workflowstore.TaskAttempt
-	historical               bool
+	core.TaskDecision `dispatch:"private"`
+	workflow          *workflowstore.TaskWorkflow
+	attempt           *workflowstore.TaskAttempt
+	historical        bool
 }
 
 func taskReportFor(write *runReportWrite, launch workflowstore.RunLaunch, facts report.Facts) (*taskReportWrite, error) {

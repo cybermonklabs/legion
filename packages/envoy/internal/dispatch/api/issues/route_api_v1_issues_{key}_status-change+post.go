@@ -43,11 +43,11 @@ var RoutePostV1IssuesKeyStatusChange = core.DeclareRoute(core.RouteDecl{
 		"would leave. The error text names the visible conflicting issues and " +
 		"their statuses. While the planner waits for the affected issues, it follows their changes. " +
 		"If they change in each of its " + core.CountInWords(issuekit.ParentLockAttempts, "attempt") + " while it does not wait, it applies nothing." + closeBasisPreviewText + issuekit.IssueCloseChecksText,
-	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
-		(&Server{Server: apiMoveServer}).ChangeIssueStatus(arg0, arg1)
+	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&Server{Server: s}).ChangeIssueStatus(arg0, arg1)
 	},
-	Replay: func(apiMoveServer *core.Server) core.KeyedReplay {
-		return statusChangeReplay((&Server{Server: apiMoveServer}).Server)
+	Replay: func(s *core.Server) core.KeyedReplay {
+		return statusChangeReplay((&Server{Server: s}).Server)
 	},
 	Resumes:          true,
 	RefuseKey:        RefuseStatusChangeKeyOf,

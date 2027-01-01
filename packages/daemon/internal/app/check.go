@@ -56,7 +56,7 @@ func pluginsLine(cfg config.Config) string {
 }
 
 func checkConfig(configPath string, stdout, stderr io.Writer) int {
-	cfg, err := config.LoadForValidation(configPath, nil)
+	cfg, err := config.LoadForConfigCheck(configPath, nil)
 	if err == nil {
 		applyLinkedPlugins(&cfg)
 	}

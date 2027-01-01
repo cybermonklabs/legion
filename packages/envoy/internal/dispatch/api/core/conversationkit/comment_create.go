@@ -515,10 +515,9 @@ func (s *Server) CreateCommentFor(w http.ResponseWriter, r *http.Request, owner 
 }
 
 func (s *Server) ValidateAndWriteComment(w http.ResponseWriter, r *http.Request, owner core.Owner, input core.CommentInput) {
-	if !core.DecodedWriteSchema(r) {
-		s.UnderDecodedWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
-			s.ValidateAndWriteComment(w, r, owner, input)
-		})
+	if s.AnsweredUnderWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
+		s.ValidateAndWriteComment(w, r, owner, input)
+	}) {
 		return
 	}
 	input.Body = pmdoc.LineFeeds(input.Body)

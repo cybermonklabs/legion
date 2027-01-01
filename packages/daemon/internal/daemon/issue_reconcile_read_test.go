@@ -557,7 +557,7 @@ func TestAReadTakesTheLinksOfTheEventsItPassed(t *testing.T) {
 			return rig.client.move(t, reconcileRunning, "title", func(summary *dispatch.IssueSummary) { summary.Title = "renamed in Dispatch" })
 		},
 		"stale": func(t *testing.T, rig *issueReconcileRig) intake.DispatchIssue {
-			return rig.client.move(t, reconcileRunning, "status", func(summary *dispatch.IssueSummary) { summary.Status = "todo" })
+			return rig.client.move(t, reconcileRunning, "status", func(summary *dispatch.IssueSummary) { summary.Status = "needs_review" })
 		},
 	}
 	for _, read := range []string{"level", "stale"} {
