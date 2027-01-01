@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -31,6 +32,8 @@ type Proxy struct {
 	rate              int
 	smallClientWindow bool
 
+	releaseTimings atomic.Pointer[ProxyReleaseTimings]
+
 	mu             sync.Mutex
 	delay          time.Duration
 	conns          map[net.Conn]struct{}
@@ -46,6 +49,58 @@ type Proxy struct {
 	keptDeliveries []KeptDelivery
 	apiRequests    []APIRequest
 	changed        chan struct{}
+}
+
+type proxyReleaseTiming struct {
+	released atomic.Int64
+	over1ms  atomic.Int64
+	over5ms  atomic.Int64
+	total    atomic.Int64
+	max      atomic.Int64
+}
+
+type ProxyReleaseTimings struct {
+	directions [2]proxyReleaseTiming
+}
+
+func (p *Proxy) TrackReleaseTimings() *ProxyReleaseTimings {
+	profile := new(ProxyReleaseTimings)
+	p.releaseTimings.Store(profile)
+	return profile
+}
+
+func (p *ProxyReleaseTimings) record(serverToClient bool, late time.Duration) {
+	index := 0
+	if serverToClient {
+		index = 1
+	}
+	phase := &p.directions[index]
+	phase.released.Add(1)
+	if late > time.Millisecond {
+		phase.over1ms.Add(1)
+	}
+	if late > 5*time.Millisecond {
+		phase.over5ms.Add(1)
+	}
+	nanos := int64(max(0, late))
+	phase.total.Add(nanos)
+	for seen := phase.max.Load(); nanos > seen; seen = phase.max.Load() {
+		if phase.max.CompareAndSwap(seen, nanos) {
+			break
+		}
+	}
+}
+
+func (p *ProxyReleaseTimings) Lines() [2]string {
+	var lines [2]string
+	for i, direction := range [2]string{"to-server", "to-client"} {
+		row := &p.directions[i]
+		over5ms, over1ms, released := row.over5ms.Load(), row.over1ms.Load(), row.released.Load()
+		maximum, total := time.Duration(row.max.Load()), time.Duration(row.total.Load())
+		lines[i] = fmt.Sprintf("direction=%s released=%d over1ms=%d over5ms=%d total_late=%s max_late=%s",
+			direction, released, over1ms, over5ms, total, maximum)
+	}
+	return lines
 }
 
 type ProxyOption func(*Proxy)
@@ -624,6 +679,9 @@ func (p *Proxy) relay(c *proxyConn, serverToClient bool) {
 		p.pass(serverToClient, "")
 		if !serverToClient && p.clientForgotten(c) {
 			continue
+		}
+		if profile := p.releaseTimings.Load(); profile != nil && !chunk.due.IsZero() {
+			profile.record(serverToClient, p.clock.Now().Sub(chunk.due))
 		}
 		if _, err := dst.Write(chunk.data); err != nil {
 			if serverToClient && p.keepServerEnd(c) {

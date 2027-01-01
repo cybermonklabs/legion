@@ -299,6 +299,7 @@ func TestTheExpiryWalkPassesABusyMinuteOfMailItsSessionsHaveRead(t *testing.T) {
 	ctx = context.WithValue(ctx, expiryWalkProfileKey{}, profile)
 	readTimings := new(bus.StoredReadTimings)
 	ctx = bus.WithStoredReadTimings(ctx, readTimings)
+	proxyTiming := proxy.TrackReleaseTimings()
 	proxy.SetLatency(readRoundTrip)
 	began := time.Now()
 	walkErr := rig.walkAt(ctx, time.Now().Add(walkedAge))
@@ -328,6 +329,9 @@ func TestTheExpiryWalkPassesABusyMinuteOfMailItsSessionsHaveRead(t *testing.T) {
 	}
 	t.Logf("EXPIRY_WALK_WIRE numbered=%d distinct=%d repeated=%d other=%d", numbered, len(seen), repeated, other)
 	t.Logf("EXPIRY_READ_TIMINGS %s", readTimings)
+	for _, line := range proxyTiming.Lines() {
+		t.Logf("EXPIRY_PROXY_RELEASE %s", line)
+	}
 	if len(gaps) > 0 {
 		slices.Sort(gaps)
 		last := len(gaps) - 1
