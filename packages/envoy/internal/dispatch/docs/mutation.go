@@ -117,7 +117,7 @@ func (op *liveOperation) abandon() {
 		return
 	}
 	op.write.releaseFork()
-	op.write.addedAskBlockIDs, op.write.renamedAskBlockIDs, op.write.carriedAskAuthors = nil, nil, nil
+	op.write.addedAskBlockIDs, op.write.newAskBlockIDs, op.write.renamedAskBlockIDs, op.write.carriedAskAuthors = nil, nil, nil, nil
 }
 
 func (op *liveOperation) change(mutate func() error) (*marginWatch, error) {
@@ -249,6 +249,7 @@ func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, act
 			return excluded
 		})
 		mergeInto(&op.write.addedAskBlockIDs, added)
+		mergeInto(&op.write.newAskBlockIDs, made.newAsks)
 	}
 	return nil
 }
@@ -360,9 +361,9 @@ func (s *Service) runLiveOperation(ctx context.Context, op *liveOperation, actor
 	if err == nil {
 		contentChanged, weighedFrom = !unchanged, before.Node()
 	}
-	var added map[string]struct{}
+	var added, newAsks map[string]struct{}
 	if contentChanged {
-		added = addedAskBlockIDs(before.Node(), tree.Node())
+		added, newAsks = addedAskBlockIDs(before.Node(), tree.Node())
 	}
 	if was := anchoredMarkSplits(before.Node()); len(was) > 0 {
 		removed, err := recordRemovedMarkBlocks(nil, before.Node(), was, anchoredMarkSplits(tree.Node()))
@@ -412,7 +413,7 @@ func (s *Service) runLiveOperation(ctx context.Context, op *liveOperation, actor
 	if opts.stamp != nil {
 		*opts.stamp = renderStampOf(s.logger, write.artifactID, written, schema)
 	}
-	made := writtenOperation{rendered: &pmdoc.RenderedDocument{Tree: written.tree, Token: written.token, Markdown: written.markdown, Offsets: written.offsets, Layout: written.layout, Schema: schema}, droppedLinks: written.droppedLinks, contentChanged: contentChanged, added: added, excused: excused, readTree: readTree, places: places}
+	made := writtenOperation{rendered: &pmdoc.RenderedDocument{Tree: written.tree, Token: written.token, Markdown: written.markdown, Offsets: written.offsets, Layout: written.layout, Schema: schema}, droppedLinks: written.droppedLinks, contentChanged: contentChanged, added: added, newAsks: newAsks, excused: excused, readTree: readTree, places: places}
 	if op.read.warm() {
 		made.rendering = publishedRendering{forkReadMark: op.read, rendered: layoutRenderingWith(schema, written.markdown, written.offsets, written.layout), forkVector: fork.StateVector()}
 	}
@@ -425,6 +426,7 @@ type writtenOperation struct {
 	contentChanged bool
 	unchanged      bool
 	added          map[string]struct{}
+	newAsks        map[string]struct{}
 	excused        []pmdoc.StoredMisread
 	rendering      publishedRendering
 	readTree       *pmdoc.Node
@@ -2583,9 +2585,12 @@ func (s *Service) registerStampedAskBlocks(ctx context.Context, room string, sta
 		return
 	}
 	write := joinedLiveWrite(ctx, room)
-	renamed := make(map[string]struct{}, len(stamped))
+	renamed := make(map[string]string, len(stamped))
 	for _, ask := range stamped {
-		renamed[ask.minted] = struct{}{}
+		renamed[ask.minted] = ask.previous
+		if ask.copied {
+			renamed[ask.minted] = ""
+		}
 	}
 	state := s.lockState(room)
 	carried := state.carriedAskAuthors(stamped)
