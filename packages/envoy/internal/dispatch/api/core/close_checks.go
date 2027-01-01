@@ -70,6 +70,15 @@ type CloseCheckComparisons struct {
 	Deploys     CloseDeployReads `json:"-" dispatch:"private"`
 }
 
+// ContainingRead is one read of the protected merges of an issue's parent that carry the issue's
+// work in Repository: Crossed is whether the read took them by GitHub's ids alone, as a read that
+// crosses names does, so the close reads them again the same way.
+type ContainingRead struct {
+	Issue      string `json:"-" dispatch:"private"`
+	Repository string `json:"-" dispatch:"private"`
+	Crossed    bool   `json:"-" dispatch:"private"`
+}
+
 func (change StatusChange) ClosingSteps(named string, steps []StatusChangeStep) iter.Seq2[string, *CloseBasisEdit] {
 	return func(yield func(string, *CloseBasisEdit) bool) {
 		for _, step := range steps {
