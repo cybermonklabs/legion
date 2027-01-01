@@ -18,12 +18,12 @@ import (
 const (
 	command      = "accounts-compare"
 	linePrefix   = "envoy-infra " + command + ": "
-	passed       = linePrefix + "passed, the digest of the accounts is "
+	resultPrefix = command + "-digest: "
 	compareBound = 5 * time.Minute
 	monitorPort  = 8222
 )
 
-var passForm = regexp.MustCompile(`(?m)^` + regexp.QuoteMeta(passed) + `([0-9a-f]{64})$`)
+var resultForm = regexp.MustCompile(`(?m)^` + regexp.QuoteMeta(resultPrefix) + `([0-9a-f]{64})$`)
 
 const usageText = `usage: envoy-infra ` + command + ` --namespace <ns> --statefulset <name> --service <name> [--monitor-port <port>] [--timeout <duration>]
   Compares the accounts that each server of a clustered hub runs with those that the hub's file declares.
@@ -32,7 +32,8 @@ const usageText = `usage: envoy-infra ` + command + ` --namespace <ns> --statefu
   port. It signs in nowhere and writes nothing.
   Exit 0 when every server runs exactly these accounts, 1 when one does not, when a server runs that the
   StatefulSet does not declare, or when the comparison cannot be made before --timeout, and 2 for a wrong
-  command line. The output names servers, accounts and kinds of difference, and no subject.
+  command line. The output names servers, accounts and kinds of difference, and no subject. On exit 0 its last
+  line is "` + resultPrefix + `" and the digest of the accounts.
 `
 
 // Opener opens the cluster that holds the hub.
@@ -85,7 +86,7 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer, open 
 		write(stderr, err.Error())
 		return 1
 	}
-	if _, err := fmt.Fprintln(stdout, passed+digest); err != nil {
+	if _, err := fmt.Fprintf(stdout, "%severy server runs exactly the accounts of the hub's file\n%s%s\n", linePrefix, resultPrefix, digest); err != nil {
 		write(stderr, "could not print the result")
 		return 1
 	}
@@ -99,8 +100,8 @@ func write(out io.Writer, text string) {
 }
 
 func resultOf(output string) (digest, findings string) {
-	if pass := passForm.FindStringSubmatch(output); pass != nil {
-		return pass[1], ""
+	if result := resultForm.FindStringSubmatch(output); result != nil {
+		return result[1], ""
 	}
 	var lines []string
 	for line := range strings.Lines(output) {

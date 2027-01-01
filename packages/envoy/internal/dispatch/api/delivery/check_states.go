@@ -65,7 +65,10 @@ type checkStatesSettler struct {
 	schedule          core.CheckStatesSchedule
 	hooks             core.CheckStatesHooks
 	refused           refusedIssues
-	offCI             map[string]checksVersion
+	// forwardMergeManualResults is DISPATCH_FORWARD_MERGE_MANUAL_RESULTS, which each round applies to
+	// its reads of the issue's task workflow (core.Deps.WorkflowContext), as the routes do.
+	forwardMergeManualResults bool
+	offCI                     map[string]checksVersion
 }
 
 type refusedIssues struct {
@@ -110,6 +113,7 @@ func newCheckStatesSettler(deps core.Deps, leases duty.Leases, schedule core.Che
 		stagedCI: deps.StagedCI, ciRecords: deps.CIRecords,
 		currentHeadExpiry: deps.CheckStatesCurrentHeadExpiry,
 		schedule:          schedule, hooks: hooks, offCI: map[string]checksVersion{},
+		forwardMergeManualResults: deps.ForwardMergeManualResults,
 	}
 	if deps.GitHub != nil {
 		settler.taskGate = NewGateReader(deps, deps.ConflictWorker)
@@ -253,7 +257,7 @@ func (c *checkStatesSettler) settle(ctx context.Context, issue string) (ran, fai
 }
 
 func (c *checkStatesSettler) settleRound(ctx context.Context, issue string, giveWay time.Duration) (more bool, err error) {
-	ctx = githubrate.WithCaller(ctx, CheckStatesGitHubCaller)
+	ctx = workflowstore.WithForwardMergeManualResults(githubrate.WithCaller(ctx, CheckStatesGitHubCaller), c.forwardMergeManualResults)
 	return docs.UnderTransactionSchema(ctx, func(round context.Context) (bool, error) {
 		first := giveWay
 		giveWay = -1
@@ -467,21 +471,18 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 	var read checksVersion
 	if held {
 		computed.artifact = &artifact.ID
+		read.artifact = artifact.ID
 		// An edit during computation cannot make this projection current
 		// for the newly stored version.
 		if err := c.pool.QueryRow(ctx, `
-			select a.id::text, `+verificationInput+`
+			select `+verificationInput+`
 			from artifacts a join issues i on i.key = a.issue_key join projects p on p.key = i.project_key
 			left join lateral (`+inboxsql.VerificationApprovalSQL+`) approved on true
 			where a.id = $1::uuid`,
-			artifact.ID).Scan(&read.artifact, &read.version, &read.approved, &read.edit); err != nil {
+			artifact.ID).Scan(&read.version, &read.approved, &read.edit); err != nil {
 			return computed, fmt.Errorf("read the Verification version of %s: %w", issue, err)
 		}
-		approved := 0
-		if read.approved {
-			approved = read.version
-		}
-		if checks, doc, err = c.beforeMergeChecks(ctx, artifact, approved); err != nil {
+		if checks, doc, err = c.beforeMergeChecks(ctx, artifact, read.approved); err != nil {
 			return computed, err
 		}
 	}

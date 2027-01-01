@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -250,13 +251,22 @@ func (w *acceptedTaskWaits) standing(wait report.TaskWait) {
 	}
 }
 
-func (w *acceptedTaskWaits) ended(wait report.TaskWait) {
+func (w *acceptedTaskWaits) ended(wait report.TaskWait, reason report.WaitEndReason) {
 	w.t.Helper()
-	testwait.Eventually(w.t, "Dispatch to end exact wait "+wait.ID, func() bool {
+	testwait.Eventually(w.t, fmt.Sprintf("Dispatch to end exact wait %s as %q", wait.ID, reason), func() bool {
 		got := w.read(wait.ID)
 		return !got.Current && got.EndedAt != nil && got.Task == wait.Task && got.Attempt == wait.Attempt &&
-			got.Launch == wait.Launch && got.Session == wait.Session && got.WakeAt.Equal(wait.WakeAt)
+			got.Launch == wait.Launch && got.Session == wait.Session && got.WakeAt.Equal(wait.WakeAt) && got.EndReason == reason
 	})
+}
+
+func (w *acceptedTaskWaits) endedByNews(wait report.TaskWait) {
+	w.t.Helper()
+	if got := w.read(wait.ID); got.EndedAt != nil && !got.EndedAt.Before(wait.WakeAt) {
+		w.ended(wait, "deadline")
+		return
+	}
+	w.ended(wait, "interrupted")
 }
 
 func (w *acceptedTaskWaits) noDelivery() {
@@ -279,7 +289,7 @@ func (w *acceptedTaskWaits) applyTimer(wait report.TaskWait) {
 		!strings.Contains(message.Message, wait.WaitingOn) || message.IdempotencyKey == "" || message.Handoff == nil || *message.Handoff {
 		t.Fatalf("deadline delivery = %+v at %v, want wait %s directly to %s at or after %v", message, deadline.at, wait.ID, wait.Session, wait.WakeAt)
 	}
-	w.ended(wait)
+	w.ended(wait, "deadline")
 	w.timerFinished(wait)
 }
 
@@ -341,7 +351,7 @@ func TestNewsAndTheTimeOfAWaitWhoseIDHoldsASlashEndExactlyThatWait(t *testing.T)
 		w.standing(timer)
 	}
 	w.news("news", news.ID, true)
-	w.ended(news)
+	w.endedByNews(news)
 	w.standing(timer)
 	w.noDelivery()
 	w.applyTimer(timer)
@@ -366,7 +376,7 @@ func TestAnotherClaimsNewsAndTimeEndAndDeliverNothingOfAWaitTheirKeysCouldBeConf
 	w.news("ci", first.ID, false)
 	w.standing(second)
 	w.news("other", second.ID, true)
-	w.ended(second)
+	w.endedByNews(second)
 	w.timerFinished(second)
 	w.noDelivery()
 }

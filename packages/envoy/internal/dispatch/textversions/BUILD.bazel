@@ -25,6 +25,8 @@ go_library(
         "specs.go",
         "specvectors.go",
         "testhooks.go",
+        "text_search_actions.go",
+        "text_search_parser.go",
         "textversions.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/textversions",

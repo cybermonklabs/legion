@@ -756,5 +756,5 @@ func startForReleaseBuild(t *testing.T, binary string, env map[string]string, ar
 	t.Helper()
 	cmd := releaseCommand(t, env, args...)
 	cmd.Path, cmd.Args[0] = binary, binary
-	return startCommand(t, strings.Join(args, " "), cmd)
+	return cmdtest.Start(t, strings.Join(args, " "), cmd)
 }
