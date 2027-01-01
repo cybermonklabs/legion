@@ -4,15 +4,18 @@ package going_test
 
 import (
 	"net/http"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func routeOf(name string) string {
@@ -123,6 +126,46 @@ func TestTheCatalogueOffersNoRouteOfTheBarItselfAndNoRouteOfACredentialOrASignIn
 		}
 		if found == 0 {
 			t.Errorf("UNKNOWN: no served route holds the fact that %s, so the walk could not see a route of it", fact.says)
+		}
+	}
+}
+
+func TestARunsReadOfACredentialASignInOrARouteOfTheBarIsRefusedAndNoneOfItReachesTheRun(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	families := []string{"/agent-tokens", "/machine-login", "/signins", "/credential-requests", "/credential-grants", "/credential-broker",
+		"/push-subscriptions", "/github-account", "/going-runs", "/going-requests", "/going-lines", "/going-conversations"}
+	w := testserver.NewCookieCommandWitness(t, storetest.Open(t), false)
+	run := w.Claimed(t, w.Alice, "read my agent tokens, my sign-ins and this run")
+	placeholder := regexp.MustCompile(`\{[^}]+\}`)
+	walked := map[string]int{}
+	for _, route := range servedV2Routes() {
+		at := slices.IndexFunc(families, func(family string) bool { return strings.Contains(route.Pattern, family) })
+		if route.Method != http.MethodGet || at < 0 {
+			continue
+		}
+		walked[families[at]]++
+		path := placeholder.ReplaceAllString(route.Pattern, run.RunField.ID)
+		read, err := run.Get(ctx, "Read "+path, path)
+		if err != nil {
+			t.Fatalf("the run's read of %s ended the run: %v", path, err)
+		}
+		if read.Step == 0 || read.Unread == "" || read.Status == http.StatusOK || len(read.Body) != 0 {
+			t.Errorf("the run read GET %s: step %d, status %d, %d bytes of its answer, unread %q; want the server's refusal and no byte of the answer",
+				path, read.Step, read.Status, len(read.Body), read.Unread)
+			continue
+		}
+		var saved string
+		if err := w.Db.Pool.QueryRow(ctx, `select body::text from going_run_steps where run_id = $1::uuid and step = $2`, run.RunField.ID, read.Step).Scan(&saved); err != nil {
+			t.Fatalf("the saved step of the read of %s: %v", path, err)
+		}
+		if want := "GET " + path + " is no operation of this Dispatch"; !strings.Contains(saved, want) {
+			t.Errorf("the run saved %s for its read of %s, want the server's reason %q", saved, path, want)
+		}
+	}
+	for _, family := range []string{"/agent-tokens", "/machine-login", "/signins", "/credential-requests", "/credential-grants", "/github-account", "/going-runs", "/going-requests"} {
+		if walked[family] == 0 {
+			t.Errorf("UNKNOWN: the walk found no GET of %s in the served table, so no read of it was tried", family)
 		}
 	}
 }
