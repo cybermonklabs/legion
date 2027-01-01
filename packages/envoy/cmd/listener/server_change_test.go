@@ -124,17 +124,18 @@ type soakDisruption struct {
 }
 
 type serverChangeSoak struct {
-	cluster *testnats.Cluster
-	holder  *listenerProcess
-	sender  *listenerProcess
-	via     *listenerProcess
-	gates   []*testnats.Gate
-	standIn *natsgo.Conn
-	js      natsgo.JetStreamContext
-	streams natsgo.JetStreamContext
-	copied  []string
-	client  *http.Client
-	stopped chan struct{}
+	cluster      *testnats.Cluster
+	holder       *listenerProcess
+	sender       *listenerProcess
+	via          *listenerProcess
+	gates        []*testnats.Gate
+	standIn      *natsgo.Conn
+	js           natsgo.JetStreamContext
+	streams      natsgo.JetStreamContext
+	copied       []string
+	client       *http.Client
+	stopped      chan struct{}
+	plantTraffic sync.RWMutex
 
 	dropped     chan time.Time
 	reconnected chan string
@@ -258,9 +259,17 @@ func runServerChange(t *testing.T, run serverChangeRun) {
 	moves := 2 * serverChangeDisruptionsOfEachKind
 	for move := range moves {
 		s.disrupt(t, move%2 == 0, move == moves/2)
+		if move == 1 {
+			s.plantTraffic.Lock()
+			s.calls.Wait()
+			t.Log("pause plant holds all new traffic after move 2")
+		}
 		from := time.Now()
 		s.recoveries = append(s.recoveries, [2]time.Time{from, time.Time{}})
 		s.awaitRecoveredTraffic(t, move+1, from)
+		if move == 1 {
+			s.plantTraffic.Unlock()
+		}
 	}
 	s.recoveries[moves-1][1] = time.Now()
 	close(stopSending)
@@ -641,11 +650,13 @@ func (s *serverChangeSoak) sendEvery(kind int, stop <-chan struct{}) {
 	ticker := time.NewTicker(serverChangeSendInterval)
 	defer ticker.Stop()
 	for number := 1; ; number++ {
+		s.plantTraffic.RLock()
 		message := &soakMessage{kind: kind, number: number, queuedAt: time.Now(), done: make(chan struct{})}
 		s.mu.Lock()
 		s.messages = append(s.messages, message)
 		s.mu.Unlock()
 		s.calls.Go(func() { s.publish(message) })
+		s.plantTraffic.RUnlock()
 		select {
 		case <-stop:
 			return
