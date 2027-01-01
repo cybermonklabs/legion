@@ -47,7 +47,7 @@ func TestAPagesFirstEditLandsWhereTheItemLimitRefusesTheSettlementBeforeIt(t *te
 		{"words in another paragraph", changeWords(4, "Tail.", "Tail, typed."),
 			"A [blue] sky. | Intro. | A [blue] sky. | Other. | Tail, typed.", "A blue sky. | Intro. | A [blue] sky. | Other. | Tail, typed."},
 		{"the paragraph of the comments deleted", cutOutBlock(2),
-			"A [blue] sky. | Intro. | Other. | Tail.", "A blue sky. | Intro. | Other. | Tail."},
+			"A [blue] sky. | Intro. | Other. | Tail.", "A [blue] sky. | Intro. | Other. | Tail."},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

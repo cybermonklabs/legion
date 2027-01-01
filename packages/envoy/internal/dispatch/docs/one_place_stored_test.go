@@ -676,21 +676,26 @@ func TestACommentOnADecidedOptionThatComesBackKeepsItsRow(t *testing.T) {
 			at := blockOfText(t, tree, line)
 			for _, anchor := range d.anchors {
 				drawn, stored := drawPlaces(tree, anchor.mark, anchor.id), d.row(t, anchor)
-				standsIn := []int{at}
-				if row.deleted && row.copies == 2 {
-					standsIn = []int{blockOfText(t, tree, "Context"+words), blockOfText(t, tree, "Closing words."+words)}
+				standsIn, names, moves := []int{at}, at, 0
+				if row.deleted {
+					standsIn = []int{blockOfText(t, tree, "Context"+words)}
+					if row.copies == 2 {
+						standsIn = append(standsIn, blockOfText(t, tree, "Closing words."+words))
+					} else {
+						names, moves = standsIn[0], 1
+					}
 				}
-				if !slices.Equal(markedBlocks(drawn), standsIn) || stored.orphaned || stored.quote != words || namedBlock(tree, stored.block) != fmt.Sprintf("block %d", at) {
-					t.Errorf("%s stands on\n\t%s\nand its row is %s, want it on %v, and the option that came back, block %d, in its row",
-						anchor.name, drawn, stored.raw, standsIn, at)
+				if !slices.Equal(markedBlocks(drawn), standsIn) || stored.orphaned || stored.quote != words || namedBlock(tree, stored.block) != fmt.Sprintf("block %d", names) {
+					t.Errorf("%s stands on\n\t%s\nand its row is %s, want it on %v, and block %d in its row",
+						anchor.name, drawn, stored.raw, standsIn, names)
 				}
 				var refreshes int
 				if err := service.store.Pool.QueryRow(context.Background(),
 					`select count(*) from events where type = 'comment.anchor_refreshed' and strpos(payload::text, $1) > 0`, anchor.id).Scan(&refreshes); err != nil {
 					t.Fatalf("count the refreshes of %s: %v", anchor.name, err)
 				}
-				if refreshes != 0 {
-					t.Errorf("%s was refreshed %d times, want none: it stands where it stood", anchor.name, refreshes)
+				if refreshes != moves {
+					t.Errorf("%s was refreshed %d times, want %d", anchor.name, refreshes, moves)
 				}
 			}
 		})
