@@ -73,8 +73,23 @@ func (n planNode) asNode() Node {
 
 func OnePlan(t testing.TB, raw []byte) json.RawMessage {
 	t.Helper()
+	return decodeExplainPlan[json.RawMessage](t, raw)
+}
+
+// ExplainedNodes reads the single plan in an EXPLAIN JSON answer directly into nodes.
+func ExplainedNodes(t testing.TB, raw []byte) []Node {
+	t.Helper()
+	root := decodeExplainPlan[*planNode](t, raw)
+	if root == nil {
+		t.Fatal("explain answer has no Plan object")
+	}
+	return publicPlanNodes(nodesUnder(*root, "", -1, nil))
+}
+
+func decodeExplainPlan[Plan any](t testing.TB, raw []byte) Plan {
+	t.Helper()
 	var plans []struct {
-		Plan json.RawMessage `json:"Plan"`
+		Plan Plan `json:"Plan"`
 	}
 	if err := json.Unmarshal(raw, &plans); err != nil {
 		t.Fatalf("decode the explain answer: %v", err)
@@ -278,9 +293,13 @@ func (n Node) String() string {
 
 func Nodes(t testing.TB, planJSON json.RawMessage) []Node {
 	t.Helper()
-	var nodes []Node
-	for _, node := range planNodes(t, planJSON) {
-		nodes = append(nodes, node.asNode())
+	return publicPlanNodes(planNodes(t, planJSON))
+}
+
+func publicPlanNodes(plan []planNode) []Node {
+	nodes := make([]Node, len(plan))
+	for i, node := range plan {
+		nodes[i] = node.asNode()
 	}
 	return nodes
 }
