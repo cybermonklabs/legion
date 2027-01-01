@@ -188,7 +188,7 @@ tables["transcripts.tool_calls"] = tables["transcripts.calls"] ?? "";
 
 // Restrict the SQL passed to the read-only store to local expressions over inline rows.
 const localFunctions = new Set(
-  `and any argmax argmaxif argmaxornull arraydistinct arrayexists arrayfilter arrayfirst arrayjoin arraymap arraymax arraymin arraypushback arrayzip
+  `and any argmax argmaxif argmaxornull arraydistinct arrayexcept arrayexists arrayfilter arrayfirst arrayjoin arraymap arraymax arraymin arraypushback arrayzip
    as assumenotnull cast char cityhash64 coalesce concat count countif distinct empty extract extractall from greatest
    fromunixtimestamp64milli grouparray groupuniqarray has hex if ifnull in intdiv isnotnull isnull join jsonextract jsonextractstring
    least leftpad length lengthutf8 match max maxif maxornull maxornullif min minornull multiif not nullif on or over position qualify row_number select sha256 startswith substring substringutf8

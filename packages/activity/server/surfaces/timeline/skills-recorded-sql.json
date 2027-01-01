@@ -35,11 +35,6 @@
     "ndjson": "{\"sessionId\":\"dated-offer\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"present\",\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n{\"sessionId\":\"dated-offer\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":\"\\\"<skills>\\\\n- offered-guide: Example guide.\\\\n<\\/skills>\\\"\",\"appended\":0,\"transcript\":null,\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n{\"sessionId\":\"dated-offer\",\"callsObserved\":1,\"candidates\":[[\"comparison\",1900000020013,\"read\",\"{\\\"path\\\":\\\"\\/fixture\\/skills\\/comparison-guide\\/SKILL.md:raw\\\"}\",1900000020014,false,null,false,1900000020014,\"output\",\"\"]],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":null,\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n"
   },
   {
-    "fingerprint": "3d54236ccb82958006d1da66d00578e530eb7ae2ce56744aa8f571d924eac16b",
-    "params": [],
-    "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":1,\"transcript\":\"present\",\"loading\":1,\"replaced\":1,\"contradicts\":0}\n{\"sessionId\":\"confirmed-child\",\"role\":\"tester\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n"
-  },
-  {
     "fingerprint": "4128841d15f1345c30c7dbaa3fd606b0639e9769658c0dacb2d65c997a5f872c",
     "params": [],
     "ndjson": "{\"sessionId\":\"offer-edges\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"present\",\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n{\"sessionId\":\"offer-edges\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":\"\\\"<skills>\\\\n- from-edge: Example guide.\\\\n<\\/skills>\\\"\",\"appended\":0,\"transcript\":null,\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n{\"sessionId\":\"offer-edges\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":\"\\\"<skills>\\\\n- right-inside: Example guide.\\\\n<\\/skills>\\\"\",\"appended\":0,\"transcript\":null,\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n{\"sessionId\":\"offer-edges\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":\"<skills>\",\"appended\":0,\"transcript\":null,\"undated\":1,\"replaced\":0,\"offerReplaced\":0}\n{\"sessionId\":\"offer-edges\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":\"\\\"<skills>\\\\n- pre-window: Example guide.\\\\n<\\/skills>\\\"\",\"appended\":0,\"transcript\":null,\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n{\"sessionId\":\"offer-edges\",\"callsObserved\":2,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":null,\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n"
@@ -55,6 +50,11 @@
     "ndjson": "{\"sessionId\":\"uncommitted\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"loading\",\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n"
   },
   {
+    "fingerprint": "561bceedde04f9a4d427ba39931cdbb4b54ad52a51b373cf2fb822e98410e8d3",
+    "params": [],
+    "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":0,\"transcript\":\"present\",\"loading\":0,\"replaced\":1,\"contradicts\":0}\n"
+  },
+  {
     "fingerprint": "5d832350ecca595a68a851ee81bbe6dd21d84bc94af36d6571f4df3ec8a51c57",
     "params": [],
     "ndjson": "{\"sessionId\":\"held\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"loading\",\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n{\"sessionId\":\"held\",\"callsObserved\":1,\"candidates\":[[\"read\",1900000020010,\"read\",\"{\\\"path\\\":\\\"\\/fixture\\/skills\\/fixture\\/SKILL.md:raw\\\"}\",1900000020011,false,null,false,1900000020011,\"output\",\"\"]],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":null,\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n"
@@ -63,6 +63,11 @@
     "fingerprint": "68fff44db69960d0ccc872b1c34b202b90bfa415dd7d0f791382be672d1d27f9",
     "params": [],
     "ndjson": "{\"sessionId\":\"undated-pending\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"present\",\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n{\"sessionId\":\"undated-pending\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":null,\"undated\":1,\"replaced\":0,\"offerReplaced\":0}\n"
+  },
+  {
+    "fingerprint": "6d81486055c5380fefb95f17611ef6dba281d0eeb79a1c1eb4e6ca30ed897d9e",
+    "params": [],
+    "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":1,\"transcript\":\"present\",\"loading\":1,\"replaced\":1,\"contradicts\":0}\n{\"sessionId\":\"confirmed-child\",\"role\":\"tester\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n"
   },
   {
     "fingerprint": "719f6dd29baf7e6a8c2f567cccde3baae28f5dd89e10e2b0fa000c627636770d",
@@ -120,6 +125,11 @@
     "ndjson": "{\"sessionId\":\"append-only\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"present\",\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n{\"sessionId\":\"append-only\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":1,\"transcript\":null,\"undated\":0,\"replaced\":1,\"offerReplaced\":0}\n"
   },
   {
+    "fingerprint": "a89fa4851ef5a67afb67d147592e882b362d675ec97de7edb12c629727b41d7b",
+    "params": [],
+    "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":1,\"transcript\":\"present\",\"loading\":0,\"replaced\":0,\"contradicts\":0}\n{\"sessionId\":\"replaced-child\",\"role\":\"tester\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n"
+  },
+  {
     "fingerprint": "ad2822ced1c9d1c7cbd7966f6fcaadc3c802043ed1160ed77411ead74894d026",
     "params": [],
     "ndjson": "{\"sessionId\":\"held\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"present\",\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n{\"sessionId\":\"held\",\"callsObserved\":1,\"candidates\":[[\"read\",1900000020010,\"read\",\"{\\\"path\\\":\\\"\\/fixture\\/skills\\/fixture\\/SKILL.md:raw\\\"}\",1900000020011,false,null,false,1900000020011,\"output\",\"\"]],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":null,\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n"
@@ -128,11 +138,6 @@
     "fingerprint": "c1d992da426ea48ebe7c17e8008100f03269c888c487002a336d59a27cc89580",
     "params": [],
     "ndjson": "{\"sessionId\":\"held\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"loading\",\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n{\"sessionId\":\"held\",\"callsObserved\":1,\"candidates\":[[\"read\",1900000020010,\"read\",\"{\\\"path\\\":\\\"\\/fixture\\/skills\\/fixture\\/SKILL.md:raw\\\"}\",1900000020011,false,null,false,1900000020011,\"output\",\"\"]],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":null,\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n"
-  },
-  {
-    "fingerprint": "c24c88b7abc6ec3c304b72d8868dbe57fa24783bb4dab67a145d43ce3f897437",
-    "params": [],
-    "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":1,\"transcript\":\"present\",\"loading\":0,\"replaced\":0,\"contradicts\":0}\n{\"sessionId\":\"replaced-child\",\"role\":\"tester\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n"
   },
   {
     "fingerprint": "c5033e833a78f359909e0f67dda4576934f4548d8aae8a2d5a56088ba0591d31",
@@ -148,11 +153,6 @@
     "fingerprint": "d13a21f2034deec6f981bcf99e9ee5e581346b750fd5d36f6d3abf583bf3fe8f",
     "params": [],
     "ndjson": "{\"sessionId\":\"undated-call\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"present\",\"undated\":0,\"replaced\":0,\"offerReplaced\":0}\n{\"sessionId\":\"undated-call\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":null,\"undated\":1,\"replaced\":0,\"offerReplaced\":0}\n"
-  },
-  {
-    "fingerprint": "db419770ba6623cb6ba349380a748f563331ae5a4a99a5cfb65917241545b2b7",
-    "params": [],
-    "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":0,\"transcript\":\"present\",\"loading\":0,\"replaced\":1,\"contradicts\":0}\n"
   },
   {
     "fingerprint": "de9d4966e9f71000059ceadeea6a40ae296a601f39002d5be8c1ca55aecb39df",

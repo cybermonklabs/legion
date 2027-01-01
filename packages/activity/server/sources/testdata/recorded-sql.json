@@ -670,132 +670,6 @@
     "ndjson": "{\"host\":\"fixture-a\",\"sessionId\":\"old-comment\",\"intervals\":1}\n{\"host\":\"linux-experiments\",\"sessionId\":\"fixture-run\",\"intervals\":1}\n{\"host\":\"fixture-a\",\"sessionId\":\"same-id\",\"intervals\":2}\n"
   },
   {
-    "fingerprint": "1badca41a4be6061480255319d8e7e74cd9f67570984aa0c7841b6e79da87098",
-    "params": [
-      [
-        "child",
-        "child"
-      ],
-      [
-        "from",
-        "1900000820000"
-      ],
-      [
-        "host",
-        "fixture-meta"
-      ],
-      [
-        "issue",
-        ""
-      ],
-      [
-        "limit",
-        "1"
-      ],
-      [
-        "observedAt",
-        "1900000880000"
-      ],
-      [
-        "offset",
-        "0"
-      ],
-      [
-        "session",
-        "root"
-      ],
-      [
-        "to",
-        "1900000870000"
-      ]
-    ],
-    "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":0,\"transcript\":\"absent\",\"loading\":0,\"replaced\":1,\"contradicts\":0}\n"
-  },
-  {
-    "fingerprint": "1badca41a4be6061480255319d8e7e74cd9f67570984aa0c7841b6e79da87098",
-    "params": [
-      [
-        "child",
-        "child"
-      ],
-      [
-        "from",
-        "1900000820000"
-      ],
-      [
-        "host",
-        "fixture-meta"
-      ],
-      [
-        "issue",
-        ""
-      ],
-      [
-        "limit",
-        "1"
-      ],
-      [
-        "observedAt",
-        "1900000880001"
-      ],
-      [
-        "offset",
-        "0"
-      ],
-      [
-        "session",
-        "root"
-      ],
-      [
-        "to",
-        "1900000870000"
-      ]
-    ],
-    "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":1,\"transcript\":\"absent\",\"loading\":0,\"replaced\":0,\"contradicts\":0}\n{\"sessionId\":\"child\",\"role\":\"worker\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n"
-  },
-  {
-    "fingerprint": "1badca41a4be6061480255319d8e7e74cd9f67570984aa0c7841b6e79da87098",
-    "params": [
-      [
-        "child",
-        "child"
-      ],
-      [
-        "from",
-        "1900000820000"
-      ],
-      [
-        "host",
-        "fixture-meta"
-      ],
-      [
-        "issue",
-        ""
-      ],
-      [
-        "limit",
-        "1"
-      ],
-      [
-        "observedAt",
-        "1900000880002"
-      ],
-      [
-        "offset",
-        "0"
-      ],
-      [
-        "session",
-        "root"
-      ],
-      [
-        "to",
-        "1900000870000"
-      ]
-    ],
-    "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":0,\"transcript\":\"absent\",\"loading\":0,\"replaced\":1,\"contradicts\":0}\n"
-  },
-  {
     "fingerprint": "1f82611de3a6bc5ea7116844553fcff395c13e71fd2f743bd634092819203d86",
     "params": [
       [
@@ -3535,6 +3409,132 @@
       ]
     ],
     "ndjson": "{\"host\":\"linux-experiments\",\"sessionId\":\"fixture-run\",\"state\":\"exact\"}\n"
+  },
+  {
+    "fingerprint": "e3a09bff4f81ea4556d0a163a3fe2ec35ff6df9ec4dd95dea3c7fe88f2943cbb",
+    "params": [
+      [
+        "child",
+        "child"
+      ],
+      [
+        "from",
+        "1900000820000"
+      ],
+      [
+        "host",
+        "fixture-meta"
+      ],
+      [
+        "issue",
+        ""
+      ],
+      [
+        "limit",
+        "1"
+      ],
+      [
+        "observedAt",
+        "1900000880000"
+      ],
+      [
+        "offset",
+        "0"
+      ],
+      [
+        "session",
+        "root"
+      ],
+      [
+        "to",
+        "1900000870000"
+      ]
+    ],
+    "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":0,\"transcript\":\"absent\",\"loading\":0,\"replaced\":1,\"contradicts\":0}\n"
+  },
+  {
+    "fingerprint": "e3a09bff4f81ea4556d0a163a3fe2ec35ff6df9ec4dd95dea3c7fe88f2943cbb",
+    "params": [
+      [
+        "child",
+        "child"
+      ],
+      [
+        "from",
+        "1900000820000"
+      ],
+      [
+        "host",
+        "fixture-meta"
+      ],
+      [
+        "issue",
+        ""
+      ],
+      [
+        "limit",
+        "1"
+      ],
+      [
+        "observedAt",
+        "1900000880001"
+      ],
+      [
+        "offset",
+        "0"
+      ],
+      [
+        "session",
+        "root"
+      ],
+      [
+        "to",
+        "1900000870000"
+      ]
+    ],
+    "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":1,\"transcript\":\"absent\",\"loading\":0,\"replaced\":0,\"contradicts\":0}\n{\"sessionId\":\"child\",\"role\":\"worker\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n"
+  },
+  {
+    "fingerprint": "e3a09bff4f81ea4556d0a163a3fe2ec35ff6df9ec4dd95dea3c7fe88f2943cbb",
+    "params": [
+      [
+        "child",
+        "child"
+      ],
+      [
+        "from",
+        "1900000820000"
+      ],
+      [
+        "host",
+        "fixture-meta"
+      ],
+      [
+        "issue",
+        ""
+      ],
+      [
+        "limit",
+        "1"
+      ],
+      [
+        "observedAt",
+        "1900000880002"
+      ],
+      [
+        "offset",
+        "0"
+      ],
+      [
+        "session",
+        "root"
+      ],
+      [
+        "to",
+        "1900000870000"
+      ]
+    ],
+    "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":0,\"transcript\":\"absent\",\"loading\":0,\"replaced\":1,\"contradicts\":0}\n"
   },
   {
     "fingerprint": "e904887d6d5b9aa3172a852e606f4518dddbdd47e339f32fc1a391e84ff70831",

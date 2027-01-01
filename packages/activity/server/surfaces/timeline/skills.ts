@@ -171,11 +171,14 @@ export const transcriptSubagentsQuery = subagentPage(
     transcript: `multiIf((SELECT count() FROM (${transcriptChanges})) > 0, 'changed',
       session_verified, 'present', session_pending, 'loading', 'absent')`,
     // A child row in an open batch whose session has no committed row or name is still loading.
-    loading: `arrayExists(id -> NOT has(evidenced, id), (
+    // arrayExcept builds one hash set of `evidenced`. A lambda that calls has(evidenced, id) copies
+    // the array for each open row, so its memory grows with the product of the two counts; hasAll
+    // compares every pair, so its time does.
+    loading: `NOT empty(arrayExcept((
       SELECT groupArray(session_id) FROM transcripts.sessions
       WHERE ${onHost} AND ${childrenOfParent} AND (${childSelection})
         AND NOT (${committedHostBatch})
-    ))`,
+    ), evidenced))`,
   }
 );
 
