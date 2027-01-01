@@ -4,11 +4,11 @@ import {
   infiniteQueryOptions,
   type QueryKey,
   replaceEqualDeep,
+  type UseQueryResult,
   useInfiniteQuery,
   useQueries,
   useQuery,
   useQueryClient,
-  type UseQueryResult,
 } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, errorWorthRetry, isMissingOrForbidden } from "../../api/client";
@@ -30,17 +30,17 @@ import { type InboxListRow, rowLastActivityAt } from "../inbox/list-row";
 import { stateForIssue } from "../issue/pins";
 import { EVENT_FRESH } from "../refs/reference-queries";
 import { askQuery, commentQuery } from "../refs/reference-target";
-import { type HandoffHead, handoffPosition, type HandoffRow, placeHandoffs } from "./handoff-rows";
+import { type HandoffHead, type HandoffRow, handoffPosition, placeHandoffs } from "./handoff-rows";
 import {
   askReadRow,
   comparePositions,
+  type IssueOfThreads,
+  type IssueThreadSource,
+  type IssueThreadStream,
   inboxAskThread,
   issueAskRow,
   issueEventMarks,
-  type IssueOfThreads,
   issueThreadRow,
-  type IssueThreadSource,
-  type IssueThreadStream,
   mergeIssueThreads,
   threadPosition,
   withIssuePriority,

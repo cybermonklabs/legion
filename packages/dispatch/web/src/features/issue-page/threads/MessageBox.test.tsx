@@ -19,7 +19,7 @@ import { pressHeld } from "../../../__tests__/held-press";
 import { pressAsInputMethod } from "../../../__tests__/input-method-keys";
 import { seedChunk, statesOf } from "../../../__tests__/registry-states";
 import { plannerAgent } from "../../../__tests__/search-fixture";
-import { api, ApiError } from "../../../api/client";
+import { ApiError, api } from "../../../api/client";
 import { agentStatesQuery } from "../../refs/agent-registry";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { emulateChromiumFocusFixup } from "../chromium-focus-fixup";

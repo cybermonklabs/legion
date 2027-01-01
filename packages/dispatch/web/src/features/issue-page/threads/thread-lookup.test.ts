@@ -1,10 +1,10 @@
 import { afterEach, describe, expect, jest, spyOn, test } from "bun:test";
 import type { AskRead, CommentRead } from "@legion/contracts";
 import { focusManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, renderHook, type RenderHookResult } from "@testing-library/react";
+import { act, type RenderHookResult, renderHook } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 import { jump, realClock, tick } from "../../../__tests__/fake-clock";
-import { api, ApiError, NetworkError } from "../../../api/client";
+import { ApiError, api, NetworkError } from "../../../api/client";
 import { routeUrl } from "../../../api/paths";
 import { queryRetry, queryRetryDelay } from "../../../api/query-client";
 import { useReferenceQuery } from "../../refs/reference-queries";

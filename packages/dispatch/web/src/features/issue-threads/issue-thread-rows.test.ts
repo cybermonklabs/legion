@@ -9,11 +9,11 @@ import commentsInBeforeBody from "../issue-page/threads/fixtures/comments-in-bef
 import {
   type AskSource,
   firstLine,
-  issueAskRow,
   type IssueOfThreads,
-  issueThreadRow,
   type IssueThreadSource,
   type IssueThreadStream,
+  issueAskRow,
+  issueThreadRow,
   mergeIssueThreads,
 } from "./issue-thread-rows";
 
