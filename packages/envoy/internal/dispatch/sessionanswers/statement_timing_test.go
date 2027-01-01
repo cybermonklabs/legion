@@ -5,16 +5,22 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 )
 
-// TestStatementTimings measures the agents' answers read (query) against main's (mainQuery) on
-// the seeded measurement database (benchtime), which DISPATCH_BENCH_DATABASE_URL names. CI never
-// sets that variable, so CI never runs a measurement.
+// TestStatementTimings measures the agents' answers read (query) against the three statements it
+// replaces on main: the project keys (mainProjectKeysQuery), the read (mainQuery) and the probe of
+// the other forms of the session's topic (mainFormsProbeQuery). It measures them on the seeded
+// measurement database (benchtime), which DISPATCH_BENCH_DATABASE_URL names. CI never sets that
+// variable, so CI never runs a measurement. Where the probe finds an item that mainQuery did not
+// list, main sends a fourth statement, which no side here counts.
 //
-// It is protocol 1: the two texts differ in SQL alone, and one schema runs both, since the schema
+// It is protocol 1: the two sides differ in SQL alone, and one schema runs both, since the schema
 // keeps events_person_words_destinations and events_person_words_with_declines, which main's text
 // reads, beside event_recipients_session, which the read reads, and the seed writes the rows of
 // event_recipients beside its deliveries (cmd/dispatch-seed's writeDeliveries), as the catch-up
@@ -26,27 +32,39 @@ import (
 // from the database by its one rule, and a viewer that reads every project, and for main's text
 // the session's topic too (mainsArguments).
 //
-// For each session, the two texts must answer the same rows, at least one, compared as
-// TestTheAnswersReadAnswersMainsRows compares them (requireTheSameAnswerRows); the pair is timed
-// (benchtime.Runner.Pair); and each side's shared buffers at its top plan node are read under the
-// plan made for its values and under the generic plan, every count and both plans of each side
-// are logged, and the read must read fewer than main's under each plan
-// (benchtime.Runner.PairBuffers). Each of these is a subtest, so one that fails leaves the rest of
-// the run to log its own numbers.
+// For each session, query and mainQuery must answer the same rows, at least one, compared as
+// TestTheAnswersReadAnswersMainsRows compares them (requireTheSameAnswerRows); the read is timed
+// against the three together (benchtime.Runner.PairSeries); and each statement's shared buffers at
+// its top plan node are read under the plan made for its values and under the generic plan, every
+// count and both plans are logged, and the read must read fewer than the three together under each
+// plan (benchtime.Runner.PairBuffers). Each of these is a subtest, so one that fails leaves the
+// rest of the run to log its own numbers.
 //
 //nolint:paralleltest // its assertion compares two timings. Each pair fails unless the after text's median is below the before text's (benchtime.Pair, PairSeries) or within a bound of it (PairWithin), and a reading taken beside another test's work is that test's reading too.
 func TestStatementTimings(t *testing.T) {
 	runner := benchtime.Open(t, os.Getenv(benchtime.DatabaseURLEnv))
 	subjects := runner.Subjects()
 	database := storetest.WithTestDeadline(t, benchtime.OpenStore(t, os.Getenv(benchtime.DatabaseURLEnv)))
+	rows, err := database.Pool.Query(t.Context(), mainProjectKeysQuery)
+	if err != nil {
+		t.Fatalf("read the project keys: %v", err)
+	}
+	projects, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read the project keys: %v", err)
+	}
 	for _, session := range subjects.AnswerSessions {
 		name := "the answers read for " + session.Name
-		mains := benchtime.Statement{SQL: mainQuery, Args: mainsArguments(session.Session, subjects.AnswersSince)}
-		reads := benchtime.Statement{SQL: query, Args: []any{session.Session, subjects.AnswersSince, serverVisibility}}
+		mains := []benchtime.Statement{
+			{SQL: mainProjectKeysQuery},
+			{SQL: mainQuery, Args: mainsArguments(session.Session, subjects.AnswersSince)},
+			{SQL: mainFormsProbeQuery, Args: []any{subjectnames.OtherAgentForms(session.Session, projects), subjects.AnswersSince}},
+		}
+		reads := []benchtime.Statement{{SQL: query, Args: []any{session.Session, subjects.AnswersSince, serverVisibility}}}
 		t.Run(name+", its rows", func(t *testing.T) {
 			requireTheSameAnswerRows(t, database, session, subjects.AnswersSince)
 		})
-		runner.Pair(t, name, mains, reads)
+		runner.PairSeries(t, name, mains, reads)
 		t.Run(name+", its top node's buffers", func(t *testing.T) {
 			runner.PairBuffers(t, name, mains, reads)
 		})

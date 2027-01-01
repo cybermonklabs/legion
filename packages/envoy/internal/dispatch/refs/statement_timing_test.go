@@ -278,8 +278,8 @@ func (read closureRead) measure(t *testing.T, runner *benchtime.Runner) {
 		whole = append(whole, closureBudgetStatement, benchtime.Statement{SQL: statement.sql, Args: statement.args})
 	}
 	out, in := read.sent[0], read.sent[1]
-	runner.PairSeries(t, "refs.Closure over "+read.name, main, whole)
-	runner.PairSeries(t, "refs.Closure's out statement over "+read.name, main, []benchtime.Statement{{SQL: out.sql, Args: out.args}})
+	runner.PairSeries(t, "refs.Closure over "+read.name, []benchtime.Statement{main}, whole)
+	runner.PairSeries(t, "refs.Closure's out statement over "+read.name, []benchtime.Statement{main}, []benchtime.Statement{{SQL: out.sql, Args: out.args}})
 	runner.AfterSeries(t, "refs.Closure's in statement over "+read.name, []benchtime.Statement{{SQL: in.sql, Args: in.args}})
 }
 

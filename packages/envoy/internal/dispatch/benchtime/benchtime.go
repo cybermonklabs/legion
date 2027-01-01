@@ -106,9 +106,9 @@ func (r *Runner) Pair(t *testing.T, name string, before, after Statement) {
 	r.pair(t, name, []Statement{before}, []Statement{after}, requireBelow)
 }
 
-func (r *Runner) PairSeries(t *testing.T, name string, before Statement, after []Statement) {
+func (r *Runner) PairSeries(t *testing.T, name string, before, after []Statement) {
 	t.Helper()
-	r.pair(t, name, []Statement{before}, after, requireBelow)
+	r.pair(t, name, before, after, requireBelow)
 }
 
 func (r *Runner) PairWithin(t *testing.T, name string, before, after []Statement) {

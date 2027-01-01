@@ -209,20 +209,35 @@ func sqlLiteral(argument any) (string, string, error) {
 	return "", "", fmt.Errorf("no literal is written for a value of type %T", argument)
 }
 
-func (r *Runner) PairBuffers(t *testing.T, name string, before, after Statement) (Buffers, Buffers) {
+func (r *Runner) PairBuffers(t *testing.T, name string, before, after []Statement) {
 	t.Helper()
-	beforeBuffers := r.topBuffers(t, name+": "+beforeSide, before)
-	afterBuffers := r.topBuffers(t, name+": "+afterSide, after)
-	logBuffers(t, name, beforeSide, beforeBuffers)
-	logBuffers(t, name, afterSide, afterBuffers)
-	afterPlans := afterBuffers.Plans()
-	for index, plan := range beforeBuffers.Plans() {
-		if read := afterPlans[index]; read.Shared() >= plan.Shared() {
-			t.Errorf("%s: under %s the after text's top node reads %d shared buffers, not fewer than the before text's %d; %s",
-				name, plan.Mode, read.Shared(), plan.Shared(), plansLogged(name))
+	requireStatements(t, name, beforeSide, before)
+	requireStatements(t, name, afterSide, after)
+	beforeShared := r.seriesBuffers(t, name, beforeSide, before)
+	afterShared := r.seriesBuffers(t, name, afterSide, after)
+	for index, mode := range []string{planForValues, genericPlan} {
+		if afterShared[index] >= beforeShared[index] {
+			t.Errorf("%s: under %s the after text's top nodes read %d shared buffers, not fewer than the before text's %d; %s",
+				name, mode, afterShared[index], beforeShared[index], plansLogged(name))
 		}
 	}
-	return beforeBuffers, afterBuffers
+}
+
+func (r *Runner) seriesBuffers(t *testing.T, name, side string, series []Statement) [2]int64 {
+	t.Helper()
+	var shared [2]int64
+	for index, statement := range series {
+		measured := side
+		if len(series) > 1 {
+			measured += ", " + statementPlace(index, len(series))
+		}
+		buffers := r.topBuffers(t, name+": "+measured, statement)
+		logBuffers(t, name, measured, buffers)
+		for mode, plan := range buffers.Plans() {
+			shared[mode] += plan.Shared()
+		}
+	}
+	return shared
 }
 
 func (r *Runner) ReportBuffers(t *testing.T, name string, before Buffers, after Statement) Buffers {
