@@ -20,14 +20,24 @@ import (
 
 const daemonTestParallelism = 4
 
+const (
+	killWorldVariable     = "LEGION_KILL_WORLD_DAEMON"
+	killWorldRoleVariable = "LEGION_KILL_WORLD_ROLE"
+)
+
+var killWorldRoles = map[string]func() int{}
+
 var processDSN string
 
 func TestMain(m *testing.M) {
+	if play := killWorldRoles[os.Getenv(killWorldRoleVariable)]; play != nil {
+		os.Exit(play())
+	}
 	if err := flag.Set("test.parallel", strconv.Itoa(daemonTestParallelism)); err != nil {
 		fmt.Fprintf(os.Stderr, "TestMain: set this package's default -parallel: %v\n", err)
 		os.Exit(1)
 	}
-	if os.Getenv(idleRigURLVariable) != "" || os.Getenv(replyOrderCopy) != "" {
+	if os.Getenv(idleRigURLVariable) != "" || os.Getenv(replyOrderCopy) != "" || os.Getenv(killWorldVariable) != "" {
 		os.Exit(testnats.Main(m))
 	}
 	testtransport.Install()
