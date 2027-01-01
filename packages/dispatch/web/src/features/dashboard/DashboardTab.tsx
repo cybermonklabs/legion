@@ -139,6 +139,7 @@ export default function DashboardTab({
         <PublishedReferenceNames published={names.published}>
           <div
             className={`space-y-6 rounded-xl border p-4 md:p-5 ${pageHairBorder} ${pagePaperBg} ${pageInkText}`}
+            data-dashboard={trees ? "" : undefined}
             ref={walkRoot}
           >
             <PhaseTrack handoffs={handoffs ?? undefined} issueKey={issueKey} legion={legion} />
