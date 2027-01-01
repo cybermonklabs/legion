@@ -23,7 +23,7 @@ func TestARequestNeitherReadsNorWritesWhereSessionsWorked(t *testing.T) {
 	requests := storetest.Request(t, database)
 	ctx := store.WithViewer(t.Context(), store.Viewer{Person: carol, Sees: []string{"PRIV", "PUB"}, Open: true})
 	for table, column := range map[string]string{
-		"session_projects": "session_id", "session_reached_projects": "session_id", "route_roster_session_projects": "projects",
+		"session_projects": "session_id", "session_reached_projects": "session_id",
 	} {
 		for _, statement := range []string{
 			`select from ` + table,

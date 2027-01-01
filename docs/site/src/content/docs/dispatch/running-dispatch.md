@@ -2517,6 +2517,10 @@ Deploy this version only where every serving Dispatch process holds that change,
 Where you must, stop every process of this version first.
 Then run `20270101082501_drop_event_notifications.down.sql` and after it `20270101082500_drop_search_queue_notifications.down.sql`, both in `packages/envoy/internal/dispatch/store/migrations`, each with the command in its header and only where its migration applied.
 Start the earlier build once they have succeeded.
+This version also drops the table `route_roster_session_projects` and the trigger `projects_made_private_reached` (migrations `20270101195000` and `20270101195001`).
+A build without cybermonklabs/legion#20824, which `legion-envoy-v98.1.0` is the first release to hold, reads that table when it lists agents, so deploy this version only where every serving Dispatch process holds that change.
+Before a build without it serves again, stop every process of this version.
+Then run `20270101195001_drop_route_roster_session_projects.down.sql`, `20270101195000_drop_projects_made_private_trigger.down.sql` and `20270101080200_listed_projects_unused.down.sql` from the same directory in that order, each in one transaction ([migration guardrails](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#migration-guardrails)).
 Do not deploy a release with cybermonklabs/legion#6846 where a build with #13801's admission regression serves.
 Where a release with #6846 serves, in production or on staging, do not deploy such a build, and do not roll back to one.
 These are the builds with source change `993265ea`, first released as `legion-envoy-v59.8.0` (`9c78591d`), and each untagged or otherwise composed build that behaves the same.
