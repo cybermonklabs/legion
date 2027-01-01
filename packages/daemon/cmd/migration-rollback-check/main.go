@@ -273,8 +273,9 @@ func checkReferences(out io.Writer, found []daemonString, loaded []migration, ta
 }
 
 // daemonSources are the previous daemon's Go files at ref, by path, less its tests and the files that
-// the go tool ignores: those under a directory named testdata, and those with a directory or file name
-// that starts with a dot or _.
+// the go tool skips when it walks a pattern: those under a directory named testdata, and those with a
+// directory or file name that starts with a dot or _. The go tool still compiles a package under such a
+// directory that another package imports, which the check does not read.
 func daemonSources(ref string) (map[string]string, error) {
 	archive, err := git("archive", "--format=tar", ref, daemon)
 	if err != nil {
