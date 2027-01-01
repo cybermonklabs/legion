@@ -1448,7 +1448,7 @@ func (s *Store) RetireDelivery(ctx context.Context, c supervise.Claim, deliveryI
 		if err != nil {
 			return fmt.Errorf("retire delivery %s on %s: %w", deliveryID, c.Token, err)
 		}
-		if news := s.newsLookOf(c); news != nil && untaken {
+		if news := s.newsLookOf(c); news != nil && untaken && deliveryID == "" {
 			if err := news(ctx, tx, c.Tree); err != nil {
 				return fmt.Errorf("retire delivery %s on %s: queue the look at the news of tree %s: %w", deliveryID, c.Token, c.Tree, err)
 			}
