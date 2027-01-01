@@ -65,11 +65,13 @@ type report struct {
 	Seconds  [3]float64          `json:"seconds"`
 }
 
-// process is one recorded group of tests. local is the hash of each declaration's own source alone.
+// process is one recorded group of tests. local is the hash of each declaration's own source alone, and limit how long a run with a change
+// may take: many times as long as the one without, since a change can make a test wait for ever.
 type process struct {
 	tests  []string
 	record *groups.Record
 	local  map[string]string
+	limit  time.Duration
 }
 
 type bench struct {
@@ -116,7 +118,7 @@ func run() error {
 	flag.IntVar(&b.most, "most", 60, "how many kept processes to run after a change at most")
 	flag.IntVar(&b.other, "other", 6, "how many of the processes that the rule would run again to run after a change")
 	flag.IntVar(&b.beside, "beside", 4, "how many processes of tests each checkout runs at once")
-	flag.DurationVar(&b.limit, "timeout", 3*time.Minute, "how long one process may take; a change can make a test wait for ever")
+	flag.DurationVar(&b.limit, "timeout", 3*time.Minute, "how long one process may take; with a change it gets ten times what it took without, and no more than this")
 	flag.Parse()
 	ctx := context.Background()
 	for _, tree := range strings.Split(trees, ",") {
@@ -207,6 +209,8 @@ func run() error {
 					}
 					data, _ := json.Marshal(r)
 					fmt.Fprintln(log, string(data))
+					fmt.Printf("%s %d: %s, %s: kept %d and %d of %d, %d of %d others broke, wrong %v, in %.0f + %.0f + %.0f s %s\n", time.Now().UTC().Format(time.TimeOnly), made, r.Change, r.Decl,
+						r.Kept[today], r.Kept[byUse], r.Groups, r.Broke, r.Others, r.Wrong, r.Seconds[0], r.Seconds[1], r.Seconds[2], r.Skipped)
 				}
 				mu.Unlock()
 			}
@@ -260,14 +264,14 @@ type result struct {
 }
 
 // execute runs the tests in one process of the program, in the directory of the package in a checkout.
-func (b *bench) execute(ctx context.Context, tree, program string, tests []string, record string) result {
+func (b *bench) execute(ctx context.Context, tree, program string, tests []string, limit time.Duration, record string) result {
 	quoted := make([]string, len(tests))
 	for i, name := range tests {
 		quoted[i] = regexp.QuoteMeta(name)
 	}
-	ctx, stop := context.WithTimeout(ctx, b.limit+30*time.Second)
+	ctx, stop := context.WithTimeout(ctx, limit+30*time.Second)
 	defer stop()
-	cmd := exec.CommandContext(ctx, program, "-test.v=test2json", "-test.count=1", "-test.parallel=4", "-test.timeout="+b.limit.String(), "-test.run=^("+strings.Join(quoted, "|")+")$")
+	cmd := exec.CommandContext(ctx, program, "-test.v=test2json", "-test.count=1", "-test.parallel=4", "-test.timeout="+limit.String(), "-test.run=^("+strings.Join(quoted, "|")+")$")
 	cmd.Dir = filepath.Join(tree, b.dir())
 	cmd.WaitDelay = 10 * time.Second
 	if record != "" {
@@ -325,7 +329,9 @@ func (b *bench) recordAll(ctx context.Context, tables *flags.Tables, size, many,
 			if err := errors.Join(os.RemoveAll(dir), os.MkdirAll(dir, 0o755)); err != nil {
 				return nil, nil, err
 			}
-			r := b.execute(ctx, b.trees[0], b.base, tests, dir)
+			began := time.Now()
+			r := b.execute(ctx, b.trees[0], b.base, tests, b.limit, dir)
+			limit := min(b.limit, max(20*time.Second, 10*time.Since(began)))
 			if !r.passed {
 				if len(r.failed) == 0 || len(r.failed) == len(tests) {
 					return nil, r.failed, nil
@@ -341,7 +347,7 @@ func (b *bench) recordAll(ctx context.Context, tables *flags.Tables, size, many,
 			if err != nil {
 				return nil, nil, err
 			}
-			p := &process{tests: tests, record: record, local: map[string]string{}}
+			p := &process{tests: tests, record: record, local: map[string]string{}, limit: limit}
 			for id := range record.Ran {
 				p.local[id] = local[id]
 			}
@@ -652,7 +658,7 @@ func (b *bench) try(ctx context.Context, tree, work string, c change, random *ra
 	results := make([]result, len(b.processes))
 	both := slices.Concat(rest, keep)
 	b.each(len(both), b.beside, func(k int) {
-		results[both[k]] = b.execute(ctx, tree, binary, b.processes[both[k]].tests, "")
+		results[both[k]] = b.execute(ctx, tree, binary, b.processes[both[k]].tests, b.processes[both[k]].limit, "")
 	})
 	r.KeptRan, r.Others, r.Wrong = len(keep), len(rest), map[string][]string{}
 	for _, i := range keep {
@@ -679,7 +685,7 @@ func (b *bench) try(ctx context.Context, tree, work string, c change, random *ra
 		if len(blamed) == 0 {
 			continue
 		}
-		with, without := b.compare(ctx, tree, binary, b.processes[i].tests, isKept)
+		with, without := b.compare(ctx, tree, binary, b.processes[i], isKept)
 		if with > 0 && without == 0 {
 			for _, rule := range blamed {
 				r.Wrong[rule] = append(r.Wrong[rule], name)
@@ -693,16 +699,16 @@ func (b *bench) try(ctx context.Context, tree, work string, c change, random *ra
 
 // compare runs a process again with the change and without it, in turn. Three failures against three passes are enough. For a kept
 // process it goes on where that is not clear, because one that takes the changed path in one run of three can well pass three times.
-func (b *bench) compare(ctx context.Context, tree, binary string, tests []string, kept bool) (with, without int) {
+func (b *bench) compare(ctx context.Context, tree, binary string, p *process, kept bool) (with, without int) {
 	most := 3
 	if kept {
 		most = 20
 	}
 	for n := 1; n <= most; n++ {
-		if !b.execute(ctx, tree, binary, tests, "").passed {
+		if !b.execute(ctx, tree, binary, p.tests, p.limit, "").passed {
 			with++
 		}
-		if !b.execute(ctx, b.trees[0], b.base, tests, "").passed {
+		if !b.execute(ctx, b.trees[0], b.base, p.tests, p.limit, "").passed {
 			without++
 		}
 		if n == 3 && with == 3 && without == 0 {
