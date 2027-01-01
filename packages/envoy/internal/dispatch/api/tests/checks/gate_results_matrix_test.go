@@ -47,7 +47,7 @@ func TestReadinessDirectResultsMatrix(t *testing.T) {
 	t.Run("interim_failed", func(t *testing.T) {
 		t.Parallel()
 		r := newMatrixGateRig(t, gateCheck)
-		response := testserver.RecordResult(t, r.handler, r.issue, apitest.ResultBody("k1", "fail", apitest.HeadCommit, map[string]any{"failed": 1}))
+		response := testserver.RecordResult(t, r.stepHandler, r.issue, apitest.ResultBody("k1", "fail", apitest.HeadCommit, map[string]any{"failed": 1}))
 		if response.Code != http.StatusCreated {
 			t.Fatalf("record the failed result: HTTP %d, %s", response.Code, response.Body.String())
 		}

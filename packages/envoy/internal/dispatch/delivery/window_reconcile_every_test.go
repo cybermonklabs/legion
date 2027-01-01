@@ -149,7 +149,7 @@ func TestWindowReconcilePassPublishesOpenPullInventory(t *testing.T) {
 			name:      "partially refused list",
 			everyRepo: "acme/widgets",
 			changeList: func(fake *windowTestGitHub) {
-				fake.nodeRefused = map[int]string{9: "latestOpinionatedReviews"}
+				fake.nodeRefused = map[int]string{9: "reviewDecision"}
 			},
 			wantErr: "the list's read of #9",
 		},
@@ -328,7 +328,7 @@ func TestTheCensusReadsABotOffRepositoryWithoutTouchingTheWindow(t *testing.T) {
 			return result
 		}
 		before := snapshot()
-		wantCandidates := []int{7, 8}
+		wantCandidates := []int{7, 8, 9, 10}
 		if got := numbers(before); !slices.Equal(got, wantCandidates) {
 			t.Fatalf("ordinary window before census = %v, want %v", got, wantCandidates)
 		}
