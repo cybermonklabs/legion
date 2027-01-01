@@ -31,6 +31,45 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
+func TestAWriteThatLeavesItsIndexOwesTheStatesOfItsChecks(t *testing.T) {
+	t.Parallel()
+	const bound = 20
+	rows := "\n" + strings.Repeat("A line of its own.\n\n", bound)
+	rig := testserver.NewCheckStatesRigOf(t, apitest.CheckStatesBlock("k1", apitest.CiCheckOrdinary, "The server answers."),
+		apitest.CheckStatesRigOptions{DeferBlockIndexBlocks: bound}, apitest.SettlerServerOptions{}, nil)
+	writeSettlerBranchHead(t, rig, apitest.CiJobRepository, 70, "legion/work", "", apitest.EachHeadH1, apitest.FormerSecond(0))
+	testserver.RecordStored(t, rig.Handler, rig.Issue, "k1", apitest.EachHeadH1)
+	settleBy(t, rig, rig.Settler)
+	if row, held := apitest.PublishedRow(t, rig.Database, rig.Issue, apitest.CiJobRepository, apitest.EachHeadH1, "k1"); !held || row.State != "yes" {
+		t.Fatalf("before the write, the state of k1 is %+v (held %t), want yes", row, held)
+	}
+	if marks := apitest.MarksOf(t, rig.Database, rig.Issue); marks != 0 {
+		t.Fatalf("the settle before the write left %d marks, so a mark after it says nothing of the write", marks)
+	}
+
+	rig.Upload(t, rig.Issue, apitest.CheckStatesBlock("k1", apitest.CiCheckOrdinary, "The server answers in time.")+rows)
+	if indexed := apitest.BlockIndexVersion(t, rig.Database, rig.Verification); indexed != nil {
+		t.Fatalf("the upload indexed version %d itself, want its index left to the pass", *indexed)
+	}
+	if marks := apitest.MarksOf(t, rig.Database, rig.Issue); marks == 0 {
+		t.Error("the upload owed no settle of the issue's states, want one before its index pass")
+	}
+	apitest.WantEvents(t, "the settle before the index pass", settleBy(t, rig, rig.Settler),
+		apitest.StateWant{Check: "k1", Head: apitest.EachHeadH1, State: "no", Reason: "no_result"})
+
+	testserver.ReconcileBlockIndexPass(t, (*api.ServerDepsForTest(rig.Served)))
+	apitest.RequireIndexedAt(t, rig.Database, rig.Verification, 2)
+	if marks := apitest.MarksOf(t, rig.Database, rig.Issue); marks == 0 {
+		t.Error("the index pass owed no settle of the issue's states, want one with no further write")
+	}
+	if events := settleBy(t, rig, rig.Settler); len(events) != 0 {
+		t.Errorf("the settle after the index pass published %v, want nothing", apitest.EventLines(events))
+	}
+	if row, held := apitest.PublishedRow(t, rig.Database, rig.Issue, apitest.CiJobRepository, apitest.EachHeadH1, "k1"); !held || row.State != "no" {
+		t.Errorf("after the index pass, the state of k1 is %+v (held %t), want no", row, held)
+	}
+}
+
 func TestTwoWritersAndTheSettlerEndWithThePublishedStateDispatchComputes(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewCheckStatesRig(t, apitest.CheckStatesTwoChecks)
