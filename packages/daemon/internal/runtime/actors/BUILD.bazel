@@ -67,6 +67,7 @@ go_test(
         "//packages/daemon/internal/actorrequests",
         "//packages/daemon/internal/actortoken",
         "//packages/daemon/internal/alertline",
+        "//packages/daemon/internal/appauth",
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/claudelaunch",
         "//packages/daemon/internal/config",

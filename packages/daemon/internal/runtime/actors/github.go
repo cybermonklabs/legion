@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/githubrate"
 
+	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -20,11 +21,15 @@ import (
 )
 
 // GitHubCredentials mint the gh configuration a role's slot is given, as the Agent Sandbox
-// runtime's GitHubBundles and ControllerCredential do: an issue role's from the role's App for its
-// issue and repository, and the controller's from the controller's App.
+// runtime's GitHubBundles, ControllerCredential and GitHubRepositoryCredential do: an issue role's
+// from the role's App for its issue and repository, the controller's from the controller's App, a
+// task's repository-only credential, and the credential of an outside task's original authority.
 type GitHubCredentials interface {
 	Role(ctx context.Context, issue string, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error)
 	Controller(ctx context.Context, defaultOwner string) (ghconfig.Bundle, error)
+	Repository(ctx context.Context, role runtime.TaskGitHubRole, repo ghrepo.Repository) (ghconfig.Bundle, error)
+	OutsideTask(ctx context.Context, loc runtime.Locator) (*appauth.OutsideTaskLease, error)
+	OutsideTaskBundle(ctx context.Context, lease appauth.OutsideTaskLease) (ghconfig.Bundle, error)
 }
 
 const gitHubRefreshInterval = time.Minute
@@ -35,11 +40,14 @@ type gitHubSlot struct {
 }
 
 type slotGitHub struct {
-	actor string
-	token claim.Token
-	role  claim.Role
-	owner string
-	files map[string]string
+	actor   string
+	token   claim.Token
+	role    claim.Role
+	owner   string
+	files   map[string]string
+	scope   *runtime.TaskGitHubRole
+	repo    ghrepo.Repository
+	outside bool
 }
 
 func gitHubFiles(bundle ghconfig.Bundle) map[string]string {
@@ -72,6 +80,67 @@ func (r *Runtime) slotBundle(ctx context.Context, kind OwnerKind, issue string, 
 	return bundle, err
 }
 
+func (r *Runtime) taskBundle(ctx context.Context, scope runtime.TaskGitHubRole, repo ghrepo.Repository) (ghconfig.Bundle, error) {
+	bundle, err := r.github.Repository(ctx, scope, repo)
+	if err == nil {
+		err = bundle.Validate()
+	}
+	if err == nil && len(bundle.Dirs) != 1 {
+		err = fmt.Errorf("%w: the task's credential bundle for %s contains more than one account", appauth.ErrNarrowingRefused, repo)
+	}
+	return bundle, err
+}
+
+func blankOthers(files, earlier map[string]string) {
+	for name := range earlier {
+		if _, kept := files[name]; !kept {
+			files[name] = ""
+		}
+	}
+}
+
+func (r *Runtime) roleGitHubFiles(ctx context.Context, kind OwnerKind, spec runtime.SpawnSpec) map[string]string {
+	bundle, err := r.slotBundle(ctx, kind, spec.Issue, spec.Role, spec.Repository, "")
+	if err != nil {
+		r.log.Warn("actor runtime: the task's slot cannot name the gh files its role's App gives it; only the files this daemon wrote there are emptied",
+			"claim", spec.Claim, "error", err)
+		return nil
+	}
+	return gitHubFiles(bundle)
+}
+
+func (r *Runtime) outsideBundle(ctx context.Context, last slotGitHub, workspace ghrepo.Repository) (ghconfig.Bundle, error) {
+	loc, ok := r.recorded(last.token)
+	if !ok || loc.Actor == nil || loc.Actor.UID != last.actor || !loc.OutsideTask {
+		return ghconfig.Bundle{}, errors.New("the outside task's slot has no exact current process")
+	}
+	original, err := r.github.OutsideTask(ctx, loc)
+	if err != nil {
+		return ghconfig.Bundle{}, err
+	}
+	if original == nil {
+		return ghconfig.Bundle{}, errors.New("the outside task's slot has no current original credential authority")
+	}
+	if last.scope == nil {
+		if workspace.IsZero() || !r.renames.Same(workspace.String(), original.Repository.String()) {
+			return ghconfig.Bundle{}, errors.New("the outside task's slot is missing its repository-only credential scope")
+		}
+		bundle, err := r.github.OutsideTaskBundle(ctx, *original)
+		if err == nil {
+			err = bundle.Validate()
+		}
+		return bundle, err
+	}
+	role, err := original.RepositoryRole()
+	if err != nil {
+		return ghconfig.Bundle{}, err
+	}
+	if !r.renames.Same(last.repo.String(), original.Repository.String()) || string(role.App) != last.scope.App || role.Profile != last.scope.Profile {
+		return ghconfig.Bundle{}, errors.New("the slot's scoped credential differs from the original task's authority")
+	}
+	return r.taskBundle(ctx, *last.scope, last.repo)
+}
+
 func (r *Runtime) launchGitHub(ctx context.Context, kind OwnerKind, key string, owner Owner, slot claim.Agent,
 	spec runtime.SpawnSpec, session *launcherconn.Session) (slotGitHub, error) {
 	if r.github == nil {
@@ -79,11 +148,29 @@ func (r *Runtime) launchGitHub(ctx context.Context, kind OwnerKind, key string, 
 	}
 	at := gitHubSlot{owner: key, slot: slot}
 	held, _ := r.heldGitHub(at, owner.UID)
-	bundle, err := r.slotBundle(ctx, kind, spec.Issue, spec.Role, spec.Repository, held.owner)
+	scope := spec.TaskRepositoryCredential
+	var bundle ghconfig.Bundle
+	var err error
+	if scope != nil {
+		if !session.CredentialWait {
+			return slotGitHub{}, errors.New("the launcher cannot wait for the task's repository credential")
+		}
+		bundle, err = r.taskBundle(ctx, *scope, spec.Repository)
+	} else {
+		bundle, err = r.slotBundle(ctx, kind, spec.Issue, spec.Role, spec.Repository, held.owner)
+	}
 	if err != nil {
 		return slotGitHub{}, err
 	}
-	wrote := slotGitHub{actor: owner.UID, token: spec.Claim, role: spec.Role, owner: bundle.Default, files: gitHubFiles(bundle)}
+	wrote := slotGitHub{actor: owner.UID, token: spec.Claim, role: spec.Role, owner: bundle.Default, files: gitHubFiles(bundle),
+		scope: scope, repo: spec.Repository, outside: spec.TaskScope}
+	if scope != nil {
+		earlier := held.files
+		if earlier == nil {
+			earlier = r.roleGitHubFiles(ctx, kind, spec)
+		}
+		blankOthers(wrote.files, earlier)
+	}
 	if len(wrote.files) != 0 {
 		if err := r.pushGitHub(ctx, session, wrote.files); err != nil {
 			return slotGitHub{}, err
@@ -203,13 +290,23 @@ func (r *Runtime) refreshSlotGitHub(ctx context.Context, kind OwnerKind, at gitH
 	}
 	refreshing, cancel := context.WithTimeout(ctx, gitHubRefreshInterval)
 	defer cancel()
-	bundle, err := r.slotBundle(refreshing, kind, at.owner, last.role, repo, last.owner)
+	var bundle ghconfig.Bundle
+	var err error
+	if last.scope != nil || last.outside {
+		bundle, err = r.outsideBundle(refreshing, last, repo)
+	} else {
+		bundle, err = r.slotBundle(refreshing, kind, at.owner, last.role, repo, last.owner)
+	}
 	if err != nil {
 		return err
 	}
-	wrote := slotGitHub{actor: last.actor, token: last.token, role: last.role, owner: last.owner, files: gitHubFiles(bundle)}
-	if len(wrote.files) == 0 {
-		return nil
+	if _, held := bundle.Dirs[last.owner]; !held {
+		return fmt.Errorf("the credential holds no directory for the slot's default owner %s", last.owner)
+	}
+	wrote := last
+	wrote.files = gitHubFiles(bundle)
+	if last.scope != nil {
+		blankOthers(wrote.files, last.files)
 	}
 	if err := r.pushGitHub(refreshing, session, wrote.files); err != nil {
 		return err

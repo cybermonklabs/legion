@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/alertline"
+	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -559,23 +560,46 @@ func TestAnActorsRoleLauncherIsServedTheLeakCheckBeforeItsStart(t *testing.T) {
 }
 
 type fakeGitHub struct {
-	mu    sync.Mutex
-	round int
+	mu      sync.Mutex
+	round   int
+	outside *appauth.OutsideTaskLease
 }
 
-func (f *fakeGitHub) bundle(name string) ghconfig.Bundle {
+func (f *fakeGitHub) bundle(name string, dirs ...string) ghconfig.Bundle {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	token := fmt.Sprintf("ghs_%s_%d", name, f.round)
-	return ghconfig.Bundle{Default: "sjawhar", Dirs: map[string]ghconfig.Rendered{"sjawhar": ghconfig.Render(token, "legion-"+name, time.Time{})}}
+	bundle := ghconfig.Bundle{Default: "sjawhar", Dirs: map[string]ghconfig.Rendered{}}
+	for _, dir := range append([]string{"sjawhar"}, dirs...) {
+		bundle.Dirs[dir] = ghconfig.Render(token, "legion-"+name, time.Time{})
+	}
+	return bundle
 }
 
 func (f *fakeGitHub) Role(_ context.Context, _ string, role claim.Role, _ ghrepo.Repository) (ghconfig.Bundle, error) {
-	return f.bundle(string(role)), nil
+	return f.bundle(string(role), "cybermonklabs"), nil
 }
 
 func (f *fakeGitHub) Controller(context.Context, string) (ghconfig.Bundle, error) {
 	return f.bundle(string(claim.RoleController)), nil
+}
+
+func (f *fakeGitHub) Repository(_ context.Context, role runtime.TaskGitHubRole, _ ghrepo.Repository) (ghconfig.Bundle, error) {
+	return f.bundle("repo_" + role.App), nil
+}
+
+func (f *fakeGitHub) OutsideTask(_ context.Context, loc runtime.Locator) (*appauth.OutsideTaskLease, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.outside == nil || !loc.OutsideTask {
+		return nil, nil
+	}
+	lease := *f.outside
+	return &lease, nil
+}
+
+func (f *fakeGitHub) OutsideTaskBundle(_ context.Context, lease appauth.OutsideTaskLease) (ghconfig.Bundle, error) {
+	return f.bundle("outside_" + string(lease.Role)), nil
 }
 
 // The review's M6 GitHub credentials, ported from the Agent Sandbox runtime: before a role starts,
@@ -654,6 +678,146 @@ func TestAnActorsRunningRoleIsSentFreshGitHubFiles(t *testing.T) {
 			t.Fatalf("the running role was sent %d gh file writes in 10s, want a refresh whose %s holds the tester App's fresh token", len(refreshes), hostsFile)
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func awaitGitHubRefresh(t *testing.T, g *rig, token claim.Token, done func(map[string]string) bool) map[string]string {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		g.r.refreshGitHub(g.ctx)
+		refreshes, _ := g.gitHubSent(token)
+		var last map[string]string
+		if n := len(refreshes); n != 0 {
+			last = refreshes[n-1].GH
+		}
+		if last != nil && done(last) {
+			return last
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%s was sent %d gh file writes in 10s, the last %v; none is the refresh the test waits for", token, len(refreshes), last)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// The review's M6 GitHub credentials for a task in an actor, ported from the Agent Sandbox
+// runtime: a task whose spec names a repository-only credential starts with that credential alone,
+// the role App's other accounts emptied in its slot, waits for that token, is located as an outside
+// task, and is refreshed with the repository-only credential again. The control starts it with the
+// role's App credential, refreshes it from the original task's, and locates no outside task.
+func TestATaskStartInAnActorGetsOnlyItsRepositoryCredential(t *testing.T) {
+	t.Parallel()
+	gh := &fakeGitHub{}
+	g := newRig(t, func(o *Options) { o.GitHub = gh })
+	if _, err := g.r.Spawn(g.ctx, g.spec(testIssue, claim.RoleTester, 1)); err != nil {
+		t.Fatalf("the role's first start: %v", err)
+	}
+	scope, err := (appauth.OutsideTaskLease{Role: claim.RoleTester}).RepositoryRole()
+	if err != nil {
+		t.Fatal(err)
+	}
+	task := g.spec(testIssue, claim.RoleTester, 2)
+	task.TaskScope = true
+	task.TaskRepositoryCredential = &runtime.TaskGitHubRole{App: string(scope.App), Profile: scope.Profile}
+	loc, err := g.r.Spawn(g.ctx, task)
+	if err != nil {
+		t.Fatalf("the task's start: %v", err)
+	}
+	if !loc.OutsideTask {
+		t.Errorf("the task's locator %+v names no outside task", loc)
+	}
+	hostsFile, other := "sjawhar/"+ghconfig.HostsFile, "cybermonklabs/"+ghconfig.HostsFile
+	narrowed := "ghs_repo_" + string(scope.App) + "_0"
+	refreshes, _ := g.gitHubSent(task.Claim)
+	if len(refreshes) == 0 {
+		t.Fatal("the task's slot was sent no gh files")
+	}
+	files := refreshes[len(refreshes)-1].GH
+	if got, written := files[other]; files[hostsFile] != ghconfig.Hosts(narrowed) || !written || got != "" {
+		t.Errorf("the task's start wrote %s = %q and %s = %q (written %t); want the repository-only token and the role App's other account emptied",
+			hostsFile, files[hostsFile], other, got, written)
+	}
+	start, ok := g.launcherStart(task.Claim, 2)
+	if !ok {
+		t.Fatal("the task was sent no start")
+	}
+	if wait := start.GitHubCredential; wait == nil || wait.TokenDigest != shimwire.GitHubTokenDigest(narrowed) {
+		t.Errorf("the task's start waits for %+v, want the repository-only token", wait)
+	}
+	gh.mu.Lock()
+	gh.round, gh.outside = 1, &appauth.OutsideTaskLease{Repository: task.Repository, Role: claim.RoleTester}
+	gh.mu.Unlock()
+	fresh := ghconfig.Hosts("ghs_repo_" + string(scope.App) + "_1")
+	files = awaitGitHubRefresh(t, g, task.Claim, func(files map[string]string) bool { return files[hostsFile] == fresh })
+	if got, written := files[other]; !written || got != "" {
+		t.Errorf("the task's refresh wrote %s = %q (written %t), want it kept empty", other, got, written)
+	}
+}
+
+// The review's M6 GitHub credentials for an outside task, ported from the Agent Sandbox runtime:
+// the task starts with its role's App credential, and its running role is refreshed from the
+// authority of the original task. The control refreshes it from its role's App.
+func TestAnOutsideTasksRunningRoleIsRefreshedFromItsOriginalTask(t *testing.T) {
+	t.Parallel()
+	gh := &fakeGitHub{}
+	g := newRig(t, func(o *Options) { o.GitHub = gh })
+	task := g.spec(testIssue, claim.RoleTester, 1)
+	task.TaskScope = true
+	gh.outside = &appauth.OutsideTaskLease{Repository: task.Repository, Role: claim.RoleReviewer}
+	if _, err := g.r.Spawn(g.ctx, task); err != nil {
+		t.Fatalf("the outside task's start: %v", err)
+	}
+	hostsFile := "sjawhar/" + ghconfig.HostsFile
+	refreshes, _ := g.gitHubSent(task.Claim)
+	if len(refreshes) != 1 || refreshes[0].GH[hostsFile] != ghconfig.Hosts("ghs_tester_0") {
+		t.Errorf("the outside task's start wrote %v, want the tester App's credential", refreshes)
+	}
+	gh.mu.Lock()
+	gh.round = 1
+	gh.mu.Unlock()
+	fresh := ghconfig.Hosts("ghs_outside_reviewer_1")
+	awaitGitHubRefresh(t, g, task.Claim, func(files map[string]string) bool { return files[hostsFile] == fresh })
+}
+
+// The review's M1 fence, v-runtime-suite's negative control: a spawn of a role's next generation
+// while the last one still runs, with no stop asked first, stops the running generation through its
+// launcher before it starts the next, and the launcher refuses a start while a child runs, as the
+// real launcher does (launcher.go's "generation %d is still running"). The control is a runtime
+// that starts the next generation without that stop: its start is refused, and the test fails.
+func TestAnActorsRoleReplacesItsLiveGenerationOnlyAfterStoppingIt(t *testing.T) {
+	t.Parallel()
+	g := newRig(t)
+	first := g.spec(testIssue, claim.RoleTester, 1)
+	old, err := g.r.Spawn(g.ctx, first)
+	if err != nil {
+		t.Fatalf("the first generation's start: %v", err)
+	}
+	testwait.Eventually(t, "the launcher's report of generation 1 running", func() bool {
+		state, connected := g.r.launchers.State(first.Claim, old.Actor.UID)
+		return connected && state.Child != nil && state.Child.Generation == 1
+	})
+	next := g.spec(testIssue, claim.RoleTester, 2)
+	loc, err := g.r.Spawn(g.ctx, next)
+	if err != nil {
+		t.Fatalf("the next generation's start while generation 1 runs: %v", err)
+	}
+	if loc.Incarnation == old.Incarnation {
+		t.Errorf("the replacement kept the incarnation %s", old.Incarnation)
+	}
+	g.mu.Lock()
+	var order []string
+	for _, frame := range g.commands[first.Claim] {
+		switch frame := frame.(type) {
+		case shimwire.LauncherStart:
+			order = append(order, fmt.Sprintf("start %d", frame.Generation))
+		case shimwire.LauncherStop:
+			order = append(order, fmt.Sprintf("stop %d", frame.Generation))
+		}
+	}
+	g.mu.Unlock()
+	if want := []string{"start 1", "stop 1", "start 2"}; !slices.Equal(order, want) {
+		t.Errorf("the role's launcher was sent %v, want %v", order, want)
 	}
 }
 

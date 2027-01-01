@@ -139,6 +139,7 @@ type actorFactory struct {
 type actorGitHub struct {
 	bundles    func() *appauth.Bundles
 	controller runtime.ControllerCredential
+	repository appauth.RepositoryCredential
 }
 
 func (g actorGitHub) Role(ctx context.Context, issue string, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
@@ -147,6 +148,18 @@ func (g actorGitHub) Role(ctx context.Context, issue string, role claim.Role, re
 
 func (g actorGitHub) Controller(ctx context.Context, defaultOwner string) (ghconfig.Bundle, error) {
 	return g.controller(ctx, defaultOwner)
+}
+
+func (g actorGitHub) Repository(ctx context.Context, role runtime.TaskGitHubRole, repo ghrepo.Repository) (ghconfig.Bundle, error) {
+	return g.repository(ctx, appauth.RepositoryLeaseRole{App: appauth.AppRole(role.App), Profile: role.Profile}, repo)
+}
+
+func (g actorGitHub) OutsideTask(ctx context.Context, loc runtime.Locator) (*appauth.OutsideTaskLease, error) {
+	return g.bundles().ReadOutsideTask(ctx, loc)
+}
+
+func (g actorGitHub) OutsideTaskBundle(ctx context.Context, lease appauth.OutsideTaskLease) (ghconfig.Bundle, error) {
+	return g.bundles().OutsideTaskBundle(ctx, lease)
 }
 
 func (f *actorFactory) build(ctx context.Context, listener *stream.Listener, _ string, apps appauth.Source, roleApps appauth.RoleApps,
@@ -167,6 +180,7 @@ func (f *actorFactory) build(ctx context.Context, listener *stream.Listener, _ s
 		f.github = actorGitHub{
 			bundles:    appauth.GitHubBundles(apps, f.served, renames, f.installed, f.left, roleApps, f.log),
 			controller: f.launchReads.ControllerCredential(apps, f.served, renames, f.installed, f.left, f.log),
+			repository: appauth.GitHubRepositoryCredential(apps, f.serving),
 		}
 	}
 	alerts, err := alertRouteFromEnvironment(ctx, f.log, f.cfg.Project)
@@ -199,13 +213,14 @@ func (f *actorFactory) options(client substrate.Client, st *store.Store, alerts 
 		MergedHeads: func(ctx context.Context, issue string) ([]string, error) {
 			return st.MergedHeads(ctx, f.project, issue)
 		},
-		OwnJobWaits:   f.ownJob.holds,
-		Alerts:        alerts,
-		ProbeInterval: f.cfg.ProbeInterval,
-		Log:           f.log,
-		Tokens:        f.tokens,
-		LeakCheck:     f.leakCheck,
-		GitHub:        f.github,
+		OwnJobWaits:       f.ownJob.holds,
+		Alerts:            alerts,
+		ProbeInterval:     f.cfg.ProbeInterval,
+		Log:               f.log,
+		Tokens:            f.tokens,
+		LeakCheck:         f.leakCheck,
+		GitHub:            f.github,
+		RepositoryRenames: f.cfg.RepositoryRenames,
 	}
 	if f.agentRuns != nil {
 		opts.AgentRuns = f.agentRuns

@@ -172,6 +172,7 @@ func (r *Runtime) relaunch(ctx context.Context, _ *runtime.Locator, spec runtime
 		}
 	}
 	loc = r.locatorFor(spec.Claim, spec.Role, owner, spec.Generation)
+	loc.OutsideTask = spec.TaskScope
 	if spec.PrepareTaskPodStart != nil {
 		if err := spec.PrepareTaskPodStart(starting, loc); err != nil {
 			return fail("confirm the task in its selected role slot", errors.Join(runtime.ErrTaskPreparation, err))

@@ -81,12 +81,13 @@ type Options struct {
 	// Nil refuses each rescue.
 	Rescue *Rescue
 	// ProvisionBound overrides provisionBound, for tests.
-	ProvisionBound time.Duration
-	Tokens         ProvisionTokens
-	LeakCheck      LeakCheckReader
-	GitHub         GitHubCredentials
-	Log            *slog.Logger
-	Now            func() time.Time
+	ProvisionBound    time.Duration
+	Tokens            ProvisionTokens
+	LeakCheck         LeakCheckReader
+	GitHub            GitHubCredentials
+	RepositoryRenames ghrepo.Renames
+	Log               *slog.Logger
+	Now               func() time.Time
 }
 
 // ProvisionTokens mints the token an issue actor's workspace provision clones and fetches its
@@ -120,6 +121,7 @@ type Runtime struct {
 	tokens         ProvisionTokens
 	leakCheck      LeakCheckReader
 	github         GitHubCredentials
+	renames        ghrepo.Renames
 	adoptionWait   time.Duration
 	log            *slog.Logger
 	now            func() time.Time
@@ -178,7 +180,7 @@ func New(opts Options) (*Runtime, error) {
 		start: opts.Start, stopGrace: opts.StopGrace,
 		issueRoles: slices.Clone(opts.IssueRoles), mergedHeads: opts.MergedHeads, ownJobWaits: opts.OwnJobWaits, alerts: opts.Alerts,
 		probeInterval: opts.ProbeInterval, provisionBound: opts.ProvisionBound, tokens: opts.Tokens, leakCheck: opts.LeakCheck, github: opts.GitHub,
-		rescue: opts.Rescue, log: opts.Log, now: opts.Now,
+		renames: opts.RepositoryRenames, rescue: opts.Rescue, log: opts.Log, now: opts.Now,
 		links: launcherconn.NewLinks(), adoptionWait: adoptionWait,
 		watch: map[claim.Token]runtime.Locator{}, repos: map[string]ghrepo.Repository{}, sessions: map[claim.Token]launchedSession{},
 		gitHub:  map[gitHubSlot]slotGitHub{},
