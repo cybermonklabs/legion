@@ -807,6 +807,71 @@ func TestAStoppedTimerThatFiresDoesNothing(t *testing.T) {
 	g.wantAsleep(true, "a quiet period after the work ended")
 }
 
+// slowSleeps holds the boot read of the issues recorded asleep until the test lets it go.
+type slowSleeps struct {
+	*fake.Runtime
+	reading, release chan struct{}
+}
+
+func (s slowSleeps) IssueSleeps(ctx context.Context) ([]runtime.IssueSleep, error) {
+	close(s.reading)
+	<-s.release
+	return s.Runtime.IssueSleeps(ctx)
+}
+
+// Nothing starts once the decision closes. A boot read that comes back after Close began answers ErrClosed and
+// starts no resume and no timer. After Close, a wake answers ErrClosed, and a report of an agent that owes an open
+// sends none.
+//
+// Controls (run first): a boot that does not look at Close, a decision that starts work after Close, and a wake that
+// does not look at Close each fail the case.
+func TestNothingStartsOnceTheDecisionCloses(t *testing.T) {
+	t.Parallel()
+	t.Run("a boot read that comes back during Close", func(t *testing.T) {
+		t.Parallel()
+		rt, timers := fake.NewRuntime(), &quiettest.ManualTimers{}
+		rt.ScriptIssuePod(issueKey, "pod-501")
+		rt.ScriptIssueSleep(runtime.IssueSleep{Issue: issueKey, Transition: "transition-0"})
+		rt.ScriptIssueSleep(runtime.IssueSleep{Issue: "LEGION-502", Asleep: true, Deadline: timers.Now().Add(time.Hour)})
+		sleeps := slowSleeps{Runtime: rt, reading: make(chan struct{}), release: make(chan struct{})}
+		d := quiet.New(quiet.Config{Sleeper: sleeps, Admit: &quiettest.Launchers{}, Timers: timers, Now: timers.Now})
+		booted := make(chan error, 1)
+		go func() { booted <- d.Boot(context.Background()) }()
+		<-sleeps.reading
+		d.Close()
+		close(sleeps.release)
+		if err := <-booted; !errors.Is(err, quiet.ErrClosed) {
+			t.Errorf("a boot read that came back after Close answered %v, want ErrClosed", err)
+		}
+		d.Wait()
+		if calls := rt.CallsOf("WakeIssue"); len(calls) != 0 {
+			t.Errorf("the runtime was called %q after Close, want no resume", rt.Methods())
+		}
+		if armed := timers.Armed(); armed != 0 {
+			t.Errorf("%d timers run after Close, want none", armed)
+		}
+	})
+	t.Run("a wake and a report after Close", func(t *testing.T) {
+		t.Parallel()
+		tester := agentOf(t, "tester")
+		g := newRig(t, func(g *rig) {
+			g.rt.ScriptIssueSleep(runtime.IssueSleep{Issue: issueKey, Transition: "transition-0"})
+			g.launchers.Set(tester.Token, func(s *shimwire.LauncherAdmissionStatus) { s.Closed, s.Released = true, true })
+		})
+		if got := g.d.Phase(issueKey); got != "awake" {
+			t.Fatalf("the issue is %s after the boot, want awake with each agent owing an open", got)
+		}
+		g.d.Close()
+		if err := g.d.Wake(context.Background(), issueKey); !errors.Is(err, quiet.ErrClosed) {
+			t.Errorf("a wake after Close answered %v, want ErrClosed", err)
+		}
+		g.report(tester, false)
+		if orders := g.launchers.Orders(); len(orders) != 0 {
+			t.Errorf("the launchers were sent %q after Close, want nothing", ops(orders))
+		}
+	})
+}
+
 func agentIn(t *testing.T, issue string, slot claim.Agent) quiet.Agent {
 	t.Helper()
 	token, err := claim.AgentToken("legion", issue, slot)

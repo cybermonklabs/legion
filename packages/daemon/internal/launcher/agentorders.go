@@ -123,13 +123,19 @@ func (a *admissions) take(order shimwire.LauncherAdmission) {
 	a.more.Signal()
 }
 
-// end ends the line. No order of the line applies after it, also not one that waits for the gate now, and it waits
-// for an order that applies now.
-func (a *admissions) end() {
+// stop ends the line, and takes no lock but the line's own: an order that waits for the gate, or that next hands out
+// later, does not apply. It does not wait for an order that applies now; end does.
+func (a *admissions) stop() {
 	a.mu.Lock()
 	a.ended = true
 	a.more.Signal()
 	a.mu.Unlock()
+}
+
+// end ends the line. No order of the line applies after it, also not one that waits for the gate now, and it waits
+// for an order that applies now.
+func (a *admissions) end() {
+	a.stop()
 	a.gate.Lock()
 	defer a.gate.Unlock()
 }

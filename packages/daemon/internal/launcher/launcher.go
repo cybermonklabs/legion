@@ -580,12 +580,14 @@ func (m *manager) serve(ctx context.Context, address string, dial transport.Dial
 
 // readCommands reads the connection's commands until it ends. Then no agent call and no admission order of the
 // connection goes on, also while the teardown of the connection still runs: an order that was handed out and has not
-// applied, also one that waits for the order before it, never applies. The daemon counts an order whose answer never
-// came as not applied.
+// applied, also one that waits for the order before it, never applies. The line ends first, before the end of the
+// agent calls takes the manager's lock, so no order applies while that lock is held elsewhere. The daemon counts an
+// order whose answer never came as not applied.
 func (m *manager) readCommands(commands *commandQueue, reader *shimwire.Reader, calls *agentCalls, admissions *admissions) {
 	commands.read(reader, m.frameDecoded, m.agentAnswerFrame(calls))
+	admissions.stop() // The line ends with its reader.
 	m.agentCallsEnded(calls)
-	admissions.end() // The line ends with its reader.
+	admissions.end()
 }
 
 type readCommand struct {

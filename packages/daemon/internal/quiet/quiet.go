@@ -71,6 +71,8 @@ var (
 	// ErrNotRead says that the decision has not read what the runtime recorded of the issues that sleep: the wake must
 	// stay unacknowledged and come again.
 	ErrNotRead = errors.New("the issues recorded asleep are not read yet")
+	// ErrClosed says that the decision ended before Boot took what it read: nothing is started from the read.
+	ErrClosed = errors.New("the quiet decision has ended")
 )
 
 // Agent is one agent run of an issue, as its launcher last reported it. Connection counts the launcher connections
@@ -134,6 +136,9 @@ type Decider struct {
 	mu     sync.Mutex
 	issues map[string]*issue
 	booted bool
+	// closed says that Close began: after it no work starts and no timer is armed, also from a boot read that was on
+	// its way.
+	closed bool
 	// ready is closed once Boot has read what is recorded.
 	ready chan struct{}
 }
@@ -208,10 +213,11 @@ func New(cfg Config) *Decider {
 // Ready is closed once Boot has read what is recorded: wakes and timers are let in from then on.
 func (d *Decider) Ready() <-chan struct{} { return d.ready }
 
-// Close stops every timer and waits for what runs.
+// Close stops every timer and waits for what runs. Once it began, no work starts and no timer is armed.
 func (d *Decider) Close() {
 	d.end()
 	d.mu.Lock()
+	d.closed = true
 	for _, is := range d.issues {
 		d.stopTimer(&is.quiet)
 		d.stopTimer(&is.later)
@@ -323,10 +329,14 @@ func (d *Decider) HoldChanged(name string) {
 
 // Wake applies a wake for the issue: it resumes an issue that sleeps, and starts the quiet period of an awake one
 // again. During a transition it answers ErrInTransition and applies nothing, and a transition before its suspend
-// is called off. Before Boot has read what is recorded, it answers ErrNotRead. It answers nil once the runtime has
-// confirmed the resume and recorded it.
+// is called off. Before Boot has read what is recorded, it answers ErrNotRead, and once Close began, ErrClosed. It
+// answers nil once the runtime has confirmed the resume and recorded it.
 func (d *Decider) Wake(ctx context.Context, name string) error {
 	d.mu.Lock()
+	if d.closed {
+		d.mu.Unlock()
+		return fmt.Errorf("%w: a wake of %s waits for the next daemon", ErrClosed, name)
+	}
 	if !d.booted {
 		d.mu.Unlock()
 		return fmt.Errorf("%w: a wake of %s waits for them", ErrNotRead, name)
@@ -401,6 +411,9 @@ func (d *Decider) Boot(ctx context.Context) error {
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	if d.closed {
+		return ErrClosed
+	}
 	for _, sleep := range sleeps {
 		name := sleep.Issue
 		is := d.issue(name)
@@ -449,7 +462,11 @@ func (d *Decider) Armed(name string) bool {
 	return d.issue(name).quiet.stop != nil
 }
 
+// goRun runs f on its own, unless Close began. d.mu is held.
 func (d *Decider) goRun(f func()) {
+	if d.closed {
+		return
+	}
 	d.running.Add(1)
 	go func() {
 		defer d.running.Done()

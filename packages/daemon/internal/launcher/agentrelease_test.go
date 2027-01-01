@@ -314,6 +314,76 @@ func TestNoAdmissionOrderAppliesAfterTheReaderOfItsConnectionEnds(t *testing.T) 
 	}
 }
 
+// The line of a connection ends before the end of its agent calls takes the manager's lock: while another holder keeps
+// that lock, an order that waits for the gate still finds the line ended, and does not apply.
+//
+// Control (run first): a reader that ends the agent calls before it ends the line waits for the manager's lock with the
+// line still open, and the case fails.
+func TestTheLineEndsBeforeTheEndOfTheAgentCallsTakesTheManagersLock(t *testing.T) {
+	t.Parallel()
+	gate := &toldOrders{}
+	m := &manager{role: "tester", private: t.TempDir(), requests: map[string]request{},
+		child: &child{generation: 7, runEnded: make(chan struct{}), orders: gate}}
+	line := &admissions{gate: &m.admitting}
+	line.more.L = &line.mu
+	applying, finish := make(chan struct{}), make(chan struct{})
+	go line.apply(func() shimwire.LauncherAdmissionAnswer {
+		close(applying)
+		<-finish
+		return shimwire.LauncherAdmissionAnswer{}
+	})
+	<-applying
+	waited := make(chan bool, 1)
+	go func() {
+		_, applied := line.apply(func() shimwire.LauncherAdmissionAnswer {
+			return m.admission(shimwire.LauncherAdmission{ID: "a-2", Generation: 7, Op: shimwire.AdmissionOpClose})
+		})
+		waited <- applied
+	}()
+	m.mu.Lock() // Another holder of the manager's lock, such as a slot's report.
+	held := true
+	t.Cleanup(func() {
+		if held {
+			m.mu.Unlock()
+		}
+		select {
+		case <-finish:
+		default:
+			close(finish)
+		}
+	})
+	calls := &agentCalls{waits: map[string]chan shimwire.Frame{}}
+	daemonEnd, launcherEnd := net.Pipe()
+	t.Cleanup(func() { _ = launcherEnd.Close() })
+	_ = daemonEnd.Close()
+	read := make(chan struct{})
+	go func() {
+		m.readCommands(newCommandQueue(), shimwire.NewReader(launcherEnd), calls, line)
+		close(read)
+	}()
+	testwait.WithinPolling(t, 5*time.Second, 10*time.Millisecond, "the line to end while another holder keeps the manager's lock", func() bool {
+		line.mu.Lock()
+		defer line.mu.Unlock()
+		return line.ended
+	})
+	close(finish)
+	if <-waited {
+		t.Error("an order that waited for the gate applied while the end of the agent calls waited for the manager's lock")
+	}
+	held = false
+	m.mu.Unlock()
+	<-read
+	m.mu.Lock()
+	ended := calls.ended
+	m.mu.Unlock()
+	if !ended {
+		t.Error("the agent calls of the connection did not end with its reader")
+	}
+	if slices.Contains(gate.ops, "close") {
+		t.Errorf("the runner was told %q, want no close of the ended connection", gate.ops)
+	}
+}
+
 // The launcher counts work of its own in each of its slots, which no agent's turn counts: a command that it runs for a
 // role, such as the warming of CodeGraph, or the reports that a slot's last agent left and that it still sends. The
 // admission answer of one slot names the work of another, and a launcher with none names none.

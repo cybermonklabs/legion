@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"time"
@@ -95,7 +96,7 @@ func startQuiet(life context.Context, cfg quiet.Config, own *ownJobPods, runs *t
 	go func() {
 		for {
 			err := decider.Boot(life)
-			if err == nil {
+			if err == nil || errors.Is(err, quiet.ErrClosed) {
 				return
 			}
 			cfg.Log.Error("quiet: the boot read of the issues recorded asleep failed; it is tried again, and no wake is acknowledged until it is read", "error", err)
