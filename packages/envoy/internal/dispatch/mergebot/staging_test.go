@@ -629,8 +629,9 @@ func TestMergeBotStagingIgnoresAReRunAttempt(t *testing.T) {
 				requirePassed(t, got)
 			default:
 				requireRed(t, got)
-				if _, asked := r.g.asked(); !slices.EqualFunc(asked, [][]int64{{row.readFailureOf}}, slices.Equal) {
-					t.Fatalf("the bot asked for the runs of the check runs %v; want the newest ci-ok's alone, [[%d]]", asked, row.readFailureOf)
+				// The split's halves are tested at the rig's same commit, and ask again.
+				if _, asked := r.g.asked(); len(asked) == 0 || slices.ContainsFunc(asked, func(ids []int64) bool { return !slices.Equal(ids, []int64{row.readFailureOf}) }) {
+					t.Fatalf("the bot asked for the runs of the check runs %v; want each ask the newest ci-ok's alone, [%d]", asked, row.readFailureOf)
 				}
 			}
 		})
