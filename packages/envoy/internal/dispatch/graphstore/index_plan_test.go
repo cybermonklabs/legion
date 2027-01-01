@@ -1258,9 +1258,9 @@ var laterGraphTuplesIndexes = []requiredGraphIndex{
 		predicate: "(to_kind = 'session' and kind = 'delivered_to') or (to_kind = 'person' and kind in ('alias_of', 'authored_by'))",
 	},
 	{
-			name: "graph_tuples_placed_in", table: "graph_tuples",
-			keys:      `to_kind, to_id collate "c", kind, from_kind, from_id, seq desc`,
-			predicate: "to_kind <> 'value' and (kind = 'prevented_by' or kind = 'part_of' and from_kind in ('lens', 'constraint'))",
+		name: "graph_tuples_placed_in", table: "graph_tuples",
+		keys:      `to_kind, to_id collate "c", kind, from_kind, from_id, seq desc`,
+		predicate: "to_kind <> 'value' and (kind = 'prevented_by' or kind = 'part_of' and from_kind in ('lens', 'constraint'))",
 	},
 }
 

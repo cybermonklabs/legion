@@ -697,7 +697,10 @@ _DISPATCH_TEST_PARTS = [
         ),
     ),
     dict(
-        cases = ["TestOpenAPIDocumentLive"],
+        cases = [
+            "TestOpenAPIDocumentLive",
+            "TestOpenAPIDocumentRendersOnTheFirstRequest",
+        ],
         rule = dict(
             name = "dispatch_openapi_document_test",
             size = "small",
@@ -818,7 +821,7 @@ _DISPATCH_TEST_PARTS = [
 ] + [
     dict(
         cases = ["TestMergeBotStagingRuntimeRecoveryOnTheNextPoll"],
-        rule = dict(name = "dispatch_merge_bot_recovery_test") | _MERGE_BOT_RUNTIME,
+        rule = _MERGE_BOT_RUNTIME | dict(name = "dispatch_merge_bot_recovery_test"),
     ),
     dict(
         cases = ["TestEachRuntimeControlFindsEachAnchorOnce"],

@@ -537,6 +537,7 @@ go_test(
         "commit_classification_test.go",
         "commit_failure_test.go",
         "compaction_backoff_test.go",
+        "compaction_large_test.go",
         "compaction_owner_return_test.go",
         "compaction_queue_hooks_test.go",
         "compaction_queue_test.go",
@@ -1270,6 +1271,21 @@ go_test_part(
     args = [
         "-test.run",
         anchored(["TestARebuildPastTheCapOfItemsKeepsTheNewestTextBesideAWaitingDelete"]),
+        "-test.v",
+    ],
+    deadline = 60,
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "docs_norace_compaction_large_test",
+    size = "small",
+    timeout = "short",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(["TestACompactionBesideALargeWaitingPartLeavesTheDocumentAsItIs"]),
         "-test.v",
     ],
     deadline = 60,
