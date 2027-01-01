@@ -1611,6 +1611,11 @@ func (w *workflowRuntime) prepareIssueOn(ctx context.Context, issue intake.Dispa
 		if owesFollow {
 			w.requestFollowOf(issue.Key)
 		}
+		if prepared.ClosedRootReopened, err = w.closedRootReopened(ctx, prepared, *recorded, func(key string) (*record.Issue, error) {
+			return w.recordOf(ctx, key)
+		}); err != nil {
+			return prepared, err
+		}
 		return w.withAncestry(ctx, prepared, recorded, observe)
 	}
 	if !issue.AdmissionBound() {
@@ -1696,6 +1701,12 @@ func (w *workflowRuntime) prepareListed(ctx context.Context, records map[string]
 		if issue, owesFollow = w.prepareRecorded(ctx, issue, recorded, boot, nil); owesFollow {
 			w.requestFollowOf(issue.Key)
 		}
+		var err error
+		if issue.ClosedRootReopened, err = w.closedRootReopened(ctx, issue, *recorded, func(key string) (*record.Issue, error) {
+			return records[key], nil
+		}); err != nil {
+			return issue, err
+		}
 	} else {
 		prepared, err := w.prepareUnrecorded(ctx, issue, boot)
 		if err != nil {
@@ -1709,6 +1720,35 @@ func (w *workflowRuntime) prepareListed(ctx context.Context, records map[string]
 	chain, err := w.chainOf(ctx, walk, issue.Key, issue.Parent)
 	issue.Ancestry = chain
 	return issue, err
+}
+
+// closedRootReopened reads whether Dispatch's parent-status rule reopened the closed root of a recorded
+// handed-over child's tree past the root's record (intake.DispatchIssue.ClosedRootReopened): Dispatch
+// shows the root at an active status, and the root's history after its record holds the rule's reopen
+// (intake.ReadTaskAncestorReopen), which is what re-admits the root (admit.listedAncestorReopen). Only
+// a handed-over child's todo under a re-admittable root reads Dispatch.
+func (w *workflowRuntime) closedRootReopened(ctx context.Context, issue intake.DispatchIssue, recorded record.Issue,
+	recordOf func(string) (*record.Issue, error),
+) (bool, error) {
+	if issue.Status != "todo" || !issue.HandedOver || claim.IsTreeRoot(recorded.Key, recorded.Tree) {
+		return false, nil
+	}
+	root, err := recordOf(recorded.Tree)
+	if err != nil || root == nil || !root.Readmittable() || root.Parent != nil || !root.HandedOver || root.StoppedBy != "" {
+		return false, err
+	}
+	shown, err := w.dispatch.IssueRow(ctx, root.Key)
+	if err != nil {
+		return false, fmt.Errorf("read %s from Dispatch, the closed root of %s's todo: %w", root.Key, issue.Key, err)
+	}
+	if !dispatch.ActiveStatus(shown.Status) || !root.Behind(shown.LastSeq) {
+		return false, nil
+	}
+	reopen, err := intake.ReadTaskAncestorReopen(ctx, w.dispatch.EventsPage, root.Key, root.LastDispatchSeq, shown.LastSeq)
+	if err != nil {
+		return false, fmt.Errorf("read whether Dispatch's parent-status rule reopened %s, the closed root of %s's todo: %w", root.Key, issue.Key, err)
+	}
+	return reopen > 0, nil
 }
 
 func (w *workflowRuntime) prepareRecorded(ctx context.Context, issue intake.DispatchIssue, recorded *record.Issue, boot bool,

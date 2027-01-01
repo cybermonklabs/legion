@@ -117,6 +117,13 @@ type DispatchIssue struct {
 
 	AncestorReopenSeq int64
 
+	// ClosedRootReopened is a read of Dispatch, made before the fact applies, that shows the closed root
+	// of a recorded handed-over child's tree at an active status past the root's record. Dispatch's
+	// parent-status rule reopens a closed root in the write that reopens its child (INFRA-3570 R41),
+	// and the child's todo can reach the daemon first: that todo waits for the root's re-admission and
+	// does not take the child out of the tree as its own (admit.Admission.orphan).
+	ClosedRootReopened bool
+
 	LabelSetter string
 
 	// ControllerStatusMove is a status move Dispatch itself attributed to the project's controller
@@ -1839,6 +1846,7 @@ func deliveredInPlace(view DispatchIssue) (Fact, bool, int64, error) {
 	}
 	delivered := *view.Delivered
 	delivered.Ancestry, delivered.Reread, delivered.PreparedAgainst = view.Ancestry, view.Reread, view.PreparedAgainst
+	delivered.ClosedRootReopened = view.ClosedRootReopened
 	if strings.EqualFold(delivered.ResolvedRepo, view.ResolvedRepo) {
 		delivered.RepositoryRead, delivered.RepositoryRefusal, delivered.RepositoryRefusalKind =
 			view.RepositoryRead, view.RepositoryRefusal, view.RepositoryRefusalKind
