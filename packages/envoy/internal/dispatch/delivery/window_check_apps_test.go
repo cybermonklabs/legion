@@ -396,7 +396,7 @@ func TestTheWindowWaitsForARunOnlyWhereEachReadOfOneGenerationGivesItAStatus(t *
 			t.Run(view+", "+tc.name, func(t *testing.T) {
 				t.Parallel()
 				held := reduceWindowChecks(nil, of(tc.first.generation, tc.first.status))
-				runs := legacyWindowCheckRuns(reduceWindowChecks(&held, of(tc.second.generation, tc.second.status)))
+				runs := legacyWindowCheckRuns(reduceWindowChecks(&held, of(tc.second.generation, tc.second.status)).Summary)
 				i := slices.IndexFunc(runs, func(run mergewindow.CheckRun) bool { return run.App == actions })
 				if i < 0 || runs[i].Running != tc.running {
 					t.Fatalf("the window reads the runs %+v, want run 101 running: %t", runs, tc.running)
