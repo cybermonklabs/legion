@@ -584,6 +584,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   The plugin takes a change of session for a `/new` only where the start hook said `startup` or `clear`, a person's turn is the first one of the new thread (`personBeganAt`), and the old thread ran no turn at that moment.
   The start hook alone does not tell, since an agent's `create_thread` also starts a thread as `startup`, while the agent that called it still runs.
   Where that agent's turn is already over, the new thread's id in that last turn tells the same (`lastTurnNames`), and nothing ends.
+  That turn is in the thread's newest rollout file, since Codex can go on with a thread in another file than the one that its start hook named.
   Nothing ends either where the time of one of these two turns cannot be read.
   A new thread whose first turn comes from Codex's queue ends nothing, also when a person types there later: the plugin hears of a thread only at its first turn, so only somebody who queues for that thread by hand can begin it so, and by the time a person types the old session can run elsewhere.
   A `/resume`, a side thread, a fork and a compaction end nothing.
@@ -592,13 +593,15 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
 - A Codex session has the native path only where the program gives it to `runCodexEnvoyServer`, with a broker sign-in and without the thread file of a Legion worker.
   A session whose broker token comes from a file has it in no plugin, since such a session trades no token itself (`pathServers` in envoy-client's `src/envoy-settings.ts`).
   Its cards and messages go through the inbox and `codex queue` as on the relay, and each counts as shown once its row is in the rollout.
-  The plugin can take back what waits in the inbox, and says "not known" for what `codex queue` has got.
-  So the token request names only the relay unless the program sets `takesBackQueued`.
+  The plugin can take back what waits in the inbox or in Codex's own queue, and says "not known" for what Codex may have begun or does not answer for within 4 s (`takeBack` in `src/codex/codex-takes.ts`).
+  That limit is below the 5 s for which the next session waits for the old one's words, so a message that stays in the queue shows there as a possible repeat.
+  The token request names only the relay unless the program sets `takesBackQueued`.
   Before a release sets it, a test against the pinned Codex has to show that a Stop takes a message out of Codex's own queue and names it to its person.
   A line of Envoy's own that starts no turn waits in the inbox for the next tool use, so an agent that uses no tool reads it in a later turn.
   The mail host reads another session's record through `src/codex/codex-left-records.ts`, which takes no lock, takes nothing over and writes nothing: a record that cannot be read there is "not known".
 
 - Whether a message is a repeat, handled or stopped is the mail host's word on the native path: the plugin shows, types and runs what it is given.
+  The mod writes one event once, so a card goes to it under the event ID of its identity, which is a new one where an operator gives the message again.
   A card that the relay kept as a debt (`owed`) still shows first at a start on either path.
   The records decide what a person hears of a Stop (`untoldStops` in pi-shared's `src/stop-told.ts`).
   The answer to a Stop names what Claude Code gave back within 1.5 s (`WITHDRAWAL_SAVE_MS`), and a withdrawal that is known later is told to its person.

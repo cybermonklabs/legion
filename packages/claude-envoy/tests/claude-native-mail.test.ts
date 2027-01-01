@@ -354,6 +354,17 @@ test("a person's message runs as their turn, is accepted once, and does not run 
   expect(await machine.shown()).toBe(1)
 })
 
+test("a person's message that is given again on purpose shows again", async () => {
+  const { envoy, machine } = await startNative()
+  const raw = personMail()
+  machine.dispatch.stores(raw)
+  expect(await envoy.library.give("m-1", raw)).toBe("handled")
+  expect(await machine.shown()).toBe(1)
+  const again = { mail: { seq: 2n }, givenAgain: true, givenAt: Date.now() } as const
+  await envoy.library.give("m-1", raw, again)
+  expect(await machine.shown()).toBe(2)
+})
+
 test.each(CARD_PATHS)(
   "on $path, a card that a killed process handed over and lost shows once more, and says that it may be a repeat",
   async (on) => {
