@@ -391,13 +391,25 @@ def read_text(path):
 def replayed_changes(base, merge, paths):
     """Return (whether the merge needs the template replay for its Go closure, reasons).
 
-    A changed path needs it when the base's or the merge's closure holds it (holds). When no changed
-    path is in a package, or is a go.mod, go.sum, go.work or go.work.sum, no closure can hold one, and
-    none is computed."""
+    A changed path needs it when the base's or the merge's closure holds it (closure_changes). A failure
+    to compute either closure, at any step, leaves it unknown, and the template replay runs."""
+    try:
+        selected = closure_changes(base, merge, paths)
+    except (ClosureError, OSError, subprocess.SubprocessError, UnicodeError) as error:
+        return True, [f"the template replay's Go closure is unknown, so it runs: {error}"]
+    if not selected:
+        return False, []
+    return True, ["the template replay's Go closure changes: " + ", ".join(selected)]
+
+
+def closure_changes(base, merge, paths):
+    """Return the paths that the base's or the merge's closure holds (holds). When no changed path is in
+    a package, or is a go.mod, go.sum, go.work or go.work.sum, no closure can hold one, and none is
+    computed."""
     listings = {commit: go_directories(commit) for commit in (base, merge)}
     if not any(posixpath.basename(path) in GO_MODULE_FILES or package_directory(path, *listings[commit]) is not None
                for path in paths for commit in listings):
-        return False, []
+        return []
     selected, deadline = [], time.monotonic() + CLOSURE_SECONDS
     with tempfile.TemporaryDirectory() as scratch:
         beside = git("hash-object", "-t", "tree", "--stdin", data=b"").decode().strip()
@@ -406,15 +418,13 @@ def replayed_changes(base, merge, paths):
             try:
                 extract(commit, tree, beside, deadline)
                 directories, files, tested = replay_closure(tree, deadline)
-            except (ClosureError, OSError, subprocess.SubprocessError) as error:
-                return True, [f"the template replay's Go closure at {commit} is unknown, so it runs: {error}"]
+            except (ClosureError, OSError, subprocess.SubprocessError, UnicodeError) as error:
+                raise ClosureError(f"at {commit}: {error}") from None
             beside = commit
             selected += [path for path in paths
                          if path not in selected and holds(path, *listings[commit], directories, files, tested)]
             shutil.rmtree(tree, ignore_errors=True)
-    if not selected:
-        return False, []
-    return True, ["the template replay's Go closure changes: " + ", ".join(selected)]
+    return selected
 
 
 def plan(base, merge):
