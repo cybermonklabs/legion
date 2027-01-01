@@ -1,0 +1,18 @@
+diff --git a/packages/envoy-client/src/host/session-mail-host.ts b/packages/envoy-client/src/host/session-mail-host.ts
+index f171afa2d5b0..f0e85e8a2b5f 100644
+--- a/packages/envoy-client/src/host/session-mail-host.ts
++++ b/packages/envoy-client/src/host/session-mail-host.ts
+@@ -1107,11 +1107,8 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
+     }
+     entry.signal.throwIfAborted();
+     const message = messageOf(entry);
+-    if (!message.startsTurn) {
+-      if (quietBeside(entry) >= QUIET_CARDS_MAX) {
+-        const told = Promise.resolve(tellNotRun?.());
+-        return atOnce(told.then(() => keepAsLine(entry)));
+-      }
++    if (!message.startsTurn && tellNotRun === undefined) {
++      if (quietBeside(entry) >= QUIET_CARDS_MAX) return atOnce(keepAsLine(entry));
+       entry.isQuiet = true;
+     }
+     const mayOwe = message.startsTurn && tellNotRun === undefined;

@@ -1,0 +1,6 @@
+packages/claude-envoy/src/codex/codex-server.ts
+packages/claude-envoy/tests/claude-busy-note.test.ts
+packages/claude-envoy/tests/stopped-session.ts
+packages/claude-envoy/tests/whole-lines.ts
+packages/envoy-client/src/host/session-mail-host.test.ts
+packages/envoy-client/src/host/session-mail-host.ts
