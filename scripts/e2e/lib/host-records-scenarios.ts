@@ -400,6 +400,25 @@ export class Scenarios {
     await this.again(host, queued, second);
     await host.capture("outage-recovered");
   }
+  /** After the last kill and start, one new message of another agent and one of a person each show once, within two seconds. */
+  async nextMail(host: Host): Promise<void> {
+    const sent: string[] = [];
+    for (const from of ["an-agent", "a-person"] as const) {
+      const words = marker(`next-of-${from}`);
+      const sentAt = Date.now();
+      const delivery = await this.send(host, words, from === "a-person");
+      const [row] = await this.shown(host, words);
+      const shownAt = Date.parse(String(row?.timestamp ?? row?.entry?.timestamp));
+      const afterMs = shownAt - sentAt;
+      record(join(host.dir, "next-mail.jsonl"), { at: Date.now(), from, words, sentAt, shownAt, afterMs, pod: host.uid });
+      sent.push(words);
+      await this.relay.done(delivery);
+      assert(afterMs <= 2_000, `After the kill and the start, the next message of ${from} showed after ${afterMs} ms`);
+    }
+    await Bun.sleep(10_000);
+    for (const words of sent) await this.shown(host, words);
+    await host.capture("next-mail");
+  }
   async crash(
     host: Host,
     operation: string,
@@ -1231,6 +1250,7 @@ export class Scenarios {
           break;
         case "record-before-answer":
           await crashes("after-append");
+          await this.nextMail(host);
           break;
         case "before-effect":
           await crashes("findRow");
