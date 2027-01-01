@@ -11,6 +11,23 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
+// QueueNewsLooks sets how a write of a claim queues the look at the news of the claim's tree (record.QueueDesignNews).
+// A claim that leaves a state that is gone can take news again, so the write that brings it back queues the look in its
+// own transaction.
+func (s *Store) QueueNewsLooks(queue func(ctx context.Context, tx pgx.Tx, tree string) error) {
+	s.newsLooks.Store(&queue)
+}
+
+// newsLookOf is how the write of c queues the look at the news of its tree when it brings c back, or nil where the
+// write cannot bring it back.
+func (s *Store) newsLookOf(c supervise.Claim) func(ctx context.Context, tx pgx.Tx, tree string) error {
+	queue := s.newsLooks.Load()
+	if queue == nil || c.Tree == "" || supervise.IsGone(c.State) {
+		return nil
+	}
+	return *queue
+}
+
 func settleDesignNews(ctx context.Context, tx pgx.Tx, token claim.Token, d supervise.Delivery, carried []byte, mark int64) error {
 	if d.ConfirmedAt.IsZero() || !d.Ran || len(carried) == 0 {
 		return nil

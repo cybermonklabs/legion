@@ -249,7 +249,8 @@ func (s *Store) putClaimRow(ctx context.Context, tx pgx.Tx, c supervise.Claim) (
 	holders, left := s.queuesRoleHolders(c), s.queuesLeftSessionRelease(c)
 	worker := s.queuesWorker(c)
 	failure := s.architectFailureAtLimit(c)
-	if !holders && !left && worker == nil && failure == nil && c.Locator != nil && c.ProcessEndedAt().IsZero() {
+	news := s.newsLookOf(c)
+	if !holders && !left && worker == nil && failure == nil && news == nil && c.Locator != nil && c.ProcessEndedAt().IsZero() {
 		over, err := save(ctx, tx, c)
 		return over, false, err
 	}
@@ -274,6 +275,11 @@ func (s *Store) putClaimRow(ctx context.Context, tx pgx.Tx, c supervise.Claim) (
 			if err := failure.queue(ctx, tx, c, true); err != nil {
 				return false, false, fmt.Errorf("queue the death notice of %s: %w", c.Token, err)
 			}
+		}
+	}
+	if news != nil && supervise.IsGone(stored.state) && !over {
+		if err := news(ctx, tx, c.Tree); err != nil {
+			return false, false, fmt.Errorf("put claim %s: queue the look at the news of tree %s, since the claim left %s: %w", c.Token, c.Tree, stored.state, err)
 		}
 	}
 	if holders && (roleHolder(c.State, c.Session) != roleHolder(stored.state, stored.session) || over != stored.over) {
