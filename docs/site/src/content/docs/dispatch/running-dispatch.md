@@ -114,6 +114,29 @@ From then on the topology Job still makes the redelivery bucket, but no program'
 So the hub must hold every store that a running program needs before you turn the setting on.
 The [hub guide](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/infra/docs/nats-hub.md#the-auth-service) says how to make such a store later ("The stores that the Job does not make").
 
+`DISPATCH_ROLE_DELIVERY` says how Dispatch sends a comment, a message or an event to a role: `listener`, the default, through the Envoy listener and the notification stream, or `service`, through Envoy's role service.
+At `service` Dispatch needs a running role service, and `ENVOY_MACHINE_ID` as the broker's `dispatch/<machine id>` entry writes it, with no dot in it: the outbox takes an id with a dot, the role service does not.
+Without the id, with a dot in it, or with `DISPATCH_NATS_DISABLED=1`, the server, `config check` and `migrate` stop and name the setting.
+Give each process of the server the same value: the one with the `worker` role sends, and the one with the `api` role takes the replies and records whom they came from.
+Update the listeners first: each one that the role service hands messages to needs the release of this Dispatch or a later one. An earlier listener can hand a kept message to a role's holder twice.
+While nobody serves, messages to roles wait, and they go out once the role service answers. None goes to the listener instead.
+A comment, a direct message or an event that is too large for one message arrives without its text at either value, and the agent reads the item in Dispatch.
+An agent that was away can read a message that the role service kept, give the role up and only then reply. Dispatch refuses that reply with 403, since nothing tells it who took the message; the agent can comment on the issue. At `listener` the reply is taken.
+While the role service keeps a mention, an agent that holds both the mentioned role and the issue's role sees the comment twice, once for each role.
+The role service takes no message for a role until its stores hold the record that says who serves that role (`packages/envoy/cmd/role-service/README.md`, "Which side serves a role").
+Meanwhile Dispatch logs a warning, `dispatch outbox: role sends wait`.
+It logs an error, `dispatch outbox: role sends are not taken`, when somebody has to act. Its `reason` says why:
+
+- `right_refused`: NATS refuses the request or the subscription for its answer. The auth service has no entry for `machine_id`, or its release gives no such right.
+- `forbidden_caller`: the role service does not accept what Dispatch states about itself, so the two run releases that do not match.
+- `topic_not_in_project`: Dispatch's rights do not cover the role's project.
+- `outage`: a message has waited since `since`, at least five minutes, and the role service has taken no message in that time.
+
+Dispatch writes each of these lines once a minute at most.
+`count` is how many sends the line stands for: its own, and those since the line before it with the same reason. Sends that no later line follows are not counted anywhere.
+To go back, set `listener`: the waiting messages then go out that way.
+After that, the comment on an undelivered event that Dispatch first sent at `service` can say that the event did not arrive when it did: at `listener` Dispatch does not count a `service` try whose answer it lost.
+
 People sign in through a Cognito sign-in pool or with Google directly by default, and Dispatch
 names each person by their lowercase email. `DISPATCH_IDENTITY=iap` names people from the
 assertion Google Cloud's Identity-Aware Proxy signs instead
@@ -635,7 +658,8 @@ does not check the release prerequisites again, and the file store does not deci
 
 ### The outbox's inbox and readiness
 
-NATS decides readiness only through the outbox's reply path: the outbox's own connection, its inbox and
+NATS decides readiness only through the outbox's reply path and, at `DISPATCH_ROLE_DELIVERY=service`,
+through the role service's answers (below). The reply path is the outbox's own connection, its inbox and
 the subscription under that inbox that hears the stream's answers, which Dispatch's grant for
 `ENVOY_MACHINE_ID` admits. With that setting unset, the inbox is under `_INBOX.`, which the grant
 admits too, and the outbox sends no fast batch. `/readyz` reads the reply path's state directly, with
@@ -669,6 +693,12 @@ outbox's inbox: a server started during the outage has sent no subscription, so 
 returns and it sends one, and from then on that rule decides.
 For `gcp:Dispatch` at one replica or with `replaceUnderHold`, and a single-task `aws:Dispatch` on a tailnet, the old process stops before the new one starts, so no check can keep the earlier release serving: the NATS server must grant the outbox's inbox before a release that uses it rolls out.
 
+At `DISPATCH_ROLE_DELIVERY=service`, `/readyz` of a process with the `worker` role also answers `503`, with `role_service_replies` in `missing`, while NATS has not yet admitted the subscription that the role service's answers arrive on, or refuses it.
+The process waits up to five seconds for that answer at its start.
+Before the process first reaches NATS it has asked for no subscription, so `/readyz` does not name it, and the server serves.
+Once NATS has admitted the subscription, `/readyz` does not name it again: a right that goes away later takes no server out.
+Whenever NATS refuses it, Dispatch logs the error `dispatch: NATS access is missing` once a minute, with `role_service_replies` in `access` and NATS's words in `error`.
+
 ### Dependencies and build
 
 Use `GET /healthz` for dependency and build diagnostics. Before a step-on server opens
@@ -677,7 +707,7 @@ fields below; `/readyz` says why. After that, `/healthz` answers `200` when Post
 the outbox's reply path is ready, as `/readyz` reads it:
 
 ```json
-{"ok":true,"db":true,"nats":null,"outbox_nats":null,"outbox_inbox":null,"outbox_inbox_refused":null,"outbox_one_at_a_time":null,"missing_streams":null,"files":null,"signin":null,"service_tokens":null,"github":null,"commit":null,"fleet_commit":null,"schema_version":20261221120305,"outbox_publisher":false,"idempotency_keys":true}
+{"ok":true,"db":true,"nats":null,"outbox_nats":null,"outbox_inbox":null,"outbox_inbox_refused":null,"outbox_one_at_a_time":null,"missing_streams":null,"role_delivery":"listener","role_service_replies":null,"files":null,"signin":null,"service_tokens":null,"github":null,"commit":null,"fleet_commit":null,"schema_version":20261221120305,"outbox_publisher":false,"idempotency_keys":true}
 ```
 
 - `ok` is whether this server can serve requests: `db` is true and the outbox's reply path is
@@ -711,6 +741,10 @@ the outbox's reply path is ready, as `/readyz` reads it:
 - `outbox_one_at_a_time` is `true` while the outbox sends one publish at a time, with no fast batch, by
   its own settings: `ENVOY_MACHINE_ID` is unset, or `DISPATCH_OUTBOX_LANE_WINDOW` is `1` or `2`. It is `null`
   when NATS is turned off.
+- `role_delivery` is the value of `DISPATCH_ROLE_DELIVERY`, in every role.
+- `role_service_replies` is whether NATS admits the subscription that the role service's answers arrive on: `not_connected`, `pending`, `confirmed` or `refused`.
+  It is `null` in a process that asks the role service nothing: at `listener`, without the `worker` role, or with NATS turned off.
+  It never decides `ok` or the status.
 - `files` is whether the file store's bucket (`DISPATCH_FILE_STORE_BUCKET`) answered within two
   seconds, or `null` when no bucket is set. It never decides `ok` or the status: a bucket that
   stops answering is `200` with `files: false`, so an outage of the bucket fails uploads and
@@ -789,11 +823,11 @@ text is cut, and ends with `… (cut from <n> bytes)`.
 
 A failed write of the record logs at ERROR and leaves the preceding attempt in `github`.
 
-The delivery intake also reads GitHub, for each webhook event, and has no entry of its own: look
-at `delivery_reconcile`, which checks the same App's access and does the work of the events that
-[the intake kept for it](/legion/dispatch/server/background-loops/#the-github-intake).
-A server without an App key does that work too, but its `delivery_reconcile` stays `off`: there, a
-failed read is only in the ERROR line `dispatch delivery: replay owed deliveries`.
+The delivery intake has no entry of its own.
+With a GitHub App, `delivery_reconcile` checks its access and does the work of the events [the intake kept for it](/legion/dispatch/server/background-loops/#the-github-intake).
+A worker with NATS and a database but no GitHub reader still stores pull request events and replays any pull request events it kept.
+Without the App, the reconcile pass records no GitHub read attempt.
+A failed read by a worker using the broker reader appears in the ERROR line `dispatch delivery: replay owed deliveries`.
 
 An attempt is one pass of a loop, on the server that holds the loop's lease. It is recorded when
 the pass ends, in place of the attempt before it. A pass records nothing when it sent GitHub
@@ -891,9 +925,11 @@ No deployment configuration in this repository scrapes it.
 `envoy_dispatch_outbox_publish_failures_total` counts each destination of an event publish that
 was not reached, labelled `reason`. `denied` is a publish NATS refused under the server's own
 grant, `refused` one NATS refuses however often it is retried,
-`unanswered` a forward NATS took whose stored copy the stream did not acknowledge - which is the
-whole of a forward's answer, for every holder alike - and `failed` any other failure. A denied
-publish also logs at ERROR, naming the subject: `dispatch outbox: publish event` for an event, and
+`unanswered` a forward NATS took whose stored copy the stream did not acknowledge (which is the
+whole of a forward's answer, for every holder alike), `role_service` a copy that the role service
+did not take, which waits and logs at INFO (`dispatch outbox: event waits for the role service`),
+and `failed` any other failure. A denied publish also logs at ERROR, naming the subject:
+`dispatch outbox: publish event` for an event, and
 `dispatch outbox: publish expired copy` for an expired copy.
 
 `envoy_dispatch_outbox_publish_round_trip_seconds` is a histogram, with no label, of the seconds from each acknowledged publish of the outbox's NATS client, to a topic or to a session's subject, to its answer, leaving out role forwards: a one-at-a-time publish counts once, and a fast batch counts twice, its first message and its commit.
@@ -951,7 +987,7 @@ update comment_fallback_copies set settled_at = now() where settled_at is null;
 
 `envoy_dispatch_event_wake_read_failures_total` counts the reads of how far the event log has come that failed. Each process makes one every 125 ms, and it is [what wakes the process's readers of the log](/legion/dispatch/server/background-loops/#notifications-and-timers), so while this counter rises, every one of them can lag: the outbox, live pages, push messages, the merge window, the Legion facts, the search worker, the file text extractor, the keyword fill, the suggestion outcomes and the private-projects list. The first failure logs at WARN and the read that ends them at INFO.
 
-`envoy_dispatch_search_queue_wake_read_failures_total` counts the reads of whether the search queue holds a row that failed or ran past 500 ms. Each process makes one every 500 ms, after it has read the event log, unless an event has woken the readers of that queue meanwhile. While this counter rises, look for a session that locks `search_items_queue`, or for dead rows in it that no vacuum could remove. Only the search worker and the file text extractor can lag then, until the next event wakes them. It logs as the counter above does.
+`envoy_dispatch_search_queue_wake_read_failures_total` counts the reads of whether the search queue holds a row that failed or ran past 500 ms. Each process makes one every 500 ms, after it has read the event log, unless an event has woken the readers of that queue meanwhile. While this counter rises, look for a session that locks `search_items_queue`, or for dead rows in it that no vacuum could remove. After each failed read the process wakes the search worker and the file text extractor, which then look for themselves. It logs as the counter above does.
 
 `envoy_dispatch_delivery_changes_waiting_oldest_seconds` is how long the oldest change of the Legion facts has waited for its [move into the delivery change log](/legion/dispatch/server/background-loops/#legion-facts), 0 when none waits. Each process whose roles include `worker` reads it every ten seconds, and leaves it out before its first read and after one that failed. It rises while a write of a pull request or a CI run stays open. Live pages and the Legion facts do not wait for that move.
 
@@ -1648,10 +1684,15 @@ A statement still at work at the last look can keep its locks until it ends, and
 | --- | ---: | ---: |
 | `api` or `api,rooms` | 77 | 0 |
 | `rooms` | 70 | 0 |
-| `worker` or `rooms,worker` | 140 | 50 |
-| `api,worker` or `all` | 141 | 50 |
+| `worker` or `rooms,worker` | 142 | 52 |
+| `api,worker` or `all` | 143 | 52 |
 
-Every lease caller is of `worker`: among them are the key fill's, the anchor artifact spelling fill's, the keyword fill's and its hold renewal's, one for the search word counts' walk and the BM25 counts fill after it, one for the search coverage report, separate callers for the merge window reconcile, its GitHub readiness repair, its GitHub readiness sweep and the merge window's evaluator, six for the CI intake's three holds and their renewals, four for the holds of the two take-over intakes and their renewals, and two each for the holds of the push sender, the embedding queue and the search upkeep, with their renewals.
+All 52 lease callers run in `worker`.
+They include the key fill, the anchor artifact spelling fill, the keyword fill and its hold renewal, one for the search word counts' walk and the BM25 counts fill after it, and one for the search coverage report.
+The merge window reconcile, its GitHub readiness repair, its GitHub readiness sweep and the merge window's evaluator each have a caller.
+The CI intake's three holds and renewals use six callers.
+The two take-over intakes use four for their holds and renewals, and the standalone CI record watch uses two for its hold and renewal when the delivery intake has no GitHub reader.
+The push sender, the embedding queue and the search upkeep each use two for their hold and renewal.
 
 ### Delivery-rank cutover
 
@@ -1767,7 +1808,7 @@ order by 1, 2;
 ```
 
 The migration creates the table, its index and the function, and locks no existing table.
-The maintenance sweep ([`maintenance.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/maintenance.go)) installs the triggers: each pass, while they are not all there, it makes one attempt (`store.InstallEmbeddingsWriteCountsTriggers`), one transaction that takes `SHARE ROW EXCLUSIVE` on `embeddings` under a `lock_timeout` of 500 ms, reads `pg_trigger` again under that lock, creates each trigger missing, and records the coverage start as each trigger's comment.
+The maintenance sweep ([`maintenance.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/usecases/maintenance.go)) installs the triggers: each pass, while they are not all there, it makes one attempt (`store.InstallEmbeddingsWriteCountsTriggers`), one transaction that takes `SHARE ROW EXCLUSIVE` on `embeddings` under a `lock_timeout` of 500 ms, reads `pg_trigger` again under that lock, creates each trigger missing, and records the coverage start as each trigger's comment.
 That lock holds the table's writes, never its reads, for the catalog writes.
 A vacuum to prevent wraparound, a manual `VACUUM` such as the HNSW freeze's, or an index build on `embeddings` holds a lock Postgres does not cancel for it, and a routine autovacuum holds it too, since Postgres cancels one only after `deadlock_timeout` (1 s by default): the attempt gives up within its 500 ms and the next pass tries again, so such a holder delays the counts and never the boot, where a migration behind it for longer than the runner's three minutes would fail the boot.
 Until the install succeeds, each attempt that waits holds the writes of `embeddings` queued behind its lock request for up to 500 ms, once a minute.

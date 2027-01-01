@@ -184,6 +184,7 @@ func TestACIFailureAtAContainingTestersHeadStartsNoFixAndItsReportReturnsP(t *te
 // through its needs or its attests, or the merging tester needs the work without attesting it, so
 // its report could not return the work.
 func TestACIFailureStartsNoFixOfUnmergedWorkOnlyItsAttestingCheckersMerge(t *testing.T) {
+	t.Parallel()
 	work := map[string]any{"id": "work", "role": "implementer", "merges": false}
 	for _, row := range []struct {
 		name      string
@@ -207,6 +208,7 @@ func TestACIFailureStartsNoFixOfUnmergedWorkOnlyItsAttestingCheckersMerge(t *tes
 			{"id": "deliver", "role": "tester", "needs": []string{"work"}, "merges": true}}, []string{"work"}, []string{"work"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			f := testserver.NewTaskSettlementFixture(t, row.tasks...)
 			worker := f.Worker(t, "session-carried-work")
 			for _, task := range row.reporters {
@@ -233,6 +235,7 @@ func TestACIFailureStartsNoFixOfUnmergedWorkOnlyItsAttestingCheckersMerge(t *tes
 // cancelled nor passed while the job fails, and no fix of N or O starts. The checker's report
 // naming only N, the second of F's inputs, returns N once, and O keeps its work.
 func TestACIFailureAtAnUnmergedDeliveryReturnsOnlyTheInputItsCheckerNames(t *testing.T) {
+	t.Parallel()
 	d := newCheckerDelivery(t, "unnamed", "named")
 	d.PublishAt(t, apitest.TaskWorkflowHead, nil, failedBuild(), pendingProof())
 	requireFailureRecorded(t, d.Workflow(t), apitest.TaskWorkflowHead)
@@ -250,6 +253,7 @@ func TestACIFailureAtAnUnmergedDeliveryReturnsOnlyTheInputItsCheckerNames(t *tes
 // changed nothing to fix. Q stays as it was until the tester's next report names it, which
 // returns it once.
 func TestAMergerRefusalOfAnUnmergedDeliveryReachesTheTesterBeforeQReturns(t *testing.T) {
+	t.Parallel()
 	d := newCheckerDelivery(t, "q")
 	const candidate = apitest.TaskWorkflowHead
 	apitest.SeedExec(t, d.Database, "record the fixture pull's applicability and attribution", `

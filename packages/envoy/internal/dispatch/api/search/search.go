@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
@@ -32,40 +33,40 @@ import (
 const (
 	searchMinLimit = 1
 
-	searchMaxLimit = core.SearchMaxLimit
+	searchMaxLimit = searchkit.SearchMaxLimit
 
 	searchAuthorMax = 320
 )
 
-func parseSearchKinds(values []string) (core.SearchKinds, bool) {
+func parseSearchKinds(values []string) (searchkit.SearchKinds, bool) {
 	if len(values) == 0 {
 		return 0, true
 	}
-	var asked core.SearchKinds
+	var asked searchkit.SearchKinds
 	for _, value := range values {
-		index := slices.Index(core.SearchIndexedKinds[:], value)
+		index := slices.Index(searchkit.SearchIndexedKinds[:], value)
 		if index < 0 {
 			return 0, false
 		}
 		asked |= 1 << index
 	}
-	return core.SearchNoKind &^ asked, true
+	return searchkit.SearchNoKind &^ asked, true
 }
 
 const searchTimeoutMessage = "the search did not finish within its %s bound, so its result is unknown: this is not an empty result; a narrower query may finish inside the bound"
 
 func (s *Server) searchRefusal(ctx context.Context, span time.Duration, err error) error {
-	if errors.Is(err, core.ErrSearchDeadlinePassed) {
+	if errors.Is(err, searchkit.ErrSearchDeadlinePassed) {
 		return core.Errorf(apicode.SearchTimeout, searchTimeoutMessage, store.StatementTimeout(span))
 	}
-	if !errors.Is(err, core.ErrSearchTimedOut) {
-		err = core.SearchFailed(ctx, core.SearchEndedAt(err, span))
+	if !errors.Is(err, searchkit.ErrSearchTimedOut) {
+		err = searchkit.SearchFailed(ctx, searchkit.SearchEndedAt(err, span))
 	}
-	if !errors.Is(err, core.ErrSearchTimedOut) {
+	if !errors.Is(err, searchkit.ErrSearchTimedOut) {
 		return err
 	}
-	bound := s.StatementBound()
-	var ended *core.EndedSearchStatement
+	bound := searchkit.Of(s.Server).StatementBound()
+	var ended *searchkit.EndedSearchStatement
 	if errors.As(err, &ended) {
 		bound = ended.Bound
 	}
@@ -74,7 +75,7 @@ func (s *Server) searchRefusal(ctx context.Context, span time.Duration, err erro
 
 const searchRequestKeyHex = 16
 
-func (s *Server) searchRequestKey(parameters core.SearchParameters) string {
+func (s *Server) searchRequestKey(parameters searchkit.SearchParameters) string {
 	since := ""
 	if parameters.Since != nil {
 		since = parameters.Since.UTC().Format(time.RFC3339Nano)
@@ -91,7 +92,7 @@ func (s *Server) searchRequestKey(parameters core.SearchParameters) string {
 		parameters.NumberProject, parameters.Status, parameters.Author, since, until, parameters.Kinds,
 		parameters.Limit, parameters.Offset, parameters.KeywordsOnly, parameters.Trees, asOf}
 	if parameters.NamingEveryKindReorders() {
-		members = append(members, core.SearchIndexedKinds)
+		members = append(members, searchkit.SearchIndexedKinds)
 	}
 	normalized, _ := json.Marshal(members)
 	mac := hmac.New(sha256.New, s.SearchLogKey)
@@ -100,7 +101,10 @@ func (s *Server) searchRequestKey(parameters core.SearchParameters) string {
 }
 
 func (s *Server) search(w http.ResponseWriter, r *http.Request) {
-	record := s.startSearchRecord(w, r)
+	record, admitted := s.startSearchRecord(w, r)
+	if !admitted {
+		return
+	}
 	defer record.finish()
 	w, r = &record.writer, record.request
 	who, viewer, ok := s.ActingViewer(w, r)
@@ -139,7 +143,7 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	limit := core.SearchDefaultLimit
+	limit := searchkit.SearchDefaultLimit
 	if parsed, present, valid := apiform.QueryInt(query, "limit", searchMinLimit, searchMaxLimit); present {
 		if !valid {
 			core.WriteError(w, r, apicode.InvalidLimit, fmt.Sprintf("limit must be an integer from %d to %d", searchMinLimit, searchMaxLimit))
@@ -157,17 +161,17 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 	}
 	kinds, known := parseSearchKinds(query["kind"])
 	if !known {
-		core.WriteError(w, r, apicode.InvalidQuery, "kind must be one of "+strings.Join(core.SearchIndexedKinds[:], ", "))
+		core.WriteError(w, r, apicode.InvalidQuery, "kind must be one of "+strings.Join(searchkit.SearchIndexedKinds[:], ", "))
 		return
 	}
 
-	reading := core.ReadSearchQuery(searchText)
-	parameters := core.SearchParameters{Text: searchText, Project: project, NumberProject: numberProject,
+	reading := searchkit.ReadSearchQuery(searchText)
+	parameters := searchkit.SearchParameters{Text: searchText, Project: project, NumberProject: numberProject,
 		Status: status, Author: author, Since: since, Kinds: kinds, KindsNamed: len(query["kind"]) > 0, Limit: limit, Offset: offset,
 		KeywordsOnly: keywordsOnly, Trees: texttrees.Wanted(r), Reading: &reading, Who: who, Viewer: viewer}
-	parameters, err := s.StartSearch(r.Context(), parameters)
+	parameters, err := searchkit.Of(s.Server).StartSearch(r.Context(), parameters)
 	if err != nil {
-		s.WriteHandlerError(w, r, s.searchRefusal(r.Context(), s.SearchSpan(r.Context()), err))
+		s.WriteHandlerError(w, r, s.searchRefusal(r.Context(), searchkit.Of(s.Server).SearchSpan(r.Context()), err))
 		return
 	}
 	if cut, atCut := asof.CutFrom(r.Context()); atCut {
@@ -178,7 +182,7 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 			writeSearchNotFilled(w, r, cut, notReached)
 			return
 		case err != nil:
-			s.WriteHandlerError(w, r, s.searchRefusal(r.Context(), s.SearchSpan(r.Context()), err))
+			s.WriteHandlerError(w, r, s.searchRefusal(r.Context(), searchkit.Of(s.Server).SearchSpan(r.Context()), err))
 			return
 		}
 		parameters.Versions = &versions
@@ -211,17 +215,17 @@ func searchQueryTooComplex(err error) bool {
 		s.Is(pgerrcode.ProgramLimitExceeded) && s.PgError().Message == "tsquery is too complex"
 }
 
-func (s *Server) searchAnswer(r *http.Request, origin searchorigin.Origin, parameters core.SearchParameters) (displaymodel.SearchResponse, error) {
-	parameters.VectorArms = r.Header.Get(core.MeaningVectorArmsHeader) == "on"
-	parameters.RerankAsked = r.Header.Get(core.RerankerHeader) == "on"
+func (s *Server) searchAnswer(r *http.Request, origin searchorigin.Origin, parameters searchkit.SearchParameters) (displaymodel.SearchResponse, error) {
+	parameters.VectorArms = r.Header.Get(searchkit.MeaningVectorArmsHeader) == "on"
+	parameters.RerankAsked = r.Header.Get(searchkit.RerankerHeader) == "on"
 	ctx := r.Context()
-	span := s.SearchSpan(ctx)
-	parameters, err := s.StartSearch(ctx, parameters)
+	span := searchkit.Of(s.Server).SearchSpan(ctx)
+	parameters, err := searchkit.Of(s.Server).StartSearch(ctx, parameters)
 	if err != nil {
 		return displaymodel.SearchResponse{}, s.searchRefusal(ctx, span, err)
 	}
-	reads := s.SearchReads(parameters)
-	engine, err := s.ReadSearchEngineOf(asof.WithoutCut(ctx), reads, parameters)
+	reads := searchkit.Of(s.Server).SearchReads(parameters)
+	engine, err := searchkit.Of(s.Server).ReadSearchEngineOf(asof.WithoutCut(ctx), reads, parameters)
 	if searchQueryTooComplex(err) {
 		return displaymodel.SearchResponse{}, core.Errorf(apicode.InvalidQuery,
 			"q holds more operators before one word than Postgres's query parser can hold; one dash excludes a word, and two cancel")
@@ -230,13 +234,13 @@ func (s *Server) searchAnswer(r *http.Request, origin searchorigin.Origin, param
 		return displaymodel.SearchResponse{}, s.searchRefusal(ctx, span, err)
 	}
 	parameters.Engine, parameters.Display = &engine, true
-	response, err := s.RunSearch(ctx, origin, parameters)
+	response, err := searchkit.Of(s.Server).RunSearch(ctx, origin, parameters)
 	if err != nil {
 		return displaymodel.SearchResponse{}, s.searchRefusal(ctx, span, err)
 	}
 	response.Query.Operators = engine.Operators()
-	trace := core.SearchTraceOf(ctx)
-	if trace != nil && trace.Shape == core.SearchShapeIssueKey {
+	trace := searchkit.SearchTraceOf(ctx)
+	if trace != nil && trace.Shape == searchkit.SearchShapeIssueKey {
 		response.Query.Operators = []string{}
 	}
 	response.SearchID = trace.RecordID()
@@ -244,5 +248,5 @@ func (s *Server) searchAnswer(r *http.Request, origin searchorigin.Origin, param
 }
 
 func firstTerm(query string) string {
-	return core.ReadSearchQuery(query).FirstTerm()
+	return searchkit.ReadSearchQuery(query).FirstTerm()
 }

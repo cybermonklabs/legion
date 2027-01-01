@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rerank"
@@ -137,7 +138,7 @@ func TestAVectorArmsSearchIsRerankedOnlyWithAReranker(t *testing.T) {
 		everySearch bool
 	}{
 		{"the arms setting and every search reranked", true, nil, true},
-		{"both headers in one request", false, map[string]string{core.MeaningVectorArmsHeader: "on", core.RerankerHeader: "on"}, false},
+		{"both headers in one request", false, map[string]string{searchkit.MeaningVectorArmsHeader: "on", searchkit.RerankerHeader: "on"}, false},
 	} {
 		t.Run(form.name, func(t *testing.T) {
 			t.Parallel()
@@ -200,8 +201,8 @@ func TestAVectorArmsSearchIsRerankedOnlyWithAReranker(t *testing.T) {
 				if !slices.Equal(got, tc.want) || fallback != "" || len(rerankOutcomes(record)) != 0 {
 					t.Errorf("with no reranker, %q answered %v with fallback %q and the rerank steps %v, want %v, no fallback and no rerank step", tc.suffix, got, fallback, rerankOutcomes(record), tc.want)
 				}
-				if !strings.HasSuffix(record.Shape, core.SearchShapeVectorsForTest) {
-					t.Fatalf("with no reranker, %q ran as %q, want a search over the meaning vector arms (%s)", tc.suffix, record.Shape, core.SearchShapeVectorsForTest)
+				if !strings.HasSuffix(record.Shape, searchkit.SearchShapeVectorsForTest) {
+					t.Fatalf("with no reranker, %q ran as %q, want a search over the meaning vector arms (%s)", tc.suffix, record.Shape, searchkit.SearchShapeVectorsForTest)
 				}
 			}
 			calls := 0
@@ -222,8 +223,8 @@ func TestAVectorArmsSearchIsRerankedOnlyWithAReranker(t *testing.T) {
 					t.Errorf("with a reranker, %q answered %v with fallback %q after %d reranker calls and the rerank steps %v, want %v, no fallback, one call and one reranked step",
 						tc.suffix, got, fallback, calls, rerankOutcomes(record), tc.want)
 				}
-				if !strings.HasSuffix(record.Shape, core.SearchShapeVectorsForTest) {
-					t.Errorf("with a reranker, %q ran as %q, want a search over the meaning vector arms (%s)", tc.suffix, record.Shape, core.SearchShapeVectorsForTest)
+				if !strings.HasSuffix(record.Shape, searchkit.SearchShapeVectorsForTest) {
+					t.Errorf("with a reranker, %q ran as %q, want a search over the meaning vector arms (%s)", tc.suffix, record.Shape, searchkit.SearchShapeVectorsForTest)
 				}
 			}
 		})
@@ -240,16 +241,16 @@ func TestTheRerankerHeaderReranksItsOwnSearchAlone(t *testing.T) {
 		t.Helper()
 		request := apitest.SearchAs(target, "alice", "rerank-header-test")
 		if asks != "" {
-			request.Header.Set(core.RerankerHeader, asks)
+			request.Header.Set(searchkit.RerankerHeader, asks)
 		}
 		response := apitest.ServeSearch(handler, request)
 		if response.Code != http.StatusOK {
-			t.Fatalf("%s %q: the search answered %d %s", core.RerankerHeader, asks, response.Code, response.Body.String())
+			t.Fatalf("%s %q: the search answered %d %s", searchkit.RerankerHeader, asks, response.Code, response.Body.String())
 		}
 		answer := apitest.DecodeBody[displaymodel.SearchResponse](t, response)
 		api.ServerDetachedForTest(served).Wait()
 		if answer.RerankFallback != "" {
-			t.Errorf("%s %q: the answer reports the rerank fallback %q", core.RerankerHeader, asks, answer.RerankFallback)
+			t.Errorf("%s %q: the answer reports the rerank fallback %q", searchkit.RerankerHeader, asks, answer.RerankFallback)
 		}
 		ids := make([]string, 0, len(answer.Results))
 		for _, result := range answer.Results {
@@ -287,7 +288,7 @@ func TestTheRerankerHeaderReranksItsOwnSearchAlone(t *testing.T) {
 		got, record := read(t, tc.asks)
 		if !slices.Equal(got, tc.want) || calls != tc.calls || rerankSteps(record) != tc.calls {
 			t.Errorf("%s %q answered %v after %d reranker calls with %d rerank steps, want %v, %d calls and as many steps",
-				core.RerankerHeader, tc.asks, got, calls, rerankSteps(record), tc.want, tc.calls)
+				searchkit.RerankerHeader, tc.asks, got, calls, rerankSteps(record), tc.want, tc.calls)
 		}
 	}
 }
@@ -462,7 +463,7 @@ func TestSearchRerankKeepsNamedKeyConditions(t *testing.T) {
 
 func TestSearchRerankKeepsNamedKeysAndOwnersAhead(t *testing.T) {
 	t.Parallel()
-	page := core.NewSearchPageForTest(core.SearchPageFieldsForTest{SearchResponse: displaymodel.SearchResponse{Limit: 6}, Leads: 1})
+	page := searchkit.NewSearchPageForTest(searchkit.SearchPageFieldsForTest{SearchResponse: displaymodel.SearchResponse{Limit: 6}, Leads: 1})
 	page.Results = []displaymodel.SearchResult{
 		{Kind: "issue", ID: "KEY-1", Href: "/issues/KEY-1"},
 		{Kind: "issue", ID: "OWN-1", Href: "/issues/OWN-1", Rank: 0.045},
@@ -471,7 +472,7 @@ func TestSearchRerankKeepsNamedKeysAndOwnersAhead(t *testing.T) {
 		{Kind: "document", ID: "doc-2", Owner: model.SearchOwner{Kind: "issue", Key: "OWN-1"}, Snippet: "second document", Rank: 0.23},
 		{Kind: "message", ID: "tail"},
 	}
-	*core.SearchPageInputsForTest(page) = []rerank.Input{
+	*searchkit.SearchPageInputsForTest(page) = []rerank.Input{
 		{Kind: "issue", OwnerKey: "KEY-1"},
 		{Kind: "issue", OwnerKey: "OWN-1"},
 		{Kind: "document", OwnerKey: "OWN-1"},
@@ -484,7 +485,7 @@ func TestSearchRerankKeepsNamedKeysAndOwnersAhead(t *testing.T) {
 			return []int{4, 3, 2}, nil
 		}),
 	}
-	if err := core.SearchRerankingFinishPageForTest(ranker, t.Context(), *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Limit: 6}), page); err != nil || page.RerankFallback != "" {
+	if err := searchkit.SearchRerankingFinishPageForTest(ranker, t.Context(), *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Limit: 6}), page); err != nil || page.RerankFallback != "" {
 		t.Fatalf("provider may omit positions; got error %v, fallback %q", err, page.RerankFallback)
 	}
 	got := make([]string, len(page.Results))
@@ -518,7 +519,7 @@ func TestSearchRerankBorrowsOnlyFromDocumentsOnTheDisplayedPage(t *testing.T) {
 				return tc.order, nil
 			}),
 		}
-		page := core.NewSearchPageForTest(core.SearchPageFieldsForTest{SearchResponse: displaymodel.SearchResponse{
+		page := searchkit.NewSearchPageForTest(searchkit.SearchPageFieldsForTest{SearchResponse: displaymodel.SearchResponse{
 			Limit: tc.limit,
 			Results: []displaymodel.SearchResult{
 				{Kind: "issue", ID: "OWN-1", Snippet: "issue title"},
@@ -528,7 +529,7 @@ func TestSearchRerankBorrowsOnlyFromDocumentsOnTheDisplayedPage(t *testing.T) {
 			{Kind: "issue", OwnerKey: "OWN-1"},
 			{Kind: "document", OwnerKey: "OWN-1"},
 		}, PassageIDs: []string{"doc", ""}})
-		if err := core.SearchRerankingFinishPageForTest(ranker, t.Context(), *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Limit: tc.limit}), page); err != nil {
+		if err := searchkit.SearchRerankingFinishPageForTest(ranker, t.Context(), *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Limit: tc.limit}), page); err != nil {
 			t.Fatal(err)
 		}
 		if len(page.Results) != tc.limit || page.Results[0].ID != "OWN-1" || page.Results[0].Snippet != tc.want {
@@ -552,7 +553,7 @@ func TestSearchRerankKeepsTheFusedOrderWhenTheCallersDeadlineEnds(t *testing.T) 
 	}{
 		{"no end", "", nil, []string{"THREE-1", "TWO-1", "ONE-1"}, "", "reranked"},
 		{"the caller's deadline", "deadline", nil, fused, core.SearchOutcomeTimedOutForTest, core.SearchOutcomeTimedOutForTest},
-		{"the caller gone", "cancel", context.Canceled, nil, "", core.SearchOutcomeCanceledForTest},
+		{"the caller gone", "cancel", context.Canceled, nil, "", searchkit.SearchOutcomeCanceledForTest},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -577,18 +578,18 @@ func TestSearchRerankKeepsTheFusedOrderWhenTheCallersDeadlineEnds(t *testing.T) 
 					return reverseRerank(call, q, inputs)
 				}),
 			}
-			page := core.NewSearchPageForTest(core.SearchPageFieldsForTest{SearchResponse: displaymodel.SearchResponse{Limit: len(fused)}})
-			inputs := core.SearchPageInputsForTest(page)
+			page := searchkit.NewSearchPageForTest(searchkit.SearchPageFieldsForTest{SearchResponse: displaymodel.SearchResponse{Limit: len(fused)}})
+			inputs := searchkit.SearchPageInputsForTest(page)
 			for _, key := range fused {
 				page.Results = append(page.Results, displaymodel.SearchResult{Kind: "issue", ID: key})
 				*inputs = append(*inputs, rerank.Input{Kind: "issue", OwnerKey: key})
 			}
-			trace := core.NewSearchTrace()
-			err := core.SearchRerankingFinishPageForTest(ranker, core.WithSearchTrace(ctx, trace), *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Limit: len(fused)}), page)
+			trace := searchkit.NewSearchTrace()
+			err := searchkit.SearchRerankingFinishPageForTest(ranker, searchkit.WithSearchTrace(ctx, trace), *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Limit: len(fused)}), page)
 			if !errors.Is(err, tc.err) {
 				t.Fatalf("finishPage answered %v, want %v", err, tc.err)
 			}
-			if steps := core.SearchTraceStepsForTest(trace); len(steps) != 1 || steps[0].Name != core.SearchStepRerankForTest || steps[0].Outcome != tc.outcome {
+			if steps := searchkit.SearchTraceStepsForTest(trace); len(steps) != 1 || steps[0].Name != searchkit.SearchStepRerankForTest || steps[0].Outcome != tc.outcome {
 				t.Fatalf("steps %+v, want one rerank step %q", steps, tc.outcome)
 			}
 			if err != nil {
@@ -613,10 +614,10 @@ func TestAFailedRerankLogsItsReasonAndNoText(t *testing.T) {
 		status                      int
 		order                       []int
 	}{
-		{"a refusal", echo, core.SearchOutcomeFailedForTest, `azure rerank: HTTP 401"`, http.StatusUnauthorized, nil},
-		{"an answer of another shape", echo, core.SearchOutcomeFailedForTest, "azure decode response", http.StatusOK, nil},
+		{"a refusal", echo, searchkit.SearchOutcomeFailedForTest, `azure rerank: HTTP 401"`, http.StatusUnauthorized, nil},
+		{"an answer of another shape", echo, searchkit.SearchOutcomeFailedForTest, "azure decode response", http.StatusOK, nil},
 		{"no answer in time", "", core.SearchOutcomeTimedOutForTest, "context deadline exceeded", 0, nil},
-		{"an order that is not the page's", "", core.SearchOutcomeFailedForTest, "not an order of the page", 0, []int{0, 0}},
+		{"an order that is not the page's", "", searchkit.SearchOutcomeFailedForTest, "not an order of the page", 0, []int{0, 0}},
 		{"an answer", `{"results":[{"index":1},{"index":0}]}`, "", "", http.StatusOK, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -652,14 +653,14 @@ func TestAFailedRerankLogsItsReasonAndNoText(t *testing.T) {
 			if tc.order != nil {
 				ranker.Client = rerankForTest(func(context.Context, string, []rerank.Input) ([]int, error) { return tc.order, nil })
 			}
-			page := core.NewSearchPageForTest(core.SearchPageFieldsForTest{SearchResponse: displaymodel.SearchResponse{Limit: 2}})
-			inputs := core.SearchPageInputsForTest(page)
+			page := searchkit.NewSearchPageForTest(searchkit.SearchPageFieldsForTest{SearchResponse: displaymodel.SearchResponse{Limit: 2}})
+			inputs := searchkit.SearchPageInputsForTest(page)
 			for _, key := range []string{"ONE-1", "TWO-1"} {
 				page.Results = append(page.Results, displaymodel.SearchResult{Kind: "issue", ID: key})
 				*inputs = append(*inputs, rerank.Input{Kind: "issue", OwnerKey: key, OwnerTitle: title, Text: text})
 			}
 			logged := apitest.CaptureLog(t)
-			if err := core.SearchRerankingFinishPageForTest(ranker, t.Context(), *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: query, Limit: 2}), page); err != nil {
+			if err := searchkit.SearchRerankingFinishPageForTest(ranker, t.Context(), *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: query, Limit: 2}), page); err != nil {
 				t.Fatal(err)
 			}
 			service.Close()
@@ -696,15 +697,15 @@ func TestTheRerankStatementReadsEachHitsTextOnce(t *testing.T) {
 		t.Fatal("no kind document")
 	}
 	for listsName, lists := range map[string]core.SearchKeywordListsForTest{"a list for each kind": kindLists, "the one list": oneList} {
-		for _, kinds := range []core.SearchKinds{0, documents} {
-			off := core.SearchParametersStatementsForTest(*core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Kinds: kinds, Lists: lists}))
-			on := core.SearchParametersStatementsForTest(*core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Kinds: kinds, Lists: lists, Rerank: true}))
+		for _, kinds := range []searchkit.SearchKinds{0, documents} {
+			off := searchkit.SearchParametersStatementsForTest(*searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Kinds: kinds, Lists: lists}))
+			on := searchkit.SearchParametersStatementsForTest(*searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Kinds: kinds, Lists: lists, Rerank: true}))
 			for name, pair := range map[string][2]string{
-				"keyword":                   {core.SearchStatementsKeywordForTest(off), core.SearchStatementsKeywordForTest(on)},
-				"keyword, several projects": {core.SearchStatementsKeywordSeveralForTest(off), core.SearchStatementsKeywordSeveralForTest(on)},
-				"meaning":                   {core.SearchStatementsMeaningEveryForTest(off), core.SearchStatementsMeaningEveryForTest(on)},
-				"meaning, one project":      {core.SearchStatementsMeaningScopedForTest(off), core.SearchStatementsMeaningScopedForTest(on)},
-				"meaning, filtered":         {core.SearchStatementsMeaningJoinedForTest(off), core.SearchStatementsMeaningJoinedForTest(on)},
+				"keyword":                   {searchkit.SearchStatementsKeywordForTest(off), searchkit.SearchStatementsKeywordForTest(on)},
+				"keyword, several projects": {searchkit.SearchStatementsKeywordSeveralForTest(off), searchkit.SearchStatementsKeywordSeveralForTest(on)},
+				"meaning":                   {searchkit.SearchStatementsMeaningEveryForTest(off), searchkit.SearchStatementsMeaningEveryForTest(on)},
+				"meaning, one project":      {searchkit.SearchStatementsMeaningScopedForTest(off), searchkit.SearchStatementsMeaningScopedForTest(on)},
+				"meaning, filtered":         {searchkit.SearchStatementsMeaningJoinedForTest(off), searchkit.SearchStatementsMeaningJoinedForTest(on)},
 			} {
 				where := fmt.Sprintf("%s, kinds %d, on %s", name, kinds, listsName)
 				if n := strings.Count(pair[0], read); n != 1 || strings.Contains(pair[0], once) {
@@ -747,7 +748,7 @@ func TestSearchTextOfIssueKeysAloneHoldsOnlyKeys(t *testing.T) {
 		"?!":                   nil,
 		"":                     nil,
 	} {
-		if got := core.SearchKeyProjectsAloneForTest(text); !slices.Equal(got, want) {
+		if got := searchkit.SearchKeyProjectsAloneForTest(text); !slices.Equal(got, want) {
 			t.Errorf("%q is issue keys alone of the projects %q, want %q", text, got, want)
 		}
 	}
@@ -927,8 +928,8 @@ func TestABareRunIDOverTheVectorArmsIsNotReranked(t *testing.T) {
 		}
 		answer := apitest.DecodeBody[displaymodel.SearchResponse](t, response)
 		api.ServerDetachedForTest(served).Wait()
-		if record := oneSearchRecord(t, database, "id = $1::uuid", answer.SearchID); !strings.HasSuffix(record.Shape, core.SearchShapeVectorsForTest) {
-			t.Fatalf("%v ran as %q, want a search over the meaning vector arms (%s)", query, record.Shape, core.SearchShapeVectorsForTest)
+		if record := oneSearchRecord(t, database, "id = $1::uuid", answer.SearchID); !strings.HasSuffix(record.Shape, searchkit.SearchShapeVectorsForTest) {
+			t.Fatalf("%v ran as %q, want a search over the meaning vector arms (%s)", query, record.Shape, searchkit.SearchShapeVectorsForTest)
 		}
 	}
 	requireExactOrdersKept(t, handler, database, served, []rerankedOrderRow{

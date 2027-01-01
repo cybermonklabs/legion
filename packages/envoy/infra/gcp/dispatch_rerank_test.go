@@ -6,7 +6,7 @@ import (
 
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 
-	dispatchcore "github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 )
 
 func TestDispatchRerankerRequiresFederationAndCompleteInputs(t *testing.T) {
@@ -43,8 +43,8 @@ func TestDispatchRerankerRequiresFederationAndCompleteInputs(t *testing.T) {
 }
 
 func TestTheRerankTimeoutBoundIsTheServersOwn(t *testing.T) {
-	if RerankTimeoutBound != dispatchcore.SearchStatementBound {
+	if RerankTimeoutBound != searchkit.SearchStatementBound {
 		t.Fatalf("the component bounds rerankTimeout at %s and the server bounds DISPATCH_RERANK_TIMEOUT at %s: a stack this component takes would stop that server at boot",
-			RerankTimeoutBound, dispatchcore.SearchStatementBound)
+			RerankTimeoutBound, searchkit.SearchStatementBound)
 	}
 }

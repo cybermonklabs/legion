@@ -13,6 +13,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -92,6 +93,36 @@ func TestTheDaemonWritesAnAttestationAndAReaderListsIt(t *testing.T) {
 	missing := putAttestationAt(t, handler, "/api/v1", "LEG-999", "1/a/c/1", apitest.AttestationBody(apitest.DaemonSessionOf("LEG"), v1Step, "pass"))
 	if code, _ := testserver.RefusalOf(t, missing); missing.Code != http.StatusNotFound || code != apicode.IssueNotFound.V1Name() {
 		t.Fatalf("an issue Dispatch does not hold: status=%d body=%s, want 404 ISSUE_NOT_FOUND", missing.Code, missing.Body.String())
+	}
+}
+
+func TestAnAttestationOfAHiddenProjectNamesDispatchAsItsWriter(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
+	issue := rig.Issue(t, apitest.BrokerTestProject, "Work that two projects attest", nil)
+	for attester, project := range map[string]string{"b": apitest.BrokerTestProject, "c": apitest.PrivateTestProject} {
+		token := "attesting-daemon-" + project
+		rig.Broker.Says(token, testserver.LiveDaemonTokenOf(rig.Caller.Jkt, project))
+		apitest.RequireTaken(t, "attest as the daemon of "+project, rig.Send(t, token, http.MethodPut, "/api/v1/issues/"+issue+"/attestations/1/a/"+attester+"/1",
+			apitest.AttestationBody(apitest.DaemonSessionOf(project), uuid.NewString(), "pass")), http.StatusOK)
+	}
+	rig.MakePrivate(t)
+	own, foreign := "legion-daemon:"+apitest.BrokerTestProject, "legion-daemon:"+apitest.PrivateTestProject
+	for token, want := range map[string][]string{
+		apitest.NamingToken: {own, foreign},
+		apitest.ScopedToken: {own, contracts.DispatchHiddenWorkflowActorID},
+	} {
+		for _, version := range []string{"v1", "v2"} {
+			response := rig.Send(t, token, http.MethodGet, "/api/"+version+"/issues/"+issue+"/attestations", nil)
+			apitest.RequireTaken(t, token+" reads the attestations", response, http.StatusOK)
+			var writers []string
+			for _, attestation := range apitest.DecodeBody[model.IssueAttestations](t, response).Attestations {
+				writers = append(writers, attestation.Writer.ID)
+			}
+			if !slices.Equal(writers, want) {
+				t.Errorf("%s reads the writers %v of the attestations in %s, want %v", token, writers, version, want)
+			}
+		}
 	}
 }
 

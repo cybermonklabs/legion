@@ -7,6 +7,7 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test
 # gazelle:exclude clusteredhub_config_automation_test.go
 # gazelle:exclude clusteredhub_file_automation_test.go
 # gazelle:exclude clusteredhub_file_kind_test.go
+# gazelle:exclude dispatch_migrate_job_automation_test.go
 
 go_library(
     name = "gcp",
@@ -280,7 +281,7 @@ go_test(
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",
-        "//packages/envoy/internal/dispatch/api/core",
+        "//packages/envoy/internal/dispatch/api/search/searchkit",
         "//packages/envoy/internal/dispatch/legion/statetoken",
         "//packages/envoy/internal/dispatch/mergewindow/conflicts/conflictstest",
         "//packages/envoy/internal/dispatch/roles",
@@ -461,6 +462,7 @@ exports_files(
 _GCPAUTOMATION_SRCS = [
     "clusteredhub_config_automation_test.go",
     "clusteredhub_file_automation_test.go",
+    "dispatch_migrate_job_automation_test.go",
     "export_test.go",
     "shell_test.go",
 ]
@@ -478,10 +480,12 @@ _GCPAUTOMATION_DEPS = [
     "//packages/envoy/natsversion",
     "@com_github_pulumi_pulumi_kubernetes_sdk_v4//go/kubernetes",
     "@com_github_pulumi_pulumi_kubernetes_sdk_v4//go/kubernetes/core/v1:core",
+    "@com_github_pulumi_pulumi_kubernetes_sdk_v4//go/kubernetes/meta/v1:meta",
     "@com_github_pulumi_pulumi_sdk_v3//go/auto",
     "@com_github_pulumi_pulumi_sdk_v3//go/auto/optpreview",
     "@com_github_pulumi_pulumi_sdk_v3//go/auto/optrefresh",
     "@com_github_pulumi_pulumi_sdk_v3//go/auto/optup",
+    "@com_github_pulumi_pulumi_sdk_v3//go/common/apitype",
     "@com_github_pulumi_pulumi_sdk_v3//go/common/tokens",
     "@com_github_pulumi_pulumi_sdk_v3//go/common/workspace",
     "@com_github_pulumi_pulumi_sdk_v3//go/pulumi",
@@ -494,6 +498,7 @@ _GCPAUTOMATION_DEPS = [
 _GCPAUTOMATION_PARTS = {
     "gcp_gcpautomation_closed_limit_test": "TestFinalHelmConfigMapRefusesUnsafeClosedLimitBeforeAPI",
     "gcp_gcpautomation_cut_off_deploy_test": "TestAccountGateCompareAfterADeployThatWasCutOff",
+    "gcp_gcpautomation_migrate_job_test": "TestTheMigrateJobIsReplacedOnAnyChange",
 }
 
 # keep

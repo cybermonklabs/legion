@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/rerank"
 )
@@ -77,8 +78,8 @@ func collectReranker(env settingValues, problems *settingProblems) core.SearchRe
 		return cfg
 	}
 	timeout, err := time.ParseDuration(raw)
-	if err != nil || timeout <= 0 || timeout >= core.SearchStatementBound {
-		problems.invalid(rerankerTimeoutSetting, fmt.Errorf("DISPATCH_RERANK_TIMEOUT must be a positive Go duration below %s, the bound on a search statement, when DISPATCH_RERANKER is set", core.SearchStatementBound))
+	if err != nil || timeout <= 0 || timeout >= searchkit.SearchStatementBound {
+		problems.invalid(rerankerTimeoutSetting, fmt.Errorf("DISPATCH_RERANK_TIMEOUT must be a positive Go duration below %s, the bound on a search statement, when DISPATCH_RERANKER is set", searchkit.SearchStatementBound))
 	}
 	everySearch, err := rerankEverySearch(every)
 	problems.invalid(rerankEverySearchSetting, err)

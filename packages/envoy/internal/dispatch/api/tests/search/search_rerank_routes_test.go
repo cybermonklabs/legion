@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -76,7 +77,7 @@ func TestEachRerankerInputChangesThePipelineVersion(t *testing.T) {
 				t.Helper()
 				request := apitest.SearchAs("/api/v1/search/results?q=harbour&kind=issue", "alice", "rerank-pipeline")
 				if asks {
-					request.Header.Set(core.RerankerHeader, "on")
+					request.Header.Set(searchkit.RerankerHeader, "on")
 				}
 				response := apitest.ServeSearch(handler, request)
 				if response.Code != http.StatusOK {
@@ -299,7 +300,7 @@ func TestASearchOfAProjectGivenToItsReaderWhileItSearchesCallsNoReranker(t *test
 				id := apitest.SearchIDOf(t, path, response)
 				testserver.AwaitBackgroundWrites(t, rig.Served)
 				for _, step := range oneSearchRecord(t, rig.Database, "id = $1::uuid", id).Steps {
-					if step.Name == core.SearchStepRerankForTest {
+					if step.Name == searchkit.SearchStepRerankForTest {
 						reranked = append(reranked, step.Outcome)
 					}
 				}
@@ -379,9 +380,9 @@ func TestTheRerankerReordersASearchOnEitherKeywordList(t *testing.T) {
 				api.ServerDetachedForTest(served).Wait()
 				for _, step := range oneSearchRecord(t, database, "id = $1::uuid", id).Steps {
 					switch step.Name {
-					case core.SearchStepRerankForTest:
+					case searchkit.SearchStepRerankForTest:
 						reranked = append(reranked, step.Outcome)
-					case core.SearchStepBM25ReadForTest:
+					case searchkit.SearchStepBM25ReadForTest:
 						reads = append(reads, step.Path)
 					}
 				}
@@ -430,7 +431,7 @@ func searchOrder(results []displaymodel.SearchResult) []string {
 type pageHeldPastItsContext struct{ armed, held atomic.Bool }
 
 func (p *pageHeldPastItsContext) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	return context.WithValue(ctx, pageStatementKey{}, p.armed.Load() && strings.Contains(data.SQL, core.SearchHeadlineSelectSQLForTest))
+	return context.WithValue(ctx, pageStatementKey{}, p.armed.Load() && strings.Contains(data.SQL, searchkit.SearchHeadlineSelectSQLForTest))
 }
 
 func (p *pageHeldPastItsContext) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
@@ -612,7 +613,7 @@ func TestSearchReranksEveryCallerAndPage(t *testing.T) {
 		return ids, oneSearchRecord(t, world.database, "id = $1::uuid", id)
 	}
 	related := func() []string {
-		result := api.ServerRelatedCheckForTest(world.served, core.WithHeldViewerForTest(t.Context(), apitest.EveryProjectViewer), *core.NewRelatedInputForTest(core.RelatedInputFieldsForTest{
+		result := api.ServerRelatedCheckForTest(world.served, core.WithHeldViewerForTest(t.Context(), apitest.EveryProjectViewer), *searchkit.NewRelatedInputForTest(searchkit.RelatedInputFieldsForTest{
 			Project: "WING", Text: "ringed", Viewer: search.FixedRelatedViewerForTest(apitest.EveryProjectViewer),
 		}))
 		if result == nil || result.Outcome != "found" {
@@ -657,7 +658,7 @@ func TestSearchReranksEveryCallerAndPage(t *testing.T) {
 	asking := httptest.NewRequest(http.MethodPost, "/api/v2/going-requests", nil)
 	find := api.ServerGoingSearchForTest(world.served, searchorigin.ForAnswerRun(asking), "WING", model.Actor{Kind: "user", ID: "alice"}, model.BrowserActor("alice"))
 	found, err := find(t.Context(), words)
-	if err != nil || len(found.Hits) != core.SearchDefaultLimitForTest || calls != 7 {
+	if err != nil || len(found.Hits) != searchkit.SearchDefaultLimitForTest || calls != 7 {
 		t.Fatalf("answerer returned %d hits (%v), calls %d", len(found.Hits), err, calls)
 	}
 	for i, hit := range found.Hits {

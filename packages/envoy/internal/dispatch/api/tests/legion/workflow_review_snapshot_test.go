@@ -20,6 +20,7 @@ import (
 // A batch that is committed after the gate's first statement on the runs queues a run and ends the pending status. So a check is
 // pending at every moment, and only a gate that takes the runs and the statuses from two reads finds every check ended.
 func TestTheReviewGateWaitsWhileABatchOfResultsIsStoredDuringItsRead(t *testing.T) {
+	t.Parallel()
 	const pull, runID, suiteID = 71, int64(9101), int64(9100)
 	ciOK := func(head string) cieventstest.Run {
 		return cieventstest.Run{Repo: mergewindowtest.Repo, SHA: head, Name: "ci-ok", ID: runID, SuiteID: suiteID}
@@ -66,6 +67,7 @@ func TestTheReviewGateWaitsWhileABatchOfResultsIsStoredDuringItsRead(t *testing.
 	}
 
 	t.Run("in the settlement", func(t *testing.T) {
+		t.Parallel()
 		r, head, ci, between := begin(t)
 		running, ended := ciOK(head), ciOK(head)
 		running.Status, ended.Conclusion = "in_progress", "success"
@@ -91,6 +93,7 @@ func TestTheReviewGateWaitsWhileABatchOfResultsIsStoredDuringItsRead(t *testing.
 		waits(t, r, review, between)
 	})
 	t.Run("in the report's own request", func(t *testing.T) {
+		t.Parallel()
 		r, head, ci, between := begin(t)
 		ended := ciOK(head)
 		ended.Conclusion = "success"
