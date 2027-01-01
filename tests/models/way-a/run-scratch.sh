@@ -1,8 +1,12 @@
 #!/usr/bin/env bash
 # Scratch runner for the joined core: the typecheck, the orders of the gap rule, and the scripts and planted faults of
 # the shared part. Never merged. Each row names the colour that it has to have, and each step counts the wrong rows.
-# Steps: types moves orders oldlog shared own rowtime start named recovered lossvalue known lists. Without a step it
-# runs "types". The model has eight positions of `PROGRESS`, and "by-start" is the rule. Each search runs the rule.
+# Usage: run-scratch.sh [PART=k/n] [OLD_AT=POSITION] [LIMIT=SECONDS] [STEP...]. The settings stand before the steps,
+# since a job hands over arguments and no environment. Without them they are 1/1, young-start and 1500. LIMIT is for
+# one call of the tool.
+# Steps: types moves orders oldlog shared own rowtime start both named recovered lossvalue known lists sims tinyloss
+# tinylost. Without a step it runs "types". The model has eight positions of `PROGRESS`, and "by-start" is the rule.
+# Each search runs the rule.
 # The tables of "orders", "oldlog", "rowtime" and the older part of "lossvalue" were worked out by hand for "young-start", and run
 # there. OLD_AT=by-start runs them under the rule: then a wrong row is a question, and no verdict.
 # "trace:START:STEP:SEED:STEPS[:PROPERTY,...[:MODULE]]" is a step too: it prints one counterexample whole.
@@ -13,6 +17,9 @@
 # A step gives its output out at its end. "start" also prints a line "NOW ..." for each call and each search that ends,
 # so a run that the job's deadline cuts off shows how far it came.
 set -uo pipefail
+while [[ ${1:-} == *=* ]]; do
+  [[ $1 =~ ^(PART=.+|OLD_AT=.+|LIMIT=[1-9][0-9]*)$ ]] || { echo "no setting $1"; exit 2; }
+  export "${1?}"; shift; done
 exec 3>&1
 work=$(mktemp -d "${RUNNER_TEMP:-/tmp}/quint.XXXXXX")
 get() { curl -fsSL --retry 3 --max-time 180 -o "$2" "$1" && echo "$3  $2" | sha256sum -c - || exit 70; }
@@ -841,6 +848,59 @@ known() { local x at bad=0 o="$work/known.search"; search_copy none && search_co
   [ "$(grep -cE '^SEARCH none(@own-copy)? .* exit=0 broken=\[\] ' "$o")" = $((2 * $(wc -w <<< "$KNOWN"))) ] || { echo "WRONG a known seed broke the form, or gave no result"; bad=1; }
   return $bad; }
 
+# ---- The free searches: the read service and its lists from each of their profiles, and the lists from the two profiles
+# in which the log loses its end.
+# conjuncts NAME: the properties that NAME joins. The tool names a broken property only if each one stands alone.
+conjuncts() { awk -v v="$1" '$0 ~ "^  val " v ": bool" {on = 1; sub(/.*bool = */, "")} on && /^ *(val|\/\/)|^$/ {on = 0} on' "$m" | grep -oE '\w+' | grep -vx and; }
+export SIMSEEN="presenceSeen presenceUnheardSeen presenceBesideSeen ownEndSeen ownEndDueSeen oldAnswerSeen noteAfterRestoreSeen beganNewSeen noGapDueSeen placeSignSeen lossDealtSeen lossDealtPageSeen lossHiddenSeen"
+# sims_one MODULE:INIT:SAMPLES:SEED[:LEFT-OUT]. In the profile "readTail" nothing looks at the place, so a loss of the
+# log's end stays untold there. That break is known. It is named, and the search runs again without the property.
+sims_one() { local mod st n s skip inv=" $SIMRULES " out e bad="" at=- got t=$SECONDS; IFS=: read -r mod st n s skip <<< "$1"
+  [ "$mod" != wayAListSim ] || inv=${inv/ AtLeastOnce / AtLeastOnceButHidden }
+  [ -z "$skip" ] || inv=${inv/ $skip / }
+  out="$work/out/sims.$mod.$st.$s.$skip"; local init=init; [ "$st" = init ] || init="initProfile(\"$st\")"
+  timeout -k 10 "$LIMIT" "$q" run "$work/v/sims/way_a.qnt" --main "$mod" --init "$init" --invariants $inv --witnesses $SIMSEEN --max-steps 40 --max-samples "$n" --seed "$s" --n-threads 1 --mbt --out-itf "$out.itf.json" --verbosity 2 > "$out" 2>&1 3>&-; e=$?
+  if [ $e = 1 ] && grep -qF '[violation]' "$out"; then bad=$(grep -F '❌' "$out" | grep -oE '\w+' | sort -u | grep -xF "$(tr ' ' '\n' <<< "$inv" | grep .)" | paste -sd ,)
+    at=$(grep -oE '"profile": *"\w+"' "$out.itf.json" | grep -oE '\w+"$' | tr -d '"' | sort -u | paste -sd ,); fi
+  got=$(samples "$out")
+  if [ "$mod $bad $at" = "wayAReadServiceSim AtLeastOnce readTail" ]; then
+    echo "KNOWN $mod $st seed=$s AtLeastOnce in readTail, samples=$got $(ends "$s" "$out") seconds=$((SECONDS-t))"; sims_one "$mod:$st:$n:$s:AtLeastOnce"; return; fi
+  echo "SEARCH none $mod $st seed=$s exit=$e broken=[$bad] profile=${at:--} without=${skip:--} sign=$(met placeSignSeen "$out") dealt=$(met lossDealtSeen "$out") hidden=$(met lossHiddenSeen "$out") samples=$got $(ends "$s" "$out") seconds=$((SECONDS-t))"
+  [ $e != 0 ] || [ "$got" != "$n" ] || return 0
+  echo "WRONG $mod $st seed=$s: the form broke, or the search did not see its $n samples"; tail -8 "$out" | cut -c1-300; [ $e != 1 ] || node $d/itf.cjs "$out.itf.json" 220; }
+export -f sims_one
+sims() { local x s o="$work/sims.search" bad=0
+  for x in wayAOtherChecks rsListChecks rsReaderChecks rsChecks; do [ -n "$(conjuncts $x)" ] || { echo "BAD $x joins no property"; return 1; }; done
+  SIMRULES=$(echo AtLeastOnce $(conjuncts wayAOtherChecks) $(conjuncts rsListChecks) $(conjuncts rsReaderChecks) $(conjuncts rsChecks | grep -v '^rs')); export SIMRULES
+  copy none off false batch two sims || return 1
+  { for s in $(seeds init | sed -n 1,2p); do for x in wayAListSim wayAReadServiceSim; do echo "$x:init:10000:$s"; done; done
+    for x in listLoss listSign; do for s in $(seeds init); do echo "wayAListSim:$x:20000:$s"; done; done; } |
+    xargs -d '\n' -P "${P:-6}" -I{} bash -c 'sims_one "$1" > "$(mktemp "$work/out/simsrow.XXXXXX")" 2>&1' _ {}; cat "$work"/out/simsrow.* > "$o"; cat "$o"
+  [ "$(grep -c '^SEARCH ' "$o")" = 10 ] || { echo "BAD not each search gave a row"; bad=1; }
+  ! grep -q '^WRONG' "$o" || bad=1; echo "searches=10"; return $bad; }
+
+# ---- Each state of a small profile, with one session: TLC ends such a search only when no state is left. LIMIT is for
+# the whole step here. At the limit, at a full heap or without TLA+ of the model the row is "undecided", and wrong.
+tlc_tools() { local ap="$QUINT_HOME/apalache-dist-0.62.4"; mkdir -p "$work/jre" "$ap" &&
+  (get https://github.com/apalache-mc/apalache/releases/download/v0.62.4/apalache.tgz "$work/ap.tgz" 8ac8488422c30d552735bae11b92a2d014d8e02e8608702acc08f9a2d8a9abb2
+   get https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jre_x64_linux_hotspot_21.0.13.1_2.tar.gz "$work/jre.tgz" 18f44fab9065217f3ba61d0eef8a7b5f3c3713aa7293001b0d4ac10ede3850f0) &&
+  tar -xzf "$work/ap.tgz" -C "$ap" && tar -xzf "$work/jre.tgz" --strip-components=1 -C "$work/jre"; }
+tiny() { local mod=$1 tag=none.single-own.one o="$work/tlc" got=undecided t=$SECONDS left
+  mkdir -p "$o" && copy none off false single-own one $tag && tlc_tools || return 1
+  export JAVA_HOME="$work/jre" PATH="$work/jre/bin:$PATH"
+  if JVM_ARGS='-Xmx8g -Xss16m' timeout -k 10 "$LIMIT" "$q" compile --target=tlaplus --main "$mod" --init init --step step --invariant checks --server-endpoint "localhost:$((20000 + RANDOM % 20000))" "$work/v/$tag/way_a.qnt" > "$o/$mod.tla" 2> "$o/compile.err"; then
+    echo "NOW $mod is TLA+ after $((SECONDS-t)) seconds" >&3; printf 'INIT q_init\nNEXT q_step\nINVARIANT q_inv\n' > "$o/$mod.cfg"
+    left=$((LIMIT - SECONDS + t)); [ $left -gt 0 ] || left=1
+    (cd "$o" && timeout -k 10 $left java -Xmx24g -Xss515m -XX:+UseParallelGC -cp "$QUINT_HOME/apalache-dist-0.62.4/apalache/lib/apalache.jar" tlc2.TLC -deadlock -workers 8 -metadir "$o/meta" "$mod.tla" > tlc.out 2>&1)
+    if grep -q 'No error has been found' "$o/tlc.out"; then got=green; elif grep -q 'Invariant q_inv is violated' "$o/tlc.out"; then got=red; fi
+    grep -E '^([0-9,]+ states generated|The depth of|Progress)' "$o/tlc.out" | tail -3
+  else tail -c 3000 "$o/compile.err"; fi
+  [ $got != green ] || { echo "OK $tag $mod checks want=green got=green"; echo "rows=1 wrong=0"; return 0; }
+  echo "WRONG $tag $mod checks want=green got=$got"; echo "rows=1 wrong=1"; [ -f "$o/tlc.out" ] || return 1
+  if [ $got = red ]; then sed -n '/^State 1:/,/states generated/p' "$o/tlc.out" | sed -n 1,5000p; else tail -25 "$o/tlc.out"; fi; return 1; }
+tinyloss() { tiny wayATinyLossTlc; }
+tinylost() { tiny wayATinyLostTlc; }
+
 # ---- trace:START:STEP:SEED:STEPS[:PROPERTY,...[:MODULE]]: one counterexample whole, each state of it, for a seed that a
 # search named. It reads the two files that the other steps read, on the form, so another version of the model goes there
 # first. TRACE_AT=stored-start traces another position. It ends well only if the property broke. Nothing cuts what it
@@ -857,7 +917,7 @@ trace() { local st go s n inv mod rest out="$work/trace.log" e t=$SECONDS; IFS=:
 
 [ $# -gt 0 ] || set -- types
 for x in "$@"; do
-  case $x in types|moves|orders|oldlog|shared|own|rowtime|start|both|named|recovered|lossvalue|known|lists|trace:*) ;; *) echo "no step $x"; exit 2 ;; esac
+  case $x in types|moves|orders|oldlog|shared|own|rowtime|start|both|named|recovered|lossvalue|known|lists|sims|tinyloss|tinylost|trace:*) ;; *) echo "no step $x"; exit 2 ;; esac
   [ $SECONDS -lt "${TOTAL:-5400}" ] || { echo "=== $x exit=not-started seconds=0"; rc=1; continue; }
   [[ $x == trace:* ]] && { trace "$x" || { [ $? = 2 ] && exit 2; rc=1; }; continue; }
   step "$x" "$x" || { rc=1; [ "$x" = types ] && break; }
