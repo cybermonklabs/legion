@@ -2365,23 +2365,6 @@ go_test_part(
 
 # keep
 go_test_part(
-    name = "fanout_faults_test",
-    size = "small",
-    timeout = "short",
-    of = "fanout_size_test",
-    args = [
-        "-test.run",
-        anchored(_FANOUT_SIZE + _FANOUT_VISIBILITY),
-    ],
-    deadline = 60,
-    # A control has to fail with its case's own message, and race about doubles the compile of its binary.
-    race = "off",
-    services = [],
-    tags = ["manual"],
-)
-
-# keep
-go_test_part(
     name = "listener_dispatch_store_test",
     of = "listener_test",
     args = [
@@ -2609,7 +2592,7 @@ _FANOUT_CONTROLS = [
         patch = "faults/" + fault + ".patch",
         services = [],
         tags = [],
-        test = ":fanout_faults_test",
+        test = ":fanout_size_test",
     )
     for fault, case, message in _FANOUT_CONTROLS
 ]
@@ -2627,7 +2610,7 @@ go_control_run_test(
     patch = "faults/no_durable_comparison.patch",
     services = [],
     tags = [],
-    test = ":fanout_faults_test",
+    test = ":fanout_size_test",
 )
 
 # keep
