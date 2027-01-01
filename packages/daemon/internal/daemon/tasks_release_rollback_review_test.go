@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -96,6 +97,39 @@ func TestTheArchitectHearsNothingOfAStaleContinuationNoLongerOwed(t *testing.T) 
 	}
 }
 
+// The same rollback, but Dispatch's publisher has recorded no checks at the tested head yet. The
+// tester's pass waits for them in Dispatch (workflowstore's TestingDecision), so Dispatch refuses the
+// review's continuation as stale at each try. Dispatch received the pass at this boot, less than 10
+// minutes before, and Dispatch itself tells the architect of a tester's report that still waits 10
+// minutes after it came. So the refusals tell the architect nothing. Once the checks are recorded,
+// Dispatch passes the report and takes the continuation, the reviewer goes on, and the architect has
+// heard nothing of the refusals.
+func TestTheArchitectHearsNothingOfAContinuationWhileTheTestersPassWaitsForItsChecks(t *testing.T) {
+	t.Parallel()
+	b := seedRolledBackReviewChecked(t, false, false)
+	b.r.boot()
+	b.refusedAtLeast(3)
+	if decision := b.testerDecision(); decision != string(report.TaskWaiting) {
+		t.Fatalf("Dispatch decides the tester's attempt %s of %s %q after %d refusals of the review's continuation, want %q: "+
+			"no checks are recorded at the tested head %s", b.tester, b.r.key, decision, len(b.refusals()), report.TaskWaiting, b.head)
+	}
+	if heard := b.r.importNoticesOf(b.pending); len(heard) != 0 {
+		t.Fatalf("the architect of %s heard %+v of the continuation %s after %d refusals, want nothing: the tester's pass, an input "+
+			"of the review, waits for its checks in Dispatch", b.r.key, heard, b.pending, len(b.refusals()))
+	}
+	b.publishedChecks()
+	if !testwait.Holds(stepRecordsWait, time.Second, b.continued) {
+		t.Fatalf("Dispatch took no continuation of the review %s of %s within %s after the checks at %s were recorded: Dispatch "+
+			"decides the tester's attempt %s %q; the daemon's tries of the continuation: %q", b.pending, b.r.key, stepRecordsWait, b.head,
+			b.tester, b.testerDecision(), b.refusals())
+	}
+	if heard := b.r.importNoticesOf(b.pending); len(heard) != 0 {
+		t.Fatalf("the architect of %s heard %+v of the continuation %s, want nothing: Dispatch took it once the checks were recorded",
+			b.r.key, heard, b.pending)
+	}
+	b.r.awaitLaunch(b.r.token(claim.RoleReviewer))
+}
+
 func (b *rolledBackReview) refusedAtLeast(n int) {
 	b.r.t.Helper()
 	if !testwait.Holds(staleRefusalsWait, time.Second, func() bool { return len(b.refusals()) >= n }) {
@@ -121,6 +155,11 @@ type rolledBackReview struct {
 }
 
 func seedRolledBackReview(t *testing.T, anotherHead bool) *rolledBackReview {
+	t.Helper()
+	return seedRolledBackReviewChecked(t, anotherHead, true)
+}
+
+func seedRolledBackReviewChecked(t *testing.T, anotherHead, checked bool) *rolledBackReview {
 	t.Helper()
 	ctx := context.Background()
 	left := leftIssue{source: record.PlanSourceOwner, task: "a", steps: []string{"implementer", "tester", "reviewer"}, place: 2}
@@ -154,7 +193,9 @@ func seedRolledBackReview(t *testing.T, anotherHead bool) *rolledBackReview {
 	if anotherHead {
 		b.head = r.repo.Commit(t, branch, map[string]string{r.key + "-tested.txt": "the tester's change\n"}, r.key+": the tester's change")
 	}
-	b.publishedChecks()
+	if checked {
+		b.publishedChecks()
+	}
 	tester, reviewer := r.token(claim.RoleTester), r.token(claim.RoleReviewer)
 	testerSession, reviewerSession := r.sessions[claim.RoleTester], "ses_reviewer_"+strings.ToLower(r.key)
 	const handoff = "5b2f8c1e-0d4a-4e7b-9a63-2f1c8d7e6a50"
@@ -229,6 +270,20 @@ func (b *rolledBackReview) testerReported() bool {
 		}
 	}
 	return false
+}
+
+func (b *rolledBackReview) testerDecision() string {
+	b.r.t.Helper()
+	snapshot, err := typedPlanDispatchClient(b.r.t, b.r.cfg).WorkflowSnapshot(context.Background(), b.r.key)
+	if err != nil {
+		b.r.t.Fatalf("read Dispatch's workflow of %s: %v", b.r.key, err)
+	}
+	for _, attempt := range snapshot.Attempts {
+		if attempt.ID == b.tester {
+			return attempt.Decision
+		}
+	}
+	return ""
 }
 
 func (b *rolledBackReview) refusals() []string {
