@@ -234,8 +234,14 @@ func TestAHandOffSaysOfItsSenderWhatItsDaemonsProjectMaySee(t *testing.T) {
 	inProject := legionAgentEntry("ses_mail_stopped_priv", "PRIV-31", "implementer")
 	inProject.LegionProject, inProject.RoleToken = "priv", legionclaim.RoleToken("priv", "PRIV-31", "implementer")
 	elsewhere := legionAgentEntry("ses_mail_stopped_pub", "PUB-31", "implementer")
+	recordedInProject := legionAgentEntry("ses_mail_recorded_priv", "PRIV-32", "implementer")
+	recordedInProject.LegionProject, recordedInProject.RoleToken = "priv", legionclaim.RoleToken("priv", "PRIV-32", "implementer")
+	recordedElsewhere := legionAgentEntry("ses_mail_recorded_pub", "PUB-32", "implementer")
 	agents := withLegionAgent(t, rig.deps, inProject)
 	putLegionAgent(t, agents, elsewhere)
+	putLegionAgent(t, agents, recordedInProject)
+	putLegionAgent(t, agents, recordedElsewhere)
+	registerScoped(t, rig.deps.known, "named:PRIV:fleet@example.com", []string{"PRIV"}, recordedInProject.SessionID, recordedElsewhere.SessionID)
 	stateAnswering(t, agents, inProject.LegionProject, true)
 	rig.rebuildRoutes()
 	rig.makePrivate(t, "PRIV")
@@ -245,6 +251,8 @@ func TestAHandOffSaysOfItsSenderWhatItsDaemonsProjectMaySee(t *testing.T) {
 	}{
 		{inProject.SessionID, inProject.LegionProject, inProject.RoleToken, storedSender(privRole)},
 		{elsewhere.SessionID, elsewhere.LegionProject, elsewhere.RoleToken, &contracts.EnvelopeSender{SessionID: privOwner}},
+		{recordedInProject.SessionID, recordedInProject.LegionProject, recordedInProject.RoleToken, storedSender(privRole)},
+		{recordedElsewhere.SessionID, recordedElsewhere.LegionProject, recordedElsewhere.RoleToken, &contracts.EnvelopeSender{SessionID: privOwner}},
 	} {
 		for _, send := range []struct {
 			words  string

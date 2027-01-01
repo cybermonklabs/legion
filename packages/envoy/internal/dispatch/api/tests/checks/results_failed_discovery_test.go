@@ -4,6 +4,7 @@ package checks_test
 
 import (
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"maps"
 	"net/http"
@@ -15,17 +16,19 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
-
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -84,8 +87,7 @@ func TestAFailedCommitDiscoveryLeavesTheCheckNotKnown(t *testing.T) {
 
 	branchRig := func(t *testing.T, project string) *discoveryRig {
 		t.Helper()
-		rig := newDiscoveryRig(t, appKey, project)
-		rig.Upload(t, parityBeforeMergeCheck+"\n"+apitest.ParityDefaultBranchCheck)
+		rig := newDiscoveryRig(t, appKey, project, parityBeforeMergeCheck+"\n"+apitest.ParityDefaultBranchCheck)
 		rig.stack.github.answersCompare(func(string, string) (int, string) { return http.StatusOK, "behind" })
 		return rig
 	}
@@ -101,8 +103,7 @@ func TestAFailedCommitDiscoveryLeavesTheCheckNotKnown(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
-				rig := newDiscoveryRig(t, appKey, "FDB")
-				rig.Upload(t, parityBeforeMergeCheck+"\n"+row.verification)
+				rig := newDiscoveryRig(t, appKey, "FDB", parityBeforeMergeCheck+"\n"+row.verification)
 				rig.Record(t, passAtUnheaded, "k1", "pass", unheadedCommit)
 				const branchPass = "the branch check's pass before the missed merge"
 				rig.Record(t, branchPass, row.check, "pass", secondUnheadedCommit)
@@ -921,8 +922,7 @@ func TestAFailedRepositoryReadLeavesTheCheckNotKnown(t *testing.T) {
 	t.Run("the read of a linked repository answers 500, so a default_branch result at a commit of it reads unknown for read_failed naming it, not repository_unreadable, and the read after GitHub recovers places it at another commit of that repository", func(t *testing.T) {
 		t.Parallel()
 		forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
-			rig := newDiscoveryRig(t, appKey, "FDL")
-			rig.Upload(t, siblingChecks+"\n"+apitest.AfterMergeAndDefaultChecks)
+			rig := newDiscoveryRig(t, appKey, "FDL", siblingChecks+"\n"+apitest.AfterMergeAndDefaultChecks)
 			storeParityHead(t, rig.stack.rig.Database, 41, apitest.HeadCommit, rig.issue, rig.clock.Now().Add(-time.Hour))
 			rig.linksTools(t)
 			rig.Record(t, trunkAtLinked, "k5", "pass", linkedUnheadedCommit)
@@ -1026,8 +1026,7 @@ func TestResultsThatSpellOneRepositoryTwoWaysAskGitHubOnce(t *testing.T) {
 	}
 	spelledPairRig := func(t *testing.T, check, older, newer string, links func(t *testing.T, rig *discoveryRig)) *discoveryRig {
 		t.Helper()
-		rig := newDiscoveryRig(t, appKey, "FDT")
-		rig.Upload(t, siblingChecks+"\n"+apitest.AfterMergeAndDefaultChecks)
+		rig := newDiscoveryRig(t, appKey, "FDT", siblingChecks+"\n"+apitest.AfterMergeAndDefaultChecks)
 		storeParityHead(t, rig.stack.rig.Database, 41, apitest.HeadCommit, rig.issue, rig.clock.Now().Add(-time.Hour))
 		links(t, rig)
 		rig.recordOfLinked(t, olderAtLinked, check, linkedUnheadedCommit)
@@ -1094,8 +1093,7 @@ func TestAnUnreadDefaultBranchDoesNotHideAFailedLinkedMergeDiscovery(t *testing.
 	t.Parallel()
 	appKey := apitest.FixtureAppPEM(t)
 	forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
-		rig := newDiscoveryRig(t, appKey, "FDAU")
-		rig.Upload(t, parityBeforeMergeCheck+"\n"+parityAfterMergeCheck)
+		rig := newDiscoveryRig(t, appKey, "FDAU", parityBeforeMergeCheck+"\n"+parityAfterMergeCheck)
 		rig.linksTools(t)
 		rig.recordLinked(t)
 		apitest.WriteKnownMergeOnBase(t, rig.stack.rig.Database, parityRepo, 51, apitest.HeadCommit, rig.issue, "slice/one", apitest.MergeCommit)
@@ -1119,8 +1117,7 @@ func TestAFailedDiscoveryReadsTheChecksThatNameTheirCIRepo(t *testing.T) {
 	t.Run("a check CI proves whose heads the failed discovery could add to reads unknown for read_failed, its subject keeping its runs' answer, and a check whose ci_repo names another repository keeps its answer", func(t *testing.T) {
 		t.Parallel()
 		forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
-			rig := newDiscoveryRig(t, appKey, "FDC")
-			rig.Upload(t, apitest.CiCheckBlock("c1", apitest.CiCheckKept)+"\n"+
+			rig := newDiscoveryRig(t, appKey, "FDC", apitest.CiCheckBlock("c1", apitest.CiCheckKept)+"\n"+
 				apitest.CiCheckBlock("c2", apitest.CiCheckOrdinary+` ci_check="go-vet" ci_repo="`+parityRepo+`"`)+"\n"+parityBeforeMergeCheck)
 			storeParityHead(t, rig.stack.rig.Database, 41, apitest.HeadCommit, rig.issue, rig.clock.Now().Add(-time.Hour))
 			head := fmt.Sprintf("pull request 41 at %.7s", apitest.HeadCommit)
@@ -1153,7 +1150,7 @@ func TestAFailedDiscoveryReadsTheChecksThatNameTheirCIRepo(t *testing.T) {
 			t.Run(row.name, func(t *testing.T) {
 				t.Parallel()
 				forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
-					rig := newDiscoveryRig(t, appKey, "FDS")
+					rig := newDiscoveryRig(t, appKey, "FDS", "")
 					rig.linksTools(t)
 					rig.Upload(t, parityBeforeMergeCheck+"\n"+apitest.CiCheckBlock(row.check, apitest.CiCheckOrdinary+" "+row.scope))
 					rig.Record(t, passAtUnheaded, "k1", "pass", unheadedCommit)
@@ -1195,8 +1192,7 @@ func TestAFailedDiscoveryReadsTheChecksThatNameTheirCIRepo(t *testing.T) {
 	t.Run("default_branch scoped to the issue's own repository keeps its answer when only a linked discovery exhausts its 502 retries", func(t *testing.T) {
 		t.Parallel()
 		forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
-			rig := newDiscoveryRig(t, appKey, "FDO")
-			rig.Upload(t, parityBeforeMergeCheck+"\n"+apitest.CiCheckBlock("d1", apitest.CiCheckOrdinary+` when="default_branch" ci_repo="`+parityRepo+`"`))
+			rig := newDiscoveryRig(t, appKey, "FDO", parityBeforeMergeCheck+"\n"+apitest.CiCheckBlock("d1", apitest.CiCheckOrdinary+` when="default_branch" ci_repo="`+parityRepo+`"`))
 			rig.stack.github.answersCompare(func(string, string) (int, string) { return http.StatusOK, "behind" })
 			rig.linksTools(t)
 			rig.recordLinked(t)
@@ -1214,8 +1210,7 @@ func TestAFailedDiscoveryReadsTheChecksThatNameTheirCIRepo(t *testing.T) {
 	t.Run("default_branch scoped to a linked repository keeps the check's basis spelling when the result row uses another case", func(t *testing.T) {
 		t.Parallel()
 		forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
-			rig := newDiscoveryRig(t, appKey, "FDSPELL")
-			rig.Upload(t, apitest.CiCheckBlock("d1", apitest.CiCheckOrdinary+` when="default_branch" ci_repo="`+parityLinkedRepo+`"`))
+			rig := newDiscoveryRig(t, appKey, "FDSPELL", apitest.CiCheckBlock("d1", apitest.CiCheckOrdinary+` when="default_branch" ci_repo="`+parityLinkedRepo+`"`))
 			rig.linksTools(t)
 			const branchPass = "the scoped linked branch's pass"
 			rig.recordOfLinked(t, branchPass, "d1", linkedUnheadedCommit)
@@ -1299,8 +1294,7 @@ func TestAResultsReadUsesItsOwnAnswerWhenTheStoreFails(t *testing.T) {
 
 func TestCancelledClaimedDiscoveryReleasesTheClaimImmediately(t *testing.T) {
 	t.Parallel()
-	rig := newDiscoveryRig(t, apitest.FixtureAppPEM(t), "FDX")
-	rig.Upload(t, parityBeforeMergeCheck)
+	rig := newDiscoveryRig(t, apitest.FixtureAppPEM(t), "FDX", parityBeforeMergeCheck)
 	rig.Record(t, passAtUnheaded, "k1", "pass", unheadedCommit)
 	if !api.ServerCommitPullsForTest(rig.served).Claim(parityRepo, unheadedCommit, rig.clock.Now()) {
 		t.Fatalf("the test's own claim on %s was refused", unheadedCommit)
@@ -1533,23 +1527,51 @@ type discoveryRig struct {
 	names  map[string]string
 }
 
-func newDiscoveryRig(t *testing.T, appKey, project string) *discoveryRig {
+func newDiscoveryRig(t *testing.T, appKey, project, verification string) *discoveryRig {
 	t.Helper()
 	identity := newParityIdentity(t, appKey)
-	stack := identity.stack(t, "the row's Dispatch", parityWriterToken)
+	stack := identity.stackOn(t, "the row's Dispatch", parityWriterToken, storetest.OpenFilled(t, discoveryIssueFilled(t, appKey, project, verification)))
 	github := &discoveryGitHub{asked: map[string]int{}, answers: map[string]apitest.DiscoveryAnswer{}}
 	stack.github.intercepts(github.intercept)
-	issue := testserver.IssueInRepository(t, stack.rig.Handler, project, parityRepo, "Work whose commits GitHub is asked about")
 	return &discoveryRig{
 		stack: stack, served: stack.rig.Served, caller: identity.caller, clock: identity.clock,
-		github: github, issue: issue.Key, ids: map[string]string{}, names: map[string]string{},
+		github: github, issue: discoveryIssueKey(project), ids: map[string]string{}, names: map[string]string{},
+	}
+}
+
+func discoveryIssueKey(project string) string {
+	return project + "-1"
+}
+
+func discoveryIssueFilled(t *testing.T, appKey, project, verification string) storetest.Filled {
+	t.Helper()
+	return storetest.Filled{
+		Key: fmt.Sprintf("issue %s of %s whose verification.md has the sha256 %x (discoveryIssueFilled)",
+			discoveryIssueKey(project), parityRepo, sha256.Sum256([]byte(verification))),
+		Fill: func(_ context.Context, database *store.Store) error {
+			counter := parityStandIn(t, &parityGitHub{}, &parityCalls{counts: map[string]int{}})
+			documentClock := clocktest.New(time.Now())
+			handler, _, served, stop := testserver.NewStoppableTestServer(t, testserver.TestServerOptions{
+				App: &auth.AppConfig{ClientID: "Iv1.test", PEM: appKey}, GithubAPIBase: counter.URL(), DocumentClock: documentClock, Store: database,
+			})
+			defer stop()
+			issue := testserver.IssueInRepository(t, handler, project, parityRepo, "Work whose commits GitHub is asked about")
+			if issue.Key != discoveryIssueKey(project) {
+				return fmt.Errorf("the issue is %s, want %s", issue.Key, discoveryIssueKey(project))
+			}
+			if verification != "" {
+				apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", verification)
+			}
+			apitest.AwaitNoSettlementOwedOn(t, database, documentClock)
+			testserver.AwaitBackgroundWrites(t, served)
+			return nil
+		},
 	}
 }
 
 func newDiscoveryIssue(t *testing.T, appKey string, merged bool) (*discoveryRig, string) {
 	t.Helper()
-	rig := newDiscoveryRig(t, appKey, "FDQ")
-	rig.Upload(t, siblingChecks)
+	rig := newDiscoveryRig(t, appKey, "FDQ", siblingChecks)
 	head := fmt.Sprintf("pull request 41 at %.7s", apitest.HeadCommit)
 	if merged {
 		apitest.WriteKnownMergeOnBase(t, rig.stack.rig.Database, parityRepo, 51, apitest.HeadCommit, rig.issue, "main", apitest.MergeCommit)
@@ -1564,8 +1586,7 @@ func newDiscoveryIssue(t *testing.T, appKey string, merged bool) (*discoveryRig,
 
 func newStoreFailureRig(t *testing.T, appKey string, pulls func(issue string) string) *discoveryRig {
 	t.Helper()
-	rig := newDiscoveryRig(t, appKey, "FDS")
-	rig.Upload(t, parityBeforeMergeCheck)
+	rig := newDiscoveryRig(t, appKey, "FDS", parityBeforeMergeCheck)
 	rig.Record(t, passAtUnheaded, "k1", "pass", unheadedCommit)
 	rig.github.Answer(pullsKey(parityRepo, unheadedCommit), discoveryAnswered(pulls(rig.issue)))
 	return rig

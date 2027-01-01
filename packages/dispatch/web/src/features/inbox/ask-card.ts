@@ -14,3 +14,10 @@ export function outsideAskCard(): boolean {
   if (document.activeElement?.closest(BESIDE_THE_QUESTION) != null) return true;
   return document.activeElement?.closest(ASK_CARD) == null;
 }
+
+export function sendsFromFocus(card: Element | null, focus: Element | null): boolean {
+  if (card === null || focus === null || !card.contains(focus)) return false;
+  if (focus.matches(PANE_SCROLLER)) return false;
+  const outside = focus.closest("[data-ask-documents], [data-ask-card-head]");
+  return outside === null || !card.contains(outside);
+}

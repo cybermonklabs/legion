@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -240,12 +241,12 @@ const keyFillFaultTries = 3
 func (fill keyFill) faulted(err error) string {
 	state := ReadSQLState(err)
 	fault := state.PgError()
-	if fault == nil || errors.Is(err, ErrKeyFillsGone) || state.Is("25P03", "25P04") || state.TransactionRollback() || state.ObjectNotInPrerequisiteState() ||
+	if fault == nil || errors.Is(err, ErrKeyFillsGone) || state.Is(pgerrcode.IdleInTransactionSessionTimeout, TransactionTimeout) || state.TransactionRollback() || state.ObjectNotInPrerequisiteState() ||
 		state.ConnectionException() || state.InsufficientResources() || state.OperatorIntervention() || state.SystemError() {
 		return ""
 	}
 	reason := "the key fill cannot run its step " + cmp.Or(fill.progress, fill.table) + ": SQLSTATE " + fault.Code
-	if strings.HasPrefix(fault.Code, "42") {
+	if state.SyntaxErrorOrAccessRuleViolation() {
 		return reason + ": " + fault.Message
 	}
 	if fault.ConstraintName != "" {

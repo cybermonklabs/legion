@@ -339,8 +339,8 @@ func (r *wakesRig) requireActedWithinASecond(t *testing.T, live *liveFrames, wri
 }
 
 // TestALockedSearchQueueHoldsNoEventBackFromTheOutbox locks the search queue in a session of its own, as a
-// vacuum full of it does, and commits events that queue no search item. The outbox publishes each
-// within a second of its commit.
+// vacuum full of it does, and commits events that queue no search item, each while the reads of the
+// queue of both processes wait for that lock. The outbox publishes each within a second of its commit.
 func TestALockedSearchQueueHoldsNoEventBackFromTheOutbox(t *testing.T) {
 	t.Parallel()
 	rig := newWakesRig(t, 1)
@@ -351,6 +351,7 @@ func TestALockedSearchQueueHoldsNoEventBackFromTheOutbox(t *testing.T) {
 			return err
 		}
 		for n := range 5 {
+			awaitQueueReadsAtALock(t, rig.database, 2)
 			written := rig.committing(t, func() {
 				if err := rig.commit(ctx, func(tx pgx.Tx) error {
 					_, err := appendTitleEvent(ctx, tx, rig.issue, "Title "+strconv.Itoa(n))
@@ -558,7 +559,7 @@ func (r *wakesRig) committing(t *testing.T, write func()) []wakesEvent {
 	}
 	defer func() { _ = conn.Close(context.Background()) }()
 	watch := &commitWatch{conn: conn, seen: map[int64]struct{}{}}
-	if watch.above, err = watch.start(ctx); err != nil {
+	if err := watch.start(ctx); err != nil {
 		t.Fatalf("read where the event log stands: %v", err)
 	}
 	ended, watched := make(chan struct{}), make(chan error, 1)
@@ -582,9 +583,9 @@ type commitWatch struct {
 
 const commitLookEvery = 2 * time.Millisecond
 
-func (w *commitWatch) start(ctx context.Context) (newest int64, err error) {
+func (w *commitWatch) start(ctx context.Context) error {
 	w.last.here = time.Now()
-	return newest, w.conn.QueryRow(ctx, `select now(), coalesce(max(id), 0) from events`).Scan(&w.last.database, &newest)
+	return w.conn.QueryRow(ctx, `select now(), coalesce(max(id), 0) from events`).Scan(&w.last.database, &w.above)
 }
 
 func (w *commitWatch) until(ctx context.Context, ended <-chan struct{}) error {
