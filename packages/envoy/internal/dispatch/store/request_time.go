@@ -2,6 +2,8 @@ package store
 
 import (
 	"context"
+	"fmt"
+	"os"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -30,6 +32,25 @@ type timedSpan struct {
 	statements int
 	ended      atomic.Bool
 	label      string
+	pid        uint32
+	ran        [3]int64
+}
+
+func backendSched(pid uint32) [3]int64 {
+	var ran [3]int64
+	raw, err := os.ReadFile(fmt.Sprintf("/proc/%d/schedstat", pid))
+	if err == nil {
+		_, _ = fmt.Sscan(string(raw), &ran[0], &ran[1], &ran[2])
+	}
+	return ran
+}
+
+func withBackend(ctx context.Context, conn *pgx.Conn) context.Context {
+	if span := timedSpanOf(ctx); span != nil && conn != nil && span.pid == 0 {
+		span.pid = conn.PgConn().PID()
+		span.ran = backendSched(span.pid)
+	}
+	return ctx
 }
 
 type timedSpanKey struct{}
@@ -71,21 +92,25 @@ func endStatements(ctx context.Context) {
 		spent := time.Since(span.started)
 		span.timing.AddDatabase(spent, span.statements)
 		span.timing.AddEach(span.label, span.started, spent)
+		if span.pid != 0 {
+			ran := backendSched(span.pid)
+			span.timing.AddEach(fmt.Sprintf("sched %d %d %d %d", span.pid, ran[0]-span.ran[0], ran[1]-span.ran[1], ran[2]-span.ran[2]), span.started, spent)
+		}
 	}
 }
 
-func (requestTimer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+func (requestTimer) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	if data.SQL == ClearArguments {
 		return startTimed(ctx, 0)
 	}
-	return startLabeled(ctx, 1, data.SQL)
+	return withBackend(startLabeled(ctx, 1, data.SQL), conn)
 }
 
 func (requestTimer) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryEndData) {
 	endStatements(ctx)
 }
 
-func (requestTimer) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+func (requestTimer) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
 	statements := 0
 	first := ""
 	if data.Batch != nil {
@@ -95,7 +120,7 @@ func (requestTimer) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.T
 			first = data.Batch.QueuedQueries[0].SQL
 		}
 	}
-	return startLabeled(ctx, statements, "batch "+first)
+	return withBackend(startLabeled(ctx, statements, "batch "+first), conn)
 }
 
 func (requestTimer) TraceBatchQuery(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchQueryData) {

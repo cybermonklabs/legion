@@ -4,7 +4,9 @@ import (
 	"context"
 	"log/slog"
 	"os"
+	"runtime"
 	"runtime/metrics"
+	"slices"
 	"strconv"
 	"time"
 
@@ -12,9 +14,11 @@ import (
 )
 
 func init() {
+	_, _ = os.Stderr.WriteString("diag-procs " + strconv.Itoa(runtime.GOMAXPROCS(0)) + " " + strconv.Itoa(runtime.NumCPU()) + "\n")
 	go func() {
-		sample := []metrics.Sample{{Name: "/sched/pauses/total/gc:seconds"}}
+		sample := []metrics.Sample{{Name: "/sched/pauses/total/gc:seconds"}, {Name: "/sched/latencies:seconds"}}
 		var last uint64
+		var waits []uint64
 		for {
 			metrics.Read(sample)
 			var n uint64
@@ -23,9 +27,21 @@ func init() {
 					n += c
 				}
 			}
+			now := strconv.FormatInt(time.Now().UnixNano(), 10)
 			if n != last {
-				_, _ = os.Stderr.WriteString("diag-gc-pause " + strconv.FormatInt(time.Now().UnixNano(), 10) + " " + strconv.FormatUint(n, 10) + "\n")
+				_, _ = os.Stderr.WriteString("diag-gc-pause " + now + " " + strconv.FormatUint(n, 10) + "\n")
 				last = n
+			}
+			if sample[1].Value.Kind() == metrics.KindFloat64Histogram {
+				histogram := sample[1].Value.Float64Histogram()
+				if len(waits) == len(histogram.Counts) {
+					for i, c := range histogram.Counts {
+						if c > waits[i] && histogram.Buckets[i] >= 0.0002 {
+							_, _ = os.Stderr.WriteString("diag-sched-wait " + now + " " + strconv.FormatInt(int64(histogram.Buckets[i]*1e9), 10) + " " + strconv.FormatUint(c-waits[i], 10) + "\n")
+						}
+					}
+				}
+				waits = slices.Clone(histogram.Counts)
 			}
 			time.Sleep(250 * time.Microsecond)
 		}

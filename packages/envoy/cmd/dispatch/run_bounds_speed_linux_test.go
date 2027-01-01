@@ -5,6 +5,7 @@ package main
 import (
 	"bytes"
 	"cmp"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -12,6 +13,7 @@ import (
 	"math"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -41,9 +43,11 @@ const (
 const speedControlEnv = "RUN_BOUNDS_TEST_DELAY_FIXED_READ"
 
 type speedWindow struct {
-	reads, livez []time.Duration
-	working      []int
-	served       []servedLine
+	reads, livez      []time.Duration
+	working           []int
+	served            []servedLine
+	probes            []readProbe
+	cgBefore, cgAfter map[string]map[string]int64
 }
 
 type servedLine struct {
@@ -229,7 +233,7 @@ func (w speedWindow) eachLines(path string) []string {
 	var elapsedAll, unionAll, extentAll []int64
 	var elapsedSlow, unionSlow, extentSlow []int64
 	for i, line := range fixed {
-		spans := spansOf(line.each)
+		spans := plainSpans(line.each)
 		union, extent := unionOf(spans)
 		elapsedAll, unionAll, extentAll = append(elapsedAll, line.elapsedNs), append(unionAll, union), append(extentAll, extent)
 		if slowSet[i] {
@@ -266,7 +270,7 @@ func (w speedWindow) eachLines(path string) []string {
 			mean(slow[label]), len(slow[label]), label))
 	}
 	for i, line := range fixed[:min(6, len(fixed))] {
-		spans := spansOf(line.each)
+		spans := plainSpans(line.each)
 		slices.SortFunc(spans, func(a, b eachSpan) int { return cmp.Compare(a.start, b.start) })
 		var parts []string
 		for _, span := range spans {
@@ -279,6 +283,10 @@ func (w speedWindow) eachLines(path string) []string {
 		lines = append(lines, fmt.Sprintf("each, slow read %d: elapsed %.0fµs; %s", i+1, us(line.elapsedNs), strings.Join(parts, "; ")))
 	}
 	return lines
+}
+
+func plainSpans(each string) []eachSpan {
+	return slices.DeleteFunc(spansOf(each), func(span eachSpan) bool { return strings.HasPrefix(span.label, "sched ") })
 }
 
 func sortedMicros(reads []time.Duration) string {
@@ -617,9 +625,12 @@ func (s *runServer) timeWindow(t *testing.T, path string) speedWindow {
 	client := &http.Client{Transport: &http.Transport{}}
 	defer client.CloseIdleConnections()
 	from := s.output.Len()
+	server := s.command.Process.Pid
+	window.cgBefore = cgroupStats(speedDirs)
 	started := time.Now()
 	var readErr error
 	for readErr == nil && (len(window.reads) < speedReads || time.Since(started) < speedLeast) {
+		waitsBefore, throttledBefore := threadWaits(server), throttleSum(speedDirs)
 		began := time.Now()
 		request, err := http.NewRequestWithContext(ctx, http.MethodGet, s.base+path, nil)
 		if err != nil {
@@ -638,8 +649,23 @@ func (s *runServer) timeWindow(t *testing.T, path string) speedWindow {
 			readErr = fmt.Errorf("GET %s: %d", path, answer.StatusCode)
 			break
 		}
-		window.reads = append(window.reads, time.Since(began))
+		ended := time.Now()
+		window.reads = append(window.reads, ended.Sub(began))
+		probe := readProbe{began: began, ended: ended}
+		for tid, waited := range threadWaits(server) {
+			was, seen := waitsBefore[tid]
+			if !seen {
+				continue
+			}
+			grew := waited - was
+			probe.serverWait += grew
+			probe.serverWaitMax = max(probe.serverWaitMax, grew)
+		}
+		throttledAfter := throttleSum(speedDirs)
+		probe.throttled, probe.throttledUsec = throttledAfter[0]-throttledBefore[0], throttledAfter[1]-throttledBefore[1]
+		window.probes = append(window.probes, probe)
 	}
+	window.cgAfter = cgroupStats(speedDirs)
 	close(stop)
 	beside.Wait()
 	window.served = servedLines(s.output.String()[from:])
@@ -816,6 +842,16 @@ func TestRunsLeaveTheServerItsSpeed(t *testing.T) { //nolint:paralleltest // it 
 	s.settle(t)
 	ctx := testwait.Context(t)
 	t.Logf("c29: %s", s.postgresPlaces(ctx))
+	for _, line := range s.cgroupLines(ctx) {
+		t.Logf("c29 diag-f %s", line)
+	}
+	procs := "UNKNOWN, the server printed no diag-procs line"
+	for line := range strings.Lines(s.output.String()) {
+		if rest, ok := strings.CutPrefix(line, "diag-procs "); ok {
+			procs = strings.TrimSpace(rest)
+		}
+	}
+	t.Logf("c29 diag-f the server's GOMAXPROCS and NumCPU: %s", procs)
 	stats := s.statementsStart(t)
 	s.statementsReset(t, stats)
 	before := s.costNow(t)
@@ -920,6 +956,43 @@ func TestRunsLeaveTheServerItsSpeed(t *testing.T) { //nolint:paralleltest // it 
 	}
 	t.Logf("c29: the loaded p99 is %.2f times the idle p99 (bound: below 2); with the stand-in models answering at once it is %.2f times (no bound)",
 		float64(p99(loaded.reads))/float64(p99(idle.reads)), float64(p99(instant.reads))/float64(p99(idle.reads)))
+	output := s.output.String()
+	marks, goWaits := markWindows(output), schedWaits(output)
+	t.Logf("c29 diag-f: %d GC mark windows and %d Go scheduler wait lines in the server's output", len(marks), len(goWaits))
+	for _, window := range []struct {
+		name   string
+		window speedWindow
+	}{{"idle", idle}, {"loaded", loaded}, {"instant", instant}} {
+		for _, line := range window.window.cgroupWindowLines() {
+			t.Logf("c29 diag-f %s: %s", window.name, line)
+		}
+		splits := window.window.splits(fixed, marks, goWaits)
+		t.Logf("c29 diag-f %s: %s", window.name, splitQuantiles(splits))
+		for i, split := range slowestSplits(splits, 15) {
+			t.Logf("c29 diag-f %s, slow read %d: %s", window.name, i+1, split)
+		}
+	}
+	t.Logf("c29 diag-f control, throttling: %s", throttleControl())
+	loops := 2 * runtime.NumCPU()
+	stopLoops := s.spinning(loops)
+	spun := s.timeWindow(t, fixed)
+	stopLoops()
+	output = s.output.String()
+	spunSplits := spun.splits(fixed, markWindows(output), schedWaits(output))
+	t.Logf("c29 diag-f control, %d busy loops beside the reads: %s", loops, splitQuantiles(spunSplits))
+	for _, line := range spun.cgroupWindowLines() {
+		t.Logf("c29 diag-f control, %d busy loops: %s", loops, line)
+	}
+	for i, split := range slowestSplits(spunSplits, 5) {
+		t.Logf("c29 diag-f control, %d busy loops, slow read %d: %s", loops, i+1, split)
+	}
+	locked, lockErr := s.lockedReads(t, fixed, 20, 10*time.Millisecond)
+	for i, line := range locked {
+		t.Logf("c29 diag-f control, a read while issue_external_links is locked for 10ms, %d: %s", i+1, line)
+	}
+	if lockErr != nil {
+		t.Logf("c29 diag-f control, locked reads: UNKNOWN after %d reads: %v", len(locked), lockErr)
+	}
 	for _, window := range []struct {
 		name string
 		cost windowCost
@@ -942,4 +1015,386 @@ func TestRunsLeaveTheServerItsSpeed(t *testing.T) { //nolint:paralleltest // it 
 	if longest := slices.Max(loaded.livez); longest >= speedLivezBound {
 		t.Errorf("with every run place working /livez took %v, want less than %v", longest, speedLivezBound)
 	}
+}
+
+type readProbe struct {
+	began, ended              time.Time
+	serverWait, serverWaitMax time.Duration
+	throttled, throttledUsec  int64
+}
+
+var speedDirs []string
+
+func cgroupDirOf(pid int) string {
+	raw, err := os.ReadFile(fmt.Sprintf("/proc/%d/cgroup", pid))
+	if err != nil {
+		return ""
+	}
+	for line := range strings.Lines(string(raw)) {
+		if path, ok := strings.CutPrefix(strings.TrimSpace(line), "0::"); ok {
+			return filepath.Join("/sys/fs/cgroup", path)
+		}
+	}
+	return ""
+}
+
+func cgroupChain(dir string) []string {
+	var chain []string
+	for dir != "" && strings.HasPrefix(dir, "/sys/fs/cgroup") {
+		chain = append(chain, dir)
+		if dir == "/sys/fs/cgroup" {
+			break
+		}
+		dir = filepath.Dir(dir)
+	}
+	return chain
+}
+
+func cpuStat(dir string) map[string]int64 {
+	raw, err := os.ReadFile(filepath.Join(dir, "cpu.stat"))
+	if err != nil {
+		return nil
+	}
+	stat := map[string]int64{}
+	for line := range strings.Lines(string(raw)) {
+		fields := strings.Fields(line)
+		if len(fields) == 2 {
+			stat[fields[0]], _ = strconv.ParseInt(fields[1], 10, 64)
+		}
+	}
+	return stat
+}
+
+func cgroupStats(dirs []string) map[string]map[string]int64 {
+	stats := map[string]map[string]int64{}
+	for _, dir := range dirs {
+		stats[dir] = cpuStat(dir)
+	}
+	return stats
+}
+
+func throttleSum(dirs []string) [2]int64 {
+	var sum [2]int64
+	for _, dir := range dirs {
+		stat := cpuStat(dir)
+		sum[0] += stat["nr_throttled"]
+		sum[1] += stat["throttled_usec"]
+	}
+	return sum
+}
+
+func threadWaits(pid int) map[string]time.Duration {
+	tasks, _ := os.ReadDir(fmt.Sprintf("/proc/%d/task", pid))
+	waits := make(map[string]time.Duration, len(tasks))
+	for _, task := range tasks {
+		if one, ok := schedstat(fmt.Sprintf("/proc/%d/task/%s/schedstat", pid, task.Name())); ok {
+			waits[task.Name()] = one.waited
+		}
+	}
+	return waits
+}
+
+func fileWords(path string) string {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return "UNKNOWN (" + err.Error() + ")"
+	}
+	return strings.TrimSpace(string(raw))
+}
+
+func cpusIn(list string) int {
+	n := 0
+	for part := range strings.SplitSeq(strings.TrimSpace(list), ",") {
+		from, to, ranged := strings.Cut(part, "-")
+		if !ranged {
+			to = from
+		}
+		first, errFirst := strconv.Atoi(from)
+		last, errLast := strconv.Atoi(to)
+		if errFirst == nil && errLast == nil {
+			n += last - first + 1
+		}
+	}
+	return n
+}
+
+func (s *runServer) cgroupLines(ctx context.Context) []string {
+	var pg int
+	_ = s.memory.database.Pool.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pg)
+	seen := map[string]bool{}
+	speedDirs = nil
+	var lines []string
+	for _, who := range []struct {
+		name string
+		pid  int
+	}{{"this test", os.Getpid()}, {"the server", s.command.Process.Pid}, {"a Postgres backend", pg}} {
+		dir := cgroupDirOf(who.pid)
+		lines = append(lines, fmt.Sprintf("cgroups: %s (pid %d) is in %s", who.name, who.pid, cmp.Or(dir, "UNKNOWN")))
+		for _, each := range cgroupChain(dir) {
+			if seen[each] {
+				continue
+			}
+			seen[each] = true
+			speedDirs = append(speedDirs, each)
+			cpus := fileWords(filepath.Join(each, "cpuset.cpus.effective"))
+			lines = append(lines, fmt.Sprintf("cgroups: %s: cpu.max %s, cpuset.cpus.effective %s (%d CPUs), cpu.weight %s, cpu.stat %v",
+				each, fileWords(filepath.Join(each, "cpu.max")), cpus, cpusIn(cpus), fileWords(filepath.Join(each, "cpu.weight")), cpuStat(each)))
+		}
+	}
+	if len(speedDirs) == 0 {
+		lines = append(lines, "cgroups: UNKNOWN, no cgroup directory could be read")
+	}
+	return lines
+}
+
+func (w speedWindow) cgroupWindowLines() []string {
+	var lines []string
+	for _, dir := range speedDirs {
+		before, after := w.cgBefore[dir], w.cgAfter[dir]
+		if before == nil || after == nil {
+			lines = append(lines, fmt.Sprintf("cgroup %s: UNKNOWN, cpu.stat unreadable", dir))
+			continue
+		}
+		lines = append(lines, fmt.Sprintf("cgroup %s: usage %v, periods %d, throttled %d times for %v",
+			dir, time.Duration(after["usage_usec"]-before["usage_usec"])*time.Microsecond, after["nr_periods"]-before["nr_periods"],
+			after["nr_throttled"]-before["nr_throttled"], time.Duration(after["throttled_usec"]-before["throttled_usec"])*time.Microsecond))
+	}
+	if len(lines) == 0 {
+		lines = append(lines, "cgroup: UNKNOWN, no directory was measured")
+	}
+	return lines
+}
+
+type schedWait struct{ at, lower, n int64 }
+
+func schedWaits(output string) []schedWait {
+	var waits []schedWait
+	for line := range strings.Lines(output) {
+		rest, ok := strings.CutPrefix(line, "diag-sched-wait ")
+		if !ok {
+			continue
+		}
+		fields := strings.Fields(rest)
+		if len(fields) != 3 {
+			continue
+		}
+		var wait schedWait
+		wait.at, _ = strconv.ParseInt(fields[0], 10, 64)
+		wait.lower, _ = strconv.ParseInt(fields[1], 10, 64)
+		wait.n, _ = strconv.ParseInt(fields[2], 10, 64)
+		waits = append(waits, wait)
+	}
+	return waits
+}
+
+type readSplit struct {
+	client, server, before, pool, pg, after, between time.Duration
+	backendCPU, backendWait                          time.Duration
+	goWaits                                          int64
+	goLongest                                        time.Duration
+	marked                                           bool
+	probe                                            readProbe
+	matched                                          bool
+	schedSeen                                        int
+}
+
+func (w speedWindow) splits(path string, marks [][2]int64, waits []schedWait) []readSplit {
+	var fixed []servedLine
+	for _, line := range w.served {
+		if line.path == path {
+			fixed = append(fixed, line)
+		}
+	}
+	splits := make([]readSplit, len(w.probes))
+	for i, probe := range w.probes {
+		split := readSplit{client: probe.ended.Sub(probe.began), probe: probe}
+		from, to := probe.began.UnixNano(), probe.ended.UnixNano()
+		for _, line := range fixed {
+			if line.startedNs < from-int64(time.Millisecond) || line.startedNs > to {
+				continue
+			}
+			split.matched = true
+			split.server = time.Duration(line.elapsedNs)
+			spans := spansOf(line.each)
+			var statements []eachSpan
+			first, last := line.startedNs+line.elapsedNs, line.startedNs
+			for _, span := range spans {
+				switch {
+				case strings.HasPrefix(span.label, "sched "):
+					var pid, ran, waited, turns int64
+					if _, err := fmt.Sscan(strings.TrimPrefix(span.label, "sched "), &pid, &ran, &waited, &turns); err == nil && ran+waited > 0 {
+						split.backendCPU += time.Duration(ran)
+						split.backendWait += time.Duration(waited)
+						split.schedSeen++
+					}
+					continue
+				case span.label == "acquire":
+					split.pool += time.Duration(span.spent)
+				case strings.HasPrefix(span.label, "q "):
+				default:
+					statements = append(statements, span)
+				}
+				first, last = min(first, span.start), max(last, span.start+span.spent)
+			}
+			union, _ := unionOf(statements)
+			split.pg = time.Duration(union)
+			if len(spans) > 0 {
+				split.before = time.Duration(first - line.startedNs)
+				split.after = time.Duration(line.startedNs + line.elapsedNs - last)
+			}
+			split.between = split.server - split.before - split.after - split.pg - split.pool
+			for _, wait := range waits {
+				if wait.at >= line.startedNs && wait.at <= line.startedNs+line.elapsedNs+int64(500*time.Microsecond) {
+					split.goWaits += wait.n
+					split.goLongest = max(split.goLongest, time.Duration(wait.lower))
+				}
+			}
+			for _, mark := range marks {
+				if mark[0] < line.startedNs+line.elapsedNs && mark[1] > line.startedNs {
+					split.marked = true
+				}
+			}
+			break
+		}
+		splits[i] = split
+	}
+	return splits
+}
+
+func (r readSplit) String() string {
+	us := func(d time.Duration) string { return strconv.FormatInt(d.Microseconds(), 10) }
+	if !r.matched {
+		return fmt.Sprintf("client %sµs; UNKNOWN: no access log line of the server matched this read", us(r.client))
+	}
+	return fmt.Sprintf("client %sµs = server %sµs + outside the server %sµs; server: before the first statement %s, pool %s, in Postgres %s, between statements %s, after the last %s; "+
+		"its backends %sµs on a CPU and %sµs on the run queue (%d statements measured); the server's threads %sµs on the run queue (one thread at most %s); goroutines that waited 200µs or more to run: %d (the longest at least %s); in a GC mark phase: %t; cgroup throttled %d times for %dµs",
+		us(r.client), us(r.server), us(r.client-r.server), us(r.before), us(r.pool), us(r.pg), us(r.between), us(r.after),
+		us(r.backendCPU), us(r.backendWait), r.schedSeen, us(r.probe.serverWait), us(r.probe.serverWaitMax), r.goWaits, us(r.goLongest), r.marked, r.probe.throttled, r.probe.throttledUsec)
+}
+
+func splitQuantiles(splits []readSplit) string {
+	pick := func(get func(readSplit) time.Duration) string {
+		var values []int64
+		for _, split := range splits {
+			if split.matched {
+				values = append(values, int64(get(split)))
+			}
+		}
+		return fmt.Sprintf("p50 %dµs p99 %dµs", quantileOf(values, 0.5)/1000, quantileOf(values, 0.99)/1000)
+	}
+	matched, throttled, goWaits, scheduled := 0, 0, int64(0), 0
+	for _, split := range splits {
+		if split.matched {
+			matched++
+		}
+		if split.schedSeen > 0 {
+			scheduled++
+		}
+		if split.probe.throttled > 0 {
+			throttled++
+		}
+		goWaits += split.goWaits
+	}
+	return fmt.Sprintf("%d reads, %d matched to the server's log, %d with a backend's schedstat: client %s; server %s; before %s; in Postgres %s; between %s; after %s; outside the server %s; backends on the run queue %s; server threads on the run queue %s; %d reads with a cgroup throttle; %d goroutine waits of 200µs or more",
+		len(splits), matched, scheduled, pick(func(r readSplit) time.Duration { return r.client }), pick(func(r readSplit) time.Duration { return r.server }),
+		pick(func(r readSplit) time.Duration { return r.before }), pick(func(r readSplit) time.Duration { return r.pg }), pick(func(r readSplit) time.Duration { return r.between }),
+		pick(func(r readSplit) time.Duration { return r.after }), pick(func(r readSplit) time.Duration { return r.client - r.server }),
+		pick(func(r readSplit) time.Duration { return r.backendWait }), pick(func(r readSplit) time.Duration { return r.probe.serverWait }), throttled, goWaits)
+}
+
+func slowestSplits(splits []readSplit, n int) []readSplit {
+	sorted := slices.SortedFunc(slices.Values(splits), func(a, b readSplit) int { return cmp.Compare(b.client, a.client) })
+	return sorted[:min(n, len(sorted))]
+}
+
+func throttleControl() string {
+	dir := cgroupDirOf(os.Getpid())
+	if dir == "" {
+		return "UNKNOWN: this test's cgroup is unreadable"
+	}
+	child := filepath.Join(dir, "diag-spin")
+	if err := os.Mkdir(child, 0o755); err != nil && !os.IsExist(err) {
+		return "UNKNOWN: cannot make a child cgroup: " + err.Error()
+	}
+	defer func() { _ = os.Remove(child) }()
+	_ = os.WriteFile(filepath.Join(dir, "cgroup.subtree_control"), []byte("+cpu"), 0o644)
+	if err := os.WriteFile(filepath.Join(child, "cpu.max"), []byte("10000 100000"), 0o644); err != nil {
+		return "UNKNOWN: cannot set cpu.max of the child cgroup: " + err.Error()
+	}
+	spin := exec.Command("sh", "-c", "while :; do :; done")
+	if err := spin.Start(); err != nil {
+		return "UNKNOWN: cannot start a busy loop: " + err.Error()
+	}
+	defer func() { _ = spin.Process.Kill(); _ = spin.Wait() }()
+	if err := os.WriteFile(filepath.Join(child, "cgroup.procs"), []byte(strconv.Itoa(spin.Process.Pid)), 0o644); err != nil {
+		return "UNKNOWN: cannot move the busy loop into the child cgroup: " + err.Error()
+	}
+	before := cpuStat(child)
+	time.Sleep(time.Second)
+	after := cpuStat(child)
+	return fmt.Sprintf("a busy loop under cpu.max 10000 100000 for 1s: usage %dµs, periods %d, throttled %d times for %dµs",
+		after["usage_usec"]-before["usage_usec"], after["nr_periods"]-before["nr_periods"], after["nr_throttled"]-before["nr_throttled"], after["throttled_usec"]-before["throttled_usec"])
+}
+
+func (s *runServer) spinning(n int) func() {
+	var spins []*exec.Cmd
+	for range n {
+		spin := exec.Command("sh", "-c", "while :; do :; done")
+		if spin.Start() == nil {
+			spins = append(spins, spin)
+		}
+	}
+	return func() {
+		for _, spin := range spins {
+			_ = spin.Process.Kill()
+			_ = spin.Wait()
+		}
+	}
+}
+
+func (s *runServer) lockedReads(t *testing.T, path string, n int, hold time.Duration) ([]string, error) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	client := &http.Client{Transport: &http.Transport{}}
+	defer client.CloseIdleConnections()
+	var lines []string
+	for range n {
+		tx, err := s.memory.database.Pool.Begin(ctx)
+		if err != nil {
+			return lines, err
+		}
+		if _, err := tx.Exec(ctx, `lock table issue_external_links in access exclusive mode`); err != nil {
+			_ = tx.Rollback(ctx)
+			return lines, err
+		}
+		from := s.output.Len()
+		began := time.Now()
+		done := make(chan error, 1)
+		go func() {
+			request, err := http.NewRequestWithContext(ctx, http.MethodGet, s.base+path, nil)
+			if err != nil {
+				done <- err
+				return
+			}
+			request.Header.Set("X-Dispatch-User", "alice")
+			answer, err := client.Do(request)
+			if err == nil {
+				_, _ = io.Copy(io.Discard, answer.Body)
+				_ = answer.Body.Close()
+			}
+			done <- err
+		}()
+		time.Sleep(hold)
+		if err := tx.Commit(ctx); err != nil {
+			return lines, err
+		}
+		if err := <-done; err != nil {
+			return lines, err
+		}
+		ended := time.Now()
+		time.Sleep(20 * time.Millisecond)
+		window := speedWindow{served: servedLines(s.output.String()[from:]), probes: []readProbe{{began: began, ended: ended}}}
+		lines = append(lines, window.splits(path, nil, nil)[0].String())
+	}
+	return lines, nil
 }
