@@ -339,7 +339,7 @@ func (p *pacedLaunchRig) whileTheCloseIsHeld(read func()) {
 	})
 }
 
-func (p *pacedLaunchRig) runTheClosesStops() (suspensions int) {
+func (p *pacedLaunchRig) theClosesStops() []record.OutboxRow {
 	p.t.Helper()
 	rows, err := p.st.Pool().Query(p.ctx, `select id, kind, payload from outbox where issue = $1 and kind in ('supervise', 'issue_suspend') order by id`, p.issue)
 	if err != nil {
@@ -353,9 +353,37 @@ func (p *pacedLaunchRig) runTheClosesStops() (suspensions int) {
 	if err != nil {
 		p.t.Fatal(err)
 	}
+	return stops
+}
+
+func (p *pacedLaunchRig) stopsOf(worker claim.Token) (stops []string) {
+	p.t.Helper()
+	for _, row := range p.theClosesStops() {
+		payload, err := record.DecodeOutboxPayload(row)
+		if err != nil {
+			p.t.Fatal(err)
+		}
+		request, ofAClaim := payload.(record.SuperviseRequest)
+		if !ofAClaim {
+			stops = append(stops, string(row.Kind))
+			continue
+		}
+		named, err := request.ClaimOf(p.project, p.issue)
+		if err != nil {
+			p.t.Fatal(err)
+		}
+		if named == worker && request.Op != "start" {
+			stops = append(stops, string(request.Op))
+		}
+	}
+	return stops
+}
+
+func (p *pacedLaunchRig) runTheClosesStops() (suspensions int) {
+	p.t.Helper()
 	runner := &outbox{project: p.project, dispatchProject: "LEGION", pool: p.st.Pool(), records: p.w.records, trees: p.st, supervisor: p.sup,
 		log: quietLogger(), now: time.Now}
-	for _, stop := range stops {
+	for _, stop := range p.theClosesStops() {
 		if stop.Kind == record.OutboxKindIssueSuspend {
 			suspensions++
 		}
@@ -623,13 +651,8 @@ func TestTheCloseSparesARunningRetro(t *testing.T) {
 					Placement: &report.Placement{}, Session: "ses-retro"}}
 			})
 			p.takeTheClose(tc.kind)
-			var stops int
-			if err := p.st.Pool().QueryRow(p.ctx, `select count(*) from outbox where issue = $1 and (kind = 'issue_suspend'
-				or kind = 'supervise' and payload->>'op' = 'end_session')`, p.issue).Scan(&stops); err != nil {
-				t.Fatal(err)
-			}
-			if stops != 0 {
-				t.Fatalf("the close queued %d stops of the running retro or of its pod, want none", stops)
+			if stops := p.stopsOf(launch.Claim); len(stops) != 0 {
+				t.Fatalf("the close queued %v for the running retro or its pod, want no stop of either", stops)
 			}
 			if worker, found, err := p.st.ReadClaim(p.ctx, launch.Claim); err != nil || !found || worker.Session != "ses-retro" || len(p.rt.CallsOf("Spawn")) != 1 {
 				t.Fatalf("after the close the retro's claim is %+v, found %t, %v, after %d processes; want its one process in its own session",

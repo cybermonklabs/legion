@@ -5,7 +5,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -113,41 +112,5 @@ func TestATreeArchitectSessionsStatusThatNeedsNoReentryIsKept(t *testing.T) {
 				}
 			})
 		}
-	}
-}
-
-// TestAStatusOfAWorkerStillInTheTreeItsIssueLeftKeepsTheIssueInTheLine: an issue that became the root of its own tree
-// waits in the line at todo while its worker, whose claim names the old tree until its turn ends, writes another
-// status on it. The worker is an agent of the issue, so the issue stays in the line; a session with no claim of it
-// moves it out.
-func TestAStatusOfAWorkerStillInTheTreeItsIssueLeftKeepsTheIssueInTheLine(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name, session, left string
-	}{
-		{name: "its worker", session: "session-worker", left: "todo"},
-		{name: "a session with no claim of it", session: "session-outside", left: "needs_review"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			rig := newWaitRig(t, "")
-			rig.seedRoot(phase.Admitted, "todo")
-			token, err := claim.NewToken("legion", waitRoot, claim.RoleImplementer)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if _, err := rig.pool.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
-				state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
-				values ($1, 'legion', 'LEGION-900', $2, 'implementer', 1, 'session-worker', '', 'working', 0, 0, 0, 0)`, string(token), waitRoot); err != nil {
-				t.Fatal(err)
-			}
-			fact := doneChildTodoBy(tc.session, rig.issue(waitRoot).LastDispatchSeq+1)
-			fact.Key, fact.Title, fact.Parent, fact.Rank, fact.Status = waitRoot, "root", "", "U", "needs_review"
-			rig.fact(fact)
-			if got := rig.issue(waitRoot); got.Status != tc.left || got.DispatchStatus != "needs_review" {
-				t.Fatalf("after needs_review by %s the issue is at %s, with Dispatch's status %s; want %s and needs_review",
-					tc.name, got.Status, got.DispatchStatus, tc.left)
-			}
-		})
 	}
 }

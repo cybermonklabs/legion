@@ -165,7 +165,7 @@ func TestEveryRecordStatementThatReadsClaimsUsesItsIndex(t *testing.T) {
 		t.Fatalf("read seeded outbox row: %v", err)
 	}
 	rows := []recordRow{
-		recordOne("internal/record Postgres.SessionClaimsTree 1", scansOf(sessionScan(1), treeScan(recordTreeClaims)), func(ctx context.Context, tx pgx.Tx) error {
+		recordOne("internal/record Postgres.SessionClaimsTree 1", scansOf(sessionScan(1), treeScan(recordTreeClaims), issueAloneScan(5)), func(ctx context.Context, tx pgx.Tx) error {
 			_, err := s.SessionClaimsTree(ctx, tx, "LEGION-5", "ses-30")
 			return err
 		}),
@@ -174,7 +174,7 @@ func TestEveryRecordStatementThatReadsClaimsUsesItsIndex(t *testing.T) {
 			return err
 		}),
 		recordOne("internal/record Postgres.SessionOfTree 1",
-			scansOf(sessionScan(0), treeScan(recordTreeClaims), tokenScan,
+			scansOf(sessionScan(0), treeScan(recordTreeClaims), issueAloneScan(5), tokenScan,
 				pgplan.Scan{Index: "claim_sessions_pkey", Key: []string{"project"}, Rows: 1}),
 			func(ctx context.Context, tx pgx.Tx) error {
 				_, err := s.SessionOfTree(ctx, tx, "LEGION-5", "left-30")

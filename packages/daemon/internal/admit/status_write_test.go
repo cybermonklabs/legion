@@ -145,6 +145,39 @@ func TestAnOutsideSessionsWriteWhereNoTreeRunsIsAPersonsMove(t *testing.T) {
 	}
 }
 
+// TestAStatusOfAWorkerStillInTheTreeItsIssueLeftKeepsTheIssueInTheLine: an issue that became the root of its own tree
+// waits in the line at todo while its worker, whose claim names the old tree until its turn ends, writes another
+// status on it. The worker is an agent of the issue, so the issue keeps its place; a session with no claim of it
+// moves it out.
+func TestAStatusOfAWorkerStillInTheTreeItsIssueLeftKeepsTheIssueInTheLine(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, session, status string
+		waiting               []string
+	}{
+		{name: "its worker", session: "ses-worker", status: "todo", waiting: []string{"LEGION-5"}},
+		{name: "a session with no claim of it", session: "ses-outsider", status: "needs_review"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
+			engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
+			seedOpenTree(t, pool, "LEGION-1")
+			putIssue(t, pool, record.Issue{Key: "LEGION-5", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject, Title: "LEGION-5", Tree: "LEGION-5", Phase: phase.Admitted, Generation: 1, Status: "todo", Rank: "B", HandedOver: true, LastDispatchSeq: 1})
+			seedSessionClaims(t, pool, ownerClaim{tree: "LEGION-9", issue: "LEGION-5", role: claim.RoleImplementer, session: "ses-worker", state: supervise.StateWorking, turn: true})
+			assertWaitingForSlot(t, pool, []string{"LEGION-5"})
+			apply(t, pool, admission, "written", intake.DispatchIssue{Key: "LEGION-5", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
+				Status: "needs_review", Title: "LEGION-5", Rank: "B", HandedOver: true, ActorSession: tc.session, StatusChanged: true}, engine)
+			assertWaitingForSlot(t, pool, tc.waiting)
+			if got := issue(t, pool, "LEGION-5"); got.Status != tc.status || got.DispatchStatus != "needs_review" {
+				t.Fatalf("after needs_review by %s the issue is at %s, with Dispatch's status %s; want %s and needs_review",
+					tc.name, got.Status, got.DispatchStatus, tc.status)
+			}
+		})
+	}
+}
+
 func TestOnlyAChangeFromTheStatusDispatchLastShowedIsAStatusWrite(t *testing.T) {
 	t.Parallel()
 	type step struct{ actor, status, title string }

@@ -258,7 +258,7 @@ func TestARefusedTaskStartWakesItsPodRoundAfterItsWaitIsWritten(t *testing.T) {
 		h.store.fail("PutClaim", writeError)
 		return roundRefusal(testRoundPod)
 	}
-	if err := h.m.StartTaskProcess(h.ctx, "", nil, EndsWithIssue); !errors.Is(err, writeError) {
+	if err := h.m.StartTaskProcess(h.ctx, "", EndsWithIssue, nil); !errors.Is(err, writeError) {
 		t.Fatalf("the refused start answered %v, want its claim write's error", err)
 	}
 	wakes.want(0, "after the store failed to write the wait,")
@@ -275,7 +275,7 @@ func TestARefusedTaskStartWakesItsPodRoundAfterItsWaitIsWritten(t *testing.T) {
 	wakes.want(1, "after the store took the repaired wait write,")
 	h.rt.OnSpawn = func(context.Context) error { return roundRefusal(testRoundPod) }
 	for range 2 {
-		if err := h.m.StartTaskProcess(h.ctx, "", nil, EndsWithIssue); !errors.Is(err, runtime.ErrAwaitingPodRound) {
+		if err := h.m.StartTaskProcess(h.ctx, "", EndsWithIssue, nil); !errors.Is(err, runtime.ErrAwaitingPodRound) {
 			t.Fatalf("the retried start answered %v, want the runtime's wait for the pod's round", err)
 		}
 		wakes.want(1, "after the store wrote the wait,")
