@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/daemon/task_launch.go b/packages/daemon/internal/daemon/task_launch.go
+index 7dc7efea670..5bc6a5a87a8 100644
+--- a/packages/daemon/internal/daemon/task_launch.go
++++ b/packages/daemon/internal/daemon/task_launch.go
+@@ -1173,7 +1173,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
+ 		}
+ 		replaceSession = "the live session is not in this task's bound workspace"
+ 	}
+-	if !outside && heldSession == "" && launch.ProcessGeneration == 0 && c.Session != "" && (readyProcess || endedProcess || keptSession) && replaceSession == "" {
++	if !outside && heldSession == "" && launch.ProcessGeneration == 0 && c.Session != "" && (readyProcess || endedProcess || false && keptSession) && replaceSession == "" {
+ 		launchSpec, err := w.selectedTaskLaunchSpec(ctx, snapshot, attempt, issue, report.Placement{Repository: binding.Repository})
+ 		if err != nil {
+ 			return err
