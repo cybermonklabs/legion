@@ -14,7 +14,7 @@ import { authorText, pageChrome } from "./page-structure";
 export const SCROLLED_TITLE_ATTRIBUTE = "data-scrolled-title";
 
 export function IssueIdentityRow({
-  acts,
+  children: acts,
   actions,
   ancestors,
   issueKey,
@@ -23,7 +23,7 @@ export function IssueIdentityRow({
   title,
   titleGone,
 }: {
-  readonly acts: ReactNode;
+  readonly children?: ReactNode;
   readonly actions: readonly IssueAction[];
   readonly ancestors: readonly HeaderAncestor[];
   readonly issueKey: string;
@@ -35,7 +35,7 @@ export function IssueIdentityRow({
   const detailsInViewRow = useMediaQuery(DETAILS_IN_VIEW_ROW_QUERY);
   return (
     <div
-      className={`flex min-w-0 items-center gap-x-2 gap-y-1 any-pointer-coarse:max-[761px]:pt-0.5 any-pointer-coarse:max-[761px]:pb-2.5 ${CONTROL_CLEARANCE}`}
+      className={`flex min-w-0 items-center gap-x-2 gap-y-1 any-pointer-coarse:max-[761px]:pt-1 any-pointer-coarse:max-[761px]:pb-2 ${CONTROL_CLEARANCE}`}
       data-testid="issue-identity"
     >
       <PaletteScope name="page">
