@@ -135,8 +135,7 @@ func holdOutboxMarks(t *testing.T, builds *twoBuilds, issue string) (held pgx.Tx
 
 // killBeforeMark kills publisher once its record waits on the held mark, and ends that record's
 // backend, which goes on waiting after its client is gone and would commit the mark once the lock
-// is let go. A meaning graph that a server builds waits for blocker's transaction too, as
-// concurrent index builds wait for every older one, and is no record.
+// is let go.
 func killBeforeMark(t *testing.T, builds *twoBuilds, publisher *dispatchProcess, blocker int32) {
 	t.Helper()
 	record := lockwaittest.WaitingOn("advisory") + ` and $1 = any(pg_blocking_pids(pid))`
