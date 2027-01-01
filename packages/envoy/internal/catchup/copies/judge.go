@@ -71,6 +71,7 @@ func Judge(v Viewer, e Entry) Judged {
 	copied := visible.CopyOf(frame, first)
 	copied.OriginUnknown, copied.TooLarge = !firstKnown, e.Header.Kind == native.SessionMailCopyKindTooLarge
 	copied.Projects, copied.ProjectsKnown, copied.TopicClosed = projectsOf(e), true, v.closes(subject)
+	copied.Login = e.Body.ProtectedProjects.Login
 	verdict := visible.Judge(v.Reader, v.Private, copied)
 	switch verdict.Answer {
 	case visible.Whole, visible.Cut:
@@ -106,9 +107,9 @@ func (v Viewer) closes(subject string) bool {
 
 func projectsOf(e Entry) []string {
 	if e.Header.Kind != native.SessionMailCopyKindTooLarge || e.Body.OriginProject == "" {
-		return e.Body.ProtectedProjects
+		return e.Body.ProtectedProjects.Projects
 	}
-	return append(slices.Clone(e.Body.ProtectedProjects), e.Body.OriginProject)
+	return append(slices.Clone(e.Body.ProtectedProjects.Projects), e.Body.OriginProject)
 }
 
 func without(text []byte, field string) []byte {

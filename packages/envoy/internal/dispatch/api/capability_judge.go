@@ -12,7 +12,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
-	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
@@ -125,11 +124,6 @@ func (s *server) judgeRules(ctx context.Context, q core.Queryer, r *http.Request
 		return core.CapabilityStepAnswer{}, fmt.Errorf("the judge of %s %s answered a rule at call and an error: %w", route.Method, route.Pattern, err)
 	case errors.Is(err, core.ErrStepTargetUnreadable):
 		return requestkit.UnreadableTargetStep(), nil
-	case errors.Is(err, apiissues.ErrResultReceiptSnapshot):
-		if unread {
-			return requestkit.UnreadableTargetStep(), nil
-		}
-		return core.CapabilityStepAnswer{}, err
 	case err != nil:
 		return refused(err)
 	case unread:

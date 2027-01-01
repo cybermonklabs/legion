@@ -83,23 +83,16 @@ const (
 const (
 	// ReceiptReadStartSQL reads the database clock before waiting for a qualifying fetch.
 	ReceiptReadStartSQL = `select clock_timestamp()`
-	// ReceiptFetchOutcomeSQL reads the global checkpoint and can restrict waiting to event serving.
+	// ReceiptFetchOutcomeSQL reads the global checkpoint.
 	ReceiptFetchOutcomeSQL = `select stream_epoch, consumer_created, covered_through_seq, covered_at, last_receipt_fetch_at
-			from ci_event_positions where durable = $1 and worker = 0 and stream_epoch > 0 and consumer_created > 0
-				and (not $2 or (select ` + ServingSelect + `))`
+			from ci_event_positions where durable = $1 and worker = 0 and stream_epoch > 0 and consumer_created > 0`
 )
 
-type receiptEventServingKey struct{}
 type receiptReadStartKey struct{}
 
 // WithReceiptReadStart shares the database clock read by the caller's existing statement.
 func WithReceiptReadStart(ctx context.Context, started time.Time) context.Context {
 	return context.WithValue(ctx, receiptReadStartKey{}, started)
-}
-
-// AtStagedReceiptBoundary waits for the receipt checkpoint when event serving is active.
-func (r StoreReader) AtStagedReceiptBoundary(ctx context.Context) (StoreReader, bool, error) {
-	return r.AtReceiptBoundary(context.WithValue(ctx, receiptEventServingKey{}, true))
 }
 
 // NewServingReader requires a fresh, committed receipt watermark for a whole CI record.
@@ -108,9 +101,6 @@ func NewServingReader(q store.Queryer, wake *ReceiptCoverageWake) StoreReader {
 		return awaitReceiptCoverage(ctx, q, wake)
 	}}
 }
-
-// NeedsReceiptCoverage reports whether the reader needs an intake watermark before it can answer whole.
-func (r StoreReader) NeedsReceiptCoverage() bool { return r.receiptBoundary != nil }
 
 func awaitReceiptCoverage(ctx context.Context, q store.Queryer, wake *ReceiptCoverageWake) (receiptCheckpoint, error) {
 	bounded, cancel := context.WithTimeout(ctx, receiptCoverageWait)
@@ -125,7 +115,6 @@ func awaitReceiptCoverage(ctx context.Context, q store.Queryer, wake *ReceiptCov
 			return receiptCheckpoint{}, err
 		}
 	}
-	staged, _ := ctx.Value(receiptEventServingKey{}).(bool)
 	var poll <-chan time.Time
 	if wake == nil {
 		tick := time.NewTicker(receiptCoveragePoll)
@@ -138,7 +127,7 @@ func awaitReceiptCoverage(ctx context.Context, q store.Queryer, wake *ReceiptCov
 		if !useNotice || (needsCheckpoint && changed != checkedReconnect) {
 			checkedReconnect = changed
 			var err error
-			outcome, err = readReceiptFetchOutcome(bounded, q, staged)
+			outcome, err = readReceiptFetchOutcome(bounded, q)
 			if bounded.Err() != nil {
 				return receiptCheckpoint{}, ctx.Err()
 			}
@@ -166,10 +155,10 @@ func awaitReceiptCoverage(ctx context.Context, q store.Queryer, wake *ReceiptCov
 	return receiptCheckpoint{}, ctx.Err()
 }
 
-func readReceiptFetchOutcome(ctx context.Context, q store.Queryer, staged bool) (receiptFetchOutcome, error) {
+func readReceiptFetchOutcome(ctx context.Context, q store.Queryer) (receiptFetchOutcome, error) {
 	var outcome receiptFetchOutcome
 	var coveredAt, fetchedAt *time.Time
-	err := q.QueryRow(ctx, ReceiptFetchOutcomeSQL, cievidence.ReceiptsDurable, staged).
+	err := q.QueryRow(ctx, ReceiptFetchOutcomeSQL, cievidence.ReceiptsDurable).
 		Scan(&outcome.Epoch, &outcome.ConsumerCreated, &outcome.Seq, &coveredAt, &fetchedAt)
 	if coveredAt != nil {
 		outcome.CoveredAt = *coveredAt

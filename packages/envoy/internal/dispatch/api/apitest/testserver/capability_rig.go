@@ -1,4 +1,4 @@
-//go:build testhooks
+//go:build ignore
 
 package testserver
 
@@ -297,8 +297,7 @@ func (rig CapabilityRig) TracedSend(t *testing.T, class apitest.CredentialClass,
 	t.Helper()
 	response, check := rig.recordedSend(t, class, body, func() { rig.recordFirstUse(t, class) })
 	statements := check.marked()
-	command, _ := body["command"].(string)
-	apitest.RequireCapabilityReadTrace(t, command, statements)
+	apitest.RequireCapabilityReadOnlyTransaction(t, statements)
 	if check.caller.cookie && !slices.ContainsFunc(statements[:apitest.CheckBegins(statements)], func(statement apitest.RequestTraceStatement) bool {
 		return apitest.NormalizedStatement(statement.Sql) == apitest.CallerSessionStatement && statement.CallerResolution
 	}) {

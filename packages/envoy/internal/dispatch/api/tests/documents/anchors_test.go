@@ -590,6 +590,9 @@ func TestSuggestionAcceptRefusals(t *testing.T) {
 			issue := apitest.CreateInteractionIssue(t, handler, "TEST"+string(rune('A'+index)), "A refused accept", test.spec)
 			if test.browser != "" {
 				apitest.WriteBrowserDocument(t, documentService, issue.PrimaryArtifactID, test.browser)
+				if err := documentService.SettleDocument(context.Background(), issue.PrimaryArtifactID); err != nil {
+					t.Fatalf("settle what the browser wrote: %v", err)
+				}
 			}
 			before, err := documentService.Text(context.Background(), issue.PrimaryArtifactID)
 			if err != nil {

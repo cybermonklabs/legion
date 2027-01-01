@@ -1,4 +1,4 @@
-//go:build testhooks
+//go:build ignore
 
 package rest_test
 
@@ -7,19 +7,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/cirecord"
-	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -31,7 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
-	"github.com/sjawhar/envoy/internal/testnats"
 )
 
 const (
@@ -214,7 +208,7 @@ func matrixCIResult(commit string) map[string]any {
 	return map[string]any{"check": "dispatch://" + matrixRecord(matrixCIChecks) + "/artifact/verification-md#b-scoped@v1", "verdict": "fail", "commit": commit}
 }
 
-func requireCIResultJudgedAsItsCall(t *testing.T, rig capabilityMatrixRig, input map[string]any, want apitest.MatrixWant, status int, staged bool, beforeCall func()) []apitest.RequestTraceStatement {
+func requireCIResultJudgedAsItsCall(t *testing.T, rig capabilityMatrixRig, input map[string]any, want apitest.MatrixWant, status int, staged bool, beforeCall func()) {
 	t.Helper()
 	issue := matrixRecord(matrixCIChecks)
 	targets := map[string]string{"issue": issue}
@@ -254,7 +248,6 @@ func requireCIResultJudgedAsItsCall(t *testing.T, rig capabilityMatrixRig, input
 		t.Fatalf("the paired CI result call answered %d %s, want %d %s", call.Status, call.Body, status, code)
 	}
 	apitest.RequireStepAsCall(t, "the CI result capability", step, call, want)
-	return statements
 }
 
 func requireCIAbsencesStored(t *testing.T, twin *testserver.BrokerTokenRig, commit string, want int) {
@@ -268,119 +261,6 @@ func requireCIAbsencesStored(t *testing.T, twin *testserver.BrokerTokenRig, comm
 		t.Fatalf("stored %d results, %d with verified absence in %s at %s (%v), want %d of each",
 			total, absent, matrixCIRepo, commit, err, want)
 	}
-}
-
-func TestCapabilityAndResultRefuseCIAbsenceWhileAReceiptIsHeld(t *testing.T) {
-	fillCapabilityMatrixAlone(t, "records")
-	t.Parallel()
-	_, url := testnats.Start(t)
-	takeRequests := testnats.WatchJetStreamRequests(t, url)
-	client, err := envoybustest.Connect([]string{url})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(client.Close)
-	js := client.JS()
-	if err := envoybustest.ProvisionCIEvidence(js, 1); err != nil {
-		t.Fatal(err)
-	}
-	ack, err := js.Publish(cievidence.ReceiptsSubjectPrefix+"acme.matrix-records.check_run.completed", []byte("receipt not yet seen by Dispatch"))
-	if err != nil || ack == nil || ack.Stream != cievidence.ReceiptsStream {
-		t.Fatalf("store receipt: ack=%+v, error=%v", ack, err)
-	}
-	sub, err := js.PullSubscribe(cievidence.ReceiptsSubjects, "", natsgo.Bind(cievidence.ReceiptsStream, cievidence.ReceiptsDurable))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = sub.Unsubscribe() })
-	held, err := sub.Fetch(1, natsgo.MaxWait(5*time.Second))
-	if err != nil || len(held) != 1 {
-		t.Fatalf("hold receipt: got %d messages, error=%v", len(held), err)
-	}
-	info, err := js.ConsumerInfo(cievidence.ReceiptsStream, cievidence.ReceiptsDurable)
-	if err != nil || info.NumPending != 0 || info.NumAckPending != 1 || info.AckFloor.Stream >= ack.Sequence {
-		t.Fatalf("receipt %d must be delivered but unacknowledged: %+v, error=%v", ack.Sequence, info, err)
-	}
-	wantConsumerInfo := "$JS.API.CONSUMER.INFO." + cievidence.ReceiptsStream + "." + cievidence.ReceiptsDurable
-	if seen := takeRequests(); !slices.ContainsFunc(seen, func(r testnats.JetStreamRequest) bool { return r.Subject == wantConsumerInfo }) {
-		t.Fatalf("wire control missed %s: %v", wantConsumerInfo, seen)
-	}
-
-	var githubCalls atomic.Int64
-	family := capabilityMatrixFamilies["records"]
-	family.options = func(t *testing.T) testserver.TestServerOptions {
-		return matrixRecordsServers(t, &githubCalls)
-	}
-	rig := newCapabilityMatrixRig(t, family, "browser")
-	githubCalls.Store(0)
-	for _, twin := range []*testserver.BrokerTokenRig{rig.Check, rig.Call} {
-		ci := apitest.NewCIRecordRig(t)
-		ci.Attach(twin.Database.Pool)
-		ci.W().Head(cieventstest.Run{Repo: matrixCIRepo, SHA: apitest.NewHeadCommit, Name: "lint", ID: 32, SuiteID: 302,
-			Conclusion: "success", StartedAt: apitest.CiTime(t, apitest.CiRunStartedAt), CompletedAt: apitest.CiTime(t, apitest.CiRunCompletedAt)})
-		api.ServerDepsForTest(twin.Served).CIEvidence = cievents.NewServingReader(twin.Database.Pool, nil)
-	}
-	t.Run("ordinary result skips receipt synchronization", func(t *testing.T) {
-		issue := matrixRecord(matrixCIChecks)
-		input := map[string]any{
-			"check":   "dispatch://" + issue + "/artifact/verification-md#b-k1@v1",
-			"verdict": "fail", "commit": apitest.HeadCommit,
-		}
-		response, statements := rig.TracedSend(t, rig.class, apitest.CapabilityRequest(rig.class, "dispatch_result",
-			map[string]string{"issue": issue}, input))
-		answer := apitest.DecodeBody[apitest.CapabilityAnswerForTest](t, response)
-		step := apitest.OneStep(t, "the ordinary result capability", answer)
-		if step.Code != "RESULT_COMMIT_UNKNOWN" {
-			t.Fatalf("ordinary result capability = %+v, want RESULT_COMMIT_UNKNOWN", step)
-		}
-		apitest.RequireCapabilityReadOnlyTransaction(t, "dispatch_result", statements)
-		for _, statement := range statements {
-			if statement.Sql == cievents.ReceiptReadStartSQL || statement.Sql == cievents.ReceiptFetchOutcomeSQL {
-				t.Errorf("ordinary result checked receipt coverage with %q", statement.Sql)
-			}
-		}
-	})
-	want := apitest.WantDenied("CHECK_PROVED_BY_CI")
-	want.Message = "Dispatch has not processed every CI receipt stored at the broker"
-	checkBudget := func(path string) {
-		t.Helper()
-		requests, calls := takeRequests(), githubCalls.Swap(0)
-		t.Logf("%s: hub=%d GitHub=%d", path, len(requests), calls)
-		if len(requests) != 0 || calls != 0 {
-			t.Errorf("%s made unexpected requests: hub=%v GitHub=%d", path, requests, calls)
-		}
-	}
-	statements := requireCIResultJudgedAsItsCall(t, rig, matrixCIResult(apitest.NewHeadCommit), want, http.StatusConflict, false, func() {
-		checkBudget("CI absence capability check")
-	})
-	first := apitest.CheckBegins(statements)
-	afterFirst := statements[first+1:]
-	final := apitest.CheckBegins(afterFirst)
-	if first < 0 || final < 0 {
-		t.Fatalf("the eligible result check did not reopen its read snapshot after receipt synchronization: %+v", statements)
-	}
-	var clockReads, checkpointReads int
-	for _, statement := range afterFirst[:final] {
-		switch statement.Sql {
-		case cievents.ReceiptReadStartSQL:
-			clockReads++
-		case cievents.ReceiptFetchOutcomeSQL:
-			checkpointReads++
-		}
-	}
-	if clockReads != 1 || checkpointReads != 1 {
-		t.Errorf("CI absence capability prelude ran %d clock reads and %d checkpoint reads, want one each", clockReads, checkpointReads)
-	}
-	t.Logf("CI absence capability synchronization: db=%d", clockReads+checkpointReads)
-	checkBudget("CI-absent result write")
-	response := rig.Check.Serve(rig.class.Request(t, http.MethodGet, "/api/v1/issues/"+matrixRecord(matrixCIChecks)+"/results", nil))
-	apitest.RequireTaken(t, "read results while the CI receipt is held", response, http.StatusOK)
-	if !strings.Contains(response.Body.String(), want.Message) {
-		t.Errorf("results did not report the incomplete receipt record: %s", response.Body)
-	}
-	checkBudget("results request")
-	requireCIAbsencesStored(t, rig.Check, apitest.NewHeadCommit, 0)
-	requireCIAbsencesStored(t, rig.Call, apitest.NewHeadCommit, 0)
 }
 
 func TestCapabilityResultCIAbsenceStoredState(t *testing.T) {

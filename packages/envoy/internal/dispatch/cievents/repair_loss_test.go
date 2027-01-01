@@ -469,7 +469,7 @@ type receiptNoticeQuery struct {
 
 func (q *receiptNoticeQuery) QueryRow(_ context.Context, sql string, args ...any) pgx.Row {
 	q.t.Helper()
-	if sql != ReceiptFetchOutcomeSQL || !slices.Equal(args, []any{cievidence.ReceiptsDurable, false}) {
+	if sql != ReceiptFetchOutcomeSQL || !slices.Equal(args, []any{cievidence.ReceiptsDurable}) {
 		q.t.Fatalf("unexpected receipt checkpoint query %q, args %v", sql, args)
 	}
 	q.reads++

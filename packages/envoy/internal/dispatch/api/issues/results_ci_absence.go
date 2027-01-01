@@ -2,7 +2,6 @@ package issues
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -190,28 +189,7 @@ func RefuseSupersededCIResult(ctx context.Context, q core.Queryer, check Resolve
 	return nil
 }
 
-type resultCIReceiptReaderKey struct{}
-
-var ErrResultReceiptSnapshot = errors.New("verify CI receipt coverage outside the capability check's transaction")
-
-func (s *Server) PrepareResultCIAbsence(ctx context.Context) context.Context {
-	reader, _ := s.Deps.StoredCIReader()
-	var bounded cievents.StoreReader
-	if s.Deps.StagedCI {
-		bounded, _, _ = reader.AtStagedReceiptBoundary(ctx)
-	} else {
-		bounded, _, _ = reader.AtReceiptBoundary(ctx)
-	}
-	return context.WithValue(ctx, resultCIReceiptReaderKey{}, bounded)
-}
-
-func (s *Server) RequireStoredCIAbsence(ctx context.Context, q core.Queryer, reader cievents.StoreReader, check ResolvedCheck, tested checkkit.CheckStateSubject) error {
-	if bounded, prepared := ctx.Value(resultCIReceiptReaderKey{}).(cievents.StoreReader); prepared {
-		reader = bounded
-	} else if reader.NeedsReceiptCoverage() {
-		return ErrResultReceiptSnapshot
-	}
-	reader.Queryer = q
-	recorded, err := reader.Read(ctx, tested.Repo, tested.Head)
-	return s.RequireEventCIAbsence(ctx, q, check, tested, recorded, err)
+func (s *Server) RequireStoredCIAbsence(ctx context.Context, q core.Queryer, check ResolvedCheck, tested checkkit.CheckStateSubject) error {
+	recorded, err := cievents.Read(ctx, q, tested.Repo, tested.Head)
+	return (&Server{Server: s.Server}).RequireEventCIAbsence(ctx, q, check, tested, recorded, err)
 }

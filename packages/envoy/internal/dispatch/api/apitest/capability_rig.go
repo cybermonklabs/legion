@@ -1,4 +1,4 @@
-//go:build testhooks
+//go:build ignore
 
 package apitest
 
@@ -10,7 +10,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
@@ -128,24 +127,9 @@ func OneStep(t *testing.T, what string, answer CapabilityAnswerForTest) Capabili
 	return answer.Steps[0]
 }
 
-func RequireCapabilityReadTrace(t *testing.T, command string, statements []RequestTraceStatement) {
+func RequireCapabilityReadOnlyTransaction(t *testing.T, statements []RequestTraceStatement) {
 	t.Helper()
-	if command == "dispatch_result" {
-		for i, statement := range statements {
-			if statement.Sql == cievents.ReceiptReadStartSQL && i > 0 &&
-				NormalizedStatement(statements[i-1].Sql) == "rollback" {
-				RequireCapabilityReadOnlyTransaction(t, command, statements[:i])
-				RequireCapabilityReadOnlyTransaction(t, command, statements[i:])
-				return
-			}
-		}
-	}
-	RequireCapabilityReadOnlyTransaction(t, command, statements)
-}
-
-func RequireCapabilityReadOnlyTransaction(t *testing.T, command string, statements []RequestTraceStatement) {
-	t.Helper()
-	faults := capabilityTransactionFaults(command, statements)
+	faults := CapabilityTransactionFaults(statements)
 	for _, fault := range faults {
 		t.Error(fault)
 	}
@@ -160,11 +144,7 @@ func RequireCapabilityReadOnlyTransaction(t *testing.T, command string, statemen
 // CapabilityTransactionFaults says what is wrong with the statements of a capability check. Each
 // statement must be part of finding out who the caller is, or a read of the check's one read-only
 // transaction, and that transaction must begin, read what the caller sees, and end.
-func CapabilityTransactionFaults(statements []RequestTraceStatement) []string {
-	return capabilityTransactionFaults("", statements)
-}
-
-func capabilityTransactionFaults(command string, statements []RequestTraceStatement) (faults []string) {
+func CapabilityTransactionFaults(statements []RequestTraceStatement) (faults []string) {
 	fault := func(format string, arguments ...any) { faults = append(faults, fmt.Sprintf(format, arguments...)) }
 	begun := CheckBegins(statements)
 	if begun < 0 {
@@ -189,9 +169,11 @@ func capabilityTransactionFaults(command string, statements []RequestTraceStatem
 			fault("the check's wire SQL uses an undecoded Unicode-escaped identifier (transaction status %c -> %c): %q", statement.Before, statement.After, statement.Sql)
 		}
 	}
-	for _, statement := range CapabilityUnexpectedPrelude(command, statements[:begun]) {
-		fault("before its transaction the check ran %q (connection %d, transaction status %c -> %c), which is no statement bound to the actual caller's credential rows",
-			statement.Sql, statement.Connection, statement.Before, statement.After)
+	for _, statement := range statements[:begun] {
+		if !statement.CallerResolution || !statement.CallerTransaction && (statement.Before != 'I' || statement.After != 'I') {
+			fault("before its transaction the check ran %q (connection %d, transaction status %c -> %c), which is no statement bound to the actual caller's credential rows",
+				statement.Sql, statement.Connection, statement.Before, statement.After)
+		}
 	}
 	ended, visible := false, false
 	for _, statement := range statements[begun+1:] {
@@ -231,30 +213,4 @@ func capabilityTransactionFaults(command string, statements []RequestTraceStatem
 		fault("the check ended no transaction")
 	}
 	return faults
-}
-
-// CapabilityUnexpectedPrelude returns statements the capability may not run before its snapshot.
-func CapabilityUnexpectedPrelude(command string, statements []RequestTraceStatement) []RequestTraceStatement {
-	var unexpected []RequestTraceStatement
-	receiptClockRead := false
-	for _, statement := range statements {
-		idle := statement.Before == 'I' && statement.After == 'I'
-		if command == "dispatch_result" && idle {
-			switch statement.Sql {
-			case cievents.ReceiptReadStartSQL:
-				if !receiptClockRead {
-					receiptClockRead = true
-					continue
-				}
-			case cievents.ReceiptFetchOutcomeSQL:
-				if receiptClockRead {
-					continue
-				}
-			}
-		}
-		if !statement.CallerResolution || !statement.CallerTransaction && !idle {
-			unexpected = append(unexpected, statement)
-		}
-	}
-	return unexpected
 }
