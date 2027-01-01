@@ -571,17 +571,16 @@ func apiArchitectureSourceRefusalRows(t *testing.T, rows apiRefusalRows, databas
 	rows.Record(t, "v2/architecture-source-access", "SOURCE_ACCESS", http.StatusConflict,
 		apitest.DispatchRequest(t, architecture, http.MethodPut, apitest.SourcePath("CORE", "legion/missing"), map[string]string{"branch": "main"}, "alice"))
 	sources.Repos["legion/arch"].BranchMissing = true
-	const specSource = "/api/v1/projects/CORE/spec-sources/legion/arch"
 	rows.Record(t, "v1/spec-source-access", "SOURCE_ACCESS", http.StatusConflict,
-		apitest.DispatchRequest(t, architecture, http.MethodPut, specSource, map[string]string{"branch": "main"}, "alice"))
+		apitest.DispatchRequest(t, architecture, http.MethodPut, "/api/v1/projects/CORE/spec-sources/legion/arch", map[string]string{"branch": "main"}, "alice"))
 	putKept := func() *httptest.ResponseRecorder {
-		return apitest.KeyedRequest(t, architecture, http.MethodPut, specSource, map[string]string{"branch": "main"}, "alice", "fixed-kept-spec-source")
+		return apitest.KeyedRequest(t, architecture, http.MethodPut, apitest.SourcePath("CORE", "legion/arch"), map[string]string{"branch": "main"}, "alice", "fixed-kept-source")
 	}
 	first, again := putKept(), putKept()
 	if !apitest.Replayed(again) || again.Body.String() != first.Body.String() {
 		t.Errorf("the kept SOURCE_ACCESS was answered %q, then %q", first.Body, again.Body)
 	}
-	rows.Record(t, "v1/kept-spec-source-access-replayed", "SOURCE_ACCESS", http.StatusConflict, again)
+	rows.Record(t, "v2/kept-architecture-source-access-replayed", "SOURCE_ACCESS", http.StatusConflict, again)
 	rows.Record(t, "v2/delivery-settings-access", "DELIVERY_SETTINGS_ACCESS", http.StatusConflict,
 		apitest.DispatchRequest(t, architecture, http.MethodPut, "/api/v2/settings/delivery", map[string]any{
 			"deploy_repo": "acme/widgets", "deploy_workflow_path": ".github/workflows/deploy.yml",
