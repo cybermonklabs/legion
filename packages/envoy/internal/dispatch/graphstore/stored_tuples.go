@@ -37,9 +37,13 @@ func readFromPlacement(row string) string {
 			       when node.source_event < 0 and ` + markAttributes("node") + ` & ` + strconv.Itoa(markNew) + ` <> 0
 			       then ` + markAttributes("node") + ` & ` + strconv.Itoa(markPlaced) + ` <> 0
 			            and (` + row + `.kind = '` + AttributeState + `' or ` + row + `.at = node.made_at and ` + row + `.who = node.made_by)
-			       else ` + row + `.source_event = (
+			       when ` + row + `.source_event = (
+			         select first.source_event from graph_tuples first
+			         where first.from_kind = '` + blockKind + `' and first.from_id = ` + row + `.from_id and first.kind = '` + TuplePartOf + `' and first.to_kind <> '` + KindValue + `'
+			         order by first.seq limit 1)
+			       then ` + row + `.source_event = (
 			         select placed.source_event from graph_tuples placed
 			         where placed.seq = public.dispatch_block_live_placement(` + row + `.from_id))
-			       end
+			       else false end
 			     from graph_nodes node where node.kind = ` + row + `.from_kind and node.id = ` + row + `.from_id))`
 }
