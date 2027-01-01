@@ -3223,6 +3223,9 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 			return moved, moved == count
 		})
 		rig.Listener.Expire(apitest.CiSettlementOwner, apitest.CiSettlementName, 70, settledH6)
+		// The watch has moved every refreshed deadline past #70's.
+		// Set #70 to the expired state for the reconcile pass.
+		rig.Exec(t, `update pull_request_heads set ci_record_expires_at = now() - interval '1 minute' where repo = $1 and number = 70`, apitest.CiJobRepository)
 		rig.awaitExpired(t, 70, settledH6)
 		if due := rig.CountRows(t, `select count(*) from pull_request_heads where repo = 'example-org/refreshed' and ci_record_expires_at <= now()`); due != 0 {
 			t.Fatalf("%d of the refreshed heads are due once #70's record expired, want none", due)
