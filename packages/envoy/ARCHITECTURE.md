@@ -716,9 +716,10 @@ The four share one module, which pins their dependency versions, and one image; 
   That check reads the blocks changed since the last tree of the batch that is known to read back (`pmdoc.ReadBacksOf`), by the same rule as the check of the whole edit, each with the next block that is written on both sides; the check of the whole edit takes what the last operation has read.
   Both read the whole text where those blocks read back otherwise, where all that the edit has changed so far holds half of the document or more, and where the marker of a list that the edit left alone turns with the list before it.
   So an edit that is stored reads no more text than one whose operations each read the whole document, unless an operation leaves a block that reads back otherwise and a later one repairs it.
-  It gives the answers of that edit too, but where that one loses the changed block among nine or more paragraphs that hold only a line break: by its blocks such an edit is stored, or settles the spacing of its list, as it does without those paragraphs.
+  It gives the answers of that edit too.
   One that refers to a footnote which a later operation of its batch defines is judged at the end of the batch instead, against the document that the batch started from.
   The move of a list item has no check of its own: only the spacing of the lists that it changes is settled, from the same blocks.
+  Every spacing that an operation settles comes from the whole text in a document with a paragraph that has children and nothing in the text, as one of line breaks alone: the comparison of the whole document then finds its blocks by a search.
 
 - No code writes into a Dispatch document tree that another holder can read: what an operation of an edit batch makes can share each block that the operation left with the tree before it (`internal/dispatch/pmdoc/path_copy.go`).
   `pmdoc.ValidDocument.Edited`, `pmdoc.BlockTexts` and `pmdoc.MarkSplits` know a block they have read by its node, so a write into that node would also make their answers stale.

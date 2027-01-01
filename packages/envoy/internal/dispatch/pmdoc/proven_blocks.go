@@ -11,8 +11,7 @@ import (
 // since the last one of the edit that is known to read back, and RenderedDocument.ReadChanges takes
 // what they have read. They read the whole document where those blocks do not read back as they were
 // written, and where ReadChanges would leave the edit to a read of the whole text if it ended there.
-// So they answer what they answer for an edit that knows nothing, but where that one loses the
-// changed block among blocks that read back as fewer, such as paragraphs of one line break each.
+// So they answer what they answer for an edit that knows nothing.
 func ReadBacksOf(start *Node, rendered *RenderedDocument) *WrittenReadBack {
 	return &WrittenReadBack{proven: &provenBlocks{start: start, rendered: rendered}}
 }
@@ -74,8 +73,10 @@ func (p *provenBlocks) prove(doc *Node) bool {
 	return true
 }
 
+// agree leaves a document to a read of the whole text where a paragraph with children has nothing in
+// the text, as one of line breaks alone: that read then pairs the blocks by a search, not by their place.
 func (p *provenBlocks) agree(before, out *Node, first, last int) bool {
-	if !p.begin() {
+	if !p.begin() || slices.ContainsFunc(out.Children, isWrittenAsNothing) {
 		return false
 	}
 	type settling struct {
@@ -103,6 +104,15 @@ func (p *provenBlocks) agree(before, out *Node, first, last int) bool {
 		setListSpread(list.node, list.spread)
 	}
 	return true
+}
+
+func isWrittenAsNothing(block *Node) bool {
+	last := len(block.Children) - 1
+	if block.Type != "paragraph" || last < 0 {
+		return false
+	}
+	end := block.Children[last]
+	return (end.Type == "hardbreak" || end.Type == "text" && end.Text == "") && writtenClass(block) == blockEmptyParagraph
 }
 
 func holdsUnchanged(doc, node *Node) bool {
