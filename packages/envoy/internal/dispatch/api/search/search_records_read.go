@@ -190,14 +190,14 @@ func readSearchedPosition(r *http.Request, name string, raw *string) (*searchedP
 		return nil, nil
 	}
 	refusal := core.Errorf(positionRefusalCode(r),
-		"%s reads the search records' %s, an RFC3339 time and a record's id joined by a comma; %q is none",
+		"%s reads the search records' %s, an RFC3339 time in the years 0 to 9999 in UTC and a record's id joined by a comma; %q is none",
 		name, searchedAtPosition.Field, *raw)
 	at, id, found := strings.Cut(*raw, ",")
 	if !found {
 		return nil, refusal
 	}
 	when, err := time.Parse(time.RFC3339Nano, at)
-	if err != nil {
+	if err != nil || !routing.JSONHoldsTime(when) {
 		return nil, refusal
 	}
 	parsed, err := uuid.Parse(id)
