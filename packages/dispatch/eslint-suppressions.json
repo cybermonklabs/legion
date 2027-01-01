@@ -1588,8 +1588,23 @@
       "count": 2
     }
   },
+  "packages/dispatch/web/src/features/project/ProjectPage.tsx": {
+    "react-hooks/preserve-manual-memoization": {
+      "count": 2
+    }
+  },
   "packages/dispatch/web/src/features/project/board-claim-roster.ts": {
     "react-hooks/purity": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/project/done-issues-data.ts": {
+    "react-hooks/purity": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/project/done-issues.test.tsx": {
+    "react-hooks/globals": {
       "count": 1
     }
   },
