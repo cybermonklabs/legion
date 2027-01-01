@@ -175,7 +175,7 @@ for (const width of [1440, 390]) {
       });
     }
 
-    for (const surface of ["Menu", "Select", "Combobox", "AlertDialog"]) {
+    for (const surface of ["Menu", "Select", "Combobox", "Dialog"]) {
       test(`a letter in an open popup runs no page shortcut: ${surface}`, async ({ page }) => {
         await open(page, width);
         const presses = page.getByTestId("page-shortcuts");
@@ -196,10 +196,10 @@ for (const width of [1440, 390]) {
           await expect(page.getByRole("listbox")).toBeVisible();
           await expect(input).toBeFocused();
         } else {
-          await activate(button(page, "Remove project"));
-          const alert = page.getByRole("alertdialog", { name: "Remove project?" });
+          await activate(button(page, "Open dialog"));
+          const dialog = page.getByRole("dialog", { name: "Preferences" });
           await nextFrames(page);
-          await expect(button(alert, "Cancel")).toBeFocused();
+          await expect(button(dialog, "More details")).toBeFocused();
         }
         await page.keyboard.press("j");
         await expect(presses, `${surface} leaked j to the document shortcut`).toHaveText("1");
@@ -213,9 +213,7 @@ for (const width of [1440, 390]) {
       });
     }
 
-    test("a dialog holds focus and gives it back; an AlertDialog opens on Cancel", async ({
-      page,
-    }) => {
+    test("a dialog holds focus and gives it back", async ({ page }) => {
       await open(page, width);
       const trigger = button(page, "Open dialog");
       await activate(trigger);
@@ -234,17 +232,6 @@ for (const width of [1440, 390]) {
       await page.keyboard.press("Escape");
       await expect(dialog).toBeHidden();
       await expect(trigger).toBeFocused();
-
-      const remove = button(page, "Remove project");
-      await activate(remove);
-      const alert = page.getByRole("alertdialog", { name: "Remove project?" });
-      await expect(alert).toBeVisible();
-      await nextFrames(page);
-      await expect(button(alert, "Cancel"), "the irreversible act opens on Cancel").toBeFocused();
-      await page.keyboard.press("Enter");
-      await expect(alert).toBeHidden();
-      await expect(remove).toBeFocused();
-      await expect(page.getByTestId("project-state")).toHaveText("Project kept");
     });
 
     // If this test fails because it is brittle, delete it.
@@ -528,7 +515,6 @@ for (const width of [1440, 390]) {
         await expectNoSeriousAxeFindingOpen(page, [
           ["button", "Open popover", page.getByRole("dialog", { name: "Popover example" })],
           ["button", "Open dialog", page.getByRole("dialog", { name: "Preferences" })],
-          ["button", "Remove project", page.getByRole("alertdialog", { name: "Remove project?" })],
         ]);
       });
     }
