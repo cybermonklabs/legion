@@ -1018,7 +1018,9 @@ A member leaves:
   (`mergebot.MergeCallWait`), reads the member again and calls once more. After the second one it takes
   the success back too, and the member leaves at the next step, once GitHub shows that it did not merge.
   A pull request can merge in another way while GitHub refuses the call, for example by GitHub's
-  auto-merge. The landing then counts that merge and goes on. The refusals stay on their journal rows,
+  auto-merge. The landing then counts that merge and goes on. Where GitHub does not answer the read
+  after a refusal, the bot takes its success back all the same, so a merge made meanwhile shows a
+  `merge-bot` failure; the landing still counts it once GitHub answers. The refusals stay on their journal rows,
   so a bot that restarts still counts them. They count also where GitHub does not answer the read of the
   pull request after them. The member then waits at that head before the bot tests it again: 30
   minutes after the staging ended, then 1, 2 and 4 hours (see "Holds and cooldowns");
