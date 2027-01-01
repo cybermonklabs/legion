@@ -19,13 +19,14 @@ import (
 // may read every link, but one time for the whole search and not one time for each address. Both hold
 // before PostgreSQL has statistics of the links and after, for a plan made for these pull requests, as in
 // the first reads of a connection, and for a plan made for any, which a connection may keep from its sixth
-// read on.
+// read on. Where 20,000 are, PostgreSQL needs statistics of their addresses: without them it takes the
+// addresses for 200 different ones and goes through every link, also for one pull request.
 func TestTheSearchForManyPullRequestsReadsTheLinksOnce(t *testing.T) {
 	t.Parallel()
 	for _, stored := range []struct {
 		links int
 		asked []int
-	}{{links: 100, asked: []int{500}}, {links: 5000, asked: []int{10, 50, 500}}} {
+	}{{links: 100, asked: []int{500}}, {links: 5000, asked: []int{10, 50, 500}}, {links: 20000, asked: []int{1, 50, 500}}} {
 		t.Run(fmt.Sprintf("%d links", stored.links), func(t *testing.T) {
 			t.Parallel()
 			ctx := t.Context()
@@ -88,6 +89,8 @@ func TestTheSearchForManyPullRequestsReadsTheLinksOnce(t *testing.T) {
 					if _, err := database.Pool.Exec(ctx, `analyze issue_external_links`); err != nil {
 						t.Fatal(err)
 					}
+				} else if stored.links == 20000 {
+					continue
 				}
 				for _, search := range searches {
 					for _, mode := range explaintest.PlanCacheModes {

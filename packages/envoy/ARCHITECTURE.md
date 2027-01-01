@@ -2220,6 +2220,7 @@ The four share one module, which pins their dependency versions, and one image; 
   A pull request keeps its number when its repository is renamed, so it is judged under each stored name, in SQL as in Go.
   A name can pass to another repository, so what is stored under a name other than the asked one only hides: no issue, link, commit or read of the words under it shows anything.
   That a project or an issue uses a former name for the repository says nothing of what a pull request is, unless a claim on that pull request stands under the name.
+  The search for the links of a pull request under these names needs statistics of its own (`issue_external_links_item_values`): PostgreSQL uses none of an index that holds only some rows, and would read every link for one pull request.
   The GitHub proxy hides a repository that is asked for by a former name also where only projects that the reader does not see use its present one.
   The delivery reconcile asks for 25 of those names a pass and starts again after the last one, because a name can pass to another repository.
   The rows are evidence alone: they give nobody access and choose no present name.
