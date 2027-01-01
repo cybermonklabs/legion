@@ -10,6 +10,7 @@ import { startBusyTurn } from "./host-records-terminal";
 const IN_THE_TURN_MS = 5_000;
 const REPEAT_MS = 20_000;
 
+/** Gives the session a hook of the project that keeps each prompt from its request while a file is there, and returns that file. */
 function promptGate(host: Host): string {
   const file = join(host.root, "prompts-wait");
   const command = `while [ -e '${file}' ]; do sleep 0.05; done`;
@@ -19,6 +20,7 @@ function promptGate(host: Host): string {
   return file;
 }
 
+/** How often a model request holds the words, without the plugin's prompts that quote them. */
 export function timesRead(input: Json, words: string): number {
   const parts = (input.messages as Json[]).flatMap(({ content }) =>
     typeof content === "string"
@@ -30,6 +32,7 @@ export function timesRead(input: Json, words: string): number {
     .reduce((times, part) => times + part.split(words).length - 1, 0);
 }
 
+/** Another session's message comes during a turn, and the host is killed while Claude Code still keeps it back for the next request. */
 export async function heldCard(scenarios: Scenarios, dir: string): Promise<void> {
   const { model, relay, rig } = scenarios;
   const host = scenarios.host(dir, true);
