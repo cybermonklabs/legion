@@ -440,13 +440,17 @@ func (w *workflowRuntime) reconcile(ctx context.Context) error {
 	return nil
 }
 
-const orderReadLimit = 4 * time.Second
+const (
+	owedPassOrderLimit = 4 * time.Second
+	listingOrderLimit  = time.Second
+)
 
-func (w *workflowRuntime) readOrderForPass(ctx context.Context) {
-	read, cancel := context.WithTimeout(ctx, cmp.Or(w.orderReadLimit, orderReadLimit))
+func (w *workflowRuntime) readOrderForPass(ctx context.Context, limit time.Duration) {
+	limit = cmp.Or(w.orderReadLimit, limit)
+	read, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 	if err := w.readRankOrder(read); err != nil && ctx.Err() == nil {
-		w.log.Warn("could not read Dispatch's committed order before an admission pass, so the pass goes by the order the daemon has", "error", err)
+		w.log.Warn("could not read Dispatch's committed order before an admission pass, so the pass goes by the order the daemon has", "limit", limit, "error", err)
 	}
 }
 

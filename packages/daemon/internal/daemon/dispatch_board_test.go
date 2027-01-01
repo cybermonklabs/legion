@@ -77,7 +77,7 @@ type liveDispatch struct {
 	retained          map[string][]liveDispatchEvent
 	retainedWrites    map[string]bool
 	replyHolds        map[string]*liveStatusReplyHold
-	statusAnswers     map[string]map[string]any
+	statusAnswers     map[string]liveStatusAnswer
 	closeAsks         map[string][]dispatch.CloseRequest
 	closeRecords      map[string]dispatch.CloseRecord
 	closeRefusals     map[string][]liveCloseRefusal

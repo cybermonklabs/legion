@@ -3,8 +3,9 @@ body: >-
   A free slot goes to the issue that is first in the project's order at Dispatch, also when the
   event that carries the order comes after the event that frees the slot. Each
   admission pass that reads the waiting issues from Dispatch now also reads the order there, right
-  before it gives a slot. If that read fails or takes longer than four seconds, the daemon writes a
-  warning and goes by the order it has.
+  before it gives a slot. If that read fails or takes too long (one second for a listing of issues,
+  four seconds for the pass that the daemon owes), the daemon writes a warning and goes by the order
+  it has.
 time: 2027-01-01T11:20:00Z
 custom:
     Issue: INFRA-10403
