@@ -41,6 +41,7 @@ type Store struct {
 	searchItemsQueueFiles      atomic.Int64
 	searchItemsQueueFilesFirst atomic.Bool
 	searchIndexesMissing       atomic.Pointer[searchIndexesMissingSince]
+	longSearchIndexStep        atomic.Pointer[searchIndexStepStart]
 	recipientsCatchUp          recipientsCatchUp
 	processNamed               sync.Once
 	processName                string
@@ -475,7 +476,8 @@ func (s *Store) loadSet(load func() ([]pgmigrate.Migration, error)) ([]pgmigrate
 func (s *Store) migrationRun() pgmigrate.Locking {
 	run := s.locking.ForRun()
 	run.GiveWayTo = IndexBuildApplication
-	run.GiveWayKeys = []int64{OwedIndexLockKey, SearchIndexLockKey, meaningVectorsIndexLockKey, MeaningGraphBuildsKey, IndexRetirementLockKey}
+	run.GiveWayKeys = []int64{OwedIndexLockKey, SearchIndexLockKey, meaningVectorsIndexLockKey, MeaningGraphBuildsKey, IndexRetirementLockKey,
+		int64(advisorystore.HNSWFreezeWorkNamespace) << 32}
 	return run
 }
 
