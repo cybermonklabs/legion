@@ -84,7 +84,7 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 			continue
 		}
 		if recorded := records[fact.Key]; w.taskIssues != nil && recorded != nil && takesAncestorReopen(*recorded, fact, w.dispatchProject) {
-			seq, err := intake.ReadTaskAncestorReopen(ctx, w.dispatch.EventsPage, fact.Key, recorded.LastDispatchSeq, fact.Seq)
+			seq, err := intake.ReadTaskAncestorReopen(ctx, w.dispatch.EventsPage, fact.Key, max(recorded.LastDispatchSeq, fact.Seq-2), fact.Seq)
 			if err != nil {
 				w.log.Warn("could not read whether Dispatch's parent-status rule reopened the issue; the issue reconcile reads it again", "issue", fact.Key, "error", err)
 				w.taskIssues.deferAdmissionRead(fact.Key)
