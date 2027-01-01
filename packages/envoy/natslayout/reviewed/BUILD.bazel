@@ -34,6 +34,7 @@ go_test(
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/listenerwire/native",
+        "//packages/envoy/natscred",
         "//packages/envoy/natsgrant",
     ],
 )

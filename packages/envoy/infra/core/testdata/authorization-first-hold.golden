@@ -55,6 +55,7 @@ accounts {
       {"accounts": ["CLIENTS"], "service": "$KV.envoy_session_consumers.>"}
       {"accounts": ["CLIENTS"], "service": "$KV.envoy_consumer_repairs.>"}
       {"accounts": ["CLIENTS", "CATCHUP_STORE"], "service": "$KV.envoy_presence.>"}
+      {"accounts": ["CLIENTS", "FANOUT"], "service": "$KV.envoy_fanout.sign.*"}
       {"accounts": ["BROKER_WAKE"], "service": "notifications.envoy.brokerwake.*"}
       {"accounts": ["FANOUT"], "service": "notifications.envoy.mailbox.session.>"}
       {"accounts": ["FANOUT"], "service": "notifications.envoy.mailbox.fence.>"}
@@ -144,7 +145,6 @@ accounts {
       {"accounts": ["FANOUT"], "service": "$KV.envoy_fanout.behind.*.*"}
       {"accounts": ["FANOUT"], "service": "$KV.envoy_fanout.place.*"}
       {"accounts": ["FANOUT"], "service": "$KV.envoy_fanout.owner.*"}
-      {"accounts": ["FANOUT"], "service": "$KV.envoy_fanout.sign.*"}
       {"accounts": ["FANOUT"], "service": "$KV.envoy_fanout.loss.log"}
       {"accounts": ["FANOUT"], "service": "$KV.envoy_fanout.loss.mailboxes"}
       {"accounts": ["FANOUT"], "service": "$KV.envoy_fanout_liveness.*"}
@@ -288,6 +288,7 @@ accounts {
       {"service": {"account": "JETSTREAM", "subject": "$KV.envoy_consumer_repairs.>"}}
       {"service": {"account": "JETSTREAM", "subject": "$KV.envoy_presence.>"}}
       {"service": {"account": "SERVING", "subject": "envoy.catchup.v1.*.session.>"}}
+      {"service": {"account": "JETSTREAM", "subject": "$KV.envoy_fanout.sign.*"}}
       {"stream": {"account": "JETSTREAM", "subject": "$JS.EVENT.ADVISORY.STREAM.CREATED.ENVOY_CI_COPIES"}}
       {"stream": {"account": "JETSTREAM", "subject": "$JS.EVENT.ADVISORY.STREAM.DELETED.ENVOY_CI_COPIES"}}
       {"stream": {"account": "JETSTREAM", "subject": "envoy.live.session.>"}}
