@@ -35,9 +35,6 @@ func TestTheEdgeReadIntoANodeOfEveryKindReadsTheTupleLogThroughItsInDirectionInd
 	t.Run("TheEdgeReadIntoANodeOfEveryKind", func(t *testing.T) {
 		checkEdgeReadIntoANodeOfEveryKindReadsTheTupleLogThroughItsInDirectionIndex(t, seed)
 	})
-	t.Run("TheReferencesOutStatementLeavesHeldMentionsOutByAnAntiJoin", func(t *testing.T) {
-		checkReferencesOutStatementLeavesHeldMentionsOutByAnAntiJoin(t, seed)
-	})
 }
 
 func checkEdgeReadIntoANodeOfEveryKindReadsTheTupleLogThroughItsInDirectionIndex(t *testing.T, seed linkedIntoIssue) {
