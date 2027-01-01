@@ -1481,6 +1481,13 @@ func (r *outbox) ownWrite(ctx context.Context, row record.OutboxRow, read dispat
 	}
 	if person != "" {
 		asker.Requester, asker.Person = record.RequesterPerson, person
+		first, err := r.rowFirstReading(ctx, row, status, read.LastSeq)
+		if err != nil {
+			return err
+		}
+		if first < read.LastSeq {
+			asker.Operation = fmt.Sprintf("%s:%d", asker.Operation, read.LastSeq)
+		}
 	}
 	err := intake.WriteOwnStatus(ctx, r.pool, r.records, intake.OwnWrite{
 		Asker:            asker,
