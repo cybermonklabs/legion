@@ -379,6 +379,32 @@ func NoteAdvancesForm(ctx context.Context, priorities int, keyword bool) {
 	rec.mu.Unlock()
 }
 
+// NoteListQuery records on ctx's request's line, as query_keys, which of a list's declared query keys
+// the request sends, in the order given. The /api/v2 decoder notes them for every list that it reads,
+// so a count over the log says which callers still send no sort or page by offset. It takes names that
+// the route declares and never a value or a name of the caller's own, which can hold a secret.
+func NoteListQuery(ctx context.Context, declared []string) {
+	rec, _ := ctx.Value(callerKey{}).(*recorder)
+	if rec == nil {
+		return
+	}
+	rec.mu.Lock()
+	rec.listQueryKeys = strings.Join(declared, ",")
+	rec.mu.Unlock()
+}
+
+// NotePlacePage records that the page_token of ctx's request holds the place of a row, so the
+// request's line does not name it a later page of a kept list (ContinuationLater).
+func NotePlacePage(ctx context.Context) {
+	rec, _ := ctx.Value(callerKey{}).(*recorder)
+	if rec == nil {
+		return
+	}
+	rec.mu.Lock()
+	rec.placePage = true
+	rec.mu.Unlock()
+}
+
 // CIHeads counts the heads a read of Dispatch's CI record read: Whole, those no gap touches;
 // NotWhole, those a gap touches; Unknown, those the record holds no row of; Failed, those whose
 // read failed.
