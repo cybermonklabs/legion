@@ -91,7 +91,7 @@ func TestAServerCreatesTheHeldPlanFieldsOnlyWhereItsSettingIsOn(t *testing.T) {
 		}
 		for _, element := range held {
 			opened[element.Name] = true
-			refusal := "this Dispatch build reads " + element.String() + " but cannot write it yet"
+			refusal := "this Dispatch build reads " + element.refusalName + " but cannot write it yet"
 			if without.status != http.StatusBadRequest || !strings.Contains(without.refusal, refusal) {
 				t.Errorf("unset: the post of a task with %s answered %+v, want %d %q", element.Name, without, http.StatusBadRequest, refusal)
 			}

@@ -661,7 +661,7 @@ func TestAProcessCreatesAStagedElementOnlyWhenTold(t *testing.T) {
 			var refusals []string
 			if run.refuses {
 				for _, element := range staged {
-					refusals = append(refusals, "this Dispatch build reads "+element.String()+" but cannot write it yet")
+					refusals = append(refusals, "this Dispatch build reads "+element.refusalName+" but cannot write it yet")
 				}
 			}
 			err = json.Unmarshal(answer.body, &written)
@@ -687,7 +687,7 @@ func TestAProcessCreatesAStagedElementOnlyWhenTold(t *testing.T) {
 
 type typedElement struct {
 	pmdoc.Element
-	kept string
+	kept, refusalName string
 }
 
 func typedElementsOf(t *testing.T, file pmdoc.BlockSchema, content string) []typedElement {
@@ -703,7 +703,7 @@ func typedElementsOf(t *testing.T, file pmdoc.BlockSchema, content string) []typ
 			t.Fatalf("the document names the typed block %q, which the file does not declare: %s", kind, line)
 		}
 		id, _ := attrs[pmdoc.BlockIDAttr].(string)
-		elements = append(elements, typedElement{pmdoc.Element{Kind: pmdoc.TypedBlockElement, Name: kind}, ":::" + kind + "{#" + id})
+		elements = append(elements, typedElement{pmdoc.Element{Kind: pmdoc.TypedBlockElement, Name: kind}, ":::" + kind + "{#" + id, fmt.Sprintf("typed block %q", kind)})
 		for _, name := range slices.Sorted(maps.Keys(attrs)) {
 			if name == pmdoc.BlockIDAttr {
 				continue
@@ -714,9 +714,10 @@ func typedElementsOf(t *testing.T, file pmdoc.BlockSchema, content string) []typ
 				t.Fatalf("the opener names the attribute %q but holds no %s=\"...\" of it: %s", name, name, line)
 			}
 			kept := name + `="` + value + `"`
-			elements = append(elements, typedElement{pmdoc.Element{Kind: pmdoc.AttributeElement, Block: kind, Name: name}, kept})
+			elements = append(elements, typedElement{pmdoc.Element{Kind: pmdoc.AttributeElement, Block: kind, Name: name}, kept, fmt.Sprintf("attribute %q of typed block %q", name, kind)})
 			if attribute, declared := file.Types[at].Attributes.Lookup(name); declared && attribute.Kind == pmdoc.BlockAttributeEnum {
-				elements = append(elements, typedElement{pmdoc.Element{Kind: pmdoc.ChoiceElement, Block: kind, Attribute: name, Name: value}, kept})
+				elements = append(elements, typedElement{pmdoc.Element{Kind: pmdoc.ChoiceElement, Block: kind, Attribute: name, Name: value}, kept,
+					fmt.Sprintf("value %q of attribute %q of typed block %q", value, name, kind)})
 			}
 		}
 	}
