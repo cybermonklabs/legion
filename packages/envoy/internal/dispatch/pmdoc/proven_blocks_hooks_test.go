@@ -20,31 +20,69 @@ func (r textRead) bytes() int {
 	return read
 }
 
-func readByAnEdit(t *testing.T, start *RenderedDocument, operations []*Node, kept *WrittenReadBack) textRead {
-	t.Helper()
-	last, ok := readWhole(t, "the edited document", operations[len(operations)-1])
-	if !ok {
-		t.Fatal("the edited document has no Markdown")
+type editStep struct {
+	change          func(*Node)
+	settles, judged bool
+}
+
+func (s editStep) after(before *Node, kept *WrittenReadBack) *Node {
+	after := &Node{Type: before.Type, Attrs: before.Attrs, Children: slices.Clone(before.Children)}
+	s.change(after)
+	if !s.settles {
+		return after
 	}
+	first, last := 0, len(after.Children)-1
+	for first < last && first < len(before.Children) && before.Children[first] == after.Children[first] {
+		first++
+	}
+	for moved := len(before.Children) - len(after.Children); last > first && last+moved >= 0 && before.Children[last+moved] == after.Children[last]; last-- {
+	}
+	return AgreeWithReadBack(before, after, first, last, false, kept)
+}
+
+func readByAnEdit(t *testing.T, start *RenderedDocument, steps []editStep, kept *WrittenReadBack) (*Node, textRead) {
+	t.Helper()
 	var read textRead
 	stopWhole := CountReadBacksForTest(func(bytes int) { read.whole = append(read.whole, bytes) })
 	stopParts := CountPartReadsForTest(func(bytes int) { read.parts = append(read.parts, bytes) })
 	defer stopWhole()
 	defer stopParts()
-	before := start.Tree
-	for index, after := range operations {
-		if err := RefuseMisreadWrite(before, after, kept); err != nil {
+	edited := start.Tree
+	for index, step := range steps {
+		before := edited
+		edited = step.after(before, kept)
+		if !step.judged {
+			continue
+		}
+		if err := RefuseMisreadWrite(before, edited, kept); err != nil {
 			t.Fatalf("operation %d: %v", index, err)
 		}
-		before = after
 	}
-	if start.ReadChanges(last.Tree, last.Markdown, last.Layout, start.RunsTo(last.Tree)).Known() {
-		return read
+	edited = SettleDerived(start.Tree, edited, ReadBackBlock)
+	markdown, offsets, layout, err := RenderWithLayout(edited)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if verdict, err := RefuseMisreadStored(start.Tree, start.Markdown, last.Tree, last.Markdown, kept); err != nil || verdict.Refusal != nil {
+	if start.ReadChanges(&RenderedDocument{Tree: edited, Markdown: markdown, Offsets: offsets, Layout: layout}, start.RunsTo(edited), kept).Known() {
+		return edited, read
+	}
+	if verdict, err := RefuseMisreadStored(start.Tree, start.Markdown, edited, markdown, kept); err != nil || verdict.Refusal != nil {
 		t.Fatalf("the edit is refused: %+v, %v", verdict.Refusal, err)
 	}
-	return read
+	return edited, read
+}
+
+func compareReads(t *testing.T, name string, start *RenderedDocument, steps []editStep) (read, unknowing textRead) {
+	t.Helper()
+	edited, read := readByAnEdit(t, start, steps, ReadBacksOf(start.Tree, start))
+	want, unknowing := readByAnEdit(t, start, steps, &WrittenReadBack{})
+	if !edited.Equal(want) {
+		t.Errorf("%s: the edit that reads its blocks stores\n%s\nwant\n%s", name, renderedMarkdown(t, edited), renderedMarkdown(t, want))
+	}
+	if read.bytes() > unknowing.bytes() {
+		t.Errorf("%s: the edit read %+v, %d bytes; one that knows nothing reads %+v, %d bytes, where it makes\n%s\nto\n%s", name, read, read.bytes(), unknowing, unknowing.bytes(), start.Markdown, renderedMarkdown(t, edited))
+	}
+	return read, unknowing
 }
 
 //nolint:paralleltest // it counts the read-backs of the whole process (CountReadBacksForTest, CountPartReadsForTest).
@@ -58,66 +96,102 @@ func TestAnEditReadsNoMoreTextThanOneThatKnowsNothing(t *testing.T) {
 	rows := func(count int) string {
 		return "| Entry | Notes |\n| --- | --- |\n" + strings.Repeat("| An entry | of the table |\n", count) + "\n"
 	}
-	add := func(at int, markdown string) func(*Node) {
-		return func(doc *Node) { doc.Children = slices.Insert(doc.Children, at, parsedDoc(t, markdown).Children...) }
+	insert := func(at int, markdown string) editStep {
+		return editStep{change: func(doc *Node) { doc.Children = slices.Insert(doc.Children, at, parsedDoc(t, markdown).Children...) }, judged: true}
 	}
-	remove := func(at int) func(*Node) {
-		return func(doc *Node) { doc.Children = slices.Delete(doc.Children, at, at+1) }
+	remove := func(at int) editStep {
+		return editStep{change: func(doc *Node) { doc.Children = slices.Delete(doc.Children, at, at+1) }, judged: true}
 	}
-	addRow := func(at int) func(*Node) {
-		return func(doc *Node) {
-			table := *doc.Children[at]
-			table.Children = append(slices.Clone(table.Children), parsedDoc(t, rows(1)).Children[0].Children[1])
-			doc.Children[at] = &table
-		}
+	word := func(at int) editStep {
+		return editStep{change: func(doc *Node) {
+			paragraph := *doc.Children[at]
+			paragraph.Children = append([]*Node{{Type: "text", Text: "Changed. "}}, paragraph.Children...)
+			doc.Children[at] = &paragraph
+		}}
 	}
-	type edit = []func(*Node)
-	addedEach := func(step int) (operations edit) {
+	grow := func(at int, markdown string) editStep {
+		return editStep{change: func(doc *Node) {
+			block, added := *doc.Children[at], parsedDoc(t, markdown).Children[0].Children
+			block.Children = append(slices.Clone(block.Children), added[len(added)-1])
+			doc.Children[at] = &block
+		}, judged: true}
+	}
+	item := func(at int) editStep {
+		step := grow(at, "- Added.\n")
+		step.settles = true
+		return step
+	}
+	row := func(at int) editStep { return grow(at, rows(1)) }
+	container := func(children int) string {
+		return ":::plan_task{#t1}\n" + paragraphs(children) + "The last child.\n:::\n\n"
+	}
+	child := func(at, place int) editStep {
+		return editStep{change: func(doc *Node) {
+			block := *doc.Children[at]
+			block.Children = slices.Insert(slices.Clone(block.Children), place, parsedDoc(t, "Added.\n").Children[0])
+			doc.Children[at] = &block
+		}, judged: true}
+	}
+	tableInPlaceOf := func(at, count int) editStep {
+		return editStep{change: func(doc *Node) { doc.Children[at] = parsedDoc(t, rows(count)).Children[0] }, judged: true}
+	}
+	cutSecondParagraph := editStep{change: func(doc *Node) {
+		list := *doc.Children[1]
+		first := *list.Children[0]
+		first.Children = first.Children[:1]
+		list.Children = slices.Replace(slices.Clone(list.Children), 0, 1, &first)
+		doc.Children[1] = &list
+	}}
+	insertedEach := func(step int) (steps []editStep) {
 		for at := 39; at > 0; at -= step {
-			operations = append(operations, add(at, "Added.\n"))
+			steps = append(steps, insert(at, "Added.\n"))
 		}
-		return operations
+		return steps
 	}
+	long := strings.Repeat("A long paragraph. ", 40) + "\n\n"
 	for _, test := range []struct {
 		name, before string
-		operations   edit
+		steps        []editStep
 		whole        int
 		byBlocks     bool
 	}{
-		{"a small change", paragraphs(40), edit{add(20, "Added.\n")}, 0, true},
-		{"a list that turns the marker of the next one, two fifths of the document", "Intro.\n\n" + items("-", 45) + paragraphs(36), edit{add(1, "- z\n")}, 0, true},
-		{"the same before three lists of one kind", "Intro.\n\n" + items("-", 15) + items("*", 15) + items("-", 15) + paragraphs(36), edit{add(1, "- z\n")}, 0, true},
-		{"a paragraph between two lists of one kind, two fifths of the document", items("-", 20) + items("*", 25) + paragraphs(36), edit{add(1, "Added.\n")}, 0, true},
-		{"a paragraph deleted between them", items("-", 20) + "Between.\n\n" + items("-", 25) + paragraphs(36), edit{remove(1)}, 0, true},
-		{"a list that turns one of 60%", "Intro.\n\n" + items("-", 60) + paragraphs(20), edit{add(1, "- z\n")}, 1, false},
-		{"a paragraph beside a long address", "[link](https://example.com/" + strings.Repeat("a", 1024) + ")\n\nEnd.\n", edit{add(1, "New.\n")}, 1, false},
-		{"a row of a table that is most of the document", "Before.\n\n" + rows(400) + "After.\n", edit{addRow(1)}, 1, false},
-		{"a paragraph beside that table", "Before.\n\n" + rows(400) + "After.\n", edit{add(2, "Added.\n")}, 1, false},
-		{"a row of a small table", paragraphs(40) + rows(5), edit{addRow(40)}, 0, true},
-		{"a long text in a short document", paragraphs(10), edit{add(5, paragraphs(90))}, 0, true},
-		{"small changes and a large one", "Before.\n\n" + rows(40) + paragraphs(20), edit{add(22, "Added.\n"), add(12, "Added.\n"), addRow(1)}, 1, true},
-		{"small changes that grow past half of the document", paragraphs(40), addedEach(3), 1, true},
-		{"a large change and a small one", "Before.\n\n" + rows(40) + paragraphs(20), edit{addRow(1), add(12, "Added.\n")}, 2, false},
+		{"a small change", paragraphs(40), []editStep{insert(20, "Added.\n")}, 0, true},
+		{"a list that turns the marker of the next one", "Intro.\n\n" + items("-", 5) + paragraphs(36), []editStep{insert(1, "- z\n")}, 1, false},
+		{"a long list that turns the marker of a short one", "Intro.\n\n" + items("-", 2) + paragraphs(3), []editStep{insert(1, items("-", 190))}, 1, false},
+		{"a long list that turns it and a long paragraph before it", "Intro.\n\n" + items("-", 2) + paragraphs(3), []editStep{insert(1, items("-", 190)), insert(1, paragraphs(100))}, 2, false},
+		{"a paragraph between two lists of one kind", items("-", 2) + items("*", 2) + paragraphs(36), []editStep{insert(1, "Added.\n")}, 1, false},
+		{"a paragraph deleted between them", items("-", 2) + "Between.\n\n" + items("-", 2) + paragraphs(36), []editStep{remove(1)}, 1, false},
+		{"a paragraph beside a long address", "[link](https://example.com/" + strings.Repeat("a", 1024) + ")\n\nEnd.\n", []editStep{insert(1, "New.\n")}, 1, false},
+		{"a row of a table that is most of the document", "Before.\n\n" + rows(400) + "After.\n", []editStep{row(1)}, 0, true},
+		{"a paragraph beside that table", "Before.\n\n" + rows(400) + "After.\n", []editStep{insert(2, "Added.\n")}, 0, true},
+		{"another table in the place of that table", "Before.\n\n" + rows(400) + "After.\n", []editStep{tableInPlaceOf(1, 300)}, 1, false},
+		{"a row of the table of a short document", "Before.\n\n" + rows(1), []editStep{row(1)}, 1, false},
+		{"a child of a container that is most of the document", "Before.\n\n" + container(400) + "After.\n", []editStep{child(1, 200)}, 0, true},
+		{"rows of that table and children of a container", "Before.\n\n" + rows(200) + container(200) + "After.\n", []editStep{row(1), child(2, 50), row(1), child(2, 150)}, 0, true},
+		{"a paragraph of a document with a footnote", paragraphs(40) + "See[^1].\n\n[^1]: There.\n", []editStep{insert(5, "Added.\n")}, 0, true},
+		{"a paragraph beside a reference to that footnote", paragraphs(40) + "See[^1].\n\n[^1]: There.\n", []editStep{insert(40, "Added.\n"), insert(41, "And[^1].\n")}, 0, true},
+		{"a footnote's definition that goes, and a paragraph", paragraphs(40) + "See.\n\n[^1]: There.\n", []editStep{remove(41), insert(5, "Added.\n")}, 2, false},
+		{"a row of a small table", paragraphs(40) + rows(5), []editStep{row(40)}, 0, true},
+		{"a long text in a short document", paragraphs(10), []editStep{insert(5, paragraphs(90))}, 0, true},
+		{"two long texts side by side", paragraphs(10), []editStep{insert(5, paragraphs(90)), insert(5, paragraphs(90))}, 0, true},
+		{"small changes and a large one", "Before.\n\n" + rows(40) + paragraphs(20), []editStep{insert(22, "Added.\n"), insert(12, "Added.\n"), row(1)}, 0, true},
+		{"small changes that grow past half of the document", paragraphs(40), insertedEach(3), 3, true},
+		{"a large change and a small one", "Before.\n\n" + rows(40) + paragraphs(20), []editStep{tableInPlaceOf(1, 30), insert(12, "Added.\n")}, 2, false},
+		{"a word in a large paragraph, then an item in a large list", "Before.\n\n" + long + paragraphs(5) + items("-", 32) + paragraphs(18), []editStep{word(1), item(7)}, 1, false},
+		{"a word in a paragraph, then an item in a list", paragraphs(40) + items("-", 5) + paragraphs(5), []editStep{word(3), item(40)}, 0, true},
+		{"an item in each of two lists", items("-", 31) + long + items("-", 65) + "End.\n", []editStep{item(0), item(2)}, 1, true},
+		{"an item beside one that has lost its second paragraph", "Before.\n\n- One.\n\n  Two.\n- Three.\n- Four.\n\n" + paragraphs(30), []editStep{cutSecondParagraph, item(1)}, 2, true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			start, ok := readWhole(t, test.name, parsedDoc(t, test.before))
 			if !ok || !start.Layout.reading.Known() {
 				t.Fatal("the document does not read back as written")
 			}
-			var operations []*Node
-			for before := start.Tree; len(operations) < len(test.operations); before = operations[len(operations)-1] {
-				after := &Node{Type: before.Type, Attrs: before.Attrs, Children: slices.Clone(before.Children)}
-				test.operations[len(operations)](after)
-				operations = append(operations, after)
-			}
 
-			read, unknowing := readByAnEdit(t, start, operations, ReadBacksOf(start.Tree, start)), readByAnEdit(t, start, operations, &WrittenReadBack{})
+			read, _ := compareReads(t, test.name, start, test.steps)
 
 			if len(read.whole) != test.whole || (len(read.parts) > 0) != test.byBlocks {
-				t.Errorf("the edit read %d whole documents and %d parts, want %d, and parts: %t", len(read.whole), len(read.parts), test.whole, test.byBlocks)
-			}
-			if read.bytes() > unknowing.bytes() {
-				t.Errorf("the edit read %+v, %d bytes; one that knows nothing reads %+v, %d bytes", read, read.bytes(), unknowing, unknowing.bytes())
+				t.Errorf("the edit read whole documents of %v bytes and parts of %v, want %d documents, and parts: %t", read.whole, read.parts, test.whole, test.byBlocks)
 			}
 		})
 	}
@@ -126,18 +200,29 @@ func TestAnEditReadsNoMoreTextThanOneThatKnowsNothing(t *testing.T) {
 //nolint:paralleltest // it counts the read-backs of the whole process (CountReadBacksForTest, CountPartReadsForTest).
 func TestADrawnEditReadsNoMoreTextThanOneThatKnowsNothing(t *testing.T) {
 	editor := &blockEditor{t: t, random: rand.New(rand.NewPCG(7430, 5))}
-	edits, byBlocks, whole, spared := 0, 0, 0, 0
+	edits, byBlocks, whole, settled, spared := 0, 0, 0, 0, 0
 	for index, source := range joinedCorpora(t, editor.mint) {
 		start, ok := readWhole(t, fmt.Sprintf("corpus %d", index), source)
 		if !ok || !start.Layout.reading.Known() {
 			continue
 		}
 		for draw := range 4 {
-			var operations []*Node
+			var steps []editStep
 			var made []string
-			for before, written := start.Tree, start.Markdown; len(operations) <= draw; {
+			for before, written := start.Tree, start.Markdown; len(steps) <= draw; {
 				edited, kinds := editor.edit(before, 1)
-				after := sharingUnchangedBlocks(before, edited)
+				edited = sharingUnchangedBlocks(before, edited)
+				from := slices.Clone(before.Children)
+				step := editStep{change: func(doc *Node) {
+					made := slices.Clone(edited.Children)
+					for at, block := range made {
+						if held := slices.Index(from, block); held >= 0 {
+							made[at] = doc.Children[held]
+						}
+					}
+					doc.Children = made
+				}, settles: editor.random.IntN(3) == 0, judged: editor.random.IntN(4) != 0}
+				after := step.after(before, nil)
 				if after.Validate() != nil || RefuseMisreadWrite(before, after, nil) != nil {
 					break
 				}
@@ -145,13 +230,16 @@ func TestADrawnEditReadsNoMoreTextThanOneThatKnowsNothing(t *testing.T) {
 				if err != nil || text == written {
 					break
 				}
-				operations, made, before, written = append(operations, after), append(made, fmt.Sprint(kinds)), after, text
+				if step.settles {
+					settled++
+				}
+				steps, made, before, written = append(steps, step), append(made, fmt.Sprintf("%v, settled %t, judged %t", kinds, step.settles, step.judged)), after, text
 			}
-			if len(operations) == 0 {
+			if len(steps) == 0 {
 				continue
 			}
 			edits++
-			read, unknowing := readByAnEdit(t, start, operations, ReadBacksOf(start.Tree, start)), readByAnEdit(t, start, operations, &WrittenReadBack{})
+			read, unknowing := compareReads(t, fmt.Sprintf("corpus %d, %v", index, made), start, steps)
 			if len(read.whole) < len(unknowing.whole) {
 				byBlocks++
 			}
@@ -159,13 +247,10 @@ func TestADrawnEditReadsNoMoreTextThanOneThatKnowsNothing(t *testing.T) {
 				whole++
 			}
 			spared += unknowing.bytes() - read.bytes()
-			if read.bytes() > unknowing.bytes() {
-				t.Errorf("corpus %d, %v: the edit read %+v, %d bytes; one that knows nothing reads %+v, %d bytes", index, made, read, read.bytes(), unknowing, unknowing.bytes())
-			}
 		}
 	}
-	t.Logf("%d edits: %d read fewer whole documents, %d read one or more, and they spared %d bytes", edits, byBlocks, whole, spared)
-	if edits < 400 || byBlocks*3 < edits || whole*20 < edits {
-		t.Errorf("%d edits, %d of which read fewer whole documents and %d one or more; want 400, a third and a twentieth", edits, byBlocks, whole)
+	t.Logf("%d edits with %d settled operations: %d read fewer whole documents, %d read one or more, and they spared %d bytes", edits, settled, byBlocks, whole, spared)
+	if edits < 400 || settled < 100 || byBlocks*3 < edits || whole*20 < edits {
+		t.Errorf("%d edits with %d settled operations, %d of which read fewer whole documents and %d one or more; want 400, 100, a third and a twentieth", edits, settled, byBlocks, whole)
 	}
 }

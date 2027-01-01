@@ -462,7 +462,7 @@ func (s *Service) refuseWrittenTree(ctx context.Context, tx pgx.Tx, artifactID s
 		judge.reading = pmdoc.TextReading{}
 	}
 	if judged {
-		judge.reading = readChanges(before, written)
+		judge.reading = judge.readChanges(before, written)
 		g.measured = func() pmdoc.DocumentSize { return judge.measure(written) }
 	}
 	if err := refuseGrowth(g); err != nil {
@@ -2318,11 +2318,12 @@ func (w *batchWrite) measure(written renderedTree) pmdoc.DocumentSize {
 	return pmdoc.MeasureRendering(written.tree, written.markdown, w.batch.kept)
 }
 
-func readChanges(before *pmdoc.RenderedDocument, written renderedTree) pmdoc.TextReading {
+func (w *batchWrite) readChanges(before *pmdoc.RenderedDocument, written renderedTree) pmdoc.TextReading {
 	if before == nil || written.runs == nil {
 		return pmdoc.TextReading{}
 	}
-	return before.ReadChanges(written.tree, written.markdown, written.layout, written.runs)
+	after := &pmdoc.RenderedDocument{Tree: written.tree, Markdown: written.markdown, Offsets: written.offsets, Layout: written.layout}
+	return before.ReadChanges(after, written.runs, w.batch.kept)
 }
 
 func (w *batchWrite) judgeStored(beforeValid bool, previous string, written renderedTree) ([]pmdoc.StoredMisread, error) {
@@ -3145,12 +3146,22 @@ func prepareVersionTaskRuns(ctx context.Context, tx pgx.Tx, artifactID string, i
 	return runs, nil
 }
 
-const storeReadingStatement = `
-	insert into document_version_totals (artifact_id, doc_update_version, history_generation, text_sha256, schema_digest, renderer_version, elements, nodes, cells)
-	values ($1, $2, ` + historyGenerationSQL + `, $3, $4, $5, $6, $7, $8)
+const (
+	insertReadingStatement = `
+	insert into document_version_totals (artifact_id, doc_update_version, text_sha256, schema_digest, renderer_version, elements, nodes, cells, history_generation)
+	values ($1, $2, $3, $4, $5, $6, $7, $8, `
+	replaceReadingStatement = `)
 	on conflict (artifact_id) do update set doc_update_version = excluded.doc_update_version, history_generation = excluded.history_generation,
 		text_sha256 = excluded.text_sha256, schema_digest = excluded.schema_digest, renderer_version = excluded.renderer_version,
 		elements = excluded.elements, nodes = excluded.nodes, cells = excluded.cells`
+	storeReadingStatement     = insertReadingStatement + historyGenerationSQL + replaceReadingStatement
+	storeLateReadingStatement = insertReadingStatement + `$9` + replaceReadingStatement + `
+	where (document_version_totals.history_generation, document_version_totals.doc_update_version) < (excluded.history_generation, excluded.doc_update_version)`
+)
+
+const readingStandsStatement = `
+	select exists (select from document_version_totals
+		where artifact_id = $1 and (history_generation, doc_update_version) >= ($2, $3))`
 
 const moveReadingStatement = `
 	update document_version_totals set doc_update_version = $2

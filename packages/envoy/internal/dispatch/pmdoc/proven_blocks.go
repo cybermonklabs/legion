@@ -1,15 +1,18 @@
 package pmdoc
 
-import "strings"
+import (
+	"slices"
+	"strings"
+)
 
 // ReadBacksOf is the WrittenReadBack of one edit of the document start, where rendered is a rendering
 // of start, or nil. Where the text of that rendering is known to read back as the document,
-// RefuseMisreadWrite and AgreeWithReadBack read only the blocks that the edit changed, by the rule of
-// RenderedDocument.ReadChanges, and they read the whole document wherever those blocks do not read
-// back as they were written. So what they answer is what they answer for an edit that knows nothing.
-// Where ReadChanges would leave the edit to a read of the whole text if it ended there, they read
-// the whole text at once and keep that reading for it, unless the edit has spared as much text as
-// those blocks hold. So an edit reads no more text than one that knows nothing.
+// RefuseMisreadWrite and AgreeWithReadBack read only the blocks of their own document that changed
+// since the last one of the edit that is known to read back, by the rule of
+// RenderedDocument.ReadChanges, which takes what they have read: the changed rows of a table, the
+// changed children of a typed container, and blocks that refer to footnotes beside short definitions. They read the whole document where those blocks do not read back as they were
+// written, and where ReadChanges would leave the edit to a read of the whole text if it ended there.
+// So they answer what they answer for an edit that knows nothing.
 func ReadBacksOf(start *Node, rendered *RenderedDocument) *WrittenReadBack {
 	return &WrittenReadBack{proven: &provenBlocks{start: start, rendered: rendered}}
 }
@@ -18,24 +21,20 @@ type provenBlocks struct {
 	start    *Node
 	rendered *RenderedDocument
 	blocks   []*Node
-	bytes    int
 	cells    int
-	spared   int
 	read     []partRead
 }
 
 type partRead struct {
-	markdown      string
-	opensDocument bool
-	back          *Node
-	cells         int
+	text   documentText
+	back   *Node
+	counts textCounts
 }
 
 type changedRead struct {
+	doc     *Node
 	windows []changedWindow
 	parts   []partRead
-	bytes   int
-	spares  int
 	cells   int
 }
 
@@ -48,7 +47,7 @@ func (p *provenBlocks) begin() bool {
 			p.rendered = nil
 			return false
 		}
-		p.blocks, p.bytes, p.cells = p.start.Children, len(p.rendered.Markdown), p.rendered.Layout.reading.counts.cells
+		p.blocks, p.cells = p.start.Children, p.rendered.Layout.reading.counts.cells
 	}
 	return p.rendered.Layout.reading.schema == ServedSchema()
 }
@@ -63,24 +62,22 @@ func (p *provenBlocks) prove(doc *Node) bool {
 		return false
 	}
 	read, ok := p.readChanged(doc)
-	if !ok {
+	if !ok || p.cells+read.cells > maxTablePaddingCells {
 		return false
 	}
 	for index, window := range read.windows {
-		if readDifference(asWritten(documentPart(doc, window.next)), read.parts[index].back, skip{}) != "" {
+		if readDifference(asWritten(documentPart(read.doc, window.next)), read.parts[index].back, skip{}) != "" {
 			return false
 		}
 	}
-	if p.cells+read.cells > maxTablePaddingCells {
-		return false
-	}
-	p.blocks, p.bytes, p.cells = doc.Children, read.bytes, p.cells+read.cells
-	p.spared += read.spares
+	p.blocks, p.cells = doc.Children, p.cells+read.cells
 	return true
 }
 
+// agree leaves a document to a read of the whole text where a paragraph with children has nothing in
+// the text, as one of line breaks alone: that read then pairs the blocks by a search, not by their place.
 func (p *provenBlocks) agree(before, out *Node, first, last int) bool {
-	if !p.prove(before) {
+	if !p.begin() || pairsByASearch(out.Children) {
 		return false
 	}
 	type settling struct {
@@ -93,7 +90,7 @@ func (p *provenBlocks) agree(before, out *Node, first, last int) bool {
 	}
 	var settled []settling
 	for index, window := range read.windows {
-		part, back := documentPart(out, window.next), read.parts[index].back
+		part, back := documentPart(read.doc, window.next), read.parts[index].back
 		if readDifference(asWritten(part), back, spreadAside) != "" {
 			return false
 		}
@@ -101,98 +98,142 @@ func (p *provenBlocks) agree(before, out *Node, first, last int) bool {
 			settled = append(settled, settling{node, listSpread(read)})
 		})
 	}
+	if slices.ContainsFunc(settled, func(list settling) bool { return holdsUnchanged(before, list.node) }) {
+		return false
+	}
 	for _, list := range settled {
 		setListSpread(list.node, list.spread)
 	}
-	p.spared += read.spares
 	return true
+}
+
+func pairsByASearch(blocks []*Node) bool {
+	return slices.ContainsFunc(blocks, func(block *Node) bool {
+		_, typed := typedBlock(block.Type)
+		return isWrittenAsNothing(block) || typed && slices.ContainsFunc(block.Children, isWrittenAsNothing)
+	})
+}
+
+func isWrittenAsNothing(block *Node) bool {
+	last := len(block.Children) - 1
+	if block.Type != "paragraph" || last < 0 {
+		return false
+	}
+	end := block.Children[last]
+	return (end.Type == "hardbreak" || end.Type == "text" && end.Text == "") && writtenClass(block) == blockEmptyParagraph
+}
+
+func holdsUnchanged(doc, node *Node) bool {
+	found := false
+	Walk(doc, func(held *Node) bool {
+		found = held.ID() != "" && held.ID() == node.ID() && held.Equal(node)
+		return !found
+	})
+	return found
 }
 
 func (p *provenBlocks) readWhole(doc *Node, read *WrittenReadBack) {
 	if p.begin() && read.reading.Known() && len(doc.Children) > 0 && !strings.Contains(read.Markdown, "[^") && !opensAsFrontmatter(read.Markdown, doc.Children[0]) {
-		p.blocks, p.bytes, p.cells = doc.Children, len(read.Markdown), read.reading.counts.cells
+		p.blocks, p.cells = doc.Children, read.reading.counts.cells
 	}
 }
 
 func (p *provenBlocks) readChanged(doc *Node) (changedRead, bool) {
-	read := changedRead{windows: changedFrom(p.blocks, doc.Children)}
-	unread := 0
-	for _, window := range read.windows {
-		markdown, err := renderPart(doc, window.next)
-		if err != nil || markdown == "" || strings.ContainsAny(markdown, "\x00\r") || window.next.first == 0 && opensAsFrontmatter(markdown, doc.Children[0]) {
-			return changedRead{}, false
-		}
-		part := p.held(markdown, window.next.first == 0)
-		if part.back == nil {
-			unread += len(markdown)
-		}
-		read.parts = append(read.parts, part)
-	}
-	if unread > p.spared && laidOutOf(p.rendered).halfStandsIn(changedFrom(p.start.Children, doc.Children)) {
+	start := laidOutOf(p.rendered)
+	sinceStart, ok := changedFrom(p.start.Children, doc.Children)
+	if !ok || !keepsFootnoteLabels(p.start.Children, doc.Children, sinceStart) || start.halfStandsIn(start.changedParts(sinceStart, doc.Children)) {
 		return changedRead{}, false
 	}
-	read.bytes, read.spares = p.textOf(read)
-	p.spared -= unread
-	for index := range read.parts {
-		part := &read.parts[index]
-		if part.back == nil {
-			back, counts, err := readPart(part.markdown, part.opensDocument)
-			if err != nil {
-				return changedRead{}, false
-			}
-			part.back, part.cells = back, counts.cells
+	windows, ok := changedFrom(p.blocks, doc.Children)
+	if !ok {
+		return changedRead{}, false
+	}
+	read := changedRead{doc: changedPartsAlone(p.blocks, doc, windows), windows: windows}
+	texts := make([]documentText, len(read.windows))
+	for index, window := range read.windows {
+		if texts[index], ok = p.textOf(read.doc, window.next); !ok {
+			return changedRead{}, false
 		}
-		read.cells += part.cells
+	}
+	for _, text := range texts {
+		part, err := p.part(text)
+		if err != nil {
+			return changedRead{}, false
+		}
+		read.parts, read.cells = append(read.parts, part), read.cells+part.counts.cells
 	}
 	p.read = read.parts
 	return read, true
 }
 
-// textOf answers how long the text of the document is that read is of, and how much of it an edit
-// that knows nothing would read here: all of it, or none where the operation leaves the text as it is.
-func (p *provenBlocks) textOf(read changedRead) (bytes, spares int) {
-	before := &Node{Type: p.start.Type, Attrs: p.start.Attrs, Children: p.blocks}
-	rewritten, changed := false, 0
-	bytes = p.bytes
-	for index, window := range read.windows {
-		markdown := read.parts[index].markdown
-		was, err := renderPart(before, window.old)
-		if changed += len(markdown); err != nil || was == "" {
-			bytes = 0
-		}
-		bytes, rewritten = bytes+len(markdown)-len(was), rewritten || was != markdown
+func (p *provenBlocks) textOf(doc *Node, blocks blockSpan) (documentText, bool) {
+	layout := p.rendered.Layout
+	markdown, err := renderPart(doc, blocks, layout.footnotes)
+	if err != nil || markdown == "" || strings.ContainsAny(markdown, "\x00\r") || blocks.first == 0 && opensAsFrontmatter(markdown, doc.Children[0]) {
+		return documentText{}, false
 	}
-	if bytes = max(bytes, changed); rewritten {
-		spares = bytes
+	part := documentText{doc: documentPart(doc, blocks), markdown: markdown, opens: blocks.first == 0}
+	if strings.Contains(markdown, "[^") {
+		part = part.beside(labelsBut(layout.footnoteLabels(), FootnoteDefinitionLabels(part.doc)))
 	}
-	return bytes, spares
+	return part, true
 }
 
-func (p *provenBlocks) held(markdown string, opensDocument bool) partRead {
-	for _, part := range p.read {
-		if part.opensDocument == opensDocument && part.markdown == markdown {
-			return part
+func (p *provenBlocks) part(text documentText) (partRead, error) {
+	if p != nil {
+		for _, part := range p.read {
+			if part.text.opens == text.opens && part.text.markdown == text.markdown && slices.Equal(part.text.standIns, text.standIns) {
+				return part, nil
+			}
 		}
 	}
-	return partRead{markdown: markdown, opensDocument: opensDocument}
+	return text.read()
 }
 
-func changedFrom(before, after []*Node) []changedWindow {
-	return withNeighbours(differingBlocks(before, after), len(after), func(block int) bool {
+func changedPartsAlone(before []*Node, after *Node, windows []changedWindow) *Node {
+	alone := after
+	for _, window := range windows {
+		for _, parted := range partedBlocks(window, before, after.Children) {
+			next := after.Children[parted.now]
+			small := blockOfParts(next, parted.next)
+			if !sharesFence(before[parted.was], next, small) {
+				continue
+			}
+			if alone == after {
+				alone = &Node{Type: after.Type, Attrs: after.Attrs, Children: slices.Clone(after.Children)}
+			}
+			alone.Children[parted.now] = small
+		}
+	}
+	return alone
+}
+
+func keepsFootnoteLabels(before, after []*Node, changed []changedWindow) bool {
+	var was, now []string
+	for _, stretch := range changed {
+		was = append(was, FootnoteDefinitionLabels(&Node{Children: before[stretch.old.first:stretch.old.end]})...)
+		now = append(now, FootnoteDefinitionLabels(&Node{Children: after[stretch.next.first:stretch.next.end]})...)
+	}
+	return sameLabels(was, now)
+}
+
+func changedFrom(before, after []*Node) ([]changedWindow, bool) {
+	changed, ok := differingBlocks(before, after)
+	return withNeighbours(changed, len(after), func(block int) bool {
 		return writtenClass(after[block]) != blockEmptyParagraph
-	})
+	}), ok
 }
 
 func documentPart(doc *Node, blocks blockSpan) *Node {
 	return &Node{Type: doc.Type, Attrs: doc.Attrs, Children: doc.Children[blocks.first:blocks.end]}
 }
 
-func renderPart(doc *Node, blocks blockSpan) (markdown string, err error) {
+func renderPart(doc *Node, blocks blockSpan, labels footnoteLabelSet) (markdown string, err error) {
 	defer recoverPanic(&markdown, &err, "rendering the blocks that an edit changed")
 	if len(doc.Children) < 2 {
 		return "", nil
 	}
-	r := &renderer{spanBudget: maxSpanCells}
+	r := &renderer{footnoteLabels: labels, spanBudget: maxSpanCells}
 	if blocks.first > 0 {
 		r.b.WriteString("\n\n")
 	}
@@ -205,7 +246,7 @@ func renderPart(doc *Node, blocks blockSpan) (markdown string, err error) {
 		node := doc.Children[index]
 		written := asWritten(node)
 		class := markerClass(written)
-		if holdsFootnoteDefinition(written) || !r.blockAtItsPlace(node, written, index, markers.next(class)) || r.spanBudget != maxSpanCells {
+		if !r.blockAtItsPlace(node, written, index, markers.next(class)) || r.spanBudget != maxSpanCells {
 			return "", nil
 		}
 		writes = writes || class != blockEmptyParagraph
@@ -238,29 +279,25 @@ func markersBefore(blocks []*Node, index int) listMarkers {
 
 const sharedBlockReach = 64
 
-func differingBlocks(before, after []*Node) []changedWindow {
-	var changed []changedWindow
+func differingBlocks(before, after []*Node) (changed []changedWindow, ok bool) {
 	var was, now listMarkers
 	old, next := 0, 0
 	for old < len(before) || next < len(after) {
-		skippedOld, skippedNext := 1, 1
 		if old < len(before) && next < len(after) && before[old] == after[next] {
-			if was == now {
-				old, next = old+1, next+1
-				continue
+			if was != now {
+				if class := writtenClass(after[next]); was.next(class) != now.next(class) {
+					return nil, false
+				}
 			}
-			if class := writtenClass(after[next]); was.next(class) == now.next(class) {
-				old, next = old+1, next+1
-				continue
-			}
-		} else {
-			skippedOld, skippedNext = nextSharedBlock(before[old:], after[next:])
-			was, now = markersBefore(before, old+skippedOld), markersBefore(after, next+skippedNext)
+			old, next = old+1, next+1
+			continue
 		}
-		changed = appendChanged(changed, changedWindow{blockSpan{old, old + skippedOld}, blockSpan{next, next + skippedNext}})
+		skippedOld, skippedNext := nextSharedBlock(before[old:], after[next:])
+		was, now = markersBefore(before, old+skippedOld), markersBefore(after, next+skippedNext)
+		changed = append(changed, changedWindow{blockSpan{old, old + skippedOld}, blockSpan{next, next + skippedNext}})
 		old, next = old+skippedOld, next+skippedNext
 	}
-	return changed
+	return changed, true
 }
 
 func nextSharedBlock(before, after []*Node) (skippedOld, skippedNext int) {

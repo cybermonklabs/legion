@@ -40,7 +40,7 @@ func (r WrittenReadBack) AsStored(stored *RenderedDocument) (WrittenReadBack, Te
 	if written == nil || written.Markdown == stored.Markdown {
 		return r, r.reading
 	}
-	return r, written.ReadChanges(stored.Tree, stored.Markdown, stored.Layout, written.RunsTo(stored.Tree))
+	return r, written.ReadChanges(stored, written.RunsTo(stored.Tree), nil)
 }
 
 func ReadBack(doc *Node) (*Node, error) {
@@ -357,6 +357,7 @@ func AgreeWithReadBack(before, doc *Node, first, last int, halves bool, kept *Wr
 		return true
 	})
 	staleBefore := sync.OnceValues(func() (map[string]bool, bool) { return staleSpreads(before) })
+	settled := false
 	spreadDifferences(out, back, first, last, func(node, read *Node) {
 		id := node.ID()
 		if previous, ok := held[id]; ok && previous.Equal(node) {
@@ -364,8 +365,12 @@ func AgreeWithReadBack(before, doc *Node, first, last int, halves bool, kept *Wr
 				return
 			}
 		}
+		settled = true
 		setListSpread(node, listSpread(read))
 	})
+	if kept != nil && !settled && readDifference(asWritten(out), back, skip{}) == "" {
+		kept.proven.readWhole(out, kept)
+	}
 	return out
 }
 
