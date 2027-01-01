@@ -40,6 +40,7 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
   resolveIssue: (client) => client.resolveIssue("owner/repo#1", AT),
   listIssuePage: (client) => client.listIssuePage({}, { limit: 1, offset: 0 }, AT),
   listAllIssues: (client) => client.listAllIssues({}, AT),
+  projectIssues: (client) => client.projectIssues("DSP", "todo"),
   listProjectArtifacts: (client) => client.listProjectArtifacts("DSP", false, AT),
   listProjectDocuments: (client) => client.listProjectDocuments("DSP", { reference: "notes.md" }),
   listIssueArtifacts: (client) => client.listIssueArtifacts("DSP-1", AT),
@@ -255,12 +256,6 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
     client.writeNodeState("DSP-1", "lens/lens-1", { state: "proposed", actor }),
   settleNode: (client) => client.settleNode("DSP-1", "lens/lens-1", { actor }),
   issueProposed: (client) => client.issueProposed("DSP-1"),
-  convertPremortem: (client) =>
-    client.convertPremortem("DSP-1", "premortem-md", {
-      prevented_by: [{ risk: 0, checks: [], reason: "No check covers it." }],
-      dry_run: true,
-      actor,
-    }),
   listSteps: (client) => client.listSteps("DSP-1"),
   listIssueSubscribers: (client) => client.listIssueSubscribers("DSP-1"),
   listFinishedIssues: (client) =>

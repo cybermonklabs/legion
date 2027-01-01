@@ -89,8 +89,6 @@ import type {
   PointerInput,
   PointerWritten,
   PostHistoryRead,
-  PremortemConvertInput,
-  PremortemReport,
   RecordCheckResultInput,
   RelatedCheckInput,
   RequestKeyReceived,
@@ -162,6 +160,7 @@ import {
   type AskWriteV2,
   type CredentialPendingRow,
   type FinishedIssue,
+  type IssueListItemV2,
   type IssueTreeRead,
   type MeInbox,
   type MergeBotShadowV2,
@@ -1918,6 +1917,14 @@ export class DispatchClient {
     throw new ProjectDocumentsMovedError(project);
   }
 
+  async projectIssues(project: string, status: string): Promise<readonly IssueListItemV2[]> {
+    return this.#everyRow<IssueListItemV2>(
+      ["api", "v2", "projects", project, "issues"],
+      ({ key }) => key,
+      { status }
+    );
+  }
+
   async projectArtifact(
     project: string,
     input: CreateArtifactInput,
@@ -3400,27 +3407,6 @@ export class DispatchClient {
 
   async issueProposed(issue: string): Promise<IssueProposed> {
     return this.#json("GET", ["api", "v1", "issues", await this.#resolveIssue(issue), "proposed"]);
-  }
-
-  async convertPremortem(
-    issue: string,
-    slug: string,
-    input: PremortemConvertInput
-  ): Promise<WithWriteRecipients<PremortemReport>> {
-    return this.#write(
-      "POST",
-      [
-        "api",
-        "v1",
-        "issues",
-        await this.#resolveIssue(issue),
-        "artifacts",
-        slug,
-        "premortem-convert",
-      ],
-      WRITE_ROWS.convertPremortem,
-      input
-    );
   }
 
   async listSteps(

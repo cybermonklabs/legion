@@ -309,8 +309,6 @@ func TestEveryContentWriteRefusesACountNoReadPrinted(t *testing.T) {
 	routes := []countRoute{
 		{name: "an edit batch at /api/v1", method: http.MethodPost, document: spec, path: "/api/v1/artifacts/" + spec + "/edits", body: insert},
 		{name: "an edit batch at /api/v2", method: http.MethodPost, document: spec, operation: "/api/v2/artifacts/{id}/edits", path: "/api/v2/artifacts/" + spec + "/edits", body: insert},
-		{name: "an edit batch by an issue document's slug", method: http.MethodPost, document: notes.ID, path: "/api/v1/issues/" + issueKey + "/artifacts/" + notes.Slug + "/edits", body: insert},
-		{name: "an edit batch by a project document's slug", method: http.MethodPost, document: project.ID, path: "/api/v1/projects/TEST/artifacts/" + project.Slug + "/edits", body: insert},
 		{name: "an upload over an issue document at /api/v1", method: http.MethodPost, document: notes.ID, path: "/api/v1/issues/" + issueKey + "/artifacts", body: upload("notes.md", "Notes.")},
 		{name: "an upload over an issue document at /api/v2", method: http.MethodPost, document: notes.ID, operation: "/api/v2/issues/{key}/artifacts", path: "/api/v2/issues/" + issueKey + "/artifacts", body: upload("notes.md", "Notes.")},
 		{name: "an upload over a project document at /api/v1", method: http.MethodPost, document: project.ID, path: "/api/v1/projects/TEST/artifacts", body: upload("project-notes.md", "Project notes.")},

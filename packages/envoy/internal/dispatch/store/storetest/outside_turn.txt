@@ -35,7 +35,6 @@ internal/dispatch/api/delivery.(*GateReader).recordTaskCarry
 internal/dispatch/api/delivery.(*GateReader).returnTaskHead
 internal/dispatch/api/delivery.(*GateReader).settleMergedJoinedInputs
 internal/dispatch/api/delivery.(*checkStatesSettler).publish
-internal/dispatch/api/documents.(*Server).convertPremortemRoute
 internal/dispatch/api/going.(*Server).keepUnchangedGoingUndo
 internal/dispatch/api/inbox.(*Server).dismissInboxThreads
 internal/dispatch/api/inbox.(*Server).markInboxReadThreads

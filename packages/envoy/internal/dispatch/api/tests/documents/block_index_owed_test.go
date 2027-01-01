@@ -4,6 +4,7 @@ package documents_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -15,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -23,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -164,16 +167,28 @@ func TestThePremortemConversionRefusesAnOwedSpecsCheck(t *testing.T) {
 	rig := testserver.NewOwedSpecRig(t)
 	capture := apitest.ReadPremortemCapture(t)
 	document := apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+rig.Issue, "graph-premortem.md", capture.Document.Markdown)
-	convert := func(check string, dryRun bool) *httptest.ResponseRecorder {
-		entries := make([]map[string]any, 0, 11)
+	convert := func(check string, dryRun bool) (documents.PremortemReport, error) {
+		entries := make([]documents.PremortemEntry, 0, 11)
 		for risk := range 11 {
 			checks := []string{}
 			if risk == 0 {
 				checks = []string{check}
 			}
-			entries = append(entries, map[string]any{"risk": risk, "checks": checks, "reason": fmt.Sprintf("Risk %d's checks.", risk)})
+			entries = append(entries, documents.PremortemEntry{Risk: risk, Checks: checks, Reason: fmt.Sprintf("Risk %d's checks.", risk)})
 		}
-		return rig.Post("/artifacts/"+document.Artifact.Slug+"/premortem-convert", map[string]any{"prevented_by": entries, "dry_run": dryRun}, "alice")
+		return apitest.PremortemConversion{
+			Database: rig.Database.Pool,
+			Issue:    rig.Issue, Slug: document.Artifact.Slug, Entries: entries, DryRun: dryRun,
+		}.Run(context.Background())
+	}
+	requireNoCheck := func(name, address string) {
+		t.Helper()
+		_, err := convert(address, true)
+		var mapError *documents.PremortemMapError
+		var owed *apicode.Refused
+		if !errors.As(err, &mapError) || errors.As(err, &owed) || mapError.Entry != 1 || !strings.Contains(err.Error(), address) {
+			t.Fatalf("%s is refused %v, want entry 1 refused for naming no check at %s", name, err, address)
+		}
 	}
 	storeCounts := func() (counts [2]int) {
 		t.Helper()
@@ -185,22 +200,28 @@ func TestThePremortemConversionRefusesAnOwedSpecsCheck(t *testing.T) {
 	}
 	stored := storeCounts()
 	for _, dryRun := range []bool{true, false} {
-		name := fmt.Sprintf("a conversion with dry_run %t whose risk 0 names the owed version's check k1", dryRun)
-		if text := rig.RequireOwed(name, convert(rig.Address("k1"), dryRun)).Error; !strings.HasPrefix(text, "prevented_by entry 1 (risk 0): ") {
-			t.Fatalf("%s: the 409 reads %q, want it naming entry 1 and risk 0", name, text)
+		name := fmt.Sprintf("a conversion with dry run %t whose risk 0 names the owed version's check k1", dryRun)
+		_, err := convert(rig.Address("k1"), dryRun)
+		var owed *apicode.Refused
+		if !errors.As(err, &owed) || owed.Code != apicode.BlockIndexOwed || owed.RetryAfter != int(docs.BlockIndexReconcileInterval/time.Second) ||
+			!strings.HasPrefix(err.Error(), "prevented_by entry 1 (risk 0): ") || !graphstoretest.NamesAsAWord(err.Error(), rig.Spec, strconv.Itoa(rig.Owed)) {
+			t.Fatalf("%s is refused %v, want %s of version %d of %s, naming entry 1 and risk 0", name, err, apicode.BlockIndexOwed, rig.Owed, rig.Spec)
 		}
 		if after := storeCounts(); after != stored {
 			t.Fatalf("%s left %v nodes and tuples, want the %v it found", name, after, stored)
 		}
 	}
-	apitest.RequireRefusedNaming(t, "a conversion whose risk 0 names the owed version's decision d1", convert(rig.Address("d1"), true), http.StatusBadRequest, "ARTIFACT_INPUT")
+	requireNoCheck("a conversion whose risk 0 names the owed version's decision d1", rig.Address("d1"))
 
 	rig.Reconcile()
-	report := apitest.DecodeBody[documents.PremortemReport](t, apitest.WantStatus(t, "a conversion naming k1 once indexed", convert(rig.Address("k1"), true), http.StatusOK))
+	report, err := convert(rig.Address("k1"), true)
+	if err != nil {
+		t.Fatalf("a conversion naming k1 once indexed: %v", err)
+	}
 	if len(report.Risks) == 0 || !slices.Equal(report.Risks[0].PreventedBy, []string{rig.Address("k1")}) {
 		t.Fatalf("the dry run once indexed answers %+v, want risk 0 prevented by k1 at %s", report.Risks, rig.Address("k1"))
 	}
-	apitest.RequireRefusedNaming(t, "a conversion naming d2 once indexed", convert(rig.Address("d2"), true), http.StatusBadRequest, "ARTIFACT_INPUT")
+	requireNoCheck("a conversion naming d2 once indexed", rig.Address("d2"))
 }
 
 func TestTheLensReadReadsAnOwedSpecsDecisionAndRefusesItsOtherBlocks(t *testing.T) {

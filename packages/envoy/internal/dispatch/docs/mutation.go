@@ -502,7 +502,7 @@ func (s *Service) qualifyPlacementRetries(ctx context.Context, tx pgx.Tx, artifa
 			}
 			if HasTableAnchorMutation(retry.ops) {
 				_, checkErr := runBatch(newBatchTree(retry.batch.beforeTree), retry.ops, func(current *batchTree, operation model.EditOp) error {
-					if precondition == nil {
+					if !precondition.ChecksContent() {
 						return s.validateTableEditAnchors(ctx, artifactID, current, operation)
 					}
 					_, _, checkErr := s.prevalidateTableEditAnchor(ctx, artifactID, current, operation)
@@ -512,7 +512,7 @@ func (s *Service) qualifyPlacementRetries(ctx context.Context, tx pgx.Tx, artifa
 					return checkErr
 				}
 			}
-			if precondition != nil {
+			if precondition.ChecksContent() {
 				if _, checkErr := checkEditPrecondition(cmp.Or(write.asRead, before), *precondition); checkErr != nil {
 					return checkErr
 				}
@@ -520,6 +520,11 @@ func (s *Service) qualifyPlacementRetries(ctx context.Context, tx pgx.Tx, artifa
 				start.asRead = write.asRead
 				if _, checkErr := requirePreconditionCoverage(start, retry.ops, *precondition, retry.batch.before, working); checkErr != nil {
 					return checkErr
+				}
+			}
+			if precondition.RefusesUnquotedRemoval() {
+				if _, checkErr := runBatch(newBatchTree(retry.batch.beforeTree), retry.ops, refuseUnquotedRemoval, retry.batch.before, nil, working); checkErr != nil {
+					return namingFittingTokens(checkErr, retry.batch.beforeTree, retry.ops, working)
 				}
 			}
 			if dropped := droppedAskBlocks(retry.batch.beforeTree, retry.batch.tree); len(dropped) > 0 {
@@ -2045,7 +2050,7 @@ func (s *Service) ApplyOps(ctx context.Context, artifactID string, ops []model.E
 	}
 	working := s.stillWorkingIn(ctx)
 	if !precondition.ChecksContent() {
-		return s.applyOpsUnconditional(ctx, artifactID, ops, actor, working)
+		return s.applyOpsUnconditional(ctx, artifactID, ops, actor, precondition, working)
 	}
 	if _, err := s.joinLiveWrite(ctx, ledgerFrom(ctx), artifactID); err != nil {
 		return EditOutcome{}, err
@@ -2282,7 +2287,7 @@ func (w *batchWrite) answer(ctx context.Context, err error) (EditOutcome, error)
 	return w.outcome, nil
 }
 
-func (s *Service) applyOpsUnconditional(ctx context.Context, artifactID string, ops []model.EditOp, actor model.Actor, working stillWorking) (EditOutcome, error) {
+func (s *Service) applyOpsUnconditional(ctx context.Context, artifactID string, ops []model.EditOp, actor model.Actor, precondition *model.EditPrecondition, working stillWorking) (EditOutcome, error) {
 	if len(ops) == 0 {
 		token, err := s.currentToken(ctx, artifactID)
 		if err != nil {
@@ -2290,7 +2295,7 @@ func (s *Service) applyOpsUnconditional(ctx context.Context, artifactID string, 
 		}
 		return EditOutcome{Token: token}, nil
 	}
-	write := batchWrite{ops: ops, working: working}
+	write := batchWrite{ops: ops, precondition: precondition, working: working}
 	err := s.applyLiveOperation(ctx, artifactID, actor, write.options(), func(doc *crdt.Doc, current pmdoc.ValidDocument, previous func() (*pmdoc.RenderedDocument, error), transact func(func(*crdt.Transaction))) error {
 		fragment := doc.GetXmlFragment(fragmentName)
 		since := authoredClock(ctx, artifactID, doc)
@@ -2300,7 +2305,7 @@ func (s *Service) applyOpsUnconditional(ctx context.Context, artifactID string, 
 		}
 		tree := start.node
 		stamped := stampAskBlockIDs(tree)
-		if write.batch, err = s.applyOperations(ctx, artifactID, start, ops, working); err != nil {
+		if write.batch, err = s.applyOperations(ctx, artifactID, start, ops, precondition, working); err != nil {
 			return err
 		}
 		if write.outcome, write.valid, write.written, err = s.finishBatch(ctx, artifactID, write.batch, len(ops), dropperOf(ctx, actor), previous, working); err != nil {

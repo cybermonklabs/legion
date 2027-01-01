@@ -1140,7 +1140,7 @@ func issueRecordWrites() []issueRecordWrite {
 		},
 		{
 			name: "the role holders", refusal: "ROLE_HOLDER_FORBIDDEN",
-			path: func(issue string) string { return "/api/v1/issues/" + issue + "/role-holders" },
+			path: func(issue string) string { return "/api/v2/issues/" + issue + "/role-holder-set" },
 			body: func(actor map[string]any) map[string]any { return map[string]any{"holders": holders, "actor": actor} },
 			landed: func(t *testing.T, handler http.Handler, issue string) {
 				t.Helper()

@@ -162,18 +162,21 @@ var (
 )
 
 type issueListV2Query struct {
+	core.AsOfQuery      `dispatch:"private"`
 	core.IssueFiltersV2 `dispatch:"private"`
 	Project             []string `query:"project"`
 	Ref                 *string  `query:"ref"`
 }
 
 type projectIssuesV2Query struct {
+	core.AsOfQuery      `dispatch:"private"`
 	core.IssueFiltersV2 `dispatch:"private"`
 }
 
 type IssueReadV2Query struct {
-	Include []string `query:"include,comma" enum:"blocks,comment_count,open_asks,children,progress,design_gates,reach,referenced_by_count,legion,blocker_evidence,plan_needs,pull_request,approval_gate,conversation_nodes"`
-	Exclude []string `query:"exclude,comma" enum:"artifacts"`
+	core.AsOfQuery `dispatch:"private"`
+	Include        []string `query:"include,comma" enum:"blocks,comment_count,open_asks,children,progress,design_gates,reach,referenced_by_count,legion,blocker_evidence,plan_needs,pull_request,approval_gate,conversation_nodes"`
+	Exclude        []string `query:"exclude,comma" enum:"artifacts"`
 }
 
 type IssueReadV2 struct {
@@ -318,11 +321,6 @@ type IssueDecisionsV2 struct {
 	Document                         *string               `json:"document"`
 	OpenQuestions                    *[]displaymodel.AskV2 `json:"open_questions,omitempty"`
 	Entries                          *[]decisionEntry      `json:"entries,omitempty"`
-}
-
-type keepDecisionStateInput struct {
-	State      string `json:"state"`
-	TextSHA256 string `json:"text_sha256" required:"true"`
 }
 
 type issueReferencesV2Query struct {
@@ -487,7 +485,7 @@ func (s *Server) listIssuesV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	query := core.V2Query[issueListV2Query](r)
-	if issueListContinuationRefused(w, r, query.IssueFiltersV2) {
+	if core.RefuseIssueListAtCut(w, r, query.IssueFiltersV2) || issueListContinuationRefused(w, r, query.IssueFiltersV2) {
 		return
 	}
 	projects := make([]string, 0, len(query.Project))
@@ -518,7 +516,7 @@ func (s *Server) listProjectIssuesV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	filters := core.V2Query[projectIssuesV2Query](r).IssueFiltersV2
-	if issueListContinuationRefused(w, r, filters) {
+	if core.RefuseIssueListAtCut(w, r, filters) || issueListContinuationRefused(w, r, filters) {
 		return
 	}
 	s.AnswerIssueListV2(w, r, viewer, []string{key}, nil, filters, core.RequestKeyLogin(caller, human))
@@ -620,55 +618,6 @@ func (s *Server) getIssueCoverageV2(w http.ResponseWriter, r *http.Request) {
 	}
 	trees.Resolve()
 	core.WriteJSON(w, http.StatusOK, coverage)
-}
-
-func (s *Server) putDecisionStateV2(w http.ResponseWriter, r *http.Request) {
-	if !core.DecodedWriteSchema(r) {
-		s.UnderDecodedWriteSchema(w, r, s.putDecisionStateV2)
-		return
-	}
-	actor, ok := s.ActingPerson(w, r)
-	if !ok {
-		return
-	}
-	key, blockID := r.PathValue("key"), r.PathValue("block_id")
-	if !s.RequireIssueV2(w, r, key) {
-		return
-	}
-	body := core.V2Body[keepDecisionStateInput](r)
-	if body.TextSHA256 == "" {
-		core.WriteError(w, r, apicode.InvalidKeep, "text_sha256 is the text_sha256 the decision was read at")
-		return
-	}
-	document, decision, onNode, err := s.issueDecisionOf(r.Context(), actor, key, blockID)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	if refusal := core.ArtifactDeletedError(document); refusal != nil {
-		s.WriteHandlerError(w, r, refusal)
-		return
-	}
-	if decision.TextSHA256 != body.TextSHA256 {
-		core.WriteError(w, r, apicode.DecisionChanged,
-			"the decision changed since it was read; read it again and keep what it says now")
-		return
-	}
-	if kept := decision.Kept; kept != nil {
-		present := body
-		present.TextSHA256 = kept.TextSHA256
-		keeper := apiform.SetBy(apiform.IdentityOf(model.Actor{Kind: "user", ID: kept.KeptBy}))
-		if apiform.ChangesNothing(body, present, keeper, apiform.IdentityOf(actor)) {
-			core.WriteJSON(w, http.StatusOK, *kept)
-			return
-		}
-	}
-	keep, err := s.WriteDecisionKeep(r.Context(), actor, document, decision, onNode)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	core.WriteJSON(w, http.StatusOK, keep)
 }
 
 func issueReferencesV2ETag(relations string, answer core.Page[referenceRowV2]) (string, error) {

@@ -19,6 +19,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
@@ -350,16 +351,19 @@ func (s *referencesAccessSeeder) seedAccess() {
 	s.lensOnHiddenResult()
 
 	s.write("retired document converted into a lens of R", false, func() {
-		converted := s.send("convert R's pre-mortem", http.MethodPost,
-			"/api/v1/issues/"+s.world.keys["R"]+"/artifacts/"+s.id("retired document")+"/premortem-convert",
-			map[string]any{"prevented_by": []map[string]any{{"risk": 0, "checks": []string{}, "reason": "No check covers it."}}}, http.StatusOK)
-		s.holdAddress("lens of R", stringField(s.t, objectField(s.t, converted, "lens"), "address"))
-		risks, _ := converted["risks"].([]any)
-		if len(risks) != 1 {
-			s.t.Fatalf("the conversion of R's pre-mortem wrote the risks %v, want one", risks)
+		converted, err := PremortemConversion{
+			Database: s.database,
+			Issue:    s.world.keys["R"], Slug: s.id("retired document"),
+			Entries: []documents.PremortemEntry{{Risk: 0, Checks: []string{}, Reason: "No check covers it."}},
+		}.Run(s.t.Context())
+		if err != nil {
+			s.t.Fatalf("convert R's pre-mortem: %v", err)
 		}
-		risk, _ := risks[0].(map[string]any)
-		s.holdAddress("risk of R", stringField(s.t, risk, "address"))
+		if len(converted.Risks) != 1 {
+			s.t.Fatalf("the conversion of R's pre-mortem wrote the risks %+v, want one", converted.Risks)
+		}
+		s.holdAddress("lens of R", *converted.Lens.Address)
+		s.holdAddress("risk of R", *converted.Risks[0].Address)
 	})
 	s.lens("lens of P", true, "P6", map[string]any{"findings": []string{"The finding of P."}})
 	s.write("risk of P", true, func() {
@@ -1010,10 +1014,10 @@ func (w *ReferencesAccessWorld) Reads() []ReferencesAccessRead {
 			from, to string
 			readable bool
 		}{{"crossing", "X's spec", true}, {"pointers", "notes of P", false}, {"notes of P", "pointers", false}} {
-			send(both, ReferencesAccessRead{
+			send([]string{"v2"}, ReferencesAccessRead{
 				Name: "block-links from=" + pair.from + " to=" + pair.to, Of: "links of " + pair.from + " to " + pair.to,
 				Path:     "block-links?" + url.Values{"from": {w.address(pair.from)}, "to": {w.address(pair.to)}}.Encode(),
-				Readable: pair.readable, FirstReaderStatus: http.StatusOK,
+				Readable: pair.readable, FirstReaderStatus: http.StatusOK, FirstReaderTagged: true,
 			}, true, true)
 		}
 		for offset := 0; offset <= w.full.windows; offset++ {

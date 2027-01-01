@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 )
@@ -369,17 +370,16 @@ func TestAReplyToADirectMessageComesFromTheSessionThatReplacedItsRecipient(t *te
 		rig.Listener.Replace(replaced, successor)
 		rig.Listener.Hold()
 
-		read := func() *httptest.ResponseRecorder {
-			return apitest.BearerRequest(t, rig.Handler, http.MethodGet, "/api/v2/messages/"+message.ID+"?session="+successor, nil)
+		read := func(version string) *httptest.ResponseRecorder {
+			return apitest.BearerRequest(t, rig.Handler, http.MethodGet, "/api/"+version+"/messages/"+message.ID+"?session="+successor, nil)
 		}
 		for what, response := range map[string]*httptest.ResponseRecorder{
 			"the successor's reply to the direct message":           rig.ReplyMessage(t, message, successor, map[string]any{"body": "Rebuilt."}, false),
 			"the successor's reply to the mention":                  rig.ReplyComment(t, mention, successor, map[string]any{"body": "Done."}),
 			"the successor's reply to the direct message on api/v2": rig.ReplyMessageV2(t, message, successor, map[string]any{"body": "Rebuilt."}),
 			"the successor's reply to the mention on api/v2":        rig.ReplyCommentV2(t, mention, successor, map[string]any{"body": "Done."}),
-			"the successor's read of the direct thread":             read(),
-			"the successor's read of the direct thread on api/v2": apitest.BearerRequest(t, rig.Handler, http.MethodGet,
-				"/api/v2/messages/"+message.ID+"?session="+successor, nil),
+			"the successor's read of the direct thread":             read("v1"),
+			"the successor's read of the direct thread on api/v2":   read("v2"),
 		} {
 			unreadSuccessorsNamingNoRecipient(t, what+" with the successor read pending", response, replaced)
 		}
@@ -388,8 +388,14 @@ func TestAReplyToADirectMessageComesFromTheSessionThatReplacedItsRecipient(t *te
 		}
 
 		rig.Listener.Release()
-		if response := read(); response.Code != http.StatusOK {
-			t.Fatalf("the successor's read of the direct thread once the listener answers: status=%d body=%s, want 200", response.Code, response.Body.String())
+		for _, version := range []string{"v1", "v2"} {
+			response := read(version)
+			if response.Code != http.StatusOK {
+				t.Fatalf("the successor's %s read of the direct thread once the listener answers: status=%d body=%s, want 200", version, response.Code, response.Body.String())
+			}
+			if named := replacedSessionIn(t, response); named != replaced {
+				t.Fatalf("the successor's %s read names the replaced session %q, want %s", version, named, replaced)
+			}
 		}
 	})
 }
@@ -484,6 +490,13 @@ func TestASuccessorsReplyIsHeldToThePrincipalTheListenerNamesIt(t *testing.T) {
 	}
 }
 
+func replacedSessionIn(t *testing.T, response *httptest.ResponseRecorder) string {
+	t.Helper()
+	return apitest.DecodeBody[struct {
+		ReplacedSession string `json:"replaced_session"`
+	}](t, response).ReplacedSession
+}
+
 func TestAnAuthorizedControllerCanReadItsRoleCommentAfterTheAttemptSettles(t *testing.T) {
 	t.Parallel()
 	listener := apitest.NewRoleRouteListener(t)
@@ -500,9 +513,21 @@ func TestAnAuthorizedControllerCanReadItsRoleCommentAfterTheAttemptSettles(t *te
 	answer := apitest.LiveNamedToken(caller.Jkt)
 	answer.Session = current
 	brokered.Broker.Says(token, answer)
-	path := "/api/v1/comments/" + comment.ID + "?" + (url.Values{
-		"delivery_session": {current}, "delivery_target": {"role:" + role}, "delivery_attempt": {"1"},
-	}).Encode()
+	read := func(version string) *httptest.ResponseRecorder {
+		t.Helper()
+		path := "/api/" + version + "/comments/" + comment.ID + "?" + (url.Values{
+			"delivery_session": {current}, "delivery_target": {"role:" + role}, "delivery_attempt": {"1"},
+		}).Encode()
+		return brokered.Serve(caller.Presenting(t, http.MethodGet, path, token, nil))
+	}
+	requireRetryable := func(when string) {
+		t.Helper()
+		for _, version := range []string{"v1", "v2"} {
+			if response := read(version); response.Code != http.StatusServiceUnavailable {
+				t.Errorf("the controller's %s read %s returned %d, want a retryable 503", version, when, response.Code)
+			}
+		}
+	}
 
 	setState := func(state string) {
 		t.Helper()
@@ -512,32 +537,28 @@ func TestAnAuthorizedControllerCanReadItsRoleCommentAfterTheAttemptSettles(t *te
 		}
 	}
 	setState("pending")
-	pending := brokered.Serve(caller.Presenting(t, http.MethodGet, path, token, nil))
-	if pending.Code != http.StatusServiceUnavailable {
-		t.Errorf("the controller's read during settlement returned %d, want a retryable 503", pending.Code)
-	}
+	requireRetryable("during settlement")
 
 	setState("sent")
-	notRecorded := brokered.Serve(caller.Presenting(t, http.MethodGet, path, token, nil))
-	if notRecorded.Code != http.StatusServiceUnavailable {
-		t.Errorf("the controller's read before the handover record returned %d, want a retryable 503", notRecorded.Code)
-	}
+	requireRetryable("before the handover record")
 
 	listener.Claim(role, "ses_role_later", true)
-	moved := brokered.Serve(caller.Presenting(t, http.MethodGet, path, token, nil))
-	if moved.Code != http.StatusServiceUnavailable {
-		t.Errorf("the controller's read during a second claim returned %d, want a retryable 503", moved.Code)
-	}
+	requireRetryable("during a second claim")
 	listener.Claim(role, current, true)
 	listener.ReplaceAs(original, current, "named:"+apitest.BrokerTestProject+":"+apitest.BrokerTestPerson)
-	ready := brokered.Serve(caller.Presenting(t, http.MethodGet, path, token, nil))
-	if ready.Code != http.StatusOK {
-		t.Fatalf("the controller's read after settlement returned %d: %s", ready.Code, ready.Body)
-	}
-	read := apitest.DecodeBody[core.CommentReadForTest](t, ready)
-	if read.ReplacedSession != original || len(read.Comment.Deliveries) != 1 ||
-		read.Comment.Deliveries[0].SessionID == nil || *read.Comment.Deliveries[0].SessionID != original {
-		t.Fatalf("read named predecessor %q and deliveries %+v, want the original recipient %s", read.ReplacedSession, read.Comment.Deliveries, original)
+	for _, version := range []string{"v1", "v2"} {
+		ready := read(version)
+		if ready.Code != http.StatusOK {
+			t.Fatalf("the controller's %s read after settlement returned %d: %s", version, ready.Code, ready.Body)
+		}
+		stored := apitest.DecodeBody[core.CommentReadForTest](t, ready).Comment
+		if version == "v2" {
+			stored = apitest.DecodeBody[displaymodel.ShapedComment](t, ready)
+		}
+		if named := replacedSessionIn(t, ready); named != original || len(stored.Deliveries) != 1 ||
+			stored.Deliveries[0].SessionID == nil || *stored.Deliveries[0].SessionID != original {
+			t.Fatalf("the %s read named predecessor %q and deliveries %+v, want the original recipient %s", version, named, stored.Deliveries, original)
+		}
 	}
 }
 

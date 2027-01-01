@@ -299,7 +299,9 @@ func answerOn(route core.ApiRouteForTest, code apicode.Code) (int, string) {
 // its own tables, ownerlessV1Requests' and the route tour's steps of /comments/{id}, goes unsent.
 // Each request first answers 2xx as it is made, for a comment on an issue, and each read answers
 // each control as before, with its own word, under the route's own credential and under each
-// credential below that is no refusal's. Then the post's id and the reply's are each sent under:
+// credential below that is no refusal's, also at a time after the fixture was written where it
+// takes as_of, but for a read with include=blocks, refused 400 AS_OF_NOT_SERVED at that time. Then
+// the post's id and the reply's are each sent under:
 //   - the route's own credential, a person's (a personal token holding the person scope, as a
 //     bearer, where the route refuses a cookie) and a broker-issued token of the session the post
 //     mentions that names no project, each refused 403 THREAD_FORBIDDEN, each write under an
@@ -624,7 +626,7 @@ func (thread ownerlessThread) requireReferenceReadsSkipIt(t *testing.T) {
 		for path, cites := range map[string]bool{
 			"/api/v1" + issueRefs: true, "/api/v2" + issueRefs + "?relation=linked_from": true,
 			"/api/v2" + issueRefs + "?relation=links": false, "/api/v2" + issueRefs + "?relation=members": false,
-			"/api/v1" + documentRefs: true, "/api/v2" + documentRefs + "?direction=in": true, "/api/v2" + documentRefs + "?direction=out": false,
+			"/api/v2" + documentRefs + "?direction=in": true, "/api/v2" + documentRefs + "?direction=out": false,
 		} {
 			references := readTreesAs(thread.handler, path, reader.request)
 			requireNoOwnerlessText(t, path+" as "+reader.name, references)

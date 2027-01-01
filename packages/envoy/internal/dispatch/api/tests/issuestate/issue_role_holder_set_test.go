@@ -138,8 +138,8 @@ func TestRoleHolderSetClearsASessionTheFoldHides(t *testing.T) {
 	}
 }
 
-// role-holder-set folds to one session per role, so a role named twice is refused 400, as the
-// /api/v1 route refuses it (its shape's oneSessionPerRole on). Control: the shape with
+// role-holder-set folds to one session per role, so a role named twice is refused 400
+// (its shape's oneSessionPerRole on). Control: the shape with
 // oneSessionPerRole off takes the doubled role.
 func TestRoleHolderSetRefusesADoubledRole(t *testing.T) {
 	t.Parallel()

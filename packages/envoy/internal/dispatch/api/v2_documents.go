@@ -13,14 +13,15 @@ func (s *server) requestArtifactApprovalV2(w http.ResponseWriter, r *http.Reques
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	covered := documents.CoveredDocumentOf(document)
 	written := s.askRoutes().NewWritten(r)
-	status, answer, answered := (&documents.Server{Server: s.Server}).RequestApproval(w, r, core.V2Body[documents.ApprovalRequestInput](r), &document, written.ReadBack)
+	status, answer, answered := (&documents.Server{Server: s.Server}).RequestApproval(w, r, core.V2Body[documents.ApprovalRequestInput](r), &covered, written.ReadBack)
 	if !answered {
 		return
 	}
 	reply := documents.ApprovalRequestV2{
 		ArtifactID: answer.ArtifactID, Version: answer.Version, Approval: answer.Approval,
-		Coverage: answer.Coverage, CoverageUnread: answer.CoverageUnread,
+		Coverage: answer.Coverage, CoverageUnread: answer.CoverageUnread, SpecForm: answer.SpecForm,
 	}
 	if answer.Ask != nil {
 		ask, err := written.Row(r)

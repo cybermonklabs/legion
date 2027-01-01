@@ -96,12 +96,10 @@ func (s *server) keyedWrites(mounted core.ApiRoute, handler http.HandlerFunc) ht
 			}
 		}
 		if prepared == nil {
-			invocation, invocationErr := parseInvocation(r)
-			if invocationErr != nil {
-				s.RefuseKeyed(w, r, route, invocationErr, nil)
+			var parsed bool
+			if r, parsed = s.withParsedInvocation(w, r, route); !parsed {
 				return
 			}
-			r = withInvocation(r, invocation)
 		}
 		if route.Unkeyed && invocationOf(r) != nil {
 			route = base
@@ -359,17 +357,24 @@ func preparedKeyedRequestOf(r *http.Request) *preparedKeyedRequest {
 	return prepared
 }
 
+func (s *server) withParsedInvocation(w http.ResponseWriter, r *http.Request, route core.KeyedRoute) (*http.Request, bool) {
+	invocation, err := parseInvocation(r)
+	if err != nil {
+		s.RefuseKeyed(w, r, route, err, nil)
+		return r, false
+	}
+	return withInvocation(r, invocation), true
+}
+
 type keyedRequestInspector func(r *http.Request, discarded bool) (established bool, refusal error)
 
 func (s *server) prepareKeyedRequest(
 	w http.ResponseWriter, r *http.Request, mounted *core.ApiRoute, wildcards []string, route core.KeyedRoute, inspect keyedRequestInspector,
 ) (*http.Request, *preparedKeyedRequest, bool) {
-	invocation, err := parseInvocation(r)
-	if err != nil {
-		s.RefuseKeyed(w, r, route, err, nil)
+	r, parsed := s.withParsedInvocation(w, r, route)
+	if !parsed {
 		return r, nil, false
 	}
-	r = withInvocation(r, invocation)
 	key, present, err := core.RequestKeyHeader(r)
 	switch {
 	case !present:

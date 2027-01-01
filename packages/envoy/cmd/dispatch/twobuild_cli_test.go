@@ -309,7 +309,16 @@ func requireCLIRoundTrip(t *testing.T, cli cliBuild, server, other *dispatchProc
 	readBack("dispatch artifact", "/api/v1/issues/"+issueKey+"/artifacts/notes.md/text", "Notes "+word)
 
 	edited := "The first line, edited on the other build."
-	other.call(t, http.MethodPost, "/api/v1/issues/"+issueKey+"/artifacts/spec/edits",
+	var specs struct {
+		Items []struct {
+			ID string `json:"id"`
+		} `json:"items"`
+	}
+	getJSON(t, other, "/api/v2/issues/"+issueKey+"/artifacts?slug=spec", &specs)
+	if len(specs.Items) != 1 {
+		t.Fatalf("the %s lists %d documents of %s at the slug spec, want one", otherName, len(specs.Items), issueKey)
+	}
+	other.call(t, http.MethodPost, "/api/v2/artifacts/"+specs.Items[0].ID+"/edits",
 		jsonBody(t, map[string]any{"ops": []map[string]string{{"op": "replace", "find": "The first line.", "with": edited}}}), http.StatusOK)
 	if read := run("doc-read", "--issue", issueKey); !strings.Contains(read.stdout, edited) {
 		t.Fatalf("dispatch doc-read --issue %s does not show the edit the %s made, %q:\n%s", issueKey, otherName, edited, read)

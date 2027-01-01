@@ -138,10 +138,10 @@ def _source_read(source, problem, *, blind_gate):
         if not blind_gate:
             raise
         status = getattr(error, "status", None)
-        if type(status) is int and 100 <= status <= 599:
+        if status != 200 and type(status) is int and 100 <= status <= 599:
             raise with_diagnostics(SetRefused(f"{source}: {problem} (HTTP {status})"),
                                    Diagnostic(source, problem, http_status=status)) from None
-        reason = "missing or invalid" if isinstance(error, SetRefused) else "no response"
+        reason = "missing or invalid" if isinstance(error, SetRefused) else "cut short" if status == 200 else "no response"
         raise with_diagnostics(SetRefused(f"{source}: {problem} ({reason})"),
                                Diagnostic(source, f"{problem} ({reason})")) from None
 

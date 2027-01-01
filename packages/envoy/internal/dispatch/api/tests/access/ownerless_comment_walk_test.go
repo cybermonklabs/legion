@@ -194,7 +194,12 @@ func (walk *ownerlessWalk) readEach(t *testing.T) {
 				requireControlRead(t, read, tour.Send(t, step.route, request, ""), word)
 				if step.route.Read.AsOf == core.AsOfAnswersForTest {
 					request.Query = apitest.WithQueryValue(request.Query, "as_of", walk.asOf)
-					requireControlRead(t, read+" as of "+walk.asOf, tour.Send(t, step.route, request, ""), word)
+					past := tour.Send(t, step.route, request, "")
+					if request.Query.Get("include") == "blocks" {
+						requireOwnerlessRefused(t, read+" as of "+walk.asOf, past, http.StatusBadRequest, "AS_OF_NOT_SERVED")
+						continue
+					}
+					requireControlRead(t, read+" as of "+walk.asOf, past, word)
 				}
 			}
 		}

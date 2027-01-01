@@ -22,6 +22,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -205,6 +206,7 @@ func (rig *originRig) reads() []originRead {
 		{path: fmt.Sprintf("/api/v1/events/log?limit=%d", rig.events), names: everyone, events: true, wholeLog: true},
 		{path: fmt.Sprintf("/api/v2/events?limit=%d", rig.events), names: everyone, events: true, wholeLog: true},
 		{path: "/api/v2/events/pages?issue=" + rig.issue, names: everyone, events: true, wholeLog: true},
+		{path: "/api/v2/block-links?" + url.Values{"from": {cranesAddress}, "to": {berthsAddress}}.Encode(), names: everyone},
 	}
 	for _, version := range []string{"/api/v1", "/api/v2"} {
 		reads = append(reads,
@@ -216,7 +218,6 @@ func (rig *originRig) reads() []originRead {
 			originRead{path: version + "/issues/" + rig.issue + "/collaborators", names: everyone},
 			originRead{path: version + "/reference-targets?" + targets.Encode(), names: everyone},
 			originRead{path: version + "/references?" + url.Values{"to": {berthsAddress}}.Encode(), names: everyone},
-			originRead{path: version + "/block-links?" + url.Values{"from": {cranesAddress}, "to": {berthsAddress}}.Encode(), names: everyone},
 			originRead{path: version + "/issues?project=" + apitest.BrokerTestProject, names: claimant})
 	}
 	return append(reads,
@@ -358,10 +359,12 @@ func TestAnAnswerKeepsWhatAHiddenAgentWroteWithoutItsOrigin(t *testing.T) {
 	}
 	for _, read := range reads {
 		with, without := rig.pastTheOrigins(t, read.path)
-		if with.Code != http.StatusOK || without.Code != with.Code || !maps.EqualFunc(with.Header(), without.Header(), slices.Equal) ||
-			!bytes.Equal(with.Body.Bytes(), without.Body.Bytes()) {
-			t.Errorf("while all is public, %s answers %d %v %s, want the answer of a chain that hides no origin: %d %v %s",
-				read.path, with.Code, with.Header(), with.Body, without.Code, without.Header(), without.Body)
+		if with.Code != http.StatusOK || without.Code != with.Code || !bytes.Equal(with.Body.Bytes(), without.Body.Bytes()) {
+			t.Errorf("while all is public, %s answers %d %s, want the answer of a chain that hides no origin: %d %s",
+				read.path, with.Code, with.Body, without.Code, without.Body)
+		}
+		for _, difference := range apitest.HeaderDifferences(with.Header(), without.Header(), contracts.DispatchAsOfHeader) {
+			t.Errorf("while all is public, %s %s: the other is the answer of a chain that hides no origin", read.path, difference)
 		}
 	}
 

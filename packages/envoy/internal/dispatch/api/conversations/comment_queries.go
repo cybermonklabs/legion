@@ -158,7 +158,10 @@ func (s *Server) readCommentThread(ctx context.Context, who model.Actor, id stri
 	}
 	var applySides func()
 	var applyCut func() map[string]bool
-	reply := asof.ElementsOf("/replies")
+	head, reply := "/comment", asof.ElementsOf("/replies")
+	if opts.v2 {
+		head = ""
+	}
 	stages := func(send func(*pgx.Batch) pgx.BatchResults) error {
 		if err := send(&first).Close(); err != nil {
 			return err
@@ -170,7 +173,7 @@ func (s *Server) readCommentThread(ctx context.Context, who model.Actor, id stri
 		}
 		applyCut = core.QueueCommentsAtTheCut(ctx, &second, comments, func(index int) string {
 			if index == 0 {
-				return "/comment"
+				return head
 			}
 			return reply(index - 1)
 		}, opts.trees)
@@ -202,7 +205,7 @@ func (s *Server) readCommentThread(ctx context.Context, who model.Actor, id stri
 	applySides()
 	undatedBlocks := applyCut()
 	root := &comments[0]
-	root.AnchorPosition, err = docs.PositionOf(ctx, s.Deps.Docs, root.Anchor, "/comment", undatedBlocks[root.ID])
+	root.AnchorPosition, err = docs.PositionOf(ctx, s.Deps.Docs, root.Anchor, head, undatedBlocks[root.ID])
 	if err != nil {
 		return core.CommentRead{}, nil, err
 	}

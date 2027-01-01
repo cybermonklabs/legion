@@ -3,12 +3,13 @@
 package documents_test
 
 import (
-	"net/http"
+	"errors"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
@@ -21,20 +22,18 @@ func TestAConversionMapNamingACheckOfTheDocumentItRetiresWritesNothing(t *testin
 	own := refs.BlockRef("dispatch://"+rig.Issue+"/artifact/"+held.Artifact.Slug, "pm9")
 	entries := rig.PremortemMap()
 	entries[0].Checks, entries[0].Reason = []string{own}, "The check the pre-mortem document holds."
-	path := "/api/v1/issues/" + rig.Issue + "/artifacts/" + held.Artifact.Slug + "/premortem-convert"
+	rig.Slug = held.Artifact.Slug
 	before := rig.StoreCounts()
 
 	for _, dryRun := range []bool{true, false} {
-		response := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, path,
-			map[string]any{"prevented_by": entries, "dry_run": dryRun}, "alice")
-		t.Logf("dry_run=%t: status=%d body=%s", dryRun, response.Code, response.Body.String())
-		if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), "INVALID_POINTER") ||
-			!strings.Contains(response.Body.String(), own) {
-			t.Errorf("a conversion with dry_run=%t whose map names %s, a check of the document it retires, answers %d %s; "+
-				"want 400 INVALID_POINTER naming the check", dryRun, own, response.Code, response.Body.String())
+		_, err := rig.Convert(entries, dryRun)
+		t.Logf("dry run %t: %v", dryRun, err)
+		if !errors.Is(err, graphstore.ErrInvalidPointer) || !strings.Contains(err.Error(), own) {
+			t.Errorf("a conversion with dry run %t whose map names %s, a check of the document it retires, is refused %v; "+
+				"want the store's refusal naming the check", dryRun, own, err)
 		}
 		if after := rig.StoreCounts(); after != before {
-			t.Errorf("a conversion with dry_run=%t whose map names %s left %v nodes and tuples, want the %v it found",
+			t.Errorf("a conversion with dry run %t whose map names %s left %v nodes and tuples, want the %v it found",
 				dryRun, own, after, before)
 		}
 	}

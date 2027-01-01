@@ -176,12 +176,11 @@ var storedTextRegistry = []apitest.StoredTextField{
 	{Row: graph.LensReadForTest{}, Field: "Verdict", Form: apitest.TreeSibling, Mode: nil, Reads: "GET /api/v1/lenses", Only: nil},
 	{Row: graph.LensFindingReadForTest{}, Field: "Text", Form: apitest.TreeSibling, Mode: nil, Reads: "GET /api/v1/lenses", Only: nil},
 	{Row: graph.LensReadKindForTest{}, Field: "Words", Form: apitest.TreeSibling, Mode: nil, Reads: "GET /api/v1/lenses", Only: nil},
-	{Row: core.RiskTextsForTest{}, Field: "Heading", Form: apitest.TreeSibling, Mode: nil, Reads: "GET /api/v1/lenses, the risk write and the pre-mortem conversion", Only: nil},
-	{Row: core.RiskTextsForTest{}, Field: "EarlyWarning", Form: apitest.TreeSibling, Mode: nil, Reads: "GET /api/v1/lenses, the risk write and the pre-mortem conversion", Only: nil},
-	{Row: core.RiskTextsForTest{}, Field: "Prevention", Form: apitest.TreeSibling, Mode: nil, Reads: "GET /api/v1/lenses, the risk write and the pre-mortem conversion", Only: nil},
+	{Row: core.RiskTextsForTest{}, Field: "Heading", Form: apitest.TreeSibling, Mode: nil, Reads: "GET /api/v1/lenses and the risk write", Only: nil},
+	{Row: core.RiskTextsForTest{}, Field: "EarlyWarning", Form: apitest.TreeSibling, Mode: nil, Reads: "GET /api/v1/lenses and the risk write", Only: nil},
+	{Row: core.RiskTextsForTest{}, Field: "Prevention", Form: apitest.TreeSibling, Mode: nil, Reads: "GET /api/v1/lenses and the risk write", Only: nil},
 	{Row: issues.LensInvokedForTest{}, Field: "Verdict", Form: apitest.TreeSibling, Mode: nil, Reads: "the lens write", Only: nil},
 	{Row: issues.LensFindingForTest{}, Field: "Text", Form: apitest.TreeSibling, Mode: nil, Reads: "the lens and finding writes", Only: nil},
-	{Row: apiMoveDocuments.PremortemLens{}, Field: "Verdict", Form: apitest.TreeSibling, Mode: nil, Reads: "the pre-mortem conversion", Only: nil},
 	{Row: core.LensKindReadForTest{}, Field: "Words", Form: apitest.TreeSibling, Mode: nil, Reads: "the block schema reads", Only: nil},
 	{Row: core.LensKindSourceReadForTest{}, Field: "Standard", Form: apitest.TreeSibling, Mode: nil, Reads: "the block schema reads", Only: nil},
 	{Row: core.LensKindSourceReadForTest{}, Field: "Reference", Form: apitest.TreeSibling, Mode: nil, Reads: "the block schema reads", Only: nil},
@@ -421,10 +420,11 @@ func storedTextPathsOf(route core.ApiRouteForTest, index map[reflect.Type]map[st
 }
 
 type storedTextRead struct {
-	target string
-	also   []string
-	body   any
-	why    string
+	target   string
+	also     []string
+	atTheCut []string
+	body     any
+	why      string
 }
 
 var relatedAsked = map[string]any{
@@ -461,7 +461,25 @@ var storedTextReads = map[string]storedTextRead{
 			"/api/v2/asks?project=$project&include=thread&limit=10&state=resolved",
 			"/api/v2/asks?project=$project&include=thread&limit=10&state=all",
 		},
-		why: "an answered or resolved ask carries its answer, its thread's answers and its resolution's reason, which no open ask does",
+		atTheCut: []string{"/api/v2/asks?project=$project&include=thread&limit=10&sort=created_at"},
+		why: "an answered or resolved ask carries its answer, its thread's answers and its resolution's reason, which no open ask does; " +
+			"a past time answers the asks open then, in the order of created_at",
+	},
+	"GET /api/v2/agents/{session_id}/artifacts": {
+		atTheCut: []string{"/api/v2/agents/$session/artifacts?slug=$fileSlug"},
+		why:      "a past time answers one file of a conversation, named by its slug",
+	},
+	"GET /api/v2/issues/{key}": {
+		atTheCut: []string{"/api/v2/issues/$issue?include=blocks,comment_count,open_asks,children,progress,approval_gate"},
+		why:      "a past time answers none of the members that the drive asks for",
+	},
+	"GET /api/v2/projects/{key}/issues": {
+		atTheCut: []string{"/api/v2/projects/$project/issues?limit=50"},
+		why:      "a past time answers no continued list, which the drive reads",
+	},
+	"GET /api/v2/messages/{id}": {
+		atTheCut: []string{"/api/v2/messages/$message"},
+		why:      "a past time answers no blocks of a message",
 	},
 	"GET /api/v2/issues/{key}/tree": {
 		also: []string{"/api/v2/issues/$issue/tree?kind=issue", "/api/v2/issues/$issue/tree?view=plan", "/api/v2/issues/$issue/tree?view=conversation"},
@@ -477,7 +495,11 @@ var storedTextReads = map[string]storedTextRead{
 	"GET /api/v2/comments/{id}": {also: []string{
 		"/api/v2/comments/$blockReply?include=blocks", "/api/v2/comments/$footerComment?include=blocks",
 		"/api/v2/comments/$pieceComment?include=blocks", "/api/v2/comments/$pieceReply", "/api/v2/comments/$suggestion",
-	}, why: "the drive names a thread root, which answers no reply_block and suggests no replacement, and a comment that carries no footer"},
+	}, atTheCut: []string{
+		"/api/v2/comments/$comment", "/api/v2/comments/$blockReply", "/api/v2/comments/$footerComment",
+		"/api/v2/comments/$pieceComment", "/api/v2/comments/$pieceReply", "/api/v2/comments/$suggestion",
+	}, why: "the drive names a thread root, which answers no reply_block and suggests no replacement, and a comment that carries no footer; " +
+		"a past time answers no blocks of a comment"},
 	"GET /api/v1/issues/{key}/messages/{id}": {also: []string{"/api/v1/issues/$issue/messages/$blockReplyMessage"},
 		why: "the drive names a thread root, which answers no reply_block"},
 	"GET /api/v1/comments/{id}/blocks": {also: []string{"/api/v1/comments/$footerComment/blocks", "/api/v1/comments/$pieceComment/blocks"},
@@ -503,7 +525,9 @@ var storedTextReads = map[string]storedTextRead{
 	"GET /api/v1/issues": {also: []string{"/api/v1/issues?advances=$priority"},
 		why: "the drive reads the listing of a project, and a listing of one priority's issues is answered by a read of its own"},
 	"GET /api/v2/issues": {also: []string{"/api/v2/issues?advances=$priority&limit=50"},
-		why: "the drive reads the listing of a project, and a page of one priority's issues takes its keys from the stored membership"},
+		atTheCut: []string{"/api/v2/issues?project=$project&limit=50", "/api/v2/issues?advances=$priority&limit=50"},
+		why: "the drive reads the listing of a project, and a page of one priority's issues takes its keys from the stored membership; " +
+			"a past time answers no continued list, which the drive reads"},
 	"GET /api/v1/lenses": {also: []string{"/api/v1/lenses?on=$specRef", "/api/v1/lenses?on=$lensRef", "/api/v1/lenses?on=$premortemRef"},
 		why: "the drive reads the lenses on the issue, and the seed's stand on the spec"},
 	"GET /api/v2/lenses": {also: []string{"/api/v2/lenses?on=$specRef", "/api/v2/lenses?on=$lensRef", "/api/v2/lenses?on=$premortemRef", "/api/v2/lenses?chain=$lensRef"},
@@ -523,7 +547,8 @@ var storedTextReads = map[string]storedTextRead{
 // stored text of the registry stands in the Go type the route answers. For each such path, on each
 // variant of the read: the emitted document of that version declares the tree beside it, a request
 // carrying `Dispatch-Trees: 1` is answered the tree pmdoc.DisplayJSONWithout makes of exactly the text
-// beside it, and a request without the header is answered no tree at all.
+// beside it, and a request without the header is answered no tree at all. A route that answers a past
+// time is read there too, in a form it serves then.
 //
 // It fails naming a route and a path that no variant's answer holds as a non-empty text, and an
 // event's text that an issue's event log does not hold (apitest.LoggedEventTexts), so a seed that misses a
@@ -562,12 +587,16 @@ func TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeader(t *test
 			}
 			read.target = drive.Target
 		}
-		targets := make([]string, 0, 1+len(read.also))
-		for _, at := range append([]string{read.target}, read.also...) {
-			targets = append(targets, world.Fill(t, at))
+		fill := func(addresses []string) []string {
+			filled := make([]string, len(addresses))
+			for index, at := range addresses {
+				filled[index] = world.Fill(t, at)
+			}
+			return filled
 		}
+		targets, atTheCut := fill(append([]string{read.target}, read.also...)), fill(read.atTheCut)
 		t.Run(name, func(t *testing.T) {
-			reads += world.DriveStoredText(t, route, targets, read.body, paths, documents[route.Version], cut)
+			reads += world.DriveStoredText(t, route, targets, atTheCut, read.body, paths, documents[route.Version], cut)
 		})
 	}
 	t.Logf("walked %d routes that answer stored text, in %d readings", routes, reads)

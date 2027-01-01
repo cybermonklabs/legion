@@ -7,6 +7,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
+// RepeatedUploadActor reads the actor that an upload's body names, and keeps none of its file. It leaves in r a parsed
+// form that holds the actor alone, so a caller whose r is read again as the upload passes a copy of it.
 func RepeatedUploadActor(r *http.Request, media core.ArtifactUploadMedia) (*model.Actor, error) {
 	if media.Refusal != nil {
 		return nil, media.Refusal

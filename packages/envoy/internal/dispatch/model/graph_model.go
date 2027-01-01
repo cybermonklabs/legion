@@ -142,14 +142,6 @@ type BlockLink struct {
 	CreatedVersion int       `json:"created_version"`
 }
 
-// BlockLinks is GET /api/v1/block-links: the two documents and the links from blocks of From to
-// blocks of To, newest first.
-type BlockLinks struct {
-	From  GraphNode   `json:"from"`
-	To    GraphNode   `json:"to"`
-	Links []BlockLink `json:"links"`
-}
-
 // DecisionKeep is one person's agreement with a decision: the decision's heading block, the sum
 // of its whole text when they pressed Keep, the version it then stood at, and who did when. The
 // sum, not the version, is what tells a kept decision from one waiting for review again: a

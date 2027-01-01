@@ -234,7 +234,7 @@ without DISPATCH_TOKEN_FILE the searches go through dispatch proxy to DISPATCH_U
 _DIAGNOSTIC_PROBLEM_SHAPE = re.compile(
     r"expected [0-9]+ scored wordings, found [0-9]+|"
     r"wording [1-9][0-9]* field q must be (?:text|nonempty after folding)|"
-    r"(?:required cases file|required frozen set) \((?:missing or invalid|no response)\)|"
+    r"(?:required cases file|required frozen set) \((?:missing or invalid|cut short|no response)\)|"
     r"header declares set version -?[0-9]+|expected mode (?:full|keywords_only)|HTTP status [1-5][0-9]{2}|"
     r"part \(a\) requires 300 queries, found [0-9]+|Ungraded items \([0-9]+\)|"
     r"the leave-out list leaves no held-out query of set version [0-9]+ to score|"

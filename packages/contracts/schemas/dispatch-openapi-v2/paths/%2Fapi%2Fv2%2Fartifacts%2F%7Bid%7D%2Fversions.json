@@ -1,12 +1,19 @@
 {
   "get": {
-    "description": "List an artifact's versions: no markdown; token is a file's or a picture's version token, which an upload replacing that version names as its precondition, and a document's version carries none. sort=number (the default, oldest first) or -number. limit 1 to 200 (default 50) and offset. GET /api/v2/artifacts/{id}/versions/{number} reads one. 404 ARTIFACT_NOT_FOUND.",
+    "description": "List an artifact's versions: no markdown; token is a file's or a picture's version token, which an upload replacing that version names as its precondition, and a document's version carries none. sort=number (the default, oldest first) or -number. limit 1 to 200 (default 50) and offset. GET /api/v2/artifacts/{id}/versions/{number} reads one. 404 ARTIFACT_NOT_FOUND. At a cut the route lists the versions made by then, and total counts them. A document made after the cut is 404 ARTIFACT_NOT_FOUND, and so is one whose delete kept no row of it, as the delete of a document that nobody wrote in does; a document deleted at the cut is 410 ARTIFACT_DELETED, naming who deleted it and when, and one deleted after the cut, or restored by then, reads as it stood. as_of is an RFC 3339 time with an offset, which Dispatch rounds down to the microsecond: the cut. A malformed as_of, a cut later than the database's present time, and a second as_of are 400 INVALID_AS_OF. A read-only token that carries a cut reads at its own cut, and Dispatch then reads no as_of of the request. An answer at a cut names the cut in the Dispatch-As-Of header, in UTC with six fractional digits. At a cut the answer leaves out no member. Dispatch dates each write by the start of its transaction, and records no time at which a write committed. So a write that began before the cut and committed after it reads as made at its start. In a sample of production's access log, the write requests of 2026-11-16 to 2026-11-19, the longest took 47 s. Production's event log held an event 249 s older than an event with a lower id.",
     "operationId": "getApiV2ArtifactsByIdVersions",
     "parameters": [
       {
         "name": "id",
         "in": "path",
         "required": true,
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "as_of",
+        "in": "query",
         "schema": {
           "type": "string"
         }
@@ -191,7 +198,6 @@
       "APPROVE_ONLY_TOKEN": 403,
       "ARTIFACT_DELETED": 410,
       "ARTIFACT_NOT_FOUND": 404,
-      "AS_OF_TOKEN_NOT_SERVED": 403,
       "BROKER_TOKEN_KEY_MISMATCH": 401,
       "BROKER_TOKEN_NOT_ACTIVE": 401,
       "BROKER_TOKEN_NOT_A_SESSION": 401,
@@ -202,6 +208,7 @@
       "IDENTITY_ERROR": 500,
       "ID_AMBIGUOUS": 409,
       "INTERNAL": 500,
+      "INVALID_AS_OF": 400,
       "INVALID_LIMIT": 400,
       "INVALID_OFFSET": 400,
       "INVALID_QUERY": 400,
@@ -222,7 +229,7 @@
     }
   },
   "post": {
-    "description": "Name a document's current version, a bearer naming its session in actor: a new named version of the live document, and artifact.version appended. Answers 201 the version. 400 INVALID_VERSION for a blank summary, 400 NOT_DOCUMENT, 409 ISSUE_CLOSED, 404 ARTIFACT_NOT_FOUND.",
+    "description": "Name a document's current version, a bearer naming its session in actor: a new named version of the live document, and artifact.version appended. Answers 201 the version. 400 INVALID_VERSION for a blank summary, 400 NOT_DOCUMENT, 409 ISSUE_CLOSED, 409 DOCUMENT_RETIRED for a retired document, 409 DECISIONS_ARE_NODES for an issue's retired decisions document, 404 ARTIFACT_NOT_FOUND.",
     "operationId": "postApiV2ArtifactsByIdVersions",
     "parameters": [
       {

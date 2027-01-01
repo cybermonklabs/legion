@@ -18,7 +18,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		(&Server{Server: apiMoveServer}).keepDecision(arg0, arg1)
 	},
 	GoingExempt: core.GoingWriteNoToolYet,
-	Successor:   core.SuccessorIs(http.MethodPut, "/issues/{key}/decisions/{block_id}/state"),
+	Successor:   core.SuccessorIs(http.MethodPut, "/artifacts/{id}/decisions/{block_id}/state"),
 	WriteClass:  core.ScopeProjectForAPI,
 	ID:          &core.IdRoute{Kind: "artifact", Blocks: true, NotFound: apicode.ArtifactNotFound, BlockNotFound: apicode.BlockNotFound},
 	ApproveOnly: true,

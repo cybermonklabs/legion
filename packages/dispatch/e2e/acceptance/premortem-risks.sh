@@ -6,22 +6,35 @@ set +x
 
 usage() {
   cat >&2 <<'USAGE'
-Usage: DISPATCH_URL=http://127.0.0.1:8777 DISPATCH_TOKEN=e2e-token PROJECT=CORE premortem-risks.sh
-       (DISPATCH_TOKEN_FILE=<file holding the bearer> in place of DISPATCH_TOKEN)
+Usage: DISPATCH_URL=http://127.0.0.1:8777 DISPATCH_TOKEN=e2e-token PROJECT=CORE \
+         STORE_DSN=postgres://…/premortem?sslmode=disable \
+         [DISPATCH_E2E_SERVER_BIN=$TMPDIR/bin/dispatchd-test] premortem-risks.sh
+       (DISPATCH_TOKEN_FILE=<file holding the bearer> in place of DISPATCH_TOKEN; STORE_DSN names
+       the database the server at DISPATCH_URL serves, which envoy-dispatch premortem-convert writes)
 USAGE
 }
 
 # shellcheck source-path=SCRIPTDIR source=lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
-require_env DISPATCH_URL PROJECT
+require_env DISPATCH_URL PROJECT STORE_DSN
 require_commands curl jq
 read_bearer
 
 readonly driver=premortem-risks.sh
 # shellcheck disable=SC2031 # the DISPATCH_URL lib.sh's `cli` exports is its own; this one is the caller's
 readonly base="${DISPATCH_URL%/}"
-# shellcheck disable=SC2153 # PROJECT is the caller's input, checked by name above
+# shellcheck disable=SC2153 # PROJECT and STORE_DSN are the caller's inputs, checked by name above
 readonly project="$PROJECT"
+readonly database_url="$STORE_DSN"
+# shellcheck disable=SC2031 # the TMPDIR lib.sh's `cli` exports is its own; this one is the caller's
+server_bin="${DISPATCH_E2E_SERVER_BIN:-${TMPDIR:-/tmp}/bin/dispatchd-test}"
+[[ "$server_bin" == /* ]] || server_bin="$PWD/$server_bin"
+readonly server_bin
+[[ -x "$server_bin" ]] || {
+  printf 'DISPATCH_E2E_SERVER_BIN names %s, which is not an executable file\n' "$server_bin" >&2
+  usage
+  exit 2
+}
 stamp="$(date +%s)-$$"
 readonly stamp
 readonly session="premortem-risks-$stamp"
@@ -531,10 +544,11 @@ pointer "risk/$risk2_id" "$(jq -cn --arg t "$retired_check" '{kind: "prevented_b
 want_status 200 P9 "append a prevented_by tuple from the second risk to $retired_check, the pre-mortem document's check"
 ends P9 "before the retirement" "$retired_check" "$retired_check"
 
-send POST "/api/v1/issues/$key/artifacts/$premortem_slug/premortem-convert" "$(jq -cn --argjson a "$(actor)" \
-  '{prevented_by: [{risk: 0, checks: [], reason: "No check of the issue covers a second representation."},
-     {risk: 1, checks: [], reason: "No check of the issue covers a dropped zone."}], actor: $a}')"
-want_status 200 P9 "convert $premortem_doc through the conversion route, which retires it"
+printf '0\tnone\tNo check of the issue covers a second representation.\n1\tnone\tNo check of the issue covers a dropped zone.\n' \
+  >"$work/premortem-map.tsv"
+DATABASE_URL="$database_url" "$server_bin" premortem-convert --issue "$key" --artifact "$premortem_slug" \
+  --prevented-by "$work/premortem-map.tsv" >"$work/body" 2>"$work/convert.err" ||
+  fail P9 "convert $premortem_doc through envoy-dispatch premortem-convert, which retires it" "$(<"$work/convert.err")"
 converted="$(jq -er '.lens.address' "$work/body")" || fail P9 "convert $premortem_doc" "no lens: $(body)"
 pass P9 "converted $premortem_doc into the pre-mortem lens $converted"
 send GET "/api/v1/issues/$key/artifacts"

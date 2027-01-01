@@ -165,8 +165,9 @@ var (
 	TableRowsTooWide = Condition{"table rows too wide"}
 	// FindCrossesMarkedSpan is an edit's find that crosses a marked span's edge without spelling
 	// the span's markup, that would leave a bold or italic span ending or starting on a space beside
-	// the written text, or that spells a link with another URL or title where the edit removes the
-	// link whole.
+	// the written text, that spells a link with another URL or title where the edit removes the
+	// link whole, or that has an image, a footnote reference or inline HTML between its words which
+	// neither it nor the written text holds.
 	FindCrossesMarkedSpan = Condition{"find crosses a marked span"}
 	// InsertParentCannotHold is an edit's insert whose markdown, or a move whose block, the content
 	// rule of its anchor's parent, the innermost typed block, list item or blockquote holding the

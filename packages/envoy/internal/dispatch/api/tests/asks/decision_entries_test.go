@@ -217,6 +217,10 @@ func TestTheDecisionsReadAnswersEveryDecisionInOrder(t *testing.T) {
 	if !slices.Equal(noteAsks, []string{answered, openInNotes}) {
 		t.Errorf("notes asks %v, want the copied answered ask and the notes' own open ask", noteAsks)
 	}
+	page := apitest.OutsideRead[apitest.OutsideAskPage](t, handler, "/api/v2/issues/"+issue.Key+"/asks?artifact="+notes.Id)
+	if len(page.Items) != 2 || page.Total != 2 || page.Items[0].ID != answered || page.Items[1].ID != openInNotes {
+		t.Errorf("on /api/v2 the notes hold %s, want the copied answered ask %s and the notes' own open ask %s", apitest.AsJSON(t, page), answered, openInNotes)
+	}
 
 	requireV2ReadsTheSameDecisions(t, handler, issue.Key)
 	requireV2ReadsTheSameDecisions(t, handler, apitest.CreateReferenceAPIIssue(t, handler, "CORE").Key)

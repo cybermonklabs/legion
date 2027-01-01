@@ -63,6 +63,9 @@ func plantDocumentQuestion(t *testing.T, f *testserver.SightFixture, document st
 	id := uuid.NewString()
 	apitest.SeedExec(t, f.Rig.Database, "ask a question on a document", `insert into asks (id, artifact_id, author, question)
 		values ($1::uuid, $2::uuid, '{"kind":"user","id":"alice"}', 'Which one?')`, id, document)
+	apitest.SeedExec(t, f.Rig.Database, "the question's opening event", `insert into events (artifact_id, seq, type, actor, payload, notify)
+		values ($1::uuid, (select coalesce(max(seq), 0) + 1 from events where artifact_id = $1::uuid), 'ask.opened', '{"kind":"user","id":"alice"}',
+			jsonb_build_object('id', $2::text), false)`, document, id)
 	return id
 }
 
@@ -260,7 +263,7 @@ func TestTheEventLogLeavesOutTheEventsOfAHiddenProject(t *testing.T) {
 	plantEvents(t, f, planted)
 	hidden, visible = planted[:len(hidden)], planted[len(hidden):]
 	last := planted[len(planted)-1].id
-	list := fmt.Sprintf("/api/v2/events?after=%d&before=%d", after, last+1)
+	list, past := fmt.Sprintf("/api/v2/events?after=%d&before=%d", after, last+1), apitest.DatabaseCut(t, f.Rig.Database)
 	requireIn := func(path string, reader eventReader, sees bool) {
 		t.Helper()
 		_, rows := eventRows(t, f, path, reader)
@@ -283,6 +286,7 @@ func TestTheEventLogLeavesOutTheEventsOfAHiddenProject(t *testing.T) {
 		t.Helper()
 		requireIn(fmt.Sprintf("/api/v1/events/log?after=%d", after), reader, sees)
 		requireIn(list, reader, sees)
+		requireIn(testserver.WithAsOf(t, list, past), reader, sees)
 	}
 	outsider, elsewhere := personReader(t, apitest.SightOutsider), agentReader(t, f, f.Seen.Key)
 	onProject := tokenReader(t, f, apitest.LiveNamedToken, f.Seen.Key)
@@ -616,6 +620,12 @@ func TestEventListsNameNothingOfAHiddenProject(t *testing.T) {
 	}
 	apitest.SeedExec(t, f.Rig.Database, "count the planted events", `update issues set last_seq = 2000 where key = $1`, f.Seen.Issue)
 	apitest.SeedExec(t, f.Rig.Database, "count the planted event of the document", `update artifacts set last_seq = 2000 where id = $1`, f.Seen.Document)
+	past := apitest.DatabaseCut(t, f.Rig.Database)
+	for _, path := range slices.Collect(maps.Keys(lists)) {
+		if strings.HasPrefix(path, "/api/v2/") {
+			lists[testserver.WithAsOf(t, path, past)] = lists[path]
+		}
+	}
 	public := false
 	require := func(reader eventReader, sees bool) {
 		t.Helper()
@@ -1089,7 +1099,7 @@ func TestAHiddenChildLeavesItsPlaceInItsParentsList(t *testing.T) {
 		member, others []row
 		hidden         int64
 	}
-	answers := map[string]answer{}
+	answers, past := map[string]answer{}, apitest.DatabaseCut(t, f.Rig.Database)
 	for _, base := range []string{"/api/v1", "/api/v2"} {
 		member, others, hidden := lists(base)
 		answers[base] = answer{member, others, hidden}
@@ -1100,6 +1110,16 @@ func TestAHiddenChildLeavesItsPlaceInItsParentsList(t *testing.T) {
 	seen := []eventReader{personReader(t, apitest.SightControl), agentReader(t, f, f.Hidden.Key)}
 	place := func(rows []row, kept func(row) bool) []row {
 		return slices.DeleteFunc(slices.Clone(rows), func(event row) bool { return !kept(event) })
+	}
+	atACut := func(rows []row) []row {
+		rows = slices.Clone(rows)
+		for index, event := range rows {
+			rows[index].Payload = maps.Clone(event.Payload)
+			for _, absent := range []string{"referenced_by_count", "revision"} {
+				delete(rows[index].Payload, absent)
+			}
+		}
+		return rows
 	}
 	same := func(path string, reader eventReader, got, want []row) {
 		t.Helper()
@@ -1116,6 +1136,9 @@ func TestAHiddenChildLeavesItsPlaceInItsParentsList(t *testing.T) {
 			}
 			path, first := base+"/issues/"+parent+"/events", answer.member[0].ID
 			same(path, reader, read(path, reader), rows)
+			if at := testserver.WithAsOf(t, path, past); base == "/api/v2" {
+				same(at, reader, read(at, reader), atACut(rows))
+			}
 			ids := fmt.Sprintf("?ids=%d,%d", answer.hidden, first)
 			same(path+ids, reader, read(path+ids, reader), place(rows, func(event row) bool { return event.ID == answer.hidden || event.ID == first }))
 			for _, kind := range slices.Concat(contracts.DispatchChildEventTypes(), []string{contracts.DispatchWithheldEvent, "issue.created"}) {

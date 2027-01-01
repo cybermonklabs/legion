@@ -169,10 +169,9 @@ import {
   DISPATCH_FILE_PICKER_UPLOAD_SOURCE,
   DISPATCH_LIVE_VIEW_MESSAGE_SOURCE,
   DISPATCH_MESSAGE_SOURCE_HEADER,
-  DISPATCH_TIMING_GET_ROUTES,
+  DISPATCH_TIMING_ALLOWED_ROUTES,
   DISPATCH_TIMING_HEADER,
   DISPATCH_TIMING_ID_HEADER,
-  DISPATCH_TIMING_POST_ROUTES,
   DISPATCH_UPLOAD_SOURCE_FIELD,
   DISPATCH_WEB_CAPABILITIES_HEADER,
   MINUTES_ATTRIBUTE_MAX,
@@ -1296,20 +1295,15 @@ const DispatchTimingIDHeader = ${JSON.stringify(DISPATCH_TIMING_ID_HEADER)}
 // AllowsDispatchTiming reports whether method and route pattern can carry a browser timing ID.
 func AllowsDispatchTiming(method, route string) bool {
 	switch method {
-	case "GET":
+${Object.entries(DISPATCH_TIMING_ALLOWED_ROUTES)
+  .map(
+    ([method, routes]) => `	case ${JSON.stringify(method)}:
 		switch route {
-		case ${Object.values(DISPATCH_TIMING_GET_ROUTES)
-      .map((route) => JSON.stringify(route))
-      .join(", ")}:
+		case ${routes.map((route) => JSON.stringify(route)).join(", ")}:
 			return true
-		}
-	case "POST":
-		switch route {
-		case ${Object.values(DISPATCH_TIMING_POST_ROUTES)
-      .map((route) => JSON.stringify(route))
-      .join(", ")}:
-			return true
-		}
+		}`
+  )
+  .join("\n")}
 	}
 	return false
 }

@@ -3,7 +3,6 @@ package api
 import (
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
@@ -13,7 +12,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/issues/{key}", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
 		Sight: core.SightPathForAPI,
-		Read:  core.ReadNoHistory,
+		Read:  core.AnswersAtACut(core.ReadNoHistory, apiissues.IssueReadAtACutText),
 		Judge: &core.JudgeAdmission{Queries: []string{"", "exclude=artifacts"}},
 		Description: "Read one issue: its own fields, and artifacts, its documents, files and images in " +
 			"creation order as GET /api/v2/issues/{key}/artifacts lists them. exclude=artifacts leaves artifacts " +
@@ -79,14 +78,13 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"includes cancelled_close_seq from its latest close event. This read does not query documents, versions, asks, " +
 			"comments or children. If Dispatch-Trees: 1 is set " +
 			"and the components attachment has mode none, the response also has the stored reason tree in " +
-			"components_reason_tree. The Legion daemon uses exclude=artifacts for its IssueRow read. This route " +
-			"does not read at a past cut. A read-only token that carries a cut receives 403 " +
-			contracts.DispatchAsOfTokenNotServed + ". This route rejects undeclared query keys with 400 QUERY_KEY_UNKNOWN " +
+			"components_reason_tree. The Legion daemon uses exclude=artifacts for its IssueRow read. This route rejects undeclared query keys with 400 QUERY_KEY_UNKNOWN " +
 			"before any issue lookup. A server that predates exclude names that key in the refusal.",
 		Handler:  (&server{Server: s}).getIssueV2,
 		Resource: "issues", Kind: core.KindItemForAPI, Key: "{key}",
-		Query:    apiissues.IssueReadV2Query{},
-		Shape:    core.RouteShape{Status: http.StatusOK, Response: apiissues.IssueReadV2{}},
-		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, core.IssueMissingRefusal},
+		Query:        apiissues.IssueReadV2Query{},
+		Shape:        core.RouteShape{Status: http.StatusOK, Response: apiissues.IssueReadV2{}},
+		AbsentFields: apiissues.IssueReadAbsentFields(),
+		Refusals:     []apicode.Refusal{core.UndeclaredKeyRefusal, core.IssueMissingRefusal, core.FormNotServedAtACutRefusal},
 	}
 })

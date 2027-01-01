@@ -278,8 +278,7 @@
     "last_seq",
     "primary_artifact_id",
     "open_asks",
-    "progress",
-    "last_event_id"
+    "progress"
   ],
   "type": "object"
 }

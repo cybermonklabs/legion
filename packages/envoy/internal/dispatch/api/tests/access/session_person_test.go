@@ -241,7 +241,7 @@ func TestAPersonsTokenChangesNoFollowOrSubscriptionOfAnotherPersonsSession(t *te
 		{"an unfollow of an ask in /api/v2", http.MethodDelete, "/api/v2/asks/" + asked + "/followers/" + apitest.BrokerTestSession, http.StatusNoContent},
 		{"a follow of a comment thread", http.MethodPut, "/api/v1/comments/" + comment + "/followers/" + apitest.BrokerTestSession, http.StatusNoContent},
 		{"a follow of a comment thread in /api/v2", http.MethodPut, "/api/v2/comments/" + comment + "/followers/" + apitest.BrokerTestSession, http.StatusOK},
-		{"a request to remove an issue subscription", http.MethodDelete, "/api/v1/issues/" + p.key + "/subscribers/" + apitest.BrokerTestSession, http.StatusAccepted},
+		{"a request to remove an issue subscription", http.MethodDelete, "/api/v2/issues/" + p.key + "/subscribers/" + apitest.BrokerTestSession, http.StatusAccepted},
 		{"a request to remove a document subscription", http.MethodDelete, "/api/v2/artifacts/" + document.ID + "/subscribers/" + apitest.BrokerTestSession, http.StatusAccepted},
 	} {
 		before, calls := testserver.ReadAskFollowers(t, handler, asked), unsubscribed()

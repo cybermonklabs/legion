@@ -429,13 +429,22 @@ def _cli_status(text):
 def _problem_code(body):
     try:
         code = json.loads(body)["code"]
-    except (ValueError, TypeError, KeyError):
+    except (ValueError, TypeError, KeyError, RecursionError):
         return None
     return code if isinstance(code, str) else None
 
 
+def refusal_of(error):
+    """The DispatchRefused that error, an answer urllib raised, stands for. It closes the answer."""
+    with error:
+        try:
+            whole = error.read()
+        except (OSError, http.client.HTTPException):
+            whole = b""
+    return DispatchRefused(error.code, whole[:400].decode("utf-8", "replace"), _problem_code(whole))
+
+
 def _next_target(headers):
-    # A proxy may join an answer's Link headers with commas into one value.
     for value in headers.get_all("Link") or ():
         for target, parameters in re.findall(r'<([^>]*)>((?:[^",]|"[^"]*")*)', value):
             named = dict(re.findall(r';\s*([\w*-]+)=("[^"]*"|[^";\s]+)', parameters))

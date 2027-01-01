@@ -986,8 +986,8 @@ export const DISPATCH_READ_ONLY_TOKEN = "READ_ONLY_TOKEN";
 /**
  * The code of the `403` for a request by an approve-only token - the token the secrets broker
  * mints for a person's approve grant and spends through Cipher's proxy, of the OAuth scope
- * `approve` alone - to a route outside both the approve list (the routes whose declaration
- * states `ApproveOnly` and their `/api/v2` successors) and the caller-introspection routes,
+ * `approve` alone - to a route outside both the approve list (the routes whose own declaration
+ * states `ApproveOnly`) and the caller-introspection routes,
  * and for a body that the listed route does not take from it, such as an answer of an ask that is
  * not an approval request. The route ran nothing, and the request wrote only the record of the
  * token's use: its spent DPoP proof and, where the Dispatch process holds no memory of the tie, its

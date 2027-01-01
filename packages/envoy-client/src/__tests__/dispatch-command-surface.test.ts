@@ -36,7 +36,6 @@ import {
   OTHER_UUID,
   planReviewBody,
   pointerBody,
-  premortemReportBody,
   prioritiesBody,
   projectBody,
   proposedBody,
@@ -127,6 +126,11 @@ function answerFor(
       return query.has("limit")
         ? response({ issues: [issueBody()], total: 1, limit: 250, offset: 250 })
         : response([{ ...issueBody(`${query.get("project") ?? "DSP"}-1`), open_asks: 0 }]);
+    case "GET /api/v2/projects/CORE/issues":
+      return response({
+        items: [{ key: "CORE-1", eligible: true, blocked_by: [], open_asks: 0 }],
+        total: 1,
+      });
     case "POST /api/v1/delivery-rank":
       return response({
         order: [
@@ -326,9 +330,6 @@ function answerFor(
       return response(nodeStateBody("proposed", "settled"));
     }
     if (rest === "proposed") return response(proposedBody());
-    if (segments[4] === "artifacts" && segments[6] === "premortem-convert") {
-      return response(premortemReportBody());
-    }
     if (rest === "step-tasks") {
       const items = stepsBody().tasks;
       return response({ items, limit: 200, offset: 0, total: items.length });
@@ -599,7 +600,6 @@ const writeCommands = [
   "dispatch_pointer",
   "dispatch_state",
   "dispatch_settle",
-  "dispatch_premortem_convert",
   "dispatch_api",
 ] as const;
 

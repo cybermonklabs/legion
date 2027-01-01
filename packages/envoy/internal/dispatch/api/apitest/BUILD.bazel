@@ -202,6 +202,7 @@ go_library(
         "document_ids.go",
         "document_precondition.go",
         "document_read_one_version.go",
+        "document_reads.go",
         "document_roles.go",
         "document_search.go",
         "document_search_oracle.go",
@@ -383,6 +384,7 @@ go_library(
         "planted_canary.go",
         "post_corrections_reads.go",
         "post_deleted_replay.go",
+        "premortem_conversion.go",
         "premortem_convert.go",
         "present_ask_plan.go",
         "priorities_read.go",
@@ -663,6 +665,7 @@ go_library(
         "//packages/envoy/internal/dispatch/api/apicode",
         "//packages/envoy/internal/dispatch/api/continuation",
         "//packages/envoy/internal/dispatch/api/core",
+        "//packages/envoy/internal/dispatch/api/documents",
         "//packages/envoy/internal/dispatch/apirefusal",
         "//packages/envoy/internal/dispatch/architecture",
         "//packages/envoy/internal/dispatch/architecture/notes",
@@ -775,11 +778,15 @@ go_test(
     timeout = "short",  # keep
     srcs = [
         "broker_token_test.go",
+        "header_differences_test.go",
         "references_access_scalars_test.go",
         "sight_calls_test.go",
     ],
     embed = [":apitest"],
-    deps = ["//packages/envoy/internal/testwait"],
+    deps = [
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/testwait",
+    ],
 )
 
 # keep

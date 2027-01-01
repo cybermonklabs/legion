@@ -6,6 +6,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
@@ -13,7 +14,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/asks/{id}", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
 		Sight: core.SightPathForAPI,
-		Read:  s.DeclaredRead("GET /api/v1/asks/{id}"),
+		Read: core.AnswersAtACut(s.DeclaredRead("GET /api/v1/asks/{id}"), "At a cut the route reads the ask at its newest state event at or before the cut, with its newest reply then, "+
+			"and include=thread the replies, the edits, the answers and the followers that it had then. An ask opened after the cut is 404 ASK_NOT_FOUND."),
 		Judge: &core.JudgeAdmission{Queries: []string{""}},
 		Description: "Read one ask, as the lists of asks answer it, with the block position of its anchor. " + core.AskRowText +
 			" Its thread's claimant is the session holding its issue's claim and route its issue's route, whom a person's " +
@@ -25,10 +27,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			(&server{Server: s}).askRoutes().GetV2(w, r, core.V2Query[askroutes.AskReadV2Query](r), !core.JudgeCalls(r.Context()))
 		},
 		Resource: "asks", Kind: core.KindItemForAPI, Key: "{id}",
-		Query:       askroutes.AskReadV2Query{},
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: displaymodel.AskV2{}},
-		IDs:         v2AskIDs(),
-		Authorities: []core.AuthorityRuleForAPI{core.AskMarkAuthority},
-		Refusals:    []apicode.Refusal{core.UndeclaredKeyRefusal, core.AskMissingRefusal, core.ActingSessionMismatchRefusal},
+		Query:        askroutes.AskReadV2Query{},
+		Shape:        core.RouteShape{Status: http.StatusOK, Response: displaymodel.AskV2{}},
+		IDs:          v2AskIDs(),
+		AbsentFields: append(askroutes.LeftOutV2(""), asof.AbsentField{Pointer: "/anchor_block", Reason: asof.ReasonAnchorBlock}),
+		Authorities:  []core.AuthorityRuleForAPI{core.AskMarkAuthority},
+		Refusals:     []apicode.Refusal{core.UndeclaredKeyRefusal, core.AskMissingRefusal, core.ActingSessionMismatchRefusal},
 	}
 })

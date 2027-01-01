@@ -91,7 +91,7 @@ func seedSmallPriorityWriteFixture(t *testing.T, handler http.Handler, database 
 	ageSeededIssue(t, database, old, time.Now().Add(-9*24*time.Hour))
 	mustPriorityWrite(t, handler, http.MethodPost, "/api/v1/issues/"+child+"/claim", map[string]any{}, http.StatusOK)
 	mustPriorityWrite(t, handler, http.MethodPost, "/api/v1/issues/"+child+"/asks", map[string]any{"question": "Which compiler?"}, http.StatusCreated)
-	mustPriorityWrite(t, handler, http.MethodDelete, "/api/v1/priorities/retired", nil, http.StatusNoContent)
+	mustPriorityWrite(t, handler, http.MethodDelete, "/api/v2/priorities/retired", nil, http.StatusNoContent)
 	apitest.SeedPriorityIssue(t, handler, "CORE", "Unplaced in-flight leaf", "in_progress", "", nil)
 	independent := apitest.SeedPriorityIssue(t, handler, "CORE", "Unplaced subtree root", "triage", "", nil)
 	apitest.SeedPriorityIssue(t, handler, "CORE", "Unplaced subtree child", "todo", independent, nil)
@@ -166,7 +166,7 @@ func checkPriorityWrites(t *testing.T, handler http.Handler, database *store.Sto
 			t.Logf("%d rows of priority_members of %s hold their newest-event pair behind their last_seq", behind, target.Member)
 		}},
 		{"priority-gone", func(t *testing.T) {
-			mustPriorityWrite(t, handler, http.MethodDelete, "/api/v1/priorities/"+target.Priority, nil, http.StatusNoContent)
+			mustPriorityWrite(t, handler, http.MethodDelete, "/api/v2/priorities/"+target.Priority, nil, http.StatusNoContent)
 		}},
 		{"priority-live", func(t *testing.T) {
 			ctx := t.Context()

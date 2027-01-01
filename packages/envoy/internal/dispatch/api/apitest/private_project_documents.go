@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
@@ -72,13 +73,10 @@ var DocumentIDSpellings = []struct {
 }
 
 var ValidBodies = map[string]string{
-	"POST /api/v1/artifacts/{id}/blocks/{block_id}/keep":           `{"text_sha256":"0000"}`,
-	"POST /api/v1/artifacts/{id}/versions":                         `{"summary":"A named version"}`,
-	"POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert": `{"prevented_by":[],"dry_run":true}`,
-	"POST /api/v1/issues/{key}/artifacts/{slug}/versions":          `{"summary":"A named version"}`,
-	"PUT /api/v1/me/documents/{id}/read":                           `{"version":1}`,
-	"POST /api/v1/projects/{key}/artifacts":                        `{"name":"notes.md","content":"# Notes\n"}`,
-	"POST /api/v1/projects/{key}/artifacts/{slug}/versions":        `{"summary":"A named version"}`,
+	"POST /api/v1/artifacts/{id}/blocks/{block_id}/keep": `{"text_sha256":"0000"}`,
+	"POST /api/v1/artifacts/{id}/versions":               `{"summary":"A named version"}`,
+	"PUT /api/v1/me/documents/{id}/read":                 `{"version":1}`,
+	"POST /api/v1/projects/{key}/artifacts":              `{"name":"notes.md","content":"# Notes\n"}`,
 }
 
 func AnswerDifferences(hidden, missing *httptest.ResponseRecorder, private *strings.Replacer) []string {
@@ -92,23 +90,36 @@ func AnswerDifferences(hidden, missing *httptest.ResponseRecorder, private *stri
 }
 
 func headerDifferences(hidden, missing *httptest.ResponseRecorder, private *strings.Replacer) []string {
+	got, want := hidden.Header().Clone(), missing.Header().Clone()
+	for _, values := range want {
+		for index, value := range values {
+			values[index] = private.Replace(value)
+		}
+	}
+	if hidden.Body.String() != missing.Body.String() {
+		got.Del("ETag")
+		want.Del("ETag")
+	}
+	return HeaderDifferences(got, want, contracts.DispatchAsOfHeader)
+}
+
+// HeaderDifferences says how the headers of an answer are not those of another. Both answers hold each
+// header that anyValue names or neither does, and only its value may differ. The lines of a header are
+// one list, so an answer may give it in one line or in more.
+func HeaderDifferences(answer, other http.Header, anyValue ...string) []string {
 	var differences []string
-	sameBody := hidden.Body.String() == missing.Body.String()
-	keys := map[string]bool{}
-	for key := range hidden.Header() {
-		keys[key] = true
-	}
-	for key := range missing.Header() {
-		keys[key] = true
-	}
-	for _, key := range slices.Sorted(maps.Keys(keys)) {
-		if key == "Etag" && !sameBody {
+	names := slices.Concat(slices.Collect(maps.Keys(answer)), slices.Collect(maps.Keys(other)))
+	slices.Sort(names)
+	for _, name := range slices.Compact(names) {
+		got, want := answer[name], other[name]
+		same := strings.Join(got, ", ") == strings.Join(want, ", ")
+		if slices.ContainsFunc(anyValue, func(held string) bool { return http.CanonicalHeaderKey(held) == name }) {
+			same = len(got) > 0 && len(want) > 0
+		}
+		if same {
 			continue
 		}
-		got, want := strings.Join(hidden.Header().Values(key), ", "), private.Replace(strings.Join(missing.Header().Values(key), ", "))
-		if got != want {
-			differences = append(differences, fmt.Sprintf("answers the header %s %q, and a missing one %q, want one answer", key, got, want))
-		}
+		differences = append(differences, fmt.Sprintf("answers the header %s %q, and the other answer %q", name, got, want))
 	}
 	return differences
 }

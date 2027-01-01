@@ -43,13 +43,27 @@ func inTourWalkGroups(t *testing.T, walk func(t *testing.T, group int, steps []t
 	for group := range tourWalkGroups {
 		t.Run(fmt.Sprintf("group %d of %d", group+1, tourWalkGroups), func(t *testing.T) {
 			t.Parallel()
-			var dealt []testserver.TourStep
-			for index := group; index < len(steps); index += tourWalkGroups {
-				dealt = append(dealt, steps[index])
-			}
-			walk(t, group, dealt)
+			walk(t, group, dealt(steps, group, tourWalkGroups))
 		})
 	}
+}
+
+func dealt[T any](items []T, group, groups int) []T {
+	var own []T
+	for index := group; index < len(items); index += groups {
+		own = append(own, items[index])
+	}
+	return own
+}
+
+func firstStepOfEachRoute(steps []testserver.TourStep) map[string]testserver.TourStep {
+	first := map[string]testserver.TourStep{}
+	for _, step := range steps {
+		if _, seen := first[step.Route()]; !seen {
+			first[step.Route()] = step
+		}
+	}
+	return first
 }
 
 // TestV2RouteTour walks every /api/v2 route the rules of /api/v2 bind, one step at least each,
