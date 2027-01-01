@@ -194,6 +194,9 @@ func writeRetiredNode(ctx context.Context, tx pgx.Tx, refKey, project string, se
 	node.State = graphstore.StateGone
 	node.SourceEvent = graphstore.NoEvent
 	write := graphstore.PlanUncaused([]graphstore.Node{node}, stated)
+	for index := range write.Tuples {
+		write.Tuples[index].Derived = true
+	}
 	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
 		graphstore.QueueNodes(b, write)
 		return nil
