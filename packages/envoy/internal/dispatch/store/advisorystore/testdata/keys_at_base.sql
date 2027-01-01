@@ -500,11 +500,23 @@ select pg_try_advisory_lock(0x494e424f58494458) \g /dev/null
 select 'deferred-index-build', 'tried', 'session', '', * from fixture_advisory_locks;
 select pg_advisory_unlock_all() \g /dev/null
 
+-- 5318b926 internal/dispatch/store/migration_run_key.go, the shared key of a migration run
+select pg_advisory_lock_shared(0x4d49475241544553) \g /dev/null
+\echo '# captured at 5318b926 (internal/dispatch/store/migration_run_key.go)'
+select 'migration-run', 'shared', 'session', '', * from fixture_advisory_locks;
+select pg_advisory_unlock_all() \g /dev/null
+
 -- c610ad92 internal/dispatch/store/retired_indexes.go:98,160 and search_indexes.go:258, the try of
 -- the index retirement's key
 select pg_try_advisory_lock(0x5245544952454958) \g /dev/null
 \echo '# captured at c610ad92 (internal/dispatch/store/search_indexes.go:258)'
 select 'index-retirement', 'tried', 'session', '', * from fixture_advisory_locks;
+select pg_advisory_unlock_all() \g /dev/null
+
+-- bcd5cc64 internal/dispatch/store/owed_indexes.go:31,228, the try of the owed index build's key
+select pg_try_advisory_lock(0x4F57454449445842) \g /dev/null
+\echo '# captured at bcd5cc64 (internal/dispatch/store/owed_indexes.go:228)'
+select 'owed-index-build', 'tried', 'session', '', * from fixture_advisory_locks;
 select pg_advisory_unlock_all() \g /dev/null
 
 -- 848e8ab9 internal/dispatch/refs/kept_counts_worker.go:197, the kept backlink counts' try of the
@@ -580,6 +592,12 @@ begin;
 select pg_advisory_xact_lock(hashtextextended('ci-loss:' || :'receipt', 0)) \g /dev/null
 \echo '# captured at 27881922 (internal/dispatch/cievents/repair_receipts.go:193)'
 select 'ci-loss', 'exclusive', 'transaction', 'receipt=' || :'receipt', * from fixture_advisory_locks;
+rollback;
+begin;
+select receipt from (values (:'receipt'::text)) as r(receipt)
+where pg_try_advisory_xact_lock(hashtextextended('ci-loss:' || receipt, 0)) \g /dev/null
+\echo '# captured at 27881922 (source: internal/dispatch/cievents/repair_receipts.go:193, which waits for the key; standalone SQL capture on an isolated database)'
+select 'ci-loss', 'tried', 'transaction', 'receipt=' || :'receipt', * from fixture_advisory_locks;
 rollback;
 
 -- d53d2670 internal/dispatch/delivery/window_facts.go:551, the lock of a repository's merge-window base
@@ -772,5 +790,13 @@ begin;
 select pg_try_advisory_xact_lock(6900, 0) \g /dev/null
 \echo '# captured at 6a84389c867c (source: internal/dispatch/delivery/change_mover.go:23; standalone SQL capture on an isolated database)'
 select 'delivery-change-log', 'tried', 'transaction', '', * from fixture_advisory_locks;
+rollback;
+
+-- 77b6bcfc3ada, the lock of one item of the command bar, which that commit's code does not take
+\set item 30000000-0000-4000-8000-000000000001
+begin;
+select pg_advisory_xact_lock(hashtextextended('interaction:' || :'item', 0)) \g /dev/null
+\echo '# captured at 77b6bcfc3ada (standalone SQL capture on an isolated database)'
+select 'command-bar-item', 'exclusive', 'transaction', 'item=' || :'item', * from fixture_advisory_locks;
 rollback;
 \endif

@@ -14,7 +14,7 @@ import {
   type RecordView,
 } from "@legion/envoy-client/host/records";
 import { commentFrame } from "../test/comment-frames";
-import type { UserTurnRefusal } from "./accept-user-turn";
+import { TakeUnansweredError, type UserTurnRefusal } from "./accept-user-turn";
 import {
   acceptUnlessStopped,
   CLAUDE_STOP_NOT_KNOWN,
@@ -22,10 +22,12 @@ import {
   OMP_STOP_NOT_KNOWN,
   readAttempt,
   readStopOutcome,
+  returnsLog,
   STOP_NOT_SAVED,
   STOP_NOT_SAVED_COMMAND,
   STOP_WITHDREW,
   type StopOutcome,
+  StopUnreadError,
   tellUnmarkedWithdrawn,
   untoldWithdrawals,
 } from "./stop-told";
@@ -160,6 +162,24 @@ test("a read that Dispatch refuses or does not answer is an error, which says wh
     );
     await expect(read).rejects.toMatchObject({ name: "StopUnreadError", refused });
   }
+});
+
+test("messages that go back leave one line for each session and cause", () => {
+  const lines: string[] = [];
+  const wentBack = returnsLog((line) => lines.push(line));
+  const signIn = (id: string) => new DispatchServiceError("UNAUTHENTICATED", 401, `refused ${id}`);
+  wentBack(SESSION, new StopUnreadError(signIn("one")));
+  wentBack(SESSION, new StopUnreadError(signIn("two")));
+  wentBack(SESSION, new TakeUnansweredError(signIn("three")));
+  expect(lines).toHaveLength(1);
+  const atWork = new RangeError("the starter still works on it");
+  wentBack(SESSION, atWork);
+  wentBack(SESSION, atWork);
+  expect(lines).toHaveLength(2);
+  expect(lines[1]).toContain(`since ${atWork.message}`);
+  wentBack("ses_other", new StopUnreadError(signIn("four")));
+  wentBack(SESSION, new StopUnreadError(new DispatchServiceError("UNAVAILABLE", 503, "later")));
+  expect(lines).toHaveLength(4);
 });
 
 test("a 404 of Dispatch's router is no refusal of the read, and a 404 for the message is one", async () => {
@@ -650,6 +670,37 @@ test("a withdrawn attempt that was sent again and has ended at Dispatch is told 
     expect(run.notices).toEqual([]);
     expect(run.saved).toEqual([]);
   }
+});
+
+test("the look for untold withdrawals reads the names of only the recent withdrawals that Dispatch does not know of", () => {
+  const view = completions(
+    { outcome: withdrawn },
+    {
+      outcome: withdrawn,
+      age: DELIVERY_DUPLICATE_WINDOW_MS,
+      id: "55555555-5555-4555-8555-555555555555",
+    },
+    { outcome: notKnown, id: "66666666-6666-4666-8666-666666666666" },
+    {
+      outcome: { ...withdrawn, knownToDispatch: true },
+      id: "77777777-7777-4777-8777-777777777777",
+    }
+  );
+  const named = new Set<number>();
+  const watched: RecordView = {
+    ...view,
+    completions: view.completions.map((saved, index) => ({
+      ...saved,
+      identity: new Proxy(saved.identity, {
+        get(target, key, receiver) {
+          if (key !== "person") named.add(index);
+          return Reflect.get(target, key, receiver);
+        },
+      }),
+    })),
+  };
+  start(watched, () => thread({}));
+  expect([...named]).toEqual([0]);
 });
 
 test("a Stop tells each attempt that it withdrew and Dispatch does not mark, once, whatever Dispatch says of another", async () => {

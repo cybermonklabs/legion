@@ -9,8 +9,9 @@ body: |-
   document block holds, every document whose latest version holds an ask opener's `selected=` or
   `answer=`, and every comment, ask, issue message and document whose code holds a bare key or
   `#id`: a regular expression (a code marker, a backtick or `~~~` or four columns of indentation at
-  a line's start past its containers' markers, and a bare key's or `#id`'s shape) picks the texts
-  to parse, and the indexer's own scanner decides. No migration scans the stored text. Migration
+  a line's start past its containers' markers including JSON-escaped footnote labels, and a bare
+  key's or `#id`'s shape) picks the texts to parse, and the indexer's own scanner decides. No
+  migration scans the stored text. Migration
   `20261224033129_refs_forms_one_source_relay_trigger` owes `refs_one_source_owed` (migration
   `20261224033128_refs_one_source_owed`) each text the release before indexes and settles during
   the roll. The reference forms drain indexes both queues again under its new lease,

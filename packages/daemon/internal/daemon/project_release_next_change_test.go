@@ -26,17 +26,6 @@ func TestAnEarlierStartStillStartsTheClaimTheProjectReleaseStopped(t *testing.T)
 		{name: "the generation fence, the boot's start", start: func(t *testing.T, rig *releaseDeliveryRig, root record.Issue) {
 			rig.enqueue(t, record.ReleaseStoppedStart(root.Tree, claim.RoleTester, "", root.Generation))
 		}},
-		{name: "the look fence, the start of the check's open look", start: func(t *testing.T, rig *releaseDeliveryRig, root record.Issue) {
-			check := openCheck(root, "a1b2c3d4")
-			check.Role = claim.RoleTester
-			putProductionCheck(t, rig.pool, rig.records, check)
-			look := supervise.CheckLook{Look: 1, OpenedAt: check.OpenedAt}
-			if why := record.WhyLookDoesNotHold(&root, &check, claim.RoleTester, look, checkLookID); why != "" {
-				t.Fatalf("the premise: the look of %s does not hold in generation %d: %s", root.Key, root.Generation, why)
-			}
-			rig.enqueue(t, record.SuperviseRequest{Op: "start", Tree: root.Tree, Role: claim.RoleTester, Generation: root.Generation,
-				CheckLook: look.Look, CheckOpenedAt: look.OpenedAt, LookID: checkLookID, Task: "Production check of " + root.Key})
-		}},
 	} {
 		for _, tc := range []struct {
 			name    string

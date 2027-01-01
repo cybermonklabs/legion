@@ -90,7 +90,7 @@ Each test below replays the files it names.
   `v2-artifact.json`, `v2-reviews.json`, `events.json` and the review routes' answers in
   `write-answers.json`.
 - `packages/envoy-client/src/__tests__/dispatch-write-rows.test.ts`: the keyed write rows over the
-  `v1_version_reviews`, `v1_plan_reviews`, `v1_approval_requests_open` and
+  `v2_reviews`, `v2_plan_reviews`, `v1_approval_requests_open` and
   `v1_approval_requests_standing` answers of `write-answers.json`.
 - `packages/envoy-client/src/__tests__/delivery.test.ts`: the inbound renderer over the
   `own_approved`, `carried_approved` and `changes_requested` events of `events.json`.

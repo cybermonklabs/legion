@@ -252,11 +252,9 @@ func newClaimTurnRig(t *testing.T, custody func(*store.Store, claim.Token) func(
 	owner := stoppedByRelease(t, claim.RoleArchitect)
 	owner.Token, owner.Issue, owner.Tree = mustClaimToken(t, custodyTestIssue, claim.RoleArchitect), custodyTestIssue, custodyTestIssue
 	r.sup.deps.TaskClaim, r.sup.deps.TaskProcessHeld = custody(st, owner.Token), st.TaskProcessHeld
-	lifetime, err := st.OpenTreeLifecycle(ctx, r.project, owner.Tree, treelifecycle.AuthorityWorkflow)
-	if err != nil {
+	if _, err := st.OpenTreeLifecycle(ctx, r.project, owner.Tree, treelifecycle.AuthorityWorkflow); err != nil {
 		t.Fatal(err)
 	}
-	owner.TreeEpoch = lifetime.Epoch
 	if _, err := st.Pool().Exec(ctx, `insert into slots (issue, index, admitted_at) values ($1, 0, now())`, owner.Issue); err != nil {
 		t.Fatal(err)
 	}

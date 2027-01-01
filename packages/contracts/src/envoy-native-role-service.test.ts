@@ -172,6 +172,7 @@ describe("a caller's authority", () => {
     }
     const ceiling = vectors.listener_contexts[0]?.ceiling as CanonicalScope;
     expect(() => listenerContextId("edge.a", ceiling)).toThrow();
+    expect(() => listenerContextId("edge-a", { ...ceiling, member: "full" })).toThrow();
   });
 
   for (const row of vectors.refused_listener_contexts) {

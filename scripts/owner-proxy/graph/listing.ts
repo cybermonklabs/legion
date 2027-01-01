@@ -1,6 +1,14 @@
 import type { GraphConfig } from "./config.ts";
 import { type GraphEntry, latestEntries, type Role } from "./entry.ts";
-import type { AskState, GraphOpenItem } from "./source.ts";
+import type { GraphOpenItem } from "./source.ts";
+
+export interface AskState {
+  id: string;
+  open: boolean;
+  state: string;
+  selected: string[];
+  text: string | null;
+}
 
 export interface GraphWorkItem {
   kind: "graph_items";

@@ -1,0 +1,19 @@
+kind: Changed
+body: |-
+  With the source check on, the publish route now judges the sender before the topic on every topic
+  under `notifications.envoy.` but `notifications.envoy.exceptions.`. New are the listener's own lanes
+  and `notifications.envoy.github_rate.`. A publish there whose `source_session` is a publisher's name,
+  or whose `source` may not stand on that lane, is refused `400` naming that field.
+  Before, the answer named `topic`, unless the `source` was `dispatch`, `github`, `legion-daemon` or
+  `program`. The status stays `400`, but for a session that may not publish into a private project: such
+  a publish on that project's kept or takeover lane got `403` and now gets this `400`.
+  A publish under `notifications.team.program.` now gets the same refusal with the check on as with it
+  off: `403` for a session at the edge, else `400` naming `topic`. Before, the check answered `400` and
+  advised source `agent`, which this route refuses there as well.
+  Each of these publishes was refused before too, and none was ever stored.
+  With the source check on, the endpoint `sends_resolve` for Dispatch (`ENVOY_DISPATCH_ENDPOINTS=on`)
+  answers `bad_request` for the senders that `/v1/messages/send` refuses. Before, it handed their
+  message to the Legion daemon of a stopped agent, or woke for it.
+time: 2026-12-30T22:30:00Z
+custom:
+    Issue: INFRA-9529

@@ -20,8 +20,8 @@ import (
 
 const usageText = `usage: envoy-infra render {nats-start-script|webhook-listener-env|metric-filters} [flags]
 
-  nats-start-script     the script aws:NatsService's NATS container runs under /bin/sh -c, exactly
-                        as the component registers it, with no newline after it
+  nats-start-script     the authorized NATS startup script with no trailing newline; give
+                        --member-config to render the script for an AWS ECS member
   webhook-listener-env  aws:WebhookListener's non-secret container environment, one KEY=value line
                         per variable in the container's order; the secrets ECS injects are not printed
   metric-filters        a component's log metric filters (aws:NatsService's, aws:WebhookListener's or
@@ -168,55 +168,82 @@ func Command(args []string, stdout, stderr io.Writer) int {
 
 func natsStartScript(args []string, stdout, stderr io.Writer) int {
 	s := newSubcommand("nats-start-script",
-		"--authorization-file <json> [--config-header <line>]... [--server-arg <arg>]... --config-path <path>", stderr,
+		"--authorization-file <json> [--config-header <line>]... [--server-arg <arg>]... --config-path <path> [--member-config <json>]", stderr,
 		map[string]string{
-			"authorization": "authorization-file",
-			"configHeader":  "config-header",
-			"serverArgs":    "server-arg",
-			"configPath":    "config-path",
+			"authorization":         "authorization-file",
+			"configHeader":          "config-header",
+			"serverArgs":            "server-arg",
+			"configPath":            "config-path",
+			"primaryServerName":     "member-config",
+			"maxFileStoreGb":        "member-config",
+			"syncAlways":            "member-config",
+			"cloudMapNamespaceName": "member-config",
+			"cluster":               "member-config",
 		})
-	var authorizationFile, configPath string
+	var authorizationFile, configPath, memberFile string
 	var header, serverArgs stringList
 	s.fs.StringVar(&authorizationFile, "authorization-file", "",
 		"authorization: a JSON file holding the component's authorization input, keyed as the schema's aws:Authorization type")
 	s.fs.Var(&header, "config-header", "configHeader: one header line of the rendered configuration; give it once per line, in order")
 	s.fs.Var(&serverArgs, "server-arg", "serverArgs: one argument nats-server runs with; give it once per argument, in order")
 	s.fs.StringVar(&configPath, "config-path", "", "configPath: where the script writes the configuration")
-	if _, code, stop := s.parse(args, "authorization-file", "config-path"); stop {
+	s.fs.StringVar(&memberFile, "member-config", "",
+		"JSON file with name, primary, and optional maxFileStoreGb, cluster, routes, websocketHost and syncAlways. A cluster member requires maxFileStoreGb.")
+	flags, code, stop := s.parse(args, "authorization-file", "config-path")
+	if stop {
 		return code
 	}
 
-	text, err := os.ReadFile(authorizationFile)
-	if err != nil {
+	var settings *rendering.NatsAuthorization
+	if err := readRenderInput(authorizationFile, &settings); err != nil {
 		return s.refused("authorization-file", err)
 	}
-	if err := fileSeed(text); err != nil {
-		return s.refused("authorization-file", err)
-	}
-	var authorization *core.Authorization
-	decoder := json.NewDecoder(bytes.NewReader(text))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&authorization); err != nil {
-		return s.refused("authorization-file", err)
-	}
-	if _, err := decoder.Token(); err != io.EOF {
-		return s.refused("authorization-file", errors.New("holds something after its JSON value"))
-	}
-	if err := spelledAsSchema(text, authorization); err != nil {
-		return s.refused("authorization-file", err)
-	}
-
-	script, err := authorization.AWSStartScript(header, serverArgs, configPath)
+	authorization, err := settings.Core()
 	if err != nil {
 		return s.refusedInput(err)
 	}
-	return s.print(stdout, script)
+	launch, err := rendering.NatsLaunch(authorization, header, serverArgs, configPath)
+	if err != nil {
+		return s.refusedInput(err)
+	}
+	if flags["member-config"] {
+		var member *rendering.NatsMemberConfig
+		if err := readRenderInput(memberFile, &member); err != nil {
+			return s.refused("member-config", err)
+		}
+		if member == nil {
+			return s.refused("member-config", errors.New("an AWS member configuration is required"))
+		}
+		launch, err = launch.Member(*member)
+		if err != nil {
+			return s.refusedInput(err)
+		}
+	}
+	return s.print(stdout, launch.Script)
+}
+
+func readRenderInput(path string, value any) error {
+	text, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	if err := fileSeed(text); err != nil {
+		return err
+	}
+	decoder := json.NewDecoder(bytes.NewReader(text))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(value); err != nil {
+		return err
+	}
+	if _, err := decoder.Token(); err != io.EOF {
+		return errors.New("holds something after its JSON value")
+	}
+	return spelledAsSchema(text, value)
 }
 
 func webhookListenerEnv(args []string, stdout, stderr io.Writer) int {
 	s := newSubcommand("webhook-listener-env",
-		"--machine-id <id> --nats-url <url>... [--webhook <name>]... [--reviewer-app-id <id>] [--verdict-app-id <id>] [--mention-trigger <t>] "+
-			"--listen-host <h> --nats-replicas <n> [--sender-messages-per-minute <n>] [--sender-message-burst <n>]", stderr,
+		"--machine-id <id> --nats-url <url>... --listen-host <h> --nats-replicas <n> [--webhook <name>]... [options]", stderr,
 		map[string]string{
 			"machineId":               "machine-id",
 			"natsUrls":                "nats-url",
@@ -228,16 +255,26 @@ func webhookListenerEnv(args []string, stdout, stderr io.Writer) int {
 			"natsReplicas":            "nats-replicas",
 			"senderMessagesPerMinute": "sender-messages-per-minute",
 			"senderMessageBurst":      "sender-message-burst",
+			"mergeWindowAppId":        "merge-window-app-id",
+			"mergeBotAppId":           "merge-bot-app-id",
+			"webhookBodyBudget":       "webhook-body-budget",
+			"githubRepositoryRenames": "github-repository-renames",
+			"ciLane":                  "ci-lane",
+			"ciVerify":                "ci-verify",
+			"githubCICopies":          "github-ci-copies",
+			"githubBodies":            "github-bodies",
+			"githubRepositoryCache":   "github-repository-cache",
+			"githubMergeStateForm":    "github-merge-state-form",
 		})
 	var machineID, reviewerAppID, verdictAppID, mentionTrigger, listenHost string
 	var natsURLs, webhooks stringList
 	var natsReplicas, senderMessagesPerMinute, senderMessageBurst int
 	s.fs.StringVar(&machineID, "machine-id", "", "machineId: the listener's name, ENVOY_MACHINE_ID")
 	s.fs.Var(&natsURLs, "nats-url", "natsUrls: one NATS server's URL; give it once per URL, in order")
-	s.fs.Var(&webhooks, "webhook", "webhooks: one webhook the listener serves; this version takes none, or exactly github, then slack")
-	s.fs.StringVar(&reviewerAppID, "reviewer-app-id", "", "reviewerAppId: ENVOY_REVIEWER_APP_ID, required with --webhook github and refused without it")
-	s.fs.StringVar(&verdictAppID, "verdict-app-id", "", "verdictAppId: ENVOY_VERDICT_APP_ID, the verdict App, whose tester and architect check runs alone the listener records, with no legion-verdict run from any App, and whose own check suites it leaves out of the CI record; left out, the listener reads --reviewer-app-id's ENVOY_REVIEWER_APP_ID in its place; optional with --webhook github and refused without it")
-	s.fs.StringVar(&mentionTrigger, "mention-trigger", "", "mentionTrigger: ENVOY_GITHUB_MENTION_TRIGGER, required with --webhook github and refused without it")
+	s.fs.Var(&webhooks, "webhook", "webhooks: github, slack, or one flag for each; leave unset for no webhooks")
+	s.fs.StringVar(&reviewerAppID, "reviewer-app-id", "", "reviewerAppId: legacy ENVOY_REVIEWER_APP_ID, used when --verdict-app-id is absent")
+	s.fs.StringVar(&verdictAppID, "verdict-app-id", "", "verdictAppId: ENVOY_VERDICT_APP_ID, required for GitHub unless --reviewer-app-id is set")
+	s.fs.StringVar(&mentionTrigger, "mention-trigger", "", "mentionTrigger: ENVOY_GITHUB_MENTION_TRIGGER, defaults to @legion for GitHub")
 	s.fs.StringVar(&listenHost, "listen-host", "", "listenHost: ENVOY_LISTEN_HOST")
 	s.fs.IntVar(&natsReplicas, "nats-replicas", 0, fmt.Sprintf("natsReplicas: ENVOY_NATS_REPLICAS, the deployment's replica count, 1 to %d", bus.MaxReplicas))
 	s.fs.IntVar(&senderMessagesPerMinute, "sender-messages-per-minute", 0, fmt.Sprintf(
@@ -246,17 +283,39 @@ func webhookListenerEnv(args []string, stdout, stderr io.Writer) int {
 	s.fs.IntVar(&senderMessageBurst, "sender-message-burst", 0, fmt.Sprintf(
 		"senderMessageBurst: %s, the messages each agent session may send at once, at least 1 and only with --sender-messages-per-minute; leave it out for a burst of the rate",
 		bus.SenderMessageBurstEnvVar))
+	var webhookSettings core.ListenerWebhooks
+	mergeWindowAppID := s.fs.String("merge-window-app-id", "", "GitHub App ID that supplies merge-window checks")
+	mergeBotAppID := s.fs.String("merge-bot-app-id", "", "GitHub App ID that supplies merge-bot checks")
+	bodyBudget := s.fs.Int("webhook-body-budget", 0, "Positive number of bytes available across webhook request bodies")
+	s.fs.StringVar(&webhookSettings.GitHubRepositoryRenames, "github-repository-renames", "", "Comma-separated former=canonical GitHub repository name pairs")
+	s.fs.BoolVar(&webhookSettings.CILane, "ci-lane", false, "Store GitHub workflow events on the CI lane")
+	s.fs.BoolVar(&webhookSettings.CIVerify, "ci-verify", false, "Verify GitHub CI settlements through Dispatch")
+	s.fs.BoolVar(&webhookSettings.GitHubCICopies, "github-ci-copies", false, "Publish whole GitHub CI deliveries as copies")
+	s.fs.BoolVar(&webhookSettings.GitHubBodies, "github-bodies", false, "Include GitHub body projections")
+	s.fs.BoolVar(&webhookSettings.GitHubRepositoryCache, "github-repository-cache", false, "Publish GitHub repository cache updates")
+	s.fs.BoolVar(&webhookSettings.GitHubMergeStateForm, "github-merge-state-form", false, "Publish merge-state copies on their own subjects")
 	given, code, stop := s.parse(args, "machine-id", "listen-host", "nats-replicas")
 	if stop {
 		return code
 	}
 
+	if given["merge-window-app-id"] {
+		webhookSettings.MergeWindowAppID = mergeWindowAppID
+	}
+	if given["merge-bot-app-id"] {
+		webhookSettings.MergeBotAppID = mergeBotAppID
+	}
+	if given["webhook-body-budget"] {
+		webhookSettings.BodyBudget = bodyBudget
+	}
+
 	env := rendering.ListenerEnv{
-		MachineID:    machineID,
-		NatsUrls:     natsURLs,
-		ListenHost:   listenHost,
-		NatsReplicas: natsReplicas,
-		Webhooks:     webhooks,
+		MachineID:       machineID,
+		NatsUrls:        natsURLs,
+		ListenHost:      listenHost,
+		NatsReplicas:    natsReplicas,
+		Webhooks:        webhooks,
+		WebhookSettings: webhookSettings,
 	}
 	if given["reviewer-app-id"] {
 		env.ReviewerAppId = &reviewerAppID
@@ -279,15 +338,6 @@ func webhookListenerEnv(args []string, stdout, stderr io.Writer) int {
 	variables, err := env.Variables()
 	if err != nil {
 		return s.refusedInput(err)
-	}
-	for _, value := range []struct{ flag, value string }{
-		{"mention-trigger", mentionTrigger},
-		{"reviewer-app-id", reviewerAppID},
-		{"verdict-app-id", verdictAppID},
-	} {
-		if strings.ContainsAny(value.value, "\r\n") {
-			return s.refused(value.flag, errors.New("holds a line break, which a KEY=value line cannot carry"))
-		}
 	}
 	for _, variable := range variables {
 		if _, err := fmt.Fprintln(stdout, variable); err != nil {
@@ -358,8 +408,12 @@ func spelledAsSchema(text []byte, decoded any) error {
 func sameKeys(path string, given, want any) error {
 	switch g := given.(type) {
 	case map[string]any:
-		w := want.(map[string]any)
-		for _, key := range slices.Sorted(maps.Keys(g)) {
+		w, ok := want.(map[string]any)
+		if !ok {
+			return fmt.Errorf("%s: object does not match the schema", path)
+		}
+		keys := slices.Sorted(maps.Keys(g))
+		for _, key := range keys {
 			if _, ok := w[key]; !ok {
 				at := ""
 				if path != "" {
@@ -372,6 +426,8 @@ func sameKeys(path string, given, want any) error {
 				}
 				return fmt.Errorf("%skey %q is not in the schema", at, key)
 			}
+		}
+		for _, key := range keys {
 			next := key
 			if path != "" {
 				next = path + "." + key
@@ -381,7 +437,10 @@ func sameKeys(path string, given, want any) error {
 			}
 		}
 	case []any:
-		w := want.([]any)
+		w, ok := want.([]any)
+		if !ok || len(g) != len(w) {
+			return fmt.Errorf("%s: array does not match the schema", path)
+		}
 		for i := range g {
 			if err := sameKeys(fmt.Sprintf("%s[%d]", path, i), g[i], w[i]); err != nil {
 				return err

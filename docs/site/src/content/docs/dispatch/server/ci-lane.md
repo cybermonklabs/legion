@@ -17,24 +17,28 @@ kubectl -n <namespace> exec -i <dispatch-pod> -c <app-container> -- envoy-dispat
 - The CI lane: the subjects of the NATS stream `ENVOY_CI_COPIES`, on which each listener replica that takes GitHub's webhooks publishes a copy of each CI delivery (of commit statuses, only those that the webhook of the App in `ENVOY_MERGE_WINDOW_APP_ID` delivers).
 
 - The copies: those published deliveries.
-  A listener replica publishes them only where its setting `ENVOY_GITHUB_CI_COPIES` is on.
+  A listener replica publishes them only where its setting `ENVOY_GITHUB_CI_COPIES` is on, and it stays off until the release that [searches needs by changed commits](#needs-by-changed-commits).
 
 - The CI intake: the part of the Dispatch server that reads the lane and alone writes the CI record.
 
 - The CI record: the tables in Dispatch's database (`DATABASE_URL`) that hold each head's CI.
   A head is a commit a pull request or a merge group points to; it reads whole when the record knows of no gap in its CI.
 
-- Legacy serving: Dispatch uses the listener's CI record for check-state settling and the merge window, and lists GitHub check runs for the results routes.
+- Legacy serving: Dispatch uses the listener's CI record for check-state settling and the merge window, and lists GitHub check runs when it reads results for an issue.
   It keeps both legacy polling loops where NATS and a GitHub App key are configured.
   This remains the default until `ci-lane serve`.
 
 - A control: an activation or a suspension.
   The intake writes each control it applies to the table `ci_lane_controls`, and keeps each message it cannot apply, with its reason and error text, in the table `ci_event_parked` (it parks the message).
 
+Spec-file result writes use Dispatch's recorded check runs in both serving modes.
+New check runs are recorded once copies are on at every listener that receives the webhooks and Dispatch's CI intake runs.
+Turn the copies on only from the release that [searches needs by changed commits](#needs-by-changed-commits) on: until then, Dispatch cannot store spec-file results of new check runs.
+
 ## Activations and suspensions
 
 An activation is the moment from which every listener replica that takes GitHub's webhooks publishes the copies, and the CI intake reads them.
-You record it with `ci-lane activate` once that holds.
+You record it with `ci-lane activate` once that holds, and not before the release that [searches needs by changed commits](#needs-by-changed-commits).
 Until the first activation is recorded, the CI record reads no head whole (gap `lane_not_active`).
 After each activation, a stored fact that the record cannot prove was made after the activation reads `before_activation`, and its head is held as a whole (`head_before_activation`) until a full backfill run made after the activation covers it ([CI backfill](/legion/dispatch/server/ci-backfill/) says which times prove it).
 
@@ -74,6 +78,8 @@ The state is `not active` where no control is recorded, `active since generation
 envoy-dispatch ci-lane suspend --generation <N> --id <id> [--wait 2m]
 envoy-dispatch ci-lane activate --generation <N> --id <id> --evidence <file> [--wait 2m]
 ```
+
+Run no `activate` before the release that [searches needs by changed commits](#needs-by-changed-commits).
 
 Each does these steps, in order:
 
@@ -156,8 +162,9 @@ Gather the record this way:
    Every ready or terminating endpoint is one of `replicas`, and every endpoint the Service sends requests to is one of `endpoints`.
 
 4. For each replica, read that pod's own `ENVOY_GITHUB_CI_COPIES` value, from the line the listener logs at its start:
-   `ENVOY_GITHUB_CI_COPIES=on: each CI delivery is also published whole on GitHub's lane, …` where it is `on`, and `ENVOY_GITHUB_CI_COPIES unset: no CI delivery is published whole on GitHub's lane` where it is unset or empty.
-   Only `on` copies: an unset or empty value is `"copies": false`, even where the endpoints, the Service's selector, the pod UIDs and the image all agree with the replicas that copy.
+   `ENVOY_GITHUB_CI_COPIES=on: a copy of each CI delivery, the fields Dispatch reads, is also published on GitHub's lane, …` where it is `on`, and `ENVOY_GITHUB_CI_COPIES unset: no copy of a CI delivery is published on GitHub's lane` where it is unset or empty.
+   A listener released before the copies held only those fields says `published whole` in both lines; read its value the same way.
+   Only `on` copies: an unset or empty value, or any other value, is `"copies": false`, even where the endpoints, the Service's selector, the pod UIDs and the image all agree with the replicas that copy.
    For example, a ready pod whose start line reads `ENVOY_GITHUB_CI_COPIES unset: …` goes in the record as `{"id": "<replica-2>", "copies": false, "terminating": false}`, and `ci-lane activate` refuses the record, with exit 2 and `receiver <receiver> replica <replica-2> does not copy CI deliveries`, until that pod copies.
 
 Record the activation only where every replica of every path publishes the copies and none is terminating.
@@ -166,17 +173,19 @@ Record the activation only where every replica of every path publishes the copie
 
 Before anything turns the copies off, such as a listener rollback or a roll back of `ENVOY_GITHUB_CI_COPIES`:
 
-1. Run `envoy-dispatch ci-lane legacy` to restore the old results and merge readers and the CI reconcile and verify loops.
-   This changes serving only; copies still arrive and the intake still stores them.
+1. Run `envoy-dispatch ci-lane legacy` to restore the issue results and merge readers and the CI reconcile and verify loops.
+   This changes serving only, so copies still arrive and the intake still stores them.
    Then set `ENVOY_CI_VERIFY=on` again on every serving listener: with it off, a head can settle with no verify read.
 
 2. Run `ci-lane suspend --generation <N> --id <id>`, and wait for it to exit 0.
 
 3. Only then turn the copies off, or roll the listener back.
 
+With copies off, a spec-file result write for an unrecorded check run returns `503 CHECK_RUN_UNREADABLE`.
+
 ## Recovery
 
-When the copies are to carry every delivery again:
+When the copies are to carry every delivery again, and every Dispatch process runs the release that [searches needs by changed commits](#needs-by-changed-commits):
 
 1. Where `ci-lane status` still shows the lane active, run `ci-lane suspend --generation <N> --id <id>` first, because an activation follows a suspension.
    If the lane was serving, set `ENVOY_CI_VERIFY=on` again on every serving listener.
@@ -198,11 +207,15 @@ When the copies are to carry every delivery again:
 
 6. Run `envoy-dispatch ci-lane serve --generation <N>` for the activation the full backfill covered.
    The first serve in a deployment runs only once both proofs of [Before the first serve](#before-the-first-serve) have passed.
-   This switches the results endpoints, check-state settling, merge decisions and, for a head that the record reads whole, the dashboard's GitHub proxy to the stored evidence, and stops both legacy CI polling loops without deploying a release.
+   This switches issue results reads, check-state settling, merge decisions and, for a head that the record reads whole, the dashboard's GitHub proxy to the stored evidence, and stops both legacy CI polling loops without deploying a release.
    A new activation does not inherit the switch.
    Run `envoy-dispatch ci-lane legacy` to reverse the switch without stopping copies, then set `ENVOY_CI_VERIFY=on` again on every serving listener.
 
 ## Before the first serve
+
+<a id="needs-by-changed-commits"></a>Until every Dispatch process runs a release whose changelog says that the repair searches its needs by changed commits, turn `ENVOY_GITHUB_CI_COPIES` on at no listener, and run no `ci-lane activate`, no full CI backfill and no `ci-lane serve`.
+The copies alone fill the CI record, and from about 31,000 commits the repair's search ends at its limit and reads no incomplete object.
+Before that release, each pass of the repair looks for needs at every commit in its scope, and a full backfill gives all of these commits rows.
 
 A CI copy expires 12 hours after the hub stores it (`ENVOY_CI_COPIES`, `MaxAge`), whether or not Dispatch has read it, and `ci-lane serve` stops the legacy polling loops.
 So before the first serve in a deployment, and before any release that deletes those loops, both of these proofs pass, each recorded with its run where the deployment tracks the switch.
@@ -240,7 +253,7 @@ The checks below on an applied copy, a repair and a whole head do not count a `m
    Before the outage, on that database, record an activation and run a full CI backfill, as steps 1 to 4 of [Recovery](#recovery) say.
    Then show that the checks below can fail, with NATS and the App key set: `GET /healthz` must read a state other than `off` in `github.ci_reconcile.state`, and the `dispatch: request` log line of one `GET /api/v2/issues/<key>/checks`, for an issue whose check names a CI check on a head under test, must hold no `ci_heads_whole` field.
    Then run `envoy-dispatch ci-lane serve --generation <N>` on that database, which must print `ci-lane: serving stored CI evidence from activation <N>`, and restart the measured process.
-   From then on, `DeriveCIResults` reads `ci_lane_serving` on each results read and takes the event-backed reader where it reads true (`packages/envoy/internal/dispatch/api/core/results_ci.go`), and `runLegacyCIPolling` reads the same view and starts neither the reconcile loop nor the verify loop (`packages/envoy/cmd/dispatch/startup_ci_polling.go`).
+   From then on, `DeriveCIResults` reads `ci_lane_serving` on each results read and takes the event-backed reader where it reads true (`packages/envoy/internal/dispatch/api/core/checkkit/results_ci.go`), and `runLegacyCIPolling` reads the same view and starts neither the reconcile loop nor the verify loop (`packages/envoy/cmd/dispatch/startup_ci_polling.go`).
    Check in the measured process, at least a minute after each of its starts and at the end of each run, that:
 
    - `select serving from ci_lane_serving` on its `DATABASE_URL` reads `t`;
@@ -257,7 +270,9 @@ The checks below on an applied copy, a repair and a whole head do not count a `m
    Dispatch finds a missed object from its receipt; past the receipts' 72 hours it reads nothing and reports the window incomplete.
    Take the missed objects from GitHub's deliveries, from the oldest copy Dispatch had not applied when the outage began to the end of the outage, not from a list the test supplies, and in the normal run check that each one's copy expired while its receipt survived.
    Those deliveries, the backlog at the outage's start included, are the run's ledger, kept apart from the hub and Dispatch.
-   Count Dispatch's GitHub requests by object twice: for the caller `ci_repair` alone, so no other caller's reads enter it, and from the requests themselves, as they leave Dispatch or as a fake GitHub receives them, whatever caller each names; in that second count, any CI request other than one read of an owed object, such as a listing, a rollup or a check-suite query, fails read once.
+   Count Dispatch's GitHub requests by object twice: for the caller `ci_repair` alone, so no other caller's reads enter it, and from the requests themselves, as they leave Dispatch or as a fake GitHub receives them, whatever caller each names.
+   A read of one owed object counts once, and a query for up to 20 commit statuses, or a page of a list of runs, suites, check runs or jobs, counts as one read of each owed object that it answers.
+   In the second count any other CI request fails read once, and so does a list for one owed object.
    It passes when each of these named checks holds:
 
    - gap: the CI intake records the gap over the copies that expired before Dispatch applied them, and over no copy that Dispatch applied;
@@ -270,15 +285,25 @@ The checks below on an applied copy, a repair and a whole head do not count a `m
 
    - window: no window inside the receipts' 72 hours is reported incomplete;
 
-   - read once: in both counts, each object with a delivery whose copy expired unapplied is read exactly once, even where Dispatch applied an older delivery of it, and an object with no such delivery is read not at all; the one exception is the crash of the third run below: an object whose repair read went out before Dispatch was killed and before the broker stored its answer is read exactly twice;
+   - read once: in both counts, each object with a delivery whose copy expired unapplied is answered exactly once, even where Dispatch applied an older delivery of it, and an object with no such delivery is read once where the record proved it owed, and otherwise not at all.
+     Three kinds of object may be asked for more often.
+     An object whose list or query failed, or left it out, is asked for alone in the same pass, or by a later pass where this one has no request left.
+     An object that the release before the claim lease read, and that GitHub did not answer with a 200, is read one more time after the deploy.
+     An object whose request went out before Dispatch was killed in the third run, and before its answer was stored in `ci_repair_outbox`, is asked for exactly twice.
+     The record proves an object owed as [CI repair](/legion/dispatch/server/ci-repair/) says, and the one listing of a suite that is short of its newest attempt's runs is such a read, as is that of a commit status from before the gap.
+     The repair answer's `need` tells the two apart: `11` for a missed object, `1` to `10` or `12` for one that the record proved owed;
 
    - restart: both counts hold after a restart of Dispatch and its next repair pass.
 
-   Where the gap's receipt coverage cannot be proved, each commit status stored before it keeps reading `status_before_lane_gap` until a full `ci-backfill` reads it or a later message of its context arrives, and an unanswered receipt keeps its window incomplete.
-   For a gap with proved receipt coverage, check that the release under proof lifts the hold by its own receipt rules.
+   Where the gap's receipt coverage cannot be proved, an unanswered receipt keeps its window incomplete.
+   Where it is proved, check that no commit status at the head of an open pull request reads `status_before_lane_gap` any more, with nobody running a command.
    The backfill's reads count under `ci_backfill`, not `ci_repair`; take both counts before it runs.
 
-No backfill reads a merge group's head: one that `status_before_lane_gap` holds stays held until each of those statuses is delivered again, or until 30 days after its `merge_group` run was first stored.
+A commit status from before a recorded gap reads `status_before_lane_gap` until something newer than the gap proves it: a newer status of its context, or, at the head of an open pull request, an answer of GitHub that holds a status of the context and whose read began after the gap.
+A failed answer, an answer without the context and an older status that arrives late prove nothing.
+The repair sends that read by itself ([CI repair](/legion/dispatch/server/ci-repair/)).
+
+No repair and no backfill reads a merge group's head for that: one that `status_before_lane_gap` holds stays held until a newer status of each of those contexts is delivered, or until 30 days after its `merge_group` run was first stored.
 
 Proof 2's run includes four controls, each a run that first checks its fault was set up, then must fail its named check, whatever other checks fail with it, and not on a setup error:
 a second read of a missed object must fail read once;
@@ -296,11 +321,14 @@ More runs of the release build under proof check what Dispatch does when it cann
 In the first, the receipts of known missed objects age out before Dispatch reads again: their window must read incomplete, and neither count may show a read of those objects.
 In the second, the outage is longer than the drain test's: 48 hours, starting with the reader 1 hour behind, so 37 hours of copies have expired and the oldest receipt has about 23 hours left when Dispatch resumes.
 Its setup check is that at least one receipt present when Dispatch resumes expires during the drain before Dispatch repairs its object; that receipt must make its window read incomplete and name that object, and no head that object belongs to may read whole.
-In the third, Dispatch is killed after a repair's GitHub read went out and before its answer reached the broker, and the run checks that the request was sent and no answer was stored.
+In the third, Dispatch is killed after a repair's GitHub read of a missed object went out and before its answer was stored in `ci_repair_outbox`, and the run checks that the request was sent and no answer was stored.
 The release under proof must claim the object before the read goes out, and must release a claim that has held the object for 30 minutes with no stored answer, so a crash never leaves an object unread for good.
-Until 30 minutes after the claim, Dispatch, restarted, does not read that object again, its receipt stays unanswered, and its window reads incomplete.
-The first repair pass after that reads the object once more, Dispatch applies the answer and settles the receipt, and the window reads whole.
-The object gets exactly two GitHub reads in both counts: a third read, or a second read sooner than 30 minutes after the claim, fails.
+Run it twice: once with an object that is read alone, and once with a list or a query on its way.
+Until 30 minutes after the claim, Dispatch, restarted, does not read the object that is read alone again, its receipt stays unanswered, and its window reads incomplete.
+A repair pass after that reads it once more.
+The objects of a list or a query are asked for again by the first repair pass after the restart, with no such wait, because their claims are written as if the 30 minutes were over.
+In both cases Dispatch applies the answers and settles the receipts, and the windows read whole.
+Each object is asked for exactly twice in both counts: a third request fails, and so does a second read of the object that is read alone sooner than 30 minutes after its claim.
 A release whose claim never lapses leaves the object unread and its window incomplete, and fails this run.
 In the fourth, Dispatch is killed right after the broker stored a repair's answer, before Dispatch does anything more for that repair, and the run holds that stored answer unapplied through the first repair pass that starts more than 30 minutes after the claim, then lets it apply.
 After the restart, Dispatch applies the stored answer and settles the receipt, and the object gets one GitHub read in all: a second read fails, as does a run that applies the answer before that pass.
@@ -309,11 +337,13 @@ Proof 2 also passes only when a drain test shows that the repair applies the mis
 That outage lasts 24 hours, from Dispatch's last read of the copies to the start of its first repair pass after it, Dispatch's restart included, and starts with the oldest copy Dispatch has not read stored 1 hour before it.
 It loses 13 hours of copies, and a receipt's 72 hours count from when it was stored, so the earliest missed object has about 47 hours left when Dispatch resumes.
 A longer outage, or a reader further behind, is outside the drain test's pass bar; the second run above checks what Dispatch does then.
-The drain test runs the repair code itself, not a model of its budget, on a pinned workload that matches the repair's budget model: about 110,000 distinct missed objects across the 13 hours of lost copies, 96,275 for one GitHub App installation and 13,725 for the other, as the CI objects Dispatch recorded in the busiest 13 hours of 18 December split.
-Each installation's objects are stored evenly over those 13 hours, with their repeated receipts and each receipt's own storage time, so each object has its own deadline.
+The drain test runs the repair code itself, not a model of its budget, on a pinned workload that matches the repair's budget model: about 1,065,500 distinct missed objects across the 13 hours of lost copies, 926,208 for one GitHub App installation and 139,320 for the other, commit statuses apart, as GitHub made them in the busiest 13 hours of 18 December.
+The objects keep their commits, runs and suites, because a list answers the objects of one commit together.
+Each object is stored when GitHub made its run, with its repeated receipts and each receipt's own storage time, so each object has its own deadline.
 It runs with the deployed repair limits, the pass interval and pass deadline production uses, the cost of scanning the receipts, and the other callers spending each installation's GitHub budget at the busiest hour's rate.
 It passes when each object's repair is applied before its own receipt expires.
-The run records, at each repair request, the installation's `used` in that request's window, as the newest GitHub answer's `X-RateLimit-Used` header names it, and the repair's own requests that no answer has counted yet.
+The run records, at each repair request, the installation's `used` in that request's window, which is the highest `X-RateLimit-Used` that any GitHub answer has named in that window so far, and the repair's own requests that no answer has counted yet.
+The newest answer does not serve, because GitHub keeps two counts for one limit and an answer can name the lower one.
 It fails if a repair request leaves while those two add up to 60% or more of the window's limit (9,000 of the REST core limit of 15,000), or if any window's total at its reset, every caller's requests in it, reaches 70% of its limit (10,500 of 15,000).
 Both bars are this proof's own: they hold whatever send guard the release's code sets.
 Apply both bars to the GraphQL window too, in points against its own limit, never mixed with REST requests.
@@ -321,8 +351,9 @@ The repair reads a commit status with a GraphQL query, so the workload includes 
 Take each GraphQL repair query's cost from that query's own answer, so the release's commit-status query must ask for `rateLimit { cost }`: a release whose query does not ask for it leaves the cost unknown, and the drain is unknown.
 Do not take that cost from `envoy_dispatch_github_graphql_points_total`, which counts changes in the installation's observed total and can charge one caller's points to another.
 A control run whose repair sends a GraphQL query while the GraphQL window's `used` plus the repair's outstanding points is 60% or more of its limit must fail the 60% bar.
-The same test with a limit of 100 reads a pass for all installations together must fail, and name an object still owed at its receipt's deadline.
+The same test with a limit of 100 requests a pass for all installations together, one for each object, must fail, and name an object still owed at its receipt's deadline.
 Record that test's outage, lag, object count for each installation, limits, pass interval, drain time (from the start of the first repair pass to the last repair applied), the least time any receipt had left when its repair was applied, the most `used` plus the repair's uncounted requests at any repair request, and each window's total at its reset, for the REST core window in requests and for the GraphQL window in points.
+Report requests and objects as separate numbers for each installation, for the drain test and for the third run, and name the request count of the busiest window beside each of the two bars.
 
 An off-production end-to-end test of proof 2's outage, which runs a hub, the listener and `envoy-dispatch` against a fake GitHub with both streams' ages shortened, tests the repair before proof 2 runs.
 After that test passes, ask the deployment's owner whether it meets proof 2.
@@ -330,6 +361,6 @@ After that test passes, ask the deployment's owner whether it meets proof 2.
 ## An outage nobody planned
 
 No existing alert detects copies that are off.
-A listener replica whose copies are off logs, at its start, `ENVOY_GITHUB_CI_COPIES unset: no CI delivery is published whole on GitHub's lane` (`packages/envoy/cmd/listener/main.go`).
+A listener replica whose copies are off logs, at its start, `ENVOY_GITHUB_CI_COPIES unset: no copy of a CI delivery is published on GitHub's lane` (`packages/envoy/cmd/listener/main.go`).
 From the first delivery such a replica takes until a suspension applies, the record can read a head whole while it lacks some of the head's CI, since it cannot know that the lane missed deliveries.
 When you find such a replica, run `ci-lane suspend --generation <N> --id <id>` at once, set `ENVOY_CI_VERIFY=on` again on every serving listener if the lane was serving, and then follow [Recovery](#recovery).

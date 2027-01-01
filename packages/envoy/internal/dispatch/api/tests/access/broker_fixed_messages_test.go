@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/cipher"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
@@ -38,7 +39,7 @@ func TestEveryDeclaredBrokerCodeHasAFixedMessage(t *testing.T) {
 		for _, refusal := range call.Refusals {
 			answers = append(answers, answered{refusal.Code.Status(), refusal.Code.Name(), refusal.Code})
 		}
-		for _, account := range core.BrokerAccountRefusalsForTest {
+		for _, account := range access.BrokerAccountRefusalsForTest {
 			answers = append(answers, answered{account.BrokerStatus, account.Refusal.Code.Name(), account.Refusal.Code})
 		}
 		if !call.Missing.Code.IsZero() {
@@ -53,14 +54,14 @@ func TestEveryDeclaredBrokerCodeHasAFixedMessage(t *testing.T) {
 			}
 		}
 	}
-	for code := range core.BrokerFixedMessagesForTest {
+	for code := range access.BrokerFixedMessagesForTest {
 		if !declared[code] {
 			t.Errorf("brokerFixedMessages holds %s, which no brokerCall declares", code)
 		}
 	}
 	for _, calls := range testserver.V2BrokerCalls {
 		for _, call := range calls {
-			if !slices.ContainsFunc(access.BrokerCallsForTest, func(listed core.BrokerCallForTest) bool { return slices.Equal(listed.Routes, call.Routes) }) {
+			if !slices.ContainsFunc(access.BrokerCallsForTest, func(listed access.BrokerCallForTest) bool { return slices.Equal(listed.Routes, call.Routes) }) {
 				t.Errorf("brokerCalls does not hold the call of %q", call.Routes)
 			}
 		}
@@ -83,7 +84,7 @@ func brokerClientRefusal(t *testing.T, status int, body []byte) *cipher.Error {
 	return refusal
 }
 
-func relayedBrokerMessage(t *testing.T, call core.BrokerCallForTest, version core.ApiVersionForTest, brokerStatus int, brokerName string, status int, name string) string {
+func relayedBrokerMessage(t *testing.T, call access.BrokerCallForTest, version core.ApiVersionForTest, brokerStatus int, brokerName string, status int, name string) string {
 	t.Helper()
 	logs := new(logtest.Recorder)
 	served := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{Logger: slog.New(logs)}})
@@ -101,7 +102,7 @@ func relayedBrokerMessage(t *testing.T, call core.BrokerCallForTest, version cor
 		response := httptest.NewRecorder()
 		request := httptest.NewRequest(http.MethodGet, "/api/broker-probe", nil)
 		before := len(logs.Records())
-		api.WithMountForTest(core.NewMountForTest(core.MountFieldsForTest{Version: version, Name: "GET /api/broker-probe"}), func(w http.ResponseWriter, r *http.Request) {
+		requestkit.WithMountForTest(core.NewMountForTest(core.MountFieldsForTest{Version: version, Name: "GET /api/broker-probe"}), func(w http.ResponseWriter, r *http.Request) {
 			if version == core.ApiV2ForTest {
 				api.ServerRelayBrokerRefusalV2ForTest(served, w, r, refused, call)
 			} else {
@@ -167,7 +168,7 @@ func TestAMalformedBrokerCodeKeepsItsRichMembersAndLogsItsConversion(t *testing.
 		served := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{Logger: slog.New(logs)}})
 		response := httptest.NewRecorder()
 		request := httptest.NewRequest(http.MethodGet, "/api/broker-probe", nil)
-		api.WithMountForTest(core.NewMountForTest(core.MountFieldsForTest{Version: version, Name: "GET /api/broker-probe"}), func(w http.ResponseWriter, r *http.Request) {
+		requestkit.WithMountForTest(core.NewMountForTest(core.MountFieldsForTest{Version: version, Name: "GET /api/broker-probe"}), func(w http.ResponseWriter, r *http.Request) {
 			if version == core.ApiV1ForTest {
 				api.ServerRelayBrokerResponseForTest(served, w, r, nil, refusal)
 			} else {
@@ -178,7 +179,7 @@ func TestAMalformedBrokerCodeKeepsItsRichMembersAndLogsItsConversion(t *testing.
 		if version == core.ApiV2ForTest {
 			wantCode, wantStatus, wantMessage = "AGENT_SECRETS_REFUSAL_UNDECLARED", http.StatusBadGateway, "the secrets broker answered 409 naming no code"
 		}
-		body := apitest.DecodeBody[core.BrokerRefusalV2ForTest](t, response)
+		body := apitest.DecodeBody[access.BrokerRefusalV2ForTest](t, response)
 		if response.Code != wantStatus || body.Code != wantCode || body.Error != wantMessage || body.AnswerID != "answer-malformed" ||
 			body.ApproveURL != "https://secrets.example.com/approve/answer-malformed" || strings.Contains(response.Body.String(), canary) {
 			t.Fatalf("v%d malformed broker refusal = %d %s, want its rich members and safe status/code", version, response.Code, response.Body)
@@ -213,7 +214,7 @@ func TestAnUnansweredBrokerLogsItsSafeCauseAndOperation(t *testing.T) {
 		served := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{Logger: slog.New(logs)}})
 		response := httptest.NewRecorder()
 		request := httptest.NewRequest(http.MethodGet, "/api/broker-probe", nil)
-		api.WithMountForTest(core.NewMountForTest(core.MountFieldsForTest{Version: version, Name: "GET /api/broker-probe"}), func(w http.ResponseWriter, r *http.Request) {
+		requestkit.WithMountForTest(core.NewMountForTest(core.MountFieldsForTest{Version: version, Name: "GET /api/broker-probe"}), func(w http.ResponseWriter, r *http.Request) {
 			api.ServerWriteBrokerUnansweredForTest(served, w, r, failure)
 		})(response, request)
 		if response.Code != http.StatusServiceUnavailable || strings.Contains(response.Body.String(), canary) {
@@ -239,7 +240,7 @@ func TestAnUnreadableBrokerAccountTokenLogsItsSafeCauseAndOperation(t *testing.T
 		served := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{Logger: slog.New(logs)}})
 		response := httptest.NewRecorder()
 		request := httptest.NewRequest(http.MethodGet, "/api/broker-probe", nil)
-		api.WithMountForTest(core.NewMountForTest(core.MountFieldsForTest{Version: version, Name: "GET /api/broker-probe"}), func(w http.ResponseWriter, r *http.Request) {
+		requestkit.WithMountForTest(core.NewMountForTest(core.MountFieldsForTest{Version: version, Name: "GET /api/broker-probe"}), func(w http.ResponseWriter, r *http.Request) {
 			api.ServerWriteBrokerUnansweredForTest(served, w, r, failure)
 		})(response, request)
 		if response.Code != http.StatusInternalServerError || strings.Contains(response.Body.String(), canary) {

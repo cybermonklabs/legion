@@ -3,7 +3,7 @@
 # must fail: TestACopyWithoutAHubTellsEachSessionThePathThatACopyAtTheHubTells/with-a-held-list
 --- a/packages/envoy/cmd/cipherd/main.go
 +++ b/packages/envoy/cmd/cipherd/main.go
-@@ -452,6 +452,12 @@
+@@ -453,6 +453,12 @@
  	introspectionNow, err := introspectionClock(cfg)
  	fatal(err)
  	paths := newSessionPaths(pathPool, login.Schema, cfg.NATS.SessionPaths, cfg.NATS.ServerNames != nil, natsMetrics)

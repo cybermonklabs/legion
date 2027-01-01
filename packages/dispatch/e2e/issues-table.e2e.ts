@@ -1,9 +1,12 @@
 /** @stack real every row writes and then reads its own write: parents, ranks, epics and merges
  *  patched through the API and read back through `getIssue`, plus a refused write retried from the
  *  store and an interrupted action finished after a reload */
+import type { DispatchServiceErrorShape } from "@legion/contracts";
+import { ISSUE_CHECKS_NOT_PASSING } from "@legion/contracts/dispatch-api-constants";
 import type { Issue } from "../web/src/api/types";
 import { CONTROL } from "../web/src/components/control-names";
 import { SEND_DEADLINE_MS } from "../web/src/features/writes/keyed-write";
+import { writer } from "./agent-name";
 import {
   type FakeSession,
   listedSession,
@@ -14,6 +17,7 @@ import {
 import {
   createAsk,
   createIssue,
+  createIssueArtifact,
   createMessage,
   createPriority,
   createProject,
@@ -21,8 +25,11 @@ import {
   listIssueMessages,
   listIssues,
   patchIssue,
+  putProjectDefaultRepository,
   seedAgentStreamConversations,
 } from "./api";
+import { setDefaultFont } from "./default-font";
+import { pressFaults } from "./design-audits";
 import {
   chooseDisplay,
   control,
@@ -57,7 +64,13 @@ import {
 import { nextFrames } from "./frames";
 import { inboxPane, selectedRow } from "./inbox-pane";
 import { APPROVAL_FOOT, inboxAt, seedApprovalPlace } from "./inbox-pane-scroll";
-import { distinctKeys, dropFirstAnswer, pendingWrites, watchWrites } from "./keyed-writes";
+import {
+  distinctKeys,
+  dropFirstAnswer,
+  pendingWrites,
+  watchWrites,
+  watchWritesUnder,
+} from "./keyed-writes";
 import { expectConversationInFront } from "./live-view-cost";
 import {
   expectReadWhileHeld,
@@ -70,7 +83,9 @@ import {
   watchCell,
   watchShown,
 } from "./pick-writes";
+import { sql } from "./psql";
 import { expectNoUnnamedScrollStop, expectRunsPast, walkTabStops } from "./scroll-box-stops";
+import { sqlLiteral } from "./seed";
 import { navigateInApp } from "./sends";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
@@ -767,38 +782,122 @@ test("the margin column, the live view's transcript and the Inbox reading pane e
   }
 });
 
-test("by touch the checkboxes of the table's header and rows keep a 16 px box, and a tap ticks one row", async ({
-  browser,
-}) => {
-  await createProject({ key: "CORE", name: "Core" });
-  const issue = await createIssue({ project: "CORE", title: "Ship the parser" });
-  const context = await asUser(browser, "alice", {
-    hasTouch: true,
-    viewport: { height: 844, width: 390 },
-  });
-  try {
-    const page = await context.newPage();
-    await page.goto("/projects/CORE/issues");
-    const every = page.getByRole("checkbox", {
-      exact: true,
-      name: "Select every row on this page",
+for (const width of [390, 1280]) {
+  // SLOW(>=2s): a project and two issues seeded, five or six page loads, and eight taps on or beside three boxes.
+  test(`by touch at ${width} px a tap beside a 16 px box of the table's header or rows ticks that box alone`, async ({
+    browser,
+  }) => {
+    await createProject({ key: "CORE", name: "Core" });
+    const first = await createIssue({ project: "CORE", title: "Ship the parser" });
+    const second = await createIssue({ project: "CORE", title: "Read the parser" });
+    const context = await asUser(browser, "alice", {
+      hasTouch: true,
+      viewport: { height: 844, width },
     });
-    const row = page.getByRole("checkbox", { exact: true, name: `Select ${issue.key}` });
-    await expect(row).toBeVisible();
-    expect(await page.evaluate(() => matchMedia("(any-pointer: coarse)").matches)).toBe(true);
-    for (const box of [every, row]) {
-      expect(await box.boundingBox()).toMatchObject({ height: 16, width: 16 });
+    try {
+      const page = await context.newPage();
+      await page.goto("/projects/CORE/issues");
+      const every = page.getByRole("checkbox", {
+        exact: true,
+        name: "Select every row on this page",
+      });
+      const rowOf = (key: string) =>
+        page.getByRole("checkbox", { exact: true, name: `Select ${key}` });
+      const [one, two] = [rowOf(first.key), rowOf(second.key)];
+      const tapBeside = (box: Locator, x: number, y: number) =>
+        box.tap({ position: { x: 7 + x, y: 7 + y } });
+      await expect(one).toBeVisible();
+      expect(await page.evaluate(() => matchMedia("(any-pointer: coarse)").matches)).toBe(true);
+      for (const box of [every, one, two]) {
+        expect(await box.boundingBox()).toMatchObject({ height: 16, width: 16 });
+      }
+      for (const [box, other] of [
+        [one, two],
+        [two, one],
+      ] as const) {
+        await tapBeside(box, -21, 0);
+        await expect(box).toBeChecked();
+        await expect(other).not.toBeChecked();
+        await tapBeside(box, 21, 21);
+        await expect(box).not.toBeChecked();
+      }
+      const chosen = page.getByRole("toolbar", { name: "Selected issues" });
+      await one.tap();
+      await expect(chosen).toContainText("1 selected");
+      await expect(every).not.toBeChecked();
+      await two.tap();
+      await expect(every).toBeChecked();
+      await tapBeside(every, 21, 21);
+      await expect(one).not.toBeChecked();
+      await expect(two).not.toBeChecked();
+      await tapBeside(every, -20, -20);
+      await expect(every).toBeChecked();
+      await expect(one).toBeChecked();
+      await expect(two).toBeChecked();
+      await expect(chosen).toContainText("2 selected");
+
+      for (const [query, font] of [
+        ["", 16],
+        ["?group=status", 16],
+        ["", 32],
+        ["?group=status", 32],
+      ] as const) {
+        await page.goto(`/projects/CORE/issues${query}`);
+        await setDefaultFont(page, font);
+        await expect(one).toBeVisible();
+        for (const box of [every, one, two]) {
+          expect
+            .soft(
+              await pressFaults(box, "th button, td :is(a, button):not([data-list-group-toggle])"),
+              `${await box.getAttribute("aria-label")} at ${query || "no group"}, font ${font} px`
+            )
+            .toEqual([]);
+        }
+        for (const box of [one, two]) {
+          const down = await box.evaluate((button) => {
+            const { height, top } = button.getBoundingClientRect();
+            return top + height / 2 - (button.closest("tr")?.getBoundingClientRect().top ?? 0);
+          });
+          expect
+            .soft(down, `the box goes down with the words of its row, font ${font} px`)
+            .toBeCloseTo((22 * font) / 16, 0);
+        }
+        const folds = page.locator("[data-list-group-toggle]");
+        await expect(folds).toHaveCount(query === "" ? 0 : 1);
+        for (const fold of await folds.all()) {
+          const hears = await fold.evaluate((button) => {
+            button.scrollIntoView({ block: "center" });
+            const { bottom, left, top } = button.getBoundingClientRect();
+            return [top + 1, bottom - 1].map((y) =>
+              button.contains(document.elementFromPoint(left + 8, y))
+            );
+          });
+          expect
+            .soft(hears, `the first and last pixel of the group's button, font ${font} px`)
+            .toEqual([true, true]);
+        }
+      }
+
+      if (width >= 1280) {
+        await page.goto("/projects/CORE/issues");
+        await setDefaultFont(page, 16);
+        await page.getByRole("button", { exact: true, name: "Columns" }).click();
+        const columns = page.getByRole("dialog", { name: "Columns" });
+        for (const column of await columns.getByRole("checkbox").all()) await column.uncheck();
+        await page.keyboard.press("Escape");
+        await expect(columns).toHaveCount(0);
+        await expect(page.locator("th[data-column]")).toHaveCount(1);
+        for (const box of [every, one, two]) {
+          expect
+            .soft(await pressFaults(box, "td button"), "with every other column hidden")
+            .toEqual([]);
+        }
+      }
+    } finally {
+      await context.close();
     }
-    await row.tap();
-    await expect(row).toBeChecked();
-    await expect(every).toBeChecked();
-    await expect(page.getByRole("toolbar", { name: "Selected issues" })).toContainText(
-      "1 selected"
-    );
-  } finally {
-    await context.close();
-  }
-});
+  });
+}
 
 // If this test fails because it is brittle, delete it.
 test("with the update banner shown, every control of the selection bar takes a press @phone @foot", async ({
@@ -1603,6 +1702,89 @@ test("an unavailable ancestor uses one retry policy per attempt @phone", async (
   }
 });
 
+// SLOW(>=2s): upload Verification, open the table and confirm a merge.
+test("a merge whose source's close the checks refuse writes nothing", async ({ browser }) => {
+  await createProject({ key: "CORE", name: "Core" });
+  await putProjectDefaultRepository("CORE", "acme/widgets");
+  const source = await createIssue({ project: "CORE", title: "Merge source" });
+  const target = await createIssue({ project: "CORE", title: "Merge destination" });
+  await patchIssue(source.key, { labels: ["epic"] });
+  await patchIssue(target.key, { labels: ["epic"] });
+  const member = await createIssue({
+    project: "CORE",
+    parent: source.key,
+    title: "Keep this member",
+  });
+  const seeded = await sql(`
+    WITH merged AS (
+      INSERT INTO pull_request_heads
+        (repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source, title, checked_at, merged_at)
+      VALUES ('acme/widgets', 70, '${"7".repeat(40)}', 'work', 'main', 'merged', ${sqlLiteral(source.key)},
+        'title_body', 'The source epic work', now(), now())
+      RETURNING issue_key
+    )
+    SELECT issue_key FROM merged
+  `);
+  expect(seeded).toBe(source.key);
+  await createIssueArtifact(source.key, {
+    name: "verification.md",
+    content: `:::check{#release when="before_merge" negative_control="Remove the release and the check fails."}
+The release is available.
+:::
+`,
+  });
+
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await page.goto("/projects/CORE/issues?group=epic");
+    const heading = page.locator("tr", {
+      has: page.getByRole("link", { name: /Merge source/ }),
+    });
+    await heading.getByRole("button", { name: "Epic actions" }).click();
+    await page.getByRole("button", { name: "Merge into another epic" }).click();
+    await page.getByRole("option", { name: target.title, exact: true }).click();
+    await page.getByRole("button", { name: "Merge…" }).click();
+    const confirmation = page.getByRole("dialog", { name: "Merge this epic?" });
+    await expect(confirmation).toBeVisible();
+
+    const root = `/api/v1/issues/${source.key}`;
+    const dryRun = `${root}/status-change`;
+    const writes = watchWritesUnder(page, [
+      root,
+      `/api/v1/issues/${target.key}`,
+      `/api/v1/issues/${member.key}`,
+    ]);
+    const refused = page.waitForResponse((response) => {
+      const path = new URL(response.url()).pathname;
+      const method = response.request().method();
+      return (
+        response.status() === 409 &&
+        ((path === dryRun && method === "POST") || (path === root && method === "PATCH"))
+      );
+    });
+    await confirmation.getByRole("button", { name: "Merge", exact: true }).click();
+    const response = await refused;
+    const answer: DispatchServiceErrorShape = await response.json();
+    expect(answer.code).toBe(ISSUE_CHECKS_NOT_PASSING);
+    const message = answer.error ?? "";
+    expect(message).toContain("release");
+    const alert = page.getByRole("alert");
+    await expect(alert).toContainText(message);
+    expect((await getIssue(member.key)).parent, "the refused merge must not move the member").toBe(
+      source.key
+    );
+    expect((await getIssue(target.key)).status).toBe(target.status);
+    expect((await getIssue(source.key)).status).toBe(source.status);
+    expect(await listIssueMessages(source.key)).toHaveLength(0);
+    await expect(alert).toHaveText(`The source epic ${source.key} remains open: ${message}`);
+    expect(writes).toEqual([{ method: "POST", path: dryRun, key: expect.any(String) }]);
+    expect(response.request().postDataJSON()).toEqual({ status: "done", dry_run: true });
+  } finally {
+    await context.close();
+  }
+});
+
 // If this test fails because it is brittle, delete it.
 test("a refused merge move leaves the source open without a close reason", async ({ browser }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -1802,6 +1984,22 @@ test("reload mid merge moves current open descendants then records one reason an
     const page = await context.newPage();
     const completed = watchWrites(page, "PATCH", `/api/v1/issues/${completedChild.key}`);
     let mode: "hold" | "refuse" | "through" = "hold";
+    const sourcePath = `/api/v1/issues/${source.key}`;
+    const closePreview = `${sourcePath}/status-change`;
+    const unreadableMessage = "Dispatch could not read the release check. Retry the close.";
+    let checksUnreadable = false;
+    await page.route(`**${closePreview}`, async (route) => {
+      if (
+        !checksUnreadable ||
+        route.request().method() !== "POST" ||
+        route.request().postDataJSON()?.dry_run !== true
+      )
+        return route.fallback();
+      await route.fulfill({
+        status: 503,
+        json: { code: "ISSUE_CHECKS_UNREADABLE", error: unreadableMessage, changed: [] },
+      });
+    });
     await page.route(`**/api/v1/issues/${pendingChild.key}`, async (route) => {
       if (route.request().method() !== "PATCH" || mode === "through") return route.fallback();
       if (mode === "hold") return;
@@ -1842,6 +2040,32 @@ test("reload mid merge moves current open descendants then records one reason an
     });
     await expect(page.getByRole("region", { name: "Pending changes" })).toContainText("Not saved");
     mode = "through";
+    checksUnreadable = true;
+    const attempts = watchWritesUnder(page, [
+      sourcePath,
+      `/api/v1/issues/${target.key}`,
+      ...[pendingChild, completedChild, added].map(({ key }) => `/api/v1/issues/${key}`),
+    ]);
+    const next = page.waitForResponse((response) => {
+      const path = new URL(response.url()).pathname;
+      return (
+        (path === closePreview && response.status() === 503) ||
+        (path === `/api/v1/issues/${pendingChild.key}` &&
+          response.request().method() === "PATCH" &&
+          response.ok())
+      );
+    });
+    await interrupted.getByRole("button", { name: "Finish", exact: true }).click();
+    await next;
+    expect((await getIssue(pendingChild.key)).parent).toBe(bridge.key);
+    expect((await getIssue(added.key)).parent).toBe(bridge.key);
+    expect((await getIssue(source.key)).status).toBe(source.status);
+    expect(await listIssueMessages(source.key)).toHaveLength(0);
+    await expect(page.getByRole("alert")).toHaveText(
+      `The source epic ${source.key} remains open: ${unreadableMessage}`
+    );
+    expect(attempts).toEqual([{ method: "POST", path: closePreview, key: expect.any(String) }]);
+    checksUnreadable = false;
     await interrupted.getByRole("button", { name: "Finish", exact: true }).click();
     await expect
       .poll(() => getIssue(source.key).then((issue) => issue.status), {
@@ -2205,6 +2429,120 @@ test("the issues table box makes no unnamed Tab stop @firefox", async ({ browser
 
     const stops = await walkTabStops(page, { bound: 500 });
     expectNoUnnamedScrollStop({ "project issues table at 1280": stops });
+  } finally {
+    await context.close();
+  }
+});
+
+const QUEUED_AUTHOR =
+  "Dispatch list migration agent for headings, tables and the controls a reader presses on the project List";
+const PLAIN_AUTHOR =
+  "Dispatch table migration agent for the project List, its group headings and their counts";
+const LEAST_CONTRAST = 3;
+
+function headingWords(control: Element) {
+  const box = control.getBoundingClientRect();
+  const row = control.closest("tr")?.getBoundingClientRect();
+  if (row === undefined) throw new Error("the heading stands in no row");
+  const walker = document.createTreeWalker(control, NodeFilter.SHOW_TEXT);
+  const range = document.createRange();
+  const outside: string[] = [];
+  for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+    range.selectNodeContents(node);
+    const words = range.getBoundingClientRect();
+    if (
+      words.left < box.left - 0.5 ||
+      words.right > Math.min(box.right, innerWidth) + 0.5 ||
+      words.top < Math.max(box.top, row.top) - 0.5 ||
+      words.bottom > Math.min(box.bottom, row.bottom) + 0.5
+    ) {
+      outside.push(node.textContent ?? "");
+    }
+  }
+  const cut = [...control.querySelectorAll("span")]
+    .filter((part) => part.scrollWidth > part.clientWidth)
+    .map((part) => part.textContent ?? "");
+  return { cut, height: Math.round(box.height), outside, text: control.textContent ?? "" };
+}
+
+function triangleContrast(control: Element): number {
+  const pen = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
+  const triangle = control.querySelector("svg");
+  if (pen === null || triangle === null) throw new Error("no canvas, or no triangle to read");
+  let paper: Element | null = control;
+  while (paper !== null && getComputedStyle(paper).backgroundColor === "rgba(0, 0, 0, 0)") {
+    paper = paper.parentElement;
+  }
+  if (paper === null) throw new Error("nothing is painted behind the heading");
+  const light = (colour: string) => {
+    if (!CSS.supports("color", colour)) throw new Error(`no colour: "${colour}"`);
+    pen.fillStyle = colour;
+    pen.fillRect(0, 0, 1, 1);
+    const [red = 0, green = 0, blue = 0] = [...pen.getImageData(0, 0, 1, 1).data].map((value) => {
+      const part = value / 255;
+      return part <= 0.04045 ? part / 12.92 : ((part + 0.055) / 1.055) ** 2.4;
+    });
+    return 0.2126 * red + 0.7152 * green + 0.0722 * blue;
+  };
+  const ink = light(getComputedStyle(triangle).color);
+  const ground = light(getComputedStyle(paper).backgroundColor);
+  return (Math.max(ink, ground) + 0.05) / (Math.min(ink, ground) + 0.05);
+}
+
+// SLOW(>=2s): thirty-one issues seeded, read at three widths, two groupings and both schemes.
+test("a group heading shows every word of its name and its count, on more lines where one is too short, and its fold triangle stands out", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const queued = await Promise.all(
+    Array.from({ length: 28 }, (_unused, index) =>
+      createIssue(
+        { project: "CORE", title: `Queued ${index}` },
+        writer("e2e-queued", QUEUED_AUTHOR)
+      )
+    )
+  );
+  await Promise.all(
+    queued.map((issue) => patchIssue(issue.key, { labels: ["legion"], status: "todo" }))
+  );
+  await Promise.all(
+    Array.from({ length: 3 }, (_unused, index) =>
+      createIssue({ project: "CORE", title: `Plain ${index}` }, writer("e2e-plain", PLAIN_AUTHOR))
+    )
+  );
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    const headingOf = (name: string) =>
+      page.locator("[data-list-group-toggle]").filter({ hasText: name });
+    await page.goto("/projects/CORE/issues?group=author&nofilter=1&size=25&page=2");
+    for (const width of [1920, 390, 360]) {
+      await page.setViewportSize({ height: 844, width });
+      for (const [name, count] of [
+        [QUEUED_AUTHOR, "4 of 28 issues · next in queue #1"],
+        [PLAIN_AUTHOR, "3 issues"],
+      ] as const) {
+        const read = await headingOf(name).evaluate(headingWords);
+        const at = `at ${width} px: ${JSON.stringify(read)}`;
+        expect(read.text, `the name and the count ${at}`).toContain(name);
+        expect(read.text, `the name and the count ${at}`).toContain(count);
+        expect(read.cut, `words cut short ${at}`).toEqual([]);
+        expect(read.outside, `words outside the heading or its row ${at}`).toEqual([]);
+        if (width === 1920) expect(read.height, `one line ${at}`).toBe(28);
+        else expect(read.height, `more than one line ${at}`).toBeGreaterThan(28);
+      }
+    }
+
+    await page.goto("/projects/CORE/issues?group=status&nofilter=1");
+    for (const colorScheme of ["light", "dark"] as const) {
+      await page.emulateMedia({ colorScheme, reducedMotion: "reduce" });
+      await page.reload();
+      await expect(headingOf("Todo")).toBeVisible();
+      expect(
+        await headingOf("Todo").evaluate(triangleContrast),
+        `the triangle's contrast on its line in ${colorScheme}`
+      ).toBeGreaterThanOrEqual(LEAST_CONTRAST);
+    }
   } finally {
     await context.close();
   }

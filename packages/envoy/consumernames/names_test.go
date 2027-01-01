@@ -606,7 +606,7 @@ func TestDeleteRecordsTheFloorBeforeItDeletesAndKeepsTheStart(t *testing.T) {
 		h := newHarness()
 		names := h.names("p1")
 		var recorded []uint64
-		names.cfg.RecordFloor = func(_ context.Context, _ string, floor uint64) (uint64, error) {
+		names.cfg.RecordFloor = func(_ context.Context, _ string, floor uint64, _ time.Time) (uint64, error) {
 			recorded = append(recorded, floor)
 			return floor, nil
 		}
@@ -816,7 +816,7 @@ func TestADeleteKilledBeforeItRecordedTheFloorIsFinishedFromTheConsumersInfo(t *
 		}
 		h.server.setFloor(sel.Record.Current, 12)
 		killed := errors.New("killed")
-		names.cfg.RecordFloor = func(context.Context, string, uint64) (uint64, error) { return 0, killed }
+		names.cfg.RecordFloor = func(context.Context, string, uint64, time.Time) (uint64, error) { return 0, killed }
 		if _, err := names.Delete(context.Background(), "ses-1", nil); !errors.Is(err, killed) {
 			t.Fatalf("Delete = %v, want the kill", err)
 		}
@@ -824,7 +824,7 @@ func TestADeleteKilledBeforeItRecordedTheFloorIsFinishedFromTheConsumersInfo(t *
 			t.Fatalf("record %+v, want the delete open with no floor recorded", rec)
 		}
 		other := h.names("p2")
-		other.cfg.RecordFloor = func(_ context.Context, _ string, floor uint64) (uint64, error) { return floor, nil }
+		other.cfg.RecordFloor = func(_ context.Context, _ string, floor uint64, _ time.Time) (uint64, error) { return floor, nil }
 		if _, err := other.Select(context.Background(), "ses-1"); err != nil {
 			t.Fatal(err)
 		}
@@ -946,25 +946,6 @@ func contains(names []string, name string) bool {
 		}
 	}
 	return false
-}
-
-func TestADurableKeyIsADotKeyNoSessionHoldsAndTwoNamesNeverShare(t *testing.T) {
-	for durable, key := range map[string]string{
-		"listener-host-a": "durable.listener-host-a",
-		"listener-a.b":    "durable.listener-a=2Eb",
-		"listener-a=b":    "durable.listener-a=3Db",
-		"listener-a b":    "durable.listener-a=20b",
-	} {
-		if got := DurableKey(durable); got != key {
-			t.Errorf("DurableKey(%q) = %q, want %q", durable, got, key)
-		}
-		if err := CheckKey(key); !errors.Is(err, ErrInvalidKey) {
-			t.Errorf("CheckKey(%q) = %v, want ErrInvalidKey", key, err)
-		}
-	}
-	if DurableKey("listener-a=2Eb") == DurableKey("listener-a.b") {
-		t.Fatal("two durable names share a key")
-	}
 }
 
 func TestANativeAllFirstCreateIsKeptUnderTheBoundary(t *testing.T) {

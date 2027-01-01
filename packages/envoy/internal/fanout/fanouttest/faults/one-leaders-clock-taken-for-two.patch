@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/fanouttest/measure.go b/packages/envoy/internal/fanout/fanouttest/measure.go
+--- a/packages/envoy/internal/fanout/fanouttest/measure.go
++++ b/packages/envoy/internal/fanout/fanouttest/measure.go
+@@ -68,7 +68,7 @@
+ 
+ func (t Terms) slack(oneClock bool) time.Duration {
+ 	switch {
+-	case oneClock:
++	case oneClock && t.Apart == 0:
+ 		return 0
+ 	case t.NoClocks:
+ 		return -noClocks

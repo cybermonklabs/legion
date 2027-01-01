@@ -1,0 +1,16 @@
+{
+  "answers": [
+    {
+      "answer": "state",
+      "addKeyPaths": [
+        "keptVolumes",
+        "keptVolumes.claims",
+        "keptVolumes.limit",
+        "keptVolumes.refusals"
+      ]
+    }
+  ],
+  "routes": [],
+  "answerRows": [],
+  "enumeratedRows": []
+}

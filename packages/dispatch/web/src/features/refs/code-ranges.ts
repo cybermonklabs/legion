@@ -1,3 +1,5 @@
+import { typedBlockOpening } from "@legion/contracts/dispatch-block-ref";
+
 export interface CodeRange {
   readonly start: number;
   readonly end: number;
@@ -8,18 +10,48 @@ export interface TextExtent {
   readonly wholeText?: boolean;
 }
 
+type Child = "none" | "other" | "quote" | "list";
+
 interface Container {
   readonly quote: boolean;
-  readonly content: number;
+  readonly colons: number;
+  readonly offset: number;
   readonly listType: number;
   readonly nest: number;
+  readonly quotes: number;
+  empty: boolean;
+  last: Child;
 }
 
-interface Scan {
+const BLANK_ROW = 0;
+const QUOTE_ROW = 1;
+const TEXT_ROW = 2;
+
+interface Reader {
+  stack: Container[];
+  last: Child;
+  paragraph: boolean;
+  table: boolean;
+  emptyThenBlank: boolean;
+  row: number;
+  before: number;
+  readonly code: { live: boolean; holdsLists: boolean; depth: number; since: number };
+}
+
+interface Line {
+  readonly text: string;
+  readonly end: number;
   at: number;
+  start: number;
   column: number;
-  content: number;
-  listType: number;
+  written: number;
+  writtenColumn: number;
+}
+
+interface Indent {
+  readonly width: number;
+  readonly at: number;
+  readonly column: number;
 }
 
 const BACKTICK = 0x60;
@@ -91,128 +123,170 @@ function isBlank(text: string, at: number, end: number): boolean {
   return true;
 }
 
-function indentEnd(text: string, at: number, end: number, column: number, scan: Scan): void {
-  let past = at;
-  let reached = column;
-  while (past < end) {
-    const character = text.charCodeAt(past);
-    if (character === SPACE) {
-      reached += 1;
-    } else if (character === TAB) {
-      reached += TAB_WIDTH - (reached % TAB_WIDTH);
-    } else {
-      break;
-    }
-    past += 1;
-  }
-  scan.at = past;
-  scan.column = reached;
+function isMarkdownSpace(character: number): boolean {
+  return (
+    character === SPACE ||
+    character === TAB ||
+    character === LINE_FEED ||
+    character === CARRIAGE_RETURN
+  );
 }
 
-function indentTo(
-  text: string,
-  at: number,
-  end: number,
-  column: number,
-  want: number,
-  scan: Scan
-): void {
-  let past = at;
-  let reached = column;
-  while (past < end && reached < want) {
-    const character = text.charCodeAt(past);
-    if (character === SPACE) {
-      reached += 1;
-    } else if (character === TAB) {
-      reached += TAB_WIDTH - (reached % TAB_WIDTH);
-    } else {
-      break;
-    }
-    past += 1;
+function isBlankLabel(text: string, at: number, end: number): boolean {
+  let from = at;
+  while (from < end && isMarkdownSpace(text.charCodeAt(from))) {
+    from += 1;
   }
-  scan.at = past;
-  scan.column = reached;
+  return from === end;
 }
 
-function quoteContent(text: string, marker: number, end: number, column: number, scan: Scan): void {
-  const past = marker + 1;
-  const reached = column + 1;
-  if (past < end) {
-    const character = text.charCodeAt(past);
-    if (character === SPACE) {
-      scan.at = past + 1;
-      scan.column = reached + 1;
+function utf8Width(unit: number): number {
+  if (unit < 0x80) {
+    return 1;
+  }
+  return unit < 0x800 || (unit >= 0xd800 && unit < 0xe000) ? 2 : 3;
+}
+
+function nextColumn(column: number, character: number): number {
+  return character === TAB
+    ? column + TAB_WIDTH - (column % TAB_WIDTH)
+    : column + utf8Width(character);
+}
+
+function isSpaceAt(text: string, at: number, end: number): boolean {
+  const character = at < end ? text.charCodeAt(at) : 0;
+  return character === SPACE || character === TAB;
+}
+
+function indentOf(line: Line): Indent {
+  if (line.at >= line.written) {
+    line.written = line.at;
+    line.writtenColumn = line.start;
+    while (isSpaceAt(line.text, line.written, line.end)) {
+      line.writtenColumn = nextColumn(line.writtenColumn, line.text.charCodeAt(line.written));
+      line.written += 1;
+    }
+  }
+  return {
+    at: line.written,
+    column: line.writtenColumn,
+    width: line.writtenColumn - line.column,
+  };
+}
+
+function skip(line: Line, columns: number): void {
+  line.column += columns;
+  while (line.at < line.end) {
+    const next = nextColumn(line.start, line.text.charCodeAt(line.at));
+    if (next > line.column) {
       return;
     }
-    if (character === TAB) {
-      scan.at = past + 1;
-      scan.column = reached + TAB_WIDTH - (reached % TAB_WIDTH);
-      return;
-    }
+    line.at += 1;
+    line.start = next;
   }
-  scan.at = past;
-  scan.column = reached;
 }
 
-function listMarker(
-  text: string,
-  marker: number,
-  end: number,
-  column: number,
-  paragraph: boolean,
-  scan: Scan
-): boolean {
-  let past = marker;
-  const character = text.charCodeAt(marker);
-  if (character === HYPHEN || character === PLUS || character === ASTERISK) {
-    past += 1;
-  } else {
-    while (past < end) {
-      const digit = text.charCodeAt(past);
-      if (digit < DIGIT_ZERO || digit > DIGIT_NINE) {
-        break;
-      }
+function moveTo(line: Line, at: number): void {
+  while (line.at < at) {
+    line.start = nextColumn(line.start, line.text.charCodeAt(line.at));
+    line.at += 1;
+  }
+  line.column = line.start;
+}
+
+function takeQuoteMarker(line: Line, { at, column }: Indent): void {
+  line.at = at + 1;
+  line.start = column + 1;
+  line.column = column + 1;
+  if (isSpaceAt(line.text, line.at, line.end)) {
+    skip(line, 1);
+  }
+}
+
+interface ListMarker {
+  readonly end: number;
+  readonly empty: boolean;
+  readonly interrupts: boolean;
+}
+
+function readListMarker(text: string, at: number, end: number): ListMarker | undefined {
+  let past = at;
+  let one = true;
+  const character = text.charCodeAt(at);
+  if (character !== HYPHEN && character !== PLUS && character !== ASTERISK) {
+    while (
+      past < end &&
+      text.charCodeAt(past) >= DIGIT_ZERO &&
+      text.charCodeAt(past) <= DIGIT_NINE
+    ) {
       past += 1;
     }
-    if (past === marker || past - marker > 9 || past >= end) {
-      return false;
+    if (past === at || past - at > 9 || past >= end) {
+      return undefined;
     }
     const delimiter = text.charCodeAt(past);
     if (delimiter !== PERIOD && delimiter !== CLOSE_PAREN) {
-      return false;
+      return undefined;
     }
-    if (paragraph && (past - marker !== 1 || text.charCodeAt(marker) !== DIGIT_ZERO + 1)) {
-      return false;
-    }
-    past += 1;
+    one = past - at === 1 && character === DIGIT_ZERO + 1;
   }
-  const width = column + past - marker;
-  scan.listType = text.charCodeAt(past - 1);
-  indentEnd(text, past, end, width, scan);
-  const spaces = scan.at;
-  const spacesColumn = scan.column;
-  if (spaces >= end) {
-    if (paragraph) {
-      return false;
-    }
-    scan.at = past;
-    scan.column = width;
-    scan.content = width + 1;
-    return true;
+  past += 1;
+  if (past < end && !isSpaceAt(text, past, end)) {
+    return undefined;
   }
-  if (spaces === past) {
+  const empty = isBlank(text, past, end);
+  return { empty, end: past, interrupts: one && !empty };
+}
+
+function writtenEnd(text: string, at: number, end: number): number {
+  let past = end;
+  while (past > at && isSpaceAt(text, past - 1, end)) {
+    past -= 1;
+  }
+  return past;
+}
+
+function writtenStart(text: string, at: number, end: number): number {
+  let from = at;
+  while (isSpaceAt(text, from, end)) {
+    from += 1;
+  }
+  return from;
+}
+
+function barFrom(text: string, at: number, end: number): number {
+  let bar = at;
+  while (bar < end && text.charAt(bar) !== "|") {
+    bar += 1;
+  }
+  return bar;
+}
+
+function isTableDelimiterRow(text: string, from: number, to: number): boolean {
+  let at = writtenStart(text, from, to);
+  let end = writtenEnd(text, at, to);
+  if (barFrom(text, at, end) === end) {
     return false;
   }
-  if (spacesColumn - width > 4 && text.charCodeAt(past) === SPACE) {
-    scan.at = past + 1;
-    scan.column = width + 1;
-    scan.content = width + 1;
-    return true;
+  at += text.charAt(at) === "|" ? 1 : 0;
+  end -= end > at && text.charAt(end - 1) === "|" ? 1 : 0;
+  for (;;) {
+    const cellEnd = barFrom(text, at, end);
+    let hyphen = writtenStart(text, at, cellEnd);
+    hyphen += text.charCodeAt(hyphen) === COLON ? 1 : 0;
+    let past = runEnd(text, hyphen, cellEnd, HYPHEN);
+    if (past === hyphen) {
+      return false;
+    }
+    past += past < cellEnd && text.charCodeAt(past) === COLON ? 1 : 0;
+    if (!isBlank(text, past, cellEnd)) {
+      return false;
+    }
+    if (cellEnd === end) {
+      return true;
+    }
+    at = cellEnd + 1;
   }
-  scan.at = spaces;
-  scan.column = spacesColumn;
-  scan.content = spacesColumn;
-  return true;
 }
 
 function isThematicBreak(text: string, from: number, end: number): boolean {
@@ -256,6 +330,10 @@ function isSetextUnderline(text: string, from: number, end: number): boolean {
   return isBlank(text, at, end);
 }
 
+function isASCIIPunctuation(character: number): boolean {
+  return character > SPACE && character < DELETE && !isASCIIAlphanumeric(character);
+}
+
 function footnoteDefinition(text: string, from: number, end: number): number | undefined {
   if (
     from + 1 >= end ||
@@ -267,58 +345,165 @@ function footnoteDefinition(text: string, from: number, end: number): number | u
   let at = from + 2;
   while (at < end && text.charCodeAt(at) !== CLOSE_BRACKET) {
     const character = text.charCodeAt(at);
-    if (character === OPEN_BRACKET || character === SPACE || character === TAB) {
+    if (character === OPEN_BRACKET) {
       return undefined;
+    }
+    if (character === BACKSLASH && at + 1 < end && isASCIIPunctuation(text.charCodeAt(at + 1))) {
+      at += 1;
     }
     at += 1;
   }
-  if (at >= end || at === from + 2 || at + 1 >= end || text.charCodeAt(at + 1) !== COLON) {
+  if (at + 1 >= end || text.charCodeAt(at + 1) !== COLON || isBlankLabel(text, from + 2, at)) {
     return undefined;
   }
   at += 2;
-  const after = at < end ? text.charCodeAt(at) : 0;
-  return after === SPACE || after === TAB ? at + 1 : at;
+  let past = at;
+  while (isSpaceAt(text, past, end)) {
+    past += 1;
+  }
+  return past < end ? past : at;
 }
 
-function matchContainers(
-  text: string,
-  at: number,
-  end: number,
-  stack: readonly Container[],
-  scan: Scan
-): number {
-  let content = at;
-  let column = 0;
+function frontMatterEnd(text: string): { past: number; unclosed: boolean } {
+  let unclosed = false;
+  for (let at = 0; at < text.length; ) {
+    const end = lineEnd(text, at);
+    const next = nextLine(text, end);
+    if (text.startsWith("---", at) && at + 3 <= end && isBlank(text, at + 3, end)) {
+      if (at > 0) {
+        return { past: next, unclosed: false };
+      }
+      unclosed = true;
+    } else if (at === 0) {
+      return { past: 0, unclosed: false };
+    }
+    at = next;
+  }
+  return { past: 0, unclosed };
+}
+
+function readRow(text: string, at: number, end: number): number {
+  let row = BLANK_ROW;
+  for (let index = at; index < end; index += 1) {
+    if (text.charCodeAt(index) === GREATER_THAN) {
+      row = QUOTE_ROW;
+    } else if (!isSpaceAt(text, index, end)) {
+      return TEXT_ROW;
+    }
+  }
+  return row;
+}
+
+function isClosingColons(text: string, at: number, end: number, opened: number): boolean {
+  const past = runEnd(text, at, end, COLON);
+  return past - at >= opened && isBlank(text, past, end);
+}
+
+function hold(reader: Reader, depth: number, child: Child): void {
+  if (depth === 0) {
+    reader.last = child;
+    return;
+  }
+  reader.stack[depth - 1].last = child;
+  reader.stack[depth - 1].empty = false;
+}
+
+function openContainer(
+  reader: Reader,
+  depth: number,
+  child: Child,
+  opened: Omit<Container, "quotes">
+): void {
+  reader.stack.length = depth;
+  hold(reader, depth, child);
+  reader.stack.push({
+    ...opened,
+    quotes: quotesWithin(reader, depth) + (opened.quote ? 1 : 0),
+  });
+}
+
+function quotesWithin(reader: Reader, depth: number): number {
+  return depth === 0 ? 0 : reader.stack[depth - 1].quotes;
+}
+
+function refusesList(reader: Reader, matched: number, depth: number, open: boolean): boolean {
+  if (!open) {
+    return false;
+  }
+  if (reader.paragraph) {
+    return depth === matched || !reader.table;
+  }
+  const { code } = reader;
+  if (!code.live || code.depth !== matched || code.holdsLists) {
+    return false;
+  }
+  return code.since === BLANK_ROW || (depth === matched && code.since === QUOTE_ROW);
+}
+
+function continuesItem(
+  reader: Reader,
+  open: Container,
+  line: Line,
+  indent: Indent
+): "item" | "list" | undefined {
+  const marker = indent.width <= 3 ? readListMarker(line.text, indent.at, line.end) : undefined;
+  const short = indent.width < open.offset;
+  let continues = false;
+  if (marker !== undefined && (short || open.empty)) {
+    continues =
+      line.text.charCodeAt(marker.end - 1) === open.listType &&
+      !isThematicBreak(line.text, indent.at, line.end);
+  } else if (!short) {
+    continues = !reader.emptyThenBlank;
+  }
+  if (!continues && (short || !open.empty || reader.before !== TEXT_ROW)) {
+    return undefined;
+  }
+  return marker !== undefined && (short || (open.empty && reader.emptyThenBlank)) ? "list" : "item";
+}
+
+function matchContainers(reader: Reader, line: Line): { matched: number; sameList: boolean } {
   let matched = 0;
-  while (matched < stack.length) {
-    const open = stack[matched];
+  for (; matched < reader.stack.length; matched += 1) {
+    const open = reader.stack[matched];
+    const indent = indentOf(line);
+    const blank = indent.at >= line.end;
+    if (blank && quotesWithin(reader, matched) === quotesWithin(reader, reader.stack.length)) {
+      reader.emptyThenBlank ||= reader.stack[reader.stack.length - 1].empty;
+      return { matched: reader.stack.length, sameList: false };
+    }
     if (open.quote) {
-      indentEnd(text, content, end, column, scan);
-      const marker = scan.at;
-      if (marker >= end || scan.column - column > 3 || text.charCodeAt(marker) !== GREATER_THAN) {
+      if (indent.width > 3 || blank || line.text.charCodeAt(indent.at) !== GREATER_THAN) {
         break;
       }
-      quoteContent(text, marker, end, scan.column, scan);
-      content = scan.at;
-      column = scan.column;
-      matched += 1;
-      continue;
+      takeQuoteMarker(line, indent);
+    } else if (open.colons > 0) {
+      if (indent.width <= 3 && isClosingColons(line.text, indent.at, line.end, open.colons)) {
+        moveTo(line, line.end);
+        break;
+      }
+      if (!blank) {
+        skip(line, Math.min(indent.width, open.offset));
+      }
+    } else if (blank) {
+      if (open.listType !== 0) {
+        reader.emptyThenBlank ||= open.empty;
+        skip(line, Math.min(indent.width, open.offset));
+      }
+    } else if (open.listType === 0) {
+      if (indent.width < open.offset) {
+        break;
+      }
+      skip(line, open.offset);
+    } else {
+      const continues = continuesItem(reader, open, line, indent);
+      if (continues !== "item") {
+        return { matched, sameList: continues === "list" };
+      }
+      skip(line, Math.min(indent.width, open.offset));
     }
-    if (isBlank(text, content, end)) {
-      matched += 1;
-      continue;
-    }
-    indentTo(text, content, end, column, open.content, scan);
-    if (scan.column < open.content) {
-      break;
-    }
-    content = scan.at;
-    column = scan.column;
-    matched += 1;
   }
-  scan.at = content;
-  scan.column = column;
-  return matched;
+  return { matched, sameList: false };
 }
 
 function fenceOpener(
@@ -364,27 +549,38 @@ function codeBlocks(text: string): Blocks {
   const blocks: CodeRange[] = [];
   const breaks: number[] = [];
   const quoted: QuotedLine[] = [];
-  const scan: Scan = { at: 0, column: 0, content: 0, listType: 0 };
-  const stack: Container[] = [];
-  let paragraph = false;
+  const reader: Reader = {
+    before: BLANK_ROW,
+    code: { depth: 0, holdsLists: false, live: false, since: BLANK_ROW },
+    emptyThenBlank: false,
+    last: "none",
+    paragraph: false,
+    row: BLANK_ROW,
+    stack: [],
+    table: false,
+  };
   let fence: { character: number; width: number } | undefined;
   let indentedOpen = false;
   let start = 0;
   let last = 0;
+  const { past: from, unclosed } = frontMatterEnd(text);
+  if (from > 0) {
+    breaks.push(from);
+  }
 
-  for (let at = 0; at < text.length; ) {
+  for (let at = from; at < text.length; ) {
     const end = lineEnd(text, at);
     const next = nextLine(text, end);
-    const matched = matchContainers(text, at, end, stack, scan);
-    let content = scan.at;
-    let column = scan.column;
-    indentEnd(text, content, end, column, scan);
-    let indent = scan.at;
-    let reached = scan.column;
+    reader.before = reader.row;
+    reader.row = readRow(text, at, end);
+    const line: Line = { at, column: 0, end, start: 0, text, written: 0, writtenColumn: 0 };
+    const { matched, sameList } = matchContainers(reader, line);
+    const open = matched === reader.stack.length;
+    let indent = indentOf(line);
 
     if (fence !== undefined) {
-      if (matched === stack.length) {
-        if (reached - column <= 3 && closesFence(text, indent, end, fence.character, fence.width)) {
+      if (open) {
+        if (indent.width <= 3 && closesFence(text, indent.at, end, fence.character, fence.width)) {
           blocks.push({ block: true, end: next, start });
           fence = undefined;
         }
@@ -394,12 +590,14 @@ function codeBlocks(text: string): Blocks {
       blocks.push({ block: true, end: at, start });
       fence = undefined;
     } else if (indentedOpen) {
-      if (matched === stack.length) {
-        if (indent >= end) {
+      if (open) {
+        if (indent.at >= end) {
+          reader.code.since = Math.max(reader.code.since, reader.row);
           at = next;
           continue;
         }
-        if (reached - column >= 4) {
+        if (indent.width >= 4) {
+          reader.code.since = BLANK_ROW;
           last = next;
           at = next;
           continue;
@@ -410,101 +608,134 @@ function codeBlocks(text: string): Blocks {
     }
 
     let depth = matched;
-    let around = matched > 0 ? stack[matched - 1].nest : 0;
+    let around = matched > 0 ? reader.stack[matched - 1].nest : 0;
+    let continues = reader.paragraph;
     let thematic = false;
-    let setext = false;
-    while (indent < end && reached - column <= 3) {
-      if (
-        paragraph &&
-        depth === matched &&
-        matched === stack.length &&
-        isSetextUnderline(text, indent, end)
-      ) {
-        setext = true;
+    let alone = false;
+    while (indent.at < end && indent.width <= 3) {
+      if (continues && open && depth === matched && isSetextUnderline(text, indent.at, end)) {
+        alone = true;
         break;
       }
-      if (text.charCodeAt(indent) === GREATER_THAN) {
-        if (around + 1 > MAX_BLOCK_NESTING) {
+      const held = unclosed && depth === 0;
+      if (text.charCodeAt(indent.at) === GREATER_THAN) {
+        if (held || around + 1 > MAX_BLOCK_NESTING) {
           break;
         }
         around += 1;
-        stack.length = depth;
-        stack.push({ content: 0, listType: 0, nest: around, quote: true });
+        openContainer(reader, depth, "quote", {
+          colons: 0,
+          empty: false,
+          last: "none",
+          listType: 0,
+          nest: around,
+          offset: 0,
+          quote: true,
+        });
         depth += 1;
-        quoteContent(text, indent, end, reached, scan);
-        content = scan.at;
-        column = scan.column;
-        paragraph = false;
-        indentEnd(text, content, end, column, scan);
-        indent = scan.at;
-        reached = scan.column;
+        takeQuoteMarker(line, indent);
+        continues = false;
+        indent = indentOf(line);
         continue;
       }
-      if (isThematicBreak(text, indent, end)) {
+      if (isThematicBreak(text, indent.at, end)) {
         thematic = true;
         break;
       }
-      const note = footnoteDefinition(text, indent, end);
+      const note = footnoteDefinition(text, indent.at, end);
       if (note !== undefined) {
-        stack.length = depth;
-        stack.push({
-          content: column + 4,
+        if (held) {
+          break;
+        }
+        openContainer(reader, depth, "other", {
+          colons: 0,
+          empty: false,
+          last: "none",
           listType: 0,
-          nest: depth > 0 ? stack[depth - 1].nest : 0,
+          nest: depth > 0 ? reader.stack[depth - 1].nest : 0,
+          offset: 4,
           quote: false,
         });
         around = 0;
         depth += 1;
-        content = note;
-        column = reached + (note - indent);
-        paragraph = false;
-        indentEnd(text, content, end, column, scan);
-        indent = scan.at;
-        reached = scan.column;
+        moveTo(line, note);
+        continues = false;
+        indent = indentOf(line);
         continue;
       }
-      if (!listMarker(text, indent, end, reached, paragraph && matched === stack.length, scan)) {
+      if (text.charCodeAt(indent.at) === COLON) {
+        const opening = typedBlockOpening(text.slice(indent.at, writtenEnd(text, indent.at, end)));
+        if (opening !== undefined && !held && around < MAX_BLOCK_NESTING) {
+          alone = true;
+          openContainer(reader, depth, "other", {
+            colons: opening.colons,
+            empty: false,
+            last: "none",
+            listType: 0,
+            nest: around + 1,
+            offset: indent.width,
+            quote: false,
+          });
+          depth += 1;
+          moveTo(line, end);
+          indent = indentOf(line);
+        }
         break;
       }
-      const open = depth === matched && depth < stack.length ? stack[depth] : undefined;
-      let nest = around + 2;
-      if (open !== undefined && open.listType === scan.listType) {
-        nest = open.nest;
-      } else if (nest > MAX_BLOCK_NESTING) {
+      const marker = readListMarker(text, indent.at, end);
+      const sibling = sameList && depth === matched;
+      if (
+        marker === undefined ||
+        held ||
+        (!sibling && !marker.interrupts && refusesList(reader, matched, depth, open))
+      ) {
+        break;
+      }
+      const nest = sibling ? reader.stack[depth].nest : around + 2;
+      if (!sibling && nest > MAX_BLOCK_NESTING) {
         break;
       }
       around = nest;
-      const itemContent = scan.at;
-      const itemColumn = scan.column;
-      stack.length = depth;
-      stack.push({ content: scan.content, listType: scan.listType, nest, quote: false });
+      const outer = line.column;
+      moveTo(line, marker.end);
+      const { width } = indentOf(line);
+      const spacing = marker.empty || width > 4 ? 1 : width;
+      openContainer(reader, depth, "list", {
+        colons: 0,
+        empty: marker.empty,
+        last: "none",
+        listType: text.charCodeAt(marker.end - 1),
+        nest,
+        offset: line.column - outer + spacing,
+        quote: false,
+      });
+      reader.emptyThenBlank = false;
       depth += 1;
-      content = itemContent;
-      column = itemColumn;
-      paragraph = false;
-      indentEnd(text, content, end, column, scan);
-      indent = scan.at;
-      reached = scan.column;
+      if (!marker.empty) {
+        skip(line, spacing);
+      }
+      continues = false;
+      indent = indentOf(line);
     }
 
     let ends = depth > matched;
     let heading = false;
     let prose = false;
-    if (setext) {
+    if (alone) {
       ends = true;
       heading = true;
-    } else if (indent >= end || thematic) {
+    } else if (indent.at >= end || thematic) {
       ends = true;
-    } else if (reached - column >= 4 && !paragraph) {
+    } else if (indent.width >= 4 && !continues) {
       indentedOpen = true;
       start = at;
       last = next;
-    } else if (reached - column <= 3) {
-      const opener = fenceOpener(text, indent, end);
+    } else if (indent.width <= 3) {
+      const opener = fenceOpener(text, indent.at, end);
       if (opener !== undefined) {
         fence = opener;
         start = at;
-      } else if (isATXHeading(text, indent, end)) {
+      } else if (isATXHeading(text, indent.at, end)) {
         ends = true;
         heading = true;
       } else {
@@ -519,13 +750,32 @@ function codeBlocks(text: string): Blocks {
     if (heading) {
       breaks.push(next);
     }
-    if (prose && paragraph && depth === matched && holdsQuoteMarker(text, at, content)) {
-      quoted.push({ start: at, text: content });
+    const lazy = prose && continues;
+    if (lazy && holdsQuoteMarker(text, at, line.at)) {
+      quoted.push({ start: at, text: line.at });
     }
-    if (!prose || !paragraph || depth > matched) {
-      stack.length = depth;
+    if (!lazy) {
+      reader.stack.length = depth;
     }
-    paragraph = prose;
+    if (indent.at >= end) {
+      reader.code.live &&= depth === matched && depth >= reader.code.depth;
+      reader.code.since = Math.max(reader.code.since, reader.row);
+    } else if (indentedOpen) {
+      const before = depth === 0 ? reader.last : reader.stack[depth - 1].last;
+      reader.code.live = true;
+      reader.code.depth = depth;
+      reader.code.since = BLANK_ROW;
+      reader.code.holdsLists =
+        before === "list" || (before === "quote" && reader.before !== BLANK_ROW);
+      hold(reader, depth, "other");
+    } else if (lazy) {
+      reader.table ||= isTableDelimiterRow(text, line.at, end);
+    } else {
+      reader.code.live = false;
+      reader.table = false;
+      hold(reader, depth, "other");
+    }
+    reader.paragraph = prose;
     at = next;
   }
 
@@ -549,6 +799,16 @@ function nextBacktickRun(text: string, from: number, to: number, width: number):
     }
   }
   return -1;
+}
+
+function lastBacktickRuns(text: string, from: number, to: number): Map<number, number> {
+  const last = new Map<number, number>();
+  for (let at = text.indexOf("`", from); at >= 0 && at < to; ) {
+    const end = runEnd(text, at, to, BACKTICK);
+    last.set(end - at, at);
+    at = text.indexOf("`", end);
+  }
+  return last;
 }
 
 interface QuotedLine {
@@ -855,6 +1115,7 @@ function appendParagraphSpans(
   found: CodeRange[]
 ): void {
   const { text } = html;
+  let lastRuns: Map<number, number> | undefined;
   for (let at = from; at < to; ) {
     const character = text.charCodeAt(at);
     if (character === BACKSLASH) {
@@ -872,8 +1133,12 @@ function appendParagraphSpans(
     }
     const opener = runEnd(text, at, to, BACKTICK);
     const width = opener - at;
-    const closer = nextBacktickRun(text, opener, to, width);
+    const closer =
+      lastRuns !== undefined && (lastRuns.get(width) ?? -1) < opener
+        ? -1
+        : nextBacktickRun(text, opener, to, width);
     if (closer < 0) {
+      lastRuns ??= lastBacktickRuns(text, opener, to);
       at = opener;
       continue;
     }

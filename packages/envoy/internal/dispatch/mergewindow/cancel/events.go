@@ -107,7 +107,7 @@ func RecordEvent(ctx context.Context, db DB, d Delivery, receivedAt time.Time) (
 			}
 			recorded = EventReopened
 		}
-		_, err = tx.Exec(ctx, `select pg_notify($1, $2)`, Channel, d.Repo)
+		_, err = tx.Exec(ctx, `select pg_notify($1, '')`, Channel)
 		return err
 	})
 	if err != nil {
@@ -208,9 +208,9 @@ const release = `
 		update merge_group_cancel_events
 		set owner_token = null, claim_expires_at = null, request_deadline = null, waiting_worker = null
 		where id = $1 and owner_token = $2
-		returning repo
+		returning id
 	)
-	select pg_notify($3, repo) from released`
+	select pg_notify($3, '') from released`
 
 func Release(ctx context.Context, db DB, id int64, token string) error {
 	tag, err := db.Exec(ctx, release, id, token, Channel)
@@ -222,9 +222,9 @@ const releaseWaiting = `
 		update merge_group_cancel_events
 		set owner_token = null, claim_expires_at = null, request_deadline = null, waiting_worker = null
 		where waiting_worker = $1
-		returning repo
+		returning id
 	)
-	select pg_notify($2, repo) from released`
+	select pg_notify($2, '') from released`
 
 func ReleaseWaiting(ctx context.Context, db DB, worker string) (int64, error) {
 	tag, err := db.Exec(ctx, releaseWaiting, worker, Channel)

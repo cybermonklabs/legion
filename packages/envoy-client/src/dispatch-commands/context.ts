@@ -1,6 +1,5 @@
 import type {
   Actor,
-  ArtifactUploadResponse,
   CreateArtifactInput,
   IssueComponentsInput,
   IssueComponentsMode,
@@ -9,6 +8,7 @@ import type {
   Sleep,
   WhoamiResponse,
 } from "@legion/contracts";
+import type { ArtifactUploadV2 } from "@legion/contracts/dispatch-api-v2";
 import { goTrimSpace } from "@legion/contracts/go-blank";
 import { urlForText } from "@legion/contracts/log-text";
 import type { ActiveDispatchConfig } from "../dispatch-config";
@@ -239,7 +239,7 @@ export interface CommandContext extends SessionContext {
   postWithPictures(
     text: string,
     owner: string,
-    upload: (upload: CreateArtifactInput) => Promise<ArtifactUploadResponse>
+    upload: (upload: CreateArtifactInput) => Promise<ArtifactUploadV2>
   ): Promise<string>;
   writePictures(owner: Owner, text: string): Promise<string>;
   readonly shown: Set<string> | undefined;

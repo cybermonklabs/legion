@@ -11,10 +11,10 @@
  	"time"
  
  	"github.com/nats-io/jwt/v2"
-@@ -541,6 +542,9 @@
- 	if err := json.Unmarshal(authority, &stated); err != nil {
- 		return grant, err
- 	}
+@@ -570,6 +571,9 @@
+ }
+ 
+ func withRoleSends(grant natsgrant.Permissions, session string, stated *native.TokenAnswer) (natsgrant.Permissions, error) {
 +	if strings.HasPrefix(stated.Owner, "legion-") {
 +		stated.Owner = ""
 +	}

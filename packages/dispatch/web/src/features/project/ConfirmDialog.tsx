@@ -8,37 +8,40 @@ import { AppDialog } from "../shell/AppDialog";
 
 export function ConfirmDialog({
   title,
-  body,
+  children,
   busyLabel,
   changes,
   confirmLabel,
+  focusFirst = "confirm",
   onCancel,
   onConfirm,
   problem,
 }: {
   title: string;
-  body: ReactNode;
+  children: string;
   busyLabel?: string;
   changes?: readonly string[];
   confirmLabel: string;
+  focusFirst?: "cancel" | "confirm";
   onCancel: () => void;
   onConfirm: (control: HTMLButtonElement) => void;
   problem?: string;
 }): ReactNode {
-  const confirmRef = useRef<HTMLButtonElement>(null);
+  const firstRef = useRef<HTMLButtonElement>(null);
   return (
     <AppDialog
       backdrop={50}
       className="space-y-3"
-      initialFocusRef={confirmRef}
+      initialFocusRef={firstRef}
       label={title}
       onClose={onCancel}
       placement="top"
       width="lg"
     >
-      {/* biome-ignore lint/plugin: the titles of the app's dialogs are 16 px, a step the scale does not have */}
-      <h2 className={`text-base font-semibold ${textPrimaryOnSurface}`}>{title}</h2>
-      <p className={`text-sm ${textSecondaryOnSurface}`}>{body}</p>
+      <h2 className={`text-xl font-semibold [overflow-wrap:anywhere] ${textPrimaryOnSurface}`}>
+        {title}
+      </h2>
+      <p className={`text-sm [overflow-wrap:anywhere] ${textSecondaryOnSurface}`}>{children}</p>
       {changes === undefined ? null : (
         <ul
           aria-label="Changes"
@@ -55,14 +58,16 @@ export function ConfirmDialog({
         </p>
       )}
       <div className="flex items-center justify-end gap-2">
-        <Button onClick={onCancel}>Cancel</Button>
+        <Button onClick={onCancel} ref={focusFirst === "cancel" ? firstRef : undefined}>
+          Cancel
+        </Button>
         <Button
           onClick={(event) => {
             armHeldClick(event);
             onConfirm(event.currentTarget);
           }}
           pending={busyLabel !== undefined}
-          ref={confirmRef}
+          ref={focusFirst === "confirm" ? firstRef : undefined}
           variant="primary"
         >
           {busyLabel ?? confirmLabel}

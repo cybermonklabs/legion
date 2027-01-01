@@ -10,23 +10,6 @@ export const serverBlockSchema: BlockSchema = JSON.parse(
   )
 );
 
-export const imageLinksCreatedSchema: BlockSchema = {
-  ...serverBlockSchema,
-  nodes: serverBlockSchema.nodes?.map((node) =>
-    node.name === "image"
-      ? {
-          ...node,
-          attribute_versions: Object.fromEntries(
-            Object.entries(node.attribute_versions ?? {}).map(([name, versions]) => [
-              name,
-              { ...versions, creatable_since: versions.since },
-            ])
-          ),
-        }
-      : node
-  ),
-};
-
 export function readingDigest(doc: ProseMirrorNode): string {
   const json = JSON.stringify(doc.toJSON(), (key, value) =>
     key === BLOCK_ID_ATTR ? undefined : value

@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -202,7 +203,7 @@ func TestTheReferenceTargetsETagCoversTheAuthorThePartAndTheDocumentsName(t *tes
 			of:  func(member displaymodel.ReferenceTarget) string { return actorName(member.Author) },
 			was: "user/bob", now: "user/carol",
 			change: func() {
-				write("store the comment under another author",
+				facts.ExecItems(t, database.Pool,
 					`update comments set author = jsonb_set(author, '{id}', '"carol"') where id = $1`, comment.ID)
 			},
 		},

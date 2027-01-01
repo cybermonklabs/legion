@@ -136,10 +136,12 @@ func TestTheServerStartHandsEveryConnectionTheSeedItReadOnce(t *testing.T) {
 		process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{
 			NATSURL:       natsURL,
 			SkipProvision: true,
-			Env:           map[string]string{"NATS_NKEY_SEED_FILE": fifoPath},
+			Env: map[string]string{
+				"NATS_NKEY_SEED_FILE": fifoPath, roleDeliverySetting: roleDeliveryService, machineIDSetting: "example-dispatch",
+			},
 		})
 		written()
-		for _, name := range []string{"dispatch", "dispatch-outbox", "dispatch-agent-stream", "dispatch-rooms", "dispatch-ci-intake", "dispatch-ci-record-watch", "dispatch-legion-intake"} {
+		for _, name := range []string{"dispatch", "dispatch-outbox", "dispatch-agent-stream", "dispatch-rooms", "dispatch-ci-intake", "dispatch-ci-record-watch", "dispatch-legion-intake", roleServiceConnection} {
 			process.awaitLoggedLine(t, logLine("envoy nats connected", "name", name))
 		}
 		process.awaitLoggedLine(t, logLine("dispatch: listening"))
@@ -161,12 +163,7 @@ func TestTheServerStartHandsEveryConnectionTheSeedItReadOnce(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := envoybustest.ProvisionPrivateProjects(js, 1); err != nil {
-			t.Fatal(err)
-		}
-		if err := envoybustest.ProvisionCIEvidence(js, 1); err != nil {
-			t.Fatal(err)
-		}
+		provisionStreamsBesideNotifications(t, js)
 		github := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte("[]"))

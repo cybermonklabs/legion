@@ -68,9 +68,9 @@ const (
 
 var rereadBackoff = retry.Backoff{Base: rereadFirst, Cap: rereadMax}
 
-// fillHoldName is the name of the duty hold the fill runs under in a serving process, one process
+// HoldName is the name of the duty hold the fill runs under in a serving process, one process
 // at a time (duty.TryHold): each batch of a holder checks that duty_holds still names it.
-const fillHoldName = "search-text-versions-fill"
+const HoldName = "search-text-versions-fill"
 
 // The lines of the fill's batches that tests and measurements read: each batch's (filler.record),
 // each re-read batch's, and that of a batch that found the event log reset under the cursor.
@@ -92,7 +92,7 @@ type filler struct {
 	horizon *events.Horizon
 	logger  *slog.Logger
 	clock   clock.Clock
-	// holder is the holder of the hold fillHoldName the fill's batches run under: each batch
+	// holder is the holder of the hold HoldName the fill's batches run under: each batch
 	// checks that duty_holds still names holder for it, and writes holder into the cursor row.
 	// uuid.Nil runs with no hold.
 	holder uuid.UUID
@@ -174,22 +174,23 @@ func (f *filler) HeldBelow(safe int64) bool {
 // Pass reads the event log's safe horizon once (Horizon.Safe, or Horizon.Await while Safe answers
 // 0, which it does until an observation is proven) and writes batches up to it, resting after
 // each as long as it ran, and answers the horizon it wrote up to. A batch that finds the log
-// reset under the cursor empties the table (filler.batch), and one that finds the horizon read
-// from a log since reset writes nothing: either way the horizon names ids of an old log, and the
-// pass forgets it (Horizon.Reset) and reads it again, so no id of the new log still open is
-// passed.
+// reset under the cursor empties the table (filler.batch), and one that finds another log than the
+// one the horizon is of (Horizon.ProvenLog) writes nothing: either way the horizon names ids of an
+// old log, and the pass forgets it (Horizon.Reset) and reads it again, so no id of the new log
+// still open is passed.
 func (f *filler) Pass(ctx context.Context) (int64, error) {
 	for {
-		safe, err := f.horizon.Safe(ctx)
-		if err != nil {
+		if _, err := f.horizon.Safe(ctx); err != nil {
 			return 0, fmt.Errorf("keyword fill: read the event log's safe horizon: %w", err)
 		}
+		safe, log := f.horizon.ProvenLog()
 		if safe == 0 {
-			if safe, err = f.horizon.Await(ctx); err != nil {
+			if _, err := f.horizon.Await(ctx); err != nil {
 				return 0, fmt.Errorf("keyword fill: await the event log's safe horizon: %w", err)
 			}
+			safe, log = f.horizon.ProvenLog()
 		}
-		again, err := f.batchesTo(ctx, safe)
+		again, err := f.batchesTo(ctx, safe, log)
 		if err != nil || !again {
 			return safe, err
 		}
@@ -197,19 +198,19 @@ func (f *filler) Pass(ctx context.Context) (int64, error) {
 	}
 }
 
-// batchesTo writes batches up to safe until one reads no event or reads every event left up to
-// safe, and answers whether the horizon must be read again, the log having been reset. A re-read
-// batch (rereadBatch) is followed by the next batch whatever it read, after its rest: the batches
-// of the re-read run until one raises the rules version, and then the batches of the events above
-// the cursor.
-func (f *filler) batchesTo(ctx context.Context, safe int64) (bool, error) {
+// batchesTo writes batches up to safe, a horizon of the event log whose identity is log, until one
+// reads no event or reads every event left up to safe, and answers whether the horizon must be read
+// again, the log having been reset. A re-read batch (rereadBatch) is followed by the next batch
+// whatever it read, after its rest: the batches of the re-read run until one raises the rules
+// version, and then the batches of the events above the cursor.
+func (f *filler) batchesTo(ctx context.Context, safe int64, log string) (bool, error) {
 	for {
 		if f.pause != nil {
 			if err := f.pause(ctx); err != nil {
 				return false, err
 			}
 		}
-		result, err := f.batch(ctx, safe)
+		result, err := f.batch(ctx, safe, log)
 		if result.events > 0 || result.reread {
 			f.record(result)
 		}
@@ -252,8 +253,8 @@ type batchResult struct {
 	breaches    int  // events written whose created_at is at or before the reach stored before
 	storedReach *time.Time
 	// reset is a batch that found the log reset under the cursor and emptied the table, and
-	// oldHorizon one that found the horizon above the log's newest id, read from a log since
-	// reset, and wrote nothing.
+	// oldHorizon one that found the horizon above the log's newest id, or read another log than
+	// the horizon's, one since reset, and wrote nothing.
 	reset, oldHorizon bool
 	// reread is a re-read batch (rereadBatch): events is then how many events of the types it
 	// reads it read, from first, rows the versions it decided of those it read again, redone
@@ -320,6 +321,11 @@ const (
 	// last batch, which holds the cursor row (rereadBatch). The cursor stays where it is.
 	raiseRulesQuery = `update public.search_text_versions_fill set rules = $1::smallint, updated_at = now() where id = 1`
 )
+
+// LockCursorStatement is the statement each batch of the fill locks the cursor row with
+// (lockCursorQuery), exported so a test can find a session waiting on it in pg_stat_activity
+// (cmd/dispatch/multiprocess_test.go).
+const LockCursorStatement = lockCursorQuery
 
 // AskBodySQL is the body of the ask event e, as the ask's own search column makes it of the
 // ask's row (asks_search, migrations 0019 and 0087): the question, a space and ask_search_suffix
@@ -399,7 +405,7 @@ select s.id, s.type, s.issue_key, s.artifact_id::text,
  where s.n = 1 or s.running <= $4
  order by s.id`
 
-func (f *filler) batch(ctx context.Context, safe int64) (batchResult, error) {
+func (f *filler) batch(ctx context.Context, safe int64, log string) (batchResult, error) {
 	started := f.clock.Now()
 	ctx = poolguard.WithTransactionTracking(ctx)
 	tx, err := f.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
@@ -442,6 +448,15 @@ func (f *filler) batch(ctx context.Context, safe int64) (batchResult, error) {
 	read, candidates, err := f.readEvents(ctx, tx, row.event, safe)
 	if err != nil {
 		return batchResult{}, err
+	}
+	// After the read, since a reset that deletes the events waits for no lock this batch holds and
+	// can commit between two of its statements.
+	stands, err := events.EventLogIdentity(ctx, tx)
+	if err != nil {
+		return batchResult{}, fmt.Errorf("keyword fill: read which event log the batch read: %w", err)
+	}
+	if stands != log {
+		return batchResult{oldHorizon: true}, nil
 	}
 	got, n, err := decideVersions(ctx, tx, f.logger, f.rules, f.reads, read, f.bound)
 	if err != nil && !errors.Is(err, errUnreadablePayload) {
@@ -643,11 +658,11 @@ func (f *filler) lockCursor(ctx context.Context, tx pgx.Tx) (lockedCursor, error
 func (f *filler) checkHoldAndLog(ctx context.Context, tx pgx.Tx, row lockedCursor, what string) (newest int64, reset bool, err error) {
 	if f.holder != uuid.Nil {
 		var holds bool
-		if err := tx.QueryRow(ctx, holdCheckQuery, fillHoldName, f.holder).Scan(&holds); err != nil {
-			return 0, false, fmt.Errorf("%s: check the hold %q: %w", what, fillHoldName, err)
+		if err := tx.QueryRow(ctx, holdCheckQuery, HoldName, f.holder).Scan(&holds); err != nil {
+			return 0, false, fmt.Errorf("%s: check the hold %q: %w", what, HoldName, err)
 		}
 		if !holds {
-			return 0, false, fmt.Errorf("%s: write a batch under the hold %q: %w", what, fillHoldName, duty.ErrHoldLost)
+			return 0, false, fmt.Errorf("%s: write a batch under the hold %q: %w", what, HoldName, duty.ErrHoldLost)
 		}
 	}
 	newest, atCursor, err := events.EventCursorCheck(ctx, tx, row.event)

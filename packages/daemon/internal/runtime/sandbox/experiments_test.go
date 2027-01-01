@@ -168,7 +168,7 @@ func TestTheControllerCarriesNoVariant(t *testing.T) {
 			worker := workerOf(t, tc.r, spec)
 			read++
 			want := strings.Join(slices.Concat([]string{operatorPod().Env["PI_CONFIG_FILES"]}, baselineRoleFiles[claim.RoleController]), ":")
-			if got := envOf(worker)["PI_CONFIG_FILES"]; got != want {
+			if got := configuredWorkerOverlays(t, envOf(worker)["PI_CONFIG_FILES"], spec.Generation); got != want {
 				t.Errorf("the controller's PI_CONFIG_FILES = %q, want %q: it is in no experiment", got, want)
 			}
 			for _, overlay := range slices.Concat(alphaOverlays, betaOverlays) {

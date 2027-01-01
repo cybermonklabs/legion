@@ -243,11 +243,7 @@ export class Calls {
   #mailPart(connection: Connection, unknown?: number): HeartbeatMail {
     const { session } = connection;
     if (unknown !== undefined || !this.ledger.settle(session) || !this.lists.takeOff(session))
-      return {
-        state: "unknown",
-        retry_after_ms: unknown ?? 1_000,
-        ...(this.ledger.gapsFull(session) ? { gaps_full: true } : {}),
-      };
+      return { state: "unknown", retry_after_ms: unknown ?? 1_000 };
     const { record, current, isLacking, isRead, takenOff } = this.ledger.view(session);
     if (isLacking) return { state: "unknown", retry_after_ms: 1_000 };
     const { state } = this.ledger;

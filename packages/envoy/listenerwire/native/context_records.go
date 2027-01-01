@@ -26,6 +26,11 @@ func ContextCkey(sid, ctx string) (string, error) {
 	return textDigest(ContextKeyTag, sid, ctx)
 }
 
+func checkContext(sid, ctx string) error {
+	_, err := underContext("", sid, ctx)
+	return err
+}
+
 func ContextHeadKey(sid, ctx string) (string, error) {
 	return underContext(ContextHeadKeyToken+".", sid, ctx)
 }
@@ -118,6 +123,13 @@ func ContextAuthorityKeySubject(sid, ctx string, part uint64) (string, error) {
 func ContextStagedKeySubject(sid, ctx, change string, part uint64) (string, error) {
 	key, err := ContextStagedKey(sid, ctx, change, part)
 	return keySubject(ContextRecordsBucket, key, err)
+}
+
+func RegistrationStream(identity string) (string, error) {
+	if !ValidStreamID(identity) {
+		return "", fmt.Errorf("native: %q is not a stream identity", identity)
+	}
+	return plainDigest(identity), nil
 }
 
 func (r *recordReader) contextChange() string {
@@ -691,6 +703,9 @@ func scanJSONValue(raw []byte, i int) (end int, repeated string, found bool) {
 type jsonMember struct {
 	name  string
 	value []byte
+	// repeated names a member that value holds twice, where repeats is true.
+	repeated string
+	repeats  bool
 }
 
 func jsonMembers(raw []byte) []jsonMember {
@@ -703,31 +718,13 @@ func jsonMembers(raw []byte) []jsonMember {
 		nameEnd := jsonStringEnd(raw, i)
 		name := jsonName(raw[i:nameEnd])
 		start := skipJSONSpace(raw, skipJSONSpace(raw, nameEnd)+1)
-		end, _, _ := scanJSONValue(raw, start)
-		members = append(members, jsonMember{name: name, value: raw[start:end]})
+		end, repeated, repeats := scanJSONValue(raw, start)
+		members = append(members, jsonMember{name: name, value: raw[start:end], repeated: repeated, repeats: repeats})
 		i = skipJSONSpace(raw, end)
 		if raw[i] == '}' {
 			return members
 		}
 		i = skipJSONSpace(raw, i+1)
-	}
-}
-
-func (r *recordReader) refuseRepeatedMember(raw []byte, apart ...string) {
-	if r.failed() != nil {
-		return
-	}
-	named := map[string]bool{}
-	for _, member := range jsonMembers(raw) {
-		name, found := member.name, named[member.name]
-		if !found && !slices.Contains(apart, name) {
-			_, name, found = scanJSONValue(member.value, 0)
-		}
-		if found {
-			r.fail("repeated member %s", name)
-			return
-		}
-		named[member.name] = true
 	}
 }
 

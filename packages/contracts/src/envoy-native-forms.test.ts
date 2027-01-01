@@ -7,6 +7,8 @@ import {
   formMaxBytes,
   standingsOf,
 } from "./envoy-native-forms";
+import { JSON_SEQUENCE_MAX } from "./envoy-native-frames";
+import { SESSION_WORD_MAX_BYTES } from "./envoy-native-session-call";
 
 const unknown = {
   Outer: [{ name: "inner", go: "Inner", kind: "Missing", doc: "A form that the table lacks." }],
@@ -23,6 +25,13 @@ test("a field of a kind that is neither a field kind nor a form of its table is 
 });
 
 const count = { name: "count", go: "Count", kind: "uint", doc: "d" } as const;
+const word = {
+  name: "word",
+  go: "Word",
+  kind: "word",
+  words: ["first", "second"],
+  doc: "d",
+} as const;
 const flag = { name: "flag", go: "Flag", kind: "true", optional: true, doc: "d" } as const;
 
 test("a table that presence and zero values would read apart is refused", () => {
@@ -53,10 +62,50 @@ test("a table that presence and zero values would read apart is refused", () => 
     ],
     [
       [count, { name: "id", go: "ID", kind: "store", absentWith: ["count", "none"], doc: "d" }],
-      "is absent with count none, which is no word of a word field",
+      "stands by count none, which is no word of a word field",
+    ],
+    [
+      [word, { ...count, onlyWith: ["word", "third"] }],
+      "stands by word third, which is no word of a word field",
+    ],
+    [
+      [word, { ...count, absentWith: ["word", "first", "third"] }],
+      "stands by word first, third, which is no word of a word field",
     ],
     [[{ ...count, readOptional: "x" }], "is no nested form that every value holds"],
   ] as const satisfies readonly (readonly [readonly FormField[], string])[]) {
     expect(() => standingsOf({ Form: fields }, "Form"), JSON.stringify(fields)).toThrow(why);
   }
+});
+
+test("a field that stands only beside one word is required there and refused beside another", () => {
+  const forms = {
+    Form: [
+      { ...word, openWords: "x" },
+      { ...count, onlyWith: ["word", "second"] },
+      { ...count, name: "other", optional: true, absentWith: ["word", "first", "second"] },
+    ],
+  } as const satisfies Forms;
+  const largest = formMaxBytes(forms, "Form");
+  const reads = (text: string) => decodeForm(forms, "Form", text, largest);
+  expect(reads('{"word":"second","count":"1"}')).toEqual({ word: "second", count: 1n });
+  expect(reads('{"word":"first"}')).toEqual({ word: "first" });
+  expect(reads('{"word":"newer","other":"1"}')).toEqual({ word: "newer", other: 1n });
+  for (const text of [
+    '{"word":"second"}',
+    '{"word":"first","count":"1"}',
+    '{"word":"newer","count":"1"}',
+    '{"word":"first","other":"1"}',
+    '{"word":"second","count":"1","other":"1"}',
+  ])
+    expect(() => reads(text), text).toThrow();
+  expect(largest).toBe(
+    `{"word":"${"w".repeat(SESSION_WORD_MAX_BYTES)}","other":"${JSON_SEQUENCE_MAX}"}`.length
+  );
+  const closed = {
+    Form: [word, { ...count, onlyWith: ["word", "first"] }],
+  } as const satisfies Forms;
+  expect(formMaxBytes(closed, "Form")).toBe(
+    `{"word":"first","count":"${JSON_SEQUENCE_MAX}"}`.length
+  );
 });

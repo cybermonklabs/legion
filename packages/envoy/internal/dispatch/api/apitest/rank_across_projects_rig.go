@@ -309,7 +309,7 @@ func (r *CrossRankRig) Send(ctx context.Context, name, method, target string, bo
 
 func (r *CrossRankRig) Move(moved, after, before string) *httptest.ResponseRecorder {
 	r.T.Helper()
-	response := DispatchRequest(r.T, r.H, http.MethodPatch, "/api/v1/issues/"+moved, CrossRankPlace(after, before), "alice")
+	response := DispatchRequest(r.T, r.H, http.MethodPatch, "/api/v2/issues/"+moved, CrossRankPlace(after, before), "alice")
 	if response.Code != http.StatusOK {
 		r.T.Fatalf("move %s after %q before %q: %d %s", moved, after, before, response.Code, response.Body)
 	}

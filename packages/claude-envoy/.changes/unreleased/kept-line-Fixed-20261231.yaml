@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  Claude Code keeps the line of a prompt that a plugin refuses. So a message could stand in the
+  conversation twice, or stand there although its person heard that it did not run. The plugin now
+  refuses no such line. A quote of messages that the agent has already read goes in with a sentence in
+  place of the quote. So does a message whose record cannot be saved or that a person took back, and a
+  Send after a Stop whose three seconds are over. A prompt typed at the same time keeps its words and
+  is never taken for that Send. Where the plugin cannot tell whether such a Send went in, its person
+  hears that the outcome is not known.
+time: 2026-12-31T15:30:00Z
+custom:
+  Issue: INFRA-8612

@@ -3,6 +3,7 @@ package eventidtest
 import (
 	"encoding/json"
 	"errors"
+	"slices"
 	"testing"
 )
 
@@ -75,12 +76,14 @@ func TestWalkKeepsNestedCallbackErrors(t *testing.T) {
 
 func TestWalkLeavesOutANestedTextThatTheVisitorHasRead(t *testing.T) {
 	t.Parallel()
-	deletes := 0
+	var deleted []string
 	read := map[string]bool{}
 	if err := Walk(`do $$ begin execute 'delete from comments'; execute 'delete from asks'; execute 'delete from comments'; end $$`, Visitor{
-		SQLNode: func(kind string, _ json.RawMessage, _ string) error {
+		SQLNode: func(kind string, body json.RawMessage, _ string) error {
 			if kind == "DeleteStmt" {
-				deletes++
+				fields, _ := objectFields(body)
+				relation, _ := relationFields(fields["relation"])
+				deleted = append(deleted, rawString(relation["relname"]))
 			}
 			return nil
 		},
@@ -94,8 +97,8 @@ func TestWalkLeavesOutANestedTextThatTheVisitorHasRead(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if deletes != 2 {
-		t.Fatalf("visited %d deletes, want 2: one for each distinct text", deletes)
+	if want := []string{"comments", "asks"}; !slices.Equal(deleted, want) {
+		t.Fatalf("visited the deletes from %v, want %v: one for each distinct text", deleted, want)
 	}
 }
 

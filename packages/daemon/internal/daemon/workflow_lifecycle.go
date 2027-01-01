@@ -64,6 +64,7 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 	if w.taskIssues != nil {
 		w.taskIssues.configureIntake(&spec)
 	}
+	spec.OwnerFaultsFile = intake.OwnerFaultsFileFromEnv()
 	w.consumers, err = intake.OpenConsumers(ctx, js, w.pool, spec)
 	if err != nil {
 		conn.Close()

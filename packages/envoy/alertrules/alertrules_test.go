@@ -181,7 +181,7 @@ func TestAParameterNoPlaceholderUsesIsRefused(t *testing.T) {
 // renders `summary` alone, and an owner that is present but blank is refused, naming its rule.
 func TestTheRenderWritesTheOwnerAnnotation(t *testing.T) {
 	t.Parallel()
-	for _, owner := range []string{"marks", "infra-ops-7", "Marks", "a b"} {
+	for _, owner := range []string{"storage", "infra-ops-7", "Storage", "a b"} {
 		t.Run(owner, func(t *testing.T) {
 			owned := strings.Replace(twoRules, "    for: 5m\n", "    for: 5m\n    owner: "+owner+"\n", 1)
 			f, err := alertrules.Parse([]byte(owned))

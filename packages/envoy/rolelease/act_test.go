@@ -83,6 +83,12 @@ func TestTheHolderIsNamedOnlyToWhoSeesIt(t *testing.T) {
 	dispatch := rolelease.Caller{Kind: rolelease.CallerDispatch, Principal: "dispatch", SeesAll: true}
 	daemon := rolelease.Caller{Kind: rolelease.CallerDaemon, Principal: "daemon", Projects: []string{"ACME"}}
 	elsewhere := rolelease.Caller{Kind: rolelease.CallerDaemon, Principal: "daemon", Projects: []string{"CORE"}}
+	forNobody := rolelease.Caller{Kind: rolelease.CallerListener, Principal: "listener", SeesAll: true}
+	throughEdge, daemonThroughEdge := session("s2", "ACME"), daemon
+	throughEdge.Ceiling, daemonThroughEdge.Ceiling = seeing("ACME"), seeing("ACME")
+	secret := heldBy(func(l *rolelease.Lease) { l.Holder.Sees = seeing("PRIV") })
+	projectless := heldBy(func(l *rolelease.Lease) { l.Holder.Sees = seeing() })
+	ofNoProject := heldBy(func(l *rolelease.Lease) { l.Role = rolelease.Role{Project: "_", Name: "reviewer"} })
 	for _, row := range []struct {
 		what   string
 		lease  rolelease.Lease
@@ -92,17 +98,83 @@ func TestTheHolderIsNamedOnlyToWhoSeesIt(t *testing.T) {
 	}{
 		{"a session of its project", heldBy(), session("s2", "ACME"), private, native.LeaseResultLease},
 		{"a session that works elsewhere", works, session("s2", "ACME"), private, native.LeaseResultNoLease},
+		{"a session that works elsewhere, on a public project", works, session("s2", "ACME"), everyoneSees, native.LeaseResultLease},
+		{"a session that works elsewhere, while nobody can say on what", works, session("s2", "ACME"), nobodyKnows, native.LeaseResultUnavailable},
+		{"a session that names no project", projectless, session("s2", "ACME"), private, native.LeaseResultLease},
+		{"a session that names no project, through an edge listener", projectless, throughEdge, everyoneSees, native.LeaseResultNoLease},
+		{"a session of the edge listener's project, through it", heldBy(), throughEdge, everyoneSees, native.LeaseResultLease},
+		{"a session of a public project that the edge listener does not serve", works, throughEdge, everyoneSees, native.LeaseResultNoLease},
+		{"a session of a private project that the edge listener does not serve", secret, throughEdge, private, native.LeaseResultNoLease},
+		{"a session of a public project, to the daemon through an edge listener that does not serve it", works, daemonThroughEdge, everyoneSees, native.LeaseResultLease},
+		{"a session of a private project, to the daemon through an edge listener that does not serve it", secret, daemonThroughEdge, private, native.LeaseResultLease},
+		{"a session that names no project, to the daemon through an edge listener", projectless, daemonThroughEdge, everyoneSees, native.LeaseResultLease},
 		{"Dispatch", works, dispatch, private, native.LeaseResultLease},
 		{"the daemon of the project", works, daemon, private, native.LeaseResultLease},
 		{"the daemon of the project, and nobody holds it", leaseless(), daemon, private, native.LeaseResultNoLease},
 		{"the daemon of another project", heldBy(), elsewhere, everyoneSees, native.LeaseResultNotAllowed},
+		{"a daemon, of a role with no project", ofNoProject, daemon, everyoneSees, native.LeaseResultNotAllowed},
 		{"who does not see the role's project", heldBy(), session("s2", "CORE"), private, native.LeaseResultNotAllowed},
 		{"who does not see it, and nobody holds it", leaseless(), session("s2", "CORE"), private, native.LeaseResultNotAllowed},
 		{"while nobody can say", heldBy(), session("s2", "CORE"), nobodyKnows, native.LeaseResultUnavailable},
+		{"a listener of every project that names nobody, of a private project", heldBy(), forNobody, private, native.LeaseResultNotAllowed},
+		{"a listener of every project that names nobody, of a public one", heldBy(), forNobody, everyoneSees, native.LeaseResultLease},
+		{"a listener of every project that names nobody, of a public one that nobody holds", leaseless(), forNobody, everyoneSees, native.LeaseResultNoLease},
 	} {
 		read := rolelease.ReadHolder(facts(row.lease), row.by, row.public)
-		if read.Result != row.want || read.Holder != nil && row.want != native.LeaseResultLease {
-			t.Errorf("%s: %+v", row.what, read)
+		holder, wantHolder, wantEpoch := "", "", uint64(0)
+		if read.Holder != nil {
+			holder = read.Holder.Session
+		}
+		if row.want == native.LeaseResultLease {
+			wantHolder, wantEpoch = "s1", oldEpoch
+		}
+		if read.Result != row.want || holder != wantHolder || read.HolderEpoch != wantEpoch {
+			t.Errorf("%s: %+v with holder %+v", row.what, read, read.Holder)
+		}
+	}
+}
+
+// TestAListenerReachesNoRoleOutsideItsCeiling calls about a held role through a listener that does not serve the
+// role's project. Each caller would see the role without the ceiling.
+func TestAListenerReachesNoRoleOutsideItsCeiling(t *testing.T) {
+	f := facts(heldBy(), seen(0))
+	for what, by := range map[string]rolelease.Caller{
+		"a session whose token names the project":   session("s1", "ACME"),
+		"a session that sees every public project":  session("s1"),
+		"a caller that sees every project":          {Kind: rolelease.CallerDispatch, Principal: "dispatch", SeesAll: true},
+		"a daemon of the project":                   {Kind: rolelease.CallerDaemon, Principal: "acme", Projects: []string{"ACME"}},
+		"an unnamed sender of every public project": {Kind: rolelease.CallerUnnamed},
+		"a listener that names nobody":              {Kind: rolelease.CallerListener, SeesAll: true},
+	} {
+		by.Ceiling = seeing("CORE")
+		for _, project := range []string{"ACME", "_"} {
+			if got := by.Sees(project, everyoneSees); got != rolelease.No {
+				t.Errorf("%s sees project %s: %v", what, project, got)
+			}
+		}
+		if got := by.Sees("CORE", everyoneSees); got != rolelease.Yes {
+			t.Errorf("%s does not see the listener's own project: %v", what, got)
+		}
+		for _, mode := range []string{soft, hard} {
+			d := rolelease.Claim(rolelease.ClaimInput{Facts: f, By: by, Public: everyoneSees, Ask: native.RoleClaimRequest{ClientInstanceID: "p1", Mode: mode}})
+			if d.Answer.Reason != native.RoleClaimRefusalNotAllowed || d.Answer.Holder != nil || d.Next != nil || d.Link != nil || d.DropKey {
+				t.Errorf("a %s claim of %s: %+v", mode, what, d)
+			}
+		}
+		for _, mode := range []string{native.RoleReleaseModeRelease, native.RoleReleaseModeHandBack} {
+			if d := rolelease.Release(f, by, oldEpoch, mode); d.Answer.Result != native.RoleEndResultUnavailable || d.Next != nil || d.DropKey {
+				t.Errorf("a %s of %s: %+v", mode, what, d)
+			}
+		}
+		if read := rolelease.ReadHolder(f, by, everyoneSees); read.Result != native.LeaseResultNotAllowed || read.Holder != nil {
+			t.Errorf("a read of %s: %+v", what, read)
+		}
+		for _, found := range []bool{false, true} {
+			in := sending(t, f, fromSession)
+			in.By, in.Public, in.Found = by, everyoneSees, found
+			if d := rolelease.Send(in); d.Answer != (rolelease.SendAnswer{Result: rolelease.SendRefused, Reason: rolelease.SendNotInProject}) || d.Store || d.Record != nil {
+				t.Errorf("a send of %s, stored before: %t: %+v", what, found, d)
+			}
 		}
 	}
 }

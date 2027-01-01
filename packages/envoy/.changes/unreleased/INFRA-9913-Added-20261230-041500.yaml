@@ -1,0 +1,31 @@
+kind: Added
+body: |-
+  The role service answers the calls that a listener passes on for its own callers: `send`, `claim`,
+  `release` and `read`, and `holders` in the listener's own name. A claim and a release need a session
+  for which the listener calls, and a read is for a session, a Legion daemon or nobody. A daemon hears
+  `not_allowed` for a role of another project and for one with no project, also where it calls the
+  service itself. A send is for a session, a Legion daemon or an `unnamed` caller: a listener never
+  speaks for Dispatch or an operator, and it names a daemon by the token of its one project alone. The
+  service refuses such a send with `forbidden_caller` before it judges the message, says why in the
+  `error` of its log line, and counts the send under the `caller_kind` `listener`.
+  The caller is served as when it calls itself, and the listener's own
+  projects limit each call: through an edge listener nobody reaches a role of another project, also not
+  with the scope `public` or `person`. `native.ValidateRoleAuthority` returns that limit beside the
+  caller. A claim through an edge listener writes no succession record, since the service cannot know
+  whose the sessions are that it names. A claim that came through a listener leaves no address for a push
+  in the lease, and a caller
+  whom nobody verified never counts as the same person as another. No listener of this release makes
+  these calls.
+  A send of a caller that names no session has the kind `unnamed`, which
+  `envoy_role_service_sends_total` counts as a `caller_kind` of its own. It is stored for a holder that
+  runs, and else refused with `no_source_session`. A role service of an earlier release cannot read
+  such a message.
+  A `read` of a session, a daemon or a Dispatch for a role that a listener serves now gets that
+  listener's answer, where it heard `unavailable`. It still hears `unavailable` where no listener gives
+  an answer in 9 seconds, and the log then says `no listener said who holds a role`. What a listener
+  passed on goes to no listener again: it hears `unavailable`, and such a send counts under the new
+  reason `listener_serves`.
+  `holders` also lists the roles of a group that moves away from the role service.
+time: 2026-12-30T04:15:00Z
+custom:
+  Issue: INFRA-9913

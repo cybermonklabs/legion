@@ -67,8 +67,10 @@ func (m *ChangeMover) Move(ctx context.Context) (moved int64, refused bool, err 
 	}
 }
 
-// Close waits for the mover's own move to end. Call it once the mover's context has ended.
-func (m *ChangeMover) Close() { m.work.Close() }
+// Work counts the mover's own move. Its Stop refuses the next one, so that a refused Move leaves its
+// changes to another process or to the next start, and its Wait waits for the one that runs, which
+// the end of the mover's context ends.
+func (m *ChangeMover) Work() *duty.Work { return &m.work }
 
 func (m *ChangeMover) moveInTurn() {
 	m.mu.Lock()

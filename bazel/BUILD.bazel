@@ -22,7 +22,11 @@ exports_files(
 )
 
 exports_files(
-    ["size_ratchet.py"],
+    [
+        "size_ratchet.py",
+        "slow_tests.py",
+        "test-inventory.sh",
+    ],
     visibility = ["//bazel/casecap:__pkg__"],
 )
 

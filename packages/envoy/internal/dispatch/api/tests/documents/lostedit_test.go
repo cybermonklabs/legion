@@ -43,8 +43,9 @@ func TestAnEditReportsThatTheLiveDocumentKeptIt(t *testing.T) {
 		{name: "a retype", op: map[string]any{"op": "retype", "block": delta, "type": "callout"}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			edited := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
-				"ops": []map[string]any{test.op},
+			edited := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+				"ops":          []map[string]any{test.op},
+				"precondition": apitest.UploadBase(t, handler, issue.PrimaryArtifactID),
 			}, "alice")
 			if edited.Code != http.StatusOK {
 				t.Fatalf("edit: status=%d body=%s", edited.Code, edited.Body.String())

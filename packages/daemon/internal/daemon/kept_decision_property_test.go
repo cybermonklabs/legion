@@ -1109,27 +1109,26 @@ func (r *keptRun) decideOn(issue string) {
 		}
 		tree = root.Key
 		outcome, err = record.RelayParkedDecision(r.ctx, tx, r.records, issue, *root, true,
-			record.ParkedDecision{Ref: ref, Decision: kind, Actor: actor, At: r.at},
-			record.Notice{}, nil)
+			record.ParkedDecision{Ref: ref, Decision: kind, Actor: actor, At: r.at}, nil)
 		return err
 	}); err != nil {
 		r.fatalf("keep the decision %s: %v", ref, err)
 	}
-	if outcome == record.RelayKept || outcome == record.RelaySent {
+	if outcome == record.RelayKept || outcome == record.RelayKeptParked {
 		r.tracked = append(r.tracked, keptRef{ref: ref, issue: issue})
 		r.refIssue[ref] = issue
 		r.owedTree[ref] = tree
 	}
 	r.tracef("decide ref=%s issue=%s tree=%s by=%s kind=%s outcome=%s kept=%t", ref, issue, tree, actor, kind,
-		keptOutcome(outcome), outcome == record.RelayKept || outcome == record.RelaySent)
+		keptOutcome(outcome), outcome == record.RelayKept || outcome == record.RelayKeptParked)
 }
 
 func keptOutcome(outcome record.RelayOutcome) string {
 	switch outcome {
 	case record.RelayKept:
 		return "kept"
-	case record.RelaySent:
-		return "sent"
+	case record.RelayKeptParked:
+		return "kept-parked"
 	case record.RelayNoPerson:
 		return "no-person"
 	case record.RelayNoPersonWaiting:

@@ -150,6 +150,22 @@ const POSITIONAL_SURFACES: Readonly<Record<string, PositionalSurface>> = {
   },
 };
 
+const USAGES: Readonly<Record<string, readonly string[]>> = {
+  dispatch_doc_read: [
+    "Usage: dispatch doc-read <reference> [flags]",
+    "       dispatch doc-read --ref <reference> [flags]",
+  ],
+  dispatch_read: [
+    "Usage: dispatch read <issue key or reference> [flags]",
+    "       dispatch read --issue <key> [flags]",
+    "       dispatch read --ref <reference> [flags]",
+  ],
+  dispatch_search: [
+    "Usage: dispatch search <words> [flags]",
+    "       dispatch search --query <text> [flags]",
+  ],
+};
+
 let toolsByCommand: ReadonlyMap<string, string> | undefined;
 function commandTools(): ReadonlyMap<string, string> {
   toolsByCommand ??= new Map(dispatchToolSpecs.map((spec) => [commandName(spec.name), spec.name]));
@@ -209,12 +225,14 @@ function surfaceFor(tool: string): CommandSurface {
   if (spec === undefined) throw new Error(`Unknown Dispatch tool: ${tool}`);
   const fields = fieldKinds(spec);
   const positional = POSITIONAL_SURFACES[tool];
+  const usage = USAGES[tool];
   const surface: CommandSurface = {
     spec,
     command: commandName(spec.name),
     fields,
     flags: flagTable(spec, fields, positional),
     ...(positional === undefined ? {} : { positional }),
+    ...(usage === undefined ? {} : { usage }),
   };
   surfaces.set(tool, surface);
   return surface;
@@ -494,7 +512,13 @@ const DASH_OR_SHORT_FLAG = /^-[a-z]?$/i;
 
 function leadingSearchWords(tool: string, given: readonly string[]): readonly string[] {
   if (tool !== "dispatch_search") return [];
-  const end = given.findIndex((token) => token.startsWith("--") || DASH_OR_SHORT_FLAG.test(token));
+  const { flags } = surfaceFor(tool);
+  const end = given.findIndex(
+    (token) =>
+      token.startsWith("--") ||
+      DASH_OR_SHORT_FLAG.test(token) ||
+      flags.has(`-${token.split("=", 1)[0]}`)
+  );
   return end === -1 ? given : given.slice(0, end);
 }
 
@@ -615,23 +639,32 @@ export function parseCommand(
         }
         continue;
       }
-      if (ISSUE_KEY.test(token) && surface.flags.has("--issue")) {
+      const bare = BARE_FIRST_ARGUMENTS.find(
+        ({ field, shape, tools }) =>
+          shape.test(token) && surface.flags.has(`--${field}`) && (tools?.includes(tool) ?? true)
+      );
+      if (bare !== undefined) {
+        const { field, noun } = bare;
+        const flag = `--${field}`;
         if (index === 0) {
-          // biome-ignore lint/complexity/useLiteralKeys: claude-envoy's tsconfig refuses dot access on an index signature.
-          if (claim("issue", `the issue key ${token}`, false)) args["issue"] = token;
+          if (claim(field, `the ${noun} ${shellQuote(token)}`, false)) args[field] = token;
         } else {
-          const earlier = setBy.get("issue");
-          // biome-ignore lint/complexity/useLiteralKeys: claude-envoy's tsconfig refuses dot access on an index signature.
-          const current = shellQuote(String(args["issue"]));
-          let reason = `a bare issue key is the --issue only as the first argument; otherwise write --issue ${shellQuote(token)}`;
-          if (earlier === "--issue") reason = `--issue is already ${current}`;
+          const earlier = setBy.get(field);
+          const current = shellQuote(String(args[field]));
+          let reason = `a bare ${noun} is the ${flag} only as the first argument; otherwise write ${flag} ${shellQuote(token)}`;
+          if (earlier === flag) reason = `${flag} is already ${current}`;
           else if (earlier?.startsWith("--"))
-            reason = `${earlier} already set --issue to ${current}`;
+            reason = `${earlier} already set ${flag} to ${current}`;
           problems.push(`unexpected argument ${shellQuote(token)}: ${reason}`);
         }
         continue;
       }
-      problems.push(`unexpected argument ${shellQuote(token)}: every value follows its flag`);
+      const flagged = `-${token.split("=", 1)[0]}`;
+      const reason =
+        words.length > 0 && index === 1 && surface.flags.has(flagged)
+          ? `write ${flagged} for the flag, or --query ${shellQuote([...words, token].join(" "))} to exclude the word`
+          : "every value follows its flag";
+      problems.push(`unexpected argument ${shellQuote(token)}: ${reason}`);
       continue;
     }
     if (surface.positional !== undefined && positionalIndex === 0 && token !== "--help")
@@ -796,7 +829,20 @@ function appendedItem(
   return parsed === undefined ? undefined : { value: parsed };
 }
 
-const ISSUE_KEY = /^[A-Z][A-Z0-9]*-\d+$/;
+const BARE_FIRST_ARGUMENTS: readonly {
+  readonly field: string;
+  readonly noun: string;
+  readonly shape: RegExp;
+  readonly tools?: readonly string[];
+}[] = [
+  { field: "issue", noun: "issue key", shape: /^[A-Z][A-Z0-9]*-\d+$/ },
+  {
+    field: "ref",
+    noun: "reference",
+    shape: /^(?:dispatch|https?):\/\//i,
+    tools: ["dispatch_read", "dispatch_doc_read"],
+  },
+];
 
 const IDENTIFIER_FIELDS: readonly {
   readonly field: string;

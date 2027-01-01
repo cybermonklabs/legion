@@ -44,12 +44,12 @@ func TestArchitectResumesAStandingLegacyBootstrapAfterItsExactTaskEnds(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
-	lifetime, err := st.OpenTreeLifecycle(ctx, r.project, custodyTestIssue, treelifecycle.AuthorityWorkflow)
+	_, err = st.OpenTreeLifecycle(ctx, r.project, custodyTestIssue, treelifecycle.AuthorityWorkflow)
 	if err != nil {
 		t.Fatal(err)
 	}
 	architect := supervise.Claim{Token: owner, Project: r.project, Issue: custodyTestIssue, Tree: custodyTestIssue,
-		TreeEpoch: lifetime.Epoch, Role: claim.RoleArchitect, State: supervise.StateQueued}
+		Role: claim.RoleArchitect, State: supervise.StateQueued}
 	machine, _, err := createPinnedForTest(t, r.sup, ctx, architect)
 	if err != nil {
 		t.Fatal(err)
@@ -258,11 +258,9 @@ func TestTaskImportOrdersCustodyWithAReleasedArchitectStart(t *testing.T) {
 			if tc.unproved == "left_unmarked" || tc.daemonStop {
 				owner.ProjectReleaseStopped = false
 			}
-			lifetime, err := st.OpenTreeLifecycle(ctx, r.project, owner.Tree, treelifecycle.AuthorityWorkflow)
-			if err != nil {
+			if _, err := st.OpenTreeLifecycle(ctx, r.project, owner.Tree, treelifecycle.AuthorityWorkflow); err != nil {
 				t.Fatal(err)
 			}
-			owner.TreeEpoch = lifetime.Epoch
 			if tc.admission == "" {
 				if _, err := st.Pool().Exec(ctx, `insert into slots (issue, index, admitted_at) values ($1, 0, now())`, owner.Issue); err != nil {
 					t.Fatal(err)
@@ -526,6 +524,7 @@ func TestTaskImportOrdersCustodyWithAReleasedArchitectStart(t *testing.T) {
 				Tasks: []dispatch.WorkflowTaskSlot{slot}, Attempts: []dispatch.WorkflowAttempt{{ID: custodyTestAttempt, TaskKey: "build",
 					TeamRun: team, Current: true, PlanID: id, Definition: task}}}
 			snapshot.Admission.Eligible = tc.admission == "waits"
+			importedPlace := &report.Placement{Workspace: "issue", PlaceKey: claim.IssueBranch(owner.Issue), Repository: repository}
 			forecastStarts := func(t *testing.T) (bool, string) {
 				t.Helper()
 				forecaster := &outbox{pool: st.Pool(), records: record.NewStore(), dispatchProject: "LEGION", taskStore: st, now: time.Now,
@@ -612,7 +611,7 @@ func TestTaskImportOrdersCustodyWithAReleasedArchitectStart(t *testing.T) {
 				}
 				client.holdsCaptured = true
 				snapshot.Attempts[0].Launches = []dispatch.WorkflowLaunch{{Number: owner.Generation, Session: owner.Session,
-					Agent: string(owner.Token), BindingID: binding}}
+					Agent: string(owner.Token), BindingID: binding, Placement: importedPlace}}
 				boots, unknown := forecastStarts(t)
 				if err := w.launchSelectedTask(ctx, snapshot, slot); err != nil {
 					t.Fatalf("roster pass that resumes the captured session on the held launch: %v", err)
@@ -678,7 +677,7 @@ func TestTaskImportOrdersCustodyWithAReleasedArchitectStart(t *testing.T) {
 				}
 				client.holdsCaptured = true
 				snapshot.Attempts[0].Launches = []dispatch.WorkflowLaunch{{Number: owner.Generation, Session: owner.Session,
-					Agent: string(owner.Token), BindingID: binding}}
+					Agent: string(owner.Token), BindingID: binding, Placement: importedPlace}}
 				boots, unknown := forecastStarts(t)
 				if err := w.launchSelectedTask(ctx, snapshot, slot); err != nil {
 					t.Fatalf("roster pass after the import: %v", err)
@@ -924,7 +923,7 @@ func recordDeletedImportSandbox(t *testing.T, st *store.Store, rig *issueRig, li
 	run := &releaseRun{id: release.ID, bound: release.BoundAt, stop: stop}
 	inventory, _ := releaser.inventory(run, []runtime.ProjectSandbox{{Name: "old-issue-sandbox", Issue: live.Issue,
 		Tree: live.Tree, Kind: runtime.ProjectSandboxIssue}})
-	releaser.stopAndDelete(ctx, run, inventory[0], releaseRead{read: true})
+	releaser.stopAndDelete(ctx, run, inventory[0])
 	stops := rig.rt.CallsOf("Stop")
 	stored, found, err := st.ReadClaim(ctx, live.Token)
 	if err != nil || !found || !stored.ProjectReleased() || stored.Locator != nil || stored.Generation != live.Generation ||
@@ -1071,11 +1070,9 @@ func TestAHeldImportOfAQueuedArchitectLeavesItsOneStartToTheRoster(t *testing.T)
 	owner := stoppedByRelease(t, claim.RoleArchitect)
 	owner.Token, owner.Issue, owner.Tree = mustClaimToken(t, custodyTestIssue, claim.RoleArchitect), custodyTestIssue, custodyTestIssue
 	owner.ProjectReleaseStopped = false
-	lifetime, err := st.OpenTreeLifecycle(ctx, r.project, owner.Tree, treelifecycle.AuthorityWorkflow)
-	if err != nil {
+	if _, err := st.OpenTreeLifecycle(ctx, r.project, owner.Tree, treelifecycle.AuthorityWorkflow); err != nil {
 		t.Fatal(err)
 	}
-	owner.TreeEpoch = lifetime.Epoch
 	if _, err := st.Pool().Exec(ctx, `insert into slots (issue, index, admitted_at) values ($1, 0, now())`, owner.Issue); err != nil {
 		t.Fatal(err)
 	}

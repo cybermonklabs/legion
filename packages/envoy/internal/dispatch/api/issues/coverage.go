@@ -4,6 +4,8 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
@@ -14,12 +16,12 @@ func (s *Server) getIssueCoverage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	issueKey := r.PathValue("key")
-	if err := s.RequireIssueExists(r.Context(), issueKey); err != nil {
+	if err := checkkit.Of(s.Server).RequireIssueExists(r.Context(), issueKey); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	trees := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
-	coverage, err := s.IssueCoverage(r.Context(), s.Deps.Store.Pool, who, issueKey, trees)
+	coverage, err := documentkit.Of(s.Server).IssueCoverage(r.Context(), s.Deps.Store.Pool, who, issueKey, trees)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

@@ -160,11 +160,9 @@ func TestTheReleaseForecastOfANativelyHeldArchitectIsTheRostersStart(t *testing.
 
 			owner := stoppedByRelease(t, claim.RoleArchitect)
 			owner.Token, owner.Issue, owner.Tree = mustClaimToken(t, custodyTestIssue, claim.RoleArchitect), custodyTestIssue, custodyTestIssue
-			lifetime, err := st.OpenTreeLifecycle(ctx, r.project, owner.Tree, treelifecycle.AuthorityWorkflow)
-			if err != nil {
+			if _, err := st.OpenTreeLifecycle(ctx, r.project, owner.Tree, treelifecycle.AuthorityWorkflow); err != nil {
 				t.Fatal(err)
 			}
-			owner.TreeEpoch = lifetime.Epoch
 			if tc.stopMark {
 				owner.LastStartRow, owner.StoppedStartRow = 3, 7
 			}

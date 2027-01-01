@@ -34,8 +34,10 @@ import {
 } from "./assemble";
 import { checkFields, fieldLabel } from "./check-fields";
 import type { NodePlace, NodeResolution } from "./conversation-wire";
+import { ROW_ATTRIBUTE } from "./row-name";
 import { TreeAnswer, TreeOptions } from "./TreeAnswer";
 import { type BulletAct, type BulletItem, TreeBulletMenu } from "./TreeBulletMenu";
+import { TreeMentionFailures } from "./TreeMentionFailures";
 import { kindsUnder } from "./tree-lines";
 import { NodeActor } from "./tree-names";
 import { stateWord, TREE_WORDS } from "./tree-words";
@@ -107,8 +109,6 @@ export interface TreeRowProps {
   readonly menuOpen: boolean;
   readonly menuItems: readonly BulletItem[];
 }
-
-export const ROW_ATTRIBUTE = "data-tree-row";
 
 export function rowDomId(id: string): string {
   return `tree-row-${id.replaceAll("/", "-")}`;
@@ -930,6 +930,13 @@ function TreeRowView({
             />
           ) : (
             <ByLine issueKey={issueKey} note={note} row={row} />
+          )}
+          {row.kind !== "post" || row.node.failed_deliveries === undefined ? null : (
+            <TreeMentionFailures
+              attempts={row.node.failed_deliveries}
+              issueKey={issueKey}
+              row={row}
+            />
           )}
           {closed === undefined ? null : <ClosedLine closed={closed} />}
           {closed === undefined || closed.reason.trim() === "" ? null : (

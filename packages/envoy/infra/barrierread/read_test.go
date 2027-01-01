@@ -84,7 +84,11 @@ func TestTheReadPassesOnADeniedStack(t *testing.T) {
 		denies          bool
 	}{
 		{"release-render", func(t *testing.T) string { return releaseRender(t) }, mainRender, true},
-		{"step-render", func(t *testing.T) string { return stepRender(t) }, func(t *testing.T) string { return releaseRender(t) }, false},
+		{"step-render", func(t *testing.T) string { return stepRender(t) }, func(t *testing.T) string {
+			a := hubAuthorization(t)
+			a.StaticPublishDeny = fanoutDenies()
+			return render(t, a)
+		}, false},
 		{"held-render", heldRender, func(t *testing.T) string { return stepRender(t) }, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -481,7 +485,7 @@ func TestTheStepReadChecksTheExpectedRender(t *testing.T) {
 		level *int
 		pass  bool
 	}{
-		{"at-the-needed-level", new(1), true}, {"below-the-needed-level", new(0), false}, {"without-a-level", nil, false},
+		{"at-the-needed-level", new(hubLevel), true}, {"below-the-needed-level", new(hubLevel - 1), false}, {"without-a-level", nil, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			s := releaseStack(t)

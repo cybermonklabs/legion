@@ -518,6 +518,7 @@ function terminal(around: Around): Claude {
     },
     rowStands: async (uuid) =>
       (await readFile(machine.transcript(identity.id), "utf8")).includes(uuid),
+    placeOf: async () => undefined,
     storeGet: async () => undefined,
     storeSet: async () => undefined,
     storeDelete: async () => undefined,
@@ -852,6 +853,7 @@ export async function claudeProcess(
       for (const opening of openings) opening.refuses = "everything"
       claude.end(part)
       await service.stop(true)
+      await until("each store call to end", store.areOver)
       jest.useFakeTimers()
       try {
         let hasEnded = false
