@@ -216,9 +216,6 @@ func (p *HTTPPublisher) publish(ctx context.Context, topic, message string, payl
 	}
 	payloadText := string(encoded)
 	var sourceSession string
-	if strings.HasPrefix(topic, RoleTopicPrefix) {
-		sourceSession = p.sourceSession
-	}
 	body, err := json.Marshal(listenerwire.PublishRequest{
 		MessageBody: listenerwire.MessageBody{SourceSession: sourceSession, Message: message, Payload: &payloadText, DedupeKey: dedupeKey, Handoff: new(false)},
 		Topic:       topic,
