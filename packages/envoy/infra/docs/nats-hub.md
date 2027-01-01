@@ -929,7 +929,9 @@ each, with the same seed files and entries. A request belongs to the set over wh
 
 **To go back**, first take the second address off the programs. Empty the setting 16 minutes later, or
 run the older release then. If the setting goes first, today's servers finish an end whose connection may
-still stand on the new ones, for 15 minutes at most.
+still stand on the new ones, for 15 minutes at most. The older release also asks about each end of the last
+16 minutes again, and counts it once in `broker_nats_cut_overdue_total` with the reason `server_silent`,
+before its login has a connection. That page is a false alarm.
 
 **Memory.** At worst a copy holds 2,048 more waiting requests of 32 KiB each for the second set, so give
 the pod 64 MiB more.

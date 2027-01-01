@@ -67,6 +67,9 @@ type Row struct {
 	Number              int64
 	Kind, Record, Cause string
 	Age                 time.Duration
+	// Answered is whether a Store with OtherServers has written down that the servers that it asked hold no
+	// connection of the record. Only a Store without OtherServers reads such a row.
+	Answered bool
 }
 
 // End is one record that ends, as WriteAll takes it: what Write takes for each.
@@ -142,14 +145,14 @@ func (s Store) Open(ctx context.Context) ([]Row, error) {
 		where finished_at is null and found_at is null`); err != nil {
 		return nil, fmt.Errorf("ends: find the new rows: %w", err)
 	}
-	rows, err := s.Pool.Query(ctx, `select number, kind, record, cause, clock_timestamp() - found_at from `+s.table("nats_cuts")+`
+	rows, err := s.Pool.Query(ctx, `select number, kind, record, cause, clock_timestamp() - found_at, answered_at is not null from `+s.table("nats_cuts")+`
 		where finished_at is null and found_at is not null`+asked+` order by number`)
 	if err != nil {
 		return nil, fmt.Errorf("ends: read the open rows: %w", err)
 	}
 	open, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (Row, error) {
 		var r Row
-		err := row.Scan(&r.Number, &r.Kind, &r.Record, &r.Cause, &r.Age)
+		err := row.Scan(&r.Number, &r.Kind, &r.Record, &r.Cause, &r.Age, &r.Answered)
 		return r, err
 	})
 	if err != nil {
