@@ -231,6 +231,7 @@ A pull request that shares its head with a queued entry keeps that head's `succe
 GitHub's merge queue takes a stack bottom layer first and queues a layer with the layers below it, so a queue cap must not free a layer before the layers below it.
 So an unread fact that decides whether the cap frees a layer also decides the verdict of each layer above it, and the replay of unread facts tries it for those layers too, also where the layer's head waits in turn for a layer of another stack: a layer above is not judged where that fact decides whether it waits, or which layer it waits for.
 The replay tries the facts of each pull request at a head that may take a place before this one, those of the layers below them, and the unread rank of a queued layer that lends such a head its rank.
+It tries no fact of a draft whose state is read, since such a draft holds nothing and takes no place.
 While places are short, the cap ranks a head where no pull request has priority after the heads with one that can enter: its success would let it in as soon as it turns ready, ahead of a ready one that waits.
 One check frees every pull request at its head, so a head needs a place for each one that the check would free, unless no place is taken yet.
 A pull request whose trunk is another branch takes no place, since it does not enter the default branch's merge queue.
