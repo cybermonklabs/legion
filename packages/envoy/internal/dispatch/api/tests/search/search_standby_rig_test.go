@@ -163,7 +163,7 @@ func awaitReplay(ctx context.Context, primary, standby store.Queryer, position s
 		if replayed {
 			return nil
 		}
-		if !asked && time.Since(began) >= restOfTheLogAfter {
+		if !asked && time.Since(began) >= restOfTheLogAfter && position == "" {
 			asked = true
 			if err := writeRestOfTheLog(ctx, primary); err != nil {
 				return err
