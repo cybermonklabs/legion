@@ -178,6 +178,20 @@ func (s *Store) StartStaging(ctx context.Context, staging mergebot.Staging, drop
 		if err != nil || latest != staging.Group {
 			return false, err
 		}
+		// The group is of the head of the default branch the window's repository row holds now:
+		// the window judged each member's conflict with that head (mergewindow.GitConflict), and a
+		// push of the default branch since leaves the group waiting for a judgment of the new head.
+		// The row stays locked shared until the start commits, so a push commits before the start,
+		// and is seen here, or after it.
+		var onBase bool
+		err = tx.QueryRow(ctx, `select base_sha = $2 from merge_window_repositories where lower(repo) = lower($1) for share`,
+			staging.Repo, staging.BaseSHA).Scan(&onBase)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return false, nil
+		}
+		if err != nil || !onBase {
+			return false, err
+		}
 	}
 	// An ending active row may publish a unit hold. Observe that ending before
 	// checking holds, rather than waiting on the unique index after stale reads.

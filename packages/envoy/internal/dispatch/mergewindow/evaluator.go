@@ -341,6 +341,10 @@ type member struct {
 	fill             bool
 	judgement        int64
 	labelsSet        bool
+	// loadedBase is the head of the default branch the repository's row held just before the pass
+	// loaded its snapshot: a pass whose row holds another head when it records its decisions was
+	// overtaken by a push of the default branch, and decides nothing (errBaseMoved).
+	loadedBase string
 }
 
 func (m *member) logPass() {
@@ -483,6 +487,10 @@ func (e *Evaluator) classify(lease *pgxpool.Conn, m *member) {
 		log.Error("dispatch: merge window: read the decision journal's undecided rows", "error", err)
 	}
 	m.undecided = undecided
+	if m.loadedBase, err = repositoryBase(ctx, lease, m.repo); err != nil {
+		log.Error("dispatch: merge window: read the head of the default branch", "error", err)
+		return
+	}
 	s, err := e.snapshot(ctx, m.repo, m.now)
 	if err != nil {
 		log.Error("dispatch: merge window: read the window", "error", err)
@@ -636,7 +644,14 @@ func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationRead
 		m.judgement = evaluation.Judgement
 	}
 	decisions := decisionsOf(s, evaluation)
-	decisionErr := e.decide(ctx, lease, m.repo, m.fingerprint, decisions, m.undecided, decisionAt, evaluation.Judgement)
+	decisionErr := e.decide(ctx, lease, m.repo, m.loadedBase, m.fingerprint, decisions, m.undecided, decisionAt, evaluation.Judgement)
+	if errors.Is(decisionErr, errBaseMoved) {
+		// Dispatch's git worker answered for the main the pass loaded, and main moved before the
+		// pass recorded what it judged: the pass records, hands the bot and publishes nothing, and
+		// the next pass judges the new main at once.
+		log.Info("dispatch: merge window: the default branch moved during the pass; judging again", "base", s.BaseSHA)
+		return nil, settle(e.clock().Now())
+	}
 	if decisionErr != nil {
 		log.Error("dispatch: merge window: record the pass's decisions", "error", decisionErr)
 		if !peerWake.IsZero() {
@@ -1439,6 +1454,18 @@ func (e *Evaluator) patch(publications []*publication) {
 
 func (e *Evaluator) renew(p *publication) {
 	if p.stopped {
+		return
+	}
+	// The verdicts are of the main the pass loaded (member.loadedBase): where a push of the default
+	// branch moved it since, the publication stops, and the next pass judges the new main.
+	switch base, err := repositoryBase(p.ctx, p.lease, p.repo); {
+	case err != nil:
+		p.log.Error("dispatch: merge window: read the head of the default branch before a check write", "error", err)
+		p.stop(time.Time{})
+		return
+	case base != p.loadedBase:
+		p.log.Info("dispatch: merge window: the default branch moved before the pass published; judging again", "base", base)
+		p.stop(e.clock().Now())
 		return
 	}
 	if token := e.cachedRepoToken(p.repo, &e.checkTokens); token != "" {

@@ -211,6 +211,58 @@ func TestNativeConflictReadinessCensusRequiresCurrentPullIdentity(t *testing.T) 
 	}
 }
 
+// GitHub's conflict result counts for nothing in readiness (spec "Readiness facts"): Dispatch's git
+// worker answers the conflict with main. So the read takes the rules and the checks at the head of
+// a pull request GitHub answers CONFLICTING as of any other, and owes them until it has them, and
+// the pull request is ready where the git worker answers clean and refused where it answers a
+// conflict. A Legion task subject's evidence reads GitHub's conflict too (covered), and its read
+// owes those facts all the same.
+func TestTheReadinessReadTakesEveryFactOfAPullRequestGitHubAnswersConflicting(t *testing.T) {
+	t.Parallel()
+	for _, native := range []bool{false, true} {
+		t.Run(map[bool]string{false: "window_subject", true: "task_subject"}[native], func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			r, fake := newReadinessTestReconcile(t)
+			pull := readinessTestPull("CONFLICTING", "base")
+			pull["baseRefOid"] = "base"
+			pull["statusCheckRollup"] = readinessCheckRollup("head-7", "ci-ok", "COMPLETED", "SUCCESS", 1)
+			if native {
+				seedWindowRepository(t, ctx, r.pool)
+				seedReadinessCoverage(t, r)
+				seedNativeConflictReadinessSubject(t, r, "acme/widgets")
+				pull["fullDatabaseId"] = "700"
+				pull["repository"] = map[string]any{"fullDatabaseId": "300"}
+			}
+			fake.pulls = []map[string]any{pull}
+			fake.direct[7] = pull
+			fake.readinessBranchRules = []any{readinessBranchRule("ci-ok")}
+			primeReadiness(t, r)
+			p, _ := readinessSnapshotOfSeven(t, ctx, r)
+			o := p.GitHubReadiness
+			if o == nil || o.Conflict != mergewindow.MergeableConflicting {
+				t.Fatalf("setup: #7's facts are %+v; want GitHub's CONFLICTING kept", o)
+			}
+			if o.NonCandidate || o.Rules == nil || o.HeadChecks == nil || o.HeadChecks.Commit != "head-7" {
+				t.Fatalf("the read of #7, which GitHub answers CONFLICTING, is %+v; want its rules and its checks at head-7", o)
+			}
+			s, err := NewAttributor().LoadEveryWindowSnapshot(ctx, r.pool, "acme/widgets", windowSnapshotNow(t, ctx, r.pool))
+			if err != nil {
+				t.Fatal(err)
+			}
+			clean := p.WithGitClean()
+			if got := mergewindow.GitHubAdmission(clean, s.BaseSHA, s.Producer, mergewindow.BranchRulesAdmission); !got.Ready {
+				t.Fatalf("#7 with a clean answer of the git worker is %+v; want ready whatever GitHub answers", got)
+			}
+			conflict := p
+			conflict.GitConflict = &mergewindow.GitConflict{Head: p.Head, Base: s.BaseSHA, Branch: s.DefaultBranch, Verdict: conflicts.VerdictChangeConflictsBase}
+			if got := mergewindow.GitHubAdmission(conflict, s.BaseSHA, s.Producer, mergewindow.BranchRulesAdmission); got.Ready || got.Unread != "" {
+				t.Fatalf("#7 with a git conflict is %+v; want refused", got)
+			}
+		})
+	}
+}
+
 func seedNativeConflictReadinessSubject(t *testing.T, r *WindowReconcile, repo string) {
 	t.Helper()
 	ctx := t.Context()
