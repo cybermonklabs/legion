@@ -13,6 +13,7 @@ is UNKNOWN.
 
 import argparse
 from collections import defaultdict
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -34,6 +35,7 @@ LABEL = re.compile(r'//[^:\s]*:[^:\s]+')
 GO_CASE = re.compile(r'(?:Test\w+|Fuzz\w+|Example\w*)(?:/[^\n]+)?')
 RUNNER = Path(__file__).absolute().with_name('train-medium.sh')
 EXIT = {'PASS': 0, 'BLOCK': 1, 'UNKNOWN': 2}
+CLEAN_SECONDS = 1800
 CASE_OUTCOMES = {'failure', 'error', 'skipped'}
 UNCERTAIN_OUTCOMES = {'flakyFailure', 'flakyError', 'rerunFailure', 'rerunError'}
 CASE_ATTRIBUTES = {'name', 'classname', 'time', 'assertions', 'file', 'line', 'timestamp', 'id', 'package'}
@@ -420,19 +422,24 @@ def compare_main(runner, base, work, labels, pending):
                               'hide a test that the pull request changed, so the label cannot pass')
 
 
-def output_base(testlogs):
-    """Return the Bazel output base that holds testlogs, OUTPUT_BASE/execroot/WORKSPACE/bazel-out/CONFIG/testlogs."""
-    parts = Path(testlogs).parts
-    if len(parts) < 8 or parts[0] != '/' or parts[-5] != 'execroot' or parts[-3] != 'bazel-out':
-        raise ValueError(f'not a Bazel testlogs path: {testlogs}')
-    return Path(testlogs).parents[4]
+def output_base(testlogs, checkout):
+    """Return the checkout's Bazel output base, MD5/execroot/WORKSPACE/bazel-out/CONFIG/testlogs above testlogs.
+
+    Bazel names an output base for the MD5 of its workspace's real path, so no other directory qualifies.
+    """
+    path = Path(testlogs)
+    name = hashlib.md5(os.path.realpath(checkout).encode(), usedforsecurity=False).hexdigest()
+    if (not path.is_absolute() or len(path.parts) < 8 or path.parts[-5] != 'execroot' or path.parts[-3] != 'bazel-out'
+            or path.parents[4].name != name or path.parents[4].is_symlink()):
+        raise ValueError(f'{testlogs} is not in the output base of {checkout}')
+    return path.parents[4]
 
 
 def drop_output_base(output, checkout):
     """Delete the squash's Bazel output base, so the main replay, which builds in a new one, has its disk."""
     try:
         code = subprocess.run([str(output / 'bazel'), 'clean', '--expunge'], cwd=checkout, stdout=sys.stderr,
-                              timeout=1800).returncode
+                              timeout=CLEAN_SECONDS).returncode
         failure = code and f'exit {code}'
     except (OSError, subprocess.SubprocessError) as error:
         failure = str(error)
@@ -440,8 +447,8 @@ def drop_output_base(output, checkout):
         return
     print(f'Bazel could not delete the squash output base ({failure}); deleting its directory', file=sys.stderr)
     try:
-        base = output_base((output / 'testlogs-path').read_text().strip())
-        subprocess.run(['chmod', '-R', 'u+w', str(base)], stdout=sys.stderr, timeout=1800)
+        base = output_base((output / 'testlogs-path').read_text().strip(), checkout)
+        subprocess.run(['chmod', '-R', 'u+w', str(base)], stdout=sys.stderr, timeout=CLEAN_SECONDS)
         shutil.rmtree(base)
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         print(f'Cannot delete the squash output base ({error}); the main replay builds beside it', file=sys.stderr)

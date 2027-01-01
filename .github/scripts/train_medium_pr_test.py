@@ -13,6 +13,7 @@ SCRIPT = Path(__file__).with_name('train-medium-pr.py').resolve()
 LABEL = '//pkg:go_test_shard_2'
 CASE = 'TestChanged/first'
 RUNNER = '''#!/usr/bin/env python3
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -34,17 +35,24 @@ replay = mode == '--replay'
 variant = os.environ['FIXTURE']
 tagged_go = variant not in ('wrong-class', 'untagged-junit', 'untagged-regression', 'untagged-renumbered')
 calls = Path(os.environ['RUNNER_TEMP'], 'bazel-calls')
+squash_base = output.parent / 'squash/output-base'
 with calls.open('a') as log:
-    log.write(json.dumps(['runner', mode, os.getcwd(), (output.parent / 'squash/base').exists()]) + chr(10))
+    kept = squash_base.exists() and Path(squash_base.read_text()).exists()
+    log.write(json.dumps(['runner', mode, os.getcwd(), kept]) + chr(10))
+workspace = hashlib.md5(os.path.realpath(os.getcwd()).encode()).hexdigest()
+output_base = output / ('0' * 32 if variant == 'expunge-fails-foreign' else workspace)
+(output / 'output-base').write_text(str(output_base))
 fake_bazel = output / 'bazel'
 fake_bazel.write_text(chr(10).join([
     '#!/usr/bin/env python3',
-    'import json, os, shutil, sys',
+    'import json, os, shutil, sys, time',
     f'with open({str(calls)!r}, "a") as log:',
     '    log.write(json.dumps(["bazel", os.getcwd(), *sys.argv[1:]]) + chr(10))',
-    'if os.environ["FIXTURE"] == "expunge-fails":',
+    'if os.environ["FIXTURE"] == "expunge-hangs":',
+    '    time.sleep(60)',
+    'if os.environ["FIXTURE"] in ("expunge-fails", "expunge-fails-foreign"):',
     '    sys.exit(1)',
-    f'shutil.rmtree({str(output / "base")!r})',
+    f'shutil.rmtree({str(output_base)!r})',
 ]) + chr(10))
 fake_bazel.chmod(0o644 if variant == 'expunge-cannot-start' else 0o755)
 if replay:
@@ -67,13 +75,13 @@ if variant == 'empty':
 if variant == 'missing' and not replay:
     sys.exit(0)
 
-logs = output / 'base/execroot/_main/bazel-out/k8-fastbuild/testlogs'
+logs = output_base / 'execroot/_main/bazel-out/k8-fastbuild/testlogs'
 xml = logs / 'pkg' / label.split(':')[1] / 'test.xml'
 (output / 'testlogs-path').write_text(str(logs))
 xml.parent.mkdir(parents=True)
 if variant == 'expunge-fails' and not replay:
-    (output / 'base/external/module/files').mkdir(parents=True)
-    (output / 'base/external/module').chmod(0o555)
+    (output_base / 'external/module/files').mkdir(parents=True)
+    (output_base / 'external/module').chmod(0o555)
 started = str(time.time_ns() // 1_000_000)
 outputs = xml.parent / 'test.outputs'
 if variant in ('listed-inherited', 'listed-moved-subtest', 'empty-list'):
@@ -522,6 +530,22 @@ class TrainMediumPRTest(unittest.TestCase):
                 self.assertEqual(replay[:2], ['runner', '--replay'])
                 self.assertNotEqual(replay[2], record[2])
                 self.assertFalse(replay[3], 'the squash output base is still on disk at the main replay')
+
+    def test_a_clean_that_times_out_still_frees_the_squash_disk(self):
+        text = self.command.read_text()
+        self.assertEqual(text.count('\nCLEAN_SECONDS = 1800\n'), 1)
+        self.command = self.command.with_name('train-medium-pr-quick-clean.py')
+        self.command.write_text(text.replace('\nCLEAN_SECONDS = 1800\n', '\nCLEAN_SECONDS = 1\n'))
+        calls = self.bazel_calls('expunge-hangs', 'BLOCK', 1)
+        self.assertEqual([call[:2] for call in calls],
+                         [['runner', '--record'], ['bazel', calls[0][2]], ['runner', '--replay']])
+        self.assertFalse(calls[-1][3], 'the squash output base is still on disk at the main replay')
+
+    def test_a_failed_clean_deletes_no_directory_but_the_squash_output_base(self):
+        calls = self.bazel_calls('expunge-fails-foreign', 'BLOCK', 1)
+        self.assertEqual([call[:2] for call in calls],
+                         [['runner', '--record'], ['bazel', calls[0][2]], ['runner', '--replay']])
+        self.assertTrue(calls[-1][3], 'the fallback deleted a directory that Bazel did not name for the squash')
 
     def test_a_squash_that_needs_no_replay_keeps_its_output_base(self):
         self.assertEqual([call[:2] for call in self.bazel_calls('passed-label', 'PASS', 0)], [['runner', '--record']])
