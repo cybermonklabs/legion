@@ -164,8 +164,8 @@ func TestWhichChildrenOfAContainerAreRead(t *testing.T) {
 			after := *before
 			after.Children = test.edit(slices.Clone(before.Children))
 
-			_, read, ok := partsToRead(before, &after)
-			ok = ok && sharesFence(before, &after)
+			_, read, ok := partsToRead(before, &after, nil)
+			ok = ok && (*PairReads)(nil).sharesFence(before, &after)
 
 			if ok != (test.want != nil) {
 				t.Fatalf("the container is read in part: %t, want %t", ok, test.want != nil)
@@ -226,7 +226,7 @@ func TestWhichRowsOfATableAreRead(t *testing.T) {
 			after := *table
 			after.Children = test.edit(slices.Clone(table.Children))
 
-			_, read, ok := partsToRead(table, &after)
+			_, read, ok := partsToRead(table, &after, nil)
 
 			if !ok || !slices.Equal(read, test.want) {
 				t.Errorf("the rows %v are read in part: %t, want %v", read, ok, test.want)
