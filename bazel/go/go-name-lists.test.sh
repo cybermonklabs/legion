@@ -64,7 +64,21 @@ if [[ " $* " == *" --proto:flatten_selects=false "* ]]; then
     echo "ERROR: $STUB_SELECTS_FAIL" >&2
     exit 7
   fi
-  cat "$STUB_QUERY" "${STUB_SELECTS:-/dev/null}"
+  attrs=
+  for arg in "$@"; do
+    case $arg in
+      --proto:output_rule_attrs=*) attrs=${arg#--proto:output_rule_attrs=} ;;
+    esac
+  done
+  cat "$STUB_QUERY" "${STUB_SELECTS:-/dev/null}" | STUB_ATTRS="$attrs" python3 -c '
+import json, os, sys
+wanted = set(os.environ["STUB_ATTRS"].split(","))
+for line in sys.stdin:
+    record = json.loads(line)
+    if record.get("type") == "RULE":
+        record["rule"]["attribute"] = [a for a in record["rule"].get("attribute", []) if a["name"] in wanted]
+    print(json.dumps(record))
+'
   exit 0
 fi
 cat "$STUB_QUERY"
@@ -186,7 +200,7 @@ check_names() {
 
 rule() {
   local IFS=$'\t' field
-  local -a fields=("${RULE_SRCS-}" "${RULE_EMBED-}" "${RULE_ENV-}" "${RULE_TEST-}" "${RULE_SERVICE-}" "${RULE_GOTAGS-}" "$@")
+  local -a fields=("${RULE_SRCS-}" "${RULE_EMBED-}" "${RULE_INPUTS-}" "${RULE_ENV-}" "${RULE_TEST-}" "${RULE_SERVICE-}" "${RULE_GOTAGS-}" "$@")
   for field in "${fields[@]}"; do
     if [[ $field == *$'\t'* || $field == *$'\n'* ]]; then
       printf 'Go name-list fixture fields must not contain tabs or newlines: %q\n' "$field" >&2
@@ -205,7 +219,7 @@ def listed(text):
     return [] if text == "-" else text.split(",")
 
 for line in sys.stdin:
-    sources, embed, env, test, service, gotags, label, kind, race, tags, data, *args = (
+    sources, embed, inputs, env, test, service, gotags, label, kind, race, tags, data, *args = (
         line.removesuffix("\n").split("\t")
     )
     attributes = [{"name": "args", "stringListValue": args}, {"name": "tags", "stringListValue": listed(tags)},
@@ -223,7 +237,10 @@ for line in sys.stdin:
             attributes.append({"name": name, "type": "LABEL_LIST", "stringListValue": listed(text)})
     if gotags:
         attributes.append({"name": "gotags", "stringListValue": gotags.split(",")})
-    print(json.dumps({"type": "RULE", "rule": {"name": label, "ruleClass": kind, "attribute": attributes}}))
+    record = {"name": label, "ruleClass": kind, "attribute": attributes}
+    if inputs:
+        record["ruleInput"] = listed(inputs)
+    print(json.dumps({"type": "RULE", "rule": record}))
 PY
 }
 
@@ -1758,14 +1775,28 @@ fuzz_file 'package daemon\n' FuzzLibrary > "$root/$dir/fuzz_lib.go"
 fuzz_file 'package daemon\n' FuzzReplay > "$root/$dir/fuzz_replay_lib.go"
 fuzz_file 'package daemon\n' FuzzElsewhere > "$root/$other/other_fuzz_test.go"
 sources="$pkg:fuzz_test.go,$pkg:fuzz_tagged_test.go"
-libraries="$(RULE_SRCS="$pkg:fuzz_library_control_sources_srcs,$pkg:fuzz_lib.go" rule "$pkg:fuzz_library" go_library - - -)
+libraries="$(RULE_SRCS="$pkg:fuzz_library_control_sources_srcs,$pkg:fuzz_lib.go" \
+  RULE_INPUTS="$pkg:fuzz_library_control_enabled,$pkg:fuzz_library_control_sources_srcs,$pkg:fuzz_lib.go" \
+  rule "$pkg:fuzz_library" go_library - - -)
+$(rule "$pkg:fuzz_library_control_enabled" config_setting - - -)
 $(RULE_SRCS="$pkg:fuzz_library_control_sources" rule "$pkg:fuzz_library_control_sources_srcs" filegroup - - -)
 $(rule "$pkg:fuzz_library_control_sources" control_sources - - -)
 $(RULE_SRCS="$pkg:fuzz_replay_lib.go" rule "$pkg:fuzz_replay_library" go_library - - -)"
+quoted="$pkg:fuzz_\"quoted"
+unicode="$pkg:fuzz_caf"$'\xc3\xa9'
+both="$pkg:fuzz_both\"'"
 selects="$work/fuzz-selects.jsonl"
 cat > "$selects" <<EOF
 {"type":"RULE","rule":{"name":"$pkg:fuzz_library","ruleClass":"go_library","attribute":[{"name":"embed","type":"LABEL_LIST","explicitlySpecified":false},{"name":"srcs","type":"SELECTOR_LIST","selectorList":{"type":"LABEL_LIST","elements":[{"entries":[{"label":"$pkg:fuzz_library_control_enabled","isDefaultValue":false,"stringListValue":["$pkg:fuzz_library_control_sources_srcs"]},{"label":"//conditions:default","isDefaultValue":false,"stringListValue":["$pkg:fuzz_lib.go"]}],"hasDefaultValue":true,"noMatchError":""}]},"explicitlySpecified":true}]}}
 {"type":"RULE","rule":{"name":"$pkg:daemon_fuzz_select_test_inner","ruleClass":"go_test","attribute":[{"name":"embed","type":"LABEL_LIST","explicitlySpecified":false},{"name":"srcs","type":"SELECTOR_LIST","selectorList":{"type":"LABEL_LIST","elements":[{"entries":[{"label":"@platforms//cpu:arm64","isDefaultValue":false,"stringListValue":["$pkg:fuzz_test.go"]},{"label":"//conditions:default","isDefaultValue":false,"stringListValue":["$pkg:fuzz_tagged_test.go"]}],"hasDefaultValue":true,"noMatchError":""}]},"explicitlySpecified":true}]}}
+{"type":"RULE","rule":{"name":"$pkg:fuzz_library_control_enabled","ruleClass":"config_setting","attribute":[{"name":"constraint_values","type":"LABEL_LIST","explicitlySpecified":false,"nodep":false},{"name":"define_values","type":"STRING_DICT","explicitlySpecified":false},{"name":"flag_values","type":"LABEL_KEYED_STRING_DICT","labelKeyedStringDictValue":[{"key":"//bazel/control:library","value":"$pkg:fuzz_library"}],"explicitlySpecified":true,"nodep":false},{"name":"values","type":"STRING_DICT","explicitlySpecified":false}]}}
+{"type":"RULE","rule":{"name":"$pkg:fuzz_library_control_sources_srcs","ruleClass":"filegroup","attribute":[{"name":"output_group","type":"STRING","stringValue":"srcs","explicitlySpecified":true},{"name":"srcs","type":"LABEL_LIST","stringListValue":["$pkg:fuzz_library_control_sources"],"explicitlySpecified":true,"nodep":false}]}}
+{"type":"RULE","rule":{"name":"$pkg:fuzz_empty_library","ruleClass":"go_library","attribute":[{"name":"embed","type":"LABEL_LIST","explicitlySpecified":false},{"name":"srcs","type":"SELECTOR_LIST","selectorList":{"type":"LABEL_LIST","elements":[{"entries":[{"label":"$pkg:fuzz_empty_library_control_enabled","isDefaultValue":false},{"label":"//conditions:default","isDefaultValue":false,"stringListValue":["$pkg:fuzz_lib.go"]}],"hasDefaultValue":true,"noMatchError":""}]},"explicitlySpecified":true}]}}
+{"type":"RULE","rule":{"name":"$pkg:fuzz_empty_library_control_enabled","ruleClass":"config_setting","attribute":[{"name":"constraint_values","type":"LABEL_LIST","explicitlySpecified":false,"nodep":false},{"name":"define_values","type":"STRING_DICT","explicitlySpecified":false},{"name":"flag_values","type":"LABEL_KEYED_STRING_DICT","labelKeyedStringDictValue":[{"key":"//bazel/control:library","value":""}],"explicitlySpecified":true,"nodep":false},{"name":"values","type":"STRING_DICT","explicitlySpecified":false}]}}
+{"type":"RULE","rule":{"name":"$pkg:fuzz_platform_library","ruleClass":"go_library","attribute":[{"name":"embed","type":"LABEL_LIST","explicitlySpecified":false},{"name":"srcs","type":"SELECTOR_LIST","selectorList":{"type":"LABEL_LIST","elements":[{"entries":[{"label":"$pkg:fuzz_platform_library_control_enabled","isDefaultValue":false},{"label":"//conditions:default","isDefaultValue":false,"stringListValue":["$pkg:fuzz_lib.go"]}],"hasDefaultValue":true,"noMatchError":""}]},"explicitlySpecified":true}]}}
+{"type":"RULE","rule":{"name":"$pkg:fuzz_platform_library_control_enabled","ruleClass":"config_setting","attribute":[{"name":"constraint_values","type":"LABEL_LIST","stringListValue":["@platforms//os:linux"],"explicitlySpecified":true,"nodep":false},{"name":"define_values","type":"STRING_DICT","explicitlySpecified":false},{"name":"flag_values","type":"LABEL_KEYED_STRING_DICT","labelKeyedStringDictValue":[{"key":"//bazel/control:library","value":"$pkg:fuzz_platform_library"}],"explicitlySpecified":true,"nodep":false},{"name":"values","type":"STRING_DICT","explicitlySpecified":false}]}}
+{"type":"RULE","rule":{"name":"$pkg:fuzz_output_group","ruleClass":"filegroup","attribute":[{"name":"output_group","type":"STRING","stringValue":"some_output","explicitlySpecified":true},{"name":"srcs","type":"LABEL_LIST","stringListValue":["$pkg:fuzz_test.go"],"explicitlySpecified":true,"nodep":false}]}}
+{"type":"RULE","rule":{"name":"$pkg:fuzz_output_select","ruleClass":"filegroup","attribute":[{"name":"output_group","type":"SELECTOR_LIST","selectorList":{"type":"STRING","elements":[{"entries":[{"label":"@platforms//cpu:arm64","isDefaultValue":false,"stringValue":"some_output"},{"label":"//conditions:default","isDefaultValue":false,"stringValue":""}],"hasDefaultValue":true,"noMatchError":""}]},"explicitlySpecified":true},{"name":"srcs","type":"LABEL_LIST","stringListValue":["$pkg:fuzz_test.go"],"explicitlySpecified":true,"nodep":false}]}}
 EOF
 extra="$(part daemon_fuzz_missing_test auto '^$$')
 $(RULE_SRCS="$sources" part daemon_fuzz_wrong_test auto '^$$' -test.fuzz '^FuzzGone$$')
@@ -1784,6 +1815,18 @@ $(RULE_SRCS="$sources" RULE_EMBED="$pkg:fuzz_replay_library" part daemon_fuzz_em
 $(RULE_SRCS="$sources" part daemon_fuzz_select_test auto '^$$' -test.fuzz '^FuzzReplay$$')
 $(RULE_SRCS="$pkg:fuzz_generated" part daemon_fuzz_generated_test auto '^$$' -test.fuzz '^FuzzReplay$$')
 $(rule "$pkg:fuzz_generated" genrule - - -)
+$(RULE_SRCS="$sources" RULE_EMBED="$pkg:fuzz_empty_library" part daemon_fuzz_control_empty_test auto '^$$' -test.fuzz '^FuzzLibrary$$')
+$(RULE_SRCS="$pkg:fuzz_lib.go" RULE_INPUTS="$pkg:fuzz_empty_library_control_enabled,$pkg:fuzz_lib.go" rule "$pkg:fuzz_empty_library" go_library - - -)
+$(rule "$pkg:fuzz_empty_library_control_enabled" config_setting - - -)
+$(RULE_SRCS="$sources" RULE_EMBED="$pkg:fuzz_platform_library" part daemon_fuzz_control_platform_test auto '^$$' -test.fuzz '^FuzzLibrary$$')
+$(RULE_SRCS="$pkg:fuzz_lib.go" RULE_INPUTS="$pkg:fuzz_platform_library_control_enabled,$pkg:fuzz_lib.go" rule "$pkg:fuzz_platform_library" go_library - - -)
+$(rule "$pkg:fuzz_platform_library_control_enabled" config_setting - - -)
+$(RULE_SRCS="$pkg:fuzz_output_group" part daemon_fuzz_output_group_test auto '^$$' -test.fuzz '^FuzzReplay$$')
+$(RULE_SRCS="$pkg:fuzz_test.go" rule "$pkg:fuzz_output_group" filegroup - - -)
+$(RULE_SRCS="$pkg:fuzz_output_select" part daemon_fuzz_output_select_test auto '^$$' -test.fuzz '^FuzzReplay$$')
+$(RULE_SRCS="$pkg:fuzz_test.go" rule "$pkg:fuzz_output_select" filegroup - - -)
+$(RULE_SRCS="$both" part daemon_fuzz_both_quotes_test auto '^$$' -test.fuzz '^FuzzReplay$$')
+$(RULE_SRCS="$pkg:fuzz_test.go" rule "$both" filegroup - - -)
 $libraries
 $(RULE_SRCS="$sources" part daemon_fuzz_list_test auto '^$$' -test.fuzz '^FuzzReplay$$' -test.list=.)
 $(part daemon_list_test auto '^(TestA)$$' -test.list=.)
@@ -1816,9 +1859,21 @@ check "names srcs that a select() decides" \
   "$(holds "$(problem_of daemon_fuzz_select_test)" 'cannot read' "srcs of $pkg:daemon_fuzz_select_test_inner holds a select()")"
 check "names a srcs this check cannot read without a build" \
   "$(holds "$(problem_of daemon_fuzz_generated_test)" '^FuzzReplay$' 'cannot read' "$pkg:fuzz_generated, in the srcs" 'is a genrule')"
+check "names a select() on a condition named as the control one that matches every build" \
+  "$(holds "$(problem_of daemon_fuzz_control_empty_test)" 'cannot read' \
+    "holds a select() on $pkg:fuzz_empty_library_control_enabled, which is no config_setting whose only setting is //bazel/control:library = $pkg:fuzz_empty_library")"
+check "names a select() on a condition named as the control one that also sets a platform" \
+  "$(holds "$(problem_of daemon_fuzz_control_platform_test)" 'cannot read' \
+    "holds a select() on $pkg:fuzz_platform_library_control_enabled, which is no config_setting whose only setting is //bazel/control:library = $pkg:fuzz_platform_library")"
+check "names a filegroup that gives an output group of its srcs" \
+  "$(holds "$(problem_of daemon_fuzz_output_group_test)" 'cannot read' "$pkg:fuzz_output_group gives the output group 'some_output'")"
+check "names a filegroup whose output group a select() decides" \
+  "$(holds "$(problem_of daemon_fuzz_output_select_test)" 'cannot read' "the output_group of $pkg:fuzz_output_select holds a select()")"
+check "names a label that holds both quote characters" \
+  "$(holds "$(problem_of daemon_fuzz_both_quotes_test)" 'cannot read' "$both holds both quote characters, so no query can name it")"
 check "names the listing fuzz part" "$(holds "$(problem_of daemon_fuzz_list_test)" "-test.list '.'")"
 check "names a listing part that runs tests" "$(holds "$(problem_of daemon_list_test)" "-test.list '.'")"
-check "names nothing else" "$(is "$(grep -c . <<<"$out")" 18)"
+check "names nothing else" "$(is "$(grep -c . <<<"$out")" 23)"
 extra="$(RULE_SRCS="$sources" part daemon_fuzz_part_test auto '^$$' -test.fuzz '^FuzzReplay$$' -test.skip=)
 $(RULE_SRCS="$sources" RULE_GOTAGS=fuzzextra part daemon_fuzz_tagged_test auto '^$$' '-test.fuzz=^(FuzzTagged)$$' -test.list=)
 $(RULE_SRCS="$sources" part daemon_fuzz_other_test auto '^$$' '-test.fuzz=^FuzzOther$$')
@@ -1826,17 +1881,25 @@ $(RULE_SRCS="$sources" part daemon_fuzz_unicode_test auto '^$$' $'-test.fuzz=^Fu
 $(RULE_SRCS="$sources" part daemon_fuzz_indented_test auto '^$$' -test.fuzz '^FuzzIndented$$')
 $(RULE_SRCS="$pkg:fuzz_sources" part daemon_fuzz_filegroup_test auto '^$$' -test.fuzz '^FuzzReplay$$')
 $(RULE_SRCS="$pkg:fuzz_test.go" rule "$pkg:fuzz_sources" filegroup - - -)
+$(RULE_SRCS="$quoted" part daemon_fuzz_quoted_test auto '^$$' -test.fuzz '^FuzzReplay$$')
+$(RULE_SRCS="$pkg:fuzz_test.go" rule "$quoted" filegroup - - -)
+$(RULE_SRCS="$unicode" part daemon_fuzz_unicode_label_test auto '^$$' -test.fuzz '^FuzzReplay$$')
+$(RULE_SRCS="$pkg:fuzz_test.go" rule "$unicode" filegroup - - -)
 $(RULE_SRCS="//$other:other_fuzz_test.go" part daemon_fuzz_elsewhere_test auto '^$$' -test.fuzz '^FuzzElsewhere$$')
 $(RULE_SRCS="$sources" RULE_EMBED="$pkg:fuzz_library" part daemon_fuzz_embed_test auto '^$$' -test.fuzz '^FuzzLibrary$$')
 $libraries
 $(part daemon_fuzz_seed_test auto '^(FuzzOther|FuzzReplay)$$')
 "
 STUB_SELECTS="$selects" run_check fuzz_valid
-check "accepts fuzz parts whose fuzz test the binary registers once, through a filegroup, another package's file or the control-selected srcs of an embedded library too, and seed replays" \
+check "accepts fuzz parts whose fuzz test the binary registers once, through a filegroup, another package's file, a label with a quote or a non-ASCII letter or the control-selected srcs of an embedded library too, and seed replays" \
   "$(is "$status:$out" '0:')"
 query=$(grep '^set(' "$work/fuzz_valid.log" || true)
 check "asks one query of the fuzz binaries and the rules they reach, with each select() kept" \
   "$(is "$(grep -c . <<<"$query"):$(holds "$query" "\"$pkg:daemon_fuzz_embed_test_inner\"" "\"$pkg:fuzz_library\"")" '1:true')"
+check "asks in that query for the config_setting of the control select()" \
+  "$(holds "$query" "\"$pkg:fuzz_library_control_enabled\"")"
+check "names each label in that query between quotes it does not hold, with its letters as they are" \
+  "$(holds "$query" "'$quoted'" "\"$unicode\"")"
 extra="$(RULE_SRCS="$sources" part daemon_fuzz_part_test auto '^$$' -test.fuzz '^FuzzReplay$$')
 "
 STUB_SELECTS_FAIL="no such target" run_check fuzz_query_failed

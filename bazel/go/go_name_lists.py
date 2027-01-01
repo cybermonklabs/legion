@@ -34,10 +34,13 @@ refuses a test that two targets run:
    under its gotags and race setting (compiled_sources), of its srcs, through each filegroup, and
    of each go_library its embed holds (source_walk), its internal and external test package
    alike. The graph prints a select() as the labels of all its branches, so one more query, of
-   those rules alone, reads them with each select() kept (fuzz_sources). A select() other than
-   the control one of bazel/go/library.bzl (control_default), a generated file, a rule other than
-   a filegroup or go_library, or a query that gives no answer leaves the files unread, which is a
-   problem of the target. A `-test.list` lists names and runs nothing, so no target gives one.
+   those rules and the config_settings they depend on alone, reads them with each select() kept
+   (fuzz_sources). A select() other than the control one of bazel/go/library.bzl, on a
+   config_setting whose only setting is //bazel/control:library = the rule itself
+   (control_default), a filegroup that gives an output group, a generated file, a rule other than
+   a filegroup or go_library, a label no query can quote (quoted) or a query that gives no answer
+   leaves the files unread, which is a problem of the target. A `-test.list` lists names and runs
+   nothing, so no target gives one.
    Each level of a selector, below a slash too, is one this check reads (unread_filter), so no
    pattern stops the check.
 2. Each test agentmodels_omp_test.go declares is a name of the plugin-pack part, whole and not by
@@ -1406,7 +1409,9 @@ def fuzz_test_name(name: str) -> bool:
 
 FOLLOWED = {("srcs", "filegroup"): ("srcs",), ("embed", "go_library"): ("srcs", "embed")}
 FUZZ_SOURCE_FLAGS = ("--noproto:locations", "--noproto:rule_inputs_and_outputs", "--proto:flatten_selects=false",
-                     "--proto:output_rule_attrs=srcs,embed")
+                     "--proto:output_rule_attrs=srcs,embed,output_group,values,define_values,flag_values,"
+                     "constraint_values")
+CONTROL_SETTING = "//bazel/control:library"
 
 
 def source_walk(graph, binary: str, values) -> tuple:
@@ -1452,39 +1457,70 @@ def flattened_values(graph, label: str, attribute: str):
     return list(bazel_patterns.values(rule.attrs.get(attribute))) if rule else f"the graph has no {label}"
 
 
+def quoted(label: str) -> str | None:
+    """`label` as one word of a query, between quotes it does not hold, or None where it holds both:
+    Bazel's lexer reads '...' or "..." up to the next such quote, with no escapes (Lexer.quotedWord)."""
+    return next((quote + label + quote for quote in "\"'" if quote not in label), None)
+
+
+def unnamed(label: str) -> str | None:
+    """Why no query can name `label` (quoted), or None where one can."""
+    if quoted(label):
+        return None
+    return f"{label} holds both quote characters, so no query can name it and this check cannot read it"
+
+
 def unflattened_sources(labels) -> dict:
-    """{label: {attribute name: attribute}} for each rule of `labels`, its srcs and embed as one query
-    prints them with each select() kept (--proto:flatten_selects=false), run as the graph's query is
-    (bazel_patterns.query_lines, BAZEL), so in the same server. There an attribute whose value holds a
-    select() has the type SELECTOR_LIST and its branches in selectorList (Bazel's build.proto,
-    Attribute), where the graph's query gives the labels of all its branches and no sign of it."""
+    """{label: rule (bazel_patterns.Rule)} for each rule of `labels` that a query can name (quoted), its
+    srcs, embed, output_group and the settings of a config_setting as one query prints them with each
+    select() kept (--proto:flatten_selects=false), run as the graph's query is (bazel_patterns.query_lines,
+    BAZEL), so in the same server. There an attribute whose value holds a select() has the type
+    SELECTOR_LIST and its branches in selectorList (Bazel's build.proto, Attribute), where the graph's
+    query gives the labels of all its branches and no sign of it."""
     answer = {}
-    text = "set(" + " ".join(json.dumps(label) for label in sorted(labels)) + ")"
+    text = "set(" + " ".join(filter(None, map(quoted, sorted(labels)))) + ")"
     for line in bazel_patterns.query_lines(text, "streamed_jsonproto", FUZZ_SOURCE_FLAGS):
         record = json.loads(line)
         if record.get("type") == "RULE":
-            answer[record["rule"]["name"]] = {a["name"]: a for a in record["rule"].get("attribute", [])}
+            rule = record["rule"]
+            attributes = {a["name"]: a for a in rule.get("attribute", [])}
+            answer[rule["name"]] = bazel_patterns.Rule(rule["ruleClass"], attributes, line)
     return answer
 
 
-def control_default(label: str, attribute: str, selects: dict) -> list | None:
+def control_condition(answer: dict, condition: str, label: str) -> bool:
+    """Whether the rule `condition`, as `answer` (unflattened_sources) prints it, is a config_setting whose
+    only setting is //bazel/control:library = `label`, as bazel/go/library.bzl's _control_selects writes
+    it: flag_values that one entry, and values, define_values and constraint_values, the other settings
+    a config_setting matches (Bazel's ConfigRuleClasses), empty."""
+    rule = answer.get(condition)
+    wanted = {"flag_values": ("LABEL_KEYED_STRING_DICT", "labelKeyedStringDictValue",
+                              [{"key": CONTROL_SETTING, "value": label}]),
+              "values": ("STRING_DICT", "stringDictValue", []), "define_values": ("STRING_DICT", "stringDictValue", []),
+              "constraint_values": ("LABEL_LIST", "stringListValue", [])}
+    return rule is not None and rule.kind == "config_setting" and all(
+        rule.attrs.get(name, {}).get("type") == kind and rule.attrs[name].get(field, []) == value
+        for name, (kind, field, value) in wanted.items())
+
+
+def control_default(answer: dict, label: str, attribute: str, selects: dict) -> list | str:
     """The labels of the default branch of `selects`, the selectorList of the srcs `attribute` of the
-    rule `label`, where it is the select() that bazel/go/library.bzl's _control_selects writes for a
-    go_library, or a go_test with control_sources, of its package: select({":<name>_control_enabled":
-    [":<name>_control_sources_srcs"], "//conditions:default": the srcs as given}); None for any other.
-    Only a control run's transition sets //bazel/control:library, which that config_setting reads, so
-    every other build compiles the default branch."""
+    rule `label`, where it is the select() that bazel/go/library.bzl's _control_selects writes for the
+    rule: one condition, a config_setting whose only setting is //bazel/control:library = `label`
+    (control_condition), and //conditions:default; else why this check cannot tell which files a build
+    compiles. Only a control run's transition sets //bazel/control:library, which is empty in every
+    other build, so every other build compiles the default branch."""
     elements = selects.get("elements", [])
     entries = {entry.get("label"): entry for entry in elements[0].get("entries", [])} if len(elements) == 1 else {}
     default = entries.pop("//conditions:default", None)
     if default is None or len(entries) != 1:
-        return None
-    package = label[2:].partition(":")[0]
-    [(condition, patched)] = entries.items()
-    name = condition.removeprefix(f"//{package}:").removesuffix("_control_enabled")
-    if (condition != f"//{package}:{name}_control_enabled"
-            or patched.get("stringListValue") != [f"//{package}:{name}_control_sources_{attribute}"]):
-        return None
+        return f"the {attribute} of {label} holds a select(), so this check cannot tell which files a build compiles"
+    [condition] = entries
+    if reason := unnamed(condition):
+        return reason
+    if not control_condition(answer, condition, label):
+        return (f"the {attribute} of {label} holds a select() on {condition}, which is no config_setting whose only "
+                f"setting is {CONTROL_SETTING} = {label}, so this check cannot tell which files a build compiles")
     return [] if default.get("isDefaultValue") else default.get("stringListValue", [])
 
 
@@ -1492,31 +1528,41 @@ def exact_values(answer: dict, label: str, attribute: str):
     """The labels the srcs or embed `attribute` of the rule `label` holds in every build but a control
     run's, as `answer` (unflattened_sources) prints it, or why this check cannot tell: a select() other
     than the control one (control_default) can name files a build does not compile, or leave out ones
-    it does."""
+    it does, and a filegroup with an output_group gives that output group of its srcs, not their files
+    (Bazel's Filegroup)."""
+    if reason := unnamed(label):
+        return reason
     if label not in answer:
         return f"the query of the fuzz targets' srcs and embed printed no {label}"
-    held = answer[label].get(attribute)
+    rule = answer[label]
+    group = rule.attrs.get("output_group", {}) if rule.kind == "filegroup" else {}
+    if group.get("type") == "SELECTOR_LIST":
+        return f"the output_group of {label} holds a select(), so this check cannot tell which files it gives"
+    if group.get("stringValue"):
+        return (f"{label} gives the output group {group['stringValue']!r} of its srcs, whose files this check "
+                "cannot read without a build")
+    held = rule.attrs.get(attribute)
     if held is None:
         return []
     if held.get("type") != "SELECTOR_LIST":
         return held.get("stringListValue", [])
-    default = control_default(label, attribute, held.get("selectorList", {}))
-    if default is None:
-        return f"the {attribute} of {label} holds a select(), so this check cannot tell which files a build compiles"
-    return default
+    return control_default(answer, label, attribute, held.get("selectorList", {}))
 
 
 def fuzz_sources(graph, tests: dict) -> dict:
     """{label: the paths of the files that the binary of each test of `tests` compiles from its srcs and
     embed (source_walk), or why this check cannot name them}. The graph prints each select() flattened,
-    so one more query (unflattened_sources), of each binary and each rule the walk over the graph
-    reaches, reads them as a build does. No test asks no query."""
+    so one more query (unflattened_sources), of each binary, each rule the walk over the graph reaches
+    and each config_setting those rules depend on (their conditions among them), reads them as a build
+    does. No test asks no query."""
     if not tests:
         return {}
     reached = set().union(*(source_walk(graph, test.binary, partial(flattened_values, graph))[1]
                             for test in tests.values()))
+    conditions = {label for rule in reached for label in graph.dependencies.get(rule, ())
+                  if label in graph.rules and graph.rules[label].kind == "config_setting"}
     try:
-        answer = unflattened_sources(reached)
+        answer = unflattened_sources(reached | conditions)
     except (bazel_patterns.QueryFailed, ValueError, KeyError) as error:
         return dict.fromkeys(tests, f"the query of their srcs and embed gave no answer: {error}")
     found = {}
