@@ -1,0 +1,5 @@
+kind: Fixed
+body: In the Inbox, replies that arrive while you are at the top of an approval request no longer push down the words in the middle of the card.
+time: 2027-01-01T04:44:14Z
+custom:
+  Issue: INFRA-9221

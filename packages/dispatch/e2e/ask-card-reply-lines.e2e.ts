@@ -545,6 +545,40 @@ test("at 1440 px a line stands between the replies and the documents only where 
   expect(earlierTop, "the fold stands above the line").toBeLessThan(foldLine.top);
 });
 
+interface ReadParagraph {
+  readonly text: string | null;
+  readonly top: number;
+}
+
+function paragraphInTheMiddle(scroller: Locator): Promise<ReadParagraph> {
+  return settledValue("the paragraph in the middle of the card", () =>
+    scroller.evaluate((column) => {
+      const box = column.getBoundingClientRect();
+      const middle = box.top + box.height / 2;
+      const paragraph = [...column.querySelectorAll("[data-ask-documents] p")].find(
+        (words) => words.getBoundingClientRect().bottom > middle
+      );
+      if (paragraph === undefined) throw new Error("no paragraph in the middle of the card");
+      return { text: paragraph.textContent, top: paragraph.getBoundingClientRect().top };
+    })
+  );
+}
+
+async function expectSamePlace(
+  page: Page,
+  card: Locator,
+  before: ReadParagraph,
+  at: string
+): Promise<void> {
+  const now = await paragraphInTheMiddle(card.locator("[data-inbox-pane-scroller]"));
+  console.log(`READING ${at} ${JSON.stringify({ before, now })}`);
+  expect(now.text, `${at}: the paragraph the person reads`).toBe(before.text);
+  expect(Math.abs(now.top - before.top), `${at}: how far that paragraph moved`).toBeLessThanOrEqual(
+    1
+  );
+  expectRepliesThenLineThenDocuments(await drawnLines(page, card), at);
+}
+
 // SLOW(>=2s): one approval of a long document, read at its middle while its only reply arrives and is deleted, with the mouse at 1440 px and by touch on the phone.
 test("a person who reads in the middle of an approval's document keeps the paragraph where it is when the first reply arrives with its line and when that reply is deleted @phone", async ({
   isMobile,
@@ -559,37 +593,44 @@ test("a person who reads in the middle of an approval's document keeps the parag
   await documentDrawn(card, false);
   const scroller = card.locator("[data-inbox-pane-scroller]");
   await readOn(page, scroller, isMobile);
-  const reading = () =>
-    settledValue("the paragraph in the middle of the card", () =>
-      scroller.evaluate((column) => {
-        const box = column.getBoundingClientRect();
-        const middle = box.top + box.height / 2;
-        const paragraph = [...column.querySelectorAll("[data-ask-documents] p")].find(
-          (words) => words.getBoundingClientRect().bottom > middle
-        );
-        if (paragraph === undefined) throw new Error("no paragraph in the middle of the card");
-        return { text: paragraph.textContent, top: paragraph.getBoundingClientRect().top };
-      })
-    );
-  const before = await reading();
+  const before = await paragraphInTheMiddle(scroller);
   expect(before.text, "the person reads a step of the document").toMatch(/^Step \d+\. /);
-  const expectSamePlace = async (at: string) => {
-    const now = await reading();
-    console.log(`READING ${at} ${JSON.stringify({ before, now })}`);
-    expect(now.text, `${at}: the paragraph the person reads`).toBe(before.text);
-    expect(
-      Math.abs(now.top - before.top),
-      `${at}: how far that paragraph moved`
-    ).toBeLessThanOrEqual(1);
-    expectRepliesThenLineThenDocuments(await drawnLines(page, card), at);
-  };
 
   const replies = card.locator("[data-ask-thread] [data-reply]");
   const reply = await createComment(key, { ask_id: id, body: REPLIES[0].body }, agent);
   await expect(replies).toContainText([REPLIES[0].body]);
-  await expectSamePlace("the first reply");
+  await expectSamePlace(page, card, before, "the first reply");
 
   await deleteComment(reply.id, agent);
   await expect(replies).toContainText(["Deleted by"]);
-  await expectSamePlace("the reply deleted");
+  await expectSamePlace(page, card, before, "the reply deleted");
 });
+
+for (const { from, seen, width } of [
+  { from: 0, seen: "at the very top", width: 1440 },
+  { from: 24, seen: "a little below the top", width: 1280 },
+] as const) {
+  // SLOW(>=2s): one approval of a long document, seen from the top of its card while three long replies arrive.
+  test(`a person ${seen} of an approval's card keeps the paragraph in the middle of the pane where it is when long replies arrive above it, at ${width} px`, async ({
+    page,
+  }) => {
+    const { id, key } = await seedApproval("TOP", {
+      documents: 1,
+      replies: [],
+      spec: `${SPEC}\n${STEPS.join("\n\n")}\n`,
+    });
+    const card = await openInInbox(page, width, id);
+    await documentDrawn(card, false);
+    const scroller = card.locator("[data-inbox-pane-scroller]");
+    await scroller.evaluate((column, top) => {
+      column.scrollTop = top;
+    }, from);
+    const before = await paragraphInTheMiddle(scroller);
+    const body = STEPS.slice(0, 4).join(" ");
+    for (const count of ["First", "Second", "Third"]) {
+      await createComment(key, { ask_id: id, body: `${count}: ${body}` }, agent);
+    }
+    await expect(card.locator("[data-ask-thread] [data-reply]").last()).toContainText("Third: ");
+    await expectSamePlace(page, card, before, `three long replies, seen ${seen}`);
+  });
+}
