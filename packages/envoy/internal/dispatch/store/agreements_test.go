@@ -18,7 +18,7 @@ import (
 
 const (
 	agreementsWaitVersion      = 20270101135900
-	agreementsVersion          = 20270101151500
+	agreementsVersion          = 20270101183000
 	agreementsDocumentsVersion = agreementsVersion + 1
 
 	agreementDocument     = "a9000000-0000-4000-8000-000000000001"

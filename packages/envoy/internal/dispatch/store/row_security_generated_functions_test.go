@@ -314,6 +314,8 @@ func generatedStatements(t *testing.T) []string {
 		RowSecurityInsertPassSQL,
 		RowSecurityDirectPostStampsSQL,
 		RowSecurityDirectPostLookupsSQL,
+		RowSecurityClosedRowsSQL,
+		RowSecurityReplyPreviewsSQL,
 		func() (string, error) {
 			stamp, asks, artifacts, err := RowSecurityAgreementsSQL()
 			return stamp + asks + artifacts, err

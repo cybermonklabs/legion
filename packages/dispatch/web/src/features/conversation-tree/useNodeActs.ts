@@ -18,11 +18,11 @@ import {
   type StateOperation,
   sendNodeOperations,
 } from "./conversation-wire";
+import { refusalWords } from "./refused-by-closing";
 import {
   type FrozenEdit,
   type LineKind,
   type LineWords,
-  refusalWords,
   type StoredNode,
   sameWords,
   storedAddress,

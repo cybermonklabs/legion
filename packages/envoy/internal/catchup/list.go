@@ -40,6 +40,7 @@ type sessionCalls interface {
 	Report(ctx context.Context, conns stores.Conns, session string, stopped lists.Case) (calls.Report, error)
 	GiveAgain(ctx context.Context, conns stores.Conns, request calls.GiveAgainRequest) (calls.Given, error)
 	SetPlace(ctx context.Context, conns stores.Conns, session string) (calls.PlaceSet, error)
+	EndByMove(ctx context.Context, conns stores.Conns, session string, request native.MoveEndRequest) (native.MoveEndResult, error)
 }
 
 type servedCall struct {
@@ -57,6 +58,7 @@ func (s *Service) servedCalls() []servedCall {
 		ofSession(native.SessionCallVerbMail, 2048, s.serveMail),
 		ofSession(native.SessionCallVerbReceipt, 2048, s.serveReceipt),
 		ofSession(native.SessionCallVerbRefuse, 256, s.serveRefuse),
+		s.inTime(verbMoveEnd, native.CatchupMoveEndPrefix+"*", newFewCalls(moveEndsAtOnce), s.serveMoveEnd),
 	}, s.operatorCalls()...)
 }
 
@@ -100,6 +102,30 @@ func (s *Service) inTurn(verb, subject string, places chan struct{}, serve serve
 			defer cancel()
 			defer func() { <-places }()
 			s.series.countCall(verb, serve(ctx, p, msg))
+		})
+	}}
+}
+
+func (s *Service) inTime(verb, subject string, turns *pool, serve serves) servedCall {
+	return servedCall{verb, subject, turns.places, func(p *logins, msg *nats.Msg) {
+		ctx, cancel := clock.WithShownTimeout(s.clock, context.Background(), callLimit)
+		s.countDroppedCalls(p, msg.Sub)
+		answers := func() {
+			defer cancel()
+			s.series.countCall(verb, serve(ctx, p, msg))
+		}
+		size := msg.Size()
+		if !turns.enter(size) {
+			cancel()
+			answers()
+			return
+		}
+		p.underWay.Go(func() {
+			defer turns.leave(size)
+			if release, err := turns.take(ctx); err == nil {
+				defer release()
+			}
+			answers()
 		})
 	}}
 }

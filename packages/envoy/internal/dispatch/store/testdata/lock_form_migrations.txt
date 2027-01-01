@@ -161,8 +161,11 @@
 20261231190000_worker_tables_closed.up.sql
 20261231204200_request_tables_closed.up.sql
 20270101032400_drop_merge_bot_staging_prefix_index.up.sql
+20270101080000_session_tables_closed.up.sql
+20270101080200_listed_projects_unused.up.sql
 20270101082500_drop_search_queue_notifications.up.sql
 20270101082501_drop_event_notifications.up.sql
+20270101082900_events_caused_by.up.sql
 20270101114856_check_ins.up.sql
 20270101120001_document_search_words_missing.up.sql
 20270101125500_insert_pass.up.sql
@@ -177,6 +180,6 @@
 20270101140032_direct_post_policy_comment_blocks.up.sql
 20270101140033_direct_post_policy_comment_block_texts.up.sql
 20270101140034_direct_post_policy_comment_block_state.up.sql
-20270101151500_agreements.up.sql
-20270101151501_agreements_documents.up.sql
-20270101151502_agreements_decisions.up.sql
+20270101183000_agreements.up.sql
+20270101183001_agreements_documents.up.sql
+20270101183002_agreements_decisions.up.sql
