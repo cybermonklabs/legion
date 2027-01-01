@@ -11,7 +11,7 @@ type Rights = Session["follows"]["under"];
 
 const TRY_MS = 2 * 60_000;
 const SAME_RIGHTS_MS = 10 * 60_000;
-const notOver = (at: number | undefined, now: number): number | undefined =>
+export const notOver = (at: number | undefined, now: number): number | undefined =>
   at !== undefined && at > now ? at : undefined;
 
 function growsPause(
@@ -158,7 +158,7 @@ function entryOf({ key, item, place, since, refused, failed }: Entry, now: numbe
   };
 }
 
-export function sessionOf({ state, now }: World): unknown {
+export function sessionOf({ state, now }: Pick<World, "state" | "now">): unknown {
   const {
     name: _name,
     capabilities: _capabilities,
@@ -179,7 +179,7 @@ export function sessionOf({ state, now }: World): unknown {
     lanes,
     elsewhere,
     past: _past,
-    confirming,
+    listRow,
     ...rest
   } = state;
   const {
@@ -191,6 +191,7 @@ export function sessionOf({ state, now }: World): unknown {
     listAsk,
     news,
     answeredCall: _answeredCall,
+    changedCall: _changedCall,
     savedNews: _savedNews,
     newsCount: _newsCount,
     hostQuestion,
@@ -220,9 +221,13 @@ export function sessionOf({ state, now }: World): unknown {
   return [
     rest,
     {
-      tries: Math.min(confirming.tries, 5),
-      newest: confirming.newest,
-      pace: confirming.pace && paceOf(confirming.pace, now),
+      gone: [...listRow.gone].sort(),
+      tries: Math.min(listRow.tries, 4),
+      answered: listRow.answered,
+      pace: listRow.pace && paceOf(listRow.pace, now),
+      rested: listRow.rested,
+      tried: [...listRow.tried].sort(),
+      parts: [...listRow.parts].sort(),
     },
     elsewhere
       .map(({ kind, store, tries, until }) => ({ kind, store, tries, until: notOver(until, now) }))

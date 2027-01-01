@@ -13,6 +13,8 @@ import {
   page,
   Rig,
   reconnect,
+  STORED,
+  saveAll,
   session,
 } from "../../test/native/session-bench";
 import { heartbeatFence, openCalls } from "../native/session";
@@ -151,6 +153,47 @@ describe("RD13: the answer to a read of a mailbox that was left changes nothing"
     expect(notices(rig)).toEqual([]);
   });
 
+  test.each(["bad_request", "no_list"])(
+    "%s after two reads that found no list leaves no pause to the read of the new mailbox",
+    (code) => {
+      const rig = idle();
+      saveAll(rig);
+      beat(rig, known(1n));
+      const readIsOut = () => {
+        while (!rig.state.attempts.some(({ kind }) => kind === "mail")) rig.advance(rig.now + 1_000);
+        return rig.last("mail");
+      };
+      for (let nth = 0; nth < 2; nth += 1) {
+        answerTo(rig, readIsOut(), { refusal: { code: "no_list" } });
+        rig.event({ kind: "whole", words: [] }).run();
+        rig.answer("list", STORED);
+        saveAll(rig);
+      }
+      const old = readIsOut();
+      beat(rig, { ...known(1n), mailbox_id: "m2" });
+      answerTo(rig, old, { refusal: { code } });
+      const isListLost = code === "no_list";
+      if (isListLost) rig.event({ kind: "whole", words: [] }).run().answer("list", STORED);
+      saveAll(rig);
+      expect(rig.last("mail").call).toBeGreaterThan(old.call);
+      expect(rig.last("mail").request.request).toMatchObject({ mailbox_id: "m2" });
+      expect(notices(rig)).toEqual([]);
+    }
+  );
+
+  test("bad_request to its receipt is not told, and the receipt for the new mailbox goes at once", () => {
+    const rig = idle();
+    saveAll(rig);
+    comes(rig, copy(1)).word("m1", "handled");
+    const old = rig.last("receipt");
+    beat(rig, { ...known(1n), mailbox_id: "m2" });
+    answerTo(rig, old, { refusal });
+    rig.answer("mail", page([copy(1)], 1n, { mailbox_id: "m2" }));
+    expect(rig.last("receipt").call).toBeGreaterThan(old.call);
+    expect(currentReceipt(rig)).toMatchObject({ mailbox_id: "m2" });
+    expect(notices(rig)).toEqual([]);
+  });
+
   test("bad_request to the read of the new mailbox is told, and the read rests", () => {
     const { rig, old, reads } = left();
     answerTo(rig, old, { refusal });
@@ -190,12 +233,17 @@ test("RD8: a page that has come answers each try of its read, so bad_request to 
   expect(beat(rig, known(2n)).calls("mail")).toHaveLength(reads + 1);
 });
 
-describe("rule 2: once a page has come and no read is out, the pause of a useless answer to another try of it is over", () => {
-  const paused = () => {
+describe("rule 11: once a page has come, the pause of a useless answer to another try of its read is over", () => {
+  const tries = () => {
     const rig = beat(idle(), known(2n));
     const [older, middle, newest] = [0, 5_000, 15_000].map((ms) => rig.advance(ms).last("mail"));
     if (older === undefined || middle === undefined || newest === undefined)
       throw new Error("reads");
+    return { rig, older, middle, newest };
+  };
+
+  const paused = () => {
+    const { rig, older, middle, newest } = tries();
     answerTo(rig, newest, { result: page([], 2n, { mailbox_id: "m9" }) });
     return { rig, older, middle, sent: rig.calls("mail").length };
   };
@@ -207,10 +255,19 @@ describe("rule 2: once a page has come and no read is out, the pause of a useles
     expect(rig.calls("mail")).toHaveLength(sent + 1);
   });
 
-  test("so the next page is asked for once the last try has its answer too", () => {
+  test("so the next page is asked for at once, and only once where the last try has the same page", () => {
     const { rig, older, middle, sent } = paused();
     answerTo(rig, older, { result: page([], 1n, { more: true }) });
-    expect(rig.calls("mail")).toHaveLength(sent);
+    expect(rig.calls("mail")).toHaveLength(sent + 1);
+    answerTo(rig, middle, { result: page([], 1n, { more: true }) });
+    expect(rig.calls("mail")).toHaveLength(sent + 1);
+  });
+
+  test("also where that answer comes after the page, once the last try has its own", () => {
+    const { rig, older, middle, newest } = tries();
+    answerTo(rig, older, { result: page([], 1n, { more: true }) });
+    answerTo(rig, newest, { result: page([], 2n, { mailbox_id: "m9" }) });
+    const sent = rig.calls("mail").length;
     answerTo(rig, middle, { result: page([], 1n, { more: true }) });
     expect(rig.calls("mail")).toHaveLength(sent + 1);
   });

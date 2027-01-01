@@ -104,7 +104,7 @@ func (w *world) newJudge() {
 }
 
 func newKnown() known {
-	return known{pace: map[string]*pacing{}, mailKnown: newMailKnown(), listKnown: newListKnown(), toldKnown: newToldKnown(), endKnown: endKnown{starts: map[string]bool{}, beatsOut: map[string]bool{}}}
+	return known{pace: map[string]*pacing{}, mailKnown: newMailKnown(), listKnown: newListKnown(), toldKnown: newToldKnown(), endKnown: endKnown{starts: map[string]bool{}, statesRights: map[string]bool{}, beatsOut: map[string]bool{}}}
 }
 
 func (w *world) failOnce(statement, text string) {
@@ -602,6 +602,10 @@ func (w *world) judgeUp() {
 				w.listMayWait = w.changedUntil
 			}
 		}
+		if key == callHeartbeat && !p.ofMail {
+			// A heartbeat goes at once on each new connection, also within the wait that a refused one has named (rule 14 of the role list).
+			p.named, p.heldFrom, p.heldUntil = false, time.Time{}, time.Time{}
+		}
 		if !p.named || key == callHeartbeat {
 			p.free = true
 		}
@@ -624,6 +628,7 @@ func (w *world) judgeUp() {
 
 func (w *world) judgeDown() {
 	clear(w.starts)
+	clear(w.statesRights)
 	for _, p := range w.pace {
 		if p.open != nil {
 			w.hearsNothingOfIt(*p.open)
