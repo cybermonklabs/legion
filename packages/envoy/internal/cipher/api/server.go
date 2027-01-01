@@ -681,7 +681,7 @@ func (s *server) refuseHeldAnswer(w http.ResponseWriter, r *http.Request, person
 }
 
 // writeVerdictRefusal is refuseHeld's answer for the verdict v.
-func writeVerdictRefusal(w http.ResponseWriter, v hold.Verdict) bool {
+func writeVerdictRefusal(w http.ResponseWriter, v hold.Verdict) (refused, unchecked bool) {
 	switch v.Kind {
 	case hold.Served:
 		return false, false
