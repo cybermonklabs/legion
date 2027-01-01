@@ -1,13 +1,14 @@
 import { expect } from "bun:test";
 import { chmod, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled, until } from "@legion/test-fixtures/wait";
 import { processRowWithSetup } from "../process-row";
 import { runNativeSqlWorkload } from "./sql-controls";
 import { at } from "./sql-workload";
 
-const temporary = temporaryDirectories("activity-sql-controls");
+const temporary = temporaryDirectories("activity-sql-controls", { root: bunModuleRoot() });
 
 /** `value` as one sh word. */
 const shellWord = (value: string) => `'${value.replaceAll("'", `'\\''`)}'`;
