@@ -345,11 +345,11 @@ func (mount callerMount) Writes() bool {
 	return !mount.socket && (mount.method != http.MethodGet || mount.route.Read.Writes != core.ReadWritesNothingForTest)
 }
 
-// alone says that the mount shares no world. What a write leaves behind, such as a session's tie to a
-// person, its place in a project or a project's fence, decides what the callers of another mount are
-// answered. So does a session's own read, which makes the session known, for the reads that name one.
-// A route that comes or goes would give each of them new neighbours.
 func (mount callerMount) alone() bool {
+	// What a write leaves behind, such as a session's tie to a person, its place in a project or a
+	// project's fence, decides what the callers of another mount are answered. So does a session's own
+	// read, which makes the session known, for the reads that name one. In a shared world, a route that
+	// comes or goes would give the others new neighbours.
 	return mount.method != http.MethodGet || strings.Contains(mount.pattern, "/{session_id}")
 }
 
@@ -679,14 +679,17 @@ func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 	if *captureCallerMounts != "" {
 		table.BaseCommit, table.Command = commit, callerMountsCommand([]string{*captureCallerMounts})
 		table.recorded(recording, callerOwed(mounts)).Write(t)
-		return
+	} else {
+		if problems := callerUnadmittedProblems(run.got, mounts); len(problems) > 0 {
+			t.Errorf("the table is not written: %s", strings.Join(problems, "\n"))
+			return
+		}
+		table.BaseCommit, table.Command = commit, callerCaptureCommand(*captureCallerModule)
+		table.Write(t, recording, *captureCallerModule)
 	}
-	if problems := callerUnadmittedProblems(run.got, mounts); len(problems) > 0 {
-		t.Errorf("the table is not written: %s", strings.Join(problems, "\n"))
-		return
+	if rows, routes := recording.gone(callerOwed(mounts), *captureCallerModule); len(routes) > 0 {
+		t.Logf("the capture deleted the %d rows of %d routes that are gone: %s", rows, len(routes), strings.Join(routes, ", "))
 	}
-	table.BaseCommit, table.Command = commit, callerCaptureCommand(*captureCallerModule)
-	table.Write(t, recording, *captureCallerModule)
 }
 
 func namedCallerMounts(mounts []callerMount, names string) ([]callerMount, error) {

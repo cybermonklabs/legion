@@ -17,11 +17,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-// callerDeal is a kind of mounts that parts of their own send. The start of a world takes most of a
-// part's time: reads that share one fill their parts, and a mount that is alone brings its own.
 type callerDeal int
 
 const (
+	// The start of a world takes most of a part's time, so the reads that share one have parts of their own.
 	callerReadsTogether callerDeal = iota
 	callerReadsAlone
 	callerWritesAlone
@@ -1241,9 +1240,8 @@ func callerPartitionProblems(root string, dealt []callerDealt, mounts []callerMo
 	return problems
 }
 
-// TestEveryPartOfTheWriteWalkIsInAGroup holds the tests that walk the writes of callerParts to the
-// groups caller_writes_1, caller_writes_2 and so on, each test in one of them. A part whose test no
-// group holds would run in the package's own shards, among its other tests and under the race detector.
+// A part whose test no group holds would run in the package's own shards, among its other tests and
+// under the race detector.
 func TestEveryPartOfTheWriteWalkIsInAGroup(t *testing.T) {
 	t.Parallel()
 	var want, held []string
@@ -1430,9 +1428,9 @@ func compareCallerPart(t *testing.T) {
 		reads = newCallerReads(t, part.server, service, iap, callerQuiet)
 	}
 	sent := map[callerMounted]bool{}
-	whole, chosen := false, false
+	whole, limited := false, false
 	for _, mount := range part.sends(mounts) {
-		whole, chosen = whole || mount.whole, chosen || !mount.whole
+		whole, limited = whole || mount.whole, limited || !mount.whole
 		sent[callerMounted{part.server, mount.Name()}] = true
 		t.Run(mount.Name(), func(t *testing.T) {
 			world := reads
@@ -1451,7 +1449,7 @@ func compareCallerPart(t *testing.T) {
 	if !whole {
 		passes = slices.DeleteFunc(passes, func(pass string) bool { return pass == passMalformed })
 	}
-	if chosen && part.server == (callerServer{}) {
+	if limited && part.server == (callerServer{}) {
 		passes = append(passes, passTold)
 	}
 	if !t.Failed() {
