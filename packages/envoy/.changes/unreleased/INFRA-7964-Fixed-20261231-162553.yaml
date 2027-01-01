@@ -1,12 +1,14 @@
 kind: Fixed
 body: |-
-  The merge window's replay of unread facts now also judges a pull request whose verdict passes at a head that the merge queue holds, but that is not in the queue itself, by the facts that may hold it; no place under the queue cap decides it where the queued pull request's stack and trunk are read and on the default branch, since the queue then gives that head its place.
+  The merge window's replay of unread facts now also judges a pull request whose verdict passes at a head that the merge queue holds, but that is not in the queue itself, by the facts that may hold it; no place under the queue cap decides it where the queued pull request lands on the default branch in every stack reading the replay tries, since the queue then gives that head its place; it tries the rank of the queued pull request only where a pull request at that head has an open conflict question.
   Before, the replay passed over such a head, so that pull request kept a free verdict and a free admission where an outcome of an unread fact holds it, and the merge bot could stage it in a group of its own.
   The replay runs there also while the list of the merge queue is unread, and with the merge bot an admission of a pull request there whose own queue place is unread keeps what the replay gives it.
   The shared check still passes for the queued pull request, and without the merge bot such an admission still carries the head's verdict.
   The replay now also tries the unread facts of a queued layer that lends its rank to a layer below it, at any head, its stack only under a queue cap; before, it left them out, so a pull request could be judged free where the queued layer's unread rank or stack decided whether it was held.
   Under a queue cap it also tries the stack of each layer between a layer that lends its rank, queued or not, and the layer it lends to, such as a draft, which lends nothing itself; before, a pull request could be judged free where that stack decided whether the rank reached it.
   The window now also asks the conflict questions that such a rank decides while the stack is unread, so the replay has their answers.
+  Where the trunk of the queued pull request is unread, the replay tries its stack also where no open pull request has the branch it targets; before, the window took it as one that keeps its head's place, so a pull request beside it could be judged free where the queued one leaves the default-branch window and its entry fills the cap.
+  The window takes a pull request as a layer of the run of another pull request at its head only where no unread stack of a layer of that run can break the run; before, it asked no conflict question of that pull request while such a stack was unread, so a pull request at that head could be judged free where that pull request holds it.
 time: 2026-12-31T16:25:53Z
 custom:
   Issue: INFRA-7964

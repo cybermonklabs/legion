@@ -60,6 +60,10 @@ func (w *window) stackFact(i int) bool {
 	return w.s.QueueCap > 0 && w.chain[i] != nil && (!w.trunkKnown[i] || slices.Contains(w.prs[i].Unread, UnreadStack))
 }
 
+func (w *window) keepsItsPlace(i int) bool {
+	return w.queued(i) && w.trunkKnown[i] && w.mayLandOnDefault(i)
+}
+
 func (w *window) unstable(i int) bool {
 	return !w.prs[i].Rank.Known || w.unreadLayer[i].Unread != "" || QueuePlaceUnread(w.prs[i]) ||
 		w.botUnread(i) != "" || w.priority[i] == rankCarryUnread || w.stackFact(i)
@@ -221,10 +225,13 @@ func (w *window) relevantFacts(x completionIndex, members []int, a Answers, trac
 			add(replayKey{kind: replayQueue, name: queueFact(p.Number)}, p.UnreadCauses[UnreadQueue], i)
 		}
 	}
+	addStackFact := func(i int) {
+		p := &w.prs[i]
+		add(replayKey{kind: replayStack, name: fmt.Sprintf("the stack of #%d", p.Number)}, p.UnreadCauses[UnreadStack], i)
+	}
 	addStack := func(i int) {
 		if w.stackFact(i) {
-			p := &w.prs[i]
-			add(replayKey{kind: replayStack, name: fmt.Sprintf("the stack of #%d", p.Number)}, p.UnreadCauses[UnreadStack], i)
+			addStackFact(i)
 		}
 	}
 	seen := make([]bool, len(w.prs))
@@ -306,16 +313,24 @@ func (w *window) relevantFacts(x completionIndex, members []int, a Answers, trac
 			addWithLenders(q.q, w.queueHolder(q.q) || w.inFlight(q.q))
 		}
 	}
+	asked := slices.ContainsFunc(members, func(i int) bool { return len(x.questions[i]) > 0 })
 	for _, i := range members {
+		if w.queued(i) && !asked {
+			addStack(i)
+			continue
+		}
 		addRun(i)
 	}
 	queuedHead := slices.ContainsFunc(members, w.queued)
-	underCap := x.underCap && !slices.ContainsFunc(members, func(i int) bool {
-		return w.queued(i) && !w.stackFact(i) && w.mayLandOnDefault(i)
-	})
+	underCap := x.underCap && !slices.ContainsFunc(members, w.keepsItsPlace)
 	if queuedHead {
 		trackQueueWait = false
-		if underCap || slices.ContainsFunc(members, func(i int) bool { return len(x.questions[i]) > 0 }) {
+		for _, i := range members {
+			if w.s.QueueCap > 0 && w.queued(i) && !w.trunkKnown[i] {
+				addStackFact(i)
+			}
+		}
+		if underCap || asked {
 			for _, i := range members {
 				addWithLenders(i, false)
 			}

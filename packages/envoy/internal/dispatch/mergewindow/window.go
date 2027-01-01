@@ -706,19 +706,28 @@ func (w *window) sameStack(i, j int) bool {
 }
 
 func (w *window) joinsStack(i, q int) bool {
-	return slices.ContainsFunc(w.atHead[w.prs[i].Head], func(m int) bool { return m != i && w.stackMates(m, q) })
+	return slices.ContainsFunc(w.atHead[w.prs[i].Head], func(m int) bool { return m != i && w.settledMates(m, q) })
 }
 
 // stackMates is whether pull requests i and j are layers of one stack as their stacks show it
 // now: one GitHub stack read now at both heads (nativeStack), or one's validated stack run
 // (stackRun) lands the other.
 func (w *window) stackMates(i, j int) bool {
-	if a, ok := w.nativeStack(i); ok {
-		if b, ok := w.nativeStack(j); ok && a == b {
-			return true
-		}
+	return w.nativeMates(i, j) || slices.Contains(w.stackRun(i), j) || slices.Contains(w.stackRun(j), i)
+}
+
+func (w *window) settledMates(i, j int) bool {
+	settled := func(u, v int) bool {
+		run := w.stackRun(u)
+		return slices.Contains(run, v) && !slices.ContainsFunc(run, w.stackFact)
 	}
-	return slices.Contains(w.stackRun(i), j) || slices.Contains(w.stackRun(j), i)
+	return w.nativeMates(i, j) || settled(i, j) || settled(j, i)
+}
+
+func (w *window) nativeMates(i, j int) bool {
+	a, ok := w.nativeStack(i)
+	b, read := w.nativeStack(j)
+	return ok && read && a == b
 }
 
 func counts(q, x DeliveryRank) bool {
