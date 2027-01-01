@@ -25,8 +25,8 @@ def scratch_command(run):
     """
     return "\n".join([
         "root=$PWD base=${TMPDIR:-/tmp}/bazel-action-scratch-$UID",
-        'remove() { chmod -R u+rwX "$1" 2>/dev/null; rm -rf "$1"; }',
-        'mkdir -p "$base" || exit 1',
+        'remove() { [ -L "$1" ] || chmod -R u+rwX "$1" 2>/dev/null; rm -rf "$1"; }',
+        'mkdir -p -m 0700 "$base" && [ -d "$base" ] && [ ! -L "$base" ] && [ -O "$base" ] || exit 1',
         'for stale in "$base"/*.lock; do',
         '  [ -e "$stale" ] || continue',
         '  { flock -n 8 && remove "${stale%.lock}.d" && rm -f "$stale"; } 8<"$stale"',

@@ -10,7 +10,7 @@ It has three parts: one build action that carries the tree and checks it in the 
 
 The action, `//tools/moves/cmd/legion-carry:native_clock_carried` (`NativeClockCarry`), runs `TestNativeClockCarry` with the tree's own Bazel.
 Bazel reserves four CPUs and 2400 MB for the action; these are scheduling reservations, not limits on its processes.
-The test's temporary directories, the nested Bazel's output base, install base and checkout among them, are in a directory of the action's own under the Bazel client's `TMPDIR` (`run_in_scratch` of `tools/moves/internal/sealedbazel/go_test_action.bzl`).
+The test's temporary directories, the nested Bazel's output base, install base and checkout among them, are in a directory of the action's own under the `TMPDIR` the action is given, which for a local action is the Bazel client's; `run_in_scratch` of `tools/moves/internal/sealedbazel/go_test_action.bzl` makes it.
 The action removes that directory when the test exits, and the next action that uses `run_in_scratch` removes one that a killed action left, which it tells apart by a lock that only a live action's processes hold.
 It applies the compatibility patch `native_clock_compatibility.diff`, then the composed root-module map, then the move of `packages/envoy/internal/clock` with `testwait` and `logtest`, each with the built `legion-carry`.
 It records Gazelle's diff of the whole tree (`bazel run //:gazelle -- -mode=diff`) before the first map and after each, buildozer's print of the moved packages, the packages they left and untouched `packages/envoy/internal/dispatch/model`, a fresh Gazelle run's names for the moved packages, and what `bazel mod tidy` changes in the module files.

@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+if [ "$#" -ne 3 ]; then
+  echo "scratch-command.test.sh: want the three commands of scratch_command_file, got $#" >&2
+  exit 2
+fi
 work=$(mktemp -d "${TEST_TMPDIR:-/tmp}/scratch-command.XXXXXX")
 holder=
 trap '[ -z "$holder" ] || kill "$holder" 2> /dev/null || true; chmod -R u+rwX "$work"; rm -rf "$work"' EXIT
@@ -132,7 +136,7 @@ tmpdir=$base"
 
   mkdir -p "$base/Live1234.d"
   : > "$base/Live1234.lock"
-  flock "$base/Live1234.lock" bash -c "touch \"$work/held\"; exec sleep 300" &
+  flock --no-fork "$base/Live1234.lock" bash -c "touch \"$work/held\"; exec sleep 300" &
   holder=$!
   for _ in $(seq 1 100); do [ -e "$work/held" ] && break; sleep 0.1; done
   run "a run beside a live action" 0
@@ -150,6 +154,29 @@ tmpdir=$base"
   check "an action that starts while another runs ($label): the running action's TMPDIR" "$(cat "$work/seen/kept" 2> /dev/null)" kept
   check "an action that starts while another runs ($label): what the actions leave" "$(leftovers)" ""
   clear_base
+
+  mkdir -p "$work/victim" "$base"
+  : > "$work/victim/file"
+  chmod 0444 "$work/victim/file"
+  chmod 0555 "$work/victim"
+  ln -s "$work/victim" "$base/Planted1234.d"
+  : > "$base/Planted1234.lock"
+  run "a run beside a planted link" 0
+  check "a run beside a planted link ($label): the link's target" "$(stat -c %a "$work/victim" "$work/victim/file" | tr '\n' ' ')" "555 444 "
+  check "a run beside a planted link ($label): what the action leaves" "$(leftovers)" ""
+  clear_base
+  chmod -R u+rwX "$work/victim"
+  "$real_rm" -rf "$work/victim"
+
+  mkdir -p "$work/elsewhere"
+  ln -s "$work/elsewhere" "$base"
+  "$real_rm" -f "$work/seen/tmpdir"
+  got=0
+  action ./program "$work/seen" 0 2> /dev/null || got=$?
+  check "a TMPDIR place that is a link ($label): exit status" "$got" 1
+  check "a TMPDIR place that is a link ($label): the program ran" "$(test -e "$work/seen/tmpdir" && echo yes || echo no)" no
+  "$real_rm" -f "$base"
+  "$real_rm" -rf "$work/elsewhere"
 
   unremovable "a program that passes, with a TMPDIR that cannot be removed" 1 0
   unremovable "a program that fails, with a TMPDIR that cannot be removed" 7 7
