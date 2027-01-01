@@ -10,6 +10,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
 
 func holdNewStagings(r *stagingRig) {
@@ -33,6 +35,80 @@ func TestMergeBotJustInTimeCheckPostsOnlyOnTheHeadAboutToMerge(t *testing.T) {
 	if !slices.Equal(g.calls, want) {
 		t.Fatalf("calls =\n%s\nwant\n%s", strings.Join(g.calls, "\n"), strings.Join(want, "\n"))
 	}
+}
+
+func TestLandingConflictExceptionKeepsGitHubChecksAndReviews(t *testing.T) {
+	t.Parallel()
+	t.Run("ci-ok passed only on the test merge", func(t *testing.T) {
+		w := newWaitingLanding(t, 1)
+		w.noConflictResult(1)
+		p := w.pull(1)
+		check := *observedCheck(p, mergebot.CIOKCheck)
+		removeObservedCheck(p, mergebot.CIOKCheck)
+		o := p.GitHubReadiness
+		o.MergeCommit = "test-merge"
+		o.MergeChecks = &mergewindow.GitHubReadinessChecks{Commit: o.MergeCommit, Contexts: []mergewindow.GitHubCheckEvidence{check}}
+
+		w.step(t)
+		w.stepAfter(t, mergebot.MergeCallWait)
+		if got := w.g.merges(); len(got) != 0 || w.g.check(p.Head) == "success" {
+			t.Fatalf("with ci-ok only on the test merge, merges = %v and posts = %v", got, w.g.posts())
+		}
+		if got := departures(t, w.stagingRig, w.staging)[1]; got.reason != mergebot.LeftNotReady || got.test != "member #1 is not ready: check_not_passed: ci-ok" {
+			t.Fatalf("departure = %+v, want the missing ci-ok on the tested head", got)
+		}
+	})
+	t.Run("the required review was withdrawn", func(t *testing.T) {
+		w := newWaitingLanding(t, 1)
+		w.conflictAtGitHub(1, mergewindow.MergeableConflicting, mergewindow.PullRequestVerdict{Number: 1, Kind: mergewindow.Free})
+		w.pull(1).GitHubReadiness.Review = "REVIEW_REQUIRED"
+
+		w.step(t)
+		if got := w.g.merges(); len(got) != 0 || w.g.check("head-1") == "success" {
+			t.Fatalf("with the required review withdrawn, merges = %v and posts = %v", got, w.g.posts())
+		}
+	})
+}
+
+func TestLandingConflictExceptionKeepsAnUnreadWindowDecision(t *testing.T) {
+	t.Parallel()
+	w := newWaitingLanding(t, 1)
+	pr := w.pull(1)
+	pr.GitHubReadiness.Conflict = mergewindow.MergeableConflicting
+	subject := *pr
+	subject.Rank = readyPull(1, 30).Rank
+	peer := readyPull(3, 10)
+	peer.GitHubReadiness.Base = "base"
+	peer.Rank = mergewindow.DeliveryRank{Unread: "the Dispatch issue of #3", LinkUnread: true}
+	other := readyPull(9, 5)
+	other.GitHubReadiness.Base = "base"
+	s := w.readiness.Snapshot
+	s.PullRequests = []mergewindow.PullRequest{subject, peer, other}
+	s.Bot = &mergewindow.BotFacts{Takes: map[int]mergewindow.BotTake{9: {Take: true}, 3: {Unread: peer.Rank.Unread}}}
+	answers := mergewindow.Answers{}
+	for _, q := range mergewindow.Needed(s) {
+		verdict := conflicts.VerdictClean
+		if q.Head == pr.Head {
+			verdict = conflicts.VerdictChangeConflictsBase
+		}
+		key := mergewindow.ConflictKey{Base: s.BaseSHA, Below: q.Below, Head: q.Head, Protected: q.Protected}
+		answers[key] = conflicts.Answer{Question: q, Verdict: verdict, Method: conflicts.MethodVersion}
+	}
+	window := mergewindow.Evaluate(s, answers)
+	if !slices.ContainsFunc(window.Heads, func(h mergewindow.HeadVerdict) bool {
+		return h.Head == pr.Head && h.Conclusion == "action_required" && slices.ContainsFunc(h.PullRequests, func(v mergewindow.PullRequestVerdict) bool {
+			return v.Number == 1 && v.Kind == mergewindow.ConflictsWithBase
+		})
+	}) {
+		t.Fatalf("fixture did not display the base conflict over an unread judgement: %+v", window)
+	}
+	w.readiness.Evaluation.Heads, w.readiness.Evaluation.Admissions = window.Heads, window.Admissions
+
+	w.step(t)
+	if got := w.g.merges(); len(got) != 0 || w.g.check(pr.Head) == "success" {
+		t.Fatalf("with an unread window decision, merges = %v and posts = %v", got, w.g.posts())
+	}
+	w.requireOpen(t, "while a peer's fact is unread")
 }
 
 func TestMergeBotJustInTimeCheckPostsOnNoHeadTheGroupDidNotTest(t *testing.T) {
