@@ -8,15 +8,14 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/aborttest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestEndedByClientReadsOnlyTheEndOfTheRequest(t *testing.T) {
 	t.Parallel()
-	pastDeadline, end := context.WithCancelCause(t.Context())
-	end(accesslog.ErrReadDeadline)
+	pastDeadline, end := aborttest.WithReadDeadline(t.Context())
+	end()
 	if err := fmt.Errorf("read: %w", context.Cause(pastDeadline)); !EndedByClient(pastDeadline, err) {
 		t.Errorf("EndedByClient(a request that the read deadline ended, %v) = false, want true", err)
 	}

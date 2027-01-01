@@ -9,7 +9,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/aborttest"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -42,10 +41,10 @@ func TestARankReadLogsItsFailureUnlessItsRequestEnded(t *testing.T) {
 	}
 
 	answered := make(chan error, 1)
-	bounded, reachDeadline := context.WithCancelCause(t.Context())
+	bounded, reachDeadline := aborttest.WithReadDeadline(t.Context())
 	go func() { answered <- readOnceEnded(bounded) }()
 	testwait.Receive(t, "the bounded request's transaction to begin", begun)
-	reachDeadline(accesslog.ErrReadDeadline)
+	reachDeadline()
 	if err := testwait.Receive(t, "the read that the read deadline ended", answered); !errors.Is(err, context.Canceled) {
 		t.Errorf("a read that the read deadline ended answered %v, want its cancellation", err)
 	}
