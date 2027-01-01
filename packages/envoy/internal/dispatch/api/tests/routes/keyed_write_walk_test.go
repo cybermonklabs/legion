@@ -20,6 +20,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -389,7 +390,7 @@ func TestEveryKeyedComputationLeavesTheRowsAsTheyWere(t *testing.T) {
 				call := input.make(t, servers)
 				before := call.stateBefore(t)
 				sent := call.request(t)
-				answer := call.tour.Serve(sent)
+				answer := timed(t, "serve", func() *httptest.ResponseRecorder { return call.tour.Serve(sent) })
 				visits.Add(route)
 				if !call.succeeded(answer) {
 					t.Fatalf("%s answered %d %s, want %s", input.name, answer.Code, apitest.CutBody(answer.Body.String()), call.Want())
@@ -429,7 +430,9 @@ func dealtKeyedWrites(t *testing.T) []keyedPart {
 
 func walkDealtKeyedWrites(t *testing.T) {
 	t.Helper()
+	walk := time.Now()
 	parts := dealtKeyedWrites(t)
+	spentOn(t, "deal", time.Since(walk))
 	at := slices.IndexFunc(parts, func(part keyedPart) bool { return part.test == t.Name() })
 	if at < 0 {
 		t.Fatalf("keyedWriteTests does not list %s, so nothing says which keyed writes it sends", t.Name())
@@ -441,7 +444,20 @@ func walkDealtKeyedWrites(t *testing.T) {
 	}
 	visits := apptest.VisitsOf(t, false, func(route core.ApiRouteForTest) bool { return share[apptest.RouteName(route)] })
 	plain, twin, failing := &keyedServers{}, &keyedServers{}, &keyedServers{}
+	opened := time.Now()
 	inputs := keyedInputs(t, routes, plain, twin, failing)
+	spentOn(t, "open", time.Since(opened))
+	defer func() {
+		keyedSpent.Lock()
+		defer keyedSpent.Unlock()
+		line, total := "", time.Duration(0)
+		for _, what := range slices.Sorted(maps.Keys(keyedSpent.of[t.Name()])) {
+			took := keyedSpent.of[t.Name()][what]
+			total += took
+			line += fmt.Sprintf("; %s %d x %.2f s", what, keyedSpent.n[t.Name()][what], took.Seconds())
+		}
+		t.Errorf("SPENT walk %.2f s, known %.2f s%s", time.Since(walk).Seconds(), total.Seconds(), line)
+	}()
 	for _, route := range routes {
 		t.Run(apptest.RouteName(route), func(t *testing.T) {
 			if keyedRestore(route) {
@@ -455,7 +471,7 @@ func walkDealtKeyedWrites(t *testing.T) {
 			}
 			landed := false
 			for _, input := range requireKeyedInputs(t, route, inputs) {
-				one, same, retried := input.make(t, plain), input.make(t, twin), input.make(t, failing)
+				one, same, retried := timed(t, "make", func() keyedCall { return input.make(t, plain) }), timed(t, "make", func() keyedCall { return input.make(t, twin) }), timed(t, "make", func() keyedCall { return input.make(t, failing) })
 				once := one.sentOnce(t, input.name)
 				once.varying = once.variesFrom(same.sentOnce(t, input.name))
 				visits.Add(route)
@@ -475,7 +491,7 @@ func requireRestoreRefused(t *testing.T, route core.ApiRouteForTest, input keyed
 	call := input.make(t, servers)
 	before := call.stateBefore(t)
 	sent := call.request(t)
-	answer := call.tour.Serve(sent)
+	answer := timed(t, "serve", func() *httptest.ResponseRecorder { return call.tour.Serve(sent) })
 	want, status, _ := apirefusal.VersionPair(core.ApiRouteRefusalFormForTest(route), apicode.RestoreNotAvailable)
 	if code, _ := testserver.RefusalOf(t, answer); answer.Code != status || code != want {
 		t.Fatalf("%s answered %d %s, want %d %s: once Dispatch restores a document, give the walk a restore that writes and drop its exception",
@@ -489,7 +505,7 @@ func requireRestoreRefused(t *testing.T, route core.ApiRouteForTest, input keyed
 func (call keyedCall) sentOnce(t *testing.T, name string) keyedChange {
 	t.Helper()
 	before := call.stateBefore(t)
-	answer := call.tour.Serve(call.request(t))
+	answer := timed(t, "serve", func() *httptest.ResponseRecorder { return call.tour.Serve(call.request(t)) })
 	if !call.succeeded(answer) {
 		t.Fatalf("%s, with no commit failed, answered %d %s, want %s", name, answer.Code, apitest.CutBody(answer.Body.String()), call.Want())
 	}
@@ -508,7 +524,9 @@ func (call keyedCall) requireOneLanding(t *testing.T, name string, once keyedCha
 	if external {
 		call.tour.Secrets.FailAfterChange()
 	}
-	first := call.tour.Serve(sent.WithContext(store.WithStepsObserverForTest(sent.Context(), failed.step)))
+	first := timed(t, "serve", func() *httptest.ResponseRecorder {
+		return call.tour.Serve(sent.WithContext(store.WithStepsObserverForTest(sent.Context(), failed.step)))
+	})
 	rawRefused := call.State(t)
 	failedTables, failedProblem := failed.Result()
 	if failedProblem != nil {
@@ -532,7 +550,7 @@ func (call keyedCall) requireOneLanding(t *testing.T, name string, once keyedCha
 	case len(failedTables) > 0 && first.Code < http.StatusInternalServerError:
 		t.Errorf("the first try of %s answered %d %s, and its commit failed", name, first.Code, apitest.CutBody(first.Body.String()))
 	}
-	again := call.tour.Serve(call.request(t))
+	again := timed(t, "serve", func() *httptest.ResponseRecorder { return call.tour.Serve(call.request(t)) })
 	if external && brokerKeepsItsRefusal(sent) {
 		if code, _ := testserver.RefusalOf(t, again); again.Code != http.StatusConflict || code != "RECORD_TERMINAL" {
 			t.Errorf("%s, sent again once its decision was recorded, answered %d %s, want the broker's 409 RECORD_TERMINAL",
@@ -915,14 +933,45 @@ func (call keyedCall) stateBefore(t *testing.T) keyedState {
 	return state
 }
 
+var keyedSpent = struct {
+	sync.Mutex
+	of map[string]map[string]time.Duration
+	n  map[string]map[string]int
+}{of: map[string]map[string]time.Duration{}, n: map[string]map[string]int{}}
+
+func spentOn(t *testing.T, what string, took time.Duration) {
+	test, _, _ := strings.Cut(t.Name(), "/")
+	keyedSpent.Lock()
+	defer keyedSpent.Unlock()
+	if keyedSpent.of[test] == nil {
+		keyedSpent.of[test], keyedSpent.n[test] = map[string]time.Duration{}, map[string]int{}
+	}
+	keyedSpent.of[test][what] += took
+	keyedSpent.n[test][what]++
+}
+
+func timed[V any](t *testing.T, what string, do func() V) V {
+	began := time.Now()
+	value := do()
+	spentOn(t, what, time.Since(began))
+	return value
+}
+
 func (call keyedCall) State(t *testing.T) keyedState {
 	t.Helper()
+	began := time.Now()
+	lap := func(what string) { now := time.Now(); spentOn(t, "state "+what, now.Sub(began)); began = now }
 	testserver.AwaitBackgroundWrites(t, call.tour.Served)
+	lap("1 detached")
 	database := call.tour.Database
 	testserver.AwaitRelayAndOutboxIdle(t, database)
+	lap("2 relay")
 	testserver.AwaitSettledDocuments(t, database)
+	lap("3 settled")
 	testserver.AwaitRelayAndOutboxIdle(t, database)
+	lap("4 relay again")
 	apitest.DrainSearchItems(t, t.Context(), database)
+	lap("5 search items")
 	counts := map[string]int{}
 	var broker map[string]apitest.TourBrokerEffect
 	if call.tour.Secrets != nil {
@@ -933,6 +982,8 @@ func (call keyedCall) State(t *testing.T) keyedState {
 		counts["changes asked of GitHub"] = call.tour.Github.Writes()
 	}
 	call.reads.refresh(t)
+	lap("6 rows")
+	defer lap("7 proofs, owners, sessions")
 	return keyedState{
 		rows: maps.Clone(call.reads.rows), tables: maps.Clone(call.reads.digests), proofs: apitest.DpopProofRows(t, database),
 		owners: apitest.SessionOwnerRows(t, database), sessions: apitest.AgentSessionRows(t, database), counts: counts,
@@ -1086,6 +1137,8 @@ func (change keyedChange) variesFrom(twin keyedChange) map[string]bool {
 }
 
 func (before keyedState) change(t *testing.T, after keyedState) keyedChange {
+	began := time.Now()
+	defer func() { spentOn(t, "compare", time.Since(began)) }()
 	t.Helper()
 	change := keyedChange{tables: map[string]keyedRowChange{}, counts: map[string]int{}, broker: map[string]string{}}
 	events := slices.Concat(before.rows["events"], after.rows["events"])
