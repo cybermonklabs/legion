@@ -289,6 +289,15 @@ func TestTaskAdmissionWakesReturningMemberWithoutPositionalStart(t *testing.T) {
 }
 
 func TestAdmissionConsumesTheKeyedStatusAlreadyRecordedByTheMirror(t *testing.T) {
+	testAdmissionConsumesMirroredGrant(t, false)
+}
+
+func TestARecoveryHoldReleasesWithoutClosingAReservedRoot(t *testing.T) {
+	testAdmissionConsumesMirroredGrant(t, true)
+}
+
+func testAdmissionConsumesMirroredGrant(t *testing.T, releaseHold bool) {
+	t.Helper()
 	const key = "LEGION-905"
 	pool := migratedPool(t)
 	seedWaiting(t, pool, key, "A")
@@ -331,6 +340,14 @@ func TestAdmissionConsumesTheKeyedStatusAlreadyRecordedByTheMirror(t *testing.T)
 	if len(before) != 1 {
 		t.Fatalf("pending admission before the checked status = %+v", before)
 	}
+	if releaseHold {
+		admission.holdDeferred(map[string]intake.DispatchIssue{
+			key: {Key: key, Status: "todo", Seq: 3, HandedOver: true},
+		}, intake.BarrierAt(heldSource, 10))
+		if !admission.HoldsIssue(key) {
+			t.Fatalf("the recovery read did not hold %s", key)
+		}
+	}
 	if _, err := pool.Exec(ctx, `update issues set last_dispatch_seq = 4, status = 'in_progress' where key = $1`, key); err != nil {
 		t.Fatal(err)
 	}
@@ -341,6 +358,28 @@ func TestAdmissionConsumesTheKeyedStatusAlreadyRecordedByTheMirror(t *testing.T)
 	pending := reservations()
 	if len(pending) != 1 || pending[0].ID != before[0].ID || holdsSlot(t, pool, key) {
 		t.Fatalf("a mirrored status without its checked receipt changed the reservation or granted its slot: %+v", pending)
+	}
+	if releaseHold {
+		factsPool := store.NewPool(pool)
+		factsPool.UseProject(testProject)
+		_, err := intake.ApplyFact(ctx, factsPool, "dispatch", "caught-up-admission-grant",
+			consumerAt(admission, 10, false), Handlers(record.NewStore(), testProject, admission.engine, admission)...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if admission.HoldsIssue(key) {
+			t.Fatalf("the acknowledgment at the target did not release %s", key)
+		}
+		root, err := store.ReadOnly(ctx, pool, "read the reserved root after catch-up", func(ctx context.Context, tx pgx.Tx) (*record.Issue, error) {
+			return admission.store.Issue(ctx, tx, key)
+		})
+		if err != nil || root == nil || root.Status != "in_progress" || root.Lingers() {
+			t.Fatalf("releasing a caught-up read retired a root with a reserved grant: %+v, read error %v", root, err)
+		}
+		pending = reservations()
+		if len(pending) != 1 || pending[0].ID != before[0].ID || holdsSlot(t, pool, key) {
+			t.Fatalf("the position fact changed the reservation or granted an unchecked slot: %+v", pending)
+		}
 	}
 	checked, err := admission.ReadTaskGrantChecks(read, pending)
 	if err != nil {
