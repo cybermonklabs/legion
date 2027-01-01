@@ -133,7 +133,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	}
 	var deletePodOf func(ctx context.Context, issue, end string) (string, error)
 	if deleter, ok := s.runtime.(runtime.IssuePodDeleter); ok {
-		deletePodOf = deleter.DeleteIssuePod
+		_ = deleter
 	}
 	server := api.NewServer(cfg.Bind, cfg.Port, api.Options{
 		WorkerStream:         workerStream,

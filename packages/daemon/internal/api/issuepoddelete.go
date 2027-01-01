@@ -15,7 +15,7 @@ const (
 	AnswerPodDelete    AnswerID = "pod-delete"
 )
 
-// PodDeleteRequest names the issue whose pod ends now, whatever its agents do, and why.
+// PodDeleteRequest names the issue whose pod the controller asks the daemon to end, and why.
 type PodDeleteRequest struct {
 	GrantID string `json:"grantId"`
 	Issue   string `json:"issue"`
