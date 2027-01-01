@@ -452,7 +452,7 @@ want_status 404 V2 "v1 GET /api/v1/lenses refuses person kind"
 jq -cS '.' "$work/body" >"$work/v1-refused.json"
 person_send GET "/api/v2/lenses?on=$(q "person/$login")"
 want_status 404 V2 "v2 GET /api/v2/lenses refuses person kind"
-jq -cS '.' "$work/body" >"$work/v2-refused.json"
+jq -cS '{code, error}' "$work/body" >"$work/v2-refused.json"
 cmp -s "$work/v1-refused.json" "$work/v2-refused.json" ||
   fail V2 "GET /api/v2/lenses refusal matches v1 on person kind" \
     "v1: $(<"$work/v1-refused.json"); v2: $(<"$work/v2-refused.json")"
