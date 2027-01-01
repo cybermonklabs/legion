@@ -2594,7 +2594,7 @@ func (q *taskIssueQueue) applyTaskLifecycleFact(ctx context.Context, snapshot di
 				})
 				return nil
 			}
-			if snapshotRootHistory && current.Parent == nil && claim.IsTreeRoot(current.Key, current.Tree) {
+			if snapshotRootHistory && claim.IsTreeRoot(current.Key, current.Tree) {
 				if q.work.engine.LeavesTaskRootStatus(*current, issue) {
 					return fmt.Errorf("resume %s at Dispatch sequence %d: the root history must be read again", hint.Issue, issue.Seq)
 				}

@@ -267,8 +267,9 @@ func (d *backlogStopDispatch) statusSource(key, status string, revision int64) *
 // people set it names who set the current status, as Dispatch's workflow read does.
 type backlogStopTasks struct {
 	dispatch.TaskIssueClient
-	client *backlogStopDispatch
-	people bool
+	client    *backlogStopDispatch
+	people    bool
+	plainRoot bool
 }
 
 func (c backlogStopTasks) WorkflowSnapshot(_ context.Context, key string) (dispatch.WorkflowSnapshot, error) {
@@ -287,7 +288,7 @@ func (c backlogStopTasks) WorkflowSnapshot(_ context.Context, key string) (dispa
 	summary := listed[at]
 	open := summary.Status != record.DoneStatus
 	var parent *dispatch.WorkflowTaskReference
-	if summary.Parent != nil {
+	if summary.Parent != nil && (key != backlogStopRoot || !c.plainRoot) {
 		parent = &dispatch.WorkflowTaskReference{Issue: *summary.Parent}
 	}
 	rank := summary.Rank

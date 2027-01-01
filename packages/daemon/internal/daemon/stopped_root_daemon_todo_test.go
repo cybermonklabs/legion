@@ -342,10 +342,12 @@ func TestSnapshotPersonTodoSupersedesAnApprovalTodo(t *testing.T) {
 		asked, refuseRanges bool
 		refuseAdmission     bool
 		fullCap, paused     bool
+		linked              bool
 	}{
 		{name: "without an earlier asker", refuseRanges: true},
 		{name: "ranged reads available", asked: true},
 		{name: "ranged reads refused", asked: true, refuseRanges: true},
+		{name: "a plain parent link", asked: true, refuseRanges: true, linked: true},
 		{name: "a refused admission preserves the hold and receipts", asked: true, refuseRanges: true, refuseAdmission: true},
 		{name: "the new generation waits at a full cap", asked: true, refuseRanges: true, fullCap: true},
 		{name: "the new generation waits while paused", asked: true, refuseRanges: true, paused: true},
@@ -355,6 +357,18 @@ func TestSnapshotPersonTodoSupersedesAnApprovalTodo(t *testing.T) {
 			ctx := t.Context()
 			rig := newBacklogStopRig(t, false)
 			rig.w.handlers = admit.Handlers(rig.w.records, rig.w.dispatchProject, rig.w.engine, rig.w.admission)
+			tasks := backlogStopTasks{client: rig.client, plainRoot: tc.linked}
+			if tc.linked {
+				parent := backlogStopWaiting
+				rig.client.mu.Lock()
+				rig.client.listed[0].Parent = &parent
+				rig.client.mu.Unlock()
+				if _, err := rig.w.pool.Exec(ctx, `update issues set parent = $2 where key = $1`, backlogStopRoot, parent); err != nil {
+					t.Fatal(err)
+				}
+				rig.w.taskIssues.client = tasks
+				rig.w.admission.UseTaskAdmission(tasks.WorkflowSnapshot, rig.w.wakeIssueReconcile)
+			}
 			stop := rig.client.move(t, backlogStopRoot, "status", backlogStopPerson, backlogStopTo("backlog"))
 			rig.receive(t, stop)
 			if _, err := rig.w.pool.Exec(ctx, `update issues set handout_seq = 1 where key = $1`, backlogStopRoot); err != nil {
@@ -363,6 +377,9 @@ func TestSnapshotPersonTodoSupersedesAnApprovalTodo(t *testing.T) {
 			stopped := readIssue(t, rig.w.pool, backlogStopRoot)
 			if stopped.StoppedBy != backlogStopRoot || stopped.StopSeq != stop.Seq || !stopped.TaskRootNeedsHistory(stop.Seq+1) {
 				t.Fatalf("premise: root does not hold the stop of a begun generation: %+v", stopped)
+			}
+			if tc.linked && (stopped.Tree != stopped.Key || intake.ParentKey(stopped.Parent) != backlogStopWaiting) {
+				t.Fatalf("premise: the parked issue is a tree root linked under %s, got %+v", backlogStopWaiting, stopped)
 			}
 			if tc.fullCap || tc.paused {
 				seedCatchUp(t, rig.w.pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
@@ -407,15 +424,15 @@ func TestSnapshotPersonTodoSupersedesAnApprovalTodo(t *testing.T) {
 			actor := report.TaskLifecycleActor{Kind: backlogStopPerson.Kind, ID: backlogStopPerson.ID}
 			lifecycle := report.TaskLifecycle{
 				Last: &report.TaskLifecycleEvent{ID: 1000 + stop.Seq, Seq: stop.Seq, Status: "backlog", Labeled: true,
-					Cause: "backlog", By: backlogStopRoot, BySeq: stop.Seq, Actor: actor},
+					Cause: "backlog", By: backlogStopRoot, BySeq: stop.Seq, Actor: actor, Parent: stop.Parent},
 				Resumed: &report.TaskLifecycleEvent{ID: 1000 + todo.Seq, Seq: todo.Seq, Status: "todo", Labeled: true,
-					By: backlogStopRoot, BySeq: stop.Seq, ClearsSeq: stop.Seq, Actor: actor},
+					By: backlogStopRoot, BySeq: stop.Seq, ClearsSeq: stop.Seq, Actor: actor, Parent: todo.Parent},
 				Readmission: &report.TaskReadmission{},
 			}
 			if tc.refuseRanges {
 				rig.w.dispatch = &approvalTodoEvents{backlogStopDispatch: rig.client, todoID: 1000 + approvalTodo.Seq}
 			}
-			rig.w.taskIssues.client = approvalTodoSnapshot{backlogStopTasks: backlogStopTasks{client: rig.client}, lifecycle: lifecycle}
+			rig.w.taskIssues.client = approvalTodoSnapshot{backlogStopTasks: tasks, lifecycle: lifecycle}
 			reconcile := func(event intake.DispatchIssue, lifecycle bool) error {
 				hint := intake.IssueHint{Issue: event.Key, Event: 1000 + event.Seq, Revision: event.Seq, Kind: "issue.updated", Lifecycle: lifecycle}
 				return rig.w.taskIssues.reconcile(ctx, hint)
@@ -433,6 +450,9 @@ func TestSnapshotPersonTodoSupersedesAnApprovalTodo(t *testing.T) {
 					approvalTodo.Seq, todo.Seq, got.StoppedBy, got.Generation, got.ReadmittedSeq, got.LastDispatchSeq)
 				if got.StoppedBy != "" || got.Generation != stopped.Generation+1 || got.ReadmittedSeq != todo.Seq {
 					t.Fatal("the later person's Todo did not exclusively cause readmission")
+				}
+				if tc.linked && (got.Tree != stopped.Tree || intake.ParentKey(got.Parent) != backlogStopWaiting) {
+					t.Fatalf("the later Todo changed the root or its plain parent link: %+v", got)
 				}
 				if tc.fullCap || tc.paused {
 					if got.Status != "todo" {
