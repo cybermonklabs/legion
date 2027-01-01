@@ -890,7 +890,7 @@ func (w *TaskWorkflow) mergeEvidenceChecks(source PlanTask, contributors map[str
 					placement = launch.Placement
 				}
 			}
-			bound := number > 0 && placement != nil && placement.PullRequest == number && strings.EqualFold(placement.Repository, repo)
+			bound := placement != nil && placement.PullRequest == number && strings.EqualFold(placement.Repository, repo)
 			if w.Plan.Group != "owner-alone" && !bound &&
 				!slices.ContainsFunc(planned, func(check PlanTask) bool { return check.TaskKey() == task.TaskKey() }) &&
 				!acceptanceNeedsMerge(w.Plan, task, contributed) {
