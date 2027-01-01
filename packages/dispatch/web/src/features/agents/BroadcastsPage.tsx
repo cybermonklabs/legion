@@ -1,9 +1,9 @@
+import { EmptyState } from "@legion/design/compositions";
 import { ChipText } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { api } from "../../api/client";
-import { EmptyState } from "../../components/EmptyState";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { Timestamp } from "../../components/list/age";
 import { PageHeader } from "../../components/PageHeader";

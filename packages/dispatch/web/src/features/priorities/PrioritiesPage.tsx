@@ -1,3 +1,4 @@
+import { EmptyState } from "@legion/design/compositions";
 import { useQuery } from "@tanstack/react-query";
 import {
   type ComponentProps,
@@ -10,7 +11,6 @@ import {
   useRef,
 } from "react";
 import { prioritiesQuery } from "../../api/queries";
-import { EmptyState } from "../../components/EmptyState";
 import { focusLost, landWhole } from "../../components/focus-place";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { armBarFor } from "../../components/narrow-bar";
