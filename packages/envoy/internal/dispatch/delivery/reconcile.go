@@ -64,6 +64,7 @@ type Reconcile struct {
 	parentReadEvery   time.Duration
 	buildCommit       string
 	warnedRuns        map[warnedProductionRun]struct{}
+	backfillCarry     *backfillCarry
 	log               *slog.Logger
 	jobConsumer       *jobConsumerRemoval
 }
@@ -286,7 +287,7 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	recordRead("reconcile pull request heads", headErr)
 	recordRead("reconcile parent pull requests", parentErr)
 	recordRead("close pull requests", closeErr)
-	checksCtx := withFailedJobsListings(ctx)
+	checksCtx := withPassJobsListings(ctx)
 	recordRead("reconcile PR-checks workflow runs", r.reconcileChecksWorkflow(checksCtx, owner, repo, settings, now))
 	r.backfillChecksRuns(checksCtx, owner, repo, settings, now)
 	recordRead("read attribution inputs of stored pull requests", r.reconcileAttributionInputs(ctx))
@@ -691,7 +692,6 @@ func (r *Reconcile) reconcileChecksWorkflow(ctx context.Context, owner, repo str
 			if err == nil {
 				continue
 			}
-			failedJobsListingsOf(ctx).note(run)
 			slog.Warn("dispatch delivery: reconcile run", "repo", repoFull, "run_id", run.RunID, "error", err)
 			failures = append(failures, fmt.Sprintf("run %d: %s", run.RunID, err))
 			windowFailed = true
@@ -742,6 +742,7 @@ func (r *Reconcile) storeListedCheckRun(ctx context.Context, owner, repo, repoFu
 	if reads != nil {
 		reads.read++
 	}
+	passJobsListingsOf(ctx).note(run.RunID)
 	fetchedJobs, whole, err := ListWorkflowRunJobs(ctx, r.clock, r.github, owner, repo, run.RunID)
 	if err != nil {
 		if errors.Is(err, ErrRunNotFound) || errors.Is(err, githubapp.ErrNoInstallation) {
@@ -806,54 +807,48 @@ func attemptOf(run FetchedRun) int {
 	return *run.RunAttempt
 }
 
-// failedJobsListings holds the run attempts that one reconcile pass (runOnce) failed to store from
-// its PR-checks workflow-run listing (reconcileChecksWorkflow), so the backfill of the same pass
-// (backfillCheckWindow) lists none of their jobs again. A run in both the listing's range and the
-// backfill's unfinished window had its jobs listed twice in one pass when the first listing
-// failed: a 500, say, which the client does not ask again, and then the backfill's listing. The
-// pass records no listing progress past a run it failed to store, so its next pass lists the run
-// again, as main's does; the backfill still stores the run itself and skips only its jobs. A run
-// whose jobs the listing stored, or whose listing GitHub answered 404, the backfill treats as main
-// does: its skip list (ListRunIDsSkippingJobs) says whether to list them.
-type failedJobsListings struct {
+// passJobsListings holds the runs whose jobs one reconcile pass (runOnce) asked GitHub for (GET
+// /repos/{owner}/{repo}/actions/runs/{run_id}/jobs, ListWorkflowRunJobs), by run id alone: every
+// listing the pass sent, whatever GitHub answered (jobs, no jobs, 404, 500) and whichever attempt
+// the listed copy named, since the listing asks for the run's latest attempt (filter=latest). A run
+// whose store failed before its listing was sent, at its upsert say, is not one of them. The
+// backfill of the same pass (backfillCheckWindow) lists none of their jobs, so a pass lists a run's
+// jobs once; where main's backfill would have listed them in that pass, this one holds its progress
+// at the run and lists them in a later pass (backfillCarry).
+type passJobsListings struct {
 	mu     sync.Mutex
-	failed map[failedJobsListing]bool
+	listed map[int64]bool
 }
 
-type failedJobsListing struct {
-	runID   int64
-	attempt int
+type passJobsListingsKey struct{}
+
+func withPassJobsListings(ctx context.Context) context.Context {
+	return context.WithValue(ctx, passJobsListingsKey{}, &passJobsListings{listed: map[int64]bool{}})
 }
 
-type failedJobsListingsKey struct{}
-
-func withFailedJobsListings(ctx context.Context) context.Context {
-	return context.WithValue(ctx, failedJobsListingsKey{}, &failedJobsListings{failed: map[failedJobsListing]bool{}})
+// passJobsListingsOf is the pass's passJobsListings, nil outside a pass, where it notes and holds
+// nothing.
+func passJobsListingsOf(ctx context.Context) *passJobsListings {
+	listed, _ := ctx.Value(passJobsListingsKey{}).(*passJobsListings)
+	return listed
 }
 
-// failedJobsListingsOf is the pass's failedJobsListings, nil outside a pass, where it notes and
-// holds nothing.
-func failedJobsListingsOf(ctx context.Context) *failedJobsListings {
-	failed, _ := ctx.Value(failedJobsListingsKey{}).(*failedJobsListings)
-	return failed
-}
-
-func (f *failedJobsListings) note(run FetchedRun) {
-	if f == nil {
+func (p *passJobsListings) note(runID int64) {
+	if p == nil {
 		return
 	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.failed[failedJobsListing{runID: run.RunID, attempt: attemptOf(run)}] = true
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.listed[runID] = true
 }
 
-func (f *failedJobsListings) has(run FetchedRun) bool {
-	if f == nil {
+func (p *passJobsListings) has(runID int64) bool {
+	if p == nil {
 		return false
 	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.failed[failedJobsListing{runID: run.RunID, attempt: attemptOf(run)}]
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.listed[runID]
 }
 
 func mapRunConclusionPtr(raw *string) *DeliveryRunConclusion {

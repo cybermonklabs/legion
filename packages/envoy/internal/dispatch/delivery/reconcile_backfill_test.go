@@ -2,10 +2,13 @@ package delivery
 
 import (
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -713,5 +716,228 @@ func TestTheRegularStepStartsFromThePreviousReleasesProgressWhereItStandsForTheR
 				t.Fatalf("the first pass listed from %v, want %v (resuming the previous release's progress: %t)", since, want, row.resumes)
 			}
 		})
+	}
+}
+
+// checksPass runs the PR-checks part of one reconcile pass at the moment of reconcile's clock, as
+// runOnce does: the workflow-run listing (reconcileChecksWorkflow), then the backfill
+// (backfillChecksRuns), both under the pass's one record of the jobs listings it sent
+// (withPassJobsListings). It answers the listing's error.
+func (r *Reconcile) checksPass(t *testing.T, settings DeliverySettings) error {
+	t.Helper()
+	ctx := withPassJobsListings(t.Context())
+	now := r.clock.Now()
+	err := r.reconcileChecksWorkflow(ctx, "acme", "widgets", settings, now)
+	r.backfillChecksRuns(ctx, "acme", "widgets", settings, now)
+	return err
+}
+
+// backfillJobs answers the jobs listings of runs: each with the next status of answers while any
+// remain, and then 200 with one job, build, finished with success at 2026-09-01T00:05:00Z. It
+// records the run of each listing it answers.
+type backfillJobs struct {
+	t       *testing.T
+	mu      sync.Mutex
+	answers []int
+	runs    []int64
+}
+
+func (j *backfillJobs) list(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		j.t.Errorf("jobs request for run %q: %v", r.PathValue("id"), err)
+	}
+	j.mu.Lock()
+	j.runs = append(j.runs, id)
+	status := http.StatusOK
+	if len(j.answers) > 0 {
+		status, j.answers = j.answers[0], j.answers[1:]
+	}
+	j.mu.Unlock()
+	if status != http.StatusOK {
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(`{"message":"Server Error"}`))
+		return
+	}
+	mustEncode(j.t, w, map[string]any{"total_count": 1, "jobs": []map[string]any{{
+		"name": "build", "conclusion": "success",
+		"started_at": "2026-09-01T00:00:00Z", "completed_at": "2026-09-01T00:05:00Z",
+	}}})
+}
+
+// sent answers the runs of the jobs listings answered since the first before of them.
+func (j *backfillJobs) sent(before int) []int64 {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return slices.Clone(j.runs[before:])
+}
+
+// backfillListings answers the listings of calls (backfillFake.listingCalls) that are the
+// backfill's: those of a window shorter than backfillWindow. The pass's workflow-run listing asks
+// for the whole of its range, nearly BackfillWindow long here.
+func backfillListings(t *testing.T, calls []string) []string {
+	t.Helper()
+	var backfill []string
+	for _, call := range calls {
+		created, _, _ := strings.Cut(call, " page ")
+		since, until, err := parseCreatedWindow(created)
+		if err != nil {
+			t.Fatalf("listing %q: %v", call, err)
+		}
+		if until.Sub(since) < backfillWindow {
+			backfill = append(backfill, call)
+		}
+	}
+	return backfill
+}
+
+// A run whose jobs a pass's workflow-run listing asked GitHub for is one whose jobs the same pass's
+// backfill does not ask for again, and the backfill does not pass over it either: it holds its
+// progress at the run and lists the run's jobs in a later pass. Run 700 was created two minutes
+// after the floor of the first pass's listing (BackfillWindow before the pass), inside the
+// backfill's first window. In the first pass the listing asks for its jobs and GitHub answers 500,
+// which the client does not ask again; the backfill stores nothing from the run on, records its
+// progress through the run's creation, and ends. Five minutes later the floor of the second pass's
+// listing is past the run, so only the backfill can list its jobs. It starts at the run, stores the
+// rest of the first window from the copy it held (backfillCarry) without listing the window again,
+// lists the run's jobs, which GitHub answers, and walks 23 more windows: 24 in all, as each pass of
+// main's backfill does.
+//
+// Exact counts: one jobs listing in each pass; the backfill's listings are the first window in the
+// first pass and the 23 windows after it in the second. Main lists the run's jobs twice in the
+// first pass (the listing's 500, then the backfill) and none in the second. Fails on a backfill
+// that lists the jobs of a run its pass listed (two in the first pass), on one that skips them and
+// records its progress past the run (none in the second pass, and the run's jobs are lost once the
+// listing's floor is past it), and on one that lists the held window again (its second pass lists
+// the window that starts at the run).
+func TestABackfillHoldsAtARunItsPassListedAndListsItsJobsInALaterPass(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	settings := seedDeliverySettings(t, ctx, pool)
+	now := time.Date(2026, 9, 30, 12, 0, 0, 0, time.UTC)
+	floor := now.Add(-BackfillWindow)
+	created := floor.Add(2 * time.Minute)
+	fake := &backfillFake{t: t, runs: []map[string]any{backfillRun(700, created)}, perPage: 10}
+	jobs := &backfillJobs{t: t, answers: []int{http.StatusInternalServerError}}
+	github := newFakeGitHub(t)
+	github.handle(prChecksRunsRoute, fake.list)
+	github.handle("GET /repos/acme/widgets/actions/runs/{id}/jobs", jobs.list)
+	reconcile := NewReconcile(pool, github.newTestClient(), events.NewBroker(), NewAttributor())
+	clk := clocktest.New(now)
+	reconcile.clock = clk
+
+	if err := reconcile.checksPass(t, settings); err == nil {
+		t.Errorf("the first pass's listing answered no error, want the 500 GitHub answered to the jobs listing of run 700")
+	}
+	if got := jobs.sent(0); !slices.Equal(got, []int64{700}) {
+		t.Fatalf("the first pass listed the jobs of runs %v, want run 700's once", got)
+	}
+	if got, want := backfillListings(t, fake.listingCalls()), []string{hourWindow(floor) + " page 1"}; !slices.Equal(got, want) {
+		t.Fatalf("the first pass's backfill listed %v, want only its first window %v, where it holds at run 700", got, want)
+	}
+	if through, _, _ := checksBackfill(t, reconcile); !through.Equal(created) {
+		t.Fatalf("after the first pass the backfill is through %v, want %v, the creation of run 700, whose jobs it did not list", through, created)
+	}
+	if stored, err := ListRunJobs(ctx, pool, "acme/widgets", 700); err != nil || len(stored) != 0 {
+		t.Fatalf("after the first pass run 700 has stored jobs %+v (%v), want none", stored, err)
+	}
+
+	clk.Advance(ReconcileInterval)
+	listingsBefore := len(fake.listingCalls())
+	if err := reconcile.checksPass(t, settings); err != nil {
+		t.Errorf("the second pass's listing: %v", err)
+	}
+	if got := jobs.sent(1); !slices.Equal(got, []int64{700}) {
+		t.Fatalf("the second pass listed the jobs of runs %v, want run 700's once", got)
+	}
+	requireStoredJob(t, ctx, pool, 700, "build", DeliveryJobConclusionSuccess, "2026-09-01T00:05:00Z")
+	var want []string
+	for hour := 1; hour < backfillWindowsPerPass; hour++ {
+		want = append(want, hourWindow(floor.Add(time.Duration(hour)*time.Hour))+" page 1")
+	}
+	if got := backfillListings(t, fake.listingCalls()[listingsBefore:]); !slices.Equal(got, want) {
+		t.Fatalf("the second pass's backfill listed %v, want the %d windows after the first, %v: the rest of the first window from the runs it held",
+			got, len(want), want)
+	}
+	if through, _, _ := checksBackfill(t, reconcile); !through.Equal(floor.Add(backfillWindowsPerPass * time.Hour)) {
+		t.Fatalf("after the second pass the backfill is through %v, want %v", through, floor.Add(backfillWindowsPerPass*time.Hour))
+	}
+}
+
+// A run that a pass's workflow-run listing stored unfinished, so without asking GitHub for its
+// jobs, is not a run whose jobs the pass listed: the pass's backfill, whose listing holds the run
+// finished, lists its jobs in the same pass and records its progress past it, as main's does. Run
+// 710 was created two minutes after the floor of the pass's listing; the listing holds it in
+// progress and the backfill's listing holds it completed. Exact counts: one jobs listing in the
+// pass, and the backfill walks all 24 of its windows. Fails on a pass that records a run as listed
+// before it sends the listing (at the run's upsert, say), where the backfill holds at run 710 and
+// lists no jobs in the pass.
+func TestABackfillListsTheJobsOfARunItsPassListedUnfinished(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	settings := seedDeliverySettings(t, ctx, pool)
+	now := time.Date(2026, 9, 30, 12, 0, 0, 0, time.UTC)
+	floor := now.Add(-BackfillWindow)
+	finished := backfillRun(710, floor.Add(2*time.Minute))
+	unfinished := maps.Clone(finished)
+	unfinished["status"], unfinished["conclusion"] = "in_progress", nil
+	listed := &backfillFake{t: t, runs: []map[string]any{unfinished}, perPage: 10}
+	backfilled := &backfillFake{t: t, runs: []map[string]any{finished}, perPage: 10}
+	var listings atomic.Int32
+	jobs := &backfillJobs{t: t}
+	github := newFakeGitHub(t)
+	github.handle(prChecksRunsRoute, func(w http.ResponseWriter, r *http.Request) {
+		if listings.Add(1) == 1 {
+			listed.list(w, r)
+			return
+		}
+		backfilled.list(w, r)
+	})
+	github.handle("GET /repos/acme/widgets/actions/runs/{id}/jobs", jobs.list)
+	reconcile := NewReconcile(pool, github.newTestClient(), events.NewBroker(), NewAttributor())
+	reconcile.clock = clocktest.New(now)
+
+	if err := reconcile.checksPass(t, settings); err != nil {
+		t.Errorf("the pass's listing: %v", err)
+	}
+	if calls := listed.listingCalls(); len(calls) != 1 || len(backfillListings(t, calls)) != 0 {
+		t.Fatalf("the listing that holds run 710 unfinished answered %v, want the pass's workflow-run listing alone", calls)
+	}
+	if got := jobs.sent(0); !slices.Equal(got, []int64{710}) {
+		t.Fatalf("the pass listed the jobs of runs %v, want run 710's once, by its backfill", got)
+	}
+	requireStoredJob(t, ctx, pool, 710, "build", DeliveryJobConclusionSuccess, "2026-09-01T00:05:00Z")
+	if got := len(backfillListings(t, backfilled.listingCalls())); got != backfillWindowsPerPass {
+		t.Fatalf("the pass's backfill listed %d windows, want %d", got, backfillWindowsPerPass)
+	}
+	if through, _, _ := checksBackfill(t, reconcile); !through.Equal(floor.Add(backfillWindowsPerPass * time.Hour)) {
+		t.Fatalf("after the pass the backfill is through %v, want %v", through, floor.Add(backfillWindowsPerPass*time.Hour))
+	}
+}
+
+// A backfill window whose listing carries one run twice, as a page shift does, lists that run's jobs
+// once: the backfill stores one copy of each run (oneCopyPerRun), after it reads the skip list
+// from every copy. Outside a reconcile pass, so no listing of the pass holds the backfill. Exact
+// count: one jobs listing, of run 800. Fails on a backfill that visits each copy (two listings,
+// since the skip list read before the copies does not see the first copy's jobs).
+func TestABackfillListsTheJobsOfARunItsListingCarriesTwiceOnce(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	seedDeliverySettings(t, ctx, pool)
+	hour := time.Date(2026, 9, 1, 10, 0, 0, 0, time.UTC)
+	run := backfillRun(800, hour.Add(10*time.Minute))
+	fake, github := newBackfillFake(t, []map[string]any{run, run}, 10)
+	reconcile := NewReconcile(pool, github.newTestClient(), events.NewBroker(), NewAttributor())
+	startBackfill(t, reconcile, hour, hour.Add(time.Hour))
+
+	reconcile.backfillChecks(t, hour.Add(time.Hour))
+	if got, want := fake.listingCalls(), []string{hourWindow(hour) + " page 1"}; !slices.Equal(got, want) {
+		t.Fatalf("the backfill listed %v, want %v", got, want)
+	}
+	if got := fake.jobCalls(); !slices.Equal(got, []int64{800}) {
+		t.Fatalf("the backfill listed the jobs of runs %v, want run 800's once", got)
+	}
+	if through, _, _ := checksBackfill(t, reconcile); !through.Equal(hour.Add(time.Hour)) {
+		t.Fatalf("the backfill is through %v, want %v", through, hour.Add(time.Hour))
 	}
 }
