@@ -149,6 +149,7 @@ func TestAPreviousTokenIsLoggedOncePerCallerEveryTenMinutes(t *testing.T) {
 		authenticate := func(path, forwardedFor, userAgent, token string) {
 			t.Helper()
 			request := httptest.NewRequest(http.MethodGet, path, nil)
+			request.Pattern = "GET /api/v1/projects/{key}/artifacts/{slug}"
 			request.RemoteAddr = "192.0.2.4:51000"
 			if forwardedFor != "" {
 				request.Header.Set("X-Forwarded-For", forwardedFor)
@@ -170,14 +171,14 @@ func TestAPreviousTokenIsLoggedOncePerCallerEveryTenMinutes(t *testing.T) {
 		authenticate("/api/v1/whoami", "198.51.100.9, 203.0.113.7", "agent/1", "new-token")
 		lineCount(0, "the first value")
 
-		authenticate("/api/v1/whoami", "198.51.100.9, 203.0.113.7", "agent/1", "old-token")
+		authenticate("/api/v1/projects/ACME/artifacts/quillwort-plan", "198.51.100.9, 203.0.113.7", "agent/1", "old-token")
 		line := lineCount(1, "the second value")[0]
 		for key, want := range map[string]any{
 			"level":      "WARN",
 			"entry":      float64(2),
 			"address":    "203.0.113.7",
 			"user_agent": "agent/1",
-			"path":       "/api/v1/whoami",
+			"path":       "/api/v1/projects/ACME/artifacts/{slug}",
 		} {
 			if line[key] != want {
 				t.Errorf("log line %s = %v, want %v (line %v)", key, line[key], want, line)
@@ -244,7 +245,7 @@ func TestThePreviousTokenLogIsBounded(t *testing.T) {
 		}
 	}
 
-	authenticate(strings.Repeat("u", 1000), "/"+strings.Repeat("p", 1000))
+	authenticate(strings.Repeat("u", 1000), "/"+strings.Repeat("7", 1000))
 	line := logged()[0]
 	if userAgent, path := line["user_agent"].(string), line["path"].(string); len(userAgent) != callerFieldBytes || len(path) != callerFieldBytes {
 		t.Errorf("logged a %d-byte user agent and a %d-byte path, want each cut to %d", len(userAgent), len(path), callerFieldBytes)

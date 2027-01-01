@@ -170,8 +170,10 @@ func QuestionMapSeen(ctx context.Context, q store.Queryer, caller model.Actor, d
 	return meta, viewer, err
 }
 
-func QuestionMapCopies(ctx context.Context, q store.Queryer, who model.Actor, meta QuestionMapMeta) (QuestionMapMeta, error) {
-	return copiedQuestions(ctx, q, &who, meta)
+// QuestionMapCopies reads the questions that the document's blocks were copied from, into the map of the
+// document's own. A source that reads may not see stands as one that no row holds.
+func QuestionMapCopies(ctx context.Context, q store.Queryer, reads model.Viewer, who model.Actor, meta QuestionMapMeta) (QuestionMapMeta, error) {
+	return copiedQuestions(ctx, q, reads, &who, meta)
 }
 
 func QueueQuestionMap(ctx context.Context, b *pgx.Batch, who model.Actor, doc string, cache *QuestionBlocksCache, meta *QuestionMapMeta) {
@@ -187,8 +189,9 @@ func QueueQuestionMap(ctx context.Context, b *pgx.Batch, who model.Actor, doc st
 	})
 }
 
-func QueueQuestionMapCopies(b *pgx.Batch, who model.Actor, meta *QuestionMapMeta) {
-	read, send := copiedQuestionsStatement(context.Background(), nil, &who, *meta)
+// QueueQuestionMapCopies is QuestionMapCopies in a batch.
+func QueueQuestionMapCopies(b *pgx.Batch, reads model.Viewer, who model.Actor, meta *QuestionMapMeta) {
+	read, send := copiedQuestionsStatement(context.Background(), nil, reads, &who, *meta)
 	if !send {
 		return
 	}
@@ -199,12 +202,12 @@ func QueueQuestionMapCopies(b *pgx.Batch, who model.Actor, meta *QuestionMapMeta
 	})
 }
 
-func questionMap(ctx context.Context, q store.Queryer, who *model.Actor, doc string, cache *QuestionBlocksCache) (QuestionMapMeta, error) {
-	meta, err := documentQuestions(ctx, q, who, doc, cache)
+func questionMap(ctx context.Context, q store.Queryer, doc string, cache *QuestionBlocksCache) (QuestionMapMeta, error) {
+	meta, err := documentQuestions(ctx, q, nil, doc, cache)
 	if err != nil {
 		return QuestionMapMeta{}, err
 	}
-	return copiedQuestions(ctx, q, who, meta)
+	return copiedQuestions(ctx, q, *model.ServerViewer, nil, meta)
 }
 
 func documentQuestions(ctx context.Context, q store.Queryer, who *model.Actor, doc string, cache *QuestionBlocksCache) (QuestionMapMeta, error) {
@@ -457,8 +460,8 @@ func (r documentQuestionsRead) scan(row pgx.Row, before ...any) (QuestionMapMeta
 
 var copySourceDocument = `coalesce(` + askDocuments("k") + `)`
 
-func copiedQuestions(ctx context.Context, q store.Queryer, who *model.Actor, meta QuestionMapMeta) (QuestionMapMeta, error) {
-	read, send := copiedQuestionsStatement(ctx, q, who, meta)
+func copiedQuestions(ctx context.Context, q store.Queryer, reads model.Viewer, who *model.Actor, meta QuestionMapMeta) (QuestionMapMeta, error) {
+	read, send := copiedQuestionsStatement(ctx, q, reads, who, meta)
 	if !send {
 		return meta, nil
 	}
@@ -479,7 +482,7 @@ func (r *copiedQuestionsRead) query(ctx context.Context, q store.Queryer, sql st
 	}
 }
 
-func copiedQuestionsStatement(ctx context.Context, q store.Queryer, who *model.Actor, meta QuestionMapMeta) (copiedQuestionsRead, bool) {
+func copiedQuestionsStatement(ctx context.Context, q store.Queryer, reads model.Viewer, who *model.Actor, meta QuestionMapMeta) (copiedQuestionsRead, bool) {
 	if len(meta.pendingCopies) == 0 {
 		return copiedQuestionsRead{}, false
 	}
@@ -491,6 +494,11 @@ func copiedQuestionsStatement(ctx context.Context, q store.Queryer, who *model.A
 	askVisible := args.visible(who, "ask", `k.id::text`)
 	docVisible := args.visible(who, "artifact", `a.ref_key`)
 	sourceIDs := args.param(sources)
+	seen := ""
+	if !access.SeesEveryRow(reads) {
+		viewer := args.viewer(reads)
+		seen = ` and ` + access.ItemClause("k", viewer) + ` and (a.id is null or ` + access.DocumentClause("a", viewer) + `)`
+	}
 	var read copiedQuestionsRead
 	read.query(ctx, q, `
 		select k.id::text,
@@ -503,7 +511,7 @@ func copiedQuestionsStatement(ctx context.Context, q store.Queryer, who *model.A
 		       `+docVisible+`
 		from asks k
 		left join artifacts a on a.id = `+copySourceDocument+`
-		where k.id = any(`+sourceIDs+`::uuid[])`, args.values)
+		where k.id = any(`+sourceIDs+`::uuid[])`+seen, args.values)
 	return read, true
 }
 

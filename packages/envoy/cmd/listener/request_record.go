@@ -49,6 +49,7 @@ const (
 	outcomeEarlierAttemptInProcess requestOutcome = "earlier_attempt_in_process"
 	outcomeSubjectNotDeployed      requestOutcome = "subject_not_deployed"
 	outcomeListenerStopping        requestOutcome = "listener_stopping"
+	outcomeRoleMessageEnded        requestOutcome = "role_message_ended"
 )
 
 const (

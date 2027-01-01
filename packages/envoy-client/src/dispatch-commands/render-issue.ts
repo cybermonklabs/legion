@@ -36,6 +36,7 @@ import { humanEditHead } from "../human-edit";
 import { nodeChangeHead } from "../node-change";
 import { LEFT_OUT, leftOutAt, orLeftOut, type ReadCut } from "./as-of";
 import { approvalLine, documentListLines } from "./document-targets";
+import { indexOwedLines } from "./index-owed";
 import { linkFor } from "./links";
 import {
   type EdgeDirection,
@@ -405,6 +406,12 @@ function summaryRows(
   issueKey: string
 ): ReferenceRows {
   const deliberate = links.deliberate ?? [];
+  if (links.mentions === null) {
+    return {
+      rows: deliberate,
+      cut: `- mentions: not read, the whole list took too long. A mention can join a node listed here too. This command reads the nodes that only a mention joins, under the same time limit, so it can fail too: ${mentionsCommand(issueKey, direction, 0)}`,
+    };
+  }
   const items = links.mentions.items ?? [];
   const { total } = links.mentions;
   if (items.length < total) {
@@ -527,7 +534,10 @@ export function issueSummary(
       : [`Spec ${specApproval.replace(/^Approval/, "approval")}`]),
     ...(typeof coverage === "string"
       ? [`Coverage: ${coverage}`]
-      : (coverage.gaps ?? []).map((gap) => `Coverage: ${gap}`)),
+      : [
+          ...(coverage.gaps ?? []).map((gap) => `Coverage: ${gap}`),
+          ...indexOwedLines(coverage.index_owed),
+        ]),
     "External links:",
     ...(links.length === 0
       ? ["- none"]

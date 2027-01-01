@@ -12,6 +12,7 @@ Pass the function itself to `storetest.WaitForQueuedBehind`, which waits for the
 A test that reads the locks itself calls the function at each look, never once before the request.
 Its second return value is true when the request answers before it queues.
 When it is true, fail the test, even when the answer has the expected status.
+`apitest.StartBehind` does so for a request that uses more than one connection: it watches each one that the request has used.
 
 The other `storetest` helpers that read a lock wait name their backends too:
 
