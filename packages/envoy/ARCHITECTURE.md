@@ -338,11 +338,16 @@ The four share one module, which pins their dependency versions, and one image; 
   A message that a listener handed over is judged by the name that it was first published on too, and one that does not tell that name goes only to a session that may see every project.
   `logread` reads the log in order, `copywrite` writes the conditional copies, and `state` keeps the rows, marks, places, claims, notes and loss values and says what a list entry changes in a row.
   `owner` claims the slices of one process and ends those of a dead one, and `followers` answers who follows a topic.
+  `slice` runs one slice under one claim: what a takeover reads and proves before the first copy, then the copies, the rows and the log place.
+  `look` says whether the log and the mailboxes still hold what fan-out knows from its own work, and `signkey` judges the note with which a confirmed loss stops every slice.
+  `oldlog` gives the sessions that are behind their mail, beside the slice's main reading.
+  `notice` wakes absent sessions, and `metrics` serves how late each slice is and why one stands still.
   No program runs these packages yet.
   Copies of one session stay ordered while unrelated sessions proceed independently.
   A higher number in a mailbox never proves that a message was served: only the message's own copy for that stay does, under whatever log identity it stands, or a gap of the same stay and log that covers it.
   A `project_removed` word is proved by its own id alone, and one that is missing is written behind whatever stands, so the newest entry of a mailbox can name a lower number than an earlier one.
-  A copy that the server refuses for good, or whose mailbox cannot be read, holds its session: nothing more is written for it until the caller has established its state again.
+  A copy that the server refuses for good holds its session: nothing more is written for it until the caller has established its state again.
+  A newest entry that stands and that nobody can read holds nothing: the next copy goes behind it, and a gap tells the session.
   Once an entry of another log stands in a mailbox, a process writes behind it only while the session is still its own, because two log identities do not say which log is the later one.
   Its test harness replays eight slices, each under its own owner claim, without a service shell; the full-day pace proof runs separately under measured CPU and memory limits.
 
