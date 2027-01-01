@@ -10,7 +10,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
@@ -68,13 +67,6 @@ func (s *Server) QueueUndelivered(ctx context.Context, tx pgx.Tx, end rolesend.E
 		Began: sent.began, Stopped: sent.stopped, Reason: end.Known.Why,
 	}
 	if roleOfAnotherProject(end.Role, sent.project) {
-		hidden, err := roleHiddenFromASender(ctx, tx, end)
-		switch {
-		case err != nil:
-			return nil, fmt.Errorf("read who sent what was undelivered to role %s: %w", end.Role, err)
-		case hidden:
-			return untold(slog.LevelWarn, "one who sent it may not see a project of the role")
-		}
 		told.Role = ""
 		if !end.Known.Own {
 			told.Reason = ""
@@ -102,30 +94,6 @@ func (s *Server) QueueUndelivered(ctx context.Context, tx pgx.Tx, end rolesend.E
 // once for everybody who reads its issue or document, and some of them may not see the other project.
 func roleOfAnotherProject(role, project string) bool {
 	return slices.ContainsFunc(legionclaim.RoleProjects(role), func(named string) bool { return named != project })
-}
-
-// roleHiddenFromASender says whether somebody who wrote what was sent, or who asked for one of its ended attempts, may not see a
-// project that the role's name gives. A comment about the delivery would tell them whether anybody holds the role
-// (access.ReadsDelivery).
-func roleHiddenFromASender(ctx context.Context, tx pgx.Tx, end rolesend.End) (bool, error) {
-	rows, err := tx.Query(ctx, undeliveredSendersQuery, end.EventID, end.Post.Kind, end.Post.ID, "role:"+end.Role, end.Attempts)
-	if err != nil {
-		return false, err
-	}
-	senders, err := pgx.CollectRows(rows, pgx.RowTo[model.Actor])
-	if err != nil {
-		return false, err
-	}
-	for _, sender := range senders {
-		viewer, err := access.RecordedViewer(ctx, tx, sender)
-		if err != nil {
-			return false, err
-		}
-		if !access.ReadsDelivery(viewer, "role:"+end.Role, "") {
-			return true, nil
-		}
-	}
-	return false, nil
 }
 
 func readUndelivered(ctx context.Context, tx pgx.Tx, end rolesend.End) (sent undeliveredSend, owed bool, err error) {

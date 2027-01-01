@@ -5,8 +5,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
@@ -118,7 +116,7 @@ type PersonNodes struct {
 	Offset int          `json:"offset"`
 }
 
-var personSessions = `
+var personNodeTies = `
 	with recursive sessions(session, asserted) as (
 		(select t.from_id, t.asserted from graph_tuples t
 		where ` + core.PersonNodeProof + `
@@ -129,31 +127,18 @@ var personSessions = `
 			where ` + core.PersonNodeProof + ` and t.from_id > sessions.session
 			order by t.from_id, t.seq desc limit 1
 		) later
-	)`
-
-var personSessionsQuery = personSessions + ` select session from sessions where asserted`
-
-// personNodeTies reads the nodes that the person wrote and those that were delivered to one of their sessions: of every
-// session of theirs or, where sessions names a parameter, of those that it lists.
-func personNodeTies(sessions string) string {
-	before, deliveredTo := personSessions+`, `, `array(select session from sessions where asserted)`
-	if sessions != "" {
-		before, deliveredTo = `
-	with `, sessions+`::text[]`
-	}
-	return before + `ties as (
+	), ties as (
 		select from_kind, from_id, '` + graphstore.TupleAuthoredBy + `'::text as relation from (
 			` + graphstore.CurrentTupleRead(`t.from_kind, t.from_id`, `t.from_kind, t.from_id, t.asserted`,
-		`t.to_kind = '`+graphstore.KindPerson+`' and t.to_id = $1 and t.kind = '`+graphstore.TupleAuthoredBy+`'`) + `
+	`t.to_kind = '`+graphstore.KindPerson+`' and t.to_id = $1 and t.kind = '`+graphstore.TupleAuthoredBy+`'`) + `
 		) current where asserted
 		union all
 		select from_kind, from_id, '` + graphstore.TupleDeliveredTo + `' from (
 			` + graphstore.CurrentTupleRead(`t.to_id, t.from_kind, t.from_id`, `t.from_kind, t.from_id, t.asserted`,
-		`t.to_kind = '`+graphstore.KindSession+`' and t.kind = '`+graphstore.TupleDeliveredTo+`'
-			  and t.to_id = any(`+deliveredTo+`)`) + `
+	`t.to_kind = '`+graphstore.KindSession+`' and t.kind = '`+graphstore.TupleDeliveredTo+`'
+			  and t.to_id = any(array(select session from sessions where asserted))`) + `
 		) current where asserted
 	)`
-}
 
 const personNodeNotGone = refs.StoredState + ` is distinct from '` + graphstore.StateGone + `'`
 
@@ -166,9 +151,8 @@ var personPageShownQuery, personPageShownHidingQuery = personPageShown(false), p
 // message go by their own row, since the node of a direct message doesn't name the session that wrote it. The node of any
 // other kind stores all that its own rule asks for.
 func personPageShown(hides bool) string {
-	sight, sessions := "", ""
+	sight := ""
 	if hides {
-		sessions = "$4"
 		sight = `
 		  and (case tie.from_kind
 		    when '` + graphstore.KindComment + `'
@@ -180,7 +164,7 @@ func personPageShown(hides bool) string {
 		      and (` + graphstore.AddressKindSQL("n.kind", "n.id") + ` not in (` + store.QuoteLiterals(refs.StandingKinds()) + `)
 		        or ` + access.IssueProjectClause(refs.StandingIssueSQL("n.kind", "n.id", "$3"), "$3") + `)) end)`
 	}
-	return personNodeTies(sessions) + `
+	return personNodeTies + `
 	select exists (
 		select 1 from graph_nodes
 		where kind = '` + graphstore.KindPerson + `' and id = $1 and state <> '` + graphstore.StateGone + `'
@@ -199,15 +183,14 @@ var (
 )
 
 func personNodesShowing(hides bool) string {
-	body, commentSight, nodeSight, issueSight, sessions := "c.body", "", "", "", ""
+	body, commentSight, nodeSight, issueSight := "c.body", "", "", ""
 	if hides {
-		sessions = "$7"
 		body = refs.StatusCommentBodySQL("c.body", "c.author", "$6")
 		commentSight = " and " + access.ItemClause("c", "$6")
 		nodeSight = " and " + access.StoreNodeClause("n", "$6")
 		issueSight = " and " + access.IssueProjectClause("stored.issue_key", "$6")
 	}
-	return personNodeTies(sessions) + `, unlike as (
+	return personNodeTies + `, unlike as (
 		` + refs.UnlikeComments("$2") + `
 	), written as (
 		select c.id::text as id, c.created_at, c.issue_key, c.artifact_id
@@ -320,15 +303,9 @@ func (s *Server) ReadPersonNodes(ctx context.Context, caller, credential model.A
 	}
 	defer tx.Rollback(ctx)
 	response := PersonNodes{Person: login, Rows: []PersonNode{}, Limit: limit, Offset: offset}
-	query, isShown := personNodesQuery, personPageShownQuery
-	asked, listed := []any{login, seen}, []any{login, seen, limit, offset, projects, viewer}
+	query, isShown, asked := personNodesQuery, personPageShownQuery, []any{login, seen}
 	if !access.SeesEveryRow(*reader.Viewer) {
-		sessions, err := s.seenSessionsOfPerson(ctx, tx, login, *reader.Viewer)
-		if err != nil {
-			return PersonNodes{}, false, err
-		}
-		query, isShown = personNodesHidingQuery, personPageShownHidingQuery
-		asked, listed = append(asked, viewer, sessions), append(listed, sessions)
+		query, isShown, asked = personNodesHidingQuery, personPageShownHidingQuery, append(asked, viewer)
 	}
 	var shown bool
 	stop := core.AuthTimeOf(ctx).Span()
@@ -341,7 +318,7 @@ func (s *Server) ReadPersonNodes(ctx context.Context, caller, credential model.A
 		return response, login == caller.ID, nil
 	}
 	s.Hooks.BeforePersonPageRows()
-	rows, err := tx.Query(ctx, query, listed...)
+	rows, err := tx.Query(ctx, query, login, seen, limit, offset, projects, viewer)
 	if err != nil {
 		return PersonNodes{}, false, err
 	}
@@ -376,23 +353,6 @@ func (s *Server) ReadPersonNodes(ctx context.Context, caller, credential model.A
 		response.Rows = append(response.Rows, row)
 	}
 	return response, true, rows.Err()
-}
-
-func (s *Server) seenSessionsOfPerson(ctx context.Context, tx pgx.Tx, login string, viewer model.Viewer) ([]string, error) {
-	defer core.AuthTimeOf(ctx).Span()()
-	rows, err := tx.Query(ctx, personSessionsQuery, login)
-	if err != nil {
-		return nil, fmt.Errorf("query the sessions of a person: %w", err)
-	}
-	sessions, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return nil, fmt.Errorf("read the sessions of a person: %w", err)
-	}
-	seen, err := s.ProjectVisibleSessions(ctx, tx, sessions, viewer)
-	if err != nil {
-		return nil, err
-	}
-	return slices.DeleteFunc(sessions, func(session string) bool { return !seen[session] }), nil
 }
 
 func PersonNodeTitleTrees(rows []PersonNode, trees bool) {

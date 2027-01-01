@@ -23,20 +23,11 @@ var githubAuthorityActions = map[string][]string{
 	GitHubAuthorityKindAuthorization:            {"revoked"},
 }
 
-var githubAuthorityGrantActions = map[string][]string{
-	GitHubAuthorityKindInstallation:             {"created", "new_permissions_accepted", "unsuspend"},
-	GitHubAuthorityKindInstallationRepositories: {"added"},
-}
-
 func IsGitHubAuthorityKind(kind string) bool {
 	_, known := githubAuthorityActions[kind]
 	return known
 }
 
-// GitHubAuthorityEvent is a decoded authority envelope. RepositoryIDs are the repositories that
-// the delivery lists; an installation delivery that lists none (GitHub's suspend and unsuspend
-// examples list none) names only its installation. EveryRepository is true where the list was
-// past one envelope field, and then the event names every repository of the installation.
 type GitHubAuthorityEvent struct {
 	Kind            string
 	Action          string
@@ -47,22 +38,11 @@ type GitHubAuthorityEvent struct {
 	GitHubUserID    int64
 }
 
-// Grants reports whether the event gives the App authority rather than ending or changing it: an
-// installation created, its new permissions accepted or its suspension lifted, or repositories
-// added to an installation (repositories_added). The listener publishes none of these actions.
-func (e GitHubAuthorityEvent) Grants() bool {
-	return slices.Contains(githubAuthorityGrantActions[e.Kind], e.Action)
-}
-
 func githubAuthorityPayload(event, repo string, body map[string]any) map[string]string {
 	action := stringValue(body["action"])
 	if !slices.Contains(githubAuthorityActions[event], action) {
 		return nil
 	}
-	return githubAuthorityFields(event, action, repo, body)
-}
-
-func githubAuthorityFields(event, action, repo string, body map[string]any) map[string]string {
 	data := map[string]string{"kind": event, "action": action, "installation_id": githubAuthorityID(nested(body, "installation", "id"))}
 	switch event {
 	case GitHubAuthorityKindRepository:
@@ -80,9 +60,6 @@ func githubAuthorityFields(event, action, repo string, body map[string]any) map[
 		listed := "repositories"
 		if event == GitHubAuthorityKindInstallationRepositories {
 			listed = "repositories_removed"
-			if action == "added" {
-				listed = "repositories_added"
-			}
 		}
 		repositories := sliceValue(body[listed])
 		var ids strings.Builder

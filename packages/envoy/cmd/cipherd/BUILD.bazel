@@ -214,11 +214,7 @@ _CONNECTION_CUT_LIVE_TESTS = [
     "TestNothingFromAfterTheEndReachesASessionOnAServerThatIsCutOff",
 ]
 
-_ENDED_RIGHTS_LIVE_TESTS = [
-    "TestARevokedRightIsCutWithinTenSeconds",
-    "TestAReadThatHangsHoldsUpNoOtherService",
-    "TestServicesThatSignInAtTheSameMomentAreAllLetIn",
-]
+_ENDED_RIGHTS_LIVE_TESTS = ["TestARevokedRightIsCutWithinTenSeconds"]
 
 _FROZEN_SERVER_LIVE_TESTS = [
     "TestAServerThatStandsStillKeepsTheEndOpenAndCutsOnceItGoesOn",
@@ -539,7 +535,6 @@ go_test(
         "session_paths_typescript_live_test.go",
         "session_reread_test.go",
         "session_wake_test.go",
-        "sign_ins_together_live_test.go",
         "signin_off_test.go",
         "signin_status_test.go",
         "stored_sessions_test.go",

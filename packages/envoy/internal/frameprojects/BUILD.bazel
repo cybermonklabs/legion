@@ -10,7 +10,6 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/contracts",
-        "//packages/envoy/internal/legionclaim",
         "//packages/envoy/internal/roleframe",
     ],
 )

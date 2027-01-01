@@ -46,7 +46,7 @@ func (s *server) writeWithoutHiddenAgents(answer *originWriter, r *http.Request,
 	ctx, header := r.Context(), answer.Header()
 	body, err := s.withoutHiddenOrigins(ctx, header, answer.held.Bytes())
 	if err == nil && deliveries {
-		body, err = s.withoutHiddenDeliveries(ctx, header, body)
+		body, err = s.withoutHiddenReasons(ctx, header, body)
 	}
 	if err != nil {
 		header.Del("Content-Length")

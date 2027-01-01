@@ -143,9 +143,7 @@ var (
 
 var childEventFeedDescription = " A child event (" + strings.Join(contracts.DispatchChildEventTypes(), ", ") +
 	") of a child whose project the caller cannot see is a row of type " + contracts.DispatchWithheldEvent + ": it keeps the event's id, seq and time, its payload is empty, " +
-	"and its actor is the same on each such row. The limit counts it. An event that tells what became of a delivery (" +
-	strings.Join(contracts.DispatchReceiptEventTypes(), ", ") + ") to a role of a project that the caller cannot see is such a row too, unless the delivery reached the caller. " +
-	"The ETag for a present read also depends on the projects the caller sees."
+	"and its actor is the same on each such row. The limit counts it. The ETag for a present read also depends on the projects the caller sees."
 
 func eventScopeEvidence(alias string) string {
 	return `concat_ws('|', ` + refs.ScopeEvidenceByKind(core.EventSourceKind(alias), store.CastableUUID(alias+`.payload->>'id'`)) +
