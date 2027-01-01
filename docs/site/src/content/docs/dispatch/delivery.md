@@ -20,7 +20,7 @@ The five-minute reconcile does the work of each kept delivery: a pull request's 
 Only a deploy run and a merge's row of this record need the settings, so without settings the reconcile does the rest, and a kept deploy run waits.
 While the settings cannot be read, or the App has no access to the deploy repository, the reconcile stores the head of each kept pull request's event, and a merge waits for its row of this record.
 A merge of the deploy repository by a population author that has neither the `task` nor the `non-task` label is saved at once when only the label is missing.
-If its head row or the CI of its head cannot be stored either, the delivery goes back to NATS first.
+If its head row cannot be stored either, the delivery goes back to NATS first.
 An event that the merge window cannot apply is parked, for a repair that reads from GitHub what it names, only once the rest of its delivery has its last answer: if another part goes back, nothing is parked.
 If the park fails, the delivery goes back too, however often it has come.
 The reconcile retries an unlabeled merge until it has one of the labels, and stores it when the label is `non-task`.
@@ -133,6 +133,7 @@ contains it, whenever that pull request merged and whatever the query.
 `GET /ws/live` is the one websocket each browser tab keeps open for all of its live views.
 A signed-in person's upgrade must carry a nonempty `web_build` query parameter; otherwise Dispatch refuses it before upgrading with HTTP 400 `WEB_BUILD_REQUIRED`.
 The browser supplies its build; a signed-in probe may use `web_build=dev`.
+The browser also names itself and its tab in `web_browser` and `web_tab`, which the access log shows and no rule reads.
 The shared agent bearer, personal `dsp_` tokens, broker-issued DPoP session tokens and Kubernetes service tokens do not need that parameter.
 Browser cookies are not exempt.
 Only a person may subscribe to an agent conversation.
@@ -197,13 +198,20 @@ project goes only to those who see the project.
 While a project is private, and for a limited member at any time, an events view leaves out what its
 reader may not see, in the replay as well. An event needs a reader who sees its project, and also the
 project of the second issue that a child or check-result event names. An event of a conversation with
-an agent needs a reader who may read that agent's conversation. A `user_agent_state.updated` needs a
+an agent needs a reader who may read that agent's conversation. An event that tells what became of a
+delivery to a role (`comment.delivery`, `message.delivery`, `message.accepted`, `message.withdrawn`)
+needs a reader who sees each project that the role's name gives, or the session that the delivery
+reached. A `user_agent_state.updated` needs a
 reader who sees the agent. The person who made the mark also gets it at their own sign-in, and their
 agents get it only as any other reader does. A limited member gets a `user_state.updated` or a
 `user_thread_state.updated` only for their own mark. Every full member gets `priority.updated`, and
 everybody gets `github_repository.invalidated`. Any other event of no project goes only to a full
 member who sees every project, and so do `role.undelivered` and an event of a type for which Dispatch
 has no rule yet. An event that is left out does not make a replay incomplete.
+
+No events view sends a `controller.feed` event, to any reader, live or in a replay: Dispatch sends
+each one only to the controller role of its project, and the event log (`GET /api/v1/events/log`,
+`GET /api/v2/events`) leaves them out too. They do not count toward a replay's bounds.
 
 An agent whose conversation the reader may not read answers as one that does not exist: a `responder`
 that is not `responding`, and no history. A token sees a private project only where its list names it,

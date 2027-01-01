@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 )
 
 var RoutePostV1ProjectsKeyArtifactsSlugEdits = core.DeclareRoute(core.RouteDecl{
@@ -19,13 +20,13 @@ var RoutePostV1ProjectsKeyArtifactsSlugEdits = core.DeclareRoute(core.RouteDecl{
 		"update rebuilds the stored history and applies the edit, or is 413 CAP_EXCEEDED. An unanswered or " +
 		"refused room question returns 409 DOCUMENT_LIVE. These refusals give the cause and the next step " +
 		"and write nothing, as POST /api/v1/artifacts/{id}/edits answers them.",
-	Handler:       (*core.Server).EditArtifact,
+	Handler:       func(s *core.Server, w http.ResponseWriter, r *http.Request) { Of(s).EditArtifact(w, r) },
 	Successor:     core.DeletedFor(http.MethodPost, "/artifacts/{id}/edits"),
 	WriteClass:    core.ScopeProjectForAPI,
 	WritesContent: true,
 	Shape: core.RouteShape{
-		Status: http.StatusOK, Response: core.EditArtifactResponse{}, Request: core.EditArtifactInput{},
-		Advice: core.DocumentWriteAdvice{},
+		Status: http.StatusOK, Response: EditArtifactResponse{}, Request: documentkit.EditArtifactInput{},
+		Advice: DocumentWriteAdvice{},
 		Refusals: []core.RouteAnswer{
 			{Status: http.StatusConflict, Body: core.EditPreconditionError{}},
 			{Status: http.StatusConflict, Body: core.EditLostError{}},

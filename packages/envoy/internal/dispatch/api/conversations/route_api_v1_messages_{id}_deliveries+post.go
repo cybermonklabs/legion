@@ -14,8 +14,8 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Caller:      core.CallerRule{Kind: core.CallerSignedInForAPI},
 	Sight:       core.SightPathForAPI,
 	Description: "Retry delivering a targeted message; answers 201 with the attempt as the relay settled it within a second, or pending.",
-	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
-		(&Server{Server: apiMoveServer}).createDelivery(arg0, arg1)
+	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&Server{Server: s}).createDelivery(arg0, arg1)
 	},
 	GoingExempt: core.GoingWriteNoToolYet,
 	Successor:   core.SuccessorIs(http.MethodPost, "/messages/{id}/deliveries"),

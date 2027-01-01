@@ -2,11 +2,10 @@ package store
 
 import (
 	"context"
-	"errors"
 	"testing"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -126,8 +125,7 @@ func TestDottedFieldResolutionKeepsThePrepareBoundary(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = control.Prepare(ctx, "held_field_control", transactionSQL)
-	var pgErr *pgconn.PgError
-	if !errors.As(err, &pgErr) || pgErr.Code != "57014" {
+	if !ReadSQLState(err).Is(pgerrcode.QueryCanceled) {
 		_ = control.Close(ctx)
 		t.Fatalf("the held composite must cut an unlifted cold prepare with 57014: %v", err)
 	}
@@ -148,7 +146,7 @@ func TestDottedFieldResolutionKeepsThePrepareBoundary(t *testing.T) {
 	pid := conn.Conn().PgConn().PID()
 	wire.reset()
 	err = ExecSessionLockWait(ctx, conn.Conn(), sessionSQL)
-	if sent := wire.snapshot(); err == nil || errors.As(err, &pgErr) || len(sent) != 0 || conn.Conn().IsClosed() {
+	if sent := wire.snapshot(); err == nil || ReadSQLState(err).PgError() != nil || len(sent) != 0 || conn.Conn().IsClosed() {
 		t.Fatalf("the unknown field must refuse before send and preserve its session: error=%v, closed=%t, wire=%x", err, conn.Conn().IsClosed(), sent)
 	}
 	var still uint32

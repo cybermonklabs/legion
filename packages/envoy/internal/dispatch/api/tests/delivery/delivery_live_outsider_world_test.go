@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -127,7 +128,7 @@ func newOutsiderViewWorldOn(t *testing.T, database *store.Store) *outsiderViewWo
 		{number: 9073, ago: 7 * time.Hour, title: "feat: wombat import", branch: "legion/wombat-import", head: world.vault},
 		{number: 9074, ago: 6 * time.Hour, title: "feat: tapir index", delivered: world.vault},
 		{number: 9075, ago: 5 * time.Hour, title: "feat: fig repair", delivered: fig, head: fig},
-		{number: 9077, ago: 3 * time.Hour, title: "chore: kiwi bump"},
+		{number: 9077, ago: 3 * time.Hour, title: "chore: kiwi bump", branch: "kiwi-bump"},
 		{number: 9078, ago: 10 * time.Hour, title: "feat: serval audit", delivered: world.vault, head: world.plum},
 		{number: 9079, ago: 11 * time.Hour, title: "feat: dingo audit", delivered: world.plum, head: world.vault},
 		{number: 9080, ago: 12 * time.Hour, title: "fix: the tayra wording of " + world.vault, delivered: world.plum, head: world.plum},
@@ -200,7 +201,7 @@ func (world *outsiderViewWorld) file(t *testing.T, project, title string, fields
 
 func (world *outsiderViewWorld) entitle(t *testing.T, project, session, title string) {
 	t.Helper()
-	testserver.AppendHubEvent(t, world.hub, core.OwnerEventForTest(core.ProjectOwnerForTest(project), "user_state.updated",
+	testserver.AppendHubEvent(t, world.hub, core.OwnerEventForTest(issuekit.ProjectOwnerForTest(project), "user_state.updated",
 		model.Actor{Kind: "session", ID: session, Origin: &model.ActorOrigin{SessionTitle: title}}, model.UserStateEventPayload{}))
 }
 

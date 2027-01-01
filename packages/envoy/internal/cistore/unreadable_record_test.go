@@ -55,7 +55,7 @@ var listedRecordReads = []listedRecordRead{
 		return heldAs(carriage.Carried), err
 	}},
 	{"Writer.recordOtherSpellings", "", func(ctx context.Context, _ *Reader, writer *Writer, h head) (string, error) {
-		return "", writer.recordOtherSpellings(ctx, State{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}.head(), nil)
+		return "", writer.recordOtherSpellings(ctx, State{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}.head(), HeadListing{})
 	}},
 	{"Store.recordsOnLeader", "held", func(ctx context.Context, _ *Reader, writer *Writer, h head) (string, error) {
 		heads, unread, err := writer.store.recordsOnLeader(ctx, writer.store.newBucketReads(), h.owner, h.repo, h.sha)
@@ -356,7 +356,7 @@ func TestTheReadsOfOneCallerShareTheSecondOfQuestions(t *testing.T) {
 	if got := asked.Swap(0); got > 100 {
 		t.Errorf("the %d tries of recordsOnLeader asked %d questions, want one second of them and two for each try", pendingJobsAttempts, got)
 	}
-	if _, err := writer.RecordHeadRuns(ctx, contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}, []contracts.CIObservation{h.check("build", 971, "completed", "success", "2026-12-01T09:00:00Z")}); !errors.Is(err, bus.ErrNotFromLeader) {
+	if _, err := writer.RecordHeadRuns(ctx, contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}, HeadListing{Runs: []contracts.CIObservation{h.check("build", 971, "completed", "success", "2026-12-01T09:00:00Z")}}); !errors.Is(err, bus.ErrNotFromLeader) {
 		t.Errorf("RecordHeadRuns answers %v, want bus.ErrNotFromLeader from the list of the head's other records", err)
 	}
 	if got := asked.Swap(0); got > 25+3+pendingJobsAttempts {

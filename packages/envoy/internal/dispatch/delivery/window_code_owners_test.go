@@ -1345,10 +1345,9 @@ func checkCodeOwnersAfterBaseInvalidation(t *testing.T, why string) {
 	}
 	rules := mergewindow.ReviewRules{Approvals: 1, CodeOwners: true}
 	if why == "uncertain base" {
-		wrote, err := markWindowLostBaseMove(t.Context(), r.pool, repo, "main", before)
-		if err != nil || !wrote {
-			t.Fatalf("record the first uncertain base: wrote=%t, err=%v", wrote, err)
-		}
+		// A move the repair pass finds is a confirmed rewrite, so the uncertain move is the mark a push
+		// without a force flag leaves.
+		markWindowMove(t, r, true, nil)
 		codeOwnersPass(t, r)
 		initial = codeOwnersPass(t, r)
 		if _, err := r.pool.Exec(t.Context(), `
@@ -1452,10 +1451,7 @@ func checkCodeOwnersAfterBaseInvalidation(t *testing.T, why string) {
 			t.Fatal(err)
 		}
 	case "uncertain base":
-		wrote, err := markWindowLostBaseMove(t.Context(), r.pool, repo, "main", before)
-		if err != nil || !wrote {
-			t.Fatalf("record an uncertain base: wrote=%t, err=%v", wrote, err)
-		}
+		markWindowMove(t, r, true, nil)
 	}
 	var metadataUpdatedAt time.Time
 	if err := r.pool.QueryRow(t.Context(), `select clock_timestamp()`).Scan(&metadataUpdatedAt); err != nil {
@@ -1634,9 +1630,6 @@ func TestBootstrapSharesARequestBudgetBetweenPassAndApprovalRefresh(t *testing.T
 	}
 	codeOwnersPass(t, r)
 	migrateSavedWindowLists(t, r.pool)
-	if _, err := RecordWindowEnvelope(ctx, r.pool, []string{repo}, `{"kind":"push","repo":"acme/widgets","ref":"refs/heads/main","forced":"true","after":"replacement"}`); err != nil {
-		t.Fatal(err)
-	}
 	pageFiles := make([]any, 2000)
 	for i := range pageFiles {
 		pageFiles[i] = file(fmt.Sprintf("docs/file-%d", i), "")
@@ -1815,7 +1808,7 @@ func migrateSavedWindowLists(t *testing.T, pool *store.Pool) {
 		drop view merge_window_current_file_lists;
 		drop table merge_window_base_force_pushes;
 		drop table if exists merge_window_file_bootstrap_budget;
-		delete from schema_migrations where version = 20261222175400`); err != nil {
+		delete from schema_migrations where version in (20261222175400, 20261230194435)`); err != nil {
 		t.Fatal(err)
 	}
 	if err := storetest.WithTestDeadline(t, &store.Store{Pool: pool}).Migrate(t.Context()); err != nil {

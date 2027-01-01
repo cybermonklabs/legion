@@ -59,7 +59,10 @@ func (h *DeliveryHub) applyFreshness(g *hubGeneration, row deliveryFreshnessRow)
 	now := h.Clock.Now()
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.hearFreshnessLocked(g, row, now)
+	g.fresh.lastEventAt, g.fresh.lastReconcileAt, g.fresh.lastError = row.LastEventAt, row.LastReconcileAt, row.LastError
+	g.heard++
+	h.judgeLocked(g, now, false)
+	Signal(g.wakeWork)
 }
 
 func (h *DeliveryHub) readFreshness(g *hubGeneration) {
@@ -68,7 +71,7 @@ func (h *DeliveryHub) readFreshness(g *hubGeneration) {
 		return
 	}
 	if err != nil {
-		h.retryRead(g, "dispatch: delivery live hub could not read the freshness row; retrying", err, func(heard *hubHeard) { heard.freshnessRow = true })
+		h.retryRead(g, "dispatch: delivery live hub could not read the freshness row; retrying", err, &g.inbox.heard.freshnessRow)
 		return
 	}
 	if g.inbox.holdsErrorFreeRow() {
@@ -77,13 +80,6 @@ func (h *DeliveryHub) readFreshness(g *hubGeneration) {
 	h.applyFreshness(g, deliveryFreshnessRow{
 		LastEventAt: settings.LastEventAt, LastReconcileAt: settings.LastReconcileAt, LastError: settings.LastError,
 	})
-}
-
-func (h *DeliveryHub) hearFreshnessLocked(g *hubGeneration, row deliveryFreshnessRow, now time.Time) {
-	g.fresh.lastEventAt, g.fresh.lastReconcileAt, g.fresh.lastError = row.LastEventAt, row.LastReconcileAt, row.LastError
-	g.heard++
-	h.judgeLocked(g, now, false)
-	Signal(g.wakeWork)
 }
 
 func (g *hubGeneration) verdictLocked(now time.Time) deliveryFreshnessVerdict {

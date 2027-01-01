@@ -681,6 +681,9 @@ func holdsItsAccessTree(t *testing.T, profile Profile, issues, private int) {
 	if eventless := checkEvents(t, database, projects); eventless != 1 {
 		t.Errorf("%d issues have no event, want one", eventless)
 	}
+	if public := number(t, database, "the eventless issue in the public project", `select count(*) from issues where key = $1 and project_key = $2`, corpus.Eventless, corpus.PublicProject); public != 1 {
+		t.Errorf("%s is not an issue of %s, so not every reader can see that it has no event", corpus.Eventless, corpus.PublicProject)
+	}
 	if events := number(t, database, "the eventless issue's events", `select count(*) from events where issue_key = $1`, corpus.Eventless); events != 0 {
 		t.Errorf("%s has %d events, want none", corpus.Eventless, events)
 	}

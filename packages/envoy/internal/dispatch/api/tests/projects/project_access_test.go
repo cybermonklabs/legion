@@ -1099,7 +1099,7 @@ func TestAnAdminRemovesARegistration(t *testing.T) {
 			t.Fatalf("the outside person's token before the removal: %d %.300s, want 200", me.Code, me.Body.String())
 		}
 	}
-	apitest.WantAccess(t, "mint the outside person's link", f.Send(t, http.MethodPost, "/api/v2/members/"+outside+"/passkey-links", nil, apitest.AccessAdmin),
+	apitest.WantAccess(t, "mint the outside person's link", f.Send(t, http.MethodPost, "/api/v2/people/"+outside+"/passkey-links", nil, apitest.AccessAdmin),
 		http.StatusCreated, apicode.Code{})
 	ended := remove(apitest.AccessAdmin, outside)
 	apitest.WantAccess(t, "the administrator removes the outside person's full registration", ended, http.StatusOK, apicode.Code{})

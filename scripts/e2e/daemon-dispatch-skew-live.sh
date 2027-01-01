@@ -334,6 +334,8 @@ trap 'interrupted=true' INT TERM HUP
 interrupted=false sampler=''
 
 here=$(cd "$(dirname "$0")" && pwd -P)
+# shellcheck source=/dev/null # daemon-dispatch-skew-live-go.sh, beside this script
+source "$here/daemon-dispatch-skew-live-go.sh"
 work=${SKEW_WORK:?}
 mkdir -p "$work/bin" "$work/home"
 export HOME=$work/home GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
@@ -353,14 +355,13 @@ printf 'Docker server %s\n' "$version" | tee "$evidence/docker-version.txt"
 daemon=a8d1243215896292303a83ca01ebe3213e20485f
 dispatch=05cdb479489f0cb6fca2362c549173e3d85161d2
 git init -q --template= --object-format=sha1 "$repo"
-for source in daemon dispatch; do
-  case $source in
-    daemon) commit=$daemon tree=e1bb7969bac5f60267fcc32de148782c909a5b50 ;;
-    dispatch) commit=$dispatch tree=96936e289b64c565941acc076dff9ca18bae9ab4 ;;
-  esac
-  "$here/import-daemon-dispatch-skew-pack.sh" "$repo" "${pack_state%/*}/$source-pack" "$commit" "$tree" |
-    tee -a "$evidence/sources.txt"
-done
+add_pack_proxy daemon "$repo" "${pack_state%/*}/daemon-pack" "$daemon" e1bb7969bac5f60267fcc32de148782c909a5b50 \
+  "$runfiles/${SKEW_DAEMON_MODULES:?}" "$runfiles/${SKEW_DAEMON_MODULES_COMMIT:?}" "$evidence/sources.txt"
+add_pack_proxy dispatch "$repo" "${pack_state%/*}/dispatch-pack" "$dispatch" 96936e289b64c565941acc076dff9ca18bae9ab4 \
+  "$runfiles/${SKEW_DISPATCH_MODULES:?}" "$runfiles/${SKEW_DISPATCH_MODULES_COMMIT:?}" "$evidence/sources.txt"
+# The caches are under TEST_TMPDIR and not in the scratch directory: a test's build with GOFLAGS=
+# leaves read-only module files.
+export_go_env "${TEST_TMPDIR:?}/go" "$evidence/sources.txt"
 mkdir -p "$repo/scripts/e2e"
 cp -- "$here/daemon-dispatch-skew.sh" "$repo/scripts/e2e/"
 
@@ -401,27 +402,10 @@ check_cleanup() {
   return "$rc"
 }
 
-sanitize_log() {
-  LC_ALL=C sed -E 's#(postgres(ql)?://[^/@:]+):[^/@]+@#\1:[redacted]@#g; s/[[:xdigit:]]{32}/[redacted]/g'
-}
-
 arm_error() {
   tail -n 80 "$SKEW_ARM_PRIVATE/script.log" | sanitize_log | cut -b 1-1000 >"$SKEW_ARM_EVIDENCE/unexpected.log" ||
     echo "daemon-dispatch-skew live: could not keep the tail of the $SKEW_ARM arm's log in unexpected.log" >&2
   fail "$*"
-}
-
-keep_go_output() {
-  local log=$1 stderr=$2 kept=$3
-  awk '/^=== output of failed / {on = 1} on || /^RESULT / {print} /^=== end of / {on = 0}' "$log" |
-    sanitize_log | cut -b 1-1000 | tail -n 400 >"$kept/go-failures.txt" || return 1
-  if [[ -e $stderr ]]; then
-    { grep -v '^go: downloading ' "$stderr" || (($? == 1)); } |
-      sanitize_log | cut -b 1-1000 | tail -n 200 >"$kept/go-test-stderr.txt" || return 1
-  elif grep -Eq '^go test exited [0-9]+$' "$log"; then
-    echo "daemon-dispatch-skew live: go test ran, and its standard error file $stderr is missing" >&2
-    return 1
-  fi
 }
 
 check_final_evidence() {
@@ -529,12 +513,13 @@ run_arm() {
   if [[ -n $sampler ]]; then wait "$sampler" || sample_status=$?; sampler=''; fi
 
   printf '%s arm: script exited %s\n' "$arm" "$rc" | tee "$SKEW_ARM_EVIDENCE/exit.txt"
-  keep_go_output "$log" "$SKEW_ARM_PRIVATE/out/go-test.stderr.log" "$SKEW_ARM_EVIDENCE" || output_status=$?
+  keep_go_output "$log" "$SKEW_ARM_PRIVATE/out/go-test.stderr.log" "$SKEW_ARM_EVIDENCE" "$SKEW_ARM_PRIVATE/out/go-test.json" ||
+    output_status=$?
   check_cleanup | tee "$SKEW_ARM_EVIDENCE/cleanup.txt" || cleanup_status=$?
   for file in env-file.txt cleanup-control.txt postgres-limits.txt postgres-final.txt go-failures.txt go-test-stderr.txt; do
     if [[ -s $SKEW_ARM_EVIDENCE/$file ]]; then cat "$SKEW_ARM_EVIDENCE/$file"; fi
   done
-  { grep -E '^(postgres .*max_connections [0-9]+|test DSN .+|wal_(lsn_before|lsn_after|bytes_during)_go_test=.*|SUMMARY .+|go test exited [0-9]+|SKEW (PASS|FAIL.*)|skew Docker: .+)$' "$log" ||
+  { grep -E '^(postgres .*max_connections [0-9]+|test DSN .+|wal_(lsn_before|lsn_after|bytes_during)_go_test=.*|SUMMARY .+|go test exited [0-9]+|SKEW (PASS|FAIL.*)|skew Docker: .+|daemon-dispatch-skew: .+)$' "$log" ||
     (($? == 1)); } | sanitize_log || arm_error "cannot read the $arm arm's script log"
   [[ $interrupted == false ]] || arm_error "$arm arm interrupted by SIGTERM or the Job deadline"
   ((cleanup_status == 0)) || arm_error "$arm arm cleanup checks failed"

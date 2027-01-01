@@ -29,11 +29,11 @@ import (
 )
 
 var tourRefusals = map[string][]testserver.TourRefusal{
-	"POST /api/v2/members/{email}/passkey-links": {
+	"POST /api/v2/people/{email}/passkey-links": {
 		{Name: "an unlisted email", Change: refusalPath("email", "unlisted@example.com"), Code: apicode.PasskeyLinkNotInvited},
 		{Name: "an invalid email", Change: refusalPath("email", "no-email"), Code: apicode.MemberInput},
 	},
-	"DELETE /api/v2/members/{email}/passkey-set": {
+	"DELETE /api/v2/people/{email}/passkey-set": {
 		{Name: "an invalid email", Change: refusalPath("email", "no-email"), Code: apicode.MemberInput},
 	},
 	"POST /api/v2/going-runs": {
@@ -469,7 +469,7 @@ func v2RouteTourRefusalsAreListedOnTheirOperations(t *testing.T, table []core.Ap
 		tour := testserver.NewRouteTourServing(t, apptest.RegisterModules).Walking(table)
 		contract := testserver.NewTourContract(t)
 		tour.WalkRefusals(t, "tourRefusals", refusalGroup(tourRefusals, group, tourWalkGroups), first, tour.StepRoute, func(t *testing.T, tour *testserver.RouteTour, route core.ApiRouteForTest, request testserver.TourRequest, refusal testserver.TourRefusal) {
-			if refusal.ExplicitResponse && apitest.OpenAPIAt(contract.Document, "paths", route.Pattern,
+			if refusal.ExplicitResponse && apitest.OpenAPIAt(contract.At(route.Pattern).Document, "paths", route.Pattern,
 				strings.ToLower(route.Method), "responses", strconv.Itoa(refusal.Code.Status())) == nil {
 				t.Errorf("%s %s does not declare a response at %d", route.Method, route.Pattern, refusal.Code.Status())
 			}
@@ -650,7 +650,7 @@ func refusalAnotherSession(t *testing.T, tour *testserver.RouteTour, request tes
 func refusalSessionOfAnotherPerson(t *testing.T, tour *testserver.RouteTour, request testserver.TourRequest) testserver.TourRequest {
 	t.Helper()
 	session := "session-tour-of-another-person-" + uuid.NewString()
-	if err := access.TieSession(t.Context(), tour.Database.Pool, session, "another-person-of-the-tour@d.example"); err != nil {
+	if _, err := access.TieSession(t.Context(), tour.Database.Pool, session, "another-person-of-the-tour@d.example", access.ProofHeld); err != nil {
 		t.Fatalf("tie %s to another person: %v", session, err)
 	}
 	request.Query = apitest.WithQueryValue(request.Query, "session", session)

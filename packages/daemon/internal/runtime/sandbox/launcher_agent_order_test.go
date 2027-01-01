@@ -111,6 +111,31 @@ func TestTheStartOfARunOfTheNewWayRunsTheAdapterWithNoShimAndNoResume(t *testing
 	}
 }
 
+func TestAnOrderedStartAsksForTheCodeGraphIndexUnlessItIsTheControllers(t *testing.T) {
+	t.Parallel()
+	r, err := configure(goldenOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, want string
+		change     func(*runtime.SpawnSpec)
+	}{
+		{"an implementer", "1", func(*runtime.SpawnSpec) {}},
+		{"the controller", "", func(spec *runtime.SpawnSpec) { spec.Role = claim.RoleController }},
+		{"a role that starts through the shim, whose argument says it", "", func(spec *runtime.SpawnSpec) { spec.AgentProgram = "" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			l := launchOf(t, r, agentOrderSpec(t))
+			tc.change(&l.spec)
+			if got := startEnv(launcherCommand(l, r))[shimwire.WarmCodegraphEnv]; got != tc.want {
+				t.Errorf("the start has %s=%q, want %q", shimwire.WarmCodegraphEnv, got, tc.want)
+			}
+		})
+	}
+}
+
 func TestAStartOfTodaysWayCarriesNoAgentOrder(t *testing.T) {
 	t.Parallel()
 	r, err := configure(goldenOptions())

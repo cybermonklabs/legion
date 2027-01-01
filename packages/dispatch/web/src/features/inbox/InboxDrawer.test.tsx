@@ -7,6 +7,7 @@ import { useState } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
 import { backdropOf } from "../../__tests__/dialog-backdrop";
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import { installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { pickIn } from "../../__tests__/issue-picks";
 import { answerAskAnswers, answerAskSnoozes } from "../../__tests__/send-answers";
@@ -335,6 +336,81 @@ test("an approval card in the drawer offers neither Approve nor Request changes 
   } finally {
     view.unmount();
     screenIs.restore();
+    getArtifact.mockRestore();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+  }
+});
+
+test("an approval card in the drawer keeps its Answer and the focus on it while its own Approve lands and a read of its document says approved before the list read, then hands the focus to the next card's Select box", async () => {
+  const screenIs = installIntersectionObserver(() => ({}));
+  const user = userEvent.setup();
+  const row = approvalRow();
+  const next = issueAsk({
+    id: "ask-drawer-b",
+    issue: { assignee: "alice", key: "CORE-2", title: "Fix the other thing" },
+    issue_key: "CORE-2",
+    options: [{ label: "Markdown" }, { label: "PDF" }],
+    question: "Which format?",
+  });
+  let served = [row, next];
+  let document: "approved" | "awaiting" = "awaiting";
+  const listRead = Promise.withResolvers<void>();
+  let heldReads = 0;
+  const getInbox = spyOn(api, "getInbox").mockImplementation(async () => {
+    const listed = served;
+    if (document === "approved") {
+      heldReads += 1;
+      await listRead.promise;
+    }
+    return listed;
+  });
+  const getAsk = mockAskReads([row, next]);
+  const getArtifact = spyOn(api, "getArtifact").mockImplementation(async () => specAt(document));
+  const answerAsk = answerAskAnswers().mockImplementation(async () => {
+    served = [next];
+    document = "approved";
+    return {
+      ...row,
+      answer: { at: "2026-09-11T03:00:00Z", selected: ["Approve"], text: "", user: "alice" },
+      state: "answered",
+    };
+  });
+  const client = drawerClient();
+  const view = renderDrawer(client);
+  try {
+    await user.click(screen.getByRole("button", { name: "Open inbox" }));
+    const dialog = await screen.findByRole("dialog", { name: "Inbox" });
+    const card = await within(dialog).findByTestId(`ask-${row.id}`);
+    await user.click(await within(card).findByRole("radio", { name: "Approve" }));
+    const answer = within(card).getByRole("button", { name: "Answer" });
+    act(() => answer.focus());
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(heldReads).toBeGreaterThan(0));
+    const reads = getArtifact.mock.calls.length;
+    await act(() => client.invalidateQueries({ queryKey: ["artifact", "artifact-1"] }));
+    expect(getArtifact.mock.calls.length).toBeGreaterThan(reads);
+    await afterFrameAndTasks();
+    expect(within(dialog).getByTestId(`ask-${row.id}`)).toBe(card);
+    expect(within(card).getByRole("button", { name: "Answer" })).toHaveFocus();
+
+    listRead.resolve();
+    await waitFor(() =>
+      expect(within(dialog).queryByTestId(`ask-${row.id}`)).not.toBeInTheDocument()
+    );
+    await waitFor(() =>
+      expect(
+        within(within(dialog).getByTestId(`ask-${next.id}`)).getByRole("checkbox", {
+          name: "Select CORE-2: Which format?",
+        })
+      ).toHaveFocus()
+    );
+  } finally {
+    listRead.resolve();
+    view.unmount();
+    screenIs.restore();
+    answerAsk.mockRestore();
     getArtifact.mockRestore();
     getAsk.mockRestore();
     getInbox.mockRestore();
@@ -914,6 +990,67 @@ test.each(["a new press", "a key repeat"] as const)(
     }
   }
 );
+
+test("after the drawer's last question is answered, a second Ctrl+Enter sends nothing for the question before it", async () => {
+  const user = userEvent.setup();
+  const first = issueAsk({
+    id: "ask-drawer-before",
+    issue: { assignee: "alice", key: "CORE-2", title: "Fix the other thing" },
+    issue_key: "CORE-2",
+    options: [{ label: "Markdown" }, { label: "PDF" }],
+    question: "Which format?",
+  });
+  const last = issueAsk({ id: "ask-drawer-last", options: [] });
+  setAnswerPick(first.id, { held: false, other: false, selected: ["PDF"] });
+  let served = [first, last];
+  const getInbox = spyOn(api, "getInbox").mockImplementation(async () => served);
+  const getAsk = mockAskReads([first, last]);
+  const answerAsk = answerAskAnswers().mockImplementation(async (id, input) => {
+    const asked = id === first.id ? first : last;
+    served = served.filter((row) => row.id !== id);
+    return {
+      ...asked,
+      answer: {
+        at: "2026-09-11T03:00:00Z",
+        selected: input.selected ?? [],
+        text: input.text ?? "",
+        user: "alice",
+      },
+      state: "answered",
+    };
+  });
+  const view = renderDrawer();
+  try {
+    await user.click(screen.getByRole("button", { name: "Open inbox" }));
+    const dialog = await screen.findByRole("dialog", { name: "Inbox" });
+    const card = await within(dialog).findByTestId(`ask-${last.id}`);
+    const before = within(dialog).getByTestId(`ask-${first.id}`);
+    await user.type(within(card).getByRole("textbox", { name: "Your answer" }), "Ship on Friday.");
+    await user.keyboard("{Control>}{Enter}{/Control}");
+    await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
+    await waitFor(() =>
+      expect(within(dialog).queryByTestId(`ask-${last.id}`)).not.toBeInTheDocument()
+    );
+    await waitFor(() => expect(document.activeElement).not.toBe(document.body));
+    expect(before).toContainElement(document.activeElement as HTMLElement);
+    expect(document.activeElement?.closest("[data-ask-card-head]")).not.toBeNull();
+    const now = performance.now.bind(performance);
+    const later = spyOn(performance, "now").mockImplementation(() => now() + 1_000);
+    try {
+      await user.keyboard("{Control>}{Enter}{/Control}");
+      await afterFrameAndTasks();
+    } finally {
+      later.mockRestore();
+    }
+    expect(answerAsk.mock.calls.map(([id]) => id)).toEqual([last.id]);
+  } finally {
+    view.unmount();
+    setAnswerPick(first.id, { held: false, other: false, selected: [] });
+    answerAsk.mockRestore();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+  }
+});
 
 test("the drawer still reads as a modal dialog to the rest of the page", async () => {
   const user = userEvent.setup();

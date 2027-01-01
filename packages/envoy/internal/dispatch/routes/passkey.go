@@ -70,7 +70,7 @@ func (r *router) passkeyHere(next http.HandlerFunc) http.HandlerFunc {
 			return
 		}
 		if r.ctx.hosts.atFormer(req) {
-			writeNoRoute(w, req)
+			r.writeNoRoute(w, req)
 			return
 		}
 		if !r.sameBrowserOrigin(req) {

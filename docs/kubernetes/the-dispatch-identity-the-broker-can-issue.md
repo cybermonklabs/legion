@@ -188,8 +188,10 @@ The sign-in of a person that names projects asks for a member kind only where it
 An operator's entry is held to Dispatch the same way: a `named` token is refused when the entry's person may not see the entry's project.
 Dispatch's answers are kept 30 seconds, and the questions are asked before the exchange's database transaction begins.
 A broker with neither setting asks Dispatch nothing: it mints every token that names no project as before, mints an entry's token as before, and refuses a `person` trade that names a project.
-A broker whose Dispatch cannot be asked mints a token that names no project as before, logging one line naming each, and refuses every trade that names a project `temporarily_unavailable` for the client to ask again, an entry's token naming its project included.
+A broker whose Dispatch cannot be asked mints a token that names no project as before, logging one line naming each, but gives no good one to a person whom Dispatch last called a restricted member, or of whom it cannot read what Dispatch last answered.
+It refuses every trade that names a project `temporarily_unavailable` for the client to ask again, an entry's token naming its project included.
 A Dispatch that answers 401 or 403 to the broker's own account token does not list the broker's account as one that may ask, or does not accept that token (one minted for another audience, say); a broker that cannot read that token from its file, and a Dispatch answering a member kind the broker does not know, are refused the same way: every trade that asks is refused `server_error`, saying so, and nothing is minted unchecked.
+One case is refused `temporarily_unavailable` instead: a member kind that the broker does not know, about a person whom Dispatch last called a restricted member.
 A 404 is Dispatch holding no such project only with the code `PROJECT_NOT_FOUND`; any other 404 is a failure to ask.
 A `named` token naming a project fails until every broker replica, Dispatch and listener run the release that carries the list: this release's readers refuse an older broker's `project` answer, the broker also stores a named token's one project under `project` so an older replica answers it that way, and an older Dispatch refuses this release's named answers.
 The grant issues no refresh token, so each renewal is a fresh trade that Dispatch is asked about again.
@@ -259,13 +261,13 @@ Without that setting the daemon's boot refuses a configured `dispatch_url` (`rea
 A tmux Oh My Pi pane trades for a token of its own Oh My Pi session under the subject token type `urn:envoy:params:oauth:token-type:pane-session`, which the exchange admits only under the registration its daemon wrote for that session and the pane's key (`POST /v1/oauth/exchange/pane-sessions`); the token names the person and the project of the daemon machine's entry and never `legion-status`.
 A tmux Claude Code pane presents the bearer `dispatch_token_file` names, and a tmux daemon's own calls present the token it trades.
 An operator-launched controller presents the token its own file names, or, under `dispatch_token_broker: true`, a token it trades for at this exchange.
-Dispatch decides a broker token wherever `DISPATCH_AGENT_SECRETS_URL` names the broker (`brokerTokenVerifier`, `packages/envoy/cmd/dispatch/startup_auth.go`): it acts as the session and the person or the service the token names (`packages/envoy/internal/dispatch/api/broker_token.go`).
+Dispatch decides a broker token wherever `DISPATCH_AGENT_SECRETS_URL` names the broker (`brokerTokenVerifier`, `packages/envoy/cmd/dispatch/startup_auth.go`): it acts as the session and the person or the service the token names (`packages/envoy/internal/dispatch/api/core/requestkit/broker_token.go`).
 A `named` token whose entry names one project writes every project's objects that a token naming no project may write.
 The one exception is a private project that the token does not name, or that the person it acts for does not see.
 Such a write writes nothing, and the token gets the answer of a target that does not exist at the same check.
 A Legion daemon's own token, which holds `legion-status`, writes in the private project it names whether or not its entry's person sees that project.
 It is refused there while that person does not see the project if the write goes by the id of an ask, a comment, a message, a result or a document, or creates an issue other than its project's outage issue.
-On a route classed as a project's write, Dispatch still refuses such a token a write to a target that resolves to no project or to nothing (`packages/envoy/internal/dispatch/api/project_scope.go`, `docs/site/src/content/docs/dispatch/server/credentials-and-scopes.md`, "Project scope").
+On a route classed as a project's write, Dispatch still refuses such a token a write to a target that resolves to no project or to nothing (`packages/envoy/internal/dispatch/api/usecases/project_scope.go`, `docs/site/src/content/docs/dispatch/server/credentials-and-scopes.md`, "Project scope").
 A `person` token's list of projects limits no Dispatch write at this release, and neither do the private projects of a job's `public` token.
 Dispatch refuses every write of a token that names a service and no person `403 SIGN_IN_REQUIRED`, unless its project scope is `named`, `public` or `deploys`: a job's token and a deploy entry's token write under their session, for their service and under no person, and a machine's `person` token, which no person signed in for, writes nothing.
 Dispatch serves a read-only token, one that holds `read`, on the routes classed as reads and on caller-introspection routes; the [HTTP API reference](https://cybermonklabs.github.io/legion/dispatch/reference/api/#the-scopes-a-route-or-field-value-needs) says how the other routes refuse it, and how a token that carries a cut reads.
@@ -336,23 +338,17 @@ Both sides read the same values (`oauthwire.Authority`), which come from the cla
   - A request that asks gets no word in three cases: for an actor's token, for a person on a broker that has neither `BROKER_PROJECT_ACCESS_URL` nor a Workspace domain, and for a machine that writes with an enrolled key where the session's name belongs to a machine that no exchange entry lists and no pane registration names its person.
     The broker then logs the session's name and the reason.
 
-  While Dispatch cannot say what kind of member the person is, a trade that asks is refused `temporarily_unavailable`, unless the broker keeps a `full` of the last hour.
+  While Dispatch cannot say what kind of member the person is, a trade that asks is refused `temporarily_unavailable`, unless the last answer of Dispatch that the broker keeps about them is `full`, however old it is.
   A trade that does not ask for the word is not refused for this.
 
-  The word is no proof.
-  At each sign-in at the hub the auth service compares a `full` with Dispatch's answer about the person, and refuses the session `member_limited` once the person is limited; its client then trades for a new token, which says `limited`.
-  A sign-in lasts at most ten minutes, and the answer that it compares with can be 30 seconds old.
-  While Dispatch cannot be asked, the sign-in takes a kept `full` that is up to an hour old.
-  So a session acts on an old `full` for up to ten and a half minutes, and for up to an hour and ten minutes while Dispatch cannot be asked.
+  The word stands until its token ends, and a sign-in at the hub takes it as the token has it.
+  The token ends when Dispatch tells the broker that the person became a restricted member, else when it expires, at the latest `BROKER_ACCESS_TOKEN_SECONDS` after its trade (900 seconds by default).
+  This is also so for a machine that writes with a person's enrolled key.
+  Where `BROKER_NATS_SERVER_NAMES` is set, the connections of a token that Dispatch's message ends go within ten seconds; elsewhere each stays until its login ends, ten minutes at most.
 
-  An auth service without `BROKER_PROJECT_ACCESS_URL` compares a `full` with the person's address in the same way.
-  So `cipherd` and `envoy-broker` need the same `BROKER_PROJECT_ACCESS_URL` and the same domains, since one writes the word and the other compares it.
-  Where the one that compares does not name the person's domain, it refuses each sign-in with a `full`, and the next token says `full` again: as `path_try_again` where it names no domain, and as `member_limited` where it names others.
-  Where the one that writes the word does not name it, a colleague's session counts as limited.
-
-  The sign-in compares nothing for a token that names no person.
-  So a machine that writes with a person's enrolled key acts on the word of its trade until its token ends.
-  It ends when Dispatch tells the broker that the person became a restricted member, else when it expires, `BROKER_ACCESS_TOKEN_SECONDS` after that trade (900 seconds by default).
+  Each copy of the broker that gives out tokens needs the same `BROKER_PROJECT_ACCESS_URL` and the same domains, since each writes the word.
+  Where one does not name a colleague's domain, that colleague's session counts as limited.
+  Where one has no `BROKER_PROJECT_ACCESS_URL`, the address alone decides, so a colleague whom Dispatch restricts gets `full` there, and gets it again after Dispatch's message.
 
 The object alone has one text, its members in this order with no white space, and a reader of that text refuses any other (`DecodeTokenAnswer`, `packages/envoy/listenerwire/native`; `decodeTokenAnswer`, `packages/contracts`).
 Inside an answer a JSON writer may escape a character of it, as Go writes `&` as `\u0026`, so a reader of an answer takes the members' values, refuses a member that is unknown, missing, malformed or there twice, and computes the digest from the values.

@@ -450,15 +450,15 @@ func (r *awarenessRelay) arrivals(room string, clients []uint64) (staying, arriv
 func (r *awarenessRelay) awarenessNotifications(room string, batch map[uint64]awarenessEntry) []string {
 	outage := r.host.roomBusDown()
 	framing, err := json.Marshal(awarenessMessage{
-		Sender: r.host.relaySender(), Room: room, Data: "-", Outage: outage, Order: math.MaxUint64, Came: true,
+		Sender: r.host.relaySender(), Room: room, Outage: outage, Order: math.MaxUint64, Came: true,
 	})
 	if err != nil {
 		r.host.log().Error("dispatch: frame a document room's awareness notification", "room", room, "error", err)
 		return nil
 	}
-	budget := roomSyncPayloadLimit - (len(framing) - 1)
+	budget := postgresAwarenessBudget(len(framing))
 	fits := func(entries, size int) bool {
-		return base64.StdEncoding.EncodedLen(varUintLen(uint64(entries))+size) <= budget
+		return varUintLen(uint64(entries))+size <= budget
 	}
 	staying, arrived := r.arrivals(room, slices.Sorted(maps.Keys(batch)))
 	var (
@@ -488,7 +488,7 @@ func (r *awarenessRelay) awarenessNotifications(room string, batch map[uint64]aw
 			if !fits(1, len(entry)) {
 				dropped := r.oversized.Add(1)
 				r.host.log().Warn("dispatch: drop an awareness state too large to relay to the other processes",
-					"room", room, "client", client, "bytes", len(entry), "limit", roomSyncPayloadLimit, "dropped_total", dropped)
+					"room", room, "client", client, "bytes", len(entry), "limit", budget, "dropped_total", dropped)
 				continue
 			}
 			if !fits(len(group)+1, size+len(entry)) {

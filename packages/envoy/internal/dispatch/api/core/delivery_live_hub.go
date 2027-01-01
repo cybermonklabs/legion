@@ -425,7 +425,9 @@ func (h *DeliveryHub) moveSubLocked(g *hubGeneration, sub *deliverySub, reader s
 	}
 	view.subs[moved] = struct{}{}
 	g.conns[sub.conn][sub.id] = moved
-	delete(g.seenUnfetchable, sub.conn)
+	if !LegionLiveView(view.spec.kind) {
+		delete(g.seenUnfetchable, sub.conn)
+	}
 	h.answerJoinedLocked(g, moved, now)
 	return moved
 }
@@ -543,13 +545,6 @@ func (h *DeliveryHub) dirtyLegionViews(g *hubGeneration, mark string) {
 
 func LiveRefusal(sub string, code apicode.Code, message string) dispatchwire.LiveError {
 	return apirefusal.LiveError(sub, code, message)
-}
-
-func timeOrZero(t *time.Time) time.Time {
-	if t == nil {
-		return time.Time{}
-	}
-	return *t
 }
 
 func EqualStringPointers(a, b *string) bool {

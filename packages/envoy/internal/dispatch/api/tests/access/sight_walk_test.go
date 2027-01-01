@@ -25,7 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 )
 
-var sightEchoedProject = []string{"GET /api/v1/near-copy-checks", "GET /api/v1/related-checks", "GET /api/v2/related-check-stats"}
+var sightEchoedProject = []string{"GET /api/v1/related-checks", "GET /api/v2/related-check-stats"}
 
 var sightBlindExempt = map[string]string{
 	"GET /api/v1":               "the list of the server's routes, no project's row",
@@ -39,7 +39,6 @@ var sightBlindExempt = map[string]string{
 	"GET /api/v2/block-schema":                                 "the kinds of block a document may hold, no project's row",
 	"GET /api/v2/ci-reconcile-passes":                          "what each pass over GitHub's CI counted, over all repositories: numbers and no project's row",
 	"GET /api/v2/ci-verification":                              "it repeats the commit that the call names; TestCIVerificationAuthorizesBeforeReadingCI holds a hidden issue as a missing one, with a naming token as its control",
-	"GET /api/v1/covered-repositories":                         "a service caller's alone: every person, the control viewer among them, is refused 403 SERVICE_CALLER_REQUIRED before anything is read",
 	"GET /api/v2/covered-repositories":                         "a service caller's alone: every person, the control viewer among them, is refused 403 SERVICE_CALLER_REQUIRED before anything is read",
 	"GET /api/v1/credential-grants":                            "the secrets broker's own list for the name that Dispatch asks with, relayed as it comes; TestListCredentialGrantsResolvesApproverMeToCallerCanonicalLogin holds that name to the caller's",
 	"GET /api/v2/credential-grants":                            "the secrets broker's own list for the name that Dispatch asks with, relayed as it comes; TestListCredentialGrantsResolvesApproverMeToCallerCanonicalLogin holds that name to the caller's",
@@ -52,7 +51,6 @@ var sightBlindExempt = map[string]string{
 	"GET /api/v1/github/app-installation/{owner}/{repo}":       "the GitHub App's installation on a repository, no project's row",
 	"GET /api/v2/going-actions":                                "the tools of the command bar, no project's row",
 	"GET /api/v1/going/capability":                             "the server's own setup, the same for every caller: no project's row",
-	"GET /api/v1/going/catalogue":                              "the tools of the command bar, no project's row",
 	"GET /api/v1/issues/{key}/legion":                          "the state that the project's daemon gives the issue, which the walk's daemon gives none; TestTheLegionReadOfASeenIssueNamesNoHiddenIssue holds it",
 	"GET /api/v2/issues/{key}/runs/{run}/launches/{number}":    "whether a launch may go on, without a text; the walk reads it as HIDDEN's proven worker and as a proven outsider (WitnessRunReportRead)",
 	"GET /api/v2/lens-kinds":                                   "the kinds of lens, no project's row",
@@ -76,6 +74,7 @@ var sightBlindExempt = map[string]string{
 	"GET /api/v2/merge-bot/staging":                            "the merge bot's stagings of pull requests, which the walk's server does not record; TestAnOutsiderFindsNoWordOfAPrivateProjectInTheMergeBotsPages holds it",
 	"GET /api/v2/merge-bot/tree-checks":                        "the merge bot's tested-tree checks of pull requests, which the walk's server does not record; TestAnOutsiderFindsNoWordOfAPrivateProjectInTheMergeBotsPages holds it",
 	"GET /api/v2/merge-window/labels":                          "the merge window's writes of its held label: numbers and heads of pull requests, no issue and no title",
+	"GET /api/internal/openapi":                                "the description of the server's internal calls, no project's row",
 	"GET /api/v2/openapi":                                      "the description of the server's routes, no project's row",
 	"GET /api/v1/projects/{key}/asks/waiting-count":            "a number of the one project that the call names; TestTheCountReadsAgreeWithTheInbox holds it to the Inbox, which this walk reads",
 	"GET /api/v2/projects/{key}/asks/waiting-count":            "a number of the one project that the call names; TestTheCountReadsAgreeWithTheInbox holds it to the Inbox, which this walk reads",
@@ -91,10 +90,8 @@ var sightBlindExempt = map[string]string{
 	"GET /api/v2/repositories/{owner}/{repo}/forward-merge":    "a repository's forward-merge state, read from GitHub, no project's row",
 	"GET /api/v1/request-keys/{key}/received":                  "how many bytes of the caller's own upload have arrived, no project's row",
 	"GET /api/v2/request-keys/{key}/received":                  "how many bytes of the caller's own upload have arrived, no project's row",
-	"GET /api/v1/schema/blocks":                                "the kinds of block a document may hold, no project's row",
 	"GET /api/v2/search-coverage":                              "the number of searchable items of every project: whoever may not read every project is refused 404 before anything is read",
 	"GET /api/v1/search/coverage":                              "the number of searchable items of every project: whoever may not read every project is refused 404 before anything is read",
-	"GET /api/v1/server-processes":                             "the processes that serve Dispatch, no project's row",
 	"GET /api/v2/server-processes":                             "the processes that serve Dispatch, no project's row",
 	"GET /api/v2/settings/credential-broker":                   "the server's own setup, the same for every caller: no project's row",
 	"GET /api/v1/settings/delivery": "the delivery settings, whose last error can name an issue and whose last writer can be an agent, both of which the walk's server leaves empty; " +
@@ -295,7 +292,11 @@ func holdSightWalkPart(t *testing.T) {
 	w.listSessions()
 	logRowSecurity(t, tour)
 	routes := testserver.ServedRoutes(f.Rig.Served)
-	mounted := len(api.ServerRouteIndexForTest(f.Rig.Served)) + len(api.ServerRouteIndexV2ForTest(f.Rig.Served))
+	mounted := api.ServerMountedRoutesForTest(f.Rig.Served)
+	if len(routes) != mounted {
+		t.Fatalf("the server lists %d rows and mounts %d, want a list of every row it mounts", len(routes), mounted)
+	}
+	routes = slices.DeleteFunc(routes, core.ApiRouteForTest.AtSecondAddress)
 	names := make([]string, len(routes))
 	for at, route := range routes {
 		names[at] = sightRouteName(route)
@@ -305,13 +306,10 @@ func holdSightWalkPart(t *testing.T) {
 	w.mine = mine
 	visits := apptest.VisitsOf(t, false, func(route core.ApiRouteForTest) bool {
 		name := apptest.RouteName(route)
-		return (mine[name] || !slices.Contains(names, name)) &&
+		return !route.AtSecondAddress() && (mine[name] || !slices.Contains(names, name)) &&
 			(route.Method == http.MethodGet || answersEveryBrowserItsRule(route) ||
 				sightWalkWant(route, apitest.SightRestricted, true) || sightWalkWant(route, apitest.SightOutsider, true))
 	})
-	if len(routes) != mounted {
-		t.Fatalf("the server lists %d rows and mounts %d, want a list of every row it mounts", len(routes), mounted)
-	}
 	dealt := sightWalkDeal(names, routes)
 	if problems := dealProblems(names, dealt, sightWalkParts, sightPartName); len(problems) != 0 {
 		t.Fatalf("the deal of the %d rows the server lists to the %d parts: %s", len(names), sightWalkParts, strings.Join(problems, "; "))

@@ -81,9 +81,8 @@ func TestLegionSeedKeepsTheLastChangeThroughLateAndRepeatedRows(t *testing.T) {
 // of the project, one session at least two, the daemon's session none; each issue a session filed
 // has one `issue.created`, the create route's payload, and its stored filing; the runs and the
 // plans read back through the workflow store, with the tuple counts the rows keep; and the
-// admission page the facts consumer reads (metrics.ReadIssues over the open rows and the filings
-// a pass computes with them) is the page the sizes lay out, by arithmetic, over most of the
-// project's observations.
+// admission page (metrics.ReadIssues over the open rows and the filings that name them) is the
+// page the sizes lay out, by arithmetic, over most of the project's observations.
 // If this test fails because it is brittle, delete it.
 func TestSeedWritesTheLegionHistoryAtProductionsShape(t *testing.T) {
 	t.Parallel()
@@ -246,7 +245,9 @@ func TestSeedWritesTheLegionHistoryAtProductionsShape(t *testing.T) {
 			}
 			switch {
 			case before == nil:
-			case legion.SameLine(before, block):
+			case slices.Equal(before.Waiting, block.Waiting) && slices.EqualFunc(before.Blocked, block.Blocked, func(x, y legion.BlockedIssue) bool {
+				return x.Issue == y.Issue && slices.Equal(x.BlockedBy, y.BlockedBy)
+			}):
 				stood++
 			default:
 				moved++
@@ -351,7 +352,7 @@ func TestSeedWritesTheLegionHistoryAtProductionsShape(t *testing.T) {
 	})
 
 	t.Run("the runs and the plans read back through the workflow store", func(t *testing.T) {
-		runs, err := workflowstore.IssuesSteps(ctx, database.Pool, worked)
+		runs, err := workflowstore.IssuesStepReads(ctx, database.Pool, worked)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -374,21 +375,31 @@ func TestSeedWritesTheLegionHistoryAtProductionsShape(t *testing.T) {
 		}
 		outside := 0
 		for w, key := range worked {
-			held := runs[key]
-			if len(held.Steps) != runsPerLegionIssue || held.Tuples != stored[key].run || held.Tuples == 0 {
-				t.Errorf("%s holds %d runs of %d tuples, and its row counts %d; want %d runs", key, len(held.Steps), held.Tuples, stored[key].run, runsPerLegionIssue)
+			revision, err := workflowstore.IssueRunsRevision(ctx, database.Pool, key)
+			if err != nil {
+				t.Fatal(err)
 			}
-			for _, step := range held.Steps {
+			if len(runs[key]) != runsPerLegionIssue || revision != stored[key].run || revision == 0 {
+				t.Errorf("%s holds %d runs of %d tuples, and its row counts %d; want %d runs", key, len(runs[key]), revision, stored[key].run, runsPerLegionIssue)
+			}
+			for _, step := range runs[key] {
 				if step.Role == "checker" && step.StartedAt != nil {
 					outside++
 				}
 			}
 			plan, planned := plans[key]
+			var planTuples int64
+			if err := database.Pool.QueryRow(ctx, `select count(*) from workflow_tuples part
+				join workflow_tuples tuple on tuple.from_kind = part.from_kind and tuple.from_id = part.from_id
+				where part.to_kind = '`+workflowstore.KindIssue+`' and part.to_id = $1 and part.kind = '`+workflowstore.RelationPartOf+`'
+					and part.from_kind = '`+workflowstore.KindPlan+`' and part.asserted`, key).Scan(&planTuples); err != nil {
+				t.Fatal(err)
+			}
 			switch {
 			case planned != l.planned(w):
 				t.Errorf("%s holds a plan %t, and the history plans it %t", key, planned, l.planned(w))
-			case planned && (len(plan.Versions) != planVersionsPerNode || plan.Tuples != stored[key].plan):
-				t.Errorf("%s's plan holds %d versions of %d tuples, and its row counts %d; want %d versions", key, len(plan.Versions), plan.Tuples, stored[key].plan, planVersionsPerNode)
+			case planned && (len(plan.Versions) != planVersionsPerNode || planTuples != stored[key].plan):
+				t.Errorf("%s's plan holds %d versions of %d tuples, and its row counts %d; want %d versions", key, len(plan.Versions), planTuples, stored[key].plan, planVersionsPerNode)
 			}
 		}
 		if outside == 0 {

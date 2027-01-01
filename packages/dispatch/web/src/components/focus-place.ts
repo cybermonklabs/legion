@@ -704,6 +704,10 @@ function clippingBoxesFrom(
   return boxes;
 }
 
+export function roomOver(element: Element): number {
+  return boxOf(element).bottom - sightOf(clippingBoxes(element)).top;
+}
+
 export function boxInSight(box: DOMRect, inside: Node): DOMRect | null {
   const nearest = inside instanceof HTMLElement ? inside : inside.parentElement;
   return meets(box, sightOf(clippingBoxesFrom(nearest))) ? box : null;

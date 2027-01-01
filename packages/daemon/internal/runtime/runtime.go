@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
 type Runtime interface {
@@ -41,6 +42,13 @@ type Freezer interface {
 
 type TaskProcessFinder interface {
 	FindTaskProcess(context.Context, claim.Token, uint64) (Locator, bool, error)
+}
+
+// RepositoryCacheNotifier passes a GitHub push notice to the repository's cache, which
+// then fetches instead of waiting for its backstop. An empty branch means the repository
+// itself changed: a rename, a transfer or a new default branch.
+type RepositoryCacheNotifier interface {
+	NoteRepositoryChange(repo ghrepo.Repository, branch string)
 }
 
 type MissingCheckout interface {
@@ -79,6 +87,11 @@ var ErrSessionStore = errors.New("the session store could not be asked")
 var ErrProjectReleased = errors.New("the project release holds every pod of the project until the daemon's next boot")
 
 var ErrScopedVolumeIncompatible = errors.New("the configured disk cannot reuse its existing claim")
+
+// ErrEvictionRefused is Kubernetes refusing the eviction of a pod that is still there, by a
+// disruption budget or by the daemon's permission. The pod stands, and a later try asks again for
+// the same pod UID.
+var ErrEvictionRefused = errors.New("kubernetes refused the eviction of the pod")
 
 var ErrPreviousTreeInUse = errors.New("the issue's previous tree still holds its Sandbox")
 
@@ -367,12 +380,6 @@ type IssueVolumeRecovery struct {
 	BlockedBy string
 }
 
-// IssueDiskReader reads whether an issue's disk is known to end with its pod: the runtime read
-// the issue's pod record and found no kept volume. It answers false where it could not read one.
-type IssueDiskReader interface {
-	IssueDiskEndsWithPod(issue string) bool
-}
-
 type GatewayClassWriter interface {
 	WriteGatewayClass(ctx context.Context, target GatewayClassTarget) (GatewayClassWrite, error)
 	SetGatewayClassBoot(bootID int64) error
@@ -433,10 +440,8 @@ type GatewayClassWrite struct {
 
 type ProjectPods interface {
 	IssueSuspender
-	PodWorkspaceReader
 	ProjectSandboxes(ctx context.Context) ([]ProjectSandbox, error)
 	ProjectSandboxesFromAPI(ctx context.Context) ([]ProjectSandbox, error)
-	ReadUnpushed(ctx context.Context, read UnpushedRead, token claim.Token) (UnpushedWork, error)
 	DeleteProjectSandbox(ctx context.Context, name string) error
 	ReleaseProjectController(ctx context.Context, token claim.Token) error
 }
@@ -633,6 +638,10 @@ type OrderProcessStart func(ctx context.Context, issue string, revoke func(conte
 type FinishProcessStart func(unresolved func(context.Context) error)
 
 var ErrProcessStartStopped = errors.New("the issue stopped before process creation")
+
+// ErrReportsWait says that the launcher starts no run yet, because Dispatch has not answered a report that the
+// run before saved. Only the login of that run can send it, and the next run ends that login.
+var ErrReportsWait = wait.New("the start waits for the answer to a report of the run before")
 
 var ErrNoProcessStarted = errors.New("the launch returned before it started a process")
 

@@ -18,7 +18,13 @@ import (
 	"github.com/sjawhar/legion/tools/models/internal/verdict"
 )
 
-func quintTypecheckFiles(m manifest.Model, depth manifest.Depth) []string {
+func (s *session) typecheck(ctx context.Context, m manifest.Model, depth manifest.Depth) error {
+	tree, err := s.quintTree(ctx, m, treeOptions{})
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(tree)
+	dir := filepath.Join(tree, m.Dir)
 	files := []string{filepath.Clean(m.Quint.Main)}
 	add := func(main string) {
 		if file := filepath.Clean(main); main != "" && !slices.Contains(files, file) {
@@ -36,19 +42,9 @@ func quintTypecheckFiles(m manifest.Model, depth manifest.Depth) []string {
 	if depth.Faults != nil {
 		add(depth.Faults.Main)
 	}
-	return files
-}
-
-func (s *session) typecheck(ctx context.Context, m manifest.Model, depth manifest.Depth) error {
-	tree, err := s.quintTree(ctx, m, treeOptions{})
-	if err != nil {
-		return err
-	}
-	defer os.RemoveAll(tree)
-	dir := filepath.Join(tree, m.Dir)
 	result := filepath.Join(tree, "typecheck.json")
 	backend := "quint " + s.env["QUINT_VERSION"]
-	for _, file := range quintTypecheckFiles(m, depth) {
+	for _, file := range files {
 		if err := interruptErr(ctx); err != nil {
 			return err
 		}

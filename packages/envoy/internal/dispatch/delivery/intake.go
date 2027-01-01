@@ -44,20 +44,19 @@ var ompSessionTrailer = regexp.MustCompile(`(?m)^Omp-Session:\s*(\S+)\s*$`)
 const IntakeCaller = "webhook_intake"
 
 type Intake struct {
-	pool              *store.Pool
-	github            *githubapp.Client
-	events            *events.Broker
-	windowRepos       []string
-	windowCI          CIRecords
-	cancels           []cancel.Entry
-	pushes            PushImports
-	settings          *SettingsCache
-	attributor        *Attributor
-	records           heldRecordWatch
-	openHeads         openHeadMarks
-	mergedHeadRecords CIRecords
-	projections       *ProjectionTimer
-	outcomes          *EventOutcomes
+	pool        *store.Pool
+	github      *githubapp.Client
+	events      *events.Broker
+	windowRepos []string
+	windowCI    CIRecords
+	cancels     []cancel.Entry
+	pushes      PushImports
+	settings    *SettingsCache
+	attributor  *Attributor
+	records     heldRecordWatch
+	openHeads   openHeadMarks
+	projections *ProjectionTimer
+	outcomes    *EventOutcomes
 	heldDurable
 }
 
@@ -80,11 +79,21 @@ func newIntake(tuning *intakeTuning, natsClient *bus.Client, pool *store.Pool, l
 	}, in.deliver)
 	in.fencedHold = true
 	in.records.watch = &recordWatch{nats: natsClient, pool: pool, tuning: tuning}
-	in.mergedHeadRecords = newMergedHeadRecords(natsClient, tuning.mergedHeadClock)
 	in.heldDurable.fallback = deliveryFallbackConfig
 	in.openHeads = openHeadMarks{pool: pool, log: tuning.log.With("name", bus.DispatchDeliveryDurable), intake: "dispatch delivery"}
 	in.heldDurable.createdPast = in.recordCreatedPast
 	in.heldDurable.missed = in.recordMissedGap
+	return in
+}
+
+func newPullIntake(tuning *intakeTuning, client *bus.Client, deps IntakeDeps) *Intake {
+	in := &Intake{pool: deps.Pool, events: deps.Broker, attributor: deps.Attributor,
+		projections: deps.Projections, outcomes: deps.Outcomes}
+	in.heldDurable = newHeldDurable(tuning, client, deps.Leases.events, pullConsumerConfig, func(msg *natsgo.Msg) (string, *contracts.Envelope, bool) {
+		return intakeKey(msg, nil, nil)
+	}, in.deliver)
+	in.fencedHold = true
+	in.startAtFirstRetained = true
 	return in
 }
 
@@ -221,6 +230,10 @@ func (in *Intake) route(ctx context.Context, settings *DeliverySettings, envelop
 			return false, failures
 		}
 	}
+	if in.name == bus.DispatchPullRequestDurable && kind != "pr" {
+		failed(partEnvelope, fmt.Errorf("%w: pull request subject carries kind %q", errMalformedPayload, kind))
+		return false, failures
+	}
 	ctx = withWebhookEvent(ctx, kind)
 	payload := flatPayload(fields)
 	wrote := false
@@ -318,6 +331,14 @@ func deliveryConsumerConfig(tuning *intakeTuning) natsgo.ConsumerConfig {
 	}
 }
 
+func pullConsumerConfig(tuning *intakeTuning) natsgo.ConsumerConfig {
+	config := deliveryConsumerConfig(tuning)
+	config.Durable = bus.DispatchPullRequestDurable
+	config.FilterSubjects = nil
+	config.FilterSubject = contracts.GithubFilter("*.*.pr.*")
+	return config
+}
+
 const deliveryFallbackGeneration = 2
 
 func deliveryFallbackConfig(config natsgo.ConsumerConfig) natsgo.ConsumerConfig {
@@ -370,7 +391,11 @@ func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 		envelope = &decoded
 	}
 	if failures == nil {
-		handled, failures = in.route(ctx, in.settings.Load(), envelope)
+		var settings *DeliverySettings
+		if in.settings != nil {
+			settings = in.settings.Load()
+		}
+		handled, failures = in.route(ctx, settings, envelope)
 	}
 	if fencedOut(handling) {
 		return
@@ -412,14 +437,13 @@ func headWriteDeliveriesSpent(logger *slog.Logger, msg *natsgo.Msg, allowed uint
 }
 
 type pullRequestWriter struct {
-	pool              *store.Pool
-	github            *githubapp.Client
-	events            *events.Broker
-	attributor        *Attributor
-	clock             pageClock
-	deadlines         deadlineClock
-	log               *slog.Logger
-	mergedHeadRecords CIRecords
+	pool       *store.Pool
+	github     *githubapp.Client
+	events     *events.Broker
+	attributor *Attributor
+	clock      pageClock
+	deadlines  deadlineClock
+	log        *slog.Logger
 }
 
 // deadlineClock is the clock a writer's contexts end by, which bounds its commit read
@@ -432,7 +456,7 @@ type deadlineClock interface {
 func (in *Intake) pullRequestWriter() pullRequestWriter {
 	return pullRequestWriter{
 		pool: in.pool, github: in.github, events: in.events, attributor: in.attributor,
-		clock: in.clock, deadlines: in.clock, log: in.tuning.log, mergedHeadRecords: in.mergedHeadRecords,
+		clock: in.clock, deadlines: in.clock, log: in.tuning.log,
 	}
 }
 

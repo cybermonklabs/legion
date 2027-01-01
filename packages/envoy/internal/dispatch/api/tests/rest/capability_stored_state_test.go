@@ -21,6 +21,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 )
 
 func TestNewLinksBesideAsManyAsABodyHoldsAreDecidedAtTheCall(t *testing.T) {
@@ -160,7 +162,7 @@ func TestAnIssueIsReadForAPersonWithNoPeopleRowWhileNoProjectIsPrivate(t *testin
 	leaveNoPeopleRow(t, rig)
 	for _, twin := range []*testserver.BrokerTokenRig{rig.Check, rig.Call} {
 		apitest.SeedExec(t, twin.Database, "link the issue to a GitHub issue", `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'github_issue')`,
-			apitest.CapabilityTitled, core.ExternalURLForTest("acme/matrix", "9"))
+			apitest.CapabilityTitled, issuekit.ExternalURLForTest("acme/matrix", "9"))
 	}
 	rename := map[string]any{"title": "Renamed by a person with no row"}
 	requireRename := func(state string, want apitest.MatrixWant) {
@@ -213,7 +215,7 @@ func itemRouteJudge(t *testing.T, rig testserver.CapabilityRig, class apitest.Cr
 	}
 	return func(id, body string) core.CapabilityStepAnswerForTest {
 		t.Helper()
-		step, err := api.ServerJudgeStepForTest(rig.Check.Served, ctx, tx, asked, caller, *api.NewPlannedStepForTest(api.PlannedStepFieldsForTest{
+		step, err := api.ServerJudgeStepForTest(rig.Check.Served, ctx, tx, asked, caller, *requestkit.NewPlannedStepForTest(requestkit.PlannedStepFieldsForTest{
 			Route: route, Path: strings.Replace(route.Pattern, "{id}", id, 1), Values: core.StepPathForTest{"id": id}, Body: []byte(body),
 		}), core.JudgedRouteJudgeOfForTest(core.JudgedRoutesForTest[name]))
 		if err != nil {
@@ -254,12 +256,12 @@ func TestAnAnswerAndADeclineAreJudgedAsTheirCallInEachStateOfAnAsk(t *testing.T)
 			t.Errorf("%s: the call answered %d %s, want %d", row.name, response.Code, response.Body, row.status)
 		}
 		if row.status == http.StatusOK {
-			if step.Verdict != api.VerdictAllowedForTest {
+			if step.Verdict != requestkit.VerdictAllowedForTest {
 				t.Errorf("%s: the check is %+v, and the call was taken", row.name, step)
 			}
 			continue
 		}
-		if refusal := apitest.GateRefusalOf(response); refusal.Code != row.code || step.Verdict != api.VerdictDeniedForTest || step.Code != row.code {
+		if refusal := apitest.GateRefusalOf(response); refusal.Code != row.code || step.Verdict != requestkit.VerdictDeniedForTest || step.Code != row.code {
 			t.Errorf("%s: the check is %+v, and the call answered %d %s, want %s from both", row.name, step, response.Code, response.Body, row.code)
 		}
 	}
@@ -293,8 +295,8 @@ func TestAnEditOverWordsThatChangedIsJudgedAsItsCall(t *testing.T) {
 			if response.Code != sent.status {
 				t.Errorf("%s over revision %s answered %d %s, want %d", row.route, sent.revision, response.Code, response.Body, sent.status)
 			}
-			taken := sent.status == http.StatusOK && step.Verdict == api.VerdictAllowedForTest
-			refused := sent.status == http.StatusConflict && step.Verdict == api.VerdictDeniedForTest && step.Code == "NODE_CHANGED"
+			taken := sent.status == http.StatusOK && step.Verdict == requestkit.VerdictAllowedForTest
+			refused := sent.status == http.StatusConflict && step.Verdict == requestkit.VerdictDeniedForTest && step.Code == "NODE_CHANGED"
 			if !taken && !refused {
 				t.Errorf("%s over revision %s: the check is %+v, and the call answered %d %s", row.route, sent.revision, step, response.Code, response.Body)
 			}
@@ -325,7 +327,7 @@ func TestAnAnswerOfAnApproveOnlyTokenIsJudgedAsItsGateRefusesIt(t *testing.T) {
 			t.Errorf("the answer of ask %s got %d %s, want %s", ask, response.Code, response.Body, want)
 		}
 		step := judge(ask, `{"state":"answered","text":"West."}`)
-		if want == "ASK_NOT_FOUND" && step.Reason != api.ReasonTargetNotReadableForTest || want != "ASK_NOT_FOUND" && (step.Verdict != api.VerdictDeniedForTest || step.Code != want) {
+		if want == "ASK_NOT_FOUND" && step.Reason != requestkit.ReasonTargetNotReadableForTest || want != "ASK_NOT_FOUND" && (step.Verdict != requestkit.VerdictDeniedForTest || step.Code != want) {
 			t.Errorf("the check of an answer of ask %s is %+v, and its call answers %s", ask, step, want)
 		}
 	}

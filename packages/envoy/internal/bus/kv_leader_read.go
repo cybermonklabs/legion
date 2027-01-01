@@ -68,6 +68,7 @@ type leaderEntry struct {
 	created  time.Time
 	op       nats.KeyValueOp
 	header   nats.Header
+	block    []byte
 	servers  bool
 }
 
@@ -123,6 +124,11 @@ func leaderHeader(entry nats.KeyValueEntry) nats.Header {
 		return nil
 	}
 	return read.header
+}
+
+func leaderBlock(entry nats.KeyValueEntry) (block []byte, given bool) {
+	read, given := entry.(leaderEntry)
+	return read.block, given
 }
 
 type LeaderKind uint8
@@ -250,6 +256,9 @@ func (kv KeyValue) NewestFromLeader(ctx context.Context, key string) (nats.KeyVa
 	if err := refusedKey(key, kv.leaderReadCheck(key)); err != nil {
 		return nil, err
 	}
+	if err := kv.guarded(key); err != nil {
+		return nil, err
+	}
 	if reads, ok := kv.legacy.(LeaderReads); ok {
 		return reads.NewestFromLeader(ctx, key)
 	}
@@ -312,12 +321,14 @@ func (kv KeyValue) leaderMessage(ctx context.Context, key string, revision uint6
 	}
 	conn, stream := kv.streams.Conn(), "KV_"+kv.Bucket()
 	return leaderGet(kv.owner, ctx, kv.owner.ownBucketReadTimeout(), stream, func(ctx context.Context) (*storedAnswer, error) {
-		return namedRead(namedRequests{conn: conn}, []nats.JSOpt{nats.Context(ctx)}, func(...nats.JSOpt) (*storedAnswer, error) {
-			answer, err := conn.RequestWithContext(ctx, jsAPI("STREAM.MSG.GET", stream), request)
-			if err != nil {
-				return nil, err
-			}
-			return readStoredMessage[storedAnswer](stream, answer.Data)
+		return watchedOn(ctx, kv.owner, conn, func() (*storedAnswer, error) {
+			return namedRead(namedRequests{conn: conn, unwatched: true}, []nats.JSOpt{nats.Context(ctx)}, func(...nats.JSOpt) (*storedAnswer, error) {
+				answer, err := conn.RequestWithContext(ctx, jsAPI("STREAM.MSG.GET", stream), request)
+				if err != nil {
+					return nil, err
+				}
+				return readStoredMessage[storedAnswer](stream, answer.Data)
+			})
 		})
 	})
 }
@@ -341,6 +352,7 @@ func (kv KeyValue) entryOf(key string, message *storedAnswer) leaderEntry {
 		created:  message.Time,
 		op:       kvOperation(header),
 		header:   header,
+		block:    message.Header,
 		servers:  servers,
 	}
 }

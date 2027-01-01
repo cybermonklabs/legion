@@ -1,7 +1,7 @@
 --- a/packages/envoy/cmd/listener/dispatch_endpoint_duties.go
 +++ b/packages/envoy/cmd/listener/dispatch_endpoint_duties.go
-@@ -150,7 +150,7 @@
- 		return "", nil, errBadEndpointRequest(refusal)
+@@ -133,7 +133,7 @@
+ 		})
  	}
  	if request.Project != nil {
 -		if refusal := sendProjectRefusal(request.Envelope.Source, *request.Project); refusal != "" {

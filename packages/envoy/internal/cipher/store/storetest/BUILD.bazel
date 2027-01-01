@@ -4,6 +4,7 @@ go_library(
     name = "storetest",
     srcs = [
         "deletes.go",
+        "ended_rights.go",
         "grants.go",
         "relay.go",
         "replaced_subjects.go",

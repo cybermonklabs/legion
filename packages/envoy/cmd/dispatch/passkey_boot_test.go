@@ -167,8 +167,8 @@ func TestPasskeyRoutesAnswerWithNoSetting(t *testing.T) {
 				}
 			}
 			for _, route := range []struct{ method, path string }{
-				{http.MethodPost, "/api/v2/members/" + email + "/passkey-links"},
-				{http.MethodDelete, "/api/v2/members/" + email + "/passkey-set"},
+				{http.MethodPost, "/api/v2/people/" + email + "/passkey-links"},
+				{http.MethodDelete, "/api/v2/people/" + email + "/passkey-set"},
 			} {
 				answer := passkeyRequest(t, process, origin, route.method, route.path, "{}", nil, "", uuid.NewString())
 				media, _, err := mime.ParseMediaType(answer.header.Get("Content-Type"))

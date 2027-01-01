@@ -114,6 +114,7 @@ var sightWriteReasons = map[string]string{
 	"POST /api/v2/me/agent-tokens":                                           "the caller's own sign-ins, tokens and devices",
 	"DELETE /api/v1/me/agent-tokens/{id}":                                    "the caller's own sign-ins, tokens and devices",
 	"DELETE /api/v2/me/agent-tokens/{id}":                                    "the caller's own sign-ins, tokens and devices",
+	"DELETE /api/v2/tokens/{id}":                                             "the caller's own sign-ins, tokens and devices",
 	"PATCH /api/v1/me/agent-tokens/{id}":                                     "the caller's own sign-ins, tokens and devices",
 	"PATCH /api/v2/me/agent-tokens/{id}":                                     "the caller's own sign-ins, tokens and devices",
 	"PUT /api/v1/me/agents/{session_id}/state":                               "the caller's own mark, which holds no text and no id but the one that the call names",
@@ -345,6 +346,7 @@ var sightWriteParts = map[string]int{
 	"POST /api/v2/me/agent-tokens":                                           12,
 	"DELETE /api/v1/me/agent-tokens/{id}":                                    12,
 	"DELETE /api/v2/me/agent-tokens/{id}":                                    12,
+	"DELETE /api/v2/tokens/{id}":                                             12,
 	"PATCH /api/v1/me/agent-tokens/{id}":                                     12,
 	"PATCH /api/v2/me/agent-tokens/{id}":                                     12,
 	"PUT /api/v1/me/agents/{session_id}/state":                               2,
@@ -424,7 +426,6 @@ var sightWriteParts = map[string]int{
 }
 
 var sightUnsentWrites = map[string]string{
-	"DELETE /api/v2/agent-tokens/{id}":                                                                                  "an administrator that DISPATCH_ADMINS names alone; every other caller is refused, with one answer for every id",
 	"DELETE /api/v2/credential-grants/{id}":                                                                             "the secrets broker's answer, relayed as it comes: Dispatch adds no row of a project",
 	"POST /api/v1/credential-grants/{id}/revoke":                                                                        "the secrets broker's answer, relayed as it comes: Dispatch adds no row of a project",
 	"POST /api/v1/credential-requests/machine-lookup":                                                                   "the secrets broker's answer, relayed as it comes: Dispatch adds no row of a project",
@@ -437,6 +438,7 @@ var sightUnsentWrites = map[string]string{
 	"POST /api/v2/issues/{key}/notice-comments":                                                                         "the project's proven daemon alone; every person and every other session is refused",
 	"PUT /api/v1/issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}": "the project's proven daemon alone; every person and every other session is refused",
 	"PUT /api/v2/issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}": "the project's proven daemon alone; every person and every other session is refused",
+	"POST /api/v2/issues/{key}/role-failures":                                                                           "the project's proven daemon alone; every person and every other session is refused",
 	"PUT /api/v2/issues/{key}/role-holder-session-set":                                                                  "the project's proven daemon alone; every person and every other session is refused",
 	"PUT /api/v2/issues/{key}/role-holder-set":                                                                          "the project's proven daemon alone; every person and every other session is refused",
 	"PUT /api/v1/issues/{key}/role-holders":                                                                             "the project's proven daemon alone; every person and every other session is refused",
@@ -462,8 +464,8 @@ var sightUnsentWrites = map[string]string{
 	"POST /api/v2/issues/{key}/tasks/{task}/release/open":                                                               "a person's release of one task of the visible issue, whose answer is that release alone; the data holds no task of a visible issue",
 	"PUT /api/v2/members/{email}":                                                                                       "an administrator alone, and a member is a person, no project's row",
 	"DELETE /api/v2/members/{email}":                                                                                    "an administrator alone, and a registration is a person's, no project's row",
-	"POST /api/v2/members/{email}/passkey-links":                                                                        "an administrator alone, and a passkey link is a person's, whose email it names, no project's row",
-	"DELETE /api/v2/members/{email}/passkey-set":                                                                        "an administrator alone, and a person's passkeys are a person's, no project's row",
+	"POST /api/v2/people/{email}/passkey-links":                                                                         "an administrator alone, and a passkey link is a person's, whose email it names, no project's row",
+	"DELETE /api/v2/people/{email}/passkey-set":                                                                         "an administrator alone, and a person's passkeys are a person's, no project's row",
 	"PUT /api/v1/projects/{key}/access":                                                                                 "the project's owner alone, who sees it, changes who else does; every other person is refused, the member too",
 	"PUT /api/v2/projects/{key}/access":                                                                                 "the project's owner alone, who sees it, changes who else does; every other person is refused, the member too",
 	"DELETE /api/v1/projects/{key}/access/persons/{email}":                                                              "the project's owner alone, who sees it, changes who else does; every other person is refused, the member too",

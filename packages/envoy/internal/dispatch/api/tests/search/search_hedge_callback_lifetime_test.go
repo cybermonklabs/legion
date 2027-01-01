@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -166,8 +167,8 @@ func TestSearchHedgeNonPositiveDelayBypassesRegistration(t *testing.T) {
 				serverClock := newHeldSearchHedgeClock()
 				close(serverClock.release)
 				served := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{Clock: serverClock, SearchHedgeAfter: after}})
-				_, err := core.ServerRunMeaningSearchWithFallbackForTest(served.Server, t.Context(), core.SearchParametersForTest{}, core.ReadyEmbeddingForTest(nil))
-				if !errors.Is(err, core.ErrSearchWithoutViewerForTest) {
+				_, err := searchkit.ServerRunMeaningSearchWithFallbackForTest(served.Server, t.Context(), searchkit.SearchParametersForTest{}, searchkit.ReadyEmbeddingForTest(nil))
+				if !errors.Is(err, searchkit.ErrSearchWithoutViewerForTest) {
 					t.Fatalf("search with no viewer returned %v, want its validation error", err)
 				}
 				if got := serverClock.registrations.Load(); got != 0 {

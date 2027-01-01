@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -59,7 +60,7 @@ type notSent struct{ error }
 func (e *notSent) Unwrap() error { return e.error }
 
 func (c *Closer) whileFenced(ctx context.Context, allowed func(context.Context, store.Queryer) error) context.Context {
-	return githubapp.WithRESTRequestPermit(ctx, func(ctx context.Context) error {
+	fenced := func(ctx context.Context) error {
 		tx, err := duty.BeginFenced(ctx, c.pool, pgx.TxOptions{})
 		if err != nil {
 			return &notSent{err}
@@ -69,6 +70,9 @@ func (c *Closer) whileFenced(ctx context.Context, allowed func(context.Context, 
 			return nil
 		}
 		return allowed(ctx, tx)
+	}
+	return githubapp.WithRESTRequestPermit(ctx, func(ctx context.Context, _ githubapp.RequestAttempt, _ func() error) (func(bool), *githubrate.Ticket, error) {
+		return func(bool) {}, nil, fenced(ctx)
 	})
 }
 

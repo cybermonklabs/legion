@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  `dispatch read` of an issue and `dispatch request-approval` say when the block index of a document is behind its text, so the coverage they print can be old.
+time: 2026-12-30T17:40:00Z
+custom:
+  Issue: INFRA-7364
