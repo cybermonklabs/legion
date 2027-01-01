@@ -17,8 +17,10 @@ import (
 const TaskLaunchLifecycleSQL = `
 	select l.id, l.seq, l.stops_work from workflow_task_issue_lifecycle l, lifecycle_input i where l.issue_key = i.issue
 	union all
-	select e.id, e.seq, true from events e, lifecycle_input i where e.issue_key = i.issue and
-		(e.type = 'issue.stopped' or e.type = 'issue.closed' and e.payload #>> '{close,disposition}' = 'cancelled' and e.seq > i.cancelled_after)`
+	select e.id, e.seq, true from events e, lifecycle_input i where e.issue_key = i.issue and e.type = 'issue.stopped'
+	union all
+	select e.id, e.seq, true from events e, lifecycle_input i where e.issue_key = i.issue and e.type = 'issue.closed'
+		and e.payload #>> '{close,disposition}' = 'cancelled' and e.seq > i.cancelled_after`
 
 type taskLifecyclePayload struct {
 	Status            string                         `json:"status"`
@@ -34,15 +36,20 @@ type taskLifecyclePayload struct {
 
 // ReadTaskLifecycle reads the stop boundary and current hold at the snapshot's revision.
 func ReadTaskLifecycle(ctx context.Context, q store.Queryer, issue string, seen func(string) bool) (*report.TaskLifecycle, error) {
-	rows, err := q.Query(ctx, `with lifecycle_input(issue, cancelled_after) as (values ($1::text, 0)),
-		lifecycle as (`+TaskLaunchLifecycleSQL+`)
-		select e.id, e.seq, e.type, e.actor, e.payload, coalesce(l.stops_work, false)
-		from events e left join lifecycle l on l.id = e.id
-		where e.issue_key = $1 and (l.id is not null or e.type = 'issue.closed'
-			or e.type = 'issue.updated' and (e.payload ? 'todo_after_stop'
-				or e.payload->'changed' @> '"status"'::jsonb and e.payload->>'status' in ('backlog', 'icebox', 'triage', 'todo')
-				or e.payload->>'status_rights' = 'true' and e.payload->>'status' = 'backlog'))
-		order by e.seq`, issue)
+	rows, err := q.Query(ctx, `with lifecycle_input(issue, cancelled_after) as not materialized (values ($1::text, 0)),
+		lifecycle as (`+TaskLaunchLifecycleSQL+`), candidates as (
+			select id, seq, stops_work from lifecycle
+			union all
+			select id, seq, false from events
+			where issue_key = $1 and type in ('issue.updated', 'issue.closed')
+				and (type = 'issue.closed' or payload ? 'todo_after_stop'
+					or payload->'changed' @> '"status"'::jsonb and payload->>'status' in ('backlog', 'icebox', 'triage', 'todo')
+					or payload->>'status_rights' = 'true' and payload->>'status' = 'backlog')
+		), facts as (
+			select id, seq, bool_or(stops_work) as stops_work from candidates group by id, seq
+		)
+		select e.id, e.seq, e.type, e.actor, e.payload, f.stops_work
+		from facts f join events e on e.id = f.id order by f.seq`, issue)
 	if err != nil {
 		return nil, err
 	}
