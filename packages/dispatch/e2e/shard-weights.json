@@ -182,7 +182,6 @@
       "issue-page-plan-chart.e2e.ts": 3.08,
       "issue-page-q.e2e.ts": 7.85,
       "issue-page-switch.e2e.ts": 5.68,
-      "issue-page-threads.e2e.ts": 10.22,
       "issue-page-v.e2e.ts": 6.63,
       "issue-reference-count.e2e.ts": 4.11,
       "issue.e2e.ts": 3.12,
@@ -465,7 +464,6 @@
       "issue-page-plan-chart.e2e.ts": 3.14,
       "issue-page-q.e2e.ts": 7.45,
       "issue-page-switch.e2e.ts": 5.64,
-      "issue-page-threads.e2e.ts": 8.76,
       "issue-page-v.e2e.ts": 8.82,
       "issue.e2e.ts": 3.41,
       "issues-table.e2e.ts": 3.99,
@@ -559,7 +557,6 @@
       "issue-page-m.e2e.ts": 7.02,
       "issue-page-p.e2e.ts": 7.74,
       "issue-page-q.e2e.ts": 7.87,
-      "issue-page-threads.e2e.ts": 3.81,
       "issue.e2e.ts": 5.56,
       "keyboard-agents-picker.e2e.ts": 4.14,
       "keyboard-agents.e2e.ts": 4.95,
@@ -2790,28 +2787,6 @@
         "with the setting on, an issue's loading, failure, absence and refused address are drawn inside the new page @phone": 6.31,
         "withIssuePage turns the new issue page on at the first load of the default context and of a context the row makes @phone": 3.71
       },
-      "issue-page-threads.e2e.ts": {
-        "/threads, /threads/<id> and the address of a message only Threads draws open Threads, and Back and Escape return to the list": 24.16,
-        "@ in a box that writes a comment names an agent, and a box that writes a message offers no @": 9.25,
-        "All merges the three pages by last activity, 20 at a time, and says how many are left": 4.39,
-        "Mine, Waiting on me and Agents each list their own threads from their own reads": 7.9,
-        "New thread sends a message to an agent, and the agent's reply comes back in that thread @phone": 11.27,
-        "Threads is the control after Decisions, a press or t t opens and closes it, and its count is the rows of Waiting on me @phone": 25.68,
-        "a cold load of /threads/<id> stays within 40 requests, for a record past All's first pages and for an id that names no record": 12.97,
-        "a message address whose record opens after Tab keeps the focus on the reader's control": 5.4,
-        "a reply with a quote begins its own record, and a thread on a deleted node keeps its row with a mark": 10.23,
-        "a thread is one record: a reply sent in Threads is drawn in Conversation, and one sent in Conversation is drawn in Threads": 9.13,
-        "a write that lands while Threads is open is drawn with no reload, and the rows paged to stay": 6.75,
-        "an agent's note and a thread between agents are drawn in Threads and nowhere else on the page": 7.68,
-        "an agent's note and a thread between agents are drawn in Threads and nowhere else on the page: the history in Details": 5.23,
-        "an issue page choice another tab stores, under the focus at a Threads address, leaves the focus on the body and scrolls nothing @webkit": 2.64,
-        "an open ask opened in Threads draws the ask body, its replies and one box": 7.18,
-        "an opened thread draws each reply under the entry it answers, with one box at its foot, and marks the thread read @phone": 11.91,
-        "each row draws its kind, its first line, who is in it, its last activity and its count of new writes @phone": 11.75,
-        "every word that Threads draws outside the text of an entry is in the page's declared list @phone": 5.85,
-        "opening Threads sends six reads and none for each row": 13.28,
-        "with the setting off, today's page draws for /threads what main draws": 11.66
-      },
       "issue-page-v.e2e.ts": {
         "the Verification filter is readable @phone": 14.11,
         "the Verification filter says an issue holds no checks, in its own column": 3.35,
@@ -4662,8 +4637,7 @@
         "phone-thread-composer: each trigger offers its own kinds and writes the pick at the caret": 8.43,
         "priority-description: each trigger offers its own kinds and writes the pick at the caret": 8.05,
         "suggestion-replacement: each trigger offers its own kinds and writes the pick at the caret": 8.23,
-        "threads-comment-edit: each trigger offers its own kinds and writes the pick at the caret": 8.05,
-        "threads-reply: each trigger offers its own kinds and writes the pick at the caret": 8.09
+        "threads-comment-edit: each trigger offers its own kinds and writes the pick at the caret": 8.05
       }
     },
     "chromium-alone": {
@@ -5491,13 +5465,6 @@
         "with the setting on, an issue's loading, failure, absence and refused address are drawn inside the new page @phone": 6.43,
         "withIssuePage turns the new issue page on at the first load of the default context and of a context the row makes @phone": 3.21
       },
-      "issue-page-threads.e2e.ts": {
-        "New thread sends a message to an agent, and the agent's reply comes back in that thread @phone": 10.51,
-        "Threads is the control after Decisions, a press or t t opens and closes it, and its count is the rows of Waiting on me @phone": 7.79,
-        "an opened thread draws each reply under the entry it answers, with one box at its foot, and marks the thread read @phone": 8.97,
-        "each row draws its kind, its first line, who is in it, its last activity and its count of new writes @phone": 11.28,
-        "every word that Threads draws outside the text of an entry is in the page's declared list @phone": 5.27
-      },
       "issue-page-v.e2e.ts": {
         "the Verification filter is readable @phone": 14.08,
         "the Verification view draws a check's links, its agent's role and a child's checks @phone": 3.56
@@ -5958,9 +5925,6 @@
         "a late Decisions foot after a reader act and a live focus loss keeps focus on the body and scrolls nothing @webkit": 7.99,
         "a late decision address after a reader act and a live focus loss keeps focus on the body and scrolls nothing @webkit": 7.3,
         "a view's late first row after a reader act and a live focus loss keeps focus on the body and scrolls nothing @webkit": 8.33
-      },
-      "issue-page-threads.e2e.ts": {
-        "an issue page choice another tab stores, under the focus at a Threads address, leaves the focus on the body and scrolls nothing @webkit": 3.81
       },
       "issue.e2e.ts": {
         "Enter in the title's editor, and a click outside it, close it and leave the next key to the page @firefox @webkit": 6.23,

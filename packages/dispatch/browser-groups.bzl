@@ -967,16 +967,6 @@ BROWSER_SPLIT_SPECS = {
             2089,
         ],
     },
-    "e2e/issue-page-threads.e2e.ts": {
-        "seconds": 150,
-        "shards": [
-            2090,
-            2091,
-            2092,
-            2093,
-            2094,
-        ],
-    },
     "e2e/issue-reference-count.e2e.ts": {
         "seconds": 10,
         "size": "small",
