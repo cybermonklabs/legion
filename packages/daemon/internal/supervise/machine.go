@@ -1116,6 +1116,17 @@ func (m *Machine) outsideRow(r rule, from ClaimState) error {
 
 var errOutsideRow = errors.New("outside the states its row names")
 
+type taskProcessAdoption struct{}
+
+func WithTaskProcessAdoption(ctx context.Context, bindings map[string]*runtime.Locator) context.Context {
+	return context.WithValue(ctx, taskProcessAdoption{}, bindings)
+}
+
+func TaskProcessAdoption(ctx context.Context) map[string]*runtime.Locator {
+	bindings, _ := ctx.Value(taskProcessAdoption{}).(map[string]*runtime.Locator)
+	return bindings
+}
+
 func (m *Machine) AdoptTaskProcess(ctx context.Context, generation uint64, loc runtime.Locator) error {
 	m.mu.Lock()
 	defer m.unlock()
@@ -1129,6 +1140,7 @@ func (m *Machine) AdoptTaskProcess(ctx context.Context, generation uint64, loc r
 		m.claim.Generation != generation || m.claim.Token != loc.Claim {
 		return errors.New("the claim moved before its task process could be adopted")
 	}
+	before := m.claim
 	if loc.Sandbox != nil && loc.Sandbox.TaskRepository != "" {
 		repo, err := ghrepo.Parse("the bound task repository", loc.Sandbox.TaskRepository)
 		if err != nil {
@@ -1138,6 +1150,14 @@ func (m *Machine) AdoptTaskProcess(ctx context.Context, generation uint64, loc r
 	}
 	m.claim.Locator, m.claim.State = &loc, StateLaunching
 	m.claim.BootRelaunchOwed = false
+	if TaskProcessAdoption(ctx) != nil {
+		if err := m.putClaim(ctx); err != nil {
+			m.claim = before
+			return err
+		}
+		m.armBoot()
+		return nil
+	}
 	m.armBoot()
 	return m.persist(ctx)
 }
@@ -1327,30 +1347,30 @@ func (m *Machine) startTaskProcess(ctx context.Context, binding string, nativePo
 		return nil
 	}
 	preparationRefused := errors.Is(err, errTaskPreparation)
+	noProcessStarted := errors.Is(err, runtime.ErrNoProcessStarted)
 	if starting.Err() != nil {
 		m.recordCutStartWithoutProcess(starting, err)
 		if binding == "" || errors.Is(context.Cause(starting), ErrStartCutShort) ||
-			!preparationRefused && !errors.Is(err, runtime.ErrNoProcessStarted) {
+			!preparationRefused && !noProcessStarted {
 			return err
 		}
 		preparationRefused = true
 		starting = context.WithoutCancel(starting)
 	}
-	if errors.Is(err, ErrLaunchWaits) || preparationRefused || errors.Is(err, runtime.ErrTaskPodHeld) ||
-		errors.Is(err, runtime.ErrAwaitingPodRound) {
+	held := errors.Is(err, ErrLaunchWaits) || preparationRefused || errors.Is(err, runtime.ErrTaskPodHeld) ||
+		errors.Is(err, runtime.ErrAwaitingPodRound)
+	if held {
+		ctx = starting
+	}
+	if binding != "" && (preparationRefused || noProcessStarted) {
+		ctx = context.WithValue(ctx, refusedTaskStart{}, taskStartRefusal{binding: binding, generation: m.claim.Generation})
+	}
+	if held {
 		m.claim.State = StateQueued
-		var refusal taskStartRefusal
-		if binding != "" && preparationRefused {
-			refusal = taskStartRefusal{binding: binding, generation: m.claim.Generation}
-			starting = context.WithValue(starting, refusedTaskStart{}, refusal)
-		}
 		if freshPodWait {
 			m.wantPodRound()
 		}
-		if unwritten := m.persist(starting); unwritten != nil {
-			if refusal.binding != "" && m.owedWrite != nil && writeFailureOf(unwritten) == WriteOwed {
-				m.owedWrite.startRefusal = refusal
-			}
+		if unwritten := m.persist(ctx); unwritten != nil {
 			return fmt.Errorf("write the claim of a held start (%v): %w", err, unwritten)
 		}
 		return err
@@ -4354,6 +4374,9 @@ func (m *Machine) putClaim(ctx context.Context) error {
 	}
 	c := m.stored()
 	err := m.writeClaim(ctx, func(ctx context.Context) (bool, error) { return m.deps.Store.PutClaim(ctx, c) })
+	if err != nil && TaskProcessAdoption(ctx) != nil {
+		return err
+	}
 	if err == nil {
 		m.confirmWork(c.WorkAdvance)
 		m.rowWritten(c.State)
@@ -4430,6 +4453,9 @@ func (m *Machine) putClaimAndDelivery(ctx context.Context, c Claim, d Delivery) 
 func (m *Machine) putClaimAndPending(ctx context.Context) error {
 	c, pending := m.stored(), *m.claim.Pending
 	err := m.putClaimAndDelivery(ctx, c, pending)
+	if err != nil && TaskProcessAdoption(ctx) != nil {
+		return err
+	}
 	m.publishAnswered(err)
 	if err == nil {
 		m.wroteCarried()
@@ -4441,7 +4467,13 @@ func (m *Machine) putClaimAndPending(ctx context.Context) error {
 
 func (m *Machine) persist(ctx context.Context) error {
 	method := m.claimWriteMethod()
-	return m.claimWriteFailed(method, m.putClaim(ctx))
+	err := m.claimWriteFailed(method, m.putClaim(ctx))
+	if writeFailureOf(err) == WriteOwed {
+		if refusal, ok := ctx.Value(refusedTaskStart{}).(taskStartRefusal); ok && refusal.generation == m.claim.Generation {
+			m.owedWrite.startRefusal = refusal
+		}
+	}
+	return err
 }
 
 func (m *Machine) claimWriteMethod() string {

@@ -70,7 +70,7 @@ func (p *pacedLaunchRig) afterAnEarlierSession(c supervise.Claim, pod bool) *res
 	r := &resumedLaunch{pacedLaunchRig: p, searches: &launchSearches{Runtime: p.rt}}
 	p.sup.deps.Runtime = r.searches
 	if pod {
-		p.sup.deps.Runtime = launchSearchesInAPod{launchSearches: r.searches, pod: &productionPodRuntime{Runtime: p.rt}}
+		p.sup.deps.Runtime = launchSearchesInAPod{launchSearches: r.searches, pod: &productionPodRuntime{Runtime: p.rt, startPod: newProductionPod}}
 		p.sup.deps.Specs = pacedPodSpecs{}
 	}
 	c.Session, c.SessionFile, c.Generation = "earlier-session", "/sessions/earlier-session.jsonl", 3

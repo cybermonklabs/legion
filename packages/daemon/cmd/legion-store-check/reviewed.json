@@ -484,6 +484,11 @@
       "name": "claims_architect_exit",
       "sha256": "6c5043951b1f82815addf3ed3a9acc23f7cf5451bb95af11037b6f3e2c17ab77",
       "effect": "adds"
+    },
+    {
+      "name": "task_launch_prepared_pod",
+      "sha256": "da4913503023e6bca6464d1c4adccfdd5649de551c5f9a4d4a605a9ec68fbc6a",
+      "effect": "adds"
     }
   ],
   "maps": {

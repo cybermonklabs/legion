@@ -3,6 +3,7 @@ package sandbox
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"slices"
@@ -77,6 +78,19 @@ func (r *Runtime) FindTaskProcess(ctx context.Context, token claim.Token, genera
 		return r.locatorFor(token, claim.Role(slot), pod.UID, generation), true, nil
 	}
 	return runtime.Locator{}, false, nil
+}
+
+func (r *Runtime) PreparedTaskPodAbsent(ctx context.Context, loc runtime.Locator) (bool, error) {
+	if err := r.checkOwnLocator(loc); err != nil {
+		return false, err
+	}
+	ctx, cancel := call(ctx)
+	defer cancel()
+	_, err := r.recordedPod(ctx, loc)
+	if errors.Is(err, runtime.ErrPodGone) {
+		return true, nil
+	}
+	return false, err
 }
 
 func (r *Runtime) Probe(ctx context.Context, loc runtime.Locator) (runtime.Observation, error) {

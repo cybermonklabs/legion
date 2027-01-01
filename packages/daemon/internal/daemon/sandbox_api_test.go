@@ -46,6 +46,7 @@ type issueSandboxAPI struct {
 	projectSecretsOnWrite bool
 	starting              map[string]startingPod
 	unread                map[string]bool
+	unreadPods            map[string]bool
 }
 
 type kubeEvent struct {
@@ -844,7 +845,7 @@ func (a *issueSandboxAPI) list(w http.ResponseWriter, r *http.Request, kind kube
 func (a *issueSandboxAPI) get(w http.ResponseWriter, kind kubeResource, name string) {
 	a.mu.Lock()
 	object, ok := a.objects[kind.resource][name]
-	unread := a.unread[name]
+	unread := a.unread[name] || kind.resource == "pods" && a.unreadPods[name]
 	a.mu.Unlock()
 	if unread {
 		kubeStatus(w, http.StatusForbidden, metav1.StatusReasonForbidden)

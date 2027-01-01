@@ -1152,12 +1152,11 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		}
 		prepare = nil
 	} else if nativeInPod || podRuntime && (attempt.Definition.Type == "production" || reviewTask) {
-		bind := prepare
 		launchSpec.PreparePod = func(ctx context.Context, loc runtime.Locator, roleType string) error {
-			if loc.Sandbox == nil {
-				return store.ErrTaskCustodyChanged
+			if err := confirm(ctx, roleType); err != nil {
+				return err
 			}
-			return bind(ctx, loc.Sandbox.Generation, roleType)
+			return w.bootStore.BindPreparedTaskPod(ctx, launch, loc)
 		}
 		prepare = nil
 	}

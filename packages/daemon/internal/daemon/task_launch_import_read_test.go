@@ -271,7 +271,7 @@ func TestImportedPullLaunchWithNoRecordedStartReachesConfirmation(t *testing.T) 
 			st, rig := taskCustodyTestStore(t), newIssueRig(t)
 			rig.sup.store, rig.sup.deps.Store = st, st
 			if row.podRuntime {
-				rig.sup.deps.Runtime = &productionPodRuntime{Runtime: rig.rt}
+				rig.sup.deps.Runtime = &productionPodRuntime{Runtime: rig.rt, startPod: newProductionPod}
 			}
 			rig.sup.deps.Specs = custodyPlacementSpecs{}
 			const task, repo, pull = "build", "acme/widgets", 41

@@ -893,7 +893,7 @@ func TestARefusalRightBeforeTheProcessStartsBindsNoneAndChargesNoLaunch(t *testi
 				s.PullRequests = openPullAt(pacedLaunchHead)
 			})
 			if pod {
-				p.sup.deps.Runtime, p.sup.deps.Specs = &productionPodRuntime{Runtime: p.rt}, pacedPodSpecs{}
+				p.sup.deps.Runtime, p.sup.deps.Specs = &productionPodRuntime{Runtime: p.rt, startPod: newProductionPod}, pacedPodSpecs{}
 			}
 			p.refuseBeforeTheProcess(staleLaunch)
 			p.deliverSettled()

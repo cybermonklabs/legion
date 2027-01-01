@@ -918,8 +918,8 @@ func TestAReplacementWhoseCreateFailsKeepsTheReplacedPodsRolesDisplaced(t *testi
 		return true, nil, apierrors.NewForbidden(sandboxGVR.GroupResource(), name, errors.New("exceeded quota"))
 	})
 	g.launcher(workerToken)
-	if err := failedLaunch(t, g, workerSpec(t)); err == nil || !strings.Contains(err.Error(), "create sandbox") {
-		t.Fatalf("a launch whose replacement's Create is refused = %v, want its create's refusal", err)
+	if err := failedLaunch(t, g, workerSpec(t)); !errors.Is(err, runtime.ErrNoProcessStarted) || !strings.Contains(err.Error(), "create sandbox") {
+		t.Fatalf("a launch whose replacement's Create is refused = %v, want its create's refusal with proof that no process started", err)
 	}
 	if g.sandbox(name) != nil {
 		t.Fatal("the issue holds a Sandbox after its replacement's Create was refused")
