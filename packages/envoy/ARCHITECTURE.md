@@ -1410,6 +1410,7 @@ The four share one module, which pins their dependency versions, and one image; 
 - A route whose caller rule is `callerHostedCI` (`/api/v2/hosted-ci/...`) resolves its caller with its own resolver, `decideHostedCIToken`, in place of the service-token and broker-token deciders, so only `Deps.HostedCI` (`hostedci.Admission`, from `DISPATCH_HOSTED_CI_ISSUER`, `DISPATCH_HOSTED_CI_AUDIENCE` and `DISPATCH_HOSTED_CI_GRANTS`) judges a GitHub-hosted job's Actions OIDC token, and no other credential reaches these routes.
   A request with no bearer token shaped as a JWT is 401 before admission runs, and a refusal names the failed rule and no claim's value.
   The admitted job acts as the service `hosted-ci:<grant>` with no scope and no project, and the routes read the system pool: they have no viewer.
+
 - The bytes of each body longer than 64 KiB that a route table's write brings count toward 256 MiB in each process, from their arrival until its handler returns or the body is refused (`core.LargeBodies`, `internal/dispatch/api/core/requestkit/body_drain.go`), which bounds the memory of request bodies.
   A write whose next bytes would pass that limit is refused without a wait for room.
   The count is of bytes, not of memory: an upload in JSON can be held up to three times while it is decoded.
