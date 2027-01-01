@@ -3,7 +3,7 @@ package main
 import (
 	"log/slog"
 
-	apiMoveDelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
+	apidelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -52,7 +52,7 @@ func (state *startupState) configureWakes() {
 		listenerHub.Handle(docs.BlockIndexOwedChannel, leftBlockIndexes.Notify)
 	}
 	eventsWake := wakeFor(jobSuggestionOutcomeSweep, events.EventsChannel)
-	checkStatesWake := wakeFor(jobCheckStates, apiMoveDelivery.CheckStatesOwedChannel)
+	checkStatesWake := wakeFor(jobCheckStates, apidelivery.CheckStatesOwedChannel)
 	var schemaWake <-chan struct{}
 	if runner.allows(jobSchemaInstaller) {
 		schemaWake = schemanodes.RegisterWake(listenerHub)

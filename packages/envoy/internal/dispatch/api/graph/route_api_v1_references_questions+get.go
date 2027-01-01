@@ -22,8 +22,8 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"All maps, including kind=artifact, carry Cache-Control: private, no-cache on 200 and 304 so each use revalidates the request's caller. All answers vary on Authorization, Cookie, X-Dispatch-User and X-Goog-IAP-JWT-Assertion, beside their other Vary fields. Caller-bearing refusals carry private, no-store unless they already prohibit storage. " +
 		"GET /api/v2/asks?source=<kind>:<id>, its /api/v2 successor, reads the same map and answers no ETag and no 304. " +
 		"A source whose text belongs to no document - a direct message, an id nothing holds (an ask, comment or message id, or a kind=artifact id prefix; a whole kind=artifact id nothing holds answers [], as above) - and an ask, comment or message source whose document the reader may not see are 404 NOT_FOUND; a kind that is none of the four is 400 INVALID_KIND; a missing id is 400 INVALID_QUERY; an id prefix two sources carry is 409 ID_AMBIGUOUS.",
-	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
-		(&Server{Server: apiMoveServer}).getReferenceQuestions(arg0, arg1)
+	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&Server{Server: s}).getReferenceQuestions(arg0, arg1)
 	},
 	Successor:             core.DeletedFor(http.MethodGet, "/asks?source={kind}:{id}"),
 	Read:                  core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfNoHistoryForAPI},
