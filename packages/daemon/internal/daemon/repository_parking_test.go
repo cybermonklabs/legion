@@ -745,6 +745,41 @@ func TestAnIssueReconcileWakeReadsOnlyTheParkedRepositoryItsIssueNeeds(t *testin
 	}
 }
 
+func TestARetainedRelistReadsAParkedRepositoryOnlyFromItsStoredAnswer(t *testing.T) {
+	t.Parallel()
+	const gadgets, key = "implement orbit/gadgets", "LEGION-3703"
+	h := newRequestHarness(t, nil, true)
+	relist := newRetainedRelist()
+	relist.clock = h.refresher
+	h.w.retainedRelist = relist
+	stopped := make(chan struct{})
+	go func() { h.w.relistDroppedListings(t.Context()); close(stopped) }()
+	t.Cleanup(func() { testwait.Receive(t, "the relist loop to return once the test ended", stopped) })
+	h.installs.setFailing(errors.New("GitHub answered 502"), gadgets)
+	h.client.show(issue(key, "orbit/gadgets", "todo", true, "", 1))
+	h.w.wakeIssueReconcile(key)
+	h.runReconciling(t, 10*time.Minute)
+	before := h.installs.reads(gadgets)
+	if want := h.w.reads().rereads + 1; before != want {
+		t.Fatalf("%d reads of orbit/gadgets 10 min after the wake of %s, want %d: the wake's and the ladder's, then it parks", before, key, want)
+	}
+	for drop := range 6 {
+		relist.dropped([]string{key})
+		h.runReconciling(t, relist.after+12*time.Second)
+		if due := relist.next(); !due.IsZero() {
+			t.Fatalf("the relist of drop %d is still due at %s, want it asked of the issue reconcile %s after the drop", drop+1, due, relist.after)
+		}
+	}
+	if got := h.installs.reads(gadgets); got != before {
+		t.Fatalf("%d reads of the parked orbit/gadgets after 6 relists of %s, want %d: a relist retries a dropped listing, and a retry takes the stored answer", got, key, before)
+	}
+	h.w.wakeIssueReconcile(key)
+	h.runReconciling(t, 0)
+	if got := h.installs.reads(gadgets); got != before+1 {
+		t.Fatalf("%d reads of orbit/gadgets after a wake of %s as new work, want %d", got, key, before+1)
+	}
+}
+
 func TestTheProductionReadBoundsAreSixReReadsThenHourlyTriesForADay(t *testing.T) {
 	t.Parallel()
 	got := productionRepositoryReads()

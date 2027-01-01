@@ -817,7 +817,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
 - A repository whose installation or name reads keep failing, unanswered or answered with an error, is read again on the refresher's 30 s to 10 min ladder six times, then parks (`readStreak` in `internal/daemon/repository_parking.go`).
   A read that another caller starts while the read that parks still waits for GitHub goes out too, so unanswered reads can send one read past the six re-reads for each caller that starts one then.
   A parked repository is read again once an hour for 24 hours, for each new issue, spawn or follow that needs it, once on the first answer GitHub gives the daemon for another repository of its owner, and at the daemon's start; every other read on a timer, in the recovery, the follow and the issue reconcile, takes its stored answer.
-  A retained listing that admission drops is listed again five minutes later by a wake of the issue reconcile for its issue, and that wake reads a parked repository as new work (`relistDroppedListings` in `internal/daemon/retained_relist.go`).
+  A retained listing that admission drops is listed again five minutes later by a wake of the issue reconcile for its issue; that wake retries the listing, so it reads a parked repository from its stored answer (`relistDroppedListings` in `internal/daemon/retained_relist.go`).
   While a repository the ladder would read is parked, the ladder keeps its grown wait, so a repository that starts failing then is read again on that wait, not from 30 s (`rereadsParked`).
   An answer that a role App is not installed ends the streak and is read again on the ladder as before, since the daemon hears no installation event.
 
