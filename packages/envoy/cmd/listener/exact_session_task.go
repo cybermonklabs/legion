@@ -276,10 +276,7 @@ func (d *listenerDeps) sendTaskAsMessage(ctx context.Context, w http.ResponseWri
 	if d.beforeTaskHold != nil {
 		d.beforeTaskHold()
 	}
-	holdUntil := d.clk().Now().Add(taskHoldFloor)
-	if deadline.After(holdUntil) {
-		holdUntil = deadline
-	}
+	holdUntil := deadline
 	hold.ExpiresAt = holdUntil.Add(taskAnswerWriteBudget).UnixNano()
 	held, err := writeTaskClaim(ctx, store, key, hold, revision)
 	if err != nil {
