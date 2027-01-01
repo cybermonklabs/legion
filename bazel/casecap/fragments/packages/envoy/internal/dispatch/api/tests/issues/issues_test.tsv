@@ -122,7 +122,6 @@
 ["TestEveryReadCarriesItsDisplayTreesOnlyUnderTheHeader"]	300
 ["TestEveryReadOfAnAnswerCarriesTheTreeOfEachLabelItChose"]	300
 ["TestEveryRouteAnsweringAnIssueCarriesItsDueDate"]	300
-["TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeader"]	300
 ["TestInheritedValuesStopAtTheProjectEdge"]	300
 ["TestIssueBlockedByConcurrentWritesDoNotDeadlock"]	300
 ["TestIssueBlockedByCountLimitOnCreateAndPatch"]	300

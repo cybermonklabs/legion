@@ -529,9 +529,31 @@ var storedTextReads = map[string]storedTextRead{
 //
 // It fails naming a route and a path that no variant's answer holds as a non-empty text, and an
 // event's text that an issue's event log does not hold (apitest.LoggedEventTexts), so a seed that misses a
-// record cannot hide a route or an event.
-func TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeader(t *testing.T) {
+// record cannot hide a route or an event. The routes run in storedTextTreeParts parts, each on a
+// world of its own beside the others: part p walks each route whose count among the routes that
+// answer stored text leaves p over storedTextTreeParts, and part 1 also reads the workflow's question
+// trees. On one world the walk took about 35 s on a four-CPU runner.
+func TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeaderPart1(t *testing.T) {
 	t.Parallel()
+	requireStoredTextTreesPart(t, 1)
+}
+
+func TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeaderPart2(t *testing.T) {
+	t.Parallel()
+	requireStoredTextTreesPart(t, 2)
+}
+
+func TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeaderPart3(t *testing.T) {
+	t.Parallel()
+	requireStoredTextTreesPart(t, 3)
+}
+
+// storedTextTreeParts is the count of the functions
+// TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeaderPartN above.
+const storedTextTreeParts = 3
+
+func requireStoredTextTreesPart(t *testing.T, part int) {
+	t.Helper()
 	index := storedTextIndex(t)
 
 	world := newStoredTextWorld(t)
@@ -555,6 +577,9 @@ func TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeader(t *test
 			continue
 		}
 		routes++
+		if routes%storedTextTreeParts != part%storedTextTreeParts {
+			continue
+		}
 		read := storedTextReads[name]
 		if read.target == "" {
 			drive, held := testserver.ReadRowDrives[name]
@@ -572,10 +597,12 @@ func TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeader(t *test
 			reads += world.DriveStoredText(t, route, targets, read.body, paths, documents[route.Version], cut)
 		})
 	}
-	t.Logf("walked %d routes that answer stored text, in %d readings", routes, reads)
-	t.Run("workflow_question_trees", func(t *testing.T) {
-		requireWorkflowQuestionTrees(t, world)
-	})
+	t.Logf("walked part %d of %d of the %d routes that answer stored text, in %d readings", part, storedTextTreeParts, routes, reads)
+	if part == 1 {
+		t.Run("workflow_question_trees", func(t *testing.T) {
+			requireWorkflowQuestionTrees(t, world)
+		})
+	}
 }
 
 func requireWorkflowQuestionTrees(t *testing.T, world *testserver.DriveWorld) {
