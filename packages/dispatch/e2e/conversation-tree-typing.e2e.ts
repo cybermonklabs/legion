@@ -1,5 +1,5 @@
 /** @stack real typing in the Conversation outline: a key typed on the blank line of a tree of 400
- *  posts costs at most two and a half times what it costs in a tree of 20, and each field of the
+ *  posts costs at most three times what it costs in a tree of 20, and each field of the
  *  outline keeps what a person writes in it - the blank line, the editor of the person's own post
  *  opened from its menu, and a check's Fails when: an input method's composition and the keys
  *  pressed while it composes, undo and redo, the caret after a letter typed between two words, a

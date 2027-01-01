@@ -1,8 +1,7 @@
 kind: Fixed
 body: |-
-  A letter typed in the conversation tree no longer costs more the longer the conversation is. At 600 rows a key
-  takes about as long as at 17 on a fast processor. An input method's Enter no longer closes Fails when while a
-  person composes.
+  Typing in a long conversation tree is faster: a letter draws only the row you type in. An input
+  method's Enter no longer closes Fails when while a person composes.
 time: 2027-01-01T15:16:32Z
 custom:
     Issue: INFRA-1253
