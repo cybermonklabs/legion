@@ -91,7 +91,7 @@ func (h *Hub) asked(ctx context.Context, msg *nats.Msg) (*nats.Msg, error) {
 		return h.conn.RequestMsgWithContext(ctx, msg)
 	}
 	if !bus.SendsSafelyTwice(msg) {
-		return send(first)
+		return bus.RefusedOn(first, h.conn, []string{msg.Subject}, send)
 	}
 	reply, err := bus.RefusedOn(first, h.conn, []string{msg.Subject}, send)
 	if ctx.Err() != nil || !errors.Is(err, bus.ErrPublishUncertain) && !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, nats.ErrTimeout) {
