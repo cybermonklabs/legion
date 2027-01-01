@@ -813,7 +813,7 @@ func (h *closingRelayHost) notifyPostgresAwareness(context.Context, string) erro
 
 func (h *closingRelayHost) roomBusDown() bool { return false }
 
-func (h *closingRelayHost) openRooms() []string { return nil }
+func (h *closingRelayHost) roomNames() []string { return nil }
 
 func (h *closingRelayHost) relayClock() clock.Clock { return clock.Real() }
 

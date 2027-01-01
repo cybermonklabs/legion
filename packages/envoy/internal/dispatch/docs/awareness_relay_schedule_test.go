@@ -95,7 +95,7 @@ func (p *relayProcess) notifyPostgresAwareness(context.Context, string) error { 
 
 func (p *relayProcess) roomBusDown() bool { return false }
 
-func (p *relayProcess) openRooms() []string { return []string{scheduleRoom} }
+func (p *relayProcess) roomNames() []string { return []string{scheduleRoom} }
 
 func (p *relayProcess) relayClock() clock.Clock { return clock.Real() }
 

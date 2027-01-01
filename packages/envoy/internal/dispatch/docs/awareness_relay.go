@@ -111,7 +111,7 @@ type awarenessHost interface {
 	notifyPostgresAwareness(ctx context.Context, payload string) error
 	dropRoomSync(channel string, count int)
 	roomBusDown() bool
-	openRooms() []string
+	roomNames() []string
 	relayClock() clock.Clock
 	relaySender() string
 	hasLocalConnection(room string) bool
@@ -531,7 +531,7 @@ func (r *awarenessRelay) busConnectionChanged() {
 func (r *awarenessRelay) askOpenRooms() {
 	for {
 		seen := r.busChanges.Load()
-		busy := r.askFreeRooms(r.host.openRooms())
+		busy := r.askFreeRooms(r.host.roomNames())
 		for len(busy) > 0 && r.busChanges.Load() == seen {
 			if !r.awaitBusyRooms() {
 				return
@@ -990,7 +990,7 @@ func (s *Service) roomBusDown() bool {
 	return !s.roomBus.Connected()
 }
 
-func (s *Service) openRooms() []string {
+func (s *Service) roomNames() []string {
 	var rooms []string
 	s.rooms.Range(func(key, _ any) bool {
 		rooms = append(rooms, key.(string))

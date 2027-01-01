@@ -287,7 +287,7 @@ const outageRoom = "00000000-0000-0000-0000-000000000008"
 
 func (h *outageRelayHost) roomBusDown() bool { return !h.Connected() }
 
-func (h *outageRelayHost) openRooms() []string {
+func (h *outageRelayHost) roomNames() []string {
 	if h.readers.Load() {
 		return []string{outageRoom}
 	}
