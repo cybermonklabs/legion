@@ -451,6 +451,25 @@ _PARTS = {
             "source_tree",
         ],
     ),
+    # Package search's tests of a search on a standby that streams from the test's PostgreSQL server.
+    "standby_test": _part(
+        ["standby"],
+        check = _SKIPS_CHECK,
+        data = [
+            "//bazel/postgres:bin_postgres",
+            "//bazel/postgres:locale",
+            "//bazel/postgres:locale_ctype",
+            "//bazel/postgres:postgres",
+        ],
+        env = {
+            "STANDBY_LOCALE_CTYPE": "$(rlocationpath //bazel/postgres:locale_ctype)",
+            "STANDBY_POSTGRES": "$(rlocationpath //bazel/postgres:bin_postgres)",
+        },
+        tags = [
+            "cpu:4",
+            "resources:memory:5000",
+        ],
+    ),
     "task_take_races_test": _part(
         ["task_take_races"],
         check = _SKIPS_CHECK,
