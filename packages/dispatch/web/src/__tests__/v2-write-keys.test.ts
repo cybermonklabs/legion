@@ -165,7 +165,6 @@ const DELETES: Readonly<Record<DeleteRoute, Send>> = {
   "/api/v2/issues/{key}/subscribers/{session_id}": (api, bounds) =>
     api.unsubscribeIssueSession("CORE-1", "planner", bounds),
   "/api/v2/machine-logins/{id}": (api, bounds) => api.revokeMachineLogin("login-1", bounds),
-  "/api/v2/me/agent-tokens/{id}": (api, bounds) => api.revokeAgentToken("token-1", bounds),
   "/api/v2/me/github-account": (api, bounds) => api.disconnectGitHubAccount(bounds),
   "/api/v2/me/push-subscriptions/{id}": (api, bounds) =>
     api.deletePushSubscription("push-1", bounds),
@@ -174,6 +173,7 @@ const DELETES: Readonly<Record<DeleteRoute, Send>> = {
     api.send(projectAccessPersonRequest("CORE", "bob@example.com", false), bounds),
   "/api/v2/projects/{key}/architecture-sources/{owner}/{repo}": (api, bounds) =>
     api.deleteArchitectureSource("CORE", "acme/infra", bounds),
+  "/api/v2/tokens/{id}": (api, bounds) => api.revokeAgentToken("token-1", bounds),
 };
 
 const unnamed = (route: string): string => route.replaceAll(/\{[^}]*\}/gu, "{}");
