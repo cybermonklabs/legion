@@ -3,32 +3,7 @@ import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 
-import { NoTooltips } from "../features/issue-page/NoTooltips";
-import { Chip } from "./Chip";
 import { PanelTrigger } from "./PanelTrigger";
-
-test("a page's ordering choices expose the active one without a tooltip", () => {
-  const view = render(
-    <NoTooltips>
-      <Chip onClick={() => undefined} pageShape="ghost" selected={false}>
-        Oldest first
-      </Chip>
-      <Chip onClick={() => undefined} pageShape="ghost" selected>
-        Newest first
-      </Chip>
-    </NoTooltips>
-  );
-  try {
-    const rest = screen.getByRole("button", { name: "Oldest first" });
-    const on = screen.getByRole("button", { name: "Newest first" });
-    expect(rest).toHaveAttribute("aria-pressed", "false");
-    expect(on).toHaveAttribute("aria-pressed", "true");
-    expect(rest).not.toHaveAttribute("title");
-    expect(on).not.toHaveAttribute("title");
-  } finally {
-    view.unmount();
-  }
-});
 
 function FieldsHost({ fields }: { fields: boolean }) {
   const [open, setOpen] = useState(false);

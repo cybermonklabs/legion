@@ -9,7 +9,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -136,7 +135,7 @@ func TestAMessageLeftUnworkedIsRecordedAsAGap(t *testing.T) {
 	t.Parallel()
 	t.Run("commit", func(t *testing.T) {
 		t.Parallel()
-		r := newCIRig(t, recordingRegistry(&recordingCI{}), ciRigOptions{maxAge: 2 * time.Second})
+		r := newCIRig(t, recordingRegistry(&recordingCI{}), ciRigOptions{maxAge: time.Hour})
 		r.start()
 		r.awaitBound()
 		first, applied := r.applyOne()
@@ -151,6 +150,7 @@ func TestAMessageLeftUnworkedIsRecordedAsAGap(t *testing.T) {
 			return p, ok && p.fetched >= int64(seq) && p.behindSince != nil &&
 				p.behindSince.Sub(stored.Time) < time.Millisecond && stored.Time.Sub(*p.behindSince) < time.Millisecond
 		})
+		r.setMaxAge(2 * time.Second)
 		gap := r.gapPastExpiry(seq)
 		if len(r.gapRows()) != 1 || r.gapCounter() != 1 || len(r.logged(ciGapsLost)) != 1 ||
 			gap.firstSeq != first+1 || gap.lastSeq < seq || !gap.from.Equal(applied) {
@@ -160,7 +160,7 @@ func TestAMessageLeftUnworkedIsRecordedAsAGap(t *testing.T) {
 	})
 	t.Run("parked and caught up", func(t *testing.T) {
 		t.Parallel()
-		r := newCIRig(t, cievents.NewRegistry(), ciRigOptions{maxAge: 2 * time.Second})
+		r := newCIRig(t, cievents.NewRegistry(), ciRigOptions{maxAge: time.Hour})
 		r.start()
 		r.awaitBound()
 		seq := r.publishDelivery("check_suite", "parked", `{}`)
@@ -168,6 +168,7 @@ func TestAMessageLeftUnworkedIsRecordedAsAGap(t *testing.T) {
 		if _, ok := r.parked(r.streamEpoch(), seq); !ok {
 			t.Fatal("message not parked")
 		}
+		r.setMaxAge(2 * time.Second)
 		r.awaitExpired(seq)
 		r.awaitFetches(2)
 		if gaps := r.gapRows(); len(gaps) != 0 {
@@ -183,12 +184,14 @@ func TestAGapRowStaysOpenUntilAQuietCheckAndCountsOnce(t *testing.T) {
 		r.start()
 		r.awaitBound()
 		failingCommits(r)
-		r.publishDelivery(ciTestKind, "first-loss", `{}`)
+		lost := r.publishDelivery(ciTestKind, "first-loss", `{}`)
 		r.awaitGaps(1)
 		r.awaitFetches(3)
 		if r.gapCounter() != 1 {
 			t.Fatalf("first gap count %d, want 1", r.gapCounter())
 		}
+		r.awaitForgotten(lost)
+		r.setMaxAge(time.Hour)
 		setBeforeCommit(t, r.tuning, nil)
 		r.awaitAckFloor(r.publishDelivery(ciTestKind, "applied-after-the-loss", `{}`))
 		testwait.Until(t, "the first gap to close when caught up", func() (int, bool) {
@@ -200,6 +203,7 @@ func TestAGapRowStaysOpenUntilAQuietCheckAndCountsOnce(t *testing.T) {
 		})
 		failingCommits(r)
 		r.publishDelivery(ciTestKind, "second-loss", `{}`)
+		r.setMaxAge(2 * time.Second)
 		r.awaitGaps(2)
 		if r.gapCounter() != 2 {
 			t.Errorf("two separate gaps counted %d, want 2", r.gapCounter())
@@ -296,42 +300,72 @@ func TestAGapTheWatchRecordsMarksEveryOpenHeadOwed(t *testing.T) {
 
 // A continuous stream of committed work does not become behind merely because
 // the intake never becomes quiet. Mutant: advance behind_since only when quiet.
-//
-//nolint:paralleltest // its hand-backs of a second under a 2-second MaxAge are a bound a busy process can pass, which records a gap the row does not make.
 func TestConstantTrafficLongerThanMaxAgeWithHandBacksRecordsNoGap(t *testing.T) {
-	var handedBack sync.Map
-	var handBacks atomic.Int64
+	t.Parallel()
+	const maxAge, handedBackFor = time.Hour, 50 * time.Minute
+	pool := storetest.Open(t).Pool
+	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	reading := ciStreamReading{epoch: 1, consumerCreated: 7, maxAge: maxAge, oldestFound: true}
+	for at := time.Duration(0); at <= 4*maxAge; at += 5 * time.Minute {
+		reading.lastSeq++
+		reading.now, reading.oldest = base.Add(at), base.Add(at.Truncate(handedBackFor))
+		_, counted, err := watchCIPosition(t.Context(), pool, ciRigPositionKey, func(context.Context, ciPosition) (ciStreamReading, error) {
+			return reading, nil
+		}, reading.now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(counted) != 0 {
+			t.Fatalf("after %s of continuous traffic the check counted gaps %+v, want none: the oldest open message is %s old, and MaxAge is %s",
+				at, counted, reading.now.Sub(reading.oldest), maxAge)
+		}
+	}
+	var gaps int
+	if err := pool.QueryRow(t.Context(), `select count(*) from ci_event_gaps`).Scan(&gaps); err != nil {
+		t.Fatal(err)
+	}
+	if gaps != 0 {
+		t.Errorf("continuous traffic stored %d gap rows, want none", gaps)
+	}
+}
+
+// The first two messages stand in the stream before the intake starts, so one fetch brings both, and
+// its check dates behind_since from the one that is then applied. Only what the intake keeps of its
+// hand-backs can date it from the other.
+//
+// Mutants: behind_since advances only when quiet (it reads the time of the bind; fails); the intake
+// keeps no time of a hand-back (it reads the time of the applied message; fails).
+func TestAHandedBackMessageDatesBehindSinceWhileNewerOnesAreApplied(t *testing.T) {
+	t.Parallel()
 	registry := cievents.NewRegistry(ciHandler(ciTestKind, "ci_rig_traffic", &recordingCI{},
 		func(_ context.Context, _ pgx.Tx, msg cievents.Message) error {
-			if !strings.HasPrefix(msg.ID, "later-") {
-				return nil
+			if strings.HasPrefix(msg.ID, "later-") {
+				return fmt.Errorf("%w: for the whole test", cievents.RetryLater)
 			}
-			if _, again := handedBack.LoadOrStore(msg.ID, true); again {
-				return nil
-			}
-			handBacks.Add(1)
-			return fmt.Errorf("%w: at its first delivery", cievents.RetryLater)
+			return nil
 		}))
-	r := newCIRig(t, registry, ciRigOptions{maxAge: 2 * time.Second})
-	r.tuning.retryLaterDelay = time.Second
-	r.start()
-	r.awaitBound()
-	end := time.Now().Add(6 * time.Second)
-	var last uint64
-	for i := 0; time.Now().Before(end); i++ {
-		id := fmt.Sprintf("traffic-%d", i)
-		if i%10 == 0 {
-			id = fmt.Sprintf("later-%d", i)
-		}
-		last = r.publishDelivery(ciTestKind, id, `{}`)
-		if i > 50 && i%10 == 0 && r.consumer().NumAckPending == 0 {
-			t.Error("the durable became quiet during overlapping hand-backs")
-		}
-		testwait.Span(t, 20*time.Millisecond, "the traffic's pace is the fact under test: a steady stream of deliveries that never lets the durable go quiet")
+	r := newCIRig(t, registry, ciRigOptions{maxAge: time.Hour})
+	r.tuning.retryLaterDelay = time.Hour
+	r.publishDelivery(ciTestKind, "traffic-0", `{}`)
+	oldest := r.publishDelivery(ciTestKind, "later-0", `{}`)
+	msg, err := r.js.GetMsg(ciRigStream, oldest)
+	if err != nil {
+		t.Fatal(err)
 	}
-	r.awaitAckFloor(last)
-	if handBacks.Load() < 2 {
-		t.Errorf("%d messages were handed back, want overlapping hand-backs", handBacks.Load())
+	stored := msg.Time.Truncate(time.Microsecond)
+	r.start()
+	for i := 1; i <= 3; i++ {
+		r.publishDelivery(ciTestKind, fmt.Sprintf("later-%d", i), `{}`)
+		r.awaitApplied(r.publishDelivery(ciTestKind, fmt.Sprintf("traffic-%d", i), `{}`))
+		testwait.Until(t, fmt.Sprintf("the %d overlapping hand-backs alone to stay unacknowledged", i+1), func() (string, bool) {
+			info := r.consumer()
+			return fmt.Sprintf("floor %d, ack pending %d", info.AckFloor.Stream, info.NumAckPending),
+				info.AckFloor.Stream == oldest-1 && info.NumAckPending == i+1
+		})
+		r.awaitWatches(2)
+		if p, _ := r.position(); p.behindSince == nil || !p.behindSince.Equal(stored) {
+			t.Fatalf("with %d newer messages applied behind_since is %v, want %s, when the stream stored the oldest handed-back message", i, p.behindSince, stored)
+		}
 	}
 	if gaps := r.gapRows(); len(gaps) != 0 {
 		t.Errorf("continuous traffic produced gaps %+v", gaps)
@@ -340,7 +374,7 @@ func TestConstantTrafficLongerThanMaxAgeWithHandBacksRecordsNoGap(t *testing.T) 
 
 func TestAStopLongerThanMaxAgeRecordsOneGap(t *testing.T) {
 	t.Parallel()
-	r := newCIRig(t, recordingRegistry(&recordingCI{}), ciRigOptions{maxAge: 2 * time.Second})
+	r := newCIRig(t, recordingRegistry(&recordingCI{}), ciRigOptions{maxAge: time.Hour})
 	_, stop := r.start()
 	r.awaitBound()
 	first, applied := r.applyOne()
@@ -351,6 +385,7 @@ func TestAStopLongerThanMaxAgeRecordsOneGap(t *testing.T) {
 		return p, ok && p.fetched >= int64(seq) && p.behindSince != nil
 	})
 	stop()
+	r.setMaxAge(2 * time.Second)
 	r.awaitExpired(seq)
 	r.start()
 	gap := r.gapPastExpiry(seq)
@@ -362,7 +397,7 @@ func TestAStopLongerThanMaxAgeRecordsOneGap(t *testing.T) {
 func TestTheGapCheckRunsAtBindAndAfterEachFetchNotOnATimer(t *testing.T) {
 	t.Parallel()
 	const seesTimersWithin = 2 * time.Second
-	r := newCIRig(t, recordingRegistry(&recordingCI{}), ciRigOptions{maxAge: seesTimersWithin})
+	r := newCIRig(t, recordingRegistry(&recordingCI{}), ciRigOptions{maxAge: time.Hour})
 	const label = "test"
 	pprof.Do(t.Context(), pprof.Labels(label, t.Name()), func(context.Context) { r.start() })
 	r.awaitBound()
@@ -372,6 +407,7 @@ func TestTheGapCheckRunsAtBindAndAfterEachFetchNotOnATimer(t *testing.T) {
 	testwait.Until(t, "blocked commit", func() (int64, bool) { return reached(), reached() > 0 })
 	r.publishDelivery(ciTestKind, "waiting", `{}`)
 	watched := r.watches.Load()
+	r.setMaxAge(seesTimersWithin)
 	r.awaitExpired(blocked)
 	running := goroutinetest.Labelled(label, t.Name(), "delivery.(*CIIntake).")
 	held := slices.ContainsFunc(running, func(trace string) bool { return strings.Contains(trace, "delivery.(*CIIntake).commit(") })

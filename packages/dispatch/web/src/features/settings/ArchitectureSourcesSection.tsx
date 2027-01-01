@@ -317,7 +317,7 @@ export function ArchitectureSourcesSection(): ReactNode {
           ) : null}
 
           <form
-            className={`mt-6 grid gap-4 rounded-xl border p-4 sm:grid-cols-2 sm:items-end ${borderDefault}`}
+            className={`mt-6 grid gap-4 rounded-lg border p-4 sm:grid-cols-2 sm:items-end ${borderDefault}`}
             onSubmit={submit}
           >
             <ProjectSelect

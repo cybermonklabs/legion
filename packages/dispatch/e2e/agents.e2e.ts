@@ -632,7 +632,7 @@ test("opening a row marks read the newer of two replies written in one milliseco
 });
 
 // If this test fails because it is brittle, delete it.
-test("on a phone the top bar keeps Peek and the Inbox count, which holds the new replies, on one line @phone @phone-only", async ({
+test("on a phone the top bar keeps Peek, the Inbox count, which holds the new replies, and Menu on one line @phone @phone-only", async ({
   browser,
 }) => {
   await setLiveSessions([planner]);
@@ -652,14 +652,15 @@ test("on a phone the top bar keeps Peek and the Inbox count, which holds the new
     const counts = [
       bar.getByRole("button", { name: "Peek at the inbox without leaving this page" }),
       inbox,
+      bar.getByRole("button", { name: "Open navigation" }),
     ];
-    const tops: number[] = [];
+    const middles: number[] = [];
     for (const count of counts) {
       const box = await count.boundingBox();
-      if (box === null) throw new Error("a count of the top bar has no box");
-      tops.push(Math.round(box.y));
+      if (box === null) throw new Error("a control of the top bar has no box");
+      middles.push(Math.round(box.y + box.height / 2));
     }
-    expect(new Set(tops).size, `the counts' tops: ${tops.join(", ")}`).toBe(1);
+    expect(new Set(middles).size, `the controls' middles: ${middles.join(", ")}`).toBe(1);
     await assertPageFits(page);
   } finally {
     await alice.close();
@@ -1066,11 +1067,12 @@ test("on a phone the open composer keeps its height budget at forty recipients, 
     const sideways = () => chips.evaluate((element) => element.scrollWidth > element.clientWidth);
     expect(await sideways()).toBe(false);
     const more = chips.getByRole("button", { name: "+39, show all 40 agents" });
-    const [moreBox, firstBox] = [
-      await more.boundingBox(),
-      await chips.getByRole("button", { name: /^Planner 01/ }).boundingBox(),
-    ];
-    expect(Math.abs((moreBox?.y ?? Infinity) - (firstBox?.y ?? 0))).toBeLessThan(1);
+    const middleOf = async (control: Locator) => {
+      const box = await control.boundingBox();
+      return box === null ? Number.NaN : box.y + box.height / 2;
+    };
+    const first = chips.getByRole("button", { name: /^Planner 01/ });
+    expect(Math.abs((await middleOf(more)) - (await middleOf(first)))).toBeLessThan(1);
     await more.click();
     const last = chips.getByRole("button", { name: /^Planner 40/ });
     await last.scrollIntoViewIfNeeded();
@@ -1084,6 +1086,57 @@ test("on a phone the open composer keeps its height budget at forty recipients, 
     await alice.close();
   }
 });
+
+for (const hasTouch of [false, true]) {
+  test(`on a phone the conversation link of a long first recipient stands clear of +39 ${hasTouch ? "by touch" : "with a mouse"}`, async ({
+    browser,
+  }) => {
+    const [first, ...others] = planners(40, 40);
+    if (first === undefined) throw new Error("no sessions to list");
+    const title = "Planner 01 of the nightly release pipeline on the shared build cluster";
+    await setLiveSessions([{ ...first, title }, ...others]);
+    const alice = await asUser(browser, "alice", {
+      hasTouch,
+      viewport: { height: 664, width: 390 },
+    });
+    try {
+      const page = await alice.newPage();
+      await page.goto("/agents");
+      await page.getByRole("checkbox", { name: "Select all matching agents" }).click();
+      const chosen = page
+        .getByRole("region", { name: "Broadcast" })
+        .getByRole("list", { name: "Selected agents" });
+      const more = chosen.getByRole("button", { name: "+39, show all 40 agents" });
+      const link = chosen.getByRole("link", { name: `Open live conversation with ${title}` });
+      const chip = chosen.getByRole("button", { exact: true, name: title });
+      const [chipBox, linkBox, moreBox] = await Promise.all([
+        chip.boundingBox(),
+        link.boundingBox(),
+        more.boundingBox(),
+      ]);
+      if (chipBox === null || linkBox === null || moreBox === null) {
+        throw new Error("the recipient, its link or +39 is not drawn");
+      }
+      expect.soft(chipBox.width, "the recipient's chip").toBeLessThanOrEqual(160);
+      expect.soft(chipBox.x + chipBox.width).toBeLessThanOrEqual(linkBox.x);
+      expect.soft(linkBox.x + linkBox.width).toBeLessThanOrEqual(moreBox.x);
+      const pressed = await link.evaluate((anchor) => {
+        const { height, left, top, width } = anchor.getBoundingClientRect();
+        const hits = [1, width / 2, width - 1].map((x) =>
+          document.elementFromPoint(left + x, top + height / 2)
+        );
+        return hits.map((hit) => anchor.contains(hit));
+      });
+      expect(pressed, "presses on the link's left end, middle and right end").toEqual([
+        true,
+        true,
+        true,
+      ]);
+    } finally {
+      await alice.close();
+    }
+  });
+}
 
 const NOTICE = /^(At most \d+ recipients|Excluded:)/;
 const NOTICE_SIZES = [
@@ -1797,7 +1850,14 @@ test("an agent row is one line at 1440, and at 390 puts the age and the whole pa
       const row = agentRow(page, session.session_id);
       await expect(row).toBeVisible();
       await expect(row.getByRole("heading", { name })).toHaveText(name);
-      await expect(row.getByRole("button", { exact: true, name })).toHaveAttribute("title", name);
+      const toggle = row.getByRole("button", { exact: true, name });
+      await toggle.scrollIntoViewIfNeeded();
+      const tip = await toggle.evaluate((button) => {
+        const box = button.getBoundingClientRect();
+        const under = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
+        return under?.closest("[title]")?.getAttribute("title");
+      });
+      expect(tip, "the tip under a pointer on the name").toBe(name);
     }
     await assertPageFits(page);
 
@@ -1849,13 +1909,10 @@ test("an agent row is one line at 1440, and at 390 puts the age and the whole pa
       expect(directoryBox?.y ?? 0, "the directory is on the name's line").toBeLessThan(
         (nameBox?.y ?? 0) + (nameBox?.height ?? 0)
       );
-      const clipped = await name
-        .locator("span")
-        .first()
-        .evaluate((element) => ({
-          client: element.clientWidth,
-          scroll: element.scrollWidth,
-        }));
+      const clipped = await name.getByText(name64, { exact: true }).evaluate((element) => ({
+        client: element.clientWidth,
+        scroll: element.scrollWidth,
+      }));
       expect(clipped.scroll, "the 64-character name is shortened on screen").toBeGreaterThan(
         clipped.client
       );

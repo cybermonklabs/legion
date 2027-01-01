@@ -2666,7 +2666,7 @@ func TestAContinuedFirstPageKeepsItsTransactionSettingsInsideItsTransaction(t *t
 	if err != nil {
 		t.Fatalf("seed Scale(120): %v", err)
 	}
-	if _, err := database.Pool.Exec(ctx, `do $$ begin
+	if err := storetest.RunScript(ctx, database.Pool, `do $$ begin
 		execute format('alter database %I set synchronous_commit = on', current_database());
 		execute format('alter database %I set plan_cache_mode = force_generic_plan', current_database());
 	end $$`); err != nil {

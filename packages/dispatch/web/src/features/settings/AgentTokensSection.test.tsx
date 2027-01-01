@@ -41,6 +41,7 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { leftOpenBy, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { NewTokenDialog } from "./AgentTokenDialogs";
+import { TokenList } from "./AgentTokenList";
 import { AgentTokensSection } from "./AgentTokensSection";
 import { MINT_SCOPES } from "./agent-token-scopes";
 
@@ -52,7 +53,7 @@ beforeAll(async () => {
 
 let capabilities: Mock<typeof api.getCredentialCapabilities>;
 
-const widths = { column: 1072, need: 986 };
+const widths = { column: 1072, line: 0, need: 986 };
 
 let lastCopy: Element | undefined;
 
@@ -66,6 +67,7 @@ beforeEach(() => {
     machine_code_page: false,
   });
   widths.column = 1072;
+  widths.line = 0;
   widths.need = 986;
   lastCopy = undefined;
   listRect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
@@ -76,6 +78,7 @@ beforeEach(() => {
       lastCopy = (this.parentElement ?? this).cloneNode(true) as Element;
       return new DOMRect(0, 0, widths.need, 0);
     }
+    if (this.matches("li > p")) return new DOMRect(0, 0, widths.line, 0);
     return drawnRect.call(this);
   });
 });
@@ -84,30 +87,6 @@ afterEach(() => {
   listRect.mockRestore();
   setSystemTime();
 });
-
-const HIDDEN_CSS = ".hidden{display:none}";
-const ROOMY_CARD_CSS = String.raw`.\@min-\[22\.25rem\]\/token-cards\:inline{display:inline}.\@min-\[22\.25rem\]\/token-cards\:hidden{display:none}`;
-
-function cardRules(roomy: boolean): () => void {
-  const sheet = document.createElement("style");
-  sheet.textContent = roomy ? HIDDEN_CSS + ROOMY_CARD_CSS : HIDDEN_CSS;
-  document.head.append(sheet);
-  return () => sheet.remove();
-}
-
-function drawnText(element: Element): string {
-  let text = "";
-  const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
-  for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
-    let shown = true;
-    for (let box = node.parentElement; box !== null && shown; box = box.parentElement) {
-      shown = getComputedStyle(box).display !== "none";
-      if (box === element) break;
-    }
-    if (shown) text += node.textContent ?? "";
-  }
-  return text;
-}
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -120,6 +99,7 @@ const token: AgentToken = {
   prefix: "AbCdEf12",
   projects: [],
   revoked_at: null,
+  revoked_by: null,
   scopes: ["person", "approve"],
 };
 
@@ -287,6 +267,10 @@ test("Settings exposes a new personal token once, copies it, and revokes an exis
     await user.click(screen.getByRole("button", { name: "Copy token" }));
     await waitFor(() => expect(writeText).toHaveBeenCalledWith(plaintext));
 
+    listAgentTokens.mockResolvedValue([
+      { ...token, id: "22222222-2222-2222-2222-222222222222", name: "reviewer" },
+      { ...token, revoked_at: "2026-09-13T00:00:00Z", revoked_by: "alice" },
+    ]);
     await user.click(screen.getByRole("button", { name: "Revoke architect" }));
     await waitFor(() => expect(revokeAgentToken).toHaveBeenCalledWith(token.id, keyedAttempt));
     const ended = await screen.findByRole("button", { name: "Ended tokens (1)" });
@@ -570,7 +554,7 @@ test("the table's need is read off a copy that holds every token's row, each nam
     expect(rows).toEqual([
       ["n".repeat(40), "EditRevoke"],
       ["short", "EditRevoke"],
-      ["revoked", "Revoked"],
+      ["revoked", `Revoked ${dayMonthYear.format(new Date("2026-09-20T00:00:00Z"))}`],
     ]);
     expect(document.querySelector("[data-token-table-need]")).toBeNull();
   } finally {
@@ -617,38 +601,66 @@ test("the first list drawn is already the one that fits the column", async () =>
   }
 });
 
-test("a card writes the days left in full from 22.25rem of its own width, and in the narrow words below it", async () => {
-  const now = new Date(2026, 11, 2, 12, 0, 0);
+test("each card writes the days left in full where its own line holds them, else in the narrow words, and chooses again when its line changes at the same width", () => {
+  const now = new Date(2026, 11, 2, 12).getTime();
   setSystemTime(now);
   widths.need = 1100;
-  const restore = renderSection([
-    tokenNamed("six-days", { expires_at: new Date(2026, 11, 8, 12).toISOString() }),
-    tokenNamed("tomorrow", { expires_at: new Date(2026, 11, 3, 12).toISOString() }),
-  ]);
+  const wordWidth = spyOn(Range.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Range
+  ) {
+    return new DOMRect(0, 0, this.toString().length, 0);
+  });
+  const expires_at = new Date(2026, 11, 8, 12).toISOString();
+  const yearAgo = new Date(2025, 11, 8, 12).toISOString();
+  const short = tokenNamed("short", { expires_at });
+  const long = { created_at: yearAgo, last_used_at: yearAgo };
+  const listed = (first: AgentToken) => (
+    <TokenList
+      actions={{ edit: () => undefined, revoke: () => undefined, revoking: false }}
+      now={now}
+      person="alice@example.com"
+      tokens={[
+        first,
+        tokenNamed("long", { expires_at, ...long }),
+        tokenNamed("tomorrow", { expires_at: new Date(2026, 11, 3, 12).toISOString() }),
+      ]}
+    />
+  );
+  const lines = () =>
+    Array.from(screen.getByRole("list", { name: "Agent tokens" }).children, (card) => {
+      const facts = card.lastElementChild as HTMLElement;
+      return [facts.textContent, facts.classList.contains("tracking-tighter")];
+    });
+  const full = "Created 3mo ago · Used never · Expires in 6 days";
+  const narrow = "Created 12mo ago · Used 12mo ago · Expires in 6d";
+  const tomorrow = "Created 3mo ago · Used never · Expires tomorrow";
   try {
-    const cards = await screen.findByRole("list", { name: "Agent tokens" });
-    expect(cards.closest(".\\@container\\/token-cards")).not.toBeNull();
-    const [six, tomorrow] = Array.from(
-      cards.children,
-      (card) => card.lastElementChild as HTMLElement
-    );
-    if (six === undefined || tomorrow === undefined) throw new Error("the cards are not drawn");
-    for (const [roomy, sixWords] of [
-      [true, "in 6 days"],
-      [false, "in 6d"],
-    ] as const) {
-      const removeRules = cardRules(roomy);
-      try {
-        const width = roomy ? "a card of 22.25rem" : "a narrower card";
-        expect(drawnText(six), width).toBe(`Created 3mo ago · Used never · Expires ${sixWords}`);
-        expect(drawnText(tomorrow), width).toBe("Created 3mo ago · Used never · Expires tomorrow");
-      } finally {
-        removeRules();
-      }
+    widths.line = full.length;
+    const { rerender, unmount } = render(listed(short));
+    expect(lines(), "a line that holds the first card's full words alone").toEqual([
+      [full, false],
+      [narrow, false],
+      [tomorrow, false],
+    ]);
+    for (const words of ["in 6 days", "in 6d"]) {
+      expect(screen.getByText(words).closest("time")?.className, words).toBe(inlineWarningText);
     }
-    expect(within(six).getByText("in 6 days").closest("time")?.className).toBe(inlineWarningText);
+
+    rerender(listed({ ...short, ...long }));
+    expect(lines()[0], "the first card, once its own line is longer").toEqual([narrow, false]);
+    rerender(listed(short));
+    expect(lines()[0], "the first card, once its line is short again").toEqual([full, false]);
+    unmount();
+
+    widths.line = narrow.length - 1;
+    render(listed({ ...short, ...long }));
+    expect(lines()[0], "a line that holds neither form at its usual spacing").toEqual([
+      narrow,
+      true,
+    ]);
   } finally {
-    restore();
+    cleanup();
+    wordWidth.mockRestore();
   }
 });
 
@@ -1421,35 +1433,26 @@ function withoutExpiry(name: string): AgentToken {
 
 test("a token listed with no expires_at draws as live with no expiry, as a table and as cards", async () => {
   setSystemTime(new Date(2026, 11, 2, 12, 0, 0));
-  const removeRules = cardRules(true);
-  try {
-    for (const [list, need] of LISTS) {
-      widths.need = need;
-      const restore = renderSection([withoutExpiry("unexpiring")]);
-      try {
-        await screen.findByRole(list, { name: "Agent tokens" });
-        expect(screen.getByRole("button", { name: "Edit unexpiring" }), list).toBeDefined();
-        const section = screen.getByRole("region", { name: "Agent tokens" });
-        expect(section.innerHTML, `${list}: no warning`).not.toContain(inlineWarningText);
-        expect(section.textContent, `${list}: no date`).not.toMatch(/Invalid|Expired|\b20\d\d\b/);
-        if (list === "table") {
-          const row = screen
-            .getAllByRole("row")
-            .find((each) => each.textContent?.includes("unexp"));
-          if (row === undefined) throw new Error("the token's row is not drawn");
-          expect(row.children[5]?.textContent, "the Expires cell").toBe("");
-        } else {
-          const card = screen.getByRole("list", { name: "Agent tokens" }).firstElementChild;
-          expect(card === null ? null : drawnText(card.lastElementChild as Element)).toBe(
-            "Created 3mo ago · Used never"
-          );
-        }
-      } finally {
-        restore();
+  for (const [list, need] of LISTS) {
+    widths.need = need;
+    const restore = renderSection([withoutExpiry("unexpiring")]);
+    try {
+      await screen.findByRole(list, { name: "Agent tokens" });
+      expect(screen.getByRole("button", { name: "Edit unexpiring" }), list).toBeDefined();
+      const section = screen.getByRole("region", { name: "Agent tokens" });
+      expect(section.innerHTML, `${list}: no warning`).not.toContain(inlineWarningText);
+      expect(section.textContent, `${list}: no date`).not.toMatch(/Invalid|Expired|\b20\d\d\b/);
+      if (list === "table") {
+        const row = screen.getAllByRole("row").find((each) => each.textContent?.includes("unexp"));
+        if (row === undefined) throw new Error("the token's row is not drawn");
+        expect(row.children[5]?.textContent, "the Expires cell").toBe("");
+      } else {
+        const card = screen.getByRole("list", { name: "Agent tokens" }).firstElementChild;
+        expect(card?.lastElementChild?.textContent).toBe("Created 3mo ago · Used never");
       }
+    } finally {
+      restore();
     }
-  } finally {
-    removeRules();
   }
 });
 
@@ -1566,12 +1569,150 @@ test("within 7 days of its expiry a token shows the days left in the warning col
   }
 });
 
+const REVOKED_AT = new Date(2026, 11, 1, 12);
+
+function revokedTokens(): AgentToken[] {
+  const revoked = { expires_at: "2027-11-20T12:00:00Z", revoked_at: REVOKED_AT.toISOString() };
+  return [
+    tokenNamed("by-admin", { ...revoked, revoked_by: "admin@example.com" }),
+    tokenNamed("by-owner", { ...revoked, revoked_by: "alice" }),
+    tokenNamed("by-nobody-kept", revoked),
+    Object.fromEntries(
+      Object.entries(tokenNamed("older-build", revoked)).filter(([field]) => field !== "revoked_by")
+    ) as unknown as AgentToken,
+    tokenNamed("lapsed-by-admin", {
+      ...revoked,
+      expires_at: new Date(2026, 11, 2, 6).toISOString(),
+      revoked_by: "admin@example.com",
+    }),
+  ];
+}
+
+test("a revoked token's row keeps every cell of a live one, and says when it was revoked and which other person did it", async () => {
+  const user = userEvent.setup();
+  setSystemTime(new Date(2026, 11, 2, 12));
+  answerWhoami({ scopes: ["person", "approve"] });
+  const ended = revokedTokens();
+  const restore = renderSection([
+    tokenNamed("still-live", { expires_at: "2027-11-20T12:00:00Z" }),
+    ...ended,
+  ]);
+  try {
+    await user.click(await screen.findByRole("button", { name: "Ended tokens (5)" }));
+    const cells = (name: string) =>
+      Array.from(screen.getByText(name).closest("tr")?.children ?? [], (cell) => cell.textContent);
+    const by = "admin@example.com";
+    const on = `Revoked ${dayMonthYear.format(REVOKED_AT)}`;
+    await waitFor(() =>
+      expect(ended.map(({ name }) => cells(name).slice(6))).toEqual([
+        [`${on} by ${by}`],
+        [on],
+        [on],
+        [on],
+        [`${on} by ${by}`],
+      ])
+    );
+    const kept = cells("still-live").slice(2, 6);
+    expect(kept[3]).toBe(dayMonthYear.format(new Date("2027-11-20T12:00:00Z")));
+    for (const { name } of ended) {
+      expect(cells(name).slice(2, 6), name).toEqual(
+        name === "lapsed-by-admin" ? [...kept.slice(0, 3), "Expired"] : kept
+      );
+    }
+    const at = `Revoked ${REVOKED_AT.toLocaleString()}`;
+    expect(
+      ended.map(({ name }) =>
+        screen
+          .getByText(name)
+          .closest("tr")
+          ?.querySelector('[title^="Revoked"]')
+          ?.getAttribute("title")
+      )
+    ).toEqual([`${at} by ${by}`, `${at} by you`, at, at, `${at} by ${by}`]);
+  } finally {
+    restore();
+  }
+});
+
+test("a revoked token's card says Revoked beside its name and, in place of its expiry, when it was revoked and which other person did it; its dialog says when and by whom in full", async () => {
+  const user = userEvent.setup();
+  setSystemTime(new Date(2026, 11, 2, 12));
+  widths.column = 358;
+  const whoami = answerWhoami({ scopes: ["person", "approve"] }, { held: true });
+  const restore = renderSection(revokedTokens());
+  try {
+    await user.click(await screen.findByRole("button", { name: "Ended tokens (5)" }));
+    const lines = () =>
+      Array.from(screen.getByRole("list", { name: "Ended tokens" }).children, (card) =>
+        Array.from(card.children, (line) => line.textContent)
+      );
+    const facts = `Created 3mo ago · Used never · Revoked ${dayMonth.format(REVOKED_AT)}`;
+    expect(lines()[0]?.[2], "before the page knows its reader").toBe(facts);
+
+    whoami.release();
+    const labels = "Act as youApprove";
+    await waitFor(() =>
+      expect(lines()).toEqual([
+        ["by-adminRevoked", `dsp_by-a0000${labels}`, `${facts} by admin@example.com`],
+        ["by-ownerRevoked", `dsp_by-o0000${labels}`, facts],
+        ["by-nobody-keptRevoked", `dsp_by-n0000${labels}`, facts],
+        ["older-buildRevoked", `dsp_olde0000${labels}`, facts],
+        ["lapsed-by-adminRevoked", `dsp_laps0000${labels}`, `${facts} by admin@example.com`],
+      ])
+    );
+
+    const at = REVOKED_AT.toLocaleString();
+    for (const [name, standing] of [
+      ["by-admin", `dsp_by-a0000 · revoked ${at} by admin@example.com`],
+      ["by-owner", `dsp_by-o0000 · revoked ${at} by you`],
+      ["by-nobody-kept", `dsp_by-n0000 · revoked ${at}`],
+      ["older-build", `dsp_olde0000 · revoked ${at}`],
+      ["lapsed-by-admin", `dsp_laps0000 · revoked ${at} by admin@example.com`],
+    ] as const) {
+      await user.click(screen.getByRole("button", { name }));
+      const dialog = await screen.findByRole("dialog", { name });
+      expect(within(dialog).getByText(/^dsp_/).textContent).toBe(standing);
+      expect(
+        within(within(dialog).getByRole("list", { name: `What ${name} may do` }))
+          .getAllByRole("listitem")
+          .map((item) => item.textContent)
+      ).toEqual(["Act as you", "Approve and control credentials"]);
+      await user.click(within(dialog).getByRole("button", { name: "Close" }));
+    }
+  } finally {
+    whoami.release();
+    restore();
+  }
+});
+
+test("the table's need counts when each token was revoked, and a revoker's name once the page knows its reader", async () => {
+  const whoami = answerWhoami({ scopes: ["person", "approve"] }, { held: true });
+  const restore = renderSection([token, ...revokedTokens()]);
+  const revokedCells = () =>
+    Array.from(lastCopy?.querySelectorAll("tbody tr") ?? [], (row) => row.lastElementChild)
+      .map((cell) => cell?.textContent)
+      .slice(1);
+  try {
+    await screen.findByRole("table", { name: "Agent tokens" });
+    const on = `Revoked ${dayMonthYear.format(REVOKED_AT)}`;
+    expect(revokedCells()).toEqual([on, on, on, on, on]);
+
+    widths.need = 1073;
+    whoami.release();
+    await waitFor(() => expect(drawnList()).toBe("cards"));
+    const named = `${on} by admin@example.com`;
+    expect(revokedCells()).toEqual([named, on, on, on, named]);
+  } finally {
+    whoami.release();
+    restore();
+  }
+});
+
 test("below the table's width each token is a card of three lines, and its name opens its dialog", async () => {
   const user = userEvent.setup();
   const now = new Date(2026, 11, 2, 12, 0, 0);
   setSystemTime(now);
   widths.column = 358;
-  const removeRules = cardRules(false);
   const long = "a".repeat(40).concat(" token name that runs on far past the width of any phone");
   const restore = renderSection([
     tokenNamed(long, {
@@ -1582,7 +1723,7 @@ test("below the table's width each token is a card of three lines, and its name 
     }),
     tokenNamed("soon", { expires_at: new Date(2026, 11, 8, 12).toISOString() }),
     tokenNamed("revoked", {
-      expires_at: new Date(2027, 11, 1, 12).toISOString(),
+      expires_at: new Date(2027, 10, 20, 12).toISOString(),
       revoked_at: new Date(2026, 11, 1, 12).toISOString(),
     }),
     tokenNamed("expired", { expires_at: new Date(2026, 11, 1, 12).toISOString() }),
@@ -1607,8 +1748,10 @@ test("below the table's width each token is a card of three lines, and its name 
       `Created 3mo ago · Used 1d ago · Expires ${dayMonth.format(new Date(2027, 0, 11, 12))}`
     );
     const soonFacts = second.lastElementChild as HTMLElement;
-    expect(drawnText(soonFacts)).toBe("Created 3mo ago · Used never · Expires in 6d");
-    expect(within(soonFacts).getByText("in 6d").closest("time")?.className).toBe(inlineWarningText);
+    expect(soonFacts.textContent).toBe("Created 3mo ago · Used never · Expires in 6 days");
+    expect(within(soonFacts).getByText("in 6 days").closest("time")?.className).toBe(
+      inlineWarningText
+    );
 
     await user.click(screen.getByRole("button", { name: "Ended tokens (2)" }));
     const ended = screen.getByRole("list", { name: "Ended tokens" });
@@ -1618,10 +1761,13 @@ test("below the table's width each token is a card of three lines, and its name 
         card.lastElementChild?.textContent,
       ])
     ).toEqual([
-      ["revokedRevoked", "Created 3mo ago · Used never · Revoked"],
+      [
+        "revokedRevoked",
+        `Created 3mo ago · Used never · Revoked ${dayMonth.format(new Date(2026, 11, 1, 12))}`,
+      ],
       ["expired", "Created 3mo ago · Used never · Expired"],
     ]);
-    expect(ended.textContent).not.toContain(dayMonth.format(new Date(2027, 11, 1, 12)));
+    expect(ended.textContent).not.toContain(dayMonth.format(new Date(2027, 10, 20, 12)));
 
     await user.click(within(name).getByRole("button", { name: long }));
     const dialog = await screen.findByRole("dialog", { name: `Edit ${long}` });
@@ -1631,7 +1777,6 @@ test("below the table's width each token is a card of three lines, and its name 
     );
   } finally {
     restore();
-    removeRules();
   }
 });
 
@@ -3283,6 +3428,59 @@ test("a list read asked before a revoke answered does not show the revoked token
   }
 });
 
+test("a revoke pressed on a list read before an administrator's revoke shows the administrator and that first time", async () => {
+  const user = userEvent.setup();
+  const pressedOn = new Date(2026, 11, 2, 12);
+  setSystemTime(pressedOn);
+  answerWhoami({ scopes: ["person", "approve"] });
+  const reread = Promise.withResolvers<AgentToken[]>();
+  const listAgentTokens = spyOn(api, "listAgentTokens")
+    .mockResolvedValueOnce([token])
+    .mockReturnValueOnce(reread.promise);
+  const revokeAgentToken = spyOn(api, "revokeAgentToken").mockResolvedValue();
+  const originalConfirm = window.confirm;
+  window.confirm = () => true;
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+
+  try {
+    render(
+      <QueryClientProvider client={queryClient}>
+        <AgentTokensSection />
+      </QueryClientProvider>
+    );
+    await user.click(await screen.findByRole("button", { name: "Revoke architect" }));
+    await user.click(await screen.findByRole("button", { name: "Ended tokens (1)" }));
+    expect(revokeAgentToken).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("button", { name: "Revoke architect" })).toBeNull();
+    const revoked = () => {
+      const cell = screen.getByText("architect").closest("tr")?.lastElementChild;
+      return [cell?.textContent, cell?.querySelector("[title]")?.getAttribute("title")];
+    };
+    expect(revoked()).toEqual([
+      `Revoked ${dayMonthYear.format(pressedOn)}`,
+      `Revoked ${pressedOn.toLocaleString()}`,
+    ]);
+
+    reread.resolve([
+      { ...token, revoked_at: REVOKED_AT.toISOString(), revoked_by: "admin@example.com" },
+    ]);
+    await waitFor(() =>
+      expect(revoked()).toEqual([
+        `Revoked ${dayMonthYear.format(REVOKED_AT)} by admin@example.com`,
+        `Revoked ${REVOKED_AT.toLocaleString()} by admin@example.com`,
+      ])
+    );
+    expect(listAgentTokens).toHaveBeenCalledTimes(2);
+  } finally {
+    cleanup();
+    queryClient.clear();
+    window.confirm = originalConfirm;
+    listAgentTokens.mockRestore();
+    revokeAgentToken.mockRestore();
+  }
+});
+
 async function revokeWithFirstAnswerLost(
   listed: () => AgentToken[],
   repeat: (key: string) => Response
@@ -3377,7 +3575,6 @@ test("a revoke whose first answer is lost ends the token once its repeat gets th
     page.restore();
   }
 });
-
 test("a list read asked before a scope change answered does not put back the scopes it replaced", async () => {
   const user = userEvent.setup();
   const personOnly: AgentToken = { ...token, scopes: ["person"] };
