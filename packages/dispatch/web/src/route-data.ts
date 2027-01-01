@@ -41,7 +41,7 @@ export const ROUTES = [
     module: "route-redirect.tsx",
     component: "RouteRedirect",
     load: "eager",
-    redirectTo: "/?type=reply",
+    redirectTo: "/?type=check-in%2Creply",
     screen: "inbox",
   },
   {

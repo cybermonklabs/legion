@@ -369,13 +369,15 @@ export const INBOX_THREAD_KINDS = ["reply", "agent"] as const;
 /** The types the Inbox draws a thread row as, which `POST /api/v1/me/inbox/read-by-type` and
  *  `POST /api/v1/me/inbox/dismiss-by-type` narrow by in `type`: the thread of an ask is its ask's
  *  type (`MyReplyRow.ask_type`: a question, a decision block's ask or an approval request), a
- *  comment thread and an issue message thread are their kinds, and an Agent row is `agent`. Every
- *  type but `agent` is a Reply row's. */
+ *  comment thread with a check-in that is not removed (`MyReplyRow.check_in`) is `check-in`, any
+ *  other comment thread and an issue message thread are their kinds, and an Agent row is `agent`.
+ *  Every type but `agent` is a Reply row's. */
 export const INBOX_THREAD_TYPES = [
   "question",
   "decision",
   "approval",
   "comment",
+  "check-in",
   "message",
   "agent",
 ] as const;
