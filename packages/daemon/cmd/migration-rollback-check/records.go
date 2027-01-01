@@ -192,7 +192,7 @@ func (suite replaySuite) recordKey(entry replayStoreEntry) string {
 	key.WriteString(strconv.Quote(entry.message))
 	for _, field := range entry.fields {
 		fmt.Fprintf(&key, " %s=", field.key)
-		_, pieces := suite.render(strings.Split(field.value, "\n"))
+		_, pieces := suite.render([]string{field.value})
 		for _, piece := range pieces {
 			fmt.Fprintf(&key, "%t%q", piece.database, piece.text)
 		}

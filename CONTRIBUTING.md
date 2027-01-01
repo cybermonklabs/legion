@@ -330,7 +330,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   A record in an output event that names no package would join no package, so the check refuses it as UNKNOWN.
   Each replay of the previous releases holds such records, so when no replay package holds one on either schema, as after a change of the logger's format, the check says UNKNOWN and refuses.
   A record's key is everything after its timestamp, which must be a valid time, with the run's own database names replaced.
-  The check looks for those names in each field's value on its own, and in each line of a quoted value after it undoes slog's quoting, so a name inside `error="database <name> does not exist"` or `error="relation \"<name>\" does not exist"`, or next to a line break in such a value, is replaced too.
+  The check looks for those names in each field's value on its own, and in a quoted value after it undoes slog's quoting, where a line break also ends a name, so a name inside `error="database <name> does not exist"` or `error="relation \"<name>\" does not exist"`, or next to a line break in such a value, is replaced too.
   A key that is on one schema more often than on the other refuses, and the refusal prints each such record in full.
   The tree lock writes `tree lock: retrying transaction` with the fields `operation` and `reason` once for each retry of a transaction (`internal/treelock/stats.go:90` in the previous releases), so the number of these records depends on timing.
   From legion-v42.0.24 the record has a third field, `cause`, the text of the error that ended the attempt.

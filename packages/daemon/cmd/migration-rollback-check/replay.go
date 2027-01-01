@@ -724,7 +724,7 @@ var (
 	replayElapsed = regexp.MustCompile(`^[0-9]+\.[0-9]{3}s$`)
 )
 
-const replayNameDelimiters = " \t'(),.;:=/?[]"
+const replayNameDelimiters = " \t\n'(),.;:=/?[]"
 
 func (test *replayCase) read(output, kind string) {
 	for {
