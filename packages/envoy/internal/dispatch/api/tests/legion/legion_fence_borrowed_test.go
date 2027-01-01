@@ -293,7 +293,7 @@ func borrowedComputationUnchanged(t *testing.T, rig *testserver.DelegationAPIRig
 func TestABorrowedTokensWriteIsTheDaemons(t *testing.T) {
 	t.Parallel()
 	borrowedRouteInventory(t)
-	const lanes = 4
+	lanes := lanesFromEnvironment()
 	for _, version := range []string{"v1", "v2"} {
 		for lane := range lanes {
 			t.Run(fmt.Sprintf("%s/lane %d", version, lane+1), func(t *testing.T) {
