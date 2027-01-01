@@ -3,11 +3,13 @@ package daemon
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/alertline"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -17,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
@@ -301,6 +304,122 @@ func TestAnOwnersRetroAfterTheCloseEndsWhenTheOwnersClaimFails(t *testing.T) {
 					tc.taskLaunch, tc.wantDied)
 			}
 		})
+	}
+}
+
+// TestABootEndsTheRetroAnEarlierReleaseLeftOpenOnAFailedClaim holds the boot replay's end of a retro that an earlier
+// release left open: that release applied the failure of the retro's agent, and its workflow returned before the
+// retro's end for an architect's claim or a claim that works no step. The replay applies no applied fact again, so it
+// ends such a retro by a fact of its own (retroOnlyEventID), which ends only the retro and tells nobody. A claim that
+// failed before its retro opened ends nothing.
+func TestABootEndsTheRetroAnEarlierReleaseLeftOpenOnAFailedClaim(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name                 string
+		role                 claim.Role
+		failedBeforeTheRetro bool
+		wantEnded            bool
+	}{
+		{name: "the implementer's claim works the retro after the close", role: claim.RoleImplementer, wantEnded: true},
+		{name: "the owner's claim works the owner's retro", role: claim.RoleArchitect, wantEnded: true},
+		{name: "the control: the claim failed before the retro opened", role: claim.RoleImplementer, failedBeforeTheRetro: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newFailedRetroAgentRig(t, tc.role, false, true)
+			failed := r.failTheAgent(false)
+			id := terminalEventID(failed, failed.State)
+			applyFact(t, r.st.Pool(), terminalSource, id, intake.ClaimFailedOf(failed, r.sup.deps.Limits))
+			before := r.retro()
+			if before.ended {
+				t.Fatalf("the retro is %+v after the earlier release applied its agent's failure, want it open", before)
+			}
+			if tc.failedBeforeTheRetro {
+				failed.FailedAt = before.openedAt.Add(-time.Minute)
+			}
+			died := r.workerDied()
+			for boot := 1; boot <= 2; boot++ {
+				restarted := &workflowRuntime{pool: r.st.Pool(), records: r.records, bootStore: r.st, handlers: []intake.Handler{r.engine},
+					log: quietLogger(), limits: r.sup.deps.Limits}
+				if err := restarted.replayTerminal(r.ctx, []supervise.Claim{failed}, bootTimeout); err != nil {
+					t.Fatalf("boot %d: replay the failed claim: %v", boot, err)
+				}
+			}
+			retroOnly := retroOnlyEventID(failed)
+			applied, err := intake.Applied(r.ctx, r.st.Pool(), terminalSource, []string{retroOnly})
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := r.retro()
+			if !tc.wantEnded {
+				if applied[retroOnly] || got.ended {
+					t.Fatalf("after two boots the fact %s is applied: %t and the retro is %+v; want neither: the claim failed before the retro "+
+						"opened", retroOnly, applied[retroOnly], got)
+				}
+				return
+			}
+			if !applied[retroOnly] || !got.ended || got.outcome != string(record.RetroOutcomeStopped) || got.endedBy != string(record.RetroEndAgentGone) {
+				t.Fatalf("after two boots the fact %s is applied: %t and the retro of the %s's claim is %+v; want it applied and the retro "+
+					"ended stopped by its agent's going", retroOnly, applied[retroOnly], tc.role, got)
+			}
+			if gotDied := r.workerDied() - died; gotDied != 0 {
+				t.Fatalf("the boots queued %d worker-died notices for the failure an earlier release applied, want none", gotDied)
+			}
+		})
+	}
+}
+
+// TestAFailureWhoseTaskCustodyTheDaemonCannotReadWaitsForTheBootReplay holds a live failure whose task custody the
+// daemon cannot read. The daemon does not guess the custody: the fact stays unapplied with an alert, as a fact that
+// fails to apply does, and the boot replay, which reads the custody again, applies it in full. The claim is the owner's,
+// whose failure, applied in full, also tells the owner's worker-died notice; one marked RetroOnly tells none.
+func TestAFailureWhoseTaskCustodyTheDaemonCannotReadWaitsForTheBootReplay(t *testing.T) {
+	t.Parallel()
+	r := newFailedRetroAgentRig(t, claim.RoleArchitect, false, true)
+	died := r.workerDied()
+	failed := r.failTheAgent(false)
+	// Only the custody read fails: the claim's retro still reads as open at its failure.
+	if _, err := r.st.Pool().Exec(r.ctx, `alter table task_agent_launches rename to task_agent_launches_unread`); err != nil {
+		t.Fatal(err)
+	}
+	logged := &testlog.Buffer{}
+	log := slog.New(slog.NewJSONHandler(logged, nil))
+	alerts, err := alertline.NewRoute(t.Context(), log, "LEGION", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := &workflowRuntime{pool: r.st.Pool(), records: r.records, bootStore: r.st, life: r.ctx, handlers: []intake.Handler{r.engine},
+		log: log, alerts: alerts, dispatchProject: "LEGION", limits: r.sup.deps.Limits}
+	w.claimDurableState(failed, failed.State)
+	if _, err := r.st.Pool().Exec(r.ctx, `alter table task_agent_launches_unread rename to task_agent_launches`); err != nil {
+		t.Fatal(err)
+	}
+	id := terminalEventID(failed, failed.State)
+	applied, err := intake.Applied(r.ctx, r.st.Pool(), terminalSource, []string{id})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := r.retro(); applied[id] || got.ended {
+		t.Fatalf("with the claim's task custody unread, the fact %s is applied: %t and the retro is %+v; want the fact unapplied and "+
+			"the retro open", id, applied[id], got)
+	}
+	if lines := jsonLines(t, logged, unappliedLine); len(lines) != 1 {
+		t.Fatalf("the unapplied lines = %+v, want one for the failure whose custody the daemon could not read", lines)
+	}
+	restarted := &workflowRuntime{pool: r.st.Pool(), records: r.records, bootStore: r.st, handlers: []intake.Handler{r.engine},
+		log: quietLogger(), limits: r.sup.deps.Limits}
+	if err := restarted.replayTerminal(r.ctx, []supervise.Claim{failed}, bootTimeout); err != nil {
+		t.Fatalf("replay the failed claim at the boot: %v", err)
+	}
+	if applied, err = intake.Applied(r.ctx, r.st.Pool(), terminalSource, []string{id}); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.retro(); !applied[id] || !got.ended || got.endedBy != string(record.RetroEndAgentGone) {
+		t.Fatalf("after the boot replay the fact %s is applied: %t and the retro is %+v; want it applied and the retro ended by its "+
+			"agent's going", id, applied[id], got)
+	}
+	if gotDied := r.workerDied() - died; gotDied != 1 {
+		t.Fatalf("the owner's failure queued %d worker-died notices, want 1: the boot applies it in full", gotDied)
 	}
 }
 

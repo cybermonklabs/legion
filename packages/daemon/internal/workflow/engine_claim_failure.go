@@ -24,9 +24,9 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 		return intake.Result{}, err
 	}
 	// A failed claim ends the open retros it works before anything else its failure holds, so the owner's restart, the
-	// close of a production check and the loss of a phase step all still follow it. A claim in task custody reaches the
-	// workflow only for that end (the daemon's failsAnOpenRetro), and its task observation handles the rest.
-	if err := e.endRetroOfFailedClaim(ctx, tx, *issue, fact); err != nil || fact.TaskCustody {
+	// close of a production check and the loss of a phase step all still follow it. A fact marked RetroOnly reaches the
+	// workflow only for that end, and something else handles the rest of the failure.
+	if err := e.endRetroOfFailedClaim(ctx, tx, *issue, fact); err != nil || fact.RetroOnly {
 		return intake.Result{}, err
 	}
 	if fact.Role == claim.RoleArchitect {

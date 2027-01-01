@@ -1061,9 +1061,10 @@ type ClaimFailed struct {
 
 	StartRow int64 `json:",omitzero"`
 
-	// TaskCustody says that the claim holds a task launch. The daemon leaves the failure of such a claim to its task
-	// observation, and sends it to the workflow only to end the open retro the claim works (failsAnOpenRetro).
-	TaskCustody bool `json:",omitzero"`
+	// RetroOnly says that the fact only ends the open retro the claim works, and something else handles the rest of the
+	// failure: the task observation of a claim in task custody (the daemon's failsAnOpenRetro), or an earlier release
+	// that applied the same failure before it ended the retro (the boot replay's retroOnlyEventID).
+	RetroOnly bool `json:",omitzero"`
 }
 
 func (f ClaimFailed) namedIssue() (string, bool) { return f.Issue, true }

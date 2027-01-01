@@ -223,7 +223,7 @@ func TestAFailedClaimInTaskCustodyEndsItsRetroAndNothingElse(t *testing.T) {
 	seedRunAt(t, pool, root.Key, root.Generation, stepPlace(1).StepPlace("a"), implementer, record.RunEntry{Entry: 1}, stepClock, true)
 	openTaskRetro(t, pool, root, "b", implementer, stepClock)
 	failed := failedClaimOf(t, root.Key, claim.RoleImplementer, "implementer")
-	failed.TaskCustody = true
+	failed.RetroOnly = true
 	mustTake(t, "the failure of the implementer's own claim in task custody", applyFacts(t, pool, engine)("implementer-failed", failed))
 	if retro := taskRetroNow(t, pool, root, "b"); !endedByItsAgentsGoing(retro) {
 		t.Fatalf("the retro of task b at its agent's failure in task custody = %+v, want it ended stopped by its agent's going", retro)

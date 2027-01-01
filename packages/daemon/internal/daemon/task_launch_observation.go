@@ -20,14 +20,24 @@ import (
 )
 
 func (w *workflowRuntime) taskClaimObservation(c supervise.Claim, state supervise.ClaimState) bool {
+	exact, err := w.taskClaimCustody(c, state)
+	if err != nil {
+		w.log.Warn("read task custody for the claim's observation", "claim", c.Token, "error", err)
+		return true
+	}
+	return exact
+}
+
+// taskClaimCustody is taskClaimObservation that returns the error of a task custody it could not read, where
+// taskClaimObservation counts such a claim as in custody.
+func (w *workflowRuntime) taskClaimCustody(c supervise.Claim, state supervise.ClaimState) (bool, error) {
 	if c.Issue == "" || w.bootStore == nil || w.life == nil {
-		return false
+		return false, nil
 	}
 	ctx := pg.Worker(w.life, pg.ClassSupervise)
 	exact, err := w.bootStore.HasTaskClaim(ctx, c.Token)
 	if err != nil {
-		w.log.Warn("read task custody for the claim's observation", "claim", c.Token, "error", err)
-		return true
+		return false, fmt.Errorf("read the task custody of claim %s: %w", c.Token, err)
 	}
 	endedTaskProcess := state == supervise.StateQueued && !c.ProcessEndedAt().IsZero()
 	if supervise.IsGone(state) || state == supervise.StateReady || state == supervise.StateIdle || endedTaskProcess {
@@ -40,7 +50,7 @@ func (w *workflowRuntime) taskClaimObservation(c supervise.Claim, state supervis
 			}
 		}
 	}
-	return exact
+	return exact, nil
 }
 
 func (w *workflowRuntime) wakeTaskClaimSlot(ctx context.Context, c supervise.Claim) {

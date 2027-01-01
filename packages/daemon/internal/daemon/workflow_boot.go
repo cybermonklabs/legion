@@ -175,9 +175,9 @@ func (w *workflowRuntime) replayTerminal(ctx context.Context, claims []supervise
 	if err != nil {
 		return fmt.Errorf("read the task custody of the stored claims' terminal facts: %w", err)
 	}
-	retros, err := w.custodyRetroAgents(ctx, terminal, custody, budget)
+	retros, err := w.failedRetroAgents(ctx, terminal, budget)
 	if err != nil {
-		return fmt.Errorf("read the open retros of the failed claims in task custody: %w", err)
+		return fmt.Errorf("read the open retros of the failed claims: %w", err)
 	}
 	var observed int
 	for _, c := range terminal {
@@ -202,10 +202,15 @@ func (w *workflowRuntime) replayTerminal(ctx context.Context, claims []supervise
 	if err != nil {
 		return fmt.Errorf("replay the stored claims' terminal facts: %w", err)
 	}
-	var unapplied []supervise.Claim
+	// A failure an earlier release applied before the workflow ended the retro on it left that retro open: such a claim
+	// gets a fact of its own that only ends the retro.
+	var unapplied, retroOnly []supervise.Claim
 	for i, c := range owed {
-		if !applied[ids[i]] {
+		switch {
+		case !applied[ids[i]]:
 			unapplied = append(unapplied, c)
+		case supervise.IsGone(c.State) && retroOpenAtFailure(retros, c):
+			retroOnly = append(retroOnly, c)
 		}
 	}
 	if len(unapplied) > 0 {
@@ -230,6 +235,31 @@ func (w *workflowRuntime) replayTerminal(ctx context.Context, claims []supervise
 			w.terminalUnapplied(ctx, c, state, err)
 		}
 	}
+	if len(retroOnly) > 0 {
+		w.log.Info("legion daemon is ending the open retros of failed claims whose failure an earlier daemon applied", "count", len(retroOnly))
+	}
+	for _, c := range retroOnly {
+		fact, cancel := pg.BoundAfterAcquire(ctx, replayAcquire, budget)
+		err := w.applyRetroOnly(fact, c)
+		ends := err != nil && replayEnds(ctx, fact, err)
+		cancel()
+		if ends {
+			return err
+		}
+		if err != nil {
+			w.terminalUnapplied(ctx, c, c.State, err)
+		}
+	}
+	return nil
+}
+
+// applyRetroOnly applies the fact that only ends the open retro c works, under its own event id (retroOnlyEventID).
+func (w *workflowRuntime) applyRetroOnly(ctx context.Context, c supervise.Claim) error {
+	failed := intake.ClaimFailedOf(c, w.limits)
+	failed.RetroOnly = true
+	if _, err := intake.ApplyFact(ctx, w.pool, terminalSource, retroOnlyEventID(c), failed, w.handlers...); err != nil {
+		return fmt.Errorf("apply the end of the open retro of failed claim %s: %w", c.Token, err)
+	}
 	return nil
 }
 
@@ -248,12 +278,14 @@ func (w *workflowRuntime) terminalCustody(ctx context.Context, terminal []superv
 	return w.bootStore.TaskClaimsHeld(read, tokens)
 }
 
-// custodyRetroAgents reads which of the failed claims in task custody work an open retro, as failsAnOpenRetro reads
-// one live.
-func (w *workflowRuntime) custodyRetroAgents(ctx context.Context, terminal []supervise.Claim, custody map[claim.Token]bool, budget time.Duration) (map[store.RetroAgent]time.Time, error) {
+// failedRetroAgents reads which of the failed claims work an open retro, as failsAnOpenRetro reads one live.
+func (w *workflowRuntime) failedRetroAgents(ctx context.Context, terminal []supervise.Claim, budget time.Duration) (map[store.RetroAgent]time.Time, error) {
+	if w.bootStore == nil {
+		return nil, nil
+	}
 	var tokens []claim.Token
 	for _, c := range terminal {
-		if custody[c.Token] && supervise.IsGone(c.State) && mayEndRetro(c) {
+		if supervise.IsGone(c.State) && mayEndRetro(c) {
 			tokens = append(tokens, c.Token)
 		}
 	}
