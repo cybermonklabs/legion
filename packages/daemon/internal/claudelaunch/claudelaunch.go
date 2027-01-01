@@ -1,6 +1,7 @@
 package claudelaunch
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/rand"
@@ -429,4 +430,52 @@ func ResumeSession(configDir, file string) (string, error) {
 		return "", fmt.Errorf("the recorded session %s is not named for a Claude Code session id", file)
 	}
 	return session, nil
+}
+
+var projectName = regexp.MustCompile("[^a-zA-Z0-9]")
+
+// TranscriptPath is where Claude Code keeps the transcript of a session that runs in directory, which
+// must be the directory with its symbolic links resolved, as Claude Code sees its working directory.
+func TranscriptPath(configDir, directory, session string) string {
+	return filepath.Join(configDir, "projects", projectName.ReplaceAllString(directory, "-"), session+".jsonl")
+}
+
+// HoldsConversation is whether Claude Code resumes a transcript: it ends on one where it finds no
+// conversation. It needs a line of the user or of Claude that is not a subagent's. Where neither has a line,
+// an attachment or a line of the system is enough.
+func HoldsConversation(transcript io.Reader) (bool, error) {
+	lines := bufio.NewReader(transcript)
+	subagents, others := false, false
+	for {
+		line, err := lines.ReadBytes('\n')
+		var entry struct {
+			Type        string `json:"type"`
+			IsSidechain bool   `json:"isSidechain"`
+		}
+		if json.Unmarshal(line, &entry) == nil {
+			switch entry.Type {
+			case "user", "assistant":
+				if !entry.IsSidechain {
+					return true, nil
+				}
+				subagents = true
+			case "attachment", "system":
+				others = others || !entry.IsSidechain
+			}
+		}
+		if errors.Is(err, io.EOF) {
+			return others && !subagents, nil
+		}
+		if err != nil {
+			return false, err
+		}
+	}
+}
+
+// Resolved is directory with its symbolic links resolved, or directory itself when they cannot be.
+func Resolved(directory string) string {
+	if resolved, err := filepath.EvalSymlinks(directory); err == nil {
+		return resolved
+	}
+	return directory
 }

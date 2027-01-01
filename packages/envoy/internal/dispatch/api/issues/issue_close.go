@@ -33,6 +33,8 @@ type issueCloseState struct {
 	FoldedInto     string                       `json:"folded_into,omitempty"`
 	Reason         string                       `json:"reason,omitempty"`
 	Request        *core.IssueCloseRecord       `json:"request"`
+
+	Verification *issuekit.IssueCloseVerification `json:"verification,omitempty"`
 }
 
 var (

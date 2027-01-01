@@ -162,6 +162,8 @@ func (startup *startupState) configureRuntime() {
 		IdentityCache:  identityCache,
 		SignIn:         signIn,
 		Store:          database,
+		System:         database,
+		Requests:       startup.requests,
 		ServerURL:      serverURL,
 		Docs:           documentService,
 		SpecForm:       &specForm,

@@ -599,10 +599,10 @@ func TestAHoldWithMoreFactsThanTheReplayTriesKeepsThePossibleHolders(t *testing.
 //     with #1's, so #2's checks decide only whether #2 takes a place and leaves the head too few.
 //     The head is judged at #1's rank, so #2 holds neither #1 nor #4 there. The control is #2
 //     that conflicts with #1's landing too.
-//   - #2 is in the merge queue and ranks above #1, and the worker's answer about the two is
-//     pending. The queue lands #2 whatever its own facts read, so the answer decides whether #2
-//     holds #1, and the title names #2 for it. The control is #2 out of the queue, which the
-//     window does not name for a conflict answer.
+//   - #2 is a member of a group that the merge bot tests, and the worker's answer about #1 and #2
+//     is pending. Such a member holds at any rank, so the answer decides whether #2 holds #1, and
+//     the title names #2 for it. The controls are #2 in GitHub's merge queue and #2 out of it, of
+//     higher rank and ready: the window does not name either for a conflict answer.
 //   - #3 conflicts with #1, the lower layer of a stack whose upper layer #2 ranks first, and the
 //     merge bot has not read the results of #2's issue. Where the bot takes #2, #2 lends #1 its
 //     rank and #1 holds #3, so #3's title and line name #1 for that fact of #2.
@@ -717,10 +717,13 @@ func TestANotJudgedCheckNamesAPossibleHolderOnlyWhereAReadCanMakeItHold(t *testi
 		s, a = peer(false)
 		check(t, s, a, 4, "the required checks of #2", 2, named{"Not judged: #1 waits for the required checks of #2", false})
 	})
-	t.Run("a holder in the queue whose conflict answer is unread", func(t *testing.T) {
+	t.Run("a holder in a group the merge bot tests whose conflict answer is unread", func(t *testing.T) {
 		t.Parallel()
-		s := window(pull(1, issueAt("ACME", 30)), pull(2, issueAt("ACME", 20), queued))
+		s := window(pull(1, issueAt("ACME", 30)), pull(2, issueAt("ACME", 40)))
+		s.Bot = &mergewindow.BotFacts{Takes: map[int]mergewindow.BotTake{1: {Take: true}}, InFlight: []mergewindow.HeadRef{{Number: 2, Head: headOf(2)}}}
 		check(t, s, nil, 1, "the conflict of #1 with #2", 2, named{"Not judged: #1 waits for whether #2 holds it; its conflict with #2", true})
+		s = window(pull(1, issueAt("ACME", 30)), pull(2, issueAt("ACME", 20), queued))
+		check(t, s, nil, 1, "the conflict of #1 with #2", 2, named{"Not judged: #1 waits for its conflict with #2", false})
 		s = window(pull(1, issueAt("ACME", 30)), pull(2, issueAt("ACME", 20)))
 		check(t, s, nil, 1, "the conflict of #1 with #2", 2, named{"Not judged: #1 waits for its conflict with #2", false})
 	})

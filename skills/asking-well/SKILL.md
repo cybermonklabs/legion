@@ -8,6 +8,7 @@ metadata:
 # Asking well
 
 Write every ask in ASD-STE100 (`skill://asd-ste100`), as a 20-second read, with all the reference material present: in the ask or behind a link.
+The list from `skill://dispatch-decision-support` is not reference material: use it to decide what to ask, and post none of it, nor a summary, where the person reads.
 
 - **A quick read, with no word limit.** Sometimes you need the space to give proper context.
   Even an expert has not followed your task. Explain the details that they need to catch up.

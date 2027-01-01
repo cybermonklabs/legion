@@ -8,12 +8,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"maps"
 	"net/url"
 	"slices"
 )
 
-func (s *Server) RecheckBrokerWriter(r *http.Request, q core.Queryer, prior model.Actor) error {
+func (s *Server) RecheckBrokerWriter(r *http.Request, prior model.Actor) error {
 	if _, presented := ciphertoken.Presented(r); !presented {
 		return nil
 	}
@@ -21,14 +22,16 @@ func (s *Server) RecheckBrokerWriter(r *http.Request, q core.Queryer, prior mode
 		return core.ErrNoBrokerConfigured()
 	}
 	defer core.AuthTimeOf(r.Context()).Span()()
-	caller, err := s.Deps.BrokerTokens.RecheckCurrent(r.Context(), r, prior.Credential.KeyThumbprint)
-	if err != nil {
-		return s.VerifyRefusal(r, err)
-	}
-	if err := core.RequireSameBrokerActor(caller, prior); err != nil {
-		return err
-	}
-	return s.SessionAssignmentStands(r.Context(), r, q, caller)
+	return s.AskCredential(r, func() error {
+		caller, err := s.Deps.BrokerTokens.RecheckCurrent(r.Context(), r, prior.Credential.KeyThumbprint)
+		if err != nil {
+			return s.VerifyRefusal(r, err)
+		}
+		if err := core.RequireSameBrokerActor(caller, prior); err != nil {
+			return err
+		}
+		return s.SessionAssignmentStands(store.WithSystemWork(r.Context()), r, s.Deps.Store.Pool, caller)
+	})
 }
 
 // HoldJudgeToQueries refuses a request of the Dispatch judge whose query is none of admission's
