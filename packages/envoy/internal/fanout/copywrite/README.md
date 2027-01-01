@@ -97,9 +97,11 @@ A row writer ignores such a result for its row and history, but still settles th
 A server that answers with an error other than a wrong last number or a missing answer has decided.
 The copy ends after one publish and one leader read that has not found it, and the caller decides when to send it again.
 `Result.Cause` is the typed reason; `Result.Err` holds the server's text for a log line, never for a decision.
-The leader can list the session's newest entry and not give it out.
-After twenty tries, a tenth of a second apart, that entry counts as missing, and the copy goes behind it.
-`Result.Damaged` is then that entry's number, so that the caller can tell its session of the loss.
+The leader can list an entry of the session and not give it out.
+After twenty tries, a tenth of a second apart, that entry counts as missing, and the session's copies go on past it.
+This holds for the newest entry and for each lower one that the writer reads, such as the copies of the log before.
+`Result.Damaged` of the first copy that stands after that is the entry's number, so that the caller can tell its session of the loss.
+A copy that isn't stored doesn't carry the number: it stays with the session until one is.
 An entry whose header cannot be parsed ends the copy with `RecoveryRequired`, and the caller can name that entry's number to `Recover`.
 
 |`Outcome`|`Cause`|Meaning|
