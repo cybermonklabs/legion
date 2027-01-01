@@ -230,6 +230,11 @@ type ActRead func(ctx context.Context, act RecordedAct) (ActState, error)
 
 var ErrPodGone = errors.New("the pod the locator records is not there")
 
+// ErrNoPodReplacement is a runtime's refusal to read a pod's drift or to replace it: the actor
+// runtime moves an actor to a new template at the actor's next suspend, which the daemon's pod
+// update round does not drive. A round the refusal meets replaces nothing and stays open.
+var ErrNoPodReplacement = errors.New("the runtime reads no pod drift and replaces no pod: an actor moves to a new template at its next suspend")
+
 // PodFailure is one failed start of an issue's pod, or one pod whose launcher stopped answering (Frozen),
 // which the daemon then ends. A failure of one agent in a pod that runs is none.
 type PodFailure struct {

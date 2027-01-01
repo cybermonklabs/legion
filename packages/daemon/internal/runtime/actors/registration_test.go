@@ -295,6 +295,30 @@ func TestAnIssueActorsAdoptionCarriesTheProvisioningToken(t *testing.T) {
 	}
 }
 
+// The actor runtime reads no pod drift and replaces no pod: each call refuses with
+// runtime.ErrNoPodReplacement, naming the claim, and ReplacePod never calls its due check, since an
+// actor moves to a new template only at its next suspend. The control is a runtime that answers no
+// drift and a replacement done, as the runtime did before: the test fails at the first call.
+func TestTheActorRuntimeRefusesToReadPodDriftOrReplaceAPod(t *testing.T) {
+	t.Parallel()
+	g := newRig(t)
+	spec := g.spec(testIssue, claim.RoleTester, 1)
+	loc, err := g.r.Spawn(g.ctx, spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	known := runtime.Known{Claim: spec.Claim, Locator: &loc}
+	drift, err := g.r.PodDrift(g.ctx, known)
+	if !errors.Is(err, runtime.ErrNoPodReplacement) || !strings.Contains(err.Error(), string(spec.Claim)) || drift != nil {
+		t.Errorf("PodDrift = %v, %v; want no reasons and runtime.ErrNoPodReplacement naming %s", drift, err, spec.Claim)
+	}
+	called := false
+	err = g.r.ReplacePod(g.ctx, known, func(context.Context) error { called = true; return nil })
+	if !errors.Is(err, runtime.ErrNoPodReplacement) || !strings.Contains(err.Error(), string(spec.Claim)) || called {
+		t.Errorf("ReplacePod = %v with its due check called %t; want runtime.ErrNoPodReplacement naming %s and no call", err, called, spec.Claim)
+	}
+}
+
 // LaunchSession answers the session a start gave its agent, the one the launcher's start frame
 // names: a fresh Claude Code start's new session ID, which the frame puts in the agent's
 // environment, and an Oh My Pi resume's session, which the frame's argv resumes. The later

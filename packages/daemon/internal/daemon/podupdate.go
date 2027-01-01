@@ -680,6 +680,10 @@ func (s *supervision) replaceForRound(ctx context.Context, replace podReplacemen
 		case !asked && errors.Is(err, runtime.ErrScopedVolumeIncompatible):
 			s.forgetReplacement(ctx, recorded)
 			s.settleBlockedPodRound(ctx, issue, group, round, podDeparture{diskBlocked: err.Error()})
+		case errors.Is(err, runtime.ErrNoPodReplacement):
+			s.forgetReplacement(ctx, recorded)
+			s.log.Info("supervise: the runtime replaces no pod, so this update round's replacement took nothing and the round stays open; an actor moves to a new template at its next suspend",
+				"issue", issue, "round", round, "pod", pod, "reason", err)
 		case ctx.Err() == nil:
 			s.log.Error(rc.failed, "issue", issue, "round", round, "pod", pod, "error", err)
 		}
@@ -824,6 +828,9 @@ func (s *supervision) roundWithNoProcessInItsPod(ctx context.Context, issue stri
 	case errors.Is(err, runtime.ErrPodGone):
 		s.endRoundOverAGonePod(ctx, issue, snapshot, round, pod)
 		return nil, true
+	case errors.Is(err, runtime.ErrNoPodReplacement):
+		s.log.Info("supervise: the runtime reads no pod of this update round and replaces none; the round stays open",
+			"issue", issue, "round", round, "pod", pod, "reason", err)
 	case err != nil:
 		if ctx.Err() == nil {
 			s.log.Error("supervise: read whether the pod of an update round is still there; the round stays open and the next sweep reads it again",
@@ -1707,6 +1714,11 @@ func (s *supervision) groupDrift(ctx context.Context, issue string, group []supe
 		drift, err := s.runtime.PodDrift(ctx, runtime.Known{Claim: c.Token, Locator: loc})
 		if errors.Is(err, runtime.ErrPodGone) {
 			return podDrift{reading: podGone}
+		}
+		if errors.Is(err, runtime.ErrNoPodReplacement) {
+			s.log.Info("supervise: the runtime reads no drift of this issue's pod and replaces none; no update round opens over it",
+				"issue", issue, "claim", c.Token, "reason", err)
+			return podDrift{reading: podUnread}
 		}
 		if err != nil {
 			if ctx.Err() == nil {
