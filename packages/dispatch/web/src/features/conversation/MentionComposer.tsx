@@ -1794,7 +1794,7 @@ function OutlineControls({
   const targetName = (target: string): string => targetNameOf(target, options, text.sessionShown);
   return (
     <fieldset
-      className="flex min-w-0 flex-col gap-1 border-0 p-0 any-pointer-coarse:gap-2"
+      className="flex min-w-0 flex-col gap-1 border-0 p-0"
       {...controls.heldFieldset}
     >
       {outline.target === undefined ? null : (
