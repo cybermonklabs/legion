@@ -12,13 +12,8 @@ import (
 	"testing"
 )
 
-// daemonDirectReplies is the one route that the client writes to and Dispatch does not serve. It needs
-// a row once Dispatch does.
 const daemonDirectReplies = "POST /api/v2/comments/{id}/direct-replies"
 
-// daemonClientWrites is each route that the Legion daemon's client sends a write to. It reads the
-// routes of documentedCalls, where the daemon's own tests hold each method of the client to the
-// requests that it sends and to Dispatch's document.
 func daemonClientWrites(t *testing.T) map[string]bool {
 	t.Helper()
 	const source = "../../../../../../daemon/internal/dispatch/api_calls_test.go"
