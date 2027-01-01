@@ -442,6 +442,22 @@ func TestTheReplicasLeftAreForecastWithTheIndexBuildsAllowance(t *testing.T) {
 	}
 }
 
+// The end that is posted counts each replica left as long as the last one, and the index builds' allowance after them.
+func TestTheForecastAfterAReplicaIsPostedAndStopsOnlyACopyWithAnEnd(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	for _, endBy := range []time.Time{{}, now.Add(24 * time.Hour)} {
+		var posted strings.Builder
+		err := copyReplicaEndCheck(newLogger("copy", &posted), 1, 2*time.Hour, 8, 15*time.Hour, now, endBy)
+		if want := "8 replicas left, so the multiply ends at about 2026-12-02T07:00:00Z"; !strings.Contains(posted.String(), want) {
+			t.Errorf("the check posts %q, want %q", &posted, want)
+		}
+		if stopped := err != nil; stopped == endBy.IsZero() {
+			t.Errorf("with -end-by %s the check after replica 1 answered %v, want a stop only with one", endBy, err)
+		}
+	}
+}
+
 // TestACopyStopsBeforeItsIndexBuildsWhenTheirAllowanceEndsAfterItsEndBy copies at multiple 2 with
 // an -end-by an hour away. An allowance of two hours stops the copy after its one replica, with no
 // index built; the copy resumed with half an hour ends; and one run again with two hours, its
