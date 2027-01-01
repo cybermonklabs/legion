@@ -384,6 +384,9 @@ func seedHiddenSnippet(t *testing.T, tour *testserver.RouteTour, f *testserver.S
 		f.WalkValues[route+" {owner}"] = owner
 		f.WalkValues[route+" {repo}"] = repo
 	}
+	f.WalkValues["GET /api/v2/snippets ?"] = url.Values{
+		"repo": {sightSnippetRepository}, "blob": {apitest.SightSnippetCommit + "/" + apitest.SightSnippetPath}, "from": {"1"},
+	}.Encode()
 }
 
 func sightHiddenDaemon(t *testing.T) string {

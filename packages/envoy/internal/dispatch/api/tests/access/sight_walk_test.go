@@ -90,6 +90,7 @@ var sightBlindExempt = map[string]string{
 	"GET /api/v2/repositories/{owner}/{repo}/forward-merge":    "a repository's forward-merge state, read from GitHub, no project's row",
 	"GET /api/v1/request-keys/{key}/received":                  "how many bytes of the caller's own upload have arrived, no project's row",
 	"GET /api/v2/request-keys/{key}/received":                  "how many bytes of the caller's own upload have arrived, no project's row",
+	"GET /api/v2/schema":                                       "the kinds of block and of lens, and the server's own limits: no project's row",
 	"GET /api/v2/search-coverage":                              "the number of searchable items of every project: whoever may not read every project is refused 404 before anything is read",
 	"GET /api/v1/search/coverage":                              "the number of searchable items of every project: whoever may not read every project is refused 404 before anything is read",
 	"GET /api/v2/server-processes":                             "the processes that serve Dispatch, no project's row",
