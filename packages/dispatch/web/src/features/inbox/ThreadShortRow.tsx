@@ -18,7 +18,6 @@ import {
   rowId,
   rowLastActivityAt,
   rowPriority,
-  rowStatus,
   rowType,
   rowUrgency,
   threadReferenceRoute,
@@ -90,12 +89,11 @@ export function RowWriteNote({
 
 export function shortRowMarks(
   row: InboxListRow
-): Pick<ComponentProps<typeof ShortRowFrame>, "at" | "id" | "priority" | "status" | "urgency"> {
+): Pick<ComponentProps<typeof ShortRowFrame>, "at" | "id" | "priority" | "urgency"> {
   return {
     at: rowLastActivityAt(row),
     id: rowId(row),
     priority: rowPriority(row),
-    status: rowStatus(row),
     urgency: rowUrgency(row),
   };
 }
