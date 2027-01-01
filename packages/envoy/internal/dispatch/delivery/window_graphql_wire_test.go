@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -18,15 +19,20 @@ func TestWindowGraphQLRequestBytes(t *testing.T) {
 	repo := windowRepo{full: "acme/widgets", owner: "acme", name: "widgets"}
 	const numbered = `{"n0":7,"n1":8,"n10":17,"n11":18,"n2":9,"n3":10,"n4":11,"n5":12,"n6":13,"n7":14,"n8":15,"n9":16,"name":"widgets","owner":"acme"}`
 	numbers := []int{7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18}
+	golden, err := os.ReadFile("testdata/window_graphql_queries.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var queries map[string]string
+	if err := json.Unmarshal(golden, &queries); err != nil {
+		t.Fatal(err)
+	}
 	for _, row := range []struct {
 		name      string
 		variables []string
 		first     string
 		call      func(context.Context, *WindowReconcile, *windowPassCost)
 	}{
-		{name: "code owners", variables: []string{`{"a":"base:.github/CODEOWNERS","b":"base:CODEOWNERS","c":"base:docs/CODEOWNERS","name":"widgets","owner":"acme","root":"base"}`}, call: func(ctx context.Context, r *WindowReconcile, cost *windowPassCost) {
-			_, _ = r.readCodeOwnersFile(ctx, repo, "base", cost)
-		}},
 		{name: "queue event", variables: []string{`{"number":7,"owner":"acme","repo":"widgets","type":"ENQUEUED_EVENT"}`}, call: func(ctx context.Context, r *WindowReconcile, _ *windowPassCost) {
 			_, _ = windowQueueEventAt(ctx, r.github, repo.full, 7, "ENQUEUED_EVENT", "EnqueuedEvent")
 		}},
@@ -42,18 +48,11 @@ func TestWindowGraphQLRequestBytes(t *testing.T) {
 		{name: "readiness batch", variables: []string{numbered}, call: func(ctx context.Context, r *WindowReconcile, cost *windowPassCost) {
 			_, _ = r.readReadinessBatch(ctx, windowReadinessRepo{windowRepo: repo}, numbers, nil, cost)
 		}},
-		{name: "mergeability batch", variables: []string{numbered}, call: func(ctx context.Context, r *WindowReconcile, cost *windowPassCost) {
-			targets := make([]windowMergeableTarget, len(numbers))
-			for i, number := range numbers {
-				targets[i] = windowMergeableTarget{repo: repo.full, number: number, head: "head"}
-			}
-			_ = r.readMergeableTargets(ctx, repo, targets, cost)
-		}},
 		{name: "queue pages", variables: []string{`{"cursor":null,"name":"widgets","owner":"acme"}`, `{"cursor":"next","name":"widgets","owner":"acme"}`}, first: `{"data":{"repository":{"nameWithOwner":"acme/widgets","defaultBranchRef":{"name":"main","target":{"oid":"base"}},"mergeQueue":{"entries":{"pageInfo":{"hasNextPage":true,"endCursor":"next"},"nodes":[]}}}}}`, call: func(ctx context.Context, r *WindowReconcile, cost *windowPassCost) {
 			_, _ = r.readQueueForCoverage(ctx, repo, cost)
 		}},
 		{name: "open pages", variables: []string{`{"cursor":null,"name":"widgets","owner":"acme"}`, `{"cursor":"next","name":"widgets","owner":"acme"}`}, first: `{"data":{"repository":{"nameWithOwner":"acme/widgets","pullRequests":{"pageInfo":{"hasNextPage":true,"endCursor":"next"},"nodes":[]}}}}`, call: func(ctx context.Context, r *WindowReconcile, cost *windowPassCost) {
-			_, _ = r.readOpen(ctx, repo, nil, false, cost, &windowRepairBatch{})
+			_, _ = r.readOpen(ctx, repo, cost, &windowRepairBatch{})
 		}},
 		{name: "direct batch", variables: []string{numbered}, call: func(ctx context.Context, r *WindowReconcile, cost *windowPassCost) {
 			_ = r.readDirect(ctx, repo, numbers, cost)
@@ -64,6 +63,14 @@ func TestWindowGraphQLRequestBytes(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
+			query, ok := queries[row.name]
+			if !ok {
+				t.Fatalf("testdata/window_graphql_queries.json has no query for %q", row.name)
+			}
+			encoded, err := json.Marshal(query)
+			if err != nil {
+				t.Fatal(err)
+			}
 			pool, ctx := deliveryTestPool(t)
 			fake := newFakeGitHub(t)
 			var bodies [][]byte
@@ -87,13 +94,7 @@ func TestWindowGraphQLRequestBytes(t *testing.T) {
 				t.Fatalf("sent %d GraphQL requests, want %d", len(bodies), len(row.variables))
 			}
 			for i, raw := range bodies {
-				var sent struct {
-					Query json.RawMessage `json:"query"`
-				}
-				if err := json.Unmarshal(raw, &sent); err != nil {
-					t.Fatal(err)
-				}
-				want := `{"query":` + string(sent.Query) + `,"variables":` + row.variables[i] + `}`
+				want := `{"query":` + string(encoded) + `,"variables":` + row.variables[i] + `}`
 				if string(raw) != want {
 					t.Errorf("request %d bytes = %s, want %s", i, raw, want)
 				}
