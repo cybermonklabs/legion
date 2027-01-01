@@ -19,7 +19,7 @@ var errSessionHeld = errors.New("this listener has no known-session record that 
 
 var errSessionEntryUnread = errors.New("session registry unavailable")
 
-var errMoveUnjudged = errors.New("the registration states a move, which this listener cannot judge without the known-session store, and it could not confirm that the session's entry names this caller's key, so nothing was changed. Try again once the store answers")
+var errMoveUnjudged = errors.New("the registration states a move, which this listener cannot judge without reading the session's known-session record, and it could not confirm that the session's entry names this caller's key, so nothing was changed. Try again once that record can be read")
 
 func refusesCaller(err error) bool {
 	return errors.Is(err, errRegistrationContinuity) || errors.Is(err, errSessionHeld) || errors.Is(err, errMoveUnjudged)
@@ -233,7 +233,9 @@ func registrationAuthorityInOutage(ctx context.Context, r *http.Request, d *list
 	switch {
 	case refusesCaller(refusal):
 		return rule, refusal
-	case unavailable && len(moves) > 0 && rule != nil && (refusal != nil || !standing.NamesKey(rule.key)):
+	case err != nil && len(moves) > 0 && rule != nil && refusal != nil:
+		return rule, fmt.Errorf("%w: %v: %w", err, refusal, errMoveUnjudged)
+	case err != nil && len(moves) > 0 && rule != nil && !standing.NamesKey(rule.key):
 		return rule, fmt.Errorf("%w: %w", err, errMoveUnjudged)
 	case err != nil || refusal != nil:
 		return rule, errors.Join(err, refusal)
