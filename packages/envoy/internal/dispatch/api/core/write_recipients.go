@@ -264,13 +264,17 @@ func (s *Server) subjectInterests(envoy func() context.Context, selected []model
 	return answered
 }
 
-func (s *Server) subscribersWithoutLogin(ctx context.Context, interests []listenerwire.InterestRow, event model.WriteEventDestinations) (map[access.SessionCopy]bool, error) {
-	if event.Login == "" {
+func subscriberCopy(subscriber listenerwire.InterestRow, event model.WriteEventDestinations) access.SessionCopy {
+	return access.SessionCopy{Session: subscriber.SessionID, Project: event.MissedProject, Login: event.Login}
+}
+
+func (s *Server) subscribersOutOfSight(ctx context.Context, interests []listenerwire.InterestRow, event model.WriteEventDestinations) (map[access.SessionCopy]bool, error) {
+	if event.Login == "" && event.MissedProject == "" {
 		return nil, nil
 	}
 	copies := make([]access.SessionCopy, len(interests))
 	for index, interest := range interests {
-		copies[index] = access.SessionCopy{Session: interest.SessionID, Login: event.Login}
+		copies[index] = subscriberCopy(interest, event)
 	}
 	return access.CopiesOutOfSight(ctx, s.Deps.Store.Pool, copies)
 }
@@ -350,9 +354,9 @@ func (s *Server) WriteRecipients(ctx context.Context, ids []int64) *model.WriteR
 				answer.Known = false
 				continue
 			}
-			unreached, err := s.subscribersWithoutLogin(ctx, interests, event)
+			unreached, err := s.subscribersOutOfSight(ctx, interests, event)
 			if err != nil {
-				slog.Warn("dispatch: read which subscribers have used a login that an event goes to", "event", event.Event.ID, "type", event.Event.Type, "error", err)
+				slog.Warn("dispatch: read which subscribers an event goes to", "event", event.Event.ID, "type", event.Event.Type, "error", err)
 				answer.Known = false
 				continue
 			}
@@ -360,7 +364,7 @@ func (s *Server) WriteRecipients(ctx context.Context, ids []int64) *model.WriteR
 				if event.Event.Actor.Kind == "session" && interest.SessionID == event.Event.Actor.ID {
 					continue
 				}
-				if len(interest.Topics) > 0 && !unreached[access.SessionCopy{Session: interest.SessionID, Login: event.Login}] {
+				if len(interest.Topics) > 0 && !unreached[subscriberCopy(interest, event)] {
 					gather(model.WriteRecipient{Kind: "session", ID: interest.SessionID, State: "subscribed"})
 				}
 			}

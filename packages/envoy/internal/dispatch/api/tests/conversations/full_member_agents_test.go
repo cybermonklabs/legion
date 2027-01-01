@@ -357,8 +357,17 @@ func wantAgentsListed(t *testing.T, name string, get func(path string) *httptest
 
 func wantConversation(t *testing.T, name string, get func(path string) *httptest.ResponseRecorder, agent, conversation string, reads bool) {
 	t.Helper()
-	if response := get("/api/v1/messages/" + conversation); (response.Code == http.StatusOK) != reads {
-		t.Errorf("%s asks for the conversation with %s: %d %s, want it: %t", name, agent, response.Code, response.Body, reads)
+	const unknown = "00000000-0000-4000-8000-000000000000"
+	response := get("/api/v1/messages/" + conversation)
+	if reads {
+		if response.Code != http.StatusOK {
+			t.Errorf("%s asks for the conversation with %s: %d %s, want it", name, agent, response.Code, response.Body)
+		}
+		return
+	}
+	absent := apitest.WantStatus(t, name+" asks for a message that nobody wrote", get("/api/v1/messages/"+unknown), http.StatusNotFound)
+	if got := strings.ReplaceAll(response.Body.String(), conversation, unknown); response.Code != absent.Code || got != absent.Body.String() {
+		t.Errorf("%s asks for the conversation with %s: %d %s, want what a message that nobody wrote answers: %s", name, agent, response.Code, response.Body, absent.Body)
 	}
 }
 

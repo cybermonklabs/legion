@@ -12,8 +12,8 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/issues/{key}/role-holder-set", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
-		Sight: routing.SightPath,
-		Read:  s.DeclaredRead("GET /api/v1/issues/{key}/role-holders"),
+		Sight: routing.SightPath, FullMembersOnly: true,
+		Read: s.DeclaredRead("GET /api/v1/issues/{key}/role-holders"),
 		Description: "The fold of the set the Legion daemon last published, one session per role: " +
 			seenIssueRoleHoldersText + ", and " + issueRoleHolderRevisionText + ". A closed issue's read too. 404 ISSUE_NOT_FOUND for an issue that does " +
 			"not exist.",

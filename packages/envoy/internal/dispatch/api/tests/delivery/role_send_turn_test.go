@@ -407,8 +407,8 @@ func TestAStopAfterATryThatSentNothingKeepsItsCause(t *testing.T) {
 				}
 				comments := apitest.UndeliveredComments(t, rig.database)
 				if row.untilLimit {
-					if len(comments) != 1 || !strings.Contains(comments[0], "Dispatch did not deliver the "+kind) || !strings.Contains(comments[0], row.cause) {
-						t.Errorf("the undelivered comments are\n%q, want one that says that the %s was not delivered, and why", comments, kind)
+					if len(comments) != 1 || !strings.Contains(comments[0], "Dispatch did not deliver the "+kind) || !strings.Contains(comments[0], toTheLog) || strings.Contains(comments[0], row.cause) {
+						t.Errorf("the undelivered comments are\n%q, want one that says that the %s was not delivered, and that the server's log says why", comments, kind)
 					}
 				} else if len(comments) != 0 {
 					t.Errorf("the undelivered comments are %q, want none for a refusal of the listener", comments)

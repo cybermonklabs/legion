@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -42,7 +43,8 @@ const (
 // and in each write that touches it. Three things are let through: what testdata/limited_decided.tsv
 // and, for the kinds of sightLimitedKinds, testdata/sight_decided.tsv name; the 403 at an address in
 // which an agent of HIDDEN is all that is hidden; and the known forms of sightForms, each by its
-// value, whose lines in testdata/limited_known_rows.tsv name the issue that repairs them.
+// value, whose lines in testdata/limited_known_rows.tsv name the issue that repairs them. A row that
+// sets FullMembersOnly answers each of these readers 403 RESTRICTED_MEMBER, at SEEN too.
 func TestALimitedMemberSeesNoUnlistedProjectOnEveryRowPart1(t *testing.T) {
 	holdSightWalkIn(t, sightWhilePublic)
 }
@@ -198,6 +200,14 @@ func (j *sightJudge) typesAgentAlone(call apitest.SightCall) bool {
 		rest = apitest.WithoutEcho(rest, agent)
 	}
 	return rest != address && !slices.ContainsFunc(j.markers, func(marker string) bool { return marker != "" && strings.Contains(rest, marker) })
+}
+
+func (w *sightWalk) closedTo(route core.ApiRouteForTest, reader sightCaller) bool {
+	actsFor := reader.login
+	if w.world == sightWhilePublic {
+		actsFor = apitest.SightRestricted
+	}
+	return closedToLimitedMembers(route, actsFor)
 }
 
 func (w *sightWalk) admitLimited() {

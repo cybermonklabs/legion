@@ -259,7 +259,7 @@ func (rig *servedRig) requirePostTold(t *testing.T, post sentPost, says ...strin
 	rig.requireTimes(t, reference, body, rig.firstTried(t, post))
 }
 
-var toldTimes = regexp.MustCompile(`It was first tried at (.+? UTC), and Dispatch stopped at (.+? UTC): `)
+var toldTimes = regexp.MustCompile(`It was first tried at (.+? UTC), and Dispatch stopped at (.+? UTC)[:.] `)
 
 func (rig *servedRig) requireTimes(t *testing.T, what, body string, first time.Time) {
 	t.Helper()
@@ -565,7 +565,7 @@ func TestEachEndOfARoleSendIsTold(t *testing.T) {
 		{"expired", noReadSeen, "was recorded", lookFirst},
 		{"recipient_refused", notDelivered, "the session that held the role could not take it", sendAgain},
 		{rolesend.TooLarge, mayBeThere, "it is too large for Envoy", lookFirst},
-		{"a_later_word", mayBeThere, "`a_later_word`", lookFirst},
+		{"a_later_word", mayBeThere, "The details are in the server's log", lookFirst},
 	} {
 		t.Run("ended, "+row.word, func(t *testing.T) {
 			t.Parallel()
